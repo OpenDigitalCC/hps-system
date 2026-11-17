@@ -362,7 +362,7 @@ those images start as units travel in the bundle as `lib/*`. This is plan step 3
 | | bridges | `actions/net-bridge-ensure`, once, so they exist before any workload; its failure is a failed role step (below) |
 | | om3 | the unit `opensvc-daemon`; ports 1215 and 10000; the group `opensvc` |
 | | monitoring | the plugin directory, the link to `nagios-check` and `checks.conf` (`role_monitor`, "Monitoring"); no unit |
-| | power-off | the unit `hps-shutdown-storage`: guests, mirrors, targets, sessions and pools stop in that order while everything they need is still up |
+| | power-off | the unit `hps-shutdown-storage`: guests, mirrors, targets, sessions and pools stop in that order while everything they need is still up; it is `After=` `NetworkManager.service`, `network.target` and `network-online.target` (and networkd and resolved, where an OS has them): `After=` means it is stopped before them at shutdown, so the network is there for the iSCSI logouts and the IPS |
 | after pairing | initiator (TCH) | `lib/hps-iscsi-name` writes the initiator name from the FQDN pairing set; `iscsid` with the package's own `iscsid.conf` and the fail-fast timeouts |
 
 The units are written to `/run/systemd/system` by the adapter's `svc_start` and

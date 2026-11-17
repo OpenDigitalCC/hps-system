@@ -268,8 +268,16 @@ role_monitor() {
 # Power-off: guests stop, mirrors stop, targets and sessions go, pools are
 # exported, in that order, while everything they need is still up
 # (hps-shutdown-storage; the unit stops before the units it is After=).
+# The ordering rule this rests on: "A is After= B" means B starts before A, and the reverse at
+# shutdown: A is stopped (its ExecStop runs, and systemd waits for it up to TimeoutStopSec)
+# BEFORE B is stopped. The unit needs the network to log iSCSI sessions out cleanly and to reach
+# the IPS, so it is After= whatever brings the network down: NetworkManager.service, which is the
+# starter's network (the stock starter runs no networkd), and network.target and
+# network-online.target; systemd-networkd and systemd-resolved stay listed for an OS that has them
+# (an After= on a unit that is not there is harmless, as in nix/modules/hps-common.nix, whose
+# network is networkd and resolved and which needs no NetworkManager).
 role_shutdown() {
-  svc_start --unit-opt "After=libvirtd.service iscsid.service ctrl-exec-agent.service ctrl-exec-executor.service hps-log-journal.service network-online.target systemd-networkd.service systemd-resolved.service local-fs.target" \
+  svc_start --unit-opt "After=libvirtd.service iscsid.service ctrl-exec-agent.service ctrl-exec-executor.service hps-log-journal.service network-online.target network.target NetworkManager.service systemd-networkd.service systemd-resolved.service local-fs.target" \
     --opt Type=oneshot --opt RemainAfterExit=yes --opt Restart=no --opt TimeoutStopSec=300 \
     --opt "ExecStop=$(command -v bash) $HPS_RUN_DIR/bundle/lib/hps-shutdown-storage" \
     hps-shutdown-storage "PATH=$(role_path)" "HPS_SCRIPTS_DIR=$HPS_RUN_DIR/bundle/actions" \

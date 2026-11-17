@@ -433,6 +433,19 @@ EOS
   [[ "$output" == *"logs stay local"* ]]
 }
 
+@test "power-off: the shutdown unit is After= NetworkManager.service, network.target and network-online.target, so at shutdown it stops BEFORE the starter's network goes; the pinned module's own network manager (networkd, resolved) is already listed" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  after="$(unit hps-shutdown-storage | grep '^After=' | tail -1)"
+  for dep in NetworkManager.service network.target network-online.target systemd-networkd.service systemd-resolved.service; do
+    [[ "$after" == *"$dep"* ]] || { echo "not After=$dep"; return 1; }
+  done
+  # the pinned image has networkd and resolved, not NetworkManager: no change needed there
+  grep -q '"network-online.target" "systemd-networkd.service" "systemd-resolved.service"' "$ROOT/nix/modules/hps-common.nix"
+  [ "$(grep -c NetworkManager "$ROOT/nix/modules/hps-common.nix")" -eq 0 ]
+  grep -q 'networking.useNetworkd = true' "$ROOT/nix/modules/hps-common.nix"
+}
+
 @test "power-off: the shutdown unit runs the bundle's script after the units it needs are still up, with the bundle's actions" {
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 0 ]

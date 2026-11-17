@@ -33,6 +33,11 @@ capabilities and removals are called out explicitly.
   reported success with a network missing. It is now a failed role step like the others (the boot goes on, `init`
   ends 1 with `a role step failed: bridges`, the IPS log has it). And a refusal on one network no longer stops the
   rest: each network is checked and built on its own, every failure is named, the exit is 3 or 1.
+- **Fixed** the starter's `hps-shutdown-storage` unit was ordered After= systemd-networkd and systemd-resolved but
+  not NetworkManager, so at power-off the starter's network could be torn down before the unit's stop (iSCSI
+  logouts, the report to the IPS) ran. It is now After= `NetworkManager.service` and `network.target` too (After=
+  means stopped before at shutdown). The pinned image's unit is unchanged: its network manager is networkd and
+  resolved, which it already lists.
 
 ## Healer retries, storage-up, AppArmor reads (2026-11-17)
 
