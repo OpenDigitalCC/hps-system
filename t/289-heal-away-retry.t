@@ -33,6 +33,11 @@ $reg->cluster_set('lab', 'workload_t1', { state => 'running', vms => {
         div => { md => '/dev/md/t1-app-div', legs => [ 'local:s/div', $REMOTE ] } } },
 } });
 
+$reg->cluster_set('lab', 'workload_t2', { state => 'partial', vms => {
+    idleapp => { host => 'tch-001', state => 'stopped', disks => { root => { md => '/dev/md/t2-idle-root', legs => [ 'local:s/i', $REMOTE ] } } },
+    runapp  => { host => 'tch-001', state => 'running', disks => { root => { md => '/dev/md/t2-run-root',  legs => [ 'local:s/r', $REMOTE ] } } },
+} });
+
 my $now = 1_794_500_000;
 my @log;
 my $is = HPS::Issues->new(registry => $reg, now => sub { $now }, logger => sub { push @log, "$_[0] $_[1]" });
@@ -175,6 +180,59 @@ $now += 10;
 $heal->tick;
 is(scalar @{ retries($g1) }, 1, 'the away guest issue is retried when its host pairs again');
 is(scalar @{ retries($g2) }, 0, 'the refusal is not');
+
+#--- 9. a mirror the node does not know for a guest the workload records as not running is idle, not an escalation
+%answer = ('mirror-status' => $NOT_A_MIRROR);
+my $idle = leg_issue('t2-idle-root');
+$heal->tick;
+$rec = $is->get($idle);
+is($rec->{state}, 'open', 'VM recorded stopped: not escalated');
+is($rec->{severity}, 'warning', 'not urgent');
+is($rec->{heal}{attempts}, 0, 'no attempt spent');
+is($rec->{heal}{next_at}, $now + $HPS::IssueHeal::DELAYS[-1], 'looked at again slowly');
+ok(!exists $rec->{heal}{cause}, 'no cause: nothing was escalated');
+like($rec->{trail}[-1]{detail}, qr/records VM idleapp stopped: not started, nothing to heal until it is/, 'the trail says why');
+$now += 100;
+my $ncalls = @calls;
+$heal->tick;
+ok(!(grep { /t2-idle-root/ } @calls[ $ncalls .. $#calls ]), 'not due: the node is not asked about it');
+my @ids = HPS::IssueHeal::assembled($is, 'tch-001', ['t2-idle-root'], 'idleapp', 'mirror t2-idle-root assembled by start of t2');
+is_deeply(\@ids, [$idle], 'a start assembling its mirror makes the open issue due now');
+is($is->get($idle)->{heal}{next_at}, $now, 'due at once');
+is_deeply(retries($idle), ['mirror t2-idle-root assembled by start of t2'], 'with the trail entry');
+is_deeply([ HPS::IssueHeal::assembled($is, 'tch-001', ['t2-idle-root'], 'idleapp', 'again') ], [], 'already due: nothing more');
+$is->resolve($idle, 'test');
+
+my $run = leg_issue('t2-run-root');
+$heal->tick;
+is($is->get($run)->{state}, 'needs-human', 'VM recorded running, node without its mirror: escalated');
+is($is->get($run)->{heal}{cause}, 'away', 'away');
+$is->resolve($run, 'test');
+
+#--- 10. assembled(): who is retried
+my $aw = leg_issue('t2-run-root');
+my $rf = leg_issue('t2-run-other');
+my $ow = leg_issue('t2-run-root');    # same key as $aw: one issue
+is($ow, $aw, 'same key, same issue');
+$is->update($aw, sub { my ($x) = @_; $is->set_state($x, 'needs-human', 'away'); $x->{heal} = { attempts => 6, cause => 'away', away_pair => '' } });
+$is->update($rf, sub { my ($x) = @_; $is->set_state($x, 'needs-human', 'DIVERGED'); $x->{heal} = { attempts => 1, cause => 'refusal' } });
+my ($gp) = $is->open_issue(kind => 'guest-paused', key_fields => [qw(host guest)], fields => { host => 'tch-001', guest => 'runapp' });
+$is->update($gp->{id}, sub { my ($x) = @_; $is->set_state($x, 'needs-human', 'gave up'); $x->{heal} = { attempts => 6, cause => 'away', away_pair => '' } });
+my ($gp2) = $is->open_issue(kind => 'guest-paused', key_fields => [qw(host guest)], fields => { host => 'tch-001', guest => 'other' });
+$is->update($gp2->{id}, sub { my ($x) = @_; $is->set_state($x, 'needs-human', 'gave up'); $x->{heal} = { attempts => 6, cause => 'away', away_pair => '' } });
+my ($elsewhere) = $is->open_issue(kind => 'mirror-leg', key_fields => [qw(host mirror)], fields => { host => 'tch-009', mirror => 't2-run-root' });
+$is->update($elsewhere->{id}, sub { my ($x) = @_; $is->set_state($x, 'needs-human', 'away'); $x->{heal} = { attempts => 6, cause => 'away', away_pair => '' } });
+@ids = sort(HPS::IssueHeal::assembled($is, 'tch-001', ['t2-run-root'], 'runapp', 'mirror t2-run-root assembled by start of t2'));
+is_deeply(\@ids, [ sort($aw, $gp->{id}) ], 'the away mirror-leg issue of the mirror and the away guest-paused issue of the guest');
+like(retries($aw)->[0], qr/\Aautomatic retry: mirror t2-run-root assembled by start of t2 \(escalated while it was away\)\z/, 'trail: the automatic retry and its cause');
+is($is->get($aw)->{state}, 'open', 'back to open');
+is($is->get($aw)->{heal}{attempts}, 0, 'fresh attempts');
+for my $i ($rf, $gp2->{id}, $elsewhere->{id}) {
+    is($is->get($i)->{state}, 'needs-human', "$i: a refusal, another guest or another host is left");
+    is(scalar @{ retries($i) }, 0, "$i: no retry");
+}
+HPS::IssueHeal::assembled($is, 'tch-001', ['t2-run-root'], 'runapp', 'x');
+is(scalar @{ retries($aw) }, 1, 'once per event: the same call again retries nothing');
 
 is(HPS::IssueHeal::unreachable({ rc => 1, stderr => "host 'x' did not respond on port 7443 - connection refused\n" }), 1, 'unreachable: did not respond');
 is(HPS::IssueHeal::unreachable({ rc => 1, stderr => "vm-status: boom\n" }), 0, 'a script failing with exit 1 is not unreachable');

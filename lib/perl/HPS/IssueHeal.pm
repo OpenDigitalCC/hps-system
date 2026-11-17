@@ -92,7 +92,19 @@ package HPS::IssueHeal;
 # the storage-up of a host holding one of its legs (retry_portal), or the issue's
 # own host pairing again (its ctrl_exec_paired_at differs from the one recorded;
 # checked every tick). If the fresh attempts escalate again the issue stays until
-# the next return event or a manual retry.
+# the next return event or a manual retry. A third return event is the IPS
+# assembling the mirror: a successful hps-workload start or resume of a VM
+# (assembled(), called from HPS::Workload) retries the away issues that name
+# one of its mirrors (mirror-leg) or the guest (guest-paused), and makes the open
+# or healing mirror-leg issues of those mirrors due at once.
+#
+# A mirror the node does not know (mirror-status exit 3) for a VM the workload
+# records as not running (stopped, suspended, defined, creating) is not a fault:
+# nothing to heal until the guest is started. The outcome is idle: no attempt
+# counted, no escalation, the issue looked at again every DELAYS[-1] seconds, and
+# due at once when a start assembles the mirror. Only a VM recorded running (or
+# with no state recorded), whose node answers without its mirror, is escalated
+# (cause away).
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -328,6 +340,41 @@ sub hosts_back ($self) {
     return $n;
 }
 
+# assembled($issues, $host, \@mirrors, $guest, $why): the IPS assembled the
+# mirrors of a guest on $host (a successful start or resume of the VM). Away
+# mirror-leg issues of those mirrors (or naming no mirror) and away guest-paused
+# issues of the guest get auto_retry with the trail "automatic retry: $why"; open
+# or healing mirror-leg issues of those mirrors are made due now. A refusal, and
+# an escalation made before the cause was recorded, is left. Returns the ids.
+sub assembled ($issues, $host, $mirrors, $guest, $why) {
+    my %m = map { $_ => 1 } @$mirrors;
+    my $short = HPS::Registry::short_name($host);
+    my $now = $issues->now;
+    my @ids;
+    for my $rec ($issues->list) {
+        my $f = $rec->{fields} // {};
+        next unless HPS::Registry::short_name($f->{host} // '') eq $short;
+        my $mine = $rec->{kind} eq 'mirror-leg' ? (!defined $f->{mirror} || $m{ $f->{mirror} })
+                 : $rec->{kind} eq 'guest-paused' ? (($f->{guest} // '') eq $guest)
+                 : 0;
+        next unless $mine;
+        my $done;
+        $issues->update($rec->{id}, sub ($r) {
+            if (is_away($r)) { $done = auto_retry($issues, $r, $now, "$why (escalated while it was away)"); return }
+            return unless $r->{kind} eq 'mirror-leg' && ($r->{state} eq 'open' || $r->{state} eq 'healing');
+            my $h = $r->{heal} //= { attempts => 0 };
+            return if defined $h->{next_at} && $h->{next_at} <= $now;
+            $h->{next_at} = $now;
+            $issues->trail($r, 'retry', $why);
+            $done = 1;
+        });
+        next unless $done;
+        push @ids, $rec->{id};
+        $issues->_log('info', "hps-issue: retry $rec->{id} $rec->{key}: $why, healing now");
+    }
+    return @ids;
+}
+
 # _call($mac, $script, @args): {rc, stdout, stderr}; a runner that dies is rc 1.
 sub _call ($self, $mac, $script, @args) {
     my $r = eval { $self->{runner}->call(mac => $mac, script => $script, args => [@args]) };
@@ -368,7 +415,7 @@ sub workload_disk ($self, $mac, $mirror) {
             for my $d (sort keys %{ $v->{disks} }) {
                 my $disk = $v->{disks}{$d};
                 next unless ref $disk eq 'HASH' && ($disk->{md} // '') eq "/dev/md/$mirror";
-                return { workload => $wl, vm => $vm, specs => [ @{ $disk->{legs} // [] } ] };
+                return { workload => $wl, vm => $vm, vm_state => ($v->{state} // ''), specs => [ @{ $disk->{legs} // [] } ] };
             }
         }
     }
@@ -405,7 +452,13 @@ sub missing_legs ($specs, $stdout, $hint = undef) {
 sub _mirror ($self, $mac, $host, $mirror, $hint) {
     my $st = $self->_call($mac, 'mirror-status', $mirror);
     my $line = result_line($st);
-    # exit 3: neither the sidecar nor the array is on the node, which is what a restart leaves (nodes run from RAM): away
+    # exit 3: neither the sidecar nor the array is on the node, which is what a restart leaves (nodes run from RAM).
+    # A VM the workload records as not running has nothing to heal yet: idle. Otherwise away.
+    if ($st->{rc} == 3) {
+        my $wd = $self->workload_disk($mac, $mirror);
+        return { outcome => 'idle', detail => "mirror-status: $mirror is not on $host and workload $wd->{workload} records VM $wd->{vm} $wd->{vm_state}: not started, nothing to heal until it is (a start retries this)" }
+            if $wd && $wd->{vm_state} =~ /\A(?:stopped|suspended|defined|creating)\z/;
+    }
     return { outcome => 'human', away => 1, detail => "mirror-status: $mirror is not a mirror on $host ($line)" } if $st->{rc} == 3;
     return { outcome => 'failed', detail => "mirror-status $mirror exit $st->{rc}: $line" } if $st->{rc} != 0;
     my ($state) = ($st->{stdout} // '') =~ /^MIRROR \Q$mirror\E (\S+)\s*$/m;
@@ -483,7 +536,7 @@ sub _mirrors ($self, $mac, $host, $f) {
     }
     my @r = map { $self->_mirror($mac, $host, $_, $f->{leg}) } @mirrors;
     my %o = map { $_->{outcome} => 1 } @r;
-    my $outcome = $o{human} ? 'human' : $o{failed} ? 'failed' : $o{healing} ? 'healing' : 'clean';
+    my $outcome = $o{human} ? 'human' : $o{failed} ? 'failed' : $o{healing} ? 'healing' : $o{idle} ? 'idle' : 'clean';
     my @act = grep { defined } map { $_->{action} } @r;
     return { outcome => $outcome, detail => join(' | ', map { $_->{detail} } @r),
         away => ($outcome eq 'human' && !grep({ $_->{outcome} eq 'human' && !$_->{away} } @r)) ? 1 : 0,
@@ -534,6 +587,9 @@ sub heal ($self, $rec) {
         } elsif ($o eq 'healing') {
             $issues->set_state($r, 'healing', $r->{kind} eq 'guest-paused' ? 'resumed; checking that it stays up' : 'resync running');
             $h->{next_at} = $now + CHECK_DELAY;
+        } elsif ($o eq 'idle') {
+            # nothing to heal while the guest is not started: no try spent, a slow look, a start makes it due
+            $h->{next_at} = $now + $DELAYS[-1];
         } elsif ($o eq 'wait' || $o eq 'unreadable') {
             # nothing was tried and no try is spent: looked at again later (the issue stays as it is)
             $h->{next_at} = $now + HPS::GuestHeal::WAIT_DELAY;

@@ -24,6 +24,11 @@ capabilities and removals are called out explicitly.
   `/sys/devices/virtual/block/*/queue/discard_granularity` and `.../zoned` (was `block/md*`), so a guest
   whose disk is a zvol no longer logs two AppArmor denials at every start; md devices are covered by the
   same glob, the Alpine translation passes the lines unchanged. Only those two files, read only.
+- **Fixed** the 17 Nov case after the retry above: `hps-workload start` or `resume` that worked now tells the
+  healer its mirrors are assembled, which retries the `away` issues that name them (or the guest) once and makes
+  open mirror-leg issues of them due at once; and a mirror the node does not know for a VM the workload records as
+  not running (stopped, suspended, defined, creating) no longer escalates to needs-human urgent: it stays open,
+  uncounted, until the guest is started.
 - **Fixed** `hps-storage <host> up` racing the pairing hook's storage-up (or the healer's export): the node
   script `iscsi-export` now treats `already exists in configFS` for the very object it was creating as
   success when listing shows the object as wanted, and a wildcard portal that is already gone as removed;

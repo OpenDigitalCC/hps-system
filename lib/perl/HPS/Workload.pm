@@ -26,6 +26,8 @@ use HPS::Keysafe;
 use HPS::Vxlan ();
 use HPS::Storage;
 use HPS::Metrics ();
+use HPS::IssueHeal ();
+use HPS::Issues ();
 use HPS::Workload::List ();
 use HPS::Workload::Net ();
 
@@ -670,6 +672,21 @@ sub _rec_update ($self, $name, $cb) {
     return;
 }
 
+# _mirrors_assembled($name, $vm, $in, $op): a start or resume of the VM worked, so
+# its mirrors are assembled: the healer's away issues for them are retried and its
+# open ones made due (HPS::IssueHeal::assembled). The VM is up either way: a
+# failure here is a log line, never the verb's.
+sub _mirrors_assembled ($self, $name, $vm, $in, $op) {
+    my @m = map { $_->{mirror} } grep { $_->{mirrored} } @{ $in->{disks} };
+    return unless @m;
+    eval {
+        my $is = $self->{issues} //= HPS::Issues->new(registry => $self->{registry}, logger => $self->{logger});
+        HPS::IssueHeal::assembled($is, $vm->{compute}, \@m, $vm->{name}, "mirror " . join(', ', @m) . " assembled by $op of $name");
+        1;
+    } or $self->_log('warning', "$op $name: the healer was not told the mirrors are assembled: " . (ref $@ ? $@->message : $@ =~ s/\s+\z//r));
+    return;
+}
+
 # The workload's state from its VMs: one shared state, else 'partial'.
 sub _state_of ($rec) {
     my %s = map { $_->{state} => 1 } values %{ $rec->{vms} };
@@ -1044,6 +1061,7 @@ sub _steps_start ($self, $def, %a) {
                 @{ $r->{vms}{ $vm->{name} } }{qw(state last_owner started_at)} = ('running', $host, $self->_stamp);
                 $r->{state} = _state_of($r);
             });
+            $self->_mirrors_assembled($n, $vm, $in, 'start');
         });
     }
     return @s;
@@ -1143,6 +1161,7 @@ sub _steps_resume ($self, $def, %a) {
                 delete @$v{qw(state_file saved_at size_bytes)};
                 $x->{state} = _state_of($x);
             });
+            $self->_mirrors_assembled($n, $vm, $in, 'resume');
         });
     }
     return @s;
