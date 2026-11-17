@@ -29,6 +29,10 @@ capabilities and removals are called out explicitly.
   networkd active is unchanged; NetworkManager active gets a conf.d section of this boot for the bridges and
   VLAN devices it makes (reloaded before the first is made, plus `managed no` at once) and no networkctl; neither
   active writes the networkd files for a later networkd and reloads nothing.
+- **Fixed** a failed `net-bridge-ensure` at boot was logged as `exited N (continuing)` and not counted, so `init`
+  reported success with a network missing. It is now a failed role step like the others (the boot goes on, `init`
+  ends 1 with `a role step failed: bridges`, the IPS log has it). And a refusal on one network no longer stops the
+  rest: each network is checked and built on its own, every failure is named, the exit is 3 or 1.
 
 ## Healer retries, storage-up, AppArmor reads (2026-11-17)
 

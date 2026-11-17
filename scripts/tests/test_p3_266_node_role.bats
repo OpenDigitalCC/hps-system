@@ -194,6 +194,8 @@ extract_bundle() {
   for s in lib/hps-time actions/host-reserve-apply actions/net-bridge-ensure; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\n' "${s##*/}" > "$TEST_DIR/bundle/$s"
   done
+  # the bridges: FAIL_BRIDGES=<exit code> makes the stand-in fail as net-bridge-ensure does when a network is refused
+  printf '#!/bin/bash\necho "net-bridge-ensure $*" >> "$CALLS"\n[[ -z "${FAIL_BRIDGES:-}" ]] || { echo "[net-bridge-ensure] FAILED: 1 of 2 network(s) not built: fab; built: prov" >&2; exit "$FAIL_BRIDGES"; }\n' > "$TEST_DIR/bundle/actions/net-bridge-ensure"
   # the initiator name is the FQDN that pairing set
   printf '#!/bin/bash\necho "hps-iscsi-name $(hostname)" >> "$CALLS"\nmkdir -p "$HPS_RUN_DIR"\necho InitiatorName=iqn.test > "$HPS_RUN_DIR/initiatorname.iscsi"\n' > "$TEST_DIR/bundle/lib/hps-iscsi-name"
 }
@@ -458,6 +460,24 @@ EOS
   grep -q 'systemctl start libvirtd.service' "$CALLS"
   grep -q 'systemctl start iscsid.service' "$CALLS"
   grep -q 'message=error: role step failed: om3' "$CALLS"
+}
+
+@test "a failed net-bridge-ensure is a failed role step: said, counted, init ends 1 naming 'bridges', the IPS log has it; the pairing and the rest of the role still run" {
+  FAIL_BRIDGES=3 run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"role step failed (3): bridges"* ]]
+  [[ "$output" == *"a role step failed: bridges"* ]]
+  [[ "$output" != *"(continuing)"* ]]
+  grep -q 'message=error: role step failed: bridges' "$CALLS"
+  grep -q '^hps-pair' "$CALLS"
+  grep -q 'systemctl start opensvc-daemon.service' "$CALLS"
+  grep -q 'systemctl start hps-shutdown-storage.service' "$CALLS"
+}
+
+@test "a successful net-bridge-ensure fails nothing" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"role step failed"* ]]
 }
 
 @test "a package the role lacks is named, not found by the first action that needs it" {

@@ -359,7 +359,7 @@ those images start as units travel in the bundle as `lib/*`. This is plan step 3
 | | host reserve | `actions/host-reserve-apply`, the allowlisted script itself: CPU, memory and IO kept for the host, the ZFS ARC cap, `min_free_kbytes` |
 | | storage (SCH) | `zfs` and the LIO modules, `/etc/target` for targetcli's saved configuration, port 3260 in the firewall |
 | | compute (TCH) | KVM module of the CPU vendor, `vhost_net`, `8021q`, `bridge`, `raid1`, `iscsi_tcp`; AppArmor (`role_apparmor`, "AppArmor"); the user `qemu-libvirtd`; libvirt's `qemu.conf`; the UEFI firmware linked into `/run/libvirt/nix-ovmf`; `mdadm.conf`; the units `virtlogd` and `libvirtd` |
-| | bridges | `actions/net-bridge-ensure`, once, so they exist before any workload |
+| | bridges | `actions/net-bridge-ensure`, once, so they exist before any workload; its failure is a failed role step (below) |
 | | om3 | the unit `opensvc-daemon`; ports 1215 and 10000; the group `opensvc` |
 | | monitoring | the plugin directory, the link to `nagios-check` and `checks.conf` (`role_monitor`, "Monitoring"); no unit |
 | | power-off | the unit `hps-shutdown-storage`: guests, mirrors, targets, sessions and pools stop in that order while everything they need is still up |
@@ -495,7 +495,12 @@ The other networks' bridges
   not the boot bridge, which NetworkManager made and manages), written and reloaded before the first
   device is made, and `nmcli device set <dev> managed no` for each that exists. Neither active: the
   networkd files are written for a networkd that starts later, nothing is reloaded, and the log says
-  so. A device made with `ip` that NetworkManager did not create is not given DHCP by default (its
+  so. The networks are taken in the host's `nets` order, each on its own: one the layout does not
+  define, or that cannot be built, is named and skipped, the others are built anyway, and the exit is
+  3 (a refusal) or 1 with a last line `FAILED: n of m network(s) not built: ...`. At boot that exit
+  fails the `bridges` role step: the boot goes on, `init` ends 1 with `a role step failed: bridges`,
+  and the IPS log has `error: role step failed: bridges`, as for any role step. A device made with
+  `ip` that NetworkManager did not create is not given DHCP by default (its
   stock profile is a wired one; a bridge matches no profile), but whether it is left unmanaged or
   "external" is NetworkManager's own choice and not documented as stable, hence the explicit section.
 

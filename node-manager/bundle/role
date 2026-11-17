@@ -182,8 +182,10 @@ role_reserve() {
 # The bridges of the networks attached to this host: net-bridge-ensure, once, so
 # that they exist before any workload; later runs go through the agent.
 role_bridges() {
-  run env HPS_CMDLINE="$HPS_CMDLINE" bash "$HERE/actions/net-bridge-ensure" \
-    || log "net-bridge-ensure exited $? (continuing)"
+  # a failure here is a failed role step (role_try says it, counts it and init ends non-zero naming
+  # it): a node with a network missing is not a node that booted well. net-bridge-ensure builds
+  # the networks it can and names each one it cannot; its exit is what fails the step.
+  run env HPS_CMDLINE="$HPS_CMDLINE" bash "$HERE/actions/net-bridge-ensure"
 }
 
 # om3: membership, health and local service management (nix/modules/hps-opensvc.nix).

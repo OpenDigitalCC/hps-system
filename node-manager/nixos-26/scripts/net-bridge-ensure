@@ -65,8 +65,12 @@
 #
 # Exit: 0 done (also: nothing attached), 1 a command failed, 2 usage,
 #       3 refused (network not in the layout, layout missing, name clash, ...).
-# Nothing is changed when a refusal is possible: every attached network is
-# checked against the layout before the first ip command.
+# The networks are taken in the host's order, each on its own: every attached
+# network is checked against the layout before the first ip command, one that is
+# refused (or whose build fails) is named in the log and skipped, the others are
+# built anyway, and the exit is 3 when any was refused, else 1 when any failed,
+# with a last line "FAILED: n of m network(s) not built: ...". Nothing at all is
+# changed when the layout, the host's list or the boot NIC cannot be had.
 #
 # Overrides for tests: HPS_CMDLINE (file), HPS_NETWORK_DIR, HPS_NM_CONF_DIR.
 
@@ -515,7 +519,9 @@ ensure_net() {
 }
 
 main() {
-  local name
+  local name r
+  local -a ok=() built=() failed=()
+  local worst=0
   if [[ $# -ne 0 ]]; then
     log "takes no arguments"
     exit 2
@@ -528,13 +534,28 @@ main() {
   load_layout
   detect_manager
   discover_boot_nic
+  # Every network is dealt with on its own: one that is refused (or fails) is named and skipped, the
+  # others are still built, and the exit says that something failed.
   for name in "${NETS[@]}"; do
-    check_net "$name"
+    set +e
+    (
+      set -e
+      check_net "$name"
+    )
+    r=$?
+    set -e
+    if ((r == 0)); then
+      ok+=("$name")
+    else
+      failed+=("$name")
+      log "network '$name' is NOT built (check refused it, exit $r)"
+      if ((worst != 3)); then worst=$r; fi
+    fi
   done
   if [[ $NM_ACTIVE -eq 0 || $NETWORKD_ACTIVE -eq 1 ]]; then
     # systemd-networkd active, or no manager at all (the files wait for a networkd that starts later)
     mkdir -p "$HPS_NETWORK_DIR"
-    for name in "${NETS[@]}"; do
+    for name in "${ok[@]}"; do
       write_unmanaged_for "$name"
     done
     reload_networkd
@@ -543,18 +564,35 @@ main() {
     fi
   fi
   if [[ $NM_ACTIVE -eq 1 ]]; then
-    for name in "${NETS[@]}"; do
+    for name in "${ok[@]}"; do
       nm_collect "$name"
     done
     nm_write_conf
     nm_reload
     log "NetworkManager is the network manager: the bridges and VLAN devices made here are set unmanaged for it (${NM_NAMES[*]:-none})"
   fi
-  for name in "${NETS[@]}"; do
-    ensure_net "$name"
+  for name in "${ok[@]}"; do
+    set +e
+    (
+      set -e
+      ensure_net "$name"
+    )
+    r=$?
+    set -e
+    if ((r == 0)); then
+      built+=("$name")
+    else
+      failed+=("$name")
+      log "network '$name' is NOT built (exit $r)"
+      if ((worst != 3)); then worst=$r; fi
+    fi
   done
   if [[ $NM_ACTIVE -eq 1 ]]; then
     nm_set_unmanaged
+  fi
+  if ((${#failed[@]} > 0)); then
+    log "FAILED: ${#failed[@]} of ${#NETS[@]} network(s) not built: ${failed[*]}; built: ${built[*]:-none}"
+    exit "$worst"
   fi
 }
 

@@ -226,14 +226,53 @@ ip_changes() {
   [ -z "$(ip_changes)" ]
 }
 
-@test "a network not in the layout is refused before any change, even after valid ones" {
-  attach '["odoo","nosuch"]'
+@test "a network not in the layout is refused and named; the valid ones, before it and after it, are still built" {
+  attach '["odoo","nosuch","flat"]'
   run "$SCRIPT"
   [ "$status" -eq 3 ]
   [[ "$output" == *"network 'nosuch' is not in the network layout"* ]]
-  [ -z "$(ip_changes)" ]
-  [ ! -e "$T/links/br-odoo" ]
-  [ -z "$(ls "$T/net")" ]
+  [[ "$output" == *"network 'nosuch' is NOT built"* ]]
+  [[ "$output" == *"FAILED: 1 of 3 network(s) not built: nosuch; built: odoo flat"* ]]
+  [ -d "$T/links/br-odoo" ]
+  [ -d "$T/links/br-flat" ]
+  [ "$(cat "$T/links/eth0.40/master")" = "br-odoo" ]
+  # the refused one has no file and no bridge
+  [ ! -e "$T/net/05-hps-nosuch.network" ]
+  [ -f "$T/net/05-hps-br-odoo.network" ] && [ -f "$T/net/05-hps-br-flat.network" ]
+}
+
+@test "a refusal on the FIRST network (the host's nets order) no longer stops the rest" {
+  attach '["nosuch","odoo","bad","flat"]'
+  run "$SCRIPT"
+  [ "$status" -eq 3 ]
+  [ -d "$T/links/br-odoo" ]
+  [ -d "$T/links/br-flat" ]
+  [ ! -e "$T/links/br-bad" ]
+  [[ "$output" == *"FAILED: 2 of 4 network(s) not built: nosuch bad; built: odoo flat"* ]]
+}
+
+@test "a network whose build fails (an interface of that name that is not a bridge) is named and the others are built; every failure is reported" {
+  attach '["odoo","flat","db"]'
+  mkdir -p "$T/links/br-odoo"
+  echo dummy > "$T/links/br-odoo/kind"
+  mkdir -p "$T/links/br-db"
+  echo dummy > "$T/links/br-db/kind"
+  run "$SCRIPT"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"interface br-odoo exists and is a 'dummy' link, not a bridge"* ]]
+  [[ "$output" == *"interface br-db exists and is a 'dummy' link, not a bridge"* ]]
+  [[ "$output" == *"FAILED: 2 of 3 network(s) not built: odoo db; built: flat"* ]]
+  [ -d "$T/links/br-flat" ]
+  [ "$(cat "$T/links/br-flat/state")" = "up" ]
+}
+
+@test "ip failing for every network: each one is named, the exit is 1" {
+  attach '["odoo","flat"]'
+  FAKE_IP_FAIL=1 run "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"network 'odoo' is NOT built"* ]]
+  [[ "$output" == *"network 'flat' is NOT built"* ]]
+  [[ "$output" == *"FAILED: 2 of 2 network(s) not built: odoo flat; built: none"* ]]
 }
 
 @test "attached networks with no layout key are refused" {
