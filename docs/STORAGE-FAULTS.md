@@ -189,6 +189,20 @@ To prove on a node (written without one; the lab evidence is the hand recovery o
 
 `hps-issues list` shows the issue; `hps-workload resume-paused <name>` is the manual step, and `hps-issues retry <id>` puts a needs-human issue back for the healer. `hps-workload stop` of a paused guest: `vm-stop` refuses it (exit 3) without `--force`, naming `resume-paused` and `--force`, because a shutdown request cannot be acted on by a frozen guest and forcing it silently would power it off; with `--force` it destroys the guest at once (no graceful wait). A stop with a clean shutdown is `resume-paused` first, then `stop`.
 
+## Escalated while a host was away
+
+The healer records why an issue went to needs-human, in `heal.cause`:
+
+`away`
+:   The heal was impossible because a host was away: a mirror-leg issue whose compute node answered again with no mirror at all (`mirror-status` exit 3: the node runs from RAM and a restart removes the mirror's record), or a guest-paused issue given up after 6 attempts that were all the node not answering.
+
+`refusal`
+:   Anything a person must judge: `DIVERGED`, no workload record with that mirror, an operator's pause, a workload recorded stopped or suspended, a refusal for the disks, an unknown host. An issue escalated before this was recorded has no cause and counts as a refusal.
+
+An `away` issue gets its attempts again, once per return event, with the same effect as `hps-issues retry` (state `open`, attempts 0, due at once) and a trail entry `retry` reading `automatic retry: <cause>`. The return events are the end of `hps-storage <host> up` for a host with a leg of the issue (the same event that makes an open issue due at once), and the issue's own host pairing again (its `ctrl_exec_paired_at` differs from the value recorded at the escalation; checked every tick). If the fresh attempts fail the same way the issue escalates again and waits for the next return event or for `hps-issues retry`: there is no loop. A `refusal` issue is never retried by an event.
+
+Not covered: `hps-workload start` assembling the mirror on a node that has been back for a while is not a return event, so an issue that escalated again after the last event waits for the operator.
+
 ## What needs a node image
 
 `check_vms`, `vm-resume`, `vm-status` (the `PAUSED` line), `vm-stop` (the refusal) and the allowlist in `nix/modules/hps-ctrl-exec.nix` are node-side: they take effect at a node's next boot of the new image. Until then the node prints no `paused` figure, so no issue opens; an issue filed by hand (`hps-issues open --kind guest-paused ...`) finds no reason line from `vm-status` and goes to needs-human rather than being resumed. The IPS side (`hps-issue-watch`, `hps-workload resume-paused`) works at once; `resume-paused` on a node without `vm-resume` fails (exit 1) with the node's refusal.

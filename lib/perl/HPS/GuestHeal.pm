@@ -18,7 +18,10 @@ package HPS::GuestHeal;
 #               drain key): reported, never a resume
 #   failed      a try that did not work (the disks are not healthy yet, the node
 #               did not answer, the guest paused again); retried by the backoff,
-#               and after MAX_TRIES escalated to needs-human by the caller
+#               and after MAX_TRIES escalated to needs-human by the caller; a failed
+#               try carries away => 1 when the node did not answer (HPS::IssueHeal::
+#               unreachable): an issue given up with no other kind of failure is
+#               cause away (retried when its host pairs again), else refusal
 #   human       a decision for a person: paused by an operator or any other reason
 #               than an I/O error, the workload records the VM stopped or
 #               suspended, the pause reason cannot be read, the host is unknown
@@ -136,7 +139,7 @@ sub attempt ($heal, $rec) {
     my $s = $heal->_call($mac, 'vm-status', $guest);
     return { outcome => 'clean', set_fields => \%set, by => "vm-status: $guest is not defined on $host",
         detail => "vm-status: $guest is not defined on $host (the node restarted)", stopped => 1 } if $s->{rc} == 4;
-    return { outcome => 'failed', set_fields => \%set, detail => "vm-status $guest exit $s->{rc}: " . HPS::IssueHeal::result_line($s) } if $s->{rc} != 0;
+    return { outcome => 'failed', away => HPS::IssueHeal::unreachable($s), set_fields => \%set, detail => "vm-status $guest exit $s->{rc}: " . HPS::IssueHeal::result_line($s) } if $s->{rc} != 0;
     my $st = parse_status($s->{stdout}, $guest)
         or return { outcome => 'failed', set_fields => \%set, detail => "vm-status $guest printed no VM line" };
     my $h = $rec->{heal} // {};
@@ -181,7 +184,7 @@ sub attempt ($heal, $rec) {
         return { outcome => 'failed', set_fields => \%set, attempted => 1, detail => "$d ($code: " . ($why // $line) . ')' };
     }
     return { outcome => 'clean', set_fields => \%set, by => "vm-resume: $guest is not defined on $host", detail => $d, stopped => 1 } if $r->{rc} == 4;
-    return { outcome => 'failed', set_fields => \%set, attempted => 1, detail => $d };
+    return { outcome => 'failed', away => HPS::IssueHeal::unreachable($r), set_fields => \%set, attempted => 1, detail => $d };
 }
 
 # reassemble($heal, $mac, $guest, $set, $detail): vm-resume refused because the kernel

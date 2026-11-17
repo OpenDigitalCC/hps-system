@@ -79,6 +79,20 @@ package HPS::IssueHeal;
 # portal is due at once (heal.next_at = now; attempts unchanged), with a trail
 # entry "retry storage <portal> back". The rejoin then waits for the healer's
 # next tick, not for the rest of a backoff step of up to 15 minutes.
+#
+# Away, then back (escalated for unreachability): an issue that went to
+# needs-human because the heal was impossible while a host was away (the node
+# answered but had lost its mirror with its restart: mirror-status exit 3; a
+# paused guest whose every failed try was the node not answering) records
+# heal.cause = away and the host's ctrl_exec_paired_at at that time. Any other
+# escalation records heal.cause = refusal (DIVERGED, no workload record, a pause
+# an operator made, a refusal for the disks): a person judges those and nothing
+# here retries them. An away issue gets its attempts again (as hps-issues retry:
+# attempts 0, open, due now; trail "retry" with the cause) once per return event:
+# the storage-up of a host holding one of its legs (retry_portal), or the issue's
+# own host pairing again (its ctrl_exec_paired_at differs from the one recorded;
+# checked every tick). If the fresh attempts escalate again the issue stays until
+# the next return event or a manual retry.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -118,6 +132,7 @@ sub backoff ($n) { return $DELAYS[ $n < 1 ? 0 : $n > @DELAYS ? $#DELAYS : $n - 1
 sub tick ($self) {
     my $n = 0;
     my $issues = $self->{issues};
+    $n += $self->hosts_back;
     for my $rec ($issues->list) {
         if ($rec->{kind} eq 'om3-hb' && $rec->{state} ne 'resolved') {
             $n += $self->om3_check($rec);
@@ -228,17 +243,23 @@ sub leg_on_portal ($self, $rec, $ip) {
 
 # retry_portal($portal): every open or healing mirror-leg issue with a leg on the
 # portal is due now; trail "retry storage <portal> back". An issue already due
-# is left as it is. Returns the ids made due.
+# is left as it is. A needs-human one whose cause is away (see the head of this
+# file) is retried once (auto_retry); one escalated for a refusal is left. Returns
+# the ids made due.
 sub retry_portal ($self, $portal) {
     my $ip = _portal_ip($portal);
     my $issues = $self->{issues};
     my @ids;
     for my $rec ($issues->list) {
-        next unless $rec->{kind} eq 'mirror-leg' && ($rec->{state} eq 'open' || $rec->{state} eq 'healing');
+        next unless $rec->{kind} eq 'mirror-leg' && ($rec->{state} eq 'open' || $rec->{state} eq 'healing' || is_away($rec));
         next unless $self->leg_on_portal($rec, $ip);
         my $now = $self->_now;
         my $done;
         $issues->update($rec->{id}, sub ($r) {
+            if (is_away($r)) {
+                $done = auto_retry($issues, $r, $now, "storage $ip back (escalated while it was away)");
+                return;
+            }
             return unless $r->{state} eq 'open' || $r->{state} eq 'healing';
             my $h = $r->{heal} //= { attempts => 0 };
             return if defined $h->{next_at} && $h->{next_at} <= $now;
@@ -251,6 +272,60 @@ sub retry_portal ($self, $portal) {
         $issues->_log('info', "hps-issue: retry $rec->{id} $rec->{key}: storage $ip back, healing now");
     }
     return @ids;
+}
+
+# is_away($rec): true for a needs-human issue escalated only because the heal was
+# impossible while a host was away (heal.cause eq 'away'). Every other escalation,
+# and one made before the cause was recorded, is a decision for a person.
+sub is_away ($rec) {
+    return ($rec->{state} // '') eq 'needs-human' && ref $rec->{heal} eq 'HASH' && ($rec->{heal}{cause} // '') eq 'away' ? 1 : 0;
+}
+
+# unreachable($r): true when a runner result says the node did not answer (the
+# dispatcher's own words, or the runner itself failing) as against a script that
+# ran and refused or failed.
+sub unreachable ($r) {
+    return 0 unless ($r->{rc} // 0) == 1;
+    return ($r->{stderr} // '') =~ /\bis unreachable\b|did not respond|no route to host|\brunner: |cannot run / ? 1 : 0;
+}
+
+# auto_retry($issues, $rec, $now, $why): in an update callback, an away issue back
+# to open with fresh attempts, due now, as hps-issues retry does; the trail names
+# the automatic retry and its cause. Returns 1.
+sub auto_retry ($issues, $r, $now, $why) {
+    $issues->trail($r, 'retry', "automatic retry: $why");
+    $issues->set_state($r, 'open', 'back to open for an automatic retry');
+    $r->{heal} = { attempts => 0, next_at => $now };
+    return 1;
+}
+
+# paired_at($host): the host's ctrl_exec_paired_at ('' when it is not paired or
+# the registry cannot say).
+sub paired_at ($self, $host) {
+    my $mac = $self->find_host($host) // return '';
+    return eval { $self->_reg->host_get($mac, 'ctrl_exec_paired_at') } // '';
+}
+
+# hosts_back(): every away issue whose own host paired again since the escalation
+# is retried once. Returns the number retried.
+sub hosts_back ($self) {
+    my $issues = $self->{issues};
+    my $n = 0;
+    for my $rec ($issues->list) {
+        next unless is_away($rec);
+        my $host = ($rec->{fields} // {})->{host} // '';
+        my $now = $self->paired_at($host);
+        next unless length $now && $now ne ($rec->{heal}{away_pair} // '');
+        my $done;
+        $issues->update($rec->{id}, sub ($r) {
+            return unless is_away($r);
+            $done = auto_retry($issues, $r, $self->_now, "host $host paired again (escalated while it was away)");
+        });
+        next unless $done;
+        $n++;
+        $issues->_log('info', "hps-issue: retry $rec->{id} $rec->{key}: host $host paired again, healing now");
+    }
+    return $n;
 }
 
 # _call($mac, $script, @args): {rc, stdout, stderr}; a runner that dies is rc 1.
@@ -330,7 +405,8 @@ sub missing_legs ($specs, $stdout, $hint = undef) {
 sub _mirror ($self, $mac, $host, $mirror, $hint) {
     my $st = $self->_call($mac, 'mirror-status', $mirror);
     my $line = result_line($st);
-    return { outcome => 'human', detail => "mirror-status: $mirror is not a mirror on $host ($line)" } if $st->{rc} == 3;
+    # exit 3: neither the sidecar nor the array is on the node, which is what a restart leaves (nodes run from RAM): away
+    return { outcome => 'human', away => 1, detail => "mirror-status: $mirror is not a mirror on $host ($line)" } if $st->{rc} == 3;
     return { outcome => 'failed', detail => "mirror-status $mirror exit $st->{rc}: $line" } if $st->{rc} != 0;
     my ($state) = ($st->{stdout} // '') =~ /^MIRROR \Q$mirror\E (\S+)\s*$/m;
     $state //= 'unknown';
@@ -410,6 +486,7 @@ sub _mirrors ($self, $mac, $host, $f) {
     my $outcome = $o{human} ? 'human' : $o{failed} ? 'failed' : $o{healing} ? 'healing' : 'clean';
     my @act = grep { defined } map { $_->{action} } @r;
     return { outcome => $outcome, detail => join(' | ', map { $_->{detail} } @r),
+        away => ($outcome eq 'human' && !grep({ $_->{outcome} eq 'human' && !$_->{away} } @r)) ? 1 : 0,
         attempted => (grep { $_->{attempted} } @r) ? 1 : 0, by => 'mirror-status clean',
         (@act ? (action => join('; ', @act)) : ()) };
 }
@@ -462,6 +539,7 @@ sub heal ($self, $rec) {
             $h->{next_at} = $now + HPS::GuestHeal::WAIT_DELAY;
         } elsif ($o eq 'human') {
             $issues->set_state($r, 'needs-human', $res->{detail});
+            $self->_cause($r, $h, $res->{away} ? 'away' : 'refusal');
             if ($r->{severity} ne 'urgent') {
                 $r->{severity} = 'urgent';
                 $issues->trail($r, 'escalated', 'needs a human');
@@ -469,12 +547,14 @@ sub heal ($self, $rec) {
             delete $h->{next_at};
         } else {
             $issues->set_state($r, 'open', 'back to open: not healed');
+            $h->{refused}++ unless $res->{away};    # a failed try that was not the node being away
             my $wait = backoff($h->{attempts});
             $h->{next_at} = $now + $wait;
             if ($r->{kind} eq 'guest-paused' && $h->{attempts} >= HPS::GuestHeal::MAX_TRIES) {
                 # bounded: the guest stays paused, so a person has to decide (the trail holds every refusal)
                 $issues->set_state($r, 'needs-human', "gave up after $h->{attempts} attempts; the last: $res->{detail}");
                 $r->{severity} = 'urgent';
+                $self->_cause($r, $h, $h->{refused} ? 'refusal' : 'away');
                 $issues->trail($r, 'escalated', "$h->{attempts} attempts to resume did not work");
                 delete $h->{next_at};
             }
@@ -499,6 +579,15 @@ sub heal ($self, $rec) {
         else                                  { $issues->_log('info', $text) }
     }
     return $res;
+}
+
+# _cause($rec, $heal, $cause): what the escalation to needs-human was for (away or
+# refusal), and the host's pairing time to compare a return with.
+sub _cause ($self, $r, $h, $cause) {
+    $h->{cause} = $cause;
+    $h->{away_pair} = $self->paired_at(($r->{fields} // {})->{host} // '') if $cause eq 'away';
+    delete $h->{away_pair} if $cause ne 'away';
+    return;
 }
 
 # _pool_resolved($rec, $res): after a zfs-vdev issue resolved, the zfs-pool issue

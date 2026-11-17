@@ -12,6 +12,15 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Healer retries, storage-up, AppArmor reads (2026-11-17)
+
+- **Fixed** an issue that went to needs-human only because a host was away is tried again when the host
+  is back: the healer records why it escalated (`heal.cause`, `away` or `refusal`); an `away` issue gets
+  its attempts again, once, when the storage-up of a host holding one of its legs finishes or when its own
+  host pairs again, with the cause in the trail. A refusal (`DIVERGED`, no workload record, an operator's
+  pause) is never retried automatically. Seen 17 Nov: issue 20261117-016 stayed stuck for 17 minutes after
+  the nodes were back.
+
 ## A VM that will not start: where its storage is, why, the last errors (2026-11-17)
 
 - **Added** `hps-workload report <name> [--vm <vm>] [--no-probe] [--json]`: per VM, on one screen,
