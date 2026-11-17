@@ -148,7 +148,7 @@ repo() {
  "targetcli-fb":"/nix/store/11111111111111111111111111111111-targetcli-fb-3.0.2",
  "mdadm":"/nix/store/22222222222222222222222222222222-mdadm-4.4",
  "libvirt":"/nix/store/33333333333333333333333333333333-libvirt-12.2.0",
- "qemu-host-cpu-only":"/nix/store/44444444444444444444444444444444-qemu-host-cpu-only-10.2.4",
+ "qemu-headless":"/nix/store/44444444444444444444444444444444-qemu-host-cpu-only-headless-10.2.4",
  "open-iscsi":"/nix/store/55555555555555555555555555555555-open-iscsi-2.1.13",
  "jq":"/nix/store/66666666666666666666666666666666-jq-1.8.2-bin",
  "smartmontools":"/nix/store/77777777777777777777777777777777-smartmontools-7.5",
@@ -167,7 +167,7 @@ EOF
   run node_role_packages x86_64:nixos:26.05 TCH "$ROOT" "$TEST_DIR/res"
   [ "$status" -eq 0 ]
   [[ "$output" == *"-ctrl-exec-agent-0.14.7"* ]]
-  [[ "$output" == *"-libvirt-12.2.0"* && "$output" == *"-qemu-host-cpu-only-"* ]]
+  [[ "$output" == *"-libvirt-12.2.0"* && "$output" == *"-qemu-host-cpu-only-headless-"* ]]
   [[ "$output" != *"targetcli"* ]]
   [[ "$output" == *"-tcpdump-"* && "$output" == *"-om3-"* && "$output" == *"-jq-"* ]]
   [[ "$output" != *"smartmontools"* && "$output" != *"-xxd-"* ]]

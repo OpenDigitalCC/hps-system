@@ -178,7 +178,7 @@ the executor is a file in the package.
 ```
 *:   ctrl-exec-agent
 SCH: targetcli-fb mdadm smartmontools xxd jq om3 nagios-check hps-nagios-plugins
-TCH: libvirt qemu-host-cpu-only open-iscsi mdadm tcpdump jq om3 apparmor-parser apparmor-profiles nagios-check hps-nagios-plugins
+TCH: libvirt qemu-headless open-iscsi mdadm tcpdump jq om3 apparmor-parser apparmor-profiles nagios-check hps-nagios-plugins
 ```
 
 A role is a word of the host's registry `TYPE` (`SCH,TCH` gets both lines);
@@ -398,9 +398,12 @@ nor `TCH` gets the agent and nothing else.
 
 - **`hps-net`.** The stock starter's own DHCP serves the boot NIC; a second NIC on a
   foreign LAN is not made unmanaged. Nothing in step 3 uses a second NIC.
-- **Headless QEMU** is plan step 5. `qemu-host-cpu-only` is the QEMU the repository
-  already has (its closure is 330 store paths and 1,487 MiB unpacked, with the GTK,
-  SDL, PipeWire and ffmpeg libraries a headless guest never loads). A node keeps
+- **Headless QEMU** is plan step 5. The compute role names `qemu-headless`, a local
+  package (`lib/starter/nixos.packages`; the stock `qemu-host-cpu-only` it replaces
+  has a closure of 330 store paths and 1,487 MiB unpacked, with the GTK, SDL,
+  PipeWire and ffmpeg libraries a headless guest never loads; libvirt's own closure
+  holds no QEMU, so the stock one is not fetched). Whether a node's memory falls is
+  measured on a nested node (`plans/step5`); the figures below are the stock QEMU's. A node keeps
   its added packages in RAM (the overlay on the starter's store): the `TCH` set
   measured 1,277 MiB of it in the step 1 check (273 paths the starter lacks), and
   step 3 adds `tcpdump` and `jq` and om3 (96 MiB) on top. A 6,144 MiB node

@@ -506,10 +506,17 @@ EOS
   ! grep -E '^[a-z]' "$ROOT/lib/starter/nixos.packages" | grep -vE '^[A-Za-z0-9][A-Za-z0-9._+-]*( [a-z]+| /nix/store/[0-9a-z]{32}-[A-Za-z0-9._+-]+)?$'
 }
 
+@test "the compute role installs the headless QEMU by store path, not the stock one" {
+  grep -qE '^qemu-headless /nix/store/[0-9a-z]{32}-qemu-host-cpu-only-headless-10\.2\.4$' "$ROOT/lib/starter/nixos.packages"
+  ! grep -qE '^qemu-host-cpu-only( |$)' "$ROOT/lib/starter/nixos.packages"
+  grep -qE '^TCH:.* qemu-headless( |$)' "$ROOT/lib/starter/nixos.roles"
+  ! grep -qE '^[^#]*qemu-host-cpu-only' "$ROOT/lib/starter/nixos.roles"
+}
+
 @test "the programs the storage and compute scripts call are all in the starter or in a role's packages" {
   # the programs a script calls that the starter (a NixOS installer image) does not have must come from a role line
   have="$(sed 's/#.*//' "$ROOT/lib/starter/nixos.packages" | awk 'NF {print $1}')"
-  for want in "jq jq" "smartctl smartmontools" "xxd xxd" "tcpdump tcpdump" "targetcli targetcli-fb" "iscsiadm open-iscsi" "virsh libvirt" "qemu-img qemu-host-cpu-only" "om om3" "mdadm mdadm"; do
+  for want in "jq jq" "smartctl smartmontools" "xxd xxd" "tcpdump tcpdump" "targetcli targetcli-fb" "iscsiadm open-iscsi" "virsh libvirt" "qemu-img qemu-headless" "om om3" "mdadm mdadm"; do
     pkg="${want#* }"
     printf '%s\n' "$have" | grep -qx "$pkg" || { echo "no package $pkg for ${want%% *}"; return 1; }
   done

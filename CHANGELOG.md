@@ -29,6 +29,11 @@ capabilities and removals are called out explicitly.
   success when listing shows the object as wanted, and a wildcard portal that is already gone as removed;
   every other failure is still an error. Seen 17 Nov: a manual `up` exited 1 with `This NetworkPortal
   already exists in configFS` although the export had been made.
+## Headless QEMU for the NixOS compute role (2026-11-17)
+
+- **Changed** the NixOS `TCH` role installs `qemu-headless` (a local package, store path in
+  `lib/starter/nixos.packages`) instead of the stock `qemu-host-cpu-only`; the stock QEMU
+  leaves the package list. To be measured on a nested node before it stays.
 
 ## A VM that will not start: where its storage is, why, the last errors (2026-11-17)
 

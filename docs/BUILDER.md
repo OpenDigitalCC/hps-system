@@ -196,7 +196,9 @@ capability either, so the apk carries none.
 audio, SPICE, USB redirection, smartcard, curses and the manual off (VNC, iSCSI,
 io_uring and the guest agent stay). Closure on the builder 2026-11-17: `qemu-host-cpu-only`
 1,558,838,312 bytes (1,486.6 MiB), `qemu-headless` 578,369,480 bytes (551.6 MiB). The
-package list is not switched to it; the owner decides after a node measurement.
+compute role names it (`qemu-headless` in `lib/starter/nixos.packages`, a local
+package: `hps-starter add-local nixos` with its store path); the stock
+`qemu-host-cpu-only` is no longer in the list. A node measurement decides whether it stays.
 
 **Alpine libvirt with the AppArmor driver** is the one package that needs the Alpine
 chroot below: it has to be built from Alpine's own `APKBUILD`, which needs root
