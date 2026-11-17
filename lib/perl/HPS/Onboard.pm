@@ -7,8 +7,12 @@ no warnings 'experimental::signatures';
 
 use JSON::PP ();
 use POSIX ();
+use Cwd ();
+use File::Basename ();
 use HPS::Registry;
 use HPS::Pins;
+use HPS::Starter ();
+use HPS::Keysafe ();
 
 package HPS::Onboard::Error {
     # kind: usage (2), refused (3), notfound (4), failed (1)
@@ -350,6 +354,179 @@ sub repin ($self, $mac, $a) {
     $reg->host_set($m, 'system_pin',  $pin);
     $reg->host_set($m, 'repinned_at', $reg->timestamp);
     return { mac => $m, from => $old, to => $pin };
+}
+
+#--- boot mode: pinned image or stock starter ------------------------------------
+# boot_mode($mac, {mode => 'starter'|'pinned', os => ID, pin => PIN, dry_run => 0|1}):
+# switch an assigned host between the two ways of booting, IN PLACE. Only the keys
+# that decide what the host boots next time change: HOST_PROFILE, PROFILE, os_id,
+# system_pin. Identity, address, hostname, TYPE, keys, pool, exports and workload
+# records are not touched. The values being replaced are kept in the host key
+# boot_mode_previous (strings only), so the way back restores them exactly.
+# Returns {mac, from, to, dry_run, changes => [{key, old, new}], next_steps => [text]}.
+# Every refusal is kind 'refused' (exit 3), raised before anything is written.
+
+my @BOOT_MODE_KEYS = qw(HOST_PROFILE PROFILE os_id system_pin);
+my %IMAGE_PROFILES = map { $_ => 1 } qw(CONVERGED CONTAINER_HOST BUILDER DEFAULT);
+
+# The tree this code runs from (lib/starter/<os>.roles and .caps live in it).
+sub tree ($self) {
+    return $self->{tree} //= Cwd::abs_path(File::Basename::dirname(__FILE__) . '/../../..');
+}
+
+# The role words of lib/starter/<os>.roles that name a package line (not the * line);
+# undef when the OS has no role list.
+sub starter_roles ($self, $os) {
+    my $file = $self->tree . "/lib/starter/$os.roles";
+    open my $fh, '<', $file or return undef;
+    my %w;
+    while (my $l = <$fh>) {
+        $l =~ s/#.*//;
+        $w{$1} = 1 if $l =~ /^([A-Za-z][A-Za-z0-9_]*):/;
+    }
+    close $fh;
+    return \%w;
+}
+
+# What the starter boot path of an OS carries, from lib/starter/<os>.caps (one word
+# per line, # comments). A word is there only when the boot line and the bundle of
+# that OS do the thing (docs/STARTER.md "Capabilities"); a test holds the two together.
+sub starter_caps ($self, $os) {
+    my $file = $self->tree . "/lib/starter/$os.caps";
+    my %c;
+    if (open my $fh, '<', $file) {
+        while (my $l = <$fh>) { $l =~ s/#.*//; $l =~ s/\s+//g; $c{$l} = 1 if length $l }
+        close $fh;
+    }
+    return \%c;
+}
+
+sub _current_mode ($self, $m) {
+    return (($self->{registry}->host_get($m, 'HOST_PROFILE') // '') eq 'STARTER') ? 'starter' : 'pinned';
+}
+
+sub boot_mode ($self, $mac, $a) {
+    my $reg  = $self->{registry};
+    my $mode = $a->{mode} // '';
+    _fail('usage', 'boot-mode needs --starter or --pinned') unless $mode eq 'starter' || $mode eq 'pinned';
+    _fail('usage', '--os is for --starter') if $mode eq 'pinned' && defined $a->{os};
+    _fail('usage', '--pin is for --pinned') if $mode eq 'starter' && defined $a->{pin};
+    my $m = eval { $reg->resolve_mac($mac) };
+    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
+    my $state = $reg->host_get($m, 'STATE');
+    _fail('refused', "Host $m has no STATE or is HELD: boot-mode is for assigned hosts (assign it first)")
+        if !defined $state || !length $state || $state eq 'HELD';
+    _fail('refused', "Host $m is in state $state: only a host in NETWORK_BOOT boots from a profile")
+        unless $state eq 'NETWORK_BOOT';
+    my $from = $self->_current_mode($m);
+    _fail('refused', "Host $m already boots " . ($mode eq 'starter' ? 'the stock starter (HOST_PROFILE STARTER)' : 'a pinned image') . '; nothing to change')
+        if $from eq $mode;
+
+    my %cur = map { $_ => ($reg->host_exists($m, $_) ? $reg->host_get($m, $_) : undef) } @BOOT_MODE_KEYS;
+    my $prev = $reg->host_exists($m, 'boot_mode_previous') ? $reg->host_get_json($m, 'boot_mode_previous') : undef;
+    my (@order, %new);    # %new: key => value, undef = unset
+
+    if ($mode eq 'starter') {
+        my $os_id = $a->{os} // $cur{os_id};
+        _fail('refused', "Host $m has no os_id; give --os arch:name:version")
+            unless defined $os_id && length $os_id;
+        _fail('usage', "os '$os_id' must be arch:name:version") unless $os_id =~ /^[^:\s\/]+:([^:\s\/]+):([^:\s\/]+)$/;
+        my ($os, $ver) = ($1, $2);
+        _fail('refused', "OS $os_id is not in the OS registry") unless $reg->os_exists($os_id);
+        my $roles = $self->starter_roles($os)
+            or _fail('refused', "There is no starter for OS '$os': no lib/starter/$os.roles");
+        my $type = $reg->host_get($m, 'TYPE');
+        my @t = grep { length } split /,/, ($type // '');
+        _fail('refused', "Host $m has no TYPE; the starter role lists need a role") unless @t;
+        my @uncovered = grep { !$roles->{$_} } @t;
+        _fail('refused', "Host $m has role(s) " . join(', ', @uncovered) . ' that the starter role list for ' . $os
+            . ' does not cover (lib/starter/' . "$os.roles has: " . join(', ', sort keys %$roles) . ')') if @uncovered;
+        $self->_starter_present($os, $ver);
+        my $pool = $reg->host_get($m, 'storage_pool');
+        if (defined $pool && length $pool) {
+            my $has = eval { HPS::Keysafe->new(registry => $reg)->has_key($m, 'enc') };
+            _fail('refused', "Host $m has a pool ($pool) but the pool key cannot be read from the IPS keysafe"
+                . (defined $has ? '' : ': ' . (ref $@ && $@->can('message') ? $@->message : ($@ || 'unknown error')))
+                . '; the pool could not be unlocked after the starter boot') unless $has;
+        }
+        my $bridge = $reg->host_get($m, 'boot_bridge');
+        if (defined $bridge && length $bridge && !$self->starter_caps($os)->{boot_bridge}) {
+            _fail('refused', "Host $m has boot_bridge $bridge and the starter for OS '$os' cannot carry a boot bridge"
+                . " (no boot_bridge capability in lib/starter/$os.caps): guests on its provisioning network would have no bridge");
+        }
+        my %rec = map { $_ => $cur{$_} } grep { defined $cur{$_} } @BOOT_MODE_KEYS;
+        $rec{at} = $reg->timestamp;
+        @order = qw(boot_mode_previous HOST_PROFILE PROFILE os_id system_pin);
+        %new = (boot_mode_previous => \%rec, HOST_PROFILE => 'STARTER', PROFILE => 'STARTER',
+                os_id => $os_id, system_pin => undef);
+    }
+    else {
+        my $pin = $a->{pin};
+        my %back = ref $prev eq 'HASH' ? %$prev : ();
+        _fail('refused', "Host $m has no boot_mode_previous record; give --pin PIN (and it boots profile CONVERGED)")
+            if !defined $pin && !%back;
+        my $profile = $back{HOST_PROFILE} // 'CONVERGED';
+        _fail('refused', "Profile $profile is not a built image profile (CONVERGED, CONTAINER_HOST, BUILDER, DEFAULT)")
+            unless $IMAGE_PROFILES{$profile};
+        $pin //= $back{system_pin};
+        if (defined $pin && length $pin) {
+            _fail('usage', "pin '$pin' must match ^[a-z0-9][a-z0-9.-]+\$") unless $pin =~ /^[a-z0-9][a-z0-9.-]+$/;
+            eval { $self->_check_pin_artefacts($pin); $self->_verify_pin($pin); 1 }
+                or do { my $e = $@; _fail('refused', 'The pin to return to is unusable: ' . (ref $e ? $e->message : $e)) };
+        }
+        @order = (qw(system_pin os_id PROFILE HOST_PROFILE boot_mode_previous));
+        %new = (system_pin => $pin, os_id => ($back{os_id} // $cur{os_id}),
+                PROFILE => ($back{PROFILE} // (%back ? undef : $profile)), HOST_PROFILE => ($back{HOST_PROFILE} // $profile),
+                boot_mode_previous => undef);
+    }
+
+    my @changes;
+    for my $k (@order) {
+        my $old = $k eq 'boot_mode_previous' ? $prev : $cur{$k};
+        my $new = $new{$k};
+        my $same = (!defined $old && !defined $new) || (defined $old && defined $new && !ref $old && !ref $new && $old eq $new);
+        push @changes, { key => $k, old => $old, new => $new } unless $same;
+    }
+    my $res = { mac => $m, from => $from, to => $mode, dry_run => $a->{dry_run} ? 1 : 0, changes => \@changes,
+                next_steps => $self->_boot_mode_steps($m) };
+    return $res if $a->{dry_run};
+    for my $c (@changes) {
+        if (defined $c->{new}) { $reg->host_set($m, $c->{key}, $c->{new}) }
+        else                   { $reg->host_unset($m, $c->{key}) }
+    }
+    return $res;
+}
+
+# The starter and its repository for OS/release are synced and read back clean.
+sub _starter_present ($self, $os, $ver) {
+    my $rows = eval { HPS::Starter->new(resources => $self->{resources})->verify($os, $ver) };
+    unless ($rows) {
+        my $e = $@;
+        _fail('refused', "No starter and repository for $os $ver on this IPS: " . (ref $e && $e->can('message') ? $e->message : $e)
+            . " (hps-starter sync $os)");
+    }
+    my %kinds = map { $_->{kind} => 1 } @$rows;
+    for my $k (qw(starter repository)) {
+        _fail('refused', "No $k for $os $ver on this IPS (hps-starter sync $os)") unless $kinds{$k};
+    }
+    for my $r (@$rows) {
+        _fail('refused', "The $r->{kind} for $os $ver does not verify: " . join('; ', @{ $r->{bad} })
+            . " (hps-starter verify $os --release $ver)") if @{ $r->{bad} };
+    }
+    return 1;
+}
+
+# Printed, never run: what an operator does for the change to take effect.
+sub _boot_mode_steps ($self, $m) {
+    my $name = $self->{registry}->host_get($m, 'HOSTNAME') // $m;
+    return [
+        'The change takes effect at the next boot of the host; it does not reboot it or stop anything.',
+        "hps-workload drain $name           # stops or suspends the guests, marks the host not placeable",
+        "hps-node power-off $name           # graceful: guests, mirrors, targets and pools stop first",
+        "hps-bmc on $name                   # power on; the host netboots in the new mode",
+        "hps-workload undrain $name         # after it has paired and storage is up",
+    ];
 }
 
 #--- forgetting a host -------------------------------------------------------------

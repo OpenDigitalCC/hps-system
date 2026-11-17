@@ -1,0 +1,6 @@
+# What the starter boot of this OS carries (read by hps-onboard boot-mode, HPS::Onboard
+# starter_caps). One word per line; a word is listed only when the boot line and the bundle
+# of this OS do the thing, and a test holds the list and the code together.
+#
+#   boot_bridge   the host key boot_bridge (br-NAME): the boot NIC becomes a member of that
+#                 bridge, as hps-net does on a pinned image

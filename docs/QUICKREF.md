@@ -114,6 +114,11 @@ Held hosts and their assignment.
 `hps-onboard repin <mac> (--pin PIN | --to-latest)`
 : Moves a host to another image pin.
 
+`hps-onboard boot-mode <mac> (--starter [--os ID] | --pinned [--pin PIN]) [--dry-run] [--json]`
+: Switches an assigned host between its pinned image and the stock starter, in
+  place, at its next boot (`docs/STARTER.md`). Records what it replaced in
+  `boot_mode_previous`; `--pinned` with no pin restores it.
+
 `hps-onboard reaudit <mac>`
 : Marks a held host's audit stale, so its next boot serves the audit image
   again. Held hosts only.

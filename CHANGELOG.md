@@ -40,6 +40,17 @@ capabilities and removals are called out explicitly.
   `lib/starter/nixos.packages`) instead of the stock `qemu-host-cpu-only`; the stock QEMU
   leaves the package list. To be measured on a nested node before it stays.
 
+## An assigned host moves to the stock starter in place, and back (2026-11-17)
+
+: New `hps-onboard boot-mode <mac> --starter|--pinned`: switches an assigned host
+  between its pinned image and the starter without forgetting it, so a host with a
+  pool, exports and workloads (the DL360) can move. Changes only `HOST_PROFILE`,
+  `PROFILE`, `os_id` and `system_pin`; the old values are kept in `boot_mode_previous`
+  and `--pinned` restores them. `--dry-run`, `--json`; refusals for an unsynced
+  starter, an uncovered role, a missing pool key, a boot bridge the starter cannot
+  carry (`lib/starter/<os>.caps`) and a vanished pin. `hps-pins delete` protects the
+  recorded pin.
+
 ## A VM that will not start: where its storage is, why, the last errors (2026-11-17)
 
 - **Added** `hps-workload report <name> [--vm <vm>] [--no-probe] [--json]`: per VM, on one screen,

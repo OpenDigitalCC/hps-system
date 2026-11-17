@@ -204,3 +204,61 @@ profile maps to a built image and a pin exactly as before. `hps-onboard repin`
 refuses a starter host. The starter must have been synced first; without it
 the host gets the iPXE error screen and the IPS log says to run `hps-starter
 sync nixos`.
+
+## Moving an assigned host to the starter, and back
+
+`hps-onboard forget` refuses a host with a pool, exports or workloads, and `assign`
+takes only a held host, so a host that carries storage cannot move by forgetting it.
+`hps-onboard boot-mode` switches an assigned host between its pinned image and the
+starter in place:
+
+```
+hps-onboard boot-mode <mac> --starter [--os arch:name:version] [--dry-run] [--json]
+hps-onboard boot-mode <mac> --pinned [--pin PIN] [--dry-run] [--json]
+```
+
+What it changes
+: Only what decides the next boot: `HOST_PROFILE`, `PROFILE`, `os_id` (only with
+  `--os`) and `system_pin`. Identity, address, hostname, roles, keys, the pool
+  record, the exports and the workload records are not written. It does not
+  reboot the host or stop a guest; it takes effect at the host's next boot and
+  prints the commands to run (`hps-workload drain`, `hps-node power-off`,
+  `hps-bmc on`, `hps-workload undrain`), which it does not run.
+
+The way back
+: `--starter` keeps the replaced values in the host key `boot_mode_previous`
+  (strings only). `--pinned` with no `--pin` restores exactly those and removes the
+  record, so starter then pinned leaves every key as it was (`UPDATED`, the stamp of
+  the last write, apart). `--pinned --pin PIN` names another pin and keeps the
+  recorded profile; a host with no record needs `--pin` and boots `CONVERGED`.
+  `hps-pins delete` refuses the recorded pin while the record exists.
+
+`--dry-run`
+: Prints each key with its old and new value and writes nothing. `--json` gives the
+  same as data.
+
+It refuses, with exit 3 and nothing written, when
+: the host is unknown (exit 4), HELD, or not in `NETWORK_BOOT`;
+  it is already in the requested mode;
+  the starter and repository for the OS release are not synced or do not verify
+  (`hps-starter verify`);
+  a word of its `TYPE` has no line in `lib/starter/<os>.roles` (a `DRH`, `CNH` or
+  `BLD` host gets the agent only, so it is not moved);
+  it has a recorded pool and the IPS keysafe holds no pool key for it (the key
+  never leaves the IPS, so without it the pool could not be unlocked after the
+  starter boot);
+  it has `boot_bridge` and the starter of its OS cannot carry a boot bridge;
+  the pin to return to no longer exists or does not verify, or there is no record
+  and no `--pin`.
+
+Capabilities
+: What the starter boot of an OS carries is listed in `lib/starter/<os>.caps`, one
+  word per line. The one word today is `boot_bridge`: the kernel line has
+  `hps.bridge=` and the bundle puts the boot NIC under that bridge. The refusal
+  above reads this file, so an OS whose starter lacks the word is refused for a
+  host with `boot_bridge` until the OS gains it.
+
+What the pool sees: nothing in the boot of the starter creates, wipes or imports a
+pool. `hps-storage up` after pairing imports it (never with `-f`, never creating)
+and unlocks it with the key from the IPS, as it does after a pinned boot. The ZFS
+hostid is the same in both modes (derived from the host key MAC).

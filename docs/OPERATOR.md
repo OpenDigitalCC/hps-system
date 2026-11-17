@@ -232,6 +232,8 @@ hps-op --cred FILE hps-onboard forget 525400000009
 hps-op --cred FILE hps-onboard forget 525400000009 --force
 hps-op --cred FILE hps-onboard assign 525400000009 --type TCH --profile CONVERGED --os x86_64:nixos:26.05 --pin PIN --host-key boot_bridge=br-prov
 hps-op --cred FILE hps-onboard set-key 525400000009 --host-key boot_bridge=br-prov
+hps-op --cred FILE hps-onboard boot-mode 525400000009 --starter --dry-run
+hps-op --cred FILE hps-onboard boot-mode 525400000009 --pinned
 ```
 
 `--host-key NAME=VALUE` (repeatable) on `hps-onboard assign`, and `hps-onboard set-key`,

@@ -57,6 +57,7 @@ my @KEYS = (
     [ 'pair_failed_at', 'host', 'epoch', 'ce_approve_pair_request (cleared at pairing)', 'When the IPS gave up on the node pairing: it missed its window again after the last allowed reboot. hps-monitor and hps-ips-check report it; removed when the node pairs.' ],
     [ 'system_pin', 'host', 'pin', 'hps-onboard (assign, repin)', 'The NixOS system the node boots.' ],
     [ 'system_pin_previous', 'host', 'pin', 'hps-onboard repin', 'The pin before the last repin, for rollback.' ],
+    [ 'boot_mode_previous', 'host', 'json', 'hps-onboard boot-mode (set by --starter, removed by --pinned)', 'What a host booted before it was switched to the stock starter: an object of the old HOST_PROFILE, PROFILE, os_id and system_pin (those that were set; all strings) and at. hps-onboard boot-mode --pinned restores them exactly; the pin it names is protected from hps-pins delete.' ],
     [ 'repinned_at', 'host', 'stamp', 'hps-onboard repin', 'When the pin last changed.' ],
     [ 'nets', 'host', 'json', 'hps-onboard, HPS::Workload', 'Array of network names the node attaches to.' ],
     [ 'audit', 'host', 'json', 'node_audit CGI (host_audit_store)', 'The hps-audit/1 document the node uploaded.' ],

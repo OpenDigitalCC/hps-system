@@ -160,6 +160,8 @@ sub _registry_view ($self) {
             $v =~ s/\s+\z// if defined $v;
             $h{$k} = $v if defined $v && length $v;
         }
+        my $bm = eval { $reg->host_exists($mac, 'boot_mode_previous') ? $reg->host_get_json($mac, 'boot_mode_previous') : undef };
+        $h{boot_mode_pin} = $bm->{system_pin} if ref $bm eq 'HASH' && defined $bm->{system_pin} && length $bm->{system_pin};
         $hosts{$mac} = \%h;
     }
     my $def = $reg->cluster_get($cluster, 'nixos_default_pin');
@@ -184,6 +186,7 @@ sub references ($self) {
         my $h = $view->{hosts}{$mac};
         $add->($h->{system_pin}, "system_pin of $mac") if defined $h->{system_pin};
         $add->($h->{system_pin_previous}, "system_pin_previous of $mac") if defined $h->{system_pin_previous};
+        $add->($h->{boot_mode_pin}, "boot_mode_previous of $mac") if defined $h->{boot_mode_pin};
         my $at = $h->{last_boot_at};
         next unless defined $at && $at =~ /^[0-9]+\z/ && $now - $at <= $self->{boot_window} && $now >= $at;
         # What the boot script serves: system_pin, else cluster default, else latest.
@@ -203,7 +206,7 @@ sub list ($self) {
     for my $pin ($self->pin_names) {
         my %hosts;
         for my $why (@{ $ref->{$pin} // [] }) {
-            $hosts{$1} = 1 if $why =~ /^system_pin(?:_previous)? of (\S+)\z/;
+            $hosts{$1} = 1 if $why =~ /^(?:system_pin(?:_previous)?|boot_mode_previous) of (\S+)\z/;
         }
         push @rows, {
             pin       => $pin,
