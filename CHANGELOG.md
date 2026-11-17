@@ -20,6 +20,10 @@ capabilities and removals are called out explicitly.
   host pairs again, with the cause in the trail. A refusal (`DIVERGED`, no workload record, an operator's
   pause) is never retried automatically. Seen 17 Nov: issue 20261117-016 stayed stuck for 17 minutes after
   the nodes were back.
+- **Changed** the guest abstraction `node-manager/apparmor/libvirt-qemu` allows read of
+  `/sys/devices/virtual/block/*/queue/discard_granularity` and `.../zoned` (was `block/md*`), so a guest
+  whose disk is a zvol no longer logs two AppArmor denials at every start; md devices are covered by the
+  same glob, the Alpine translation passes the lines unchanged. Only those two files, read only.
 - **Fixed** `hps-storage <host> up` racing the pairing hook's storage-up (or the healer's export): the node
   script `iscsi-export` now treats `already exists in configFS` for the very object it was creating as
   success when listing shows the object as wanted, and a wildcard portal that is already gone as removed;

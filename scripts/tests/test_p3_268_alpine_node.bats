@@ -327,6 +327,9 @@ with_driver() {
   grep -qxF '/usr/share/** r,' "$HPS_ROOT/etc/apparmor.d/abstractions/libvirt-qemu"
   grep -qxF '/usr/lib/** mr,' "$HPS_ROOT/etc/apparmor.d/abstractions/libvirt-qemu"
   ! grep -q '^/nix/store' "$HPS_ROOT/etc/apparmor.d/abstractions/libvirt-qemu"
+  # the two queue limits QEMU reads of a zvol or md disk pass the translation unchanged, read only
+  grep -qxF '/sys/devices/virtual/block/*/queue/discard_granularity r,' "$HPS_ROOT/etc/apparmor.d/abstractions/libvirt-qemu"
+  grep -qxF '/sys/devices/virtual/block/*/queue/zoned r,' "$HPS_ROOT/etc/apparmor.d/abstractions/libvirt-qemu"
   # /dev/md exists 0755 before mdadm makes it (QEMU runs as an unprivileged user)
   [ "$(stat -c %a "$HPS_ROOT/dev/md")" = 755 ]
   ! grep -q 'libvirtd-wrapped' "$HPS_ROOT/etc/apparmor.d/hps/libvirtd" "$HPS_ROOT/etc/apparmor.d/abstractions/libvirt-qemu"

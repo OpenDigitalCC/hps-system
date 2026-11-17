@@ -76,15 +76,25 @@ setup() {
   grep -qF '@@QEMU@@/bin/.qemu-kvm-wrapped rmix,' "$aa"
 }
 
-@test "confinement: the guest abstraction allows the two md queue limits QEMU reads, and nothing wider, in the one file the nix module reads" {
+@test "confinement: the guest abstraction allows the two queue limits QEMU reads of an md or zvol disk, and nothing wider, in the one file the nix module reads" {
   local aa="$ROOT/node-manager/apparmor/libvirt-qemu" nix
   nix="$(dirname "$COMPUTE")/compute-apparmor.nix"
-  grep -qxF '/sys/devices/virtual/block/md*/queue/discard_granularity r,' "$aa"
-  grep -qxF '/sys/devices/virtual/block/md*/queue/zoned r,' "$aa"
-  [ "$(grep -c 'block/md\*/queue/' "$aa")" -eq 2 ]
-  # read only, no write or wildcard on the file name
-  run ! grep -E 'block/md\*/queue/(\*|[a-z_]*\*)' "$aa"
-  run ! grep -E 'block/md\*/queue/.* (w|rw|rwk|a),' "$aa"
+  grep -qxF '/sys/devices/virtual/block/*/queue/discard_granularity r,' "$aa"
+  grep -qxF '/sys/devices/virtual/block/*/queue/zoned r,' "$aa"
+  [ "$(grep -c 'virtual/block/.*/queue/' "$aa")" -eq 2 ]
+  # the md-only pair is gone (the glob covers md*): no second copy of the rule
+  run ! grep -F 'block/md*/queue/' "$aa"
+  # read only, and no wildcard on the file name or on the queue directory
+  run ! grep -E 'virtual/block/[^ ]*/queue/(\*|[a-z_]*\*)' "$aa"
+  run ! grep -E 'virtual/block/[^ ]*/queue/.* (w|rw|rwk|a),' "$aa"
+  # the lab's two denials (a zvol zd80, an md device) match the glob; a file next to them and a deeper path do not
+  glob_to_re() { local g="$1"; g="${g//./\\.}"; printf '^%s$\n' "${g//\*/[^/]*}"; }
+  local re
+  re="$(glob_to_re '/sys/devices/virtual/block/*/queue/discard_granularity')"
+  [[ /sys/devices/virtual/block/zd80/queue/discard_granularity =~ $re ]]
+  [[ /sys/devices/virtual/block/md127/queue/discard_granularity =~ $re ]]
+  ! [[ /sys/devices/virtual/block/zd80/queue/rotational =~ $re ]]
+  ! [[ /sys/devices/virtual/block/zd80/queue/sub/discard_granularity =~ $re ]]
   # one source: the nix module has no copy of the rule
   run ! grep -qF 'discard_granularity' "$nix"
   run ! grep -qF 'queue/zoned' "$nix"
