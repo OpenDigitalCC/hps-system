@@ -19,6 +19,9 @@ setup() {
   export SHIM_LOG="$T/shim.log"
   : > "$SHIM_LOG"
   export HPS_NETWORK_DIR="$T/net"
+  export HPS_NM_CONF_DIR="$T/nmconf"
+  # which network managers run (systemctl is-active): a pinned image runs networkd
+  export FAKE_ACTIVE="systemd-networkd.service"
   printf 'console=ttyS1 hps.ips=192.0.2.1 hps.mac=aa:bb:cc:00:00:01 hps.profile=CONVERGED\n' > "$T/cmdline"
   export HPS_CMDLINE="$T/cmdline"
   new_link eth0 aa:bb:cc:00:00:01 up
@@ -29,7 +32,8 @@ setup() {
   "db":   {"cidr": "10.41.0.0/24", "vlan": 41, "bridge": "br-db",   "purpose": "storage"},
   "flat": {"cidr": "10.42.0.0/24", "vlan": null, "bridge": "br-flat", "purpose": "workload"},
   "phys": {"cidr": "10.43.0.0/24", "vlan": null, "bridge": "br-phys", "purpose": "workload", "nic": "aa:bb:cc:00:00:02"},
-  "bad":  {"cidr": "10.44.0.0/24", "vlan": null, "bridge": "br-bad",  "purpose": "workload", "nic": "aa:bb:cc:00:00:01"}
+  "bad":  {"cidr": "10.44.0.0/24", "vlan": null, "bridge": "br-bad",  "purpose": "workload", "nic": "aa:bb:cc:00:00:01"},
+  "prov": {"cidr": "10.100.1.0/24", "vlan": null, "bridge": "br-prov", "purpose": "provisioning", "uplink": "boot"}
 }
 JSON
   write_shims
@@ -135,7 +139,20 @@ case "$url" in
   *) exit 22 ;;
 esac
 SHIM
-  chmod +x "$T/bin/ip" "$T/bin/curl"
+  # systemctl is-active <unit>: active when the unit is in FAKE_ACTIVE
+  cat > "$T/bin/systemctl" <<'SHIM'
+#!/usr/bin/env bash
+echo "systemctl $*" >> "$SHIM_LOG"
+[[ "$1" == is-active ]] || exit 1
+u="${*: -1}"
+[[ " $FAKE_ACTIVE " == *" $u "* ]]
+SHIM
+  cat > "$T/bin/nmcli" <<'SHIM'
+#!/usr/bin/env bash
+echo "nmcli $*" >> "$SHIM_LOG"
+[[ -z "${FAKE_NMCLI_FAIL:-}" ]]
+SHIM
+  chmod +x "$T/bin/ip" "$T/bin/curl" "$T/bin/systemctl" "$T/bin/nmcli"
 }
 
 attach() {
@@ -379,4 +396,100 @@ ip_changes() {
 
 @test "no create request carries addrgenmode: the kernel refuses it there (lab 2026-11-11)" {
   run ! grep -nE 'ip link add .*addrgenmode' "$BATS_TEST_DIRNAME/../../node-manager/nixos-26/scripts/net-bridge-ensure"
+}
+
+# --- the network manager that is actually there (starter: NetworkManager) -------------------
+
+@test "networkd active (a pinned image): the files, the reload and the log line are as they were, and NetworkManager is not asked for anything" {
+  attach '["odoo"]'
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"boot NIC eth0 (aa:bb:cc:00:00:01): left to systemd-networkd"* ]]
+  grep -qx 'Name=br-odoo eth0.40' "$T/net/05-hps-br-odoo.network"
+  [ ! -e "$T/nmconf" ]
+  never '^nmcli' "$SHIM_LOG"
+}
+
+@test "NetworkManager active (the starter): no networkd files, no networkctl, a conf.d section for the bridges and VLAN devices, a reload, 'managed no' for each, and the log names NetworkManager" {
+  printf '#!/usr/bin/env bash\necho "networkctl $*" >> "$SHIM_LOG"\n' > "$T/bin/networkctl"
+  chmod +x "$T/bin/networkctl"
+  export FAKE_ACTIVE="NetworkManager.service"
+  attach '["odoo","flat"]'
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"boot NIC eth0 (aa:bb:cc:00:00:01): left to NetworkManager"* ]]
+  [[ "$output" != *"left to systemd-networkd"* ]]
+  [[ "$output" != *"networkctl reload failed"* ]]
+  [ ! -e "$T/net/05-hps-br-odoo.network" ]
+  [ -z "$(ls "$T/net")" ]
+  never '^networkctl' "$SHIM_LOG"
+  grep -qx '\[device-hps-bridges\]' "$T/nmconf/91-hps-bridges.conf"
+  grep -qx 'match-device=interface-name:br-odoo;interface-name:eth0.40;interface-name:br-flat' "$T/nmconf/91-hps-bridges.conf"
+  grep -qx 'managed=0' "$T/nmconf/91-hps-bridges.conf"
+  never 'unmanaged-devices' "$T/nmconf/91-hps-bridges.conf"
+  grep -qx 'nmcli general reload conf' "$SHIM_LOG"
+  grep -qx 'nmcli device set br-odoo managed no' "$SHIM_LOG"
+  grep -qx 'nmcli device set eth0.40 managed no' "$SHIM_LOG"
+  grep -qx 'nmcli device set br-flat managed no' "$SHIM_LOG"
+  [[ "$output" == *"NetworkManager is the network manager"* ]]
+  # the conf and the reload come before the first bridge is made
+  [ "$(grep -n '^nmcli general reload conf' "$SHIM_LOG" | cut -d: -f1)" -lt "$(grep -n '^ip link add name br-odoo' "$SHIM_LOG" | cut -d: -f1)" ]
+}
+
+@test "NetworkManager active: a second run writes nothing and reloads nothing; the boot bridge is not in the set" {
+  export FAKE_ACTIVE="NetworkManager.service"
+  new_link br-prov aa:bb:cc:00:00:99 up
+  echo bridge > "$T/links/br-prov/kind"
+  attach '["prov","odoo","flat"]'
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -qx 'match-device=interface-name:br-odoo;interface-name:eth0.40;interface-name:br-flat' "$T/nmconf/91-hps-bridges.conf"
+  never 'br-prov' "$T/nmconf/91-hps-bridges.conf"
+  : > "$SHIM_LOG"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  never 'reload' "$SHIM_LOG"
+}
+
+@test "NetworkManager active and its reload fails: said, the run goes on, 'managed no' is still set" {
+  export FAKE_ACTIVE="NetworkManager.service" FAKE_NMCLI_FAIL=1
+  attach '["flat"]'
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nmcli general reload conf failed (continuing"* ]]
+  grep -qx 'nmcli device set br-flat managed no' "$SHIM_LOG"
+}
+
+@test "neither manager active: the networkd files are written for one that starts later, nothing is reloaded, and the log says so" {
+  printf '#!/usr/bin/env bash\necho "networkctl $*" >> "$SHIM_LOG"\n' > "$T/bin/networkctl"
+  chmod +x "$T/bin/networkctl"
+  export FAKE_ACTIVE=""
+  attach '["odoo"]'
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no network manager is active (neither systemd-networkd nor NetworkManager)"* ]]
+  [[ "$output" == *"for one that starts later; nothing reloaded"* ]]
+  [ -f "$T/net/05-hps-br-odoo.network" ]
+  never '^networkctl' "$SHIM_LOG"
+  [ ! -e "$T/nmconf" ]
+}
+
+@test "both active: both are told" {
+  export FAKE_ACTIVE="systemd-networkd.service NetworkManager.service"
+  attach '["flat"]'
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"left to systemd-networkd and NetworkManager"* ]]
+  [ -f "$T/net/05-hps-br-flat.network" ]
+  [ -f "$T/nmconf/91-hps-bridges.conf" ]
+}
+
+# never <grep args>: fails the test when grep finds the pattern (a bare `! grep` in the middle of
+# a bats test does not fail it)
+never() {
+  if grep -q "$@"; then
+    echo "found, but must not be there: $*" >&2
+    return 1
+  fi
+  return 0
 }

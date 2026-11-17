@@ -38,15 +38,29 @@
 # No address is ever configured on a workload bridge or its members (guests get
 # addresses from their own networks), and IPv6 link-local generation is turned
 # off on them (addrgenmode none). The boot NIC's own addressing is untouched:
-# it belongs to systemd-networkd (hps-net.sh).
+# it belongs to the node's network manager (systemd-networkd on a pinned image,
+# hps-net.sh; NetworkManager on the stock starter).
 #
 # One mechanism: runtime `ip` commands do the work (idempotent, immediate, no
-# reload needed to take effect), and an "Unmanaged=yes" .network file under
-# /run/systemd/network (05-hps-<bridge>.network, sorted before hps-net's 10-)
-# tells networkd to leave those links alone. hps-net already marks every
-# non-boot link unmanaged; the 05 file keeps that true in its fallback mode
-# (hps.mac absent, DHCP on every interface), where networkd would otherwise
-# DHCP on the bridges. No .netdev files: networkd must not create or fight the
+# reload needed to take effect), and the node's network manager is told to leave
+# those links alone. Which one is asked of the system (systemctl is-active) and
+# said in the log:
+#   systemd-networkd active   an "Unmanaged=yes" .network file under
+#                     /run/systemd/network (05-hps-<bridge>.network, sorted before
+#                     hps-net's 10-), then `networkctl reload`. hps-net already marks
+#                     every non-boot link unmanaged; the 05 file keeps that true in
+#                     its fallback mode (hps.mac absent, DHCP on every interface),
+#                     where networkd would otherwise DHCP on the bridges.
+#   NetworkManager active   a conf.d file for this boot,
+#                     /run/NetworkManager/conf.d/91-hps-bridges.conf, with a device
+#                     section (match-device=interface-name:..., managed=0) naming the
+#                     bridges and VLAN devices, then `nmcli general reload conf`, and
+#                     `nmcli device set <dev> managed no` for each device that exists.
+#                     (The unmanaged NICs and the guests' taps are the bundle's first
+#                     step, init's net_others_off; its file is another section.)
+#   neither           the networkd files are still written, for a networkd that
+#                     starts later; nothing is reloaded, and the log says so.
+# (Both active: both are done.) No .netdev files: no manager may create or fight the
 # devices. Bridges of networks no longer attached are not removed.
 #
 # Exit: 0 done (also: nothing attached), 1 a command failed, 2 usage,
@@ -54,12 +68,13 @@
 # Nothing is changed when a refusal is possible: every attached network is
 # checked against the layout before the first ip command.
 #
-# Overrides for tests: HPS_CMDLINE (file), HPS_NETWORK_DIR.
+# Overrides for tests: HPS_CMDLINE (file), HPS_NETWORK_DIR, HPS_NM_CONF_DIR.
 
 set -euo pipefail
 
 : "${HPS_CMDLINE:=/proc/cmdline}"
 : "${HPS_NETWORK_DIR:=/run/systemd/network}"
+: "${HPS_NM_CONF_DIR:=/run/NetworkManager/conf.d}"
 
 IPS=""
 BOOT_MAC=""
@@ -67,6 +82,10 @@ BOOT_NIC=""
 LAYOUT=""
 NETS=()
 UNMANAGED_CHANGED=0
+NETWORKD_ACTIVE=0
+NM_ACTIVE=0
+NM_NAMES=()
+NM_CHANGED=0
 
 log() {
   printf '[net-bridge-ensure] %s\n' "$*" >&2
@@ -127,7 +146,21 @@ discover_boot_nic() {
   [[ -n "$BOOT_MAC" ]] || refuse "hps.mac absent or malformed on the command line: cannot tell which NIC is the boot NIC"
   BOOT_NIC=$(nic_of_mac "$BOOT_MAC")
   [[ -n "$BOOT_NIC" ]] || refuse "no interface carries the boot MAC $BOOT_MAC"
-  log "boot NIC $BOOT_NIC ($BOOT_MAC): left to systemd-networkd"
+  if [[ $NETWORKD_ACTIVE -eq 1 && $NM_ACTIVE -eq 1 ]]; then
+    log "boot NIC $BOOT_NIC ($BOOT_MAC): left to systemd-networkd and NetworkManager"
+  elif [[ $NM_ACTIVE -eq 1 ]]; then
+    log "boot NIC $BOOT_NIC ($BOOT_MAC): left to NetworkManager"
+  elif [[ $NETWORKD_ACTIVE -eq 1 ]]; then
+    log "boot NIC $BOOT_NIC ($BOOT_MAC): left to systemd-networkd"
+  else
+    log "boot NIC $BOOT_NIC ($BOOT_MAC): no network manager is active (neither systemd-networkd nor NetworkManager); nothing else configures it"
+  fi
+}
+
+# detect_manager: which network manager runs on this node, by the init system's own answer.
+detect_manager() {
+  if systemctl is-active --quiet systemd-networkd.service 2> /dev/null; then NETWORKD_ACTIVE=1; fi
+  if systemctl is-active --quiet NetworkManager.service 2> /dev/null; then NM_ACTIVE=1; fi
 }
 
 # fetch_key <host_variable|cluster_variable> <name>: print the value.
@@ -293,10 +326,70 @@ write_unmanaged_for() {
   fi
 }
 
+# networkd is told by files that it reads when asked to reload; the reload is made only when a
+# file changed, only when networkd runs (a reload with no networkd running can only fail), and
+# only when there is a networkctl.
 reload_networkd() {
-  if [[ $UNMANAGED_CHANGED -eq 1 ]] && command -v networkctl > /dev/null 2>&1; then
+  if [[ $NETWORKD_ACTIVE -eq 1 && $UNMANAGED_CHANGED -eq 1 ]] && command -v networkctl > /dev/null 2>&1; then
     run networkctl reload || log "networkctl reload failed (continuing)"
   fi
+}
+
+# nm_collect <name>: the devices this network makes (its bridge, its VLAN device on the boot NIC),
+# for NetworkManager. Not the boot bridge (NetworkManager made it and manages it), not a vxlan
+# network (built elsewhere), not a layout NIC (a physical device: the bundle's first step has set
+# every NIC but the boot NIC aside).
+nm_collect() {
+  local name="$1" vlan
+  if [[ -n "$(net_field "$name" uplink)" || "$(net_field "$name" kind)" == "vxlan" ]]; then
+    return 0
+  fi
+  NM_NAMES+=("$(net_field "$name" bridge)")
+  vlan=$(net_field "$name" vlan)
+  if [[ -n "$vlan" ]]; then
+    NM_NAMES+=("${BOOT_NIC}.${vlan}")
+  fi
+}
+
+# nm_write_conf: one device section, managed=0, in a file of its own under /run (this boot only;
+# a section name of its own, so it adds up with the bundle's other file instead of replacing a
+# list), then NetworkManager re-reads it, only when the file changed.
+nm_write_conf() {
+  local file="$HPS_NM_CONF_DIR/91-hps-bridges.conf" spec="" n body current=""
+  [[ ${#NM_NAMES[@]} -gt 0 ]] || return 0
+  for n in "${NM_NAMES[@]}"; do spec="${spec:+$spec;}interface-name:$n"; done
+  body="# written by net-bridge-ensure (docs/BUNDLE.md); /run, so for this boot only
+[device-hps-bridges]
+match-device=${spec}
+managed=0
+"
+  if [[ -f "$file" ]]; then
+    current=$(cat "$file")
+    current="${current}"$'\n'
+  fi
+  if [[ "$current" == "$body" ]]; then
+    return 0
+  fi
+  mkdir -p "$HPS_NM_CONF_DIR"
+  log "+ write $file"
+  printf '%s' "$body" > "$file"
+  NM_CHANGED=1
+}
+
+nm_reload() {
+  if [[ $NM_CHANGED -eq 1 ]]; then
+    run nmcli general reload conf || log "nmcli general reload conf failed (continuing; 'managed no' below holds until NetworkManager restarts)"
+  fi
+}
+
+# nm_set_unmanaged: what exists now is set unmanaged at once as well (the file covers the next time).
+nm_set_unmanaged() {
+  local n
+  for n in "${NM_NAMES[@]}"; do
+    if link_json "$n" > /dev/null; then
+      run nmcli device set "$n" managed no || log "nmcli could not set $n unmanaged (continuing)"
+    fi
+  done
 }
 
 ensure_bridge() {
@@ -433,18 +526,36 @@ main() {
     exit 0
   fi
   load_layout
+  detect_manager
   discover_boot_nic
   for name in "${NETS[@]}"; do
     check_net "$name"
   done
-  mkdir -p "$HPS_NETWORK_DIR"
-  for name in "${NETS[@]}"; do
-    write_unmanaged_for "$name"
-  done
-  reload_networkd
+  if [[ $NM_ACTIVE -eq 0 || $NETWORKD_ACTIVE -eq 1 ]]; then
+    # systemd-networkd active, or no manager at all (the files wait for a networkd that starts later)
+    mkdir -p "$HPS_NETWORK_DIR"
+    for name in "${NETS[@]}"; do
+      write_unmanaged_for "$name"
+    done
+    reload_networkd
+    if [[ $NETWORKD_ACTIVE -eq 0 ]]; then
+      log "no systemd-networkd is running: the 05-hps-*.network files are for one that starts later; nothing reloaded"
+    fi
+  fi
+  if [[ $NM_ACTIVE -eq 1 ]]; then
+    for name in "${NETS[@]}"; do
+      nm_collect "$name"
+    done
+    nm_write_conf
+    nm_reload
+    log "NetworkManager is the network manager: the bridges and VLAN devices made here are set unmanaged for it (${NM_NAMES[*]:-none})"
+  fi
   for name in "${NETS[@]}"; do
     ensure_net "$name"
   done
+  if [[ $NM_ACTIVE -eq 1 ]]; then
+    nm_set_unmanaged
+  fi
 }
 
 main "$@"

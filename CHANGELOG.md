@@ -23,6 +23,12 @@ capabilities and removals are called out explicitly.
   route is via the boot NIC or its bridge (a default route a foreign NIC had taken is removed and logged).
   No kernel word is added: the stock initrd has no network daemon to read one. Alpine is unchanged (it runs no
   network manager; `udhcpc` only on the interface that reaches the IPS).
+- **Fixed** `net-bridge-ensure` assumed systemd-networkd on every node: on the NetworkManager starter it wrote
+  Unmanaged files nothing reads, said `left to systemd-networkd` of a bridge NetworkManager made, and called
+  `networkctl reload`, which logged a failure. It now asks the init system which manager runs and says so:
+  networkd active is unchanged; NetworkManager active gets a conf.d section of this boot for the bridges and
+  VLAN devices it makes (reloaded before the first is made, plus `managed no` at once) and no networkctl; neither
+  active writes the networkd files for a later networkd and reloads nothing.
 
 ## Healer retries, storage-up, AppArmor reads (2026-11-17)
 

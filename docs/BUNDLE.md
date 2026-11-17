@@ -484,6 +484,21 @@ Other NICs
   kernel word in the running system (the `rd.neednet` and `nm-initrd-generator` family belongs to dracut
   initrds); `net.ifnames` only renames. HPS adds no kernel word for this.
 
+The other networks' bridges
+: `net-bridge-ensure` (the `bridges` role step, and the agent's action) builds the bridges and VLAN
+  devices of the host's other networks with `ip`, and tells the node's network manager to leave them
+  alone. It asks the init system which one runs (`systemctl is-active`) and says so in its log.
+  `systemd-networkd` active (a pinned image): the `05-hps-<bridge>.network` Unmanaged files and
+  `networkctl reload`, as ever. `NetworkManager` active (the starter): no networkd file and no
+  `networkctl`; a conf.d device section for this boot, `/run/NetworkManager/conf.d/91-hps-bridges.conf`
+  (`match-device=interface-name:...`, `managed=0`, the bridges and the VLAN devices on the boot NIC,
+  not the boot bridge, which NetworkManager made and manages), written and reloaded before the first
+  device is made, and `nmcli device set <dev> managed no` for each that exists. Neither active: the
+  networkd files are written for a networkd that starts later, nothing is reloaded, and the log says
+  so. A device made with `ip` that NetworkManager did not create is not given DHCP by default (its
+  stock profile is a wired one; a bridge matches no profile), but whether it is left unmanaged or
+  "external" is NetworkManager's own choice and not documented as stable, hence the explicit section.
+
 Console
 : The starter line has the pinned line's set, `console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8`,
   in that order (the last is `/dev/console`, as on the pinned images, which nested nodes already run
