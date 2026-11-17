@@ -163,6 +163,17 @@ if [[ "$1" == ls ]]; then
 fi
 [[ "$1" == saveconfig ]] && exit 0
 path="$1"; verb="$2"
+# A concurrent caller got there first: the command named by SHIM_RACE (a case
+# pattern on "<path> <verb>") answers with SHIM_RACE_MSG and exit 1. The other
+# caller's work is already in the state unless SHIM_RACE_NOEFFECT is set.
+race=0
+if [[ -n "${SHIM_RACE:-}" && "$path $verb" == $SHIM_RACE ]]; then
+  race=1
+  if [[ -n "${SHIM_RACE_NOEFFECT:-}" ]]; then
+    echo "${SHIM_RACE_MSG:-This object already exists in configFS}" >&2
+    exit 1
+  fi
+fi
 case "$path $verb" in
   "/backstores/block create")
     echo "  o- $3 ...... [$4 (1.0GiB) write-thru activated]" >> "$(key /backstores/block)" ;;
@@ -186,6 +197,10 @@ case "$path $verb" in
     case "$3" in *:*) ip="[$3]" ;; *) ip="$3" ;; esac
     grep -vF "o- $ip:$4 " "$(key "$path")" > "$L/tmp" || true; mv "$L/tmp" "$(key "$path")" ;;
 esac
+if ((race)); then
+  echo "${SHIM_RACE_MSG:-This object already exists in configFS}" >&2
+  exit 1
+fi
 exit 0
 SHIM
   chmod +x "$TEST_DIR/bin/targetcli"

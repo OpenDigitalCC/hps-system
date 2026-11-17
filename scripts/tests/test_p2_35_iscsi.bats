@@ -147,3 +147,63 @@ creates() {
   run bash "$S/iscsi-status" extra
   [ "$status" -eq 2 ]
 }
+
+# A concurrent export of the same zvol (the pairing hook's storage-up against a
+# manual `hps-storage up`, or the healer): the other caller's create lands between
+# our listing and our create, and targetcli answers "already exists in configFS".
+# 17 Nov lab: "This NetworkPortal already exists in configFS", exit 1, the export
+# in fact made.
+
+@test "export race: a portal made by a concurrent call is success, read back" {
+  export SHIM_RACE="*/tpg1/portals create"
+  export SHIM_RACE_MSG="This NetworkPortal already exists in configFS"
+  run bash "$S/iscsi-export" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"made by a concurrent call"* ]]
+  grep -qxF 'targetcli saveconfig' "$SHIM_LOG"
+  grep -qF "o- $PORTAL:3260 " "$STATE/ls/_iscsi_${IQN}_tpg1_portals"
+}
+
+@test "export race: each object kind made first by the other caller is success" {
+  local pat msg
+  for pat in "/backstores/block create|Storage object block/lab_enc_t0 already exists" \
+    "/iscsi create|This Target already exists in configFS" \
+    "*/tpg1/luns create|This LUN already exists in configFS" \
+    "*/tpg1/acls create|This NodeACL already exists in configFS"; do
+    rm -rf "$STATE/ls" && mkdir -p "$STATE/ls"
+    : > "$SHIM_LOG"
+    export SHIM_RACE="${pat%%|*}"
+    msg="${pat#*|}"
+    export SHIM_RACE_MSG="$msg"
+    run bash "$S/iscsi-export" "${ARGS[@]}"
+    [ "$status" -eq 0 ]
+    grep -qxF 'targetcli saveconfig' "$SHIM_LOG"
+  done
+}
+
+@test "export race: 'already exists' with the object not there stays an error" {
+  export SHIM_RACE="*/tpg1/portals create"
+  export SHIM_RACE_NOEFFECT=1
+  export SHIM_RACE_MSG="This NetworkPortal already exists in configFS"
+  run bash "$S/iscsi-export" "${ARGS[@]}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"already exists in configFS"* ]]
+  run ! grep -qxF 'targetcli saveconfig' "$SHIM_LOG"
+}
+
+@test "export race: another failure stays an error even when the object is there" {
+  export SHIM_RACE="*/tpg1/portals create"
+  export SHIM_RACE_MSG="Cannot bind to address: Address already in use"
+  run bash "$S/iscsi-export" "${ARGS[@]}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Address already in use"* ]]
+  run ! grep -qxF 'targetcli saveconfig' "$SHIM_LOG"
+}
+
+@test "export race: a wildcard portal the other caller already deleted is not an error" {
+  export SHIM_RACE="*/tpg1/portals delete"
+  export SHIM_RACE_MSG="No such path"
+  run bash "$S/iscsi-export" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"already removed"* ]]
+}

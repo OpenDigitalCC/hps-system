@@ -18,6 +18,11 @@
 # then targetcli saveconfig. No CHAP is configured; access is the ACL and the
 # portal address only.
 #
+# Safe under a concurrent call for the same zvol: a create that fails with
+# "already exists in configFS" is success when listing the object shows it as
+# wanted (tc_create); any other failure, or the same words with the object not
+# there, exits 1.
+#
 # Exit: 0 exported, 2 usage, 3 refused (bad argument, not a zvol, backstore
 # name taken by another device), 1 a command failed.
 
@@ -120,6 +125,61 @@ listing() {
   targetcli ls "$1" 2> /dev/null || true
 }
 
+# have_backstore: the backstore <NAME> is there and is this zvol.
+have_backstore() {
+  listing /backstores/block | grep -F "o- ${NAME} " | grep -qF "/dev/zvol/${ZVOL} "
+}
+
+have_target() { listing /iscsi | grep -qF "o- ${IQN} "; }
+have_lun() { listing "/iscsi/$IQN/tpg1/luns" | grep -qF "block/${NAME} "; }
+have_acl() { listing "/iscsi/$IQN/tpg1/acls" | grep -qF "o- ${INITIATOR} "; }
+have_portal() { listing "/iscsi/$IQN/tpg1/portals" | grep -qF "o- ${PORTAL}:3260 "; }
+# has_portal <listing-name>: a portal as targetcli lists it (0.0.0.0:3260, [::0]:3260).
+has_portal() { listing "/iscsi/$IQN/tpg1/portals" | grep -qF "o- $1 "; }
+
+# tc_create <have-function> <targetcli args...>: one logged create. Another
+# caller exporting the same zvol at the same moment (the pairing hook's
+# storage-up and a manual `hps-storage up`, or the healer) may make the object
+# between our listing and our create; targetcli then answers "... already
+# exists in configFS". That answer for this very object is success when
+# reading it back shows it as wanted (<have-function>); the same words with
+# the object absent or different, and every other failure, stay an error.
+tc_create() {
+  local have=$1 out rc=0
+  shift
+  printf '+ targetcli %s\n' "$*" >&2
+  out=$(targetcli "$@" 2>&1) || rc=$?
+  if ((rc == 0)); then
+    [[ -z "$out" ]] || printf '%s\n' "$out"
+    return 0
+  fi
+  if [[ "$out" == *"already exists"* ]] && "$have"; then
+    log "already there after our listing (made by a concurrent call): $*"
+    return 0
+  fi
+  [[ -z "$out" ]] || printf '%s\n' "$out" >&2
+  return "$rc"
+}
+
+# tc_delete_portal <listing-name> <ip> <port>: the wildcard portal removal; a
+# portal a concurrent caller removed first is as good as removed.
+tc_delete_portal() {
+  local listed=$1 out rc=0
+  shift
+  printf '+ targetcli /iscsi/%s/tpg1/portals delete %s %s\n' "$IQN" "$1" "$2" >&2
+  out=$(targetcli "/iscsi/$IQN/tpg1/portals" delete "$1" "$2" 2>&1) || rc=$?
+  if ((rc == 0)); then
+    [[ -z "$out" ]] || printf '%s\n' "$out"
+    return 0
+  fi
+  if ! has_portal "$listed"; then
+    log "portal $listed already removed (by a concurrent call)"
+    return 0
+  fi
+  [[ -z "$out" ]] || printf '%s\n' "$out" >&2
+  return "$rc"
+}
+
 ensure_backstore() {
   local ls
   ls=$(listing /backstores/block)
@@ -129,31 +189,31 @@ ensure_backstore() {
     fi
     log "backstore $NAME already present"
   else
-    tc /backstores/block create "$NAME" "/dev/zvol/$ZVOL"
+    tc_create have_backstore /backstores/block create "$NAME" "/dev/zvol/$ZVOL"
   fi
 }
 
 ensure_target() {
-  if listing /iscsi | grep -qF "o- ${IQN} "; then
+  if have_target; then
     log "target $IQN already present"
   else
-    tc /iscsi create "$IQN"
+    tc_create have_target /iscsi create "$IQN"
   fi
 }
 
 ensure_lun() {
-  if listing "/iscsi/$IQN/tpg1/luns" | grep -qF "block/${NAME} "; then
+  if have_lun; then
     log "lun for $NAME already present"
   else
-    tc "/iscsi/$IQN/tpg1/luns" create "/backstores/block/$NAME"
+    tc_create have_lun "/iscsi/$IQN/tpg1/luns" create "/backstores/block/$NAME"
   fi
 }
 
 ensure_acl() {
-  if listing "/iscsi/$IQN/tpg1/acls" | grep -qF "o- ${INITIATOR} "; then
+  if have_acl; then
     log "acl for $INITIATOR already present"
   else
-    tc "/iscsi/$IQN/tpg1/acls" create "$INITIATOR"
+    tc_create have_acl "/iscsi/$IQN/tpg1/acls" create "$INITIATOR"
   fi
 }
 
@@ -164,15 +224,15 @@ ensure_portal() {
   local ls
   ls=$(listing "/iscsi/$IQN/tpg1/portals")
   if printf '%s\n' "$ls" | grep -qF "o- 0.0.0.0:3260 "; then
-    tc "/iscsi/$IQN/tpg1/portals" delete 0.0.0.0 3260
+    tc_delete_portal 0.0.0.0:3260 0.0.0.0 3260
   fi
   if printf '%s\n' "$ls" | grep -qF "o- [::0]:3260 "; then
-    tc "/iscsi/$IQN/tpg1/portals" delete ::0 3260
+    tc_delete_portal '[::0]:3260' ::0 3260
   fi
   if printf '%s\n' "$ls" | grep -qF "o- ${PORTAL}:3260 "; then
     log "portal $PORTAL:3260 already present"
   else
-    tc "/iscsi/$IQN/tpg1/portals" create "$PORTAL"
+    tc_create have_portal "/iscsi/$IQN/tpg1/portals" create "$PORTAL"
   fi
 }
 

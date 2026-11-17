@@ -20,6 +20,11 @@ capabilities and removals are called out explicitly.
   host pairs again, with the cause in the trail. A refusal (`DIVERGED`, no workload record, an operator's
   pause) is never retried automatically. Seen 17 Nov: issue 20261117-016 stayed stuck for 17 minutes after
   the nodes were back.
+- **Fixed** `hps-storage <host> up` racing the pairing hook's storage-up (or the healer's export): the node
+  script `iscsi-export` now treats `already exists in configFS` for the very object it was creating as
+  success when listing shows the object as wanted, and a wildcard portal that is already gone as removed;
+  every other failure is still an error. Seen 17 Nov: a manual `up` exited 1 with `This NetworkPortal
+  already exists in configFS` although the export had been made.
 
 ## A VM that will not start: where its storage is, why, the last errors (2026-11-17)
 

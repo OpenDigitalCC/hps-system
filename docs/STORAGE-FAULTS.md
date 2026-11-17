@@ -203,6 +203,14 @@ An `away` issue gets its attempts again, once per return event, with the same ef
 
 Not covered: `hps-workload start` assembling the mirror on a node that has been back for a while is not a return event, so an issue that escalated again after the last event waits for the operator.
 
+## Storage-up racing another export
+
+`hps-storage <host> up` exports every recorded target again, one `iscsi-export` per zvol. The pairing hook queues the same `up` when a storage node pairs, so a manual `up` (or the healer's own export) can run at the same moment. Both callers list the targetcli tree, both find an object missing, and the second create fails with `already exists in configFS`; 17 Nov 16:01:05 a manual `hps-storage sch-003 up` exited 1 with `This NetworkPortal already exists in configFS` while the hook's export had made it.
+
+The node script `iscsi-export` carries the fix, so every caller (`up`, `export`, the healer, the hook) has it: a create that fails with `already exists` is success when the object is read back from the listing as wanted (the backstore on this very zvol, the target, the LUN of this backstore, the ACL of this initiator, the portal address); the same words with the object absent, and every other failure (`Address already in use`, a backstore of the same name on another device, which is refused before any create), stay an error with the targetcli text. The removal of the wildcard portal is likewise success when the portal is gone afterwards. `saveconfig` runs once at the end as before.
+
+This was chosen over serialising `up` per host because the race is in the node's targetcli, not only between two `up` runs: a lock on the IPS side covers neither the healer's export nor a person running `iscsi-export` through ctrl-exec, and a waiting second caller needs a bound and a place for the lock that the web user, the job runner (root) and the operator all share. The check on the node needs none of that and a repeat of the same call stays a no-op.
+
 ## What needs a node image
 
 `check_vms`, `vm-resume`, `vm-status` (the `PAUSED` line), `vm-stop` (the refusal) and the allowlist in `nix/modules/hps-ctrl-exec.nix` are node-side: they take effect at a node's next boot of the new image. Until then the node prints no `paused` figure, so no issue opens; an issue filed by hand (`hps-issues open --kind guest-paused ...`) finds no reason line from `vm-status` and goes to needs-human rather than being resumed. The IPS side (`hps-issue-watch`, `hps-workload resume-paused`) works at once; `resume-paused` on a node without `vm-resume` fails (exit 1) with the node's refusal.
