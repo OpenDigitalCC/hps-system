@@ -95,6 +95,38 @@ p3_degraded() {
   [[ "$output" == *"LEGSTATE $P3_REM_SPEC session=not-logged-in"* ]]
 }
 
+@test "status: LEGSTATE member= says which leg is in the array (in-sync, rebuilding with percent, faulty, not-a-member)" {
+  # the array lists the local leg as active sync and the remote one as removed
+  {
+    echo "           State : clean, degraded"
+    echo "    Number   Major   Minor   RaidDevice State"
+    echo "       0       8       16        0      active sync   $LOCDEV"
+    echo "       -       0        0        1      removed"
+  } > "$STATE/detail.vm1-disk0"
+  run --separate-stderr bash "$S/mirror-status" vm1-disk0
+  [[ "$output" == *"LEGSTATE $P3_LOC_SPEC session=n/a device=n/a member=in-sync"* ]]
+  [[ "$output" == *"LEGSTATE $P3_REM_SPEC session=logged-in device=absent member=not-a-member"* ]]
+  [ "${lines[-1]}" = "MIRROR vm1-disk0 degraded" ]
+  {
+    echo "           State : clean, degraded, recovering"
+    echo "    Rebuild Status : 37% complete"
+    echo "       0       8       16        0      active sync   $LOCDEV"
+    echo "       2       8       32        1      spare rebuilding   $REMDEV"
+  } > "$STATE/detail.vm1-disk0"
+  run --separate-stderr bash "$S/mirror-status" vm1-disk0
+  [[ "$output" == *"LEGSTATE $P3_REM_SPEC session=logged-in device=absent member=rebuilding:37%"* ]]
+  {
+    echo "           State : clean, degraded"
+    echo "       0       8       16        0      active sync   $LOCDEV"
+    echo "       1       8       32        -      faulty   $REMDEV"
+  } > "$STATE/detail.vm1-disk0"
+  run --separate-stderr bash "$S/mirror-status" vm1-disk0
+  [[ "$output" == *"LEGSTATE $P3_REM_SPEC session=logged-in device=absent member=faulty"* ]]
+  rm "$STATE/detail.vm1-disk0"
+  run --separate-stderr bash "$S/mirror-status" vm1-disk0
+  [[ "$output" == *"LEGSTATE $P3_LOC_SPEC session=n/a device=n/a member=unknown"* ]]
+}
+
 @test "status: no md device reads array_state=absent" {
   run --separate-stderr bash "$S/mirror-status" vm1-disk0
   [[ "$output" == *"ARRAY vm1-disk0 array_state=absent"* ]]

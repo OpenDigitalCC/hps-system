@@ -8,7 +8,8 @@
 # per leg from the sidecar, and a line "MIRROR <name> <state>" where state is
 # one of clean, degraded, resyncing, absent (not assembled), unknown; before it, "ARRAY <name>
 # array_state=<kernel state|absent>" and per leg "LEGSTATE <spec> session=<logged-in|not-logged-in|n/a>
-# device=<SCSI state|absent|n/a>" (looks only, logs nothing in). The last
+# device=<SCSI state|absent|n/a> member=<in-sync|rebuilding[:N%]|faulty|not-a-member|unknown>" (looks only,
+# logs nothing in; member is whether the leg is an active member of the array). The last
 # line printed is always a MIRROR line (or "no mirrors" when there are none).
 # Exit: 0, 2 usage, 3 a named mirror is not known here.
 
@@ -60,7 +61,7 @@ report_one() {
     jq -r '.legs[] | "LEG \(.spec) kind=\(.kind) dev=\(.dev) write_mostly=\(.write_mostly)"' "$side"
   fi
   report_array "$name"
-  report_legs "$side"
+  report_legs "$side" "${detail:-}"
   printf 'MIRROR %s %s\n' "$name" "$state"
 }
 
@@ -77,25 +78,51 @@ report_array() {
   fi
 }
 
-# report_legs <sidecar>: "LEGSTATE <spec> session=<logged-in|not-logged-in|n/a>
-# device=<kernel SCSI state|absent|n/a>" per recorded leg. Looks only; logs nothing in.
+# report_legs <sidecar> <mdadm --detail text>: "LEGSTATE <spec> session=<logged-in|not-logged-in|n/a>
+# device=<kernel SCSI state|absent|n/a> member=<in-sync|rebuilding[:N%]|faulty|not-a-member|unknown>" per
+# recorded leg. member is whether the leg is an active member of the array (mdadm --detail).
+# Looks only; logs nothing in.
 report_legs() {
-  local side=$1 spec kind dev sessions="" session devstate real sf iqn
+  local side=$1 detail=${2:-} spec kind dev sessions="" session devstate real sf iqn member
   [[ -r "$side" ]] || return 0
   sessions=$(iscsiadm -m session 2> /dev/null || true)
   while IFS=$'\t' read -r spec kind dev; do
     session=n/a
     devstate=n/a
+    real=""
+    [[ -n "$dev" ]] && real=$(readlink -f "$dev" 2> /dev/null || true)
     if [[ "$kind" == remote ]]; then
       iqn=${spec#iscsi:*:}
       if grep -qF -- "$iqn" <<< "$sessions"; then session=logged-in; else session=not-logged-in; fi
-      real=""
-      [[ -n "$dev" ]] && real=$(readlink -f "$dev" 2> /dev/null || true)
       sf="$HPS_SYS/block/${real##*/}/device/state"
       if [[ -n "$real" && -r "$sf" ]]; then devstate=$(< "$sf"); else devstate=absent; fi
     fi
-    printf 'LEGSTATE %s session=%s device=%s\n' "$spec" "$session" "$devstate"
+    member=$(member_state "$detail" "$real")
+    printf 'LEGSTATE %s session=%s device=%s member=%s\n' "$spec" "$session" "$devstate" "$member"
   done < <(jq -r '.legs[] | [.spec, .kind, (.dev // "")] | @tsv' "$side")
+}
+
+# member_state <mdadm --detail text> <resolved device>: whether the device is an active member.
+member_state() {
+  local detail=$1 real=$2 line pct
+  if [[ -z "$detail" ]]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  line=""
+  [[ -n "$real" ]] && line=$(awk -v d="$real" '$NF == d { print; exit }' <<< "$detail")
+  if [[ -z "$line" ]]; then
+    printf 'not-a-member\n'
+  elif [[ "$line" == *faulty* ]]; then
+    printf 'faulty\n'
+  elif [[ "$line" == *rebuilding* || "$line" == *spare* ]]; then
+    pct=$(sed -n -E '/^[[:space:]]*Rebuild Status[[:space:]]*:[[:space:]]*([0-9]+)%.*/{s//\1/;p;q}' <<< "$detail")
+    printf 'rebuilding%s\n' "${pct:+:$pct%}"
+  elif [[ "$line" == *"active sync"* ]]; then
+    printf 'in-sync\n'
+  else
+    printf 'unknown\n'
+  fi
 }
 
 main() {

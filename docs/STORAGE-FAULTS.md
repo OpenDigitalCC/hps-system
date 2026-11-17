@@ -228,7 +228,9 @@ Why it will not start
 What the last errors were
 :   The newest error lines with time and source: the events view, failed job records, issue trails, the IPS log and the compute host's syslog.
 
-To assemble a mirror by hand, the report prints the commands with this guest's names: `hps-storage <host> up` for each storage host, then `mirror-assemble <mirror> --leg <spec> --leg <spec>` on the compute host, the same legs `hps-workload start` uses. The legs are the recorded ones, so storage is never lost with the sidecar. `mirror-assemble` refuses diverged legs (`DIVERGED`) and there is no override; read its refusal before anything else is tried. `--json` carries the same facts for the HPS browser (`docs/WORKLOADS.md`, `report`).
+The report also says what the guest is doing now (`running`, `paused (ioerror)`), which leg is outside the array (`not-a-member`, `faulty`, `rebuilding:37%`), and whether a failure on record has been fixed since: a healed refusal is shown under the last errors as superseded, not as the reason the guest will not start.
+
+To assemble a mirror by hand, the report prints the commands with this guest's names in two groups. As an operator, through the operator route: `hps-storage <host> up` for each storage host and `hps-workload start <name> --vm <vm>`, which assembles the mirrors from the recorded legs and starts the guest. In a shell on the IPS, when that does not do it: `mirror-assemble <mirror> --leg <spec> --leg <spec>` on the compute host through `scripts/hps-run.sh`, the same legs `hps-workload start` uses The legs are the recorded ones, so storage is never lost with the sidecar. `mirror-assemble` refuses diverged legs (`DIVERGED`) and there is no override; read its refusal before anything else is tried. `--json` carries the same facts for the HPS browser (`docs/WORKLOADS.md`, `report`).
 
 # Out of scope
 

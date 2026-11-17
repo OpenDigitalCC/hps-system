@@ -59,6 +59,37 @@ capabilities and removals are called out explicitly.
   starter, an uncovered role, a missing pool key, a boot bridge the starter cannot
   carry (`lib/starter/<os>.caps`) and a vanished pin. `hps-pins delete` protects the
   recorded pin.
+## hps-workload report is fast, current and schema 2 (2026-11-17)
+
+- **Fixed** `hps-workload report` taking 1 m 20 s to 2 m 41 s on the lab. The time was in the log
+  reads, not in the nodes: `ips_log` alone took 48 s (a 24 MB `ips/hps` day file, and every older
+  `.gz` day file of the IPS and of the host read line by line, for each name asked, up to the byte
+  budget; one 7 MB `.gz` is 84 MB and 9 s line by line) and the node probes ran one after another at
+  the full ping timeout. The report now reads the logs itself (`HPS::Workload::LogScan`): a time
+  window (`--since`, default 24h, at most 7d; the output states it), only the day files that can
+  hold a line inside it, one pass per file for every name at once, a plain file at most its newest
+  64 MiB. The nodes are asked at once, one process each, under one deadline (10 s), and the storage
+  section is printed before any log is read. No index, cache or state is kept.
+- **Changed** `why it will not start` reflects the present: a guest that is running, or a failure
+  that has been fixed since (a later success, a resolved issue, a later heal attempt that worked)
+  says that nothing currently prevents a start, and the old failure is listed under the last
+  errors as superseded with the time. `why_it_will_not_start.status` is `none-on-record`,
+  `current-failure`, `superseded` or `guest-running`.
+- **Added** the guest's live state next to the recorded one (from `vm-status`), and per leg whether it
+  is an active member of the array (`in-sync`, `rebuilding:N%`, `faulty`, `not-a-member`): the node
+  script `mirror-status` prints `member=` on its `LEGSTATE` lines (a node on an older image yields
+  `not reported by this node image`).
+- **Changed** the reconstruct block is two groups: commands an operator runs (`hps-storage <host>
+  up`, `hps-workload start`) and commands for a shell on the IPS (`scripts/hps-run.sh ... mirror-status`,
+  `mirror-assemble` with the legs). A log line that arrives on two paths is listed once.
+- **Fixed** log lines matched to a workload by substring: a workload `t0` listed UEFI firmware lines of an
+  unrelated machine (`Boot0003`, `0x0)/Pci(0x1,0x0)`). The workload, VM, mirror and zvol names now match only as
+  whole tokens (not bounded by `[A-Za-z0-9_.-]`; `t0-app` is not in `st0-app-x`). A displayed line has its
+  runs of `#010` escapes collapsed to `[ctl]` and is cut at 400 characters with a truncation mark.
+- **Changed** `--json` is schema 2: `reconstruct` entries are `{where, command, comment}`; new keys
+  `log_window`, `live_guest`, `why_it_will_not_start.last_failure` and `.note`, `array_member` in a
+  leg's `live`, `status`, `superseded_at` and `superseded_by` in a last error, `heal_cause` (the healer's `away` or
+  `refusal`) in an open issue. `docs/WORKLOADS.md` "report".
 
 ## A VM that will not start: where its storage is, why, the last errors (2026-11-17)
 

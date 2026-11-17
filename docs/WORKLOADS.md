@@ -370,7 +370,7 @@ tooling before this: the owner sets it once.
 
 `hps-workload create|start|stop|destroy|status <name> [--vm $VM] [--dry-run] [--json] [--resume] [--forget]`,
 `hps-workload console <name> [--vm $VM] [--lines N] [--json]`,
-`hps-workload report <name> [--vm $VM] [--no-probe] [--json]`,
+`hps-workload report <name> [--vm $VM] [--no-probe] [--since N{m,h,d}] [--json]`,
 `hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]`
 (and `define`, `show-definition` above, which make no node call).
 Each operation is an ordered list of node calls (`--dry-run` prints it, changes
@@ -508,48 +508,99 @@ nothing). A node call that exits non-zero ends the run at once.
     (the others are still printed). The scale test's board reads the probe
     lines this way, through the operator API (`docs/OPERATOR.md`).
 
-`report <name> [--vm $VM] [--no-probe] [--json]`
+`report <name> [--vm $VM] [--no-probe] [--since N{m,h,d}] [--json]`
 :   Read-only: for a VM that will not start, everything on one screen, per VM, in this order.
     Writes nothing (no registry key, reservation, job or state) and calls only read-only node
-    scripts (`storage-zvol-list`, `iscsi-status`, `mirror-status`).
+    scripts (`vm-status`, `storage-zvol-list`, `iscsi-status`, `mirror-status`).
 
     1. STORAGE. Per disk: mirror name, size, and per leg the storage host (name and address),
        pool, zvol path and iSCSI target name, plus the compute host. These come from the IPS's
        records alone (the workload record `workload_<name>` in `cluster.db`, the definition
        `workloads/<name>.json`, the host registry `IP` and `storage_exports`), so they print
-       complete with every node off. Beside them, only when a node answers: zvol exists, target
-       exported, session logged in, device state, mirror `array_state`. A node that does not
-       answer reads `not reachable`; it is never an error of the command.
-    2. WHY IT WILL NOT START. The newest failed or refused operation of the VM: verb, step,
-       time, the failure line verbatim (`REFUSED legs ...`, `FAILED ...`) and its source (the
-       events view, a failed `jobs/` record, an HPS-ISSUE trail); and the open HPS-ISSUEs naming
-       the VM, its workload or its mirror.
-    3. LAST ERRORS. The newest error lines, newest first (at most 15), each with time and
-       source: events view, failed jobs naming the workload, issue trails, the IPS's own log,
-       the compute host's syslog for the VM and its mirrors.
-    4. TO RECONSTRUCT BY HAND. The existing commands with this VM's names: `hps-storage <host>
-       up` per storage host, `mirror-status` and `mirror-assemble <mirror> --leg <spec> --leg
-       <spec>` on the compute host (the legs `start` itself uses), and `hps-workload start`.
+       complete with every node off. Beside them, only when a node answers: the live state of
+       the guest (`running`, `paused` with its reason, `shut off`), zvol exists, target exported,
+       session logged in, device state, whether the leg is an active member of the array
+       (`in-sync`, `rebuilding:37%`, `faulty`, `not-a-member`), mirror `array_state`. A node that
+       does not answer reads `not reachable`; it is never an error of the command. The nodes are
+       asked at once, one process per node, under one deadline of 10 s, so a node that is off
+       costs the deadline once; the storage section is printed before any log is read.
+    2. WHY IT WILL NOT START. What prevents a start now. `status` says which case it is (below);
+       for a current failure: verb, step, time, the failure line verbatim (`REFUSED legs ...`,
+       `FAILED ...`) and its source (the events view, a failed `jobs/` record, an HPS-ISSUE
+       trail). A failure that has been fixed since, or a guest that is running, is not presented
+       as current: it says that nothing currently prevents a start and the old failure appears
+       under LAST ERRORS marked superseded, with the time and what superseded it. Then the open
+       HPS-ISSUEs naming the VM, its workload or its mirror.
+    3. LAST ERRORS. The newest error lines, newest first (at most 15) within a window (`--since`,
+       default 24h, at most 7d; the heading states it, "last errors: newest 15 within 24 h"), each
+       with time and source: events view, failed jobs naming the workload, issue trails, the IPS's
+       own log, the compute host's syslog for the VM and its mirrors. A line that arrives on two
+       paths (the same time and text, with or without its `[tag]` or event marker) is listed once,
+       under the more specific source. A name matches only as a whole token (not inside a longer
+       word, a hex string or a path). A displayed line has its runs of `#010` escapes collapsed to
+       `[ctl]` and is cut at 400 characters with a `...[truncated, N more characters]` mark.
+    4. TO RECONSTRUCT BY HAND, in two groups. As an operator (through the operator route):
+       `hps-storage <host> up` per storage host and `hps-workload start <name> --vm <vm>`, which
+       assembles the mirrors from the recorded legs and starts the guest. In a shell on the IPS,
+       when the first group does not do it (`scripts/hps-run.sh` is not available to the operator
+       route): `mirror-status <mirror>` and `mirror-assemble <mirror> --leg <spec> --leg <spec>`
+       on the compute host, the reconstruction of last resort, with the legs `start` itself uses.
 
     A fact that is not on record reads `not recorded`; a fact not asked for (`--no-probe`, which
     calls no node) reads `not probed`; a node on an older image that does not print a line reads
     `not reported by this node image`. A key is never left out. Secrets never appear: a string
-    that looks like one (the log reader's test) is shown as `[redacted]`.
+    that looks like one (the log reader's test) is shown as `[redacted]`. The logs are read from
+    the files by `HPS::Workload::LogScan`: only the day files inside the window, one pass per file
+    for every name at once, a plain file at most its newest 64 MiB; nothing is cached or indexed.
 
-    `--json` carries everything the text shows. Top-level keys, pinned by `t/288`: `schema` (1),
-    `workload`, `cluster`, `generated_at`, `state` (the record's), `probed` (boolean), `vms`,
-    `notes` (list of strings). Each element of `vms`: `vm`; `compute_host` `{name, address,
-    recorded_from}`; `recorded_state`; `last_owner`; `storage` (a list, one per disk);
-    `why_it_will_not_start` `{status, at, source, verb, step, line}`; `open_issues` (`{id, kind,
-    state, severity, summary, opened_at, last_seen_at, heal_attempts, heal_last_at,
-    heal_last_result}`); `last_errors` (`{time, source, line}`, newest first); `reconstruct`
-    (a list of strings, the commands). A `storage` element is `{disk, mirror, mirror_name, size,
-    mirrored, device, legs, live_mirror}`; `live_mirror` is `{host_reachable, mirror_state,
-    array_state}`. A leg is `{index, kind (local or iscsi), spec, host, address, pool, zvol,
-    target, portal, size, size_note, recorded_from, host_known, live}`, and `live` is
-    `{host_reachable, zvol_exists, target_exported, session, device_state}`: the recorded facts
-    and the live ones are separate keys. `size` of a leg is the disk's size (the leg zvol's own
-    size is not on record; `storage-zvol-list` shows it). Exit 0; 4 for an unknown workload or VM.
+    `--json` carries everything the text shows; `schema` is 2. Top-level keys, pinned by
+    `t/288`: `schema`, `workload`, `cluster`, `generated_at`, `state` (the record's), `probed`
+    (boolean), `log_window` (`{since_seconds, hours, max_lines, text}`), `vms`, `notes` (list of
+    strings; one says which node did not answer within the deadline). Each element of `vms`:
+    `vm`; `compute_host` `{name, address, recorded_from}`; `recorded_state`; `live_guest`
+    `{state, reason}` (`reason` is `not applicable` unless paused); `last_owner`; `storage` (a
+    list, one per disk); `why_it_will_not_start`; `open_issues` (`{id, kind, state, severity,
+    summary, opened_at, last_seen_at, heal_attempts, heal_last_at, heal_last_result, heal_cause}`; `heal_cause` is the healer's `away` (the host was away) or `refusal`, else `not recorded`);
+    `last_errors` (`{time, source, line, status, superseded_at, superseded_by}`, newest first;
+    `status` is `open` for a failure not fixed, `superseded` for one fixed since, `info` for any
+    other line; the two `superseded_` keys read `not applicable` unless superseded);
+    `reconstruct` (a list of `{where, command, comment}`; `where` is `operator` or `ips-shell`;
+    `command` is `none` when a leg is not recorded and nothing may be guessed). A `storage` element
+    is `{disk, mirror, mirror_name, size, mirrored, device, legs, live_mirror}`; `live_mirror` is
+    `{host_reachable, mirror_state, array_state}`. A leg is `{index, kind (local or iscsi), spec,
+    host, address, pool, zvol, target, portal, size, size_note, recorded_from, host_known, live}`,
+    and `live` is `{host_reachable, zvol_exists, target_exported, session, device_state,
+    array_member}`: the recorded and the live facts are separate keys. `size` of a leg is the
+    disk's size (the leg zvol's own size is not on record; `storage-zvol-list` shows it).
+
+    `why_it_will_not_start` is `{status, at, source, verb, step, line, last_failure, note}`.
+    `status` is one of:
+
+    `none-on-record`
+    :   No failed or refused operation of the workload is on record in the window. `at`, `source`,
+        `verb`, `step` read `not recorded`, `line` says so.
+
+    `current-failure`
+    :   A failed or refused operation is on record and nothing has fixed it. `at`, `source`, `verb`,
+        `step`, `line` describe it; `last_failure` repeats them.
+
+    `superseded`
+    :   The newest failure was fixed since (a later success of the same operation, or its issue
+        resolved, or a later heal attempt of it worked). `at` is when, `source` what fixed it,
+        `verb` and `step` read `not applicable`, `line` says nothing currently prevents a start on
+        record; `last_failure` has the old failure and `note` names it.
+
+    `guest-running`
+    :   The live `vm-status` says the guest is running. `at` is the report time, `source` names
+        the live check, `line` says so; `last_failure` has the newest failure on record (if any),
+        which is listed under LAST ERRORS as superseded.
+
+    `last_failure` is `{at, source, verb, step, line}` and reads `not recorded` throughout when
+    there is none. Schema 1 (the first release of the verb) differed in: `schema` 1; no
+    `log_window`, `live_guest`, `last_failure`, `note`, `array_member`, `status`,
+    `superseded_at` and `superseded_by`; `reconstruct` a list of strings; `why_it_will_not_start.status`
+    the text `failed or refused operation on record` or `none on record`.
+    Exit 0; 4 for an unknown workload or VM; 2 for a bad `--since`.
 
 `grow-disk <name> <vm> <disk> <new size>`
 :   Grows one disk of one VM while it runs. Two calls on the compute host:

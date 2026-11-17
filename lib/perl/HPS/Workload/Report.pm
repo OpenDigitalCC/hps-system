@@ -2,19 +2,25 @@ package HPS::Workload::Report;
 # hps-workload report: everything an operator needs about a workload VM that will not
 # start, on one screen, and as JSON for the browser. READ-ONLY: it writes nothing (no
 # registry key, reservation, job or state file) and calls only read-only node scripts
-# (storage-zvol-list, iscsi-status, mirror-status).
+# (vm-status, storage-zvol-list, iscsi-status, mirror-status).
 #
 # Sections per VM, in this order:
 #   storage      per disk and leg what the IPS RECORDED (workload record
 #                workload_<name> in cluster.db, definition workloads/<name>.json, the
 #                host registry), complete with every node off; beside it, only when the
-#                node answers, what the node says LIVE
-#   why          the newest failed or refused operation on the VM: verb, step, time,
-#                the failure line verbatim, and its source
+#                node answers, what the node says LIVE (also the guest's live state)
+#   why          whether anything prevents a start now and, if a failed or refused
+#                operation is on record, its verb, step, time and line verbatim; a failure
+#                that has since been fixed is said to be superseded, not presented as current
 #   open_issues  the unresolved HPS-ISSUE records naming the VM, its workload or mirror
-#   last_errors  the newest error lines from the events view, the IPS log, the failed
-#                job records, the issue trails and the compute host's syslog
+#   last_errors  the newest error lines within a time window from the events view, the IPS
+#                log, the failed job records, the issue trails and the compute host's syslog
 #   reconstruct  the existing commands, with this VM's names, that assemble the mirror
+#
+# Time. The recorded facts and the node probes come first and wait for no log: the probes run
+# at once, one child per node, under one deadline (probe_timeout), so an off node costs the
+# deadline once, never a ping timeout per call. The log sources are read afterwards by
+# HPS::Workload::LogScan: a time window (default 24 h), one pass per file.
 #
 # A value that is not on record is the string "not recorded"; a node that does not
 # answer gives "not reachable" for every live fact; with probing off "not probed". A
@@ -26,21 +32,30 @@ use feature qw(signatures);
 no warnings 'experimental::signatures';
 
 use JSON::PP ();
+use POSIX ();
 use POSIX qw(strftime);
+use IO::Select;
+use Time::HiRes ();
 use Time::Local qw(timegm);
 use HPS::Issues ();
 use HPS::Log ();
 use HPS::Keysafe ();
+use HPS::GuestHeal ();
+use HPS::Workload::LogScan ();
 
 use constant NOT_RECORDED  => 'not recorded';
 use constant NOT_REACHABLE => 'not reachable';
 use constant NOT_PROBED    => 'not probed';
-use constant SCHEMA        => 1;
+use constant NOT_APPLIC    => 'not applicable';
+use constant SCHEMA        => 2;
 use constant MAX_ERRORS    => 15;
-use constant PER_SOURCE    => 10;
+use constant MAX_LINE      => 400;      # characters of a displayed line
+use constant SINCE         => 86400;    # seconds: the window of the last errors
+use constant PROBE_TIMEOUT => 10;       # seconds for all the probes of one report
 
-our @TOP_KEYS = qw(schema workload cluster generated_at state probed vms notes);
-our @VM_KEYS  = qw(vm compute_host recorded_state last_owner storage why_it_will_not_start open_issues last_errors reconstruct);
+our @TOP_KEYS = qw(schema workload cluster generated_at state probed log_window vms notes);
+our @VM_KEYS  = qw(vm compute_host recorded_state live_guest last_owner storage why_it_will_not_start open_issues last_errors reconstruct);
+our @WHY_STATUS = qw(none-on-record current-failure superseded guest-running);
 
 sub _iso ($epoch) { return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $epoch) }
 
@@ -69,29 +84,107 @@ sub _find_host ($reg, $name) {
     return undef;
 }
 
-# new(registry, runner, log (an HPS::Log), now, probe, jobs_dir)
+# new(registry, runner, log (an HPS::Log), now, probe, jobs_dir, since (seconds), probe_timeout (seconds),
+#     concurrent (default 1: one forked child per node))
 sub new ($class, %o) {
-    return bless { %o, now => $o{now} // time, reach => {}, probe => ($o{probe} // 1) }, $class;
+    return bless { %o, now => $o{now} // time, probe => ($o{probe} // 1), since => $o{since} // SINCE,
+        probe_timeout => $o{probe_timeout} // PROBE_TIMEOUT, concurrent => $o{concurrent} // 1, pf => {} }, $class;
 }
 
-sub _reachable ($self, $h) {
-    return 0 unless $h && defined $h->{mac};
-    return $self->{reach}{ $h->{mac} } //= do {
-        my $r = $self->{runner};
-        $r && $r->can('ping') ? ($r->ping($h->{mac}) ? 1 : 0) : ($r ? 1 : 0);
+#--- the node probes: concurrent, one deadline --------------------------------------------
+
+# _run_calls($runner, $mac, $calls, $emit): ping, then every call, each result handed to $emit.
+sub _run_calls ($runner, $mac, $calls, $emit) {
+    my $reach = $runner->can('ping') ? ($runner->ping($mac) ? 1 : 0) : 1;
+    $emit->({ k => 'ping', v => $reach });
+    return unless $reach;
+    for my $key (sort keys %$calls) {
+        my ($script, @args) = @{ $calls->{$key} };
+        my $r = eval { $runner->call(mac => $mac, script => $script, args => [@args]) };
+        $emit->({ k => $key, v => ($r ? [ $r->{rc}, $r->{stdout} // '', $r->{stderr} // '' ] : [ undef, '', ($@ =~ s/\s+\z//r) ]) });
+    }
+    return;
+}
+
+# _probe_all(\%plan): plan is {mac => {calls => {key => [script, @args]}}}; fills $self->{pf}{mac} =
+# {reach, res => {key => [rc, stdout, stderr]}}. A node that has not answered when the deadline
+# passes has no reach (it is "not reachable"); a call not finished is missing (unknown).
+sub _probe_all ($self, $plan) {
+    my $runner = $self->{runner};
+    return unless $self->{probe} && $runner && %$plan;
+    my %pf;
+    my $apply = sub ($mac, $m) {
+        my $e = $pf{$mac} //= { res => {} };
+        if ($m->{k} eq 'ping') { $e->{reach} = $m->{v} ? 1 : 0 } else { $e->{res}{ $m->{k} } = $m->{v} }
     };
+    if (!$self->{concurrent}) {
+        for my $mac (sort keys %$plan) { _run_calls($runner, $mac, $plan->{$mac}{calls}, sub { $apply->($mac, $_[0]) }) }
+        $self->{pf} = \%pf;
+        return;
+    }
+    my $deadline = Time::HiRes::time() + $self->{probe_timeout};
+    my (%kid, %buf);
+    my $sel = IO::Select->new;
+    for my $mac (sort keys %$plan) {
+        pipe(my $r, my $w) or next;
+        my $pid = fork;
+        if (!defined $pid) { close $r; close $w; next }
+        if (!$pid) {
+            close $r;
+            setpgrp(0, 0);
+            $w->autoflush(1);
+            local $SIG{__DIE__};
+            eval { _run_calls($runner, $mac, $plan->{$mac}{calls}, sub { print {$w} JSON::PP->new->canonical->encode($_[0]), "\n" }) };
+            close $w;
+            POSIX::_exit(0);
+        }
+        close $w;
+        $kid{$mac} = $pid;
+        $buf{$mac} = '';
+        $sel->add($r);
+        $self->{_fh}{$mac} = $r;
+    }
+    my %mac_of = map { fileno($self->{_fh}{$_}) => $_ } keys %kid;
+    while ($sel->count) {
+        my $left = $deadline - Time::HiRes::time();
+        last if $left <= 0;
+        for my $fh ($sel->can_read($left)) {
+            my $mac = $mac_of{ fileno $fh };
+            my $n = sysread($fh, my $chunk, 65536);
+            if (!$n) { $sel->remove($fh); next }
+            $buf{$mac} .= $chunk;
+            while ($buf{$mac} =~ s/\A([^\n]*)\n//) {
+                my $m = eval { JSON::PP->new->decode($1) };
+                $apply->($mac, $m) if ref $m eq 'HASH';
+            }
+        }
+    }
+    for my $mac (keys %kid) {    # whatever is still running is stopped, with its children
+        kill 'KILL', -$kid{$mac};
+        kill 'KILL', $kid{$mac};
+        waitpid($kid{$mac}, 0);
+        close $self->{_fh}{$mac};
+    }
+    delete $self->{_fh};
+    $self->{pf} = \%pf;
+    return;
 }
 
-# _node($h, $script, @args): ($state, $stdout): state 'ok', 'not probed', 'not reachable' or
-# "unknown (...)".
-sub _node ($self, $h, $script, @args) {
+# _lookup($mac, $script, @args): ($state, $stdout, $rc): state 'ok', "not probed", "not reachable" or
+# "unknown (...)". An answered call counts when its exit is 0, or the one the script uses to say
+# "no" (mirror-status 3: not a mirror here; vm-status 4: not defined here).
+sub _lookup ($self, $mac, $script, @args) {
     return (NOT_PROBED) unless $self->{probe} && $self->{runner};
-    return (NOT_REACHABLE) unless $self->_reachable($h);
-    my $r = eval { $self->{runner}->call(mac => $h->{mac}, script => $script, args => [@args]) };
-    return ('unknown (' . ($@ =~ s/\s+\z//r) . ')') unless $r;
-    return ('ok', $r->{stdout} // '', $r->{rc}, $r->{stderr}) if $r->{rc} == 0 || ($script eq 'mirror-status' && $r->{rc} == 3);
-    my ($last) = reverse grep { length } split /\n/, ($r->{stderr} // '');
-    return ("unknown ($script exit $r->{rc}" . (defined $last ? ": $last" : '') . ')', '', $r->{rc});
+    return (NOT_REACHABLE) unless defined $mac;
+    my $e = $self->{pf}{$mac};
+    return (NOT_REACHABLE) unless $e && $e->{reach};
+    my $r = $e->{res}{ join ' ', $script, @args };
+    return ("unknown ($script did not answer within $self->{probe_timeout} s)") unless $r;
+    my ($rc, $out, $err) = @$r;
+    return ("unknown ($script: " . ($err =~ s/\s+\z//r) . ')') unless defined $rc;
+    return ('ok', $out, $rc) if $rc == 0 || ($script eq 'mirror-status' && $rc == 3) || ($script eq 'vm-status' && $rc == 4);
+    my ($last) = reverse grep { length } split /\n/, $err;
+    return ("unknown ($script exit $rc" . (defined $last ? ": $last" : '') . ')', '', $rc);
 }
 
 #--- the records -----------------------------------------------------------------------
@@ -162,64 +255,101 @@ sub _legs ($self, $wl, $vmname, $dname, $rdisk, $ddisk, $rvm) {
     return \@out;
 }
 
-# live facts per leg and per mirror
-sub _live_disk ($self, $disk, $compute) {
-    my $mirror = $disk->{mirror};
-    my @legs = @{ $disk->{legs} };
-    my $na = sub { +{ host_reachable => $_[0], zvol_exists => $_[0], target_exported => $_[0], session => $_[0], device_state => $_[0] } };
-    # per leg: the zvol and the target, from the leg's storage host (or the compute host for a local zvol)
-    my %zl;
-    for my $l (@legs) {
-        my $live = $na->(NOT_PROBED);
-        $live->{target_exported} = 'not applicable' if $l->{kind} eq 'local';
-        $l->{live} = $live;
-        next unless $self->{probe};
-        my $h = $l->{kind} eq 'local' ? $compute : ($l->{_mac} ? { mac => $l->{_mac}, name => $l->{host} } : undef);
-        if (!$h) { $l->{live} = $na->('unknown (storage host not in the registry)'); $l->{live}{target_exported} = 'not applicable' if $l->{kind} eq 'local'; next }
-        my $reach = $self->{runner} ? ($self->_reachable($h) ? 1 : 0) : 0;
-        $live->{host_reachable} = $reach ? 'yes' : NOT_REACHABLE;
-        if (!$reach) { $live->{$_} = NOT_REACHABLE for qw(zvol_exists target_exported session device_state); $live->{target_exported} = 'not applicable' if $l->{kind} eq 'local'; $live->{session} = 'not applicable' if $l->{kind} eq 'local' && 0; next }
-        if (defined $l->{pool} && $l->{pool} !~ /\Anot recorded/ && defined $l->{zvol} && $l->{zvol} ne NOT_RECORDED) {
-            my $key = "$h->{mac}/$l->{pool}";
-            $zl{$key} //= [ $self->_node($h, 'storage-zvol-list', $l->{pool}) ];
-            my ($st, $out) = @{ $zl{$key} };
-            $live->{zvol_exists} = $st ne 'ok' ? $st : $out =~ /^\Q$l->{zvol}\E\s/m ? 'yes' : 'no';
-        }
-        else { $live->{zvol_exists} = 'unknown (zvol or pool not recorded)' }
-        if ($l->{kind} eq 'iscsi') {
-            my $key = "$h->{mac}/iscsi";
-            $zl{$key} //= [ $self->_node($h, 'iscsi-status') ];
-            my ($st, $out) = @{ $zl{$key} };
-            $live->{target_exported} = $st ne 'ok' ? $st : index($out, $l->{target}) >= 0 ? 'yes' : 'no';
-        }
-        $live->{session} = $l->{kind} eq 'local' ? 'not applicable' : NOT_PROBED if $live->{session} eq NOT_PROBED;
-        $live->{device_state} = $l->{kind} eq 'local' ? 'not applicable' : NOT_PROBED if $live->{device_state} eq NOT_PROBED;
-    }
-    my %m = (host_reachable => NOT_PROBED, mirror_state => NOT_PROBED, array_state => NOT_PROBED);
-    if ($self->{probe} && $disk->{mirrored} && $compute) {
-        my ($st, $out) = $self->_node($compute, 'mirror-status', $mirror);
-        if ($st eq 'ok') {
-            $m{host_reachable} = 'yes';
-            my ($ms) = reverse $out =~ /^MIRROR \S+ (\S+)/mg;
-            my ($as) = $out =~ /^ARRAY \S+ array_state=(\S+)/m;
-            $m{mirror_state} = $ms // 'unknown (no MIRROR line)';
-            $m{array_state}  = $as // 'not reported by this node image';
-            for my $l (@legs) {
-                next unless $l->{kind} eq 'iscsi';
-                my ($s, $d) = $out =~ /^LEGSTATE \Q$l->{spec}\E session=(\S+) device=(\S+)/m;
-                $l->{live}{session} = $s // 'not reported by this node image';
-                $l->{live}{device_state} = $d // 'not reported by this node image';
+
+# What the nodes say, per leg and per mirror, and the guest's live state. Needs _probe_all done.
+sub _fill_live ($self, $ctx) {
+    my $probe = $self->{probe} && $self->{runner};
+    for my $v (@{ $ctx->{vms} }) {
+        my $ch = $v->{_ch};
+        # the guest
+        my %g = (state => NOT_PROBED, reason => NOT_APPLIC);
+        if ($probe) {
+            if (!defined $ch->{mac}) { $g{state} = 'unknown (compute host not in the registry)' }
+            else {
+                my ($st, $out, $rc) = $self->_lookup($ch->{mac}, 'vm-status', $v->{vm});
+                if ($st ne 'ok') { $g{state} = $st }
+                elsif ($rc == 4) { $g{state} = 'not defined on the compute host' }
+                else {
+                    my $p = HPS::GuestHeal::parse_status($out, $v->{vm});
+                    if ($p) { $g{state} = $p->{state}; $g{reason} = $p->{reason} if defined $p->{reason} }
+                    else { $g{state} = 'unknown (vm-status printed no VM line)' }
+                }
             }
         }
-        else {
-            %m = (host_reachable => ($st eq NOT_REACHABLE ? NOT_REACHABLE : 'yes'), mirror_state => $st, array_state => $st);
-            for my $l (grep { $_->{kind} eq 'iscsi' } @legs) { $l->{live}{session} = $st; $l->{live}{device_state} = $st }
+        $v->{live_guest} = \%g;
+        for my $d (@{ $v->{storage} }) {
+            my ($mst, $mout) = ($d->{mirrored} && $probe && defined $ch->{mac}) ? $self->_lookup($ch->{mac}, 'mirror-status', $d->{mirror_name})
+                : !$d->{mirrored} ? (NOT_APPLIC) : !$probe ? (NOT_PROBED) : ('unknown (compute host not in the registry)');
+            for my $l (@{ $d->{legs} }) {
+                my %live = map { $_ => NOT_PROBED } qw(host_reachable zvol_exists target_exported session device_state array_member);
+                my $mac = $l->{kind} eq 'local' ? $ch->{mac} : $l->{_mac};
+                if ($probe) {
+                    if (!defined $mac) { $live{$_} = 'unknown (host not in the registry)' for keys %live }
+                    else {
+                        $live{host_reachable} = $self->{pf}{$mac}{reach} ? 'yes' : NOT_REACHABLE;
+                        if (defined $l->{pool} && $l->{pool} ne NOT_RECORDED && defined $l->{zvol} && $l->{zvol} ne NOT_RECORDED) {
+                            my ($st, $out) = $self->_lookup($mac, 'storage-zvol-list', $l->{pool});
+                            $live{zvol_exists} = $st ne 'ok' ? $st : $out =~ /^\Q$l->{zvol}\E\s/m ? 'yes' : 'no';
+                        }
+                        else { $live{zvol_exists} = 'unknown (zvol or pool not recorded)' }
+                        if ($l->{kind} eq 'iscsi') {
+                            my ($st, $out) = $self->_lookup($mac, 'iscsi-status');
+                            $live{target_exported} = $st ne 'ok' ? $st : index($out, $l->{target}) >= 0 ? 'yes' : 'no';
+                        }
+                        else { $live{target_exported} = NOT_APPLIC }
+                        if (!$d->{mirrored}) { @live{qw(session device_state array_member)} = (NOT_APPLIC) x 3 }
+                        elsif ($mst ne 'ok') { @live{qw(session device_state array_member)} = ($mst) x 3 }
+                        else {
+                            my ($s, $dv, $m) = $mout =~ /^LEGSTATE \Q$l->{spec}\E session=(\S+) device=(\S+)(?: member=(\S+))?/m;
+                            my $nr = 'not reported by this node image';
+                            $live{session} = $l->{kind} eq 'local' ? NOT_APPLIC : ($s // $nr);
+                            $live{device_state} = $l->{kind} eq 'local' ? NOT_APPLIC : ($dv // $nr);
+                            $live{array_member} = $m // $nr;
+                        }
+                    }
+                }
+                $l->{live} = \%live;
+            }
+            my %m = (host_reachable => NOT_PROBED, mirror_state => NOT_PROBED, array_state => NOT_PROBED);
+            if (!$d->{mirrored}) { %m = (host_reachable => NOT_APPLIC, mirror_state => 'not applicable (one leg, no mirror)', array_state => NOT_APPLIC) }
+            elsif ($probe) {
+                $m{host_reachable} = defined $ch->{mac} ? ($self->{pf}{ $ch->{mac} }{reach} ? 'yes' : NOT_REACHABLE) : 'unknown (compute host not in the registry)';
+                if ($mst eq 'ok') {
+                    my ($ms) = reverse $mout =~ /^MIRROR \S+ (\S+)/mg;
+                    my ($as) = $mout =~ /^ARRAY \S+ array_state=(\S+)/m;
+                    $m{mirror_state} = $ms // 'unknown (no MIRROR line)';
+                    $m{mirror_state} = 'absent: not assembled on this node' if $m{mirror_state} eq 'absent';
+                    $m{array_state} = $as // 'not reported by this node image';
+                }
+                else { @m{qw(mirror_state array_state)} = ($mst, $mst) }
+            }
+            $d->{live_mirror} = \%m;
         }
-        $m{mirror_state} = 'absent: not assembled on this node' if $m{mirror_state} eq 'absent';
+        delete $_->{_mac} for map { @{ $_->{legs} } } @{ $v->{storage} };
     }
-    elsif ($self->{probe} && !$disk->{mirrored}) { %m = (host_reachable => 'not applicable', mirror_state => 'not applicable (one leg, no mirror)', array_state => 'not applicable') }
-    delete $_->{_mac} for @legs;
-    return \%m;
+    return;
+}
+
+# The calls every node of the report is asked, then the probes (all at once).
+sub _probe_plan ($self, $ctx) {
+    my %plan;
+    my $add = sub ($mac, $script, @args) { $plan{$mac}{calls}{ join ' ', $script, @args } = [ $script, @args ] if defined $mac };
+    for my $v (@{ $ctx->{vms} }) {
+        my $ch = $v->{_ch};
+        $ctx->{names}{ $ch->{mac} } = $ch->{name} if defined $ch->{mac};
+        $add->($ch->{mac}, 'vm-status', $v->{vm});
+        for my $d (@{ $v->{storage} }) {
+            $add->($ch->{mac}, 'mirror-status', $d->{mirror_name}) if $d->{mirrored};
+            for my $l (@{ $d->{legs} }) {
+                my $mac = $l->{kind} eq 'local' ? $ch->{mac} : $l->{_mac};
+                next unless defined $mac;
+                $ctx->{names}{$mac} = $l->{host} if $l->{kind} ne 'local';
+                $add->($mac, 'storage-zvol-list', $l->{pool}) if defined $l->{pool} && $l->{pool} ne NOT_RECORDED && defined $l->{zvol} && $l->{zvol} ne NOT_RECORDED;
+                $add->($mac, 'iscsi-status') if $l->{kind} eq 'iscsi';
+            }
+        }
+    }
+    return \%plan;
 }
 
 #--- failures and errors ---------------------------------------------------------------
@@ -227,8 +357,8 @@ sub _live_disk ($self, $disk, $compute) {
 # The part of a text that says what happened: REFUSED/FAILED/DIVERGED/UNREADABLE ... to the
 # end, else the text.
 sub _line ($t) {
-    return $1 if $t =~ /\b((?:REFUSED|FAILED|DIVERGED|UNREADABLE) .*?)(?:\)?\s*\z)/;
-    return $t;
+    return _tidy($1) if $t =~ /\b((?:REFUSED|FAILED|DIVERGED|UNREADABLE) .*?)(?:\)?\s*\z)/;
+    return _tidy($t);
 }
 
 sub _verb_step ($t) {
@@ -239,19 +369,51 @@ sub _verb_step ($t) {
     return (defined $v ? ($v, "exit $rc") : (undef, undef));
 }
 
-sub _events ($self, $name, $vm) {
-    my $log = $self->{log} or return ([], 'no log reader');
-    my $r = eval { $log->events_log(grep => $name, lines => 500) };
-    return ([], 'events view not readable: ' . (ref $@ ? $@->message : ($@ =~ s/\s+\z//r))) unless $r;
-    my @e = grep { ($_->{kind} // '') eq 'workload' && defined $_->{subject} && ($_->{subject} eq $name || $_->{subject} eq "$name/$vm") } @{ $r->{lines} };
-    return (\@e, undef);
+# A line as shown: runs of rsyslog's control-character escapes (#010 and the like) collapsed to one mark, and
+# no longer than MAX_LINE characters, with an explicit truncation mark.
+sub _tidy ($t) {
+    $t =~ s/(?:\s*#0[0-3][0-9]\s*){1,}/ [ctl] /g;
+    $t =~ s/\s+\z//;
+    return $t if length $t <= MAX_LINE;
+    return substr($t, 0, MAX_LINE) . ' ...[truncated, ' . (length($t) - MAX_LINE) . ' more characters]';
 }
 
-sub _jobs ($self, $name) {
+# How specific a source is: of two entries for one line the more specific name is kept.
+sub _rank ($source) {
+    return $source =~ /\Aissue / ? 5 : $source =~ /\Ajobs\// ? 4 : $source eq 'events.log' ? 3 : $source =~ /\Asyslog of / ? 2 : 1;
+}
+
+# The line as one source or another may have framed it: no [tag] prefix, no event marker.
+sub _normal ($line) {
+    my $l = $line;
+    $l =~ s/\A\s*\[[^\]]*\]\s+//;
+    $l =~ s/\bHPS-(?:EVENT|ALERT) pri=\S+ kind=\S+ subject=\S+ state=\S+ //;
+    $l =~ s/\s+/ /g;
+    $l =~ s/\s+\z//;
+    return $l;
+}
+
+# _dedupe(@entries): one entry per (time, normalised line); the more specific source wins, and of
+# two of one source the one that keeps its [tag].
+sub _dedupe (@e) {
+    my %best;
+    my @order;
+    for my $e (@e) {
+        my $k = "$e->{epoch}|" . _normal($e->{line});
+        if (!$best{$k}) { $best{$k} = $e; push @order, $k; next }
+        my $b = $best{$k};
+        my ($re, $rb) = (_rank($e->{source}), _rank($b->{source}));
+        $best{$k} = $e if $re > $rb || ($re == $rb && $e->{line} =~ /\A\s*\[/ && $b->{line} !~ /\A\s*\[/);
+    }
+    return map { $best{$_} } @order;
+}
+
+sub _jobs ($self, $name, $cut) {
     my $dir = $self->{jobs_dir} or return [];
-    my @files = sort { (stat $b)[9] <=> (stat $a)[9] } glob("$dir/failed/*.result.json");
+    my @files = grep { (stat $_)[9] >= $cut } glob("$dir/failed/*.result.json");
+    @files = (sort { (stat $b)[9] <=> (stat $a)[9] } @files)[ 0 .. ($#files < 199 ? $#files : 199) ];
     my @out;
-    for my $f (@files[ 0 .. ($#files < 199 ? $#files : 199) ]) {
+    for my $f (@files) {
         my $j = _slurp_json($f) or next;
         next unless ($j->{kind} // '') =~ /\Aworkload-/;
         my $named = ref $j->{args} eq 'ARRAY' ? (($j->{args}[0] // '') eq $name) : (($j->{stderr} // '') . ($j->{stdout} // '')) =~ /(?<![A-Za-z0-9-])\Q$name\E(?![A-Za-z0-9-])/;
@@ -264,10 +426,10 @@ sub _issues ($self, $name, $vm, $mirrors, $iqns) {
     my $reg = $self->{registry};
     my $dir = $reg->issues_dir($self->{cluster});
     return [] unless -d $dir;
-    my $is = HPS::Issues->new(registry => $reg, cluster => $self->{cluster}, dir => $dir);
+    $self->{_issues_all} //= [ HPS::Issues->new(registry => $reg, cluster => $self->{cluster}, dir => $dir)->all ];
     my %mir = map { $_ => 1 } @$mirrors;
     my @hit;
-    for my $i ($is->all) {
+    for my $i (@{ $self->{_issues_all} }) {
         my $f = $i->{fields} // {};
         my $leg = $f->{leg} // '';
         my $about = (defined $f->{workload} && $f->{workload} eq $name) || (defined $f->{guest} && $f->{guest} eq $vm)
@@ -282,88 +444,168 @@ sub _issue_view ($i) {
     return { id => $i->{id}, kind => $i->{kind}, state => $i->{state}, severity => $i->{severity} // NOT_RECORDED,
         summary => $i->{summary} // NOT_RECORDED, opened_at => $i->{opened_at} // NOT_RECORDED,
         last_seen_at => $i->{last_seen_at} // NOT_RECORDED, heal_attempts => $h->{attempts} // 0,
-        heal_last_at => $h->{last_at} // NOT_RECORDED, heal_last_result => $h->{last_result} // NOT_RECORDED };
+        heal_last_at => $h->{last_at} // NOT_RECORDED, heal_last_result => $h->{last_result} // NOT_RECORDED,
+        heal_cause => $h->{cause} // NOT_RECORDED };
 }
 
-sub _vm_failures ($self, $name, $vm, $mirrors, $iqns) {
-    my (@why, @err);
-    my ($events, $eerr) = $self->_events($name, $vm);
-    for my $e (@$events) {
-        my $failed = ($e->{state} // '') =~ /\A(?:refused|failed|unreadable)\z/ || ($e->{pri} // '') =~ /\A(?:warning|urgent)\z/;
-        next unless $failed;
-        my ($verb, $step) = _verb_step($e->{text} // '');
-        my $c = { epoch => $e->{epoch}, at => $e->{time}, source => 'events.log', verb => $verb // NOT_RECORDED, step => $step // NOT_RECORDED,
-            line => _line($e->{text} // $e->{message}), text => $e->{text} // $e->{message} };
-        push @err, $c;
-        push @why, $c if ($e->{state} // '') =~ /\A(?:refused|failed)\z/;
+# The log sources, read once for every VM of the report: ($events, $ips, $syslog) lists of entries
+# {epoch, time, source, line, ev..., level}.
+sub _read_logs ($self, $ctx, $cut) {
+    my $log = $self->{log} or return ([], [], {}, 'no log reader');
+    my $dir = $log->log_dir;
+    my $name = $ctx->{name};
+    my (%w, %host_ip);
+    $w{$_} = 1 for ($name, map { ($_->{vm}, @{ $_->{_mirrors} }, @{ $_->{_iqns} }) } @{ $ctx->{vms} });
+    my @words = sort keys %w;
+    my $dom = eval { $log->_domain };
+    my @ev = grep { HPS::Log::own_host($_->{host}, $dom) }
+        HPS::Workload::LogScan::scan([ HPS::Workload::LogScan::view_files($dir, 'events', $cut) ], \&HPS::Log::parse_event, [$name], $cut, 'events.log');
+    my @ips;
+    for my $sub ('ips/hps', 'ips') {
+        my @files = HPS::Workload::LogScan::day_files("$dir/$sub", $cut);
+        push @ips, grep { $_->{message} !~ /\Ahps-monitor: (?:host=|tick )/ }
+            HPS::Workload::LogScan::scan(\@files, \&HPS::Log::parse_syslog, \@words, $cut, "IPS log ($sub)");
     }
-    for my $j (@{ $self->_jobs($name) }) {
+    my %sys;
+    for my $v (@{ $ctx->{vms} }) {
+        my $ip = $v->{_ch}{ip} or next;
+        next if exists $sys{$ip};
+        $sys{$ip} = [ HPS::Workload::LogScan::scan([ HPS::Workload::LogScan::day_files("$dir/$ip", $cut) ], \&HPS::Log::parse_syslog,
+            [ map { ($_->{vm}, @{ $_->{_mirrors} }) } grep { ($_->{_ch}{ip} // '') eq $ip } @{ $ctx->{vms} } ], $cut, 'syslog of ' . $v->{_ch}{name}) ];
+    }
+    return (\@ev, \@ips, \%sys, undef);
+}
+
+sub _mentions ($text, @words) {
+    my @w = grep { length } @words;
+    return 0 unless @w;
+    my $re = HPS::Workload::LogScan::word_re(@w);
+    return $text =~ $re ? 1 : 0;
+}
+
+# Per VM: ($candidates, $infos): the failures (verb, step, line, time, source, and whether and how they
+# were superseded) and the other error lines.
+sub _vm_failures ($self, $ctx, $v, $logs, $cut) {
+    my ($name, $vn) = ($ctx->{name}, $v->{vm});
+    my ($ev, $ips, $sys, $lerr) = @$logs;
+    my (@fail, @info, @done);
+    for my $e (@$ev) {
+        next unless ($e->{kind} // '') eq 'workload' && defined $e->{subject} && ($e->{subject} eq $name || $e->{subject} eq "$name/$vn");
+        my $text = $e->{text} // $e->{message};
+        if (($e->{state} // '') eq 'done') { push @done, { epoch => $e->{epoch}, verb => ($text =~ /\A([a-z-]+) / ? $1 : ''), at => $e->{time} }; next }
+        my $bad = ($e->{state} // '') =~ /\A(?:refused|failed)\z/;
+        next unless $bad || ($e->{state} // '') eq 'unreadable' || ($e->{pri} // '') =~ /\A(?:warning|urgent)\z/;
+        my ($verb, $step) = _verb_step($text);
+        my $c = { epoch => $e->{epoch}, at => $e->{time}, source => 'events.log', verb => $verb // NOT_RECORDED, step => $step // NOT_RECORDED, line => _line($text) };
+        push @{ $bad ? \@fail : \@info }, $c;
+    }
+    for my $j (@{ $self->_jobs($name, $cut) }) {
         my ($last) = reverse grep { /\S/ } split /\n/, ($j->{stderr} // '');
-        my $e = _epoch($j->{finished_at});
-        my $c = { epoch => $e // 0, at => $j->{finished_at} // NOT_RECORDED, source => "jobs/failed/$j->{id}", verb => ($j->{kind} // '') =~ s/\Aworkload-//r,
-            step => NOT_RECORDED, line => $last // "exit $j->{exit}", text => $last // "exit $j->{exit}" };
-        push @err, $c;
-        push @why, $c;
+        push @fail, { epoch => _epoch($j->{finished_at}) // 0, at => $j->{finished_at} // NOT_RECORDED, source => "jobs/failed/$j->{id}",
+            verb => ($j->{kind} // '') =~ s/\Aworkload-//r, step => NOT_RECORDED, line => $last // "exit $j->{exit}" };
     }
-    for my $i (@{ $self->_issues($name, $vm, $mirrors, $iqns) }) {
-        for my $t (@{ $i->{trail} // [] }) {
-            next unless ($t->{event} // '') =~ /\A(?:heal|failed|escalated|needs-human)\z/ || ($t->{detail} // '') =~ /\b(?:REFUSED|FAILED|failed)\b/;
+    for my $i (@{ $self->_issues($name, $vn, $v->{_mirrors}, $v->{_iqns}) }) {
+        my @trail = @{ $i->{trail} // [] };
+        for my $ti (0 .. $#trail) {
+            my $t = $trail[$ti];
             my $ep = _epoch($t->{at}) // 0;
-            my ($verb, $step) = _verb_step($t->{detail} // '');
+            next if $ep < $cut;
+            my $d = $t->{detail} // '';
+            next unless ($t->{event} // '') =~ /\A(?:heal|failed|escalated|needs-human)\z/ || $d =~ /\b(?:REFUSED|FAILED|failed)\b/;
+            my ($verb, $step) = _verb_step($d);
             my $c = { epoch => $ep, at => $t->{at} // NOT_RECORDED, source => "issue $i->{id} trail ($t->{event})", verb => $verb // NOT_RECORDED,
-                step => $step // NOT_RECORDED, line => _line($t->{detail} // ''), text => $t->{detail} // '' };
-            push @err, $c;
-            push @why, $c if ($t->{event} // '') eq 'heal' && ($t->{detail} // '') =~ /\bexit [1-9]|REFUSED|FAILED|failed/;
+                step => $step // NOT_RECORDED, line => _line($d), is_heal => (($t->{event} // '') eq 'heal' && $d =~ /\bexit [1-9]|REFUSED|FAILED|failed/ ? 1 : 0) };
+            if ($c->{is_heal}) {
+                # fixed since: the issue is resolved, or a later heal attempt of it worked
+                if (($i->{state} // '') eq 'resolved') {
+                    my $r = $i->{resolution} // {};
+                    $c->{super} = { at => $i->{resolved_at} // NOT_RECORDED, by => "issue $i->{id} resolved" . (defined $r->{by} ? " by $r->{by}" : '') };
+                }
+                else {
+                    for my $later (@trail[ $ti + 1 .. $#trail ]) {
+                        next unless ($later->{event} // '') eq 'heal' && ($later->{detail} // '') =~ /\bexit 0\b/;
+                        $c->{super} = { at => $later->{at}, by => "issue $i->{id} trail (a later heal attempt worked)" };
+                        last;
+                    }
+                }
+            }
+            push @{ $c->{is_heal} ? \@fail : \@info }, $c;
         }
     }
-    my $ips = eval { $self->{log} && $self->{log}->ips_log(grep => $name, min_level => 'warning', lines => PER_SOURCE) };
-    push @err, map { +{ epoch => $_->{epoch}, at => $_->{time}, source => "IPS log ($_->{source})", verb => NOT_RECORDED, step => NOT_RECORDED, line => $_->{message}, text => $_->{message} } } @{ $ips->{lines} // [] };
-    return (\@why, \@err, $eerr);
+    for my $c (@fail) {    # fixed since: a later success of the same operation
+        next if $c->{super};
+        my ($d) = sort { $b->{epoch} <=> $a->{epoch} } grep { $_->{epoch} > $c->{epoch} && $_->{verb} eq $c->{verb} } @done;
+        $c->{super} = { at => $d->{at}, by => "events.log: $d->{verb} $name ok" } if $d;
+    }
+    # the IPS log and the compute host's syslog: lines that mention this VM (or only the workload)
+    my @mine = ($vn, @{ $v->{_mirrors} }, @{ $v->{_iqns} });
+    for my $e (@$ips, @{ $sys->{ $v->{_ch}{ip} // '' } // [] }) {
+        next if ($e->{level} // 'info') eq 'info' && ($e->{pri} // '') !~ /\A(?:warning|urgent)\z/;
+        my $text = $e->{text} // $e->{message};
+        next unless _mentions($text, @mine) || (_mentions($text, $name) && !(grep { _mentions($text, $_->{vm}, @{ $_->{_mirrors} }) } grep { $_ != $v } @{ $ctx->{vms} }));
+        push @info, { epoch => $e->{epoch}, at => $e->{time}, source => $e->{source}, verb => NOT_RECORDED, step => NOT_RECORDED, line => $text };
+    }
+    return (\@fail, \@info);
 }
 
-sub _node_syslog ($self, $compute, $vm, $mirrors) {
-    return () unless $self->{log} && $compute && $compute->{name};
-    my @out;
-    for my $w ($vm, @$mirrors) {
-        my $r = eval { $self->{log}->host_log($compute->{name}, grep => $w, min_level => 'warning', lines => PER_SOURCE) } or next;
-        push @out, map { +{ epoch => $_->{epoch}, at => $_->{time}, source => "syslog of $compute->{name}", verb => NOT_RECORDED, step => NOT_RECORDED,
-            line => $_->{message}, text => $_->{message} } } @{ $r->{lines} };
+sub _why ($self, $v, $fail, $generated) {
+    my ($newest) = sort { $b->{epoch} <=> $a->{epoch} } @$fail;
+    my $last = $newest ? { at => $newest->{at}, source => $newest->{source}, verb => $newest->{verb}, step => $newest->{step}, line => $newest->{line} }
+        : { at => NOT_RECORDED, source => NOT_RECORDED, verb => NOT_RECORDED, step => NOT_RECORDED, line => NOT_RECORDED };
+    my $g = $v->{live_guest};
+    my %w;
+    if ($g->{state} eq 'running') {
+        %w = (status => 'guest-running', at => $generated, source => "live vm-status on $v->{compute_host}{name}", verb => NOT_APPLIC, step => NOT_APPLIC,
+            line => 'nothing currently prevents a start: the guest is running (live state)');
+        $_->{super} //= { at => $generated, by => 'the guest is running (live vm-status)' } for @$fail;
     }
-    # a mirror name holds the VM name, so one line answers both greps: keep it once
-    my %seen;
-    return grep { !$seen{ "$_->{epoch}|$_->{line}" }++ } @out;
+    elsif (!$newest) {
+        %w = (status => 'none-on-record', at => NOT_RECORDED, source => NOT_RECORDED, verb => NOT_RECORDED, step => NOT_RECORDED,
+            line => 'no failed or refused operation of this workload is on record in the events view, the failed jobs or the issue trails');
+    }
+    elsif ($newest->{super}) {
+        %w = (status => 'superseded', at => $newest->{super}{at}, source => $newest->{super}{by}, verb => NOT_APPLIC, step => NOT_APPLIC,
+            line => 'nothing currently prevents a start on record: the last failure has been fixed since');
+    }
+    else { %w = (status => 'current-failure', %$last) }
+    $w{last_failure} = $last;
+    $w{note} = $w{status} eq 'current-failure' ? NOT_APPLIC
+        : $newest ? "the last failure ($newest->{verb}, $newest->{at}, $newest->{source}) is listed under LAST ERRORS as superseded" : NOT_APPLIC;
+    $w{note} .= '; the live guest state could not be read: ' . $g->{state} if $g->{state} =~ /\A(?:not reachable|unknown)/ && $w{status} ne 'current-failure';
+    return \%w;
 }
 
 #--- the report ------------------------------------------------------------------------
 
-sub _reconstruct ($vm, $compute) {
-    my @c;
-    my $ch = $compute->{name} // NOT_RECORDED;
+# The commands, as {where, command, comment}. where: "operator" (through the operator route) or
+# "ips-shell" (a shell on the IPS: hps-run.sh answers insufficient privilege to the operator route).
+sub _reconstruct ($vm, $wl) {
+    my (@op, @sh);
+    my $ch = $vm->{compute_host}{name};
     for my $d (@{ $vm->{storage} }) {
-        my @iscsi = grep { $_->{kind} eq 'iscsi' } @{ $d->{legs} };
         if (!$d->{mirrored}) {
             my ($l) = @{ $d->{legs} };
-            push @c, "# disk $d->{disk}: one leg, no mirror; the disk is the zvol " . ($l ? $l->{zvol} : NOT_RECORDED) . " on $ch (hps-storage $ch up imports the pool and unlocks it)";
+            push @op, { where => 'operator', command => "hps-storage $ch up", comment => "disk $d->{disk} has one leg and no mirror: it is the zvol " . ($l ? $l->{zvol} : NOT_RECORDED) . " on $ch; this imports the pool and unlocks it" };
             next;
         }
         my %seen;
-        for my $l (@iscsi) {
+        for my $l (grep { $_->{kind} eq 'iscsi' } @{ $d->{legs} }) {
             next if $seen{ $l->{host} }++ || $l->{host} eq NOT_RECORDED;
-            push @c, "hps-storage $l->{host} up    # imports the pool, unlocks it and exports the targets of storage host $l->{host}";
+            push @op, { where => 'operator', command => "hps-storage $l->{host} up", comment => "imports the pool, unlocks it and exports the targets of storage host $l->{host}" };
         }
-        push @c, "scripts/hps-run.sh $ch mirror-status $d->{mirror}    # what the compute host says now";
+        push @sh, { where => 'ips-shell', command => "scripts/hps-run.sh $ch mirror-status $d->{mirror}", comment => 'what the compute host says now' };
         if (grep { $_->{spec} =~ /\?/ || $_->{target} eq NOT_RECORDED } @{ $d->{legs} }) {
-            push @c, "# disk $d->{disk}: a leg is not recorded; nothing is printed that would guess it";
+            push @sh, { where => 'ips-shell', command => 'none', comment => "disk $d->{disk}: a leg is not recorded; no command is printed that would guess it" };
             next;
         }
-        push @c, "scripts/hps-run.sh $ch mirror-assemble $d->{mirror} " . join(' ', map { "--leg $_->{spec}" } @{ $d->{legs} });
+        push @sh, { where => 'ips-shell', command => "scripts/hps-run.sh $ch mirror-assemble $d->{mirror} " . join(' ', map { "--leg $_->{spec}" } @{ $d->{legs} }),
+            comment => 'the reconstruction of last resort: assembles the mirror from its recorded legs, as start does' };
     }
-    push @c, "bin/hps-workload start $vm->{workload} --vm $vm->{vm}    # assembles the mirrors the same way, then starts the guest" if @c;
-    return \@c;
+    push @op, { where => 'operator', command => "hps-workload start $wl --vm $vm->{vm}", comment => 'assembles the mirrors the same way (from the recorded legs), then starts the guest' } if @op || @sh;
+    return [ @op, @sh ];
 }
 
-# report($name, vm => $vm): the structure.
-sub report ($self, $name, %o) {
+sub _load ($self, $name, %o) {
     my $reg = $self->{registry};
     $self->{cluster} //= $reg->active_cluster;
     my $def = $self->_definition($name);
@@ -392,34 +634,66 @@ sub report ($self, $name, %o) {
             my $mirrored = @$legs == 2 ? 1 : 0;
             push @mirrors, $mirror if $mirrored;
             push @iqns, map { $_->{target} } grep { $_->{kind} eq 'iscsi' } @$legs;
-            my $disk = { disk => $dn, mirror => ($mirrored ? $mirror : 'not applicable (one leg, no mirror)'), mirror_name => $mirror,
+            push @disks, { disk => $dn, mirror => ($mirrored ? $mirror : 'not applicable (one leg, no mirror)'), mirror_name => $mirror,
                 size => $dd{$dn}{size} // $legs->[0]{size} // NOT_RECORDED, mirrored => $mirrored, device => $rvm->{disks}{$dn}{md} // NOT_RECORDED, legs => $legs };
-            $disk->{mirror} = $mirror if $mirrored;
-            $disk->{live_mirror} = $self->_live_disk({ %$disk, mirror => $mirror }, $ch);
-            push @disks, $disk;
         }
-        my ($why, $err, $eerr) = $self->_vm_failures($name, $vn, \@mirrors, \@iqns);
-        my @last = (@$err, $self->_node_syslog($ch, $vn, \@mirrors));
-        @last = sort { $b->{epoch} <=> $a->{epoch} } @last;
-        @last = @last[ 0 .. (MAX_ERRORS - 1) ] if @last > MAX_ERRORS;
-        my ($w) = sort { $b->{epoch} <=> $a->{epoch} } @$why;
-        my $whyv = $w ? { status => 'failed or refused operation on record', at => $w->{at}, source => $w->{source}, verb => $w->{verb}, step => $w->{step}, line => $w->{line} }
-            : { status => 'none on record', at => NOT_RECORDED, source => NOT_RECORDED, verb => NOT_RECORDED, step => NOT_RECORDED,
-                line => 'no failed or refused operation of this workload is on record in the events view, the failed jobs or the issue trails' };
-        $whyv->{note} = $eerr if $eerr;
-        my $v = { vm => $vn, workload => $name,
+        push @vms, { vm => $vn, _ch => $ch, _mirrors => \@mirrors, _iqns => \@iqns,
             compute_host => { name => $cname // NOT_RECORDED, address => $ch->{ip} // NOT_RECORDED, recorded_from => defined $rvm->{host} ? 'workload record' : defined $cname ? 'workload definition' : NOT_RECORDED },
-            recorded_state => $rvm->{state} // NOT_RECORDED, last_owner => $rvm->{last_owner} // NOT_RECORDED,
-            storage => \@disks, why_it_will_not_start => $whyv,
-            open_issues => [ map { _issue_view($_) } grep { $_->{state} ne 'resolved' } @{ $self->_issues($name, $vn, \@mirrors, \@iqns) } ],
-            last_errors => [ map { +{ time => $_->{at}, source => $_->{source}, line => $_->{line} } } @last ] };
-        $v->{reconstruct} = _reconstruct($v, $ch);
-        delete $v->{workload};
-        push @vms, $v;
+            recorded_state => $rvm->{state} // NOT_RECORDED, last_owner => $rvm->{last_owner} // NOT_RECORDED, storage => \@disks };
     }
-    my $out = { schema => SCHEMA, workload => $name, cluster => $self->{cluster}, generated_at => _iso($self->{now}),
-        state => $rec->{state} // NOT_RECORDED, probed => ($self->{probe} ? JSON::PP::true : JSON::PP::false), vms => \@vms, notes => \@notes };
-    return _redact($out);
+    return { name => $name, rec => $rec, notes => \@notes, vms => \@vms, names => {} };
+}
+
+sub _head ($self, $ctx) {
+    my $gen = _iso($self->{now});
+    my $h = int($self->{since} / 3600 * 10 + 0.5) / 10;
+    return { schema => SCHEMA, workload => $ctx->{name}, cluster => $self->{cluster}, generated_at => $gen,
+        state => $ctx->{rec}{state} // NOT_RECORDED, probed => ($self->{probe} ? JSON::PP::true : JSON::PP::false),
+        log_window => { since_seconds => $self->{since} + 0, hours => $h + 0, max_lines => MAX_ERRORS, text => "last errors: newest " . MAX_ERRORS . " within $h h" } };
+}
+
+# report($name, vm => $vm, on_storage => sub ($partial)): the structure. on_storage is called as soon as the
+# recorded and live storage is known, before any log is read (the CLI prints it then).
+sub report ($self, $name, %o) {
+    my $ctx = $self->_load($name, %o);
+    my $plan = $self->_probe_plan($ctx);
+    $self->_probe_all($plan);
+    if ($self->{probe} && $self->{runner}) {
+        for my $mac (sort keys %$plan) {
+            push @{ $ctx->{notes} }, "node " . ($ctx->{names}{$mac} // $mac) . ": no answer within $self->{probe_timeout} s; its live facts read not reachable"
+                unless $self->{pf}{$mac} && defined $self->{pf}{$mac}{reach};
+        }
+    }
+    $self->_fill_live($ctx);
+    my $head = $self->_head($ctx);
+    if ($o{on_storage}) {
+        my %p = (%$head, notes => $ctx->{notes});
+        $p{vms} = [ map { my $v = $_; +{ map { $_ => $v->{$_} } qw(vm compute_host recorded_state live_guest last_owner storage) } } @{ $ctx->{vms} } ];
+        $o{on_storage}->(\%p);
+    }
+    my $cut = $self->{now} - $self->{since};
+    my $logs = [ $self->_read_logs($ctx, $cut) ];
+    my @vms;
+    for my $v (@{ $ctx->{vms} }) {
+        my ($fail, $info) = $self->_vm_failures($ctx, $v, $logs, $cut);
+        my $why = $self->_why($v, $fail, $head->{generated_at});
+        my @e = _dedupe(
+            (map { +{ %$_, status => ($_->{super} ? 'superseded' : 'open'), sup_at => $_->{super} ? $_->{super}{at} : NOT_APPLIC, sup_by => $_->{super} ? $_->{super}{by} : NOT_APPLIC } } @$fail),
+            (map { +{ %$_, status => 'info', sup_at => NOT_APPLIC, sup_by => NOT_APPLIC } } @$info));
+        @e = sort { $b->{epoch} <=> $a->{epoch} } @e;
+        @e = @e[ 0 .. (MAX_ERRORS - 1) ] if @e > MAX_ERRORS;
+        my $oi = [ map { _issue_view($_) } grep { $_->{state} ne 'resolved' } @{ $self->_issues($ctx->{name}, $v->{vm}, $v->{_mirrors}, $v->{_iqns}) } ];
+        my $out = { map { $_ => $v->{$_} } qw(vm compute_host recorded_state live_guest last_owner storage) };
+        $out->{why_it_will_not_start} = $why;
+        $out->{open_issues} = $oi;
+        $out->{last_errors} = [ map { +{ time => $_->{at}, source => $_->{source}, line => _tidy($_->{line}), status => $_->{status},
+            superseded_at => $_->{sup_at}, superseded_by => $_->{sup_by} } } @e ];
+        $out->{reconstruct} = _reconstruct($out, $ctx->{name});
+        push @vms, $out;
+    }
+    my $res = { %$head, vms => \@vms, notes => $ctx->{notes} };
+    $res->{notes} = [ @{ $ctx->{notes} }, "the log sources could not be read: $logs->[3]" ] if defined $logs->[3];
+    return _redact($res);
 }
 
 # Nothing that looks like a secret is shown (the log reader's own test): such a string becomes
@@ -433,38 +707,62 @@ sub _redact ($x) {
 
 #--- text ------------------------------------------------------------------------------
 
-sub render ($r) {
+sub render_head ($r) {
     my $o = "Workload $r->{workload} (cluster $r->{cluster}): $r->{state}; report at $r->{generated_at}; live facts "
         . ($r->{probed} ? 'from the nodes that answer' : 'not probed (--no-probe)') . "\n";
     $o .= "  note: $_\n" for @{ $r->{notes} };
-    for my $v (@{ $r->{vms} }) {
-        $o .= "\n=== VM $v->{vm}: recorded $v->{recorded_state}, last owner $v->{last_owner}\n";
-        $o .= "STORAGE (recorded on the IPS)\n";
-        $o .= "  compute host $v->{compute_host}{name} ($v->{compute_host}{address}), from the $v->{compute_host}{recorded_from}\n";
-        for my $d (@{ $v->{storage} }) {
-            $o .= "  disk $d->{disk}: " . ($d->{mirrored} ? "mirror $d->{mirror}" : $d->{mirror}) . ", size $d->{size}, device $d->{device}\n";
-            for my $l (@{ $d->{legs} }) {
-                $o .= "    leg $l->{index} ($l->{kind}): storage host $l->{host} ($l->{address}), pool $l->{pool}, zvol $l->{zvol}, target $l->{target}\n";
-                $o .= "      spec $l->{spec}; portal $l->{portal}; size $l->{size}; recorded from $l->{recorded_from}\n";
-                my $x = $l->{live};
-                $o .= "      live: host $x->{host_reachable}; zvol exists $x->{zvol_exists}; target exported $x->{target_exported}; session $x->{session}; device $x->{device_state}\n";
-            }
-            my $m = $d->{live_mirror};
-            $o .= "    live mirror (on $v->{compute_host}{name}): $m->{mirror_state}; array_state $m->{array_state}\n";
+    return $o;
+}
+
+sub render_storage ($v) {
+    my $g = $v->{live_guest};
+    my $o = "\n=== VM $v->{vm}: recorded $v->{recorded_state}; live " . ($g->{reason} ne NOT_APPLIC ? "$g->{state} ($g->{reason})" : $g->{state}) . ", last owner $v->{last_owner}\n";
+    $o .= "STORAGE (recorded on the IPS)\n";
+    $o .= "  compute host $v->{compute_host}{name} ($v->{compute_host}{address}), from the $v->{compute_host}{recorded_from}\n";
+    for my $d (@{ $v->{storage} }) {
+        $o .= "  disk $d->{disk}: " . ($d->{mirrored} ? "mirror $d->{mirror}" : $d->{mirror}) . ", size $d->{size}, device $d->{device}\n";
+        for my $l (@{ $d->{legs} }) {
+            $o .= "    leg $l->{index} ($l->{kind}): storage host $l->{host} ($l->{address}), pool $l->{pool}, zvol $l->{zvol}, target $l->{target}\n";
+            $o .= "      spec $l->{spec}; portal $l->{portal}; size $l->{size}; recorded from $l->{recorded_from}\n";
+            my $x = $l->{live};
+            $o .= "      live: host $x->{host_reachable}; zvol exists $x->{zvol_exists}; target exported $x->{target_exported}; session $x->{session}; device $x->{device_state}; in the array: $x->{array_member}\n";
         }
-        my $w = $v->{why_it_will_not_start};
-        $o .= "WHY IT WILL NOT START\n";
-        $o .= $w->{status} eq 'none on record' ? "  $w->{line}\n"
-            : "  $w->{verb}, $w->{step}, at $w->{at}, from $w->{source}\n  $w->{line}\n";
-        $o .= "  open issue $_->{id} ($_->{kind}, $_->{state}, $_->{severity}): $_->{summary}\n    healer, $_->{heal_attempts} attempt(s), last $_->{heal_last_at}: $_->{heal_last_result}\n" for @{ $v->{open_issues} };
-        $o .= "  no open HPS-ISSUE names this VM\n" unless @{ $v->{open_issues} };
-        $o .= "LAST ERRORS (newest first)\n";
-        $o .= "  $_->{time}  [$_->{source}]  $_->{line}\n" for @{ $v->{last_errors} };
-        $o .= "  none found in the sources read\n" unless @{ $v->{last_errors} };
-        $o .= "TO RECONSTRUCT BY HAND\n";
-        $o .= "  $_\n" for @{ $v->{reconstruct} };
-        $o .= "  nothing to reconstruct\n" unless @{ $v->{reconstruct} };
+        my $m = $d->{live_mirror};
+        $o .= "    live mirror (on $v->{compute_host}{name}): $m->{mirror_state}; array_state $m->{array_state}\n";
     }
+    return $o;
+}
+
+sub render_rest ($v, $r) {
+    my $o = '';
+    my $w = $v->{why_it_will_not_start};
+    $o .= "WHY IT WILL NOT START\n";
+    if ($w->{status} eq 'current-failure') { $o .= "  $w->{verb}, $w->{step}, at $w->{at}, from $w->{source}\n  $w->{line}\n" }
+    else {
+        $o .= "  $w->{line}" . ($w->{status} eq 'none-on-record' ? '' : " (at $w->{at}; $w->{source})") . "\n";
+        $o .= "  last failure, superseded: $w->{last_failure}{verb}, $w->{last_failure}{step}, at $w->{last_failure}{at}, from $w->{last_failure}{source}\n    $w->{last_failure}{line}\n"
+            if $w->{status} ne 'none-on-record' && $w->{last_failure}{at} ne NOT_RECORDED;
+        $o .= "  note: $w->{note}\n" if $w->{note} ne NOT_APPLIC && $w->{note} =~ /live guest state/;
+    }
+    $o .= "  open issue $_->{id} ($_->{kind}, $_->{state}, $_->{severity}): $_->{summary}\n    healer, $_->{heal_attempts} attempt(s), last $_->{heal_last_at}: $_->{heal_last_result}" . ($_->{heal_cause} eq NOT_RECORDED ? '' : " (cause: $_->{heal_cause})") . "\n" for @{ $v->{open_issues} };
+    $o .= "  no open HPS-ISSUE names this VM\n" unless @{ $v->{open_issues} };
+    $o .= "LAST ERRORS ($r->{log_window}{text}; newest first)\n";
+    for my $e (@{ $v->{last_errors} }) {
+        $o .= "  $e->{time}  [$e->{source}]  " . ($e->{status} eq 'superseded' ? "(superseded $e->{superseded_at}: $e->{superseded_by}) " : '') . "$e->{line}\n";
+    }
+    $o .= "  none found in the sources read\n" unless @{ $v->{last_errors} };
+    $o .= "TO RECONSTRUCT BY HAND\n";
+    my @op = grep { $_->{where} eq 'operator' } @{ $v->{reconstruct} };
+    my @sh = grep { $_->{where} eq 'ips-shell' } @{ $v->{reconstruct} };
+    $o .= "  as an operator (through the operator route):\n" . join('', map { "    $_->{command}    # $_->{comment}\n" } @op) if @op;
+    $o .= "  in a shell on the IPS, when the above does not do it (hps-run.sh is not available to the operator route):\n" . join('', map { "    $_->{command}    # $_->{comment}\n" } @sh) if @sh;
+    $o .= "  nothing to reconstruct\n" unless @op || @sh;
+    return $o;
+}
+
+sub render ($r) {
+    my $o = render_head($r);
+    $o .= render_storage($_) . render_rest($_, $r) for @{ $r->{vms} };
     return $o;
 }
 
