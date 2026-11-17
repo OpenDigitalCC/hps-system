@@ -20,6 +20,7 @@
 # and the small differences init and role ask the adapter about (adapter/alpine.sh has
 # the same names): pkg_kind, pkg_agent_dir, pkg_nagios_check, pkg_nagios_plugins,
 # pkg_stamp (what a package line is, and where it is), time_sync, net_keep_lease, host_cgroups,
+# boot_bridge_up,
 # user_unlock, sudo_grant,
 # hostname_apply, os_compat, log_forward, md_monitor, zfs_hostid_set, svc_ensure,
 # iscsid_conf_source.
@@ -301,6 +302,108 @@ sshd_prepare() { return 0; }
 time_sync() { return 0; }
 net_keep_lease() { return 0; }
 host_cgroups() { return 0; }
+
+# boot_bridge_up <bridge> <mac>: the boot NIC (the one that carries <mac>) becomes a member of
+# <bridge>, and the bridge carries the NIC's MAC and the DHCP lease, so the host stays at the
+# same address and guests can sit on the provisioning segment itself. What hps-net.sh does on a
+# pinned image (it writes networkd files before networkd starts); the stock starter's network
+# is NetworkManager (its nm-dispatcher runs at every lease event, networkd is not running), so
+# this uses NetworkManager's own profiles and no address is moved by hand:
+#   - a bridge profile with the NIC's MAC (bridge.mac-address), DHCP on it, the stock default
+#     client identity (nothing set), so the IPS's reservation by MAC gives the same address;
+#   - a bridge-slave profile for the NIC; the stock profile on the NIC is left in place but
+#     not autoconnecting, so a rollback can bring it back.
+# Safe on the link the bundle itself uses: nothing happens when the NIC is already a member of
+# the bridge and the bridge has an address (idempotent); the address is read first; the step
+# waits at most HPS_BRIDGE_WAIT seconds (45) for that SAME address on the bridge; if it does not
+# return, the two new profiles are deleted, the stock profile is brought back, the address is
+# waited for on the NIC and the step FAILS (return 1), loudly. After success every other
+# Ethernet NIC is set unmanaged (runtime only), as hps-net does with 99-hps-others.network:
+# NetworkManager would otherwise put DHCP on all of them.
+BOOT_BRIDGE_CON=hps-boot-bridge
+BOOT_BRIDGE_MEMBER=hps-boot-member
+
+# _bb_nic_of_mac <mac> <bridge>: the link that carries the MAC and is not the bridge.
+_bb_nic_of_mac() {
+  ip -o link show | awk -v m="$1" -v b="$2" '
+    { n = $2; sub(/:$/, "", n); sub(/@.*/, "", n)
+      for (i = 1; i < NF; i++) if ($i == "link/ether" && tolower($(i + 1)) == m && n != b) { print n; exit } }'
+}
+
+# _bb_addr <link>: the first global IPv4 address of the link, as a.b.c.d/n, or nothing.
+_bb_addr() {
+  ip -o -4 addr show dev "$1" scope global 2> /dev/null | awk '{ print $4; exit }'
+}
+
+# _bb_wait_addr <link> <cidr> <seconds>: the link has that address within the time.
+_bb_wait_addr() {
+  local t=0
+  while ((t < $3)); do
+    [[ "$(_bb_addr "$1")" == "$2" ]] && return 0
+    sleep 1
+    t=$((t + 1))
+  done
+  [[ "$(_bb_addr "$1")" == "$2" ]]
+}
+
+_bb_rollback() {
+  local nic="$1" old="$2" want="$3" back="${HPS_BRIDGE_ROLLBACK_WAIT:-30}"
+  log "ERROR: the bridge did not give back $want: rolling back to the plain NIC $nic"
+  ips_log "error: boot bridge rolled back: no address on the bridge"
+  nmcli connection delete "$BOOT_BRIDGE_MEMBER" > /dev/null 2>&1 || true
+  nmcli connection delete "$BOOT_BRIDGE_CON" > /dev/null 2>&1 || true
+  if [[ -n "$old" ]]; then
+    run nmcli connection modify "$old" connection.autoconnect yes || true
+    run nmcli -w 20 connection up "$old" ifname "$nic" || true
+  else
+    run nmcli -w 20 device connect "$nic" || true
+  fi
+  if _bb_wait_addr "$nic" "$want" "$back"; then
+    log "rolled back: $nic has $want again; the boot bridge is NOT in place"
+  else
+    log "ERROR: after the rollback $nic has no $want: THIS HOST MAY BE UNREACHABLE (console: nmcli device status)"
+    ips_log "error: boot bridge rollback did not bring $want back on $nic"
+  fi
+  return 1
+}
+
+boot_bridge_up() {
+  local br="$1" mac="$2" nic want old wait="${HPS_BRIDGE_WAIT:-45}" dev
+  command -v nmcli > /dev/null 2>&1 || { log "ERROR: nmcli is not on this node: the starter's network is not NetworkManager, no boot bridge"; return 1; }
+  nmcli -t general status > /dev/null 2>&1 || { log "ERROR: NetworkManager does not answer (nmcli general status): the boot bridge needs the starter's NetworkManager; no boot bridge"; return 1; }
+  nic="$(_bb_nic_of_mac "$mac" "$br")"
+  [[ -n "$nic" ]] || { log "ERROR: no interface carries the boot MAC $mac"; return 1; }
+  if ip -o link show dev "$nic" 2> /dev/null | grep -q " master $br " && [[ -n "$(_bb_addr "$br")" ]]; then
+    log "boot bridge: $nic is already a member of $br, which has $(_bb_addr "$br")"
+    return 0
+  fi
+  want="$(_bb_addr "$nic")"
+  [[ -n "$want" ]] || { log "ERROR: boot NIC $nic has no IPv4 address: nothing to keep, no boot bridge"; return 1; }
+  old="$(nmcli -g GENERAL.CONNECTION device show "$nic" 2> /dev/null | head -n 1 || true)"
+  log "boot bridge: $nic ($mac, $want, profile '${old:-none}') into $br"
+  nmcli connection delete "$BOOT_BRIDGE_MEMBER" > /dev/null 2>&1 || true
+  nmcli connection delete "$BOOT_BRIDGE_CON" > /dev/null 2>&1 || true
+  if ! { run nmcli connection add type bridge ifname "$br" con-name "$BOOT_BRIDGE_CON" bridge.stp no \
+           bridge.mac-address "$mac" ipv4.method auto \
+      && run nmcli connection add type bridge-slave ifname "$nic" master "$br" con-name "$BOOT_BRIDGE_MEMBER" \
+      && { [[ -z "$old" ]] || run nmcli connection modify "$old" connection.autoconnect no; } \
+      && run nmcli -w 0 connection up "$BOOT_BRIDGE_CON" \
+      && run nmcli -w 0 connection up "$BOOT_BRIDGE_MEMBER"; }; then
+    log "boot bridge: a nmcli command failed"
+    _bb_rollback "$nic" "$old" "$want"
+    return 1
+  fi
+  if ! _bb_wait_addr "$br" "$want" "$wait"; then
+    _bb_rollback "$nic" "$old" "$want"
+    return 1
+  fi
+  log "boot bridge: $br has $want, MAC $mac, $nic is its member"
+  # every other Ethernet NIC stays unmanaged, as hps-net leaves it
+  while read -r dev; do
+    [[ -n "$dev" && "$dev" != "$nic" ]] && run nmcli device set "$dev" managed no || true
+  done < <(nmcli -t -f DEVICE,TYPE device status 2> /dev/null | awk -F: '$2 == "ethernet" { print $1 }')
+  return 0
+}
 
 # log_forward: the journal's lines to the IPS (lib/hps-log-journal, jq and the shell)
 log_forward() {

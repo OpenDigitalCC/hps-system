@@ -111,6 +111,36 @@ role_user() {
 }
 
 #-------------------------------------------------------------------------------
+# the boot bridge, before anything else that uses the network
+#-------------------------------------------------------------------------------
+# hps.bridge=br-NAME on the kernel line (the host key boot_bridge): the boot NIC becomes a
+# member of that bridge, which keeps its MAC and its address, as hps-net does on a pinned
+# image (nix/modules/hps-common.nix). The adapter does it with the OS's own network
+# (adapter boot_bridge_up). init runs this first of all, before the sysadmin, the packages and
+# the agent: nothing is fetched or paired while the address is changing, the agent is not
+# running yet (it starts when pairing has given it a certificate), and pairing then happens
+# from the bridge with the same address, which is the one the IPS's approver binds to. A node
+# whose kernel line has no hps.bridge is not touched.
+role_boot_bridge() {
+  local br mac
+  br="$(cmdline_value hps.bridge || true)"
+  [[ -n "$br" ]] || return 0
+  if [[ ! "$br" =~ ^br-[a-z0-9-]{1,12}$ ]]; then
+    log "hps.bridge '$br' is not br-<1-12 of a-z0-9->: ignored"
+    return 0
+  fi
+  mac="$(cmdline_value hps.mac || true)"
+  mac="${mac//:/}"
+  mac="${mac,,}"
+  if [[ ! "$mac" =~ ^[0-9a-f]{12}$ ]]; then
+    log "hps.mac is absent or malformed: no boot bridge"
+    return 1
+  fi
+  mac="${mac:0:2}:${mac:2:2}:${mac:4:2}:${mac:6:2}:${mac:8:2}:${mac:10:2}"
+  boot_bridge_up "$br" "$mac"
+}
+
+#-------------------------------------------------------------------------------
 # every storage and compute node
 #-------------------------------------------------------------------------------
 # The clock: from the IPS, before anything needs TLS (hps-time, as on the pinned images).

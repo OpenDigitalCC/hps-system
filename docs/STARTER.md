@@ -254,7 +254,7 @@ It refuses, with exit 3 and nothing written, when
 Capabilities
 : What the starter boot of an OS carries is listed in `lib/starter/<os>.caps`, one
   word per line. The one word today is `boot_bridge`: the kernel line has
-  `hps.bridge=` and the bundle puts the boot NIC under that bridge. The refusal
+  `hps.bridge=` and the bundle puts the boot NIC under that bridge. NixOS has it (`docs/BUNDLE.md` "The boot bridge"); Alpine does not. The refusal
   above reads this file, so an OS whose starter lacks the word is refused for a
   host with `boot_bridge` until the OS gains it.
 

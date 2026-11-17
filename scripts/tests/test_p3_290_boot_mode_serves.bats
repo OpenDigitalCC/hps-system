@@ -107,3 +107,17 @@ mirror() {
   grep -q 'boot-mode' "$ROOT/bin/hps-onboard"
   grep -q 'hps-onboard "\$@"' "$ROOT/ips-admin/hps-onboard"
 }
+
+@test "a host with boot_bridge is accepted for nixos (the capability is in lib/starter/nixos.caps) and served hps.bridge" {
+  run onboard set-key "$MAC" --host-key boot_bridge=br-prov
+  [ "$status" -eq 0 ]
+  run onboard boot-mode "$MAC" --starter
+  [ "$status" -eq 0 ]
+  mirror
+  run ipxe_boot_nixos "$MAC"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *" hps.bridge=br-prov"* && "$output" == *" hps.os=x86_64:nixos:26.05 hps.profile=STARTER "* ]]
+  # and it still goes back
+  run onboard boot-mode "$MAC" --pinned
+  [ "$status" -eq 0 ]
+}

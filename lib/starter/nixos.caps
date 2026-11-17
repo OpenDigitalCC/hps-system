@@ -4,3 +4,4 @@
 #
 #   boot_bridge   the host key boot_bridge (br-NAME): the boot NIC becomes a member of that
 #                 bridge, as hps-net does on a pinned image
+boot_bridge

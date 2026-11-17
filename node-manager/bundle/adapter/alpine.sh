@@ -430,6 +430,13 @@ time_sync() {
   "${HPS_RC_SERVICE:-rc-service}" ntpd status > /dev/null 2>&1 && _rc ntpd restart || _rc ntpd start
 }
 
+# boot_bridge_up <bridge> <mac>: the Alpine starter does not carry the boot bridge (no capability
+# boot_bridge in lib/starter/alpine.caps; hps-onboard boot-mode refuses such a host). Said, not done.
+boot_bridge_up() {
+  log "ERROR: the Alpine starter cannot carry a boot bridge (hps.bridge=$1 is ignored): see lib/starter/alpine.caps"
+  return 1
+}
+
 # net_keep_lease: the stock initramfs got the address from DHCP and nothing renews it
 # (the IPS's lease is an hour). udhcpc runs in the background on the interface that
 # reaches the IPS, with a script that does not tear the address down when it starts.

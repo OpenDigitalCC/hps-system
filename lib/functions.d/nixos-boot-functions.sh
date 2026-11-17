@@ -358,7 +358,7 @@ nixos_starter_boot_lines() {
   local os_id domain cluster args
   os_id="$(host_registry "$mac" get os_id 2>/dev/null)" || os_id=""
   cmdline="$(nixos_starter_apparmor_args "$cmdline")"
-  args="${cmdline} console=ttyS0,115200 hps.ips=${ips} hps.mac=${HPS_BOOT_MAC:-$mac} hps.os=${os_id} hps.profile=STARTER"
+  args="${cmdline} console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 hps.ips=${ips} hps.mac=${HPS_BOOT_MAC:-$mac} hps.os=${os_id} hps.profile=STARTER"
   # The node's own ZFS hostid, as on the pinned images (nixos_boot_lines): the stock
   # starter has one hostid for every node, so a pool left imported by a power loss
   # would import on any other node without -f. The spl module reads the argument
@@ -379,6 +379,19 @@ nixos_starter_boot_lines() {
   fi
   if [[ "$domain" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then
     args="${args} hps.domain=${domain}"
+  fi
+  # As on the pinned line (nixos_boot_lines): the registry hostname, and the boot-NIC
+  # bridge (host key boot_bridge). The bundle's first step (node-manager/bundle/role,
+  # role_boot_bridge) puts the boot NIC under that bridge: the capability boot_bridge of
+  # lib/starter/nixos.caps, which hps-onboard boot-mode reads.
+  local hostname bridge
+  hostname="$(host_registry "$mac" get HOSTNAME 2>/dev/null)" || hostname=""
+  if [[ "$hostname" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; then
+    args="${args} hps.hostname=${hostname}"
+  fi
+  bridge="$(host_registry "$mac" get boot_bridge 2>/dev/null)" || bridge=""
+  if [[ "$bridge" =~ ^br-[a-z0-9-]{1,12}$ ]]; then
+    args="${args} hps.bridge=${bridge}"
   fi
   local base="http://${ips}/starter/nixos/${version}"
   printf 'kernel %s/bzImage %s %s\n' "$base" "$args" "$(nixos_starter_hook "$ips")"

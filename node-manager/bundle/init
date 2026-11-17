@@ -9,6 +9,8 @@
 # up: it re-reads the IPS, installs what is new and leaves the rest alone.
 # Straight sequence, every command logged as it runs ("+ command"):
 #
+#   0. boot bridge   a node booted with hps.bridge=: the boot NIC under that bridge, same
+#                 address (role, role_boot_bridge), before anything uses the network
 #   1. sysadmin   the user, its ssh key (from the IPS), sudo, sshd refusing root
 #   2. packages   the role's packages, from the IPS repository (cmd=node_packages)
 #   3. agent      the ctrl-exec agent and its executor (a local package from the IPS
@@ -384,6 +386,7 @@ persist_hostname() {
 }
 
 os_compat
+role_try "boot bridge" role_boot_bridge
 step_sysadmin
 step_packages
 step_agent

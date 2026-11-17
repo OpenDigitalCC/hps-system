@@ -40,6 +40,15 @@ capabilities and removals are called out explicitly.
   `lib/starter/nixos.packages`) instead of the stock `qemu-host-cpu-only`; the stock QEMU
   leaves the package list. To be measured on a nested node before it stays.
 
+## The NixOS starter carries the boot bridge and the pinned console set (2026-11-17)
+
+: A starter host with `boot_bridge` gets `hps.bridge=` on its kernel line and the bundle's first step
+  (`role_boot_bridge`) puts the boot NIC under that bridge through NetworkManager, keeping the
+  address, idempotently, rolling back and failing loudly if the address does not return; other Ethernet
+  NICs are set unmanaged. The kernel line gains `hps.hostname=` and the console set of the pinned
+  images. `lib/starter/nixos.caps` now lists `boot_bridge`, so `hps-onboard boot-mode` accepts such
+  a host; Alpine keeps the refusal.
+
 ## An assigned host moves to the stock starter in place, and back (2026-11-17)
 
 : New `hps-onboard boot-mode <mac> --starter|--pinned`: switches an assigned host

@@ -396,8 +396,8 @@ nor `TCH` gets the agent and nothing else.
 
 ### What is not carried
 
-- **`hps-net`.** The stock starter's own DHCP serves the boot NIC; a second NIC on a
-  foreign LAN is not made unmanaged. Nothing in step 3 uses a second NIC.
+- **`hps-net` on Alpine.** The Alpine starter does not carry the boot bridge (see "The boot bridge"). The stock
+  Alpine initramfs serves the boot NIC; a second NIC on a foreign LAN is not made unmanaged.
 - **Headless QEMU** is plan step 5. The compute role names `qemu-headless`, a local
   package (`lib/starter/nixos.packages`; the stock `qemu-host-cpu-only` it replaces
   has a closure of 330 store paths and 1,487 MiB unpacked, with the GTK, SDL,
@@ -409,6 +409,62 @@ nor `TCH` gets the agent and nothing else.
   step 3 adds `tcpdump` and `jq` and om3 (96 MiB) on top. A 6,144 MiB node
   therefore has about 3.5 GiB left for the base, ZFS's ARC, the host reserve and the
   guests; 4,096 MiB is not enough for a compute node with a guest.
+
+### The boot bridge
+
+A pinned image makes the boot NIC a member of the bridge named by the host key `boot_bridge`
+(`hps-net`, before networkd starts), so that guests can sit on the provisioning segment itself.
+The NixOS starter does the same, from the bundle:
+
+The kernel line
+: `hps.bridge=br-NAME` when the host has `boot_bridge`, worded exactly as the pinned line does
+  (`nixos_starter_boot_lines`); `hps.hostname=` for parity. Without the key nothing changes.
+
+The step
+: `role_boot_bridge` (`role`) calls the adapter's `boot_bridge_up <bridge> <mac>`, and `init`
+  runs it first of all, after `os_compat` and before `step_sysadmin`. Why there: nothing has been
+  fetched yet, the ctrl-exec agent is not running (it starts when pairing has given it a
+  certificate), so no connection is open while the address changes; pairing then happens from the
+  bridge, at the same address, which is the one the IPS's approver binds the request to
+  (source address against the host's `IP`). If the step fails and rolls back, pairing is from the
+  plain NIC at that same address. A failed step is a failed role step: said on the console and the
+  IPS log, the boot goes on, `init` ends with exit 1.
+
+How, on NixOS
+: The stock starter's network is NetworkManager, not systemd-networkd (the IPS log of a starter node
+  shows `NetworkManager-dispatcher` at every lease event, no `dhcpcd` line, no `networkd` unit, and
+  `networkctl reload` failing with "unit dbus-org.freedesktop.network1.service could not be found", so
+  `networkctl` does not work there and the step never calls it; the kernel line has no `ip=`, so the
+  initramfs holds no lease).  This is read from logs, not from the image: the first thing to prove on a
+  nested starter node is `systemctl is-active NetworkManager` and `nmcli device status`. The step checks
+  `nmcli general status` itself and fails loudly, changing nothing, if NetworkManager does not answer. So `boot_bridge_up`
+  uses NetworkManager's own profiles and moves no address by hand: a bridge profile with the boot
+  NIC's MAC (`bridge.mac-address`) and DHCP, the stock client identity (nothing set, so the IPS's
+  reservation by MAC gives the same address); a bridge-slave profile for the NIC; the stock profile of
+  the NIC kept but not autoconnecting.
+
+Safety
+: It does nothing when the NIC is already a member of the bridge and the bridge has an address (a
+  `bundle-refresh` run). It reads the NIC's address first, and waits `HPS_BRIDGE_WAIT` seconds (45) for
+  that same address on the bridge. If it does not come, both new profiles are deleted, the stock profile
+  is brought back, the address is waited for on the NIC (`HPS_BRIDGE_ROLLBACK_WAIT`, 30), and the step
+  fails: `rolled back`, or `THIS HOST MAY BE UNREACHABLE` when even that did not bring it back.
+
+Other NICs
+: After the bridge is in place every other Ethernet NIC is set unmanaged (`nmcli device set ... managed
+  no`, runtime only), as `hps-net` leaves them: NetworkManager's default is a DHCP profile on every
+  wired NIC. This is done only for a node that asked for the bridge, so nested starter nodes without
+  `boot_bridge` are not changed.
+
+Console
+: The starter line has the pinned line's set, `console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8`,
+  in that order (the last is `/dev/console`, as on the pinned images, which nested nodes already run
+  with; a port that does not exist is ignored by the kernel). systemd's getty generator starts a getty
+  on each serial console that is active, so ttyS1 (the DL360's iLO serial port) gets one where it exists.
+
+Alpine
+: No bridge. `lib/starter/alpine.caps` lacks `boot_bridge`, the Alpine adapter's `boot_bridge_up` says so,
+  and `hps-onboard boot-mode` refuses an Alpine host that has `boot_bridge`.
 
 ### AppArmor
 
