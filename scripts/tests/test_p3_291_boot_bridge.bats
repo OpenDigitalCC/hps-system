@@ -153,12 +153,10 @@ EOF
   grep -q "log: boot bridge: br-prov has 10.100.1.10/24, MAC aa:bb:cc:dd:ee:ff" "$CALLS"
 }
 
-@test "fresh: every other Ethernet NIC is set unmanaged, the boot NIC and the bridge are not" {
+@test "fresh: the bridge step leaves the other NICs alone (net_others_off set them aside before it, for every starter host: test_p3_292)" {
   run bash "$TEST_DIR/h.sh" boot_bridge_up br-prov aa:bb:cc:dd:ee:ff
   [ "$status" -eq 0 ]
-  grep -q "^nmcli device set enp2s0 managed no" "$CALLS"
-  ! grep -q "device set enp1s0" "$CALLS"
-  ! grep -q "device set br-prov" "$CALLS"
+  [ "$(grep -c '^nmcli device set' "$CALLS")" -eq 0 ]
 }
 
 @test "already bridged (a bundle-refresh run): success and no network command at all" {

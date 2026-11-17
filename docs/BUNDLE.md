@@ -397,7 +397,11 @@ nor `TCH` gets the agent and nothing else.
 ### What is not carried
 
 - **`hps-net` on Alpine.** The Alpine starter does not carry the boot bridge (see "The boot bridge"). The stock
-  Alpine initramfs serves the boot NIC; a second NIC on a foreign LAN is not made unmanaged.
+  Alpine initramfs serves the boot NIC; a second NIC on a foreign LAN is not made unmanaged. The Alpine
+  bundle starts `udhcpc` only on the interface that reaches the IPS and no network manager runs, so
+  the bundle never touches another NIC (the adapter's `net_others_off` does nothing); what the stock
+  initramfs's `ip=dhcp` does with several NICs is not shown in the repository and is to be measured
+  on an Alpine node with a second NIC.
 - **Headless QEMU** is plan step 5. The compute role names `qemu-headless`, a local
   package (`lib/starter/nixos.packages`; the stock `qemu-host-cpu-only` it replaces
   has a closure of 330 store paths and 1,487 MiB unpacked, with the GTK, SDL,
@@ -451,10 +455,34 @@ Safety
   fails: `rolled back`, or `THIS HOST MAY BE UNREACHABLE` when even that did not bring it back.
 
 Other NICs
-: After the bridge is in place every other Ethernet NIC is set unmanaged (`nmcli device set ... managed
-  no`, runtime only), as `hps-net` leaves them: NetworkManager's default is a DHCP profile on every
-  wired NIC. This is done only for a node that asked for the bridge, so nested starter nodes without
-  `boot_bridge` are not changed.
+: A starter host never keeps an address, a route or DNS from a NIC that is not the boot NIC, with a
+  bridge or without one. NetworkManager's default is a DHCP profile on every wired port with a carrier,
+  from the moment it starts; a pinned image prevents that before networking starts (`hps-net.sh` writes
+  `Unmanaged` for every link but the boot NIC), which the bundle cannot, since it runs after. So
+  `init`'s very first step, `role_other_nics` (the adapter's `net_others_off`), runs before the boot
+  bridge, the sysadmin, the packages and the pairing, and takes back what NetworkManager may already
+  have done. For every physical Ethernet device (the kernel's device link, type 1) that is not the one
+  carrying `hps.mac` (and not a device that reports the same MAC):
+  NetworkManager is told to leave it alone in a conf.d file of this boot,
+  `/run/NetworkManager/conf.d/90-hps-other-nics.conf`, with a device section (`match-device=
+  interface-name:<dev>`, `managed=0`) and a second one for the guests' taps (`vnet*`), then reloaded;
+  the device is disconnected (a DHCP exchange in flight stops) and set `managed no`; its addresses and
+  routes are flushed; and its link is set down, as a pinned node leaves it (an up link with no manager
+  would take an IPv6 address and default route from a router advertisement). A port of a bridge or bond
+  is not set down. The file holds where `nmcli device set ... managed no` alone does not: that is the
+  daemon's memory, and a restart of NetworkManager or the device going away and coming back starts from
+  the configuration again; a section of its own, because a later file that sets `unmanaged-devices`
+  replaces the list (net-bridge-ensure writes its own file for its bridges). `/run`, not `/etc`: `/etc`
+  is a link farm into the read-only store, and the node's root is RAM. Afterwards the step reads back
+  that no foreign NIC has an address or DNS and that the default route is via the boot NIC (or the boot
+  bridge); a default route a foreign NIC had taken is removed and the log says so. The boot NIC's own
+  lease, route and DNS are not touched, and nothing is touched when no device carries the boot MAC (the
+  step fails, saying so). Bridges, VLAN devices and taps are not physical devices and are never listed.
+  The kernel line cannot do this earlier: the stock initrd holds no network daemon (no
+  `systemd-networkd`, no `systemd-network-generator`, no NetworkManager) and the stock line has no
+  `ip=`, so `ip=`, `BOOTIF` and `ifname=` are not read by anything in it, and NetworkManager reads no
+  kernel word in the running system (the `rd.neednet` and `nm-initrd-generator` family belongs to dracut
+  initrds); `net.ifnames` only renames. HPS adds no kernel word for this.
 
 Console
 : The starter line has the pinned line's set, `console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8`,

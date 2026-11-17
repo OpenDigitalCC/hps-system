@@ -20,7 +20,7 @@
 # and the small differences init and role ask the adapter about (adapter/alpine.sh has
 # the same names): pkg_kind, pkg_agent_dir, pkg_nagios_check, pkg_nagios_plugins,
 # pkg_stamp (what a package line is, and where it is), time_sync, net_keep_lease, host_cgroups,
-# boot_bridge_up,
+# boot_bridge_up, net_others_off,
 # user_unlock, sudo_grant,
 # hostname_apply, os_compat, log_forward, md_monitor, zfs_hostid_set, svc_ensure,
 # iscsid_conf_source.
@@ -317,9 +317,9 @@ host_cgroups() { return 0; }
 # the bridge and the bridge has an address (idempotent); the address is read first; the step
 # waits at most HPS_BRIDGE_WAIT seconds (45) for that SAME address on the bridge; if it does not
 # return, the two new profiles are deleted, the stock profile is brought back, the address is
-# waited for on the NIC and the step FAILS (return 1), loudly. After success every other
-# Ethernet NIC is set unmanaged (runtime only), as hps-net does with 99-hps-others.network:
-# NetworkManager would otherwise put DHCP on all of them.
+# waited for on the NIC and the step FAILS (return 1), loudly. The other Ethernet NICs are not
+# this step's business: net_others_off (below) has set them aside before it runs, for every
+# starter host, as hps-net does with 99-hps-others.network on a pinned image.
 BOOT_BRIDGE_CON=hps-boot-bridge
 BOOT_BRIDGE_MEMBER=hps-boot-member
 
@@ -368,7 +368,7 @@ _bb_rollback() {
 }
 
 boot_bridge_up() {
-  local br="$1" mac="$2" nic want old wait="${HPS_BRIDGE_WAIT:-45}" dev
+  local br="$1" mac="$2" nic want old wait="${HPS_BRIDGE_WAIT:-45}"
   command -v nmcli > /dev/null 2>&1 || { log "ERROR: nmcli is not on this node: the starter's network is not NetworkManager, no boot bridge"; return 1; }
   nmcli -t general status > /dev/null 2>&1 || { log "ERROR: NetworkManager does not answer (nmcli general status): the boot bridge needs the starter's NetworkManager; no boot bridge"; return 1; }
   nic="$(_bb_nic_of_mac "$mac" "$br")"
@@ -398,11 +398,175 @@ boot_bridge_up() {
     return 1
   fi
   log "boot bridge: $br has $want, MAC $mac, $nic is its member"
-  # every other Ethernet NIC stays unmanaged, as hps-net leaves it
-  while read -r dev; do
-    [[ -n "$dev" && "$dev" != "$nic" ]] && run nmcli device set "$dev" managed no || true
-  done < <(nmcli -t -f DEVICE,TYPE device status 2> /dev/null | awk -F: '$2 == "ethernet" { print $1 }')
+  # the other NICs are not touched here: net_others_off has already set them aside (init runs it
+  # before this step, for every starter host, with or without a bridge)
   return 0
+}
+
+# net_others_off <boot mac> <boot bridge or empty>: a starter host never keeps an address, a
+# route or DNS from a NIC that is not the boot NIC. The stock starter runs NetworkManager, which
+# puts DHCP on every Ethernet port with a carrier from the moment it starts; a pinned image
+# prevents that before networking starts (hps-net.sh writes Unmanaged for every link but the boot
+# NIC). The bundle cannot be earlier than its own start, so this is the first thing init does, and
+# it takes back what NetworkManager may already have done:
+#   - NetworkManager is told to leave every physical Ethernet device but the boot NIC alone, in
+#     a conf.d file under /run (see _no_nm_conf: why that holds where `managed no` alone does not);
+#   - each such device is disconnected (a DHCP exchange in flight stops), its addresses and routes
+#     are flushed, and its link is set down (the kernel would otherwise take an IPv6 address and
+#     default route from a router advertisement on it, as an up link with no manager does);
+#   - the default route is read back: via the boot NIC (or its bridge) is the answer; one via a
+#     foreign NIC is removed and said.
+# A device that is already a port of a bridge or bond is not set down (a layout NIC that
+# net-bridge-ensure enslaved, seen again by a bundle-refresh); it stays in the unmanaged set.
+# The boot NIC's own lease, default route and DNS are never touched, and nothing is touched when
+# the boot NIC cannot be found (the step fails, saying so). Bridges, VLAN devices and guest taps are
+# not physical devices and are not listed here: net-bridge-ensure keeps the ones it makes away from
+# NetworkManager, and the conf.d file names the guests' taps (vnet*) once.
+# HPS_SYS_NET (tests): where the kernel's list of network devices is.
+_no_nics() {
+  local d sys="${HPS_SYS_NET:-/sys/class/net}"
+  for d in "$sys"/*; do
+    if [[ -e "$d/device" && "$(cat "$d/type" 2> /dev/null || true)" == 1 ]]; then printf '%s\n' "${d##*/}"; fi
+  done
+  return 0
+}
+
+_no_enslaved() {
+  ip -o link show dev "$1" 2> /dev/null | grep -q ' master '
+}
+
+# _no_default_devs <4|6>: the device of each default route, one per line
+_no_default_devs() {
+  ip -o "-$1" route show default 2> /dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p'
+  return 0
+}
+
+# _no_nm_conf <device>...: a conf.d file of this boot (/run/NetworkManager/conf.d) with two
+# device sections, managed=0: the foreign NICs by name, and the guests' taps (vnet*). A section
+# of its own, not the key unmanaged-devices, because a later file that sets that key replaces the
+# list (net-bridge-ensure writes its own file for the bridges); two sections of different names
+# add up. Why a file and not `nmcli device set <dev> managed no` alone: that is the running
+# daemon's memory; a restart of NetworkManager, or the device going away and coming back,
+# starts from the configuration again and the NIC is managed (DHCP) again. /run and not /etc:
+# /etc is a link farm into the read-only store on NixOS, and the node's root is RAM, so what is
+# written for this boot is exactly what this is. Then the configuration is reloaded.
+_no_nm_conf() {
+  local dir="${HPS_ROOT}/run/NetworkManager/conf.d" file n spec=""
+  file="$dir/90-hps-other-nics.conf"
+  for n in "$@"; do spec="${spec:+$spec;}interface-name:$n"; done
+  mkdir -p "$dir"
+  {
+    printf '# written by the HPS node bundle (docs/BUNDLE.md "Other NICs"); /run, so for this boot only\n'
+    if [[ -n "$spec" ]]; then
+      printf '[device-hps-other-nics]\nmatch-device=%s\nmanaged=0\n\n' "$spec"
+    fi
+    printf '[device-hps-guest-taps]\nmatch-device=interface-name:vnet*\nmanaged=0\n'
+  } > "$file.new"
+  if cmp -s "$file.new" "$file" 2> /dev/null; then
+    rm -f "$file.new"
+    return 0
+  fi
+  mv -f "$file.new" "$file"
+  run nmcli general reload conf || log "warning: NetworkManager did not reload its configuration; the per-device 'managed no' below holds until it restarts"
+}
+
+net_others_off() {
+  local raw="${1:-}" br="${2:-}" mac nic n a rc=0 nm=0 dev left fam
+  local -a nics=() foreign=() routes=()
+  local sys="${HPS_SYS_NET:-/sys/class/net}"
+  mac="${raw//:/}"
+  mac="${mac,,}"
+  if [[ ! "$mac" =~ ^[0-9a-f]{12}$ ]]; then
+    log "ERROR: hps.mac is absent or malformed: the boot NIC is unknown, so the other NICs cannot be set aside and are left as they are"
+    return 1
+  fi
+  mac="${mac:0:2}:${mac:2:2}:${mac:4:2}:${mac:6:2}:${mac:8:2}:${mac:10:2}"
+  nic="$(_bb_nic_of_mac "$mac" "$br")"
+  if [[ -z "$nic" ]]; then
+    log "ERROR: no interface carries the boot MAC $mac: the other NICs cannot be told from the boot NIC and are left as they are"
+    return 1
+  fi
+  mapfile -t nics < <(_no_nics)
+  for n in "${nics[@]}"; do
+    [[ -n "$n" && "$n" != "$nic" && "$n" != "$br" ]] || continue
+    a="$(cat "$sys/$n/address" 2> /dev/null || true)"
+    [[ "${a,,}" != "$mac" ]] || continue
+    if [[ ! "$n" =~ ^[A-Za-z0-9._-]{1,15}$ ]]; then
+      log "other NICs: '$n' is not a usable device name: left as it is"
+      continue
+    fi
+    foreign+=("$n")
+  done
+  log "other NICs: boot NIC $nic ($mac); set aside: ${foreign[*]:-none}"
+
+  if command -v nmcli > /dev/null 2>&1 && nmcli -t general status > /dev/null 2>&1; then nm=1; fi
+  if ((nm)); then
+    _no_nm_conf "${foreign[@]}"
+  else
+    log "NetworkManager does not answer: only the addresses and routes of the other NICs are taken away"
+  fi
+  # the default routes a foreign NIC holds now, before anything is taken away (the flush below
+  # removes them, and the log must say that a foreign NIC had one)
+  local -a taken=()
+  for fam in 4 6; do
+    mapfile -t routes < <(_no_default_devs "$fam")
+    for dev in "${routes[@]}"; do
+      if [[ -n "$dev" && " ${foreign[*]} " == *" $dev "* ]]; then taken+=("$fam:$dev"); fi
+    done
+  done
+  for n in "${foreign[@]}"; do
+    if ((nm)); then
+      run nmcli -w 10 device disconnect "$n" || log "other NICs: $n was not connected (or is already unmanaged)"
+      run nmcli device set "$n" managed no || log "warning: nmcli could not set $n unmanaged"
+    fi
+    if _no_enslaved "$n"; then
+      log "other NICs: $n is a port of a bridge or bond: not taken down"
+      continue
+    fi
+    run ip addr flush dev "$n" || true
+    run ip -4 route flush dev "$n" || true
+    run ip -6 route flush dev "$n" || true
+    run ip link set dev "$n" down || log "warning: $n could not be set down"
+    left="$(ip -o addr show dev "$n" scope global 2> /dev/null || true)"
+    if [[ -n "$left" ]]; then
+      log "ERROR: $n still has an address after it was set aside: $left"
+      rc=1
+    fi
+    if ((nm)); then
+      left="$(nmcli -g IP4.DNS,IP6.DNS device show "$n" 2> /dev/null | tr -d '[:space:]' || true)"
+      if [[ -n "$left" ]]; then
+        log "ERROR: NetworkManager still lists DNS servers for $n: $left"
+        rc=1
+      fi
+    fi
+  done
+
+  # the default route: via the boot NIC (or its bridge); one a foreign NIC took is removed (the
+  # flush did it, except on a port of a bridge, which is not flushed: deleted here)
+  for fam in 4 6; do
+    mapfile -t routes < <(_no_default_devs "$fam")
+    for dev in "${routes[@]}"; do
+      [[ -n "$dev" && "$dev" != "$nic" && "$dev" != "$br" ]] || continue
+      if [[ " ${foreign[*]} " == *" $dev "* ]]; then run ip "-$fam" route del default dev "$dev" || true; fi
+    done
+    for dev in "${taken[@]}"; do
+      if [[ "${dev%%:*}" == "$fam" ]]; then log "other NICs: the IPv$fam default route had been taken by ${dev#*:}, a foreign NIC: removed"; fi
+    done
+    mapfile -t routes < <(_no_default_devs "$fam")
+    for dev in "${routes[@]}"; do
+      [[ -n "$dev" ]] || continue
+      if [[ "$dev" == "$nic" || "$dev" == "$br" ]]; then
+        log "other NICs: the IPv$fam default route is via $dev, the boot NIC${br:+ or its bridge}"
+      else
+        log "ERROR: the IPv$fam default route is via $dev, not the boot NIC $nic${br:+ or $br}"
+        rc=1
+      fi
+    done
+    if ((${#routes[@]} == 0)); then
+      if [[ "$fam" == 4 ]]; then log "other NICs: no IPv4 default route (the boot network gives none)"; fi
+    fi
+  done
+  return "$rc"
 }
 
 # log_forward: the journal's lines to the IPS (lib/hps-log-journal, jq and the shell)

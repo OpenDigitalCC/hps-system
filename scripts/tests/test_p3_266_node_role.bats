@@ -19,6 +19,8 @@ setup() {
   export HPS_SYSTEMD_DIR="$TEST_DIR/systemd"
   export HPS_PATH_EXTRA="$TEST_DIR/bin"
   export HPS_CPUINFO="$TEST_DIR/cpuinfo"
+  export HPS_SYS_NET="$TEST_DIR/sysnet"
+  mkdir -p "$HPS_SYS_NET"
   export HPS_FETCH_RETRY=0
   export HPS_SYSTEMD_RUN="$TEST_DIR/bin/systemd-run"
   mkdir -p "$TEST_DIR/bin" "$TEST_DIR/serve" "$TEST_DIR/home/sysadmin" "$HPS_ROOT/etc/ssh" "$HPS_NIX_PROFILE/bin" "$HPS_NIX_PROFILE/sbin"
@@ -106,6 +108,11 @@ EOF
 #!/bin/bash
 if [[ $# -gt 0 ]]; then printf '%s\n' "$1" > "$TEST_DIR/khost"; else cat "$TEST_DIR/khost" 2> /dev/null || echo nixos; fi
 EOS
+  # the network, as the first step of init asks about it (net_others_off): one NIC, the boot NIC,
+  # no other physical device (HPS_SYS_NET), and no NetworkManager that answers
+  printf '#!/bin/bash\n[[ "$*" == "-o link show" ]] && echo "2: enp1s0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff"\nexit 0\n' > "$b/ip"
+  printf '#!/bin/bash\nexit 8\n' > "$b/nmcli"
+  chmod +x "$b/ip" "$b/nmcli"
   for s in usermod chown chgrp passwd systemctl iptables sshd modprobe; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\n[[ "%s" == iptables && "$1" == -C ]] && exit 1\n[[ "%s" == modprobe && -n "${FAIL_MODPROBE:-}" && "$1" == "$FAIL_MODPROBE" ]] && exit 1\nexit 0\n' "$s" "$s" "$s" > "$b/$s"
   done

@@ -9,7 +9,10 @@
 # up: it re-reads the IPS, installs what is new and leaves the rest alone.
 # Straight sequence, every command logged as it runs ("+ command"):
 #
-#   0. boot bridge   a node booted with hps.bridge=: the boot NIC under that bridge, same
+#   0. other NICs    every Ethernet NIC but the boot NIC (hps.mac) is set aside: disconnected,
+#                 its address, routes and DNS taken away, the network manager told to leave
+#                 it alone (role, role_other_nics; adapter net_others_off)
+#      boot bridge   a node booted with hps.bridge=: the boot NIC under that bridge, same
 #                 address (role, role_boot_bridge), before anything uses the network
 #   1. sysadmin   the user, its ssh key (from the IPS), sudo, sshd refusing root
 #   2. packages   the role's packages, from the IPS repository (cmd=node_packages)
@@ -386,6 +389,7 @@ persist_hostname() {
 }
 
 os_compat
+role_try "other NICs" role_other_nics
 role_try "boot bridge" role_boot_bridge
 step_sysadmin
 step_packages

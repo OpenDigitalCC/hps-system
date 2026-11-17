@@ -18,6 +18,8 @@ setup() {
   export HPS_NIX_PROFILE="$TEST_DIR/profile"
   export HPS_SYSTEMD_DIR="$TEST_DIR/systemd"
   export HPS_PATH_EXTRA="$TEST_DIR/bin"
+  export HPS_SYS_NET="$TEST_DIR/sysnet"
+  mkdir -p "$HPS_SYS_NET"
   export HPS_FETCH_RETRY=0
   export HPS_SYSTEMD_RUN="$TEST_DIR/bin/systemd-run"
   mkdir -p "$TEST_DIR/bin" "$TEST_DIR/serve" "$TEST_DIR/home/sysadmin" "$HPS_ROOT/etc/ssh" "$HPS_NIX_PROFILE"
@@ -98,6 +100,11 @@ EOF
 #!/bin/bash
 if [[ $# -gt 0 ]]; then echo "hostname $*" >> "$CALLS"; printf '%s\n' "$1" > "$TEST_DIR/khost"; else cat "$TEST_DIR/khost" 2> /dev/null || echo nixos; fi
 EOS
+  # the network, as the first step of init asks about it (net_others_off): one NIC, the boot NIC,
+  # no other physical device (HPS_SYS_NET), and no NetworkManager that answers
+  printf '#!/bin/bash\n[[ "$*" == "-o link show" ]] && echo "2: enp1s0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff"\nexit 0\n' > "$b/ip"
+  printf '#!/bin/bash\nexit 8\n' > "$b/nmcli"
+  chmod +x "$b/ip" "$b/nmcli"
   for s in usermod chown chgrp passwd systemctl iptables sshd; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\n[[ "%s" == iptables && "$1" == -C ]] && exit 1\nexit 0\n' "$s" "$s" > "$b/$s"
   done
@@ -532,7 +539,7 @@ extract_bundle() {
 # firewall port a service needs, fw_open)
 @test "adapter: the per-OS things are all it defines (plus its variables, and the few small questions init and role ask it); Alpine has its own (test_p3_268)" {
   grep -qE '^(pkg_add|svc_start|svc_reload|adapter_init)\(\)' "$ROOT/node-manager/bundle/adapter/nixos.sh"
-  [ "$(grep -oE '^[a-z_]+\(\) \{' "$ROOT/node-manager/bundle/adapter/nixos.sh" | tr -d '(){ ' | LC_ALL=C sort | tr '\n' ' ')" = "_bb_addr _bb_nic_of_mac _bb_rollback _bb_wait_addr _nix_opts _unsigned aa_libvirt_check aa_libvirtd_path aa_parser_path aa_profile_dir aa_roots aa_sed_args acpi_button adapter_init boot_bridge_up fw_open host_cgroups hostname_apply iscsi_links iscsid_conf_source libvirt_prepare log_forward md_dev_dir md_monitor net_keep_lease os_compat pkg_add pkg_agent_dir pkg_kind pkg_nagios_check pkg_nagios_plugins pkg_realise pkg_stamp refresh_watch sshd_prepare sudo_grant svc_ensure svc_env svc_mask svc_reload svc_restart_later svc_start time_sync user_unlock zfs_hostid_set zvol_links " ]
+  [ "$(grep -oE '^[a-z_]+\(\) \{' "$ROOT/node-manager/bundle/adapter/nixos.sh" | tr -d '(){ ' | LC_ALL=C sort | tr '\n' ' ')" = "_bb_addr _bb_nic_of_mac _bb_rollback _bb_wait_addr _nix_opts _no_default_devs _no_enslaved _no_nics _no_nm_conf _unsigned aa_libvirt_check aa_libvirtd_path aa_parser_path aa_profile_dir aa_roots aa_sed_args acpi_button adapter_init boot_bridge_up fw_open host_cgroups hostname_apply iscsi_links iscsid_conf_source libvirt_prepare log_forward md_dev_dir md_monitor net_keep_lease net_others_off os_compat pkg_add pkg_agent_dir pkg_kind pkg_nagios_check pkg_nagios_plugins pkg_realise pkg_stamp refresh_watch sshd_prepare sudo_grant svc_ensure svc_env svc_mask svc_reload svc_restart_later svc_start time_sync user_unlock zfs_hostid_set zvol_links " ]
   [ -e "$ROOT/node-manager/bundle/adapter/alpine.sh" ]
 }
 

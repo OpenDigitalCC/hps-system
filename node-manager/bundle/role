@@ -111,6 +111,21 @@ role_user() {
 }
 
 #-------------------------------------------------------------------------------
+# the other NICs, the very first thing
+#-------------------------------------------------------------------------------
+# A starter host never keeps an address, a route or DNS from a NIC that is not the boot NIC
+# (the one that carries hps.mac): the OS's network manager would put DHCP on every cabled port.
+# Done by the adapter (net_others_off); init runs it before the boot bridge, the sysadmin, the
+# packages and the pairing, for every host, with or without hps.bridge. A host whose kernel
+# line has no usable hps.mac cannot be told from its other NICs: the step fails and says so.
+role_other_nics() {
+  local br
+  br="$(cmdline_value hps.bridge || true)"
+  [[ "$br" =~ ^br-[a-z0-9-]{1,12}$ ]] || br=""
+  net_others_off "$(cmdline_value hps.mac || true)" "$br"
+}
+
+#-------------------------------------------------------------------------------
 # the boot bridge, before anything else that uses the network
 #-------------------------------------------------------------------------------
 # hps.bridge=br-NAME on the kernel line (the host key boot_bridge): the boot NIC becomes a

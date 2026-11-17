@@ -437,6 +437,14 @@ boot_bridge_up() {
   return 1
 }
 
+# net_others_off <mac> <bridge>: nothing to do. The Alpine bundle only ever starts udhcpc, in
+# net_keep_lease, on the interface that reaches the IPS; the starter's OpenRC runs no network
+# manager that would put DHCP on the other NICs (nothing in the bundle or the overlay writes
+# /etc/network/interfaces or starts `networking`). What the stock initramfs does with its
+# `ip=dhcp` on a host with several NICs is the one thing the bundle cannot see from here; it is
+# a thing to measure on an Alpine node with a second NIC before this says more (docs/BUNDLE.md).
+net_others_off() { return 0; }
+
 # net_keep_lease: the stock initramfs got the address from DHCP and nothing renews it
 # (the IPS's lease is an hour). udhcpc runs in the background on the interface that
 # reaches the IPS, with a script that does not tear the address down when it starts.

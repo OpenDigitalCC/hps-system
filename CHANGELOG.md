@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Starter network hardening (2026-11-17)
+
+- **Fixed** a starter host could keep a lease, routes and DNS from a NIC other than its boot NIC: the stock
+  starter's NetworkManager puts DHCP on every cabled Ethernet port at start, and the bundle set the others
+  unmanaged only after the boot bridge was up, and only for a host with `boot_bridge`. The first step of
+  `init` now sets every physical Ethernet NIC but the boot NIC (`hps.mac`) aside for every starter host: a
+  NetworkManager conf.d file for this boot (it holds across a NetworkManager restart and a re-plug), the
+  device disconnected, its addresses and routes flushed, its link down, then a read-back that the default
+  route is via the boot NIC or its bridge (a default route a foreign NIC had taken is removed and logged).
+  No kernel word is added: the stock initrd has no network daemon to read one. Alpine is unchanged (it runs no
+  network manager; `udhcpc` only on the interface that reaches the IPS).
+
 ## Healer retries, storage-up, AppArmor reads (2026-11-17)
 
 - **Fixed** an issue that went to needs-human only because a host was away is tried again when the host
