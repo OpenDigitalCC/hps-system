@@ -241,6 +241,26 @@ svc_mask() {
   run systemctl daemon-reload
 }
 
+# svc_before_guests <service>: every guest's machine scope is ordered Before= this service,
+# so that at shutdown the service stops FIRST and the guests' scopes (which systemd kills
+# the moment they are stopped) afterwards. systemd stops units in the reverse of their
+# start order, and nothing else orders a scope against a unit of ours: it is After=
+# libvirtd.service, virtqemud.service and machine.slice only (the starter has no
+# libvirt-guests.service), so the stop of hps-shutdown-storage and the SIGKILL of the
+# scopes ran in the same second (lab 2026-11-17: guests killed, vm-stop found them off).
+# A drop-in named for the prefix, machine-.scope.d, applies to every unit machine-*.scope,
+# transient ones too (a scope already running takes it at the next daemon-reload, which
+# svc_start of the service does). Written before the service is started.
+svc_before_guests() {
+  local d="$SYSTEMD_RUN_DIR/machine-.scope.d" f want
+  f="$d/50-hps-order.conf"
+  want="$(printf '# written by the HPS node bundle: a guest scope stops AFTER %s.service (docs/BUNDLE.md, power-off order)\n[Unit]\nBefore=%s.service\n' "$1" "$1")"
+  [[ "$(cat "$f" 2> /dev/null)" == "$want" ]] && return 0
+  mkdir -p "$d"
+  printf '%s\n' "$want" > "$f.new"
+  mv -f "$f.new" "$f"
+}
+
 # AppArmor (role_apparmor): the directories the profile texts' markers stand for (a store
 # path each), the parser, the libvirtd profile's name, extra sed expressions for the texts
 # (none: the texts are written for this layout), and a check of libvirt (none: it is built

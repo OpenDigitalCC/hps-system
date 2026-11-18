@@ -802,3 +802,57 @@ EOS
   grep -qE '^apparmor-parser /nix/store/[0-9a-z]{32}-apparmor-parser-4\.1\.7$' "$ROOT/lib/starter/nixos.packages"
   grep -qE '^apparmor-profiles /nix/store/[0-9a-z]{32}-apparmor-profiles-4\.1\.7$' "$ROOT/lib/starter/nixos.packages"
 }
+
+# --- power-off order: the shutdown unit stops BEFORE the guests' scopes -----------------
+# Lab 2026-11-17 (nested starter node): with guests running, logind waited its 5 s delay
+# on libvirtd's inhibitor and then systemd SIGKILLed every machine-qemu-*.scope in the
+# second hps-shutdown-storage began to stop: nothing orders the unit against the scopes
+# (a scope is After= libvirtd.service, virtqemud.service and machine.slice only; there is
+# no libvirt-guests.service on the starter), so vm-stop found the guests already off.
+# "Before=" in a drop-in for every machine-.scope makes the scope start before the unit and
+# so, at shutdown, stop after it.
+
+@test "power-off order: every machine-.scope is ordered Before= the shutdown unit (a prefix drop-in), so the unit's stop runs to its end before any guest scope is stopped" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  f="$HPS_SYSTEMD_DIR/machine-.scope.d/50-hps-order.conf"
+  [ -f "$f" ]
+  grep -qx '\[Unit\]' "$f"
+  grep -qx 'Before=hps-shutdown-storage.service' "$f"
+  # a scope After= the unit would stop BEFORE it: the wrong direction
+  ! grep -q '^After=' "$f"
+}
+
+@test "power-off order: the drop-in is there before the unit is loaded, and written once (a refresh leaves it alone)" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  f="$HPS_SYSTEMD_DIR/machine-.scope.d/50-hps-order.conf"
+  touch -d '2020-01-01' "$f"
+  run bash "$TEST_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  # the same text is not written again: the file keeps its old time
+  [ "$(stat -c %Y "$f")" -lt 1600000000 ]
+}
+
+@test "power-off order: the unit is After= systemd-machined.service (libvirt ends a guest through it) and writes its progress to the console too, which outlives the log forwarder" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  u="$(unit hps-shutdown-storage)"
+  [[ "$(printf '%s\n' "$u" | grep '^After=' | tail -1)" == *"systemd-machined.service"* ]]
+  [[ "$u" == *"StandardOutput=journal+console"* ]]
+  [[ "$u" == *"StandardError=journal+console"* ]]
+}
+
+@test "power-off order: the pinned image has the same ordering, in its nix text" {
+  c="$ROOT/nix/modules/hps-common.nix"
+  grep -q 'systemd.packages' "$c"
+  grep -q 'machine-.scope.d' "$c"
+  grep -q 'Before=hps-shutdown-storage.service' "$c"
+  block="$(sed -n '/systemd.services.hps-shutdown-storage = {/,/^    };/p' "$c")"
+  [[ "$block" == *'"systemd-machined.service"'* ]]
+}
+
+@test "power-off order: the OpenRC adapter has the function and says why it does nothing (no scopes: qemu is a child of libvirtd, killed after every service has stopped, and the service is use libvirtd)" {
+  grep -q '^svc_before_guests()' "$ROOT/node-manager/bundle/adapter/alpine.sh"
+  grep -q '^svc_before_guests()' "$ROOT/node-manager/bundle/adapter/nixos.sh"
+}

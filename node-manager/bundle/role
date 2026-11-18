@@ -277,8 +277,10 @@ role_monitor() {
 # (an After= on a unit that is not there is harmless, as in nix/modules/hps-common.nix, whose
 # network is networkd and resolved and which needs no NetworkManager).
 role_shutdown() {
-  svc_start --unit-opt "After=libvirtd.service iscsid.service ctrl-exec-agent.service ctrl-exec-executor.service hps-log-journal.service network-online.target network.target NetworkManager.service systemd-networkd.service systemd-resolved.service local-fs.target" \
+  svc_before_guests hps-shutdown-storage
+  svc_start --unit-opt "After=libvirtd.service systemd-machined.service iscsid.service ctrl-exec-agent.service ctrl-exec-executor.service hps-log-journal.service network-online.target network.target NetworkManager.service systemd-networkd.service systemd-resolved.service local-fs.target" \
     --opt Type=oneshot --opt RemainAfterExit=yes --opt Restart=no --opt TimeoutStopSec=300 \
+    --opt StandardOutput=journal+console --opt StandardError=journal+console \
     --opt "ExecStop=$(command -v bash) $HPS_RUN_DIR/bundle/lib/hps-shutdown-storage" \
     hps-shutdown-storage "PATH=$(role_path)" "HPS_SCRIPTS_DIR=$HPS_RUN_DIR/bundle/actions" \
     "$(type -P true)"

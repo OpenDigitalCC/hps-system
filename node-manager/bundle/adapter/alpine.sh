@@ -643,6 +643,13 @@ fw_open() {
   log "fw_open $*: no firewall on this OS, the port is open"
 }
 
+# svc_before_guests <service>: nothing to do here. A guest is a child of libvirtd, not a unit
+# (no machine scope that something kills when it is stopped): OpenRC stops the services in
+# the reverse of their start order, the service says "use libvirtd" (its After=), so it
+# stops BEFORE libvirtd, and the guests' qemu processes live until libvirtd's script has
+# ended and killprocs runs at the very end of the shutdown.
+svc_before_guests() { return 0; }
+
 # svc_mask <unit>...: a unit of systemd; there is none here
 svc_mask() { return 0; }
 
