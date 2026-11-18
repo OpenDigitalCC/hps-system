@@ -285,9 +285,9 @@ R
   local on bb sy pk pa
   on="$(grep -n 'role_try "other NICs" role_other_nics' "$init" | head -1 | cut -d: -f1)"
   bb="$(grep -n 'role_try "boot bridge" role_boot_bridge' "$init" | head -1 | cut -d: -f1)"
-  sy="$(grep -n '^step_sysadmin$' "$init" | cut -d: -f1)"
-  pk="$(grep -n '^step_packages$' "$init" | cut -d: -f1)"
-  pa="$(grep -n '^step_pair$' "$init" | cut -d: -f1)"
+  sy="$(grep -n '^init_run "sysadmin" step_sysadmin$' "$init" | cut -d: -f1)"
+  pk="$(grep -n '^init_run "packages" step_packages$' "$init" | cut -d: -f1)"
+  pa="$(grep -n '^init_run "pairing" step_pair$' "$init" | cut -d: -f1)"
   [ -n "$on" ] && [ "$on" -lt "$bb" ] && [ "$on" -lt "$sy" ] && [ "$on" -lt "$pk" ] && [ "$on" -lt "$pa" ]
 }
 

@@ -526,7 +526,7 @@ svc_start() {
       RuntimeDirectory=*) rtdir="${o#RuntimeDirectory=}" ;;
       RuntimeDirectoryMode=*) rtmode="${o#RuntimeDirectoryMode=}" ;;
       NoNewPrivileges=true) nnp=1 ;;
-      RemainAfterExit=* | KillMode=* | TimeoutStopSec=* | RestartSec=*) ;;
+      RemainAfterExit=* | KillMode=* | TimeoutStopSec=* | RestartSec=* | StandardOutput=* | StandardError=*) ;;
       *) ignored+=("$o") ;;
     esac
   done
@@ -537,6 +537,7 @@ svc_start() {
         for w in ${u#After=}; do
           case "$w" in
             virtlogd.service) need="$need ${w%.service}" ;;
+            systemd-machined.service) ;;  # no machine scopes on OpenRC
             *.service) use="$use ${w%.service}" ;;
           esac
         done ;;

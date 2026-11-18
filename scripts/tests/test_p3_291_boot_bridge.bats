@@ -228,8 +228,8 @@ R
   local init="$ROOT/node-manager/bundle/init"
   local bb sy pk pr
   bb="$(grep -n 'role_try "boot bridge" role_boot_bridge' "$init" | head -1 | cut -d: -f1)"
-  sy="$(grep -n '^step_sysadmin$' "$init" | cut -d: -f1)"
-  pk="$(grep -n '^step_packages$' "$init" | cut -d: -f1)"
+  sy="$(grep -n '^init_run "sysadmin" step_sysadmin$' "$init" | cut -d: -f1)"
+  pk="$(grep -n '^init_run "packages" step_packages$' "$init" | cut -d: -f1)"
   pr="$(grep -n '^role_pre$' "$init" | cut -d: -f1)"
   [ -n "$bb" ] && [ "$bb" -lt "$sy" ] && [ "$bb" -lt "$pk" ] && [ "$bb" -lt "$pr" ]
 }
