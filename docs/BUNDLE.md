@@ -226,6 +226,14 @@ Nodes take a change at the next `bundle-refresh` (`hps-run <host> bundle-refresh
 no reboot) or at their next boot; a running node keeps the keys it has until
 then.
 
+### The init result
+
+At the end of every boot (not a refresh) init reports to the IPS what the pinned images report (`cmd=host_init_result`,
+keys `init_result`, `init_ok`): boot id, start and finish times and the steps with rc, seconds and message; a step
+that stopped init is recorded as failed with the reason, a failed role step with its name. The record also names the
+bundle, the OS and its release. `hps-onboard list --all` (INIT, LAST INIT) and `hps-onboard show` (Last boot)
+read it, so a failed role step shows there and not only in the IPS log.
+
 ## The refresh and the upgrade
 
 `bundle-refresh` is an allowlisted action with no arguments. It runs the
@@ -362,7 +370,7 @@ those images start as units travel in the bundle as `lib/*`. This is plan step 3
 | | bridges | `actions/net-bridge-ensure`, once, so they exist before any workload; its failure is a failed role step (below) |
 | | om3 | the unit `opensvc-daemon`; ports 1215 and 10000; the group `opensvc` |
 | | monitoring | the plugin directory, the link to `nagios-check` and `checks.conf` (`role_monitor`, "Monitoring"); no unit |
-| | power-off | the unit `hps-shutdown-storage`: guests, mirrors, targets, sessions and pools stop in that order while everything they need is still up; it is `After=` `NetworkManager.service`, `network.target` and `network-online.target` (and networkd and resolved, where an OS has them): `After=` means it is stopped before them at shutdown, so the network is there for the iSCSI logouts and the IPS |
+| | power-off | the unit `hps-shutdown-storage`: guests, mirrors, targets, sessions and pools stop in that order while everything they need is still up; every guest's machine scope is ordered `Before=` the unit by the drop-in `machine-.scope.d/50-hps-order.conf` (a scope is `After=` libvirtd and machine.slice only, and systemd kills it the moment it stops: started before the unit, it stops after it; the Alpine adapter has nothing to do, a guest there is a child of libvirtd); it is `After=` `NetworkManager.service`, `network.target` and `network-online.target` (and networkd and resolved, where an OS has them): `After=` means it is stopped before them at shutdown, so the network is there for the iSCSI logouts and the IPS |
 | after pairing | initiator (TCH) | `lib/hps-iscsi-name` writes the initiator name from the FQDN pairing set; `iscsid` with the package's own `iscsid.conf` and the fail-fast timeouts |
 
 The units are written to `/run/systemd/system` by the adapter's `svc_start` and

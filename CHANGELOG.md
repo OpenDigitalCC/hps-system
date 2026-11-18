@@ -12,6 +12,22 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Power-off order and the init result (2026-11-18)
+
+- **Fixed** guests were killed by systemd, not stopped by `hps-shutdown-storage`: a libvirt machine scope is
+  `After=` `libvirtd.service`, `virtqemud.service` and `machine.slice` only (the starter has no
+  `libvirt-guests.service`), nothing ordered it against the unit, and systemd SIGKILLs a scope the moment it
+  stops, so the scopes died in the second the unit's stop began and `vm-stop` found every guest off. The bundle
+  now writes a drop-in for the prefix `machine-.scope` (`Before=hps-shutdown-storage.service`: a scope that
+  starts before the unit stops after it); the unit is also `After=systemd-machined.service` and writes to the
+  console. The pinned image's nix module has the same drop-in.
+- **Fixed** `hps-storage <host> destroy <pool>` said "pool is busy" on a starter node: an action runs in a mount
+  namespace of its own and the images dataset is mounted in PID 1's; `storage-pool-destroy` exports from PID 1's
+  namespace. `hps-shutdown-storage` tries a busy export three times and logs what holds the pool.
+- **Added** a starter boot reports its init result to the IPS as the pinned images do (`host_init_result`: ok,
+  or the failed step names), with the bundle id, OS and release: `hps-onboard list --all` (INIT, LAST INIT) and
+  `show` (Last boot) now follow starter boots.
+
 ## Starter network hardening (2026-11-17)
 
 - **Fixed** a starter host could keep a lease, routes and DNS from a NIC other than its boot NIC: the stock
