@@ -42,6 +42,7 @@ role_try() {
   )
   rc=$?
   set -e
+  type init_note > /dev/null 2>&1 && init_note "$what" "$rc"
   if ((rc != 0)); then
     log "role step failed ($rc): $what"
     ips_log "error: role step failed: $what"

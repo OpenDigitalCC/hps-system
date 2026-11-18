@@ -140,3 +140,19 @@ teardown() {
   grep -q 'host_init_intake "\$mac"' "$ROOT/http/cgi-bin/boot_manager.sh"
   grep -q 'cgi_param exists level' "$ROOT/http/cgi-bin/boot_manager.sh"
 }
+
+@test "a starter boot's bundle, os and release are kept; empty ones are not stored; the pin falls back to system_pin" {
+  cat > "$TEST_DIR/starter.json" <<'JSON'
+{"boot_id":"b-3","pin":"","bundle":"04ede19d149094f4","os":"nixos","release":"26.05","started_at":"2026-11-10T12:00:00Z","finished_at":"2026-11-10T12:00:30Z",
+ "steps":[{"name":"sysadmin","rc":0,"seconds":1,"message":""},{"name":"bridges","rc":3,"seconds":2,"message":"x"}]}
+JSON
+  run host_init_intake "$MAC" < "$TEST_DIR/starter.json"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.bundle' "$H/init_result")" = "04ede19d149094f4" ]
+  [ "$(jq -r '.os' "$H/init_result")" = "nixos" ]
+  [ "$(jq -r '.release' "$H/init_result")" = "26.05" ]
+  [ "$(jq -r '.pin' "$H/init_result")" = "pin-7" ]
+  [ "$(cat "$H/init_ok")" = "false" ]
+  host_init_intake "$MAC" < "$GOOD" > /dev/null
+  [ "$(jq -r 'has("bundle")' "$H/init_result")" = "false" ]
+}

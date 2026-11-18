@@ -67,6 +67,7 @@ case "$url" in
   *cmd=node_packages) emit "$TEST_DIR/serve/packages" ;;
   *"cmd=host_variable&name=TYPE") [[ -f "$TEST_DIR/serve/type" ]] || exit 22; emit "$TEST_DIR/serve/type" ;;
   *.narinfo) printf 'StorePath: x\n' ;;
+  *cmd=host_init_result*) prev=""; for a in "$@"; do [[ "$prev" == --data-binary ]] && printf '%s' "$a" > "$TEST_DIR/init-result.json"; prev="$a"; done; printf ok ;;
   *cmd=log_message*) exit 0 ;;
   *) exit 22 ;;
 esac
@@ -855,4 +856,61 @@ EOS
 @test "power-off order: the OpenRC adapter has the function and says why it does nothing (no scopes: qemu is a child of libvirtd, killed after every service has stopped, and the service is use libvirtd)" {
   grep -q '^svc_before_guests()' "$ROOT/node-manager/bundle/adapter/alpine.sh"
   grep -q '^svc_before_guests()' "$ROOT/node-manager/bundle/adapter/nixos.sh"
+}
+
+# --- the init result, reported as the pinned images report it -------------------------
+# A starter boot never updated hps-onboard's INIT / LAST INIT or "Last boot": a failed role
+# step showed in the IPS log only. init POSTs the pinned images' record (boot_id, pin,
+# started_at, finished_at, steps[]) to cmd=host_init_result at the end of every boot.
+
+@test "init result: a clean boot reports one record, every step rc 0, with the bundle, the OS and its release and the times" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  r="$TEST_DIR/init-result.json"
+  [ "$(grep -c 'cmd=host_init_result' "$CALLS")" -eq 1 ]
+  grep -q 'curl.* -X POST .*cmd=host_init_result' "$CALLS"
+  jq -e '.steps | length > 5' "$r"
+  jq -e '[.steps[] | select(.rc != 0)] | length == 0' "$r"
+  jq -e '.os == "nixos" and .release == "26.05" and (.bundle | length > 0)' "$r"
+  jq -e '(.started_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")) and (.finished_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))' "$r"
+  jq -e '.steps[].name | select(. == "sysadmin")' "$r"
+  jq -e '.steps[].name | select(. == "pairing")' "$r"
+  jq -e 'has("boot_id") and has("pin")' "$r"
+}
+
+@test "init result: a failed role step is in the record with its name and rc, and the exit stays 1" {
+  FAIL_BRIDGES=3 run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 1 ]
+  r="$TEST_DIR/init-result.json"
+  jq -e '.steps[] | select(.name == "bridges" and .rc == 3)' "$r"
+  jq -e '[.steps[] | select(.rc != 0)] | length == 1' "$r"
+  jq -e '.steps[] | select(.name == "pairing" and .rc == 0)' "$r"
+}
+
+@test "init result: an init that stops at a step (no package list) reports that step as failed with the reason, exit status unchanged" {
+  rm "$TEST_DIR/serve/packages"
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 1 ]
+  r="$TEST_DIR/init-result.json"
+  jq -e '.steps[] | select(.name == "packages" and .rc != 0 and (.message | test("package list")))' "$r"
+  jq -e '.steps[] | select(.name == "sysadmin" and .rc == 0)' "$r"
+  ! jq -e '.steps[] | select(.name == "pairing")' "$r"
+}
+
+@test "init result: a refresh (not a boot) reports nothing" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  rm "$TEST_DIR/init-result.json"
+  : > "$CALLS"
+  run bash "$TEST_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  [ ! -e "$TEST_DIR/init-result.json" ]
+  ! grep -q 'cmd=host_init_result' "$CALLS"
+}
+
+@test "init result: the IPS is not asked when init stops before it knows its OS (nothing to report, nothing blocks)" {
+  echo "BOOT_IMAGE=bzImage hps.ips=10.9.9.9 hps.os=bad" > "$HPS_CMDLINE"
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 1 ]
+  [ ! -e "$TEST_DIR/init-result.json" ]
 }

@@ -97,3 +97,26 @@ onboard() { perl -I"$ROOT/lib/perl" "$ROOT/bin/hps-onboard" "$@"; }
   [[ "$output" == *"525400000003"* ]]
   [[ "$output" != *"525400000001"* ]]
 }
+
+@test "show names the bundle, OS and release of a starter boot's record (and prints nothing extra for a pinned image's)" {
+  cat > "$TEST_DIR/seed2.pl" <<'PL'
+use strict; use warnings;
+use lib "$ENV{ROOT}/lib/perl";
+use HPS::Registry;
+my $r = HPS::Registry->new;
+$r->host_set('52:54:00:00:00:04', 'STATE', 'INSTALLED');
+$r->host_set('52:54:00:00:00:04', 'init_result', { boot_id => 'b', pin => '', bundle => '04ede19d149094f4', os => 'nixos', release => '26.05',
+  started_at => '2026-11-18T09:00:00Z', finished_at => '2026-11-18T09:00:30Z',
+  steps => [ { name => 'bridges', rc => 3, seconds => 2, message => 'x' }, { name => 'sysadmin', rc => 0, seconds => 1, message => '' } ] });
+$r->host_set('52:54:00:00:00:04', 'init_ok', 'false');
+PL
+  ROOT="$ROOT" perl "$TEST_DIR/seed2.pl"
+  run onboard show 52:54:00:00:00:04
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Last boot: 1 of 2 steps FAILED, finished 2026-11-18T09:00:30Z"* ]]
+  [[ "$output" == *"bundle 04ede19d149094f4, nixos 26.05"* ]]
+  run onboard show 52:54:00:00:00:02
+  [[ "$output" != *"bundle "* ]]
+  run onboard list --all
+  [[ "$output" == *"52:54:00:00:00:04"*"FAILED"*"2026-11-18T09:00:30Z"* || "$output" == *"525400000004"*"FAILED"*"2026-11-18T09:00:30Z"* ]]
+}

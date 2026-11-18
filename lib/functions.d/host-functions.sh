@@ -1241,7 +1241,9 @@ host_init_refuse() {
 # host_init_normalise
 # -------------------
 # Validate an init result body and print the stored form: only the known
-# fields, steps as {name, rc, seconds, message}, plus received_at. The pin is
+# fields, steps as {name, rc, seconds, message}, plus received_at. A starter boot's
+# bundle, os and release (the bundle that ran, the OS and its release) are kept when
+# given. The pin is
 # the node's claim, else the host's system_pin.
 #
 # Parameters:
@@ -1258,7 +1260,7 @@ host_init_normalise() {
     if (type == "object") and ((.steps // null) | type == "array")
        and (.steps | all(.[]; (type == "object") and (.name | type == "string")
             and (.rc | type == "number") and (.rc == (.rc | floor))))
-    then {
+    then (. as $in | {
       boot_id: ((.boot_id // "") | tostring),
       pin: (if ((.pin // "") | tostring) == "" then $fpin else (.pin | tostring) end),
       started_at: ((.started_at // "") | tostring),
@@ -1267,7 +1269,8 @@ host_init_normalise() {
       steps: [.steps[] | {name: .name, rc: .rc,
                           seconds: ((.seconds // 0) | if type == "number" then . else 0 end),
                           message: ((.message // "") | tostring)}]
-    } else empty end' "$file" 2>/dev/null
+    } + ([("bundle", "os", "release") | select(($in[.] // "") != "") | {(.): ($in[.] | tostring)}] | add // {}))
+    else empty end' "$file" 2>/dev/null
 }
 
 #===============================================================================

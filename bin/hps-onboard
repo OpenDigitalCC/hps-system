@@ -103,6 +103,7 @@ sub render_init_result {
     my $out = sprintf("%s: %s, finished %s, pin %s, boot %s\n", $label,
         @bad ? scalar(@bad) . " of " . scalar(@steps) . " steps FAILED" : "all " . scalar(@steps) . " steps ok",
         $r->{finished_at} || '-', $r->{pin} || '-', $r->{boot_id} || '-');
+    $out .= sprintf("           bundle %s, %s %s\n", $r->{bundle}, $r->{os} // '-', $r->{release} // '-') if defined $r->{bundle} && length $r->{bundle};
     for my $st (@bad, @ok) {
         my $rc = $st->{rc} // 0;
         $out .= sprintf("  %-6s rc=%-3s %4ss  %s\n", $rc ? 'FAILED' : 'ok', $rc, $st->{seconds} // 0, $st->{name} // '?');
