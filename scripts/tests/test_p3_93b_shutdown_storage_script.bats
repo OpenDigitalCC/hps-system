@@ -19,6 +19,9 @@ setup() {
   export HPS_CONFIGFS_ISCSI="$TEST_DIR/iscsi"
   export HPS_SHUTDOWN_STEP_TIMEOUT=2
   export HPS_SHUTDOWN_GUEST_TIMEOUT=1
+  export HPS_SHUTDOWN_EXPORT_WAIT=0
+  export HPS_PROC="$TEST_DIR/proc"
+  mkdir -p "$TEST_DIR/proc"
   touch "$TEST_DIR/mirrors/m0.json"
   for n in vm-stop mirror-stop iscsi-unexport; do
     cat > "$TEST_DIR/scripts/$n" <<'SHIM'
@@ -141,4 +144,43 @@ zpool export other"
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   grep -q '^zpool export lab' "$SHIM_LOG"
+}
+
+# Lab 2026-11-17: "cannot export 'lab': pool is busy" at power-off and nothing left to
+# say what held the pool once the node was off. A busy pool is tried again and every
+# failed try names its holders.
+@test "a busy pool is exported on a later try (a closing zvol), the unit stays clean" {
+  cat > "$TEST_DIR/bin/zpool" <<'SHIM'
+#!/usr/bin/env bash
+echo "zpool $*" >> "$SHIM_LOG"
+case "$1" in
+  list) printf 'lab\n' ;;
+  export)
+    n=$(grep -c '^zpool export lab' "$SHIM_LOG")
+    [[ "$n" -ge 3 ]] || { echo "cannot export 'lab': pool is busy" >&2; exit 1; } ;;
+esac
+SHIM
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^zpool export lab' "$SHIM_LOG")" -eq 3 ]
+  [[ "$output" == *"pool lab is busy or did not export (try 1 of 3)"* ]]
+  [[ "$output" == *"done: storage quiesced"* ]]
+}
+
+@test "a pool that stays busy: three tries, a fault, and the holders named (a process whose own mount namespace holds the pool, an open zvol)" {
+  mkdir -p "$TEST_DIR/proc/1/ns" "$TEST_DIR/proc/77/ns" "$TEST_DIR/proc/77/fd" "$TEST_DIR/proc/88/ns" "$TEST_DIR/proc/88/fd"
+  ln -s 'mnt:[1]' "$TEST_DIR/proc/1/ns/mnt"
+  ln -s 'mnt:[2]' "$TEST_DIR/proc/77/ns/mnt"
+  ln -s 'mnt:[1]' "$TEST_DIR/proc/88/ns/mnt"
+  printf '35 29 0:59 / /lab/enc/images rw - zfs lab/enc/images rw\n' > "$TEST_DIR/proc/77/mountinfo"
+  printf 'sleeper\n' > "$TEST_DIR/proc/77/comm"
+  printf 'qemu\n' > "$TEST_DIR/proc/88/comm"
+  ln -s /dev/zd16 "$TEST_DIR/proc/88/fd/5"
+  FAKE_ZPOOL_EXPORT_RC=1 run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '^zpool export lab' "$SHIM_LOG")" -eq 3 ]
+  [[ "$output" == *"holders: pid 77 (sleeper) holds a mount of lab in its own mount namespace mnt:[2]"* ]]
+  [[ "$output" == *"holders: pid 88 (qemu) has /dev/zd16 open"* ]]
+  [[ "$output" != *"holders: pid 1 "* ]]
+  [[ "$output" == *"FAULT: pool lab was not exported"* ]]
 }

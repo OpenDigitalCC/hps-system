@@ -126,3 +126,28 @@ nothing_destroyed() {
     run ! grep -E 'zpool (import .* -[fm]\b|destroy)' "$S/$f"
   done
 }
+
+# Lab 2026-11-17: the node keeps lab/enc/images mounted in PID 1's mount namespace and an
+# action (this script) runs in a namespace of its own: the export from here said "pool is
+# busy" four times running. The export of an imported pool is made from PID 1's namespace.
+@test "imported pool in another mount namespace than PID 1's: the export is made from PID 1's namespace (nsenter), the rest as before" {
+  touch "$STATE/pool-imported"
+  printf '#!/usr/bin/env bash\necho "nsenter $*" >> "$SHIM_LOG"\nshift; shift; exec "$@"\n' > "$TEST_DIR/bin/nsenter"
+  chmod +x "$TEST_DIR/bin/nsenter"
+  ln -s /dev/null "$TEST_DIR/pid1-ns"
+  HPS_PID1_MNT_NS="$TEST_DIR/pid1-ns" destroy
+  [ "$status" -eq 0 ]
+  grep -qxF "nsenter --mount=$TEST_DIR/pid1-ns -- zpool export zp03" "$SHIM_LOG"
+  grep -qxF 'zpool export zp03' "$SHIM_LOG"
+  grep -qxF 'zpool destroy zp03' "$SHIM_LOG"
+}
+
+@test "imported pool, PID 1's namespace is this one (or not readable): plain zpool export, no nsenter" {
+  touch "$STATE/pool-imported"
+  printf '#!/usr/bin/env bash\necho "nsenter $*" >> "$SHIM_LOG"\nexit 9\n' > "$TEST_DIR/bin/nsenter"
+  chmod +x "$TEST_DIR/bin/nsenter"
+  HPS_PID1_MNT_NS="$TEST_DIR/no-such-ns" destroy
+  [ "$status" -eq 0 ]
+  grep -qxF 'zpool export zp03' "$SHIM_LOG"
+  run ! grep -q '^nsenter' "$SHIM_LOG"
+}

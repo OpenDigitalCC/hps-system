@@ -226,11 +226,25 @@
       mode = "0755";
     };
 
+    # Power-off order, guests: libvirt's machine scopes are After= libvirtd.service
+    # and machine.slice only and systemd SIGKILLs a scope the moment it stops, so
+    # with nothing ordering them against this unit the scopes died in the second
+    # its stop began (lab 2026-11-17) and vm-stop found every guest already off.
+    # A scope Before= this unit starts first and so stops AFTER it: the drop-in
+    # for the prefix machine-.scope reaches every machine-*.scope, transient ones
+    # included. (The scope, not this unit, carries the Before=: a scope After= the
+    # unit would stop first, the wrong way round.) Same text as the starter's
+    # node bundle writes (adapter svc_before_guests).
+    systemd.units."machine-.scope.d/50-hps-order.conf".text = ''
+      [Unit]
+      Before=hps-shutdown-storage.service
+    '';
+
     systemd.services.hps-shutdown-storage = {
       description = "HPS: stop guests and mirrors and export pools before power-off";
       wantedBy = [ "multi-user.target" ];
       after = [
-        "libvirtd.service" "iscsid.service" "iscsid.socket" "ctrl-exec-agent.service"
+        "libvirtd.service" "systemd-machined.service" "iscsid.service" "iscsid.socket" "ctrl-exec-agent.service"
         "network-online.target" "systemd-networkd.service" "systemd-resolved.service"
         "syslog.service" "rsyslog.service" "local-fs.target"
       ];

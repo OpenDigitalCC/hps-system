@@ -845,7 +845,7 @@ EOS
 
 @test "power-off order: the pinned image has the same ordering, in its nix text" {
   c="$ROOT/nix/modules/hps-common.nix"
-  grep -q 'systemd.packages' "$c"
+  grep -q 'systemd.units."machine-.scope.d/50-hps-order.conf"' "$c"
   grep -q 'machine-.scope.d' "$c"
   grep -q 'Before=hps-shutdown-storage.service' "$c"
   block="$(sed -n '/systemd.services.hps-shutdown-storage = {/,/^    };/p' "$c")"

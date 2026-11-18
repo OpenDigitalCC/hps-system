@@ -123,11 +123,26 @@ require_importable() {
   fi
 }
 
+# export_pool_in_pid1: zpool export, from PID 1's mount namespace when this is another.
+# An action runs in a mount namespace of its own (the executor), and the node keeps the
+# pool's images dataset mounted in PID 1's (hps-zfs-mount, so that the next action sees the
+# files): a mount there cannot be unmounted from here, and the export said "pool is busy"
+# however often it was tried (lab 2026-11-17, four times 30 s apart). Exported from PID 1's
+# namespace the same pool exports at once. HPS_PID1_MNT_NS: test hook.
+export_pool_in_pid1() {
+  local ns="${HPS_PID1_MNT_NS:-/proc/1/ns/mnt}"
+  if [[ -r "$ns" && "$(readlink "$ns")" != "$(readlink /proc/self/ns/mnt)" ]] && command -v nsenter > /dev/null 2>&1; then
+    run nsenter --mount="$ns" -- zpool export "$POOL"
+  else
+    run zpool export "$POOL"
+  fi
+}
+
 import_for_destroy() {
   if pool_is_imported; then
     record_devices
     announce
-    run zpool export "$POOL"
+    export_pool_in_pid1
   else
     require_importable
   fi

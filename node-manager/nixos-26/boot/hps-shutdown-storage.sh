@@ -25,7 +25,8 @@
 # (default /run/hps/mirrors), HPS_CONFIGFS_ISCSI (default
 # /sys/kernel/config/target/iscsi), HPS_SHUTDOWN_STEP_TIMEOUT (per command,
 # default 60 s), HPS_SHUTDOWN_GUEST_TIMEOUT (clean-stop wait per guest,
-# default 60 s).
+# default 60 s), HPS_SHUTDOWN_EXPORT_TRIES (default 3) and HPS_SHUTDOWN_EXPORT_WAIT
+# (seconds between tries, default 3), HPS_PROC (default /proc, read for the holders).
 
 set -euo pipefail
 
@@ -35,6 +36,9 @@ set -euo pipefail
 : "${HPS_SHUTDOWN_STEP_TIMEOUT:=60}"
 : "${HPS_SHUTDOWN_GUEST_TIMEOUT:=60}"
 : "${HPS_GUEST_ORDER_DIR:=/run/hps/guests}"
+: "${HPS_SHUTDOWN_EXPORT_TRIES:=3}"
+: "${HPS_SHUTDOWN_EXPORT_WAIT:=3}"
+: "${HPS_PROC:=/proc}"
 
 # The system profile is where virsh, mdadm, zpool and iscsiadm live on NixOS.
 PATH="$PATH:/run/wrappers/bin:/run/current-system/sw/bin"
@@ -148,9 +152,36 @@ logout_sessions() {
   fi
 }
 
-# export_pools: every imported ZFS pool.
+# pool_holders <pool>: what keeps a pool busy, as log lines (an export that fails said only
+# "pool is busy" and left nothing to look at once the node was off): the datasets and whether
+# they are mounted, every process outside PID 1's mount namespace that holds a mount of the
+# pool (a mount there is not released by an unmount from here), every open zvol device.
+pool_holders() {
+  local pool=$1 p ns pid1 d f t
+  command -v zfs > /dev/null 2>&1 && timeout "$HPS_SHUTDOWN_STEP_TIMEOUT" zfs list -H -o name,mounted -r "$pool" 2> /dev/null \
+    | while read -r d f; do log "holders: dataset $d mounted=$f"; done
+  pid1=$(readlink "$HPS_PROC/1/ns/mnt" 2> /dev/null || true)
+  for p in "$HPS_PROC"/[0-9]*; do
+    ns=$(readlink "$p/ns/mnt" 2> /dev/null) || continue
+    [[ -n "$ns" && "$ns" != "$pid1" ]] || continue
+    grep -q " /$pool" "$p/mountinfo" 2> /dev/null || continue
+    log "holders: pid ${p##*/} ($(cat "$p/comm" 2> /dev/null)) holds a mount of $pool in its own mount namespace $ns"
+  done
+  for p in "$HPS_PROC"/[0-9]*; do
+    for f in "$p"/fd/*; do
+      t=$(readlink "$f" 2> /dev/null) || continue
+      case "$t" in
+        /dev/zd* | /dev/zvol/*) log "holders: pid ${p##*/} ($(cat "$p/comm" 2> /dev/null)) has $t open" ;;
+      esac
+    done
+  done
+}
+
+# export_pools: every imported ZFS pool. A busy pool is tried again (a guest that has just
+# been stopped may still be closing its zvol), HPS_SHUTDOWN_EXPORT_TRIES times; every failed
+# try says what holds the pool (pool_holders).
 export_pools() {
-  local pools pool
+  local pools pool try ok
   if ! command -v zpool > /dev/null 2>&1; then
     log "no zpool on this node: no pools to export"
     return 0
@@ -162,7 +193,17 @@ export_pools() {
   fi
   for pool in $pools; do
     log "exporting pool $pool"
-    bounded "$HPS_SHUTDOWN_STEP_TIMEOUT" zpool export "$pool" || fault "pool $pool was not exported"
+    ok=0
+    for ((try = 1; try <= HPS_SHUTDOWN_EXPORT_TRIES; try++)); do
+      if bounded "$HPS_SHUTDOWN_STEP_TIMEOUT" zpool export "$pool"; then
+        ok=1
+        break
+      fi
+      log "pool $pool is busy or did not export (try $try of $HPS_SHUTDOWN_EXPORT_TRIES)"
+      pool_holders "$pool"
+      ((try >= HPS_SHUTDOWN_EXPORT_TRIES)) || sleep "$HPS_SHUTDOWN_EXPORT_WAIT"
+    done
+    [[ "$ok" -eq 1 ]] || fault "pool $pool was not exported"
   done
 }
 
