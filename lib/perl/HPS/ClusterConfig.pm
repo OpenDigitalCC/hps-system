@@ -158,7 +158,7 @@ my @CATALOGUE = (
         prompt => 'Seconds between resource checks of the paired nodes (10-86400; 0 disables)', rule => 'int0:10..86400', default => '60'),
     # DHCP guard (docs/DHCP-GUARD.md): hps-dhcp-guard loop, run under supervisor.
     _q(key => 'dhcp_guard', group => 'monitoring', menu => 0,
-        prompt => 'What the IPS does when it hears another DHCP server: report (open an issue), enforce (also answer only recorded machines) or off', rule => 'enum:report,enforce,off', default => 'report'),
+        prompt => 'What the IPS does when it hears another DHCP server: report (open an issue) or off (no probe)', rule => 'enum:report,off', default => 'report'),
     _q(key => 'dhcp_guard_interval_seconds', group => 'monitoring', menu => 0,
         prompt => 'Seconds between DHCP guard probes (10-86400; 0 idles the guard)', rule => 'int0:10..86400', default => '60'),
     _q(key => 'dhcp_guard_allow', group => 'monitoring', menu => 0,

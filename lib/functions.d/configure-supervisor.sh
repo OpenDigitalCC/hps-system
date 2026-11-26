@@ -331,7 +331,7 @@ EOF
 )" || return 3
 
   # --- hps-dhcp-guard (another DHCP server on the provisioning network; docs/DHCP-GUARD.md) ---
-  # Needs root: UDP 68, SO_BINDTODEVICE, supervisorctl. Idles when dhcp_guard_interval_seconds is 0.
+  # Needs root: UDP port 68 and SO_BINDTODEVICE. Idles when dhcp_guard_interval_seconds is 0.
   _supervisor_append_once "program:hps-dhcp-guard" "$(cat <<EOF
 [program:hps-dhcp-guard]
 command=${HPS_SYSTEM_BASE}/bin/hps-dhcp-guard loop

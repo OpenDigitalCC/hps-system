@@ -1,19 +1,21 @@
 package HPS::DhcpGuard;
 # The DHCP guard (docs/DHCP-GUARD.md): looks for another DHCP server on the
-# provisioning network and, while there is one, makes the IPS's dnsmasq answer
-# only the machines the cluster has recorded.
+# provisioning network and reports it. A second server can answer a node's boot
+# request before the IPS does and so take the node. The guard only probes and
+# reports: it opens an issue naming the stray server's address and MAC, and
+# resolves it when the server has been gone for 3 probes. It changes nothing in
+# dnsmasq.
 #
 # Pure parts (unit-tested, no I/O): the settings (mode, interval, allow list),
-# build_discover, parse_dhcp, offer_server, classify, conf_text, conf_is_guarded,
-# step (the state machine) and status_text. I/O parts: probe (one DHCPDISCOVER
-# and the offers heard), arp_mac, and the class (state file, guard conf file,
-# dnsmasq restart through supervisor, the issue register, the log).
+# build_discover, parse_dhcp, offer_server, classify, summarise, arp_mac, step
+# (the state machine) and status_text. I/O parts: probe (one DHCPDISCOVER and
+# the offers heard), find_mac, and the class (state file, issue register, log).
 #
-# State machine (step): a probe that hears a foreign server guards at once
-# (mode enforce); release needs 3 consecutive clean probes, or 1 when no foreign
-# server was ever seen (the guard that the IPS started with). A probe that
-# could not run changes nothing, is counted, and after 3 in a row raises its own
-# issue. Core Perl only.
+# State machine (step): a probe that hears a foreign server opens (or adds to)
+# an issue; 3 consecutive clean probes resolve it. A probe that could not run
+# changes nothing else, is counted, and after 3 in a row raises its own issue.
+# Core Perl only.
+
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -33,7 +35,7 @@ use HPS::Registry ();
 use constant SO_BINDTODEVICE => 25;
 use constant PROBE_MAC      => '02:48:50:53:00:01';
 use constant LISTEN_SECS    => 3;
-use constant CLEAN_NEEDED   => 3;    # consecutive clean probes that release a guard set by a foreign server
+use constant CLEAN_NEEDED   => 3;    # consecutive clean probes that resolve a foreign-server issue
 use constant ERRORS_NEEDED  => 3;    # consecutive probes that could not run before the blind issue
 use constant DEFAULT_MODE   => 'report';
 use constant DEFAULT_INTERVAL => 60;
@@ -43,18 +45,18 @@ use constant KIND_FOREIGN   => 'dhcp-foreign-server';
 use constant KIND_BLIND     => 'dhcp-guard-blind';
 use constant STATE_VERSION  => 1;
 
-our @MODES = qw(report enforce off);
+our @MODES = qw(report off);
 
 #--- settings -----------------------------------------------------------------
 
 # mode($raw): (mode, warning). Unset is report; an unknown value is report too
-# (dnsmasq is never changed on a guess) and says so.
+# and says so.
 sub mode ($raw) {
     return (DEFAULT_MODE, undef) unless defined $raw && length $raw;
     my $v = lc $raw;
     $v =~ s/\A\s+|\s+\z//g;
     return ($v, undef) if grep { $_ eq $v } @MODES;
-    return (DEFAULT_MODE, "dhcp_guard='$raw' is not report, enforce or off; using " . DEFAULT_MODE);
+    return (DEFAULT_MODE, "dhcp_guard='$raw' is not report or off; using " . DEFAULT_MODE);
 }
 
 # interval($raw): (seconds, warning). 0 idles the loop; 10..86400 is used; unset
@@ -274,56 +276,25 @@ sub find_mac ($ip, $iface = undef, $arp_file = '/proc/net/arp') {
     return undef;
 }
 
-#--- the guard conf file -----------------------------------------------------------
-
-# conf_text($guarded): the content of <services>/dhcp_guard.conf. Guarded: one
-# dhcp-ignore line, so dnsmasq answers (offer, ack, nak) only a client that has a
-# dhcp-host or dhcp-hostsfile entry (tag known). Released: a comment.
-sub conf_text ($guarded) {
-    return $guarded
-        ? "# hps-dhcp-guard: GUARDED. Only machines the cluster has recorded get a DHCP answer (docs/DHCP-GUARD.md).\ndhcp-ignore=tag:!known\n"
-        : "# hps-dhcp-guard: released. Every client is answered (docs/DHCP-GUARD.md).\n";
-}
-
-# conf_is_guarded($text): true when the file holds the dhcp-ignore line (the shell
-# generator and this module write the same line; the comment may differ).
-sub conf_is_guarded ($text) {
-    return defined $text && $text =~ /^dhcp-ignore=tag:!known\s*$/m ? 1 : 0;
-}
-
 #--- the state machine -----------------------------------------------------------------
 
 sub new_state () {
-    return { version => STATE_VERSION, guarded => 0, clean_streak => 0, error_streak => 0, blind => 0,
-        foreign => {}, last_probe_at => undef, last_result => undef, last_error => undef, changed_at => undef, restart_pending => 0 };
+    return { version => STATE_VERSION, clean_streak => 0, error_streak => 0, blind => 0,
+        foreign => {}, last_probe_at => undef, last_result => undef, last_error => undef };
 }
 
-# step(\%state, $obs, mode =>, now =>): ($new_state, @actions). $obs is
+# step(\%state, $obs, now =>): ($new_state, @actions). $obs is
 #   { kind => 'clean' }
 #   { kind => 'foreign', servers => [ {server, yiaddr, mac, iface} ] }
 #   { kind => 'error', error => text }
-#   { kind => 'idle', why => text }          (no probe: mode off, interval 0)
-# Actions: guard, release (why), foreign (server, new, info), resolve (server),
-# blind (error), unblind. The state is copied, not changed in place.
+# Actions: foreign (server, new, info), resolve (server, clean), blind (error,
+# streak), unblind. The state is copied, not changed in place.
 sub step ($state, $obs, %o) {
-    my $mode = $o{mode} // DEFAULT_MODE;
-    my $now  = $o{now} // time;
+    my $now = $o{now} // time;
     my $s = JSON::PP::decode_json(JSON::PP::encode_json($state));    # deep copy
     my @act;
-    my $release = sub ($why) {
-        return unless $s->{guarded};
-        $s->{guarded} = 0;
-        $s->{changed_at} = $now;
-        push @act, { act => 'release', why => $why };
-    };
-    if ($obs->{kind} eq 'idle') {
-        $release->($obs->{why} // 'the guard is idle');
-        return ($s, @act);
-    }
     $s->{last_probe_at} = $now;
     $s->{last_result} = $obs->{kind};
-    # Report and off never ignore a client: a guard left from enforce is lifted.
-    $release->("dhcp_guard=$mode") if $mode ne 'enforce';
     if ($obs->{kind} eq 'error') {
         $s->{error_streak}++;
         $s->{last_error} = $obs->{error};
@@ -351,21 +322,12 @@ sub step ($state, $obs, %o) {
             $s->{foreign}{ $f->{server} } = $rec;
             push @act, { act => 'foreign', server => $f->{server}, new => $known ? 0 : 1, info => { %$rec } };
         }
-        if ($mode eq 'enforce' && !$s->{guarded}) {
-            $s->{guarded} = 1;
-            $s->{changed_at} = $now;
-            unshift @act, { act => 'guard', why => 'foreign DHCP server: ' . join(' ', sort map { $_->{server} } @{ $obs->{servers} }) };
-        }
         return ($s, @act);
     }
     # clean
     $s->{clean_streak}++;
-    my $need = %{ $s->{foreign} } ? CLEAN_NEEDED : 1;
-    if ($s->{clean_streak} >= $need) {
-        $release->(%{ $s->{foreign} } ? "$s->{clean_streak} clean probes" : 'first clean probe');
-        for my $srv (sort keys %{ $s->{foreign} }) {
-            push @act, { act => 'resolve', server => $srv, clean => $s->{clean_streak} };
-        }
+    if (%{ $s->{foreign} } && $s->{clean_streak} >= CLEAN_NEEDED) {
+        push @act, { act => 'resolve', server => $_, clean => $s->{clean_streak} } for sort keys %{ $s->{foreign} };
         $s->{foreign} = {};
     }
     return ($s, @act);
@@ -379,15 +341,11 @@ sub status_text ($s, %o) {
     push @l, "interval: " . (defined $o{interval} ? ($o{interval} ? "$o{interval}s" : '0 (idle)') : '-');
     push @l, "allow: " . (@{ $o{allow} // [] } ? join(',', @{ $o{allow} }) : '-');
     push @l, "interface: " . ($o{iface} // '-') . "  own address: " . ($o{own_ip} // '-');
-    push @l, "state: " . ($s->{guarded} ? 'GUARDED (dnsmasq answers only recorded machines)' : 'released (dnsmasq answers every client)');
-    push @l, "conf file: " . ($o{conf_path} // '-') . ' (' . (defined $o{conf_guarded} ? ($o{conf_guarded} ? 'guarded' : 'released') : 'missing') . ')';
-    my $need = %{ $s->{foreign} // {} } ? CLEAN_NEEDED : 1;
+    my @f = sort keys %{ $s->{foreign} // {} };
     push @l, 'last probe: ' . $iso->($s->{last_probe_at}) . ' result=' . ($s->{last_result} // '-')
         . ($s->{last_error} ? " error=$s->{last_error}" : '');
-    push @l, "clean probes in a row: $s->{clean_streak} (release at $need)  probes that could not run in a row: $s->{error_streak} (issue at " . ERRORS_NEEDED . ')';
-    push @l, 'cannot probe: ' . ($s->{blind} ? 'yes (issue ' . KIND_BLIND . ' open)' : 'no');
-    push @l, 'restart pending: ' . ($s->{restart_pending} ? 'yes' : 'no');
-    my @f = sort keys %{ $s->{foreign} // {} };
+    push @l, 'clean probes in a row: ' . $s->{clean_streak} . (@f ? ' (the issue resolves at ' . CLEAN_NEEDED . ')' : '');
+    push @l, 'probes that could not run in a row: ' . $s->{error_streak} . ' (issue at ' . ERRORS_NEEDED . ')  cannot probe: ' . ($s->{blind} ? 'yes' : 'no');
     push @l, 'foreign servers: ' . (@f ? '' : 'none');
     for my $f (@f) {
         my $r = $s->{foreign}{$f};
@@ -420,12 +378,12 @@ sub services_dir ($reg = undef) {
     return $reg->cluster_dir($reg->active_cluster) . '/services';
 }
 
-#--- the class: state file, conf file, dnsmasq, issues, log ---------------------------------
+#--- the class: state file, issues, log ---------------------------------------------------
 
 # new(services_dir =>, registry =>, issues =>, settings => sub, probe => sub,
-# restart => sub, find_mac => sub, now => sub, logger => sub ($level, $msg)).
-# settings returns { mode, interval, allow, iface, own_ip } (raw cluster key values
-# are turned into these by settings_from_config).
+# find_mac => sub, now => sub, logger => sub ($level, $msg)).
+# settings returns { mode, interval, allow, iface, own_ip, warnings } (see
+# settings_from_cluster).
 sub new ($class, %o) {
     my $self = bless {
         dir      => $o{services_dir},
@@ -433,11 +391,9 @@ sub new ($class, %o) {
         issues   => $o{issues},
         settings => $o{settings},
         probe    => $o{probe}    // \&probe,
-        restart  => $o{restart}  // \&_restart_dnsmasq,
         find_mac => $o{find_mac} // \&find_mac,
         now      => $o{now}      // sub { time },
         logger   => $o{logger}   // \&_default_logger,
-        started  => 0,
         said     => {},
     }, $class;
     return $self;
@@ -458,7 +414,6 @@ sub _event ($self, $pri, $state, $text, $subject = 'hps-dhcp-guard') {
 }
 sub dir ($self)        { return $self->{dir} }
 sub state_path ($self) { return $self->{dir} . '/dhcp-guard.json' }
-sub conf_path ($self)  { return $self->{dir} . '/dhcp_guard.conf' }
 
 sub _issues ($self) {
     return $self->{issues} //= HPS::Issues->new(registry => $self->{registry}, logger => sub ($l, $m) { $self->_log($l, $m) });
@@ -489,62 +444,6 @@ sub save_state ($self, $s) {
     return;
 }
 
-# read_conf(): the guard file's text, undef when it is missing.
-sub read_conf ($self) {
-    open(my $fh, '<:raw', $self->conf_path) or return undef;
-    local $/;
-    my $t = <$fh>;
-    close $fh;
-    return $t;
-}
-
-sub write_conf ($self, $guarded) {
-    my $path = $self->conf_path;
-    my $tmp  = "$path.$$.tmp";
-    open(my $fh, '>:raw', $tmp) or die "cannot write $tmp: $!\n";
-    print {$fh} conf_text($guarded);
-    close $fh or die "cannot write $tmp: $!\n";
-    chmod 0644, $tmp;
-    rename($tmp, $path) or do { unlink $tmp; die "cannot rename $tmp: $!\n" };
-    return;
-}
-
-# The restart path is supervisor's, as supervisor_restart_service
-# (lib/functions.d/supervisor-functions.sh): supervisorctl -c <supervisord.conf>
-# restart dnsmasq. A HUP does not make dnsmasq read conf-file= again.
-sub _restart_dnsmasq () {
-    my $reg = HPS::Registry->new;
-    my $conf = $ENV{HPS_SUPERVISORD_CONF} // ($reg->config_base . '/services/supervisord.conf');
-    my $ctl  = $ENV{HPS_DHCP_GUARD_SUPERVISORCTL} // 'supervisorctl';
-    return 1 unless -f $conf;
-    my $rc = system($ctl, '-c', $conf, 'restart', 'dnsmasq');
-    return $rc == 0 ? 0 : 2;
-}
-
-# reconcile($state): the guard file matches the state; when it had to change (or an
-# earlier restart failed) dnsmasq is restarted. Returns true when dnsmasq runs on
-# the file's content.
-sub reconcile ($self, $s) {
-    my $text = $self->read_conf;
-    my $have = conf_is_guarded($text);
-    my $want = $s->{guarded} ? 1 : 0;
-    if (!defined $text || $have != $want) {
-        $self->write_conf($want);
-        # A missing file is not a change dnsmasq has seen (it is not running without
-        # its conf-file); a file that differs is.
-        $s->{restart_pending} = 1 if defined $text;
-    }
-    return 1 unless $s->{restart_pending};
-    my $rc = $self->{restart}->();
-    if ($rc == 0) {
-        $s->{restart_pending} = 0;
-        $self->_log('info', 'hps-dhcp-guard: dnsmasq restarted to read ' . ($want ? 'the guarded' : 'the released') . ' guard file');
-        return 1;
-    }
-    $self->_log('err', "hps-dhcp-guard: dnsmasq restart failed (rc $rc); retried at the next tick");
-    return 0;
-}
-
 # observe($set): one probe turned into an observation for step().
 sub observe ($self, $set) {
     my $r = $self->{probe}->(iface => $set->{iface}, own_ip => $set->{own_ip}, allow => $set->{allow});
@@ -568,28 +467,22 @@ sub _one_line ($t) {
     return length $t > 200 ? substr($t, 0, 200) : $t;
 }
 
-# tick(): one pass of the loop: read the settings, probe (unless idle), step the
-# state machine, carry out its actions, bring the file and dnsmasq in line, save.
-# Returns { state, obs, actions, mode, interval }.
+# tick(): one pass of the loop: read the settings, probe (unless mode off or
+# interval 0), step the state machine, carry out its actions, save the state.
+# Returns { state, obs, actions, mode, interval }; obs is undef when idle.
 sub tick ($self) {
     my $set = $self->{settings}->();
-    for my $w (@{ $set->{warnings} // [] }) { $self->_warn_once($w) }
+    $self->_warn_once($_) for @{ $set->{warnings} // [] };
     my $s = $self->load_state;
-    if (!$self->{started}) {
-        # The file is what dnsmasq runs on: after an IPS start the generator wrote it
-        # guarded, and the first clean probe releases it.
-        my $text = $self->read_conf;
-        $s->{guarded} = conf_is_guarded($text) if defined $text;
-        $self->{started} = 1;
+    my $idle = $set->{mode} eq 'off' || !$set->{interval};
+    my ($obs, @act);
+    if (!$idle) {
+        $obs = $self->observe($set);
+        ($s, @act) = step($s, $obs, now => $self->_now);
+        $self->_perform($set, $_) for @act;
     }
-    my $idle = $set->{mode} eq 'off' ? 'dhcp_guard=off' : !$set->{interval} ? 'dhcp_guard_interval_seconds=0' : undef;
-    my $obs = defined $idle ? { kind => 'idle', why => $idle } : $self->observe($set);
-    my ($ns, @act) = step($s, $obs, mode => $set->{mode}, now => $self->_now);
-    $self->_perform($ns, $set, $_) for @act;
-    my $ok = eval { $self->reconcile($ns); 1 };
-    $self->_log('err', 'hps-dhcp-guard: ' . _one_line($@)) unless $ok;
-    $self->save_state($ns);
-    return { state => $ns, obs => $obs, actions => \@act, mode => $set->{mode}, interval => $set->{interval} };
+    $self->save_state($s);
+    return { state => $s, obs => $obs, actions => \@act, mode => $set->{mode}, interval => $set->{interval} };
 }
 
 sub _warn_once ($self, $w) {
@@ -598,22 +491,16 @@ sub _warn_once ($self, $w) {
     return;
 }
 
-sub _perform ($self, $s, $set, $a) {
+sub _perform ($self, $set, $a) {
     my $act = $a->{act};
-    if ($act eq 'guard') {
-        $self->_event('urgent', 'tripped', "GUARDED, $a->{why}: dnsmasq now answers only recorded machines");
-    } elsif ($act eq 'release') {
-        $self->_event('notice', 'cleared', "released ($a->{why}): dnsmasq answers every client");
-    } elsif ($act eq 'foreign') {
+    if ($act eq 'foreign') {
         my $i = $a->{info};
-        my $enforce = $set->{mode} eq 'enforce';
         my $sum = "another DHCP server $a->{server} answered on $set->{iface}"
             . ($i->{yiaddr} ? " (offered $i->{yiaddr})" : '')
             . ($i->{mac} ? " mac $i->{mac}" : '')
-            . ': it can answer a node\'s boot request before this IPS does and take the node; find and remove it'
-            . ($enforce ? ' (enforce: until it is gone this IPS answers only recorded machines)' : '');
+            . ": it can answer a node's boot request before this IPS does and take the node; find and remove it";
         eval {
-            $self->_issues->open_issue(kind => KIND_FOREIGN, key_fields => ['server'], severity => $enforce ? 'urgent' : 'warning',
+            $self->_issues->open_issue(kind => KIND_FOREIGN, key_fields => ['server'], severity => 'warning',
                 fields => { server => $a->{server}, iface => $set->{iface}, ($i->{mac} ? (mac => $i->{mac}) : ()), ($i->{yiaddr} ? (offered => $i->{yiaddr}) : ()) },
                 summary => $sum, detail => "hps-dhcp-guard probe heard a DHCPOFFER from $a->{server}", by => 'hps-dhcp-guard');
             1;
@@ -627,6 +514,7 @@ sub _perform ($self, $s, $set, $a) {
                 by => 'dhcp-guard', action => 'hps-dhcp-guard probe', result => "no offer from $a->{server} in the last $a->{clean} probes on $set->{iface}" });
             1;
         } or $self->_log('err', 'hps-dhcp-guard: cannot resolve the issue for ' . $a->{server});
+        $self->_event('notice', 'cleared', "foreign DHCP server $a->{server} gone ($a->{clean} clean probes)");
     } elsif ($act eq 'blind') {
         $self->_event('warning', 'failed', "cannot probe on $set->{iface}: $a->{error} ($a->{streak} in a row)");
         eval {

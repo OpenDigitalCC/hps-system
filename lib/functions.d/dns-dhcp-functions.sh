@@ -85,7 +85,7 @@ dns_regenerate() {
     _ips_resolv_conf_update "$cluster" || hps_log warn "resolv.conf not updated"
     if [[ "$reload_services" == "true" ]]; then
       if [[ "$wild_changed" == 1 ]]; then
-        create_config_dnsmasq keep_guard || hps_log warn "dnsmasq.conf not rewritten; the wildcard file is included from the next start"
+        create_config_dnsmasq || hps_log warn "dnsmasq.conf not rewritten; the wildcard file is included from the next start"
         supervisor_restart_service dnsmasq || hps_log warn "dnsmasq restart failed; the files are written and are read at the next dnsmasq start"
       else
         supervisor_reload_services dnsmasq || hps_log warn "dnsmasq reload failed; the files are written and are read at the next dnsmasq start"

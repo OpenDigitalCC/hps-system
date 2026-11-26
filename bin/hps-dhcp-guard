@@ -4,10 +4,10 @@
 # (docs/DHCP-GUARD.md).
 #
 # `probe` sends one DHCPDISCOVER out of the cluster's DHCP interface and prints
-# the DHCP servers that offered. `status` prints the mode and the guard's state.
-# `loop` runs under supervisor (program:hps-dhcp-guard): a probe every
-# dhcp_guard_interval_seconds, the guard file <services>/dhcp_guard.conf and a
-# dnsmasq restart when it changes, an issue per foreign server.
+# the DHCP servers that offered. `status` prints the guard's state. `loop` runs
+# under supervisor (program:hps-dhcp-guard): a probe every
+# dhcp_guard_interval_seconds and an issue per foreign server. Nothing here changes
+# dnsmasq.
 use strict;
 use warnings;
 use FindBin qw($RealBin);
@@ -32,14 +32,11 @@ interface network_dhcp_iface, probe MAC 02:48:50:53:00:01) and listens 3 seconds
 offers. A server is foreign when it is neither network_dhcp_ip nor in the cluster key
 dhcp_guard_allow. The options replace the cluster's values for this probe only.
 Exit: 0 no foreign server, 1 a foreign server answered, 2 the probe could not run.
-status prints the cluster keys' values and the guard's state (guarded or released,
-the clean and failed probe counts, the foreign servers). Exit 0.
-loop reads dhcp_guard (enforce, report, off), dhcp_guard_interval_seconds (default
-60, 0 idles) and dhcp_guard_allow afresh every tick. It does not change dnsmasq's
-configuration in mode report or off.
-Environment: HPS_SUPERVISORD_CONF (supervisord.conf; default <config base>/services/
-supervisord.conf), HPS_DHCP_GUARD_SUPERVISORCTL (default supervisorctl),
-HPS_DHCP_GUARD_NO_SYSLOG (set: no syslog lines).
+status prints the cluster keys' values and the guard's state (the last probe, the
+clean and failed probe counts, the foreign servers). Exit 0.
+loop reads dhcp_guard (report, off), dhcp_guard_interval_seconds (default 60, 0 idles)
+and dhcp_guard_allow afresh every tick, and changes nothing in dnsmasq.
+Environment: HPS_DHCP_GUARD_NO_SYSLOG (set: no syslog lines).
 USAGE
     return 2;
 }
@@ -80,9 +77,8 @@ sub probe_verb {
 sub status_verb {
     my $g = guard();
     my $set = HPS::DhcpGuard::settings_from_cluster();
-    my $text = $g->read_conf;
     print HPS::DhcpGuard::status_text($g->load_state, mode => $set->{mode}, interval => $set->{interval}, allow => $set->{allow},
-        iface => $set->{iface}, own_ip => $set->{own_ip}, conf_path => $g->conf_path, conf_guarded => defined $text ? HPS::DhcpGuard::conf_is_guarded($text) : undef);
+        iface => $set->{iface}, own_ip => $set->{own_ip});
     print "hps-dhcp-guard: $_\n" for @{ $set->{warnings} };
     return 0;
 }

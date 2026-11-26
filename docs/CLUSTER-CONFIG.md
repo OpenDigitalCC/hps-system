@@ -407,7 +407,7 @@ keys may be empty.
 | `audit_max_concurrent` | onboarding | Audit boots the IPS serves at once (0-1000; 0 = no limit) | `int:0..1000` | `2` | no |
 | `audit_timeout_seconds` | onboarding | Seconds after serving the audit image that an unfinished audit frees its slot (30-86400) | `int:30..86400` | `900` | no |
 | `monitor_interval_seconds` | monitoring | Seconds between resource checks of the paired nodes (10-86400; 0 disables) | `int0:10..86400` | `60` | no |
-| `dhcp_guard` | monitoring | What the IPS does when it hears another DHCP server on the provisioning network: `report` (an issue), `enforce` (also answer only recorded machines), `off` (docs/DHCP-GUARD.md) | `enum:report,enforce,off` | `report` | no |
+| `dhcp_guard` | monitoring | What the IPS does when it hears another DHCP server on the provisioning network: `report` (probe and open an issue), `off` (no probe) (docs/DHCP-GUARD.md) | `enum:report,off` | `report` | no |
 | `dhcp_guard_interval_seconds` | monitoring | Seconds between DHCP guard probes (10-86400; 0 idles the guard) | `int0:10..86400` | `60` | no |
 | `dhcp_guard_allow` | monitoring | DHCP servers expected besides the IPS (IPv4, comma or space separated; may be empty) | `iplist` | empty | no |
 | `boot_ready_wait_seconds` | monitoring | Seconds `hps-workload start` of a network-boot VM and `hps-bmc on`/`pxe-once` wait for the IPS boot services (DHCP, TFTP, HTTP) to answer before refusing (0-600; 0 checks once) | `int:0..600` | `60` | no |

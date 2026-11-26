@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # The DHCP guard (docs/DHCP-GUARD.md): settings, packet build and parse, foreign
-# / own / allowed classification, the state machine, the guard file, and the loop's
-# tick with its probe, dnsmasq restart and issue register injected; one real probe
+# / own / allowed classification, the state machine, and the loop's tick with its
+# probe and issue register injected; one real probe
 # over loopback against a forked fake DHCP server.
 use strict;
 use warnings;
@@ -18,11 +18,14 @@ my $G = 'HPS::DhcpGuard';
 
 #--- settings
 is_deeply([ $G->can('mode')->(undef) ], [ 'report', undef ], 'mode: unset is report (the shipped default)');
-is(($G->can('mode')->('enforce'))[0], 'enforce', 'mode enforce');
+is(($G->can('mode')->('report'))[0], 'report', 'mode report');
 is(($G->can('mode')->(' OFF '))[0], 'off', 'mode off, any case, trimmed');
 my ($m, $w) = $G->can('mode')->('block');
-is($m, 'report', 'mode: an unknown word is report, never a guess that changes dnsmasq');
+is($m, 'report', 'mode: an unknown word is report');
 like($w, qr/dhcp_guard='block'/, 'and is warned about');
+my ($em, $ew) = $G->can('mode')->('enforce');
+is($em, 'report', 'mode: a value of an earlier release is an unknown word too');
+like($ew, qr/dhcp_guard='enforce'/, 'and is warned about');
 is_deeply([ $G->can('interval')->(undef) ], [ 60, undef ], 'interval: default 60');
 is_deeply([ $G->can('interval')->('0') ], [ 0, undef ], 'interval: 0 idles');
 is_deeply([ $G->can('interval')->('10') ], [ 10, undef ], 'interval: 10 is the least');
@@ -95,223 +98,146 @@ is(HPS::DhcpGuard::arp_mac($arp, '10.0.0.9', 'eth1'), 'aa:bb:cc:dd:ee:ff', 'arp:
 is(HPS::DhcpGuard::arp_mac($arp, '10.0.0.9', 'eth2'), undef, 'arp: another interface');
 is(HPS::DhcpGuard::arp_mac($arp, '10.0.0.8', 'eth1'), undef, 'arp: an incomplete entry');
 
-#--- the guard file
-like(HPS::DhcpGuard::conf_text(1), qr/^dhcp-ignore=tag:!known$/m, 'guarded: the dhcp-ignore line');
-unlike(HPS::DhcpGuard::conf_text(0), qr/^[^#\n]/m, 'released: comments only');
-ok(HPS::DhcpGuard::conf_is_guarded(HPS::DhcpGuard::conf_text(1)), 'conf_is_guarded reads the guarded text');
-ok(!HPS::DhcpGuard::conf_is_guarded(HPS::DhcpGuard::conf_text(0)), 'and the released text');
-ok(!HPS::DhcpGuard::conf_is_guarded("# dhcp-ignore=tag:!known\n"), 'a commented line is not a guard');
-ok(!HPS::DhcpGuard::conf_is_guarded(undef), 'a missing file is not guarded');
-
 #--- the state machine
 my $T = 1_800_000_000;
 my $F = { kind => 'foreign', servers => [ { server => '10.0.0.9', yiaddr => '10.0.0.77', mac => 'aa:bb:cc:dd:ee:ff', iface => 'eth1' } ] };
 my $C = { kind => 'clean' };
 my $E = { kind => 'error', error => 'no route' };
 sub run {
-    my ($s, $mode, @obs) = @_;
+    my ($s, @obs) = @_;
     my @all;
-    for my $ob (@obs) { my ($ns, @a) = HPS::DhcpGuard::step($s, $ob, mode => $mode, now => $T++); $s = $ns; push @all, @a }
+    for my $ob (@obs) { my ($ns, @a) = HPS::DhcpGuard::step($s, $ob, now => $T++); $s = $ns; push @all, @a }
     return ($s, @all);
 }
 sub acts { return join ',', map { $_->{act} } @_ }
 
 {
-    my ($s, @a) = run(HPS::DhcpGuard::new_state(), 'enforce', $F);
-    ok($s->{guarded}, 'enforce: one foreign probe guards at once');
-    is(acts(@a), 'guard,foreign', 'enforce: guard, then the issue action');
-    ok($a[1]{new}, 'the first sight of a server is new');
-    ($s, @a) = run($s, 'enforce', $F);
-    is(acts(@a), 'foreign', 'the next foreign probe: the issue only, no second guard');
-    ok(!$a[0]{new}, 'and not new');
-    ($s, @a) = run($s, 'enforce', $C, $C);
-    ok($s->{guarded}, 'two clean probes: still guarded');
-    is(acts(@a), '', 'and nothing happens');
-    ($s, @a) = run($s, 'enforce', $C);
-    ok(!$s->{guarded}, 'the third consecutive clean probe releases');
-    is(acts(@a), 'release,resolve', 'release and resolve the issue');
-    is($a[1]{server}, '10.0.0.9', 'the resolved issue is the foreign server\'s');
-    is_deeply($s->{foreign}, {}, 'no foreign server remembered');
+    my ($s, @a) = run(HPS::DhcpGuard::new_state(), $F);
+    is(acts(@a), 'foreign', 'a foreign probe: the issue action');
+    ok($a[0]{new}, 'the first sight of a server is new');
+    ($s, @a) = run($s, $F);
+    ok(!$a[0]{new}, 'the next sight is not new');
+    ($s, @a) = run($s, $C, $C);
+    is(acts(@a), '', 'two clean probes: nothing');
+    is_deeply([ sort keys %{ $s->{foreign} } ], ['10.0.0.9'], 'the server is still remembered');
+    ($s, @a) = run($s, $C);
+    is(acts(@a), 'resolve', 'the third consecutive clean probe resolves');
+    is($a[0]{server}, '10.0.0.9', 'the foreign server\'s issue');
+    is_deeply($s->{foreign}, {}, 'nothing remembered');
 }
 {
-    my ($s) = run(HPS::DhcpGuard::new_state(), 'enforce', $F, $C, $C, $F, $C, $C);
-    ok($s->{guarded}, 'a foreign probe resets the clean count');
-    is($s->{clean_streak}, 2, 'two clean probes since');
+    my ($s) = run(HPS::DhcpGuard::new_state(), $F, $C, $C, $F, $C, $C);
+    is($s->{clean_streak}, 2, 'a foreign probe resets the clean count');
+    is_deeply([ sort keys %{ $s->{foreign} } ], ['10.0.0.9'], 'and the server stays');
 }
 {
-    my $st = HPS::DhcpGuard::new_state();
-    $st->{guarded} = 1;    # the IPS started guarded
-    my ($s, @a) = run($st, 'enforce', $C);
-    ok(!$s->{guarded}, 'the first clean probe releases a guard no foreign server set');
-    is(acts(@a), 'release', 'and there is no issue to resolve');
+    my ($s, @a) = run(HPS::DhcpGuard::new_state(), $C, $C, $C);
+    is(acts(@a), '', 'clean probes with no foreign server: no action at all');
 }
 {
-    my $st = HPS::DhcpGuard::new_state();
-    $st->{guarded} = 1;
-    my ($s, @a) = run($st, 'enforce', $E, $E);
-    ok($s->{guarded}, 'probes that could not run change nothing');
-    is($s->{error_streak}, 2, 'and are counted');
+    my ($s, @a) = run(HPS::DhcpGuard::new_state(), $E, $E);
+    is($s->{error_streak}, 2, 'probes that could not run are counted');
     is(acts(@a), '', 'no issue before the third');
-    ($s, @a) = run($s, 'enforce', $E);
+    ($s, @a) = run($s, $E);
     is(acts(@a), 'blind', 'the third in a row raises the cannot-probe issue');
-    ok($s->{guarded}, 'the guard it started with is kept');
-    ($s, @a) = run($s, 'enforce', $E);
+    ($s, @a) = run($s, $E);
     is(acts(@a), '', 'a fourth does not raise it again');
-    ($s, @a) = run($s, 'enforce', $C);
-    is(acts(@a), 'unblind,release', 'a probe that runs again resolves it');
+    ($s, @a) = run($s, $C);
+    is(acts(@a), 'unblind', 'a probe that runs again resolves it');
     is($s->{error_streak}, 0, 'and resets the count');
 }
 {
-    my ($s) = run(HPS::DhcpGuard::new_state(), 'enforce', $F, $C, $C, $E, $C);
-    ok(!$s->{guarded}, 'an error between clean probes neither counts nor resets them');
-}
-{
-    my ($s, @a) = run(HPS::DhcpGuard::new_state(), 'report', $F);
-    ok(!$s->{guarded}, 'report: a foreign server never guards');
-    is(acts(@a), 'foreign', 'report: the issue action only');
-    ($s, @a) = run($s, 'report', $C, $C, $C);
-    is(acts(@a), 'resolve', 'report: the issue resolves after 3 clean probes');
-    ($s, @a) = run(HPS::DhcpGuard::new_state(), 'report', $E, $E, $E);
-    is(acts(@a), 'blind', 'report: the cannot-probe issue is raised');
-}
-{
-    my $st = HPS::DhcpGuard::new_state();
-    $st->{guarded} = 1;
-    my ($s, @a) = run($st, 'report', $E);
-    ok(!$s->{guarded}, 'report lifts a guard left from enforce');
-    is($a[0]{act}, 'release', 'with a release');
-    my ($s2, @b) = run($st, 'off', { kind => 'idle', why => 'dhcp_guard=off' });
-    ok(!$s2->{guarded}, 'off (idle) releases a guard');
-    is(acts(@b), 'release', 'once');
-    my ($s3, @c) = run($s2, 'off', { kind => 'idle', why => 'dhcp_guard=off' });
-    is(acts(@c), '', 'and nothing more');
-    ok(!defined $s3->{last_probe_at}, 'idle is not a probe');
+    my ($s) = run(HPS::DhcpGuard::new_state(), $F, $C, $C, $E, $C);
+    is_deeply($s->{foreign}, {}, 'an error between clean probes neither counts nor resets them');
 }
 {
     my $s0 = HPS::DhcpGuard::new_state();
-    my ($s, @a) = run($s0, 'enforce', { kind => 'idle', why => 'interval 0' });
-    is(acts(@a), '', 'idle with nothing guarded: nothing');
+    my ($s) = run($s0, $F);
     is_deeply($s0, HPS::DhcpGuard::new_state(), 'step copies the state, never changes the argument');
 }
 
 #--- status
-like(HPS::DhcpGuard::status_text($_ = (run(HPS::DhcpGuard::new_state(), 'enforce', $F))[0], mode => 'enforce', interval => 60, allow => [], iface => 'eth1', own_ip => '10.0.0.1', conf_path => '/x/dhcp_guard.conf', conf_guarded => 1),
-    qr/state: GUARDED.*\n.*\n.*foreign servers: \n  10\.0\.0\.9 mac=aa:bb:cc:dd:ee:ff/s, 'status names the state and the foreign server with its MAC');
+like(HPS::DhcpGuard::status_text((run(HPS::DhcpGuard::new_state(), $F))[0], mode => 'report', interval => 60, allow => [], iface => 'eth1', own_ip => '10.0.0.1'),
+    qr/mode: report.*foreign servers: \n  10\.0\.0\.9 mac=aa:bb:cc:dd:ee:ff/s, 'status names the foreign server with its MAC');
 
-#--- the tick: settings, probe, issues, the file and the dnsmasq restart
+#--- the tick: settings, probe, issues, state
 {
     my $dir = tempdir(CLEANUP => 1);
     my $idir = tempdir(CLEANUP => 1);
     my @log;
-    my @restarts;
-    my %set = (mode => 'enforce', interval => 60, allow => [], iface => 'eth1', own_ip => '10.0.0.1', warnings => []);
+    my %set = (mode => 'report', interval => 60, allow => [], iface => 'eth1', own_ip => '10.0.0.1', warnings => []);
     my @probes;
     my $now = $T;
     my $issues = HPS::Issues->new(dir => $idir, now => sub { $now }, logger => sub { push @log, "$_[0] $_[1]" });
-    my $g = HPS::DhcpGuard->new(services_dir => $dir, issues => $issues, settings => sub { return +{ %set } },
-        probe => sub { shift @probes }, restart => sub { push @restarts, 1; return 0 },
-        find_mac => sub { 'aa:bb:cc:dd:ee:ff' }, now => sub { $now++ }, logger => sub { push @log, "$_[0] $_[1]" });
+    my $mk = sub { HPS::DhcpGuard->new(services_dir => $dir, issues => $issues, settings => sub { return +{ %set } },
+        probe => sub { shift @probes }, find_mac => sub { 'aa:bb:cc:dd:ee:ff' }, now => sub { $now++ }, logger => sub { push @log, "$_[0] $_[1]" }, @_) };
+    my $g = $mk->();
     my $offer = { offers => [ { server => '10.0.0.9', yiaddr => '10.0.0.77', from => '10.0.0.9' } ] };
     my $none  = { offers => [ { server => '10.0.0.1', yiaddr => '10.0.0.78', from => '10.0.0.1' } ] };
 
-    # the IPS started guarded (the generator's file)
-    open(my $fh, '>', "$dir/dhcp_guard.conf") or die; print {$fh} HPS::DhcpGuard::conf_text(1); close $fh;
     @probes = ($none);
     $g->tick;
-    ok(!HPS::DhcpGuard::conf_is_guarded($g->read_conf), 'tick 1: the first clean probe releases the file');
-    is(scalar @restarts, 1, 'tick 1: dnsmasq restarted once');
-    @probes = ($none);
-    $g->tick;
-    is(scalar @restarts, 1, 'tick 2: a clean probe while released restarts nothing');
-
+    is(scalar($issues->list), 0, 'a clean probe: no issue');
     @probes = ($offer);
-    my $r = $g->tick;
-    ok(HPS::DhcpGuard::conf_is_guarded($g->read_conf), 'tick 3: a foreign server: the file is guarded');
-    is(scalar @restarts, 2, 'tick 3: dnsmasq restarted');
+    $g->tick;
     my @open = $issues->list;
-    is(scalar @open, 1, 'one issue opened');
+    is(scalar @open, 1, 'a foreign server: one issue');
     is($open[0]{key}, 'dhcp-foreign-server:10.0.0.9', 'keyed by the foreign server');
     is($open[0]{fields}{mac}, 'aa:bb:cc:dd:ee:ff', 'with its MAC');
     is($open[0]{fields}{iface}, 'eth1', 'and the interface');
-    is($open[0]{severity}, 'urgent', 'enforce: urgent');
+    is($open[0]{severity}, 'warning', 'severity warning');
     like($open[0]{summary}, qr/10\.0\.0\.9.*mac aa:bb:cc:dd:ee:ff.*boot request before this IPS/, 'the summary says what the stray server can do');
-    ok((grep { /HPS-ALERT.*state=tripped/ } @log), 'the state change is one event line');
+    ok((grep { /HPS-ALERT.*state=warning/ } @log), 'a new foreign server is one event line');
     ok(-f "$dir/dhcp-guard.json", 'the state file is written');
+    my @files = glob("$dir/*");
+    is_deeply([ map { s{.*/}{}r } @files ], ['dhcp-guard.json'], 'and it is the only file the guard writes');
 
     @probes = ($offer);
     $g->tick;
-    is(scalar @restarts, 2, 'a repeat sighting restarts nothing');
-    is(scalar($issues->list), 1, 'and adds no issue (it adds to the open one)');
+    is(scalar($issues->list), 1, 'a repeat sighting adds to the issue');
     is(($issues->list)[0]{seen}, 2, 'seen counts up');
 
     @probes = ($none, $none);
     $g->tick; $g->tick;
-    ok(HPS::DhcpGuard::conf_is_guarded($g->read_conf), 'two clean probes: still guarded');
+    is(scalar($issues->list), 1, 'two clean probes: still open');
     @probes = ($none);
     $g->tick;
-    ok(!HPS::DhcpGuard::conf_is_guarded($g->read_conf), 'the third releases the file');
-    is(scalar @restarts, 3, 'and restarts dnsmasq');
-    is(scalar($issues->list), 0, 'the issue is resolved');
+    is(scalar($issues->list), 0, 'the third resolves the issue');
     my ($res) = $issues->list(all => 1);
     is($res->{resolution}{by}, 'dhcp-guard', 'by the guard');
 
-    # a restart that fails is retried at the next tick
+    # state survives a new process
     @probes = ($offer);
-    my $fail = 1;
-    my $g2 = HPS::DhcpGuard->new(services_dir => $dir, issues => $issues, settings => sub { return +{ %set } },
-        probe => sub { shift @probes }, restart => sub { push @restarts, 1; return $fail ? 2 : 0 },
-        find_mac => sub { undef }, now => sub { $now++ }, logger => sub { push @log, "$_[0] $_[1]" });
+    $mk->()->tick;
+    @probes = ($none, $none);
+    my $g2 = $mk->();
+    $g2->tick; $g2->tick;
+    is(scalar($issues->list), 1, 'a restarted guard keeps counting from the state file');
+    @probes = ($none);
     $g2->tick;
-    is($g2->load_state->{restart_pending}, 1, 'a failed restart is remembered');
-    my $before = @restarts;
-    $fail = 0;
-    @probes = ($offer);
-    $g2->tick;
-    is(scalar @restarts, $before + 1, 'and retried at the next tick');
-    is($g2->load_state->{restart_pending}, 0, 'then cleared');
-    $issues->resolve_key('dhcp-foreign-server:10.0.0.9', 'test');
-
-    # report: the issue, never the file
-    %set = (%set, mode => 'report');
-    open($fh, '>', "$dir/dhcp_guard.conf") or die; print {$fh} HPS::DhcpGuard::conf_text(0); close $fh;
-    my $g3 = HPS::DhcpGuard->new(services_dir => tempdir(CLEANUP => 1), issues => $issues, settings => sub { return +{ %set } },
-        probe => sub { shift @probes }, restart => sub { push @restarts, 1; 0 }, find_mac => sub { undef }, now => sub { $now++ }, logger => sub { });
-    $before = @restarts;
-    @probes = ($offer);
-    $g3->tick;
-    ok(!HPS::DhcpGuard::conf_is_guarded($g3->read_conf), 'report: the file stays released');
-    is(scalar @restarts, $before, 'report: dnsmasq is not restarted');
-    my ($ri) = $issues->list;
-    is($ri->{severity}, 'warning', 'report: the issue is a warning');
-    unlike($ri->{summary}, qr/enforce/, 'and does not mention enforce');
-    $issues->resolve_key($ri->{key}, 'test');
+    is(scalar($issues->list), 0, 'and resolves on the third');
 
     # the cannot-probe issue and its end
     @probes = ({ error => 'cannot send the DISCOVER out of eth1: Network is unreachable' }) x 3;
-    $g3->tick for 1 .. 3;
+    $g2->tick for 1 .. 3;
     my ($bl) = $issues->list;
     is($bl->{kind}, 'dhcp-guard-blind', 'three probes that cannot run: the cannot-probe issue');
     is($bl->{key}, 'dhcp-guard-blind:eth1', 'keyed by the interface');
     @probes = ($none);
-    $g3->tick;
+    $g2->tick;
     is(scalar($issues->list), 0, 'a probe that runs again resolves it');
 
-    # off: no probe at all
-    %set = (%set, mode => 'off');
+    # off and interval 0: no probe at all
     my $calls = 0;
-    my $g5 = HPS::DhcpGuard->new(services_dir => $g3->dir, issues => $issues, settings => sub { return +{ %set } },
-        probe => sub { $calls++; return +{ offers => [] } }, restart => sub { 0 }, find_mac => sub { undef }, now => sub { $now++ }, logger => sub { });
-    $g5->tick;
-    is($calls, 0, 'off: no probe is sent');
-
-    # interval 0 releases the start guard and probes nothing
-    %set = (%set, mode => 'enforce', interval => 0);
-    my $d4 = tempdir(CLEANUP => 1);
-    open($fh, '>', "$d4/dhcp_guard.conf") or die; print {$fh} HPS::DhcpGuard::conf_text(1); close $fh;
-    my $g4 = HPS::DhcpGuard->new(services_dir => $d4, issues => $issues, settings => sub { return +{ %set } },
-        probe => sub { die "probed while idle\n" }, restart => sub { push @restarts, 1; 0 }, find_mac => sub { undef }, now => sub { $now++ }, logger => sub { });
-    $g4->tick;
-    ok(!HPS::DhcpGuard::conf_is_guarded($g4->read_conf), 'interval 0: the guard the IPS started with is released, no probe');
+    for my $idle ({ mode => 'off' }, { interval => 0 }) {
+        my %saved = %set;
+        %set = (%set, %$idle);
+        my $g5 = $mk->(probe => sub { $calls++; return +{ offers => [] } });
+        my $r = $g5->tick;
+        ok(!defined $r->{obs}, 'idle (' . join(',', %$idle) . '): no observation');
+        %set = %saved;
+    }
+    is($calls, 0, 'off and interval 0: no probe is sent');
 }
 
 #--- one real probe over loopback
