@@ -152,7 +152,7 @@ EOF
 # supervisor_configure_core_services
 # ----------------------------------
 # Generate supervisord.conf with dnsmasq, lighttpd, rsyslog, chronyd, hps-jobs,
-# hps-monitor, hps-issue-watch, ctrl-exec-api, OpenSVC and the one-shot hps-ips-check.
+# hps-monitor, hps-dhcp-guard, hps-issue-watch, ctrl-exec-api, OpenSVC and the one-shot hps-ips-check.
 #
 # Usage:
 #   supervisor_configure_core_services
@@ -319,6 +319,22 @@ EOF
   _supervisor_append_once "program:hps-monitor" "$(cat <<EOF
 [program:hps-monitor]
 command=${HPS_SYSTEM_BASE}/bin/hps-monitor loop
+autostart=true
+autorestart=true
+startsecs=2
+stopsignal=TERM
+user=root
+stdout_logfile=syslog
+stderr_logfile=syslog
+environment=$(_get_hps_environment)
+EOF
+)" || return 3
+
+  # --- hps-dhcp-guard (another DHCP server on the provisioning network; docs/DHCP-GUARD.md) ---
+  # Needs root: UDP 68, SO_BINDTODEVICE, supervisorctl. Idles when dhcp_guard_interval_seconds is 0.
+  _supervisor_append_once "program:hps-dhcp-guard" "$(cat <<EOF
+[program:hps-dhcp-guard]
+command=${HPS_SYSTEM_BASE}/bin/hps-dhcp-guard loop
 autostart=true
 autorestart=true
 startsecs=2

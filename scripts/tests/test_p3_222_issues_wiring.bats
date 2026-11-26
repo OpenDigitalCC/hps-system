@@ -143,3 +143,16 @@ gate() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"args=resolve 20261112-001 --by -"* ]]
 }
+
+@test "supervisor runs hps-dhcp-guard loop as root, logging to syslog" {
+  local f="$ROOT/lib/functions.d/configure-supervisor.sh"
+  run awk '/^\[program:hps-dhcp-guard\]/ {f=1} f {print} f && /^environment=/ {exit}' "$f"
+  [[ "$output" == *"command=\${HPS_SYSTEM_BASE}/bin/hps-dhcp-guard loop"* ]]
+  [[ "$output" == *"user=root"* ]]
+  [[ "$output" == *"autorestart=true"* ]]
+  [[ "$output" == *"stdout_logfile=syslog"* ]]
+  [[ "$output" == *"stderr_logfile=syslog"* ]]
+  [ -x "$ROOT/bin/hps-dhcp-guard" ]
+  run perl -I "$ROOT/lib/perl" -c "$ROOT/bin/hps-dhcp-guard"
+  [ "$status" -eq 0 ]
+}

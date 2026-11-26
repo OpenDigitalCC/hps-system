@@ -28,6 +28,7 @@ setup() {
       network_cidr)           echo "192.0.2.0/24" ;;
       network_dhcp_rangesize) echo "20" ;;
       network_dns_domain)     echo "lab.test" ;;
+      dhcp_guard)             echo "${FAKE_GUARD-}" ;;
     esac
   }
   generate_dhcp_range_simple() { echo "192.0.2.100,192.0.2.119,12h"; }
@@ -74,6 +75,50 @@ teardown() {
   run create_config_dnsmasq
   [ "$status" -eq 1 ]
   [ ! -f "$TEST_DIR/services/dnsmasq.conf" ]
+}
+
+@test "dnsmasq never answers the DHCP guard's probe MAC" {
+  run create_config_dnsmasq
+  [ "$status" -eq 0 ]
+  grep -qx 'dhcp-host=02:48:50:53:00:01,ignore' "$TEST_DIR/services/dnsmasq.conf"
+}
+
+@test "dnsmasq includes the guard file hps-dhcp-guard owns, once" {
+  run create_config_dnsmasq
+  [ "$status" -eq 0 ]
+  grep -qx "conf-file=$TEST_DIR/services/dhcp_guard.conf" "$TEST_DIR/services/dnsmasq.conf"
+  run grep -c '^conf-file=.*dhcp_guard.conf' "$TEST_DIR/services/dnsmasq.conf"
+  [ "$output" -eq 1 ]
+}
+
+@test "the guard file is the released form by default (dhcp_guard unset) and in report and off" {
+  for m in "" report off; do
+    FAKE_GUARD="$m" run create_config_dnsmasq
+    [ "$status" -eq 0 ]
+    run grep -c '^[^#]' "$TEST_DIR/services/dhcp_guard.conf"
+    [ "$output" -eq 0 ]
+  done
+}
+
+@test "the guard file starts guarded in mode enforce only" {
+  FAKE_GUARD=enforce run create_config_dnsmasq
+  [ "$status" -eq 0 ]
+  grep -qx 'dhcp-ignore=tag:!known' "$TEST_DIR/services/dhcp_guard.conf"
+}
+
+@test "a rewrite with keep_guard leaves the guard file hps-dhcp-guard decided on" {
+  FAKE_GUARD=enforce run create_config_dnsmasq
+  printf '%s\n' '# released by the guard' > "$TEST_DIR/services/dhcp_guard.conf"
+  FAKE_GUARD=enforce run create_config_dnsmasq keep_guard
+  [ "$status" -eq 0 ]
+  run grep -c 'dhcp-ignore' "$TEST_DIR/services/dhcp_guard.conf"
+  [ "$output" -eq 0 ]
+}
+
+@test "the shell guard line and the Perl module agree on what a guarded file is" {
+  FAKE_GUARD=enforce run create_config_dnsmasq
+  run perl -I "${BATS_TEST_DIRNAME}/../../lib/perl" -MHPS::DhcpGuard -e 'local $/; my $t = <STDIN>; exit(HPS::DhcpGuard::conf_is_guarded($t) ? 0 : 1)' < "$TEST_DIR/services/dhcp_guard.conf"
+  [ "$status" -eq 0 ]
 }
 
 @test "dnsmasq TFTP root is the hps_get_config tftp directory" {

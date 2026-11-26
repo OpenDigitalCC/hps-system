@@ -12,6 +12,20 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## DHCP guard (2026-11-26)
+
+- **Added** `hps-dhcp-guard` (supervisor program, `probe`, `status`, `loop`; `docs/DHCP-GUARD.md`): a probe every
+  `dhcp_guard_interval_seconds` (default 60) looks for another DHCP server on the provisioning network, which can
+  answer a node's boot request before the IPS does. It opens an issue (`dhcp-foreign-server`) naming the server's
+  address and MAC, and resolves it after 3 clean probes. A probe that cannot run, 3 times in a row, opens
+  `dhcp-guard-blind`.
+- **Added** cluster keys `dhcp_guard` (`report`, the default; `enforce`; `off`), `dhcp_guard_interval_seconds` and
+  `dhcp_guard_allow`. In `report` dnsmasq is never changed. In `enforce` (opt-in) dnsmasq answers only recorded machines
+  while the server is present, through `<services>/dhcp_guard.conf` and a dnsmasq restart.
+- **Changed** the generated `dnsmasq.conf` ignores the probe's MAC (`dhcp-host=02:48:50:53:00:01,ignore`) and includes
+  `dhcp_guard.conf`; the file is written at IPS start (guarded in `enforce` only) and a rewrite while the IPS runs
+  keeps it.
+
 ## Power-off order and the init result (2026-11-18)
 
 - **Fixed** guests were killed by systemd, not stopped by `hps-shutdown-storage`: a libvirt machine scope is

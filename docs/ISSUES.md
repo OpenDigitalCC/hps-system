@@ -76,7 +76,7 @@ that it is fixed, so a record reads issue, then resolution.
 | Key | Meaning |
 | --- | --- |
 | `at` | when it resolved (the `resolved_at`) |
-| `by` | `healer`, `operator <who>`, `log` (a node's line or marker) or `monitor` (an hps-monitor line, a `from=ips` rule) |
+| `by` | `healer`, `operator <who>`, `log` (a node's line or marker) `monitor` (an hps-monitor line, a `from=ips` rule) or `dhcp-guard` (hps-dhcp-guard, docs/DHCP-GUARD.md) |
 | `action` | what fixed it: the healer's last action that worked (`heal.last_action`), even when the resolve comes later from a check, a marker or the monitor; an operator's `--by` text; `-` when nothing was done |
 | `result` | the evidence: the healer's check, the resolving line (tag and message), an operator's `--by` text |
 

@@ -1,0 +1,125 @@
+#!/usr/bin/env perl
+# hps-dhcp-guard: looks for another DHCP server on the provisioning network and
+# keeps this IPS's dnsmasq from answering unknown machines while there is one
+# (docs/DHCP-GUARD.md).
+#
+# `probe` sends one DHCPDISCOVER out of the cluster's DHCP interface and prints
+# the DHCP servers that offered. `status` prints the mode and the guard's state.
+# `loop` runs under supervisor (program:hps-dhcp-guard): a probe every
+# dhcp_guard_interval_seconds, the guard file <services>/dhcp_guard.conf and a
+# dnsmasq restart when it changes, an issue per foreign server.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use Time::HiRes qw(sleep time);
+use HPS::DhcpGuard;
+use HPS::Event;
+
+$| = 1;
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-dhcp-guard: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-dhcp-guard probe [--iface IF] [--own-ip IP] [--allow IP[,IP...]] [--timeout S]
+  hps-dhcp-guard status
+  hps-dhcp-guard loop [--max-ticks N]
+probe sends one DHCPDISCOVER (broadcast, from UDP 68, out of the cluster's DHCP
+interface network_dhcp_iface, probe MAC 02:48:50:53:00:01) and listens 3 seconds for
+offers. A server is foreign when it is neither network_dhcp_ip nor in the cluster key
+dhcp_guard_allow. The options replace the cluster's values for this probe only.
+Exit: 0 no foreign server, 1 a foreign server answered, 2 the probe could not run.
+status prints the cluster keys' values and the guard's state (guarded or released,
+the clean and failed probe counts, the foreign servers). Exit 0.
+loop reads dhcp_guard (enforce, report, off), dhcp_guard_interval_seconds (default
+60, 0 idles) and dhcp_guard_allow afresh every tick. It does not change dnsmasq's
+configuration in mode report or off.
+Environment: HPS_SUPERVISORD_CONF (supervisord.conf; default <config base>/services/
+supervisord.conf), HPS_DHCP_GUARD_SUPERVISORCTL (default supervisorctl),
+HPS_DHCP_GUARD_NO_SYSLOG (set: no syslog lines).
+USAGE
+    return 2;
+}
+
+sub guard {
+    my $dir = HPS::DhcpGuard::services_dir();
+    return HPS::DhcpGuard->new(services_dir => $dir, registry => HPS::Registry->new, settings => sub { HPS::DhcpGuard::settings_from_cluster() });
+}
+
+sub probe_verb {
+    my (@argv) = @_;
+    my %o = (timeout => HPS::DhcpGuard::LISTEN_SECS);
+    GetOptionsFromArray(\@argv, 'iface=s' => \$o{iface}, 'own-ip=s' => \$o{own_ip}, 'allow=s' => \$o{allow}, 'timeout=f' => \$o{timeout}) or return usage();
+    return usage() if @argv || $o{timeout} <= 0 || $o{timeout} > 60;
+    my $set = eval { HPS::DhcpGuard::settings_from_cluster() } // {};
+    $set->{iface}  = $o{iface}  if defined $o{iface};
+    $set->{own_ip} = $o{own_ip} if defined $o{own_ip};
+    if (defined $o{allow}) { my ($a, $w) = HPS::DhcpGuard::allow_list($o{allow}); $set->{allow} = $a; print STDERR "hps-dhcp-guard: $w\n" if $w }
+    $set->{allow} //= [];
+    for my $v (qw(iface own_ip)) {
+        next if defined $set->{$v} && length $set->{$v};
+        print STDERR "hps-dhcp-guard: cannot probe: no $v (the cluster has no " . ($v eq 'iface' ? 'network_dhcp_iface' : 'network_dhcp_ip') . "; pass --" . ($v eq 'iface' ? 'iface' : 'own-ip') . ")\n";
+        return 2;
+    }
+    my $r = HPS::DhcpGuard::probe(iface => $set->{iface}, timeout => $o{timeout});
+    if ($r->{error}) { print "hps-dhcp-guard: probe on $set->{iface} could not run: $r->{error}\n"; return 2 }
+    my $sum = HPS::DhcpGuard::summarise($r->{offers}, $set->{own_ip}, $set->{allow});
+    printf "hps-dhcp-guard: probe on %s own=%s allow=%s offers=%d\n", $set->{iface}, $set->{own_ip}, (@{ $set->{allow} } ? join(',', @{ $set->{allow} }) : '-'), scalar @{ $r->{offers} };
+    for my $s (sort keys %{ $sum->{other} }) { print "hps-dhcp-guard: $sum->{other}{$s} server $s offered\n" }
+    for my $f (@{ $sum->{foreign} }) {
+        my $mac = HPS::DhcpGuard::find_mac($f->{server}, $set->{iface});
+        print "hps-dhcp-guard: FOREIGN server $f->{server} offered $f->{yiaddr}" . (defined $mac ? " mac $mac" : '') . "\n";
+    }
+    return 0 unless @{ $sum->{foreign} };
+    return 1;
+}
+
+sub status_verb {
+    my $g = guard();
+    my $set = HPS::DhcpGuard::settings_from_cluster();
+    my $text = $g->read_conf;
+    print HPS::DhcpGuard::status_text($g->load_state, mode => $set->{mode}, interval => $set->{interval}, allow => $set->{allow},
+        iface => $set->{iface}, own_ip => $set->{own_ip}, conf_path => $g->conf_path, conf_guarded => defined $text ? HPS::DhcpGuard::conf_is_guarded($text) : undef);
+    print "hps-dhcp-guard: $_\n" for @{ $set->{warnings} };
+    return 0;
+}
+
+sub loop_verb {
+    my (@argv) = @_;
+    my $max;
+    GetOptionsFromArray(\@argv, 'max-ticks=i' => \$max) or return usage();
+    return usage() if @argv;
+    my $stop = 0;
+    $SIG{TERM} = $SIG{INT} = sub { $stop = 1 };
+    my $g = guard();
+    my $n = 0;
+    $g->_event('info', 'started', 'started');
+    while (!$stop) {
+        $n++;
+        my $t0 = time;
+        my $r = eval { $g->tick };
+        my $wait = 60;
+        if ($r) { $wait = $r->{interval} && $r->{mode} ne 'off' ? $r->{interval} - (time - $t0) : 60 }
+        else { $g->_log('err', 'hps-dhcp-guard: tick failed: ' . HPS::DhcpGuard::_err_text($@)) }
+        last if defined $max && $n >= $max;
+        $wait = 0 if $wait < 0;
+        my $end = time + $wait;
+        while (!$stop && time < $end) { sleep(($end - time) < 1 ? ($end - time) : 1) }
+    }
+    $g->_event('info', 'stopped', 'stopped');
+    return 0;
+}
+
+sub main {
+    my @argv = @_;
+    my $cmd = shift @argv // return usage();
+    return probe_verb(@argv)  if $cmd eq 'probe';
+    return status_verb()      if $cmd eq 'status' && !@argv;
+    return loop_verb(@argv)   if $cmd eq 'loop';
+    return usage($cmd eq 'status' ? 'status takes no arguments' : "unknown command: $cmd");
+}
+
+exit main(@ARGV);

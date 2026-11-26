@@ -156,6 +156,13 @@ my @CATALOGUE = (
     # Resource monitor (docs/MONITORING.md): hps-monitor loop, run under supervisor.
     _q(key => 'monitor_interval_seconds', group => 'monitoring', menu => 0,
         prompt => 'Seconds between resource checks of the paired nodes (10-86400; 0 disables)', rule => 'int0:10..86400', default => '60'),
+    # DHCP guard (docs/DHCP-GUARD.md): hps-dhcp-guard loop, run under supervisor.
+    _q(key => 'dhcp_guard', group => 'monitoring', menu => 0,
+        prompt => 'What the IPS does when it hears another DHCP server: report (open an issue), enforce (also answer only recorded machines) or off', rule => 'enum:report,enforce,off', default => 'report'),
+    _q(key => 'dhcp_guard_interval_seconds', group => 'monitoring', menu => 0,
+        prompt => 'Seconds between DHCP guard probes (10-86400; 0 idles the guard)', rule => 'int0:10..86400', default => '60'),
+    _q(key => 'dhcp_guard_allow', group => 'monitoring', menu => 0,
+        prompt => 'DHCP servers expected besides the IPS (IPv4, comma or space separated; may be empty)', rule => 'iplist', default => ''),
     # Boot reliability (docs/BOOT-RELIABILITY.md): read afresh by hps-workload, hps-bmc and hps-issue-watch.
     _q(key => 'boot_ready_wait_seconds', group => 'monitoring', menu => 0,
         prompt => 'Seconds hps-workload start and hps-bmc on/pxe-once wait for the IPS boot services to answer before refusing (0-600; 0 checks once)', rule => 'int:0..600', default => '60'),

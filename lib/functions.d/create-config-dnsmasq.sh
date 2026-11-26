@@ -4,6 +4,12 @@
 # ---------------------
 # Generate dnsmasq configuration file for DHCP/DNS/TFTP services.
 #
+# Usage:
+#   create_config_dnsmasq [keep_guard]
+#   keep_guard: leave an existing dhcp_guard.conf as it is (a rewrite while the IPS
+#   runs must not undo what hps-dhcp-guard decided); without it the file is written
+#   at its start state.
+#
 # Behaviour:
 #   - Gets all configuration from cluster registry
 #   - Creates dnsmasq.conf in cluster services directory
@@ -38,6 +44,8 @@ create_config_dnsmasq() {
   local dns_hosts="${services_dir}/dns_hosts"
   local dhcp_addresses="${services_dir}/dhcp_addresses"
   local dns_wildcards="${services_dir}/dns_wildcards"
+  local dhcp_guard_conf="${services_dir}/dhcp_guard.conf"
+  local keep_guard="${1:-}"
   
   # Get TFTP directory (populated at pre-start from the system tftp/ tree)
   local tftp_dir
@@ -112,6 +120,10 @@ log-dhcp
 # DHCP reservations file
 dhcp-hostsfile=${dhcp_addresses}
 dhcp-authoritative
+# The guard probe (hps-dhcp-guard, docs/DHCP-GUARD.md) is never answered
+dhcp-host=02:48:50:53:00:01,ignore
+# Owned by hps-dhcp-guard: holds dhcp-ignore=tag:!known while it guards
+conf-file=${dhcp_guard_conf}
 
 # ---------------------------
 # DNS configuration
@@ -172,6 +184,22 @@ EOF
     hps_log error "Failed to create ${dns_wildcards}"
     return 1
   }
+
+  # dhcp_guard.conf: guarded at the start only in mode enforce (the first clean probe
+  # of hps-dhcp-guard releases it); in report (the default) and off it is the empty form.
+  # dnsmasq does not start when a conf-file is missing, so the file always exists.
+  if [[ "$keep_guard" != keep_guard || ! -f "$dhcp_guard_conf" ]]; then
+    local guard_mode
+    guard_mode=$(cluster_registry "$cluster" get dhcp_guard 2>/dev/null) || guard_mode=""
+    if [[ "$guard_mode" == enforce ]]; then
+      printf '%s\n%s\n' '# hps-dhcp-guard: GUARDED. Only machines the cluster has recorded get a DHCP answer (docs/DHCP-GUARD.md).' 'dhcp-ignore=tag:!known' > "$dhcp_guard_conf"
+    else
+      printf '%s\n' '# hps-dhcp-guard: released. Every client is answered (docs/DHCP-GUARD.md).' > "$dhcp_guard_conf"
+    fi || {
+      hps_log error "Failed to create ${dhcp_guard_conf}"
+      return 1
+    }
+  fi
   
   hps_log info "dnsmasq config generated at: ${dnsmasq_conf}"
   return 0

@@ -407,6 +407,9 @@ keys may be empty.
 | `audit_max_concurrent` | onboarding | Audit boots the IPS serves at once (0-1000; 0 = no limit) | `int:0..1000` | `2` | no |
 | `audit_timeout_seconds` | onboarding | Seconds after serving the audit image that an unfinished audit frees its slot (30-86400) | `int:30..86400` | `900` | no |
 | `monitor_interval_seconds` | monitoring | Seconds between resource checks of the paired nodes (10-86400; 0 disables) | `int0:10..86400` | `60` | no |
+| `dhcp_guard` | monitoring | What the IPS does when it hears another DHCP server on the provisioning network: `report` (an issue), `enforce` (also answer only recorded machines), `off` (docs/DHCP-GUARD.md) | `enum:report,enforce,off` | `report` | no |
+| `dhcp_guard_interval_seconds` | monitoring | Seconds between DHCP guard probes (10-86400; 0 idles the guard) | `int0:10..86400` | `60` | no |
+| `dhcp_guard_allow` | monitoring | DHCP servers expected besides the IPS (IPv4, comma or space separated; may be empty) | `iplist` | empty | no |
 | `boot_ready_wait_seconds` | monitoring | Seconds `hps-workload start` of a network-boot VM and `hps-bmc on`/`pxe-once` wait for the IPS boot services (DHCP, TFTP, HTTP) to answer before refusing (0-600; 0 checks once) | `int:0..600` | `60` | no |
 | `boot_stall_window_seconds` | monitoring | Seconds after a netboot VM starts or a node is powered on with no iPXE init before it is boot-stalled, and the pause between resets (30-86400; 0 turns the watch off, the default: enabled per cluster on purpose, `docs/BOOT-RELIABILITY.md`) | `int0:30..86400` | `0` | no |
 | `boot_stall_max_resets` | monitoring | Resets of a boot-stalled node or VM before the IPS gives up and opens an issue (0-20; 0 only reports) | `int:0..20` | `3` | no |
