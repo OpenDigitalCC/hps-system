@@ -170,6 +170,19 @@ Power and network of a node. `<host>` as above.
   answer or its image has no `node-journal`. Open through the operator API
   (`hps-op --cred FILE hps-node journal tch-004 libvirt-guests.service`).
 
+`hps-node confinement <host> [--json]`
+: The check "no guest on this host runs unconfined" (read-only; the node script
+  `vm-confinement-report`, nothing recorded on the IPS). One line per running guest
+  and a summary. A guest is confined when its QEMU AppArmor label is a profile in
+  mode `enforce` (`libvirt-<uuid> (enforce)`); `unconfined` is not, and a guest whose
+  label cannot be read is "unknown" and counts as not confined. Exit 0 every running
+  guest is confined (also when none runs: `no guest running`), 3 at least one is not
+  (each named), 1 the node call failed, its image has no `vm-confinement-report`, or
+  the report could not be read (never taken as confined), 2 usage, 4 host not found.
+  `--json`: `{host, all_confined, no_guest_running, guests[{name, confined, state,
+  profile, mode, model, user, seccomp, cap_eff, no_new_privs, pid}], summary}`. Works
+  on a pinned or a starter node: `hps-op --cred FILE hps-node confinement tch-004`.
+
 ## hps-storage
 
 Pools, zvols and exports on a storage host. Every form is

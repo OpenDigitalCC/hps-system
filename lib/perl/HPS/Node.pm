@@ -427,6 +427,65 @@ sub net_status ($self) {
     return { rc => $r->{rc}, stdout => $r->{stdout} // '', stderr => $r->{stderr} // '' };
 }
 
+# parse_confinement($stdout): what the node script vm-confinement-report printed (docs/CONFINEMENT.md
+# "Verify on the node"), as { guests => [...], no_guest => 0|1, last => the CONFINEMENT line }, or undef
+# when the output is not that report (no CONFINEMENT last line). Per running guest (the names on the
+# "CHECK3 <vm>: label=..." lines) the evidence the script gives: the AppArmor label of its QEMU process
+# split into profile and mode ("libvirt-<uuid> (enforce)"), the libvirt security model of dominfo, the
+# QEMU user, Seccomp, CapEff, NoNewPrivs and pid. A guest is confined only when its label is a profile
+# with mode enforce. "unconfined" is not confined. Anything else (no process found for a guest virsh
+# lists, an unreadable or odd label, a complain mode) is state "unknown" and counts as NOT confined:
+# an unreadable report is never read as confined.
+sub parse_confinement ($out) {
+    return undef unless defined $out && $out =~ /^CONFINEMENT model=\S+ qemu_user=\S+ seccomp=\S+ apparmor_kernel=\S+ label=\S+\s*$/m;
+    my (%g, @order, $none);
+    my $slot = sub ($n) { push @order, $n unless $g{$n}; return $g{$n} //= { name => $n } };
+    for my $line (split /\n/, $out) {
+        if ($line =~ /^CHECK3: no guest running\s*$/) { $none = 1; next }
+        if ($line =~ /^CHECK1 dominfo ([a-z0-9][a-z0-9-]*): Security model:\s*(\S+)/i) { $slot->($1)->{model} = $2; next }
+        if ($line =~ /^CHECK1 dominfo ([a-z0-9][a-z0-9-]*): (.*)$/) { $slot->($1)->{model} //= 'unknown'; next }
+        if ($line =~ /^CHECK2 ([a-z0-9][a-z0-9-]*): pid=(\d+) user=(\S+) CapEff=(\S+) CapPrm=(\S+) NoNewPrivs=(\S*) Seccomp=(\S*)/) {
+            @{ $slot->($1) }{qw(pid user cap_eff no_new_privs seccomp)} = ($2 + 0, $3, $4, $6, $7);
+            next;
+        }
+        if ($line =~ /^CHECK2 ([a-z0-9][a-z0-9-]*): no guest running/) { $slot->($1)->{no_process} = 1; next }
+        if ($line =~ /^CHECK3 ([a-z0-9][a-z0-9-]*): label=(.*?)\s*$/) { $slot->($1)->{label} = $2; next }
+    }
+    my @guests;
+    for my $n (@order) {
+        my $x = $g{$n};
+        next unless exists $x->{label} || $x->{no_process};
+        my $label = $x->{label};
+        my ($profile, $mode, $state);
+        if (!defined $label || $x->{no_process}) { $state = 'unknown'; $profile = ''; $mode = '' }
+        elsif ($label eq 'unconfined' || $label =~ /\Aunconfined\b/) { $state = 'unconfined'; $profile = 'unconfined'; $mode = '' }
+        elsif ($label =~ /\A(\S+) \((enforce)\)\z/) { $state = 'confined'; ($profile, $mode) = ($1, $2) }
+        elsif ($label =~ /\A(\S+) \(([a-z-]+)\)\z/) { $state = 'unknown'; ($profile, $mode) = ($1, $2) }
+        else { $state = 'unknown'; $profile = ''; $mode = '' }
+        push @guests, {
+            name => $n, state => $state, confined => $state eq 'confined' ? JSON::PP::true : JSON::PP::false,
+            profile => $profile, mode => $mode, label => $label // '', model => $x->{model} // 'unknown',
+            user => $x->{user} // '', seccomp => $x->{seccomp} // '', cap_eff => $x->{cap_eff} // '',
+            no_new_privs => $x->{no_new_privs} // '', pid => $x->{pid} // 0,
+        };
+    }
+    my ($last) = $out =~ /^(CONFINEMENT .*?)\s*$/m;
+    return { guests => \@guests, no_guest => (!@guests ? 1 : 0), last => $last };
+}
+
+# confinement(): the host's whole confinement report from the read-only node script
+# vm-confinement-report (every running guest), through the runner, parsed. Nothing is written.
+# Returns { rc, stdout, stderr, absent, report } where report is parse_confinement's result (undef when
+# the node failed or printed something else).
+sub confinement ($self) {
+    my $r = $self->{runner}->call(mac => $self->{mac}, script => 'vm-confinement-report', args => [], input => undef);
+    my $err = $r->{stderr} // '';
+    my $out = $r->{stdout} // '';
+    my $absent = ($r->{rc} && !length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
+    my $rep = $r->{rc} ? undef : parse_confinement($out);
+    return { rc => $r->{rc}, stdout => $out, stderr => $err, absent => $absent, report => $rep };
+}
+
 # journal(unit => NAME, lines => N): the newest lines of one unit's journal of this boot, from the
 # node's read-only node-journal script through the runner. Nothing is written (no registry key, no
 # *_last record). The unit is checked here as the node script checks it, so a name the node would

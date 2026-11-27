@@ -23,6 +23,7 @@ Usage:
   hps-node net-status <host>
   hps-node resources <host>
   hps-node journal <host> <unit> [--lines N] [--json]
+  hps-node confinement <host> [--json]
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
 hps-storage <host> down, then the node script node-poweroff (the node stops
 guests and mirrors and exports its pools), then waits for the BMC to report
@@ -71,6 +72,16 @@ any unit of that host's journal can be read, so the verb gives the operator what
 bound; its default is 200); --json prints {host, unit, rc, lines, stderr}. Exit: the node script's (0
 shown, 1 journalctl failed), 2 usage (also a unit name or --lines the node would refuse), 4 not found,
 1 and a message when the host does not answer or its image has no node-journal script.
+
+confinement checks that no guest on the host runs unconfined: it runs the node script
+vm-confinement-report (read-only; every running guest) and reads each guest's QEMU AppArmor label. A guest
+is confined when its label is a profile in mode enforce (`libvirt-<uuid> (enforce)`, docs/CONFINEMENT.md);
+`unconfined` is not, and a guest whose state cannot be read is "unknown" and counts as not confined. One
+line per guest, then a summary; --json gives {host, all_confined, no_guest_running, guests[{name, confined,
+state, profile, mode, model, user, seccomp, cap_eff, no_new_privs, pid}], summary}. Writes nothing.
+Exit: 0 every running guest is confined (or none runs), 3 at least one is not (each named), 1 the node
+call failed, the host's image has no vm-confinement-report, or its output could not be read (never taken
+as confined), 2 usage, 4 not found.
 USAGE
     return 2;
 }
@@ -137,6 +148,44 @@ sub main {
         print $r->{stdout};
         print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
         return $r->{rc};
+    }
+    if ($op eq 'confinement') {
+        shift @argv;
+        my $json;
+        GetOptionsFromArray(\@argv, 'json' => \$json) or return usage();
+        my $host = shift @argv // return usage('host required');
+        return usage('confinement takes one host') if @argv;
+        my $r = eval { my $n = HPS::Node->new(host => $host); $n->confinement };
+        return fail_from($@) unless $r;
+        if ($r->{absent}) {
+            print STDERR "hps-node: $host has no vm-confinement-report script (its image predates it) or does not allow it: $r->{stderr}\n";
+            return 1;
+        }
+        if ($r->{rc} || !$r->{report}) {
+            my $why = $r->{rc} ? "the node call failed (exit $r->{rc}): $r->{stderr}" : 'the report could not be read (no CONFINEMENT line): not taken as confined';
+            $why =~ s/\s+\z//;
+            print STDERR "hps-node: $host: $why\n";
+            return 1;
+        }
+        my @g   = @{ $r->{report}{guests} };
+        my @bad = grep { !$_->{confined} } @g;
+        my $summary = !@g ? "$host: no guest running"
+            : !@bad ? "$host: " . scalar(@g) . ' guest(s) running, all confined'
+            : "$host: " . scalar(@bad) . ' of ' . scalar(@g) . ' guest(s) NOT confined: ' . join(', ', map { "$_->{name} ($_->{state})" } @bad);
+        if ($json) {
+            print JSON::PP->new->canonical->pretty->encode({
+                host => $host, all_confined => (@bad ? JSON::PP::false : JSON::PP::true),
+                no_guest_running => (@g ? JSON::PP::false : JSON::PP::true), guests => \@g, summary => $summary });
+        }
+        else {
+            for my $x (@g) {
+                my $ev = "model $x->{model}, user " . ($x->{user} || '-') . ', seccomp ' . ($x->{seccomp} || '-');
+                print $x->{confined} ? "$x->{name}: confined ($x->{profile} $x->{mode}; $ev)\n"
+                    : "$x->{name}: NOT CONFINED: " . ($x->{state} eq 'unconfined' ? 'unconfined' : 'unknown' . (length $x->{label} ? " (label '$x->{label}')" : ' (no label read)')) . " ($ev)\n";
+            }
+            print "$summary\n";
+        }
+        return @bad ? 3 : 0;
     }
     if ($op eq 'journal') {
         shift @argv;

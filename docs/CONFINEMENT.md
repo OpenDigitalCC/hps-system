@@ -129,6 +129,18 @@ Not verified until the lab step: that the kernel loads the profiles, that
 libvirt activates the driver, and that a guest on a zvol-backed md mirror
 starts and runs under its profile.
 
+## Check through the operator API
+
+The ruling is that no guest runs unconfined, on any OS and in either boot mode. The operator
+check is `hps-node confinement <host> [--json]` (`hps-op --cred FILE hps-node confinement
+tch-004`): it runs the read-only node script `vm-confinement-report` on the host and reads each
+running guest's AppArmor label. A guest is confined when the label is a profile in mode
+`enforce` (`libvirt-<uuid> (enforce)`); `unconfined` is not confined, and anything that cannot
+be read is "unknown" and counts as not confined. Exit 0: every running guest is confined (or none
+runs); 3: at least one is not, each named; 1: the node call failed or the report could not be read,
+which is never taken as confined. The script is in the pinned images' allowlist and in the starter
+bundle's `allowlist`, so the same call works on either. The commands below are what it reads.
+
 ## Verify on the node
 
 Run these read-only commands on `$NODE` with a guest `$VM` running (`$PID` is

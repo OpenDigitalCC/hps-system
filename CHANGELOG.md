@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-node confinement (2026-11-27)
+
+- **Added** `hps-node confinement <host> [--json]`: the operator check that no guest on a host runs unconfined, through the
+  existing read-only node script `vm-confinement-report` (open through the operator API; pinned and starter nodes). A guest is
+  confined when its QEMU AppArmor label is a profile in mode enforce; `unconfined` and anything unreadable ("unknown") count as
+  not confined. Exit 0 all confined or no guest, 3 at least one not (named), 1 the node call or the report failed (never read as
+  confined), 2 usage, 4 not found. Nothing is written. `hps-workload report` is unchanged.
+
 ## hps-node journal (2026-11-27)
 
 - **Added** `hps-node journal <host> <unit> [--lines N] [--json]`: one unit's journal of this boot on a host, through
