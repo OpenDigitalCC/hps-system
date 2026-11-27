@@ -52,11 +52,18 @@
 # Exit: 0 done, 1 a command failed, 2 usage, 3 refused. The last line on stdout
 # is a one-line summary.
 #
-# Overrides for tests: HPS_NETWORK_DIR, HPS_IPTABLES.
+# NetworkManager (the stock starter, where networkd does not run): the bridge and the VXLAN
+# link are set unmanaged for it, as net-bridge-ensure does for the layout bridges: a conf.d
+# device section for this boot, /run/NetworkManager/conf.d/92-hps-<bridge>.conf, written and
+# reloaded before the links are made, and `nmcli device set <dev> managed no` for each that
+# exists. Only when NetworkManager is active; on a pinned image nothing here runs.
+#
+# Overrides for tests: HPS_NETWORK_DIR, HPS_NM_CONF_DIR, HPS_IPTABLES.
 
 set -euo pipefail
 
 : "${HPS_NETWORK_DIR:=/run/systemd/network}"
+: "${HPS_NM_CONF_DIR:=/run/NetworkManager/conf.d}"
 
 VXLAN_PORT=4789
 ZERO_MAC=00:00:00:00:00:00
@@ -252,6 +259,42 @@ reload_networkd() {
   fi
 }
 
+# nm_active: NetworkManager runs (the starter).
+nm_active() {
+  systemctl is-active --quiet NetworkManager.service 2> /dev/null
+}
+
+# nm_unmanaged_conf: the conf.d section that keeps NetworkManager off the bridge and the VXLAN.
+nm_unmanaged_conf() {
+  local file="$HPS_NM_CONF_DIR/92-hps-${BRIDGE}.conf" body current=""
+  nm_active || return 0
+  body="# written by net-vxlan-ensure (docs/BUNDLE.md); /run, so for this boot only
+[device-hps-${BRIDGE}]
+match-device=interface-name:${BRIDGE};interface-name:${VX}
+managed=0
+"
+  if [[ -f "$file" ]]; then
+    current=$(cat "$file")
+    current="${current}"$'\n'
+  fi
+  [[ "$current" != "$body" ]] || return 0
+  mkdir -p "$HPS_NM_CONF_DIR"
+  log "+ write $file"
+  printf '%s' "$body" > "$file"
+  run nmcli general reload conf || log "nmcli general reload conf failed (continuing; 'managed no' below holds until NetworkManager restarts)"
+}
+
+# nm_set_unmanaged: what exists now is set unmanaged at once as well.
+nm_set_unmanaged() {
+  local n
+  nm_active || return 0
+  for n in "$BRIDGE" "$VX"; do
+    if link_json "$n" > /dev/null 2>&1; then
+      run nmcli device set "$n" managed no || log "nmcli could not set $n unmanaged (continuing)"
+    fi
+  done
+}
+
 # sync_fdb: make the all-zero MAC entries exactly the peers; prints the number
 # of entries changed.
 sync_fdb() {
@@ -326,6 +369,7 @@ main() {
   br_state=$(check_bridge)
   write_unmanaged
   reload_networkd
+  nm_unmanaged_conf
   if [[ "$br_state" == new ]]; then
     run ip link add name "$BRIDGE" type bridge || fail "could not create bridge $BRIDGE"
     run ip link set dev "$BRIDGE" addrgenmode none || fail "could not set addrgenmode on $BRIDGE"
@@ -358,6 +402,7 @@ main() {
     run ip link set dev "$BRIDGE" up || fail "could not bring $BRIDGE up"
     [[ "$what" != unchanged ]] || what=updated
   fi
+  nm_set_unmanaged
   printf 'net-vxlan-ensure: %s (vni %s, local %s via %s, %s peer(s)) in %s mtu %s: %s\n' \
     "$VX" "$VNI" "$LOCAL" "$CARRIER" "${#PEERS[@]}" "$BRIDGE" "$MTU" "$what"
 }

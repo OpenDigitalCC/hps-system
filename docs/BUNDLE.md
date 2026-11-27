@@ -552,8 +552,26 @@ Other NICs
   kernel word in the running system (the `rd.neednet` and `nm-initrd-generator` family belongs to dracut
   initrds); `net.ifnames` only renames. HPS adds no kernel word for this.
 
+The storage and transit addresses (`net-up`)
+: `hps-node net-up` gives a host its addresses on the storage VLANs and the transit network with the node
+  script `net-vlan-address`, then builds the VXLAN networks that depend on them (`net-vxlan-ensure`). Like
+  `net-bridge-ensure` it asks which network service runs (`systemctl is-active`) and keeps one intent for
+  both. `systemd-networkd` active, or neither known (a pinned image): the `05-hps-vlan-<sub>.network` file,
+  `networkctl reload`, then `ip link add`, exactly as before. `NetworkManager` active and networkd not (the
+  starter): `networkctl reload` cannot work there (`unit dbus-org.freedesktop.network1.service could not be
+  found`: the job failed with `networkctl reload exited 1` for every VLAN, 2026-11-27), so the script makes a
+  NetworkManager connection profile `hps-vlan-<sub>` instead (type vlan, the parent NIC, the id, a static IPv4
+  address, IPv6 off, the MTU, autoconnect), and brings it up with `nmcli connection up`. NetworkManager
+  then owns the device, as it owns the boot bridge, and puts the address back when the parent flaps; a second
+  run with the same address and MTU changes nothing, a changed one modifies the profile. `net-vxlan-ensure`
+  keeps NetworkManager off the bridge and the VXLAN link it makes (`/run/NetworkManager/conf.d/
+  92-hps-<bridge>.conf`, `nmcli device set <dev> managed no`), as `net-bridge-ensure` does for its bridges.
+  Not shown without a real starter boot: that NetworkManager accepts a VLAN on a NIC that is a bridge port,
+  and that it brings the profile back after the parent flaps.
+
 The other networks' bridges
-: `net-bridge-ensure` (the `bridges` role step, and the agent's action) builds the bridges and VLAN
+: `net-bridge-ensure`
+ (the `bridges` role step, and the agent's action) builds the bridges and VLAN
   devices of the host's other networks with `ip`, and tells the node's network manager to leave them
   alone. It asks the init system which one runs (`systemctl is-active`) and says so in its log.
   `systemd-networkd` active (a pinned image): the `05-hps-<bridge>.network` Unmanaged files and

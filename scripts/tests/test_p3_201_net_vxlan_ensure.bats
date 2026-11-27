@@ -18,6 +18,7 @@ setup() {
   export SHIM_LOG="$T/shim.log"
   : > "$SHIM_LOG"
   export HPS_NETWORK_DIR="$T/net"
+  export HPS_NM_CONF_DIR="$T/nmconf"
   mklink eth0 1500 up
   mklink eth0.112 9000 up vlan
   echo 10.11.2.12/24 > "$T/links/eth0.112/addrs"
@@ -143,6 +144,20 @@ case "$op" in
   -I) shift; { echo "$*"; cat "$T/ipt/$chain"; } > "$T/ipt/$chain.new" && mv "$T/ipt/$chain.new" "$T/ipt/$chain" ;;
   *) exit 2 ;;
 esac
+SHIM
+  # which network service runs: FAKE_MANAGER=networkd (default, a pinned image) or nm (the starter)
+  cat > "$T/bin/systemctl" <<'SHIM'
+#!/usr/bin/env bash
+m="${FAKE_MANAGER:-networkd}"
+case "$*" in
+  "is-active --quiet NetworkManager.service") [[ "$m" == nm ]] ;;
+  "is-active --quiet systemd-networkd.service") [[ "$m" == networkd ]] ;;
+  *) exit 0 ;;
+esac
+SHIM
+  cat > "$T/bin/nmcli" <<'SHIM'
+#!/usr/bin/env bash
+echo "nmcli $*" >> "$SHIM_LOG"
 SHIM
   chmod +x "$T"/bin/*
 }
@@ -379,4 +394,36 @@ ARGS=(1100 br-client --local 10.11.2.12 --peer 10.11.2.13 --peer 10.11.2.14 --pe
   run "$SCRIPT" 1101 br-client2 --local 10.11.2.12 --peer 10.11.2.13 --mtu 8950
   [ "$status" -eq 0 ]
   [ ! -e "$T/ipt/hps-vxlan" ]
+}
+
+# --- the stock starter: NetworkManager is told to leave both links alone ------------------------
+
+@test "nm 1: with NetworkManager active, a conf.d section names the bridge and the VXLAN, is reloaded before the links are made, and both are set unmanaged" {
+  FAKE_MANAGER=nm run "$SCRIPT" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  f="$T/nmconf/92-hps-br-client.conf"
+  grep -qx '\[device-hps-br-client\]' "$f"
+  grep -qx 'match-device=interface-name:br-client;interface-name:vxlan1100' "$f"
+  grep -qx 'managed=0' "$f"
+  run grep -nE '^(nmcli general reload conf|ip link add)' "$SHIM_LOG"
+  [[ "${lines[0]}" == *"nmcli general reload conf" ]]
+  grep -qx 'nmcli device set br-client managed no' "$SHIM_LOG"
+  grep -qx 'nmcli device set vxlan1100 managed no' "$SHIM_LOG"
+}
+
+@test "nm 2: a second run rewrites nothing and does not reload NetworkManager again" {
+  FAKE_MANAGER=nm "$SCRIPT" "${ARGS[@]}"
+  : > "$SHIM_LOG"
+  FAKE_MANAGER=nm run "$SCRIPT" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *": unchanged" ]]
+  run ! grep -q 'nmcli general reload conf' "$SHIM_LOG"
+}
+
+@test "pinned: without NetworkManager (networkd running) no nmcli is called and no NetworkManager file is written" {
+  run "$SCRIPT" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  run ! grep -q '^nmcli' "$SHIM_LOG"
+  [ ! -e "$T/nmconf" ]
+  grep -qx 'Name=br-client vxlan1100' "$T/net/05-hps-br-client.network"
 }

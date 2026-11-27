@@ -260,6 +260,25 @@ Both parts are served by the IPS at boot (the kernel line, the bootstrap script 
 request), so they reach a starter node at its next boot once the IPS runs this tree, with no image rebuild.
 A pinned image's own scripts are in the image: nothing about progress reports changes there.
 
+## What works on the starter, and what does not yet
+
+Works (shown on the nested cluster `s1`, 2026-11-27)
+: Boot, pairing (84 s after power-on), the boot bridge, the other-NICs step, packages, the agent, log
+  forwarding, the monitor, om3 delivery, and the autostart job, which leaves a guest recorded stopped alone.
+
+Written, not yet shown on a starter boot
+: `net-up` on a node with storage or transit networks: the VLAN addresses come from NetworkManager profiles
+  (`docs/BUNDLE.md` "The storage and transit addresses"), and the VXLAN networks are built on them. It
+  failed before this change (`networkctl reload exited 1`), so no guest could start on a starter node.
+
+Not shown, or different
+: A guest on a starter node and its confinement report (`vm-confinement-report`); `libvirt-guests.service`
+  (no operator verb reads a unit; the node script `node-journal` can, and nothing reaches it from the
+  operator API); the serial console with `boot_console=ttyS0` stays silent after `initrd ... ok`. The
+  monitor of a node that is only a compute node (TCH) has no `zpool` checks on the starter: `role_monitor`
+  adds them for the storage role (SCH) only, as the pinned converged image adds them for every node, so a
+  host that is both, such as the DL360, has them.
+
 ## Moving an assigned host to the starter, and back
 
 `hps-onboard forget` refuses a host with a pool, exports or workloads, and `assign`

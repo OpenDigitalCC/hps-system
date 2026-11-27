@@ -12,6 +12,15 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## net-up on the stock starter (2026-11-27)
+
+- **Fixed** `net-up` on a starter node: `net-vlan-address` called `networkctl reload`, and the starter runs
+  NetworkManager, not systemd-networkd, so every storage and transit VLAN failed (and with them the VXLAN and
+  client networks). With NetworkManager active and networkd not, the script now makes a NetworkManager vlan
+  profile `hps-vlan-<sub>` (static address, MTU) and brings it up; with networkd running, or no manager known, it
+  is unchanged. `net-vxlan-ensure` sets its bridge and VXLAN link unmanaged for NetworkManager when it runs.
+  No image change: the scripts are delivered by the bundle. Not yet shown on a real starter boot.
+
 ## Two NICs on one segment: the reservation follows the booted port (2026-11-27)
 
 - **Changed** `dhcp_addresses`: one line per host for ONE MAC, the one the host last network-booted from

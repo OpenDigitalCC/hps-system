@@ -35,6 +35,20 @@
 # that is a bridge member (its address would belong on the bridge, see
 # net-bridge-ensure), the address already on another interface.
 #
+# Two network services, one intent (the same split as net-bridge-ensure): the address and
+# MTU are persisted by the service that runs on the host, found with `systemctl is-active`.
+#   systemd-networkd active, or no manager known (a pinned image; the order above): the
+#       .network file and `networkctl`, exactly as before.
+#   NetworkManager active and systemd-networkd not (the stock starter: networkd is not
+#       running there and `networkctl reload` fails with "unit dbus-org.freedesktop.network1
+#       .service could not be found"): a NetworkManager connection profile
+#       hps-vlan-<sub> (type vlan, ifname <sub>, parent <parent>, id <vlan>, static IPv4,
+#       IPv6 off, MTU), brought up with `nmcli connection up`. NetworkManager then owns the
+#       device and puts the address back after a link flap of the parent, as it does for the
+#       boot bridge. No `ip link add`, no networkd file, no `networkctl`.
+# Idempotent in both: an existing profile with the same address and MTU, and the address on
+# the link, is "unchanged"; a changed address or MTU modifies the profile and brings it up.
+#
 # Exit: 0 done, 1 a command failed (or networkd did not apply the address in
 #       time), 2 usage, 3 refused. Nothing is changed before every check passed.
 # The last line on stdout is a one-line summary.
@@ -56,6 +70,8 @@ ADDR=""
 PREFIX=""
 MTU=""
 SUB=""
+SERVICE="networkd"
+SERVICE_HINT=""
 
 log() {
   printf '[net-vlan-address] %s\n' "$*" >&2
@@ -259,7 +275,7 @@ wait_applied() {
   local start=$SECONDS
   while ! applied; do
     if (( SECONDS - start >= HPS_NET_WAIT )); then
-      fail "networkd did not put $ADDR/$PREFIX${MTU:+ mtu $MTU} on $SUB within ${HPS_NET_WAIT}s (networkctl status $SUB)"
+      fail "${SERVICE} did not put $ADDR/$PREFIX${MTU:+ mtu $MTU} on $SUB within ${HPS_NET_WAIT}s (${SERVICE_HINT:-networkctl status $SUB})"
     fi
     sleep "$HPS_NET_STEP"
   done
@@ -276,9 +292,85 @@ remove_stale() {
     '.[].addr_info[]? | (.local + "/" + (.prefixlen | tostring)) | select(. != $a)')
 }
 
+# net_manager: which service configures the links of this host: networkd, nm or none. networkd
+# wins when it is active (a pinned image runs it; nothing on it changes), then NetworkManager
+# (the stock starter), else none, which keeps the old path.
+net_manager() {
+  if systemctl is-active --quiet systemd-networkd.service 2> /dev/null; then
+    printf 'networkd\n'
+  elif systemctl is-active --quiet NetworkManager.service 2> /dev/null; then
+    printf 'nm\n'
+  else
+    printf 'none\n'
+  fi
+}
+
+NM_CON=""
+
+# nm_props: the profile's settings, one word per line, for add and modify.
+nm_props() {
+  printf '%s\n' ipv4.method manual ipv4.addresses "$ADDR/$PREFIX" ipv4.never-default yes ipv6.method disabled \
+    connection.autoconnect yes
+  if [[ -n "$MTU" ]]; then printf '%s\n' 802-3-ethernet.mtu "$MTU"; fi
+}
+
+# nm_apply: make the profile exist with the wanted settings and be up. Prints
+# "created", "updated" or "same" (the profile as wanted; the link's own state is checked by
+# the caller).
+nm_apply() {
+  local -a props=()
+  local cur_addr cur_mtu want_mtu="${MTU:-}"
+  mapfile -t props < <(nm_props)
+  NM_CON="hps-vlan-${SUB}"
+  if nmcli -g connection.id connection show "$NM_CON" > /dev/null 2>&1; then
+    cur_addr="$(nmcli -g ipv4.addresses connection show "$NM_CON" 2> /dev/null | head -n 1 || true)"
+    cur_mtu="$(nmcli -g 802-3-ethernet.mtu connection show "$NM_CON" 2> /dev/null | head -n 1 || true)"
+    if [[ "$cur_addr" == "$ADDR/$PREFIX" && ( -z "$want_mtu" || "$cur_mtu" == "$want_mtu" ) ]]; then
+      printf 'same\n'
+      return 0
+    fi
+    run nmcli connection modify "$NM_CON" "${props[@]}" >&2 || fail "nmcli connection modify $NM_CON exited $?"
+    printf 'updated\n'
+    return 0
+  fi
+  run nmcli connection add type vlan con-name "$NM_CON" ifname "$SUB" dev "$PARENT" id "$VLAN" \
+    "${props[@]}" >&2 || fail "nmcli connection add $NM_CON exited $?"
+  printf 'created\n'
+}
+
+main_nm() {
+  local state profile what was_applied
+  SERVICE="NetworkManager"
+  resolve_parent
+  NM_CON="hps-vlan-${SUB}"
+  SERVICE_HINT="nmcli connection show $NM_CON"
+  state=$(check_sub)
+  check_address_free
+  raise_parent_mtu
+  profile=$(nm_apply)
+  was_applied=0
+  if applied; then was_applied=1; fi
+  if [[ "$profile" != same || $was_applied -eq 0 ]]; then
+    run nmcli -w 20 connection up "$NM_CON" >&2 || fail "nmcli connection up $NM_CON exited $?"
+  fi
+  case "$profile" in
+    created) what=created ;;
+    updated) what=updated ;;
+    *) if [[ $was_applied -eq 1 ]]; then what=unchanged; else what=reapplied; fi ;;
+  esac
+  wait_applied
+  remove_stale
+  printf 'net-vlan-address: %s (vlan %s on %s) %s/%s mtu %s: %s\n' \
+    "$SUB" "$VLAN" "$PARENT" "$ADDR" "$PREFIX" "${MTU:-unchanged}" "$what"
+}
+
 main() {
   local state file_state what
   parse_args "$@"
+  if [[ "$(net_manager)" == nm ]]; then
+    main_nm
+    return
+  fi
   command -v networkctl > /dev/null 2>&1 || fail "networkctl not found (systemd-networkd manages node addresses)"
   resolve_parent
   state=$(check_sub)

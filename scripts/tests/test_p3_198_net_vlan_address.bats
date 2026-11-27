@@ -117,6 +117,53 @@ case "$1" in
   reconfigure) fake-networkd-apply "$2" ;;
 esac
 SHIM
+  # which network service runs: FAKE_MANAGER=networkd (default: a pinned image), nm (the stock
+  # starter: networkd not running, NetworkManager active), both, none
+  cat > "$T/bin/systemctl" <<'SHIM'
+#!/usr/bin/env bash
+echo "systemctl $*" >> "$SHIM_LOG"
+m="${FAKE_MANAGER:-networkd}"
+case "$*" in
+  "is-active --quiet systemd-networkd.service") [[ "$m" == networkd || "$m" == both ]] ;;
+  "is-active --quiet NetworkManager.service") [[ "$m" == nm || "$m" == both ]] ;;
+  *) exit 0 ;;
+esac
+SHIM
+  # nmcli: connection profiles under $T/nm/<name>/ (one file per property); `connection up`
+  # does what NetworkManager does with a vlan profile: makes the link and applies the profile.
+  cat > "$T/bin/nmcli" <<'SHIM'
+#!/usr/bin/env bash
+echo "nmcli $*" >> "$SHIM_LOG"
+a=("$@")
+[[ "${a[0]}" == -w ]] && a=("${a[@]:2}")
+case "${a[0]} ${a[1]}" in
+  "-g connection.id")
+    [[ -d "$T/nm/${a[4]}" ]] || exit 10; echo "${a[4]}" ;;
+  "-g ipv4.addresses")
+    [[ -d "$T/nm/${a[4]}" ]] || exit 10; cat "$T/nm/${a[4]}/ipv4.addresses" 2> /dev/null || true ;;
+  "-g 802-3-ethernet.mtu")
+    [[ -d "$T/nm/${a[4]}" ]] || exit 10; cat "$T/nm/${a[4]}/802-3-ethernet.mtu" 2> /dev/null || echo 0 ;;
+  "connection add")
+    [[ "${FAKE_NMCLI_RC:-0}" -eq 0 ]] || exit "$FAKE_NMCLI_RC"
+    n="${a[5]}"; mkdir -p "$T/nm/$n"
+    printf '%s' "${a[7]}" > "$T/nm/$n/ifname"; printf '%s' "${a[9]}" > "$T/nm/$n/parent"; printf '%s' "${a[11]}" > "$T/nm/$n/id"
+    set -- "${a[@]:12}"
+    while [[ $# -ge 2 ]]; do printf '%s' "$2" > "$T/nm/$n/$1"; shift 2; done ;;
+  "connection modify")
+    n="${a[2]}"; set -- "${a[@]:3}"
+    while [[ $# -ge 2 ]]; do printf '%s' "$2" > "$T/nm/$n/$1"; shift 2; done ;;
+  "connection up")
+    [[ "${FAKE_NMCLI_UP_RC:-0}" -eq 0 ]] || exit "$FAKE_NMCLI_UP_RC"
+    [[ "${FAKE_NM_DEAD:-}" != 1 ]] || exit 0
+    n="${a[2]}"; s=$(cat "$T/nm/$n/ifname"); p=$(cat "$T/nm/$n/parent")
+    d="$T/links/$s"; mkdir -p "$d"
+    cp "$T/links/$p/mac" "$d/mac"
+    if [[ -s "$T/nm/$n/802-3-ethernet.mtu" ]]; then cp "$T/nm/$n/802-3-ethernet.mtu" "$d/mtu"; else cp "$T/links/$p/mtu" "$d/mtu"; fi
+    printf vlan > "$d/kind"; cp "$T/nm/$n/id" "$d/id"; printf '%s' "$p" > "$d/parent"
+    cat "$T/nm/$n/ipv4.addresses" > "$d/addrs"; echo >> "$d/addrs" ;;
+  *) ;;
+esac
+SHIM
   chmod +x "$T"/bin/*
 }
 
@@ -309,4 +356,103 @@ addrs() { cat "$T/links/$1/addrs"; }
   grep -q '^+ ip link add link eth0 name eth0.113 type vlan id 113' "$T/err"
   grep -q '^+ networkctl reload' "$T/err"
   grep -q "^\[net-vlan-address\] + write $T/net/05-hps-vlan-eth0.113.network" "$T/err"
+}
+
+# --- the stock starter: NetworkManager runs, networkd does not (the same intent, nmcli) -------
+
+@test "nm 1: with networkd not running and NetworkManager active, no networkd file and no networkctl: a vlan profile is made and brought up" {
+  FAKE_MANAGER=nm FAKE_NETWORKCTL_RC=1 run "$SCRIPT" boot 113 10.113.0.153/24 --mtu 9000
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "net-vlan-address: eth0.113 (vlan 113 on eth0) 10.113.0.153/24 mtu 9000: created" ]
+  [ -z "$(ls "$T/net")" ]
+  run ! grep -q '^networkctl' "$SHIM_LOG"
+  grep -qE '^nmcli connection add type vlan con-name hps-vlan-eth0.113 ifname eth0.113 dev eth0 id 113 ipv4.method manual ipv4.addresses 10.113.0.153/24 ' "$SHIM_LOG"
+  grep -q 'ipv6.method disabled' "$SHIM_LOG"
+  grep -q '802-3-ethernet.mtu 9000' "$SHIM_LOG"
+  grep -q 'ipv4.never-default yes' "$SHIM_LOG"
+  grep -q 'connection.autoconnect yes' "$SHIM_LOG"
+  grep -qE '^nmcli -w 20 connection up hps-vlan-eth0.113$' "$SHIM_LOG"
+  [ "$(addrs eth0.113)" = "10.113.0.153/24" ]
+  [ "$(cat "$T/links/eth0.113/mtu")" = 9000 ]
+  [ "$(cat "$T/links/eth0/mtu")" = 9000 ]
+  # NetworkManager made the link: no ip link add
+  run ! grep -q 'link add' "$SHIM_LOG"
+}
+
+@test "nm 2: a second run changes nothing: the profile is the same, nothing is brought up" {
+  FAKE_MANAGER=nm "$SCRIPT" boot 113 10.113.0.153/24 --mtu 9000
+  : > "$SHIM_LOG"
+  FAKE_MANAGER=nm run "$SCRIPT" boot 113 10.113.0.153/24 --mtu 9000
+  [ "$status" -eq 0 ]
+  [[ "${lines[-1]}" == *": unchanged" ]]
+  run ! grep -qE 'connection (add|modify|up)|link add|link set' "$SHIM_LOG"
+}
+
+@test "nm 3: a new address modifies the profile, brings it up, and the old address goes" {
+  FAKE_MANAGER=nm "$SCRIPT" boot 113 10.113.0.153/24 --mtu 9000
+  : > "$SHIM_LOG"
+  FAKE_MANAGER=nm run "$SCRIPT" boot 113 10.113.0.154/24 --mtu 9000
+  [ "$status" -eq 0 ]
+  [[ "${lines[-1]}" == *"10.113.0.154/24 mtu 9000: updated" ]]
+  grep -qE '^nmcli connection modify hps-vlan-eth0.113 ' "$SHIM_LOG"
+  grep -qE 'connection up hps-vlan-eth0.113' "$SHIM_LOG"
+  [ "$(addrs eth0.113)" = "10.113.0.154/24" ]
+  run ! grep -q 'connection add' "$SHIM_LOG"
+}
+
+@test "nm 4: the profile is current but the link lost its address (a link flap): brought up again" {
+  FAKE_MANAGER=nm "$SCRIPT" boot 113 10.113.0.153/24
+  : > "$T/links/eth0.113/addrs"
+  : > "$SHIM_LOG"
+  FAKE_MANAGER=nm run "$SCRIPT" boot 113 10.113.0.153/24
+  [ "$status" -eq 0 ]
+  [[ "${lines[-1]}" == *": reapplied" ]]
+  grep -qE 'connection up hps-vlan-eth0.113' "$SHIM_LOG"
+  run ! grep -q 'connection add' "$SHIM_LOG"
+}
+
+@test "nm 5: NetworkManager that does not apply the address in time is exit 1, naming it" {
+  FAKE_MANAGER=nm FAKE_NM_DEAD=1 run "$SCRIPT" boot 113 10.113.0.153/24
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"NetworkManager did not put 10.113.0.153/24 on eth0.113"* ]]
+  [[ "$output" == *"nmcli connection show hps-vlan-eth0.113"* ]]
+}
+
+@test "nm 6: a failing nmcli is exit 1 and the refusals are the same as on a pinned image" {
+  FAKE_MANAGER=nm FAKE_NMCLI_RC=4 run "$SCRIPT" boot 113 10.113.0.153/24
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"nmcli connection add hps-vlan-eth0.113 exited"* ]]
+  mklink eth0.113 52:54:00:00:01:53 1500 vlan 114 eth0
+  FAKE_MANAGER=nm run "$SCRIPT" boot 113 10.113.0.153/24
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"not vlan 113 on eth0"* ]]
+}
+
+@test "nm 7: the parent is raised to the MTU as on a pinned image" {
+  FAKE_MANAGER=nm run "$SCRIPT" boot 114 10.113.1.153/24 --mtu 9000
+  [ "$status" -eq 0 ]
+  grep -qx 'ip link set dev eth0 mtu 9000' "$SHIM_LOG"
+}
+
+# --- the pinned image is unchanged ---------------------------------------------------------------
+
+@test "pinned 1: networkd running (even with NetworkManager also active) keeps the networkd path: file, networkctl, ip link add, no nmcli" {
+  for m in networkd both; do
+    rm -rf "$T/links/eth0.113" "$T/net"/*
+    : > "$SHIM_LOG"
+    FAKE_MANAGER=$m run "$SCRIPT" boot 113 10.113.0.153/24 --mtu 9000
+    [ "$status" -eq 0 ]
+    [ "${lines[-1]}" = "net-vlan-address: eth0.113 (vlan 113 on eth0) 10.113.0.153/24 mtu 9000: created" ]
+    [ -f "$T/net/05-hps-vlan-eth0.113.network" ]
+    grep -qx 'networkctl reload' "$SHIM_LOG"
+    grep -q 'link add link eth0 name eth0.113' "$SHIM_LOG"
+    run ! grep -q '^nmcli' "$SHIM_LOG"
+  done
+}
+
+@test "pinned 2: no manager known keeps the old path too, and networkctl failing is still exit 1 there" {
+  FAKE_MANAGER=none FAKE_NETWORKCTL_RC=1 run "$SCRIPT" boot 113 10.113.0.153/24
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"networkctl reload exited"* ]]
+  run ! grep -q '^nmcli' "$SHIM_LOG"
 }
