@@ -18,8 +18,15 @@ package HPS::CnhPublish;
 #    "source": {"hps_system_commit": "<rev or unknown>", "pins": [...]},
 #    "files": [{"path", "url", "sha256", "size"}, ...]}
 #   path: where the file goes under /var/lib/hps-ips on the CNH
-#         (hps-system.tar.gz, srv/hps-resources/nixos/..., srv/hps-resources/packages/...)
+#         (hps-system.tar.gz, srv/hps-resources/nixos/..., srv/hps-resources/packages/...,
+#         srv/hps-resources/starter/<os>/<version>/...)
 #   url:  its path under the IPS base URL (packages/..., nixos/...)
+#
+# A starter (--starter <os>/<version>, docs/STARTER.md "A nested IPS with no upstream") adds
+# the parent's synced starter and its package repository, the two sets hps-starter verify
+# checks: starter/<os>/<version>/ and packages/<os>/<version>/, each as the files its own
+# manifest.json records plus manifest.json itself (listed last, as sync writes it last). The
+# sets must verify clean on the parent first. The manifest is unchanged without it.
 #
 # Every pin is verified with HPS::Pins before it is listed (a pin that fails
 # verification is refused); symlinks inside a pin are refused. The firmware
@@ -36,6 +43,7 @@ use File::Find ();
 use File::Path ();
 use POSIX qw(strftime);
 use HPS::Pins;
+use HPS::Starter ();
 
 package HPS::CnhPublish::Error {
     # kind: usage (2), refused (3), notfound (4), failed (1)
@@ -152,6 +160,45 @@ sub package_entry ($self, $rel) {
     return _entry("srv/hps-resources/$rel", $rel, $f);
 }
 
+# starter_entries($spec): manifest entries for the synced starter and the package
+# repository of "<os>/<version>" (the sets hps-starter verify checks). Both must be
+# synced and verify clean, as HPS::Starter->verify reads them. For each set: every file
+# its manifest.json records, then manifest.json itself last (it is the record that the
+# set is complete). A symlink, an unusable name or a recorded file that is not there is
+# refused. Files in the directory the manifest does not record are not carried.
+sub starter_entries ($self, $spec) {
+    _fail('usage', "starter '" . ($spec // '') . "' must be <os>/<version>, for example nixos/26.05")
+        unless defined $spec && $spec =~ m{\A([a-z][a-z0-9]{0,15})/([0-9][0-9A-Za-z.-]{0,31})\z};
+    my ($os, $ver) = ($1, $2);
+    my $st = HPS::Starter->new(resources => $self->{resources});
+    my $rows = eval { $st->verify($os, $ver) };
+    unless ($rows) {
+        my $e = $@;
+        my ($kind, $msg) = ref $e && $e->can('kind') ? ($e->kind, $e->message) : ('failed', "$e");
+        _fail($kind eq 'notfound' ? 'notfound' : 'refused', "starter $spec: hps-starter verify: $msg");
+    }
+    my %have = map { $_->{kind} => $_ } @$rows;
+    for my $k (qw(starter repository)) {
+        _fail('refused', "starter $spec: the $k is not synced on this IPS (hps-starter list); a nested IPS needs both") unless $have{$k};
+    }
+    my @e;
+    for my $k (qw(starter repository)) {
+        my $row = $have{$k};
+        _fail('refused', "starter $spec: the $k does not verify (" . join('; ', @{ $row->{bad} }) . ')') if @{ $row->{bad} };
+        my $sub = $k eq 'starter' ? 'starter' : 'packages';
+        my $dir = "$self->{resources}/$sub/$os/$ver";
+        my $m   = $st->read_manifest($dir);
+        for my $rel ((sort keys %{ $m->{files} }), 'manifest.json') {
+            _fail('refused', "starter $spec: the $k records a file with an unusable name: $rel") unless _check_rel($rel);
+            my $f = "$dir/$rel";
+            _fail('refused', "starter $spec: $sub/$os/$ver/$rel is a symlink") if -l $f;
+            _fail('refused', "starter $spec: $sub/$os/$ver/$rel is not a regular file") unless -f $f;
+            push @e, _entry("srv/hps-resources/$sub/$os/$ver/$rel", "$sub/$os/$ver/$rel", $f);
+        }
+    }
+    return @e;
+}
+
 # image_entries($name): a catalogue image (<resources>/images/<name>.qcow2 and
 # its .sha256), so an inner IPS can run disk-boot workloads (scale test probes,
 # 2026-11-12). The image itself must not be a symlink.
@@ -208,7 +255,7 @@ sub system_tarball ($self) {
     return { path => 'hps-system.tar.gz', url => "packages/cnh/$name", sha256 => $sha, size => -s "$out/$name" };
 }
 
-# publish(pins => [...], packages => [...], images => [...]): writes the tarball
+# publish(pins => [...], packages => [...], images => [...], starters => [...]): writes the tarball
 # and the manifest; returns {sha256, manifest, url, files}. packages defaults to
 # the ctrl-exec tarball and the ctrl-exec API plugins package.
 sub publish ($self, %o) {
@@ -218,6 +265,7 @@ sub publish ($self, %o) {
     for my $p (@pins) {
         _fail('usage', "pin $p given twice") if $seen{$p}++;
     }
+    my @starters = @{ $o{starters} // [] };
     my @packages = @{ $o{packages} // [] };
     @packages = @DEFAULT_PACKAGES unless @packages;
     # Every input is checked before anything is written.
@@ -234,11 +282,20 @@ sub publish ($self, %o) {
         _fail('usage', "image $name given twice") if $im{$name}++;
         push @files, $self->image_entries($name);
     }
+    my %st;
+    my %listed = map { $_->{path} => 1 } @files;
+    for my $spec (@starters) {
+        _fail('usage', "starter $spec given twice") if $st{$spec}++;
+        for my $e ($self->starter_entries($spec)) {
+            _fail('usage', "starter $spec: $e->{path} is also listed by another option") if $listed{ $e->{path} }++;
+            push @files, $e;
+        }
+    }
     unshift @files, $self->system_tarball;
     my $doc = {
         schema     => $SCHEMA,
         created_at => strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($self->{now}->())),
-        source     => { hps_system_commit => $self->_commit, pins => [@pins] },
+        source     => { hps_system_commit => $self->_commit, pins => [@pins], (@starters ? (starters => [@starters]) : ()) },
         files      => \@files,
     };
     my $json = JSON::PP->new->canonical->pretty->encode($doc);

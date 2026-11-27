@@ -262,3 +262,59 @@ What the pool sees: nothing in the boot of the starter creates, wipes or imports
 pool. `hps-storage up` after pairing imports it (never with `-f`, never creating)
 and unlocks it with the key from the IPS, as it does after a pinned boot. The ZFS
 hostid is the same in both modes (derived from the host key MAC).
+
+## A nested IPS with no upstream
+
+An inner IPS (a boot server in a container on a container host, `docs/CONTAINER-HOST.md`)
+is seeded from its parent by the bootstrap manifest. That manifest carries the pins, the
+hps-system tree, the ctrl-exec packages and any catalogue images. It does not carry the
+starter by default, and an inner IPS with no internet upstream cannot `hps-starter sync`
+one. On such an IPS `hps-onboard boot-mode $MAC --starter` stops with "No starter and
+repository for nixos 26.05 on this IPS: nothing synced". The parent can hand it over.
+
+The unit is the one `hps-starter verify` checks: the starter directory
+`starter/<os>/<version>/` and the repository directory `packages/<os>/<version>/`. Each
+is described by its own `manifest.json` (schema `hps-starter/1` and `hps-repo/1`), which
+records every file's size and sha256 and is written last by a sync. `hps-starter` keeps no
+other state for the two sets: no current pointer, no separate record that they are present
+(the OS registry entry of `sync` is not part of what `verify` reads; for NixOS every IPS
+seeds it at start). Carrying the recorded files and the `manifest.json` of each directory is
+therefore the same as a sync leaving them, and nothing is faked on the inner IPS.
+
+On the parent, with the starter synced and the OS and release as `nixos` and `26.05`:
+
+```
+hps-starter verify nixos --release 26.05
+hps-cnh-publish --pin $PIN --starter nixos/26.05
+```
+
+`--starter` is repeatable (`--starter nixos/26.05 --starter alpine/3.24`). For each one the
+parent first runs the same check as `hps-starter verify`; it refuses (exit 3) when the
+starter or the repository is not synced, when a recorded file is missing or differs, and
+when a file is a symlink or has an unusable name. The manifest then lists, per directory,
+the files its `manifest.json` records and `manifest.json` itself, last. Files in the
+directory that the manifest does not record (a leftover from an interrupted sync) are not
+carried. Without `--starter` the manifest is exactly what it was.
+
+On the CNH the same `cnh-ips-bootstrap http://$IPS <manifest sha256>` fetches them. A path
+under `srv/hps-resources/starter/<os>/<version>/` holds a file name only (no deeper
+directory); the repository's files go under `srv/hps-resources/packages/<os>/<version>/`.
+Each file is checked by sha256, one already present and equal is not fetched, and the
+`manifest.json` of a set is fetched only when every file before it arrived: after a failed
+run the set has no manifest (or keeps its old one), so it is never reported complete while
+files are missing, and the next run finishes it. The set is large (the NixOS starter is
+about 550 MiB and its repository a few hundred more); the bootstrap's free-space check
+counts it.
+
+Then, on the inner IPS, through the operator API (`docs/OPERATOR.md`):
+
+```
+hps-op --cred $CRED hps-starter list
+hps-op --cred $CRED hps-starter verify nixos --release 26.05
+```
+
+`hps-starter` is an ips-admin tool open for `list` and `verify` only, so an operator can see
+and check what the inner IPS holds without a shell. `sync` and `add-local`, which fetch or
+write, are not open. A later bootstrap with a newer manifest replaces changed files; it does
+not remove files a newer set no longer names, so the repository may keep an unreferenced
+narinfo or nar until the inner IPS prunes it with its own sync.

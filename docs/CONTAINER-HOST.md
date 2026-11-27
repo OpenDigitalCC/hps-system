@@ -167,13 +167,17 @@ lighttpd already serves as `/packages/cnh/`:
 
 ```
 hps-cnh-publish --pin PIN [--pin PIN ...] [--package packages/REL ...]
+                [--image NAME ...] [--starter OS/VERSION ...]
                 [--resources DIR] [--system DIR]
 ```
 
 Each pin is verified with `HPS::Pins` first (a pin that does not verify, or one
 holding a symlink, is refused) and every regular file under `nixos/<pin>/` is
 listed. `--package` defaults to `packages/ctrl-exec/ctrl-exec-latest.tar.gz`,
-the tarball the IPS installs its dispatcher from. Last line:
+the tarball the IPS installs its dispatcher from. `--starter OS/VERSION` (repeatable)
+adds the parent's synced starter and its package repository, for an inner IPS with no
+upstream of its own: the files `hps-starter verify` checks, refused unless that verify is
+clean on the parent (`docs/STARTER.md`, "A nested IPS with no upstream"). Last line:
 `MANIFEST <sha256> <url path> files=<n>`.
 
 Schema `hps-cnh-manifest/1` (canonical JSON):
@@ -194,9 +198,15 @@ Schema `hps-cnh-manifest/1` (canonical JSON):
 }
 ```
 
+With `--starter nixos/26.05` the manifest also lists `srv/hps-resources/starter/nixos/26.05/<file>`
+(url `starter/nixos/26.05/<file>`) and `srv/hps-resources/packages/nixos/26.05/<file>` for every
+file of the two sets, each set's `manifest.json` last, and `source` gains
+`"starters": ["nixos/26.05"]`. Without the option neither appears.
+
 `path`
 :   where the file goes under `/var/lib/hps-ips`: `hps-system.tar.gz` or a path
-    under `srv/hps-resources/nixos/` or `srv/hps-resources/packages/`, no `.`,
+    under `srv/hps-resources/nixos/`, `srv/hps-resources/packages/`,
+    `srv/hps-resources/images/` or `srv/hps-resources/starter/<os>/<version>/<file>`, no `.`,
     `..` or empty component. Nothing else (no `hps-config`, no keys).
 
 `url`

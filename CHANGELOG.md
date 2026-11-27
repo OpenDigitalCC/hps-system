@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Starter for a nested IPS with no upstream (2026-11-27)
+
+- **Added** `hps-cnh-publish --starter OS/VERSION` (repeatable): the manifest also carries the parent's synced
+  starter (`starter/<os>/<version>/`) and its package repository (`packages/<os>/<version>/`), the files each
+  `manifest.json` records and the `manifest.json` itself, last. It is refused (exit 3) unless the parent's own
+  `hps-starter verify` of both is clean. Without the option the manifest is unchanged.
+- **Changed** `cnh-ips-bootstrap` accepts `srv/hps-resources/starter/<os>/<version>/<file>` (same sha256, traversal
+  and subtree checks as before) and fetches a set's `manifest.json` only when every file before it arrived, so
+  the inner IPS's `hps-starter verify` passes after the bootstrap and never sees a half set called complete.
+- **Added** the ips-admin tool `hps-starter`, open for `list` and `verify` only (`hps-op --cred FILE hps-starter
+  verify nixos --release 26.05`); not `sync` or `add-local`. `docs/STARTER.md` "A nested IPS with no upstream".
+
 ## DHCP guard (2026-11-26)
 
 - **Added** `hps-dhcp-guard` (supervisor program, `probe`, `status`, `loop`; `docs/DHCP-GUARD.md`): a probe every

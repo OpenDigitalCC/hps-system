@@ -16,6 +16,7 @@ sub usage {
     print STDERR <<'USAGE';
 Usage:
   hps-cnh-publish --pin PIN [--pin PIN ...] [--package packages/REL ...] [--image NAME ...]
+                  [--starter OS/VERSION ...]
                   [--resources DIR] [--system DIR]
   hps-cnh-publish --source-only [--resources DIR] [--system DIR]
 Writes into <resources>/packages/cnh/ (served as http://<ips>/packages/cnh/):
@@ -25,8 +26,16 @@ Writes into <resources>/packages/cnh/ (served as http://<ips>/packages/cnh/):
                               first), each --package (default
                               packages/ctrl-exec/ctrl-exec-latest.tar.gz and
                               ctrl-exec-api-plugins-latest.deb) and each
-                              --image (images/NAME.qcow2 and NAME.sha256)
+                              --image (images/NAME.qcow2 and NAME.sha256) and each
+                              --starter (below)
   latest                      the newest manifest's sha256
+--starter OS/VERSION (for example nixos/26.05) adds this IPS's synced starter
+(starter/OS/VERSION/) and its package repository (packages/OS/VERSION/): the
+files each manifest.json records, then manifest.json itself, so the nested IPS's
+own hps-starter verify passes after cnh-ips-bootstrap with nothing else run. Both
+sets must be synced and `hps-starter verify OS --release VERSION` must be clean
+here, or it is refused (3). A nested IPS with no upstream needs this
+(docs/STARTER.md). Without it the manifest is as it always was.
 Prints the manifest sha256 last:  MANIFEST <sha256> <url path> files=<n>
 On the CNH:  cnh-ips-bootstrap http://<this ips> <sha256>
 --source-only writes the tarball alone (no manifest; latest is left as it is)
@@ -40,14 +49,14 @@ USAGE
 
 sub main {
     my @argv = @_;
-    my (@pins, @packages, @images, $resources, $system, $help, $source_only);
-    GetOptionsFromArray(\@argv, 'pin=s' => \@pins, 'package=s' => \@packages, 'image=s' => \@images,
+    my (@pins, @packages, @images, @starters, $resources, $system, $help, $source_only);
+    GetOptionsFromArray(\@argv, 'pin=s' => \@pins, 'package=s' => \@packages, 'image=s' => \@images, 'starter=s' => \@starters,
         'resources=s' => \$resources, 'system=s' => \$system, 'source-only' => \$source_only,
         'help|h' => \$help) or return usage();
     if ($help) { usage(); return 0 }
     return usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     if ($source_only) {
-        return usage('--source-only takes no --pin, --package or --image') if @pins || @packages || @images;
+        return usage('--source-only takes no --pin, --package, --image or --starter') if @pins || @packages || @images || @starters;
         my $e = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->system_tarball };
         if ($e) {
             print "SOURCE $e->{sha256} $e->{url}\n";
@@ -58,7 +67,7 @@ sub main {
     return usage('at least one --pin is required') unless @pins;
     my $r = eval {
         HPS::CnhPublish->new(resources => $resources, system => $system)
-            ->publish(pins => \@pins, packages => \@packages, images => \@images);
+            ->publish(pins => \@pins, packages => \@packages, images => \@images, starters => \@starters);
     };
     if ($r) {
         print "manifest: $r->{manifest}\n";

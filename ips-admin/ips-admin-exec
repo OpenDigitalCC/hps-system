@@ -17,7 +17,7 @@
 #      space, quote or newline ever passes, and no argument can name a file. At
 #      most 64 arguments;
 #   3. a few tools are narrowed to their safe subcommands (hps-bmc: status,
-#      list, set, select; hps-monitor: run; hps-log: host, ips, events, audit, attention; hps-metrics:
+#      list, set, select; hps-starter: list, verify; hps-monitor: run; hps-log: host, ips, events, audit, attention; hps-metrics:
 #      last, series; hps-issues: list, show, open, resolve, note, retry);
 #   4. the tool runs from an empty private directory, as root (the agent's
 #      user), with the HPS paths from hps.conf. Its stdin is /dev/null, except
@@ -116,6 +116,13 @@ case "$TOOL" in
     case "${1:-}" in
       resolve | note | open) ;;
       *) refuse "hps-issues-input: only resolve, note and open take a text from the input" ;;
+    esac ;;
+  hps-starter)
+    # Read-only: what is synced and whether it verifies. Not sync (it fetches), not add-local.
+    BIN=hps-starter
+    case "${1:-}" in
+      list | verify) ;;
+      *) refuse "hps-starter: only list and verify are open to ips-admin" ;;
     esac ;;
   hps-monitor)
     BIN=hps-monitor

@@ -573,7 +573,7 @@ Tools it runs: `hps-onboard`, `hps-cluster-config`, `hps-cluster-config-apply`,
 `hps-bmc`, `hps-bmc-credential`, `hps-node`, `hps-storage`, `hps-workload`,
 `hps-workload-define`, `hps-pins`, `hps-ips-check`, `hps-osvc`, `hps-monitor`,
 `ips-syslog-forward`, `hps-repo`, `hps-log`, `hps-metrics`, `hps-issues`,
-`hps-issues-input`.
+`hps-issues-input`, `hps-starter` (`list` and `verify` only).
 
 `hps-run`
 : The node-script runner (`scripts/hps-run.sh`) that the tools use to reach a

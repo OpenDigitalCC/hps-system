@@ -28,8 +28,16 @@
 # the rest; run it again to resume.
 #
 # Paths are limited to hps-system.tar.gz and srv/hps-resources/{nixos,packages,images}/
-# ...; urls to a plain relative path. Anything else refuses the whole manifest
-# before the first download.
+# ... and srv/hps-resources/starter/<os>/<version>/<file> (the parent's synced starter,
+# hps-cnh-publish --starter; its repository is under packages/<os>/<version>/);
+# urls to a plain relative path. Anything else refuses the whole manifest before
+# the first download.
+#
+# A starter set ends with its manifest.json, which hps-starter reads as the record that
+# the set is complete. It is fetched only when every file before it in this run is in
+# place: after a failure the earlier files are kept, the manifest is not touched, and the
+# next run completes the set. Nothing else is written for the starter: the files carried
+# are the ones a sync leaves, so the inner IPS's own `hps-starter verify` passes.
 #
 # /var/lib/hps-ips must be mounted (the CNH disk), read from PID 1's mount
 # table (findmnt -N 1): under the ctrl-exec executor this script's own table is
@@ -160,7 +168,12 @@ fetch_manifest() {
 valid_path() {
   local p=$1 seg
   [[ "$p" == hps-system.tar.gz ]] && return 0
-  [[ "$p" =~ ^srv/hps-resources/(nixos|packages|images)/[A-Za-z0-9_.+/-]+$ ]] || return 1
+  if [[ "$p" == srv/hps-resources/starter/* ]]; then
+    # exactly starter/<os>/<version>/<file>, as hps-starter lays it out
+    [[ "$p" =~ ^srv/hps-resources/starter/[a-z][a-z0-9]{0,15}/[0-9][0-9A-Za-z.-]{0,31}/[A-Za-z0-9_][A-Za-z0-9_.+-]*$ ]] || return 1
+  else
+    [[ "$p" =~ ^srv/hps-resources/(nixos|packages|images)/[A-Za-z0-9_.+/-]+$ ]] || return 1
+  fi
   [[ "$p" != */ && "$p" != *//* ]] || return 1
   for seg in ${p//\// }; do
     [[ "$seg" != . && "$seg" != .. ]] || return 1
@@ -189,7 +202,7 @@ read_manifest() {
     || refuse "a manifest entry lacks path, url, sha256 or size"
   rows=$(run jq -r '.files[] | [.path, .url, .sha256, (.size | tostring)] | @tsv' "$MANIFEST")
   while IFS=$'\t' read -r path url sha size; do
-    valid_path "$path" || refuse "manifest path '$path' is outside hps-system.tar.gz and srv/hps-resources/{nixos,packages,images}/"
+    valid_path "$path" || refuse "manifest path '$path' is outside hps-system.tar.gz and srv/hps-resources/{nixos,packages,images}/ and srv/hps-resources/starter/<os>/<version>/"
     valid_url "$url" || refuse "manifest url '$url' is not a plain relative path"
     [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || refuse "manifest sha256 of '$path' is not 64 hex digits"
     [[ "$size" =~ ^[0-9]+$ ]] || refuse "manifest size of '$path' is not a whole number"
@@ -200,6 +213,12 @@ read_manifest() {
   N_FILES=${#ENTRIES[@]}
   grep -q $'^hps-system.tar.gz\t' <(printf '%s\n' "${ENTRIES[@]}") || refuse "manifest has no hps-system.tar.gz"
   log "manifest $SUM: $N_FILES files"
+}
+
+# set_record <path>: true for the manifest.json that closes a starter or repository
+# set (starter/<os>/<ver>/manifest.json, packages/<os>/<ver>/manifest.json).
+set_record() {
+  [[ "$1" =~ ^srv/hps-resources/(starter|packages)/[a-z][a-z0-9]{0,15}/[0-9][0-9A-Za-z.-]{0,31}/manifest\.json$ ]]
 }
 
 # fetch_entry <path> <url> <sha256> <size>
@@ -324,6 +343,11 @@ main() {
   check_space
   for e in "${ENTRIES[@]}"; do
     IFS=$'\t' read -r path url sha size <<< "$e"
+    if set_record "$path" && [[ $N_FAILED -gt 0 ]]; then
+      log "FAILED $path: not fetched, an earlier file of the run did not arrive (the set stays incomplete until a run succeeds)"
+      N_FAILED=$((N_FAILED + 1))
+      continue
+    fi
     fetch_entry "$path" "$url" "$sha" "$size"
   done
   if [[ $N_FAILED -gt 0 ]]; then
