@@ -592,11 +592,12 @@ The other networks' bridges
 
 Console
 : The starter line has the pinned line's set, `console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8`,
-  in that order (the last is `/dev/console`, as on the pinned images, which nested nodes already run
-  with; a port that does not exist is ignored by the kernel). systemd's getty generator starts a getty
-  on each serial console that is active, so ttyS1 (the DL360's iLO serial port) gets one where it exists.
-  A VM with one serial port needs `ttyS0` last: the host key `boot_console` (`docs/STARTER.md` "Seeing a
-  starter boot") moves the named port to the end; with the key unset the line is as above.
+  in that order (as on the pinned images, which nested nodes already run with). systemd's getty generator
+  starts a getty on each serial console that is active, so ttyS1 (the DL360's iLO serial port) gets one where
+  it exists. The kernel has one serial console and it follows the first `console=ttyS` word. A VM with one
+  serial port names it with the host key `boot_console` (`docs/STARTER.md` "Seeing a starter boot"): the
+  line then carries exactly one serial console, `console=tty0 console=<port>,115200n8`; with the key unset
+  the line is as above.
 
 Alpine
 : No bridge. `lib/starter/alpine.caps` lacks `boot_bridge`, the Alpine adapter's `boot_bridge_up` says so,

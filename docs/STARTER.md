@@ -212,8 +212,9 @@ run before the node's log is forwarded to the IPS, and a boot that stalls report
 them visible: the serial console of the node, and progress reports that the node sends to the IPS as it goes.
 
 The console
-: The kernel line ends its `console=` list with `console=ttyS1,115200n8`, the DL360's iLO serial port, and the
-  last `console=` is `/dev/console`, where init writes. A VM that has one serial port, `ttyS0` (the one whose log
+: The kernel line carries `console=ttyS0,115200n8 console=ttyS1,115200n8`, and `ttyS1` is the DL360's iLO
+  serial port; the kernel binds its serial console to the first of them, `ttyS0`, and the last `console=`
+  is `/dev/console`, where init writes. A VM that has one serial port, `ttyS0` (the one whose log
   `hps-workload console` and `hps-workload report` read), has no `ttyS1`, so init's own lines go nowhere it
   can be read. The host key `boot_console` names the port that carries the console:
 
@@ -224,12 +225,17 @@ The console
   Allowed values are `ttyS0`, `ttyS1`, `ttyS2` and `ttyS3`, nothing else (the value goes into a kernel
   command line, so it is checked when it is set and again when the line is made; a value that is not one of
   the four is left off and the IPS log says `host key boot_console '...' is not ttyS0 to ttyS3: ignored`).
-  The baud rate is the line's own, `115200n8`. With `ttyS0` the starter line is
-  `console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8`: the same ports, `ttyS0` last. With the key
-  unset the line is what it always was, so a DL360 is not affected, and `ttyS1` gives the unset line. The key
-  is read when the IPS issues the boot script: reboot the node. A pinned image's line gets the same key
-  (its own `console=` set comes from the image; the named port is added after it, and the kernel makes a
-  console named twice the later, preferred one).
+  The baud rate is the line's own, `115200n8`. The kernel has ONE serial console and it follows the FIRST
+  `console=ttyS` word of the line (a later one does not move it), so a named port is the only one on the
+  line: with `ttyS0` the starter line carries `console=tty0 console=ttyS0,115200n8`, with `ttyS1`
+  `console=tty0 console=ttyS1,115200n8`. With the key unset the line is what it always was
+  (`console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8`), so a DL360, which has no key, is not
+  affected. The key is read when the IPS issues the boot script: reboot the node. A pinned image's line gets
+  the same key: the image's own `console=ttyS` words are taken out of its command line and the named port
+  is added last, so it is the only serial console there too. A key set to `ttyS0` on a starter once gave
+  `console=ttyS1 ... console=ttyS0` and left the console on the missing `ttyS1` (the serial getty looped on
+  it); that order is gone. Not yet shown on a starter boot: the line is generated and tested, the effect on
+  a node is not.
 
 The progress reports
 : Whatever the console, each step of the bundle's init tells the IPS when it starts and when it ends, and

@@ -3,8 +3,9 @@
 # The host key boot_console (docs/STARTER.md "Seeing a starter boot"): which serial port
 # carries /dev/console on a netboot. With the key unset both kernel lines are what they
 # were before the key existed (the literals below were taken from the code before the
-# change); with it set the starter line ends its console= list with that port and the
-# pinned line gets it added last; a value of any other shape never reaches a line.
+# change); with it set, both lines carry exactly ONE serial console, the named port, last
+# (the kernel binds its serial console to the first console=ttyS word, so a second one
+# does not move it); a value of any other shape never reaches a line.
 
 setup() {
   TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p3-306.XXXXXX")"
@@ -48,30 +49,69 @@ teardown() {
   [ "${lines[2]}" = "boot" ]
 }
 
-@test "key set to ttyS0: the starter's last console, /dev/console, is ttyS0" {
+@test "key set to ttyS0: the starter line has one serial console, ttyS0" {
   p1_50_host "$MAC" boot_console ttyS0
   run nixos_starter_boot_lines "$MAC" 26.05
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "$STARTER_HEAD console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8 $STARTER_TAIL" ]
+  [ "${lines[0]}" = "$STARTER_HEAD console=tty0 console=ttyS0,115200n8 $STARTER_TAIL" ]
 }
 
-@test "key set to ttyS1: the starter line is the unset line (ttyS1 is already last)" {
+@test "key set to ttyS1: the starter line has one serial console, ttyS1" {
   p1_50_host "$MAC" boot_console ttyS1
   run nixos_starter_boot_lines "$MAC" 26.05
-  [ "${lines[0]}" = "$STARTER_HEAD console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 $STARTER_TAIL" ]
+  [ "${lines[0]}" = "$STARTER_HEAD console=tty0 console=ttyS1,115200n8 $STARTER_TAIL" ]
 }
 
-@test "key set to ttyS2: it is added after the other two" {
+@test "key set to ttyS2: the starter line has one serial console, ttyS2" {
   p1_50_host "$MAC" boot_console ttyS2
   run nixos_starter_boot_lines "$MAC" 26.05
-  [ "${lines[0]}" = "$STARTER_HEAD console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 console=ttyS2,115200n8 $STARTER_TAIL" ]
+  [ "${lines[0]}" = "$STARTER_HEAD console=tty0 console=ttyS2,115200n8 $STARTER_TAIL" ]
 }
 
-@test "key set: the pinned line gets the port added after the image's own console, nothing else changes" {
+@test "key set, each port: exactly one console=ttyS word on either line, and it is the named port" {
+  local port n
+  for port in ttyS0 ttyS1 ttyS2 ttyS3; do
+    p1_50_host "$MAC" boot_console "$port"
+    printf '{"cmdline":"console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 nohibernate","init":"/nix/store/abc-system/init"}\n' > "$TEST_DIR/res/nixos/hostpin/node-base/boot.json"
+    run nixos_starter_boot_lines "$MAC" 26.05
+    n="$(printf '%s\n' "${lines[0]}" | grep -o ' console=ttyS[0-9][^ ]*' | wc -l)"
+    [ "$n" -eq 1 ]
+    [[ "${lines[0]}" == *" console=tty0 console=${port},115200n8 "* ]]
+    run nixos_boot_lines "$MAC" node-base
+    n="$(printf '%s\n' "${lines[0]}" | grep -o ' console=ttyS[0-9][^ ]*' | wc -l)"
+    [ "$n" -eq 1 ]
+    [[ "${lines[0]}" == *" console=${port},115200n8" ]]
+    [[ "${lines[0]}" == *" console=tty0 "* ]]
+  done
+}
+
+@test "key unset: the pinned line keeps the image's own two serial consoles, byte for byte" {
+  printf '{"cmdline":"console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 nohibernate","init":"/nix/store/abc-system/init"}\n' > "$TEST_DIR/res/nixos/hostpin/node-base/boot.json"
+  run nixos_boot_lines "$MAC" node-base
+  [ "${lines[0]}" = "kernel http://10.0.0.1/nixos/hostpin/node-base/bzImage console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 nohibernate init=/nix/store/abc-system/init hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:01 hps.profile=node-base hps.pin=hostpin" ]
+}
+
+@test "key set: the pinned line loses the image's console=ttyS words and gets the port last, nothing else moves" {
+  printf '{"cmdline":"console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 nohibernate","init":"/nix/store/abc-system/init"}\n' > "$TEST_DIR/res/nixos/hostpin/node-base/boot.json"
+  p1_50_host "$MAC" boot_console ttyS1
+  run nixos_boot_lines "$MAC" node-base
+  [ "${lines[0]}" = "kernel http://10.0.0.1/nixos/hostpin/node-base/bzImage console=tty0 nohibernate init=/nix/store/abc-system/init hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:01 hps.profile=node-base hps.pin=hostpin console=ttyS1,115200n8" ]
+}
+
+@test "key set to ttyS0: the pinned line (image cmdline console=ttyS0 only) is the image's word moved last" {
   p1_50_host "$MAC" boot_console ttyS0
   run nixos_boot_lines "$MAC" node-base
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "$PINNED_OLD console=ttyS0,115200n8" ]
+  [ "${lines[0]}" = "kernel http://10.0.0.1/nixos/hostpin/node-base/bzImage init=/nix/store/abc-system/init hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:01 hps.profile=node-base hps.pin=hostpin console=ttyS0,115200n8" ]
+}
+
+@test "nixos_drop_serial_consoles takes out console=ttyS words only, and leaves the rest in place" {
+  run nixos_drop_serial_consoles "a console=tty0 console=ttyS0,115200n8 b=\"x  y\" console=ttyS1 c"
+  [ "$output" = "a console=tty0 b=\"x  y\" c" ]
+  run nixos_drop_serial_consoles "console=ttyS0"
+  [ "$output" = "" ]
+  run nixos_drop_serial_consoles "xconsole=ttyS0 console=ttyS0x"
+  [ "$output" = "xconsole=ttyS0" ]
 }
 
 @test "the console follows hps.bridge on the pinned line and nothing follows it" {
@@ -108,9 +148,11 @@ teardown() {
   [ "$output" = 0 ]
 }
 
-@test "nixos_starter_console_args: no argument is the pinned images' set; a named port is last" {
+@test "nixos_starter_console_args: no argument is the pinned images' set; a named port is the only serial console" {
   run nixos_starter_console_args
   [ "$output" = "console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8" ]
   run nixos_starter_console_args ttyS0
-  [ "$output" = "console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8" ]
+  [ "$output" = "console=tty0 console=ttyS0,115200n8" ]
+  run nixos_starter_console_args ttyS1
+  [ "$output" = "console=tty0 console=ttyS1,115200n8" ]
 }

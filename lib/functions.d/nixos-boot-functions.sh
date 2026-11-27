@@ -177,14 +177,16 @@ nixos_boot_lines() {
   if [[ "$bridge" =~ ^br-[a-z0-9-]{1,12}$ ]]; then
     args="${args} hps.bridge=${bridge}"
   fi
-  # Console port (host key boot_console): the image's own console= set is in its
-  # cmdline (ttyS1 last, the DL360's iLO port, which is /dev/console); a port named
-  # here is added after it. The kernel takes a console named twice as one and makes
-  # the later one the preferred, so the named port becomes /dev/console. Nothing is
-  # added when the key is unset.
+  # Console port (host key boot_console): the kernel has ONE serial console, and
+  # it follows the FIRST console=ttyS word of the line; a later one does not
+  # re-bind it, named twice or not. The image's own console=ttyS words (ttyS0,
+  # then ttyS1, the DL360's iLO port) are therefore taken out and the named port
+  # is put last: it is then the only serial console and /dev/console. Nothing
+  # changes when the key is unset: the image's own set stays as it is.
   local console_port
   console_port="$(nixos_boot_console "$mac")"
   if [[ -n "$console_port" ]]; then
+    args="$(nixos_drop_serial_consoles "$args")"
     args="${args} console=${console_port},115200n8"
   fi
   # Builder image only: the cluster key egress_proxy (http://<host>:<port>)
@@ -346,22 +348,32 @@ nixos_boot_console() {
   return 0
 }
 
+# nixos_drop_serial_consoles <args>
+# The argument string without its console=ttyS words (any baud), every other word
+# untouched and in place; console=tty0 stays. Prints the string.
+nixos_drop_serial_consoles() {
+  local pad=" ${1:-} "
+  while [[ "$pad" =~ ^(.*)\ console=ttyS[^\ ]*(\ .*)$ ]]; do
+    pad="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+  done
+  pad="${pad# }"
+  printf '%s\n' "${pad% }"
+}
+
 # nixos_starter_console_args [ttyS<n>]
 # The console arguments of a starter line. With no argument the set the pinned
 # images carry, byte for byte: console=tty0 console=ttyS0,115200n8
-# console=ttyS1,115200n8. The last console= is /dev/console, where init writes,
-# so a named port is moved to the end of that set (ttyS1 is already last, so
-# naming it changes nothing) and a port outside it is added at the end.
+# console=ttyS1,115200n8. With a port named, exactly one serial console: that port.
+# The kernel has one serial console and it follows the FIRST console=ttyS word, so
+# a line that names the wanted port after ttyS0 or ttyS1 leaves /dev/console on the
+# first one (a one-port VM has no ttyS1: the serial getty loops on it).
 nixos_starter_console_args() {
-  local want="${1:-}" p out="console=tty0"
+  local want="${1:-}"
   if [[ -z "$want" ]]; then
     printf '%s\n' "console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8"
     return 0
   fi
-  for p in ttyS0 ttyS1; do
-    [[ "$p" == "$want" ]] || out="${out} console=${p},115200n8"
-  done
-  printf '%s\n' "${out} console=${want},115200n8"
+  printf '%s\n' "console=tty0 console=${want},115200n8"
 }
 
 # nixos_starter_boot_lines <mac> <version>

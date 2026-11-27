@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## boot_console: one serial console, the named port (2026-11-27)
+
+- **Fixed** the kernel line that `boot_console` produces. The kernel has one serial console and it follows the first
+  `console=ttyS` word, not the last. With `boot_console=ttyS0` the starter line was `console=tty0 console=ttyS1,115200n8
+  console=ttyS0,115200n8`, which left /dev/console and the serial getty on `ttyS1`, a port a one-port VM does not have
+  (the node's journal showed `Started Serial Getty on ttyS1` looping and no `ttyS0` getty). With a port named, the starter
+  line now carries exactly `console=tty0 console=<port>,115200n8`, and a pinned line has the image's own `console=ttyS` words
+  taken out and the port added last, so it too has one serial console. With the key unset both lines are byte for byte what
+  they were (the DL360 has no key). The earlier entry below, which says the later console wins, is superseded by this one.
+  Unproven on a node: one starter boot with the key set is the check (`Started Serial Getty on ttyS0`, no `ttyS1` getty,
+  the console log shows init's output).
+
 ## hps-onboard reservations (2026-11-27)
 
 - **Added** `hps-onboard reservations [--json]`: read only, the DHCP reservations the boot server generated
