@@ -369,6 +369,17 @@ sub fleet2 {    # plain guests, two boot servers (zips, zaps), nodes on each, a 
     like($r->{detail}, qr/IPS not ready: dhcp/, 'the reason is carried');
     is($r->{waited}, 20, 'waited the bound');
 
+    # waited is the time by the clock: the looks themselves take time (a node call), not only the sleeps
+    {
+        my ($t, $n, $slept) = (1000, 0, 0);
+        my $w = HPS::Workload::BootServer::wait_ready($wl, 'zips', wait => 600, settle => 90, interval => 5,
+            now => sub { $t }, sleep => sub { $t += $_[0]; $slept += $_[0] },
+            probe => sub { $t += 12; return ++$n >= 3 ? { ready => 1, signal => 'node script', detail => 'x' } : { ready => 0, signal => 'none', detail => 'y' } });
+        ok($w->{ready}, 'slow looks: ready at the third');
+        is($slept, 10, 'two sleeps of 5 s between three looks');
+        is($w->{waited}, 46, 'waited counts the three looks of 12 s and the 10 s slept, not the sleeps alone');
+    }
+
     # an older image: ctrl-exec refuses the unknown script; the node answers ctrl-exec
     $f->{ce}{out}{'cnh-ips-status'} = '';
     $f->{ce}{err}{'cnh-ips-status'} = "script 'cnh-ips-status' is not allowed\n";

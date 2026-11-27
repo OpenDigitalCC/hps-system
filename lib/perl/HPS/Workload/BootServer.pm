@@ -195,7 +195,12 @@ sub wait_ready ($wl, $spec, %o) {
         $sleep->($nap);
         $slept += $nap;
     }
-    return { %$r, spec => $spec, key => $info->{key} // $spec, label => $info->{host_label}, waited => $slept, polls => $polls, wait => $wait, warnings => $warn };
+    # waited is the time by the clock, which includes what the looks themselves took (a node call can
+    # take many seconds: lab 2026-11-27, 59 s by the clock was reported as the 15 s slept); never less
+    # than the time slept, for a clock that does not move.
+    my $elapsed = $now->() - $t0;
+    my $waited = $elapsed > $slept ? $elapsed : $slept;
+    return { %$r, spec => $spec, key => $info->{key} // $spec, label => $info->{host_label}, waited => $waited, polls => $polls, wait => $wait, warnings => $warn };
 }
 
 # gate($wl, $workload, $vm, %o): for hps-workload start: wait for the boot server of every VM that is
