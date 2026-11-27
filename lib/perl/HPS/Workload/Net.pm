@@ -326,15 +326,53 @@ sub note_for ($code) {
 # time (the whole new definition goes through the one validator), nothing else of
 # the definition or the record changes, and no VM is touched. A value of "none"
 # removes the field. Returns {name, changes => [{field, was, now}], dry_run, notes}.
+#
+# Per-VM fields (--vm <vm>, one VM of the workload, the only one when it has a single
+# VM): provides_network (on, off) and priority (1-5), each written to that VM's entry
+# of the stored definition only and checked by the same validator. provides_network is
+# kept in step in the record (HPS::Workload::Autostart reads either); priority is not in
+# the record. Nothing on a node changes: provides_network takes effect at the next
+# autostart, priority when the VM is next started (vm-start --priority).
 sub set_net ($wl, $name, %a) {
     my %want;
     for my $k (qw(flavour egress dns)) { $want{$k} = $a{$k} if exists $a{$k} }
-    die HPS::Keysafe::Error->new('usage', 'set needs at least one of --flavour, --egress, --dns') unless %want;
+    my %vmwant;
+    for my $k (qw(provides_network priority)) { $vmwant{$k} = $a{$k} if exists $a{$k} }
+    die HPS::Keysafe::Error->new('usage', 'set needs at least one of --flavour, --egress, --dns, --provides-network, --priority') unless %want || %vmwant;
+    die HPS::Keysafe::Error->new('usage', '--vm needs --provides-network or --priority') if defined $a{vm} && !%vmwant;
+    if (exists $vmwant{provides_network} && (!defined $vmwant{provides_network} || $vmwant{provides_network} !~ /\A(?:on|off)\z/)) {
+        die HPS::Keysafe::Error->new('usage', '--provides-network is on or off');
+    }
+    if (exists $vmwant{priority} && (!defined $vmwant{priority} || $vmwant{priority} !~ /\A[1-5]\z/)) {
+        die HPS::Keysafe::Error->new('usage', '--priority is a number 1 to 5');
+    }
     my $path = $wl->definition_path($name);
     my (undef, $old) = $wl->_read_definition($name);
     my $raw = eval { JSON::PP->new->utf8->decode($old) };
     die HPS::Keysafe::Error->new('refused', "$path is not a JSON object; put the definition right first (hps-workload define $name --replace)") unless ref $raw eq 'HASH';
     my @changes;
+    my $vmname;
+    if (%vmwant) {
+        my @vms = ref $raw->{vms} eq 'ARRAY' ? @{ $raw->{vms} } : ();
+        if (defined $a{vm}) {
+            my ($v) = grep { ref $_ eq 'HASH' && ($_->{name} // '') eq $a{vm} } @vms;
+            die HPS::Keysafe::Error->new('refused', "workload '$name' has no VM '$a{vm}'") unless $v;
+            $vmname = $a{vm};
+        }
+        elsif (@vms == 1 && ref $vms[0] eq 'HASH' && defined $vms[0]{name}) { $vmname = $vms[0]{name} }
+        else { die HPS::Keysafe::Error->new('usage', "workload '$name' has " . scalar(@vms) . ' VMs: --vm <vm> says which') }
+        my ($v) = grep { ref $_ eq 'HASH' && ($_->{name} // '') eq $vmname } @vms;
+        for my $k (qw(provides_network priority)) {
+            next unless exists $vmwant{$k};
+            my $j = JSON::PP->new->canonical;
+            my $was = $v->{$k};
+            my $now = $k eq 'priority' ? $vmwant{$k} + 0 : $vmwant{$k} eq 'on' ? JSON::PP::true : undef;
+            if (defined $now) { $v->{$k} = $now } else { delete $v->{$k} }
+            my ($x, $y) = (defined $was ? $j->encode($was) : 'null', defined $now ? $j->encode($now) : 'null');
+            $x = 'null' if $k eq 'provides_network' && $x eq 'false';
+            push @changes, { field => "$k of VM $vmname", was => $was, now => $now, vm => $vmname, key => $k } if $x ne $y;
+        }
+    }
     for my $k (qw(flavour egress dns)) {
         next unless exists $want{$k};
         my $v = $want{$k};
@@ -346,12 +384,23 @@ sub set_net ($wl, $name, %a) {
         push @changes, { field => $k, was => $was, now => $v } if $x ne $y;
     }
     my $text = JSON::PP->new->utf8->canonical->pretty->encode($raw);
-    $wl->_checked($name, $text, "$path with the new network fields");    # dies, naming the field
+    $wl->_checked($name, $text, "$path with the new fields");    # dies, naming the field
     my $out = { name => $name, changes => \@changes, dry_run => $a{dry_run} ? 1 : 0, notes => [] };
     return $out if $a{dry_run} || !@changes;
     $wl->_write_definition($name, $path, $text, 1);
     $wl->_event('notice', $name, 'done', "set $name: " . join(', ', map { $_->{field} } @changes) . " by $wl->{by}");
-    push @{ $out->{notes} }, note_for(sub { refresh($wl) }) if $wl->record($name);
+    for my $c (grep { $_->{key} && $_->{key} eq 'provides_network' } @changes) {
+        $wl->_rec_update($name, sub ($rec) {
+            my $rv = ref $rec->{vms} eq 'HASH' ? $rec->{vms}{ $c->{vm} } : undef;
+            return unless ref $rv eq 'HASH';
+            if (defined $c->{now}) { $rv->{provides_network} = JSON::PP::true } else { delete $rv->{provides_network} }
+        });
+    }
+    push @{ $out->{notes} }, 'provides_network takes effect at the next autostart of the host (hps-workload autostart)'
+        if grep { ($_->{key} // '') eq 'provides_network' } @changes;
+    push @{ $out->{notes} }, 'priority reaches the node when the VM is next started (vm-start --priority writes /run/hps/guests/<vm>); a running guest keeps its old stop order until then, hps-workload start <name> --vm <vm> on it rewrites it without restarting it'
+        if grep { ($_->{key} // '') eq 'priority' } @changes;
+    push @{ $out->{notes} }, note_for(sub { refresh($wl) }) if $wl->record($name) && grep { !$_->{key} } @changes;
     return $out;
 }
 

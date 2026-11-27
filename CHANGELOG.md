@@ -38,6 +38,10 @@ capabilities and removals are called out explicitly.
 - **Added** VM flag `provides_network` (definition and record, default false) and a place for it in the autostart order: nodes and
   storage providers, then network providers (routers), then class 1 to 4. A router declared in its definition is started before
   the ordinary guests; an existing workload needs the flag in its definition (docs/WORKLOADS.md).
+- **Added** `hps-workload set <name> [--vm <vm>] [--provides-network on|off] [--priority 1-5]`: marks a router and sets a VM's
+  priority in the stored definition of an existing workload (define --replace refuses while it exists), checked as define
+  checks it, nothing on a node touched; the record's `provides_network` follows. `provides_network` takes effect at the next
+  autostart, `priority` at the VM's next `vm-start`.
 - **Added** cluster key `workload_autostart` (`on`, the default, or `off`).
 - **Added** issue kind `guest-not-running` (`docs/ISSUES.md`): a warning, key workload and VM, opened when autostart could
   not start a guest and by the new guest watch (`HPS::GuestWatch`, in `hps-issue-watch`) when a guest recorded running is

@@ -315,6 +315,28 @@ removes a field; `wildcard` is `"*"` (the operator token filter has no `*`). A
 changed `dns` takes effect at once (the DNS files are regenerated); `egress` is
 for `lab/egress-allow`, which the hps project runs afterwards.
 
+`set` also changes two fields of one VM: `hps-workload set <name> [--vm <vm>]
+[--provides-network on|off] [--priority 1-5] [--dry-run] [--json]`. `--vm` names
+the VM; it may be left out only when the workload has one VM (two or more: refused,
+exit 2, `--vm <vm> says which`). `--provides-network` and `--priority` need a VM, and
+`--vm` needs one of them. An unknown VM is refused (3, `has no VM`), a priority that
+is not 1 to 5 or a `--provides-network` that is not `on` or `off` is a usage error
+(2). Each writes only that field of that VM into the stored definition, which is
+checked as `define` checks it; no node is called and no other field changes.
+`off` removes the key. `provides_network` is kept in step in the record
+(`vms.<vm>.provides_network`, written or removed); `priority` is not in the record.
+When it takes effect: `provides_network` at the next autostart of the host.
+`priority` when the VM is next started: `start` passes it to the node as `vm-start
+--priority`, and `vm-start` writes it to `/run/hps/guests/<vm>`, where
+`hps-shutdown-storage` reads it at the node's shutdown. `vm-start` on a guest that
+already runs does nothing but rewrite that entry (and the VLAN settings), so a running
+guest keeps its old stop order until `hps-workload start <name> --vm <vm>` is run on
+it, which does not restart it. To make a router start first and stop last:
+`hps-workload set router-s3 --provides-network on`, then `hps-workload set router-s3
+--priority 1` (and `hps-workload start router-s3` to update a running guest). The
+options are plain tokens and pass the `ips-admin` argument gate: through the operator
+API, `hps-op --cred FILE hps-workload set router-s3 --provides-network on`.
+
 The proxy takes the file as `--allow-for-file FILE` and reads it at every
 connection, so an allowance follows a workload without a restart of the proxy:
 run `lab/egress-allow --out FILE` after a create, a destroy or a change of
@@ -821,19 +843,18 @@ first). The dry run says `node or storage provider` or `network provider` per
 guest. `undrain` orders nodes, then class 1 to 4, with no network tier, and
 `start` of a workload orders by `priority` and storage providers only: a router
 that shares a workload with its clients needs a lower `priority` number there.
-To mark an existing workload, put `"provides_network": true` on the VM in its
-definition. `define --replace` refuses while the workload exists and
-destroying a workload to mark it would remove its disks, so add the key to the stored
-`workloads/<name>.json` itself (the file is the definition; no VM is touched, and
-`vm-define` does not take the flag, so nothing counts as a changed definition).
-Autostart reads the definition at run time, so a router created before the flag
-existed is a network provider as soon as its stored definition carries it, even
-though its record has no flag (a new `create` records it).
+To mark an existing workload use `set` (below): `hps-workload set <name> --vm <vm>
+--provides-network on` (`--vm` may be left out when the workload has one VM).
+`define --replace` refuses while the workload exists and destroying a workload to
+mark it would remove its disks, which is why `set` exists. Autostart reads the
+definition at run time, so a router created before the flag existed is a network
+provider as soon as `set` has written the flag; `set` keeps the record's copy in step.
 
 The node's own stop order (`hps-shutdown-storage`) knows only the VM's
 `priority` and `--provides-storage`; it has no network flag, so a router in a
 workload of its own stops with the other priority 3 guests. Give a router
-`priority` 1 to have the node stop it after them.
+`priority` 1 to have the node stop it after them: `hps-workload set <name> --vm <vm>
+--priority 1` (below).
 
 **What it never starts.** A guest recorded `stopped`, `suspended` or in any state
 but `running` (each is logged as left as it is); anything on a host carrying the

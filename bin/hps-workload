@@ -52,6 +52,7 @@ Usage:
   hps-workload set-class <name> <1-4> [--dry-run] [--json]
   hps-workload reserve <name> [--dry-run] [--json]
   hps-workload set <name> [--flavour <F|none>] [--egress <h1,h2|none>] [--dns <wildcard|none>] [--dry-run] [--json]
+  hps-workload set <name> [--vm <vm>] [--provides-network <on|off>] [--priority <1-5>] [--dry-run] [--json]
   hps-workload drain   <host> [--include-nodes] [--dry-run] [--json]
   hps-workload undrain <host> [--dry-run] [--json]
   hps-workload autostart <host> [--after-job <id>] [--dry-run] [--json]   (start the guests recorded running on a host that returned after a restart)
@@ -134,6 +135,11 @@ regenerates the IPS's DHCP and DNS files. create, start, stop, suspend and resum
 NIC that holds a lease; status and list only read, and show a reservation (address ... reserved) or,
 for a lease without one, say to run reserve. It touches no VM. destroy keeps the reservations (a create from the same
 definition keeps the address); destroy --forget releases them (docs/WORKLOADS.md "DHCP reservation").
+set --vm <vm> --provides-network on|off and --priority 1-5 change that field of that VM (--vm may be left out when the
+workload has one VM; --provides-network and --priority need a VM): written to the stored definition only, checked as
+define checks it, no node touched. provides_network (a router: autostart starts it before the ordinary guests) takes
+effect at the next autostart, and is kept in step in the record; priority reaches the node at the VM's next start
+(vm-start --priority), and start <name> --vm <vm> on a running guest rewrites it there without restarting it.
 set changes exactly three declarative fields of an existing workload's stored definition, which
 define --replace cannot (it refuses while the workload exists): flavour, egress (comma list of host
 names) and dns (wildcard). none removes a field. The whole new definition is checked as define
@@ -328,14 +334,24 @@ sub class_verb {
 # set <name> --flavour/--egress/--dns: the declared network fields of an existing workload.
 sub set_verb {
     my ($name, $rest, %o) = @_;
-    return usage('set takes only --flavour, --egress, --dns, --dry-run and --json') if @$rest || $o{other};
+    return usage('set takes only --flavour, --egress, --dns, --vm, --provides-network, --priority, --dry-run and --json') if @$rest || $o{other};
     my %w;
+    if (defined $o{pnet}) {
+        return usage('--provides-network is on or off') unless $o{pnet} =~ /\A(?:on|off)\z/;
+        $w{provides_network} = $o{pnet};
+    }
+    if (defined $o{prio}) {
+        return usage('--priority is a number 1 to 5') unless $o{prio} =~ /\A[1-5]\z/;
+        $w{priority} = $o{prio};
+    }
+    return usage('--vm needs --provides-network or --priority') if defined $o{vm} && !%w;
+    $w{vm} = $o{vm} if defined $o{vm};
     $w{flavour} = $o{flavour} eq 'none' ? undef : $o{flavour} if defined $o{flavour};
     $w{egress} = $o{egress} eq 'none' ? undef : [ split /,/, $o{egress}, -1 ] if defined $o{egress};
     if (defined $o{dns}) {
         $w{dns} = $o{dns} eq 'none' ? undef : [ map { $_ eq 'wildcard' ? '*' : $_ } split /,/, $o{dns}, -1 ];
     }
-    return usage('set needs at least one of --flavour, --egress, --dns') unless %w;
+    return usage('set needs at least one of --flavour, --egress, --dns, --provides-network, --priority') unless grep { $_ ne 'vm' } keys %w;
     my $rc = eval {
         my $wl = HPS::Workload->new;
         my $r = HPS::Workload::Net::set_net($wl, $name, %w, dry_run => $o{dry_run});
@@ -445,13 +461,13 @@ sub report_verb {
 sub main {
     my @argv = @_;
     my ($flavour, $egress, $dns);
-    my ($nopr, $since, $afterjob);
+    my ($nopr, $since, $afterjob, $pnet, $prio);
     my ($json, $dry, $resume, $any, $vm, $forget, $replace, $lines, $force, $project, $imgw, $nodes, $nobw, $anyr);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'resume' => \$resume,
         'allow-any-pool-name' => \$any, 'vm=s' => \$vm, 'forget' => \$forget, 'image-written' => \$imgw,
         'replace' => \$replace, 'lines=s' => \$lines, 'force' => \$force, 'project=s' => \$project,
-        'include-nodes' => \$nodes, 'after-job=s' => \$afterjob,
+        'include-nodes' => \$nodes, 'after-job=s' => \$afterjob, 'provides-network=s' => \$pnet, 'priority=s' => \$prio,
         'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns,
     ) or return usage();
     my $op   = shift @argv // return usage('operation required');
@@ -472,9 +488,10 @@ sub main {
     return usage('--since is only for report') if defined $since && $op ne 'report';
     return class_verb($name, \@argv, json => $json, dry_run => $dry, other => $other) if $op eq 'set-class';
     return set_verb($name, \@argv, json => $json, dry_run => $dry, flavour => $flavour, egress => $egress, dns => $dns,
-        other => ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr))
+        vm => $vm, pnet => $pnet, prio => $prio,
+        other => ($resume || $any || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr))
         if $op eq 'set';
-    return usage('--flavour, --egress and --dns are only for set') if defined $flavour || defined $egress || defined $dns;
+    return usage('--flavour, --egress, --dns, --provides-network and --priority are only for set') if defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio;
     return reserve_verb($name, \@argv, json => $json, dry_run => $dry, other => $other) if $op eq 'reserve';
     return definition_verb($op, $name, \@argv, json => $json, dry_run => $dry, replace => $replace,
         other => ($resume || $any || defined $vm || $forget))

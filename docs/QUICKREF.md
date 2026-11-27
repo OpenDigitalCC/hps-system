@@ -278,6 +278,7 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   and DNS files. No VM is touched. `destroy --forget` releases it.
 
 `hps-workload set <name> [--flavour <F|none>] [--egress <h1,h2|none>] [--dns <wildcard|none>] [--dry-run] [--json]`
+`hps-workload set <name> [--vm <vm>] [--provides-network <on|off>] [--priority <1-5>] [--dry-run] [--json]`
 : Changes exactly the declared `flavour`, `egress` and `dns` of an existing
   workload's stored definition (`define --replace` refuses while it exists),
   checked as `define` checks them. Nothing else changes; no VM is touched.
