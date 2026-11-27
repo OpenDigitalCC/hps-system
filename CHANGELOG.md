@@ -12,6 +12,25 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## boot_nic: a network-boot VM boots from a chosen NIC (2026-11-27)
+
+- **Added** the per-VM definition field `boot_nic` (with `"boot": "network"` only; a NIC number as an index into `nets`,
+  0 for the first entry, as `hps-workload reserve` numbers NICs; it must name an existing NIC), `vm-define --boot-nic <n>`
+  and `hps-workload set <name> [--vm <vm>] --boot-nic <n|none>` (stored definition only, `--dry-run` honoured, open through
+  the operator API). `vm-define` renders `<boot order='1'/>` inside that NIC and `<boot order='2'/>` in the first disk, in place
+  of the OS-level `<boot dev=.../>` list (libvirt refuses both together). Reason: no verb could make a node boot from its
+  second NIC, so the `dhcp-follow` path had only run against stubs.
+- **Changed** `hps-workload start`: a guest that is defined and shut off is re-defined in place (`vm-define --replace`, the
+  recorded MACs kept) when the stored `boot_nic` differs from the one it was defined with, which the record's `define`
+  arguments say (a re-define updates them). Before this, `start` re-defined a guest only when its compute host no longer had
+  it. The comparison of the record with the definition ignores `--boot-nic`, so setting it never refuses a re-define. A
+  running guest is left alone and keeps its order until it is shut off and started.
+- Nothing changes for a guest without the field that was never defined with it: no `--boot-nic` argument, no extra step,
+  the domain XML and the spec hash are byte for byte what they were (the option joins the XML only when given). `create` and
+  `start` first ask the node script whether it knows `--boot-nic` (a call that defines nothing) and refuse naming the cause when
+  it does not. `vm-define` is a node script: a pinned node needs a new image pin before `--boot-nic` works on it; a starter
+  node gets it with the bundle. Not yet shown on a node.
+
 ## boot_console: one serial console, the named port (2026-11-27)
 
 - **Fixed** the kernel line that `boot_console` produces. The kernel has one serial console and it follows the first

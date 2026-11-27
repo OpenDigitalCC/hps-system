@@ -95,7 +95,7 @@ refused(qr/--priority is a number 1 to 5/, 'priority 6', 'zr', priority => 6);
 refused(qr/--priority is a number 1 to 5/, 'priority x', 'zr', priority => 'x');
 refused(qr/--provides-network is on or off/, 'maybe', 'zr', provides_network => 'maybe');
 refused(qr/--provides-network is on or off/, 'true', 'zr', provides_network => 'true');
-refused(qr/--vm needs --provides-network, --priority or --boot-server/, '--vm alone', 'zr', vm => 'zr-vm', flavour => 'x');
+refused(qr/--vm needs --provides-network, --priority, --boot-server or --boot-nic/, '--vm alone', 'zr', vm => 'zr-vm', flavour => 'x');
 refused(qr/set needs at least one of/, 'nothing at all', 'zr');
 is(JSON::PP->new->canonical->encode(stored('duo')), $snap, 'refusals changed nothing');
 

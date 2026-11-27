@@ -59,3 +59,16 @@ teardown() {
   run grep -c -- "--boot-server <workload\[/vm\]|none>" "$ROOT/bin/hps-workload"
   [ "$output" -ge 1 ]
 }
+
+@test "set with --boot-nic: a number and none pass the gate and reach hps-workload unchanged" {
+  run "$W/hps-workload" set s1-tch-004 --vm s1-tch-004 --boot-nic 1 --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-workload args=set s1-tch-004 --vm s1-tch-004 --boot-nic 1 --dry-run"* ]]
+  run "$W/hps-workload" set s1-tch-004 --boot-nic none
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"args=set s1-tch-004 --boot-nic none"* ]]
+  run "$W/hps-workload" set s1-tch-004 --boot-nic 1/2
+  [ "$status" -ne 0 ]
+  run grep -c -- "--boot-nic <n|none>" "$ROOT/bin/hps-workload"
+  [ "$output" -ge 1 ]
+}

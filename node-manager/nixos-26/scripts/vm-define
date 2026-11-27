@@ -13,7 +13,7 @@
 #          [--disk-error-policy stop|report]
 #        vm-define <vm> --boot network --memory <MiB> --vcpus <n>
 #          --net <bridge> [--mac <mac>] [--net ...] [--disk <dev>]
-#          [--serial-log <path>] [--replace]
+#          [--serial-log <path>] [--replace] [--boot-nic <n>]
 #
 #   <vm>      ^[a-z0-9][a-z0-9-]{0,31}$
 #   --disk    a guest disk: the md mirror device made by mirror-create
@@ -31,6 +31,14 @@
 #             NIC (<boot dev='network'/>, then the disk if there is one); the
 #             guest may have NO disk and no --image (a node that is deployed
 #             over the network, like metal).
+#   --boot-nic <n>   with --boot network only: NIC n (0-based, in the order of the
+#             --net options, the index of <hps:nic index=>) boots first. Rendered as
+#             <boot order='1'/> inside that NIC's <interface> and, when there is a
+#             disk, <boot order='2'/> inside the first <disk>; the OS-level
+#             <boot dev=.../> list is then left out (libvirt refuses per-device
+#             boot orders together with it). Without the option nothing changes:
+#             the XML and the spec hash are what they were. A node script older
+#             than this option exits 2 (unknown argument).
 #   --mac     the MAC of the NIC given by the --net just before it (lower-case
 #             unicast aa:bb:cc:dd:ee:ff); without it libvirt generates one.
 #   --nic-model   virtio (default) | e1000e | rtl8139: the model of the NIC given
@@ -125,6 +133,7 @@ DISKS=()
 IMAGE=""
 SERIAL=""
 BOOT="disk"
+BOOT_NIC=""
 REPLACE=0
 NETS=()
 MACS=()
@@ -178,7 +187,7 @@ Usage: vm-define <vm> --memory <MiB> --vcpus <n> --disk <block device> [--disk <
          [--io-weight <10-1000>]  per --disk: [--disk-iops <n>] [--disk-mbps <MiB/s>]
          [--disk-error-policy stop|report]
        vm-define <vm> --boot network --memory <MiB> --vcpus <n>
-         --net <bridge> [--mac <mac>] [...] [--disk <dev>] [--serial-log <path>]
+         --net <bridge> [--mac <mac>] [...] [--disk <dev>] [--serial-log <path>] [--boot-nic <n>]
 Exit: 0 ok, 2 usage, 3 refused, 1 failed.
 USAGE
 }
@@ -239,7 +248,7 @@ parse_args() {
       --memory | --vcpus | --disk | --net | --image | --serial-log | --boot | --mac \
         | --nic-model | --vlan-pvid | --vlan-tagged | --disk-bus | --smbios \
         | --cpu-weight | --cpu-max-pct | --mem-hard-limit | --io-weight | --disk-iops | --disk-mbps \
-        | --disk-error-policy)
+        | --disk-error-policy | --boot-nic)
         [[ $# -ge 2 ]] || { usage; exit 2; }
         case "$1" in
           --memory) MEMORY=$2 ;;
@@ -260,6 +269,7 @@ parse_args() {
           --disk-bus) DISK_BUS=$2 ;;
           --smbios) SMBIOS=$2 ;;
           --boot) BOOT=$2 ;;
+          --boot-nic) BOOT_NIC=$2 ;;
           --image) IMAGE=$2 ;;
           --serial-log) SERIAL=$2 ;;
         esac
@@ -402,6 +412,12 @@ check_args() {
   ((VCPUS >= 1)) || refuse "--vcpus must be at least 1"
   check_limits
   [[ "$BOOT" == "disk" || "$BOOT" == "network" ]] || refuse "--boot '$BOOT' is not disk or network"
+  if [[ -n "$BOOT_NIC" ]]; then
+    [[ "$BOOT" == network ]] || refuse "--boot-nic is only for --boot network"
+    [[ "$BOOT_NIC" =~ ^[0-9]{1,2}$ ]] || refuse "--boot-nic '$BOOT_NIC' is not a NIC number (0 for the first --net)"
+    BOOT_NIC=$((10#$BOOT_NIC))
+    ((BOOT_NIC < ${#NETS[@]})) || refuse "--boot-nic $BOOT_NIC: only ${#NETS[@]} --net given (the first is 0)"
+  fi
   ((${#DISKS[@]} <= MAX_DISKS)) || refuse "${#DISKS[@]} --disk given; at most $MAX_DISKS per guest"
   local d seen=" "
   for d in "${DISKS[@]}"; do
@@ -451,7 +467,7 @@ check_serials() {
 # render_xml <uuid-or-empty>: the domain XML on stdout, the spec hash inside.
 render_xml() {
   local uuid=$1 n i body hash boot_xml disk_xml="" mac_xml smbios_os="" sysinfo_xml="" ctl_xml="" dev m prefix=vd letters=abcdefgh
-  local tune_xml iotune_xml
+  local tune_xml iotune_xml nic_boot
   local POLICY_ATTRS=" error_policy='$DISK_POLICY' rerror_policy='$DISK_POLICY'"
   if [[ "$BOOT" == "network" ]]; then
     boot_xml="    <boot dev='network'/>"
@@ -461,6 +477,9 @@ render_xml() {
   else
     boot_xml="    <boot dev='hd'/>"
   fi
+  # --boot-nic: per-device boot orders (NIC first, then the first disk) in place of the OS-level list;
+  # libvirt refuses both forms in one domain.
+  [[ -z "$BOOT_NIC" ]] || boot_xml=""
   if ((${#DISKS[@]} > 0)); then
     if [[ "$DISK_BUS" != virtio ]]; then
       prefix=sd
@@ -485,6 +504,9 @@ render_xml() {
       fi
       if [[ -n "$iotune_xml" ]]; then
         disk_xml+=$'\n'"      <iotune>$iotune_xml"$'\n'"      </iotune>"
+      fi
+      if [[ -n "$BOOT_NIC" && $i -eq 0 ]]; then
+        disk_xml+=$'\n'"      <boot order='2'/>"
       fi
       disk_xml+="
     </disk>"
@@ -553,10 +575,14 @@ XML
       <mac address='${MACS[$i]}'/>"
       fi
       m=${MODELS[$i]:-virtio}
+      nic_boot=""
+      if [[ -n "$BOOT_NIC" && $i -eq $BOOT_NIC ]]; then
+        nic_boot=$'\n'"      <boot order='1'/>"
+      fi
       cat <<XML
     <interface type='bridge'>$mac_xml
       <source bridge='$n'/>
-      <model type='$m'/>
+      <model type='$m'/>$nic_boot
     </interface>
 XML
     done

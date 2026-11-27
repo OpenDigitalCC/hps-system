@@ -328,7 +328,7 @@ sub note_for ($code) {
 # removes the field. Returns {name, changes => [{field, was, now}], dry_run, notes}.
 #
 # Per-VM fields (--vm <vm>, one VM of the workload, the only one when it has a single
-# VM): provides_network (on, off) and priority (1-5), each written to that VM's entry
+# VM): provides_network (on, off), priority (1-5) and boot_nic (a NIC number or none), each written to that VM's entry
 # of the stored definition only and checked by the same validator. provides_network is
 # kept in step in the record (HPS::Workload::Autostart reads either); priority is not in
 # the record. Nothing on a node changes: provides_network takes effect at the next
@@ -337,14 +337,17 @@ sub set_net ($wl, $name, %a) {
     my %want;
     for my $k (qw(flavour egress dns)) { $want{$k} = $a{$k} if exists $a{$k} }
     my %vmwant;
-    for my $k (qw(provides_network priority boot_server)) { $vmwant{$k} = $a{$k} if exists $a{$k} }
-    die HPS::Keysafe::Error->new('usage', 'set needs at least one of --flavour, --egress, --dns, --provides-network, --priority, --boot-server') unless %want || %vmwant;
-    die HPS::Keysafe::Error->new('usage', '--vm needs --provides-network, --priority or --boot-server') if defined $a{vm} && !%vmwant;
+    for my $k (qw(provides_network priority boot_server boot_nic)) { $vmwant{$k} = $a{$k} if exists $a{$k} }
+    die HPS::Keysafe::Error->new('usage', 'set needs at least one of --flavour, --egress, --dns, --provides-network, --priority, --boot-server, --boot-nic') unless %want || %vmwant;
+    die HPS::Keysafe::Error->new('usage', '--vm needs --provides-network, --priority, --boot-server or --boot-nic') if defined $a{vm} && !%vmwant;
     if (exists $vmwant{provides_network} && (!defined $vmwant{provides_network} || $vmwant{provides_network} !~ /\A(?:on|off)\z/)) {
         die HPS::Keysafe::Error->new('usage', '--provides-network is on or off');
     }
     if (exists $vmwant{priority} && (!defined $vmwant{priority} || $vmwant{priority} !~ /\A[1-5]\z/)) {
         die HPS::Keysafe::Error->new('usage', '--priority is a number 1 to 5');
+    }
+    if (exists $vmwant{boot_nic} && (!defined $vmwant{boot_nic} || $vmwant{boot_nic} !~ /\A(?:none|[0-9]{1,2})\z/)) {
+        die HPS::Keysafe::Error->new('usage', '--boot-nic is a NIC number (0 for the first entry of nets, as hps-workload reserve numbers them) or none');
     }
     if (exists $vmwant{boot_server}) {
         # workload, workload/vm, or none; workload:vm is the same as workload/vm (the operator API passes no "/")
@@ -370,11 +373,11 @@ sub set_net ($wl, $name, %a) {
         elsif (@vms == 1 && ref $vms[0] eq 'HASH' && defined $vms[0]{name}) { $vmname = $vms[0]{name} }
         else { die HPS::Keysafe::Error->new('usage', "workload '$name' has " . scalar(@vms) . ' VMs: --vm <vm> says which') }
         my ($v) = grep { ref $_ eq 'HASH' && ($_->{name} // '') eq $vmname } @vms;
-        for my $k (qw(provides_network priority boot_server)) {
+        for my $k (qw(provides_network priority boot_server boot_nic)) {
             next unless exists $vmwant{$k};
             my $j = JSON::PP->new->canonical;
             my $was = $v->{$k};
-            my $now = $k eq 'priority' ? $vmwant{$k} + 0 : $k eq 'boot_server' ? ($vmwant{$k} eq 'none' ? undef : $vmwant{$k}) : $vmwant{$k} eq 'on' ? JSON::PP::true : undef;
+            my $now = $k eq 'priority' ? $vmwant{$k} + 0 : $k eq 'boot_server' ? ($vmwant{$k} eq 'none' ? undef : $vmwant{$k}) : $k eq 'boot_nic' ? ($vmwant{$k} eq 'none' ? undef : $vmwant{$k} + 0) : $vmwant{$k} eq 'on' ? JSON::PP::true : undef;
             if (defined $now) { $v->{$k} = $now } else { delete $v->{$k} }
             my ($x, $y) = (defined $was ? $j->encode($was) : 'null', defined $now ? $j->encode($now) : 'null');
             $x = 'null' if $k eq 'provides_network' && $x eq 'false';
@@ -408,6 +411,8 @@ sub set_net ($wl, $name, %a) {
         if grep { ($_->{key} // '') eq 'provides_network' } @changes;
     push @{ $out->{notes} }, 'priority reaches the node when the VM is next started (vm-start --priority writes /run/hps/guests/<vm>); a running guest keeps its old stop order until then, hps-workload start <name> --vm <vm> on it rewrites it without restarting it'
         if grep { ($_->{key} // '') eq 'priority' } @changes;
+    push @{ $out->{notes} }, 'boot_nic takes effect at the next hps-workload start of the VM after it is shut off (that start re-defines the guest in place with vm-define --replace, keeping its MACs); a running guest keeps its boot order until then. The node needs a vm-define that knows --boot-nic (a pinned node: a new image pin)'
+        if grep { ($_->{key} // '') eq 'boot_nic' } @changes;
     push @{ $out->{notes} }, 'boot_server takes effect at the next autostart of the host and the next hps-workload start of the VM; the record does not carry it'
         if grep { ($_->{key} // '') eq 'boot_server' } @changes;
     push @{ $out->{notes} }, note_for(sub { refresh($wl) }) if $wl->record($name) && grep { !$_->{key} } @changes;

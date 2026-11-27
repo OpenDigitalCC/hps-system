@@ -501,7 +501,7 @@ sub fleet2 {    # plain guests, two boot servers (zips, zaps), nodes on each, a 
     refused(qr/boot_server must not name the VM itself/, 'itself', 'anode', boot_server => 'anode');
     refused(qr/boot_server must not name the VM itself/, 'itself, workload/vm', 'anode', boot_server => 'anode/anode-vm');
     refused(qr/has no VM 'nope'/, 'an unknown VM', 'anode', vm => 'nope', boot_server => 'zips');
-    refused(qr/--vm needs --provides-network, --priority or --boot-server/, '--vm alone', 'anode', vm => 'anode-vm', flavour => 'x');
+    refused(qr/--vm needs --provides-network, --priority, --boot-server or --boot-nic/, '--vm alone', 'anode', vm => 'anode-vm', flavour => 'x');
     is(JSON::PP->new->canonical->encode(stored('anode')), $snap, 'refusals changed nothing');
 }
 

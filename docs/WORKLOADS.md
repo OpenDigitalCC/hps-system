@@ -41,6 +41,7 @@ Checked before any node call; a refusal exits 3 and names the field:
 | `vcpus` | 1-64 |
 | `provides_network` (per VM) | `true` or `false`, default `false`. Marks a router or firewall VM that other guests' traffic passes through. Declared, never inferred from a name. Only `autostart` reads it: such a guest is started after the nodes and storage providers and before the ordinary guests, whatever its class. Recorded as `provides_network` in the VM's record at `create` (a record without it is `false`) |
 | `boot_server` (per VM) | optional, with `boot: network` only: the guest that serves this VM's network boot, when that is not this IPS (a node of a nested cluster boots from the inner IPS, which is another guest). A workload name, or `workload/vm` when that workload has several VMs; never the VM itself. Only `autostart` and `start` read it: the VM is started only after that guest is ready, and `start` waits for that guest instead of this IPS's own boot services. See "Guests after a host restart" |
+| `boot_nic` (per VM) | optional, with `boot: network` only: the NIC the guest boots from, as an index into its `nets` list (0 is the first entry, the NIC numbers of `hps-workload reserve` and `status`; it must name an existing NIC). Unset: the firmware's own order, the first NIC. `vm-define --boot-nic` renders it as a per-device boot order (`<boot order='1'/>` in that NIC, the first disk second), in place of the OS-level boot list. Changed with `set --boot-nic`; see "Booting from a chosen NIC" |
 | `priority` (per VM) | 1-5; 1 starts first and stops last. Default 1 for a storage provider (a `boot: network` VM with disks of its own: a nested SCH or IPS builds its pool on them), else 3. At one priority providers start first and stop last. See "Stop order on a node" |
 | `image` | `^[a-z0-9][a-z0-9._-]{0,63}$`; `hps-resources/images/<image>.qcow2` and `<image>.sha256` must exist on the IPS (checked by `create`; `image-fetch` on the node checks the sum); absent when `boot` is `network` |
 | `boot` | optional, `disk` (default) or `network`. `network`: the VM netboots from the first NIC like a metal node (a nested HPS node, CS-3.12a); `image` is refused, `disks` may be empty or absent, so `compute_host` is required; `create` runs `net-bridge-ensure` and `vm-define --boot network` only (no zvol, image, mirror or image write) and `start`, `stop`, `status` and `destroy` are unchanged |
@@ -346,6 +347,22 @@ other per-VM fields it writes the stored definition only, honours `--dry-run`, t
 record does not carry it. It takes effect at the next autostart of the host and the next `start` of the
 VM. For the six nodes of the nested cluster `s1`, whose boot server is the workload `s1-ips`:
 `hps-workload set s1-tch-001 --boot-server s1-ips`, and the same for each node.
+
+Booting from a chosen NIC
+: A network-boot VM with several NICs on one segment boots from the first, because that one is answered first.
+  `set <name> [--vm <vm>] --boot-nic <n|none>` writes the VM's `boot_nic` (a number: 0 is the first entry of
+  `nets`, as `hps-workload reserve` numbers them; `none` removes it). It must name a NIC the VM has and the
+  VM must boot from the network (refused, 3, by the check `define` makes). It writes the stored definition only,
+  honours `--dry-run` and touches no node. It reaches the guest at the next `start` after the guest is shut off:
+  `start` compares the stored `boot_nic` with the one the guest was defined with (the record keeps create's
+  `vm-define` arguments, and a re-define updates them) and, when they differ, re-defines the guest in place
+  with `vm-define --replace` and its recorded MACs, then starts it. A plain `stop` and `start` of an unchanged
+  guest re-defines nothing; a guest the host lost (its compute host rebooted) is re-defined as before, with
+  the field. A running guest is left as it is and keeps its order until it is shut off and started. The node's
+  `vm-define` must know `--boot-nic`: `create` and `start` ask first, change nothing and refuse naming the cause when
+  it does not. A pinned node needs a new image pin for that; a starter node gets the script with the bundle.
+  For the nested cluster `s1`: `hps-workload set s1-tch-004 --boot-nic 1`, `hps-workload stop s1-tch-004`,
+  `hps-workload start s1-tch-004`; and back with `--boot-nic none` (or `0`), stop and start again.
 
 The proxy takes the file as `--allow-for-file FILE` and reads it at every
 connection, so an allowance follows a workload without a restart of the proxy:

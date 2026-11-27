@@ -51,7 +51,7 @@ my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns);
 # per-VM priority, which is the start and stop order inside one workload.
 our $CLASS_DEFAULT = 3;
 our $CLASS_RULE = 'a whole number 1 to 4 (1 core, 2 customer-facing, 3 ordinary, 4 batch and test; default 3)';
-my %VMK = map { $_ => 1 } qw(name memory_mib vcpus image disks nets priority compute_host boot hardware seed provides_network boot_server
+my %VMK = map { $_ => 1 } qw(name memory_mib vcpus image disks nets priority compute_host boot hardware seed provides_network boot_server boot_nic
     cpu_weight cpu_max_pct mem_hard_limit_mib io_weight);
 my %NICK = map { $_ => 1 } qw(net pvid tagged model);
 my %HWK  = map { $_ => 1 } qw(disk_bus smbios);
@@ -253,6 +253,15 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
         push @names, "$n";
         push @nics, { net => "$n", %nic };
     }
+    # The NIC that boots first (vm-define --boot-nic): an index into nets, 0 for the first entry (the
+    # index of <hps:nic index=> and of the NIC numbers hps-workload reserve prints).
+    my $bnic;
+    if (exists $vm->{boot_nic}) {
+        _bad($where, 'boot_nic is only for a VM with "boot": "network"') unless $net_boot;
+        _bad($where, 'boot_nic must be the index of one of its nets: 0 for the first entry, ' . $#names . ' for the last')
+            unless _int_in($vm->{boot_nic}, 0, $#names);
+        $bnic = $vm->{boot_nic} + 0;
+    }
     my %hw;
     if (exists $vm->{hardware}) {
         my $h = $vm->{hardware};
@@ -304,7 +313,7 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     return { name => "$vm->{name}", memory_mib => $vm->{memory_mib} + 0, vcpus => $vm->{vcpus} + 0,
         boot => $boot, (defined $vm->{image} ? (image => "$vm->{image}") : ()), disks => \@d, nets => \@names,
         ($has_obj ? (nics => \@nics) : ()), (%hw ? (hardware => \%hw) : ()), ($seed ? (seed => $seed) : ()),
-        (defined $bsrv ? (boot_server => $bsrv) : ()),
+        (defined $bsrv ? (boot_server => $bsrv) : ()), (defined $bnic ? (boot_nic => $bnic) : ()),
         priority => $prio + 0, provides_storage => $provides, provides_network => ($vm->{provides_network} ? 1 : 0), compute => $compute, %lim };
 }
 
@@ -842,7 +851,7 @@ sub _hardware_args ($vm) {
 sub _define_args ($self, $layout, $vm, $in, $macs = undef) {
     my $net_boot = $vm->{boot} eq 'network';
     return [ $vm->{name}, '--memory', $vm->{memory_mib}, '--vcpus', $vm->{vcpus},
-        ($net_boot ? ('--boot', 'network') : ()),
+        ($net_boot ? ('--boot', 'network') : ()), (defined $vm->{boot_nic} ? ('--boot-nic', $vm->{boot_nic}) : ()),
         (map { ('--disk', $_->{device}, _limit_args($_, \@DISK_LIMITS)) } @{ $in->{disks} }),
         (map { $self->_net_args($layout, $vm, $_, $macs ? $macs->[$_] : undef) } 0 .. $#{ $vm->{nets} }),
         ($net_boot ? () : ('--image', "$in->{image_dir}/$vm->{image}.qcow2")), _hardware_args($vm),
@@ -975,6 +984,7 @@ sub _steps_create ($self, $def, %a) {
         push @s, map { _step($mac, $_->{script}, $_->{args}, key => "vxlan:$mac:$_->{name}") } $self->_vxlan_calls($vm, $mac, \%vx);
         my ($wl, $vmname) = ($name, $vm->{name});
         my $args = $self->_define_args($layout, $vm, $in);
+        push @s, $self->_boot_nic_probe($mac, $vm->{name}, $vm->{boot_nic}) if defined $vm->{boot_nic};
         push @s, _step($mac, 'vm-define', $args, key => "define:$vm->{name}",
             after => sub ($r) {
                 # Kept: a re-define (start) checks the definition against them.
@@ -985,6 +995,32 @@ sub _steps_create ($self, $def, %a) {
     _fail('refused', '--image-written: no image write is pending (every image write is recorded as done, or no VM boots from a disk image)')
         if $a{image_written} && !$asserted;
     return @s;
+}
+
+# --boot-nic <n> in a vm-define argument list: its value, else undef.
+sub _boot_nic_of (@args) {
+    for my $i (0 .. $#args - 1) { return $args[ $i + 1 ] + 0 if $args[$i] eq '--boot-nic' }
+    return undef;
+}
+
+# The argument list without its --boot-nic <n> pair.
+sub _without_boot_nic (@args) {
+    my @o;
+    for (my $i = 0; $i < @args; $i++) {
+        if ($args[$i] eq '--boot-nic') { $i++; next }
+        push @o, $args[$i];
+    }
+    return @o;
+}
+
+# The argument list with --boot-nic <n> (after --boot network), or without it when $n is undef.
+sub _with_boot_nic ($n, @args) {
+    my @o = _without_boot_nic(@args);
+    return @o unless defined $n;
+    for my $i (0 .. $#o - 1) {
+        if ($o[$i] eq '--boot' && $o[ $i + 1 ] eq 'network') { splice @o, $i + 2, 0, '--boot-nic', $n; return @o }
+    }
+    return @o;
 }
 
 # Why the recorded VM cannot be re-defined from this definition (the definition
@@ -1010,7 +1046,8 @@ sub _redefine_mismatch ($self, $rv, $vm, $in, $args) {
     return 'the record has ' . scalar(@$macs) . ' MAC(s), the definition ' . scalar(@{ $vm->{nets} }) . ' NIC(s)'
         if ref $macs eq 'ARRAY' && @$macs && @$macs != @{ $vm->{nets} };
     if (ref $rv->{define} eq 'ARRAY') {
-        my ($was, $now) = (join(' ', @{ $rv->{define} }), join(' ', @$args));
+        # --boot-nic is a field set after create (hps-workload set --boot-nic), not an edit of the definition: left out of the comparison.
+        my ($was, $now) = (join(' ', _without_boot_nic(@{ $rv->{define} })), join(' ', _without_boot_nic(@$args)));
         return "its vm-define arguments differ from the ones create used (create: $was; now: $now)" if $was ne $now;
     }
     return undef;
@@ -1022,6 +1059,21 @@ sub _status_macs ($stdout, $vm) {
     return map { $m{$_} } sort { $a <=> $b } keys %m;
 }
 
+# A node script that predates vm-define --boot-nic exits 2 "unknown argument" for it, and the define
+# that follows would fail the same way, with a usage text. This step asks first, changing nothing (a
+# vm-define with no memory, vcpus or NIC defines nothing: a new script exits 2 with its usage, an old
+# one exits 2 naming the argument) and refuses with the cause.
+sub _boot_nic_probe ($self, $mac, $vname, $nic, %x) {
+    return _step($mac, 'vm-define', [ $vname, '--boot-nic', $nic ], ok_rc => [2], %x,
+        only => 'asks the node script whether it knows --boot-nic (defines nothing)',
+        seen => sub ($r) {
+            _fail('refused', "VM $vname has boot_nic $nic, but the vm-define on its compute host does not know --boot-nic (an older node image: "
+                . 'a pinned node needs a new image pin, a starter gets the script with the bundle); nothing was changed. '
+                . 'hps-workload set <name> --vm <vm> --boot-nic none puts it back')
+                if ($r->{stderr} // '') =~ /unknown argument: --boot-nic/;
+        });
+}
+
 # vm-status, then vm-define when the compute host does not have the VM (see start).
 sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
     my $layout = $self->layout;
@@ -1031,6 +1083,22 @@ sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
     my $rv = $rec->{vms}{$vname};
     my $macs = ref $rv eq 'HASH' && ref $rv->{macs} eq 'ARRAY' && @{ $rv->{macs} } ? [ @{ $rv->{macs} } ] : undef;
     my $why = $self->_redefine_mismatch($rv, $vm, $in, $self->_define_args($layout, $vm, $in));
+    # boot_nic: the NIC that boots first. A guest is re-defined in place (vm-define --replace, shut off) when the
+    # definition's boot_nic differs from the one it was defined with (the record's define arguments), so
+    # hps-workload set --boot-nic takes effect at the next start. Plan time: nothing is added for a guest that
+    # neither has the field nor was defined with it.
+    my $want_nic = $vm->{boot_nic};
+    my $was_nic = ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY' ? _boot_nic_of(@{ $rv->{define} }) : undef;
+    my $track = defined $want_nic || defined $was_nic;
+    my $differs = $track && (defined $want_nic ? $want_nic : -1) != (defined $was_nic ? $was_nic : -1);
+    my $replace = 0;
+    my $record_nic = sub ($r = undef) {
+        $self->_rec_update($n, sub ($x) {
+            my $rvx = $x->{vms}{$vname} //= {};
+            my @plain = ref $rvx->{define} eq 'ARRAY' ? @{ $rvx->{define} } : _without_boot_nic(@{ $self->_define_args($layout, $vm, $in) });
+            $rvx->{define} = [ map {"$_"} _with_boot_nic($want_nic, @plain) ];
+        });
+    };
     my $missing = 0;
     my $keep_macs = sub ($r) {
         my @m = _status_macs($r->{stdout}, $vname);
@@ -1038,6 +1106,13 @@ sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
     };
     push @s, _step($in->{mac}, 'vm-status', [$vname], ok_rc => [4], seen => sub ($r) {
         $missing = $r->{rc} == 4 ? 1 : 0;
+        if ($differs && !$missing) {
+            my ($state) = ($r->{stdout} // '') =~ /^VM \Q$vname\E (.+?)\s*$/m;
+            if (($state // '') eq 'shut off') { $replace = 1 }
+            else {
+                $self->_log('notice', "$op $n: VM $vname is '" . ($state // 'in an unknown state') . "', so its boot_nic is not applied now; it is applied at the next start after it is shut off");
+            }
+        }
         $keep_macs->($r) unless $missing || $macs;
     });
     my $only = "only if vm-status reports $vname not defined (its compute host rebooted)";
@@ -1047,7 +1122,23 @@ sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
             . (defined $why ? "; refused then: $why" : ''),
         (defined $why ? (refuse => "$op: VM $vname is not defined on its compute host and cannot be re-defined: $why. "
             . 'Put back the definition it was created with, or destroy and create the workload') : ()),
+        ($track ? (after => sub ($r) { $record_nic->() }) : ()),
         before => sub { $self->_log('notice', "$op $n: VM $vname is not defined on $host; re-defining it from the definition and the record") });
+    if ($track) {
+        # The probe goes before the define steps, so an older node script is found before anything changes.
+        splice @s, -1, 0, $self->_boot_nic_probe($in->{mac}, $vname, $want_nic, when => sub { $missing || $replace }) if defined $want_nic;
+        push @s, _step($in->{mac}, 'vm-define', [ @{ $self->_define_args($layout, $vm, $in, $macs) }, '--replace' ],
+            when => sub { $replace },
+            only => "only if $vname is defined and shut off and its boot_nic (" . (defined $want_nic ? $want_nic : 'none') . ") differs from the one it was defined with ("
+                . (defined $was_nic ? $was_nic : 'none') . '); with the recorded MACs'
+                . (defined $why ? "; refused then: $why" : (!$macs ? '; refused then: no MACs are recorded for it, a re-define would give it new ones' : '')),
+            ((defined $why || !$macs) ? (refuse => "$op: VM $vname is defined with boot_nic " . (defined $was_nic ? $was_nic : 'none') . ", the definition says "
+                . (defined $want_nic ? $want_nic : 'none') . ', and it cannot be re-defined: '
+                . (defined $why ? $why : 'no MACs are recorded for it, so a re-define would give it new ones (start it once as it is, then set boot_nic again)')) : ()),
+            after => sub ($r) { $record_nic->() },
+            before => sub { $self->_log('notice', "$op $n: VM $vname is defined with boot_nic " . (defined $was_nic ? $was_nic : 'none')
+                . ", the definition says " . (defined $want_nic ? $want_nic : 'none') . '; re-defining it in place (same MACs)') });
+    }
     push @s, _step($in->{mac}, 'vm-status', [$vname], when => sub { $missing }, seen => $keep_macs,
         only => "$only, and no MACs were recorded: records the new ones") unless $macs;
     return @s;
