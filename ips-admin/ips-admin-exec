@@ -16,8 +16,10 @@
 #      <pool>/enc/vm/<name>; HPS::Storage $DS_RE); no shell metacharacter,
 #      space, quote or newline ever passes, and no argument can name a file. At
 #      most 64 arguments;
-#   3. a few tools are narrowed to their safe subcommands (hps-bmc: status,
-#      list, set, select; hps-starter: list, verify; hps-monitor: run; hps-log: host, ips, events, audit, attention; hps-metrics:
+#   3. a few tools are narrowed to their open subcommands (hps-bmc: status,
+#      list, set, select, and the power verbs on, force-off and console, which a
+#      host restart and its recovery need; off, reset, pxe-once, identify,
+#      credential and device stay closed; hps-starter: list, verify; hps-monitor: run; hps-log: host, ips, events, audit, attention; hps-metrics:
 #      last, series; hps-issues: list, show, open, resolve, note, retry);
 #   4. the tool runs from an empty private directory, as root (the agent's
 #      user), with the HPS paths from hps.conf. Its stdin is /dev/null, except
@@ -76,8 +78,8 @@ case "$TOOL" in
   hps-bmc)
     BIN=hps-bmc
     case "${1:-}" in
-      status | list | set | select) ;;
-      *) refuse "hps-bmc: only status, list, set and select are open to ips-admin (the credential goes through hps-bmc-credential)" ;;
+      status | list | set | select | on | console | force-off) ;;
+      *) refuse "hps-bmc: only status, list, set, select, on, console and force-off are open to ips-admin (the credential goes through hps-bmc-credential; a clean power-off is hps-node power-off)" ;;
     esac ;;
   hps-bmc-credential)
     # hps-bmc credential <host|device:NAME> [--user U]; stdin: the credential.

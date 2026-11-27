@@ -125,12 +125,12 @@ teardown() {
   run ! grep -q 'S3cret-pw' "$TEST_DIR/syslog"
 }
 
-@test "hps-bmc is narrowed to status, list, set and select" {
-  for s in status list set select; do
+@test "hps-bmc is narrowed to status, list, set, select, on, console and force-off" {
+  for s in status list set select on console force-off; do
     run "$W/hps-bmc" "$s" tch-001
     [ "$status" -eq 0 ]
   done
-  for s in on off force-off reset pxe-once console credential device ''; do
+  for s in off reset pxe-once identify credential device ''; do
     run "$W/hps-bmc" "$s" tch-001
     [ "$status" -eq 2 ] || { echo "accepted: [$s]"; false; }
   done
