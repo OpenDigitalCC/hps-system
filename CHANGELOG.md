@@ -12,6 +12,24 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A starter boot can be seen (2026-11-27)
+
+- **Added** the host key `boot_console` (`hps-onboard assign --host-key` and `set-key`; `ttyS0` to `ttyS3`, strict
+  pattern, checked at set time and again when the boot line is made): the serial port that carries `/dev/console` of
+  a netboot. The starter line ends its `console=` list with `ttyS1` (the DL360's iLO port), a port a VM does not
+  have, so init's output went nowhere that `hps-workload console` reads. With `boot_console=ttyS0` the starter line
+  is `console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8`; a pinned line gets the port added after the
+  image's own. With the key unset both lines are byte for byte what they were.
+- **Added** early boot progress from the bundle's init to the IPS: `cmd=host_init_progress` (known host, POST, 4 KiB
+  cap, every string cut and reduced to safe characters) logs each step's start and end (`boot progress: <step> start`,
+  `ok (<n>s)`, `FAILED rc=<n> (<n>s): <last lines>`) and, once, each NIC's name, MAC, state and IPv4 addresses
+  (`boot network: ...`), so `hps-log ips --grep $MAC` shows how far a starter boot got, with no console at all. It
+  stores nothing, sends nothing secret, tries for four seconds at most per request and stops after two failures, so
+  it cannot slow or fail the boot.
+- Both parts are made on the IPS (the kernel line, the bootstrap script and the bundle are built per request), so they
+  reach a starter node at its next boot with no image rebuild. Tests: `t/299-boot-console-key.t`,
+  `test_p3_306_boot_console_key.bats`, `test_p3_307_boot_progress_intake.bats`, `test_p3_308_init_progress.bats`.
+
 ## A flag a verb ignores is refused (2026-11-27)
 
 - **Fixed** `hps-onboard repin $MAC --pin $PIN --dry-run` applied the repin: `--dry-run` was parsed for every verb

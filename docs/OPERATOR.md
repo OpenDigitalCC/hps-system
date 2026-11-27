@@ -238,8 +238,10 @@ hps-op --cred FILE hps-onboard boot-mode 525400000009 --pinned
 ```
 
 `--host-key NAME=VALUE` (repeatable) on `hps-onboard assign`, and `hps-onboard set-key`,
-set an allowlisted host key: today only `boot_bridge=br-NAME`, which a compute
-host needs to carry VMs on the provisioning network (`docs/CLUSTER-CONFIG.md`).
+set an allowlisted host key: today `boot_bridge=br-NAME`, which a compute
+host needs to carry VMs on the provisioning network (`docs/CLUSTER-CONFIG.md`),
+and `boot_console=ttyS0` to `ttyS3`, the serial port that carries a netboot's
+console (`docs/STARTER.md` "Seeing a starter boot").
 `assign` writes it before the first converged boot; after `set-key` the node
 needs a reboot. Any other key is refused.
 

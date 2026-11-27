@@ -29,6 +29,8 @@ my %TYPES = map { $_ => 1 } qw(SCH TCH DRH CNH BLD);
 my %HOST_KEYS = (
     boot_bridge => [ qr/^br-[a-z0-9-]{1,12}$/, 'br-NAME (br- and 1 to 12 of a-z 0-9 -)',
                      'read at boot (hps-net): reboot the node for it to take effect' ],
+    boot_console => [ qr/^ttyS[0-3]\z/, 'ttyS0, ttyS1, ttyS2 or ttyS3 (the serial port that carries the console of a netboot)',
+                     'read when the IPS issues the boot script: reboot the node for it to take effect' ],
 );
 
 sub new ($class, %opt) {

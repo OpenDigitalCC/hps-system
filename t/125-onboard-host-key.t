@@ -37,7 +37,7 @@ $ob->assign($h2, {%good});
 ok(!$reg->host_exists($h2, 'boot_bridge'), 'no --host-key writes no key');
 
 for my $bad (
-    [ 'ssh_key=x',          qr/'ssh_key' is not settable here; allowed: boot_bridge/ ],
+    [ 'ssh_key=x',          qr/'ssh_key' is not settable here; allowed: boot_bridge, boot_console/ ],
     [ 'STATE=HELD',         qr/'STATE' is not settable here/ ],
     [ 'boot_bridge=prov',   qr/boot_bridge: value 'prov' must be br-NAME/ ],
     [ 'boot_bridge=br-a_b', qr/must be br-NAME/ ],

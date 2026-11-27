@@ -205,6 +205,50 @@ refuses a starter host. The starter must have been synced first; without it
 the host gets the iPXE error screen and the IPS log says to run `hps-starter
 sync nixos`.
 
+## Seeing a starter boot
+
+The first minutes of a starter boot (the hook, the bundle, the NIC and bridge steps, the sysadmin, the packages)
+run before the node's log is forwarded to the IPS, and a boot that stalls reports no result. Two things make
+them visible: the serial console of the node, and progress reports that the node sends to the IPS as it goes.
+
+The console
+: The kernel line ends its `console=` list with `console=ttyS1,115200n8`, the DL360's iLO serial port, and the
+  last `console=` is `/dev/console`, where init writes. A VM that has one serial port, `ttyS0` (the one whose log
+  `hps-workload console` and `hps-workload report` read), has no `ttyS1`, so init's own lines go nowhere it
+  can be read. The host key `boot_console` names the port that carries the console:
+
+  ```
+  hps-op --cred FILE hps-onboard set-key $MAC --host-key boot_console=ttyS0
+  ```
+
+  Allowed values are `ttyS0`, `ttyS1`, `ttyS2` and `ttyS3`, nothing else (the value goes into a kernel
+  command line, so it is checked when it is set and again when the line is made; a value that is not one of
+  the four is left off and the IPS log says `host key boot_console '...' is not ttyS0 to ttyS3: ignored`).
+  The baud rate is the line's own, `115200n8`. With `ttyS0` the starter line is
+  `console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8`: the same ports, `ttyS0` last. With the key
+  unset the line is what it always was, so a DL360 is not affected, and `ttyS1` gives the unset line. The key
+  is read when the IPS issues the boot script: reboot the node. A pinned image's line gets the same key
+  (its own `console=` set comes from the image; the named port is added after it, and the kernel makes a
+  console named twice the later, preferred one).
+
+The progress reports
+: Whatever the console, each step of the bundle's init tells the IPS when it starts and when it ends, and
+  the node's network once at the start (`docs/BUNDLE.md` "Boot progress"). Read them on the IPS:
+
+  ```
+  hps-log ips --grep $MAC
+  ```
+
+  Lines look like `boot network: enp1s0 $MAC UP 192.0.2.150/24` (one per NIC: name, MAC, state, IPv4
+  addresses, or `no-ipv4`), `boot progress: sysadmin start (bundle 0123456789abcdef)`, `boot progress:
+  sysadmin ok (3s)` and, for a step that failed, `boot progress: packages FAILED rc=1 (12s): <last lines>`.
+  A start with no end after it is the step the boot is stuck in. Two NICs with an address each on the same
+  segment, the second one the registered address, is the signature of both taking DHCP.
+
+Both parts are served by the IPS at boot (the kernel line, the bootstrap script and the bundle are made on
+request), so they reach a starter node at its next boot once the IPS runs this tree, with no image rebuild.
+A pinned image's own scripts are in the image: nothing about progress reports changes there.
+
 ## Moving an assigned host to the starter, and back
 
 `hps-onboard forget` refuses a host with a pool, exports or workloads, and `assign`

@@ -1362,3 +1362,140 @@ host_init_intake() {
   cgi_success "ok"
   return 0
 }
+
+#===============================================================================
+# host_progress_normalise
+# -----------------------
+# Validate a boot progress report and print the stored form, one JSON object on
+# stdout: {step, phase, rc, seconds, bundle, tail, nics[]}. Everything is
+# untrusted, so every string is cut to a fixed length and reduced to the printable
+# ASCII characters except % and \ (hps_log decodes both, and a node must not
+# write its own log lines); a line break in the tail becomes " | ". The phase
+# is start, end or net; start and end need a step name. rc and seconds are whole
+# numbers (anything else is 0), seconds at most a day. At most 16 NIC lines.
+#
+# Parameters:
+#   $1 - file holding the body
+#
+# Returns:
+#   0 normalised JSON on stdout, 1 body is not a valid progress report
+#===============================================================================
+host_progress_normalise() {
+  local file="$1"
+  jq -e -c '
+    def clean($n): (if . == null then "" else tostring end)
+      | gsub("\r?\n"; " | ") | gsub("[%\\\\]"; "?") | gsub("[^ -~]"; "?") | .[0:$n];
+    def whole($max): if type == "number" then (floor | if . < 0 then 0 elif . > $max then $max else . end) else 0 end;
+    if (type == "object") and ((.phase // "") | IN("start", "end", "net"))
+       and (((.phase) == "net") or (((.step // "") | type) == "string" and ((.step // "") | length) > 0))
+       and (((.nics // []) | type) == "array")
+    then {
+      step: (.step | clean(40)),
+      phase: .phase,
+      rc: (.rc | whole(255)),
+      seconds: (.seconds | whole(86400)),
+      bundle: (.bundle | clean(32)),
+      tail: (.tail | clean(1000)),
+      nics: [(.nics // [])[0:16][] | clean(120)]
+    }
+    else empty end' "$file" 2> /dev/null
+}
+
+#===============================================================================
+# host_progress_intake
+# --------------------
+# Receive one boot progress report from the init hook of a starter node
+# (cmd=host_init_progress, docs/BUNDLE.md "Boot progress"): the step it starts or
+# ends, how that went and how long it took, and, once at the start, the node's
+# view of its network. The report is for the IPS log only (hps-log ips --grep
+# <mac>); it stores nothing in the registry, so it cannot disturb init_result.
+#
+# Behaviour:
+#   - POST only; body read up to HPS_PROGRESS_MAX_BYTES (default 4096)
+#   - the caller (MAC from the connection) must be a known host, as for
+#     host_init_result; an X-HPS-MAC header naming another MAC is refused (403)
+#   - body must be JSON, see host_progress_normalise
+#   - logs "[<mac>] boot progress: <step> start", "... ok (<n>s)" or
+#     "... FAILED rc=<n> (<n>s): <tail>" (a warning), and one "boot network:" line
+#     per NIC
+#   - replies "ok" (plain text)
+#
+# Parameters:
+#   $1 - MAC of the caller
+#
+# Returns:
+#   0 logged, 1 refused
+#===============================================================================
+host_progress_intake() {
+  local mac="${1:-}"
+  local max="${HPS_PROGRESS_MAX_BYTES:-4096}"
+  local tmp="/tmp/hps-progress-in-$$"
+  local claim="${HTTP_X_HPS_MAC:-}"
+  local size rep phase step rc secs tail bundle nic n
+
+  if [[ "${REQUEST_METHOD:-}" != "POST" ]]; then
+    host_init_refuse "405 Method Not Allowed" "POST required"
+    return 1
+  fi
+  if [[ -z "$mac" ]] || ! host_registry "$mac" exists; then
+    hps_log warn "host_init_progress refused: unknown caller '${mac//[^A-Za-z0-9:.-]/?}'"
+    host_init_refuse "403 Forbidden" "caller is not a known host"
+    return 1
+  fi
+  if [[ -n "$claim" && "${claim,,}" != "${mac,,}" ]]; then
+    hps_log warn "[$mac] host_init_progress refused: X-HPS-MAC names ${claim//[^A-Za-z0-9:.-]/?}"
+    host_init_refuse "403 Forbidden" "MAC is not the caller's"
+    return 1
+  fi
+  if [[ "${CONTENT_LENGTH:-}" =~ ^[0-9]+$ ]] && (( CONTENT_LENGTH > max )); then
+    hps_log warn "[$mac] host_init_progress refused: Content-Length ${CONTENT_LENGTH} over ${max}"
+    host_init_refuse "413 Payload Too Large" "body over ${max} bytes"
+    return 1
+  fi
+  head -c $((max + 1)) > "$tmp"
+  size="$(wc -c < "$tmp")"
+  if (( size > max )); then
+    rm -f "$tmp"
+    hps_log warn "[$mac] host_init_progress refused: body over ${max} bytes"
+    host_init_refuse "413 Payload Too Large" "body over ${max} bytes"
+    return 1
+  fi
+  if ! rep="$(host_progress_normalise "$tmp")"; then
+    rm -f "$tmp"
+    hps_log warn "[$mac] host_init_progress refused: not a valid progress report"
+    host_init_refuse "400 Bad Request" "body is not a valid progress report"
+    return 1
+  fi
+  rm -f "$tmp"
+
+  phase="$(jq -r '.phase' <<< "$rep")"
+  step="$(jq -r '.step' <<< "$rep")"
+  rc="$(jq -r '.rc' <<< "$rep")"
+  secs="$(jq -r '.seconds' <<< "$rep")"
+  tail="$(jq -r '.tail' <<< "$rep")"
+  bundle="$(jq -r '.bundle' <<< "$rep")"
+  case "$phase" in
+    start)
+      hps_log info "[$mac] boot progress: ${step} start${bundle:+ (bundle ${bundle})}"
+      ;;
+    end)
+      if [[ "$rc" == 0 ]]; then
+        hps_log info "[$mac] boot progress: ${step} ok (${secs}s)"
+      else
+        hps_log warn "[$mac] boot progress: ${step} FAILED rc=${rc} (${secs}s)${tail:+: ${tail}}"
+      fi
+      ;;
+    net)
+      n="$(jq -r '.nics | length' <<< "$rep")"
+      if (( n == 0 )); then
+        hps_log info "[$mac] boot network: no NIC reported"
+      else
+        while IFS= read -r nic; do
+          hps_log info "[$mac] boot network: ${nic}"
+        done < <(jq -r '.nics[]' <<< "$rep")
+      fi
+      ;;
+  esac
+  cgi_success "ok"
+  return 0
+}

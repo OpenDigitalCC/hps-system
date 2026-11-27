@@ -67,6 +67,7 @@ case "$url" in
   *.narinfo) if [[ -f "$TEST_DIR/serve/signed" ]]; then printf 'StorePath: x\nSig: cache.nixos.org-1:abc\n'; else printf 'StorePath: x\n'; fi ;;
   *get_remote_functions) exit 22 ;;
   *cmd=log_message*) exit 0 ;;
+  *cmd=host_init_progress*) printf 200; exit 0 ;;
   *) echo "unexpected url $url" >&2; exit 22 ;;
 esac
 EOF

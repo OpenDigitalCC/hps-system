@@ -12,6 +12,7 @@
 #   0. other NICs    every Ethernet NIC but the boot NIC (hps.mac) is set aside: disconnected,
 #                 its address, routes and DNS taken away, the network manager told to leave
 #                 it alone (role, role_other_nics; adapter net_others_off)
+#   Each step tells the IPS when it starts and ends (cmd=host_init_progress; see "Boot progress" below).
 #      boot bridge   a node booted with hps.bridge=: the boot NIC under that bridge, same
 #                 address (role, role_boot_bridge), before anything uses the network
 #   1. sysadmin   the user, its ssh key (from the IPS), sudo, sshd refusing root
@@ -154,6 +155,102 @@ init_note() {
   INIT_STEPS="${INIT_STEPS}${sep}{\"name\":\"$(json_str "$1")\",\"rc\":$2,\"seconds\":${3:-0},\"message\":\"$(json_str "${4:-}")\"}"
 }
 
+#-------------------------------------------------------------------------------
+# Boot progress, to the IPS, as it happens
+#-------------------------------------------------------------------------------
+# The init result above is sent at the end, so a boot that stalls reports nothing, and the
+# forwarded log (role_logs) starts only after the packages step. So each step of the
+# sequence says to the IPS when it starts and when it ends (cmd=host_init_progress,
+# docs/BUNDLE.md "Boot progress"): its name, rc, seconds and, when it failed, the last
+# lines it wrote. The IPS puts them in its log: hps-log ips --grep <mac>. Once, before the
+# first step, the node's network: each NIC with its MAC, state and IPv4 address.
+#
+# It is best effort and never changes the boot: one request of at most PROG_TIMEOUT
+# seconds (curl -m, and timeout around it in case curl itself hangs), no retry, any
+# failure swallowed; after two failures it stops trying, so an IPS that is not answering
+# costs a few seconds in all. Only a boot reports (not bundle-refresh). What is sent is
+# the lines init itself wrote (a copy of its stderr, PROG_LOG, in RAM), the last five of
+# a failed step cut to 200 characters each and 800 in all, with any line that mentions a
+# password, secret, token, credential or private key withheld.
+PROG_TIMEOUT="${HPS_PROGRESS_TIMEOUT:-4}"
+PROG_LOG="$HPS_RUN_DIR/init.log"
+PROG_FAILS=0
+PROG_MARK=0
+PROG_T0=0
+PROG_ON=0
+
+# prog_init: on for a boot with an IPS to tell; init's stderr is copied to PROG_LOG as well
+# as to where it went.
+prog_init() {
+  [[ "$MODE" == boot && "${HPS_PROGRESS:-1}" != 0 ]] || return 0
+  : > "$PROG_LOG" 2> /dev/null || return 0
+  PROG_ON=1
+  exec 2> >(tee -a "$PROG_LOG" >&2)
+}
+
+# prog_send <phase> <step> <rc> <seconds> <tail> [<nics json>]
+prog_send() {
+  local body code
+  ((PROG_ON == 1 && PROG_FAILS < 2)) || return 0
+  body="{\"bundle\":\"$(json_str "${HERE##*/}")\",\"phase\":\"$1\",\"step\":\"$(json_str "$2")\",\"rc\":$3,\"seconds\":$4,\"tail\":\"$(json_str "$5")\",\"nics\":[${6:-}]}"
+  code="$(timeout -k 1 "$((PROG_TIMEOUT + 1))" curl -s -m "$PROG_TIMEOUT" --connect-timeout 2 -o /dev/null -w '%{http_code}' \
+    -X POST -H 'Content-Type: application/json' --data-binary "$body" "$(ips_url host_init_progress)" 2> /dev/null)" || code=""
+  [[ "$code" =~ ^2[0-9][0-9]$ ]] || PROG_FAILS=$((PROG_FAILS + 1))
+  return 0
+}
+
+# prog_tail: the last lines init wrote since the step began (five, 200 characters each, 800 in all).
+prog_tail() {
+  [[ -r "$PROG_LOG" ]] || return 0
+  { tail -n +"$((PROG_MARK + 1))" "$PROG_LOG" | tail -n 5 | cut -c1-200 \
+    | sed -E '/(pass(word|wd)?|secret|token|credential|private)/I s/.*/[line withheld]/' | head -c 800; } 2> /dev/null || true
+}
+
+# prog_step_start <name>
+prog_step_start() {
+  ((PROG_ON == 1)) || return 0
+  PROG_MARK=$(wc -l < "$PROG_LOG" 2> /dev/null || echo 0)
+  PROG_T0=$SECONDS
+  prog_send start "$1" 0 0 ""
+}
+
+# prog_step_end <name> <rc> [<detail>]: the last lines of a failed step follow its detail.
+prog_step_end() {
+  local tail=""
+  ((PROG_ON == 1)) || return 0
+  if (($2 != 0)); then
+    sleep 0.3
+    tail="$(prog_tail)"
+    [[ -z "${3:-}" ]] || tail="${3}"$'\n'"${tail}"
+  fi
+  prog_send end "$1" "$2" $((SECONDS - PROG_T0)) "$tail"
+}
+
+# prog_network: one line per NIC (not lo): name, MAC, state, IPv4 addresses; sixteen at most.
+prog_network() {
+  local link addr line name mac state dev fam cidr n=0 nics="" sep=""
+  local -A ADDR=()
+  ((PROG_ON == 1)) || return 0
+  link="$(ip -o link show 2> /dev/null || true)"
+  addr="$(ip -o -4 addr show 2> /dev/null || true)"
+  while read -r _ dev fam cidr _; do
+    if [[ "$fam" == inet ]]; then
+      ADDR[$dev]="${ADDR[$dev]:+${ADDR[$dev]},}$cidr"
+    fi
+  done <<< "$addr"
+  while read -r name mac state; do
+    [[ -n "$name" ]] || continue
+    n=$((n + 1))
+    ((n <= 16)) || break
+    line="${name} ${mac} ${state} ${ADDR[$name]:-no-ipv4}"
+    nics="${nics}${sep}\"$(json_str "${line:0:120}")\""
+    sep=","
+  done < <(printf '%s\n' "$link" | awk '{ n = $2; sub(/:$/, "", n); sub(/@.*/, "", n); st = "?"; m = "-"
+      for (i = 1; i <= NF; i++) { if ($i == "state") st = $(i + 1); if ($i == "link/ether") m = $(i + 1) }
+      if (n != "" && n != "lo") print n, m, st }')
+  prog_send net "network" 0 0 "" "$nics"
+}
+
 # init_run <name> <command...>: a step of the sequence. A step that stops init (set -e,
 # die) is the one the EXIT trap records as failed.
 init_run() {
@@ -161,8 +258,10 @@ init_run() {
   shift
   INIT_CUR="$name"
   INIT_CUR_AT=$t0
+  prog_step_start "$name"
   "$@"
   init_note "$name" 0 $((SECONDS - t0))
+  prog_step_end "$name" 0
   INIT_CUR=""
 }
 
@@ -171,6 +270,7 @@ init_report() {
   [[ "$MODE" == boot && "$INIT_REPORTED" -eq 0 ]] || return 0
   INIT_REPORTED=1
   [[ -z "$INIT_CUR" ]] || init_note "$INIT_CUR" "$((rc == 0 ? 1 : rc))" $((SECONDS - INIT_CUR_AT)) "${INIT_LAST_ERR:-stopped}"
+  [[ -z "$INIT_CUR" ]] || prog_step_end "$INIT_CUR" "$((rc == 0 ? 1 : rc))" "${INIT_LAST_ERR:-stopped}"
   [[ ! -r /proc/sys/kernel/random/boot_id ]] || boot_id="$(cat /proc/sys/kernel/random/boot_id 2> /dev/null || true)"
   body="{\"boot_id\":\"$(json_str "$boot_id")\",\"pin\":\"\",\"bundle\":\"$(json_str "${HERE##*/}")\",\"os\":\"$(json_str "$OS_NAME")\",\"release\":\"$(json_str "$OS_VERSION")\",\"started_at\":\"$INIT_STARTED\",\"finished_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"steps\":[${INIT_STEPS}]}"
   code="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary "$body" "$(ips_url host_init_result)" 2>&1)" || code="curl-failed:${code}"
@@ -183,8 +283,10 @@ init_report() {
 }
 trap init_report EXIT
 
+prog_init
 log "bundle ${HERE##*/}, mode $MODE, ips $IPS, os $OS_ID"
 ips_log "bundle ${HERE##*/} $MODE: init starts"
+prog_network
 
 #-------------------------------------------------------------------------------
 # 1. sysadmin

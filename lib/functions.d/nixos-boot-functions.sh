@@ -177,6 +177,16 @@ nixos_boot_lines() {
   if [[ "$bridge" =~ ^br-[a-z0-9-]{1,12}$ ]]; then
     args="${args} hps.bridge=${bridge}"
   fi
+  # Console port (host key boot_console): the image's own console= set is in its
+  # cmdline (ttyS1 last, the DL360's iLO port, which is /dev/console); a port named
+  # here is added after it. The kernel takes a console named twice as one and makes
+  # the later one the preferred, so the named port becomes /dev/console. Nothing is
+  # added when the key is unset.
+  local console_port
+  console_port="$(nixos_boot_console "$mac")"
+  if [[ -n "$console_port" ]]; then
+    args="${args} console=${console_port},115200n8"
+  fi
   # Builder image only: the cluster key egress_proxy (http://<host>:<port>)
   # becomes hps.proxy=, the one way out the builder uses (docs/BUILDER.md).
   # A value of another shape is logged and left out.
@@ -317,6 +327,43 @@ nixos_starter_apparmor_args() {
   printf '%s apparmor=1\n' "$out"
 }
 
+# nixos_boot_console <mac>
+# The serial port the host asks to carry its console (host key boot_console,
+# docs/STARTER.md "Seeing a starter boot"): ttyS0 to ttyS3, nothing when the key
+# is unset. A value of any other shape is never put on a kernel line: it is
+# logged (cleaned of anything but a few safe characters, cut short) and nothing
+# is printed, so the line stays what it is without the key. Always returns 0.
+nixos_boot_console() {
+  local mac="${1:-}" v
+  v="$(host_registry "$mac" get boot_console 2> /dev/null)" || v=""
+  [[ -n "$v" ]] || return 0
+  if [[ "$v" =~ ^ttyS[0-3]$ ]]; then
+    printf '%s\n' "$v"
+  else
+    v="${v//[^A-Za-z0-9._-]/?}"
+    hps_log warn "[$mac] host key boot_console '${v:0:24}' is not ttyS0 to ttyS3: ignored"
+  fi
+  return 0
+}
+
+# nixos_starter_console_args [ttyS<n>]
+# The console arguments of a starter line. With no argument the set the pinned
+# images carry, byte for byte: console=tty0 console=ttyS0,115200n8
+# console=ttyS1,115200n8. The last console= is /dev/console, where init writes,
+# so a named port is moved to the end of that set (ttyS1 is already last, so
+# naming it changes nothing) and a port outside it is added at the end.
+nixos_starter_console_args() {
+  local want="${1:-}" p out="console=tty0"
+  if [[ -z "$want" ]]; then
+    printf '%s\n' "console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8"
+    return 0
+  fi
+  for p in ttyS0 ttyS1; do
+    [[ "$p" == "$want" ]] || out="${out} console=${p},115200n8"
+  done
+  printf '%s\n' "${out} console=${want},115200n8"
+}
+
 # nixos_starter_boot_lines <mac> <version>
 # The iPXE kernel/initrd/boot lines of the stock starter of a NixOS release:
 # the distribution's own netboot kernel and initramfs that hps-starter sync
@@ -358,7 +405,9 @@ nixos_starter_boot_lines() {
   local os_id domain cluster args
   os_id="$(host_registry "$mac" get os_id 2>/dev/null)" || os_id=""
   cmdline="$(nixos_starter_apparmor_args "$cmdline")"
-  args="${cmdline} console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 hps.ips=${ips} hps.mac=${HPS_BOOT_MAC:-$mac} hps.os=${os_id} hps.profile=STARTER"
+  local console
+  console="$(nixos_starter_console_args "$(nixos_boot_console "$mac")")"
+  args="${cmdline} ${console} hps.ips=${ips} hps.mac=${HPS_BOOT_MAC:-$mac} hps.os=${os_id} hps.profile=STARTER"
   # The node's own ZFS hostid, as on the pinned images (nixos_boot_lines): the stock
   # starter has one hostid for every node, so a pool left imported by a power loss
   # would import on any other node without -f. The spl module reads the argument

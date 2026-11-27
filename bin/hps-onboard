@@ -38,10 +38,11 @@ Usage:
       instead of a built image: no --pin; nothing runs on it and it does not pair.
       --host-key (repeatable) sets a host key with the assignment, before the node's
       first converged boot. Allowed: boot_bridge=br-NAME (the boot NIC bridge a VM on
-      the provisioning network needs).
+      the provisioning network needs) and boot_console=ttyS0..ttyS3 (the serial port that
+      carries the console of a netboot; unset: the image's own order).
   hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]
-      Set an allowed host key on an already-assigned host (boot_bridge only for now).
-      boot_bridge is read at boot: reboot the node for it to take effect.
+      Set an allowed host key on an already-assigned host (boot_bridge and boot_console).
+      Both are read at boot: reboot the node for it to take effect.
   hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]
       Change an assigned host's system_pin; the old pin is kept as system_pin_previous.
       --dry-run runs every check, prints the old and new pin and each registry key that would

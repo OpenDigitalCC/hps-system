@@ -518,6 +518,15 @@ if [[ "$cmd" == "host_init_result" ]]; then
 fi
 
 
+# Command: host_init_progress - the init hook of a starter node reports the start and end
+# of each early step, and once its network (JSON, for the IPS log only)
+# POST only, size-capped, caller must be a known host (see host_progress_intake)
+if [[ "$cmd" == "host_init_progress" ]]; then
+  host_progress_intake "$mac"
+  exit $?
+fi
+
+
 # Command: init - iPXE boot initialisation
 if [[ "$cmd" == "init" ]]; then
   ipxe_init_handler "$boot_mac"

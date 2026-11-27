@@ -234,6 +234,40 @@ that stopped init is recorded as failed with the reason, a failed role step with
 bundle, the OS and its release. `hps-onboard list --all` (INIT, LAST INIT) and `hps-onboard show` (Last boot)
 read it, so a failed role step shows there and not only in the IPS log.
 
+### Boot progress
+
+The init result is sent when init ends, and the forwarded log starts after the packages step, so a boot that
+stalls would say nothing. So `init` also reports each step as it happens, to `cmd=host_init_progress` (a POST
+of JSON; `host_progress_intake`, `lib/functions.d/host-functions.sh`). It is a separate command and not
+`host_init_result`, which replaces the host's `init_result` and `init_ok` and so must be sent once, at the end;
+and not `log_message`, which takes any text from anyone. It is identified as `host_init_result` is: by the
+connection (the node's MAC from its address), the caller must be a known host, and an `X-HPS-MAC` that names
+another MAC is refused; POST only; the body is capped at 4 KiB (`HPS_PROGRESS_MAX_BYTES`), 413 above it.
+
+What a report holds
+: `phase` (`net`, `start` or `end`), `step` (the step's name, 40 characters), `rc`, `seconds`, the bundle id, for a
+  failed step `tail`, the last five lines it wrote (200 characters each, 800 in all, a line that mentions a password,
+  secret, token, credential or private key replaced by `[line withheld]`), and for `net` one line per NIC (16 at
+  most, 120 characters each): name, MAC, state, IPv4 addresses. Nothing else, and nothing secret.
+
+What the IPS does with it
+: Every string is cut, reduced to printable ASCII without `%` and `\` (the log writer decodes both, so a node
+  cannot write its own log lines), line breaks become ` | `, and the numbers are bounded. A body that is not a
+  report is refused with 400. It logs one line, and stores nothing in the registry:
+  `[$MAC] boot progress: sysadmin start (bundle ...)`, `... sysadmin ok (3s)`, `... packages FAILED rc=1 (12s): ...`
+  (a warning), `[$MAC] boot network: enp1s0 $MAC UP 192.0.2.150/24`. `hps-log ips --grep $MAC` shows them.
+  A node that is a known host can write many such lines; that is the same exposure as `host_init_result`.
+
+On the node
+: One request of at most four seconds (`curl -m`, and `timeout` around it; `HPS_PROGRESS_TIMEOUT`), no retry, every
+  failure swallowed; after two requests that fail it stops sending, so an IPS that does not answer costs a few
+  seconds in all and the boot goes on exactly as without it. A `bundle-refresh` sends none. init keeps a copy of
+  its own stderr in `/run/hps/init.log` (RAM) from which the tail is taken; a step's lines also stay on the
+  console and in the journal as before. `HPS_PROGRESS=0` in init's environment turns it off (tests).
+
+The network line is sent once, before the first step, so it shows the NICs as the starter's NetworkManager left
+them, before `other NICs` sets any aside.
+
 ## The refresh and the upgrade
 
 `bundle-refresh` is an allowlisted action with no arguments. It runs the
@@ -517,6 +551,8 @@ Console
   in that order (the last is `/dev/console`, as on the pinned images, which nested nodes already run
   with; a port that does not exist is ignored by the kernel). systemd's getty generator starts a getty
   on each serial console that is active, so ttyS1 (the DL360's iLO serial port) gets one where it exists.
+  A VM with one serial port needs `ttyS0` last: the host key `boot_console` (`docs/STARTER.md` "Seeing a
+  starter boot") moves the named port to the end; with the key unset the line is as above.
 
 Alpine
 : No bridge. `lib/starter/alpine.caps` lacks `boot_bridge`, the Alpine adapter's `boot_bridge_up` says so,
@@ -630,7 +666,7 @@ the boot (`plans/step3-trial.md`).
 | see what a node will get | `curl 'http://<ips>/cgi-bin/boot_manager.sh?cmd=node_packages'` from the node; or the IPS log `node packages served` |
 | see the bundle a node runs | `ls -l /run/hps/bundle` on the node; the id is in the IPS log line `node bundle served` |
 | change an action | change the file under `node-manager/nixos-26/scripts/`, then `hps-run <host> bundle-refresh` |
-| see why a node did not come up | its console, or `journalctl -u kernel-command-line` over SSH as `sysadmin` |
+| see why a node did not come up | the IPS log, `hps-log ips --grep $MAC` (`boot progress:` and `boot network:` lines, see "Boot progress"); its console (a VM: set `boot_console=ttyS0`); or `journalctl -u kernel-command-line` over SSH as `sysadmin` |
 | see what a storage or compute node runs | `systemctl list-units 'hps-*' libvirtd iscsid opensvc-daemon` over SSH; the units are in `/run/systemd/system` and say what they run |
 | see that guests are confined | on a compute node, `cat /sys/kernel/security/apparmor/profiles` lists the `libvirtd` and `virt-aa-helper` profiles, and `hps-run <host> vm-confinement-report <vm>` says `model=apparmor` with a `libvirt-<uuid>` label |
 | see what the monitor gets from a node | `hps-run <host> nagios-check --all`, or `hps-monitor run --host <host>` on the IPS |

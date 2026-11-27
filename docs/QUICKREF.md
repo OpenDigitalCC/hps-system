@@ -108,7 +108,7 @@ Held hosts and their assignment.
   converged boot (`boot_bridge=br-NAME`).
 
 `hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]`
-: Sets an allowed host key on an assigned host (`boot_bridge` only). Reboot the
+: Sets an allowed host key on an assigned host (`boot_bridge`, `boot_console`). Reboot the
   node for it to take effect.
 
 `hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]`
