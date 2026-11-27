@@ -93,6 +93,22 @@ like($out, qr/not settable here/, 'CLI shows the refusal');
 ($rc) = run_cli('set-key', $h4);
 is($rc, 2, 'set-key without a key is a usage error');
 
+# a trailing newline is not part of any value: "$" accepted it, \z does not
+for my $bad ("boot_bridge=br-prov\n", "boot_console=ttyS0\n") {
+    my ($k) = $bad =~ /^(\w+)=/;
+    $e = err_of(sub { $ob->set_key($h4, [$bad]) });
+    is($e && $e->kind, 'usage', "set-key refuses a trailing newline: $k");
+}
+is($reg->host_get($h4, 'boot_bridge'), 'br-lab', 'and wrote nothing');
+for my $arg ([ profile => "CONVERGED\n" ], [ os => "x86_64:nixos:26.05\n" ], [ pin => "nixos-26.05.20261109\n" ]) {
+    $reg->host_set($h3, 'STATE', 'HELD');
+    $e = err_of(sub { $ob->assign($h3, { %good, $arg->[0] => $arg->[1] }) });
+    is($e && $e->kind, 'usage', "assign refuses a trailing newline in $arg->[0]");
+}
+$e = eval { HPS::Registry::normalise_mac("52:54:00:aa:bb:cc\n"); 1 } ? undef : $@;
+like($e, qr/Invalid MAC address format/, 'a MAC with a trailing newline is not a MAC');
+is(HPS::Registry::normalise_mac('52:54:00:AA:BB:CC'), '525400aabbcc', 'and a plain MAC still normalises');
+
 # unset-key
 $reg->host_set($h4, 'boot_console', 'ttyS0');
 $r = $ob->unset_key($h4, ['boot_console']);

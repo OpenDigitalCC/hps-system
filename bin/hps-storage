@@ -134,7 +134,7 @@ sub main {
     my $host = shift @argv // return usage('host required');
     my $op   = shift @argv // return usage('operation required');
     my $js   = JSON::PP->new->canonical->pretty->allow_nonref;
-    my $needs_pool = $op =~ /^(?:create|destroy)$/;
+    my $needs_pool = $op =~ /^(?:create|destroy)\z/;
     return usage("unknown operation '$op'") unless $needs_pool || $ZVOL_OPS{$op} || $op eq 'forget-key' || grep { $_ eq $op } HPS::Storage::ops();
     my ($pool, %opt);
     if ($needs_pool) {

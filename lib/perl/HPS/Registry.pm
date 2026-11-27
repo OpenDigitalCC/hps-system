@@ -269,7 +269,7 @@ sub cluster_list_all ($self) {
 sub normalise_mac ($mac) {
     my $m = lc($mac // '');
     $m =~ tr/:.\- //d;
-    die "Invalid MAC address format: " . ($mac // '') . "\n" unless $m =~ /^[0-9a-f]{12}$/;
+    die "Invalid MAC address format: " . ($mac // '') . "\n" unless $m =~ /^[0-9a-f]{12}\z/;
     return $m;
 }
 

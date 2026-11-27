@@ -126,7 +126,7 @@ sub rules ($self) {
         my %c;
         for my $c (@conds) {
             my ($k, $re) = split /=/, $c, 2;
-            _fail('failed', "$file line $n: bad condition '$c'") unless defined $re && length $re && $k =~ /^[a-z_0-9]+$/;
+            _fail('failed', "$file line $n: bad condition '$c'") unless defined $re && length $re && $k =~ /^[a-z_0-9]+\z/;
             $c{$k} = $re;
         }
         push @rules, { driver => $driver, conds => \%c, line => $n };
@@ -217,7 +217,7 @@ sub _check_options ($opts) {
 
 sub _split_outlet ($outlet) {
     _fail('usage', "outlet must be <device>:<outlet>, got '" . ($outlet // '') . "'")
-        unless defined $outlet && $outlet =~ /^([a-z0-9][a-z0-9_-]*):(\S+)$/;
+        unless defined $outlet && $outlet =~ /^([a-z0-9][a-z0-9_-]*):(\S+)\z/;
     return ($1, $2);
 }
 
@@ -248,7 +248,7 @@ sub set ($self, $host, %o) {
     $reg->host_set($mac, 'bmc_driver', $driver);
     $reg->host_set($mac, 'bmc_driver_source', 'operator');
     if (defined $o{addr}) {
-        _fail('usage', 'Invalid address') unless $o{addr} =~ /^[A-Za-z0-9._:\[\]-]+$/;
+        _fail('usage', 'Invalid address') unless $o{addr} =~ /^[A-Za-z0-9._:\[\]-]+\z/;
         $reg->host_set($mac, 'bmc_addr', $o{addr});
     }
     if (%merged) { $reg->host_set($mac, 'bmc_options', \%merged) }
@@ -288,7 +288,7 @@ sub device_delete ($self, $name) {
 
 # credential_set($target, $user, $password): target is a host, or "device:NAME".
 sub credential_name ($self, $target) {
-    return 'device-' . $1 if $target =~ /^device:([a-z0-9][a-z0-9_-]*)$/;
+    return 'device-' . $1 if $target =~ /^device:([a-z0-9][a-z0-9_-]*)\z/;
     return $self->resolve_host($target);
 }
 
@@ -296,7 +296,7 @@ sub credential_set ($self, $target, $user, $pass) {
     _fail('usage', 'A user and a password are required') unless defined $user && length $user && defined $pass && length $pass;
     _fail('usage', 'The user and password must be one line each') if $user =~ /[\r\n]/ || $pass =~ /[\r\n]/;
     my $name = $self->credential_name($target);
-    if ($target =~ /^device:(.+)$/) {
+    if ($target =~ /^device:(.+)\z/) {
         _fail('notfound', "No power device '$1'") unless exists $self->devices->{$1};
     }
     $self->{keysafe}->put_secret($name, "$user\n$pass\n");
@@ -460,7 +460,7 @@ sub _record ($self, $mac, $res) {
 sub console ($self, $host, %o) {
     my $secs = $o{seconds} // 600;
     _fail('usage', '--seconds must be an integer from 1 to 3600')
-        unless $secs =~ /^[0-9]{1,4}$/ && $secs >= 1 && $secs <= 3600;
+        unless $secs =~ /^[0-9]{1,4}\z/ && $secs >= 1 && $secs <= 3600;
     $secs += 0;
     my $r = $self->resolve($host);
     my $res = { host => $host, mac => $r->{mac}, action => 'console', driver => $r->{driver}, seconds => $secs };

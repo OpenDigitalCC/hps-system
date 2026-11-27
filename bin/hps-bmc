@@ -85,7 +85,7 @@ sub cmd_console {
     GetOptionsFromArray(\@args, 'seconds=s' => \$secs) or return usage();
     return usage('console needs one host') unless @args == 1;
     return usage('--seconds must be an integer from 1 to 3600')
-        unless $secs =~ /^[0-9]{1,4}$/ && $secs >= 1 && $secs <= 3600;
+        unless $secs =~ /^[0-9]{1,4}\z/ && $secs >= 1 && $secs <= 3600;
     return $bmc->console($args[0], seconds => $secs)->{rc};
 }
 

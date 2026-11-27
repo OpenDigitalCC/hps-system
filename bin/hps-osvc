@@ -188,7 +188,7 @@ sub main {
     my $host;
     if ($op eq 'deliver' || $op eq 'status') {
         $host = shift @argv // return usage('host required');
-        return usage('host must be a MAC or a hostname') unless $host =~ /^[A-Za-z0-9][A-Za-z0-9:.-]*$/;
+        return usage('host must be a MAC or a hostname') unless $host =~ /^[A-Za-z0-9][A-Za-z0-9:.-]*\z/;
     }
     return usage('too many arguments') if @argv;
     return usage('--dry-run applies to deliver only') if $dry && $op ne 'deliver';

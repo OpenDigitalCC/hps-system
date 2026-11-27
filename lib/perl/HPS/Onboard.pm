@@ -27,7 +27,7 @@ my %TYPES = map { $_ => 1 } qw(SCH TCH DRH CNH BLD);
 # Host keys an operator may set through hps-onboard (assign --host-key, set-key):
 # name => [value regex, what a value looks like, effect note].
 my %HOST_KEYS = (
-    boot_bridge => [ qr/^br-[a-z0-9-]{1,12}$/, 'br-NAME (br- and 1 to 12 of a-z 0-9 -)',
+    boot_bridge => [ qr/^br-[a-z0-9-]{1,12}\z/, 'br-NAME (br- and 1 to 12 of a-z 0-9 -)',
                      'read at boot (hps-net): reboot the node for it to take effect' ],
     boot_console => [ qr/^ttyS[0-3]\z/, 'ttyS0, ttyS1, ttyS2 or ttyS3 (the serial port that carries the console of a netboot)',
                      'read when the IPS issues the boot script: reboot the node for it to take effect' ],
@@ -133,7 +133,7 @@ sub attach_nets ($self, $mac, $names) {
     my @names = @{ $names // [] };
     my %seen;
     for my $n (@names) {
-        _fail('usage', "network name '$n' must match ^[a-z][a-z0-9-]*\$") unless $n =~ /^[a-z][a-z0-9-]*$/;
+        _fail('usage', "network name '$n' must match ^[a-z][a-z0-9-]*\$") unless $n =~ /^[a-z][a-z0-9-]*\z/;
         _fail('usage', "'provisioning' is the implicit network; it is not attached") if $n eq 'provisioning';
         _fail('usage', "network '$n' given twice") if $seen{$n}++;
     }
@@ -178,10 +178,10 @@ sub _validate_args ($self, $a) {
     }
     my $profile = $a->{profile};
     _fail('usage', "profile '" . ($profile // '') . "' must match ^[A-Z][A-Z0-9_]*\$")
-        unless defined $profile && $profile =~ /^[A-Z][A-Z0-9_]*$/;
+        unless defined $profile && $profile =~ /^[A-Z][A-Z0-9_]*\z/;
     my $os = $a->{os};
     _fail('usage', 'os is required (arch:name:version)')
-        unless defined $os && $os =~ /^[^:\s\/]+:[^:\s\/]+:[^:\s\/]+$/;
+        unless defined $os && $os =~ /^[^:\s\/]+:[^:\s\/]+:[^:\s\/]+\z/;
     my $pin = $a->{pin};
     if ($profile eq 'STARTER') {
         # The stock starter (hps-starter) is no built image: nothing to pin.
@@ -190,7 +190,7 @@ sub _validate_args ($self, $a) {
         return 1;
     }
     _fail('usage', "pin '" . ($pin // '') . "' must match ^[a-z0-9][a-z0-9.-]+\$")
-        unless defined $pin && $pin =~ /^[a-z0-9][a-z0-9.-]+$/;
+        unless defined $pin && $pin =~ /^[a-z0-9][a-z0-9.-]+\z/;
     return 1;
 }
 
@@ -368,7 +368,7 @@ sub repin ($self, $mac, $a) {
     _fail('usage', 'give exactly one of pin and to_latest')
         if ($a->{to_latest} && defined $pin) || (!$a->{to_latest} && !defined $pin);
     $pin = $self->_latest_pin if $a->{to_latest};
-    _fail('usage', "pin '$pin' must match ^[a-z0-9][a-z0-9.-]+\$") unless $pin =~ /^[a-z0-9][a-z0-9.-]+$/;
+    _fail('usage', "pin '$pin' must match ^[a-z0-9][a-z0-9.-]+\$") unless $pin =~ /^[a-z0-9][a-z0-9.-]+\z/;
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my $state = $reg->host_get($m, 'STATE');
     _fail('refused', "Host $m has no STATE; only assigned hosts can be repinned") unless defined $state && length $state;
@@ -480,7 +480,7 @@ sub boot_mode ($self, $mac, $a) {
         my $os_id = $a->{os} // $cur{os_id};
         _fail('refused', "Host $m has no os_id; give --os arch:name:version")
             unless defined $os_id && length $os_id;
-        _fail('usage', "os '$os_id' must be arch:name:version") unless $os_id =~ /^[^:\s\/]+:([^:\s\/]+):([^:\s\/]+)$/;
+        _fail('usage', "os '$os_id' must be arch:name:version") unless $os_id =~ /^[^:\s\/]+:([^:\s\/]+):([^:\s\/]+)\z/;
         my ($os, $ver) = ($1, $2);
         _fail('refused', "OS $os_id is not in the OS registry") unless $reg->os_exists($os_id);
         my $roles = $self->starter_roles($os)
@@ -520,7 +520,7 @@ sub boot_mode ($self, $mac, $a) {
             unless $IMAGE_PROFILES{$profile};
         $pin //= $back{system_pin};
         if (defined $pin && length $pin) {
-            _fail('usage', "pin '$pin' must match ^[a-z0-9][a-z0-9.-]+\$") unless $pin =~ /^[a-z0-9][a-z0-9.-]+$/;
+            _fail('usage', "pin '$pin' must match ^[a-z0-9][a-z0-9.-]+\$") unless $pin =~ /^[a-z0-9][a-z0-9.-]+\z/;
             eval { $self->_check_pin_artefacts($pin); $self->_verify_pin($pin); 1 }
                 or do { my $e = $@; _fail('refused', 'The pin to return to is unusable: ' . (ref $e ? $e->message : $e)) };
         }

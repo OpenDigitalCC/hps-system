@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Perl validators: end of string, not "before a final newline" (2026-11-27)
+
+- **Fixed** the pattern that checks the host key `boot_bridge` (`^br-[a-z0-9-]{1,12}$` in `HPS::Onboard`): in Perl `$`
+  also matches before a final newline, so `br-prov` plus a newline passed and was stored. It is `\z` now. The bash checks
+  of the same key (`nixos-boot-functions.sh`, the node's `role` and `hps-net.sh`) are `[[ =~ ]]`, where `$` is the end of
+  the string, and were right. The same slip is fixed in the other Perl checks that take an operator's text:
+  `HPS::Registry::normalise_mac` (a MAC plus a newline was accepted and used as a host directory name), the profile,
+  OS, pin and network name checks of `hps-onboard assign`, `repin` and `boot-mode`, and in `HPS::BMC` the outlet, address,
+  power-device target, console seconds and condition key, `hps-bmc console --seconds`, `hps-osvc`'s host and
+  `hps-storage`'s verb check.
+
 ## log_message: the text is cut and cleaned (2026-11-27)
 
 - **Fixed** `cmd=log_message` on the boot server: the text had no length limit, and a caller could write log lines of its
