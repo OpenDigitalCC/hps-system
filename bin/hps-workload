@@ -56,7 +56,7 @@ Usage:
   hps-workload set <name> [--vm <vm>] [--provides-network <on|off>] [--priority <1-5>] [--boot-server <workload[/vm]|none>] [--dry-run] [--json]
   hps-workload drain   <host> [--include-nodes] [--dry-run] [--json]
   hps-workload undrain <host> [--dry-run] [--json]
-  hps-workload autostart <host> [--after-job <id>] [--dry-run] [--json]   (start the guests recorded running on a host that returned after a restart)
+  hps-workload autostart <host> [--after-job <id>] [--dry-run] [--json]   (start the guests recorded running on a host that returned after a restart; guests with a boot_server come last, after one wait per boot server)
   hps-workload images [--json]
   hps-workload egress [--project <P>] [--json]
 start of a VM that boots from the network first waits (cluster key boot_ready_wait_seconds,

@@ -16,8 +16,9 @@ capabilities and removals are called out explicitly.
 
 - **Added** the VM field `boot_server` (a workload name, or `workload/vm`; `boot: network` only; never the VM
   itself) and `hps-workload set <name> [--vm <vm>] --boot-server <workload[/vm]|none>` (`workload:vm` is the same
-  for the operator API, which passes no "/"). Autostart sorts a boot server before the guests that boot from it and
-  starts a dependent only once the boot server is ready, waiting once per boot server per run up to the cluster key
+  for the operator API, which passes no "/"). Autostart starts the guests with no boot_server first (the boot servers among them), then
+  the guests that boot from another guest, grouped by boot server (a chain in dependency order, a cycle never),
+  and starts a dependent only once the boot server is ready, waiting once per boot server per run up to the cluster key
   `boot_server_wait_seconds` (default 600). A boot server that does not become ready leaves its dependents
   not started, each with a `guest-not-running` issue naming it, and the exit status of a failed guest. `hps-workload
   start` of such a VM waits for the boot server instead of this IPS's own boot services (refuses, exit 3, naming it).

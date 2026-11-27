@@ -107,8 +107,8 @@ sub order { my ($r) = @_; return [ map { $_->{workload} } @{ $r->{guests} } ] }
 {
     my ($f, $wl) = fleet();
     my $r = HPS::Workload::Autostart::autostart($wl, $DrainFixture::HOST, dry_run => 1);
-    is_deeply(order($r), [qw(zips anode bnode plain)], 'the boot server first although its name sorts last; the others as before');
-    is(join(',', map { $_->{boot_server} // '-' } @{ $r->{guests} }), '-,zips,zips,-', 'each dependent carries its boot server');
+    is_deeply(order($r), [qw(plain zips anode bnode)], 'the guests with no boot_server first (the boot server among them, by its tier), the dependents last');
+    is(join(',', map { $_->{boot_server} // '-' } @{ $r->{guests} }), '-,-,zips,zips', 'each dependent carries its boot server');
     my $t = HPS::Workload::Autostart::render($r);
     like($t, qr/anode\/anode-vm .*\n\s+would wait for its boot server zips \(cluster key boot_server_wait_seconds\)/, 'dry run text: names the boot server a dependent waits for');
     is(scalar(() = $t =~ /would wait for its boot server zips/g), 2, 'once per dependent');
@@ -131,7 +131,7 @@ sub order { my ($r) = @_; return [ map { $_->{workload} } @{ $r->{guests} } ] }
         bs_probe => sub { my ($w, $info, %o) = @_; push @looks, $info->{key}; return @looks < 3 ? { ready => 0, signal => 'node script', detail => 'dhcp: nothing listens' } : { ready => 1, signal => 'node script', detail => 'IPS ready' } });
     is($r->{outcome}, 'started', 'all started');
     is($r->{exit}, 0, 'exit 0');
-    is_deeply(starts($f), [qw(zips-vm anode-vm bnode-vm plain-vm)], 'started in the order, the boot server before the nodes');
+    is_deeply(starts($f), [qw(plain-vm zips-vm anode-vm bnode-vm)], 'started in the order: the unrelated guest and the boot server, then the nodes');
     is(scalar(@looks), 3, 'the boot server was looked at 3 times for TWO dependents: one wait');
     is_deeply(\@sleeps, [ 5, 5 ], 'it slept between the looks only');
     is_deeply([ @looks[0, 1] ], [ 'zips/zips-vm', 'zips/zips-vm' ], 'the key is workload/vm');
@@ -149,7 +149,7 @@ sub order { my ($r) = @_; return [ map { $_->{workload} } @{ $r->{guests} } ] }
     is($r->{exit}, 0, 'ready at once: ok');
     is($n, 1, 'looked at once');
     is_deeply(\@sleeps, [], 'and not slept');
-    is_deeply(starts($f), [qw(zips-vm anode-vm bnode-vm plain-vm)], 'everything started');
+    is_deeply(starts($f), [qw(plain-vm zips-vm anode-vm bnode-vm)], 'everything started');
 }
 
 #--- the bound passes: the dependents are not started, issue, event, the rest go on, exit 1
@@ -159,7 +159,7 @@ sub order { my ($r) = @_; return [ map { $_->{workload} } @{ $r->{guests} } ] }
     my $r = autostart($wl, bs_wait => 20, bs_probe => sub { $n++; return { ready => 0, signal => 'node script', detail => 'cnh-001: IPS not ready: dhcp: nothing listens for DHCP (UDP 67)' } });
     is($r->{outcome}, 'failed', 'outcome failed');
     is($r->{exit}, 1, 'exit status as for a failed guest');
-    is_deeply(starts($f), [qw(zips-vm plain-vm)], 'the boot server and the unrelated guest are started; the dependents are NOT');
+    is_deeply(starts($f), [qw(plain-vm zips-vm)], 'the boot server and the unrelated guest are started; the dependents are NOT');
     is($n, 5, 'looked at 5 times in 20 s at 5 s steps, for both dependents together');
     is_deeply(\@sleeps, [ 5, 5, 5, 5 ], 'slept to the bound and no further');
     my %g = map { $_->{workload} => $_ } @{ $r->{guests} };
@@ -186,10 +186,104 @@ sub order { my ($r) = @_; return [ map { $_->{workload} } @{ $r->{guests} } ] }
     is(scalar(@{ open_issues($f) }), 0, 'and the issues are resolved');
 }
 
+#--- the new order: unrelated guests start BEFORE the wait; groups per boot server; chain; cycle
+sub fleet2 {    # plain guests, two boot servers (zips, zaps), nodes on each, a chain and a loop
+    my %o = @_;
+    my ($f, $wl) = DrainFixture::setup();
+    bless $f->{ce}, 'StateCE';
+    DrainFixture::make($f, $wl, $_, 4) for qw(zips zaps);
+    DrainFixture::make($f, $wl, 'plain', 3);
+    for my $p ([ anode => 'zips' ], [ bnode => 'zaps' ], [ cnode => 'zips' ]) {
+        StorageFixture::write_def($f, dep_def(@$p));
+        $wl->run('create', $p->[0]);
+        $wl->run('start', $p->[0]);
+    }
+    DrainFixture::reset_calls($f);
+    $f->{ce}{state} = {};
+    @sleeps = ();
+    return ($f, $wl);
+}
+{
+    my ($f, $wl) = fleet2();
+    my $r = HPS::Workload::Autostart::autostart($wl, $DrainFixture::HOST, dry_run => 1);
+    is_deeply(order($r), [qw(plain zaps zips anode cnode bnode)], 'plain guests first (zips and zaps among them), then one group per boot server, in order of first appearance');
+    my $t = HPS::Workload::Autostart::render($r);
+    like($t, qr/plain\/plain-vm .*\n.*zaps\/zaps-vm .*\n.*zips\/zips-vm .*\n.*anode\/anode-vm .*\n.*would wait for its boot server zips .*\n.*cnode\/cnode-vm .*\n.*would wait for its boot server zips .*\n.*bnode\/bnode-vm .*\n.*would wait for its boot server zaps/, 'dry run text, in that order, naming each boot server');
+
+    # the unrelated guests are started before the first look at a boot server
+    my @seen;
+    $r = autostart($wl, bs_probe => sub { push @seen, join ',', @{ starts($f) }; return { ready => 1, signal => 'node script', detail => 'IPS ready' } });
+    is_deeply(starts($f), [qw(plain-vm zaps-vm zips-vm anode-vm cnode-vm bnode-vm)], 'started in the new order');
+    is($seen[0], 'plain-vm,zaps-vm,zips-vm', 'the first look comes after every unrelated guest and both boot servers are started');
+    is(scalar(@seen), 2, 'one look per boot server (zips for anode and cnode, zaps for bnode)');
+}
+
+# a timeout on one boot server still lets the other group start
+{
+    my ($f, $wl) = fleet2();
+    my %n;
+    my $r = autostart($wl, bs_wait => 10, bs_probe => sub { my ($w, $info) = @_; $n{ $info->{key} }++; return $info->{key} eq 'zips/zips-vm' ? { ready => 0, signal => 'node script', detail => 'IPS not ready: dhcp' } : { ready => 1, signal => 'node script', detail => 'IPS ready' } });
+    is($r->{exit}, 1, 'exit 1');
+    is_deeply(starts($f), [qw(plain-vm zaps-vm zips-vm bnode-vm)], 'the zaps group started, the zips group did not');
+    my %g = map { $_->{workload} => $_->{result} } @{ $r->{guests} };
+    is("$g{anode} $g{cnode} $g{bnode}", 'failed failed started', 'results per group');
+    is($n{'zips/zips-vm'}, 3, 'the bound spent once on zips (0, 5, 10 s)');
+}
+
+# a chain: C boots from B, B boots from A; the chain is in dependency order whatever the names
+{
+    my ($f, $wl) = DrainFixture::setup();
+    bless $f->{ce}, 'StateCE';
+    DrainFixture::make($f, $wl, 'aaa', 3);
+    for my $p ([ zb => 'aaa' ], [ ac => 'zb' ]) {
+        StorageFixture::write_def($f, dep_def(@$p));
+        $wl->run('create', $p->[0]);
+        $wl->run('start', $p->[0]);
+    }
+    DrainFixture::reset_calls($f);
+    my $r = HPS::Workload::Autostart::autostart($wl, $DrainFixture::HOST, dry_run => 1);
+    is_deeply(order($r), [qw(aaa zb ac)], 'a chain: the middle one after its boot server, the last after the middle one (names would say ac first)');
+    my @looks;
+    $r = autostart($wl, bs_probe => sub { my ($w, $info) = @_; push @looks, $info->{key}; return { ready => 1, signal => 'x', detail => 'x' } });
+    is_deeply(starts($f), [qw(aaa-vm zb-vm ac-vm)], 'started in that order');
+    is_deeply(\@looks, [ 'aaa/aaa-vm', 'zb/zb-vm' ], 'each boot server looked at once, the middle one after it was started');
+    # the middle one fails to start: the last is not started, with no wait
+    DrainFixture::reset_calls($f);
+    $f->{ce}{rc}{'vm-start'} = [ 0, 1 ];
+    @looks = ();
+    $r = autostart($wl, bs_probe => sub { my ($w, $info) = @_; push @looks, $info->{key}; return { ready => 1, signal => 'x', detail => 'x' } });
+    my %g = map { $_->{workload} => $_ } @{ $r->{guests} };
+    is($g{zb}{result}, 'failed', 'the middle of the chain failed to start');
+    is($g{ac}{result}, 'failed', 'so the last was not started');
+    like($g{ac}{error}, qr/its boot server zb\/zb-vm is not ready \(it could not be started in this run/, 'and says why');
+}
+
+# a cycle: not started, issue opened, no endless loop, the rest go on
+{
+    my ($f, $wl) = DrainFixture::setup();
+    bless $f->{ce}, 'StateCE';
+    DrainFixture::make($f, $wl, 'plain', 3);
+    for my $p ([ xa => 'xb' ], [ xb => 'xa' ]) {
+        StorageFixture::write_def($f, dep_def(@$p));
+        $wl->run('create', $p->[0]);
+        $wl->run('start', $p->[0]);
+    }
+    DrainFixture::reset_calls($f);
+    my $n = 0;
+    my $r = autostart($wl, bs_probe => sub { $n++; return { ready => 1, signal => 'x', detail => 'x' } });
+    is_deeply(order($r), [qw(plain xa xb)], 'the cycle comes last');
+    is_deeply(starts($f), ['plain-vm'], 'only the unrelated guest is started');
+    is($n, 0, 'nothing is waited for');
+    is($r->{exit}, 1, 'exit 1');
+    my %g = map { $_->{workload} => $_ } @{ $r->{guests} };
+    like($g{xa}{error}, qr/the boot_server chain loops back to this guest/, 'the error says so');
+    is(scalar(@{ open_issues($f) }), 2, 'an issue for each');
+}
+
 #--- a boot server that could not be started in this run is not waited for
 {
     my ($f, $wl) = fleet();
-    $f->{ce}{rc}{'vm-start'} = [ 1 ];    # the first start, the boot server's, fails
+    $f->{ce}{rc}{'vm-start'} = [ 0, 1 ];    # the plain guest's start works, the boot server's (the second) fails
     my $n = 0;
     my $r = autostart($wl, bs_probe => sub { $n++; return { ready => 1, signal => 'x', detail => 'x' } });
     is($n, 0, 'no look: it did not start');
@@ -209,7 +303,7 @@ sub order { my ($r) = @_; return [ map { $_->{workload} } @{ $r->{guests} } ] }
     my $n = 0;
     my $r = autostart($wl, bs_probe => sub { $n++; return { ready => 1, signal => 'node script', detail => 'IPS ready' } });
     is($r->{exit}, 0, 'ok');
-    is_deeply(starts($f), [qw(anode-vm bnode-vm plain-vm)], 'the dependents and the others start, the stopped boot server is left');
+    is_deeply(starts($f), [qw(plain-vm anode-vm bnode-vm)], 'the dependents and the others start, the stopped boot server is left');
     is($n, 1, 'the boot server was looked at once');
     is_deeply(\@sleeps, [], 'no wait');
 }

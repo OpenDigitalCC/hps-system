@@ -871,12 +871,22 @@ Boot server
   guest, not from this IPS: the nodes of a nested cluster boot from the inner IPS, itself a guest
   (`s1-ips`, registered on the lab as the container host `cnh-001`). Started before that IPS
   serves, such a node gets one PXE pass, fails and stays in the firmware shell for ever (lab
-  2026-11-27: six nodes of `s1` after a restart of `sch-001`). So the boot server sorts before
-  its dependents wherever the names and tiers would put it (the other tiers are unchanged), and
-  a dependent is started only when the boot server is READY, waited for up to the cluster key
+  2026-11-27: six nodes of `s1` after a restart of `sch-001`). So autostart starts every guest
+  that has no `boot_server` first, in the tiers above (the boot servers are among them), and
+  only then the guests that boot from another guest, grouped by boot server, each group after one
+  wait for its boot server, the members of a group in the order above. The unrelated guests
+  therefore never wait for a boot server. On the lab: the builder, `s1-ips`, the router,
+  `demo-podman`, `odoo-clustertest`, then (wait for `s1-ips`) `s1-sch-001`, `s1-sch-002`,
+  `s1-tch-001` to `s1-tch-004`. A boot server that itself names a boot server comes after the
+  group that holds its own boot server (a chain); a chain that loops back is a cycle: those guests
+  come last and are not started (an event and the issue say the chain loops). A dependent is
+  started only when the boot server is READY, waited for up to the cluster key
   `boot_server_wait_seconds` (default 600, 0 to 3600, 0 looks once). The wait is made once per boot
   server per run, at the first dependent that needs starting, and its answer is kept for the
-  rest. A boot server on another host, or one this run did not start, is looked at all the same
+  rest. The bound counts from the moment the first dependent is reached (the boot server was
+  started earlier, among the unrelated guests, so the time spent on them is not added on top of
+  the bound: the readiness check is simply taken then, with the full bound still available).
+  A boot server on another host, or one this run did not start, is looked at all the same
   (it may be up already, which costs no wait). A dependent the node says is running is left alone
   and costs no wait.
 

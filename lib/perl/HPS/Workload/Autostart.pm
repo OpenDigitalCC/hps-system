@@ -20,8 +20,8 @@ package HPS::Workload::Autostart;
 # workload_autostart=off starts nothing. Order: guests that are cluster nodes or
 # provide storage first, then network providers (routers), then class 1 to 4 (as undrain), inside a class by
 # workload name, inside a workload in its start order; a guest whose VM names a boot_server
-# (a nested cluster's node: its inner IPS is another guest) sorts after that guest wherever the names
-# fall, and is started only once that boot server is READY (HPS::Workload::BootServer; waited for once
+# (a nested cluster's node: its inner IPS is another guest) is started after every guest with no
+# boot_server (grouped by boot server, a chain in dependency order, a cycle never) and only once that boot server is READY (HPS::Workload::BootServer; waited for once
 # per boot server, up to cluster key boot_server_wait_seconds): when it is not, the guest is not started
 # (it would only fall into the firmware shell), the event is logged and the same issue opened with the
 # boot server named; the rest go on and the exit status is that of a failed guest. One guest failing does
@@ -178,28 +178,53 @@ sub plan ($running) {
         $tier->($a) <=> $tier->($b)
             || $a->{class} <=> $b->{class} || $a->{workload} cmp $b->{workload} || $a->{order} <=> $b->{order} || $a->{vm} cmp $b->{vm}
     } @$running;
-    # A boot server before the guests that boot from it, wherever the names and tiers put it: the sorted
-    # list is walked and each guest is preceded by its boot server (when that guest is in this plan).
+    # Guests with no boot_server first, in the tiers above (the boot servers are among them); then the guests
+    # that boot from another guest, grouped by boot server, each group after the group that holds ITS boot
+    # server (a chain), the members of a group in the order above. A chain that loops back is a cycle: those
+    # guests come last and are not started (_guest says why).
     my %by = map { ("$_->{workload}/$_->{vm}" => $_) } @sorted;
     my %per_wl;
     $per_wl{ $_->{workload} }++ for @sorted;
-    my $bs_of = sub ($g) {
-        return undef unless defined $g->{boot_server};
+    my $key_of = sub ($g) {    # the boot server's key as the plan can tell it
         my ($w, $v) = HPS::Workload::BootServer::parse($g->{boot_server});
-        return undef unless defined $w;
+        return $g->{boot_server} unless defined $w;
         $v //= (grep { $_->{workload} eq $w } @sorted)[0]{vm} if ($per_wl{$w} // 0) == 1;
-        return defined $v ? $by{"$w/$v"} : undef;
+        return defined $v ? "$w/$v" : $g->{boot_server};
     };
-    my (%seen, @ordered);
-    my $emit;
-    $emit = sub ($g) {
-        my $k = "$g->{workload}/$g->{vm}";
-        return if $seen{$k}++;    # also ends a cycle: the definition's own check cannot see one across workloads
-        my $b = $bs_of->($g);
-        $emit->($b) if $b;
-        push @ordered, $g;
-    };
-    $emit->($_) for @sorted;
+    my @plain = grep { !defined $_->{boot_server} } @sorted;
+    my @dep = grep { defined $_->{boot_server} } @sorted;
+    my (%group, @gorder, %idx);
+    my $i = 0;
+    for my $g (@dep) {
+        $idx{"$g->{workload}/$g->{vm}"} = $i++;
+        my $k = $key_of->($g);
+        $g->{boot_server_key} = $k;
+        push @gorder, $k unless $group{$k}++;
+    }
+    my %gidx = map { $gorder[$_] => $_ } 0 .. $#gorder;
+    my %depth;
+    for my $g (@dep) {
+        my $d = 0;
+        my %seen;
+        my $cur = $g;
+        $seen{"$g->{workload}/$g->{vm}"} = 1;
+        while (my $b = $by{ $key_of->($cur) }) {
+            last unless defined $b->{boot_server};    # a plain guest ends the chain
+            my $bk = "$b->{workload}/$b->{vm}";
+            if ($seen{$bk}) { $d = -1; last }
+            $seen{$bk} = 1;
+            $d++;
+            $cur = $b;
+        }
+        $depth{"$g->{workload}/$g->{vm}"} = $d;
+    }
+    my @ordered_dep = sort {
+        my ($ka, $kb) = ("$a->{workload}/$a->{vm}", "$b->{workload}/$b->{vm}");
+        (($depth{$ka} < 0) <=> ($depth{$kb} < 0)) || $depth{$ka} <=> $depth{$kb}
+            || $gidx{ $a->{boot_server_key} } <=> $gidx{ $b->{boot_server_key} } || $idx{$ka} <=> $idx{$kb}
+    } @dep;
+    for my $g (@ordered_dep) { $g->{boot_cycle} = 1 if $depth{"$g->{workload}/$g->{vm}"} < 0 }
+    my @ordered = (@plain, @ordered_dep);
     return [ map { +{ %$_, first => (($_->{node} || $_->{provides_storage}) ? 1 : 0), network => (!($_->{node} || $_->{provides_storage}) && $_->{provides_network} ? 1 : 0) } } @ordered ];
 }
 
@@ -237,7 +262,9 @@ sub _guest ($wl, $g, $mac, $label, %a) {
     return $skip->('the node says it is paused; the healer resumes a guest paused by an I/O error (hps-workload resume-paused by hand)', node_state => $state)
         if $state eq 'paused';
     if (defined $g->{boot_server}) {
-        my $b = $a{boot_wait}->($g);
+        my $b = $g->{boot_cycle}
+            ? { ready => 0, hard => 1, key => $g->{boot_server_key} // $g->{boot_server}, signal => 'none', wait => 0, detail => 'the boot_server chain loops back to this guest' }
+            : $a{boot_wait}->($g);
         unless ($b->{ready}) {
             my $err = "its boot server $b->{key} did not become ready within $b->{wait} s ($b->{detail}); not started: a network-boot node started now would miss its one PXE pass and stay in the firmware shell";
             $err = "its boot server $b->{key} is not ready ($b->{detail}); not started (the one wait of this run was spent on an earlier guest, it could not be started, or it cannot be found)" if $b->{again} || $b->{hard};
@@ -354,6 +381,8 @@ sub autostart ($wl, $host, %a) {
     my $plan = plan($s->{running});
     if ($a{dry_run}) {
         push @{ $out->{notes} }, 'workload_autostart is off: a real run starts nothing' if $mode eq 'off';
+        push @{ $out->{notes} }, 'guests that boot from another guest (boot_server) come last, grouped by boot server, each group after one wait for it'
+            if grep { defined $_->{boot_server} } @$plan;
         $out->{guests} = $plan;
         my $outcome = @$plan ? 'plan' : 'nothing-to-do';
         return { %$out, outcome => $outcome, exit => $EXIT{$outcome} };
