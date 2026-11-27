@@ -115,6 +115,11 @@ Held hosts and their assignment.
 : Removes an allowed host key (`boot_bridge`, `boot_console`; no `=VALUE`) from a host. A key
   that is not set is reported, not an error. Reboot the node for it to take effect.
 
+`hps-onboard reservations [--json]`
+: Read only: the DHCP reservations the boot server generated, per host: address, the reserved MAC,
+  the other MACs (pool addresses), and whether the file agrees with the registry (`ok`, `differs`,
+  `missing`, `no-file`, `no-address`). Exit 1 when one differs or is missing.
+
 `hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]`
 : Moves a host to another image pin. `--dry-run` runs every check, prints the
   old and new pin and each registry key it would change (`system_pin`,

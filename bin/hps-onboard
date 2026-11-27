@@ -43,6 +43,12 @@ Usage:
   hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]
       Set an allowed host key on an already-assigned host (boot_bridge and boot_console).
       Both are read at boot: reboot the node for it to take effect.
+  hps-onboard reservations [--json]
+      The DHCP reservations the boot server generated (services/dhcp_addresses), read only,
+      per host: name, address, the MAC that holds the reservation (the one the host last booted
+      from, else its host key MAC), its other recorded MACs (answered from the pool), and
+      whether the file agrees with the registry: ok, differs, missing, no-file or no-address.
+      Nothing is regenerated or reloaded. Exit 0 all agree, 1 at least one differs or is missing.
   hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run]
       Remove an allowed host key (the same two names set-key may set; no =VALUE) from a host,
       so the key is unset again. A key the host does not have is reported as not set. --dry-run
@@ -88,6 +94,22 @@ sub render_list {
     return "No held hosts.\n" unless @held;
     my $out = sprintf("%-14s %-8s %s\n", 'MAC', 'AUDIT', 'AUDITED AT');
     $out .= sprintf("%-14s %-8s %s\n", $_->{mac}, $_->{has_audit} ? 'yes' : 'none', $_->{audit_at} // '-') for @held;
+    return $out;
+}
+
+# render_reservations: one block per host, the reserved MAC first.
+sub render_reservations {
+    my ($r) = @_;
+    return "No hosts.\n" unless @{ $r->{hosts} };
+    my $out = $r->{file_present} ? "DHCP file $r->{file}\n" : "DHCP file $r->{file}: not there\n";
+    for my $h (@{ $r->{hosts} }) {
+        $out .= sprintf("%s  %s  %s\n", $h->{hostname} // '-', $h->{ip} // '-', $h->{status});
+        $out .= "  reserved MAC  $h->{reserved_mac}\n";
+        $out .= '  other MACs    ' . (@{ $h->{other_macs} } ? join(' ', @{ $h->{other_macs} }) . ' (pool addresses)' : '-') . "\n";
+        $out .= '  in the file   ' . (defined $h->{file_mac} ? "$h->{file_mac} holds $h->{ip}" : 'no line for this address') . "\n";
+        $out .= "  the registry gives  $h->{expected}\n" if defined $h->{expected} && $h->{status} ne 'ok';
+    }
+    $out .= "$r->{other_lines} other line(s) in the file (workload NICs or leftovers)\n" if $r->{other_lines};
     return $out;
 }
 
@@ -203,6 +225,7 @@ my %VERB_OPTS = (
     show           => [],
     assign         => [qw(type profile os pin storage host-key)],
     'set-key'      => [qw(host-key)],
+    reservations   => [],
     'unset-key'    => [qw(host-key dry-run)],
     nets           => [qw(attach)],
     forget         => [qw(dry-run force)],
@@ -282,6 +305,12 @@ sub main {
                 }
                 print "  Read at boot: reboot the node for it to take effect\n" unless $r->{dry_run};
             }
+        }
+        elsif ($cmd eq 'reservations') {
+            return usage('reservations takes no arguments') if @argv;
+            my $r = $ob->reservations;
+            print $json ? $js->encode($r) : render_reservations($r);
+            return 1 if grep { $_->{status} =~ /^(?:differs|missing|no-file)$/ } @{ $r->{hosts} };
         }
         elsif ($cmd eq 'nets') {
             return usage('nets needs one MAC') unless @argv == 1;

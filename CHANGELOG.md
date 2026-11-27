@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-onboard reservations (2026-11-27)
+
+- **Added** `hps-onboard reservations [--json]`: read only, the DHCP reservations the boot server generated
+  (`services/dhcp_addresses`). Per host: name, address, the MAC that holds the reservation (`host_reserved_mac`'s rule: the
+  MAC it last booted from when that is one of its recorded MACs, else its host key), its other recorded MACs (which get pool
+  addresses), and whether the file on disk agrees with the registry (`ok`, `differs`, `missing`, `no-file`, `no-address`), so
+  a stale file is visible. Exit 1 when a line differs or is missing. It regenerates and reloads nothing. Open through the
+  operator API like the other `hps-onboard` verbs. Reason: a rehearsal could not verify which MAC of a host held its
+  reservation.
+
 ## Issues: who opened one is kept (2026-11-27)
 
 - **Fixed** `by` of `HPS::Issues::open_issue` was accepted and dropped: `HPS::Workload::Autostart::open_issue` passed it

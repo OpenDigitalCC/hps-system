@@ -56,6 +56,12 @@ teardown() {
   [[ "$output" == *"args=unset-key 525400000009 --host-key boot_console --dry-run"* ]]
 }
 
+@test "hps-onboard passes reservations --json through the gate" {
+  run "$W/hps-onboard" reservations --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"args=reservations --json"* ]]
+}
+
 @test "a wrapper passes its arguments through to its tool and returns its output" {
   run "$W/hps-onboard" list --json
   [ "$status" -eq 0 ]

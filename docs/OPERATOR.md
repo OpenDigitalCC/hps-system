@@ -234,6 +234,7 @@ hps-op --cred FILE hps-onboard forget 525400000009 --force
 hps-op --cred FILE hps-onboard assign 525400000009 --type TCH --profile CONVERGED --os x86_64:nixos:26.05 --pin PIN --host-key boot_bridge=br-prov
 hps-op --cred FILE hps-onboard set-key 525400000009 --host-key boot_bridge=br-prov
 hps-op --cred FILE hps-onboard unset-key 525400000009 --host-key boot_console --dry-run
+hps-op --cred FILE hps-onboard reservations --json
 hps-op --cred FILE hps-onboard boot-mode 525400000009 --starter --dry-run
 hps-op --cred FILE hps-onboard boot-mode 525400000009 --pinned
 ```
@@ -251,6 +252,15 @@ two keys again (the names `set-key` may set, and no others; no `=VALUE`), so the
 back to the default of that key. A key the host does not have is reported as not set.
 `--dry-run` prints what would be removed and writes nothing; the node needs a reboot, as
 after `set-key`.
+
+`hps-onboard reservations [--json]` reads the DHCP reservations the boot server generated
+(`services/dhcp_addresses`) and prints, per host, its name and address, the MAC that holds the
+reservation (the one the host last booted from, else its host key MAC), its other recorded MACs
+(answered from the pool, so they never hold the host's address), and whether the file on disk
+agrees with the registry: `ok`, `differs` (the file reserves the address for another MAC or
+name, so the file is stale), `missing`, `no-file` or `no-address` (no HOSTNAME or IP, so no
+line is made). Exit 0 when every line agrees, 1 when one differs or is missing. It is read only:
+it regenerates and reloads nothing.
 
 `hps-onboard forget` refuses a host with a pool, storage exports or workloads
 recorded. `--force` forgets a host with a pool recorded anyway and discards the pool

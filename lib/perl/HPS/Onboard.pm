@@ -252,6 +252,70 @@ sub unset_key ($self, $mac, $names, %opt) {
     return { mac => $m, state => $reg->host_get($m, 'STATE'), dry_run => ($opt{dry_run} ? 1 : 0), keys => \@r };
 }
 
+# colon_mac($mac12): aa:bb:cc:dd:ee:ff, as the DHCP file writes it.
+sub _colon_mac ($m) { return join ':', unpack '(A2)*', $m }
+
+# reservations: what the boot server's DHCP reservation file says, host by host, and
+# whether it agrees with the registry. Read-only: nothing is regenerated or reloaded.
+# The reserved MAC is the one build_dhcp_addresses_file gives the line to
+# (host_reserved_mac): the host's boot_mac_last when it is one of the host's recorded
+# MACs, else the host key; the host's other MACs get pool addresses. A host without a
+# HOSTNAME and IP has no line to make. Returns
+# {file, file_present, hosts => [{mac, hostname, ip, reserved_mac, other_macs => [..],
+#  expected, file_mac, status}], other_lines => N}. status:
+#   ok          the file has exactly the line the registry gives
+#   differs     the file has a line for the address or the reserved MAC, but not this one
+#   missing     the file has no line for this host (not generated yet, or skipped)
+#   no-file     there is no file at all
+#   no-address  the host has no HOSTNAME or IP, so no line is made for it
+# file_mac: the MAC the file reserves this host's address for (undef when none).
+sub reservations ($self) {
+    my $reg = $self->{registry};
+    my $cluster = $reg->active_cluster;
+    my $file = $reg->cluster_dir($cluster) . '/services/dhcp_addresses';
+    my (%by_mac, %by_ip, $present);
+    if (open(my $fh, '<', $file)) {
+        $present = 1;
+        while (my $l = <$fh>) {
+            chomp $l;
+            next if $l =~ /^\s*(?:#|$)/;
+            my ($m, $ip, $name) = split /,/, $l, 3;
+            next unless defined $m && defined $ip;
+            $m = lc $m;
+            $by_mac{$m} //= $l;
+            $by_ip{$ip} //= [ $m, $l ];
+        }
+        close $fh;
+    }
+    my (@hosts, %claimed);
+    for my $h (sort $reg->host_list_all) {
+        my $hostname = $reg->host_exists($h, 'HOSTNAME') ? $reg->host_get($h, 'HOSTNAME') : undef;
+        my $ip       = $reg->host_exists($h, 'IP')       ? $reg->host_get($h, 'IP')       : undef;
+        my @macs = $reg->host_macs($h);
+        my $last = $reg->host_exists($h, 'boot_mac_last') ? eval { HPS::Registry::normalise_mac($reg->host_get($h, 'boot_mac_last')) } : undef;
+        my $reserved = (defined $last && grep { $_ eq $last } @macs) ? $last : $h;
+        my %r = (mac => $h, hostname => $hostname, ip => $ip, reserved_mac => _colon_mac($reserved),
+                 other_macs => [ map { _colon_mac($_) } grep { $_ ne $reserved } @macs ]);
+        if (!defined $hostname || !length $hostname || !defined $ip || !length $ip) {
+            @r{qw(expected file_mac status)} = (undef, undef, 'no-address');
+        }
+        else {
+            (my $label = $hostname) =~ s/\..*//s;
+            $r{expected} = "$r{reserved_mac},$ip,$label";
+            my $by_ip = $by_ip{$ip};
+            $r{file_mac} = $by_ip ? $by_ip->[0] : undef;
+            $claimed{ $by_ip->[1] } = 1 if $by_ip;
+            $claimed{ $by_mac{ $r{reserved_mac} } } = 1 if $by_mac{ $r{reserved_mac} };
+            $r{status} = !$present ? 'no-file'
+                : (($by_ip && $by_ip->[1] eq $r{expected}) ? 'ok'
+                : ($by_ip || $by_mac{ $r{reserved_mac} }) ? 'differs' : 'missing');
+        }
+        push @hosts, \%r;
+    }
+    my $other = $present ? scalar(grep { !$claimed{$_} } map { $_->[1] } values %by_ip) : 0;
+    return { file => $file, file_present => ($present ? 1 : 0), hosts => \@hosts, other_lines => $other };
+}
+
 sub assign ($self, $mac, $a) {
     my $reg = $self->{registry};
     $self->_validate_args($a);
