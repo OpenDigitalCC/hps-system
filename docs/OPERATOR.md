@@ -77,7 +77,7 @@ executor.
 | `hps-cluster-config-apply` | `bin/hps-cluster-config apply -` | `--dry-run`, `--json`; the `key = value` lines are the run's input (`input=raw`) |
 | `hps-bmc` | `bin/hps-bmc` | `status`, `list`, `set`, `select` |
 | `hps-bmc-credential` | `bin/hps-bmc credential` | the user and password lines are the run's confidential input (`input=raw`) |
-| `hps-node` | `bin/hps-node` | - |
+| `hps-node` | `bin/hps-node` | `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate |
 | `hps-storage` | `bin/hps-storage` | - |
 | `hps-workload` | `bin/hps-workload` | - |
 | `hps-workload-define` | `bin/hps-workload define <name>` | one workload name, `--dry-run`, `--replace`, `--json`; the JSON definition is the run's input (`input=raw`) |
@@ -358,6 +358,13 @@ through the `ips-admin` gate like `status`:
 hps-op --cred FILE hps-workload list --project odoo-test
 hps-op --cred FILE hps-workload images --json
 hps-op --cred FILE hps-node resources sch-001
+```
+
+`hps-node journal <host> <unit>` is read-only too and open through the gate; a unit name with dots and
+dashes (`libvirt-guests.service`) is a plain token, a path or a shell character is refused there:
+
+```
+hps-op --cred FILE hps-node journal tch-004 libvirt-guests.service --lines 50
 ```
 
 `status <name> --json` carries each VM's DHCP-lease addresses. See

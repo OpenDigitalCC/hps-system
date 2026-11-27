@@ -159,6 +159,17 @@ Power and network of a node. `<host>` as above.
 : Shows the host reserve, the guests' limits, the ZFS ARC and memory
   (read-only).
 
+`hps-node journal <host> <unit> [--lines N] [--json]`
+: Shows the newest lines of one unit's journal of this boot on the host (the
+  node script `node-journal`, read-only; nothing is recorded on the IPS).
+  `<unit>` is a systemd unit name of 1 to 64 characters from letters, digits and
+  `@ : _ . -`, not starting with `-`; a bare name gets `.service`. The node
+  script has no unit allowlist, so any unit in that host's journal can be read.
+  `--lines` is 1 to 500 (the node script's bound; default 200). Exit 2 for a unit
+  or count the node would refuse, 4 host not found, 1 when the node does not
+  answer or its image has no `node-journal`. Open through the operator API
+  (`hps-op --cred FILE hps-node journal tch-004 libvirt-guests.service`).
+
 ## hps-storage
 
 Pools, zvols and exports on a storage host. Every form is

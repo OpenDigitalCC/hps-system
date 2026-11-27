@@ -22,6 +22,7 @@ Usage:
   hps-node net-up <host> [--dry-run] [--json] [--wait SECONDS]
   hps-node net-status <host>
   hps-node resources <host>
+  hps-node journal <host> <unit> [--lines N] [--json]
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
 hps-storage <host> down, then the node script node-poweroff (the node stops
 guests and mirrors and exports its pools), then waits for the BMC to report
@@ -60,6 +61,16 @@ resources shows the host reserve and what the guests hold: the values
 host-reserve-apply set at boot, machine.slice's limits as systemd and the
 kernel hold them, the ZFS ARC cap and size, memory, running guests (the node
 script host-resources, read-only). Exit: as net-status.
+
+journal shows the newest lines of one unit's journal of this boot on the host, as the node script
+node-journal prints them (read-only; it writes nothing on the IPS either). <unit> is a systemd unit
+name of 1 to 64 characters from letters, digits and @ : _ . - that does not start with "-"; a bare
+name gets ".service" (libvirt-guests, libvirt-guests.service). The node script has no unit allowlist:
+any unit of that host's journal can be read, so the verb gives the operator what a node console gives
+(the journal of a boot holds what the services logged). --lines is 1 to 500 (the node script's own
+bound; its default is 200); --json prints {host, unit, rc, lines, stderr}. Exit: the node script's (0
+shown, 1 journalctl failed), 2 usage (also a unit name or --lines the node would refuse), 4 not found,
+1 and a message when the host does not answer or its image has no node-journal script.
 USAGE
     return 2;
 }
@@ -123,6 +134,28 @@ sub main {
         return usage("$op takes one host") if @argv;
         my $r = eval { my $n = HPS::Node->new(host => $host); $op eq 'resources' ? $n->resources : $n->net_status };
         return fail_from($@) unless $r;
+        print $r->{stdout};
+        print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
+        return $r->{rc};
+    }
+    if ($op eq 'journal') {
+        shift @argv;
+        my ($json, $lines);
+        GetOptionsFromArray(\@argv, 'json' => \$json, 'lines=s' => \$lines) or return usage();
+        my $host = shift @argv // return usage('host required');
+        my $unit = shift @argv // return usage('unit required');
+        return usage('journal takes one host and one unit') if @argv;
+        my $r = eval { my $n = HPS::Node->new(host => $host); $n->journal(unit => $unit, lines => $lines) };
+        return fail_from($@) unless $r;
+        if ($r->{absent}) {
+            print STDERR "hps-node: $host has no node-journal script (its image predates it) or does not allow it: $r->{stderr}\n";
+            return 1;
+        }
+        if ($json) {
+            my @l = split /\n/, $r->{stdout};
+            print JSON::PP->new->canonical->pretty->encode({ host => $host, unit => $r->{unit}, rc => $r->{rc}, lines => \@l, stderr => $r->{stderr} });
+            return $r->{rc};
+        }
         print $r->{stdout};
         print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
         return $r->{rc};

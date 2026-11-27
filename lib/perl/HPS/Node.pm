@@ -427,6 +427,35 @@ sub net_status ($self) {
     return { rc => $r->{rc}, stdout => $r->{stdout} // '', stderr => $r->{stderr} // '' };
 }
 
+# journal(unit => NAME, lines => N): the newest lines of one unit's journal of this boot, from the
+# node's read-only node-journal script through the runner. Nothing is written (no registry key, no
+# *_last record). The unit is checked here as the node script checks it, so a name the node would
+# refuse, or could read as an option, is never sent: 1-64 characters of [A-Za-z0-9@:_.-], not
+# starting with "-" (the node script takes a leading "-" as an option). The node script has no unit
+# allowlist (any unit of the host's journal); it adds ".service" to a bare name itself. --lines is the
+# node script's own bound, 1 to 500 (JOURNAL_MAX_LINES); without it the node's default (200) applies.
+# Returns {rc, stdout, stderr, unit, absent}; absent is true when the host's image has no node-journal.
+use constant JOURNAL_MAX_LINES => 500;
+sub journal ($self, %a) {
+    my $unit = $a{unit};
+    die HPS::Keysafe::Error->new('usage', 'journal needs a unit name') unless defined $unit && length $unit;
+    die HPS::Keysafe::Error->new('usage', "unit '$unit' is longer than 64 characters") if length $unit > 64;
+    die HPS::Keysafe::Error->new('usage', "unit '$unit' must not start with '-'") if $unit =~ /\A-/;
+    die HPS::Keysafe::Error->new('usage', "unit '$unit' has a character outside letters, digits and \@ : _ . -")
+        unless $unit =~ /\A[A-Za-z0-9\@:_.-]+\z/;
+    my @args = ($unit);
+    if (defined $a{lines}) {
+        die HPS::Keysafe::Error->new('usage', '--lines must be 1 to ' . JOURNAL_MAX_LINES)
+            unless $a{lines} =~ /\A[0-9]{1,3}\z/ && $a{lines} >= 1 && $a{lines} <= JOURNAL_MAX_LINES;
+        push @args, '--lines', $a{lines} + 0;
+    }
+    my $r = $self->{runner}->call(mac => $self->{mac}, script => 'node-journal', args => \@args, input => undef);
+    my $err = $r->{stderr} // '';
+    my $out = $r->{stdout} // '';
+    my $absent = ($r->{rc} && !length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
+    return { rc => $r->{rc}, stdout => $out, stderr => $err, unit => $unit, absent => $absent };
+}
+
 # resources(): the node's read-only host-resources (the host reserve and what
 # the guests hold: machine.slice, ZFS ARC, memory) through the runner. Returns
 # {rc, stdout, stderr}.

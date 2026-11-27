@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-node journal (2026-11-27)
+
+- **Added** `hps-node journal <host> <unit> [--lines N] [--json]`: one unit's journal of this boot on a host, through
+  the existing read-only node script `node-journal` (open through the operator API). The unit is checked on the IPS as
+  the node script checks it (1 to 64 characters of `[A-Za-z0-9@:_.-]`, not starting with `-`), `--lines` is the
+  node script's own 1 to 500, nothing is written. The node script has no unit allowlist. Reason: `libvirt-guests.service`
+  on a starter node could not be read with any operator verb.
+
 ## net-up on the stock starter (2026-11-27)
 
 - **Fixed** `net-up` on a starter node: `net-vlan-address` called `networkctl reload`, and the starter runs
