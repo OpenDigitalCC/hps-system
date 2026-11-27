@@ -272,10 +272,11 @@ fi
 
 # Command: write log entry
 if [[ "$cmd" == "log_message" ]]; then
-  LOG_MESSAGE="$(cgi_require_param message)"
+  # Untrusted text: cut and cleaned so it cannot start a log line of its own (host_log_message_normalise).
+  LOG_MESSAGE="$(host_log_message_normalise "$(cgi_require_param message)")"
   REMOTE_FUNCT=""
   if cgi_param exists function; then
-    REMOTE_FUNCT="[$(cgi_param get function)] "
+    REMOTE_FUNCT="[$(host_log_message_normalise "$(cgi_param get function)" 40)] "
   fi
   # Optional severity from the node (n_remote_log's third argument): err,
   # warning, debug; anything else logs at info.

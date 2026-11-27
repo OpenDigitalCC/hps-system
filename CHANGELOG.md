@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## log_message: the text is cut and cleaned (2026-11-27)
+
+- **Fixed** `cmd=log_message` on the boot server: the text had no length limit, and a caller could write log lines of its
+  own: `hps_log` decodes `%XX` and `\n` itself, so an encoded newline (`%0a`, or `%250a` after the CGI decode) became a real
+  line break and the text after it a forged line. The message and the function name now go through
+  `host_log_message_normalise` (the rule of `host_progress_normalise`): a line break becomes ` | `, every character outside
+  printable ASCII, and `%` and `\`, becomes `?`, and the text is cut to 1000 characters (the function name to 40;
+  `HPS_LOG_MESSAGE_MAX` overrides the first). An ordinary message is unchanged. A message that carried a literal `%` or `\`
+  now shows `?` in its place.
+
 ## hps-onboard unset-key (2026-11-27)
 
 - **Added** `hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run] [--json]`: removes a host key again.

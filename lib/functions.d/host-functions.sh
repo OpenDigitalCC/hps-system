@@ -1393,6 +1393,28 @@ host_init_intake() {
 }
 
 #===============================================================================
+# host_log_message_normalise <text> [max]
+# ---------------------------------------
+# Clean the text of a cmd=log_message request before it reaches hps_log, and print
+# it. The text is untrusted: hps_log decodes % and \ escapes itself, so a node that
+# sent "%0a" could write a log line of its own. Same rule as host_progress_normalise:
+# a line break becomes " | ", every other character outside printable ASCII, and
+# % and \, becomes "?", and the text is cut to max characters (default
+# HPS_LOG_MESSAGE_MAX, else 1000). An ordinary message is unchanged.
+#===============================================================================
+host_log_message_normalise() {
+  local s="${1:-}" max="${2:-${HPS_LOG_MESSAGE_MAX:-1000}}"
+  [[ "$max" =~ ^[0-9]+$ ]] || max=1000
+  # Cut first (generously: line breaks grow to three characters), so a huge text is not processed whole.
+  s="${s:0:$((max * 3))}"
+  s="${s//$'\r\n'/ | }"
+  s="${s//$'\n'/ | }"
+  s="${s//$'\r'/ | }"
+  s="$(printf '%s' "$s" | LC_ALL=C tr -c ' -~' '?' | LC_ALL=C tr '%\\' '??')"
+  printf '%s\n' "${s:0:$max}"
+}
+
+#===============================================================================
 # host_progress_normalise
 # -----------------------
 # Validate a boot progress report and print the stored form, one JSON object on
