@@ -71,9 +71,22 @@ in
         security_driver = "apparmor"
       '';
     };
+    # Not read while libvirt-guests.service is disabled (below); kept so a
+    # re-enabled unit would still neither start guests nor suspend them.
     onBoot = "ignore";
     onShutdown = "shutdown";
   };
+
+  # Nothing on a node starts, suspends or stops a guest by itself: the boot
+  # server owns guest start (autostart) and hps-shutdown-storage.service owns
+  # guest stop, in its order (priority 5 first, 1 last, consumers before storage
+  # providers). nixpkgs' libvirt-guests.service has no ordering against that
+  # unit, so at poweroff both stopped at once and libvirt-guests.sh shut every
+  # guest down in libvirt's domain order, storage hosts under their consumers
+  # (sch-001, 2026-11-27: router-s3 first, s1-sch-001/002 before s1-tch-003/004,
+  # which then waited out their 60 s). The unit is disabled outright (a link to
+  # /dev/null), not ordered: a second actor is removed, not raced.
+  systemd.services.libvirt-guests.enable = lib.mkForce false;
 
   # libvirt 12.x encrypts its secret-store key with systemd-creds:
   # virt-secret-init-encryption.service creates the key (TPM2 or the host
