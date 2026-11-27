@@ -233,6 +233,7 @@ hps-op --cred FILE hps-onboard forget 525400000009
 hps-op --cred FILE hps-onboard forget 525400000009 --force
 hps-op --cred FILE hps-onboard assign 525400000009 --type TCH --profile CONVERGED --os x86_64:nixos:26.05 --pin PIN --host-key boot_bridge=br-prov
 hps-op --cred FILE hps-onboard set-key 525400000009 --host-key boot_bridge=br-prov
+hps-op --cred FILE hps-onboard unset-key 525400000009 --host-key boot_console --dry-run
 hps-op --cred FILE hps-onboard boot-mode 525400000009 --starter --dry-run
 hps-op --cred FILE hps-onboard boot-mode 525400000009 --pinned
 ```
@@ -244,6 +245,12 @@ and `boot_console=ttyS0` to `ttyS3`, the serial port that carries a netboot's
 console (`docs/STARTER.md` "Seeing a starter boot").
 `assign` writes it before the first converged boot; after `set-key` the node
 needs a reboot. Any other key is refused.
+
+`hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run]` removes one of those
+two keys again (the names `set-key` may set, and no others; no `=VALUE`), so the host goes
+back to the default of that key. A key the host does not have is reported as not set.
+`--dry-run` prints what would be removed and writes nothing; the node needs a reboot, as
+after `set-key`.
 
 `hps-onboard forget` refuses a host with a pool, storage exports or workloads
 recorded. `--force` forgets a host with a pool recorded anyway and discards the pool

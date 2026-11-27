@@ -43,6 +43,10 @@ Usage:
   hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]
       Set an allowed host key on an already-assigned host (boot_bridge and boot_console).
       Both are read at boot: reboot the node for it to take effect.
+  hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run]
+      Remove an allowed host key (the same two names set-key may set; no =VALUE) from a host,
+      so the key is unset again. A key the host does not have is reported as not set. --dry-run
+      prints what would be removed and writes nothing. Read at boot: reboot the node for it to take effect.
   hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]
       Change an assigned host's system_pin; the old pin is kept as system_pin_previous.
       --dry-run runs every check, prints the old and new pin and each registry key that would
@@ -199,6 +203,7 @@ my %VERB_OPTS = (
     show           => [],
     assign         => [qw(type profile os pin storage host-key)],
     'set-key'      => [qw(host-key)],
+    'unset-key'    => [qw(host-key dry-run)],
     nets           => [qw(attach)],
     forget         => [qw(dry-run force)],
     'prune-agents' => [qw(dry-run)],
@@ -263,6 +268,20 @@ sub main {
             my $r = $ob->set_key($argv[0], \@host_keys);
             print "Set on $r->{mac}: " . join(', ', map { "$_=$r->{keys}{$_}" } sort keys %{ $r->{keys} }) . "\n";
             print "  $_\n" for @{ $r->{notes} };
+        }
+        elsif ($cmd eq 'unset-key') {
+            return usage('unset-key needs one MAC') unless @argv == 1;
+            my $r = $ob->unset_key($argv[0], \@host_keys, dry_run => $dry);
+            print $js->encode($r) if $json;
+            unless ($json) {
+                for my $k (@{ $r->{keys} }) {
+                    my $line = !defined $k->{old} ? "$k->{key}: not set on $r->{mac}"
+                        : $r->{dry_run} ? "Would unset $k->{key} on $r->{mac} (now $k->{old})"
+                        : "Unset $k->{key} on $r->{mac} (was $k->{old})";
+                    print "$line\n";
+                }
+                print "  Read at boot: reboot the node for it to take effect\n" unless $r->{dry_run};
+            }
         }
         elsif ($cmd eq 'nets') {
             return usage('nets needs one MAC') unless @argv == 1;

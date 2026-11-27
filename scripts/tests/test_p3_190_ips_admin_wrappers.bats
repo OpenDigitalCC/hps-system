@@ -50,6 +50,12 @@ teardown() {
   [[ "$output" == *"args=set-key 525400000009 --host-key boot_bridge=br-prov"* ]]
 }
 
+@test "hps-onboard passes unset-key and its --host-key NAME and --dry-run through the gate" {
+  run "$W/hps-onboard" unset-key 525400000009 --host-key boot_console --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"args=unset-key 525400000009 --host-key boot_console --dry-run"* ]]
+}
+
 @test "a wrapper passes its arguments through to its tool and returns its output" {
   run "$W/hps-onboard" list --json
   [ "$status" -eq 0 ]

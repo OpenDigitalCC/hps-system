@@ -12,6 +12,15 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-onboard unset-key (2026-11-27)
+
+- **Added** `hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run] [--json]`: removes a host key again.
+  Nothing removed a key `set-key` had written (`boot_console` stuck on a test node). It takes the names `set-key` may set
+  (`boot_bridge`, `boot_console`) and no others, as NAME only (a `NAME=VALUE` is refused, so a mistyped `set-key` is never
+  read as a removal; an empty value for `set-key` is still refused). A key the host does not have is reported as not set
+  (exit 0); an unknown host is exit 4, a key outside the list exit 2. `--dry-run` prints what would be removed and
+  writes nothing. Open through the operator API like the other `hps-onboard` verbs. The node needs a reboot, as after `set-key`.
+
 ## hps-iscsi-test: work directory under TMPDIR (2026-11-27)
 
 - **Fixed** a flaky test, and made the script's scratch directory follow `TMPDIR`. `test_p2_74` test 16 looked for any

@@ -145,6 +145,7 @@ sub cli {
         [ [ 'prune-agents' ],                           '--force' ],
         [ [ 'reaudit', $held ],                         '--force' ],
         [ [ 'set-key', $host, '--host-key', 'boot_bridge=br-x' ], '--force' ],
+        [ [ 'unset-key', $host, '--host-key', 'boot_bridge' ], '--force' ],
         # an option meant for another verb, which would otherwise be dropped on the floor
         [ [ 'show', $host ],                            '--attach=mgmt' ],
         [ [ 'reaudit', $held ],                         '--pin=pin-b' ],

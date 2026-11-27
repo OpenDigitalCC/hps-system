@@ -111,6 +111,10 @@ Held hosts and their assignment.
 : Sets an allowed host key on an assigned host (`boot_bridge`, `boot_console`). Reboot the
   node for it to take effect.
 
+`hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run]`
+: Removes an allowed host key (`boot_bridge`, `boot_console`; no `=VALUE`) from a host. A key
+  that is not set is reported, not an error. Reboot the node for it to take effect.
+
 `hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]`
 : Moves a host to another image pin. `--dry-run` runs every check, prints the
   old and new pin and each registry key it would change (`system_pin`,

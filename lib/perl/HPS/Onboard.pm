@@ -225,6 +225,33 @@ sub set_key ($self, $mac, $specs) {
              notes => [ map { "$_: $HOST_KEYS{$_}[2]" } sort keys %$keys ] };
 }
 
+# unset_key($mac, \@names, dry_run => 0|1): remove allowlisted host keys (the same
+# names set_key may set, and only those) from an existing host. A key the host does
+# not have is reported as not set, not an error. With dry_run nothing is written.
+# Returns {mac, state, dry_run, keys => [{key, old}]} (old undef: was not set).
+sub unset_key ($self, $mac, $names, %opt) {
+    my $reg = $self->{registry};
+    my $m = eval { $reg->resolve_mac($mac) };
+    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my (@keys, %seen);
+    for my $k (@{ $names // [] }) {
+        _fail('usage', "host key '$k' must be a name only (unset-key removes the key; no =VALUE)") if $k =~ /=/;
+        _fail('usage', "host key '$k' is not settable here; allowed: " . join(', ', sort keys %HOST_KEYS))
+            unless $HOST_KEYS{$k};
+        _fail('usage', "host key $k given twice") if $seen{$k}++;
+        push @keys, $k;
+    }
+    _fail('usage', 'unset-key needs at least one --host-key NAME') unless @keys;
+    _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
+    my @r;
+    for my $k (sort @keys) {
+        my $old = $reg->host_exists($m, $k) ? $reg->host_get($m, $k) : undef;
+        $reg->host_unset($m, $k) if defined $old && !$opt{dry_run};
+        push @r, { key => $k, old => $old };
+    }
+    return { mac => $m, state => $reg->host_get($m, 'STATE'), dry_run => ($opt{dry_run} ? 1 : 0), keys => \@r };
+}
+
 sub assign ($self, $mac, $a) {
     my $reg = $self->{registry};
     $self->_validate_args($a);

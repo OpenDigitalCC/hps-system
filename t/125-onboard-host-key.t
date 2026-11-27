@@ -93,4 +93,45 @@ like($out, qr/not settable here/, 'CLI shows the refusal');
 ($rc) = run_cli('set-key', $h4);
 is($rc, 2, 'set-key without a key is a usage error');
 
+# unset-key
+$reg->host_set($h4, 'boot_console', 'ttyS0');
+$r = $ob->unset_key($h4, ['boot_console']);
+ok(!$reg->host_exists($h4, 'boot_console'), 'unset-key removes the key');
+is_deeply($r->{keys}, [ { key => 'boot_console', old => 'ttyS0' } ], '... and reports the old value');
+is($reg->host_get($h4, 'boot_bridge'), 'br-lab', 'the other keys are untouched');
+$r = $ob->unset_key($h4, ['boot_console']);
+is($r->{keys}[0]{old}, undef, 'a key that is not set is reported as not set, not an error');
+$reg->host_set($h4, 'boot_console', 'ttyS1');
+$r = $ob->unset_key($h4, ['boot_console'], dry_run => 1);
+is($r->{dry_run}, 1, 'dry run is reported');
+is($reg->host_get($h4, 'boot_console'), 'ttyS1', 'a dry run removes nothing');
+for my $bad ([ ['STATE'], qr/'STATE' is not settable here/ ], [ ['ssh_key'], qr/not settable here/ ], [ ['TYPE'], qr/not settable here/ ],
+    [ ['boot_console=ttyS1'], qr/name only/ ], [ [], qr/at least one/ ], [ ['boot_console', 'boot_console'], qr/given twice/ ]) {
+    $e = err_of(sub { $ob->unset_key($h4, $bad->[0]) });
+    is($e && $e->kind, 'usage', 'unset-key refused: ' . join(',', @{ $bad->[0] }));
+    like($e && $e->message, $bad->[1], '  specific message');
+}
+ok($reg->host_exists($h4, 'STATE'), 'a refused unset-key removed nothing (STATE still there)');
+$e = err_of(sub { $ob->unset_key('52:54:00:99:99:99', ['boot_bridge']) });
+is($e && $e->kind, 'notfound', 'unset-key: unknown host');
+$e = err_of(sub { $ob->unset_key('nonsense', ['boot_bridge']) });
+is($e && $e->kind, 'usage', 'unset-key: bad MAC');
+($rc, $out) = run_cli('unset-key', $h4, '--host-key', 'boot_console', '--dry-run');
+is($rc, 0, 'CLI unset-key --dry-run exits 0') or diag $out;
+like($out, qr/Would unset boot_console on 525400000104 \(now ttyS1\)/, 'CLI says what it would remove');
+is($reg->host_get($h4, 'boot_console'), 'ttyS1', 'CLI dry run wrote nothing');
+($rc, $out) = run_cli('unset-key', $h4, '--host-key', 'boot_console');
+is($rc, 0, 'CLI unset-key exits 0') or diag $out;
+like($out, qr/Unset boot_console on 525400000104 \(was ttyS1\)/, 'CLI names the key removed');
+like($out, qr/reboot the node/, 'CLI prints the reboot note');
+ok(!$reg->host_exists($h4, 'boot_console'), 'CLI removed the key');
+($rc, $out) = run_cli('unset-key', $h4, '--host-key', 'x');
+is($rc, 2, 'CLI refuses a key outside the allowlist with exit 2');
+($rc) = run_cli('unset-key', $h4);
+is($rc, 2, 'unset-key without a key is a usage error');
+($rc, $out) = run_cli('unset-key', $h4, '--host-key', 'boot_bridge', '--force');
+is($rc, 2, 'unset-key --force is refused as an option the verb does not take');
+($rc, $out) = run_cli('unset-key', '52:54:00:99:99:99', '--host-key', 'boot_bridge');
+is($rc, 4, 'unset-key on an unknown host is not found (4)');
+
 done_testing;
