@@ -12,6 +12,13 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-iscsi-test: work directory under TMPDIR (2026-11-27)
+
+- **Fixed** a flaky test, and made the script's scratch directory follow `TMPDIR`. `test_p2_74` test 16 looked for any
+  `/tmp/hps-iscsi-test-*` on the whole host, so any other run of the script at that moment (another gate, a real test of
+  a target) failed it. The script now uses `${TMPDIR:-/tmp}/hps-iscsi-test-<pid>` (no change when `TMPDIR` is unset) and
+  the test looks only in its own directory.
+
 ## Job queue: submission order within one second (2026-11-27)
 
 - **Fixed** the order of jobs queued in the same second. The job file name `<epoch>-<pid>-<id>.json` carried whole seconds,

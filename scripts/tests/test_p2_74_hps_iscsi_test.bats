@@ -270,9 +270,12 @@ logged_out() {
 }
 
 @test "the only write target is the discovered LUN device; the temp dir is removed" {
-  run_test
+  # The script's work directory goes under TMPDIR; look only in this test's own
+  # directory, not in the shared /tmp, where a run of anything else would show.
+  mkdir -p "$TEST_DIR/work"
+  TMPDIR="$TEST_DIR/work" run_test
   [ "$status" -eq 0 ]
   run ! grep -E '^dd .*of=/dev/(sd|zd|nvme|vd|md)' "$SHIM_LOG"
   [ "$(grep -c '^dd .*of=/dev/' "$SHIM_LOG")" -eq 1 ]
-  [ -z "$(find /tmp -maxdepth 1 -name 'hps-iscsi-test-*' 2> /dev/null)" ]
+  [ -z "$(find "$TEST_DIR/work" -mindepth 1 -maxdepth 1 -name 'hps-iscsi-test-*')" ]
 }
