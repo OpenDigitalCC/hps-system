@@ -60,6 +60,29 @@ result_file() {
   [[ "$(jq -r .requested_at "${files[0]}")" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z$ ]]
 }
 
+@test "jobs queued in one second sort by file name in submission order" {
+  local ids=() i
+  for i in $(seq 1 40); do
+    ids+=("$(hps_job_submit pairing-window-close)")
+  done
+  files=("$HPS_JOBS_DIR"/new/*.json)
+  [ "${#files[@]}" -eq 40 ]
+  got=()
+  for f in "${files[@]}"; do got+=("$(jq -r .id "$f")"); done
+  [ "${got[*]}" = "${ids[*]}" ]
+}
+
+@test "the epoch of a new job file is nanoseconds; a seconds-named file sorts before it" {
+  run hps_job_submit pairing-window-close
+  [ "$status" -eq 0 ]
+  files=("$HPS_JOBS_DIR"/new/*.json)
+  [[ "${files[0]##*/}" =~ ^[0-9]{19}-[0-9]+-${output}\.json$ ]]
+  old="$HPS_JOBS_DIR/new/1700000000-1-deadbeef.json"
+  : > "$old"
+  files=("$HPS_JOBS_DIR"/new/*.json)
+  [ "${files[0]}" = "$old" ]
+}
+
 @test "a submitted job is group-writable and leaves no temp file" {
   run hps_job_submit pairing-window-close
   [ "$status" -eq 0 ]

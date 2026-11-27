@@ -12,7 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
-## hps-node confinement (2026-11-27)
+## Job queue: submission order within one second (2026-11-27)
+
+- **Fixed** the order of jobs queued in the same second. The job file name `<epoch>-<pid>-<id>.json` carried whole seconds,
+  so two jobs of one second tied and fell back to the random id, and the runner took them in no fixed order (about one
+  pair in twenty came out reversed; `test_p3_199` test 7 failed from it). The epoch is now nanoseconds, from the bash
+  `hps_job_submit` and from `HPS::Jobs::submit` on the real clock (never repeated within a process), so the name order is
+  the submission order. Files already in a queue with the old seconds naming still match, sort before any new file, and
+  are taken as before; an injected test clock keeps whole seconds.
 
 - **Added** `hps-node confinement <host> [--json]`: the operator check that no guest on a host runs unconfined, through the
   existing read-only node script `vm-confinement-report` (open through the operator API; pinned and starter nodes). A guest is

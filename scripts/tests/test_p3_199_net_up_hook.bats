@@ -126,12 +126,13 @@ kinds() {
 # storage-up; one without gets nothing, and pairing succeeds either way.
 
 # queued: the kinds in the order the runner takes them (the file names sort by
-# epoch; same second: modification time, as HPS::Jobs::pending). The autostart job
+# their nanosecond epoch, which is submission order, as HPS::Jobs::pending takes them). The autostart job
 # (test_p3_304) is left out: it names the storage-up it follows (--after-job) and the
 # runner holds it back until that job is done, so its place in this order is not the point.
 queued() {
   local f
-  for f in $(ls -tr "$HPS_JOBS_DIR"/new/*.json 2>/dev/null); do
+  for f in "$HPS_JOBS_DIR"/new/*.json; do
+    [ -e "$f" ] || continue
     jq -r 'select(.kind != "workload-autostart") | .kind' "$f"
   done | paste -sd' ' -
 }

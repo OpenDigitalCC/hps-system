@@ -208,4 +208,19 @@ sub fresh {
     is($j->finish($job2, exit => 2, stdout => '', stderr => "Cannot start pairing mode: the dispatcher key is missing\n"), 'failed', 'another failure still fails');
 }
 
+# Jobs queued in one second, by the real clock, are taken in submission order.
+{
+    my $dir = tempdir(CLEANUP => 1);
+    my $j = HPS::Jobs->new(dir => $dir);
+    $j->ensure_dirs;
+    my @ids = map { $j->submit('pairing-window-close') } 1 .. 60;
+    my @got = map { /-([0-9a-f]{8})\.json\z/ ? $1 : () } $j->pending;
+    is_deeply(\@got, \@ids, 'sixty jobs submitted at once are pending in submission order');
+    my ($first) = $j->pending;
+    like($first, qr/^\d{19}-/, 'the epoch part is nanoseconds');
+    open(my $old, '>', "$dir/new/1700000000-1-deadbeef.json") or die; close $old;
+    is(($j->pending)[0], '1700000000-1-deadbeef.json', 'a job file named with plain seconds (older naming) still comes first and is taken');
+}
+
+
 done_testing;

@@ -139,7 +139,9 @@ _hps_job_new_id() {
 #===============================================================================
 # hps_job_submit <kind> [args...]
 # -------------------------------
-# Validate, write new/<epoch>-<pid>-<id>.json atomically, print the id.
+# Validate, write new/<epoch>-<pid>-<id>.json atomically, print the id. The epoch
+# is in nanoseconds so that jobs queued in one second sort in submission order
+# (older files carry plain seconds, which sort before any nanosecond stamp).
 # Returns 1 on a refused kind/argument, 2 when the queue is unavailable.
 #===============================================================================
 hps_job_submit() {
@@ -160,7 +162,7 @@ hps_job_submit() {
   fi
   local id now prog name json
   id=$(_hps_job_new_id)
-  now=$(date +%s)
+  now=$(date +%s%N)
   prog="${0##*/}"
   name="${now}-$$-${id}.json"
   json=$(jq -cn --arg id "$id" --arg kind "$kind" \

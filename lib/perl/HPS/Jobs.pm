@@ -5,6 +5,10 @@ package HPS::Jobs;
 # fixed command table and writes <id>.result.json into done/ or failed/.
 #
 #   jobs/new/<epoch>-<pid>-<id>.json   {id, kind, args, requested_by, requested_at}
+#                                      <epoch> is nanoseconds from the real clock, so jobs
+#                                      queued in one second sort in submission order (plain
+#                                      seconds, from older files or an injected clock, sort
+#                                      before any nanosecond stamp).
 #   jobs/run/                          the jobs being executed (one per lane, lane_of)
 #   jobs/{done,failed}/<id>.result.json  {id, kind, exit, stdout, stderr, finished_at, ...}
 #
@@ -186,7 +190,7 @@ sub new ($class, %opt) {
         my $reg = $opt{registry} // HPS::Registry->new(%{ $opt{registry_opts} // {} });
         $dir = $reg->cluster_dir($reg->active_cluster) . '/jobs';
     }
-    return bless { dir => $dir, now => $opt{now} // sub { time }, cap => $opt{cap} // $OUTPUT_CAP }, $class;
+    return bless { dir => $dir, hires => !defined $opt{now}, now =>$opt{now} // sub { time }, cap => $opt{cap} // $OUTPUT_CAP }, $class;
 }
 
 sub dir ($self) { return $self->{dir} }
@@ -205,6 +209,18 @@ sub ensure_dirs ($self) {
         chown -1, $gid, $d if defined $gid && $> == 0;
     }
     return 1;
+}
+
+# _stamp: the epoch part of a job file name. With the real clock it is nanoseconds
+# (read to the microsecond, and never repeated or turned back within this process);
+# with an injected clock it is that clock's seconds, as before.
+my $LAST_STAMP = 0;
+sub _stamp ($self, $now) {
+    return $now unless $self->{hires};
+    my ($s, $us) = Time::HiRes::gettimeofday();
+    my $n = ($s * 1_000_000 + $us) * 1000;
+    $n = $LAST_STAMP + 1 if $n <= $LAST_STAMP;
+    return $LAST_STAMP = $n;
 }
 
 sub _new_id () { return sprintf('%08x', int(rand(0xFFFFFFFF))) }
@@ -243,7 +259,7 @@ sub submit ($self, $kind, @args) {
         id => $id, kind => $kind, args => [@args],
         requested_by => "$>/$prog", requested_at => _now_iso($now),
     };
-    _write_atomic(sprintf('%s/%d-%d-%s.json', $new, $now, $$, $id), JSON::PP->new->canonical->encode($job) . "\n");
+    _write_atomic(sprintf('%s/%d-%d-%s.json', $new, $self->_stamp($now), $$, $id), JSON::PP->new->canonical->encode($job) . "\n");
     return $id;
 }
 
