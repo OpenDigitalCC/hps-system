@@ -18,7 +18,7 @@ package HPS::Workload::Autostart;
 # owns those guests; start would refuse them too); a guest the node says is
 # running, or paused (the healer's resume owns that). Cluster key
 # workload_autostart=off starts nothing. Order: guests that are cluster nodes or
-# provide storage first, then class 1 to 4 (as undrain), inside a class by
+# provide storage first, then network providers (routers), then class 1 to 4 (as undrain), inside a class by
 # workload name, inside a workload in its start order. One guest failing does
 # not stop the rest; it opens an issue (kind guest-not-running, key workload and
 # VM) that resolves when the guest is started or is seen running.
@@ -154,6 +154,7 @@ sub survey ($wl, $mac) {
             push @running, { workload => $name, vm => $vm, class => $class // 3, class_unreadable => (defined $class ? 0 : 1),
                 node => HPS::Workload::Drain::_node_reason($reg, $idx, $rv),
                 provides_storage => ($dvm{$vm} && $dvm{$vm}{provides_storage} ? 1 : 0),
+                provides_network => (($dvm{$vm} && $dvm{$vm}{provides_network}) || $rv->{provides_network} ? 1 : 0),
                 order => $order{$vm} // 0, (defined $def_error ? (def_error => $def_error) : ()) };
         }
     }
@@ -161,14 +162,16 @@ sub survey ($wl, $mac) {
 }
 
 # plan(\@running): the order guests are started in: cluster nodes and storage
-# providers first, then class 1 to 4; inside a class by workload name, inside a
+# providers first, then network providers (routers: other guests' traffic passes through them),
+# then class 1 to 4; inside a class by workload name, inside a
 # workload in its start order.
 sub plan ($running) {
+    my $tier = sub ($g) { return ($g->{node} || $g->{provides_storage}) ? 0 : $g->{provides_network} ? 1 : 2 };
     my @sorted = sort {
-        (($a->{node} || $a->{provides_storage}) ? 0 : 1) <=> (($b->{node} || $b->{provides_storage}) ? 0 : 1)
+        $tier->($a) <=> $tier->($b)
             || $a->{class} <=> $b->{class} || $a->{workload} cmp $b->{workload} || $a->{order} <=> $b->{order} || $a->{vm} cmp $b->{vm}
     } @$running;
-    return [ map { +{ %$_, first => (($_->{node} || $_->{provides_storage}) ? 1 : 0) } } @sorted ];
+    return [ map { +{ %$_, first => (($_->{node} || $_->{provides_storage}) ? 1 : 0), network => (!($_->{node} || $_->{provides_storage}) && $_->{provides_network} ? 1 : 0) } } @sorted ];
 }
 
 #--- one guest -----------------------------------------------------------------------
@@ -325,7 +328,7 @@ sub render ($r) {
     return $out . "  $r->{reason}\n" if defined $r->{reason} && $o =~ /\A(?:off|draining|storage-not-up)\z/;
     for my $g (@{ $r->{guests} }) {
         $out .= sprintf("  %-28s class %s  %s%s\n", "$g->{workload}/$g->{vm}", $g->{class} // '?',
-            ($g->{first} ? 'node or storage provider, ' : ''),
+            ($g->{first} ? 'node or storage provider, ' : $g->{network} ? 'network provider, ' : ''),
             (!defined $g->{result} ? 'would be checked and started if the node says it is not running'
                 : $g->{result} eq 'started' ? "started (node said '$g->{node_state}')"
                 : $g->{result} eq 'skipped' ? "skipped: $g->{reason}" : "FAILED: $g->{error}"));

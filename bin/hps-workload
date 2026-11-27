@@ -111,7 +111,7 @@ not built). A guest that is a cluster node (a registered host, or a network-boot
 suspended: drain refuses while one runs there, or with --include-nodes stops them last.
 autostart starts, on a compute host that has returned after a restart, each guest the workload records say is
 running whose node state is not running, by the path of start (the re-define of a guest the host no longer has
-included): nodes and storage providers first, then class 1 to 4. It never starts a guest recorded stopped or
+included): nodes and storage providers first, then network providers (routers), then class 1 to 4. It never starts a guest recorded stopped or
 suspended, nothing on a host carrying the drain mark, and nothing when the cluster key workload_autostart is off.
 One guest failing does not stop the rest; it opens an issue (kind guest-not-running). The IPS runs it by itself
 after a host paired and its storage is up (--after-job <id>: the storage-up job; refuses unless it exited 0);

@@ -50,7 +50,7 @@ my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns);
 # per-VM priority, which is the start and stop order inside one workload.
 our $CLASS_DEFAULT = 3;
 our $CLASS_RULE = 'a whole number 1 to 4 (1 core, 2 customer-facing, 3 ordinary, 4 batch and test; default 3)';
-my %VMK = map { $_ => 1 } qw(name memory_mib vcpus image disks nets priority compute_host boot hardware seed
+my %VMK = map { $_ => 1 } qw(name memory_mib vcpus image disks nets priority compute_host boot hardware seed provides_network
     cpu_weight cpu_max_pct mem_hard_limit_mib io_weight);
 my %NICK = map { $_ => 1 } qw(net pvid tagged model);
 my %HWK  = map { $_ => 1 } qw(disk_bus smbios);
@@ -181,6 +181,9 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     else {
         _bad($where, "image must match $IMAGE_RE") unless _plain($vm->{image}) && $vm->{image} =~ $IMAGE_RE;
     }
+    # A network provider (a router, a firewall: other guests' traffic passes through it): declared, never
+    # inferred. Only autostart reads it, to start it before the ordinary guests.
+    _bad($where, 'provides_network must be true or false') if exists $vm->{provides_network} && !JSON::PP::is_bool($vm->{provides_network});
     my $prio = exists $vm->{priority} ? $vm->{priority} : undef;
     _bad($where, 'priority must be 1-5') if defined $prio && !_int_in($prio, 1, 5);
     my $disks = $net_boot ? ($vm->{disks} // []) : $vm->{disks};
@@ -290,7 +293,7 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     return { name => "$vm->{name}", memory_mib => $vm->{memory_mib} + 0, vcpus => $vm->{vcpus} + 0,
         boot => $boot, (defined $vm->{image} ? (image => "$vm->{image}") : ()), disks => \@d, nets => \@names,
         ($has_obj ? (nics => \@nics) : ()), (%hw ? (hardware => \%hw) : ()), ($seed ? (seed => $seed) : ()),
-        priority => $prio + 0, provides_storage => $provides, compute => $compute, %lim };
+        priority => $prio + 0, provides_storage => $provides, provides_network => ($vm->{provides_network} ? 1 : 0), compute => $compute, %lim };
 }
 
 sub _validate_access ($access) {
@@ -1587,7 +1590,7 @@ sub _new_record ($self, $def) {
             }
             $remote{ $d->{name} } = \@r;
         }
-        $vms{ $vm->{name} } = { host => $vm->{compute}, state => 'creating',
+        $vms{ $vm->{name} } = { host => $vm->{compute}, state => 'creating', ($vm->{provides_network} ? (provides_network => JSON::PP::true) : ()),
             disks => { map { $_->{name} => { md => $_->{device}, legs => $_->{specs}, (@{ $remote{ $_->{name} } } ? (remote => $remote{ $_->{name} }) : ()) } } @{ $in->{disks} } } };
     }
     return { state => 'creating', class => $def->{class}, vms => \%vms, created_at => $self->_stamp, by => $self->{by}, done => [] };

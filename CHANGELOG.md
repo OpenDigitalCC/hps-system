@@ -35,6 +35,9 @@ capabilities and removals are called out explicitly.
   role is no sign that a host has no guests), behind its `storage-up`: no guest starts unless that job finished with exit 0, and `hps-jobs` holds the autostart
   back until the storage-up it names has run. Until now a restarted host kept its guests "recorded running ... shut off"
   until each was started by hand.
+- **Added** VM flag `provides_network` (definition and record, default false) and a place for it in the autostart order: nodes and
+  storage providers, then network providers (routers), then class 1 to 4. A router declared in its definition is started before
+  the ordinary guests; an existing workload needs the flag in its definition (docs/WORKLOADS.md).
 - **Added** cluster key `workload_autostart` (`on`, the default, or `off`).
 - **Added** issue kind `guest-not-running` (`docs/ISSUES.md`): a warning, key workload and VM, opened when autostart could
   not start a guest and by the new guest watch (`HPS::GuestWatch`, in `hps-issue-watch`) when a guest recorded running is

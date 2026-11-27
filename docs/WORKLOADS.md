@@ -39,6 +39,7 @@ Checked before any node call; a refusal exits 3 and names the field:
 | `access` | optional; `ssh_keys` a list of public key lines, `console` a JSON boolean |
 | `memory_mib` | 256-262144 |
 | `vcpus` | 1-64 |
+| `provides_network` (per VM) | `true` or `false`, default `false`. Marks a router or firewall VM that other guests' traffic passes through. Declared, never inferred from a name. Only `autostart` reads it: such a guest is started after the nodes and storage providers and before the ordinary guests, whatever its class. Recorded as `provides_network` in the VM's record at `create` (a record without it is `false`) |
 | `priority` (per VM) | 1-5; 1 starts first and stops last. Default 1 for a storage provider (a `boot: network` VM with disks of its own: a nested SCH or IPS builds its pool on them), else 3. At one priority providers start first and stop last. See "Stop order on a node" |
 | `image` | `^[a-z0-9][a-z0-9._-]{0,63}$`; `hps-resources/images/<image>.qcow2` and `<image>.sha256` must exist on the IPS (checked by `create`; `image-fetch` on the node checks the sum); absent when `boot` is `network` |
 | `boot` | optional, `disk` (default) or `network`. `network`: the VM netboots from the first NIC like a metal node (a nested HPS node, CS-3.12a); `image` is refused, `disks` may be empty or absent, so `compute_host` is required; `create` runs `net-bridge-ensure` and `vm-define --boot network` only (no zvol, image, mirror or image write) and `start`, `stop`, `status` and `destroy` are unchanged |
@@ -812,9 +813,27 @@ resolved); a paused guest is left to the healer (`docs/ISSUES.md` "A paused
 guest").
 
 **Order.** Guests that are cluster nodes (a recorded MAC that is a registered
-host, or a `boot: network` VM) or provide storage first, then class 1 to 4, as
-`undrain` does; inside a class by workload name, inside a workload in its start
-order (`priority`, storage providers first).
+host, or a `boot: network` VM) or provide storage first; then network providers
+(a VM whose definition says `provides_network: true`: a router, a firewall that
+other guests' traffic passes through); then class 1 to 4; inside a class by
+workload name, inside a workload in its start order (`priority`, storage providers
+first). The dry run says `node or storage provider` or `network provider` per
+guest. `undrain` orders nodes, then class 1 to 4, with no network tier, and
+`start` of a workload orders by `priority` and storage providers only: a router
+that shares a workload with its clients needs a lower `priority` number there.
+To mark an existing workload, put `"provides_network": true` on the VM in its
+definition. `define --replace` refuses while the workload exists and
+destroying a workload to mark it would remove its disks, so add the key to the stored
+`workloads/<name>.json` itself (the file is the definition; no VM is touched, and
+`vm-define` does not take the flag, so nothing counts as a changed definition).
+Autostart reads the definition at run time, so a router created before the flag
+existed is a network provider as soon as its stored definition carries it, even
+though its record has no flag (a new `create` records it).
+
+The node's own stop order (`hps-shutdown-storage`) knows only the VM's
+`priority` and `--provides-storage`; it has no network flag, so a router in a
+workload of its own stops with the other priority 3 guests. Give a router
+`priority` 1 to have the node stop it after them.
 
 **What it never starts.** A guest recorded `stopped`, `suspended` or in any state
 but `running` (each is logged as left as it is); anything on a host carrying the

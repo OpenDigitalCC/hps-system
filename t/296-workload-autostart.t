@@ -120,6 +120,46 @@ sub guest { my ($r, $w) = @_; my ($g) = grep { $_->{workload} eq $w } @{ $r->{gu
     is_deeply(\@defines, ['batch-vm'], 'start re-defined the guest vm-status said was not defined');
 }
 
+#--- a network provider (a router) starts after nodes and storage providers, before the ordinary guests
+{
+    my ($f, $wl) = fleet();
+    # a class 4 router, declared; and a class 3 guest of the same name range that is no router
+    my $d = DrainFixture::wdef('zrouter', 4);
+    $d->{vms}[0]{provides_network} = JSON::PP::true;
+    StorageFixture::write_def($f, $d);
+    $wl->run('create', 'zrouter');
+    $wl->run('start', 'zrouter');
+    DrainFixture::make($f, $wl, 'aplain', 3);
+    DrainFixture::reset_calls($f);
+    ok(DrainFixture::rec($f, 'zrouter')->{vms}{'zrouter-vm'}{provides_network}, 'the flag is carried into the record');
+    ok(!exists DrainFixture::rec($f, 'aplain')->{vms}{'aplain-vm'}{provides_network}, 'and absent from a record of a VM without it');
+    my $r = autostart($wl, dry_run => 1);
+    is_deeply([ map { $_->{workload} } @{ $r->{guests} } ], [qw(nodew zrouter core aplain plain batch)],
+        'order: node, then the router (class 4, last by name), then class 1, 3, 4');
+    is_deeply([ map { $_->{network} } @{ $r->{guests} } ], [ 0, 1, 0, 0, 0, 0 ], 'only the router is a network provider');
+    like(HPS::Workload::Autostart::render($r), qr/^  zrouter\/zrouter-vm\s+class 4  network provider, would be checked/m, 'dry-run text says network provider');
+    like(HPS::Workload::Autostart::render($r), qr/^  nodew\/nodew-vm\s+class 4  node or storage provider, would be/m, 'and still says node or storage provider');
+    $r = autostart($wl);
+    is_deeply(starts($f), [qw(nodew-vm zrouter-vm core-vm aplain-vm plain-vm batch-vm)], 'vm-start in that order');
+
+    # a record that has the flag but a definition that does not (or the reverse) is still a router; neither: ordinary
+    DrainFixture::reset_calls($f);
+    DrainFixture::set_rec($f, 'zrouter', sub { delete $_[0]{vms}{'zrouter-vm'}{provides_network} });
+    StorageFixture::write_def($f, DrainFixture::wdef('zrouter', 4));
+    $r = autostart($wl, dry_run => 1);
+    is_deeply([ map { $_->{workload} } @{ $r->{guests} } ], [qw(nodew core aplain plain batch zrouter)], 'neither flag: an ordinary class 4 guest');
+
+    # validation
+    my $bad = DrainFixture::wdef('badflag', 3);
+    $bad->{vms}[0]{provides_network} = 'yes';
+    StorageFixture::write_def($f, $bad);
+    my $e = eval { $wl->load('badflag'); 1 } ? undef : $@;
+    like($e ? (ref $e ? $e->message : $e) : '', qr/provides_network must be true or false/, 'a flag that is not a boolean is refused');
+    $bad->{vms}[0]{provides_network} = JSON::PP::false;
+    StorageFixture::write_def($f, $bad);
+    is($wl->load('badflag')->{vms}[0]{provides_network}, 0, 'false is accepted and is 0');
+}
+
 #--- the cluster key
 {
     my ($f, $wl) = fleet();
