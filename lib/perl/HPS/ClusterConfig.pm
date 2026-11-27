@@ -240,6 +240,11 @@ my @CATALOGUE = (
         prompt => 'ZFS logbias of new zvols: latency (uses the log device) or throughput (writes go to the pool)',
         rule => 'enum:latency,throughput', default => 'latency'),
 
+    # Guests after a host restart (docs/WORKLOADS.md "Guests after a host restart").
+    _q(key => 'workload_autostart', group => 'resources', menu => 0,
+        prompt => 'Whether the IPS starts the guests recorded as running on a compute host when the host returns after a restart: on (start them, after the host\'s storage is up) or off (report only)',
+        rule => 'enum:on,off', default => 'on'),
+
     # I/O budget (docs/CLUSTER-CONFIG.md "I/O budget"): fractions of the write
     # speed a storage host measured (hps-storage create and measure), never
     # MiB/s figures of their own.

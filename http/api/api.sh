@@ -253,8 +253,10 @@ api_storage_after_pair() {
   mac="${mac//[:.-]/}"
   mac="${mac,,}"
   if id=$(hps_job_submit storage-up "$mac"); then
+    API_STORAGE_UP_JOB="$id"
     hps_log info "$API_LOG_PREFIX storage hook: queued storage-up for $mac as job $id"
   else
+    API_STORAGE_UP_FAILED=1
     hps_log error "$API_LOG_PREFIX storage hook: could not queue storage-up for $mac"
   fi
   return 0
@@ -313,6 +315,42 @@ api_osvc_after_pair() {
     hps_log info "$API_LOG_PREFIX osvc hook: queued osvc-deliver for $mac as job $id"
   else
     hps_log error "$API_LOG_PREFIX osvc hook: could not queue osvc-deliver for $mac"
+  fi
+  return 0
+}
+
+#===============================================================================
+# Guests after a host restart: autostart behind the storage-up
+#===============================================================================
+# A host runs from RAM: after its reboot every guest the workload records say is
+# running on it is shut off or no longer defined there. The role is no sign that
+# a host has no guests (a storage-only host can carry a workload VM), so every
+# host that pairs gets a `workload-autostart <mac>` job, queued after
+# the net, storage and osvc jobs (the work lane runs oldest first, one job at a
+# time). When the storage hook queued a storage-up, the job names it
+# (--after-job <id>) and hps-workload autostart starts nothing unless that job
+# finished with exit 0; when the storage hook could not even queue it, no
+# autostart is queued. A host with no pool of its own has no storage-up and the
+# job has nothing to wait for. The cluster key workload_autostart=off and a
+# host marked drain are decided by the job, not here (docs/WORKLOADS.md
+# "Guests after a host restart"). The pairing goes on whatever happens here.
+api_workload_after_pair() {
+  local mac="$1" id
+  if [[ -n "${API_STORAGE_UP_FAILED:-}" ]]; then
+    hps_log error "$API_LOG_PREFIX autostart hook: storage-up for $mac could not be queued; no guest is started"
+    return 0
+  fi
+  mac="${mac//[:.-]/}"
+  mac="${mac,,}"
+  if [[ -n "${API_STORAGE_UP_JOB:-}" ]]; then
+    id=$(hps_job_submit workload-autostart "$mac" --after-job "$API_STORAGE_UP_JOB") || id=""
+  else
+    id=$(hps_job_submit workload-autostart "$mac") || id=""
+  fi
+  if [[ -n "$id" ]]; then
+    hps_log info "$API_LOG_PREFIX autostart hook: queued workload-autostart for $mac as job $id${API_STORAGE_UP_JOB:+ (after storage-up job $API_STORAGE_UP_JOB)}"
+  else
+    hps_log error "$API_LOG_PREFIX autostart hook: could not queue workload-autostart for $mac"
   fi
   return 0
 }
@@ -676,9 +714,12 @@ handle_system_action() {
       ce_approve_pair_request "$REQUEST_MAC" "$REQUEST_REQID" "$CLIENT_IP" || pair_rc=$?
       case "$pair_rc" in
         0)
+          API_STORAGE_UP_JOB=""
+          API_STORAGE_UP_FAILED=""
           api_net_after_pair "$REQUEST_MAC"
           api_storage_after_pair "$REQUEST_MAC"
           api_osvc_after_pair "$REQUEST_MAC"
+          api_workload_after_pair "$REQUEST_MAC"
           api_success "{\"paired\": true, \"mac\": \"$REQUEST_MAC\"}"
           ;;
         3) api_pair_refusal 503 ;;

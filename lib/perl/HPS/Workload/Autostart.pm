@@ -1,0 +1,344 @@
+package HPS::Workload::Autostart;
+# hps-workload autostart <host>: start the guests the workload records say are
+# running on a compute host that has just returned after a restart (owner
+# ruling 2026-11-27; docs/WORKLOADS.md "Guests after a host restart").
+#
+# A node runs from RAM: after its reboot every guest is shut off (or, for a
+# nested guest, no longer defined), while the workload record still says
+# `running`. This verb walks the guests recorded `running` on the host and
+# starts each one whose node state is not running, through the very code path
+# of `hps-workload start` (HPS::Workload run 'start': mirror assembly, the
+# re-define of a guest the host no longer has, vm-start, the record). The IPS
+# runs it from the job `workload-autostart <mac> --after-job <id>`, queued by the
+# pairing hook behind the host's storage-up; --after-job makes it refuse unless
+# that storage-up job finished with exit 0.
+#
+# It never starts: a guest recorded stopped, suspended or in any other state
+# than running; anything on a host that carries the host key `drain` (undrain
+# owns those guests; start would refuse them too); a guest the node says is
+# running, or paused (the healer's resume owns that). Cluster key
+# workload_autostart=off starts nothing. Order: guests that are cluster nodes or
+# provide storage first, then class 1 to 4 (as undrain), inside a class by
+# workload name, inside a workload in its start order. One guest failing does
+# not stop the rest; it opens an issue (kind guest-not-running, key workload and
+# VM) that resolves when the guest is started or is seen running.
+#
+# Nothing here calls a node itself but vm-status (read-only): the actions are
+# HPS::Workload's own start. Every function takes an HPS::Workload object.
+use strict;
+use warnings;
+use feature qw(signatures);
+no warnings 'experimental::signatures';
+
+use HPS::Workload ();
+use HPS::Workload::List ();
+use HPS::Workload::Drain ();
+use HPS::Keysafe ();
+use HPS::Event ();
+use HPS::Issues ();
+use HPS::GuestHeal ();
+
+use constant KIND => 'guest-not-running';
+
+# Outcome => exit status of the verb: 0 nothing wrong (also: off, draining,
+# nothing to do), 1 some guest could not be started or the storage is not up.
+our %EXIT = (started => 0, 'nothing-to-do' => 0, off => 0, draining => 0, plan => 0,
+    failed => 1, 'storage-not-up' => 1);
+
+sub _msg ($e) {
+    my $m = ref $e && $e->can('message') ? $e->message : "$e";
+    $m =~ s/\s+\z//;
+    return $m;
+}
+
+# mode($raw): (on|off, warning). Unset is on; a value that is neither is on and says so.
+sub mode ($raw) {
+    return ('on', undef) unless defined $raw && length $raw;
+    my $v = lc $raw;
+    $v =~ s/\A\s+|\s+\z//g;
+    return ($v, undef) if $v eq 'on' || $v eq 'off';
+    return ('on', "workload_autostart='$raw' is not on or off; using on");
+}
+
+sub _setting ($wl) {
+    my $reg = $wl->{registry};
+    my $c = eval { $wl->_cluster };
+    return defined $c ? eval { $reg->cluster_get($c, 'workload_autostart') } : undef;
+}
+
+# _ev($wl, $pri, $subject, $state, $text): one event line (kind workload).
+sub _ev ($wl, $pri, $subject, $state, $text) {
+    HPS::Event::log_event(sub ($l, $m) { $wl->_log($l, $m) }, pri => $pri, kind => 'workload', subject => $subject, state => $state, text => $text);
+    return;
+}
+
+sub _label ($wl, $mac, $host) {
+    my $reg = $wl->{registry};
+    return $reg->host_exists($mac, 'HOSTNAME') ? $reg->host_get($mac, 'HOSTNAME') : $host;
+}
+
+#--- the issue -----------------------------------------------------------------------
+
+sub issues ($wl, %a) { return $a{issues} // ($wl->{issues} //= HPS::Issues->new(registry => $wl->{registry}, logger => $wl->{logger})) }
+
+sub issue_key ($workload, $vm) {
+    return HPS::Issues::make_key(KIND, { workload => $workload, vm => $vm }, qw(workload vm));
+}
+
+# open_issue($is, $workload, $vm, $host, $summary, $detail, $by): a warning, one per
+# workload and VM (a second report adds to it).
+sub open_issue ($is, $workload, $vm, $host, $summary, $detail, $by) {
+    my ($rec) = $is->open_issue(kind => KIND, key_fields => [qw(workload vm)], severity => 'warning',
+        fields => { workload => $workload, vm => $vm, host => $host }, summary => $summary, detail => $detail, by => $by);
+    return $rec;
+}
+
+# close_issue($is, $workload, $vm, $by, $action, $result): resolves the guest's open
+# issue, when there is one. Returns true when it did.
+sub close_issue ($is, $workload, $vm, $by, $action, $result) {
+    my $key = issue_key($workload, $vm);
+    return 0 unless $is->find_open($key);
+    $is->resolve_key($key, $result, resolution => { by => $by, action => $action, result => $result });
+    return 1;
+}
+
+#--- what runs where -----------------------------------------------------------------
+
+# survey($wl, $mac): the guests the workload records say are on the host:
+#   running  recorded running: [{workload, vm, class, node (why it is a node, or
+#            undef), provides_storage, order, def_error}]
+#   idle     the others, left as they are: [{workload, vm, state}]
+#   problems a record that cannot be read (what runs there is not known for it)
+sub survey ($wl, $mac) {
+    my $reg = $wl->{registry};
+    my $idx = $reg->mac_index;
+    my (@running, @idle, @problems, %host_mac);
+    for my $name (sort { $a cmp $b } HPS::Workload::List::names($wl)) {
+        my $rec = eval { $wl->record($name) };
+        my $err = $@;
+        unless (ref $rec eq 'HASH' && ref $rec->{vms} eq 'HASH') {
+            push @problems, "workload $name: its record (cluster key workload_$name) "
+                . ($err ? 'cannot be read: ' . _msg($err) : !defined $rec ? 'is missing' : 'has no vms object');
+            next;
+        }
+        my $class = HPS::Workload::class_of($rec);
+        my ($def, %order, %dvm, $def_error);
+        my $loaded = 0;
+        for my $vm (sort keys %{ $rec->{vms} }) {
+            my $rv = $rec->{vms}{$vm};
+            next unless ref $rv eq 'HASH' && defined $rv->{host} && !ref $rv->{host} && length $rv->{host};
+            my $h = $rv->{host};
+            $host_mac{$h} = eval { $wl->_mac($h) } unless exists $host_mac{$h};
+            next unless defined $host_mac{$h} && $host_mac{$h} eq $mac;
+            my $state = defined $rv->{state} && !ref $rv->{state} ? $rv->{state} : '(none)';
+            if ($rec->{destroy_pending}) {
+                push @idle, { workload => $name, vm => $vm, state => 'partly destroyed' };
+                next;
+            }
+            if ($state ne 'running') {
+                push @idle, { workload => $name, vm => $vm, state => $state };
+                next;
+            }
+            unless ($loaded++) {
+                # The definition gives the start order inside the workload and which VM
+                # provides storage. Without it the guest stays in the plan; its start
+                # then fails and says why.
+                $def = eval { $wl->load($name) };
+                $def_error = _msg($@) unless $def;
+                if ($def) {
+                    my $i = 0;
+                    $order{ $_->{name} } = $i++ for $wl->_ordered($def);
+                    $dvm{ $_->{name} } = $_ for @{ $def->{vms} };
+                }
+            }
+            push @running, { workload => $name, vm => $vm, class => $class // 3, class_unreadable => (defined $class ? 0 : 1),
+                node => HPS::Workload::Drain::_node_reason($reg, $idx, $rv),
+                provides_storage => ($dvm{$vm} && $dvm{$vm}{provides_storage} ? 1 : 0),
+                order => $order{$vm} // 0, (defined $def_error ? (def_error => $def_error) : ()) };
+        }
+    }
+    return { running => \@running, idle => \@idle, problems => \@problems };
+}
+
+# plan(\@running): the order guests are started in: cluster nodes and storage
+# providers first, then class 1 to 4; inside a class by workload name, inside a
+# workload in its start order.
+sub plan ($running) {
+    my @sorted = sort {
+        (($a->{node} || $a->{provides_storage}) ? 0 : 1) <=> (($b->{node} || $b->{provides_storage}) ? 0 : 1)
+            || $a->{class} <=> $b->{class} || $a->{workload} cmp $b->{workload} || $a->{order} <=> $b->{order} || $a->{vm} cmp $b->{vm}
+    } @$running;
+    return [ map { +{ %$_, first => (($_->{node} || $_->{provides_storage}) ? 1 : 0) } } @sorted ];
+}
+
+#--- one guest -----------------------------------------------------------------------
+
+# _node_state($wl, $mac, $vm): (state, detail): the vm-status of the guest on its host.
+# state is the word vm-status prints (running, shut off, paused, ...), 'not defined'
+# for its exit 4, 'unknown' when the node did not answer or printed no VM line.
+sub _node_state ($wl, $mac, $vm) {
+    $wl->_log('info', "call vm-status $vm on $mac");
+    my $r = eval { $wl->{runner}->call(mac => $mac, script => 'vm-status', args => [$vm], input => undef) };
+    return ('unknown', 'vm-status failed: ' . _msg($@)) unless $r;
+    $wl->_log('info', "vm-status exit $r->{rc}");
+    return ('not defined', 'vm-status exit 4') if $r->{rc} == 4;
+    my $p = HPS::GuestHeal::parse_status($r->{stdout}, $vm);
+    return ($p->{state}, '') if $p && $r->{rc} == 0;
+    my ($last) = reverse grep { length } split /\n/, ($r->{stderr} // '');
+    return ('unknown', "vm-status exit $r->{rc}" . (defined $last ? ": $last" : ''));
+}
+
+# _guest($wl, $g, $mac, $label, %a): decide and act on one guest of the plan.
+# Returns the guest's result: {result => started|skipped|failed, reason|error, node_state}.
+sub _guest ($wl, $g, $mac, $label, %a) {
+    my ($w, $vm) = @$g{qw(workload vm)};
+    my $reg = $wl->{registry};
+    my $subject = "$w/$vm";
+    my $skip = sub ($why, %x) {
+        _ev($wl, 'info', $subject, 'done', "autostart $label: $subject skipped: $why");
+        return { result => 'skipped', reason => $why, %x };
+    };
+    # Re-read at the moment of the action: a drain, a stop or a start by someone else
+    # since the survey is not overridden.
+    return $skip->('the host carries the host key drain; undrain owns its guests') if $reg->host_exists($mac, 'drain');
+    my $rec = eval { $wl->record($w) };
+    my $rv = ref $rec eq 'HASH' && ref $rec->{vms} eq 'HASH' ? $rec->{vms}{$vm} : undef;
+    my $now = ref $rv eq 'HASH' && defined $rv->{state} && !ref $rv->{state} ? $rv->{state} : undef;
+    return $skip->('the record is gone or unreadable now') unless defined $now || ref $rv eq 'HASH';
+    return $skip->('recorded ' . ($now // 'with no state') . ' now, not running') unless ($now // '') eq 'running';
+    my ($state, $detail) = _node_state($wl, $mac, $vm);
+    if ($state eq 'running') {
+        eval { close_issue(issues($wl, %a), $w, $vm, 'healer', "hps-workload autostart $label", "vm-status: $vm running"); 1 }
+            or $wl->_log('err', "autostart $label: cannot resolve the issue for $subject: " . _msg($@));
+        return $skip->('the node says it is running', node_state => $state);
+    }
+    return $skip->('the node says it is paused; the healer resumes a guest paused by an I/O error (hps-workload resume-paused by hand)', node_state => $state)
+        if $state eq 'paused';
+    _ev($wl, 'notice', $subject, 'requested', "autostart $label: $subject is recorded running but the node says '$state'"
+        . (length $detail ? " ($detail)" : '') . '; starting it');
+    my $ok = eval { $a{start}->($w, $vm); 1 };
+    unless ($ok) {
+        my $err = _msg($@);
+        _ev($wl, 'warning', $subject, 'failed', "autostart $label: start of $subject failed: $err");
+        my $is = issues($wl, %a);
+        eval {
+            open_issue($is, $w, $vm, $label, "workload $w VM $vm on $label is recorded running but could not be started after the host restart: $err",
+                "hps-workload autostart $label: start $w --vm $vm failed (node state '$state'): $err", 'hps-workload autostart');
+            1;
+        } or $wl->_log('err', "autostart $label: cannot open the issue for $subject: " . _msg($@));
+        return { result => 'failed', error => $err, node_state => $state };
+    }
+    _ev($wl, 'notice', $subject, 'started', "autostart $label: $subject started");
+    eval {
+        close_issue(issues($wl, %a), $w, $vm, 'healer', "hps-workload autostart $label: start $w --vm $vm", "started by autostart after the host restart (node said '$state')");
+        1;
+    } or $wl->_log('err', "autostart $label: cannot resolve the issue for $subject: " . _msg($@));
+    return { result => 'started', node_state => $state };
+}
+
+#--- the verb ------------------------------------------------------------------------
+
+sub _gate ($wl, %a) {
+    return (1, undef) unless defined $a{after_job};
+    my $jobs = $a{jobs} // do { require HPS::Jobs; HPS::Jobs->new(registry => $wl->{registry}) };
+    my $r = eval { $jobs->result($a{after_job}) };
+    return (0, "the storage-up job $a{after_job} cannot be read: " . _msg($@)) if $@;
+    return (0, "the storage-up job $a{after_job} has no result yet") unless $r;
+    return (0, "the storage-up job $a{after_job} failed (exit $r->{exit})") unless ($r->{exit} // 1) == 0;
+    return (1, undef);
+}
+
+# autostart($wl, $host, dry_run => 0|1, after_job => ID, start => sub ($workload, $vm),
+#           jobs => obj with result($id), issues => HPS::Issues): returns {op, host, mac,
+# dry_run, mode, outcome, exit, guests, idle, problems, warnings, reason}. outcome: started
+# (every guest handled; some may have been skipped), nothing-to-do, failed (a guest could not
+# be started), off, draining, storage-not-up; with dry_run: plan, nothing-to-do, off, draining.
+# Dies (not found) only for a host the registry does not know.
+sub autostart ($wl, $host, %a) {
+    my $mac = $wl->_mac($host);
+    my $reg = $wl->{registry};
+    my $label = _label($wl, $mac, $host);
+    $a{start} //= sub ($w, $vm) { $wl->run('start', $w, vm => $vm) };
+    my $out = { op => 'autostart', host => $label, mac => $mac, dry_run => ($a{dry_run} ? 1 : 0), guests => [], idle => [], problems => [], warnings => [] };
+    my ($mode, $warn) = mode(_setting($wl));
+    $out->{mode} = $mode;
+    if (defined $warn) {
+        push @{ $out->{warnings} }, $warn;
+        _ev($wl, 'warning', 'autostart', 'bad-setting', $warn);
+    }
+    my $done = sub ($outcome, $pri, $state, $text, %more) {
+        _ev($wl, $pri, $label, $state, "autostart $label: $text") unless $a{dry_run};
+        return { %$out, %more, outcome => $outcome, exit => $EXIT{$outcome} };
+    };
+    if ($mode eq 'off' && !$a{dry_run}) {
+        return $done->('off', 'info', 'done', 'workload_autostart is off; no guest is started (a guest recorded running but found shut off is still reported as an issue)', reason => 'workload_autostart is off; no guest is started (a guest recorded running but found shut off is still reported as an issue)');
+    }
+    my ($gate_ok, $gate_why) = _gate($wl, %a);
+    if (!$gate_ok) {
+        return $done->('storage-not-up', 'warning', 'failed', "nothing started: $gate_why", reason => $gate_why) unless $a{dry_run};
+        $out->{notes} = ["a real run would start nothing: $gate_why"];
+    }
+    if ($reg->host_exists($mac, 'drain')) {
+        return $done->('draining', 'notice', 'done', 'the host carries the host key drain; nothing started (hps-workload undrain brings its guests back)',
+            reason => 'the host carries the host key drain');
+    }
+    my $s = survey($wl, $mac);
+    $out->{idle} = $s->{idle};
+    $out->{problems} = $s->{problems};
+    my $plan = plan($s->{running});
+    if ($a{dry_run}) {
+        push @{ $out->{notes} }, 'workload_autostart is off: a real run starts nothing' if $mode eq 'off';
+        $out->{guests} = $plan;
+        my $outcome = @$plan ? 'plan' : 'nothing-to-do';
+        return { %$out, outcome => $outcome, exit => $EXIT{$outcome} };
+    }
+    _ev($wl, 'warning', $label, 'unreadable', "autostart $label: $_; its guests on this host are not started") for @{ $s->{problems} };
+    _ev($wl, 'info', $_->{workload} . '/' . $_->{vm}, 'done', "autostart $label: $_->{workload}/$_->{vm} left as it is: recorded $_->{state}") for @{ $s->{idle} };
+    _ev($wl, 'notice', $label, 'started', "autostart $label: " . scalar(@$plan) . ' guest(s) recorded running to check') if @$plan;
+    my @results;
+    for my $g (@$plan) {
+        my $r = eval { _guest($wl, $g, $mac, $label, %a) } // do {
+            my $err = _msg($@);
+            _ev($wl, 'warning', "$g->{workload}/$g->{vm}", 'failed', "autostart $label: $g->{workload}/$g->{vm}: $err");
+            +{ result => 'failed', error => $err };
+        };
+        push @results, { %$g, %$r };
+    }
+    $out->{guests} = \@results;
+    my @failed = grep { $_->{result} eq 'failed' } @results;
+    my $outcome = @failed ? 'failed' : @results ? 'started' : 'nothing-to-do';
+    my $n = grep { $_->{result} eq 'started' } @results;
+    return $done->($outcome, (@failed ? 'warning' : 'notice'), (@failed ? 'failed' : 'done'),
+        !@results ? 'no guest is recorded running on it; nothing to do'
+        : @failed ? scalar(@failed) . ' guest(s) could not be started: ' . join(', ', map {"$_->{workload}/$_->{vm}"} @failed) . "; $n started"
+        : "$n of " . scalar(@results) . ' guest(s) started, the rest were running or left as they are',
+        guests => \@results);
+}
+
+#--- text ----------------------------------------------------------------------------
+
+sub render ($r) {
+    my ($h, $o) = ($r->{host}, $r->{outcome});
+    my $out = "Autostart $h" . ($r->{dry_run} ? ' (dry run: the order, nothing is sent or changed)' : '') . ":\n";
+    $out .= "  note: $_\n" for @{ $r->{notes} // [] };
+    $out .= "  warning: $_\n" for @{ $r->{warnings} // [] };
+    return $out . "  $r->{reason}\n" if defined $r->{reason} && $o =~ /\A(?:off|draining|storage-not-up)\z/;
+    for my $g (@{ $r->{guests} }) {
+        $out .= sprintf("  %-28s class %s  %s%s\n", "$g->{workload}/$g->{vm}", $g->{class} // '?',
+            ($g->{first} ? 'node or storage provider, ' : ''),
+            (!defined $g->{result} ? 'would be checked and started if the node says it is not running'
+                : $g->{result} eq 'started' ? "started (node said '$g->{node_state}')"
+                : $g->{result} eq 'skipped' ? "skipped: $g->{reason}" : "FAILED: $g->{error}"));
+        $out .= "    $g->{def_error}\n" if defined $g->{def_error} && !defined $g->{result};
+    }
+    $out .= "  (no guest is recorded running on $h)\n" unless @{ $r->{guests} };
+    $out .= "  left as it is: $_->{workload}/$_->{vm} (recorded $_->{state})\n" for @{ $r->{idle} // [] };
+    $out .= "  cannot tell: $_\n" for @{ $r->{problems} // [] };
+    $out .= $o eq 'plan' ? "autostart would check these in this order and start those the node says are not running\n"
+        : $o eq 'failed' ? "autostart INCOMPLETE: not started: " . join(', ', map {"$_->{workload}/$_->{vm}"} grep { $_->{result} eq 'failed' } @{ $r->{guests} })
+            . ". Each has an open issue (kind " . KIND . "); put it right and run autostart $h again, or start it by hand\n"
+        : $o eq 'started' ? "autostart ok: $h\n" : '';
+    return $out;
+}
+
+1;

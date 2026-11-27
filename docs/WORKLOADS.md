@@ -436,6 +436,8 @@ nothing). A node call that exits non-zero ends the run at once.
     are plan steps marked `only if vm-status reports <vm> not defined`: they
     appear in `--dry-run` (with `refused then: <why>` when a re-define would
     be refused) and are shown `(skipped, not needed)` when the VM was defined.
+    After a restart of the compute host the IPS runs this `start` by itself for
+    every guest recorded running ("Guests after a host restart").
 
 `stop`
 :   Reverse priority (consumers before providers at one priority): `vm-stop`, then `mirror-stop`. Records `stopped` and `stopped_at`. A VM that is itself a cluster node (the builder) is then stopped, not down: `hps-monitor` does not call it while its record says `stopped` or `suspended` (docs/MONITORING.md). `vm-stop` waits for the guest's own shutdown and never forces (a paused guest cannot shut down, so `vm-stop` refuses it with 3 and names `resume-paused` and `--force`; with `--force` it is destroyed at once); `stop --force` passes `vm-stop --force` (the graceful wait, then `virsh destroy`) for a guest that cannot shut down, such as one whose root filesystem went read-only.
@@ -768,6 +770,115 @@ length of the reboot. A suspended guest resumes on the same host only (its
 state file is on that host's pool). `drain` acts on what the records say, not
 on what the node reports: a guest running outside the records is not seen.
 
+## Guests after a host restart
+
+Owner ruling 2026-11-27: when a compute host returns after a restart, the IPS
+starts the guests the workload records say are running on it. A node runs from
+RAM, so after its restart every guest on it is shut off (a nested guest is no
+longer even defined there) while the record still says `running`; `hps-workload
+status` shows `recorded running ... node shut off`. Before this ruling nothing
+started such a guest and each needed `hps-workload start <name>`.
+
+```
+hps-workload autostart <host> [--after-job <id>] [--dry-run] [--json]
+```
+
+`<host>` is a MAC or a registry hostname. The verb is the one code path: the
+IPS runs it by itself after a pairing, and by hand it shows what it would do.
+
+**When it runs by itself.** The pairing hook (`http/api/api.sh`, after
+`ctrl_exec_pair_request` is approved) queues the job `workload-autostart
+<mac>` for every host that pairs, whatever its `TYPE` (a storage host can carry a
+workload VM; a host with no guest recorded running has nothing to start), behind the net,
+storage and om3 jobs it already queues (the job runner takes one job at a time in its work lane,
+oldest first). When the hook queued a `storage-up` for the host, the job names
+it (`--after-job <id>`): the verb starts nothing unless that job finished with
+exit 0, and the runner holds the autostart back until the storage-up it names
+has run, whatever the order of the two files. A `storage-up` that failed starts
+no guest (exit 1, a warning event naming the job); a `storage-up` the hook could
+not queue queues no autostart. A host with no pool of its own has no storage-up
+and nothing to wait for. The hook cannot tell a pairing that follows a boot from one that does not
+(an agent that restarted); it does not need to: the verb starts only a guest
+whose node state is not running, so a run that finds nothing to do is harmless.
+
+**What it starts.** Each guest recorded `running` on the host whose
+`vm-status` is neither `running` nor `paused`: `shut off`, `crashed`, not
+defined (exit 4), or no answer. The start is `hps-workload start <name> --vm
+<vm>` itself (the readiness gate of a network-boot VM, the VXLAN links, the
+mirror assembly, the re-define from the definition and the record of a guest
+the host lost, `vm-start`, the record), so it has the same refusals and the same
+records. A guest the node says is running is left (and its issue, below,
+resolved); a paused guest is left to the healer (`docs/ISSUES.md` "A paused
+guest").
+
+**Order.** Guests that are cluster nodes (a recorded MAC that is a registered
+host, or a `boot: network` VM) or provide storage first, then class 1 to 4, as
+`undrain` does; inside a class by workload name, inside a workload in its start
+order (`priority`, storage providers first).
+
+**What it never starts.** A guest recorded `stopped`, `suspended` or in any state
+but `running` (each is logged as left as it is); anything on a host carrying the
+host key `drain` (`undrain` owns those guests; `start` refuses that host too);
+anything when the cluster key `workload_autostart` is `off`. The drain mark and
+the record are read again before every guest, so a drain started, or a guest
+stopped, while autostart runs is respected.
+
+**The boot-mode move.** `hps-onboard boot-mode` takes effect at the host's next
+boot (`docs/STARTER.md`); its runsheet is `drain`, `hps-node power-off`, the
+move, `hps-bmc on`, `undrain`. The host pairs again in the middle, while it still
+carries the `drain` mark and its guests are recorded `stopped` or `suspended`:
+autostart finds the mark and starts nothing, so it cannot race the ordered
+starts of `undrain`. The only window is an `undrain` that clears the mark while an
+autostart job is queued: by then `undrain` has started every guest it handled
+(the mark is removed last) and the autostart finds them running. A boot-mode move
+without a drain, on a host whose guests are recorded `running`, is a restart like
+any other: the guests are started when the host pairs.
+
+**The cluster key.** `workload_autostart` is `on` (the default) or `off`
+(`docs/CLUSTER-CONFIG.md`). A value that is neither is logged (a warning event,
+kind `workload`, subject `autostart`, state `bad-setting`) and `on` is used. It
+is read at each run. With `off` nothing is started, but a guest recorded running
+and found shut off is still reported (below).
+
+**A guest that cannot be started.** One guest failing does not stop the rest. It
+opens an issue (`docs/ISSUES.md` "A guest that is not running": kind
+`guest-not-running`, warning, key workload and VM) naming the workload, the VM,
+the host and the failure. The issue resolves when the guest is started by a later
+run or by hand, or is seen running (the `vms` sample of its host, or `vm-status`).
+Exit 1 and `autostart INCOMPLETE: not started: <workload>/<vm>`.
+
+**By hand.** `--dry-run` prints the guests it would check, in order, what is left
+as it is and any record it could not read, and sends nothing (not even a
+`vm-status`); with `workload_autostart` off it still shows the order and says a
+real run starts nothing. A real run by hand honours the key and the drain mark
+like the job. `--json` gives `{op, host, mac, dry_run, mode, outcome, exit,
+guests, idle, problems, warnings}`; `guests` carry `workload`, `vm`, `class`,
+`node`, `provides_storage`, and after a run `result` (`started`, `skipped`,
+`failed`), `reason` or `error` and `node_state`. A record that cannot be read
+(`problems`) is reported (a warning event, state `unreadable`) and its guests are
+not started; the rest of the host is still handled.
+
+| Outcome | Exit | Meaning |
+| --- | --- | --- |
+| `started` | 0 | Every guest recorded running was handled (started, or skipped because it runs) |
+| `nothing-to-do` | 0 | No guest is recorded running on the host |
+| `off` | 0 | `workload_autostart` is `off` |
+| `draining` | 0 | The host carries the host key `drain` |
+| `plan` | 0 | `--dry-run` with guests to check |
+| `failed` | 1 | A guest could not be started (its issue is open) |
+| `storage-not-up` | 1 | `--after-job` names a storage-up that did not finish with exit 0 |
+
+Event lines (kind `workload`, subject `<workload>/<vm>`, `docs/LOGGING.md`):
+`autostart <host>: <workload>/<vm> is recorded running but the node says '<state>';
+starting it` (notice, `requested`), `... started` (notice, `started`), `...
+skipped: <why>` and `... left as it is: recorded <state>` (info, `done`), `...
+start of <workload>/<vm> failed: <reason>` (warning, `failed`); for the host
+(subject `<host>`) `autostart <host>: nothing started: <why>` (warning, `failed`),
+`... the host carries the host key drain` (notice, `done`), and the summary.
+
+**Not verified.** The pairing hook, the job and the verb are proved against
+fixtures and a shim; the lab has not seen a real host restart through them.
+
 ## Resource limits
 
 Owner, 2026-11-12: "can we set some limits inside the vm's so that they dont
@@ -1029,7 +1140,8 @@ syslog off). No log line carries a key, secret or signature.
 ## Jobs
 
 The root job runner (`hps-jobs`, ADR 0006) accepts `workload-create <name>
-[--resume]` and `workload-start|stop|status <name> [--vm $VM]`. Destroy is not a
+[--resume]`, `workload-start|stop|status <name> [--vm $VM]` and `workload-autostart $MAC [--after-job <id>]`
+(the pairing hook's, "Guests after a host restart"). Destroy is not a
 job kind (owner ruling 2026-11-11, ADR 0007): run `hps-workload destroy` as root
 on the IPS or through the operator API. `workload-status` runs `hps-workload status <name> --json`.
 Environment: `HPS_WORKLOAD_CMD` (default `bin/hps-workload`), `HPS_RUN_CMD`

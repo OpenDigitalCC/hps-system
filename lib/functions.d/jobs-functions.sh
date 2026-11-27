@@ -91,6 +91,14 @@ hps_job_validate() {
         return 1
       fi
       ;;
+    workload-autostart)
+      [[ $# -eq 1 || $# -eq 3 ]] && [[ "$1" =~ ^[0-9a-f]{12}$ ]] \
+        || { echo "$kind: needs <mac> [--after-job <id>]" >&2; return 1; }
+      if (( $# == 3 )); then
+        [[ "$2" == "--after-job" && "$3" =~ ^[0-9a-f]{8}$ ]] \
+          || { echo "$kind: the second argument can only be --after-job <8 hex digits>" >&2; return 1; }
+      fi
+      ;;
     pins-prune)
       local seen_keep=0 seen_dry=0
       while (( $# > 0 )); do

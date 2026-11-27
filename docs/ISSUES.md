@@ -31,7 +31,8 @@ is history.
   `program:hps-issue-watch` running `hps-issue-watch loop` as root. It follows
   every node's log files and the IPS's own `ips/hps/` file (hps-monitor's
   results), opens and resolves issues by the trigger rules, and heals
-  mirror-leg, zfs-vdev and guest-paused issues. Its own lines go to syslog (tag `hps`) as
+  mirror-leg, zfs-vdev and guest-paused issues, and (HPS::GuestWatch) opens and resolves
+  guest-not-running issues from hps-monitor's `vms` samples. Its own lines go to syslog (tag `hps`) as
   `hps-issue: opened <id> <key>`, `hps-issue: resolved <id> by <...>` and
   `hps-issue: heal <id> <outcome>: <detail>`; supervisor's copy of its output
   is filed under `ips/hps-issue-watch/`.
@@ -49,7 +50,7 @@ sequence from 001 each day).
 | --- | --- |
 | `id` | `20261112-001` |
 | `key` | `<kind>:<value>:<value>...`, the values of the kind's key fields in order, e.g. `mirror-leg:tch-002:probe-tch-002-root` |
-| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, or any kind a marker names |
+| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, `guest-not-running`, or any kind a marker names |
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
@@ -76,7 +77,7 @@ that it is fixed, so a record reads issue, then resolution.
 | Key | Meaning |
 | --- | --- |
 | `at` | when it resolved (the `resolved_at`) |
-| `by` | `healer`, `operator <who>`, `log` (a node's line or marker) `monitor` (an hps-monitor line, a `from=ips` rule) or `dhcp-guard` (hps-dhcp-guard, docs/DHCP-GUARD.md) |
+| `by` | `healer`, `operator <who>`, `log` (a node's line or marker) `monitor` (an hps-monitor line, a `from=ips` rule) `dhcp-guard` (hps-dhcp-guard, docs/DHCP-GUARD.md), or `healer` and `monitor` for `guest-not-running` (below) |
 | `action` | what fixed it: the healer's last action that worked (`heal.last_action`), even when the resolve comes later from a check, a marker or the monitor; an operator's `--by` text; `-` when nothing was done |
 | `result` | the evidence: the healer's check, the resolving line (tag and message), an operator's `--by` text |
 
@@ -243,6 +244,49 @@ workload), state `paused` while the issue is unresolved (repeated every 50
 minutes), `resumed` or `stopped` when it resolves, `unreadable` when the state
 cannot be read (`docs/LOGGING.md`). An issue resolved by hand is closed in the
 event view too.
+
+## A guest that is not running: guest-not-running
+
+A guest the workload records say is `running` that its compute host does not run
+is an outage nothing else shows: a node runs from RAM, so after its restart every
+guest is shut off while the record stays `running` (a guest stayed off for
+days unnoticed). Kind `guest-not-running`, warning, key `workload` and `vm`, fields
+`workload`, `vm` and `host`. Two things open it and one issue serves both, so a
+guest has at most one:
+
+- `hps-workload autostart` (`docs/WORKLOADS.md` "Guests after a host restart"),
+  when it could not start the guest: the summary names the workload, the VM, the
+  host and the failure (`workload $WL VM $VM on $NODE is recorded running but could
+  not be started after the host restart: <failure>`), the trail the verb that failed and
+  why.
+- The guest watch (`HPS::GuestWatch`, run by `hps-issue-watch` every 60 s, with
+  the healer: `--no-heal` stops it), whatever the cluster key
+  `workload_autostart` says, so with `off` the state is still reported. It reads
+  the newest `vms` sample of every reachable host (hps-monitor, `docs/MONITORING.md`;
+  no node call of its own). `check_vms` lists the running guests of a host and, apart,
+  the paused ones; a guest recorded running and in neither is shut off or no longer
+  defined. The summary is `workload $WL VM $VM on $NODE is recorded running but is
+  shut off (or not defined) there; start it with hps-workload start $WL --vm $VM`.
+  Its trail says since when the guest was missing.
+
+The watch judges a guest only when the host is reachable and its newest complete
+run has a `vms` check that is whole (not cut short by syslog) and lists fewer
+than 64 guests (a longer list could hide one); the sample is not older than 15
+minutes and not older than the guest's recorded start; the host does not carry
+the host key `drain`; and the guest has been missing from samples at least 5
+minutes apart (a restarted host has no guest running for the minutes autostart
+needs). A paused guest is left to `guest-paused`. The count of the 5 minutes is
+kept in the watcher's memory: a restart of `hps-issue-watch` begins it again, it
+never opens an issue early.
+
+Resolved when the guest is seen running: a later `autostart` starts it or finds it
+running (resolution by `healer`, action `hps-workload autostart <host>: start <workload> --vm <vm>`),
+or the watch finds it in the `vms` sample (by `monitor`, action `hps-guestwatch`,
+result `listed by the vms sample of <epoch>`); also when the record no longer says
+`running` (stopped or suspended on purpose, destroyed: by `monitor`, result `the
+record says <state> now, not running`). It is not healed by the IPS: `autostart`
+is the heal, once, at the host's return; a guest that is still off after that
+needs a human (`hps-workload report <workload>` says why it will not start).
 
 ## Following the logs
 

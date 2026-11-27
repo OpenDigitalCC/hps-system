@@ -440,6 +440,7 @@ keys may be empty.
 | `storage_zvol_sync` | resources | ZFS `sync` of new zvols: `standard` (every sync write journalled) or `disabled` (acknowledged at once, flushed per transaction group; a storage host crash loses its last transaction group, the other mirror leg has it) | `enum:standard,disabled` | `standard` | no |
 | `storage_zvol_logbias` | resources | ZFS `logbias` of new zvols: `latency` (uses the log device) or `throughput` (writes go to the pool) | `enum:latency,throughput` | `latency` | no |
 | `image_write_fraction` | resources | Fraction (above 0, below 1) of a storage host's measured pool write speed (host key `storage_pool_write_mbps`) that `vm-image-write` may use while it writes a guest image; no measurement, no pacing | `regex:0\.[0-9]{0,2}[1-9]0{0,2}` | `0.5` | no |
+| `workload_autostart` | resources | Whether the IPS starts the guests recorded as running on a compute host when the host returns after a restart: `on` (after the host paired and its storage is up) or `off` (report only; `docs/WORKLOADS.md` "Guests after a host restart") | `enum:on,off` | `on` | no |
 | `tenant_write_fraction` | resources | Fraction (above 0, below 1) of the lowest measured pool write speed of a disk's storage hosts that `hps-workload define` fills into `mbps_max` for a disk whose definition sets none | `regex:0\.[0-9]{0,2}[1-9]0{0,2}` | `0.25` | no |
 
 ## Exit codes

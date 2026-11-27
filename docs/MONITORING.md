@@ -195,7 +195,9 @@ state and pause reason from the same `domstats` call (no second call, so the
   paused for any other reason (an operator's `virsh suspend`) is named in the text
   and the check stays OK.
 
-The IPS opens a `guest-paused` issue per `ioerror` guest from that line and the
+A guest recorded running that is in neither list is shut off or not defined; the guest watch
+(`docs/ISSUES.md` "A guest that is not running") reads that from the same sample and opens a
+`guest-not-running` issue for it. The IPS opens a `guest-paused` issue per `ioerror` guest from that line and the
 healer resumes it once its disks are healthy (`docs/ISSUES.md`, "A paused
 guest"). A guest that is resumed leaves `paused` at the next run.
 

@@ -60,7 +60,7 @@ kinds() {
   run call_api
   [ "$status" -eq 0 ]
   [[ "$output" == *'"paired": true'* ]]
-  [ "$(kinds)" = "net-up storage-up" ]
+  [ "$(kinds)" = "net-up storage-up workload-autostart" ]
   run grep -n -e "net hook: queued net-up for aabbccddee01" -e "storage hook: queued storage-up" "$TEST_DIR/hps.log"
   [ "${#lines[@]}" -eq 2 ]
   [[ "${lines[0]}" == *"net hook"* ]]
@@ -71,16 +71,16 @@ kinds() {
   host os_id x86_64:nixos:26.05
   run call_api
   [ "$status" -eq 0 ]
-  [ "$(kinds)" = "net-up" ]
-  f=("$HPS_JOBS_DIR"/new/*.json)
-  [ "$(jq -c .args "${f[0]}")" = '["aabbccddee01"]' ]
+  [ "$(kinds)" = "net-up workload-autostart" ]
+  f=$(grep -l '"net-up"' "$HPS_JOBS_DIR"/new/*.json)
+  [ "$(jq -c .args "$f")" = '["aabbccddee01"]' ]
 }
 
 @test "3: converged (SCH,TCH) counts" {
   host TYPE SCH,TCH
   host os_id x86_64:nixos:26.05
   run call_api
-  [ "$(kinds)" = "net-up" ]
+  [ "$(kinds)" = "net-up workload-autostart" ]
 }
 
 @test "4: a host that is not NixOS, or not SCH/TCH, gets no net-up" {
@@ -88,16 +88,16 @@ kinds() {
   host os_id x86_64:rocky:10
   run call_api
   [ "$status" -eq 0 ]
-  [ -z "$(kinds)" ]
+  [[ "$(kinds)" != *net-up* ]]
   grep -q "net hook: $FAKE_MAC is not a NixOS host" "$TEST_DIR/hps.log"
   host TYPE CNH
   host os_id x86_64:nixos:26.05
   run call_api
-  [ -z "$(kinds)" ]
+  [[ "$(kinds)" != *net-up* ]]
   grep -q "net hook: $FAKE_MAC is not an SCH or TCH host" "$TEST_DIR/hps.log"
   host TYPE XSCHX
   run call_api
-  [ -z "$(kinds)" ]
+  [[ "$(kinds)" != *net-up* ]]
 }
 
 @test "5: a denied pairing queues nothing" {
@@ -126,11 +126,13 @@ kinds() {
 # storage-up; one without gets nothing, and pairing succeeds either way.
 
 # queued: the kinds in the order the runner takes them (the file names sort by
-# epoch; same second: modification time, as HPS::Jobs::pending).
+# epoch; same second: modification time, as HPS::Jobs::pending). The autostart job
+# (test_p3_304) is left out: it names the storage-up it follows (--after-job) and the
+# runner holds it back until that job is done, so its place in this order is not the point.
 queued() {
   local f
   for f in $(ls -tr "$HPS_JOBS_DIR"/new/*.json 2>/dev/null); do
-    jq -r .kind "$f"
+    jq -r 'select(.kind != "workload-autostart") | .kind' "$f"
   done | paste -sd' ' -
 }
 
@@ -154,7 +156,7 @@ queued() {
   run call_api
   [ "$status" -eq 0 ]
   [[ "$output" == *'"paired": true'* ]]
-  [ "$(kinds)" = "net-up" ]
+  [ "$(kinds)" = "net-up workload-autostart" ]
   grep -q "osvc hook: $FAKE_MAC is not an om3 cluster member" "$TEST_DIR/hps.log"
 }
 

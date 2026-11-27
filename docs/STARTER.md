@@ -258,6 +258,12 @@ Capabilities
   above reads this file, so an OS whose starter lacks the word is refused for a
   host with `boot_bridge` until the OS gains it.
 
+Guests: after the host pairs again the IPS starts the guests the workload records say
+are running on it (`docs/WORKLOADS.md` "Guests after a host restart"), unless the host
+still carries the host key `drain` or `workload_autostart` is `off`. The `drain`,
+`power-off`, `undrain` runsheet above is therefore not raced: the mark is there until
+`undrain`, and the guests it stopped are recorded `stopped` or `suspended`.
+
 What the pool sees: nothing in the boot of the starter creates, wipes or imports a
 pool. `hps-storage up` after pairing imports it (never with `-f`, never creating)
 and unlocks it with the key from the IPS, as it does after a pinned boot. The ZFS

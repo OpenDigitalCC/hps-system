@@ -44,8 +44,9 @@ call_api() {
     REMOTE_ADDR=10.0.0.9 bash "$TEST_DIR/tree/http/api/api.sh" <<< "$BODY"
 }
 
+# The autostart job every pairing queues (test_p3_304) is not counted here.
 jobs_queued() {
-  find "$HPS_JOBS_DIR/new" -name '*.json' 2> /dev/null | wc -l
+  find "$HPS_JOBS_DIR/new" -name '*.json' -exec grep -L '"kind":"workload-autostart"' {} + 2> /dev/null | wc -l
 }
 
 @test "an SCH host with storage_state gets a storage-up job and the call returns at once" {
@@ -57,9 +58,9 @@ jobs_queued() {
   [ $((SECONDS - start)) -lt 3 ]
   [[ "$output" == *'"paired": true'* ]]
   [ "$(jobs_queued)" -eq 1 ]
-  f=("$HPS_JOBS_DIR"/new/*.json)
-  [ "$(jq -r .kind "${f[0]}")" = "storage-up" ]
-  [ "$(jq -c .args "${f[0]}")" = '["aabbccddee01"]' ]
+  f=$(grep -l '"kind":"storage-up"' "$HPS_JOBS_DIR"/new/*.json)
+  [ "$(jq -r .kind "$f")" = "storage-up" ]
+  [ "$(jq -c .args "$f")" = '["aabbccddee01"]' ]
   grep -q "storage hook: queued storage-up for aabbccddee01" "$TEST_DIR/hps.log"
 }
 
@@ -69,6 +70,7 @@ jobs_queued() {
   run call_api
   [ "$status" -eq 0 ]
   [ "$(jobs_queued)" -eq 1 ]
+  grep -l '"storage-up"' "$HPS_JOBS_DIR"/new/*.json
 }
 
 @test "an SCH host without storage_state: no job, a log line" {
@@ -86,6 +88,7 @@ jobs_queued() {
   run call_api
   [ "$status" -eq 0 ]
   [ "$(jobs_queued)" -eq 0 ]
+  run ! grep -l '"storage-up"' "$HPS_JOBS_DIR"/new/*.json
   grep -q "is not an SCH host; nothing to do" "$TEST_DIR/hps.log"
 }
 

@@ -45,6 +45,7 @@ my %KINDS = (
     'workload-start'       => [ \&_args_wl_vm,      1800 ],
     'workload-stop'        => [ \&_args_wl_vm,      1800 ],
     'workload-status'      => [ \&_args_wl_vm,      600 ],
+    'workload-autostart'   => [ \&_args_wl_autostart, 3600 ],
     'pins-prune'           => [ \&_args_pins_prune, 600 ],
 );
 
@@ -99,6 +100,18 @@ sub _args_wl_vm (@args) {
     return undef;
 }
 
+# <mac> [--after-job <id>]: the guests recorded running on a host that returned after a restart;
+# the job is queued behind the host's storage-up and names it, so it starts nothing unless that
+# job exited 0 (hps-workload autostart).
+sub _args_wl_autostart (@args) {
+    return 'needs <mac> [--after-job <id>]' unless @args == 1 || @args == 3;
+    return 'mac must be 12 lowercase hex digits' unless $args[0] =~ $MAC_RE;
+    return undef if @args == 1;
+    return 'the second argument can only be --after-job <id>' unless $args[1] eq '--after-job';
+    return 'the job id must be 8 lowercase hex digits' unless $args[2] =~ $ID_RE;
+    return undef;
+}
+
 # <workload> [--resume]
 sub _args_wl_create (@args) {
     return 'needs <workload> [--resume]' unless @args == 1 || @args == 2;
@@ -147,6 +160,7 @@ sub command ($kind, $args, %env) {
     return ($st, $a[0], 'down')                                        if $kind eq 'storage-down';
     return ($st, $a[0], 'trim-check')                                  if $kind eq 'storage-trim-check';
     return ($st, $a[0], 'status')                                      if $kind eq 'storage-status';
+    return ($env{workload} // 'hps-workload', 'autostart', @a) if $kind eq 'workload-autostart';
     if ($kind =~ /^workload-(create|start|stop|status)\z/) {
         my $wl = $env{workload} // 'hps-workload';
         return ($wl, $1, @a, ($1 eq 'status' ? ('--json') : ()));
@@ -270,6 +284,20 @@ sub peek_kind ($self, $name) {
     return undef unless defined $text;
     my $job = eval { decode_json($text) };
     return (ref $job eq 'HASH' && defined $job->{kind} && !ref $job->{kind}) ? $job->{kind} : undef;
+}
+
+# waiting_for($name): the id of the job that the queued job new/<name> follows
+# (workload-autostart <mac> --after-job <id>) while that job is still in new/ or
+# run/; undef for every other job and once it is done. Two jobs queued within one
+# clock tick of the file system have no certain order by name or time; this one is
+# held back by the runner until the storage-up it names has run.
+sub waiting_for ($self, $name) {
+    my $text = _slurp($self->sub_dir('new') . "/$name");
+    my $job = defined $text ? eval { decode_json($text) } : undef;
+    return undef unless ref $job eq 'HASH' && ($job->{kind} // '') eq 'workload-autostart' && ref $job->{args} eq 'ARRAY';
+    my (undef, $flag, $id) = @{ $job->{args} };
+    return undef unless defined $flag && $flag eq '--after-job' && defined $id && $id =~ $ID_RE;
+    return (grep { $_ =~ /-\Q$id\E\.json\z/ } ($self->pending, $self->stale_run)) ? $id : undef;
 }
 
 # claim($name): move new/<name> to run/ and parse it. Returns

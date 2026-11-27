@@ -24,6 +24,24 @@ capabilities and removals are called out explicitly.
 - **Added** the ips-admin tool `hps-starter`, open for `list` and `verify` only (`hps-op --cred FILE hps-starter
   verify nixos --release 26.05`); not `sync` or `add-local`. `docs/STARTER.md` "A nested IPS with no upstream".
 
+## Guests start again after a host restart (2026-11-27)
+
+- **Added** `hps-workload autostart <host> [--after-job <id>] [--dry-run] [--json]` (`docs/WORKLOADS.md` "Guests after a
+  host restart"): starts each guest the workload records say is running on a compute host whose node state is not
+  running, through `start` itself (a guest the host lost is re-defined first). Nodes and storage providers first, then
+  class 1 to 4. It never starts a guest recorded `stopped` or `suspended`, nothing on a host with the `drain` mark, and
+  nothing when the cluster key is off. One guest failing does not stop the rest.
+- **Added** the pairing hook queues the job `workload-autostart <mac> [--after-job <id>]` for every host that pairs (the
+  role is no sign that a host has no guests), behind its `storage-up`: no guest starts unless that job finished with exit 0, and `hps-jobs` holds the autostart
+  back until the storage-up it names has run. Until now a restarted host kept its guests "recorded running ... shut off"
+  until each was started by hand.
+- **Added** cluster key `workload_autostart` (`on`, the default, or `off`).
+- **Added** issue kind `guest-not-running` (`docs/ISSUES.md`): a warning, key workload and VM, opened when autostart could
+  not start a guest and by the new guest watch (`HPS::GuestWatch`, in `hps-issue-watch`) when a guest recorded running is
+  not in the newest `vms` sample of its reachable host, 5 minutes after it was first missing. It resolves when the guest is
+  seen running or is no longer recorded running. The watch works with `workload_autostart` off.
+- **Changed** the job allowlist has a sixteenth kind, `workload-autostart` (Perl and Bash validators, `docs/SECURITY.md`).
+
 ## DHCP guard (2026-11-26)
 
 - **Added** `hps-dhcp-guard` (supervisor program, `probe`, `status`, `loop`; `docs/DHCP-GUARD.md`): a probe every
