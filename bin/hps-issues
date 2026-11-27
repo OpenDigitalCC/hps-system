@@ -84,7 +84,7 @@ sub render_resolution {
 sub render_one {
     my ($r) = @_;
     my $out = "id        $r->{id}\nkey       $r->{key}\nkind      $r->{kind}\nstate     $r->{state}\n"
-        . "severity  $r->{severity}\nsummary   $r->{summary}\n" . render_resolution($r) . "opened    $r->{opened_at}\n"
+        . "severity  $r->{severity}\nsummary   $r->{summary}\n" . render_resolution($r) . "opened    $r->{opened_at}" . (length($r->{opened_by} // '') ? " by $r->{opened_by}" : '') . "\n"
         . 'resolved  ' . ($r->{resolved_at} // '-') . "\nseen      " . ($r->{seen} // 1) . ' (last ' . ($r->{last_seen_at} // '-') . ")\n";
     $out .= "previous  $r->{previous}\n" if $r->{previous};
     $out .= 'fields    ' . join(' ', map { "$_=$r->{fields}{$_}" } sort keys %{ $r->{fields} // {} }) . "\n";
@@ -183,7 +183,7 @@ sub main {
             my $summary = text_arg('the summary', $o{summary}, 0, @argv);
             $summary = HPS::Issues::caller_text('the summary', $summary) if length $summary;
             my ($r, $new) = $is->open_issue(kind => $o{kind}, fields => $f, key_fields => \@kf, severity => $sev,
-                summary => $summary, detail => "filed by $who");
+                summary => $summary, detail => "filed by $who", by => "operator $who");
             return $o{json} ? { new => $new ? JSON::PP::true : JSON::PP::false, issue => $r }
                 : ($new ? "opened $r->{id} $r->{key}\n" : "added to $r->{id} $r->{key} (already $r->{state})\n");
         }

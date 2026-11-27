@@ -137,6 +137,20 @@ is(ref $err && $err->kind, 'notfound', 'unknown id: notfound');
 }
 
 #--- the CLI ------------------------------------------------------------------------
+# open_issue by: who opened it is stored on a new issue, once
+{
+    my %k = (kind => 'disk', key_fields => [qw(host dev)], fields => { host => 'tch-070', dev => 'sdq' });
+    my ($o, $n) = $is->open_issue(%k, by => "hps-workload autostart\nsneaky", detail => 'd');
+    ok($n, 'by: a new issue');
+    is($o->{opened_by}, 'hps-workload autostart sneaky', 'by is stored as opened_by, cleaned like other text');
+    is($is->get($o->{id})->{opened_by}, 'hps-workload autostart sneaky', '... and read back from the register');
+    my ($o2, $n2) = $is->open_issue(%k, by => 'someone else', detail => 'again');
+    ok(!$n2, 'a second sighting is the same issue');
+    is($o2->{opened_by}, 'hps-workload autostart sneaky', 'a repeat sighting keeps the first opener');
+    my ($o3) = $is->open_issue(kind => 'disk', key_fields => [qw(host dev)], fields => { host => 'tch-070', dev => 'sdr' }, detail => 'd');
+    ok(!exists $o3->{opened_by}, 'no by, no opened_by');
+}
+
 my $bin = "$Bin/../bin/hps-issues";
 $ENV{HPS_CONFIG_BASE}      = $base;
 $ENV{HPS_SYSTEM_REGISTRY}  = "$base/system.db";
@@ -164,6 +178,9 @@ ok($id, 'cli open: the key is the rules file\'s host,mirror');
 $j = decode_json($out);
 is($j->{summary}, 'leg lost by hand', 'words after the options join the summary');
 is($j->{trail}[0]{detail}, 'filed by tester', 'the trail says who filed it');
+is($j->{opened_by}, 'operator tester', 'the record keeps who filed it (opened_by)');
+($rc, $out) = cli('show', $id);
+like($out, qr/^opened    \S+ by operator tester$/m, 'show prints who opened it beside the opened time');
 ($rc, $out) = cli('open', '--kind', 'mirror-leg', '--key-field', 'host=tch-009');
 is($rc, 2, 'cli open without a key field of the kind: usage');
 like($out, qr/mirror is missing/, 'naming the missing field');

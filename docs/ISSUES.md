@@ -54,6 +54,7 @@ sequence from 001 each day).
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
+| `opened_by` | who opened it (`hps-workload autostart`, `hps-guestwatch`, `operator <who>` for `hps-issues open`); absent on an issue opened by a caller that gave none. A repeat sighting keeps the first opener. `hps-issues show` prints it after the opened time |
 | `summary` | one line (the kind and fields, or the operator's text) |
 | `fields` | every field of the report (`host` as its short name): `mirror`, `component`, `event`, `leg`, ... |
 | `seen`, `last_seen_at` | how often it was reported, and when last |

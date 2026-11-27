@@ -12,6 +12,15 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Issues: who opened one is kept (2026-11-27)
+
+- **Fixed** `by` of `HPS::Issues::open_issue` was accepted and dropped: `HPS::Workload::Autostart::open_issue` passed it
+  and the issue register never read it, while a resolution keeps its `by`. A new issue now records `opened_by`
+  (cleaned like other text); a repeat sighting keeps the first opener. `hps-issues show` prints it after the opened time
+  (`opened    <time> by <who>`), `hps-issues open` records `operator <who>`, and the autostart and guest-watch issues
+  record `hps-workload autostart` and `hps-guestwatch`. `--json` and the stored record carry the new `opened_by` key;
+  an issue opened before this has none.
+
 ## Perl validators: end of string, not "before a final newline" (2026-11-27)
 
 - **Fixed** the pattern that checks the host key `boot_bridge` (`^br-[a-z0-9-]{1,12}$` in `HPS::Onboard`): in Perl `$`

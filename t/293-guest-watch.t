@@ -75,6 +75,7 @@ sub keys_of { my ($x) = @_; return [ sort map { $_->{key} } @{ open_issues($x) }
     is($i->{key}, 'guest-not-running:core:core-vm', 'key: workload and VM');
     is($i->{severity}, 'warning', 'warning');
     is($i->{state}, 'open', 'open');
+    is($i->{opened_by}, 'hps-guestwatch', 'the issue records who opened it');
     is_deeply($i->{fields}, { workload => 'core', vm => 'core-vm', host => 'sch-001' }, 'fields: workload, VM, host');
     like($i->{summary}, qr/^workload core VM core-vm on sch-001 is recorded running but is shut off \(or not defined\) there; start it with hps-workload start core --vm core-vm$/, 'summary');
     like($i->{trail}[0]{detail}, qr/recorded running, not in the vms samples of the host since \d+ \(newest \d+\)/, 'trail says what was seen');

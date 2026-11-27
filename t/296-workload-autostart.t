@@ -262,6 +262,7 @@ sub guest { my ($r, $w) = @_; my ($g) = grep { $_->{workload} eq $w } @{ $r->{gu
     is(scalar(@i), 1, 'one issue');
     is($i[0]{key}, 'guest-not-running:core:core-vm', 'key: workload and VM');
     is($i[0]{severity}, 'warning', 'a warning');
+    is($i[0]{opened_by}, 'hps-workload autostart', 'the issue records who opened it');
     is_deeply($i[0]{fields}, { workload => 'core', vm => 'core-vm', host => 'sch-001' }, 'fields: workload, VM, host');
     like($i[0]{summary}, qr/workload core VM core-vm on sch-001 is recorded running but could not be started after the host restart: .*a disk is missing/, 'summary names workload, VM, host and the failure');
     ok(scalar(grep { /HPS-ALERT pri=warning kind=workload subject=core\/core-vm state=failed autostart sch-001: start of core\/core-vm failed: / } @{ $f->{log} }), 'a warning event');

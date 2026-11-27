@@ -286,6 +286,8 @@ sub trail ($self, $rec, $event, $detail = '') {
 # urgent_after => S): ($record, $is_new). The detail goes in the trail (the log
 # line, or "by <who>"). urgent_after: a new issue records urgent_at (epoch,
 # now + S); hps-issue-watch makes it urgent once that passes while unresolved.
+# by: who opened it (healer, operator <who>, a program), kept as opened_by on a new
+# issue (as a resolution keeps its by); a repeat sighting keeps the first opener.
 sub open_issue ($self, %a) {
     my $kind   = check_kind($a{kind});
     my $fields = check_fields($a{fields} // {});
@@ -294,6 +296,7 @@ sub open_issue ($self, %a) {
     my $summary = clean_text($a{summary} // '');
     $summary = $key unless length $summary;
     my $detail = $a{detail} // '';
+    my $by = defined $a{by} ? clean_text($a{by}) : '';
     return $self->with_lock(sub {
         my $rec = $self->find_open($key);
         my $now = $self->now;
@@ -314,6 +317,7 @@ sub open_issue ($self, %a) {
         $rec = {
             id => $self->_next_id, key => $key, kind => $kind, severity => $sev, state => 'open',
             opened_at => iso($now), resolved_at => undef, summary => $summary,
+            (length $by ? (opened_by => $by) : ()),
             fields => $fields, seen => 1, last_seen_at => iso($now), trail => [],
             ($prev ? (previous => $prev->{id}) : ()),
             ($a{urgent_after} ? (urgent_at => $now + $a{urgent_after}) : ()),
