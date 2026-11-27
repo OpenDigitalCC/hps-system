@@ -111,8 +111,10 @@ Held hosts and their assignment.
 : Sets an allowed host key on an assigned host (`boot_bridge` only). Reboot the
   node for it to take effect.
 
-`hps-onboard repin <mac> (--pin PIN | --to-latest)`
-: Moves a host to another image pin.
+`hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]`
+: Moves a host to another image pin. `--dry-run` runs every check, prints the
+  old and new pin and each registry key it would change (`system_pin`,
+  `system_pin_previous`, `repinned_at`), writes nothing and calls no node.
 
 `hps-onboard boot-mode <mac> (--starter [--os ID] | --pinned [--pin PIN]) [--dry-run] [--json]`
 : Switches an assigned host between its pinned image and the stock starter, in
@@ -409,7 +411,9 @@ Node image pins on the IPS.
 : Checks hashes and sizes of a pin's files. FAIL lines name the file.
 
 `hps-pins prune [--keep-previous N] [--dry-run]`
-: Removes pins nothing references, keeping the newest N (default 1).
+: Removes pins nothing references, keeping the newest N (default 1). `--dry-run`,
+  `--keep-previous` and `--all` belong to one verb each (prune, prune, verify);
+  any other verb refuses them (exit 2) before it does anything.
 
 `hps-pins delete <pin>`
 : Deletes one pin that nothing protects.
@@ -649,6 +653,13 @@ pool, `define` over an existing definition, a disk with a signature without
   stderr and to syslog (tag `hps`).
 - Operator calls through `hps-op` log two lines with the tag `ips-admin`: the
   tool and arguments, then its exit status. The input is never logged.
+
+A flag a verb does not implement is refused, not ignored. Every `hps-onboard` verb
+that does not take `--dry-run` or `--force` (or an option meant for another verb)
+answers `hps-onboard $VERB: --dry-run is not supported by this verb; nothing was
+changed` and exits 2 before it reads or writes anything. `hps-pins` and
+`hps-cluster-config` do the same. So `--dry-run` on a verb that writes is never
+silently a real run.
 
 # What needs a node image and what works at once
 

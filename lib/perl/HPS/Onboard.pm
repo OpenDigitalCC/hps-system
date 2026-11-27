@@ -326,9 +326,11 @@ sub _verify_pin ($self, $pin) {
     _fail('refused', "Pin $pin failed verification: " . join('; ', map { "$_->{file}: $_->{reason}" } @{ $r->{failures} }));
 }
 
-# repin($mac, {pin => P} | {to_latest => 1}): change an assigned host's
+# repin($mac, {pin => P | to_latest => 1, dry_run => 0|1}): change an assigned host's
 # system_pin. Rollout and rollback are this registry change. The previous pin
-# is kept as system_pin_previous. Returns {mac, from, to}.
+# is kept as system_pin_previous. Returns {mac, from, to}. With dry_run every
+# check runs but nothing is written; the result then also has dry_run => 1 and
+# changes => [{key, old, new}] for each key the repin would write.
 sub repin ($self, $mac, $a) {
     my $reg = $self->{registry};
     my $m = eval { $reg->resolve_mac($mac) };
@@ -348,6 +350,24 @@ sub repin ($self, $mac, $a) {
     _fail('refused', "Host $m is already pinned to $pin") if defined $old && $old eq $pin;
     $self->_check_pin_artefacts($pin);
     $self->_verify_pin($pin);
+
+    if ($a->{dry_run}) {
+        # What the write below would change, key by key; nothing is written, no node is called.
+        my $had_prev = $reg->host_exists($m, 'system_pin_previous');
+        my $prev     = $had_prev ? $reg->host_get($m, 'system_pin_previous') : undef;
+        my @changes  = ({ key => 'system_pin', old => $old, new => $pin });
+        if (defined $old && length $old) {
+            unshift @changes, { key => 'system_pin_previous', old => $prev, new => $old }
+                unless defined $prev && $prev eq $old;
+        }
+        elsif ($had_prev) {
+            unshift @changes, { key => 'system_pin_previous', old => $prev, new => undef };
+        }
+        push @changes, { key => 'repinned_at',
+            old => ($reg->host_exists($m, 'repinned_at') ? $reg->host_get($m, 'repinned_at') : undef),
+            new => '(the time of the repin)' };
+        return { mac => $m, from => $old, to => $pin, dry_run => 1, changes => \@changes };
+    }
 
     if (defined $old && length $old) { $reg->host_set($m, 'system_pin_previous', $old) }
     else                             { $reg->host_unset($m, 'system_pin_previous') if $reg->host_exists($m, 'system_pin_previous') }

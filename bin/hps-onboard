@@ -42,7 +42,10 @@ Usage:
   hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]
       Set an allowed host key on an already-assigned host (boot_bridge only for now).
       boot_bridge is read at boot: reboot the node for it to take effect.
-  hps-onboard repin <mac> (--pin PIN | --to-latest)
+  hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]
+      Change an assigned host's system_pin; the old pin is kept as system_pin_previous.
+      --dry-run runs every check, prints the old and new pin and each registry key that would
+      change, and writes nothing and calls no node.
   hps-onboard boot-mode <mac> (--starter [--os arch:name:version] | --pinned [--pin PIN]) [--dry-run] [--json]
       Switch an assigned host between its pinned image and the stock starter, in place: only
       HOST_PROFILE, PROFILE, os_id and system_pin change; the host's previous values are kept in
@@ -67,6 +70,8 @@ Usage:
       Remove the ctrl-exec agent registrations that are not the FQDN agent of a
       registry host (stale-*, old short-name or hps-<mac> duplicates, agents of
       forgotten hosts). --dry-run lists them and removes nothing.
+A verb refuses an option it does not implement (--dry-run on assign, for example) with exit 2,
+before anything is changed.
 Exit: 0 ok, 2 usage, 3 refused (assign: host not HELD; repin: host HELD
 or already on that pin; boot-mode: any precondition unmet, nothing written), 4 not found (host, OS, or pin artefacts).
 USAGE
@@ -184,6 +189,34 @@ sub render_nets {
     } @$r;
 }
 
+# The options that change what a verb does, per verb. An option that is parsed for all
+# verbs but not listed for the verb in hand is refused before anything runs: a preview
+# or override flag that is accepted and ignored misleads (--dry-run on a verb that
+# writes). --json and --all only shape output and are left alone.
+my %VERB_OPTS = (
+    list           => [],
+    show           => [],
+    assign         => [qw(type profile os pin storage host-key)],
+    'set-key'      => [qw(host-key)],
+    nets           => [qw(attach)],
+    forget         => [qw(dry-run force)],
+    'prune-agents' => [qw(dry-run)],
+    reaudit        => [],
+    'boot-mode'    => [qw(starter pinned os pin dry-run)],
+    repin          => [qw(pin to-latest dry-run)],
+);
+
+# The first parsed option the verb does not take, or undef.
+sub unsupported_option {
+    my ($cmd, $given) = @_;
+    my $ok = $VERB_OPTS{$cmd} or return undef;
+    my %ok = map { $_ => 1 } @$ok;
+    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key)) {
+        return $o if $given->{$o} && !$ok{$o};
+    }
+    return undef;
+}
+
 sub main {
     my @argv = @_;
     my @host_keys;
@@ -193,6 +226,13 @@ sub main {
         \@argv, 'json' => \$json, 'type=s' => \$type, 'profile=s' => \$profile,
         'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned,
     ) or return usage();
+    if (my $bad = unsupported_option($cmd, {
+            'dry-run' => $dry, force => $force, attach => defined $attach, 'to-latest' => $to_latest,
+            starter => $starter, pinned => $pinned, type => defined $type, profile => defined $profile,
+            os => defined $os, pin => defined $pin, storage => defined $storage, 'host-key' => scalar(@host_keys) })) {
+        print STDERR "hps-onboard $cmd: --$bad is not supported by this verb; nothing was changed\n";
+        return $EXIT{usage};
+    }
     my $ob = HPS::Onboard->new;
     my $js = JSON::PP->new->canonical->pretty->allow_nonref;
     my $rc = eval {
@@ -282,8 +322,17 @@ sub main {
         }
         elsif ($cmd eq 'repin') {
             return usage('repin needs one MAC') unless @argv == 1;
-            my $r = $ob->repin($argv[0], { pin => $pin, to_latest => $to_latest });
-            print "Repinned $r->{mac}: " . ($r->{from} // '(none)') . " -> $r->{to}\n";
+            my $r = $ob->repin($argv[0], { pin => $pin, to_latest => $to_latest, dry_run => $dry });
+            if ($json) { print $js->encode($r) }
+            elsif ($r->{dry_run}) {
+                print "Dry run: would repin host $r->{mac}: " . ($r->{from} // '(none)') . " -> $r->{to}\n";
+                for my $c (@{ $r->{changes} }) {
+                    my ($o, $n) = map { defined $_ ? $_ : '(unset)' } @$c{qw(old new)};
+                    print "  $c->{key}: $o -> $n\n";
+                }
+                print "  Nothing was written and no node was called.\n";
+            }
+            else { print "Repinned $r->{mac}: " . ($r->{from} // '(none)') . " -> $r->{to}\n" }
         }
         else {
             return usage("unknown command '$cmd'");

@@ -50,7 +50,9 @@ and writes nothing if there is any error (exit 3). Otherwise it writes the
 keys, then the derived keys, one registry write per changed key, and prints
 what changed (old to new) and what is unchanged. Only keys named in the file
 are written; keys not mentioned keep their stored value. `--dry-run` prints
-the plan and writes nothing. Required keys that are still unset afterwards
+the plan and writes nothing. `--dry-run` is for `set` and `apply`: any other command
+(including `sysadmin-key add` and `remove`) refuses it with exit 2 and changes nothing,
+and `--config-base` is refused outside `sysadmin-key`. Required keys that are still unset afterwards
 are listed, not treated as an error, so a file may update part of a
 configuration.
 

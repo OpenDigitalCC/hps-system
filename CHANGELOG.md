@@ -12,6 +12,24 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A flag a verb ignores is refused (2026-11-27)
+
+- **Fixed** `hps-onboard repin $MAC --pin $PIN --dry-run` applied the repin: `--dry-run` was parsed for every verb
+  and honoured by three. A verb that does not implement an option now refuses it with exit 2 and
+  `hps-onboard $VERB: --dry-run is not supported by this verb; nothing was changed`, before anything is read or
+  written. This covers `--dry-run`, `--force` and the options of other verbs (`--pin`, `--os`, `--attach`,
+  `--to-latest`, `--starter`, `--pinned`, `--type`, `--profile`, `--storage`, `--host-key`). `forget`, `prune-agents`
+  and `boot-mode` behave as before.
+- **Added** `hps-onboard repin --dry-run [--json]`: runs every check, prints the host, the old and new pin and each
+  key it would change (`system_pin`, `system_pin_previous`, `repinned_at`), writes nothing and calls no node.
+- **Fixed** `hps-pins delete $PIN --dry-run` and `latest --dry-run` deleted or moved for real; `--dry-run` and
+  `--keep-previous` are now for `prune` only and `--all` for `verify` only. `hps-cluster-config sysadmin-key add`
+  and `remove` wrote with `--dry-run`; `--dry-run` is now for `set` and `apply`, `--config-base` for `sysadmin-key`
+  and `--allow-empty` for `sysadmin-key remove`. Each refuses with exit 2 and changes nothing.
+- Surveyed and already correct: `hps-workload`, `hps-storage`, `hps-node`, `hps-osvc`, `hps-log-rotate`, `hps-bmc`
+  (each refuses or honours its options per verb), and `hps-repo`, `hps-starter`, `hps-cnh-publish`, `hps-monitor`,
+  `hps-issues` (no `--dry-run` or `--force`). Test: `t/298-dry-run-refusal.t`.
+
 ## Starter for a nested IPS with no upstream (2026-11-27)
 
 - **Added** `hps-cnh-publish --starter OS/VERSION` (repeatable): the manifest also carries the parent's synced

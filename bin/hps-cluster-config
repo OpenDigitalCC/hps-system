@@ -187,6 +187,19 @@ sub main {
     GetOptionsFromArray(\@argv, 'json' => \$json, 'dry-run' => \$dry, 'cluster=s' => \$cluster,
         'allow-empty' => \$allow_empty, 'config-base=s' => \$config_base) or return usage();
     my $cmd = shift @argv // return usage('command required');
+    # Options parsed for every command but used by some: refused where ignoring them would mislead
+    # (--dry-run on sysadmin-key add or remove writes; --config-base on set or apply is not used).
+    my $sub = $cmd eq 'sysadmin-key' ? ($argv[0] // '') : '';
+    my %uses = (
+        'dry-run'     => $cmd eq 'set' || $cmd eq 'apply',
+        'config-base' => $cmd eq 'sysadmin-key',
+        'allow-empty' => $cmd eq 'sysadmin-key' && $sub eq 'remove',
+    );
+    for my $o ([ 'dry-run', $dry ], [ 'config-base', defined $config_base ], [ 'allow-empty', $allow_empty ]) {
+        next unless $o->[1] && !$uses{ $o->[0] };
+        print STDERR "hps-cluster-config $cmd" . ($sub ne '' ? " $sub" : '') . ": --$o->[0] is not supported by this verb; nothing was changed\n";
+        return $EXIT{usage};
+    }
     return do_sysadmin_key($config_base, $json, $allow_empty, @argv) if $cmd eq 'sysadmin-key';
     my $cc = HPS::ClusterConfig->new(cluster => $cluster);
     my $rc = eval {

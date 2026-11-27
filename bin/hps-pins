@@ -122,6 +122,14 @@ sub main {
     my $cmd = shift @argv // return usage('command required');
     GetOptionsFromArray(\@argv, 'json' => \$opt{json}, 'all' => \$opt{all},
         'dry-run' => \$opt{dry}, 'keep-previous=s' => \$opt{keep}) or return usage();
+    # An option parsed for every verb but used by one is refused elsewhere, before anything runs:
+    # --dry-run accepted and ignored by delete or latest would change what the operator meant to preview.
+    for my $o ([ dry => 'dry-run', 'prune' ], [ keep => 'keep-previous', 'prune' ], [ all => 'all', 'verify' ]) {
+        my ($key, $name, $verb) = @$o;
+        next unless defined $opt{$key} && $cmd ne $verb;
+        print STDERR "hps-pins $cmd: --$name is not supported by this verb; nothing was changed\n";
+        return $EXIT{usage};
+    }
     my $rc = eval { dispatch(HPS::Pins->new, $cmd, \@argv, \%opt) };
     return $rc if defined $rc;
     my $err = $@;
