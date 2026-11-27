@@ -230,6 +230,8 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   boot services, and is refused (exit 3, a notice line) naming what does not
   answer; `--no-boot-wait` skips that. Only a VM with a NIC on the provisioning
   network is gated: a nested cluster's VM on a fabric net boots from its own IPS.
+  A VM with a `boot_server` waits instead for that guest to be ready (up to `boot_server_wait_seconds`,
+  default 600) and is refused (exit 3) naming it; `--no-boot-wait` skips that too.
   The boot-stalled watch (`hps-issue-watch`, kind `boot` lines,
   `docs/BOOT-RELIABILITY.md`) is off until `boot_stall_window_seconds` is set
   (suggested 180, after a trial on one disposable VM); it resets only a VM this
@@ -280,7 +282,7 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   and DNS files. No VM is touched. `destroy --forget` releases it.
 
 `hps-workload set <name> [--flavour <F|none>] [--egress <h1,h2|none>] [--dns <wildcard|none>] [--dry-run] [--json]`
-`hps-workload set <name> [--vm <vm>] [--provides-network <on|off>] [--priority <1-5>] [--dry-run] [--json]`
+`hps-workload set <name> [--vm <vm>] [--provides-network <on|off>] [--priority <1-5>] [--boot-server <workload[/vm]|none>] [--dry-run] [--json]`
 : Changes exactly the declared `flavour`, `egress` and `dns` of an existing
   workload's stored definition (`define --replace` refuses while it exists),
   checked as `define` checks them. Nothing else changes; no VM is touched.

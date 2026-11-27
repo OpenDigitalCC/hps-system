@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+#
+# cnh-ips-status - would the IPS container of this container host answer a booting node?
+#
+# ctrl-exec allowlisted node script (CNH image only: profiles/container-host.nix). Read-only:
+# nothing is written, started or stopped. It is what the outer IPS asks before it starts a
+# network-boot VM whose boot server is this host (hps-workload: VM field boot_server).
+#
+# Usage: cnh-ips-status     (no arguments)
+#
+# The address comes from /var/lib/hps-ips/ips.env (written by cnh-ips-run). Four checks:
+#   unit   hps-ips.service is active
+#   dhcp   UDP 67 is bound on that address (or the wildcard), /proc/net/udp
+#   tftp   UDP 69 is bound likewise
+#   http   the HTTP boot path answers on the address: the read-only
+#          cgi-bin/boot_manager.sh?cmd=cluster_variable returns 200 and a body
+# The container shares the host's network, so its sockets show in the host's /proc/net/udp.
+#
+# One line per check on stdout ("check <name>: pass|fail <why>"), then the last line:
+#   IPS ready address=<ip>
+#   IPS not ready: <what failed>
+# Exit: 0 ready, 1 not ready, 2 usage.
+#
+# Overrides for tests: HPS_CNH_ROOT (prefix of /var/lib/hps-ips), HPS_PROC_NET_UDP,
+# HPS_IPS_HTTP_PORT, HPS_IPS_HTTP_TIMEOUT.
+
+set -euo pipefail
+
+: "${HPS_CNH_ROOT:=}"
+: "${HPS_PROC_NET_UDP:=/proc/net/udp}"
+: "${HPS_IPS_HTTP_PORT:=80}"
+: "${HPS_IPS_HTTP_TIMEOUT:=5}"
+
+IPSDIR="$HPS_CNH_ROOT/var/lib/hps-ips"
+ENVFILE="$IPSDIR/ips.env"
+UNIT=hps-ips.service
+URLPATH='/cgi-bin/boot_manager.sh?cmd=cluster_variable&name=network_dns_domain'
+ADDRESS=""
+problems=()
+
+log() {
+  printf '[cnh-ips-status] %s\n' "$*" >&2
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+not_ready() {
+  local out="" p
+  for p in "${problems[@]}"; do out+="${out:+; }$p"; done
+  printf 'IPS not ready: %s\n' "$out"
+  exit 1
+}
+
+# result <name> <pass|fail> <why>
+result() {
+  printf 'check %s: %s %s\n' "$1" "$2" "$3"
+  [[ "$2" == pass ]] || problems+=("$1: $3")
+}
+
+# read_address: the IPS address of ips.env without its prefix length.
+read_address() {
+  local line
+  [[ -f "$ENVFILE" ]] || {
+    problems+=("no $ENVFILE (no IPS is configured here, or cnh-ips-stop stopped it)")
+    not_ready
+  }
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == ADDRESS=* ]] && ADDRESS=${line#ADDRESS=}
+  done < "$ENVFILE"
+  ADDRESS=${ADDRESS%/*}
+  [[ "$ADDRESS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || {
+    problems+=("ADDRESS in $ENVFILE is not an IPv4 address")
+    not_ready
+  }
+}
+
+# hex_ip <dotted>: the /proc/net/udp spelling (host byte order of the kernel, little-endian).
+hex_ip() {
+  local a b c d
+  IFS=. read -r a b c d <<< "$1"
+  printf '%02X%02X%02X%02X' "$((10#$d))" "$((10#$c))" "$((10#$b))" "$((10#$a))"
+}
+
+# udp_bound <port>: a UDP socket is bound to the port on the address or the wildcard.
+udp_bound() {
+  local hexport hexip
+  hexport=$(printf '%04X' "$1")
+  hexip=$(hex_ip "$ADDRESS")
+  awk -v p="$hexport" -v ip="$hexip" '
+    NR > 1 { split($2, a, ":"); if (toupper(a[2]) == p && (a[1] == "00000000" || toupper(a[1]) == ip)) found = 1 }
+    END { exit !found }' "$HPS_PROC_NET_UDP"
+}
+
+# http_answers: 200 and a non-empty body from the boot path on the address.
+http_answers() {
+  local resp status body
+  resp=$(timeout "$HPS_IPS_HTTP_TIMEOUT" bash -c \
+    'exec 3<>"/dev/tcp/$0/$1" && printf "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" "$2" "$0" >&3 && cat <&3' \
+    "$ADDRESS" "$HPS_IPS_HTTP_PORT" "$URLPATH" 2> /dev/null) || return 1
+  status=${resp%%$'\r'*}
+  [[ "$status" =~ ^HTTP/[0-9.]+\ 200\  ]] || return 1
+  # command substitution drops trailing newlines: an empty body leaves no blank line to split at
+  [[ "$resp" == *$'\r\n\r\n'* ]] || return 1
+  body=${resp#*$'\r\n\r\n'}
+  [[ -n "${body//[[:space:]]/}" ]]
+}
+
+main() {
+  if [[ $# -ne 0 ]]; then
+    printf 'Usage: cnh-ips-status (takes no arguments)\n' >&2
+    exit 2
+  fi
+  read_address
+  if run systemctl is-active --quiet "$UNIT"; then
+    result unit pass "$UNIT is active"
+  else
+    result unit fail "$UNIT is not active"
+  fi
+  if [[ ! -r "$HPS_PROC_NET_UDP" ]]; then
+    result dhcp fail "cannot read $HPS_PROC_NET_UDP"
+    result tftp fail "cannot read $HPS_PROC_NET_UDP"
+  else
+    if udp_bound 67; then result dhcp pass "UDP 67 is bound on $ADDRESS"; else result dhcp fail "nothing listens for DHCP (UDP 67) on $ADDRESS"; fi
+    if udp_bound 69; then result tftp pass "UDP 69 is bound on $ADDRESS"; else result tftp fail "nothing listens for TFTP (UDP 69) on $ADDRESS"; fi
+  fi
+  if http_answers; then
+    result http pass "the boot path answers on $ADDRESS"
+  else
+    result http fail "no 200 with a body from the boot path on $ADDRESS"
+  fi
+  [[ ${#problems[@]} -eq 0 ]] || not_ready
+  log "all four checks pass"
+  printf 'IPS ready address=%s\n' "$ADDRESS"
+}
+
+main "$@"

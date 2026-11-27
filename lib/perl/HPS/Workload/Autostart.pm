@@ -19,7 +19,12 @@ package HPS::Workload::Autostart;
 # running, or paused (the healer's resume owns that). Cluster key
 # workload_autostart=off starts nothing. Order: guests that are cluster nodes or
 # provide storage first, then network providers (routers), then class 1 to 4 (as undrain), inside a class by
-# workload name, inside a workload in its start order. One guest failing does
+# workload name, inside a workload in its start order; a guest whose VM names a boot_server
+# (a nested cluster's node: its inner IPS is another guest) sorts after that guest wherever the names
+# fall, and is started only once that boot server is READY (HPS::Workload::BootServer; waited for once
+# per boot server, up to cluster key boot_server_wait_seconds): when it is not, the guest is not started
+# (it would only fall into the firmware shell), the event is logged and the same issue opened with the
+# boot server named; the rest go on and the exit status is that of a failed guest. One guest failing does
 # not stop the rest; it opens an issue (kind guest-not-running, key workload and
 # VM) that resolves when the guest is started or is seen running.
 #
@@ -37,6 +42,7 @@ use HPS::Keysafe ();
 use HPS::Event ();
 use HPS::Issues ();
 use HPS::GuestHeal ();
+use HPS::Workload::BootServer ();
 
 use constant KIND => 'guest-not-running';
 
@@ -155,6 +161,7 @@ sub survey ($wl, $mac) {
                 node => HPS::Workload::Drain::_node_reason($reg, $idx, $rv),
                 provides_storage => ($dvm{$vm} && $dvm{$vm}{provides_storage} ? 1 : 0),
                 provides_network => (($dvm{$vm} && $dvm{$vm}{provides_network}) || $rv->{provides_network} ? 1 : 0),
+                ($dvm{$vm} && defined $dvm{$vm}{boot_server} ? (boot_server => $dvm{$vm}{boot_server}) : ()),
                 order => $order{$vm} // 0, (defined $def_error ? (def_error => $def_error) : ()) };
         }
     }
@@ -171,7 +178,29 @@ sub plan ($running) {
         $tier->($a) <=> $tier->($b)
             || $a->{class} <=> $b->{class} || $a->{workload} cmp $b->{workload} || $a->{order} <=> $b->{order} || $a->{vm} cmp $b->{vm}
     } @$running;
-    return [ map { +{ %$_, first => (($_->{node} || $_->{provides_storage}) ? 1 : 0), network => (!($_->{node} || $_->{provides_storage}) && $_->{provides_network} ? 1 : 0) } } @sorted ];
+    # A boot server before the guests that boot from it, wherever the names and tiers put it: the sorted
+    # list is walked and each guest is preceded by its boot server (when that guest is in this plan).
+    my %by = map { ("$_->{workload}/$_->{vm}" => $_) } @sorted;
+    my %per_wl;
+    $per_wl{ $_->{workload} }++ for @sorted;
+    my $bs_of = sub ($g) {
+        return undef unless defined $g->{boot_server};
+        my ($w, $v) = HPS::Workload::BootServer::parse($g->{boot_server});
+        return undef unless defined $w;
+        $v //= (grep { $_->{workload} eq $w } @sorted)[0]{vm} if ($per_wl{$w} // 0) == 1;
+        return defined $v ? $by{"$w/$v"} : undef;
+    };
+    my (%seen, @ordered);
+    my $emit;
+    $emit = sub ($g) {
+        my $k = "$g->{workload}/$g->{vm}";
+        return if $seen{$k}++;    # also ends a cycle: the definition's own check cannot see one across workloads
+        my $b = $bs_of->($g);
+        $emit->($b) if $b;
+        push @ordered, $g;
+    };
+    $emit->($_) for @sorted;
+    return [ map { +{ %$_, first => (($_->{node} || $_->{provides_storage}) ? 1 : 0), network => (!($_->{node} || $_->{provides_storage}) && $_->{provides_network} ? 1 : 0) } } @ordered ];
 }
 
 #--- one guest -----------------------------------------------------------------------
@@ -179,17 +208,7 @@ sub plan ($running) {
 # _node_state($wl, $mac, $vm): (state, detail): the vm-status of the guest on its host.
 # state is the word vm-status prints (running, shut off, paused, ...), 'not defined'
 # for its exit 4, 'unknown' when the node did not answer or printed no VM line.
-sub _node_state ($wl, $mac, $vm) {
-    $wl->_log('info', "call vm-status $vm on $mac");
-    my $r = eval { $wl->{runner}->call(mac => $mac, script => 'vm-status', args => [$vm], input => undef) };
-    return ('unknown', 'vm-status failed: ' . _msg($@)) unless $r;
-    $wl->_log('info', "vm-status exit $r->{rc}");
-    return ('not defined', 'vm-status exit 4') if $r->{rc} == 4;
-    my $p = HPS::GuestHeal::parse_status($r->{stdout}, $vm);
-    return ($p->{state}, '') if $p && $r->{rc} == 0;
-    my ($last) = reverse grep { length } split /\n/, ($r->{stderr} // '');
-    return ('unknown', "vm-status exit $r->{rc}" . (defined $last ? ": $last" : ''));
-}
+sub _node_state ($wl, $mac, $vm) { return HPS::Workload::BootServer::node_state($wl, $mac, $vm) }
 
 # _guest($wl, $g, $mac, $label, %a): decide and act on one guest of the plan.
 # Returns the guest's result: {result => started|skipped|failed, reason|error, node_state}.
@@ -217,6 +236,22 @@ sub _guest ($wl, $g, $mac, $label, %a) {
     }
     return $skip->('the node says it is paused; the healer resumes a guest paused by an I/O error (hps-workload resume-paused by hand)', node_state => $state)
         if $state eq 'paused';
+    if (defined $g->{boot_server}) {
+        my $b = $a{boot_wait}->($g);
+        unless ($b->{ready}) {
+            my $err = "its boot server $b->{key} did not become ready within $b->{wait} s ($b->{detail}); not started: a network-boot node started now would miss its one PXE pass and stay in the firmware shell";
+            $err = "its boot server $b->{key} is not ready ($b->{detail}); not started (the one wait of this run was spent on an earlier guest, it could not be started, or it cannot be found)" if $b->{again} || $b->{hard};
+            _ev($wl, 'warning', $subject, 'failed', "autostart $label: $subject not started: $err");
+            my $is = issues($wl, %a);
+            eval {
+                open_issue($is, $w, $vm, $label, "workload $w VM $vm on $label was not started after the host restart: its boot server $b->{key} did not become ready",
+                    "hps-workload autostart $label: start $w --vm $vm not attempted (node state '$state'): boot server $b->{key} did not become ready"
+                    . " within $b->{wait} s; last look ($b->{signal}): $b->{detail}. Start the boot server, then hps-workload start $w --vm $vm", 'hps-workload autostart');
+                1;
+            } or $wl->_log('err', "autostart $label: cannot open the issue for $subject: " . _msg($@));
+            return { result => 'failed', error => $err, node_state => $state, boot_server => $b->{key} };
+        }
+    }
     _ev($wl, 'notice', $subject, 'requested', "autostart $label: $subject is recorded running but the node says '$state'"
         . (length $detail ? " ($detail)" : '') . '; starting it');
     my $ok = eval { $a{start}->($w, $vm); 1 };
@@ -237,6 +272,32 @@ sub _guest ($wl, $g, $mac, $label, %a) {
         1;
     } or $wl->_log('err', "autostart $label: cannot resolve the issue for $subject: " . _msg($@));
     return { result => 'started', node_state => $state };
+}
+
+# _boot_wait($wl, $g, $label, \%memo, \%results_so_far, %a): the boot server of a guest is ready, or
+# not: one wait per boot server per run (the answer is kept; later dependents get it at once). A boot
+# server this run already failed to start is not waited for.
+sub _boot_wait ($wl, $g, $label, $memo, $by_key, %a) {
+    my $spec = $g->{boot_server};
+    my $info = HPS::Workload::BootServer::resolve($wl, $spec);
+    my $key = $info->{key} // $spec;
+    if (my $m = $memo->{$key}) { return { %$m, again => 1 } }
+    my $subject = "$g->{workload}/$g->{vm}";
+    if (my $r = $by_key->{$key}) {
+        if ($r->{result} eq 'failed') {
+            return $memo->{$key} = { ready => 0, key => $key, signal => 'none', wait => 0, waited => 0, again => 1, detail => "it could not be started in this run: $r->{error}" };
+        }
+    }
+    my %o = (now => $a{bs_now}, sleep => $a{bs_sleep}, probe => $a{bs_probe}, wait => $a{bs_wait}, settle => $a{bs_settle}, interval => $a{bs_interval});
+    delete $o{$_} for grep { !defined $o{$_} } keys %o;
+    my ($wait) = HPS::Workload::BootServer::settings($wl);
+    $wait = $a{bs_wait} if defined $a{bs_wait};
+    _ev($wl, 'notice', $subject, 'requested', "autostart $label: waiting for the boot server $key (up to $wait s) before starting $subject and the guests that boot from it");
+    my $r = HPS::Workload::BootServer::wait_ready($wl, $spec, %o);
+    $wl->_log('warning', "autostart $label: $_") for @{ $r->{warnings} // [] };
+    _ev($wl, ($r->{ready} ? 'notice' : 'warning'), $subject, ($r->{ready} ? 'done' : 'failed'),
+        "autostart $label: boot server $key " . ($r->{ready} ? 'ready' : 'NOT ready') . " after waiting $r->{waited} s ($r->{signal} signal: $r->{detail})");
+    return $memo->{$key} = { %$r, key => $key };
 }
 
 #--- the verb ------------------------------------------------------------------------
@@ -262,6 +323,8 @@ sub autostart ($wl, $host, %a) {
     my $reg = $wl->{registry};
     my $label = _label($wl, $mac, $host);
     $a{start} //= sub ($w, $vm) { $wl->run('start', $w, vm => $vm) };
+    my (%bs_memo, %by_key);
+    $a{boot_wait} //= sub ($g) { return _boot_wait($wl, $g, $label, \%bs_memo, \%by_key, %a) };
     my $out = { op => 'autostart', host => $label, mac => $mac, dry_run => ($a{dry_run} ? 1 : 0), guests => [], idle => [], problems => [], warnings => [] };
     my ($mode, $warn) = mode(_setting($wl));
     $out->{mode} = $mode;
@@ -306,6 +369,7 @@ sub autostart ($wl, $host, %a) {
             +{ result => 'failed', error => $err };
         };
         push @results, { %$g, %$r };
+        $by_key{"$g->{workload}/$g->{vm}"} = $r;
     }
     $out->{guests} = \@results;
     my @failed = grep { $_->{result} eq 'failed' } @results;
@@ -333,6 +397,8 @@ sub render ($r) {
                 : $g->{result} eq 'started' ? "started (node said '$g->{node_state}')"
                 : $g->{result} eq 'skipped' ? "skipped: $g->{reason}" : "FAILED: $g->{error}"));
         $out .= "    $g->{def_error}\n" if defined $g->{def_error} && !defined $g->{result};
+        $out .= "    would wait for its boot server $g->{boot_server} (cluster key boot_server_wait_seconds) to be ready before starting it, if it is to be started\n"
+            if defined $g->{boot_server} && !defined $g->{result};
     }
     $out .= "  (no guest is recorded running on $h)\n" unless @{ $r->{guests} };
     $out .= "  left as it is: $_->{workload}/$_->{vm} (recorded $_->{state})\n" for @{ $r->{idle} // [] };

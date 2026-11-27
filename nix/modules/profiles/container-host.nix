@@ -141,6 +141,10 @@ in
       cnh-ips-run.options.profile = "node";
       cnh-ips-stop.source = mkScript "cnh-ips-stop" (scriptsDir + "/cnh-ips-stop");
       cnh-ips-stop.options.profile = "node";
+      # Read-only: does the IPS container answer a booting node (unit, DHCP, TFTP, HTTP)? Asked by the outer
+      # IPS before it starts a network-boot VM whose boot_server is this host.
+      cnh-ips-status.source = mkScript "cnh-ips-status" (scriptsDir + "/cnh-ips-status");
+      cnh-ips-status.options.profile = "node";
       # Prints the IPS's first operator credential: output=confidential, so the
       # dispatcher never stores its stdout and an async run is refused
       # (ctrl-exec >= 0.13.0, REFERENCE.md "Confidential output").

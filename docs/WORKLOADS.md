@@ -40,6 +40,7 @@ Checked before any node call; a refusal exits 3 and names the field:
 | `memory_mib` | 256-262144 |
 | `vcpus` | 1-64 |
 | `provides_network` (per VM) | `true` or `false`, default `false`. Marks a router or firewall VM that other guests' traffic passes through. Declared, never inferred from a name. Only `autostart` reads it: such a guest is started after the nodes and storage providers and before the ordinary guests, whatever its class. Recorded as `provides_network` in the VM's record at `create` (a record without it is `false`) |
+| `boot_server` (per VM) | optional, with `boot: network` only: the guest that serves this VM's network boot, when that is not this IPS (a node of a nested cluster boots from the inner IPS, which is another guest). A workload name, or `workload/vm` when that workload has several VMs; never the VM itself. Only `autostart` and `start` read it: the VM is started only after that guest is ready, and `start` waits for that guest instead of this IPS's own boot services. See "Guests after a host restart" |
 | `priority` (per VM) | 1-5; 1 starts first and stops last. Default 1 for a storage provider (a `boot: network` VM with disks of its own: a nested SCH or IPS builds its pool on them), else 3. At one priority providers start first and stop last. See "Stop order on a node" |
 | `image` | `^[a-z0-9][a-z0-9._-]{0,63}$`; `hps-resources/images/<image>.qcow2` and `<image>.sha256` must exist on the IPS (checked by `create`; `image-fetch` on the node checks the sum); absent when `boot` is `network` |
 | `boot` | optional, `disk` (default) or `network`. `network`: the VM netboots from the first NIC like a metal node (a nested HPS node, CS-3.12a); `image` is refused, `disks` may be empty or absent, so `compute_host` is required; `create` runs `net-bridge-ensure` and `vm-define --boot network` only (no zvol, image, mirror or image write) and `start`, `stop`, `status` and `destroy` are unchanged |
@@ -336,6 +337,15 @@ it, which does not restart it. To make a router start first and stop last:
 --priority 1` (and `hps-workload start router-s3` to update a running guest). The
 options are plain tokens and pass the `ips-admin` argument gate: through the operator
 API, `hps-op --cred FILE hps-workload set router-s3 --provides-network on`.
+
+`set --vm <vm> --boot-server <workload[/vm]|none>` writes the VM's `boot_server`
+(`none` removes it). The value is a plain workload name, or `workload/vm`; because the
+operator API passes no `/`, `workload:vm` is accepted too and stored as `workload/vm`. The VM must
+boot from the network and must not name itself (refused, 3, by the same check as `define`). Like the
+other per-VM fields it writes the stored definition only, honours `--dry-run`, touches no node, and the
+record does not carry it. It takes effect at the next autostart of the host and the next `start` of the
+VM. For the six nodes of the nested cluster `s1`, whose boot server is the workload `s1-ips`:
+`hps-workload set s1-tch-001 --boot-server s1-ips`, and the same for each node.
 
 The proxy takes the file as `--allow-for-file FILE` and reads it at every
 connection, so an allowance follows a workload without a restart of the proxy:
@@ -855,6 +865,48 @@ The node's own stop order (`hps-shutdown-storage`) knows only the VM's
 workload of its own stops with the other priority 3 guests. Give a router
 `priority` 1 to have the node stop it after them: `hps-workload set <name> --vm <vm>
 --priority 1` (below).
+
+Boot server
+: A VM whose definition names a `boot_server` (`set --boot-server`, above) boots from another
+  guest, not from this IPS: the nodes of a nested cluster boot from the inner IPS, itself a guest
+  (`s1-ips`, registered on the lab as the container host `cnh-001`). Started before that IPS
+  serves, such a node gets one PXE pass, fails and stays in the firmware shell for ever (lab
+  2026-11-27: six nodes of `s1` after a restart of `sch-001`). So the boot server sorts before
+  its dependents wherever the names and tiers would put it (the other tiers are unchanged), and
+  a dependent is started only when the boot server is READY, waited for up to the cluster key
+  `boot_server_wait_seconds` (default 600, 0 to 3600, 0 looks once). The wait is made once per boot
+  server per run, at the first dependent that needs starting, and its answer is kept for the
+  rest. A boot server on another host, or one this run did not start, is looked at all the same
+  (it may be up already, which costs no wait). A dependent the node says is running is left alone
+  and costs no wait.
+
+Ready
+: "Ready" means the inner boot services would answer a booting node, not that the guest's
+  process runs. The check, strongest first, and the line in the log names which was used.
+  The node script `cnh-ips-status` (`docs/CONTAINER-HOST.md`), run through ctrl-exec on the registered
+  host the boot server is, says `IPS ready`: `hps-ips.service` is active, UDP 67 and 69 are bound on
+  the inner address and the HTTP boot path answers 200 with a body there. When the node cannot
+  say (its image predates the script and ctrl-exec still answers, or the boot server is a
+  plain VM that is not a registered host) the check falls back to the guest running for
+  `boot_server_settle_seconds` (default 90, 0 to 600) since the record's `started_at`: this proves
+  the guest is up and, for a host, that pairing answers; it does not prove dnsmasq serves. A node
+  that does not answer ctrl-exec at all, or a guest the node does not report running, is not
+  ready. A boot server the records cannot find (a wrong name, a workload not created, several VMs
+  and no `workload/vm`) is not waited for: it fails at once.
+
+Timeout
+: When the bound passes the dependents are not started (starting them is known to be useless). For each, a
+  warning event (`autostart <host>: <workload>/<vm> not started: its boot server ... did not
+  become ready`) is logged and the issue `guest-not-running` is opened with a detail naming the
+  boot server and what the last look found; the unrelated guests go on, and the exit status is
+  that of a failed guest (1, `autostart INCOMPLETE`). The issue resolves when the guest is
+  started, by a later run or by hand. `--dry-run` shows the order and, under each dependent, the
+  boot server it would wait for.
+
+`hps-workload start` of a VM with a `boot_server` makes the same wait (the same two keys, the same
+check) instead of the check of this IPS's own boot services, and refuses (exit 3) naming the boot
+server when it is not ready; `--no-boot-wait` skips it. When it starts a whole workload, a boot server
+that is a VM of that same workload is not waited for: the start order brings it up first.
 
 **What it never starts.** A guest recorded `stopped`, `suspended` or in any state
 but `running` (each is logged as left as it is); anything on a host carrying the

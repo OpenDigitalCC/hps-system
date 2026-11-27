@@ -12,6 +12,23 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Guests wait for their boot server (2026-11-27)
+
+- **Added** the VM field `boot_server` (a workload name, or `workload/vm`; `boot: network` only; never the VM
+  itself) and `hps-workload set <name> [--vm <vm>] --boot-server <workload[/vm]|none>` (`workload:vm` is the same
+  for the operator API, which passes no "/"). Autostart sorts a boot server before the guests that boot from it and
+  starts a dependent only once the boot server is ready, waiting once per boot server per run up to the cluster key
+  `boot_server_wait_seconds` (default 600). A boot server that does not become ready leaves its dependents
+  not started, each with a `guest-not-running` issue naming it, and the exit status of a failed guest. `hps-workload
+  start` of such a VM waits for the boot server instead of this IPS's own boot services (refuses, exit 3, naming it).
+  Cause: after a restart of `sch-001` the six nodes of the nested cluster `s1` were started with no wait on the
+  inner IPS and all stayed in the firmware shell.
+- **Added** the node script `cnh-ips-status` (container host image; read-only): hps-ips.service active, UDP 67 and
+  69 bound on the inner address, the HTTP boot path answering. On an image without it the check falls back to
+  the guest running for `boot_server_settle_seconds` (default 90); a new image pin and a restart of the container
+  host are needed for the full check.
+
+
 ## A starter boot can be seen (2026-11-27)
 
 - **Added** the host key `boot_console` (`hps-onboard assign --host-key` and `set-key`; `ttyS0` to `ttyS3`, strict

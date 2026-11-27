@@ -31,6 +31,19 @@ teardown() {
   [[ "$output" == *"tool=hps-workload args=set router-s3 --vm router-s3 --provides-network on --priority 1 --dry-run --json"* ]]
 }
 
+@test "set with --boot-server: a plain name and the workload:vm form pass, workload/vm is refused at the gate" {
+  run "$W/hps-workload" set s1-tch-001 --boot-server s1-ips --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"args=set s1-tch-001 --boot-server s1-ips --dry-run"* ]]
+  run "$W/hps-workload" set s1-tch-001 --boot-server s1-ips:s1-ips
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--boot-server s1-ips:s1-ips"* ]]
+  run "$W/hps-workload" set s1-tch-001 --boot-server s1-ips/s1-ips
+  [ "$status" -ne 0 ]
+  run "$W/hps-workload" set s1-tch-001 --boot-server none
+  [ "$status" -eq 0 ]
+}
+
 @test "a slash or .. in the new options is refused" {
   run "$W/hps-workload" set router-s3 --vm ../x --priority 1
   [ "$status" -ne 0 ]
@@ -42,5 +55,7 @@ teardown() {
   run perl -I "$ROOT/lib/perl" -c "$ROOT/bin/hps-workload"
   [ "$status" -eq 0 ]
   run grep -c -- "--provides-network <on|off>" "$ROOT/bin/hps-workload"
+  [ "$output" -ge 1 ]
+  run grep -c -- "--boot-server <workload\[/vm\]|none>" "$ROOT/bin/hps-workload"
   [ "$output" -ge 1 ]
 }

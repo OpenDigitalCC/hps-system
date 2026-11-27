@@ -166,6 +166,10 @@ my @CATALOGUE = (
     # Boot reliability (docs/BOOT-RELIABILITY.md): read afresh by hps-workload, hps-bmc and hps-issue-watch.
     _q(key => 'boot_ready_wait_seconds', group => 'monitoring', menu => 0,
         prompt => 'Seconds hps-workload start and hps-bmc on/pxe-once wait for the IPS boot services to answer before refusing (0-600; 0 checks once)', rule => 'int:0..600', default => '60'),
+    _q(key => 'boot_server_wait_seconds', group => 'monitoring', menu => 0,
+        prompt => 'Seconds an autostart or hps-workload start waits for the boot server guest of a network-boot VM (VM field boot_server) to answer before the VM is not started (0-3600; 0 checks once)', rule => 'int:0..3600', default => '600'),
+    _q(key => 'boot_server_settle_seconds', group => 'monitoring', menu => 0,
+        prompt => 'Seconds after a boot server guest started that its boot services are assumed up when the node cannot report them (an older image without cnh-ips-status, or a guest that is not a registered host; 0-600)', rule => 'int:0..600', default => '90'),
     _q(key => 'boot_stall_window_seconds', group => 'monitoring', menu => 0,
         prompt => 'Seconds after a netboot VM starts or a node is powered on with no iPXE init before it is boot-stalled (30-86400; 0 turns the watch off, the default: enable it per cluster after a trial on one VM)', rule => 'int0:30..86400', default => '0'),
     _q(key => 'boot_stall_max_resets', group => 'monitoring', menu => 0,

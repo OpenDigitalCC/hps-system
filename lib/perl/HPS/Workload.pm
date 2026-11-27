@@ -32,6 +32,7 @@ use HPS::Workload::List ();
 use HPS::Workload::Net ();
 
 my $NAME_RE  = qr/^[a-z][a-z0-9-]{0,31}\z/;
+my $NAME_RE_S = '[a-z][a-z0-9-]{0,31}';    # the same, to build a longer pattern
 my $IMAGE_RE = qr/^[a-z0-9][a-z0-9._-]{0,63}\z/;
 my $SIZE_RE  = qr/^[1-9][0-9]*[MGT]\z/;
 my $POOL_RE  = qr/^[a-z][a-z0-9_.-]*\z/;
@@ -50,7 +51,7 @@ my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns);
 # per-VM priority, which is the start and stop order inside one workload.
 our $CLASS_DEFAULT = 3;
 our $CLASS_RULE = 'a whole number 1 to 4 (1 core, 2 customer-facing, 3 ordinary, 4 batch and test; default 3)';
-my %VMK = map { $_ => 1 } qw(name memory_mib vcpus image disks nets priority compute_host boot hardware seed provides_network
+my %VMK = map { $_ => 1 } qw(name memory_mib vcpus image disks nets priority compute_host boot hardware seed provides_network boot_server
     cpu_weight cpu_max_pct mem_hard_limit_mib io_weight);
 my %NICK = map { $_ => 1 } qw(net pvid tagged model);
 my %HWK  = map { $_ => 1 } qw(disk_bus smbios);
@@ -184,6 +185,16 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     # A network provider (a router, a firewall: other guests' traffic passes through it): declared, never
     # inferred. Only autostart reads it, to start it before the ordinary guests.
     _bad($where, 'provides_network must be true or false') if exists $vm->{provides_network} && !JSON::PP::is_bool($vm->{provides_network});
+    # The guest that serves this VM's network boot (a nested cluster's IPS): a workload name, or
+    # workload/vm when that workload has several VMs. Only autostart and start read it, to wait for
+    # that guest's boot services before this one starts.
+    my $bsrv;
+    if (exists $vm->{boot_server}) {
+        my $b = $vm->{boot_server};
+        _bad($where, 'boot_server must be a workload name, or workload/vm') unless _plain($b) && $b =~ m{\A(?:$NAME_RE_S)(?:/(?:$NAME_RE_S))?\z};
+        _bad($where, 'boot_server is only for a VM with "boot": "network"') unless $net_boot;
+        $bsrv = "$b";
+    }
     my $prio = exists $vm->{priority} ? $vm->{priority} : undef;
     _bad($where, 'priority must be 1-5') if defined $prio && !_int_in($prio, 1, 5);
     my $disks = $net_boot ? ($vm->{disks} // []) : $vm->{disks};
@@ -293,6 +304,7 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     return { name => "$vm->{name}", memory_mib => $vm->{memory_mib} + 0, vcpus => $vm->{vcpus} + 0,
         boot => $boot, (defined $vm->{image} ? (image => "$vm->{image}") : ()), disks => \@d, nets => \@names,
         ($has_obj ? (nics => \@nics) : ()), (%hw ? (hardware => \%hw) : ()), ($seed ? (seed => $seed) : ()),
+        (defined $bsrv ? (boot_server => $bsrv) : ()),
         priority => $prio + 0, provides_storage => $provides, provides_network => ($vm->{provides_network} ? 1 : 0), compute => $compute, %lim };
 }
 
@@ -334,6 +346,17 @@ sub validate ($def, %o) {
         my $nv = _validate_vm('vm', $v, exists $o{layout}, $o{layout});
         _bad('workload', "vm name '$nv->{name}' is used twice") if $seen{ $nv->{name} }++;
         push @vms, $nv;
+    }
+    for my $v (@vms) {
+        next unless defined $v->{boot_server};
+        my ($bw, $bv) = split m{/}, $v->{boot_server}, 2;
+        next unless $bw eq $def->{name};
+        # Another VM of this same workload may serve it; this VM, or a bare own workload name, may not.
+        _bad("vm '$v->{name}'", 'boot_server must not name the VM itself')
+            if !defined $bv ? @vms == 1 : $bv eq $v->{name};
+        _bad("vm '$v->{name}'", "boot_server names the VM '$bv', which this workload does not have")
+            if defined $bv && !$seen{$bv};
+        _bad("vm '$v->{name}'", 'boot_server names this workload without a VM; say workload/vm') unless defined $bv;
     }
     my %net = HPS::Workload::Net::validate_fields($def);
     return { name => "$def->{name}", project => "$def->{project}", access => $access, class => $class, vms => \@vms, %net };
