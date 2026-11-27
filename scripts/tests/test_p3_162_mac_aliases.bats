@@ -58,6 +58,8 @@ setup() {
   ipxe_network_boot() { echo "network-boot $1"; }
   ipxe_boot_installer() { echo "installer $1"; }
   ipxe_configure_main_menu() { echo "MENU"; }
+  # the reservation move is a root job (hps-dhcp-follow): here it is only counted
+  dhcp_follow_boot() { echo "$*" >> "$TEST_DIR/follow.log"; }
 
   A=52:54:00:00:00:01
   A12=525400000001
@@ -284,12 +286,69 @@ BARE_NO_B='{"schema":"hps-audit/1","net":{"nics":[
 
 # --------------------------------------------------------------------- DHCP
 
-@test "the dhcp_addresses line of a host lists every MAC, key first" {
+# Changed from "lists every MAC, key first": a host's other ports asking DHCP at the same
+# time (the stock starter's NetworkManager does) were each offered the one address, the
+# boot port lost it to address conflict detection and dnsmasq then disabled the reservation
+# for ten minutes. The reservation is now for ONE MAC, the one the host last booted from
+# (host key MAC while none is recorded); the other ports still identify the host but get
+# a pool address.
+@test "the dhcp_addresses line of a host with several MACs reserves the address for one MAC only, the key MAC when none has booted" {
   host_registry "$A" set macs '[{"mac":"52:54:00:00:00:01"},{"mac":"38:ea:a7:36:03:d8"},{"mac":"38:ea:a7:36:03:d9"}]'
   run build_dhcp_addresses_file lab
   [ "$status" -eq 0 ]
   F="$TEST_DIR/cfg/clusters/lab/services/dhcp_addresses"
-  [ "$(cat "$F")" = "52:54:00:00:00:01,38:ea:a7:36:03:d8,38:ea:a7:36:03:d9,10.100.1.10,sch-001" ]
+  [ "$(cat "$F")" = "52:54:00:00:00:01,10.100.1.10,sch-001" ]
+  [ "$(wc -l < "$F")" -eq 1 ]
+}
+
+@test "the reservation is for the MAC the host last booted from, and for no other" {
+  host_registry "$A" set macs '[{"mac":"52:54:00:00:00:01"},{"mac":"38:ea:a7:36:03:d8"}]'
+  host_registry "$A" set boot_mac_last 38eaa73603d8
+  run build_dhcp_addresses_file lab
+  [ "$status" -eq 0 ]
+  F="$TEST_DIR/cfg/clusters/lab/services/dhcp_addresses"
+  [ "$(cat "$F")" = "38:ea:a7:36:03:d8,10.100.1.10,sch-001" ]
+  ! grep -q "52:54:00:00:00:01" "$F"
+}
+
+@test "a boot_mac_last that is not a MAC of the host does not take the reservation" {
+  host_registry "$A" set macs '[{"mac":"52:54:00:00:00:01"}]'
+  host_registry "$A" set boot_mac_last 112233445566
+  run build_dhcp_addresses_file lab
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/cfg/clusters/lab/services/dhcp_addresses")" = "52:54:00:00:00:01,10.100.1.10,sch-001" ]
+  [ "$(host_reserved_mac "$A")" = "$A12" ]
+}
+
+@test "a boot from another recorded port moves the reservation once; an ordinary boot moves nothing" {
+  host_registry "$A" set STATE NETWORK_BOOT
+  host_registry "$A" set macs '[{"mac":"52:54:00:00:00:01"},{"mac":"38:ea:a7:36:03:d8"}]'
+  : > "$TEST_DIR/follow.log"
+  ipxe_init_handler "$A" > /dev/null
+  [ ! -s "$TEST_DIR/follow.log" ]
+  ipxe_init_handler "$A" > /dev/null
+  [ ! -s "$TEST_DIR/follow.log" ]
+  ipxe_init_handler 38:ea:a7:36:03:d8 > /dev/null
+  [ "$(wc -l < "$TEST_DIR/follow.log")" -eq 1 ]
+  [ "$(cat "$TEST_DIR/follow.log")" = "$A12 $A12 38eaa73603d8" ]
+  ipxe_init_handler 38:ea:a7:36:03:d8 > /dev/null
+  [ "$(wc -l < "$TEST_DIR/follow.log")" -eq 1 ]
+  ipxe_init_handler "$A" > /dev/null
+  [ "$(wc -l < "$TEST_DIR/follow.log")" -eq 2 ]
+  [ "$(tail -1 "$TEST_DIR/follow.log")" = "$A12 38eaa73603d8 $A12" ]
+}
+
+@test "an unrecorded MAC cannot take a host's reservation: it becomes its own host and the first host's file line is unchanged" {
+  host_registry "$A" set STATE NETWORK_BOOT
+  host_registry "$A" set macs '[{"mac":"52:54:00:00:00:01"}]'
+  : > "$TEST_DIR/follow.log"
+  ipxe_init_handler 11:22:33:44:55:66 > /dev/null
+  [ ! -s "$TEST_DIR/follow.log" ]
+  [ "$(host_registry "$A" get boot_mac_last 2> /dev/null || true)" != "112233445566" ]
+  [ "$(host_reserved_mac "$A")" = "$A12" ]
+  run build_dhcp_addresses_file lab
+  [ "$status" -eq 0 ]
+  grep -qx "52:54:00:00:00:01,10.100.1.10,sch-001" "$TEST_DIR/cfg/clusters/lab/services/dhcp_addresses"
 }
 
 @test "a host with no recorded MACs keeps the one-MAC line" {
@@ -307,7 +366,7 @@ BARE_NO_B='{"schema":"hps-audit/1","net":{"nics":[
   run build_dhcp_addresses_file lab
   [ "$status" -eq 0 ]
   F="$TEST_DIR/cfg/clusters/lab/services/dhcp_addresses"
-  grep -qx "52:54:00:00:00:01,38:ea:a7:36:03:d8,10.100.1.10,sch-001" "$F"
+  grep -qx "52:54:00:00:00:01,10.100.1.10,sch-001" "$F"
   grep -qx "52:54:00:00:00:02,10.100.1.11,tch-001" "$F"
   grep -q "already assigned" "$HPS_LOG"
 }

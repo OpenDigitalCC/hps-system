@@ -91,6 +91,10 @@ hps_job_validate() {
         return 1
       fi
       ;;
+    dhcp-follow)
+      [[ $# -eq 2 && "$1" =~ ^[0-9a-f]{12}$ && "$2" =~ ^[0-9a-f]{12}$ ]] \
+        || { echo "$kind: needs <host mac> <previous reserved mac> (12 lowercase hex digits each)" >&2; return 1; }
+      ;;
     workload-autostart)
       [[ $# -eq 1 || $# -eq 3 ]] && [[ "$1" =~ ^[0-9a-f]{12}$ ]] \
         || { echo "$kind: needs <mac> [--after-job <id>]" >&2; return 1; }

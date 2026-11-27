@@ -103,7 +103,7 @@ if [[ $# -gt 0 ]]; then echo "hostname $*" >> "$CALLS"; printf '%s\n' "$1" > "$T
 EOS
   # the network, as the first step of init asks about it (net_others_off): one NIC, the boot NIC,
   # no other physical device (HPS_SYS_NET), and no NetworkManager that answers
-  printf '#!/bin/bash\n[[ "$*" == "-o link show" ]] && echo "2: enp1s0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff"\nexit 0\n' > "$b/ip"
+  printf '#!/bin/bash\n[[ "$*" == "-o link show" ]] && echo "2: enp1s0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff"\n[[ "$*" == "-o -4 addr show dev enp1s0 scope global" ]] && echo "2: enp1s0    inet 10.9.9.8/24 scope global enp1s0"\nexit 0\n' > "$b/ip"
   printf '#!/bin/bash\nexit 8\n' > "$b/nmcli"
   chmod +x "$b/ip" "$b/nmcli"
   for s in usermod chown chgrp passwd systemctl iptables sshd; do
@@ -540,7 +540,7 @@ extract_bundle() {
 # firewall port a service needs, fw_open)
 @test "adapter: the per-OS things are all it defines (plus its variables, and the few small questions init and role ask it); Alpine has its own (test_p3_268)" {
   grep -qE '^(pkg_add|svc_start|svc_reload|adapter_init)\(\)' "$ROOT/node-manager/bundle/adapter/nixos.sh"
-  [ "$(grep -oE '^[a-z_]+\(\) \{' "$ROOT/node-manager/bundle/adapter/nixos.sh" | tr -d '(){ ' | LC_ALL=C sort | tr '\n' ' ')" = "_bb_addr _bb_nic_of_mac _bb_rollback _bb_wait_addr _nix_opts _no_default_devs _no_enslaved _no_nics _no_nm_conf _unsigned aa_libvirt_check aa_libvirtd_path aa_parser_path aa_profile_dir aa_roots aa_sed_args acpi_button adapter_init boot_bridge_up fw_open host_cgroups hostname_apply iscsi_links iscsid_conf_source libvirt_prepare log_forward md_dev_dir md_monitor net_keep_lease net_others_off os_compat pkg_add pkg_agent_dir pkg_kind pkg_nagios_check pkg_nagios_plugins pkg_realise pkg_stamp refresh_watch sshd_prepare sudo_grant svc_before_guests svc_ensure svc_env svc_mask svc_reload svc_restart_later svc_start time_sync user_unlock zfs_hostid_set zvol_links " ]
+  [ "$(grep -oE '^[a-z_]+\(\) \{' "$ROOT/node-manager/bundle/adapter/nixos.sh" | tr -d '(){ ' | LC_ALL=C sort | tr '\n' ' ')" = "_bb_addr _bb_nic_of_mac _bb_rollback _bb_wait_addr _nix_opts _no_boot_addr _no_default_devs _no_enslaved _no_held _no_nics _no_nm_conf _no_note _unsigned aa_libvirt_check aa_libvirtd_path aa_parser_path aa_profile_dir aa_roots aa_sed_args acpi_button adapter_init boot_bridge_up fw_open host_cgroups hostname_apply iscsi_links iscsid_conf_source libvirt_prepare log_forward md_dev_dir md_monitor net_keep_lease net_others_off os_compat pkg_add pkg_agent_dir pkg_kind pkg_nagios_check pkg_nagios_plugins pkg_realise pkg_stamp refresh_watch sshd_prepare sudo_grant svc_before_guests svc_ensure svc_env svc_mask svc_reload svc_restart_later svc_start time_sync user_unlock zfs_hostid_set zvol_links " ]
   [ -e "$ROOT/node-manager/bundle/adapter/alpine.sh" ]
 }
 

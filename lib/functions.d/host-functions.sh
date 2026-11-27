@@ -972,6 +972,35 @@ host_macs_of() {
 }
 
 #===============================================================================
+# host_reserved_mac
+# -----------------
+# The ONE MAC of a host that holds the DHCP reservation of the host's address
+# (dhcp_addresses): the MAC the host last network-booted from (host key
+# boot_mac_last), and the host key MAC while none is recorded. A boot_mac_last
+# that is not a MAC of this host (nothing records it as one) is ignored, so no
+# MAC outside the host can take the reservation. The host's other MACs still
+# resolve to the host (host_resolve_mac); they only get no reservation and are
+# answered from the pool.
+#
+# Parameters:
+#   $1 - host key (any MAC form)
+#
+# Prints the MAC, 12 lower-case hex. Returns 1 when the key is not a MAC.
+#===============================================================================
+host_reserved_mac() {
+  local key norm last
+  key="${1:-}"
+  norm=$(normalise_mac "$key") || return 1
+  last=$(host_registry "$norm" get boot_mac_last 2> /dev/null) || last=""
+  last=$(normalise_mac "$last" 2> /dev/null) || last=""
+  if [[ -n "$last" ]] && host_macs_of "$norm" | grep -qx -- "$last"; then
+    printf '%s\n' "$last"
+  else
+    printf '%s\n' "$norm"
+  fi
+}
+
+#===============================================================================
 # host_mac_owner
 # --------------
 # The host key of the host that lists a MAC among its recorded `macs` (a MAC
@@ -1386,7 +1415,7 @@ host_progress_normalise() {
     def clean($n): (if . == null then "" else tostring end)
       | gsub("\r?\n"; " | ") | gsub("[%\\\\]"; "?") | gsub("[^ -~]"; "?") | .[0:$n];
     def whole($max): if type == "number" then (floor | if . < 0 then 0 elif . > $max then $max else . end) else 0 end;
-    if (type == "object") and ((.phase // "") | IN("start", "end", "net"))
+    if (type == "object") and ((.phase // "") | IN("start", "end", "net", "note"))
        and (((.phase) == "net") or (((.step // "") | type) == "string" and ((.step // "") | length) > 0))
        and (((.nics // []) | type) == "array")
     then {
@@ -1415,6 +1444,8 @@ host_progress_normalise() {
 #   - the caller (MAC from the connection) must be a known host, as for
 #     host_init_result; an X-HPS-MAC header naming another MAC is refused (403)
 #   - body must be JSON, see host_progress_normalise
+#   - phase note: one fact of a step ("[<mac>] boot note: <step>: <text>"), e.g. what the
+#     other-NICs step waited for, or "reports resumed, N lost"
 #   - logs "[<mac>] boot progress: <step> start", "... ok (<n>s)" or
 #     "... FAILED rc=<n> (<n>s): <tail>" (a warning), and one "boot network:" line
 #     per NIC
@@ -1484,6 +1515,9 @@ host_progress_intake() {
       else
         hps_log warn "[$mac] boot progress: ${step} FAILED rc=${rc} (${secs}s)${tail:+: ${tail}}"
       fi
+      ;;
+    note)
+      hps_log info "[$mac] boot note: ${step}${tail:+: ${tail}}"
       ;;
     net)
       n="$(jq -r '.nics | length' <<< "$rep")"

@@ -166,15 +166,21 @@ init_note() {
 # first step, the node's network: each NIC with its MAC, state and IPv4 address.
 #
 # It is best effort and never changes the boot: one request of at most PROG_TIMEOUT
-# seconds (curl -m, and timeout around it in case curl itself hangs), no retry, any
-# failure swallowed; after two failures it stops trying, so an IPS that is not answering
-# costs a few seconds in all. Only a boot reports (not bundle-refresh). What is sent is
+# seconds (curl -m, and timeout around it in case curl itself hangs), no retry. A report
+# that does not get through is not silent: one line on the console and in the journal says
+# so, and after PROG_GIVE_UP failures in a row another says reporting is given up, which
+# stops the tries except one every PROG_RETRY_EVERY seconds (so an IPS that is not answering
+# costs a few seconds in all). The first report that gets through afterwards is followed by
+# one "reports resumed, N lost" note. The counters live in a file in RAM, because the steps
+# that report run in subshells. Only a boot reports (not bundle-refresh). What is sent is
 # the lines init itself wrote (a copy of its stderr, PROG_LOG, in RAM), the last five of
 # a failed step cut to 200 characters each and 800 in all, with any line that mentions a
 # password, secret, token, credential or private key withheld.
 PROG_TIMEOUT="${HPS_PROGRESS_TIMEOUT:-4}"
 PROG_LOG="$HPS_RUN_DIR/init.log"
-PROG_FAILS=0
+PROG_GIVE_UP=2
+PROG_RETRY_EVERY="${HPS_PROGRESS_RETRY_EVERY:-30}"
+PROG_STATE="$HPS_RUN_DIR/progress.state"    # "<failures in a row> <reports lost> <next try, SECONDS>"
 PROG_MARK=0
 PROG_T0=0
 PROG_ON=0
@@ -184,19 +190,55 @@ PROG_ON=0
 prog_init() {
   [[ "$MODE" == boot && "${HPS_PROGRESS:-1}" != 0 ]] || return 0
   : > "$PROG_LOG" 2> /dev/null || return 0
+  printf '0 0 0\n' > "$PROG_STATE" 2> /dev/null || return 0
   PROG_ON=1
   exec 2> >(tee -a "$PROG_LOG" >&2)
 }
 
-# prog_send <phase> <step> <rc> <seconds> <tail> [<nics json>]
-prog_send() {
+# prog_post <phase> <step> <rc> <seconds> <tail> [<nics json>]: one request; 0 when the IPS took it (2xx).
+prog_post() {
   local body code
-  ((PROG_ON == 1 && PROG_FAILS < 2)) || return 0
   body="{\"bundle\":\"$(json_str "${HERE##*/}")\",\"phase\":\"$1\",\"step\":\"$(json_str "$2")\",\"rc\":$3,\"seconds\":$4,\"tail\":\"$(json_str "$5")\",\"nics\":[${6:-}]}"
   code="$(timeout -k 1 "$((PROG_TIMEOUT + 1))" curl -s -m "$PROG_TIMEOUT" --connect-timeout 2 -o /dev/null -w '%{http_code}' \
     -X POST -H 'Content-Type: application/json' --data-binary "$body" "$(ips_url host_init_progress)" 2> /dev/null)" || code=""
-  [[ "$code" =~ ^2[0-9][0-9]$ ]] || PROG_FAILS=$((PROG_FAILS + 1))
+  [[ "$code" =~ ^2[0-9][0-9]$ ]]
+}
+
+# prog_send <phase> <step> <rc> <seconds> <tail> [<nics json>]
+prog_send() {
+  local fails=0 lost=0 next=0
+  ((PROG_ON == 1)) || return 0
+  read -r fails lost next < "$PROG_STATE" 2> /dev/null || true
+  fails="${fails:-0}" lost="${lost:-0}" next="${next:-0}"
+  if ((fails >= PROG_GIVE_UP && SECONDS < next)); then
+    lost=$((lost + 1))
+    printf '%s %s %s\n' "$fails" "$lost" "$next" > "$PROG_STATE" 2> /dev/null || true
+    return 0
+  fi
+  if prog_post "$@"; then
+    if ((lost > 0)); then
+      log "boot progress: the IPS answers again; $lost report(s) were lost"
+      # the note is a report like the others: if it does not get through the count stays
+      if prog_post note reports 0 0 "resumed, $lost lost"; then lost=0; fi
+    fi
+    printf '0 %s 0\n' "$lost" > "$PROG_STATE" 2> /dev/null || true
+    return 0
+  fi
+  fails=$((fails + 1))
+  lost=$((lost + 1))
+  log "boot progress: the report '$1 $2' did not reach the IPS (${lost} lost so far)"
+  if ((fails == PROG_GIVE_UP)); then
+    log "boot progress: reporting given up after ${fails} failures in a row; one try every ${PROG_RETRY_EVERY}s"
+  fi
+  if ((fails >= PROG_GIVE_UP)); then next=$((SECONDS + PROG_RETRY_EVERY)); fi
+  printf '%s %s %s\n' "$fails" "$lost" "$next" > "$PROG_STATE" 2> /dev/null || true
   return 0
+}
+
+# prog_note <step> <text>: one fact of a step, for the IPS log ("boot note: <step>: <text>").
+prog_note() {
+  ((PROG_ON == 1)) || return 0
+  prog_send note "$1" 0 0 "$2"
 }
 
 # prog_tail: the last lines init wrote since the step began (five, 200 characters each, 800 in all).

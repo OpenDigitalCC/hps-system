@@ -98,6 +98,39 @@ dns_regenerate() {
 }
 
 #===============================================================================
+# dhcp_follow_boot
+# ----------------
+# The reservation of a host's address follows the port it network-boots from
+# (host_reserved_mac). When a boot moves it from one MAC of the host to another,
+# the DHCP file has to be rebuilt and dnsmasq has to read it BEFORE the node's
+# operating system asks for an address, so the iPXE init handler calls this and
+# waits. The work is done by the root job runner (the web server cannot signal
+# dnsmasq or write a lease: ADR 0006): job dhcp-follow, which ends the previous
+# port's lease on the address and calls update_dns_dhcp_files (one SIGHUP).
+# The job has its own fast lane, so it never waits behind a storage-up.
+#
+# Usage: dhcp_follow_boot <host key mac> <previous reserved mac> <new reserved mac>
+# Waits at most HPS_DHCP_FOLLOW_WAIT seconds (default 20). Always returns 0: a
+# failure is logged and the boot goes on (the node then gets a pool address and
+# the next boot from that port finds the file already right).
+#===============================================================================
+dhcp_follow_boot() {
+  local key="${1:-}" old="${2:-}" new="${3:-}" id rc=0
+  hps_log info "[$key] DHCP reservation follows the booted port: ${old:-none} -> $new"
+  id=$(hps_job_submit dhcp-follow "$key" "$old") || {
+    hps_log warn "[$key] dhcp-follow job not queued: the reservation stays on ${old:-none} until the next regeneration"
+    return 0
+  }
+  hps_job_wait "$id" "${HPS_DHCP_FOLLOW_WAIT:-20}" > /dev/null 2>&1 || rc=$?
+  if ((rc != 0)); then
+    hps_log warn "[$key] dhcp-follow job $id did not finish in time (exit $rc): booting on; the reservation moves when it ends"
+  else
+    hps_log info "[$key] DHCP reservation moved to $new (job $id)"
+  fi
+  return 0
+}
+
+#===============================================================================
 # update_dns_dhcp_files
 # ---------------------
 # Older name of dns_regenerate; same arguments, same behaviour. Kept because
@@ -145,9 +178,10 @@ _workload_host_rows() {
 #   - Iterates through all cluster hosts using list_cluster_hosts
 #   - Extracts hostname and IP from each host config
 #   - Formats MAC addresses with colons
-#   - One line per host with all its MACs (host key first, then the audit NICs)
+#   - One line per host, for ONE MAC: the one the host last network-booted from
+#     (boot_mac_last), the host key MAC while none is recorded (host_reserved_mac)
 #   - Detects and prevents duplicate MAC addresses and IP addresses
-#   - Writes dhcp-hostsfile format: MAC[,MAC...],IP,hostname
+#   - Writes dhcp-hostsfile format: MAC,IP,hostname
 #   - Creates parent directory if needed
 #   - Validates data before writing
 #
@@ -156,7 +190,7 @@ _workload_host_rows() {
 #
 # Format:
 #   52:54:00:12:34:56,10.99.1.2,TCH-001
-#   30:e1:71:53:c7:48,30:e1:71:53:c7:49,10.99.1.3,sch-001   (a host with two ports)
+#   30:e1:71:53:c7:49,10.99.1.3,sch-001   (a host with two ports that last booted from the second)
 #
 # Returns:
 #   0 on success
@@ -210,7 +244,7 @@ build_dhcp_addresses_file() {
   local hostname
   local ip
   local mac_formatted
-  local m macs_out entry_count=0
+  local m macs_out reserved entry_count=0
   
   # Arrays to track seen MACs and IPs for duplicate detection
   declare -A seen_macs
@@ -245,10 +279,18 @@ build_dhcp_addresses_file() {
       continue
     fi
     
-    # Every MAC of the host (the key first, then its recorded NIC MACs) goes on
-    # the one line, so dnsmasq hands the host's address to whichever port asks.
-    # A MAC already given to an earlier host is left off this line, not moved.
+    # The reservation goes to ONE MAC of the host: the one it last network-booted
+    # from (host_reserved_mac: boot_mac_last, else the host key). Its other MACs
+    # still identify the host (host_resolve_mac) but have no line, so they are
+    # answered from the pool: a second port that asks DHCP at the same time (the
+    # stock starter's NetworkManager does) is never offered the host's address,
+    # so two NICs never hold it and address conflict detection never fires (the
+    # DECLINE that dnsmasq answers by disabling the reservation for ten minutes).
+    # Every MAC of the host is still claimed here, so a later host or a workload
+    # NIC cannot take it; a MAC already given to an earlier host is left alone,
+    # and if it is the reserved one the host gets no line.
     macs_out=""
+    reserved=$(host_reserved_mac "$mac") || reserved=""
     for m in $(host_macs_of "$mac"); do
       mac_formatted=$(format_mac_colons "$m") || mac_formatted=""
       [[ -n "$mac_formatted" ]] || continue
@@ -256,11 +298,11 @@ build_dhcp_addresses_file() {
         hps_log warn "Skipping MAC $mac_formatted of $hostname: already assigned to ${seen_macs[$mac_formatted]}"
         continue
       fi
-      macs_out+="${mac_formatted},"
       seen_macs[$mac_formatted]="$hostname"
+      [[ "$m" == "$reserved" ]] && macs_out="${mac_formatted},"
     done
     if [[ -z "$macs_out" ]]; then
-      hps_log warn "Skipping host $mac: no usable MAC address"
+      hps_log warn "Skipping host $mac: no usable MAC address for the reservation (reserved MAC ${reserved:-none})"
       continue
     fi
 

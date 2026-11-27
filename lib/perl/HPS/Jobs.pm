@@ -46,6 +46,7 @@ my %KINDS = (
     'workload-stop'        => [ \&_args_wl_vm,      1800 ],
     'workload-status'      => [ \&_args_wl_vm,      600 ],
     'workload-autostart'   => [ \&_args_wl_autostart, 3600 ],
+    'dhcp-follow'          => [ \&_args_dhcp_follow, 60 ],
     'pins-prune'           => [ \&_args_pins_prune, 600 ],
 );
 
@@ -112,6 +113,13 @@ sub _args_wl_autostart (@args) {
     return undef;
 }
 
+# <host mac> <previous reserved mac>: the DHCP reservation of a host moved to the port it booted from
+sub _args_dhcp_follow (@args) {
+    return 'needs <host mac> <previous reserved mac> (12 lowercase hex digits each)'
+        unless @args == 2 && $args[0] =~ $MAC_RE && $args[1] =~ $MAC_RE;
+    return undef;
+}
+
 # <workload> [--resume]
 sub _args_wl_create (@args) {
     return 'needs <workload> [--resume]' unless @args == 1 || @args == 2;
@@ -131,20 +139,20 @@ sub validate ($kind, @args) {
 
 sub timeout_for ($kind) { return $KINDS{$kind} ? $KINDS{$kind}[1] : 60 }
 
-# lane_of($kind): the runner lane a kind runs in. 'pairing' (pairing-*) runs
+# lane_of($kind): the runner lane a kind runs in. 'pairing' (pairing-* and dhcp-*) runs
 # beside 'work' (everything else), one job at a time in each lane, so a node's
 # pairing approval never waits behind a storage-up, net-up or workload job
 # (incident 2026-11-12: sch-001's storage-up held the approval of five nodes).
 # An unknown or unreadable kind is 'work' (the runner refuses it there at once).
 sub lane_of ($kind) {
-    return (defined $kind && $kind =~ /\Apairing-/ && $KINDS{$kind}) ? 'pairing' : 'work';
+    return (defined $kind && $kind =~ /\A(?:pairing|dhcp)-/ && $KINDS{$kind}) ? 'pairing' : 'work';
 }
 
 sub lanes { return qw(pairing work) }
 
 # command($kind, \@args, %env): the argv for the kind (never a shell string).
 # env: dispatcher (CLI name/path), storage (hps-storage path), workload (hps-workload path),
-# pins (hps-pins path), node (hps-node path).
+# pins (hps-pins path), node (hps-node path), dhcp (hps-dhcp-follow path).
 sub command ($kind, $args, %env) {
     my $ced = $env{dispatcher} // 'ctrl-exec-dispatcher';
     my @a   = @$args;
@@ -161,6 +169,7 @@ sub command ($kind, $args, %env) {
     return ($st, $a[0], 'trim-check')                                  if $kind eq 'storage-trim-check';
     return ($st, $a[0], 'status')                                      if $kind eq 'storage-status';
     return ($env{workload} // 'hps-workload', 'autostart', @a) if $kind eq 'workload-autostart';
+    return ($env{dhcp} // 'hps-dhcp-follow', @a) if $kind eq 'dhcp-follow';
     if ($kind =~ /^workload-(create|start|stop|status)\z/) {
         my $wl = $env{workload} // 'hps-workload';
         return ($wl, $1, @a, ($1 eq 'status' ? ('--json') : ()));

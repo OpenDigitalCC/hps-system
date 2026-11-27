@@ -63,6 +63,7 @@ case "$*" in
     printf '%s\n' "$body" > "$TEST_DIR/progress/$(printf '%03d' $((n + 1))).json"
     [[ -z "${PROGRESS_HANG:-}" ]] || exec sleep "$PROGRESS_HANG"
     [[ -z "${PROGRESS_FAIL:-}" ]] || { printf 000; exit 7; }
+    [[ -z "${PROGRESS_FAIL_FIRST:-}" ]] || (( n + 1 > PROGRESS_FAIL_FIRST )) || { printf 000; exit 7; }
     printf 200
     exit 0 ;;
 esac
@@ -116,7 +117,7 @@ if [[ $# -gt 0 ]]; then echo "hostname $*" >> "$CALLS"; printf '%s\n' "$1" > "$T
 EOS
   # the network, as the first step of init asks about it (net_others_off): one NIC, the boot NIC,
   # no other physical device (HPS_SYS_NET), and no NetworkManager that answers
-  printf '#!/bin/bash\n[[ "$*" == "-o link show" ]] && echo "2: enp1s0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff"\nexit 0\n' > "$b/ip"
+  printf '#!/bin/bash\n[[ "$*" == "-o link show" ]] && echo "2: enp1s0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff"\n[[ "$*" == "-o -4 addr show dev enp1s0 scope global" ]] && echo "2: enp1s0    inet 10.9.9.8/24 scope global enp1s0"\nexit 0\n' > "$b/ip"
   printf '#!/bin/bash\nexit 8\n' > "$b/nmcli"
   chmod +x "$b/ip" "$b/nmcli"
   for s in usermod chown chgrp passwd systemctl iptables sshd; do
@@ -173,7 +174,7 @@ nprogress() { ls "$TEST_DIR/progress" 2> /dev/null | wc -l; }
   [ "$(progress 1 | jq -r '.nics | length')" -eq 1 ]
   [ "$(progress 1 | jq -r '.nics[0]')" = "enp1s0 aa:bb:cc:dd:ee:ff UP no-ipv4" ]
   steps="$(for i in $(seq 2 "$(nprogress)"); do progress "$i" | jq -r '"\(.phase):\(.step)"'; done | tr '\n' ' ')"
-  [[ "$steps" == "start:compat end:compat start:other NICs end:other NICs start:boot bridge end:boot bridge start:sysadmin end:sysadmin start:packages end:packages start:agent end:agent "* ]]
+  [[ "$steps" == "start:compat end:compat start:other NICs note:other NICs note:other NICs end:other NICs start:boot bridge end:boot bridge start:sysadmin end:sysadmin start:packages end:packages start:agent end:agent "* ]]
   [[ "$steps" == *"start:pairing end:pairing start:hostname end:hostname "* ]]
   # every end of a step that went well says rc 0 and carries no tail
   [ "$(for i in $(seq 2 "$(nprogress)"); do progress "$i" | jq -r 'select(.phase == "end") | "\(.rc)/\(.tail)"'; done | sort -u)" = "0/" ]
@@ -276,4 +277,27 @@ nprogress() { ls "$TEST_DIR/progress" 2> /dev/null | wc -l; }
   chmod +x "$TEST_DIR/bin/ip"
   run bash "$TEST_DIR/bundle/init" boot
   [ "$(progress 1 | jq -r '.nics | join("|")')" = "enp1s0 aa:bb:cc:dd:ee:ff UP 10.9.9.50/24,10.9.9.51/24|enp2s0 aa:bb:cc:dd:ee:01 DOWN no-ipv4|vnet0 aa:bb:cc:dd:ee:02 UP no-ipv4" ]
+}
+
+@test "progress: a report that does not get through is said on the console, giving up is said, and the first one that does is followed by 'resumed, N lost'" {
+  extract_bundle
+  PROGRESS_FAIL_FIRST=3 HPS_PROGRESS_RETRY_EVERY=0 run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"boot progress: the report 'net network' did not reach the IPS (1 lost so far)"* ]]
+  [[ "$output" == *"boot progress: reporting given up after 2 failures in a row"* ]]
+  [[ "$output" == *"boot progress: the IPS answers again; 3 report(s) were lost"* ]]
+  # the note itself reached the IPS, right after the first report that got through
+  n="$(for i in $(seq 1 "$(nprogress)"); do progress "$i" | jq -r 'select(.phase == "note" and .step == "reports") | .tail'; done)"
+  [ "$n" = "resumed, 3 lost" ]
+}
+
+@test "progress: while reporting is given up the tries are spaced, and what was skipped is counted as lost" {
+  extract_bundle
+  PROGRESS_FAIL=1 HPS_PROGRESS_RETRY_EVERY=3600 run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  [ "$(nprogress)" -eq 2 ]
+  [[ "$output" == *"reporting given up after 2 failures in a row; one try every 3600s"* ]]
+  read -r fails lost next < "$HPS_RUN_DIR/progress.state"
+  [ "$fails" -eq 2 ]
+  [ "$lost" -gt 2 ]
 }

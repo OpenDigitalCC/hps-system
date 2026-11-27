@@ -12,6 +12,25 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Two NICs on one segment: the reservation follows the booted port (2026-11-27)
+
+- **Changed** `dhcp_addresses`: one line per host for ONE MAC, the one the host last network-booted from
+  (`boot_mac_last`; the host key MAC while none is recorded). The host's other MACs keep resolving to the host
+  but are answered from the pool. Before, every MAC was on the line, so a node with two NICs on one segment was
+  offered its address twice, lost it on the boot NIC to address conflict detection, and dnsmasq disabled the
+  reservation for ten minutes: the starter on the nested `s1` nodes never paired.
+- **Added** the root job `dhcp-follow <host mac> <previous reserved mac>` (fast lane) and `bin/hps-dhcp-follow`:
+  when a network boot comes from another recorded MAC, the iPXE init handler records it, queues the job and waits
+  for it (bounded, 20 s) before the boot goes on; the job sends the previous port's DHCPRELEASE
+  (`HPS::DhcpRelease`) and regenerates the DHCP and DNS files and reloads dnsmasq through the existing program
+  (`scripts/hps-forget-hook.sh dns-dhcp`). An ordinary boot changes and reloads nothing. `boot_mac_last` is only
+  written for a MAC the host records.
+- **Changed** the starter's `other NICs` step: it waits (45 s) for an IPv4 address on the boot NIC before it sets any
+  other NIC aside, and if there is none it leaves them and fails the step, reporting what each NIC holds.
+  New progress phase `note` (`boot note: <step>: <text>`).
+- **Changed** the node's progress reporting: a report that fails is said on the console and journal, giving up is
+  said, tries continue every 30 s, and the first one that gets through is followed by `reports: resumed, N lost`.
+
 ## Guests wait for their boot server (2026-11-27)
 
 - **Added** the VM field `boot_server` (a workload name, or `workload/vm`; `boot: network` only; never the VM

@@ -88,11 +88,32 @@ host, state, role and address. Rules:
   never moved between hosts silently. `hps-onboard forget` on the other host
   frees its MACs, then the audit is sent again.
 - An unknown MAC still becomes a new HELD host.
-- dnsmasq gets one `dhcp_addresses` line per host listing all its MACs
-  (`mac1,mac2,ip,name`), so the host's single address is handed to whichever
-  port asks. dnsmasq serves that address to one port at a time; a machine with
-  two ports up on the provisioning VLAN at once gets the address on one and a
-  dynamic address on the other. `dns_hosts` is per host and is unchanged.
+- dnsmasq gets one `dhcp_addresses` line per host, for ONE of its MACs
+  (`mac,ip,name`): the one the host last network-booted from (`boot_mac_last`),
+  and the host key MAC while none is recorded (`host_reserved_mac`). The host's
+  other MACs still resolve to the host, but have no reservation and are answered
+  from the pool. A machine with two ports up on the provisioning VLAN at once
+  (the stock starter's NetworkManager asks DHCP on every port) therefore has the
+  address on the port it booted from and a pool address on the other, and
+  address conflict detection never fires. (Until 2026-11-27 the line listed every
+  MAC, so both ports were offered the address, the boot port lost it to a conflict
+  and dnsmasq then disabled the reservation for ten minutes: the node never
+  paired.) `dns_hosts` is per host and is unchanged.
+- The reservation follows the port that boots. When a network boot arrives from
+  another recorded MAC of the host, the iPXE init handler records it as
+  `boot_mac_last` and queues the root job `dhcp-follow` (the web server cannot
+  signal dnsmasq or end a lease, ADR 0006), which sends the previous port's
+  DHCPRELEASE (dnsmasq will not give an address another client still holds a
+  lease on), rebuilds the DHCP and DNS files and reloads dnsmasq (SIGHUP, no
+  restart), and the handler waits for it, bounded (`HPS_DHCP_FOLLOW_WAIT`, 20 s),
+  before the boot goes on to the kernel. An ordinary boot from the reserved port
+  changes nothing and reloads nothing.
+- Only a MAC the registry already records for the host (its key or a recorded
+  `macs` entry) can become its reserved MAC: `boot_mac_last` is written only for
+  such a MAC, and `host_reserved_mac` ignores any other value. An unrecorded MAC
+  becomes a new HELD host of its own and takes nothing from another. A MAC can
+  still be claimed by a machine that forges it, as before (the provisioning VLAN
+  is the boundary, below); the any-port property is unchanged.
 - The kernel parameter `hps.mac` stays the MAC that booted, so the
   `uplink: boot` network role follows the port actually used; the host key
   `boot_mac_last` records which port booted last. `hps-onboard show` lists all
@@ -184,10 +205,11 @@ id. keysafe (`clusters/<cluster>/keysafe/`) is the exception: root-only
 The web user holds no dispatcher and no keysafe access. The CGI asks for a
 privileged action by writing a job file into `clusters/<cluster>/jobs/new/`;
 `bin/hps-jobs`, a root process under supervisor, runs it from a fixed table of
-sixteen kinds (`%KINDS` in `lib/perl/HPS/Jobs.pm`): `pairing-window-open`,
+seventeen kinds (`%KINDS` in `lib/perl/HPS/Jobs.pm`): `pairing-window-open`,
 `pairing-window-close`, `pairing-list`, `pairing-approve`; `storage-up`,
 `storage-down`, `storage-trim-check`, `storage-status`; `net-up`; `osvc-deliver`; `workload-create`,
-`workload-start`, `workload-stop`, `workload-status`, `workload-autostart`; and
+`workload-start`, `workload-stop`, `workload-status`, `workload-autostart`; `dhcp-follow`
+(two MACs of a host: the DHCP reservation moves to the port it booted from, run in the fast lane); and
 `pins-prune`. `hps-jobs` validates the arguments again. Anything that can
 write that queue (group `hps`) can request those actions, so group membership is
 trusted as the web user is. Destroying a workload is not a queue

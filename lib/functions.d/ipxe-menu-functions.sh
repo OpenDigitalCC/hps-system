@@ -98,7 +98,26 @@ ipxe_init_handler() {
   fi
   
   host_registry "$mac" set last_boot_at "$(date +%s)"  # ADR 0002 check 3
-  host_registry "$mac" set boot_mac_last "$(normalise_mac "$HPS_BOOT_MAC" 2> /dev/null || printf '%s' "$HPS_BOOT_MAC")"
+
+  # boot_mac_last is the MAC that holds the DHCP reservation of the host's address
+  # (host_reserved_mac), so only a MAC the registry already records for this host
+  # may be written there: an unrecorded MAC is a new host of its own (above), and
+  # no MAC can take another host's reservation through this request. When the boot
+  # moves the reservation to another port of the host, the DHCP file is rebuilt and
+  # read BEFORE the boot goes on to the kernel (dhcp_follow_boot); an ordinary boot
+  # from the reserved port changes nothing and reloads nothing.
+  local reserved_before reserved_after booted_norm
+  reserved_before="$(host_reserved_mac "$mac" 2> /dev/null)" || reserved_before=""
+  booted_norm="$(normalise_mac "$HPS_BOOT_MAC" 2> /dev/null)" || booted_norm=""
+  if [[ -n "$booted_norm" ]] && host_macs_of "$mac" | grep -qx -- "$booted_norm"; then
+    host_registry "$mac" set boot_mac_last "$booted_norm"
+  else
+    hps_log warn "[$mac] booted MAC '${HPS_BOOT_MAC}' is not recorded for this host: boot_mac_last left as it is"
+  fi
+  reserved_after="$(host_reserved_mac "$mac" 2> /dev/null)" || reserved_after=""
+  if [[ -n "$reserved_after" && "$reserved_after" != "$reserved_before" ]]; then
+    dhcp_follow_boot "$(normalise_mac "$mac")" "$reserved_before" "$reserved_after"
+  fi
 
   # Get current state
   state=$(host_registry "$mac" get STATE 2>/dev/null) || state=""

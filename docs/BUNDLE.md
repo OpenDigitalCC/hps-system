@@ -268,6 +268,15 @@ On the node
 The network line is sent once, before the first step, so it shows the NICs as the starter's NetworkManager left
 them, before `other NICs` sets any aside.
 
+A report that does not get through is not silent. The node says so on its console and in its journal
+(`boot progress: the report 'start boot bridge' did not reach the IPS (1 lost so far)`), says once when it
+gives up (`reporting given up after 2 failures in a row; one try every 30s`), and from then on tries
+once every `HPS_PROGRESS_RETRY_EVERY` seconds (30) instead of never. The first report that gets through
+after a loss is followed by one note, `boot note: reports: resumed, N lost`, so an IPS log that shows a
+step start with no end can be told from a boot that stopped: a gap with that note was lost reports, a
+start with no end and no later line was a stall. A step can also add facts as `note` reports
+(`boot note: <step>: <text>`), which the other-NICs step does.
+
 ## The refresh and the upgrade
 
 `bundle-refresh` is an allowlisted action with no arguments. It runs the
@@ -495,6 +504,23 @@ Safety
   that same address on the bridge. If it does not come, both new profiles are deleted, the stock profile
   is brought back, the address is waited for on the NIC (`HPS_BRIDGE_ROLLBACK_WAIT`, 30), and the step
   fails: `rolled back`, or `THIS HOST MAY BE UNREACHABLE` when even that did not bring it back.
+
+Other NICs, the wait for the boot NIC
+: Before it sets anything aside, `net_others_off` waits until the boot NIC (the one carrying `hps.mac`, or its
+  bridge when the NIC is a port of it) holds an IPv4 address, any address, for at most
+  `BOOT_NIC_ADDR_WAIT` seconds (`HPS_BOOT_NIC_ADDR_WAIT`, default 45: the boot NIC took 9 to 14 s to get a pool
+  address after a conflict on s1 on 2026-11-27, and 45 s is also what the bridge step allows its lease). The
+  reason: the stock starter asks DHCP on every NIC at once, and on a node whose NICs share a segment the
+  other NIC may hold the only working address when init starts; disconnecting it first leaves the node with
+  no address and the rest of init with no IPS. If the bound passes with no address on the boot NIC, nothing is
+  set aside (every NIC keeps what it has), the step fails (`role step failed: other NICs`, in the IPS log and
+  the init result) and init goes on, so the node stays reachable and the failure is visible. Either way the
+  step reports what happened as boot notes: `waited 11s for the boot NIC enp1s0 to hold an address: ...`,
+  `boot NIC enp1s0 had no IPv4 address after 45s; the other NICs are left as they are (now: enp1s0=none
+  enp2s0=10.11.0.15/24)`, and at the end `set aside: enp2s0; now: enp1s0=10.11.0.15/24 enp2s0=none`.
+  The boot server no longer offers the host's address to a second MAC (`docs/SECURITY.md`), so the boot NIC
+  normally holds it from its first lease and the wait is zero. No lease is released explicitly when a NIC is
+  set aside: the NIC is disconnected, flushed and set down as before, and its pool lease runs out.
 
 Other NICs
 : A starter host never keeps an address, a route or DNS from a NIC that is not the boot NIC, with a

@@ -38,7 +38,14 @@ setup() {
 log() { echo "log: $*" >> "$CALLS"; }
 run() { echo "+ $*" >> "$CALLS"; "$@"; }
 ips_log() { echo "ips: $*" >> "$CALLS"; }
-sleep() { :; }
+# sleep: counted, and, when FAKE_ADDR_AFTER=<n>, the boot NIC gets its lease at the n-th second
+sleep() {
+  local n=0
+  [[ -s "$TEST_DIR/slept" ]] && n=$(cat "$TEST_DIR/slept")
+  n=$((n + 1))
+  echo "$n" > "$TEST_DIR/slept"
+  if [[ -n "${FAKE_ADDR_AFTER:-}" && "$n" -ge "$FAKE_ADDR_AFTER" ]]; then echo "10.11.0.15/24" > "$NET/enp1s0.addr"; fi
+}
 source "$ROOT/node-manager/bundle/adapter/nixos.sh"
 "$@"
 H
@@ -80,6 +87,7 @@ case "$*" in
   "-6 route flush dev "*) : ;;
   "link set dev "*" down") echo down > "$NET/$4.state" ;;
   "-o addr show dev "*" scope global") n="$5"; [[ -s "$NET/$n.addr" ]] && echo "2: $n    inet $(cat "$NET/$n.addr") scope global $n" ;;
+  "-o -4 addr show dev "*" scope global") n="$6"; [[ -s "$NET/$n.addr" ]] && echo "2: $n    inet $(cat "$NET/$n.addr") scope global $n" ;;
   "-o -4 route show default") cat "$NET/routes4" ;;
   "-o -6 route show default") cat "$NET/routes6" ;;
   "-4 route del default dev "*) n="${*: -1}"; grep -v " dev $n\( \|\$\)" "$NET/routes4" > "$NET/r.new" || true; mv "$NET/r.new" "$NET/routes4" ;;
@@ -301,4 +309,55 @@ R
   run bash -c "source '$ROOT/node-manager/bundle/adapter/alpine.sh'; net_others_off aa:bb:cc:dd:ee:ff br-prov; echo rc=\$?"
   [ "$status" -eq 0 ]
   [ "$output" = "rc=0" ]
+}
+
+# --- the boot NIC holds an address before anything is set aside (two NICs on one segment) --------
+
+@test "the boot NIC that holds an address is not waited for, and the facts are reported" {
+  run others
+  [ "$status" -eq 0 ]
+  [ ! -s "$TEST_DIR/slept" ]
+  grep -q "log: other NICs: boot NIC enp1s0 holds 10.100.1.10/24; setting aside enp2s0 enp3s0 enp4s0" "$CALLS"
+  grep -q "log: other NICs: set aside: enp2s0 enp3s0 enp4s0; now: enp1s0=10.100.1.10/24 enp2s0=none" "$CALLS"
+}
+
+@test "a boot NIC with no address yet is waited for, bounded, and then the other NICs are set aside" {
+  : > "$NET/enp1s0.addr"
+  export FAKE_ADDR_AFTER=11
+  run others
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/slept")" = "11" ]
+  grep -q "waited 11s for the boot NIC enp1s0 to hold an address: 10.11.0.15/24" "$CALLS"
+  # only after the wait: the disconnect of the NIC that held the only address came later than the lease
+  grep -q "nmcli .*device disconnect enp2s0" "$CALLS"
+  [ "$(grep -n "waited 11s" "$CALLS" | cut -d: -f1)" -lt "$(grep -n "device disconnect enp2s0" "$CALLS" | head -1 | cut -d: -f1)" ]
+}
+
+@test "a boot NIC that never gets an address: nothing is set aside, the step fails, loudly, and says what each NIC holds" {
+  : > "$NET/enp1s0.addr"
+  run others
+  [ "$status" -eq 1 ]
+  [ "$(cat "$TEST_DIR/slept")" = "45" ]
+  grep -q "boot NIC enp1s0 had no IPv4 address after 45s; the other NICs are left as they are (now: enp1s0=none enp2s0=192.168.1.55/24" "$CALLS"
+  never "device disconnect" "$CALLS"
+  never "addr flush" "$CALLS"
+  never "link set dev" "$CALLS"
+  conf_never 'device-hps-other-nics' || [ ! -e "$HPS_ROOT/run/NetworkManager/conf.d/90-hps-other-nics.conf" ]
+}
+
+@test "the wait is the named constant, HPS_BOOT_NIC_ADDR_WAIT, 45 s by default" {
+  grep -q '^BOOT_NIC_ADDR_WAIT="${HPS_BOOT_NIC_ADDR_WAIT:-45}"' "$ROOT/node-manager/bundle/adapter/nixos.sh"
+  : > "$NET/enp1s0.addr"
+  HPS_BOOT_NIC_ADDR_WAIT=5 run others
+  [ "$status" -eq 1 ]
+  [ "$(cat "$TEST_DIR/slept")" = "5" ]
+}
+
+@test "a boot NIC that is a port of its bridge counts as holding the bridge's address" {
+  : > "$NET/enp1s0.addr"
+  echo "br-prov" > "$NET/enp1s0.master"
+  echo "10.100.1.10/24" > "$NET/br-prov.addr"
+  run others br-prov
+  [ "$status" -eq 0 ]
+  [ ! -s "$TEST_DIR/slept" ]
 }

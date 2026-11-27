@@ -152,3 +152,20 @@ post() { host_progress_intake "$MAC" <<< "$1"; }
   run grep -A3 'cmd" == "host_init_progress"' "$ROOT/http/cgi-bin/boot_manager.sh"
   [[ "$output" == *'host_progress_intake "$mac"'* ]]
 }
+
+@test "a note is one fact of a step, logged as a boot note, and stores nothing" {
+  run post '{"phase":"note","step":"other NICs","tail":"waited 11s for the boot NIC enp1s0 to hold an address: 10.11.0.15/24","bundle":"0123456789abcdef"}'
+  [ "$status" -eq 0 ]
+  grep -qx "info \[$MAC\] boot note: other NICs: waited 11s for the boot NIC enp1s0 to hold an address: 10.11.0.15/24" "$TEST_DIR/hps.log"
+  [ "$(ls "$H" | LC_ALL=C sort | tr '\n' ' ')" = "STATE init_result " ]
+}
+
+@test "a note with no text is logged with its step only; hostile characters are filtered as in every report" {
+  run post '{"phase":"note","step":"reports"}'
+  [ "$status" -eq 0 ]
+  grep -qx "info \[$MAC\] boot note: reports" "$TEST_DIR/hps.log"
+  run post '{"phase":"note","step":"x","tail":"a%0aforged\\n line"}'
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'boot note' "$TEST_DIR/hps.log")" -eq 2 ]
+  ! grep -q '%' "$TEST_DIR/hps.log"
+}

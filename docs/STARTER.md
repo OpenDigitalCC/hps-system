@@ -245,6 +245,17 @@ The progress reports
   A start with no end after it is the step the boot is stuck in. Two NICs with an address each on the same
   segment, the second one the registered address, is the signature of both taking DHCP.
 
+Two NICs on one segment
+: A node with two NICs on the provisioning segment (every nested node of `s1`) used to fail here: the stock
+  starter asked DHCP on both at once, the boot server offered the host's address to both MACs, address
+  conflict detection made the boot NIC decline it, dnsmasq disabled the reservation for ten minutes
+  (`disabling DHCP static address ... for 10m`), the boot NIC took a pool address, and the bundle's first
+  step disconnected the other NIC, the only one that worked, so init lost the IPS and never paired. Now
+  the boot server reserves the address for the one MAC the host last booted from (`docs/SECURITY.md`), the
+  other NIC gets a pool address, and `other NICs` waits for the boot NIC's address first (`docs/BUNDLE.md`).
+  The `boot network:` lines of a healthy boot show the boot NIC with the registered address and the other
+  with a pool address (or none); `boot note: other NICs: ...` says what the step waited for.
+
 Both parts are served by the IPS at boot (the kernel line, the bootstrap script and the bundle are made on
 request), so they reach a starter node at its next boot once the IPS runs this tree, with no image rebuild.
 A pinned image's own scripts are in the image: nothing about progress reports changes there.

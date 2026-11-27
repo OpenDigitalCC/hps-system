@@ -111,7 +111,7 @@ if [[ $# -gt 0 ]]; then printf '%s\n' "$1" > "$TEST_DIR/khost"; else cat "$TEST_
 EOS
   # the network, as the first step of init asks about it (net_others_off): one NIC, the boot NIC,
   # no other physical device (HPS_SYS_NET), and no NetworkManager that answers
-  printf '#!/bin/bash\n[[ "$*" == "-o link show" ]] && echo "2: enp1s0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff"\nexit 0\n' > "$b/ip"
+  printf '#!/bin/bash\n[[ "$*" == "-o link show" ]] && echo "2: enp1s0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff"\n[[ "$*" == "-o -4 addr show dev enp1s0 scope global" ]] && echo "2: enp1s0    inet 10.9.9.8/24 scope global enp1s0"\nexit 0\n' > "$b/ip"
   printf '#!/bin/bash\nexit 8\n' > "$b/nmcli"
   chmod +x "$b/ip" "$b/nmcli"
   for s in usermod chown chgrp passwd systemctl iptables sshd modprobe; do

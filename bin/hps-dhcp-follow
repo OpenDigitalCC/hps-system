@@ -1,0 +1,60 @@
+#!/usr/bin/env perl
+# hps-dhcp-follow <host mac> <previous reserved mac>: the DHCP reservation of a host
+# moved to the port it just network-booted from (job kind dhcp-follow, run by the
+# root job runner; queued by the iPXE init handler, which waits for it).
+#
+#   1. the previous port's lease on the host's address is ended with a DHCPRELEASE
+#      (HPS::DhcpRelease), because dnsmasq will not give a reserved address that
+#      another client still holds a lease on;
+#   2. the DHCP and DNS files are regenerated and dnsmasq reloaded, by the program
+#      hps-onboard forget uses for the same thing (scripts/hps-forget-hook.sh
+#      dns-dhcp, update_dns_dhcp_files: one SIGHUP, no restart, so no node loses a
+#      lease or an answer in flight).
+#
+# Exit: 0 done (a missing lease is not a failure), 1 the regeneration failed, 2 usage.
+# Environment: HPS_DNSMASQ_LEASES (the lease file, default /var/lib/misc/dnsmasq.leases),
+# HPS_DHCP_REGEN_CMD (the regeneration program, default scripts/hps-forget-hook.sh).
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use HPS::DhcpRelease;
+use HPS::Registry;
+use HPS::DhcpGuard;
+
+$| = 1;
+my ($host, $old) = @ARGV;
+unless (@ARGV == 2 && $host =~ /\A[0-9a-f]{12}\z/ && $old =~ /\A[0-9a-f]{12}\z/) {
+    print STDERR "usage: hps-dhcp-follow <host mac, 12 hex> <previous reserved mac, 12 hex>\n";
+    exit 2;
+}
+
+my $ip = eval { HPS::Registry->new->host_get($host, 'IP') };
+my $set = eval { HPS::DhcpGuard::settings_from_cluster() } // {};
+my $leases_file = $ENV{HPS_DNSMASQ_LEASES} // '/var/lib/misc/dnsmasq.leases';
+
+if (defined $ip && length $ip) {
+    my $text = '';
+    if (open my $fh, '<', $leases_file) { local $/; $text = <$fh>; close $fh }
+    my $held = HPS::DhcpRelease::leases_of(HPS::DhcpRelease::lease_rows($text), $old, $ip);
+    for my $l (@$held) {
+        my $pkt = HPS::DhcpRelease::build_release(ip => $ip, mac => $old, server => $set->{own_ip} // $ip,
+            client_id => $l->{client_id});
+        my ($ok, $why) = HPS::DhcpRelease::send_release($pkt, iface => $set->{iface},
+            dest => $ENV{HPS_DHCP_RELEASE_DEST}, dest_port => $ENV{HPS_DHCP_RELEASE_PORT}, local_port => $ENV{HPS_DHCP_RELEASE_LPORT});
+        print $ok ? "released $ip held by $old (client id $l->{client_id})\n" : "could not release $ip held by $old: $why\n";
+    }
+    print "no lease of $old on $ip\n" unless @$held;
+}
+else {
+    print "host $host has no address: nothing to release\n";
+}
+
+my $regen = $ENV{HPS_DHCP_REGEN_CMD} // "$RealBin/../scripts/hps-forget-hook.sh";
+my $rc = system($regen, 'dns-dhcp');
+if ($rc != 0) {
+    print STDERR "hps-dhcp-follow: the DHCP files were not regenerated (exit " . ($rc >> 8) . ")\n";
+    exit 1;
+}
+print "DHCP reservation of $host regenerated\n";
+exit 0;

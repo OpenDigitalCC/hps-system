@@ -443,6 +443,33 @@ boot_bridge_up() {
 # not physical devices and are not listed here: net-bridge-ensure keeps the ones it makes away from
 # NetworkManager, and the conf.d file names the guests' taps (vnet*) once.
 # HPS_SYS_NET (tests): where the kernel's list of network devices is.
+# How long net_others_off waits for the boot NIC to hold an IPv4 address before it sets
+# anything aside (seconds). The boot server now reserves the host's address for the one MAC
+# that booted, so the boot NIC normally has it from its first lease; the wait covers a
+# slow DHCP answer and a lease the starter's NetworkManager is still retrying. Measured on
+# s1 (2026-11-27, when both NICs were offered the address and the boot NIC had to fall back
+# to a pool address): 9 to 14 s from the conflict to the pool lease. 45 s is three times the
+# worst of that and equals HPS_BRIDGE_WAIT, the time the bridge step allows its own lease.
+BOOT_NIC_ADDR_WAIT="${HPS_BOOT_NIC_ADDR_WAIT:-45}"
+
+# _no_note <text>: what the step did, to the console and the journal (log) and to the IPS
+# (a progress report, when init has the means: it has not in the unit tests).
+_no_note() {
+  log "other NICs: $1"
+  if declare -F prog_note > /dev/null; then prog_note "other NICs" "$1"; fi
+  return 0
+}
+
+# _no_held <nic>...: "enp1s0=10.11.0.15/24 enp2s0=none", what each NIC holds, for a report.
+_no_held() {
+  local n a out=""
+  for n in "$@"; do
+    a="$(_bb_addr "$n")"
+    out="${out:+$out }${n}=${a:-none}"
+  done
+  printf '%s\n' "$out"
+}
+
 _no_nics() {
   local d sys="${HPS_SYS_NET:-/sys/class/net}"
   for d in "$sys"/*; do
@@ -453,6 +480,15 @@ _no_nics() {
 
 _no_enslaved() {
   ip -o link show dev "$1" 2> /dev/null | grep -q ' master '
+}
+
+# _no_boot_addr <boot nic> <bridge or empty>: the IPv4 address the boot NIC holds, or its bridge
+# when the NIC is a port of it (a bundle-refresh after the boot bridge was made).
+_no_boot_addr() {
+  local a
+  a="$(_bb_addr "$1")"
+  if [[ -z "$a" && -n "${2:-}" ]] && _no_enslaved "$1"; then a="$(_bb_addr "$2")"; fi
+  printf '%s\n' "$a"
 }
 
 # _no_default_devs <4|6>: the device of each default route, one per line
@@ -518,6 +554,30 @@ net_others_off() {
     foreign+=("$n")
   done
   log "other NICs: boot NIC $nic ($mac); set aside: ${foreign[*]:-none}"
+
+  # The boot NIC must hold an IPv4 address (any) before anything is set aside: a foreign NIC
+  # may hold the only working address (the stock starter's NetworkManager asks DHCP on every
+  # NIC at once, and when the boot NIC lost its first lease the other one carried the node),
+  # and disconnecting it first leaves the node with no address and the rest of init with no
+  # IPS. If the bound passes with no address on the boot NIC, nothing is set aside, the step
+  # fails, loudly (a failed role step is named in the IPS log and init's result), and init goes
+  # on, so the node stays reachable on whatever address it has.
+  local waited=0 have="" all=("$nic" "${foreign[@]}")
+  have="$(_no_boot_addr "$nic" "$br")"
+  while [[ -z "$have" ]] && ((waited < BOOT_NIC_ADDR_WAIT)); do
+    sleep 1
+    waited=$((waited + 1))
+    have="$(_no_boot_addr "$nic" "$br")"
+  done
+  if [[ -z "$have" ]]; then
+    _no_note "boot NIC $nic had no IPv4 address after ${waited}s; the other NICs are left as they are (now: $(_no_held "${all[@]}"))"
+    return 1
+  fi
+  if ((waited > 0)); then
+    _no_note "waited ${waited}s for the boot NIC $nic to hold an address: $have (now: $(_no_held "${all[@]}"))"
+  else
+    _no_note "boot NIC $nic holds $have; setting aside ${foreign[*]:-none} (now: $(_no_held "${all[@]}"))"
+  fi
 
   if command -v nmcli > /dev/null 2>&1 && nmcli -t general status > /dev/null 2>&1; then nm=1; fi
   if ((nm)); then
@@ -586,6 +646,7 @@ net_others_off() {
       if [[ "$fam" == 4 ]]; then log "other NICs: no IPv4 default route (the boot network gives none)"; fi
     fi
   done
+  _no_note "set aside: ${foreign[*]:-none}; now: $(_no_held "${all[@]}")"
   return "$rc"
 }
 
