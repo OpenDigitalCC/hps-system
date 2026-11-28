@@ -394,12 +394,15 @@ sub _merge_keys ($ud, $keys) {
 # The seed of a VM as it goes to the guest: the definition's seed with the
 # workload's access.ssh_keys merged into its user_data. No keys, or no seed:
 # the seed as the definition has it (the same bytes as before the field was read).
+# Never dies: a definition stored before the keys were read (loaded leniently)
+# may carry keys or a seed the merge cannot take; its seed is then returned as
+# stored, with the reason as the second value. Only keys that pass _key_ok are merged.
 sub _vm_seed ($def, $vm) {
     my $seed = $vm->{seed};
-    my $keys = $def->{access}{ssh_keys};
-    return $seed unless $seed && $keys && @$keys;
-    my ($ud, $why) = _merge_keys($seed->{user_data}, $keys);
-    _fail('refused', "workload '$def->{name}' vm '$vm->{name}': access.ssh_keys cannot be added to the seed: $why") unless defined $ud;
+    my @keys = grep { _key_ok($_) } @{ $def->{access}{ssh_keys} // [] };
+    return $seed unless $seed && @keys;
+    my ($ud, $why) = _merge_keys($seed->{user_data}, \@keys);
+    return ($seed, $why) unless defined $ud;
     return { %$seed, user_data => $ud };
 }
 
@@ -412,11 +415,23 @@ sub _key_notes ($def) {
         grep { !$_->{seed} } @{ $def->{vms} };
 }
 
-sub _validate_access ($access, $wname = '?') {
+# The check access.ssh_keys had before it was read by anything: a loose public key line.
+my $OLD_KEY_RE = qr/^ssh-[a-z0-9-]+ [A-Za-z0-9+\/=]+(?: \S.*)?\z|^(?:ecdsa-sha2-\S+|sk-\S+) [A-Za-z0-9+\/=]+(?: \S.*)?\z/;
+
+# $lenient: a definition that is already stored (load) keeps the check it passed
+# before: the stricter checks of the keys run at define and at the create of a
+# workload that does not exist yet.
+sub _validate_access ($access, $wname = '?', $lenient = 0) {
     return {} unless defined $access;
     _bad('access', 'must be an object') unless ref $access eq 'HASH';
     _only('access', $access, { ssh_keys => 1, console => 1 });
-    if (exists $access->{ssh_keys}) {
+    if (exists $access->{ssh_keys} && $lenient) {
+        _bad('access', 'ssh_keys must be a list of public keys') unless ref $access->{ssh_keys} eq 'ARRAY';
+        for my $k (@{ $access->{ssh_keys} }) {
+            _bad('access', 'ssh_keys holds a value that is not a public key line') unless _plain($k) && $k =~ $OLD_KEY_RE;
+        }
+    }
+    elsif (exists $access->{ssh_keys}) {
         my $w = "workload '$wname' access";
         _bad($w, 'ssh_keys must be a list of public keys') unless ref $access->{ssh_keys} eq 'ARRAY';
         _bad($w, "ssh_keys has " . scalar(@{ $access->{ssh_keys} }) . " keys; at most $KEYS_MAX") if @{ $access->{ssh_keys} } > $KEYS_MAX;
@@ -441,7 +456,7 @@ sub validate ($def, %o) {
     _only('workload', $def, \%TOP);
     _bad('workload', "name must match $NAME_RE") unless _plain($def->{name}) && $def->{name} =~ $NAME_RE;
     _bad('workload', 'project must be a non-empty string') unless _plain($def->{project}) && length $def->{project};
-    my $access = _validate_access($def->{access}, $def->{name});
+    my $access = _validate_access($def->{access}, $def->{name}, $o{lenient_keys});
     my $class = $CLASS_DEFAULT;
     if (exists $def->{class}) {
         my $p = $def->{class};
@@ -468,7 +483,7 @@ sub validate ($def, %o) {
     }
     # The keys go into each seed: refuse a seed they cannot be merged into, and one they would make too big.
     for my $v (grep { $_->{seed} } @vms) {
-        next unless @{ $access->{ssh_keys} // [] };
+        next if $o{lenient_keys} || !@{ $access->{ssh_keys} // [] };
         my ($ud, $why) = _merge_keys($v->{seed}{user_data}, $access->{ssh_keys});
         _bad("workload '$def->{name}' vm '$v->{name}'", "access.ssh_keys cannot be added to the seed: $why") unless defined $ud;
         my $len = length(Encode::encode('UTF-8', $ud));
@@ -640,10 +655,13 @@ sub layout ($self) {
 # _checked($name, $text, $what): the checked definition of workload <name> from
 # its JSON text. The one check of a definition: load() (create and every other
 # operation) and define() both use it.
-sub _checked ($self, $name, $text, $what) {
+# strict => 1 (define, and the create of a workload that does not exist yet) adds
+# the checks of access.ssh_keys; every other caller loads a stored definition
+# with the check it always had (lenient_keys).
+sub _checked ($self, $name, $text, $what, %o) {
     my $def = eval { JSON::PP->new->utf8->decode($text) };
     _fail('refused', "$what is not valid JSON") unless defined $def;
-    my $ok = validate($def, layout => $self->layout);
+    my $ok = validate($def, layout => $self->layout, lenient_keys => !$o{strict});
     _fail('refused', "workload: name '$ok->{name}' differs from the file name '$name'") unless $ok->{name} eq $name;
     return $ok;
 }
@@ -658,9 +676,9 @@ sub _read_definition ($self, $name) {
 }
 
 # load($name): the checked definition from workloads/<name>.json.
-sub load ($self, $name) {
+sub load ($self, $name, %o) {
     my ($path, $text) = $self->_read_definition($name);
-    return $self->_checked($name, $text, $path);
+    return $self->_checked($name, $text, $path, %o);
 }
 
 # show_definition($name): the stored JSON text of workloads/<name>.json, as it is.
@@ -684,7 +702,7 @@ sub define ($self, $name, $text, %a) {
     my $path = $self->definition_path($name);
     _fail('refused', 'no definition: the JSON definition is the input') unless defined $text && length $text;
     _fail('refused', "the definition is larger than $MAX_DEFINITION_BYTES bytes") if length $text > $MAX_DEFINITION_BYTES;
-    my $def = $self->_checked($name, $text, 'the definition');
+    my $def = $self->_checked($name, $text, 'the definition', strict => 1);
     HPS::Workload::List::check_images($self, $def);
     my $derived = [];
     {
@@ -692,7 +710,7 @@ sub define ($self, $name, $text, %a) {
         $derived = $self->_fill_limits($raw);
         if (grep { $_->{derived} } @$derived) {
             $text = JSON::PP->new->utf8->canonical->pretty->encode($raw);
-            $def = $self->_checked($name, $text, 'the definition with its derived limits');
+            $def = $self->_checked($name, $text, 'the definition with its derived limits', strict => 1);
         }
     }
     my $exists = -e $path || -l $path;
@@ -1007,7 +1025,8 @@ sub _seed_sha ($seed) { return Digest::SHA::sha256_hex(_seed_doc($seed)) }
 # done; a second run writes the same files). --dry-run shows the sizes only.
 sub _seed_step ($self, $def, $vm, $in) {
     my $wl = $def->{name};
-    my $seed = _vm_seed($def, $vm);
+    my ($seed, $why) = _vm_seed($def, $vm);
+    push @{ $self->{notes} }, "access.ssh_keys not applied to VM $vm->{name}: $why (its seed is written as stored)" if defined $why;
     my $args = [ $vm->{name}, '--disk', $in->{disks}[0]{device} ];
     my $desc = join(', ', map { my $k = $_; exists $seed->{$k} ? "$k " . length(Encode::encode('UTF-8', $seed->{$k})) . ' bytes'
         : $k eq 'meta_data' ? 'meta_data default (instance-id and local-hostname ' . $vm->{name} . ')' : "no $k" }
@@ -1016,7 +1035,7 @@ sub _seed_step ($self, $def, $vm, $in) {
     my $vname = $vm->{name};
     return _step($in->{mac}, 'vm-seed-write', $args, key => "seed:$vname", input => _seed_doc($seed),
         show => { script => 'vm-seed-write', args => $args, input => "<seed: $desc; sha256 $sha>" },
-        after => sub ($r) { $self->_rec_update($wl, sub ($rec) { $rec->{vms}{$vname}{seed_sha256} = $sha }) });
+        after => sub ($r) { $self->_rec_update($wl, sub ($rec) { $rec->{vms}{$vname}{seed_sha256} = $sha; $rec->{vms}{$vname}{seed_keys} = 1 }) });
 }
 
 sub _steps_create ($self, $def, %a) {
@@ -1649,7 +1668,7 @@ sub _prepare ($self, $op, $name, %a) {
     _fail('usage', '--disk and --size are only for grow-disk') if (defined $a{disk} || defined $a{size}) && $op ne 'grow-disk';
     _fail('usage', '--lines is only for console') if defined $a{lines} && $op ne 'console';
     _fail('usage', '--any-reason is only for resume-paused') if $a{any_reason} && $op ne 'resume-paused';
-    my $def = $self->load($name);
+    my $def = $self->load($name, strict => ($op eq 'create' && !$self->record($name)));
     return ($def, $self->$m($def, %a));
 }
 
@@ -1999,7 +2018,11 @@ sub _post_status ($self, $def, $out) {
     # differs from the one written needs destroy and create to take effect.
     for my $vm (grep { $vms{ $_->{name} } } @{ $def->{vms} }) {
         my $was = $rec->{vms}{ $vm->{name} }{seed_sha256};
-        my $now = $vm->{seed} ? _seed_sha(_vm_seed($def, $vm)) : undef;
+        # A record made before the keys were read has no seed_keys mark: its seed was written as stored,
+        # and status compares the stored seed, as it always did.
+        my ($merged) = _vm_seed($def, $vm);
+        my $mark = $rec->{vms}{ $vm->{name} }{seed_keys};
+        my $now = $vm->{seed} ? _seed_sha($mark ? $merged : $vm->{seed}) : undef;
         next if !defined $was && !defined $now;
         $vms{ $vm->{name} }{seed} = !defined $was ? 'none written (the seed was added after create; destroy and create to apply it)'
             : !defined $now ? 'written at create; the definition has none now'

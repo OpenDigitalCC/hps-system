@@ -118,9 +118,14 @@ the same key in both places yields one entry. Every other byte of `user_data`
 is as the definition has it. A definition with no `access.ssh_keys` (or an
 empty list) composes the same seed as before, byte for byte.
 
-The merge is a text edit, so `define` and `create` accept it only for a
-`user_data` it can edit with certainty, and refuse the others, naming the
-workload and the VM: a `user_data` that starts with anything but
+The merge is a text edit, so `define` and the `create` of a workload that has no
+record yet accept it only for a `user_data` it can edit with certainty, and
+refuse the others, naming the workload and the VM. A definition stored before
+the keys were read keeps loading with the check it always had, in every other
+verb (`start`, `stop`, `status`, `autostart`, `destroy`, `set` and the rest):
+the keys are checked as loose public key lines, and a seed the keys cannot be
+merged into goes out as stored, with a note that the keys are not applied. The
+refused forms are: a `user_data` that starts with anything but
 `#cloud-config`, one with a top-level `users:` list (there is then no one
 default user: put the keys in that list), and an `ssh_authorized_keys` that is
 a flow list with items, repeated, or holds more than plain key lines.
@@ -148,7 +153,8 @@ seed composed from the definition with the one written at create and says
 `seed: changed since create (destroy and create to apply it)` once a key is
 added or removed in the definition. HPS writes the seed at `create` and does
 nothing else: it never logs in to a guest, edits its `authorized_keys` or asks
-cloud-init to run again. To give a running guest another key, add it by hand,
+cloud-init to run again. A record made before the keys were read has no
+`seed_keys` mark, and `status` compares the stored seed for it as before. To give a running guest another key, add it by hand,
 or `destroy`, `define --replace` and `create` the workload (the disk is written
 fresh).
 
@@ -1309,7 +1315,8 @@ Cluster key `workload_<name>`:
  "vms": {"$VM": {"host": "$NODE", "state": "defined",
                  "disks": {"root": {"md": "/dev/md/$VM-root", "legs": ["local:...", "iscsi:..."]}},
                  "last_owner": "$NODE", "started_at": "...",
-                 "seed_sha256": "<hex, only for a VM with a seed>"}}}
+                 "seed_sha256": "<hex, only for a VM with a seed>",
+                 "seed_keys": 1}}}   // seed_sha256 covers the seed with access.ssh_keys merged (absent in older records: the stored seed)
 ```
 
 After `destroy`, cluster key `workload_<name>_destroyed` is

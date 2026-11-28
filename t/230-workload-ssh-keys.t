@@ -189,4 +189,100 @@ sub merged {
     ok(!exists $r->{notes}, 'no keys: no notes');
 }
 
+#--- a definition stored before the keys were read: never refused, seed as stored
+{
+    my $dss = key_line('ssh-dss', 'd', "odd\tcomment");     # a type outside the list, a control character: the old check let it by
+    my $old = sub {
+        my ($keys, $ud) = @_;
+        my $d = def_with($keys, $ud);
+        $d->{access}{console} = JSON::PP::true;
+        return $d;
+    };
+    my @legacy = (
+        [ 'a key type outside the list',        $old->([ $dss, $K1 ], "#cloud-config\nhostname: a\n") ],
+        [ 'a shell-script seed with keys',      $old->([$K1], "#!/bin/sh\necho hi\n") ],
+        [ 'a seed with a users: list and keys', $old->([$K1], "#cloud-config\nusers:\n  - default\n") ],
+        [ 'a flow-list seed and keys',          $old->([$K1], "#cloud-config\nssh_authorized_keys: [$K2]\n") ],
+        [ 'more than 32 keys',                  $old->([ map { key_line('ssh-ed25519', 'a', "c$_") } 1 .. 40 ], "#cloud-config\nx: 1\n") ],
+    );
+    for my $l (@legacy) {
+        my ($what, $def) = @$l;
+        # the workload exists (a record), its stored definition is the legacy one
+        my $f = StorageFixture::setup_workload(no_def => 1);
+        my $base = def_with(undef, ($def->{vms}[0]{seed} ? $def->{vms}[0]{seed}{user_data} : "#cloud-config\n"));
+        StorageFixture::write_def($f, $base);
+        ok($f->{wl}->()->run('create', 't0')->{ok}, "$what: the workload is created");
+        my $r0 = $f->{reg}->cluster_get_json('lab', 'workload_t0');    # a record made before this change has no seed_keys mark
+        delete $r0->{vms}{'t0-app'}{seed_keys};
+        $f->{reg}->cluster_set('lab', 'workload_t0', $r0);
+        StorageFixture::write_def($f, $def);
+        my $wl = $f->{wl}->();
+        my $stored = $wl->show_definition('t0');
+        like($stored, qr/ssh_keys/, "$what: the stored definition carries the keys");
+        for my $op (qw(start stop status destroy)) {
+            my $e = err_of(sub { $wl->plan($op, 't0') });
+            ok(!$e, "$what: $op loads it") or diag "$e";
+        }
+        my $e = err_of(sub { $wl->run('status', 't0') });
+        ok(!$e, "$what: status runs") or diag "$e";
+        my $st = $wl->run('status', 't0');
+        my ($app) = grep { $_->{vm} eq 't0-app' } @{ $st->{vms} };
+        is($app->{seed}, 'as written', "$what: status reads as written");
+        $e = err_of(sub { HPS::Workload::validate(def_with(@{$def}{qw(access)} ? [ @{ $def->{access}{ssh_keys} } ] : undef, $def->{vms}[0]{seed}{user_data}), layout => StorageFixture::layout(), lenient_keys => 1) });
+        ok(!$e, "$what: the lenient load accepts it") or diag "$e";
+        # define of the same text refuses (the strict check lives there)
+        my $text = JSON::PP->new->encode($def);
+        my $f2 = StorageFixture::setup_workload(no_def => 1);
+        $e = err_of(sub { $f2->{wl}->()->define('t0', $text, dry_run => 1) });
+        # the 32-key case and the dss key and the two seed cases are refused; the flow list too
+        ok($e && $e->kind eq 'refused', "$what: define refuses it");
+        # create of a workload that does not exist yet refuses too
+        my $f3 = StorageFixture::setup_workload(no_def => 1);
+        StorageFixture::write_def($f3, $def);
+        $e = err_of(sub { $f3->{wl}->()->plan('create', 't0') });
+        ok($e && $e->kind eq 'refused', "$what: create of a new workload refuses it");
+    }
+
+    # keys that cannot be merged: the seed goes out as stored, with a note (create --resume of an existing workload)
+    my $f = StorageFixture::setup_workload(no_def => 1);
+    my $legacy = $old->([$K1], "#!/bin/sh\necho hi\n");
+    StorageFixture::write_def($f, $legacy);
+    my $wl = $f->{wl}->();
+    $wl->_rec_set('t0', { name => 't0', state => 'creating', vms => {}, done => [] });
+    my $plan = $wl->plan('create', 't0', resume => 1);
+    my ($sp) = grep { $_->{script} eq 'vm-seed-write' } @$plan;
+    ok($sp, 'create --resume of an existing workload plans the seed');
+    my ($v) = HPS::Workload::validate($legacy, layout => StorageFixture::layout(), lenient_keys => 1);
+    my ($seed, $why) = HPS::Workload::_vm_seed($v, $v->{vms}[0]);
+    is_deeply($seed, { user_data => "#!/bin/sh\necho hi\n" }, 'an unmergeable seed is used as stored');
+    like($why, qr/does not start with #cloud-config/, 'with the reason');
+}
+
+#--- a flavour's key in both places: the seed bytes are the stored seed's
+{
+    my $ud = "#cloud-config\nhostname: g\nssh_authorized_keys:\n  - $K1\nwrite_files:\n  - path: /x\n    content: |\n      a\nfinal_message: \"done\"\n";
+    my $def = def_with([$K1], $ud);
+    my $f = StorageFixture::setup_workload(no_def => 1);
+    StorageFixture::write_def($f, $def);
+    my $wl = $f->{wl}->();
+    ok($wl->run('create', 't0')->{ok}, 'create ok');
+    my ($call) = grep { $_->{script} eq 'vm-seed-write' } $f->{ce}->calls;
+    is(decode_json($call->{input})->{user_data}, $ud, 'the user_data written is the stored one, byte for byte');
+    is(decode_json($call->{input})->{user_data} eq $ud ? 1 : 0, 1, 'identical');
+    my $rec = $f->{reg}->cluster_get_json('lab', 'workload_t0');
+    is($rec->{vms}{'t0-app'}{seed_sha256}, HPS::Workload::_seed_sha({ user_data => $ud }), 'seed_sha256 is the stored seed\'s');
+    my $st = $f->{wl}->()->run('status', 't0');
+    my ($app) = grep { $_->{vm} eq 't0-app' } @{ $st->{vms} };
+    is($app->{seed}, 'as written', 'status reads as written');
+
+    # a record made before this change (no seed_keys mark, sha of the stored seed): status compares the stored seed
+    my $legacy = def_with([ $K1, $K2 ], $ud);    # a key the seed never carried
+    delete $rec->{vms}{'t0-app'}{seed_keys};
+    $f->{reg}->cluster_set('lab', 'workload_t0', $rec);
+    StorageFixture::write_def($f, $legacy);
+    $st = $f->{wl}->()->run('status', 't0');
+    ($app) = grep { $_->{vm} eq 't0-app' } @{ $st->{vms} };
+    is($app->{seed}, 'as written', 'an older record: a key listed in access but never in the seed does not read as a changed seed');
+}
+
 done_testing;
