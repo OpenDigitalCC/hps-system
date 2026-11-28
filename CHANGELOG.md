@@ -12,6 +12,13 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Gate: every test file is executable (2026-11-28)
+
+- **Fixed** the execute bit of the 24 Perl test files under `t/` that lacked it (the bats files already had it). The runners
+  pass files by name, so they ran either way; the owner rule is that a test file is executable. A new test pins both
+  directories. The browser tests, `prove -j` and a gate time line, the other parts of that audit item, are not part of this
+  change: the browser tests live in another repository and the gate script is the owner's.
+
 ## Gate: the sixteen shellcheck errors of the storage network fragment (2026-11-28)
 
 - **Fixed** the 16 error-severity shellcheck findings (SC2168, `local` outside a function) of
