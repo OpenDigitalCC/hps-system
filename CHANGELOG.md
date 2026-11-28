@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Documents: the Alpine statements follow the 17 November trial (2026-11-28)
+
+- **Fixed** `docs/BUNDLE.md` "Local packages (built)": it said an Alpine node with the four local packages was "expected to
+  pair", with the proof left to the trial, and that the `libvirt-apparmor` set was "unverified until a real build". The nested
+  Alpine trial of 17 November 2026 showed the packages built, nodes installing them, pairing and answering `node-facts`,
+  and a guest running confined under AppArmor in enforce mode. The page states that.
+- **Fixed** `docs/STARTER.md` "What works" had no line for Alpine. It has one, with its limit: shown on nested nodes, not on
+  a physical machine.
+- **Fixed** `docs/STARTER.md` "What a starter node needs" and `docs/FEATURES.md` gave the 840 MiB of the feasibility check
+  alone for Alpine; both now also give the 1,167 to 1,262 MiB the trial measured with the roles, ZFS and a guest running.
+  `docs/FEATURES.md` "OS coverage" names the nested limit.
+- No code changed. The entry "Alpine on the stock starter (2026-11-16)" below is history and stands as written; its last
+  line (the Alpine builds are missing and a node cannot pair until they are added) is superseded by the entries dated
+  2026-11-17 and by this one.
+
 ## Starter: addresses, routes and resolver of a node can be read (2026-11-28)
 
 - **Added** two boot notes to the other-NICs step of the node bundle (`net_others_off` in the NixOS adapter): `report

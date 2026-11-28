@@ -188,7 +188,8 @@ from the repository); `--only repository` is the same as no `--only`.
 
 A node runs from RAM, so its memory holds the starter, the bundle and the packages
 of its role as well as the work it does. Measured on nested nodes, the base plus the
-applications of a role took about 2,200 MiB on NixOS and about 840 MiB on Alpine.
+applications of a role took about 2,200 MiB on NixOS and about 840 MiB on Alpine. Nested Alpine nodes with their
+roles, ZFS and the probe guest running used 1,167 to 1,262 MiB (a paired storage node at rest, 924 MiB).
 The footprint of the IPS container itself has not been measured.
 
 ## Booting a host from the starter
@@ -284,6 +285,15 @@ Also works (shown on `s1`, 27 November 2026)
   failed before this change (`networkctl reload exited 1`), so no guest could start on a starter node.
   A guest on a starter node is confined: `hps-node confinement <host>` read one guest of `s1` as confined,
   in enforce mode.
+
+Also works on Alpine (shown on the nested lab, 17 November 2026)
+: A storage pair and a compute node boot the kernel-matched Alpine starter from the IPS, pair (51 s after the iPXE
+  boot request) and answer `node-facts` through the agent, which runs as an unprivileged user. The pair carries the
+  probe guest on a mirror over two iSCSI legs. A lost mirror half is reported to the IPS and healed; a double loss
+  pauses the guest and `vm-reassemble` brings it back. The guest runs confined under AppArmor in enforce mode (the
+  built `libvirt-apparmor` set, installed by `apk`). Time is kept by `ntpd`, the lease is renewed at half its length,
+  the host reserve is applied, `node-journal` answers, and a cold start of all three nodes ends with a running
+  probe and no line of the egress proxy log naming a node. Shown on nested nodes, not on a physical machine.
 
 Not shown, or different
 : `libvirt-guests.service` logged nothing on a starter node (`hps-op --cred FILE hps-node journal <host>

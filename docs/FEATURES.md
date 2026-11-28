@@ -106,7 +106,8 @@ Status: implemented. AGPL v3 or later; the source is public. See
 ### Minimum footprint
 
 Status: partial. A node needs about 2,200 MiB of RAM on NixOS or about 840 MiB on
-Alpine for its base and applications (measured on nested nodes). The footprint of
+Alpine for its base and applications (measured on nested nodes); nested Alpine nodes
+with their roles, ZFS and a guest running used 1,167 to 1,262 MiB. The footprint of
 the IPS container is not measured. See
 [What a starter node needs](STARTER.md#what-a-starter-node-needs).
 
@@ -188,7 +189,8 @@ model. See [The bundle](BUNDLE.md#the-bundle).
 ### OS coverage
 
 Status: implemented. NixOS 26.05 and Alpine 3.24, both as an unmodified
-distribution starter plus a package repository held on the IPS. See
+distribution starter plus a package repository held on the IPS. Alpine has been
+shown on nested nodes, not on a physical machine. See
 [Stock starter and package repository](STARTER.md) and [Alpine](STARTER.md#alpine).
 
 ### RAID configuration

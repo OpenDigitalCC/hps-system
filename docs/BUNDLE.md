@@ -824,15 +824,17 @@ apks (`docs/BUILDER.md` "Local packages"). The NixOS builds in the lab's cache a
 `/nix/store` interpreters and do not run on Alpine, so the executor and `om` are built static (musl,
 no libc dependency) and put in apks that carry the files where the adapter looks: `/usr/bin/ctrl-exec-agent`,
 `/usr/bin/ctrl-exec-executor`, `/usr/bin/om`, `/usr/bin/nagios-check`, `/usr/lib/hps-nagios-plugins/`. An
-Alpine node with the four in `local/` is expected to pair (proof on a node is the Alpine trial's).
+Alpine node with the four in `local/` pairs: on the nested lab, Alpine nodes installed the four, paired and answered
+`node-facts` through the agent (`docs/STARTER.md` "What works").
 
 `libvirt-apparmor` (the AppArmor build of libvirt) is built by the recipe `alpine/recipes/libvirt-apparmor` through the
 builder's Alpine chroot (`builder-apk-build`, `docs/BUILDER.md` "Local packages: the Alpine chroot"): Alpine's own `APKBUILD` of
 12.3.0 at a pinned aports commit, patched for `-Dapparmor=enabled -Dsecdriver_apparmor=enabled` (upstream's profile texts
 off, so `node-manager/apparmor/` stays the one source), release `-r100`. Its apks keep Alpine's names; `libvirt-apparmor` is the
 meta package that depends on exactly the rebuilt set, which `hps-starter sync alpine` serves from the local repository in the
-place of the stock packages of the same names (`docs/STARTER.md` "Alpine"). **Unverified until a real build:** the set's
-contents, that `abuild` runs as described in the chroot, and the first node that installs it; the pins were recorded on 2026-11-17
+place of the stock packages of the same names (`docs/STARTER.md` "Alpine"). **Built and installed:** the builder's Alpine chroot
+built the set (eight apks), a compute node installed it with `apk` and no error, loaded the profiles before `libvirtd` started, and a
+guest ran on it confined under AppArmor in enforce mode (`docs/STARTER.md` "What works"); the pins were recorded on 2026-11-17
 (`alpine/recipes/libvirt-apparmor/PINS`, aports commit ef3daca558b1).
 
 ## Not in this step
