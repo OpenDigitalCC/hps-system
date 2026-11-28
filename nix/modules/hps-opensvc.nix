@@ -1,8 +1,8 @@
-# hps-opensvc.nix - OpenSVC v3 (om3) on an HPS node profile (node-converged imports it): membership, health and
+# hps-opensvc.nix - OpenSVC v3 (om3) on an HPS node profile (node-cnh imports it): membership, health and
 # local service management. Never placement (docs/OPENSVC.md, ADR 0001).
 #
 # Generic on purpose: a container-host profile imports this module unchanged (the
-# node-base image, the bare ctrl-exec agent, does not carry it).
+# builder image, with the bare ctrl-exec agent, does not carry it).
 # It installs om (pkgs.om3, the overlay in flake.nix), the opensvc-daemon unit
 # and the boot-time generator hps-osvc-config, which writes /etc/opensvc/
 # cluster.conf and node.conf from the IPS. The image holds no cluster name, node

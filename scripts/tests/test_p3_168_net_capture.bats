@@ -65,8 +65,8 @@ teardown() {
   [ ! -s "$SHIM_LOG" ] || ! grep -q tcpdump "$SHIM_LOG"
 }
 
-@test "allowlisted once under profile node; tcpdump is in the compute profile" {
+@test "allowlisted once under profile node; tcpdump is in the starter package list" {
   [ "$(grep -c 'net-capture.source = mkScript "net-capture"' "$ROOT/nix/modules/hps-ctrl-exec.nix")" -eq 1 ]
   grep -q 'net-capture.options.profile = "node";' "$ROOT/nix/modules/hps-ctrl-exec.nix"
-  grep -qE '^\s+tcpdump # net-capture' "$ROOT/nix/modules/profiles/compute.nix"
+  grep -qE '^tcpdump ' "$ROOT/lib/starter/nixos.packages"
 }

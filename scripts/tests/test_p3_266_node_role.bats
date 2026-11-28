@@ -276,11 +276,6 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
   done
   # the AppArmor driver, as the pinned image has it (libvirtd refuses to start rather than fall back to DAC)
   grep -qxF 'security_driver = "apparmor"' "$q"
-  grep -q 'security_driver = "apparmor"' "$ROOT/nix/modules/profiles/compute.nix"
-  # the qemu.conf of the pinned image has the other settings too: none is lost
-  for k in $(grep -oE '^ +[a-z_]+ = ' "$ROOT/nix/modules/profiles/compute.nix" | sed -n '/namespaces/,/security_driver/p' | tr -d ' ='); do
-    grep -q "^$k = " "$q" || { echo "qemu.conf lacks the setting $k of compute.nix"; return 1; }
-  done
   # the guests' firmware: the files of the QEMU package, linked where vm-define reads them
   [ -d "$HPS_ROOT/var/log/libvirt/qemu" ]
   [ -L "$HPS_ROOT/run/libvirt/nix-ovmf/edk2-x86_64-code.fd" ]
@@ -325,9 +320,6 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
   grep -q "^exec .*bash $HPS_RUN_DIR/bundle/lib/hps-md-event \"\$@\"$" "$HPS_RUN_DIR/md-event"
   [ -x "$HPS_RUN_DIR/md-event" ]
   grep -qx 'AUTO -all' "$HPS_ROOT/etc/mdadm.conf"
-  # compute.nix says the same
-  grep -q 'PROGRAM /etc/hps/hps-md-event' "$ROOT/nix/modules/profiles/compute.nix"
-  grep -q '^AUTO -all\|^      AUTO -all' "$ROOT/nix/modules/profiles/compute.nix"
   # no array yet at boot: the unit waits for the first one instead of exiting and being restarted
   # the starter's own mdmonitor runs the monitor: a second one would only abort
   [ ! -e "$HPS_SYSTEMD_DIR/hps-mdmonitor.service" ]
@@ -733,14 +725,16 @@ EOS
   ! grep -qE "profile install .*(nagios-check|hps-nagios-plugins)" "$CALLS"
   c="$HPS_ROOT/etc/nagios-checks/checks.conf"
   grep -qx "plugin_dir = $HPS_RUN_DIR/nagios-plugins" "$c"
-  # every check line of this file is one of hps-monitor.nix's, word for word
+  # the checks every image has are hps-monitor.nix's, word for word; the storage and compute ones are this role's alone
   m="$ROOT/nix/modules/hps-monitor.nix"
   for l in 'timeout = 10' 'budget = 50' 'disk_root = check_disk -w 20% -c 10% -p /' 'load = check_load -r -w 1.5,1.2,1 -c 3,2.5,2' \
     'mem = check_mem -w 10 -c 5' 'swap = check_swap_use -w 50 -c 80' 'procs = check_procs -k -w 1000 -c 2000' \
-    'cpu = check_cpu' 'net = check_net' 'diskio = check_diskio' 'osvc_hb = check_osvc_hb' 'zpool = check_zpool' \
-    'zpool_io = check_zpool_io' 'vms = check_vms'; do
+    'cpu = check_cpu' 'net = check_net' 'diskio = check_diskio' 'osvc_hb = check_osvc_hb'; do
     grep -qxF "$l" "$c" || { echo "no $l in checks.conf"; return 1; }
     grep -qF "\"$l\"" "$m" || { echo "$l is not in hps-monitor.nix"; return 1; }
+  done
+  for l in 'zpool = check_zpool' 'zpool_io = check_zpool_io' 'vms = check_vms'; do
+    grep -qxF "$l" "$c" || { echo "no $l in checks.conf"; return 1; }
   done
   # the two with a threshold from the module's own variables
   grep -qxF 'disk_other = check_fs -a -w 80 -c 90' "$c"
@@ -748,8 +742,7 @@ EOS
   grep -qF 'diskWarn = "80";' "$m"
   grep -qF 'diskCrit = "90";' "$m"
   grep -qF '"disk_other = check_fs -a"' "$m"
-  grep -qF '"zpool_cap = check_zpool -m cap ${diskThresholds}"' "$m"
-  # and no check the module does not have
+  # and no check beyond those: the module's and the role's three storage and compute ones
   [ "$(grep -cE '^[a-z_]+ = ' "$c")" -eq 17 ]
 }
 

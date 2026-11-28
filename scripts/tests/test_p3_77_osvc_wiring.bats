@@ -26,8 +26,8 @@ SCRIPTS="osvc-status osvc-object-set osvc-object-start osvc-object-stop osvc-obj
   run ! grep -q 'fakeHash' <(grep -v '^#' "$ROOT/nix/pkgs/om3.nix" | grep -v '^ *#')
 }
 
-@test "the converged profile imports the OpenSVC module, which a container-host profile can reuse unchanged" {
-  grep -q '../hps-opensvc.nix' "$ROOT/nix/modules/profiles/converged.nix"
+@test "the container-host profile imports the OpenSVC module unchanged" {
+  grep -q '../hps-opensvc.nix' "$ROOT/nix/modules/profiles/container-host.nix"
   # generic: no profile name and no role test in the module
   run ! grep -E 'hpsProfile|hps\.roles|node-converged|compute|storage' <(grep -v '^ *#' "$ROOT/nix/modules/hps-opensvc.nix")
 }

@@ -1,4 +1,4 @@
-# hps-node.nix - the node image (node-base): the ctrl-exec agent (hps-ctrl-exec.nix,
+# hps-node.nix - the node base of the container-host and builder images: the ctrl-exec agent (hps-ctrl-exec.nix,
 # shared with the audit image) plus the boot-time init that takes identity from
 # the registry and then runs hps-pair to request pairing.
 { config, pkgs, ... }:

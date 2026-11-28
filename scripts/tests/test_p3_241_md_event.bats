@@ -16,7 +16,7 @@ setup() {
   p2_setup_dirs
   ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   EV="$ROOT/node-manager/nixos-26/boot/hps-md-event.sh"
-  COMPUTE="$ROOT/nix/modules/profiles/compute.nix"
+  ROLE="$ROOT/node-manager/bundle/role"
   export HPS_DEV="$TEST_DIR/dev"
   export HPS_SYS="$TEST_DIR/sys"
   export HPS_HOSTNAME_FILE="$TEST_DIR/hostname"
@@ -204,15 +204,10 @@ p241_line() {
   run ! grep -iE 'password|secret|chap|token|key=' <(p241_line)
 }
 
-@test "compute profile: mdadm PROGRAM is /etc/hps/hps-md-event, a wrapper with the tools on PATH" {
-  grep -q 'PROGRAM /etc/hps/hps-md-event' "$COMPUTE"
-  run ! grep -E '^[^#]*PROGRAM \$\{pkgs.coreutils\}/bin/true' "$COMPUTE"
-  grep -q 'environment.etc."hps/hps-md-event".source = mdEvent;' "$COMPUTE"
-  grep -q 'mdEvent = pkgs.writeShellScript "hps-md-event"' "$COMPUTE"
-  grep -q 'node-manager/nixos-26/boot/hps-md-event.sh' "$COMPUTE"
-  local p
-  p=$(grep 'export PATH=' "$COMPUTE")
-  for t in coreutils gnused util-linux mdadm openiscsi; do
-    [[ "$p" == *"pkgs.$t"* ]]
-  done
+@test "node bundle role: mdadm PROGRAM is the md-event wrapper of hps-md-event, assembly by name only" {
+  grep -q 'PROGRAM \$HPS_RUN_DIR/md-event' "$ROLE"
+  grep -q '^AUTO -all$' "$ROLE"
+  grep -q 'bundle/lib/hps-md-event' "$ROLE"
+  run grep -E '^[^#]*PROGRAM .*/bin/true' "$ROLE"
+  [ "$status" -ne 0 ]
 }

@@ -122,35 +122,6 @@ EOT
   [ "$status" -eq 0 ]
 }
 
-# --- 4: only the module of the CPU vendor ---------------------------------------
-
-@test "4: the compute profile no longer lists both kvm modules; hps-kvm picks by vendor" {
-  grep -q 'boot.kernelModules = \[ "vhost_net" "8021q" "bridge" \];' "$ROOT/nix/modules/profiles/compute.nix"
-  run ! grep -q 'boot.kernelModules = .*kvm' "$ROOT/nix/modules/profiles/compute.nix"
-  grep -q 'modprobe kvm-intel' "$ROOT/nix/modules/profiles/compute.nix"
-  grep -q 'modprobe kvm-amd' "$ROOT/nix/modules/profiles/compute.nix"
-  grep -q 'before = \[ "libvirtd.service" \];' "$ROOT/nix/modules/profiles/compute.nix"
-}
-
-@test "4: the hps-kvm vendor test picks the right module from a cpuinfo" {
-  awk '/^    script = '"''"'$/{f=1;next} /^    '"''"';$/{f=0} f' "$ROOT/nix/modules/profiles/compute.nix" | sed 's/^      //' > "$T/kvm.sh"
-  [ -s "$T/kvm.sh" ]
-  mkdir -p "$T/bin"
-  printf '#!/bin/bash\necho "modprobe $*" >> "$T/mp.log"\n' > "$T/bin/modprobe"
-  chmod +x "$T/bin/modprobe"
-  # grep reads /proc/cpuinfo: run the body against a substituted path
-  sed -i "s#/proc/cpuinfo#$T/cpuinfo#g" "$T/kvm.sh"
-  printf 'vendor_id\t: AuthenticAMD\n' > "$T/cpuinfo"
-  PATH="$T/bin:$PATH" run bash "$T/kvm.sh"
-  [ "$status" -eq 0 ]
-  printf 'vendor_id\t: GenuineIntel\n' > "$T/cpuinfo"
-  PATH="$T/bin:$PATH" run bash "$T/kvm.sh"
-  printf 'vendor_id\t: SomethingElse\n' > "$T/cpuinfo"
-  PATH="$T/bin:$PATH" run bash "$T/kvm.sh"
-  [ "$status" -eq 0 ]
-  [ "$(cat "$T/mp.log")" = "$(printf 'modprobe kvm-amd\nmodprobe kvm-intel')" ]
-}
-
 # --- 5: transient hostname only --------------------------------------------------
 
 @test "5: the nixos boot scripts set the transient hostname only" {

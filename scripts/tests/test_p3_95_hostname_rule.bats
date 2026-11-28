@@ -268,10 +268,6 @@ EOT
   grep -q 'hostnamectl set-hostname --transient "\$name" && return 0' "$BOOT/hps-pair.sh"
 }
 
-@test "nix wiring: the initiator-name unit can reach the IPS (curl, jq, ip on its path)" {
-  grep -q 'path = with pkgs; \[ bash coreutils hostname curl jq iproute2 \];' "$ROOT/nix/modules/profiles/compute.nix"
-}
-
 @test "docs/NAMING.md exists and states the rule" {
   grep -q 'iqn.2026-11.hps.<cluster>:<fqdn>' "$ROOT/docs/NAMING.md"
   grep -q '63' "$ROOT/docs/NAMING.md"

@@ -185,7 +185,7 @@ zpool_stub() {
   grep -qF '"disk_other = check_fs -a" + lib.concatMapStrings (m: " -x ${m}") roleMounts' "$MOD"
   grep -qF 'diskWarn = "80";' "$MOD"
   grep -qF 'diskCrit = "90";' "$MOD"
-  grep -qF '"zpool_cap = check_zpool -m cap ${diskThresholds}"' "$MOD"
+  grep -qF 'zpool_cap = check_zpool -m cap -w 80 -c 90' "$ROOT/node-manager/bundle/role"
   grep -qF '++ diskLines' "$MOD"
   grep -q '^# @HPS_PATH@$' "$P/check_fs"
 }

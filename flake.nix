@@ -19,7 +19,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     # Override for a local checkout:
-    #   nix build --override-input ctrl-exec path:/ctrl-exec .#node-base
+    #   nix build --override-input ctrl-exec path:/ctrl-exec .#node-cnh
     ctrl-exec = {
       url = "github:OpenDigitalCC/ctrl-exec";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -33,7 +33,7 @@
     # ctrl-exec agent plugins (nagios-check, check_mem): the node resource
     # monitor (docs/MONITORING.md). Pinned to a release tag, bumped as releases
     # land; the lab builder overrides it with a local export, like ctrl-exec:
-    #   nix build --override-input ctrl-exec-plugins path:/ctrl-exec-plugins .#node-base
+    #   nix build --override-input ctrl-exec-plugins path:/ctrl-exec-plugins .#node-cnh
     ctrl-exec-plugins = {
       url = "github:OpenDigitalCC/ctrl-exec-plugins/v0.3.11";
       flake = false;
@@ -57,8 +57,6 @@
       # Profile name -> the modules that distinguish it from hps-common.
       profiles = {
         audit = [ ./nix/modules/hps-audit.nix ];
-        node-base = [ ./nix/modules/hps-node.nix ];
-        node-converged = [ ./nix/modules/profiles/converged.nix ];
         # CS-3.11: the container host (role CNH), metal and guest alike.
         node-cnh = [ ./nix/modules/profiles/container-host.nix ];
         # The image builder (role BLD, docs/BUILDER.md).
@@ -151,7 +149,7 @@
       packages.${system} =
         lib.mapAttrs (name: _: netbootArtefacts name self.nixosConfigurations.${name}) profiles
         // {
-          default = self.packages.${system}.node-base;
+          default = self.packages.${system}.audit;
           ipxe = ipxeArtefacts;
           om3 = (pkgs.extend om3Overlay).om3;
           # Local packages built by name on the builder (nix/build.sh package
@@ -193,8 +191,9 @@
         };
 
       # The AppArmor profiles of the compute role, parsed (no kernel load) from
-      # the evaluated node-converged configuration, so the check sees exactly
-      # the text the node ships. A sample generated per-guest profile exercises
+      # the plain files under node-manager/apparmor/ (the text the node bundle of
+      # a starter node ships), with the @@NAME@@ marks filled in with store paths
+      # as the node bundle fills them in. A sample generated per-guest profile exercises
       # the `include if exists <libvirt/<uuid>.files>` route the parser takes
       # when virt-aa-helper loads a guest's profile.
       # One checks.${system} set: a dynamic attribute may be defined only once.
@@ -204,10 +203,15 @@
 
       apparmor-profiles =
         let
-          aa = self.nixosConfigurations.node-converged.config.security.apparmor;
-          incDir = pkgs.linkFarm "hps-apparmor-includes"
-            (lib.mapAttrsToList (name: path: { inherit name path; }) aa.includes);
-          policyFiles = lib.mapAttrsToList (n: p: pkgs.writeText "${n}.profile" p.profile) aa.policies;
+          aaText = file: builtins.replaceStrings
+            [ "@@LIBVIRT@@" "@@QEMU@@" "@@APPARMOR_PARSER@@" ]
+            [ "${pkgs.libvirt}" "${pkgs.qemu_kvm}" "${pkgs.apparmor-parser}" ]
+            (builtins.readFile (./node-manager/apparmor + "/${file}"));
+          incDir = pkgs.linkFarm "hps-apparmor-includes" [
+            { name = "abstractions/libvirt-qemu"; path = pkgs.writeText "libvirt-qemu" (aaText "libvirt-qemu"); }
+            { name = "libvirt/TEMPLATE.qemu"; path = pkgs.writeText "TEMPLATE.qemu" (aaText "TEMPLATE.qemu"); }
+          ];
+          policyFiles = map (n: pkgs.writeText "${n}.profile" (aaText n)) [ "libvirtd" "virt-aa-helper" ];
         in
         pkgs.runCommand "hps-apparmor-profiles" { nativeBuildInputs = [ pkgs.apparmor-parser ]; } ''
           parse() { apparmor_parser -Q -K -I ${incDir} -I ${pkgs.apparmor-profiles}/etc/apparmor.d "$@"; }

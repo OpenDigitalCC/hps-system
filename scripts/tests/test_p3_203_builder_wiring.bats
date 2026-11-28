@@ -62,7 +62,7 @@ nix_code() {
 
 @test "the flake builds node-builder from the profile and build.sh publishes it by default" {
   grep -qF 'node-builder = [ ./nix/modules/profiles/builder.nix ];' "$ROOT/flake.nix"
-  grep -q '^PROFILES="audit node-base node-converged node-cnh node-builder"$' "$ROOT/nix/build.sh"
+  grep -q '^PROFILES="audit node-cnh node-builder"$' "$ROOT/nix/build.sh"
 }
 
 @test "host profile BUILDER boots image node-builder; the role list takes BLD" {

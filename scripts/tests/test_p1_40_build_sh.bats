@@ -86,14 +86,14 @@ pin_for() {
   done | sha256sum | cut -c1-7)
   printf 'nixos-26.05-%s-0123456-%s\n' "${2:-20261109}" "$suffix"
 }
-ALL_PROFILES="audit node-base node-converged node-cnh node-builder"
+ALL_PROFILES="audit node-cnh node-builder"
 
 @test "publishes <pin>/<profile>/{bzImage,initrd,boot.json} for every profile and writes latest" {
   run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
   [ "$status" -eq 0 ]
   pin="$(pin_for "$ALL_PROFILES")"
   [ "$(cat "$OUT/latest")" = "$pin" ]
-  for p in audit node-base node-converged node-cnh node-builder; do
+  for p in audit node-cnh node-builder; do
     [ -f "$OUT/$pin/$p/bzImage" ]
     [ -f "$OUT/$pin/$p/initrd" ]
     [ -f "$OUT/$pin/$p/boot.json" ]
@@ -105,13 +105,13 @@ ALL_PROFILES="audit node-base node-converged node-cnh node-builder"
 @test "boot.json is valid and carries every required key" {
   run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
   [ "$status" -eq 0 ]
-  f="$OUT/$(pin_for "$ALL_PROFILES")/node-base/boot.json"
+  f="$OUT/$(pin_for "$ALL_PROFILES")/node-cnh/boot.json"
   jq -e '.kernel == "bzImage" and .initrd == "initrd"' "$f"
   jq -e '.init | test("^/nix/store/.*/init$")' "$f"
   jq -e '.cmdline | test("console=ttyS0")' "$f"
   jq -e '.nixpkgs_rev | length == 40' "$f"
   jq -e '.nixos_version == "26.05"' "$f"
-  jq -e '.profile == "node-base"' "$f"
+  jq -e '.profile == "node-cnh"' "$f"
   jq -e --arg pin "$(pin_for "$ALL_PROFILES")" '.pin == $pin' "$f"
   jq -e '.built_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")' "$f"
 }
@@ -134,7 +134,7 @@ ALL_PROFILES="audit node-base node-converged node-cnh node-builder"
   run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109 --no-cache
   [ "$status" -eq 0 ]
   run grep -c -- '--option substituters .*--rebuild' "$NIX_LOG"
-  [ "$output" -eq 6 ]
+  [ "$output" -eq 4 ]
 }
 
 @test "without --no-cache the build uses the configured substituters" {
@@ -148,7 +148,7 @@ ALL_PROFILES="audit node-base node-converged node-cnh node-builder"
   run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
   [ "$status" -eq 0 ]
   run grep -c "copy --to file://$CACHE /nix/store/aaaa-nixos-system-" "$NIX_LOG"
-  [ "$output" -eq 5 ]
+  [ "$output" -eq 3 ]
   grep -q "copy --to file://$CACHE /nix/store/aaaa-nixos-system-audit$" "$NIX_LOG"
 }
 
@@ -156,11 +156,11 @@ ALL_PROFILES="audit node-base node-converged node-cnh node-builder"
   CTRL_EXEC_FLAKE="path:/ctrl-exec" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
   [ "$status" -eq 0 ]
   run grep -c -- '--override-input ctrl-exec path:/ctrl-exec' "$NIX_LOG"
-  # metadata + 5 profile builds + ipxe; nix copy takes no flake flags
-  [ "$output" -eq 7 ]
+  # metadata + 3 profile builds + ipxe; nix copy takes no flake flags
+  [ "$output" -eq 5 ]
   # the flag sits after the subcommand, where nix accepts it
   run grep -c -E -- '(flake metadata|build) --no-write-lock-file --override-input' "$NIX_LOG"
-  [ "$output" -eq 7 ]
+  [ "$output" -eq 5 ]
 }
 
 @test "the lock file is never written, with or without a committed flake.lock" {
@@ -201,7 +201,7 @@ ALL_PROFILES="audit node-base node-converged node-cnh node-builder"
   run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109 --profiles audit
   [ "$status" -eq 0 ]
   [ -f "$OUT/$(pin_for audit)/audit/boot.json" ]
-  [ ! -e "$OUT/$(pin_for audit)/node-base" ]
+  [ ! -e "$OUT/$(pin_for audit)/node-cnh" ]
 }
 
 @test "refuses to run without --out and --cache, with a bad date, or with a failing nix" {
@@ -217,7 +217,7 @@ ALL_PROFILES="audit node-base node-converged node-cnh node-builder"
 @test "every published kernel and initrd store path is verified first" {
   run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
   [ "$status" -eq 0 ]
-  for p in audit node-base node-converged node-cnh node-builder; do
+  for p in audit node-cnh node-builder; do
     grep -q "nix-store --verify-path $FAKE_STORE/hps-netboot-$p" "$NIX_LOG"
   done
 }

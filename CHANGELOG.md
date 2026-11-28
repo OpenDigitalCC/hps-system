@@ -12,6 +12,24 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Step 7 stage C: the Nix profiles only node-role pins used are removed (2026-11-28)
+
+- **Removed** the four Nix profile modules `nix/modules/profiles/converged.nix`, `storage.nix`, `compute.nix` and
+  `compute-apparmor.nix`, the flake outputs `node-converged` and `node-base`, and `node-converged` and `node-base` from the
+  default profile list of `nix/build.sh`. A build now makes `audit`, `node-cnh` and `node-builder`. The flake's `default`
+  package is `audit`. The storage and compute roles run on the stock starter; the node bundle does what those modules did.
+- **Changed** the flake check `apparmor-profiles`: it parses the plain files under `node-manager/apparmor/` with the
+  `@@NAME@@` marks filled in with store paths (the text `compute-apparmor.nix` used to read), so it no longer needs the
+  deleted module. `nix/modules/hps-monitor.nix` loses its storage and compute branches (`check_zpool`, `check_zpool_io`,
+  `check_vms`, `zpool_cap`); no image built from the tree has those roles, and the node bundle writes those checks itself.
+- **Removed** three test files that tested only the deleted modules (`test_p3_02_compute_profile`,
+  `test_p2_36_storage_profile`, `test_p3_315_no_libvirt_guests`); the tests that read the modules now read the node bundle
+  role or the kept modules.
+- **Kept** the boot path unchanged: a host recorded with `HOST_PROFILE` `CONVERGED` or `DEFAULT` still boots the
+  `node-converged` or `node-base` image of a pin that holds it. Removing a profile from the build removes nothing from a pin
+  already built.
+- The Nix edits are not evaluated here (no Nix on the development host); one build on the builder confirms them.
+
 ## hps-node journal hides key-like text (2026-11-28)
 
 - **Changed** `hps-node journal`: every line it prints, in text and in `--json`, now passes the redaction `hps-log` applies

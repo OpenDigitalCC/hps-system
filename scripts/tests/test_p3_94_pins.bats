@@ -113,7 +113,7 @@ build_pin() {
 
 @test "build.sh writes sha256 and size of bzImage and initrd into boot.json" {
   build_pin 20261109
-  for p in audit node-base node-converged node-cnh; do
+  for p in audit node-cnh node-builder; do
     f="$OUT/$PIN/$p/boot.json"
     bz="$(sha256sum "$OUT/$PIN/$p/bzImage" | cut -d' ' -f1)"
     rd="$(sha256sum "$OUT/$PIN/$p/initrd" | cut -d' ' -f1)"
@@ -129,7 +129,7 @@ build_pin() {
   build_pin 20261109
   [ -f "$OUT/$PIN/SHA256SUMS" ]
   run grep -c . "$OUT/$PIN/SHA256SUMS"
-  [ "$output" = 13 ]
+  [ "$output" = 9 ]
   grep -q '  audit/initrd$' "$OUT/$PIN/SHA256SUMS"
   cd "$OUT/$PIN"
   run sha256sum --check --quiet SHA256SUMS
@@ -148,10 +148,10 @@ build_pin() {
 
 @test "verify fails a truncated initrd, names the file, exits 3" {
   build_pin 20261109
-  truncate -s 4 "$OUT/$PIN/node-base/initrd"
+  truncate -s 4 "$OUT/$PIN/node-cnh/initrd"
   run --separate-stderr "$PINS" verify "$PIN"
   [ "$status" -eq 3 ]
-  [[ "$output" == "FAIL $PIN: node-base/initrd: size 4, boot.json says "* ]]
+  [[ "$output" == "FAIL $PIN: node-cnh/initrd: size 4, boot.json says "* ]]
   run "$PINS" verify --all
   [ "$status" -eq 3 ]
 }
@@ -193,7 +193,7 @@ build_pin() {
   reg_set 525400000001 system_pin "$first"
   run "$PINS" list
   [ "$status" -eq 0 ]
-  [[ "$output" == *"$first"*"audit,node-base,node-builder,node-cnh,node-converged"*"525400000001"* ]]
+  [[ "$output" == *"$first"*"audit,node-builder,node-cnh"*"525400000001"* ]]
   [[ "$output" == *"$PIN"*"[latest]"* ]]
   run "$PINS" list --json
   [ "$status" -eq 0 ]
@@ -326,10 +326,10 @@ build_pin() {
   p2="$PIN"
   reg_set 525400000001 STATE NETWORK_BOOT
   reg_set 525400000001 system_pin "$p1"
-  truncate -s 3 "$OUT/$p2/node-converged/bzImage"
+  truncate -s 3 "$OUT/$p2/node-cnh/bzImage"
   run "$ONB" repin 525400000001 --pin "$p2"
   [ "$status" -eq 3 ]
-  [[ "$output" == *"node-converged/bzImage"* ]]
+  [[ "$output" == *"node-cnh/bzImage"* ]]
   run "$ONB" show 525400000001 --json
   echo "$output" | jq -e --arg p "$p1" '.identity.system_pin == $p'
   run "$ONB" repin 525400000001 --to-latest

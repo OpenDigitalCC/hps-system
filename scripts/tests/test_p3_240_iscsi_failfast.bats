@@ -18,7 +18,7 @@ setup() {
   export TEST_DIR
   p3_setup
   ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
-  COMPUTE="$ROOT/nix/modules/profiles/compute.nix"
+  COMPUTE="$ROOT/node-manager/bundle/role"
 }
 
 teardown() {
@@ -77,10 +77,10 @@ p240_mirror() {
   run ! grep '^iscsiadm' "$SHIM_LOG"
 }
 
-@test "compute profile: iscsid.conf defaults carry the same four values as leg-resolve" {
+@test "node bundle role: iscsid.conf defaults carry the same four values as leg-resolve" {
   local block kv
-  block="$(sed -n '/services.openiscsi = {/,/^  };/p' "$COMPUTE")"
-  [[ "$block" == *"extraConfig = ''"* ]]
+  block="$(sed -n '/printf .node.session.timeo.replacement_timeout/,/login_timeout = 15/p' "$COMPUTE")"
+  [[ "$block" == *"replacement_timeout = 15"* ]]
   while IFS= read -r kv; do
     [[ "$block" == *"${kv%%=*} = ${kv#*=}"* ]]
   done < <(sed -n '/^ISCSI_TIMEOUTS=(/,/^)/{s/^  "\(.*\)"$/\1/p}' "$S/leg-resolve")

@@ -22,8 +22,8 @@
 #  - the CNH node scripts, allowlisted here and so ONLY on this image
 #    (services.ctrl-exec-agent.scripts merges with hps-ctrl-exec.nix)
 #
-# What it leaves out on purpose: libvirt/QEMU (compute.nix), LIO and the pool
-# tools (storage.nix), a ZFS pool of its own. ZFS userland and the kernel
+# What it leaves out on purpose: libvirt/QEMU, LIO and the pool tools (the
+# storage and compute roles run on the stock starter), a ZFS pool of its own. ZFS userland and the kernel
 # module still come with hps-common.nix (every image has them); trimming them
 # from this image is a later size item.
 #

@@ -39,13 +39,20 @@ setup() {
   grep -q 'url = "github:OpenDigitalCC/ctrl-exec"' "$ROOT/flake.nix"
   grep -q 'inputs.nixpkgs.follows = "nixpkgs"' "$ROOT/flake.nix"
   ! grep -q 'path:/srv' "$ROOT/flake.nix"
-  for p in audit node-base node-converged; do
+  for p in audit node-cnh node-builder; do
     grep -q "$p = \[" "$ROOT/flake.nix"
   done
 }
 
+@test "the flake builds the audit, container-host and builder images and no node-role image" {
+  run grep -qE '^ +(node-base|node-converged) = \[' "$ROOT/flake.nix"
+  [ "$status" -ne 0 ]
+  run grep -qE 'profiles/(converged|storage|compute|compute-apparmor)\.nix' "$ROOT/flake.nix"
+  [ "$status" -ne 0 ]
+}
+
 @test "every module and script the flake references exists" {
-  for f in nix/modules/hps-common.nix nix/modules/hps-audit.nix nix/modules/hps-node.nix nix/modules/profiles/converged.nix; do
+  for f in nix/modules/hps-common.nix nix/modules/hps-audit.nix nix/modules/profiles/container-host.nix nix/modules/profiles/builder.nix; do
     grep -q "./$f" "$ROOT/flake.nix"
     [ -f "$ROOT/$f" ]
   done
@@ -68,8 +75,9 @@ setup() {
   head -1 "$ROOT/node-manager/nixos-26/nixos.init" | grep -q '^#@METADATA os=nixos-26'
 }
 
-@test "the node image carries the roles file only for the converged profile" {
-  grep -q 'hps.roles = "SCH,TCH"' "$ROOT/nix/modules/profiles/converged.nix"
+@test "the node image carries the roles file only for a profile that sets a role" {
+  grep -q 'hps.roles = "CNH"' "$ROOT/nix/modules/profiles/container-host.nix"
+  grep -q 'hps.roles = "BLD"' "$ROOT/nix/modules/profiles/builder.nix"
   grep -q '"hps/roles"' "$ROOT/nix/modules/hps-common.nix"
   ! grep -q 'hps.roles =' "$ROOT/nix/modules/hps-node.nix"
 }

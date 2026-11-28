@@ -1,5 +1,7 @@
-# hps-monitor.nix - resource monitoring on every node image (node-base,
-# node-converged; not the audit image). See docs/MONITORING.md.
+# hps-monitor.nix - resource monitoring on every node image (node-cnh,
+# node-builder; not the audit image). See docs/MONITORING.md. The storage and
+# compute checks (zpool, zpool_io, zpool_cap, vms) are the node bundle's on a
+# starter node (node-manager/bundle/role); no image built from this tree has those roles.
 #
 # The ctrl-exec nagios-check agent script (from the pinned ctrl-exec-plugins
 # input) is allowlisted as the node script `nagios-check`. The IPS decides what
@@ -58,16 +60,10 @@ let
       (usagePlugin "check_fs" "")
       (usagePlugin "check_swap_use" "")
     ]
-    ++ lib.optional isStorage (usagePlugin "check_zpool_io"
-      "--replace-fail 'HPS_ZPOOL:-zpool}' 'HPS_ZPOOL:-${config.boot.zfs.package}/bin/zpool}'")
-    ++ lib.optional isCompute (usagePlugin "check_vms"
-      "--replace-fail 'HPS_VIRSH:-virsh}' 'HPS_VIRSH:-${config.virtualisation.libvirtd.package}/bin/virsh}'")
     ++ lib.optional hasOsvc (usagePlugin "check_osvc_hb"
       "--replace-fail 'HPS_OM:-om}' 'HPS_OM:-${pkgs.om3}/bin/om}'")
   );
 
-  isStorage = lib.hasInfix "SCH" config.hps.roles;
-  isCompute = lib.hasInfix "TCH" config.hps.roles;
   # om3 runs here (hps-opensvc.nix sets this): the osvc_hb check
   hasOsvc = config.hps.monitor.osvc;
   isCnh = lib.hasInfix "CNH" config.hps.roles;
@@ -115,17 +111,7 @@ let
     "diskio = check_diskio"
   ]
   ++ diskLines
-  ++ lib.optional hasOsvc "osvc_hb = check_osvc_hb"
-  ++ lib.optionals isStorage [
-    # check_disk with no path finds no disk on a RAM-booted node ("No disks
-    # were found", UNKNOWN on the lab DL360); pool health is check_zpool's,
-    # pool capacity check_zpool -m cap's
-    "zpool = check_zpool"
-    "zpool_io = check_zpool_io"
-    # how full each pool is (zpool list capacity), health aside
-    "zpool_cap = check_zpool -m cap ${diskThresholds}"
-  ]
-  ++ lib.optional isCompute "vms = check_vms") + "\n";
+  ++ lib.optional hasOsvc "osvc_hb = check_osvc_hb") + "\n";
 in
 {
   options.hps.monitor.osvc = lib.mkOption {

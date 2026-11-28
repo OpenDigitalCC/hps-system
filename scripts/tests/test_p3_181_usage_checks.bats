@@ -395,38 +395,30 @@ EOT
 
 # ---- hps-monitor.nix wiring ------------------------------------------------
 
-@test "wiring: cpu, net, diskio on every node; zpool_io on storage nodes; vms on compute nodes" {
+@test "wiring: cpu, net, diskio on every image; the storage and compute checks are the node bundle's" {
   grep -qF '"cpu = check_cpu"' "$MOD"
   grep -qF '"net = check_net"' "$MOD"
   grep -qF '"diskio = check_diskio"' "$MOD"
-  run awk '/lib.optionals isStorage \[/ {f=1} f && /"zpool_io = check_zpool_io"/ {print "storage"} f && /^  \]/ {f=0}' "$MOD"
-  [ "$output" = storage ]
-  grep -qF '++ lib.optional isCompute "vms = check_vms")' "$MOD"
-  grep -qF 'isCompute = lib.hasInfix "TCH" config.hps.roles;' "$MOD"
-  # the every-node checks sit before the storage block, not inside it
-  run awk '/"diskio = check_diskio"/ {d=NR} /lib.optionals isStorage/ {s=NR} END {print (d && s && d < s) ? "before" : "bad"}' "$MOD"
-  [ "$output" = before ]
+  run grep -qE 'isStorage|isCompute|check_zpool_io|check_vms' "$MOD"
+  [ "$status" -ne 0 ]
+  grep -qF 'role_is SCH && plugs="$plugs check_zpool check_zpool_io"' "$ROOT/node-manager/bundle/role"
+  grep -qF 'role_is TCH && plugs="$plugs check_vms"' "$ROOT/node-manager/bundle/role"
 }
 
-@test "wiring: the plugins are installed from node-manager with a tool PATH and absolute zpool/virsh paths" {
+@test "wiring: the plugins are installed from node-manager with a tool PATH" {
   grep -qF 'pluginSrcDir = ../../node-manager/nixos-26/plugins;' "$MOD"
   grep -qF 'lib.makeBinPath [ pkgs.coreutils pkgs.gawk pkgs.jq ]' "$MOD"
   grep -qF -e "--replace-fail '# @HPS_PATH@'" "$MOD"
   local p
-  for p in check_cpu check_net check_diskio check_zpool_io check_vms check_swap_use check_osvc_hb; do
+  for p in check_cpu check_net check_diskio check_swap_use check_osvc_hb; do
     grep -qF "\"$p\"" "$MOD"
     [ -f "$P/$p" ]
   done
-  grep -qF "HPS_ZPOOL:-\${config.boot.zfs.package}/bin/zpool}" "$MOD"
-  grep -qF "HPS_VIRSH:-\${config.virtualisation.libvirtd.package}/bin/virsh}" "$MOD"
+  [ -f "$P/check_zpool_io" ]
+  [ -f "$P/check_vms" ]
   grep -qF 'ZPOOL=${HPS_ZPOOL:-zpool}' "$P/check_zpool_io"
   grep -qF 'VIRSH=${HPS_VIRSH:-virsh}' "$P/check_vms"
   grep -qF '${usagePlugins}' "$MOD"
-}
-
-@test "wiring: the compute profile enables libvirtd, which is where virsh comes from" {
-  grep -q 'virtualisation.libvirtd = {' "$ROOT/nix/modules/profiles/compute.nix"
-  grep -q 'enable = true;' "$ROOT/nix/modules/profiles/compute.nix"
 }
 
 @test "docs: MONITORING.md lists every usage check and the label scheme" {

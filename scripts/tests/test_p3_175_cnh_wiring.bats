@@ -77,7 +77,7 @@ nix_code() {
 
 @test "the flake builds node-cnh from the profile and build.sh publishes it by default" {
   grep -qF 'node-cnh = [ ./nix/modules/profiles/container-host.nix ];' "$ROOT/flake.nix"
-  grep -qE '^PROFILES="audit node-base node-converged node-cnh( [a-z-]+)*"$' "$ROOT/nix/build.sh"
+  grep -qE '^PROFILES="audit node-cnh( [a-z-]+)*"$' "$ROOT/nix/build.sh"
 }
 
 @test "host profile CONTAINER_HOST boots image node-cnh" {

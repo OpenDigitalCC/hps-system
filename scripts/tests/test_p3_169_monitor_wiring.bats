@@ -32,7 +32,8 @@ teardown() {
   grep -q './hps-monitor.nix' "$ROOT/nix/modules/hps-node.nix"
   run ! grep -q 'hps-monitor' "$ROOT/nix/modules/hps-audit.nix"
   run ! grep -q 'hps-monitor' "$ROOT/nix/modules/hps-ctrl-exec.nix"
-  grep -q '../hps-node.nix' "$ROOT/nix/modules/profiles/converged.nix"
+  grep -q '../hps-node.nix' "$ROOT/nix/modules/profiles/container-host.nix"
+  grep -q '../hps-node.nix' "$ROOT/nix/modules/profiles/builder.nix"
 }
 
 @test "nagios-check is allowlisted under profile node, read-only, with no input option" {
@@ -79,8 +80,10 @@ teardown() {
   grep -qx '  hps.monitor.osvc = true;' "$ROOT/nix/modules/hps-opensvc.nix"
   grep -qF 'pkgs.jq' "$MOD"
   run ! grep -q '"disk = check_disk' "$MOD"
-  grep -qF '"zpool = check_zpool"' "$MOD"
-  grep -qF 'isStorage = lib.hasInfix "SCH" config.hps.roles;' "$MOD"
+  # the storage and compute checks are the node bundle's (node-manager/bundle/role); no image carries them
+  run grep -qE 'isStorage|isCompute|"zpool = check_zpool"|check_vms' "$MOD"
+  [ "$status" -ne 0 ]
+  grep -qF 'zpool = check_zpool' "$ROOT/node-manager/bundle/role"
 }
 
 @test "the plugin names in checks.conf match the nagios-check name rule" {
