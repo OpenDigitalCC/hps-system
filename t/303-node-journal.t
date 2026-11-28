@@ -13,6 +13,7 @@ use lib "$Bin/../lib/perl", "$Bin/lib";
 use StorageFixture;
 use HPS::Node;
 use HPS::Keysafe;
+use HPS::Log;
 
 my $mac = $StorageFixture::MAC;
 
@@ -71,6 +72,39 @@ for my $bad (0, 501, 1000, -1, 'x', '1.5', '', '5 ', '0x10') {
 {
     my ($n) = node();
     is(kind_of(sub { $n->journal() }), 'usage', 'no unit is usage');
+}
+
+# --- redaction: the rule of hps-log (HPS::Log::is_secret), applied on the IPS to every line
+{
+    my $hex  = 'ab' x 32;
+    my $raw  = join "\n", 'Started libvirt-guests.service.', "pool key $hex loaded", 'api_key=abc in env',
+        'hpsop_Abcdef123456 used', '-----BEGIN OPENSSH PRIVATE KEY-----', 'Key type asymmetric registered',
+        'monkeys and keys are fine', 'last line without newline';
+    my ($n, $f) = node(ce => { out => { 'node-journal' => "$raw" } });
+    my $r = $n->journal(unit => 'libvirtd');
+    my @l = split /\n/, $r->{stdout};
+    is($l[0], 'Started libvirt-guests.service.', 'a plain line is kept');
+    is_deeply([ @l[1 .. 5] ], [ ('[redacted]') x 5 ], 'hex digits, a secret name, a token, a PEM marker, a wide kernel line are hidden');
+    is($l[6], 'monkeys and keys are fine', 'words that only contain "key" are kept');
+    is($l[7], 'last line without newline', 'the last line is kept');
+    unlike($r->{stdout}, qr/\Q$hex\E|api_key|hpsop_|BEGIN/, 'no hidden text is in the output');
+    is($r->{redacted}, 5, 'the count of hidden lines is returned');
+    is($r->{stdout} =~ /\n\z/ ? 1 : 0, 0, 'a missing final newline stays missing');
+}
+{
+    my $hex = 'cd' x 32;
+    my ($n) = node(ce => { rc => { 'node-journal' => 1 }, err => { 'node-journal' => "journalctl: password $hex\nplain error\n" }, out => { 'node-journal' => '' } });
+    my $r = $n->journal(unit => 'libvirtd');
+    is($r->{stderr}, "[redacted]\nplain error\n", 'stderr passes the same rule');
+}
+{
+    my $fn = \&HPS::Log::is_secret;
+    my ($n) = node(ce => { out => { 'node-journal' => "x\n" } });
+    my $called = 0;
+    no warnings 'redefine';
+    local *HPS::Log::is_secret = sub { $called++; $fn->(@_) };
+    $n->journal(unit => 'libvirtd');
+    ok($called, 'the rule is the function of HPS::Log, not a second copy');
 }
 
 # --- the node script's failure and a missing script
@@ -135,6 +169,17 @@ for my $bad (0, 501, 1000, -1, 'x', '1.5', '', '5 ', '0x10') {
     my $j = decode_json($out);
     is($j->{unit}, 'libvirtd', 'CLI --json: unit');
     is_deeply($j->{lines}, ['node says hi'], 'CLI --json: lines');
+    {
+        my $hex = 'ef' x 32;
+        local $ENV{FAKE_JOURNAL_OUT} = "fine line\nkey $hex here\nsecret=1";
+        ($rc, $out) = $cli->('journal', 'sch-001', 'libvirtd');
+        is($out, "fine line\n[redacted]\n[redacted]\n", 'CLI text: hidden lines print as [redacted]');
+        ($rc, $out) = $cli->('journal', 'sch-001', 'libvirtd', '--json');
+        $j = decode_json($out);
+        is_deeply($j->{lines}, ['fine line', '[redacted]', '[redacted]'], 'CLI --json: hidden lines are [redacted]');
+        is($j->{redacted}, 2, 'CLI --json: the count');
+        unlike($out, qr/\Q$hex\E/, 'CLI --json: the digits are not in the output');
+    }
     local $ENV{FAKE_NODE_EXIT} = 1;
     ($rc) = $cli->('journal', 'sch-001', 'libvirtd');
     is($rc, 1, 'CLI: the node script failing is exit 1');

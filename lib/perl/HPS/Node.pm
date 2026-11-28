@@ -28,6 +28,7 @@ use HPS::Jobs ();
 use HPS::Registry;
 use HPS::Storage;
 use HPS::ClusterConfig ();
+use HPS::Log ();
 use HPS::Vxlan ();
 use HPS::Workload::List ();
 
@@ -493,7 +494,8 @@ sub confinement ($self) {
 # starting with "-" (the node script takes a leading "-" as an option). The node script has no unit
 # allowlist (any unit of the host's journal); it adds ".service" to a bare name itself. --lines is the
 # node script's own bound, 1 to 500 (JOURNAL_MAX_LINES); without it the node's default (200) applies.
-# Returns {rc, stdout, stderr, unit, absent}; absent is true when the host's image has no node-journal.
+# Returns {rc, stdout, stderr, unit, absent, redacted}; absent is true when the host's image has no
+# node-journal; redacted counts the lines shown as "[redacted]" (stdout and stderr).
 use constant JOURNAL_MAX_LINES => 500;
 sub journal ($self, %a) {
     my $unit = $a{unit};
@@ -512,7 +514,26 @@ sub journal ($self, %a) {
     my $err = $r->{stderr} // '';
     my $out = $r->{stdout} // '';
     my $absent = ($r->{rc} && !length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
-    return { rc => $r->{rc}, stdout => $out, stderr => $err, unit => $unit, absent => $absent };
+    # The same rule hps-log applies (HPS::Log::is_secret, docs/LOGGING.md "Redaction"), here on the
+    # IPS, so it holds whatever image runs node-journal: a line that may carry a secret is printed as
+    # "[redacted]". The absent test above reads the unredacted stderr; nothing returned is unredacted.
+    my $hidden = 0;
+    $out = _redact_lines($out, \$hidden);
+    $err = _redact_lines($err, \$hidden);
+    return { rc => $r->{rc}, stdout => $out, stderr => $err, unit => $unit, absent => $absent, redacted => $hidden };
+}
+
+# _redact_lines($text, \$count): $text with each line HPS::Log::is_secret flags replaced by
+# "[redacted]" (its newline kept); $count grows by the lines replaced.
+sub _redact_lines ($text, $count) {
+    return $text unless defined $text && length $text;
+    my @out;
+    for my $l (split /^/, $text) {
+        my ($body, $nl) = $l =~ /\A(.*?)(\n?)\z/s;
+        if (HPS::Log::is_secret($body)) { $$count++; push @out, "[redacted]$nl" }
+        else { push @out, $l }
+    }
+    return join '', @out;
 }
 
 # resources(): the node's read-only host-resources (the host reserve and what

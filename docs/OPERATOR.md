@@ -416,7 +416,8 @@ hps-op --cred FILE hps-node resources sch-001
 ```
 
 `hps-node journal <host> <unit>` is read-only too and open through the gate; a unit name with dots and
-dashes (`libvirt-guests.service`) is a plain token, a path or a shell character is refused there:
+dashes (`libvirt-guests.service`) is a plain token, a path or a shell character is refused there. Every
+line it prints passes the redaction `hps-log` applies (`docs/LOGGING.md`, "Redaction"), on the IPS:
 
 ```
 hps-op --cred FILE hps-node journal tch-004 libvirt-guests.service --lines 50

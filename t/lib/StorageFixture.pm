@@ -69,7 +69,8 @@ our $MAC2 = '525400000002';
 # {results:[{exit, stdout, stderr}]}. It appends its arguments to $SHIM_DIR/args
 # and keeps stdin of --input calls in $SHIM_DIR/stdin.<pid>. Environment:
 # FAKE_NODE_EXIT (the script's exit, default 0), FAKE_NODE_STDERR (its stderr,
-# default "node complains"), FAKE_RUN_RC (hps-run itself fails with that status
+# default "node complains"), FAKE_JOURNAL_OUT (the stdout of node-journal,
+# default "node says hi"), FAKE_RUN_RC (hps-run itself fails with that status
 # and no JSON, as when no agent is registered).
 sub write_hps_run_shim {
     my ($path) = @_;
@@ -93,6 +94,7 @@ case "$2" in
   storage-io-measure) out=$'IOREAD ata-SSD1 600\nIOPOOL '"${3}"' 321 0.50 2.50
 IOMETHOD random-fsync' ;;
   storage-pool-create) out="IODISK ata-SSD1 600 450 0.40 1.00" ;;
+  node-journal) out="${FAKE_JOURNAL_OUT-node says hi}" ;;
   *) out="node says hi" ;;
 esac
 jq -n --argjson e "${FAKE_NODE_EXIT:-0}" --arg o "$out

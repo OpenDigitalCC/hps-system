@@ -12,6 +12,13 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-node journal hides key-like text (2026-11-28)
+
+- **Changed** `hps-node journal`: every line it prints, in text and in `--json`, now passes the redaction `hps-log` applies
+  (`HPS::Log::is_secret`: a secret-like word, a PEM marker, an operator token or 64 hex digits), and a line it hides prints
+  as `[redacted]`. The rule is applied on the IPS, so it holds whatever image runs `node-journal`. `--json` gains `redacted`,
+  the count of lines hidden. The verb stays open to any unit name. `docs/LOGGING.md`, "Redaction".
+
 ## Workload documentation: where a guest's address comes from (2026-11-28)
 
 - **Documented** that HPS takes a guest's address from the DHCP lease only and reads no console line for it, and that the

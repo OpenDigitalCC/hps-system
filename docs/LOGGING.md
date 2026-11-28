@@ -403,7 +403,9 @@ digits in a row (a raw key). `--grep` matches after redaction, so it cannot be
 used to probe a withheld line. A redacted line has level info, so `--min-level`
 never shows one; an `attention` problem with a withheld text shows
 `[redacted]`. The rule is deliberately wide: kernel lines such as "Key type
-asymmetric registered" are withheld too.
+asymmetric registered" are withheld too. `hps-node journal` applies the same
+function (`HPS::Log::is_secret`) to every line it prints, in text and in `--json`,
+on the IPS.
 
 # Watching
 

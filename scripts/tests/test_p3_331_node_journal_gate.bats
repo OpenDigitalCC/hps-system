@@ -50,3 +50,12 @@ gate() {
   grep -q 'hps-node journal' "$ROOT/docs/QUICKREF.md"
   grep -q 'journal' "$ROOT/docs/OPERATOR.md"
 }
+
+@test "the verb's output passes the hps-log redaction, applied on the IPS, and the docs say so" {
+  grep -q 'is_secret' "$ROOT/lib/perl/HPS/Node.pm"
+  grep -q 'redacted' "$ROOT/docs/QUICKREF.md"
+  grep -q 'Redaction' "$ROOT/docs/OPERATOR.md"
+  # no second rule set: Node.pm calls the function of HPS::Log and carries no hex or PEM pattern of its own
+  run grep -q '0-9A-Fa-f' "$ROOT/lib/perl/HPS/Node.pm"
+  [ "$status" -ne 0 ]
+}
