@@ -73,6 +73,25 @@ served at once.
   `$HPS_AUDIT_LOCK`) so two requests cannot take the last slot. Each admission
   is logged at info (`audit admitted: ...`); a wait is logged at debug.
 
+## What the audit records
+
+The audit image is read-only: it reads the machine and writes nothing to any
+disk. It reports the CPU, memory, NUMA layout, PCI devices, storage controller
+mode, block devices by `by-id` name with their serial numbers, the filesystems
+and pools already on them, every NIC (MAC, interface name, driver, speed), the
+DMI tables (including the system serial) and the identity of the BMC. The IPS
+stores the document as the host key `audit` (`docs/REGISTRY-KEYS.md`) of the host
+entry, which is keyed on the MAC. A new audit replaces the stored one, and
+`hps-onboard forget` removes it with the host entry. `hps-onboard show <mac>`
+prints it.
+
+For each storage controller the audit reports its mode, and the IPS derives a
+verdict: `HBA` (disks are presented plainly), `RAID` (the controller is in RAID
+mode and shows a logical volume) or `UNKNOWN`. HPS builds redundancy above plain
+disks and does not configure hardware RAID, so a controller in RAID mode is
+reported as not acceptable. A drive that a controller hides is not seen by the
+audit and cannot be used.
+
 ## Firmware layer (audit image)
 
 The audit image needs the whole linux-firmware set (owner ruling: full

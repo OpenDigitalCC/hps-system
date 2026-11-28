@@ -134,6 +134,10 @@ which cannot read the root-only keysafe, so `issue` and `revoke` also rewrite
 0640); the keysafe is the record and `hps-operator export` rebuilds the file
 from it. A revoked credential is refused from the next call.
 
+There is one kind of credential. Every credential of a cluster may run every
+`ips-admin` tool of that cluster; a credential is not scoped to a tenant, a
+project or a set of verbs.
+
 `issue` prints a credential file to keep, mode 0600, on the operator's machine:
 
 ```
@@ -209,6 +213,17 @@ printf '%s\n' 'om3 5/5 beating, checked by hand' | hps-op --cred FILE --input hp
 
 A credential file readable by group or others, a plain `http://` URL, or a
 credential without a certificate (and no `--ca`) is refused.
+
+## A read-only browser view
+
+`hps-browser` is a separate component with its own README: a live web view of
+every cluster it is given. It shows whether each IPS is reachable, its last good
+poll and its self-check, a tile for each machine the IPS has detected and a detail
+panel for one machine. It reads only through each IPS's operator API, by running
+`hps-op` with that cluster's credential and calling read verbs of the `ips-admin`
+tools, so it holds no state the IPS does not have and changes nothing. It has no
+operator login: it listens on `127.0.0.1` unless its configuration says
+`lan_without_login`.
 
 ## Storage and workloads through the operator API
 
@@ -301,6 +316,15 @@ mounted disk, a disk with a holder or a member of an imported pool is refused
 even with `--wipe`. Run `--dry-run` first: it prints the node calls and
 changes nothing. A long `create` returns its output within the IPS agent's read
 timeout (`ips_admin_read_timeout`, default 900 s).
+
+Every pool carries one encrypted dataset, `<pool>/enc`: ZFS native encryption
+(`aes-256-gcm`) with a raw 32-byte key from the keysafe, and every guest disk is a
+zvol under it, so a pool cannot be created without encryption. The pool layout and
+the dataset names stay visible. `--wipe` clears the ZFS label and the filesystem
+signatures of the named disks (`zpool labelclear`, `wipefs`); that is metadata only
+and does not erase the data. `destroy` and `hps-onboard forget` leave the key in the
+keysafe, a pool created again on the same host reuses it, and `hps-storage <host>
+forget-key` is the only command that deletes it (ADR 0005).
 
 ### Suspending a workload across a host reboot
 

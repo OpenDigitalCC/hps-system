@@ -184,6 +184,13 @@ the provider priority and the origin of an abuild-made apk.
 `verify` and `list` cover Alpine as they do NixOS. `--only starter` is refused (the starter is made
 from the repository); `--only repository` is the same as no `--only`.
 
+## What a starter node needs
+
+A node runs from RAM, so its memory holds the starter, the bundle and the packages
+of its role as well as the work it does. Measured on nested nodes, the base plus the
+applications of a role took about 2,200 MiB on NixOS and about 840 MiB on Alpine.
+The footprint of the IPS container itself has not been measured.
+
 ## Booting a host from the starter
 
 Assign the host the profile `STARTER` and no pin, from a held host:

@@ -158,6 +158,8 @@ The usual sequence, with placeholders:
 
 Where to read more:
 
+- `docs/FEATURES.md` – what HPS does, feature by feature, with the status of
+  each and a link to the page that explains how.
 - `docs/LOGGING.md` – where every IPS service and every node logs.
 - `docs/BOOT-RELIABILITY.md` – why a node can miss its one PXE pass and the three
   layers against it: the boot-services gate, the boot-stalled watch and reset,

@@ -731,6 +731,7 @@ Needs a BMC driver
 
 # Further reading
 
+- `docs/FEATURES.md` – what HPS does and the status of each feature.
 - `docs/OPERATOR.md` – operator access, credentials and the API.
 - `docs/WORKLOADS.md` – the definition, limits, suspend and resume, workload
   classes, drain and undrain.
