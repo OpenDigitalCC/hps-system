@@ -953,6 +953,14 @@ autostart job is queued: by then `undrain` has started every guest it handled
 without a drain, on a host whose guests are recorded `running`, is a restart like
 any other: the guests are started when the host pairs.
 
+The host may also be powered off with its guests left running: the node's
+shutdown unit stops them in order, and they come back by autostart after the
+host has paired and its storage is up, because they stay recorded `running`.
+This was run on the physical DL360 on 28 November 2026 in both directions of
+image: power-off on the pinned image with eleven guests took 137 s, power-off on
+the starter with eleven guests took 103 s, and autostart started 11 of 11 both
+times. The runsheet above stays the conservative procedure.
+
 **The cluster key.** `workload_autostart` is `on` (the default) or `off`
 (`docs/CLUSTER-CONFIG.md`). A value that is neither is logged (a warning event,
 kind `workload`, subject `autostart`, state `bad-setting`) and `on` is used. It

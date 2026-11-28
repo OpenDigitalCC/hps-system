@@ -345,6 +345,14 @@ still carries the host key `drain` or `workload_autostart` is `off`. The `drain`
 `power-off`, `undrain` runsheet above is therefore not raced: the mark is there until
 `undrain`, and the guests it stopped are recorded `stopped` or `suspended`.
 
+The host may also be powered off with its guests left running: the node's
+shutdown unit stops them in order, and they come back by autostart after the
+host has paired and its storage is up, because they stay recorded `running`.
+This was run on the physical DL360 on 28 November 2026 in both directions of
+image: power-off on the pinned image with eleven guests took 137 s, power-off on
+the starter with eleven guests took 103 s, and autostart started 11 of 11 both
+times. The `drain` runsheet stays the conservative procedure.
+
 What the pool sees: nothing in the boot of the starter creates, wipes or imports a
 pool. `hps-storage up` after pairing imports it (never with `-f`, never creating)
 and unlocks it with the key from the IPS, as it does after a pinned boot. The ZFS

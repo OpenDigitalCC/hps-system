@@ -176,11 +176,6 @@ Where to read more:
 - `CHANGELOG.md` – the phase 1 span, and `.nonfunctional-report.md` for the
   state of the trial against the eight audit dimensions.
 
-## Performance
-
-To install a new storage node on a virtual machine, using a commodity home PC takes about 7 minutes and 3 key-presses.
-
-
 # Getting started
 
 You need hardware and the IPS. Nodes boot into RAM from the IPS (NixOS 26.05 images built with `nix/build.sh`, or the stock NixOS 26.05 or Alpine 3.24 starter with the node bundle, `docs/STARTER.md`), so a node needs no installed operating system.
