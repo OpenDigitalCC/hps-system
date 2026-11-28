@@ -26,10 +26,10 @@ Autonomy
 : HPS runs without external parties, on any hardware, and takes on nothing that locks an installation down: no vendor service, no vendor key, no hardware feature that only some machines have.
 
 Stateless nodes
-: Nodes run from RAM and hold no system state. Data lives on the storage hosts, and hardware is added or replaced without installing anything on it.
+: Cluster nodes run from RAM and hold no system state: a thin host boots straight into RAM, and a disk-bearing host runs its cluster role the same way, in a virtual machine above a small bootstrap layer. Data lives on the storage hosts, and hardware is added or replaced without installing a cluster system on it.
 
 Cold start
-: A cluster can always start from cold from its disk-bearing hosts, which hold what is needed to boot and to start the boot server.
+: A cluster can always start from cold from its disk-bearing hosts: each carries a small bootstrap layer that boots without help and starts the boot server.
 
 One boot server
 : The cluster is run by one boot server. Every machine is checked before it joins: none joins unchecked.
@@ -202,7 +202,7 @@ Where to read more:
 
 # Getting started
 
-You need hardware and the IPS. Nodes boot into RAM from the IPS (NixOS 26.05 images built with `nix/build.sh`, or the stock NixOS 26.05 or Alpine 3.24 starter with the node bundle, `docs/STARTER.md`), so a node needs no installed operating system.
+You need hardware and the IPS. Nodes boot into RAM from the IPS (NixOS 26.05 images built with `nix/build.sh`, or the stock NixOS 26.05 or Alpine 3.24 starter with the node bundle, `docs/STARTER.md`), so a cluster node needs no installed cluster operating system. Disk-bearing hosts are planned to carry a small bootstrap layer, deployed by the boot server, that starts the boot server and the cluster role as a virtual machine (`docs/FEATURES.md`).
 
 ## Hardware requirements
 
@@ -213,7 +213,7 @@ You need hardware and the IPS. Nodes boot into RAM from the IPS (NixOS 26.05 ima
 
 ### Nodes
 
-- Boot from the network (UEFI PXE); disk-bearing hosts are planned to boot themselves (`docs/FEATURES.md`)
+- Boot from the network (UEFI PXE); disk-bearing hosts are planned to try the network first and fall back to a small bootstrap layer on a local disk (`docs/FEATURES.md`)
 - RAM for the node image and its workload; a storage node also needs data disks, named by `by-id` path
 
 

@@ -27,9 +27,11 @@ not applicable by design
 HPS (the Host Provisioning System, a working title) is an open-source platform
 that provisions hosts over the network and runs virtual machines on them. One
 boot server, the IPS, answers a machine's network boot and holds everything the
-machine needs. Machines boot into RAM from it and pair with it, so a node has no
-operating system installed on a disk. Storage hosts hold the disks and export
-mirrored storage over iSCSI. Compute hosts run guests on that storage. Other roles
+machine needs. Machines boot into RAM from it and pair with it, so a cluster node
+has no cluster operating system installed on a disk; disk-bearing hosts are
+planned to carry a small bootstrap layer and run their cluster role as a virtual
+machine above it. Storage hosts hold the disks and export mirrored storage over
+iSCSI. Compute hosts run guests on that storage. Other roles
 are the container host, the image builder and the disaster recovery host. A
 cluster is managed only through its own IPS, and an IPS can itself run as a guest
 of another cluster, so clusters nest. HPS is released as alpha, and is licensed
@@ -55,14 +57,16 @@ Autonomy
   [Licence and open source](#licence-and-open-source).
 
 Stateless nodes
-: Mechanism: implemented. See
-  [Image to disk or RAM root](#image-to-disk-or-ram-root) and
-  [Stateless hosts](#stateless-hosts).
+: Mechanism: implemented for thin hosts, planned for disk hosts in the two-layer
+  form (a bootstrap layer and a cluster VM). See
+  [Image to disk or RAM root](#image-to-disk-or-ram-root),
+  [Stateless hosts](#stateless-hosts) and
+  [Cluster role on disk hosts](#cluster-role-on-disk-hosts).
 
 Cold start
 : Mechanism: partial. A node boots from the IPS alone, but the
-  IPS is a single container on a seed host, so a cold start needs it. Storage
-  hosts and the disaster recovery host starting the IPS themselves is planned. See
+  IPS is a single container on a seed host, so a cold start needs it. A small
+  bootstrap layer on each disk-bearing host starting the IPS is planned. See
   [Cold start](#cold-start).
 
 One boot server
@@ -182,15 +186,17 @@ them is HTTP. See [iPXE served by the IPS](IPXE.md#what-is-built).
 
 ### Image to disk or RAM root
 
-Status: implemented. The node root is in RAM and nothing persists on the node; a
-node is rebuilt by rebooting it. Deploying an image onto a disk is not part of the
-model. See [The bundle](BUNDLE.md#the-bundle).
+Status: implemented for cluster nodes. The node root is in RAM and nothing
+persists on the node; a node is rebuilt by rebooting it. Planned: the bootstrap
+layer of a disk host is the one image deployed to a disk, by the IPS. See
+[The bundle](BUNDLE.md#the-bundle).
 
 ### OS coverage
 
 Status: implemented. NixOS 26.05 and Alpine 3.24, both as an unmodified
 distribution starter plus a package repository held on the IPS. Alpine has been
-shown on nested nodes, not on a physical machine. See
+shown on nested nodes, not on a physical machine. The planned bootstrap layer of a
+disk host is not a node system and has no node adapter. See
 [Stock starter and package repository](STARTER.md) and [Alpine](STARTER.md#alpine).
 
 ### RAID configuration
@@ -383,7 +389,7 @@ argument or a file on the node. See [Keys](adr/0005-storage-role-driver.md#keys)
 
 Status: planned. The boot server is the single trust root and holds the keys
 itself. Planned: Tang key servers advertised on the LAN, with Clevis wrapping the
-key of the boot server's state volume under a threshold policy.
+key of the boot server's state under a threshold policy.
 
 ### Per-tenant keys
 
@@ -401,7 +407,7 @@ Planned: key deletion tied to the key store and to decommissioning (see
 
 Status: partial. Keys are root-only files (directory 0700, files 0600) on the boot
 server, not encrypted at rest. Planned: the key store sits on the boot server's
-state volume, which the network keys protect. See
+state, which the network keys protect. See
 [Trust boundaries](SECURITY.md#trust-boundaries).
 
 ### Backup encryption
@@ -612,7 +618,8 @@ Status: implemented. Free software with no licence key. See
 Status: planned. The control plane is the IPS (DHCP, TFTP, HTTP and DNS for the
 boot, the registry, the key store, the dispatcher and the operator API). There is
 one IPS on one host. Planned: the boot server runs as a single OpenSVC service on
-any host with a disk, and one that is not running is spawned.
+the bootstrap layer of a disk host, its state replicated between disk hosts, and
+one that is not running is spawned.
 
 ### Without the boot server
 
@@ -644,23 +651,32 @@ for example by revoking its access on the storage side.
 ### Self-booting disk hosts
 
 Status: planned. Storage hosts and the disaster recovery host cannot boot without
-the IPS. Planned: each carries a small local boot medium holding the starter, the
-bundle and the IPS image, and starts the IPS itself.
+the IPS. Planned: each carries a small bootstrap layer on a local boot disk,
+deployed and kept current by the IPS, and tries the network boot first.
+
+### Cluster role on disk hosts
+
+Status: planned. A disk host runs its cluster role only as the planned virtual
+machine on the bootstrap layer, booting the stock starter from the IPS with the data
+disks handed to it.
 
 ### Cold start
 
 Status: partial. A node boots from the IPS alone with no outside connection, and
 its pool, exports and guests are brought back by the IPS from the registry. The
 IPS must be running first, so a cold start of a whole cluster depends on the one
-IPS being started. Planned: a lone disk-bearing host starts the IPS after a wait, and when two
-instances meet, the one with the newer state keeps running. See
+IPS being started. Planned: a disk host starts the IPS from its bootstrap layer,
+a lone one after a wait, and when two instances meet, the one with the newer state
+keeps running. See
 [Cold start](BUNDLE.md#cold-start).
 
 ### Stateless hosts
 
-Status: implemented. Compute hosts hold no disk; guest disks live on the storage
-hosts and reach any compute host over iSCSI, so a host is replaced without
-migrating disks. See [Storage and compute](BUNDLE.md#storage-and-compute).
+Status: implemented for compute hosts, planned for disk hosts. Compute hosts hold
+no disk; guest disks live on the storage hosts and reach any compute host over
+iSCSI, so a host is replaced without migrating disks. Planned: a disk host's
+cluster role is stateless too, in a virtual machine, and only the pools persist.
+See [Storage and compute](BUNDLE.md#storage-and-compute).
 
 ### Expansion without disks
 
@@ -676,6 +692,15 @@ the pools and the IPS state are sent to the disaster recovery host on a schedule
 
 ### Disaster recovery host
 
-Status: planned. Planned: a hardened node receives raw encrypted snapshots and
-carries a complete bootable copy of the IPS, so that the IPS and then every host
-can be rebuilt from it.
+Status: planned. Planned: a hardened disk host with the same bootstrap layer
+receives raw encrypted snapshots and carries a complete copy of the IPS and its
+state, and runs the boot server only in a rebuild started by a person, so that the
+IPS and then every host can be rebuilt from it.
+
+### Compact and scaled deployment
+
+Status: partial. A host with both storage and compute roles exists today as the
+pinned converged profile, and a storage node and a compute node run side by side.
+Planned: compact mode, where a disk host's cluster VM carries storage and compute
+with tenant guests nested inside it, and scaled mode, where thin compute hosts are
+added and disk hosts are dedicated to storage and the IPS.
