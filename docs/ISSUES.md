@@ -50,7 +50,7 @@ sequence from 001 each day).
 | --- | --- |
 | `id` | `20261112-001` |
 | `key` | `<kind>:<value>:<value>...`, the values of the kind's key fields in order, e.g. `mirror-leg:tch-002:probe-tch-002-root` |
-| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, `guest-not-running`, or any kind a marker names |
+| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, or any kind a marker names |
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
@@ -152,6 +152,11 @@ Shipped:
 | `om: ... end a send error period for node <peer>...` | resolve `om3-hb` of that host and peer, `settle=30` |
 | `marker guest-paused warning host,guest` | a node marker of that kind, keyed by host and guest |
 | (`from=ips`, `each=1`) `hps-monitor: host=<h> check=vms state=WARNING ... \| ... <vm>_paused_ioerror=1` | open `guest-paused` keyed by host and guest (one per label of the line), warning; the reason is a field. Healed and resolved by state below, never by a rule |
+| (`from=ips`) `HPS-ALERT ... state=unreachable hps-monitor: host=<h> state=UNREACHABLE ...`, the second within 900 s | open `unreachable` keyed by host, warning |
+| (`from=ips`) `hps-monitor: host=<h> checks=<n> worst=...` (the summary line of a host that answered), or `HPS-EVENT ... state=stopped hps-monitor: host=<h> state=STOPPED ...` | resolve `unreachable` of that host; the summary line also resolves `pair-failed` |
+| (`from=ips`) `HPS-ALERT ... state=pair-failed hps-monitor: host=<h> state=PAIR_FAILED ...` | open `pair-failed` keyed by host, urgent |
+| (`from=ips`) `hps-monitor: host=<h> check=disk_<name> state=WARNING` / `CRITICAL` (not `disk_root`) | open `disk-usage` keyed by host and `check`, warning / urgent |
+| (`from=ips`) `... check=disk_<name> state=OK` | resolve `disk-usage` of that host and check |
 
 The kernel's `md/raid1:mdN: Disk failure on <dev>` is not a rule: the mdadm
 monitor's marker reports the same failure by mirror name, and an issue keyed by
@@ -197,6 +202,36 @@ the end line only (a storage-path issue that resolves still makes its mirror-leg
 issues due at once, below); `zfs-pool` resolves by state already (hps-monitor's
 OK line, or its last vdev healed); `mirror-leg` and `zfs-vdev` are healed by
 reading state (`mirror-status`, `storage-vdev-online`).
+
+## Host states and disk checks: unreachable, pair-failed, disk-usage
+
+hps-monitor's own results (`docs/MONITORING.md`) open three more kinds, from the
+IPS's `ips/hps/` file only, none healed (a human or the node's own recovery
+ends them):
+
+`unreachable`
+:   A host that does not answer is logged once when it first fails and then once
+    every 600 s. The second line within 900 s opens the issue (warning, keyed by
+    host): the host has been down about ten minutes, so a reboot or a pairing
+    (60 to 120 s) opens nothing. It resolves when the host answers (its summary
+    line `checks=<n> worst=...` is logged for every host that does) and when the
+    host is logged STOPPED. A host that is a VM of a workload `hps-workload stop`
+    or `suspend` stopped is not called and is not unreachable, so it opens
+    nothing; a node powered off by hand is unreachable like any other.
+
+`pair-failed`
+:   The IPS gave a node up after the last allowed reboot (registry
+    `pair_failed_at`). The first line opens it (urgent, keyed by host). Such a
+    node is not a check target, so the first summary line of that host, after it
+    has been fixed and has paired, resolves it.
+
+`disk-usage`
+:   A `disk_<mount slug>` or `disk_other` check of a node, or the IPS's own
+    `disk_resources` or `disk_log`, at WARNING (80% used by default, cluster key
+    `monitor_disk_warn_pct`) opens a warning issue keyed by host and `check`;
+    CRITICAL (90%, `monitor_disk_crit_pct`) makes it urgent; the check back at OK
+    resolves it. `disk_root` (the RAM root of a netbooted node), `zpool_cap` (pool
+    capacity) and the checks that are UNKNOWN are not rules.
 
 ## A paused guest: guest-paused
 

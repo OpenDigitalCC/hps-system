@@ -22,8 +22,8 @@ my $RULES = "$Bin/../lib/hps-issue-rules.conf";
 my $rules = HPS::IssueWatch::load_rules($RULES);
 is_deeply($rules->{marker}{'mirror-leg'}, { severity => 'warning', key_fields => [qw(host mirror)] },
     'shipped: mirror-leg markers keyed by host,mirror');
-is(scalar @{ $rules->{rules} }, 9, 'shipped: nine raw-line rules');
-is(scalar(grep { ($_->{from} // '') eq 'ips' } @{ $rules->{rules} }), 4, 'four of them for the IPS\'s own lines (from=ips)');
+is(scalar @{ $rules->{rules} }, 17, 'shipped: seventeen raw-line rules');
+is(scalar(grep { ($_->{from} // '') eq 'ips' } @{ $rules->{rules} }), 12, 'twelve of them for the IPS\'s own lines (from=ips)');
 
 for my $bad (
     [ 'nonsense', qr/line 1: a rule is/ ],
@@ -100,6 +100,42 @@ is_deeply([ map { "$_->{action} $_->{kind} $_->{fields}{pool}" } @m ], ['resolve
 is(scalar @m, 0, 'the same line from a node\'s file: nothing (a node cannot speak for the monitor)');
 @m = HPS::IssueWatch::match($rules, rec('hps', 'HPS-ISSUE open kind=x host=sch-001', 'ips'), 1);
 is(scalar @m, 0, 'no marker is read from the IPS\'s own file');
+
+# hps-monitor's host states and disk checks (the lines as the monitor logs them)
+my $act = sub { return [ map { join ' ', @{$_}{qw(action kind)}, ($_->{severity} // '-'), $_->{fields}{host}, ($_->{fields}{check} // ()) } @_ ] };
+my $unr = 'HPS-ALERT pri=warning kind=monitor subject=tch-001.s1.hps state=unreachable hps-monitor: host=tch-001.s1.hps state=UNREACHABLE hps-run exit 4: host is unreachable';
+@m = HPS::IssueWatch::match($rules, rec('hps', $unr, 'ips'), 1);
+is_deeply($act->(@m), ['open unreachable warning tch-001.s1.hps'], 'UNREACHABLE: open unreachable, warning, keyed by host');
+is($m[0]{rule}{after_n}, 2, 'at the second line');
+is($m[0]{rule}{after_s}, 900, 'within 900 s (the monitor repeats it every 600 s: the host has been down about ten minutes)');
+@m = HPS::IssueWatch::match($rules, rec('hps', $unr, 'ips'));
+is(scalar @m, 0, 'the same line from a node\'s file: nothing');
+@m = HPS::IssueWatch::match($rules, rec('hps', 'hps-monitor: host=tch-001.s1.hps checks=6 worst=OK duration=1.4', 'ips'), 1);
+is_deeply($act->(@m), [ 'resolve unreachable - tch-001.s1.hps', 'resolve pair-failed - tch-001.s1.hps' ], 'the summary line of an answered host resolves unreachable and pair-failed');
+@m = HPS::IssueWatch::match($rules, rec('hps', 'HPS-EVENT pri=info kind=monitor subject=bld-001.lab.hps state=stopped hps-monitor: host=bld-001.lab.hps state=STOPPED workload=b0 vm=bld recorded state stopped; not checked', 'ips'), 1);
+is_deeply($act->(@m), ['resolve unreachable - bld-001.lab.hps'], 'STOPPED (a host that is a VM of a stopped workload) resolves unreachable and opens nothing');
+@m = HPS::IssueWatch::match($rules, rec('hps', 'HPS-EVENT pri=notice kind=monitor subject=tch-001.s1.hps state=reachable hps-monitor: host=tch-001.s1.hps state=REACHABLE after 700s unreachable', 'ips'), 1);
+is(scalar @m, 0, 'REACHABLE itself is not a rule: the summary line that follows it is');
+@m = HPS::IssueWatch::match($rules, rec('hps', 'HPS-ALERT pri=urgent kind=monitor subject=tch-002.s1.hps state=pair-failed hps-monitor: host=tch-002.s1.hps state=PAIR_FAILED since=2026-11-12T08:00:00Z reboots=3 the node missed its pairing window', 'ips'), 1);
+is_deeply($act->(@m), ['open pair-failed urgent tch-002.s1.hps'], 'PAIR_FAILED: open pair-failed, urgent, keyed by host, at the first line');
+ok(!$m[0]{rule}{after_n}, 'with no count');
+for my $w (qw(WARNING CRITICAL OK)) {
+    @m = HPS::IssueWatch::match($rules, rec('hps', "hps-monitor: host=sch-001.s1.hps check=disk_var_lib_containers state=$w DISK $w - /var/lib/containers 85% used | used_pct=85%", 'ips'), 1);
+    is_deeply($act->(@m), [ { WARNING => 'open disk-usage warning', CRITICAL => 'open disk-usage urgent', OK => 'resolve disk-usage -' }->{$w} . ' sch-001.s1.hps disk_var_lib_containers' ],
+        "disk check $w: keyed by host and check");
+}
+@m = HPS::IssueWatch::match($rules, rec('hps', 'hps-monitor: host=ips.lab.hps check=disk_log state=CRITICAL DISK CRITICAL - /srv/hps-log 97% used | used_pct=97%', 'ips'), 1);
+is_deeply($act->(@m), ['open disk-usage urgent ips.lab.hps disk_log'], 'the IPS\'s own disk_log is one too');
+@m = HPS::IssueWatch::match($rules, rec('hps', 'hps-monitor: host=sch-001.s1.hps check=disk_other state=WARNING DISK WARNING - 1 filesystems: /srv 85% (inodes 3%)', 'ips'), 1);
+is_deeply($act->(@m), ['open disk-usage warning sch-001.s1.hps disk_other'], 'disk_other too');
+for my $c (qw(disk_root zpool_cap cpu mem load swap)) {
+    @m = HPS::IssueWatch::match($rules, rec('hps', "hps-monitor: host=sch-001.s1.hps check=$c state=CRITICAL X CRITICAL - 95%", 'ips'), 1);
+    is(scalar @m, 0, "check $c: no disk-usage issue (not a persistent-filesystem check)");
+}
+@m = HPS::IssueWatch::match($rules, rec('hps', 'hps-monitor: host=sch-001.s1.hps check=disk_var_lib_containers state=UNKNOWN DISK UNKNOWN - df failed', 'ips'), 1);
+is(scalar @m, 0, 'UNKNOWN is not a disk-usage state');
+@m = HPS::IssueWatch::match($rules, rec('hps', 'hps-monitor: host=sch-001.s1.hps check=disk_var_lib_containers state=WARNING DISK WARNING - x', 'ips'));
+is(scalar @m, 0, 'a disk line from a node\'s file: nothing');
 @m = HPS::IssueWatch::match($rules, rec('iscsid', 'connect to 192.0.2.50:3260 failed (No route to host)'));
 is($m[0]{kind}, 'storage-path', 'iscsid connect failure: storage-path');
 is($m[0]{rule}{after_n}, 3, 'after 3');
@@ -277,6 +313,50 @@ my $w5 = watcher();
 $w5->start;
 ok(defined $w5->{pos}{'ips/hps'}, 'ips/hps is kept in the state file across a restart');
 
+# hps-monitor's host states and disk checks, followed: open at the second UNREACHABLE line
+# ten minutes after the first, resolved by the host's first answer; PAIR_FAILED at once;
+# a disk check from WARNING to CRITICAL to OK
+my $ipsf = "$logd/ips/hps/2026-11-13.log";
+my $uline = sub { "Nov 13 00:20:00 127.0.0.1 [ips] hps: HPS-ALERT pri=warning kind=monitor subject=tch-003.lab.hps state=unreachable hps-monitor: host=tch-003.lab.hps state=UNREACHABLE hps-run exit 4: host is unreachable\n" };
+append($ipsf, $uline->());
+$w3->poll;
+ok(!$is->find_open('unreachable:tch-003'), 'a host unreachable once: no issue (a reboot or a pairing is shorter than ten minutes)');
+$now += 600;
+append($ipsf, $uline->());
+$w3->poll;
+my $un = $is->find_open('unreachable:tch-003');
+ok($un, 'the second UNREACHABLE line, ten minutes later: unreachable:tch-003 is open');
+is($un->{severity}, 'warning', 'warning, as the monitor\'s line is');
+$now += 600;
+append($ipsf, $uline->());
+$w3->poll;
+is($is->get($un->{id})->{seen}, 2, 'the line every ten minutes after that adds to the one issue');
+append($ipsf, "Nov 13 00:40:00 127.0.0.1 [ips] hps: hps-monitor: host=tch-003.lab.hps checks=6 worst=OK duration=1.4\n");
+$w3->poll;
+is($is->get($un->{id})->{state}, 'resolved', 'the host answering (its summary line) resolves it');
+is($is->get($un->{id})->{resolution}{by}, 'monitor', 'by monitor');
+append($ipsf, "Nov 13 00:41:00 127.0.0.1 [ips] hps: HPS-ALERT pri=urgent kind=monitor subject=tch-002.lab.hps state=pair-failed hps-monitor: host=tch-002.lab.hps state=PAIR_FAILED since=2026-11-13T00:00:00Z reboots=3 the node missed its pairing window\n");
+$w3->poll;
+my $pf = $is->find_open('pair-failed:tch-002');
+ok($pf, 'PAIR_FAILED: pair-failed:tch-002 open at the first line');
+is($pf->{severity}, 'urgent', 'urgent');
+append($ipsf, "Nov 13 00:50:00 127.0.0.1 [ips] hps: hps-monitor: host=tch-002.lab.hps checks=6 worst=OK duration=1.4\n");
+$w3->poll;
+is($is->get($pf->{id})->{state}, 'resolved', 'the node paired and answering resolves it');
+my $dl = sub { my $s = shift; "Nov 13 01:00:00 127.0.0.1 [ips] hps: hps-monitor: host=sch-001.lab.hps check=disk_var_lib_containers state=$s DISK $s - /var/lib/containers 85% used | used_pct=85%\n" };
+append($ipsf, $dl->('WARNING'));
+$w3->poll;
+my $du = $is->find_open('disk-usage:sch-001:disk_var_lib_containers');
+ok($du, 'a disk check at WARNING: disk-usage:sch-001:disk_var_lib_containers open');
+is($du->{severity}, 'warning', 'warning');
+append($ipsf, $dl->('CRITICAL'));
+$w3->poll;
+is($is->get($du->{id})->{severity}, 'urgent', 'CRITICAL makes it urgent');
+append($ipsf, $dl->('OK'));
+$w3->poll;
+is($is->get($du->{id})->{state}, 'resolved', 'OK resolves it');
+is(scalar(grep { $_->{kind} eq 'disk-usage' } $is->list(all => 1)), 1, 'one issue for the three lines');
+
 # om3 heartbeat send errors: one issue per host and peer, the end/begin pair of
 # a changed error does not resolve it, a real end does after settle, urgent
 # after 10 minutes
@@ -340,7 +420,7 @@ is($total, 10, 'a backlog larger than max_read is read over several polls');
 # the watcher binary checks its rules
 my $o = qx($^X $Bin/../bin/hps-issue-watch check-rules $RULES 2>&1);
 is($? >> 8, 0, 'hps-issue-watch check-rules: exit 0');
-like($o, qr/2 marker rule\(s\), 9 line rule\(s\)/, 'and counts them');
+like($o, qr/2 marker rule\(s\), 17 line rule\(s\)/, 'and counts them');
 my $badf = "$base/bad.conf";
 append($badf, "open x\n");
 $o = qx($^X $Bin/../bin/hps-issue-watch check-rules $badf 2>&1);
