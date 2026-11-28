@@ -120,9 +120,15 @@ the IPS container is not measured. See
 Status: partial. Once filled, the IPS boots nodes and serves packages from its own
 copies, serves time itself and holds guest images as files. Filling it reaches
 upstream hosts unless it is fed from a mirror, a local tree or carried files.
+An attempt to reach outside can be seen: the DNS query log and a sampled capture
+are read through the operator tools (`hps-log dns --outside`, `hps-node capture`).
+A stock Debian guest image asks public time servers by itself, so such an attempt
+is expected from a guest that has not been told otherwise.
 Planned: a nested cluster is built and rebuilt with the outside connection closed.
-See [The verb](STARTER.md#the-verb) and
-[A nested IPS with no upstream](STARTER.md#a-nested-ips-with-no-upstream).
+See [The verb](STARTER.md#the-verb),
+[A nested IPS with no upstream](STARTER.md#a-nested-ips-with-no-upstream),
+[Reading the logs](LOGGING.md#reading-the-logs-hps-log) and
+[Quick Reference](QUICKREF.md).
 
 ### Independence from vendor services
 
@@ -234,6 +240,13 @@ across storage hosts; the layout is not chosen per machine. See
 Status: implemented. A workload is a named set of VMs with mirrored disks, defined
 in a file and started, stopped and destroyed with one tool. See
 [Definition](WORKLOADS.md#definition).
+
+### Guest access keys
+
+Status: implemented for a disk-booted VM. Public keys listed in a workload
+definition reach the guest through its cloud-init seed, for the image's default
+login user. A network-boot VM is not affected. See
+[Access keys](WORKLOADS.md#access-keys).
 
 ### Custom steps
 
@@ -456,7 +469,8 @@ name; there is no CHAP and no key per tenant. See
 
 ### Quotas
 
-Status: partial. CPU, memory and disk I/O limits per guest. See
+Status: partial. CPU, memory and disk I/O limits per guest; a disk's throughput
+limit can be changed without destroying the workload. See
 [Resource limits](WORKLOADS.md#resource-limits).
 
 ### Residual state between tenants
@@ -581,7 +595,8 @@ arguments; ctrl-exec logs each node run without its arguments. See
 ### Monitoring
 
 Status: implemented. A monitor runs checks on every node and on the IPS, raises
-issues in a register and writes events and metrics. See
+issues in a register and writes events and metrics. The register opens issues for
+a host that stays unreachable, for a failed pairing and for disk usage. See
 [Resource monitoring](MONITORING.md) and [Issue register](ISSUES.md).
 
 ### Boot reliability
@@ -610,6 +625,14 @@ commercial support. See [Coordinated vulnerability disclosure](SECURITY.md#coord
 
 Status: implemented. Free software with no licence key. See
 [Licence](POLICY.md#licence).
+
+### Software bill of materials
+
+Status: partial. A CycloneDX file is generated from the tree's own declarations,
+the flake lock and the starter package lists, and a test fails when the committed
+file drifts from them. The boot server image's packages and the node image module
+packages are not in it. See
+[Artefacts this regime requires](POLICY.md#artefacts-this-regime-requires).
 
 ## Availability
 

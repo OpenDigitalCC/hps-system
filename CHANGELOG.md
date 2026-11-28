@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Features page brought up to the tree (2026-11-28)
+
+- **Documented** in `docs/FEATURES.md`: how an attempt to reach outside is seen (`hps-log dns --outside`, `hps-node
+  capture`) and that a stock Debian guest image asks public time servers by itself (Air-gapped operation); the issues
+  opened for an unreachable host, a failed pairing and disk usage (Monitoring); the throughput limit of a disk changed
+  with `hps-workload set --disk-mbps` (Quotas). New entries: Guest access keys (implemented for a disk-booted VM) and
+  Software bill of materials (partial: the flake lock and the starter package lists only).
+
 ## Air-gapped test: an operator verb for net-capture (2026-11-28)
 
 - **Added** `hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]`: the node script `net-capture` (a bounded,
