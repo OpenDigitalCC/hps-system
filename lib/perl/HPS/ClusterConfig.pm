@@ -325,7 +325,7 @@ sub validate_value ($q, $value) {
         return $q->{required} ? 'must not be empty' : undef;
     }
     my ($kind, $arg) = split /:/, $q->{rule}, 2;
-    if ($kind eq 'text')  { return undef }
+    if ($kind eq 'text')  { return }
     if ($kind eq 'regex') { return $v =~ /^(?:$arg)\z/ ? undef : "does not match $arg" }
     if ($kind eq 'enum') {
         my @ok = split /,/, $arg;
@@ -335,13 +335,13 @@ sub validate_value ($q, $value) {
         my ($min, $max) = $arg =~ /^(\d+)\.\.(\d+)\z/;
         return "must be a whole number from $min to $max"
             unless $v =~ /^(?:0|[1-9][0-9]*)\z/ && $v >= $min && $v <= $max;
-        return undef;
+        return;
     }
     if ($kind eq 'int0') {    # 0, or an integer in MIN..MAX
         my ($min, $max) = $arg =~ /^(\d+)\.\.(\d+)\z/;
         return "must be 0 or a whole number from $min to $max"
             unless $v =~ /^(?:0|[1-9][0-9]*)\z/ && ($v == 0 || ($v >= $min && $v <= $max));
-        return undef;
+        return;
     }
     if ($kind eq 'bool') { return $v eq 'true' || $v eq 'false' ? undef : 'must be true or false' }
     if ($kind eq 'ip')   { return _valid_ip($v) ? undef : 'must be an IPv4 address' }
@@ -349,10 +349,10 @@ sub validate_value ($q, $value) {
         my ($ip, $p) = $v =~ m{^([0-9.]+)/([0-9]+)\z};
         return 'must be an IPv4 address with /prefix, such as $IP/24'
             unless defined $ip && _valid_ip($ip) && $p <= 32;
-        return undef;
+        return;
     }
     if ($kind eq 'host') {
-        return undef if _valid_ip($v);
+        return if _valid_ip($v);
         return 'must be an IPv4 address or a host name' if $v =~ /^[0-9.]+\z/;
         return $v =~ /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\z/ ? undef : 'must be an IPv4 address or a host name';
     }
@@ -361,12 +361,12 @@ sub validate_value ($q, $value) {
             unless $v =~ /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?))*\z/;
         return 'a label is longer than 63 characters' if grep { length($_) > 63 } split /\./, $v;
         return 'is longer than 52 characters: a node FQDN <name>.<domain> must stay within 63 (om3 node names)' if length($v) > 52;
-        return undef;
+        return;
     }
     if ($kind eq 'subnet_base') {
         my ($a, $b) = $v =~ /^([0-9]{1,3})\.([0-9]{1,3})\z/;
         return 'must be X.Y, such as 10.31' unless defined $a && $a <= 255 && $b <= 255;
-        return undef;
+        return;
     }
     if ($kind eq 'iplist') {
         my @bad = grep { !_valid_ip($_) } split /[,\s]+/, $v;
@@ -378,7 +378,7 @@ sub validate_value ($q, $value) {
             return "not a host name or IPv4 address: $h" if $h =~ /^[0-9.]+\z/;
             return "not a host name or IPv4 address: $h" unless $h =~ /^[A-Za-z0-9][A-Za-z0-9.-]*\z/;
         }
-        return undef;
+        return;
     }
     if ($kind eq 'layout') { return validate_layout($v) }
     die "Unknown rule '$q->{rule}' for $q->{key}\n";
@@ -416,7 +416,7 @@ sub _validate_vxlan ($name, $n, $vnis) {
         return "network '$name': mtu must be 576 to $max (the transit MTU $TRANSIT_MTU less $VXLAN_HEADER)"
             unless !ref $n->{mtu} && $n->{mtu} =~ /^[1-9][0-9]{2,3}\z/ && $n->{mtu} >= 576 && $n->{mtu} <= $max;
     }
-    return undef;
+    return;
 }
 
 # network_layout (the shape net-bridge-ensure and net-vxlan-ensure read).
@@ -503,7 +503,7 @@ sub validate_layout ($text) {
         return "network '$name': mtu $n->{mtu} is above its transit network's MTU less $VXLAN_HEADER ($max)"
             if defined $n->{mtu} && $n->{mtu} > $max;
     }
-    return undef;
+    return;
 }
 
 # The stored form compared and shown: layout as canonical one-line JSON.
@@ -534,7 +534,7 @@ sub storage_subnet ($base, $index, $prefix) {
         my $off = $index * (2**(32 - $prefix));
         return "$o1.$o2." . int($off / 256) . '.' . ($off % 256) . "/$prefix";
     }
-    return undef;
+    return;
 }
 
 # Per-VLAN keys for count/base_vlan/subnet_base/subnet_cidr/dns_domain, as
@@ -593,7 +593,7 @@ sub vlan_host_address ($ip, $prefix, $target, %o) {
 
 # prefix_of_netmask('255.255.255.0') -> 24; undef when not a contiguous mask.
 sub prefix_of_netmask ($mask) {
-    return undef unless defined $mask && _valid_ip($mask);
+    return unless defined $mask && _valid_ip($mask);
     my $n = _ip_to_int($mask);
     my $p = 0;
     $p++ while $p < 32 && ($n & (0x80000000 >> $p));

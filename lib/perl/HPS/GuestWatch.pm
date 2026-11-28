@@ -148,7 +148,7 @@ sub tick ($self) {
             my $host = $rv->{host};
             my $mac = defined $host && !ref $host ? eval { $self->_wl->_mac($host) } : undef;
             my $v = judge(sample => (defined $mac ? $sample->{$mac} : undef), vm => $vm, now => $now,
-                since => HPS::BootWatch::parse_stamp($rv->{started_at}), first_off => $self->{off_since}{$ikey},
+                since => scalar HPS::BootWatch::parse_stamp($rv->{started_at}), first_off => $self->{off_since}{$ikey},
                 draining => (defined $mac && eval { $reg->host_exists($mac, 'drain') } ? 1 : 0));
             if ($v->{state} eq 'running') {
                 delete $self->{off_since}{$ikey};

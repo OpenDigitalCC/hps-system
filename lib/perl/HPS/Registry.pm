@@ -96,10 +96,15 @@ sub _acquire ($self, $lock, $op) {
 
 sub _release ($lock) { unlink $lock; return 1 }
 
+# The four explicit undef returns of this module (here, _db_get_json, _typed, host_get_bool) stay: host_get,
+# cluster_get, system_get, os_get and their _json twins return them as they are, to callers
+# whose context this tree does not control. A bare return in list context would shorten
+# a list or a hash constructor at those callers (the trap perlcritic's
+# ProhibitExplicitReturnUndef names); changing them needs every caller read first.
 sub _db_get ($db, $key) {
     _check_key($key);
     my $file = "$db/$key.json";
-    return undef unless -f $file;
+    return undef unless -f $file;    ## no critic (Subroutines::ProhibitExplicitReturnUndef)
     my $text = _slurp($file);
     my $data = eval { JSON::PP->new->utf8->allow_nonref->decode($text) };
     die "Corrupted JSON in $file\n" if $@;
@@ -112,7 +117,7 @@ sub _db_get ($db, $key) {
 sub _db_get_json ($db, $key) {
     _check_key($key);
     my $file = "$db/$key.json";
-    return undef unless -f $file;
+    return undef unless -f $file;    ## no critic (Subroutines::ProhibitExplicitReturnUndef)
     my $data = eval { JSON::PP->new->utf8->allow_nonref->decode(_slurp($file)) };
     die "Corrupted JSON in $file\n" if $@;
     return $data;
@@ -307,7 +312,7 @@ sub _typed ($self, $mac, $key, $type) {
     die "Registry key '$key' is declared $declared, not $type\n"
         if defined $declared && $declared ne $type;
     my $v = $self->host_get($mac, $key);
-    return undef unless defined $v;
+    return undef unless defined $v;    ## no critic (Subroutines::ProhibitExplicitReturnUndef)
     (my $t = $v) =~ s/\A"|"\z//g;
     die "Registry key '$key' holds '$v', which is not $type\n"
         unless HPS::Registry::Keys::valid($type, $t);
@@ -317,7 +322,7 @@ sub _typed ($self, $mac, $key, $type) {
 # 1 or 0 from true/false/1/0.
 sub host_get_bool ($self, $mac, $key) {
     my $v = $self->_typed($mac, $key, 'bool');
-    return undef unless defined $v;
+    return undef unless defined $v;    ## no critic (Subroutines::ProhibitExplicitReturnUndef)
     return $v eq 'true' || $v eq '1' ? 1 : 0;
 }
 
@@ -447,7 +452,7 @@ sub cluster_dns_domain ($self, $cluster = undef) {
 # fqdn($mac): the host's FQDN, or undef when it has no HOSTNAME yet.
 sub fqdn ($self, $mac) {
     my $name = $self->host_get($mac, 'HOSTNAME');
-    return undef unless defined $name && length $name;
+    return unless defined $name && length $name;
     return fqdn_of($name, $self->cluster_dns_domain);
 }
 
@@ -456,7 +461,7 @@ sub fqdn ($self, $mac) {
 # date is what LIO requires of an IQN (rtslib-fb).
 sub initiator_iqn ($self, $mac) {
     my $f = $self->fqdn($mac);
-    return undef unless defined $f;
+    return unless defined $f;
     return 'iqn.2026-11.hps.' . lc($self->active_cluster) . ":$f";
 }
 
@@ -508,7 +513,8 @@ sub os_list ($self) {
             push @ids, "$1:$2:$3";
         }
     }
-    return sort @ids;
+    my @sorted = sort @ids;
+    return @sorted;
 }
 
 1;

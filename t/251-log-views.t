@@ -37,9 +37,9 @@ is($r->{host}, 'ips.lab', 'parse_event: host');
 is($r->{tag}, 'hps-issue', 'parse_event: the tag is the first word of the text');
 is($r->{ev}{kind}, 'issue', 'parse_event: ev');
 like($r->{message}, qr/\AHPS-ALERT pri=warning/, 'parse_event: the message starts at the marker');
-is(HPS::Log::parse_event('2026-11-12T08:00:00Z ips.lab HPS-ALERT pri=nope kind=issue subject=x state=open t'), undef, 'parse_event: a bad word is not an event');
-is(HPS::Log::parse_event('2026-11-12T08:00:00Z ips.lab no marker here'), undef, 'parse_event: no marker');
-is(HPS::Log::parse_event('garbage'), undef, 'parse_event: not a line');
+is(scalar HPS::Log::parse_event('2026-11-12T08:00:00Z ips.lab HPS-ALERT pri=nope kind=issue subject=x state=open t'), undef, 'parse_event: a bad word is not an event');
+is(scalar HPS::Log::parse_event('2026-11-12T08:00:00Z ips.lab no marker here'), undef, 'parse_event: no marker');
+is(scalar HPS::Log::parse_event('garbage'), undef, 'parse_event: not a line');
 $r = HPS::Log::parse_event('2026-11-12T08:00:00Z metric ips hps: hps-monitor: host=x check=mem state=OK');
 is($r->{event}, 'metric', 'parse_event: the metrics.log form keeps its event word');
 ok(!$r->{ev}, 'parse_event: ... and has no ev');
@@ -47,12 +47,12 @@ $r = HPS::Log::parse_event('2026-11-12T08:00:00Z dhcp ips dnsmasq-dhcp: DHCPACK'
 is($r->{event}, 'dhcp', 'parse_event: a lab collector event word');
 $r = HPS::Log::parse_audit('2026-11-12T08:00:00Z 10.1.2.3 [s3.ips] ctrl-exec-api[44]:  ACTION=run EXIT=0');
 is_deeply([ @$r{qw(from host tag message)} ], [ '10.1.2.3', 's3.ips', 'ctrl-exec-api', 'ACTION=run EXIT=0' ], 'parse_audit');
-is(HPS::Log::parse_audit('Nov 12 08:00:00 x'), undef, 'parse_audit: a syslog line is not one');
+is(scalar HPS::Log::parse_audit('Nov 12 08:00:00 x'), undef, 'parse_audit: a syslog line is not one');
 
 #--- level of an event line -----------------------------------------------------------------
-is(HPS::Log::level('HPS-ALERT pri=urgent kind=issue subject=x state=open all fine, no errors'), 'error', 'level: urgent is error whatever the text');
-is(HPS::Log::level('HPS-ALERT pri=warning kind=issue subject=x state=open t'), 'warning', 'level: warning');
-is(HPS::Log::level('HPS-EVENT pri=notice kind=job subject=x state=failed t'), 'info', 'level: notice is info');
+is(scalar HPS::Log::level('HPS-ALERT pri=urgent kind=issue subject=x state=open all fine, no errors'), 'error', 'level: urgent is error whatever the text');
+is(scalar HPS::Log::level('HPS-ALERT pri=warning kind=issue subject=x state=open t'), 'warning', 'level: warning');
+is(scalar HPS::Log::level('HPS-EVENT pri=notice kind=job subject=x state=failed t'), 'info', 'level: notice is info');
 
 #--- gz day files ----------------------------------------------------------------------------
 make_path("$logd/ips/hps");

@@ -19,6 +19,7 @@ use File::Basename qw(dirname);
 use File::Spec;
 use IPC::Open3 qw(open3);
 use IO::Select;
+use Time::HiRes ();
 use Symbol qw(gensym);
 use POSIX qw(strftime dup2);
 use Fcntl qw(F_GETFD F_SETFD);
@@ -49,7 +50,7 @@ sub new ($class, %opt) {
         drivers_dir => $opt{drivers_dir} // "$LIBBMC/drivers",
         map_file    => $opt{map_file} // "$LIBBMC/drivers.map",
         logger      => $opt{logger} // \&_default_logger,
-        sleep       => $opt{sleep} // sub ($s) { select(undef, undef, undef, $s) },
+        sleep       => $opt{sleep} // sub ($s) { Time::HiRes::sleep($s) },
         tries       => $opt{tries} // 4,
         retry_delay => $opt{retry_delay} // $ENV{HPS_BMC_RETRY_DELAY} // 20,
         timeout     => $opt{timeout} // 90,

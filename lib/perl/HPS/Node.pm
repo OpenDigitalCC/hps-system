@@ -86,7 +86,7 @@ sub _record ($self, $result, $detail) {
 # (command missing, or exit 5 "not supported by this device").
 sub _power ($self) {
     my $r = $self->{bmc}->run('status', $self->{host}, '--json');
-    return undef if $r->{missing} || $r->{rc} == 5;
+    return if $r->{missing} || $r->{rc} == 5;
     return 'unknown' if $r->{rc} != 0;
     my $doc = eval { JSON::PP->new->decode($r->{stdout}) };
     my $p = ref $doc eq 'HASH' ? $doc->{power} : undef;
@@ -284,7 +284,7 @@ sub _boot_link ($self) {
     my $reg  = $self->{registry};
     my $boot = eval { HPS::Registry::normalise_mac($self->_host_val('boot_mac_last') // $self->{mac}) } // $self->{mac};
     my $macs = $reg->host_exists($self->{mac}, 'macs') ? eval { $reg->host_get_json($self->{mac}, 'macs') } : undef;
-    return undef unless ref $macs eq 'ARRAY';
+    return unless ref $macs eq 'ARRAY';
     for my $e (@$macs) {
         next unless ref $e eq 'HASH';
         my $m = eval { HPS::Registry::normalise_mac($e->{mac}) };
@@ -293,16 +293,16 @@ sub _boot_link ($self) {
         $speed = undef unless defined $speed && !ref $speed && $speed =~ /^[0-9]+\z/ && $speed > 0;
         return { ifname => $e->{ifname} // '?', driver => $e->{driver} // 'unknown driver', speed => $speed };
     }
-    return undef;
+    return;
 }
 
 # _slow_link($cluster, $link): the refusal reason when the boot NIC's audited
 # speed is below network_min_link_mbps, else undef.
 sub _slow_link ($self, $c, $link) {
-    return undef unless $link && defined $link->{speed};
+    return unless $link && defined $link->{speed};
     my $min = $self->_cluster_val($c, 'network_min_link_mbps');
     $min = 1000 unless defined $min && $min =~ /^[0-9]+\z/;
-    return undef if $min == 0 || $link->{speed} >= $min;
+    return if $min == 0 || $link->{speed} >= $min;
     return "the boot NIC $link->{ifname} ($link->{driver}) is $link->{speed} Mb/s, below the cluster's network_min_link_mbps $min"
         . " (hps-cluster-config set network_min_link_mbps $link->{speed} allows it)";
 }
@@ -396,7 +396,7 @@ sub _net_lock ($self, $mac) {
     my $deadline = $self->{now}->() + $self->{lock_wait};
     my $said;
     until (flock($fh, LOCK_EX | LOCK_NB)) {
-        return undef if $self->{now}->() >= $deadline;
+        return if $self->{now}->() >= $deadline;
         $self->_log('info', "net-up: waiting for another net-up on $mac to finish") unless $said++;
         $self->{sleep}->(1);
     }
@@ -465,7 +465,7 @@ sub capture ($self, %a) {
 # lists, an unreadable or odd label, a complain mode) is state "unknown" and counts as NOT confined:
 # an unreadable report is never read as confined.
 sub parse_confinement ($out) {
-    return undef unless defined $out && $out =~ /^CONFINEMENT model=\S+ qemu_user=\S+ seccomp=\S+ apparmor_kernel=\S+ label=\S+\s*$/m;
+    return unless defined $out && $out =~ /^CONFINEMENT model=\S+ qemu_user=\S+ seccomp=\S+ apparmor_kernel=\S+ label=\S+\s*$/m;
     my (%g, @order, $none);
     my $slot = sub ($n) { push @order, $n unless $g{$n}; return $g{$n} //= { name => $n } };
     for my $line (split /\n/, $out) {

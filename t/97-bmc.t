@@ -131,8 +131,8 @@ like(err_of(sub { $bmc->credential_set('device:nopdu', $USER, $PASS) }), qr/No p
 $bmc->credential_set('device:pdu1', $USER, $PASS);
 $bmc->credential_set($mac, 'bmcuser', 'hostpass');
 my $ks = HPS::Keysafe->new(registry => $reg);
-is($ks->get_secret('device-pdu1'), "$USER\n$PASS\n", 'the device credential is in the keysafe');
-is($ks->get_secret('525400970001'), "bmcuser\nhostpass\n", 'the host credential is in the keysafe');
+is(scalar $ks->get_secret('device-pdu1'), "$USER\n$PASS\n", 'the device credential is in the keysafe');
+is(scalar $ks->get_secret('525400970001'), "bmcuser\nhostpass\n", 'the host credential is in the keysafe');
 is(sprintf('%04o', (stat "$base/clusters/lab/keysafe/credentials/device-pdu1.cred")[2] & 07777), '0600', 'credential file mode 0600');
 is(sprintf('%04o', (stat "$base/clusters/lab/keysafe/credentials")[2] & 07777), '0700', 'credential dir mode 0700');
 ok(!defined $ks->get_secret('nothing-here'), 'a missing secret is undef');

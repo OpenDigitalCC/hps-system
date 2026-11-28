@@ -47,11 +47,11 @@ sub open_gp {
 sub due { my ($h, $id) = @_; $now += 30; return $h->tick }     # first sight, then due
 
 #--- parsers ---------------------------------------------------------------------------
-is_deeply(HPS::GuestHeal::parse_status("junk\nPAUSED vm1 reason=ioerror\nVM vm1 paused\n", 'vm1'), { state => 'paused', reason => 'ioerror' }, 'parse_status: paused with a reason');
-is_deeply(HPS::GuestHeal::parse_status("VM vm1 running\n", 'vm1'), { state => 'running', reason => undef }, 'parse_status: running, no reason');
-is_deeply(HPS::GuestHeal::parse_status("VM vm1 shut off\n", 'vm1'), { state => 'shut off', reason => undef }, 'parse_status: a state of two words');
-is(HPS::GuestHeal::parse_status("VM vm2 running\n", 'vm1'), undef, 'parse_status: another guest\'s line is not ours');
-is(HPS::GuestHeal::parse_status('', 'vm1'), undef, 'parse_status: no output');
+is_deeply(scalar HPS::GuestHeal::parse_status("junk\nPAUSED vm1 reason=ioerror\nVM vm1 paused\n", 'vm1'), { state => 'paused', reason => 'ioerror' }, 'parse_status: paused with a reason');
+is_deeply(scalar HPS::GuestHeal::parse_status("VM vm1 running\n", 'vm1'), { state => 'running', reason => undef }, 'parse_status: running, no reason');
+is_deeply(scalar HPS::GuestHeal::parse_status("VM vm1 shut off\n", 'vm1'), { state => 'shut off', reason => undef }, 'parse_status: a state of two words');
+is(scalar HPS::GuestHeal::parse_status("VM vm2 running\n", 'vm1'), undef, 'parse_status: another guest\'s line is not ours');
+is(scalar HPS::GuestHeal::parse_status('', 'vm1'), undef, 'parse_status: no output');
 is_deeply([ HPS::GuestHeal::parse_refusal("REFUSED disk mirror m is clean, failed\n") ], [ 'disk', 'mirror m is clean, failed' ], 'parse_refusal: code and reason');
 is_deeply([ HPS::GuestHeal::parse_refusal("nothing\n") ], [], 'parse_refusal: no REFUSED line');
 

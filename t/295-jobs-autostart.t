@@ -58,9 +58,9 @@ sub calls { return split /\n/, slurp("$_[0]/calls.log") }
     my $au = $early->submit('workload-autostart', $mac, '--after-job', $up);    # its file sorts BEFORE the storage-up
     my ($first) = $late->pending;
     like($first, qr/-\Q$au\E\.json\z/, 'fixture: the autostart file is the oldest');
-    is($late->waiting_for($first), $up, 'waiting_for names the storage-up it follows');
+    is(scalar $late->waiting_for($first), $up, 'waiting_for names the storage-up it follows');
     my ($second) = ($late->pending)[1];
-    is($late->waiting_for($second), undef, 'the storage-up waits for nothing');
+    is(scalar $late->waiting_for($second), undef, 'the storage-up waits for nothing');
     run_once($root);
     is_deeply([ calls($root) ], [ "storage $mac up --wait 120", "workload autostart $mac --after-job $up" ], 'the storage-up ran first, then the autostart');
     ok(-f "$root/jobs/done/$au.result.json", 'the autostart finished');
@@ -70,12 +70,12 @@ sub calls { return split /\n/, slurp("$_[0]/calls.log") }
     my ($root, $early, $late) = world();
     my $au = $early->submit('workload-autostart', $mac, '--after-job', 'deadbeef');
     my ($n) = $late->pending;
-    is($late->waiting_for($n), undef, 'a job id nothing in the queue has: not waited for (the verb refuses it)');
+    is(scalar $late->waiting_for($n), undef, 'a job id nothing in the queue has: not waited for (the verb refuses it)');
     run_once($root);
     is_deeply([ calls($root) ], [ "workload autostart $mac --after-job deadbeef" ], 'it runs');
     my $plain = $late->submit('workload-autostart', $mac);
     ($n) = $late->pending;
-    is($late->waiting_for($n), undef, 'without --after-job: not waited for');
+    is(scalar $late->waiting_for($n), undef, 'without --after-job: not waited for');
 }
 
 {

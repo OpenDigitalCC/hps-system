@@ -76,7 +76,7 @@ our %SEED_MAX = (user_data => 64 * 1024, network_config => 16 * 1024, meta_data 
 
 sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 
-sub ops { return sort keys %OPS }
+sub ops { my @sorted = sort keys %OPS; return @sorted }
 
 #=== definition ==================================================================
 
@@ -415,11 +415,11 @@ sub _vm_seed ($def, $vm) {
 # was written then. undef for a VM with a seed (its own seed takes the keys, _vm_seed), a
 # network-boot VM, or no usable key. Only keys that pass _key_ok are used.
 sub _keys_seed ($def, $vm, $named = 1) {
-    return undef if $vm->{seed} || $vm->{boot} eq 'network';
+    return if $vm->{seed} || $vm->{boot} eq 'network';
     my @keys = grep { _key_ok($_) } @{ $def->{access}{ssh_keys} // [] };
-    return undef unless @keys;
+    return unless @keys;
     my ($ud) = _merge_keys("#cloud-config\n", \@keys);
-    return undef unless defined $ud;
+    return unless defined $ud;
     return { user_data => $ud, meta_data => "instance-id: $vm->{name}\n" . ($named ? "local-hostname: $vm->{name}\n" : '') };
 }
 
@@ -610,7 +610,7 @@ sub _leg_budget ($self, $legs) {
             measured_at => ($reg->host_exists($mac, 'storage_measured_at') ? $reg->host_get($mac, 'storage_measured_at') : '?') }
             if !$best || $m < $best->{mbps};
     }
-    return undef unless $best;
+    return unless $best;
     return { %$best, legs => scalar(@hosts), measured => $measured };
 }
 
@@ -1155,7 +1155,7 @@ sub _steps_create ($self, $def, %a) {
 # --boot-nic <n> in a vm-define argument list: its value, else undef.
 sub _boot_nic_of (@args) {
     for my $i (0 .. $#args - 1) { return $args[ $i + 1 ] + 0 if $args[$i] eq '--boot-nic' }
-    return undef;
+    return;
 }
 
 # The argument list without its --boot-nic <n> pair.
@@ -1227,7 +1227,7 @@ sub _redefine_mismatch ($self, $rv, $vm, $in, $args) {
         my ($was, $now) = (join(' ', _without_disk_limits(_without_boot_nic(@{ $rv->{define} }))), join(' ', _without_disk_limits(_without_boot_nic(@$args))));
         return "its vm-define arguments differ from the ones create used (create: $was; now: $now)" if $was ne $now;
     }
-    return undef;
+    return;
 }
 
 # The MACs of a VM from vm-status's NIC lines (NIC <vm> <index> <tap> <bridge> <mac> ...), in index order.
@@ -1868,7 +1868,7 @@ sub run ($self, $op, $name, %a) {
 
 # The zvol a storage host exports as an iqn (its storage_exports), else undef.
 sub _export_zvol ($self, $host, $iqn) {
-    my $st = eval { $self->_st($host) } or return undef;
+    my $st = eval { $self->_st($host) } or return;
     my ($z) = map { $_->{zvol} } grep { $_->{iqn} eq $iqn } (eval { $st->exports });
     return $z;
 }

@@ -115,11 +115,11 @@ sub _ensure ($self, $mac = undef) {
 # Read-only variant: the directory must already be there and acceptable.
 sub _existing ($self, $mac = undef) {
     my $dir = $self->dir;
-    return undef unless -d $dir;
+    return unless -d $dir;
     _check_dir($dir);
     return $dir unless defined $mac;
     my $sub = "$dir/" . _mac($mac);
-    return undef unless -d $sub;
+    return unless -d $sub;
     _check_dir($sub);
     return $sub;
 }
@@ -237,10 +237,10 @@ sub cluster_secret ($self, $purpose, $bytes = $KEY_BYTES) {
 # 0600, written through a temporary file and rename. The value is returned only
 # by get_secret and never appears in an error message.
 sub _secret_dir ($self, $create) {
-    my $dir = $create ? $self->_ensure : ($self->_existing // return undef);
+    my $dir = $create ? $self->_ensure : ($self->_existing // return);
     my $sub = "$dir/credentials";
     if ($create) { _make_dir($sub) }
-    elsif (!-d $sub) { return undef }
+    elsif (!-d $sub) { return }
     _check_dir($sub);
     return $sub;
 }
@@ -274,9 +274,9 @@ sub put_secret ($self, $name, $value) {
 # The secret's bytes, or undef when none is stored under that name.
 sub get_secret ($self, $name) {
     _check_name('secret', $name);
-    my $dir  = $self->_secret_dir(0) // return undef;
+    my $dir  = $self->_secret_dir(0) // return;
     my $path = "$dir/$name.cred";
-    return undef unless -e $path || -l $path;
+    return unless -e $path || -l $path;
     my $p = _perm_problem($path, 'file');
     _fail('perms', "Secret file $path $p") if $p;
     sysopen(my $fh, $path, O_RDONLY | O_NOFOLLOW) or _fail('failed', "Cannot open $path: $!");

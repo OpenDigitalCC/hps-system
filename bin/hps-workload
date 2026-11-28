@@ -193,10 +193,10 @@ sub boot_gate {
         print STDERR "hps-workload: boot server $_->{key} ready ($_->{signal} signal: $_->{detail})\n" for @{ $b->{results} };
         $def = { %$def, vms => [ grep { !defined $_->{boot_server} } @{ $def->{vms} } ] };
     }
-    return undef unless HPS::BootWatch::netboot_vms($def, $vm, HPS::BootWatch->new(registry => $wl->{registry})->_layout);
+    return unless HPS::BootWatch::netboot_vms($def, $vm, HPS::BootWatch->new(registry => $wl->{registry})->_layout);
     my $g = HPS::BootReady::gate();
     print STDERR "hps-workload: $_\n" for @{ $g->{warnings} };
-    return undef if $g->{ok};
+    return if $g->{ok};
     $wl->_event('notice', $name, 'refused', "start $name refused: $g->{message}");
     return "start $name refused: $g->{message}";
 }

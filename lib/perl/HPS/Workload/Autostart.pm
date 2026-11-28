@@ -158,7 +158,7 @@ sub survey ($wl, $mac) {
                 }
             }
             push @running, { workload => $name, vm => $vm, class => $class // 3, class_unreadable => (defined $class ? 0 : 1),
-                node => HPS::Workload::Drain::_node_reason($reg, $idx, $rv),
+                node => scalar HPS::Workload::Drain::_node_reason($reg, $idx, $rv),
                 provides_storage => ($dvm{$vm} && $dvm{$vm}{provides_storage} ? 1 : 0),
                 provides_network => (($dvm{$vm} && $dvm{$vm}{provides_network}) || $rv->{provides_network} ? 1 : 0),
                 ($dvm{$vm} && defined $dvm{$vm}{boot_server} ? (boot_server => $dvm{$vm}{boot_server}) : ()),

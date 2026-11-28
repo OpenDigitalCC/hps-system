@@ -80,7 +80,7 @@ sub nixos_dir ($self) {
 }
 
 sub _slurp ($file) {
-    open(my $fh, '<:raw', $file) or return undef;
+    open(my $fh, '<:raw', $file) or return;
     local $/;
     my $t = <$fh>;
     close $fh;
@@ -89,7 +89,7 @@ sub _slurp ($file) {
 
 sub _boot_json ($self, $pin, $profile) {
     my $t = _slurp($self->nixos_dir . "/$pin/$profile/boot.json");
-    return undef unless defined $t;
+    return unless defined $t;
     my $d = eval { JSON::PP::decode_json($t) };
     return ref $d eq 'HASH' ? $d : undef;
 }
@@ -105,7 +105,7 @@ sub profiles ($self, $pin) {
 # The pin named by <nixos>/latest, or undef.
 sub latest ($self) {
     my $t = _slurp($self->nixos_dir . '/latest');
-    return undef unless defined $t;
+    return unless defined $t;
     $t =~ s/\s+//g;
     return length $t ? $t : undef;
 }
@@ -142,7 +142,8 @@ sub pin_names ($self) {
     my @pins = grep { /$PIN_RE/ && $_ ne $LAYER_DIR && -d "$root/$_" && !-l "$root/$_" } readdir $dh;
     closedir $dh;
     my %date = map { $_ => $self->pin_date($_) } @pins;
-    return sort { $date{$b} cmp $date{$a} || $b cmp $a } @pins;
+    my @sorted = sort { $date{$b} cmp $date{$a} || $b cmp $a } @pins;
+    return @sorted;
 }
 
 #--- references -------------------------------------------------------------
@@ -224,7 +225,7 @@ sub list ($self) {
 #--- verify ------------------------------------------------------------------
 
 sub _sha256_file ($file) {
-    open(my $fh, '<:raw', $file) or return undef;
+    open(my $fh, '<:raw', $file) or return;
     my $d = Digest::SHA->new(256);
     $d->addfile($fh);
     close $fh;
@@ -234,7 +235,7 @@ sub _sha256_file ($file) {
 # Lines of <pin>/SHA256SUMS as {relpath => sha}.
 sub _sums ($self, $pin) {
     my $t = _slurp($self->nixos_dir . "/$pin/SHA256SUMS");
-    return undef unless defined $t;
+    return unless defined $t;
     my %s;
     for my $line (split /\n/, $t) {
         $s{$2} = $1 if $line =~ /^([0-9a-f]{64})  (\S.*)\z/;
@@ -307,8 +308,8 @@ sub verify_pin ($self, $pin) {
 sub _extra_initrds ($b) {
     my $x = $b->{extra_initrds};
     return [] unless defined $x;
-    return undef unless ref $x eq 'ARRAY';
-    return undef if grep { ref $_ ne 'HASH' } @$x;
+    return unless ref $x eq 'ARRAY';
+    return if grep { ref $_ ne 'HASH' } @$x;
     return $x;
 }
 

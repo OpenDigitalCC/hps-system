@@ -54,27 +54,27 @@ my %KINDS = (
     'pins-prune'           => [ \&_args_pins_prune, 600 ],
 );
 
-sub kinds { return sort keys %KINDS }
+sub kinds { my @sorted = sort keys %KINDS; return @sorted }
 
 sub _args_none (@args) { return @args ? 'takes no arguments' : undef }
 
 sub _args_seconds (@args) {
-    return undef unless @args;
+    return unless @args;
     return 'takes at most one argument (seconds)' if @args > 1;
     return 'seconds must be 1-600' unless $args[0] =~ /^[0-9]{1,3}\z/ && $args[0] >= 1 && $args[0] <= 600;
-    return undef;
+    return;
 }
 
 sub _args_approve (@args) {
     return 'needs <reqid> [--replace]' if @args < 1 || @args > 2;
     return 'reqid must be lowercase hex (1-64 characters)' unless $args[0] =~ /^[a-f0-9]{1,64}\z/;
     return 'second argument can only be --replace' if @args == 2 && $args[1] ne '--replace';
-    return undef;
+    return;
 }
 
 sub _args_mac (@args) {
     return 'needs exactly <mac> (12 lowercase hex digits)' unless @args == 1 && $args[0] =~ $MAC_RE;
-    return undef;
+    return;
 }
 
 # [--keep-previous N] [--dry-run]
@@ -89,7 +89,7 @@ sub _args_pins_prune (@args) {
         return '--keep-previous needs a number 0-99' unless @a && $a[0] =~ /^[0-9]{1,2}\z/;
         shift @a;
     }
-    return undef;
+    return;
 }
 
 my $WL_RE = qr/^[a-z][a-z0-9-]{0,31}\z/;
@@ -99,10 +99,10 @@ my $WL_RE = qr/^[a-z][a-z0-9-]{0,31}\z/;
 sub _args_wl_vm (@args) {
     return 'needs <workload> [--vm <vm>]' unless @args == 1 || @args == 3;
     return 'workload must match ^[a-z][a-z0-9-]{0,31}$' unless $args[0] =~ $WL_RE;
-    return undef if @args == 1;
+    return if @args == 1;
     return 'the second argument can only be --vm <vm>' unless $args[1] eq '--vm';
     return 'vm must match ^[a-z][a-z0-9-]{0,31}$' unless $args[2] =~ $WL_RE;
-    return undef;
+    return;
 }
 
 # <mac> [--after-job <id>]: the guests recorded running on a host that returned after a restart;
@@ -111,17 +111,17 @@ sub _args_wl_vm (@args) {
 sub _args_wl_autostart (@args) {
     return 'needs <mac> [--after-job <id>]' unless @args == 1 || @args == 3;
     return 'mac must be 12 lowercase hex digits' unless $args[0] =~ $MAC_RE;
-    return undef if @args == 1;
+    return if @args == 1;
     return 'the second argument can only be --after-job <id>' unless $args[1] eq '--after-job';
     return 'the job id must be 8 lowercase hex digits' unless $args[2] =~ $ID_RE;
-    return undef;
+    return;
 }
 
 # <host mac> <previous reserved mac>: the DHCP reservation of a host moved to the port it booted from
 sub _args_dhcp_follow (@args) {
     return 'needs <host mac> <previous reserved mac> (12 lowercase hex digits each)'
         unless @args == 2 && $args[0] =~ $MAC_RE && $args[1] =~ $MAC_RE;
-    return undef;
+    return;
 }
 
 # <workload> [--resume]
@@ -129,7 +129,7 @@ sub _args_wl_create (@args) {
     return 'needs <workload> [--resume]' unless @args == 1 || @args == 2;
     return 'workload must match ^[a-z][a-z0-9-]{0,31}$' unless $args[0] =~ $WL_RE;
     return 'the second argument can only be --resume' if @args == 2 && $args[1] ne '--resume';
-    return undef;
+    return;
 }
 
 # validate($kind, @args): undef when allowed, else the reason.
@@ -274,7 +274,7 @@ sub result ($self, $id) {
         my $r = eval { decode_json($text) } or next;
         return $r;
     }
-    return undef;
+    return;
 }
 
 # wait($id, $timeout): the result hash, or undef on timeout.
@@ -286,7 +286,7 @@ sub wait ($self, $id, $timeout = 30) {
         last if time >= $end;
         sleep 0.2;
     }
-    return undef;
+    return;
 }
 
 #--- runner side --------------------------------------------------------------
@@ -299,14 +299,15 @@ sub pending ($self) {
     my @f = grep { $_ =~ $FILE_RE && -f "$new/$_" && !-l "$new/$_" } readdir $dh;
     closedir $dh;
     my %key = map { my ($epoch) = $_ =~ $FILE_RE; ($_ => [ $epoch, (Time::HiRes::stat("$new/$_"))[9] // 0 ]) } @f;
-    return sort { $key{$a}[0] <=> $key{$b}[0] || $key{$a}[1] <=> $key{$b}[1] || $a cmp $b } @f;
+    my @sorted = sort { $key{$a}[0] <=> $key{$b}[0] || $key{$a}[1] <=> $key{$b}[1] || $a cmp $b } @f;
+    return @sorted;
 }
 
 # peek_kind($name): the kind named in new/<name>, read without claiming it;
 # undef when the file is gone or is not a JSON object with a kind.
 sub peek_kind ($self, $name) {
     my $text = _slurp($self->sub_dir('new') . "/$name");
-    return undef unless defined $text;
+    return unless defined $text;
     my $job = eval { decode_json($text) };
     return (ref $job eq 'HASH' && defined $job->{kind} && !ref $job->{kind}) ? $job->{kind} : undef;
 }
@@ -319,9 +320,9 @@ sub peek_kind ($self, $name) {
 sub waiting_for ($self, $name) {
     my $text = _slurp($self->sub_dir('new') . "/$name");
     my $job = defined $text ? eval { decode_json($text) } : undef;
-    return undef unless ref $job eq 'HASH' && ($job->{kind} // '') eq 'workload-autostart' && ref $job->{args} eq 'ARRAY';
+    return unless ref $job eq 'HASH' && ($job->{kind} // '') eq 'workload-autostart' && ref $job->{args} eq 'ARRAY';
     my (undef, $flag, $id) = @{ $job->{args} };
-    return undef unless defined $flag && $flag eq '--after-job' && defined $id && $id =~ $ID_RE;
+    return unless defined $flag && $flag eq '--after-job' && defined $id && $id =~ $ID_RE;
     return (grep { $_ =~ /-\Q$id\E\.json\z/ } ($self->pending, $self->stale_run)) ? $id : undef;
 }
 

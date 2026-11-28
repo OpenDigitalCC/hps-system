@@ -401,7 +401,7 @@ sub find_host ($self, $name) {
 # the disk /dev/md/$mirror, from the workload records; undef when none.
 sub workload_disk ($self, $mac, $mirror) {
     my $reg = $self->_reg;
-    my $c = eval { $reg->active_cluster } // return undef;
+    my $c = eval { $reg->active_cluster } // return;
     for my $key ($reg->cluster_list($c)) {
         my ($wl) = $key =~ /\Aworkload_(.+)\z/ or next;
         next if $wl =~ /_destroyed\z/;
@@ -419,7 +419,7 @@ sub workload_disk ($self, $mac, $mirror) {
             }
         }
     }
-    return undef;
+    return;
 }
 
 # missing_legs(\@specs, $status_stdout, $hint): the specs to rejoin: the legs

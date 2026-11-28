@@ -1,0 +1,60 @@
+#!/bin/bash
+# perl-lint [SEVERITY]: perlcritic over the Perl controller, with the profile in
+# .perlcriticrc. No network. Exit 0 when there is no finding at SEVERITY or above.
+#
+#   scripts/perl-lint        severity 5: the policies brought to zero (the gate)
+#   scripts/perl-lint 3      severity 3: the floor of rules/nonfunctional-close.md,
+#                            which still has findings (listed by policy at the end)
+#
+# One invocation per directory: lib/perl, then the Perl tools of bin (the files whose
+# first line names perl; the bash tools are not perlcritic's).
+#
+# Not linted, on purpose: the legacy trees (alpine/, cli/, DOCUMENTATION/,
+# node-manager/alpine-3, base, rocky-10) and TODO.md. What to do with them is the
+# owner's decision (non-functional report, section 2); they hold no Perl this profile
+# was written for. hps-browser is another repository.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+severity=${1:-5}
+
+case $severity in
+    [1-5]) ;;
+    *)
+        echo "perl-lint: severity must be 1 to 5, not '$severity'" >&2
+        exit 2
+        ;;
+esac
+
+if ! command -v perlcritic > /dev/null; then
+    echo "perl-lint: perlcritic is not installed (Debian: libperl-critic-perl)" >&2
+    exit 2
+fi
+
+bins=()
+for f in "$root"/bin/*; do
+    if head -n 1 "$f" | grep -q perl; then
+        bins+=("$f")
+    fi
+done
+
+out=/tmp/perl-lint-$$.out
+trap 'rm -f "$out"' EXIT
+
+status=0
+set +e
+perlcritic --profile "$root/.perlcriticrc" --severity "$severity" --verbose '%f:%l:%c [%p] %m (severity %s)\n' "$root/lib/perl" > "$out" 2>&1
+lib_rc=$?
+perlcritic --profile "$root/.perlcriticrc" --severity "$severity" --verbose '%f:%l:%c [%p] %m (severity %s)\n' "${bins[@]}" >> "$out" 2>&1
+bin_rc=$?
+set -e
+
+# perlcritic exits 1 on violations; a parse failure of a file is reported on its own line
+grep -v ' source OK$' "$out" || true
+
+if [ "$lib_rc" -ne 0 ] || [ "$bin_rc" -ne 0 ]; then
+    status=1
+    echo "perl-lint: findings at severity $severity or above, by policy:" >&2
+    grep -o '\[[A-Za-z:]*\]' "$out" | sort | uniq -c | sort -rn >&2 || true
+fi
+exit "$status"

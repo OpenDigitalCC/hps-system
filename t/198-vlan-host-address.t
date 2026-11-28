@@ -39,9 +39,9 @@ like(why('10.11.0.5', 24, '10.113.0.0/31'), qr/prefix must be 8 to 30/, 'a /31 t
 like(why('10.11.0.5', 24, undef), qr/not IPv4\/prefix/, 'no target');
 
 # --- prefix_of_netmask
-is(HPS::ClusterConfig::prefix_of_netmask('255.255.255.0'), 24, '/24 mask');
-is(HPS::ClusterConfig::prefix_of_netmask('255.255.254.0'), 23, '/23 mask');
-is(HPS::ClusterConfig::prefix_of_netmask('255.0.255.0'), undef, 'a non-contiguous mask');
-is(HPS::ClusterConfig::prefix_of_netmask('nope'), undef, 'not a mask');
+is(scalar HPS::ClusterConfig::prefix_of_netmask('255.255.255.0'), 24, '/24 mask');
+is(scalar HPS::ClusterConfig::prefix_of_netmask('255.255.254.0'), 23, '/23 mask');
+is(scalar HPS::ClusterConfig::prefix_of_netmask('255.0.255.0'), undef, 'a non-contiguous mask');
+is(scalar HPS::ClusterConfig::prefix_of_netmask('nope'), undef, 'not a mask');
 
 done_testing;

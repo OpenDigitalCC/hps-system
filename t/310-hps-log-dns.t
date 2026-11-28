@@ -23,11 +23,11 @@ sub spew { my ($f, @l) = @_; open(my $fh, '>', $f) or die "$f: $!"; print {$fh} 
 sub dl { my ($t, $msg) = @_; return "Nov 28 $t 127.0.0.1 [ips] dnsmasq[41]: $msg" }
 
 #--- the name and the domain test ---------------------------------------------------------
-is(HPS::Log::dns_name('query[A] example.org from 10.15.0.12'), 'example.org', 'dns_name: a query');
-is(HPS::Log::dns_name('reply Example.ORG. is NXDOMAIN'), 'example.org', 'dns_name: an answer, lower case, no final dot');
-is(HPS::Log::dns_name('config ag1-sch-001.ag1.hps is 10.15.0.10'), 'ag1-sch-001.ag1.hps', 'dns_name: a config line');
-is(HPS::Log::dns_name('started, version 2.90 cachesize 150'), undef, 'dns_name: a line with no name');
-is(HPS::Log::dns_name('read /srv/hps/addn-hosts - 4 names'), undef, 'dns_name: a read line');
+is(scalar HPS::Log::dns_name('query[A] example.org from 10.15.0.12'), 'example.org', 'dns_name: a query');
+is(scalar HPS::Log::dns_name('reply Example.ORG. is NXDOMAIN'), 'example.org', 'dns_name: an answer, lower case, no final dot');
+is(scalar HPS::Log::dns_name('config ag1-sch-001.ag1.hps is 10.15.0.10'), 'ag1-sch-001.ag1.hps', 'dns_name: a config line');
+is(scalar HPS::Log::dns_name('started, version 2.90 cachesize 150'), undef, 'dns_name: a line with no name');
+is(scalar HPS::Log::dns_name('read /srv/hps/addn-hosts - 4 names'), undef, 'dns_name: a read line');
 
 my $d = 'ag1.hps';
 ok(!HPS::Log::dns_outside('ag1.hps', $d), 'the domain itself is inside');

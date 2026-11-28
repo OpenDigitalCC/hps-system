@@ -131,8 +131,8 @@ for my $bad (qw(9 1 86401 abc -5 1.5)) {
 my $q = HPS::ClusterConfig::question('monitor_interval_seconds');
 is($q->{default}, '60', 'catalogue default 60');
 is($q->{rule}, 'int0:10..86400', 'catalogue rule');
-is(HPS::ClusterConfig::validate_value($q, $_), undef, "valid: $_") for qw(0 10 30 86400);
-isnt(HPS::ClusterConfig::validate_value($q, $_), undef, "refused: $_") for qw(1 9 86401 -1 x 007);
+is(scalar HPS::ClusterConfig::validate_value($q, $_), undef, "valid: $_") for qw(0 10 30 86400);
+isnt(scalar HPS::ClusterConfig::validate_value($q, $_), undef, "refused: $_") for qw(1 9 86401 -1 x 007);
 
 ($rc, $out) = monitor('interval');
 is($out, "60\n", 'interval: key unset gives 60');

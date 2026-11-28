@@ -85,7 +85,7 @@ sub node_state ($wl, $mac, $vm) {
 }
 
 sub _epoch ($stamp) {
-    return undef unless defined $stamp && $stamp =~ /\A(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d) UTC\z/;
+    return unless defined $stamp && $stamp =~ /\A(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d) UTC\z/;
     return eval { Time::Local::timegm($6, $5, $4, $3, $2 - 1, $1) };
 }
 
@@ -120,7 +120,7 @@ sub resolve ($wl, $spec) {
         last;
     }
     return { spec => $spec, key => "$w/$v", workload => $w, vm => $v, compute => $compute, compute_mac => $cmac,
-        host_mac => $hmac, host_label => $hlabel, started_at => _epoch($rv->{started_at}) };
+        host_mac => $hmac, host_label => $hlabel, started_at => scalar _epoch($rv->{started_at}) };
 }
 
 # _answered($r): true when the node script printed its own verdict line (IPS ready / IPS not ready).

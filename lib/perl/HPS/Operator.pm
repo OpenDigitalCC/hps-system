@@ -67,9 +67,9 @@ sub _token () {
 }
 
 sub _record ($self, $name) {
-    my $raw = $self->{keysafe}->get_secret($PREFIX . $name) // return undef;
+    my $raw = $self->{keysafe}->get_secret($PREFIX . $name) // return;
     my $r = eval { decode_json($raw) };
-    return undef unless ref $r eq 'HASH' && ($r->{sha256} // '') =~ /\A[0-9a-f]{64}\z/;
+    return unless ref $r eq 'HASH' && ($r->{sha256} // '') =~ /\A[0-9a-f]{64}\z/;
     return $r;
 }
 
@@ -112,13 +112,13 @@ sub revoke ($self, $name) {
 # verify($token): the operator name the token belongs to, or undef (the rule
 # the hook applies, here for tests and tools).
 sub verify ($self, $token) {
-    return undef unless defined $token && $token =~ $TOKEN_RE;
+    return unless defined $token && $token =~ $TOKEN_RE;
     my $h = sha256_hex($token);
     for my $o (@{ $self->list }) {
         my $r = $self->_record($o->{name}) // next;
         return $o->{name} if $r->{sha256} eq $h;
     }
-    return undef;
+    return;
 }
 
 # export(): rewrite the hook's file from the keysafe, atomically. Returns the

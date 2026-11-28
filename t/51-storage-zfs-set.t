@@ -130,7 +130,7 @@ ok(scalar(grep { $_ eq 'zfs-set' } HPS::Storage::ops()), 'op zfs-set is known');
     is($q{storage_zvol_logbias}{default}, 'latency', 'storage_zvol_logbias defaults to latency');
     is($q{storage_zvol_logbias}{rule}, 'enum:latency,throughput', 'storage_zvol_logbias: latency or throughput');
     ok(!HPS::ClusterConfig::validate_value($q{storage_zvol_sync}, 'disabled'), 'disabled validates');
-    like(HPS::ClusterConfig::validate_value($q{storage_zvol_sync}, 'always'), qr/must be one of/, 'always is not a cluster policy');
+    like(scalar HPS::ClusterConfig::validate_value($q{storage_zvol_sync}, 'always'), qr/must be one of/, 'always is not a cluster policy');
 }
 
 done_testing;

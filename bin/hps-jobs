@@ -101,7 +101,7 @@ sub poll_argv {
         kill 'KILL', $h->{pid} if waitpid($h->{pid}, WNOHANG) == 0;
         waitpid($h->{pid}, 0);
     }
-    else { return undef }
+    else { return }
     my $exit = $timed_out ? 124 : ($status & 127) ? 128 + ($status & 127) : $status >> 8;
     my $out  = read_capped($h->{outf}, $HPS::Jobs::OUTPUT_CAP);
     my $err  = read_capped($h->{errf}, $HPS::Jobs::OUTPUT_CAP);
@@ -183,7 +183,7 @@ sub schedule {
     my ($jobs, $env, $running) = @_;
     my $n = 0;
     for my $name ($jobs->pending) {
-        my $lane = HPS::Jobs::lane_of($jobs->peek_kind($name));
+        my $lane = HPS::Jobs::lane_of(scalar $jobs->peek_kind($name));
         next if $running->{$lane};
         next if defined $jobs->waiting_for($name);    # an autostart runs after the storage-up it names
         my ($e, $taken) = take_one($jobs, $name, $env, $lane);

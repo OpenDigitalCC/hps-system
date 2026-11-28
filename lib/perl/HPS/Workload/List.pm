@@ -98,8 +98,8 @@ sub names ($wl) {
 }
 
 sub _project ($wl, $name) {
-    my $path = eval { $wl->definition_path($name) } // return undef;
-    open(my $fh, '<:raw', $path) or return undef;
+    my $path = eval { $wl->definition_path($name) } // return;
+    open(my $fh, '<:raw', $path) or return;
     my $text = do { local $/; <$fh> };
     close $fh;
     my $d = eval { JSON::PP->new->utf8->decode($text) };

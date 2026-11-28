@@ -49,9 +49,9 @@ $j->ensure_dirs;
 {
     my $id = $j->submit('storage-up', '525400000001');
     my ($name) = $j->pending;
-    is($j->peek_kind($name), 'storage-up', 'peek_kind names the kind');
+    is(scalar $j->peek_kind($name), 'storage-up', 'peek_kind names the kind');
     ok(-f $j->sub_dir('new') . "/$name", 'and leaves the job in new/');
-    is($j->peek_kind('1-1-00000000.json'), undef, 'a missing file has no kind');
+    is(scalar $j->peek_kind('1-1-00000000.json'), undef, 'a missing file has no kind');
 
     my $up2  = $j->submit('storage-up', '525400000002');
     my $list = $j->submit('pairing-list');
@@ -73,7 +73,7 @@ $j->ensure_dirs;
     my $ra = $j->wait($appr, 10);
     ok($rl && $rl->{exit} == 0, 'pairing-list finished while storage-up still runs');
     ok($ra && $ra->{exit} == 0, 'pairing-approve finished while storage-up still runs');
-    is($j->result($id), undef, 'storage-up has not finished yet');
+    is(scalar $j->result($id), undef, 'storage-up has not finished yet');
     like(slurp("$root/calls.log"), qr/storage 525400000001 up --wait 120 begin/, 'storage-up was running');
     unlike(slurp("$root/calls.log"), qr/525400000002/, 'the second storage-up waits for the first (one work job at a time)');
 

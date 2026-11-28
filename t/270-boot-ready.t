@@ -44,9 +44,9 @@ ok(!HPS::BootReady::udp_bound("garbage line\n", 67, [$IPS]), 'a line that is not
 #--- process_running
 {
     my $f = BootFixture::make();
-    is(HPS::BootReady::process_running($f->{proc}, 'dnsmasq'), 1, 'a dnsmasq process is found');
-    is(HPS::BootReady::process_running($f->{proc}, 'lighttpd'), 0, 'another name is not');
-    is(HPS::BootReady::process_running("$f->{dir}/no-such-proc", 'dnsmasq'), undef, 'an unreadable process table: undef');
+    is(scalar HPS::BootReady::process_running($f->{proc}, 'dnsmasq'), 1, 'a dnsmasq process is found');
+    is(scalar HPS::BootReady::process_running($f->{proc}, 'lighttpd'), 0, 'another name is not');
+    is(scalar HPS::BootReady::process_running("$f->{dir}/no-such-proc", 'dnsmasq'), undef, 'an unreadable process table: undef');
 }
 
 #--- verdict

@@ -122,10 +122,10 @@ sub build_discover (%o) {
 # parse_dhcp($packet): a hash of the fields and options, or undef when it is not
 # a BOOTP/DHCP packet with the magic cookie.
 sub parse_dhcp ($pkt) {
-    return undef unless defined $pkt && length $pkt >= 240;
+    return unless defined $pkt && length $pkt >= 240;
     my ($op, $htype, $hlen, $hops, $xid, $secs, $flags, $ciaddr, $yiaddr, $siaddr, $giaddr, $chaddr, $cookie)
         = unpack('C4 N n n a4 a4 a4 a4 a16 x64 x128 a4', $pkt);
-    return undef unless $cookie eq "\x63\x82\x53\x63";
+    return unless $cookie eq "\x63\x82\x53\x63";
     my %opt;
     my $i = 240;
     my $len = length $pkt;
@@ -244,7 +244,7 @@ sub arp_mac ($text, $ip, $iface = undef) {
         next unless $hw =~ /\A(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\z/i && $hw ne '00:00:00:00:00:00';
         return lc $hw;
     }
-    return undef;
+    return;
 }
 
 # find_mac($ip, $iface): the MAC of a server that just answered. An offer is a
@@ -253,7 +253,7 @@ sub arp_mac ($text, $ip, $iface = undef) {
 # effort: a server behind a relay has no MAC on this link, and undef is returned.
 sub find_mac ($ip, $iface = undef, $arp_file = '/proc/net/arp') {
     my $read = sub {
-        open(my $fh, '<', $arp_file) or return undef;
+        open(my $fh, '<', $arp_file) or return;
         local $/;
         my $t = <$fh>;
         close $fh;
@@ -273,7 +273,7 @@ sub find_mac ($ip, $iface = undef, $arp_file = '/proc/net/arp') {
         $m = $read->();
         return $m if defined $m;
     }
-    return undef;
+    return;
 }
 
 #--- the state machine -----------------------------------------------------------------

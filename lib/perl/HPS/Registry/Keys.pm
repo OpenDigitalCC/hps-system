@@ -231,7 +231,7 @@ sub lookup ($scope, $key) {
         (my $re = quotemeta($r->{name})) =~ s/\\<[^>]*?\\>/.+/g;
         return $r if $key =~ /\A$re\z/;
     }
-    return undef;
+    return;
 }
 
 sub type_of ($scope, $key) {

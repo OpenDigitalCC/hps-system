@@ -47,7 +47,7 @@ use constant WAIT_DELAY => 60;    # seconds between looks while it waits
 # (undef when the node printed none: an older image). undef without a VM line.
 sub parse_status ($stdout, $vm) {
     my ($state) = reverse(($stdout // '') =~ /^VM \Q$vm\E (.+?)\s*$/mg);
-    return undef unless defined $state;
+    return unless defined $state;
     my ($reason) = ($stdout // '') =~ /^PAUSED \Q$vm\E reason=([a-z0-9]+)\s*$/m;
     return { state => $state, reason => $reason };
 }

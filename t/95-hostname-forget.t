@@ -32,15 +32,15 @@ my $reg = $f->{reg};
 my $mac = $StorageFixture::MAC;
 $reg->cluster_set('lab', 'network_dns_domain', 'lab.hps');
 is($reg->cluster_dns_domain, 'lab.hps', 'cluster_dns_domain');
-is($reg->fqdn($mac), 'sch-001.lab.hps', 'Registry fqdn of a host');
-is($reg->initiator_iqn($mac), 'iqn.2026-11.hps.lab:sch-001.lab.hps', 'initiator IQN carries the FQDN');
+is(scalar $reg->fqdn($mac), 'sch-001.lab.hps', 'Registry fqdn of a host');
+is(scalar $reg->initiator_iqn($mac), 'iqn.2026-11.hps.lab:sch-001.lab.hps', 'initiator IQN carries the FQDN');
 $reg->host_set('525400000009', 'STATE', 'HELD');
-is($reg->fqdn('525400000009'), undef, 'no HOSTNAME: no FQDN');
+is(scalar $reg->fqdn('525400000009'), undef, 'no HOSTNAME: no FQDN');
 
 # the cluster-config rule for the domain
 my $q = HPS::ClusterConfig::question('network_dns_domain');
-is(HPS::ClusterConfig::validate_value($q, 'lab.hps'), undef, 'domain lab.hps valid');
-like(HPS::ClusterConfig::validate_value($q, join('.', 'a' x 30, 'b' x 30)), qr/52/, 'a domain over 52 characters is refused');
+is(scalar HPS::ClusterConfig::validate_value($q, 'lab.hps'), undef, 'domain lab.hps valid');
+like(scalar HPS::ClusterConfig::validate_value($q, join('.', 'a' x 30, 'b' x 30)), qr/52/, 'a domain over 52 characters is refused');
 
 #--- forget ---------------------------------------------------------------------------
 my $tmp  = tempdir(CLEANUP => 1);

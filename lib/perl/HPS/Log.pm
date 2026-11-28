@@ -115,12 +115,12 @@ sub _split_tag ($rest) {
 sub parse_syslog ($line, $fy, $fm) {
     my ($mon, $d, $hh, $mm, $ss, $ip, $host, $rest) =
         $line =~ /\A([A-Z][a-z]{2}) +([0-9]{1,2}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) (\S+) \[([^\]]*)\] ?(.*)\z/s
-        or return undef;
-    my $m = $MON{$mon} or return undef;
+        or return;
+    my $m = $MON{$mon} or return;
     my $y = $fy;
     $y-- if $m == 12 && $fm == 1;
     my $t = eval { timegm($ss, $mm, $hh, $d, $m - 1, $y) };
-    return undef unless defined $t;
+    return unless defined $t;
     my ($tag, $msg) = _split_tag($rest);
     return { epoch => $t, from => $ip, host => $host, tag => $tag, message => $msg, event => '' };
 }
@@ -153,18 +153,18 @@ my %LAB_EVENT = map { $_ => 1 } qw(dhcp ipxe boot up init pair held job bmc node
 # derived from, the first word of the text). A line of the lab collector's old
 # form gives its event word, and never ev.
 sub parse_event ($line) {
-    my ($t, $rest) = _rfc3339($line) or return undef;
-    my ($w1, $after) = $rest =~ /\A(\S+) ?(.*)\z/s or return undef;
+    my ($t, $rest) = _rfc3339($line) or return;
+    my ($w1, $after) = $rest =~ /\A(\S+) ?(.*)\z/s or return;
     if ($LAB_EVENT{$w1}) {
-        my ($host, $body) = $after =~ /\A(\S+) ?(.*)\z/s or return undef;
+        my ($host, $body) = $after =~ /\A(\S+) ?(.*)\z/s or return;
         my ($tag, $msg) = _split_tag($body);
         return { epoch => $t, from => '', host => $host, tag => $tag, message => $msg, event => $w1 };
     }
     my $at = index($after, 'HPS-');
-    return undef if $at < 0;
+    return if $at < 0;
     my $msg = substr($after, $at);
     $msg =~ s/#033\[[0-9;]*[A-Za-z]//g;
-    my $ev = HPS::Event::parse($msg) or return undef;
+    my $ev = HPS::Event::parse($msg) or return;
     my $tag = $ev->{text} =~ /\A(\S+?)(?:\[[0-9]+\])?: / ? $1 : '';
     return { epoch => $t, from => '', host => $w1, tag => $tag, message => $msg, event => 'event', ev => $ev };
 }
@@ -172,8 +172,8 @@ sub parse_event ($line) {
 # parse_audit($line): one line of audit.log
 # ("<rfc3339> <sender ip> [<host>] <tag> <msg>"); undef when not in its form.
 sub parse_audit ($line) {
-    my ($t, $rest) = _rfc3339($line) or return undef;
-    my ($ip, $host, $body) = $rest =~ /\A(\S+) \[([^\]]*)\] ?(.*)\z/s or return undef;
+    my ($t, $rest) = _rfc3339($line) or return;
+    my ($ip, $host, $body) = $rest =~ /\A(\S+) \[([^\]]*)\] ?(.*)\z/s or return;
     my ($tag, $msg) = _split_tag($body);
     return { epoch => $t, from => $ip, host => $host, tag => $tag, message => $msg, event => '' };
 }
@@ -560,7 +560,7 @@ sub ips_log ($self, %raw) {
 my $DNS_NAME_RE = qr/\A(?:query\[[A-Za-z0-9]+\]|reply|config|cached|forwarded)\s+(\S+)/;
 
 sub dns_name ($message) {
-    return undef unless defined $message && $message =~ $DNS_NAME_RE;
+    return unless defined $message && $message =~ $DNS_NAME_RE;
     (my $n = lc $1) =~ s/\.\z//;
     return length $n ? $n : undef;
 }

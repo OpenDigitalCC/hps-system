@@ -56,15 +56,15 @@ is_deeply($ev, { pri => 'urgent', kind => 'monitor', subject => 'sch-001.s1.hps'
 $ev = HPS::Event::parse('HPS-EVENT pri=info kind=job subject=- state=done');
 is($ev->{text}, '', 'parse: no text');
 is($ev->{attention}, 0, 'parse: info is not attention');
-is(HPS::Event::parse('HPS-EVENT pri=warning kind=job subject=x state=failed')->{attention}, 1,
+is(scalar HPS::Event::parse('HPS-EVENT pri=warning kind=job subject=x state=failed')->{attention}, 1,
     'the priority decides attention, never the marker word');
-is(HPS::Event::parse('HPS-EVENT pri=bogus kind=job subject=x state=done'), undef, 'parse: a priority outside the list');
-is(HPS::Event::parse('HPS-EVENT pri=info kind=nope subject=x state=done'), undef, 'parse: a kind outside the list');
-is(HPS::Event::parse('HPS-EVENT pri=info kind=job subject=x state=nope'), undef, 'parse: a state outside the list');
-is(HPS::Event::parse('HPS-EVENT pri=info kind=job subject=a=b state=done'), undef, 'parse: a subject with = is not one');
-is(HPS::Event::parse('HPS-ISSUE open kind=mirror-leg'), undef, 'parse: the nodes\' HPS-ISSUE marker is not an event');
-is(HPS::Event::parse('just a line'), undef, 'parse: no marker');
-is(HPS::Event::parse(undef), undef, 'parse: undef');
+is(scalar HPS::Event::parse('HPS-EVENT pri=bogus kind=job subject=x state=done'), undef, 'parse: a priority outside the list');
+is(scalar HPS::Event::parse('HPS-EVENT pri=info kind=nope subject=x state=done'), undef, 'parse: a kind outside the list');
+is(scalar HPS::Event::parse('HPS-EVENT pri=info kind=job subject=x state=nope'), undef, 'parse: a state outside the list');
+is(scalar HPS::Event::parse('HPS-EVENT pri=info kind=job subject=a=b state=done'), undef, 'parse: a subject with = is not one');
+is(scalar HPS::Event::parse('HPS-ISSUE open kind=mirror-leg'), undef, 'parse: the nodes\' HPS-ISSUE marker is not an event');
+is(scalar HPS::Event::parse('just a line'), undef, 'parse: no marker');
+is(scalar HPS::Event::parse(undef), undef, 'parse: undef');
 my $rt = HPS::Event::parse(HPS::Event::line(pri => 'notice', kind => 'pairing', subject => 'cnh-001', state => 'paired', text => 'ce_approve: approving'));
 is($rt->{text}, 'ce_approve: approving', 'line then parse round-trips');
 

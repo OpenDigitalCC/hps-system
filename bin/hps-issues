@@ -151,7 +151,7 @@ sub text_arg {
     my ($what, $opt, $must, @words) = @_;
     my $have = text($opt, @words);
     if (defined $opt && $opt eq '-' && !grep { defined && length } @words) { return input_text($what) }
-    if (!length $have && $must && !-t STDIN) { return input_text($what) }
+    if (!length $have && $must && !-t STDIN) { return input_text($what) }    ## no critic (InputOutput::ProhibitInteractiveTest)
     return $have;
 }
 

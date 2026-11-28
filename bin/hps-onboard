@@ -247,12 +247,12 @@ my %VERB_OPTS = (
 # The first parsed option the verb does not take, or undef.
 sub unsupported_option {
     my ($cmd, $given) = @_;
-    my $ok = $VERB_OPTS{$cmd} or return undef;
+    my $ok = $VERB_OPTS{$cmd} or return;
     my %ok = map { $_ => 1 } @$ok;
     for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key)) {
         return $o if $given->{$o} && !$ok{$o};
     }
-    return undef;
+    return;
 }
 
 sub main {

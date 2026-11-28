@@ -1,0 +1,15 @@
+# perltidy profile for the Perl controller (lib/perl and the Perl tools in bin).
+# /srv/projects/rules/perl.md prescribes no formatting settings; these are the
+# conventions of the code as it is: four-space indent, braces on the opening line,
+# long lines allowed (signatures and hash tables), no tabs.
+# The tree has not been reformatted with it: a reformat of whole files is the owner's
+# decision, so `perltidy --check`-style gating is not on yet. Use it on a file
+# you are editing anyway, and read the diff before keeping it.
+--indent-columns=4
+--continuation-indentation=4
+--maximum-line-length=160
+--no-outdent-long-quotes
+--no-tabs
+--paren-tightness=1
+--brace-tightness=1
+--square-bracket-tightness=1

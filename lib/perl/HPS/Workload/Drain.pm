@@ -66,7 +66,7 @@ sub _label ($wl, $mac, $host) {
 # A key that is there and cannot be read is refused: it is never "not drained".
 sub record ($wl, $mac) {
     my $reg = $wl->{registry};
-    return undef unless $reg->host_exists($mac, 'drain');
+    return unless $reg->host_exists($mac, 'drain');
     my $d = eval { $reg->host_get_json($mac, 'drain') };
     _fail('refused', "host key drain of $mac cannot be read as a drain record (an object with a guests list); "
         . 'look at it with hps-registry and put it right, or remove it, before drain or undrain')
@@ -86,7 +86,7 @@ sub _node_reason ($reg, $idx, $rv) {
     for my $i (0 .. $#d - 1) {
         return 'network-boot VM (a node or infrastructure)' if $d[$i] eq '--boot' && $d[ $i + 1 ] eq 'network';
     }
-    return undef;
+    return;
 }
 
 # The memory of a recorded VM in MiB: the --memory of its recorded vm-define
@@ -166,7 +166,7 @@ sub survey ($wl, $mac) {
                 }
             }
             push @running, { workload => $name, vm => $vm, class => $class, memory_mib => _memory($rv, $dvm{$vm}),
-                node => _node_reason($reg, $idx, $rv), order => $order{$vm} // 0,
+                node => scalar _node_reason($reg, $idx, $rv), order => $order{$vm} // 0,
                 (defined $def_error ? (def_error => $def_error) : ()) };
         }
     }

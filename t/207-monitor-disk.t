@@ -88,8 +88,8 @@ my $fs = HPS::Monitor::parse_df($df, $dfi);
 is($fs->{pct}, 100, 'df: used / (used + available), rounded up, as df shows it');
 is($fs->{ipct}, 34, 'df -i: inodes used');
 is($fs->{mount}, '/srv/projects', 'df: the mount point');
-is(HPS::Monitor::parse_df("Filesystem 1-blocks Used Available Capacity Mounted on\n/x 0 0 0 - /x\n", "Filesystem Inodes IUsed IFree IUse% Mounted on\nx 0 0 0 - /x\n")->{ipct}, undef, 'no fixed inode count: no inode figure');
-is(HPS::Monitor::parse_df("df: /nope: No such file or directory\n"), undef, 'df failing: undef');
+is(scalar HPS::Monitor::parse_df("Filesystem 1-blocks Used Available Capacity Mounted on\n/x 0 0 0 - /x\n", "Filesystem Inodes IUsed IFree IUse% Mounted on\nx 0 0 0 - /x\n")->{ipct}, undef, 'no fixed inode count: no inode figure');
+is(scalar HPS::Monitor::parse_df("df: /nope: No such file or directory\n"), undef, 'df failing: undef');
 
 my $c = HPS::Monitor::fs_check('disk_log', '/srv/hps-log', $fs, 80, 90);
 is($c->{state}, 'CRITICAL', 'fs_check: 100% is CRITICAL');

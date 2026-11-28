@@ -54,8 +54,8 @@ for my $bad ('', 'Alice', '1abc', 'a b', 'a/b', 'x' x 33, 'a;b') {
 
 my $b = $op->issue('bob');
 is_deeply($op->list, [ { name => 'alice', issued => $now }, { name => 'bob', issued => $now } ], 'list: names and issue times, sorted');
-is($op->verify($r->{token}), 'alice', 'verify: the token is alice\'s');
-is($op->verify($b->{token}), 'bob', 'verify: and bob\'s');
+is(scalar $op->verify($r->{token}), 'alice', 'verify: the token is alice\'s');
+is(scalar $op->verify($b->{token}), 'bob', 'verify: and bob\'s');
 ok(!defined $op->verify('hpsop_' . ('0' x 64)), 'verify: an unknown token is nobody');
 ok(!defined $op->verify('nonsense'), 'verify: a malformed token is nobody');
 isnt($r->{token}, $b->{token}, 'tokens differ');
@@ -95,7 +95,7 @@ like($out, qr/^url = $/m, 'no url while operator_api_listen is unset');
 like($err, qr/operator_api_listen is unset/, 'and says so');
 like($err, qr/no API certificate yet/, 'no certificate yet, and says so');
 my ($tok) = $out =~ /^token = (\S+)$/m;
-is($op->verify($tok), 'carol', 'the printed token is carol\'s');
+is(scalar $op->verify($tok), 'carol', 'the printed token is carol\'s');
 
 $reg->cluster_set('lab', 'operator_api_listen', '10.99.1.1');
 open(my $fh, '>', "$base/conf/hps-api-tls.crt") or die $!;

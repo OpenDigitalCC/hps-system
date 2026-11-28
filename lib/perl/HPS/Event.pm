@@ -48,9 +48,9 @@ my %STATE = (
 
 my $SUBJECT_RE = qr/\A(?:-|[A-Za-z0-9][A-Za-z0-9_.:@\/+-]{0,127})\z/;
 
-sub priorities ()         { return sort { $PRI{$b}[0] <=> $PRI{$a}[0] } keys %PRI }
-sub kinds ()              { return sort keys %KIND }
-sub states ()             { return sort keys %STATE }
+sub priorities () { my @sorted = sort { $PRI{$b}[0] <=> $PRI{$a}[0] } keys %PRI; return @sorted }
+sub kinds () { my @sorted = sort keys %KIND; return @sorted }
+sub states () { my @sorted = sort keys %STATE; return @sorted }
 sub is_priority ($p)      { return defined $p && exists $PRI{$p} ? 1 : 0 }
 sub rank ($p)             { return $PRI{$p} ? $PRI{$p}[0] : -1 }
 sub syslog_level ($p)     { return $PRI{$p} ? $PRI{$p}[1] : 'info' }
@@ -88,11 +88,11 @@ sub line (%f) {
 # first marker in the text; undef when there is none or its words are not of
 # the vocabulary. The priority decides attention, never the marker word.
 sub parse ($message) {
-    return undef unless defined $message;
+    return unless defined $message;
     my ($pri, $kind, $subject, $state, $text) =
         $message =~ /\bHPS-(?:EVENT|ALERT) pri=(\S+) kind=(\S+) subject=(\S+) state=(\S+)(?: (.*))?\z/s
-        or return undef;
-    return undef unless is_priority($pri) && $KIND{$kind} && $STATE{$state} && $subject =~ $SUBJECT_RE;
+        or return;
+    return unless is_priority($pri) && $KIND{$kind} && $STATE{$state} && $subject =~ $SUBJECT_RE;
     return {
         pri => $pri, kind => $kind, subject => $subject, state => $state, text => $text // '',
         class => $STATE{$state}, attention => needs_attention($pri),

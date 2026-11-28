@@ -88,7 +88,7 @@ sub today ($self) { return date_of($self->now) }
 sub _state_path ($self) { return "$self->{log_dir}/" . STATE_FILE }
 
 sub last_rotated ($self) {
-    open(my $fh, '<', $self->_state_path) or return undef;
+    open(my $fh, '<', $self->_state_path) or return;
     my $d = <$fh>;
     close $fh;
     return defined $d && $d =~ /\A([0-9]{4}-[0-9]{2}-[0-9]{2})\s*\z/ ? $1 : undef;

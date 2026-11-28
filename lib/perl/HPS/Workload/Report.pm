@@ -60,12 +60,12 @@ our @WHY_STATUS = qw(none-on-record current-failure superseded guest-running);
 sub _iso ($epoch) { return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $epoch) }
 
 sub _epoch ($iso) {
-    return undef unless defined $iso && $iso =~ /\A(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)/;
+    return unless defined $iso && $iso =~ /\A(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)/;
     return eval { timegm($6, $5, $4, $3, $2 - 1, $1) };
 }
 
 sub _slurp_json ($path) {
-    open(my $fh, '<:raw', $path) or return undef;
+    open(my $fh, '<:raw', $path) or return;
     local $/;
     my $t = <$fh>;
     close $fh;
@@ -74,14 +74,14 @@ sub _slurp_json ($path) {
 
 # The registry host of a name (HOSTNAME, whole or first label): {name, mac, ip}; undef when none.
 sub _find_host ($reg, $name) {
-    return undef unless defined $name && length $name;
+    return unless defined $name && length $name;
     for my $m (eval { $reg->host_list_all }) {
         my $hn = $reg->host_exists($m, 'HOSTNAME') ? $reg->host_get($m, 'HOSTNAME') : next;
         (my $first = $hn) =~ s/\..*//;
         next unless $hn eq $name || $first eq $name;
         return { name => $name, mac => $m, ip => ($reg->host_exists($m, 'IP') ? $reg->host_get($m, 'IP') : undef) };
     }
-    return undef;
+    return;
 }
 
 # new(registry, runner, log (an HPS::Log), now, probe, jobs_dir, since (seconds), probe_timeout (seconds),
@@ -192,13 +192,13 @@ sub _lookup ($self, $mac, $script, @args) {
 sub _definition ($self, $name) {
     my $reg = $self->{registry};
     my $path = $reg->workload_dir($self->{cluster}) . "/$name.json";
-    return undef unless -f $path;
+    return unless -f $path;
     return _slurp_json($path);
 }
 
 sub _record ($self, $name) {
     my $reg = $self->{registry};
-    return undef unless $reg->cluster_exists($self->{cluster}, "workload_$name");
+    return unless $reg->cluster_exists($self->{cluster}, "workload_$name");
     return eval { $reg->cluster_get_json($self->{cluster}, "workload_$name") };
 }
 

@@ -54,8 +54,8 @@ my $p = HPS::DhcpGuard::parse_dhcp($d);
 is($p->{msg_type}, 1, 'DISCOVER parses back: type 1');
 is($p->{chaddr}, $mac, 'and its chaddr');
 is(unpack('H*', $p->{options}{61}), '01' . join('', split /:/, $mac), 'client id option is type 1 and the MAC');
-is(HPS::DhcpGuard::parse_dhcp('short'), undef, 'a short packet is not DHCP');
-is(HPS::DhcpGuard::parse_dhcp("\0" x 300), undef, 'no magic cookie: not DHCP');
+is(scalar HPS::DhcpGuard::parse_dhcp('short'), undef, 'a short packet is not DHCP');
+is(scalar HPS::DhcpGuard::parse_dhcp("\0" x 300), undef, 'no magic cookie: not DHCP');
 
 sub offer {
     my (%o) = @_;
@@ -94,9 +94,9 @@ is(scalar @{ HPS::DhcpGuard::summarise([], '10.0.0.1')->{foreign} }, 0, 'no offe
 
 #--- arp
 my $arp = "IP address       HW type     Flags       HW address            Mask     Device\n10.0.0.9  0x1  0x2  aa:bb:cc:dd:ee:ff  *  eth1\n10.0.0.8  0x1  0x0  00:00:00:00:00:00  *  eth1\n";
-is(HPS::DhcpGuard::arp_mac($arp, '10.0.0.9', 'eth1'), 'aa:bb:cc:dd:ee:ff', 'arp: the MAC of a complete entry');
-is(HPS::DhcpGuard::arp_mac($arp, '10.0.0.9', 'eth2'), undef, 'arp: another interface');
-is(HPS::DhcpGuard::arp_mac($arp, '10.0.0.8', 'eth1'), undef, 'arp: an incomplete entry');
+is(scalar HPS::DhcpGuard::arp_mac($arp, '10.0.0.9', 'eth1'), 'aa:bb:cc:dd:ee:ff', 'arp: the MAC of a complete entry');
+is(scalar HPS::DhcpGuard::arp_mac($arp, '10.0.0.9', 'eth2'), undef, 'arp: another interface');
+is(scalar HPS::DhcpGuard::arp_mac($arp, '10.0.0.8', 'eth1'), undef, 'arp: an incomplete entry');
 
 #--- the state machine
 my $T = 1_800_000_000;

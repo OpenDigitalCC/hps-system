@@ -105,9 +105,9 @@ sub parse_perf ($text) {
 #   {kind => summary, host, checks, worst}
 #   {kind => unreachable | pair_failed | reachable | stopped, host, text}
 sub parse_message ($msg) {
-    return undef unless defined $msg;
+    return unless defined $msg;
     $msg =~ s/\AHPS-(?:EVENT|ALERT) pri=\S+ kind=\S+ subject=\S+ state=\S+ //;    # a marked host-state line (HPS::Monitor::mark): the line after the marker
-    my ($host, $rest) = $msg =~ /\Ahps-monitor: host=(\S+) (.*)\z/s or return undef;
+    my ($host, $rest) = $msg =~ /\Ahps-monitor: host=(\S+) (.*)\z/s or return;
     if (my ($check, $state, $tail) = $rest =~ /\Acheck=(\S+) state=([A-Z_]+) ?(.*)\z/s) {
         my ($text, $perf) = split / \| /, $tail, 2;
         return { kind => 'check', host => $host, check => $check, state => $state,
@@ -119,7 +119,7 @@ sub parse_message ($msg) {
     if (my ($st, $text) = $rest =~ /\Astate=(UNREACHABLE|PAIR_FAILED|REACHABLE|STOPPED) ?(.*)\z/s) {
         return { kind => lc $st, host => $host, text => $text };
     }
-    return undef;
+    return;
 }
 
 # guest_perf(\%perf): {vm => {label => value}} from the `vms` check's perfdata
@@ -144,7 +144,7 @@ sub _max (@v) {
     return $m;
 }
 
-sub _pct ($v) { return undef unless defined $v; $v = 0 if $v < 0; $v = 100 if $v > 100; return 0 + sprintf('%.1f', $v) }
+sub _pct ($v) { return unless defined $v; $v = 0 if $v < 0; $v = 100 if $v > 100; return 0 + sprintf('%.1f', $v) }
 
 sub _pct_label ($perf, $re) {
     return _max(map { $perf->{$_}{value} } grep { $_ =~ $re && $perf->{$_}{uom} eq '%' } keys %$perf);
@@ -204,7 +204,7 @@ sub compound ($u) { return _max(map { $u->{$_} } @COMPOUND) }
 
 # level($pct): ok below 70, warning below 90, critical from 90; undef for undef.
 sub level ($pct) {
-    return undef unless defined $pct;
+    return unless defined $pct;
     return $pct >= CRIT_PCT ? 'critical' : $pct >= WARN_PCT ? 'warning' : 'ok';
 }
 
@@ -262,13 +262,13 @@ sub source ($self) {
     my @m = HPS::Log::view_files($self->log_dir, 'metrics');
     if (@m) {
         return ('metrics.log', \@m, sub ($l, @x) {
-            my $r = HPS::Log::parse_event($l) or return undef;
+            my $r = HPS::Log::parse_event($l) or return;
             return $r->{event} eq 'metric' ? $r : undef;
         });
     }
     my @files = HPS::Log::_day_files($self->log_dir . '/ips/hps');
     return ('syslog ips/hps', \@files, sub ($l, @ym) {
-        my $r = HPS::Log::parse_syslog($l, @ym) or return undef;
+        my $r = HPS::Log::parse_syslog($l, @ym) or return;
         return $r->{tag} eq 'hps' ? $r : undef;
     }) if @files;
     return ('none', [], undef);
@@ -318,7 +318,7 @@ sub ips_fqdn ($self) { my $d = $self->domain; return length $d ? "ips.$d" : 'ips
 
 sub target ($self, $name) {
     _fail(usage => 'needs a MAC, a host name, ips or all') unless defined $name && length $name;
-    return undef if $name eq 'all';
+    return if $name eq 'all';
     return { fqdn => $self->ips_fqdn, name => 'ips', mac => undef, ips => 1 } if lc $name eq 'ips';
     my $mac = HPS::Log->new(registry => $self->registry)->find_host($name);    # dies notfound
     my $f = eval { $self->registry->fqdn($mac) };
@@ -395,7 +395,7 @@ sub latest ($self, $name) {
             util     => \%u,
             raw      => \%raw,
             compound => $cmp,
-            level    => level($cmp),
+            level    => scalar level($cmp),
             ($s->{unreachable} ? (unreachable => $s->{unreachable}{text}, unreachable_at => _iso($s->{unreachable}{epoch})) : ()),
             ($s->{stopped} ? (stopped => $s->{stopped}{text}, stopped_at => _iso($s->{stopped}{epoch})) : ()),
         };
@@ -478,13 +478,13 @@ sub series ($self, $name, %raw) {
     my @t = map { $start + $_ * $step } 0 .. $n - 1;
     my %head = (source => $src, hours => $opt->{hours}, step => $step, start => $start, t => \@t,
                 truncated => $self->{truncated} ? JSON::PP::true() : JSON::PP::false());
-    my $current = sub ($a) { for (my $i = $#$a; $i >= 0; $i--) { return $a->[$i] if defined $a->[$i] } return undef };
+    my $current = sub ($a) { for (my $i = $#$a; $i >= 0; $i--) { return $a->[$i] if defined $a->[$i] } return };
     if (!$t) {
         my @hosts;
         for my $fqdn (sort keys %all) {
             my $c = $pad->($all{$fqdn});
             my $cur = $current->($c);
-            push @hosts, { %{ $self->_who($fqdn) }, compound => $c, current => $cur, level => level($cur) };
+            push @hosts, { %{ $self->_who($fqdn) }, compound => $c, current => $cur, level => scalar level($cur) };
         }
         return { target => 'all', %head, hosts => \@hosts };
     }
@@ -514,7 +514,7 @@ sub series ($self, $name, %raw) {
         units    => { map { $_ => $RAW_UNIT{$_} } keys %rawv },
         state    => \%state,
         current  => $cur,
-        level    => level($cur),
+        level    => scalar level($cur),
         guests   => [ sort keys %gnames ],
         lines    => $lines // 0,
     };

@@ -84,7 +84,7 @@ sub calls { return split /\n/, slurp("$_[0]/calls.log") }
     is(nfiles($j->sub_dir('done')), 10, 'ten results in done/');
     is(nfiles($j->sub_dir('failed')), 0, 'none in failed/');
     is(nfiles($j->sub_dir('new')) + nfiles($j->sub_dir('run')), 0, 'new/ and run/ are empty');
-    is($j->result($id{up})->{stdout}, "storage said: 525400000001 up --wait 120\n", 'stdout is in the result');
+    is(scalar $j->result($id{up})->{stdout}, "storage said: 525400000001 up --wait 120\n", 'stdout is in the result');
     like($log, qr/job $id{up}: start lane=work kind=storage-up args=\[525400000001\] requested_by=\d+\//, 'the start of a job is logged with its id, kind and requester');
     like($log, qr/job $id{up}: end lane=work kind=storage-up exit=0 duration=[\d.]+s result=done/, 'the end is logged with exit and duration');
     like($log, qr/^HPS-EVENT pri=notice kind=job subject=storage-up:525400000001 state=ended hps-jobs: info: job \Q$id{up}\E: end /m,
@@ -136,9 +136,9 @@ sub calls { return split /\n/, slurp("$_[0]/calls.log") }
     my $id  = $j->submit('storage-status', '525400000001');
     my $id2 = $j->submit('pairing-list');
     run_once($root, $j);
-    is($j->result($id)->{exit}, 127, 'exit 127 for a missing command');
-    like($j->result($id)->{stderr}, qr/cannot run/, 'with the reason');
-    is($j->result($id2)->{exit}, 0, 'the next job still ran');
+    is(scalar $j->result($id)->{exit}, 127, 'exit 127 for a missing command');
+    like(scalar $j->result($id)->{stderr}, qr/cannot run/, 'with the reason');
+    is(scalar $j->result($id2)->{exit}, 0, 'the next job still ran');
 }
 
 # --- the runner validates again: hand-written files are not trusted
@@ -161,10 +161,10 @@ sub calls { return split /\n/, slurp("$_[0]/calls.log") }
     my $r = $j->result('aaaaaaaa');
     is($r->{exit}, 2, 'refused jobs exit 2');
     like($r->{stderr}, qr/unknown kind 'format-disk'/, 'unknown kind says so');
-    like($j->result('bbbbbbbb')->{stderr}, qr/12 lowercase hex/, 'MAC with colons refused');
-    like($j->result('dddddddd')->{stderr}, qr/seconds must be 1-600/, 'seconds out of range refused');
-    like($j->result('ffffffff')->{stderr}, qr/not a JSON object/, 'broken JSON refused');
-    like($j->result('11111111')->{stderr}, qr/does not match the file name/, 'id mismatch refused');
+    like(scalar $j->result('bbbbbbbb')->{stderr}, qr/12 lowercase hex/, 'MAC with colons refused');
+    like(scalar $j->result('dddddddd')->{stderr}, qr/seconds must be 1-600/, 'seconds out of range refused');
+    like(scalar $j->result('ffffffff')->{stderr}, qr/not a JSON object/, 'broken JSON refused');
+    like(scalar $j->result('11111111')->{stderr}, qr/does not match the file name/, 'id mismatch refused');
     ok(-f "$new/readme.txt", 'a file that is not a job is left alone');
     like($log, qr/job aaaaaaaa: refused/, 'the refusal is logged');
 }

@@ -40,10 +40,10 @@ sub _strings ($blob) {
     my @s;
     my $off = 0;
     while ($off < length $blob) {
-        return undef if $off + 4 > length $blob;
+        return if $off + 4 > length $blob;
         my $len = unpack('N', substr($blob, $off, 4));
         $off += 4;
-        return undef if $off + $len > length $blob;
+        return if $off + $len > length $blob;
         push @s, substr($blob, $off, $len);
         $off += $len;
     }

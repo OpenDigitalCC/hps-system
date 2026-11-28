@@ -180,7 +180,7 @@ sub world {
     # a second sync: a damaged file is fetched again, the others are kept, and nothing else is
     my $r2 = $s->sync('alpine');
     is($r2->{repo}{fetched}, 1, 'the second sync fetches the one damaged package and reuses the rest');
-    is($s->verify('alpine')->[1]{bad}[0], undef, 'and verifies again');
+    is(scalar $s->verify('alpine')->[1]{bad}[0], undef, 'and verifies again');
 }
 
 # --- the stock files when the netboot kernel is the repository's ----------------------------------

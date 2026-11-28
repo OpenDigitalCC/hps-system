@@ -40,11 +40,11 @@ is($v, 0, 'metal_reset yes: false');
 like($w, qr/boot_stall_metal_reset='yes'/, 'and warned');
 
 #--- parse_stamp
-is(HPS::BootWatch::parse_stamp('2026-11-15 19:05:00 UTC'), 1794769500, 'the workload record stamp');
-is(HPS::BootWatch::parse_stamp('2026-11-15T19:05:00Z'), 1794769500, 'ISO UTC');
-is(HPS::BootWatch::parse_stamp('1794769500'), 1794769500, 'an epoch');
+is(scalar HPS::BootWatch::parse_stamp('2026-11-15 19:05:00 UTC'), 1794769500, 'the workload record stamp');
+is(scalar HPS::BootWatch::parse_stamp('2026-11-15T19:05:00Z'), 1794769500, 'ISO UTC');
+is(scalar HPS::BootWatch::parse_stamp('1794769500'), 1794769500, 'an epoch');
 for my $bad (undef, '', 'yesterday', '2026-11-15', '2026-13-45 99:99:99 UTC', [1]) {
-    is(HPS::BootWatch::parse_stamp($bad), undef, 'not a stamp: ' . (defined $bad ? (ref $bad ? 'a reference' : "'$bad'") : 'undef'));
+    is(scalar HPS::BootWatch::parse_stamp($bad), undef, 'not a stamp: ' . (defined $bad ? (ref $bad ? 'a reference' : "'$bad'") : 'undef'));
 }
 
 #--- netboot_state
@@ -117,9 +117,9 @@ is_da(d(baselined => 1, window => 0), 'disabled', 'none', 'window 0 beats it');
 is_da(d(netboot => 'seen', stalled => 1), 'booted', 'resolve', 'netboot seen after a boot-stalled line: resolve');
 
 #--- status_note
-is(HPS::BootWatch::status_note('not_seen', 95), 'no netboot seen since start (95 s)', 'status: not seen');
-is(HPS::BootWatch::status_note('seen', 95), undef, 'status: seen has no note');
-is(HPS::BootWatch::status_note('unreadable', 0, 'junk'), 'netboot state unreadable (junk)', 'status: unreadable');
+is(scalar HPS::BootWatch::status_note('not_seen', 95), 'no netboot seen since start (95 s)', 'status: not seen');
+is(scalar HPS::BootWatch::status_note('seen', 95), undef, 'status: seen has no note');
+is(scalar HPS::BootWatch::status_note('unreadable', 0, 'junk'), 'netboot state unreadable (junk)', 'status: unreadable');
 
 #--- netboot_vms
 my $def = { vms => [ { name => 'a', boot => 'network' }, { name => 'b', boot => 'disk' }, { name => 'c' }, { name => 'd', boot => 'network' } ] };

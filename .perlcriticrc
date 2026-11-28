@@ -1,0 +1,15 @@
+# perlcritic profile for the Perl controller (lib/perl and the Perl tools in bin).
+# Severity 3 is the floor of /srv/projects/rules/nonfunctional-close.md (dimension 2).
+# scripts/perl-lint gates on the severity it is given (default 5) and reports the
+# rest; run `scripts/perl-lint 3` to see everything at the floor.
+severity = 3
+verbose = %f:%l:%c [%p] %m (severity %s)\n
+
+# Style, not defects; the audit (.nonfunctional-report.md, section 2) tunes these off once.
+# 469 findings: regexes are not written in /x form here.
+[-RegularExpressions::RequireExtendedFormatting]
+# The signatures feature needs `no warnings 'experimental::signatures'`, which rules/perl.md
+# prescribes for every file.
+[-TestingAndDebugging::ProhibitNoWarnings]
+# File modes are written 0600 and 0755; the policy reads them as sloppy octal.
+[-ValuesAndExpressions::ProhibitLeadingZeros]

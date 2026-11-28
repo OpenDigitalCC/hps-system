@@ -100,7 +100,7 @@ sub _curl ($self, $url, $dest) {
 
 # _direct_pipe($file): a read handle on dd iflag=direct of $file.
 sub _direct_pipe ($file) {
-    my $pid = open(my $fh, '-|') // return undef;
+    my $pid = open(my $fh, '-|') // return;
     if ($pid == 0) {
         open(STDERR, '>', '/dev/null');
         exec('dd', "if=$file", 'iflag=direct', 'bs=4M', 'status=none') or POSIX::_exit(127);
@@ -111,19 +111,19 @@ sub _direct_pipe ($file) {
 
 # _direct_sha256($file): the sha256 of what the disk holds, or undef.
 sub _direct_sha256 ($file) {
-    my $fh = _direct_pipe($file) // return undef;
+    my $fh = _direct_pipe($file) // return;
     my $d = Digest::SHA->new(256);
     $d->addfile($fh);
-    close $fh or return undef;
+    close $fh or return;
     return $d->hexdigest;
 }
 
 # _direct_read($file): the content as the disk holds it, or undef.
 sub _direct_read ($file) {
-    my $fh = _direct_pipe($file) // return undef;
+    my $fh = _direct_pipe($file) // return;
     local $/;
     my $t = <$fh>;
-    close $fh or return undef;
+    close $fh or return;
     return $t // '';
 }
 

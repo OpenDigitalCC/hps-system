@@ -28,11 +28,11 @@ my $m = HPS::Metrics::parse_message('hps-monitor: host=a.hps.test check=mem stat
 is($m->{kind}, 'check', 'message: a check line');
 is($m->{text}, 'MEM OK - 62% available', 'message: the text without the perfdata');
 is($m->{perf}{available_pct}{value}, 62, 'message: its perfdata');
-is(HPS::Metrics::parse_message('hps-monitor: host=a.hps.test checks=6 worst=WARNING duration=1.4')->{worst}, 'WARNING', 'message: a summary line');
-is(HPS::Metrics::parse_message('hps-monitor: host=a.hps.test state=UNREACHABLE timed out')->{kind}, 'unreachable', 'message: unreachable');
-is(HPS::Metrics::parse_message('hps-monitor: host=a.hps.test state=PAIR_FAILED since=x reboots=3')->{kind}, 'pair_failed', 'message: pair failed');
-is(HPS::Metrics::parse_message('hps-monitor: tick hosts=3 duration=1.9'), undef, 'message: a tick is not a host line');
-is(HPS::Metrics::parse_message('hps-onboard: approved'), undef, 'message: another tool');
+is(scalar HPS::Metrics::parse_message('hps-monitor: host=a.hps.test checks=6 worst=WARNING duration=1.4')->{worst}, 'WARNING', 'message: a summary line');
+is(scalar HPS::Metrics::parse_message('hps-monitor: host=a.hps.test state=UNREACHABLE timed out')->{kind}, 'unreachable', 'message: unreachable');
+is(scalar HPS::Metrics::parse_message('hps-monitor: host=a.hps.test state=PAIR_FAILED since=x reboots=3')->{kind}, 'pair_failed', 'message: pair failed');
+is(scalar HPS::Metrics::parse_message('hps-monitor: tick hosts=3 duration=1.9'), undef, 'message: a tick is not a host line');
+is(scalar HPS::Metrics::parse_message('hps-onboard: approved'), undef, 'message: another tool');
 
 #--- utilisation -------------------------------------------------------------------
 sub util {
@@ -68,10 +68,10 @@ is_deeply($nsr, { swap_total_bytes => 0, swap_in_Bps => 0, swap_out_Bps => 0 }, 
 is(HPS::Metrics::compound({ cpu => 10, swap => 95 }), 10, 'compound: swap is not in it');
 ok(!(grep { $_ eq 'swap' } @HPS::Metrics::COMPOUND) && (grep { $_ eq 'swap' } @HPS::Metrics::RESOURCES), 'swap is a resource outside the compound');
 is(HPS::Metrics::compound({}), undef, 'compound: nothing known');
-is(HPS::Metrics::level(69.9), 'ok', 'level: below 70 ok');
-is(HPS::Metrics::level(70), 'warning', 'level: 70 warning');
-is(HPS::Metrics::level(90), 'critical', 'level: 90 critical');
-is(HPS::Metrics::level(undef), undef, 'level: none');
+is(scalar HPS::Metrics::level(69.9), 'ok', 'level: below 70 ok');
+is(scalar HPS::Metrics::level(70), 'warning', 'level: 70 warning');
+is(scalar HPS::Metrics::level(90), 'critical', 'level: 90 critical');
+is(scalar HPS::Metrics::level(undef), undef, 'level: none');
 
 #--- options -----------------------------------------------------------------------
 is_deeply(HPS::Metrics::options(), { hours => 24, step => 300 }, 'options: defaults');
@@ -158,8 +158,8 @@ is($by{'gone-001.hps.test'}{mac}, undef, 'latest: a host no longer in the regist
 my $one = $mx->latest('aa:bb:cc:dd:ee:01');
 is(scalar @{ $one->{hosts} }, 1, 'latest <mac>: one host');
 is($one->{target}, 'sch-001.hps.test', 'latest <mac>: its FQDN');
-is($mx->latest('sch-001')->{hosts}[0]{compound}, 55, 'latest <hostname>');
-is($mx->latest('ips')->{hosts}[0]{host}, 'ips.hps.test', 'latest ips');
+is(scalar $mx->latest('sch-001')->{hosts}[0]{compound}, 55, 'latest <hostname>');
+is(scalar $mx->latest('ips')->{hosts}[0]{host}, 'ips.hps.test', 'latest ips');
 ok(!eval { $mx->latest('bld-001'); 1 } && $@->kind eq 'notfound', 'latest: no result in the window is notfound');
 ok(!eval { $mx->latest('nope-001'); 1 } && $@->kind eq 'notfound', 'latest: an unknown host is notfound');
 
@@ -214,8 +214,8 @@ is((grep { defined } @{ $ps->{util}{cpu} })[0], 60, 'series: the day before, fro
 is($ps->{current}, 20, 'series: and today');
 
 my $empty = HPS::Metrics->new(log_dir => "$base/none", registry => $reg, now => $now);
-is($empty->latest('all')->{source}, 'none', 'no source: says so');
-is_deeply($empty->latest('all')->{hosts}, [], 'no source: no hosts');
+is(scalar $empty->latest('all')->{source}, 'none', 'no source: says so');
+is_deeply(scalar $empty->latest('all')->{hosts}, [], 'no source: no hosts');
 
 #--- CLI ----------------------------------------------------------------------------
 {

@@ -189,7 +189,7 @@ sub with_lock ($self, $cb) {
 }
 
 sub _read ($self, $path) {
-    open(my $fh, '<:raw', $path) or return undef;
+    open(my $fh, '<:raw', $path) or return;
     local $/;
     my $text = <$fh>;
     close $fh;
@@ -372,7 +372,7 @@ sub resolve ($self, $id, $by, %o) {
 # resolve_key($key, $by, %o): resolves the unresolved issue of that key (as
 # resolve); undef when none.
 sub resolve_key ($self, $key, $by, %o) {
-    my $rec = $self->find_open($key) or return undef;
+    my $rec = $self->find_open($key) or return;
     return $self->resolve($rec->{id}, $by, %o);
 }
 

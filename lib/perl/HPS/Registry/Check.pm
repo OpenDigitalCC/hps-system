@@ -20,7 +20,7 @@ my $NUMBER   = qr/\A-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\z/;
 my $EXPONENT = qr/\A-?\d+(?:\.\d+)?(?:E[+-]?\d+|e[+-]\d+)\z/;
 
 sub _slurp ($file) {
-    open(my $fh, '<:raw', $file) or return undef;
+    open(my $fh, '<:raw', $file) or return;
     local $/;
     my $t = <$fh>;
     close $fh;
@@ -30,18 +30,18 @@ sub _slurp ($file) {
 # check_value($scope, $key, $raw_text): the reason this stored document is
 # mangled, or undef when it is fine.
 sub check_value ($scope, $key, $raw) {
-    return undef unless defined $raw;
+    return unless defined $raw;
     (my $t = $raw) =~ s/\A\s+|\s+\z//g;
     if ($t =~ $NUMBER) {
         my $type = HPS::Registry::Keys::type_of($scope, $key);
         return 'a number where the key is text' if defined $type && $TEXT{$type};
         return 'a number in float-exponent form' if $t =~ /[eE]/;
-        return undef;
+        return;
     }
     my $data = eval { JSON::PP->new->utf8->allow_nonref->decode($t) };
-    return undef if $@ || ref $data || !defined $data;
+    return if $@ || ref $data || !defined $data;
     return 'text in float-exponent form' if $data =~ $EXPONENT;
-    return undef;
+    return;
 }
 
 # scan_db($scope, $owner, $dir): one finding per mangled key in a registry

@@ -529,7 +529,7 @@ sub tree ($self) {
 # undef when the OS has no role list.
 sub starter_roles ($self, $os) {
     my $file = $self->tree . "/lib/starter/$os.roles";
-    open my $fh, '<', $file or return undef;
+    open my $fh, '<', $file or return;
     my %w;
     while (my $l = <$fh>) {
         $l =~ s/#.*//;
@@ -668,10 +668,10 @@ sub boot_mode ($self, $mac, $a) {
 # => [text], pins => [{pin, left => [reason]}]}; pins is undef when the registry's pin
 # references could not be read.
 sub _epoch ($t) {
-    return undef unless defined $t;
+    return unless defined $t;
     $t =~ s/\A\s+|\s+\z//g;
     return $t + 0 if $t =~ /\A[0-9]+\z/;
-    my ($y, $mo, $d, $h, $mi, $s) = $t =~ /\A(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)/ or return undef;
+    my ($y, $mo, $d, $h, $mi, $s) = $t =~ /\A(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)/ or return;
     return eval { Time::Local::timegm($s, $mi, $h, $d, $mo - 1, $y) };
 }
 
@@ -980,13 +980,13 @@ sub prune_agents ($self, %opt) {
 sub _unk ($v) { return (defined $v && length $v) ? $v : 'unknown' }
 
 sub _lscpu_field ($cpu, $name) {
-    return undef unless ref $cpu eq 'HASH' && ref $cpu->{lscpu} eq 'ARRAY';
+    return unless ref $cpu eq 'HASH' && ref $cpu->{lscpu} eq 'ARRAY';
     for my $e (@{ $cpu->{lscpu} }) {
         next unless ref $e eq 'HASH' && defined $e->{field};
         (my $f = $e->{field}) =~ s/:\s*$//;
         return $e->{data} if $f eq $name;
     }
-    return undef;
+    return;
 }
 
 sub _audit_dmi ($a) {
@@ -1044,7 +1044,7 @@ sub _smart_array_driver ($a) {
         next unless ref $h eq 'HASH' && defined $h->{driver} && $SMART_ARRAY_DRIVER{ $h->{driver} };
         return "$h->{driver} SCSI host " . ($h->{host} // '?');
     }
-    return undef;
+    return;
 }
 
 # Controller mode from the evidence available. Returns {verdict, evidence[]}.

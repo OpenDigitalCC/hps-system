@@ -114,8 +114,8 @@ sub fresh {
     is($job->{kind}, 'pairing-list', 'claimed job has its kind');
     is(nfiles($j->sub_dir('new')), 0, 'the job left new/');
     is(nfiles($j->sub_dir('run')), 1, 'the job is in run/');
-    is($j->result($id), undef, 'no result while it runs');
-    is($j->wait($id, 0), undef, 'wait times out with undef');
+    is(scalar $j->result($id), undef, 'no result while it runs');
+    is(scalar $j->wait($id, 0), undef, 'wait times out with undef');
     is($j->finish($job, exit => 0, stdout => "table\n", stderr => '', duration => '0.2'), 'done', 'exit 0 goes to done/');
     is(nfiles($j->sub_dir('run')), 0, 'run/ is empty again');
     ok(-f $j->sub_dir('done') . "/$id.result.json", 'result file is <id>.result.json');
@@ -124,14 +124,14 @@ sub fresh {
     is($r->{stdout}, "table\n", 'result stdout');
     is($r->{kind}, 'pairing-list', 'result kind');
     is($r->{finished_at}, '2027-01-15T08:00:00Z', 'finished_at');
-    is_deeply($j->wait($id, 1), $r, 'wait returns the result');
+    is_deeply(scalar $j->wait($id, 1), $r, 'wait returns the result');
 
     my $id2 = $j->submit('storage-up', '525400000001');
     my ($job2) = $j->claim(($j->pending)[0]);
     is($j->finish($job2, exit => 3, stdout => '', stderr => "no key\n"), 'failed', 'a non-zero exit goes to failed/');
-    is($j->result($id2)->{stderr}, "no key\n", 'failed result keeps stderr');
+    is(scalar $j->result($id2)->{stderr}, "no key\n", 'failed result keeps stderr');
     ok(!-e $j->sub_dir('done') . "/$id2.result.json", 'not in done/');
-    is_deeply($j->result($id2)->{args}, ['525400000001'], 'the result records the arguments (which workload or host it was about)');
+    is_deeply(scalar $j->result($id2)->{args}, ['525400000001'], 'the result records the arguments (which workload or host it was about)');
     is_deeply($r->{args}, [], 'a job without arguments records an empty list');
 }
 

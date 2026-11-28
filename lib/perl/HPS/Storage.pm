@@ -55,7 +55,7 @@ my %OPS = (
 
 sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 
-sub ops { return sort keys %OPS }
+sub ops { my @sorted = sort keys %OPS; return @sorted }
 
 # new(host => MAC|HOSTNAME, pool => NAME, allow_any_pool_name => 0|1,
 #     registry => $reg, keysafe => $ks, runner => $obj,
@@ -148,7 +148,7 @@ sub pool ($self, %a) {
 
 # The pool part of a <pool>/enc[/[vm/]<name>] dataset, else undef.
 sub _dataset_pool ($self, $dataset) {
-    return undef unless defined $dataset && $dataset =~ $DS_ENC_RE;
+    return unless defined $dataset && $dataset =~ $DS_ENC_RE;
     return $1;
 }
 
@@ -358,7 +358,7 @@ sub _steps_zvol_grow ($self, %a) {
 
 sub _steps_zvol_destroy ($self, %a) {
     my $ds = $self->_dataset(%a);
-    $self->_check_cluster_name($self->_dataset_pool($ds));
+    $self->_check_cluster_name(scalar $self->_dataset_pool($ds));
     for my $e (grep { $_->{zvol} eq $ds } $self->exports) {
         _fail('refused', "zvol '$ds' is exported (iqn $e->{iqn}); run unexport first");
     }

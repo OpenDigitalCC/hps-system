@@ -33,7 +33,7 @@ our $MAX_DNS = 4;
 sub check_flavour ($v) {
     return 'flavour must be a name like podman-host (lower case letters, digits, hyphens)'
         unless defined $v && !ref $v && "$v" =~ $FLAVOUR_RE;
-    return undef;
+    return;
 }
 
 # check_egress($v): (\@hosts, undef) for a list of host names, else (undef, complaint).
@@ -142,7 +142,8 @@ sub reserved_key ($name) { return "workloadnet_$name" }
 
 # reservation_names($wl): the workloads that hold a reservation.
 sub reservation_names ($wl) {
-    return sort grep { defined } map { /^workloadnet_([a-z][a-z0-9-]{0,31})\z/ ? $1 : undef } $wl->{registry}->cluster_list($wl->_cluster);
+    my @sorted = sort grep { defined } map { /^workloadnet_([a-z][a-z0-9-]{0,31})\z/ ? $1 : undef } $wl->{registry}->cluster_list($wl->_cluster);
+    return @sorted;
 }
 
 sub _services_file ($wl) { return $wl->{registry}->cluster_dir($wl->_cluster) . '/services/workload_hosts' }

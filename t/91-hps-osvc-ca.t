@@ -62,7 +62,7 @@ my $ks = HPS::Keysafe->new(registry => $reg);
 my ($rc, $out) = hps_osvc('deliver', 'node01');
 is($rc, 0, 'capture: exit 0');
 like($out, qr/cluster CA captured from node01 into the keysafe/, 'capture: reported');
-is($ks->get_secret('opensvc-ca'), $line, 'capture: the line is in the keysafe');
+is(scalar $ks->get_secret('opensvc-ca'), $line, 'capture: the line is in the keysafe');
 my $hex = unpack('H*', $ks->cluster_secret('opensvc-cluster', 16));
 is(slurp("$base/stdin"), "$hex\n", 'capture: the secret alone was sent first');
 like(slurp("$base/argv.log"), qr/^node01 osvc-ca-export$/m, 'capture: osvc-ca-export ran without --input');

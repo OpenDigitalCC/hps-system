@@ -277,9 +277,9 @@ for my $bad ('https://b:8090', 'http://b:8090/out', 'b:8090', 'http://b;rm:1') {
 {
     my $d = tempdir(CLEANUP => 1);
     spit("$d/f", 'direct bytes');
-    is(HPS::PinFetch::_direct_sha256("$d/f"), sha('direct bytes'), 'the dd iflag=direct reader hashes the file');
-    is(HPS::PinFetch::_direct_read("$d/f"), 'direct bytes', 'the dd iflag=direct reader returns its content');
-    is(HPS::PinFetch::_direct_sha256("$d/none"), undef, 'a missing file gives no hash');
+    is(scalar HPS::PinFetch::_direct_sha256("$d/f"), sha('direct bytes'), 'the dd iflag=direct reader hashes the file');
+    is(scalar HPS::PinFetch::_direct_read("$d/f"), 'direct bytes', 'the dd iflag=direct reader returns its content');
+    is(scalar HPS::PinFetch::_direct_sha256("$d/none"), undef, 'a missing file gives no hash');
 }
 
 done_testing;

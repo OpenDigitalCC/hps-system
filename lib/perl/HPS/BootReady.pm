@@ -68,15 +68,15 @@ sub udp_bound ($text, $port, $addrs = []) {
 }
 
 sub _hex_ip ($dotted) {
-    my @o = ($dotted // '') =~ /\A([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\z/ or return undef;
-    return undef if grep { $_ > 255 } @o;
+    my @o = ($dotted // '') =~ /\A([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\z/ or return;
+    return if grep { $_ > 255 } @o;
     return uc sprintf('%02X%02X%02X%02X', reverse @o);
 }
 
 # process_running($proc_dir, $name): true when a /proc/<pid>/comm equals $name;
 # undef when the process table cannot be read.
 sub process_running ($proc_dir, $name) {
-    opendir(my $dh, $proc_dir) or return undef;
+    opendir(my $dh, $proc_dir) or return;
     my @pids = grep { /\A[0-9]+\z/ } readdir $dh;
     closedir $dh;
     for my $pid (@pids) {
@@ -91,7 +91,7 @@ sub process_running ($proc_dir, $name) {
 }
 
 sub _slurp ($file) {
-    open(my $fh, '<', $file) or return undef;
+    open(my $fh, '<', $file) or return;
     local $/;
     my $t = <$fh>;
     close $fh;

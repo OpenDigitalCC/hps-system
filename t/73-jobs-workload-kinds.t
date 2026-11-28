@@ -72,14 +72,14 @@ open($fh, '<', "$root/calls.log") or die;
 my @calls = map { s/\n//r } <$fh>;
 close $fh;
 is_deeply([ sort @calls ], [ 'workload create t0 --resume', 'workload status t0 --json', 'workload stop t0' ], 'the runner ran each job as an argument list');
-is($j->result($id1)->{exit}, 0, 'result: exit 0');
-is($j->result($id1)->{stdout}, "workload said: create t0 --resume\n", 'result: stdout');
+is(scalar $j->result($id1)->{exit}, 0, 'result: exit 0');
+is(scalar $j->result($id1)->{stdout}, "workload said: create t0 --resume\n", 'result: stdout');
 open($fh, '>', "$root/rc") or die;
 print {$fh} "3\n";
 close $fh;
 my $id4 = $j->submit('workload-start', 't0', '--vm', 'a');
 $log = `perl "$Bin/../bin/hps-jobs" --once --dir "$root/jobs" 2>&1`;
-is($j->result($id4)->{exit}, 3, 'a refusal (3) is the job result exit');
+is(scalar $j->result($id4)->{exit}, 3, 'a refusal (3) is the job result exit');
 ok(-f "$root/jobs/failed/$id4.result.json", 'a failed job lands in failed/');
 
 done_testing;

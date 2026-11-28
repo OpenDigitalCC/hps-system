@@ -20,7 +20,7 @@ my $cc = HPS::ClusterConfig->new(registry => $reg, cluster => 'lab', logger => s
 
 my %q = map { $_->{key} => $_ } HPS::ClusterConfig::questions();
 sub bad  { my ($k, $v, $label) = @_; ok(defined HPS::ClusterConfig::validate_value($q{$k}, $v), "$k rejects $label") }
-sub good { my ($k, $v, $label) = @_; is(HPS::ClusterConfig::validate_value($q{$k}, $v), undef, "$k accepts $label") }
+sub good { my ($k, $v, $label) = @_; is(scalar HPS::ClusterConfig::validate_value($q{$k}, $v), undef, "$k accepts $label") }
 
 # --- rules
 good('DESCRIPTION', 'Lab cluster', 'text');

@@ -104,9 +104,9 @@ sub metal_reset ($raw) {
 # parse_stamp($text): epoch of "YYYY-MM-DD HH:MM:SS UTC" (what the workload record
 # holds), "YYYY-MM-DDTHH:MM:SSZ", or a plain epoch; undef when it is none of them.
 sub parse_stamp ($text) {
-    return undef unless defined $text && !ref $text;
+    return unless defined $text && !ref $text;
     return $text + 0 if $text =~ /\A[0-9]{9,11}\z/;
-    my @p = $text =~ /\A([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2})(?: UTC|Z)\z/ or return undef;
+    my @p = $text =~ /\A([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2})(?: UTC|Z)\z/ or return;
     return eval { Time::Local::timegm($p[5], $p[4], $p[3], $p[2], $p[1] - 1, $p[0]) };
 }
 
@@ -172,7 +172,7 @@ sub decide (%f) {
 sub status_note ($netboot, $seconds, $detail = '') {
     return "no netboot seen since start ($seconds s)" if $netboot eq 'not_seen';
     return "netboot state unreadable ($detail)" if $netboot eq 'unreadable';
-    return undef;
+    return;
 }
 
 # net_name($nic): the network name of one entry of a VM's nets (a name, or {net, ...}).
@@ -563,7 +563,7 @@ sub _reset ($self, $it) {
         my $wl = $self->_wl;
         eval { $wl->run('stop', $it->{workload}, vm => $it->{vm}, force => 1); 1 } or return 'stop --force failed: ' . _msg($@);
         eval { $wl->run('start', $it->{workload}, vm => $it->{vm}); 1 } or return 'start failed: ' . _msg($@);
-        return undef;
+        return;
     }
     my $r = eval { $self->_bmc->run($it->{mac}, 'reset') };
     return 'BMC reset failed: ' . _msg($@) unless $r;
@@ -571,7 +571,7 @@ sub _reset ($self, $it) {
         $r = eval { $self->_bmc->run($it->{mac}, 'on') };
         return 'BMC reset and power on failed: ' . ($r ? "exit $r->{rc}" : _msg($@)) unless $r && $r->{rc} == 0;
     }
-    return undef;
+    return;
 }
 
 sub _blind ($self, $it, $reason) {

@@ -244,7 +244,7 @@ sub _fetch_text ($self, $url, %o) {
 
 sub read_manifest ($self, $dir) {
     my $f = "$dir/manifest.json";
-    return undef unless -f $f;
+    return unless -f $f;
     my $m = eval { JSON::PP::decode_json(_slurp($f)) };
     _fail('failed', "$f is not valid JSON: $@") unless ref $m eq 'HASH';
     return $m;
@@ -629,7 +629,7 @@ sub _slurp_head ($file) {
 
 sub _which ($cmd) {
     for my $d (split /:/, $ENV{PATH} // '/usr/bin:/bin') { return "$d/$cmd" if -x "$d/$cmd" }
-    return undef;
+    return;
 }
 
 # _parse_narinfo($text, $what): {url, filehash, filesize, refs => [hash], raw}

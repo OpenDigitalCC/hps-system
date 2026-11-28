@@ -164,7 +164,7 @@ sub regrade ($parsed, $warn, $crit) {
 sub parse_df ($df, $dfi = '') {
     my @l = grep { length } split /\n/, $df // '';
     my @f = split ' ', $l[-1] // '';
-    return undef unless @l >= 2 && @f >= 6 && $f[1] =~ /\A\d+\z/ && $f[2] =~ /\A\d+\z/ && $f[3] =~ /\A\d+\z/;
+    return unless @l >= 2 && @f >= 6 && $f[1] =~ /\A\d+\z/ && $f[2] =~ /\A\d+\z/ && $f[3] =~ /\A\d+\z/;
     my ($size, $used, $avail) = @f[1 .. 3];
     my $den = $used + $avail;
     my $pct = $den > 0 ? int(($used * 100 + $den - 1) / $den) : 0;

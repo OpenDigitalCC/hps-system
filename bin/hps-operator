@@ -38,11 +38,11 @@ sub conf_dir { return $ENV{CTRL_EXEC_DISPATCHER_CONF_DIR} // '/etc/ctrl-exec-dis
 sub cert_path { return conf_dir() . '/hps-api-tls.crt' }
 
 sub read_cert {
-    open(my $fh, '<', cert_path()) or return undef;
+    open(my $fh, '<', cert_path()) or return;
     local $/;
     my $pem = <$fh>;
     close $fh;
-    return undef unless defined $pem && $pem =~ /-----BEGIN CERTIFICATE-----/;
+    return unless defined $pem && $pem =~ /-----BEGIN CERTIFICATE-----/;
     return $pem;
 }
 
