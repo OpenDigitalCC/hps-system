@@ -12,6 +12,15 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-op: a failed call and a missing result have their own exit codes (2026-11-28)
+
+- **Fixed** `hps-op` answering exit 1 for a call that failed (client not run, API unreachable, token refused) and for a
+  reply with no result, the same 1 a tool returns for its own failure. A failed call now exits 70 and a reply with no
+  result, or a result without a usable exit status, exits 71; the tool's own status still passes through unchanged, as
+  do 0 and 2. `--json` follows the same codes and still prints the reply. `scripts/lab-op` and `scripts/s1-op` only
+  exec `hps-op`, so they pass the new codes on; a caller of them that tests for exactly 1 sees 70 or 71 for a
+  failed call. Item 1.3 of the non-functional report, second of four.
+
 ## hps-node power-off: its own exit code when the state is not confirmed (2026-11-28)
 
 - **Fixed** `hps-node power-off` answering exit 0 for a node it had asked to stop but whose power state it could not

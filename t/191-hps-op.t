@@ -80,8 +80,47 @@ ok(!(grep { $_ eq '--' } @argv), 'no -- without arguments');
     local $ENV{FAKE_CLI_RC} = 1;
     local $ENV{FAKE_REPLY} = '';
     ($rc, $out, $err) = run_op('', '--cred', $cred, 'hps-pins', 'list');
-    is($rc, 1, 'a failed API call exits 1');
+    is($rc, 70, 'a failed API call (transport or authentication) exits 70, not the 1 a tool can return');
     like($err, qr/the API call failed/, 'and says so');
+    ($rc) = run_op('', '--cred', $cred, '--json', 'hps-pins', 'list');
+    is($rc, 70, '--json: a failed API call exits 70 too');
+}
+{
+    local $ENV{FAKE_CLI_RC} = 4;
+    local $ENV{FAKE_REPLY} = 'refused';
+    ($rc, $out, $err) = run_op('', '--cred', $cred, 'hps-pins', 'list');
+    is($rc, 70, 'any non-zero client status is 70');
+    like($err, qr/client exit 4/, 'with the client status named');
+}
+{
+    # a call that ran: the tool's own status passes through, including 1, 70 and 71 as the tool's
+    for my $n (0, 1, 2, 5, 6, 10, 70, 71, 255) {
+        local $ENV{FAKE_REPLY} = qq({"ok":true,"results":[{"host":"h","exit":$n,"stdout":"","stderr":""}]});
+        ($rc) = run_op('', '--cred', $cred, 'hps-pins', 'list');
+        is($rc, $n, "the tool's exit $n passes through");
+    }
+}
+for my $case (
+    [ 'an empty reply',            '' ],
+    [ 'a reply that is not JSON',  'not json' ],
+    [ 'no results key',            '{"ok":true}' ],
+    [ 'an empty results list',     '{"ok":true,"results":[]}' ],
+    [ 'a result that is not a hash', '{"ok":true,"results":["x"]}' ],
+    [ 'a result without an exit',  '{"ok":true,"results":[{"host":"h","stdout":"x","stderr":""}]}' ],
+    [ 'an exit that is not a number', '{"ok":true,"results":[{"host":"h","exit":"boom","stdout":"","stderr":""}]}' ],
+    [ 'an exit above 255',         '{"ok":true,"results":[{"host":"h","exit":300,"stdout":"","stderr":""}]}' ],
+) {
+    my ($label, $reply) = @$case;
+    local $ENV{FAKE_REPLY} = $reply;
+    ($rc, $out, $err) = run_op('', '--cred', $cred, 'hps-pins', 'list');
+    is($rc, 71, "$label: exit 71, the tool's outcome is unknown");
+    like($err, qr/no (?:usable exit status|result)/, "$label: says so");
+}
+{
+    local $ENV{FAKE_REPLY} = '{"ok":true,"results":[]}';
+    ($rc, $out) = run_op('', '--cred', $cred, '--json', 'hps-pins', 'list');
+    is($rc, 71, '--json: a reply with no result is 71');
+    is($out, $ENV{FAKE_REPLY}, '--json: the reply is still printed');
 }
 
 chmod 0644, $cred;

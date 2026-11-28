@@ -695,8 +695,12 @@ Tool-specific codes:
 : 1 – any FAIL; WARNs do not fail.
 
 `hps-op`
-: The tool's own code; 2 for usage or a refused credential file; 1 when the
-  API call failed.
+: The tool's own code when the call ran (any value, passed through); 2 for usage or a
+  refused credential file; 70 when the call itself failed (the client could not run or
+  reach the API, or the token was refused: the tool did not run or its outcome is
+  unknown); 71 when the API answered with no result for the tool (no result in the reply,
+  or no usable exit status). A tool that exits 70 or 71 itself is passed through and looks
+  the same; `--json` shows the reply.
 
 A refusal is a policy answer and changes nothing. Typical ones: `assign` on a host
 that is not held, `repin` on a host that is held, `forget` on a host with a

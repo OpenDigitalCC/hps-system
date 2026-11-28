@@ -200,7 +200,13 @@ hps-op [--ips URL] --cred FILE [--input] [--timeout S] [--json] <tool> [args...]
 It runs `ctrl-exec-cli --url <url> --ca <the credential's certificate> run
 ips.<domain> --script <tool> --json -- <args>`, with the token in the client's
 environment (`CTRL_EXEC_TOKEN`, never an argument), and prints the tool's
-stdout and stderr; its exit status is the tool's. `--input` sends stdin as the
+stdout and stderr; its exit status is the tool's. When the call itself did not
+complete the exit status says which way: 70 the call failed (the client could not run or
+reach the API, or the API refused the token; nothing is known about the tool), 71 the
+call was answered with no result (no result in the reply, or a result without a usable
+exit status). 2 is usage or a refused credential file. The ips-admin tools use none of
+70 and 71, so a caller can tell a tool's own failure (1 and the other tool codes) from a
+failure of the call; `--json` prints the reply behind either. `--input` sends stdin as the
 run's confidential input, for `hps-bmc-credential`, `hps-cluster-config-apply`
 `hps-workload-define` and `hps-issues-input`:
 
