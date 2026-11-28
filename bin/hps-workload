@@ -314,7 +314,7 @@ sub definition_verb {
             print 'define ok: workload ' . $name . ' ' . ($r->{replaced} ? 'replaced' : 'defined')
                 . " in $r->{path} (VMs: " . join(', ', @{ $r->{vms} }) . ")\n";
         }
-        print render_derived($r) unless $o{json};
+        print render_derived($r), map {"  note: $_\n"} @{ $r->{notes} // [] } unless $o{json};
         return 0;
     };
     return defined $rc ? $rc : fail_exit($@);

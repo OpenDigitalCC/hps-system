@@ -57,7 +57,7 @@ refuses(sub { $_[0]{vms} = [] }, qr/vms must be a non-empty list/, 'no vms');
 refuses(sub { $_[0]{vms}[1]{name} = 't0-app' }, qr/'t0-app' is used twice/, 'duplicate vm name');
 
 # access
-refuses(sub { $_[0]{access}{ssh_keys} = ['nonsense'] }, qr/not a public key/, 'bad ssh key');
+refuses(sub { $_[0]{access}{ssh_keys} = ['nonsense'] }, qr/ssh_keys\[0\] is not a public key/, 'bad ssh key');
 refuses(sub { $_[0]{access}{ssh_keys} = 'x' }, qr/ssh_keys must be a list/, 'ssh_keys not a list');
 refuses(sub { $_[0]{access}{console} = 'yes' }, qr/console must be true or false/, 'console not boolean');
 refuses(sub { $_[0]{access}{shell} = 1 }, qr/unknown field 'shell'/, 'unknown access field');

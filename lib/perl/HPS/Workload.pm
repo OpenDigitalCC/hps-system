@@ -18,6 +18,7 @@ no warnings 'experimental::signatures';
 use JSON::PP;
 use Encode ();
 use Digest::SHA ();
+use MIME::Base64 ();
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use POSIX qw(strftime);
 use HPS::Event ();
@@ -39,7 +40,11 @@ my $POOL_RE  = qr/^[a-z][a-z0-9_.-]*\z/;
 my $IQN_RE   = qr/^iqn\.[A-Za-z0-9._:-]+\z/;
 my $ADDR_RE  = qr/^[0-9]{1,3}(?:\.[0-9]{1,3}){3}\z/;
 my $HOST_RE  = qr/^[A-Za-z0-9][A-Za-z0-9_.:-]*\z/;     # MAC or registry HOSTNAME
-my $KEY_RE   = qr/^ssh-[a-z0-9-]+ [A-Za-z0-9+\/=]+(?: \S.*)?\z|^(?:ecdsa-sha2-\S+|sk-\S+) [A-Za-z0-9+\/=]+(?: \S.*)?\z/;
+# access.ssh_keys: OpenSSH public key lines (type, base64 blob, optional comment; no options field).
+my %KEY_TYPE = map { $_ => 1 } qw(ssh-ed25519 ssh-rsa ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521
+    sk-ssh-ed25519@openssh.com sk-ecdsa-sha2-nistp256@openssh.com);
+my $KEY_MAX  = 2048;    # bytes of one key line
+my $KEYS_MAX = 32;      # keys in the list
 
 # vm-define takes --disk 1..8 times.
 my $MAX_DISKS = 8;
@@ -317,15 +322,109 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
         priority => $prio + 0, provides_storage => $provides, provides_network => ($vm->{provides_network} ? 1 : 0), compute => $compute, %lim };
 }
 
-sub _validate_access ($access) {
+# One OpenSSH public key line of a known type: "<type> <base64> [comment]", on
+# one line, at most $KEY_MAX bytes, the blob's own type string agreeing with
+# the type. A private key, an options field or a multi-line value never match.
+sub _key_ok ($k) {
+    return 0 unless _plain($k) && length($k) <= $KEY_MAX;
+    return 0 unless $k =~ /\A(\S+) ([A-Za-z0-9+\/]+={0,2})(?: ([\x20-\x7e]+))?\z/;
+    my ($type, $blob) = ($1, $2);
+    return 0 unless $KEY_TYPE{$type};
+    my $raw = MIME::Base64::decode_base64($blob);
+    return 0 unless length($raw) >= 4 + length($type);
+    return unpack('N', $raw) == length($type) && substr($raw, 4, length $type) eq $type ? 1 : 0;
+}
+
+# "<type> <blob>": what makes two key lines the same key (the comment is not part of it).
+sub _key_id ($k) { my @f = split ' ', $k; return join ' ', map { $_ // '' } @f[0, 1] }
+
+sub _yaml_unquote ($v) {
+    return $1 if $v =~ /\A"(.*)"\z/ || $v =~ /\A'(.*)'\z/;
+    return $v;
+}
+
+# Put the access keys into the top-level ssh_authorized_keys list of a
+# #cloud-config user_data (the default user's keys), after the keys it already
+# lists and without repeating one. Text edit only: what the document says stays
+# byte for byte. Returns the new text, or (undef, why) for a document it cannot
+# edit with certainty (not #cloud-config, a users: list, a list that is not a
+# block of plain lines).
+sub _merge_keys ($ud, $keys) {
+    return (undef, 'user_data does not start with #cloud-config') unless $ud =~ /\A#cloud-config[ \t\r]*(?:\n|\z)/;
+    return (undef, 'user_data has carriage returns') if $ud =~ /\r/;
+    return (undef, 'user_data has a users: list, so there is no one default user to give the keys to')
+        if $ud =~ /^users[ \t]*:/m;
+    my @l  = split /\n/, $ud, -1;
+    my @at = grep { $l[$_] =~ /^ssh_authorized_keys[ \t]*:/ } 0 .. $#l;
+    return (undef, 'user_data has ssh_authorized_keys more than once') if @at > 1;
+    my (%have, $last, $ind);
+    if (@at) {
+        my $i = $at[0];
+        (my $rest = $l[$i]) =~ s/^ssh_authorized_keys[ \t]*:[ \t]*//;
+        $rest =~ s/(?:^|[ \t]+)#.*\z//;
+        $rest =~ s/[ \t]+\z//;
+        if ($rest eq '[]') { $l[$i] = 'ssh_authorized_keys:' }
+        elsif (length $rest) { return (undef, 'its ssh_authorized_keys is not a block list') }
+        $last = $i;
+        for my $j ($i + 1 .. $#l) {
+            my $x = $l[$j];
+            next if $x =~ /^[ \t]*(?:#.*)?\z/;
+            last if $x =~ /^\S/ && $x !~ /^-[ \t]/;
+            return (undef, 'its ssh_authorized_keys holds more than plain key lines') unless $x =~ /^([ \t]*)-[ \t]+(\S.*?)[ \t]*\z/;
+            my ($sp, $v) = ($1, _yaml_unquote($2));
+            return (undef, 'its ssh_authorized_keys holds more than plain key lines') if $v =~ /^[\[\{|>&*!]/;
+            $ind //= $sp;
+            return (undef, 'its ssh_authorized_keys list is indented unevenly') if $sp ne $ind;
+            $have{ _key_id($v) } = 1;
+            $last = $j;
+        }
+    }
+    my %seen;
+    my @new = grep { !$have{ _key_id($_) } && !$seen{ _key_id($_) }++ } @$keys;
+    my @add = map { ($ind // '  ') . '- ' . JSON::PP->new->allow_nonref->encode($_) } @new;
+    if (!@at) {
+        my $t = $ud;
+        $t .= "\n" unless $t =~ /\n\z/;
+        return $t . join('', map {"$_\n"} 'ssh_authorized_keys:', @add);
+    }
+    splice @l, $last + 1, 0, @add;
+    return join "\n", @l;
+}
+
+# The seed of a VM as it goes to the guest: the definition's seed with the
+# workload's access.ssh_keys merged into its user_data. No keys, or no seed:
+# the seed as the definition has it (the same bytes as before the field was read).
+sub _vm_seed ($def, $vm) {
+    my $seed = $vm->{seed};
+    my $keys = $def->{access}{ssh_keys};
+    return $seed unless $seed && $keys && @$keys;
+    my ($ud, $why) = _merge_keys($seed->{user_data}, $keys);
+    _fail('refused', "workload '$def->{name}' vm '$vm->{name}': access.ssh_keys cannot be added to the seed: $why") unless defined $ud;
+    return { %$seed, user_data => $ud };
+}
+
+# What define says about a VM the keys do not reach.
+sub _key_notes ($def) {
+    my $keys = $def->{access}{ssh_keys};
+    return () unless $keys && @$keys;
+    return map { "access.ssh_keys has no effect on VM $_->{name}: "
+        . ($_->{boot} eq 'network' ? 'it boots from the network and has no seed' : 'it has no seed (add a seed whose user_data is #cloud-config)') }
+        grep { !$_->{seed} } @{ $def->{vms} };
+}
+
+sub _validate_access ($access, $wname = '?') {
     return {} unless defined $access;
     _bad('access', 'must be an object') unless ref $access eq 'HASH';
     _only('access', $access, { ssh_keys => 1, console => 1 });
     if (exists $access->{ssh_keys}) {
-        _bad('access', 'ssh_keys must be a list of public keys') unless ref $access->{ssh_keys} eq 'ARRAY';
+        my $w = "workload '$wname' access";
+        _bad($w, 'ssh_keys must be a list of public keys') unless ref $access->{ssh_keys} eq 'ARRAY';
+        _bad($w, "ssh_keys has " . scalar(@{ $access->{ssh_keys} }) . " keys; at most $KEYS_MAX") if @{ $access->{ssh_keys} } > $KEYS_MAX;
+        my $n = 0;
         for my $k (@{ $access->{ssh_keys} }) {
-            _bad('access', 'ssh_keys holds a value that is not a public key line')
-                unless _plain($k) && $k =~ $KEY_RE;
+            _bad($w, "ssh_keys[$n] is not a public key line of a known OpenSSH type (one line: <type> <base64> [comment], at most $KEY_MAX bytes)")
+                unless _key_ok($k);
+            $n++;
         }
     }
     if (exists $access->{console}) {
@@ -342,7 +441,7 @@ sub validate ($def, %o) {
     _only('workload', $def, \%TOP);
     _bad('workload', "name must match $NAME_RE") unless _plain($def->{name}) && $def->{name} =~ $NAME_RE;
     _bad('workload', 'project must be a non-empty string') unless _plain($def->{project}) && length $def->{project};
-    my $access = _validate_access($def->{access});
+    my $access = _validate_access($def->{access}, $def->{name});
     my $class = $CLASS_DEFAULT;
     if (exists $def->{class}) {
         my $p = $def->{class};
@@ -366,6 +465,15 @@ sub validate ($def, %o) {
         _bad("vm '$v->{name}'", "boot_server names the VM '$bv', which this workload does not have")
             if defined $bv && !$seen{$bv};
         _bad("vm '$v->{name}'", 'boot_server names this workload without a VM; say workload/vm') unless defined $bv;
+    }
+    # The keys go into each seed: refuse a seed they cannot be merged into, and one they would make too big.
+    for my $v (grep { $_->{seed} } @vms) {
+        next unless @{ $access->{ssh_keys} // [] };
+        my ($ud, $why) = _merge_keys($v->{seed}{user_data}, $access->{ssh_keys});
+        _bad("workload '$def->{name}' vm '$v->{name}'", "access.ssh_keys cannot be added to the seed: $why") unless defined $ud;
+        my $len = length(Encode::encode('UTF-8', $ud));
+        _bad("workload '$def->{name}' vm '$v->{name}'", "user_data with access.ssh_keys is $len bytes; at most $SEED_MAX{user_data}")
+            if $len > $SEED_MAX{user_data};
     }
     my %net = HPS::Workload::Net::validate_fields($def);
     return { name => "$def->{name}", project => "$def->{project}", access => $access, class => $class, vms => \@vms, %net };
@@ -598,6 +706,8 @@ sub define ($self, $name, $text, %a) {
     _fail('refused', "$path is not a regular file") if $exists && (-l $path || !-f $path);
     my $out = { name => $name, path => $path, replaced => $exists ? 1 : 0, dry_run => $a{dry_run} ? 1 : 0,
         written => 0, vms => [ map { $_->{name} } @{ $def->{vms} } ], derived => $derived };
+    my @notes = _key_notes($def);
+    $out->{notes} = \@notes if @notes;
     return $out if $a{dry_run};
 
     $self->_write_definition($name, $path, $text, $exists);
@@ -895,8 +1005,9 @@ sub _seed_sha ($seed) { return Digest::SHA::sha256_hex(_seed_doc($seed)) }
 # vm-seed-write <vm> --disk <boot disk>, the seed on stdin (input=raw), right
 # after vm-image-write (key seed:<vm>: a resumed create runs it when it is not
 # done; a second run writes the same files). --dry-run shows the sizes only.
-sub _seed_step ($self, $wl, $vm, $in) {
-    my $seed = $vm->{seed};
+sub _seed_step ($self, $def, $vm, $in) {
+    my $wl = $def->{name};
+    my $seed = _vm_seed($def, $vm);
     my $args = [ $vm->{name}, '--disk', $in->{disks}[0]{device} ];
     my $desc = join(', ', map { my $k = $_; exists $seed->{$k} ? "$k " . length(Encode::encode('UTF-8', $seed->{$k})) . ' bytes'
         : $k eq 'meta_data' ? 'meta_data default (instance-id and local-hostname ' . $vm->{name} . ')' : "no $k" }
@@ -965,7 +1076,7 @@ sub _steps_create ($self, $def, %a) {
             push @s, _step($mac, 'vm-image-write', \@wargs, key => "write:$vmn", early_done => 1, %assume,
                 before => sub { $self->_log('info', defined $mbps ? "image write of $vmn paced to $mbps MiB/s: $why" : "image write of $vmn is not paced: $why") });
         }
-        push @s, $self->_seed_step($name, $vm, $in) if $vm->{seed};
+        push @s, $self->_seed_step($def, $vm, $in) if $vm->{seed};
         my $have = $attached{$mac} //= $self->_attached($mac);
         # vxlan nets are not host nets: net-vxlan-ensure builds them (below).
         my @missing = grep { my $n = $_; !HPS::Vxlan::is_vxlan($layout, $n) && !grep { $_ eq $n } @$have } @{ $vm->{nets} };
@@ -1888,7 +1999,7 @@ sub _post_status ($self, $def, $out) {
     # differs from the one written needs destroy and create to take effect.
     for my $vm (grep { $vms{ $_->{name} } } @{ $def->{vms} }) {
         my $was = $rec->{vms}{ $vm->{name} }{seed_sha256};
-        my $now = $vm->{seed} ? _seed_sha($vm->{seed}) : undef;
+        my $now = $vm->{seed} ? _seed_sha(_vm_seed($def, $vm)) : undef;
         next if !defined $was && !defined $now;
         $vms{ $vm->{name} }{seed} = !defined $was ? 'none written (the seed was added after create; destroy and create to apply it)'
             : !defined $now ? 'written at create; the definition has none now'

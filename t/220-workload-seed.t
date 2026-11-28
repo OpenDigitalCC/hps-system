@@ -78,14 +78,17 @@ sub refused_like {
     is(scalar(grep { $_ eq 'vm-seed-write' } @scripts), 1, 'only the VM with a seed gets one');
     my ($sp) = grep { $_->{script} eq 'vm-seed-write' } @$plan;
     is_deeply($sp->{args}, [ 't0-app', '--disk', '/dev/md/t0-app-root' ], 'vm-seed-write <vm> --disk <boot disk>');
-    like($sp->{input}, qr/^<seed: user_data 27 bytes, network_config 11 bytes, meta_data default \(instance-id and local-hostname t0-app\); sha256 [0-9a-f]{64}>$/,
+    like($sp->{input}, qr/^<seed: user_data 103 bytes, network_config 11 bytes, meta_data default \(instance-id and local-hostname t0-app\); sha256 [0-9a-f]{64}>$/,
         'the plan shows the seed sizes, never the text');
     unlike(join(' ', @{ $sp->{args} }), qr/cloud-config/, 'the seed is never an argument');
 
     my $r = $wl->run('create', 't0');
     ok($r->{ok}, 'create ok');
     my ($call) = grep { $_->{script} eq 'vm-seed-write' } $f->{ce}->calls;
-    is_deeply(decode_json($call->{input}), $SEED, 'the node gets the seed as the run input');
+    # the fixture's access.ssh_keys is merged into the user_data (t/230-workload-ssh-keys.t)
+    is_deeply(decode_json($call->{input}),
+        { %$SEED, user_data => $SEED->{user_data} . "ssh_authorized_keys:\n  - \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest tester\"\n" },
+        'the node gets the seed, with the access keys merged, as the run input');
     ok(!grep({ $_->{script} ne 'vm-seed-write' && defined $_->{input} } $f->{ce}->calls), 'no other node call has an input');
     my $rec = $f->{reg}->cluster_get_json('lab', 'workload_t0');
     like($rec->{vms}{'t0-app'}{seed_sha256}, qr/^[0-9a-f]{64}$/, 'create records the sha256 of the seed written');

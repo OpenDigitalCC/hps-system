@@ -36,7 +36,7 @@ Checked before any node call; a refusal exits 3 and names the field:
 | `class` (workload, top level) | optional, a whole number 1-4, default 3: the workload's class (1 core, 2 customer-facing, 3 ordinary, 4 batch and test), which decides what `drain` does with it. See "Workload classes" |
 | `flavour`, `egress` (top level) | optional: the kind of workload and the egress hosts it declares; see "Egress hosts". A declaration grants nothing |
 | `dns` (top level) | optional, a list of at most 4 patterns; `"*"` is the one supported: the IPS's DNS answers `<vm>.<domain>` and `*.<vm>.<domain>` with the VM's reserved address. See "DNS for a workload's names" |
-| `access` | optional; `ssh_keys` a list of public key lines, `console` a JSON boolean |
+| `access` | optional; `ssh_keys` a list of at most 32 OpenSSH public key lines (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`; one line of `<type> <base64> [comment]`, at most 2048 bytes, no options field); `console` a JSON boolean. The keys go into the seed of every VM that has one. See "Access keys" |
 | `memory_mib` | 256-262144 |
 | `vcpus` | 1-64 |
 | `provides_network` (per VM) | `true` or `false`, default `false`. Marks a router or firewall VM that other guests' traffic passes through. Declared, never inferred from a name. Only `autostart` reads it: such a guest is started after the nodes and storage providers and before the ordinary guests, whatever its class. Recorded as `provides_network` in the VM's record at `create` (a record without it is `false`) |
@@ -99,6 +99,67 @@ so editing the definition changes nothing in a created workload. `status`
 says so (`seed: changed since create`). To apply it: `hps-workload destroy
 <name>`, `hps-workload define <name> --replace` (or edit the file), then
 `create` and `start`; the disk is written fresh.
+
+### Access keys
+
+`access.ssh_keys` names the public keys that may log in to the guests of the
+workload. It is one list for the workload, not one per VM. When `create`
+composes the seed of a VM, it merges the keys into the top-level
+`ssh_authorized_keys` list of the seed's `user_data`, which cloud-init installs
+for the image's default user (`debian` on the Debian generic cloud image). The
+seed document that reaches `vm-seed-write` is the one with the keys in it;
+the keys travel on its stdin like the rest of the seed.
+
+The merge adds to what `user_data` already says. A `user_data` that has an
+`ssh_authorized_keys` list keeps its lines and gains the keys it is missing,
+in that list; one without gets the list at its end. A key is the same key when
+its type and base64 text agree, whatever its comment, so a flavour that puts
+the same key in both places yields one entry. Every other byte of `user_data`
+is as the definition has it. A definition with no `access.ssh_keys` (or an
+empty list) composes the same seed as before, byte for byte.
+
+The merge is a text edit, so `define` and `create` accept it only for a
+`user_data` it can edit with certainty, and refuse the others, naming the
+workload and the VM: a `user_data` that starts with anything but
+`#cloud-config`, one with a top-level `users:` list (there is then no one
+default user: put the keys in that list), and an `ssh_authorized_keys` that is
+a flow list with items, repeated, or holds more than plain key lines.
+
+Each key is checked at `define` as one line `<type> <base64> [comment]` with a
+type from the table above, a base64 text whose own type string agrees with the
+type, at most 2048 bytes, and a comment of printable ASCII. An options field, a
+private key, two lines, a type outside the list or more than 32 keys is
+refused with the workload name and the index of the key (`ssh_keys[1]`); the
+refusal never repeats the value. Keys are added to `user_data` as quoted
+YAML strings.
+
+What reaches which guest:
+
+| Guest | Effect |
+| --- | --- |
+| `boot: disk` VM with a `seed`, at its first boot | cloud-init installs the keys for the default user |
+| `boot: disk` VM without a `seed` | none; `define` prints a note naming the VM. Give the VM a `seed` whose `user_data` is `#cloud-config` |
+| `boot: network` VM | none, as it has no image and no seed; `define` prints a note naming the VM |
+| a guest that exists already | none until it is created again, see below |
+
+**A key added later needs a re-create.** The keys are part of the seed, and
+cloud-init reads the seed at the guest's first boot only. `status` compares the
+seed composed from the definition with the one written at create and says
+`seed: changed since create (destroy and create to apply it)` once a key is
+added or removed in the definition. HPS writes the seed at `create` and does
+nothing else: it never logs in to a guest, edits its `authorized_keys` or asks
+cloud-init to run again. To give a running guest another key, add it by hand,
+or `destroy`, `define --replace` and `create` the workload (the disk is written
+fresh).
+
+`hps-workload set` has no option for `access`. The definition of an existing
+workload changes through `define --replace`, which needs the workload destroyed
+first, so a workload's keys change at its next create.
+
+To check a guest (the address is on the serial console line `HPS-READY`, see
+`hps-workload console`): `ssh -i <private key> <default user>@<address> true`
+exits 0 for a listed key, and `cat ~/.ssh/authorized_keys` on the guest shows
+each key once.
 
 ### The proxy reaches services as well as login shells
 

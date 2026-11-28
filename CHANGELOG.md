@@ -12,6 +12,19 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Workload definitions: access.ssh_keys reaches the guest's cloud-init seed (2026-11-28)
+
+- **Fixed** `access.ssh_keys` of a workload definition being checked and then read by nothing, so a definition with keys
+  and a seed gave a guest the keys never reached. `create` now merges the keys into the top-level `ssh_authorized_keys`
+  list of each seed's `user_data` (the image's default user), after the keys it already lists and without repeating one,
+  before the seed goes to `vm-seed-write` on stdin. A definition without the field composes the same seed bytes as
+  before. `define` checks each key as one OpenSSH public key line of a known type (no options field, private key or
+  second line) and refuses a bad one naming the workload and the key index without repeating the value, and refuses a seed
+  the keys cannot be merged into (not `#cloud-config`, a `users:` list, a list that is not a block of plain lines). It
+  prints a note for a VM the keys cannot reach (network boot, no seed). The seed applies at first boot only: a key added
+  to the definition of an existing workload shows in `status` as a changed seed and reaches a guest at its next create;
+  HPS does not re-run cloud-init. `docs/WORKLOADS.md`, "Access keys". Item F34 of step 10 of the plan, wiring half.
+
 ## hps-metrics: the summary line names the check behind the state (2026-11-28)
 
 - **Fixed** `hps-metrics last` printing a host as `UNKNOWN compound 72%` without saying which check is unknown. The first
