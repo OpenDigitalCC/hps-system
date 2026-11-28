@@ -182,6 +182,10 @@ Where to read more:
 
 - `docs/FEATURES.md` – what HPS does, feature by feature, with the status of
   each and a link to the page that explains how.
+- `docs/DEVELOPER.md` – working on the tree: layout, the test suites and how to
+  run one file, the gate, how a node script reaches a node, the generated files.
+- `docs/IMPLEMENTOR.md` – what to provide and decide to install HPS: hardware,
+  the provisioning network, the repositories to fill beforehand, the cluster keys.
 - `docs/LOGGING.md` – where every IPS service and every node logs.
 - `docs/BOOT-RELIABILITY.md` – why a node can miss its one PXE pass and the three
   layers against it: the boot-services gate, the boot-stalled watch and reset,
