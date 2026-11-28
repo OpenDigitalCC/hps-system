@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Gate: the sixteen shellcheck errors of the storage network fragment (2026-11-28)
+
+- **Fixed** the 16 error-severity shellcheck findings (SC2168, `local` outside a function) of
+  `scripts/cluster-config.d/050-set-storage-network.sh`. The fragment is sourced by `run_cluster_configuration` in
+  `cli/cluster-configure.sh`, a function, so its `local` and `return` are valid; a directive in the file says so, with the
+  reason. The script's behaviour is unchanged. A new test pins every fragment of `cluster-config.d` at shellcheck error
+  severity clean.
+
 ## API: the log_message action defines the function it calls (2026-11-28)
 
 - **Fixed** `http/api/api.sh`: the action `log_message` called `log_from_host`, which no file defined (it has been so since the

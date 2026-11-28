@@ -18,6 +18,10 @@
 #   Boolean values (allocated) stored as JSON false (no quotes)
 #===============================================================================
 
+# This fragment is sourced by run_cluster_configuration (cli/cluster-configure.sh), a
+# function: its `local` and `return` are valid there, which shellcheck cannot see.
+# shellcheck disable=SC2168
+
 cli_info "Configure storage networks" "Storage Network Setup"
 
 # Get DNS domain (required)
