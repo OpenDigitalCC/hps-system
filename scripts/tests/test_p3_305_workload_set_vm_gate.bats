@@ -72,3 +72,16 @@ teardown() {
   run grep -c -- "--boot-nic <n|none>" "$ROOT/bin/hps-workload"
   [ "$output" -ge 1 ]
 }
+
+@test "set with --disk, --disk-mbps and --disk-iops: numbers, derived and none pass the gate and reach hps-workload unchanged" {
+  run "$W/hps-workload" set s1-ips --vm s1-ips --disk root --disk-mbps 50 --disk-iops 2000 --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-workload args=set s1-ips --vm s1-ips --disk root --disk-mbps 50 --disk-iops 2000 --dry-run"* ]]
+  run "$W/hps-workload" set s1-ips --disk-mbps derived --disk-iops none
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"args=set s1-ips --disk-mbps derived --disk-iops none"* ]]
+  run "$W/hps-workload" set s1-ips --disk a/b --disk-mbps 5
+  [ "$status" -ne 0 ]
+  run grep -c -- "--disk-mbps <n|derived>" "$ROOT/bin/hps-workload"
+  [ "$output" -ge 1 ]
+}

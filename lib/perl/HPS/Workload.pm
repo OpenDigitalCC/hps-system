@@ -1023,6 +1023,27 @@ sub _with_boot_nic ($n, @args) {
     return @o;
 }
 
+# The per-disk limits of a vm-define argument list, as text: "<device> iops=<n>,mbps=<n>" per
+# --disk, "none" for a disk with neither, joined by "; ". The text compares two lists.
+sub _disk_limits_of (@args) {
+    my (%l, @order, $dev);
+    for (my $i = 0; $i < @args; $i++) {
+        if ($args[$i] eq '--disk' && $i < $#args) { $dev = $args[ ++$i ]; push @order, $dev; $l{$dev} = {} }
+        elsif (defined $dev && $args[$i] =~ /\A--disk-(iops|mbps)\z/ && $i < $#args) { $l{$dev}{$1} = $args[ ++$i ] }
+    }
+    return join('; ', map { my $d = $_; "$d " . (join(',', map {"$_=$l{$d}{$_}"} grep { exists $l{$d}{$_} } qw(iops mbps)) || 'none') } @order);
+}
+
+# The argument list without its --disk-iops <n> and --disk-mbps <n> pairs.
+sub _without_disk_limits (@args) {
+    my @o;
+    for (my $i = 0; $i < @args; $i++) {
+        if ($args[$i] =~ /\A--disk-(?:iops|mbps)\z/ && $i < $#args) { $i++; next }
+        push @o, $args[$i];
+    }
+    return @o;
+}
+
 # Why the recorded VM cannot be re-defined from this definition (the definition
 # was edited since create, or the record lacks the VM), else undef. Compared:
 # compute host, disk names, devices and leg specs, the MAC count, and, for
@@ -1046,8 +1067,9 @@ sub _redefine_mismatch ($self, $rv, $vm, $in, $args) {
     return 'the record has ' . scalar(@$macs) . ' MAC(s), the definition ' . scalar(@{ $vm->{nets} }) . ' NIC(s)'
         if ref $macs eq 'ARRAY' && @$macs && @$macs != @{ $vm->{nets} };
     if (ref $rv->{define} eq 'ARRAY') {
-        # --boot-nic is a field set after create (hps-workload set --boot-nic), not an edit of the definition: left out of the comparison.
-        my ($was, $now) = (join(' ', _without_boot_nic(@{ $rv->{define} })), join(' ', _without_boot_nic(@$args)));
+        # --boot-nic and the per-disk limits are fields set after create (hps-workload set --boot-nic, --disk-mbps,
+        # --disk-iops), not edits of the definition: left out of the comparison.
+        my ($was, $now) = (join(' ', _without_disk_limits(_without_boot_nic(@{ $rv->{define} }))), join(' ', _without_disk_limits(_without_boot_nic(@$args))));
         return "its vm-define arguments differ from the ones create used (create: $was; now: $now)" if $was ne $now;
     }
     return undef;
@@ -1089,14 +1111,19 @@ sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
     # neither has the field nor was defined with it.
     my $want_nic = $vm->{boot_nic};
     my $was_nic = ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY' ? _boot_nic_of(@{ $rv->{define} }) : undef;
-    my $track = defined $want_nic || defined $was_nic;
-    my $differs = $track && (defined $want_nic ? $want_nic : -1) != (defined $was_nic ? $was_nic : -1);
+    # The per-disk limits (iops_max, mbps_max: hps-workload set --disk-mbps, --disk-iops) are tracked the same way,
+    # against the limits in the record's define arguments.
+    my $want_lim = _disk_limits_of(@{ $self->_define_args($layout, $vm, $in) });
+    my $was_lim = ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY' ? _disk_limits_of(@{ $rv->{define} }) : undef;
+    my $lim_differs = defined $was_lim && $was_lim ne $want_lim ? 1 : 0;
+    my $nic_differs = (defined $want_nic || defined $was_nic) && (defined $want_nic ? $want_nic : -1) != (defined $was_nic ? $was_nic : -1) ? 1 : 0;
+    my $track = defined $want_nic || defined $was_nic || $lim_differs;
+    my $differs = $nic_differs || $lim_differs;
     my $replace = 0;
     my $record_nic = sub ($r = undef) {
         $self->_rec_update($n, sub ($x) {
             my $rvx = $x->{vms}{$vname} //= {};
-            my @plain = ref $rvx->{define} eq 'ARRAY' ? @{ $rvx->{define} } : _without_boot_nic(@{ $self->_define_args($layout, $vm, $in) });
-            $rvx->{define} = [ map {"$_"} _with_boot_nic($want_nic, @plain) ];
+            $rvx->{define} = [ map {"$_"} @{ $self->_define_args($layout, $vm, $in) } ];
         });
     };
     my $missing = 0;
@@ -1110,7 +1137,8 @@ sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
             my ($state) = ($r->{stdout} // '') =~ /^VM \Q$vname\E (.+?)\s*$/m;
             if (($state // '') eq 'shut off') { $replace = 1 }
             else {
-                $self->_log('notice', "$op $n: VM $vname is '" . ($state // 'in an unknown state') . "', so its boot_nic is not applied now; it is applied at the next start after it is shut off");
+                my $what = $nic_differs && $lim_differs ? 'boot_nic and disk limits are' : $lim_differs ? 'disk limits are' : 'boot_nic is';
+                $self->_log('notice', "$op $n: VM $vname is '" . ($state // 'in an unknown state') . "', so its $what not applied now; " . ($lim_differs && !$nic_differs ? 'they are' : 'it is') . " applied at the next start after it is shut off");
             }
         }
         $keep_macs->($r) unless $missing || $macs;
@@ -1124,20 +1152,28 @@ sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
             . 'Put back the definition it was created with, or destroy and create the workload') : ()),
         ($track ? (after => sub ($r) { $record_nic->() }) : ()),
         before => sub { $self->_log('notice', "$op $n: VM $vname is not defined on $host; re-defining it from the definition and the record") });
+    my $ntxt = 'its boot_nic (' . (defined $want_nic ? $want_nic : 'none') . ') differs from the one it was defined with (' . (defined $was_nic ? $was_nic : 'none') . ')';
+    my $ltxt = "its disk limits ($want_lim) differ from the ones it was defined with (" . (defined $was_lim ? $was_lim : 'unknown') . ')';
+    my $dtxt = join(' and ', ($nic_differs || !$lim_differs ? ($ntxt) : ()), ($lim_differs ? ($ltxt) : ()));
     if ($track) {
         # The probe goes before the define steps, so an older node script is found before anything changes.
         splice @s, -1, 0, $self->_boot_nic_probe($in->{mac}, $vname, $want_nic, when => sub { $missing || $replace }) if defined $want_nic;
         push @s, _step($in->{mac}, 'vm-define', [ @{ $self->_define_args($layout, $vm, $in, $macs) }, '--replace' ],
             when => sub { $replace },
-            only => "only if $vname is defined and shut off and its boot_nic (" . (defined $want_nic ? $want_nic : 'none') . ") differs from the one it was defined with ("
-                . (defined $was_nic ? $was_nic : 'none') . '); with the recorded MACs'
+            only => "only if $vname is defined and shut off and $dtxt; with the recorded MACs"
                 . (defined $why ? "; refused then: $why" : (!$macs ? '; refused then: no MACs are recorded for it, a re-define would give it new ones' : '')),
-            ((defined $why || !$macs) ? (refuse => "$op: VM $vname is defined with boot_nic " . (defined $was_nic ? $was_nic : 'none') . ", the definition says "
-                . (defined $want_nic ? $want_nic : 'none') . ', and it cannot be re-defined: '
+            ((defined $why || !$macs) ? (refuse => "$op: VM $vname is defined with "
+                . join(' and ', ($nic_differs || !$lim_differs ? ('boot_nic ' . (defined $was_nic ? $was_nic : 'none')) : ()), ($lim_differs ? ("disk limits $was_lim") : ()))
+                . ', the definition says '
+                . join(' and ', ($nic_differs || !$lim_differs ? (defined $want_nic ? $want_nic : 'none') : ()), ($lim_differs ? ($want_lim) : ()))
+                . ', and it cannot be re-defined: '
                 . (defined $why ? $why : 'no MACs are recorded for it, so a re-define would give it new ones (start it once as it is, then set boot_nic again)')) : ()),
             after => sub ($r) { $record_nic->() },
-            before => sub { $self->_log('notice', "$op $n: VM $vname is defined with boot_nic " . (defined $was_nic ? $was_nic : 'none')
-                . ", the definition says " . (defined $want_nic ? $want_nic : 'none') . '; re-defining it in place (same MACs)') });
+            before => sub { $self->_log('notice', "$op $n: VM $vname is defined with "
+                . join(' and ', ($nic_differs || !$lim_differs ? ('boot_nic ' . (defined $was_nic ? $was_nic : 'none')) : ()), ($lim_differs ? ("disk limits $was_lim") : ()))
+                . ', the definition says '
+                . join(' and ', ($nic_differs || !$lim_differs ? (defined $want_nic ? $want_nic : 'none') : ()), ($lim_differs ? ($want_lim) : ()))
+                . '; re-defining it in place (same MACs)') });
     }
     push @s, _step($in->{mac}, 'vm-status', [$vname], when => sub { $missing }, seen => $keep_macs,
         only => "$only, and no MACs were recorded: records the new ones") unless $macs;

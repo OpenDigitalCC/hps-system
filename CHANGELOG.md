@@ -12,6 +12,19 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Workloads: a disk's throughput limit can be changed without destroying the workload (2026-11-28)
+
+- **Added** `hps-workload set <name> [--vm <vm>] [--disk <disk>] [--disk-mbps <n|derived>] [--disk-iops <n|none>]`. It writes
+  `mbps_max` (1 to 999999 MiB/s) or `iops_max` (1 to 99999999) of one disk into the stored definition, checked as `define`
+  checks it. `derived` removes an explicit `mbps_max` and puts in its place the figure `define` would derive now (none when no
+  pool write figure is measured, and the verb says so); `none` removes `iops_max`. `--vm` and `--disk` may be left out when
+  there is only one. The verb passes the `ips-admin` argument gate unchanged.
+- **Changed** the start of a shut-off guest: it re-defines the guest in place (`vm-define --replace`, the recorded MACs) when
+  the disk limits in the definition differ from the ones it was defined with, as it does for `boot_nic`; the record keeps the
+  new `vm-define` arguments. A running guest keeps its limits until it is shut off and started, and the verb says so; nothing
+  is applied live. A lost guest is re-defined with the new limits, and an edit of the definition that is not a limit still
+  refuses that re-define.
+
 ## Storage: the pool write figure includes the flush (2026-11-28)
 
 - **Changed** the zvol write test of `storage-io-measure` (the pool figure `storage_pool_write_mbps`, set by `hps-storage create`

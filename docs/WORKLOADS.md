@@ -364,6 +364,23 @@ Booting from a chosen NIC
   For the nested cluster `s1`: `hps-workload set s1-tch-004 --boot-nic 1`, `hps-workload stop s1-tch-004`,
   `hps-workload start s1-tch-004`; and back with `--boot-nic none` (or `0`), stop and start again.
 
+Changing a disk's throughput limit
+: `set <name> [--vm <vm>] [--disk <disk>] [--disk-mbps <n|derived>] [--disk-iops <n|none>]` writes the disk's
+  `mbps_max` (a whole number of MiB/s, 1 to 999999, as `define` checks it) or `iops_max` (1 to 99999999) into the
+  stored definition; `--disk-mbps derived` removes an explicit `mbps_max` and puts in its place the figure
+  `define` derives (`tenant_write_fraction` of the lowest measured pool write speed of the disk's storage hosts,
+  with its `mbps_max_derived` text; no figure measured: the disk has no `mbps_max`, and the verb says so);
+  `--disk-iops none` removes `iops_max` (it is never derived). `--vm` may be left out when the workload has one
+  VM, `--disk` when the VM has one disk (otherwise usage, exit 2, listing the disks); an unknown VM or disk is
+  refused (3). It honours `--dry-run` and touches no node. It reaches the guest at the next `start` after the
+  guest is shut off, the way `--boot-nic` does: `start` compares the limits in the definition with those the
+  guest was defined with (the record keeps create's `vm-define` arguments) and, when they differ, re-defines the
+  guest in place with `vm-define --replace` and its recorded MACs, then starts it; the record then holds the new
+  limits. A running guest keeps its limits until it is shut off and started: nothing is applied to it live, and
+  the verb says so. A guest the host lost is re-defined with the new limits as before. An unchanged guest
+  re-defines nothing, and an edit of the definition other than these limits still refuses the re-define of a lost
+  guest.
+
 The proxy takes the file as `--allow-for-file FILE` and reads it at every
 connection, so an allowance follows a workload without a restart of the proxy:
 run `lab/egress-allow --out FILE` after a create, a destroy or a change of
@@ -1116,7 +1133,9 @@ and two cluster keys hold fractions of that figure:
 A disk's `mbps_max` is part of the `vm-define` arguments `create` records, so
 the derived figure is what a create uses; a definition defined before any
 measurement exists has no cap until it is replaced with `define --replace`
-(after a destroy) once the hosts are measured. `iops_max` is not derived.
+(after a destroy) once the hosts are measured, or with `hps-workload set <name>
+--disk-mbps derived` for a disk of an existing workload (see "Changing a disk's
+throughput limit"). `iops_max` is not derived.
 
 The pool write figure is measured with random data, flushed before the clock
 stops (`storage_pool_write_method` `random-fsync`). A host measured before

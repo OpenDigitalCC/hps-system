@@ -333,13 +333,26 @@ sub note_for ($code) {
 # kept in step in the record (HPS::Workload::Autostart reads either); priority is not in
 # the record. Nothing on a node changes: provides_network takes effect at the next
 # autostart, priority when the VM is next started (vm-start --priority).
+# Per-disk limits (--disk <name>, optional when the VM has one disk): disk_mbps (MiB/s, 1 to 999999, or "derived":
+# the explicit limit is removed and the one define would derive from the measured figure takes its place) and
+# disk_iops (1 to 99999999, or none), written to that disk's entry of the stored definition only. The next start of
+# a shut-off guest re-defines it in place (HPS::Workload _define_if_missing); nothing is applied to a running guest.
 sub set_net ($wl, $name, %a) {
     my %want;
     for my $k (qw(flavour egress dns)) { $want{$k} = $a{$k} if exists $a{$k} }
     my %vmwant;
     for my $k (qw(provides_network priority boot_server boot_nic)) { $vmwant{$k} = $a{$k} if exists $a{$k} }
-    die HPS::Keysafe::Error->new('usage', 'set needs at least one of --flavour, --egress, --dns, --provides-network, --priority, --boot-server, --boot-nic') unless %want || %vmwant;
-    die HPS::Keysafe::Error->new('usage', '--vm needs --provides-network, --priority, --boot-server or --boot-nic') if defined $a{vm} && !%vmwant;
+    my %diskwant;
+    for my $k (qw(disk_mbps disk_iops)) { $diskwant{$k} = $a{$k} if exists $a{$k} }
+    die HPS::Keysafe::Error->new('usage', '--disk needs --disk-mbps or --disk-iops') if exists $a{disk} && !%diskwant;
+    die HPS::Keysafe::Error->new('usage', 'set needs at least one of --flavour, --egress, --dns, --provides-network, --priority, --boot-server, --boot-nic, --disk-mbps, --disk-iops') unless %want || %vmwant || %diskwant;
+    die HPS::Keysafe::Error->new('usage', '--vm needs --provides-network, --priority, --boot-server or --boot-nic, or a disk limit (--disk-mbps, --disk-iops)') if defined $a{vm} && !%vmwant && !%diskwant;
+    if (exists $diskwant{disk_mbps} && (!defined $diskwant{disk_mbps} || $diskwant{disk_mbps} !~ /\A(?:derived|[1-9][0-9]{0,5})\z/)) {
+        die HPS::Keysafe::Error->new('usage', '--disk-mbps is a whole number of MiB/s, 1 to 999999, or derived');
+    }
+    if (exists $diskwant{disk_iops} && (!defined $diskwant{disk_iops} || $diskwant{disk_iops} !~ /\A(?:none|[1-9][0-9]{0,7})\z/)) {
+        die HPS::Keysafe::Error->new('usage', '--disk-iops is a whole number of operations per second, 1 to 99999999, or none');
+    }
     if (exists $vmwant{provides_network} && (!defined $vmwant{provides_network} || $vmwant{provides_network} !~ /\A(?:on|off)\z/)) {
         die HPS::Keysafe::Error->new('usage', '--provides-network is on or off');
     }
@@ -363,7 +376,8 @@ sub set_net ($wl, $name, %a) {
     die HPS::Keysafe::Error->new('refused', "$path is not a JSON object; put the definition right first (hps-workload define $name --replace)") unless ref $raw eq 'HASH';
     my @changes;
     my $vmname;
-    if (%vmwant) {
+    my $notes_budget;
+    if (%vmwant || %diskwant) {
         my @vms = ref $raw->{vms} eq 'ARRAY' ? @{ $raw->{vms} } : ();
         if (defined $a{vm}) {
             my ($v) = grep { ref $_ eq 'HASH' && ($_->{name} // '') eq $a{vm} } @vms;
@@ -382,6 +396,41 @@ sub set_net ($wl, $name, %a) {
             my ($x, $y) = (defined $was ? $j->encode($was) : 'null', defined $now ? $j->encode($now) : 'null');
             $x = 'null' if $k eq 'provides_network' && $x eq 'false';
             push @changes, { field => "$k of VM $vmname", was => $was, now => $now, vm => $vmname, key => $k } if $x ne $y;
+        }
+        if (%diskwant) {
+            my @disks = ref $v->{disks} eq 'ARRAY' ? grep { ref $_ eq 'HASH' } @{ $v->{disks} } : ();
+            my $dname = $a{disk};
+            if (!defined $dname) {
+                die HPS::Keysafe::Error->new('usage', "VM $vmname has " . scalar(@disks) . ' disks: --disk <name> says which (' . join(', ', map { $_->{name} // '?' } @disks) . ')') if @disks != 1;
+                $dname = $disks[0]{name};
+            }
+            my ($d) = grep { ($_->{name} // '') eq $dname } @disks;
+            die HPS::Keysafe::Error->new('refused', "VM $vmname has no disk '$dname'" . (@disks ? ' (its disks: ' . join(', ', map { $_->{name} // '?' } @disks) . ')' : '')) unless $d;
+            my $j = JSON::PP->new->canonical;
+            if (exists $diskwant{disk_iops}) {
+                my $was = $d->{iops_max};
+                my $now = $diskwant{disk_iops} eq 'none' ? undef : $diskwant{disk_iops} + 0;
+                if (defined $now) { $d->{iops_max} = $now } else { delete $d->{iops_max} }
+                push @changes, { field => "iops_max of disk $dname of VM $vmname", was => $was, now => $now, vm => $vmname, key => 'disk_limit' }
+                    if (defined $was ? $j->encode($was) : 'null') ne (defined $now ? $j->encode($now) : 'null');
+            }
+            if (exists $diskwant{disk_mbps}) {
+                my ($was, $was_src) = ($d->{mbps_max}, $d->{mbps_max_derived});
+                my $derived_row;
+                if ($diskwant{disk_mbps} eq 'derived') {
+                    delete @$d{qw(mbps_max mbps_max_derived)};
+                    ($derived_row) = @{ $wl->_fill_limits({ vms => [ { name => $vmname, disks => [$d] } ] }) };
+                    $notes_budget = $derived_row->{source} if $derived_row && !defined $derived_row->{mbps_max};
+                }
+                else {
+                    $d->{mbps_max} = $diskwant{disk_mbps} + 0;
+                    delete $d->{mbps_max_derived};
+                }
+                my ($now, $now_src) = ($d->{mbps_max}, $d->{mbps_max_derived});
+                push @changes, { field => "mbps_max of disk $dname of VM $vmname", was => $was, now => $now, vm => $vmname, key => 'disk_limit',
+                    (defined $now_src ? (source => $now_src) : ()) }
+                    if (defined $was ? $was + 0 : 'null') ne (defined $now ? $now + 0 : 'null') || (defined $was_src ? $was_src : '') ne (defined $now_src ? $now_src : '');
+            }
         }
     }
     for my $k (qw(flavour egress dns)) {
@@ -413,6 +462,10 @@ sub set_net ($wl, $name, %a) {
         if grep { ($_->{key} // '') eq 'priority' } @changes;
     push @{ $out->{notes} }, 'boot_nic takes effect at the next hps-workload start of the VM after it is shut off (that start re-defines the guest in place with vm-define --replace, keeping its MACs); a running guest keeps its boot order until then. The node needs a vm-define that knows --boot-nic (a pinned node: a new image pin)'
         if grep { ($_->{key} // '') eq 'boot_nic' } @changes;
+    push @{ $out->{notes} }, 'a disk limit takes effect at the next hps-workload start of the VM after it is shut off (that start re-defines the guest in place with vm-define --replace, keeping its MACs); a running guest keeps its limits until then, nothing is applied to it live'
+        if grep { ($_->{key} // '') eq 'disk_limit' } @changes;
+    push @{ $out->{notes} }, "derived: the disk has no mbps_max, there is no figure to derive it from ($notes_budget)"
+        if defined $notes_budget;
     push @{ $out->{notes} }, 'boot_server takes effect at the next autostart of the host and the next hps-workload start of the VM; the record does not carry it'
         if grep { ($_->{key} // '') eq 'boot_server' } @changes;
     push @{ $out->{notes} }, note_for(sub { refresh($wl) }) if $wl->record($name) && grep { !$_->{key} } @changes;

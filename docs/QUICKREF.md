@@ -319,9 +319,16 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 
 `hps-workload set <name> [--flavour <F|none>] [--egress <h1,h2|none>] [--dns <wildcard|none>] [--dry-run] [--json]`
 `hps-workload set <name> [--vm <vm>] [--provides-network <on|off>] [--priority <1-5>] [--boot-server <workload[/vm]|none>] [--boot-nic <n|none>] [--dry-run] [--json]`
+`hps-workload set <name> [--vm <vm>] [--disk <disk>] [--disk-mbps <n|derived>] [--disk-iops <n|none>] [--dry-run] [--json]`
 : Changes exactly the declared `flavour`, `egress` and `dns` of an existing
   workload's stored definition (`define --replace` refuses while it exists),
   checked as `define` checks them. Nothing else changes; no VM is touched.
+  `--disk-mbps` and `--disk-iops` change a disk's throughput limit (`mbps_max`
+  1 to 999999 MiB/s, `iops_max` 1 to 99999999) in the stored definition without
+  destroying the workload; `derived` removes an explicit `mbps_max` so the
+  limit `define` derives applies, `none` removes `iops_max`. `--vm` and
+  `--disk` may be left out when there is only one. The change reaches the guest
+  at its next `start` after it is shut off; a running guest is not touched.
 
 `hps-workload egress [--project <P>] [--json]`
 : Lists the workloads whose definition declares `egress` hosts, with flavour,
