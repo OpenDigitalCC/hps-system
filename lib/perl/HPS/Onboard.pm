@@ -7,10 +7,12 @@ no warnings 'experimental::signatures';
 
 use JSON::PP ();
 use POSIX ();
+use Time::Local ();
 use Cwd ();
 use File::Basename ();
 use HPS::Registry;
 use HPS::Pins;
+use HPS::Event ();
 use HPS::Starter ();
 use HPS::Keysafe ();
 
@@ -35,7 +37,18 @@ my %HOST_KEYS = (
 
 sub new ($class, %opt) {
     my $reg = $opt{registry} // HPS::Registry->new(%{ $opt{registry_opts} // {} });
-    return bless { registry => $reg, resources => $opt{resources}, forget_cmd => $opt{forget_cmd} }, $class;
+    return bless { registry => $reg, resources => $opt{resources}, forget_cmd => $opt{forget_cmd},
+                   logger => $opt{logger} // \&_default_logger, now => $opt{now} // sub { time } }, $class;
+}
+
+# The event lines go to syslog (HPS_ONBOARD_NO_SYSLOG=1 keeps a test quiet).
+sub _default_logger ($level, $msg) {
+    return if $ENV{HPS_ONBOARD_NO_SYSLOG};
+    eval {
+        local $SIG{__WARN__} = sub { };
+        system('logger', '-t', 'hps', '-p', "local0.$level", "hps-onboard: $msg");
+    };
+    return;
 }
 
 sub registry ($self) { return $self->{registry} }
@@ -577,7 +590,7 @@ sub boot_mode ($self, $mac, $a) {
     else {
         my $pin = $a->{pin};
         my %back = ref $prev eq 'HASH' ? %$prev : ();
-        _fail('refused', "Host $m has no boot_mode_previous record; give --pin PIN (and it boots profile CONVERGED)")
+        _fail('refused', "Host $m has no boot_mode_previous record; give --pin PIN (and it boots profile CONVERGED). There is no previous record to return to: none was recorded, or accept-move released it")
             if !defined $pin && !%back;
         my $profile = $back{HOST_PROFILE} // 'CONVERGED';
         _fail('refused', "Profile $profile is not a built image profile (CONVERGED, CONTAINER_HOST, BUILDER, DEFAULT)")
@@ -608,6 +621,130 @@ sub boot_mode ($self, $mac, $a) {
         if (defined $c->{new}) { $reg->host_set($m, $c->{key}, $c->{new}) }
         else                   { $reg->host_unset($m, $c->{key}) }
     }
+    return $res;
+}
+
+#--- accepting a move: releasing the way back ------------------------------------
+# accept_move($mac, dry_run => 0|1, operator => NAME): remove the host's way-back
+# records, boot_mode_previous and system_pin_previous, once the host has been seen
+# to work since the change that wrote them. Nothing else removes them, so a pin they
+# name could never be released. It deletes no pin. Every refusal (kind 'refused') is
+# raised before anything is written, and a dry run runs the same checks:
+#  - the host has neither record;
+#  - boot_mode_previous on a host that boots a pinned image (HOST_PROFILE not STARTER):
+#    that record is the way back of a move that is not in effect, not one to accept;
+#  - the record has no readable date, so no switch time is known;
+#  - the host has not booted and paired since the switch. The switch time is the 'at'
+#    of boot_mode_previous, or repinned_at when only system_pin_previous exists (the
+#    later of the two when both exist). It needs last_boot_at after the switch,
+#    ctrl_exec_paired_at after the switch and not before last_boot_at, and init_ok
+#    'true' with the init_result received_at (else finished_at) after the switch.
+# Returns {mac, hostname, dry_run, operator, released => [{key, value}], since, evidence
+# => [text], pins => [{pin, left => [reason]}]}; pins is undef when the registry's pin
+# references could not be read.
+sub _epoch ($t) {
+    return undef unless defined $t;
+    $t =~ s/\A\s+|\s+\z//g;
+    return $t + 0 if $t =~ /\A[0-9]+\z/;
+    my ($y, $mo, $d, $h, $mi, $s) = $t =~ /\A(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)/ or return undef;
+    return eval { Time::Local::timegm($s, $mi, $h, $d, $mo - 1, $y) };
+}
+
+sub accept_move ($self, $mac, %opt) {
+    my $reg = $self->{registry};
+    my $m = eval { $reg->resolve_mac($mac) };
+    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
+    my $has_bm = $reg->host_exists($m, 'boot_mode_previous');
+    my $has_pp = $reg->host_exists($m, 'system_pin_previous');
+    _fail('refused', "Host $m has neither boot_mode_previous nor system_pin_previous; there is nothing to release")
+        unless $has_bm || $has_pp;
+    my $get = sub ($k) { my $v = $reg->host_exists($m, $k) ? $reg->host_get($m, $k) : undef; $v =~ s/\s+\z// if defined $v; $v };
+
+    my $bm;
+    if ($has_bm) {
+        $bm = eval { $reg->host_get_json($m, 'boot_mode_previous') };
+        _fail('refused', "Host $m has a boot_mode_previous that is not a record of values; it is not released")
+            unless ref $bm eq 'HASH';
+        _fail('refused', "Host $m boots a pinned image (HOST_PROFILE " . ($get->('HOST_PROFILE') // '-') . ") and carries boot_mode_previous: "
+            . 'it is the way back of a move that is not in effect, so there is no move to accept')
+            if $self->_current_mode($m) eq 'pinned';
+    }
+
+    # When the change that wrote the records happened.
+    my ($since, $since_text, @from);
+    if ($has_bm) {
+        $since_text = $bm->{at};
+        $since = _epoch($since_text);
+        _fail('refused', "Host $m: boot_mode_previous has no readable 'at' date, so the switch time is unknown and the boots cannot be compared with it")
+            unless defined $since;
+        push @from, "boot_mode_previous.at $since_text";
+    }
+    if ($has_pp) {
+        my $rt = $get->('repinned_at');
+        my $re = _epoch($rt);
+        if (defined $re) {
+            push @from, "repinned_at $rt";
+            if (!defined $since || $re > $since) { $since = $re; $since_text = $rt }
+        }
+        _fail('refused', "Host $m: system_pin_previous is recorded but repinned_at is missing or unreadable, so the repin time is unknown and the boots cannot be compared with it")
+            unless defined $since;
+    }
+
+    # The host has been seen to work since: booted, paired, and its init reported ok.
+    my (@bad, @good);
+    my $lb_t = $get->('last_boot_at');
+    my $lb   = _epoch($lb_t);
+    if (defined $lb && $lb > $since) { push @good, "last_boot_at $lb_t" }
+    else { push @bad, 'last_boot_at ' . (defined $lb_t ? "is $lb_t, not after the switch" : 'is not recorded') }
+    my $pa_t = $get->('ctrl_exec_paired_at');
+    my $pa   = _epoch($pa_t);
+    if (defined $pa && $pa > $since && (!defined $lb || $pa >= $lb)) { push @good, "ctrl_exec_paired_at $pa_t" }
+    else { push @bad, 'ctrl_exec_paired_at ' . (!defined $pa_t ? 'is not recorded (the host is not paired)'
+        : $pa <= $since ? "is $pa_t, not after the switch" : "is $pa_t, before last_boot_at (paired for an earlier boot)") }
+    my $ok = $get->('init_ok');
+    my $ir = eval { $reg->host_exists($m, 'init_result') ? $reg->host_get_json($m, 'init_result') : undef };
+    my $it = ref $ir eq 'HASH' ? ($ir->{received_at} // $ir->{finished_at}) : undef;
+    my $ie = _epoch($it);
+    if (defined $ok && $ok eq 'true' && defined $ie && $ie > $since) { push @good, "init_ok true (init_result $it)" }
+    else {
+        push @bad, 'init_ok ' . (!defined $ok ? 'is not recorded' : $ok ne 'true' ? "is $ok, not true"
+            : !defined $ie ? 'is true but init_result has no readable time' : "is true but its init_result ($it) is not after the switch");
+    }
+    _fail('refused', "Host $m has not booted and paired successfully since the switch ($since_text; from " . join(', ', @from)
+        . '); the way back stays: ' . join('; ', @bad))
+        if @bad;
+
+    my @released;
+    push @released, { key => 'boot_mode_previous', value => $bm } if $has_bm;
+    push @released, { key => 'system_pin_previous', value => $get->('system_pin_previous') } if $has_pp;
+
+    # Which pins lose their last reference because of it. Nothing is deleted.
+    my %named;
+    $named{ $get->('system_pin_previous') } = 1 if $has_pp && length($get->('system_pin_previous') // '');
+    $named{ $bm->{system_pin} } = 1 if $has_bm && defined $bm->{system_pin} && length $bm->{system_pin};
+    my $refs = eval { HPS::Pins->new(registry => $reg, resources => $self->{resources}, now => $self->{now}, logger => sub { })->references };
+    my $pins = $refs ? [ map { my $p = $_;
+        +{ pin => $p, left => [ grep { !/\A(?:system_pin_previous|boot_mode_previous) of \Q$m\E\z/ } @{ $refs->{$p} // [] } ] } } sort keys %named ] : undef;
+
+    my $name = $get->('HOSTNAME');
+    my $op   = $opt{operator} // $ENV{SUDO_USER} // $ENV{USER} // 'unknown';
+    my $res  = { mac => $m, hostname => $name, dry_run => $opt{dry_run} ? 1 : 0, operator => $op, released => \@released,
+                 since => $since_text, evidence => \@good, pins => $pins };
+    return $res if $opt{dry_run};
+
+    $reg->host_unset($m, $_->{key}) for @released;
+    my $what = join ' and ', map {
+        $_->{key} eq 'system_pin_previous' ? "system_pin_previous $_->{value}"
+            : 'boot_mode_previous (' . join(', ', map { "$_ $bm->{$_}" } grep { defined $bm->{$_} } (@BOOT_MODE_KEYS, 'at')) . ')'
+    } @released;
+    my $free = $pins ? join(', ', map { $_->{pin} } grep { !@{ $_->{left} } } @$pins) : '';
+    eval {
+        HPS::Event::log_event($self->{logger}, pri => 'notice', kind => 'node', subject => $name // $m, state => 'done',
+            text => "accept-move: way back released for host $m by $op: $what"
+                . (length $free ? "; no reference left to pin $free (not deleted)" : ''));
+        1;
+    };
     return $res;
 }
 

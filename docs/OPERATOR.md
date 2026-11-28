@@ -258,6 +258,8 @@ hps-op --cred FILE hps-onboard unset-key 525400000009 --host-key boot_console --
 hps-op --cred FILE hps-onboard reservations --json
 hps-op --cred FILE hps-onboard boot-mode 525400000009 --starter --dry-run
 hps-op --cred FILE hps-onboard boot-mode 525400000009 --pinned
+hps-op --cred FILE hps-onboard accept-move 525400000009 --dry-run
+hps-op --cred FILE hps-onboard accept-move 525400000009
 ```
 
 `--host-key NAME=VALUE` (repeatable) on `hps-onboard assign`, and `hps-onboard set-key`,
@@ -273,6 +275,12 @@ two keys again (the names `set-key` may set, and no others; no `=VALUE`), so the
 back to the default of that key. A key the host does not have is reported as not set.
 `--dry-run` prints what would be removed and writes nothing; the node needs a reboot, as
 after `set-key`.
+
+`hps-onboard accept-move <mac> [--dry-run] [--json]` removes the way-back records of a host
+(`boot_mode_previous`, `system_pin_previous`) once it has booted and paired since its move, so the
+pins they name lose that reference. It deletes no pin and refuses (exit 3) a host that has not been
+seen to work since the switch (`docs/STARTER.md`, "Accepting the move"). It is an open `hps-onboard`
+verb; its event line names the user the tool runs as (`unknown` when none is set).
 
 `hps-onboard reservations [--json]` reads the DHCP reservations the boot server generated
 (`services/dhcp_addresses`) and prints, per host, its name and address, the MAC that holds the

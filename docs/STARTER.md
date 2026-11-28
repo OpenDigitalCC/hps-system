@@ -329,7 +329,8 @@ The way back
   record, so starter then pinned leaves every key as it was (`UPDATED`, the stamp of
   the last write, apart). `--pinned --pin PIN` names another pin and keeps the
   recorded profile; a host with no record needs `--pin` and boots `CONVERGED`.
-  `hps-pins delete` refuses the recorded pin while the record exists.
+  `hps-pins delete` refuses the recorded pin while the record exists. A host with
+  no record needs `--pin`; the refusal says there is no record to return to.
 
 `--dry-run`
 : Prints each key with its old and new value and writes nothing. `--json` gives the
@@ -348,6 +349,34 @@ It refuses, with exit 3 and nothing written, when
   it has `boot_bridge` and the starter of its OS cannot carry a boot bridge;
   the pin to return to no longer exists or does not verify, or there is no record
   and no `--pin`.
+
+Accepting the move
+: The records of the way back, `boot_mode_previous` and `system_pin_previous`, keep
+  the pins they name from `hps-pins delete` for as long as they exist, and no other
+  verb removes them. When the host has been seen to work in its new mode, release them:
+
+  ```
+  hps-onboard accept-move <mac> [--dry-run] [--json]
+  ```
+
+  It removes both records from the host, logs one `HPS-EVENT` line (kind `node`, subject
+  the host name) naming the host, the operator and what was released, and prints for each
+  pin the records named whether it still has a reference or has none left. It deletes
+  no pin: `hps-pins delete` does that, as a separate step. `--dry-run` runs every check,
+  prints the same and writes nothing. After it, `boot-mode --pinned` has no record to
+  return to and needs `--pin`.
+
+  It refuses, with exit 3 and nothing written, when the host has neither record; when
+  the host boots a pinned image and carries `boot_mode_previous` (the record is the way
+  back of a move that is not in effect, so there is no move to accept); when
+  `boot_mode_previous` has no readable `at`, or only `system_pin_previous` exists and
+  `repinned_at` is missing; and when the host has not booted and paired successfully
+  since the switch. The switch time is the `at` of `boot_mode_previous`, or `repinned_at`
+  when only `system_pin_previous` exists (the later of the two when both exist). The host
+  must show `last_boot_at` after it, `ctrl_exec_paired_at` after it and not before
+  `last_boot_at`, and `init_ok` true with the time of `init_result` after it. The refusal
+  names each field that failed. Releasing the way back before the new mode has been seen
+  to work removes the only route to the image the host last booted.
 
 Capabilities
 : What the starter boot of an OS carries is listed in `lib/starter/<os>.caps`, one

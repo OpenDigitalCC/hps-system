@@ -63,6 +63,14 @@ Usage:
       boot_mode_previous, so --pinned with no --pin restores exactly them. It takes effect at the
       host's next boot; nothing is rebooted or stopped (the commands to run are printed).
       --dry-run prints each key with its old and new value and writes nothing.
+  hps-onboard accept-move <mac> [--dry-run] [--json]
+      Release the way back of a host whose move is accepted: remove its boot_mode_previous
+      and system_pin_previous records, so the pins they name lose that reference and boot-mode
+      --pinned has no record to return to. Refused (exit 3) when the host has neither record,
+      boots a pinned image and carries boot_mode_previous, or has not booted and paired since the
+      switch (last_boot_at, ctrl_exec_paired_at and init_ok against the date of the record). It
+      logs an HPS-EVENT line, prints which pins have no reference left, and deletes no pin.
+      --dry-run prints what would be released and writes nothing.
   hps-onboard reaudit <mac>
       Mark a held host's stored audit stale: its next boot request serves the audit
       image again (the node posts a new audit and waits at iPXE). Held hosts only.
@@ -231,7 +239,8 @@ my %VERB_OPTS = (
     forget         => [qw(dry-run force)],
     'prune-agents' => [qw(dry-run)],
     reaudit        => [],
-    'boot-mode'    => [qw(starter pinned os pin dry-run)],
+    'accept-move'  => [qw(dry-run)],
+    'boot-mode'   => [qw(starter pinned os pin dry-run)],
     repin          => [qw(pin to-latest dry-run)],
 );
 
@@ -353,6 +362,30 @@ sub main {
             return usage('reaudit needs one MAC') unless @argv == 1;
             my $r = $ob->reaudit($argv[0]);
             print "Audit of $r->{mac} marked stale: its next boot request runs the audit image\n";
+        }
+        elsif ($cmd eq 'accept-move') {
+            return usage('accept-move needs one MAC') unless @argv == 1;
+            my $r = $ob->accept_move($argv[0], dry_run => $dry);
+            if ($json) { print $js->encode($r) }
+            else {
+                my $who = $r->{mac} . (defined $r->{hostname} ? " ($r->{hostname})" : '');
+                print(($r->{dry_run} ? 'Dry run: would release' : 'Released') . " the way back of host $who\n");
+                for my $k (@{ $r->{released} }) {
+                    my $v = $k->{value};
+                    $v = join(', ', map { "$_ $v->{$_}" } grep { defined $v->{$_} } (qw(HOST_PROFILE PROFILE os_id system_pin), 'at')) if ref $v eq 'HASH';
+                    print "  $k->{key}: $v\n";
+                }
+                print "  Seen to work since $r->{since}: " . join('; ', @{ $r->{evidence} }) . "\n";
+                if ($r->{pins}) {
+                    for my $p (@{ $r->{pins} }) {
+                        print @{ $p->{left} }
+                            ? "  Pin $p->{pin}: still referenced (" . join('; ', @{ $p->{left} }) . ")\n"
+                            : '  Pin ' . $p->{pin} . ': ' . ($r->{dry_run} ? 'would have' : 'has') . " no reference left; nothing was deleted (hps-pins delete removes a pin, on the owner's word)\n";
+                    }
+                }
+                else { print "  Pin references could not be read; hps-pins list shows which pins are free\n" }
+                print "  boot-mode --pinned has no record to return to after this.\n" unless $r->{dry_run};
+            }
         }
         elsif ($cmd eq 'boot-mode') {
             return usage('boot-mode needs one MAC') unless @argv == 1;

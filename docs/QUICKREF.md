@@ -130,6 +130,12 @@ Held hosts and their assignment.
   place, at its next boot (`docs/STARTER.md`). Records what it replaced in
   `boot_mode_previous`; `--pinned` with no pin restores it.
 
+`hps-onboard accept-move <mac> [--dry-run] [--json]`
+: Releases the way back of a host seen to work since its move: removes `boot_mode_previous` and
+  `system_pin_previous`, logs an event line and prints which pins have no reference left. Deletes no
+  pin. Refused (exit 3) with no record, or before the host has booted and paired since the switch
+  (`docs/STARTER.md`).
+
 `hps-onboard reaudit <mac>`
 : Marks a held host's audit stale, so its next boot serves the audit image
   again. Held hosts only.

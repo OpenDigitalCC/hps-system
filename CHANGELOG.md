@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-onboard accept-move (2026-11-28)
+
+- **Added** `hps-onboard accept-move <mac> [--dry-run] [--json]`: releases the way back of a host that has been seen to
+  work. Nothing removed `boot_mode_previous` (only a switch back with `boot-mode --pinned`) or `system_pin_previous`, so a
+  pin those records name could never be freed and `hps-pins delete` refused it for good. The verb removes both records,
+  logs one `HPS-EVENT` line (kind `node`, the host as subject, the user the tool runs as, what was released), and prints
+  for each pin the records named whether it has a reference left. It deletes no pin; `hps-pins delete` stays a separate
+  step. It refuses (exit 3, nothing written, the failing fields named) a host with neither record, a host that boots a
+  pinned image and carries `boot_mode_previous` (no move in effect), a record with no readable date, and a host that has
+  not booted and paired since the switch: the switch time is the `at` of `boot_mode_previous` (or `repinned_at` when only
+  `system_pin_previous` exists) and the host must show `last_boot_at` and `ctrl_exec_paired_at` after it and `init_ok`
+  true with an `init_result` after it. `--dry-run` runs the same checks and writes nothing. `boot-mode --pinned` on a host
+  without the record says there is no previous record to return to. Open through the operator API like the other
+  `hps-onboard` verbs. `docs/STARTER.md`, "Accepting the move". Step 7 of the plan, stage B and "What is not decided".
+
 ## Workload definitions: access.ssh_keys reaches the guest's cloud-init seed (2026-11-28)
 
 - **Fixed** `access.ssh_keys` of a workload definition being checked and then read by nothing, so a definition with keys
