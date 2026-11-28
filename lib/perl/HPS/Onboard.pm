@@ -420,6 +420,27 @@ sub _check_pin_artefacts ($self, $pin) {
     return 1;
 }
 
+# The image directory of a pin that a host profile boots: the same map as
+# nixos_image_profile in lib/functions.d/nixos-boot-functions.sh (a test holds the
+# two together). CONVERGED and DEFAULT stay in it: a host record may still name them,
+# and a pin built before the node-role profiles left the build still holds their images.
+my %PROFILE_IMAGE = (CONVERGED => 'node-converged', CONTAINER_HOST => 'node-cnh',
+                     BUILDER => 'node-builder', DEFAULT => 'node-base');
+
+sub image_for_profile ($class, $host_profile) {
+    return $PROFILE_IMAGE{$host_profile // ''};
+}
+
+# A host moved to a pin must find the image its profile boots in that pin: a pin built
+# after the node-role profiles were retired holds only audit, node-cnh and node-builder,
+# and a CONVERGED or DEFAULT host sent to it would fail at its next boot. A host profile
+# outside the map is not checked here.
+sub _check_pin_has_image ($self, $pin, $host_profile) {
+    my $img = HPS::Onboard->image_for_profile($host_profile) // return 1;
+    return 1 if -d $self->nixos_dir . "/$pin/$img";
+    _fail('refused', "Pin $pin has no $img image, which host profile $host_profile boots; give a pin that holds it");
+}
+
 # A pin whose served files differ from boot.json or SHA256SUMS is refused, naming
 # the file (IPS-05). A pin with no recorded hashes (built before IPS-05) passes.
 sub _verify_pin ($self, $pin) {
@@ -455,6 +476,7 @@ sub repin ($self, $mac, $a) {
     my $old = $reg->host_get($m, 'system_pin');
     _fail('refused', "Host $m is already pinned to $pin") if defined $old && $old eq $pin;
     $self->_check_pin_artefacts($pin);
+    $self->_check_pin_has_image($pin, $reg->host_get($m, 'HOST_PROFILE'));
     $self->_verify_pin($pin);
 
     if ($a->{dry_run}) {
@@ -493,6 +515,9 @@ sub repin ($self, $mac, $a) {
 # Every refusal is kind 'refused' (exit 3), raised before anything is written.
 
 my @BOOT_MODE_KEYS = qw(HOST_PROFILE PROFILE os_id system_pin);
+# The profiles a host record may name for a pinned boot. CONVERGED and DEFAULT stay here
+# although no build makes their images any more: a record (boot_mode_previous of a host
+# that went to the starter) still names them, and the way back must read it.
 my %IMAGE_PROFILES = map { $_ => 1 } qw(CONVERGED CONTAINER_HOST BUILDER DEFAULT);
 
 # The tree this code runs from (lib/starter/<os>.roles and .caps live in it).
@@ -598,7 +623,7 @@ sub boot_mode ($self, $mac, $a) {
         $pin //= $back{system_pin};
         if (defined $pin && length $pin) {
             _fail('usage', "pin '$pin' must match ^[a-z0-9][a-z0-9.-]+\$") unless $pin =~ /^[a-z0-9][a-z0-9.-]+\z/;
-            eval { $self->_check_pin_artefacts($pin); $self->_verify_pin($pin); 1 }
+            eval { $self->_check_pin_artefacts($pin); $self->_check_pin_has_image($pin, $back{HOST_PROFILE} // $profile); $self->_verify_pin($pin); 1 }
                 or do { my $e = $@; _fail('refused', 'The pin to return to is unusable: ' . (ref $e ? $e->message : $e)) };
         }
         @order = (qw(system_pin os_id PROFILE HOST_PROFILE boot_mode_previous));

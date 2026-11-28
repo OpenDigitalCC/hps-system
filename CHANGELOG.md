@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Step 7 stage C: a move to a pin without the host's image is refused (2026-11-28)
+
+- **Changed** `hps-onboard repin` and `hps-onboard boot-mode --pinned`: the pin must hold the image the host's profile
+  boots (`CONVERGED` node-converged, `CONTAINER_HOST` node-cnh, `BUILDER` node-builder, `DEFAULT` node-base). A pin built
+  after the node-role profiles left the build holds only audit, node-cnh and node-builder, and a `CONVERGED` or `DEFAULT`
+  host moved to it would have failed at its next boot. The move is refused (exit 3, nothing written) and names the missing
+  image. A host profile outside the four is not checked.
+- **Kept** `CONVERGED` and `DEFAULT` as host profiles: `nixos_image_profile` and the way back of `boot-mode --pinned` read
+  them, because a record (a host on a pin, or the `boot_mode_previous` of a host on the starter) may still name them and an
+  already-built pin still holds their images. `hps-onboard show` and `list`, `hps-pins list` and `verify`, and the boot script
+  of such a host are unchanged. Tests: `t/309-node-role-records.t`, `test_p3_340_node_role_pins_still_boot.bats`.
+
 ## Step 7 stage C: the second pin pruner is removed (2026-11-28)
 
 - **Removed** `scripts/nixos-prune-pins.sh` and its test file `test_p2_12_nixos_prune_pins.bats` (the one test of

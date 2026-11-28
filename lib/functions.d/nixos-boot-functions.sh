@@ -698,6 +698,10 @@ ipxe_boot_held() {
 
 # nixos_image_profile <host profile>
 # Map a registry HOST_PROFILE to a built image profile.
+# CONVERGED and DEFAULT stay: no build makes node-converged or node-base any more,
+# but a host record may still name them and a pin built before holds their images,
+# so the host must still get its boot script. HPS::Onboard::image_for_profile is the
+# same map (a test holds the two together).
 nixos_image_profile() {
   case "${1:-}" in
     CONVERGED) echo node-converged ;;
