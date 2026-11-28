@@ -7,7 +7,7 @@
 
 HPS is an open-source platform for managing infrastructure across its full lifecycle: **build, run, grow, and disaster recovery**.  
 
-It treats recovery as a first-class concern, ensuring that repair and restoration are built into the same workflows that create and scale systems.  
+It treats recovery as a first-class concern, ensuring that repair and restoration are built into the same workflows that create and scale systems. The disaster recovery host and backup are planned (`docs/FEATURES.md`).  
 By making resilience part of everyday operations, HPS helps communities run infrastructure that can adapt, heal, and keep going.  
 
 Often clusters have many points of storage, lots of hosts accepting ssh, firewalls, etc which means there are lots of places to back up, lots of types of backup, many places to control access and this creates complexity. By keeping functional focus, the job of maintaining and upgrading is simpler. Storage is focused on one or tweo places, deployment of new nodes is one click, and upgrades can be rolled back.
@@ -16,6 +16,28 @@ HPS can be nested: a cluster's own IPS can run as a container on a container hos
 
 > “Magrathea was the planet whose business it was to build other planets.”  
 > — Douglas Adams, *The Hitchhiker’s Guide to the Galaxy*  
+
+## Principles
+
+Air-gapped
+: HPS works with no connection to the internet or to any outside service. Its repositories are filled beforehand, and from then on a cluster is built, run and rebuilt from its own copies.
+
+Autonomy
+: HPS runs without external parties, on any hardware, and takes on nothing that locks an installation down: no vendor service, no vendor key, no hardware feature that only some machines have.
+
+Stateless nodes
+: Nodes run from RAM and hold no system state. Data lives on the storage hosts, and hardware is added or replaced without installing anything on it.
+
+Cold start
+: A cluster can always start from cold from its disk-bearing hosts, which hold what is needed to boot and to start the boot server.
+
+One boot server
+: The cluster is run by one boot server, which is checked before any machine joins: no machine joins unchecked.
+
+Simplicity
+: Plain files, Bash and Perl, no database. Disks and redundancy are handled above the hardware, so there is no hardware RAID.
+
+`docs/FEATURES.md` gives the status of each feature.
 
 ## 📌 Project Status  
 
@@ -191,7 +213,7 @@ You need hardware and the IPS. Nodes boot into RAM from the IPS (NixOS 26.05 ima
 
 ### Nodes
 
-- Boot from the network (UEFI PXE)
+- Boot from the network (UEFI PXE); disk-bearing hosts are planned to boot themselves (`docs/FEATURES.md`)
 - RAM for the node image and its workload; a storage node also needs data disks, named by `by-id` path
 
 

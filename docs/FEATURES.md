@@ -38,39 +38,48 @@ Getting started.
 
 ## Principles
 
-These are the values the rest of this page is read against. Each is stated with
-the status of its mechanism.
+The principles are stated in the [README](../README.md#principles). This section
+gives the status of the mechanism behind each.
 
-Works air-gapped
-: Principle stated. Mechanism: partial. Once the IPS holds its files it needs no
+Air-gapped
+: Mechanism: partial. Once the IPS holds its files it needs no
   outside party to boot a node or give it packages, and filling it can use a
   mirror or carried files. An end-to-end test with no outside connection is
   planned. See [Air-gapped operation](#air-gapped-operation).
 
-Runs autonomously, on any hardware, with no lock-in
-: Principle stated. Mechanism: implemented. No vendor service, licence key, database
+Autonomy
+: Mechanism: implemented. No vendor service, licence key, database
   or outside registry is needed to run a cluster; the software is free and open
   source; hardware RAID controllers, TPMs and BMCs are not required. See
   [Independence from vendor services](#independence-from-vendor-services) and
   [Licence and open source](#licence-and-open-source).
 
-Nodes are stateless and run from RAM
-: Principle stated in the [README](../README.md) (a node needs no installed
-  operating system). Mechanism: implemented. See
+Stateless nodes
+: Mechanism: implemented. See
   [Image to disk or RAM root](#image-to-disk-or-ram-root) and
   [Stateless hosts](#stateless-hosts).
 
-A cold start can always happen from the disk-bearing hosts
-: Principle stated. Mechanism: partial. A node boots from the IPS alone, but the
+Cold start
+: Mechanism: partial. A node boots from the IPS alone, but the
   IPS is a single container on a seed host, so a cold start needs it. Storage
   hosts and the disaster recovery host starting the IPS themselves is planned. See
   [Cold start](#cold-start).
 
-Recovery is part of the lifecycle
-: Principle stated in the [README](../README.md) (Mission). Mechanism: partial.
-  Mirrored guest storage, autostart and a node cold start exist; a disaster
-  recovery host and backup are planned. See [Backup](#backup) and
-  [Disaster recovery host](#disaster-recovery-host).
+One boot server
+: Mechanism: implemented. Machine admission holds, audits, assigns and then pairs
+  every machine. The boot server is a single point of failure; high availability
+  is planned. See [Machine admission](#machine-admission) and
+  [Control-plane high availability](#control-plane-high-availability).
+
+Simplicity
+: Mechanism: implemented. Plain files, bash and Perl, no database; hardware RAID
+  is not applicable by design. See [Dependencies](#dependencies) and
+  [RAID configuration](#raid-configuration).
+
+Recovery as a first-class concern (README, Mission)
+: Mechanism: partial. Mirrored guest storage, autostart and a node cold start
+  exist; a disaster recovery host and backup are planned. See
+  [Backup](#backup) and [Disaster recovery host](#disaster-recovery-host).
 
 ## Scope and architecture
 
@@ -489,9 +498,9 @@ signatures; nothing certifies a machine as clean before it is assigned. See
 
 ### Secure boot of nodes
 
-Status: absent. By design choice the iPXE binaries are unsigned and Secure Boot is
-off. The mitigation the manual gives is network isolation: the provisioning
-network is a dedicated, isolated segment. See
+Status: not applicable by design. The iPXE binaries are unsigned and Secure Boot is
+off, because the boot path is protected by isolating the provisioning network (a
+dedicated segment) and whoever controls the boot server controls the cluster. See
 [Out of scope: Secure Boot](IPXE.md#out-of-scope-secure-boot) and
 [Trust boundaries](SECURITY.md#trust-boundaries).
 
@@ -504,8 +513,9 @@ package signatures are kept. See [Manifests](STARTER.md#manifests) and
 
 ### HTTPS boot
 
-Status: absent. By design choice the boot files are served over plain HTTP on the
-isolated provisioning network. See [What the IPS serves](BUNDLE.md#what-the-ips-serves).
+Status: not applicable by design. The boot files are served over plain HTTP,
+because the boot path is protected by isolating the provisioning network and
+whoever controls the boot server controls the cluster. See [What the IPS serves](BUNDLE.md#what-the-ips-serves).
 
 ### Enrolment authentication
 
