@@ -152,9 +152,11 @@ definition has no `seed`, and a workload whose `access.ssh_keys` is not empty,
 `create` composes a minimal seed and writes it with the same `vm-seed-write` step
 (key `seed:<vm>`, right after `vm-image-write`) that a seeded VM has. Its
 `user_data` is `#cloud-config` and the `ssh_authorized_keys` list, nothing else;
-its `meta_data` is `instance-id: <vm>` only, so the guest keeps the hostname and the
-network configuration its image gives it (a seed without `meta_data` would set
-`local-hostname` to the VM name). It has no `network_config`. The seed is written
+its `meta_data` is `instance-id: <vm>` and `local-hostname: <vm>` (the two lines
+`vm-seed-write` writes for a seed with no `meta_data`), so the guest's hostname is
+the VM's name. The guest keeps the network configuration its image gives it: the
+seed has no `network_config`. A workload created before the hostname was set has
+`instance-id: <vm>` only in its seed and `status` reads it as written. The seed is written
 into the image's own filesystem, so `vm-define` needs nothing for it: a VM defined
 without a seed has no seed disk to attach and none is added. The keys are for the
 image's default login user (`debian` on the Debian generic cloud image), and for

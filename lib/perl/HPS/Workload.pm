@@ -408,17 +408,19 @@ sub _vm_seed ($def, $vm) {
 
 # The seed `create` composes for a disk-boot VM that has none of its own, from the
 # workload's access.ssh_keys alone: a #cloud-config with only the ssh_authorized_keys
-# list (the image's default user) and a meta-data of the instance-id only, so the guest's
-# hostname and network are left as the image has them. undef for a VM with a seed (its
-# own seed takes the keys, _vm_seed), a network-boot VM, or no usable key. Only keys that
-# pass _key_ok are used.
-sub _keys_seed ($def, $vm) {
+# list (the image's default user) and a meta-data of the instance-id and the
+# local-hostname (the VM's name, as vm-seed-write writes for a seed with no meta_data); the
+# network is left as the image has it. $named false (a record whose seed was written
+# before the hostname was set, seed_named unset) gives the instance-id only, which is what
+# was written then. undef for a VM with a seed (its own seed takes the keys, _vm_seed), a
+# network-boot VM, or no usable key. Only keys that pass _key_ok are used.
+sub _keys_seed ($def, $vm, $named = 1) {
     return undef if $vm->{seed} || $vm->{boot} eq 'network';
     my @keys = grep { _key_ok($_) } @{ $def->{access}{ssh_keys} // [] };
     return undef unless @keys;
     my ($ud) = _merge_keys("#cloud-config\n", \@keys);
     return undef unless defined $ud;
-    return { user_data => $ud, meta_data => "instance-id: $vm->{name}\n" };
+    return { user_data => $ud, meta_data => "instance-id: $vm->{name}\n" . ($named ? "local-hostname: $vm->{name}\n" : '') };
 }
 
 # What define says about a VM the keys reach in a way its definition does not show,
@@ -1053,7 +1055,7 @@ sub _seed_step ($self, $def, $vm, $in, $own = undef) {
     my $vname = $vm->{name};
     return _step($in->{mac}, 'vm-seed-write', $args, key => "seed:$vname", input => _seed_doc($seed),
         show => { script => 'vm-seed-write', args => $args, input => "<seed: $desc; sha256 $sha>" },
-        after => sub ($r) { $self->_rec_update($wl, sub ($rec) { $rec->{vms}{$vname}{seed_sha256} = $sha; $rec->{vms}{$vname}{seed_keys} = 1 }) });
+        after => sub ($r) { $self->_rec_update($wl, sub ($rec) { $rec->{vms}{$vname}{seed_sha256} = $sha; $rec->{vms}{$vname}{seed_keys} = 1; $rec->{vms}{$vname}{seed_named} = 1 if $own }) });
 }
 
 sub _steps_create ($self, $def, %a) {
@@ -2048,7 +2050,8 @@ sub _post_status ($self, $def, $out) {
         my $mark = $rec->{vms}{ $vm->{name} }{seed_keys};
         # A VM whose definition has no seed was given one of the keys alone at create only when its record
         # carries the mark; a record without it (the workload was created before) has none to compare.
-        my $own = !$vm->{seed} && $mark ? _keys_seed($def, $vm) : undef;
+        # A seed written before the hostname was set carries no seed_named mark: it has the instance-id only.
+        my $own = !$vm->{seed} && $mark ? _keys_seed($def, $vm, $rec->{vms}{ $vm->{name} }{seed_named} ? 1 : 0) : undef;
         my $now = $vm->{seed} ? _seed_sha($mark ? $merged : $vm->{seed}) : $own ? _seed_sha($own) : undef;
         next if !defined $was && !defined $now;
         $vms{ $vm->{name} }{seed} = !defined $was ? 'none written (the seed was added after create; destroy and create to apply it)'

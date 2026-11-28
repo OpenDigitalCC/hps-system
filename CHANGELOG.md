@@ -12,6 +12,15 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Workload definitions: the keys-only seed sets the guest's hostname (2026-11-28)
+
+- **Changed** the seed `create` composes from `access.ssh_keys` alone: its `meta_data` is now `instance-id: <vm>` and
+  `local-hostname: <vm>`, the same two lines `vm-seed-write` writes for a seed with no `meta_data`, so the guest's
+  hostname is the VM's name instead of the image's (`localhost` on the Debian image). Only a first `create` and a
+  `create --resume` that has not yet written the seed use it; the record of a seed written this way carries
+  `seed_named`. A workload that exists is not changed, and `status` compares a seed written without the mark with the
+  instance-id only form, so it still reads `as written`. `docs/WORKLOADS.md`, "Access keys".
+
 ## Workload definitions: keys alone give a disk-booted guest a seed (2026-11-28)
 
 - **Added** a seed made of `access.ssh_keys` alone for a `boot: disk` VM whose definition has none. `create` composes

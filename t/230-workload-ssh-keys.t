@@ -305,9 +305,11 @@ sub merged {
     my $doc = decode_json($calls[0]{input});
     is_deeply([ sort keys %$doc ], [ qw(meta_data user_data) ], 'the document carries user_data and meta_data only');
     is($doc->{user_data}, "#cloud-config\nssh_authorized_keys:\n  - \"$K1\"\n  - \"$K2\"\n", 'user_data is #cloud-config and the key list, nothing else');
-    is($doc->{meta_data}, "instance-id: t0-app\n", 'meta_data names the instance only, so the hostname and network are the image\'s');
+    is($doc->{meta_data}, "instance-id: t0-app\nlocal-hostname: t0-app\n", 'meta_data names the instance and sets the hostname to the VM name, as vm-seed-write does');
+    is(decode_json($calls[1]{input})->{meta_data}, "instance-id: t0-db\nlocal-hostname: t0-db\n", 'each VM is named for itself');
     my $rec = $f->{reg}->cluster_get_json('lab', 'workload_t0');
     for my $v (qw(t0-app t0-db)) {
+        ok($rec->{vms}{$v}{seed_named}, "$v: the record marks the seed as one that sets the hostname");
         like($rec->{vms}{$v}{seed_sha256}, qr/^[0-9a-f]{64}$/, "$v: the record keeps the seed's sha256");
         ok($rec->{vms}{$v}{seed_keys}, "$v: and the seed_keys mark, as a seeded VM has");
         ok($rec->{vms}{$v}{seed_planned}, "$v: and the mark that create planned the seed");
@@ -316,6 +318,21 @@ sub merged {
     ok(!grep({ /ssh-ed25519|AAAAC3/ } @{ $f->{log} }), 'no key is logged');
     my $st = $f->{wl}->()->run('status', 't0');
     is_deeply([ map { $_->{seed} } @{ $st->{vms} } ], [ 'as written', 'as written' ], 'status: the seed made of the keys is the one written');
+    # a workload created before the hostname was set: its seed had the instance-id only, no seed_named mark
+    {
+        my $old = decode_json($calls[0]{input});
+        $old->{meta_data} = "instance-id: t0-app\n";
+        my $r = $f->{reg}->cluster_get_json('lab', 'workload_t0');
+        delete $r->{vms}{'t0-app'}{seed_named};
+        $r->{vms}{'t0-app'}{seed_sha256} = HPS::Workload::_seed_sha($old);
+        $f->{reg}->cluster_set('lab', 'workload_t0', $r);
+        $st = $f->{wl}->()->run('status', 't0');
+        is($st->{vms}[0]{seed}, 'as written', 'a seed written before the hostname was set still reads as written');
+        is_deeply(HPS::Workload::_keys_seed(def_with([ $K1, $K2 ]), { name => 't0-app', boot => 'disk' }, 0)->{meta_data}, "instance-id: t0-app\n", 'the older form is the instance-id only');
+        $r->{vms}{'t0-app'}{seed_named} = 1;
+        $r->{vms}{'t0-app'}{seed_sha256} = HPS::Workload::_seed_sha($doc);
+        $f->{reg}->cluster_set('lab', 'workload_t0', $r);
+    }
     StorageFixture::write_def($f, def_with([ $K1, $K2, $K3 ]));
     $st = $f->{wl}->()->run('status', 't0');
     like($st->{vms}[0]{seed}, qr/changed since create/, 'a key added later shows as a changed seed');
