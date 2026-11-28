@@ -553,6 +553,17 @@ Other NICs
   kernel word in the running system (the `rd.neednet` and `nm-initrd-generator` family belongs to dracut
   initrds); `net.ifnames` only renames. HPS adds no kernel word for this.
 
+Other NICs, the window
+: A spare port that holds no IPv4 address when the step starts is set aside before the wait for the boot NIC (the
+  conf.d file names it, it is disconnected and its link is set down), so a lease it was still asking for during
+  those up to 45 s is not taken. A spare port that already holds an address is set aside after the wait. What
+  remains: from the start of the starter's NetworkManager until the first step of init runs, every port with a
+  carrier asks DHCP, and a lease taken then is held until the step sets the port aside. No kernel-line mechanism
+  closes that first part (see above). `report before:` shows it (a foreign address, default route, DNS server or
+  domain on a spare port) and `report after:` shows that it is gone; a spare port that the step set aside before the
+  wait appears in `report before:` with `none`. Alpine: the bundle starts `udhcpc` on the boot interface only and
+  its adapter is unchanged; what the stock initramfs does with other ports is not measured.
+
 Other NICs, the report
 : Just before the step sets anything aside, and again after the last note of the step, the adapter sends one
   boot note of what is in force: `boot note: other NICs: report before: nics: enp1s0=10.100.1.11/24

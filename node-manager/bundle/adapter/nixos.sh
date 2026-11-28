@@ -586,6 +586,26 @@ _no_nm_conf() {
   run nmcli general reload conf || log "warning: NetworkManager did not reload its configuration; the per-device 'managed no' below holds until it restarts"
 }
 
+# _no_aside_one <nic> <nm 0|1>: one foreign NIC is set aside: disconnected and set unmanaged
+# (when NetworkManager answers), its addresses and routes flushed and its link set down; a port
+# of a bridge or bond is not set down.
+_no_aside_one() {
+  local n="$1" nm="$2"
+  if ((nm)); then
+    run nmcli -w 10 device disconnect "$n" || log "other NICs: $n was not connected (or is already unmanaged)"
+    run nmcli device set "$n" managed no || log "warning: nmcli could not set $n unmanaged"
+  fi
+  if _no_enslaved "$n"; then
+    log "other NICs: $n is a port of a bridge or bond: not taken down"
+    return 0
+  fi
+  run ip addr flush dev "$n" || true
+  run ip -4 route flush dev "$n" || true
+  run ip -6 route flush dev "$n" || true
+  run ip link set dev "$n" down || log "warning: $n could not be set down"
+  return 0
+}
+
 net_others_off() {
   local raw="${1:-}" br="${2:-}" mac nic n a rc=0 nm=0 dev left fam
   local -a nics=() foreign=() routes=()
@@ -623,6 +643,19 @@ net_others_off() {
   # fails, loudly (a failed role step is named in the IPS log and init's result), and init goes
   # on, so the node stays reachable on whatever address it has.
   local waited=0 have="" all=("$nic" "${foreign[@]}")
+  # A foreign NIC that holds no IPv4 address yet has nothing to lose: it is set aside now, before
+  # the wait, so a lease it was still asking for is never taken (the wait can last 45 s). One that
+  # already holds an address waits with the rest, for the reason above.
+  local -a early=()
+  if command -v nmcli > /dev/null 2>&1 && nmcli -t general status > /dev/null 2>&1; then nm=1; fi
+  for n in "${foreign[@]}"; do
+    if [[ "$(_no_addrs "$n")" == none ]]; then early+=("$n"); fi
+  done
+  if ((${#early[@]} > 0)); then
+    _no_note "no address yet on ${early[*]}: set aside before the wait for the boot NIC"
+    if ((nm)); then _no_nm_conf "${early[@]}"; fi
+    for n in "${early[@]}"; do _no_aside_one "$n" "$nm"; done
+  fi
   have="$(_no_boot_addr "$nic" "$br")"
   while [[ -z "$have" ]] && ((waited < BOOT_NIC_ADDR_WAIT)); do
     sleep 1
@@ -644,7 +677,6 @@ net_others_off() {
   if [[ -n "$br" ]]; then seen+=("$br"); fi
   _no_report before "${seen[@]}"
 
-  if command -v nmcli > /dev/null 2>&1 && nmcli -t general status > /dev/null 2>&1; then nm=1; fi
   if ((nm)); then
     _no_nm_conf "${foreign[@]}"
   else
@@ -660,18 +692,8 @@ net_others_off() {
     done
   done
   for n in "${foreign[@]}"; do
-    if ((nm)); then
-      run nmcli -w 10 device disconnect "$n" || log "other NICs: $n was not connected (or is already unmanaged)"
-      run nmcli device set "$n" managed no || log "warning: nmcli could not set $n unmanaged"
-    fi
-    if _no_enslaved "$n"; then
-      log "other NICs: $n is a port of a bridge or bond: not taken down"
-      continue
-    fi
-    run ip addr flush dev "$n" || true
-    run ip -4 route flush dev "$n" || true
-    run ip -6 route flush dev "$n" || true
-    run ip link set dev "$n" down || log "warning: $n could not be set down"
+    if [[ " ${early[*]:-} " != *" $n "* ]]; then _no_aside_one "$n" "$nm"; fi
+    if _no_enslaved "$n"; then continue; fi
     left="$(ip -o addr show dev "$n" scope global 2> /dev/null || true)"
     if [[ -n "$left" ]]; then
       log "ERROR: $n still has an address after it was set aside: $left"

@@ -12,6 +12,23 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Starter: a spare port with no address yet never takes one (2026-11-28)
+
+- **Changed** the other-NICs step of the node bundle (`net_others_off` in the NixOS adapter): before it waits for the boot NIC
+  to hold an address (up to 45 s), it now sets aside every spare port that holds no IPv4 address yet, naming it in the
+  NetworkManager conf.d file of this boot, disconnecting it and setting its link down. A lease such a port was still asking
+  for is not taken during the wait. A spare port that already holds an address is set aside after the wait, as before (it may
+  hold the only address on the node). The boot NIC, bridges and the before and after reports are unchanged. The conf.d file is
+  written twice, the second time with every spare port; both writes reload NetworkManager.
+- **Window that remains**: from the moment the stock starter's NetworkManager starts until the bundle's first step runs, every
+  port with a carrier asks for an address. No kernel word closes it: the stock initrd has no network daemon, `ip=`, `BOOTIF`
+  and `ifname=` are read by nothing in it, and NetworkManager reads no kernel word in the running system. A lease taken in
+  that window is shown by `report before:` (a foreign address, router, DNS server or domain) and removed by the step. The
+  Alpine bundle runs `udhcpc` on the boot interface only and its adapter is unchanged; what the stock Alpine initramfs does
+  with other ports is not measured.
+- Not yet shown on a node; the three-NIC miniature is the check: no `ACK` to the spare port's MAC from the foreign server
+  after the step has started.
+
 ## Documents: the Alpine statements follow the 17 November trial (2026-11-28)
 
 - **Fixed** `docs/BUNDLE.md` "Local packages (built)": it said an Alpine node with the four local packages was "expected to

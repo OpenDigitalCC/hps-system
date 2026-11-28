@@ -333,16 +333,52 @@ R
   [ "$(grep -n "waited 11s" "$CALLS" | cut -d: -f1)" -lt "$(grep -n "device disconnect enp2s0" "$CALLS" | head -1 | cut -d: -f1)" ]
 }
 
-@test "a boot NIC that never gets an address: nothing is set aside, the step fails, loudly, and says what each NIC holds" {
+@test "a boot NIC that never gets an address: a foreign NIC that holds an address is not set aside, the step fails, loudly, and says what each NIC holds" {
   : > "$NET/enp1s0.addr"
   run others
   [ "$status" -eq 1 ]
   [ "$(cat "$TEST_DIR/slept")" = "45" ]
   grep -q "boot NIC enp1s0 had no IPv4 address after 45s; the other NICs are left as they are (now: enp1s0=none enp2s0=192.168.1.55/24" "$CALLS"
-  never "device disconnect" "$CALLS"
-  never "addr flush" "$CALLS"
-  never "link set dev" "$CALLS"
-  conf_never 'device-hps-other-nics' || [ ! -e "$HPS_ROOT/run/NetworkManager/conf.d/90-hps-other-nics.conf" ]
+  # enp2s0 holds the only address on the node: untouched, and not named in the conf file
+  never "device disconnect enp2s0" "$CALLS"
+  never "addr flush dev enp2s0" "$CALLS"
+  never "link set dev enp2s0" "$CALLS"
+  conf_never 'enp2s0'
+  [ "$(cat "$NET/enp2s0.addr")" = "192.168.1.55/24" ]
+}
+
+# --- a spare port with no address yet never gets one (before the wait for the boot NIC) --------
+
+@test "a foreign NIC with no address yet is set aside before the wait for the boot NIC, and named in the conf file at once" {
+  : > "$NET/enp1s0.addr"
+  export FAKE_ADDR_AFTER=11
+  run others
+  [ "$status" -eq 0 ]
+  grep -q "log: other NICs: no address yet on enp3s0 enp4s0: set aside before the wait for the boot NIC" "$CALLS"
+  # in order: the early set-aside of enp3s0 comes before the first second of waiting is reported
+  [ "$(grep -n "device disconnect enp3s0" "$CALLS" | head -1 | cut -d: -f1)" -lt "$(grep -n "waited 11s" "$CALLS" | cut -d: -f1)" ]
+  # enp2s0 held the only address: set aside only after the boot NIC got its lease
+  [ "$(grep -n "waited 11s" "$CALLS" | cut -d: -f1)" -lt "$(grep -n "device disconnect enp2s0" "$CALLS" | head -1 | cut -d: -f1)" ]
+  # one run through the early path, then the full list: both files reloaded, the end state is the full one
+  conf | grep -qx 'match-device=interface-name:enp2s0;interface-name:enp3s0;interface-name:enp4s0'
+  [ "$(grep -c '^+ nmcli general reload conf' "$CALLS")" = "2" ]
+}
+
+@test "when the boot NIC holds an address, a foreign NIC is set aside once (the early path does not repeat it)" {
+  run others
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^nmcli -w 10 device disconnect enp3s0$' "$CALLS")" = "1" ]
+  [ "$(grep -c '^ip link set dev enp3s0 down$' "$CALLS")" = "1" ]
+  [ "$(grep -c '^nmcli -w 10 device disconnect enp2s0$' "$CALLS")" = "1" ]
+}
+
+@test "the early set-aside keeps the port of a bridge up and says so once" {
+  : > "$NET/enp1s0.addr"
+  export FAKE_ADDR_AFTER=3
+  run others
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'enp4s0 is a port of a bridge or bond: not taken down' "$CALLS")" = "1" ]
+  never "^ip link set dev enp4s0 down" "$CALLS"
 }
 
 @test "the wait is the named constant, HPS_BOOT_NIC_ADDR_WAIT, 45 s by default" {

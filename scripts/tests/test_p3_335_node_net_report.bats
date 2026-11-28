@@ -86,7 +86,7 @@ echo "nmcli $*" >> "$CALLS"
 a="$*"; a="${a#-w * }"
 case "$a" in
   "-t general status") echo "connected:full" ;;
-  "device disconnect "*) sed -i '/192.168.1.1/d; /^search/d' "$HPS_RESOLV_CONF" ;;
+  "device disconnect enp2s0") if [[ -s "$NET/enp2s0.addr" ]]; then sed -i '/192.168.1.1/d; /^search/d' "$HPS_RESOLV_CONF"; fi ;;
 esac
 exit 0
 EOF
@@ -196,12 +196,20 @@ EOF
   [ "$n" -gt 800 ]
 }
 
-@test "no report when the boot NIC has no address: nothing is set aside and the step fails as before" {
+@test "no report when the boot NIC has no address: the port that holds an address is not set aside and the step fails as before" {
   : > "$NET/enp1s0.addr"
   HPS_BOOT_NIC_ADDR_WAIT=2 run others
   [ "$status" -eq 1 ]
   ! grep -q "report before:" "$CALLS"
-  ! grep -q "device disconnect" "$CALLS"
+  ! grep -q "device disconnect enp2s0" "$CALLS"
+}
+
+@test "a spare port with no address yet is set aside even when the wait for the boot NIC ends in failure; the port that holds a lease is not" {
+  : > "$NET/enp1s0.addr"
+  HPS_BOOT_NIC_ADDR_WAIT=0 run others
+  [ "$status" -eq 1 ]
+  [ -n "$(at 'device disconnect enp3s0')" ]
+  [ -z "$(at 'device disconnect enp2s0')" ]
 }
 
 # --- net-status ----------------------------------------------------------------------------------
