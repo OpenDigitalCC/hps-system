@@ -12,6 +12,11 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Documents: QUICKREF lists hps-workload report and autostart (2026-11-28)
+
+- **Fixed** `docs/QUICKREF.md`: the two verbs were in the usage text and in `docs/WORKLOADS.md` and missing from the quick
+  reference. No code changed.
+
 ## Workloads: a disk's throughput limit can be changed without destroying the workload (2026-11-28)
 
 - **Added** `hps-workload set <name> [--vm <vm>] [--disk <disk>] [--disk-mbps <n|derived>] [--disk-iops <n|none>]`. It writes

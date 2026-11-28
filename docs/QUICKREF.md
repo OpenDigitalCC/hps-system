@@ -306,6 +306,23 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 : Prints the tail of each VM's serial console log (read-only), `N` from 1 to
   10000.
 
+`hps-workload report <name> [--vm <vm>] [--no-probe] [--since <N>m|h|d] [--json]`
+: Read-only answer, per VM on one screen, to "where is its storage, why will it
+  not start, what were the last errors": each disk's mirror, legs and storage
+  hosts from the IPS's records alone, the live facts only when a node answers
+  (`--no-probe` calls no node), the last failed or refused operation, the open
+  issues and the newest error lines within `--since` (default 24h, at most 7d).
+  Writes nothing (`docs/WORKLOADS.md` "report").
+
+`hps-workload autostart <host> [--after-job <id>] [--dry-run] [--json]`
+: Starts, on a compute host that has returned after a restart, each guest the
+  records say is running whose node state is not running (nodes and storage
+  providers first, then routers, then class 1 to 4). It never starts a guest
+  recorded stopped or suspended, nothing on a host carrying the `drain` mark, and
+  nothing when cluster key `workload_autostart` is `off`. The IPS runs it by
+  itself after the host paired and its storage is up; by hand `--dry-run` shows
+  the order and sends nothing (`docs/WORKLOADS.md` "Guests after a host restart").
+
 `hps-workload list [--project <P>] [--json]`
 : Lists every recorded workload: name, project, state, class, hosts,
   VM count, first address, creation time.
