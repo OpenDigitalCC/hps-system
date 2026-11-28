@@ -105,7 +105,7 @@ Held hosts and their assignment.
 
 `hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD --profile NAME --os arch:name:version --pin PIN [--storage "note"] [--host-key NAME=VALUE ...]`
 : Assigns a held host. `--host-key` sets an allowed host key before the first
-  converged boot (`boot_bridge=br-NAME`).
+  converged boot (`boot_bridge=br-NAME`, `boot_console=ttyS0` to `ttyS3`).
 
 `hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]`
 : Sets an allowed host key on an assigned host (`boot_bridge`, `boot_console`). Reboot the

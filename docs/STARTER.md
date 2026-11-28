@@ -193,8 +193,8 @@ hps-onboard assign <mac> --type TCH --profile STARTER --os x86_64:nixos:26.05
 ```
 
 Its iPXE script then loads `starter/nixos/26.05/bzImage` and `initrd` with the
-stock kernel arguments from the manifest, `console=ttyS0,115200`, and (plan
-step 2) the arguments the node bundle needs: a hook that makes the unmodified
+stock kernel arguments from the manifest (which name no console), the console
+words of "Seeing a starter boot", and (plan step 2) the arguments the node bundle needs: a hook that makes the unmodified
 starter fetch one script from the IPS, and `hps.ips`, `hps.mac`, `hps.os`,
 `hps.profile` and `hps.domain` (`docs/BUNDLE.md`). There is no pin and nothing
 of HPS in the image: the node boots to the distribution's login, and from the
@@ -212,9 +212,9 @@ run before the node's log is forwarded to the IPS, and a boot that stalls report
 them visible: the serial console of the node, and progress reports that the node sends to the IPS as it goes.
 
 The console
-: The kernel line carries `console=ttyS0,115200n8 console=ttyS1,115200n8`, and `ttyS1` is the DL360's iLO
-  serial port; the kernel binds its serial console to the first of them, `ttyS0`, and the last `console=`
-  is `/dev/console`, where init writes. A VM that has one serial port, `ttyS0` (the one whose log
+: With the key `boot_console` unset the kernel line carries `console=ttyS0,115200n8 console=ttyS1,115200n8`,
+  and `ttyS1` is the DL360's iLO serial port; the kernel binds its serial console to the first of them,
+  `ttyS0`, and the last `console=` is `/dev/console`, where init writes. A VM that has one serial port, `ttyS0` (the one whose log
   `hps-workload console` and `hps-workload report` read), has no `ttyS1`, so init's own lines go nowhere it
   can be read. The host key `boot_console` names the port that carries the console:
 
@@ -229,13 +229,12 @@ The console
   `console=ttyS` word of the line (a later one does not move it), so a named port is the only one on the
   line: with `ttyS0` the starter line carries `console=tty0 console=ttyS0,115200n8`, with `ttyS1`
   `console=tty0 console=ttyS1,115200n8`. With the key unset the line is what it always was
-  (`console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8`), so a DL360, which has no key, is not
-  affected. The key is read when the IPS issues the boot script: reboot the node. A pinned image's line gets
+  (`console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8`), so a host with no key is not affected. The key is read when the IPS issues the boot script: reboot the node. A pinned image's line gets
   the same key: the image's own `console=ttyS` words are taken out of its command line and the named port
   is added last, so it is the only serial console there too. A key set to `ttyS0` on a starter once gave
   `console=ttyS1 ... console=ttyS0` and left the console on the missing `ttyS1` (the serial getty looped on
-  it); that order is gone. Not yet shown on a starter boot: the line is generated and tested, the effect on
-  a node is not.
+  it); that order is gone. Shown on a starter boot: `ttyS0` on a VM of `s1` (27 November 2026, the whole boot on
+  the serial log) and `ttyS1` on the DL360 (28 November 2026).
 
 The progress reports
 : Whatever the console, each step of the bundle's init tells the IPS when it starts and when it ends, and
@@ -272,15 +271,17 @@ Works (shown on the nested cluster `s1`, 2026-11-27)
 : Boot, pairing (84 s after power-on), the boot bridge, the other-NICs step, packages, the agent, log
   forwarding, the monitor, om3 delivery, and the autostart job, which leaves a guest recorded stopped alone.
 
-Written, not yet shown on a starter boot
+Also works (shown on `s1`, 27 November 2026)
 : `net-up` on a node with storage or transit networks: the VLAN addresses come from NetworkManager profiles
   (`docs/BUNDLE.md` "The storage and transit addresses"), and the VXLAN networks are built on them. It
   failed before this change (`networkctl reload exited 1`), so no guest could start on a starter node.
+  A guest on a starter node is confined: `hps-node confinement <host>` read one guest of `s1` as confined,
+  in enforce mode.
 
 Not shown, or different
-: A guest on a starter node and its confinement report (`vm-confinement-report`); `libvirt-guests.service`
-  (no operator verb reads a unit; the node script `node-journal` can, and nothing reaches it from the
-  operator API); the serial console with `boot_console=ttyS0` stays silent after `initrd ... ok`. The
+: `libvirt-guests.service` logged nothing on a starter node (`hps-op --cred FILE hps-node journal <host>
+  libvirt-guests.service` reads `-- No entries --`; the starter's own libvirtd unit is written by the node
+  bundle). The
   monitor of a node that is only a compute node (TCH) has no `zpool` checks on the starter: `role_monitor`
   adds them for the storage role (SCH) only, as the pinned converged image adds them for every node, so a
   host that is both, such as the DL360, has them.

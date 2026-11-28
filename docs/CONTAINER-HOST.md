@@ -7,11 +7,11 @@ NixOS profile serves metal and guests alike (CS-3.11,
 the `hps-container` image on a CNH guest, which is how each cluster of the
 scale test gets its IPS (`plans/scale-test.md`, "s<n>-ips (CNH VM)").
 
-Not evaluated or run here: nix is not installed on the development host, so
-the profile has not been through `nix flake check`, and the node scripts are
-tested against shimmed `blkid`, `mkfs.ext4`, `mount`, `findmnt`, `podman`,
-`systemctl`, `systemd-run`, `ip`, `iptables`, `curl` and `sha256sum`. The
-first real run is the lab.
+Nix is not installed on the development host, so the profile is not evaluated
+there, and the node scripts' tests run against shimmed `blkid`, `mkfs.ext4`,
+`mount`, `findmnt`, `podman`, `systemctl`, `systemd-run`, `ip`, `iptables`,
+`curl` and `sha256sum`. The real runs are the lab's: the CNH guests of the
+scale test clusters, which run their IPS this way.
 
 ## Role, profile and image
 
@@ -290,7 +290,8 @@ it fetches anything; a disk that is already full is recovered from outside:
 
 - Host networking: the IPS container and the CNH share ports. The CNH has the
   ctrl-exec agent (7443) and om3 (1215, 10000); the IPS has the dispatcher
-  pairing port (7444), the API (7445, local) and, if the image ever carries
+  pairing port (7444), the API (7445, on `operator_api_listen` when that is
+  set) and, if the image ever carries
   `om`, an om3 daemon on 1215 and 10000, which would clash with the CNH's own.
   The hps-container image carries no `om` today.
 - The firewall step expects the iptables backend of the NixOS firewall (the

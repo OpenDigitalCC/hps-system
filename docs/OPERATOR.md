@@ -75,7 +75,7 @@ executor.
 | `hps-cluster-config` | `bin/hps-cluster-config` | arguments only (no `apply FILE`: no argument names a file) |
 | `hps-cluster-config sysadmin-key` | `bin/hps-cluster-config` | `list` and `remove <comment>` work as arguments; `add` needs a file or stdin, so it is run on the IPS (a fingerprint contains `/` for some keys, so remove those by comment) |
 | `hps-cluster-config-apply` | `bin/hps-cluster-config apply -` | `--dry-run`, `--json`; the `key = value` lines are the run's input (`input=raw`) |
-| `hps-bmc` | `bin/hps-bmc` | `status`, `list`, `set`, `select` |
+| `hps-bmc` | `bin/hps-bmc` | `status`, `list`, `set`, `select`, and the power verbs `on`, `force-off` and `console` (`off`, `reset`, `pxe-once`, `identify`, `credential` and `device` stay closed; a clean power-off is `hps-node power-off`) |
 | `hps-bmc-credential` | `bin/hps-bmc credential` | the user and password lines are the run's confidential input (`input=raw`) |
 | `hps-node` | `bin/hps-node` | `confinement <host> [--json]` is the check that no guest runs unconfined (read-only, `vm-confinement-report`, exit 3 names an unconfined guest); `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate |
 | `hps-storage` | `bin/hps-storage` | - |

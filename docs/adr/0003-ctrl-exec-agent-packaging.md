@@ -66,7 +66,9 @@ The NixOS node and audit images (`nix/modules/hps-ctrl-exec.nix`) enable the
 executor (`services.ctrl-exec-agent.executor.enable = true`): node operations
 need root and device access (`/dev/zfs`, `/proc/self/mounts`), which the
 unprivileged agent user under `PrivateDevices` cannot have. The statements
-above about running without the executor describe the Alpine/OpenRC nodes only.
+above about running without the executor describe the Alpine/OpenRC nodes as
+first designed. A node booted from the stock starter, Alpine included, runs the
+executor too (a static build in the local packages, `docs/BUNDLE.md`).
 - Diskless TCH nodes rebuild their root on every boot, so agent install
   and pairing state must live in the apkovol/overlay or be re-established
   each boot — the enrolment flow (ADR 0002) must therefore be idempotent

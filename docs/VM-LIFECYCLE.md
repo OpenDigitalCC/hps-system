@@ -6,9 +6,9 @@ every command as `+ <command>` on stderr and prints one result line last on
 stdout. Everything runs as root on `$NODE`. Names: `$VM` is
 `^[a-z0-9][a-z0-9-]{0,31}$`; `$POOL` is the node's ZFS pool.
 
-Not unit-tested against real libvirt or QEMU: the tests use shimmed `virsh`,
+The unit tests do not use real libvirt or QEMU: they use shimmed `virsh`,
 `qemu-img`, `curl` and `sha256sum` (none are on the development host). The
-first real run is the lab runsheet.
+real runs are the lab's.
 
 ## Order
 

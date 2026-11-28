@@ -49,6 +49,9 @@ which keep the same file shapes and argument patterns.
 
 ### The allowlist
 
+The table shows the kinds of the first split; the full table is `%KINDS` in
+`lib/perl/HPS/Jobs.pm` (seventeen kinds, listed in `docs/SECURITY.md`).
+
 | kind | arguments | runs |
 |---|---|---|
 | `pairing-window-open` | `[seconds 1-600]` | `ctrl-exec-dispatcher pairing-mode start --timeout <n>` |
@@ -76,7 +79,7 @@ dispatcher's usage text and drops it for a dispatcher that lacks it.
 syslog). It polls `new/` every 0.5 s (every 0.1 s while a job runs) and runs
 jobs in two lanes, one job at a time in each, oldest first within a lane: the
 pairing lane (`pairing-window-open`, `pairing-window-close`, `pairing-list`,
-`pairing-approve`; `HPS::Jobs::lane_of`) and the work lane (every other kind).
+`pairing-approve` and `dhcp-follow`; `HPS::Jobs::lane_of`) and the work lane (every other kind).
 The work lane keeps its order (a `net-up` queued before a `storage-up` runs
 first). It logs the start and end of every job (id, lane, kind, exit, duration). A job found in
 `run/` at start was interrupted; it is moved to `failed/` with exit 125 and a

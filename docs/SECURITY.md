@@ -35,7 +35,7 @@ inherent to the problem rather than defects:
    never be exposed off the provisioning network.
 3. **ctrl-exec (node setup/exec).** Post-enrolment node execution is over
    **mutual TLS** with per-node certificates issued by the IPS-hosted CA, and a
-   per-node script allowlist (the single `hps-node` entry point). This is the
+   per-node script allowlist (see *Node scripts under the executor*). This is the
    authenticated channel; it replaces the former MAC-trust `osvc_cmd` join
    path. Enrolment is bound to provisioning state (`docs/adr/0002`).
 4. **Keysafe secret store (`HPS::Keysafe`).**
@@ -156,11 +156,11 @@ DHCP server under host networking is a specific risk if the container is ever
 attached to a non-isolated network — verify the interface binding before first
 start.
 
-**Elevation of privilege.** On Alpine nodes the ctrl-exec agent runs node
-scripts as its own user with no namespace/capability sandbox (the privileged C
-executor is deferred — `docs/adr/0003`); the `hps-node` allowlist is the
-containment boundary there. See *Node scripts under the executor* for NixOS. The `osvc_cmd`
-eval-style CGI path has been removed.
+**Elevation of privilege.** On Alpine nodes the agent has no unit sandbox (it
+runs through `setpriv` as an unprivileged user with no capability and
+`no_new_privs`), and scripts run under the same root executor and profile `node`
+as on NixOS (`docs/BUNDLE.md`, the Alpine adapter). See *Node scripts under the
+executor*. The `osvc_cmd` eval-style CGI path has been removed.
 
 5. **Operator access (the IPS's own ctrl-exec API; `docs/OPERATOR.md`).** A
    cluster is run only through its own IPS. The IPS's local ctrl-exec agent,
@@ -177,7 +177,7 @@ eval-style CGI path has been removed.
    agent: never a node agent, another script, two hosts or a stored result.
    Every operator run is logged (operator, source, script, arguments). The
    `ips-admin` wrapper accepts only plain-token arguments (no metacharacters,
-   no file names) and gives a tool stdin only for the two `input=raw` scripts,
+   no file names) and gives a tool stdin only for the four `input=raw` scripts,
    so the request context the agent writes to stdin (with the caller's token)
    never reaches a tool. Secrets (a BMC credential) travel only as ctrl-exec
    confidential input. HPS's own callers are unchanged: root on the unix

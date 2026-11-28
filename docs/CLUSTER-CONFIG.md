@@ -122,7 +122,8 @@ with the assignment, before the node's first converged boot, so no reboot is
 needed; `hps-onboard set-key <mac> --host-key boot_bridge=br-prov` sets it on
 an assigned host, which then needs a reboot (hps-net reads it at boot). Only
 allowlisted host keys are accepted (`boot_bridge`, value
-`^br-[a-z0-9-]{1,12}$`); anything else is refused.
+`^br-[a-z0-9-]{1,12}$`, and `boot_console`, value `ttyS0` to `ttyS3`,
+`docs/STARTER.md`); anything else is refused.
 
 A fabric network (an emulated switch for the scale test) is
 `{"kind": "fabric", "purpose": "emulated-switch", "bridge": "br-fab", "mtu"?}`:

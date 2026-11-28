@@ -12,7 +12,7 @@ By making resilience part of everyday operations, HPS helps communities run infr
 
 Often clusters have many points of storage, lots of hosts accepting ssh, firewalls, etc which means there are lots of places to back up, lots of types of backup, many places to control access and this creates complexity. By keeping functional focus, the job of maintaining and upgrading is simpler. Storage is focused on one or tweo places, deployment of new nodes is one click, and upgrades can be rolled back.
 
-HPS can be nested, so a simple HPS infrastructure can be used to manage many HPS platforms. 
+HPS can be nested: a cluster's own IPS can run as a container on a container host of another HPS cluster (`docs/CONTAINER-HOST.md`). The outer cluster hosts the inner one and publishes files to it; each cluster is managed only through its own IPS (`docs/OPERATOR.md`). 
 
 > “Magrathea was the planet whose business it was to build other planets.”  
 > — Douglas Adams, *The Hitchhiker’s Guide to the Galaxy*  
@@ -79,7 +79,7 @@ This script:
 - Initialises the configuration directory `/srv/hps-config` if it doesn't exist
 - Prompts for new or existing cluster configuration
 - Saves structured values to the cluster configuration and global `hps.conf`
-- Prepares the system for PXE, TFTP and DHCP boot services (served by dnsmasq)
+- Prepares the system for PXE, TFTP and DHCP boot services (served by dnsmasq; TFTP carries only the iPXE binaries, everything after them is HTTP)
 
 ## 📁 Directory Structure
 
@@ -183,7 +183,7 @@ To install a new storage node on a virtual machine, using a commodity home PC ta
 
 # Getting started
 
-You need hardware and the IPS. Nodes boot into RAM from the IPS (NixOS 26.05 images built with `nix/build.sh`), so a node needs no installed operating system.
+You need hardware and the IPS. Nodes boot into RAM from the IPS (NixOS 26.05 images built with `nix/build.sh`, or the stock NixOS 26.05 or Alpine 3.24 starter with the node bundle, `docs/STARTER.md`), so a node needs no installed operating system.
 
 ## Hardware requirements
 

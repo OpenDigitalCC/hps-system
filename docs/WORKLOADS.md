@@ -1268,7 +1268,7 @@ Environment: `HPS_WORKLOAD_CMD` (default `bin/hps-workload`), `HPS_RUN_CMD`
 
 ## Not verified here
 
-Nothing in this page has run against libvirt, mdadm, ZFS or ctrl-exec; tests use
-a recording runner or a shim `hps-run`. The first real run is the lab runsheet.
+The unit tests of this page do not run against libvirt, mdadm, ZFS or ctrl-exec;
+they use a recording runner or a shim `hps-run`. The real runs are the lab's.
 `drain` and `undrain` have not run against a host: their guest actions are the
 `stop`, `suspend`, `start` and `resume` above.
