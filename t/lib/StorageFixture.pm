@@ -118,7 +118,7 @@ sub base_def {
     my $t = JSON::PP::true;
     return {
         name => 't0', project => 'lab',
-        access => { ssh_keys => ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest tester'], console => $t },
+        access => { console => $t },
         vms => [
             { name => 't0-app', memory_mib => 2048, vcpus => 2, image => 'debian-13-generic-amd64', nets => ['mgmt'],
               priority => 3,

@@ -36,7 +36,7 @@ Checked before any node call; a refusal exits 3 and names the field:
 | `class` (workload, top level) | optional, a whole number 1-4, default 3: the workload's class (1 core, 2 customer-facing, 3 ordinary, 4 batch and test), which decides what `drain` does with it. See "Workload classes" |
 | `flavour`, `egress` (top level) | optional: the kind of workload and the egress hosts it declares; see "Egress hosts". A declaration grants nothing |
 | `dns` (top level) | optional, a list of at most 4 patterns; `"*"` is the one supported: the IPS's DNS answers `<vm>.<domain>` and `*.<vm>.<domain>` with the VM's reserved address. See "DNS for a workload's names" |
-| `access` | optional; `ssh_keys` a list of at most 32 OpenSSH public key lines (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`; one line of `<type> <base64> [comment]`, at most 2048 bytes, no options field); `console` a JSON boolean. The keys go into the seed of every VM that has one. See "Access keys" |
+| `access` | optional; `ssh_keys` a list of at most 32 OpenSSH public key lines (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`; one line of `<type> <base64> [comment]`, at most 2048 bytes, no options field); `console` a JSON boolean. The keys go into the seed of every VM that has one, and a `boot: disk` VM with none gets a seed made of the keys alone. See "Access keys" |
 | `memory_mib` | 256-262144 |
 | `vcpus` | 1-64 |
 | `provides_network` (per VM) | `true` or `false`, default `false`. Marks a router or firewall VM that other guests' traffic passes through. Declared, never inferred from a name. Only `autostart` reads it: such a guest is started after the nodes and storage providers and before the ordinary guests, whatever its class. Recorded as `provides_network` in the VM's record at `create` (a record without it is `false`) |
@@ -143,9 +143,36 @@ What reaches which guest:
 | Guest | Effect |
 | --- | --- |
 | `boot: disk` VM with a `seed`, at its first boot | cloud-init installs the keys for the default user |
-| `boot: disk` VM without a `seed` | none; `define` prints a note naming the VM. Give the VM a `seed` whose `user_data` is `#cloud-config` |
+| `boot: disk` VM without a `seed` | `create` composes a seed of the keys alone and writes it; cloud-init installs the keys for the default user at the first boot. `define` prints a note naming the VM |
 | `boot: network` VM | none, as it has no image and no seed; `define` prints a note naming the VM |
 | a guest that exists already | none until it is created again, see below |
+
+**A VM with no seed gets one made of the keys.** For a `boot: disk` VM whose
+definition has no `seed`, and a workload whose `access.ssh_keys` is not empty,
+`create` composes a minimal seed and writes it with the same `vm-seed-write` step
+(key `seed:<vm>`, right after `vm-image-write`) that a seeded VM has. Its
+`user_data` is `#cloud-config` and the `ssh_authorized_keys` list, nothing else;
+its `meta_data` is `instance-id: <vm>` only, so the guest keeps the hostname and the
+network configuration its image gives it (a seed without `meta_data` would set
+`local-hostname` to the VM name). It has no `network_config`. The seed is written
+into the image's own filesystem, so `vm-define` needs nothing for it: a VM defined
+without a seed has no seed disk to attach and none is added. The keys are for the
+image's default login user (`debian` on the Debian generic cloud image), and for
+no other account.
+
+This happens at the first `create` of a workload, and at a `create --resume` of a
+create that planned it (its record carries `seed_planned` for the VM, and the step
+is run again unless it is recorded done). It never changes a workload that exists:
+a record made before this behaviour has no `seed_planned` and no `seed_keys`, so
+`status`, `start`, `stop`, `report`, `autostart` and a `create --resume` of it read
+and do what they did before, whatever `access.ssh_keys` says now; the keys of such
+a workload reach a guest at its next `create` (destroy and `define --replace`
+first). A seed the definition gives a VM stays its own: the keys are merged into it
+as above, and a seed with its own `users:` list is refused at `define` when the
+workload has keys. A definition without keys, and a `boot: network` VM, get no
+seed. `status` compares the seed composed from the definition with the one
+written, so a key added or removed later shows as `changed since create` or
+`written at create; the definition has none now`.
 
 **A key added later needs a re-create.** The keys are part of the seed, and
 cloud-init reads the seed at the guest's first boot only. `status` compares the

@@ -406,12 +406,29 @@ sub _vm_seed ($def, $vm) {
     return { %$seed, user_data => $ud };
 }
 
-# What define says about a VM the keys do not reach.
+# The seed `create` composes for a disk-boot VM that has none of its own, from the
+# workload's access.ssh_keys alone: a #cloud-config with only the ssh_authorized_keys
+# list (the image's default user) and a meta-data of the instance-id only, so the guest's
+# hostname and network are left as the image has them. undef for a VM with a seed (its
+# own seed takes the keys, _vm_seed), a network-boot VM, or no usable key. Only keys that
+# pass _key_ok are used.
+sub _keys_seed ($def, $vm) {
+    return undef if $vm->{seed} || $vm->{boot} eq 'network';
+    my @keys = grep { _key_ok($_) } @{ $def->{access}{ssh_keys} // [] };
+    return undef unless @keys;
+    my ($ud) = _merge_keys("#cloud-config\n", \@keys);
+    return undef unless defined $ud;
+    return { user_data => $ud, meta_data => "instance-id: $vm->{name}\n" };
+}
+
+# What define says about a VM the keys reach in a way its definition does not show,
+# or do not reach.
 sub _key_notes ($def) {
     my $keys = $def->{access}{ssh_keys};
     return () unless $keys && @$keys;
-    return map { "access.ssh_keys has no effect on VM $_->{name}: "
-        . ($_->{boot} eq 'network' ? 'it boots from the network and has no seed' : 'it has no seed (add a seed whose user_data is #cloud-config)') }
+    return map { $_->{boot} eq 'network'
+        ? "access.ssh_keys has no effect on VM $_->{name}: it boots from the network and has no seed"
+        : "access.ssh_keys reaches VM $_->{name} through a seed that create composes for it: only the keys, for the image's default user" }
         grep { !$_->{seed} } @{ $def->{vms} };
 }
 
@@ -1023,9 +1040,10 @@ sub _seed_sha ($seed) { return Digest::SHA::sha256_hex(_seed_doc($seed)) }
 # vm-seed-write <vm> --disk <boot disk>, the seed on stdin (input=raw), right
 # after vm-image-write (key seed:<vm>: a resumed create runs it when it is not
 # done; a second run writes the same files). --dry-run shows the sizes only.
-sub _seed_step ($self, $def, $vm, $in) {
+sub _seed_step ($self, $def, $vm, $in, $own = undef) {
     my $wl = $def->{name};
-    my ($seed, $why) = _vm_seed($def, $vm);
+    # $own: the seed composed from the keys alone for a VM whose definition has none.
+    my ($seed, $why) = $own ? ($own) : _vm_seed($def, $vm);
     push @{ $self->{notes} }, "access.ssh_keys not applied to VM $vm->{name}: $why (its seed is written as stored)" if defined $why;
     my $args = [ $vm->{name}, '--disk', $in->{disks}[0]{device} ];
     my $desc = join(', ', map { my $k = $_; exists $seed->{$k} ? "$k " . length(Encode::encode('UTF-8', $seed->{$k})) . ' bytes'
@@ -1048,6 +1066,7 @@ sub _steps_create ($self, $def, %a) {
         if $rec && $rec->{state} ne 'creating';
     my $layout = $self->layout;
     $self->{notes} = [];
+    my $first = !$rec;    # before $rec->{done} below autovivifies it
     my %rdone = map { $_ => 1 } @{ $rec->{done} // [] };
     my $asserted = 0;
     my (@s, %fetched, %attached, %vx);
@@ -1095,7 +1114,11 @@ sub _steps_create ($self, $def, %a) {
             push @s, _step($mac, 'vm-image-write', \@wargs, key => "write:$vmn", early_done => 1, %assume,
                 before => sub { $self->_log('info', defined $mbps ? "image write of $vmn paced to $mbps MiB/s: $why" : "image write of $vmn is not paced: $why") });
         }
-        push @s, $self->_seed_step($def, $vm, $in) if $vm->{seed};
+        # A VM with no seed of its own gets one carrying the keys, at the first create of the
+        # workload (no record) and at a --resume of a create that planned it (the record's
+        # seed_planned mark); a record from before has no mark, so its resume plans what it did.
+        my $own = !$vm->{seed} && ($first || ($rec->{vms}{ $vm->{name} } // {})->{seed_planned}) ? _keys_seed($def, $vm) : undef;
+        push @s, $self->_seed_step($def, $vm, $in, $own) if $vm->{seed} || $own;
         my $have = $attached{$mac} //= $self->_attached($mac);
         # vxlan nets are not host nets: net-vxlan-ensure builds them (below).
         my @missing = grep { my $n = $_; !HPS::Vxlan::is_vxlan($layout, $n) && !grep { $_ eq $n } @$have } @{ $vm->{nets} };
@@ -1871,6 +1894,7 @@ sub _new_record ($self, $def) {
             $remote{ $d->{name} } = \@r;
         }
         $vms{ $vm->{name} } = { host => $vm->{compute}, state => 'creating', ($vm->{provides_network} ? (provides_network => JSON::PP::true) : ()),
+            (_keys_seed($def, $vm) ? (seed_planned => JSON::PP::true) : ()),
             disks => { map { $_->{name} => { md => $_->{device}, legs => $_->{specs}, (@{ $remote{ $_->{name} } } ? (remote => $remote{ $_->{name} }) : ()) } } @{ $in->{disks} } } };
     }
     return { state => 'creating', class => $def->{class}, vms => \%vms, created_at => $self->_stamp, by => $self->{by}, done => [] };
@@ -2022,7 +2046,10 @@ sub _post_status ($self, $def, $out) {
         # and status compares the stored seed, as it always did.
         my ($merged) = _vm_seed($def, $vm);
         my $mark = $rec->{vms}{ $vm->{name} }{seed_keys};
-        my $now = $vm->{seed} ? _seed_sha($mark ? $merged : $vm->{seed}) : undef;
+        # A VM whose definition has no seed was given one of the keys alone at create only when its record
+        # carries the mark; a record without it (the workload was created before) has none to compare.
+        my $own = !$vm->{seed} && $mark ? _keys_seed($def, $vm) : undef;
+        my $now = $vm->{seed} ? _seed_sha($mark ? $merged : $vm->{seed}) : $own ? _seed_sha($own) : undef;
         next if !defined $was && !defined $now;
         $vms{ $vm->{name} }{seed} = !defined $was ? 'none written (the seed was added after create; destroy and create to apply it)'
             : !defined $now ? 'written at create; the definition has none now'

@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Workload definitions: keys alone give a disk-booted guest a seed (2026-11-28)
+
+- **Added** a seed made of `access.ssh_keys` alone for a `boot: disk` VM whose definition has none. `create` composes
+  `#cloud-config` with only the `ssh_authorized_keys` list (the image's default login user) and `meta_data` of
+  `instance-id: <vm>` only, so the guest keeps its image's hostname and network, and writes it with the existing
+  `vm-seed-write` step right after `vm-image-write`, with the same record marks as a seeded VM (`seed_sha256`,
+  `seed_keys`), so `status` compares it as `as written` or `changed since create`. `vm-seed-write` writes into the image's
+  own filesystem, so `vm-define` needs nothing for it. It applies at the first `create` of a workload and at a
+  `create --resume` of a create that planned it (the record carries `seed_planned` for the VM). A workload that exists
+  already is not changed: a record from before has none of the marks, and `status`, `start`, `stop`, `report`,
+  `autostart` and a `create --resume` of it do what they did, whatever the definition says now. A `boot: network` VM still
+  gets a note only, a definition without keys is unchanged, and a seed with its own `users:` list is refused at `define`
+  as before. `define` prints a note for each VM that gets such a seed. `docs/WORKLOADS.md`, "Access keys". Item F34 of
+  step 10 of the plan.
+
 ## hps-onboard accept-move (2026-11-28)
 
 - **Added** `hps-onboard accept-move <mac> [--dry-run] [--json]`: releases the way back of a host that has been seen to

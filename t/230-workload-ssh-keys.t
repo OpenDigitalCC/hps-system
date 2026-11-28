@@ -143,7 +143,7 @@ sub merged {
     my $r = $wl->run('create', 't0');
     ok($r->{ok}, 'create ok');
     my @calls = grep { $_->{script} eq 'vm-seed-write' } $f->{ce}->calls;
-    is(scalar @calls, 1, 'one VM has a seed');
+    is(scalar @calls, 2, 'both VMs get a seed: the second is made of the keys alone');
     is(decode_json($calls[0]{input})->{user_data}, "$ud  - \"$K2\"\n", 'the node gets the seed with the second key merged in, the first not repeated');
     ok(!grep({ /ssh-ed25519|AAAAC3/ } @{ $f->{log} }), 'no key is logged');
     my $st = $wl->run('status', 't0');
@@ -181,9 +181,9 @@ sub merged {
           disks => [ { name => 'root', size => '10G', legs => [ { host => 'sch-001', pool => 'lab' } ] } ] },
     ] };
     my $r = $f->{wl}->()->define('t0', JSON::PP->new->encode($nb), dry_run => 1);
-    is(scalar @{ $r->{notes} // [] }, 2, 'two notes: the network-boot VM and the VM without a seed');
+    is(scalar @{ $r->{notes} // [] }, 2, 'two notes: the network-boot VM and the VM that gets a seed of the keys');
     like($r->{notes}[0], qr/no effect on VM t0-net: it boots from the network and has no seed/, 'the network-boot note');
-    like($r->{notes}[1], qr/no effect on VM t0-bare: it has no seed/, 'the no-seed note');
+    like($r->{notes}[1], qr/reaches VM t0-bare through a seed that create composes for it: only the keys, for the image's default user/, 'the keys-seed note');
     delete $nb->{access};
     $r = $f->{wl}->()->define('t0', JSON::PP->new->encode($nb), dry_run => 1);
     ok(!exists $r->{notes}, 'no keys: no notes');
@@ -283,6 +283,124 @@ sub merged {
     $st = $f->{wl}->()->run('status', 't0');
     ($app) = grep { $_->{vm} eq 't0-app' } @{ $st->{vms} };
     is($app->{seed}, 'as written', 'an older record: a key listed in access but never in the seed does not read as a changed seed');
+}
+
+#--- a VM with no seed gets one made of the keys alone, at the first create
+{
+    my $f = StorageFixture::setup_workload(no_def => 1);
+    my $d = def_with([ $K1, $K2 ]);    # no VM has a seed; both boot from a disk image
+    StorageFixture::write_def($f, $d);
+    my $wl = $f->{wl}->();
+    my @plan = grep { $_->{script} eq 'vm-seed-write' } @{ $wl->plan('create', 't0') };
+    is(scalar @plan, 2, 'the plan has a vm-seed-write for each disk VM');
+    is_deeply($plan[0]{args}, [ 't0-app', '--disk', '/dev/md/t0-app-root' ], 'on the boot disk, as for a seeded VM');
+    like($plan[0]{input}, qr/^<seed: user_data \d+ bytes, no network_config, meta_data \d+ bytes; sha256 [0-9a-f]{64}>$/, 'the plan shows sizes only');
+    unlike(join(' ', map { $_->{input} } @plan), qr/ssh-ed25519|AAAA/, 'and never a key');
+    my @scripts = map { $_->{script} } @{ $wl->plan('create', 't0') };
+    my ($iw) = grep { $scripts[$_] eq 'vm-image-write' } 0 .. $#scripts;
+    is($scripts[ $iw + 1 ], 'vm-seed-write', 'right after the VM\'s vm-image-write');
+    ok($wl->run('create', 't0')->{ok}, 'create ok');
+    my @calls = grep { $_->{script} eq 'vm-seed-write' } $f->{ce}->calls;
+    is(scalar @calls, 2, 'the node is called for both VMs');
+    my $doc = decode_json($calls[0]{input});
+    is_deeply([ sort keys %$doc ], [ qw(meta_data user_data) ], 'the document carries user_data and meta_data only');
+    is($doc->{user_data}, "#cloud-config\nssh_authorized_keys:\n  - \"$K1\"\n  - \"$K2\"\n", 'user_data is #cloud-config and the key list, nothing else');
+    is($doc->{meta_data}, "instance-id: t0-app\n", 'meta_data names the instance only, so the hostname and network are the image\'s');
+    my $rec = $f->{reg}->cluster_get_json('lab', 'workload_t0');
+    for my $v (qw(t0-app t0-db)) {
+        like($rec->{vms}{$v}{seed_sha256}, qr/^[0-9a-f]{64}$/, "$v: the record keeps the seed's sha256");
+        ok($rec->{vms}{$v}{seed_keys}, "$v: and the seed_keys mark, as a seeded VM has");
+        ok($rec->{vms}{$v}{seed_planned}, "$v: and the mark that create planned the seed");
+    }
+    is($rec->{vms}{'t0-app'}{seed_sha256}, HPS::Workload::_seed_sha($doc), 'seed_sha256 is the sha of the document sent');
+    ok(!grep({ /ssh-ed25519|AAAAC3/ } @{ $f->{log} }), 'no key is logged');
+    my $st = $f->{wl}->()->run('status', 't0');
+    is_deeply([ map { $_->{seed} } @{ $st->{vms} } ], [ 'as written', 'as written' ], 'status: the seed made of the keys is the one written');
+    StorageFixture::write_def($f, def_with([ $K1, $K2, $K3 ]));
+    $st = $f->{wl}->()->run('status', 't0');
+    like($st->{vms}[0]{seed}, qr/changed since create/, 'a key added later shows as a changed seed');
+    StorageFixture::write_def($f, def_with(undef));
+    $st = $f->{wl}->()->run('status', 't0');
+    is($st->{vms}[0]{seed}, 'written at create; the definition has none now', 'keys removed later: said so');
+}
+
+{
+    # a network-boot VM gets the note only; a definition without keys is unchanged; keys that are not usable add nothing
+    my $f = StorageFixture::setup_workload(no_def => 1);
+    my $d = def_with([$K1]);
+    $d->{vms}[1] = { name => 't0-net', memory_mib => 512, vcpus => 1, boot => 'network', compute_host => 'sch-001', nets => ['mgmt'] };
+    StorageFixture::write_def($f, $d);
+    my @s = map { $_->{args}[0] } grep { $_->{script} eq 'vm-seed-write' } @{ $f->{wl}->()->plan('create', 't0') };
+    is_deeply(\@s, ['t0-app'], 'a network-boot VM gets no seed step');
+    my $v = HPS::Workload::validate($d, layout => StorageFixture::layout());
+    is(HPS::Workload::_keys_seed($v, $v->{vms}[1]), undef, 'the keys seed is undef for a network-boot VM');
+    $d = def_with(undef);
+    $v = HPS::Workload::validate($d, layout => StorageFixture::layout());
+    is(HPS::Workload::_keys_seed($v, $v->{vms}[0]), undef, 'no keys: no seed');
+    $d = def_with([]);
+    $v = HPS::Workload::validate($d, layout => StorageFixture::layout());
+    is(HPS::Workload::_keys_seed($v, $v->{vms}[0]), undef, 'an empty list: no seed');
+    $d = def_with([$K1], "#cloud-config\nhostname: own\n");
+    $v = HPS::Workload::validate($d, layout => StorageFixture::layout());
+    is(HPS::Workload::_keys_seed($v, $v->{vms}[0]), undef, 'a VM with a seed of its own: the keys go into that seed, not a second one');
+    my $f2 = StorageFixture::setup_workload(no_def => 1);
+    StorageFixture::write_def($f2, def_with(undef));
+    ok(!grep({ $_->{script} eq 'vm-seed-write' } @{ $f2->{wl}->()->plan('create', 't0') }), 'a definition without keys has no vm-seed-write, as before');
+    my $f3 = StorageFixture::setup_workload(no_def => 1);
+    my $rec0 = do { StorageFixture::write_def($f3, def_with(undef)); $f3->{wl}->()->run('create', 't0'); $f3->{reg}->cluster_get_json('lab', 'workload_t0') };
+    ok(!grep({ exists $rec0->{vms}{$_}{seed_planned} || exists $rec0->{vms}{$_}{seed_sha256} || exists $rec0->{vms}{$_}{seed_keys} } keys %{ $rec0->{vms} }),
+        'a record made without keys carries no seed marks (the record is as before)');
+}
+
+#--- resume: a create that planned the seed plans it again; one that did not, does not
+{
+    my $f = StorageFixture::setup_workload(no_def => 1, ce => { rc => { 'vm-seed-write' => [ 1, 0 ] } });
+    StorageFixture::write_def($f, def_with([$K1]));
+    my $wl = $f->{wl}->();
+    my $e = err_of(sub { $wl->run('create', 't0') });
+    ok($e, 'create stops at the failing vm-seed-write');
+    my $rec = $f->{reg}->cluster_get_json('lab', 'workload_t0');
+    is($rec->{state}, 'creating', 'the workload stays creating');
+    ok($rec->{vms}{'t0-app'}{seed_planned}, 'the record says the seed was planned');
+    $f->{ce}{calls} = [];
+    my $r = $wl->run('create', 't0', resume => 1);
+    ok($r->{ok}, 'create --resume finishes');
+    my @run = grep { $_->{script} eq 'vm-seed-write' && !$_->{skipped} } @{ $r->{steps} };
+    is_deeply([ sort map { $_->{args}[0] } @run ], [ 't0-app', 't0-db' ], 'resume runs the seed steps that were not done');
+    $rec = $f->{reg}->cluster_get_json('lab', 'workload_t0');
+    is($rec->{state}, 'created', 'created');
+}
+
+#--- a workload that exists already: nothing changes, whatever the definition says now
+{
+    # made without keys: a record of the old shape (no seed_sha256, seed_keys or seed_planned)
+    my $f = StorageFixture::setup_workload(no_def => 1);
+    StorageFixture::write_def($f, def_with(undef));
+    ok($f->{wl}->()->run('create', 't0')->{ok}, 'a workload is created without keys');
+    my $rec = $f->{reg}->cluster_get_json('lab', 'workload_t0');
+    my $before = JSON::PP->new->canonical->encode($rec);
+    my %out;
+    for my $keys (undef, [$K1, $K2]) {
+        StorageFixture::write_def($f, def_with($keys));
+        my $wl = $f->{wl}->();
+        my $tag = defined $keys ? 'keys' : 'none';
+        for my $op (qw(start stop status destroy)) {
+            $out{$op}{$tag} = JSON::PP->new->canonical->encode($wl->plan($op, 't0'));
+        }
+        my $st = $f->{wl}->()->run('status', 't0');
+        $out{run_status}{$tag} = JSON::PP->new->canonical->encode([ map { my %v = %$_; delete $v{utilisation}; \%v } @{ $st->{vms} } ]);
+        ok(!grep({ exists $_->{seed} } @{ $st->{vms} }), "status with $tag in the definition: no seed field, as before");
+    }
+    for my $op (sort keys %out) {
+        is($out{$op}{keys}, $out{$op}{none}, "$op of an existing workload is the same with keys in the definition as without");
+    }
+    is(JSON::PP->new->canonical->encode($f->{reg}->cluster_get_json('lab', 'workload_t0')), $before, 'none of it changed the record');
+    # create --resume of a create the old code started: no seed step is added for a VM that had none
+    my $g = StorageFixture::setup_workload(no_def => 1);
+    StorageFixture::write_def($g, def_with([$K1]));
+    my $wg = $g->{wl}->();
+    $wg->_rec_set('t0', { name => 't0', state => 'creating', class => 3, done => [], vms => { 't0-app' => { host => 'sch-001', state => 'creating' }, 't0-db' => { host => 'sch-001', state => 'creating' } } });
+    ok(!grep({ $_->{script} eq 'vm-seed-write' } @{ $wg->plan('create', 't0', resume => 1) }), 'create --resume of a record without the mark plans no seed for a VM that had none');
 }
 
 done_testing;
