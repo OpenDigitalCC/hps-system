@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Step 7 stage C: the second pin pruner is removed (2026-11-28)
+
+- **Removed** `scripts/nixos-prune-pins.sh` and its test file `test_p2_12_nixos_prune_pins.bats` (the one test of
+  `test_p3_197_firmware_layer.bats` that ran it went with the Nix batch). It kept `latest`, `system_pin`,
+  `system_pin_previous` and the cluster default, and did not read `boot_mode_previous`, so it could remove the pin a host
+  goes back to. `hps-pins prune` (also the `pins-prune` job) does the same work and protects every way back. Nothing in
+  the tree runs the script.
+
 ## Step 7 stage C: the Nix profiles only node-role pins used are removed (2026-11-28)
 
 - **Removed** the four Nix profile modules `nix/modules/profiles/converged.nix`, `storage.nix`, `compute.nix` and
