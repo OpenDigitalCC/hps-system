@@ -155,7 +155,10 @@ Power and network of a node. `<host>` as above.
 `hps-node power-off <host> [--force-after SECONDS]`
 : Runs `hps-storage <host> down`, then stops the node and waits for the BMC to
   report Off. The BMC is asked to force power off only after `--force-after`
-  seconds (default 120), and that is logged as a fault.
+  seconds (default 120), and that is logged as a fault. Exit 0 only when the BMC reported Off.
+  Exit 7 when the node was asked to stop but its state could not be confirmed (no BMC driver);
+  exit 6 when the power was cut after the grace time; exit 1 when storage down or the node
+  script failed.
 
 `hps-node net-up <host> [--dry-run] [--json] [--wait SECONDS]`
 : Gives a NixOS host its addresses on the storage and transit networks and, on
@@ -663,7 +666,9 @@ bold: 1
 Tool-specific codes:
 
 `hps-node power-off`
-: 6 – the BMC forced the power off.
+: 0 – the BMC reported Off; 1 – failed; 6 – the BMC forced the power off (fault);
+  7 – the node was asked to stop but its final state is not confirmed (no BMC driver).
+  Treat 7 as "not known to be off".
 
 `hps-bmc`
 : 4 – target unreachable; 5 – not supported by this device.

@@ -124,6 +124,8 @@ for my $case ([ 'command missing', FakeBmc->new(missing => 1) ], [ 'exit 5', Fak
     is(res($f), 'no-bmc', 'recorded');
 }
 
+is_deeply({ %HPS::Node::CODE }, { off => 0, failed => 1, forced => 6, "no-bmc" => 7 }, "exit codes: only a confirmed off is 0; no-bmc is its own code");
+
 # --- the real BMC command wrapper: missing command, and a shim
 {
     my $tmp = tempdir(CLEANUP => 1);
@@ -190,7 +192,7 @@ BMC
     like(join('', <$b>), qr/^force-off sch-001$/m, 'cli: force-off sent to the BMC command');
     local $ENV{HPS_BMC_CMD} = "$tmp/no-such-bmc";
     ($rc, $out) = $run->('power-off', 'sch-001');
-    is($rc, 0, 'cli: no BMC driver: 0');
+    is($rc, 7, 'cli: no BMC driver: 7, requested and not confirmed (never 0)');
     like($out, qr/not confirmed/, 'cli: says power state not confirmed');
     local $ENV{FAKE_NODE_EXIT} = 1;
     ($rc, $out) = $run->('power-off', 'sch-001');

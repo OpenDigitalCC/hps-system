@@ -9,7 +9,7 @@ use JSON::PP ();
 use HPS::Node;
 use HPS::Keysafe;
 
-# 0 off (or no BMC: requested), 1 failed, 2 usage, 3 refused, 4 not found, 6 forced off (fault)
+# 0 off (confirmed), 1 failed, 2 usage, 3 refused, 4 not found, 6 forced off (fault), 7 requested, not confirmed (no BMC)
 my %EXIT = (usage => 2, refused => 3, notfound => 4, failed => 1);
 my %NET_EXIT = (ok => 0, refused => 3, failed => 1);
 
@@ -31,8 +31,11 @@ Off. Only after --force-after seconds (default 120) is the BMC asked to force
 power off, and that is logged as a fault. With no BMC driver (hps-bmc missing,
 or exit 5) it stops after the node script and says the power state is not
 confirmed. HPS_BMC_CMD names the BMC command (default hps-bmc).
-Exit: 0 off or requested without a BMC, 1 failed, 2 usage, 4 not found,
-6 forced off through the BMC.
+Exit: 0 the node is off (the BMC reported Off), 1 failed (storage down or the node script
+failed, or the BMC force-off failed), 2 usage, 4 not found, 6 forced off through the BMC
+(fault), 7 the power-off was requested on the node but its final state is NOT confirmed (no
+BMC driver: the node may still be running or shutting down; check the power state another way
+before treating it as off).
 
 net-up gives a NixOS host its addresses on the cluster's storage networks
 (network_storage_vlan<N>_subnet; TYPE SCH or TCH) and on the layout networks

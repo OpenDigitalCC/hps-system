@@ -12,6 +12,13 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-node power-off: its own exit code when the state is not confirmed (2026-11-28)
+
+- **Fixed** `hps-node power-off` answering exit 0 for a node it had asked to stop but whose power state it could not
+  confirm (no BMC driver: `hps-bmc` missing, or exit 5). That is now exit 7 with the message that the state is not
+  confirmed; exit 0 is only a node the BMC reported Off. The other codes keep their meaning (1 failed, 2 usage, 4 not
+  found, 6 forced off after the grace time). Item 1.3 of the non-functional report, first of four.
+
 ## Gate: every test file is executable (2026-11-28)
 
 - **Fixed** the execute bit of the 24 Perl test files under `t/` that lacked it (the bats files already had it). The runners

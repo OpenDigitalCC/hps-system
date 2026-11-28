@@ -34,7 +34,7 @@ use HPS::Workload::List ();
 our $DEFAULT_FORCE_AFTER = 120;
 
 # Result codes of power_off(): the CLI's exit status.
-our %CODE = (off => 0, 'no-bmc' => 0, failed => 1, forced => 6);
+our %CODE = (off => 0, failed => 1, forced => 6, 'no-bmc' => 7);
 
 # new(host => MAC|HOSTNAME, registry => $reg, storage => $obj (has run('down')),
 #     runner => $obj (call(mac, script, args)), bmc => $obj (run($action, $host)),
@@ -616,7 +616,8 @@ alone); ctrl-exec script C<node-poweroff>; then poll C<hps-bmc status HOST
 --json> every C<HPS_NODE_POLL> (5) seconds until it reports C<off>. After
 C<force_after> seconds (default 120) C<hps-bmc force-off HOST> is sent and
 logged as a fault. A missing command or exit 5 from C<hps-bmc> is the no-BMC
-path: stop after the node script and report.
+path: stop after the node script and report; the CLI exits 7 for it (0 is only a
+confirmed off, 6 forced, 1 failed).
 
 The node's own C<hps-shutdown-storage.service> stops guests and mirrors and
 exports the pools on every poweroff, so the pools are exported whether or not
