@@ -1,399 +1,1351 @@
 {
-  "bomFormat": "CycloneDX",
-  "specVersion": "1.6",
-  "version": 2,
-  "metadata": {
-    "component": {
-      "type": "application",
-      "name": "hps-system",
-      "description": "Host Provisioning Service - bash PXE/DHCP/TFTP/HTTP provisioning platform",
-      "licenses": [
+  "bomFormat" : "CycloneDX",
+  "components" : [
+    {
+      "name" : "acpid",
+      "properties" : [
         {
-          "license": {
-            "id": "AGPL-3.0-or-later"
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/acpid",
+      "type" : "library"
+    },
+    {
+      "name" : "alpine-base",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/alpine-base",
+      "type" : "library"
+    },
+    {
+      "name" : "apparmor",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/apparmor",
+      "type" : "library"
+    },
+    {
+      "name" : "apparmor-profiles",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/apparmor-profiles",
+      "type" : "library"
+    },
+    {
+      "name" : "bash",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/bash",
+      "type" : "library"
+    },
+    {
+      "name" : "blkid",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/blkid",
+      "type" : "library"
+    },
+    {
+      "name" : "bridge-utils",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/bridge-utils",
+      "type" : "library"
+    },
+    {
+      "name" : "busybox-openrc",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/busybox-openrc",
+      "type" : "library"
+    },
+    {
+      "name" : "coreutils",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/coreutils",
+      "type" : "library"
+    },
+    {
+      "name" : "curl",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/curl",
+      "type" : "library"
+    },
+    {
+      "name" : "dbus",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/dbus",
+      "type" : "library"
+    },
+    {
+      "name" : "dmidecode",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/dmidecode",
+      "type" : "library"
+    },
+    {
+      "name" : "e2fsprogs",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/e2fsprogs",
+      "type" : "library"
+    },
+    {
+      "name" : "findmnt",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/findmnt",
+      "type" : "library"
+    },
+    {
+      "name" : "findutils",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/findutils",
+      "type" : "library"
+    },
+    {
+      "name" : "gawk",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/gawk",
+      "type" : "library"
+    },
+    {
+      "name" : "grep",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/grep",
+      "type" : "library"
+    },
+    {
+      "name" : "iproute2",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/iproute2",
+      "type" : "library"
+    },
+    {
+      "name" : "iproute2-ss",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/iproute2-ss",
+      "type" : "library"
+    },
+    {
+      "name" : "iproute2-tc",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/iproute2-tc",
+      "type" : "library"
+    },
+    {
+      "name" : "jq",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/jq",
+      "type" : "library"
+    },
+    {
+      "name" : "linux-firmware-none",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/linux-firmware-none",
+      "type" : "library"
+    },
+    {
+      "name" : "linux-lts",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/linux-lts",
+      "type" : "library"
+    },
+    {
+      "name" : "losetup",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/losetup",
+      "type" : "library"
+    },
+    {
+      "name" : "lsblk",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/lsblk",
+      "type" : "library"
+    },
+    {
+      "name" : "mdadm",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/mdadm",
+      "type" : "library"
+    },
+    {
+      "name" : "mkinitfs",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/mkinitfs",
+      "type" : "library"
+    },
+    {
+      "name" : "monitoring-plugins",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/monitoring-plugins",
+      "type" : "library"
+    },
+    {
+      "name" : "mount",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/mount",
+      "type" : "library"
+    },
+    {
+      "name" : "open-iscsi",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/open-iscsi",
+      "type" : "library"
+    },
+    {
+      "name" : "openrc",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/openrc",
+      "type" : "library"
+    },
+    {
+      "name" : "openssh",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/openssh",
+      "type" : "library"
+    },
+    {
+      "name" : "openssl",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/openssl",
+      "type" : "library"
+    },
+    {
+      "name" : "partx",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/partx",
+      "type" : "library"
+    },
+    {
+      "name" : "perl",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/perl",
+      "type" : "library"
+    },
+    {
+      "name" : "perl-io-socket-ssl",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/perl-io-socket-ssl",
+      "type" : "library"
+    },
+    {
+      "name" : "perl-json",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/perl-json",
+      "type" : "library"
+    },
+    {
+      "name" : "py3-rtslib",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/py3-rtslib",
+      "type" : "library"
+    },
+    {
+      "name" : "qemu-edk2-i386-vars",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/qemu-edk2-i386-vars",
+      "type" : "library"
+    },
+    {
+      "name" : "qemu-img",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/qemu-img",
+      "type" : "library"
+    },
+    {
+      "name" : "qemu-system-x86_64",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/qemu-system-x86_64",
+      "type" : "library"
+    },
+    {
+      "name" : "sed",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/sed",
+      "type" : "library"
+    },
+    {
+      "name" : "setpriv",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/setpriv",
+      "type" : "library"
+    },
+    {
+      "name" : "sfdisk",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/sfdisk",
+      "type" : "library"
+    },
+    {
+      "name" : "shadow",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/shadow",
+      "type" : "library"
+    },
+    {
+      "name" : "smartmontools",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/smartmontools",
+      "type" : "library"
+    },
+    {
+      "name" : "ssl_client",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/ssl_client",
+      "type" : "library"
+    },
+    {
+      "name" : "sudo",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/sudo",
+      "type" : "library"
+    },
+    {
+      "name" : "targetcli",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/targetcli",
+      "type" : "library"
+    },
+    {
+      "name" : "tcpdump",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/tcpdump",
+      "type" : "library"
+    },
+    {
+      "name" : "umount",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/umount",
+      "type" : "library"
+    },
+    {
+      "name" : "util-linux-misc",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/util-linux-misc",
+      "type" : "library"
+    },
+    {
+      "name" : "wipefs",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/wipefs",
+      "type" : "library"
+    },
+    {
+      "name" : "xxd",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/xxd",
+      "type" : "library"
+    },
+    {
+      "name" : "zfs",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/zfs",
+      "type" : "library"
+    },
+    {
+      "name" : "zfs-lts",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/zfs-lts",
+      "type" : "library"
+    },
+    {
+      "name" : "zfs-udev",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        }
+      ],
+      "purl" : "pkg:apk/alpine/zfs-udev",
+      "type" : "library"
+    },
+    {
+      "name" : "apparmor-parser",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "apparmor-parser-4.1.7"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/apparmor-parser@4.1.7?repository=nixos-starter",
+      "type" : "library",
+      "version" : "4.1.7"
+    },
+    {
+      "name" : "apparmor-profiles",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "apparmor-profiles-4.1.7"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/apparmor-profiles@4.1.7?repository=nixos-starter",
+      "type" : "library",
+      "version" : "4.1.7"
+    },
+    {
+      "name" : "ctrl-exec-agent",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        },
+        {
+          "name" : "hps:local",
+          "value" : "built elsewhere, added with hps-starter add-local"
+        }
+      ],
+      "purl" : "pkg:generic/ctrl-exec-agent?repository=alpine-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "ctrl-exec-agent",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "ctrl-exec-agent-0.14.7"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/ctrl-exec-agent@0.14.7?repository=nixos-starter",
+      "type" : "library",
+      "version" : "0.14.7"
+    },
+    {
+      "name" : "hps-nagios-plugins",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        },
+        {
+          "name" : "hps:local",
+          "value" : "built elsewhere, added with hps-starter add-local"
+        }
+      ],
+      "purl" : "pkg:generic/hps-nagios-plugins?repository=alpine-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "hps-nagios-plugins",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "hps-nagios-plugins"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/hps-nagios-plugins?repository=nixos-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "jq",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "jq-1.8.2-bin"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/jq@1.8.2?repository=nixos-starter",
+      "type" : "library",
+      "version" : "1.8.2"
+    },
+    {
+      "name" : "libvirt-apparmor",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        },
+        {
+          "name" : "hps:local",
+          "value" : "built elsewhere, added with hps-starter add-local"
+        }
+      ],
+      "purl" : "pkg:generic/libvirt-apparmor?repository=alpine-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "libvirt",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-path",
+          "value" : "resolved by hps-starter sync from the release"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/libvirt?repository=nixos-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "mdadm",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-path",
+          "value" : "resolved by hps-starter sync from the release"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/mdadm?repository=nixos-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "nagios-check",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        },
+        {
+          "name" : "hps:local",
+          "value" : "built elsewhere, added with hps-starter add-local"
+        }
+      ],
+      "purl" : "pkg:generic/nagios-check?repository=alpine-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "nagios-check",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "nagios-check"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/nagios-check?repository=nixos-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "om3",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/alpine.packages"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "alpine-starter"
+        },
+        {
+          "name" : "hps:local",
+          "value" : "built elsewhere, added with hps-starter add-local"
+        }
+      ],
+      "purl" : "pkg:generic/om3?repository=alpine-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "om3",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "om3-3.0.0-rc62"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/om3@3.0.0-rc62?repository=nixos-starter",
+      "type" : "library",
+      "version" : "3.0.0-rc62"
+    },
+    {
+      "name" : "open-iscsi",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-path",
+          "value" : "resolved by hps-starter sync from the release"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/open-iscsi?repository=nixos-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "qemu-headless",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "qemu-host-cpu-only-headless-10.2.4"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/qemu-headless@10.2.4?repository=nixos-starter",
+      "type" : "library",
+      "version" : "10.2.4"
+    },
+    {
+      "name" : "smartmontools",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "smartmontools-7.5"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/smartmontools@7.5?repository=nixos-starter",
+      "type" : "library",
+      "version" : "7.5"
+    },
+    {
+      "name" : "targetcli-fb",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-path",
+          "value" : "resolved by hps-starter sync from the release"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/targetcli-fb?repository=nixos-starter",
+      "type" : "library"
+    },
+    {
+      "name" : "tcpdump",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "tcpdump-4.99.6"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/tcpdump@4.99.6?repository=nixos-starter",
+      "type" : "library",
+      "version" : "4.99.6"
+    },
+    {
+      "name" : "xxd",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-name",
+          "value" : "xxd-tinyxxd-1.3.15"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/xxd@1.3.15?repository=nixos-starter",
+      "type" : "library",
+      "version" : "1.3.15"
+    },
+    {
+      "name" : "nixpkgs",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "flake.lock"
+        },
+        {
+          "name" : "hps:flake-input",
+          "value" : "nixpkgs"
+        },
+        {
+          "name" : "hps:rev",
+          "value" : "ac588ef1c914865dad517b337ea0eb9694a4021c"
+        }
+      ],
+      "purl" : "pkg:github/NixOS/nixpkgs@ac588ef1c914865dad517b337ea0eb9694a4021c",
+      "type" : "library",
+      "version" : "nixos-26.05"
+    },
+    {
+      "name" : "ctrl-exec-plugins",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "flake.lock"
+        },
+        {
+          "name" : "hps:flake-input",
+          "value" : "ctrl-exec-plugins"
+        },
+        {
+          "name" : "hps:rev",
+          "value" : "b30aafeb774990afef709f9c48a033d43951d2d9"
+        }
+      ],
+      "purl" : "pkg:github/OpenDigitalCC/ctrl-exec-plugins@b30aafeb774990afef709f9c48a033d43951d2d9",
+      "type" : "library",
+      "version" : "v0.3.11"
+    },
+    {
+      "name" : "ctrl-exec",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "flake.lock"
+        },
+        {
+          "name" : "hps:flake-input",
+          "value" : "ctrl-exec"
+        },
+        {
+          "name" : "hps:rev",
+          "value" : "3d307e6246a30834505572ea28fe3a1e9a368716"
+        }
+      ],
+      "purl" : "pkg:github/OpenDigitalCC/ctrl-exec@3d307e6246a30834505572ea28fe3a1e9a368716",
+      "type" : "library",
+      "version" : "3d307e6246a3"
+    },
+    {
+      "name" : "om3",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "flake.lock"
+        },
+        {
+          "name" : "hps:flake-input",
+          "value" : "om3-src"
+        },
+        {
+          "name" : "hps:rev",
+          "value" : "e29c763a7fdd45b4259e344479fb16285ce0d7f3"
+        }
+      ],
+      "purl" : "pkg:github/opensvc/om3@e29c763a7fdd45b4259e344479fb16285ce0d7f3",
+      "type" : "library",
+      "version" : "v3.0.0-rc62"
+    }
+  ],
+  "metadata" : {
+    "component" : {
+      "description" : "Host Provisioning Service - bash and Perl PXE/DHCP/TFTP/HTTP provisioning platform",
+      "licenses" : [
+        {
+          "license" : {
+            "id" : "AGPL-3.0-or-later"
           }
         }
-      ]
+      ],
+      "name" : "hps-system",
+      "type" : "application"
     },
-    "properties": [
+    "properties" : [
       {
-        "name": "hps:versioning",
-        "value": "Component versions track the debian:trixie-slim base image suite and are resolved at build time (no pinning); CVE scans should resolve against the trixie suite. See rules/release-workflow.md SBOM dependency rule."
-      },
-      {
-        "name": "hps:nixos-versioning",
-        "value": "NixOS node components are taken from nixpkgs branch nixos-26.05 as locked at build time (the builder writes the nixpkgs revision into each image boot.json and the pin name). flake.lock is not yet committed; CVE scans resolve against the pinned nixpkgs revision of the served pin, not a version recorded here."
-      },
-      {
-        "name": "hps:scope-phase-1",
-        "value": "Phase 1 close-out (2026-11-09): adds chrony on the IPS and the NixOS node/audit image component set. Compute components (libvirt, QEMU, OVMF) and storage services beyond ZFS userland are not yet in the images and are not listed."
+        "name" : "hps:scope",
+        "value" : "This file is generated by scripts/sbom-generate from the files this repository holds: flake.lock, lib/starter/nixos.packages and lib/starter/alpine.packages. Regenerate with: scripts/sbom-generate > sbom.json. Not covered: the IPS image's Debian packages (the Dockerfile of hps-container, another repository), the packages the NixOS modules take from nixpkgs (known only after a Nix build), the hps-browser add-on, and CVE data. Versions are those the starter lists and flake.lock record."
       }
     ]
   },
-  "components": [
-    {
-      "type": "library",
-      "name": "bash",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/bash",
-      "description": "Command interpreter - the language HPS is written in; also present on Alpine/BusyBox nodes as pkg:apk/alpine/bash"
-    },
-    {
-      "type": "library",
-      "name": "jq",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/jq",
-      "description": "JSON processor - registry read/write and the API request/response path"
-    },
-    {
-      "type": "application",
-      "name": "dnsmasq",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/dnsmasq",
-      "description": "DHCP, TFTP and DNS server for PXE boot and cluster addressing"
-    },
-    {
-      "type": "application",
-      "name": "nginx",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/nginx",
-      "description": "HTTP server fronting the CGI boot manager, the JSON API, and the distro/package repositories"
-    },
-    {
-      "type": "application",
-      "name": "fcgiwrap",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/fcgiwrap",
-      "description": "FastCGI wrapper executing the bash CGI endpoints"
-    },
-    {
-      "type": "application",
-      "name": "spawn-fcgi",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/spawn-fcgi",
-      "description": "Spawns the fcgiwrap worker pool"
-    },
-    {
-      "type": "application",
-      "name": "supervisor",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/supervisor",
-      "description": "Process supervisor managing the IPS service set"
-    },
-    {
-      "type": "application",
-      "name": "rsyslog",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/rsyslog",
-      "description": "Logging sink for HPS and cluster nodes: receives UDP/TCP 514 and /dev/log, files under hps-log (docs/LOGGING.md)"
-    },
-    {
-      "type": "application",
-      "name": "tftpd-hpa",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/tftpd-hpa",
-      "description": "TFTP daemon package present in the image (TFTP is served by dnsmasq at runtime)"
-    },
-    {
-      "type": "application",
-      "name": "ipxe",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/ipxe",
-      "description": "iPXE boot firmware images chainloaded during PXE boot"
-    },
-    {
-      "type": "application",
-      "name": "createrepo-c",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/createrepo-c",
-      "description": "Builds RPM repository metadata for Rocky node package serving"
-    },
-    {
-      "type": "application",
-      "name": "libarchive-tools",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/libarchive-tools",
-      "description": "bsdtar and archive utilities for distro/image handling"
-    },
-    {
-      "type": "application",
-      "name": "curl",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/curl",
-      "description": "HTTP client used by node-side API calls and downloads"
-    },
-    {
-      "type": "application",
-      "name": "rsync",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/rsync",
-      "description": "Repository and resource synchronisation"
-    },
-    {
-      "type": "application",
-      "name": "wget",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/wget",
-      "description": "Distro/package mirror downloads"
-    },
-    {
-      "type": "application",
-      "name": "gpg",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/gpg",
-      "description": "Signature verification for downloaded packages/repositories"
-    },
-    {
-      "type": "application",
-      "name": "openssl",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/openssl",
-      "description": "TLS toolkit; underpins the ctrl-exec dispatcher CA and mTLS"
-    },
-    {
-      "type": "library",
-      "name": "perl",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/perl",
-      "description": "Runtime for the ctrl-exec dispatcher hosted on the IPS and for the HPS controller code (lib/perl/HPS, bin/hps-onboard)"
-    },
-    {
-      "type": "library",
-      "name": "libwww-perl",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/libwww-perl",
-      "description": "ctrl-exec dispatcher HTTP client dependency"
-    },
-    {
-      "type": "library",
-      "name": "liblwp-protocol-https-perl",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/liblwp-protocol-https-perl",
-      "description": "ctrl-exec dispatcher HTTPS transport dependency"
-    },
-    {
-      "type": "library",
-      "name": "libio-socket-ssl-perl",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/libio-socket-ssl-perl",
-      "description": "ctrl-exec mTLS socket dependency"
-    },
-    {
-      "type": "library",
-      "name": "libjson-perl",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/libjson-perl",
-      "description": "ctrl-exec JSON dependency"
-    },
-    {
-      "type": "application",
-      "name": "ctrl-exec",
-      "version": "0.14.4",
-      "purl": "pkg:generic/opendigital/ctrl-exec@0.14.4",
-      "description": "mTLS remote execution: dispatcher on the IPS (tarball from hps-resources/packages), agent on Alpine nodes (tarball) and on NixOS nodes (nixosModules.ctrl-exec-agent with the privileged executor); the node setup/exec mechanism (docs/adr/0001, 0002, 0003)"
-    },
-    {
-      "type": "application",
-      "name": "opensvc",
-      "version": "3",
-      "purl": "pkg:generic/opensvc/opensvc@3",
-      "description": "Cluster service/VM availability management retained for durable services and VM HA (iscsi-manager, heartbeat, labels)"
-    },
-    {
-      "type": "operating-system",
-      "name": "debian",
-      "version": "trixie-slim",
-      "purl": "pkg:deb/debian/base?distro=trixie",
-      "description": "Base image for the IPS container"
-    },
-    {
-      "type": "application",
-      "name": "chrony",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/chrony",
-      "description": "NTP server on the IPS: serves the cluster network, local stratum 10, optional upstream (create-config-chrony.sh); the enforced node time source"
-    },
-    {
-      "type": "library",
-      "name": "perl-modules-5.40",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/perl-modules-5.40",
-      "description": "Perl core modules used by HPS::Registry, HPS::Onboard and the tests: JSON::PP, Fcntl, File::Temp, File::Path, Test::More (core only, no CPAN)"
-    },
-    {
-      "type": "application",
-      "name": "git",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/git",
-      "description": "Present in the IPS image (Dockerfile); used for repository handling inside the container"
-    },
-    {
-      "type": "application",
-      "name": "ipcalc",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/ipcalc",
-      "description": "Network arithmetic helper in the IPS image"
-    },
-    {
-      "type": "application",
-      "name": "tcpdump",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/tcpdump",
-      "description": "Diagnostic packet capture in the IPS image"
-    },
-    {
-      "type": "application",
-      "name": "iputils-ping",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/iputils-ping",
-      "description": "Diagnostic ping in the IPS image"
-    },
-    {
-      "type": "data",
-      "name": "ca-certificates",
-      "version": "trixie",
-      "purl": "pkg:deb/debian/ca-certificates",
-      "description": "CA trust store for the IPS image HTTPS clients"
-    },
-    {
-      "type": "operating-system",
-      "name": "nixos",
-      "version": "26.05",
-      "purl": "pkg:generic/nixos/nixos@26.05",
-      "description": "Node and audit operating system, netbooted into RAM; built by nix/build.sh from flake.nix (nixpkgs nixos-26.05)"
-    },
-    {
-      "type": "application",
-      "name": "nix",
-      "version": "builder-image",
-      "purl": "pkg:docker/nixos/nix",
-      "description": "Build-time only: the nixos/nix container that builds the netboot images (lab/builder); not shipped in any image"
-    },
-    {
-      "type": "library",
-      "name": "systemd",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/systemd@nixos-26.05",
-      "description": "Node init, systemd-networkd (DHCP on the boot NIC only), systemd-timesyncd (time from the IPS), systemd-resolved, journald forwarding to rsyslog"
-    },
-    {
-      "type": "library",
-      "name": "rsyslog",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/rsyslog@nixos-26.05",
-      "description": "Node syslog forwarder to the IPS on TCP 514, target written at boot by hps-log-target"
-    },
-    {
-      "type": "library",
-      "name": "zfs",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/zfs@nixos-26.05",
-      "description": "ZFS userland and kernel module (boot.supportedFilesystems = zfs) for pool inspection and, in phase 2, storage; CDDL, see DOCUMENTATION/195-Governance/LEGAL_ISSUES.md"
-    },
-    {
-      "type": "library",
-      "name": "bash",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/bash@nixos-26.05",
-      "description": "Shell for all node scripts (shebang /usr/bin/env bash)"
-    },
-    {
-      "type": "library",
-      "name": "coreutils",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/coreutils@nixos-26.05",
-      "description": "Node script runtime"
-    },
-    {
-      "type": "library",
-      "name": "curl",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/curl@nixos-26.05",
-      "description": "Node-side API calls to the IPS (audit POST, bundle fetch)"
-    },
-    {
-      "type": "library",
-      "name": "jq",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/jq@nixos-26.05",
-      "description": "JSON handling in the audit and pairing scripts"
-    },
-    {
-      "type": "library",
-      "name": "iproute2",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/iproute2@nixos-26.05",
-      "description": "ip(8) for network facts and boot-NIC discovery"
-    },
-    {
-      "type": "library",
-      "name": "gawk",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/gawk@nixos-26.05",
-      "description": "Text processing in node scripts"
-    },
-    {
-      "type": "library",
-      "name": "gnutar",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/gnutar@nixos-26.05",
-      "description": "Bundle extraction on nodes"
-    },
-    {
-      "type": "library",
-      "name": "findutils",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/findutils@nixos-26.05",
-      "description": "Node script runtime"
-    },
-    {
-      "type": "library",
-      "name": "gnugrep",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/gnugrep@nixos-26.05",
-      "description": "Node script runtime"
-    },
-    {
-      "type": "library",
-      "name": "procps",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/procps@nixos-26.05",
-      "description": "Node script runtime"
-    },
-    {
-      "type": "library",
-      "name": "util-linux",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/util-linux@nixos-26.05",
-      "description": "lsblk, dmesg, hostnamectl-adjacent tools used by the audit"
-    },
-    {
-      "type": "library",
-      "name": "pciutils",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/pciutils@nixos-26.05",
-      "description": "lspci for the audit"
-    },
-    {
-      "type": "library",
-      "name": "usbutils",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/usbutils@nixos-26.05",
-      "description": "lsusb for the audit"
-    },
-    {
-      "type": "library",
-      "name": "smartmontools",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/smartmontools@nixos-26.05",
-      "description": "SMART data in the audit and disk scripts"
-    },
-    {
-      "type": "library",
-      "name": "numactl",
-      "version": "nixos-26.05",
-      "purl": "pkg:generic/nixpkgs/numactl@nixos-26.05",
-      "description": "NUMA topology in the audit"
-    }
-  ]
+  "specVersion" : "1.6",
+  "version" : 3
 }
