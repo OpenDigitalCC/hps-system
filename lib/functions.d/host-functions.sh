@@ -1415,6 +1415,31 @@ host_log_message_normalise() {
 }
 
 #===============================================================================
+# log_from_host <mac> <function> <message> [level]
+# ------------------------------------------------
+# One log line for a message a host sent through the JSON API (action log_message in
+# http/api/api.sh; the legacy boot_manager.sh cmd=log_message does the same inline). It
+# was called there from the first version of api.sh and never defined, so the action
+# stopped the handler. The three texts are untrusted and go through
+# host_log_message_normalise first, so none of them can start a log line of its own.
+# The line is "[<mac>] [<function>] <message>" at level info, or error, warn or debug
+# when <level> says err|error, warn|warning or debug. Prints nothing; returns 0.
+#===============================================================================
+log_from_host() {
+  local mac fn msg lvl=info
+  mac="$(host_log_message_normalise "${1:-unknown}" 17)"
+  fn="$(host_log_message_normalise "${2:-unknown}" 40)"
+  msg="$(host_log_message_normalise "${3:-}")"
+  case "${4:-}" in
+    err | error) lvl=error ;;
+    warn | warning) lvl=warn ;;
+    debug) lvl=debug ;;
+  esac
+  hps_log "$lvl" "[${mac:-unknown}] [${fn:-unknown}] ${msg}"
+  return 0
+}
+
+#===============================================================================
 # host_progress_normalise
 # -----------------------
 # Validate a boot progress report and print the stored form, one JSON object on

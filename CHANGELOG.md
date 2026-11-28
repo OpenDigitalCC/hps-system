@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## API: the log_message action defines the function it calls (2026-11-28)
+
+- **Fixed** `http/api/api.sh`: the action `log_message` called `log_from_host`, which no file defined (it has been so since the
+  first version of `api.sh`, commit `d0eb964`), so every such request stopped the handler. The action is reachable (lighttpd
+  serves `/api/api.sh`, and `n_remote_log` of the legacy `n_api_client.sh` posts to it), and the same request on
+  `boot_manager.sh` (`cmd=log_message`) is the live path, so the function is defined, not the action removed.
+  `log_from_host <mac> <function> <message> [level]` is in `lib/functions.d/host-functions.sh`: the three texts go through
+  `host_log_message_normalise` (a line break, `%` or `\` cannot start a log line of its own), and one line
+  `[<mac>] [<function>] <message>` is written through `hps_log` at info, or error, warn or debug. The action's reply is
+  unchanged. No registry write is involved.
+
 ## Documents: QUICKREF lists hps-workload report and autostart (2026-11-28)
 
 - **Fixed** `docs/QUICKREF.md`: the two verbs were in the usage text and in `docs/WORKLOADS.md` and missing from the quick
