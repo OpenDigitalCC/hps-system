@@ -50,7 +50,8 @@ sub keys_of { my ($f) = @_; return { map { $_ => $f->{reg}->host_get($mac, $_) }
     is($k->{storage_fsync_max_ms}, '2.30', 'fsync max: the highest of the disks');
     is($k->{storage_pool_write_mbps}, 330, 'pool write from the zvol test');
     is($k->{storage_measured_at}, '2027-01-15T08:00:00Z', 'measured_at is ISO UTC from the clock');
-    is(scalar(keys %$k), 6, 'six figures, nothing else');
+    is($k->{storage_pool_write_method}, 'random-direct', 'a node script that names no method: the figure is marked as made without the flush');
+    is(scalar(keys %$k), 7, 'six figures and the method, nothing else');
     for my $key (@HPS::Storage::IO_KEYS) {
         ok(HPS::Registry::Keys::lookup('host', $key), "$key is in the key catalogue");
     }
@@ -85,7 +86,7 @@ sub keys_of { my ($f) = @_; return { map { $_ => $f->{reg}->host_get($mac, $_) }
     my $f = fresh(ce => { out => { 'storage-io-measure' => "+ dd if=x\nIOPOOL lab fast 0.1 0.2\nIOREAD d1 -4\nIOPOOL lab 77 0.10 0.90\nIOPOOL lab 99\n" } });
     $f->{st}->run('measure');
     is_deeply(keys_of($f), { storage_pool_write_mbps => 77, storage_fsync_ms => '0.10', storage_fsync_max_ms => '0.90',
-        storage_measured_at => '2027-01-15T08:00:00Z' }, 'only the well-formed IOPOOL line counts');
+        storage_pool_write_method => 'random-direct', storage_measured_at => '2027-01-15T08:00:00Z' }, 'only the well-formed IOPOOL line counts');
 }
 
 # --- measure on a host whose pool exists
@@ -101,6 +102,21 @@ sub keys_of { my ($f) = @_; return { map { $_ => $f->{reg}->host_get($mac, $_) }
     is($k->{storage_fsync_ms}, '0.80', 'no raw figure held: the zvol fsync fills the keys');
     ok(!exists $k->{storage_write_mbps}, 'no raw write figure invented');
     is_deeply($r->{io}, $k, 'the result carries the figures');
+}
+# --- the method and this run's figures
+{
+    my $f = fresh(ce => { out => { 'storage-io-measure' => "IOREAD d1 600\n${pool_out}IOMETHOD random-fsync\n" } });
+    $f->{reg}->host_set($mac, $_->[0], $_->[1]) for [ storage_fsync_ms => '0.30' ], [ storage_fsync_max_ms => '1.00' ], [ storage_write_mbps => 480 ], [ storage_pool_write_method => 'random-direct' ];
+    my $r = $f->{st}->run('measure');
+    is($f->{reg}->host_get($mac, 'storage_pool_write_method'), 'random-fsync', 'the method the node script names replaces the earlier one');
+    is_deeply($r->{run_io}, { storage_read_mbps => 600, storage_pool_write_mbps => 330, storage_pool_write_method => 'random-fsync',
+        zvol_fsync_ms => '0.80', zvol_fsync_max_ms => '3.10' }, 'the result carries this run\'s figures, none of the held ones');
+    is($r->{io}{storage_fsync_ms}, '0.30', 'the held raw fsync figure is still in io, apart from the run');
+}
+{
+    my $f = fresh(ce => { out => { 'storage-io-measure' => "${pool_out}IOMETHOD not a method!\n" } });
+    $f->{st}->run('measure');
+    is($f->{reg}->host_get($mac, 'storage_pool_write_method'), 'random-direct', 'a malformed method line is ignored');
 }
 {
     my $f = fresh();

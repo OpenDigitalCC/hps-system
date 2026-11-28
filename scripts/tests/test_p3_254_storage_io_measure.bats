@@ -134,7 +134,8 @@ teardown() {
   [[ "${lines[0]}" =~ ^IOREAD\ ata-TESTDISK-1\ [0-9]+$ ]]
   [ "${lines[1]}" = "IOPOLICY lab sync=standard logbias=latency" ]
   [[ "${lines[2]}" =~ ^IOPOOL\ lab\ [0-9]+\ [0-9]+\.[0-9]{2}\ [0-9]+\.[0-9]{2}$ ]]
-  [ "${#lines[@]}" -eq 3 ]
+  [ "${lines[3]}" = "IOMETHOD random-fsync" ]
+  [ "${#lines[@]}" -eq 4 ]
   grep -qxF "zfs create -V 1024M $DS" "$SHIM_LOG"
   grep -qxF "zfs destroy $DS" "$SHIM_LOG"
   ! grep -qxF "$DS" "$STATE/datasets"
@@ -147,7 +148,7 @@ teardown() {
   [ "$status" -eq 0 ]
   grep -qE "^dd if=$HPS_DEV/disk/by-id/$DISK of=/dev/null bs=4M count=1 iflag=direct" "$SHIM_LOG"
   grep -qE '^dd if=/dev/urandom of=.*/hps-io-measure\.[0-9]+ bs=1M count=4' "$SHIM_LOG"
-  grep -qE "^dd if=.*hps-io-measure.* of=$HPS_DEV/zvol/$DS bs=4M count=1 oflag=direct" "$SHIM_LOG"
+  grep -qE "^dd if=.*hps-io-measure.* of=$HPS_DEV/zvol/$DS bs=4M count=1 oflag=direct conv=notrunc,fsync" "$SHIM_LOG"
   [ "$(grep -c 'bs=4096 count=1 .*oflag=direct,dsync' "$SHIM_LOG")" -eq 5 ]
 }
 
@@ -155,6 +156,19 @@ teardown() {
   run --separate-stderr bash "$SCRIPT" lab
   [ "$status" -eq 0 ]
   run ! grep -E '^dd if=/dev/zero' "$SHIM_LOG"
+}
+
+@test "the data is prepared in RAM before the zvol is made and the clock starts; the write is flushed before it stops" {
+  run --separate-stderr bash "$SCRIPT" lab
+  [ "$status" -eq 0 ]
+  local gen mk wr
+  gen="$(grep -n '^dd if=/dev/urandom' "$SHIM_LOG" | head -1 | cut -d: -f1)"
+  mk="$(grep -n '^zfs create' "$SHIM_LOG" | head -1 | cut -d: -f1)"
+  wr="$(grep -n "of=$HPS_DEV/zvol/$DS bs=4M" "$SHIM_LOG" | head -1 | cut -d: -f1)"
+  [ -n "$gen" ] && [ "$gen" -lt "$mk" ] && [ "$mk" -lt "$wr" ]
+  grep -E "of=$HPS_DEV/zvol/$DS bs=4M" "$SHIM_LOG" | grep -q 'conv=notrunc,fsync'
+  # the flush belongs to the 4 MiB write only: the 4 KiB synchronous writes keep dsync
+  [ "$(grep -c 'bs=4096.*fsync' "$SHIM_LOG")" -eq 0 ]
 }
 
 @test "a failing write still destroys the zvol, exits 1, prints no IOPOOL" {

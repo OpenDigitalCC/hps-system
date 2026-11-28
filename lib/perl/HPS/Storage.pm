@@ -43,7 +43,7 @@ my $DISK_RE = qr{^(?:/dev/disk/by-id/)?[A-Za-z0-9][A-Za-z0-9_.:+-]*$};
 my $VDEV_RE = qr{^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}$};
 my $KEY     = 'enc';    # the keysafe name of <pool>/enc's key
 # The I/O figures a measurement records (docs/REGISTRY-KEYS.md).
-our @IO_KEYS = qw(storage_read_mbps storage_write_mbps storage_fsync_ms storage_fsync_max_ms storage_pool_write_mbps storage_measured_at);
+our @IO_KEYS = qw(storage_read_mbps storage_write_mbps storage_fsync_ms storage_fsync_max_ms storage_pool_write_mbps storage_pool_write_method storage_measured_at);
 
 my %OPS = (
     'up' => '_steps_up', 'down' => '_steps_down', 'create' => '_steps_create',
@@ -435,7 +435,7 @@ my %MEASURE_NUM = (mbps => qr/^[0-9]+\z/, ms => qr/^[0-9]+(?:\.[0-9]+)?\z/);
 # held. Lines that do not parse are ignored.
 sub _record_io ($self, $stdout, $from) {
     my (@read, @write, @p50, @max, @pool);
-    my ($pw, $pp50, $pmax);
+    my ($pw, $pp50, $pmax, $method);
     for my $line (split /\n/, ($stdout // '')) {
         my @f = split ' ', $line;
         if (($f[0] // '') eq 'IODISK') {
@@ -450,6 +450,9 @@ sub _record_io ($self, $stdout, $from) {
             next unless @f == 5 && $f[2] =~ $MEASURE_NUM{mbps} && $f[3] =~ $MEASURE_NUM{ms} && $f[4] =~ $MEASURE_NUM{ms};
             ($pw, $pp50, $pmax) = @f[ 2, 3, 4 ];
         }
+        elsif (($f[0] // '') eq 'IOMETHOD') {
+            $method = $f[1] if @f == 2 && $f[1] =~ /^[a-z][a-z0-9-]{0,31}\z/;
+        }
     }
     my $min = sub { my ($m) = sort { $a <=> $b } @_; $m };
     my $maxf = sub { my ($m) = sort { $b <=> $a } @_; $m };
@@ -463,12 +466,18 @@ sub _record_io ($self, $stdout, $from) {
     }
     if (defined $pw) {
         $set{storage_pool_write_mbps} = $pw;
+        # a node script that names no method is one from before the flush was added
+        $set{storage_pool_write_method} = $method // 'random-direct';
         if (!@write && !$self->{registry}->host_exists($self->{mac}, 'storage_fsync_ms')) {
             $set{storage_fsync_ms} = $pp50;
             $set{storage_fsync_max_ms} = $pmax;
         }
     }
     return 0 unless %set;
+    # this run's own figures, for the summary of a measure (the registry also holds figures of other runs)
+    $self->{run_io} = { (@read ? (storage_read_mbps => $min->(@read)) : ()),
+        (defined $pw ? (storage_pool_write_mbps => $pw, storage_pool_write_method => $set{storage_pool_write_method},
+            zvol_fsync_ms => $pp50, zvol_fsync_max_ms => $pmax) : ()) };
     $self->_set($_, $set{$_}) for sort keys %set;
     $self->_set('storage_measured_at', strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($self->{now}->())));
     $self->_log('info', "recorded the I/O figures of host $self->{mac} (" . join(', ', map {"$_=$set{$_}"} sort keys %set) . ')');
@@ -611,7 +620,8 @@ sub run ($self, $op, %a) {
     $self->_post($op, $pool, \@results);
     $self->_record($op, 1, undef, 0);
     return { op => $op, mac => $self->{mac}, pool => $pool, ok => 1, steps => \@results,
-        ($op eq 'status' || $op eq 'measure' ? (io => $self->io_budget($self->{registry}, $self->{mac})) : ()) };
+        ($op eq 'status' || $op eq 'measure' ? (io => $self->io_budget($self->{registry}, $self->{mac})) : ()),
+        ($op eq 'measure' && $self->{run_io} ? (run_io => $self->{run_io}) : ()) };
 }
 
 #--- forget-key --------------------------------------------------------------------------

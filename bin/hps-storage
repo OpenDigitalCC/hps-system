@@ -94,6 +94,23 @@ sub render_io {
         . '  pool (zvol) write ' . $v->('storage_pool_write_mbps') . " MiB/s\n";
 }
 
+# The summary of a measure run: the figures of this run only. Figures held from an earlier run (the
+# raw disks of the create) are named as such, never mixed in with these.
+sub render_run_io {
+    my ($run, $io) = @_;
+    my $v = sub { defined $_[0] ? $_[0] : '-' };
+    my $out = 'I/O measured now (pool write method ' . $v->($run->{storage_pool_write_method}) . "):\n"
+        . '  disk read ' . $v->($run->{storage_read_mbps}) . " MiB/s\n"
+        . '  pool (zvol) write ' . $v->($run->{storage_pool_write_mbps}) . " MiB/s\n"
+        . '  zvol fsync p50 ' . $v->($run->{zvol_fsync_ms}) . ' ms, max ' . $v->($run->{zvol_fsync_max_ms}) . " ms\n";
+    if (ref $io eq 'HASH' && defined $io->{storage_write_mbps}) {
+        $out .= "Held from the create (raw disks, " . $v->($io->{storage_measured_at}) . "; not measured again):\n"
+            . '  disk write ' . $io->{storage_write_mbps} . ' MiB/s, fsync p50 ' . $v->($io->{storage_fsync_ms})
+            . ' ms, max ' . $v->($io->{storage_fsync_max_ms}) . " ms\n";
+    }
+    return $out;
+}
+
 sub render_run {
     my ($r) = @_;
     my $out = '';
@@ -101,7 +118,8 @@ sub render_run {
         $out .= "== $s->{n}. $s->{script}" . join('', map {" $_"} @{ $s->{args} }) . " (exit $s->{rc})\n";
         $out .= $s->{stdout} . ($s->{stdout} =~ /\n\z/ || !length $s->{stdout} ? '' : "\n");
     }
-    $out .= render_io($r->{io}) if $r->{io};
+    if ($r->{run_io}) { $out .= render_run_io($r->{run_io}, $r->{io}) }
+    elsif ($r->{io}) { $out .= render_io($r->{io}) }
     return $out . "$r->{op} ok: host $r->{mac}, pool $r->{pool}\n";
 }
 

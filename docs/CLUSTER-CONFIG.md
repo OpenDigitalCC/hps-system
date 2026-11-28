@@ -344,12 +344,26 @@ What is measured, where, and the keys it lands in (`docs/REGISTRY-KEYS.md`):
   writes of 4 KiB with `oflag=direct,dsync`; then, with the pool up and
   `<pool>/enc` unlocked, `storage-io-measure` writes 256 MiB to a temporary
   1 GiB zvol `<pool>/enc/hps-measure` (it takes the sync and logbias of the
-  cluster keys above) and destroys it. A failed measurement is a warning; the
-  create stands.
+  cluster keys above) and destroys it. The 256 MiB are random and prepared in RAM
+  before the zvol is made, so the generation is not timed and no record repeats
+  for the pool's compression to remove; the write is flushed (`conv=fsync`)
+  before the clock stops, because a direct write to a zvol returns once ZFS
+  holds the data in memory. The host key `storage_pool_write_method` records
+  that (`random-fsync`). A failed measurement is a warning; the create stands.
 - **`hps-storage <host> measure`**, for a host whose pool exists: the zvol test
   and a read test of the pool's disks. Needs the pool up; refused while
   `<pool>/enc` is locked or `<pool>/enc/hps-measure` exists (an interrupted
-  run: `zfs destroy` it). `--dry-run` says what it would do.
+  run: `zfs destroy` it). `--dry-run` says what it would do. Its summary prints
+  this run's figures (disk read, pool write, the zvol's fsync median and
+  largest) under "I/O measured now", and the raw-disk write and fsync figures
+  held from the create apart from them, under "Held from the create".
+  `hps-storage <host> status` prints what the registry holds.
+- A host measured before 28 November 2026 holds a pool write figure made
+  without the flush (`storage_pool_write_method` `random-direct`, or the key is
+  absent): measured again it shows a lower figure. Limits that
+  `hps-workload define` derived from the old figure stay as they are; limits
+  derived for workloads defined afterwards follow the new one (fractions of it:
+  `tenant_write_fraction`, `image_write_fraction`).
 - Several disks: the lowest speed and the highest latency are kept (the pool is
   as slow as its slowest disk). The raw write and fsync figures of `create` are
   not overwritten by a later `measure` (a disk under a pool cannot be tested

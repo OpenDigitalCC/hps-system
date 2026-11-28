@@ -1118,6 +1118,13 @@ the derived figure is what a create uses; a definition defined before any
 measurement exists has no cap until it is replaced with `define --replace`
 (after a destroy) once the hosts are measured. `iops_max` is not derived.
 
+The pool write figure is measured with random data, flushed before the clock
+stops (`storage_pool_write_method` `random-fsync`). A host measured before
+28 November 2026 holds a higher figure, made without the flush; measured again
+it shows a lower one. Limits already stored in a definition do not change.
+Limits derived for workloads defined afterwards follow the figure held at that
+time.
+
 `hps-node resources <host>` prints the host's figures as an `IOBUDGET` line;
 `hps-storage <host> status` prints them in full.
 

@@ -17,9 +17,14 @@
 # 2. WRITE on the pool: a temporary zvol <pool>/enc/hps-measure (1 GiB; it
 #    takes the sync and logbias <pool>/enc holds, the cluster's policy),
 #    256 MiB of incompressible data (pre-generated from /dev/urandom into a
-#    tmpfs file) written with oflag=direct in 4 MiB blocks, then 20 x 4 KiB
-#    writes with oflag=direct,dsync timed one by one. The zvol is destroyed
-#    afterwards, also on failure or interrupt.
+#    tmpfs file before the clock starts: the generation is not timed; the 256
+#    MiB are all different, so no record repeats and the pool's compression
+#    finds nothing to remove) written with oflag=direct in 4 MiB blocks and
+#    flushed (conv=fsync) before the clock stops: a direct write to a zvol
+#    returns once ZFS holds the data in memory, so without the flush the figure
+#    is the speed of that buffer, not of the pool. Then 20 x 4 KiB writes with
+#    oflag=direct,dsync timed one by one (the same random file). The zvol is
+#    destroyed afterwards, also on failure or interrupt.
 # Nothing else is written. Overrides for tests: HPS_IO_MIB (data size, default
 # 256), HPS_IO_SYNC_COUNT (default 20), HPS_IO_TMP (tmpfs directory, default
 # /dev/shm), HPS_DEV (default /dev), HPS_IO_WAIT (seconds to wait for the zvol
@@ -29,6 +34,7 @@
 #   IOREAD <by-id> <MiB/s>                          one per pool disk
 #   IOPOLICY <pool> sync=<v> logbias=<v>
 #   IOPOOL <pool> <write MiB/s> <fsync p50 ms> <fsync max ms>
+#   IOMETHOD <method>                               how the IOPOOL write figure was made
 #
 # Exit: 0 measured, 2 usage, 3 refused (a bad name, the pool not imported, the
 # enc dataset locked, the temporary zvol already there, not enough room: the
@@ -47,6 +53,9 @@ ZVOL_MIB=1024
 TMPFILE=""
 DS=""
 CREATED=0
+# What produced the IOPOOL figure (registry key storage_pool_write_method): incompressible
+# random data, written direct, and flushed to the pool before the clock stops.
+WRITE_METHOD="random-fsync"
 
 log() {
   printf '[storage-io-measure] %s\n' "$*" >&2
@@ -196,13 +205,14 @@ measure_zvol() {
   log "zvol policy: $pol"
   printf 'IOPOLICY %s sync=%s logbias=%s\n' "$POOL" "${pol%% *}" "${pol##* }"
   t0=$(now_us)
-  run dd "if=$TMPFILE" "of=$dev" bs=4M "count=$((HPS_IO_MIB / 4))" oflag=direct conv=notrunc status=none
+  run dd "if=$TMPFILE" "of=$dev" bs=4M "count=$((HPS_IO_MIB / 4))" oflag=direct conv=notrunc,fsync status=none
   t1=$(now_us)
   local w
   w=$(mibs "$HPS_IO_MIB" $((t1 - t0)))
   fsync=$(fsync_probe "$dev") || { log "the synchronous write test failed"; exit 1; }
   read -r p50 mx <<< "$fsync"
   printf 'IOPOOL %s %s %s %s\n' "$POOL" "$w" "$p50" "$mx"
+  printf 'IOMETHOD %s\n' "$WRITE_METHOD"
 }
 
 main() {

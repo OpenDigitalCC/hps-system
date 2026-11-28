@@ -77,7 +77,10 @@ like($out, qr/create the zvol lab\/enc\/hps-measure \(1 GiB\).*destroy it\./, 's
 ($rc, $out) = cli($mac, 'measure');
 is($rc, 0, 'measure: 0');
 like($out, qr/storage-io-measure lab/, 'the call is shown');
-like($out, qr/I\/O budget/, 'the budget is printed');
+like($out, qr/I\/O measured now \(pool write method random-fsync\):\n  disk read 600 MiB\/s\n  pool \(zvol\) write 321 MiB\/s\n  zvol fsync p50 0\.50 ms, max 2\.50 ms\n/, 'the summary prints this run\'s figures');
+like($out, qr/Held from the create \(raw disks, [^)]*not measured again\):\n  disk write 450 MiB\/s, fsync p50 0\.40 ms, max 1\.00 ms\n/, 'the figures of the create are named as such');
+unlike($out, qr/I\/O budget/, 'the mixed budget block is not printed after a measure');
+is($f->{reg}->host_get($mac, 'storage_pool_write_method'), 'random-fsync', 'the method is recorded');
 ($rc, $out) = cli($mac, 'measure', 'lab');
 is($rc, 2, 'measure takes no further arguments');
 ($rc, $out) = cli($mac, 'measure', '--wipe');

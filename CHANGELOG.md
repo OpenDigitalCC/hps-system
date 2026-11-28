@@ -12,6 +12,26 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Storage: the pool write figure includes the flush (2026-11-28)
+
+- **Changed** the zvol write test of `storage-io-measure` (the pool figure `storage_pool_write_mbps`, set by `hps-storage create`
+  and `hps-storage <host> measure`): the 256 MiB write now ends with `conv=fsync`, so the clock stops after the data has been
+  flushed to the pool. The data was already 256 MiB of random data prepared in RAM beforehand (`/dev/urandom` into a tmpfs
+  file; the figure never used zeros, and the 256 MiB are all different, so the pool's compression has nothing to remove), so the
+  data is unchanged. What the 28 November comparison with a guest showed (a guest wrote zeros at 483 MiB/s and random data at
+  65 MiB/s with a flush) is a flush effect on top of the compression effect: a direct write to a zvol returns once ZFS holds
+  the data in memory, and the host figure of 262 MiB/s was taken without a flush. The 4 KiB synchronous writes were already
+  `dsync`.
+- **Added** the host key `storage_pool_write_method` (`random-fsync`; `random-direct` for a figure from a node script that does
+  not report a method) and the line `IOMETHOD <method>` of `storage-io-measure`. `docs/REGISTRY-KEYS.md` is regenerated.
+- **Fixed** the summary of `hps-storage <host> measure`: it printed the registry's figures, so a new pool write figure stood
+  beside the raw-disk write and fsync figures of the create. It now prints this run's figures (disk read, pool write, the zvol's
+  fsync median and largest) and the figures held from the create under their own heading.
+- A host measured again shows a lower pool write figure. Limits already in a definition are unchanged; limits that
+  `hps-workload define` derives for workloads defined afterwards (`tenant_write_fraction`, `image_write_fraction` of the figure)
+  follow the new figure. How `fill_limits` derives them is not changed (`docs/WORKLOADS.md`, `docs/CLUSTER-CONFIG.md`).
+- Not yet measured on a host; `hps-storage <host> measure` on sch-001 is the check.
+
 ## Starter: a spare port with no address yet never takes one (2026-11-28)
 
 - **Changed** the other-NICs step of the node bundle (`net_others_off` in the NixOS adapter): before it waits for the boot NIC
