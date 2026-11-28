@@ -470,6 +470,66 @@ _no_held() {
   printf '%s\n' "$out"
 }
 
+# _no_have <program>: the program is there (a seam for the tests)
+_no_have() { command -v "$1" > /dev/null 2>&1; }
+
+# _no_addrs <nic>: every global IPv4 address of the link, "a/n,b/m", "none", or "unknown" when
+# `ip` is missing or fails.
+_no_addrs() {
+  local out
+  _no_have ip || { echo unknown; return 0; }
+  out="$(ip -o -4 addr show dev "$1" scope global 2> /dev/null | awk '{ printf "%s%s", (n++ ? "," : ""), $4 }')" || out=unknown
+  printf '%s\n' "${out:-none}"
+}
+
+# _no_defaults: the IPv4 default routes, `ip -4 route show default`, one after the other joined by
+# "; " and without the word "default", or "none", or "unknown".
+_no_defaults() {
+  local out
+  _no_have ip || { echo unknown; return 0; }
+  out="$(ip -4 route show default 2> /dev/null | awk '{ sub(/^default /, ""); printf "%s%s", (n++ ? "; " : ""), $0 }')" || out=unknown
+  printf '%s\n' "${out:-none}"
+}
+
+# _no_resolver: "dns: <servers>; search: <domains>" as the node's resolver reports them: the
+# resolv.conf the libc reads (HPS_RESOLV_CONF in tests), where NetworkManager writes them on the
+# starter; when that names the local stub of systemd-resolved (127.0.0.53), resolvectl's lists
+# behind it. A file that cannot be read gives "unknown".
+_no_resolver() {
+  local conf="${HPS_RESOLV_CONF:-/etc/resolv.conf}" dns search d s
+  if [[ ! -r "$conf" ]]; then
+    echo "dns: unknown; search: unknown"
+    return 0
+  fi
+  dns="$(awk '$1 == "nameserver" { printf "%s%s", (n++ ? " " : ""), $2 }' "$conf" 2> /dev/null || true)"
+  search="$(awk '$1 == "search" || $1 == "domain" { for (i = 2; i <= NF; i++) printf "%s%s", (n++ ? " " : ""), $i }' "$conf" 2> /dev/null || true)"
+  if [[ "$dns" == "127.0.0.53" ]] && _no_have resolvectl; then
+    d="$(resolvectl dns 2> /dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -s ' \n' '  ' || true)"
+    s="$(resolvectl domain 2> /dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -s ' \n' '  ' || true)"
+    d="${d# }"
+    d="${d% }"
+    s="${s# }"
+    s="${s% }"
+    if [[ -n "$d" ]]; then dns="$d"; fi
+    if [[ -n "$s" ]]; then search="$s"; fi
+  fi
+  printf 'dns: %s; search: %s\n' "${dns:-none}" "${search:-none}"
+}
+
+# _no_report <before|after> <nic>...: one note with what each NIC holds (IPv4 addresses), the IPv4
+# default routes and the resolver's DNS servers and search domains, so the log shows whether a
+# foreign lease's router, DNS server or domain were in force on either side of the step. Never
+# fails; a tool that is missing says "unknown". At most 900 characters (the boot server keeps
+# 1000 of a note).
+_no_report() {
+  local when="$1" n out="" s
+  shift
+  for n in "$@"; do out="${out:+$out }${n}=$(_no_addrs "$n")"; done
+  s="report $when: nics: $out; default: $(_no_defaults); $(_no_resolver)"
+  _no_note "${s:0:900}"
+  return 0
+}
+
 _no_nics() {
   local d sys="${HPS_SYS_NET:-/sys/class/net}"
   for d in "$sys"/*; do
@@ -578,6 +638,11 @@ net_others_off() {
   else
     _no_note "boot NIC $nic holds $have; setting aside ${foreign[*]:-none} (now: $(_no_held "${all[@]}"))"
   fi
+  # what is in force just before anything is set aside, and (below) just after: the boot bridge is
+  # listed too when there is one
+  local -a seen=("${all[@]}")
+  if [[ -n "$br" ]]; then seen+=("$br"); fi
+  _no_report before "${seen[@]}"
 
   if command -v nmcli > /dev/null 2>&1 && nmcli -t general status > /dev/null 2>&1; then nm=1; fi
   if ((nm)); then
@@ -647,6 +712,7 @@ net_others_off() {
     fi
   done
   _no_note "set aside: ${foreign[*]:-none}; now: $(_no_held "${all[@]}")"
+  _no_report after "${seen[@]}"
   return "$rc"
 }
 

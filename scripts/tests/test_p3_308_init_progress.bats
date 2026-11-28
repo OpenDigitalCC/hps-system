@@ -174,7 +174,7 @@ nprogress() { ls "$TEST_DIR/progress" 2> /dev/null | wc -l; }
   [ "$(progress 1 | jq -r '.nics | length')" -eq 1 ]
   [ "$(progress 1 | jq -r '.nics[0]')" = "enp1s0 aa:bb:cc:dd:ee:ff UP no-ipv4" ]
   steps="$(for i in $(seq 2 "$(nprogress)"); do progress "$i" | jq -r '"\(.phase):\(.step)"'; done | tr '\n' ' ')"
-  [[ "$steps" == "start:compat end:compat start:other NICs note:other NICs note:other NICs end:other NICs start:boot bridge end:boot bridge start:sysadmin end:sysadmin start:packages end:packages start:agent end:agent "* ]]
+  [[ "$steps" == "start:compat end:compat start:other NICs note:other NICs note:other NICs note:other NICs note:other NICs end:other NICs start:boot bridge end:boot bridge start:sysadmin end:sysadmin start:packages end:packages start:agent end:agent "* ]]
   [[ "$steps" == *"start:pairing end:pairing start:hostname end:hostname "* ]]
   # every end of a step that went well says rc 0 and carries no tail
   [ "$(for i in $(seq 2 "$(nprogress)"); do progress "$i" | jq -r 'select(.phase == "end") | "\(.rc)/\(.tail)"'; done | sort -u)" = "0/" ]

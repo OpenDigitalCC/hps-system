@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Starter: addresses, routes and resolver of a node can be read (2026-11-28)
+
+- **Added** two boot notes to the other-NICs step of the node bundle (`net_others_off` in the NixOS adapter): `report
+  before:` just before any port is set aside and `report after:` at the end of the step. Each is one line with the IPv4
+  addresses of every physical NIC (and the boot bridge), the IPv4 default routes (`ip -4 route show default`) and the DNS
+  servers and search domains of the node's resolver (`/etc/resolv.conf`, or `resolvectl` behind the stub of systemd-resolved).
+  A tool that is missing is reported as `unknown` and never fails the step. Reason: the 28 November test of a spare port on a
+  foreign LAN with its own DHCP server could not show whether the foreign router, DNS server or domain were applied during
+  the window before the port was set aside, or remained after it.
+- **Added** two sections to the node script `net-status` (so to `hps-node net-status`): `routes` (the IPv4 default routes and
+  the IPv4 routes of each physical port that is not a bridge member) and `resolver` (DNS servers and search domains). They come
+  after the three existing sections, which are unchanged. No new verb, no new allowlist entry, no new package; a node picks
+  the notes up with the bundle at its next boot or refresh and the sections with the bundle's scripts.
+- Not yet shown on a node; the three-NIC miniature is the check.
+
 ## Starter: the last lines of a shutdown reach the IPS (2026-11-28)
 
 - **Fixed** the log forwarder of the starter node bundle (`lib/hps-log-journal`) dropping the last lines of a power-off. The

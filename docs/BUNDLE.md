@@ -275,7 +275,8 @@ once every `HPS_PROGRESS_RETRY_EVERY` seconds (30) instead of never. The first r
 after a loss is followed by one note, `boot note: reports: resumed, N lost`, so an IPS log that shows a
 step start with no end can be told from a boot that stopped: a gap with that note was lost reports, a
 start with no end and no later line was a stall. A step can also add facts as `note` reports
-(`boot note: <step>: <text>`), which the other-NICs step does.
+(`boot note: <step>: <text>`), which the other-NICs step does: what it waited for, what it set aside, and
+the `report before:` and `report after:` notes of addresses, default routes and resolver (see "Other NICs, the report").
 
 ## The refresh and the upgrade
 
@@ -551,6 +552,24 @@ Other NICs
   `ip=`, so `ip=`, `BOOTIF` and `ifname=` are not read by anything in it, and NetworkManager reads no
   kernel word in the running system (the `rd.neednet` and `nm-initrd-generator` family belongs to dracut
   initrds); `net.ifnames` only renames. HPS adds no kernel word for this.
+
+Other NICs, the report
+: Just before the step sets anything aside, and again after the last note of the step, the adapter sends one
+  boot note of what is in force: `boot note: other NICs: report before: nics: enp1s0=10.100.1.11/24
+  enp2s0=none enp3s0=10.140.0.149/24; default: via 10.100.1.1 dev enp1s0; via 10.140.0.254 dev enp3s0; dns:
+  10.100.1.1 10.140.0.53; search: foreign.test`, and the same with `report after:`. The `nics:` list holds every
+  physical NIC the step looks at (the boot NIC and the others) with all its global IPv4 addresses, comma
+  separated, or `none`, and the boot bridge when there is one. `default:` is `ip -4 route show default`, one
+  route after the other joined by `; `, or `none`. `dns:` and `search:` are the servers and domains of the
+  node's resolver: the `nameserver`, `search` and `domain` lines of `/etc/resolv.conf`, which is where
+  NetworkManager writes them on the starter; when that file names the local stub of systemd-resolved
+  (`127.0.0.53`), the lists `resolvectl dns` and `resolvectl domain` give behind it. Whatever cannot be read
+  (`ip` or `resolvectl` missing, `resolv.conf` unreadable) is reported as `unknown`; the report never fails the
+  step. A note is cut at 900 characters and is one line of the IPS log (`hps-log ips --grep <mac>`). With
+  a foreign DHCP server on a spare port, the note before shows whether its router, DNS server and domain were
+  applied, and the note after shows whether they were taken away. After init the same facts are read with
+  `hps-node net-status` (the sections `routes` and `resolver`). The Alpine adapter sets nothing aside and
+  sends no report.
 
 The storage and transit addresses (`net-up`)
 : `hps-node net-up` gives a host its addresses on the storage VLANs and the transit network with the node

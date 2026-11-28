@@ -55,7 +55,8 @@ Exit: 0 every network done (or none for this host), 1 a node call failed,
 2 usage, 3 refused (not NixOS, no address, or a network refused), 4 not found.
 
 net-status shows the host's bridges, VLAN sub-interfaces, their members and
-addresses (the node script net-status, read-only). Exit: the node script's
+addresses, then its IPv4 routes and its resolver's DNS servers and search
+domains (the node script net-status, read-only). Exit: the node script's
 (0 shown, 1 a command failed), 2 usage, 4 not found.
 
 resources shows the host reserve and what the guests hold: the values

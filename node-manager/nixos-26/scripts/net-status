@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 #
 # net-status - READ-ONLY view of the bridges, VLAN sub-interfaces and their
-# members on this node.
+# members on this node, and of its routes and resolver.
 #
 # ctrl-exec allowlisted node script. Usage: net-status    (no arguments)
 # Prints one line per bridge (state, members), one per VLAN sub-interface
 # (id, parent, bridge) and the addresses seen on them (a workload bridge should
-# show none). Changes nothing.
+# show none); then the section "routes" (the IPv4 default routes and the IPv4
+# routes of each physical port that is not a bridge member) and the section
+# "resolver" (DNS servers and search domains as the node's resolver reports
+# them). A tool that is missing or fails prints "unknown" for that line.
+# Changes nothing.
 #
 # Exit: 0 shown, 2 usage, 1 a command failed.
 
@@ -41,6 +45,65 @@ main() {
          | select((.addr_info // []) | length > 0)
          | "\(.ifname): " + ([.addr_info[] | "\(.local)/\(.prefixlen)"] | join(" "))]
     | if length == 0 then "none" else .[] end'
+  routes_section
+  resolver_section
+}
+
+# joined: stdin to one line, "a; b", or "none" when it is empty
+joined() {
+  awk 'NF { printf "%s%s", (n++ ? "; " : ""), $0 } END { if (!n) printf "none"; printf "\n" }'
+}
+
+# routes_section: the IPv4 default routes, and the IPv4 routes of each physical port that is not a
+# member of a bridge (the kernel's device link and type 1, no master). A command that fails or is
+# missing prints "unknown"; it never fails the script.
+routes_section() {
+  local out d n sys="${HPS_SYS_NET:-/sys/class/net}"
+  printf '\n=== routes ===\n'
+  printf '+ ip -4 route show default\n' >&2
+  if out="$(ip -4 route show default 2> /dev/null)"; then
+    printf 'default: %s\n' "$(printf '%s\n' "$out" | sed 's/^default //' | joined)"
+  else
+    printf 'default: unknown\n'
+  fi
+  for d in "$sys"/*; do
+    [[ -e "$d/device" && ! -e "$d/master" && "$(cat "$d/type" 2> /dev/null || true)" == 1 ]] || continue
+    n="${d##*/}"
+    printf '+ ip -4 route show dev %s\n' "$n" >&2
+    if out="$(ip -4 route show dev "$n" 2> /dev/null)"; then
+      printf 'port %s: %s\n' "$n" "$(printf '%s\n' "$out" | joined)"
+    else
+      printf 'port %s: unknown\n' "$n"
+    fi
+  done
+  return 0
+}
+
+# resolver_section: the DNS servers and search domains the node's resolver reports: /etc/resolv.conf
+# (HPS_RESOLV_CONF in tests); when that names the local stub of systemd-resolved (127.0.0.53),
+# resolvectl's own lists, which are the servers behind the stub.
+resolver_section() {
+  local conf="${HPS_RESOLV_CONF:-/etc/resolv.conf}" dns="" search="" d s
+  printf '\n=== resolver ===\n'
+  if [[ ! -r "$conf" ]]; then
+    printf 'dns: unknown\nsearch: unknown\n'
+    return 0
+  fi
+  dns="$(awk '$1 == "nameserver" { printf "%s%s", (n++ ? " " : ""), $2 }' "$conf" 2> /dev/null || true)"
+  search="$(awk '$1 == "search" || $1 == "domain" { for (i = 2; i <= NF; i++) printf "%s%s", (n++ ? " " : ""), $i }' "$conf" 2> /dev/null || true)"
+  if [[ "$dns" == "127.0.0.53" ]] && command -v resolvectl > /dev/null 2>&1; then
+    printf '+ resolvectl dns; resolvectl domain\n' >&2
+    d="$(resolvectl dns 2> /dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -s ' \n' '  ' || true)"
+    s="$(resolvectl domain 2> /dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -s ' \n' '  ' || true)"
+    d="${d# }"
+    d="${d% }"
+    s="${s# }"
+    s="${s% }"
+    if [[ -n "$d" ]]; then dns="$d"; fi
+    if [[ -n "$s" ]]; then search="$s"; fi
+  fi
+  printf 'dns: %s\nsearch: %s\n' "${dns:-none}" "${search:-none}"
+  return 0
 }
 
 main "$@"

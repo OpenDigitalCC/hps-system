@@ -162,7 +162,10 @@ Power and network of a node. `<host>` as above.
   a TCH, builds its vxlan networks.
 
 `hps-node net-status <host>`
-: Shows bridges, VLAN sub-interfaces, members and addresses (read-only).
+: Shows bridges, VLAN sub-interfaces, members and addresses, then the section `routes`
+  (the IPv4 default routes and the IPv4 routes of each physical port that is not a
+  bridge member) and the section `resolver` (DNS servers and search domains as the
+  node's resolver reports them; `unknown` where a tool is missing). Read-only.
 
 `hps-node resources <host>`
 : Shows the host reserve, the guests' limits, the ZFS ARC and memory
