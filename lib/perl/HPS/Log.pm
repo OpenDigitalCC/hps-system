@@ -548,6 +548,56 @@ sub ips_log ($self, %raw) {
     return $self->_result({ target => 'ips', host => 'ips', addresses => [] }, \@sources, $opt, @lists);
 }
 
+#--- the DNS query log ------------------------------------------------------------------
+# dnsmasq logs every query (log-queries, lib/functions.d/create-config-dnsmasq.sh) through
+# syslog; rsyslog files it as ips/dnsmasq/<date>.log. A query line reads
+#   query[A] example.org from 10.15.0.12
+# and its answer "reply example.org is NXDOMAIN" (or the address). dns_name finds the
+# name of such a line; dns_outside says whether the name is outside the cluster's own
+# domain. Single-label names are the cluster's (expand-hosts adds the domain), and a
+# reverse name of a private address (10/8, 172.16/12, 192.168/16) is answered from the
+# cluster's own hosts; anything else is a name the cluster has no answer for.
+my $DNS_NAME_RE = qr/\A(?:query\[[A-Za-z0-9]+\]|reply|config|cached|forwarded)\s+(\S+)/;
+
+sub dns_name ($message) {
+    return undef unless defined $message && $message =~ $DNS_NAME_RE;
+    (my $n = lc $1) =~ s/\.\z//;
+    return length $n ? $n : undef;
+}
+
+sub dns_outside ($name, $domain) {
+    return 0 if $name !~ /\./;
+    if ($name =~ /\A((?:[0-9]{1,3}\.){0,3}[0-9]{1,3})\.in-addr\.arpa\z/) {
+        my @o = reverse split /\./, $1;
+        return 0 if $o[0] == 10 || ($o[0] == 192 && @o > 1 && $o[1] == 168) || ($o[0] == 172 && @o > 1 && $o[1] >= 16 && $o[1] <= 31);
+        return 1;
+    }
+    return 0 if defined $domain && length $domain && ($name eq $domain || $name =~ /\.\Q$domain\E\z/);
+    return 1;
+}
+
+# dns_log(%opt): the newest lines of ips/dnsmasq/<date>.log (newest last), with the
+# filters of the other views. outside => 1 keeps only the lines about a name outside
+# the cluster's own domain (network_dns_domain): the queries, and the answers, for
+# names the cluster does not serve. It is the read that shows a leak attempt by name.
+sub dns_log ($self, %raw) {
+    my $opt     = options(%raw);
+    my $outside = $raw{outside} ? 1 : 0;
+    my $domain;
+    if ($outside) {
+        $domain = $self->_domain;
+        _fail(failed => 'the cluster DNS domain cannot be read, so names outside it cannot be told apart') unless defined $domain;
+    }
+    my @files = _day_files($self->log_dir . '/ips/dnsmasq');
+    my $keep  = $outside ? sub ($rec) { my $n = dns_name($rec->{message}); return defined $n && dns_outside($n, $domain) } : undef;
+    my @lists = @files ? ([ $self->_collect(\@files, \&parse_syslog, 'ips/dnsmasq', $opt, $keep) ]) : ();
+    my $r = $self->_result({ target => 'dns', host => 'dns', addresses => [] }, [ @files ? 'ips/dnsmasq' : () ], $opt, @lists);
+    $r->{outside} = $outside ? JSON::PP::true() : JSON::PP::false();
+    $r->{domain}  = $domain if $outside;
+    $r->{unreadable} = [ @{ $self->{unreadable} // [] } ];
+    return $r;
+}
+
 # _view_log($name, $parse, %opt): the newest lines of a view (events, audit).
 sub _view_log ($self, $name, $parse, %raw) {
     my $opt   = options(%raw);

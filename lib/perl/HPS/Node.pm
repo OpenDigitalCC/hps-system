@@ -428,6 +428,33 @@ sub net_status ($self) {
     return { rc => $r->{rc}, stdout => $r->{stdout} // '', stderr => $r->{stderr} // '' };
 }
 
+# capture(interface => NAME, seconds => N, filter => dhcp|all): a bounded, read-only summary of the
+# frames on one bridge, bridge port or VLAN interface of the host, from the node's net-capture script
+# through the runner (tcpdump -e -nn: the link-level headers, at most 200 lines, then a CAPTURE count
+# line). Nothing is written. The arguments are checked here as the node script checks them
+# (node-manager/nixos-26/scripts/net-capture): an interface name of 1 to 15 characters from letters,
+# digits . _ - starting with a letter or digit, 1 to 120 seconds, the filter dhcp (the default) or
+# all; the node script itself refuses an interface that is not a bridge, a bridge port or a VLAN
+# interface (exit 3). A line that may carry a secret is shown as "[redacted]" by the rule hps-log
+# uses, applied on the IPS. Returns {rc, stdout, stderr, absent, redacted, interface, seconds, filter}.
+sub capture ($self, %a) {
+    my ($ifc, $secs, $what) = ($a{interface}, $a{seconds}, $a{filter} // 'dhcp');
+    die HPS::Keysafe::Error->new('usage', 'capture needs an interface name')
+        unless defined $ifc && $ifc =~ /\A[A-Za-z0-9][A-Za-z0-9._-]{0,14}\z/;
+    die HPS::Keysafe::Error->new('usage', 'capture seconds must be 1 to 120')
+        unless defined $secs && $secs =~ /\A[0-9]{1,3}\z/ && $secs >= 1 && $secs <= 120;
+    die HPS::Keysafe::Error->new('usage', 'capture filter must be dhcp or all') unless $what =~ /\A(?:dhcp|all)\z/;
+    my $r = $self->{runner}->call(mac => $self->{mac}, script => 'net-capture', args => [ $ifc, $secs + 0, $what ], input => undef);
+    my $err = $r->{stderr} // '';
+    my $out = $r->{stdout} // '';
+    my $absent = ($r->{rc} && !length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found)/i) ? 1 : 0;
+    my $hidden = 0;
+    $out = _redact_lines($out, \$hidden);
+    $err = _redact_lines($err, \$hidden);
+    return { rc => $r->{rc}, stdout => $out, stderr => $err, absent => $absent, redacted => $hidden,
+             interface => $ifc, seconds => $secs + 0, filter => $what };
+}
+
 # parse_confinement($stdout): what the node script vm-confinement-report printed (docs/CONFINEMENT.md
 # "Verify on the node"), as { guests => [...], no_guest => 0|1, last => the CONFINEMENT line }, or undef
 # when the output is not that report (no CONFINEMENT last line). Per running guest (the names on the

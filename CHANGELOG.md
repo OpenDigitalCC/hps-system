@@ -12,6 +12,24 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Air-gapped test: an operator verb for net-capture (2026-11-28)
+
+- **Added** `hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]`: the node script `net-capture` (a bounded,
+  read-only tcpdump summary of one bridge, bridge port or VLAN interface: 1 to 120 seconds, at most 200 header lines)
+  reached through the operator API, so a sampled capture on a guest's tap needs no shell on the node. The interface,
+  seconds and filter are checked on the IPS as the node script checks them; a line that may carry a secret shows as
+  `[redacted]`. The node script and its allowlist are unchanged. Test `t/311-node-capture.t`; docs `docs/QUICKREF.md`,
+  `docs/OPERATOR.md`.
+
+## Air-gapped test: a read of the DNS query log (2026-11-28)
+
+- **Added** `hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]`: the lines of
+  `ips/dnsmasq/<date>.log` (every query dnsmasq receives and its answer), read-only, redacted as the other views, open to
+  the operator API (`ips-admin-exec` lists `dns`). `--outside` keeps only the lines about a name outside the cluster's own
+  domain, so an attempt to reach outside by name is visible without a shell on the boot server. Query logging was already
+  on (`log-queries`), so no cluster key is added and nothing that exists changes behaviour. Tests `t/310-hps-log-dns.t`
+  and `scripts/tests/test_p3_206_hps_log_wiring.bats`; docs `docs/LOGGING.md`, `docs/QUICKREF.md`, `docs/OPERATOR.md`.
+
 ## Step 7 stage C: docs and comments follow the retired profiles (2026-11-28)
 
 - **Documented** that the converged and base images are no longer built and that a record naming `CONVERGED` or `DEFAULT`

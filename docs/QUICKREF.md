@@ -207,6 +207,20 @@ Power and network of a node. `<host>` as above.
   profile, mode, model, user, seccomp, cap_eff, no_new_privs, pid}], summary}`. Works
   on a pinned or a starter node: `hps-op --cred FILE hps-node confinement tch-004`.
 
+`hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]`
+: A bounded sample of the frames on one bridge, bridge port (a guest's tap) or
+  VLAN interface of the host (read-only; the node script `net-capture`, which runs
+  `tcpdump -e -nn` and writes no file). `<seconds>` is 1 to 120; at most 200
+  header lines, then `CAPTURE <interface> seconds=<n> frames=<n>`. `dhcp` (the
+  default) keeps DHCP and BOOTP; `all` every frame. A sample, not a record: the
+  frames between two captures are not seen, so a loop of back-to-back captures has
+  gaps, which the reader states. The call waits for the capture, so give `hps-op`
+  a `--timeout` above `<seconds>`. A line that may carry a secret shows as
+  `[redacted]` (the rule of `hps-log`). Exit 0 shown, 1 tcpdump failed or the
+  image has no `net-capture`, 3 not a bridge, bridge port or VLAN interface (or no
+  such interface), 2 usage, 4 host not found. `--json`: `{host, interface, seconds,
+  filter, rc, lines, redacted, stderr}`.
+
 ## hps-storage
 
 Pools, zvols and exports on a storage host. Every form is
@@ -469,6 +483,11 @@ in the day files, not in `attention` or `events`.
 `hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]`
 : The IPS's own lines (and its DHCP lines).
 
+`hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]`
+: The DNS query log (`ips/dnsmasq`): every query and its answer. `--outside`
+  keeps only the lines about a name outside the cluster's own domain. `--grep`
+  takes a name or a client address.
+
 `--lines` defaults to 50 (at most 500). `--since` is 1 to 43200 minutes, or a
 number with `m`, `h` or `d` (`30m`, `1h`, `2d`); rotated and compressed files
 are read. `--min-level` is `warning` or `error`. `--grep` takes one word.
@@ -722,7 +741,8 @@ pool, `define` over an existing definition, a disk with a signature without
   events` shows what happened (including each `hps-workload` result, `set-class`,
   `drain` and `undrain`); `hps-log audit` shows who called what;
   `hps-log host <host>` reads what a host sent to the IPS; `hps-log ips` reads
-  the IPS's own lines.
+  the IPS's own lines; `hps-log dns --outside` shows the names asked that the
+  cluster does not serve.
 - `hps-metrics last <host>` shows the latest check results.
 - A guest paused by a disk I/O error shows in `hps-log attention` as a workload
   `paused` line (subject `<workload>/<vm>`) and in `hps-issues list` as a

@@ -25,6 +25,7 @@ Usage:
   hps-log audit [--lines N] [--since T] [--grep WORD] [--json]
   hps-log host <mac|hostname> [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
   hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
+  hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]
 attention: is anything wrong, from events.log alone: the counts of open
   problems by priority and one line per problem (at most 20), newest decides
   per kind and subject (docs/LOGGING.md). --since defaults to 1h.
@@ -38,6 +39,11 @@ host: the newest lines the IPS received from the host, from every address the
   merged by time.
 ips: the IPS's own lines: ips/<date>.log, ips/hps/<date>.log and
   ips/dnsmasq-dhcp/<date>.log (hps-monitor's per-check results left out).
+dns: the DNS query log: the lines of ips/dnsmasq/<date>.log, every query and its
+  answer (dnsmasq logs queries on every IPS). --outside keeps only the lines
+  about a name outside the cluster's own domain (network_dns_domain), so a leak
+  attempt by name shows; a name of one label and the reverse name of a private
+  address are the cluster's own. --grep takes a name or a client address.
   --lines N        how many lines, newest last (default 50, at most 500). Without
                    --since the newest N matching lines are found: the newest file
                    is read first, from its end backwards, and the read stops at N
@@ -113,7 +119,8 @@ sub main {
     my $cmd = shift @argv;
     return usage() if !defined $cmd || $cmd eq '--help' || $cmd eq '-h';
     GetOptionsFromArray(\@argv, 'lines=s' => \$o{lines}, 'since=s' => \$o{since},
-        'grep=s' => \$o{grep}, 'min-level=s' => \$o{min_level}, 'json' => \$o{json}) or return usage();
+        'grep=s' => \$o{grep}, 'min-level=s' => \$o{min_level}, 'outside' => \$o{outside}, 'json' => \$o{json}) or return usage();
+    return usage('--outside is an option of dns only') if $o{outside} && $cmd ne 'dns';
     my $json = delete $o{json};
     my %opt = map { defined $o{$_} ? ($_ => $o{$_}) : () } keys %o;
     my $r = eval {
@@ -124,6 +131,9 @@ sub main {
         } elsif ($cmd eq 'ips') {
             HPS::Log::_fail(usage => 'ips takes no arguments') if @argv;
             $log->ips_log(%opt);
+        } elsif ($cmd eq 'dns') {
+            HPS::Log::_fail(usage => 'dns takes no arguments') if @argv;
+            $log->dns_log(%opt);
         } elsif ($cmd eq 'events' || $cmd eq 'audit') {
             HPS::Log::_fail(usage => "$cmd takes no arguments") if @argv;
             $cmd eq 'events' ? $log->events_log(%opt) : $log->audit_log(%opt);

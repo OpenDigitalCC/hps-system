@@ -77,7 +77,7 @@ executor.
 | `hps-cluster-config-apply` | `bin/hps-cluster-config apply -` | `--dry-run`, `--json`; the `key = value` lines are the run's input (`input=raw`) |
 | `hps-bmc` | `bin/hps-bmc` | `status`, `list`, `set`, `select`, and the power verbs `on`, `force-off` and `console` (`off`, `reset`, `pxe-once`, `identify`, `credential` and `device` stay closed; a clean power-off is `hps-node power-off`) |
 | `hps-bmc-credential` | `bin/hps-bmc credential` | the user and password lines are the run's confidential input (`input=raw`) |
-| `hps-node` | `bin/hps-node` | `confinement <host> [--json]` is the check that no guest runs unconfined (read-only, `vm-confinement-report`, exit 3 names an unconfined guest); `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate |
+| `hps-node` | `bin/hps-node` | `confinement <host> [--json]` is the check that no guest runs unconfined (read-only, `vm-confinement-report`, exit 3 names an unconfined guest); `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate; `capture <host> <interface> <seconds> [dhcp\|all]` samples the frames on one bridge, bridge port or VLAN interface (read-only, `net-capture`, at most 120 seconds and 200 lines) |
 | `hps-storage` | `bin/hps-storage` | - |
 | `hps-workload` | `bin/hps-workload` | - |
 | `hps-workload-define` | `bin/hps-workload define <name>` | one workload name, `--dry-run`, `--replace`, `--json`; the JSON definition is the run's input (`input=raw`) |
@@ -88,7 +88,7 @@ executor.
 | `hps-monitor` | `bin/hps-monitor run` | `run` |
 | `ips-syslog-forward` | `bin/hps-syslog-forward` | `<ipv4> <prefix>`, `off`, `show` |
 | `hps-repo` | `bin/hps-repo` | - (`seed` from the IPS's own cache only: a URL has a `/`; `--profiles a,b`) |
-| `hps-log` | `bin/hps-log` | `host`, `ips`, `events`, `audit`, `attention` (read-only: the newest syslog lines of a host or of the IPS, the event lines, the audit records, and `attention`, whether anything needs attention in the last hour (exit 0 nothing, 10 attention, 11 could not read); secret lines redacted; `--min-level warning` (or `error`) for the warnings and errors only; docs/LOGGING.md) |
+| `hps-log` | `bin/hps-log` | `host`, `ips`, `events`, `audit`, `attention`, `dns` (read-only: the newest syslog lines of a host or of the IPS, the DNS query log (`dns --outside`: names outside the cluster's domain), the event lines, the audit records, and `attention`, whether anything needs attention in the last hour (exit 0 nothing, 10 attention, 11 could not read); secret lines redacted; `--min-level warning` (or `error`) for the warnings and errors only; docs/LOGGING.md) |
 | `hps-metrics` | `bin/hps-metrics` | `last`, `series` (read-only: hps-monitor's latest result and utilisation series per host; docs/MONITORING.md) |
 | `hps-starter` | `bin/hps-starter` | `list`, `verify` (read-only: the starter and package repository this IPS holds, and whether every file still matches its manifest; never `sync` or `add-local`, which fetch or write; docs/STARTER.md) |
 | `hps-issues` | `bin/hps-issues` | `list`, `show`, `open`, `resolve`, `note`, `retry` (the issue register: what the IPS found wrong, what it healed, what needs a human; texts as words after the options; docs/ISSUES.md) |
@@ -428,6 +428,15 @@ status is the check (0 every running guest confined or none running, 3 at least 
 
 ```
 hps-op --cred FILE hps-node confinement tch-004
+```
+
+`hps-node capture <host> <interface> <seconds> [dhcp|all]` is read-only and open through the gate: a bounded
+sample (1 to 120 seconds, 200 header lines) of the frames on one bridge, bridge port or VLAN interface of a node,
+from the node script `net-capture`. It is how an operator sees what a guest's tap carries without a shell on the
+node. The call waits for the capture, so the operator call takes a `--timeout` above the seconds:
+
+```
+hps-op --cred FILE --timeout 150 hps-node capture sch-001 br-prov 120 all
 ```
 
 `status <name> --json` carries each VM's DHCP-lease addresses. See

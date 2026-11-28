@@ -47,6 +47,15 @@ gate() {
   [[ "$output" == *"tool=hps-log args=ips --lines 500"* ]]
 }
 
+@test "the ips-admin gate: hps-log dns passes with --outside, --grep and --since (the air-gap test's DNS read)" {
+  gate dns --outside --lines 100 --since 2h --grep 10.15.0.12 --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-log args=dns --outside --lines 100 --since 2h --grep 10.15.0.12 --json"* ]]
+  gate dns --grep ../x
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"tool="* ]]
+}
+
 @test "the ips-admin gate: --min-level passes for host and ips (the browser's filtered log)" {
   gate host 52:54:00:02:d3:ca --lines 50 --min-level warning --json
   [ "$status" -eq 0 ]
@@ -85,7 +94,7 @@ gate() {
   [ "$status" -eq 2 ]
   gate tail cnh-001
   [ "$status" -eq 2 ]
-  [[ "$output" == *"only host, ips, events, audit and attention"* ]]
+  [[ "$output" == *"only host, ips, dns, events, audit and attention"* ]]
   gate --json host cnh-001
   [ "$status" -eq 2 ]
   gate host ../../etc/passwd

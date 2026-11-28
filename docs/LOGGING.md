@@ -318,6 +318,7 @@ operator runs it through `hps-op` (`docs/OPERATOR.md`); the cluster browser's
     hps-log audit [--lines N] [--since T] [--grep WORD] [--json]
     hps-log host <mac|hostname> [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
     hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
+    hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]
 
 `attention`
 : Is anything wrong, from `events.log` alone: one header line with the counts of
@@ -350,6 +351,25 @@ operator runs it through `hps-op` (`docs/OPERATOR.md`); the cluster browser's
   `ips/dnsmasq-dhcp/<date>.log` (the DHCP leases: `hps-log ips --grep DHCPACK` is
   how the browser finds an address). hps-monitor's per-check results are left
   out (a line per check per node every tick; `metrics.log` keeps them).
+  `ips/dnsmasq/<date>.log` is not read by `ips`: the DNS lines are many, and
+  `dns` reads them.
+
+`dns`
+: The DNS query log: `ips/dnsmasq/<date>.log`, one line for each query dnsmasq
+  receives (`query[A] example.org from 10.15.0.12`) and one for its answer
+  (`reply example.org is NXDOMAIN`). dnsmasq logs queries on every IPS
+  (`log-queries` in `lib/functions.d/create-config-dnsmasq.sh`); no cluster key
+  is involved. The cluster has no upstream resolver (`no-resolv`, no `server`
+  line), so a name outside the cluster's domain is never answered from outside,
+  and the log is where an attempt to look one up shows. `--outside` keeps only
+  the lines about a name outside `network_dns_domain`: the query and its answer.
+  A name of one label (the domain is added to it) and the reverse name of a
+  private address (10/8, 172.16/12, 192.168/16) are the cluster's own and are not
+  listed. If the domain cannot be read, `--outside` exits 1 and says so. The
+  client address is in the line, so `--grep 10.15.0.12` lists one client's
+  queries, and `--grep example.org` one name's. A line the redaction withholds
+  (below) is still listed, as `[redacted]`, when it is about an outside name.
+  `--json` adds `outside` and, with `--outside`, `domain`.
 
 The options are common. `--lines` is 1 to 500, default 50, newest last.
 `--since` is 1 to 43200 minutes, or a number with `m`, `h` or `d` (`30m`, `1h`,

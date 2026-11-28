@@ -24,6 +24,7 @@ Usage:
   hps-node resources <host>
   hps-node journal <host> <unit> [--lines N] [--json]
   hps-node confinement <host> [--json]
+  hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
 hps-storage <host> down, then the node script node-poweroff (the node stops
 guests and mirrors and exports its pools), then waits for the BMC to report
@@ -78,6 +79,18 @@ IPS. --lines is 1 to 500 (the node script's own
 bound; its default is 200); --json prints {host, unit, rc, lines, redacted, stderr}. Exit: the node script's (0
 shown, 1 journalctl failed), 2 usage (also a unit name or --lines the node would refuse), 4 not found,
 1 and a message when the host does not answer or its image has no node-journal script.
+
+capture shows a bounded sample of the frames on one interface of the host: the node script net-capture
+(read-only, writes no file) runs tcpdump -e -nn on a bridge, a bridge port (a guest's tap) or a VLAN
+interface for <seconds> (1 to 120) and prints at most 200 header lines, then
+`CAPTURE <interface> seconds=<n> frames=<n>`. dhcp (the default) keeps DHCP and BOOTP only, all every
+frame. It is a sample: the frames between two captures are not seen, and a capture of 200 lines stops
+early. The call waits for the capture, so give the operator call a --timeout above <seconds>. A line that
+may carry a secret is shown as [redacted] by the rule hps-log uses, applied on the IPS. --json prints
+{host, interface, seconds, filter, rc, lines, redacted, stderr}. Exit: the node script's (0 shown,
+1 tcpdump failed, 3 not a bridge, a bridge port or a VLAN interface, or no such interface), 2 usage
+(also an interface, seconds or filter the node would refuse), 4 not found, 1 and a message when the
+host does not answer or its image has no net-capture script.
 
 confinement checks that no guest on the host runs unconfined: it runs the node script
 vm-confinement-report (read-only; every running guest) and reads each guest's QEMU AppArmor label. A guest
@@ -192,6 +205,31 @@ sub main {
             print "$summary\n";
         }
         return @bad ? 3 : 0;
+    }
+    if ($op eq 'capture') {
+        shift @argv;
+        my $json;
+        GetOptionsFromArray(\@argv, 'json' => \$json) or return usage();
+        my $host = shift @argv // return usage('host required');
+        my $ifc  = shift @argv // return usage('interface required');
+        my $secs = shift @argv // return usage('seconds required');
+        my $what = shift @argv;
+        return usage('capture takes a host, an interface, seconds and dhcp or all') if @argv;
+        my $r = eval { my $n = HPS::Node->new(host => $host); $n->capture(interface => $ifc, seconds => $secs, (defined $what ? (filter => $what) : ())) };
+        return fail_from($@) unless $r;
+        if ($r->{absent}) {
+            print STDERR "hps-node: $host has no net-capture script (its image predates it) or does not allow it: $r->{stderr}\n";
+            return 1;
+        }
+        if ($json) {
+            my @l = split /\n/, $r->{stdout};
+            print JSON::PP->new->canonical->pretty->encode({ host => $host, interface => $r->{interface}, seconds => $r->{seconds}, filter => $r->{filter},
+                rc => $r->{rc}, lines => \@l, redacted => $r->{redacted} + 0, stderr => $r->{stderr} });
+            return $r->{rc};
+        }
+        print $r->{stdout};
+        print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
+        return $r->{rc};
     }
     if ($op eq 'journal') {
         shift @argv;
