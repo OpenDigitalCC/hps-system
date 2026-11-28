@@ -12,7 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
-## boot_nic: a network-boot VM boots from a chosen NIC (2026-11-27)
+## Starter: the last lines of a shutdown reach the IPS (2026-11-28)
+
+- **Fixed** the log forwarder of the starter node bundle (`lib/hps-log-journal`) dropping the last lines of a power-off. The
+  shutdown unit already stops before the network and the forwarder (`After=` NetworkManager, network.target,
+  `hps-log-journal.service`), but the forwarder's own stop signalled `journalctl`, `jq` and the sender together, so lines that
+  were in the journal and not yet read were lost: on sch-001 the starter's log ended at "exporting pool lab", the pinned image's
+  (rsyslog, which drains its queue on stop) went on to "done: storage quiesced". The script now takes the stop itself: it reads
+  on for a second, ends `journalctl`, closes the pipe and exits when the sender has written what it holds. The unit has
+  `KillMode=mixed` (the stop signals the script only) and `TimeoutStopSec=15` (an IPS that does not answer cannot hold the
+  power-off). Pinned images unchanged. The send waits at most 15 s at power-off; no new reboot, no new package.
 
 - **Added** the per-VM definition field `boot_nic` (with `"boot": "network"` only; a NIC number as an index into `nets`,
   0 for the first entry, as `hps-workload reserve` numbers NICs; it must name an existing NIC), `vm-define --boot-nic <n>`

@@ -427,6 +427,33 @@ EOS
   [ "$(wc -l < "$TEST_DIR/syslog.out")" -eq 3 ]
 }
 
+@test "log forwarding: the unit's stop signals the script only (KillMode=mixed, bounded), as the pipeline it drains is not to be killed at once" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  unit hps-log-journal | grep -qx 'KillMode=mixed'
+  unit hps-log-journal | grep -qx 'TimeoutStopSec=15'
+}
+
+@test "log forwarding: on SIGTERM the script reads on for a moment and sends the lines that were still on their way (the last lines of a shutdown), then exits 0" {
+  mkdir -p "$TEST_DIR/jbin"
+  cat > "$TEST_DIR/jbin/journalctl" <<'EOS'
+#!/bin/bash
+printf '%s\n' '{"__REALTIME_TIMESTAMP":"1794321826000000","MESSAGE":"first"}'
+sleep 0.3
+printf '%s\n' '{"__REALTIME_TIMESTAMP":"1794321827000000","MESSAGE":"late"}'
+exec sleep 30
+EOS
+  chmod +x "$TEST_DIR/jbin/journalctl"
+  PATH="$TEST_DIR/jbin:$PATH" HPS_LOG_OUT="$TEST_DIR/syslog.out" bash "$TEST_DIR/bundle/lib/hps-log-journal" &
+  pid=$!
+  n=0
+  until [ -s "$TEST_DIR/syslog.out" ] || [ "$n" -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
+  kill -TERM "$pid"
+  wait "$pid"
+  [ "$(wc -l < "$TEST_DIR/syslog.out")" -eq 2 ]
+  grep -q 'journal: late$' "$TEST_DIR/syslog.out"
+}
+
 @test "log forwarding: no IPS on the kernel line keeps the logs local and exits 0" {
   echo "BOOT_IMAGE=bzImage" > "$HPS_CMDLINE"
   run bash "$TEST_DIR/bundle/lib/hps-log-journal"

@@ -12,6 +12,9 @@
 # stream waits when the IPS cannot be reached (nothing is read from the journal
 # meanwhile, so nothing is lost) and reconnects every 5 s.
 #
+# On the unit's stop (SIGTERM, KillMode=mixed: this script only) it reads on for a second, ends
+# journalctl and sends what is left before it exits, so the last lines of a shutdown arrive.
+#
 # The facility and priority are the journal's own (SYSLOG_FACILITY, PRIORITY), so
 # the severity the IPS grades by is kept. A line's text has no newline.
 #
@@ -65,6 +68,9 @@ send() {
   done
 }
 
+JPID=
+FPID=
+
 main() {
   local ips follow=(-f)
   ips="$(cmdline_ips || true)"
@@ -74,7 +80,29 @@ main() {
   fi
   [[ -z "${HPS_LOG_ONCE:-}" ]] || follow=()
   log "journal of this boot to ${HPS_LOG_OUT:-$ips:$HPS_LOG_PORT} (tcp)"
-  journalctl -b --no-pager -n all -o json "${follow[@]}" | format | send "$ips"
+  # The formatter and the sender run behind a pipe of their own (fd 9), so that this script, not
+  # the unit's stop, ends the journalctl: the lines of the last second (hps-shutdown-storage's
+  # "done", the unit's "Deactivated") are in the journal when the stop begins but not yet read, and
+  # a stop that signals the whole pipeline at once drops them (lab 2026-11-28: the starter's log
+  # ended at "exporting pool", the pinned image's rsyslog drained its queue and did not).
+  exec 9> >(format | send "$ips")
+  FPID=$!
+  journalctl -b --no-pager -n all -o json "${follow[@]}" >&9 &
+  JPID=$!
+  trap stop_follow TERM INT
+  wait "$JPID"
+  # a signal ends the first wait at once; the second waits until journalctl is gone
+  wait "$JPID" 2> /dev/null
+  exec 9>&-
+  wait "$FPID"
+  return 0
+}
+
+# stop_follow: on the stop, give the journal a second to reach journalctl, end it, and let the
+# pipe run dry: main then closes it and waits for the sender, which writes what it holds.
+stop_follow() {
+  sleep 1
+  kill "$JPID" 2> /dev/null || true
 }
 
 main "$@"

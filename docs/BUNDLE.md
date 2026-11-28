@@ -406,7 +406,7 @@ those images start as units travel in the bundle as `lib/*`. This is plan step 3
 | when | step | what it does |
 | --- | --- | --- |
 | before pairing | clock | `lib/hps-time`: timesyncd points at the IPS, a wrong clock is stepped once from the IPS's HTTP date |
-| | log forwarding | unit `hps-log-journal`: the journal of this boot, one RFC 3164 line per entry, to the IPS on TCP 514 with the journal's own facility and priority (`lib/hps-log-journal`; jq and the shell, no package) |
+| | log forwarding | unit `hps-log-journal`: the journal of this boot, one RFC 3164 line per entry, to the IPS on TCP 514 with the journal's own facility and priority (`lib/hps-log-journal`; jq and the shell, no package); on the unit's stop (`KillMode=mixed`, `TimeoutStopSec=15`) the script reads on for a second, ends journalctl and sends what is left before it exits, as rsyslog drains its queue on the pinned images: a stop that signalled the whole pipeline dropped the last lines of a power-off (the shutdown unit's "done" and "Deactivated", sch-001 2026-11-28) |
 | | host reserve | `actions/host-reserve-apply`, the allowlisted script itself: CPU, memory and IO kept for the host, the ZFS ARC cap, `min_free_kbytes` |
 | | storage (SCH) | `zfs` and the LIO modules, `/etc/target` for targetcli's saved configuration, port 3260 in the firewall |
 | | compute (TCH) | KVM module of the CPU vendor, `vhost_net`, `8021q`, `bridge`, `raid1`, `iscsi_tcp`; AppArmor (`role_apparmor`, "AppArmor"); the user `qemu-libvirtd`; libvirt's `qemu.conf`; the UEFI firmware linked into `/run/libvirt/nix-ovmf`; `mdadm.conf`; the units `virtlogd` and `libvirtd` |

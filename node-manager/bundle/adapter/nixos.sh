@@ -653,7 +653,9 @@ net_others_off() {
 # log_forward: the journal's lines to the IPS (lib/hps-log-journal, jq and the shell)
 log_forward() {
   role_need jq
-  svc_start hps-log-journal "PATH=$(role_path)" "HPS_CMDLINE=$HPS_CMDLINE" \
+  # KillMode=mixed: the stop signals the script only, which drains the pipeline before it exits
+  # (lib/hps-log-journal); the rest of the cgroup is killed only after TimeoutStopSec
+  svc_start --opt KillMode=mixed --opt TimeoutStopSec=15 hps-log-journal "PATH=$(role_path)" "HPS_CMDLINE=$HPS_CMDLINE" \
     "$(command -v bash)" "$HPS_RUN_DIR/bundle/lib/hps-log-journal"
 }
 
