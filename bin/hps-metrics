@@ -24,7 +24,9 @@ Usage:
 last: each host's latest hps-monitor result: the state, text and perfdata of
   every check of its newest run, its utilisation and compound, and "unreachable"
   when a newer line says it did not answer. Hosts with no line in the newest
-  15 minutes (or 3 monitor intervals, if longer) are left out.
+  15 minutes (or 3 monitor intervals, if longer) are left out. A host whose worst state
+  is WARNING, CRITICAL or UNKNOWN has the checks in that state named in square brackets
+  on its first line (UNKNOWN [osvc_hb]).
 series: one host's utilisation per bucket of S seconds over the last N hours
   (the max in each bucket; for each check its last state), its raw throughput
   and load, and the compound. all: every host's compound only.
@@ -58,7 +60,9 @@ sub render_last {
     my ($r) = @_;
     my $out = "# source $r->{source}" . ($r->{newest} ? ', newest line ' . strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $r->{newest}) : ', no lines') . "\n";
     for my $h (@{ $r->{hosts} }) {
-        $out .= sprintf("%s (%s) %s %s compound %s%%", $h->{host}, $h->{mac} // ($h->{ips} ? 'IPS' : 'no MAC'), $h->{time}, $h->{worst},
+        # the summary line names the checks that put the host in its state (WARNING, CRITICAL or UNKNOWN)
+        my $why = $h->{worst} =~ /\A(?:WARNING|CRITICAL|UNKNOWN)\z/ ? join(',', map { $_->{check} } grep { $_->{state} eq $h->{worst} } @{ $h->{checks} }) : '';
+        $out .= sprintf("%s (%s) %s %s%s compound %s%%", $h->{host}, $h->{mac} // ($h->{ips} ? 'IPS' : 'no MAC'), $h->{time}, $h->{worst}, length $why ? " [$why]" : '',
             defined $h->{compound} ? sprintf('%.1f', $h->{compound}) : '-');
         $out .= join('', map { defined $h->{util}{$_} ? ' ' . label($_) . " $h->{util}{$_}%" : '' } @HPS::Metrics::RESOURCES) . "\n";
         $out .= "  unreachable $h->{unreachable_at}: $h->{unreachable}\n" if $h->{unreachable};

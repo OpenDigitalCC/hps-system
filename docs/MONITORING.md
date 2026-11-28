@@ -299,7 +299,9 @@ health badge's monitor row call it.
   perfdata values, its utilisation and compound, and `unreachable` when a newer
   `UNREACHABLE` or `PAIR_FAILED` line says it was not answered, or `stopped`
   and `stopped_at` (worst `STOPPED`) when a newer `STOPPED` line says it is a
-  VM of a stopped workload. Hosts with no
+  VM of a stopped workload. When the host's worst state is WARNING, CRITICAL or
+  UNKNOWN, the text output's first line for the host names the checks in that state in
+  square brackets (`UNKNOWN [osvc_hb]`). Hosts with no
   line in the newest 15 minutes (or 3 intervals, when longer) are left out.
 - `series`: the host's utilisation per bucket of `--step` seconds (30 to 86400,
   default 300) over the last `--hours` (1 to 168, default 24), at most 10080

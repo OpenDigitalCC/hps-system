@@ -233,6 +233,8 @@ is_deeply($empty->latest('all')->{hosts}, [], 'no source: no hosts');
     like($out, qr/^# source metrics\.log/, 'cli: text names the source');
     ($rc, $out) = $run->('last', 'all');
     is($rc, 0, 'cli: last all');
+    like($out, qr/ WARNING \[disk_log\] compound /, 'cli: the summary line names the check behind a WARNING host');
+    like($out, qr/^sch-001\S* \(\w+\) \S+ OK compound /m, 'cli: a host whose worst is OK names no check');
     like($out, qr/ swap\* 95%/, 'cli: swap shown, marked as outside the compound');
     like($out, qr/^# \* not in the compound$/m, 'cli: the mark explained');
     ($rc, $out) = $run->('last', 'sch-001', '--json');

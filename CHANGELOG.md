@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-metrics: the summary line names the check behind the state (2026-11-28)
+
+- **Fixed** `hps-metrics last` printing a host as `UNKNOWN compound 72%` without saying which check is unknown. The first
+  line of a host whose worst state is WARNING, CRITICAL or UNKNOWN now names the checks in that state
+  (`UNKNOWN [osvc_hb] compound 72%`); `--json` and the exit codes are unchanged. `hps-metrics` takes no check name, so the
+  "unknown check name" exit code the brief for this item described does not apply: the audit's finding was the
+  unnamed check. Item 1.3 of the non-functional report, third of four. The fourth, `delete` and `unset` in
+  `http/api/api.sh` `handle_registry_action` answering success with the registry's status discarded, is held back by the
+  owner and is still open.
+
 ## hps-op: a failed call and a missing result have their own exit codes (2026-11-28)
 
 - **Fixed** `hps-op` answering exit 1 for a call that failed (client not run, API unreachable, token refused) and for a
