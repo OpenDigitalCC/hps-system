@@ -32,7 +32,7 @@ Cold start
 : A cluster can always start from cold from its disk-bearing hosts, which hold what is needed to boot and to start the boot server.
 
 One boot server
-: The cluster is run by one boot server, which is checked before any machine joins: no machine joins unchecked.
+: The cluster is run by one boot server. Every machine is checked before it joins: none joins unchecked.
 
 Simplicity
 : Plain files, Bash and Perl, no database. Disks and redundancy are handled above the hardware, so there is no hardware RAID.
