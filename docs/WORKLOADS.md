@@ -191,8 +191,14 @@ fresh).
 workload changes through `define --replace`, which needs the workload destroyed
 first, so a workload's keys change at its next create.
 
-To check a guest (the address is on the serial console line `HPS-READY`, see
-`hps-workload console`): `ssh -i <private key> <default user>@<address> true`
+HPS learns a guest's address from the DHCP lease (`hps-workload status` and
+`list`, see "Finding workloads, images and addresses"); it reads no line of the
+guest's serial console for it. The seed made of the keys alone has no unit that
+prints one, so the guest's console carries no `HPS-READY` line: the address is
+the `address` line of `status`. A flavour seed that prints `HPS-READY` does so
+for the readers of the console (`hps-workload console`), not for HPS.
+
+To check a guest (its address from `hps-workload status`): `ssh -i <private key> <default user>@<address> true`
 exits 0 for a listed key, and `cat ~/.ssh/authorized_keys` on the guest shows
 each key once.
 

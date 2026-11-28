@@ -12,6 +12,12 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Workload documentation: where a guest's address comes from (2026-11-28)
+
+- **Documented** that HPS takes a guest's address from the DHCP lease only and reads no console line for it, and that the
+  seed made of the keys alone prints no `HPS-READY` line, so the address of such a guest is the `address` line of
+  `hps-workload status`. No code change. `docs/WORKLOADS.md`, "Access keys".
+
 ## Workload definitions: the keys-only seed sets the guest's hostname (2026-11-28)
 
 - **Changed** the seed `create` composes from `access.ssh_keys` alone: its `meta_data` is now `instance-id: <vm>` and
