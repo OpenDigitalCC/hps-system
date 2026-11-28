@@ -2,7 +2,7 @@
 
 Brief requirement: enable the strongest guest confinement libvirt supports on
 NixOS 26.05 and document what it is. This file states what
-`nix/modules/profiles/compute.nix` configures, what each item protects against,
+the compute role of the node bundle (`node-manager/bundle/role`) configures, what each item protects against,
 what is **not** enabled, and how to check each item on a running node
 (`$NODE`, guest `$VM`).
 
@@ -29,7 +29,7 @@ failing layer is not the end.
 | Per-guest disk ownership | `dynamic_ownership = 1` (libvirt's DAC security driver): a guest's disks, including its `/dev/md*` mirror, are owned by `qemu-libvirtd` only while that guest runs and are restored afterwards | One guest's QEMU opening another guest's block devices |
 | Device cgroup | libvirt default (not changed): the guest's cgroup allows only the devices of its definition | A QEMU process opening other host devices |
 | No format probing | `allow_disk_format_probing = 0` | A guest writing a qcow2/backing-file header into a raw disk so the host later reads an arbitrary file |
-| AppArmor (per-guest profile) | `security.apparmor.enable = true` (kernel `apparmor=1 security=apparmor`, userspace parser); `security_driver = "apparmor"` and `security_default_confined = 1` in qemu.conf; the libvirt profiles in `compute-apparmor.nix` (see "AppArmor layer") | A QEMU process reading or writing anything outside its generated profile: no write or execute in `/nix/store`, only its own disks, log, pid and monitor socket |
+| AppArmor (per-guest profile) | `security.apparmor.enable = true` (kernel `apparmor=1 security=apparmor`, userspace parser); `security_driver = "apparmor"` and `security_default_confined = 1` in qemu.conf; the libvirt profiles in `node-manager/apparmor/` (see "AppArmor layer") | A QEMU process reading or writing anything outside its generated profile: no write or execute in `/nix/store`, only its own disks, log, pid and monitor socket |
 
 Mechanism summary: the layers are the unprivileged user, dropped capabilities,
 the QEMU seccomp sandbox, per-guest DAC ownership, the device cgroup and, from
@@ -58,8 +58,8 @@ only, because nixpkgs libvirt ships no profiles (owner decision 4 of
 
 ## AppArmor layer
 
-Shipped by `nix/modules/profiles/compute-apparmor.nix` (imported by
-`compute.nix`), through `security.apparmor`:
+Shipped by the node bundle (`role_apparmor` in `node-manager/bundle/role`, from the plain
+files under `node-manager/apparmor/`), through `security.apparmor`:
 
 | What | Where |
 | --- | --- |

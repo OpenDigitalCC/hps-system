@@ -252,7 +252,7 @@ hps-op --cred FILE hps-workload suspend t0 --dry-run
 hps-op --cred FILE hps-workload resume t0
 hps-op --cred FILE hps-onboard forget 525400000009
 hps-op --cred FILE hps-onboard forget 525400000009 --force
-hps-op --cred FILE hps-onboard assign 525400000009 --type TCH --profile CONVERGED --os x86_64:nixos:26.05 --pin PIN --host-key boot_bridge=br-prov
+hps-op --cred FILE hps-onboard assign 525400000009 --type CNH --profile CONTAINER_HOST --os x86_64:nixos:26.05 --pin PIN --host-key boot_bridge=br-prov
 hps-op --cred FILE hps-onboard set-key 525400000009 --host-key boot_bridge=br-prov
 hps-op --cred FILE hps-onboard unset-key 525400000009 --host-key boot_console --dry-run
 hps-op --cred FILE hps-onboard reservations --json

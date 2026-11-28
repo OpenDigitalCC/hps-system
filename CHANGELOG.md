@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Step 7 stage C: docs and comments follow the retired profiles (2026-11-28)
+
+- **Documented** that the converged and base images are no longer built and that a record naming `CONVERGED` or `DEFAULT`
+  still boots the pin it holds: `docs/BUNDLE.md` (the opening, the table of what the converged image did and where the
+  starter does it, the AppArmor check), `docs/STARTER.md` (the way back and the refusal for a pin without the image),
+  `docs/CONFINEMENT.md`, `docs/MONITORING.md`, `docs/OPENSVC.md`, `docs/CLUSTER-CONFIG.md`, `docs/STORAGE-FAULTS.md`,
+  `docs/CONTAINER-HOST.md`, `docs/IPXE.md`, `docs/OPERATOR.md` and the compute line of `docs/FEATURES.md`. Comments in
+  `node-manager/bundle/role`, `lib/starter/nixos.packages` and `hps-iscsi-name.sh` no longer name the deleted modules
+  (comment lines only; no script changes behaviour).
+
 ## Step 7 stage C: a move to a pin without the host's image is refused (2026-11-28)
 
 - **Changed** `hps-onboard repin` and `hps-onboard boot-mode --pinned`: the pin must hold the image the host's profile

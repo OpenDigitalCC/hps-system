@@ -5,8 +5,8 @@
 # are started through the adapter (svc_start, svc_mask, fw_open), and every
 # directory outside /run/hps is under ${HPS_ROOT}, so that the tests can run it.
 #
-# This is what the pinned images' profiles (nix/modules/profiles/storage.nix,
-# compute.nix, hps-opensvc.nix, hps-common.nix) arrange at build time, done at
+# This is what the converged image's storage and compute profiles (retired from the build)
+# and hps-opensvc.nix and hps-common.nix arranged at build time, done at
 # boot from the bundle instead; the node scripts themselves are the same files.
 #
 #   role_pre   before pairing: clock, log forwarding, the storage or compute
@@ -355,7 +355,7 @@ role_storage() {
 # compute (TCH)
 #-------------------------------------------------------------------------------
 # libvirt and QEMU/KVM, md mirrors, the iSCSI initiator (its name and daemon
-# follow pairing: role_iscsi). The settings are those of compute.nix, AppArmor
+# follow pairing: role_iscsi). The settings are those of the converged image's compute profile, AppArmor
 # included: the profiles are loaded and the kernel's AppArmor is checked before
 # libvirtd starts, and the step fails (libvirtd is not started) when it is not
 # active, never falling back to the DAC model alone (role_apparmor).
@@ -369,8 +369,8 @@ role_aa_fill() {
   sed -e "s|@@LIBVIRT@@|$AA_LIBVIRT|g" -e "s|@@QEMU@@|$AA_QEMU|g" -e "s|@@APPARMOR_PARSER@@|$AA_PARSER|g" "${extra[@]}" "$HERE/apparmor/$1"
 }
 
-# role_apparmor: AppArmor for the guests, as the pinned images have it
-# (nix/modules/profiles/compute-apparmor.nix, docs/CONFINEMENT.md "AppArmor layer"):
+# role_apparmor: AppArmor for the guests, as the converged image had it
+# (docs/CONFINEMENT.md "AppArmor layer"):
 # the kernel's AppArmor is active; the libvirtd and virt-aa-helper profiles are
 # loaded (enforce); the abstraction, the template and the parser's include path
 # are where libvirt and the parser look. Called before libvirtd starts: the daemon
@@ -452,7 +452,7 @@ role_compute() {
   # the guests' logs (vm-define sends the serial console to /var/log/libvirt/qemu/<vm>-serial.log)
   run install -d -m 0755 "${HPS_ROOT}/var/log/libvirt/qemu"
   write_if_changed "${HPS_ROOT}$LIBVIRT_CONF_DIR/qemu.conf" 0644 << 'EOF'
-# written by the HPS node bundle (docs/BUNDLE.md); the settings of nix/modules/profiles/compute.nix
+# written by the HPS node bundle (docs/BUNDLE.md); the settings of the converged image's compute profile
 user = "qemu-libvirtd"
 group = "qemu-libvirtd"
 namespaces = []

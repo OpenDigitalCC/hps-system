@@ -300,7 +300,7 @@ Not shown, or different
   libvirt-guests.service` reads `-- No entries --`; the starter's own libvirtd unit is written by the node
   bundle). The
   monitor of a node that is only a compute node (TCH) has no `zpool` checks on the starter: `role_monitor`
-  adds them for the storage role (SCH) only, as the pinned converged image adds them for every node, so a
+  adds them for the storage role (SCH) only, as the pinned converged image added them for every node, so a
   host that is both, such as the DL360, has them.
 
 ## Moving an assigned host to the starter, and back
@@ -331,6 +331,11 @@ The way back
   recorded profile; a host with no record needs `--pin` and boots `CONVERGED`.
   `hps-pins delete` refuses the recorded pin while the record exists. A host with
   no record needs `--pin`; the refusal says there is no record to return to.
+  The pin must hold the image the profile boots (`CONVERGED` node-converged,
+  `CONTAINER_HOST` node-cnh, `BUILDER` node-builder, `DEFAULT` node-base). The tree
+  no longer builds node-converged and node-base, so a pin built after that holds
+  only node-cnh, node-builder and audit; the move to it is refused, naming the
+  missing image, and writes nothing. `hps-onboard repin` refuses the same.
 
 `--dry-run`
 : Prints each key with its old and new value and writes nothing. `--json` gives the

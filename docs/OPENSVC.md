@@ -1,7 +1,7 @@
 # OpenSVC (om3) on HPS nodes
 
 OpenSVC v3 (`om3`) runs on the node profiles that import `hps-opensvc.nix`
-(`node-converged` today; a container-host profile imports it unchanged) for three things only: cluster
+(`node-cnh`; a node on the stock starter gets the same package from the node bundle) for three things only: cluster
 **membership**, **health**, and **local service management** on the node that
 owns a service. HPS and its IPS are the only decision makers (ADR 0001): the
 daemon never places, moves, restarts or fails over anything. The finding that

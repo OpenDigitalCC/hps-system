@@ -46,7 +46,7 @@ apparmor-profiles /nix/store/vi6bapcazps48lkkawiih15f6w660lk4-apparmor-profiles-
 # The monitoring checks (docs/BUNDLE.md "Monitoring"): two LOCAL packages, the builds
 # of the pinned images from the lab's cache, put on the IPS with `hps-starter add-local`.
 # nagios-check is the ctrl-exec plugin (one file); hps-nagios-plugins is the directory of
-# plugins the pinned node-base image uses (check_disk, check_load, check_procs, check_mem
+# plugins the lab builder builds from hps-monitor.nix (check_disk, check_load, check_procs, check_mem
 # are taken from it; the usage checks come from the bundle).
 nagios-check /nix/store/ybjld8icqjq1lm0ysscyx0i8xn5dcn0x-nagios-check
 hps-nagios-plugins /nix/store/61jhl0q7ydh5mw6cj2xm1j0hyiaqhsds-hps-nagios-plugins

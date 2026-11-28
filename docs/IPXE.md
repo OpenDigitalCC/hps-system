@@ -137,7 +137,7 @@ separate initrd, so a normal image build does not repack it.
   hashes it once per run. `prune` and `delete` remove a layer only when no
   remaining pin names it and it was written more than an hour ago, so a build
   that is still publishing is never raced. `firmware/` is not a pin;
-  `scripts/nixos-prune-pins.sh` skips it. `hps-cnh-publish` lists each layer
+  `hps-pins` skips it. `hps-cnh-publish` lists each layer
   once, with the pins that name it.
 
 ## Out of scope: Secure Boot

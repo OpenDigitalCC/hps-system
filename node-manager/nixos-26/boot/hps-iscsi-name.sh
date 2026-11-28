@@ -2,7 +2,7 @@
 #
 # hps-iscsi-name - write the iSCSI initiator name for this boot.
 #
-# Runs as a oneshot (nix/modules/profiles/compute.nix) after hps-node-init has
+# Runs as a oneshot (a unit of the pinned converged image; the node bundle runs it on a starter node) after hps-node-init has
 # set the kernel hostname from the registry, and before iscsid starts.
 # /etc/iscsi/initiatorname.iscsi is a symlink to $HPS_RUN_DIR/initiatorname.iscsi
 # (the image holds no per-node value).

@@ -3,9 +3,11 @@
 A host assigned the profile `STARTER` boots the distribution's own starter
 (`docs/STARTER.md`), which has nothing of HPS in it. This page is how that
 starter becomes a paired node, with no image built and no secret in anything it
-holds. It is steps 2 and 3 of `plans/PLAN.md`. The pinned-image nodes (`CONVERGED`,
-`CONTAINER_HOST`, ...) are not touched: they boot, pair and run the same
-actions as before, until plan step 7 retires them.
+holds. It is steps 2 and 3 of `plans/PLAN.md`. The pinned images that are still
+built (`CONTAINER_HOST`, `BUILDER` and the audit image) are not touched: they boot,
+pair and run the same actions as before. The converged and base images are no
+longer built; a host whose record still names `CONVERGED` or `DEFAULT` boots the
+pin it holds, which was built with them.
 
 ## In four lines
 
@@ -46,7 +48,7 @@ node runs it by its store path.
 | `actions/<name>` | `node-manager/nixos-26/scripts/<name>`, as they are |
 | `actions/hps-node` | `node-manager/plugins/hps-node/hps-node.sh` |
 | `plugins/<check>` | `node-manager/nixos-26/plugins/`, the monitoring checks as they are ("Monitoring") |
-| `apparmor/<profile>` | `node-manager/apparmor/`, the libvirt profile texts the pinned images' nix module reads too ("AppArmor") |
+| `apparmor/<profile>` | `node-manager/apparmor/`, the libvirt profile texts, which the flake check `apparmor-profiles` parses too ("AppArmor") |
 | `lib/hps-pair` | `node-manager/nixos-26/boot/hps-pair.sh`, the existing pairing flow |
 | `lib/hps-time`, `hps-iscsi-name`, `hps-osvc-config`, `hps-md-event`, `hps-shutdown-storage` | `node-manager/nixos-26/boot/hps-*.sh`: the scripts the pinned images run as units, as they are |
 
@@ -397,9 +399,9 @@ registry host as for every node (state, source address, FQDN, window).
 
 ## Storage and compute
 
-A node whose registry `TYPE` is `SCH` or `TCH` (or both) does what the pinned
-storage and compute profiles do (`nix/modules/profiles/storage.nix`,
-`compute.nix`, `hps-opensvc.nix`, `hps-common.nix`), from the bundle and not
+A node whose registry `TYPE` is `SCH` or `TCH` (or both) does what the storage and
+compute profiles of the converged image did (those modules are no longer in the
+tree; `hps-opensvc.nix` and `hps-common.nix` are), from the bundle and not
 from an image. The node scripts it runs are the same files; the boot scripts
 those images start as units travel in the bundle as `lib/*`. This is plan step 3.
 `init` sources `role` and calls two functions of it:
@@ -431,16 +433,19 @@ What decides the role is the registry's `TYPE` (the same word the IPS uses to pi
 the packages), read by `cmd=host_variable&name=TYPE`. A type that is neither `SCH`
 nor `TCH` gets the agent and nothing else.
 
-### What the pinned image does, and where the starter does it
+### What the pinned image did, and where the starter does it
 
-| pinned image | starter |
+The left column is what the converged image's storage and compute profiles set; the
+pins built with them still hold it, and the tree no longer builds it.
+
+| converged image | starter |
 | --- | --- |
 | `services.target` (LIO restore at boot) | `/etc/target` made; the saved configuration is in RAM and gone after a reboot, as on the pinned image (the IPS exports again after `hps-storage up`) |
 | `networking.firewall.allowedTCPPorts = [ 3260 ]`, `[ 1215 10000 ]` | `fw_open` of the adapter, an `iptables` rule of the boot |
 | `services.openiscsi` with `extraConfig` | the package's `iscsid.conf` plus the four fail-fast lines (`replacement_timeout` 15, `noop_out_interval` 5, `noop_out_timeout` 5, `login_timeout` 15), the same values `leg-resolve` writes per record (a test compares the two) |
 | `boot.swraid` with `PROGRAM` and `AUTO -all`, the last-resort units suppressed | `/etc/mdadm.conf` with the same two lines, `PROGRAM` an sh wrapper (`/run/hps/md-event`) that gives the bundle's `lib/hps-md-event` a PATH; the monitor is the starter's own `mdmonitor.service`, which udev starts with the first array; the last-resort timer and service are linked to `/dev/null` for the boot; written on storage nodes too, or udev assembles a zvol that carries a mirror leg and the export is refused |
 | `virtualisation.libvirtd` (`qemu_kvm`, `runAsRoot = false`, `verbatimConfig`) | `libvirtd` from the package, `/var/lib/libvirt/qemu.conf` with the same settings and the same unprivileged user, `KillMode=process` so that a restart of the daemon leaves the guests running |
-| `security.apparmor` with `compute-apparmor.nix`; `security_driver = "apparmor"` | the kernel line's `lsm=` and `apparmor=1`, the parser as a package, the same profile files, loaded before `libvirtd` starts (see "AppArmor") |
+| `security.apparmor` with the compute profile's AppArmor layer; `security_driver = "apparmor"` | the kernel line's `lsm=` and `apparmor=1`, the parser as a package, the same profile files, loaded before `libvirtd` starts (see "AppArmor") |
 | `hps-monitor.nix`: `nagios-check` in the agent's scripts and `/etc/nagios-checks/checks.conf` | the allowlist entry, the plugin and the plugin directory, the same `checks.conf` (see "Monitoring") |
 | libvirtd-config linking QEMU's firmware into `/run/libvirt/nix-ovmf` | the same links, made by the role step, for `vm-define` |
 | `hps-kvm` (the vendor's KVM module) | the same decision, read from `/proc/cpuinfo` |
@@ -642,7 +647,7 @@ images do (`docs/CONFINEMENT.md` "AppArmor layer"). Four parts:
 | --- | --- |
 | **kernel arguments** | The stock starter kernel has AppArmor built in (the decompressed kernel of the 26.05 starter carries "AppArmor initialized") and its line has `lsm=landlock,yama,bpf`, which leaves it out. `nixos_starter_boot_lines` (the adapter's boot-arguments part, on the IPS) adds `apparmor` to the list before `bpf` and `apparmor=1`, so a starter node's line carries `lsm=landlock,yama,apparmor,bpf apparmor=1` as a pinned node's does. It is on every starter node, not only compute ones: with no profile loaded it changes nothing, and one line is simpler than one per role. Adding it to a node that already runs is the one kernel change that needs a reboot. |
 | **packages** | `apparmor-parser` and `apparmor-profiles` (4.1.7, upstream, signed; the store paths of the pinned images) on the `TCH` line of `nixos.roles`. The parser's closure is small (about 2.3 MiB, with bash and glibc). `virt-aa-helper` needs nothing more: it runs `/sbin/apparmor_parser`, a link the role step makes to the package's parser. |
-| **profile text** | `node-manager/apparmor/`: `libvirtd`, `virt-aa-helper`, `libvirt-qemu` (the guest abstraction) and `TEMPLATE.qemu`. One copy. The files hold `@@LIBVIRT@@`, `@@QEMU@@` and `@@APPARMOR_PARSER@@` where a store path goes. `nix/modules/profiles/compute-apparmor.nix` reads them and fills the markers in with `builtins.replaceStrings`; the bundle carries them as `apparmor/` and `role_apparmor` fills them in with `sed` from the paths of the node's own packages (`readlink -f` of `libvirtd`, `qemu-system-x86_64`, `apparmor_parser`). The node's libvirt is whatever the repository holds, not necessarily the pinned one's path, which is why nothing is written with a path in it. |
+| **profile text** | `node-manager/apparmor/`: `libvirtd`, `virt-aa-helper`, `libvirt-qemu` (the guest abstraction) and `TEMPLATE.qemu`. One copy. The files hold `@@LIBVIRT@@`, `@@QEMU@@` and `@@APPARMOR_PARSER@@` where a store path goes. The flake check `apparmor-profiles` reads them and fills the markers in with `builtins.replaceStrings`; the bundle carries them as `apparmor/` and `role_apparmor` fills them in with `sed` from the paths of the node's own packages (`readlink -f` of `libvirtd`, `qemu-system-x86_64`, `apparmor_parser`). The node's libvirt is whatever the repository holds, not necessarily the pinned one's path, which is why nothing is written with a path in it. |
 | **loading** | `role_apparmor`, the first thing `role_compute` does after the program check. |
 
 `role_apparmor` in order: the kernel's `/sys/module/apparmor/parameters/enabled` must be
@@ -658,7 +663,7 @@ it links `/sbin/apparmor_parser`; it loads `libvirtd` and `virt-aa-helper` with
 (`<libvirt>/sbin/.libvirtd-wrapped (enforce)`) is in the kernel's list, because
 libvirt's driver probe looks for exactly that. Only then do `libvirtd` and the mirror
 monitor start, so the daemon is confined from its first `exec`. `qemu.conf` carries
-`security_driver = "apparmor"` as `compute.nix` does.
+`security_driver = "apparmor"`, as the converged image's compute profile did.
 
 **No quiet fall back.** If the kernel's AppArmor is off (a node booted before the IPS
 issued the new line, or a kernel without it), if the parser fails or if the daemon's
@@ -668,12 +673,11 @@ recorded as failed (the IPS log gets `error: role step failed: compute services`
 `init` ends with exit 1. Pairing still goes on, as for any failed role step, so the
 node can be looked at. The guests never run with the DAC model alone.
 
-What the nix side keeps: the profile text is in the plain files and `compute-apparmor.nix`
-only fills in store paths. That change is mechanical and **unevaluated** (the host
-that made it has no Nix): `checks.<system>.apparmor-profiles` and an evaluation of
-`node-converged` have to be run where Nix is (the lab builder) before the next image
-build. The text is byte for byte what the module held, so the check is expected to
-pass unchanged.
+What the nix side keeps: the profile text is in the plain files, and the flake check
+`checks.<system>.apparmor-profiles` parses those files with the store paths filled in. That
+check is **unevaluated** (the host that wrote it has no Nix): `nix flake check` has to be
+run where Nix is (the lab builder) before the next image build. The text is byte for byte
+what the retired compute module held, so the check is expected to pass.
 
 ### Monitoring
 
@@ -687,7 +691,7 @@ pinned image answers with the ctrl-exec plugin `nagios-check.pl` and
 | --- | --- |
 | the action | `nagios-check profile=node` on the bundle's allowlist (the pinned image's own entry: same profile, no `input`). The bundle's `actions/nagios-check` runs the plugin through `/run/hps/nagios-check` with the arguments it was given and nothing else; the plugin takes check names or `--all` and refuses the rest. No link yet (a node whose role step failed) is a plain message and exit 3. |
 | the plugin | `nagios-check`, a local package (the pinned image's build, from the lab's cache, one 13 KiB file whose only reference is Perl). Realised by its store path outside the profile, as the agent is, and linked to `/run/hps/nagios-check`. |
-| the plugin directory | `/run/hps/nagios-plugins/`, one directory of real files (nagios-check refuses a plugin that resolves outside its directory). `check_disk`, `check_load`, `check_procs` and `check_mem` come from the local package `hps-nagios-plugins` (the pinned `node-base` build, which holds them next to the `monitoring-plugins` they were copied from). The usage checks (`check_cpu`, `check_net`, `check_diskio`, `check_fs`, `check_swap_use`, `check_osvc_hb`, and `check_zpool`, `check_zpool_io` on a storage node and `check_vms` on a compute node) are the bundle's `plugins/` files, copied as they are with their one `# @HPS_PATH@` line replaced by a `PATH` of the program directories (the nix module replaces it with the store paths of its tools). |
+| the plugin directory | `/run/hps/nagios-plugins/`, one directory of real files (nagios-check refuses a plugin that resolves outside its directory). `check_disk`, `check_load`, `check_procs` and `check_mem` come from the local package `hps-nagios-plugins` (the build of `hps-monitor.nix`, which holds them next to the `monitoring-plugins` they were copied from). The usage checks (`check_cpu`, `check_net`, `check_diskio`, `check_fs`, `check_swap_use`, `check_osvc_hb`, and `check_zpool`, `check_zpool_io` on a storage node and `check_vms` on a compute node) are the bundle's `plugins/` files, copied as they are with their one `# @HPS_PATH@` line replaced by a `PATH` of the program directories (the nix module replaces it with the store paths of its tools). |
 | the checks | `/etc/nagios-checks/checks.conf`, written by `role_monitor`: the set `hps-monitor.nix` generates for the node's roles, line for line (a test compares each line with the module's). |
 | what starts | Nothing. The pinned images run no timer or unit for monitoring; the IPS asks, and the checks run when it does. |
 

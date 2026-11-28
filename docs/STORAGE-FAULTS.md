@@ -42,7 +42,7 @@ widths: 3cm | X | 5.5cm
 bold: 1
 ---
 1 Command size | Absent. No `max_sectors_kb`, no udev rule, no sysctl for it anywhere in `node-manager/`, `nix/` or `scripts/` | grep finds nothing
-2 Replacement timeout | 15 s, with `noop_out_interval` 5, `noop_out_timeout` 5, `login_timeout` 15. Written to the node record before each login, and set as the iscsid.conf default | `node-manager/nixos-26/scripts/leg-resolve:41-46` and `:106`; `nix/modules/profiles/compute.nix:162-167`; ruling in `CHANGELOG.md:464-470`, measured gaps in `.nonfunctional-report.md:350`
+2 Replacement timeout | 15 s, with `noop_out_interval` 5, `noop_out_timeout` 5, `login_timeout` 15. Written to the node record before each login, and set as the iscsid.conf default | `node-manager/nixos-26/scripts/leg-resolve:41-46` and `:106`; `node-manager/bundle/role` (`role_iscsi`); ruling in `CHANGELOG.md:464-470`, measured gaps in `.nonfunctional-report.md:350`
 2 md failfast | `--failfast` on create, assemble (sysfs `failfast` on each member) and `--re-add --failfast` on rejoin | `scripts/tests/test_p3_240_iscsi_failfast.bats:92-168`
 3 Guest error policy | Absent. The disk element is `<driver name='qemu' type='raw' cache='none' io='native'/>` | `node-manager/nixos-26/scripts/vm-define:451`
 3 Guest paused | `vm-start` refused a paused guest (3, unchanged). `vm-stop` ran `virsh shutdown` and waited, so a paused guest timed out unless `--force`. No script resumed a guest. Now: `vm-resume`, and `vm-stop` refuses a paused guest without `--force` | `vm-start:16`, `vm-stop`, `vm-resume`

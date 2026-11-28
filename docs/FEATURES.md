@@ -699,8 +699,8 @@ IPS and then every host can be rebuilt from it.
 
 ### Compact and scaled deployment
 
-Status: partial. A host with both storage and compute roles exists today as the
-pinned converged profile, and a storage node and a compute node run side by side.
+Status: partial. A host with both storage and compute roles exists today on the
+stock starter, and a storage node and a compute node run side by side.
 Planned: compact mode, where a disk host's cluster VM carries storage and compute
 with tenant guests nested inside it, and scaled mode, where thin compute hosts are
 added and disk hosts are dedicated to storage and the IPS.

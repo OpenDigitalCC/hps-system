@@ -191,8 +191,8 @@ Schema `hps-cnh-manifest/1` (canonical JSON):
   "files": [
     {"path": "hps-system.tar.gz", "url": "packages/cnh/hps-system-<sha16>.tar.gz",
      "sha256": "<64 hex>", "size": 1234},
-    {"path": "srv/hps-resources/nixos/<pin>/node-base/bzImage",
-     "url": "nixos/<pin>/node-base/bzImage", "sha256": "<64 hex>", "size": 1234},
+    {"path": "srv/hps-resources/nixos/<pin>/node-cnh/bzImage",
+     "url": "nixos/<pin>/node-cnh/bzImage", "sha256": "<64 hex>", "size": 1234},
     {"path": "srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz",
      "url": "packages/ctrl-exec/ctrl-exec-latest.tar.gz", "sha256": "<64 hex>", "size": 1234}
   ]

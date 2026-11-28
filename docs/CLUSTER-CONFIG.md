@@ -257,7 +257,7 @@ the default, so the reserve is always on. A change applies at the node's
 next boot, or at once with `ced run host-reserve-apply` on that node.
 
 Which of the settings apply follows the node's assigned `TYPE` (host key, read
-through `cmd=host_variable`), not the image: the converged image carries
+through `cmd=host_variable`), not the image: the pinned converged image carried
 `SCH,TCH`, so before IPS-34 item 13 a TCH-only node also capped its ARC and
 lost that from its guest budget (a 6 GiB nested TCH kept 2394 MiB for guests).
 A host with no `TYPE` yet (unassigned, or the IPS unreachable at boot) takes

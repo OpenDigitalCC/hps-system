@@ -7,7 +7,8 @@ beyond the log.
 
 ## What runs where
 
-- On each node (node-base, node-converged; not the audit image): the ctrl-exec
+- On each node (a node-cnh or node-builder image, or the node bundle of a starter
+  node; not the audit image): the ctrl-exec
   `nagios-check` agent script from the pinned `ctrl-exec-plugins` input
   (release tag in `flake.nix`), allowlisted as the node script `nagios-check`
   under profile `node`. It reads no input; its arguments are check names.
