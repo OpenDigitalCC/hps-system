@@ -110,11 +110,12 @@ sub _args_wl_vm (@args) {
 # the job is queued behind the host's storage-up and names it, so it starts nothing unless that
 # job exited 0 (hps-workload autostart).
 sub _args_wl_autostart (@args) {
-    return 'needs <mac> [--after-job <id>]' unless @args == 1 || @args == 3;
+    return 'needs <mac> [--after-job <id> [--on-storage-arrival]]' unless @args == 1 || @args == 3 || @args == 4;
     return 'mac must be 12 lowercase hex digits' unless $args[0] =~ $MAC_RE;
     return if @args == 1;
     return 'the second argument can only be --after-job <id>' unless $args[1] eq '--after-job';
     return 'the job id must be 8 lowercase hex digits' unless $args[2] =~ $ID_RE;
+    return 'the fourth argument can only be --on-storage-arrival' if @args == 4 && $args[3] ne '--on-storage-arrival';
     return;
 }
 

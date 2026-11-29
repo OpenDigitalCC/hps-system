@@ -65,7 +65,7 @@ sub events { my ($f) = @_; return grep { /HPS-(?:EVENT|ALERT) pri=\S+ kind=workl
     my $r = retry($wl, $jobs);
     is($r->{outcome}, 'queued', 'queued');
     is($r->{exit}, 0, 'exit 0');
-    is_deeply($jobs->{sub}, [ [ 'workload-autostart', $MAC{'tch-001'}, '--after-job', 'aabbccdd' ] ],
+    is_deeply($jobs->{sub}, [ [ 'workload-autostart', $MAC{'tch-001'}, '--after-job', 'aabbccdd', '--on-storage-arrival' ] ],
         'one workload-autostart for the compute host, after the storage-up job');
     is_deeply([ map { $_->{guests} } @{ $r->{queued} } ], [ ['mir/mir-vm'] ], 'the guest is named');
     my @ev = events($f);
@@ -86,7 +86,7 @@ sub events { my ($f) = @_; return grep { /HPS-(?:EVENT|ALERT) pri=\S+ kind=workl
     rec($f, 'other', 'tch-002', 'running');
     my $jobs = FakeJobs->new(aabbccdd => { exit => 0 });
     my $r = retry($wl, $jobs);
-    is_deeply($jobs->{sub}, [ [ 'workload-autostart', $MAC{'tch-001'}, '--after-job', 'aabbccdd' ] ], 'tch-001 once; tch-002 (no leg on sch-002) not at all');
+    is_deeply($jobs->{sub}, [ [ 'workload-autostart', $MAC{'tch-001'}, '--after-job', 'aabbccdd', '--on-storage-arrival' ] ], 'tch-001 once; tch-002 (no leg on sch-002) not at all');
     is_deeply($r->{queued}[0]{guests}, [ 'mir/mir-vm', 'mir2/mir2-vm' ], 'both guests named');
 }
 
@@ -135,7 +135,7 @@ sub events { my ($f) = @_; return grep { /HPS-(?:EVENT|ALERT) pri=\S+ kind=workl
     rec($f, 'away', 'tch-004', 'running');
     my $jobs = FakeJobs->new(aabbccdd => { exit => 0 });
     my $r = retry($wl, $jobs);
-    is_deeply($jobs->{sub}, [ [ 'workload-autostart', $MAC{'tch-001'}, '--after-job', 'aabbccdd' ] ], 'only the paired host is queued');
+    is_deeply($jobs->{sub}, [ [ 'workload-autostart', $MAC{'tch-001'}, '--after-job', 'aabbccdd', '--on-storage-arrival' ] ], 'only the paired host is queued');
     is_deeply([ map { "$_->{host}: $_->{reason}" } @{ $r->{skipped} } ], ['tch-004: not paired'], 'the other is reported skipped');
     ok(scalar(grep { /tch-004 not retried: it is not paired/ } events($f)), 'and logged');
 }

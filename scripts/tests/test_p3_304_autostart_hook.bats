@@ -160,6 +160,15 @@ kinds() {
   [ "$status" -eq 1 ]
   run hps_job_validate workload-autostart aabbccddee01 --after-job 0a1b2c3d x
   [ "$status" -eq 1 ]
+  hps_job_validate workload-autostart aabbccddee01 --after-job 0a1b2c3d --on-storage-arrival
+  run hps_job_validate workload-autostart aabbccddee01 --on-storage-arrival
+  [ "$status" -eq 1 ]
+  run hps_job_validate workload-autostart aabbccddee01 --after-job 0a1b2c3d --dry-run
+  [ "$status" -eq 1 ]
+  run hps_job_validate workload-autostart-retry aabbccddee01 --after-job 0a1b2c3d --on-storage-arrival
+  [ "$status" -eq 1 ]
+  run perl -I "$ROOT/lib/perl" -MHPS::Jobs -e 'print defined HPS::Jobs::validate("workload-autostart", "aabbccddee01", "--after-job", "0a1b2c3d", "--on-storage-arrival") ? "refused" : "ok"'
+  [ "$output" = "ok" ]
 }
 
 @test "10: hps-jobs lists the kind in its usage and the Perl allowlist agrees with the Bash one" {

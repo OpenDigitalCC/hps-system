@@ -987,8 +987,20 @@ skipped: its own pairing runs its autostart. So is a host that is booting: its
 `ctrl_exec_paired_at`, so the pairing on record is from an earlier boot. The log line
 reads "booting: paired before its latest boot; its own pairing runs autostart". Both keys
 are epochs; a pairing in the same second as the boot counts as after it, and a host with
-no `last_boot_at` (or one that is not an epoch) is retried when paired. The host is not
-probed. A guest recorded stopped, suspended or in
+no `last_boot_at` (or one that is not an epoch) is retried when paired. The registry
+cannot tell a powered-off host from a paired one (a power-off leaves `ctrl_exec_paired_at`
+in place until the host's next boot script), so the autostart jobs queued by the retry
+carry the flag `--on-storage-arrival` (`workload-autostart <mac> --after-job <id>
+--on-storage-arrival`; the flag is accepted only there, and only with `--after-job`).
+Such a run checks the host once, before its guests, with the runner's ping (the
+dispatcher's ping of the agent; the exit status says whether it answers, no message is
+read). A host that does not answer is skipped as a whole: no start attempt, no alert,
+no `guest-not-running` issue, exit 0, and one info event "autostart <host>: not
+answering; not retried on storage arrival: its own pairing runs autostart". Everything
+else in such a run is the ordinary autostart: a guest that fails to start on an
+answering host alerts and raises its issue, the mirror refusal stands, and a guest
+recorded stopped stays stopped. The ordinary autostart after pairing has no such
+check. A guest recorded stopped, suspended or in
 any other state than `running` is not counted, and nothing is queued when the
 storage-up failed. Each queued retry is one event line naming the storage host, the
 host retried and the guests waiting. The retry is event-driven: no poll and no timer.

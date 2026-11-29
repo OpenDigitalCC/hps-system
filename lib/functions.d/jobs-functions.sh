@@ -96,11 +96,15 @@ hps_job_validate() {
         || { echo "$kind: needs <host mac> <previous reserved mac> (12 lowercase hex digits each)" >&2; return 1; }
       ;;
     workload-autostart)
-      [[ $# -eq 1 || $# -eq 3 ]] && [[ "$1" =~ ^[0-9a-f]{12}$ ]] \
-        || { echo "$kind: needs <mac> [--after-job <id>]" >&2; return 1; }
-      if (( $# == 3 )); then
+      [[ $# -eq 1 || $# -eq 3 || $# -eq 4 ]] && [[ "$1" =~ ^[0-9a-f]{12}$ ]] \
+        || { echo "$kind: needs <mac> [--after-job <id> [--on-storage-arrival]]" >&2; return 1; }
+      if (( $# >= 3 )); then
         [[ "$2" == "--after-job" && "$3" =~ ^[0-9a-f]{8}$ ]] \
           || { echo "$kind: the second argument can only be --after-job <8 hex digits>" >&2; return 1; }
+      fi
+      if (( $# == 4 )); then
+        [[ "$4" == "--on-storage-arrival" ]] \
+          || { echo "$kind: the fourth argument can only be --on-storage-arrival" >&2; return 1; }
       fi
       ;;
     workload-autostart-retry)

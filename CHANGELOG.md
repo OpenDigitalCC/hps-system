@@ -21,7 +21,12 @@ capabilities and removals are called out explicitly.
   missing leg stayed stopped until a person started it. The mirror refusal is unchanged and `--peer-gone` is never
   passed; a guest recorded stopped is not counted. A host whose latest boot (`last_boot_at`) is newer than its pairing
   (`ctrl_exec_paired_at`) is skipped as booting and logged; its own pairing runs its autostart. A host with no
-  `last_boot_at` is retried when paired. Test `t/312-workload-autostart-retry.t`; docs `docs/WORKLOADS.md`,
+  `last_boot_at` is retried when paired. The autostart jobs the retry queues carry the new flag `--on-storage-arrival`
+  (`hps-workload autostart`, job kind `workload-autostart`, both validators); such a run pings the host once and skips
+  a host that does not answer as a whole (no start attempt, alert or issue, exit 0, one info event), because a power-off
+  leaves the pairing time in the registry and a host still booting cannot be told from a paired one by it. The ordinary
+  autostart is unchanged. Tests also in `t/296-workload-autostart.t`, `t/295-jobs-autostart.t`,
+  `scripts/tests/test_p3_304_autostart_hook.bats`. Test `t/312-workload-autostart-retry.t`; docs `docs/WORKLOADS.md`,
   `docs/SECURITY.md`.
 
 ## Features page brought up to the tree (2026-11-28)

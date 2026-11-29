@@ -21,8 +21,14 @@ use HPS::Workload::Autostart;
 # says 'shut off'. Every call is recorded by FakeCE.
 package StateCE {
     our @ISA = ('FakeCE');
+    # {down} set: the host does not answer (ping fails, every call fails as the dispatcher words it)
+    sub ping { my ($self, $mac) = @_; push @{ $self->{pings} }, $mac; return $self->{down} ? 0 : 1 }
     sub call {
         my ($self, %c) = @_;
+        if ($self->{down}) {
+            push @{ $self->{calls} }, { %c };
+            return { rc => 1, stdout => '', stderr => "host 'sch-001' is unreachable - no route to host or network down\n" };
+        }
         my $r = $self->SUPER::call(%c);
         return $r unless $c{script} eq 'vm-status';
         my $vm = $c{args}[0];
@@ -294,6 +300,56 @@ sub guest { my ($r, $w) = @_; my ($g) = grep { $_->{workload} eq $w } @{ $r->{gu
     is(guest($r, 'core')->{result}, 'skipped', 'the guest is found running: skipped');
     is(scalar(@{ open_issues($f) }), 0, 'and its issue is resolved');
     is(scalar(@{ starts($f) }), 0, 'nothing is started');
+}
+
+#--- a run queued by the retry on storage arrival (on_storage_arrival): a host that does not answer is skipped whole
+{
+    my ($f, $wl) = fleet();
+    $f->{ce}{down} = 1;
+    my $r = autostart($wl, on_storage_arrival => 1);
+    is($r->{outcome}, 'not-answering', 'retry-originated, host down: not-answering');
+    is($r->{exit}, 0, 'exit 0');
+    is(scalar(@{ $f->{ce}{pings} // [] }), 1, 'one ping, before the guest loop');
+    is(scalar(() = $f->{ce}->calls), 0, 'no vm-status and no vm-start: no node call at all');
+    is(scalar(@{ open_issues($f) }), 0, 'no issue raised');
+    is(scalar(grep { /HPS-ALERT/ } @{ $f->{log} }), 0, 'no alert');
+    my @ev = events($f);
+    is(scalar(@ev), 1, 'one event line');
+    like($ev[0], qr/HPS-EVENT pri=info kind=workload subject=sch-001 state=done autostart sch-001: not answering; not retried on storage arrival: its own pairing runs autostart$/, 'the line says why');
+    like(HPS::Workload::Autostart::render($r), qr/not retried on storage arrival: its own pairing runs autostart/, 'text');
+    is(DrainFixture::state($f, 'core'), 'running', 'records untouched');
+}
+
+#--- the same condition on an ordinary run is unchanged: every guest fails and raises its issue
+{
+    my ($f, $wl) = fleet();
+    $f->{ce}{down} = 1;
+    my $r = autostart($wl);
+    is($r->{outcome}, 'failed', 'ordinary run, host down: failed as before');
+    is($r->{exit}, 1, 'exit 1');
+    is(scalar(@{ $f->{ce}{pings} // [] }), 0, 'no ping on an ordinary run');
+    is(scalar(@{ open_issues($f) }), 4, 'an issue per guest');
+    ok(scalar(grep { /HPS-ALERT/ } @{ $f->{log} }), 'alerts');
+}
+
+#--- a retry-originated run on an answering host starts the waiting guest and closes its issue; the rest is as usual
+{
+    my ($f, $wl) = fleet();
+    $f->{ce}{rc}{'vm-start'} = [ 0, 3, 0, 0 ];
+    $f->{ce}{err}{'vm-start'} = [ '', "[vm-start] refused: a disk is missing\n" ];
+    my $r = autostart($wl, on_storage_arrival => 1);
+    is($r->{outcome}, 'failed', 'answering host: a real failure still fails');
+    is(scalar(@{ $f->{ce}{pings} // [] }), 1, 'pinged once');
+    is(scalar(@{ open_issues($f) }), 1, 'and still raises its issue');
+    ok(scalar(grep { /HPS-ALERT pri=warning kind=workload subject=core\/core-vm state=failed / } @{ $f->{log} }), 'and alerts');
+    is(DrainFixture::state($f, 'off'), 'stopped', 'recorded stopped stays stopped');
+    DrainFixture::reset_calls($f);
+    $f->{ce}{rc}{'vm-start'} = [];
+    $f->{ce}{state} = { map { $_ => 'running' } qw(nodew-vm plain-vm batch-vm) };
+    $r = autostart($wl, on_storage_arrival => 1);
+    is($r->{outcome}, 'started', 'the leg arrived: started');
+    is_deeply(starts($f), ['core-vm'], 'the waiting guest is started');
+    is(scalar(@{ open_issues($f) }), 0, 'its issue is closed');
 }
 
 #--- an unreadable record: reported, the rest of the host is still handled

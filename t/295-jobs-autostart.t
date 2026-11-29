@@ -26,6 +26,14 @@ for my $bad (
 ) {
     like(HPS::Jobs::validate('workload-autostart', @$bad) // '', qr/^workload-autostart: /, 'refused: ' . join(' ', map { s/\n/\\n/r } @$bad));
 }
+is(HPS::Jobs::validate('workload-autostart', $mac, '--after-job', 'aabbccdd', '--on-storage-arrival'), undef, '<mac> --after-job <id> --on-storage-arrival is allowed');
+for my $bad ([ $mac, '--on-storage-arrival' ], [ $mac, '--after-job', 'aabbccdd', '--dry-run' ], [ $mac, '--after-job', 'aabbccdd', '--on-storage-arrival', 'x' ],
+    [ $mac, '--after-job', 'aabbccdd', '--on-storage-arrival ' ]) {
+    like(HPS::Jobs::validate('workload-autostart', @$bad) // '', qr/^workload-autostart: /, 'refused: ' . join(' ', @$bad));
+}
+like(HPS::Jobs::validate('workload-autostart-retry', $mac, '--after-job', 'aabbccdd', '--on-storage-arrival') // '', qr/^workload-autostart-retry: /, 'the flag is for workload-autostart only');
+is_deeply([ HPS::Jobs::command('workload-autostart', [ $mac, '--after-job', 'aabbccdd', '--on-storage-arrival' ], workload => 'hw') ],
+    [ 'hw', 'autostart', $mac, '--after-job', 'aabbccdd', '--on-storage-arrival' ], 'command: with --on-storage-arrival');
 is_deeply([ HPS::Jobs::command('workload-autostart', [$mac], workload => 'hw') ], [ 'hw', 'autostart', $mac ], 'command: autostart <mac>');
 is_deeply([ HPS::Jobs::command('workload-autostart', [ $mac, '--after-job', 'aabbccdd' ], workload => 'hw') ],
     [ 'hw', 'autostart', $mac, '--after-job', 'aabbccdd' ], 'command: with --after-job');

@@ -49,7 +49,7 @@ use constant KIND => 'guest-not-running';
 # Outcome => exit status of the verb: 0 nothing wrong (also: off, draining,
 # nothing to do), 1 some guest could not be started or the storage is not up.
 our %EXIT = (started => 0, 'nothing-to-do' => 0, off => 0, draining => 0, plan => 0,
-    failed => 1, 'storage-not-up' => 1);
+    failed => 1, 'storage-not-up' => 1, 'not-answering' => 0);
 
 sub _msg ($e) {
     my $m = ref $e && $e->can('message') ? $e->message : "$e";
@@ -339,6 +339,9 @@ sub _gate ($wl, %a) {
     return (1, undef);
 }
 
+# on_storage_arrival => 1 marks a run queued by retry(): the host is pinged once before the guests, and one
+# that does not answer is skipped as a whole (outcome not-answering, exit 0, one info event, no start,
+# no alert, no issue). The ordinary run has no such check.
 # autostart($wl, $host, dry_run => 0|1, after_job => ID, start => sub ($workload, $vm),
 #           jobs => obj with result($id), issues => HPS::Issues): returns {op, host, mac,
 # dry_run, mode, outcome, exit, guests, idle, problems, warnings, reason}. outcome: started
@@ -386,6 +389,15 @@ sub autostart ($wl, $host, %a) {
         $out->{guests} = $plan;
         my $outcome = @$plan ? 'plan' : 'nothing-to-do';
         return { %$out, outcome => $outcome, exit => $EXIT{$outcome} };
+    }
+    if ($a{on_storage_arrival} && @$plan) {
+        # Started by the retry on storage arrival: the host may still be booting or powered off. The
+        # runner's own ping (the dispatcher's ping of the agent, exit 0 only when it answers; no
+        # message is read) is the one check, made once; a host that does not answer is left to its
+        # own pairing, which runs its autostart. A runner without ping is taken as answering.
+        my $up = $wl->{runner}->can('ping') ? eval { $wl->{runner}->ping($mac) } : 1;
+        return $done->('not-answering', 'info', 'done', 'not answering; not retried on storage arrival: its own pairing runs autostart',
+            reason => 'the host does not answer; not retried on storage arrival: its own pairing runs autostart') unless $up;
     }
     _ev($wl, 'warning', $label, 'unreadable', "autostart $label: $_; its guests on this host are not started") for @{ $s->{problems} };
     _ev($wl, 'info', $_->{workload} . '/' . $_->{vm}, 'done', "autostart $label: $_->{workload}/$_->{vm} left as it is: recorded $_->{state}") for @{ $s->{idle} };
@@ -514,7 +526,7 @@ sub retry ($wl, $storage_host, %a) {
             next;
         }
         $jobs //= $a{jobs} // do { require HPS::Jobs; HPS::Jobs->new(registry => $reg) };
-        my $id = eval { $jobs->submit('workload-autostart', $hm, '--after-job', $a{after_job}) };
+        my $id = eval { $jobs->submit('workload-autostart', $hm, '--after-job', $a{after_job}, '--on-storage-arrival') };
         if (!defined $id) {
             my $err = _msg($@);
             push @{ $out->{skipped} }, { host => $e->{host}, mac => $hm, reason => "could not queue: $err" };
@@ -547,7 +559,7 @@ sub render ($r) {
     my $out = "Autostart $h" . ($r->{dry_run} ? ' (dry run: the order, nothing is sent or changed)' : '') . ":\n";
     $out .= "  note: $_\n" for @{ $r->{notes} // [] };
     $out .= "  warning: $_\n" for @{ $r->{warnings} // [] };
-    return $out . "  $r->{reason}\n" if defined $r->{reason} && $o =~ /\A(?:off|draining|storage-not-up)\z/;
+    return $out . "  $r->{reason}\n" if defined $r->{reason} && $o =~ /\A(?:off|draining|storage-not-up|not-answering)\z/;
     for my $g (@{ $r->{guests} }) {
         $out .= sprintf("  %-28s class %s  %s%s\n", "$g->{workload}/$g->{vm}", $g->{class} // '?',
             ($g->{first} ? 'node or storage provider, ' : $g->{network} ? 'network provider, ' : ''),
