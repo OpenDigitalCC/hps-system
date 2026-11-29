@@ -96,15 +96,22 @@ hps_job_validate() {
         || { echo "$kind: needs <host mac> <previous reserved mac> (12 lowercase hex digits each)" >&2; return 1; }
       ;;
     workload-autostart)
-      [[ $# -eq 1 || $# -eq 3 || $# -eq 4 ]] && [[ "$1" =~ ^[0-9a-f]{12}$ ]] \
-        || { echo "$kind: needs <mac> [--after-job <id> [--on-storage-arrival]]" >&2; return 1; }
-      if (( $# >= 3 )); then
-        [[ "$2" == "--after-job" && "$3" =~ ^[0-9a-f]{8}$ ]] \
-          || { echo "$kind: the second argument can only be --after-job <8 hex digits>" >&2; return 1; }
+      [[ $# -ge 1 && "$1" =~ ^[0-9a-f]{12}$ ]] \
+        || { echo "$kind: needs <mac> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]]" >&2; return 1; }
+      shift
+      if [[ $# -ge 1 && "$1" == "--after-net-job" ]]; then
+        [[ $# -ge 2 && "$2" =~ ^[0-9a-f]{8}$ ]] \
+          || { echo "$kind: --after-net-job needs a job id of 8 lowercase hex digits" >&2; return 1; }
+        shift 2
       fi
-      if (( $# == 4 )); then
-        [[ "$4" == "--on-storage-arrival" ]] \
-          || { echo "$kind: the fourth argument can only be --on-storage-arrival" >&2; return 1; }
+      if (( $# >= 1 )); then
+        [[ "$1" == "--after-job" && $# -ge 2 && "$2" =~ ^[0-9a-f]{8}$ ]] \
+          || { echo "$kind: the argument after the mac can only be --after-net-job <id> or --after-job <8 hex digits>" >&2; return 1; }
+        shift 2
+        if (( $# >= 1 )); then
+          [[ $# -eq 1 && "$1" == "--on-storage-arrival" ]] \
+            || { echo "$kind: the last argument can only be --on-storage-arrival" >&2; return 1; }
+        fi
       fi
       ;;
     workload-autostart-retry)

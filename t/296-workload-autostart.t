@@ -252,6 +252,43 @@ sub guest { my ($r, $w) = @_; my ($g) = grep { $_->{workload} eq $w } @{ $r->{gu
     is(scalar(@{ starts($f) }), 4, 'all four');
 }
 
+#--- the net-up job gate (after_net_job): the same principle as the storage-up
+{
+    my ($f, $wl) = fleet();
+    package NetJobs { sub new { bless { r => $_[1] }, $_[0] } sub result { $_[0]{r}{ $_[1] } } }
+    my $jobs = NetJobs->new({ bbbb0001 => { exit => 0 }, bbbb0002 => { exit => 3 }, bbbb0003 => undef, aaaa0001 => { exit => 0 }, aaaa0002 => { exit => 1 } });
+    my $r = autostart($wl, after_net_job => 'bbbb0002', jobs => $jobs);
+    is($r->{outcome}, 'net-not-up', 'the net-up job failed: nothing starts');
+    is($r->{exit}, 1, 'exit 1');
+    like($r->{reason}, qr/net-up job bbbb0002 failed \(exit 3\)/, 'says which and why');
+    is(scalar(() = $f->{ce}->calls), 0, 'no node call');
+    like((events($f))[0], qr/HPS-ALERT pri=warning kind=workload subject=sch-001 state=failed autostart sch-001: nothing started: the net-up job bbbb0002 failed/, 'a warning event');
+    $r = autostart($wl, after_net_job => 'bbbb0003', jobs => $jobs);
+    is($r->{outcome}, 'net-not-up', 'no result yet: nothing starts');
+    like($r->{reason}, qr/net-up job bbbb0003 has no result yet/, 'says so');
+    $r = autostart($wl, after_net_job => 'bbbb0002', jobs => $jobs, dry_run => 1);
+    is($r->{outcome}, 'plan', 'a dry run still shows the order');
+    like($r->{notes}[0], qr/a real run would start nothing: the net-up job bbbb0002 failed/, 'and what a real run would do');
+    $r = autostart($wl, after_net_job => 'bbbb0001', jobs => $jobs);
+    is($r->{outcome}, 'started', 'net-up job exited 0: the guests start');
+    is(scalar(@{ starts($f) }), 4, 'all four');
+    # both named (a storage host): each must have exited 0
+    ($f, $wl) = fleet();
+    $r = autostart($wl, after_net_job => 'bbbb0001', after_job => 'aaaa0002', jobs => $jobs);
+    is($r->{outcome}, 'storage-not-up', 'net-up fine, storage-up failed: nothing starts, storage-not-up');
+    $r = autostart($wl, after_net_job => 'bbbb0002', after_job => 'aaaa0001', jobs => $jobs);
+    is($r->{outcome}, 'net-not-up', 'net-up failed, storage-up fine: nothing starts, net-not-up');
+    is(scalar(() = $f->{ce}->calls), 0, 'no node call');
+    $r = autostart($wl, after_net_job => 'bbbb0001', after_job => 'aaaa0001', jobs => $jobs);
+    is($r->{outcome}, 'started', 'both exited 0: the guests start');
+    # no net-up named (none was queued): as before
+    ($f, $wl) = fleet();
+    $r = autostart($wl, after_job => 'aaaa0001', jobs => $jobs);
+    is($r->{outcome}, 'started', 'no net-up named: the storage-up gate alone, as before');
+    ($f, $wl) = fleet();
+    like(HPS::Workload::Autostart::render(autostart($wl, after_net_job => 'bbbb0002', jobs => $jobs)), qr/net-up job bbbb0002 failed/, 'the text carries the reason');
+}
+
 #--- one failure does not stop the rest, opens an issue, and the issue resolves
 {
     my ($f, $wl) = fleet();

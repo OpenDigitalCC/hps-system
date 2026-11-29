@@ -2,9 +2,10 @@
 #
 # Guests after a host restart: after a pairing is approved, http/api/api.sh queues
 # `workload-autostart <mac>` for every host that pairs, whatever its TYPE, behind the
-# storage hook: when a storage-up was queued the job names it (--after-job <id>),
-# when it could not be queued no autostart is queued, and a host with no
-# storage hook gets the job with nothing to wait for.
+# net and storage hooks: when a net-up was queued the job names it (--after-net-job
+# <id>), when a storage-up was queued it names that too (--after-job <id>), when the
+# storage-up could not be queued no autostart is queued, and a host with neither
+# hook's job gets the job with nothing to wait for.
 # Same CGI rig as test_p3_199 (fake function library, real job helpers).
 
 bats_require_minimum_version 1.5.0
@@ -74,17 +75,45 @@ kinds() {
   [[ "$output" == *'"paired": true'* ]]
   [ "$(kinds)" = "net-up storage-up workload-autostart workload-autostart-retry" ]
   up=$(jq -r .id "$(job_of storage-up)")
-  [ "$(jq -c .args "$(job_of workload-autostart)")" = "[\"aabbccddee01\",\"--after-job\",\"$up\"]" ]
-  grep -q "autostart hook: queued workload-autostart for aabbccddee01 as job .* (after storage-up job $up)" "$TEST_DIR/hps.log"
+  net=$(jq -r .id "$(job_of net-up)")
+  [ "$(jq -c .args "$(job_of workload-autostart)")" = "[\"aabbccddee01\",\"--after-net-job\",\"$net\",\"--after-job\",\"$up\"]" ]
+  grep -q "autostart hook: queued workload-autostart for aabbccddee01 as job .* (after net-up job $net) (after storage-up job $up)" "$TEST_DIR/hps.log"
+  # the retry job waits for the storage-up only
+  [ "$(jq -c .args "$(job_of workload-autostart-retry)")" = "[\"aabbccddee01\",\"--after-job\",\"$up\"]" ]
 }
 
-@test "2: a compute host with no pool: the autostart has no storage-up to follow" {
+@test "2: a compute host with no pool: the autostart follows the net-up and has no storage-up to follow" {
   host TYPE TCH
   host os_id x86_64:nixos:26.05
   run call_api
   [ "$status" -eq 0 ]
   [ "$(kinds)" = "net-up workload-autostart" ]
+  net=$(jq -r .id "$(job_of net-up)")
+  [ "$(jq -c .args "$(job_of workload-autostart)")" = "[\"aabbccddee01\",\"--after-net-job\",\"$net\"]" ]
+  grep -q "autostart hook: queued workload-autostart for aabbccddee01 as job .* (after net-up job $net)" "$TEST_DIR/hps.log"
+}
+
+@test "2b: a net-up that could not be queued: the autostart is queued as before, with nothing to wait for" {
+  host TYPE TCH
+  host os_id x86_64:nixos:26.05
+  FAKE_FAIL_KIND=net-up run call_api
+  [ "$status" -eq 0 ]
+  [ "$(kinds)" = "workload-autostart" ]
   [ "$(jq -c .args "$(job_of workload-autostart)")" = '["aabbccddee01"]' ]
+}
+
+@test "2c: a host the net hook does nothing for (not NixOS): the autostart is queued as before" {
+  host TYPE TCH
+  host os_id x86_64:debian:13
+  run call_api
+  [ "$status" -eq 0 ]
+  [ "$(kinds)" = "workload-autostart" ]
+  [ "$(jq -c .args "$(job_of workload-autostart)")" = '["aabbccddee01"]' ]
+}
+
+@test "2d: the request resets the net-up job id, so a pairing never names another one's job" {
+  run grep -c 'API_NET_UP_JOB=""' "$ROOT/http/api/api.sh"
+  [ "$output" -ge 1 ]
 }
 
 @test "3: a storage-only host (SCH) gets the autostart too, behind its storage-up" {
@@ -171,8 +200,54 @@ kinds() {
   [ "$output" = "ok" ]
 }
 
+# every argument list below is judged by the Bash and the Perl validator alike; they must agree
+@test "9b: the bash and Perl validators agree on workload-autostart with --after-net-job" {
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/functions.d/jobs-functions.sh"
+  local m=aabbccddee01 n=1a2b3c4d u=0a1b2c3d
+  local -a good=(
+    "$m"
+    "$m --after-net-job $n"
+    "$m --after-job $u"
+    "$m --after-net-job $n --after-job $u"
+    "$m --after-job $u --on-storage-arrival"
+    "$m --after-net-job $n --after-job $u --on-storage-arrival"
+  )
+  local -a bad=(
+    "$m --after-net-job"
+    "$m --after-net-job XYZ"
+    "$m --after-net-job $n --after-net-job $n"
+    "$m --after-job $u --after-net-job $n"
+    "$m --after-net-job $n --on-storage-arrival"
+    "$m --on-storage-arrival"
+    "$m --after-net-job $n --after-job $u x"
+    "$m --after-net-job $n --after-job $u --on-storage-arrival x"
+    "$m --after-net-job $n --dry-run"
+    "$m --after-net-job ${n}0"
+  )
+  local args
+  for args in "${good[@]}"; do
+    # shellcheck disable=SC2086
+    hps_job_validate workload-autostart $args
+    # shellcheck disable=SC2086
+    run perl -I "$ROOT/lib/perl" -MHPS::Jobs -e 'print defined HPS::Jobs::validate("workload-autostart", @ARGV) ? "refused" : "ok"' -- $args
+    [ "$output" = "ok" ]
+  done
+  for args in "${bad[@]}"; do
+    # shellcheck disable=SC2086
+    run hps_job_validate workload-autostart $args
+    [ "$status" -eq 1 ]
+    # shellcheck disable=SC2086
+    run perl -I "$ROOT/lib/perl" -MHPS::Jobs -e 'print defined HPS::Jobs::validate("workload-autostart", @ARGV) ? "refused" : "ok"' -- $args
+    [ "$output" = "refused" ]
+  done
+  # the retry job has no net-up
+  run hps_job_validate workload-autostart-retry $m --after-net-job $n
+  [ "$status" -eq 1 ]
+}
+
 @test "10: hps-jobs lists the kind in its usage and the Perl allowlist agrees with the Bash one" {
-  run grep -c "workload-autostart <mac> \[--after-job <id>\]" "$ROOT/bin/hps-jobs"
+  run grep -c "workload-autostart <mac> \[--after-net-job <id>\] \[--after-job <id>" "$ROOT/bin/hps-jobs"
   [ "$output" -ge 1 ]
   run perl -I "$ROOT/lib/perl" -MHPS::Jobs -e 'print defined HPS::Jobs::validate("workload-autostart", "aabbccddee01", "--after-job", "0a1b2c3d") ? "refused" : "ok"'
   [ "$output" = "ok" ]

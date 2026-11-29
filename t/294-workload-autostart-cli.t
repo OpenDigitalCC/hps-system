@@ -67,12 +67,16 @@ sub fleet {
     my ($rc, $out, $err) = cli($f, 'autostart');
     is($rc, 2, 'autostart without a host: usage (2)');
     like($err, qr/host required/, 'says a host is required');
-    like($err, qr/^  hps-workload autostart <host> \[--after-job <id> \[--on-storage-arrival\]\] \[--dry-run\] \[--json\]/m, 'usage: the autostart line');
+    like($err, qr/^  hps-workload autostart <host> \[--after-net-job <id>\] \[--after-job <id> \[--on-storage-arrival\]\] \[--dry-run\] \[--json\]/m, 'usage: the autostart line');
     is((cli($f, 'autostart', 'sch-001', 'extra'))[0], 2, 'an extra argument: usage');
     is((cli($f, 'autostart', 'sch-001', '--vm', 'x'))[0], 2, '--vm: usage');
     is((cli($f, 'autostart', 'sch-001', '--force'))[0], 2, '--force: usage');
     is((cli($f, 'autostart', 'sch-001', '--include-nodes'))[0], 2, '--include-nodes: usage');
     is((cli($f, 'autostart', 'sch-001', '--after-job', 'XYZ'))[0], 2, '--after-job that is no job id: usage');
+    is((cli($f, 'autostart', 'sch-001', '--after-net-job', 'XYZ'))[0], 2, '--after-net-job that is no job id: usage');
+    is((cli($f, 'start', 'plain', '--after-net-job', 'aaaa0001'))[0], 2, '--after-net-job on another verb: usage');
+    is((cli($f, 'drain', 'sch-001', '--after-net-job', 'aaaa0001'))[0], 2, '--after-net-job on drain: usage');
+    is((cli($f, 'autostart-retry', 'sch-001', '--after-job', 'aaaa0001', '--after-net-job', 'aaaa0002'))[0], 2, '--after-net-job on autostart-retry: usage');
     is((cli($f, 'start', 'plain', '--after-job', 'aaaa0001'))[0], 2, '--after-job on another verb: usage');
     is((cli($f, 'drain', 'sch-001', '--after-job', 'aaaa0001'))[0], 2, '--after-job on drain: usage');
     is((cli($f, 'autostart', 'bad host!'))[0], 2, 'a host that is no MAC or hostname: usage');

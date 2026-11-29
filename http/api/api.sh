@@ -286,6 +286,7 @@ api_net_after_pair() {
   mac="${mac//[:.-]/}"
   mac="${mac,,}"
   if id=$(hps_job_submit net-up "$mac"); then
+    API_NET_UP_JOB="$id"
     hps_log info "$API_LOG_PREFIX net hook: queued net-up for $mac as job $id"
   else
     hps_log error "$API_LOG_PREFIX net hook: could not queue net-up for $mac"
@@ -320,18 +321,21 @@ api_osvc_after_pair() {
 }
 
 #===============================================================================
-# Guests after a host restart: autostart behind the storage-up
+# Guests after a host restart: autostart behind the net-up and the storage-up
 #===============================================================================
 # A host runs from RAM: after its reboot every guest the workload records say is
 # running on it is shut off or no longer defined there. The role is no sign that
 # a host has no guests (a storage-only host can carry a workload VM), so every
 # host that pairs gets a `workload-autostart <mac>` job, queued after
 # the net, storage and osvc jobs (the work lane runs oldest first, one job at a
-# time). When the storage hook queued a storage-up, the job names it
-# (--after-job <id>) and hps-workload autostart starts nothing unless that job
-# finished with exit 0; when the storage hook could not even queue it, no
-# autostart is queued. A host with no pool of its own has no storage-up and the
-# job has nothing to wait for. A host that did queue a storage-up also gets
+# time). When the net hook queued a net-up, the job names it
+# (--after-net-job <id>) and when the storage hook queued a storage-up it names that
+# too (--after-job <id>); hps-workload autostart starts nothing unless each named job
+# finished with exit 0, and the runner holds the job until both have run (a guest's
+# start needs the host's transit address, which net-up sets). When the storage hook
+# could not even queue its job, no autostart is queued. A host with no pool of its
+# own has no storage-up, and a host the net hook did nothing for (or could not queue
+# for) has no net-up: the job has nothing to wait for on that side. A host that did queue a storage-up also gets
 # `workload-autostart-retry <mac> --after-job <id>`: once that storage is up it queues
 # the autostart of every other paired host with a guest recorded running that has a
 # disk leg on this host (hps-workload autostart-retry). The cluster key workload_autostart=off and a
@@ -345,13 +349,12 @@ api_workload_after_pair() {
   fi
   mac="${mac//[:.-]/}"
   mac="${mac,,}"
-  if [[ -n "${API_STORAGE_UP_JOB:-}" ]]; then
-    id=$(hps_job_submit workload-autostart "$mac" --after-job "$API_STORAGE_UP_JOB") || id=""
-  else
-    id=$(hps_job_submit workload-autostart "$mac") || id=""
-  fi
+  local -a after=()
+  [[ -z "${API_NET_UP_JOB:-}" ]] || after+=(--after-net-job "$API_NET_UP_JOB")
+  [[ -z "${API_STORAGE_UP_JOB:-}" ]] || after+=(--after-job "$API_STORAGE_UP_JOB")
+  id=$(hps_job_submit workload-autostart "$mac" "${after[@]}") || id=""
   if [[ -n "$id" ]]; then
-    hps_log info "$API_LOG_PREFIX autostart hook: queued workload-autostart for $mac as job $id${API_STORAGE_UP_JOB:+ (after storage-up job $API_STORAGE_UP_JOB)}"
+    hps_log info "$API_LOG_PREFIX autostart hook: queued workload-autostart for $mac as job $id${API_NET_UP_JOB:+ (after net-up job $API_NET_UP_JOB)}${API_STORAGE_UP_JOB:+ (after storage-up job $API_STORAGE_UP_JOB)}"
   else
     hps_log error "$API_LOG_PREFIX autostart hook: could not queue workload-autostart for $mac"
   fi
@@ -727,6 +730,7 @@ handle_system_action() {
       case "$pair_rc" in
         0)
           API_STORAGE_UP_JOB=""
+          API_NET_UP_JOB=""
           API_STORAGE_UP_FAILED=""
           api_net_after_pair "$REQUEST_MAC"
           api_storage_after_pair "$REQUEST_MAC"

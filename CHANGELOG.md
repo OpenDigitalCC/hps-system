@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Autostart waits for the host's net-up (2026-11-29)
+
+- **Fixed** the autostart of a compute host after pairing, which could run before the host's `net-up` job had finished
+  and fail with `net-vxlan-ensure` refusing the start (the transit address was not on the host yet); the guest then
+  waited for a later autostart run. Owner ruling: autostart after pairing is ordered behind the node's network job on
+  every host, as it already was behind `storage-up` on a storage host.
+- **Added** the argument `--after-net-job <id>` to the job kind `workload-autostart` (both validators) and to
+  `hps-workload autostart`. The pairing hook names the `net-up` job it queued; the runner holds the autostart until that
+  job and the named `storage-up` have run, and the verb starts nothing unless each exited 0 (new outcome `net-not-up`,
+  exit 1, a warning event naming the job; checked before the storage-up). Without a queued `net-up` (not a NixOS
+  `SCH` or `TCH` host, or the job could not be queued) the autostart is queued as before. The autostart jobs queued by
+  the retry on storage arrival, and the retry job itself, do not name a net-up job. Tests in
+  `t/294-workload-autostart-cli.t`, `t/295-jobs-autostart.t`, `t/296-workload-autostart.t`,
+  `scripts/tests/test_p3_304_autostart_hook.bats`; docs `docs/WORKLOADS.md`.
+
 ## Autostart retried when a storage host arrives (2026-11-29)
 
 - **Added** the job kind `workload-autostart-retry <mac> --after-job <id>` and the verb `hps-workload autostart-retry

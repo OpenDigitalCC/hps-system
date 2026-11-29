@@ -949,7 +949,7 @@ status` shows `recorded running ... node shut off`. Before this ruling nothing
 started such a guest and each needed `hps-workload start <name>`.
 
 ```
-hps-workload autostart <host> [--after-job <id>] [--dry-run] [--json]
+hps-workload autostart <host> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]] [--dry-run] [--json]
 ```
 
 `<host>` is a MAC or a registry hostname. The verb is the one code path: the
@@ -960,13 +960,23 @@ IPS runs it by itself after a pairing, and by hand it shows what it would do.
 <mac>` for every host that pairs, whatever its `TYPE` (a storage host can carry a
 workload VM; a host with no guest recorded running has nothing to start), behind the net,
 storage and om3 jobs it already queues (the job runner takes one job at a time in its work lane,
-oldest first). When the hook queued a `storage-up` for the host, the job names
-it (`--after-job <id>`): the verb starts nothing unless that job finished with
-exit 0, and the runner holds the autostart back until the storage-up it names
-has run, whatever the order of the two files. A `storage-up` that failed starts
-no guest (exit 1, a warning event naming the job); a `storage-up` the hook could
-not queue queues no autostart. A host with no pool of its own has no storage-up
-and nothing to wait for. The hook cannot tell a pairing that follows a boot from one that does not
+oldest first). When the hook queued a `net-up` for the host (a NixOS host whose
+`TYPE` has `SCH` or `TCH`), the job names it (`--after-net-job <id>`); when it
+queued a `storage-up`, the job names that too (`--after-job <id>`). The verb
+starts nothing unless each job it names finished with exit 0, and the runner
+holds the autostart back until each of them has run, whatever the order of the
+files. The net-up comes first because a guest's start needs the host's transit
+address, which `hps-node net-up` sets (without it `net-vxlan-ensure` refuses the
+start: "local address ... is not on this host"). A `net-up` or `storage-up` that
+failed starts no guest (outcome `net-not-up` or `storage-not-up`, exit 1, a
+warning event naming the job); a `storage-up` the hook could not queue queues no
+autostart. A `net-up` the hook could not queue, or did not queue because it had
+nothing to do for the host (not NixOS, or neither `SCH` nor `TCH`), leaves the
+autostart with nothing to wait for on that side, as before. A host with no pool
+of its own has no storage-up and nothing to wait for on that side. The
+retry job below is not behind a net-up, and the autostart jobs it queues name only
+the storage-up of the arriving storage host: they run on hosts that are already up.
+The hook cannot tell a pairing that follows a boot from one that does not
 (an agent that restarted); it does not need to: the verb starts only a guest
 whose node state is not running, so a run that finds nothing to do is harmless.
 
@@ -1150,6 +1160,7 @@ not started; the rest of the host is still handled.
 | `plan` | 0 | `--dry-run` with guests to check |
 | `failed` | 1 | A guest could not be started (its issue is open) |
 | `storage-not-up` | 1 | `--after-job` names a storage-up that did not finish with exit 0 |
+| `net-not-up` | 1 | `--after-net-job` names a net-up that did not finish with exit 0 (checked before the storage-up) |
 
 Event lines (kind `workload`, subject `<workload>/<vm>`, `docs/LOGGING.md`):
 `autostart <host>: <workload>/<vm> is recorded running but the node says '<state>';
@@ -1433,7 +1444,7 @@ syslog off). No log line carries a key, secret or signature.
 ## Jobs
 
 The root job runner (`hps-jobs`, ADR 0006) accepts `workload-create <name>
-[--resume]`, `workload-start|stop|status <name> [--vm $VM]` and `workload-autostart $MAC [--after-job <id>]`
+[--resume]`, `workload-start|stop|status <name> [--vm $VM]` and `workload-autostart $MAC [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]]`
 (the pairing hook's, "Guests after a host restart"). Destroy is not a
 job kind (owner ruling 2026-11-11, ADR 0007): run `hps-workload destroy` as root
 on the IPS or through the operator API. `workload-status` runs `hps-workload status <name> --json`.

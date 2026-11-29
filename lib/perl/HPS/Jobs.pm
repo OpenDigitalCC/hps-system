@@ -106,16 +106,28 @@ sub _args_wl_vm (@args) {
     return;
 }
 
-# <mac> [--after-job <id>]: the guests recorded running on a host that returned after a restart;
-# the job is queued behind the host's storage-up and names it, so it starts nothing unless that
-# job exited 0 (hps-workload autostart).
+# <mac> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]]: the guests recorded running
+# on a host that returned after a restart; the job is queued behind the host's net-up
+# (--after-net-job) and storage-up (--after-job) and names them, so it starts nothing unless each
+# job exited 0 (hps-workload autostart). The parts come in this order. The autostart-retry job
+# queues the other hosts' autostart with --after-job and --on-storage-arrival only.
 sub _args_wl_autostart (@args) {
-    return 'needs <mac> [--after-job <id> [--on-storage-arrival]]' unless @args == 1 || @args == 3 || @args == 4;
-    return 'mac must be 12 lowercase hex digits' unless $args[0] =~ $MAC_RE;
-    return if @args == 1;
-    return 'the second argument can only be --after-job <id>' unless $args[1] eq '--after-job';
-    return 'the job id must be 8 lowercase hex digits' unless $args[2] =~ $ID_RE;
-    return 'the fourth argument can only be --on-storage-arrival' if @args == 4 && $args[3] ne '--on-storage-arrival';
+    my $usage = 'needs <mac> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]]';
+    return $usage unless @args;
+    my $mac = shift @args;
+    return 'mac must be 12 lowercase hex digits' unless $mac =~ $MAC_RE;
+    if (@args && $args[0] eq '--after-net-job') {
+        return $usage unless @args >= 2;
+        return 'the job id must be 8 lowercase hex digits' unless $args[1] =~ $ID_RE;
+        splice @args, 0, 2;
+    }
+    return if !@args;
+    return 'the argument after the mac can only be --after-net-job <id> or --after-job <id>' unless $args[0] eq '--after-job';
+    return $usage unless @args >= 2;
+    return 'the job id must be 8 lowercase hex digits' unless $args[1] =~ $ID_RE;
+    splice @args, 0, 2;
+    return if !@args;
+    return 'the last argument can only be --on-storage-arrival' unless @args == 1 && $args[0] eq '--on-storage-arrival';
     return;
 }
 
@@ -326,17 +338,29 @@ sub peek_kind ($self, $name) {
 }
 
 # waiting_for($name): the id of the job that the queued job new/<name> follows
-# (workload-autostart <mac> --after-job <id>) while that job is still in new/ or
-# run/; undef for every other job and once it is done. Two jobs queued within one
+# (workload-autostart <mac> [--after-net-job <id>] [--after-job <id>]) while that job is still in
+# new/ or run/ (the net-up first, then the storage-up, when both are named); undef for every
+# other job and once they are done. Two jobs queued within one
 # clock tick of the file system have no certain order by name or time; this one is
 # held back by the runner until the storage-up it names has run.
 sub waiting_for ($self, $name) {
     my $text = _slurp($self->sub_dir('new') . "/$name");
     my $job = defined $text ? eval { decode_json($text) } : undef;
     return unless ref $job eq 'HASH' && ($job->{kind} // '') =~ /\Aworkload-autostart(?:-retry)?\z/ && ref $job->{args} eq 'ARRAY';
-    my (undef, $flag, $id) = @{ $job->{args} };
-    return unless defined $flag && $flag eq '--after-job' && defined $id && $id =~ $ID_RE;
-    return (grep { $_ =~ /-\Q$id\E\.json\z/ } ($self->pending, $self->stale_run)) ? $id : undef;
+    my @a = @{ $job->{args} };
+    shift @a;
+    my @ids;    # --after-net-job first, then --after-job: the order the two jobs run in
+    for my $flag ('--after-net-job', '--after-job') {
+        for my $i (0 .. $#a - 1) {
+            push @ids, $a[ $i + 1 ] if $a[$i] eq $flag && $a[ $i + 1 ] =~ $ID_RE;
+        }
+    }
+    return unless @ids;
+    my @live = ($self->pending, $self->stale_run);
+    for my $id (@ids) {
+        return $id if grep { $_ =~ /-\Q$id\E\.json\z/ } @live;
+    }
+    return;
 }
 
 # claim($name): move new/<name> to run/ and parse it. Returns

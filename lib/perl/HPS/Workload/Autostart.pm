@@ -11,7 +11,8 @@ package HPS::Workload::Autostart;
 # re-define of a guest the host no longer has, vm-start, the record). The IPS
 # runs it from the job `workload-autostart <mac> --after-job <id>`, queued by the
 # pairing hook behind the host's storage-up; --after-job makes it refuse unless
-# that storage-up job finished with exit 0.
+# that storage-up job finished with exit 0. The hook also names the host's net-up job
+# (--after-net-job <id>) when it queued one: the same check, outcome net-not-up.
 #
 # It never starts: a guest recorded stopped, suspended or in any other state
 # than running; anything on a host that carries the host key `drain` (undrain
@@ -49,7 +50,7 @@ use constant KIND => 'guest-not-running';
 # Outcome => exit status of the verb: 0 nothing wrong (also: off, draining,
 # nothing to do), 1 some guest could not be started or the storage is not up.
 our %EXIT = (started => 0, 'nothing-to-do' => 0, off => 0, draining => 0, plan => 0,
-    failed => 1, 'storage-not-up' => 1, 'not-answering' => 0);
+    failed => 1, 'storage-not-up' => 1, 'net-not-up' => 1, 'not-answering' => 0);
 
 sub _msg ($e) {
     my $m = ref $e && $e->can('message') ? $e->message : "$e";
@@ -329,14 +330,20 @@ sub _boot_wait ($wl, $g, $label, $memo, $by_key, %a) {
 
 #--- the verb ------------------------------------------------------------------------
 
+# Each named job (after_net_job: the host's net-up, after_job: its storage-up) must have finished
+# with exit 0. Returns (ok, why, outcome); the net-up is checked first, as it runs first.
 sub _gate ($wl, %a) {
-    return (1, undef) unless defined $a{after_job};
-    my $jobs = $a{jobs} // do { require HPS::Jobs; HPS::Jobs->new(registry => $wl->{registry}) };
-    my $r = eval { $jobs->result($a{after_job}) };
-    return (0, "the storage-up job $a{after_job} cannot be read: " . _msg($@)) if $@;
-    return (0, "the storage-up job $a{after_job} has no result yet") unless $r;
-    return (0, "the storage-up job $a{after_job} failed (exit $r->{exit})") unless ($r->{exit} // 1) == 0;
-    return (1, undef);
+    my $jobs;
+    for my $g ([ after_net_job => 'net-up', 'net-not-up' ], [ after_job => 'storage-up', 'storage-not-up' ]) {
+        my ($key, $what, $outcome) = @$g;
+        next unless defined $a{$key};
+        $jobs //= $a{jobs} // do { require HPS::Jobs; HPS::Jobs->new(registry => $wl->{registry}) };
+        my $r = eval { $jobs->result($a{$key}) };
+        return (0, "the $what job $a{$key} cannot be read: " . _msg($@), $outcome) if $@;
+        return (0, "the $what job $a{$key} has no result yet", $outcome) unless $r;
+        return (0, "the $what job $a{$key} failed (exit $r->{exit})", $outcome) unless ($r->{exit} // 1) == 0;
+    }
+    return (1, undef, undef);
 }
 
 # on_storage_arrival => 1 marks a run queued by retry(): the host is pinged once before the guests, and one
@@ -346,7 +353,8 @@ sub _gate ($wl, %a) {
 #           jobs => obj with result($id), issues => HPS::Issues): returns {op, host, mac,
 # dry_run, mode, outcome, exit, guests, idle, problems, warnings, reason}. outcome: started
 # (every guest handled; some may have been skipped), nothing-to-do, failed (a guest could not
-# be started), off, draining, storage-not-up; with dry_run: plan, nothing-to-do, off, draining.
+# be started), off, draining, storage-not-up, net-not-up (after_net_job: the host's net-up job did not
+# exit 0; checked like after_job); with dry_run: plan, nothing-to-do, off, draining.
 # Dies (not found) only for a host the registry does not know.
 sub autostart ($wl, $host, %a) {
     my $mac = $wl->_mac($host);
@@ -369,9 +377,9 @@ sub autostart ($wl, $host, %a) {
     if ($mode eq 'off' && !$a{dry_run}) {
         return $done->('off', 'info', 'done', 'workload_autostart is off; no guest is started (a guest recorded running but found shut off is still reported as an issue)', reason => 'workload_autostart is off; no guest is started (a guest recorded running but found shut off is still reported as an issue)');
     }
-    my ($gate_ok, $gate_why) = _gate($wl, %a);
+    my ($gate_ok, $gate_why, $gate_outcome) = _gate($wl, %a);
     if (!$gate_ok) {
-        return $done->('storage-not-up', 'warning', 'failed', "nothing started: $gate_why", reason => $gate_why) unless $a{dry_run};
+        return $done->($gate_outcome, 'warning', 'failed', "nothing started: $gate_why", reason => $gate_why) unless $a{dry_run};
         $out->{notes} = ["a real run would start nothing: $gate_why"];
     }
     if ($reg->host_exists($mac, 'drain')) {
@@ -559,7 +567,7 @@ sub render ($r) {
     my $out = "Autostart $h" . ($r->{dry_run} ? ' (dry run: the order, nothing is sent or changed)' : '') . ":\n";
     $out .= "  note: $_\n" for @{ $r->{notes} // [] };
     $out .= "  warning: $_\n" for @{ $r->{warnings} // [] };
-    return $out . "  $r->{reason}\n" if defined $r->{reason} && $o =~ /\A(?:off|draining|storage-not-up|not-answering)\z/;
+    return $out . "  $r->{reason}\n" if defined $r->{reason} && $o =~ /\A(?:off|draining|storage-not-up|net-not-up|not-answering)\z/;
     for my $g (@{ $r->{guests} }) {
         $out .= sprintf("  %-28s class %s  %s%s\n", "$g->{workload}/$g->{vm}", $g->{class} // '?',
             ($g->{first} ? 'node or storage provider, ' : $g->{network} ? 'network provider, ' : ''),

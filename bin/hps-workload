@@ -57,7 +57,7 @@ Usage:
   hps-workload set <name> [--vm <vm>] [--disk <disk>] [--disk-mbps <n|derived>] [--disk-iops <n|none>] [--dry-run] [--json]
   hps-workload drain   <host> [--include-nodes] [--dry-run] [--json]
   hps-workload undrain <host> [--dry-run] [--json]
-  hps-workload autostart <host> [--after-job <id> [--on-storage-arrival]] [--dry-run] [--json]   (start the guests recorded running on a host that returned after a restart; guests with a boot_server come last, after one wait per boot server; --on-storage-arrival, passed by the autostart-retry job, skips a host that does not answer)
+  hps-workload autostart <host> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]] [--dry-run] [--json]   (start the guests recorded running on a host that returned after a restart; guests with a boot_server come last, after one wait per boot server; --on-storage-arrival, passed by the autostart-retry job, skips a host that does not answer)
   hps-workload autostart-retry <storage host> --after-job <id> [--dry-run] [--json]   (the IPS runs it after a storage host's storage-up: queue autostart for every other paired host with a guest recorded running that has a disk leg on it)
   hps-workload images [--json]
   hps-workload egress [--project <P>] [--json]
@@ -122,7 +122,8 @@ running whose node state is not running, by the path of start (the re-define of 
 included): nodes and storage providers first, then network providers (routers), then class 1 to 4. It never starts a guest recorded stopped or
 suspended, nothing on a host carrying the drain mark, and nothing when the cluster key workload_autostart is off.
 One guest failing does not stop the rest; it opens an issue (kind guest-not-running). The IPS runs it by itself
-after a host paired and its storage is up (--after-job <id>: the storage-up job; refuses unless it exited 0);
+after a host paired, its network is up and its storage is up (--after-net-job <id>: the net-up job, --after-job <id>:
+the storage-up job; each refuses unless that job exited 0);
 by hand --dry-run shows the order and sends nothing. Exit 0 done or nothing to do, 1 a guest or the storage
 failed, 3 refused, 4 host not found (docs/WORKLOADS.md "Guests after a host restart").
 autostart-retry queues, once a storage host's storage-up (--after-job <id>, must have exited 0) has finished, one
@@ -457,13 +458,14 @@ sub drain_verb {
 # a restart. Each start is `start` itself, readiness gate included (a refusal is that guest's failure).
 sub autostart_verb {
     my ($host, $rest, %o) = @_;
-    return usage('autostart takes only --after-job, --on-storage-arrival, --dry-run and --json') if @$rest || $o{other};
+    return usage('autostart takes only --after-job, --after-net-job, --on-storage-arrival, --dry-run and --json') if @$rest || $o{other};
     return usage("autostart needs a host: a MAC or a registry hostname") unless $host =~ /\A[A-Za-z0-9][A-Za-z0-9_.:-]*\z/;
     return usage('--on-storage-arrival goes with --after-job (the autostart-retry job passes both)') if $o{on_arrival} && !defined $o{after_job};
     return usage('--after-job is a storage-up job id: 8 lowercase hex digits') if defined $o{after_job} && $o{after_job} !~ /\A[0-9a-f]{8}\z/;
+    return usage('--after-net-job is a net-up job id: 8 lowercase hex digits') if defined $o{after_net_job} && $o{after_net_job} !~ /\A[0-9a-f]{8}\z/;
     my $rc = eval {
         my $wl = HPS::Workload->new;
-        my $r = HPS::Workload::Autostart::autostart($wl, $host, dry_run => $o{dry_run}, after_job => $o{after_job},
+        my $r = HPS::Workload::Autostart::autostart($wl, $host, dry_run => $o{dry_run}, after_job => $o{after_job}, after_net_job => $o{after_net_job},
             on_storage_arrival => $o{on_arrival},
             start => sub {
                 my ($w, $vm) = @_;
@@ -536,13 +538,13 @@ sub report_verb {
 sub main {
     my @argv = @_;
     my ($flavour, $egress, $dns);
-    my ($onarr, $nopr, $since, $afterjob, $pnet, $prio, $bsrv, $bnic, $disk_o, $dmbps, $diops);
+    my ($onarr, $nopr, $since, $afterjob, $afternet, $pnet, $prio, $bsrv, $bnic, $disk_o, $dmbps, $diops);
     my ($json, $dry, $resume, $any, $vm, $forget, $replace, $lines, $force, $project, $imgw, $nodes, $nobw, $anyr);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'resume' => \$resume,
         'allow-any-pool-name' => \$any, 'vm=s' => \$vm, 'forget' => \$forget, 'image-written' => \$imgw,
         'replace' => \$replace, 'lines=s' => \$lines, 'force' => \$force, 'project=s' => \$project,
-        'include-nodes' => \$nodes, 'after-job=s' => \$afterjob, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
+        'include-nodes' => \$nodes, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
         'disk=s' => \$disk_o, 'disk-mbps=s' => \$dmbps, 'disk-iops=s' => \$diops,
         'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns,
     ) or return usage();
@@ -555,12 +557,13 @@ sub main {
     return catalogue_verb($op, \@argv, json => $json, project => $project, dry_run => $dry) if $op eq 'list' || $op eq 'images' || $op eq 'egress';
     my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
-    return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, other => ($other || defined $afterjob))
+    return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, other => ($other || defined $afterjob || defined $afternet))
         if $op eq 'drain' || $op eq 'undrain';
-    return autostart_verb($name, \@argv, json => $json, dry_run => $dry, after_job => $afterjob, on_arrival => $onarr, other => $other || $nodes) if $op eq 'autostart';
+    return autostart_verb($name, \@argv, json => $json, dry_run => $dry, after_job => $afterjob, after_net_job => $afternet, on_arrival => $onarr, other => $other || $nodes) if $op eq 'autostart';
     return usage('--on-storage-arrival is only for autostart') if $onarr;
-    return autostart_retry_verb($name, \@argv, json => $json, dry_run => $dry, after_job => $afterjob, other => $other || $nodes) if $op eq 'autostart-retry';
+    return autostart_retry_verb($name, \@argv, json => $json, dry_run => $dry, after_job => $afterjob, other => $other || $nodes || defined $afternet) if $op eq 'autostart-retry';
     return usage('--after-job is only for autostart') if defined $afterjob;
+    return usage('--after-net-job is only for autostart') if defined $afternet;
     return usage('--include-nodes is only for drain') if $nodes;
     return usage('--no-probe is only for report') if $nopr && $op ne 'report';
     return usage('--since is only for report') if defined $since && $op ne 'report';

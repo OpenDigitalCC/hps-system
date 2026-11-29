@@ -31,6 +31,19 @@ for my $bad ([ $mac, '--on-storage-arrival' ], [ $mac, '--after-job', 'aabbccdd'
     [ $mac, '--after-job', 'aabbccdd', '--on-storage-arrival ' ]) {
     like(HPS::Jobs::validate('workload-autostart', @$bad) // '', qr/^workload-autostart: /, 'refused: ' . join(' ', @$bad));
 }
+#--- --after-net-job: the host's net-up (the parts come in this order: net, storage, flag)
+for my $ok ([ $mac, '--after-net-job', 'aabbccdd' ], [ $mac, '--after-net-job', 'aabbccdd', '--after-job', '11223344' ],
+    [ $mac, '--after-net-job', 'aabbccdd', '--after-job', '11223344', '--on-storage-arrival' ]) {
+    is(HPS::Jobs::validate('workload-autostart', @$ok), undef, 'allowed: ' . join(' ', @$ok));
+}
+for my $bad ([ $mac, '--after-net-job' ], [ $mac, '--after-net-job', 'XYZ' ], [ $mac, '--after-job', '11223344', '--after-net-job', 'aabbccdd' ],
+    [ $mac, '--after-net-job', 'aabbccdd', '--after-net-job', 'aabbccdd' ], [ $mac, '--after-net-job', 'aabbccdd', '--on-storage-arrival' ],
+    [ $mac, '--after-net-job', 'aabbccdd', '--after-job', '11223344', 'x' ], [ $mac, '--after-net-job', "aabbccdd\n" ]) {
+    like(HPS::Jobs::validate('workload-autostart', @$bad) // '', qr/^workload-autostart: /, 'refused: ' . join(' ', map { s/\n/\\n/r } @$bad));
+}
+like(HPS::Jobs::validate('workload-autostart-retry', $mac, '--after-net-job', 'aabbccdd') // '', qr/^workload-autostart-retry: /, 'the retry job has no net-up to follow');
+is_deeply([ HPS::Jobs::command('workload-autostart', [ $mac, '--after-net-job', 'aabbccdd', '--after-job', '11223344' ], workload => 'hw') ],
+    [ 'hw', 'autostart', $mac, '--after-net-job', 'aabbccdd', '--after-job', '11223344' ], 'command: with both');
 like(HPS::Jobs::validate('workload-autostart-retry', $mac, '--after-job', 'aabbccdd', '--on-storage-arrival') // '', qr/^workload-autostart-retry: /, 'the flag is for workload-autostart only');
 is_deeply([ HPS::Jobs::command('workload-autostart', [ $mac, '--after-job', 'aabbccdd', '--on-storage-arrival' ], workload => 'hw') ],
     [ 'hw', 'autostart', $mac, '--after-job', 'aabbccdd', '--on-storage-arrival' ], 'command: with --on-storage-arrival');
@@ -46,6 +59,7 @@ sub world {
     my $root = tempdir(CLEANUP => 1);
     mkdir "$root/bin";
     spit("$root/bin/hps-storage", "#!/usr/bin/env bash\necho \"storage \$*\" >> \"$root/calls.log\"\nexit \$(cat \"$root/storage.rc\" 2>/dev/null || echo 0)\n", 1);
+    spit("$root/bin/hps-node", "#!/usr/bin/env bash\necho \"node \$2 \$1\" >> \"$root/calls.log\"\nexit \$(cat \"$root/net.rc\" 2>/dev/null || echo 0)\n", 1);
     spit("$root/bin/hps-workload", "#!/usr/bin/env bash\necho \"workload \$*\" >> \"$root/calls.log\"\nexit 0\n", 1);
     my $late  = HPS::Jobs->new(dir => "$root/jobs", now => sub { time });
     my $early = HPS::Jobs->new(dir => "$root/jobs", now => sub { time - 100 });
@@ -56,6 +70,7 @@ sub run_once {
     my ($root) = @_;
     local $ENV{HPS_STORAGE_CMD}  = "$root/bin/hps-storage";
     local $ENV{HPS_WORKLOAD_CMD} = "$root/bin/hps-workload";
+    local $ENV{HPS_NODE_CMD}     = "$root/bin/hps-node";
     return `perl "$RUNNER" --once --dir "$root/jobs" 2>&1`;
 }
 sub calls { return split /\n/, slurp("$_[0]/calls.log") }
@@ -107,6 +122,56 @@ sub calls { return split /\n/, slurp("$_[0]/calls.log") }
     is(scalar $late->waiting_for($first), $up, 'waiting_for names the storage-up the retry follows');
     run_once($root);
     is_deeply([ calls($root) ], [ "storage $mac up --wait 120", "workload autostart-retry $mac --after-job $up" ], 'the storage-up ran first, then the retry');
+}
+
+{
+    # a compute host: the autostart (oldest file) is held until the net-up it names has run
+    my ($root, $early, $late) = world();
+    my $net = $late->submit('net-up', $mac);
+    my $au  = $early->submit('workload-autostart', $mac, '--after-net-job', $net);
+    my ($first) = $late->pending;
+    like($first, qr/-\Q$au\E\.json\z/, 'fixture: the autostart file is the oldest');
+    is(scalar $late->waiting_for($first), $net, 'waiting_for names the net-up it follows');
+    is(scalar $late->waiting_for(($late->pending)[1]), undef, 'the net-up waits for nothing');
+    run_once($root);
+    is_deeply([ calls($root) ], [ "node $mac net-up", "workload autostart $mac --after-net-job $net" ], 'the net-up ran first, then the autostart');
+    ok(-f "$root/jobs/done/$au.result.json", 'the autostart finished');
+}
+
+{
+    # a storage host: waits for the net-up, then the storage-up, whatever the order of the files
+    my ($root, $early, $late) = world();
+    my $net = $late->submit('net-up', $mac);
+    my $up  = $late->submit('storage-up', $mac);
+    my $au  = $early->submit('workload-autostart', $mac, '--after-net-job', $net, '--after-job', $up);
+    my ($first) = $late->pending;
+    like($first, qr/-\Q$au\E\.json\z/, 'fixture: the autostart file is the oldest');
+    is(scalar $late->waiting_for($first), $net, 'both pending: the net-up is named first');
+    run_once($root);
+    my @c = calls($root);
+    is($c[-1], "workload autostart $mac --after-net-job $net --after-job $up", 'the autostart ran last');
+    is(scalar(@c), 3, 'after both');
+    is(scalar $late->waiting_for($first), undef, 'nothing is waited for once both are done');
+}
+
+{
+    # a failed net-up still lets the autostart run, to refuse itself (like the storage-up)
+    my ($root, $early, $late) = world();
+    spit("$root/net.rc", "1\n");
+    my $net = $late->submit('net-up', $mac);
+    my $au  = $early->submit('workload-autostart', $mac, '--after-net-job', $net);
+    run_once($root);
+    is_deeply([ calls($root) ], [ "node $mac net-up", "workload autostart $mac --after-net-job $net" ], 'net-up failed: the autostart still runs, to refuse itself');
+    ok(-f "$root/jobs/failed/$net.result.json", 'and the net-up result is in failed/ for it to read');
+}
+
+{
+    # retry-originated autostart (another host, already up): names the storage-up of the storage host only
+    my ($root, $early, $late) = world();
+    my $net = $late->submit('net-up', '525400000009');    # some other host's net-up in the queue
+    my $au  = $early->submit('workload-autostart', $mac, '--after-job', 'deadbeef', '--on-storage-arrival');
+    my ($first) = $late->pending;
+    is(scalar $late->waiting_for($first), undef, 'it waits for no net-up that is not its own');
 }
 
 done_testing;
