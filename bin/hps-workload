@@ -58,6 +58,7 @@ Usage:
   hps-workload drain   <host> [--include-nodes] [--dry-run] [--json]
   hps-workload undrain <host> [--dry-run] [--json]
   hps-workload autostart <host> [--after-job <id>] [--dry-run] [--json]   (start the guests recorded running on a host that returned after a restart; guests with a boot_server come last, after one wait per boot server)
+  hps-workload autostart-retry <storage host> --after-job <id> [--dry-run] [--json]   (the IPS runs it after a storage host's storage-up: queue autostart for every other paired host with a guest recorded running that has a disk leg on it)
   hps-workload images [--json]
   hps-workload egress [--project <P>] [--json]
 start of a VM that boots from the network first waits (cluster key boot_ready_wait_seconds,
@@ -124,6 +125,9 @@ One guest failing does not stop the rest; it opens an issue (kind guest-not-runn
 after a host paired and its storage is up (--after-job <id>: the storage-up job; refuses unless it exited 0);
 by hand --dry-run shows the order and sends nothing. Exit 0 done or nothing to do, 1 a guest or the storage
 failed, 3 refused, 4 host not found (docs/WORKLOADS.md "Guests after a host restart").
+autostart-retry queues, once a storage host's storage-up (--after-job <id>, must have exited 0) has finished, one
+autostart job for each other paired host that has a guest recorded running with a disk leg on that storage host.
+It starts nothing itself; a guest recorded stopped is never counted.
 undrain resumes what drain suspended and starts what drain stopped (class 1 first), leaves
 what was already stopped or suspended, and clears the mark. Exit of drain: 0 drained and
 ready for reboot (also when no guest was running), 5 guests still running (NOT ready), 3
@@ -472,6 +476,23 @@ sub autostart_verb {
     return defined $rc ? $rc : fail_exit($@);
 }
 
+# autostart-retry <storage host> --after-job <id> (HPS::Workload::Autostart::retry): after the storage host's
+# storage-up, queue the autostart of the other hosts whose guests wait for a leg on it.
+sub autostart_retry_verb {
+    my ($host, $rest, %o) = @_;
+    return usage('autostart-retry takes only --after-job, --dry-run and --json') if @$rest || $o{other};
+    return usage("autostart-retry needs a storage host: a MAC or a registry hostname") unless $host =~ /\A[A-Za-z0-9][A-Za-z0-9_.:-]*\z/;
+    return usage('autostart-retry needs --after-job <id>: the storage-up job, 8 lowercase hex digits') unless defined $o{after_job} && $o{after_job} =~ /\A[0-9a-f]{8}\z/;
+    my $rc = eval {
+        my $wl = HPS::Workload->new;
+        my $r = HPS::Workload::Autostart::retry($wl, $host, dry_run => $o{dry_run}, after_job => $o{after_job});
+        if ($o{json}) { print JSON::PP->new->canonical->pretty->encode($r) }
+        else { print HPS::Workload::Autostart::render_retry($r) }
+        return $r->{exit};
+    };
+    return defined $rc ? $rc : fail_exit($@);
+}
+
 # report <name>: HPS::Workload::Report (read-only). Text: the storage section is printed as soon as the
 # nodes have answered, before any log is read; --json prints once, at the end.
 sub report_verb {
@@ -530,11 +551,12 @@ sub main {
         return report_verb($rname, json => $json, vm => $vm, no_probe => $nopr, since => $since, rest => [@argv], dry => $dry);
     }
     return catalogue_verb($op, \@argv, json => $json, project => $project, dry_run => $dry) if $op eq 'list' || $op eq 'images' || $op eq 'egress';
-    my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' ? 'host required' : 'workload name required');
+    my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
     return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, other => ($other || defined $afterjob))
         if $op eq 'drain' || $op eq 'undrain';
     return autostart_verb($name, \@argv, json => $json, dry_run => $dry, after_job => $afterjob, other => $other || $nodes) if $op eq 'autostart';
+    return autostart_retry_verb($name, \@argv, json => $json, dry_run => $dry, after_job => $afterjob, other => $other || $nodes) if $op eq 'autostart-retry';
     return usage('--after-job is only for autostart') if defined $afterjob;
     return usage('--include-nodes is only for drain') if $nodes;
     return usage('--no-probe is only for report') if $nopr && $op ne 'report';

@@ -50,7 +50,7 @@ which keep the same file shapes and argument patterns.
 ### The allowlist
 
 The table shows the kinds of the first split; the full table is `%KINDS` in
-`lib/perl/HPS/Jobs.pm` (seventeen kinds, listed in `docs/SECURITY.md`).
+`lib/perl/HPS/Jobs.pm` (eighteen kinds, listed in `docs/SECURITY.md`).
 
 | kind | arguments | runs |
 |---|---|---|

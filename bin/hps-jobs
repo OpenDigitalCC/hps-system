@@ -44,7 +44,7 @@ Kinds: pairing-window-open [seconds], pairing-window-close, pairing-list,
 pairing-approve <reqid> [--replace], storage-up|down|trim-check|status <mac>, net-up <mac>,
 osvc-deliver <mac>,
 workload-create <name> [--resume], workload-start|stop|status <name> [--vm <vm>],
-workload-autostart <mac> [--after-job <id>],
+workload-autostart <mac> [--after-job <id>], workload-autostart-retry <mac> --after-job <id>,
 dhcp-follow <host mac> <previous reserved mac>,
 pins-prune [--keep-previous N] [--dry-run].
 Environment: HPS_JOBS_DIR, CTRL_EXEC_DISPATCHER, HPS_STORAGE_CMD, HPS_WORKLOAD_CMD, HPS_PINS_CMD, HPS_NODE_CMD,

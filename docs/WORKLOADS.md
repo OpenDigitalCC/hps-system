@@ -970,6 +970,25 @@ and nothing to wait for. The hook cannot tell a pairing that follows a boot from
 (an agent that restarted); it does not need to: the verb starts only a guest
 whose node state is not running, so a run that finds nothing to do is harmless.
 
+**Retry on storage arrival.** Owner ruling 2026-11-29. A guest whose disk is a
+mirror of two iSCSI legs, one on each storage host, is refused by `mirror-assemble`
+while a leg is missing (exit 3, the `guest-not-running` issue is opened). It is never
+started on one leg unasked, and autostart never passes `--peer-gone`. When the missing
+storage host pairs later, the autostart queued for it covers only the guests hosted on
+that storage host. So the pairing hook also queues, for a host that has a `storage-up`,
+the job `workload-autostart-retry <mac> --after-job <id>` (the storage-up job). When
+that storage-up has finished with exit 0, the verb `hps-workload autostart-retry <host>
+--after-job <id> [--dry-run] [--json]` finds every other host that has a guest recorded
+`running` whose definition has an iSCSI leg (`iqn`) on the arriving storage host, and
+queues one `workload-autostart <mac> --after-job <id>` for each of them, once per host,
+behind the same storage-up. A host that is not paired (no `ctrl_exec_paired_at`) is
+skipped: its own pairing runs its autostart. A guest recorded stopped, suspended or in
+any other state than `running` is not counted, and nothing is queued when the
+storage-up failed. Each queued retry is one event line naming the storage host, the
+host retried and the guests waiting. The retry is event-driven: no poll and no timer.
+Autostart is idempotent: a guest the node says is running is left, and a guest
+that starts closes its open `guest-not-running` issue (as does a guest seen running).
+
 **What it starts.** Each guest recorded `running` on the host whose
 `vm-status` is neither `running` nor `paused`: `shut off`, `crashed`, not
 defined (exit 4), or no answer. The start is `hps-workload start <name> --vm

@@ -44,9 +44,9 @@ call_api() {
     REMOTE_ADDR=10.0.0.9 bash "$TEST_DIR/tree/http/api/api.sh" <<< "$BODY"
 }
 
-# The autostart job every pairing queues (test_p3_304) is not counted here.
+# The autostart and autostart-retry jobs the pairing hooks queue (test_p3_304) are not counted here.
 jobs_queued() {
-  find "$HPS_JOBS_DIR/new" -name '*.json' -exec grep -L '"kind":"workload-autostart"' {} + 2> /dev/null | wc -l
+  find "$HPS_JOBS_DIR/new" -name '*.json' -exec grep -LE '"kind":"workload-autostart(-retry)?"' {} + 2> /dev/null | wc -l
 }
 
 @test "an SCH host with storage_state gets a storage-up job and the call returns at once" {

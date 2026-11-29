@@ -50,6 +50,7 @@ my %KINDS = (
     'workload-stop'        => [ \&_args_wl_vm,      1800 ],
     'workload-status'      => [ \&_args_wl_vm,      600 ],
     'workload-autostart'   => [ \&_args_wl_autostart, 3600 ],
+    'workload-autostart-retry' => [ \&_args_wl_autostart_retry, 600 ],
     'dhcp-follow'          => [ \&_args_dhcp_follow, 60 ],
     'pins-prune'           => [ \&_args_pins_prune, 600 ],
 );
@@ -117,6 +118,16 @@ sub _args_wl_autostart (@args) {
     return;
 }
 
+# <mac> --after-job <id>: a storage host's storage-up finished (job <id>); queue the autostart of the other
+# hosts whose guests wait for a leg on it (hps-workload autostart-retry). The job id is required.
+sub _args_wl_autostart_retry (@args) {
+    return 'needs <mac> --after-job <id>' unless @args == 3;
+    return 'mac must be 12 lowercase hex digits' unless $args[0] =~ $MAC_RE;
+    return 'the second argument must be --after-job <id>' unless $args[1] eq '--after-job';
+    return 'the job id must be 8 lowercase hex digits' unless $args[2] =~ $ID_RE;
+    return;
+}
+
 # <host mac> <previous reserved mac>: the DHCP reservation of a host moved to the port it booted from
 sub _args_dhcp_follow (@args) {
     return 'needs <host mac> <previous reserved mac> (12 lowercase hex digits each)'
@@ -173,6 +184,7 @@ sub command ($kind, $args, %env) {
     return ($st, $a[0], 'trim-check')                                  if $kind eq 'storage-trim-check';
     return ($st, $a[0], 'status')                                      if $kind eq 'storage-status';
     return ($env{workload} // 'hps-workload', 'autostart', @a) if $kind eq 'workload-autostart';
+    return ($env{workload} // 'hps-workload', 'autostart-retry', @a) if $kind eq 'workload-autostart-retry';
     return ($env{dhcp} // 'hps-dhcp-follow', @a) if $kind eq 'dhcp-follow';
     if ($kind =~ /^workload-(create|start|stop|status)\z/) {
         my $wl = $env{workload} // 'hps-workload';
@@ -320,7 +332,7 @@ sub peek_kind ($self, $name) {
 sub waiting_for ($self, $name) {
     my $text = _slurp($self->sub_dir('new') . "/$name");
     my $job = defined $text ? eval { decode_json($text) } : undef;
-    return unless ref $job eq 'HASH' && ($job->{kind} // '') eq 'workload-autostart' && ref $job->{args} eq 'ARRAY';
+    return unless ref $job eq 'HASH' && ($job->{kind} // '') =~ /\Aworkload-autostart(?:-retry)?\z/ && ref $job->{args} eq 'ARRAY';
     my (undef, $flag, $id) = @{ $job->{args} };
     return unless defined $flag && $flag eq '--after-job' && defined $id && $id =~ $ID_RE;
     return (grep { $_ =~ /-\Q$id\E\.json\z/ } ($self->pending, $self->stale_run)) ? $id : undef;

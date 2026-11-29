@@ -72,7 +72,7 @@ kinds() {
   run call_api
   [ "$status" -eq 0 ]
   [[ "$output" == *'"paired": true'* ]]
-  [ "$(kinds)" = "net-up storage-up workload-autostart" ]
+  [ "$(kinds)" = "net-up storage-up workload-autostart workload-autostart-retry" ]
   up=$(jq -r .id "$(job_of storage-up)")
   [ "$(jq -c .args "$(job_of workload-autostart)")" = "[\"aabbccddee01\",\"--after-job\",\"$up\"]" ]
   grep -q "autostart hook: queued workload-autostart for aabbccddee01 as job .* (after storage-up job $up)" "$TEST_DIR/hps.log"
@@ -92,7 +92,7 @@ kinds() {
   host storage_state up
   run call_api
   [ "$status" -eq 0 ]
-  [ "$(kinds)" = "storage-up workload-autostart" ]
+  [ "$(kinds)" = "storage-up workload-autostart workload-autostart-retry" ]
   up=$(jq -r .id "$(job_of storage-up)")
   [ "$(jq -c .args "$(job_of workload-autostart)")" = "[\"aabbccddee01\",\"--after-job\",\"$up\"]" ]
 }
@@ -182,4 +182,57 @@ kinds() {
   [ "$status" -eq 0 ]
   run perl -I "$ROOT/lib/perl" -c "$ROOT/lib/perl/HPS/Workload/Autostart.pm"
   [ "$status" -eq 0 ]
+}
+
+@test "12: a pairing storage host also gets a workload-autostart-retry behind its storage-up, and the log line says why" {
+  host TYPE SCH
+  host storage_state up
+  run call_api
+  [ "$status" -eq 0 ]
+  [ "$(kinds)" = "storage-up workload-autostart workload-autostart-retry" ]
+  up=$(jq -r .id "$(job_of storage-up)")
+  [ "$(jq -c .args "$(job_of workload-autostart-retry)")" = "[\"aabbccddee01\",\"--after-job\",\"$up\"]" ]
+  grep -q "autostart hook: queued workload-autostart-retry for aabbccddee01 as job .* (after storage-up job $up): storage arrived" "$TEST_DIR/hps.log"
+}
+
+@test "13: a host with no storage-up (a compute host with no pool) queues no retry" {
+  host TYPE TCH
+  run call_api
+  [ "$status" -eq 0 ]
+  [ "$(kinds)" = "workload-autostart" ]
+}
+
+@test "14: the retry could not be queued: logged, the pairing and the host's own autostart stand" {
+  host TYPE SCH
+  host storage_state up
+  FAKE_FAIL_KIND=workload-autostart-retry run call_api
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"paired": true'* ]]
+  [ "$(kinds)" = "storage-up workload-autostart" ]
+  grep -q "autostart hook: could not queue workload-autostart-retry for aabbccddee01" "$TEST_DIR/hps.log"
+}
+
+@test "15: the storage-up could not be queued: no retry either" {
+  host TYPE SCH
+  host storage_state up
+  FAKE_FAIL_KIND=storage-up run call_api
+  [ -z "$(kinds)" ]
+}
+
+@test "16: the bash job validator takes workload-autostart-retry <mac> --after-job <id> only, and agrees with Perl" {
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/functions.d/jobs-functions.sh"
+  hps_job_validate workload-autostart-retry aabbccddee01 --after-job 0a1b2c3d
+  run hps_job_validate workload-autostart-retry aabbccddee01
+  [ "$status" -eq 1 ]
+  run hps_job_validate workload-autostart-retry aabbccddee01 --after-job XYZ
+  [ "$status" -eq 1 ]
+  run hps_job_validate workload-autostart-retry sch-001 --after-job 0a1b2c3d
+  [ "$status" -eq 1 ]
+  run hps_job_validate workload-autostart-retry aabbccddee01 --dry-run 0a1b2c3d
+  [ "$status" -eq 1 ]
+  run perl -I "$ROOT/lib/perl" -MHPS::Jobs -e 'print defined HPS::Jobs::validate("workload-autostart-retry", "aabbccddee01") ? "refused" : "ok"'
+  [ "$output" = "refused" ]
+  run grep -c "workload-autostart-retry <mac> --after-job <id>" "$ROOT/bin/hps-jobs"
+  [ "$output" -ge 1 ]
 }

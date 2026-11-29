@@ -89,4 +89,16 @@ sub calls { return split /\n/, slurp("$_[0]/calls.log") }
     ok(-f "$root/jobs/failed/$up.result.json", 'and the storage-up result is in failed/ for it to read');
 }
 
+{
+    # workload-autostart-retry follows the storage-up it names, whatever the order of the files
+    my ($root, $early, $late) = world();
+    my $up = $late->submit('storage-up', $mac);
+    my $rt = $early->submit('workload-autostart-retry', $mac, '--after-job', $up);
+    my ($first) = $late->pending;
+    like($first, qr/-\Q$rt\E\.json\z/, 'fixture: the retry file is the oldest');
+    is(scalar $late->waiting_for($first), $up, 'waiting_for names the storage-up the retry follows');
+    run_once($root);
+    is_deeply([ calls($root) ], [ "storage $mac up --wait 120", "workload autostart-retry $mac --after-job $up" ], 'the storage-up ran first, then the retry');
+}
+
 done_testing;

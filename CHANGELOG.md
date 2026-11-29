@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Autostart retried when a storage host arrives (2026-11-29)
+
+- **Added** the job kind `workload-autostart-retry <mac> --after-job <id>` and the verb `hps-workload autostart-retry
+  <storage host> --after-job <id> [--dry-run] [--json]`. The pairing hook queues the job behind a storage host's
+  `storage-up`; when that storage-up has exited 0, the verb queues `workload-autostart` for every other paired host with
+  a guest recorded running that has an iSCSI disk leg on the arriving storage host. Before, a mirror guest refused for a
+  missing leg stayed stopped until a person started it. The mirror refusal is unchanged and `--peer-gone` is never
+  passed; a guest recorded stopped is not counted. Test `t/312-workload-autostart-retry.t`; docs `docs/WORKLOADS.md`,
+  `docs/SECURITY.md`.
+
 ## Features page brought up to the tree (2026-11-28)
 
 - **Documented** in `docs/FEATURES.md`: how an attempt to reach outside is seen (`hps-log dns --outside`, `hps-node

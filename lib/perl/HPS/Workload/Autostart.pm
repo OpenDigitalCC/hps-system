@@ -411,6 +411,117 @@ sub autostart ($wl, $host, %a) {
         guests => \@results);
 }
 
+#--- retry on storage arrival --------------------------------------------------------
+
+# waiting($wl, $storage_mac): the guests recorded running on OTHER hosts whose definition has an
+# iSCSI leg (an iqn leg, not a local pool leg) on the storage host $storage_mac: they were refused
+# by mirror-assemble while that leg was missing. Returns {hosts => {mac => {host (label), guests
+# => ['workload/vm', ...]}}, problems => [text]}. A guest recorded in any state but running, a
+# workload partly destroyed, and the storage host's own guests are not in it.
+sub waiting ($wl, $storage_mac) {
+    my $reg = $wl->{registry};
+    my (%hosts, @problems, %mac_of);
+    my $mac_of = sub ($h) { return exists $mac_of{$h} ? $mac_of{$h} : ($mac_of{$h} = eval { $wl->_mac($h) }) };
+    for my $name (sort { $a cmp $b } HPS::Workload::List::names($wl)) {
+        my $rec = eval { $wl->record($name) };
+        next unless ref $rec eq 'HASH' && ref $rec->{vms} eq 'HASH' && !$rec->{destroy_pending};
+        my @run = grep {
+            my $rv = $rec->{vms}{$_};
+            ref $rv eq 'HASH' && defined $rv->{host} && !ref $rv->{host} && length $rv->{host}
+                && defined $rv->{state} && !ref $rv->{state} && $rv->{state} eq 'running'
+        } sort keys %{ $rec->{vms} };
+        next unless @run;
+        my $def = eval { $wl->load($name) };
+        unless ($def) {
+            push @problems, "workload $name: its definition cannot be read (" . _msg($@) . "); its guests cannot be matched to a storage host";
+            next;
+        }
+        my %dvm = map { ($_->{name} => $_) } @{ $def->{vms} };
+        for my $vm (@run) {
+            my $d = $dvm{$vm} or next;
+            my $on_storage = 0;
+            for my $disk (@{ $d->{disks} // [] }) {
+                for my $leg (@{ $disk->{legs} // [] }) {
+                    next unless defined $leg->{iqn};
+                    my $lm = $mac_of->($leg->{host});
+                    $on_storage = 1 if defined $lm && $lm eq $storage_mac;
+                }
+            }
+            next unless $on_storage;
+            my $hm = $mac_of->($rec->{vms}{$vm}{host});
+            next unless defined $hm;
+            next if $hm eq $storage_mac;
+            my $e = $hosts{$hm} //= { host => _label($wl, $hm, $rec->{vms}{$vm}{host}), guests => [] };
+            push @{ $e->{guests} }, "$name/$vm";
+        }
+    }
+    return { hosts => \%hosts, problems => \@problems };
+}
+
+# retry($wl, $storage_host, after_job => ID, jobs => obj with result($id) and submit(...), dry_run => 0|1):
+# the storage host's storage-up (job ID) has finished; queue one `workload-autostart <mac> --after-job ID`
+# for every other paired host that has a guest recorded running with a leg on it. Nothing is queued
+# unless that storage-up exited 0. A host that is not paired is skipped (its own pairing runs its
+# autostart). Autostart itself starts only a guest recorded running that the node says is not running,
+# and the mirror refusal stands: nothing here passes --peer-gone. Returns {op, host, mac, dry_run,
+# outcome (queued|nothing-to-do|storage-not-up|plan), exit, queued => [{host, mac, job, guests}],
+# skipped => [{host, reason}], problems, reason}.
+sub retry ($wl, $storage_host, %a) {
+    my $mac = $wl->_mac($storage_host);
+    my $reg = $wl->{registry};
+    my $label = _label($wl, $mac, $storage_host);
+    my $out = { op => 'autostart-retry', host => $label, mac => $mac, dry_run => ($a{dry_run} ? 1 : 0), queued => [], skipped => [], problems => [] };
+    my ($ok, $why) = _gate($wl, %a);
+    unless ($ok) {
+        return { %$out, outcome => 'storage-not-up', exit => 1, reason => $why } if $a{dry_run};
+        _ev($wl, 'warning', $label, 'failed', "autostart retry $label: nothing queued: $why");
+        return { %$out, outcome => 'storage-not-up', exit => 1, reason => $why };
+    }
+    my $w = waiting($wl, $mac);
+    $out->{problems} = $w->{problems};
+    unless ($a{dry_run}) {
+        _ev($wl, 'warning', $label, 'unreadable', "autostart retry $label: $_") for @{ $w->{problems} };
+    }
+    my $jobs;
+    for my $hm (sort keys %{ $w->{hosts} }) {
+        my $e = $w->{hosts}{$hm};
+        my $guests = join(', ', @{ $e->{guests} });
+        unless ($reg->host_exists($hm, 'ctrl_exec_paired_at')) {
+            push @{ $out->{skipped} }, { host => $e->{host}, mac => $hm, reason => 'not paired' };
+            _ev($wl, 'info', $label, 'done', "autostart retry $label: $e->{host} not retried: it is not paired (its own pairing runs its autostart)") unless $a{dry_run};
+            next;
+        }
+        if ($a{dry_run}) {
+            push @{ $out->{queued} }, { host => $e->{host}, mac => $hm, guests => $e->{guests} };
+            next;
+        }
+        $jobs //= $a{jobs} // do { require HPS::Jobs; HPS::Jobs->new(registry => $reg) };
+        my $id = eval { $jobs->submit('workload-autostart', $hm, '--after-job', $a{after_job}) };
+        if (!defined $id) {
+            my $err = _msg($@);
+            push @{ $out->{skipped} }, { host => $e->{host}, mac => $hm, reason => "could not queue: $err" };
+            _ev($wl, 'warning', $label, 'failed', "autostart retry $label: could not queue workload-autostart for $e->{host}: $err");
+            $out->{failed} = 1;
+            next;
+        }
+        push @{ $out->{queued} }, { host => $e->{host}, mac => $hm, job => $id, guests => $e->{guests} };
+        _ev($wl, 'notice', $label, 'requested', "autostart retry $label: queued workload-autostart for $e->{host} as job $id (after storage-up job $a{after_job}): $guests recorded running with a disk leg on $label");
+    }
+    my $outcome = $a{dry_run} ? (@{ $out->{queued} } ? 'plan' : 'nothing-to-do') : @{ $out->{queued} } ? 'queued' : 'nothing-to-do';
+    _ev($wl, 'info', $label, 'done', "autostart retry $label: no other host has a guest recorded running waiting for its legs") if $outcome eq 'nothing-to-do' && !@{ $out->{skipped} } && !$a{dry_run};
+    return { %$out, outcome => $outcome, exit => ($out->{failed} ? 1 : 0) };
+}
+
+sub render_retry ($r) {
+    my $out = "Autostart retry on storage arrival $r->{host}" . ($r->{dry_run} ? ' (dry run: nothing queued)' : '') . ":\n";
+    return $out . "  $r->{reason}\n" if $r->{outcome} eq 'storage-not-up';
+    $out .= sprintf("  %s: %s %s\n", $_->{host}, ($r->{dry_run} ? 'would queue workload-autostart for' : "queued workload-autostart as job $_->{job} for"), join(', ', @{ $_->{guests} })) for @{ $r->{queued} };
+    $out .= "  $_->{host}: not retried: $_->{reason}\n" for @{ $r->{skipped} };
+    $out .= "  cannot tell: $_\n" for @{ $r->{problems} };
+    $out .= "  no other host has a guest recorded running waiting for a leg on $r->{host}\n" unless @{ $r->{queued} } || @{ $r->{skipped} };
+    return $out;
+}
+
 #--- text ----------------------------------------------------------------------------
 
 sub render ($r) {

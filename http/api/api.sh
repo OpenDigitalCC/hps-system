@@ -331,7 +331,10 @@ api_osvc_after_pair() {
 # (--after-job <id>) and hps-workload autostart starts nothing unless that job
 # finished with exit 0; when the storage hook could not even queue it, no
 # autostart is queued. A host with no pool of its own has no storage-up and the
-# job has nothing to wait for. The cluster key workload_autostart=off and a
+# job has nothing to wait for. A host that did queue a storage-up also gets
+# `workload-autostart-retry <mac> --after-job <id>`: once that storage is up it queues
+# the autostart of every other paired host with a guest recorded running that has a
+# disk leg on this host (hps-workload autostart-retry). The cluster key workload_autostart=off and a
 # host marked drain are decided by the job, not here (docs/WORKLOADS.md
 # "Guests after a host restart"). The pairing goes on whatever happens here.
 api_workload_after_pair() {
@@ -351,6 +354,15 @@ api_workload_after_pair() {
     hps_log info "$API_LOG_PREFIX autostart hook: queued workload-autostart for $mac as job $id${API_STORAGE_UP_JOB:+ (after storage-up job $API_STORAGE_UP_JOB)}"
   else
     hps_log error "$API_LOG_PREFIX autostart hook: could not queue workload-autostart for $mac"
+  fi
+  # Retry on storage arrival: guests on other hosts whose mirror was refused for want of
+  # this host's legs. One job behind the storage-up; it queues the autostart of those hosts.
+  if [[ -n "${API_STORAGE_UP_JOB:-}" ]]; then
+    if id=$(hps_job_submit workload-autostart-retry "$mac" --after-job "$API_STORAGE_UP_JOB"); then
+      hps_log info "$API_LOG_PREFIX autostart hook: queued workload-autostart-retry for $mac as job $id (after storage-up job $API_STORAGE_UP_JOB): storage arrived, hosts with guests waiting for its legs are retried"
+    else
+      hps_log error "$API_LOG_PREFIX autostart hook: could not queue workload-autostart-retry for $mac"
+    fi
   fi
   return 0
 }

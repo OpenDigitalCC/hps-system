@@ -60,7 +60,7 @@ kinds() {
   run call_api
   [ "$status" -eq 0 ]
   [[ "$output" == *'"paired": true'* ]]
-  [ "$(kinds)" = "net-up storage-up workload-autostart" ]
+  [ "$(kinds)" = "net-up storage-up workload-autostart workload-autostart-retry" ]
   run grep -n -e "net hook: queued net-up for aabbccddee01" -e "storage hook: queued storage-up" "$TEST_DIR/hps.log"
   [ "${#lines[@]}" -eq 2 ]
   [[ "${lines[0]}" == *"net hook"* ]]
@@ -133,7 +133,7 @@ queued() {
   local f
   for f in "$HPS_JOBS_DIR"/new/*.json; do
     [ -e "$f" ] || continue
-    jq -r 'select(.kind != "workload-autostart") | .kind' "$f"
+    jq -r 'select(.kind != "workload-autostart" and .kind != "workload-autostart-retry") | .kind' "$f"
   done | paste -sd' ' -
 }
 
