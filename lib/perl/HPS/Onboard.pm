@@ -342,9 +342,14 @@ sub assign ($self, $mac, $a) {
     my $hk = $self->host_keys($a->{host_keys});
     _fail('notfound', "OS $a->{os} is not in the OS registry") unless $reg->os_exists($a->{os});
     # assign has never required the pin directory to exist; one that does is verified.
-    $self->_verify_pin($a->{pin}) if defined $a->{pin} && -d $self->nixos_dir . "/$a->{pin}";
+    # A pin that exists must hold the image the profile boots (as repin and boot-mode --pinned
+    # require); STARTER has no pin and a profile outside the image map is not checked.
+    if (defined $a->{pin} && -d $self->nixos_dir . "/$a->{pin}") {
+        $self->_check_pin_has_image($a->{pin}, $a->{profile});
+        $self->_verify_pin($a->{pin});
+    }
 
-    $reg->host_set($m, 'TYPE',         $a->{type});
+    $reg->host_set($m, 'TYPE',        $a->{type});
     $reg->host_set($m, 'HOST_PROFILE', $a->{profile});
     $reg->host_set($m, 'PROFILE',      $a->{profile});
     $reg->host_set($m, 'os_id',        $a->{os});

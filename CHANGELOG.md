@@ -12,6 +12,15 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Assign refuses a profile whose image the pin lacks (2026-11-29)
+
+- **Changed** `hps-onboard assign` to refuse (exit 3, kind refused) a profile whose image the named pin does not hold,
+  in the words `repin` and `boot-mode --pinned` already use: "Pin P has no node-converged image, which host profile
+  CONVERGED boots; give a pin that holds it". Step 7 removed the node-role image profiles from new pins, so a
+  `CONVERGED` or `DEFAULT` host assigned to a new pin would have failed at its first boot. Nothing is written when it
+  refuses. The profile `STARTER`, a profile outside the image map and a pin directory that does not exist yet are
+  unaffected, as before. Tests in `t/323-onboard-assign-image.t`; docs `docs/QUICKREF.md`.
+
 ## Verify reports a short read (2026-11-29)
 
 - **Fixed** file hashing that could not tell a short read from a wrong file: `Digest::SHA::addfile` ignores a read error,
