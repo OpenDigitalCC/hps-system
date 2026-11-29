@@ -194,6 +194,9 @@ my @CATALOGUE = (
         prompt => 'Days metrics.log and its rotated files are kept (1-3650)', rule => 'int:1..3650', default => '30'),
     _q(key => 'log_audit_retention_days', group => 'monitoring', menu => 0,
         prompt => 'Days audit.log and its rotated files are kept (1-3650)', rule => 'int:1..3650', default => '14'),
+    # Run records (docs/LOGGING.md "Run records"): hps-log-rotate removes the dispatcher's old ones.
+    _q(key => 'run_records_keep_days', group => 'monitoring', menu => 0,
+        prompt => 'Days the ctrl-exec run records (one file per node call) are kept (1-3650; 0 keeps them for ever)', rule => 'int0:1..3650', default => '7'),
     _q(key => 'held_reboot_after_audit', group => 'onboarding', menu => 0,
         prompt => 'Reboot the audit image after the IPS accepts its audit (false keeps it up for inspection)', rule => 'bool', default => 'true'),
 

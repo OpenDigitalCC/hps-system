@@ -10,6 +10,7 @@ use Getopt::Long qw(GetOptionsFromArray);
 use HPS::ClusterConfig;
 use HPS::Event;
 use HPS::LogRotate;
+use HPS::RunRecords;
 
 $| = 1;
 
@@ -29,7 +30,11 @@ loop: run every S seconds (default 60, 5 to 3600).
 Retention (cluster keys, days): log_events_retention_days 365,
   log_metrics_retention_days 30, log_audit_retention_days 14,
   log_retention_days 7 (the day files).
+Run records: on the pass that rotates (once per day) the ctrl-exec run records
+  (<id>.json in the runs directory) older than run_records_keep_days (default 7;
+  0 keeps them for ever) are deleted; the count removed and remaining is logged.
 Environment: HPS_LOG (default /srv/hps-log), HPS_CONFIG_BASE (the registry),
+  HPS_CE_RUNS_DIR (default /srv/ctrl-exec/state/runs),
 HPS_LOG_ROTATE_HUP (command that reopens rsyslog's files; default pkill -HUP -x rsyslogd),
 HPS_LOG_ROTATE_LOGGER (command called as <cmd> <level> <line>; default logger -t hps).
 Exit: 0 ok, 1 failed (an error is also an event), 2 usage.
@@ -55,6 +60,11 @@ sub keep_days {
     return ($keep, @bad);
 }
 
+sub run_records_dir {
+    my $d = $ENV{HPS_CE_RUNS_DIR};
+    return defined $d && length $d ? $d : '/srv/ctrl-exec/state/runs';
+}
+
 sub hup {
     my $cmd = $ENV{HPS_LOG_ROTATE_HUP};
     return defined $cmd && length $cmd ? (system($cmd) == 0 ? 1 : 0) : HPS::LogRotate::_default_hup();
@@ -70,11 +80,27 @@ sub pass {
         dry_run => $o{dry_run}, hup => \&hup)->run_once(force => $o{force});
     my $text = sprintf('hps-log-rotate: rotated %d view(s), compressed %d file(s), deleted %d file(s)',
         scalar @{ $r->{rotated} }, scalar @{ $r->{compressed} }, scalar @{ $r->{pruned} });
+    # The dispatcher's run records: once per day (the pass that rotates), or on a forced run.
+    my $rr;
+    if ($r->{rotation_ran}) {
+        my ($days, @rbad) = HPS::RunRecords::keep_days(sub { my $cc = eval { HPS::ClusterConfig->new(logger => sub { }) }; $cc ? $cc->get($_[0]) : undef });
+        HPS::Event::log_event(\&logger, pri => 'warning', kind => 'log', subject => 'hps-log-rotate', state => 'error',
+            text => "hps-log-rotate: $_") for @rbad;
+        $rr = HPS::RunRecords::prune(dir => run_records_dir(), days => $days, dry_run => $o{dry_run});
+    }
     if ($o{dry_run}) {
         print "$_\n" for map { "would rotate $_" } @{ $r->{rotated} };
         print "would compress $_\n" for @{ $r->{compressed} };
         print "would delete $_\n" for @{ $r->{pruned} };
+        print "would delete $rr->{removed} run record(s), $rr->{remaining} would remain\n" if $rr && $rr->{removed};
         return 0;
+    }
+    if ($rr) {
+        push @{ $r->{errors} }, @{ $rr->{errors} };
+        if ($rr->{removed}) {
+            HPS::Event::log_event(\&logger, pri => 'notice', kind => 'log', subject => 'hps-log-rotate', state => 'rotated',
+                text => sprintf('hps-log-rotate: removed %d run record(s) older than the retention; %d remain', $rr->{removed}, $rr->{remaining}));
+        }
     }
     if (@{ $r->{rotated} } || @{ $r->{compressed} } || @{ $r->{pruned} }) {
         HPS::Event::log_event(\&logger, pri => 'notice', kind => 'log', subject => 'hps-log-rotate', state => 'rotated', text => $text);

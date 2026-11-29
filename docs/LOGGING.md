@@ -302,6 +302,37 @@ The keys are whole numbers from 1 to 3650, read at every pass
 is reported as an error event and the default is used. A size cap is not part of
 this: a key `log_max_gib` is not implemented.
 
+Run records
+: The ctrl-exec dispatcher keeps one `<id>.json` per node call in its state
+  directory (`/srv/ctrl-exec/state/runs` on the boot server) and purges them only
+  when a status request arrives, so a boot server that never asks keeps all of
+  them (the lab held 305,822 files, 3.5 GB, after 20 days). On the pass that
+  rotates (once per local day, or `--force`), `hps-log-rotate` deletes the plain
+  files named `<letters, digits, - or _>.json` in that one directory whose
+  modification time is older than the cluster key `run_records_keep_days`
+  (whole days; default 7; `0` keeps them for ever; the key refuses anything
+  else). It does not enter subdirectories, does not follow symlinks and does not
+  remove the directory. It logs one line, `removed N run record(s) older than the
+  retention; M remain`, and nothing when it removed none. `HPS_CE_RUNS_DIR`
+  changes the directory (tests).
+
+The default of 7 days is safe: HPS reads a node call's result from the reply of
+the call itself (`ctrl-exec-cli ... --json`, in `hps-jobs`, `hps-op`, the monitor
+and the storage verbs), never from a record on disk later, and a call is bounded
+by the dispatcher's read timeout (15 minutes by default,
+`ips_admin_read_timeout`). A job gated with `--after-job` waits on the job
+queue's own result files (`<cluster>/jobs/done/` and `failed/`), not on run
+records. The only reader of a run record is the dispatcher's status request for
+an asynchronous run, and the dispatcher itself purges records older than one day
+when such a request arrives.
+
+The lock files beside the records (`ctrl-exec/state/locks/<host>--<script>.lock`)
+are not touched. The dispatcher creates one per host and script it runs, takes
+an `flock` on it for the length of the call, and never unlinks it on release (a
+holder that unlinked could race a waiting locker); it removes unheld ones only
+opportunistically when it next takes a lock. They are empty and their number is
+bounded by hosts times scripts.
+
 `hps-log-rotate run [--dry-run] [--force]` is one pass by hand (`--dry-run`
 lists the renames, compressions and deletions; `--force` rotates the views now).
 Files that are not dated views or day files (`supervisord.log`, the lab's

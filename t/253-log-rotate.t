@@ -260,6 +260,7 @@ chmod 0755, $hupstub;
 $ENV{HPS_LOG} = $d;
 $ENV{HPS_LOG_ROTATE_LOGGER} = $stub;
 $ENV{HPS_LOG_ROTATE_HUP} = $hupstub;
+$ENV{HPS_CE_RUNS_DIR} = "$base/no-runs";    # the run records have their own test (t/321-run-records.t)
 $ENV{HPS_CONFIG_BASE} = $base;
 $ENV{HPS_SYSTEM_REGISTRY} = "$base/system.db";
 my $out = `$^X $bin run --dry-run`;

@@ -438,6 +438,7 @@ keys may be empty.
 | `log_events_retention_days` | monitoring | Days events.log and its rotated files are kept (1-3650) | `int:1..3650` | `365` | no |
 | `log_metrics_retention_days` | monitoring | Days metrics.log and its rotated files are kept (1-3650) | `int:1..3650` | `30` | no |
 | `log_audit_retention_days` | monitoring | Days audit.log and its rotated files are kept (1-3650) | `int:1..3650` | `14` | no |
+| `run_records_keep_days` | monitoring | Days the ctrl-exec run records (one file per node call) are kept (1-3650; 0 keeps them for ever) | `int0:1..3650` | `7` | no |
 | `held_reboot_after_audit` | onboarding | Reboot the audit image after the IPS accepts its audit (false keeps it up for inspection) | `bool` | `true` | no |
 | `operator_api_listen` | operator | Address of this IPS where the ctrl-exec API listens with TLS for remote operators (empty: no remote operator; `docs/OPERATOR.md`) | `ip` | (empty) | no |
 | `ips_admin_read_timeout` | operator | Seconds to wait for the IPS's own ips-admin agent to answer, so long jobs (publish, storage) return their output (60-3600; needs ctrl-exec 0.14.7; `docs/OPERATOR.md`) | `int:60..3600` | `900` | no |

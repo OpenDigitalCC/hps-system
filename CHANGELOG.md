@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Run records are kept seven days (2026-11-29)
+
+- **Added** the cluster key `run_records_keep_days` (whole days 1 to 3650, or 0 to keep for ever; default 7, owner
+  ruling 29 Nov 2026) and a retention rule for the ctrl-exec dispatcher's run records, one JSON file per node call in
+  `/srv/ctrl-exec/state/runs`. Nothing pruned them: the lab held 305,822 files (3.5 GB) after 20 days. `hps-log-rotate`
+  deletes the plain `<id>.json` files of that directory whose modification time is older than the key, on its daily
+  rotating pass (no new timer or daemon), through the new `HPS::RunRecords`. It never follows a symlink, never enters a
+  subdirectory and never removes the directory. One event line says how many were removed and how many remain; none is
+  logged when none was removed. A value outside the range is reported and 7 is used. The lock files in
+  `ctrl-exec/state/locks` are not touched. Tests in `t/321-run-records.t`; docs `docs/LOGGING.md`,
+  `docs/CLUSTER-CONFIG.md`, `docs/REGISTRY-KEYS.md`.
+
 ## A resolve line for a key with no open issue no longer dies (2026-11-29)
 
 - **Fixed** `hps-issue-watch` dying on every resolve line (and settled resolve) whose key had no open issue: "Too few
