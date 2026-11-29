@@ -3,7 +3,8 @@
 # returns the pass's status, `loop` waits first, runs the command, and survives a
 # failing pass, and after each pass restarts the supervised agent when a renewed
 # certificate is staged. Stubs of ctrl-exec-dispatcher, ctrl-exec-agent and
-# supervisorctl on PATH; the real ones are never run.
+# supervisorctl on PATH, and after the pass the node step (list-agents, ping, run of
+# agent-cert-adopt); the real ones are never run.
 use strict;
 use warnings;
 use Test::More;
@@ -22,6 +23,24 @@ sub lines { return grep { length } split /\n/, slurp($_[0]) }
 # on the calls listed in $dir/fail-calls (space separated call numbers).
 spew("$dir/bin/ctrl-exec-dispatcher", <<"STUB", 0755);
 #!/bin/sh
+# list-agents, ping and run (the staged-certificate step): canned answers, one log of the calls
+case "\$1" in
+  list-agents)
+    echo "\$*" >> "$dir/list-calls"
+    [ -f "$dir/list-fail" ] && { echo 'boom'; exit 1; }
+    if [ -f "$dir/list.json" ]; then cat "$dir/list.json"; else echo 'No registered agents.'; fi
+    exit 0 ;;
+  ping)
+    echo "\$*" >> "$dir/ping-calls"
+    cat "$dir/ping.json"
+    exit 0 ;;
+  run)
+    echo "\$*" >> "$dir/run-calls"
+    [ -f "$dir/run-\$3.json" ] && { cat "$dir/run-\$3.json"; exit 1; }
+    [ -f "$dir/run-\$3.dead" ] && exit 124
+    echo "{\\"ok\\":1,\\"results\\":[{\\"host\\":\\"\$3\\",\\"script\\":\\"\$4\\",\\"exit\\":0,\\"stdout\\":\\"restart scheduled\\",\\"stderr\\":\\"\\"}]}"
+    exit 0 ;;
+esac
 n=1
 [ -f "$dir/calls" ] && n=\$(( \$(wc -l < "$dir/calls") + 1 ))
 echo "\$(date +%s) \$*" >> "$dir/calls"
@@ -58,7 +77,7 @@ delete $ENV{CTRL_EXEC_AGENT};
 delete $ENV{HPS_CTRL_EXEC_MAINTAIN_SUPERVISORCTL};
 $ENV{HPS_CONFIG_BASE} = "$dir/cfg";
 
-sub reset_state { unlink "$dir/calls", "$dir/log", "$dir/fail-calls", "$dir/staged", "$dir/sv-fail", "$dir/agent-calls", "$dir/sv-calls" }
+sub reset_state { unlink "$dir/calls", "$dir/log", "$dir/fail-calls", "$dir/staged", "$dir/sv-fail", "$dir/agent-calls", "$dir/sv-calls", glob("$dir/list*"), glob("$dir/ping*"), glob("$dir/run-*") }
 
 sub run_tool {
     my @args = @_;
@@ -231,5 +250,113 @@ reset_state();
 is(scalar(lines("$dir/agent-calls")), 2, 'loop: nothing staged, the check still runs after each pass');
 ok(!-e "$dir/sv-calls", 'loop: nothing staged, no restart');
 is(scalar(lines("$dir/log")), 2, 'loop: nothing staged, only the two pass lines are logged');
+
+#--- the other nodes: agents that report a staged certificate are asked to restart their agent --
+# list-agents names six agents; ping reports n1, n3, n4 and n5 staged (n2 not, ips is the boot
+# server's own, stale-old is expired). n3 has no such action, n4 fails it, n5 does not answer.
+sub spew_agents {
+    my @a = (
+        { hostname => 'ips.lab.example', ip => '127.0.0.1' },
+        { hostname => 'n1.lab.example',  ip => '10.0.0.11' },
+        { hostname => 'n2.lab.example',  ip => '10.0.0.12' },
+        { hostname => 'n3.lab.example',  ip => '10.0.0.13' },
+        { hostname => 'n4.lab.example',  ip => '10.0.0.14' },
+        { hostname => 'n5.lab.example',  ip => '10.0.0.15' },
+        { hostname => 'stale-old',       ip => '10.0.0.99' },
+    );
+    my $j = join ',', map { qq({"hostname":"$_->{hostname}","ip":"$_->{ip}","port":7443}) } @a;
+    spew("$dir/list.json", "[$j]\n");
+    my %staged = map { ("$_.lab.example" => 1) } qw(n1 n3 n4 n5);
+    my @r = map { sprintf('{"host":"%s","status":"ok","staged":%s}', $_, $staged{$_} ? 'true' : 'false') }
+        map { "$_.lab.example" } qw(n1 n2 n3 n4 n5);
+    push @r, '{"host":"n6.lab.example","status":"error","error":"connection refused"}';
+    spew("$dir/ping.json", '{"ok":1,"results":[' . join(',', @r) . "]}\n");
+}
+
+reset_state();
+spew_agents();
+spew("$dir/run-n3.lab.example.json", '{"ok":1,"results":[{"host":"n3.lab.example","exit":-1,"error":"script not permitted: not in scripts.conf"}]}' . "\n");
+spew("$dir/run-n4.lab.example.json", '{"ok":1,"results":[{"host":"n4.lab.example","exit":1,"stdout":"","stderr":"agent-cert-adopt: systemd-run could not schedule the restart\n"}]}' . "\n");
+spew("$dir/run-n5.lab.example.dead", "1\n");
+($st, $out) = run_tool('once');
+is($st, 0, 'nodes: once exits with the pass status 0 although two requests failed');
+is(slurp("$dir/list-calls"), "list-agents --json\n", 'nodes: the agents are listed once, as "list-agents --json"');
+is(slurp("$dir/ping-calls"), "ping --json n1.lab.example n2.lab.example n3.lab.example n4.lab.example n5.lab.example\n",
+    'nodes: one ping of every agent but the boot server\'s own (loopback) and the stale one');
+is(join(',', map { (split ' ')[2] } lines("$dir/run-calls")), 'n1.lab.example,n3.lab.example,n4.lab.example,n5.lab.example',
+    'nodes: the action is run on the agents that report a staged certificate, and on no other');
+is(scalar(grep { /\Arun --json \S+ agent-cert-adopt\z/ } lines("$dir/run-calls")), 4, 'nodes: it is run as "run --json <agent> agent-cert-adopt", no arguments');
+my @req = grep { /restart of its agent was requested/ } lines("$dir/log");
+is(scalar @req, 1, 'nodes: one event, for the node that scheduled a restart');
+like($req[0], qr/\Ainfo .*HPS-EVENT pri=info kind=service subject=hps-ctrl-exec-maintain state=requested .*n1\.lab\.example/, 'nodes: an info service event naming the node');
+my @nw = grep { /could not be asked to restart/ } lines("$dir/log");
+is(scalar @nw, 2, 'nodes: one warning for each node where the request failed (n4, n5)');
+like(join("\n", @nw), qr/n4\.lab\.example .*exit status 1: agent-cert-adopt: systemd-run could not schedule the restart/, 'nodes: the warning gives the action\'s exit status and its error');
+like(join("\n", @nw), qr/n5\.lab\.example .*dispatcher exit status 124|n5\.lab\.example .*no answer in time/, 'nodes: and a node that gives no answer is a warning too');
+like(join("\n", @nw), qr/\Awarning .*HPS-ALERT pri=warning kind=service subject=hps-ctrl-exec-maintain state=failed /, 'nodes: the warnings are warning events');
+is(scalar(grep { /n3\.lab\.example/ } lines("$dir/log")), 0, 'nodes: a node without the action (not in scripts.conf) is skipped without a line');
+is(scalar(grep { /n2\.lab\.example|ips\.lab/ } lines("$dir/log")), 0, 'nodes: nothing is logged for a node with nothing staged or for the boot server');
+my @order2 = grep { /pass ok|requested|could not be asked/ } lines("$dir/log");
+like($order2[0], qr/pass ok/, 'nodes: the pass is logged first');
+
+# no agent has a certificate staged: nothing is asked and nothing logged
+reset_state();
+spew_agents();
+spew("$dir/ping.json", '{"ok":1,"results":[{"host":"n1.lab.example","status":"ok","staged":false}]}' . "\n");
+($st, $out) = run_tool('once');
+ok(!-e "$dir/run-calls", 'nodes: none staged, the action is not run');
+is(scalar(lines("$dir/log")), 1, 'nodes: none staged, only the pass line is logged');
+
+# the boot server's own agent alone: no ping at all
+reset_state();
+spew("$dir/list.json", '[{"hostname":"ips.lab.example","ip":"127.0.0.1"}]' . "\n");
+($st, $out) = run_tool('once');
+ok(!-e "$dir/ping-calls" && !-e "$dir/run-calls", 'nodes: only the boot server\'s own agent registered, nothing is pinged or asked');
+
+# the action finds the certificate gone (adopted meanwhile): no event, no warning
+reset_state();
+spew_agents();
+for my $n (qw(n1 n3 n4 n5)) {
+    spew("$dir/run-$n.lab.example.json", qq({"ok":1,"results":[{"host":"$n.lab.example","exit":0,"stdout":"nothing staged\\n"}]}\n));
+}
+($st, $out) = run_tool('once');
+is(scalar(lines("$dir/log")), 1, 'nodes: "nothing staged" from the action is neither an event nor a warning');
+
+# the agents cannot be listed: one warning, once still exits with the pass status
+reset_state();
+spew("$dir/list-fail", "1\n");
+($st, $out) = run_tool('once');
+is($st, 0, 'nodes: a list-agents that fails leaves once at 0');
+is(scalar(grep { /cannot list the agents.*exit status 1/ } lines("$dir/log")), 1, 'nodes: and is one warning');
+ok(!-e "$dir/ping-calls", 'nodes: and nothing is pinged');
+
+# the staged state cannot be read: one warning
+reset_state();
+spew_agents();
+spew("$dir/ping.json", "not json\n");
+($st, $out) = run_tool('once');
+is(scalar(grep { /cannot read the agents' staged certificates/ } lines("$dir/log")), 1, 'nodes: a ping that gives no JSON is one warning');
+ok(!-e "$dir/run-calls", 'nodes: and nothing is run');
+
+# no dispatcher: the pass says so, the node step adds nothing
+{
+    local $ENV{CTRL_EXEC_DISPATCHER} = "$dir/no-such-dispatcher";
+    reset_state();
+    ($st, $out) = run_tool('once');
+    is(scalar(lines("$dir/log")), 1, 'nodes: a dispatcher that cannot be run is one line (the pass\'s)');
+}
+
+# loop: a failing request does not end it, and each pass asks again
+reset_state();
+spew_agents();
+for my $n (qw(n3 n4 n5)) {
+    spew("$dir/run-$n.lab.example.json", qq({"ok":1,"results":[{"host":"$n.lab.example","exit":1,"stderr":"x"}]}\n));
+}
+($st, $out) = run_tool('loop', '--first-delay', '0', '--interval', '1', '--max-ticks', '2');
+is($st, 0, 'nodes: loop exits 0 although requests fail');
+is(scalar(lines("$dir/run-calls")), 8, 'nodes: loop: four nodes are asked after each of the two passes');
+is(scalar(grep { /could not be asked/ } lines("$dir/log")), 6, 'nodes: loop: three warnings per pass');
+is(scalar(grep { /was requested/ } lines("$dir/log")), 2, 'nodes: loop: one event per pass');
+is($out, '', 'nodes: loop prints nothing itself');
 
 done_testing;

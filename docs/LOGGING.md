@@ -364,6 +364,24 @@ logs nothing. A restart that fails is one `state=failed` warning with the exit
 status of `supervisorctl`; it does not end the loop and does not change the status
 of `once`.
 
+The other nodes get their certificate adopted the same way, by a restart of their
+own agent. After `adopt_staged` the tool runs `ctrl-exec-dispatcher list-agents
+--json`, then `ctrl-exec-dispatcher ping --json` on every registered agent except
+the boot server's own (a loopback address) and the `stale-` names. The ping reply of
+each agent carries `staged`, the agent's own report that `agent.crt.staged` exists;
+`maintain --json` and `list-agents --json` do not carry it. On each agent that
+reports `staged` the tool runs the node action `agent-cert-adopt`
+(`ctrl-exec-dispatcher run --json <agent> agent-cert-adopt`, `docs/BUNDLE.md`). The
+action schedules a restart of the node's agent a few seconds later, so the agent
+adopts the certificate without a reboot. Each node asked is one `kind=service` event,
+`state=requested`, priority info, naming the node. A node where the request failed
+(the action exited non-zero, the dispatcher gave no answer in 180 seconds, or the
+node was unreachable) is one `state=failed` warning with the reason. A node whose
+allowlist has no such action (a pinned image built before it, a node that has not run
+`bundle-refresh`) is skipped without a line. When no agent has a certificate staged
+nothing is asked and nothing is logged. A list-agents or ping that cannot be read is
+one warning. None of this ends the loop or changes the status of `once`.
+
 A restart does not stop work the agent is running. The agent forks a child for each
 connection, and a script runs in that child or, for an async run, in a detached
 grandchild started with `setsid`. Supervisor stops only the agent's main process

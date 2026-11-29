@@ -91,3 +91,10 @@ teardown() {
   grep -q 'cert-staged' "$ROOT/docs/LOGGING.md"
   grep -q 'cert-staged' "$ROOT/docs/adr/0003-ctrl-exec-agent-packaging.md"
 }
+
+@test "LOGGING.md, ADR 0003 and BUNDLE.md name the node action the boot server runs on nodes with a staged certificate" {
+  grep -q 'agent-cert-adopt' "$ROOT/docs/LOGGING.md"
+  grep -q 'agent-cert-adopt' "$ROOT/docs/adr/0003-ctrl-exec-agent-packaging.md"
+  grep -q 'agent-cert-adopt' "$ROOT/docs/BUNDLE.md"
+  grep -q 'agent-cert-adopt' "$ROOT/bin/hps-ctrl-exec-maintain"
+}

@@ -12,6 +12,22 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The nodes adopt a renewed certificate (2026-11-29)
+
+- **Added** the node action `agent-cert-adopt` (`node-manager/nixos-26/scripts/agent-cert-adopt`, no arguments, in the
+  bundle allowlist and in `nix/modules/hps-ctrl-exec.nix`). It runs `ctrl-exec-agent cert-staged`: when nothing is
+  staged it says so and exits 0, otherwise it schedules a restart of the node's agent a few seconds later (a transient
+  timer on NixOS, as `svc_restart_later` does; on Alpine a request to `hps-refresh-watch`, which restarts the agent in
+  the init namespace, because the executor's private mount namespace cannot). The agent promotes the staged certificate
+  at that start. Starter nodes and Alpine nodes had no timer, so a renewed certificate waited for the next boot.
+- **Added** to `bin/hps-ctrl-exec-maintain`: after each pass and the boot server's own check, `ping --json` of the
+  registered agents (the reply carries `staged`; `maintain --json` does not) and `agent-cert-adopt` on each agent that
+  reports one. One event per node asked, one warning per node where the request failed, nothing when none is staged; a
+  node without the action is skipped without a line. A failure changes neither the loop nor the status of `once`.
+- A node needs the new bundle (`bundle-refresh`, no reboot) for the action; an Alpine node booted before it also needs a
+  reboot for the new `hps-refresh-watch`. A pinned image has the action once it is rebuilt.
+- **Changed** `docs/BUNDLE.md`, `docs/LOGGING.md` "ctrl-exec maintenance" and ADR 0003 (amendment 2026-11-29).
+
 ## The boot server's agent adopts a renewed certificate (2026-11-29)
 
 - **Added** to `bin/hps-ctrl-exec-maintain`: after each pass, in `once` and in `loop`, `ctrl-exec-agent cert-staged` is

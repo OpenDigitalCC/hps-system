@@ -34,8 +34,11 @@ bundles plus `.init` sequences over CGI.
   (`hps-ctrl-exec-maintain`, amendment 2026-11-29). NixOS nodes that run
   ctrl-exec's NixOS module have its daily timer. The OpenRC init script
   promotes at start and HPS schedules no periodic agent restart on Alpine
-  nodes; an Alpine node adopts a staged certificate at its next boot or
-  agent restart.
+  nodes; the boot server asks each node that reports a staged certificate to
+  restart its own agent (the node action `agent-cert-adopt`, amendment
+  2026-11-29). An Alpine node of the legacy `node-manager/base` path has no
+  such action and adopts a staged certificate at its next boot or agent
+  restart.
 - **The privileged C executor is not deployed initially.** It needs
   libcap and kernel ≥ 5.12, is optional, and is mutually exclusive with
   async runs; it becomes a hardening phase once per-script privilege
@@ -96,7 +99,23 @@ restart of the agent, which runs `promote-cert` first.
   and none is needed for this restart.
 - The node bundle (`node-manager/bundle/init`) starts the agent and its
   executor as run-time services on NixOS and on Alpine, and it schedules no
-  restart. The agent promotes a staged certificate each time the bundle
-  restarts it. The OpenRC init script of `n_ctrl_exec_install_openrc` has no
-  schedule either. Alpine nodes keep their root in RAM and rebuild it at every
-  boot.
+  restart: no timer and no unit on the node. The agent promotes a staged
+  certificate each time the bundle restarts it. The OpenRC init script of
+  `n_ctrl_exec_install_openrc` has no schedule either. Alpine nodes keep their
+  root in RAM and rebuild it at every boot.
+- The boot server asks. After `adopt_staged`, `hps-ctrl-exec-maintain` runs
+  `ctrl-exec-dispatcher ping --json` on the registered agents (the ping reply
+  carries `staged`; `maintain --json` does not) and runs the allowlisted node
+  action `agent-cert-adopt` on each agent that reports a staged certificate,
+  except the boot server's own. The action runs `ctrl-exec-agent cert-staged`
+  and, when it exits 0, schedules a restart of the node's agent a few seconds
+  later (NixOS: a transient timer, as `svc_restart_later` does; OpenRC: the
+  node's `hps-refresh-watch`, which runs in the init namespace, because the
+  executor's private mount namespace has the agent's configuration read-only).
+  The action is in the node bundle's allowlist and in
+  `nix/modules/hps-ctrl-exec.nix`. A node without it is skipped. Bundle nodes
+  on NixOS and on Alpine therefore adopt a staged certificate at the next pass
+  without a reboot. Nodes of the `node-manager/base` path (their allowlist is
+  `hps-node` only) and nodes whose bundle predates the action adopt it at their
+  next boot or agent restart; an Alpine node booted before the action existed
+  needs a reboot for the new watcher as well.

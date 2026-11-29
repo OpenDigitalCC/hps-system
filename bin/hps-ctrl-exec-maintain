@@ -4,7 +4,9 @@
 # packaging uses a systemd timer; there is none in the container, so `loop` runs
 # under supervisor (program:hps-ctrl-exec-maintain). After each pass it restarts the
 # boot server's own agent (program:ctrl-exec-agent) when a renewed certificate is
-# staged, so the agent adopts it (promote-cert runs in that program's command).
+# staged, so the agent adopts it (promote-cert runs in that program's command), and
+# asks each other node whose agent reports a staged certificate to restart its own
+# agent (the node action agent-cert-adopt).
 use strict;
 use warnings;
 use FindBin qw($RealBin);
@@ -15,7 +17,7 @@ use HPS::Event;
 
 $| = 1;
 
-use constant { FIRST_DELAY => 300, INTERVAL => 14400 };
+use constant { FIRST_DELAY => 300, INTERVAL => 14400, RUN_TIMEOUT => 180, ACTION => 'agent-cert-adopt' };
 
 sub usage {
     my ($msg) = @_;
@@ -33,6 +35,11 @@ loop: wait S seconds (default 300, 0 to 3600) so the boot server's services and
 After each pass `ctrl-exec-agent cert-staged` is run; when it exits 0 the supervised
 agent is restarted (`supervisorctl restart ctrl-exec-agent`) and one event says so. A
 failed restart is one warning; it changes neither the loop nor the status of `once`.
+Then the other nodes: `ctrl-exec-dispatcher ping --json` names the registered agents that
+report a staged certificate, and the node action agent-cert-adopt is run on each of them
+(it restarts the node's own agent a few seconds later). One event per node asked, one
+warning per node where the request failed, nothing when no agent has one staged; a node
+without the action is skipped. This changes neither the loop nor the status of `once`.
 The pass renews agent certificates that are due (the agent stages the new one),
 rotates the dispatcher's own certificate, expires agents long out of contact and
 purges expired run-store records.
@@ -141,9 +148,90 @@ sub adopt_staged {
     return 0;
 }
 
-# after_pass(): adopt_staged, and never let it end the caller.
+# capture(@argv): runs the command with stdin and stderr discarded; returns its
+# status (127 when it could not be run) and its standard output.
+sub capture {
+    my @argv = @_;
+    my $out = '';
+    my $pid = open(my $fh, '-|') // return (127, '');
+    if (!$pid) {
+        open(STDIN,  '<', '/dev/null');
+        open(STDERR, '>', '/dev/null');
+        { exec { $argv[0] } @argv }
+        exit 127;
+    }
+    { local $/; $out = <$fh> // '' }
+    close $fh;
+    my $status = $? == -1 ? 127 : $? & 127 ? 128 + ($? & 127) : $? >> 8;
+    return ($status, $out);
+}
+
+# json_of($text): the last JSON value in the text, or undef.
+sub json_of {
+    my ($text) = @_;
+    return eval { JSON::PP::decode_json($text =~ /(\{.*\}|\[.*\])\s*\z/s ? $1 : $text) };
+}
+
+# staged_agents(): the registered agents whose ping reports a staged certificate.
+# ping --json gives each agent's "staged" (the agent's own report: its
+# agent.crt.staged exists); maintain --json does not. The boot server's own agent
+# (a loopback address) is adopt_staged's. Returns the empty list when the agents or
+# their state could not be read (one warning; nothing when the dispatcher could not
+# be run, the pass has said so).
+sub staged_agents {
+    my ($st, $out) = capture(dispatcher(), 'list-agents', '--json');
+    return () if $st == 127 || $out =~ /\ANo registered agents/;
+    my $list = json_of($out);
+    if ($st != 0 || ref $list ne 'ARRAY') {
+        _event('warning', 'failed', "hps-ctrl-exec-maintain: cannot list the agents to look for staged certificates (list-agents exit status $st)");
+        return ();
+    }
+    my @hosts = grep { defined $_ && length $_ && !/\Astale-/ }
+        map { ref $_ eq 'HASH' && ($_->{ip} // '') !~ /\A(?:127\.|::1\z)/ ? $_->{hostname} : () } @$list;
+    return () unless @hosts;
+    ($st, $out) = capture(dispatcher(), 'ping', '--json', @hosts);
+    my $ping = json_of($out);
+    if (ref $ping ne 'HASH' || ref $ping->{results} ne 'ARRAY') {
+        _event('warning', 'failed', "hps-ctrl-exec-maintain: cannot read the agents' staged certificates (ping exit status $st)") unless $st == 127;
+        return ();
+    }
+    return map { ref $_ eq 'HASH' && ($_->{status} // '') eq 'ok' && $_->{staged} && defined $_->{host} ? $_->{host} : () } @{ $ping->{results} };
+}
+
+# ask_nodes(): runs the node action agent-cert-adopt (ctrl-exec allowlisted: it runs
+# `ctrl-exec-agent cert-staged` and restarts the node's agent a few seconds later
+# when a certificate is staged) on each agent that reports one. One event per node
+# that scheduled a restart; one warning per node where the request failed. A node
+# whose allowlist has no such action (an image older than it, a node that has not
+# refreshed its bundle) is skipped without a line. Nothing logged when no agent has
+# a staged certificate.
+sub ask_nodes {
+    for my $host (staged_agents()) {
+        my ($st, $out) = capture('timeout', '-k', '10', RUN_TIMEOUT, dispatcher(), 'run', '--json', $host, ACTION);
+        my $res = json_of($out);
+        my $r = ref $res eq 'HASH' && ref $res->{results} eq 'ARRAY' ? $res->{results}[0] : undef;
+        if (ref $r eq 'HASH' && ($r->{exit} // -1) == 0) {
+            _event('info', 'requested', "hps-ctrl-exec-maintain: a staged certificate is waiting on $host: a restart of its agent was requested") if ($r->{stdout} // '') =~ /restart scheduled/;
+            next;
+        }
+        my $why = ref $r eq 'HASH' ? ($r->{error} // '') : '';
+        next if $why =~ /script not permitted: not in scripts\.conf/;
+        if (!length $why) {
+            $why = ref $r eq 'HASH' ? "exit status $r->{exit}" : $st == 124 || $st == 137 ? 'no answer in time' : "dispatcher exit status $st";
+            my $err = ref $r eq 'HASH' ? ($r->{stderr} // '') : '';
+            $err =~ s/\s+/ /g;
+            $why .= ": " . substr($err, -200) if length $err && ref $r eq 'HASH';
+        }
+        $why =~ s/\s+/ /g;
+        _event('warning', 'failed', "hps-ctrl-exec-maintain: a staged certificate is waiting on $host but its agent could not be asked to restart: $why");
+    }
+    return;
+}
+
+# after_pass(): adopt_staged, then ask_nodes; neither ends the caller.
 sub after_pass {
     eval { adopt_staged(); 1 } or _event('warning', 'failed', 'hps-ctrl-exec-maintain: staged-certificate check died: ' . ($@ =~ s/\s+/ /gr));
+    eval { ask_nodes(); 1 } or _event('warning', 'failed', 'hps-ctrl-exec-maintain: asking the nodes to adopt staged certificates died: ' . ($@ =~ s/\s+/ /gr));
     return;
 }
 
