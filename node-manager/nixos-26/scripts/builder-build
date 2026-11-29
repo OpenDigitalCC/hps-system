@@ -4,12 +4,13 @@
 #
 # ctrl-exec allowlisted node script (builder image only: profiles/builder.nix).
 #
-# Usage: builder-build <source-sha256> [--profiles "a b ..."] [--input NAME=SHA256 ...] [--upstream]
+# Usage: builder-build <source-sha256> --profiles "a b ..." [--input NAME=SHA256 ...] [--upstream]
 #
 #   <source-sha256>  the sha256 of an hps-system tarball the IPS serves as
 #                    http://<hps.ips>/packages/cnh/hps-system-<first 16>.tar.gz
 #                    (hps-cnh-publish --source-only writes it)
-#   --profiles       passed to nix/build.sh (default: build.sh's own list)
+#   --profiles       passed to nix/build.sh; required, there is no default (the images
+#                    are audit, node-cnh and node-builder); without it: exit 2
 #   --input NAME=SHA a flake input from a tarball the IPS serves as
 #                    http://<hps.ips>/packages/builder/<NAME>-<first 16>.tar.gz;
 #                    NAME is ctrl-exec or ctrl-exec-plugins (build.sh's
@@ -66,7 +67,7 @@ run() {
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: builder-build <source-sha256> [--profiles "a b ..."] [--input NAME=SHA256 ...] [--upstream]
+Usage: builder-build <source-sha256> --profiles "a b ..." [--input NAME=SHA256 ...] [--upstream]
   NAME: ctrl-exec or ctrl-exec-plugins
 Exit: 0 started, 2 usage, 3 refused, 1 failed.
 USAGE
@@ -113,6 +114,11 @@ parse_args() {
         ;;
     esac
   done
+  if [[ -z "${PROFILES//[[:space:]]/}" ]]; then
+    log "usage: --profiles is required: nothing is named to build (images: audit node-cnh node-builder; packages: pkg-<attr> or out-<attr>); there is no default"
+    usage
+    exit 2
+  fi
 }
 
 check_args() {

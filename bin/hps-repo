@@ -17,8 +17,8 @@ sub usage {
     print STDERR <<'USAGE';
 Usage:
   hps-repo status [--log N] [--json]
-  hps-repo update [--source SHA256] [--profiles a,b] [--input NAME=SHA256]... [--wait SECONDS]
-  hps-repo build  [--source SHA256] [--profiles a,b] [--input NAME=SHA256]... [--wait SECONDS]
+  hps-repo update [--source SHA256] --profiles a,b [--input NAME=SHA256]... [--wait SECONDS]
+  hps-repo build  [--source SHA256] --profiles a,b [--input NAME=SHA256]... [--wait SECONDS]
   hps-repo seed   [--from ips|http://<host>[:port]/<path>] [--paths FILE] [--wait SECONDS]
 The site repository is on the host named by the cluster key repo_host (refused
 when unset); the node scripts run there through the dispatcher.

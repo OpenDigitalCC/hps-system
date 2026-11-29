@@ -89,7 +89,7 @@ pin_for() {
 ALL_PROFILES="audit node-cnh node-builder"
 
 @test "publishes <pin>/<profile>/{bzImage,initrd,boot.json} for every profile and writes latest" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   pin="$(pin_for "$ALL_PROFILES")"
   [ "$(cat "$OUT/latest")" = "$pin" ]
@@ -103,7 +103,7 @@ ALL_PROFILES="audit node-cnh node-builder"
 }
 
 @test "boot.json is valid and carries every required key" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   f="$OUT/$(pin_for "$ALL_PROFILES")/node-cnh/boot.json"
   jq -e '.kernel == "bzImage" and .initrd == "initrd"' "$f"
@@ -117,35 +117,35 @@ ALL_PROFILES="audit node-cnh node-builder"
 }
 
 @test "pin is nixos-<version>-<yyyymmdd>-<7-char nixpkgs rev>-<7-char content hash>" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   run cat "$OUT/latest"
   [[ "$output" =~ ^nixos-26\.05-[0-9]{8}-[0-9a-f]{7}-[0-9a-f]{7}$ ]]
 }
 
 @test "the pin date defaults to today (UTC) when --date is absent" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE"
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder"
   [ "$status" -eq 0 ]
   today="$(date -u +%Y%m%d)"
   [ "$(cat "$OUT/latest")" = "$(pin_for "$ALL_PROFILES" "$today")" ]
 }
 
 @test "--no-cache builds with no substituters and --rebuild" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109 --no-cache
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109 --no-cache
   [ "$status" -eq 0 ]
   run grep -c -- '--option substituters .*--rebuild' "$NIX_LOG"
   [ "$output" -eq 4 ]
 }
 
 @test "without --no-cache the build uses the configured substituters" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   ! grep -q -- '--rebuild' "$NIX_LOG"
   ! grep -q -- 'substituters' "$NIX_LOG"
 }
 
 @test "each profile's system closure is copied to the file binary cache" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   run grep -c "copy --to file://$CACHE /nix/store/aaaa-nixos-system-" "$NIX_LOG"
   [ "$output" -eq 3 ]
@@ -153,7 +153,7 @@ ALL_PROFILES="audit node-cnh node-builder"
 }
 
 @test "CTRL_EXEC_FLAKE overrides the ctrl-exec input on every flake evaluation" {
-  CTRL_EXEC_FLAKE="path:/ctrl-exec" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  CTRL_EXEC_FLAKE="path:/ctrl-exec" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   run grep -c -- '--override-input ctrl-exec path:/ctrl-exec' "$NIX_LOG"
   # metadata + 3 profile builds + ipxe; nix copy takes no flake flags
@@ -166,7 +166,7 @@ ALL_PROFILES="audit node-cnh node-builder"
 @test "the lock file is never written, with or without a committed flake.lock" {
   mkdir -p "$TEST_DIR/nolock"
   cp "$SRC/flake.nix" "$TEST_DIR/nolock/"
-  run bash "$BUILD" --src "$TEST_DIR/nolock" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --src "$TEST_DIR/nolock" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   grep -q -- '--no-write-lock-file' "$NIX_LOG"
   [[ "$output" == *"no flake.lock in"* ]]
@@ -175,19 +175,19 @@ ALL_PROFILES="audit node-cnh node-builder"
   cp "$SRC/flake.nix" "$TEST_DIR/src/"
   echo '{}' > "$TEST_DIR/src/flake.lock"
   : > "$NIX_LOG"
-  run bash "$BUILD" --src "$TEST_DIR/src" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --src "$TEST_DIR/src" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   grep -q -- '--no-write-lock-file' "$NIX_LOG"
   [[ "$output" != *"no flake.lock in"* ]]
 }
 
 @test "a second run produces the same tree" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   first="$(cd "$OUT" && find . -type f | sort)"
   jq 'del(.built_at)' "$OUT/$(pin_for "$ALL_PROFILES")/audit/boot.json" > "$TEST_DIR/first.json"
 
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   second="$(cd "$OUT" && find . -type f | sort)"
   [ "$first" = "$second" ]
@@ -204,18 +204,35 @@ ALL_PROFILES="audit node-cnh node-builder"
   [ ! -e "$OUT/$(pin_for audit)/node-cnh" ]
 }
 
+@test "no profile named is refused: exit 2, the images are named, nix is not called, nothing is published" {
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"nothing is named to build"* ]]
+  [[ "$output" == *"audit node-cnh node-builder"* ]]
+  [[ "$output" == *"there is no default"* ]]
+  [ ! -s "$NIX_LOG" ] || [ -z "$(cat "$NIX_LOG")" ]
+  [ ! -e "$OUT/latest" ]
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109 --profiles "  "
+  [ "$status" -eq 2 ]
+}
+
+@test "the flake has no default package, so an unnamed nix build has nothing to build" {
+  ! grep -qE '^[[:space:]]*default[[:space:]]*=' "$SRC/flake.nix"
+  ! grep -q 'packages\.\${system}\.audit' "$SRC/flake.nix"
+}
+
 @test "refuses to run without --out and --cache, with a bad date, or with a failing nix" {
   run bash "$BUILD" --out "$OUT"
   [ "$status" -eq 2 ]
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 2026
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 2026
   [ "$status" -eq 2 ]
-  FAKE_NIX_RC=1 run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  FAKE_NIX_RC=1 run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -ne 0 ]
   [ ! -e "$OUT/latest" ]
 }
 
 @test "every published kernel and initrd store path is verified first" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -eq 0 ]
   for p in audit node-cnh node-builder; do
     grep -q "nix-store --verify-path $FAKE_STORE/hps-netboot-$p" "$NIX_LOG"
@@ -223,7 +240,7 @@ ALL_PROFILES="audit node-cnh node-builder"
 }
 
 @test "a damaged store path fails the build: no latest, nothing of that profile published" {
-  FAKE_VERIFY_BAD=hps-netboot-audit run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  FAKE_VERIFY_BAD=hps-netboot-audit run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -ne 0 ]
   [[ "$output" == *"failed verification"* ]]
   [[ "$output" == *"--repair"* ]]

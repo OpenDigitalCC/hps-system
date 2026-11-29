@@ -101,7 +101,7 @@ reg_set() {
 
 # build_pin <date> [tag]: one build.sh run, prints nothing; PIN is set.
 build_pin() {
-  BUILD_TAG="${2:-1}" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date "$1"
+  BUILD_TAG="${2:-1}" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date "$1"
   [ "$status" -eq 0 ]
   PIN="$(cat "$OUT/latest")"
 }

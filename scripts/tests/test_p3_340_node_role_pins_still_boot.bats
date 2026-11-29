@@ -81,7 +81,9 @@ teardown() {
 @test "the build makes audit, node-cnh and node-builder only, and no kept file imports a deleted module" {
   run grep -qE '^ +(node-base|node-converged) = ' "$ROOT/flake.nix"
   [ "$status" -ne 0 ]
-  grep -q '^PROFILES="audit node-cnh node-builder"$' "$ROOT/nix/build.sh"
+  # the images build.sh names when --profiles is missing; the build itself has no default list
+  grep -q '^IMAGES="audit node-cnh node-builder"$' "$ROOT/nix/build.sh"
+  grep -q '^PROFILES=""$' "$ROOT/nix/build.sh"
   local f
   for f in converged storage compute compute-apparmor; do
     [ ! -e "$ROOT/nix/modules/profiles/$f.nix" ]

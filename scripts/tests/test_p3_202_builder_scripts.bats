@@ -163,13 +163,13 @@ SHIM
   p3_202_prepared
   a_source
   a_runner
-  run bash "$S/builder-build" "$SUM"
+  run bash "$S/builder-build" "$SUM" --profiles audit
   [ "$status" -eq 0 ]
   [[ "${lines[-1]}" =~ ^BUILDER-BUILD\ started\ id=[0-9]{8}T[0-9]{6}Z\ source=${SUM:0:16}\ upstream=no\ unit=hps-builder-build\ log=$MNT/state/build-[0-9T]+Z\.log$ ]]
   grep -qE "^curl .*--noproxy \* .*http://10\.99\.1\.1/packages/cnh/hps-system-${SUM:0:16}\.tar\.gz$" "$SHIM_LOG"
   [ -f "$MNT/src/${SUM:0:16}/flake.nix" ]
   [ "$(cat "$MNT/src/${SUM:0:16}/.sha256")" = "$SUM" ]
-  grep -qE "^systemd-run --quiet --collect --unit hps-builder-build --description HPS image build [0-9T]+Z --setenv PATH=.* -- $HPS_BUILDER_RUN --id [0-9T]+Z --mode build --src $MNT/src/${SUM:0:16}$" "$SHIM_LOG"
+  grep -qE "^systemd-run --quiet --collect --unit hps-builder-build --description HPS image build [0-9T]+Z --setenv PATH=.* -- $HPS_BUILDER_RUN --id [0-9T]+Z --mode build --src $MNT/src/${SUM:0:16} --profiles audit$" "$SHIM_LOG"
   # an unpacked source is used again, not fetched twice
   : > "$SHIM_LOG"
   run bash "$S/builder-build" "$SUM" --profiles "node-base node-builder"
@@ -187,7 +187,7 @@ SHIM
   echo plugins > "$TEST_DIR/cep/README.md"
   ce=$(p3_202_input ctrl-exec "$TEST_DIR/ce")
   cep=$(p3_202_input ctrl-exec-plugins "$TEST_DIR/cep")
-  run bash "$S/builder-build" "$SUM" --input "ctrl-exec=$ce" --input "ctrl-exec-plugins=$cep"
+  run bash "$S/builder-build" "$SUM" --profiles audit --input "ctrl-exec=$ce" --input "ctrl-exec-plugins=$cep"
   [ "$status" -eq 0 ]
   grep -qF "http://10.99.1.1/packages/builder/ctrl-exec-${ce:0:16}.tar.gz" "$SHIM_LOG"
   [ -f "$MNT/inputs/ctrl-exec-${ce:0:16}/flake.nix" ]
@@ -200,7 +200,7 @@ SHIM
   a_runner
   other=$(printf 'f%.0s' {1..64})
   cp "$STATE/www/packages/cnh/hps-system-${SUM:0:16}.tar.gz" "$STATE/www/packages/cnh/hps-system-${other:0:16}.tar.gz"
-  run bash "$S/builder-build" "$other"
+  run bash "$S/builder-build" "$other" --profiles audit
   [ "$status" -eq 3 ]
   [[ "$output" == *"has sha256 $SUM, not $other"* ]]
   [ ! -e "$MNT/src/${other:0:16}" ]
@@ -210,26 +210,26 @@ SHIM
 @test "build: refused without a disk, while a build runs, without hps.ips, or with bad arguments" {
   a_source
   a_runner
-  run bash "$S/builder-build" "$SUM"
+  run bash "$S/builder-build" "$SUM" --profiles audit
   [ "$status" -eq 3 ]
   [[ "$output" == *"is not mounted"* ]]
   p3_202_prepared
   echo active > "$STATE/unit-state"
-  run bash "$S/builder-build" "$SUM"
+  run bash "$S/builder-build" "$SUM" --profiles audit
   [ "$status" -eq 3 ]
   [[ "$output" == *"a build is running"* ]]
   rm -f "$STATE/unit-state"
   echo "BOOT_IMAGE=bzImage hps.mac=aa:bb:cc:dd:ee:ff" > "$HPS_CMDLINE"
-  run bash "$S/builder-build" "$SUM"
+  run bash "$S/builder-build" "$SUM" --profiles audit
   [ "$status" -eq 3 ]
   [[ "$output" == *"no hps.ips="* ]]
-  run bash "$S/builder-build" "${SUM:0:63}"
+  run bash "$S/builder-build" "${SUM:0:63}" --profiles audit
   [ "$status" -eq 3 ]
   run bash "$S/builder-build" "$SUM" --profiles 'node-base ../x'
   [ "$status" -eq 3 ]
-  run bash "$S/builder-build" "$SUM" --input "nixpkgs=$SUM"
+  run bash "$S/builder-build" "$SUM" --profiles audit --input "nixpkgs=$SUM"
   [ "$status" -eq 3 ]
-  run bash "$S/builder-build" "$SUM" --input "ctrl-exec=$SUM" --input "ctrl-exec=$SUM"
+  run bash "$S/builder-build" "$SUM" --profiles audit --input "ctrl-exec=$SUM" --input "ctrl-exec=$SUM"
   [ "$status" -eq 3 ]
   run bash "$S/builder-build"
   [ "$status" -eq 2 ]
@@ -292,28 +292,53 @@ SHIM
 @test "run: a failing build is recorded failed with its exit status; without --upstream no proxy is set" {
   p3_202_prepared
   a_build_tree
-  FAKE_BUILD_RC=4 run bash "$B/hps-builder-run.sh" --id 20261112T070000Z --src "$MNT/src/s1"
+  FAKE_BUILD_RC=4 run bash "$B/hps-builder-run.sh" --id 20261112T070000Z --src "$MNT/src/s1" --profiles audit
   [ "$status" -eq 4 ]
   jq -e '.state == "failed" and .rc == 4 and .pin == null' "$MNT/state/last.json"
   grep -q 'no upstream: no proxy set' "$MNT/state/build-20261112T070000Z.log"
   grep -q '^env https_proxy= ' "$SHIM_LOG"
-  FAKE_BUILD_RC=4 run bash "$B/hps-builder-run.sh" --id 20261112T070001Z --src "$MNT/src/s1" --upstream
+  FAKE_BUILD_RC=4 run bash "$B/hps-builder-run.sh" --id 20261112T070001Z --src "$MNT/src/s1" --profiles audit --upstream
   grep -q 'no hps.proxy= on the kernel command line' "$MNT/state/build-20261112T070001Z.log"
 }
 
 @test "run: a failed closure copy fails the build before build.sh" {
   p3_202_prepared
   a_build_tree
-  FAKE_COPY_RC=1 run bash "$B/hps-builder-run.sh" --id 20261112T070000Z --src "$MNT/src/s1"
+  FAKE_COPY_RC=1 run bash "$B/hps-builder-run.sh" --id 20261112T070000Z --src "$MNT/src/s1" --profiles audit
   [ "$status" -eq 1 ]
   run ! grep -q '^build.sh' "$SHIM_LOG"
   jq -e '.state == "failed" and .rc == 1' "$MNT/state/last.json"
 }
 
+@test "build: no profile named is usage: exit 2, the images are named, nothing is fetched or started" {
+  p3_202_prepared
+  a_source
+  a_runner
+  run bash "$S/builder-build" "$SUM"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--profiles is required"* ]]
+  [[ "$output" == *"audit node-cnh node-builder"* ]]
+  run bash "$S/builder-build" "$SUM" --profiles "  "
+  [ "$status" -eq 2 ]
+  run ! grep -qE '^(curl|systemd-run)' "$SHIM_LOG"
+}
+
+@test "run: build and update without --profiles are usage (there is no default list)" {
+  p3_202_prepared
+  a_build_tree
+  run bash "$B/hps-builder-run.sh" --id 20261112T070000Z --src "$MNT/src/s1"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"needs --profiles"* ]]
+  [[ "$output" == *"audit node-cnh node-builder"* ]]
+  run bash "$B/hps-builder-run.sh" --id 20261112T070000Z --mode update --src "$MNT/src/s1"
+  [ "$status" -eq 2 ]
+  run ! grep -q '^build.sh' "$SHIM_LOG"
+}
+
 @test "run: bad arguments are usage" {
   p3_202_prepared
   a_build_tree
-  run bash "$B/hps-builder-run.sh" --id 'x;y' --src "$MNT/src/s1"
+  run bash "$B/hps-builder-run.sh" --id 'x;y' --src "$MNT/src/s1" --profiles audit
   [ "$status" -eq 2 ]
   run bash "$B/hps-builder-run.sh" --id 20261112T070000Z --src "$TEST_DIR/none"
   [ "$status" -eq 2 ]

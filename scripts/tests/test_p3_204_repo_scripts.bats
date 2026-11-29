@@ -117,9 +117,23 @@ log_of() {
   run bash "$S/repo-update" "$sum" --upstream
   [ "$status" -eq 2 ]
   echo active > "$STATE/unit-state"
-  run bash "$S/repo-update" "$sum"
+  run bash "$S/repo-update" "$sum" --profiles audit
   [ "$status" -eq 3 ]
   [[ "$output" == *"a job is running"* ]]
+}
+
+@test "repo-update: no --profiles is usage (exit 2), the images are named, nothing is fetched or started" {
+  p3_202_prepared
+  a_runner
+  mkdir -p "$TEST_DIR/srctree/nix"
+  echo '{ }' > "$TEST_DIR/srctree/flake.nix"
+  echo 'echo' > "$TEST_DIR/srctree/nix/build.sh"
+  sum=$(p3_202_source "$TEST_DIR/srctree")
+  run bash "$S/repo-update" "$sum"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--profiles is required"* ]]
+  [[ "$output" == *"audit node-cnh node-builder"* ]]
+  run ! grep -qE '^(curl|systemd-run)' "$SHIM_LOG"
 }
 
 @test "build: --upstream reaches the runner; without it the runner gets none" {
@@ -129,12 +143,12 @@ log_of() {
   echo '{ }' > "$TEST_DIR/srctree/flake.nix"
   echo 'echo' > "$TEST_DIR/srctree/nix/build.sh"
   sum=$(p3_202_source "$TEST_DIR/srctree")
-  run bash "$S/builder-build" "$sum" --upstream
+  run bash "$S/builder-build" "$sum" --profiles audit --upstream
   [ "$status" -eq 0 ]
   [[ "${lines[-1]}" == *" upstream=yes "* ]]
-  grep -qE -- "--mode build --src $MNT/src/${sum:0:16} --upstream$" "$SHIM_LOG"
+  grep -qE -- "--mode build --src $MNT/src/${sum:0:16} --upstream --profiles audit$" "$SHIM_LOG"
   : > "$SHIM_LOG"
-  run bash "$S/builder-build" "$sum"
+  run bash "$S/builder-build" "$sum" --profiles audit
   [[ "${lines[-1]}" == *" upstream=no "* ]]
   run ! grep -q -- '--upstream' "$SHIM_LOG"
 }
@@ -223,9 +237,9 @@ log_of() {
   p3_204_key
   p3_204_src
   echo "BOOT_IMAGE=bzImage hps.ips=10.99.1.1 hps.proxy=http://10.99.1.2:3128" > "$HPS_CMDLINE"
-  run bash "$B/hps-builder-run.sh" --id 20261112T090000Z --mode build --src "$MNT/src/s1"
+  run bash "$B/hps-builder-run.sh" --id 20261112T090000Z --mode build --src "$MNT/src/s1" --profiles audit
   [ "$status" -eq 0 ]
-  grep -qxF "build.sh --src $MNT/src/s1 --out $MNT/out --cache $MNT/repo/nix-cache" "$SHIM_LOG"
+  grep -qxF "build.sh --src $MNT/src/s1 --out $MNT/out --cache $MNT/repo/nix-cache --profiles audit" "$SHIM_LOG"
   grep -qxF "env https_proxy= BUILD_CACHE_PARAMS=compression=zstd&secret-key=$MNT/keys/repo.secret" "$SHIM_LOG"
   grep -qxF "substituters = file://$MNT/repo/nix-cache" "$SHIM_LOG"
   grep -qxF "trusted-public-keys = $(cat "$MNT/repo/repo.pub")" "$SHIM_LOG"
@@ -239,7 +253,7 @@ log_of() {
   p3_204_key
   p3_204_src
   echo "BOOT_IMAGE=bzImage hps.ips=10.99.1.1 hps.proxy=http://10.99.1.2:3128" > "$HPS_CMDLINE"
-  FAKE_BUILD_RC=1 run bash "$B/hps-builder-run.sh" --id 20261112T090000Z --mode build --src "$MNT/src/s1" --upstream
+  FAKE_BUILD_RC=1 run bash "$B/hps-builder-run.sh" --id 20261112T090000Z --mode build --src "$MNT/src/s1" --profiles audit --upstream
   [ "$status" -eq 1 ]
   grep -qF "env https_proxy=http://10.99.1.2:3128 " "$SHIM_LOG"
   grep -qxF "extra-substituters = file://$MNT/repo/nix-cache" "$SHIM_LOG"
@@ -271,9 +285,9 @@ EOF
 
 @test "run update: substitutes what the builds would fetch, builds only the fixed-output inputs, reports newer releases" {
   an_update
-  run bash "$B/hps-builder-run.sh" --id 20261112T100000Z --mode update --src "$MNT/src/s1"
+  run bash "$B/hps-builder-run.sh" --id 20261112T100000Z --mode update --src "$MNT/src/s1" --profiles "node-base node-builder"
   [ "$status" -eq 0 ]
-  # every profile of the source's build.sh, and ipxe
+  # every profile --profiles names, and ipxe
   grep -qE "nix .*build --dry-run --no-link --no-write-lock-file path:$MNT/src/s1#node-base$" "$SHIM_LOG"
   grep -qE "nix .*build --dry-run .*path:$MNT/src/s1#node-builder$" "$SHIM_LOG"
   grep -qE "nix .*build --dry-run .*path:$MNT/src/s1#ipxe$" "$SHIM_LOG"
@@ -294,7 +308,7 @@ EOF
   an_update
   echo /nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-om3-3.0.0-rc60-go-modules.drv > "$STATE/fod-fail"
   echo "$P3" >> "$STATE/store"
-  run bash "$B/hps-builder-run.sh" --id 20261112T100000Z --mode update --src "$MNT/src/s1"
+  run bash "$B/hps-builder-run.sh" --id 20261112T100000Z --mode update --src "$MNT/src/s1" --profiles "node-base node-builder"
   [ "$status" -eq 1 ]
   grep -qF 'UPDATE-FETCH-FAILED om3-3.0.0-rc60-go-modules.drv: hosts its log names: proxy.golang.org storage.googleapis.com' "$MNT/state/build-20261112T100000Z.log"
   grep -qF 'REPO-UPDATE FAILED' "$MNT/state/build-20261112T100000Z.log"
@@ -305,7 +319,7 @@ EOF
 @test "run update: without the tags API every input is unknown and the update still succeeds" {
   an_update
   rm -rf "$STATE/www/repos"
-  run bash "$B/hps-builder-run.sh" --id 20261112T100000Z --mode update --src "$MNT/src/s1"
+  run bash "$B/hps-builder-run.sh" --id 20261112T100000Z --mode update --src "$MNT/src/s1" --profiles "node-base node-builder"
   [ "$status" -eq 0 ]
   grep -qxF 'INPUT github:opensvc/om3 pinned=v3.0.0-rc60 newest=unknown unknown' "$MNT/state/inputs.txt"
 }

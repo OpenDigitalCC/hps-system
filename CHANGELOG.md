@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The image builder builds only what it is told to build (2026-11-29)
+
+- **Removed** the flake's `default` package (it pointed at `audit`), so a bare `nix build` has nothing to build, and
+  the default profile list of `nix/build.sh` (`audit node-cnh node-builder`). Owner ruling 29 Nov 2026: it should only
+  build when it has explicit details of what to build. The images (`audit`, `node-cnh`, `node-builder`) are unchanged,
+  and so is the use of the audit image.
+- **Changed** `nix/build.sh`, `builder-build`, `repo-update`, `hps-builder-run --mode build|update`, `hps-repo build`
+  and `hps-repo update` to refuse a call with no `--profiles` (usage, exit 2) and to say which images exist; the
+  profile names are images or packages (`pkg-<attr>`, `out-<attr>`). `hps-builder-run --mode update` no longer reads
+  the default list out of `build.sh`. A caller that built the three images by leaving `--profiles` out now says
+  `--profiles "audit node-cnh node-builder"`. The flake change is unevaluated: this host has no Nix, so
+  `nix flake check` has to be run on the builder. Tests in `scripts/tests/test_p1_40_build_sh.bats`,
+  `test_p3_202_builder_scripts.bats`, `test_p3_204_repo_scripts.bats` and `t/205-repo.t`; docs `docs/BUILDER.md`,
+  `docs/REPOSITORY.md`.
+
 ## The seed HPS composes for a guest points the time service at the boot server (2026-11-29)
 
 - **Added** the cloud-init `ntp:` block to the seed that `create` composes for a `boot: disk` VM that has none (the seed

@@ -8,8 +8,9 @@
 # itself. One job at a time: they share the unit.
 #
 # Usage: hps-builder-run --id ID [--mode build|update|seed]
-#          build:  --src DIR [--profiles "a b"] [--input NAME=DIR ...] [--upstream]
-#          update: --src DIR [--profiles "a b"] [--input NAME=DIR ...]
+#          build:  --src DIR --profiles "a b" [--input NAME=DIR ...] [--upstream]
+#          update: --src DIR --profiles "a b" [--input NAME=DIR ...]
+#          (--profiles is required for both: nothing is built or fetched for that is not named)
 #          seed:   --from URL --paths FILE
 #
 # The build store is /var/lib/hps-builder/root/nix (store URI
@@ -141,6 +142,9 @@ parse_args() {
   case "$MODE" in
     build | update)
       [[ -f "$SRC/nix/build.sh" ]] || usage_fail "no nix/build.sh under '$SRC'"
+      # Only what is named is built or fetched for: there is no default list (the flake has no default package).
+      [[ -n "${PROFILES//[[:space:]]/}" ]] ||
+        usage_fail "--mode $MODE needs --profiles \"<name> ...\": nothing is named to build (images: audit node-cnh node-builder; packages: pkg-<attr> or out-<attr>)"
       ;;
     seed)
       [[ "$FROM" =~ ^(http://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)*/?|file:///[A-Za-z0-9._/-]+)$ && "$FROM" != *..* ]] ||
@@ -368,9 +372,6 @@ job_update() {
   set_egress
   substituters 1
   profiles=$PROFILES
-  if [[ -z "$profiles" ]]; then
-    profiles=$(sed -n 's/^PROFILES="\(.*\)"$/\1/p' "$SRC/nix/build.sh" | head -1)
-  fi
   built="$TMPDIR/built.drvs"
   fetched="$TMPDIR/fetched.paths"
   : > "$built"
@@ -510,7 +511,7 @@ outer() {
   log_file="$STATE_DIR/build-$ID.log"
   run mkdir -p -- "$STATE_DIR"
   exec >> "$log_file" 2>&1
-  log "job $ID: mode $MODE src ${SRC:--} profiles '${PROFILES:-build.sh default}'${FROM:+ from $FROM}"
+  log "job $ID: mode $MODE src ${SRC:--} profiles '${PROFILES:--}'${FROM:+ from $FROM}"
   record running
   run mkdir -p -- "$STORE_ROOT" "$MNT/out" "$MNT/tmp"
   set +e

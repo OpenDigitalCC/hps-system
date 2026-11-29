@@ -75,9 +75,9 @@ nix_code() {
   done
 }
 
-@test "the flake builds node-cnh from the profile and build.sh publishes it by default" {
+@test "the flake builds node-cnh from the profile and build.sh names it among the images it can be asked for" {
   grep -qF 'node-cnh = [ ./nix/modules/profiles/container-host.nix ];' "$ROOT/flake.nix"
-  grep -qE '^PROFILES="audit node-cnh( [a-z-]+)*"$' "$ROOT/nix/build.sh"
+  grep -qE '^IMAGES="audit node-cnh( [a-z-]+)*"$' "$ROOT/nix/build.sh"
 }
 
 @test "host profile CONTAINER_HOST boots image node-cnh" {

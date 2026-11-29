@@ -219,6 +219,7 @@ sub seed_list ($self, %o) {
 sub _profiles ($p) {
     return () unless defined $p && length $p;
     my @p = grep {length} split /[ ,]+/, $p;
+    return () unless @p;
     for (@p) { _fail('usage', "profile '$_' is not a plain profile name") unless $_ =~ $PROFILE_RE }
     return ('--profiles', join(' ', @p));
 }
@@ -250,6 +251,8 @@ sub start ($self, $mode, %o) {
         @args = ($from, $sha);
     } else {
         my @p = _profiles($o{profiles});
+        _fail('usage', "$mode needs --profiles: nothing is named to " . ($mode eq 'build' ? 'build' : 'fill for')
+            . ' (images: audit, node-cnh, node-builder; packages: pkg-<attr>, out-<attr>); there is no default') unless @p;
         my @i = _inputs(@{ $o{inputs} // [] });
         my $src = $self->source(source => $o{source});
         @args = ($src, @p, @i);

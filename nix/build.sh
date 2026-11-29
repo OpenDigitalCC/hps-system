@@ -2,8 +2,11 @@
 #
 # build.sh - build the HPS netboot artefact sets and publish them for the IPS.
 #
-# Runs INSIDE the builder container (lab/builder/compose.yml). For each profile
-# (audit, node-cnh, node-builder by default):
+# Runs INSIDE the builder container (lab/builder/compose.yml). It builds only
+# what it is told to: --profiles names every image (audit, node-cnh, node-builder)
+# or package (pkg-<attr>, out-<attr>) and there is no default; the flake has no
+# default package either, so an unnamed `nix build` has nothing to build. For each
+# profile:
 #   nix build <src>#<profile>          -> bzImage, initrd, boot.json (store)
 # then computes the pin  nixos-<ver>-<yyyymmdd>-<nixpkgs short rev>-<content7>  and writes
 #   <out>/<pin>/<profile>/{bzImage,initrd,boot.json}
@@ -32,8 +35,9 @@
 # hps-pins verify checks it; hps-pins prune removes layers no pin names.
 #
 # Usage:
-#   build.sh --out DIR --cache DIR [--src DIR] [--profiles "a b"] [--no-cache]
+#   build.sh --out DIR --cache DIR --profiles "a b" [--src DIR] [--no-cache]
 #            [--date YYYYMMDD]
+# --profiles is required: without it build.sh names the images and exits 2.
 # Environment: CTRL_EXEC_FLAKE=<flakeref> overrides the ctrl-exec input
 # (--override-input ctrl-exec <flakeref>); CTRL_EXEC_PLUGINS_FLAKE the same for
 # the ctrl-exec-plugins input; BUILD_DATE as --date; BUILD_CACHE_PARAMS is
@@ -66,7 +70,9 @@ SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SRC=$(cd "$SELF_DIR/.." && pwd)
 OUT=""
 CACHE=""
-PROFILES="audit node-cnh node-builder"
+PROFILES=""
+# The images of the flake, named in the refusal when --profiles is missing.
+IMAGES="audit node-cnh node-builder"
 IPXE_FILES="snponly.efi ipxe.efi undionly.kpxe"
 IPXE_VERSION=""
 NO_CACHE=0
@@ -104,6 +110,10 @@ parse_args() {
   done
   if [[ -z "$OUT" || -z "$CACHE" ]]; then
     echo "build.sh: --out and --cache are required" >&2
+    exit 2
+  fi
+  if [[ -z "${PROFILES//[[:space:]]/}" ]]; then
+    echo "build.sh: nothing is named to build: give --profiles \"<name> ...\" (images: $IMAGES; packages: pkg-<attr> or out-<attr>); there is no default" >&2
     exit 2
   fi
   if [[ ! -f "$SRC/flake.nix" ]]; then

@@ -119,7 +119,7 @@ reg_set() {
 
 # build_pin <date> [build tag] [firmware tag]: one build.sh run; sets PIN.
 build_pin() {
-  BUILD_TAG="${2:-1}" FW_TAG="${3:-1}" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date "$1"
+  BUILD_TAG="${2:-1}" FW_TAG="${3:-1}" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date "$1"
   [ "$status" -eq 0 ]
   PIN="$(cat "$OUT/latest")"
 }
@@ -259,7 +259,7 @@ layer_name() {
 }
 
 @test "a damaged layer store path fails the build before latest is written" {
-  FAKE_VERIFY_BAD=hps-firmware-layer run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  FAKE_VERIFY_BAD=hps-firmware-layer run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -ne 0 ]
   [[ "$output" == *"failed verification"* ]]
   [ ! -e "$OUT/latest" ]
@@ -267,11 +267,11 @@ layer_name() {
 }
 
 @test "a firmware_layer that names no file, or no plain file name, fails the build" {
-  FAKE_LAYER_NAME=missing.cpio run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  FAKE_LAYER_NAME=missing.cpio run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -ne 0 ]
   [[ "$output" == *"names firmware_layer missing.cpio"* ]]
   [ ! -e "$OUT/latest" ]
-  FAKE_LAYER_NAME=../x run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  FAKE_LAYER_NAME=../x run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -ne 0 ]
   [[ "$output" == *"not a plain file name"* ]]
 }

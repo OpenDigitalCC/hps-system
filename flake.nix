@@ -149,7 +149,6 @@
       packages.${system} =
         lib.mapAttrs (name: _: netbootArtefacts name self.nixosConfigurations.${name}) profiles
         // {
-          default = self.packages.${system}.audit;
           ipxe = ipxeArtefacts;
           om3 = (pkgs.extend om3Overlay).om3;
           # Local packages built by name on the builder (nix/build.sh package

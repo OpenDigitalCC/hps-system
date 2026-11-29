@@ -104,7 +104,7 @@ reg_set() {
 
 # shellcheck disable=SC2120  # the optional date argument is for callers that need another day
 build_pin() {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date "${1:-20261109}"
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date "${1:-20261109}"
   [ "$status" -eq 0 ]
   PIN="$(cat "$OUT/latest")"
 }
@@ -179,7 +179,7 @@ build_pin() {
 }
 
 @test "a damaged ipxe store path fails the build: no latest" {
-  FAKE_VERIFY_BAD=hps-ipxe run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  FAKE_VERIFY_BAD=hps-ipxe run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -ne 0 ]
   [[ "$output" == *"failed verification"* ]]
   [ ! -e "$OUT/latest" ]
@@ -195,7 +195,7 @@ for a in "$@"; do
 done
 SHIM
   chmod +x "$TEST_DIR/bin/nix"
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --date 20261109
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "audit node-cnh node-builder" --date 20261109
   [ "$status" -ne 0 ]
   [[ "$output" == *"undionly.kpxe"* ]]
   [ ! -e "$OUT/latest" ]

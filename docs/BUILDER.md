@@ -74,7 +74,7 @@ modules (not in the NixOS cache), `proxy.golang.org` and `sum.golang.org`.
 # IPS: the source tarball (no manifest; latest untouched)
 hps-cnh-publish --source-only                         # SOURCE <sha256> packages/cnh/hps-system-<sha16>.tar.gz
 # builder: fetch, check, unpack, start
-builder-build <sha256> [--profiles "a b"] [--input ctrl-exec=<sha256>] [--input ctrl-exec-plugins=<sha256>] [--upstream]
+builder-build <sha256> --profiles "a b" [--input ctrl-exec=<sha256>] [--input ctrl-exec-plugins=<sha256>] [--upstream]
 builder-status [--log N]                              # ... BUILDER state=idle last=<id> result=ok pin=<pin> seconds=<n>
 # IPS: pull the pin, proved on disk
 hps-pin-fetch --from http://<builder>:8090 --pin <pin> [--latest] [--rate 40m]
@@ -88,6 +88,16 @@ repository as its substituter and its cache (`--cache <repo>/nix-cache`,
 signed); then everything in the store is signed into the repository.
 `hps-repo build` on the IPS is the same call, through the cluster key
 `repo_host`.
+
+**The builder builds only what it is told to build.** `--profiles` names every
+image (`audit`, `node-cnh`, `node-builder`) or package (`pkg-<attr>`,
+`out-<attr>`, "Local packages") and has no default: `builder-build`,
+`repo-update`, `hps-repo build` and `hps-repo update` without it are usage
+errors (exit 2) that name the images, and so are `hps-builder-run --mode build`
+and `--mode update` and `nix/build.sh` itself. The flake has no `default`
+package either, so a bare `nix build` has nothing to build; name the image
+(`nix build .#audit`). The images the flake makes are unchanged and so is the
+audit image's use.
 
 ## Publishing: the IPS pulls
 

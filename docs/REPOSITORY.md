@@ -62,8 +62,8 @@ change when it does.
 ```
 hps-repo status [--log N] [--json]
 hps-repo seed   [--from ips|http://<host>[:port]/<path>] [--paths FILE] [--wait S]
-hps-repo update [--source SHA256] [--profiles a,b] [--input NAME=SHA256]... [--wait S]
-hps-repo build  [--source SHA256] [--profiles a,b] [--input NAME=SHA256]... [--wait S]
+hps-repo update [--source SHA256] --profiles a,b [--input NAME=SHA256]... [--wait S]
+hps-repo build  [--source SHA256] --profiles a,b [--input NAME=SHA256]... [--wait S]
 ```
 
 Each verb runs on the host the cluster key `repo_host` names (a registry
@@ -91,8 +91,8 @@ cache (a URL has a `/`).
   site with no egress, and how the lab repository got om3 (step 2 below).
 - **hps-repo update** (`repo-update`): fill the repository from upstream for
   a source tree, through the site's egress (`https_proxy` from
-  `egress_proxy`). For every profile of the source's `build.sh` and `ipxe`
-  it runs `nix build --dry-run`, substitutes every path nix would fetch, and
+  `egress_proxy`). For every profile `--profiles` names (required: there is no
+  default list) and `ipxe` it runs `nix build --dry-run`, substitutes every path nix would fetch, and
   builds every fixed-output derivation nix would build (sources, om3's Go
   modules: fetches); it builds no image. Everything in the store is then
   signed into the repository. A fetch that fails names the hosts its log
