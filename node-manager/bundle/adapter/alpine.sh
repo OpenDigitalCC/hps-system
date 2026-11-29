@@ -314,6 +314,13 @@ while :; do
     echo $? > "$R/refresh.rc.new"
     mv "$R/refresh.rc.new" "$R/refresh.rc"
   fi
+  # the agent-cert-adopt action asks for the agent to be restarted (it adopts a staged
+  # certificate when it starts): the request is taken here, the restart comes a few
+  # seconds later, detached, after the action has answered
+  if [ -e "$R/agent-restart.request" ]; then
+    rm -f "$R/agent-restart.request"
+    ( sleep "${HPS_AGENT_RESTART_DELAY:-5}"; "${HPS_RC_SERVICE:-rc-service}" ctrl-exec-agent restart ) > /dev/null 2>&1 9>&- &
+  fi
   sleep 1
 done
 EOF

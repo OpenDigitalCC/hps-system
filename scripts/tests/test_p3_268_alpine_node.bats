@@ -456,6 +456,41 @@ with_driver() {
   [[ "$output" == *"failing"* ]]
 }
 
+@test "agent-cert-adopt without systemd asks the node's watch service for the agent's restart (the executor's private mount namespace cannot make it), waits until the request is taken, and the watcher restarts the agent detached" {
+  printf '#!/bin/sh\nexit 0\n' > "$TEST_DIR/bin/agent-stub"
+  chmod +x "$TEST_DIR/bin/agent-stub"
+  run bash "$TEST_DIR/bundle/init" boot
+  watch="$HPS_RUN_DIR/bin/hps-refresh-watch"
+  [ -x "$watch" ]
+  : > "$CALLS"
+  ( HPS_RUN_DIR="$HPS_RUN_DIR" HPS_AGENT_RESTART_DELAY=1 timeout 8 sh "$watch" > /dev/null 2>&1 & )
+  HPS_CTRL_EXEC_AGENT="$TEST_DIR/bin/agent-stub" HPS_SYSTEMD_RUN="$TEST_DIR/bin/no-systemd-run" run bash "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt"
+  ok0
+  [[ "$output" == *"+ restart requested of hps-refresh-watch"* ]]
+  [[ "$output" == *"restart scheduled" ]]
+  [ ! -e "$HPS_RUN_DIR/agent-restart.request" ]
+  # the restart comes after the action has answered, from the watcher
+  sleep 3
+  grep -qx 'rc-service ctrl-exec-agent restart' "$CALLS"
+  [ "$(grep -c 'ctrl-exec-agent restart' "$CALLS")" -eq 1 ]
+}
+
+@test "agent-cert-adopt without systemd and with nothing staged makes no request; with a watcher that does not answer (an older one) it fails and takes the request back" {
+  printf '#!/bin/sh\nexit 1\n' > "$TEST_DIR/bin/agent-none"
+  printf '#!/bin/sh\nexit 0\n' > "$TEST_DIR/bin/agent-stub"
+  chmod +x "$TEST_DIR/bin/agent-none" "$TEST_DIR/bin/agent-stub"
+  mkdir -p "$HPS_RUN_DIR"
+  HPS_CTRL_EXEC_AGENT="$TEST_DIR/bin/agent-none" HPS_SYSTEMD_RUN="$TEST_DIR/bin/no-systemd-run" run bash "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing staged" ]]
+  [ ! -e "$HPS_RUN_DIR/agent-restart.request" ]
+  HPS_AGENT_RESTART_WAIT=2 HPS_CTRL_EXEC_AGENT="$TEST_DIR/bin/agent-stub" HPS_SYSTEMD_RUN="$TEST_DIR/bin/no-systemd-run" run bash "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"hps-refresh-watch did not take the request in 2 s"* ]]
+  [[ "$output" != *"restart scheduled"* ]]
+  [ ! -e "$HPS_RUN_DIR/agent-restart.request" ]
+}
+
 @test "init, Alpine, SCH: zvol links for the zvols (mdev rule and hook, a scan), zfs-udev is the package that brings zvol_id" {
   printf '#!/bin/bash\n' > "$TEST_DIR/zvol_id"; chmod +x "$TEST_DIR/zvol_id"
   export HPS_ZVOL_ID="$TEST_DIR/zvol_id"

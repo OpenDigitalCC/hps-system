@@ -158,7 +158,7 @@ on, and `init` ends with exit 1 naming it.
 `node-manager/bundle/allowlist` is plain data: one action per line, `name
 [key=value ...]`. It is the list of the pinned images
 (`nix/modules/hps-ctrl-exec.nix`) plus `bundle-refresh`; a test keeps the two
-the same. `init` writes `scripts.conf` from it, each action pointing at
+the same. `agent-cert-adopt` is in both. `init` writes `scripts.conf` from it, each action pointing at
 `/run/hps/bundle/actions/<name>`, so a refreshed script is the one that runs.
 The agent assumes its dispatcher is compromised: it runs only what the list
 names, with the arguments the action itself checks. There is **no action that
@@ -293,6 +293,24 @@ dispatcher sends names the address or the file: a dispatcher credential can ask
 for a refresh and cannot change what is fetched. The agent's configuration is
 read-only to every action, so the action does the work in a transient systemd
 unit (`systemd-run --wait --pipe`), outside the executor, and relays its output.
+
+`agent-cert-adopt` is an allowlisted action with no arguments (`node-manager/nixos-26/scripts/agent-cert-adopt`,
+profile `node`, in the pinned images' module as well). A renewed agent certificate is staged on the node and adopted
+when the agent next starts (`promote-cert` runs before start). The nodes have no timer and no unit that restarts the
+agent; the boot server asks (`hps-ctrl-exec-maintain`, `docs/LOGGING.md` "ctrl-exec maintenance"). The action runs
+`ctrl-exec-agent cert-staged`. When it exits non-zero the action prints `nothing staged` and exits 0. When it exits 0
+the action schedules a restart of `ctrl-exec-agent` a few seconds later, after the call has answered (an agent cannot
+restart itself while it serves the request), prints `restart scheduled` and exits 0. On NixOS the schedule is a
+transient timer unit, the same command as `svc_restart_later` in `adapter/nixos.sh`
+(`systemd-run --on-active=5 systemctl try-restart ctrl-exec-agent.service`). `svc_restart_later` is a function of the
+adapters, defined for `init`, and an action cannot call it. On an OpenRC node the action cannot restart the agent
+itself: the executor runs it in a private mount namespace with the agent's configuration read-only, where
+`promote-cert` could not install the certificate. It makes `/run/hps/agent-restart.request` and waits until
+`hps-refresh-watch`, which runs in the init namespace, has taken the file (15 seconds at most, else it removes the file,
+says so and exits 1). The watcher then runs `rc-service ctrl-exec-agent restart` after five seconds, detached. Running
+scripts of the agent finish on NixOS (`KillMode=process`). A node that booted before this action existed runs the older
+watcher: `bundle-refresh` gives it the action and the new watcher script, and the running watcher process is replaced
+at the next boot.
 
 After a refresh, with **no reboot**:
 
@@ -792,7 +810,7 @@ Differences a person should know, all in the adapter or the packages:
 - **The agent has no unit sandbox.** It runs as `ctrl-exec-agent` through `setpriv` with an empty
   capability and bounding set and `no_new_privs`; `ProtectSystem`, the system call filter and the rest
   of the NixOS unit have no OpenRC equivalent. The executor is root, as on NixOS.
-- **bundle-refresh** has no `systemd-run` to escape the executor's private mount namespace, and `nsenter` into PID 1's namespace is refused (setns needs `CAP_SYS_CHROOT`, which the node profile lacks). The node runs `hps-refresh-watch`, an OpenRC service in the init namespace; the action makes an empty request file, waits and relays the output and exit status of the bootstrap.
+- **bundle-refresh** has no `systemd-run` to escape the executor's private mount namespace, and `nsenter` into PID 1's namespace is refused (setns needs `CAP_SYS_CHROOT`, which the node profile lacks). The node runs `hps-refresh-watch`, an OpenRC service in the init namespace; the action makes an empty request file, waits and relays the output and exit status of the bootstrap. The same service takes the request of `agent-cert-adopt` (`agent-restart.request`) and restarts the agent a few seconds later.
 - **`systemctl` and `udevadm`** are two small scripts in `/run/hps/bin` (`os_compat`): `start`, `stop`,
   `restart`, `try-restart`, `cat` over `rc-service`; `set-property` and `show` say they are not available.
   `udevadm settle` is an `mdev -s` and a second. The node scripts are not forked.

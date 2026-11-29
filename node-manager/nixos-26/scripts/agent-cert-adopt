@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+#
+# agent-cert-adopt - have this node's ctrl-exec agent adopt a renewed certificate.
+#
+# ctrl-exec allowlisted node script (docs/BUNDLE.md). A renewed agent certificate
+# is only staged (agent.crt.staged); the agent adopts it when it next starts
+# (promote-cert runs before start). The boot server's maintenance loop
+# (bin/hps-ctrl-exec-maintain) runs this action on each node whose agent reports
+# a staged certificate. It takes no arguments.
+#
+# `ctrl-exec-agent cert-staged` exits 0 when a certificate is staged. When it
+# does not, nothing is done: "nothing staged" and exit 0. When it does, the
+# agent is restarted a few seconds from now, after this call has answered (an
+# agent cannot restart itself while it serves the request that asks for it):
+#   systemd  a transient timer runs `systemctl try-restart ctrl-exec-agent`
+#            (what svc_restart_later does in adapter/nixos.sh);
+#   no systemd (Alpine)  the node's hps-refresh-watch service, which runs in the
+#            init namespace, restarts the agent when this action makes the file
+#            $HPS_RUN_DIR/agent-restart.request (adapter/alpine.sh). The restart
+#            cannot be made from here: the executor runs an action in a private
+#            mount namespace with the agent's configuration read-only, where
+#            promote-cert could not install the certificate. The action waits
+#            until the watcher has taken the request and fails when it does not.
+# Running scripts of the agent are left to finish (KillMode=process).
+#
+# Last line on success: "nothing staged" or "restart scheduled".
+# Usage: agent-cert-adopt          (no arguments)
+# Exit: 0 nothing staged or restart scheduled, 1 the restart could not be
+# scheduled, 2 usage.
+
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+  echo "Usage: agent-cert-adopt (takes no arguments)" >&2
+  exit 2
+fi
+
+: "${HPS_RUN_DIR:=/run/hps}"
+: "${HPS_SYSTEMD_RUN:=systemd-run}"
+: "${HPS_AGENT_RESTART_WAIT:=15}"
+
+AGENT="${HPS_CTRL_EXEC_AGENT:-}"
+if [[ -z "$AGENT" ]]; then
+  if [[ -x "$HPS_RUN_DIR/bin/ctrl-exec-agent" ]]; then
+    AGENT="$HPS_RUN_DIR/bin/ctrl-exec-agent"
+  else
+    AGENT=ctrl-exec-agent
+  fi
+fi
+
+printf '+ %s cert-staged\n' "$AGENT" >&2
+if ! "$AGENT" cert-staged; then
+  echo "nothing staged"
+  exit 0
+fi
+
+if command -v "$HPS_SYSTEMD_RUN" > /dev/null 2>&1; then
+  printf '+ %s --on-active=5 systemctl try-restart ctrl-exec-agent.service\n' "$HPS_SYSTEMD_RUN" >&2
+  if ! "$HPS_SYSTEMD_RUN" --quiet --no-block --collect --on-active=5 --unit "hps-restart-agent-$$" \
+    systemctl try-restart ctrl-exec-agent.service; then
+    echo "agent-cert-adopt: systemd-run could not schedule the restart" >&2
+    exit 1
+  fi
+  echo "restart scheduled"
+  exit 0
+fi
+
+req="$HPS_RUN_DIR/agent-restart.request"
+: > "$req"
+printf '+ restart requested of hps-refresh-watch (%s)\n' "$req" >&2
+waited=0
+while [[ -e "$req" ]]; do
+  if ((waited >= HPS_AGENT_RESTART_WAIT)); then
+    rm -f "$req"
+    echo "agent-cert-adopt: hps-refresh-watch did not take the request in ${HPS_AGENT_RESTART_WAIT} s (a node booted before this action existed runs the older watcher: it needs a reboot; is the service running: rc-service hps-refresh-watch status)" >&2
+    exit 1
+  fi
+  sleep 1
+  waited=$((waited + 1))
+done
+echo "restart scheduled"

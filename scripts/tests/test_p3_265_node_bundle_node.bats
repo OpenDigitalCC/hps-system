@@ -577,6 +577,50 @@ extract_bundle() {
   grep -q '^systemd-run --quiet --wait --pipe --collect --unit=hps-refresh sh .*/bundle/bootstrap.sh refresh$' "$CALLS"
 }
 
+@test "agent-cert-adopt takes no arguments; with nothing staged it does nothing and says so" {
+  printf '#!/bin/sh\necho "ctrl-exec-agent $*" >> "$CALLS"\nexit 1\n' > "$TEST_DIR/bin/agent-stub"
+  chmod +x "$TEST_DIR/bin/agent-stub"
+  export HPS_CTRL_EXEC_AGENT="$TEST_DIR/bin/agent-stub"
+  run bash "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt" now
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"takes no arguments"* ]]
+  run bash "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing staged" ]]
+  grep -qx 'ctrl-exec-agent cert-staged' "$CALLS"
+  ! grep -q '^systemd-run' "$CALLS"
+}
+
+@test "agent-cert-adopt with a staged certificate schedules the agent's restart from a transient timer, as svc_restart_later does, and answers first" {
+  printf '#!/bin/sh\necho "ctrl-exec-agent $*" >> "$CALLS"\nexit 0\n' > "$TEST_DIR/bin/agent-stub"
+  chmod +x "$TEST_DIR/bin/agent-stub"
+  export HPS_CTRL_EXEC_AGENT="$TEST_DIR/bin/agent-stub"
+  run bash "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"restart scheduled" ]]
+  grep -q '^systemd-run --quiet --no-block --collect --on-active=5 --unit hps-restart-agent-[0-9]* systemctl try-restart ctrl-exec-agent.service$' "$CALLS"
+  # the agent only: nothing is restarted here, so no systemctl call of its own
+  ! grep -q '^systemctl' "$CALLS"
+  [ ! -e "$HPS_RUN_DIR/agent-restart.request" ]
+}
+
+@test "agent-cert-adopt fails (exit 1, says why) when the restart cannot be scheduled" {
+  printf '#!/bin/sh\nexit 0\n' > "$TEST_DIR/bin/agent-stub"
+  printf '#!/bin/sh\nexit 1\n' > "$TEST_DIR/bin/failing-systemd-run"
+  chmod +x "$TEST_DIR/bin/agent-stub" "$TEST_DIR/bin/failing-systemd-run"
+  HPS_CTRL_EXEC_AGENT="$TEST_DIR/bin/agent-stub" HPS_SYSTEMD_RUN="$TEST_DIR/bin/failing-systemd-run" run bash "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not schedule the restart"* ]]
+  [[ "$output" != *"restart scheduled"* ]]
+}
+
+@test "agent-cert-adopt is on the allowlist with the node profile, and nothing in it names an address or a file a dispatcher sends" {
+  grep -qx 'agent-cert-adopt profile=node' "$ROOT/node-manager/bundle/allowlist"
+  grep -q 'agent-cert-adopt.options.profile = "node"' "$ROOT/nix/modules/hps-ctrl-exec.nix"
+  ! grep -qE 'curl|wget|http://' <(grep -v '^#' "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt")
+  bash -n "$ROOT/node-manager/nixos-26/scripts/agent-cert-adopt"
+}
+
 @test "the agent is not run as root and not through the profile-less path: no unit runs it without User=, init has no executor-less branch" {
   ! grep -qi 'without the executor\|no executor' "$ROOT/node-manager/bundle/init"
   grep -q 'executor_socket' "$ROOT/node-manager/bundle/init"
