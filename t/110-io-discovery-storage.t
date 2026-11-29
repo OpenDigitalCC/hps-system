@@ -53,7 +53,7 @@ sub keys_of { my ($f) = @_; return { map { $_ => $f->{reg}->host_get($mac, $_) }
     is($k->{storage_pool_write_method}, 'random-direct', 'a node script that names no method: the figure is marked as made without the flush');
     is(scalar(keys %$k), 7, 'six figures and the method, nothing else');
     for my $key (@HPS::Storage::IO_KEYS) {
-        ok(HPS::Registry::Keys::lookup('host', $key), "$key is in the key catalogue");
+        ok(scalar HPS::Registry::Keys::lookup('host', $key), "$key is in the key catalogue");
     }
     is($f->{reg}->host_get($mac, 'storage_state'), 'up', 'create still ends up');
 }

@@ -252,7 +252,7 @@ sub err_of { my ($c) = @_; eval { $c->(); 1 } and return; my $e = $@; return ref
     make_pin('pin-l1', '2026-11-11T10:00:00Z');
     make_pin('pin-l2', '2026-11-11T11:00:00Z');
     my $p = mk();
-    is($p->latest, undef, 'no latest to begin with');
+    is(scalar $p->latest, undef, 'no latest to begin with');
     my $r = $p->set_latest('pin-l1');
     is($r->{pin}, 'pin-l1', 'set_latest returns the pin');
     is($r->{previous}, undef, 'and no previous');

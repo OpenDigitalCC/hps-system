@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A resolve line for a key with no open issue no longer dies (2026-11-29)
+
+- **Fixed** `hps-issue-watch` dying on every resolve line (and settled resolve) whose key had no open issue: "Too few
+  arguments for subroutine 'HPS::IssueWatch::_resolved' (got 1; expected 2)". A bare `return` gives an empty list in
+  list context, and `HPS::Issues::resolve_key` returns nothing when no issue is open; the commit that replaced
+  `return undef` with a bare `return` left the two call sites passing that result straight to a sub with a signature.
+  Both now say `scalar`. A resolve line for such a key is a quiet no-op and `on_resolve` is not called. A scan of every
+  caller of the roughly 90 subs changed that way found no other call site in `lib/perl`, `bin` or `http` in list
+  context; four test assertions that passed such a result straight to `is()` or `ok()` now say `scalar`.
+
 ## A time limit on a starter node's first fetch (2026-11-29)
 
 - **Fixed** the fetch of the node bootstrap script on a stock-starter node's kernel command line, which had no time

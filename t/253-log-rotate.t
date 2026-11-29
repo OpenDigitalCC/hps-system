@@ -52,7 +52,7 @@ my $d = fresh('due');
 my $hups = 0;
 my $rot = HPS::LogRotate->new(log_dir => $d, now => $now, hup => sub { $hups++; 1 });
 ok($rot->rotation_due, 'rotation_due: never rotated is due');
-is($rot->last_rotated, undef, 'last_rotated: none');
+is(scalar $rot->last_rotated, undef, 'last_rotated: none');
 spew("$d/.log-rotate-state", "2026-11-13\n");
 ok(!$rot->rotation_due, 'rotation_due: rotated today is not due');
 spew("$d/.log-rotate-state", "2026-11-12\n");
@@ -95,7 +95,7 @@ $rot = HPS::LogRotate->new(log_dir => $d, now => $now, hup => sub { 0 });
 ($done, $err) = $rot->rotate_views;
 is(scalar @$err, 1, 'rotate_views: a failed HUP is an error');
 like($err->[0], qr/rsyslogd did not take the HUP/, 'rotate_views: the error says it');
-is($rot->last_rotated, undef, 'rotate_views: the state is not written, so the next pass is due again');
+is(scalar $rot->last_rotated, undef, 'rotate_views: the state is not written, so the next pass is due again');
 
 # nothing to rotate: no HUP
 $d = fresh('norot');

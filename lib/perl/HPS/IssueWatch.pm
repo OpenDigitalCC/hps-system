@@ -366,7 +366,7 @@ sub _act ($self, $a, $rec) {
             $self->{pending}{$key} = { due => $self->{now}->() + $s, detail => $detail, resolution => $res } if $issues->find_open($key);
             return;
         }
-        $self->_resolved($issues->resolve_key($key, $detail, resolution => $res));
+        $self->_resolved(scalar $issues->resolve_key($key, $detail, resolution => $res));
         return;
     }
     delete $self->{pending}{$key};
@@ -402,7 +402,7 @@ sub settle ($self) {
         my $p = $self->{pending}{$key};
         next if $p->{due} > $now;
         delete $self->{pending}{$key};
-        eval { $self->_resolved($self->{issues}->resolve_key($key, $p->{detail}, resolution => $p->{resolution})); 1 }
+        eval { $self->_resolved(scalar $self->{issues}->resolve_key($key, $p->{detail}, resolution => $p->{resolution})); 1 }
             or $self->_log('err', "hps-issue: resolve of $key failed: " . (ref $@ ? $@->message : $@ =~ s/\s+\z//r));
     }
     return;
