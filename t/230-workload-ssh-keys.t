@@ -304,7 +304,8 @@ sub merged {
     is(scalar @calls, 2, 'the node is called for both VMs');
     my $doc = decode_json($calls[0]{input});
     is_deeply([ sort keys %$doc ], [ qw(meta_data user_data) ], 'the document carries user_data and meta_data only');
-    is($doc->{user_data}, "#cloud-config\nssh_authorized_keys:\n  - \"$K1\"\n  - \"$K2\"\n", 'user_data is #cloud-config and the key list, nothing else');
+    is($doc->{user_data}, "#cloud-config\nssh_authorized_keys:\n  - \"$K1\"\n  - \"$K2\"\nntp:\n  pools: []\n  servers: [\"192.0.2.1\"]\n",
+        'user_data is #cloud-config, the key list and the time service (the boot server alone, no pool), nothing else');
     is($doc->{meta_data}, "instance-id: t0-app\nlocal-hostname: t0-app\n", 'meta_data names the instance and sets the hostname to the VM name, as vm-seed-write does');
     is(decode_json($calls[1]{input})->{meta_data}, "instance-id: t0-db\nlocal-hostname: t0-db\n", 'each VM is named for itself');
     my $rec = $f->{reg}->cluster_get_json('lab', 'workload_t0');
@@ -315,6 +316,22 @@ sub merged {
         ok($rec->{vms}{$v}{seed_planned}, "$v: and the mark that create planned the seed");
     }
     is($rec->{vms}{'t0-app'}{seed_sha256}, HPS::Workload::_seed_sha($doc), 'seed_sha256 is the sha of the document sent');
+    is_deeply($rec->{vms}{'t0-app'}{seed_ntp}, ['192.0.2.1'], 'the record keeps the time servers the seed named');
+    # a workload created before the time service was added: no seed_ntp, its seed has none, and reads as written
+    {
+        my $r = $f->{reg}->cluster_get_json('lab', 'workload_t0');
+        my $was = $r->{vms}{'t0-app'}{seed_sha256};
+        my $o = decode_json($calls[0]{input});
+        $o->{user_data} =~ s/ntp:.*\z//s;
+        delete $r->{vms}{'t0-app'}{seed_ntp};
+        $r->{vms}{'t0-app'}{seed_sha256} = HPS::Workload::_seed_sha($o);
+        $f->{reg}->cluster_set('lab', 'workload_t0', $r);
+        my $s = $f->{wl}->()->run('status', 't0');
+        is($s->{vms}[0]{seed}, 'as written', 'a record with no seed_ntp compares the seed without the time service');
+        $r->{vms}{'t0-app'}{seed_ntp} = ['192.0.2.1'];
+        $r->{vms}{'t0-app'}{seed_sha256} = $was;
+        $f->{reg}->cluster_set('lab', 'workload_t0', $r);
+    }
     ok(!grep({ /ssh-ed25519|AAAAC3/ } @{ $f->{log} }), 'no key is logged');
     my $st = $f->{wl}->()->run('status', 't0');
     is_deeply([ map { $_->{seed} } @{ $st->{vms} } ], [ 'as written', 'as written' ], 'status: the seed made of the keys is the one written');
@@ -418,6 +435,57 @@ sub merged {
     my $wg = $g->{wl}->();
     $wg->_rec_set('t0', { name => 't0', state => 'creating', class => 3, done => [], vms => { 't0-app' => { host => 'sch-001', state => 'creating' }, 't0-db' => { host => 'sch-001', state => 'creating' } } });
     ok(!grep({ $_->{script} eq 'vm-seed-write' } @{ $wg->plan('create', 't0', resume => 1) }), 'create --resume of a record without the mark plans no seed for a VM that had none');
+}
+
+#--- the time service of the seed HPS composes: the boot server alone, no pool
+{
+    my $f = StorageFixture::setup_workload(no_def => 1);
+    my $wl = $f->{wl}->();
+    my $app = { name => 't0-app', boot => 'disk', nets => ['mgmt'] };
+    my $db  = { name => 't0-db',  boot => 'disk', nets => ['db'] };
+    my $both = { name => 'x', boot => 'disk', nets => [ 'db', 'mgmt', 'mgmt' ] };
+    is_deeply([ $wl->_ntp_servers($app) ], ['192.0.2.1'], '_ntp_servers: the boot server of a network that holds its address');
+    is_deeply([ $wl->_ntp_servers($db) ], [], '_ntp_servers: a network the boot server has no address on: none');
+    is_deeply([ $wl->_ntp_servers($both) ], ['192.0.2.1'], '_ntp_servers: once, however many NICs');
+    is_deeply([ $wl->_ntp_servers({ name => 'y', nets => ['nosuch'] }) ], [], '_ntp_servers: a network that is not in the layout: none');
+    is_deeply([ $wl->_ntp_servers({ name => 'y' }) ], [], '_ntp_servers: no nets: none');
+    $f->{reg}->cluster_set('lab', 'network_dhcp_ip', 'not-an-address');
+    is_deeply([ $wl->_ntp_servers($app) ], [], '_ntp_servers: an address that is not IPv4: none');
+    $f->{reg}->cluster_unset('lab', 'network_dhcp_ip');
+    is_deeply([ $wl->_ntp_servers($app) ], [], '_ntp_servers: no network_dhcp_ip: none, and no death');
+    $f->{reg}->cluster_set('lab', 'network_dhcp_ip', '192.0.2.1');
+
+    my $d = HPS::Workload::validate(def_with([$K1]), layout => StorageFixture::layout());
+    my $with = HPS::Workload::_keys_seed($d, $d->{vms}[0], 1, ['192.0.2.1']);
+    is($with->{user_data}, "#cloud-config\nssh_authorized_keys:\n  - \"$K1\"\nntp:\n  pools: []\n  servers: [\"192.0.2.1\"]\n", '_keys_seed: the ntp: block names the server and no pool');
+    is(HPS::Workload::_keys_seed($d, $d->{vms}[0], 1, [])->{user_data}, "#cloud-config\nssh_authorized_keys:\n  - \"$K1\"\n", '_keys_seed: an empty list: no ntp: block');
+    is(HPS::Workload::_keys_seed($d, $d->{vms}[0], 1)->{user_data}, "#cloud-config\nssh_authorized_keys:\n  - \"$K1\"\n", '_keys_seed: no list given: no ntp: block');
+    like(HPS::Workload::_keys_seed($d, $d->{vms}[0], 1, [ '192.0.2.1', '10.0.0.1' ])->{user_data}, qr/servers: \["192\.0\.2\.1", "10\.0\.0\.1"\]/, '_keys_seed: two servers');
+
+    # a seed the author supplies is not altered by the time service: only the keys are merged, as before
+    my $own = "#cloud-config\nhostname: a\n";
+    my $d2 = HPS::Workload::validate(def_with([$K1], $own), layout => StorageFixture::layout());
+    my ($seed) = HPS::Workload::_vm_seed($d2, $d2->{vms}[0]);
+    is($seed->{user_data}, "#cloud-config\nhostname: a\nssh_authorized_keys:\n  - \"$K1\"\n", 'an author\'s seed gets the keys and no ntp: block');
+    my $f2 = StorageFixture::setup_workload(no_def => 1);
+    StorageFixture::write_def($f2, def_with([$K1], $own));
+    ok($f2->{wl}->()->run('create', 't0')->{ok}, 'create ok with an author\'s seed');
+    my ($call) = grep { $_->{script} eq 'vm-seed-write' && $_->{args}[0] eq 't0-app' } $f2->{ce}->calls;
+    unlike(decode_json($call->{input})->{user_data}, qr/ntp/, 'the seed written for it has no ntp');
+    my $rec2 = $f2->{reg}->cluster_get_json('lab', 'workload_t0');
+    ok(!exists $rec2->{vms}{'t0-app'}{seed_ntp}, 'and its record has no seed_ntp');
+
+    # a VM on a network without a boot server address: keys only, no ntp, no seed_ntp
+    my $f3 = StorageFixture::setup_workload(no_def => 1);
+    my $d3 = def_with([$K1]);
+    $d3->{vms}[1]{nets} = ['db'];
+    StorageFixture::write_def($f3, $d3);
+    ok($f3->{wl}->()->run('create', 't0')->{ok}, 'create ok');
+    my ($c3) = grep { $_->{script} eq 'vm-seed-write' && $_->{args}[0] eq 't0-db' } $f3->{ce}->calls;
+    is(decode_json($c3->{input})->{user_data}, "#cloud-config\nssh_authorized_keys:\n  - \"$K1\"\n", 'a guest on a network with no boot server address gets no ntp block');
+    my $rec3 = $f3->{reg}->cluster_get_json('lab', 'workload_t0');
+    ok(!exists $rec3->{vms}{'t0-db'}{seed_ntp}, 'and no seed_ntp in its record');
+    is($f3->{wl}->()->run('status', 't0')->{vms}[1]{seed}, 'as written', 'status reads it as written');
 }
 
 done_testing;

@@ -414,13 +414,42 @@ sub _vm_seed ($def, $vm) {
 # before the hostname was set, seed_named unset) gives the instance-id only, which is what
 # was written then. undef for a VM with a seed (its own seed takes the keys, _vm_seed), a
 # network-boot VM, or no usable key. Only keys that pass _key_ok are used.
-sub _keys_seed ($def, $vm, $named = 1) {
+sub _keys_seed ($def, $vm, $named = 1, $ntp = undef) {
     return if $vm->{seed} || $vm->{boot} eq 'network';
     my @keys = grep { _key_ok($_) } @{ $def->{access}{ssh_keys} // [] };
     return unless @keys;
     my ($ud) = _merge_keys("#cloud-config\n", \@keys);
     return unless defined $ud;
+    # The time service: cloud-init's ntp: module names the boot server of the guest's network as
+    # the only server and no pool. $ntp: the server addresses (_ntp_servers), or none for a guest
+    # whose network has no boot server address, or a record that did not write them.
+    if (ref $ntp eq 'ARRAY' && @$ntp) {
+        $ud .= "ntp:\n  pools: []\n  servers: [" . join(', ', map { JSON::PP->new->allow_nonref->encode($_) } @$ntp) . "]\n";
+    }
     return { user_data => $ud, meta_data => "instance-id: $vm->{name}\n" . ($named ? "local-hostname: $vm->{name}\n" : '') };
+}
+
+# _ntp_servers($vm): the addresses the seed's time service names for a VM: the boot server (the IPS,
+# cluster key network_dhcp_ip) of each network of the VM that it serves, i.e. whose layout cidr holds
+# that address. A VM on no such network (a workload network the IPS has no address on, a vxlan
+# network, no layout) gets none, and so no ntp: block. Never dies.
+sub _ntp_servers ($self, $vm) {
+    my $reg = $self->{registry};
+    my $ips = eval { $reg->cluster_exists($self->_cluster, 'network_dhcp_ip') ? $reg->cluster_get($self->_cluster, 'network_dhcp_ip') : undef };
+    return () unless defined $ips && !ref $ips && $ips =~ /\A(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\z/;
+    my $layout = eval { $self->layout };
+    return () unless ref $layout eq 'HASH';
+    my (@out, %seen);
+    for my $net (@{ $vm->{nets} // [] }) {
+        my $n = $layout->{$net};
+        next unless ref $n eq 'HASH' && defined $n->{cidr} && !ref $n->{cidr} && $n->{cidr} =~ m{\A(\d+\.\d+\.\d+\.\d+)/(\d{1,2})\z};
+        my ($base, $len) = ($1, $2);
+        next if $len > 32 || $base !~ /\A(?:\d{1,3}\.){3}\d{1,3}\z/;
+        my $mask = $len ? (0xFFFFFFFF << (32 - $len)) & 0xFFFFFFFF : 0;
+        next unless (unpack('N', pack('C4', split /\./, $ips)) & $mask) == (unpack('N', pack('C4', split /\./, $base)) & $mask);
+        push @out, $ips unless $seen{$ips}++;
+    }
+    return @out;
 }
 
 # What define says about a VM the keys reach in a way its definition does not show,
@@ -1042,7 +1071,7 @@ sub _seed_sha ($seed) { return Digest::SHA::sha256_hex(_seed_doc($seed)) }
 # vm-seed-write <vm> --disk <boot disk>, the seed on stdin (input=raw), right
 # after vm-image-write (key seed:<vm>: a resumed create runs it when it is not
 # done; a second run writes the same files). --dry-run shows the sizes only.
-sub _seed_step ($self, $def, $vm, $in, $own = undef) {
+sub _seed_step ($self, $def, $vm, $in, $own = undef, $ntp = undef) {
     my $wl = $def->{name};
     # $own: the seed composed from the keys alone for a VM whose definition has none.
     my ($seed, $why) = $own ? ($own) : _vm_seed($def, $vm);
@@ -1055,7 +1084,9 @@ sub _seed_step ($self, $def, $vm, $in, $own = undef) {
     my $vname = $vm->{name};
     return _step($in->{mac}, 'vm-seed-write', $args, key => "seed:$vname", input => _seed_doc($seed),
         show => { script => 'vm-seed-write', args => $args, input => "<seed: $desc; sha256 $sha>" },
-        after => sub ($r) { $self->_rec_update($wl, sub ($rec) { $rec->{vms}{$vname}{seed_sha256} = $sha; $rec->{vms}{$vname}{seed_keys} = 1; $rec->{vms}{$vname}{seed_named} = 1 if $own }) });
+        after => sub ($r) { $self->_rec_update($wl, sub ($rec) { $rec->{vms}{$vname}{seed_sha256} = $sha; $rec->{vms}{$vname}{seed_keys} = 1; $rec->{vms}{$vname}{seed_named} = 1 if $own;
+            # the time servers the composed seed named: status compares with these, not with today's cluster
+            $rec->{vms}{$vname}{seed_ntp} = [ @$ntp ] if $own && ref $ntp eq 'ARRAY' && @$ntp }) });
 }
 
 sub _steps_create ($self, $def, %a) {
@@ -1119,8 +1150,9 @@ sub _steps_create ($self, $def, %a) {
         # A VM with no seed of its own gets one carrying the keys, at the first create of the
         # workload (no record) and at a --resume of a create that planned it (the record's
         # seed_planned mark); a record from before has no mark, so its resume plans what it did.
-        my $own = !$vm->{seed} && ($first || ($rec->{vms}{ $vm->{name} } // {})->{seed_planned}) ? _keys_seed($def, $vm) : undef;
-        push @s, $self->_seed_step($def, $vm, $in, $own) if $vm->{seed} || $own;
+        my @ntp = $self->_ntp_servers($vm);
+        my $own = !$vm->{seed} && ($first || ($rec->{vms}{ $vm->{name} } // {})->{seed_planned}) ? _keys_seed($def, $vm, 1, \@ntp) : undef;
+        push @s, $self->_seed_step($def, $vm, $in, $own, \@ntp) if $vm->{seed} || $own;
         my $have = $attached{$mac} //= $self->_attached($mac);
         # vxlan nets are not host nets: net-vxlan-ensure builds them (below).
         my @missing = grep { my $n = $_; !HPS::Vxlan::is_vxlan($layout, $n) && !grep { $_ eq $n } @$have } @{ $vm->{nets} };
@@ -2051,7 +2083,8 @@ sub _post_status ($self, $def, $out) {
         # A VM whose definition has no seed was given one of the keys alone at create only when its record
         # carries the mark; a record without it (the workload was created before) has none to compare.
         # A seed written before the hostname was set carries no seed_named mark: it has the instance-id only.
-        my $own = !$vm->{seed} && $mark ? _keys_seed($def, $vm, $rec->{vms}{ $vm->{name} }{seed_named} ? 1 : 0) : undef;
+        # The time servers it named are those the record holds (seed_ntp), not today's: none for a record that has none.
+        my $own = !$vm->{seed} && $mark ? _keys_seed($def, $vm, $rec->{vms}{ $vm->{name} }{seed_named} ? 1 : 0, $rec->{vms}{ $vm->{name} }{seed_ntp}) : undef;
         my $now = $vm->{seed} ? _seed_sha($mark ? $merged : $vm->{seed}) : $own ? _seed_sha($own) : undef;
         next if !defined $was && !defined $now;
         $vms{ $vm->{name} }{seed} = !defined $was ? 'none written (the seed was added after create; destroy and create to apply it)'

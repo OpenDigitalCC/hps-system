@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The seed HPS composes for a guest points the time service at the boot server (2026-11-29)
+
+- **Added** the cloud-init `ntp:` block to the seed that `create` composes for a `boot: disk` VM that has none (the seed
+  made of `access.ssh_keys`): `pools: []` and `servers: ["<ip>"]`, the IPS address (`network_dhcp_ip`) of each network of
+  the VM whose `cidr` holds it. Owner ruling 28 Nov. A guest on networks the boot server has no address on gets no
+  `ntp:` block, and a seed the definition gives a VM is not altered. The servers written are kept in the VM's record
+  (`seed_ntp`) and `status` compares with them, so a record made before reads `as written` and a stored definition loads
+  as it did. No new definition field, so nothing new is validated. Tests in `t/230-workload-ssh-keys.t`; docs
+  `docs/WORKLOADS.md`.
+
 ## Starter nodes name the boot server as their only time source (2026-11-29)
 
 - **Fixed** a stock-starter node looking up `0.nixos.pool.ntp.org` to `3.nixos.pool.ntp.org` in its first minute (seen in

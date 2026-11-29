@@ -151,7 +151,8 @@ What reaches which guest:
 definition has no `seed`, and a workload whose `access.ssh_keys` is not empty,
 `create` composes a minimal seed and writes it with the same `vm-seed-write` step
 (key `seed:<vm>`, right after `vm-image-write`) that a seeded VM has. Its
-`user_data` is `#cloud-config` and the `ssh_authorized_keys` list, nothing else;
+`user_data` is `#cloud-config`, the `ssh_authorized_keys` list and, when the guest
+sits on a network the boot server has an address on, the time service (below);
 its `meta_data` is `instance-id: <vm>` and `local-hostname: <vm>` (the two lines
 `vm-seed-write` writes for a seed with no `meta_data`), so the guest's hostname is
 the VM's name. The guest keeps the network configuration its image gives it: the
@@ -161,6 +162,20 @@ into the image's own filesystem, so `vm-define` needs nothing for it: a VM defin
 without a seed has no seed disk to attach and none is added. The keys are for the
 image's default login user (`debian` on the Debian generic cloud image), and for
 no other account.
+
+**The time service of that seed.** The seed `create` composes also carries
+cloud-init's `ntp:` module: `pools: []` and `servers: ["<ip>"]`, the IPS address
+(cluster key `network_dhcp_ip`) of each network of the VM whose `cidr` holds that
+address, once. The guest then follows the boot server alone, not the image's
+public pool, which is what an air-gapped cluster needs. A guest on networks the
+boot server has no address on (a workload network of its own, a vxlan network, no
+layout) gets no `ntp:` block. A seed the definition gives a VM is never changed
+this way: only the keys are merged into it, as above. The servers written are kept in
+the VM's record (`seed_ntp`) and `status` compares with those, so a record made before
+this change reads `as written` and a later change of the IPS address is not a changed
+seed. The cloud-init `ntp:` module configures the time client the image has (on the Debian
+generic image: the client cloud-init finds installed); it does not clear a client's own
+fallback list, which is not reached while a named server answers.
 
 This happens at the first `create` of a workload, and at a `create --resume` of a
 create that planned it (its record carries `seed_planned` for the VM, and the step
@@ -1399,7 +1414,7 @@ Cluster key `workload_<name>`:
                  "disks": {"root": {"md": "/dev/md/$VM-root", "legs": ["local:...", "iscsi:..."]}},
                  "last_owner": "$NODE", "started_at": "...",
                  "seed_sha256": "<hex, only for a VM with a seed>",
-                 "seed_keys": 1}}}   // seed_sha256 covers the seed with access.ssh_keys merged (absent in older records: the stored seed)
+                 "seed_keys": 1, "seed_ntp": ["192.0.2.1"]}}}   // seed_sha256 covers the seed with access.ssh_keys merged (absent in older records: the stored seed); seed_ntp: the time servers of a seed create composed (absent: it names none)
 ```
 
 After `destroy`, cluster key `workload_<name>_destroyed` is
