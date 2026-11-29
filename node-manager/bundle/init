@@ -9,7 +9,8 @@
 # up: it re-reads the IPS, installs what is new and leaves the rest alone.
 # Straight sequence, every command logged as it runs ("+ command"):
 #
-#   0. other NICs    every Ethernet NIC but the boot NIC (hps.mac) is set aside: disconnected,
+#   0. clock         every host: timesyncd names the IPS alone, no public pool (role, role_clock; lib/hps-time)
+#      other NICs    every Ethernet NIC but the boot NIC (hps.mac) is set aside: disconnected,
 #                 its address, routes and DNS taken away, the network manager told to leave
 #                 it alone (role, role_other_nics; adapter net_others_off)
 #   Each step tells the IPS when it starts and ends (cmd=host_init_progress; see "Boot progress" below).
@@ -22,7 +23,7 @@
 #                 profiles of the pinned images, the preset allowlist (allowlist)
 #                 pointing at actions/, the two services
 #   4. legacy     the older function bundle that the hps-node plugin sources
-#   5. role       a storage (SCH) or compute (TCH) node: clock, log forwarding, the
+#   5. role       a storage (SCH) or compute (TCH) node: log forwarding, the
 #                 storage or compute services, bridges, om3 (role, role_pre)
 #   6. pairing    hps-pair, the existing pairing flow: registry hostname, pairing
 #                 request, report to the IPS, certificate, agent restart
@@ -594,6 +595,10 @@ persist_hostname() {
 }
 
 init_run "compat" os_compat
+# The clock, for every host: the stock image's own timesyncd names public pool servers, and from
+# here the boot server is the only time source (lib/hps-time). Before anything else that uses the
+# network, and whatever the node's role.
+role_try "clock" role_clock
 role_try "other NICs" role_other_nics
 role_try "boot bridge" role_boot_bridge
 init_run "sysadmin" step_sysadmin

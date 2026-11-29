@@ -161,7 +161,8 @@ role_boot_bridge() {
 #-------------------------------------------------------------------------------
 # every storage and compute node
 #-------------------------------------------------------------------------------
-# The clock: from the IPS, before anything needs TLS (hps-time, as on the pinned images).
+# The clock: from the IPS alone (no public pool), before anything needs TLS (hps-time, as on the
+# pinned images). init runs it first of the role steps, for every host, not only SCH and TCH.
 role_clock() {
   role_lib hps-time HPS_TIMESYNCD_DIR="${HPS_ROOT}/run/systemd/timesyncd.conf.d"
   time_sync "$IPS"
@@ -536,7 +537,6 @@ role_pre() {
     return 0
   fi
   log "role: $NODE_TYPE"
-  role_try "clock" role_clock
   role_try "log forwarding" role_logs
   role_try "md" role_md
   role_try "zfs mounts" role_zfs

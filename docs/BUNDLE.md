@@ -136,8 +136,12 @@ kernel-command-line`) and the main events on the IPS log.
    sources. Not fatal. It goes with the pinned images (plan step 7).
 
 5. **role** (plan step 3). For a node whose registry `TYPE` is `SCH` or `TCH`: the
-   clock, log forwarding, the storage or compute services, the bridges, om3 and
+   log forwarding, the storage or compute services, the bridges, om3 and
    the power-off unit, before pairing. Its own section: "Storage and compute".
+   The clock step is not one of them: `init` runs it first for every host, of any
+   role, right after the OS compatibility step (the table below names it first).
+   Before it runs, the stock image's own timesyncd, which starts in sysinit with
+   the image's pool servers, is the clock; the bundle cannot change that without a new image.
 6. **pairing.** Runs `hps-pair`, the existing pairing flow: the hostname from
    the registry (as `<name>.<domain>`), `ctrl-exec-agent request-pairing`, the
    report to the IPS, the approval, the certificate, and a restart of the
@@ -408,7 +412,7 @@ those images start as units travel in the bundle as `lib/*`. This is plan step 3
 
 | when | step | what it does |
 | --- | --- | --- |
-| before pairing | clock | `lib/hps-time`: timesyncd points at the IPS, a wrong clock is stepped once from the IPS's HTTP date |
+| first, every host | clock | `lib/hps-time`: a timesyncd drop-in clears the image's own server list (`NTP=`), names the IPS alone (`NTP=<ips>`) and clears the fallback list (`FallbackNTP=`), and timesyncd is restarted; a wrong clock is stepped once from the IPS's HTTP date. No public pool is named from here on |
 | | log forwarding | unit `hps-log-journal`: the journal of this boot, one RFC 3164 line per entry, to the IPS on TCP 514 with the journal's own facility and priority (`lib/hps-log-journal`; jq and the shell, no package); on the unit's stop (`KillMode=mixed`, `TimeoutStopSec=15`) the script reads on for a second, ends journalctl and sends what is left before it exits, as rsyslog drains its queue on the pinned images: a stop that signalled the whole pipeline dropped the last lines of a power-off (the shutdown unit's "done" and "Deactivated", sch-001 2026-11-28) |
 | | host reserve | `actions/host-reserve-apply`, the allowlisted script itself: CPU, memory and IO kept for the host, the ZFS ARC cap, `min_free_kbytes` |
 | | storage (SCH) | `zfs` and the LIO modules, `/etc/target` for targetcli's saved configuration, port 3260 in the firewall |

@@ -70,10 +70,10 @@ teardown() {
   if grep -q '^curl ' "$SHIM_LOG"; then return 1; fi
 }
 
-@test "the timesyncd drop-in names the IPS and timesyncd is restarted" {
+@test "the timesyncd drop-in clears the image's own server list, names the IPS alone, clears the fallback list, and timesyncd is restarted" {
   FAKE_YEAR=2026 run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HPS_TIMESYNCD_DIR/hps.conf")" = "$(printf '[Time]\nNTP=10.99.1.1\nFallbackNTP=')" ]
+  [ "$(cat "$HPS_TIMESYNCD_DIR/hps.conf")" = "$(printf '[Time]\nNTP=\nNTP=10.99.1.1\nFallbackNTP=')" ]
   grep -qx 'systemctl try-restart systemd-timesyncd.service' "$SHIM_LOG"
 }
 

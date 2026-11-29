@@ -9,8 +9,9 @@
 #
 #  1. Finds the IPS: hps.ips= on the kernel command line, else the default
 #     gateway.
-#  2. Writes $HPS_TIMESYNCD_DIR/hps.conf ("[Time]", "NTP=<ips>",
-#     empty "FallbackNTP=": the IPS is the only time source, no public pool) and restarts
+#  2. Writes $HPS_TIMESYNCD_DIR/hps.conf ("[Time]", an empty "NTP=" that clears the image's
+#     own list, "NTP=<ips>", an empty "FallbackNTP=": the IPS is the only time source, no
+#     public pool) and restarts
 #     systemd-timesyncd (it starts in sysinit, before the network, so it
 #     cannot be ordered after this unit) so it syncs from the IPS chrony.
 #  3. If the clock year is below HPS_MIN_YEAR, sets the clock once from the
@@ -65,7 +66,10 @@ write_timesyncd_conf() {
   log "+ mkdir -p $HPS_TIMESYNCD_DIR"
   mkdir -p "$HPS_TIMESYNCD_DIR"
   log "writing $conf (NTP=$ips)"
-  printf '[Time]\nNTP=%s\nFallbackNTP=\n' "$ips" > "$conf"
+  # NTP= and FallbackNTP= are lists that add up across files; an empty assignment resets the
+  # list. The stock starter's own timesyncd.conf names the NixOS pool (0..3.nixos.pool.ntp.org),
+  # so the first NTP= clears it and the second names the IPS alone; FallbackNTP= is cleared.
+  printf '[Time]\nNTP=\nNTP=%s\nFallbackNTP=\n' "$ips" > "$conf"
 }
 
 restart_timesyncd() {

@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Starter nodes name the boot server as their only time source (2026-11-29)
+
+- **Fixed** a stock-starter node looking up `0.nixos.pool.ntp.org` to `3.nixos.pool.ntp.org` in its first minute (seen in
+  the air-gapped run). The image's own `timesyncd.conf` names the pool, and `NTP=` entries add up across files, so the
+  drop-in that `lib/hps-time` wrote (`NTP=<ips>`) left the pool in the list. The drop-in now reads `NTP=` (clears the
+  list), `NTP=<ips>`, `FallbackNTP=` (cleared). The clock step also runs first in `init` for every host, right after the
+  OS compatibility step, instead of inside the storage and compute role step after a registry lookup: a host of any
+  other type had no clock step at all. What remains before it: the image's own `systemd-timesyncd`, which starts in
+  sysinit with the pool servers and cannot be changed without a new image. The Alpine adapter already starts busybox
+  `ntpd -N -p <ips>` only and has no pool. `network_time_upstream` is unchanged. Tests in
+  `scripts/tests/test_p1_91_hps_time.bats` and `scripts/tests/test_p3_266_node_role.bats`; docs `docs/BUNDLE.md`.
+
 ## A node powered off on purpose is not unreachable (2026-11-29)
 
 - **Added** the host key `powered_off_at` (epoch). `hps-node power-off` writes it after the storage is down and before

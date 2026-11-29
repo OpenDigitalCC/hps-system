@@ -266,6 +266,23 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
   [ ! -e "$HPS_SYSTEMD_DIR/libvirtd.service" ]
 }
 
+@test "clock: every host names the IPS as its only time source, whatever its role, before the other steps and before pairing" {
+  echo CNH > "$TEST_DIR/serve/type"
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^hps-time' "$CALLS")" -eq 1 ]
+  [ "$(grep -n '^hps-time' "$CALLS" | head -1 | cut -d: -f1)" -lt "$(grep -n '^hps-pair' "$CALLS" | head -1 | cut -d: -f1)" ]
+  # the step is the first role step of the sequence in init, and role_pre no longer runs it
+  [ "$(grep -n 'role_try "clock"' "$BATS_TEST_DIRNAME/../../node-manager/bundle/init" | head -1 | cut -d: -f1)" -lt "$(grep -n 'role_try "other NICs"' "$BATS_TEST_DIRNAME/../../node-manager/bundle/init" | head -1 | cut -d: -f1)" ]
+  ! grep -q 'role_try "clock"' "$BATS_TEST_DIRNAME/../../node-manager/bundle/role"
+}
+
+@test "clock: a host of the role SCH,TCH still has the step once" {
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^hps-time' "$CALLS")" -eq 1 ]
+}
+
 @test "compute: libvirt is configured as compute.nix does, AppArmor included, with the firmware where vm-define looks" {
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 0 ]
