@@ -416,6 +416,24 @@ sub stopped_hosts ($reg, $records) {
     return \%out;
 }
 
+# powered_off_hosts($reg): {fqdn => {powered_off_at}}: the registry hosts carrying the
+# key powered_off_at (hps-node power-off; removed at the next network boot or pairing).
+# Such a host is off on purpose: it is not called and is reported as STOPPED, never as
+# UNREACHABLE. A value that is not epoch digits is shown as it is. A host with no
+# HOSTNAME is left out.
+sub powered_off_hosts ($reg) {
+    my %out;
+    for my $mac ($reg->host_list_all) {
+        my $at = eval { $reg->host_exists($mac, 'powered_off_at') ? $reg->host_get($mac, 'powered_off_at') : undef };
+        next unless defined $at && !ref $at && length $at;
+        my $f = eval { $reg->fqdn($mac) };
+        next unless defined $f;
+        my $shown = $at =~ /\A\d{9,11}\z/ ? POSIX::strftime("%Y-%m-%d %H:%M:%S UTC", gmtime($at)) : $at;
+        $out{$f} = { powered_off_at => $shown };
+    }
+    return \%out;
+}
+
 # stopped_lines($stopped, $hosts, $now, $memo, $every): one info line for each
 # of @$hosts (the targets) that is in $stopped (stopped_hosts):
 # "hps-monitor: host=<fqdn> state=STOPPED workload=<name> vm=<vm> recorded
@@ -436,7 +454,9 @@ sub stopped_lines ($stopped, $hosts, $now, $memo = undef, $every = 600) {
             next if defined $m && $now - $m < $every;
             $memo->{"stopped:$host"} = $now;
         }
-        push @out, [ 'info', "hps-monitor: host=$host state=STOPPED workload=$s->{workload} vm=$s->{vm} recorded state $s->{state}; not checked" ];
+        push @out, [ 'info', defined $s->{powered_off_at}
+            ? "hps-monitor: host=$host state=STOPPED powered off on purpose at $s->{powered_off_at} (hps-node power-off); not checked"
+            : "hps-monitor: host=$host state=STOPPED workload=$s->{workload} vm=$s->{vm} recorded state $s->{state}; not checked" ];
     }
     if ($memo) {
         delete @{$memo}{ grep { /\Astopped:(.+)\z/ && !$stopped->{$1} } keys %$memo };

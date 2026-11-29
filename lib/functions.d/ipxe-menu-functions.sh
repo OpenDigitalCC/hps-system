@@ -98,6 +98,8 @@ ipxe_init_handler() {
   fi
   
   host_registry "$mac" set last_boot_at "$(date +%s)"  # ADR 0002 check 3
+  # A node that boots again is no longer off on purpose (hps-node power-off set the key).
+  host_registry "$mac" delete powered_off_at > /dev/null 2>&1 || true
 
   # boot_mac_last is the MAC that holds the DHCP reservation of the host's address
   # (host_reserved_mac), so only a MAC the registry already records for this host

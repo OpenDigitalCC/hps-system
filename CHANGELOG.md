@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A node powered off on purpose is not unreachable (2026-11-29)
+
+- **Added** the host key `powered_off_at` (epoch). `hps-node power-off` writes it after the storage is down and before
+  the node is told, and removes it again when the power-off fails. `hps-monitor` does not call a host carrying it (a
+  named `--host` is still called) and logs it `state=STOPPED powered off on purpose at <time> (hps-node power-off); not
+  checked`, as it logs the host of a stopped workload. No `unreachable` issue opens for it, and the existing
+  `unreachable` resolve rule on a STOPPED line resolves an open one. The key is removed when the node next
+  network-boots (the boot handler that writes `last_boot_at`) and when it pairs. `hps-onboard show` prints "Powered off
+  on purpose" (and `--json` carries `powered_off_at`). The workload-level stop of a nested node is not seen by the inner
+  boot server, so only the verb counts. Tests in `t/324-monitor-powered-off.t` and `t/93-node-poweroff.t`; docs
+  `docs/MONITORING.md`, `docs/ISSUES.md`, `docs/REGISTRY-KEYS.md`.
+
 ## Assign refuses a profile whose image the pin lacks (2026-11-29)
 
 - **Changed** `hps-onboard assign` to refuse (exit 3, kind refused) a profile whose image the named pin does not hold,

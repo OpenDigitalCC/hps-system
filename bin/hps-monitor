@@ -187,6 +187,9 @@ sub run_once {
         # A node that is a VM of a stopped or suspended workload is stopped, not
         # down: it is not called (a named --host is: the operator asked).
         my $st = HPS::Monitor::stopped_hosts($reg, HPS::Monitor::workload_records($reg));
+        # A node powered off by hps-node power-off (key powered_off_at) is off on purpose, not unreachable.
+        my $off = HPS::Monitor::powered_off_hosts($reg);
+        $st->{$_} //= $off->{$_} for keys %$off;
         @stopped = HPS::Monitor::stopped_lines($st, \@hosts, time, $memo);
         @hosts = grep { !$st->{$_} } @hosts;
     } else {

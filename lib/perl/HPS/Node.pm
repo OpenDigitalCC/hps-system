@@ -130,9 +130,15 @@ sub power_off ($self, %a) {
         $self->_record('failed', "storage down: $m");
         return { result => 'failed', message => "storage down failed: $m" };
     }
+    # Off on purpose: the flag goes in before the node is told, so the monitor does not see a
+    # node that stopped answering as unreachable. It is removed again when the power-off fails;
+    # the node's next network boot or pairing removes it too.
+    my $flagged = eval { $self->{registry}->host_set($self->{mac}, 'powered_off_at', $self->{now}->()); 1 };
+    $self->_log('warning', "power-off $host: cannot record powered_off_at; the monitor may report the node unreachable") unless $flagged;
     $self->_log('info', "power-off $host: node-poweroff");
     my $r = $self->{runner}->call(mac => $self->{mac}, script => 'node-poweroff', args => [], input => undef);
     if ($r->{rc} != 0) {
+        eval { $self->{registry}->host_unset($self->{mac}, 'powered_off_at') } if $flagged;
         my $last = (grep { length } split /\n/, ($r->{stderr} // ''))[-1] // '';
         $self->_log('error', "power-off $host: node-poweroff exited $r->{rc}" . (length $last ? ": $last" : ''));
         $self->_record('failed', "node-poweroff exit $r->{rc}");
@@ -151,6 +157,7 @@ sub power_off ($self, %a) {
     }
     $self->_log('error', "FAULT power-off $host: not off after $force_after s; forcing power off through the BMC");
     unless ($self->_force_off) {
+        eval { $self->{registry}->host_unset($self->{mac}, 'powered_off_at') } if $flagged;
         $self->_record('failed', "not off after $force_after s; force-off failed");
         return { result => 'failed', message => "not off after $force_after s and the BMC force-off failed" };
     }

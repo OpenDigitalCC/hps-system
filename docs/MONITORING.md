@@ -277,6 +277,14 @@ hps-monitor: tick hosts=3 duration=1.9
   before, and after `hps-workload start` or `resume` it is a target again at
   the next tick. `hps-monitor run --host <host>` calls a node it is given by
   name whatever its record says.
+- `host=<fqdn> state=STOPPED powered off on purpose at <time> (hps-node power-off);
+  not checked` (`info`): `hps-node power-off` set the host key `powered_off_at`
+  before it told the node, so the node is off on purpose. It is not called, is
+  not UNREACHABLE (no `unreachable` issue opens, and an open one is resolved by
+  this line), and `hps-onboard show` says "Powered off on purpose". The key is
+  removed when the node next network-boots (the boot script handler that writes
+  `last_boot_at`) or pairs, and when the power-off fails; the node is then a
+  target again. A named `--host` is called whatever the key says.
 - `tick hosts=<n> duration=<s>`: one per run (the hosts called), so the cadence is visible.
 - `tick skipped missed=<k> run=<s>s interval=<n>s`: a run took longer than the
   interval; the ticks it covered are skipped (runs never overlap).

@@ -115,6 +115,7 @@ sub show ($self, $mac) {
         audit_at => $identity{audit_at},
         macs     => scalar($reg->host_get_json($m, 'macs')),
         boot_mac_last => $identity{boot_mac_last},
+        powered_off_at => $identity{powered_off_at},
         nets     => $reg->host_get_json($m, 'nets'),
         init      => $reg->host_get_json($m, 'init_result'),
         init_prev => $reg->host_get_json($m, 'init_result_prev'),

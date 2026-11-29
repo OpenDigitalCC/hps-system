@@ -44,6 +44,7 @@ A name in angle brackets is a pattern: `<n>` stands for a number, `<name>` for a
 | `initialised_at` | `iso8601` | host initialisation | When the host registry entry was created. |
 | `assigned_at` | `stamp` | hps-onboard | When the node was assigned its profile and pin. |
 | `last_boot_at` | `epoch` | ipxe menu | When the node was last issued a boot script (ADR 0002 check 3). |
+| `powered_off_at` | `epoch` | hps-node power-off (HPS::Node::power_off); removed by the boot script handler (next network boot) and by the pairing approver | When hps-node power-off switched the node off on purpose. Present means the monitor does not call the node and reports it as off on purpose (state=STOPPED), so the unreachable issue is not opened and an open one is resolved. Removed when the node next network-boots or pairs, and when the power-off fails. |
 | `ctrl_exec_paired_at` | `epoch` | ce_approve_pair_request (ctrl-exec pairing approver) | When the node paired with ctrl-exec. Present means paired; removed when the pairing window is reopened for a boot. |
 | `ctrl_exec_paired` | `epoch` | ce_approve_pair_request | Deprecated, replaced by `ctrl_exec_paired_at`. Compatibility copy of ctrl_exec_paired_at (same epoch value; the name reads as a boolean, it is not one). Kept one release; read ctrl_exec_paired_at. |
 | `pair_reboots` | `int` | ce_approve_pair_request (cleared at pairing) | How many times the node was told to reboot into netboot because it asked to pair after its pairing window (at most CTRL_EXEC_PAIR_MAX_REBOOTS, default 3). Removed when the node pairs. |

@@ -52,6 +52,7 @@ sub node {
     is(scalar(grep { /^force-off/ } $bmc->calls), 0, 'no force-off when the node goes off in time');
     is(scalar(grep { /^status sch-001 --json/ } $bmc->calls), 3, 'polled until off');
     is(res($f), 'off', 'outcome recorded');
+    is($f->{reg}->host_get($mac, 'powered_off_at'), 1_800_000_000, 'powered_off_at is recorded (epoch of the verb)');
 }
 
 # --- order: storage down (iscsi-unexport) before node-poweroff
@@ -72,6 +73,7 @@ sub node {
     is(join(',', $f->{ce}->scripts), 'iscsi-unexport', 'node-poweroff not called');
     is(scalar($bmc->calls), 0, 'the BMC is not touched');
     is(res($f), 'failed', 'recorded as failed');
+    ok(!$f->{reg}->host_exists($mac, 'powered_off_at'), 'storage failure: the node was not powered off, no flag');
 }
 
 # --- node-poweroff fails
@@ -81,6 +83,7 @@ sub node {
     is($r->{result}, 'failed', 'node script failure: failed');
     like($r->{message}, qr/node-poweroff exited 1/, 'says so');
     is(scalar($bmc->calls), 0, 'no BMC call, no force');
+    ok(!$f->{reg}->host_exists($mac, 'powered_off_at'), 'node script failure: the flag is removed again');
 }
 
 # --- force path: never reports off; force-off only after force_after
@@ -95,6 +98,7 @@ sub node {
     cmp_ok(scalar(@status_before), '>=', 4, 'it waited (polling at 5 s up to 20 s) before forcing');
     ok((grep { /^error .*FAULT .*forcing/ } @$log), 'the force is logged as a fault');
     is(res($f), 'forced', 'recorded as forced');
+    ok($f->{reg}->host_exists($mac, 'powered_off_at'), 'forced off: the flag stays');
 }
 
 # --- force-off fails
@@ -103,6 +107,7 @@ sub node {
     my $r = $n->power_off(force_after => 5);
     is($r->{result}, 'failed', 'force-off failure: failed');
     like($r->{message}, qr/force-off failed/, 'says so');
+    ok(!$f->{reg}->host_exists($mac, 'powered_off_at'), 'force-off failure: the flag is removed again');
 }
 
 # --- BMC unreachable at status: polled as unknown, then forced after the wait

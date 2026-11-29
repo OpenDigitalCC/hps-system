@@ -870,6 +870,7 @@ ce_approve_pair_request() {
   # A pairing ends the boot chain: the reboot count starts again.
   host_registry "$mac" delete pair_reboots > /dev/null 2>&1 || true
   host_registry "$mac" delete pair_failed_at > /dev/null 2>&1 || true
+  host_registry "$mac" delete powered_off_at > /dev/null 2>&1 || true
   _ce_pair_answer paired "approved"
   _ce_close_window_after_approval
   return 0

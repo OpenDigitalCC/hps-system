@@ -217,7 +217,11 @@ ends them):
     line `checks=<n> worst=...` is logged for every host that does) and when the
     host is logged STOPPED. A host that is a VM of a workload `hps-workload stop`
     or `suspend` stopped is not called and is not unreachable, so it opens
-    nothing; a node powered off by hand is unreachable like any other.
+    nothing. A node switched off with `hps-node power-off` carries the host key
+    `powered_off_at`: it is not called, it is logged STOPPED ("powered off on
+    purpose"), so it opens nothing and an open issue is resolved. The key is
+    removed when the node next network-boots or pairs. A node powered off by hand
+    is unreachable like any other.
 
 `pair-failed`
 :   The IPS gave a node up after the last allowed reboot (registry
