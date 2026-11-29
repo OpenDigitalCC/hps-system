@@ -982,7 +982,13 @@ that storage-up has finished with exit 0, the verb `hps-workload autostart-retry
 `running` whose definition has an iSCSI leg (`iqn`) on the arriving storage host, and
 queues one `workload-autostart <mac> --after-job <id>` for each of them, once per host,
 behind the same storage-up. A host that is not paired (no `ctrl_exec_paired_at`) is
-skipped: its own pairing runs its autostart. A guest recorded stopped, suspended or in
+skipped: its own pairing runs its autostart. So is a host that is booting: its
+`last_boot_at` (written when it fetches its boot script) is newer than its
+`ctrl_exec_paired_at`, so the pairing on record is from an earlier boot. The log line
+reads "booting: paired before its latest boot; its own pairing runs autostart". Both keys
+are epochs; a pairing in the same second as the boot counts as after it, and a host with
+no `last_boot_at` (or one that is not an epoch) is retried when paired. The host is not
+probed. A guest recorded stopped, suspended or in
 any other state than `running` is not counted, and nothing is queued when the
 storage-up failed. Each queued retry is one event line naming the storage host, the
 host retried and the guests waiting. The retry is event-driven: no poll and no timer.

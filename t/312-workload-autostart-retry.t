@@ -140,6 +140,43 @@ sub events { my ($f) = @_; return grep { /HPS-(?:EVENT|ALERT) pri=\S+ kind=workl
     ok(scalar(grep { /tch-004 not retried: it is not paired/ } events($f)), 'and logged');
 }
 
+#--- a host paired since its latest boot is retried; one whose latest boot is newer than its pairing is skipped
+{
+    my ($f, $wl) = world();
+    StorageFixture::write_def($f, def('mir', 'tch-001', 'sch-001', 'sch-002'));
+    StorageFixture::write_def($f, def('booting', 'tch-002', 'sch-001', 'sch-002'));
+    StorageFixture::write_def($f, def('same', 'tch-003', 'sch-001', 'sch-002'));
+    rec($f, 'mir', 'tch-001', 'running');
+    rec($f, 'booting', 'tch-002', 'running');
+    rec($f, 'same', 'tch-003', 'running');
+    $f->{reg}->host_set($MAC{'tch-001'}, 'last_boot_at', '1799999000');    # booted, then paired at 1800000000
+    $f->{reg}->host_set($MAC{'tch-002'}, 'last_boot_at', '1800000500');    # booted again after that pairing
+    $f->{reg}->host_set($MAC{'tch-003'}, 'last_boot_at', '1800000000');    # same second: not older, so paired
+    my $jobs = FakeJobs->new(aabbccdd => { exit => 0 });
+    my $r = retry($wl, $jobs);
+    is_deeply([ map { $_->[1] } @{ $jobs->{sub} } ], [ $MAC{'tch-001'}, $MAC{'tch-003'} ], 'paired after the latest boot (and in the same second) is queued; the booting host is not');
+    is_deeply([ map { "$_->{host}: $_->{reason}" } @{ $r->{skipped} } ], ['tch-002: booting'], 'the booting host is reported skipped');
+    my @ev = grep { /tch-002 not retried/ } events($f);
+    is(scalar(@ev), 1, 'and logged once');
+    like($ev[0], qr/autostart retry sch-002: tch-002 not retried: booting: paired before its latest boot; its own pairing runs autostart$/, 'with the reason');
+    like(HPS::Workload::Autostart::render_retry($r), qr/tch-002: not retried: booting/, 'text');
+    my $d = retry($wl, FakeJobs->new(aabbccdd => { exit => 0 }), dry_run => 1);
+    is_deeply([ map { $_->{host} } @{ $d->{queued} } ], [ 'tch-001', 'tch-003' ], 'a dry run applies the same rule');
+}
+
+#--- no boot time recorded, or one that is not an epoch: the plain rule (paired is enough)
+{
+    my ($f, $wl) = world();
+    StorageFixture::write_def($f, def('mir', 'tch-001', 'sch-001', 'sch-002'));
+    StorageFixture::write_def($f, def('odd', 'tch-002', 'sch-001', 'sch-002'));
+    rec($f, 'mir', 'tch-001', 'running');
+    rec($f, 'odd', 'tch-002', 'running');
+    $f->{reg}->host_set($MAC{'tch-002'}, 'last_boot_at', '2026-11-29T10:00:00Z');
+    my $jobs = FakeJobs->new(aabbccdd => { exit => 0 });
+    retry($wl, $jobs);
+    is_deeply([ map { $_->[1] } @{ $jobs->{sub} } ], [ $MAC{'tch-001'}, $MAC{'tch-002'} ], 'no last_boot_at and an unreadable last_boot_at: both queued as before');
+}
+
 #--- the storage-up did not succeed, or has no result: nothing queued
 for my $case ([ 'failed', { exit => 1 } ], [ 'unfinished', undef ]) {
     my ($f, $wl) = world();

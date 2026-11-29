@@ -458,11 +458,24 @@ sub waiting ($wl, $storage_mac) {
     return { hosts => \%hosts, problems => \@problems };
 }
 
+# _booted_since_pairing($reg, $mac): true when the host's latest network boot (host key last_boot_at,
+# epoch, written when it fetches its boot script) is newer than its pairing (ctrl_exec_paired_at,
+# epoch): the pairing recorded is from an earlier boot, so the host is still booting and its own
+# pairing runs its autostart. A host with no last_boot_at, or one that is not an epoch, keeps the
+# plain rule (eligible when paired). Both keys are epochs, so the comparison is numeric.
+sub _booted_since_pairing ($reg, $mac) {
+    my $boot = eval { $reg->host_exists($mac, 'last_boot_at') ? $reg->host_get($mac, 'last_boot_at') : undef };
+    my $pair = eval { $reg->host_get($mac, 'ctrl_exec_paired_at') };
+    return 0 unless defined $boot && defined $pair && !ref $boot && !ref $pair;
+    return 0 unless $boot =~ /\A[0-9]+\z/ && $pair =~ /\A[0-9]+\z/;
+    return $boot > $pair ? 1 : 0;
+}
+
 # retry($wl, $storage_host, after_job => ID, jobs => obj with result($id) and submit(...), dry_run => 0|1):
 # the storage host's storage-up (job ID) has finished; queue one `workload-autostart <mac> --after-job ID`
 # for every other paired host that has a guest recorded running with a leg on it. Nothing is queued
-# unless that storage-up exited 0. A host that is not paired is skipped (its own pairing runs its
-# autostart). Autostart itself starts only a guest recorded running that the node says is not running,
+# unless that storage-up exited 0. A host that is not paired, or whose latest boot is newer than its
+# pairing (still booting), is skipped (its own pairing runs its autostart). Autostart itself starts only a guest recorded running that the node says is not running,
 # and the mirror refusal stands: nothing here passes --peer-gone. Returns {op, host, mac, dry_run,
 # outcome (queued|nothing-to-do|storage-not-up|plan), exit, queued => [{host, mac, job, guests}],
 # skipped => [{host, reason}], problems, reason}.
@@ -489,6 +502,11 @@ sub retry ($wl, $storage_host, %a) {
         unless ($reg->host_exists($hm, 'ctrl_exec_paired_at')) {
             push @{ $out->{skipped} }, { host => $e->{host}, mac => $hm, reason => 'not paired' };
             _ev($wl, 'info', $label, 'done', "autostart retry $label: $e->{host} not retried: it is not paired (its own pairing runs its autostart)") unless $a{dry_run};
+            next;
+        }
+        if (_booted_since_pairing($reg, $hm)) {
+            push @{ $out->{skipped} }, { host => $e->{host}, mac => $hm, reason => 'booting' };
+            _ev($wl, 'info', $label, 'done', "autostart retry $label: $e->{host} not retried: booting: paired before its latest boot; its own pairing runs autostart") unless $a{dry_run};
             next;
         }
         if ($a{dry_run}) {

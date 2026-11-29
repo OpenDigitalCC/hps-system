@@ -19,7 +19,9 @@ capabilities and removals are called out explicitly.
   `storage-up`; when that storage-up has exited 0, the verb queues `workload-autostart` for every other paired host with
   a guest recorded running that has an iSCSI disk leg on the arriving storage host. Before, a mirror guest refused for a
   missing leg stayed stopped until a person started it. The mirror refusal is unchanged and `--peer-gone` is never
-  passed; a guest recorded stopped is not counted. Test `t/312-workload-autostart-retry.t`; docs `docs/WORKLOADS.md`,
+  passed; a guest recorded stopped is not counted. A host whose latest boot (`last_boot_at`) is newer than its pairing
+  (`ctrl_exec_paired_at`) is skipped as booting and logged; its own pairing runs its autostart. A host with no
+  `last_boot_at` is retried when paired. Test `t/312-workload-autostart-retry.t`; docs `docs/WORKLOADS.md`,
   `docs/SECURITY.md`.
 
 ## Features page brought up to the tree (2026-11-28)
