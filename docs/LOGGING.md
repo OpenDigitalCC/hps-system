@@ -394,6 +394,18 @@ The tool reads these environment variables, for tests: `CTRL_EXEC_AGENT` (defaul
 `hps-ctrl-exec-maintain once` is one pass by hand, followed by the same check, and exits with the status of the pass.
 `loop` takes `--first-delay S`, `--interval S` and `--max-ticks N` for tests.
 
+The certificate lifetimes that pass works to are set by three optional cluster keys, each a whole number of days
+from 1 to 3650: `ctrl_exec_cert_days` (`cert_days`, the lifetime of a renewed agent certificate and of the
+dispatcher's rotated certificate; an agent certificate is renewed when less than half of it remains),
+`ctrl_exec_cert_renewal_days` (`cert_renewal_days`, how many days before expiry the dispatcher rotates its own
+certificate) and `ctrl_exec_cert_overlap_days` (`cert_overlap_days`, how long after a rotation unreachable agents are
+kept before they are marked stale). Set one with `hps-cluster-config set ctrl_exec_cert_days 180` and unset it with
+`hps-cluster-config set ctrl_exec_cert_days ''`. At each boot server start `ce_api_bring_up` writes the value to
+`ctrl-exec.conf` once, after a `# HPS: cluster key <name>` comment line, replacing the value it wrote earlier; an unset
+key has its line and comment removed, and ctrl-exec's own default applies. A line written by hand without that comment
+is left alone and one warning says the cluster key is not applied; an invalid value writes nothing and logs one warning
+naming the key. The values take effect at the next boot server start; nothing is restarted.
+
 # Reading the logs: hps-log
 
 `hps-log` reads these files. It is read-only and an ips-admin tool, so an

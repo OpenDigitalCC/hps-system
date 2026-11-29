@@ -205,6 +205,14 @@ my @CATALOGUE = (
         prompt => 'Address of this IPS where the ctrl-exec API listens with TLS for remote operators (empty: no remote operator)', rule => 'ip', default => ''),
     _q(key => 'ips_admin_read_timeout', group => 'operator', menu => 0,
         prompt => 'Seconds to wait for the IPS\'s own ips-admin agent to answer, so long jobs (publish, storage) return their output (60-3600)', rule => 'int:60..3600', default => '900'),
+    # ctrl-exec certificate lifetimes (docs/LOGGING.md "ctrl-exec maintenance"): written to
+    # ctrl-exec.conf by ce_cert_lifetimes_apply at IPS start. Empty: ctrl-exec's own default.
+    _q(key => 'ctrl_exec_cert_days', group => 'operator', menu => 0,
+        prompt => 'Days a renewed ctrl-exec agent certificate and the dispatcher\'s rotated certificate last (1-3650; empty: ctrl-exec\'s default)', rule => 'int:1..3650', default => ''),
+    _q(key => 'ctrl_exec_cert_renewal_days', group => 'operator', menu => 0,
+        prompt => 'Days before expiry the dispatcher rotates its own ctrl-exec certificate (1-3650; empty: ctrl-exec\'s default)', rule => 'int:1..3650', default => ''),
+    _q(key => 'ctrl_exec_cert_overlap_days', group => 'operator', menu => 0,
+        prompt => 'Days after a rotation that unreachable ctrl-exec agents are kept before they are marked stale (1-3650; empty: ctrl-exec\'s default)', rule => 'int:1..3650', default => ''),
     # Optional syslog forward, set by the operator action ips-syslog-forward.
     _q(key => 'syslog_forward_host', group => 'operator', menu => 0,
         prompt => 'Collector to forward every syslog message to over TCP 514 (empty: no forwarding)', rule => 'ip', default => ''),

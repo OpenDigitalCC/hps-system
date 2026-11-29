@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## ctrl-exec certificate lifetimes are set by cluster keys (2026-11-29)
+
+- **Added** the optional cluster keys `ctrl_exec_cert_days`, `ctrl_exec_cert_renewal_days` and
+  `ctrl_exec_cert_overlap_days` (whole days 1 to 3650, empty by default). `ce_cert_lifetimes_apply`, called from
+  `ce_api_bring_up` at boot server start and before the services start, writes `cert_days`, `cert_renewal_days` and
+  `cert_overlap_days` to `ctrl-exec.conf` once each, after a `# HPS: cluster key <name>` comment, replaces its earlier
+  value, and removes the line when the key is unset, so ctrl-exec's own defaults apply as before. A line written by hand
+  without the comment is left alone with one warning; an invalid value writes nothing and logs one warning naming the
+  key. The values take effect at the next boot server start. Tests in `scripts/tests/test_cert_lifetime_keys.bats` and `t/326-cert-lifetime-keys.t`;
+  docs `docs/LOGGING.md`, `docs/CLUSTER-CONFIG.md`, `docs/REGISTRY-KEYS.md`.
+
 ## The nodes adopt a renewed certificate (2026-11-29)
 
 - **Added** the node action `agent-cert-adopt` (`node-manager/nixos-26/scripts/agent-cert-adopt`, no arguments, in the

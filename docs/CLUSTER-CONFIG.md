@@ -448,6 +448,9 @@ keys may be empty.
 | `repo_host` | operator | The host that holds the site repository, its registry HOSTNAME or MAC (empty: none, `hps-repo` refuses; `docs/REPOSITORY.md`) | `regex:[A-Za-z0-9][A-Za-z0-9.:-]{0,62}` | (empty) | no |
 | `repo_nix_pubkey` | operator | The site repository's Nix cache public key, `<name>:<base64>` (`hps-repo status` stores it when empty) | `regex:[A-Za-z0-9][A-Za-z0-9._-]{0,63}:[A-Za-z0-9+/]{43}=` | (empty) | no |
 | `repo_upstream` | operator | Whether repo build may also substitute from upstream caches through `egress_proxy` (false: the repository alone) | `bool` | `false` | no |
+| `ctrl_exec_cert_days` | operator | Days a renewed ctrl-exec agent certificate and the dispatcher's rotated certificate last (1-3650; empty: ctrl-exec's default; applied at the next boot server start; `docs/LOGGING.md`) | `int:1..3650` | (empty) | no |
+| `ctrl_exec_cert_renewal_days` | operator | Days before expiry the dispatcher rotates its own ctrl-exec certificate (1-3650; empty: ctrl-exec's default; applied at the next boot server start) | `int:1..3650` | (empty) | no |
+| `ctrl_exec_cert_overlap_days` | operator | Days after a rotation that unreachable ctrl-exec agents are kept before they are marked stale (1-3650; empty: ctrl-exec's default; applied at the next boot server start) | `int:1..3650` | (empty) | no |
 | `host_reserve_cpus` | resources | Logical CPUs every node keeps from its guests for itself (0-1024; 0 = none; empty: 1, or 2 on a host with 16 or more) | `int0:1..1024` | (empty) | no |
 | `host_reserve_mem_mib` | resources | MiB of RAM every node keeps from its guests for itself (256-16777216; empty: 10% of RAM, at least 2048) | `int:256..16777216` | (empty) | no |
 | `zfs_arc_max_pct` | resources | ZFS ARC cap on storage nodes, percent of RAM, at least 1024 MiB (1-90) | `int:1..90` | `25` | no |

@@ -203,6 +203,131 @@ ce_dispatcher_bring_up() {
 }
 
 #===============================================================================
+# ce_cert_lifetimes_apply <ctrl-exec.conf>
+# ----------------------------------------
+# Write ctrl-exec's certificate lifetimes from the optional cluster keys
+#   ctrl_exec_cert_days          -> cert_days
+#   ctrl_exec_cert_renewal_days  -> cert_renewal_days
+#   ctrl_exec_cert_overlap_days  -> cert_overlap_days
+# (each a whole number of days, 1..3650). Per key:
+#   set     the line is present once with that value, after a "# HPS: cluster
+#           key <name>" comment line that marks it as HPS-written; an earlier
+#           HPS-written value is replaced.
+#   unset   an HPS-written (marked) line and its comment are removed; nothing
+#           is written, so ctrl-exec's own default applies.
+#   invalid nothing is changed; one warning names the key.
+# A line the operator wrote by hand (no mark) is never touched: when the key is
+# set, one warning says the cluster key is not applied. The file is rewritten
+# in place, so its owner, group and mode are kept. Takes effect when the
+# dispatcher next starts; nothing is restarted here.
+#===============================================================================
+ce_cert_lifetimes_apply() {
+  local conf="$1" pair ck ek value marked foreign same
+  [[ -f "$conf" ]] || return 0
+  for pair in ctrl_exec_cert_days:cert_days ctrl_exec_cert_renewal_days:cert_renewal_days ctrl_exec_cert_overlap_days:cert_overlap_days; do
+    ck="${pair%%:*}"
+    ek="${pair##*:}"
+    value=""
+    if declare -f cluster_registry > /dev/null 2>&1; then
+      local cluster
+      cluster=$(hps_get_config active_cluster 2> /dev/null) || cluster=""
+      if [[ -n "$cluster" ]]; then
+        value=$(cluster_registry "$cluster" get "$ck" 2> /dev/null) || value=""
+      fi
+    fi
+    value="${value//\"/}"
+    value="${value//[[:space:]]/}"
+    if [[ -n "$value" ]]; then
+      if [[ "$value" =~ ^[0-9]+$ ]] && ((${#value} <= 4 && 10#$value >= 1 && 10#$value <= 3650)); then
+        value=$((10#$value))
+      else
+        hps_log warn "ce_cert_lifetimes: ${ck}='${value}' is not a whole number of days 1..3650; ${ek} not written"
+        continue
+      fi
+    fi
+    # marked = HPS-written lines, foreign = operator lines, same = marked
+    # lines already holding the value.
+    read -r marked foreign same < <(awk -v k="$ek" -v c="$ck" -v v="$value" '
+      { l[NR] = $0 }
+      END {
+        for (i = 1; i <= NR; i++) {
+          if (l[i] !~ "^[[:space:]]*" k "[[:space:]]*=") continue
+          if (i > 1 && l[i-1] == "# HPS: cluster key " c) {
+            m++
+            x = l[i]; sub(/^[^=]*=[[:space:]]*/, "", x); sub(/[[:space:]]+$/, "", x)
+            if (x == v) s++
+          } else f++
+        }
+        print m + 0, f + 0, s + 0
+      }' "$conf") || continue
+    if [[ -z "$value" ]]; then
+      ((marked > 0)) || continue
+      _ce_cert_conf_edit "$conf" "$ek" "$ck" remove "" \
+        && hps_log info "ce_cert_lifetimes: ${ck} unset; ${ek} removed from $conf" \
+        || hps_log warn "ce_cert_lifetimes: cannot remove ${ek} from $conf"
+      continue
+    fi
+    if ((foreign > 0)); then
+      hps_log warn "ce_cert_lifetimes: ${ek} is set by hand in $conf; cluster key ${ck} not applied"
+      continue
+    fi
+    if ((marked == 1 && same == 1)); then
+      continue
+    fi
+    if ((marked == 1)); then
+      _ce_cert_conf_edit "$conf" "$ek" "$ck" replace "$value" || {
+        hps_log warn "ce_cert_lifetimes: cannot update ${ek} in $conf"
+        continue
+      }
+    else
+      if ((marked > 1)); then
+        _ce_cert_conf_edit "$conf" "$ek" "$ck" remove "" || {
+          hps_log warn "ce_cert_lifetimes: cannot update ${ek} in $conf"
+          continue
+        }
+      fi
+      printf '\n# HPS: cluster key %s\n%s = %s\n' "$ck" "$ek" "$value" >> "$conf" || {
+        hps_log warn "ce_cert_lifetimes: cannot write ${ek} to $conf"
+        continue
+      }
+    fi
+    hps_log info "ce_cert_lifetimes: ${ek} = ${value} in $conf (cluster key ${ck}; effective at the next start)"
+  done
+  return 0
+}
+
+# _ce_cert_conf_edit <file> <conf key> <cluster key> remove|replace <value>
+# Edit the HPS-marked "<conf key> = ..." lines (the line after
+# "# HPS: cluster key <cluster key>"): remove them with their comment and the
+# blank line before it, or give the line a new value. In place, so owner,
+# group and mode stay.
+_ce_cert_conf_edit() {
+  local file="$1" ek="$2" ck="$3" mode="$4" value="$5" tmp
+  tmp="${file}.hps-tmp.$$"
+  awk -v k="$ek" -v c="$ck" -v mode="$mode" -v v="$value" '
+    { l[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        if (l[i] ~ "^[[:space:]]*" k "[[:space:]]*=" && i > 1 && l[i-1] == "# HPS: cluster key " c) {
+          if (mode == "remove") {
+            skip[i] = 1; skip[i-1] = 1
+            if (i > 2 && l[i-2] == "") skip[i-2] = 1
+          } else l[i] = k " = " v
+        }
+      }
+      for (i = 1; i <= NR; i++) if (!skip[i]) print l[i]
+    }' "$file" > "$tmp" || {
+    rm -f "$tmp"
+    return 1
+  }
+  cat "$tmp" > "$file" || {
+    rm -f "$tmp"
+    return 1
+  }
+  rm -f "$tmp"
+}
+
+#===============================================================================
 # ce_api_bring_up
 # ---------------
 # The ctrl-exec-api side of the IPS (idempotent, root):
@@ -234,6 +359,9 @@ ce_api_bring_up() {
       printf '\n# HPS: node scripts (vm-image-write, storage) run for minutes\nread_timeout = %s\n' \
         "$CTRL_EXEC_AGENT_READ_TIMEOUT" >> "$conf" || hps_log warn "ce_api_bring_up: cannot set read_timeout"
     fi
+    # Certificate lifetimes: the optional cluster keys ctrl_exec_cert_days,
+    # ctrl_exec_cert_renewal_days and ctrl_exec_cert_overlap_days.
+    ce_cert_lifetimes_apply "$conf"
     # The TCP listener: off, unless the cluster key operator_api_listen names
     # an address of this IPS, where it listens with TLS for remote operators
     # (ce_operator_api_configure, ips-admin-functions.sh; docs/OPERATOR.md).
