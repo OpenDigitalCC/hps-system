@@ -1,0 +1,137 @@
+#!/usr/bin/env perl
+# hps-ctrl-exec-maintain: runs ctrl-exec's maintenance pass (`ctrl-exec-dispatcher
+# maintain`) on a timer (docs/LOGGING.md "ctrl-exec maintenance"). ctrl-exec's own
+# packaging uses a systemd timer; there is none in the container, so `loop` runs
+# under supervisor (program:hps-ctrl-exec-maintain).
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use JSON::PP ();
+use HPS::Event;
+
+$| = 1;
+
+use constant { FIRST_DELAY => 300, INTERVAL => 14400 };
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-ctrl-exec-maintain: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-ctrl-exec-maintain once
+  hps-ctrl-exec-maintain loop [--first-delay S] [--interval S] [--max-ticks N]
+once: one pass of `ctrl-exec-dispatcher maintain --json`; exits with its status.
+loop: wait S seconds (default 300, 0 to 3600) so the boot server's services and
+  pairing settle, then run a pass every S seconds (default 14400, 1 to 86400).
+  A failing pass is logged (its exit status and the names of the failed phases)
+  and the loop carries on. Stops on TERM or INT.
+The pass renews agent certificates that are due (the agent stages the new one),
+rotates the dispatcher's own certificate, expires agents long out of contact and
+purges expired run-store records.
+Environment: CTRL_EXEC_DISPATCHER (default ctrl-exec-dispatcher),
+HPS_CTRL_EXEC_MAINTAIN_LOGGER (command called as <cmd> <level> <line>; default
+logger -t hps).
+Exit: once: the status of the pass (0 ok, 1 a phase failed; 127 when the
+dispatcher could not be run). loop: 0. 2 usage.
+USAGE
+    return 2;
+}
+
+my $QUIET = 0;
+
+sub logger {
+    my ($level, $line) = @_;
+    print "$line\n" unless $QUIET;
+    my $cmd = $ENV{HPS_CTRL_EXEC_MAINTAIN_LOGGER};
+    my @argv = defined $cmd && length $cmd ? ($cmd, $level, $line) : ('logger', '-t', 'hps', '-p', "local0.$level", '--', $line);
+    local $SIG{__WARN__} = sub { };
+    system { $argv[0] } @argv;
+    return;
+}
+
+sub dispatcher {
+    my $d = $ENV{CTRL_EXEC_DISPATCHER};
+    return defined $d && length $d ? $d : 'ctrl-exec-dispatcher';
+}
+
+# pass(): one run of `maintain --json`. Returns its exit status (127: not run).
+sub pass {
+    my $out = '';
+    my $pid = open(my $fh, '-|') // do {
+        _event('warning', 'failed', "hps-ctrl-exec-maintain: cannot fork: $!");
+        return 127;
+    };
+    if (!$pid) {
+        { exec { dispatcher() } dispatcher(), 'maintain', '--json' }
+        print STDERR "hps-ctrl-exec-maintain: cannot run " . dispatcher() . ": $!\n";
+        exit 127;
+    }
+    { local $/; $out = <$fh> // '' }
+    close $fh;
+    my $status = $? == -1 ? 127 : $? & 127 ? 128 + ($? & 127) : $? >> 8;
+    my $res = eval { JSON::PP::decode_json($out =~ /(\{.*\})\s*\z/s ? $1 : $out) };
+    my @failed = $res && ref $res->{failed} eq 'ARRAY' ? @{ $res->{failed} } : ();
+    if ($status == 0) {
+        my $n = $res && defined $res->{pinged} ? " ($res->{pinged}/$res->{agents} agents pinged)" : '';
+        _event('info', 'ok', "hps-ctrl-exec-maintain: pass ok$n");
+    }
+    else {
+        my $ph = @failed ? join(', ', @failed) : 'none reported';
+        _event('warning', 'failed', "hps-ctrl-exec-maintain: pass failed: exit status $status, failed phases: $ph");
+    }
+    return $status;
+}
+
+sub _event {
+    my ($pri, $state, $text) = @_;
+    HPS::Event::log_event(\&logger, pri => $pri, kind => 'service', subject => 'hps-ctrl-exec-maintain', state => $state, text => $text);
+    return;
+}
+
+# wait_for($secs, \$stop): sleeps in one-second steps so TERM is prompt.
+sub wait_for {
+    my ($secs, $stop) = @_;
+    my $end = time + $secs;
+    while (!$$stop && time < $end) { sleep 1 }
+    return;
+}
+
+sub loop {
+    my ($first, $interval, $max) = @_;
+    my $stop = 0;
+    $QUIET = 1;
+    $SIG{TERM} = $SIG{INT} = sub { $stop = 1 };
+    wait_for($first, \$stop);
+    my $n = 0;
+    while (!$stop) {
+        eval { pass(); 1 } or _event('warning', 'failed', 'hps-ctrl-exec-maintain: pass died: ' . ($@ =~ s/\s+/ /gr));
+        $n++;
+        last if defined $max && $n >= $max;
+        wait_for($interval, \$stop);
+    }
+    return 0;
+}
+
+sub main {
+    my @argv = @_;
+    my $cmd = shift @argv // return usage();
+    my ($first, $interval, $max) = (FIRST_DELAY, INTERVAL);
+    GetOptionsFromArray(\@argv, 'first-delay=i' => \$first, 'interval=i' => \$interval, 'max-ticks=i' => \$max)
+        or return usage();
+    return usage() if @argv;
+    if ($cmd eq 'once') {
+        return usage('--first-delay, --interval and --max-ticks are for loop')
+            if $first != FIRST_DELAY || $interval != INTERVAL || defined $max;
+        return pass();
+    }
+    if ($cmd eq 'loop') {
+        return usage('--first-delay is 0 to 3600') if $first < 0 || $first > 3600;
+        return usage('--interval is 1 to 86400') if $interval < 1 || $interval > 86400;
+        return loop($first, $interval, $max);
+    }
+    return usage("unknown command: $cmd");
+}
+
+exit main(@ARGV);

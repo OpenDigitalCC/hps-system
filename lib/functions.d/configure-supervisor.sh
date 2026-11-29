@@ -378,6 +378,23 @@ environment=$(_get_hps_environment)
 EOF
 )" || return 3
 
+  # --- hps-ctrl-exec-maintain (ctrl-exec-dispatcher maintain every 4 hours; docs/LOGGING.md) ---
+  # Needs root, as every other dispatcher call in HPS does (hps-jobs, hps-monitor,
+  # the pairing functions): maintain signs renewals with the CA key.
+  _supervisor_append_once "program:hps-ctrl-exec-maintain" "$(cat <<EOF
+[program:hps-ctrl-exec-maintain]
+command=${HPS_SYSTEM_BASE}/bin/hps-ctrl-exec-maintain loop
+autostart=true
+autorestart=true
+startsecs=2
+stopsignal=TERM
+user=root
+stdout_logfile=syslog
+stderr_logfile=syslog
+environment=$(_get_hps_environment)
+EOF
+)" || return 3
+
   # --- ctrl-exec-api (unix socket for ctrl-exec-cli: hps-run.sh --input) ---
   # Starts as root only to create /run/ctrl-exec-api, then drops to the
   # ctrl-exec service user with its groups (hps, so the socket can be group

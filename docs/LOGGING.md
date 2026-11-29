@@ -63,7 +63,7 @@ lighttpd (access, error and CGI stderr) | $HPS_LOG/ips/lighttpd/<date>.log
 chronyd | $HPS_LOG/ips/chronyd/<date>.log
 supervisord program output | $HPS_LOG/ips/supervisord/<date>.log
 hps_log (CGI and API scripts, tools) | $HPS_LOG/ips/hps/<date>.log
-hps-jobs, hps-monitor, hps-issue-watch, hps-log-rotate | $HPS_LOG/ips/<program>/<date>.log
+hps-jobs, hps-monitor, hps-issue-watch, hps-log-rotate, hps-ctrl-exec-maintain | $HPS_LOG/ips/<program>/<date>.log
 Anything else local (rsyslogd, OpenSVC, ...) | $HPS_LOG/ips/<date>.log
 A node's syslog | $HPS_LOG/<node ip>/<date>.log
 supervisord's own log | $HPS_LOG/supervisord.log (a file; supervisord cannot log to syslog)
@@ -192,6 +192,7 @@ Paused guests (`HPS::GuestHeal`, run by the healer in `hps-issue-watch`; `docs/S
 hps-jobs | a job that ended (notice, or warning when its exit status is not 0) and a job refused at once (notice).
 Pairing (`ce_approve`) | approved (notice), refused or gave up (warning).
 hps-log-rotate | rotated (notice) and any error (warning).
+hps-ctrl-exec-maintain | kind service: ok (info) after a pass, failed (warning) with the exit status and the failed phases.
 ```
 
 Left on the derived table: the emitters below are node-side images, shell
@@ -337,6 +338,21 @@ bounded by hosts times scripts.
 lists the renames, compressions and deletions; `--force` rotates the views now).
 Files that are not dated views or day files (`supervisord.log`, the lab's
 `all.log` and `all-<date>.log.gz`) are never touched.
+
+# ctrl-exec maintenance
+
+`hps-ctrl-exec-maintain loop` is a supervisor program of the IPS, like
+`hps-log-rotate`, because ctrl-exec's own timer is a systemd unit and the
+container has none. It waits 300 seconds after start, so the boot server's
+services and pairing settle, then runs `ctrl-exec-dispatcher maintain --json` as
+root every 14400 seconds (4 hours). A pass renews agent certificates that are due,
+rotates the dispatcher's own certificate, expires agents long out of contact and
+purges expired run-store records. A pass that fails does not end the loop: it
+logs one line (a `kind=service` event, warning) with the exit status and the names
+of the failed phases, and the next pass runs on time.
+
+`hps-ctrl-exec-maintain once` is one pass by hand and exits with its status.
+`loop` takes `--first-delay S`, `--interval S` and `--max-ticks N` for tests.
 
 # Reading the logs: hps-log
 

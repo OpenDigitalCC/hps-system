@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The boot server runs ctrl-exec's maintenance pass (2026-11-29)
+
+- **Added** `bin/hps-ctrl-exec-maintain` and the supervisor program `hps-ctrl-exec-maintain`. `loop` waits 300 s after
+  start, then runs `ctrl-exec-dispatcher maintain` as root every 14400 s (4 hours); `once` is one pass and exits with
+  its status. Nothing ran the pass before, so agent certificates were never renewed and ctrl-exec never purged its
+  run store. A failing pass logs one line with the exit status and the failed phases and the loop carries on.
+  `docs/LOGGING.md` "ctrl-exec maintenance".
+
 ## The image builder builds only what it is told to build (2026-11-29)
 
 - **Removed** the flake's `default` package (it pointed at `audit`), so a bare `nix build` has nothing to build, and
