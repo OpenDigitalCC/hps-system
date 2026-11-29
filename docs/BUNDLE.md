@@ -68,7 +68,7 @@ one script. The mechanism is systemd's own `systemd.run=` (nothing is added to
 the image), with three companions:
 
 ```
-systemd.run="/bin/sh -c '/run/current-system/sw/bin/curl -fsS --retry 60 --retry-delay 2 --retry-all-errors http://<ips>/cgi-bin/boot_manager.sh?cmd=node_bootstrap | /bin/sh'"
+systemd.run="/bin/sh -c '/run/current-system/sw/bin/curl -fsS --connect-timeout 10 --max-time 60 --retry 60 --retry-delay 2 --retry-all-errors http://<ips>/cgi-bin/boot_manager.sh?cmd=node_bootstrap | /bin/sh'"
 systemd.run_success_action=none
 systemd.run_failure_action=none
 systemd.wants=kernel-command-line.service

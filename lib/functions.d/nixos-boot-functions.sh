@@ -295,7 +295,7 @@ nixos_emit_boot() {
 # the quotes arrive as characters (the nested guest booted through iPXE 1.21).
 nixos_starter_hook() {
   local ips="$1"
-  printf 'systemd.run="/bin/sh -c '\''/run/current-system/sw/bin/curl -fsS --retry 60 --retry-delay 2 --retry-all-errors http://%s/cgi-bin/boot_manager.sh?cmd=node_bootstrap | /bin/sh'\''"' "$ips"
+  printf 'systemd.run="/bin/sh -c '\''/run/current-system/sw/bin/curl -fsS --connect-timeout 10 --max-time 60 --retry 60 --retry-delay 2 --retry-all-errors http://%s/cgi-bin/boot_manager.sh?cmd=node_bootstrap | /bin/sh'\''"' "$ips"
   printf ' systemd.run_success_action=none systemd.run_failure_action=none systemd.wants=kernel-command-line.service'
 }
 

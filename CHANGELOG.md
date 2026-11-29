@@ -12,6 +12,13 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A time limit on a starter node's first fetch (2026-11-29)
+
+- **Fixed** the fetch of the node bootstrap script on a stock-starter node's kernel command line, which had no time
+  limit: a connection that died after the request was sent held the boot for about ten minutes before the retry. The
+  fetch now has `--connect-timeout 10 --max-time 60`; the 60 retries stay. It takes effect at a node's next network
+  boot. Seen twice in a cold start on a nested cluster (pairing request 693 s after the boot script).
+
 ## Autostart waits for the host's net-up (2026-11-29)
 
 - **Fixed** the autostart of a compute host after pairing, which could run before the host's `net-up` job had finished

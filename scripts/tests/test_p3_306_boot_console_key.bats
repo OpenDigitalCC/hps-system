@@ -25,7 +25,7 @@ setup() {
   printf '{"cmdline":"init=/x/init initrd=initrd loglevel=4 lsm=landlock,yama,bpf"}\n' > "$TEST_DIR/res/starter/nixos/26.05/manifest.json"
   PINNED_OLD="kernel http://10.0.0.1/nixos/hostpin/node-base/bzImage console=ttyS0 init=/nix/store/abc-system/init hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:01 hps.profile=node-base hps.pin=hostpin"
   STARTER_HEAD="kernel http://10.0.0.1/starter/nixos/26.05/bzImage init=/x/init initrd=initrd loglevel=4 lsm=landlock,yama,apparmor,bpf apparmor=1"
-  STARTER_TAIL="hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:01 hps.os=x86_64:nixos:26.05 hps.profile=STARTER systemd.run=\"/bin/sh -c '/run/current-system/sw/bin/curl -fsS --retry 60 --retry-delay 2 --retry-all-errors http://10.0.0.1/cgi-bin/boot_manager.sh?cmd=node_bootstrap | /bin/sh'\" systemd.run_success_action=none systemd.run_failure_action=none systemd.wants=kernel-command-line.service"
+  STARTER_TAIL="hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:01 hps.os=x86_64:nixos:26.05 hps.profile=STARTER systemd.run=\"/bin/sh -c '/run/current-system/sw/bin/curl -fsS --connect-timeout 10 --max-time 60 --retry 60 --retry-delay 2 --retry-all-errors http://10.0.0.1/cgi-bin/boot_manager.sh?cmd=node_bootstrap | /bin/sh'\" systemd.run_success_action=none systemd.run_failure_action=none systemd.wants=kernel-command-line.service"
 }
 
 teardown() {
