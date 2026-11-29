@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The boot server's agent adopts a renewed certificate (2026-11-29)
+
+- **Added** to `bin/hps-ctrl-exec-maintain`: after each pass, in `once` and in `loop`, `ctrl-exec-agent cert-staged` is
+  run, and when it exits 0 the supervised agent is restarted (`supervisorctl restart ctrl-exec-agent`, which runs
+  `promote-cert` first) and one event says a staged certificate was adopted. A renewed certificate was staged by the
+  agent and then waited for the next start of the boot server. A failed restart is one warning and changes neither the
+  loop nor the status of `once`. A restart leaves running scripts to finish. The environment variables
+  `CTRL_EXEC_AGENT` and `HPS_CTRL_EXEC_MAINTAIN_SUPERVISORCTL` name the two commands for tests.
+- **Changed** `docs/adr/0003-ctrl-exec-agent-packaging.md` to say what is true: it stated that HPS schedules a periodic
+  agent restart on Alpine nodes, and none exists. `docs/LOGGING.md` "ctrl-exec maintenance".
+
 ## The boot server runs ctrl-exec's maintenance pass (2026-11-29)
 
 - **Added** `bin/hps-ctrl-exec-maintain` and the supervisor program `hps-ctrl-exec-maintain`. `loop` waits 300 s after

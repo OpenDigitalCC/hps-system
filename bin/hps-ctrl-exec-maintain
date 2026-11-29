@@ -2,7 +2,9 @@
 # hps-ctrl-exec-maintain: runs ctrl-exec's maintenance pass (`ctrl-exec-dispatcher
 # maintain`) on a timer (docs/LOGGING.md "ctrl-exec maintenance"). ctrl-exec's own
 # packaging uses a systemd timer; there is none in the container, so `loop` runs
-# under supervisor (program:hps-ctrl-exec-maintain).
+# under supervisor (program:hps-ctrl-exec-maintain). After each pass it restarts the
+# boot server's own agent (program:ctrl-exec-agent) when a renewed certificate is
+# staged, so the agent adopts it (promote-cert runs in that program's command).
 use strict;
 use warnings;
 use FindBin qw($RealBin);
@@ -22,15 +24,21 @@ sub usage {
 Usage:
   hps-ctrl-exec-maintain once
   hps-ctrl-exec-maintain loop [--first-delay S] [--interval S] [--max-ticks N]
-once: one pass of `ctrl-exec-dispatcher maintain --json`; exits with its status.
+once: one pass of `ctrl-exec-dispatcher maintain --json`, then the staged-certificate
+  check; exits with the status of the pass.
 loop: wait S seconds (default 300, 0 to 3600) so the boot server's services and
   pairing settle, then run a pass every S seconds (default 14400, 1 to 86400).
   A failing pass is logged (its exit status and the names of the failed phases)
   and the loop carries on. Stops on TERM or INT.
+After each pass `ctrl-exec-agent cert-staged` is run; when it exits 0 the supervised
+agent is restarted (`supervisorctl restart ctrl-exec-agent`) and one event says so. A
+failed restart is one warning; it changes neither the loop nor the status of `once`.
 The pass renews agent certificates that are due (the agent stages the new one),
 rotates the dispatcher's own certificate, expires agents long out of contact and
 purges expired run-store records.
-Environment: CTRL_EXEC_DISPATCHER (default ctrl-exec-dispatcher),
+Environment: CTRL_EXEC_DISPATCHER (default ctrl-exec-dispatcher), CTRL_EXEC_AGENT
+(default ctrl-exec-agent), HPS_CTRL_EXEC_MAINTAIN_SUPERVISORCTL (default supervisorctl,
+called with -c <HPS_CONFIG_BASE>/services/supervisord.conf),
 HPS_CTRL_EXEC_MAINTAIN_LOGGER (command called as <cmd> <level> <line>; default
 logger -t hps).
 Exit: once: the status of the pass (0 ok, 1 a phase failed; 127 when the
@@ -90,6 +98,55 @@ sub _event {
     return;
 }
 
+sub agent {
+    my $a = $ENV{CTRL_EXEC_AGENT};
+    return defined $a && length $a ? $a : 'ctrl-exec-agent';
+}
+
+sub supervisorctl {
+    my $s = $ENV{HPS_CTRL_EXEC_MAINTAIN_SUPERVISORCTL};
+    return defined $s && length $s ? $s : 'supervisorctl';
+}
+
+# run_quiet(@argv): runs the command with its output discarded; returns its status
+# (127 when it could not be run).
+sub run_quiet {
+    my @argv = @_;
+    my $pid = fork();
+    return 127 unless defined $pid;
+    if (!$pid) {
+        open(STDIN,  '<', '/dev/null');
+        open(STDOUT, '>', '/dev/null');
+        open(STDERR, '>', '/dev/null');
+        { exec { $argv[0] } @argv }
+        exit 127;
+    }
+    waitpid($pid, 0);
+    return $? == -1 ? 127 : $? & 127 ? 128 + ($? & 127) : $? >> 8;
+}
+
+# adopt_staged(): when `ctrl-exec-agent cert-staged` exits 0 a renewed certificate
+# waits for the boot server's agent, which adopts it only when it starts: restart
+# the supervised agent (its command runs promote-cert first). Exit non-zero: nothing
+# is done and nothing logged. A failed restart is one warning.
+sub adopt_staged {
+    return 0 if run_quiet(agent(), 'cert-staged') != 0;
+    my $conf = ($ENV{HPS_CONFIG_BASE} // '/srv/hps-config') . '/services/supervisord.conf';
+    my $st = run_quiet(supervisorctl(), '-c', $conf, 'restart', 'ctrl-exec-agent');
+    if ($st == 0) {
+        _event('info', 'done', 'hps-ctrl-exec-maintain: a staged certificate was adopted: ctrl-exec-agent restarted');
+        return 1;
+    }
+    _event('warning', 'failed', "hps-ctrl-exec-maintain: a certificate is staged but ctrl-exec-agent did not restart (supervisorctl exit status $st)");
+    return 0;
+}
+
+# after_pass(): adopt_staged, and never let it end the caller.
+sub after_pass {
+    eval { adopt_staged(); 1 } or _event('warning', 'failed', 'hps-ctrl-exec-maintain: staged-certificate check died: ' . ($@ =~ s/\s+/ /gr));
+    return;
+}
+
 # wait_for($secs, \$stop): sleeps in one-second steps so TERM is prompt.
 sub wait_for {
     my ($secs, $stop) = @_;
@@ -107,6 +164,7 @@ sub loop {
     my $n = 0;
     while (!$stop) {
         eval { pass(); 1 } or _event('warning', 'failed', 'hps-ctrl-exec-maintain: pass died: ' . ($@ =~ s/\s+/ /gr));
+        after_pass();
         $n++;
         last if defined $max && $n >= $max;
         wait_for($interval, \$stop);
@@ -124,7 +182,9 @@ sub main {
     if ($cmd eq 'once') {
         return usage('--first-delay, --interval and --max-ticks are for loop')
             if $first != FIRST_DELAY || $interval != INTERVAL || defined $max;
-        return pass();
+        my $status = pass();
+        after_pass();
+        return $status;
     }
     if ($cmd eq 'loop') {
         return usage('--first-delay is 0 to 3600') if $first < 0 || $first > 3600;

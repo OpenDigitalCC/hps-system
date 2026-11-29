@@ -68,3 +68,26 @@ teardown() {
 @test "the loop defaults are 300 s first delay and 14400 s interval" {
   grep -q 'FIRST_DELAY => 300, INTERVAL => 14400' "$ROOT/bin/hps-ctrl-exec-maintain"
 }
+
+@test "the boot server's agent is the supervised program the tool restarts, and runs promote-cert first" {
+  source "$ROOT/lib/functions.d/configure-supervisor.sh"
+  : > "$TEST_DIR/supervisord.conf"
+  run supervisor_configure_core_services
+  [ "$status" -eq 0 ]
+  run awk '/^\[program:ctrl-exec-agent\]/ {f=1} f {print} f && /^environment=/ {exit}' "$TEST_DIR/supervisord.conf"
+  [[ "$output" == *"promote-cert"*"exec ctrl-exec-agent serve"* ]]
+  grep -q "restart.*ctrl-exec-agent" "$ROOT/bin/hps-ctrl-exec-maintain"
+}
+
+@test "hps-ctrl-exec-maintain: the usage names the staged-certificate check and its overrides" {
+  run perl "$ROOT/bin/hps-ctrl-exec-maintain"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"cert-staged"* ]]
+  [[ "$output" == *"CTRL_EXEC_AGENT"* ]]
+  [[ "$output" == *"HPS_CTRL_EXEC_MAINTAIN_SUPERVISORCTL"* ]]
+}
+
+@test "LOGGING.md and ADR 0003 state that a staged certificate is adopted by a restart" {
+  grep -q 'cert-staged' "$ROOT/docs/LOGGING.md"
+  grep -q 'cert-staged' "$ROOT/docs/adr/0003-ctrl-exec-agent-packaging.md"
+}

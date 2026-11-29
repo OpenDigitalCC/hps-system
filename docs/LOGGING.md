@@ -351,7 +351,29 @@ purges expired run-store records. A pass that fails does not end the loop: it
 logs one line (a `kind=service` event, warning) with the exit status and the names
 of the failed phases, and the next pass runs on time.
 
-`hps-ctrl-exec-maintain once` is one pass by hand and exits with its status.
+A renewed certificate is only staged on the agent
+(`/var/lib/ctrl-exec-agent/agent.crt.staged`); the agent adopts it when it next
+starts, through `ctrl-exec-agent promote-cert`. The boot server's own agent is the
+supervisor program `ctrl-exec-agent`, whose command runs `promote-cert` before
+`serve`. After each pass, `hps-ctrl-exec-maintain` runs `ctrl-exec-agent
+cert-staged`. When it exits 0 a certificate is staged, and the tool runs
+`supervisorctl -c <config base>/services/supervisord.conf restart ctrl-exec-agent`
+and logs one `kind=service` event, `state=done`, priority info, saying a staged
+certificate was adopted. When `cert-staged` exits non-zero the tool does nothing and
+logs nothing. A restart that fails is one `state=failed` warning with the exit
+status of `supervisorctl`; it does not end the loop and does not change the status
+of `once`.
+
+A restart does not stop work the agent is running. The agent forks a child for each
+connection, and a script runs in that child or, for an async run, in a detached
+grandchild started with `setsid`. Supervisor stops only the agent's main process
+(the program sets no `stopasgroup` or `killasgroup`), so a running script finishes.
+
+The tool reads these environment variables, for tests: `CTRL_EXEC_AGENT` (default
+`ctrl-exec-agent`) and `HPS_CTRL_EXEC_MAINTAIN_SUPERVISORCTL` (default
+`supervisorctl`), beside `CTRL_EXEC_DISPATCHER` and `HPS_CTRL_EXEC_MAINTAIN_LOGGER`.
+
+`hps-ctrl-exec-maintain once` is one pass by hand, followed by the same check, and exits with the status of the pass.
 `loop` takes `--first-delay S`, `--interval S` and `--max-ticks N` for tests.
 
 # Reading the logs: hps-log

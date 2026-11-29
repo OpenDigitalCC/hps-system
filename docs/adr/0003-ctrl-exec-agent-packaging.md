@@ -27,10 +27,15 @@ bundles plus `.init` sequences over CGI.
   function bundle) because upstream has none.
 - **Rocky nodes**: same tarball path until upstream gains rpm packaging
   (a planned contribution back to ctrl-exec).
-- **Cert renewal adoption**: staged renewed certificates are promoted at
-  agent restart; HPS schedules a periodic agent restart (cron/OpenRC)
-  well inside the 825-day leaf lifetime rather than porting the systemd
-  timer.
+- **Cert renewal adoption**: a renewed certificate is staged on the agent
+  and promoted when the agent next starts (`ctrl-exec-agent promote-cert`).
+  The boot server restarts its own agent after each maintenance pass when
+  `ctrl-exec-agent cert-staged` reports a staged certificate
+  (`hps-ctrl-exec-maintain`, amendment 2026-11-29). NixOS nodes that run
+  ctrl-exec's NixOS module have its daily timer. The OpenRC init script
+  promotes at start and HPS schedules no periodic agent restart on Alpine
+  nodes; an Alpine node adopts a staged certificate at its next boot or
+  agent restart.
 - **The privileged C executor is not deployed initially.** It needs
   libcap and kernel ≥ 5.12, is optional, and is mutually exclusive with
   async runs; it becomes a hardening phase once per-script privilege
@@ -73,3 +78,25 @@ executor too (a static build in the local packages, `docs/BUNDLE.md`).
   and pairing state must live in the apkovol/overlay or be re-established
   each boot — the enrolment flow (ADR 0002) must therefore be idempotent
   per boot cycle.
+
+## Amendment 2026-11-29 (adoption of renewed certificates)
+
+`hps-ctrl-exec-maintain` runs `ctrl-exec-dispatcher maintain` every 4 hours on
+the boot server, and the agents stage the renewed certificates. Adoption is a
+restart of the agent, which runs `promote-cert` first.
+
+- The boot server's agent is the supervisor program `ctrl-exec-agent`. After
+  each pass `hps-ctrl-exec-maintain` runs `ctrl-exec-agent cert-staged` and,
+  when it exits 0, `supervisorctl restart ctrl-exec-agent`.
+- A restart leaves running work to finish. The agent forks a child per
+  connection (`bin/ctrl-exec-agent`, accept loop), an async run is a detached
+  grandchild (`lib/Exec/Agent/AsyncRunner.pm`, `_spawn_detached`: `setsid` and
+  a double fork), and ctrl-exec's own unit sets `KillMode=process` for that
+  reason (`nix/module.nix`). The agent exposes no query for work in progress,
+  and none is needed for this restart.
+- The node bundle (`node-manager/bundle/init`) starts the agent and its
+  executor as run-time services on NixOS and on Alpine, and it schedules no
+  restart. The agent promotes a staged certificate each time the bundle
+  restarts it. The OpenRC init script of `n_ctrl_exec_install_openrc` has no
+  schedule either. Alpine nodes keep their root in RAM and rebuild it at every
+  boot.
