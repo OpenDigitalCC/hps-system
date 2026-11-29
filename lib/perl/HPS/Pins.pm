@@ -28,6 +28,7 @@ use JSON::PP ();
 use Digest::SHA ();
 use File::Path ();
 use POSIX qw(strftime);
+use HPS::FileHash;
 use HPS::Registry;
 
 package HPS::Pins::Error {
@@ -224,12 +225,12 @@ sub list ($self) {
 
 #--- verify ------------------------------------------------------------------
 
+# _sha256_file($file): the hex digest of a read whose byte count matched the
+# file's size (HPS::FileHash), undef when unreadable; dies on a short read that
+# a second pass did not cure.
 sub _sha256_file ($file) {
-    open(my $fh, '<:raw', $file) or return;
-    my $d = Digest::SHA->new(256);
-    $d->addfile($fh);
-    close $fh;
-    return $d->hexdigest;
+    my ($hex) = HPS::FileHash::sha256($file);
+    return $hex;
 }
 
 # Lines of <pin>/SHA256SUMS as {relpath => sha}.
@@ -256,8 +257,8 @@ sub _check_path ($file, $rel, $sha, $size, $fail) {
         push @$fail, { file => $rel, reason => "size $have, boot.json says $size" };
         return;
     }
-    my $got = _sha256_file($file);
-    push @$fail, { file => $rel, reason => "sha256 $got, expected $sha" } if !defined $got || $got ne $sha;
+    my $c = HPS::FileHash::check($file, $sha);
+    push @$fail, { file => $rel, reason => $c->{message} } unless $c->{ok};
     return;
 }
 
@@ -359,7 +360,9 @@ sub _verify_layers ($self, $pin, $sums, $fail, $unverified) {
             my $got = $self->_layer_sha($file);
             for my $want (grep { defined } $sha, $sum) {
                 next if defined $got && $got eq $want;
-                push @$fail, { file => $rel, reason => 'sha256 ' . ($got // 'unreadable') . ", expected $want" };
+                my $c = HPS::FileHash::check($file, $want);    # one more look before it is called wrong
+                next if $c->{ok};
+                push @$fail, { file => $rel, reason => $c->{message} };
                 last;
             }
         }
@@ -372,7 +375,7 @@ sub _verify_layers ($self, $pin, $sums, $fail, $unverified) {
 sub _layer_sha ($self, $file) {
     my @st = stat $file;
     my $key = join ':', $file, $st[7] // '', $st[9] // '';
-    return $self->{layer_sha}{$key} //= _sha256_file($file);
+    return $self->{layer_sha}{$key} //= eval { _sha256_file($file) };    # a short read: undef, the check names it
 }
 
 # The layer files on disk: names under nixos/firmware/ (no temporary files,

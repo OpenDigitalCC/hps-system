@@ -39,6 +39,7 @@ use File::Basename ();
 use File::Copy ();
 use POSIX qw(strftime);
 use HPS::Apk ();
+use HPS::FileHash ();
 use HPS::Starter::Alpine ();
 
 package HPS::Starter::Error {
@@ -149,14 +150,12 @@ sub _spit ($file, $text) {
     return;
 }
 
-# _sha_file($file): (hex, raw) of its sha256, or () when unreadable.
+# _sha_file($file): (hex, raw) of its sha256, or () when unreadable. A short
+# read is repeated once with a warning (HPS::FileHash); one that persists fails.
 sub _sha_file ($file) {
-    open(my $fh, '<:raw', $file) or return;
-    my $d = Digest::SHA->new(256);
-    $d->addfile($fh);
-    close $fh;
-    my $raw = $d->digest;
-    return (unpack('H*', $raw), $raw);
+    my @r = eval { HPS::FileHash::sha256($file) };
+    _fail('failed', $@ =~ s/\s+\z//r) if $@;
+    return @r;
 }
 
 # nix32($raw): Nix's base-32 text of a digest (narinfo FileHash is sha256:<this>).
@@ -259,8 +258,8 @@ sub check_files ($self, $dir, $files) {
         my $f = "$dir/$rel";
         if (!-f $f)                         { push @bad, "$rel: missing"; next }
         if ((-s $f) != $e->{size})          { push @bad, "$rel: size " . (-s $f) . ", recorded $e->{size}"; next }
-        my ($hex) = _sha_file($f);
-        push @bad, "$rel: sha256 differs from the manifest" unless defined $hex && $hex eq $e->{sha256};
+        my $c = HPS::FileHash::check($f, $e->{sha256});
+        push @bad, "$rel: sha256 differs from the manifest ($c->{message})" unless $c->{ok};
     }
     return \@bad;
 }

@@ -42,6 +42,7 @@ use Digest::SHA ();
 use File::Find ();
 use File::Path ();
 use POSIX qw(strftime);
+use HPS::FileHash ();
 use HPS::Pins;
 use HPS::Starter ();
 
@@ -82,10 +83,13 @@ sub _pins ($self) {
     return $self->{pins};
 }
 
+# _sha256_file($file): the hex digest of a read whose byte count matched the
+# file's size (HPS::FileHash repeats a short read once, with a warning); dies
+# when the file cannot be read or the short read persists.
 sub _sha256_file ($file) {
-    my $d = Digest::SHA->new(256);
-    $d->addfile($file, 'b');
-    return $d->hexdigest;
+    my ($hex) = HPS::FileHash::sha256($file);
+    die "cannot read $file: $!\n" unless defined $hex;
+    return $hex;
 }
 
 sub _entry ($path, $url, $file) {

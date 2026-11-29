@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Verify reports a short read (2026-11-29)
+
+- **Fixed** file hashing that could not tell a short read from a wrong file: `Digest::SHA::addfile` ignores a read error,
+  and once a publish hash (28 Nov) matched nothing for a file whose content was right. The new `HPS::FileHash` counts
+  the bytes hashed and compares them with the file's size taken before and after. On a size or hash mismatch it hashes
+  once more; when the second pass agrees with the expected hash the file passes and a warning names the file, both
+  hashes and both byte counts; otherwise it fails with the file, the expected and found hashes, the bytes hashed and the
+  file size. There is no silent retry. Used by `hps-pins verify` (artefacts and layers), `hps-starter verify` and the
+  starter sync, and `hps-cnh-publish`. Tests in `t/322-file-hash.t`; docs `docs/DEVELOPER.md`.
+
 ## Run records are kept seven days (2026-11-29)
 
 - **Added** the cluster key `run_records_keep_days` (whole days 1 to 3650, or 0 to keep for ever; default 7, owner
