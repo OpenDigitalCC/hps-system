@@ -1,0 +1,35 @@
+#!/usr/bin/env perl
+# hps-audit-labels: derive a host's audit labels from the audit the registry already holds (HPS::Labels,
+# docs/TENANTS.md "Labels"). Run by the node_audit CGI (host_audit_intake) after it stores an audit, as it runs
+# hps-bmc select. It is the one writer of the host key labels_audit and it is not an ips-admin script: an operator
+# cannot reach it through the API, and sets labels with hps-onboard label-add. Nothing is probed: the labels come
+# from the stored audit alone.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use HPS::Registry;
+use HPS::Labels;
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-audit-labels: $msg\n" if $msg;
+    print STDERR "Usage: hps-audit-labels <mac>\nStores the labels the host's stored audit gives as the host key labels_audit and prints them, one on each line.\nExit: 0 ok, 2 usage, 4 not found.\n";
+    return 2;
+}
+
+sub main {
+    my @argv = @_;
+    return usage('one MAC is needed') unless @argv == 1;
+    my $reg = HPS::Registry->new;
+    my $m = eval { $reg->resolve_mac($argv[0]) };
+    return usage("not a MAC address: $argv[0]") unless defined $m;
+    unless ($reg->host_exists($m)) {
+        print STDERR "hps-audit-labels: no such host: $argv[0]\n";
+        return 4;
+    }
+    print map {"$_\n"} HPS::Labels::store_audit($reg, $m);
+    return 0;
+}
+
+exit main(@ARGV);

@@ -15,6 +15,7 @@ use HPS::Pins;
 use HPS::Event ();
 use HPS::Starter ();
 use HPS::Keysafe ();
+use HPS::Labels ();
 
 package HPS::Onboard::Error {
     # kind: usage (2), refused (3), notfound (4), failed (1)
@@ -104,7 +105,7 @@ sub show ($self, $mac) {
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my %identity;
     for my $key ($reg->host_list($m)) {
-        next if $key eq 'audit' || $key eq 'macs' || $key eq 'nets' || $key eq 'init_result' || $key eq 'init_result_prev';
+        next if $key eq 'audit' || $key eq 'macs' || $key eq 'nets' || $key eq 'init_result' || $key eq 'init_result_prev' || $key eq 'labels' || $key eq 'labels_audit';
         $identity{$key} = $reg->host_get($m, $key);
     }
     return {
@@ -117,6 +118,7 @@ sub show ($self, $mac) {
         boot_mac_last => $identity{boot_mac_last},
         powered_off_at => $identity{powered_off_at},
         nets     => $reg->host_get_json($m, 'nets'),
+        labels   => { audit => [ HPS::Labels::audit($reg, $m) ], operator => [ HPS::Labels::operator($reg, $m) ] },
         init      => $reg->host_get_json($m, 'init_result'),
         init_prev => $reg->host_get_json($m, 'init_result_prev'),
         init_ok   => $identity{init_ok},
@@ -179,6 +181,82 @@ sub nets ($self, $mac) {
     my $layout = $self->network_layout;
     $layout = {} unless ref $layout eq 'HASH';
     return [ map { { name => $_, %{ $layout->{$_} // {} } } } @$attached ];
+}
+
+#--- labels ----------------------------------------------------------------------------
+# A host carries labels (HPS::Labels): what the audit derived (host key labels_audit, written by the audit path only)
+# and what the operator set (host key labels). The operator verbs touch the second set; a label that comes from the
+# audit is not removed here (a new audit re-derives it), but the operator may add any label.
+
+sub _label_host ($self, $mac) {
+    my $reg = $self->{registry};
+    my $m = eval { $reg->resolve_mac($mac) };
+    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
+    return $m;
+}
+
+sub _check_label ($self, $label) {
+    _fail('usage', 'label ' . (defined $label && !ref $label ? ($label =~ s/[^A-Za-z0-9._=-]/?/gr) : '?') . " must be a $HPS::Labels::RULE") unless HPS::Labels::valid($label);
+    return "$label";
+}
+
+sub _label_event ($self, $m, $text) {
+    my $name = $self->{registry}->host_exists($m, 'HOSTNAME') ? $self->{registry}->host_get($m, 'HOSTNAME') : undef;
+    my $op = HPS::Event::acting_user('unknown');
+    eval {
+        HPS::Event::log_event($self->{logger}, pri => 'notice', kind => 'node', subject => $name // $m, state => 'done', text => "$text of host $m by $op");
+        1;
+    };
+    return;
+}
+
+# host_labels($mac): {mac, audit => [labels], operator => [labels], labels => [the union]}.
+sub host_labels ($self, $mac) {
+    my $m = $self->_label_host($mac);
+    my $reg = $self->{registry};
+    my @a = HPS::Labels::audit($reg, $m);
+    my @o = HPS::Labels::operator($reg, $m);
+    return { mac => $m, audit => \@a, operator => \@o, labels => [ HPS::Labels::union(\@a, \@o) ] };
+}
+
+# all_labels(): [{mac, hostname, audit, operator, labels}] for every host, by MAC.
+sub all_labels ($self) {
+    my $reg = $self->{registry};
+    return [ map { my $r = $self->host_labels($_); $r->{hostname} = $reg->host_exists($_, 'HOSTNAME') ? $reg->host_get($_, 'HOSTNAME') : undef; $r } $reg->host_list_all ];
+}
+
+# label_add($mac, $label): the operator sets a label (any label, one the audit gave too). Returns
+# {mac, label, changed (0 when the operator already had it), audit (1 when the audit gives it as well)}.
+sub label_add ($self, $mac, $label) {
+    my $l = $self->_check_label($label);
+    my $m = $self->_label_host($mac);
+    my $reg = $self->{registry};
+    my @o = HPS::Labels::operator($reg, $m);
+    my $audit = (grep { $_ eq $l } HPS::Labels::audit($reg, $m)) ? 1 : 0;
+    return { mac => $m, label => $l, changed => 0, audit => $audit } if grep { $_ eq $l } @o;
+    $reg->host_set($m, 'labels', [ HPS::Labels::union(\@o, [$l]) ]);
+    $self->_label_event($m, "label $l added");
+    return { mac => $m, label => $l, changed => 1, audit => $audit };
+}
+
+# label_remove($mac, $label): the operator takes back a label they set. A label only the audit gives is refused
+# (refused): it is derived from the audit and comes back with the next audit. Returns {mac, label, changed (0
+# when the operator had not set it), audit (1 when the audit still gives it)}.
+sub label_remove ($self, $mac, $label) {
+    my $l = $self->_check_label($label);
+    my $m = $self->_label_host($mac);
+    my $reg = $self->{registry};
+    my @o = HPS::Labels::operator($reg, $m);
+    my $audit = (grep { $_ eq $l } HPS::Labels::audit($reg, $m)) ? 1 : 0;
+    my $set = (grep { $_ eq $l } @o) ? 1 : 0;
+    _fail('refused', "label $l comes from the audit of host $m and cannot be removed here; it is derived again from every audit") if $audit && !$set;
+    return { mac => $m, label => $l, changed => 0, audit => 0 } unless $set;
+    my @left = grep { $_ ne $l } @o;
+    if (@left) { $reg->host_set($m, 'labels', [@left]) }
+    else { $reg->host_unset($m, 'labels') }
+    $self->_label_event($m, "label $l removed");
+    return { mac => $m, label => $l, changed => 1, audit => $audit };
 }
 
 sub _validate_args ($self, $a) {

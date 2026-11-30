@@ -1154,6 +1154,26 @@ host_bmc_select() {
 }
 
 #===============================================================================
+# host_labels_select
+# ------------------
+# Derive the host's audit labels from the audit just stored (hps-audit-labels:
+# host key labels_audit; only the audit path writes it). Failure is logged and
+# never refuses the audit.
+#
+# Parameters:
+#   $1 - MAC of the host
+#===============================================================================
+host_labels_select() {
+  local mac="${1:-}"
+  local bin="${HPS_AUDIT_LABELS_BIN:-${HPS_SYSTEM_BASE:-}/bin/hps-audit-labels}"
+  [[ -x "$bin" ]] || return 0
+  if ! "$bin" "$mac" > /dev/null 2>&1; then
+    hps_log warn "[$mac] the labels of the audit could not be derived (hps-audit-labels)"
+  fi
+  return 0
+}
+
+#===============================================================================
 # host_audit_intake
 # -----------------
 # Receive a hardware audit (schema hps-audit/1) POSTed by a held node.
@@ -1164,7 +1184,8 @@ host_bmc_select() {
 #   - the caller (MAC) must exist and be STATE=HELD
 #   - refuses (409) when a NIC MAC of the audit is held by another host
 #   - stores the JSON as host key "audit", the time as "audit_at" and the NIC
-#     MACs as "macs" (host_audit_macs)
+#     MACs as "macs" (host_audit_macs), then selects the BMC driver and
+#     derives the host's audit labels from the audit
 #   - replies "ok" (plain text)
 #
 # Parameters:
@@ -1245,6 +1266,7 @@ host_audit_intake() {
   host_registry "$mac" delete audit_started_at > /dev/null 2>&1 || true
   host_registry "$mac" set macs "$macs_json" || hps_log warn "[$mac] node_audit: could not store the MAC list"
   host_bmc_select "$mac"
+  host_labels_select "$mac"
   hps_log info "[$mac] node_audit stored: ${size} bytes ${detail} (hba_mode_enabled per controller)"
   cgi_success "ok"
   return 0

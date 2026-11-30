@@ -79,6 +79,17 @@ Usage:
       without --attach: the networks attached to the host. With --attach:
       REPLACE the list (names from the cluster network layout; an empty
       --attach '' clears it).
+  hps-onboard label-add <mac> LABEL
+      Give a host a label: a reason to choose it for a workload (a capability such as gpu or nvme, a place such as
+      location=rack-a). LABEL is name (a letter, then up to 31 of a-z 0-9 -) or name=value (the value 1 to 32 of
+      a-z 0-9 . _ -). Any label may be added. A tenant may ask for a label its allocation lists (hps-tenant-admin set
+      --label); HPS then places the workload only on hosts that carry it, at define. Changing a label later moves and stops nothing.
+  hps-onboard label-remove <mac> LABEL
+      Remove a label the operator set. A label that comes from the audit (derived from it, for example gpu) is not
+      removed here: the verb is refused (exit 3) and the next audit derives it again.
+  hps-onboard labels [<mac>] [--json]
+      With a MAC: the labels of the host, each marked audit (derived from its audit), set (by the operator) or both.
+      Without: every host with its labels.
   hps-onboard forget <mac> [--dry-run] [--force]
       Remove a host that will not come back: its ctrl-exec agent registration, its
       registry entry, and its DHCP reservation and DNS entries (files regenerated,
@@ -218,7 +229,25 @@ sub render_show {
     if (ref $s->{nets} eq 'ARRAY' && @{ $s->{nets} }) {
         $out .= "\nNetworks attached: " . join(', ', @{ $s->{nets} }) . "\n";
     }
+    my $lb = $s->{labels};
+    $out .= "\nLabels: " . render_label_words($lb->{audit}, $lb->{operator}) . "\n" if ref $lb eq 'HASH' && (@{ $lb->{audit} } || @{ $lb->{operator} });
     return $out;
+}
+
+# render_label_words(\@audit, \@operator): "gpu (audit), location=rack-a (set), nvme (audit, set)".
+sub render_label_words {
+    my ($audit, $operator) = @_;
+    my %a = map { $_ => 1 } @$audit;
+    my %o = map { $_ => 1 } @$operator;
+    my @all = sort keys %{ { %a, %o } };
+    return '(none)' unless @all;
+    return join(', ', map { "$_ (" . join(', ', ($a{$_} ? 'audit' : ()), ($o{$_} ? 'set' : ())) . ')' } @all);
+}
+
+sub render_labels {
+    my ($rows) = @_;
+    return "No hosts.\n" unless @$rows;
+    return join '', map { sprintf("%-14s %-16s %s\n", $_->{mac}, $_->{hostname} // '-', render_label_words($_->{audit}, $_->{operator})) } @$rows;
 }
 
 sub render_nets {
@@ -242,6 +271,9 @@ my %VERB_OPTS = (
     reservations   => [],
     'unset-key'    => [qw(host-key dry-run)],
     nets           => [qw(attach)],
+    'label-add'    => [],
+    'label-remove' => [],
+    labels         => [],
     forget         => [qw(dry-run force)],
     'prune-agents' => [qw(dry-run)],
     reaudit        => [],
@@ -338,6 +370,26 @@ sub main {
                 my $r = $ob->nets($argv[0]);
                 print $json ? $js->encode($r) : render_nets($r);
             }
+        }
+        elsif ($cmd eq 'label-add' || $cmd eq 'label-remove') {
+            return usage("$cmd needs one MAC and one label") unless @argv == 2;
+            my $add = $cmd eq 'label-add';
+            my $r = $add ? $ob->label_add(@argv) : $ob->label_remove(@argv);
+            if ($json) { print $js->encode($r) }
+            else {
+
+                print $r->{changed} ? ($add ? "Added" : "Removed") . " label $r->{label} " . ($add ? 'to' : 'from') . " host $r->{mac}\n"
+                    : "Label $r->{label} is " . ($add ? 'already set' : 'not set by the operator') . " on host $r->{mac}\n";
+                print "  The audit gives it as well.\n" if $r->{audit};
+                print "  Nothing already defined is moved or stopped: needs are checked when a workload is defined.\n" if $r->{changed};
+            }
+        }
+        elsif ($cmd eq 'labels') {
+            return usage('labels takes one MAC, or none for every host') if @argv > 1;
+            my $r = @argv ? $ob->host_labels($argv[0]) : $ob->all_labels;
+            if ($json) { print $js->encode($r) }
+            elsif (@argv) { print "Host $r->{mac}: " . render_label_words($r->{audit}, $r->{operator}) . "\n" }
+            else { print render_labels($r) }
         }
         elsif ($cmd eq 'forget') {
             return usage('forget needs one MAC') unless @argv == 1;
