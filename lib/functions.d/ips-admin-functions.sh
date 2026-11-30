@@ -25,6 +25,11 @@
 # The agent's paths (ctrl-exec defaults) and their persistent homes under /srv,
 # next to the dispatcher's (CTRL_EXEC_PERSIST_CONF/STATE).
 : "${CTRL_EXEC_AGENT:=ctrl-exec-agent}"
+# The privileged executor (ctrl-exec 0.14.9 tarball, built by install.sh --agent when the image has
+# gcc and libcap-dev) and the socket the agent hands runs to. With it the ips-admin profile is
+# applied; without it (an older image) the profiles are declared and not applied.
+: "${CTRL_EXEC_EXECUTOR:=ctrl-exec-executor}"
+: "${CTRL_EXEC_EXECUTOR_SOCKET:=/run/ctrl-exec-agent/exec.sock}"
 : "${CTRL_EXEC_IPS_AGENT_ETC:=/etc/ctrl-exec-agent}"
 : "${CTRL_EXEC_IPS_AGENT_STATE:=/var/lib/ctrl-exec-agent}"
 : "${CTRL_EXEC_PERSIST_AGENT_CONF:=/srv/ctrl-exec/agent-conf}"
@@ -47,6 +52,11 @@ IPS_ADMIN_RAW_SCRIPTS=(hps-bmc-credential hps-cluster-config-apply hps-workload-
 # The scripts whose stdout is secret (hps-tenant-login-issue prints a login): allowlisted
 # output=confidential, so ctrl-exec returns the output to the caller and never stores or logs it.
 IPS_ADMIN_CONFIDENTIAL_SCRIPTS=(hps-tenant-login-issue)
+
+# _ce_executor_present: the executor binary is installed (on PATH, or the given path).
+_ce_executor_present() {
+  command -v "$CTRL_EXEC_EXECUTOR" > /dev/null 2>&1
+}
 
 _ips_admin_dir() {
   printf '%s/ips-admin\n' "${HPS_SYSTEM_BASE:-${HPS_BASE:-/srv}/hps-system}"
@@ -102,8 +112,15 @@ ce_ips_agent_write_config() {
     printf 'bind = 127.0.0.1\n'
     printf 'allowed_ips = 127.0.0.1\n'
     printf 'script_dirs = %s\n' "$dir"
-    printf '# No executor in the IPS image: scripts run as the agent'"'"'s user (root,\n'
-    printf '# program:ctrl-exec-agent) and the profiles below are declared, not applied.\n'
+    if _ce_executor_present; then
+      printf '# The executor (program:ctrl-exec-executor) applies the profiles below: each script runs\n'
+      printf '# under its profile (run_as, no_new_privileges), and /etc/ctrl-exec-agent and\n'
+      printf '# /var/lib/ctrl-exec-agent are read-only to it. While it is set, async runs are refused.\n'
+      printf 'executor_socket = %s\n' "$CTRL_EXEC_EXECUTOR_SOCKET"
+    else
+      printf '# No executor in the IPS image: scripts run as the agent'"'"'s user (root,\n'
+      printf '# program:ctrl-exec-agent) and the profiles below are declared, not applied.\n'
+    fi
     printf '\n[profile default]\nrun_as = nobody\nno_new_privileges = yes\n'
     printf '\n[profile ips-admin]\nrun_as = root\nno_new_privileges = yes\n'
   } > "$etc/agent.conf.hps-tmp" || return 1
@@ -349,6 +366,11 @@ ce_ips_agent_bring_up() {
   local op="${HPS_SYSTEM_BASE:-${HPS_BASE:-/srv}/hps-system}/bin/hps-operator"
   if [[ -x "$op" ]]; then
     "$op" export > /dev/null 2>&1 || hps_log warn "ce_ips_agent: hps-operator export failed; operator credentials may be refused"
+  fi
+  if _ce_executor_present; then
+    hps_log info "ce_ips_agent: the executor is installed: the ips-admin profile is applied (program:ctrl-exec-executor)"
+  else
+    hps_log info "ce_ips_agent: no executor in this image: the ips-admin profile is declared, not applied"
   fi
   hps_log info "ce_ips_agent: ${name} ready (ips-admin on 127.0.0.1:${CTRL_EXEC_IPS_AGENT_PORT})"
   return 0

@@ -69,7 +69,7 @@ _rsyslog_own_condition() {
 # The programs whose lines are the audit trail (docs/LOGGING.md): every
 # ctrl-exec call and every operator call. They go to audit.log, from any
 # sender, and are not filed in the per-host or per-service day files.
-RSYSLOG_AUDIT_PROGRAMS=(ctrl-exec-api ctrl-exec-agent ctrl-exec-dispatcher hps-auth-hook ips-admin)
+RSYSLOG_AUDIT_PROGRAMS=(ctrl-exec-api ctrl-exec-agent ctrl-exec-executor ctrl-exec-dispatcher hps-auth-hook ips-admin)
 
 # Lines that cannot carry a marker yet (docs/LOGGING.md "Derived lines"):
 # "<name>|<rsyslog condition>|<priority>|<kind>|<state>". rsyslog writes each

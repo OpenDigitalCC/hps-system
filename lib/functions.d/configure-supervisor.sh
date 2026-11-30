@@ -415,8 +415,9 @@ EOF
 )" || return 3
 
   # --- ctrl-exec-agent (the IPS's own agent ips.<domain>: ips-admin) ---
-  # Root: the ips-admin tools act on the IPS's state as root, and the image
-  # has no executor to raise a profile (docs/OPERATOR.md). Reached only from
+  # Root: the ips-admin tools act on the IPS's state as root (an image with the
+  # executor applies the ips-admin profile, see program:ctrl-exec-executor;
+  # docs/OPERATOR.md). Reached only from
   # 127.0.0.1 (allowed_ips). A renewed certificate the agent staged is
   # promoted first, as the node OpenRC service does.
   _supervisor_append_once "program:ctrl-exec-agent" "$(cat <<EOF
@@ -433,6 +434,33 @@ stderr_logfile=syslog
 environment=$(_get_hps_environment)
 EOF
 )" || return 3
+
+  # --- ctrl-exec-executor (the privileged half of the IPS's own agent) ---
+  # Only when the image carries the executor (ctrl-exec 0.14.9 built by install.sh --agent;
+  # ce_ips_agent_write_config then sets executor_socket in agent.conf, and the agent hands every
+  # run to it so the ips-admin profile is applied). Started first (priority): while
+  # executor_socket is set and the executor is not running, every run fails (closed). Root: it
+  # drops to each script's profile itself. The peer it serves is the agent's user, root. An older
+  # image has no executor and no program is written.
+  if declare -f _ce_executor_present > /dev/null 2>&1 && _ce_executor_present; then
+    local ce_etc="${CTRL_EXEC_IPS_AGENT_ETC:-/etc/ctrl-exec-agent}"
+    local ce_sock="${CTRL_EXEC_EXECUTOR_SOCKET:-/run/ctrl-exec-agent/exec.sock}"
+    _supervisor_append_once "program:ctrl-exec-executor" "$(cat <<EOF
+[program:ctrl-exec-executor]
+command=/bin/bash -c 'install -d -m 0755 ${ce_sock%/*} && exec ${CTRL_EXEC_EXECUTOR:-ctrl-exec-executor} serve ${ce_sock} ${ce_etc}/agent.conf ${ce_etc}/scripts.conf root'
+priority=50
+autostart=true
+autorestart=true
+startsecs=2
+startretries=3
+stopsignal=TERM
+user=root
+stdout_logfile=syslog
+stderr_logfile=syslog
+environment=$(_get_hps_environment)
+EOF
+)" || return 3
+  fi
 
   # --- OpenSVC agent ---
   install_opensvc_foreground_wrapper

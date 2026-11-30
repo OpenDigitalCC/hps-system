@@ -25,6 +25,14 @@ the reason and a tenant define fails with the generic line; there is no fall bac
 and `list` print the address of each copy (`copies`). An existing export of the leg's iqn on another address is refused.
 See docs/TENANTS.md "Placement".
 
+## The boot server uses the ctrl-exec executor when the image has it (2026-11-30)
+
+hps-container's image gains `gcc`, `libc6-dev` and `libcap-dev`, so `install.sh --agent` of the ctrl-exec 0.14.9 tarball
+builds `ctrl-exec-executor`. HPS now uses it when the binary exists and changes nothing when it does not: `agent.conf`
+gets `executor_socket`, supervisord runs `program:ctrl-exec-executor` (started before the agent), its log lines are audit
+lines, and bring-up logs whether the `ips-admin` profile is applied. Unproven until a rebuilt image runs on a real boot
+server. See docs/OPERATOR.md "The local agent" and "Gaps".
+
 ## Tenant logins through the operator API (2026-11-30)
 
 A full operator can issue, list and revoke logins that are bound to a tenant through the operator API, so a nested boot

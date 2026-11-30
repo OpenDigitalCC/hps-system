@@ -61,11 +61,33 @@ At every IPS start with a configured cluster (`scripts/run-hps.sh`, step 4c,
 5. `hps-operator export` restores the auth hook's credential digests from the
    keysafe.
 
-No profile is applied: the IPS image has no executor, so the agent runs the
-scripts as its own user, root (the tools act on the IPS's state as root, as
-they do from a root shell in the container). The `ips-admin` profile
-(`run_as = root`, `no_new_privileges`) is declared for an image that builds the
-executor.
+The `ips-admin` profile (`run_as = root`, `no_new_privileges`) is applied only
+when the image carries the ctrl-exec executor. The executor is built by
+`install.sh --agent` from the 0.14.9 tarball when `gcc`, `libc6-dev` and
+`libcap-dev` are in the image (hps-container's Dockerfile has them since
+2026-11-30). In a container where systemd is not PID 1 `install.sh` installs no
+unit and enables nothing; it only compiles `/usr/local/sbin/ctrl-exec-executor`.
+HPS does the rest, at every start, only when that binary exists:
+
+- `agent.conf` gets `executor_socket = /run/ctrl-exec-agent/exec.sock`
+  (`ce_ips_agent_write_config`); the agent then hands every synchronous run to the
+  executor. Async runs are refused while it is set (HPS makes none to this
+  agent).
+- supervisord runs `program:ctrl-exec-executor` (`ctrl-exec-executor serve
+  <socket> agent.conf scripts.conf root`, root, priority 50 so it starts before
+  the agent; `root` is the agent's user, the one peer the socket accepts). Its
+  log lines are audit lines (tag `ctrl-exec-executor`).
+- each script then runs under the profile: as root, no new privileges, a private
+  mount namespace in which `/etc/ctrl-exec-agent` and `/var/lib/ctrl-exec-agent`
+  are read-only, and only `PATH`, `HOME`, `USER`, `LOGNAME` and
+  `ENVEXEC_CALLER_NAME` in its environment (`ips-admin-exec` already reads the
+  HPS paths from `hps.conf`).
+
+An image without the executor is written as before: no `executor_socket`, no
+program, the profile declared and not applied, and bring-up logs which of the two
+it is. The container must be able to create a mount namespace (the HPS container
+runs `privileged`); if it cannot, every run fails closed with a message naming
+the executor.
 
 ## The `ips-admin` scripts
 
@@ -607,7 +629,19 @@ dispatcher is a CLI and a one-shot per call.
 
 ## Gaps
 
-- Without an executor in the image the `ips-admin` profile is not applied.
+- Without an executor in the image the `ips-admin` profile is not applied. The
+  image of 2026-11-30 and later (gcc, libc6-dev, libcap-dev) builds it when the
+  agent is installed or upgraded from a 0.14.9 tarball, and HPS then enables it
+  (see "The local agent"). A container created from the new image has no ctrl-exec
+  yet, so its first start installs the agent from the tarball and builds the
+  executor. A container that is only restarted keeps the agent it has, without an
+  executor; bring-up reinstalls the agent only when the tarball is newer than the
+  installed one, so run the tarball's `install.sh --agent` once in such a container
+  (the build needs gcc, so the container must be recreated from the new image
+  first).
+  Not yet proven on a real boot server: that the executor can create its mount
+  namespace in that container, and that every ips-admin tool runs under the
+  profile.
 - A call to the IPS's agent waits at most `ips_admin_read_timeout` (900 s by
   default, at most 3600). A tool run longer than that carries on on the IPS,
   but its output does not reach the operator; the `ips-admin end` line in the

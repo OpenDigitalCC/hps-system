@@ -36,7 +36,7 @@ columns: Kind of line | Examples | File
 widths: 3cm | 7cm | 5cm
 bold: 1
 ---
-Audit | ctrl-exec-api, ctrl-exec-agent and ctrl-exec-dispatcher lines (ACTION=, REQID=, RTT=); hps-auth-hook OPERATOR, ALLOW and DENY lines; ips-admin run and end lines | audit.log only
+Audit | ctrl-exec-api, ctrl-exec-agent, ctrl-exec-executor and ctrl-exec-dispatcher lines (ACTION=, REQID=, RTT=); hps-auth-hook OPERATOR, ALLOW and DENY lines; ips-admin run and end lines | audit.log only
 Metric | hps-monitor host=, check= and tick lines | metrics.log, and the day file ips/hps/<date>.log
 Event | a marker line (HPS-EVENT or HPS-ALERT) of an IPS program, and the derived lines below | events.log, and the day file of its program
 Debug and the rest | hps_log function chatter, dnsmasq, lighttpd access lines, OpenSVC, kernel and systemd lines, console captures, node syslog | the day files ips/<date>.log, ips/<program>/<date>.log and <ip>/<date>.log

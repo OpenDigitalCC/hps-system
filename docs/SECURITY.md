@@ -289,8 +289,10 @@ the intended verification companion once the platform runs end to end.
 
 ## Open hardening items (tracked)
 
-- ctrl-exec privileged executor adoption for per-script sandboxing (the IPS's
-  own agent runs the `ips-admin` scripts as root without one).
+- ctrl-exec privileged executor adoption for per-script sandboxing: the IPS's
+  own agent runs the `ips-admin` scripts under the executor when the image has
+  it (`docs/OPERATOR.md` "The local agent"), and as root without one on an older
+  image. Proof on a real boot server is outstanding.
 - gpg signature coverage for all downloaded artefacts.
 - a second enrolment factor (an HMAC pairing ticket from `HPS::Keysafe`) on ctrl-exec pairing.
 - audit-log completeness review.
