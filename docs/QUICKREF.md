@@ -421,11 +421,14 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   cannot be read is named, the total's limits are left out and the exit status is 1
   (`docs/WORKLOADS.md` "Capacity", `docs/TENANTS.md`).
 
-`hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--segments N] [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy)`
+`hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--segments N] [--host H [--host H ...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy)`
 : Sets the tenant's allocation (the cluster key `tenant_allocation_<tenant>`), held by
   `hps-workload define` and `set --tenant`. two `--disk-host` options mirror every disk the tenant defines across the two
   storage hosts (the guest sees one mirrored disk; a disk host equal to `--host` is a local leg, any other a remote leg HPS makes);
-  `--single-copy` says one copy only; neither, or both, is refused;
+  `--single-copy` says one copy only; neither, or both, is refused; several `--host` options name several compute hosts and HPS chooses
+  among them at each tenant define (the host with the fewest of the tenant's machines, then the most free memory, then by name; a
+  definition may carry `apart_from`, a list of the tenant's own workloads to keep off); every disk host is then a storage host that is none of them,
+  and `--single-copy` alone is refused;
   an older allocation with neither refuses a tenant define. Mirrored disks count every leg, so double. `show <tenant>`, `list` and `unset <tenant>`
   (refused while the tenant owns a workload or a segment). `--segments N` is how many segments the tenant may make itself (default 0);
   `show` flags a listed network the layout no longer has. An operator's tool: no tenant credential

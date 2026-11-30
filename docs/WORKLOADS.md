@@ -34,6 +34,7 @@ Checked before any node call; a refusal exits 3 and names the field:
 | `name` (workload, VM, disk, net) | `^[a-z][a-z0-9-]{0,31}$`; the workload name equals the file name; VM names are unique |
 | `project` | non-empty string |
 | `tenant` (workload, top level) | optional, a name of 1-32 of `a-z 0-9 -` starting with a letter, as a JSON string: the tenant that owns the workload (`docs/TENANTS.md`). A workload without the key belongs to no tenant. `null`, an empty string and any other type are refused. Changed later with `set --tenant`. See "The tenant label" |
+| `apart_from` (workload, top level) | optional, a non-empty list of workload names (each 1-32 of `a-z 0-9 -`, starting with a letter, no duplicate, not this workload): no VM of this workload goes on a compute host that carries a VM of a named workload. In a tenant's define HPS chooses the hosts so that it holds (`docs/TENANTS.md` "Several compute hosts"); in an operator's define `define` checks it against the host each VM names and refuses when that host carries a VM of a named workload (a name no stored definition has carries nothing and gets a note). Checked at define only; nothing looks at it again |
 | `class` (workload, top level) | optional, a whole number 1-4, default 3: the workload's class (1 core, 2 customer-facing, 3 ordinary, 4 batch and test), which decides what `drain` does with it. See "Workload classes" |
 | `flavour`, `egress` (top level) | optional: the kind of workload and the egress hosts it declares; see "Egress hosts". A declaration grants nothing |
 | `dns` (top level) | optional, a list of at most 4 patterns; `"*"` is the one supported: the IPS's DNS answers `<vm>.<domain>` and `*.<vm>.<domain>` with the VM's reserved address. See "DNS for a workload's names" |
@@ -914,7 +915,7 @@ The cluster's capacity and what the stored definitions commit of it, read-only: 
 guest memory (limit, committed, remaining) and the vcpus (guest CPUs, committed, ratio), per storage pool the size,
 what the workload disks commit and what remains, and per tenant its allocation and use. A workload counts once it is
 defined, created or not, running or not; every leg of a disk counts, so a mirrored 20G disk is 40 GiB. Each tenant is stated as
-`mirrored` (the hosts of its two copies), `single-copy` or `NOT CHOSEN` (text column DISKS; `placement` in `--json`). The limits
+`mirrored` (the hosts of its two copies), `single-copy` or `NOT CHOSEN` (text column DISKS; `placement` in `--json`). The compute hosts of an allocation are listed, comma-separated, in the column HOST (`allocation.hosts` in `--json`). The limits
 come from the nodes (`host-resources`, `storage-pool-inspect`); a host or pool that cannot be read is named as
 unreadable, the limits of the total are left out and the exit status is 1. `--json` is `{ok, errors, hosts: [{host,
 id, ok, workloads, mem_mib: {committed, limit, remaining}, vcpus: {committed, guest_cpus, ratio}}], pools: [{host,

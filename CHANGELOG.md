@@ -12,6 +12,25 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Placement across hosts: HPS chooses the host of a tenant's machine (2026-11-30)
+
+- **Added** several compute hosts in one allocation: `hps-tenant-admin set ... --host A --host B`. The allocation stores the list `hosts`; one
+  stored with the scalar `host` reads as a list of one and is not rewritten (`HPS::Allocation::hosts`). With several hosts every disk host is a
+  storage host that is none of them, `--single-copy` alone is refused, and the placement and storage-network checks pass for every compute
+  host. `show`, `list` and `hps-workload capacity` show the list.
+- **Added** the choice of host at `hps-tenant define` (`HPS::Placement`). The candidates are the allocation's hosts that are in the registry,
+  paired, not powered off, not draining and with memory room by the room check. The order is the fewest VMs of the tenant, then the most memory
+  left, then the host name; a workload of several VMs places each in turn. The host is written into the stored definition as `compute_host`
+  and never moved. With one host nothing is chosen and the outcome is as before. An operator's define names its host.
+- **Added** the workload key `apart_from`, a list of the tenant's own workload names: no VM of the workload goes on a host that carries a VM of
+  a named one. A tenant define that cannot honour it is refused; an unknown or foreign name gives the uniform `no workload <n> of tenant <t>` line;
+  an operator's define is checked against the host it names. It is checked at define only. It is on the tenant allow list and `show-definition`
+  shows it.
+- **Changed** `hps-tenant define` holds the define lock from the choice of host to the write, so two defines cannot both take the last room.
+- A tenant with no candidate is told `no room for the machine now; the HPS operator has the detail` or `the machine cannot be kept apart from
+  <names> now; the HPS operator has the detail`; the detail of each host is one log event with the acting user. No `hps-tenant` verb names a host.
+  Docs: `docs/TENANTS.md` ("Several compute hosts"), `docs/WORKLOADS.md`, `docs/FEATURES.md`, `docs/QUICKREF.md`.
+
 ## hps-node bundle-refresh: the bundle refresh for an operator (2026-11-30)
 
 - **Added** `hps-node bundle-refresh <host> [--wait SECONDS] [--json]`. It calls the node action `bundle-refresh` (no arguments), which

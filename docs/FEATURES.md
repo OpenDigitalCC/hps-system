@@ -468,6 +468,14 @@ Status: partial. One zvol per guest disk, exported over iSCSI to one initiator b
 name; there is no CHAP and no key per tenant. See
 [Workloads](WORKLOADS.md).
 
+### Placement across hosts
+
+Status: partial. A tenant's allocation may name several compute hosts and HPS chooses the host of each machine when the tenant defines it:
+the host with the fewest of the tenant's machines, then the most free memory, then by name, among the hosts that are paired, not powered
+off, not draining and with room; an `apart_from` list keeps a machine off the hosts of named workloads of the same tenant. The choice is made
+once. Nothing moves a machine afterwards, and restart on another host and migration are not built. See
+[Several compute hosts](TENANTS.md#several-compute-hosts).
+
 ### Quotas
 
 Status: partial. CPU, memory and disk I/O limits per guest; a disk's throughput

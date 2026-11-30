@@ -91,7 +91,7 @@ Containers
 | Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the disk hosts the allocation names: two copies (a local leg on a disk host that is the compute host, a remote leg on any other) or one when the operator chose single copy |
 | The remote legs of a mirrored disk | Built: `create` makes the zvol on each remote disk host and exports it to the compute host, `destroy` removes both; no operator step |
 | Segment verbs | Built: `hps-segment create|remove|list|show` for the operator, `hps-tenant <tenant> segment create|remove|list` for a tenant. HPS supplies the bare network; addresses, DHCP and every other network service on it are the tenant's |
-| A scheduler | Not built. A tenant's workloads go to the one compute host its allocation names |
+| Placement across hosts | Built: an allocation may name several compute hosts, and HPS chooses the host of each machine at the tenant's define (the host with the fewest of the tenant's machines, then the most free memory, then the name), keeping apart from the workloads the definition names in `apart_from`. The choice is made once; nothing moves a machine afterwards ("Placement") |
 
 ## The owner label
 
@@ -244,17 +244,18 @@ operator with `hps-tenant-admin` (an operator's tool; no tenant credential can r
 it):
 
 ```
-hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
+hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H [--host H ...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
 hps-tenant-admin show <tenant> [--json]
 hps-tenant-admin list [--json]
 hps-tenant-admin unset <tenant>
 ```
 
 It is the cluster key `tenant_allocation_<tenant>`, plain JSON (`docs/REGISTRY-KEYS.md`):
-`mem_mib`, `vcpus`, `disk_gib`, `workloads`, `segments` (how many segments the tenant may make itself, 0 when not given), `nets`, `host` (optional), `disk_hosts` and
-`single_copy` (optional, see "Placement"), `set_at`, `set_by`. `set` replaces the whole allocation and needs every figure and at least
+`mem_mib`, `vcpus`, `disk_gib`, `workloads`, `segments` (how many segments the tenant may make itself, 0 when not given), `nets`, `hosts` (optional: the compute hosts, a list of one or more), `disk_hosts` and
+`single_copy` (optional, see "Placement"), `set_at`, `set_by`. An allocation stored with the older scalar `host` reads as `hosts` with that one host;
+nothing rewrites it. `set` replaces the whole allocation and needs every figure and at least
 one `--net`; the nets must be in the cluster's `network_layout` and not a fabric
-(emulated switch) network. `--host` must be a host the registry knows. `set` also needs
+(emulated switch) network. Each `--host` must be a host the registry knows, and the hosts are distinct (by name or MAC). `show`, `list` and `hps-workload capacity` show the list. `set` also needs
 two `--disk-host` options or `--single-copy` (with at most one `--disk-host`), and refuses any other combination
 ("Placement"). `unset` is
 refused (exit 3) while the tenant owns a workload, by a stored definition or a
@@ -416,12 +417,13 @@ it (`vms[0].priority is not available to a tenant`).
 
 | Level | Allowed | Refused, and why |
 | --- | --- | --- |
-| Workload | `name` (the workload's name), `project`, `access`, `vms`, `flavour`, `egress`, `tenant` | `class` (what happens to the workload when its host goes down: HPS's choice, default 3), `dns` (publishes the VM's name and a wildcard in the cluster's DNS, a name shared with every tenant), and any other field |
+| Workload | `name` (the workload's name), `project`, `access`, `vms`, `flavour`, `egress`, `tenant`, `apart_from` | `class` (what happens to the workload when its host goes down: HPS's choice, default 3), `dns` (publishes the VM's name and a wildcard in the cluster's DNS, a name shared with every tenant), and any other field |
 | `tenant` | absent, or the caller's own tenant; the tool sets it | any other value |
+| `apart_from` | absent, or a non-empty list of the tenant's own workload names; HPS keeps every VM of this workload off the hosts that carry a VM of a named one ("Several compute hosts") | an empty list, a duplicate, the workload itself, a bad name; a name that is not the tenant's workload gives the one refusal line |
 | `project` | a label of `A-Z a-z 0-9 . _ -`, up to 64; the tenant's name when absent | other text |
 | `access` | `ssh_keys`, `console`: act only inside the tenant's own machine (the guest's seed) | any other field |
 | `flavour`, `egress` | declarations the operator acts on: `lab/egress-allow` grants only hosts the owner approved for the flavour | - |
-| VM | `name`, `memory_mib`, `vcpus`, `image`, `disks`, `nets`, `hardware`, `seed`, `cpu_max_pct`, `boot` ("disk" only) | `priority`, `provides_network` (start order and autostart), `compute_host`, `boot_server`, `boot_nic` and `boot: network` (a netboot VM is a cluster node), `cpu_weight` and `io_weight` (shares against other tenants), `mem_hard_limit_mib` (memory beyond the counted figure), and any other field |
+| VM | `name`, `memory_mib`, `vcpus`, `image`, `disks`, `nets`, `hardware`, `seed`, `cpu_max_pct`, `boot` ("disk" only) | `priority`, `provides_network` (start order and autostart), `compute_host` (HPS chooses it), `boot_server`, `boot_nic` and `boot: network` (a netboot VM is a cluster node), `cpu_weight` and `io_weight` (shares against other tenants), `mem_hard_limit_mib` (memory beyond the counted figure), and any other field |
 | `image` | a name the boot server holds (`hps-workload images`) | any other, by the existing check |
 | `hardware` | `disk_bus`, `smbios`: what the guest sees | any other field |
 | `seed` | the cloud-init documents: the guest's own text | - |
@@ -437,11 +439,11 @@ an allocation.
 ### Placement
 
 A disk-boot VM's definition needs the host of its disk legs (or `compute_host`): the
-definition has no other place to say where a VM goes, and there is no scheduler. The
-smallest rule: the allocation names the compute host (`--host`), set by the operator, and the
-disk hosts (`--disk-host`), and the tool writes each of the tenant's disks with the legs they give.
-A tenant never names a host, a pool or a leg. An allocation with no `host` cannot be used to
-define through the credential (the text says so).
+definition has no other place to say where a VM goes. The allocation names the compute host or
+hosts (`--host`, set by the operator) and the disk hosts (`--disk-host`), and the tool writes each of
+the tenant's disks with the legs they give and each VM with its host. With one compute host that host is
+used. With several, HPS chooses one for each VM at define ("Several compute hosts"). A tenant never names a host, a pool or a leg. An
+allocation with no `host` cannot be used to define through the credential (the text says so).
 
 The mirror is at the hypervisor, so HPS gives the tenant's machine a disk that is already
 mirrored: the tenant does not ask for a mirror and does not build one, and the guest sees one
@@ -449,7 +451,7 @@ ordinary disk. The operator says where the copies go, once, on the allocation:
 
 - Two `--disk-host` options, `--disk-host A --disk-host B`, mirror every disk of the tenant's workloads across
   the two hosts. One `--disk-host` is one copy and needs `--single-copy`; `--single-copy` alone puts the one
-  copy on the compute host. Two disk hosts with `--single-copy`, a disk host given twice (by name or MAC),
+  copy on the compute host (a single compute host; "Several compute hosts"). Two disk hosts with `--single-copy`, a disk host given twice (by name or MAC),
   more than two, and disk hosts without `--host` are refused, and so is `set` with neither disk hosts nor
   `--single-copy` (all exit 3).
 - A disk host that is the compute host holds its copy as a local zvol in its pool
@@ -534,11 +536,83 @@ the allocation follows the stored definitions, so it does not change for workloa
 they are.
 
 `show-definition` prints the stored definition through the same allow list, without legs,
-limits, host or any field the tenant may not set, so what it prints can be sent back.
+limits, host or any field the tenant may not set, so what it prints can be sent back. It shows `apart_from`.
 
 `destroy` removes the tenant's own workload and its disks through `hps-workload destroy`.
 It keeps the definition, which still counts against the allocation, unless `--forget`; for a
 definition that was never created `destroy --forget` removes it.
+
+### Several compute hosts
+
+An allocation may name several compute hosts (`--host A --host B ...`, at most 16, each in the registry and all
+different). Rules for the allocation, checked by `set` and at each tenant define:
+
+- Every disk host is a storage host that is none of the compute hosts, so every copy of every disk is a remote leg. A disk
+  host that is also a compute host is refused. A mirror across two storage hosts is the working shape.
+- `--single-copy` alone means one copy on the compute host, which several hosts cannot say, so it is refused with a plain message.
+  A single remote copy is refused as it is for a thin compute host.
+- The placement and storage-network checks pass for every compute host: each has an address on the storage network, and each
+  can log in to the disk hosts.
+
+With one compute host everything is as before, including a local leg on a disk host that is the compute host.
+
+#### The choice
+
+At `hps-tenant define` HPS chooses the compute host of every VM and writes it into the stored definition (`compute_host`), as it
+does for a thin host today. The choice is made once. Nothing moves a machine afterwards, and restart on another host and
+migration are separate work. An operator's own `define` names its host and is not placed.
+
+A host is a candidate for a VM when it is one of the allocation's hosts and:
+
+- it is in the registry;
+- it is paired (host key `ctrl_exec_paired_at`);
+- it is not marked powered off (`powered_off_at`);
+- it is not draining (`drain`);
+- its memory has room for the VM by the rule of the room check (the node's guest memory limit minus what the other stored
+  definitions commit there). A host whose limit cannot be read is passed over.
+
+The candidates are put in this order, and the first is chosen:
+
+1. the host with the fewest VMs of this tenant (counted from the stored definitions, as `hps-workload capacity` counts them);
+2. the host with the most memory left (its limit minus what the stored definitions commit);
+3. the host name.
+
+A workload with several VMs places each in turn by the same rule, counting the VMs placed in the same define. The choice
+and the write of the definition happen under the define lock, so two defines cannot both take the last room.
+
+#### `apart_from`
+
+A definition may carry `apart_from`, a non-empty list of the tenant's own workload names (valid workload names, no duplicates, not
+the workload itself). A host that carries a VM of a named workload is not a candidate for any VM of this workload. Each name must be a workload
+of the same tenant; any other name (another tenant's, nobody's, missing) gives the one refusal line
+`hps-tenant: no workload <n> of tenant <t>` (exit 3). The key is kept in the stored definition and `show-definition` shows it.
+
+In an operator's definition the key is accepted and checked against the host the operator named: the define is refused when a VM's
+host carries a VM of a named workload. A name that no stored definition has carries nothing and gets a note.
+
+`apart_from` is checked at define only. A later define of a named workload, a change of the allocation or a restart does not look at it again.
+With one compute host in the allocation only `apart_from` is applied (the host is the one the allocation names).
+
+#### When no host will do
+
+When no candidate is left, the define is refused (exit 3) and nothing is stored. The tenant is told one of two lines and nothing of hosts:
+
+- `no room for the machine now; the HPS operator has the detail`
+- `the machine cannot be kept apart from <names> now; the HPS operator has the detail` (when `apart_from` took the last candidates; the
+  names are the tenant's own)
+
+The operator has the detail of each host (not paired, powered off, draining, the memory figures, the unreadable limit, the workload
+it carries) in the log as one event line with the acting user. When every limit is unreadable the define fails with the generic line, as the
+room check of a tenant define does. A placement that was made is logged too (`placed <vm> on <host> for tenant <t>`).
+
+#### What a tenant sees of hosts
+
+`hps-tenant` names no compute host, storage host, MAC, portal address, pool or disk target in any verb: `list`, `status`, `show-definition`,
+`define` (and `--dry-run` and `--json`), `create`, `start`, `stop`, `restart`, `destroy` and the refusals print a workload's names, states,
+the tenant's own addresses and generic lines. The compute host is in the stored definition and in the operator's views only
+(`hps-workload`, `hps-tenant-admin`, the log).
+
+Virtual CPUs stay a reported ratio (`hps-workload capacity`); the choice makes no vCPU refusal.
 
 ## Setting one up
 
