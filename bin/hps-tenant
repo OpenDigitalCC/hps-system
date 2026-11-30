@@ -16,7 +16,9 @@
 # HPS::Workload define, with the definition held to an allow list
 # (HPS::Workload::Tenant) and to the tenant's allocation (HPS::Capacity); the
 # definition arrives on stdin (ips-admin/hps-tenant-define). Nothing else is open:
-# no set, no grow-disk, no drain or any other verb. What the tool prints is limited to
+# no set, no grow-disk, no drain or any other verb. The one addition is `segment` (create, remove, list): the tenant's own
+# VXLAN networks, within the segments figure of its allocation (HPS::Segment; a segment of another tenant, a hand-written
+# network and a name that does not exist are refused with one line, like a workload). What the tool prints is limited to
 # the tenant's own machines: names, states, addresses, utilisation. No host, no
 # storage, no other tenant, and none of hps-workload's own text.
 #
@@ -36,13 +38,16 @@ use HPS::Keysafe;
 use HPS::Workload;
 use HPS::Workload::List;
 use HPS::Workload::Tenant;
+use HPS::Segment;
+use HPS::Allocation;
+use HPS::Vxlan;
 
 # 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
 my %EXIT = (failed => 1, usage => 2, refused => 3);
-my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define);
+my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment);
 # The options each verb takes.
 my %OPTS = (list => [qw(json)], status => [qw(json)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
-    create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)]);
+    create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)], segment => [qw(json)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 
 sub usage {
@@ -59,13 +64,20 @@ Usage:
   hps-tenant <tenant> destroy <workload> [--forget] [--json]
   hps-tenant <tenant> show-definition <workload>
   hps-tenant <tenant> define <workload> [--replace] [--dry-run] [--json]   (the JSON definition on stdin)
+  hps-tenant <tenant> segment create <name> [--json]
+  hps-tenant <tenant> segment remove <name> [--json]
+  hps-tenant <tenant> segment list [--json]
 Acts only on workloads whose tenant is exactly <tenant>. A workload of another tenant, of no
 tenant, or that does not exist is refused the same way (exit 3). restart is stop, then start.
 --force (stop, restart) powers the machine off at once when it does not shut down in its time;
 restart --force forces its stop half.
 define of a name that exists and is not the tenant's: "the name <n> is not available" (exit 3).
 destroy keeps the definition unless --forget; a definition that counts against the allocation
-is removed with destroy --forget. Exit: 0 ok, 1 failed or not done, 2 usage, 3 refused.
+is removed with destroy --forget.
+segment create makes a VXLAN network named <tenant>-<name> (a bare network: addresses and DHCP on it are the
+tenant's own), as many as the allocation allows; remove takes the short or the full name and is refused while a
+workload names the segment. A segment that is not the tenant's, or does not exist, is refused the same way (exit 3).
+Exit: 0 ok, 1 failed or not done, 2 usage, 3 refused, 4 segment made or removed but not yet built or cleaned on some hosts.
 USAGE
     return $EXIT{usage};
 }
@@ -319,6 +331,67 @@ sub verb_show_definition {
 }
 
 # define: the definition on stdin, held to the allow list and the allocation.
+# segment create|remove|list: the tenant's own VXLAN segments (HPS::Segment). The caller is already the tenant
+# (the auth hook); every segment is checked against the tenant label in the layout. A message that would
+# tell a tenant something of the cluster is the one line "the HPS operator has the detail".
+sub plain_logger {
+    my ($level, $msg) = @_;
+    return if $ENV{HPS_WORKLOAD_NO_SYSLOG};
+    eval {
+        local $SIG{__WARN__} = sub { };
+        system('logger', '-t', 'hps', '-p', "local0.$level", "hps-tenant: $msg");
+    };
+    return;
+}
+
+sub verb_segment {
+    my ($tenant, $sub, $typed, $json) = @_;
+    my $seg = HPS::Segment->new(logger => \&plain_logger);
+    if ($sub eq 'list') {
+        my $rows = $seg->list(tenant => $tenant);
+        my $alloc = HPS::Allocation::get($seg->registry, $seg->registry->active_cluster, $tenant);
+        my $limit = $alloc ? $alloc->{segments} : 0;
+        if ($json) {
+            emit_json({ tenant => $tenant, segments => [ map { +{ name => $_->{name}, workloads => $_->{workloads} } } @$rows ],
+                used => scalar(@$rows), limit => $limit + 0 });
+            return 0;
+        }
+        print "segments: " . scalar(@$rows) . " of $limit\n";
+        return 0 unless @$rows;
+        my @r = ([ qw(NAME WORKLOADS) ], map { [ $_->{name}, $_->{workloads} ] } @$rows);
+        my @w = map { my $c = $_; (sort { $b <=> $a } map { length $_->[$c] } @r)[0] } 0 .. 1;
+        print join('', map { my $x = $_; (join('  ', map { sprintf('%-*s', $w[$_], $x->[$_]) } 0 .. 1) =~ s/\s+\z//r) . "\n" } @r);
+        return 0;
+    }
+    my $r = eval {
+        $sub eq 'create' ? $seg->create(name => $typed, tenant => $tenant, as_tenant => 1) : $seg->remove(name => $typed, as_tenant => $tenant);
+    };
+    unless ($r) {
+        my $e = $@;
+        my ($kind, $msg) = ref $e && $e->can('kind') ? ($e->kind, $e->message) : ('failed', "$e");
+        if ($kind eq 'notfound') {    # the one refusal: not a segment of this tenant (another's, a hand-written network, none)
+            print STDERR "hps-tenant: $msg\n";
+            return $EXIT{refused};
+        }
+        quiet_logger($kind eq 'failed' ? 'err' : 'notice', "segment $sub " . safe($typed) . ($kind eq 'failed' ? ' failed' : ' not accepted') . " for tenant $tenant: " . tidy($msg));
+        if ($kind eq 'failed') {
+            print STDERR 'hps-tenant: segment ' . $sub . ' ' . safe($typed) . ": failed; the HPS operator has the detail\n";
+            return $EXIT{failed};
+        }
+        print STDERR 'hps-tenant: segment ' . $sub . ' ' . safe($typed) . ': ' . tidy($msg) . "\n";
+        return $kind eq 'usage' ? $EXIT{usage} : $EXIT{refused};
+    }
+    my $left = $sub eq 'create' ? $r->{not_built} : $r->{not_cleaned};
+    if ($json) {
+        emit_json({ segment => $r->{name}, tenant => $tenant, verb => "segment $sub", ok => JSON::PP::true, pending_hosts => $left });
+    }
+    else {
+        print "segment $sub ok: $r->{name}\n";
+        print "  $left host(s) not " . ($sub eq 'create' ? 'built' : 'cleaned') . " yet; the HPS operator has the detail\n" if $left;
+    }
+    return $left ? 4 : 0;
+}
+
 sub verb_define {
     my ($wl, $tenant, $name, $o) = @_;
     my $own = owned($wl, $tenant, $name);
@@ -396,7 +469,13 @@ sub main {
     for my $opt (sort keys %o) {
         return usage("--$opt is not for $verb") unless grep { $_ eq $opt } @{ $OPTS{$verb} };
     }
-    if ($verb eq 'list') {
+    if ($verb eq 'segment') {
+        my $sub = shift @rest;
+        return usage('segment needs create, remove or list') unless defined $sub && $sub =~ /\A(?:create|remove|list)\z/;
+        return usage($sub eq 'list' ? 'segment list takes no name' : "segment $sub needs one name") unless @rest == ($sub eq 'list' ? 0 : 1);
+        @rest = ($sub, @rest);
+    }
+    elsif ($verb eq 'list') {
         return usage('list takes no workload') if @rest;
     }
     else {
@@ -407,6 +486,7 @@ sub main {
     my $rc = eval {
         my $wl = HPS::Workload->new(logger => \&quiet_logger);
         return verb_list($wl, $tenant, $json) if $verb eq 'list';
+        return verb_segment($tenant, $rest[0], $rest[1], $json) if $verb eq 'segment';
         my $name = $rest[0];
         return verb_define($wl, $tenant, $name, \%o) if $verb eq 'define';
         return verb_lifecycle($wl, $tenant, $verb, $name, \%o) if $verb eq 'create' || $verb eq 'destroy';
