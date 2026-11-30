@@ -27,18 +27,21 @@ teardown() {
 }
 
 shim() {
+  # shellcheck disable=SC2016  # $* is for the shim to expand
   printf '#!/bin/bash\necho "$*" >> "%s/labels.calls"\nexit %s\n' "$TEST_DIR" "$1" > "$SHIM"
   chmod +x "$SHIM"
 }
 
 @test "an audit that is stored runs hps-audit-labels for the host, after the audit is there" {
+  # shellcheck disable=SC2016  # $* is for the shim to expand
   printf '#!/bin/bash\n[ -f "%s/hosts/525400aabb01/audit" ] || exit 9\necho "$*" >> "%s/labels.calls"\n' "$TEST_DIR" "$TEST_DIR" > "$SHIM"
   chmod +x "$SHIM"
   run host_audit_intake "$MAC" < "$GOOD"
   [ "$status" -eq 0 ]
   [[ "$output" == *"ok" ]]
   [ "$(cat "$TEST_DIR/labels.calls")" = "$MAC" ]
-  ! grep -q "labels of the audit could not be derived" "$TEST_DIR/hps.log"
+  run grep -q "labels of the audit could not be derived" "$TEST_DIR/hps.log"
+  [ "$status" -ne 0 ]
 }
 
 @test "a failing hps-audit-labels is logged and does not refuse the audit" {
