@@ -12,6 +12,22 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The carry-in also carries ctrl-exec (2026-11-30)
+
+`hps-node carry-in <cnh>` now carries the ctrl-exec release this boot server serves along with the hps-system tree, so
+the inner boot server on a container host upgrades its ctrl-exec itself at the restart the carry-in already does (its
+bring-up installs a served `ctrl-exec-latest.tar.gz` newer than what it holds, and never downgrades). The code-only
+manifest (`hps-cnh-publish --code-only --with-ctrl-exec`) lists the tree and `packages/ctrl-exec/ctrl-exec-latest.tar.gz`
+under the same name and with the same entry a full publish gives it (the file the `latest` link names, a regular file on
+the container host); the api-plugins `.deb` is not carried, since bring-up does not use it to upgrade. It is on by default
+in the verb; `--no-ctrl-exec` carries the tree alone, and the publish tool's option is off unless given. Nothing else on the
+container host's disk is touched (extended byte-for-byte test); a tarball the container host already holds is not fetched.
+The result names the version carried (read from the tarball) and, after the restart and the answer, the version the
+running container reports (`cnh-ips-show` now asks it `ctrl-exec-dispatcher --version` through `podman exec`, read as data
+and validated as X.Y.Z): `upgraded=yes` only when both were read. A container host without that answer reports
+`ctrl_exec=unchecked` and nothing is claimed; a container that answers with an older version than carried fails the verb.
+The event lines now name who ran it from the caller name ctrl-exec gives (`HPS::Event::acting_user`), for the record only.
+
 ## A tenant's remote legs use the storage network (2026-11-30)
 
 The remote legs HPS makes for a tenant's mirrored disk were reached on the provisioning network: a managed leg

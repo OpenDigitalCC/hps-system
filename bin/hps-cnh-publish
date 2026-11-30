@@ -19,7 +19,7 @@ Usage:
                   [--starter OS/VERSION ...]
                   [--resources DIR] [--system DIR]
   hps-cnh-publish --source-only [--resources DIR] [--system DIR]
-  hps-cnh-publish --code-only [--resources DIR] [--system DIR]
+  hps-cnh-publish --code-only [--with-ctrl-exec] [--resources DIR] [--system DIR]
 Writes into <resources>/packages/cnh/ (served as http://<ips>/packages/cnh/):
   hps-system-<sha16>.tar.gz   the hps-system tree (default /srv/hps-system)
   manifest-<sha256>.json      the files a CNH copies into /var/lib/hps-ips:
@@ -47,6 +47,13 @@ pin, package, image or starter is named or needed). cnh-ips-bootstrap takes it a
 the one file and leaves every other file on the CNH's disk where it is (it never removes a file
 the manifest does not list). `latest` is not moved. Prints  MANIFEST <sha256> <url path> files=1
 like any publish. hps-node carry-in <cnh> is the operator verb that uses it.
+--with-ctrl-exec adds the ctrl-exec tarball this IPS serves (packages/ctrl-exec/ctrl-exec-latest.tar.gz)
+as the second file, listed under the name bring-up reads with the content of the file the `latest` link
+names, exactly as a full publish lists it (the api-plugins .deb is not carried: bring-up does not use it
+to upgrade). Its version is read from the tarball (top directory ctrl-exec-X.Y.Z, confirmed by its
+VERSION file); one that cannot be read is refused (3), a missing one is not found (4). A line
+CTRL-EXEC <version> <url path> sha256=<hex> bytes=<n> is printed before MANIFEST, which stays last,
+with files=2.
 Exit: 0 ok, 1 failed, 2 usage, 3 refused (a pin does not verify, a symlink),
 4 not found.
 USAGE
@@ -55,18 +62,23 @@ USAGE
 
 sub main {
     my @argv = @_;
-    my (@pins, @packages, @images, @starters, $resources, $system, $help, $source_only, $code_only);
+    my (@pins, @packages, @images, @starters, $resources, $system, $help, $source_only, $code_only, $with_ce);
     GetOptionsFromArray(\@argv, 'pin=s' => \@pins, 'package=s' => \@packages, 'image=s' => \@images, 'starter=s' => \@starters,
-        'resources=s' => \$resources, 'system=s' => \$system, 'source-only' => \$source_only, 'code-only' => \$code_only,
+        'resources=s' => \$resources, 'system=s' => \$system, 'source-only' => \$source_only, 'code-only' => \$code_only, 'with-ctrl-exec' => \$with_ce,
         'help|h' => \$help) or return usage();
     if ($help) { usage(); return 0 }
     return usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     return usage('--code-only and --source-only exclude each other') if $code_only && $source_only;
+    return usage('--with-ctrl-exec is an option of --code-only') if $with_ce && !$code_only;
     if ($code_only) {
         return usage('--code-only takes no --pin, --package, --image or --starter') if @pins || @packages || @images || @starters;
-        my $r = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->publish_code_only };
+        my $r = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->publish_code_only(with_ctrl_exec => $with_ce ? 1 : 0) };
         if ($r) {
             print "manifest: $r->{manifest}\n";
+            if ($r->{ctrl_exec}) {
+                my $c = $r->{ctrl_exec};
+                print "CTRL-EXEC $c->{version} $c->{entry}{url} sha256=$c->{entry}{sha256} bytes=$c->{entry}{size}\n";
+            }
             print "MANIFEST $r->{sha256} $r->{url} files=$r->{files}\n";
             return 0;
         }

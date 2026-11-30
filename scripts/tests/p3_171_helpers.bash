@@ -12,6 +12,7 @@
 #   www/<url path>       what curl serves for http://<host>/<url path>
 #   partial.<file name>  N: curl writes only the first N bytes, exits 18
 #   images               image names podman image exists accepts
+#   ctree, cever         what podman exec hps-ips answers for the tree hash / ctrl-exec-dispatcher --version
 #   ipaddr.<iface>       ip -j -4 addr show dev <iface> output
 #   fw                   the nixos-fw chain exists; fw-rules: inserted rules
 #   df                   "<avail> <size>" bytes df reports (absent: 100 GiB free of 200)
@@ -158,7 +159,15 @@ case "$1 ${2:-}" in
     printf 'Getting image source signatures\n%s\n' "${FAKE_LOADED:-Loaded image: localhost/hps-container:latest}" ;;
   "image exists") grep -qxF "$3" "$STATE/images" 2> /dev/null || exit 1 ;;
   # the carried tree as the running container sees it: $STATE/ctree (absent: the container does not answer)
-  "exec hps-ips") [[ -f "$STATE/ctree" ]] || exit 1; cat "$STATE/ctree" ;;
+  # the dispatcher's version as the running container reports it: $STATE/cever, verbatim (absent: the container does not answer)
+  "exec hps-ips")
+    if [[ "${3:-}" == ctrl-exec-dispatcher ]]; then
+      [[ -f "$STATE/cever" ]] || exit 1
+      cat "$STATE/cever"
+    else
+      [[ -f "$STATE/ctree" ]] || exit 1
+      cat "$STATE/ctree"
+    fi ;;
 esac
 exit 0
 SHIM

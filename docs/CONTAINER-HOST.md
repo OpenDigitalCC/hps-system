@@ -173,7 +173,7 @@ lighttpd already serves as `/packages/cnh/`:
 hps-cnh-publish --pin PIN [--pin PIN ...] [--package packages/REL ...]
                 [--image NAME ...] [--starter OS/VERSION ...]
                 [--resources DIR] [--system DIR]
-hps-cnh-publish --code-only [--resources DIR] [--system DIR]
+hps-cnh-publish --code-only [--with-ctrl-exec] [--resources DIR] [--system DIR]
 ```
 
 Each pin is verified with `HPS::Pins` first (a pin that does not verify, or one
@@ -267,7 +267,7 @@ server on the CNH, restarts that inner boot server on it and says what it checke
 on the outer IPS, open through the ips-admin gate:
 
 ```
-hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS]
+hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS]
                   [--image REF --iface NAME [--address A.B.C.D/N]]
 ```
 
@@ -275,7 +275,7 @@ hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS]
 the dispatcher, reads their result lines and refuses with the same exit codes; `hps-cnh-publish`
 only writes files and `hps-workload` is about guests.) The export to media and the import on an
 isolated host (the verb pair of plan step 18, with the container image and the bootstrap OS image in
-the manifest) is NOT built here. This verb moves nothing but the hps-system tree, and only to a CNH
+the manifest) is NOT built here. This verb moves nothing but the hps-system tree and the ctrl-exec release (below), and only to a CNH
 the outer IPS can call.
 
 ### What a code-only manifest holds
@@ -284,6 +284,26 @@ the outer IPS can call.
 and `manifest-<sha256>.json` whose `files` list holds exactly one entry, `hps-system.tar.gz`, and
 whose `source` is `{"hps_system_commit": "<40 hex or unknown>", "pins": [], "code_only": true}`.
 No pin, package, image or starter is named or needed (a publish with `--pin` still requires one).
+With `--with-ctrl-exec` (which `hps-node carry-in` always passes unless it is given `--no-ctrl-exec`)
+the list holds a second entry, `srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz`, and
+`source` gains `"ctrl_exec_version": "X.Y.Z"`; the tool prints `CTRL-EXEC <version> <url> sha256=<hex>
+bytes=<n>` before `MANIFEST`, which stays the last line, with `files=2`. Nothing else is added.
+
+How a full publish ships the ctrl-exec tarball, and what the code-only form does the same way: a
+manifest lists files, and on the outer IPS `ctrl-exec-latest.tar.gz` is a symlink to the versioned
+file. `package_entry` (the same function a full publish uses for its default `--package`) hashes the
+file the link names and lists it under the link's own name: `path` is
+`srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz`, `url` is
+`packages/ctrl-exec/ctrl-exec-latest.tar.gz`. On the CNH it is therefore a regular file with the
+release's content under the `latest` name, which is the name bring-up reads
+(`CTRL_EXEC_DISPATCHER_TARBALL`); no link is created on the far side and none is needed. A link to
+anything but a plain file beside it is refused, as for a full publish. The version is read from the
+tarball as `_ce_tarball_version` reads it (top directory `ctrl-exec-X.Y.Z/`, confirmed by the
+tarball's `VERSION` file) and never guessed from a file name; a tarball whose version cannot be read
+is refused (3), because bring-up would not upgrade from it either, and a missing one is not found (4).
+The api-plugins `.deb` is a default package of a full publish but is not carried here: bring-up
+installs it only when `ctrl-exec-cli` is absent (`ce_api_bring_up`), so a copy would change nothing
+on an inner boot server that already has the client.
 The schema is `hps-cnh-manifest/1`, so `cnh-ips-bootstrap` takes it as it is, with no change. The
 `latest` file is not moved: it names the newest full manifest.
 
@@ -292,7 +312,10 @@ or rewrites a file that is not an entry of the manifest it was given (the only d
 script are its own `.part` files, `hps-system.new`, and the old `hps-system.prev` when it makes a
 new one), so a code-only bootstrap keeps the pins, packages, images, starter sets, registry and keys
 on the CNH's disk exactly as they were. The one tree it replaces is `hps-system/` (the old one stays
-as `hps-system.prev`). `bootstrap/applied` then names the code-only manifest; a later full bootstrap
+as `hps-system.prev`); with the ctrl-exec entry the one other file it replaces is that one tarball
+(logged with both hashes, as any replacement), and a tarball the CNH already holds with the same
+sha256 is not fetched (the `present=` count of the `BOOTSTRAP` line shows it). The api-plugins
+`.deb`, every pin and every other file stay byte for byte. `bootstrap/applied` then names the code-only manifest; a later full bootstrap
 finds every file of its manifest present except the tree. `scripts/tests/test_p3_349_cnh_code_only.bats`
 checks this byte for byte.
 
@@ -321,18 +344,25 @@ given the verb refuses before it publishes anything.
 2. `cnh-ips-show`: the disk is mounted (else refused, passed on); the recorded arguments and the
    tree on the disk. No record and no options: refused (3) here.
 3. `--dry-run` stops here: the tarball is built in a scratch directory that is removed, and the verb
-   prints the file count (1), the tarball's hash and size, the commit, and the bytes to fetch (0 when
+   prints the file count (1, or 2 with ctrl-exec), the tarball's hash and size, the ctrl-exec
+   version, hash and size it would carry (`would carry ctrl-exec: ...`; the bytes for it are "at most
+   its size", because the verb cannot read the CNH's copy), the commit, and the bytes to fetch (0 when
    the CNH's tree already is this tarball, the tarball's size when it differs, "cannot tell" when the
    CNH cannot report its tree). The free space is never known to the verb: `cnh-ips-bootstrap` checks
    it itself and refuses (3) before it fetches. Nothing is published, fetched or restarted, and no
-   event line is written. Last line `CARRY-IN dry-run <cnh> files=1 tarball=<sha256> bytes=<n> restart=yes|no`.
-4. Publish (`hps-cnh-publish --code-only`; the event `started`, below).
+   event line is written. Last line `CARRY-IN dry-run <cnh> files=<n> tarball=<sha256> bytes=<n> [ctrl_exec=<X.Y.Z>] restart=yes|no`
+   (`bytes` is the most that would be fetched).
+4. Publish (`hps-cnh-publish --code-only --with-ctrl-exec`; the event `started`, below). With no
+   ctrl-exec tarball on this IPS, or one whose version cannot be read, the verb refuses here (4 or 3)
+   before anything changed on the CNH; `--no-ctrl-exec` carries the tree alone.
 5. `cnh-ips-bootstrap http://<this IPS> <manifest sha256>` on the CNH. A refusal of the CNH (3: the
    disk lacks room, bad manifest) is passed on with its words; nothing was fetched and the old
    container keeps running the old code. A failed fetch (1) leaves the partial transfers; the old
    container keeps running the old code; a retry resumes.
 6. Unless `--no-restart`: `cnh-ips-restart`, or `cnh-ips-run` with the options given.
 7. `cnh-ips-status` every 5 seconds until `IPS ready` or `--wait` seconds (default 300, 0 to 1800).
+8. With ctrl-exec carried: `cnh-ips-show` again, now that the inner boot server answers, for the
+   dispatcher version the running container reports (below).
 
 Time bounds: each node call is bounded by the dispatcher's run limit (`CE_RUN_TIMEOUT`, 900 s); the
 restart waits at most 30 s (`HPS_IPS_WAIT`) for the unit and again for the container; the wait for the
@@ -368,11 +398,53 @@ Three separate results, in the `CARRY-IN check` line before the last one, and no
 :   `cnh-ips-status`: `hps-ips.service` is active, UDP 67 and 69 are bound on the inner address and the
     HTTP boot path answers 200 with a body. `status=unchecked` when the image has no `cnh-ips-status`.
 
+### Carrying ctrl-exec
+
+The default is to carry it. The inner boot server runs the same bring-up as any boot server
+(`ce_dispatcher_bring_up`, before supervisord starts the programs), which installs a served
+`ctrl-exec-latest.tar.gz` that is newer than what it holds and never downgrades
+(`docs/OPERATOR.md` "Upgrading ctrl-exec"). Without the tarball on the CNH's disk a carried tree keeps
+the old ctrl-exec; with it, the restart the carry-in already does is the upgrade, with no second
+restart. The reason against a default would be a ctrl-exec release this IPS serves that the inner one
+should not take; `--no-ctrl-exec` is for that, and with no tarball served the verb refuses, so
+there is no case where a missing release is silently skipped.
+
+Lines about it, before the `CARRY-IN check` line:
+
+`CARRY-IN ctrl-exec <cnh>: carried=<X.Y.Z> file=... sha256=<64 hex> bytes=<n>`
+:   After the publish: the version carried, read from the tarball.
+
+`CARRY-IN ctrl-exec <cnh>: carried=<X.Y.Z> before=<X.Y.Z|unchecked> after=<X.Y.Z|unchecked|unreadable> upgraded=yes|no|unknown`
+:   After the restart and the answer. `before` is what the old container reported to the first
+    `cnh-ips-show`, `after` what the container reports to a second one (`podman exec hps-ips
+    ctrl-exec-dispatcher --version`, the path `cnh-ips-restart` uses for the tree hash; the reply
+    must be exactly `ctrl-exec-dispatcher X.Y.Z` or it reads as `-`, and no text of it is passed
+    on). `upgraded=yes` is said only when both were read and `after` is newer than `before`; `no`
+    when they are equal (including a container already at or above the carried release);
+    otherwise `unknown`. The check line carries `ctrl_exec=<version running>`, `unchecked` (the CNH's
+    `cnh-ips-show` predates the question, or the CNH has no `cnh-ips-show`: the agent's reply there
+    is `script not permitted: not in scripts.conf`), `unreadable` (the container did not give a
+    version), `pending(--no-restart)` or `not-carried`. Only a version read after the restart is
+    ever reported as running.
+
+If the container answers and reports a version older than the one carried, the verb fails
+(`step=ctrl-exec`, exit 1): the new tree is in place and running, but bring-up did not upgrade
+ctrl-exec; its log lines `ctrl-exec dispatcher upgrade` and `install ... failed` say why, and a retry
+fetches nothing and restarts again.
+
+What the version proves: that the dispatcher the running container has, after the restart and after
+`cnh-ips-status` answered, reports that version. It does not prove the API or the agent in the
+container run it (bring-up installs the dispatcher and the API together, but the ask reads the
+dispatcher), nor that a `unchecked` or `unreadable` container did or did not upgrade. The upgrade
+is bring-up's, in the container, and is not seen by the verb; the verb only asks afterwards.
+
 ### Events
 
 Two lines in the house form (`docs/LOGGING.md`), in `events.log`: `HPS-EVENT pri=info kind=node
-subject=<cnh> state=started hps-node carry-in <cnh>: by <who>: manifest=<16 hex> tarball=<16 hex> files=1`,
-then `state=done ... restarted=yes|no`; a failure is `HPS-ALERT pri=warning ... state=failed`, a
+subject=<cnh> state=started hps-node carry-in <cnh>: by <who>: manifest=<16 hex> tarball=<16 hex> files=<n> [ctrl_exec=<X.Y.Z>]`,
+then `state=done ... restarted=yes|no [ctrl_exec=<state>]`; `<who>` is the caller's name when ctrl-exec
+0.14.9 or later gave one (`ENVEXEC_CALLER_NAME`, for the record only, never authorisation), else
+`SUDO_USER`, `USER`, `operator`; a failure is `HPS-ALERT pri=warning ... state=failed`, a
 refusal `HPS-EVENT pri=notice ... state=refused`. The hashes are cut to 16 hex digits there: a run of
 64 hex digits makes `hps-log` withhold the line as a possible key. The `CARRY-IN` lines on stdout
 carry all 64.
@@ -381,7 +453,9 @@ carry all 64.
 
 `cnh-ips-restart` and `cnh-ips-show` are node scripts of the `node-cnh` image: the CNH's allowlist is
 written into the image (`nix/modules/profiles/container-host.nix`), and the root is RAM. A CNH built
-before this change does not have them, and neither a code-only publish nor a bundle refresh brings
+before this change does not have them (so it also cannot report its ctrl-exec version: the carry-in then
+reports `ctrl_exec=unchecked`, and the ctrl-exec release is still carried and installed by bring-up),
+and neither a code-only publish nor a bundle refresh brings
 them (the bundle belongs to starter nodes; a CNH is a pinned node). It needs a `node-cnh` image built
 from this tree, a pin of it (`hps-pins`) named in the CNH's registry entry
 (`hps-onboard ... --pin <pin>`) and a reboot into it; the inner boot server comes back after the reboot

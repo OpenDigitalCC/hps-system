@@ -534,7 +534,7 @@ node. The call waits for the capture, so the operator call takes a `--timeout` a
 hps-op --cred FILE --timeout 150 hps-node capture sch-001 br-prov 120 all
 ```
 
-`hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS]` is open through the gate (it is a
+`hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS]` is open through the gate (it is a
 verb of `hps-node`, which the gate passes whole; the value after `--image` may hold `/`, as an image reference
 does). It carries the current hps-system tree of the IPS into the inner boot server on a container host of the
 cluster and restarts that inner boot server on it, with no pin or node image: `docs/CONTAINER-HOST.md`
@@ -626,6 +626,17 @@ This runs before supervisord starts (`scripts/run-hps.sh` brings ctrl-exec up in
 steps 4b and 4c, then execs supervisord in step 6), so the API and the agent
 start on the new binaries and nothing running is replaced or restarted. The
 dispatcher is a CLI and a one-shot per call.
+
+The same applies to an inner boot server on a container host (the nested case). Its bring-up is this
+one, run inside the container, and its `packages/ctrl-exec/ctrl-exec-latest.tar.gz` is the file under
+`/var/lib/hps-ips/srv/hps-resources/` on the container host. `hps-node carry-in <cnh>` puts the outer
+boot server's served release there (a regular file under the `latest` name, as a full `hps-cnh-publish`
+lists it) and restarts the inner boot server, so the inner one upgrades itself at that restart and
+nothing else is needed; `--no-ctrl-exec` carries the tree alone. The result says which version was
+carried and which version the running container reports afterwards
+(`CARRY-IN ctrl-exec <cnh>: carried=... before=... after=... upgraded=...`); a container host whose image
+predates `cnh-ips-show` asking the question gives `ctrl_exec=unchecked`, and nothing is claimed about
+it. `docs/CONTAINER-HOST.md` "Carrying ctrl-exec" has the lines and what they prove.
 
 ## Gaps
 

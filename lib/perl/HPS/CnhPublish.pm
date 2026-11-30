@@ -29,8 +29,9 @@ package HPS::CnhPublish;
 # sets must verify clean on the parent first. The manifest is unchanged without it.
 #
 # A code-only manifest (publish_code_only, hps-cnh-publish --code-only) lists the tarball alone: no pin,
-# package, image or starter. cnh-ips-bootstrap takes it as it is and leaves every file on the CNH it does not
-# list (hps-node carry-in, docs/CONTAINER-HOST.md "Carrying new code to an inner boot server").
+# package, image or starter; with --with-ctrl-exec it also lists the ctrl-exec tarball. cnh-ips-bootstrap
+# takes it as it is and leaves every file on the CNH it does not list (hps-node carry-in,
+# docs/CONTAINER-HOST.md "Carrying new code to an inner boot server").
 #
 # Every pin is verified with HPS::Pins before it is listed (a pin that fails
 # verification is refused); symlinks inside a pin are refused. The firmware
@@ -268,33 +269,89 @@ sub system_tarball ($self, %o) {
 # and returned with the tree's commit: {tarball => entry, commit}.
 sub code_only_plan ($self, %o) {
     _fail('usage', 'code_only_plan needs a scratch directory (out)') unless defined $o{out};
+    my $ce = $o{with_ctrl_exec} ? $self->ctrl_exec_entry : undef;
     File::Path::make_path($o{out});
-    return { tarball => $self->system_tarball(out => $o{out}), commit => $self->_commit };
+    return { tarball => $self->system_tarball(out => $o{out}), commit => $self->_commit, ctrl_exec => $ce };
 }
 
-# publish_code_only(): the code-only form. The manifest lists the hps-system tarball and
-# nothing else (no pin, no package, no image, no starter), so a publish needs no pin and a
-# CNH that bootstraps it fetches one file. source.pins is empty and source.code_only true.
+# _tar_out(@tar_args): what tar prints on stdout, or undef when it exits non-zero.
+sub _tar_out ($self, @args) {
+    my $pid = open(my $fh, '-|') // return;
+    if ($pid == 0) {
+        open(STDERR, '>', '/dev/null');
+        exec($self->{tar}, @args) or POSIX::_exit(127);
+    }
+    my $out = do { local $/; <$fh> };
+    close $fh;
+    return if $?;
+    return $out // '';
+}
+
+# ctrl_exec_version($file): the version of a ctrl-exec tarball, read the way bring-up reads it
+# (lib/functions.d/ctrl-exec-functions.sh _ce_tarball_version): the top directory of the first
+# entry must be ctrl-exec-X.Y.Z, and when the tarball holds <top>/VERSION it must say X.Y.Z too.
+# Undef when it cannot be read: a version is never guessed from the file name.
+sub ctrl_exec_version ($self, $file) {
+    return unless defined $file && -f $file;
+    my $list = $self->_tar_out('-tzf', $file) // return;
+    my @names = split /\n/, $list;
+    my $first = $names[0] // return;
+    $first =~ s{\A\./}{};
+    my ($top) = $first =~ m{\A([^/]*)};
+    return unless defined $top && $top =~ /\Actrl-exec-([0-9]+\.[0-9]+\.[0-9]+)\z/;
+    my $ver = $1;
+    my ($vf) = grep { $_ eq "$top/VERSION" || $_ eq "./$top/VERSION" } @names;
+    if (defined $vf) {
+        my $t = $self->_tar_out('-xzOf', $file, $vf) // return;
+        $t =~ s/\s+//g;
+        return unless $t eq $ver;
+    }
+    return $ver;
+}
+
+# ctrl_exec_entry(): the manifest entry for the ctrl-exec release this IPS serves and the version
+# read from it: {entry, version}. The entry is what a full publish lists for its default package
+# (package_entry): path srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz, the NAME bring-up
+# reads, with the content of the file the `latest` link names (a link is not a file a manifest can list,
+# so it is carried as a regular file under the link's name, as a full publish does it). Refused when the
+# tarball is not there or its version cannot be read. The api-plugins .deb is not carried: bring-up
+# installs it only when ctrl-exec-cli is absent (ce_api_bring_up), so a copy would change nothing.
+sub ctrl_exec_entry ($self) {
+    my $rel = 'packages/ctrl-exec/ctrl-exec-latest.tar.gz';
+    my $e   = $self->package_entry($rel);
+    my $v   = $self->ctrl_exec_version("$self->{resources}/$rel");
+    _fail('refused', "the version of $self->{resources}/$rel cannot be read (its top directory must be ctrl-exec-X.Y.Z and agree with its VERSION file), so bring-up would not upgrade from it")
+        unless defined $v;
+    return { entry => $e, version => $v };
+}
+
+# publish_code_only(with_ctrl_exec => 0|1): the code-only form. The manifest lists the hps-system
+# tarball and nothing else (no pin, no package, no image, no starter), so a publish needs no pin and
+# a CNH that bootstraps it fetches one file. source.pins is empty and source.code_only true.
+# With with_ctrl_exec the ctrl-exec tarball (ctrl_exec_entry) is the second file and
+# source.ctrl_exec_version names its version; nothing else changes.
 # cnh-ips-bootstrap accepts it as it is (schema hps-cnh-manifest/1, a non-empty files list
 # holding hps-system.tar.gz) and never removes a file the manifest does not list, so what
 # is on the CNH's disk (pins, starter sets, images, packages, state) is left as it is.
 # `latest` is NOT moved: it names the newest full manifest, which a code-only one is not.
-# Returns {sha256, manifest, url, files, commit, tarball}.
-sub publish_code_only ($self) {
+# Returns {sha256, manifest, url, files, commit, tarball, ctrl_exec}.
+sub publish_code_only ($self, %o) {
+    my $ce     = $o{with_ctrl_exec} ? $self->ctrl_exec_entry : undef;
     my $tar    = $self->system_tarball;
     my $commit = $self->_commit;
     my $doc = {
         schema     => $SCHEMA,
         created_at => strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($self->{now}->())),
-        source     => { hps_system_commit => $commit, pins => [], code_only => JSON::PP::true },
-        files      => [$tar],
+        source     => { hps_system_commit => $commit, pins => [], code_only => JSON::PP::true,
+                        ($ce ? (ctrl_exec_version => $ce->{version}) : ()) },
+        files      => [$tar, ($ce ? ($ce->{entry}) : ())],
     };
     my $json = JSON::PP->new->canonical->pretty->encode($doc);
     my $sha  = Digest::SHA::sha256_hex($json);
     my $name = "manifest-$sha.json";
     _write_atomic($self->out_dir . "/$name", $json);
-    return { sha256 => $sha, manifest => $self->out_dir . "/$name", url => "packages/cnh/$name", files => 1,
-             commit => $commit, tarball => $tar };
+    return { sha256 => $sha, manifest => $self->out_dir . "/$name", url => "packages/cnh/$name", files => scalar @{ $doc->{files} },
+             commit => $commit, tarball => $tar, ctrl_exec => $ce };
 }
 
 # publish(pins => [...], packages => [...], images => [...], starters => [...]): writes the tarball

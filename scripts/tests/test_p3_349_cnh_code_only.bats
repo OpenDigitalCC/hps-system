@@ -122,3 +122,75 @@ publish() {
   [[ "$output" == *"not enough space"* ]]
   [ ! -e "$I/hps-system" ]
 }
+
+# a real ctrl-exec release at <res>/packages/ctrl-exec/ctrl-exec-latest.tar.gz (a regular file: the
+# lab resources hold a link to the versioned file, which a manifest carries under the link's name)
+ce_release() {
+  local ver=$1 src="$TEST_DIR/ce-src"
+  rm -rf "$src"
+  mkdir -p "$src/ctrl-exec-$ver"
+  printf '#!/bin/sh\n' > "$src/ctrl-exec-$ver/install.sh"
+  printf '%s\n' "$ver" > "$src/ctrl-exec-$ver/VERSION"
+  tar -czf "$res/packages/ctrl-exec/ctrl-exec-$ver.tar.gz" -C "$src" "ctrl-exec-$ver"
+  ln -sfn "ctrl-exec-$ver.tar.gz" "$res/packages/ctrl-exec/ctrl-exec-latest.tar.gz"
+}
+
+@test "a code-only manifest with the ctrl-exec tarball replaces that one file and the tree, and removes and invalidates nothing else" {
+  publish --pin "$pin"
+  local full=$msum
+  run bash "$S/cnh-ips-bootstrap" http://10.99.1.1 "$full"
+  [ "$status" -eq 0 ]
+  mkdir -p "$I/srv/hps-config" "$I/srv/hps-resources/nixos/other-pin" "$I/srv/hps-resources/images" "$I/srv/hps-resources/starter/nixos/26.05"
+  printf 'registry' > "$I/srv/hps-config/cluster.db"
+  printf 'extra' > "$I/srv/hps-resources/nixos/other-pin/bzImage"
+  printf 'img' > "$I/srv/hps-resources/images/probe.qcow2"
+  printf 'st' > "$I/srv/hps-resources/starter/nixos/26.05/manifest.json"
+  printf 'env' > "$I/ips-run.args"
+  rm -f "$res/packages/ctrl-exec/ctrl-exec-latest.tar.gz"
+  ce_release 0.14.10
+  ( cd "$I" && find . -type f ! -path './hps-system*' ! -path './bootstrap/*' ! -name 'ctrl-exec-latest.tar.gz' -print0 | sort -z | xargs -0 sha256sum > "$TEST_DIR/before" )
+  printf 'v2\n' > "$sys/marker.txt"
+  publish --code-only --with-ctrl-exec
+  local code=$msum
+  [ "$(jq '.files | length' "$res/packages/cnh/manifest-$code.json")" -eq 2 ]
+  [ "$(jq -r '.files[1].path' "$res/packages/cnh/manifest-$code.json")" = srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz ]
+  run bash "$S/cnh-ips-bootstrap" http://10.99.1.1 "$code"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "BOOTSTRAP $code files=2 fetched=2 present=0 replaced=2" ]
+  run ! grep -E '^\+ rm .*(nixos|packages|images|starter|hps-config|ips-run)' <<< "$output"
+  # the ctrl-exec tarball on the CNH is the release the outer IPS serves, as a regular file under the latest name
+  [ ! -L "$I/srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz" ]
+  [ "$(p3_171_sha "$I/srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz")" = "$(p3_171_sha "$res/packages/ctrl-exec/ctrl-exec-0.14.10.tar.gz")" ]
+  # every other file outside the tree is byte for byte what it was (the api-plugins deb, the pins, the state)
+  ( cd "$I" && find . -type f ! -path './hps-system*' ! -path './bootstrap/*' ! -name 'ctrl-exec-latest.tar.gz' -print0 | sort -z | xargs -0 sha256sum > "$TEST_DIR/after" )
+  cmp "$TEST_DIR/before" "$TEST_DIR/after"
+  grep -q 'ctrl-exec-api-plugins-latest.deb' "$TEST_DIR/after"
+  grep -q 'other-pin/bzImage' "$TEST_DIR/after"
+  grep -q 'node-cnh/bzImage' "$TEST_DIR/after"
+  grep -qx 'v2' "$I/hps-system/marker.txt"
+}
+
+@test "when the far side already holds the same ctrl-exec tarball nothing is fetched for it" {
+  ce_release 0.14.10
+  publish --code-only --with-ctrl-exec
+  run bash "$S/cnh-ips-bootstrap" http://10.99.1.1 "$msum"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "BOOTSTRAP $msum files=2 fetched=2 present=0 replaced=0" ]
+  # a new tree, the same ctrl-exec release
+  printf 'v2\n' > "$sys/marker.txt"
+  : > "$SHIM_LOG"
+  publish --code-only --with-ctrl-exec
+  run bash "$S/cnh-ips-bootstrap" http://10.99.1.1 "$msum"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "BOOTSTRAP $msum files=2 fetched=1 present=1 replaced=1" ]
+  run ! grep -E '^curl .*ctrl-exec-latest\.tar\.gz' "$SHIM_LOG"
+  grep -qE '^curl .*hps-system-' "$SHIM_LOG"
+}
+
+@test "a ctrl-exec release that cannot be read is refused at publish and nothing is written" {
+  printf 'not a tarball' > "$res/packages/ctrl-exec/ctrl-exec-latest.tar.gz"
+  run env HPS_CONFIG_BASE="$TEST_DIR/cfg" perl "$ROOT/bin/hps-cnh-publish" --resources "$res" --system "$sys" --code-only --with-ctrl-exec
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"cannot be read"* ]]
+  [ -z "$(ls "$res/packages/cnh" 2> /dev/null)" ]
+}

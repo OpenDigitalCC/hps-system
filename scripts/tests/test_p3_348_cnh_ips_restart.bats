@@ -74,21 +74,51 @@ record() {
 @test "show: absent, recorded and invalid records; the tree and the applied manifest" {
   run bash "$S/cnh-ips-show"
   [ "$status" -eq 0 ]
-  [ "${lines[-1]}" = "IPS-STATE run=absent image=- iface=- address=- tree=$H1 applied=$H2" ]
+  [ "${lines[-1]}" = "IPS-STATE run=absent image=- iface=- address=- tree=$H1 applied=$H2 ctrl_exec=-" ]
   record "$IMG" ens4 10.11.0.1/24
   run bash "$S/cnh-ips-show"
-  [ "${lines[-1]}" = "IPS-STATE run=recorded image=$IMG iface=ens4 address=10.11.0.1/24 tree=$H1 applied=$H2" ]
+  [ "${lines[-1]}" = "IPS-STATE run=recorded image=$IMG iface=ens4 address=10.11.0.1/24 tree=$H1 applied=$H2 ctrl_exec=-" ]
   printf 'IMAGE=%s\nIFACE=ens4\nADDRESS=nonsense\n' "$IMG" > "$I/ips-run.args"
   run bash "$S/cnh-ips-show"
   [ "$status" -eq 0 ]
-  [ "${lines[-1]}" = "IPS-STATE run=invalid image=- iface=- address=- tree=$H1 applied=$H2" ]
+  [ "${lines[-1]}" = "IPS-STATE run=invalid image=- iface=- address=- tree=$H1 applied=$H2 ctrl_exec=-" ]
+}
+
+@test "show: ctrl_exec is the version the running container reports, read as data" {
+  printf 'ctrl-exec-dispatcher 0.14.10\n' > "$STATE/cever"
+  run bash "$S/cnh-ips-show"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "IPS-STATE run=absent image=- iface=- address=- tree=$H1 applied=$H2 ctrl_exec=0.14.10" ]
+  # the question goes through the same podman exec path as the tree hash
+  grep -q 'podman exec hps-ips ctrl-exec-dispatcher --version' "$SHIM_LOG"
+  # read-only: nothing is stopped, started, written or moved
+  run ! grep -E '^(systemctl|mv) ' "$SHIM_LOG"
+}
+
+@test "show: a reply that is not exactly 'ctrl-exec-dispatcher X.Y.Z' is -, and none of its text is passed on" {
+  local bad
+  for bad in '0.14.10' 'ctrl-exec-dispatcher 0.14.10 extra' 'ctrl-exec-dispatcher 0.14.10;touch /tmp/pwned' 'ctrl-exec-dispatcher $(touch /tmp/pwned)' 'ctrl-exec-dispatcher 0.14' 'ctrl-exec-dispatcher 0.14.10-rc1' ''; do
+    printf '%s\n' "$bad" > "$STATE/cever"
+    run bash "$S/cnh-ips-show"
+    [ "$status" -eq 0 ]
+    [ "${lines[-1]}" = "IPS-STATE run=absent image=- iface=- address=- tree=$H1 applied=$H2 ctrl_exec=-" ]
+    [[ "${lines[-1]}" != *pwned* ]]
+  done
+  [ ! -e /tmp/pwned ]
+  # a container that does not answer at all
+  rm -f "$STATE/cever"
+  run bash "$S/cnh-ips-show"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "IPS-STATE run=absent image=- iface=- address=- tree=$H1 applied=$H2 ctrl_exec=-" ]
 }
 
 @test "show: no tree marker and no applied manifest read as -; nothing is written; refused (3) when the disk is not mounted" {
   rm -f "$I/hps-system/.hps-cnh-tarball-sha256" "$I/bootstrap/applied"
   run bash "$S/cnh-ips-show"
-  [ "${lines[-1]}" = "IPS-STATE run=absent image=- iface=- address=- tree=- applied=-" ]
-  run ! grep -E '^(systemctl|podman|mv|systemd-run) ' "$SHIM_LOG"
+  [ "${lines[-1]}" = "IPS-STATE run=absent image=- iface=- address=- tree=- applied=- ctrl_exec=-" ]
+  # nothing is stopped, started, written or moved: the one container question is a read
+  run ! grep -E '^(systemctl|mv) ' "$SHIM_LOG"
+  run ! grep -E '^podman (stop|start|run|rm|load)' "$SHIM_LOG"
   rm -f "$STATE/mounts"
   run bash "$S/cnh-ips-show"
   [ "$status" -eq 3 ]

@@ -8,11 +8,15 @@ package HPS::CarryIn;
 #   2 ping      the CNH's agent answers (paired, up)
 #   3 show      node script cnh-ips-show: the recorded run arguments, the tree on the disk
 #               (a CNH image without it is carried on: run arguments must then be given)
-#   4 publish   HPS::CnhPublish->publish_code_only: the tarball and a manifest that lists it alone
+#   4 publish   HPS::CnhPublish->publish_code_only: the tarball and a manifest that lists it and, unless
+#               ctrl_exec is off, the ctrl-exec tarball this IPS serves (the inner boot server upgrades
+#               itself to it at the restart: _ce_tarball_upgrade at bring-up)
 #   5 bootstrap node script cnh-ips-bootstrap <this IPS's base url> <manifest sha256>
 #   6 restart   cnh-ips-restart (the recorded arguments), or cnh-ips-run with the arguments given
 #               (a CNH with no record; that run records them), unless restart is off
 #   7 answer    node script cnh-ips-status until the inner boot server answers, bounded by wait
+#   8 ctrl-exec node script cnh-ips-show again, after the answer: the dispatcher version the running
+#               container reports (only when ctrl-exec was carried and the CNH was restarted)
 #
 # What each result line proves, and no more:
 #   bootstrap   BOOTSTRAP ... : every file of the manifest verified by sha256 and the tree unpacked
@@ -22,6 +26,11 @@ package HPS::CarryIn;
 #               uses these files". With cnh-ips-run (no record yet) the container's tree is not
 #               asked: tree=unchecked.
 #   answer      IPS ready: unit active, DHCP and TFTP bound, the HTTP boot path answers.
+#   ctrl-exec   after=<X.Y.Z>: the running container's `ctrl-exec-dispatcher --version`, asked after the
+#               restart and the answer, validated as X.Y.Z. "upgraded=yes" only when the version asked
+#               before the restart was a different, older one. A CNH whose cnh-ips-show predates the
+#               question gives ctrl_exec=unchecked; a reply that is not X.Y.Z gives unreadable: nothing
+#               is claimed then, and no text of the reply is passed on.
 #
 # Result: run() returns {rc, lines}: lines for stdout, the last one the CARRY-IN line. rc 0 ok,
 # 1 failed, 2 usage, 3 refused, 4 not found. A refusal changed nothing on the CNH unless its step
@@ -56,7 +65,7 @@ sub new ($class, %opt) {
         sleep     => $opt{sleep} // sub ($s) { sleep $s },
         wait      => $opt{wait} // $DEFAULT_WAIT,
         step      => $opt{step} // $STEP,
-        by        => $opt{by} // $ENV{SUDO_USER} // $ENV{USER} // 'operator',
+        by        => $opt{by} // HPS::Event::acting_user('operator'),
     }, $class;
     return $self;
 }
@@ -134,20 +143,33 @@ sub _call ($self, $mac, $script, @args) {
     return $r;
 }
 
-# parse_show($stdout): {run, image, iface, address, tree, applied} of the IPS-STATE line, or undef.
+# parse_show($stdout): {run, image, iface, address, tree, applied[, ctrl_exec]} of the IPS-STATE line, or undef.
+# ctrl_exec is absent from a cnh-ips-show that predates it (undef then: nothing was asked of the container).
 sub parse_show ($out) {
     my ($l) = ($out // '') =~ /^(IPS-STATE .*)$/m or return;
-    my %h = $l =~ /\b(run|image|iface|address|tree|applied)=(\S+)/g;
+    my %h = $l =~ /\b(run|image|iface|address|tree|applied|ctrl_exec)=(\S+)/g;
     return unless defined $h{run} && $h{run} =~ /\A(?:recorded|absent|invalid)\z/;
     return \%h;
 }
 
-# run(dry_run => 0|1, restart => 1|0, image => REF, iface => NAME, address => CIDR)
+# _version($text): the text when it is exactly X.Y.Z (digits), else undef. A version from a node is data:
+# only this shape is ever put into a result line, an event or a log.
+sub _version ($v) { return defined $v && $v =~ /\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z/ ? $v : undef }
+
+sub _ver_gt ($x, $y) {
+    my @x = split /\./, $x;
+    my @y = split /\./, $y;
+    for my $i (0 .. 2) { return 1 if $x[$i] > $y[$i]; return 0 if $x[$i] < $y[$i] }
+    return 0;
+}
+
+# run(dry_run => 0|1, restart => 1|0, ctrl_exec => 1|0, image => REF, iface => NAME, address => CIDR)
 sub run ($self, %o) {
     my @lines;
     $self->{label} = $self->{host};
     my $dry = $o{dry_run} ? 1 : 0;
     my $restart = defined $o{restart} ? ($o{restart} ? 1 : 0) : 1;
+    $o{ctrl_exec} = defined $o{ctrl_exec} ? ($o{ctrl_exec} ? 1 : 0) : 1;    # carried unless --no-ctrl-exec
     my $result = eval { $self->_run(\@lines, $dry, $restart, \%o) };
     unless ($result) {
         my $e = $@;
@@ -164,6 +186,7 @@ sub run ($self, %o) {
 
 sub _run ($self, $lines, $dry, $restart, $o) {
     my $reg = $self->{registry};
+    my $withce = $o->{ctrl_exec} ? 1 : 0;
     my $given = grep { defined $o->{$_} } qw(image iface address);
     _stop(2, 'options', '--image, --iface and --address are options for the restart: not with --no-restart') if $given && !$restart;
     _stop(2, 'options', '--image and --iface are both needed when either is given (--address is optional)')
@@ -208,6 +231,7 @@ sub _run ($self, $lines, $dry, $restart, $o) {
     else {
         _stop(1, 'show', "$name: cnh-ips-show exited $show->{rc}: " . (_last($show->{stderr}) || 'no message') . ': nothing was changed');
     }
+    my $before = $st ? _version($st->{ctrl_exec}) : undef;    # what the old container reported, when it could
     my $recorded = $st && $st->{run} eq 'recorded' ? 1 : 0;
     my $given_args = defined $o->{image} ? 1 : 0;
     if ($restart && !$recorded && !$given_args) {
@@ -220,35 +244,45 @@ sub _run ($self, $lines, $dry, $restart, $o) {
     # dry run
     if ($dry) {
         my $tmp = File::Temp->newdir(CLEANUP => 1);
-        my $plan = $self->_publisher->code_only_plan(out => "$tmp");
+        my $plan = $self->_publisher->code_only_plan(out => "$tmp", with_ctrl_exec => $withce);
         my $t = $plan->{tarball};
+        my $ce = $plan->{ctrl_exec};
+        my $nf = $ce ? 2 : 1;
         my $known = $st && $st->{tree} ne '-' ? $st->{tree} : undef;
         my $same = defined $known && $known eq $t->{sha256};
         push @$lines, "carry-in dry run for $name (nothing is published, fetched or restarted)";
-        push @$lines, "would publish: a code-only manifest of one file, hps-system.tar.gz sha256=$t->{sha256} bytes=$t->{size} commit=$plan->{commit} (built in a scratch directory, removed)";
-        push @$lines, "would fetch: base $base; cnh-ips-bootstrap fetches one file and leaves every other file on the CNH as it is";
+        push @$lines, "would publish: a code-only manifest of " . ($ce ? 'two files' : 'one file') . ", hps-system.tar.gz sha256=$t->{sha256} bytes=$t->{size} commit=$plan->{commit} (built in a scratch directory, removed)";
+        push @$lines, "would carry ctrl-exec: $ce->{version} as srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz sha256=$ce->{entry}{sha256} bytes=$ce->{entry}{size} (the release this IPS serves; the inner boot server upgrades itself to it at the restart when it holds an older one; nothing else of packages/ is touched)" if $ce;
+        push @$lines, 'would not carry ctrl-exec (--no-ctrl-exec): the inner boot server keeps the ctrl-exec it has' unless $ce;
+        push @$lines, "would fetch: base $base; cnh-ips-bootstrap fetches " . ($ce ? 'at most two files (a file the CNH already holds with the same sha256 is not fetched)' : 'one file') . " and leaves every other file on the CNH as it is";
         if ($same) { push @$lines, "bytes to fetch: 0, the CNH already holds this tree (tree=$known); bootstrap would find it present" }
         elsif (defined $known) { push @$lines, "bytes to fetch: $t->{size}, the tarball differs from the CNH's tree (tree=$known)" }
         else { push @$lines, "bytes to fetch: at most $t->{size}; the CNH's current tree cannot be read" . ($show_absent ? ' (its image has no cnh-ips-show)' : ' (none unpacked)') . ' and cnh-ips-bootstrap has no dry mode' }
+        push @$lines, "bytes to fetch for ctrl-exec: at most $ce->{entry}{size}, none when the CNH holds the same tarball (its bootstrap counts it present); the CNH's copy cannot be read from here" if $ce;
         push @$lines, 'free space on the CNH disk: not checked here; cnh-ips-bootstrap checks it itself and refuses (3) before it fetches anything';
         push @$lines, $restart
             ? ($recorded ? "would restart: cnh-ips-restart with the recorded arguments image=$st->{image} iface=$st->{iface} address=$st->{address}"
                          : "would restart: cnh-ips-run $o->{image} $o->{iface}" . (defined $o->{address} ? " $o->{address}" : '') . ' (it records them)')
             : 'would not restart (--no-restart): the inner boot server keeps running on the old code';
-        push @$lines, "CARRY-IN dry-run $self->{label} files=1 tarball=$t->{sha256} bytes=" . ($same ? 0 : $t->{size}) . " restart=" . ($restart ? 'yes' : 'no');
+        push @$lines, "CARRY-IN dry-run $self->{label} files=$nf tarball=$t->{sha256} bytes=" . (($same ? 0 : $t->{size}) + ($ce ? $ce->{entry}{size} : 0)) . ($ce ? " ctrl_exec=$ce->{version}" : '') . " restart=" . ($restart ? 'yes' : 'no');
         return 1;
     }
 
     # 4 publish
-    my $pub = eval { $self->_publisher->publish_code_only };
+    my $pub = eval { $self->_publisher->publish_code_only(with_ctrl_exec => $withce) };
     unless ($pub) {
         my $e = $@;
         my ($kind, $m) = Scalar::Util::blessed($e) && $e->can('kind') ? ($e->kind, $e->message) : ('failed', "$e");
         _stop($kind eq 'refused' ? 3 : $kind eq 'notfound' ? 4 : 1, 'publish', "$m: nothing was changed on $name");
     }
     my $tar = $pub->{tarball}{sha256};
-    $self->_ev('info', 'started', "hps-node carry-in $self->{label}: by $self->{by}: manifest=$pub->{sha256} tarball=" . substr($tar, 0, 16) . ' files=1');
-    push @$lines, "CARRY-IN published $self->{label} manifest=$pub->{sha256} files=1 tarball=$tar commit=$pub->{commit}";
+    my $ce = $pub->{ctrl_exec};
+    my $carried = $ce ? _version($ce->{version}) : undef;
+    _stop(1, 'publish', "the publisher named a ctrl-exec version that is not X.Y.Z: nothing was changed on $name") if $ce && !defined $carried;
+    my $pfiles = $pub->{files} // ($ce ? 2 : 1);
+    $self->_ev('info', 'started', "hps-node carry-in $self->{label}: by $self->{by}: manifest=$pub->{sha256} tarball=" . substr($tar, 0, 16) . " files=$pfiles" . ($ce ? " ctrl_exec=$carried" : ''));
+    push @$lines, "CARRY-IN published $self->{label} manifest=$pub->{sha256} files=$pfiles tarball=$tar commit=$pub->{commit}";
+    push @$lines, "CARRY-IN ctrl-exec $self->{label}: carried=$carried file=srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz sha256=$ce->{entry}{sha256} bytes=$ce->{entry}{size} (version read from the tarball)" if $ce;
 
     # 5 bootstrap
     my $b = $self->_call($mac, 'cnh-ips-bootstrap', $base, $pub->{sha256});
@@ -267,7 +301,7 @@ sub _run ($self, $lines, $dry, $restart, $o) {
     push @$lines, "CARRY-IN fetched $self->{label}: $bl";
     my $inplace = "the new files are in place on $name";
 
-    my ($tree_state, $status_state) = ('n/a', 'n/a');
+    my ($tree_state, $status_state, $ce_state, $after) = ('n/a', 'n/a', $ce ? 'n/a' : 'not-carried', undef);
     if ($restart) {
         # 6 restart
         my ($rr, $rl);
@@ -315,12 +349,38 @@ sub _run ($self, $lines, $dry, $restart, $o) {
         elsif ($status_state ne 'ready') {
             _stop(1, 'answer', "the inner boot server did not answer within ${wait}s of the restart ($last); $inplace and the container was restarted" . ($tree_state eq 'match' ? ' and shows the new tree' : '') . '; look at cnh-ips-status and the journal of hps-ips.service; a retry fetches nothing and restarts again');
         }
-    }
 
+        # 8 ctrl-exec: read AFTER the restart (and the answer), by asking the container again
+        if ($ce) {
+            my $s = $self->_call($mac, 'cnh-ips-show');
+            if ($s->{rc} == 0 && (my $st2 = parse_show($s->{stdout}))) {
+                if (!exists $st2->{ctrl_exec}) { $ce_state = 'unchecked' }
+                else { $after = _version($st2->{ctrl_exec}); $ce_state = defined $after ? $after : 'unreadable' }
+            }
+            elsif (_absent($s)) { $ce_state = 'unchecked' }
+            else { $ce_state = 'unreadable' }
+        }
+    }
+    elsif ($ce) { $ce_state = 'pending(--no-restart)' }
+
+    if ($ce && $restart) {
+        my $bv = defined $before ? $before : 'unchecked';
+        my ($av, $up);
+        if (defined $after) {
+            $av = $after;
+            $up = !defined $before ? 'unknown' : _ver_gt($after, $before) ? 'yes' : $after eq $before ? 'no' : 'unknown';
+            if (_ver_gt($carried, $after) && $status_state eq 'ready') {
+                _stop(1, 'ctrl-exec', "the inner boot server reports ctrl-exec $after after the restart, the carried release is $carried (before: $bv): $inplace and the container runs the new code, but it did not upgrade ctrl-exec; look at the bring-up lines 'ctrl-exec dispatcher upgrade' in its log; a retry fetches nothing and restarts again");
+            }
+        }
+        else { ($av, $up) = ($ce_state, 'unknown') }
+        push @$lines, "CARRY-IN ctrl-exec $self->{label}: carried=$carried before=$bv after=$av upgraded=$up"
+            . (defined $after ? '' : ' (the version after the restart was not read: nothing is claimed about it)');
+    }
     push @$lines, "CARRY-IN check $self->{label}: files=verified(bootstrap, sha256) "
-        . ($restart ? "container_tree=$tree_state status=$status_state" : 'restart=skipped (--no-restart): the running container still uses the old code until cnh-ips-restart');
+        . ($restart ? "container_tree=$tree_state status=$status_state ctrl_exec=$ce_state" : 'restart=skipped (--no-restart): the running container still uses the old code until cnh-ips-restart' . ($ce ? ' ctrl_exec=pending(--no-restart)' : ' ctrl_exec=not-carried'));
     push @$lines, "CARRY-IN ok $self->{label} manifest=$pub->{sha256} files=$nfiles fetched=$nfetched restarted=" . ($restart ? 'yes' : 'no');
-    $self->_ev('info', 'done', "hps-node carry-in $self->{label}: by $self->{by}: manifest=$pub->{sha256} files=$nfiles fetched=$nfetched restarted=" . ($restart ? 'yes' : 'no'));
+    $self->_ev('info', 'done', "hps-node carry-in $self->{label}: by $self->{by}: manifest=$pub->{sha256} files=$nfiles fetched=$nfetched restarted=" . ($restart ? 'yes' : 'no') . ($ce ? " ctrl_exec=$ce_state" : ''));
     return 1;
 }
 

@@ -225,12 +225,15 @@ Power and network of a node. `<host>` as above.
   such interface), 2 usage, 4 host not found. `--json`: `{host, interface, seconds,
   filter, rc, lines, redacted, stderr}`.
 
-`hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS] [--image REF --iface NAME [--address A.B.C.D/N]]`
+`hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS] [--image REF --iface NAME [--address A.B.C.D/N]]`
 : Takes the current hps-system tree of this IPS into the inner boot server that runs on a
   container host of this cluster (TYPE CNH), restarts that inner boot server on it and says
-  what was checked: the code-only carry-in, no pin, node image, starter set or package.
+  what was checked: the code-only carry-in, no pin, node image, starter set or package other than
+  the ctrl-exec release this IPS serves (carried by default so the inner boot server upgrades
+  itself at the restart; `--no-ctrl-exec` leaves it out; the version carried and the version the
+  container reports after the restart are named, `ctrl_exec=unchecked` when the CNH cannot say).
   In order: the host is a CNH and answers; `cnh-ips-show` (the recorded run arguments);
-  a code-only publish; `cnh-ips-bootstrap` on the CNH against this IPS's address (one file;
+  a code-only publish (`hps-cnh-publish --code-only [--with-ctrl-exec]`); `cnh-ips-bootstrap` on the CNH against this IPS's address (the tree, and the ctrl-exec tarball unless the CNH holds it already;
   every other file on the CNH's disk stays); `cnh-ips-restart` (the arguments `cnh-ips-run`
   recorded); `cnh-ips-status` every 5 s until the inner boot server answers or `--wait`
   seconds (default 300, at most 1800) pass. A node call is bounded by the dispatcher's run

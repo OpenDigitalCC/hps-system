@@ -17,8 +17,14 @@
 # hps-system/.hps-cnh-tarball-sha256 (the hash of the tarball cnh-ips-bootstrap
 # unpacked), the manifest is bootstrap/applied.
 #
+# ctrl_exec is the version of the ctrl-exec dispatcher the RUNNING inner boot server holds, asked of
+# the container (podman exec hps-ips ctrl-exec-dispatcher --version, the path cnh-ips-restart uses for
+# the tree hash). The reply is data: it must be exactly "ctrl-exec-dispatcher X.Y.Z" (digits only), else
+# "-" (the container is not running, does not answer, or answers anything else; its text is never
+# passed on). It is the only thing here that is not read from the disk, and it only reads.
+#
 # Last line:
-#   IPS-STATE run=<recorded|absent|invalid> image=<ref|-> iface=<name|-> address=<cidr|-> tree=<sha256|-> applied=<sha256|->
+#   IPS-STATE run=<recorded|absent|invalid> image=<ref|-> iface=<name|-> address=<cidr|-> tree=<sha256|-> applied=<sha256|-> ctrl_exec=<X.Y.Z|->
 # Exit: 0 shown, 2 usage, 3 refused (the CNH disk is not mounted).
 #
 # Overrides for tests: HPS_CNH_ROOT (prefix of /var/lib/hps-ips).
@@ -29,6 +35,7 @@ set -euo pipefail
 
 IPSDIR="$HPS_CNH_ROOT/var/lib/hps-ips"
 RECORD="$IPSDIR/ips-run.args"
+CONTAINER=hps-ips
 IMAGE="-"
 IFACE="-"
 ADDRESS="-"
@@ -89,8 +96,20 @@ hash_of() {
   [[ "$v" =~ ^[0-9a-f]{64}$ ]] && printf '%s\n' "$v" || printf -- '-\n'
 }
 
+# container_ctrl_exec: X.Y.Z the running container's dispatcher reports, else "-".
+container_ctrl_exec() {
+  local out
+  out=$(run timeout 30 systemd-run --quiet --wait --pipe --collect -- podman exec "$CONTAINER" ctrl-exec-dispatcher --version 2> /dev/null || true)
+  out=${out//[$'\r\n']/}
+  if [[ "$out" =~ ^ctrl-exec-dispatcher\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  else
+    printf -- '-\n'
+  fi
+}
+
 main() {
-  local tree applied
+  local tree applied ce
   if [[ $# -ne 0 ]]; then
     printf 'Usage: cnh-ips-show     (no arguments)\n' >&2
     exit 2
@@ -102,7 +121,8 @@ main() {
   read_record
   tree=$(hash_of "$IPSDIR/hps-system/.hps-cnh-tarball-sha256")
   applied=$(hash_of "$IPSDIR/bootstrap/applied")
-  printf 'IPS-STATE run=%s image=%s iface=%s address=%s tree=%s applied=%s\n' "$RUN" "$IMAGE" "$IFACE" "$ADDRESS" "$tree" "$applied"
+  ce=$(container_ctrl_exec)
+  printf 'IPS-STATE run=%s image=%s iface=%s address=%s tree=%s applied=%s ctrl_exec=%s\n' "$RUN" "$IMAGE" "$IFACE" "$ADDRESS" "$tree" "$applied" "$ce"
 }
 
 main "$@"
