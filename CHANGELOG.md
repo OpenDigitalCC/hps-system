@@ -12,6 +12,28 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Segment verbs: a VXLAN network made and removed at run time (2026-11-30)
+
+`hps-segment create|remove|list|show` makes and removes a VXLAN network, a segment, for the operator, and `hps-tenant <tenant>
+segment create|remove|list` does the same for a tenant, within the new `segments` figure of its allocation
+(`hps-tenant-admin set ... --segments N`, default 0, shown by `show`, `list` and `hps-workload capacity` as "N of M"). HPS gives a
+segment the bare network only: a number from 10000 to 19999 (the lowest one no layout entry uses), the bridge `br-s<number>`, no cidr and no
+DHCP; addresses and every other network service on it are the tenant's. A segment is a layout entry of kind `vxlan` with
+`segment: true` and, for a tenant's, `tenant`; a tenant's is stored as `<tenant>-<name>`. A vxlan network's name may now have 40
+characters (other kinds keep 16), and a net name in a workload definition or an allocation takes 40; no existing layout is refused
+and a hand-written network keeps its number.
+
+Create writes the layout and the owner's allocation together (the layout is put back when the allocation write fails) and builds the
+network on every transit host with `net-vxlan-ensure`; a host that is not built is named and the segment stays (exit 4). Remove acts on a
+segment only, is refused while a stored definition or another tenant's allocation names it or when it is its owner's only network,
+runs the new node script `net-vxlan-remove <vni> <bridge>` on every transit host (idempotent; refuses while a guest is attached;
+a host with an older bundle that lacks it is named and does not stop the removal) and then updates the allocation and the layout
+(exit 4 when some hosts were not cleaned). A tenant's verbs touch only its own segments; any other name gives the one line
+`hps-tenant: no segment <name> of tenant <tenant>`. `hps-tenant-admin unset` is refused while the tenant owns a segment, `set` may not
+leave one out of `--net`, and `show` flags a listed network the layout no longer has. Every create and remove is an event line with the
+acting user. The ips-admin wrapper `hps-segment` is registered like the other tools; the auth hook is unchanged and denies it to a
+tenant credential. Details: `docs/TENANTS.md` "Segments", `docs/CLUSTER-CONFIG.md`.
+
 ## Old carried trees and manifests are pruned (2026-11-30)
 
 `hps-resources/packages/cnh/` gained a tree tarball and a manifest with every publish and every carry-in, and nothing removed

@@ -407,14 +407,28 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   cannot be read is named, the total's limits are left out and the exit status is 1
   (`docs/WORKLOADS.md` "Capacity", `docs/TENANTS.md`).
 
-`hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy)`
+`hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--segments N] [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy)`
 : Sets the tenant's allocation (the cluster key `tenant_allocation_<tenant>`), held by
   `hps-workload define` and `set --tenant`. two `--disk-host` options mirror every disk the tenant defines across the two
   storage hosts (the guest sees one mirrored disk; a disk host equal to `--host` is a local leg, any other a remote leg HPS makes);
   `--single-copy` says one copy only; neither, or both, is refused;
   an older allocation with neither refuses a tenant define. Mirrored disks count every leg, so double. `show <tenant>`, `list` and `unset <tenant>`
-  (refused while the tenant owns a workload). An operator's tool: no tenant credential
+  (refused while the tenant owns a workload or a segment). `--segments N` is how many segments the tenant may make itself (default 0);
+  `show` flags a listed network the layout no longer has. An operator's tool: no tenant credential
   runs it (`docs/TENANTS.md`).
+
+`hps-segment create <name> [--tenant <t>] [--over <net>] [--json]`, `remove <name>`, `list [--tenant <t>]`, `show <name>`
+: VXLAN segments (`docs/TENANTS.md` "Segments"): a layout network of kind `vxlan` with a number from 10000 to 19999 and the bridge
+  `br-s<number>`, built on every transit host (`net-vxlan-ensure`). HPS gives it no addresses and no DHCP. With `--tenant` the name
+  given is the short one and the stored name `<tenant>-<name>`; the tenant needs an allocation. `remove` acts on a segment only (never a
+  hand-written network), is refused while a stored definition names it or another tenant's allocation lists it, and runs
+  `net-vxlan-remove` on every transit host. Exit 0, 3 refused, 4 done but N host(s) not built (create) or not cleaned (remove).
+  Open through the operator API; no tenant credential runs it.
+
+`hps-tenant <tenant> segment create <name>`, `segment remove <name>`, `segment list`
+: A tenant's own segments (`<tenant>-<name>`), up to the `segments` figure of its allocation (exit 3 beyond it). A segment that is not
+  the tenant's, or does not exist, gives one line, `hps-tenant: no segment <name> of tenant <tenant>` (exit 3). Exit 4: done, but not
+  yet built or cleaned on some hosts.
 
 `hps-tenant-admin login-issue <tenant> <name>`, `login-list [<tenant>] [--json]`, `login-revoke <tenant> <name>`
 : A full operator's tenant logins, through the operator API: `hps-op --cred FILE hps-tenant-login-issue <tenant> <name> > <name>.cred`
@@ -747,8 +761,8 @@ Tools it runs: `hps-onboard`, `hps-cluster-config`, `hps-cluster-config-apply`,
 `hps-bmc`, `hps-bmc-credential`, `hps-node`, `hps-storage`, `hps-workload`,
 `hps-workload-define`, `hps-pins`, `hps-ips-check`, `hps-osvc`, `hps-monitor`,
 `ips-syslog-forward`, `hps-repo`, `hps-log`, `hps-metrics`, `hps-issues`,
-`hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-tenant`
-(`<tenant> list|status|start|stop|restart|create|destroy|show-definition [<workload>]`),
+`hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-segment`, `hps-tenant`
+(`<tenant> list|status|start|stop|restart|create|destroy|show-definition [<workload>]`, `<tenant> segment create|remove|list`),
 `hps-tenant-define` (`<tenant> <workload>`, the definition as the run's input; with `hps-tenant`, the two
 tools a tenant credential runs) and `hps-tenant-admin` (the allocation; never a tenant's).
 

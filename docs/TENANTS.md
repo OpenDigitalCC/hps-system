@@ -81,7 +81,7 @@ Containers
 | Part of the contract | State |
 | --- | --- |
 | Virtual machines | Built: define, create, start, stop, destroy, mirrored disks, through `hps-workload` and the operator API |
-| Segments | Built by layout: a network of kind `vxlan` over the transit VLAN is made on every compute host, and a machine joins it by name. Creating a segment through the API is not built |
+| Segments | Built: a network of kind `vxlan` over the transit VLAN is made on every transit host, and a machine joins it by name. The operator makes and removes one with `hps-segment`, a tenant with `hps-tenant <tenant> segment`, within the `segments` figure of its allocation ("Segments") |
 | Disk throughput limit per machine | Built: a write fraction per tenant disk and a limit per disk |
 | The owner label | Built: the `tenant` key of a workload, `hps-workload set --tenant` |
 | The tenant credential | Built: `hps-operator issue <name> --tenant <t>`, the third field of `hps-operators`, the hook rule; and remotely, by a full operator, `hps-tenant-login-issue`, `hps-tenant-admin login-list` and `login-revoke` |
@@ -90,7 +90,7 @@ Containers
 | Cluster capacity report | Built: `hps-workload capacity [--json]`, per compute host, per storage pool and per tenant |
 | Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the disk hosts the allocation names: two copies (a local leg on a disk host that is the compute host, a remote leg on any other) or one when the operator chose single copy |
 | The remote legs of a mirrored disk | Built: `create` makes the zvol on each remote disk host and exports it to the compute host, `destroy` removes both; no operator step |
-| Segment verbs | Not built. A VXLAN network is added by changing the cluster's network layout |
+| Segment verbs | Built: `hps-segment create|remove|list|show` for the operator, `hps-tenant <tenant> segment create|remove|list` for a tenant. HPS supplies the bare network; addresses, DHCP and every other network service on it are the tenant's |
 | A scheduler | Not built. A tenant's workloads go to the one compute host its allocation names |
 
 ## The owner label
@@ -244,21 +244,23 @@ operator with `hps-tenant-admin` (an operator's tool; no tenant credential can r
 it):
 
 ```
-hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
+hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
 hps-tenant-admin show <tenant> [--json]
 hps-tenant-admin list [--json]
 hps-tenant-admin unset <tenant>
 ```
 
 It is the cluster key `tenant_allocation_<tenant>`, plain JSON (`docs/REGISTRY-KEYS.md`):
-`mem_mib`, `vcpus`, `disk_gib`, `workloads`, `nets`, `host` (optional), `disk_hosts` and
+`mem_mib`, `vcpus`, `disk_gib`, `workloads`, `segments` (how many segments the tenant may make itself, 0 when not given), `nets`, `host` (optional), `disk_hosts` and
 `single_copy` (optional, see "Placement"), `set_at`, `set_by`. `set` replaces the whole allocation and needs every figure and at least
 one `--net`; the nets must be in the cluster's `network_layout` and not a fabric
 (emulated switch) network. `--host` must be a host the registry knows. `set` also needs
 two `--disk-host` options or `--single-copy` (with at most one `--disk-host`), and refuses any other combination
 ("Placement"). `unset` is
 refused (exit 3) while the tenant owns a workload, by a stored definition or a
-record. A stored allocation that is not well formed is never read as "no
+record, and while it owns a segment (the segments are listed). `set` refuses an allocation whose `--net` list leaves out a segment
+the tenant owns. `show` marks a listed network that the layout no longer has with `(NOT IN THE LAYOUT)` (`missing_nets` in the JSON).
+A stored allocation that is not well formed is never read as "no
 allocation": every check that needs it refuses, `show` refuses, and `unset` still
 removes it.
 
@@ -297,6 +299,67 @@ definition, so a grown disk counts at its defined size.
   `hps-node resources` only reported it. A host whose limit cannot be read is skipped
   for an operator (with a note when the definition names a tenant) and refuses a
   tenant's define.
+
+## Segments
+
+A segment is a VXLAN network a tenant's machines share. HPS supplies the bare network and nothing on it: no
+address range, no DHCP, no DNS and no router. Those belong to the tenant, whose own router machine (for example an
+OpenWrt guest) gives its machines addresses on the segment. A segment is a `network_layout` entry made by a verb
+instead of by hand:
+
+```
+"<name>": {"kind":"vxlan","vni":10000,"over":"transit","bridge":"br-s10000","purpose":"workload","segment":true,"tenant":"acme"}
+```
+
+`segment` (true only) and `tenant` are allowed on a vxlan entry only (`docs/CLUSTER-CONFIG.md`). The number is the lowest in
+10000 to 19999 that no layout entry uses, so a removed segment's number is handed out again. The bridge is
+`br-s<number>`. `over` is the layout's transit network; a layout with none refuses the create with a plain message, and a layout
+with more than one needs `--over NAME`.
+
+```
+hps-segment create <name> [--tenant <t>] [--over <net>] [--json]
+hps-segment remove <name> [--json]
+hps-segment list [--tenant <t>] [--json]
+hps-segment show <name> [--json]
+
+hps-tenant <tenant> segment create <name> [--json]
+hps-tenant <tenant> segment remove <name> [--json]
+hps-tenant <tenant> segment list [--json]
+```
+
+A tenant's segment is stored as `<tenant>-<name>` (the tenant gives `<name>`, 1 to 16 of a-z 0-9 -, starting with a letter; the whole
+name has at most 40 characters). Every output shows the full name, and a workload definition names the segment by it.
+
+Create refuses a name that is in the layout. With a tenant, the tenant must have an allocation; the full name is added to the
+allocation's `nets`, and the layout and the allocation change together or not at all. It then builds the network on every transit
+host with `net-vxlan-ensure`, the call `hps-node net-up` and `hps-workload create` make. A host that cannot be reached, or fails,
+is named on one line and the segment stays created: the next `net-up`, or a workload create or start, builds it there. Exit 0 when
+every host is built; exit 4, "created, N host(s) not built", otherwise.
+
+Remove acts only on a segment (`segment` true): a hand-written network is never removed by it (exit 3). It is refused (exit 3,
+nothing changed) while a stored workload definition names the segment (the workloads are listed), while an allocation other than the
+owner's lists it (the tenants are listed), and when the segment is the only network of its owner's allocation (an allocation keeps
+at least one). It then runs `net-vxlan-remove <vni> <bridge>` on every transit host and takes the name out of the owner's allocation
+and the layout. A host that fails, cannot be reached or has an older bundle without the script (the agent answers that the script
+is not permitted) is named on one line and does not stop the removal; exit 4, "removed, N host(s) not cleaned". The node script
+refuses (exit 1) while a guest is still attached to the bridge.
+
+A tenant is held to the `segments` figure of its allocation (`hps-tenant-admin set ... --segments N`, default 0): a create beyond it
+is refused (exit 3) with the limit and the use. The operator's `hps-segment create --tenant` is not held to it, and counts toward the use.
+`hps-tenant-admin show` and `list` show the use as "N of M segments", and `hps-workload capacity` as "N of M" in the SEGMENTS column.
+
+A tenant's segment verbs act only on segments whose `tenant` is exactly the caller's tenant. Any other name (another tenant's, one
+of no tenant, a hand-written network, one that does not exist) gets the same line and exit status:
+`hps-tenant: no segment <name> of tenant <tenant>` (exit 3). `remove` takes the short or the full name. What a tenant is
+told leaves out numbers, bridges and hosts: a create or remove that is done but not yet built or cleaned on some hosts says how many
+(exit 4) and the operator has the detail. The auth hook needs no change: a tenant credential runs `hps-tenant` with its own tenant
+as the first argument, and `hps-segment` is denied to it.
+
+Each create and remove is an event line (kind `workload`, subject `segment:<name>`) with the acting user, and one warning line for
+each host not built or not cleaned.
+
+A tenant's workload names its segment like any network (`"nets": ["acme-lan"]`); `define` accepts it because the allocation lists
+it, and refuses another tenant's segment because that tenant's allocation lists it, not this one's.
 
 ## Capacity
 
@@ -482,7 +545,7 @@ definition that was never created `destroy --forget` removes it.
 On the IPS, as root:
 
 ```
-hps-tenant-admin set acme --mem-mib 8192 --vcpus 8 --disk-gib 200 --workloads 4 --net mgmt --host tch-001 --disk-host sch-001 --disk-host sch-002
+hps-tenant-admin set acme --mem-mib 8192 --vcpus 8 --disk-gib 200 --workloads 4 --net mgmt --segments 2 --host tch-001 --disk-host sch-001 --disk-host sch-002
 hps-workload set web-1 --tenant acme
 hps-operator issue acme-agent --tenant acme > acme-agent.cred
 ```
@@ -492,3 +555,6 @@ The tenant keeps `acme-agent.cred` at mode 0600 and runs
 `hps-op --cred acme-agent.cred --input hps-tenant-define acme web-2 < web-2.json`, then
 `hps-op --cred acme-agent.cred hps-tenant acme create web-2`.
 `hps-operator revoke acme-agent` ends it at the next call.
+
+With `--segments 2` the tenant also makes its own network:
+`hps-op --cred acme-agent.cred hps-tenant acme segment create lan` makes `acme-lan`, and a definition names it in `nets`.

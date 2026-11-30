@@ -450,7 +450,8 @@ verbs, checked by the operator API's authorisation hook. See
 ### Network isolation
 
 Status: partial. Named networks, VLAN-aware bridges and VXLAN workload networks
-exist; a guest's MAC and address are not bound on the bridge. See
+exist, and a VXLAN network is made and removed at run time by the operator and, within its allocation, by a tenant
+([segment verbs](TENANTS.md#segments)); a guest's MAC and address are not bound on the bridge. See
 [A VM on a vxlan network](WORKLOADS.md#a-vm-on-a-vxlan-network) and
 [Cluster configuration](CLUSTER-CONFIG.md#network-layout).
 

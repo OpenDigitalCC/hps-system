@@ -72,6 +72,12 @@ With the layout entries `"transit": {"cidr": "10.11.2.0/24", "vlan": 112,
 so VMs on different TCHs share one L2 segment. The guest's MTU is its own
 (1500 by default, within the 8950 of the network).
 
+A vxlan network made at run time, a segment (`hps-segment create`, `hps-tenant <tenant> segment create`; `docs/TENANTS.md`
+"Segments"), is named in `nets` the same way, by its full name (`<tenant>-<name>` for a tenant's), which may have up to 40
+characters. Net names in a definition take 40 characters; a VM's, workload's and disk's names keep 32. A segment has no address
+range: a machine on it gets its address from the tenant's own router, not from HPS. `hps-segment remove` and a tenant's
+`segment remove` are refused while a stored definition names the segment.
+
 ### A guest seed (cloud-init NoCloud)
 
 A `boot: disk` VM whose image carries cloud-init (the Debian generic cloud

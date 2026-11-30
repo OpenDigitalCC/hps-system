@@ -143,11 +143,24 @@ rule above and is unique. `mtu` is 576 to 8950 and defaults to the transit MTU
 (9000) less the 50 bytes of VXLAN, 8950. `vni` and `over` are refused on every
 other kind.
 
+A vxlan network made by a segment verb (`hps-segment`, `hps-tenant <tenant> segment`; `docs/TENANTS.md` "Segments") also has
+`"segment": true` and, for a tenant's, `"tenant": "<t>"`. Both fields are refused on every other kind, `segment` can only be
+`true`, and `tenant` needs `segment`. A segment has no cidr: HPS gives it no addresses and runs no DHCP on it. The numbers 10000 to
+19999 are reserved for segments: the verb hands out the lowest one no layout entry uses, and a hand-written network keeps whatever
+number it has (validation does not refuse a layout for a number in that range). A vxlan network's name may have up to 40 characters
+(`^[a-z][a-z0-9-]{0,39}$`, so that a tenant's `<tenant>-<name>` fits); every other kind keeps 16. A tenant's allocation lists a
+network by the same name, so `nets` takes up to 40 characters too, and so do the `nets` of a workload definition. The bridge and the
+link names derive from the number, not from the network's name.
+
 Every vxlan network is built on every transit host (TYPE contains `TCH`,
 NixOS), never through the host key `nets`: `net-bridge-ensure` lists and
 skips it. The node script is
 
     net-vxlan-ensure <vni> <bridge> --local <ip> [--peer <ip>]... --mtu <N>
+
+(`net-vxlan-remove <vni> <bridge>` undoes it: it deletes `vxlan<vni>` and the bridge and removes the two per-bridge unmanaged files,
+and leaves the firewall rules, which every VXLAN of the host shares. An absent link is success; a bridge that has a port other than
+`vxlan<vni>`, a guest, is refused with exit 1 and nothing is deleted.)
 
 It makes `vxlan<vni>` (`ip link add vxlan<vni> type vxlan id <vni> local <ip>
 dstport 4789 nolearning`) in the bridge, one all-zero MAC FDB entry per peer
