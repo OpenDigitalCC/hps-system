@@ -25,6 +25,16 @@ the reason and a tenant define fails with the generic line; there is no fall bac
 and `list` print the address of each copy (`copies`). An existing export of the leg's iqn on another address is refused.
 See docs/TENANTS.md "Placement".
 
+## Bring-up upgrades ctrl-exec when the tarball is newer (2026-11-30)
+
+A restarted boot server container kept its ctrl-exec binaries, so a newer `packages/ctrl-exec/ctrl-exec-latest.tar.gz`
+was never installed (the lab stayed on 0.14.7 until the tarball's `install.sh` was run by hand). `ce_dispatcher_bring_up`
+and `ce_ips_agent_bring_up` now compare the installed dispatcher and agent version with the tarball's (read without
+installing: the `ctrl-exec-X.Y.Z/` directory name, confirmed by `VERSION`) and, when the tarball is newer, install the
+dispatcher and API, or the agent, with one log line giving from and to. Equal or older is left alone (no downgrade); an
+unreadable version is one warning; a failed install is an error and bring-up carries on with what is installed. It runs
+before supervisord starts the programs. See docs/OPERATOR.md "Upgrading ctrl-exec".
+
 ## ctrl-exec 0.14.9: maintenance counts and the caller's name (2026-11-30)
 
 HPS uses what ctrl-exec 0.14.9 adds and works unchanged with 0.14.7 and 0.14.8 (the minimum stays

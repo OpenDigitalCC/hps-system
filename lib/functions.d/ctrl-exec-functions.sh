@@ -135,11 +135,102 @@ _ce_tarball_install() {
 }
 
 #===============================================================================
+# _ce_tarball_version
+# -------------------
+# The version of $CTRL_EXEC_DISPATCHER_TARBALL, read without installing: the
+# top directory name ctrl-exec-X.Y.Z/ of the first entry, confirmed against
+# the tarball's VERSION file when it has one (a disagreement, or a name that
+# is not ctrl-exec-X.Y.Z, counts as unreadable). Prints X.Y.Z; returns 1 and
+# prints nothing when it cannot be read.
+#===============================================================================
+_ce_tarball_version() {
+  local listing first top ver file
+  [[ -f "$CTRL_EXEC_DISPATCHER_TARBALL" ]] || return 1
+  listing=$(tar -tzf "$CTRL_EXEC_DISPATCHER_TARBALL" 2> /dev/null) || return 1
+  first="${listing%%$'\n'*}"
+  first="${first#./}"
+  top="${first%%/*}"
+  [[ "$top" =~ ^ctrl-exec-([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 1
+  ver="${BASH_REMATCH[1]}"
+  if printf '%s\n' "$listing" | grep -qxF -e "${top}/VERSION" -e "./${top}/VERSION"; then
+    file=$(tar -xzOf "$CTRL_EXEC_DISPATCHER_TARBALL" "${top}/VERSION" 2> /dev/null) \
+      || file=$(tar -xzOf "$CTRL_EXEC_DISPATCHER_TARBALL" "./${top}/VERSION" 2> /dev/null) \
+      || return 1
+    file="${file//[[:space:]]/}"
+    [[ "$file" == "$ver" ]] || return 1
+  fi
+  printf '%s\n' "$ver"
+}
+
+#===============================================================================
+# _ce_version_gt <a> <b>
+# ----------------------
+# True when version X.Y.Z <a> is strictly newer than <b>, compared numerically
+# per part (0.14.10 > 0.14.9).
+#===============================================================================
+_ce_version_gt() {
+  local -a a b
+  local i
+  IFS=. read -r -a a <<< "$1"
+  IFS=. read -r -a b <<< "$2"
+  for i in 0 1 2; do
+    if ((10#${a[i]:-0} > 10#${b[i]:-0})); then
+      return 0
+    fi
+    if ((10#${a[i]:-0} < 10#${b[i]:-0})); then
+      return 1
+    fi
+  done
+  return 1
+}
+
+#===============================================================================
+# _ce_tarball_upgrade <label> <installed version> <role flag>...
+# --------------------------------------------------------------
+# Bring an installed ctrl-exec role up to the HPS-served tarball's version, at
+# bring-up and before supervisord starts the programs (scripts/run-hps.sh), so
+# nothing running is replaced. Only ever upgrades:
+#   tarball newer   each role flag is installed (install.sh <flag>); one line
+#                   "ctrl-exec <label> upgrade: <from> -> <to>" is logged
+#   equal or older  nothing (never a downgrade)
+#   a version that cannot be read (the tarball or the installed binary)
+#                   nothing, with one warning
+# A failed install is logged as an error and returns 1 to say so; the caller
+# carries on with what is installed. install.sh copies file by file over the
+# existing install and keeps agent.conf, scripts.conf and the certificates,
+# so a failure partway leaves the old binary on PATH, possibly with some of
+# the new library files beside it; running the same bring-up again (or the
+# tarball's install.sh by hand) completes it. Returns 0 when nothing failed.
+#===============================================================================
+_ce_tarball_upgrade() {
+  local label="$1" have="$2" role want rc=0
+  shift 2
+  if ! want=$(_ce_tarball_version); then
+    hps_log warn "ctrl-exec ${label} upgrade: cannot read the version of ${CTRL_EXEC_DISPATCHER_TARBALL}; no upgrade attempted"
+    return 0
+  fi
+  if [[ ! "$have" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    hps_log warn "ctrl-exec ${label} upgrade: cannot read the installed version; no upgrade attempted (tarball is ${want})"
+    return 0
+  fi
+  _ce_version_gt "$want" "$have" || return 0
+  hps_log info "ctrl-exec ${label} upgrade: ${have} -> ${want}"
+  for role in "$@"; do
+    if ! _ce_tarball_install "$role"; then
+      hps_log error "ctrl-exec ${label} upgrade ${have} -> ${want}: install ${role} failed; carrying on with the installed ${have}"
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
+#===============================================================================
 # ce_dispatcher_bring_up
 # ----------------------
 # Idempotent IPS-side dispatcher bring-up, safe to call on every start:
 #   1. Back /etc/ctrl-exec-dispatcher and /var/lib/ctrl-exec with persistent /srv storage.
-#   2. Install the dispatcher from the HPS-served tarball if absent.
+#   2. Install the dispatcher from the HPS-served tarball if absent, or
+#      upgrade it (and the API) when the tarball is newer.
 #   3. Initialise the CA and the dispatcher cert once.
 #
 # Returns: 0 on success (or already up), non-zero on failure.
@@ -182,6 +273,17 @@ ce_dispatcher_bring_up() {
     _ce_tarball_install --api || return 1
     hps_log info "ce_dispatcher_bring_up: ctrl-exec-api installed"
   fi
+
+  # A restarted container keeps its binaries, so a newer tarball is installed
+  # here, before supervisord starts the API (run-hps.sh runs this before step
+  # 6): nothing running is replaced. A failed upgrade never costs the boot
+  # server its dispatcher: it carries on with what is installed, and only
+  # when no dispatcher is left on PATH does bring-up fail, as for a missing one.
+  _ce_tarball_upgrade dispatcher "$(_ce_dispatcher_version 2> /dev/null)" --dispatcher --api || {
+    command -v "$CTRL_EXEC_DISPATCHER" > /dev/null 2>&1 \
+      || hps_log error "ce_dispatcher_bring_up: the upgrade left no dispatcher on PATH ($CTRL_EXEC_DISPATCHER); install it by hand from $CTRL_EXEC_DISPATCHER_TARBALL (install.sh --dispatcher)"
+  }
+  command -v "$CTRL_EXEC_DISPATCHER" > /dev/null 2>&1 || return 1
 
   # Initialise the CA and dispatcher cert once (persisted under /srv).
   if [[ ! -f "$CTRL_EXEC_DISPATCHER_CONF_DIR/ca.crt" ]]; then

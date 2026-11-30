@@ -550,6 +550,36 @@ error naming the requirement and leaves the operator API off:
   bring-up, so the operator's token (the request `token`) is not passed on to
   the agents. The API's own auth hook still receives it.
 
+### Upgrading ctrl-exec
+
+A boot server container that is restarted keeps its binaries, so a newer
+`packages/ctrl-exec/ctrl-exec-latest.tar.gz` used to be ignored once ctrl-exec
+was installed. At every start, `ce_dispatcher_bring_up` and
+`ce_ips_agent_bring_up` now compare the installed version (`ctrl-exec-dispatcher
+--version`, `ctrl-exec-agent --version`) with the tarball's, read without
+installing it: the top directory name `ctrl-exec-X.Y.Z/`, confirmed against the
+tarball's `VERSION` file.
+
+- Tarball newer: the dispatcher and the API (`install.sh --dispatcher`, `--api`)
+  and the agent (`install.sh --agent`) are installed, with one log line
+  `ctrl-exec dispatcher upgrade: 0.14.7 -> 0.14.9` (`agent` for the agent).
+  `install.sh` keeps `agent.conf`, `scripts.conf`, the dispatcher config and the
+  certificates.
+- Equal or older: nothing. HPS never downgrades.
+- A version that cannot be read (the tarball's, or the installed binary's): nothing,
+  with one warning.
+- A failed install: an error line names the roles and both versions and bring-up
+  carries on with what is installed. `install.sh` copies over the existing install
+  file by file, so a failure partway leaves the old binary on PATH, possibly with
+  some new library files beside it; the next start retries, or run the tarball's
+  `install.sh --dispatcher` / `--api` / `--agent` by hand. Only when no dispatcher is
+  left on PATH at all does bring-up fail, as it does for a missing one.
+
+This runs before supervisord starts (`scripts/run-hps.sh` brings ctrl-exec up in
+steps 4b and 4c, then execs supervisord in step 6), so the API and the agent
+start on the new binaries and nothing running is replaced or restarted. The
+dispatcher is a CLI and a one-shot per call.
+
 ## Gaps
 
 - Without an executor in the image the `ips-admin` profile is not applied.

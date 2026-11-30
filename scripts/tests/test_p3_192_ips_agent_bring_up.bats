@@ -51,6 +51,10 @@ esac
 EOT
   cat > "$CTRL_EXEC_AGENT" <<'EOT'
 #!/bin/bash
+if [[ "$1" == --version ]]; then
+  [[ -n "${FAKE_AGENT_VERSION-0.14.9}" ]] && echo "ctrl-exec-agent ${FAKE_AGENT_VERSION-0.14.9}"
+  exit 0
+fi
 echo "agent $*" >> "$CALLS"
 [[ "$1" == request-pairing ]] && echo "$FAKE_REQID"
 exit 0
@@ -273,4 +277,38 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   [ "$d" -lt "$a" ]
   [ "$a" -lt "$s" ]
   grep -q 'CLUSTER_CONFIGURED}" == "true" ]] && declare -f ce_ips_agent_bring_up' "$f"
+}
+
+@test "an installed agent older than the tarball is upgraded (install.sh --agent), one line from -> to" {
+  _ce_tarball_version() { echo 0.14.9; }
+  FAKE_AGENT_VERSION=0.14.7 run ce_ips_agent_bring_up
+  [ "$status" -eq 0 ]
+  grep -qx 'tarball --agent' "$CALLS"
+  [ "$(grep -c 'ctrl-exec agent upgrade: 0.14.7 -> 0.14.9' "$TEST_DIR/hps.log")" -eq 1 ]
+}
+
+@test "an installed agent equal to or newer than the tarball is left alone" {
+  _ce_tarball_version() { echo 0.14.9; }
+  FAKE_AGENT_VERSION=0.14.9 run ce_ips_agent_bring_up
+  [ "$status" -eq 0 ]
+  FAKE_AGENT_VERSION=0.15.0 run ce_ips_agent_bring_up
+  [ "$status" -eq 0 ]
+  run ! grep -q '^tarball' "$CALLS"
+}
+
+@test "an unreadable agent version is a warning, not an install" {
+  _ce_tarball_version() { echo 0.14.9; }
+  FAKE_AGENT_VERSION="" run ce_ips_agent_bring_up
+  [ "$status" -eq 0 ]
+  run ! grep -q '^tarball' "$CALLS"
+  grep -q 'ctrl-exec agent upgrade: cannot read the installed version' "$TEST_DIR/hps.log"
+}
+
+@test "a failed agent upgrade is an error and the bring-up carries on with the installed agent" {
+  _ce_tarball_version() { echo 0.14.9; }
+  _ce_tarball_install() { echo "tarball $1" >> "$CALLS"; return 1; }
+  FAKE_AGENT_VERSION=0.14.7 run ce_ips_agent_bring_up
+  [ "$status" -eq 0 ]
+  grep -q 'error ctrl-exec agent upgrade 0.14.7 -> 0.14.9: install --agent failed; carrying on with the installed 0.14.7' "$TEST_DIR/hps.log"
+  grep -q 'ips.lab.hps ready' "$TEST_DIR/hps.log"
 }

@@ -224,13 +224,29 @@ _ce_approve_local_agent() {
 }
 
 #===============================================================================
+# _ce_agent_version
+# -----------------
+# The installed agent's version ("ctrl-exec-agent --version" prints
+# "ctrl-exec-agent X.Y.Z"). Prints X.Y.Z; returns 1 and prints nothing when it
+# cannot be read.
+#===============================================================================
+_ce_agent_version() {
+  local out ver
+  out=$("$CTRL_EXEC_AGENT" --version 2> /dev/null) || return 1
+  ver="${out##* }"
+  [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf '%s\n' "$ver"
+}
+
+#===============================================================================
 # ce_ips_agent_bring_up
 # ---------------------
 # Idempotent, root, after ce_dispatcher_bring_up (scripts/run-hps.sh):
 #   1. /etc/ctrl-exec-agent and /var/lib/ctrl-exec-agent on /srv (persisted
 #      like the dispatcher's);
 #   2. the agent installed from the dispatcher tarball (install.sh --agent)
-#      when ctrl-exec-agent is not on PATH;
+#      when ctrl-exec-agent is not on PATH, or upgraded from it when the
+#      tarball is newer (never downgraded);
 #   3. agent.conf, the ips-admin scripts.conf and the hook's hps-operator.conf
 #      (ce_ips_agent_write_config);
 #   4. paired, when it has no certificate or the dispatcher does not list it:
@@ -259,6 +275,11 @@ ce_ips_agent_bring_up() {
   if ! command -v "$CTRL_EXEC_AGENT" > /dev/null 2>&1; then
     _ce_tarball_install --agent || return 1
     hps_log info "ce_ips_agent: ctrl-exec-agent installed"
+  else
+    # Installed already: a newer tarball is installed now, before supervisord
+    # starts the agent (run-hps.sh). A failed upgrade leaves the installed
+    # agent in use (see _ce_tarball_upgrade).
+    _ce_tarball_upgrade agent "$(_ce_agent_version 2> /dev/null)" --agent || true
   fi
 
   ce_ips_agent_write_config "$name" || {
