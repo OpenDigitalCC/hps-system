@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Every define holds the define lock (2026-11-30)
+
+- **Fixed** a race between `hps-workload define` of a workload with no tenant and `hps-segment remove`. `HPS::Segment->remove` holds
+  `.segment.lock` and `.define.lock` while it checks that no stored definition names the segment, but `HPS::Workload::define` took the define
+  lock only for a definition that carried a tenant (or when the caller passed one), so an operator's define could be checked against the layout,
+  wait out the removal and then store a definition naming a segment that no longer existed. `define` now takes the lock before its first check
+  and holds it to the write, for every define that writes. A caller that already holds it (`hps-tenant define`, from the choice of host) passes
+  `lock =>` and it is not taken a second time. A dry run takes none.
+- Left as they are: the other writers of a stored definition (`hps-workload set` verbs) do not take the define lock.
+
 ## destroy --forget forgets the registry host of a network-booted VM (2026-11-30)
 
 - **Changed** `hps-workload destroy <name> --forget`. A VM defined with `boot: network` onboards itself as a registry host keyed by its MAC;

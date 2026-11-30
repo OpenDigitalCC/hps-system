@@ -799,6 +799,12 @@ our $MAX_DEFINITION_BYTES = 1024 * 1024;
 # and writes nothing. Returns {name, path, replaced, written, dry_run, vms}.
 sub define ($self, $name, $text, %a) {
     my $path = $self->definition_path($name);
+    # The define lock is held from the first check to the write, for every define that writes (operator and
+    # tenant): HPS::Segment->remove checks under it that no stored definition names a segment, so a define
+    # that was checked against the layout cannot be stored after the segment is gone. A caller that holds
+    # the lock passes it (lock => handle: hps-tenant define, from the choice of host) and it is not taken again.
+    # A dry run writes nothing and takes none.
+    my $lock = $a{lock} // ($a{dry_run} ? undef : $self->_define_lock);
     _fail('refused', 'no definition: the JSON definition is the input') unless defined $text && length $text;
     _fail('refused', "the definition is larger than $MAX_DEFINITION_BYTES bytes") if length $text > $MAX_DEFINITION_BYTES;
     my $def = $self->_checked($name, $text, 'the definition', strict => 1);
@@ -821,10 +827,8 @@ sub define ($self, $name, $text, %a) {
             if defined $rec;
     }
     _fail('refused', "$path is not a regular file") if $exists && (-l $path || !-f $path);
-    # What the cluster and the tenant's allocation allow (docs/TENANTS.md). Held under a lock when the
-    # definition carries a tenant, so two defines cannot both fit the last of an allocation.
-    # lock => the handle of a lock the caller already holds (hps-tenant define holds it from the choice of host).
-    my $lock = $a{lock} // (defined $def->{tenant} && !$a{dry_run} ? $self->_define_lock : undef);
+    # What the cluster and the tenant's allocation allow (docs/TENANTS.md), under the define lock taken above,
+    # so two defines cannot both fit the last of an allocation.
     my @held = $self->_held_at_define($name, $def, $text, %a);
     my $out = { name => $name, path => $path, replaced => $exists ? 1 : 0, dry_run => $a{dry_run} ? 1 : 0,
         written => 0, vms => [ map { $_->{name} } @{ $def->{vms} } ], derived => $derived };

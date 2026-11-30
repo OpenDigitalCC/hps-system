@@ -71,7 +71,7 @@ is(slurp($path), $text, 'define: the file holds the definition as given');
 is(sprintf('%04o', (stat $path)[2] & 07777), '0664', 'define: a new file is mode 0664');
 is((stat $path)[5], (stat $dir)[5], "define: a new file has the directory's group");
 opendir(my $dh, $dir) or die;
-is_deeply([ sort grep { !/^\.\.?\z/ } readdir $dh ], ['t0.json'], 'define: no temporary file left');
+is_deeply([ sort grep { !/^\.\.?\z/ && $_ ne '.define.lock' } readdir $dh ], ['t0.json'], 'define: no temporary file left (the define lock file stays)');
 closedir $dh;
 is($wl->load('t0')->{name}, 't0', 'the written definition loads as create loads it');
 is($wl->show_definition('t0'), $text, 'show_definition: the stored text');

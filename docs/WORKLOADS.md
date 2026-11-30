@@ -263,7 +263,11 @@ it). A symlink at the path is never replaced. The file is written as given
 (a final newline added) through a temporary file in the same directory and a
 rename: a new file is mode 0664 with the directory's group (the shared `hps`
 group), a replaced one keeps its mode, owner and group. `--dry-run` checks
-everything and writes nothing. Exit 0 ok, 2 usage (a bad name), 3 refused.
+everything and writes nothing. Every define that writes, an operator's and a
+tenant's, holds the define lock (`workloads/.define.lock`) from its first check
+to the write, so `hps-segment remove`, which checks under that lock that no
+stored definition names the segment, cannot interleave with it. A dry run takes
+no lock. Exit 0 ok, 2 usage (a bad name), 3 refused.
 `show-definition` prints the stored file as it is (4 when there is none).
 
 `hps-workload forget <name> [--dry-run] [--json]` removes a stored definition that has no workload behind it (a leftover
