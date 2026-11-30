@@ -4,7 +4,7 @@
 # it: the auth hook lets a tenant credential run hps-tenant and hps-tenant-define only.
 #
 #   set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H [--host H ...]]
-#                (--disk-host A --disk-host B | --disk-host A --single-copy | --single-copy)
+#                (--disk-host A --disk-host B | --disk-host A --single-copy | --single-copy) [--label L [--label L ...]]
 #   show <tenant> [--json]
 #   list [--json]
 #   unset <tenant>
@@ -13,7 +13,8 @@
 # replaces the whole allocation. The figures are held by hps-workload define and
 # set --tenant, and by hps-tenant define (HPS::Capacity). unset is refused while the
 # tenant owns a workload or a segment (hps-segment, hps-tenant segment). --segments is how many VXLAN
-# segments the tenant may make itself (default 0; the operator's own hps-segment create is not capped).
+# segments the tenant may make itself (default 0; the operator's own hps-segment create is not capped). --label is a label
+# (HPS::Labels) the tenant may ask for in the needs of a definition; none by default.
 use strict;
 use warnings;
 use FindBin qw($RealBin);
@@ -36,7 +37,7 @@ sub usage {
     print STDERR "hps-tenant-admin: $msg\n" if $msg;
     print STDERR <<'USAGE';
 Usage:
-  hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H [--host H...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
+  hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H [--host H...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--label L [--label L...]] [--json]
   hps-tenant-admin show <tenant> [--json]
   hps-tenant-admin list [--json]
   hps-tenant-admin unset <tenant>
@@ -54,7 +55,9 @@ ordinary disk, already mirrored at the hypervisor; needs --host). A disk host th
 holds its copy as a local zvol and needs a pool of its own; any other gets a zvol HPS makes at create.
 One --disk-host is one copy only and needs --single-copy; --single-copy alone puts the one copy on the
 compute host. A thin compute host (no pool) cannot hold a copy: name storage hosts. set replaces
-the whole allocation: it is refused when it would leave out a segment the tenant owns. unset is refused while
+the whole allocation: it is refused when it would leave out a segment the tenant owns. --label (name or name=value) names a
+label the tenant may ask for in the needs of a definition; HPS then places the workload only on hosts that carry every need
+(hps-onboard labels shows the labels of a host). A label changed on a host later moves and stops nothing. unset is refused while
 the tenant owns a workload (destroy --forget them, or give them another tenant) or a segment (hps-segment remove). A tenant without an allocation cannot define through its credential;
 an operator's define for it is not held.
 login-issue needs the tenant to have an allocation; the login file (the same as hps-operator issue
@@ -123,6 +126,7 @@ sub render_one {
         . '  networks   ' . join(', ', map { $gone{$_} ? "$_ (NOT IN THE LAYOUT)" : $_ } @{ $a->{nets} }) . "\n"
         . (HPS::Allocation::hosts($a) > 1 ? '  hosts      ' . join(', ', HPS::Allocation::hosts($a)) . "  (HPS chooses among them at each define)\n"
             : '  host       ' . ((HPS::Allocation::hosts($a))[0] // 'none (a tenant cannot define through its credential until one is set)') . "\n")
+        . (HPS::Allocation::labels($a) ? '  labels     ' . join(', ', HPS::Allocation::labels($a)) . "\n" : '')
         . '  disks      ' . placement_text($a) . "\n"
         . (@{ $v->{copies} // [] } ? '  copies     ' . join('; ', map { "$_->{host} via $_->{via}" } @{ $v->{copies} }) . "\n" : '')
         . '  set        ' . ($a->{set_at} // '-') . ' by ' . ($a->{set_by} // '-') . "\n";
@@ -130,14 +134,14 @@ sub render_one {
 
 sub main {
     my @argv = @_;
-    my ($mem, $vcpus, $disk, $workloads, $segments, $single, $json, @nets, @dhosts, @hosts);
+    my ($mem, $vcpus, $disk, $workloads, $segments, $single, $json, @nets, @dhosts, @hosts, @labels);
     my $ok = GetOptionsFromArray(\@argv, 'mem-mib=s' => \$mem, 'vcpus=s' => \$vcpus, 'disk-gib=s' => \$disk,
         'workloads=s' => \$workloads, 'segments=s' => \$segments, 'net=s' => \@nets, 'host=s' => \@hosts,
-        'disk-host=s' => \@dhosts, 'single-copy' => \$single, 'json' => \$json);
+        'disk-host=s' => \@dhosts, 'single-copy' => \$single, 'label=s' => \@labels, 'json' => \$json);
     return usage() unless $ok;
     my $verb = shift @argv // return usage('a verb is needed: set, show, list or unset');
     my $named = grep { defined $_ } ($mem, $vcpus, $disk, $workloads, $segments, $single);
-    return usage('--mem-mib, --vcpus, --disk-gib, --workloads, --segments, --net, --host, --disk-host and --single-copy are only for set') if $verb ne 'set' && ($named || @nets || @dhosts || @hosts);
+    return usage('--mem-mib, --vcpus, --disk-gib, --workloads, --segments, --net, --host, --disk-host, --label and --single-copy are only for set') if $verb ne 'set' && ($named || @nets || @dhosts || @hosts || @labels);
     # The tenant logins (HPS::TenantLogin): login-issue, login-list, login-revoke.
     return HPS::TenantLogin->run($verb, \@argv, json => $json, logger => \&quiet_logger) if $verb =~ /\Alogin-/;
     return usage('--json is only for set, show and list') if $json && $verb eq 'unset';
@@ -159,7 +163,7 @@ sub main {
             return usage('set needs at least one --net') unless @nets;
             my $a = HPS::Allocation::normalise({ mem_mib => $mem, vcpus => $vcpus, disk_gib => $disk, workloads => $workloads,
                 nets => \@nets, (defined $segments ? (segments => $segments) : ()), (@hosts ? (hosts => [@hosts]) : ()),
-                (@dhosts ? (disk_hosts => [@dhosts]) : ()), ($single ? (single_copy => 1) : ()) },
+                (@dhosts ? (disk_hosts => [@dhosts]) : ()), ($single ? (single_copy => 1) : ()), (@labels ? (labels => [@labels]) : ()) },
                 layout => $wl->layout, require_choice => 1);
             # The segments the tenant owns stay in its networks: set replaces the list, and may not drop one.
             my @own = HPS::Vxlan::segments($wl->layout, tenant => $tenant);
@@ -181,6 +185,7 @@ sub main {
             my $rec = HPS::Allocation::set($reg, $cluster, $tenant, $a, at => $reg->timestamp, by => $wl->{by});
             quiet_logger('notice', "set allocation of tenant $tenant by $wl->{by}: $a->{workloads} workloads, $a->{mem_mib} MiB, $a->{vcpus} vcpus, $a->{disk_gib} GiB, $a->{segments} segments, networks "
                 . join(',', @{ $a->{nets} }) . (HPS::Allocation::hosts($a) ? ', host' . (HPS::Allocation::hosts($a) > 1 ? 's ' : ' ') . join(',', HPS::Allocation::hosts($a)) : '')
+                . (HPS::Allocation::labels($a) ? ', labels ' . join(',', HPS::Allocation::labels($a)) : '')
                 . (defined $a->{disk_hosts} ? ', ' . HPS::Allocation::placement($a)->{mode} . ' on ' . join(',', @{ $a->{disk_hosts} }) : ', single copy'));
             my $v = view($wl, $tenant, $rec, HPS::Capacity::definitions($wl));
             if ($json) { emit_json($v) }

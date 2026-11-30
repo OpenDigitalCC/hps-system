@@ -26,6 +26,7 @@ use JSON::PP ();
 use HPS::Keysafe ();
 use HPS::Allocation ();
 use HPS::Vxlan ();
+use HPS::Labels ();
 
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 my %UNIT_MIB = (M => 1, G => 1024, T => 1024 * 1024);
@@ -343,7 +344,7 @@ sub _host_name ($wl, $mac) {
 # report($wl): the cluster's capacity as a data structure (render() prints it).
 #   ok        true when every host and pool could be read
 #   errors    one line for each host or pool that could not be
-#   hosts     [{host, id, ok, error?, mem_mib => {limit, committed, remaining}, vcpus => {guest_cpus, committed, ratio}, workloads}]
+#   hosts     [{host, id, ok, error?, mem_mib => {limit, committed, remaining}, vcpus => {guest_cpus, committed, ratio}, workloads, labels => [the host's labels]}]
 #   pools     [{host, pool, ok, error?, size_mib, committed_mib, remaining_mib}]
 #   total     {mem_mib => {committed, limit?, remaining?}, vcpus => {committed, guest_cpus?, ratio?}, complete}
 #             the limits of the total are given only when every compute host was read
@@ -391,7 +392,8 @@ sub report ($wl) {
     for my $k (sort { $host{$a}{host} cmp $host{$b}{host} } keys %host) {
         my $h = $host{$k};
         my $row = { host => $h->{host}, id => $h->{id}, ok => 1, workloads => scalar(keys %{ $h->{workloads} }),
-            mem_mib => { committed => $h->{mem} }, vcpus => { committed => $h->{cpus} } };
+            mem_mib => { committed => $h->{mem} }, vcpus => { committed => $h->{cpus} },
+            labels => [ $h->{unknown} ? () : HPS::Labels::of($wl->{registry}, $h->{id}) ] };
         if ($h->{unknown}) {
             @$row{qw(ok error)} = (0, "host $h->{host} is not in the registry");
             $err->("compute host $h->{host}: not in the registry");
@@ -477,15 +479,17 @@ sub _n ($v) { return defined $v ? $v : '-' }
 # render($report): the text of the report.
 sub render ($r) {
     my $o = "Compute hosts (guest memory in MiB; virtual CPUs; committed by the stored definitions)\n";
-    my @h = ([ qw(HOST WORKLOADS MEM-LIMIT MEM-COMMITTED MEM-REMAINING GUEST-CPUS VCPUS-COMMITTED RATIO) ]);
+    # A LABELS column is there when some host (or, below, some allocation) has labels.
+    my $host_labels = grep { @{ $_->{labels} // [] } } @{ $r->{hosts} };
+    my @h = ([ qw(HOST WORKLOADS MEM-LIMIT MEM-COMMITTED MEM-REMAINING GUEST-CPUS VCPUS-COMMITTED RATIO), ($host_labels ? 'LABELS' : ()) ]);
     for my $x (@{ $r->{hosts} }) {
         push @h, [ $x->{host}, $x->{workloads}, _n($x->{mem_mib}{limit}), $x->{mem_mib}{committed}, _n($x->{mem_mib}{remaining}),
-            _n($x->{vcpus}{guest_cpus}), $x->{vcpus}{committed}, _n($x->{vcpus}{ratio}) ];
+            _n($x->{vcpus}{guest_cpus}), $x->{vcpus}{committed}, _n($x->{vcpus}{ratio}), ($host_labels ? (@{ $x->{labels} // [] } ? join(',', @{ $x->{labels} }) : '-') : ()) ];
         $h[-1][0] .= ' (UNREADABLE)' unless $x->{ok};
     }
     my $t = $r->{total};
     push @h, [ 'TOTAL', '', _n($t->{mem_mib}{limit}), $t->{mem_mib}{committed}, _n($t->{mem_mib}{remaining}),
-        _n($t->{vcpus}{guest_cpus}), $t->{vcpus}{committed}, _n($t->{vcpus}{ratio}) ] if @{ $r->{hosts} };
+        _n($t->{vcpus}{guest_cpus}), $t->{vcpus}{committed}, _n($t->{vcpus}{ratio}), ($host_labels ? '' : ()) ] if @{ $r->{hosts} };
     $o .= _table(\@h);
     $o .= "  no workload is defined\n" unless @{ $r->{hosts} };
     $o .= "  the limits of the total are not given: a host could not be read\n" if @{ $r->{hosts} } && !$t->{complete};
@@ -498,14 +502,17 @@ sub render ($r) {
     $o .= @{ $r->{pools} } ? _table(\@p) : "  no workload disk is defined\n";
 
     $o .= "\nTenants (use is what the stored definitions commit; disk counts every leg, so a mirrored tenant's disk use is twice its disk size)\n";
-    my @tn = ([ qw(TENANT WORKLOADS MEM-MIB VCPUS DISK-GIB SEGMENTS NETS HOST DISKS OVER) ]);
+    # The LABELS column is there when some allocation lists labels.
+    my $with_labels = grep { $_->{allocation} && HPS::Allocation::labels($_->{allocation}) } @{ $r->{tenants} };
+    my @tn = ([ qw(TENANT WORKLOADS MEM-MIB VCPUS DISK-GIB SEGMENTS NETS HOST DISKS OVER), ($with_labels ? 'LABELS' : ()) ]);
     for my $x (@{ $r->{tenants} }) {
         my ($al, $u) = ($x->{allocation}, $x->{used});
         my $of = sub { my ($k, $v, $lim) = @_; return defined $lim ? "$v of $lim" : "$v of -" };
         push @tn, [ $x->{tenant}, $of->('w', $u->{workloads}, $al && $al->{workloads}), $of->('m', $u->{mem_mib}, $al && $al->{mem_mib}),
             $of->('v', $u->{vcpus}, $al && $al->{vcpus}), $of->('d', gib($u->{disk_mib}), $al && $al->{disk_gib}),
             $of->('s', $u->{segments}, $al && $al->{segments}),
-            $al ? join(',', @{ $al->{nets} }) : '-', $al ? (join(',', HPS::Allocation::hosts($al)) || '-') : '-', placement_word($x->{placement}), @{ $x->{exceeds} } ? join(',', @{ $x->{exceeds} }) : ($al ? '-' : 'no allocation') ];
+            $al ? join(',', @{ $al->{nets} }) : '-', $al ? (join(',', HPS::Allocation::hosts($al)) || '-') : '-', placement_word($x->{placement}), @{ $x->{exceeds} } ? join(',', @{ $x->{exceeds} }) : ($al ? '-' : 'no allocation'),
+            ($with_labels ? ($al ? (join(',', HPS::Allocation::labels($al)) || '-') : '-') : ()) ];
     }
     $o .= @{ $r->{tenants} } ? _table(\@tn) : "  no tenant has an allocation or a workload\n";
     $o .= "\nNOT OK:\n" . join('', map {"  $_\n"} @{ $r->{errors} }) unless $r->{ok};

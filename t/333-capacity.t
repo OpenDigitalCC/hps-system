@@ -196,7 +196,7 @@ sub probes {
     my $j = decode_json($out);
     is_deeply([ sort keys %$j ], [qw(errors hosts ok pools tenants total)], 'json: the keys');
     ok($j->{ok}, 'json: ok');
-    is_deeply([ sort keys %{ $j->{hosts}[0] } ], [qw(host id mem_mib ok vcpus workloads)], 'json: a host row');
+    is_deeply([ sort keys %{ $j->{hosts}[0] } ], [qw(host id labels mem_mib ok vcpus workloads)], 'json: a host row');
     is_deeply([ sort keys %{ $j->{hosts}[0]{mem_mib} } ], [qw(committed limit remaining)], 'json: host memory');
     is_deeply([ sort keys %{ $j->{hosts}[0]{vcpus} } ], [qw(committed guest_cpus ratio)], 'json: host vcpus');
     is_deeply([ sort keys %{ $j->{pools}[0] } ], [qw(committed_mib host ok pool remaining_mib size_mib)], 'json: a pool row');

@@ -8,6 +8,7 @@ package HPS::Allocation;
 #     hosts => [the compute hosts of the tenant's workloads, one or several, distinct] (optional; HPS::Placement
 #       chooses among them at tenant define when there are several). An allocation stored with the older scalar
 #       host reads as hosts => [host]; hosts() is the one accessor and nothing is rewritten,
+#     labels => [the labels the tenant may ask for in a definition's needs (HPS::Labels), distinct] (optional; absent when none),
 #     disk_hosts => [one or two storage hosts that hold the copies of every disk] (optional),
 #     single_copy => 1 when the operator chose one copy (optional), set_at, set_by }
 #
@@ -31,6 +32,7 @@ no warnings 'experimental::signatures';
 
 use JSON::PP ();
 use HPS::Keysafe ();
+use HPS::Labels ();
 
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 my $HOST_RE = qr/\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}\z/;
@@ -103,6 +105,16 @@ sub normalise ($in, %o) {
         @hosts = ("$in->{host}");
     }
     $out{hosts} = [@hosts] if @hosts;
+    my $labels = $in->{labels};
+    if (defined $labels) {
+        _fail('refused', "labels must be a list of labels ($HPS::Labels::RULE)") unless ref $labels eq 'ARRAY';
+        my %lseen;
+        for my $l (@$labels) {
+            _fail('refused', "the allocation holds a value that is not a label ($HPS::Labels::RULE)") unless HPS::Labels::valid($l);
+            _fail('refused', "the label '$l' is given twice") if $lseen{$l}++;
+        }
+        $out{labels} = [ sort keys %lseen ] if %lseen;
+    }
     my $single = $in->{single_copy};
     $single = ($single ? 1 : 0) if JSON::PP::is_bool($single);
     _fail('refused', 'single_copy is 1, or left out') if defined $single && (ref $single || $single !~ /\A[01]\z/);
@@ -158,6 +170,12 @@ sub hosts ($a) {
         elsif (defined $a->{host} && !ref $a->{host}) { @h = ("$a->{host}") }
     }
     return @h;    # in scalar context, how many
+}
+
+# labels(\%allocation): the labels the tenant may ask for, sorted; none for an allocation without them.
+sub labels ($a) {
+    my @l = ref $a eq 'HASH' && ref $a->{labels} eq 'ARRAY' ? sort @{ $a->{labels} } : ();
+    return @l;
 }
 
 # stored($rec): the allocation as stored, checked as strictly as a new one. Dies (refused)
