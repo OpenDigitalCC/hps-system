@@ -371,6 +371,8 @@ sub set_net ($wl, $name, %a) {
         $b =~ tr{:}{/};
         $vmwant{boot_server} = $b;
     }
+    # The define lock (HPS::Workload::define): held from the read to the write; a caller that holds it passes lock => handle.
+    my $lock = $a{lock} // ($a{dry_run} ? undef : $wl->_define_lock);
     my $path = $wl->definition_path($name);
     my (undef, $old) = $wl->_read_definition($name);
     my $raw = eval { JSON::PP->new->utf8->decode($old) };

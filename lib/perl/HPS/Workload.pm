@@ -987,6 +987,9 @@ sub _write_definition ($self, $name, $path, $text, $exists) {
 sub set_class ($self, $name, $class, %a) {
     my $path = $self->definition_path($name);
     _fail('usage', "class must be $CLASS_RULE") unless defined $class && !ref $class && $class =~ /^[1-4]\z/;
+    # The define lock, as define() holds it: from the read to the write, so a writer of a stored definition cannot interleave
+    # with another or with HPS::Segment->remove. A caller that holds it passes it (lock => handle); a dry run writes nothing and takes none.
+    my $lock = $a{lock} // ($a{dry_run} ? undef : $self->_define_lock);
     my $rec = $self->record($name);
     my $has_def = -f $path ? 1 : 0;
     _fail('notfound', "no workload '$name': no definition ($path) and no registry record") unless $rec || $has_def;
@@ -1020,6 +1023,9 @@ sub set_tenant ($self, $name, $tenant, %a) {
     my $path = $self->definition_path($name);
     _fail('usage', "tenant must be $TENANT_RULE (or empty, to remove it)")
         if defined $tenant && !valid_tenant($tenant);
+    # The define lock, as define() holds it: from the read to the write, so a writer of a stored definition cannot interleave
+    # with another or with HPS::Segment->remove. A caller that holds it passes it (lock => handle); a dry run writes nothing and takes none.
+    my $lock = $a{lock} // ($a{dry_run} ? undef : $self->_define_lock);
     my $rec = $self->record($name);
     my $has_def = -f $path ? 1 : 0;
     _fail('notfound', "no workload '$name': no definition ($path) and no registry record") unless $rec || $has_def;
