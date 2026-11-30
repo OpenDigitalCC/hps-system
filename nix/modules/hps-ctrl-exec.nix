@@ -184,6 +184,9 @@ in
       # VXLAN workload networks over the transit VLAN (hps-node net-up, hps-workload).
       net-vxlan-ensure.source = mkScript "net-vxlan-ensure" (scriptsDir + "/net-vxlan-ensure");
       net-vxlan-ensure.options.profile = "node";
+      # Taking one away again (hps-segment remove, hps-tenant segment remove).
+      net-vxlan-remove.source = mkScript "net-vxlan-remove" (scriptsDir + "/net-vxlan-remove");
+      net-vxlan-remove.options.profile = "node";
       # Host reserve (docs/WORKLOADS.md "Resource limits"): machine.slice limits and the ZFS ARC cap (also run at boot by hps-host-reserve, hps-node.nix); the read-only view (hps-node resources).
       host-reserve-apply.source = mkScript "host-reserve-apply" (scriptsDir + "/host-reserve-apply");
       host-reserve-apply.options.profile = "node";

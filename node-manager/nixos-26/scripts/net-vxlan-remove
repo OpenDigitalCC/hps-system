@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+#
+# net-vxlan-remove - take one VXLAN workload network away from this host.
+#
+# ctrl-exec allowlisted node script (VXLAN workload networks, segment verbs). Usage:
+#
+#   net-vxlan-remove <vni> <bridge>
+#
+#   vni       1-16777215; the VXLAN link is vxlan<vni>
+#   bridge    the layout bridge (^br-[a-z0-9-]{1,12}$) net-vxlan-ensure made
+#
+# The IPS calls it from hps-segment remove (and hps-tenant segment remove) on
+# every transit host. It undoes net-vxlan-ensure, idempotently:
+#
+#   vxlan<vni>   deleted
+#   <bridge>     deleted
+#   unmanaged    /run/systemd/network/05-hps-<bridge>.network and
+#                /run/NetworkManager/conf.d/92-hps-<bridge>.conf removed (both
+#                are per bridge, so per network)
+#
+# An absent link or bridge is success, so a second call changes nothing.
+#
+# Firewall: the rules net-vxlan-ensure adds (chain hps-vxlan, one accept per
+# transit peer for udp 4789) are shared by every VXLAN of the host, not made for
+# one network. They are left in place.
+#
+# Refused, nothing changed: the bridge has a port other than vxlan<vni> (a guest
+# is still attached; exit 1), vxlan<vni> existing as another kind of link or
+# another VNI or a member of another bridge, <bridge> existing as something other
+# than a bridge (exit 3).
+#
+# Exit: 0 done, 1 a command failed or a guest is attached, 2 usage, 3 refused.
+# The last line on stdout is a one-line summary.
+#
+# Overrides for tests: HPS_NETWORK_DIR, HPS_NM_CONF_DIR.
+
+set -euo pipefail
+
+: "${HPS_NETWORK_DIR:=/run/systemd/network}"
+: "${HPS_NM_CONF_DIR:=/run/NetworkManager/conf.d}"
+
+VNI=""
+BRIDGE=""
+VX=""
+
+log() {
+  printf '[net-vxlan-remove] %s\n' "$*" >&2
+}
+
+usage() {
+  log "$*"
+  log "usage: net-vxlan-remove <vni> <bridge>"
+  exit 2
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+fail() {
+  log "failed: $*"
+  exit 1
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+parse_args() {
+  [[ $# -eq 2 ]] || usage "needs <vni> <bridge>"
+  VNI="$1"
+  BRIDGE="$2"
+  if [[ ! "$VNI" =~ ^[1-9][0-9]{0,7}$ ]] || (( VNI > 16777215 )); then
+    usage "vni '$VNI' is not 1-16777215"
+  fi
+  [[ "$BRIDGE" =~ ^br-[a-z0-9-]{1,12}$ ]] || usage "bridge '$BRIDGE' does not match ^br-[a-z0-9-]{1,12}\$"
+  VX="vxlan${VNI}"
+}
+
+# link_json <name>: the link as JSON, failing when it does not exist.
+link_json() {
+  ip -j -d link show dev "$1" 2> /dev/null
+}
+
+link_field() {
+  link_json "$1" | jq -r "$2"
+}
+
+# check_vxlan: prints "present" or "absent"; refuses a link that is not ours.
+check_vxlan() {
+  local kind id master
+  if ! link_json "$VX" > /dev/null; then
+    printf 'absent\n'
+    return 0
+  fi
+  kind=$(link_field "$VX" '.[0].linkinfo.info_kind // ""')
+  [[ "$kind" == vxlan ]] || refuse "interface $VX exists and is a '${kind:-plain}' link, not a VXLAN"
+  id=$(link_field "$VX" '.[0].linkinfo.info_data.id // ""')
+  [[ "$id" == "$VNI" ]] || refuse "interface $VX exists with VNI '$id', not $VNI"
+  master=$(link_field "$VX" '.[0].master // ""')
+  [[ -z "$master" || "$master" == "$BRIDGE" ]] || refuse "$VX is a member of bridge $master, not $BRIDGE"
+  printf 'present\n'
+}
+
+# check_bridge: prints "present" or "absent"; refuses a link that is not a
+# bridge, and a bridge with a port other than the VXLAN link.
+check_bridge() {
+  local kind ports
+  if ! link_json "$BRIDGE" > /dev/null; then
+    printf 'absent\n'
+    return 0
+  fi
+  kind=$(link_field "$BRIDGE" '.[0].linkinfo.info_kind // ""')
+  [[ "$kind" == bridge ]] || refuse "interface $BRIDGE exists and is a '${kind:-plain}' link, not a bridge"
+  ports=$(run ip -j -d link show | jq -r --arg b "$BRIDGE" --arg v "$VX" \
+    '[.[] | select((.master // "") == $b and .ifname != $v) | .ifname] | join(" ")')
+  [[ -z "$ports" ]] || fail "bridge $BRIDGE still has a port other than $VX ($ports): a guest is attached"
+  printf 'present\n'
+}
+
+# remove_unmanaged: the per-bridge files that keep networkd and NetworkManager
+# off the links; prints the number of files removed.
+remove_unmanaged() {
+  local f n=0
+  for f in "$HPS_NETWORK_DIR/05-hps-${BRIDGE}.network" "$HPS_NM_CONF_DIR/92-hps-${BRIDGE}.conf"; do
+    if [[ -f "$f" ]]; then
+      log "+ remove $f"
+      rm -f -- "$f"
+      n=$((n + 1))
+    fi
+  done
+  printf '%s\n' "$n"
+}
+
+main() {
+  local vx_state br_state files what=unchanged
+  parse_args "$@"
+  vx_state=$(check_vxlan)
+  br_state=$(check_bridge)
+  if [[ "$vx_state" == present ]]; then
+    run ip link del dev "$VX" || fail "could not delete $VX"
+    what=removed
+  fi
+  if [[ "$br_state" == present ]]; then
+    run ip link del dev "$BRIDGE" || fail "could not delete bridge $BRIDGE"
+    what=removed
+  fi
+  files=$(remove_unmanaged)
+  if (( files > 0 )) && [[ "$what" == unchanged ]]; then what=removed; fi
+  if [[ "$what" == unchanged ]]; then what=absent; fi
+  printf 'net-vxlan-remove: %s and %s (vni %s): %s\n' "$VX" "$BRIDGE" "$VNI" "$what"
+}
+
+main "$@"

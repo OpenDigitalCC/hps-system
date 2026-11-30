@@ -67,6 +67,7 @@ node-poweroff profile=node
 iscsi-login-test profile=node
 net-vlan-address profile=node
 net-vxlan-ensure profile=node
+net-vxlan-remove profile=node
 host-reserve-apply profile=node
 host-resources profile=node
 agent-cert-adopt profile=node
