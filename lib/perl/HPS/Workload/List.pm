@@ -106,8 +106,10 @@ sub _project ($wl, $name) {
     return ref $d eq 'HASH' && defined $d->{project} && !ref $d->{project} ? "$d->{project}" : undef;
 }
 
-# list($wl, project => P): [{name, project, state, hosts, vms, addresses,
-# created_at}] by name. project is null where the definition is gone.
+# list($wl, project => P, tenant => T): [{name, project, state, class, hosts, vms,
+# addresses, created_at, tenant}] by name. project is null where the definition
+# is gone; tenant is null for a workload that has none; tenant => T keeps only
+# the workloads whose tenant is exactly T.
 sub list ($wl, %a) {
     my $leases = leases(leases_file(), $wl->{now}->());
     my $layout = $wl->layout;
@@ -117,6 +119,9 @@ sub list ($wl, %a) {
         next unless ref $rec eq 'HASH';
         my $project = _project($wl, $name);
         next if defined $a{project} && (!defined $project || $project ne $a{project});
+        # The tenant is read from the record alone (no definition parse); the filter is an exact match.
+        my $tenant = HPS::Workload::tenant_of($rec);
+        next if defined $a{tenant} && (!defined $tenant || $tenant ne $a{tenant});
         my $vms = $rec->{vms} // {};
         my $resv = reserved_macs($wl, $name);
         my %host = map { defined $_->{host} ? ($_->{host} => 1) : () } values %$vms;
@@ -125,16 +130,16 @@ sub list ($wl, %a) {
             push @addr, map { +{ vm => $vm, %$_ } } @{ addresses($vms->{$vm}, $layout, $leases, $resv) };
         }
         push @out, { name => $name, project => $project, state => $rec->{state}, class => HPS::Workload::class_of($rec), hosts => [ sort keys %host ],
-            vms => scalar(keys %$vms), addresses => \@addr, created_at => $rec->{created_at} };
+            vms => scalar(keys %$vms), addresses => \@addr, created_at => $rec->{created_at}, tenant => $tenant };
     }
     return \@out;
 }
 
 sub render_list ($rows) {
     return "no workloads\n" unless @$rows;
-    my @h = qw(NAME PROJECT STATE CLASS HOST VMS ADDRESS CREATED);
+    my @h = qw(NAME PROJECT STATE CLASS HOST VMS ADDRESS CREATED TENANT);
     my @r = map { [ $_->{name}, $_->{project} // '-', $_->{state} // '-', $_->{class} // '?', join(',', @{ $_->{hosts} }) || '-', $_->{vms},
-        (@{ $_->{addresses} } ? $_->{addresses}[0]{ip} : '-'), $_->{created_at} // '-' ] } @$rows;
+        (@{ $_->{addresses} } ? $_->{addresses}[0]{ip} : '-'), $_->{created_at} // '-', $_->{tenant} // '-' ] } @$rows;
     my @w = map { my $c = $_; (sort { $b <=> $a } map { length $_->[$c] } \@h, @r)[0] } 0 .. $#h;
     my $line = sub ($r) { return join('  ', map { sprintf('%-*s', $w[$_], $r->[$_]) } 0 .. $#h) =~ s/\s+\z//r . "\n" };
     return $line->(\@h) . join('', map { $line->($_) } @r);

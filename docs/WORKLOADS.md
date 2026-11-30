@@ -33,6 +33,7 @@ Checked before any node call; a refusal exits 3 and names the field:
 | --- | --- |
 | `name` (workload, VM, disk, net) | `^[a-z][a-z0-9-]{0,31}$`; the workload name equals the file name; VM names are unique |
 | `project` | non-empty string |
+| `tenant` (workload, top level) | optional, a name of 1-32 of `a-z 0-9 -` starting with a letter, as a JSON string: the tenant that owns the workload (`docs/TENANTS.md`). A workload without the key belongs to no tenant. `null`, an empty string and any other type are refused. Changed later with `set --tenant`. See "The tenant label" |
 | `class` (workload, top level) | optional, a whole number 1-4, default 3: the workload's class (1 core, 2 customer-facing, 3 ordinary, 4 batch and test), which decides what `drain` does with it. See "Workload classes" |
 | `flavour`, `egress` (top level) | optional: the kind of workload and the egress hosts it declares; see "Egress hosts". A declaration grants nothing |
 | `dns` (top level) | optional, a list of at most 4 patterns; `"*"` is the one supported: the IPS's DNS answers `<vm>.<domain>` and `*.<vm>.<domain>` with the VM's reserved address. See "DNS for a workload's names" |
@@ -262,7 +263,7 @@ Through the operator API: `hps-workload-define` (`docs/OPERATOR.md`).
 ### Finding workloads, images and addresses
 
 ```
-hps-workload list [--project <P>] [--json]
+hps-workload list [--project <P>] [--tenant <T>] [--json]
 hps-workload images [--json]
 hps-workload status <name> --json          (per VM: addresses)
 ```
@@ -270,10 +271,12 @@ hps-workload status <name> --json          (per VM: addresses)
 `list` shows every recorded workload (a `workload_<name>` key of the cluster
 configuration; the `_destroyed` audit keys are not workloads): name, project
 (from the stored definition; `-` and null when the definition is gone), state,
-class, compute host(s), VM count, the first address and `created_at`.
-`--project P` keeps one project's. `--json` is `{"workloads": [{name, project,
-state, class, hosts, vms, addresses, created_at}]}` with every address as `{vm, net, mac, ip,
-source}`.
+class, compute host(s), VM count, the first address, `created_at` and tenant (the last column,
+`-` for none).
+`--project P` keeps one project's; `--tenant T` keeps the workloads whose tenant is exactly `T` (a prefix
+matches nothing). `--json` is `{"workloads": [{name, project,
+state, class, hosts, vms, addresses, created_at, tenant}]}` with every address as `{vm, net, mac, ip,
+source}`, and `tenant` null for a workload that has none.
 
 An address is a DHCP lease: the IPS's dnsmasq leases file
 (`/var/lib/misc/dnsmasq.leases`, or `HPS_DNSMASQ_LEASES`; lines `expiry mac ip
@@ -849,6 +852,26 @@ no node call and the guests are not touched. It is logged as one event line (kin
 `done`, notice): `set-class <name>: class 3 -> 2 by <operator> (definition,
 record)`.
 
+## The tenant label
+
+A definition may carry a top-level `tenant`: the name of the tenant that owns the workload, a JSON string
+matching `^[a-z][a-z0-9-]{0,31}$`. `define` refuses (3) anything else. A workload without the key belongs to no
+tenant. The label is a name and carries no key and no encryption (`docs/TENANTS.md`). `create` writes it into the
+record (`tenant`), and `list`, `status` and `hps-tenant` read the record, never the definition. A record whose
+`tenant` is not a valid name reads as no tenant.
+
+```
+hps-workload set <name> --tenant <T> [--dry-run] [--json]
+hps-workload set <name> --tenant '' [--dry-run] [--json]
+```
+
+`set --tenant` writes the label after `define` or `create`: in the stored definition (rewritten as canonical
+JSON, so a later `create` keeps it) and in the record of a created workload. `--tenant ''` removes it. Either may
+be absent, not both (4). It stands alone: combined with another `set` option it is a usage error (2). It makes no
+node call and the guests are not touched. It is logged as one event line (kind `workload`, state `done`, notice):
+`set-tenant <name>: tenant none -> acme by <operator> (definition, record)`. It is an operator act: a tenant
+credential reaches `hps-tenant` only.
+
 ## Drain and undrain
 
 ```
@@ -1409,7 +1432,7 @@ Issue markers
 Cluster key `workload_<name>`:
 
 ```json
-{"state": "created", "class": 3, "created_at": "...", "by": "operator",
+{"state": "created", "class": 3, "tenant": "acme" /* only when the workload has one */, "created_at": "...", "by": "operator",
  "vms": {"$VM": {"host": "$NODE", "state": "defined",
                  "disks": {"root": {"md": "/dev/md/$VM-root", "legs": ["local:...", "iscsi:..."]}},
                  "last_owner": "$NODE", "started_at": "...",
@@ -1439,7 +1462,9 @@ is not found (4).
 Authorisation is ctrl-exec's alone (ADR 0007, owner ruling 2026-11-11): who may
 run `hps-workload` is decided there. An operator reaches it through the
 `ips-admin` allowlist and the operator API's auth hook (`docs/OPERATOR.md`), or
-runs it as root on the IPS.
+runs it as root on the IPS. A tenant credential reaches only `hps-tenant`,
+which calls `hps-workload` for the workloads that carry its tenant label
+(`docs/TENANTS.md`).
 
 ## A guest paused by a disk error
 

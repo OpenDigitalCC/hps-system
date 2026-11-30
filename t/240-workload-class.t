@@ -64,7 +64,7 @@ sub refusal { my ($def) = @_; return eval { HPS::Workload::validate($def); 1 } ?
     my $rows = HPS::Workload::List::list($wl);
     is_deeply({ map { $_->{name} => $_->{class} } @$rows }, { core => 1, plain => 3 }, 'list: class per workload, 3 for a record without the key');
     my $text = HPS::Workload::List::render_list($rows);
-    like($text, qr/^NAME\s+PROJECT\s+STATE\s+CLASS\s+HOST\s+VMS\s+ADDRESS\s+CREATED$/m, 'list: a CLASS column after STATE');
+    like($text, qr/^NAME\s+PROJECT\s+STATE\s+CLASS\s+HOST\s+VMS\s+ADDRESS\s+CREATED\s+TENANT$/m, 'list: a CLASS column after STATE');
     like($text, qr/^core\s+lab\s+running\s+1\s+sch-001\s/m, 'list: the class of core');
     like($text, qr/^plain\s+lab\s+running\s+3\s+sch-001\s/m, 'list: the default of plain');
     my $st = $wl->run('status', 'plain');

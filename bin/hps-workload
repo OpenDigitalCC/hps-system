@@ -49,8 +49,9 @@ Usage:
   hps-workload report  <name> [--vm <vm>] [--no-probe] [--since <N>m|h|d] [--json]   (a VM that will not start: storage, why, last errors; read-only)
   hps-workload define  <name> [--replace] [--dry-run] [--json]   (the JSON definition on stdin)
   hps-workload show-definition <name>
-  hps-workload list   [--project <P>] [--json]
+  hps-workload list   [--project <P>] [--tenant <T>] [--json]
   hps-workload set-class <name> <1-4> [--dry-run] [--json]
+  hps-workload set <name> --tenant <T|''> [--dry-run] [--json]   (the owner label; '' removes it; stands alone)
   hps-workload reserve <name> [--dry-run] [--json]
   hps-workload set <name> [--flavour <F|none>] [--egress <h1,h2|none>] [--dns <wildcard|none>] [--dry-run] [--json]
   hps-workload set <name> [--vm <vm>] [--provides-network <on|off>] [--priority <1-5>] [--boot-server <workload[/vm]|none>] [--boot-nic <n|none>] [--dry-run] [--json]
@@ -135,7 +136,8 @@ ready for reboot (also when no guest was running), 5 guests still running (NOT r
 refused (nothing changed). Exit of undrain: 0 done or not drained, 5 some guests not brought
 back (kept in the record; run it again), 3 refused.
 list prints every recorded workload: name, project (from its definition), state, class, compute
-host(s), VM count, the first address and created_at; --json gives every address. Addresses
+host(s), VM count, the first address, created_at and tenant (from its record; - for none); --tenant <T> keeps
+only the workloads whose tenant is exactly T; --json gives every address and the tenant (null for none). Addresses
 are DHCP leases of the IPS's dnsmasq matched by the VM's MAC (status --json carries them per
 VM as addresses: [{net, mac, ip, source}], empty when none). images lists the catalogue
 hps-resources/images/*.qcow2 with size, sha256 and date; define refuses an image that is not
@@ -165,6 +167,8 @@ there is only one). derived removes an explicit mbps_max, so the limit hps-workl
 speed of the disk's storage hosts applies in its place (none when no figure exists); none removes iops_max. The next start of the VM,
 once it is shut off, re-defines the guest in place with the new limits (the same MACs); a running guest keeps its limits until then,
 and nothing is applied to it live.
+set <name> --tenant <T> writes the owner label (a name of 1-32 of a-z 0-9 -, starting with a letter) into the stored definition and
+the record, and --tenant '' removes it; it stands alone, touches no VM, and is an operator act (docs/TENANTS.md).
 set changes exactly three declarative fields of an existing workload's stored definition, which
 define --replace cannot (it refuses while the workload exists): flavour, egress (comma list of host
 names) and dns (wildcard). none removes a field. The whole new definition is checked as define
@@ -234,7 +238,7 @@ sub render_run {
 
 sub render_status {
     my ($r) = @_;
-    my $out = "Workload $r->{name}: $r->{state} (class " . ($r->{class} // 'unreadable') . ")\n";
+    my $out = "Workload $r->{name}: $r->{state} (class " . ($r->{class} // 'unreadable') . (defined $r->{tenant} ? ", tenant $r->{tenant}" : '') . ")\n";
     for my $v (@{ $r->{vms} }) {
         $out .= sprintf("  %-20s host %-14s recorded %-9s node %s%s\n", $v->{vm}, $v->{host} // '-',
             $v->{recorded_state} // '-', $v->{state} . (defined $v->{pause_reason} ? " ($v->{pause_reason})" : ''),
@@ -330,11 +334,13 @@ sub catalogue_verb {
     return usage("$op takes no arguments") if @$rest;
     return usage('--dry-run is not for ' . $op) if $o{dry_run};
     return usage('--project is only for list and egress') if defined $o{project} && $op ne 'list' && $op ne 'egress';
+    return usage('--tenant is only for list and set') if defined $o{tenant} && $op ne 'list';
+    return usage('--tenant is a tenant name: ' . $HPS::Workload::TENANT_RULE) if defined $o{tenant} && !HPS::Workload::valid_tenant($o{tenant});
     my $js = JSON::PP->new->canonical->pretty;
     my $rc = eval {
         my $wl = HPS::Workload->new;
         if ($op eq 'list') {
-            my $rows = HPS::Workload::List::list($wl, project => $o{project});
+            my $rows = HPS::Workload::List::list($wl, project => $o{project}, tenant => $o{tenant});
             print $o{json} ? $js->encode({ workloads => $rows }) : HPS::Workload::List::render_list($rows);
         }
         elsif ($op eq 'egress') {
@@ -368,9 +374,30 @@ sub class_verb {
     return defined $rc ? $rc : fail_exit($@);
 }
 
+# set <name> --tenant <T|''>: the owner label, in the definition and the record (HPS::Workload::set_tenant).
+sub tenant_verb {
+    my ($name, $rest, %o) = @_;
+    return usage("--tenant stands alone: set <name> --tenant <T|''>")
+        if @$rest || $o{other} || grep { defined $o{$_} } qw(flavour egress dns vm pnet prio bsrv bnic disk dmbps diops);
+    return usage("--tenant is a tenant name ($HPS::Workload::TENANT_RULE), or '' to remove the label")
+        unless $o{tenant} eq '' || HPS::Workload::valid_tenant($o{tenant});
+    my $rc = eval {
+        my $r = HPS::Workload->new->set_tenant($name, $o{tenant} eq '' ? undef : $o{tenant}, dry_run => $o{dry_run});
+        if ($o{json}) { print JSON::PP->new->canonical->pretty->encode($r) }
+        else {
+            my $where = join(' and ', ($r->{definition} ? 'the definition' : ()), ($r->{record} ? 'the record' : ()));
+            print(($r->{dry_run} ? 'Dry run: set tenant' : 'set tenant ok:') . " workload $name tenant " . ($r->{was} // 'none') . ' -> '
+                . ($r->{tenant} // 'none') . " in $where" . ($r->{dry_run} ? '; nothing is changed' : '') . "\n");
+        }
+        return 0;
+    };
+    return defined $rc ? $rc : fail_exit($@);
+}
+
 # set <name> --flavour/--egress/--dns: the declared network fields of an existing workload.
 sub set_verb {
     my ($name, $rest, %o) = @_;
+    return tenant_verb($name, $rest, %o) if defined $o{tenant};
     return usage('set takes only --flavour, --egress, --dns, --vm, --disk, --disk-mbps, --disk-iops, --provides-network, --priority, --boot-server, --boot-nic, --dry-run and --json') if @$rest || $o{other};
     my %w;
     if (defined $o{pnet}) {
@@ -537,7 +564,7 @@ sub report_verb {
 
 sub main {
     my @argv = @_;
-    my ($flavour, $egress, $dns);
+    my ($flavour, $egress, $dns, $tenant);
     my ($onarr, $nopr, $since, $afterjob, $afternet, $pnet, $prio, $bsrv, $bnic, $disk_o, $dmbps, $diops);
     my ($json, $dry, $resume, $any, $vm, $forget, $replace, $lines, $force, $project, $imgw, $nodes, $nobw, $anyr);
     GetOptionsFromArray(
@@ -546,15 +573,16 @@ sub main {
         'replace' => \$replace, 'lines=s' => \$lines, 'force' => \$force, 'project=s' => \$project,
         'include-nodes' => \$nodes, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
         'disk=s' => \$disk_o, 'disk-mbps=s' => \$dmbps, 'disk-iops=s' => \$diops,
-        'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns,
+        'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant,
     ) or return usage();
     my $op   = shift @argv // return usage('operation required');
+    return usage('--tenant is only for list and set') if defined $tenant && $op ne 'list' && $op ne 'set';
     if ($op eq 'report') {
         return usage('workload name required') unless @argv;
         my $rname = shift @argv;
         return report_verb($rname, json => $json, vm => $vm, no_probe => $nopr, since => $since, rest => [@argv], dry => $dry);
     }
-    return catalogue_verb($op, \@argv, json => $json, project => $project, dry_run => $dry) if $op eq 'list' || $op eq 'images' || $op eq 'egress';
+    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry) if $op eq 'list' || $op eq 'images' || $op eq 'egress';
     my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
     return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, other => ($other || defined $afterjob || defined $afternet))
@@ -568,7 +596,7 @@ sub main {
     return usage('--no-probe is only for report') if $nopr && $op ne 'report';
     return usage('--since is only for report') if defined $since && $op ne 'report';
     return class_verb($name, \@argv, json => $json, dry_run => $dry, other => $other) if $op eq 'set-class';
-    return set_verb($name, \@argv, json => $json, dry_run => $dry, flavour => $flavour, egress => $egress, dns => $dns,
+    return set_verb($name, \@argv, json => $json, dry_run => $dry, flavour => $flavour, egress => $egress, dns => $dns, tenant => $tenant,
         vm => $vm, pnet => $pnet, prio => $prio, bsrv => $bsrv, bnic => $bnic, disk => $disk_o, dmbps => $dmbps, diops => $diops,
         other => ($resume || $any || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr))
         if $op eq 'set';

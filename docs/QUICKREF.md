@@ -353,9 +353,9 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   itself after the host paired and its storage is up; by hand `--dry-run` shows
   the order and sends nothing (`docs/WORKLOADS.md` "Guests after a host restart").
 
-`hps-workload list [--project <P>] [--json]`
+`hps-workload list [--project <P>] [--tenant <T>] [--json]`
 : Lists every recorded workload: name, project, state, class, hosts,
-  VM count, first address, creation time.
+  VM count, first address, creation time, tenant. `--tenant` keeps one tenant's.
 
 `hps-workload reserve <name> [--dry-run] [--json]`
 : Records the DHCP reservation of each NIC of the workload's VMs that holds a
@@ -381,6 +381,10 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 : Lists the workloads whose definition declares `egress` hosts, with flavour,
   state and addresses. It grants nothing; `lab/egress-allow` makes the proxy's
   per-address allowances from it, for the hosts the owner approves per flavour.
+
+`hps-workload set <name> --tenant <T|''> [--dry-run] [--json]`
+: Sets (or, with an empty value, removes) the workload's tenant label in its
+  definition and its record (`docs/TENANTS.md`). No guest is touched.
 
 `hps-workload set-class <name> <1-4> [--dry-run] [--json]`
 : Sets the workload's class in its definition and its record: 1 core,
@@ -624,12 +628,13 @@ The registry key catalogue, and a read-only check of stored values.
 
 Operator credentials, run on the IPS.
 
-`hps-operator issue <name>`
+`hps-operator issue <name> [--tenant <t>]`
 : Prints a new credential once. Save it mode 0600 as the file for
   `hps-op --cred`. The name is 1 to 32 of `a-z 0-9 -`, starting with a letter.
+  With `--tenant` the credential runs only `hps-tenant <t> ...` (`docs/TENANTS.md`).
 
 `hps-operator list [--json]`
-: Lists the names holding a credential, with the issue time.
+: Lists the names holding a credential, with the issue time and tenant.
 
 `hps-operator revoke <name>`
 : Stops the credential at once.
@@ -675,7 +680,8 @@ Tools it runs: `hps-onboard`, `hps-cluster-config`, `hps-cluster-config-apply`,
 `hps-bmc`, `hps-bmc-credential`, `hps-node`, `hps-storage`, `hps-workload`,
 `hps-workload-define`, `hps-pins`, `hps-ips-check`, `hps-osvc`, `hps-monitor`,
 `ips-syslog-forward`, `hps-repo`, `hps-log`, `hps-metrics`, `hps-issues`,
-`hps-issues-input`, `hps-starter` (`list` and `verify` only).
+`hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-tenant`
+(`<tenant> list|status|start|stop|restart [<workload>]`, the one tool a tenant credential runs).
 
 `hps-run`
 : The node-script runner (`scripts/hps-run.sh`) that the tools use to reach a
@@ -801,6 +807,8 @@ Needs a BMC driver
 - `docs/DEVELOPER.md` – working on the tree: tests, the gate, node scripts,
   generated files.
 - `docs/IMPLEMENTOR.md` – what to provide and decide to install HPS.
+- `docs/OPERATOR.md` – operator access, credentials and the API.
+- `docs/TENANTS.md` – the HPS and tenant contract, the owner label, tenant credentials and `hps-tenant`.
 - `docs/OPERATOR.md` – operator access, credentials and the API.
 - `docs/WORKLOADS.md` – the definition, limits, suspend and resume, workload
   classes, drain and undrain.

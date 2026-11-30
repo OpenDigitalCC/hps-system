@@ -1,0 +1,222 @@
+#!/usr/bin/env perl
+# hps-tenant: the tenant's own workloads (docs/TENANTS.md). The one tool a tenant
+# credential may run, through the operator API and ips-admin/hps-tenant.
+#
+# The caller is not known here (ctrl-exec tells a script nothing about who runs
+# it). The auth hook (scripts/ctrl-exec-auth-hook.sh) lets a tenant credential run
+# this tool only with its own tenant as the first argument; this tool then
+# authorises every named workload by the label stored with it: the workload's
+# record must carry exactly <tenant>. A workload of another tenant, of no tenant,
+# and one that does not exist are refused with the same text and the same exit
+# status, so a tenant cannot learn which names exist. Run by hand, the first
+# argument is whatever the operator names; that is not a boundary.
+#
+# Lifecycle is hps-workload's: start and stop run bin/hps-workload (its boot
+# gates, its record keeping), restart is stop then start. Nothing else is open:
+# no define, destroy, set or any other verb. What the tool prints is limited to
+# the tenant's own machines: names, states, addresses, utilisation. No host, no
+# storage, no other tenant, and none of hps-workload's own text.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use IPC::Open3;
+use JSON::PP;
+use HPS::Keysafe;
+use HPS::Workload;
+use HPS::Workload::List;
+
+# 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
+my %EXIT = (failed => 1, usage => 2, refused => 3);
+my %VERBS = map { $_ => 1 } qw(list status start stop restart);
+my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-tenant: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-tenant <tenant> list [--json]
+  hps-tenant <tenant> status <workload> [--json]
+  hps-tenant <tenant> start <workload> [--json]
+  hps-tenant <tenant> stop <workload> [--json]
+  hps-tenant <tenant> restart <workload> [--json]
+Acts only on workloads whose tenant is exactly <tenant>. A workload of another tenant, of no
+tenant, or that does not exist is refused the same way (exit 3). restart is stop, then start.
+Exit: 0 ok, 1 failed or not done, 2 usage, 3 refused.
+USAGE
+    return $EXIT{usage};
+}
+
+# Read-only calls log to syslog like hps-workload does, and never to the caller.
+sub quiet_logger {
+    my ($level, $msg) = @_;
+    return if $ENV{HPS_WORKLOAD_NO_SYSLOG};
+    eval {
+        local $SIG{__WARN__} = sub { };
+        system('logger', '-t', 'hps', '-p', "local0.$level", "hps-tenant: $msg");
+    };
+    return;
+}
+
+sub safe { my ($s) = @_; $s =~ s/[^A-Za-z0-9._-]/?/g; return $s }
+
+# The one refusal. Its text depends only on what the caller typed.
+sub refuse {
+    my ($tenant, $name) = @_;
+    print STDERR 'hps-tenant: no workload ' . safe($name) . ' of tenant ' . safe($tenant) . "\n";
+    return $EXIT{refused};
+}
+
+# authorised($wl, $tenant, $name): 1 when the workload's record carries exactly <tenant>, 0 when it
+# does not (another tenant, none, no record, a name no workload can have), undef when the check could
+# not be made (the caller fails closed).
+sub authorised {
+    my ($wl, $tenant, $name) = @_;
+    return 0 unless defined $name && $name =~ $NAME_RE;
+    my $rec;
+    return unless eval { $rec = $wl->record($name); 1 };
+    my $t = HPS::Workload::tenant_of($rec);
+    return defined $t && $t eq $tenant ? 1 : 0;
+}
+
+# workload(@args): run bin/hps-workload with its output held back; its exit status.
+sub workload {
+    my (@args) = @_;
+    my $text = '';
+    my ($in, $out);
+    my $pid = eval { open3($in, $out, undef, $^X, "$RealBin/hps-workload", @args) } or return;
+    close $in;
+    {
+        local $/;
+        $text = <$out>;
+    }
+    close $out;
+    waitpid($pid, 0);
+    return $? >> 8;
+}
+
+sub emit_json { print JSON::PP->new->canonical->pretty->encode($_[0]); return }
+
+sub addresses_of {
+    my ($list) = @_;
+    return [ map { +{ (defined $_->{vm} ? (vm => $_->{vm}) : ()), net => $_->{net}, ip => $_->{ip} } } @{ $list // [] } ];
+}
+
+sub verb_list {
+    my ($wl, $tenant, $json) = @_;
+    my $rows = HPS::Workload::List::list($wl, tenant => $tenant);
+    my @rows = map { +{ name => $_->{name}, tenant => $_->{tenant}, state => $_->{state}, class => $_->{class},
+        vms => $_->{vms}, addresses => addresses_of($_->{addresses}), created_at => $_->{created_at} } }
+        grep { defined $_->{tenant} && $_->{tenant} eq $tenant } @$rows;    # the filter again: nothing but the tenant's own
+    if ($json) { emit_json({ tenant => $tenant, workloads => \@rows }); return 0 }
+    unless (@rows) { print "no workloads\n"; return 0 }
+    my @h = qw(NAME STATE CLASS VMS ADDRESS CREATED);
+    my @r = map { [ $_->{name}, $_->{state} // '-', $_->{class} // '?', $_->{vms},
+        (@{ $_->{addresses} } ? $_->{addresses}[0]{ip} : '-'), $_->{created_at} // '-' ] } @rows;
+    my @w = map { my $c = $_; (sort { $b <=> $a } map { length $_->[$c] } \@h, @r)[0] } 0 .. $#h;
+    my $line = sub { my ($x) = @_; return join('  ', map { sprintf('%-*s', $w[$_], $x->[$_]) } 0 .. $#h) =~ s/\s+\z//r . "\n" };
+    print $line->(\@h), map { $line->($_) } @r;
+    return 0;
+}
+
+sub verb_status {
+    my ($wl, $tenant, $name, $json) = @_;
+    my $r = eval { $wl->run('status', $name) };
+    unless ($r) {
+        print STDERR 'hps-tenant: status ' . safe($name) . ": not available; the HPS operator has the detail\n";
+        return $EXIT{failed};
+    }
+    my @util = qw(sampled_at cpu_pct rss_mib mem_mib vcpus rd_bps wr_bps rx_bps tx_bps);
+    my @vms = map {
+        my $v = $_;
+        +{ vm => $v->{vm}, state => $v->{state}, recorded_state => $v->{recorded_state},
+           (defined $v->{pause_reason} ? (pause_reason => $v->{pause_reason}) : ()),
+           ok => ($v->{ok} ? JSON::PP::true : JSON::PP::false),
+           addresses => addresses_of($v->{addresses}),
+           (ref $v->{utilisation} eq 'HASH' ? (utilisation => { map { $_ => $v->{utilisation}{$_} } @util }) : ()) }
+    } @{ $r->{vms} };
+    my $out = { name => $name, tenant => $tenant, state => $r->{state}, class => $r->{class}, vms => \@vms };
+    my $rc = $r->{ok} ? 0 : $EXIT{failed};    # a node call failed: the facts that came back are shown, as hps-workload does
+    if ($json) { emit_json($out); return $rc }
+    print "Workload $name: " . ($out->{state} // '-') . ' (class ' . ($out->{class} // 'unreadable') . ", tenant $tenant)\n";
+    for my $v (@vms) {
+        printf "  %-20s recorded %-9s node %s%s\n", $v->{vm}, $v->{recorded_state} // '-',
+            $v->{state} . (defined $v->{pause_reason} ? " ($v->{pause_reason})" : ''), $v->{ok} ? '' : ' (a node call failed)';
+        print "    address $_->{ip}" . (defined $_->{net} ? " ($_->{net})" : '') . "\n" for @{ $v->{addresses} };
+        if (my $u = $v->{utilisation}) {
+            printf "    utilisation (%s): cpu %s%% rss %s of %s MiB, %s vcpus, disk rd %s wr %s B/s, net rx %s tx %s B/s\n",
+                $u->{sampled_at} // '-', map { $_ // '-' } @$u{qw(cpu_pct rss_mib mem_mib vcpus rd_bps wr_bps rx_bps tx_bps)};
+        }
+    }
+    return $rc;
+}
+
+# start, stop and restart. Each step re-checks the label first.
+sub verb_power {
+    my ($wl, $tenant, $verb, $name, $json) = @_;
+    my @steps = $verb eq 'restart' ? qw(stop start) : ($verb);
+    my @done;
+    for my $step (@steps) {
+        my $ok = authorised($wl, $tenant, $name);
+        return fail_unchecked($verb, $name) unless defined $ok;
+        return refuse($tenant, $name) unless $ok;
+        my $rc = workload($step, $name);
+        if (!defined $rc || $rc != 0) {
+            my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
+            print STDERR "hps-tenant: $verb " . safe($name) . ": $step $what"
+                . (@done ? ' (' . join(', ', @done) . ' done)' : '') . "; the HPS operator has the detail\n";
+            emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false, step => $step }) if $json;
+            return $EXIT{failed};
+        }
+        push @done, $step;
+    }
+    if ($json) { emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::true }) }
+    else { print "$verb ok: workload $name\n" }
+    return 0;
+}
+
+sub fail_unchecked {
+    my ($verb, $name) = @_;
+    print STDERR "hps-tenant: $verb " . safe($name) . ": the workload's owner could not be checked; nothing was done\n";
+    return $EXIT{failed};
+}
+
+sub main {
+    my (@argv) = @_;
+    my ($json, @pos);
+    for my $a (@argv) {
+        if ($a eq '--json') { return usage('--json given twice') if $json; $json = 1 }
+        elsif ($a =~ /\A-/) { return usage('unknown option ' . safe($a)) }
+        else { push @pos, $a }
+    }
+    return usage('a tenant and a verb are needed') if @pos < 2;
+    my ($tenant, $verb, @rest) = @pos;
+    return usage("the tenant is $HPS::Workload::TENANT_RULE") unless HPS::Workload::valid_tenant($tenant);
+    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart') unless $VERBS{$verb};
+    if ($verb eq 'list') {
+        return usage('list takes no workload') if @rest;
+    }
+    else {
+        return usage("$verb needs one workload name") unless @rest == 1;
+    }
+    my $rc = eval {
+        my $wl = HPS::Workload->new(logger => \&quiet_logger);
+        return verb_list($wl, $tenant, $json) if $verb eq 'list';
+        my $name = $rest[0];
+        my $ok = authorised($wl, $tenant, $name);
+        return fail_unchecked($verb, $name) unless defined $ok;
+        return refuse($tenant, $name) unless $ok;
+        return verb_status($wl, $tenant, $name, $json) if $verb eq 'status';
+        return verb_power($wl, $tenant, $verb, $name, $json);
+    };
+    return $rc if defined $rc;
+    my $e = $@;
+    $e = $e->message if ref $e && $e->can('message');
+    $e =~ s/\s+\z//;
+    quiet_logger('err', "$verb failed: $e");
+    print STDERR "hps-tenant: $verb failed; the HPS operator has the detail\n";
+    return $EXIT{failed};
+}
+
+exit main(@ARGV);

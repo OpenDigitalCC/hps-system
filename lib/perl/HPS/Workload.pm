@@ -50,7 +50,11 @@ my $KEYS_MAX = 32;      # keys in the list
 my $MAX_DISKS = 8;
 
 my %OPS = map { $_ => 1 } qw(create start stop destroy status grow-disk console suspend resume resume-paused);
-my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns);
+my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns tenant);
+# The owner label (docs/TENANTS.md): the tenant a workload belongs to, a name and
+# nothing more. A workload without it belongs to no tenant.
+our $TENANT_RULE = '1-32 of a-z 0-9 -, starting with a letter';
+my $TENANT_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 # The workload's class (docs/WORKLOADS.md "Classes"): what
 # happens to it when its host must go down (hps-workload drain). Not the
 # per-VM priority, which is the start and stop order inside one workload.
@@ -511,6 +515,12 @@ sub validate ($def, %o) {
         _bad('workload', "class must be $CLASS_RULE, as a JSON number") unless _int_in($p, 1, 4) && !_json_string($p);
         $class = $p + 0;
     }
+    my $tenant;
+    if (exists $def->{tenant}) {
+        _bad('workload', "tenant must be a JSON string of $TENANT_RULE (to have none, leave the key out)")
+            unless _json_string($def->{tenant}) && valid_tenant($def->{tenant});
+        $tenant = "$def->{tenant}";
+    }
     _bad('workload', 'vms must be a non-empty list') unless ref $def->{vms} eq 'ARRAY' && @{ $def->{vms} };
     my (%seen, @vms);
     for my $v (@{ $def->{vms} }) {
@@ -539,7 +549,19 @@ sub validate ($def, %o) {
             if $len > $SEED_MAX{user_data};
     }
     my %net = HPS::Workload::Net::validate_fields($def);
-    return { name => "$def->{name}", project => "$def->{project}", access => $access, class => $class, vms => \@vms, %net };
+    return { name => "$def->{name}", project => "$def->{project}", access => $access, class => $class, vms => \@vms, %net,
+        (defined $tenant ? (tenant => $tenant) : ()) };
+}
+
+# valid_tenant($t): true for a tenant name (a plain string of $TENANT_RULE).
+sub valid_tenant ($t) { return _plain($t) && $t =~ $TENANT_RE ? 1 : 0 }
+
+# tenant_of(\%record): the tenant a workload record carries, or undef: no
+# tenant, or a value that is not a tenant name (a record is never trusted to be
+# well formed; an unreadable label gives no tenant, so no tenant matches it).
+sub tenant_of ($rec) {
+    return unless ref $rec eq 'HASH' && valid_tenant($rec->{tenant});
+    return "$rec->{tenant}";
 }
 
 # class_of(\%record): the class a workload record carries. A record
@@ -844,6 +866,39 @@ sub set_class ($self, $name, $class, %a) {
     $self->_write_definition($name, $path, $text, 1) if $has_def && !(defined $def_was && $def_was eq $class);
     $self->_rec_update($name, sub ($r) { $r->{class} = $class + 0 }) if $rec;
     $self->_event('notice', $name, 'done', "set-class $name: class " . ($was // 'unreadable') . " -> $class by $self->{by} ("
+        . ($has_def ? 'definition' : 'no definition') . ', ' . ($rec ? 'record' : 'not created') . ')');
+    return $out;
+}
+
+# set_tenant($name, $tenant|undef, dry_run => 0|1): change the owner label of a
+# workload after it was defined or created: the stored definition (so a later
+# create keeps it) and the registry record (what list, status and hps-tenant
+# read). undef removes it. Either may be absent, not both. Nothing on a node
+# changes. Returns {name, tenant, was, definition, record, dry_run}; logged as
+# one event. An operator act: no tenant credential reaches it.
+sub set_tenant ($self, $name, $tenant, %a) {
+    my $path = $self->definition_path($name);
+    _fail('usage', "tenant must be $TENANT_RULE (or empty, to remove it)")
+        if defined $tenant && !valid_tenant($tenant);
+    my $rec = $self->record($name);
+    my $has_def = -f $path ? 1 : 0;
+    _fail('notfound', "no workload '$name': no definition ($path) and no registry record") unless $rec || $has_def;
+    my ($text, $def_was);
+    if ($has_def) {
+        my (undef, $old) = $self->_read_definition($name);
+        my $raw = eval { JSON::PP->new->utf8->decode($old) };
+        _fail('refused', "$path is not a JSON object; put the definition right first (hps-workload define $name --replace)") unless ref $raw eq 'HASH';
+        $def_was = _json_string($raw->{tenant}) ? $raw->{tenant} : undef;
+        if (defined $tenant) { $raw->{tenant} = $tenant } else { delete $raw->{tenant} }
+        $text = JSON::PP->new->utf8->canonical->pretty->encode($raw);
+        $self->_checked($name, $text, "$path with tenant " . ($tenant // 'none'));
+    }
+    my $was = $rec ? tenant_of($rec) : $def_was;
+    my $out = { name => $name, tenant => $tenant, was => $was, definition => $has_def, record => ($rec ? 1 : 0), dry_run => ($a{dry_run} ? 1 : 0) };
+    return $out if $a{dry_run};
+    $self->_write_definition($name, $path, $text, 1) if $has_def;
+    $self->_rec_update($name, sub ($r) { if (defined $tenant) { $r->{tenant} = $tenant } else { delete $r->{tenant} } }) if $rec;
+    $self->_event('notice', $name, 'done', "set-tenant $name: tenant " . ($was // 'none') . ' -> ' . ($tenant // 'none') . " by $self->{by} ("
         . ($has_def ? 'definition' : 'no definition') . ', ' . ($rec ? 'record' : 'not created') . ')');
     return $out;
 }
@@ -1931,7 +1986,8 @@ sub _new_record ($self, $def) {
             (_keys_seed($def, $vm) ? (seed_planned => JSON::PP::true) : ()),
             disks => { map { $_->{name} => { md => $_->{device}, legs => $_->{specs}, (@{ $remote{ $_->{name} } } ? (remote => $remote{ $_->{name} }) : ()) } } @{ $in->{disks} } } };
     }
-    return { state => 'creating', class => $def->{class}, vms => \%vms, created_at => $self->_stamp, by => $self->{by}, done => [] };
+    return { state => 'creating', class => $def->{class}, (defined $def->{tenant} ? (tenant => $def->{tenant}) : ()),
+        vms => \%vms, created_at => $self->_stamp, by => $self->{by}, done => [] };
 }
 
 sub _post ($self, $op, $def, $out, %a) {
@@ -2098,7 +2154,8 @@ sub _post_status ($self, $def, $out) {
     }
     $out->{state} = $rec->{state};
     $out->{class} = class_of($rec);
-    $out->{vms} = [ map { $vms{ $_->{name} } }
+    $out->{tenant} = tenant_of($rec);
+    $out->{vms} =[ map { $vms{ $_->{name} } }
  grep { $vms{ $_->{name} } } @{ $def->{vms} } ];
     # status only reads: it shows a reservation that exists (HPS::Workload::Net::reserve
     # makes them, from the state-changing verbs and `reserve`; IPS-33).

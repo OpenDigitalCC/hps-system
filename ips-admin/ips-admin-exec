@@ -75,6 +75,10 @@ PREFIX=()
 case "$TOOL" in
   hps-onboard | hps-cluster-config | hps-node | hps-storage | hps-workload | hps-pins | hps-ips-check | hps-osvc | hps-repo)
     BIN="$TOOL" ;;
+  hps-tenant)
+    # hps-tenant <tenant> <verb> [<workload>] [--json]: the tenant's own workloads. The auth hook
+    # binds a tenant credential to its tenant as the first argument; the tool checks each workload's label.
+    BIN=hps-tenant ;;
   hps-bmc)
     BIN=hps-bmc
     case "${1:-}" in

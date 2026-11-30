@@ -12,6 +12,26 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Tenant scope: an owner label, a tenant credential and `hps-tenant` (2026-11-30)
+
+- **Added** the owner label of a workload: an optional top-level `tenant` in the definition (`^[a-z][a-z0-9-]{0,31}$`,
+  validated at `define`), copied to the record at `create`. `hps-workload set <name> --tenant <T>` writes it to the
+  definition and the record, `--tenant ''` removes it. `list` has a `TENANT` column and `--tenant T` filter, and
+  `list --json` and `status` (text and `--json`) show the tenant.
+- **Added** the tenant credential: `hps-operator issue <name> --tenant <T>`. The tenant is kept in the keysafe record
+  beside the digest; the hook's `hps-operators` file gains an optional third field. A two-field line stays a full
+  operator. `hps-operator list` shows the tenant, `export` keeps it, and the credential file prints a `tenant =` line.
+- **Added** the auth hook rule for a tenant credential: `api` and a ping of the IPS agent as for any operator, and
+  `run` only for `hps-tenant` with the credential's tenant as the first element of `ENVEXEC_ARGS_JSON`, decoded as
+  JSON (an array of strings only). Everything else is denied with code 3 and a `DENY` line naming operator and tenant.
+  A malformed third field, an unreadable file and a missing `perl` deny.
+- **Added** `bin/hps-tenant` and its `ips-admin` wrapper: `<tenant> list|status|start|stop|restart [<workload>]`
+  on the workloads whose tenant is exactly the one named. A workload of another tenant, of none, or that does not
+  exist gets the same refusal and exit 3. `start` and `stop` run `hps-workload`; `restart` is stop, then start.
+- **Added** `docs/TENANTS.md`, the reference of the HPS and tenant contract and of what is built. Tests in
+  `t/327-workload-tenant.t`, `t/328-hps-tenant.t`, `t/190-operator.t`, `t/191-hps-op.t` and
+  `scripts/tests/test_p3_343_auth_hook_tenant.bats`; docs `docs/OPERATOR.md`, `docs/WORKLOADS.md`, `docs/SECURITY.md`.
+
 ## ctrl-exec maintenance reports what the adoption step did (2026-11-30)
 
 - **Added** a summary event after `hps-ctrl-exec-maintain` has asked nodes to adopt staged certificates: nodes asked,

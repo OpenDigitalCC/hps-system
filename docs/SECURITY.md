@@ -175,6 +175,10 @@ executor*. The `osvc_cmd` eval-style CGI path has been removed.
    file for the hook, which runs as the API user). The auth hook lets a
    credential run only the `ips-admin` scripts on `ips.<domain>` and ping that
    agent: never a node agent, another script, two hosts or a stored result.
+   A credential bound to a tenant is narrower still: it may run only `hps-tenant`,
+   and only with its own tenant as the first argument (decoded from
+   `ENVEXEC_ARGS_JSON`); `hps-tenant` then acts only on workloads carrying that
+   tenant (`docs/TENANTS.md`).
    Every operator run is logged (operator, source, script, arguments). The
    `ips-admin` wrapper accepts only plain-token arguments (no metacharacters,
    no file names) and gives a tool stdin only for the four `input=raw` scripts,

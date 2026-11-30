@@ -19,8 +19,8 @@ sub usage {
     print STDERR "hps-operator: $msg\n" if $msg;
     print STDERR <<'USAGE';
 Usage:
-  hps-operator issue <name>     a new credential for <name>, printed once on stdout
-  hps-operator list [--json]    the names holding a credential, with the issue time
+  hps-operator issue <name> [--tenant <t>]   a new credential for <name>, printed once on stdout
+  hps-operator list [--json]    the names holding a credential, with the issue time and tenant
   hps-operator revoke <name>    the credential stops working at once
   hps-operator export           rewrite the auth hook's digest file from the keysafe
   hps-operator ca               print the API's TLS certificate (the credential's CA)
@@ -29,6 +29,8 @@ Usage:
 mode 0600 on the operator's machine for hps-op --cred. The token is random; the IPS
 keeps only its SHA-256, in the keysafe, and cannot show it again. An operator
 may run only the ips-admin scripts on this IPS's own agent, ips.<domain>.
+--tenant <t> (same name rule) binds the credential to one tenant: it may then run only
+hps-tenant <t> ... (docs/TENANTS.md); the credential file gains a tenant line.
 Exit: 0 ok, 1 failed, 2 usage, 3 refused (the name has a credential), 4 not found.
 USAGE
     return 2;
@@ -56,8 +58,10 @@ sub cluster_value {
 
 sub cmd_issue {
     my ($op, $reg, @args) = @_;
+    my $tenant;
+    GetOptionsFromArray(\@args, 'tenant=s' => \$tenant) or return usage();
     return usage('issue needs one name') unless @args == 1;
-    my $r = $op->issue($args[0]);
+    my $r = $op->issue($args[0], (defined $tenant ? (tenant => $tenant) : ()));
     my $domain = lc cluster_value($reg, 'network_dns_domain');
     my $listen = cluster_value($reg, 'operator_api_listen');
     my $port   = $ENV{CTRL_EXEC_OPERATOR_API_PORT} // 7445;
@@ -66,6 +70,7 @@ sub cmd_issue {
         . strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $r->{issued}) . ".\n"
         . "# Keep this file mode 0600. The IPS cannot show the token again.\n"
         . "name = $r->{name}\n"
+        . (defined $r->{tenant} ? "tenant = $r->{tenant}\n" : '')
         . 'agent = ' . ($domain ne '' ? "ips.$domain" : '') . "\n"
         . 'url = ' . ($listen ne '' ? "https://$listen:$port" : '') . "\n"
         . "token = $r->{token}\n";
@@ -89,7 +94,8 @@ sub cmd_list {
     my $l = $op->list;
     if ($json) { print JSON::PP->new->canonical->encode($l), "\n"; return 0 }
     print "No operator credentials.\n" unless @$l;
-    printf "%-32s issued %s\n", $_->{name}, strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $_->{issued}) for @$l;
+    printf "%-32s issued %s%s\n", $_->{name}, strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $_->{issued}),
+        (defined $_->{tenant} ? "  tenant $_->{tenant}" : '') for @$l;
     return 0;
 }
 

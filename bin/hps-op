@@ -24,11 +24,14 @@ Usage:
 Runs the ips-admin script <tool> (hps-onboard, hps-cluster-config,
 hps-cluster-config-apply, hps-bmc, hps-bmc-credential, hps-node, hps-storage,
 hps-workload, hps-workload-define, hps-pins, hps-ips-check, hps-osvc, hps-monitor, ips-syslog-forward,
-hps-repo, hps-log, hps-metrics, hps-issues, hps-issues-input, hps-starter)
+hps-repo, hps-log, hps-metrics, hps-issues, hps-issues-input, hps-starter, hps-tenant)
 on the IPS's own agent, with <args> passed through, and prints its stdout and
 stderr; the exit status is the tool's.
   --cred FILE   the credential from `hps-operator issue` on that IPS (mode 0600
-                or tighter; anything wider is refused)
+                or tighter; anything wider is refused). A tenant credential carries a
+                `tenant = <t>` line; the IPS enforces it, hps-op only reads past it, and a
+                file without the line works as before. A tenant credential runs
+                hps-tenant <t> <verb> ... and nothing else.
   --ips URL     the IPS's API, https://<operator_api_listen>:7445 (default: the
                 credential's url line)
   --ca FILE     the API certificate (default: the one in the credential)

@@ -33,6 +33,17 @@
 #      another script, never two hosts, never a stored result (status). Every
 #      operator run is logged: who, from where, the script and its arguments
 #      (never the input: ctrl-exec gives hooks only its field names);
+#      A credential bound to a tenant (a third field in hps-operators, see
+#      HPS::Operator) is narrower: it may pass the pre-route check, ping the
+#      IPS's agent, and run exactly one script, hps-tenant, on the IPS's own
+#      agent, and only when the first argument is exactly the credential's tenant
+#      (ENVEXEC_ARGS_JSON decoded as JSON, never matched as text; it must be a
+#      non-empty flat array of strings). Everything else a tenant credential
+#      asks for is denied with code 3 and a DENY line naming operator and tenant;
+#      whatever is unreadable or malformed on that path is denied too. The
+#      script hps-tenant then authorises each workload by its own tenant label
+#      (docs/TENANTS.md). A two-field line is a full operator as before, and may
+#      run hps-tenant for any tenant;
 #   4. everything else is denied and logged.
 #
 # An older dispatcher sets neither variable (ENVEXEC_CALLER absent). The hook
@@ -84,37 +95,77 @@ conf_value() {
     $0 ~ "^[[:space:]]*" k "[[:space:]]*=" { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$OPCONF"
 }
 
+# tenant_args_ok <tenant>: ENVEXEC_ARGS_JSON is a JSON array of one or more
+# strings, none of them a number, boolean, null, array or object, and the first
+# is exactly <tenant> after decoding (so "acme" and a JSON-escaped spelling of
+# it are the same value, and "acme-evil", " acme" and "acme\n" are not). Any
+# failure, perl missing included, is false.
+tenant_args_ok() {
+  command -v perl > /dev/null 2>&1 || return 1
+  [[ ${#args_json} -le 65536 ]] || return 1
+  HOOK_ARGS_JSON="$args_json" HOOK_TENANT="$1" perl -e '
+    use strict; use warnings; use JSON::PP;
+    my ($j, $t) = @ENV{qw(HOOK_ARGS_JSON HOOK_TENANT)};
+    exit 1 unless defined $j && length $j && defined $t && length $t;
+    my $d = eval { JSON::PP->new->utf8->decode($j) };
+    exit 1 unless ref $d eq "ARRAY" && @$d;
+    my $enc = JSON::PP->new->allow_nonref;
+    for my $v (@$d) {
+      exit 1 if !defined $v || ref $v || $enc->encode($v) !~ /\A"/;
+    }
+    exit($d->[0] eq $t ? 0 : 1);
+  ' > /dev/null 2>&1
+}
+
 operator_check() {
   [[ -r "$OPCONF" ]] || deny 1 "" "TCP caller, and no operator configuration (no IPS agent yet)"
   [[ -r "$OPERATORS" ]] || deny 2 "" "TCP caller, and no operator credential has been issued"
   [[ "$token" =~ ^[A-Za-z0-9_-]{32,128}$ ]] || deny 2 "" "TCP caller without an operator credential"
-  local hash name ips_agent scripts s ok=0
+  local hash line name tenant extra ips_agent scripts s ok=0 who
   hash=$(printf '%s' "$token" | sha256sum)
   hash="${hash%% *}"
-  name=$(awk -v h="$hash" '$1 !~ /^#/ && $2 == h { print $1; exit }' "$OPERATORS")
+  line=$(awk -v h="$hash" '$1 !~ /^#/ && $2 == h { print; exit }' "$OPERATORS")
+  name="" tenant="" extra=""
+  read -r name _ tenant extra <<< "$line" || true
   [[ "$name" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || deny 2 "" "unknown or revoked operator credential"
+  # The third field, when there is one, is the tenant. A line with a fourth
+  # field, or a third that is not a tenant name, is malformed: denied, never
+  # read as a full operator.
+  [[ -z "$extra" ]] || deny 2 "operator=${name}" "malformed credential line (more than three fields)"
+  if [[ -n "$tenant" && ! "$tenant" =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
+    deny 2 "operator=${name}" "malformed tenant field in the credential line"
+  fi
+  who="operator=${name}"
+  if [[ -n "$tenant" ]]; then
+    who="operator=${name} tenant=${tenant}"
+  fi
   ips_agent=$(conf_value ips_agent)
   scripts=$(conf_value scripts)
-  [[ -n "$ips_agent" ]] || deny 1 "operator=${name}" "no IPS agent named in hps-operator.conf"
+  [[ -n "$ips_agent" ]] || deny 1 "$who" "no IPS agent named in hps-operator.conf"
   case "$action" in
     api)
       exit 0 ;;
     ping)
-      [[ "$hosts" == "$ips_agent" ]] || deny 3 "operator=${name}" "an operator reaches only ${ips_agent}"
-      logger -t hps-auth-hook -p auth.info "OPERATOR ping operator=${name} source=${src} user=${user} hosts=${hosts}"
+      [[ "$hosts" == "$ips_agent" ]] || deny 3 "$who" "an operator reaches only ${ips_agent}"
+      logger -t hps-auth-hook -p auth.info "OPERATOR ping ${who} source=${src} user=${user} hosts=${hosts}"
       exit 0 ;;
     run)
-      [[ "$hosts" == "$ips_agent" ]] || deny 3 "operator=${name}" "an operator runs only on ${ips_agent}; nodes are driven through the IPS tools"
+      [[ "$hosts" == "$ips_agent" ]] || deny 3 "$who" "an operator runs only on ${ips_agent}; nodes are driven through the IPS tools"
       for s in $scripts; do
         if [[ "$s" == "$script" ]]; then
           ok=1
         fi
       done
-      [[ $ok -eq 1 ]] || deny 3 "operator=${name}" "${script} is not an ips-admin script"
-      logger -t hps-auth-hook -p auth.notice "OPERATOR run operator=${name} source=${src} user=${user} agent=${hosts} script=${script} args=${args_json:0:1024}"
+      [[ $ok -eq 1 ]] || deny 3 "$who" "${script} is not an ips-admin script"
+      if [[ -n "$tenant" ]]; then
+        # A tenant credential runs hps-tenant for its own tenant, and nothing else.
+        [[ "$script" == "hps-tenant" ]] || deny 3 "$who" "a tenant credential runs only hps-tenant, not ${script}"
+        tenant_args_ok "$tenant" || deny 3 "$who" "a tenant credential runs hps-tenant with its own tenant as the first argument, and only strings"
+      fi
+      logger -t hps-auth-hook -p auth.notice "OPERATOR run ${who} source=${src} user=${user} agent=${hosts} script=${script} args=${args_json:0:1024}"
       exit 0 ;;
     *)
-      deny 3 "operator=${name}" "action ${action} is not open to operators" ;;
+      deny 3 "$who" "action ${action} is not open to operators" ;;
   esac
 }
 

@@ -143,4 +143,18 @@ is($rc, 2, 'a tool name that is not a name is refused');
 ($rc) = run_op('', 'hps-pins');
 is($rc, 2, '--cred is required');
 
+# a tenant credential file carries a tenant line; hps-op reads past it, and a file without the line works as before
+{
+    my $tenant = "$dir/tenant-cred";
+    spew($tenant, "# credential\nname = erin\ntenant = acme\nagent = ips.lab.hps\nurl = https://10.99.1.1:7445\ntoken = $TOKEN\n$PEM");
+    ($rc, $out, $err) = run_op('', '--cred', $tenant, 'hps-tenant', 'acme', 'status', 'web', '--json');
+    is($rc, 3, 'a credential with a tenant line: the call is made, the exit is the tool\'s');
+    @argv = split /\n/, slurp("$dir/argv");
+    is_deeply(\@argv, [ '--url', 'https://10.99.1.1:7445', '--ca', $argv[3], '--timeout', 900, '--username', 'erin',
+        'run', 'ips.lab.hps', '--script', 'hps-tenant', '--json', '--', 'acme', 'status', 'web', '--json' ], 'the client call: the tenant line changes nothing on the command line');
+    is(slurp("$dir/token"), $TOKEN, 'the token reaches the client as before');
+    ($rc) = run_op('', '--cred', $cred, 'hps-onboard', 'list');
+    is($rc, 3, 'a credential without a tenant line still works');
+}
+
 done_testing;
