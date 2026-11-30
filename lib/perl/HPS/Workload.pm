@@ -33,6 +33,7 @@ use HPS::Workload::List ();
 use HPS::Workload::Net ();
 use HPS::Capacity ();
 use HPS::Placement ();
+use HPS::Labels ();
 use HPS::Allocation ();
 
 my $NAME_RE  = qr/^[a-z][a-z0-9-]{0,31}\z/;
@@ -54,7 +55,7 @@ my $KEYS_MAX = 32;      # keys in the list
 my $MAX_DISKS = 8;
 
 my %OPS = map { $_ => 1 } qw(create start stop destroy status grow-disk console suspend resume resume-paused);
-my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns tenant apart_from);
+my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns tenant apart_from needs);
 # The owner label (docs/TENANTS.md): the tenant a workload belongs to, a name and
 # nothing more. A workload without it belongs to no tenant.
 our $TENANT_RULE = '1-32 of a-z 0-9 -, starting with a letter';
@@ -578,6 +579,18 @@ sub validate ($def, %o) {
         }
         $apart = [ map {"$_"} @$l ];
     }
+    my $needs;
+    if (exists $def->{needs}) {
+        # The labels a host must carry for any VM of this workload (HPS::Labels, HPS::Placement): each once.
+        my $l = $def->{needs};
+        _bad('workload', 'needs must be a non-empty list of labels') unless ref $l eq 'ARRAY' && @$l;
+        my %dup;
+        for my $n (@$l) {
+            _bad('workload', "needs holds a value that is not a label ($HPS::Labels::RULE)") unless _json_string($n) && HPS::Labels::valid($n);
+            _bad('workload', "needs names '$n' twice") if $dup{$n}++;
+        }
+        $needs = [ map {"$_"} @$l ];
+    }
     _bad('workload', 'vms must be a non-empty list') unless ref $def->{vms} eq 'ARRAY' && @{ $def->{vms} };
     my (%seen, @vms);
     for my $v (@{ $def->{vms} }) {
@@ -607,7 +620,7 @@ sub validate ($def, %o) {
     }
     my %net = HPS::Workload::Net::validate_fields($def);
     return { name => "$def->{name}", project => "$def->{project}", access => $access, class => $class, vms => \@vms, %net,
-        (defined $tenant ? (tenant => $tenant) : ()), ($apart ? (apart_from => $apart) : ()) };
+        (defined $tenant ? (tenant => $tenant) : ()), ($apart ? (apart_from => $apart) : ()), ($needs ? (needs => $needs) : ()) };
 }
 
 # valid_tenant($t): true for a tenant name (a plain string of $TENANT_RULE).
@@ -889,7 +902,8 @@ sub _held_at_define ($self, $name, $def, $text, %a) {
     my @notes = eval {
         (HPS::Capacity::guard_define($self, $name, $new, as_tenant => $a{as_tenant}),
          HPS::Capacity::check_room($self, $name, $new, strict => $strict),
-         ($def->{apart_from} ? HPS::Placement::check_apart($self, $name, $new, $def->{apart_from}, strict => $strict) : ()));
+         ($def->{apart_from} ? HPS::Placement::check_apart($self, $name, $new, $def->{apart_from}, strict => $strict) : ()),
+         ($def->{needs} ? HPS::Placement::check_needs($self, $name, $new, $def->{needs}, strict => $strict) : ()));
     };
     if (my $e = $@) {
         my $why = ref $e ? $e->message : $e =~ s/\s+\z//r;

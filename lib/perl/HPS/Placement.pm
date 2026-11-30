@@ -19,6 +19,10 @@ package HPS::Placement;
 # carries a VM of a named workload is not a candidate for any VM of this workload. It is
 # checked at define only and is not looked at again.
 #
+# needs (a workload-level list of labels, HPS::Labels): only a host that carries every one is a candidate (a need
+# `name` is met by `name` or any `name=value` on the host, `name=value` by exactly that). This holds with one host in
+# the allocation too. It is checked at define only: a label changed on a host later moves and stops nothing.
+#
 # plan() holds the rules and takes plain data, so it is tested without a cluster;
 # assign() reads the registry, the stored definitions and the nodes, and calls it.
 # The tenant is told only the two lines of message(); the detail of each host goes to
@@ -30,6 +34,7 @@ no warnings 'experimental::signatures';
 
 use HPS::Keysafe ();
 use HPS::Capacity ();
+use HPS::Labels ();
 
 sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 
@@ -41,21 +46,24 @@ sub rank ($hosts) {
 
 # plan(hosts => [\%h], vms => [{name, mem_mib}]): the choice for every VM, in order.
 #   %h: {name, usable (1|0), why (when not usable), limit (MiB, undef when unreadable), limit_why,
-#        committed (MiB), count (VMs of this tenant), carries => [workload names of apart_from on it]}
+#        committed (MiB), count (VMs of this tenant), carries => [workload names of apart_from on it],
+#        lacks => [the needs the host does not meet] (absent or empty: it meets them all)}
 # Returns {ok => 1, host => {vm => host name}} or
-#   {ok => 0, kind => 'room'|'apart'|'unreadable', vm => name, detail => [one line for each host]}.
-# kind: room (no host is usable or has the memory), apart (the hosts that had room all carry a
-# named workload), unreadable (every usable host has a limit that could not be read).
+#   {ok => 0, kind => 'room'|'label'|'apart'|'unreadable', vm => name, detail => [one line for each host]}.
+# kind: room (no host is usable or has the memory), label (no usable host meets the needs), apart (the hosts that
+# had room all carry a named workload), unreadable (every usable host has a limit that could not be read).
 sub plan (%o) {
     my %st = map { $_->{name} => { %$_, placed_mem => 0, placed => 0 } } @{ $o{hosts} };
     my @order = map { $_->{name} } @{ $o{hosts} };
     my %choice;
     for my $vm (@{ $o{vms} }) {
-        my (@detail, @usable, @readable, @room, @free);
+        my (@detail, @usable, @carry, @readable, @room, @free);
         for my $n (@order) {
             my $h = $st{$n};
             if (!$h->{usable}) { push @detail, "$n: $h->{why}"; next }
             push @usable, $h;
+            if (@{ $h->{lacks} // [] }) { push @detail, "$n: " . lacks_text($h->{lacks}); next }
+            push @carry, $h;
             if (!defined $h->{limit}) { push @detail, "$n: the memory limit cannot be read ($h->{limit_why})"; next }
             push @readable, $h;
             my $have = $h->{committed} + $h->{placed_mem};
@@ -67,7 +75,7 @@ sub plan (%o) {
             if (@{ $h->{carries} // [] }) { push @detail, "$n: carries a VM of " . join(', ', @{ $h->{carries} }) . ' (apart_from)'; next }
             push @free, $h;
         }
-        my $kind = !@usable ? 'room' : !@readable ? 'unreadable' : !@room ? 'room' : !@free ? 'apart' : undef;
+        my $kind = !@usable ? 'room' : !@carry ? 'label' : !@readable ? 'unreadable' : !@room ? 'room' : !@free ? 'apart' : undef;
         return { ok => 0, kind => $kind, vm => $vm->{name}, detail => \@detail } if defined $kind;
         my ($best) = rank([ map { { name => $_->{name}, count => $_->{count} + $_->{placed}, remaining => $_->{limit} - $_->{committed} - $_->{placed_mem} } } @free ]);
         $choice{ $vm->{name} } = $best->{name};
@@ -88,19 +96,25 @@ sub host_state ($wl, $host) {
     return (1, $mac);
 }
 
-# message($kind, \@apart_from): what the tenant is told. Names no host and no figure.
-sub message ($kind, $apart) {
+# lacks_text(\@needs): the log's words for a host that does not meet them.
+sub lacks_text ($lacks) { return 'lacks the label' . (@$lacks == 1 ? ' ' : 's ') . join(', ', @$lacks) . ' (needs)' }
+
+# message($kind, \@apart_from, \@needs): what the tenant is told. Names no host and no figure. With needs, a refusal for
+# room or for the labels says no machine with them has room.
+sub message ($kind, $apart, $needs = undef) {
     return 'the machine cannot be kept apart from ' . join(', ', @$apart) . ' now; the HPS operator has the detail' if $kind eq 'apart';
+    return 'no machine with ' . join(', ', @$needs) . ' has room now; the HPS operator has the detail' if $needs && @$needs && ($kind eq 'label' || $kind eq 'room');
     return 'no room for the machine now; the HPS operator has the detail';
 }
 
-# assign($wl, tenant => T, name => W, hosts => [..], vms => [{name, mem_mib}], apart_from => [..]|undef, only_apart => 0|1):
+# assign($wl, tenant => T, name => W, hosts => [..], vms => [{name, mem_mib}], apart_from => [..]|undef, needs => [..]|undef, only_apart => 0|1):
 # the host of each VM, {vm name => host as the allocation names it}. Dies (refused) with the tenant's text when no
 # host can take a VM, and (failed) when no limit can be read; the detail of each host is logged first.
-# only_apart: the allocation has one host, so nothing is chosen and only apart_from is held to (an empty result).
+# only_apart: the allocation has one host, so nothing is chosen and only apart_from and needs are held to (an empty result).
 # The caller holds the define lock, so two defines cannot both take the last room.
 sub assign ($wl, %o) {
-    my ($tenant, $name, $apart) = @o{qw(tenant name apart_from)};
+    my ($tenant, $name, $apart, $needs) = @o{qw(tenant name apart_from needs)};
+    $needs = [] unless ref $needs eq 'ARRAY';
     my %apart = map { $_ => 1 } grep { $_ ne $name } @{ $apart // [] };
     my $defs = eval { HPS::Capacity::definitions($wl) };
     unless ($defs) {
@@ -123,6 +137,7 @@ sub assign ($wl, %o) {
         if ($o{only_apart}) {
             my $mac = eval { $wl->_mac($h) };
             @row{qw(limit committed count carries)} = (undef, 0, 0, [ defined $mac ? sort keys %{ $carries{$mac} // {} } : () ]);
+            $row{lacks} = [ HPS::Labels::missing($needs, [ defined $mac ? HPS::Labels::of($wl->{registry}, $mac) : () ]) ] if @$needs;
         }
         else {
             my ($ok, $v) = host_state($wl, $h);
@@ -132,6 +147,7 @@ sub assign ($wl, %o) {
                 @row{qw(limit limit_why)} = ($lim ? $lim->{mem_mib} : undef, $why // 'no guest memory limit');
                 @row{qw(committed count)} = ($mem{$v} // 0, $count{$v} // 0);
                 $row{carries} = [ sort keys %{ $carries{$v} // {} } ];
+                $row{lacks} = [ HPS::Labels::missing($needs, [ HPS::Labels::of($wl->{registry}, $v) ]) ] if @$needs;
             }
         }
         push @hosts, \%row;
@@ -139,7 +155,8 @@ sub assign ($wl, %o) {
     my $r;
     if ($o{only_apart}) {
         my ($h) = @hosts;
-        $r = @{ $h->{carries} } ? { ok => 0, kind => 'apart', vm => $o{vms}[0]{name}, detail => [ "$h->{name}: carries a VM of " . join(', ', @{ $h->{carries} }) . ' (apart_from)' ] }
+        $r = @{ $h->{lacks} // [] } ? { ok => 0, kind => 'label', vm => $o{vms}[0]{name}, detail => [ "$h->{name}: " . lacks_text($h->{lacks}) ] }
+            : @{ $h->{carries} } ? { ok => 0, kind => 'apart', vm => $o{vms}[0]{name}, detail => [ "$h->{name}: carries a VM of " . join(', ', @{ $h->{carries} }) . ' (apart_from)' ] }
             : { ok => 1, host => {} };
     }
     else { $r = plan(hosts => \@hosts, vms => $o{vms}) }
@@ -147,7 +164,7 @@ sub assign ($wl, %o) {
         $wl->_event('notice', $name, 'refused', "define $name: no host can take VM $r->{vm} of tenant $tenant ($r->{kind}): "
             . join('; ', @{ $r->{detail} }) . " (by $wl->{by})");
         _fail('failed', 'the workload could not be placed; the HPS operator has the detail') if $r->{kind} eq 'unreadable';
-        _fail('refused', message($r->{kind}, $apart));
+        _fail('refused', message($r->{kind}, $apart, $needs));
     }
     $wl->_event('notice', $name, 'done', "define $name: placed " . join(', ', map { "$_ on $r->{host}{$_}" } map { $_->{name} } @{ $o{vms} }) . " for tenant $tenant (by $wl->{by})")
         if %{ $r->{host} };
@@ -185,6 +202,24 @@ sub check_apart ($wl, $name, $new, $apart, %o) {
         _fail('refused', $detail);
     }
     return map {"apart_from names workload $_, which is not defined: it carries nothing to keep apart from"} grep { !$known{$_} } sort keys %want;
+}
+
+# check_needs($wl, $name, \%summary, \@needs, strict => 0|1): for a definition that names its own hosts (an operator's):
+# nothing, or a refusal when the host of a VM lacks a need. strict (the call is a tenant's): the text names no host.
+sub check_needs ($wl, $name, $new, $needs, %o) {
+    for my $vm (@{ $new->{vms} }) {
+        my $mac = eval { $wl->_mac($vm->{host}) };
+        my @lack = HPS::Labels::missing($needs, [ defined $mac ? HPS::Labels::of($wl->{registry}, $mac) : () ]);
+        next unless @lack;
+        my $detail = defined $mac ? "VM $vm->{name} is on compute host $vm->{host}, which " . lacks_text(\@lack)
+            : "VM $vm->{name} is on compute host $vm->{host}, which is not a host in the registry, so it carries no label (needs)";
+        if ($o{strict}) {
+            $wl->_event('notice', $name, 'refused', "define $name: $detail (by $wl->{by})");
+            _fail('refused', message('label', [], $needs));
+        }
+        _fail('refused', $detail);
+    }
+    return;
 }
 
 1;

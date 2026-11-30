@@ -44,10 +44,10 @@ use HPS::Vxlan;
 
 # 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
 my %EXIT = (failed => 1, usage => 2, refused => 3);
-my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment);
+my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels);
 # The options each verb takes.
 my %OPTS = (list => [qw(json)], status => [qw(json)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
-    create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)], segment => [qw(json)]);
+    create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)], segment => [qw(json)], labels => [qw(json)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 
 sub usage {
@@ -67,11 +67,15 @@ Usage:
   hps-tenant <tenant> segment create <name> [--json]
   hps-tenant <tenant> segment remove <name> [--json]
   hps-tenant <tenant> segment list [--json]
+  hps-tenant <tenant> labels [--json]
 Acts only on workloads whose tenant is exactly <tenant>. A workload of another tenant, of no
 tenant, or that does not exist is refused the same way (exit 3). restart is stop, then start.
 --force (stop, restart) powers the machine off at once when it does not shut down in its time;
 restart --force forces its stop half.
 define of a name that exists and is not the tenant's: "the name <n> is not available" (exit 3).
+labels prints the labels the allocation lets the tenant ask for, one on each line. A definition may carry needs, a list of
+those labels: HPS places it only on a machine that has every one (a need `gpu` is met by `gpu` or any `gpu=value`, a need
+`gpu=a100` by exactly that); with none to be had it is refused. Changing a label later moves nothing.
 A definition may carry apart_from, a list of the tenant's own workloads: no machine of it goes where one of them is. HPS
 chooses where every machine goes; a define that cannot be placed is refused and the HPS operator has the detail.
 destroy keeps the definition unless --forget; a definition that counts against the allocation
@@ -396,6 +400,23 @@ sub verb_segment {
     return $left ? 4 : 0;
 }
 
+# labels: the labels of the allocation, one on each line: what the tenant may put in needs. Nothing of any host.
+sub verb_labels {
+    my ($wl, $tenant, $json) = @_;
+    my $alloc = eval { HPS::Allocation::get($wl->{registry}, $wl->_cluster, $tenant) };
+    unless ($alloc) {
+        my $e = $@;
+        my $msg = $e ? (ref $e && $e->can('message') ? $e->message : 'the allocation could not be read; the HPS operator has the detail')
+            : "tenant $tenant has no allocation: the HPS operator sets one";
+        print STDERR 'hps-tenant: ' . tidy($msg) . "\n";
+        return $EXIT{refused};
+    }
+    my @l = HPS::Allocation::labels($alloc);
+    if ($json) { emit_json({ tenant => $tenant, labels => \@l }) }
+    else { print map {"$_\n"} @l }
+    return 0;
+}
+
 sub verb_define {
     my ($wl, $tenant, $name, $o) = @_;
     my $own = owned($wl, $tenant, $name);
@@ -475,7 +496,7 @@ sub main {
     return usage('a tenant and a verb are needed') if @pos < 2;
     my ($tenant, $verb, @rest) = @pos;
     return usage("the tenant is $HPS::Workload::TENANT_RULE") unless HPS::Workload::valid_tenant($tenant);
-    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define') unless $VERBS{$verb};
+    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels') unless $VERBS{$verb};
     for my $opt (sort keys %o) {
         return usage("--$opt is not for $verb") unless grep { $_ eq $opt } @{ $OPTS{$verb} };
     }
@@ -485,8 +506,8 @@ sub main {
         return usage($sub eq 'list' ? 'segment list takes no name' : "segment $sub needs one name") unless @rest == ($sub eq 'list' ? 0 : 1);
         @rest = ($sub, @rest);
     }
-    elsif ($verb eq 'list') {
-        return usage('list takes no workload') if @rest;
+    elsif ($verb eq 'list' || $verb eq 'labels') {
+        return usage("$verb takes no workload") if @rest;
     }
     else {
         return usage("$verb needs one workload name") unless @rest == 1;
@@ -497,6 +518,7 @@ sub main {
         my $wl = HPS::Workload->new(logger => \&quiet_logger);
         return verb_list($wl, $tenant, $json) if $verb eq 'list';
         return verb_segment($tenant, $rest[0], $rest[1], $json) if $verb eq 'segment';
+        return verb_labels($wl, $tenant, $json) if $verb eq 'labels';
         my $name = $rest[0];
         return verb_define($wl, $tenant, $name, \%o) if $verb eq 'define';
         return verb_lifecycle($wl, $tenant, $verb, $name, \%o) if $verb eq 'create' || $verb eq 'destroy';

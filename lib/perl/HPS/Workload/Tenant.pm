@@ -6,7 +6,7 @@ package HPS::Workload::Tenant;
 # define, which checks it as it checks any definition and holds it to the allocation.
 #
 # The allow list, by level (everything else is refused):
-#   workload   name project access vms flavour egress tenant apart_from
+#   workload   name project access vms flavour egress tenant apart_from needs
 #   access     ssh_keys console
 #   vm         name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot ("disk" only)
 #   disk       name size                               (no legs: HPS places the disk)
@@ -17,6 +17,8 @@ package HPS::Workload::Tenant;
 # VM level; legs, mbps_max, iops_max and mbps_max_derived on a disk.
 # apart_from is a list of the tenant's own workload names (HPS::Placement): no VM of this workload goes on a host
 # that carries a VM of one of them. The host of each VM is HPS's choice among the allocation's hosts, never the tenant's.
+# needs is a non-empty list of labels (HPS::Labels), each of which the allocation lists (it may ask for it); HPS::Placement then
+# keeps only the hosts that carry every one, also with one host in the allocation.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -30,8 +32,9 @@ use HPS::Workload ();
 use HPS::Vxlan ();
 use HPS::ClusterConfig ();
 use HPS::Placement ();
+use HPS::Labels ();
 
-my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant apart_from);
+my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant apart_from needs);
 my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot);
 my %DSK  = map { $_ => 1 } qw(name size);
 my %NICK = map { $_ => 1 } qw(net model);
@@ -81,11 +84,16 @@ sub prepare ($wl, $tenant, $name, $text, %o) {
     }
     _refuse('vms must be a non-empty list') unless ref $raw->{vms} eq 'ARRAY' && @{ $raw->{vms} };
     my $apart = _apart_from($wl, $tenant, $name, $raw, $o{owned});
+    my $needs = _needs($raw);
 
     my $alloc = HPS::Allocation::get($wl->{registry}, $wl->_cluster, $tenant)
         or _refuse("tenant $tenant has no allocation: the HPS operator sets one before a tenant defines a workload");
     my @hosts = HPS::Allocation::hosts($alloc);
     _refuse("the allocation of tenant $tenant names no compute host: the HPS operator sets one") unless @hosts;
+    if ($needs) {
+        my @allowed = HPS::Allocation::labels($alloc);
+        for my $l (@$needs) { _refuse("label $l is not in the allocation") unless HPS::Labels::matches($l, \@allowed) }
+    }
     my $mode = HPS::Allocation::placement($alloc)->{mode};
     _refuse("the allocation of tenant $tenant does not say where the disks go: the HPS operator sets two disk hosts (mirrored) or one disk host with single copy on it")
         if $mode eq 'unchosen';
@@ -129,7 +137,7 @@ sub prepare ($wl, $tenant, $name, $text, %o) {
             _only("$w.hardware", $vm->{hardware}, { map { $_ => 1 } qw(disk_bus smbios) });
         }
     }
-    if (@hosts > 1 || $apart) {
+    if (@hosts > 1 || $apart || $needs) {
         my @sized;
         for my $j (0 .. $#{ $raw->{vms} }) {
             my $vm = $raw->{vms}[$j];
@@ -137,12 +145,25 @@ sub prepare ($wl, $tenant, $name, $text, %o) {
             _refuse("vms[$j].memory_mib must be a whole number") unless defined $vm->{memory_mib} && !ref $vm->{memory_mib} && $vm->{memory_mib} =~ /\A[1-9][0-9]*\z/;
             push @sized, { name => "$vm->{name}", mem_mib => $vm->{memory_mib} + 0 };
         }
-        my $at = HPS::Placement::assign($wl, tenant => $tenant, name => $name, hosts => [@hosts], vms => \@sized, apart_from => $apart, only_apart => (@hosts == 1 ? 1 : 0));
+        my $at = HPS::Placement::assign($wl, tenant => $tenant, name => $name, hosts => [@hosts], vms => \@sized, apart_from => $apart, needs => $needs, only_apart => (@hosts == 1 ? 1 : 0));
         for my $vm (@{ $raw->{vms} }) { $vm->{compute_host} = $at->{ $vm->{name} } if defined $at->{ $vm->{name} } }
     }
     $raw->{tenant}  = $tenant;
     $raw->{project} = $tenant unless exists $raw->{project};
     return JSON::PP->new->utf8->canonical->pretty->encode($raw);
+}
+
+# _needs(\%raw): the checked needs list, or undef when the key is absent: a non-empty list of labels, each once.
+sub _needs ($raw) {
+    return unless exists $raw->{needs};
+    my $l = $raw->{needs};
+    _refuse('needs must be a non-empty list of labels') unless ref $l eq 'ARRAY' && @$l;
+    my %seen;
+    for my $n (@$l) {
+        _refuse("needs holds a value that is not a label ($HPS::Labels::RULE)") unless HPS::Labels::valid($n);
+        _refuse("needs names $n twice") if $seen{$n}++;
+    }
+    return [ map {"$_"} @$l ];
 }
 
 # _apart_from($wl, $tenant, $name, \%raw, $owned): the checked apart_from list, or undef when the key is absent. A
@@ -373,6 +394,7 @@ sub view ($raw) {
     return \%o unless ref $raw eq 'HASH';
     for my $k (qw(name project tenant flavour egress)) { $o{$k} = $raw->{$k} if exists $raw->{$k} }
     $o{apart_from} = [ grep { defined && !ref } @{ $raw->{apart_from} } ] if ref $raw->{apart_from} eq 'ARRAY';
+    $o{needs} = [ grep { HPS::Labels::valid($_) } @{ $raw->{needs} } ] if ref $raw->{needs} eq 'ARRAY';
     if (ref $raw->{access} eq 'HASH') {
         my %a = map { exists $raw->{access}{$_} ? ($_ => $raw->{access}{$_}) : () } qw(ssh_keys console);
         $o{access} = \%a if %a;
