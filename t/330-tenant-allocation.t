@@ -131,7 +131,7 @@ my @good = (@base, '--single-copy');
     ($rc, $out) = admin('show', 'acme', '--json');
     my $j = decode_json($out);
     is($j->{allocation}{mem_mib}, 4096, 'show --json: the allocation');
-    is_deeply($j->{used}, { workloads => 0, mem_mib => 0, vcpus => 0, disk_gib => 0 }, 'show --json: nothing used yet');
+    is_deeply($j->{used}, { workloads => 0, mem_mib => 0, vcpus => 0, disk_gib => 0, segments => 0 }, 'show --json: nothing used yet');
     ($rc, $out, $err) = admin('show', 'nobody');
     is($rc, 4, 'show of a tenant without an allocation: not found (4)');
     like($err, qr/tenant nobody has no allocation/, 'says so');
@@ -143,7 +143,7 @@ my @good = (@base, '--single-copy');
     # the use shows
     $wl->define('web', TenantFixture::js(TenantFixture::odef('web', 'acme', mem => 1024)));
     ($rc, $out) = admin('show', 'acme', '--json');
-    is_deeply(decode_json($out)->{used}, { workloads => 1, mem_mib => 1024, vcpus => 1, disk_gib => 10 }, 'show: the use of a defined workload');
+    is_deeply(decode_json($out)->{used}, { workloads => 1, mem_mib => 1024, vcpus => 1, disk_gib => 10, segments => 0 }, 'show: the use of a defined workload');
     ($rc, $out) = admin('show', 'acme');
     like($out, qr/memory\s+1024 of 4096 MiB/, 'show: memory use');
     like($out, qr/disk\s+10 of 100 GiB/, 'show: disk use');

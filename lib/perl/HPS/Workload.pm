@@ -36,6 +36,7 @@ use HPS::Allocation ();
 
 my $NAME_RE  = qr/^[a-z][a-z0-9-]{0,31}\z/;
 my $NAME_RE_S = '[a-z][a-z0-9-]{0,31}';    # the same, to build a longer pattern
+my $NET_RE    = qr/^[a-z][a-z0-9-]{0,39}\z/;    # a network name: a vxlan segment <tenant>-<short> may have 40 characters
 my $IMAGE_RE = qr/^[a-z0-9][a-z0-9._-]{0,63}\z/;
 my $SIZE_RE  = qr/^[1-9][0-9]*[MGT]\z/;
 my $POOL_RE  = qr/^[a-z][a-z0-9_.-]*\z/;
@@ -261,7 +262,7 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
             }
         }
         else { $n = $e }
-        _bad($where, "net names must match $NAME_RE") unless _plain($n) && $n =~ $NAME_RE;
+        _bad($where, "net names must match $NET_RE") unless _plain($n) && $n =~ $NET_RE;
         if ($layout_given) {
             _bad($where, "net '$n' is not in the cluster's network_layout")
                 unless ref $layout eq 'HASH' && ref $layout->{$n} eq 'HASH' && _plain($layout->{$n}{bridge});

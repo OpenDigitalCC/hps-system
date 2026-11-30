@@ -85,14 +85,14 @@ sub probes {
     is_deeply([ @{ $p{'sch-002/lab'} }{qw(size_mib remaining_mib)} ], [ 51200, 51200 - 20480 ], 'sch-002/lab: size and what remains');
     my %t = map { $_->{tenant} => $_ } @{ $r->{tenants} };
     is_deeply([ sort keys %t ], ['acme'], 'the one tenant');
-    is_deeply($t{acme}{used}, { workloads => 2, mem_mib => 3072, vcpus => 6, disk_mib => 10240 + 40960 }, 'acme: w1 and w2, the mirror counted twice');
+    is_deeply($t{acme}{used}, { workloads => 2, mem_mib => 3072, vcpus => 6, disk_mib => 10240 + 40960, segments => 0 }, 'acme: w1 and w2, the mirror counted twice');
     is($t{acme}{allocation}{mem_mib}, 4096, 'acme: its allocation');
     is_deeply($t{acme}{exceeds}, [], 'acme: within it');
     my $text = HPS::Capacity::render($r);
     like($text, qr/^  sch-001\s+2\s+8192\s+1536\s+6656\s+4\s+3\s+0\.75$/m, 'text: the sch-001 row');
     like($text, qr/^  TOTAL\s+12288\s+3584\s+8704\s+6\s+7\s+1\.17$/m, 'text: the total row');
     like($text, qr/^  sch-001\s+lab\s+102400\s+40960\s+61440$/m, 'text: a pool row');
-    like($text, qr/^  acme\s+2 of 3\s+3072 of 4096\s+6 of 8\s+50 of 100\s+db,mgmt\s+sch-001\s+single-copy\s+-$/m, 'text: the tenant row, with its disks single-copy');
+    like($text, qr/^  acme\s+2 of 3\s+3072 of 4096\s+6 of 8\s+50 of 100\s+0 of 0\s+db,mgmt\s+sch-001\s+single-copy\s+-$/m, 'text: the tenant row, with its disks single-copy');
     is_deeply($t{acme}{placement}, { mode => 'single-copy', hosts => ['sch-001'] }, 'acme: the placement is single-copy');
     unlike($text, qr/NOT OK|UNREADABLE/, 'text: no complaint');
     # no node call for what is committed: with no probe a host that is not answering shows only the committed part

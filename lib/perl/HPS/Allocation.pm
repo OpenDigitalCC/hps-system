@@ -4,6 +4,7 @@ package HPS::Allocation;
 # key tenant_allocation_<tenant>, a JSON object:
 #
 #   { mem_mib, vcpus, disk_gib, workloads, nets => [layout network names],
+#     segments => how many VXLAN segments the tenant may make itself (0 when not given; HPS::Segment),
 #     host => compute host of the tenant's workloads (optional),
 #     disk_hosts => [one or two storage hosts that hold the copies of every disk] (optional),
 #     single_copy => 1 when the operator chose one copy (optional), set_at, set_by }
@@ -30,6 +31,8 @@ use HPS::Keysafe ();
 
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 my $HOST_RE = qr/\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}\z/;
+# A network name: up to 40 characters (a vxlan segment <tenant>-<short>); hand-written networks are shorter.
+my $NET_RE  = qr/\A[a-z][a-z0-9-]{0,39}\z/;
 
 # figure => [min, max, what]
 our %FIGURES = (
@@ -38,6 +41,8 @@ our %FIGURES = (
     disk_gib  => [ 1,   1_048_576,  'disk in GiB, counted per leg' ],
     workloads => [ 1,   10_000,     'workloads' ],
 );
+# segments is a figure of its own: 0 is a value (the default), not a refusal.
+our @SEGMENTS_RANGE = (0, 1000);
 
 sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 
@@ -60,11 +65,15 @@ sub normalise ($in, %o) {
         _fail('refused', "$k ($what) must be a whole number $lo to $hi") unless valid_figure($k, $in->{$k});
         $out{$k} = $in->{$k} + 0;
     }
+    my $seg = defined $in->{segments} ? $in->{segments} : 0;
+    _fail('refused', "segments (VXLAN segments the tenant may make) must be a whole number $SEGMENTS_RANGE[0] to $SEGMENTS_RANGE[1]")
+        unless !ref $seg && $seg =~ /\A(?:0|[1-9][0-9]*)\z/ && $seg >= $SEGMENTS_RANGE[0] && $seg <= $SEGMENTS_RANGE[1];
+    $out{segments} = $seg + 0;
     my $nets = $in->{nets};
     _fail('refused', 'nets must be a non-empty list of network names') unless ref $nets eq 'ARRAY' && @$nets;
     my %seen;
     for my $n (@$nets) {
-        _fail('refused', "nets holds a value that is not a network name ($NAME_RE)") unless defined $n && !ref $n && $n =~ $NAME_RE;
+        _fail('refused', "nets holds a value that is not a network name ($NET_RE)") unless defined $n && !ref $n && $n =~ $NET_RE;
         if (exists $o{layout}) {
             my $l = ref $o{layout} eq 'HASH' ? $o{layout}{$n} : undef;
             _fail('refused', "network '$n' is not in the cluster's network_layout") unless ref $l eq 'HASH' && defined $l->{bridge};

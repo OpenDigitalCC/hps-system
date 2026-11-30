@@ -35,6 +35,18 @@ sub is_vxlan ($layout, $name) {
     return ref $layout eq 'HASH' && ref $layout->{$name} eq 'HASH' && ($layout->{$name}{kind} // '') eq 'vxlan' ? 1 : 0;
 }
 
+# is_segment($layout, $name): a vxlan network made by a segment verb (segment true).
+sub is_segment ($layout, $name) {
+    return is_vxlan($layout, $name) && $layout->{$name}{segment} ? 1 : 0;
+}
+
+# segments($layout, tenant => T): the segments of a layout, sorted; with tenant, only those
+# whose tenant is exactly T.
+sub segments ($layout, %o) {
+    return grep { is_segment($layout, $_) && (!exists $o{tenant} || (defined $layout->{$_}{tenant} && $layout->{$_}{tenant} eq $o{tenant})) }
+        names($layout);
+}
+
 # provisioning($reg, $cluster, $mac): ($ip, $prefix) of the host's provisioning
 # address (host key IP; prefix from NETMASK, else the cluster's network_cidr).
 # Either may be undef.
@@ -135,7 +147,8 @@ HPS::Vxlan - VXLAN workload networks: transit hosts, peers and the node call
 
 =head1 FUNCTIONS
 
-C<names($layout)>, C<is_vxlan($layout, $name)>, C<provisioning($reg, $c, $mac)>,
+C<names($layout)>, C<is_vxlan($layout, $name)>, C<is_segment($layout, $name)>,
+C<segments($layout, tenant =E<gt> T)>, C<provisioning($reg, $c, $mac)>,
 C<is_transit_host($reg, $mac)>, C<transit_address($reg, $c, $mac, $transit)>,
 C<transit_hosts($reg, $c, $transit)>, C<host_plan($reg, $mac, %opt)>.
 

@@ -25,6 +25,7 @@ no warnings 'experimental::signatures';
 use JSON::PP ();
 use HPS::Keysafe ();
 use HPS::Allocation ();
+use HPS::Vxlan ();
 
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 my %UNIT_MIB = (M => 1, G => 1024, T => 1024 * 1024);
@@ -346,7 +347,7 @@ sub _host_name ($wl, $mac) {
 #   pools     [{host, pool, ok, error?, size_mib, committed_mib, remaining_mib}]
 #   total     {mem_mib => {committed, limit?, remaining?}, vcpus => {committed, guest_cpus?, ratio?}, complete}
 #             the limits of the total are given only when every compute host was read
-#   tenants   [{tenant, allocation, placement => {mode: mirrored|single-copy|unchosen, hosts}, used => {workloads, mem_mib, vcpus, disk_mib}, exceeds => [figures]}]
+#   tenants   [{tenant, allocation, placement => {mode: mirrored|single-copy|unchosen, hosts}, used => {workloads, mem_mib, vcpus, disk_mib, segments}, exceeds => [figures]}]
 sub report ($wl) {
     my $defs = definitions($wl);
     my (@errors, %host, %pool);
@@ -441,6 +442,7 @@ sub report ($wl) {
         $total->{vcpus}{ratio} = sprintf('%.2f', $tot{cpus} / $tot{cpu_limit}) + 0;
     }
 
+    my $layout = eval { $wl->layout };
     my (%t, @tenants);
     $t{$_} = 1 for HPS::Allocation::tenants($wl->{registry}, $wl->_cluster);
     $t{$_->{tenant}} = 1 for grep { defined $_->{tenant} } @$defs;
@@ -448,12 +450,14 @@ sub report ($wl) {
         my $alloc = eval { HPS::Allocation::get($wl->{registry}, $wl->_cluster, $tn) };
         $err->("tenant $tn: " . _msg($@)) if !$alloc && $@;
         my $u = usage($defs, $tn);
+        $u->{segments} = scalar(my @seg = HPS::Vxlan::segments($layout, tenant => $tn));    # the segments it owns, made by it or for it
         my @over;
         if ($alloc) {
             push @over, 'workloads' if $u->{workloads} > $alloc->{workloads};
             push @over, 'memory' if $u->{mem_mib} > $alloc->{mem_mib};
             push @over, 'vcpus' if $u->{vcpus} > $alloc->{vcpus};
             push @over, 'disk' if $u->{disk_mib} > $alloc->{disk_gib} * 1024;
+            push @over, 'segments' if $u->{segments} > $alloc->{segments};
         }
         push @tenants, { tenant => $tn, allocation => $alloc, placement => ($alloc ? HPS::Allocation::placement($alloc) : undef), used => $u, exceeds => \@over };
     }
@@ -494,12 +498,13 @@ sub render ($r) {
     $o .= @{ $r->{pools} } ? _table(\@p) : "  no workload disk is defined\n";
 
     $o .= "\nTenants (use is what the stored definitions commit; disk counts every leg, so a mirrored tenant's disk use is twice its disk size)\n";
-    my @tn = ([ qw(TENANT WORKLOADS MEM-MIB VCPUS DISK-GIB NETS HOST DISKS OVER) ]);
+    my @tn = ([ qw(TENANT WORKLOADS MEM-MIB VCPUS DISK-GIB SEGMENTS NETS HOST DISKS OVER) ]);
     for my $x (@{ $r->{tenants} }) {
         my ($al, $u) = ($x->{allocation}, $x->{used});
         my $of = sub { my ($k, $v, $lim) = @_; return defined $lim ? "$v of $lim" : "$v of -" };
         push @tn, [ $x->{tenant}, $of->('w', $u->{workloads}, $al && $al->{workloads}), $of->('m', $u->{mem_mib}, $al && $al->{mem_mib}),
             $of->('v', $u->{vcpus}, $al && $al->{vcpus}), $of->('d', gib($u->{disk_mib}), $al && $al->{disk_gib}),
+            $of->('s', $u->{segments}, $al && $al->{segments}),
             $al ? join(',', @{ $al->{nets} }) : '-', $al ? ($al->{host} // '-') : '-', placement_word($x->{placement}), @{ $x->{exceeds} } ? join(',', @{ $x->{exceeds} }) : ($al ? '-' : 'no allocation') ];
     }
     $o .= @{ $r->{tenants} } ? _table(\@tn) : "  no tenant has an allocation or a workload\n";

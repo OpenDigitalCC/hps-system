@@ -27,7 +27,9 @@ package HPS::ClusterConfig;
 #                   (no cidr, vlan, nic or uplink: a VLAN-aware bridge with no uplink)
 #                   (uplink boot, only with purpose provisioning: the bridge hps-net builds on the boot NIC)
 #                   or a vxlan entry {kind: "vxlan", vni, over, bridge, purpose: "workload", mtu?}
-#                   (over: a purpose-transit network; VNIs unique; no cidr, vlan, nic or uplink)
+#                   (over: a purpose-transit network; VNIs unique; no cidr, vlan, nic or uplink;
+#                   a name of up to 40 characters, other kinds 16; segment: true and tenant: T
+#                   mark a network made by hps-segment, VNIs 10000 to 19999 are the ones it hands out)
 # An optional (not required) key may be the empty string.
 use strict;
 use warnings;
@@ -427,6 +429,16 @@ sub _validate_vxlan ($name, $n, $vnis) {
         return "network '$name': mtu must be 576 to $max (the transit MTU $TRANSIT_MTU less $VXLAN_HEADER)"
             unless !ref $n->{mtu} && $n->{mtu} =~ /^[1-9][0-9]{2,3}\z/ && $n->{mtu} >= 576 && $n->{mtu} <= $max;
     }
+    # segment (true only) marks a network made by a segment verb (hps-segment, hps-tenant segment);
+    # tenant, on a segment, is the tenant that owns it.
+    if (defined $n->{segment}) {
+        return "network '$name': segment must be true, or left out" unless JSON::PP::is_bool($n->{segment}) && $n->{segment};
+    }
+    if (defined $n->{tenant}) {
+        return "network '$name': tenant is only for a segment" unless defined $n->{segment};
+        return "network '$name': tenant must be a tenant name (1-32 of a-z 0-9 -, starting with a letter)"
+            unless !ref $n->{tenant} && $n->{tenant} =~ /\A[a-z][a-z0-9-]{0,31}\z/;
+    }
     return;
 }
 
@@ -439,14 +451,21 @@ sub validate_layout ($text) {
     my (%vlans, %bridges, %vnis);
     for my $name (sort keys %$data) {
         my $n = $data->{$name};
-        return "network name '$name' must match ^[a-z][a-z0-9-]{0,15}\$" unless $name =~ /^[a-z][a-z0-9-]{0,15}\z/;
+        # A vxlan network (a segment among them) may have a name of up to 40 characters; every other
+        # kind keeps 16.
+        my $vxlan = ref $n eq 'HASH' && defined $n->{kind} && !ref $n->{kind} && $n->{kind} eq 'vxlan';
+        if ($vxlan) {
+            return "network name '$name' must match ^[a-z][a-z0-9-]{0,39}\$ (a vxlan network)" unless $name =~ /^[a-z][a-z0-9-]{0,39}\z/;
+        }
+        else {
+            return "network name '$name' must match ^[a-z][a-z0-9-]{0,15}\$" unless $name =~ /^[a-z][a-z0-9-]{0,15}\z/;
+        }
         return "network '$name' must be an object" unless ref $n eq 'HASH';
-        my %ok = map { $_ => 1 } qw(cidr vlan bridge purpose nic uplink kind mtu vni over);
+        my %ok = map { $_ => 1 } qw(cidr vlan bridge purpose nic uplink kind mtu vni over segment tenant);
         my ($extra) = grep { !$ok{$_} } sort keys %$n;
         return "network '$name': unknown field '$extra'" if defined $extra;
-        my $vxlan = defined $n->{kind} && !ref $n->{kind} && $n->{kind} eq 'vxlan';
         if (!$vxlan) {
-            for my $f (qw(vni over)) {
+            for my $f (qw(vni over segment tenant)) {
                 return "network '$name': $f is only for a vxlan network" if defined $n->{$f};
             }
         }
