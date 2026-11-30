@@ -24,6 +24,7 @@ use HPS::Workload;
 use HPS::Allocation;
 use HPS::Capacity;
 use HPS::Workload::Tenant;
+use HPS::TenantLogin;
 
 # 0 ok, 1 failed, 2 usage, 3 refused, 4 not found
 my %EXIT = (usage => 2, refused => 3, notfound => 4, failed => 1);
@@ -37,6 +38,9 @@ Usage:
   hps-tenant-admin show <tenant> [--json]
   hps-tenant-admin list [--json]
   hps-tenant-admin unset <tenant>
+  hps-tenant-admin login-issue <tenant> <name>     a login bound to <tenant>, printed once on stdout
+  hps-tenant-admin login-list [<tenant>] [--json]  the tenant-bound logins (never a full operator's)
+  hps-tenant-admin login-revoke <tenant> <name>    the login of exactly that tenant stops working
 The allocation of a tenant: memory (MiB), virtual CPUs, disk (GiB, every leg of every disk counted),
 workloads, the layout networks it may attach to (--net, at least one) and, for the workloads it
 defines itself through its credential, the compute host they go to (--host) and where their disks
@@ -48,6 +52,8 @@ compute host. A thin compute host (no pool) cannot hold a copy: name storage hos
 the whole allocation. unset is refused while the tenant owns a workload (destroy --forget them, or
 give them another tenant). A tenant without an allocation cannot define through its credential;
 an operator's define for it is not held.
+login-issue needs the tenant to have an allocation; the login file (the same as hps-operator issue
+--tenant prints) is secret: through the operator API run it as hps-tenant-login-issue.
 Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
 USAGE
     return $EXIT{usage};
@@ -120,6 +126,8 @@ sub main {
     my $verb = shift @argv // return usage('a verb is needed: set, show, list or unset');
     my $named = grep { defined $_ } ($mem, $vcpus, $disk, $workloads, $host, $single);
     return usage('--mem-mib, --vcpus, --disk-gib, --workloads, --net, --host, --disk-host and --single-copy are only for set') if $verb ne 'set' && ($named || @nets || @dhosts);
+    # The tenant logins (HPS::TenantLogin): login-issue, login-list, login-revoke.
+    return HPS::TenantLogin->run($verb, \@argv, json => $json, logger => \&quiet_logger) if $verb =~ /\Alogin-/;
     return usage('--json is only for set, show and list') if $json && $verb eq 'unset';
     my $tenant;
     if ($verb eq 'list') { return usage('list takes no tenant') if @argv }

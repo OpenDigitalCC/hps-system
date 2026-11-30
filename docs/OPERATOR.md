@@ -94,7 +94,8 @@ executor.
 | `hps-issues` | `bin/hps-issues` | `list`, `show`, `open`, `resolve`, `note`, `retry` (the issue register: what the IPS found wrong, what it healed, what needs a human; texts as words after the options; docs/ISSUES.md) |
 | `hps-tenant` | `bin/hps-tenant` | `<tenant> list`, `<tenant> status|start|stop|restart|create|destroy|show-definition <workload>`, `--json`, `destroy --forget`, `stop|restart --force`: the workloads whose tenant is exactly `<tenant>` and nothing else; one of the two scripts a tenant credential may run (docs/TENANTS.md) |
 | `hps-tenant-define` | `bin/hps-tenant <tenant> define <workload>` | the tenant, then one workload name, `--dry-run`, `--replace`, `--json`; the JSON definition is the run's input (`input=raw`); held to the allow list and to the tenant's allocation (docs/TENANTS.md); the other script a tenant credential may run |
-| `hps-tenant-admin` | `bin/hps-tenant-admin` | `set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy)`, `show <tenant>`, `list`, `unset <tenant>`: the allocation of each tenant, with where its disks go: two disk hosts (mirrored), or one copy when single copy is chosen; an operator's tool, never open to a tenant credential (docs/TENANTS.md) |
+| `hps-tenant-admin` | `bin/hps-tenant-admin` | `set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy)`, `show <tenant>`, `list`, `unset <tenant>`: the allocation of each tenant, with where its disks go: two disk hosts (mirrored), or one copy when single copy is chosen; and `login-list [<tenant>] [--json]`, `login-revoke <tenant> <name>`: the tenant-bound logins; an operator's tool, never open to a tenant credential (docs/TENANTS.md). The verb must come first; `login-issue` is refused here |
+| `hps-tenant-login-issue` | `bin/hps-tenant-admin login-issue` | `<tenant> <name>`, no option: issues a login bound to the tenant (which needs an allocation) and prints the login file; allowlisted `output=confidential` so ctrl-exec never stores or logs it; never open to a tenant credential (docs/TENANTS.md) |
 
 `ips-admin-exec` passes the arguments through (the tools validate their own)
 but only as conservative tokens: 1 to 256 characters of `A-Z a-z 0-9 _ . , :
@@ -166,6 +167,30 @@ token = hpsop_...
 A tenant credential file has one more line, `tenant = <t>`, after `name`. `hps-op`
 reads past it and a file without it works as before; the line is for the person
 holding the file, and the IPS enforces the binding from its own record.
+
+### What an operator can and cannot do with credentials remotely
+
+`hps-operator` is root on the IPS only and is not an `ips-admin` script, so that no
+operator can mint another full operator remotely. Through the operator API, with a
+FULL operator credential:
+
+- can: issue a login bound to a tenant (`hps-tenant-login-issue <tenant> <name>`),
+  list the tenant-bound logins (`hps-tenant-admin login-list [<tenant>]`) and revoke
+  one of exactly that tenant (`hps-tenant-admin login-revoke <tenant> <name>`). The
+  tenant must have an allocation. The issued file is `output=confidential`: ctrl-exec
+  returns it in the synchronous reply and stores and logs none of it; `hps-op` prints
+  it on the operator's terminal and keeps nothing (save it with `> file`, mode 0600).
+  The call is logged with its arguments and the caller's name, never the file.
+- cannot: issue a full operator, or any login without a tenant, by any spelling of the
+  arguments; list, revoke or replace a full operator's credential (the same answer as
+  for a name that does not exist); revoke a login of another tenant; read a token or
+  digest back; export or rebuild the hook's file.
+- a tenant credential cannot run any of this: the hook lets it run `hps-tenant` and
+  `hps-tenant-define` only.
+
+A nested boot server therefore gets its first FULL credential at the console
+(`cnh-ips-operator-init`, see Gaps), and every tenant login after that from the
+outside, with no root access to it.
 
 ## The operator API
 

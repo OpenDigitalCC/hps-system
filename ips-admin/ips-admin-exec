@@ -25,7 +25,10 @@
 #      user), with the HPS paths from hps.conf. Its stdin is /dev/null, except
 #      for the five input=raw scripts (hps-bmc-credential,
 #      hps-cluster-config-apply, hps-workload-define, hps-issues-input,
-#      hps-tenant-define), whose stdin is the run's confidential input.
+#      hps-tenant-define), whose stdin is the run's confidential input. The one script whose
+#      stdout is secret, hps-tenant-login-issue, is allowlisted output=confidential: the agent
+#      returns its output to the caller and stores and logs none; nothing here logs it either
+#      (the syslog lines below carry the tool and its arguments only).
 #      Without input=raw the agent puts the request context (the caller's token
 #      included) on stdin: it never reaches a tool;
 #   5. one syslog line before (tag ips-admin: tool and arguments, never the
@@ -82,7 +85,24 @@ case "$TOOL" in
   hps-tenant-admin)
     # hps-tenant-admin set|show|list|unset ...: the allocation of a tenant. The operator's tool: the
     # auth hook never lets a tenant credential run it.
-    BIN=hps-tenant-admin ;;
+    BIN=hps-tenant-admin
+    # login-issue prints a login: only hps-tenant-login-issue (output=confidential) may run it. The
+    # verb must come first, so no option in front of it can slip it past this gate.
+    case "${1:-}" in
+      set | show | list | unset | login-list | login-revoke) ;;
+      *) refuse "hps-tenant-admin: the verb is one of set, show, list, unset, login-list, login-revoke (a login is issued with hps-tenant-login-issue)" ;;
+    esac ;;
+  hps-tenant-login-issue)
+    # hps-tenant-admin login-issue <tenant> <name>: a login bound to the tenant, printed on stdout,
+    # which the agent never stores or logs (output=confidential). Exactly the two names, no option.
+    BIN=hps-tenant-admin
+    PREFIX=(login-issue)
+    [[ $# -eq 2 ]] || refuse "hps-tenant-login-issue takes a tenant and a login name, and nothing else"
+    for a in "$@"; do
+      case "$a" in
+        -*) refuse "hps-tenant-login-issue takes no option" ;;
+      esac
+    done ;;
   hps-tenant-define)
     # hps-tenant <tenant> define <workload> [--dry-run] [--replace] [--json]; stdin: the definition JSON.
     # The call is hps-tenant-define <tenant> <workload> ...: the tenant is the first argument, where the

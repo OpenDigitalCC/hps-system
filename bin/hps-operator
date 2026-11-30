@@ -48,41 +48,15 @@ sub read_cert {
     return $pem;
 }
 
-sub cluster_value {
-    my ($reg, $key) = @_;
-    my $c = eval { $reg->active_cluster } // return '';
-    my $v = eval { $reg->cluster_get($c, $key) } // '';
-    $v =~ s/"//g;
-    return $v;
-}
-
 sub cmd_issue {
     my ($op, $reg, @args) = @_;
     my $tenant;
     GetOptionsFromArray(\@args, 'tenant=s' => \$tenant) or return usage();
     return usage('issue needs one name') unless @args == 1;
     my $r = $op->issue($args[0], (defined $tenant ? (tenant => $tenant) : ()));
-    my $domain = lc cluster_value($reg, 'network_dns_domain');
-    my $listen = cluster_value($reg, 'operator_api_listen');
-    my $port   = $ENV{CTRL_EXEC_OPERATOR_API_PORT} // 7445;
-    my $cluster = eval { $reg->active_cluster } // '';
-    my $out = "# HPS operator credential '$r->{name}' for cluster $cluster, issued "
-        . strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $r->{issued}) . ".\n"
-        . "# Keep this file mode 0600. The IPS cannot show the token again.\n"
-        . "name = $r->{name}\n"
-        . (defined $r->{tenant} ? "tenant = $r->{tenant}\n" : '')
-        . 'agent = ' . ($domain ne '' ? "ips.$domain" : '') . "\n"
-        . 'url = ' . ($listen ne '' ? "https://$listen:$port" : '') . "\n"
-        . "token = $r->{token}\n";
-    my $pem = read_cert();
-    $out .= $pem if defined $pem;
+    my ($out, @notes) = $op->credential_text($reg, $r);
     print $out;
-    print STDERR "hps-operator: operator_api_listen is unset: no operator can reach this IPS until it is set and the IPS restarted\n"
-        if $listen eq '';
-    print STDERR "hps-operator: no API certificate yet (" . cert_path() . "); add it to the credential later with 'hps-operator ca'\n"
-        unless defined $pem;
-    print STDERR "hps-operator: the cluster has no network_dns_domain; set the agent line by hand\n"
-        if $domain eq '';
+    print STDERR "hps-operator: $_\n" for @notes;
     return 0;
 }
 

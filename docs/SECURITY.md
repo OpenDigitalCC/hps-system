@@ -182,6 +182,16 @@ executor*. The `osvc_cmd` eval-style CGI path has been removed.
    pool, path, priority or HPS internal) and to its allocation, which only the
    operator sets (`hps-tenant-admin`, never open to a tenant credential); the
    definition is the run's input and is never logged (`docs/TENANTS.md`).
+   A full operator may issue, list and revoke tenant-bound logins through the
+   API (`hps-tenant-login-issue`, `hps-tenant-admin login-list`, `login-revoke`)
+   and nothing wider: `hps-operator` stays root-only on the IPS, so no operator
+   mints a full operator remotely; a login always has a tenant with an
+   allocation; a revoke needs the login to be bound to exactly the named tenant
+   and answers a full operator's or another tenant's name as an unknown one. The
+   issued login file is allowlisted `output=confidential` (ctrl-exec returns it
+   and stores and logs none of it) and no HPS log line carries it; who issued
+   and revoked is a record (`ENVEXEC_CALLER_NAME`), never an authorisation
+   (`docs/OPERATOR.md`).
    Every operator run is logged (operator, source, script, arguments). The
    `ips-admin` wrapper accepts only plain-token arguments (no metacharacters,
    no file names) and gives a tool stdin only for the four `input=raw` scripts,

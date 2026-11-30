@@ -42,8 +42,11 @@
 IPS_ADMIN_SCRIPTS=(hps-onboard hps-cluster-config hps-cluster-config-apply hps-bmc hps-bmc-credential
   hps-node hps-storage hps-workload hps-workload-define hps-pins hps-ips-check hps-osvc hps-monitor
   ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant
-  hps-tenant-define hps-tenant-admin)
+  hps-tenant-define hps-tenant-admin hps-tenant-login-issue)
 IPS_ADMIN_RAW_SCRIPTS=(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define)
+# The scripts whose stdout is secret (hps-tenant-login-issue prints a login): allowlisted
+# output=confidential, so ctrl-exec returns the output to the caller and never stores or logs it.
+IPS_ADMIN_CONFIDENTIAL_SCRIPTS=(hps-tenant-login-issue)
 
 _ips_admin_dir() {
   printf '%s/ips-admin\n' "${HPS_SYSTEM_BASE:-${HPS_BASE:-/srv}/hps-system}"
@@ -113,6 +116,9 @@ ce_ips_agent_write_config() {
       if _ips_admin_is_raw "$s"; then
         mode=" input=raw"
       fi
+      if _ips_admin_is_confidential "$s"; then
+        mode="$mode output=confidential"
+      fi
       printf '%s = %s/%s profile=ips-admin%s\n' "$s" "$dir" "$s" "$mode"
     done
   } > "$etc/scripts.conf.hps-tmp" || return 1
@@ -139,6 +145,14 @@ ce_ips_agent_write_config() {
 _ips_admin_is_raw() {
   local s
   for s in "${IPS_ADMIN_RAW_SCRIPTS[@]}"; do
+    [[ "$s" == "$1" ]] && return 0
+  done
+  return 1
+}
+
+_ips_admin_is_confidential() {
+  local s
+  for s in "${IPS_ADMIN_CONFIDENTIAL_SCRIPTS[@]}"; do
     [[ "$s" == "$1" ]] && return 0
   done
   return 1

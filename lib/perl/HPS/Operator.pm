@@ -91,35 +91,95 @@ sub issue ($self, $name, %o) {
         if defined $tenant && !valid_name($tenant);
     _fail('refused', "Operator $name already has a credential; revoke it first")
         if $self->{keysafe}->has_secret($PREFIX . $name);
+    # by => who issued it (HPS::Event::acting_user): a record, never authorisation. Kept in the
+    # record only when given and a plain name; the hook's file never carries it.
+    my $by = defined $o{by} && !ref $o{by} && $o{by} =~ /\A[A-Za-z0-9._\@-]{1,64}\z/ ? $o{by} : undef;
     my $token  = _token();
     my $issued = $self->{now}->();
     $self->{keysafe}->put_secret($PREFIX . $name,
-        JSON::PP->new->canonical->encode({ sha256 => sha256_hex($token), issued => 0 + $issued, (defined $tenant ? (tenant => "$tenant") : ()) }));
+        JSON::PP->new->canonical->encode({ sha256 => sha256_hex($token), issued => 0 + $issued,
+            (defined $tenant ? (tenant => "$tenant") : ()), (defined $by ? (by => $by) : ()) }));
     $self->export;
-    return { name => $name, token => $token, issued => $issued, tenant => $tenant };
+    return { name => $name, token => $token, issued => $issued, tenant => $tenant, (defined $by ? (by => $by) : ()) };
 }
 
-# list(): [ { name, issued, tenant } ], sorted by name; tenant is undef for a
-# full operator. Never a digest or a token.
-sub list ($self) {
+# list([bound => 1] [, tenant => $t]): [ { name, issued, tenant[, by] } ], sorted by name; tenant is
+# undef for a full operator; by only where the issuer was recorded. bound => 1 lists only the
+# credentials bound to a tenant, tenant => $t only those bound to exactly $t. Never a digest or a token.
+sub list ($self, %o) {
     my @out;
     for my $s ($self->{keysafe}->list_secrets($PREFIX)) {
         my $name = substr($s, length $PREFIX);
         next unless valid_name($name);
         my $r = $self->_record($name) // next;
-        push @out, { name => $name, issued => $r->{issued}, tenant => $r->{tenant} };
+        next if ($o{bound} || exists $o{tenant}) && !defined $r->{tenant};
+        next if exists $o{tenant} && (!defined $o{tenant} || $r->{tenant} ne $o{tenant});
+        push @out, { name => $name, issued => $r->{issued}, tenant => $r->{tenant},
+            (defined $r->{by} && !ref $r->{by} ? (by => $r->{by}) : ()) };
     }
     return \@out;
 }
 
-# revoke($name): the credential is gone from the keysafe and from the hook's
-# file; a call with it is refused from then on. notfound when there is none.
-sub revoke ($self, $name) {
+# revoke($name [, tenant => $t]): the credential is gone from the keysafe and from the hook's
+# file; a call with it is refused from then on. notfound when there is none. With tenant => $t
+# the credential must be bound to exactly $t: an unknown name, a full operator's name and
+# another tenant's login all give the same notfound, so the answer says nothing about which.
+sub revoke ($self, $name, %o) {
     _check_name($name);
+    if (exists $o{tenant}) {
+        my $t = $o{tenant};
+        _fail('usage', 'A tenant name is 1-32 of a-z 0-9 -, starting with a letter: ' . ($t // ''))
+            unless valid_name($t);
+        my $r = $self->_record($name);
+        _fail('notfound', "No login $name for tenant $t")
+            unless $r && defined $r->{tenant} && $r->{tenant} eq $t;
+    }
     _fail('notfound', "Operator $name has no credential")
         unless $self->{keysafe}->delete_secret($PREFIX . $name);
     $self->export;
     return 1;
+}
+
+# credential_text($registry, $issued): ($text, @notes). The credential file for what issue()
+# returned: name, tenant (when bound), agent, url, token, and the API certificate when there is
+# one. @notes are the things the operator should know (no listen address, no certificate, no
+# domain), one line each, for stderr. Shared by hps-operator and the tenant login verbs; the
+# text holds the token, so it goes to the one place that asked for it and is never logged.
+sub credential_text ($self, $reg, $r) {
+    my $value = sub ($key) {
+        my $c = eval { $reg->active_cluster } // return '';
+        my $v = eval { $reg->cluster_get($c, $key) } // '';
+        $v =~ s/"//g;
+        return $v;
+    };
+    my $conf   = $ENV{CTRL_EXEC_DISPATCHER_CONF_DIR} // '/etc/ctrl-exec-dispatcher';
+    my $cert   = "$conf/hps-api-tls.crt";
+    my $domain = lc $value->('network_dns_domain');
+    my $listen = $value->('operator_api_listen');
+    my $port   = $ENV{CTRL_EXEC_OPERATOR_API_PORT} // 7445;
+    my $cluster = eval { $reg->active_cluster } // '';
+    my $pem;
+    if (open(my $fh, '<', $cert)) {
+        local $/;
+        my $t = <$fh>;
+        close $fh;
+        $pem = $t if defined $t && $t =~ /-----BEGIN CERTIFICATE-----/;
+    }
+    my @t = gmtime $r->{issued};
+    my $when = sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ', $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0]);
+    my $out = "# HPS operator credential '$r->{name}' for cluster $cluster, issued $when.\n"
+        . "# Keep this file mode 0600. The IPS cannot show the token again.\n"
+        . "name = $r->{name}\n"
+        . (defined $r->{tenant} ? "tenant = $r->{tenant}\n" : '')
+        . 'agent = ' . ($domain ne '' ? "ips.$domain" : '') . "\n"
+        . 'url = ' . ($listen ne '' ? "https://$listen:$port" : '') . "\n"
+        . "token = $r->{token}\n";
+    $out .= $pem if defined $pem;
+    my @notes;
+    push @notes, 'operator_api_listen is unset: no operator can reach this IPS until it is set and the IPS restarted' if $listen eq '';
+    push @notes, "no API certificate yet ($cert); add it to the credential later with 'hps-operator ca'" unless defined $pem;
+    push @notes, 'the cluster has no network_dns_domain; set the agent line by hand' if $domain eq '';
+    return ($out, @notes);
 }
 
 # lookup($token): { name, tenant } for the token (tenant undef for a full

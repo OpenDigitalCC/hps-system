@@ -1,0 +1,4 @@
+#!/bin/bash
+# ips-admin agent script hps-tenant-login-issue: the gate and the call are in ips-admin-exec.
+# Its output is a login (secret): the agent allowlists it output=confidential.
+exec "${0%/*}/ips-admin-exec" hps-tenant-login-issue "$@"

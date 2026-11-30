@@ -402,6 +402,14 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   (refused while the tenant owns a workload). An operator's tool: no tenant credential
   runs it (`docs/TENANTS.md`).
 
+`hps-tenant-admin login-issue <tenant> <name>`, `login-list [<tenant>] [--json]`, `login-revoke <tenant> <name>`
+: A full operator's tenant logins, through the operator API: `hps-op --cred FILE hps-tenant-login-issue <tenant> <name> > <name>.cred`
+  (mode 0600; the file is secret, allowlisted `output=confidential`, never stored or logged), then
+  `hps-op --cred FILE hps-tenant-admin login-list|login-revoke ...`. The tenant needs an allocation; a login is
+  always bound to a tenant; list and revoke see tenant-bound logins only, and revoke needs the exact tenant (any
+  other answer is "No login <name> for tenant <t>", exit 4). Never a full operator (`hps-operator`, root on the
+  IPS). A tenant credential runs none of it (`docs/TENANTS.md`, `docs/OPERATOR.md`).
+
 `hps-workload reserve <name> [--dry-run] [--json]`
 : Records the DHCP reservation of each NIC of the workload's VMs that holds a
   lease and has none, by MAC (`create`, `start`, `stop`, `suspend` and `resume` do it for a

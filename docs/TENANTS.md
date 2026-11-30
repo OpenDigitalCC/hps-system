@@ -84,7 +84,7 @@ Containers
 | Segments | Built by layout: a network of kind `vxlan` over the transit VLAN is made on every compute host, and a machine joins it by name. Creating a segment through the API is not built |
 | Disk throughput limit per machine | Built: a write fraction per tenant disk and a limit per disk |
 | The owner label | Built: the `tenant` key of a workload, `hps-workload set --tenant` |
-| The tenant credential | Built: `hps-operator issue <name> --tenant <t>`, the third field of `hps-operators`, the hook rule |
+| The tenant credential | Built: `hps-operator issue <name> --tenant <t>`, the third field of `hps-operators`, the hook rule; and remotely, by a full operator, `hps-tenant-login-issue`, `hps-tenant-admin login-list` and `login-revoke` |
 | `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, and `define` (the definition as the run's input, through `hps-tenant-define`) |
 | Allocation per tenant | Built: `hps-tenant-admin set|show|list|unset`, the cluster key `tenant_allocation_<tenant>`, held at `define` and at `set --tenant` |
 | Cluster capacity report | Built: `hps-workload capacity [--json]`, per compute host, per storage pool and per tenant |
@@ -119,6 +119,54 @@ credential file printed at `issue` has a `tenant = <t>` line. The hook's
 for a full operator, three (`<name> <sha256> <tenant>`) for a tenant credential.
 `hps-operator list` shows the tenant, and `hps-operator export` rebuilds the
 third field from the keysafe.
+
+### Logins for a tenant, through the operator API
+
+`hps-operator` runs only as root on the IPS, and is deliberately not an `ips-admin`
+script: no operator can mint another full operator remotely. A tenant login can
+be issued remotely, because it can do less: a FULL operator (a tenant login cannot)
+issues, lists and revokes logins bound to a tenant, through `hps-op`:
+
+```
+hps-op --cred ops.cred hps-tenant-login-issue <tenant> <name> > <name>.cred   # chmod 0600
+hps-op --cred ops.cred hps-tenant-admin login-list [<tenant>] [--json]
+hps-op --cred ops.cred hps-tenant-admin login-revoke <tenant> <name>
+```
+
+The verbs are `login-issue`, `login-list` and `login-revoke` of `hps-tenant-admin`
+(the allocation tool: its verbs `set`, `show`, `list`, `unset` already name the
+tenant first; `login-` keeps them apart from `list`, which lists allocations).
+They call `HPS::Operator`, the code `hps-operator` uses, through `HPS::TenantLogin`,
+which only adds the fences:
+
+- A login is always bound to a tenant: the tenant is the first argument and must be a
+  tenant name. No spelling of an argument (empty, `-`, `none`, an option) issues a login
+  without one, and `login-issue` takes no option.
+- The tenant must have an allocation (`hps-tenant-admin set`), so a login is never
+  issued for a tenant the operator has not set up: without one a tenant cannot define
+  anything through its login. `login-revoke` and `login-list` need none, so a login
+  outlives `unset` only until it is revoked.
+- `login-list` shows tenant-bound logins only (name, tenant, issue time and who issued it);
+  never a full operator's, a digest or a token.
+- `login-revoke <tenant> <name>` removes the login only when it is bound to exactly
+  `<tenant>`. An unknown name, a full operator's name and another tenant's login give
+  the same answer (`No login <name> for tenant <tenant>`, exit 4); nothing is
+  revoked.
+- The printed login is secret. Issuing is a script of its own, `hps-tenant-login-issue`
+  (it takes exactly the tenant and the name, no option), which the IPS's agent
+  allowlists `output=confidential` (docs/OPERATOR.md): ctrl-exec returns the file to the
+  caller and stores and logs none of it, and `ips-admin-exec` and HPS's own log lines
+  carry the tool and its arguments only. The plain `hps-tenant-admin` wrapper refuses
+  `login-issue`, whatever stands before it. Run the issue synchronously (`hps-op` does).
+- Who issued and who revoked is recorded: in the event line (`HPS-EVENT pri=notice
+  kind=auth subject=<tenant> state=done login <name> issued for tenant <tenant> by
+  <operator>`) and, for an issue, in the stored record (`by`). The name comes from
+  ctrl-exec 0.14.9 (`ENVEXEC_CALLER_NAME`); it is a record, never an authorisation.
+- A tenant login is denied both scripts by the auth hook (it may run `hps-tenant` and
+  `hps-tenant-define` only), and so cannot mint or revoke any login.
+
+On the IPS itself `hps-tenant-admin login-issue <tenant> <name>` runs as root and
+prints the same file.
 
 ## The scoped call
 

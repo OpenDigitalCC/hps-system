@@ -108,7 +108,7 @@ teardown() {
 
 @test "hps-op names both tools and the input path" {
   grep -q 'hps-tenant, hps-tenant-define,' "$ROOT/bin/hps-op"
-  grep -q 'hps-tenant-admin)' "$ROOT/bin/hps-op"
+  grep -q 'hps-tenant-admin[,)]' "$ROOT/bin/hps-op"
   grep -q 'hps-issues-input, hps-tenant-define); never in an argument or a log' "$ROOT/bin/hps-op"
 }
 

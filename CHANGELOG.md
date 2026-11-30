@@ -25,6 +25,20 @@ the reason and a tenant define fails with the generic line; there is no fall bac
 and `list` print the address of each copy (`copies`). An existing export of the leg's iqn on another address is refused.
 See docs/TENANTS.md "Placement".
 
+## Tenant logins through the operator API (2026-11-30)
+
+A full operator can issue, list and revoke logins that are bound to a tenant through the operator API, so a nested boot
+server (where `hps-operator` is not reachable) can get tenant logins without root. `hps-tenant-login-issue <tenant>
+<name>` is a new `ips-admin` script allowlisted `output=confidential` (ctrl-exec returns the login file and stores and
+logs none of it); `hps-tenant-admin login-list [<tenant>]` and `login-revoke <tenant> <name>` are ordinary. They call
+`HPS::Operator` through the new `HPS::TenantLogin`, which fences them: a login always has a tenant and the tenant has an
+allocation; only tenant-bound logins are listed or revoked, and revoke needs the exact tenant (an unknown name, a full
+operator's name and another tenant's login give one answer). `hps-operator` stays root-only; a tenant credential is
+denied all of it by the hook. The issuer is recorded (event line and stored `by`, from `HPS::Event::acting_user`), never
+as an authorisation. The plain `hps-tenant-admin` wrapper now takes only its verbs first and refuses `login-issue`.
+`HPS::Operator::credential_text` replaces the file text of `hps-operator issue` (output unchanged). See docs/TENANTS.md,
+docs/OPERATOR.md and docs/SECURITY.md.
+
 ## Bring-up upgrades ctrl-exec when the tarball is newer (2026-11-30)
 
 A restarted boot server container kept its ctrl-exec binaries, so a newer `packages/ctrl-exec/ctrl-exec-latest.tar.gz`
