@@ -12,6 +12,19 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A tenant's remote legs use the storage network (2026-11-30)
+
+The remote legs HPS makes for a tenant's mirrored disk were reached on the provisioning network: a managed leg
+had no portal, so the export and the compute host's login used the disk host's registry address. A cluster with
+storage networks now uses the disk host's address on a storage network (the host part of its provisioning address inside
+`network_storage_vlan<N>_subnet`, as `hps-node net-up` gives it; the copy at position i takes storage network i in VLAN
+order), the same address for the export and for the login, written on the leg as `portal` by the tenant define so that
+create, resume, start and destroy agree and a later change of the configuration does not move a created mirror. A cluster
+with no storage network keeps the registry address. If the address cannot be worked out, `hps-tenant-admin set` refuses with
+the reason and a tenant define fails with the generic line; there is no fall back to the provisioning network. `show`
+and `list` print the address of each copy (`copies`). An existing export of the leg's iqn on another address is refused.
+See docs/TENANTS.md "Placement".
+
 ## ctrl-exec 0.14.9: maintenance counts and the caller's name (2026-11-30)
 
 HPS uses what ctrl-exec 0.14.9 adds and works unchanged with 0.14.7 and 0.14.8 (the minimum stays

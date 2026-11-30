@@ -376,6 +376,26 @@ remote legs that is four steps, zvol and export on the first host and then on th
 (which then takes two `iscsi:` legs, as for an operator's two-remote-leg disk). A
 remote leg without the mark is the operator's own and `create` leaves it alone, as before.
 
+The address a remote leg is reached on, for the export and for the compute host's login, is the disk host's address on
+a storage network when the cluster has one (cluster keys `network_storage_vlan<N>_subnet`, `docs/CLUSTER-CONFIG.md`), never the
+provisioning address. The rule is the one `hps-node net-up` already uses: every SCH and TCH host has an address on each storage
+network, the host part of its provisioning address inside that subnet
+(`HPS::ClusterConfig::vlan_host_address`; 10.15.0.10 on 10.153.0.0/24 is 10.153.0.10), with no state of its own. The copy at
+position i of the disk hosts uses storage network i, counted in VLAN order and wrapping, so two copies on two storage
+networks (sch-001 on the first, sch-002 on the second: 10.153.0.10 and 10.153.1.11) travel different networks; on one
+storage network both use it. The compute host has an address on every storage network by the same rule, so it can reach
+both. The address is written on the leg (`portal`) by the tenant define, and `create`, `--resume`, `start` after a
+compute host reboot and `destroy` all read it from the stored definition and the record: the mirror's legs are
+recorded in the node's assembly, so a later change of the storage network configuration must not move a created
+mirror, and a derivation made at each call could. A cluster with no storage network (the single-host lab) writes no portal and keeps
+the old behaviour: the host's export, else its registry address. When an address cannot be worked out on a cluster that has storage
+networks (a disk host or the compute host with no provisioning address or prefix, an address that is the subnet's network,
+broadcast or gateway address, a host that is not an SCH or TCH), `hps-tenant-admin set` refuses with the reason, and a tenant
+define under such an allocation fails with the generic line (the reason is in the log); nothing falls back to the
+provisioning network. `hps-tenant-admin show`, `list` and `set` print `copies`, the address each copy is reached on
+(`copies` in `--json`), for the operator only. An export that exists already for the leg's iqn on another address is
+refused, not adopted.
+
 - A create that is resumed (`hps-workload create --resume`) skips the steps it recorded as done and
   repeats the rest; both node scripts change nothing for a zvol of the same size or an export that is
   already there. A zvol of another size is refused by the node (exit 3), and an iqn already exported

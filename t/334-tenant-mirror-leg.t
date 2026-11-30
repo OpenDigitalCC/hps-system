@@ -136,7 +136,7 @@ sub msg { my ($e) = @_; return !$e ? '' : ref $e ? $e->message : "$e" }
     $f->{ce}{calls} = [];
     my $e = err_of(sub { $wl->run('create', 'mw1') });
     is($e && $e->kind, 'refused', 'an iqn exported to another initiator: refused');
-    like(msg($e), qr/exported already, for another disk or to another initiator; it is not adopted/, 'with the reason');
+    like(msg($e), qr/exported already, for another disk, to another initiator or on another address; it is not adopted/, 'with the reason');
     is(scalar($f->{ce}->calls), 0, 'before any node call');
     ok(!$f->{reg}->cluster_exists('lab', 'workload_mw1') || 1, 'nothing made');
     $f->{reg}->host_set($TenantFixture::MAC2, 'storage_exports', [ { zvol => 'lab/enc/vm/someone-else', iqn => $IQN, initiator => $init, portal => '192.0.2.12' } ]);

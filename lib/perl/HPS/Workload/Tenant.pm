@@ -25,6 +25,8 @@ use HPS::Keysafe ();
 use HPS::Allocation ();
 use HPS::Capacity ();
 use HPS::Workload ();
+use HPS::Vxlan ();
+use HPS::ClusterConfig ();
 
 my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant);
 my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot);
@@ -125,14 +127,18 @@ sub prepare ($wl, $tenant, $name, $text) {
 # legs_for($wl, $alloc, $workload, $vm, $disk): the legs of one disk, in the form an operator writes them: for
 # each disk host of the allocation, in order with a local one first, either {host, pool} (the disk host is the
 # compute host: a local zvol in its pool) or {host, iqn, managed => true}: a remote leg, the iSCSI target the disk
-# host exports for this disk, named iqn.2026-11.hps.<cluster>:<host>:<workload>-<vm>-<disk>. The portal is left
-# out: create resolves it from the host's export, else its address in the registry. managed marks the leg as
+# host exports for this disk, named iqn.2026-11.hps.<cluster>:<host>:<workload>-<vm>-<disk>. The leg carries the
+# portal (storage_portals) when the cluster has storage networks: the address the export is made on and the
+# compute host logs in to; with no storage network it has none and create resolves the host's export, else its
+# registry address (today's behaviour). managed marks the leg as
 # HPS's own: create makes its zvol and export on the disk host and destroy removes them. Only this function writes
 # the mark; a tenant's definition may carry no legs.
 sub legs_for ($wl, $alloc, $workload, $vm, $disk) {
     my $clean = sub ($s) { my $v = defined $s && !ref $s ? lc "$s" : ''; $v =~ s/[^a-z0-9-]/-/g; return $v };
     my $cluster = $clean->($wl->_cluster);
     my $cmac = eval { $wl->_mac($alloc->{host}) };
+    my ($portal) = storage_portals($wl, $alloc);
+    _fail_placement() unless $portal;    # check_placement has refused this allocation already
     my (@local, @remote);
     for my $h (@{ $alloc->{disk_hosts} // [] }) {
         my $mac = eval { $wl->_mac($h) };
@@ -141,10 +147,71 @@ sub legs_for ($wl, $alloc, $workload, $vm, $disk) {
         }
         else {
             push @remote, { host => $h, iqn => "iqn.2026-11.hps.$cluster:$h:" . join('-', map { $clean->($_) } $workload, $vm, $disk),
-                managed => JSON::PP::true };
+                managed => JSON::PP::true, (defined $portal->{$h} ? (portal => $portal->{$h}) : ()) };
         }
     }
     return [ @local, @remote ];
+}
+
+# storage_portals($wl, $alloc): ({disk host => address}, undef) of the remote disk hosts, or (undef, $why).
+# A cluster with storage networks (cluster keys network_storage_vlan<N>_subnet, docs/CLUSTER-CONFIG.md) reaches
+# a remote leg on them, never on the provisioning network. Every SCH and TCH host has an address on each storage
+# network, with no state of its own: HPS::ClusterConfig::vlan_host_address of its provisioning address
+# (hps-node net-up gives it to the host). The copy at position i of the disk hosts uses storage network
+# i mod the number of networks, in VLAN order, so two copies take two networks when there are two (the way
+# an operator spreads a mirror over the storage networks). The compute host must have an address on
+# that network as well, to log in to it. The result is empty for a cluster with no storage network: the legs then
+# carry no portal. It is a refusal when a remote host or the compute host has no such address.
+sub storage_portals ($wl, $alloc) {
+    my $reg = $wl->{registry};
+    my $c = $wl->_cluster;
+    my @vl = sort { $a <=> $b } map { /\Anetwork_storage_vlan([0-9]+)_subnet\z/ ? $1 : () } $reg->cluster_list($c);
+    return ({}, undef) unless @vl;
+    my $cmac = eval { $wl->_mac($alloc->{host}) };
+    return (undef, "the compute host '$alloc->{host}' is not a host in the registry") unless defined $cmac;
+    my %out;
+    my $i = -1;
+    for my $h (@{ $alloc->{disk_hosts} // [] }) {
+        $i++;
+        my $mac = eval { $wl->_mac($h) };
+        return (undef, "host '$h' is not a host in the registry") unless defined $mac;
+        next if $mac eq $cmac;    # a local leg: no portal
+        my $v = $vl[ $i % @vl ];
+        my $subnet = $reg->cluster_get($c, "network_storage_vlan${v}_subnet");
+        my $gw = $reg->cluster_exists($c, "network_storage_vlan${v}_gateway") ? $reg->cluster_get($c, "network_storage_vlan${v}_gateway") : undef;
+        for my $pair ([ $h, $mac, 'disk host' ], [ $alloc->{host}, $cmac, 'compute host' ]) {
+            my ($name, $m, $what) = @$pair;
+            my %type = map { $_ => 1 } split /,/, ($reg->host_exists($m, 'TYPE') ? $reg->host_get($m, 'TYPE') : '');
+            return (undef, "the $what '$name' is not an SCH or TCH host, so it has no address on the storage network (VLAN $v)") unless $type{SCH} || $type{TCH};
+            my ($ip, $prefix) = HPS::Vxlan::provisioning($reg, $c, $m);
+            return (undef, "the $what '$name' has no provisioning address, so no address on the storage network (VLAN $v)") unless defined $ip;
+            return (undef, "the $what '$name' has no provisioning prefix (host key NETMASK or cluster key network_cidr), so no address on the storage network (VLAN $v)") unless defined $prefix;
+            my ($addr, $why) = HPS::ClusterConfig::vlan_host_address($ip, $prefix, $subnet, gateway => $gw);
+            return (undef, "the $what '$name' has no address on the storage network (VLAN $v, $subnet): $why") unless defined $addr;
+            $out{$name} = $addr if $what eq 'disk host';
+        }
+    }
+    return (\%out, undef);
+}
+
+# copy_addresses($wl, $alloc): for the operator's view, [{host, via}] per disk host: how the copy is reached
+# ("local" for the compute host's own, the storage address, or the registry address when the cluster has no
+# storage network), or the reason when it cannot be worked out.
+sub copy_addresses ($wl, $alloc) {
+    my ($portal, $why) = storage_portals($wl, $alloc);
+    my $reg = $wl->{registry};
+    my @out;
+    for my $h (@{ $alloc->{disk_hosts} // [] }) {
+        my $mac = eval { $wl->_mac($h) };
+        my $cmac = eval { $wl->_mac($alloc->{host} // '') };
+        my $via = defined $mac && defined $cmac && $mac eq $cmac ? 'local'
+            : !$portal ? "unknown: $why"
+            : defined $portal->{$h} ? $portal->{$h}
+            : defined $mac && $reg->host_exists($mac, 'IP') ? $reg->host_get($mac, 'IP') . ' (registry address: the cluster has no storage network)'
+            : 'unknown: no registry address';
+        push @out, { host => $h, via => $via };
+    }
+    return \@out;
 }
 
 # check_placement($wl, $alloc): undef when the allocation's compute host and disk hosts can hold a tenant's
@@ -174,6 +241,8 @@ sub check_placement ($wl, $alloc) {
             if $mac{$h} eq $mac{ $alloc->{host} };
         return "host '$h' has no storage pool recorded (neither storage_pool nor storage_state): give it one with hps-storage first";
     }
+    my ($portal, $pwhy) = storage_portals($wl, $alloc);
+    return $pwhy unless $portal;
     my $legs = legs_for($wl, $alloc, 'probe', 'probe', 'probe');
     my $has_local = grep { exists $_->{pool} } @$legs;
     my $probe = { name => 'probe', project => 'probe', vms => [ { name => 'probe', memory_mib => 1024, vcpus => 1,

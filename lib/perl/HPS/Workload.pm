@@ -1080,8 +1080,8 @@ sub _managed_leg_steps ($self, $def, $vm, $in) {
                 // _fail('refused', "the compute host of $vm->{name} has no host name in the registry, so its iSCSI initiator name is unknown");
             my $portal = $self->_portal($leg);
             for my $e (grep { $_->{iqn} eq $leg->{iqn} } $st->exports) {
-                _fail('refused', "iqn $leg->{iqn} is exported already, for another disk or to another initiator; it is not adopted")
-                    if $e->{zvol} ne $ds || $e->{initiator} ne $init;
+                _fail('refused', "iqn $leg->{iqn} is exported already, for another disk, to another initiator or on another address; it is not adopted")
+                    if $e->{zvol} ne $ds || $e->{initiator} ne $init || $e->{portal} ne $portal;
             }
             my $z = $st->plan('zvol-create', dataset => $ds, size => $d->{size})->[0];
             push @s, _step($mac, $z->{script}, $z->{args}, key => "rzvol:$leg->{host}:$ds",

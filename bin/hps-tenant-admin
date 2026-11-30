@@ -80,7 +80,8 @@ sub emit_json { print JSON::PP->new->canonical->pretty->encode($_[0]); return }
 sub view {
     my ($wl, $tenant, $alloc, $defs) = @_;
     my $u = HPS::Capacity::usage($defs, $tenant);
-    return { tenant => $tenant, allocation => $alloc, placement => HPS::Allocation::placement($alloc),
+    my $copies = defined $alloc->{disk_hosts} && defined $alloc->{host} ? HPS::Workload::Tenant::copy_addresses($wl, $alloc) : [];
+    return { tenant => $tenant, allocation => $alloc, placement => HPS::Allocation::placement($alloc), copies => $copies,
         used => { workloads => $u->{workloads}, mem_mib => $u->{mem_mib}, vcpus => $u->{vcpus}, disk_gib => $u->{disk_mib} / 1024 } };
 }
 
@@ -105,6 +106,7 @@ sub render_one {
         . '  networks   ' . join(', ', @{ $a->{nets} }) . "\n"
         . '  host       ' . ($a->{host} // 'none (a tenant cannot define through its credential until one is set)') . "\n"
         . '  disks      ' . placement_text($a) . "\n"
+        . (@{ $v->{copies} // [] } ? '  copies     ' . join('; ', map { "$_->{host} via $_->{via}" } @{ $v->{copies} }) . "\n" : '')
         . '  set        ' . ($a->{set_at} // '-') . ' by ' . ($a->{set_by} // '-') . "\n";
 }
 
