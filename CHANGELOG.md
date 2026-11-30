@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Carry-in reuses an unchanged manifest (2026-11-30)
+
+- **Changed** `hps-cnh-publish --code-only` (and so `hps-node carry-in`). The tarball was already reproducible, but the manifest carries
+  `created_at`, so its sha256 and file name were new on every run. A publish whose files list and ctrl-exec version equal those of the newest
+  code-only manifest in `packages/cnh/` now reuses that manifest: the same id, no new manifest or tarball written, and one line,
+  `reused: ...` from the tool and `CARRY-IN reused ...` from the carry-in, in place of `CARRY-IN published ...`. Only the newest code-only
+  manifest is compared, and a manifest whose bytes do not hash to its name is not trusted. The reused manifest's modification time is renewed
+  so the prune's age rules keep the manifest the host is about to fetch. The host still fetches (it skips files it holds) and restarts, and the
+  prune still ends the publish. A change of one byte in the tree or in the ctrl-exec tarball gives a new manifest and tarball.
+- **Fixed** `--no-prune` warned `Odd number of elements` (the prune result was an empty list inside a hash).
+
 ## Placement across hosts: HPS chooses the host of a tenant's machine (2026-11-30)
 
 - **Added** several compute hosts in one allocation: `hps-tenant-admin set ... --host A --host B`. The allocation stores the list `hosts`; one

@@ -348,12 +348,59 @@ sub publish_code_only ($self, %o) {
                         ($ce ? (ctrl_exec_version => $ce->{version}) : ()) },
         files      => [$tar, ($ce ? ($ce->{entry}) : ())],
     };
+    # The manifest carries created_at, so its sha256 differs on every run. A repeat publish of the same
+    # files (same tarball, same ctrl-exec entry) reuses the newest code-only manifest instead.
+    if (my $prev = $self->_reusable_code_only($doc)) {
+        my $p = $self->out_dir . "/manifest-$prev->{sha256}.json";
+        utime(undef, undef, $p);    # a reused manifest is the current one: the prune's age rules must not take it
+        return { sha256 => $prev->{sha256}, manifest => $p, url => "packages/cnh/manifest-$prev->{sha256}.json",
+                 files => scalar @{ $doc->{files} }, commit => $commit, tarball => $tar, ctrl_exec => $ce,
+                 reused => 1, created_at => $prev->{created_at}, prune => scalar($self->_auto_prune(%o)) };
+    }
     my $json = JSON::PP->new->canonical->pretty->encode($doc);
     my $sha  = Digest::SHA::sha256_hex($json);
     my $name = "manifest-$sha.json";
     _write_atomic($self->out_dir . "/$name", $json);
     return { sha256 => $sha, manifest => $self->out_dir . "/$name", url => "packages/cnh/$name", files => scalar @{ $doc->{files} },
-             commit => $commit, tarball => $tar, ctrl_exec => $ce, prune => $self->_auto_prune(%o) };
+             commit => $commit, tarball => $tar, ctrl_exec => $ce, reused => 0, prune => scalar($self->_auto_prune(%o)) };
+}
+
+# _reusable_code_only($doc): the newest code-only manifest of the served directory (by modification time)
+# when its files list and ctrl-exec version equal those of $doc and its bytes hash to its own name; else
+# undef. Only the newest is compared: an older one that happens to match is not reused. The commit and
+# created_at are not compared: the same bytes are the same code.
+sub _reusable_code_only ($self, $doc) {
+    my $dir = $self->out_dir;
+    opendir(my $dh, $dir) or return;
+    my ($best, $best_m);
+    for my $n (readdir $dh) {
+        next unless $n =~ /\Amanifest-([0-9a-f]{64})\.json\z/;
+        my @st = lstat "$dir/$n";
+        next unless @st && -f _;
+        next if defined $best_m && ($st[9] < $best_m || ($st[9] == $best_m && $n lt $best));
+        my $d = _read_manifest("$dir/$n", $1) or next;
+        next unless ref $d->{source} eq 'HASH' && $d->{source}{code_only};
+        ($best, $best_m) = ($n, $st[9]);
+    }
+    closedir $dh;
+    return unless defined $best;
+    my ($sha) = $best =~ /\Amanifest-([0-9a-f]{64})/;
+    my $prev = _read_manifest("$dir/$best", $sha) or return;
+    my $enc = JSON::PP->new->canonical;
+    return unless $enc->encode($prev->{files}) eq $enc->encode($doc->{files});
+    return unless ($prev->{source}{ctrl_exec_version} // '') eq ($doc->{source}{ctrl_exec_version} // '');
+    return { sha256 => $sha, created_at => $prev->{created_at} };
+}
+
+# _read_manifest($file, $sha): the decoded manifest when its bytes hash to $sha and it is an hps-cnh-manifest/1.
+sub _read_manifest ($file, $sha) {
+    open(my $fh, '<:raw', $file) or return;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return unless defined $text && Digest::SHA::sha256_hex($text) eq $sha;
+    my $d = eval { JSON::PP->new->decode($text) };
+    return unless ref $d eq 'HASH' && ($d->{schema} // '') eq $SCHEMA && ref $d->{files} eq 'ARRAY';
+    return $d;
 }
 
 # publish(pins => [...], packages => [...], images => [...], starters => [...]): writes the tarball
@@ -406,7 +453,7 @@ sub publish ($self, %o) {
     _write_atomic("$out/$name", $json);
     _write_atomic("$out/latest", "$sha\n");
     return { sha256 => $sha, manifest => "$out/$name", url => "packages/cnh/$name", files => scalar @files,
-             prune => $self->_auto_prune(%o) };
+             prune => scalar($self->_auto_prune(%o)) };
 }
 
 # --- prune ------------------------------------------------------------------------------------------

@@ -281,7 +281,12 @@ sub _run ($self, $lines, $dry, $restart, $o) {
     _stop(1, 'publish', "the publisher named a ctrl-exec version that is not X.Y.Z: nothing was changed on $name") if $ce && !defined $carried;
     my $pfiles = $pub->{files} // ($ce ? 2 : 1);
     $self->_ev('info', 'started', "hps-node carry-in $self->{label}: by $self->{by}: manifest=$pub->{sha256} tarball=" . substr($tar, 0, 16) . " files=$pfiles" . ($ce ? " ctrl_exec=$carried" : ''));
-    push @$lines, "CARRY-IN published $self->{label} manifest=$pub->{sha256} files=$pfiles tarball=$tar commit=$pub->{commit}";
+    if ($pub->{reused}) {
+        push @$lines, "CARRY-IN reused $self->{label} manifest=$pub->{sha256} files=$pfiles tarball=$tar commit=$pub->{commit} (the files are identical to the newest code-only manifest" . (defined $pub->{created_at} ? ", published $pub->{created_at}" : '') . "; no new manifest or tarball was written)";
+    }
+    else {
+        push @$lines, "CARRY-IN published $self->{label} manifest=$pub->{sha256} files=$pfiles tarball=$tar commit=$pub->{commit}";
+    }
     push @$lines, "CARRY-IN ctrl-exec $self->{label}: carried=$carried file=srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz sha256=$ce->{entry}{sha256} bytes=$ce->{entry}{size} (version read from the tarball)" if $ce;
 
     if (my $p = $pub->{prune}) {    # the prune that ends every publish (HPS::CnhPublish::prune)

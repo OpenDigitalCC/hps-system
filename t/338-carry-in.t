@@ -35,7 +35,8 @@ package FakePub {
         die $s->{fail} if $s->{fail};
         return { sha256 => $MAN, manifest => '/x', url => "packages/cnh/manifest-$MAN.json", files => $o{with_ctrl_exec} ? 2 : 1, commit => 'f' x 40,
                  tarball => { path => 'hps-system.tar.gz', url => 'packages/cnh/hps-system-aaaaaaaaaaaaaaaa.tar.gz', sha256 => $TAR, size => 5000 },
-                 ctrl_exec => $o{with_ctrl_exec} ? $s->_ce : undef, prune => $s->{prune} };
+                 ctrl_exec => $o{with_ctrl_exec} ? $s->_ce : undef, prune => $s->{prune},
+                 ($s->{reused} ? (reused => 1, created_at => '2026-11-30T10:00:00Z') : ()) };
     }
     sub code_only_plan {
         my ($s, %o) = @_;
@@ -430,6 +431,18 @@ for my $bad ([image => 'a;b'], [image => 'Bad Image'], [iface => '../x'], [addre
     $r = $ci->run;
     is($r->{rc}, 0, 'a failed prune does not fail the carry-in');
     like(join("\n", @{ $r->{lines} }), qr/^CARRY-IN prune not done: boom \(the publish is not affected\)$/m, '... and says so');
+}
+
+{    # a publish that reused the newest code-only manifest says so, and the carry-in goes on
+    my ($ci, $ce, $pub, $log) = mk();
+    $pub->{reused} = 1;
+    my $r = $ci->run;
+    is($r->{rc}, 0, 'a reused manifest: the carry-in still succeeds');
+    my $all = join("\n", @{ $r->{lines} });
+    like($all, qr/^CARRY-IN reused cnh-001 manifest=$MAN files=2 .*identical to the newest code-only manifest, published 2026-11-30T10:00:00Z; no new manifest or tarball was written\)$/m, 'a reused line');
+    unlike($all, qr/^CARRY-IN published /m, '... and no published line');
+    is(scripts($ce), 'cnh-ips-show cnh-ips-bootstrap cnh-ips-restart cnh-ips-status cnh-ips-show', 'fetch and restart go on as before');
+    is(last_line($r), "CARRY-IN ok cnh-001 manifest=$MAN files=2 fetched=2 restarted=yes", 'same result line');
 }
 
 # --- who ran it: the caller's name from ctrl-exec when there is one
