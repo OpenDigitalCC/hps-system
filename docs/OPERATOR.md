@@ -379,6 +379,19 @@ back to the default of that key. A key the host does not have is reported as not
 `--dry-run` prints what would be removed and writes nothing; the node needs a reboot, as
 after `set-key`.
 
+`hps-onboard label-add <mac> LABEL`, `label-remove <mac> LABEL` and `labels [<mac>] [--json]` give a host labels, each `name` or `name=value`
+(for example `gpu`, `nvme`, `location=rack-a`), and list them. A host's labels are two sets: those the operator set (host key `labels`) and those
+the audit derived (host key `labels_audit`; today `gpu`, from a display-class device of a GPU vendor in the PCI list the audit recorded, and nothing
+else is probed). The operator may add any label; a label that only the audit gives cannot be removed here (exit 3), because every audit derives it again.
+A tenant's allocation lists the labels it may ask for and its definitions name the ones they need (`docs/TENANTS.md` "Labels"). A change of a label
+takes effect at the next define: it moves and stops nothing that is defined.
+
+```
+hps-op --cred FILE hps-onboard label-add 525400000009 location=rack-a
+hps-op --cred FILE hps-onboard label-remove 525400000009 location=rack-a
+hps-op --cred FILE hps-onboard labels
+```
+
 `hps-onboard accept-move <mac> [--dry-run] [--json]` removes the way-back records of a host
 (`boot_mode_previous`, `system_pin_previous`) once it has booted and paired since its move, so the
 pins they name lose that reference. It deletes no pin and refuses (exit 3) a host that has not been

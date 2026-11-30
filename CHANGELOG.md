@@ -59,6 +59,24 @@ capabilities and removals are called out explicitly.
   prune still ends the publish. A change of one byte in the tree or in the ctrl-exec tarball gives a new manifest and tarball.
 - **Fixed** `--no-prune` warned `Odd number of elements` (the prune result was an empty list inside a hash).
 
+## Labels on hosts: a tenant asks for a capability or a place (2026-11-30)
+
+- **Added** labels on hosts (`HPS::Labels`): `name` or `name=value`. A host has two sets, both host keys, and carries their union: `labels_audit`,
+  derived from the audit the registry already holds, and `labels`, set by the operator.
+- **Added** the audit derivation. `hps-audit-labels` runs after `host_audit_intake` stores an audit and is the only writer of `labels_audit`; it is
+  not an ips-admin script. The one rule is `gpu`, from the PCI list the audit captured: a VGA, 3D or display-class device of NVIDIA or AMD/ATI. The
+  BMC's own video gives nothing and neither does an Intel display device. Nothing new is probed on a node.
+- **Added** `hps-onboard label-add`, `label-remove` and `labels [<mac>]`. A label that only the audit gives is not removed by the operator verb
+  (exit 3). `show` lists the labels. Each change is an event line with the acting user.
+- **Added** `hps-tenant-admin set --label L` (repeatable): the labels a tenant may ask for, kept in the allocation (`labels`) and shown by `show`,
+  `list` and `hps-workload capacity` (a LABELS column, and each compute host's labels, when there are any; each host row of the JSON report carries `labels`).
+- **Added** the workload key `needs`, a non-empty list of labels without duplicates, on the tenant allow list. A tenant define refuses a need the
+  allocation does not list (`label <l> is not in the allocation`, exit 3). `HPS::Placement` keeps only the hosts that carry every need, with one host in the
+  allocation as well; a tenant with no candidate is told `no machine with <needs> has room now; the HPS operator has the detail` and the log has each
+  host's reason. An operator's define is checked against the host it names. A definition without `needs` places as before.
+- **Added** `hps-tenant <tenant> labels [--json]`: the allocation's labels, one on each line, and nothing of any host. `show-definition` shows `needs`.
+- A label changed on a host later moves and stops nothing; it is checked at define only. See docs/TENANTS.md "Labels".
+
 ## Placement across hosts: HPS chooses the host of a tenant's machine (2026-11-30)
 
 - **Added** several compute hosts in one allocation: `hps-tenant-admin set ... --host A --host B`. The allocation stores the list `hosts`; one

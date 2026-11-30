@@ -476,6 +476,15 @@ off, not draining and with room; an `apart_from` list keeps a machine off the ho
 once. Nothing moves a machine afterwards, and restart on another host and migration are not built. See
 [Several compute hosts](TENANTS.md#several-compute-hosts).
 
+### Labels on hosts
+
+Status: partial. A host carries labels, `name` or `name=value`: some the audit derives from facts it already records (`gpu`, from a
+display-class device of a GPU vendor in the PCI list) and some the operator sets (`hps-onboard label-add`, for a capability or a
+place such as `location=rack-a`). A tenant's allocation lists the labels it may ask for (`hps-tenant-admin set --label`), a
+definition names the labels it needs (`needs`), and placement picks only hosts that carry them. A label is checked at define; changing
+one later moves and stops nothing. Passing a device into a machine is not built, and the audit derives `gpu` only. See
+[Labels](TENANTS.md#labels).
+
 ### Quotas
 
 Status: partial. CPU, memory and disk I/O limits per guest; a disk's throughput

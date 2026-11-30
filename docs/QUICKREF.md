@@ -148,6 +148,12 @@ Held hosts and their assignment.
 : Shows the networks attached to the host. With `--attach` the list is
   replaced; `--attach ''` clears it.
 
+`hps-onboard label-add <mac> LABEL`, `label-remove <mac> LABEL`, `labels [<mac>] [--json]`
+: The labels of a host (`name` or `name=value`), which a tenant's workload may ask for in `needs` when its allocation lists them. `label-add` sets
+  one (any label, one the audit gives too); `label-remove` takes back one the operator set and refuses (exit 3) one that only the audit gives, which
+  every audit derives again; `labels` lists a host's labels marked `audit` or `set`, or every host's. A label is checked at define only: a change
+  moves and stops nothing (`docs/TENANTS.md` "Labels").
+
 `hps-onboard forget <mac> [--dry-run] [--force]`
 : Removes a host that will not come back: agent registration, registry entry,
   DHCP and DNS entries. Refused for a host with exports, a pool or workloads.
@@ -427,7 +433,7 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   cannot be read is named, the total's limits are left out and the exit status is 1
   (`docs/WORKLOADS.md` "Capacity", `docs/TENANTS.md`).
 
-`hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--segments N] [--host H [--host H ...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy)`
+`hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--segments N] [--host H [--host H ...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--label L [--label L ...]]`
 : Sets the tenant's allocation (the cluster key `tenant_allocation_<tenant>`), held by
   `hps-workload define` and `set --tenant`. two `--disk-host` options mirror every disk the tenant defines across the two
   storage hosts (the guest sees one mirrored disk; a disk host equal to `--host` is a local leg, any other a remote leg HPS makes);
@@ -437,7 +443,8 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   and `--single-copy` alone is refused;
   an older allocation with neither refuses a tenant define. Mirrored disks count every leg, so double. `show <tenant>`, `list` and `unset <tenant>`
   (refused while the tenant owns a workload or a segment). `--segments N` is how many segments the tenant may make itself (default 0);
-  `show` flags a listed network the layout no longer has. An operator's tool: no tenant credential
+  `show` flags a listed network the layout no longer has. `--label` (repeatable, default none) lists the labels the tenant may ask for in a
+  definition's `needs`; HPS then places the workload only on hosts that carry them. An operator's tool: no tenant credential
   runs it (`docs/TENANTS.md`).
 
 `hps-segment create <name> [--tenant <t>] [--over <net>] [--json]`, `remove <name>`, `list [--tenant <t>]`, `show <name>`
@@ -447,6 +454,9 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   hand-written network), is refused while a stored definition names it or another tenant's allocation lists it, and runs
   `net-vxlan-remove` on every transit host. Exit 0, 3 refused, 4 done but N host(s) not built (create) or not cleaned (remove).
   Open through the operator API; no tenant credential runs it.
+
+`hps-tenant <tenant> labels [--json]`
+: The labels the tenant's allocation lets it ask for in the `needs` of a definition, one on each line. Nothing of any host.
 
 `hps-tenant <tenant> segment create <name>`, `segment remove <name>`, `segment list`
 : A tenant's own segments (`<tenant>-<name>`), up to the `segments` figure of its allocation (exit 3 beyond it). A segment that is not
@@ -785,7 +795,7 @@ Tools it runs: `hps-onboard`, `hps-cluster-config`, `hps-cluster-config-apply`,
 `hps-workload-define`, `hps-pins`, `hps-ips-check`, `hps-osvc`, `hps-monitor`,
 `ips-syslog-forward`, `hps-repo`, `hps-log`, `hps-metrics`, `hps-issues`,
 `hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-segment`, `hps-tenant`
-(`<tenant> list|status|start|stop|restart|create|destroy|show-definition [<workload>]`, `<tenant> segment create|remove|list`),
+(`<tenant> list|status|start|stop|restart|create|destroy|show-definition [<workload>]`, `<tenant> segment create|remove|list`, `<tenant> labels`),
 `hps-tenant-define` (`<tenant> <workload>`, the definition as the run's input; with `hps-tenant`, the two
 tools a tenant credential runs) and `hps-tenant-admin` (the allocation; never a tenant's).
 

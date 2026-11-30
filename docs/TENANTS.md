@@ -85,13 +85,14 @@ Containers
 | Disk throughput limit per machine | Built: a write fraction per tenant disk and a limit per disk |
 | The owner label | Built: the `tenant` key of a workload, `hps-workload set --tenant` |
 | The tenant credential | Built: `hps-operator issue <name> --tenant <t>`, the third field of `hps-operators`, the hook rule; and remotely, by a full operator, `hps-tenant-login-issue`, `hps-tenant-admin login-list` and `login-revoke` |
-| `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, and `define` (the definition as the run's input, through `hps-tenant-define`) |
+| `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, `define` (the definition as the run's input, through `hps-tenant-define`) and `labels` (the labels the allocation lets the tenant ask for) |
 | Allocation per tenant | Built: `hps-tenant-admin set|show|list|unset`, the cluster key `tenant_allocation_<tenant>`, held at `define` and at `set --tenant` |
 | Cluster capacity report | Built: `hps-workload capacity [--json]`, per compute host, per storage pool and per tenant |
 | Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the disk hosts the allocation names: two copies (a local leg on a disk host that is the compute host, a remote leg on any other) or one when the operator chose single copy |
 | The remote legs of a mirrored disk | Built: `create` makes the zvol on each remote disk host and exports it to the compute host, `destroy` removes both; no operator step |
 | Segment verbs | Built: `hps-segment create|remove|list|show` for the operator, `hps-tenant <tenant> segment create|remove|list` for a tenant. HPS supplies the bare network; addresses, DHCP and every other network service on it are the tenant's |
 | Placement across hosts | Built: an allocation may name several compute hosts, and HPS chooses the host of each machine at the tenant's define (the host with the fewest of the tenant's machines, then the most free memory, then the name), keeping apart from the workloads the definition names in `apart_from`. The choice is made once; nothing moves a machine afterwards ("Placement") |
+| Labels on hosts | Built: a host carries labels, derived from its audit (`gpu` from a display-class device of a GPU vendor) and set by the operator (`hps-onboard label-add`). An allocation lists the labels its tenant may ask for (`--label`), a definition names the labels it needs (`needs`), and placement picks only hosts that carry them ("Labels") |
 
 ## The owner label
 
@@ -244,7 +245,7 @@ operator with `hps-tenant-admin` (an operator's tool; no tenant credential can r
 it):
 
 ```
-hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H [--host H ...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
+hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H [--host H ...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--label L [--label L ...]] [--json]
 hps-tenant-admin show <tenant> [--json]
 hps-tenant-admin list [--json]
 hps-tenant-admin unset <tenant>
@@ -252,7 +253,7 @@ hps-tenant-admin unset <tenant>
 
 It is the cluster key `tenant_allocation_<tenant>`, plain JSON (`docs/REGISTRY-KEYS.md`):
 `mem_mib`, `vcpus`, `disk_gib`, `workloads`, `segments` (how many segments the tenant may make itself, 0 when not given), `nets`, `hosts` (optional: the compute hosts, a list of one or more), `disk_hosts` and
-`single_copy` (optional, see "Placement"), `set_at`, `set_by`. An allocation stored with the older scalar `host` reads as `hosts` with that one host;
+`single_copy` (optional, see "Placement"), `labels` (optional: the labels the tenant may ask for, see "Labels"), `set_at`, `set_by`. An allocation stored with the older scalar `host` reads as `hosts` with that one host;
 nothing rewrites it. `set` replaces the whole allocation and needs every figure and at least
 one `--net`; the nets must be in the cluster's `network_layout` and not a fabric
 (emulated switch) network. Each `--host` must be a host the registry knows, and the hosts are distinct (by name or MAC). `show`, `list` and `hps-workload capacity` show the list. `set` also needs
@@ -417,9 +418,10 @@ it (`vms[0].priority is not available to a tenant`).
 
 | Level | Allowed | Refused, and why |
 | --- | --- | --- |
-| Workload | `name` (the workload's name), `project`, `access`, `vms`, `flavour`, `egress`, `tenant`, `apart_from` | `class` (what happens to the workload when its host goes down: HPS's choice, default 3), `dns` (publishes the VM's name and a wildcard in the cluster's DNS, a name shared with every tenant), and any other field |
+| Workload | `name` (the workload's name), `project`, `access`, `vms`, `flavour`, `egress`, `tenant`, `apart_from`, `needs` | `class` (what happens to the workload when its host goes down: HPS's choice, default 3), `dns` (publishes the VM's name and a wildcard in the cluster's DNS, a name shared with every tenant), and any other field |
 | `tenant` | absent, or the caller's own tenant; the tool sets it | any other value |
 | `apart_from` | absent, or a non-empty list of the tenant's own workload names; HPS keeps every VM of this workload off the hosts that carry a VM of a named one ("Several compute hosts") | an empty list, a duplicate, the workload itself, a bad name; a name that is not the tenant's workload gives the one refusal line |
+| `needs` | absent, or a non-empty list of labels without duplicates, each one the allocation lists (it may ask for it); HPS places every VM of this workload only on a host that carries them ("Labels") | an empty list, a duplicate, a value that is not a label, a label the allocation does not list (`label <l> is not in the allocation`, exit 3) |
 | `project` | a label of `A-Z a-z 0-9 . _ -`, up to 64; the tenant's name when absent | other text |
 | `access` | `ssh_keys`, `console`: act only inside the tenant's own machine (the guest's seed) | any other field |
 | `flavour`, `egress` | declarations the operator acts on: `lab/egress-allow` grants only hosts the owner approved for the flavour | - |
@@ -536,7 +538,7 @@ the allocation follows the stored definitions, so it does not change for workloa
 they are.
 
 `show-definition` prints the stored definition through the same allow list, without legs,
-limits, host or any field the tenant may not set, so what it prints can be sent back. It shows `apart_from`.
+limits, host or any field the tenant may not set, so what it prints can be sent back. It shows `apart_from` and `needs`.
 
 `destroy` removes the tenant's own workload and its disks through `hps-workload destroy`.
 It keeps the definition, which still counts against the allocation, unless `--forget`; for a
@@ -600,6 +602,8 @@ When no candidate is left, the define is refused (exit 3) and nothing is stored.
 - `no room for the machine now; the HPS operator has the detail`
 - `the machine cannot be kept apart from <names> now; the HPS operator has the detail` (when `apart_from` took the last candidates; the
   names are the tenant's own)
+- `no machine with <needs> has room now; the HPS operator has the detail` (when `needs` is set and no host that carries them is a
+  candidate, because none carries them or none has the room; the needs are the tenant's own)
 
 The operator has the detail of each host (not paired, powered off, draining, the memory figures, the unreadable limit, the workload
 it carries) in the log as one event line with the acting user. When every limit is unreadable the define fails with the generic line, as the
@@ -613,6 +617,69 @@ the tenant's own addresses and generic lines. The compute host is in the stored 
 (`hps-workload`, `hps-tenant-admin`, the log).
 
 Virtual CPUs stay a reported ratio (`hps-workload capacity`); the choice makes no vCPU refusal.
+
+### Labels
+
+A label is a reason to choose a machine: a capability (`gpu`, `nvme`) or a place (`location=rack-a`). It is `name` or `name=value`.
+The name is a letter then up to 31 of `a-z 0-9 -`; the value is 1 to 32 of `a-z 0-9 . _ -`, starting with a letter or a digit.
+
+#### On a host
+
+A host has two sets of labels and carries their union.
+
+| Set | Host key | Written by |
+| --- | --- | --- |
+| From the audit | `labels_audit` | the audit path only: `hps-audit-labels`, run by the `node_audit` CGI when an audit is stored. An operator cannot reach it through the operator API |
+| From the operator | `labels` | `hps-onboard label-add` and `label-remove` |
+
+The audit gives a label only from what the stored audit already records; nothing new is probed on a node. Today one rule exists:
+`gpu`, from the PCI list the audit captured (`lspci -k -mm`): a device of class VGA compatible controller, 3D controller or
+display controller from NVIDIA or AMD/ATI. The video of a management controller (Matrox, ASPEED, the iLO's own) is of another vendor and
+gives nothing. An Intel display device is not decided on and gives nothing. The labels are derived again at every audit, so a card
+that was taken out is gone from `labels_audit` at the next audit. Another capability becomes an audit label by adding a rule to `HPS::Labels`
+over a fact the audit records.
+
+```
+hps-onboard label-add <mac> LABEL
+hps-onboard label-remove <mac> LABEL
+hps-onboard labels [<mac>] [--json]
+```
+
+`label-add` takes any label, one the audit gives too. `label-remove` takes back a label the operator set; a label that only the audit gives is
+refused (exit 3), because the next audit derives it again. `labels <mac>` lists the host's labels and marks each `audit`, `set` or both; without
+a MAC it lists every host. `show` prints the labels too. Each change is an event line that names the acting user.
+
+#### In an allocation
+
+```
+hps-tenant-admin set <tenant> ... --label L [--label L ...]
+```
+
+`--label` (default none) lists the labels the tenant may ask for. They are kept in the allocation (`labels`, each once) and shown by `show`, `list` and
+`hps-workload capacity` (a LABELS column of the tenant table, and of the host table, which gives each compute host's labels, when any has some).
+The tenant reads its own list, and nothing of any host, with `hps-tenant <tenant> labels` (one on each line, `--json` for an object).
+
+#### In a definition
+
+A definition may carry `needs`, a non-empty list of labels without duplicates: every VM of the workload goes only on a host that carries every one.
+The key is on the tenant allow list, is kept in the stored definition and `show-definition` shows it.
+
+- A need `name` is met by a host label `name` or by any `name=value`. A need `name=value` is met by exactly that label.
+- At tenant define each need must be met by the allocation's labels by the same rule, otherwise the define is refused
+  (`label <l> is not in the allocation`, exit 3) and nothing is stored. An allocation that lists `gpu` lets the tenant ask for `gpu` and not for `gpu=a100`;
+  one that lists `gpu=a100` lets it ask for `gpu` or `gpu=a100`.
+- Placement keeps only the hosts that carry every need, then orders them as before ("The choice"). This holds with one host in the allocation too:
+  with `needs`, that host must carry them. With no `needs` nothing is looked at and the outcome is as it was.
+- A host that carries no label counts as having none: a need is never met by a host the registry does not describe.
+- An operator's definition accepts `needs` and is checked against the host it names: it is refused when a VM's host lacks one
+  (`VM <vm> is on compute host <host>, which lacks the label <l> (needs)`).
+
+When no host that carries the needs can take the machine the tenant is told `no machine with <needs> has room now; the HPS operator has the detail`
+and nothing of hosts. The log has an event line with each host's reason (`lacks the label gpu (needs)`, not paired, draining, the memory figures)
+and the acting user.
+
+A label is checked at define only. Changing or removing a host's label later does not move or stop anything, and a stored definition is not looked at again
+until it is defined again (`--replace`), when the check is made afresh.
 
 ## Setting one up
 
