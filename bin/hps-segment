@@ -1,0 +1,148 @@
+#!/usr/bin/env perl
+# hps-segment: VXLAN segments (docs/TENANTS.md "Segments"). The cluster operator's tool, through
+# ips-admin/hps-segment. A tenant credential cannot run it: the auth hook lets a tenant credential
+# run hps-tenant and hps-tenant-define only (a tenant makes its own through hps-tenant segment).
+#
+#   create <name> [--tenant T] [--over NET] [--json]
+#   remove <name> [--json]
+#   list [--tenant T] [--json]
+#   show <name> [--json]
+#
+# A segment is a layout network of kind vxlan made by this verb: HPS supplies the bare network (a VNI
+# from 10000 to 19999, the bridge br-s<vni>), no addresses and no DHCP: those are the tenant's. With
+# --tenant, <name> is the short name and the stored name <tenant>-<name>; the tenant must have an
+# allocation, and the operator's create is not held to its segments figure (it counts toward it).
+# HPS::Segment does the work.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use JSON::PP;
+use HPS::Keysafe;
+use HPS::Segment;
+use HPS::Workload;
+
+# 0 ok, 1 failed, 2 usage, 3 refused, 4 done but some hosts were not built or cleaned
+my %EXIT = (failed => 1, usage => 2, refused => 3, partial => 4);
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-segment: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-segment create <name> [--tenant <T>] [--over <net>] [--json]
+  hps-segment remove <name> [--json]
+  hps-segment list [--tenant <T>] [--json]
+  hps-segment show <name> [--json]
+A segment is a VXLAN network made at run time: a layout network of kind vxlan with a number from 10000 to
+19999 and the bridge br-s<number>, built on every transit host. HPS gives it no addresses and no DHCP.
+create refuses an existing name. With --tenant the name is the short one and the stored name is
+<tenant>-<name>; the tenant must have an allocation (hps-tenant-admin set), and its networks list gains
+the segment. --over names the transit network when the layout has more than one.
+remove refuses a network that is not a segment, a segment a stored definition names, a segment in an
+allocation other than its owner's, and the only network of its owner's allocation. A host that cannot be
+reached or lacks the script is reported and does not stop the removal.
+Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 done, but N host(s) not built (create) or not cleaned (remove).
+USAGE
+    return $EXIT{usage};
+}
+
+sub fail_exit {
+    my ($err) = @_;
+    if (ref $err && $err->isa('HPS::Keysafe::Error')) {
+        print STDERR 'hps-segment: ' . $err->message . "\n";
+        return $EXIT{ $err->kind } // 1;
+    }
+    $err =~ s/\s+\z//;
+    print STDERR "hps-segment: $err\n";
+    return 1;
+}
+
+sub emit_json { print JSON::PP->new->canonical->pretty->encode($_[0]); return }
+
+sub table {
+    my ($rows) = @_;
+    my @w = map { my $c = $_; (sort { $b <=> $a } map { length $_->[$c] } @$rows)[0] } 0 .. $#{ $rows->[0] };
+    return join('', map { my $r = $_; (join('  ', map { sprintf('%-*s', $w[$_], $r->[$_]) } 0 .. $#$r) =~ s/\s+\z//r) . "\n" } @$rows);
+}
+
+sub hosts_json {
+    my ($hosts) = @_;
+    return [ map { +{ host => $_->{host}, ok => ($_->{ok} ? JSON::PP::true : JSON::PP::false), (defined $_->{error} ? (error => $_->{error}) : ()) } } @$hosts ];
+}
+
+sub main {
+    my @argv = @_;
+    my ($tenant, $over, $json);
+    my $ok = GetOptionsFromArray(\@argv, 'tenant=s' => \$tenant, 'over=s' => \$over, 'json' => \$json);
+    return usage() unless $ok;
+    my $verb = shift @argv // return usage('a verb is needed: create, remove, list or show');
+    return usage('unknown verb ' . ($verb =~ s/[^A-Za-z0-9._-]/?/gr) . '; one of create, remove, list, show') unless $verb =~ /\A(?:create|remove|list|show)\z/;
+    return usage('--over is only for create') if defined $over && $verb ne 'create';
+    return usage('--tenant is only for create and list') if defined $tenant && $verb !~ /\A(?:create|list)\z/;
+    return usage("the tenant is $HPS::Workload::TENANT_RULE") if defined $tenant && !HPS::Workload::valid_tenant($tenant);
+    my $name;
+    if ($verb eq 'list') { return usage('list takes no name') if @argv }
+    else {
+        return usage("$verb needs one segment name") unless @argv == 1;
+        $name = shift @argv;
+    }
+    my $rc = eval {
+        my $seg = HPS::Segment->new(logger => sub {
+            my ($level, $msg) = @_;
+            return if $ENV{HPS_SEGMENT_NO_SYSLOG} || $ENV{HPS_WORKLOAD_NO_SYSLOG};
+            eval {
+                local $SIG{__WARN__} = sub { };
+                system('logger', '-t', 'hps', '-p', "local0.$level", "hps-segment: $msg");
+            };
+        });
+        if ($verb eq 'create') {
+            my $r = $seg->create(name => $name, (defined $tenant ? (tenant => $tenant) : ()), (defined $over ? (over => $over) : ()));
+            if ($json) {
+                emit_json({ name => $r->{name}, vni => $r->{vni}, bridge => $r->{bridge}, over => $r->{over}, tenant => $r->{tenant},
+                    hosts => hosts_json($r->{hosts}), not_built => $r->{not_built} });
+            }
+            else {
+                print "segment $r->{name} created: vni $r->{vni}, bridge $r->{bridge}, over $r->{over}" . (defined $r->{tenant} ? ", tenant $r->{tenant}" : '') . "\n";
+                my $built = grep { $_->{ok} } @{ $r->{hosts} };
+                print "built on $built of " . scalar(@{ $r->{hosts} }) . " transit host(s)\n";
+                print "  host $_->{host}: not built: $_->{error}\n" for grep { !$_->{ok} } @{ $r->{hosts} };
+                print "created, $r->{not_built} host(s) not built; net-up, or a workload create or start, builds the segment there\n" if $r->{not_built};
+            }
+            return $r->{not_built} ? $EXIT{partial} : 0;
+        }
+        if ($verb eq 'remove') {
+            my $r = $seg->remove(name => $name);
+            if ($json) {
+                emit_json({ name => $r->{name}, tenant => $r->{tenant}, hosts => hosts_json($r->{hosts}), not_cleaned => $r->{not_cleaned} });
+            }
+            else {
+                print "segment $r->{name} removed\n";
+                my $clean = grep { $_->{ok} } @{ $r->{hosts} };
+                print "cleaned on $clean of " . scalar(@{ $r->{hosts} }) . " transit host(s)\n";
+                print "  host $_->{host}: not cleaned: $_->{error}\n" for grep { !$_->{ok} } @{ $r->{hosts} };
+                print "removed, $r->{not_cleaned} host(s) not cleaned\n" if $r->{not_cleaned};
+            }
+            return $r->{not_cleaned} ? $EXIT{partial} : 0;
+        }
+        if ($verb eq 'list') {
+            my $rows = $seg->list(defined $tenant ? (tenant => $tenant) : ());
+            if ($json) { emit_json({ segments => [ map { +{ %$_ } } @$rows ] }); return 0 }
+            unless (@$rows) { print "no segments\n"; return 0 }
+            print table([ [qw(NAME VNI BRIDGE OVER TENANT WORKLOADS)],
+                map { [ $_->{name}, $_->{vni}, $_->{bridge}, $_->{over}, $_->{tenant} // '-', $_->{workloads} ] } @$rows ]);
+            return 0;
+        }
+        my $row = $seg->show($name);
+        if ($json) { emit_json($row); return 0 }
+        print "segment $row->{name}\n";
+        print "  vni        $row->{vni}\n  bridge     $row->{bridge}\n  over       $row->{over}\n";
+        print '  tenant     ' . ($row->{tenant} // '-') . "\n";
+        print '  workloads  ' . ($row->{workloads} ? join(', ', @{ $row->{workload_names} }) : '-') . "\n";
+        return 0;
+    };
+    return defined $rc ? $rc : fail_exit($@);
+}
+
+exit main(@ARGV);

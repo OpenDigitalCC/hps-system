@@ -78,6 +78,10 @@ PREFIX=()
 case "$TOOL" in
   hps-onboard | hps-cluster-config | hps-node | hps-storage | hps-workload | hps-pins | hps-ips-check | hps-osvc | hps-repo)
     BIN="$TOOL" ;;
+  hps-segment)
+    # hps-segment create|remove|list|show ...: VXLAN segments. The operator's tool: the auth hook never lets a
+    # tenant credential run it (a tenant makes its own with hps-tenant <tenant> segment ...).
+    BIN=hps-segment ;;
   hps-tenant)
     # hps-tenant <tenant> <verb> [<workload>] [--json]: the tenant's own workloads. The auth hook
     # binds a tenant credential to its tenant as the first argument; the tool checks each workload's label.
