@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## ctrl-exec maintenance reports what the adoption step did (2026-11-30)
+
+- **Added** a summary event after `hps-ctrl-exec-maintain` has asked nodes to adopt staged certificates: nodes asked,
+  accepted, skipped as not permitted and failed, and whether the boot server's own agent was restarted. It is
+  `state=ok` unless a node call or the restart failed, then a `state=failed` warning. A pass with nothing staged logs
+  no extra line. The pass line is unchanged: `maintain --json` reports no renewal or rotation counts, so none are
+  shown. Tests in `t/325-ctrl-exec-maintain.t`; docs `docs/LOGGING.md`.
+
 ## ctrl-exec certificate lifetimes are set by cluster keys (2026-11-29)
 
 - **Added** the optional cluster keys `ctrl_exec_cert_days`, `ctrl_exec_cert_renewal_days` and

@@ -359,4 +359,61 @@ is(scalar(grep { /could not be asked/ } lines("$dir/log")), 6, 'nodes: loop: thr
 is(scalar(grep { /was requested/ } lines("$dir/log")), 2, 'nodes: loop: one event per pass');
 is($out, '', 'nodes: loop prints nothing itself');
 
+#--- the adoption summary line ----------------------------------------------------------------
+# The maintain JSON carries only ok, agents, pinged and failed, so the pass line has no renewal
+# or rotation counts; the line after the pass says what the adoption step did.
+reset_state();
+($st, $out) = run_tool('once');
+my @pl = lines("$dir/log");
+is(scalar @pl, 1, 'summary: a quiet pass is one line');
+like($pl[0], qr/pass ok \(3\/3 agents pinged\)\z/, 'summary: the pass line carries the agent counts');
+is(scalar(grep { /certificate adoption/ } @pl), 0, 'summary: a quiet pass has no adoption line');
+
+# n1 accepted, n3 not permitted, n4 failed, n5 no answer; the boot server's own agent restarted
+reset_state();
+spew_agents();
+spew("$dir/staged", "1\n");
+spew("$dir/run-n3.lab.example.json", '{"ok":1,"results":[{"host":"n3.lab.example","exit":-1,"error":"script not permitted: not in scripts.conf"}]}' . "\n");
+spew("$dir/run-n4.lab.example.json", '{"ok":1,"results":[{"host":"n4.lab.example","exit":1,"stdout":"","stderr":"x"}]}' . "\n");
+spew("$dir/run-n5.lab.example.dead", "1\n");
+($st, $out) = run_tool('once');
+is($st, 0, 'summary: once keeps the pass status');
+my @sum = grep { /certificate adoption/ } lines("$dir/log");
+is(scalar @sum, 1, 'summary: one adoption line');
+like($sum[0], qr/\Awarning .*HPS-ALERT pri=warning kind=service subject=hps-ctrl-exec-maintain state=failed hps-ctrl-exec-maintain: certificate adoption: 4 nodes asked, 1 accepted, 1 skipped as not permitted, 2 failed, boot server agent restarted\z/,
+    'summary: counts are right and a failed node makes it a warning');
+my @all = lines("$dir/log");
+like($all[-1], qr/certificate adoption/, 'summary: it is the last line');
+
+# everything accepted: info, state=ok
+reset_state();
+spew_agents();
+for my $n (qw(n3 n4 n5)) { spew("$dir/run-$n.lab.example.json", qq({"ok":1,"results":[{"host":"$n.lab.example","exit":0,"stdout":"restart scheduled"}]}\n)) }
+($st, $out) = run_tool('once');
+@sum = grep { /certificate adoption/ } lines("$dir/log");
+like($sum[0], qr/\Ainfo .*HPS-EVENT pri=info kind=service subject=hps-ctrl-exec-maintain state=ok hps-ctrl-exec-maintain: certificate adoption: 4 nodes asked, 4 accepted, 0 skipped as not permitted, 0 failed\z/,
+    'summary: all accepted is an info event with no boot server phrase');
+
+# only the boot server's own agent staged
+reset_state();
+spew("$dir/staged", "1\n");
+($st, $out) = run_tool('once');
+@sum = grep { /certificate adoption/ } lines("$dir/log");
+like($sum[0], qr/state=ok .*0 nodes asked, 0 accepted, 0 skipped as not permitted, 0 failed, boot server agent restarted\z/, 'summary: the own-agent restart alone is reported');
+
+# own restart fails
+reset_state();
+spew("$dir/staged", "1\n");
+spew("$dir/sv-fail", "1\n");
+($st, $out) = run_tool('once');
+@sum = grep { /certificate adoption/ } lines("$dir/log");
+like($sum[0], qr/\Awarning .*state=failed .*boot server agent restart failed\z/, 'summary: a failed own restart is a warning line');
+
+# a node with nothing staged by the time the action runs adds no summary
+reset_state();
+spew_agents();
+for my $n (qw(n1 n3 n4 n5)) { spew("$dir/run-$n.lab.example.json", qq({"ok":1,"results":[{"host":"$n.lab.example","exit":0,"stdout":"nothing staged\\n"}]}\n)) }
+($st, $out) = run_tool('once');
+is(scalar(grep { /certificate adoption/ } lines("$dir/log")), 0, 'summary: nothing adopted, no line');
+
 done_testing;

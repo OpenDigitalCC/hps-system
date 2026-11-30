@@ -132,20 +132,20 @@ sub run_quiet {
     return $? == -1 ? 127 : $? & 127 ? 128 + ($? & 127) : $? >> 8;
 }
 
-# adopt_staged(): when `ctrl-exec-agent cert-staged` exits 0 a renewed certificate
+# adopt_staged(): returns '' (nothing staged), 'restarted' or 'failed'. When `ctrl-exec-agent cert-staged` exits 0 a renewed certificate
 # waits for the boot server's agent, which adopts it only when it starts: restart
 # the supervised agent (its command runs promote-cert first). Exit non-zero: nothing
 # is done and nothing logged. A failed restart is one warning.
 sub adopt_staged {
-    return 0 if run_quiet(agent(), 'cert-staged') != 0;
+    return '' if run_quiet(agent(), 'cert-staged') != 0;
     my $conf = ($ENV{HPS_CONFIG_BASE} // '/srv/hps-config') . '/services/supervisord.conf';
     my $st = run_quiet(supervisorctl(), '-c', $conf, 'restart', 'ctrl-exec-agent');
     if ($st == 0) {
         _event('info', 'done', 'hps-ctrl-exec-maintain: a staged certificate was adopted: ctrl-exec-agent restarted');
-        return 1;
+        return 'restarted';
     }
     _event('warning', 'failed', "hps-ctrl-exec-maintain: a certificate is staged but ctrl-exec-agent did not restart (supervisorctl exit status $st)");
-    return 0;
+    return 'failed';
 }
 
 # capture(@argv): runs the command with stdin and stderr discarded; returns its
@@ -206,16 +206,22 @@ sub staged_agents {
 # refreshed its bundle) is skipped without a line. Nothing logged when no agent has
 # a staged certificate.
 sub ask_nodes {
+    my %n = (asked => 0, accepted => 0, skipped => 0, failed => 0);
     for my $host (staged_agents()) {
+        $n{asked}++;
         my ($st, $out) = capture('timeout', '-k', '10', RUN_TIMEOUT, dispatcher(), 'run', '--json', $host, ACTION);
         my $res = json_of($out);
         my $r = ref $res eq 'HASH' && ref $res->{results} eq 'ARRAY' ? $res->{results}[0] : undef;
         if (ref $r eq 'HASH' && ($r->{exit} // -1) == 0) {
-            _event('info', 'requested', "hps-ctrl-exec-maintain: a staged certificate is waiting on $host: a restart of its agent was requested") if ($r->{stdout} // '') =~ /restart scheduled/;
+            if (($r->{stdout} // '') =~ /restart scheduled/) {
+                $n{accepted}++;
+                _event('info', 'requested', "hps-ctrl-exec-maintain: a staged certificate is waiting on $host: a restart of its agent was requested");
+            }
             next;
         }
         my $why = ref $r eq 'HASH' ? ($r->{error} // '') : '';
-        next if $why =~ /script not permitted: not in scripts\.conf/;
+        if ($why =~ /script not permitted: not in scripts\.conf/) { $n{skipped}++; next }
+        $n{failed}++;
         if (!length $why) {
             $why = ref $r eq 'HASH' ? "exit status $r->{exit}" : $st == 124 || $st == 137 ? 'no answer in time' : "dispatcher exit status $st";
             my $err = ref $r eq 'HASH' ? ($r->{stderr} // '') : '';
@@ -225,13 +231,28 @@ sub ask_nodes {
         $why =~ s/\s+/ /g;
         _event('warning', 'failed', "hps-ctrl-exec-maintain: a staged certificate is waiting on $host but its agent could not be asked to restart: $why");
     }
-    return;
+    return \%n;
 }
 
-# after_pass(): adopt_staged, then ask_nodes; neither ends the caller.
+# after_pass(): adopt_staged, then ask_nodes; neither ends the caller. When either
+# did something, one summary event follows: nodes asked, accepted, skipped as not
+# permitted and failed, and whether the boot server's own agent was restarted
+# (state failed, warning, when a node call or that restart failed). Nothing when no
+# certificate was staged anywhere, or the staged ones were adopted meanwhile.
 sub after_pass {
-    eval { adopt_staged(); 1 } or _event('warning', 'failed', 'hps-ctrl-exec-maintain: staged-certificate check died: ' . ($@ =~ s/\s+/ /gr));
-    eval { ask_nodes(); 1 } or _event('warning', 'failed', 'hps-ctrl-exec-maintain: asking the nodes to adopt staged certificates died: ' . ($@ =~ s/\s+/ /gr));
+    my $own = eval { adopt_staged() };
+    if (!defined $own) {
+        _event('warning', 'failed', 'hps-ctrl-exec-maintain: staged-certificate check died: ' . ($@ =~ s/\s+/ /gr));
+        $own = '';
+    }
+    my $n = eval { ask_nodes() };
+    _event('warning', 'failed', 'hps-ctrl-exec-maintain: asking the nodes to adopt staged certificates died: ' . ($@ =~ s/\s+/ /gr)) unless ref $n eq 'HASH';
+    $n = { asked => 0, accepted => 0, skipped => 0, failed => 0 } unless ref $n eq 'HASH';
+    return unless $own || $n->{accepted} || $n->{skipped} || $n->{failed};
+    my $text = "hps-ctrl-exec-maintain: certificate adoption: $n->{asked} nodes asked, $n->{accepted} accepted, $n->{skipped} skipped as not permitted, $n->{failed} failed";
+    $text .= $own eq 'restarted' ? ', boot server agent restarted' : ', boot server agent restart failed' if $own;
+    my $bad = $n->{failed} || $own eq 'failed';
+    _event($bad ? 'warning' : 'info', $bad ? 'failed' : 'ok', $text);
     return;
 }
 

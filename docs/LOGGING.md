@@ -382,6 +382,20 @@ allowlist has no such action (a pinned image built before it, a node that has no
 nothing is asked and nothing is logged. A list-agents or ping that cannot be read is
 one warning. None of this ends the loop or changes the status of `once`.
 
+When the adoption step did something, one more `kind=service` event follows the
+per-node lines: `certificate adoption: N nodes asked, N accepted, N skipped as not
+permitted, N failed`, with `, boot server agent restarted` (or `, boot server agent
+restart failed`) appended when the boot server's own agent had a certificate staged.
+It is `state=ok`, priority info, unless a node call or the restart failed, then
+`state=failed`, priority warning. Nodes asked counts every agent that reported a
+staged certificate; accepted counts those that scheduled a restart. No line is
+logged when no certificate was staged anywhere, so a quiet pass stays one line.
+
+The pass line carries only what `maintain --json` reports: `ok`, `agents`, `pinged`
+and `failed`. The JSON has no count of certificates renewed, of renewal failures or
+of the dispatcher's own certificate rotation (the dispatcher discards those results),
+so the pass line has none of them.
+
 A restart does not stop work the agent is running. The agent forks a child for each
 connection, and a script runs in that child or, for an async run, in a detached
 grandchild started with `setsid`. Supervisor stops only the agent's main process
