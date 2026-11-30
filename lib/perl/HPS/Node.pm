@@ -29,6 +29,7 @@ use HPS::Registry;
 use HPS::Storage;
 use HPS::ClusterConfig ();
 use HPS::Log ();
+use HPS::Event ();
 use HPS::Vxlan ();
 use HPS::Workload::List ();
 
@@ -555,6 +556,44 @@ sub journal ($self, %a) {
     $out = _redact_lines($out, \$hidden);
     $err = _redact_lines($err, \$hidden);
     return { rc => $r->{rc}, stdout => $out, stderr => $err, unit => $unit, absent => $absent, redacted => $hidden };
+}
+
+# bundle_refresh(wait => SECONDS): the node's bundle-refresh action (no arguments; it runs the node's
+# own bootstrap with "refresh" and relays its output and exit status, docs/BUNDLE.md "The refresh and the
+# upgrade") through the runner, with the agent pinged first when wait is given, as net_up does. Any host
+# type that runs the agent with that action takes it (the node script is the same on every type), so
+# nothing is restricted by TYPE. The runner bounds the call itself (the dispatcher's run limit,
+# CE_RUN_TIMEOUT, 900 s; the operator API call takes its own --timeout). Writes no registry key. One
+# event line records the act and the acting user (HPS::Event::acting_user): state done on success, failed
+# otherwise, with the exit status only, never the node's text. Output and stderr pass the rule hps-log
+# uses (_redact_lines). Returns {rc, stdout, stderr, absent, redacted, by, reason}; reason is empty on
+# success, else the last stderr line (redacted) or what happened.
+sub bundle_refresh ($self, %a) {
+    my $host = $self->{host};
+    my $by   = HPS::Event::acting_user('operator');
+    $self->_await_agent($a{wait} // 0);
+    my $r   = $self->{runner}->call(mac => $self->{mac}, script => 'bundle-refresh', args => [], input => undef);
+    my $err = $r->{stderr} // '';
+    my $out = $r->{stdout} // '';
+    my $rc  = $r->{rc} // 1;
+    # The reply for an action the node's allowlist or scripts.conf does not list (as HPS::CarryIn::_absent reads it).
+    my $absent = ($rc && (join("\n", $out, $err) =~ /script not permitted|not in scripts\.conf/i
+        || (!length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i))) ? 1 : 0;
+    my $hidden = 0;
+    $out = _redact_lines($out, \$hidden);
+    $err = _redact_lines($err, \$hidden);
+    my $reason = '';
+    if ($absent) { $reason = 'the node bundle has no bundle-refresh action' }
+    elsif ($rc) {
+        my ($last) = reverse grep { length } split /\n/, $err;
+        $reason = defined $last ? "the node call exited $rc: $last" : "the node call exited $rc";
+    }
+    my $s = HPS::Event::subject_token($host);
+    if ($rc) { HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'warning', kind => 'node', subject => $s, state => 'failed',
+        text => "bundle-refresh by $by exit $rc" . ($absent ? ' (no such action)' : '')) }
+    else { HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'notice', kind => 'node', subject => $s, state => 'done',
+        text => "bundle-refresh requested by $by") }
+    return { rc => $rc, stdout => $out, stderr => $err, absent => $absent, redacted => $hidden, by => $by, reason => $reason };
 }
 
 # _redact_lines($text, \$count): $text with each line HPS::Log::is_secret flags replaced by

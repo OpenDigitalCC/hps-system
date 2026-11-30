@@ -25,6 +25,7 @@ Usage:
   hps-node resources <host>
   hps-node journal <host> <unit> [--lines N] [--json]
   hps-node confinement <host> [--json]
+  hps-node bundle-refresh <host> [--wait SECONDS] [--json]
   hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]
   hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS]
                            [--image REF --iface NAME [--address A.B.C.D/N]]
@@ -94,6 +95,18 @@ may carry a secret is shown as [redacted] by the rule hps-log uses, applied on t
 1 tcpdump failed, 3 not a bridge, a bridge port or a VLAN interface, or no such interface), 2 usage
 (also an interface, seconds or filter the node would refuse), 4 not found, 1 and a message when the
 host does not answer or its image has no net-capture script.
+
+bundle-refresh brings the host's bundle (node scripts, allowlist, agent) up to what this IPS serves, with no
+reboot: the node script bundle-refresh (no arguments) runs the node's own bootstrap with "refresh", fetching
+from the address on the node's kernel line, and relays its output and exit status. It is what
+`hps-run <host> bundle-refresh` does for root on the IPS, open to an operator here. Any host type that runs
+the agent with that action takes it. --wait pings the agent first, as net-up does (0 to 900 seconds). The agent
+may be restarted a few seconds after the call returns (docs/BUNDLE.md). The node's output is printed, a line
+that may carry a secret as [redacted] by the rule hps-log uses; the last line is `BUNDLE-REFRESH ok <host>`
+or `BUNDLE-REFRESH failed <host>: <reason>`. --json prints {host, ok, rc, lines, redacted, stderr, reason}.
+The call can last as long as the node's fetch (the dispatcher's run limit is 900 s): give --timeout on the
+operator API call. One event line records the act and the acting user. Exit: 0 ok, 1 the node call failed,
+the host did not answer or its bundle has no bundle-refresh action, 2 usage, 4 not found.
 
 carry-in takes the current hps-system tree of this IPS into the inner boot server that runs on a
 container host (TYPE CNH) of this cluster, and restarts that inner boot server on it: code only, no
@@ -295,6 +308,27 @@ sub main {
         print $r->{stdout};
         print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
         return $r->{rc};
+    }
+    if ($op eq 'bundle-refresh') {
+        shift @argv;
+        my ($json, $wait);
+        GetOptionsFromArray(\@argv, 'json' => \$json, 'wait=i' => \$wait) or return usage();
+        my $host = shift @argv // return usage('host required');
+        return usage('bundle-refresh takes one host') if @argv;
+        return usage('--wait must be 0 to 900 seconds') if defined $wait && ($wait < 0 || $wait > 900);
+        my $r = eval { my $n = HPS::Node->new(host => $host); $n->bundle_refresh(wait => $wait // 0) };
+        return fail_from($@) unless $r;
+        my $ok = !$r->{rc} ? 1 : 0;
+        if ($json) {
+            my @l = split /\n/, $r->{stdout};
+            print JSON::PP->new->canonical->pretty->encode({ host => $host, ok => ($ok ? JSON::PP::true : JSON::PP::false), rc => $r->{rc},
+                lines => \@l, redacted => $r->{redacted} + 0, stderr => $r->{stderr}, reason => $r->{reason} });
+            return $ok ? 0 : 1;
+        }
+        print $r->{stdout};
+        print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
+        print $ok ? "BUNDLE-REFRESH ok $host\n" : "BUNDLE-REFRESH failed $host: $r->{reason}\n";
+        return $ok ? 0 : 1;
     }
     if ($op eq 'net-up') {
         shift @argv;

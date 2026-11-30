@@ -518,6 +518,14 @@ line it prints passes the redaction `hps-log` applies (`docs/LOGGING.md`, "Redac
 hps-op --cred FILE hps-node journal tch-004 libvirt-guests.service --lines 50
 ```
 
+`hps-node bundle-refresh <host>` is the operator form of `hps-run <host> bundle-refresh`: the node fetches its current bundle
+(`docs/BUNDLE.md`). It changes the node, not the registry, and records one event line naming you. The call lasts as long as the fetch,
+so give `--timeout`:
+
+```
+hps-op --cred FILE --timeout 900 hps-node bundle-refresh tch-004
+```
+
 `hps-node confinement <host>` is read-only and open through the gate, on a pinned or a starter node; its exit
 status is the check (0 every running guest confined or none running, 3 at least one not, 1 it could not be read):
 

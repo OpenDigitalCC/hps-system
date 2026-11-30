@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-node bundle-refresh: the bundle refresh for an operator (2026-11-30)
+
+- **Added** `hps-node bundle-refresh <host> [--wait SECONDS] [--json]`. It calls the node action `bundle-refresh` (no arguments), which
+  runs the node's own bootstrap with `refresh`, so a changed node script, allowlist or agent reaches a running node with no reboot.
+  Until now that was `hps-run <host> bundle-refresh` for root on the IPS, which the operator API does not open; `hps-node` is open, so
+  the verb is too, with no change to the gate. It works on any host that runs the agent with that action. It prints the node's output
+  (a line that may carry a secret as `[redacted]`, by the rule of `hps-log`), then `BUNDLE-REFRESH ok <host>` or `BUNDLE-REFRESH failed
+  <host>: <reason>`. Exit 0 ok, 1 the node call failed, the host did not answer or its bundle has no such action, 2 usage, 4 not
+  found. The call lasts as long as the node's fetch: give `--timeout` on the API call. One event line records the act and the acting
+  user. `docs/BUNDLE.md`, `docs/QUICKREF.md` and `docs/OPERATOR.md` name the operator form.
+
 ## Segment verbs: a VXLAN network made and removed at run time (2026-11-30)
 
 `hps-segment create|remove|list|show` makes and removes a VXLAN network, a segment, for the operator, and `hps-tenant <tenant>

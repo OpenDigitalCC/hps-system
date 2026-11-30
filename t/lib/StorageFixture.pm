@@ -96,6 +96,7 @@ case "$2" in
 IOMETHOD random-fsync' ;;
   storage-pool-create) out="IODISK ata-SSD1 600 450 0.40 1.00" ;;
   node-journal) out="${FAKE_JOURNAL_OUT-node says hi}" ;;
+  bundle-refresh) out="${FAKE_BUNDLE_OUT-node says hi}" ;;
   host-resources) var="FAKE_HOST_RESOURCES_$1"; out="${!var-${FAKE_HOST_RESOURCES-node says hi}}" ;;
   storage-pool-inspect) var="FAKE_POOL_INSPECT_$1"; out="${!var-${FAKE_POOL_INSPECT-node says hi}}" ;;
   *) out="node says hi" ;;

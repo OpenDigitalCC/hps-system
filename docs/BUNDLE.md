@@ -228,7 +228,7 @@ whole and renamed into place, mode 0644. `remove` refuses to take the last key
 unless `--allow-empty` is given, because nodes would then have no human access
 at their next refresh. Lines other than keys (comments) are kept as they are.
 
-Nodes take a change at the next `bundle-refresh` (`hps-run <host> bundle-refresh`,
+Nodes take a change at the next `bundle-refresh` (`hps-run <host> bundle-refresh` for root on the IPS, `hps-node bundle-refresh <host>` for an operator,
 no reboot) or at their next boot; a running node keeps the keys it has until
 then.
 
@@ -335,6 +335,19 @@ new script or a new package of its role. (A new kernel still does.)
 ```
 hps-run <host> bundle-refresh
 ```
+
+An operator without root on the IPS does the same through the operator API, which opens `hps-node` and not `hps-run`:
+
+```
+hps-op --cred FILE --timeout 900 hps-node bundle-refresh <host> [--wait SECONDS] [--json]
+```
+
+It calls the node action `bundle-refresh` (no arguments) on any host that runs the agent with that action, prints the node's output
+(a line that may carry a secret as `[redacted]`, by the rule `hps-log` applies) and ends with `BUNDLE-REFRESH ok <host>` or
+`BUNDLE-REFRESH failed <host>: <reason>`. Exit 0 ok, 1 the node call failed, the host did not answer or its bundle has no such
+action, 2 usage, 4 host not found. `--wait` pings the agent first. The node fetches its bundle during the call, so give `--timeout` on
+the API call (the dispatcher's own run limit is 900 s). The agent may be restarted a few seconds after the call returns. One event
+line records the act and the acting user.
 
 ## Local packages
 
@@ -761,17 +774,17 @@ the boot (`plans/step3-trial.md`).
 
 | to | do |
 | --- | --- |
-| give the installation's sysadmin key, or change it | `hps-cluster-config sysadmin-key add key.pub` (`list`, `remove`), then `hps-run <host> bundle-refresh` on each node, or the next boot |
+| give the installation's sysadmin key, or change it | `hps-cluster-config sysadmin-key add key.pub` (`list`, `remove`), then `hps-run <host> bundle-refresh` (operator: `hps-node bundle-refresh <host>`) on each node, or the next boot |
 | put a locally built package (a new agent) on the IPS | `hps-starter add-local nixos --from <cache> <store path>`, name it in `nixos.packages`, then `hps-starter sync nixos --only repository` |
-| bring running nodes to the new agent | `hps-run <host> bundle-refresh` on each (no reboot) |
+| bring running nodes to the new agent | `hps-run <host> bundle-refresh` (operator: `hps-node bundle-refresh <host>`) on each (no reboot) |
 | see what a node will get | `curl 'http://<ips>/cgi-bin/boot_manager.sh?cmd=node_packages'` from the node; or the IPS log `node packages served` |
 | see the bundle a node runs | `ls -l /run/hps/bundle` on the node; the id is in the IPS log line `node bundle served` |
-| change an action | change the file under `node-manager/nixos-26/scripts/`, then `hps-run <host> bundle-refresh` |
+| change an action | change the file under `node-manager/nixos-26/scripts/`, then `hps-run <host> bundle-refresh` (operator: `hps-node bundle-refresh <host>`) |
 | see why a node did not come up | the IPS log, `hps-log ips --grep $MAC` (`boot progress:` and `boot network:` lines, see "Boot progress"); its console (a VM: set `boot_console=ttyS0`); or `journalctl -u kernel-command-line` over SSH as `sysadmin` |
 | see what a storage or compute node runs | `systemctl list-units 'hps-*' libvirtd iscsid opensvc-daemon` over SSH; the units are in `/run/systemd/system` and say what they run |
 | see that guests are confined | on a compute node, `cat /sys/kernel/security/apparmor/profiles` lists the `libvirtd` and `virt-aa-helper` profiles, and `hps-run <host> vm-confinement-report <vm>` says `model=apparmor` with a `libvirt-<uuid>` label |
 | see what the monitor gets from a node | `hps-run <host> nagios-check --all`, or `hps-monitor run --host <host>` on the IPS |
-| add a program to a role | name it in `nixos.packages`, put it on the role line of `nixos.roles`, `hps-starter sync nixos --only repository`, then `hps-run <host> bundle-refresh`; `role` then finds it, or says `missing programs: ...` |
+| add a program to a role | name it in `nixos.packages`, put it on the role line of `nixos.roles`, `hps-starter sync nixos --only repository`, then `hps-run <host> bundle-refresh` (operator: `hps-node bundle-refresh <host>`); `role` then finds it, or says `missing programs: ...` |
 
 ## Alpine
 

@@ -198,6 +198,20 @@ Power and network of a node. `<host>` as above.
   answer or its image has no `node-journal`. Open through the operator API
   (`hps-op --cred FILE hps-node journal tch-004 libvirt-guests.service`).
 
+`hps-node bundle-refresh <host> [--wait SECONDS] [--json]`
+: Brings the host's bundle (node scripts, allowlist, agent) up to what the IPS
+  serves, with no reboot: the node action `bundle-refresh` (no arguments), the
+  operator form of `hps-run <host> bundle-refresh`. Works on any host that runs the
+  agent with that action. Prints the node's output (a line that may carry a secret
+  as `[redacted]`), then `BUNDLE-REFRESH ok <host>` or `BUNDLE-REFRESH failed
+  <host>: <reason>`. `--wait` (0 to 900) pings the agent first; `--json` prints
+  `{host, ok, rc, lines, redacted, stderr, reason}`. Exit 0 ok, 1 the node call
+  failed, the host did not answer or its bundle has no such action, 2 usage, 4 host
+  not found. The call lasts as long as the node's fetch: give `--timeout` on the
+  API call (`hps-op --cred FILE --timeout 900 hps-node bundle-refresh tch-004`). The
+  agent may restart a few seconds later. One event line records the act and the
+  acting user.
+
 `hps-node confinement <host> [--json]`
 : The check "no guest on this host runs unconfined" (read-only; the node script
   `vm-confinement-report`, nothing recorded on the IPS). One line per running guest
