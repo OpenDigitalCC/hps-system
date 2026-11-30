@@ -94,7 +94,7 @@ sub pass {
     my ($detail, $bad) = outcome_detail($res);
     if ($status == 0) {
         my $n = $res && defined $res->{pinged} ? " ($res->{pinged}/$res->{agents} agents pinged$detail)" : '';
-        _event($bad ? 'warning' : 'info', $bad ? 'failed' : 'ok', "hps-ctrl-exec-maintain: pass ok$n");
+        _event($bad ? 'warning' : 'info', $bad ? 'failed' : 'ok', "hps-ctrl-exec-maintain: pass " . ($bad ? 'with problems' : 'ok') . $n);
     }
     else {
         my $ph = @failed ? join(', ', @failed) : 'none reported';

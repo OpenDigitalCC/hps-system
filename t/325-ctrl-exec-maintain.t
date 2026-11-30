@@ -434,7 +434,7 @@ like($ln, qr/\Ainfo /, '0.14.9: still info');
 
 ($st, $ln) = pass_line('{"ok":0,"agents":5,"pinged":5,"failed":[],"renewed":["a"],"renew_failed":[{"agent":"n1.lab.example","error":"timeout"},{"agent":"n2","error":"x"}],"rotate":{"rotated":0}}');
 is($st, 0, '0.14.9: renewal failures leave the exit status as the dispatcher gave it');
-like($ln, qr/\Awarning .*HPS-ALERT pri=warning kind=service subject=hps-ctrl-exec-maintain state=failed hps-ctrl-exec-maintain: pass ok \(5\/5 agents pinged, 1 renewed, 2 renewal failures \(n1\.lab\.example, n2\)\)\z/,
+like($ln, qr/\Awarning .*HPS-ALERT pri=warning kind=service subject=hps-ctrl-exec-maintain state=failed hps-ctrl-exec-maintain: pass with problems \(5\/5 agents pinged, 1 renewed, 2 renewal failures \(n1\.lab\.example, n2\)\)\z/,
     '0.14.9: renewal failures: a warning naming the agents');
 
 # more than five failures: five named, the rest counted
@@ -444,7 +444,7 @@ like($ln, qr/8 renewal failures \(n1, n2, n3, n4, n5, and 3 more\)\)\z/, '0.14.9
 
 # a rotation error: warning with the cleaned, bounded text
 ($st, $ln) = pass_line('{"ok":0,"agents":2,"pinged":2,"failed":[],"renewed":[],"renew_failed":[],"rotate":{"rotated":0,"error":"no certificate configured"}}');
-like($ln, qr/\Awarning .*state=failed .*pass ok \(2\/2 agents pinged, 0 renewed, 0 renewal failures, dispatcher certificate rotation check failed: no certificate configured\)\z/, '0.14.9: a rotation error is a warning with its text');
+like($ln, qr/\Awarning .*state=failed .*pass with problems \(2\/2 agents pinged, 0 renewed, 0 renewal failures, dispatcher certificate rotation check failed: no certificate configured\)\z/, '0.14.9: a rotation error is a warning with its text');
 
 my $hostile = 'bad<script>"quote"`id`$(x)' . "\n" . 'second line ' . ('z' x 400) . ' the private key file';
 my $hj = JSON::PP->new->canonical->encode({ ok => 0, agents => 2, pinged => 2, failed => [], renewed => [],

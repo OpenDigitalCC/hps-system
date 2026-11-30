@@ -457,7 +457,8 @@ renewal: `agent` and `error`), `rotate` (`rotated`, or `error`) and the counts
 The rotation phrase appears only when the dispatcher's own certificate was rotated in
 that pass, and the agents expired, retired and records purged appear only when not
 zero (`, 1 expired, 2 retired, 30 purged`). A renewal failure, or an error from the
-rotation check, makes the line a warning (`state=failed`, `HPS-ALERT`): it names up
+rotation check, makes the line a warning (`state=failed`, `HPS-ALERT`) that reads
+`pass with problems (...)` in place of `pass ok (...)`: it names up
 to five of the agents whose renewal failed (`2 renewal failures (n1.lab.example,
 n2)`, then `, and N more`) and gives the rotation error as plain characters, cut to
 120 characters, and the exit status of the pass is still the dispatcher's. Names and
