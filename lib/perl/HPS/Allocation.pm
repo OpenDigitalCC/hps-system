@@ -4,7 +4,15 @@ package HPS::Allocation;
 # key tenant_allocation_<tenant>, a JSON object:
 #
 #   { mem_mib, vcpus, disk_gib, workloads, nets => [layout network names],
-#     host => compute host of the tenant's workloads (optional), set_at, set_by }
+#     host => compute host of the tenant's workloads (optional),
+#     mirror_host => storage host that holds the second copy of every disk (optional),
+#     single_copy => 1 when the operator chose one copy (optional), set_at, set_by }
+#
+# Where a tenant's disks go is the operator's choice, made once and stated: mirror_host (every
+# disk gets a local leg on host and a second leg on mirror_host, so the guest sees one ordinary
+# disk that is already mirrored) or single_copy (one local leg on host). An allocation with
+# neither (one stored before the choice existed) is read as it is: placement() says "unchosen"
+# and a tenant define under it is refused. It is never read as either answer.
 #
 # disk_gib is what the cluster spends, counted per leg: a disk of 20G with two legs
 # is 40 GiB (HPS::Capacity). A stored allocation that is not well formed is never
@@ -15,6 +23,7 @@ use warnings;
 use feature qw(signatures);
 no warnings 'experimental::signatures';
 
+use JSON::PP ();
 use HPS::Keysafe ();
 
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
@@ -66,7 +75,33 @@ sub normalise ($in, %o) {
         _fail('refused', "host must be a host name or MAC ($HOST_RE)") unless !ref $in->{host} && $in->{host} =~ $HOST_RE;
         $out{host} = "$in->{host}";
     }
+    my $single = $in->{single_copy};
+    $single = ($single ? 1 : 0) if JSON::PP::is_bool($single);
+    _fail('refused', 'single_copy is 1, or left out') if defined $single && (ref $single || $single !~ /\A[01]\z/);
+    $single = undef unless $single;
+    my $mirror = $in->{mirror_host};
+    if (defined $mirror) {
+        _fail('refused', "the mirror host must be a host name or MAC ($HOST_RE)") unless !ref $mirror && $mirror =~ $HOST_RE;
+        _fail('refused', 'give a mirror host or single copy, not both') if $single;
+        _fail('refused', 'a mirror host needs the compute host (host) too') unless defined $out{host};
+        _fail('refused', "the mirror host must differ from the compute host '$out{host}': a second copy on the same host protects nothing")
+            if "$mirror" eq $out{host};
+        $out{mirror_host} = "$mirror";
+    }
+    $out{single_copy} = 1 if $single;
+    _fail('refused', 'say where the second copy of the disks goes (a mirror host) or that there is none (single copy)')
+        if $o{require_choice} && !defined $out{mirror_host} && !$out{single_copy};
     return \%out;
+}
+
+# placement(\%allocation): how the disks of the tenant's workloads are placed:
+# {mode => 'mirrored', hosts => [host, mirror_host]}, {mode => 'single-copy', hosts => [host]} or
+# {mode => 'unchosen', hosts => []} (an allocation stored before the choice existed). Never dies.
+sub placement ($a) {
+    return { mode => 'unchosen', hosts => [] } unless ref $a eq 'HASH';
+    return { mode => 'mirrored', hosts => [ grep { defined } @$a{qw(host mirror_host)} ] } if defined $a->{mirror_host};
+    return { mode => 'single-copy', hosts => [ grep { defined } $a->{host} ] } if $a->{single_copy};
+    return { mode => 'unchosen', hosts => [] };
 }
 
 # stored($rec): the allocation as stored, checked as strictly as a new one. Dies (refused)

@@ -32,9 +32,12 @@ sub setup {
     return ($f, $wl, $tmp, \%env);
 }
 
-# alloc($f, $tenant, %o): store an allocation (defaults: 4096 MiB, 4 vcpus, 100 GiB, 5 workloads, net mgmt, host sch-001).
+# alloc($f, $tenant, %o): store an allocation (defaults: 4096 MiB, 4 vcpus, 100 GiB, 5 workloads, net mgmt, host sch-001, single copy).
 sub alloc {
     my ($f, $tenant, %o) = @_;
+    # The placement choice is the operator's: single copy unless a mirror_host is given, or unchosen => 1 (an older stored allocation).
+    my $unchosen = delete $o{unchosen};
+    $o{single_copy} = 1 unless $unchosen || defined $o{mirror_host} || exists $o{single_copy};
     my $a = HPS::Allocation::normalise({ mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', %o });
     delete $a->{host} if exists $o{host} && !defined $o{host};
     return HPS::Allocation::set($f->{reg}, 'lab', $tenant, $a, at => 'then', by => 'tester');

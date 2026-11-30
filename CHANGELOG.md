@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A tenant's disks are mirrored at the hypervisor (2026-11-30)
+
+The allocation of a tenant now says where the second copy of its disks goes:
+`hps-tenant-admin set ... --host H --mirror-host H2` gives every disk the tenant defines
+through its credential two legs, the local leg on H and a remote leg on storage host H2, the
+form an operator writes for a two-leg disk, so the guest sees one ordinary, already mirrored
+disk. `--single-copy` is the operator's explicit choice of one copy. `set` with neither, or
+with both, is refused, and a tenant define under an allocation stored before the choice
+existed is refused with a reason that names what to set; no stored allocation is read as
+either. `hps-tenant-admin show` and `list` and `hps-workload capacity` (text and `--json`)
+state per tenant mirrored (and across which hosts), single-copy or not chosen. Disk use keeps
+counting every leg, so a mirrored tenant's disk use doubles. A tenant sees no leg, host or
+pool. The operator exports the second leg's zvol on the mirror host before `create`. See
+docs/TENANTS.md "Placement".
+
 ## Repeated refusals raise a warning (2026-11-30)
 
 The auth hook's refusals are filed in the audit log at level info, so nine

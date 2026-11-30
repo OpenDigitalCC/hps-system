@@ -423,6 +423,118 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     }
 }
 
+#--- disks already mirrored at the hypervisor: the allocation names the mirror host, prepare writes two legs
+{
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    reset_calls();
+    my ($rc, $out, $err) = tdefine('mirt', 'mir1', TenantFixture::tdef('mir1', disk => '10G'));
+    is($rc, 0, 'a mirrored tenant defines') or diag $err;
+    is($out, "define ok: workload mir1 defined (VMs: mir1-vm)\n", 'the same one short line');
+    my $d = def_of('mir1');
+    is_deeply($d->{vms}[0]{disks}[0]{legs},
+        [ { host => 'sch-001', pool => 'lab' }, { host => 'sch-002', iqn => 'iqn.2026-11.hps.lab:sch-002:mir1-mir1-vm-root' } ],
+        'the stored disk has two legs: local on the compute host, the second on the mirror host, as an operator writes them');
+    is_deeply({ map { $_ => 1 } map { keys %$_ } @{ $d->{vms}[0]{disks}[0]{legs} } }, { host => 1, pool => 1, iqn => 1 }, 'only host, pool and iqn (no portal: create resolves it)');
+    # the operator's own define accepts the same text: the same rules
+    my $dry = eval { $wl->define('mir1', TenantFixture::js($d), replace => 1, dry_run => 1); 1 };
+    ok($dry, 'the stored definition passes define as an operator would send it') or diag $@;
+    my $sum = HPS::Capacity::summarise('mir1', $d);
+    is($sum->{disk_mib}, 20480, 'a 10G mirrored disk counts 20 GiB: every leg at full size');
+    is(scalar(@{ $sum->{legs} }), 2, 'two legs counted');
+    is(scalar(provisioning()), 0, 'define sends nothing to a node');
+    ($rc, $out) = tenant('mirt', 'show-definition', 'mir1');
+    ok(!exists decode_json($out)->{vms}[0]{disks}[0]{legs}, 'show-definition shows no legs');
+    unlike($out, qr/sch-00|iqn|"pool"|"host"|lab\b|mirror/, 'show-definition names no host, pool, iqn or mirror');
+    ($rc, $out, $err) = tdefine('mirt', 'mir1', TenantFixture::tdef('mir1'), '--dry-run', '--replace', '--json');
+    unlike($out . $err, qr/sch-00|iqn|"pool"|lab\b|mirror/, 'define --json names no host, pool, iqn or mirror');
+    ($rc, $out, $err) = tenant('mirt', 'list');
+    unlike($out . $err, qr/sch-00|iqn|"pool"|lab\b|mirror/, 'list names no host, pool, iqn or mirror');
+    ($rc, $out, $err) = tenant('mirt', 'status', 'mir1');
+    unlike($out . $err, qr/sch-00|iqn|"pool"|mirror/, 'status names no host, pool, iqn or mirror');
+
+    # two disks: each gets its own second leg
+    my $two = TenantFixture::tdef('mir2');
+    push @{ $two->{vms}[0]{disks} }, { name => 'data', size => '5G' };
+    ($rc, $out, $err) = tdefine('mirt', 'mir2', $two);
+    is($rc, 0, 'a two-disk VM defines') or diag $err;
+    my @iqn = map { $_->{legs}[1]{iqn} } @{ def_of('mir2')->{vms}[0]{disks} };
+    is_deeply(\@iqn, [ 'iqn.2026-11.hps.lab:sch-002:mir2-mir2-vm-root', 'iqn.2026-11.hps.lab:sch-002:mir2-mir2-vm-data' ], 'one distinct target name for each disk');
+
+    # a tenant still may not name legs, hosts or pools
+    my $bad = TenantFixture::tdef('mir3');
+    $bad->{vms}[0]{disks}[0]{legs} = [ { host => 'sch-001', pool => 'lab' } ];
+    ($rc, $out, $err) = tdefine('mirt', 'mir3', $bad);
+    is($rc, 3, 'a tenant that names legs: refused') or diag $err;
+    unlike($err, qr/sch-00|iqn/, 'and told nothing of hosts');
+    ok(!stored('mir3'), 'nothing written');
+
+    # the disk figure doubles: 100 GiB allows five 10G disks of two legs, not six
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 50, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    # mir1 (20) and mir2 (30) are in use: 50 of 50
+    ($rc, $out, $err) = tdefine('mirt', 'mir4', TenantFixture::tdef('mir4', disk => '1G', mem => 256));
+    is($rc, 3, 'a mirrored disk over the allocation: refused') or diag $err;
+    is($err, "hps-tenant: define mir4: tenant mirt: disk would exceed the allocation: limit 50 GiB, in use 50 GiB, requested 2 GiB\n",
+        'the refusal states the limit, the use and the request, all as the cluster spends them');
+    ok(HPS::Log::is_secret($err) ? 0 : 1, 'the refusal is not withheld by hps-log');
+    ok(!stored('mir4'), 'nothing written');
+    unlink $wl->definition_path($_) for qw(mir1 mir2);
+
+    # single copy: one leg
+    ($rc, $out, $err) = tdefine('acme', 'solo1', TenantFixture::tdef('solo1'));
+    is($rc, 0, 'a single-copy tenant defines');
+    is(scalar(@{ def_of('solo1')->{vms}[0]{disks}[0]{legs} }), 1, 'one leg');
+    unlink $wl->definition_path('solo1');
+}
+
+#--- an allocation stored before the choice existed: neither answer
+{
+    $f->{reg}->cluster_set('lab', 'tenant_allocation_oldt', { mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001' });
+    reset_calls();
+    my ($rc, $out, $err) = tdefine('oldt', 'old1', TenantFixture::tdef('old1'));
+    is($rc, 3, 'a tenant define under an allocation with no choice: refused (3)');
+    is($err, "hps-tenant: define old1: the allocation of tenant oldt does not say whether disks are mirrored: the HPS operator sets a mirror host or single copy on it\n",
+        'the reason tells the operator what to set');
+    ok(!HPS::Log::is_secret($err), 'not withheld by hps-log');
+    unlike($err, qr/sch-00/, 'and names no host');
+    ok(!stored('old1'), 'nothing written');
+    is(scalar(provisioning()), 0, 'nothing sent to a node');
+    # a dry run is refused the same
+    ($rc) = tdefine('oldt', 'old1', TenantFixture::tdef('old1'), '--dry-run');
+    is($rc, 3, 'a dry run: refused too');
+    # the operator's define for that tenant is not held by it
+    my $ok = eval { $wl->define('old2', TenantFixture::js(TenantFixture::odef('old2', 'oldt'))); 1 };
+    ok($ok, 'an operator define for the tenant is unaffected') or diag $@;
+    unlink $wl->definition_path('old2');
+}
+
+#--- --replace after the allocation's placement changed
+{
+    TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001');
+    my ($rc, $out, $err) = tdefine('repl', 'rp1', TenantFixture::tdef('rp1'));
+    is($rc, 0, 'defined under single copy') or diag $err;
+    is(scalar(@{ def_of('rp1')->{vms}[0]{disks}[0]{legs} }), 1, 'one leg');
+    TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    ($rc, $out, $err) = tdefine('repl', 'rp1', TenantFixture::tdef('rp1'), '--replace');
+    is($rc, 0, '--replace after the allocation was changed to mirrored') or diag $err;
+    is_deeply([ map { $_->{host} } @{ def_of('rp1')->{vms}[0]{disks}[0]{legs} } ], [ 'sch-001', 'sch-002' ], 'the new definition has the current placement: two legs');
+    # created under the old rule: the definition cannot be replaced, so it keeps what it was created with
+    TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001');
+    ($rc, $out, $err) = tdefine('repl', 'rp2', TenantFixture::tdef('rp2'));
+    is($rc, 0, 'a second workload, single copy') or diag $err;
+    $wl->run('create', 'rp2');
+    my $before = TenantFixture::slurp($wl->definition_path('rp2'));
+    TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    ($rc, $out, $err) = tdefine('repl', 'rp2', TenantFixture::tdef('rp2'), '--replace');
+    is($rc, 3, '--replace of a created workload after the placement changed: refused (destroy it first)');
+    is(TenantFixture::slurp($wl->definition_path('rp2')), $before, 'its definition is untouched: it still matches what create built');
+    ($rc, $out, $err) = tenant('repl', 'destroy', 'rp2', '--forget');
+    is($rc, 0, 'destroy --forget frees the name') or diag $err;
+    ($rc, $out, $err) = tdefine('repl', 'rp2', TenantFixture::tdef('rp2'));
+    is($rc, 0, 'defined again under the new placement') or diag $err;
+    is(scalar(@{ def_of('rp2')->{vms}[0]{disks}[0]{legs} }), 2, 'two legs now');
+    unlink $wl->definition_path($_) for qw(rp1 rp2);
+}
+
 #--- options
 {
     my %case = (

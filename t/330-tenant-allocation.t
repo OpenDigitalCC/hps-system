@@ -14,7 +14,8 @@ local @ENV{ keys %$env } = values %$env;
 my $reg = $f->{reg};
 
 sub admin { return TenantFixture::run_cli($tmp, 'hps-tenant-admin', [@_]) }
-my @good = ('--mem-mib', 4096, '--vcpus', 4, '--disk-gib', 100, '--workloads', 3, '--net', 'mgmt');
+my @base = ('--mem-mib', 4096, '--vcpus', 4, '--disk-gib', 100, '--workloads', 3, '--net', 'mgmt');
+my @good = (@base, '--single-copy');
 
 #--- the module: figures and nets
 {
@@ -65,7 +66,7 @@ my @good = ('--mem-mib', 4096, '--vcpus', 4, '--disk-gib', 100, '--workloads', 3
     ok(defined $rec->{set_at}, 'and when');
     like(slurp_key($f, 'acme'), qr/"mem_mib"\s*:\s*4096/, 'plain JSON on disk');
 
-    ($rc, $out) = admin('set', 'acme', '--mem-mib', 8192, '--vcpus', 8, '--disk-gib', 200, '--workloads', 6, '--net', 'mgmt', '--net', 'db');
+    ($rc, $out) = admin('set', 'acme', '--mem-mib', 8192, '--vcpus', 8, '--disk-gib', 200, '--workloads', 6, '--net', 'mgmt', '--net', 'db', '--single-copy');
     is($rc, 0, 'set again replaces it');
     like($out, qr/allocation of tenant acme replaced/, 'says replaced');
     $rec = $reg->cluster_get_json('lab', 'tenant_allocation_acme');
@@ -189,6 +190,81 @@ my @good = ('--mem-mib', 4096, '--vcpus', 4, '--disk-gib', 100, '--workloads', 3
     is($rc, 3, 'show of it: refused, not "no allocation"');
     ($rc, $out, $err) = admin('unset', 'odd');
     is($rc, 0, 'but the operator can remove it') or diag $err;
+}
+
+#--- where the disks go: a mirror host, or single copy said outright (the second copy of every disk)
+{
+    my ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'sch-002');
+    is($rc, 0, 'set with a mirror host exits 0') or diag $err;
+    like($out, qr/^  disks\s+mirrored: first copy on sch-001, second copy on sch-002$/m, 'set says the disks are mirrored, and across which hosts');
+    my $rec = $reg->cluster_get_json('lab', 'tenant_allocation_mir');
+    is($rec->{mirror_host}, 'sch-002', 'the stored allocation holds the mirror host');
+    ok(!exists $rec->{single_copy}, 'and no single_copy');
+    is_deeply(HPS::Allocation::placement($rec), { mode => 'mirrored', hosts => [ 'sch-001', 'sch-002' ] }, 'placement: mirrored, across both hosts');
+    ($rc, $out) = admin('show', 'mir', '--json');
+    my $j = decode_json($out);
+    is_deeply($j->{placement}, { mode => 'mirrored', hosts => [ 'sch-001', 'sch-002' ] }, 'show --json: the placement');
+    ($rc, $out) = admin('list');
+    like($out, qr/mirrored: first copy on sch-001, second copy on sch-002/, 'list: the mode');
+
+    ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--single-copy');
+    is($rc, 0, 'set with --single-copy exits 0 and replaces') or diag $err;
+    like($out, qr/^  disks\s+single-copy: one copy on sch-001$/m, 'set says single-copy');
+    $rec = $reg->cluster_get_json('lab', 'tenant_allocation_mir');
+    ok(!exists $rec->{mirror_host} && $rec->{single_copy} == 1, 'the replacement holds single_copy and no mirror host');
+    is_deeply(HPS::Allocation::placement($rec), { mode => 'single-copy', hosts => ['sch-001'] }, 'placement: single-copy');
+    ($rc, $out) = admin('show', 'mir');
+    like($out, qr/disks\s+single-copy/, 'show: single-copy');
+
+    my %refused = (
+        'neither a mirror host nor --single-copy'  => [ 'set', 'mir', @base, '--host', 'sch-001' ],
+        'neither, and no host'                     => [ 'set', 'mir', @base ],
+        'both'                                     => [ 'set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'sch-002', '--single-copy' ],
+        'the mirror host equal to the compute host' => [ 'set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'sch-001' ],
+        'a mirror host without a compute host'     => [ 'set', 'mir', @base, '--mirror-host', 'sch-002' ],
+        'an unknown mirror host'                   => [ 'set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'no-such-host' ],
+        'a malformed mirror host'                  => [ 'set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'a b' ],
+    );
+    my %why = (
+        'neither a mirror host nor --single-copy'  => qr/say where the second copy .* \(a mirror host\) or .* \(single copy\)/,
+        'neither, and no host'                     => qr/say where the second copy/,
+        'both'                                     => qr/not both/,
+        'the mirror host equal to the compute host' => qr/must differ from the compute host/,
+        'a mirror host without a compute host'     => qr/needs the compute host/,
+        'an unknown mirror host'                   => qr/not a host in the registry/,
+        'a malformed mirror host'                  => qr/mirror host must be a host name or MAC/,
+    );
+    for my $what (sort keys %refused) {
+        ($rc, $out, $err) = admin(@{ $refused{$what} });
+        is($rc, 3, "set with $what: refused (3)") or diag $err;
+        like($err, $why{$what}, "set with $what: says why");
+    }
+    $rec = $reg->cluster_get_json('lab', 'tenant_allocation_mir');
+    ok($rec->{single_copy} == 1 && !exists $rec->{mirror_host}, 'no refusal changed the stored allocation');
+    for my $opt ('--mirror-host', '--single-copy') {
+        ($rc) = admin('show', 'mir', $opt, ($opt eq '--mirror-host' ? 'sch-002' : ()));
+        is($rc, 2, "show with $opt: usage");
+    }
+
+    # the same machine named by its MAC is the same host
+    ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--mirror-host', $StorageFixture::MAC);
+    is($rc, 3, 'the compute host named by its MAC is still the compute host') or diag $err;
+    like($err, qr/is the compute host/, 'with the reason');
+
+    # an allocation stored before the choice existed is read as it is: neither answer
+    $reg->cluster_set('lab', 'tenant_allocation_old', { mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 3, nets => ['mgmt'], host => 'sch-001' });
+    my $old = HPS::Allocation::get($reg, 'lab', 'old');
+    is_deeply(HPS::Allocation::placement($old), { mode => 'unchosen', hosts => [] }, 'an older allocation: unchosen, neither mirrored nor single-copy');
+    ($rc, $out) = admin('show', 'old');
+    like($out, qr/disks\s+NOT CHOSEN/, 'show says it is not chosen');
+    ($rc, $out) = admin('show', 'old', '--json');
+    is(decode_json($out)->{placement}{mode}, 'unchosen', 'show --json: unchosen');
+    my $e = eval { HPS::Allocation::normalise({ mem_mib => 1024, vcpus => 2, disk_gib => 10, workloads => 1, nets => ['mgmt'], host => 'sch-001', single_copy => 1, mirror_host => 'sch-002' }); 1 } ? undef : $@;
+    like($e && $e->message, qr/not both/, 'the module refuses both as well');
+    $reg->cluster_set('lab', 'tenant_allocation_both', { mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 3, nets => ['mgmt'], host => 'sch-001', single_copy => 1, mirror_host => 'sch-002' });
+    $e = eval { HPS::Allocation::get($reg, 'lab', 'both'); 1 } ? undef : $@;
+    like($e && $e->message, qr/not readable/, 'a stored allocation that holds both is not readable');
+    admin('unset', $_) for qw(mir old both);
 }
 
 sub slurp_key { my ($fx, $t) = @_; return TenantFixture::slurp("$fx->{base}/clusters/lab/cluster.db/tenant_allocation_$t.json") }

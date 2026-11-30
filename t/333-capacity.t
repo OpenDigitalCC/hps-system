@@ -92,7 +92,8 @@ sub probes {
     like($text, qr/^  sch-001\s+2\s+8192\s+1536\s+6656\s+4\s+3\s+0\.75$/m, 'text: the sch-001 row');
     like($text, qr/^  TOTAL\s+12288\s+3584\s+8704\s+6\s+7\s+1\.17$/m, 'text: the total row');
     like($text, qr/^  sch-001\s+lab\s+102400\s+40960\s+61440$/m, 'text: a pool row');
-    like($text, qr/^  acme\s+2 of 3\s+3072 of 4096\s+6 of 8\s+50 of 100\s+db,mgmt\s+sch-001\s+-$/m, 'text: the tenant row');
+    like($text, qr/^  acme\s+2 of 3\s+3072 of 4096\s+6 of 8\s+50 of 100\s+db,mgmt\s+sch-001\s+single-copy\s+-$/m, 'text: the tenant row, with its disks single-copy');
+    is_deeply($t{acme}{placement}, { mode => 'single-copy', hosts => ['sch-001'] }, 'acme: the placement is single-copy');
     unlike($text, qr/NOT OK|UNREADABLE/, 'text: no complaint');
     # no node call for what is committed: with no probe a host that is not answering shows only the committed part
     my $dead = $f->{wl}->(probes($f, $StorageFixture::MAC2 => 1));
@@ -160,6 +161,25 @@ sub probes {
     ok(!$r->{ok} && (grep { /tenant acme: the allocation of tenant acme is not readable/ } @{ $r->{errors} }), 'an unreadable allocation: reported, not ok');
 }
 
+#--- the mode of each tenant: mirrored (across which hosts), single-copy, or not chosen
+{
+    my ($f) = fixture();
+    TenantFixture::alloc($f, 'acme', mem_mib => 4096, vcpus => 8, disk_gib => 100, workloads => 3, nets => [ 'mgmt', 'db' ], host => 'sch-001', mirror_host => 'sch-002');
+    $f->{reg}->cluster_set('lab', 'tenant_allocation_old', { mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 3, nets => ['mgmt'], host => 'sch-001' });
+    TenantFixture::alloc($f, 'solo', host => 'sch-002');
+    my $wl = $f->{wl}->(probes($f));
+    my $r = HPS::Capacity::report($wl);
+    my %t = map { $_->{tenant} => $_ } @{ $r->{tenants} };
+    is_deeply($t{acme}{placement}, { mode => 'mirrored', hosts => [ 'sch-001', 'sch-002' ] }, 'acme: mirrored across both hosts');
+    is_deeply($t{old}{placement}, { mode => 'unchosen', hosts => [] }, 'an older allocation: unchosen');
+    is_deeply($t{solo}{placement}, { mode => 'single-copy', hosts => ['sch-002'] }, 'solo: single-copy');
+    my $text = HPS::Capacity::render($r);
+    like($text, qr/^  acme\s+.*\s+sch-001\s+mirrored sch-001\+sch-002\s+-$/m, 'text: the mirrored tenant names its hosts');
+    like($text, qr/^  old\s+.*\s+sch-001\s+NOT CHOSEN\s+-$/m, 'text: the older allocation says not chosen');
+    like($text, qr/^  solo\s+.*\s+sch-002\s+single-copy\s+-$/m, 'text: the single-copy tenant');
+    like($text, qr/disk counts every leg, so a mirrored tenant's disk use is twice its disk size/, 'text: says how mirrored disks count');
+}
+
 #--- the command line: exit status and JSON shape
 {
     my ($f, $wl, $tmp, $env) = fixture();
@@ -180,7 +200,7 @@ sub probes {
     is_deeply([ sort keys %{ $j->{hosts}[0]{mem_mib} } ], [qw(committed limit remaining)], 'json: host memory');
     is_deeply([ sort keys %{ $j->{hosts}[0]{vcpus} } ], [qw(committed guest_cpus ratio)], 'json: host vcpus');
     is_deeply([ sort keys %{ $j->{pools}[0] } ], [qw(committed_mib host ok pool remaining_mib size_mib)], 'json: a pool row');
-    is_deeply([ sort keys %{ $j->{tenants}[0] } ], [qw(allocation exceeds tenant used)], 'json: a tenant row');
+    is_deeply([ sort keys %{ $j->{tenants}[0] } ], [qw(allocation exceeds placement tenant used)], 'json: a tenant row');
     is($j->{total}{mem_mib}{committed}, 3584, 'json: the total');
     # a host that cannot be read: exit 1, the report still printed
     {

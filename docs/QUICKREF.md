@@ -364,9 +364,11 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   cannot be read is named, the total's limits are left out and the exit status is 1
   (`docs/WORKLOADS.md` "Capacity", `docs/TENANTS.md`).
 
-`hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--host H]`
+`hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--host H] (--mirror-host H2 | --single-copy)`
 : Sets the tenant's allocation (the cluster key `tenant_allocation_<tenant>`), held by
-  `hps-workload define` and `set --tenant`. `show <tenant>`, `list` and `unset <tenant>`
+  `hps-workload define` and `set --tenant`. `--mirror-host` gives every disk the tenant defines a second leg on
+  storage host H2 (the guest sees one mirrored disk); `--single-copy` says one copy only; neither or both is refused;
+  an older allocation with neither refuses a tenant define. Mirrored disks count every leg, so double. `show <tenant>`, `list` and `unset <tenant>`
   (refused while the tenant owns a workload). An operator's tool: no tenant credential
   runs it (`docs/TENANTS.md`).
 

@@ -346,7 +346,7 @@ sub _host_name ($wl, $mac) {
 #   pools     [{host, pool, ok, error?, size_mib, committed_mib, remaining_mib}]
 #   total     {mem_mib => {committed, limit?, remaining?}, vcpus => {committed, guest_cpus?, ratio?}, complete}
 #             the limits of the total are given only when every compute host was read
-#   tenants   [{tenant, allocation, used => {workloads, mem_mib, vcpus, disk_mib}, exceeds => [figures]}]
+#   tenants   [{tenant, allocation, placement => {mode: mirrored|single-copy|unchosen, hosts}, used => {workloads, mem_mib, vcpus, disk_mib}, exceeds => [figures]}]
 sub report ($wl) {
     my $defs = definitions($wl);
     my (@errors, %host, %pool);
@@ -455,9 +455,17 @@ sub report ($wl) {
             push @over, 'vcpus' if $u->{vcpus} > $alloc->{vcpus};
             push @over, 'disk' if $u->{disk_mib} > $alloc->{disk_gib} * 1024;
         }
-        push @tenants, { tenant => $tn, allocation => $alloc, used => $u, exceeds => \@over };
+        push @tenants, { tenant => $tn, allocation => $alloc, placement => ($alloc ? HPS::Allocation::placement($alloc) : undef), used => $u, exceeds => \@over };
     }
     return { ok => (@errors ? 0 : 1), errors => \@errors, hosts => \@hosts, pools => \@pools, total => $total, tenants => \@tenants };
+}
+
+# placement_word(\%placement): the DISKS column: mirrored across the hosts, single-copy, NOT CHOSEN, or '-'.
+sub placement_word ($p) {
+    return '-' unless ref $p eq 'HASH';
+    return 'mirrored ' . join('+', @{ $p->{hosts} }) if $p->{mode} eq 'mirrored';
+    return 'single-copy' if $p->{mode} eq 'single-copy';
+    return 'NOT CHOSEN';
 }
 
 sub _n ($v) { return defined $v ? $v : '-' }
@@ -485,14 +493,14 @@ sub render ($r) {
     }
     $o .= @{ $r->{pools} } ? _table(\@p) : "  no workload disk is defined\n";
 
-    $o .= "\nTenants (use is what the stored definitions commit; disk counts every leg)\n";
-    my @tn = ([ qw(TENANT WORKLOADS MEM-MIB VCPUS DISK-GIB NETS HOST OVER) ]);
+    $o .= "\nTenants (use is what the stored definitions commit; disk counts every leg, so a mirrored tenant's disk use is twice its disk size)\n";
+    my @tn = ([ qw(TENANT WORKLOADS MEM-MIB VCPUS DISK-GIB NETS HOST DISKS OVER) ]);
     for my $x (@{ $r->{tenants} }) {
         my ($al, $u) = ($x->{allocation}, $x->{used});
         my $of = sub { my ($k, $v, $lim) = @_; return defined $lim ? "$v of $lim" : "$v of -" };
         push @tn, [ $x->{tenant}, $of->('w', $u->{workloads}, $al && $al->{workloads}), $of->('m', $u->{mem_mib}, $al && $al->{mem_mib}),
             $of->('v', $u->{vcpus}, $al && $al->{vcpus}), $of->('d', gib($u->{disk_mib}), $al && $al->{disk_gib}),
-            $al ? join(',', @{ $al->{nets} }) : '-', $al ? ($al->{host} // '-') : '-', @{ $x->{exceeds} } ? join(',', @{ $x->{exceeds} }) : ($al ? '-' : 'no allocation') ];
+            $al ? join(',', @{ $al->{nets} }) : '-', $al ? ($al->{host} // '-') : '-', placement_word($x->{placement}), @{ $x->{exceeds} } ? join(',', @{ $x->{exceeds} }) : ($al ? '-' : 'no allocation') ];
     }
     $o .= @{ $r->{tenants} } ? _table(\@tn) : "  no tenant has an allocation or a workload\n";
     $o .= "\nNOT OK:\n" . join('', map {"  $_\n"} @{ $r->{errors} }) unless $r->{ok};

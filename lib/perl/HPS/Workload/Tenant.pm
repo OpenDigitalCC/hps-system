@@ -24,6 +24,7 @@ use JSON::PP ();
 use HPS::Keysafe ();
 use HPS::Allocation ();
 use HPS::Capacity ();
+use HPS::Workload ();
 
 my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant);
 my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot);
@@ -74,6 +75,9 @@ sub prepare ($wl, $tenant, $name, $text) {
     my $alloc = HPS::Allocation::get($wl->{registry}, $wl->_cluster, $tenant)
         or _refuse("tenant $tenant has no allocation: the HPS operator sets one before a tenant defines a workload");
     _refuse("the allocation of tenant $tenant names no compute host: the HPS operator sets one") unless defined $alloc->{host};
+    my $mode = HPS::Allocation::placement($alloc)->{mode};
+    _refuse("the allocation of tenant $tenant does not say whether disks are mirrored: the HPS operator sets a mirror host or single copy on it")
+        if $mode eq 'unchosen';
     my ($host, $pool);
     {
         my $st = eval { $wl->_st($alloc->{host}) };
@@ -81,6 +85,15 @@ sub prepare ($wl, $tenant, $name, $text) {
         $host = $alloc->{host};
         $pool = eval { $st->pool };
         _fail_placement() unless defined $pool;
+    }
+    my $mirror = $mode eq 'mirrored' ? $alloc->{mirror_host} : undef;
+    if (defined $mirror) {
+        # The second leg is checked again as the operator's two-leg disk is: the host may have changed since set.
+        my $why = check_mirror($wl, $host, $pool, $mirror);
+        if (defined $why) {
+            $wl->_log('err', "tenant $tenant: the mirror host of its allocation cannot take a leg: $why");
+            _fail_placement();
+        }
     }
 
     my $i = 0;
@@ -98,6 +111,7 @@ sub prepare ($wl, $tenant, $name, $text) {
             _refuse("$w.disks[$j] must be an object") unless ref $d eq 'HASH';
             _only("$w.disks[$j]", $d, \%DSK);
             $d->{legs} = [ { host => $host, pool => $pool } ];
+            push @{ $d->{legs} }, mirror_leg($wl, $mirror, $name, $vm->{name}, $d->{name}) if defined $mirror;
             $j++;
         }
         _refuse("$w.nets must be a non-empty list") unless ref $vm->{nets} eq 'ARRAY' && @{ $vm->{nets} };
@@ -116,6 +130,37 @@ sub prepare ($wl, $tenant, $name, $text) {
     $raw->{project} = $tenant unless exists $raw->{project};
     return JSON::PP->new->utf8->canonical->pretty->encode($raw);
 }
+
+# mirror_leg($wl, $mirror_host, $workload, $vm, $disk): the second leg of a disk, in the form an
+# operator writes: {host, iqn}, the iSCSI target the mirror host exports for this disk, named by
+# the house rule iqn.2026-11.hps.<cluster>:<host>:<workload>-<vm>-<disk>. The portal is left out:
+# create resolves it from the host's export, else its address in the registry.
+sub mirror_leg ($wl, $mirror, $workload, $vm, $disk) {
+    my $clean = sub ($s) { my $v = defined $s && !ref $s ? lc "$s" : ''; $v =~ s/[^a-z0-9-]/-/g; return $v };
+    my $cluster = $clean->($wl->_cluster);
+    return { host => $mirror, iqn => "iqn.2026-11.hps.$cluster:$mirror:" . join('-', map { $clean->($_) } $workload, $vm, $disk) };
+}
+
+# check_mirror($wl, $compute, $pool, $mirror): undef when the mirror host can hold the second leg of a
+# disk of a guest on the compute host, else the reason. The leg rules are the ones define applies to an
+# operator's two-leg disk (HPS::Workload::validate: a local {host,pool} leg and a remote {host,iqn}
+# leg, never two local legs); on top of them the host must be in the registry (create resolves the
+# leg's portal from the registry, and refuses a leg host that is not in it), and must not be the compute host
+# (define itself would take two legs on one host; the copy would protect nothing).
+sub check_mirror ($wl, $compute, $pool, $mirror) {
+    return "the mirror host '$mirror' is the compute host: a second copy on the same host protects nothing" if $mirror eq $compute;
+    my $probe = { name => 'probe', project => 'probe', vms => [ { name => 'probe', memory_mib => 1024, vcpus => 1,
+        image => 'probe', nets => ['probe'], disks => [ { name => 'probe', size => '1G',
+            legs => [ { host => $compute, pool => $pool }, mirror_leg($wl, $mirror, 'probe', 'probe', 'probe') ] } ] } ] };
+    eval { HPS::Workload::validate($probe); 1 } or return 'the two legs are not accepted: ' . _why($@);
+    my $mac = eval { $wl->_mac($mirror) };
+    return "host '$mirror' is not a host in the registry" unless defined $mac;
+    my $cmac = eval { $wl->_mac($compute) };
+    return "the mirror host '$mirror' is the compute host: a second copy on the same host protects nothing" if defined $cmac && $cmac eq $mac;
+    return;
+}
+
+sub _why ($e) { return ref $e && $e->can('message') ? $e->message : ($e =~ s/\s+\z//r) }
 
 sub _fail_placement () { die HPS::Keysafe::Error->new('failed', 'the workload could not be placed; the HPS operator has the detail') }
 

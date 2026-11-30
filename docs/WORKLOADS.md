@@ -875,7 +875,8 @@ credential reaches `hps-tenant` and `hps-tenant-define` only.
 
 `define` and `set --tenant` hold the tenant's allocation (`docs/TENANTS.md`, "The allocation"): a definition that
 carries a `tenant` with an allocation is refused (3) when it would exceed the tenant's workloads, memory, vcpus or
-disk (every leg of every disk counted), or when a VM is on a network that is not in the allocation's list; the text
+disk (every leg of every disk counted, so a tenant whose disks are mirrored by the allocation's mirror host uses twice its disk size),
+or when a VM is on a network that is not in the allocation's list; the text
 names the figure, the limit, the use and the request. `define --replace` counts the replaced definition out. A
 tenant with no allocation is not held, and `define` says so in a note. Every `define` also refuses a definition whose
 memory, with what the other stored definitions commit on the same compute host, exceeds the host's guest memory
@@ -891,12 +892,13 @@ hps-workload capacity [--json]
 The cluster's capacity and what the stored definitions commit of it, read-only: per compute host and in total the
 guest memory (limit, committed, remaining) and the vcpus (guest CPUs, committed, ratio), per storage pool the size,
 what the workload disks commit and what remains, and per tenant its allocation and use. A workload counts once it is
-defined, created or not, running or not; every leg of a disk counts, so a mirrored 20G disk is 40 GiB. The limits
+defined, created or not, running or not; every leg of a disk counts, so a mirrored 20G disk is 40 GiB. Each tenant is stated as
+`mirrored` (the hosts of its two copies), `single-copy` or `NOT CHOSEN` (text column DISKS; `placement` in `--json`). The limits
 come from the nodes (`host-resources`, `storage-pool-inspect`); a host or pool that cannot be read is named as
 unreadable, the limits of the total are left out and the exit status is 1. `--json` is `{ok, errors, hosts: [{host,
 id, ok, workloads, mem_mib: {committed, limit, remaining}, vcpus: {committed, guest_cpus, ratio}}], pools: [{host,
 pool, ok, committed_mib, size_mib, remaining_mib}], total: {complete, mem_mib, vcpus}, tenants: [{tenant,
-allocation, used: {workloads, mem_mib, vcpus, disk_mib}, exceeds}]}`; an unreadable host or pool has `error` and no
+allocation, placement: {mode: mirrored|single-copy|unchosen, hosts}, used: {workloads, mem_mib, vcpus, disk_mib}, exceeds}]}`; an unreadable host or pool has `error` and no
 limit. `hps-node resources` still shows the figures of one host and counts the created guests of its records
 (`COMMITTED`); `capacity` counts the defined workloads.
 
