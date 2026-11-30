@@ -48,7 +48,7 @@ Checked before any node call; a refusal exits 3 and names the field:
 | `boot` | optional, `disk` (default) or `network`. `network`: the VM netboots from the first NIC like a metal node (a nested HPS node, CS-3.12a); `image` is refused, `disks` may be empty or absent, so `compute_host` is required; `create` runs `net-bridge-ensure` and `vm-define --boot network` only (no zvol, image, mirror or image write) and `start`, `stop`, `status` and `destroy` are unchanged |
 | `disks[].size` | `^[1-9][0-9]*[MGT]$` |
 | `disks` | 1 to 8 per VM, names unique within the VM; none needed with `boot: network`. Each disk gets its own zvol (and mirror when it has two legs); the first disk is the boot disk of a `boot: disk` VM and the only one `vm-image-write` fills, the others are left empty for the guest to use (a storage VM builds its own pool on them) |
-| `legs` | 1 or 2; `{host,pool}` is a local zvol, `{host,iqn[,portal]}` a remote LUN already exported by the storage side; at most one local leg per disk; one leg only if it is local (the disk is then the zvol itself, no mirror) |
+| `legs` | 1 or 2; `{host,pool}` is a local zvol, `{host,iqn[,portal]}` a remote LUN already exported by the storage side (an operator's leg), or, with `"managed": true`, a remote leg HPS makes: `create` makes the zvol and the export on the leg's host (a tenant's mirrored disk; only the tenant define writes the mark, `docs/TENANTS.md` "Placement"); at most one local leg per disk; one leg only if it is local (the disk is then the zvol itself, no mirror) |
 | `nets` | non-empty; every entry is a name in the cluster key `network_layout`, or an object `{"net": "<name>", "pvid": 1-4094, "tagged": [1-4094, ...], "model": "virtio\|e1000e\|rtl8139"}` (only `net` is required). One NIC per entry. `pvid` and `tagged` apply only to a fabric net (layout `kind: fabric`), whose NIC must have a `pvid`; `tagged` VLANs are distinct and not the pvid. Passed to `vm-define` as `--vlan-pvid`, `--vlan-tagged`, `--nic-model` after the `--net`. A vxlan net (layout `kind: vxlan`, `docs/CLUSTER-CONFIG.md`) is named like any other (`"nets": ["client"]`); its NIC sits on the layout bridge (`--net br-client`); its compute host must be a transit host (TYPE `TCH`, NixOS, with a transit address) |
 | `hardware` | optional object: `disk_bus` (`virtio` default, `scsi`, `sata`; not `virtio` needs a disk) and `smbios` (`vendor` and `product` required, `serial` optional; each letters, digits, space, `.`, `_`, `-`, first character alphanumeric, at most 63). Passed to `vm-define` as `--disk-bus` and `--smbios` |
 | `seed` | optional, `boot: disk` only: a cloud-init NoCloud seed `{"user_data": "...", "network_config": "...", "meta_data": "..."}`. Every value a JSON string (a number, boolean, null, list or object is refused), no NUL; `user_data` required and non-empty, at most 64 KiB; `network_config` optional, at most 16 KiB; `meta_data` optional, at most 4 KiB (default, written on the node: `instance-id: <vm>`, `local-hostname: <vm>`). Sizes count UTF-8 bytes. See "A guest seed" |
@@ -594,7 +594,12 @@ nothing). A node call that exits non-zero ends the run at once.
     iSCSI leg (`vms.<vm>.disks.<disk>.remote`: `host`, `iqn`, and `dataset`, the
     zvol the storage host exports for that iqn); `create` does not make those
     zvols (the operator does, with `hps-storage <host> zvol-create` and `export`),
-    so the record is what `destroy` removes. The leg resolution itself happens on the node
+    so the record is what `destroy` removes. The exception is a leg marked `managed`
+    (a tenant's mirrored disk): before the mirror and the VM, `create` runs on the leg's host
+    `storage-zvol-create` (at the disk's size, in the host's pool) and `iscsi-export` (to the
+    compute host's initiator only), keyed `rzvol:` and `rexport:` in the record's `done` list so
+    `--resume` skips them; the record's `dataset` is set for it from the start, and `managed` is
+    kept in it. The leg resolution itself happens on the node
     (`mirror-create` calls `leg-resolve`).
 
 `start`

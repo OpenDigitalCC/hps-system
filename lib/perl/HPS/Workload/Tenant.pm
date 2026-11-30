@@ -134,11 +134,14 @@ sub prepare ($wl, $tenant, $name, $text) {
 # mirror_leg($wl, $mirror_host, $workload, $vm, $disk): the second leg of a disk, in the form an
 # operator writes: {host, iqn}, the iSCSI target the mirror host exports for this disk, named by
 # the house rule iqn.2026-11.hps.<cluster>:<host>:<workload>-<vm>-<disk>. The portal is left out:
-# create resolves it from the host's export, else its address in the registry.
+# create resolves it from the host's export, else its address in the registry. managed => true marks the
+# leg as HPS's own: create makes its zvol and export on the mirror host and destroy removes them. Only
+# this function writes the mark; a tenant's definition may carry no legs.
 sub mirror_leg ($wl, $mirror, $workload, $vm, $disk) {
     my $clean = sub ($s) { my $v = defined $s && !ref $s ? lc "$s" : ''; $v =~ s/[^a-z0-9-]/-/g; return $v };
     my $cluster = $clean->($wl->_cluster);
-    return { host => $mirror, iqn => "iqn.2026-11.hps.$cluster:$mirror:" . join('-', map { $clean->($_) } $workload, $vm, $disk) };
+    return { host => $mirror, iqn => "iqn.2026-11.hps.$cluster:$mirror:" . join('-', map { $clean->($_) } $workload, $vm, $disk),
+        managed => JSON::PP::true };
 }
 
 # check_mirror($wl, $compute, $pool, $mirror): undef when the mirror host can hold the second leg of a
@@ -157,6 +160,11 @@ sub check_mirror ($wl, $compute, $pool, $mirror) {
     return "host '$mirror' is not a host in the registry" unless defined $mac;
     my $cmac = eval { $wl->_mac($compute) };
     return "the mirror host '$mirror' is the compute host: a second copy on the same host protects nothing" if defined $cmac && $cmac eq $mac;
+    # The pool the zvol goes in is the one the host's storage role uses (host key storage_pool, else the cluster
+    # name, as on the compute side). A host with no storage_pool and no storage_state has no pool made by HPS.
+    my $reg = $wl->{registry};
+    return "host '$mirror' has no storage pool recorded (neither storage_pool nor storage_state): give it one with hps-storage first"
+        unless $reg->host_exists($mac, 'storage_pool') || $reg->host_exists($mac, 'storage_state');
     return;
 }
 

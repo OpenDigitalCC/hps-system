@@ -89,7 +89,7 @@ Containers
 | Allocation per tenant | Built: `hps-tenant-admin set|show|list|unset`, the cluster key `tenant_allocation_<tenant>`, held at `define` and at `set --tenant` |
 | Cluster capacity report | Built: `hps-workload capacity [--json]`, per compute host, per storage pool and per tenant |
 | Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the compute host the allocation names, each with a second leg on the allocation's mirror host, or one leg when the operator chose single copy |
-| The second leg's export | Not built. HPS names the iSCSI target of each second leg; the operator exports the zvol on the mirror host (`hps-storage <host> zvol-create` and `export`) before `create` |
+| The second leg of a mirrored disk | Built: `create` makes the zvol on the mirror host and exports it to the compute host, `destroy` removes both; no operator step |
 | Segment verbs | Not built. A VXLAN network is added by changing the cluster's network layout |
 | A scheduler | Not built. A tenant's workloads go to the one compute host its allocation names |
 
@@ -331,10 +331,11 @@ ordinary disk. The operator says where the second copy goes, once, on the alloca
 
 - `--mirror-host H2` gives every disk of the tenant's workloads two legs: the local leg on
   the compute host and a remote leg on storage host `H2`, written as an operator would write them
-  (`{"host": "<compute>", "pool": "<pool>"}` and `{"host": "H2", "iqn": "iqn.2026-11.hps.<cluster>:H2:<workload>-<vm>-<disk>"}`;
+  (`{"host": "<compute>", "pool": "<pool>"}` and `{"host": "H2", "iqn": "iqn.2026-11.hps.<cluster>:H2:<workload>-<vm>-<disk>", "managed": true}`;
   `create` builds the mirror from them as it does for an operator's two-leg disk).
   `H2` needs `--host`, must be a host the registry knows, and must differ from it (by name or
-  MAC). The two legs are checked by the rules `define` applies to an operator's two-leg disk
+  MAC). It must have a pool recorded (host key `storage_pool` or `storage_state`; the pool is
+  `storage_pool`, else the cluster name, as on the compute host), or `set` refuses. The two legs are checked by the rules `define` applies to an operator's two-leg disk
   (one local leg and one remote leg, never two local legs); `define` alone would accept both legs on one
   host, and `set` refuses it, since a second copy on the compute host protects nothing.
 - `--single-copy` says the operator chose one copy: each disk has the one local leg.
@@ -351,11 +352,30 @@ requested 2 GiB` for one 1G mirrored disk). `hps-tenant-admin show` and `list` a
 capacity` (text and `--json`) state per tenant `mirrored` (with both hosts, for the operator's
 view only), `single-copy` or `NOT CHOSEN`. `hps-tenant` shows a tenant none of it.
 
-The export of the second leg is not made by `create`: the operator exports a zvol of the right
-size on `H2` under the iSCSI target name HPS gave the leg (it is in the stored definition,
-`hps-workload show-definition <name>`) before `create`, as for any remote leg
-(`docs/WORKLOADS.md`). A tenant define under `--mirror-host` is accepted without that
-export; `create` fails at that leg until the export exists.
+`create` makes the second leg; no operator step is needed. For each leg marked `managed` (the
+mark `prepare` writes; a tenant cannot, since its definition may carry no legs), before the mirror and
+the VM, it runs on `H2`, through `HPS::Storage` (the code behind `hps-storage <host> zvol-create` and
+`export`): `storage-zvol-create` of `<pool>/enc/vm/<workload>-<vm>-<disk>` at the disk's size, then
+`iscsi-export` of it under the leg's iqn to the compute host's initiator only, on `H2`'s address. A
+remote leg without the mark is the operator's own and `create` leaves it alone, as before.
+
+- A create that is resumed (`hps-workload create --resume`) skips the steps it recorded as done and
+  repeats the rest; both node scripts change nothing for a zvol of the same size or an export that is
+  already there. A zvol of another size is refused by the node (exit 3), and an iqn already exported
+  to another initiator or for another zvol is refused before any call; neither is adopted.
+- If the leg cannot be made, `create` fails before the VM is defined and the tenant is told the one
+  generic line (`create failed; the HPS operator has the detail`); the detail is in the log.
+  What was made stays recorded in the workload record (state `creating`).
+  The operator's retry is `hps-workload create <name> --resume`, which carries on from the failed
+  step. The tenant's retry is `destroy` then `create`: `destroy` removes the zvol and the export
+  of a leg only as far as the create reached (it never unexports a leg whose export was not
+  tried), and the node's `unexport` and `zvol-destroy` do nothing for what is absent.
+- `destroy` removes, on `H2`, the export (`iscsi-unexport`) and then the zvol (`storage-zvol-destroy`)
+  of every remote leg it knows, as it did before; for a managed leg the zvol is known from
+  the record `create` wrote, so it is removed even when the export was never made. An operator's
+  unmarked remote leg keeps the old behaviour: the export is removed, and the zvol only when the
+  host's export list names it.
+- The pool of `H2` counts the leg as committed (`hps-workload capacity`).
 
 `--replace` of a tenant definition writes the new definition with the allocation's placement
 as it is now. A workload that has been created is not replaced at all (`define --replace` is

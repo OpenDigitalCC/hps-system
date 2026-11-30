@@ -432,9 +432,9 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     is($out, "define ok: workload mir1 defined (VMs: mir1-vm)\n", 'the same one short line');
     my $d = def_of('mir1');
     is_deeply($d->{vms}[0]{disks}[0]{legs},
-        [ { host => 'sch-001', pool => 'lab' }, { host => 'sch-002', iqn => 'iqn.2026-11.hps.lab:sch-002:mir1-mir1-vm-root' } ],
+        [ { host => 'sch-001', pool => 'lab' }, { host => 'sch-002', iqn => 'iqn.2026-11.hps.lab:sch-002:mir1-mir1-vm-root', managed => JSON::PP::true } ],
         'the stored disk has two legs: local on the compute host, the second on the mirror host, as an operator writes them');
-    is_deeply({ map { $_ => 1 } map { keys %$_ } @{ $d->{vms}[0]{disks}[0]{legs} } }, { host => 1, pool => 1, iqn => 1 }, 'only host, pool and iqn (no portal: create resolves it)');
+    is_deeply({ map { $_ => 1 } map { keys %$_ } @{ $d->{vms}[0]{disks}[0]{legs} } }, { host => 1, pool => 1, iqn => 1, managed => 1 }, 'only host, pool, iqn and the managed mark (no portal: create resolves it)');
     # the operator's own define accepts the same text: the same rules
     my $dry = eval { $wl->define('mir1', TenantFixture::js($d), replace => 1, dry_run => 1); 1 };
     ok($dry, 'the stored definition passes define as an operator would send it') or diag $@;
@@ -451,6 +451,32 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     unlike($out . $err, qr/sch-00|iqn|"pool"|lab\b|mirror/, 'list names no host, pool, iqn or mirror');
     ($rc, $out, $err) = tenant('mirt', 'status', 'mir1');
     unlike($out . $err, qr/sch-00|iqn|"pool"|mirror/, 'status names no host, pool, iqn or mirror');
+
+    # create makes the second leg itself; the tenant is told nothing of it
+    $f->{reg}->host_set($TenantFixture::MAC2, 'IP', '192.0.2.12');
+    $f->{reg}->host_set($StorageFixture::MAC, 'IP', '192.0.2.11');
+    reset_calls();
+    ($rc, $out, $err) = tenant('mirt', 'create', 'mir1');
+    is($rc, 0, 'a mirrored tenant creates, with no operator step') or diag $err;
+    is($out, "create ok: workload mir1\n", 'one short line');
+    my @made = grep { /storage-zvol-create|iscsi-export/ } TenantFixture::calls($tmp);
+    is(scalar(@made), 3, 'the node was asked for the local zvol, the leg\'s zvol and its export') or diag join "\n", @made;
+    unlike($out . $err, qr/sch-00|iqn|"pool"|lab\b|mirror/, 'create names no host, pool, iqn or mirror');
+    ($rc, $out, $err) = tenant('mirt', 'destroy', 'mir1', '--forget');
+    is($rc, 0, 'destroy --forget') or diag $err;
+    ok((grep { /iscsi-unexport/ } TenantFixture::calls($tmp)), 'destroy asked the node to remove the export');
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    tdefine('mirt', 'mir1', TenantFixture::tdef('mir1', disk => '10G'));
+    {
+        local $ENV{FAKE_NODE_EXIT} = 1;
+        ($rc, $out, $err) = tenant('mirt', 'create', 'mir1');
+        is($rc, 1, 'a create the node fails: failed');
+        is($err, "hps-tenant: create mir1: create failed; the HPS operator has the detail\n", 'the one generic line, no host');
+    }
+    ($rc, $out, $err) = tenant('mirt', 'destroy', 'mir1', '--forget');
+    is($rc, 0, 'destroy --forget clears what the failed create left') or diag $err;
+    ($rc) = tdefine('mirt', 'mir1', TenantFixture::tdef('mir1', disk => '10G'));
+    is($rc, 0, 'defined again for the figures below');
 
     # two disks: each gets its own second leg
     my $two = TenantFixture::tdef('mir2');

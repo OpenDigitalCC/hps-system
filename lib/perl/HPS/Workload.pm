@@ -76,7 +76,7 @@ my %DSK = map { $_ => 1 } qw(name size legs iops_max mbps_max mbps_max_derived);
 my @VM_LIMITS = ([ cpu_weight => 1, 10000, '--cpu-weight' ], [ cpu_max_pct => 1, 100, '--cpu-max-pct' ],
     [ mem_hard_limit_mib => 384, 1048576, '--mem-hard-limit' ], [ io_weight => 10, 1000, '--io-weight' ]);
 my @DISK_LIMITS = ([ iops_max => 1, 99999999, '--disk-iops' ], [ mbps_max => 1, 999999, '--disk-mbps' ]);
-my %LEG = map { $_ => 1 } qw(host pool iqn portal);
+my %LEG = map { $_ => 1 } qw(host pool iqn portal managed);
 # A cloud-init NoCloud seed (vm-seed-write): the largest text of each field, in bytes.
 our %SEED_MAX = (user_data => 64 * 1024, network_config => 16 * 1024, meta_data => 4 * 1024);
 
@@ -107,12 +107,21 @@ sub _validate_leg ($where, $leg) {
     if ($has_pool) {
         _bad($where, "pool must match $POOL_RE") unless _plain($leg->{pool}) && $leg->{pool} =~ $POOL_RE;
         _bad($where, 'portal is only for an iqn leg') if exists $leg->{portal};
+        _bad($where, 'managed is only for an iqn leg') if exists $leg->{managed};
         return { host => "$leg->{host}", pool => "$leg->{pool}" };
     }
     _bad($where, "iqn must match $IQN_RE") unless _plain($leg->{iqn}) && $leg->{iqn} =~ $IQN_RE;
     _bad($where, 'portal must be an IPv4 address')
         if exists $leg->{portal} && !(_plain($leg->{portal}) && $leg->{portal} =~ $ADDR_RE);
-    return { host => "$leg->{host}", iqn => "$leg->{iqn}", (exists $leg->{portal} ? (portal => "$leg->{portal}") : ()) };
+    # managed: HPS made this remote leg for a tenant (HPS::Workload::Tenant::prepare writes it; a tenant cannot,
+    # its definition may carry no legs): create makes the zvol and the export on the leg's host, destroy removes them.
+    # A remote leg without it is the operator's own and is never made by create.
+    if (exists $leg->{managed}) {
+        _bad($where, 'managed must be true (or left out)')
+            unless JSON::PP::is_bool($leg->{managed}) ? $leg->{managed} : _plain($leg->{managed}) && $leg->{managed} eq '1';
+    }
+    return { host => "$leg->{host}", iqn => "$leg->{iqn}", (exists $leg->{portal} ? (portal => "$leg->{portal}") : ()),
+        (exists $leg->{managed} ? (managed => 1) : ()) };
 }
 
 # _limits($where, \%h, \@table): the limit fields of \%h that are present,
@@ -1039,6 +1048,44 @@ sub _portal ($self, $leg) {
     _fail('refused', "no portal for iqn $leg->{iqn}: the leg has none and host '$leg->{host}' has no export or IP in the registry");
 }
 
+# The zvol HPS makes for a managed remote leg on the leg's host: named as a local leg's is, in the pool the
+# host's storage role uses (host key storage_pool, else the cluster name).
+sub _managed_dataset ($self, $def, $vm, $d, $leg) {
+    my $pool = $self->_st($leg->{host})->pool;
+    return _dataset($def->{name}, $vm->{name}, $d->{name}, $pool);
+}
+
+# The steps making the managed remote legs of a VM: per leg, on the leg's host, storage-zvol-create at the disk's
+# size and iscsi-export of it under the leg's iqn to the compute host's initiator only, through HPS::Storage (the
+# code behind hps-storage zvol-create and export). Both are idempotent on the node (a zvol of the same size and an
+# export that is there change nothing); one that is there and differs is refused, never adopted: a zvol of
+# another size (storage-zvol-create exits 3), an iqn exported to another initiator or for another zvol (here).
+sub _managed_leg_steps ($self, $def, $vm, $in) {
+    my $reg = $self->{registry};
+    my @s;
+    for my $d (@{ $vm->{disks} }) {
+        for my $leg (grep { $_->{managed} } @{ $d->{legs} }) {
+            my $st = $self->_st($leg->{host});
+            my $mac = $st->mac;
+            my $ds = $self->_managed_dataset($def, $vm, $d, $leg);
+            my $init = $reg->initiator_iqn($in->{mac})
+                // _fail('refused', "the compute host of $vm->{name} has no host name in the registry, so its iSCSI initiator name is unknown");
+            my $portal = $self->_portal($leg);
+            for my $e (grep { $_->{iqn} eq $leg->{iqn} } $st->exports) {
+                _fail('refused', "iqn $leg->{iqn} is exported already, for another disk or to another initiator; it is not adopted")
+                    if $e->{zvol} ne $ds || $e->{initiator} ne $init;
+            }
+            my $z = $st->plan('zvol-create', dataset => $ds, size => $d->{size})->[0];
+            push @s, _step($mac, $z->{script}, $z->{args}, key => "rzvol:$leg->{host}:$ds",
+                storage => [ 'zvol-create', dataset => $ds, size => $d->{size} ]);
+            my $x = $st->plan('export', dataset => $ds, iqn => $leg->{iqn}, initiator => $init, portal => $portal)->[0];
+            push @s, _step($mac, $x->{script}, $x->{args}, key => "rexport:$leg->{iqn}",
+                storage => [ 'export', dataset => $ds, iqn => $leg->{iqn}, initiator => $init, portal => $portal ]);
+        }
+    }
+    return @s;
+}
+
 # The facts a VM's steps need: compute host, pool, and per disk the mirror
 # name, the dataset of the local leg, the leg specs and the device.
 sub _vm_info ($self, $def, $vm) {
@@ -1228,6 +1275,7 @@ sub _steps_create ($self, $def, %a) {
             push @s, _step($mac, $shown->{script}, $shown->{args}, key => "zvol:$d->{dataset}",
                 storage => [ 'zvol-create', dataset => $d->{dataset}, size => $d->{size} ]);
         }
+        push @s, $self->_managed_leg_steps($def, $vm, $in);
         my $net_boot = $vm->{boot} eq 'network';
         my $image = $vm->{image};
         my $path = $net_boot ? undef : "$in->{image_dir}/$image.qcow2";
@@ -1707,20 +1755,22 @@ sub _need_record ($self, $name, $op) {
 # The iSCSI legs of a VM's disks that destroy removes: the recorded ones (create wrote
 # host, iqn and the leg's zvol into the record), else those of the definition, the zvol
 # then taken from the storage host's export list. [{vm, disk, host, iqn, dataset}]
-sub _remote_legs ($self, $rec, $vm) {
+sub _remote_legs ($self, $rec, $vm, $def) {
     my $rv = $rec->{vms}{ $vm->{name} };
     my @out;
     for my $d (@{ $vm->{disks} }) {
         my $recd = ref $rv eq 'HASH' && ref $rv->{disks} eq 'HASH' ? $rv->{disks}{ $d->{name} } : undef;
         my @legs = ref $recd eq 'HASH' && ref $recd->{remote} eq 'ARRAY' ? @{ $recd->{remote} }
-            : map { +{ host => $_->{host}, iqn => $_->{iqn}, dataset => undef } } grep { defined $_->{iqn} } @{ $d->{legs} };
+            : map { +{ host => $_->{host}, iqn => $_->{iqn}, dataset => ($_->{managed} ? $self->_managed_dataset($def, $vm, $d, $_) : undef),
+                ($_->{managed} ? (managed => 1) : ()) } } grep { defined $_->{iqn} } @{ $d->{legs} };
         for my $l (@legs) {
             my $ds = $l->{dataset};
             if (!defined $ds) {
                 my $st = eval { $self->_st($l->{host}) };
                 ($ds) = map { $_->{zvol} } grep { $_->{iqn} eq $l->{iqn} } (eval { $st->exports }) if $st;
             }
-            push @out, { vm => $vm->{name}, disk => $d->{name}, host => $l->{host}, iqn => $l->{iqn}, dataset => $ds };
+            push @out, { vm => $vm->{name}, disk => $d->{name}, host => $l->{host}, iqn => $l->{iqn}, dataset => $ds,
+                ($l->{managed} ? (managed => 1) : ()) };
         }
     }
     return @out;
@@ -1730,7 +1780,7 @@ sub _remote_legs ($self, $rec, $vm) {
 # storage-zvol-destroy of the leg's zvol (both through HPS::Storage). A host that is not
 # in the registry is not ours (an external NAS): its export and zvol are left alone, with
 # a note. Each step carries `leg` (an id) so run() can record a failure as pending.
-sub _leg_steps ($self, $l, $notes) {
+sub _leg_steps ($self, $l, $notes, %only) {
     my $st = eval { $self->_st($l->{host}) };
     unless ($st) {
         push @$notes, "iSCSI leg $l->{iqn}: host '$l->{host}' is not in the registry; its export and zvol are left alone";
@@ -1738,13 +1788,15 @@ sub _leg_steps ($self, $l, $notes) {
     }
     my $mac = $st->mac;
     my $id = "$l->{iqn} on $l->{host}";
-    my @s = (_step($mac, 'iscsi-unexport', [ $l->{iqn} ], leg => $id, leg_info => $l,
-        storage => [ 'unexport', iqn => $l->{iqn} ]));
-    if (defined $l->{dataset}) {
+    # only: a managed leg of a create that stopped part way; export => 0 or zvol => 0 leaves that step out, as it was never made.
+    my @s;
+    @s = (_step($mac, 'iscsi-unexport', [ $l->{iqn} ], leg => $id, leg_info => $l,
+        storage => [ 'unexport', iqn => $l->{iqn} ])) if $only{export} // 1;
+    if (defined $l->{dataset} && ($only{zvol} // 1)) {
         push @s, _step($mac, 'storage-zvol-destroy', [ $l->{dataset} ], leg => $id, leg_info => $l,
             storage => [ 'zvol-destroy', dataset => $l->{dataset} ]);
     }
-    else {
+    elsif (!defined $l->{dataset}) {
         push @$notes, "iSCSI leg $l->{iqn} on $l->{host}: no zvol is recorded or exported for it; only the export is removed";
     }
     return @s;
@@ -1776,7 +1828,7 @@ sub _steps_destroy ($self, $def, %a) {
     my (@s, @zvols, @legs);
     for my $vm (reverse $self->_ordered($def)) {
         my $in = $self->_vm_info($def, $vm);
-        push @legs, $self->_remote_legs($rec, $vm);
+        push @legs, $self->_remote_legs($rec, $vm, $def);
         if ($want->("define:$vm->{name}", "vm-stop and vm-undefine of $vm->{name}")) {
             # destroy throws the guest away: after vm-stop's graceful wait it is
             # forced off (a guest that ignores ACPI blocked destroy for good).
@@ -1796,7 +1848,11 @@ sub _steps_destroy ($self, $def, %a) {
         push @s, _step($mac, 'storage-zvol-destroy', [$ds], key => "zvol:$ds",
             storage => [ 'zvol-destroy', dataset => $ds ]);
     }
-    push @s, map { $self->_leg_steps($_, \@notes) } @legs;
+    push @s, map {
+        my $l = $_;
+        $self->_leg_steps($l, \@notes, $l->{managed} && $partial
+            ? (export => ($tried{"rexport:$l->{iqn}"} ? 1 : 0), zvol => ($tried{"rzvol:$l->{host}:" . ($l->{dataset} // '')} ? 1 : 0)) : ())
+    } @legs;
     $self->{notes} = \@notes;
     return @s;
 }
@@ -2035,10 +2091,11 @@ sub _new_record ($self, $def) {
             for my $li (0 .. $#{ $d->{legs} }) {
                 my $l = $d->{legs}[$li];
                 next unless defined $l->{iqn};
-                my $ds = $self->_export_zvol($l->{host}, $l->{iqn});
+                my $ds = $l->{managed} ? $self->_managed_dataset($def, $vm, $d, $l) : $self->_export_zvol($l->{host}, $l->{iqn});
                 my ($portal) = $id->{specs}[$li] =~ /\Aiscsi:([^:]+):/;
                 push @r, { host => $l->{host}, iqn => $l->{iqn}, dataset => $ds, portal => $portal,
-                    pool => (defined $ds ? (split m{/}, $ds)[0] : undef), mirror => $id->{mirror}, size => $d->{size} };
+                    pool => (defined $ds ? (split m{/}, $ds)[0] : undef), mirror => $id->{mirror}, size => $d->{size},
+                    ($l->{managed} ? (managed => JSON::PP::true) : ()) };
             }
             $remote{ $d->{name} } = \@r;
         }

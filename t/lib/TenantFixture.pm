@@ -24,6 +24,7 @@ sub setup {
     $f->{reg}->host_set($MAC2, 'STATE', 'NETWORK_BOOT');
     $f->{reg}->host_set($MAC2, 'TYPE', 'SCH');
     $f->{reg}->host_set($MAC2, 'HOSTNAME', 'sch-002');
+    $f->{reg}->host_set($MAC2, 'storage_pool', 'lab');
     my $tmp = tempdir(CLEANUP => 1);
     StorageFixture::write_hps_run_shim("$tmp/hps-run");
     my %env = (HPS_CONFIG_BASE => $f->{base}, HPS_SYSTEM_REGISTRY => "$f->{base}/system.db", HPS_RESOURCES => $f->{base},

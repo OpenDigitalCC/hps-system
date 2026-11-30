@@ -24,8 +24,11 @@ existed is refused with a reason that names what to set; no stored allocation is
 either. `hps-tenant-admin show` and `list` and `hps-workload capacity` (text and `--json`)
 state per tenant mirrored (and across which hosts), single-copy or not chosen. Disk use keeps
 counting every leg, so a mirrored tenant's disk use doubles. A tenant sees no leg, host or
-pool. The operator exports the second leg's zvol on the mirror host before `create`. See
-docs/TENANTS.md "Placement".
+pool. The second leg needs no operator step: the leg carries `"managed": true` (written by the
+tenant define, never accepted from a tenant), `create` makes its zvol on the mirror host and exports
+it to the compute host's initiator before the mirror and the VM, and `destroy` removes both. A
+remote leg without the mark is left as before. `set --mirror-host` refuses a host with no pool
+recorded (`storage_pool` or `storage_state`). See docs/TENANTS.md "Placement".
 
 ## Repeated refusals raise a warning (2026-11-30)
 
