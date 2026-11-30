@@ -145,7 +145,7 @@ TenantFixture::alloc($f, 'acme', mem_mib => 4096, vcpus => 4, disk_gib => 100, w
         ($rc) = tenant('acme', @$verb);
         isnt($rc, 0, "$verb->[0] refused by the node");
         ok(!(grep { /local0\.err / } $lines->()), "$verb->[0] refused: no error line") or diag join "\n", $lines->();
-        ok((grep { /local0\.notice .*hps-tenant: create lv refused for tenant acme/ } $lines->()), 'a notice line from hps-tenant');
+        ok((grep { /local0\.notice .*hps-tenant: create lv not accepted for tenant acme/ } $lines->()), 'a notice line from hps-tenant');
     }
     {
         local $ENV{HPS_WORKLOAD_NO_SYSLOG} = 1;    # what the refused create left: removed quietly

@@ -229,7 +229,7 @@ sub verb_power {
         if (!defined $rc || $rc != 0) {
             my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
             # A refusal of the tenant's own request is its mistake, not a fault: notice. A failure stays at error.
-            quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name $what for tenant $tenant ($step)");
+            quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name " . ($what eq 'refused' ? 'not accepted' : $what) . " for tenant $tenant ($step)");
             print STDERR "hps-tenant: $verb " . safe($name) . ": $step $what"
                 . (@done ? ' (' . join(', ', @done) . ' done)' : '') . "; the HPS operator has the detail\n";
             emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false, step => $step }) if $json;
@@ -282,7 +282,7 @@ sub verb_lifecycle {
     my $rc = workload($verb, $name, ($verb eq 'destroy' && $o->{forget} ? ('--forget') : ()));
     if (!defined $rc || $rc != 0) {
         my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
-        quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name $what for tenant $tenant");
+        quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name " . ($what eq 'refused' ? 'not accepted' : $what) . " for tenant $tenant");
         print STDERR "hps-tenant: $verb " . safe($name) . ": $verb $what; the HPS operator has the detail\n";
         emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false }) if $o->{json};
         return $EXIT{failed};
@@ -356,7 +356,7 @@ sub verb_define {
     }
     unless ($r) {
         my ($kind, $msg) = ref $err && $err->can('kind') ? ($err->kind, $err->message) : ('failed', "$err");
-        quiet_logger('notice', "define $name refused for tenant $tenant") if $kind ne 'failed';
+        quiet_logger('notice', "define $name not accepted for tenant $tenant") if $kind ne 'failed';
         quiet_logger('err', "define $name failed for tenant $tenant: " . tidy($msg)) if $kind eq 'failed';
         if ($kind eq 'failed') {
             print STDERR 'hps-tenant: define ' . safe($name) . ": failed; the HPS operator has the detail\n";
