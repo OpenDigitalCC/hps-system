@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Repeated refusals raise a warning (2026-11-30)
+
+The auth hook's refusals are filed in the audit log at level info, so nine
+refusals in a few seconds raised nothing. `hps-issue-watch` now counts them
+(`HPS::RefusalWatch`): 5 refusals of one operator (or, with no operator named,
+one source address) within 10 minutes raise one `HPS-ALERT pri=warning kind=auth`
+event naming the operator or source, the tenant, the count and the scripts asked
+for, shown by `hps-log events` and `hps-log attention`. One alert per operator
+per 10 minutes at most. The boot server's DENY lines are also copied by rsyslog
+to `ips/hps-auth-hook/<date>.log` for the watcher. Takes effect at the next boot
+server start. See docs/LOGGING.md "Repeated refusals".
+
 ## The auth hook's refusals can be read through hps-log (2026-11-30)
 
 Seven of the hook's refusal reasons held the word "credential". `hps-log`

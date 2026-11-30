@@ -46,12 +46,23 @@ teardown() {
 
 @test "the audit rule comes before the service and catch-all routing, so audit lines never reach the day tree" {
   audit=$(grep -n 'template="HPSAuditFormat")' "$CONF" | head -1 | cut -d: -f1)
-  svc=$(grep -n 'dynaFile="IPSServiceLogFile"' "$CONF" | head -1 | cut -d: -f1)
+  svc=$(grep -n 'dynaFile="IPSServiceLogFile"' "$CONF" | tail -1 | cut -d: -f1)
   all=$(grep -n 'dynaFile="IPSLogFile"' "$CONF" | head -1 | cut -d: -f1)
   rem=$(grep -n 'dynaFile="RemoteLogFile"' "$CONF" | head -1 | cut -d: -f1)
   [ "$audit" -lt "$svc" ]
   [ "$audit" -lt "$all" ]
   [ "$audit" -lt "$rem" ]
+}
+
+@test "the boot server's own DENY lines of the auth hook are also copied to ips/hps-auth-hook (the repeated-refusal alert reads them), before the audit stop" {
+  grep -qF 'if ($programname == "hps-auth-hook" and $fromhost-ip == "127.0.0.1" and $msg contains "DENY ") then {' "$CONF"
+  copy=$(grep -n 'dynaFile="IPSServiceLogFile"' "$CONF" | head -1 | cut -d: -f1)
+  audit=$(grep -n 'template="HPSAuditFormat")' "$CONF" | head -1 | cut -d: -f1)
+  stop=$(awk '/HPSAuditFormat"\)$/{getline n; print NR; exit}' "$CONF")
+  [ "$copy" -lt "$audit" ]
+  [ "$audit" -lt "$stop" ]
+  # only the DENY copy: the audit action itself is unchanged and still the one that stops
+  [ "$(grep -c 'dynaFile="IPSServiceLogFile"' "$CONF")" -eq 2 ]
 }
 
 @test "the service rule no longer lists the audit programs; dnsmasq-dhcp keeps its own directory" {

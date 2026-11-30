@@ -43,7 +43,11 @@ Debug and the rest | hps_log function chatter, dnsmasq, lighttpd access lines, O
 ```
 
 Audit lines are routed by program name before the day files, so they are in
-`audit.log` and nowhere else. Marker lines and monitor lines are copied: they
+`audit.log` and nowhere else, with one exception: the DENY lines of the boot
+server's own auth hook are also copied to `ips/hps-auth-hook/<date>.log`, which
+`hps-issue-watch` follows for the repeated-refusal alert ("Repeated refusals",
+below). That day file is read by nothing else and ages out in 7 days like any
+day file. Marker lines and monitor lines are copied: they
 stay in their day file as well (hps-issue-watch reads the monitor lines there).
 
 # Where each file lands on the IPS
@@ -136,7 +140,7 @@ power | A BMC power action (derived line).
 boot | iPXE initialisation and boot (derived lines); the boot-stalled watch (`HPS::BootWatch`): the subject is the workload/VM or the host.
 service | An IPS program: started, stopped, alive (the monitor's heartbeat), failed.
 log | The log's own housekeeping (rotation), and a local program error (derived line: warning for a program HPS runs, info for any other).
-auth | Reserved for operator-call refusals.
+auth | Repeated authorisation refusals of one operator or source (below). The subject is `operator:<name>` or `source:<address>`.
 ```
 
 ## States
@@ -189,6 +193,7 @@ hps-workload (`HPS::Workload`) | the result of every operation except `status` a
 hps-workload drain and undrain (`HPS::Workload::Drain`) | kind node, the host as subject: started (notice), done (notice), refused (notice), and failed (warning) when a drain leaves guests running or an undrain does not bring them all back. Each guest action is kind workload with the workload as subject: done (info), failed (warning).
 Boot-stalled watch and readiness gate (`HPS::BootWatch`, `HPS::BootReady`; `docs/BOOT-RELIABILITY.md`) | kind boot, the workload/VM or host as subject: boot-stalled (warning, also while the boot services do not answer), reset-failed and gave-up (warning), unreadable (warning), booted (notice, clears them), cleared (notice, clears them: the node left the watch's scope, or the watch was switched off, or its state was written by an older rule set), tripped (warning, subject watch: many nodes look stalled at once, no reset was made; the breaker), reset (notice), failed and bad-setting (warning). The standing ones repeat every 50 minutes while they hold. A start or power-on refused because the boot services do not answer (`hps-workload start`, `hps-bmc on` and `pxe-once`): refused (notice), kind workload or power. `hps-ips-check --boot-ready` writes no line.
 Paused guests (`HPS::GuestHeal`, run by the healer in `hps-issue-watch`; `docs/STORAGE-FAULTS.md`) | kind workload, subject `<workload>/<vm>` (`<host>/<vm>` when no workload has it), one per unresolved `guest-paused` issue: paused (warning, urgent once the issue is; repeated every 50 minutes while it holds), unreadable (warning: the record, drain mark or node state needed to decide could not be read; nothing was resumed), resumed (notice, clears them) or stopped (notice: the guest is shut off or gone) when the issue resolves, by the healer or by hand. `hps-log attention` shows the guest while it is paused and drops it at resumed.
+Repeated refusals (`HPS::RefusalWatch`, run by `hps-issue-watch`) | kind auth, subject `operator:<name>` or `source:<address>`: refused (warning), once per operator or source per 10 minutes at most.
 hps-jobs | a job that ended (notice, or warning when its exit status is not 0) and a job refused at once (notice).
 Pairing (`ce_approve`) | approved (notice), refused or gave up (warning).
 hps-log-rotate | rotated (notice) and any error (warning).
@@ -264,6 +269,58 @@ cluster, so a window that holds only foreign lines is `silent`, not `clear`.
 The rule is generated with the other rsyslog rules; after a deploy, `rsyslogd
 -N1` checks the file (`re_match` on `$hostname` is the one construct this adds; the expression's end
 anchor is written `\$`, since rsyslog refuses a bare `$` in a double-quoted string).
+
+# Repeated refusals
+
+The boot server's auth hook logs every refusal (`hps-auth-hook`, auth.warning):
+
+    DENY action=<a> script=<s> hosts=<h> source=<ip> peer_uid=<n> operator=<name> [tenant=<t>]: <reason>
+
+(`operator=` is absent when the caller could not be identified.) A line like that
+shows in `hps-log audit` at level info, so on its own it raises nothing. The
+watcher that already reads the logs over time, `hps-issue-watch`, counts them
+(`HPS::RefusalWatch`; no new program). rsyslog copies the DENY lines of the boot
+server's own hook to `ips/hps-auth-hook/<date>.log` (beside `audit.log`), and the
+watcher follows that file like the others (from its end at a start, resumed after
+a restart within 5 minutes).
+
+The rule, constants `THRESHOLD` (5) and `WINDOW` (600 seconds) in
+`lib/perl/HPS/RefusalWatch.pm` (not cluster keys: the issue rules' own thresholds,
+`after=N/S`, are written in the rules file, not set per cluster):
+
+- refusals are counted per operator (the `operator=` value) or, when the line
+  names none, per `source=` address; a refusal that names an operator never counts
+  for its source;
+- when 5 or more refusals of one operator or source lie within the last 600
+  seconds (the time of the log lines), one event line is written:
+
+      HPS-ALERT pri=warning kind=auth subject=operator:alice state=refused hps-auth: 5 authorisation refusals for operator alice in 600s (tenant acme); asked for hps-tenant,hps-workload
+
+- no second alert for the same operator or source until 600 seconds after the
+  first. A burst of 50 refusals is one alert (at the 5th). When refusals go on, the
+  next alert comes 600 seconds later at the earliest, as soon as 5 refusals lie
+  within the last 600 seconds then; after a quiet spell it comes at the 5th of the
+  next run;
+- the text names the count in the window, the tenant (the newest the refusals
+  named, if any) and the distinct scripts asked for (at most five, in order of
+  first sight);
+- the lines are hostile text: only plain tokens (`A-Za-z0-9_.@-`, up to 64
+  characters, none the log would withhold) are taken into the alert, otherwise
+  the operator is not named (the refusal counts for its source, or for `source:unknown`)
+  and a tenant or script is left out. The alert text has none of the words the log
+  withholds (`HPS::Log::is_secret`).
+
+The alert is an event only, with no issue in the register: the issue register is
+for conditions that hold until something ends them and have a line or a state to
+resolve them by (a lost leg, an unreachable host); a run of refusals has none,
+and the event stays in `hps-log attention` for the window (default one hour) and
+then leaves it. Memory: the counts are kept in the watcher (at most 2000
+operators or sources), so a restart of `hps-issue-watch` begins them again.
+
+Taking effect: the new rsyslog rule is generated at each boot server start
+(`create_config_rsyslog`) and the watcher loads its code at start, so a boot server
+start does it; without a restart, regenerate `rsyslog.conf`, restart `rsyslogd` and
+`hps-issue-watch`. Refusals before that are not counted.
 
 # Rotation and retention
 

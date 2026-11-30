@@ -57,13 +57,15 @@ use JSON::PP ();
 use HPS::Log ();
 use HPS::Issues ();
 use HPS::Registry ();
+use HPS::RefusalWatch ();
 
 use constant CATCHUP  => 300;
 use constant MAX_READ => 4 * 1024 * 1024;
 
 my $IP_RE  = qr/\A[0-9]{1,3}(?:\.[0-9]{1,3}){3}\z/;
 my $LOCAL  = 'ips/hps';    # the IPS's own hps lines: the only local directory followed
-my $DIR_RE = qr/\A(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|ips\/hps)\z/;
+my $AUTH   = 'ips/hps-auth-hook';    # the boot server's refused-call lines (HPS::RefusalWatch), copied there by rsyslog
+my $DIR_RE = qr/\A(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|ips\/hps|ips\/hps-auth-hook)\z/;
 my $DAY_RE = qr/\A([0-9]{4})-([0-9]{2})-([0-9]{2})\.log\z/;
 
 #=== rules =====================================================================
@@ -214,6 +216,7 @@ sub new ($class, %o) {
         catchup    => $o{catchup} // CATCHUP,
         on_resolve => $o{on_resolve},
         max_read   => $o{max_read} // MAX_READ,
+        refusals   => HPS::RefusalWatch->new(emit => sub ($l, $m) { $o{logger} ? $o{logger}->($l, $m) : $issues->_log($l, $m) }),
         pos        => {},      # ip => {file, offset}
         counts     => {},      # after=N/S: "<rule n>|<key>" => [epochs]
         hosts      => {},      # "<short name>|<from>" => {ok, at, said}: is it a host of this cluster
@@ -232,7 +235,7 @@ sub _dirs ($self) {
     opendir(my $dh, $self->{log_dir}) or return ();
     my @d = sort grep { $_ =~ $IP_RE && -d "$self->{log_dir}/$_" } readdir $dh;
     closedir $dh;
-    push @d, $LOCAL if -d "$self->{log_dir}/$LOCAL";
+    push @d, grep { -d "$self->{log_dir}/$_" } $LOCAL, $AUTH;
     return @d;
 }
 
@@ -324,7 +327,7 @@ sub poll ($self) {
             my $off = $file eq $p->{file} ? $p->{offset} : 0;
             my ($new, @l) = $self->_read_new($ip, $file, $off);
             my ($y, $m) = $file =~ $DAY_RE;
-            for my $l (@l) { $self->line($l, $y, $m, $ip eq $LOCAL) }
+            for my $l (@l) { $ip eq $AUTH ? $self->refusal($l, $y, $m) : $self->line($l, $y, $m, $ip eq $LOCAL) }
             $lines += @l;
             $p->{file} = $file;
             $p->{offset} = $new;
@@ -347,6 +350,17 @@ sub line ($self, $text, $y = undef, $m = undef, $local = 0) {
         $self->_log('warning', 'hps-issue: ignored a line from ' . ($rec->{host} // '?') . ': '
             . ($ok ? $a->{reason} : ref $@ ? $@->message : $@ =~ s/\s+\z//r)) if !$ok || $a->{action} eq 'bad';
     }
+    return;
+}
+
+# refusal($text, $year, $month): one line of ips/hps-auth-hook: a DENY line counts
+# toward the repeated-refusal alert (HPS::RefusalWatch), at the line's own time.
+sub refusal ($self, $text, $y = undef, $m = undef) {
+    my @t = gmtime $self->{now}->();
+    my $rec = HPS::Log::parse_syslog($text, $y // $t[5] + 1900, $m // $t[4] + 1) or return;
+    return unless ($rec->{tag} // '') =~ /\Ahps-auth-hook\b/;
+    eval { $self->{refusals}->feed($rec->{message}, $rec->{epoch}); 1 }
+        or $self->_log('warning', 'hps-issue: refusal line ignored: ' . ($@ =~ s/\s+/ /gr));
     return;
 }
 

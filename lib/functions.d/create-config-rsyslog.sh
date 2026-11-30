@@ -112,6 +112,10 @@ _rsyslog_log_views_block() {
   printf 'template(name="HPSAuditFormat" type="string" string="%%timegenerated:::date-rfc3339%% %%fromhost-ip%% [%%HOSTNAME%%] %%syslogtag%% %%msg%%\\n")\n'
   printf 'if (%s) then {\n' "$own"
   printf 'if ($programname == [%s]) then {\n' "$progs"
+  # The boot server's own refusals are also copied to ips/hps-auth-hook/<date>.log, which
+  # hps-issue-watch follows for the repeated-refusal alert (HPS::RefusalWatch).
+  printf '  if ($programname == "hps-auth-hook" and $fromhost-ip == "127.0.0.1" and $msg contains "DENY ") then {\n'
+  printf '    action(type="omfile" dynaFile="IPSServiceLogFile" template="HPSLogFormat")\n  }\n'
   printf '  action(type="omfile" file="%s/audit.log" template="HPSAuditFormat")\n' "$dir"
   printf '  stop\n}\n}\n\n'
   printf '## # Metrics: hps-monitor results, in the form hps-metrics reads\n'
