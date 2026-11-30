@@ -31,7 +31,7 @@ gate() {
   [[ " ${IPS_ADMIN_RAW_SCRIPTS[*]} " != *" hps-starter "* ]]
   [ -x "$ROOT/ips-admin/hps-starter" ]
   grep -qxF 'exec "${0%/*}/ips-admin-exec" hps-starter "$@"' "$ROOT/ips-admin/hps-starter"
-  grep -q 'hps-issues-input, hps-starter)' "$ROOT/bin/hps-op"
+  grep -q 'hps-issues-input, hps-starter[,)]' "$ROOT/bin/hps-op"
   grep -q '^| `hps-starter` | `bin/hps-starter` | `list`, `verify`' "$ROOT/docs/OPERATOR.md"
   [ -x "$ROOT/bin/hps-starter" ]
 }
