@@ -35,7 +35,8 @@ sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 
 # rank(\@hosts): the hosts in the order of choice. Each is {name, count, remaining}.
 sub rank ($hosts) {
-    return sort { $a->{count} <=> $b->{count} || $b->{remaining} <=> $a->{remaining} || $a->{name} cmp $b->{name} } @$hosts;
+    my @order = sort { $a->{count} <=> $b->{count} || $b->{remaining} <=> $a->{remaining} || $a->{name} cmp $b->{name} } @$hosts;
+    return @order;
 }
 
 # plan(hosts => [\%h], vms => [{name, mem_mib}]): the choice for every VM, in order.
