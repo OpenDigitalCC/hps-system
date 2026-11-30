@@ -40,7 +40,7 @@ use HPS::Workload::Tenant;
 my %EXIT = (failed => 1, usage => 2, refused => 3);
 my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define);
 # The options each verb takes.
-my %OPTS = (list => [qw(json)], status => [qw(json)], start => [qw(json)], stop => [qw(json)], restart => [qw(json)],
+my %OPTS = (list => [qw(json)], status => [qw(json)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
     create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 
@@ -52,14 +52,16 @@ Usage:
   hps-tenant <tenant> list [--json]
   hps-tenant <tenant> status <workload> [--json]
   hps-tenant <tenant> start <workload> [--json]
-  hps-tenant <tenant> stop <workload> [--json]
-  hps-tenant <tenant> restart <workload> [--json]
+  hps-tenant <tenant> stop <workload> [--force] [--json]
+  hps-tenant <tenant> restart <workload> [--force] [--json]
   hps-tenant <tenant> create <workload> [--json]
   hps-tenant <tenant> destroy <workload> [--forget] [--json]
   hps-tenant <tenant> show-definition <workload>
   hps-tenant <tenant> define <workload> [--replace] [--dry-run] [--json]   (the JSON definition on stdin)
 Acts only on workloads whose tenant is exactly <tenant>. A workload of another tenant, of no
 tenant, or that does not exist is refused the same way (exit 3). restart is stop, then start.
+--force (stop, restart) powers the machine off at once when it does not shut down in its time;
+restart --force forces its stop half.
 define of a name that exists and is not the tenant's: "the name <n> is not available" (exit 3).
 destroy keeps the definition unless --forget; a definition that counts against the allocation
 is removed with destroy --forget. Exit: 0 ok, 1 failed or not done, 2 usage, 3 refused.
@@ -216,16 +218,18 @@ sub verb_status {
 
 # start, stop and restart. Each step re-checks the label first.
 sub verb_power {
-    my ($wl, $tenant, $verb, $name, $json) = @_;
+    my ($wl, $tenant, $verb, $name, $json, $force) = @_;
     my @steps = $verb eq 'restart' ? qw(stop start) : ($verb);
     my @done;
     for my $step (@steps) {
         my $ok = authorised($wl, $tenant, $name);
         return fail_unchecked($verb, $name) unless defined $ok;
         return refuse($tenant, $name) unless $ok;
-        my $rc = workload($step, $name);
+        my $rc = workload($step, $name, ($force && $step eq 'stop' ? ('--force') : ()));
         if (!defined $rc || $rc != 0) {
             my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
+            # A refusal of the tenant's own request is its mistake, not a fault: notice. A failure stays at error.
+            quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name $what for tenant $tenant ($step)");
             print STDERR "hps-tenant: $verb " . safe($name) . ": $step $what"
                 . (@done ? ' (' . join(', ', @done) . ' done)' : '') . "; the HPS operator has the detail\n";
             emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false, step => $step }) if $json;
@@ -278,6 +282,7 @@ sub verb_lifecycle {
     my $rc = workload($verb, $name, ($verb eq 'destroy' && $o->{forget} ? ('--forget') : ()));
     if (!defined $rc || $rc != 0) {
         my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
+        quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name $what for tenant $tenant");
         print STDERR "hps-tenant: $verb " . safe($name) . ": $verb $what; the HPS operator has the detail\n";
         emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false }) if $o->{json};
         return $EXIT{failed};
@@ -376,7 +381,7 @@ sub main {
     my (@argv) = @_;
     my (%o, @pos);
     for my $a (@argv) {
-        if ($a =~ /\A--(json|replace|dry-run|forget)\z/) { return usage("--$1 given twice") if $o{$1}++ }
+        if ($a =~ /\A--(json|replace|dry-run|forget|force)\z/) { return usage("--$1 given twice") if $o{$1}++ }
         elsif ($a =~ /\A-/) { return usage('unknown option ' . safe($a)) }
         else { push @pos, $a }
     }
@@ -406,7 +411,7 @@ sub main {
         return fail_unchecked($verb, $name) unless defined $ok;
         return refuse($tenant, $name) unless $ok;
         return verb_status($wl, $tenant, $name, $json) if $verb eq 'status';
-        return verb_power($wl, $tenant, $verb, $name, $json);
+        return verb_power($wl, $tenant, $verb, $name, $json, $o{force});
     };
     return $rc if defined $rc;
     my $e = $@;

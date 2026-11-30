@@ -44,6 +44,7 @@ Usage:
   hps-workload resume  <name> [--vm <vm>] [--dry-run] [--json]
   hps-workload resume-paused <name> [--vm <vm>] [--any-reason] [--dry-run] [--json]
   hps-workload destroy <name> [--forget] [--dry-run] [--json] [--allow-any-pool-name]
+  hps-workload forget  <name> [--dry-run] [--json]   (remove a stored definition that has no workload behind it)
   hps-workload status  <name> [--vm <vm>] [--dry-run] [--json]   (per VM: its latest utilisation from the hypervisor)
   hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]
   hps-workload console <name> [--vm <vm>] [--lines N] [--dry-run] [--json]
@@ -300,6 +301,33 @@ sub fail_exit {
 sub render_derived {
     my ($r) = @_;
     return join('', map { "  disk $_->{vm}/$_->{disk}: mbps_max " . (defined $_->{mbps_max} ? $_->{mbps_max} : '-') . " ($_->{source})\n" } @{ $r->{derived} // [] });
+}
+
+# forget: remove the stored definition of a name that has no workload (no record). A workload that exists is
+# destroyed (destroy --forget). Refused (3) when a record exists and when there is no definition.
+sub forget_verb {
+    my ($name, $rest, %o) = @_;
+    return usage('forget takes only <name>, --dry-run and --json') if @$rest || $o{other};
+    return usage('the workload name is 1-32 of a-z 0-9 -, starting with a letter') unless $name =~ /\A[a-z][a-z0-9-]{0,31}\z/;
+    my $js = JSON::PP->new->canonical->pretty;
+    my $rc = eval {
+        my $wl = HPS::Workload->new;
+        my $r = eval { $wl->forget_definition($name, dry_run => $o{dry_run}) };
+        unless ($r) {
+            my $e = $@;
+            my $msg = ref $e && $e->can('message') ? $e->message : $e;
+            $msg =~ s/\s+\z//;
+            $msg .= "; use destroy $name --forget" if ref $e && $e->can('kind') && $e->kind eq 'refused';
+            print STDERR "hps-workload: forget $name: $msg\n";
+            return ref $e && $e->can('kind') && ($e->kind eq 'refused' || $e->kind eq 'notfound') ? $EXIT{refused} : $EXIT{failed};
+        }
+        if ($o{json}) { print $js->encode($r) }
+        elsif ($r->{dry_run}) { print "Dry run: forget $name; nothing is changed.\n", map {"  $_\n"} @{ $r->{notes} } }
+        else { print "forget ok: definition of $name removed\n", map {"  note: $_\n"} @{ $r->{notes} } }
+        return 0;
+    };
+    return $rc if defined $rc;
+    return fail_exit($@);
 }
 
 sub definition_verb {
@@ -603,6 +631,7 @@ sub main {
     return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry) if $op eq 'list' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
     my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
+    return forget_verb($name, \@argv, json => $json, dry_run => $dry, other => ($other || $nodes || $nopr || defined $since)) if $op eq 'forget';
     return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, other => ($other || defined $afterjob || defined $afternet))
         if $op eq 'drain' || $op eq 'undrain';
     return autostart_verb($name, \@argv, json => $json, dry_run => $dry, after_job => $afterjob, after_net_job => $afternet, on_arrival => $onarr, other => $other || $nodes) if $op eq 'autostart';

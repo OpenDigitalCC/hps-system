@@ -858,12 +858,20 @@ sub _define_lock ($self) {
 
 # forget_definition($name): remove the stored definition of a workload that was never created
 # (or was destroyed without --forget), with its address reservations. A workload that has a
-# record is destroyed first (destroy --forget). Returns {name, notes}.
-sub forget_definition ($self, $name) {
+# record is destroyed first (destroy --forget). What a definition alone holds, and so what goes: the file
+# and the DHCP reservations of its NICs (and with them the DNS names published from them). The workload_<name>_destroyed
+# audit key is the history of an earlier destroy, not a hold, and stays. dry_run => 1 checks and changes nothing.
+# Returns {name, notes, dry_run}.
+sub forget_definition ($self, $name, %a) {
     my $path = $self->definition_path($name);
     my $rec = $self->record($name);
     _fail('refused', "workload '$name' exists (state $rec->{state}); destroy it first") if defined $rec;
     _fail('notfound', "no workload definition: $path") unless -e $path || -l $path;
+    if ($a{dry_run}) {
+        my @n = ("would remove $path");
+        push @n, "would release the DHCP reservations of $name" if $self->{registry}->cluster_exists($self->_cluster, HPS::Workload::Net::reserved_key($name));
+        return { name => $name, notes => \@n, dry_run => 1 };
+    }
     unlink($path) or _fail('failed', "cannot remove $path: $!");
     my @notes = HPS::Workload::Net::note_for(sub { HPS::Workload::Net::release($self, $name) });
     $self->_event('notice', $name, 'done', "forget $name ok: definition removed by $self->{by}");
@@ -1924,7 +1932,8 @@ sub _run_step ($self, $st, $n, $total, $op) {
         my $e = $@;
         if ($e) {
             my ($kind, $msg) = ref $e && $e->isa('HPS::Keysafe::Error') ? ($e->kind, $e->message) : ('failed', "$e");
-            $self->_log('err', "$op: step $n/$total $st->{script} failed: $msg");
+            # A refusal (kind refused: the request does not fit what is there) is not a fault of the platform: notice.
+            $self->_log($kind eq 'refused' ? 'notice' : 'err', "$op: step $n/$total $st->{script} failed: $msg");
             _fail($kind, "$op: step $n/$total $st->{script}: $msg");
         }
         $r = { rc => 0, stdout => join('', map { $_->{stdout} // '' } @{ $res->{steps} }), stderr => '' };
@@ -2021,7 +2030,7 @@ sub run ($self, $op, $name, %a) {
             next;
         }
         if (defined $st->{refuse}) {
-            $self->_log('err', $st->{refuse});
+            $self->_log('notice', $st->{refuse});
             _fail('refused', $st->{refuse});
         }
         $self->_rec_update($name, sub ($rec) { $rec->{attempting} = $st->{key} }) if $op eq 'create' && $st->{key};

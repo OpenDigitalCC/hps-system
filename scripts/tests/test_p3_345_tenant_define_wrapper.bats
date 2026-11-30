@@ -111,3 +111,15 @@ teardown() {
   grep -q 'hps-tenant-admin)' "$ROOT/bin/hps-op"
   grep -q 'hps-issues-input, hps-tenant-define); never in an argument or a log' "$ROOT/bin/hps-op"
 }
+
+@test "hps-tenant stop and restart pass --force through the gate; hps-workload forget is an ordinary operator verb" {
+  run "$W/hps-tenant" acme stop web --force --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-tenant args=acme stop web --force --json"* ]]
+  run "$W/hps-tenant" acme restart web --force
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"args=acme restart web --force"* ]]
+  run "$W/hps-workload" forget old1 --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-workload args=forget old1 --dry-run"* ]]
+}

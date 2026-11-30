@@ -258,6 +258,16 @@ rename: a new file is mode 0664 with the directory's group (the shared `hps`
 group), a replaced one keeps its mode, owner and group. `--dry-run` checks
 everything and writes nothing. Exit 0 ok, 2 usage (a bad name), 3 refused.
 `show-definition` prints the stored file as it is (4 when there is none).
+
+`hps-workload forget <name> [--dry-run] [--json]` removes a stored definition that has no workload behind it (a leftover
+of a `destroy` without `--forget`, or of a define that was never created). It is refused (3) when a registry
+record exists for the name (the operator uses `destroy <name> --forget`) and when there is no definition. What a
+definition alone holds is the file and the DHCP reservations of its NICs, with the DNS names published from them;
+`forget` removes the file and releases the reservations (`hps-workload reserve` records them, `destroy --forget`
+releases them the same way). The `workload_<name>_destroyed` audit key records an earlier destroy and stays.
+It writes an event line (`forget <name> ok`), takes `--dry-run` (it lists what would go) and `--json`, and is open
+through ips-admin like `destroy`; a tenant credential cannot run it (a tenant uses `hps-tenant ... destroy
+--forget`). A forgotten definition no longer counts in `hps-workload capacity`.
 Through the operator API: `hps-workload-define` (`docs/OPERATOR.md`).
 
 ### Finding workloads, images and addresses

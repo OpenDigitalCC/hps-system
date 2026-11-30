@@ -326,6 +326,11 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 `hps-workload destroy <name> [--forget] [--dry-run] [--json] [--allow-any-pool-name]`
 : Removes the instance and keeps the definition; `--forget` removes that too.
 
+`hps-workload forget <name> [--dry-run] [--json]`
+: Removes a stored definition that has no workload behind it, and the DHCP reservations it holds. Refused (3) when
+  a record exists (use `destroy --forget`) or when there is no definition. Open through ips-admin; a tenant
+  credential cannot run it. `hps-tenant <tenant> stop|restart <workload> --force` forces the stop.
+
 `hps-workload status <name> [--vm <vm>] [--dry-run] [--json]`
 : Shows each VM's latest utilisation and its addresses.
 

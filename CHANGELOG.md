@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Tenant stop --force, hps-workload forget, refusal log level (2026-11-30)
+
+`hps-tenant <tenant> stop <workload> --force` and `restart ... --force` pass `--force` to the stop of the
+tenant's own workload (same ownership check; `--force` on any other verb is a usage error); the ips-admin gate
+and the auth hook already pass the option. `hps-workload forget <name> [--dry-run] [--json]` removes a stored
+definition that has no workload behind it and releases its DHCP reservations; it is refused when a record exists or
+there is no definition, and a tenant credential cannot run it. A refusal of a tenant's own request is logged at
+notice (hps-tenant, and the node steps `hps-workload` runs for it), a failure stays at error. See docs/TENANTS.md
+and docs/WORKLOADS.md.
+
 ## A tenant's disks are mirrored at the hypervisor (2026-11-30)
 
 The allocation of a tenant now says where the second copy of its disks goes:

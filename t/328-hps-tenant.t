@@ -75,7 +75,7 @@ sub norm { my ($t, $name) = @_; $t =~ s/\Q$name\E/<NAME>/g; return $t }
         'an unknown option'            => [ 'acme', 'list', '--all' ],
         'a hps-workload option'        => [ 'acme', 'start', 'acme-web', '--vm', 'acme-web-vm' ],
         '--dry-run'                    => [ 'acme', 'start', 'acme-web', '--dry-run' ],
-        '--force'                      => [ 'acme', 'stop', 'acme-web', '--force' ],
+        '--force on start'             => [ 'acme', 'start', 'acme-web', '--force' ],
         '--no-boot-wait'               => [ 'acme', 'start', 'acme-web', '--no-boot-wait' ],
         '--json twice'                 => [ 'acme', 'list', '--json', '--json' ],
         'a bare dash'                  => [ 'acme', 'list', '-' ],

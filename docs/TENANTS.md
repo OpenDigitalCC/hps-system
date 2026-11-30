@@ -139,8 +139,8 @@ halves.
 hps-tenant <tenant> list [--json]
 hps-tenant <tenant> status <workload> [--json]
 hps-tenant <tenant> start <workload> [--json]
-hps-tenant <tenant> stop <workload> [--json]
-hps-tenant <tenant> restart <workload> [--json]
+hps-tenant <tenant> stop <workload> [--force] [--json]
+hps-tenant <tenant> restart <workload> [--force] [--json]
 hps-tenant <tenant> create <workload> [--json]
 hps-tenant <tenant> destroy <workload> [--forget] [--json]
 hps-tenant <tenant> show-definition <workload>
@@ -170,7 +170,15 @@ says so in one line and the operator has the detail in the syslog.
 their readiness gates and record keeping, and the tenant sees one short line, never
 `hps-workload`'s node-level text. `restart` is `stop` and then `start` (the
 `hps-workload` has no restart of its own); it does not start when the stop
-failed, and the label is checked again before each step.
+failed, and the label is checked again before each step. `--force` (`stop` and `restart` only; a usage error
+(exit 2) on any other verb) gives `hps-workload stop --force` for the tenant's own workload, under the same
+ownership check: the machine is powered off when it does not shut down in its time. `restart --force` forces
+its stop half. The ips-admin gate and the auth hook pass the option as a plain token and need no change.
+
+A refusal of the tenant's own request (a definition that is refused, a verb the node refuses with exit 3) is
+logged at notice with the tenant and the workload; a failure (exit 1, a check that could not be made, a node
+call that failed) is logged at error. A tenant removes its own definition with `destroy --forget`; the operator
+removes a definition that has no workload behind it with `hps-workload forget <name>` (`docs/WORKLOADS.md`).
 
 What a tenant sees is limited to its own machines: for each VM its name, its
 recorded state and the node's state, its addresses (network and IP) and its
