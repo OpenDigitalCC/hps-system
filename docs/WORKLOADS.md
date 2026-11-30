@@ -890,7 +890,7 @@ credential reaches `hps-tenant` and `hps-tenant-define` only.
 
 `define` and `set --tenant` hold the tenant's allocation (`docs/TENANTS.md`, "The allocation"): a definition that
 carries a `tenant` with an allocation is refused (3) when it would exceed the tenant's workloads, memory, vcpus or
-disk (every leg of every disk counted, so a tenant whose disks are mirrored by the allocation's mirror host uses twice its disk size),
+disk (every leg of every disk counted, so a tenant whose disks are mirrored by the allocation's two disk hosts uses twice its disk size),
 or when a VM is on a network that is not in the allocation's list; the text
 names the figure, the limit, the use and the request. `define --replace` counts the replaced definition out. A
 tenant with no allocation is not held, and `define` says so in a note. Every `define` also refuses a definition whose

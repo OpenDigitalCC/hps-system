@@ -192,47 +192,66 @@ my @good = (@base, '--single-copy');
     is($rc, 0, 'but the operator can remove it') or diag $err;
 }
 
-#--- where the disks go: a mirror host, or single copy said outright (the second copy of every disk)
+#--- where the disks go: two disk hosts (mirrored) or one with single copy, said outright
 {
-    my ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'sch-002');
-    is($rc, 0, 'set with a mirror host exits 0') or diag $err;
-    like($out, qr/^  disks\s+mirrored: first copy on sch-001, second copy on sch-002$/m, 'set says the disks are mirrored, and across which hosts');
+    my ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-001', '--disk-host', 'sch-002');
+    is($rc, 0, 'set with two disk hosts exits 0') or diag $err;
+    like($out, qr/^  disks\s+mirrored: copies on sch-001 and sch-002$/m, 'set says the disks are mirrored, and across which hosts');
     my $rec = $reg->cluster_get_json('lab', 'tenant_allocation_mir');
-    is($rec->{mirror_host}, 'sch-002', 'the stored allocation holds the mirror host');
+    is_deeply($rec->{disk_hosts}, [ 'sch-001', 'sch-002' ], 'the stored allocation holds the disk hosts');
     ok(!exists $rec->{single_copy}, 'and no single_copy');
     is_deeply(HPS::Allocation::placement($rec), { mode => 'mirrored', hosts => [ 'sch-001', 'sch-002' ] }, 'placement: mirrored, across both hosts');
     ($rc, $out) = admin('show', 'mir', '--json');
-    my $j = decode_json($out);
-    is_deeply($j->{placement}, { mode => 'mirrored', hosts => [ 'sch-001', 'sch-002' ] }, 'show --json: the placement');
+    is_deeply(decode_json($out)->{placement}, { mode => 'mirrored', hosts => [ 'sch-001', 'sch-002' ] }, 'show --json: the placement');
     ($rc, $out) = admin('list');
-    like($out, qr/mirrored: first copy on sch-001, second copy on sch-002/, 'list: the mode');
+    like($out, qr/mirrored: copies on sch-001 and sch-002/, 'list: the mode');
 
+    # two storage hosts and a thin compute host: both copies remote
+    ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'tch-001', '--disk-host', 'sch-001', '--disk-host', 'sch-002');
+    is($rc, 0, 'a thin compute host with two storage hosts') or diag $err;
+    like($out, qr/mirrored: copies on sch-001 and sch-002/, 'mirrored');
+
+    ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-001', '--single-copy');
+    is($rc, 0, 'one disk host with --single-copy exits 0 and replaces') or diag $err;
+    like($out, qr/^  disks\s+single copy on sch-001$/m, 'set says single copy');
     ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--single-copy');
-    is($rc, 0, 'set with --single-copy exits 0 and replaces') or diag $err;
-    like($out, qr/^  disks\s+single-copy: one copy on sch-001$/m, 'set says single-copy');
+    is($rc, 0, '--single-copy alone: the one copy is on the compute host') or diag $err;
     $rec = $reg->cluster_get_json('lab', 'tenant_allocation_mir');
-    ok(!exists $rec->{mirror_host} && $rec->{single_copy} == 1, 'the replacement holds single_copy and no mirror host');
+    is_deeply($rec->{disk_hosts}, ['sch-001'], 'stored as the one disk host');
+    ok($rec->{single_copy} == 1, 'and single_copy');
     is_deeply(HPS::Allocation::placement($rec), { mode => 'single-copy', hosts => ['sch-001'] }, 'placement: single-copy');
     ($rc, $out) = admin('show', 'mir');
-    like($out, qr/disks\s+single-copy/, 'show: single-copy');
+    like($out, qr/disks\s+single copy on sch-001/, 'show: single copy');
 
     my %refused = (
-        'neither a mirror host nor --single-copy'  => [ 'set', 'mir', @base, '--host', 'sch-001' ],
-        'neither, and no host'                     => [ 'set', 'mir', @base ],
-        'both'                                     => [ 'set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'sch-002', '--single-copy' ],
-        'the mirror host equal to the compute host' => [ 'set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'sch-001' ],
-        'a mirror host without a compute host'     => [ 'set', 'mir', @base, '--mirror-host', 'sch-002' ],
-        'an unknown mirror host'                   => [ 'set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'no-such-host' ],
-        'a malformed mirror host'                  => [ 'set', 'mir', @base, '--host', 'sch-001', '--mirror-host', 'a b' ],
+        'neither disk hosts nor --single-copy'  => [ 'set', 'mir', @base, '--host', 'sch-001' ],
+        'neither, and no host'                  => [ 'set', 'mir', @base ],
+        'two disk hosts and --single-copy'      => [ 'set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-001', '--disk-host', 'sch-002', '--single-copy' ],
+        'one disk host without --single-copy'   => [ 'set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-002' ],
+        'the same disk host twice'              => [ 'set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-002', '--disk-host', 'sch-002' ],
+        'the same host by MAC'                  => [ 'set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-002', '--disk-host', $TenantFixture::MAC2 ],
+        'three disk hosts'                      => [ 'set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'a1', '--disk-host', 'a2', '--disk-host', 'a3' ],
+        'disk hosts without a compute host'     => [ 'set', 'mir', @base, '--disk-host', 'sch-001', '--disk-host', 'sch-002' ],
+        'an unknown disk host'                  => [ 'set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-001', '--disk-host', 'no-such-host' ],
+        'a malformed disk host'                 => [ 'set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-001', '--disk-host', 'a b' ],
+        'a single copy on a thin compute host'  => [ 'set', 'mir', @base, '--host', 'tch-001', '--single-copy' ],
+        'a single remote copy on a thin host'   => [ 'set', 'mir', @base, '--host', 'tch-001', '--disk-host', 'sch-001', '--single-copy' ],
+        'a thin disk host (no pool)'            => [ 'set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-001', '--disk-host', 'tch-001' ],
     );
     my %why = (
-        'neither a mirror host nor --single-copy'  => qr/say where the second copy .* \(a mirror host\) or .* \(single copy\)/,
-        'neither, and no host'                     => qr/say where the second copy/,
-        'both'                                     => qr/not both/,
-        'the mirror host equal to the compute host' => qr/must differ from the compute host/,
-        'a mirror host without a compute host'     => qr/needs the compute host/,
-        'an unknown mirror host'                   => qr/not a host in the registry/,
-        'a malformed mirror host'                  => qr/mirror host must be a host name or MAC/,
+        'neither disk hosts nor --single-copy'  => qr/say where the copies of the disks go \(two disk hosts to mirror\) or that there is one copy \(single copy\)/,
+        'neither, and no host'                  => qr/say where the copies/,
+        'two disk hosts and --single-copy'      => qr/two disk hosts are a mirror/,
+        'one disk host without --single-copy'   => qr/one disk host is a single copy: say so with single copy/,
+        'the same disk host twice'              => qr/is given twice/,
+        'the same host by MAC'                  => qr/are the same host/,
+        'three disk hosts'                      => qr/one or two storage hosts/,
+        'disk hosts without a compute host'     => qr/need the compute host/,
+        'an unknown disk host'                  => qr/not a host in the registry/,
+        'a malformed disk host'                 => qr/disk host must be a host name or MAC/,
+        'a single copy on a thin compute host'  => qr/compute host 'tch-001' has no storage pool of its own \(a thin compute host holds no copy\)/,
+        'a single remote copy on a thin host'   => qr/a single copy cannot be a remote leg \(.*a disk with one leg needs a local \{host,pool\} leg\)/,
+        'a thin disk host (no pool)'            => qr/has no storage pool/,
     );
     for my $what (sort keys %refused) {
         ($rc, $out, $err) = admin(@{ $refused{$what} });
@@ -240,16 +259,22 @@ my @good = (@base, '--single-copy');
         like($err, $why{$what}, "set with $what: says why");
     }
     $rec = $reg->cluster_get_json('lab', 'tenant_allocation_mir');
-    ok($rec->{single_copy} == 1 && !exists $rec->{mirror_host}, 'no refusal changed the stored allocation');
-    for my $opt ('--mirror-host', '--single-copy') {
-        ($rc) = admin('show', 'mir', $opt, ($opt eq '--mirror-host' ? 'sch-002' : ()));
-        is($rc, 2, "show with $opt: usage");
+    ok($rec->{single_copy} == 1 && @{ $rec->{disk_hosts} } == 1, 'no refusal changed the stored allocation');
+    for my $opt (['--disk-host', 'sch-002'], ['--single-copy']) {
+        ($rc) = admin('show', 'mir', @$opt);
+        is($rc, 2, "show with $opt->[0]: usage");
     }
 
-    # the same machine named by its MAC is the same host
-    ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--mirror-host', $StorageFixture::MAC);
-    is($rc, 3, 'the compute host named by its MAC is still the compute host') or diag $err;
-    like($err, qr/is the compute host/, 'with the reason');
+    # a host with no pool recorded cannot hold a copy
+    $reg->host_unset($TenantFixture::MAC2, 'storage_pool');
+    ($rc, $out, $err) = admin('set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-001', '--disk-host', 'sch-002');
+    is($rc, 3, 'a disk host with neither storage_pool nor storage_state: refused');
+    like($err, qr/no storage pool recorded \(neither storage_pool nor storage_state\)/, 'with what is checked');
+    $reg->host_set($TenantFixture::MAC2, 'storage_state', 'up');
+    ($rc) = admin('set', 'mir', @base, '--host', 'sch-001', '--disk-host', 'sch-001', '--disk-host', 'sch-002');
+    is($rc, 0, 'storage_state alone is a pool recorded');
+    $reg->host_unset($TenantFixture::MAC2, 'storage_state');
+    $reg->host_set($TenantFixture::MAC2, 'storage_pool', 'lab');
 
     # an allocation stored before the choice existed is read as it is: neither answer
     $reg->cluster_set('lab', 'tenant_allocation_old', { mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 3, nets => ['mgmt'], host => 'sch-001' });
@@ -259,9 +284,9 @@ my @good = (@base, '--single-copy');
     like($out, qr/disks\s+NOT CHOSEN/, 'show says it is not chosen');
     ($rc, $out) = admin('show', 'old', '--json');
     is(decode_json($out)->{placement}{mode}, 'unchosen', 'show --json: unchosen');
-    my $e = eval { HPS::Allocation::normalise({ mem_mib => 1024, vcpus => 2, disk_gib => 10, workloads => 1, nets => ['mgmt'], host => 'sch-001', single_copy => 1, mirror_host => 'sch-002' }); 1 } ? undef : $@;
-    like($e && $e->message, qr/not both/, 'the module refuses both as well');
-    $reg->cluster_set('lab', 'tenant_allocation_both', { mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 3, nets => ['mgmt'], host => 'sch-001', single_copy => 1, mirror_host => 'sch-002' });
+    my $e = eval { HPS::Allocation::normalise({ mem_mib => 1024, vcpus => 2, disk_gib => 10, workloads => 1, nets => ['mgmt'], host => 'sch-001', single_copy => 1, disk_hosts => [ 'sch-001', 'sch-002' ] }); 1 } ? undef : $@;
+    like($e && $e->message, qr/two disk hosts are a mirror/, 'the module refuses both as well');
+    $reg->cluster_set('lab', 'tenant_allocation_both', { mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 3, nets => ['mgmt'], host => 'sch-001', single_copy => 1, disk_hosts => [ 'sch-001', 'sch-002' ] });
     $e = eval { HPS::Allocation::get($reg, 'lab', 'both'); 1 } ? undef : $@;
     like($e && $e->message, qr/not readable/, 'a stored allocation that holds both is not readable');
     admin('unset', $_) for qw(mir old both);

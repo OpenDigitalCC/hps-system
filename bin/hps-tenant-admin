@@ -4,7 +4,7 @@
 # it: the auth hook lets a tenant credential run hps-tenant and hps-tenant-define only.
 #
 #   set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H]
-#                (--mirror-host H2 | --single-copy)
+#                (--disk-host A --disk-host B | --disk-host A --single-copy | --single-copy)
 #   show <tenant> [--json]
 #   list [--json]
 #   unset <tenant>
@@ -33,16 +33,18 @@ sub usage {
     print STDERR "hps-tenant-admin: $msg\n" if $msg;
     print STDERR <<'USAGE';
 Usage:
-  hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H] (--mirror-host H2 | --single-copy) [--json]
+  hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
   hps-tenant-admin show <tenant> [--json]
   hps-tenant-admin list [--json]
   hps-tenant-admin unset <tenant>
 The allocation of a tenant: memory (MiB), virtual CPUs, disk (GiB, every leg of every disk counted),
 workloads, the layout networks it may attach to (--net, at least one) and, for the workloads it
 defines itself through its credential, the compute host they go to (--host) and where their disks
-are kept: --mirror-host H2 gives every disk a second copy on storage host H2 (the guest sees one
-ordinary disk, already mirrored at the hypervisor; needs --host, and H2 must differ from it), or
---single-copy says there is one copy only. One of the two is required, never both. set replaces
+are kept: two --disk-host options give every disk two copies, one on each (the guest sees one
+ordinary disk, already mirrored at the hypervisor; needs --host). A disk host that is the compute host
+holds its copy as a local zvol and needs a pool of its own; any other gets a zvol HPS makes at create.
+One --disk-host is one copy only and needs --single-copy; --single-copy alone puts the one copy on the
+compute host. A thin compute host (no pool) cannot hold a copy: name storage hosts. set replaces
 the whole allocation. unset is refused while the tenant owns a workload (destroy --forget them, or
 give them another tenant). A tenant without an allocation cannot define through its credential;
 an operator's define for it is not held.
@@ -86,9 +88,9 @@ sub view {
 sub placement_text {
     my ($a) = @_;
     my $p = HPS::Allocation::placement($a);
-    return "mirrored: first copy on $a->{host}, second copy on $a->{mirror_host}" if $p->{mode} eq 'mirrored';
-    return 'single-copy: one copy on ' . ($a->{host} // 'the compute host') if $p->{mode} eq 'single-copy';
-    return 'NOT CHOSEN: a tenant cannot define through its credential until the operator runs set with --mirror-host or --single-copy';
+    return 'mirrored: copies on ' . join(' and ', @{ $p->{hosts} }) if $p->{mode} eq 'mirrored';
+    return 'single copy on ' . (@{ $p->{hosts} } ? $p->{hosts}[0] : 'the compute host') if $p->{mode} eq 'single-copy';
+    return 'NOT CHOSEN: a tenant cannot define through its credential until the operator runs set with two --disk-host options, or --single-copy';
 }
 
 sub render_one {
@@ -108,14 +110,14 @@ sub render_one {
 
 sub main {
     my @argv = @_;
-    my ($mem, $vcpus, $disk, $workloads, $host, $mirror, $single, $json, @nets);
+    my ($mem, $vcpus, $disk, $workloads, $host, $single, $json, @nets, @dhosts);
     my $ok = GetOptionsFromArray(\@argv, 'mem-mib=s' => \$mem, 'vcpus=s' => \$vcpus, 'disk-gib=s' => \$disk,
         'workloads=s' => \$workloads, 'net=s' => \@nets, 'host=s' => \$host,
-        'mirror-host=s' => \$mirror, 'single-copy' => \$single, 'json' => \$json);
+        'disk-host=s' => \@dhosts, 'single-copy' => \$single, 'json' => \$json);
     return usage() unless $ok;
     my $verb = shift @argv // return usage('a verb is needed: set, show, list or unset');
-    my $named = grep { defined $_ } ($mem, $vcpus, $disk, $workloads, $host, $mirror, $single);
-    return usage('--mem-mib, --vcpus, --disk-gib, --workloads, --net, --host, --mirror-host and --single-copy are only for set') if $verb ne 'set' && ($named || @nets);
+    my $named = grep { defined $_ } ($mem, $vcpus, $disk, $workloads, $host, $single);
+    return usage('--mem-mib, --vcpus, --disk-gib, --workloads, --net, --host, --disk-host and --single-copy are only for set') if $verb ne 'set' && ($named || @nets || @dhosts);
     return usage('--json is only for set, show and list') if $json && $verb eq 'unset';
     my $tenant;
     if ($verb eq 'list') { return usage('list takes no tenant') if @argv }
@@ -135,24 +137,22 @@ sub main {
             return usage('set needs at least one --net') unless @nets;
             my $a = HPS::Allocation::normalise({ mem_mib => $mem, vcpus => $vcpus, disk_gib => $disk, workloads => $workloads,
                 nets => \@nets, (defined $host ? (host => $host) : ()),
-                (defined $mirror ? (mirror_host => $mirror) : ()), ($single ? (single_copy => 1) : ()) },
+                (@dhosts ? (disk_hosts => [@dhosts]) : ()), ($single ? (single_copy => 1) : ()) },
                 layout => $wl->layout, require_choice => 1);
             if (defined $a->{host}) {
                 my $mac = eval { $wl->_mac($a->{host}) };
                 die HPS::Keysafe::Error->new('refused', "host '$a->{host}' is not a host in the registry") unless defined $mac;
             }
-            if (defined $a->{mirror_host}) {
-                # The rules define applies to an operator's two-leg disk, and the host being registered with a pool.
-                my $pool = eval { $wl->_st($a->{host})->pool };
-                die HPS::Keysafe::Error->new('refused', "host '$a->{host}' has no storage pool for the first copy") unless defined $pool;
-                my $why = HPS::Workload::Tenant::check_mirror($wl, $a->{host}, $pool, $a->{mirror_host});
-                die HPS::Keysafe::Error->new('refused', "mirror host '$a->{mirror_host}' cannot take the second copy: $why") if defined $why;
+            if (defined $a->{disk_hosts}) {
+                # The rules define applies to an operator's disk of those legs, and every host registered with a pool.
+                my $why = HPS::Workload::Tenant::check_placement($wl, $a);
+                die HPS::Keysafe::Error->new('refused', "the disk hosts cannot take a tenant's disks: $why") if defined $why;
             }
             my $was = HPS::Allocation::get($reg, $cluster, $tenant);
             my $rec = HPS::Allocation::set($reg, $cluster, $tenant, $a, at => $reg->timestamp, by => $wl->{by});
             quiet_logger('notice', "set allocation of tenant $tenant by $wl->{by}: $a->{workloads} workloads, $a->{mem_mib} MiB, $a->{vcpus} vcpus, $a->{disk_gib} GiB, networks "
                 . join(',', @{ $a->{nets} }) . (defined $a->{host} ? ", host $a->{host}" : '')
-                . (defined $a->{mirror_host} ? ", mirrored on $a->{mirror_host}" : ', single copy'));
+                . (defined $a->{disk_hosts} ? ', ' . HPS::Allocation::placement($a)->{mode} . ' on ' . join(',', @{ $a->{disk_hosts} }) : ', single copy'));
             my $v = view($wl, $tenant, $rec, HPS::Capacity::definitions($wl));
             if ($json) { emit_json($v) }
             else {

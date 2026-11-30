@@ -76,24 +76,14 @@ sub prepare ($wl, $tenant, $name, $text) {
         or _refuse("tenant $tenant has no allocation: the HPS operator sets one before a tenant defines a workload");
     _refuse("the allocation of tenant $tenant names no compute host: the HPS operator sets one") unless defined $alloc->{host};
     my $mode = HPS::Allocation::placement($alloc)->{mode};
-    _refuse("the allocation of tenant $tenant does not say whether disks are mirrored: the HPS operator sets a mirror host or single copy on it")
+    _refuse("the allocation of tenant $tenant does not say where the disks go: the HPS operator sets two disk hosts (mirrored) or one disk host with single copy on it")
         if $mode eq 'unchosen';
-    my ($host, $pool);
-    {
-        my $st = eval { $wl->_st($alloc->{host}) };
-        _fail_placement() unless $st;
-        $host = $alloc->{host};
-        $pool = eval { $st->pool };
-        _fail_placement() unless defined $pool;
-    }
-    my $mirror = $mode eq 'mirrored' ? $alloc->{mirror_host} : undef;
-    if (defined $mirror) {
-        # The second leg is checked again as the operator's two-leg disk is: the host may have changed since set.
-        my $why = check_mirror($wl, $host, $pool, $mirror);
-        if (defined $why) {
-            $wl->_log('err', "tenant $tenant: the mirror host of its allocation cannot take a leg: $why");
-            _fail_placement();
-        }
+    _fail_placement() unless eval { $wl->_st($alloc->{host}); 1 };
+    # The copies are checked again as the operator's disk of those legs is: a host may have changed since set.
+    my $why = check_placement($wl, $alloc);
+    if (defined $why) {
+        $wl->_log('err', "tenant $tenant: the disk hosts of its allocation cannot take its disks: $why");
+        _fail_placement();
     }
 
     my $i = 0;
@@ -110,10 +100,11 @@ sub prepare ($wl, $tenant, $name, $text) {
         for my $d (@{ $vm->{disks} }) {
             _refuse("$w.disks[$j] must be an object") unless ref $d eq 'HASH';
             _only("$w.disks[$j]", $d, \%DSK);
-            $d->{legs} = [ { host => $host, pool => $pool } ];
-            push @{ $d->{legs} }, mirror_leg($wl, $mirror, $name, $vm->{name}, $d->{name}) if defined $mirror;
+            $d->{legs} = legs_for($wl, $alloc, $name, $vm->{name}, $d->{name});
             $j++;
         }
+        # A thin compute host holds no copy itself (both legs are remote): the VM then names its compute host.
+        $vm->{compute_host} = $alloc->{host} unless grep { exists $_->{pool} } map { @{ $_->{legs} } } @{ $vm->{disks} };
         _refuse("$w.nets must be a non-empty list") unless ref $vm->{nets} eq 'ARRAY' && @{ $vm->{nets} };
         my $k = 0;
         for my $e (@{ $vm->{nets} }) {
@@ -131,40 +122,69 @@ sub prepare ($wl, $tenant, $name, $text) {
     return JSON::PP->new->utf8->canonical->pretty->encode($raw);
 }
 
-# mirror_leg($wl, $mirror_host, $workload, $vm, $disk): the second leg of a disk, in the form an
-# operator writes: {host, iqn}, the iSCSI target the mirror host exports for this disk, named by
-# the house rule iqn.2026-11.hps.<cluster>:<host>:<workload>-<vm>-<disk>. The portal is left out:
-# create resolves it from the host's export, else its address in the registry. managed => true marks the
-# leg as HPS's own: create makes its zvol and export on the mirror host and destroy removes them. Only
-# this function writes the mark; a tenant's definition may carry no legs.
-sub mirror_leg ($wl, $mirror, $workload, $vm, $disk) {
+# legs_for($wl, $alloc, $workload, $vm, $disk): the legs of one disk, in the form an operator writes them: for
+# each disk host of the allocation, in order with a local one first, either {host, pool} (the disk host is the
+# compute host: a local zvol in its pool) or {host, iqn, managed => true}: a remote leg, the iSCSI target the disk
+# host exports for this disk, named iqn.2026-11.hps.<cluster>:<host>:<workload>-<vm>-<disk>. The portal is left
+# out: create resolves it from the host's export, else its address in the registry. managed marks the leg as
+# HPS's own: create makes its zvol and export on the disk host and destroy removes them. Only this function writes
+# the mark; a tenant's definition may carry no legs.
+sub legs_for ($wl, $alloc, $workload, $vm, $disk) {
     my $clean = sub ($s) { my $v = defined $s && !ref $s ? lc "$s" : ''; $v =~ s/[^a-z0-9-]/-/g; return $v };
     my $cluster = $clean->($wl->_cluster);
-    return { host => $mirror, iqn => "iqn.2026-11.hps.$cluster:$mirror:" . join('-', map { $clean->($_) } $workload, $vm, $disk),
-        managed => JSON::PP::true };
+    my $cmac = eval { $wl->_mac($alloc->{host}) };
+    my (@local, @remote);
+    for my $h (@{ $alloc->{disk_hosts} // [] }) {
+        my $mac = eval { $wl->_mac($h) };
+        if ($h eq $alloc->{host} || (defined $mac && defined $cmac && $mac eq $cmac)) {
+            push @local, { host => $alloc->{host}, pool => scalar $wl->_st($alloc->{host})->pool };
+        }
+        else {
+            push @remote, { host => $h, iqn => "iqn.2026-11.hps.$cluster:$h:" . join('-', map { $clean->($_) } $workload, $vm, $disk),
+                managed => JSON::PP::true };
+        }
+    }
+    return [ @local, @remote ];
 }
 
-# check_mirror($wl, $compute, $pool, $mirror): undef when the mirror host can hold the second leg of a
-# disk of a guest on the compute host, else the reason. The leg rules are the ones define applies to an
-# operator's two-leg disk (HPS::Workload::validate: a local {host,pool} leg and a remote {host,iqn}
-# leg, never two local legs); on top of them the host must be in the registry (create resolves the
-# leg's portal from the registry, and refuses a leg host that is not in it), and must not be the compute host
-# (define itself would take two legs on one host; the copy would protect nothing).
-sub check_mirror ($wl, $compute, $pool, $mirror) {
-    return "the mirror host '$mirror' is the compute host: a second copy on the same host protects nothing" if $mirror eq $compute;
-    my $probe = { name => 'probe', project => 'probe', vms => [ { name => 'probe', memory_mib => 1024, vcpus => 1,
-        image => 'probe', nets => ['probe'], disks => [ { name => 'probe', size => '1G',
-            legs => [ { host => $compute, pool => $pool }, mirror_leg($wl, $mirror, 'probe', 'probe', 'probe') ] } ] } ] };
-    eval { HPS::Workload::validate($probe); 1 } or return 'the two legs are not accepted: ' . _why($@);
-    my $mac = eval { $wl->_mac($mirror) };
-    return "host '$mirror' is not a host in the registry" unless defined $mac;
-    my $cmac = eval { $wl->_mac($compute) };
-    return "the mirror host '$mirror' is the compute host: a second copy on the same host protects nothing" if defined $cmac && $cmac eq $mac;
-    # The pool the zvol goes in is the one the host's storage role uses (host key storage_pool, else the cluster
-    # name, as on the compute side). A host with no storage_pool and no storage_state has no pool made by HPS.
+# check_placement($wl, $alloc): undef when the allocation's compute host and disk hosts can hold a tenant's
+# disk, else the reason. The leg rules are the ones define applies to an operator's disk
+# (HPS::Workload::validate on a probe definition with the legs legs_for gives: one or two legs, at most one
+# local, one leg only when it is local); on top of them every host must be in the registry (create resolves
+# a remote leg's portal from it), the two disk hosts must be two hosts (by MAC too), and every disk host
+# must have a pool recorded (host key storage_pool or storage_state: the pool the zvol goes in is
+# storage_pool, else the cluster name, as on the compute side). A thin compute host has no pool of its own.
+sub check_placement ($wl, $alloc) {
+    my @h = @{ $alloc->{disk_hosts} // [] };
+    return 'the allocation has no disk host' unless @h && defined $alloc->{host};
     my $reg = $wl->{registry};
-    return "host '$mirror' has no storage pool recorded (neither storage_pool nor storage_state): give it one with hps-storage first"
-        unless $reg->host_exists($mac, 'storage_pool') || $reg->host_exists($mac, 'storage_state');
+    my %mac;
+    for my $h ($alloc->{host}, @h) {
+        my $m = eval { $wl->_mac($h) };
+        return "host '$h' is not a host in the registry" unless defined $m;
+        $mac{$h} = $m;
+    }
+    my %seen;
+    for my $h (@h) {
+        return "the disk hosts '$h' and another are the same host: the two copies of a disk must be on two hosts" if $seen{ $mac{$h} }++;
+    }
+    for my $h (@h) {
+        next if $reg->host_exists($mac{$h}, 'storage_pool') || $reg->host_exists($mac{$h}, 'storage_state');
+        return "the compute host '$h' has no storage pool of its own (a thin compute host holds no copy): name storage hosts as the disk hosts"
+            if $mac{$h} eq $mac{ $alloc->{host} };
+        return "host '$h' has no storage pool recorded (neither storage_pool nor storage_state): give it one with hps-storage first";
+    }
+    my $legs = legs_for($wl, $alloc, 'probe', 'probe', 'probe');
+    my $has_local = grep { exists $_->{pool} } @$legs;
+    my $probe = { name => 'probe', project => 'probe', vms => [ { name => 'probe', memory_mib => 1024, vcpus => 1,
+        image => 'probe', nets => ['probe'], disks => [ { name => 'probe', size => '1G', legs => $legs } ],
+        ($has_local ? () : (compute_host => $alloc->{host})) } ] };
+    unless (eval { HPS::Workload::validate($probe); 1 }) {
+        my $why = _why($@);
+        return "a single copy cannot be a remote leg ($why): a single copy goes on the compute host itself, which must have a pool; or name two disk hosts to mirror"
+            if @$legs == 1 && !$has_local;
+        return "the legs are not accepted: $why";
+    }
     return;
 }
 

@@ -88,8 +88,8 @@ Containers
 | `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, and `define` (the definition as the run's input, through `hps-tenant-define`) |
 | Allocation per tenant | Built: `hps-tenant-admin set|show|list|unset`, the cluster key `tenant_allocation_<tenant>`, held at `define` and at `set --tenant` |
 | Cluster capacity report | Built: `hps-workload capacity [--json]`, per compute host, per storage pool and per tenant |
-| Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the compute host the allocation names, each with a second leg on the allocation's mirror host, or one leg when the operator chose single copy |
-| The second leg of a mirrored disk | Built: `create` makes the zvol on the mirror host and exports it to the compute host, `destroy` removes both; no operator step |
+| Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the disk hosts the allocation names: two copies (a local leg on a disk host that is the compute host, a remote leg on any other) or one when the operator chose single copy |
+| The remote legs of a mirrored disk | Built: `create` makes the zvol on each remote disk host and exports it to the compute host, `destroy` removes both; no operator step |
 | Segment verbs | Not built. A VXLAN network is added by changing the cluster's network layout |
 | A scheduler | Not built. A tenant's workloads go to the one compute host its allocation names |
 
@@ -196,18 +196,18 @@ operator with `hps-tenant-admin` (an operator's tool; no tenant credential can r
 it):
 
 ```
-hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H] (--mirror-host H2 | --single-copy) [--json]
+hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
 hps-tenant-admin show <tenant> [--json]
 hps-tenant-admin list [--json]
 hps-tenant-admin unset <tenant>
 ```
 
 It is the cluster key `tenant_allocation_<tenant>`, plain JSON (`docs/REGISTRY-KEYS.md`):
-`mem_mib`, `vcpus`, `disk_gib`, `workloads`, `nets`, `host` (optional), `mirror_host` or
+`mem_mib`, `vcpus`, `disk_gib`, `workloads`, `nets`, `host` (optional), `disk_hosts` and
 `single_copy` (optional, see "Placement"), `set_at`, `set_by`. `set` replaces the whole allocation and needs every figure and at least
 one `--net`; the nets must be in the cluster's `network_layout` and not a fabric
 (emulated switch) network. `--host` must be a host the registry knows. `set` also needs
-one of `--mirror-host` and `--single-copy`, and refuses both given and neither given
+two `--disk-host` options or `--single-copy` (with at most one `--disk-host`), and refuses any other combination
 ("Placement"). `unset` is
 refused (exit 3) while the tenant owns a workload, by a stored definition or a
 record. A stored allocation that is not well formed is never read as "no
@@ -327,63 +327,71 @@ an allocation.
 
 A disk-boot VM's definition needs the host of its disk legs (or `compute_host`): the
 definition has no other place to say where a VM goes, and there is no scheduler. The
-smallest rule: the allocation names the compute host (`--host`), set by the operator,
-and the tool places the local leg of each of the tenant's disks as a zvol on that host, in the
-host's pool (`storage_pool`, else the cluster name). A tenant never names a host or a
-pool. An allocation with no `host` cannot be used to define through the credential (the
-text says so).
+smallest rule: the allocation names the compute host (`--host`), set by the operator, and the
+disk hosts (`--disk-host`), and the tool writes each of the tenant's disks with the legs they give.
+A tenant never names a host, a pool or a leg. An allocation with no `host` cannot be used to
+define through the credential (the text says so).
 
 The mirror is at the hypervisor, so HPS gives the tenant's machine a disk that is already
 mirrored: the tenant does not ask for a mirror and does not build one, and the guest sees one
-ordinary disk. The operator says where the second copy goes, once, on the allocation:
+ordinary disk. The operator says where the copies go, once, on the allocation:
 
-- `--mirror-host H2` gives every disk of the tenant's workloads two legs: the local leg on
-  the compute host and a remote leg on storage host `H2`, written as an operator would write them
-  (`{"host": "<compute>", "pool": "<pool>"}` and `{"host": "H2", "iqn": "iqn.2026-11.hps.<cluster>:H2:<workload>-<vm>-<disk>", "managed": true}`;
-  `create` builds the mirror from them as it does for an operator's two-leg disk).
-  `H2` needs `--host`, must be a host the registry knows, and must differ from it (by name or
-  MAC). It must have a pool recorded (host key `storage_pool` or `storage_state`; the pool is
-  `storage_pool`, else the cluster name, as on the compute host), or `set` refuses. The two legs are checked by the rules `define` applies to an operator's two-leg disk
-  (one local leg and one remote leg, never two local legs); `define` alone would accept both legs on one
-  host, and `set` refuses it, since a second copy on the compute host protects nothing.
-- `--single-copy` says the operator chose one copy: each disk has the one local leg.
-- `set` with neither, or with both, is refused (3). An allocation stored before the choice
-  existed has neither: it is neither mirrored nor single-copy, `show` and `capacity` say `NOT
-  CHOSEN`, and a tenant define under it is refused with a text that tells the operator to set
-  a mirror host or single copy. Nothing reads it as either. An operator's own `define` for the
+- Two `--disk-host` options, `--disk-host A --disk-host B`, mirror every disk of the tenant's workloads across
+  the two hosts. One `--disk-host` is one copy and needs `--single-copy`; `--single-copy` alone puts the one
+  copy on the compute host. Two disk hosts with `--single-copy`, a disk host given twice (by name or MAC),
+  more than two, and disk hosts without `--host` are refused, and so is `set` with neither disk hosts nor
+  `--single-copy` (all exit 3).
+- A disk host that is the compute host holds its copy as a local zvol in its pool
+  (`{"host": "<compute>", "pool": "<pool>"}`); any other gets a remote leg, written as an operator writes
+  one (`{"host": "A", "iqn": "iqn.2026-11.hps.<cluster>:A:<workload>-<vm>-<disk>", "managed": true}`),
+  and the VM then names its compute host (`compute_host`) when no leg is local. So a converged host
+  (SCH and TCH in one) with one other disk host has a local leg and one remote leg; the standard thin compute host
+  (TYPE TCH, no pool, images cached in RAM) with two storage hosts has two remote legs.
+- The legs are checked by the rules `define` applies to an operator's disk: `HPS::Workload::validate` runs on
+  a probe definition with them (one or two legs, at most one local, a single leg only when it is local). A single
+  copy as a remote leg is therefore refused, with that reason: a single copy goes on the compute host itself. On top of that every
+  host must be in the registry, every disk host must have a pool recorded (host key `storage_pool` or
+  `storage_state`; the pool is `storage_pool`, else the cluster name, as on the compute side), or `set` refuses
+  with the host named; a thin compute host named as a disk host is refused for that reason, since it holds
+  no copy. The check is made again at each tenant define, which fails with the one generic line if the hosts
+  have since changed, and the operator has the detail in the log.
+- An allocation stored before the choice existed has neither: it is neither mirrored nor single-copy, `show`
+  and `capacity` say `NOT CHOSEN`, and a tenant define under it is refused with a text that tells the operator to
+  set two disk hosts or one with single copy. Nothing reads it as either. An operator's own `define` for the
   tenant is not affected.
 
 Disk use counts every leg at full size, so a mirrored tenant's disk use is twice its disk
-size; a refusal for the disk figure states the limit, what is in use and what is requested
+size, each leg on its own host's pool; a refusal for the disk figure states the limit, what is in use and what is requested
 on that same count (`tenant acme: disk would exceed the allocation: limit 50 GiB, in use 50 GiB,
 requested 2 GiB` for one 1G mirrored disk). `hps-tenant-admin show` and `list` and `hps-workload
 capacity` (text and `--json`) state per tenant `mirrored` (with both hosts, for the operator's
-view only), `single-copy` or `NOT CHOSEN`. `hps-tenant` shows a tenant none of it.
+view only), `single copy` or `NOT CHOSEN`. `hps-tenant` shows a tenant none of it.
 
-`create` makes the second leg; no operator step is needed. For each leg marked `managed` (the
+`create` makes each remote leg; no operator step is needed. For each leg marked `managed` (the
 mark `prepare` writes; a tenant cannot, since its definition may carry no legs), before the mirror and
-the VM, it runs on `H2`, through `HPS::Storage` (the code behind `hps-storage <host> zvol-create` and
+the VM, it runs on that disk host, through `HPS::Storage` (the code behind `hps-storage <host> zvol-create` and
 `export`): `storage-zvol-create` of `<pool>/enc/vm/<workload>-<vm>-<disk>` at the disk's size, then
-`iscsi-export` of it under the leg's iqn to the compute host's initiator only, on `H2`'s address. A
+`iscsi-export` of it under the leg's iqn to the compute host's initiator only, on the disk host's address. With two
+remote legs that is four steps, zvol and export on the first host and then on the second, before `mirror-create`
+(which then takes two `iscsi:` legs, as for an operator's two-remote-leg disk). A
 remote leg without the mark is the operator's own and `create` leaves it alone, as before.
 
 - A create that is resumed (`hps-workload create --resume`) skips the steps it recorded as done and
   repeats the rest; both node scripts change nothing for a zvol of the same size or an export that is
   already there. A zvol of another size is refused by the node (exit 3), and an iqn already exported
   to another initiator or for another zvol is refused before any call; neither is adopted.
-- If the leg cannot be made, `create` fails before the VM is defined and the tenant is told the one
+- If a leg cannot be made, `create` fails before the VM is defined and the tenant is told the one
   generic line (`create failed; the HPS operator has the detail`); the detail is in the log.
   What was made stays recorded in the workload record (state `creating`).
   The operator's retry is `hps-workload create <name> --resume`, which carries on from the failed
   step. The tenant's retry is `destroy` then `create`: `destroy` removes the zvol and the export
-  of a leg only as far as the create reached (it never unexports a leg whose export was not
+  of each leg only as far as the create reached (it never unexports a leg whose export was not
   tried), and the node's `unexport` and `zvol-destroy` do nothing for what is absent.
-- `destroy` removes, on `H2`, the export (`iscsi-unexport`) and then the zvol (`storage-zvol-destroy`)
+- `destroy` removes, on each disk host, the export (`iscsi-unexport`) and then the zvol (`storage-zvol-destroy`)
   of every remote leg it knows, as it did before; for a managed leg the zvol is known from
   the record `create` wrote, so it is removed even when the export was never made. An operator's
   unmarked remote leg keeps the old behaviour: the export is removed, and the zvol only when the
   host's export list names it.
-- The pool of `H2` counts the leg as committed (`hps-workload capacity`).
 
 `--replace` of a tenant definition writes the new definition with the allocation's placement
 as it is now. A workload that has been created is not replaced at all (`define --replace` is
@@ -406,7 +414,7 @@ definition that was never created `destroy --forget` removes it.
 On the IPS, as root:
 
 ```
-hps-tenant-admin set acme --mem-mib 8192 --vcpus 8 --disk-gib 200 --workloads 4 --net mgmt --host sch-001 --mirror-host sch-002
+hps-tenant-admin set acme --mem-mib 8192 --vcpus 8 --disk-gib 200 --workloads 4 --net mgmt --host tch-001 --disk-host sch-001 --disk-host sch-002
 hps-workload set web-1 --tenant acme
 hps-operator issue acme-agent --tenant acme > acme-agent.cred
 ```

@@ -425,7 +425,7 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
 
 #--- disks already mirrored at the hypervisor: the allocation names the mirror host, prepare writes two legs
 {
-    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', disk_hosts => ['sch-001', 'sch-002']);
     reset_calls();
     my ($rc, $out, $err) = tdefine('mirt', 'mir1', TenantFixture::tdef('mir1', disk => '10G'));
     is($rc, 0, 'a mirrored tenant defines') or diag $err;
@@ -465,7 +465,7 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     ($rc, $out, $err) = tenant('mirt', 'destroy', 'mir1', '--forget');
     is($rc, 0, 'destroy --forget') or diag $err;
     ok((grep { /iscsi-unexport/ } TenantFixture::calls($tmp)), 'destroy asked the node to remove the export');
-    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', disk_hosts => ['sch-001', 'sch-002']);
     tdefine('mirt', 'mir1', TenantFixture::tdef('mir1', disk => '10G'));
     {
         local $ENV{FAKE_NODE_EXIT} = 1;
@@ -495,7 +495,7 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     ok(!stored('mir3'), 'nothing written');
 
     # the disk figure doubles: 100 GiB allows five 10G disks of two legs, not six
-    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 50, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 50, workloads => 5, nets => ['mgmt'], host => 'sch-001', disk_hosts => ['sch-001', 'sch-002']);
     # mir1 (20) and mir2 (30) are in use: 50 of 50
     ($rc, $out, $err) = tdefine('mirt', 'mir4', TenantFixture::tdef('mir4', disk => '1G', mem => 256));
     is($rc, 3, 'a mirrored disk over the allocation: refused') or diag $err;
@@ -518,7 +518,7 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     reset_calls();
     my ($rc, $out, $err) = tdefine('oldt', 'old1', TenantFixture::tdef('old1'));
     is($rc, 3, 'a tenant define under an allocation with no choice: refused (3)');
-    is($err, "hps-tenant: define old1: the allocation of tenant oldt does not say whether disks are mirrored: the HPS operator sets a mirror host or single copy on it\n",
+    is($err, "hps-tenant: define old1: the allocation of tenant oldt does not say where the disks go: the HPS operator sets two disk hosts (mirrored) or one disk host with single copy on it\n",
         'the reason tells the operator what to set');
     ok(!HPS::Log::is_secret($err), 'not withheld by hps-log');
     unlike($err, qr/sch-00/, 'and names no host');
@@ -539,7 +539,7 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     my ($rc, $out, $err) = tdefine('repl', 'rp1', TenantFixture::tdef('rp1'));
     is($rc, 0, 'defined under single copy') or diag $err;
     is(scalar(@{ def_of('rp1')->{vms}[0]{disks}[0]{legs} }), 1, 'one leg');
-    TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', disk_hosts => ['sch-001', 'sch-002']);
     ($rc, $out, $err) = tdefine('repl', 'rp1', TenantFixture::tdef('rp1'), '--replace');
     is($rc, 0, '--replace after the allocation was changed to mirrored') or diag $err;
     is_deeply([ map { $_->{host} } @{ def_of('rp1')->{vms}[0]{disks}[0]{legs} } ], [ 'sch-001', 'sch-002' ], 'the new definition has the current placement: two legs');
@@ -549,7 +549,7 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     is($rc, 0, 'a second workload, single copy') or diag $err;
     $wl->run('create', 'rp2');
     my $before = TenantFixture::slurp($wl->definition_path('rp2'));
-    TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', disk_hosts => ['sch-001', 'sch-002']);
     ($rc, $out, $err) = tdefine('repl', 'rp2', TenantFixture::tdef('rp2'), '--replace');
     is($rc, 3, '--replace of a created workload after the placement changed: refused (destroy it first)');
     is(TenantFixture::slurp($wl->definition_path('rp2')), $before, 'its definition is untouched: it still matches what create built');

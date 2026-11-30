@@ -24,21 +24,25 @@ and docs/WORKLOADS.md.
 
 ## A tenant's disks are mirrored at the hypervisor (2026-11-30)
 
-The allocation of a tenant now says where the second copy of its disks goes:
-`hps-tenant-admin set ... --host H --mirror-host H2` gives every disk the tenant defines
-through its credential two legs, the local leg on H and a remote leg on storage host H2, the
-form an operator writes for a two-leg disk, so the guest sees one ordinary, already mirrored
-disk. `--single-copy` is the operator's explicit choice of one copy. `set` with neither, or
-with both, is refused, and a tenant define under an allocation stored before the choice
-existed is refused with a reason that names what to set; no stored allocation is read as
-either. `hps-tenant-admin show` and `list` and `hps-workload capacity` (text and `--json`)
-state per tenant mirrored (and across which hosts), single-copy or not chosen. Disk use keeps
-counting every leg, so a mirrored tenant's disk use doubles. A tenant sees no leg, host or
-pool. The second leg needs no operator step: the leg carries `"managed": true` (written by the
-tenant define, never accepted from a tenant), `create` makes its zvol on the mirror host and exports
-it to the compute host's initiator before the mirror and the VM, and `destroy` removes both. A
-remote leg without the mark is left as before. `set --mirror-host` refuses a host with no pool
-recorded (`storage_pool` or `storage_state`). See docs/TENANTS.md "Placement".
+The allocation of a tenant now says where the copies of its disks go:
+`hps-tenant-admin set ... --host H --disk-host A --disk-host B` gives every disk the tenant defines
+through its credential two legs, one on each disk host, in the form an operator writes for a
+two-leg disk, so the guest sees one ordinary, already mirrored disk. A disk host that is the compute
+host is a local leg in its pool; any other is a remote leg, so a thin compute host (TYPE TCH, no pool)
+with two storage hosts has two remote legs and a converged host with one other disk host has a local
+and a remote leg. One disk host, or `--single-copy` alone (the compute host), needs `--single-copy`,
+the operator's explicit choice of one copy; a single copy as a remote leg is refused. `set` with neither,
+or with two disk hosts and `--single-copy`, is refused, and a tenant define under an allocation stored
+before the choice existed is refused with a reason that names what to set; no stored allocation is read as
+either. The legs are checked by the rules `define` applies to an operator's disk, and every disk host
+must have a pool recorded (`storage_pool` or `storage_state`). `hps-tenant-admin show` and `list` and
+`hps-workload capacity` (text and `--json`) state per tenant mirrored across A and B, single copy on A,
+or not chosen. Disk use keeps counting every leg on its own pool, so a mirrored tenant's disk use
+doubles. A tenant sees no leg, host or pool. The remote legs need no operator step: each carries
+`"managed": true` (written by the tenant define, never accepted from a tenant), `create` makes its zvol
+on the disk host and exports it to the compute host's initiator before the mirror and the VM (four steps
+for two remote legs), and `destroy` removes them. A remote leg without the mark is left as before. See
+docs/TENANTS.md "Placement".
 
 ## Repeated refusals raise a warning (2026-11-30)
 

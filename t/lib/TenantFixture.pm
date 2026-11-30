@@ -13,18 +13,23 @@ use DrainFixture;
 use HPS::Allocation;
 
 our $MAC2 = $StorageFixture::MAC2;
+our $MAC3 = '525400000003';    # tch-001: a thin compute host, no pool
 
 # RESERVE as host-resources prints it: 80 GiB host, 65536 MiB for guests, CPUs 1-7 for guests.
 our $RESERVE = "RESERVE roles=none roles_from=none cpus=8 host_cpus=0 guest_cpus=1-7 mem_total_mib=16384 host_mem_mib=2048 arc_max_mib=- guest_mem_max_mib=65536 min_free_mib=-\n";
 our $POOL = "lab\tsize\t100G\t-\nlab\tallocated\t10G\t-\n";
 
-# setup(): ($f, $wl, $tmp, \%env). The registry has sch-001 and sch-002 (both pool lab).
+# setup(): ($f, $wl, $tmp, \%env). The registry has sch-001 and sch-002 (both pool lab) and tch-001 (thin: no pool).
 sub setup {
     my ($f, $wl) = DrainFixture::setup();
     $f->{reg}->host_set($MAC2, 'STATE', 'NETWORK_BOOT');
     $f->{reg}->host_set($MAC2, 'TYPE', 'SCH');
     $f->{reg}->host_set($MAC2, 'HOSTNAME', 'sch-002');
     $f->{reg}->host_set($MAC2, 'storage_pool', 'lab');
+    $f->{reg}->host_set($StorageFixture::MAC, 'storage_pool', 'lab');
+    $f->{reg}->host_set($MAC3, 'STATE', 'NETWORK_BOOT');
+    $f->{reg}->host_set($MAC3, 'TYPE', 'TCH');
+    $f->{reg}->host_set($MAC3, 'HOSTNAME', 'tch-001');
     my $tmp = tempdir(CLEANUP => 1);
     StorageFixture::write_hps_run_shim("$tmp/hps-run");
     my %env = (HPS_CONFIG_BASE => $f->{base}, HPS_SYSTEM_REGISTRY => "$f->{base}/system.db", HPS_RESOURCES => $f->{base},
@@ -36,9 +41,9 @@ sub setup {
 # alloc($f, $tenant, %o): store an allocation (defaults: 4096 MiB, 4 vcpus, 100 GiB, 5 workloads, net mgmt, host sch-001, single copy).
 sub alloc {
     my ($f, $tenant, %o) = @_;
-    # The placement choice is the operator's: single copy unless a mirror_host is given, or unchosen => 1 (an older stored allocation).
+    # The placement choice is the operator's: single copy unless disk_hosts are given, or unchosen => 1 (an older stored allocation).
     my $unchosen = delete $o{unchosen};
-    $o{single_copy} = 1 unless $unchosen || defined $o{mirror_host} || exists $o{single_copy};
+    $o{single_copy} = 1 unless $unchosen || defined $o{disk_hosts} || exists $o{single_copy};
     my $a = HPS::Allocation::normalise({ mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', %o });
     delete $a->{host} if exists $o{host} && !defined $o{host};
     return HPS::Allocation::set($f->{reg}, 'lab', $tenant, $a, at => 'then', by => 'tester');

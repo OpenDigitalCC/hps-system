@@ -23,7 +23,7 @@ sub fresh {
     my ($f, $wl) = TenantFixture::setup();
     $f->{reg}->host_set($TenantFixture::MAC2, 'IP', '192.0.2.12');
     $f->{reg}->host_set($StorageFixture::MAC, 'IP', '192.0.2.11');
-    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', mirror_host => 'sch-002');
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', disk_hosts => ['sch-001', 'sch-002']);
     $wl = $f->{wl}->(limits_probe => sub { return ({ mem_mib => 65536, cpus => 8 }, undef) }, pool_probe => sub { return (102400, undef) });
     return ($f, $wl);
 }
@@ -222,14 +222,105 @@ sub msg { my ($e) = @_; return !$e ? '' : ref $e ? $e->message : "$e" }
     is($p{'sch-001/lab'}{committed_mib}, 10240, 'and on the compute host');
 }
 
-#--- a host with no pool recorded cannot be the mirror host
+#--- a thin compute host and two storage hosts: two managed remote legs, four steps, then the mirror
 {
     my ($f, $wl) = fresh();
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'tch-001', disk_hosts => [ 'sch-001', 'sch-002' ]);
+    $f->{reg}->host_set($TenantFixture::MAC3, 'IP', '192.0.2.13');
+    my $d = def_mirrored($f, $wl, 'mw1');
+    my $legs = $d->{vms}[0]{disks}[0]{legs};
+    is_deeply([ map { [ $_->{host}, $_->{iqn}, $_->{managed} ? 1 : 0 ] } @$legs ],
+        [ [ 'sch-001', 'iqn.2026-11.hps.lab:sch-001:mw1-mw1-vm-root', 1 ], [ 'sch-002', $IQN, 1 ] ],
+        'two managed remote legs, a distinct target name on each host');
+    ok(!(grep { exists $_->{pool} } @$legs), 'no local leg');
+    is($d->{vms}[0]{compute_host}, 'tch-001', 'the VM names its thin compute host');
+    my $s = HPS::Capacity::summarise('mw1', $d);
+    is($s->{vms}[0]{host}, 'tch-001', 'the capacity count puts the VM on the compute host');
+    is($s->{disk_mib}, 20480, 'both legs counted');
+    $f->{ce}{calls} = [];
+    my $r = $wl->run('create', 'mw1');
+    ok($r->{ok}, 'create ok') or diag $@;
+    my @c = calls($f);
+    my @made = grep { $c[$_][1] =~ /\A(?:storage-zvol-create|iscsi-export)\z/ } 0 .. $#c;
+    is(scalar(@made), 4, 'four steps: zvol and export on each storage host');
+    is_deeply([ map { [ $c[$_][0], $c[$_][1] ] } @made ],
+        [ map { [ $_, 'storage-zvol-create' ], [ $_, 'iscsi-export' ] } ($StorageFixture::MAC, $TenantFixture::MAC2) ],
+        'zvol then export, host by host');
+    my ($im) = grep { $c[$_][1] eq 'mirror-create' } 0 .. $#c;
+    ok($made[-1] < $im, 'all four before mirror-create');
+    is($c[$im][0], $TenantFixture::MAC3, 'mirror-create runs on the thin compute host');
+    is(join(' ', @{ $c[$im] }[ 2 .. $#{ $c[$im] } ]),
+        'mw1-vm-root --leg iscsi:192.0.2.11:iqn.2026-11.hps.lab:sch-001:mw1-mw1-vm-root --leg iscsi:192.0.2.12:' . $IQN,
+        'its arguments are two iscsi legs, as an operator\'s two-remote-leg definition gives');
+    ok(!(grep { $_->[1] eq 'storage-zvol-create' && $_->[0] eq $TenantFixture::MAC3 } @c), 'nothing is made on the thin host');
+    my $rec = $f->{reg}->cluster_get_json('lab', 'workload_mw1');
+    is_deeply([ map { $_->{dataset} } @{ $rec->{vms}{'mw1-vm'}{disks}{root}{remote} } ], [ 'lab/enc/vm/mw1-mw1-vm-root', 'lab/enc/vm/mw1-mw1-vm-root' ], 'the record holds both legs\' zvols');
+    # destroy removes every leg
+    $f->{ce}{calls} = [];
+    $wl->run('destroy', 'mw1');
+    my @dc = grep { $_->[1] =~ /\A(?:iscsi-unexport|storage-zvol-destroy)\z/ } calls($f);
+    is_deeply([ map { [ $_->[0], $_->[1] ] } @dc ],
+        [ map { [ $_, 'iscsi-unexport' ], [ $_, 'storage-zvol-destroy' ] } ($StorageFixture::MAC, $TenantFixture::MAC2) ],
+        'destroy: unexport and zvol-destroy on each storage host');
+    ok(!$f->{reg}->host_exists($StorageFixture::MAC, 'storage_exports') && !$f->{reg}->host_exists($TenantFixture::MAC2, 'storage_exports'), 'no export is left');
+
+    # a create that stopped in the second host's export: both legs' zvols and the first export are removed
+    def_mirrored($f, $wl, 'mw2');
+    $f->{ce}{rc}{'iscsi-export'} = [ 0, 1 ];
+    err_of(sub { $wl->run('create', 'mw2') });
+    $f->{ce}{calls} = [];
+    $wl->run('destroy', 'mw2');
+    is_deeply([ map { [ $_->[0], $_->[1] ] } grep { $_->[1] =~ /\A(?:iscsi-unexport|storage-zvol-destroy)\z/ } calls($f) ],
+        [ map { [ $_, 'iscsi-unexport' ], [ $_, 'storage-zvol-destroy' ] } ($StorageFixture::MAC, $TenantFixture::MAC2) ],
+        'a half-made pair: each leg removed as far as it was tried');
+    # a create that stopped in the first host's zvol: nothing of the second leg is touched
+    def_mirrored($f, $wl, 'mw3');
+    $f->{ce}{rc}{'iscsi-export'} = 0;
+    $f->{ce}{rc}{'storage-zvol-create'} = [ 1 ];
+    err_of(sub { $wl->run('create', 'mw3') });
+    $f->{ce}{calls} = [];
+    $wl->run('destroy', 'mw3');
+    is_deeply([ map { [ $_->[0], $_->[1] ] } grep { $_->[1] =~ /\A(?:iscsi-unexport|storage-zvol-destroy)\z/ } calls($f) ],
+        [ [ $StorageFixture::MAC, 'storage-zvol-destroy' ] ], 'a pair stopped in its first zvol: only that zvol');
+}
+
+#--- converged compute host with one other disk host: local + one managed; single copy local
+{
+    my ($f, $wl) = fresh();
+    my $d = def_mirrored($f, $wl, 'mw1');
+    my $legs = $d->{vms}[0]{disks}[0]{legs};
+    is_deeply([ map { exists $_->{pool} ? 'local' : $_->{managed} ? 'managed' : 'remote' } @$legs ], [ 'local', 'managed' ], 'local + one managed remote leg');
+    ok(!exists $d->{vms}[0]{compute_host}, 'no compute_host needed: the local leg names it');
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001');
+    $d = def_mirrored($f, $wl, 'mw4');
+    is_deeply($d->{vms}[0]{disks}[0]{legs}, [ { host => 'sch-001', pool => 'lab' } ], 'single copy local: one local leg');
+}
+
+#--- a stored allocation that no longer fits (the thin host gained nothing): the define fails generically, the operator has the detail
+{
+    my ($f, $wl) = fresh();
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'tch-001', disk_hosts => [ 'sch-001', 'sch-002' ]);
     $f->{reg}->host_unset($TenantFixture::MAC2, 'storage_pool');
-    my $why = HPS::Workload::Tenant::check_mirror($wl, 'sch-001', 'lab', 'sch-002');
-    like($why, qr/no storage pool recorded \(neither storage_pool nor storage_state\)/, 'neither storage_pool nor storage_state: refused');
-    $f->{reg}->host_set($TenantFixture::MAC2, 'storage_state', 'up');
-    is(HPS::Workload::Tenant::check_mirror($wl, 'sch-001', 'lab', 'sch-002'), undef, 'storage_state alone is a pool recorded');
+    my $e = err_of(sub { HPS::Workload::Tenant::prepare($wl, 'mirt', 'mw1', JSON::PP->new->encode(TenantFixture::tdef('mw1'))) });
+    is($e && $e->kind, 'failed', 'a disk host that lost its pool: failed, not placed');
+    unlike(msg($e), qr/sch-00|tch-00|iqn/, 'and the text names no host');
+    ok((grep { /has no storage pool recorded/ } @{ $f->{log} }), 'the operator has the reason in the log');
+}
+
+#--- accounting: both legs count on their own pools
+{
+    my ($f, $wl) = fresh();
+    TenantFixture::alloc($f, 'mirt', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'tch-001', disk_hosts => [ 'sch-001', 'sch-002' ]);
+    def_mirrored($f, $wl, 'mw1');
+    my $r = HPS::Capacity::report($f->{wl}->(
+        limits_probe => sub { return ({ mem_mib => 65536, cpus => 8 }, undef) }, pool_probe => sub { return (102400, undef) }));
+    my %p = map { ("$_->{host}/$_->{pool}" => $_) } @{ $r->{pools} };
+    is_deeply([ sort keys %p ], [ 'sch-001/lab', 'sch-002/lab' ], 'a pool on each storage host');
+    is($p{'sch-001/lab'}{committed_mib}, 10240, 'sch-001/lab commits the disk');
+    is($p{'sch-002/lab'}{committed_mib}, 10240, 'sch-002/lab commits the disk');
+    my ($t) = grep { $_->{tenant} eq 'mirt' } @{ $r->{tenants} };
+    is($t->{used}{disk_mib}, 20480, 'the tenant\'s disk use is both legs');
+    is_deeply($t->{placement}, { mode => 'mirrored', hosts => [ 'sch-001', 'sch-002' ] }, 'and the placement says so');
 }
 
 done_testing;

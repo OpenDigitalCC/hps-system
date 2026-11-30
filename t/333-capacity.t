@@ -164,7 +164,7 @@ sub probes {
 #--- the mode of each tenant: mirrored (across which hosts), single-copy, or not chosen
 {
     my ($f) = fixture();
-    TenantFixture::alloc($f, 'acme', mem_mib => 4096, vcpus => 8, disk_gib => 100, workloads => 3, nets => [ 'mgmt', 'db' ], host => 'sch-001', mirror_host => 'sch-002');
+    TenantFixture::alloc($f, 'acme', mem_mib => 4096, vcpus => 8, disk_gib => 100, workloads => 3, nets => [ 'mgmt', 'db' ], host => 'sch-001', disk_hosts => ['sch-001', 'sch-002']);
     $f->{reg}->cluster_set('lab', 'tenant_allocation_old', { mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 3, nets => ['mgmt'], host => 'sch-001' });
     TenantFixture::alloc($f, 'solo', host => 'sch-002');
     my $wl = $f->{wl}->(probes($f));

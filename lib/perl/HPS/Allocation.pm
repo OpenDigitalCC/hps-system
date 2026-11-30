@@ -5,14 +5,16 @@ package HPS::Allocation;
 #
 #   { mem_mib, vcpus, disk_gib, workloads, nets => [layout network names],
 #     host => compute host of the tenant's workloads (optional),
-#     mirror_host => storage host that holds the second copy of every disk (optional),
+#     disk_hosts => [one or two storage hosts that hold the copies of every disk] (optional),
 #     single_copy => 1 when the operator chose one copy (optional), set_at, set_by }
 #
-# Where a tenant's disks go is the operator's choice, made once and stated: mirror_host (every
-# disk gets a local leg on host and a second leg on mirror_host, so the guest sees one ordinary
-# disk that is already mirrored) or single_copy (one local leg on host). An allocation with
-# neither (one stored before the choice existed) is read as it is: placement() says "unchosen"
-# and a tenant define under it is refused. It is never read as either answer.
+# Where a tenant's disks go is the operator's choice, made once and stated: two disk_hosts (every
+# disk is mirrored across them, so the guest sees one ordinary disk that is already mirrored) or one
+# disk host with single_copy. A disk host that is the compute host gives a local leg there (it needs a
+# pool of its own); any other gives a remote leg HPS makes at create. single_copy alone, with a host,
+# names that host as the one disk host. An allocation with none of these (one stored before the choice
+# existed) is read as it is: placement() says "unchosen" and a tenant define under it is refused. It is
+# never read as either answer.
 #
 # disk_gib is what the cluster spends, counted per leg: a disk of 20G with two legs
 # is 40 GiB (HPS::Capacity). A stored allocation that is not well formed is never
@@ -79,28 +81,37 @@ sub normalise ($in, %o) {
     $single = ($single ? 1 : 0) if JSON::PP::is_bool($single);
     _fail('refused', 'single_copy is 1, or left out') if defined $single && (ref $single || $single !~ /\A[01]\z/);
     $single = undef unless $single;
-    my $mirror = $in->{mirror_host};
-    if (defined $mirror) {
-        _fail('refused', "the mirror host must be a host name or MAC ($HOST_RE)") unless !ref $mirror && $mirror =~ $HOST_RE;
-        _fail('refused', 'give a mirror host or single copy, not both') if $single;
-        _fail('refused', 'a mirror host needs the compute host (host) too') unless defined $out{host};
-        _fail('refused', "the mirror host must differ from the compute host '$out{host}': a second copy on the same host protects nothing")
-            if "$mirror" eq $out{host};
-        $out{mirror_host} = "$mirror";
+    my $dh = $in->{disk_hosts};
+    if (defined $dh) {
+        _fail('refused', 'the disk hosts are one or two storage hosts') unless ref $dh eq 'ARRAY' && @$dh >= 1 && @$dh <= 2;
+        my %seen;
+        for my $h (@$dh) {
+            _fail('refused', "a disk host must be a host name or MAC ($HOST_RE)") unless defined $h && !ref $h && $h =~ $HOST_RE;
+            _fail('refused', "the disk host '$h' is given twice: the two copies of a disk are on two hosts") if $seen{$h}++;
+        }
+        _fail('refused', 'disk hosts need the compute host (host) too') unless defined $out{host};
+        $dh = [ map {"$_"} @$dh ];
+    }
+    $dh = [ $out{host} ] if !defined $dh && $single && defined $out{host};    # single copy alone: on the compute host
+    if (defined $dh) {
+        _fail('refused', 'two disk hosts are a mirror: give one disk host with single copy, or two disk hosts, not single copy with two') if @$dh == 2 && $single;
+        _fail('refused', 'one disk host is a single copy: say so with single copy, or give two disk hosts to mirror') if @$dh == 1 && !$single;
+        $out{disk_hosts} = $dh;
     }
     $out{single_copy} = 1 if $single;
-    _fail('refused', 'say where the second copy of the disks goes (a mirror host) or that there is none (single copy)')
-        if $o{require_choice} && !defined $out{mirror_host} && !$out{single_copy};
+    _fail('refused', 'say where the copies of the disks go (two disk hosts to mirror) or that there is one copy (single copy)')
+        if $o{require_choice} && !defined $out{disk_hosts} && !$out{single_copy};
     return \%out;
 }
 
 # placement(\%allocation): how the disks of the tenant's workloads are placed:
-# {mode => 'mirrored', hosts => [host, mirror_host]}, {mode => 'single-copy', hosts => [host]} or
-# {mode => 'unchosen', hosts => []} (an allocation stored before the choice existed). Never dies.
+# {mode => 'mirrored', hosts => [A, B]}, {mode => 'single-copy', hosts => [A]} or {mode => 'unchosen',
+# hosts => []} (an allocation stored before the choice existed). Never dies.
 sub placement ($a) {
     return { mode => 'unchosen', hosts => [] } unless ref $a eq 'HASH';
-    return { mode => 'mirrored', hosts => [ grep { defined } @$a{qw(host mirror_host)} ] } if defined $a->{mirror_host};
-    return { mode => 'single-copy', hosts => [ grep { defined } $a->{host} ] } if $a->{single_copy};
+    my @h = ref $a->{disk_hosts} eq 'ARRAY' ? @{ $a->{disk_hosts} } : ();
+    return { mode => 'mirrored', hosts => [@h] } if @h == 2 && !$a->{single_copy};
+    return { mode => 'single-copy', hosts => (@h ? [@h] : [ grep { defined } $a->{host} ]) } if $a->{single_copy};
     return { mode => 'unchosen', hosts => [] };
 }
 
