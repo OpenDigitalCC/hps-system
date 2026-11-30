@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+#
+# cnh-ips-restart - stop and start this container host's IPS container with the
+# arguments cnh-ips-run recorded, so a restart needs none.
+#
+# ctrl-exec allowlisted node script (CNH image only: profiles/container-host.nix).
+#
+# Usage: cnh-ips-restart     (no arguments)
+#
+# The record is /var/lib/hps-ips/ips-run.args (IMAGE=, IFACE=, ADDRESS=, written by
+# cnh-ips-run once its checks passed). It is read as data, never sourced: every
+# line is IMAGE=, IFACE= or ADDRESS= once, or a comment or blank, and each value
+# must pass the rule cnh-ips-run applies to the same argument (a plain image
+# reference, an interface name that exists and is not this node's boot NIC, an IPv4
+# address/prefix that is not this node's own IPS). Anything else refuses the run.
+# The image must still be loaded in podman and the IPS state bootstrapped.
+#
+# Then, in this order:
+#   1. hps-ips.service is stopped (its ExecStop is `podman stop`, 30 s grace);
+#   2. ips.env is written from the record (ips.env.stopped, left by cnh-ips-stop,
+#      is removed: a restart leaves the IPS running, also one that was stopped);
+#   3. hps-ips.service is started and waited for (HPS_IPS_WAIT seconds);
+#   4. the new container is asked, through `podman exec`, for the tarball hash of
+#      the hps-system tree it sees at /srv/hps-system
+#      (.hps-cnh-tarball-sha256, written by cnh-ips-bootstrap), waited for up to
+#      HPS_IPS_WAIT seconds. It must equal the hash the same file holds on this
+#      disk: that is the proof the running container uses the tree on the disk,
+#      not the one it was started with. A container that does not answer, or
+#      answers with another hash, fails the run (1).
+#
+# Last line: IPS restarted image=<image> iface=<interface> address=<cidr> tree=<sha256>
+# (tree=- when the disk's tree has no marker: then nothing was compared).
+# Exit: 0 ok, 2 usage, 3 refused (nothing changed: no record, a bad record, a check
+# failed), 1 a command failed or the container's tree is not the disk's.
+#
+# Overrides for tests: HPS_CMDLINE (file), HPS_CNH_ROOT (prefix of
+# /var/lib/hps-ips), HPS_SYS_NET (/sys/class/net), HPS_PROC_VLAN
+# (/proc/net/vlan), HPS_IPS_WAIT, HPS_IPS_STEP.
+
+set -euo pipefail
+
+: "${HPS_CMDLINE:=/proc/cmdline}"
+: "${HPS_CNH_ROOT:=}"
+: "${HPS_SYS_NET:=/sys/class/net}"
+: "${HPS_PROC_VLAN:=/proc/net/vlan}"
+: "${HPS_IPS_WAIT:=30}"
+: "${HPS_IPS_STEP:=1}"
+
+IPSDIR="$HPS_CNH_ROOT/var/lib/hps-ips"
+RECORD="$IPSDIR/ips-run.args"
+MARKER="$IPSDIR/hps-system/.hps-cnh-tarball-sha256"
+UNIT=hps-ips.service
+CONTAINER=hps-ips
+IMAGE=""
+IFACE=""
+ADDRESS=""
+DISK_TREE="-"
+
+log() {
+  printf '[cnh-ips-restart] %s\n' "$*" >&2
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+cmdline_value() {
+  local key="$1" word
+  # shellcheck disable=SC2013  # words of a one-line file
+  for word in $(cat "$HPS_CMDLINE"); do
+    if [[ "$word" == "$key="* ]]; then
+      printf '%s\n' "${word#"$key"=}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# normalise_mac <text>: aa:bb:cc:dd:ee:ff or fail.
+normalise_mac() {
+  local raw="${1//:/}"
+  raw="${raw,,}"
+  [[ "$raw" =~ ^[0-9a-f]{12}$ ]] || return 1
+  printf '%s:%s:%s:%s:%s:%s\n' "${raw:0:2}" "${raw:2:2}" "${raw:4:2}" \
+    "${raw:6:2}" "${raw:8:2}" "${raw:10:2}"
+}
+
+valid_cidr() {
+  local ip=${1%/*} prefix=${1#*/} o
+  [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || return 1
+  [[ $prefix -ge 1 && $prefix -le 32 ]] || return 1
+  for o in ${ip//./ }; do
+    [[ $((10#$o)) -le 255 ]] || return 1
+  done
+  return 0
+}
+
+# read_record: IMAGE, IFACE and ADDRESS from the record, as data.
+read_record() {
+  local line n=0 have_i=0 have_f=0 have_a=0
+  [[ -f "$RECORD" ]] || refuse "no run arguments recorded ($RECORD is absent): the IPS was last started before cnh-ips-run recorded them, or never; run cnh-ips-run <image> <interface> <address>/<prefix> once"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    case "$line" in
+      '' | '#'*) ;;
+      IMAGE=*)
+        [[ $have_i -eq 0 ]] || refuse "$RECORD line $n: IMAGE is given twice"
+        have_i=1
+        IMAGE=${line#IMAGE=} ;;
+      IFACE=*)
+        [[ $have_f -eq 0 ]] || refuse "$RECORD line $n: IFACE is given twice"
+        have_f=1
+        IFACE=${line#IFACE=} ;;
+      ADDRESS=*)
+        [[ $have_a -eq 0 ]] || refuse "$RECORD line $n: ADDRESS is given twice"
+        have_a=1
+        ADDRESS=${line#ADDRESS=} ;;
+      *) refuse "$RECORD line $n is not IMAGE=, IFACE= or ADDRESS= (the record is data and nothing else is read)" ;;
+    esac
+  done < "$RECORD"
+  [[ $have_i -eq 1 && $have_f -eq 1 && $have_a -eq 1 ]] \
+    || refuse "$RECORD does not hold IMAGE, IFACE and ADDRESS"
+}
+
+check_image() {
+  [[ "$IMAGE" =~ ^[a-z0-9][a-z0-9._/:@-]{0,254}$ && "$IMAGE" != *..* ]] \
+    || refuse "recorded image is not a plain image reference"
+}
+
+check_iface() {
+  local boot_mac mac
+  [[ "$IFACE" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]] || refuse "recorded interface name is not valid"
+  [[ -d "$HPS_SYS_NET/$IFACE" ]] || refuse "no interface $IFACE on this node"
+  boot_mac=$(normalise_mac "$(cmdline_value hps.mac || true)" || true)
+  mac=$(normalise_mac "$(cat "$HPS_SYS_NET/$IFACE/address" 2> /dev/null || true)" || true)
+  if [[ -n "$boot_mac" && "$mac" == "$boot_mac" && ! -e "$HPS_PROC_VLAN/$IFACE" ]]; then
+    refuse "$IFACE carries the boot MAC $boot_mac: it is this node's own provisioning network"
+  fi
+}
+
+check_address() {
+  local ips
+  valid_cidr "$ADDRESS" || refuse "recorded address is not an IPv4 address/prefix"
+  ips=$(cmdline_value hps.ips || true)
+  [[ "${ADDRESS%/*}" != "$ips" ]] || refuse "recorded address ${ADDRESS%/*} is this node's own IPS (hps.ips)"
+}
+
+check_state() {
+  run findmnt -N 1 -n -o SOURCE --mountpoint "$IPSDIR" > /dev/null 2>&1 \
+    || refuse "$IPSDIR is not mounted (the CNH disk): run cnh-disk-prepare first"
+  [[ -d "$IPSDIR/srv" && -f "$IPSDIR/hps-system/scripts/run-hps.sh" ]] \
+    || refuse "$IPSDIR holds no IPS state (srv/ and hps-system/): run cnh-ips-bootstrap first"
+}
+
+check_image_loaded() {
+  run systemd-run --quiet --wait --pipe --collect -- podman image exists "$IMAGE" \
+    || refuse "image $IMAGE is not loaded in podman: load it with cnh-image-load"
+}
+
+write_env() {
+  local tmp="$IPSDIR/ips.env.tmp"
+  log "writing $IPSDIR/ips.env from the record"
+  {
+    printf '# hps-ips settings, written by cnh-ips-restart from ips-run.args; read by /etc/hps/hps-ips-launch\n'
+    printf 'IMAGE=%s\n' "$IMAGE"
+    printf 'IFACE=%s\n' "$IFACE"
+    printf 'ADDRESS=%s\n' "$ADDRESS"
+  } > "$tmp"
+  run mv -f -- "$tmp" "$IPSDIR/ips.env"
+  rm -f -- "$IPSDIR/ips.env.stopped"
+}
+
+# out_of_time <waited>: true when HPS_IPS_WAIT seconds have passed.
+out_of_time() {
+  awk -v w="$1" -v m="$HPS_IPS_WAIT" 'BEGIN { exit !(w >= m) }'
+}
+
+wait_active() {
+  local waited=0
+  while ! run systemctl is-active --quiet "$UNIT"; do
+    if out_of_time "$waited"; then
+      log "$UNIT did not become active within ${HPS_IPS_WAIT}s"
+      run systemctl status --no-pager --lines=20 "$UNIT" >&2 || true
+      exit 1
+    fi
+    sleep "$HPS_IPS_STEP"
+    waited=$(awk -v w="$waited" -v s="$HPS_IPS_STEP" 'BEGIN { print w + s }')
+  done
+}
+
+# container_tree: the tarball hash the running container sees, waited for.
+container_tree() {
+  local waited=0 got
+  while :; do
+    got=$(run systemd-run --quiet --wait --pipe --collect -- podman exec "$CONTAINER" cat /srv/hps-system/.hps-cnh-tarball-sha256 || true)
+    got=${got//[$'\r\n']/}
+    if [[ "$got" =~ ^[0-9a-f]{64}$ ]]; then
+      printf '%s\n' "$got"
+      return 0
+    fi
+    if out_of_time "$waited"; then
+      log "the container $CONTAINER did not report its hps-system tree within ${HPS_IPS_WAIT}s"
+      return 1
+    fi
+    sleep "$HPS_IPS_STEP"
+    waited=$(awk -v w="$waited" -v s="$HPS_IPS_STEP" 'BEGIN { print w + s }')
+  done
+}
+
+main() {
+  local seen
+  if [[ $# -ne 0 ]]; then
+    printf 'Usage: cnh-ips-restart     (no arguments)\nExit: 0 ok, 2 usage, 3 refused, 1 failed.\n' >&2
+    exit 2
+  fi
+  read_record
+  check_image
+  check_iface
+  check_address
+  check_state
+  check_image_loaded
+  if [[ -f "$MARKER" ]]; then
+    DISK_TREE=$(< "$MARKER")
+    [[ "$DISK_TREE" =~ ^[0-9a-f]{64}$ ]] || refuse "$MARKER does not hold a sha256"
+  fi
+  run systemctl stop "$UNIT"
+  write_env
+  run systemctl start "$UNIT"
+  wait_active
+  if [[ "$DISK_TREE" == "-" ]]; then
+    log "the tree on the disk has no marker: the container's tree is not compared"
+    seen=-
+  else
+    seen=$(container_tree) || exit 1
+    if [[ "$seen" != "$DISK_TREE" ]]; then
+      log "FAILED: the container sees hps-system tree $seen, the disk holds $DISK_TREE"
+      exit 1
+    fi
+  fi
+  printf 'IPS restarted image=%s iface=%s address=%s tree=%s\n' "$IMAGE" "$IFACE" "$ADDRESS" "$seen"
+}
+
+main "$@"

@@ -35,6 +35,12 @@
 # ips.env is on the disk, the IPS starts again after a reboot once
 # hps-cnh-mount has mounted the disk. cnh-ips-stop stops it and keeps it off.
 #
+# The arguments it was started with (image, interface, address) are also recorded in
+# /var/lib/hps-ips/ips-run.args, a plain IMAGE=/IFACE=/ADDRESS= file written only
+# once every check has passed, so that cnh-ips-restart can start the IPS again with
+# no arguments (docs/CONTAINER-HOST.md "Carrying new code to an inner boot server").
+# cnh-ips-stop leaves it alone.
+#
 # Refused (exit 3): the CNH disk not mounted, the IPS state not bootstrapped
 # (cnh-ips-bootstrap), the image not loaded, an unknown interface, the boot
 # NIC, a malformed address.
@@ -156,7 +162,7 @@ check_image_loaded() {
 }
 
 write_env() {
-  local tmp="$IPSDIR/ips.env.tmp"
+  local tmp="$IPSDIR/ips.env.tmp" rec="$IPSDIR/ips-run.args.tmp"
   log "writing $IPSDIR/ips.env"
   {
     printf '# hps-ips settings, written by cnh-ips-run; read by /etc/hps/hps-ips-launch\n'
@@ -165,6 +171,13 @@ write_env() {
     printf 'ADDRESS=%s\n' "$ADDRESS"
   } > "$tmp"
   run mv -f -- "$tmp" "$IPSDIR/ips.env"
+  {
+    printf '# the arguments cnh-ips-run was last started with; read as data by cnh-ips-restart\n'
+    printf 'IMAGE=%s\n' "$IMAGE"
+    printf 'IFACE=%s\n' "$IFACE"
+    printf 'ADDRESS=%s\n' "$ADDRESS"
+  } > "$rec"
+  run mv -f -- "$rec" "$IPSDIR/ips-run.args"
   rm -f -- "$IPSDIR/ips.env.stopped"
 }
 

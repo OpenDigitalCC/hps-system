@@ -19,6 +19,7 @@ Usage:
                   [--starter OS/VERSION ...]
                   [--resources DIR] [--system DIR]
   hps-cnh-publish --source-only [--resources DIR] [--system DIR]
+  hps-cnh-publish --code-only [--resources DIR] [--system DIR]
 Writes into <resources>/packages/cnh/ (served as http://<ips>/packages/cnh/):
   hps-system-<sha16>.tar.gz   the hps-system tree (default /srv/hps-system)
   manifest-<sha256>.json      the files a CNH copies into /var/lib/hps-ips:
@@ -41,6 +42,11 @@ On the CNH:  cnh-ips-bootstrap http://<this ips> <sha256>
 --source-only writes the tarball alone (no manifest; latest is left as it is)
 and prints  SOURCE <sha256> <url path>; an image builder builds from it:
 builder-build <sha256> (docs/BUILDER.md).
+--code-only is the code-only form: a manifest that lists the hps-system tarball and nothing else (no
+pin, package, image or starter is named or needed). cnh-ips-bootstrap takes it as it is, fetches
+the one file and leaves every other file on the CNH's disk where it is (it never removes a file
+the manifest does not list). `latest` is not moved. Prints  MANIFEST <sha256> <url path> files=1
+like any publish. hps-node carry-in <cnh> is the operator verb that uses it.
 Exit: 0 ok, 1 failed, 2 usage, 3 refused (a pin does not verify, a symlink),
 4 not found.
 USAGE
@@ -49,12 +55,23 @@ USAGE
 
 sub main {
     my @argv = @_;
-    my (@pins, @packages, @images, @starters, $resources, $system, $help, $source_only);
+    my (@pins, @packages, @images, @starters, $resources, $system, $help, $source_only, $code_only);
     GetOptionsFromArray(\@argv, 'pin=s' => \@pins, 'package=s' => \@packages, 'image=s' => \@images, 'starter=s' => \@starters,
-        'resources=s' => \$resources, 'system=s' => \$system, 'source-only' => \$source_only,
+        'resources=s' => \$resources, 'system=s' => \$system, 'source-only' => \$source_only, 'code-only' => \$code_only,
         'help|h' => \$help) or return usage();
     if ($help) { usage(); return 0 }
     return usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
+    return usage('--code-only and --source-only exclude each other') if $code_only && $source_only;
+    if ($code_only) {
+        return usage('--code-only takes no --pin, --package, --image or --starter') if @pins || @packages || @images || @starters;
+        my $r = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->publish_code_only };
+        if ($r) {
+            print "manifest: $r->{manifest}\n";
+            print "MANIFEST $r->{sha256} $r->{url} files=$r->{files}\n";
+            return 0;
+        }
+        return report($@);
+    }
     if ($source_only) {
         return usage('--source-only takes no --pin, --package, --image or --starter') if @pins || @packages || @images || @starters;
         my $e = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->system_tarball };
@@ -64,7 +81,7 @@ sub main {
         }
         return report($@);
     }
-    return usage('at least one --pin is required') unless @pins;
+    return usage('at least one --pin is required (or --code-only)') unless @pins;
     my $r = eval {
         HPS::CnhPublish->new(resources => $resources, system => $system)
             ->publish(pins => \@pins, packages => \@packages, images => \@images, starters => \@starters);

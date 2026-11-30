@@ -90,7 +90,9 @@ failed.
 | `cnh-ips-cleanup [--dry-run]` | remove every `*.part` under `/var/lib/hps-ips` and every incomplete pin under `srv/hps-resources/nixos/` (no `SHA256SUMS`, or a profile directory without `boot.json`), except the pin `nixos/latest` names; nothing else. One line per item removed | `CLEANUP freed=<bytes> pins=<n> parts=<n> free=<bytes> dry_run=<yes\|no>` |
 | `cnh-disk-grow` | `resize2fs` (online) of the disk labelled `hps-cnh`, which must be the one mounted at `/var/lib/containers`; the last step of growing the disk (below) | `CNH-DISK-GROW <device> size_before=<bytes> size_after=<bytes>` |
 | `cnh-ips-cluster-bootstrap <image> <options...>` | run `scripts/cluster-bootstrap.sh` once in the image (entrypoint replaced, the IPS mounts): the inner cluster's registry, keys and CA are made on the CNH | `CLUSTER-BOOTSTRAP done image=<image>` |
-| `cnh-ips-run <image> <interface> [<address>/<prefix>]` | write `/var/lib/hps-ips/ips.env` and restart `hps-ips.service` | `IPS running image=<image> iface=<interface> address=<cidr>` |
+| `cnh-ips-run <image> <interface> [<address>/<prefix>]` | write `/var/lib/hps-ips/ips.env` and restart `hps-ips.service`; record the three values in `ips-run.args` | `IPS running image=<image> iface=<interface> address=<cidr>` |
+| `cnh-ips-restart` | stop and start the IPS with the arguments `cnh-ips-run` recorded (no arguments; refused (3) when none are recorded or the record is not valid), then ask the new container which hps-system tree it sees and compare it with the disk's (below) | `IPS restarted image=<image> iface=<interface> address=<cidr> tree=<sha256>` |
+| `cnh-ips-show` | read-only: the recorded run arguments (shape only), the tree on the disk and the manifest last applied | `IPS-STATE run=<recorded\|absent\|invalid> image=<ref\|-> iface=<name\|-> address=<cidr\|-> tree=<sha256\|-> applied=<sha256\|->` |
 | `cnh-ips-stop` | stop `hps-ips.service`; rename `ips.env` to `ips.env.stopped` so it stays off after a reboot | `IPS stopped` |
 | `cnh-ips-status` | read-only: would the IPS answer a booting node? `hps-ips.service` active, UDP 67 and 69 bound on the address of `ips.env`, and the HTTP boot path answering 200 with a body there. The outer IPS asks it before it starts a network-boot VM whose `boot_server` is this host (`docs/WORKLOADS.md` "Guests after a host restart"); exit 0 ready, 1 not ready | `IPS ready address=<ip>` or `IPS not ready: <what>` |
 | `cnh-ips-operator-init <address>:7445 <label>` | in the running `hps-ips` container: set `operator_api_listen` to `<address>` (one of the CNH's own, the container shares its network), bring the operator API up on it (`ce_api_bring_up`, then `supervisorctl restart ctrl-exec-api`) and issue the first operator credential `<label>` (`hps-operator issue`), printed on stdout. Allowlisted `output=confidential`: run it synchronously; ctrl-exec never stores its output. A label that already holds a credential is refused; revoke it first (`hps-operator revoke <label>`) | `OPERATOR-INIT done label=<label> url=https://<address>:7445` |
@@ -145,6 +147,7 @@ current IPv4 address. The interface name is also the inner cluster's
 
 ```
 ips.env                      written by cnh-ips-run (ips.env.stopped after cnh-ips-stop)
+ips-run.args                 the arguments cnh-ips-run was last started with (IMAGE=, IFACE=, ADDRESS=)
 hps-system.tar.gz            from the manifest
 hps-system/                  unpacked from it (.hps-cnh-tarball-sha256 marks which)
 hps-system.prev/             the tree before the last unpack
@@ -170,6 +173,7 @@ lighttpd already serves as `/packages/cnh/`:
 hps-cnh-publish --pin PIN [--pin PIN ...] [--package packages/REL ...]
                 [--image NAME ...] [--starter OS/VERSION ...]
                 [--resources DIR] [--system DIR]
+hps-cnh-publish --code-only [--resources DIR] [--system DIR]
 ```
 
 Each pin is verified with `HPS::Pins` first (a pin that does not verify, or one
@@ -254,6 +258,137 @@ address, `$PIN` a pin built with `node-cnh`:
 
 From then on the inner IPS is its own cluster's; the outer HPS keeps only its
 CNH node (power, the node scripts above).
+
+## Carrying new code to an inner boot server
+
+This is the code-only form of the carry-in, for a CNH that the outer boot server (the IPS that
+provisions it) can reach: the outer IPS carries its current hps-system tree into the inner boot
+server on the CNH, restarts that inner boot server on it and says what it checked. It is one verb
+on the outer IPS, open through the ips-admin gate:
+
+```
+hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS]
+                  [--image REF --iface NAME [--address A.B.C.D/N]]
+```
+
+(The verb is a verb of `hps-node` because that tool already reaches a host's node scripts through
+the dispatcher, reads their result lines and refuses with the same exit codes; `hps-cnh-publish`
+only writes files and `hps-workload` is about guests.) The export to media and the import on an
+isolated host (the verb pair of plan step 18, with the container image and the bootstrap OS image in
+the manifest) is NOT built here. This verb moves nothing but the hps-system tree, and only to a CNH
+the outer IPS can call.
+
+### What a code-only manifest holds
+
+`hps-cnh-publish --code-only` writes the tarball (`hps-system-<sha16>.tar.gz`, as for any publish)
+and `manifest-<sha256>.json` whose `files` list holds exactly one entry, `hps-system.tar.gz`, and
+whose `source` is `{"hps_system_commit": "<40 hex or unknown>", "pins": [], "code_only": true}`.
+No pin, package, image or starter is named or needed (a publish with `--pin` still requires one).
+The schema is `hps-cnh-manifest/1`, so `cnh-ips-bootstrap` takes it as it is, with no change. The
+`latest` file is not moved: it names the newest full manifest.
+
+How bootstrap treats the files a manifest does not list: it leaves them. It never removes, renames
+or rewrites a file that is not an entry of the manifest it was given (the only deletions in the
+script are its own `.part` files, `hps-system.new`, and the old `hps-system.prev` when it makes a
+new one), so a code-only bootstrap keeps the pins, packages, images, starter sets, registry and keys
+on the CNH's disk exactly as they were. The one tree it replaces is `hps-system/` (the old one stays
+as `hps-system.prev`). `bootstrap/applied` then names the code-only manifest; a later full bootstrap
+finds every file of its manifest present except the tree. `scripts/tests/test_p3_349_cnh_code_only.bats`
+checks this byte for byte.
+
+### The run arguments are remembered
+
+`cnh-ips-run` writes `/var/lib/hps-ips/ips-run.args` (a plain `IMAGE=`, `IFACE=`, `ADDRESS=` file,
+beside `ips.env`) once its checks have passed, and `cnh-ips-stop` leaves it. The address is the
+resolved one when none was given. `cnh-ips-restart`, and `cnh-ips-show` for its report, read the file
+as data and never source it: each line is a comment, blank or one of the three keys once; a repeated
+key, a missing key or any other line refuses the run, each value must pass the rule `cnh-ips-run`
+applies to the same argument (a plain image reference; an interface name; an IPv4 address/prefix),
+and `cnh-ips-restart` repeats the rest of `cnh-ips-run`'s checks (the interface exists and is not the
+boot NIC, the address is not the node's own IPS, the disk is mounted and bootstrapped, the image is
+loaded). `ips.env` holds the same three values, but `cnh-ips-stop` renames it, and it is the
+launcher's file; the record is the restart's.
+
+A CNH whose inner boot server was started before this change has no record. `hps-node carry-in`
+then needs `--image`, `--iface` and (for the address) `--address` once; it runs `cnh-ips-run` with
+them, which restarts the unit and records them, and the next carry-in needs no options. With none
+given the verb refuses before it publishes anything.
+
+### What the verb does, in order
+
+1. The host is in the registry with TYPE `CNH`, the cluster has `network_dhcp_ip`, and the CNH's
+   agent answers a ping (not paired, not running: refused (3), nothing changed).
+2. `cnh-ips-show`: the disk is mounted (else refused, passed on); the recorded arguments and the
+   tree on the disk. No record and no options: refused (3) here.
+3. `--dry-run` stops here: the tarball is built in a scratch directory that is removed, and the verb
+   prints the file count (1), the tarball's hash and size, the commit, and the bytes to fetch (0 when
+   the CNH's tree already is this tarball, the tarball's size when it differs, "cannot tell" when the
+   CNH cannot report its tree). The free space is never known to the verb: `cnh-ips-bootstrap` checks
+   it itself and refuses (3) before it fetches. Nothing is published, fetched or restarted, and no
+   event line is written. Last line `CARRY-IN dry-run <cnh> files=1 tarball=<sha256> bytes=<n> restart=yes|no`.
+4. Publish (`hps-cnh-publish --code-only`; the event `started`, below).
+5. `cnh-ips-bootstrap http://<this IPS> <manifest sha256>` on the CNH. A refusal of the CNH (3: the
+   disk lacks room, bad manifest) is passed on with its words; nothing was fetched and the old
+   container keeps running the old code. A failed fetch (1) leaves the partial transfers; the old
+   container keeps running the old code; a retry resumes.
+6. Unless `--no-restart`: `cnh-ips-restart`, or `cnh-ips-run` with the options given.
+7. `cnh-ips-status` every 5 seconds until `IPS ready` or `--wait` seconds (default 300, 0 to 1800).
+
+Time bounds: each node call is bounded by the dispatcher's run limit (`CE_RUN_TIMEOUT`, 900 s); the
+restart waits at most 30 s (`HPS_IPS_WAIT`) for the unit and again for the container; the wait for the
+answer is `--wait`. An `hps-op` call needs a `--timeout` above all of these.
+
+The last line is `CARRY-IN ok <cnh> manifest=<sha256> files=<n> fetched=<n> restarted=yes|no`, or
+`CARRY-IN failed|refused <cnh> step=<step> <what happened, the state of the CNH and what a retry does>`
+(exit 1 failed, 3 refused, 2 usage, 4 host not found). A failure after the fetch and before the
+restart leaves the new tree on the CNH's disk and the old container running on the old code (the
+restart refused) or stopped (the restart failed after the stop); the line says which, and a retry
+finds every file present, fetches nothing and tries the restart again.
+
+### What the confirmation proves
+
+Three separate results, in the `CARRY-IN check` line before the last one, and nothing more:
+
+`files=verified(bootstrap, sha256)`
+:   `cnh-ips-bootstrap` printed its `BOOTSTRAP` line for this manifest: every file of the manifest
+    matched its sha256 and the tree was unpacked on the CNH's disk. It does not say a container uses
+    it. With `--no-restart` this is all the verb claims, and it says the running container still uses
+    the old code.
+
+`container_tree=match`
+:   `cnh-ips-restart` started the container and then asked it, through `podman exec`, for
+    `/srv/hps-system/.hps-cnh-tarball-sha256` (written by bootstrap when it unpacked: the sha256 of the
+    tarball), and the answer equals the file on the disk and the tarball hash of the manifest. That is
+    the proof that the running container sees the carried tree (the container's `/srv/hps-system` is a
+    bind mount of the disk's `hps-system/`, which is why a restart is needed). Through `cnh-ips-run` (a
+    CNH with no record yet) the container is not asked: `container_tree=unchecked`. It proves the files,
+    not that every service inside works.
+
+`status=ready`
+:   `cnh-ips-status`: `hps-ips.service` is active, UDP 67 and 69 are bound on the inner address and the
+    HTTP boot path answers 200 with a body. `status=unchecked` when the image has no `cnh-ips-status`.
+
+### Events
+
+Two lines in the house form (`docs/LOGGING.md`), in `events.log`: `HPS-EVENT pri=info kind=node
+subject=<cnh> state=started hps-node carry-in <cnh>: by <who>: manifest=<16 hex> tarball=<16 hex> files=1`,
+then `state=done ... restarted=yes|no`; a failure is `HPS-ALERT pri=warning ... state=failed`, a
+refusal `HPS-EVENT pri=notice ... state=refused`. The hashes are cut to 16 hex digits there: a run of
+64 hex digits makes `hps-log` withhold the line as a possible key. The `CARRY-IN` lines on stdout
+carry all 64.
+
+### An existing CNH
+
+`cnh-ips-restart` and `cnh-ips-show` are node scripts of the `node-cnh` image: the CNH's allowlist is
+written into the image (`nix/modules/profiles/container-host.nix`), and the root is RAM. A CNH built
+before this change does not have them, and neither a code-only publish nor a bundle refresh brings
+them (the bundle belongs to starter nodes; a CNH is a pinned node). It needs a `node-cnh` image built
+from this tree, a pin of it (`hps-pins`) named in the CNH's registry entry
+(`hps-onboard ... --pin <pin>`) and a reboot into it; the inner boot server comes back after the reboot
+from `ips.env`, and the first `cnh-ips-run` after it records the arguments. Until then the verb still
+works on such a CNH with `--image`, `--iface` and `--address`: it finds no `cnh-ips-show` (it says so),
+carries the tree with the existing `cnh-ips-bootstrap` and restarts the unit with the existing
+`cnh-ips-run`, with `container_tree=unchecked`, and with `--dry-run` it cannot read the CNH's tree.
 
 ## When the state disk fills
 

@@ -487,6 +487,19 @@ node. The call waits for the capture, so the operator call takes a `--timeout` a
 hps-op --cred FILE --timeout 150 hps-node capture sch-001 br-prov 120 all
 ```
 
+`hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS]` is open through the gate (it is a
+verb of `hps-node`, which the gate passes whole; the value after `--image` may hold `/`, as an image reference
+does). It carries the current hps-system tree of the IPS into the inner boot server on a container host of the
+cluster and restarts that inner boot server on it, with no pin or node image: `docs/CONTAINER-HOST.md`
+"Carrying new code to an inner boot server" has the steps, what each result line proves and what a retry does.
+The call can take minutes (the fetch, the restart and the wait for the answer), so give `hps-op` a `--timeout`
+above the verb's `--wait` plus the run limit of a node call:
+
+```
+hps-op --cred FILE --timeout 1500 hps-node carry-in cnh-001 --dry-run
+hps-op --cred FILE --timeout 1500 hps-node carry-in cnh-001
+```
+
 `status <name> --json` carries each VM's DHCP-lease addresses. See
 `docs/WORKLOADS.md` "Finding workloads, images and addresses".
 

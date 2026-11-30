@@ -157,6 +157,8 @@ case "$1 ${2:-}" in
     [[ "${FAKE_LOAD_RC:-0}" -ne 0 ]] && exit "$FAKE_LOAD_RC"
     printf 'Getting image source signatures\n%s\n' "${FAKE_LOADED:-Loaded image: localhost/hps-container:latest}" ;;
   "image exists") grep -qxF "$3" "$STATE/images" 2> /dev/null || exit 1 ;;
+  # the carried tree as the running container sees it: $STATE/ctree (absent: the container does not answer)
+  "exec hps-ips") [[ -f "$STATE/ctree" ]] || exit 1; cat "$STATE/ctree" ;;
 esac
 exit 0
 SHIM

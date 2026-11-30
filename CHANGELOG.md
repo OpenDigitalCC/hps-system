@@ -27,6 +27,24 @@ filed and resolved by, `hps-onboard accept-move`, the job queue, `hps-tenant` lo
 lines. The name is a record, never an authorisation. See docs/LOGGING.md "ctrl-exec maintenance",
 docs/OPERATOR.md and docs/SECURITY.md.
 
+## Code-only carry-in to an inner boot server: hps-node carry-in (2026-11-30)
+
+`hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS] [--image REF --iface NAME [--address CIDR]]`
+takes the current hps-system tree of an IPS into the inner boot server that runs on a container host of the same
+cluster, restarts it and says what it checked, without a pin or a node image (29 November 2026: 3.4 GB went to `s1`
+beside one changed file). `hps-cnh-publish --code-only` writes a manifest that lists the tarball alone; `cnh-ips-bootstrap`
+takes it as it is and, as for every manifest, leaves every file it does not list (pins, packages, images, starter sets,
+state) where it is. `cnh-ips-run` now records its image, interface and address in `/var/lib/hps-ips/ips-run.args`;
+the new node scripts `cnh-ips-restart` (stop and start with the record, then ask the new container which tree it
+sees) and `cnh-ips-show` (read-only report) are in the `node-cnh` image only, so a CNH built before this change needs
+a new pin and a reboot, or the three run options once (the verb then uses `cnh-ips-run`, and the container's tree is
+reported `unchecked`). The result is `CARRY-IN ok <cnh> manifest=<sha256> files=<n> fetched=<n> restarted=yes|no` or a
+failure line naming the step and what a retry does; two event lines (kind `node`) name who, which CNH and the manifest.
+The ips-admin gate learns one thing: the value after `--image` may hold `/`. This is the code-only form for a CNH the
+outer IPS can reach; the export to media and the import on an isolated host (plan step 18, with the container image and
+the bootstrap OS image in the manifest) is not built. See docs/CONTAINER-HOST.md "Carrying new code to an inner boot
+server".
+
 ## Tenant stop --force, hps-workload forget, refusal log level (2026-11-30)
 
 `hps-tenant <tenant> stop <workload> --force` and `restart ... --force` pass `--force` to the stop of the
@@ -746,7 +764,6 @@ rule `hps-log` applies.
   the guest running for `boot_server_settle_seconds` (default 90); a new image pin and a restart of the container
   host are needed for the full check.
 
-
 ## A starter boot can be seen (2026-11-27)
 
 - **Added** the host key `boot_console` (`hps-onboard assign --host-key` and `set-key`; `ttyS0` to `ttyS3`, strict
@@ -1122,7 +1139,6 @@ rule `hps-log` applies.
   (Alpine's `--libexec=/usr/lib/libvirt`), the template and per-guest profiles are in `/etc/apparmor.d/libvirt/`
   (the directory libvirt compiles in), through adapter answers (`aa_helper_path`, `aa_profile_dir`) and sed
   expressions on the profile texts; NixOS writes the same files in the same places as before.
-
 
 ## Local packages from the builder (2026-11-17)
 

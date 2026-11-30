@@ -139,6 +139,12 @@ in
       cnh-ips-cluster-bootstrap.options.profile = "node";
       cnh-ips-run.source = mkScript "cnh-ips-run" (scriptsDir + "/cnh-ips-run");
       cnh-ips-run.options.profile = "node";
+      # Start the IPS again with the arguments cnh-ips-run recorded (hps-node carry-in), and the read-only
+      # report of what the disk holds (the recorded arguments, the tree, the last manifest).
+      cnh-ips-restart.source = mkScript "cnh-ips-restart" (scriptsDir + "/cnh-ips-restart");
+      cnh-ips-restart.options.profile = "node";
+      cnh-ips-show.source = mkScript "cnh-ips-show" (scriptsDir + "/cnh-ips-show");
+      cnh-ips-show.options.profile = "node";
       cnh-ips-stop.source = mkScript "cnh-ips-stop" (scriptsDir + "/cnh-ips-stop");
       cnh-ips-stop.options.profile = "node";
       # Read-only: does the IPS container answer a booting node (unit, DHCP, TFTP, HTTP)? Asked by the outer

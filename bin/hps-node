@@ -7,6 +7,7 @@ use lib "$RealBin/../lib/perl";
 use Getopt::Long qw(GetOptionsFromArray);
 use JSON::PP ();
 use HPS::Node;
+use HPS::CarryIn;
 use HPS::Keysafe;
 
 # 0 off (confirmed), 1 failed, 2 usage, 3 refused, 4 not found, 6 forced off (fault), 7 requested, not confirmed (no BMC)
@@ -25,6 +26,8 @@ Usage:
   hps-node journal <host> <unit> [--lines N] [--json]
   hps-node confinement <host> [--json]
   hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]
+  hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS]
+                           [--image REF --iface NAME [--address A.B.C.D/N]]
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
 hps-storage <host> down, then the node script node-poweroff (the node stops
 guests and mirrors and exports its pools), then waits for the BMC to report
@@ -91,6 +94,23 @@ may carry a secret is shown as [redacted] by the rule hps-log uses, applied on t
 1 tcpdump failed, 3 not a bridge, a bridge port or a VLAN interface, or no such interface), 2 usage
 (also an interface, seconds or filter the node would refuse), 4 not found, 1 and a message when the
 host does not answer or its image has no net-capture script.
+
+carry-in takes the current hps-system tree of this IPS into the inner boot server that runs on a
+container host (TYPE CNH) of this cluster, and restarts that inner boot server on it: code only, no
+pin, node image, starter set or package (docs/CONTAINER-HOST.md "Carrying new code to an inner boot
+server"). In order: the host is a CNH and answers; it publishes a code-only manifest (hps-cnh-publish
+--code-only); the CNH runs cnh-ips-bootstrap against this IPS's address (it fetches the one tarball
+and leaves every other file as it is); then cnh-ips-restart (the arguments cnh-ips-run recorded); then
+cnh-ips-status is asked every 5 s until the inner boot server answers or --wait seconds (default 300,
+at most 1800) have passed. Every node call is bounded by the dispatcher's run limit (900 s). A CNH
+with no recorded run arguments needs --image, --iface and --address once (cnh-ips-run records them for
+the next time and restarts); with none given the verb refuses before it publishes. --no-restart stops
+after the fetch: the running container keeps the old code. --dry-run builds the tarball in a scratch
+directory and says what would be published and fetched (the bytes only when the CNH's tree can be
+read), calls nothing that writes, and prints CARRY-IN dry-run. The last line is
+CARRY-IN ok <cnh> manifest=<sha256> files=<n> fetched=<n> restarted=yes|no, or CARRY-IN failed|refused
+<cnh> step=<step> <what happened, and what a retry does>. A line before it, CARRY-IN check, says what
+was verified and what was not. Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
 
 confinement checks that no guest on the host runs unconfined: it runs the node script
 vm-confinement-report (read-only; every running guest) and reads each guest's QEMU AppArmor label. A guest
@@ -166,6 +186,21 @@ sub main {
         return fail_from($@) unless $r;
         print $r->{stdout};
         print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
+        return $r->{rc};
+    }
+    if ($op eq 'carry-in') {
+        shift @argv;
+        my ($dry, $norestart, $wait, %run);
+        GetOptionsFromArray(\@argv, 'dry-run' => \$dry, 'no-restart' => \$norestart, 'wait=s' => \$wait,
+            'image=s' => \$run{image}, 'iface=s' => \$run{iface}, 'address=s' => \$run{address}) or return usage();
+        my $host = shift @argv // return usage('host required');
+        return usage('carry-in takes one host') if @argv;
+        my $r = eval {
+            HPS::CarryIn->new(host => $host, (defined $wait ? (wait => $wait) : ()))
+                ->run(dry_run => $dry ? 1 : 0, restart => $norestart ? 0 : 1, map { defined $run{$_} ? ($_ => $run{$_}) : () } sort keys %run);
+        };
+        return fail_from($@) unless $r;
+        print "$_\n" for @{ $r->{lines} };
         return $r->{rc};
     }
     if ($op eq 'confinement') {

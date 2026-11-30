@@ -225,6 +225,30 @@ Power and network of a node. `<host>` as above.
   such interface), 2 usage, 4 host not found. `--json`: `{host, interface, seconds,
   filter, rc, lines, redacted, stderr}`.
 
+`hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--wait SECONDS] [--image REF --iface NAME [--address A.B.C.D/N]]`
+: Takes the current hps-system tree of this IPS into the inner boot server that runs on a
+  container host of this cluster (TYPE CNH), restarts that inner boot server on it and says
+  what was checked: the code-only carry-in, no pin, node image, starter set or package.
+  In order: the host is a CNH and answers; `cnh-ips-show` (the recorded run arguments);
+  a code-only publish; `cnh-ips-bootstrap` on the CNH against this IPS's address (one file;
+  every other file on the CNH's disk stays); `cnh-ips-restart` (the arguments `cnh-ips-run`
+  recorded); `cnh-ips-status` every 5 s until the inner boot server answers or `--wait`
+  seconds (default 300, at most 1800) pass. A node call is bounded by the dispatcher's run
+  limit (900 s). A CNH with no recorded arguments (its inner boot server was started before
+  `cnh-ips-run` recorded them) needs `--image`, `--iface` and `--address` once: the verb then
+  runs `cnh-ips-run`, which records them; with none given it refuses before it publishes.
+  `--no-restart` stops after the fetch (the running container keeps the old code).
+  `--dry-run` builds the tarball in a scratch directory and prints what would be published
+  and fetched (the bytes to fetch only when the CNH reports its current tree; the free space
+  is not known until the bootstrap itself checks it); nothing is published, fetched or
+  restarted. Last line `CARRY-IN ok <cnh> manifest=<sha256> files=<n> fetched=<n>
+  restarted=yes|no`, or `CARRY-IN failed|refused <cnh> step=<step> ...` with what state the
+  CNH is in and what a retry does; the line before it, `CARRY-IN check`, says which proofs
+  hold (`container_tree=match` only through `cnh-ips-restart`). Exit 0 ok, 1 failed, 2 usage,
+  3 refused, 4 host not found. Needs `cnh-ips-restart` and `cnh-ips-show` in the CNH's
+  image (a node-cnh pin built after this change); on an older image see
+  `docs/CONTAINER-HOST.md` "Carrying new code to an inner boot server".
+
 ## hps-storage
 
 Pools, zvols and exports on a storage host. Every form is

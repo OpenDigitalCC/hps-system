@@ -28,6 +28,10 @@ package HPS::CnhPublish;
 # manifest.json records plus manifest.json itself (listed last, as sync writes it last). The
 # sets must verify clean on the parent first. The manifest is unchanged without it.
 #
+# A code-only manifest (publish_code_only, hps-cnh-publish --code-only) lists the tarball alone: no pin,
+# package, image or starter. cnh-ips-bootstrap takes it as it is and leaves every file on the CNH it does not
+# list (hps-node carry-in, docs/CONTAINER-HOST.md "Carrying new code to an inner boot server").
+#
 # Every pin is verified with HPS::Pins before it is listed (a pin that fails
 # verification is refused); symlinks inside a pin are refused. The firmware
 # layers a pin's boot.json names (nixos/firmware/<file>, shared by pins) are
@@ -234,11 +238,11 @@ sub _commit ($self) {
     return $1;
 }
 
-# system_tarball(): write hps-system-<sha16>.tar.gz; returns its entry.
-sub system_tarball ($self) {
+# system_tarball(out => DIR): write hps-system-<sha16>.tar.gz (into out_dir, or DIR); returns its entry.
+sub system_tarball ($self, %o) {
     my $sys = $self->{system};
     _fail('notfound', "hps-system tree $sys has no scripts/run-hps.sh") unless -f "$sys/scripts/run-hps.sh";
-    my $out = $self->out_dir;
+    my $out = $o{out} // $self->out_dir;
     File::Path::make_path($out);
     my $tmp = "$out/.hps-system.tar.gz.tmp-$$";
     unlink $tmp;
@@ -257,6 +261,40 @@ sub system_tarball ($self) {
         rename($tmp, "$out/$name") or _fail('failed', "rename $tmp: $!");
     }
     return { path => 'hps-system.tar.gz', url => "packages/cnh/$name", sha256 => $sha, size => -s "$out/$name" };
+}
+
+# code_only_plan(out => DIR): what publish_code_only would publish, with nothing written under
+# the served directory: the tarball is built into DIR (a scratch directory the caller removes)
+# and returned with the tree's commit: {tarball => entry, commit}.
+sub code_only_plan ($self, %o) {
+    _fail('usage', 'code_only_plan needs a scratch directory (out)') unless defined $o{out};
+    File::Path::make_path($o{out});
+    return { tarball => $self->system_tarball(out => $o{out}), commit => $self->_commit };
+}
+
+# publish_code_only(): the code-only form. The manifest lists the hps-system tarball and
+# nothing else (no pin, no package, no image, no starter), so a publish needs no pin and a
+# CNH that bootstraps it fetches one file. source.pins is empty and source.code_only true.
+# cnh-ips-bootstrap accepts it as it is (schema hps-cnh-manifest/1, a non-empty files list
+# holding hps-system.tar.gz) and never removes a file the manifest does not list, so what
+# is on the CNH's disk (pins, starter sets, images, packages, state) is left as it is.
+# `latest` is NOT moved: it names the newest full manifest, which a code-only one is not.
+# Returns {sha256, manifest, url, files, commit, tarball}.
+sub publish_code_only ($self) {
+    my $tar    = $self->system_tarball;
+    my $commit = $self->_commit;
+    my $doc = {
+        schema     => $SCHEMA,
+        created_at => strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($self->{now}->())),
+        source     => { hps_system_commit => $commit, pins => [], code_only => JSON::PP::true },
+        files      => [$tar],
+    };
+    my $json = JSON::PP->new->canonical->pretty->encode($doc);
+    my $sha  = Digest::SHA::sha256_hex($json);
+    my $name = "manifest-$sha.json";
+    _write_atomic($self->out_dir . "/$name", $json);
+    return { sha256 => $sha, manifest => $self->out_dir . "/$name", url => "packages/cnh/$name", files => 1,
+             commit => $commit, tarball => $tar };
 }
 
 # publish(pins => [...], packages => [...], images => [...], starters => [...]): writes the tarball
