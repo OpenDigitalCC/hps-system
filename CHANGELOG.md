@@ -18,6 +18,18 @@ capabilities and removals are called out explicitly.
   with (through the operator API those are the `ips-admin` profile's); or a FAIL when `agent.conf` names an executor socket that is not
   there. Nothing else showed which of the two an operator run was under.
 
+## One operation at a time on a workload (2026-11-30)
+
+- **Fixed** a race between `start` and `move`: a `start` that passed its checks just before `move` marked the record could re-define and
+  assemble on the old host after `vm-undefine` while the exports were being replaced. Every verb that changes a workload's running state or
+  its node-side objects (`HPS::Workload::run` but for `status` and `console`, and `move`) now holds one per-workload lock,
+  `<definitions dir>/.<name>.run.lock`, for its whole run. A verb that finds it held waits up to 120 s (`HPS_WORKLOAD_LOCK_WAIT`) and then
+  refuses (exit 3) saying another operation on the workload is running. `hps-workload restart` takes it once for both halves. Drain, undrain,
+  autostart and the boot watch act through `run`, one workload at a time, and need no change. Test: `t/385-workload-lock.t`.
+- **Fixed** `t/360-cnh-code-only-reuse.t` failing about one run in three: `HPS::CnhPublish::_reusable_code_only` ordered manifests by
+  whole-second modification time and broke a tie by name, so two manifests written in one second were ordered by their hashes. It reads the
+  time with `Time::HiRes::lstat` now.
+
 ## hps-workload move (2026-11-30)
 
 - **Added** `hps-workload move <name> [--to <host>] [--dry-run] [--json]`: a STOPPED workload whose disks are all on storage hosts goes to

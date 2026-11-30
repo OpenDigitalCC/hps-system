@@ -28,7 +28,7 @@ package HPS::Workload::Move;
 # A move that stops after step 4 says which state it is in; run it again with the same --to to finish it, or with
 # --to <the old host> to put it back (exports for the old host's initiator, definition and record as they were).
 #
-# The define lock is held from the first read to the last write.
+# The workload's own lock (HPS::Workload::_workload_lock) and the define lock are held from the first read to the last write.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -66,8 +66,12 @@ sub _label ($wl, $mac, $fallback) {
 # stopped part way, saying in what state the workload is left. One event on the result.
 sub move ($wl, $name, %a) {
     $wl->definition_path($name);    # the name check
-    my $lock = $a{dry_run} ? undef : $wl->_define_lock;
-    my $r = eval { _move($wl, $name, %a) };
+    # The workload's lock for the whole move (no start, stop or destroy of it can overlap), then the define lock.
+    my ($wlock, $lock);
+    my $r = eval {
+        unless ($a{dry_run}) { $wlock = $a{lock} // $wl->_workload_lock($name); $lock = $wl->_define_lock }
+        _move($wl, $name, %a);
+    };
     if (my $e = $@) {
         die $e unless blessed $e && $e->can('kind');
         my ($kind, $m) = ($e->kind, _msg($e));

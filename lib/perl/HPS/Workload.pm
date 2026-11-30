@@ -19,8 +19,9 @@ use JSON::PP;
 use Encode ();
 use Digest::SHA ();
 use MIME::Base64 ();
-use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW LOCK_EX);
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW LOCK_EX LOCK_NB);
 use POSIX qw(strftime);
+use Time::HiRes ();
 use HPS::Event ();
 use HPS::Registry;
 use HPS::Keysafe;
@@ -667,7 +668,7 @@ sub new ($class, %opt) {
         registry => $reg, keysafe => $ks, storage => $storage, runner => $runner,
         logger => $logger, now => $now, any => $any, st_cache => {}, metrics => $opt{metrics}, util_cache => {},
         images_dir => $opt{images_dir} // "$res/images", ips_url => $opt{ips_url},
-        limits_probe => $opt{limits_probe}, pool_probe => $opt{pool_probe}, forget_host => $opt{forget_host},
+        limits_probe => $opt{limits_probe}, pool_probe => $opt{pool_probe}, forget_host => $opt{forget_host}, lock_wait => $opt{lock_wait},
         by => $opt{by} // HPS::Event::acting_user('operator'),
     }, $class;
 }
@@ -911,6 +912,32 @@ sub _held_at_define ($self, $name, $def, $text, %a) {
         die $e;
     }
     return @notes;
+}
+
+# The per-workload lock (<definitions dir>/.<name>.run.lock): every verb that changes a workload's running state or its
+# node-side objects (run, but for status and console, and move) holds it for its whole run, so two of them never overlap:
+# a start that passed its checks cannot run on while a move changes the exports under it. One holder: a caller that
+# runs several verbs in a row (restart) takes it once and passes it down (run(..., lock => handle)). A verb that finds
+# it held waits up to lock_wait seconds (new(lock_wait =>), else HPS_WORKLOAD_LOCK_WAIT, else $LOCK_WAIT, polled four
+# times a second) and then refuses, saying another operation on the workload is running; it never goes on without it.
+# Lock order: this lock first, the define lock after it; nothing takes them the other way round.
+our $LOCK_WAIT = 120;
+sub _workload_lock ($self, $name) {
+    my $dir = $self->{registry}->workload_dir($self->_cluster);
+    HPS::Registry::mkdir_p($dir);
+    my $file = "$dir/.$name.run.lock";
+    sysopen(my $fh, $file, O_WRONLY | O_CREAT | O_NOFOLLOW, 0660) or _fail('failed', "cannot take the lock of workload '$name': $!");
+    my $wait = $self->{lock_wait} // $ENV{HPS_WORKLOAD_LOCK_WAIT} // $LOCK_WAIT;
+    $wait = $LOCK_WAIT unless $wait =~ /\A[0-9]+\z/;
+    my $deadline = time + $wait;
+    my $said;
+    until (flock($fh, LOCK_EX | LOCK_NB)) {
+        _fail('refused', "another operation on workload '$name' is running (waited ${wait}s); run this again when it has finished")
+            if time >= $deadline;
+        $self->_log('info', "waiting for another operation on workload $name to finish") unless $said++;
+        Time::HiRes::sleep(0.25);
+    }
+    return $fh;
 }
 
 # An exclusive lock on the definitions directory, held while the returned handle lives.
@@ -2030,6 +2057,13 @@ sub _run_step ($self, $st, $n, $total, $op) {
 # first failing call. Returns {op, name, ok, steps => [{n, host, script, args,
 # rc, stdout, stderr, skipped}], ...}. With dry_run => 1 only {dry_run, plan}.
 sub run ($self, $op, $name, %a) {
+    # Every verb that changes anything holds the workload's lock for its whole run (_workload_lock); a dry run, status
+    # and console read only and take none; a caller that holds it passes lock => handle.
+    my $lock = $a{lock};
+    if (!$lock && !$a{dry_run} && defined $op && $STEPS{$op} && $op ne 'status' && $op ne 'console') {
+        $self->definition_path($name);    # the name check
+        $lock = $self->_workload_lock($name);
+    }
     if ($a{dry_run}) {
         my $plan = eval { $self->plan($op, $name, %a) };
         if (my $e = $@) { $self->_log('warning', "$op $name refused: " . (ref $e ? $e->message : $e)); die $e }

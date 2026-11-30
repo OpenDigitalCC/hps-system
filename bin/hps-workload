@@ -719,10 +719,16 @@ sub restart_verb {
     my ($name, $rest, %o) = @_;
     return usage('restart takes <name> and --force, --dry-run') if @$rest || $o{other};
     return usage('restart prints the text of its two halves: --json is for stop and start') if $o{json};
+    # One holder of the workload's lock for both halves (HPS::Workload::_workload_lock), passed down to each.
+    my $lock = $o{dry_run} ? undef : eval { HPS::Workload->new->_workload_lock($name) };
+    if (!$o{dry_run} && !$lock) {
+        my $e = $@;
+        return fail_exit($e);
+    }
     my $res = HPS::Workload::restart_run(sub {
         my ($verb, @flags) = @_;
         return run_op($verb, $name, json => 0, any => $o{any}, nobw => 0,
-            a => { dry_run => $o{dry_run}, force => (grep { $_ eq '--force' } @flags) ? 1 : 0 });
+            a => { dry_run => $o{dry_run}, lock => $lock, force => (grep { $_ eq '--force' } @flags) ? 1 : 0 });
     }, force => $o{force});
     my ($rc, $step, @done) = ($res->{rc}, $res->{step}, @{ $res->{done} });
     if (!defined $rc || $rc != 0) {

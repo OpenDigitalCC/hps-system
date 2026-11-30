@@ -917,6 +917,15 @@ needs `--to`.
 
 The define lock is held from the first read to the last write.
 
+**One operation at a time on a workload.** Every verb that changes a workload's running state or its node-side objects (`create`, `start`,
+`stop`, `restart`, `suspend`, `resume`, `resume-paused`, `grow-disk`, `destroy`, `move`, and what `drain`, `undrain`, `autostart` and the boot
+watch do through them) holds the workload's lock, `<definitions dir>/.<name>.run.lock`, for its whole run. A move and a start of the same
+workload therefore never overlap: the start's checks and its node calls happen under the lock, after the move has finished or before it began.
+A verb that finds the lock held waits up to 120 s (`HPS_WORKLOAD_LOCK_WAIT`, whole seconds) and then refuses, exit 3, with
+`another operation on workload '<name>' is running`; it never goes on without the lock. `status`, `console` and `--dry-run` take none.
+`hps-workload restart` takes the lock once and passes it to its stop and start; `hps-tenant restart` runs the two halves as two
+`hps-workload` verbs, each under the lock. The lock is taken before the define lock, never after it.
+
 **A move that stops part way.** Every step can be run again. A failure before step 3 leaves the workload startable on the old host. A failure
 after it says in what state the workload is, that the record is marked, and what to run: `hps-workload move <name> --to <new>` finishes the
 move, `--to <old>` puts it back (the exports go back to the old host's initiator, the definition and record stay as they were). Another `--to`

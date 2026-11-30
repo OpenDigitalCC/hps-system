@@ -28,6 +28,7 @@ package MoveSim {
     sub call {
         my ($s, %c) = @_;
         push @{ $s->{calls} }, {%c};
+        $s->{hook}->($s, %c) if $s->{hook};
         my ($mac, $script, @a) = ($c{mac}, $c{script}, @{ $c{args} });
         return { rc => 1, stdout => '', stderr => "the dispatcher reply was not a run result (hps-run exit 1)\n" } if $s->{down}{$mac};
         if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
