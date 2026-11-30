@@ -72,6 +72,8 @@ tenant, or that does not exist is refused the same way (exit 3). restart is stop
 --force (stop, restart) powers the machine off at once when it does not shut down in its time;
 restart --force forces its stop half.
 define of a name that exists and is not the tenant's: "the name <n> is not available" (exit 3).
+A definition may carry apart_from, a list of the tenant's own workloads: no machine of it goes where one of them is. HPS
+chooses where every machine goes; a define that cannot be placed is refused and the HPS operator has the detail.
 destroy keeps the definition unless --forget; a definition that counts against the allocation
 is removed with destroy --forget.
 segment create makes a VXLAN network named <tenant>-<name> (a bare network: addresses and DHCP on it are the
@@ -424,15 +426,21 @@ sub verb_define {
     {
         local $@;
         $r = eval {
-            my $def = HPS::Workload::Tenant::prepare($wl, $tenant, $name, $text);
+            # The define lock is held from the choice of host (prepare) to the write (define): two defines cannot both take the last room.
+            my $lock = $wl->_define_lock;
+            my $def = HPS::Workload::Tenant::prepare($wl, $tenant, $name, $text, owned => sub { owned($wl, $tenant, $_[0]) });
             my $summary = HPS::Capacity::summarise($name, JSON::PP->new->utf8->decode($def));
             HPS::Workload::Tenant::names_free($wl, $name, $summary->{vm_names});
-            $wl->define($name, $def, replace => $o->{replace}, dry_run => $o->{'dry-run'}, as_tenant => $tenant);
+            $wl->define($name, $def, replace => $o->{replace}, dry_run => $o->{'dry-run'}, as_tenant => $tenant, lock => $lock);
         };
         $err = $@;
     }
     unless ($r) {
         my ($kind, $msg) = ref $err && $err->can('kind') ? ($err->kind, $err->message) : ('failed', "$err");
+        if ($kind eq 'notfound') {    # an apart_from name that is not the tenant's workload: the one refusal, whoever has the name
+            quiet_logger('notice', "define $name not accepted for tenant $tenant");
+            return refuse($tenant, $msg);
+        }
         quiet_logger('notice', "define $name not accepted for tenant $tenant") if $kind ne 'failed';
         quiet_logger('err', "define $name failed for tenant $tenant: " . tidy($msg)) if $kind eq 'failed';
         if ($kind eq 'failed') {

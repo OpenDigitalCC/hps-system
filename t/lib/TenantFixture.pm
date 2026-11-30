@@ -39,13 +39,15 @@ sub setup {
 }
 
 # alloc($f, $tenant, %o): store an allocation (defaults: 4096 MiB, 4 vcpus, 100 GiB, 5 workloads, net mgmt, host sch-001, single copy).
+# hosts => [..] names several compute hosts instead of the default host.
 sub alloc {
     my ($f, $tenant, %o) = @_;
     # The placement choice is the operator's: single copy unless disk_hosts are given, or unchosen => 1 (an older stored allocation).
     my $unchosen = delete $o{unchosen};
     $o{single_copy} = 1 unless $unchosen || defined $o{disk_hosts} || exists $o{single_copy};
-    my $a = HPS::Allocation::normalise({ mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', %o });
-    delete $a->{host} if exists $o{host} && !defined $o{host};
+    my %base = (mem_mib => 4096, vcpus => 4, disk_gib => 100, workloads => 5, nets => ['mgmt']);
+    $base{host} = 'sch-001' unless exists $o{hosts};
+    my $a = HPS::Allocation::normalise({ %base, %o });
     return HPS::Allocation::set($f->{reg}, 'lab', $tenant, $a, at => 'then', by => 'tester');
 }
 
@@ -67,6 +69,25 @@ sub odef {
     $d->{vms}[0]{disks}[0]{legs} = $o{legs} if defined $o{legs};
     return $d;
 }
+
+# add_compute($f, @names): more compute hosts (SCH, pool lab), numbered from MAC 525400000010, each registered and paired.
+# pair($f, @names) marks existing hosts paired, which a host must be to be chosen by HPS::Placement.
+our $NEXT = 0x10;
+sub add_compute {
+    my ($f, @names) = @_;
+    for my $n (@names) {
+        my $mac = sprintf('5254000000%02x', $NEXT++);
+        $f->{reg}->host_set($mac, 'STATE', 'NETWORK_BOOT');
+        $f->{reg}->host_set($mac, 'TYPE', 'SCH');
+        $f->{reg}->host_set($mac, 'HOSTNAME', $n);
+        $f->{reg}->host_set($mac, 'storage_pool', 'lab');
+        $f->{reg}->host_set($mac, 'ctrl_exec_paired_at', 1000);
+        $f->{macs}{$n} = $mac;
+    }
+    return;
+}
+sub mac_of { my ($f, $n) = @_; return $f->{macs}{$n} // { 'sch-001' => $StorageFixture::MAC, 'sch-002' => $MAC2, 'tch-001' => $MAC3 }->{$n} }
+sub pair { my ($f, @names) = @_; $f->{reg}->host_set(mac_of($f, $_), 'ctrl_exec_paired_at', 1000) for @names; return }
 
 sub js { return JSON::PP->new->canonical->pretty->encode($_[0]) }
 

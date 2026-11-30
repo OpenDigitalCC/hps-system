@@ -505,7 +505,7 @@ sub render ($r) {
         push @tn, [ $x->{tenant}, $of->('w', $u->{workloads}, $al && $al->{workloads}), $of->('m', $u->{mem_mib}, $al && $al->{mem_mib}),
             $of->('v', $u->{vcpus}, $al && $al->{vcpus}), $of->('d', gib($u->{disk_mib}), $al && $al->{disk_gib}),
             $of->('s', $u->{segments}, $al && $al->{segments}),
-            $al ? join(',', @{ $al->{nets} }) : '-', $al ? ($al->{host} // '-') : '-', placement_word($x->{placement}), @{ $x->{exceeds} } ? join(',', @{ $x->{exceeds} }) : ($al ? '-' : 'no allocation') ];
+            $al ? join(',', @{ $al->{nets} }) : '-', $al ? (join(',', HPS::Allocation::hosts($al)) || '-') : '-', placement_word($x->{placement}), @{ $x->{exceeds} } ? join(',', @{ $x->{exceeds} }) : ($al ? '-' : 'no allocation') ];
     }
     $o .= @{ $r->{tenants} } ? _table(\@tn) : "  no tenant has an allocation or a workload\n";
     $o .= "\nNOT OK:\n" . join('', map {"  $_\n"} @{ $r->{errors} }) unless $r->{ok};

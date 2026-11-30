@@ -3,7 +3,7 @@
 # operator's tool, through ips-admin/hps-tenant-admin. A tenant credential cannot run
 # it: the auth hook lets a tenant credential run hps-tenant and hps-tenant-define only.
 #
-#   set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H]
+#   set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H [--host H ...]]
 #                (--disk-host A --disk-host B | --disk-host A --single-copy | --single-copy)
 #   show <tenant> [--json]
 #   list [--json]
@@ -36,7 +36,7 @@ sub usage {
     print STDERR "hps-tenant-admin: $msg\n" if $msg;
     print STDERR <<'USAGE';
 Usage:
-  hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
+  hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--segments N] [--host H [--host H...]] (--disk-host A --disk-host B | [--disk-host A] --single-copy) [--json]
   hps-tenant-admin show <tenant> [--json]
   hps-tenant-admin list [--json]
   hps-tenant-admin unset <tenant>
@@ -46,8 +46,10 @@ Usage:
 The allocation of a tenant: memory (MiB), virtual CPUs, disk (GiB, every leg of every disk counted),
 workloads, the layout networks it may attach to (--net, at least one), how many VXLAN segments it may make
 itself (--segments, default 0; its segments are added to its networks as they are made) and, for the workloads it
-defines itself through its credential, the compute host they go to (--host) and where their disks
-are kept: two --disk-host options give every disk two copies, one on each (the guest sees one
+defines itself through its credential, the compute host they go to (--host; several --host options name several, and HPS
+chooses among them at each define: the host with the fewest of the tenant's machines, then the most free memory, then by
+name; with several every disk host must be a storage host that is none of them, and --single-copy alone is refused) and
+where their disks are kept: two --disk-host options give every disk two copies, one on each (the guest sees one
 ordinary disk, already mirrored at the hypervisor; needs --host). A disk host that is the compute host
 holds its copy as a local zvol and needs a pool of its own; any other gets a zvol HPS makes at create.
 One --disk-host is one copy only and needs --single-copy; --single-copy alone puts the one copy on the
@@ -92,7 +94,7 @@ sub view {
     my $layout = $wl->layout;
     my @own = HPS::Vxlan::segments($layout, tenant => $tenant);
     my @gone = grep { ref $layout ne 'HASH' || ref $layout->{$_} ne 'HASH' } @{ $alloc->{nets} };    # a listed net the layout no longer has
-    my $copies = defined $alloc->{disk_hosts} && defined $alloc->{host} ? HPS::Workload::Tenant::copy_addresses($wl, $alloc) : [];
+    my $copies = defined $alloc->{disk_hosts} && HPS::Allocation::hosts($alloc) ? HPS::Workload::Tenant::copy_addresses($wl, $alloc) : [];
     return { tenant => $tenant, allocation => $alloc, placement => HPS::Allocation::placement($alloc), copies => $copies,
         used => { workloads => $u->{workloads}, mem_mib => $u->{mem_mib}, vcpus => $u->{vcpus}, disk_gib => $u->{disk_mib} / 1024, segments => scalar(@own) },
         segments => \@own, missing_nets => \@gone };
@@ -119,7 +121,8 @@ sub render_one {
         . '  disk       ' . $of->(HPS::Capacity::gib($u->{disk_gib} * 1024), $a->{disk_gib}, 'GiB (every leg counted)') . "\n"
         . '  segments   ' . $of->($u->{segments}, $a->{segments}, 'segments') . (@{ $v->{segments} // [] } ? ' (' . join(', ', @{ $v->{segments} }) . ')' : '') . "\n"
         . '  networks   ' . join(', ', map { $gone{$_} ? "$_ (NOT IN THE LAYOUT)" : $_ } @{ $a->{nets} }) . "\n"
-        . '  host       ' . ($a->{host} // 'none (a tenant cannot define through its credential until one is set)') . "\n"
+        . (HPS::Allocation::hosts($a) > 1 ? '  hosts      ' . join(', ', HPS::Allocation::hosts($a)) . "  (HPS chooses among them at each define)\n"
+            : '  host       ' . ((HPS::Allocation::hosts($a))[0] // 'none (a tenant cannot define through its credential until one is set)') . "\n")
         . '  disks      ' . placement_text($a) . "\n"
         . (@{ $v->{copies} // [] } ? '  copies     ' . join('; ', map { "$_->{host} via $_->{via}" } @{ $v->{copies} }) . "\n" : '')
         . '  set        ' . ($a->{set_at} // '-') . ' by ' . ($a->{set_by} // '-') . "\n";
@@ -127,14 +130,14 @@ sub render_one {
 
 sub main {
     my @argv = @_;
-    my ($mem, $vcpus, $disk, $workloads, $segments, $host, $single, $json, @nets, @dhosts);
+    my ($mem, $vcpus, $disk, $workloads, $segments, $single, $json, @nets, @dhosts, @hosts);
     my $ok = GetOptionsFromArray(\@argv, 'mem-mib=s' => \$mem, 'vcpus=s' => \$vcpus, 'disk-gib=s' => \$disk,
-        'workloads=s' => \$workloads, 'segments=s' => \$segments, 'net=s' => \@nets, 'host=s' => \$host,
+        'workloads=s' => \$workloads, 'segments=s' => \$segments, 'net=s' => \@nets, 'host=s' => \@hosts,
         'disk-host=s' => \@dhosts, 'single-copy' => \$single, 'json' => \$json);
     return usage() unless $ok;
     my $verb = shift @argv // return usage('a verb is needed: set, show, list or unset');
-    my $named = grep { defined $_ } ($mem, $vcpus, $disk, $workloads, $segments, $host, $single);
-    return usage('--mem-mib, --vcpus, --disk-gib, --workloads, --segments, --net, --host, --disk-host and --single-copy are only for set') if $verb ne 'set' && ($named || @nets || @dhosts);
+    my $named = grep { defined $_ } ($mem, $vcpus, $disk, $workloads, $segments, $single);
+    return usage('--mem-mib, --vcpus, --disk-gib, --workloads, --segments, --net, --host, --disk-host and --single-copy are only for set') if $verb ne 'set' && ($named || @nets || @dhosts || @hosts);
     # The tenant logins (HPS::TenantLogin): login-issue, login-list, login-revoke.
     return HPS::TenantLogin->run($verb, \@argv, json => $json, logger => \&quiet_logger) if $verb =~ /\Alogin-/;
     return usage('--json is only for set, show and list') if $json && $verb eq 'unset';
@@ -155,7 +158,7 @@ sub main {
             }
             return usage('set needs at least one --net') unless @nets;
             my $a = HPS::Allocation::normalise({ mem_mib => $mem, vcpus => $vcpus, disk_gib => $disk, workloads => $workloads,
-                nets => \@nets, (defined $segments ? (segments => $segments) : ()), (defined $host ? (host => $host) : ()),
+                nets => \@nets, (defined $segments ? (segments => $segments) : ()), (@hosts ? (hosts => [@hosts]) : ()),
                 (@dhosts ? (disk_hosts => [@dhosts]) : ()), ($single ? (single_copy => 1) : ()) },
                 layout => $wl->layout, require_choice => 1);
             # The segments the tenant owns stay in its networks: set replaces the list, and may not drop one.
@@ -163,9 +166,11 @@ sub main {
             my @left_out = grep { my $s = $_; !grep { $_ eq $s } @{ $a->{nets} } } @own;
             die HPS::Keysafe::Error->new('refused', "tenant $tenant owns segment" . (@left_out == 1 ? '' : 's') . ' ' . join(', ', @left_out)
                 . ': give ' . (@left_out == 1 ? 'it' : 'them') . ' with --net as well, or remove ' . (@left_out == 1 ? 'it' : 'them') . ' first (hps-segment remove)') if @left_out;
-            if (defined $a->{host}) {
-                my $mac = eval { $wl->_mac($a->{host}) };
-                die HPS::Keysafe::Error->new('refused', "host '$a->{host}' is not a host in the registry") unless defined $mac;
+            my %compute_mac;
+            for my $h (HPS::Allocation::hosts($a)) {
+                my $mac = eval { $wl->_mac($h) };
+                die HPS::Keysafe::Error->new('refused', "host '$h' is not a host in the registry") unless defined $mac;
+                die HPS::Keysafe::Error->new('refused', "the compute hosts '$h' and another are the same host") if $compute_mac{$mac}++;
             }
             if (defined $a->{disk_hosts}) {
                 # The rules define applies to an operator's disk of those legs, and every host registered with a pool.
@@ -175,7 +180,7 @@ sub main {
             my $was = HPS::Allocation::get($reg, $cluster, $tenant);
             my $rec = HPS::Allocation::set($reg, $cluster, $tenant, $a, at => $reg->timestamp, by => $wl->{by});
             quiet_logger('notice', "set allocation of tenant $tenant by $wl->{by}: $a->{workloads} workloads, $a->{mem_mib} MiB, $a->{vcpus} vcpus, $a->{disk_gib} GiB, $a->{segments} segments, networks "
-                . join(',', @{ $a->{nets} }) . (defined $a->{host} ? ", host $a->{host}" : '')
+                . join(',', @{ $a->{nets} }) . (HPS::Allocation::hosts($a) ? ', host' . (HPS::Allocation::hosts($a) > 1 ? 's ' : ' ') . join(',', HPS::Allocation::hosts($a)) : '')
                 . (defined $a->{disk_hosts} ? ', ' . HPS::Allocation::placement($a)->{mode} . ' on ' . join(',', @{ $a->{disk_hosts} }) : ', single copy'));
             my $v = view($wl, $tenant, $rec, HPS::Capacity::definitions($wl));
             if ($json) { emit_json($v) }

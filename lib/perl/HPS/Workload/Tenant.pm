@@ -6,7 +6,7 @@ package HPS::Workload::Tenant;
 # define, which checks it as it checks any definition and holds it to the allocation.
 #
 # The allow list, by level (everything else is refused):
-#   workload   name project access vms flavour egress tenant
+#   workload   name project access vms flavour egress tenant apart_from
 #   access     ssh_keys console
 #   vm         name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot ("disk" only)
 #   disk       name size                               (no legs: HPS places the disk)
@@ -15,6 +15,8 @@ package HPS::Workload::Tenant;
 # Refused, on the same reasoning: class and dns at the workload level; priority, compute_host,
 # provides_network, boot_server, boot_nic, cpu_weight, io_weight and mem_hard_limit_mib at the
 # VM level; legs, mbps_max, iops_max and mbps_max_derived on a disk.
+# apart_from is a list of the tenant's own workload names (HPS::Placement): no VM of this workload goes on a host
+# that carries a VM of one of them. The host of each VM is HPS's choice among the allocation's hosts, never the tenant's.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -27,8 +29,9 @@ use HPS::Capacity ();
 use HPS::Workload ();
 use HPS::Vxlan ();
 use HPS::ClusterConfig ();
+use HPS::Placement ();
 
-my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant);
+my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant apart_from);
 my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot);
 my %DSK  = map { $_ => 1 } qw(name size);
 my %NICK = map { $_ => 1 } qw(net model);
@@ -54,8 +57,12 @@ sub _only ($where, $h, $allowed) {
 
 # prepare($wl, $tenant, $name, $text): the definition text to store: the tenant's definition
 # checked against the allow list, with tenant and disk placement filled in. Dies (refused)
-# naming the field; dies (failed) when the placement cannot be made.
-sub prepare ($wl, $tenant, $name, $text) {
+# naming the field; dies (failed) when the placement cannot be made. owned => sub ($workload) -> 1|0|undef is the
+# caller's test that a workload is the tenant's (apart_from names must be): 0 dies (notfound) with the name, which the
+# caller prints as its one refusal line; without it the workloads with a stored definition or record of the tenant count.
+# The choice of host among several (HPS::Placement) is made here, so the caller holds the define lock around prepare
+# and define: two defines cannot both take the last room.
+sub prepare ($wl, $tenant, $name, $text, %o) {
     my $raw = eval { JSON::PP->new->utf8->decode($text) };
     _refuse('the definition is not valid JSON') unless defined $raw;
     _refuse('the definition must be a JSON object') unless ref $raw eq 'HASH';
@@ -73,14 +80,16 @@ sub prepare ($wl, $tenant, $name, $text) {
         _only('access', $raw->{access}, \%ACC);
     }
     _refuse('vms must be a non-empty list') unless ref $raw->{vms} eq 'ARRAY' && @{ $raw->{vms} };
+    my $apart = _apart_from($wl, $tenant, $name, $raw, $o{owned});
 
     my $alloc = HPS::Allocation::get($wl->{registry}, $wl->_cluster, $tenant)
         or _refuse("tenant $tenant has no allocation: the HPS operator sets one before a tenant defines a workload");
-    _refuse("the allocation of tenant $tenant names no compute host: the HPS operator sets one") unless defined $alloc->{host};
+    my @hosts = HPS::Allocation::hosts($alloc);
+    _refuse("the allocation of tenant $tenant names no compute host: the HPS operator sets one") unless @hosts;
     my $mode = HPS::Allocation::placement($alloc)->{mode};
     _refuse("the allocation of tenant $tenant does not say where the disks go: the HPS operator sets two disk hosts (mirrored) or one disk host with single copy on it")
         if $mode eq 'unchosen';
-    _fail_placement() unless eval { $wl->_st($alloc->{host}); 1 };
+    for my $h (@hosts) { _fail_placement() unless eval { $wl->_st($h); 1 } }
     # The copies are checked again as the operator's disk of those legs is: a host may have changed since set.
     my $why = check_placement($wl, $alloc);
     if (defined $why) {
@@ -105,8 +114,9 @@ sub prepare ($wl, $tenant, $name, $text) {
             $d->{legs} = legs_for($wl, $alloc, $name, $vm->{name}, $d->{name});
             $j++;
         }
-        # A thin compute host holds no copy itself (both legs are remote): the VM then names its compute host.
-        $vm->{compute_host} = $alloc->{host} unless grep { exists $_->{pool} } map { @{ $_->{legs} } } @{ $vm->{disks} };
+        # A thin compute host holds no copy itself (both legs are remote): the VM then names its compute host. With
+        # several compute hosts every leg is remote: HPS::Placement chooses below, once every VM is known.
+        $vm->{compute_host} = $hosts[0] unless grep { exists $_->{pool} } map { @{ $_->{legs} } } @{ $vm->{disks} };
         _refuse("$w.nets must be a non-empty list") unless ref $vm->{nets} eq 'ARRAY' && @{ $vm->{nets} };
         my $k = 0;
         for my $e (@{ $vm->{nets} }) {
@@ -119,9 +129,47 @@ sub prepare ($wl, $tenant, $name, $text) {
             _only("$w.hardware", $vm->{hardware}, { map { $_ => 1 } qw(disk_bus smbios) });
         }
     }
+    if (@hosts > 1 || $apart) {
+        my @sized;
+        for my $j (0 .. $#{ $raw->{vms} }) {
+            my $vm = $raw->{vms}[$j];
+            _refuse("vms[$j].name must be a name") unless defined $vm->{name} && !ref $vm->{name} && length $vm->{name};
+            _refuse("vms[$j].memory_mib must be a whole number") unless defined $vm->{memory_mib} && !ref $vm->{memory_mib} && $vm->{memory_mib} =~ /\A[1-9][0-9]*\z/;
+            push @sized, { name => "$vm->{name}", mem_mib => $vm->{memory_mib} + 0 };
+        }
+        my $at = HPS::Placement::assign($wl, tenant => $tenant, name => $name, hosts => [@hosts], vms => \@sized, apart_from => $apart, only_apart => (@hosts == 1 ? 1 : 0));
+        for my $vm (@{ $raw->{vms} }) { $vm->{compute_host} = $at->{ $vm->{name} } if defined $at->{ $vm->{name} } }
+    }
     $raw->{tenant}  = $tenant;
     $raw->{project} = $tenant unless exists $raw->{project};
     return JSON::PP->new->utf8->canonical->pretty->encode($raw);
+}
+
+# _apart_from($wl, $tenant, $name, \%raw, $owned): the checked apart_from list, or undef when the key is absent. A
+# non-empty list of workload names by the existing rule, no duplicate, not the workload itself; each must be a workload
+# of this tenant, else the uniform refusal of hps-tenant (a notfound carrying the typed name).
+sub _apart_from ($wl, $tenant, $name, $raw, $owned) {
+    return unless exists $raw->{apart_from};
+    my $l = $raw->{apart_from};
+    _refuse('apart_from must be a non-empty list of workload names') unless ref $l eq 'ARRAY' && @$l;
+    my %seen;
+    for my $n (@$l) {
+        _refuse('apart_from holds a value that is not a workload name (1-32 of a-z 0-9 -, starting with a letter)') unless defined $n && !ref $n && $n =~ /\A[a-z][a-z0-9-]{0,31}\z/;
+        _refuse('apart_from names ' . shown($n) . ' twice') if $seen{$n}++;
+        _refuse('apart_from must not name the workload itself') if $n eq $name;
+    }
+    my %mine;
+    unless (ref $owned eq 'CODE') {
+        my @own = eval { HPS::Capacity::owned_names($wl, $tenant) };
+        _fail_placement() unless defined $own[0] || !$@;
+        %mine = map { $_ => 1 } @own;
+    }
+    for my $n (@$l) {
+        my $ok = ref $owned eq 'CODE' ? $owned->($n) : $mine{$n} ? 1 : 0;
+        _fail_placement() unless defined $ok;
+        die HPS::Keysafe::Error->new('notfound', $n) unless $ok;
+    }
+    return [ map {"$_"} @$l ];
 }
 
 # legs_for($wl, $alloc, $workload, $vm, $disk): the legs of one disk, in the form an operator writes them: for
@@ -136,14 +184,16 @@ sub prepare ($wl, $tenant, $name, $text) {
 sub legs_for ($wl, $alloc, $workload, $vm, $disk) {
     my $clean = sub ($s) { my $v = defined $s && !ref $s ? lc "$s" : ''; $v =~ s/[^a-z0-9-]/-/g; return $v };
     my $cluster = $clean->($wl->_cluster);
-    my $cmac = eval { $wl->_mac($alloc->{host}) };
+    my @compute = HPS::Allocation::hosts($alloc);
+    my $one = @compute == 1 ? $compute[0] : undef;    # with several compute hosts every copy is remote
+    my $cmac = defined $one ? eval { $wl->_mac($one) } : undef;
     my ($portal) = storage_portals($wl, $alloc);
     _fail_placement() unless $portal;    # check_placement has refused this allocation already
     my (@local, @remote);
     for my $h (@{ $alloc->{disk_hosts} // [] }) {
         my $mac = eval { $wl->_mac($h) };
-        if ($h eq $alloc->{host} || (defined $mac && defined $cmac && $mac eq $cmac)) {
-            push @local, { host => $alloc->{host}, pool => scalar $wl->_st($alloc->{host})->pool };
+        if (defined $one && ($h eq $one || (defined $mac && defined $cmac && $mac eq $cmac))) {
+            push @local, { host => $one, pool => scalar $wl->_st($one)->pool };
         }
         else {
             push @remote, { host => $h, iqn => "iqn.2026-11.hps.$cluster:$h:" . join('-', map { $clean->($_) } $workload, $vm, $disk),
@@ -157,7 +207,7 @@ sub legs_for ($wl, $alloc, $workload, $vm, $disk) {
 # A cluster with storage networks (cluster keys network_storage_vlan<N>_subnet, docs/CLUSTER-CONFIG.md) reaches
 # a remote leg on them, never on the provisioning network. Every SCH and TCH host has an address on each storage
 # network, with no state of its own: HPS::ClusterConfig::vlan_host_address of its provisioning address
-# (hps-node net-up gives it to the host). The copy at position i of the disk hosts uses storage network
+# (hps-node net-up gives it to the host). With several compute hosts each of them must have one. The copy at position i of the disk hosts uses storage network
 # i mod the number of networks, in VLAN order, so two copies take two networks when there are two (the way
 # an operator spreads a mirror over the storage networks). The compute host must have an address on
 # that network as well, to log in to it. The result is empty for a cluster with no storage network: the legs then
@@ -167,19 +217,24 @@ sub storage_portals ($wl, $alloc) {
     my $c = $wl->_cluster;
     my @vl = sort { $a <=> $b } map { /\Anetwork_storage_vlan([0-9]+)_subnet\z/ ? $1 : () } $reg->cluster_list($c);
     return ({}, undef) unless @vl;
-    my $cmac = eval { $wl->_mac($alloc->{host}) };
-    return (undef, "the compute host '$alloc->{host}' is not a host in the registry") unless defined $cmac;
+    my @compute;    # [name, mac]
+    for my $c (HPS::Allocation::hosts($alloc)) {
+        my $m = eval { $wl->_mac($c) };
+        return (undef, "the compute host '$c' is not a host in the registry") unless defined $m;
+        push @compute, [ $c, $m ];
+    }
+    my $cmac = @compute == 1 ? $compute[0][1] : undef;    # the local-leg test is for one compute host only
     my %out;
     my $i = -1;
     for my $h (@{ $alloc->{disk_hosts} // [] }) {
         $i++;
         my $mac = eval { $wl->_mac($h) };
         return (undef, "host '$h' is not a host in the registry") unless defined $mac;
-        next if $mac eq $cmac;    # a local leg: no portal
+        next if defined $cmac && $mac eq $cmac;    # a local leg: no portal
         my $v = $vl[ $i % @vl ];
         my $subnet = $reg->cluster_get($c, "network_storage_vlan${v}_subnet");
         my $gw = $reg->cluster_exists($c, "network_storage_vlan${v}_gateway") ? $reg->cluster_get($c, "network_storage_vlan${v}_gateway") : undef;
-        for my $pair ([ $h, $mac, 'disk host' ], [ $alloc->{host}, $cmac, 'compute host' ]) {
+        for my $pair ([ $h, $mac, 'disk host' ], map { [ $_->[0], $_->[1], 'compute host' ] } @compute) {
             my ($name, $m, $what) = @$pair;
             my %type = map { $_ => 1 } split /,/, ($reg->host_exists($m, 'TYPE') ? $reg->host_get($m, 'TYPE') : '');
             return (undef, "the $what '$name' is not an SCH or TCH host, so it has no address on the storage network (VLAN $v)") unless $type{SCH} || $type{TCH};
@@ -203,7 +258,8 @@ sub copy_addresses ($wl, $alloc) {
     my @out;
     for my $h (@{ $alloc->{disk_hosts} // [] }) {
         my $mac = eval { $wl->_mac($h) };
-        my $cmac = eval { $wl->_mac($alloc->{host} // '') };
+        my @c = HPS::Allocation::hosts($alloc);
+        my $cmac = @c == 1 ? eval { $wl->_mac($c[0]) } : undef;
         my $via = defined $mac && defined $cmac && $mac eq $cmac ? 'local'
             : !$portal ? "unknown: $why"
             : defined $portal->{$h} ? $portal->{$h}
@@ -222,11 +278,37 @@ sub copy_addresses ($wl, $alloc) {
 # must have a pool recorded (host key storage_pool or storage_state: the pool the zvol goes in is
 # storage_pool, else the cluster name, as on the compute side). A thin compute host has no pool of its own.
 sub check_placement ($wl, $alloc) {
+    my @compute = HPS::Allocation::hosts($alloc);
+    return 'the allocation has no disk host' unless @{ $alloc->{disk_hosts} // [] } && @compute;
+    if (@compute > 1) {
+        # Several compute hosts: they are several hosts (by MAC too), and every copy is on a storage host that is none of them.
+        my (%cm, $why);
+        for my $c (@compute) {
+            my $m = eval { $wl->_mac($c) };
+            return "host '$c' is not a host in the registry" unless defined $m;
+            return "the compute hosts '$c' and another are the same host" if $cm{$m}++;
+        }
+        for my $d (@{ $alloc->{disk_hosts} }) {
+            my $m = eval { $wl->_mac($d) };
+            return "host '$d' is not a host in the registry" unless defined $m;
+            return "the disk host '$d' is also a compute host: with several compute hosts every copy is on a storage host that is none of them" if $cm{$m};
+        }
+        for my $c (@compute) {
+            $why = _check_placement_on($wl, { %$alloc, hosts => [$c] });    # the rules of one compute host, for each
+            return $why if defined $why;
+        }
+        return;
+    }
+    return _check_placement_on($wl, $alloc);
+}
+
+# _check_placement_on($wl, $alloc): check_placement for an allocation with one compute host.
+sub _check_placement_on ($wl, $alloc) {
     my @h = @{ $alloc->{disk_hosts} // [] };
-    return 'the allocation has no disk host' unless @h && defined $alloc->{host};
+    my ($compute) = HPS::Allocation::hosts($alloc);
     my $reg = $wl->{registry};
     my %mac;
-    for my $h ($alloc->{host}, @h) {
+    for my $h ($compute, @h) {
         my $m = eval { $wl->_mac($h) };
         return "host '$h' is not a host in the registry" unless defined $m;
         $mac{$h} = $m;
@@ -238,7 +320,7 @@ sub check_placement ($wl, $alloc) {
     for my $h (@h) {
         next if $reg->host_exists($mac{$h}, 'storage_pool') || $reg->host_exists($mac{$h}, 'storage_state');
         return "the compute host '$h' has no storage pool of its own (a thin compute host holds no copy): name storage hosts as the disk hosts"
-            if $mac{$h} eq $mac{ $alloc->{host} };
+            if $mac{$h} eq $mac{$compute};
         return "host '$h' has no storage pool recorded (neither storage_pool nor storage_state): give it one with hps-storage first";
     }
     my ($portal, $pwhy) = storage_portals($wl, $alloc);
@@ -247,7 +329,7 @@ sub check_placement ($wl, $alloc) {
     my $has_local = grep { exists $_->{pool} } @$legs;
     my $probe = { name => 'probe', project => 'probe', vms => [ { name => 'probe', memory_mib => 1024, vcpus => 1,
         image => 'probe', nets => ['probe'], disks => [ { name => 'probe', size => '1G', legs => $legs } ],
-        ($has_local ? () : (compute_host => $alloc->{host})) } ] };
+        ($has_local ? () : (compute_host => $compute)) } ] };
     unless (eval { HPS::Workload::validate($probe); 1 }) {
         my $why = _why($@);
         return "a single copy cannot be a remote leg ($why): a single copy goes on the compute host itself, which must have a pool; or name two disk hosts to mirror"
@@ -290,6 +372,7 @@ sub view ($raw) {
     my %o;
     return \%o unless ref $raw eq 'HASH';
     for my $k (qw(name project tenant flavour egress)) { $o{$k} = $raw->{$k} if exists $raw->{$k} }
+    $o{apart_from} = [ grep { defined && !ref } @{ $raw->{apart_from} } ] if ref $raw->{apart_from} eq 'ARRAY';
     if (ref $raw->{access} eq 'HASH') {
         my %a = map { exists $raw->{access}{$_} ? ($_ => $raw->{access}{$_}) : () } qw(ssh_keys console);
         $o{access} = \%a if %a;

@@ -5,14 +5,17 @@ package HPS::Allocation;
 #
 #   { mem_mib, vcpus, disk_gib, workloads, nets => [layout network names],
 #     segments => how many VXLAN segments the tenant may make itself (0 when not given; HPS::Segment),
-#     host => compute host of the tenant's workloads (optional),
+#     hosts => [the compute hosts of the tenant's workloads, one or several, distinct] (optional; HPS::Placement
+#       chooses among them at tenant define when there are several). An allocation stored with the older scalar
+#       host reads as hosts => [host]; hosts() is the one accessor and nothing is rewritten,
 #     disk_hosts => [one or two storage hosts that hold the copies of every disk] (optional),
 #     single_copy => 1 when the operator chose one copy (optional), set_at, set_by }
 #
 # Where a tenant's disks go is the operator's choice, made once and stated: two disk_hosts (every
 # disk is mirrored across them, so the guest sees one ordinary disk that is already mirrored) or one
 # disk host with single_copy. A disk host that is the compute host gives a local leg there (it needs a
-# pool of its own); any other gives a remote leg HPS makes at create. single_copy alone, with a host,
+# pool of its own); any other gives a remote leg HPS makes at create. With several compute hosts every disk
+# host is a storage host that is none of them: all copies are remote. single_copy alone, with a host,
 # names that host as the one disk host. An allocation with none of these (one stored before the choice
 # existed) is read as it is: placement() says "unchosen" and a tenant define under it is refused. It is
 # never read as either answer.
@@ -31,6 +34,8 @@ use HPS::Keysafe ();
 
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 my $HOST_RE = qr/\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}\z/;
+# The most compute hosts one allocation names.
+our $HOSTS_MAX = 16;
 # A network name: up to 40 characters (a vxlan segment <tenant>-<short>); hand-written networks are shorter.
 my $NET_RE  = qr/\A[a-z][a-z0-9-]{0,39}\z/;
 
@@ -82,10 +87,22 @@ sub normalise ($in, %o) {
         $seen{$n} = 1;
     }
     $out{nets} = [ sort keys %seen ];
-    if (defined $in->{host}) {
-        _fail('refused', "host must be a host name or MAC ($HOST_RE)") unless !ref $in->{host} && $in->{host} =~ $HOST_RE;
-        $out{host} = "$in->{host}";
+    my @hosts;
+    if (defined $in->{hosts}) {
+        _fail('refused', 'give the compute host as host or as hosts, not both') if defined $in->{host};
+        _fail('refused', "hosts is a list of one to $HOSTS_MAX compute hosts") unless ref $in->{hosts} eq 'ARRAY' && @{ $in->{hosts} } >= 1 && @{ $in->{hosts} } <= $HOSTS_MAX;
+        my %dup;
+        for my $h (@{ $in->{hosts} }) {
+            _fail('refused', "a compute host must be a host name or MAC ($HOST_RE)") unless defined $h && !ref $h && $h =~ $HOST_RE;
+            _fail('refused', "the compute host '$h' is given twice") if $dup{$h}++;
+            push @hosts, "$h";
+        }
     }
+    elsif (defined $in->{host}) {
+        _fail('refused', "host must be a host name or MAC ($HOST_RE)") unless !ref $in->{host} && $in->{host} =~ $HOST_RE;
+        @hosts = ("$in->{host}");
+    }
+    $out{hosts} = [@hosts] if @hosts;
     my $single = $in->{single_copy};
     $single = ($single ? 1 : 0) if JSON::PP::is_bool($single);
     _fail('refused', 'single_copy is 1, or left out') if defined $single && (ref $single || $single !~ /\A[01]\z/);
@@ -98,10 +115,18 @@ sub normalise ($in, %o) {
             _fail('refused', "a disk host must be a host name or MAC ($HOST_RE)") unless defined $h && !ref $h && $h =~ $HOST_RE;
             _fail('refused', "the disk host '$h' is given twice: the two copies of a disk are on two hosts") if $seen{$h}++;
         }
-        _fail('refused', 'disk hosts need the compute host (host) too') unless defined $out{host};
+        _fail('refused', 'disk hosts need the compute host (host) too') unless @hosts;
+        if (@hosts > 1) {
+            my %compute = map { $_ => 1 } @hosts;
+            for my $h (@$dh) {
+                _fail('refused', "the disk host '$h' is also a compute host: with several compute hosts every copy is on a storage host that is none of them") if $compute{$h};
+            }
+        }
         $dh = [ map {"$_"} @$dh ];
     }
-    $dh = [ $out{host} ] if !defined $dh && $single && defined $out{host};    # single copy alone: on the compute host
+    _fail('refused', 'single copy alone means one copy on the compute host, and the allocation has several compute hosts: name a storage host as the disk host, or give one compute host')
+        if !defined $dh && $single && @hosts > 1;
+    $dh = [ $hosts[0] ] if !defined $dh && $single && @hosts == 1;    # single copy alone: on the compute host
     if (defined $dh) {
         _fail('refused', 'two disk hosts are a mirror: give one disk host with single copy, or two disk hosts, not single copy with two') if @$dh == 2 && $single;
         _fail('refused', 'one disk host is a single copy: say so with single copy, or give two disk hosts to mirror') if @$dh == 1 && !$single;
@@ -120,8 +145,19 @@ sub placement ($a) {
     return { mode => 'unchosen', hosts => [] } unless ref $a eq 'HASH';
     my @h = ref $a->{disk_hosts} eq 'ARRAY' ? @{ $a->{disk_hosts} } : ();
     return { mode => 'mirrored', hosts => [@h] } if @h == 2 && !$a->{single_copy};
-    return { mode => 'single-copy', hosts => (@h ? [@h] : [ grep { defined } $a->{host} ]) } if $a->{single_copy};
+    return { mode => 'single-copy', hosts => (@h ? [@h] : [ (hosts($a))[0] // () ]) } if $a->{single_copy};
     return { mode => 'unchosen', hosts => [] };
+}
+
+# hosts(\%allocation): the compute hosts, in the order stored: hosts, else the older scalar host, else none.
+# The one accessor: nothing else reads host or hosts directly.
+sub hosts ($a) {
+    my @h;
+    if (ref $a eq 'HASH') {
+        if (ref $a->{hosts} eq 'ARRAY') { @h = @{ $a->{hosts} } }
+        elsif (defined $a->{host} && !ref $a->{host}) { @h = ("$a->{host}") }
+    }
+    return @h;    # in scalar context, how many
 }
 
 # stored($rec): the allocation as stored, checked as strictly as a new one. Dies (refused)

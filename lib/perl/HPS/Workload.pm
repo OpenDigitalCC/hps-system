@@ -32,6 +32,7 @@ use HPS::Issues ();
 use HPS::Workload::List ();
 use HPS::Workload::Net ();
 use HPS::Capacity ();
+use HPS::Placement ();
 use HPS::Allocation ();
 
 my $NAME_RE  = qr/^[a-z][a-z0-9-]{0,31}\z/;
@@ -53,7 +54,7 @@ my $KEYS_MAX = 32;      # keys in the list
 my $MAX_DISKS = 8;
 
 my %OPS = map { $_ => 1 } qw(create start stop destroy status grow-disk console suspend resume resume-paused);
-my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns tenant);
+my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns tenant apart_from);
 # The owner label (docs/TENANTS.md): the tenant a workload belongs to, a name and
 # nothing more. A workload without it belongs to no tenant.
 our $TENANT_RULE = '1-32 of a-z 0-9 -, starting with a letter';
@@ -533,6 +534,19 @@ sub validate ($def, %o) {
             unless _json_string($def->{tenant}) && valid_tenant($def->{tenant});
         $tenant = "$def->{tenant}";
     }
+    my $apart;
+    if (exists $def->{apart_from}) {
+        # The workloads this one is kept off the hosts of (HPS::Placement): workload names, each once, none its own.
+        my $l = $def->{apart_from};
+        _bad('workload', 'apart_from must be a non-empty list of workload names') unless ref $l eq 'ARRAY' && @$l;
+        my %dup;
+        for my $n (@$l) {
+            _bad('workload', "apart_from holds a value that is not a workload name (1-32 of a-z 0-9 -, starting with a letter)") unless _json_string($n) && $n =~ $NAME_RE;
+            _bad('workload', "apart_from names '$n' twice") if $dup{$n}++;
+            _bad('workload', 'apart_from must not name the workload itself') if $n eq $def->{name};
+        }
+        $apart = [ map {"$_"} @$l ];
+    }
     _bad('workload', 'vms must be a non-empty list') unless ref $def->{vms} eq 'ARRAY' && @{ $def->{vms} };
     my (%seen, @vms);
     for my $v (@{ $def->{vms} }) {
@@ -562,7 +576,7 @@ sub validate ($def, %o) {
     }
     my %net = HPS::Workload::Net::validate_fields($def);
     return { name => "$def->{name}", project => "$def->{project}", access => $access, class => $class, vms => \@vms, %net,
-        (defined $tenant ? (tenant => $tenant) : ()) };
+        (defined $tenant ? (tenant => $tenant) : ()), ($apart ? (apart_from => $apart) : ()) };
 }
 
 # valid_tenant($t): true for a tenant name (a plain string of $TENANT_RULE).
@@ -809,7 +823,8 @@ sub define ($self, $name, $text, %a) {
     _fail('refused', "$path is not a regular file") if $exists && (-l $path || !-f $path);
     # What the cluster and the tenant's allocation allow (docs/TENANTS.md). Held under a lock when the
     # definition carries a tenant, so two defines cannot both fit the last of an allocation.
-    my $lock = defined $def->{tenant} && !$a{dry_run} ? $self->_define_lock : undef;
+    # lock => the handle of a lock the caller already holds (hps-tenant define holds it from the choice of host).
+    my $lock = $a{lock} // (defined $def->{tenant} && !$a{dry_run} ? $self->_define_lock : undef);
     my @held = $self->_held_at_define($name, $def, $text, %a);
     my $out = { name => $name, path => $path, replaced => $exists ? 1 : 0, dry_run => $a{dry_run} ? 1 : 0,
         written => 0, vms => [ map { $_->{name} } @{ $def->{vms} } ], derived => $derived };
@@ -838,7 +853,8 @@ sub _held_at_define ($self, $name, $def, $text, %a) {
     }
     my @notes = eval {
         (HPS::Capacity::guard_define($self, $name, $new, as_tenant => $a{as_tenant}),
-         HPS::Capacity::check_room($self, $name, $new, strict => $strict));
+         HPS::Capacity::check_room($self, $name, $new, strict => $strict),
+         ($def->{apart_from} ? HPS::Placement::check_apart($self, $name, $new, $def->{apart_from}, strict => $strict) : ()));
     };
     if (my $e = $@) {
         my $why = ref $e ? $e->message : $e =~ s/\s+\z//r;
