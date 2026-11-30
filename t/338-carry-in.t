@@ -35,7 +35,7 @@ package FakePub {
         die $s->{fail} if $s->{fail};
         return { sha256 => $MAN, manifest => '/x', url => "packages/cnh/manifest-$MAN.json", files => $o{with_ctrl_exec} ? 2 : 1, commit => 'f' x 40,
                  tarball => { path => 'hps-system.tar.gz', url => 'packages/cnh/hps-system-aaaaaaaaaaaaaaaa.tar.gz', sha256 => $TAR, size => 5000 },
-                 ctrl_exec => $o{with_ctrl_exec} ? $s->_ce : undef };
+                 ctrl_exec => $o{with_ctrl_exec} ? $s->_ce : undef, prune => $s->{prune} };
     }
     sub code_only_plan {
         my ($s, %o) = @_;
@@ -418,6 +418,18 @@ for my $bad ([image => 'a;b'], [image => 'Bad Image'], [iface => '../x'], [addre
     my $r = $ci->run;
     is($r->{rc}, 4, 'no ctrl-exec tarball on this IPS: not found (4)');
     is(scripts($ce), 'cnh-ips-show', 'nothing was fetched');
+}
+
+{    # the prune that ends the publish is reported in one line, and a failed one says so
+    my ($ci, $ce, $pub) = mk();
+    $pub->{prune} = { manifests_removed => 2, trees_removed => 3, bytes => 4096, kept_manifests => 5, kept_trees => 6, unreadable => 0, not_ours => 1, dry_run => 0 };
+    my $r = $ci->run;
+    like(join("\n", @{ $r->{lines} }), qr/^CARRY-IN prune: removed 2 manifests and 3 trees, 4096 bytes freed \(kept 5 manifests, 6 trees; not ours 1\)$/m, 'the carry-in reports what the prune removed');
+    ($ci, $ce, $pub) = mk();
+    $pub->{prune} = { error => 'boom' };
+    $r = $ci->run;
+    is($r->{rc}, 0, 'a failed prune does not fail the carry-in');
+    like(join("\n", @{ $r->{lines} }), qr/^CARRY-IN prune not done: boom \(the publish is not affected\)$/m, '... and says so');
 }
 
 # --- who ran it: the caller's name from ctrl-exec when there is one

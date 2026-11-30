@@ -12,6 +12,19 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Old carried trees and manifests are pruned (2026-11-30)
+
+`hps-resources/packages/cnh/` gained a tree tarball and a manifest with every publish and every carry-in, and nothing removed
+them (about 70 trees and 60 manifests, 350 MB, on the lab after three weeks). Every publish, full and code-only, now ends with a
+prune of that directory, and `hps-cnh-publish --prune [--keep N] [--days D] [--dry-run]` runs it by hand (`--no-prune` skips the
+automatic one). Kept: the manifest `latest` names and its trees, the newest 5 manifests by modification time and their trees,
+everything younger than 7 days, any tree a kept manifest lists, the image archives and their `.sha256`, an unreadable manifest
+(left alone, with a note) and any name it does not recognise. Only files directly in that directory named exactly
+`manifest-<64 hex>.json` or `hps-system-<16 hex>.tar.gz` are ever removed; a symlink is never followed or removed, and the pins,
+starter sets and images a manifest lists are never touched. The publish prints one `prune:` line before `MANIFEST`; an event
+line records what was removed; a prune that fails is logged at warning and never fails the publish. A container host being in
+the middle of a fetch is not recorded on the boot server, so the 7-day age rule is the only guard for that.
+
 ## The carry-in also carries ctrl-exec (2026-11-30)
 
 `hps-node carry-in <cnh>` now carries the ctrl-exec release this boot server serves along with the hps-system tree, so

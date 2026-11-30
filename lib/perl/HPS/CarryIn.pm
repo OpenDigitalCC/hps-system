@@ -284,6 +284,10 @@ sub _run ($self, $lines, $dry, $restart, $o) {
     push @$lines, "CARRY-IN published $self->{label} manifest=$pub->{sha256} files=$pfiles tarball=$tar commit=$pub->{commit}";
     push @$lines, "CARRY-IN ctrl-exec $self->{label}: carried=$carried file=srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz sha256=$ce->{entry}{sha256} bytes=$ce->{entry}{size} (version read from the tarball)" if $ce;
 
+    if (my $p = $pub->{prune}) {    # the prune that ends every publish (HPS::CnhPublish::prune)
+        push @$lines, 'CARRY-IN ' . ($p->{error} ? "prune not done: $p->{error} (the publish is not affected)" : HPS::CnhPublish::prune_line($p));
+    }
+
     # 5 bootstrap
     my $b = $self->_call($mac, 'cnh-ips-bootstrap', $base, $pub->{sha256});
     if ($b->{rc} != 0) {

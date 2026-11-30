@@ -252,6 +252,17 @@ Power and network of a node. `<host>` as above.
   image (a node-cnh pin built after this change); on an older image see
   `docs/CONTAINER-HOST.md` "Carrying new code to an inner boot server".
 
+`hps-cnh-publish --prune [--keep N] [--days D] [--dry-run]`
+: Removes the old carried trees (`hps-system-<sha16>.tar.gz`) and manifests (`manifest-<sha256>.json`) of
+  `packages/cnh/`. Kept: what `latest` names and lists, the newest N manifests by mtime (default 5) and what
+  they list, everything younger than D days (default 7), any tree a kept manifest lists, the image archives and
+  their `.sha256`, unreadable manifests (left alone, with a note) and any name it does not recognise ("not
+  ours"). Only those two name shapes directly in that one directory are ever unlinked; the pins, starter sets
+  and images a manifest lists are never touched. `--dry-run` prints the counts and removes nothing. Every
+  publish (full and code-only) ends with it and prints one `prune:` line before `MANIFEST`; `--no-prune`
+  skips it and a failure of it never fails the publish. There is no record of a container host mid-fetch: the
+  age rule is the guard (`docs/CONTAINER-HOST.md` "Pruning old trees and manifests").
+
 ## hps-storage
 
 Pools, zvols and exports on a storage host. Every form is

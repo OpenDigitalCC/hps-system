@@ -174,6 +174,7 @@ hps-cnh-publish --pin PIN [--pin PIN ...] [--package packages/REL ...]
                 [--image NAME ...] [--starter OS/VERSION ...]
                 [--resources DIR] [--system DIR]
 hps-cnh-publish --code-only [--with-ctrl-exec] [--resources DIR] [--system DIR]
+hps-cnh-publish --prune [--keep N] [--days D] [--dry-run] [--resources DIR]
 ```
 
 Each pin is verified with `HPS::Pins` first (a pin that does not verify, or one
@@ -216,6 +217,45 @@ file of the two sets, each set's `manifest.json` last, and `source` gains
 
 `url`
 :   its path under the IPS base URL; a plain relative path.
+
+### Pruning old trees and manifests
+
+Every publish adds a `hps-system-<sha16>.tar.gz` and a `manifest-<sha256>.json` to `packages/cnh/`, and
+every carry-in does too. Every publish, full or code-only, ends with a prune of that one directory, so
+nothing needs scheduling; `hps-cnh-publish --prune [--keep N] [--days D] [--dry-run]` runs it by hand, and
+`--no-prune` skips the one after a publish. A publish prints one line before `MANIFEST`:
+`prune: removed <n> manifests and <n> trees, <bytes> bytes freed (kept ...)` or `prune: nothing due (...)`.
+`--dry-run` removes nothing and prints the same counts, and names each file it would remove. An event line
+(`HPS-EVENT pri=info kind=log subject=cnh-publish state=done`, counts and bytes) is logged when something was
+removed. A prune that fails (an unreadable `latest`, a file it cannot unlink) is logged at warning and printed
+as `prune: not done: ...`; it never fails the publish.
+
+Kept, always:
+
+- the manifest `latest` names, and every tree it lists, however old (a `latest` that is not a regular file
+  holding a manifest sha256 stops the prune: it would be a guess which manifest is in use);
+- the newest N manifests by modification time (default 5, `--keep`), and every tree they list;
+- every manifest and every tree younger than D days (default 7, `--days`: the period the run records are kept);
+- every tree a kept manifest lists;
+- a manifest that cannot be read as an `hps-cnh-manifest/1` document is left alone, with a note, and is
+  never used to keep or to delete any other file (a tree only it lists is not kept by it);
+- the image archives `hps-container-*.tar` and their `.sha256`, and `latest` itself: never pruned here;
+- any other name, any symlink and any directory: counted as "not ours" and left alone.
+
+Removed: a manifest that is none of the above, then a tree that is none of the above.
+
+How it cannot touch anything else. A manifest lists pins, starter sets, images and packages elsewhere in
+`hps-resources`; the prune only reads those entries as text. What it deletes is chosen by name inside one
+directory: it opens `<resources>/packages/cnh` (refused if that is a symlink), lists the names directly
+in it (no recursion), and unlinks only a name that is exactly `manifest-<64 hex>.json` or
+`hps-system-<16 hex>.tar.gz` and that, when it is unlinked, is still a regular file by `lstat` (a symlink
+is neither followed nor removed). No path from a manifest is ever passed to `unlink`.
+
+What it cannot know. There is no record on the boot server of a container host fetching a manifest, so the
+prune cannot tell that a fetch is in progress. The age rule is the guard: nothing younger than D days goes,
+and a carry-in or a bootstrap fetches within minutes of its publish. A container host that starts to
+fetch an old manifest (one older than D days that is neither newest nor latest) after it was pruned gets
+a 404 for it and refuses; publishing again is the remedy.
 
 `cnh-ips-bootstrap http://<ips> <sha256>` fetches
 `<base>/packages/cnh/manifest-<sha256>.json`, checks it against the given hash

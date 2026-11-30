@@ -50,6 +50,7 @@ use POSIX qw(strftime);
 use HPS::FileHash ();
 use HPS::Pins;
 use HPS::Starter ();
+use HPS::Event ();
 
 package HPS::CnhPublish::Error {
     # kind: usage (2), refused (3), notfound (4), failed (1)
@@ -74,6 +75,7 @@ sub new ($class, %opt) {
         pins      => $opt{pins},
         registry  => $opt{registry},
         tar       => $opt{tar} // 'tar',
+        logger    => $opt{logger} // \&_default_logger,
     };
     return bless $self, $class;
 }
@@ -351,7 +353,7 @@ sub publish_code_only ($self, %o) {
     my $name = "manifest-$sha.json";
     _write_atomic($self->out_dir . "/$name", $json);
     return { sha256 => $sha, manifest => $self->out_dir . "/$name", url => "packages/cnh/$name", files => scalar @{ $doc->{files} },
-             commit => $commit, tarball => $tar, ctrl_exec => $ce };
+             commit => $commit, tarball => $tar, ctrl_exec => $ce, prune => $self->_auto_prune(%o) };
 }
 
 # publish(pins => [...], packages => [...], images => [...], starters => [...]): writes the tarball
@@ -403,7 +405,186 @@ sub publish ($self, %o) {
     my $name = "manifest-$sha.json";
     _write_atomic("$out/$name", $json);
     _write_atomic("$out/latest", "$sha\n");
-    return { sha256 => $sha, manifest => "$out/$name", url => "packages/cnh/$name", files => scalar @files };
+    return { sha256 => $sha, manifest => "$out/$name", url => "packages/cnh/$name", files => scalar @files,
+             prune => $self->_auto_prune(%o) };
+}
+
+# --- prune ------------------------------------------------------------------------------------------
+#
+# packages/cnh/ gathers a tree tarball and a manifest from every publish, and nothing else removes
+# them. prune() removes what no kept manifest needs. It deletes by NAME SHAPE, in this one directory:
+#
+#   manifest-<64 hex>.json         a manifest (a candidate)
+#   hps-system-<16 hex>.tar.gz     a carried tree (a candidate)
+#
+# and by nothing else. A manifest also lists files outside this directory (pins, starter sets, images,
+# packages): those are only ever read as text in a manifest and never named to unlink, because the one
+# directory handle is <resources>/packages/cnh and every unlink is "$dir/$name" for a $name read from
+# that directory that matched one of the two shapes and, at the moment of the unlink, is still a
+# regular file (lstat: a symlink is not followed and not removed). No recursion.
+#
+# Kept, always:
+#   - the manifest `latest` names, and every tree it lists;
+#   - the newest KEEP readable manifests by modification time (default 5), and every tree they list;
+#   - every manifest and every tree younger than DAYS days (default 7: the period run records are kept);
+#   - every tree listed by any kept manifest, however old;
+#   - a manifest that cannot be read as an hps-cnh-manifest/1 JSON document: left alone, with a note,
+#     and never used to keep or delete another file;
+#   - the image archives (hps-container-*.tar and their .sha256) and `latest`: never candidates;
+#   - any other name, and any symlink or directory, counted as "not ours" and left alone.
+#
+# There is no record on the boot server of a container host fetching a manifest, so nothing here can
+# tell that a fetch is in progress: the age rule (DAYS) is the only guard. A carry-in fetches within
+# minutes of its publish, long inside any DAYS.
+#
+# Returns {manifests_removed, trees_removed, bytes, kept_manifests, kept_trees, unreadable, images,
+# not_ours, removed => [names], notes => [...], errors => [...], dry_run}.
+our $PRUNE_KEEP = 5;
+our $PRUNE_DAYS = 7;
+
+sub _prune_json ($file) {
+    return unless open(my $fh, '<:raw', $file);
+    my $size = -s $fh;
+    return if !defined $size || $size > 16 * 1024 * 1024;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    my $doc = eval { JSON::PP->new->decode($text) };
+    return unless ref $doc eq 'HASH' && ($doc->{schema} // '') eq $SCHEMA && ref $doc->{files} eq 'ARRAY';
+    my %trees;
+    for my $f (@{ $doc->{files} }) {
+        next unless ref $f eq 'HASH' && defined $f->{url} && !ref $f->{url};
+        $trees{$1} = 1 if $f->{url} =~ m{\Apackages/cnh/(hps-system-[0-9a-f]{16}\.tar\.gz)\z};
+    }
+    return \%trees;
+}
+
+sub prune ($self, %o) {
+    my $keep = $o{keep} // $PRUNE_KEEP;
+    my $days = $o{days} // $PRUNE_DAYS;
+    _fail('usage', "--keep must be a whole number from 0 to 9999") unless $keep =~ /\A[0-9]{1,4}\z/;
+    _fail('usage', "--days must be a whole number from 0 to 99999") unless $days =~ /\A[0-9]{1,5}\z/;
+    my $dry = $o{dry_run} ? 1 : 0;
+    my $dir = $self->out_dir;
+    _fail('refused', "prune: $dir is not $self->{resources}/packages/cnh") unless $dir eq "$self->{resources}/packages/cnh";
+    my %r = (manifests_removed => 0, trees_removed => 0, bytes => 0, kept_manifests => 0, kept_trees => 0,
+             unreadable => 0, images => 0, not_ours => 0, removed => [], notes => [], errors => [], dry_run => $dry);
+    return \%r unless -e $dir || -l $dir;
+    _fail('refused', "prune: $dir is a symlink or not a directory") if -l $dir || !-d $dir;
+    opendir(my $dh, $dir) or _fail('failed', "prune: $dir: $!");
+    my @names = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+
+    my $now = $self->{now}->();
+    my (%man, %tree);
+    for my $n (@names) {
+        my @st = lstat("$dir/$n") or next;
+        my $reg = -f _ ? 1 : 0;    # of the lstat just made: a symlink is not a regular file
+        if ($reg && $n =~ /\Amanifest-([0-9a-f]{64})\.json\z/) { $man{$n} = { mtime => $st[9], size => $st[7], sha => $1 } }
+        elsif ($reg && $n =~ /\Ahps-system-[0-9a-f]{16}\.tar\.gz\z/) { $tree{$n} = { mtime => $st[9], size => $st[7] } }
+        elsif ($reg && $n =~ /\Ahps-container-[A-Za-z0-9._-]+\.(?:tar|tar\.sha256|sha256)\z/) { $r{images}++ }
+        elsif ($reg && $n eq 'latest') { }
+        else { $r{not_ours}++ }
+    }
+
+    # latest: the manifest it names is kept. A latest that cannot be read as a hash stops the prune
+    # (it would be a guess which manifest is the one in use).
+    my $latest_name;
+    if (-e "$dir/latest" || -l "$dir/latest") {
+        my $l;
+        if (-f "$dir/latest" && !-l "$dir/latest" && open(my $lh, '<:raw', "$dir/latest")) {
+            local $/;
+            $l = <$lh>;
+            close $lh;
+        }
+        _fail('failed', "prune: $dir/latest is not a regular file holding a manifest sha256: nothing removed") unless defined $l && $l =~ /\A([0-9a-f]{64})\s*\z/;
+        $latest_name = "manifest-$1.json";
+    }
+
+    my (%listed, @readable);
+    for my $n (sort keys %man) {
+        my $t = _prune_json("$dir/$n");
+        if ($t) { $listed{$n} = $t; push @readable, $n }
+        else { $r{unreadable}++; push @{ $r{notes} }, "$n cannot be read as an hps-cnh-manifest/1 document: left alone, and it keeps and removes nothing else" }
+    }
+    my $horizon = $days * 86400;
+    my $young = sub ($m) { return $now - $m < $horizon ? 1 : 0 };
+    my %keep_m;
+    $keep_m{$latest_name} = 1 if defined $latest_name && $listed{$latest_name};
+    my @newest = sort { $man{$b}{mtime} <=> $man{$a}{mtime} || $b cmp $a } @readable;
+    $keep_m{$_} = 1 for @newest[0 .. ($keep < @newest ? $keep : scalar @newest) - 1];
+    $keep_m{$_} = 1 for grep { $young->($man{$_}{mtime}) } @readable;
+    my %keep_t;
+    for my $m (keys %keep_m) { $keep_t{$_} = 1 for keys %{ $listed{$m} } }
+    $keep_t{$_} = 1 for grep { $young->($tree{$_}{mtime}) } keys %tree;
+
+    my @del = ((grep { !$keep_m{$_} } @readable), (grep { !$keep_t{$_} } sort keys %tree));
+    $r{kept_manifests} = scalar(grep { $keep_m{$_} } @readable) + $r{unreadable};
+    $r{kept_trees}     = scalar(grep { $keep_t{$_} } keys %tree);
+    for my $n (@del) {
+        my $is_m = $n =~ /\Amanifest-/ ? 1 : 0;
+        my $size = $is_m ? $man{$n}{size} : $tree{$n}{size};
+        unless ($dry) {
+            # the name matched a shape above and is still a plain file now: nothing else is unlinked
+            my @st = lstat("$dir/$n");
+            unless (@st && -f _ && ($n =~ /\Amanifest-[0-9a-f]{64}\.json\z/ || $n =~ /\Ahps-system-[0-9a-f]{16}\.tar\.gz\z/)) {
+                push @{ $r{errors} }, "$n is no longer a plain file: left alone";
+                next;
+            }
+            unless (unlink "$dir/$n") {
+                push @{ $r{errors} }, "$n: $!";
+                next;
+            }
+        }
+        $is_m ? $r{manifests_removed}++ : $r{trees_removed}++;
+        $r{bytes} += $size;
+        push @{ $r{removed} }, $n;
+    }
+    if (!$dry && ($r{manifests_removed} || $r{trees_removed})) {
+        $self->_event('info', 'done', "hps-cnh-publish: pruned packages/cnh: manifests=$r{manifests_removed} trees=$r{trees_removed} bytes=$r{bytes}");
+    }
+    return \%r;
+}
+
+# prune_line($result): the one line a publish and --prune print.
+sub prune_line ($r) {
+    my $kept = "kept $r->{kept_manifests} manifests, $r->{kept_trees} trees; not ours $r->{not_ours}"
+        . ($r->{unreadable} ? "; unreadable manifests left alone $r->{unreadable}" : '');
+    my $what = "$r->{manifests_removed} manifests and $r->{trees_removed} trees, $r->{bytes} bytes";
+    if ($r->{dry_run}) { return "prune (dry run): " . ($r->{manifests_removed} || $r->{trees_removed} ? "would remove $what" : 'nothing due') . " ($kept)" }
+    return 'prune: ' . ($r->{manifests_removed} || $r->{trees_removed} ? "removed $what freed" : 'nothing due') . " ($kept)";
+}
+
+# _auto_prune(%publish_options): the prune that ends every publish. Never dies: a failure is logged at
+# warning and returned as {error}; the publish it follows is not affected. no_prune skips it.
+sub _auto_prune ($self, %o) {
+    return if $o{no_prune};
+    my $r = eval { $self->prune(keep => $o{keep}, days => $o{days}) };
+    return $r if $r && !@{ $r->{errors} };
+    my $e = $@;
+    my $msg = $r ? join('; ', @{ $r->{errors} }) : (ref $e && $e->can('message') ? $e->message : "$e");
+    $msg =~ s/\s+\z//;
+    $self->_log('warning', "hps-cnh-publish: prune: $msg (the publish is not affected)");
+    return $r // { error => $msg };
+}
+
+sub _short ($text) { $text =~ s/([0-9a-f]{16})[0-9a-f]{48,}/$1/g; return $text }
+
+sub _log ($self, $level, $msg) { $self->{logger}->($level, _short($msg)); return }
+
+sub _event ($self, $pri, $state, $text) {
+    HPS::Event::log_event(sub ($l, $m) { $self->{logger}->($l, $m) },
+        pri => $pri, kind => 'log', subject => 'cnh-publish', state => $state, text => _short($text));
+    return;
+}
+
+sub _default_logger ($level, $msg) {
+    print STDERR "hps-cnh-publish: $msg\n" if $level eq 'warning';
+    return if $ENV{HPS_NODE_NO_SYSLOG};
+    eval {
+        local $SIG{__WARN__} = sub { };
+        system('logger', '-t', 'hps', '-p', "local0.$level", "hps-cnh-publish: $msg");
+    };
+    return;
 }
 
 sub _write_atomic ($file, $text) {
