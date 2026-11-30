@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The auth hook's refusals can be read through hps-log (2026-11-30)
+
+Seven of the hook's refusal reasons held the word "credential". `hps-log`
+withholds a line that holds a secret name, so an operator saw each of those
+refusals as `[redacted]` at level info and could not tell why a call was
+refused, or by whom. Seen on the lab with the first tenant login: nine
+refusals, nine withheld lines. The reasons are reworded ("unknown or revoked
+operator", "a tenant operator runs only hps-tenant, not <script>"), and
+`t/329-hook-deny-readable.t` checks every reason in the hook against the same
+rule `hps-log` applies.
+
 ## Tenant scope: an owner label, a tenant credential and `hps-tenant` (2026-11-30)
 
 - **Added** the owner label of a workload: an optional top-level `tenant` in the definition (`^[a-z][a-z0-9-]{0,31}$`,

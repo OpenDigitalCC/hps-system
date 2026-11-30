@@ -119,21 +119,21 @@ tenant_args_ok() {
 
 operator_check() {
   [[ -r "$OPCONF" ]] || deny 1 "" "TCP caller, and no operator configuration (no IPS agent yet)"
-  [[ -r "$OPERATORS" ]] || deny 2 "" "TCP caller, and no operator credential has been issued"
-  [[ "$token" =~ ^[A-Za-z0-9_-]{32,128}$ ]] || deny 2 "" "TCP caller without an operator credential"
+  [[ -r "$OPERATORS" ]] || deny 2 "" "TCP caller, and no operator has been issued access"
+  [[ "$token" =~ ^[A-Za-z0-9_-]{32,128}$ ]] || deny 2 "" "TCP caller presenting nothing an operator was issued"
   local hash line name tenant extra ips_agent scripts s ok=0 who
   hash=$(printf '%s' "$token" | sha256sum)
   hash="${hash%% *}"
   line=$(awk -v h="$hash" '$1 !~ /^#/ && $2 == h { print; exit }' "$OPERATORS")
   name="" tenant="" extra=""
   read -r name _ tenant extra <<< "$line" || true
-  [[ "$name" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || deny 2 "" "unknown or revoked operator credential"
+  [[ "$name" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || deny 2 "" "unknown or revoked operator"
   # The third field, when there is one, is the tenant. A line with a fourth
   # field, or a third that is not a tenant name, is malformed: denied, never
   # read as a full operator.
-  [[ -z "$extra" ]] || deny 2 "operator=${name}" "malformed credential line (more than three fields)"
+  [[ -z "$extra" ]] || deny 2 "operator=${name}" "malformed operators line (more than three fields)"
   if [[ -n "$tenant" && ! "$tenant" =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
-    deny 2 "operator=${name}" "malformed tenant field in the credential line"
+    deny 2 "operator=${name}" "malformed tenant field in the operators line"
   fi
   who="operator=${name}"
   if [[ -n "$tenant" ]]; then
@@ -159,8 +159,8 @@ operator_check() {
       [[ $ok -eq 1 ]] || deny 3 "$who" "${script} is not an ips-admin script"
       if [[ -n "$tenant" ]]; then
         # A tenant credential runs hps-tenant for its own tenant, and nothing else.
-        [[ "$script" == "hps-tenant" ]] || deny 3 "$who" "a tenant credential runs only hps-tenant, not ${script}"
-        tenant_args_ok "$tenant" || deny 3 "$who" "a tenant credential runs hps-tenant with its own tenant as the first argument, and only strings"
+        [[ "$script" == "hps-tenant" ]] || deny 3 "$who" "a tenant operator runs only hps-tenant, not ${script}"
+        tenant_args_ok "$tenant" || deny 3 "$who" "a tenant operator runs hps-tenant with its own tenant as the first argument, and only strings"
       fi
       logger -t hps-auth-hook -p auth.notice "OPERATOR run ${who} source=${src} user=${user} agent=${hosts} script=${script} args=${args_json:0:1024}"
       exit 0 ;;

@@ -258,7 +258,7 @@ no() {
   mv "$TEST_DIR/conf/ops.new" "$TEST_DIR/conf/hps-operators"
   run treq "$TENT" hps-tenant '["acme","list"]'
   [ "$status" -eq 2 ]
-  grep -q 'unknown or revoked operator credential' "$TEST_DIR/syslog"
+  grep -q 'unknown or revoked operator' "$TEST_DIR/syslog"
 }
 
 @test "a two-field line is a full operator as before, and may also run hps-tenant for any tenant" {
@@ -294,7 +294,7 @@ no() {
     [ "$status" -eq 2 ] || { echo "token $t (api) got $status"; false; }
   done
   grep -q 'malformed tenant field' "$TEST_DIR/syslog"
-  grep -q 'malformed credential line' "$TEST_DIR/syslog"
+  grep -q 'malformed operators line' "$TEST_DIR/syslog"
 }
 
 @test "a tenant name of 33 characters in the file is malformed" {

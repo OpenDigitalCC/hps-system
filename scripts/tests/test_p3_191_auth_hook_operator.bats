@@ -135,7 +135,7 @@ req() {
 @test "an unknown or revoked credential is denied" {
   run req "$API" run hps-onboard ips.lab.hps 10.99.1.50 "$OTHER"
   [ "$status" -eq 2 ]
-  grep -q 'unknown or revoked operator credential' "$TEST_DIR/syslog"
+  grep -q 'unknown or revoked operator' "$TEST_DIR/syslog"
 }
 
 @test "an operator passes the API's pre-route check" {
