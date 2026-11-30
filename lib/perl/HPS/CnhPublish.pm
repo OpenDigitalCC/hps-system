@@ -47,6 +47,7 @@ use Digest::SHA ();
 use File::Find ();
 use File::Path ();
 use POSIX qw(strftime);
+use Time::HiRes ();
 use HPS::FileHash ();
 use HPS::Pins;
 use HPS::Starter ();
@@ -375,7 +376,9 @@ sub _reusable_code_only ($self, $doc) {
     my ($best, $best_m);
     for my $n (readdir $dh) {
         next unless $n =~ /\Amanifest-([0-9a-f]{64})\.json\z/;
-        my @st = lstat "$dir/$n";
+        # Sub-second modification time: two manifests written in the same second (a publish, a change, a publish back)
+        # must still order by when they were written; whole seconds tied them and the name decided.
+        my @st = Time::HiRes::lstat("$dir/$n");
         next unless @st && -f _;
         next if defined $best_m && ($st[9] < $best_m || ($st[9] == $best_m && $n lt $best));
         my $d = _read_manifest("$dir/$n", $1) or next;
