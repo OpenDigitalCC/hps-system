@@ -24,6 +24,10 @@ use HPS::Log;
 my $dns_hook = "$RealBin/../scripts/hps-forget-hook.sh";
 $ENV{HPS_WORKLOAD_DNS_CMD} = $dns_hook
     if !defined $ENV{HPS_WORKLOAD_DNS_CMD} && -x $dns_hook;
+# destroy --forget also forgets the registry host of a network-booted VM, through hps-onboard's own forget
+# (its agent and DNS steps run this hook).
+$ENV{HPS_ONBOARD_FORGET_CMD} = $dns_hook
+    if !defined $ENV{HPS_ONBOARD_FORGET_CMD} && -x $dns_hook;
 
 # 0 ok, 1 failed, 2 usage, 3 refused (definition, policy, node refusal), 4 not found;
 # drain and undrain also: 5 guests left (HPS::Workload::Drain::EXIT)
@@ -87,7 +91,9 @@ refused unless --any-reason. The healer does the same by itself for a guest-paus
 create refuses a workload that already exists unless --resume (continue an
 unfinished create). destroy removes the instance (VMs, zvols, mirrors, record) and
 keeps workloads/<name>.json, so a later create works; destroy --forget also removes
-the definition.
+the definition and forgets the registry host record of each of its VMs whose key is one of the
+VM's own MACs (the host a network-booted VM onboards as), as hps-onboard forget does; one line
+per host, and a host that cannot be forgotten is a note, with the destroy done.
 grow-disk grows one disk of a VM (a single local zvol, never shrunk) to the new
 size, like 64G, and tells the running guest (storage-zvol-grow, vm-disk-resize);
 the filesystem inside the guest is grown there (cnh-disk-grow on a CNH).

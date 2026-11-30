@@ -85,7 +85,7 @@ hps-workload destroy web-1
 
 `stop` shuts the VMs down. `destroy` removes the VMs, zvols, mirrors and the
 record and keeps the definition, so a later `create` works. `destroy --forget`
-removes the definition too.
+removes the definition too, and the registry host of a network-booted VM.
 
 # Command reference
 
@@ -376,7 +376,7 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   `--any-reason`. The healer does this by itself for `guest-paused` issues.
 
 `hps-workload destroy <name> [--forget] [--dry-run] [--json] [--allow-any-pool-name]`
-: Removes the instance and keeps the definition; `--forget` removes that too.
+: Removes the instance and keeps the definition; `--forget` removes that too, and forgets the registry host record of each VM (a network-booted VM onboards itself as a host keyed by its MAC) the way `hps-onboard forget` does.
 
 `hps-workload forget <name> [--dry-run] [--json]`
 : Removes a stored definition that has no workload behind it, and the DHCP reservations it holds. Refused (3) when

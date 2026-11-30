@@ -688,7 +688,16 @@ nothing). A node call that exits non-zero ends the run at once.
 `destroy --forget`
 :   As `destroy`, and the definition file is removed too (the audit record
     says `forgotten`). Same exit codes; `--forget` is refused
-    (usage, 2) on every other operation.
+    (usage, 2) on every other operation. A `boot: network` VM onboards itself
+    as a host of the registry, keyed by its MAC; `--forget` also forgets each
+    host record whose key is one of the destroyed VMs' own MACs (`vms.<vm>.macs`
+    of the workload record), by the code path of `hps-onboard forget`, and
+    prints one `forgot registry host <mac> (<name>), the host record of VM <vm>`
+    line per host. A MAC with no host record is skipped. A host that
+    `hps-onboard forget` would not forget (a pool recorded, storage exports,
+    a workload on it) is kept and named in a note; the destroy is done and
+    `hps-onboard forget <mac>` finishes it. A host that merely lists the MAC as
+    an alias is not touched. Without `--forget` the host record stays.
 
 `status`
 :   Per VM `vm-status` and per mirror `mirror-status`; reports the recorded and

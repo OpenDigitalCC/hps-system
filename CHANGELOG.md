@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## destroy --forget forgets the registry host of a network-booted VM (2026-11-30)
+
+- **Changed** `hps-workload destroy <name> --forget`. A VM defined with `boot: network` onboards itself as a registry host keyed by its MAC;
+  destroying the workload left that host record, which then showed as an unreachable host until an operator ran `hps-onboard forget <mac>`.
+  `--forget` now forgets each host record whose key is one of the destroyed VMs' own MACs (`vms.<vm>.macs` of the workload record), through
+  `HPS::Onboard->forget`, the code path of `hps-onboard forget`, and prints one line per host (`forgot registry host <mac> (<name>), the host
+  record of VM <vm>`). A MAC with no host record is skipped. A host that `hps-onboard forget` would not forget (a pool, storage exports, a
+  workload on it) is kept and named in a note, with the destroy done. A host that lists the MAC only as an alias is not touched. Without
+  `--forget` nothing changes. `hps-workload` sets `HPS_ONBOARD_FORGET_CMD` to `scripts/hps-forget-hook.sh` as it already does for the DNS hook.
+
 ## Carry-in reuses an unchanged manifest (2026-11-30)
 
 - **Changed** `hps-cnh-publish --code-only` (and so `hps-node carry-in`). The tarball was already reproducible, but the manifest carries

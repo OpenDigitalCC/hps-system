@@ -623,7 +623,7 @@ sub new ($class, %opt) {
         registry => $reg, keysafe => $ks, storage => $storage, runner => $runner,
         logger => $logger, now => $now, any => $any, st_cache => {}, metrics => $opt{metrics}, util_cache => {},
         images_dir => $opt{images_dir} // "$res/images", ips_url => $opt{ips_url},
-        limits_probe => $opt{limits_probe}, pool_probe => $opt{pool_probe},
+        limits_probe => $opt{limits_probe}, pool_probe => $opt{pool_probe}, forget_host => $opt{forget_host},
         by => $opt{by} // HPS::Event::acting_user('operator'),
     }, $class;
 }
@@ -2172,6 +2172,7 @@ sub _post ($self, $op, $def, $out, %a) {
             # The reservations of its NICs go with it (IPS-42 row 5); without --forget
             # they stay, so a create from the same definition keeps the address.
             push @{ $out->{notes} }, HPS::Workload::Net::note_for(sub { HPS::Workload::Net::release($self, $name) });
+            push @{ $out->{notes} }, $self->_forget_vm_hosts($old, $out);
         }
         else {
             push @{ $out->{notes} }, HPS::Workload::Net::note_for(sub { HPS::Workload::Net::refresh($self) });
@@ -2190,6 +2191,43 @@ sub _post ($self, $op, $def, $out, %a) {
         $self->_post_console($def, $out);
     }
     return;
+}
+
+# _forget_vm_hosts($record, $out): destroy --forget. A VM that booted from the network onboarded itself as a
+# registry host keyed by its MAC. Forget the host records whose key is one of the destroyed VMs' own MACs
+# (record vms.<vm>.macs), by the code path hps-onboard forget uses (HPS::Onboard->forget, or the forget_host
+# code ref given to new). A MAC with no host record is skipped silently; a host whose key is not one of those
+# MACs is never touched (a MAC another host holds as an alias does not count). A host that cannot be forgotten
+# is a note, never a failure of the destroy (which is done). Returns one line per host: the notes; the macs are
+# also put in $out->{forgotten_hosts}.
+sub _forget_vm_hosts ($self, $rec, $out) {
+    my $reg = $self->{registry};
+    my @lines;
+    my %seen;
+    for my $vm (sort keys %{ $rec->{vms} // {} }) {
+        for my $raw (@{ $rec->{vms}{$vm}{macs} // [] }) {
+            my $mac = eval { HPS::Registry::normalise_mac($raw) } // next;
+            next if $seen{$mac}++;
+            next unless $reg->host_exists($mac);
+            my $r = eval {
+                $self->{forget_host} ? $self->{forget_host}->($mac)
+                    : do { require HPS::Onboard; HPS::Onboard->new(registry => $reg)->forget($mac) };
+            };
+            if ($r) {
+                push @{ $out->{forgotten_hosts} }, $mac;
+                my $h = defined $r->{hostname} && length $r->{hostname} ? " ($r->{hostname})" : '';
+                push @lines, "forgot registry host $mac$h, the host record of VM $vm";
+                $self->_log('info', "destroy: forgot registry host $mac of VM $vm");
+            }
+            else {
+                my $e = $@;
+                $e = $e->message if ref $e && $e->can('message');
+                $e =~ s/\s+\z//;
+                push @lines, "registry host $mac of VM $vm was not forgotten: $e; hps-onboard forget $mac does it once that is cleared";
+            }
+        }
+    }
+    return @lines;
 }
 
 # Console: per VM its host, the node's exit (4: no log) and the log text with
