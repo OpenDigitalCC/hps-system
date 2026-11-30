@@ -83,7 +83,7 @@ hps-workload stop web-1
 hps-workload destroy web-1
 ```
 
-`stop` shuts the VMs down. `destroy` removes the VMs, zvols, mirrors and the
+`stop` shuts the VMs down; `hps-workload restart web-1` is `stop` and then `start`. `destroy` removes the VMs, zvols, mirrors and the
 record and keeps the definition, so a later `create` works. `destroy --forget`
 removes the definition too, and the registry host of a network-booted VM.
 
@@ -359,6 +359,12 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 
 `hps-workload stop <name> [--vm <vm>] [--force] [--dry-run] [--json]`
 : Stops the VMs.
+
+`hps-workload restart <name> [--force] [--dry-run]`
+: `stop`, then `start` of the whole workload, each as the verb alone is: the same refusals, the same exit codes
+  and the boot gate of `start`. `--force` is `stop --force`. It stops at the first half that does not end 0, says
+  which half (`restart <name>: stop failed (exit N); nothing was stopped or started; start was not run`, or `restart <name>: start refused (exit 3); stop done`)
+  and exits with that half's code. No `--vm`, no `--json`. `hps-tenant <tenant> restart` runs the same two steps.
 
 `hps-workload suspend <name> [--vm <vm>] [--dry-run] [--json]`
 : Saves each VM's memory on its compute host and stops it, so a long job

@@ -216,8 +216,8 @@ says so in one line and the operator has the detail in the syslog.
 
 `start`, `stop`, `create` and `destroy` run `hps-workload` with the same verb, with
 their readiness gates and record keeping, and the tenant sees one short line, never
-`hps-workload`'s node-level text. `restart` is `stop` and then `start` (the
-`hps-workload` has no restart of its own); it does not start when the stop
+`hps-workload`'s node-level text. `restart` is `stop` and then `start`, the two steps
+`hps-workload restart` runs too (`HPS::Workload::restart_steps`); it does not start when the stop
 failed, and the label is checked again before each step. `--force` (`stop` and `restart` only; a usage error
 (exit 2) on any other verb) gives `hps-workload stop --force` for the tenant's own workload, under the same
 ownership check: the machine is powered off when it does not shut down in its time. `restart --force` forces

@@ -237,23 +237,25 @@ sub verb_status {
 # start, stop and restart. Each step re-checks the label first.
 sub verb_power {
     my ($wl, $tenant, $verb, $name, $json, $force) = @_;
-    my @steps = $verb eq 'restart' ? qw(stop start) : ($verb);
-    my @done;
-    for my $step (@steps) {
+    # restart is the steps hps-workload restart runs (HPS::Workload::restart_steps); each step re-checks the label first.
+    my @plan = $verb eq 'restart' ? HPS::Workload::restart_steps(force => $force) : ([ $verb, ($force && $verb eq 'stop' ? ('--force') : ()) ]);
+    my $early;
+    my $res = HPS::Workload::run_steps(sub { my ($step, @flags) = @_; return workload($step, $name, @flags) }, \@plan, before => sub {
         my $ok = authorised($wl, $tenant, $name);
-        return fail_unchecked($verb, $name) unless defined $ok;
-        return refuse($tenant, $name) unless $ok;
-        my $rc = workload($step, $name, ($force && $step eq 'stop' ? ('--force') : ()));
-        if (!defined $rc || $rc != 0) {
-            my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
-            # A refusal of the tenant's own request is its mistake, not a fault: notice. A failure stays at error.
-            quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name " . ($what eq 'refused' ? 'not accepted' : $what) . " for tenant $tenant ($step)");
-            print STDERR "hps-tenant: $verb " . safe($name) . ": $step $what"
-                . (@done ? ' (' . join(', ', @done) . ' done)' : '') . "; the HPS operator has the detail\n";
-            emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false, step => $step }) if $json;
-            return $EXIT{failed};
-        }
-        push @done, $step;
+        if (!defined $ok) { $early = fail_unchecked($verb, $name); return 0 }
+        if (!$ok) { $early = refuse($tenant, $name); return 0 }
+        return 1;
+    });
+    return $early if defined $early;
+    if (!defined $res->{rc} || $res->{rc} != 0) {
+        my ($rc, $step, @done) = ($res->{rc}, $res->{step}, @{ $res->{done} });
+        my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
+        # A refusal of the tenant's own request is its mistake, not a fault: notice. A failure stays at error.
+        quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name " . ($what eq 'refused' ? 'not accepted' : $what) . " for tenant $tenant ($step)");
+        print STDERR "hps-tenant: $verb " . safe($name) . ": $step $what"
+            . (@done ? ' (' . join(', ', @done) . ' done)' : '') . "; the HPS operator has the detail\n";
+        emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false, step => $step }) if $json;
+        return $EXIT{failed};
     }
     if ($json) { emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::true }) }
     else { print "$verb ok: workload $name\n" }

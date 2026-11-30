@@ -44,6 +44,7 @@ Usage:
   hps-workload create  <name> [--resume [--image-written]] [--dry-run] [--json] [--allow-any-pool-name]
   hps-workload start   <name> [--vm <vm>] [--no-boot-wait] [--dry-run] [--json]
   hps-workload stop    <name> [--vm <vm>] [--force] [--dry-run] [--json]
+  hps-workload restart <name> [--force] [--dry-run]   (stop, then start; stops at the first half that does not end 0)
   hps-workload suspend <name> [--vm <vm>] [--dry-run] [--json]
   hps-workload resume  <name> [--vm <vm>] [--dry-run] [--json]
   hps-workload resume-paused <name> [--vm <vm>] [--any-reason] [--dry-run] [--json]
@@ -87,6 +88,9 @@ which first checks that every disk of the guest is healthy again (a mirror assem
 sync, a pool ONLINE) and refuses, naming why, when not (exit 3). Without --vm only the paused VMs
 of the workload are resumed; with --vm the call is made as asked. A guest paused by an operator is
 refused unless --any-reason. The healer does the same by itself for a guest-paused issue.
+restart is stop and then start of the whole workload, each as the verb alone is (the same refusals and
+exit codes, the boot gate of start); --force is stop's. It stops at the first half that does not end 0, says
+which half it was and exits with that half's code. It takes no --vm and no --json.
 <name> is the workload: workloads/<name>.json under the cluster's config directory.
 create refuses a workload that already exists unless --resume (continue an
 unfinished create). destroy removes the instance (VMs, zvols, mirrors, record) and
@@ -662,6 +666,8 @@ sub main {
     return usage('--lines is only for console') if defined $lines && $op ne 'console';
     return usage('--lines must be a number 1-10000')
         if defined $lines && !($lines =~ /\A[0-9]{1,5}\z/ && $lines >= 1 && $lines <= 10000);
+    return restart_verb($name, \@argv, json => $json, dry_run => $dry, force => $force, any => $any,
+        other => ($resume || $forget || $imgw || $anyr || defined $vm || defined $lines || $nobw)) if $op eq 'restart';
     return usage("unknown operation '$op'") unless grep { $_ eq $op } HPS::Workload::ops();
     my ($disk, $size);
     if ($op eq 'grow-disk') {
@@ -673,15 +679,47 @@ sub main {
     return usage('--resume is only for create') if $resume && $op ne 'create';
     return usage('--image-written is only for create --resume') if $imgw && !($op eq 'create' && $resume);
     return usage('--forget is only for destroy') if $forget && $op ne 'destroy';
-    return usage('--force is only for stop') if $force && $op ne 'stop';
+    return usage('--force is only for stop and restart') if $force && $op ne 'stop' && $op ne 'restart';
     return usage('--no-boot-wait is only for start') if $nobw && $op ne 'start';
     return usage('--any-reason is only for resume-paused') if $anyr && $op ne 'resume-paused';
     return usage("--vm is not for $op") if defined $vm && ($op eq 'create' || $op eq 'destroy');
     return usage('--allow-any-pool-name is only for create and destroy') if $any && $op ne 'create' && $op ne 'destroy';
+    return run_op($op, $name, json => $json, any => $any, nobw => $nobw,
+        a => { vm => $vm, resume => $resume, dry_run => $dry, forget => $forget, image_written => $imgw, disk => $disk, size => $size, lines => $lines, force => $force, any_reason => $anyr });
+}
+
+# restart <name> [--force]: stop (with --force as stop takes it), then start: the steps of HPS::Workload::restart_steps,
+# each run as the verb alone is (the same refusals, the same exit codes, the boot gate of start). It stops at the first
+# step that does not end 0, says which half it was and exits with that half's code.
+sub restart_verb {
+    my ($name, $rest, %o) = @_;
+    return usage('restart takes <name> and --force, --dry-run') if @$rest || $o{other};
+    return usage('restart prints the text of its two halves: --json is for stop and start') if $o{json};
+    my $res = HPS::Workload::restart_run(sub {
+        my ($verb, @flags) = @_;
+        return run_op($verb, $name, json => 0, any => $o{any}, nobw => 0,
+            a => { dry_run => $o{dry_run}, force => (grep { $_ eq '--force' } @flags) ? 1 : 0 });
+    }, force => $o{force});
+    my ($rc, $step, @done) = ($res->{rc}, $res->{step}, @{ $res->{done} });
+    if (!defined $rc || $rc != 0) {
+        $rc = 1 unless defined $rc;
+        my $what = $rc == 3 || $rc == 4 ? 'refused' : 'failed';
+        print STDERR "hps-workload: restart $name: $step $what (exit $rc)" . (@done ? '; ' . join(', ', @done) . ' done' : '; nothing was stopped or started') . ($step eq 'stop' ? '; start was not run' : '') . "\n";
+        return $rc;
+    }
+    print "restart ok: workload $name\n" unless $o{dry_run};
+    return 0;
+}
+
+# run_op($op, $name, json =>, any =>, nobw =>, a => {the arguments of HPS::Workload run}): one workload verb, its output and its exit code.
+sub run_op {
+    my ($op, $name, %o) = @_;
+    my ($json, $any, $nobw, $a) = @o{qw(json any nobw a)};
+    my %a = %$a;
+    my ($vm, $dry) = @a{qw(vm dry_run)};
     my $js = JSON::PP->new->canonical->pretty->allow_nonref;
     my $rc = eval {
         my $wl = HPS::Workload->new(allow_any_pool_name => $any);
-        my %a = (vm => $vm, resume => $resume, dry_run => $dry, forget => $forget, image_written => $imgw, disk => $disk, size => $size, lines => $lines, force => $force, any_reason => $anyr);
         if ($dry) {
             my $r = $wl->run($op, $name, %a);
             if ($json) { print $js->encode($r) }

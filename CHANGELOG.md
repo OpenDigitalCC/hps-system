@@ -12,6 +12,15 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## hps-workload restart (2026-11-30)
+
+- **Added** `hps-workload restart <name> [--force] [--dry-run]`: `stop`, then `start`, of the whole workload. Each half runs as the verb alone
+  does, so the refusals and exit codes are each half's own, the boot gate of `start` applies, and `--force` is `stop --force`. It stops at the
+  first half that does not end 0, names the half and exits with that half's code. No `--vm` and no `--json`. Docs: `docs/WORKLOADS.md`,
+  `docs/QUICKREF.md`.
+- **Changed** `hps-tenant <tenant> restart` and `hps-workload restart` run one definition of the two steps (`HPS::Workload::restart_steps` and
+  `run_steps`); the tenant tool still re-checks the owner before each step and prints its own one short line. The tenant verbs behave as before.
+
 ## Every define holds the define lock (2026-11-30)
 
 - **Fixed** a race between `hps-workload define` of a workload with no tenant and `hps-segment remove`. `HPS::Segment->remove` holds

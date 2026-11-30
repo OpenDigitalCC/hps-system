@@ -70,7 +70,7 @@ our $MAC2 = '525400000002';
 # and keeps stdin of --input calls in $SHIM_DIR/stdin.<pid>. Environment:
 # FAKE_NODE_EXIT (the script's exit, default 0), FAKE_NODE_STDERR (its stderr,
 # default "node complains"), FAKE_JOURNAL_OUT (the stdout of node-journal,
-# default "node says hi"), FAKE_HOST_RESOURCES and FAKE_POOL_INSPECT (the stdout of host-resources
+# default "node says hi"), FAKE_NODE_EXIT_<script, - as _> (the exit of that one script, over FAKE_NODE_EXIT), FAKE_HOST_RESOURCES and FAKE_POOL_INSPECT (the stdout of host-resources
 # and storage-pool-inspect; FAKE_HOST_RESOURCES_<mac> and FAKE_POOL_INSPECT_<mac> for one host), FAKE_RUN_RC (hps-run itself fails with that status
 # and no JSON, as when no agent is registered).
 sub write_hps_run_shim {
@@ -101,7 +101,8 @@ IOMETHOD random-fsync' ;;
   storage-pool-inspect) var="FAKE_POOL_INSPECT_$1"; out="${!var-${FAKE_POOL_INSPECT-node says hi}}" ;;
   *) out="node says hi" ;;
 esac
-jq -n --argjson e "${FAKE_NODE_EXIT:-0}" --arg o "$out
+exit_var="FAKE_NODE_EXIT_${2//-/_}"
+jq -n --argjson e "${!exit_var-${FAKE_NODE_EXIT:-0}}" --arg o "$out
 " --arg s "${FAKE_NODE_STDERR-node complains}
 " '{ok:1,results:[{host:"h",exit:$e,stdout:$o,stderr:$s}]}'
 echo "hps-run: $1 -> agent h, script $2" >&2

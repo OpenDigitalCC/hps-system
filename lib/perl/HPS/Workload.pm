@@ -86,6 +86,37 @@ sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 
 sub ops { my @sorted = sort keys %OPS; return @sorted }
 
+# restart_steps(force => 0|1): what a restart is, in order: the stop (with --force when asked: the stop half
+# takes it, as stop does), then the start. [[verb, @flags], ...]. hps-workload restart and hps-tenant restart
+# both run this list, so there is one definition of a restart.
+sub restart_steps (%o) {
+    return ([ 'stop', ($o{force} ? ('--force') : ()) ], [ 'start' ]);
+}
+
+# restart_run($runner, force => 0|1, before => CODE): run_steps over restart_steps.
+sub restart_run ($runner, %o) { return run_steps($runner, [ restart_steps(force => $o{force}) ], before => $o{before}) }
+
+# run_steps($runner, \@steps, before => CODE): run the steps ([verb, @flags], as restart_steps gives them) through
+# $runner->($verb, @flags), which returns the exit code of that verb (undef when it could not be run).
+# before => CODE->($verb) is asked before each step and a false answer stops the sequence (the tenant tool
+# re-checks the owner there). Stops at the first step that does not return 0. Returns
+# {rc, step, done => [verbs finished]}: rc 0 when every step ended 0 (step is then the last one); otherwise
+# the exit code of the step that did not (undef when it could not be run, or when before said no) and its
+# name in step.
+sub run_steps ($runner, $steps, %o) {
+    my @done;
+    my $last;
+    for my $s (@$steps) {
+        my ($verb, @flags) = @$s;
+        $last = $verb;
+        return { rc => undef, step => $verb, done => [@done], stopped => 1 } if $o{before} && !$o{before}->($verb);
+        my $rc = $runner->($verb, @flags);
+        return { rc => $rc, step => $verb, done => [@done] } if !defined $rc || $rc != 0;
+        push @done, $verb;
+    }
+    return { rc => 0, step => $last, done => [@done] };
+}
+
 #=== definition ==================================================================
 
 sub _bad ($where, $msg) { _fail('refused', "$where: $msg") }
