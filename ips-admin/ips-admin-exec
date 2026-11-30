@@ -219,12 +219,22 @@ mkdir -m 0700 -- "$WORK"
 trap 'rm -rf -- "$WORK"' EXIT
 cd -- "$WORK"
 
-log info "run tool=${TOOL} args=$*"
+# The operator ctrl-exec 0.14.9 names (the auth hook's caller= line) reaches the tool in
+# ENVEXEC_CALLER_NAME, which the agent sets and nothing a client sends can: a record of who
+# asked, never authorisation. A value that is not a plain token is dropped here too.
+CALLER_LOG=""
+if [[ "${ENVEXEC_CALLER_NAME:-}" =~ ^[A-Za-z0-9._@-]{1,64}$ ]]; then
+  CALLER_LOG=" caller=${ENVEXEC_CALLER_NAME}"
+else
+  unset ENVEXEC_CALLER_NAME
+fi
+
+log info "run tool=${TOOL} args=$*${CALLER_LOG}"
 rc=0
 if [[ $INPUT -eq 1 ]]; then
   "$TOOL_PATH" "${PREFIX[@]}" "$@" || rc=$?
 else
   "$TOOL_PATH" "${PREFIX[@]}" "$@" < /dev/null || rc=$?
 fi
-log info "end tool=${TOOL} exit=${rc}"
+log info "end tool=${TOOL} exit=${rc}${CALLER_LOG}"
 exit "$rc"

@@ -448,10 +448,24 @@ It is `state=ok`, priority info, unless a node call or the restart failed, then
 staged certificate; accepted counts those that scheduled a restart. No line is
 logged when no certificate was staged anywhere, so a quiet pass stays one line.
 
-The pass line carries only what `maintain --json` reports: `ok`, `agents`, `pinged`
-and `failed`. The JSON has no count of certificates renewed, of renewal failures or
-of the dispatcher's own certificate rotation (the dispatcher discards those results),
-so the pass line has none of them.
+The pass line always carries what every ctrl-exec 0.14.x reports in `maintain --json`:
+`agents` and `pinged`, as `pass ok (5/5 agents pinged)`. With ctrl-exec 0.14.9 or later
+the JSON also carries `renewed` (the agents renewed), `renew_failed` (each failed
+renewal: `agent` and `error`), `rotate` (`rotated`, or `error`) and the counts
+`expired`, `retired` and `purged`, and the pass line says so:
+`pass ok (5/5 agents pinged, 2 renewed, 0 renewal failures, dispatcher certificate rotated)`.
+The rotation phrase appears only when the dispatcher's own certificate was rotated in
+that pass, and the agents expired, retired and records purged appear only when not
+zero (`, 1 expired, 2 retired, 30 purged`). A renewal failure, or an error from the
+rotation check, makes the line a warning (`state=failed`, `HPS-ALERT`): it names up
+to five of the agents whose renewal failed (`2 renewal failures (n1.lab.example,
+n2)`, then `, and N more`) and gives the rotation error as plain characters, cut to
+120 characters, and the exit status of the pass is still the dispatcher's. Names and
+text from the JSON are reduced to plain characters, and a word `hps-log` withholds a
+line for (such as one containing a key or a token) is replaced, so the alert is
+never lost. A JSON field of the wrong type is ignored. With ctrl-exec 0.14.7 or
+0.14.8 the JSON has none of these fields (the dispatcher discarded those results),
+and the pass line is `pass ok (N/M agents pinged)` as before.
 
 A restart does not stop work the agent is running. The agent forks a child for each
 connection, and a script runs in that child or, for an async run, in a detached

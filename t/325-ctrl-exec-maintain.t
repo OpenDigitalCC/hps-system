@@ -9,6 +9,7 @@ use strict;
 use warnings;
 use Test::More;
 use File::Temp qw(tempdir);
+use JSON::PP;
 use FindBin qw($Bin);
 
 my $tool = "$Bin/../bin/hps-ctrl-exec-maintain";
@@ -50,6 +51,7 @@ for f in \$(cat "$dir/fail-calls" 2>/dev/null); do
     exit 1
   fi
 done
+if [ -f "$dir/maintain.json" ]; then cat "$dir/maintain.json"; exit \$(cat "$dir/maintain.exit" 2>/dev/null || echo 0); fi
 echo '{"ok":1,"agents":3,"pinged":3,"failed":[]}'
 exit 0
 STUB
@@ -77,7 +79,7 @@ delete $ENV{CTRL_EXEC_AGENT};
 delete $ENV{HPS_CTRL_EXEC_MAINTAIN_SUPERVISORCTL};
 $ENV{HPS_CONFIG_BASE} = "$dir/cfg";
 
-sub reset_state { unlink "$dir/calls", "$dir/log", "$dir/fail-calls", "$dir/staged", "$dir/sv-fail", "$dir/agent-calls", "$dir/sv-calls", glob("$dir/list*"), glob("$dir/ping*"), glob("$dir/run-*") }
+sub reset_state { unlink "$dir/calls", "$dir/log", "$dir/fail-calls", "$dir/staged", "$dir/sv-fail", "$dir/agent-calls", "$dir/sv-calls", glob("$dir/list*"), "$dir/maintain.json", "$dir/maintain.exit", glob("$dir/ping*"), glob("$dir/run-*") }
 
 sub run_tool {
     my @args = @_;
@@ -360,7 +362,7 @@ is(scalar(grep { /was requested/ } lines("$dir/log")), 2, 'nodes: loop: one even
 is($out, '', 'nodes: loop prints nothing itself');
 
 #--- the adoption summary line ----------------------------------------------------------------
-# The maintain JSON carries only ok, agents, pinged and failed, so the pass line has no renewal
+# A maintain JSON without the 0.14.9 fields (ctrl-exec 0.14.7 and 0.14.8) gives the pass line no renewal
 # or rotation counts; the line after the pass says what the adoption step did.
 reset_state();
 ($st, $out) = run_tool('once');
@@ -415,5 +417,70 @@ spew_agents();
 for my $n (qw(n1 n3 n4 n5)) { spew("$dir/run-$n.lab.example.json", qq({"ok":1,"results":[{"host":"$n.lab.example","exit":0,"stdout":"nothing staged\\n"}]}\n)) }
 ($st, $out) = run_tool('once');
 is(scalar(grep { /certificate adoption/ } lines("$dir/log")), 0, 'summary: nothing adopted, no line');
+
+#--- ctrl-exec 0.14.9: the counts of renewals, rotation and the rest -----------------------------
+sub pass_line { my ($json) = @_; reset_state(); spew("$dir/maintain.json", "$json\n"); my ($s, $o) = run_tool('once'); my @l = lines("$dir/log"); return ($s, $l[0] // '', scalar @l) }
+
+my $ln;
+($st, $ln) = pass_line('{"ok":1,"agents":5,"pinged":5,"failed":[],"renewed":["a","b"],"renew_failed":[],"rotate":{"rotated":1,"serial":"AB12"},"expired":0,"retired":0,"purged":0}');
+is($st, 0, '0.14.9: a good pass exits 0');
+like($ln, qr/\Ainfo .*HPS-EVENT pri=info kind=service subject=hps-ctrl-exec-maintain state=ok hps-ctrl-exec-maintain: pass ok \(5\/5 agents pinged, 2 renewed, 0 renewal failures, dispatcher certificate rotated\)\z/,
+    '0.14.9: renewed, no failures, rotation: info, state ok, the exact line');
+unlike($ln, qr/expired|retired|purged/, '0.14.9: zero expired, retired and purged are not mentioned');
+
+($st, $ln) = pass_line('{"ok":1,"agents":5,"pinged":5,"failed":[],"renewed":[],"renew_failed":[],"rotate":{"rotated":0},"expired":1,"retired":2,"purged":30}');
+like($ln, qr/pass ok \(5\/5 agents pinged, 0 renewed, 0 renewal failures, 1 expired, 2 retired, 30 purged\)\z/, '0.14.9: no rotation phrase when not rotated; non-zero counts shown');
+like($ln, qr/\Ainfo /, '0.14.9: still info');
+
+($st, $ln) = pass_line('{"ok":0,"agents":5,"pinged":5,"failed":[],"renewed":["a"],"renew_failed":[{"agent":"n1.lab.example","error":"timeout"},{"agent":"n2","error":"x"}],"rotate":{"rotated":0}}');
+is($st, 0, '0.14.9: renewal failures leave the exit status as the dispatcher gave it');
+like($ln, qr/\Awarning .*HPS-ALERT pri=warning kind=service subject=hps-ctrl-exec-maintain state=failed hps-ctrl-exec-maintain: pass ok \(5\/5 agents pinged, 1 renewed, 2 renewal failures \(n1\.lab\.example, n2\)\)\z/,
+    '0.14.9: renewal failures: a warning naming the agents');
+
+# more than five failures: five named, the rest counted
+my $many = join ',', map { qq({"agent":"n$_","error":"e"}) } 1 .. 8;
+($st, $ln) = pass_line(qq({"ok":0,"agents":9,"pinged":9,"failed":[],"renewed":[],"renew_failed":[$many],"rotate":{"rotated":0}}));
+like($ln, qr/8 renewal failures \(n1, n2, n3, n4, n5, and 3 more\)\)\z/, '0.14.9: at most five agents are named');
+
+# a rotation error: warning with the cleaned, bounded text
+($st, $ln) = pass_line('{"ok":0,"agents":2,"pinged":2,"failed":[],"renewed":[],"renew_failed":[],"rotate":{"rotated":0,"error":"no certificate configured"}}');
+like($ln, qr/\Awarning .*state=failed .*pass ok \(2\/2 agents pinged, 0 renewed, 0 renewal failures, dispatcher certificate rotation check failed: no certificate configured\)\z/, '0.14.9: a rotation error is a warning with its text');
+
+my $hostile = 'bad<script>"quote"`id`$(x)' . "\n" . 'second line ' . ('z' x 400) . ' the private key file';
+my $hj = JSON::PP->new->canonical->encode({ ok => 0, agents => 2, pinged => 2, failed => [], renewed => [],
+    renew_failed => [ { agent => "evil\nHPS-ALERT pri=urgent;rm -rf", error => 'x' }, { agent => 'ok-agent', error => 'y' } ],
+    rotate => { rotated => 0, error => $hostile } });
+($st, $ln) = pass_line($hj);
+is(scalar(my @x = lines("$dir/log")), 1, '0.14.9: hostile names and text stay one line');
+unlike($ln, qr/[<>"`\$;]/, '0.14.9: hostile characters are cleaned from names and the error');
+like($ln, qr/2 renewal failures \(evil\?HPS-ALERT\?pri\?urgent\?rm\?-rf, ok-agent\)/, '0.14.9: the agent name is cleaned to plain characters');
+unlike($ln, qr/\b(?:private|key)\b/i, '0.14.9: a word the log rule would withhold the line for is replaced');
+cmp_ok(length($ln), '<', 600, '0.14.9: the line is bounded');
+like($ln, qr/\.\.\.\)\z/, '0.14.9: a long error is cut');
+
+# wrong types are ignored, never died on
+for my $case (
+    '{"ok":1,"agents":2,"pinged":2,"failed":[],"renewed":"a","renew_failed":"x","rotate":"yes","expired":"many","retired":[1],"purged":{"a":1}}',
+    '{"ok":1,"agents":2,"pinged":2,"failed":[],"renewed":{"a":1},"renew_failed":7,"rotate":[1],"expired":null,"retired":-3,"purged":1.5}',
+    '{"ok":1,"agents":2,"pinged":2,"failed":[],"renewed":[[1],{"a":1},null],"renew_failed":[1,"x",null,["q"],{"agent":[1]}],"rotate":{"rotated":[1],"error":{"a":1}}}',
+) {
+    ($st, $ln) = pass_line($case);
+    is($st, 0, '0.14.9: wrong types: exit status unchanged');
+    like($ln, qr/\Ainfo .*pass ok \(2\/2 agents pinged(?:, 0 renewed)?(?:, \d+ renewal failures)?\)\z/, '0.14.9: wrong types: ignored, no error') or diag $ln;
+}
+unlike($ln, qr/Use of uninitialized|at .* line/, '0.14.9: no perl warning');
+
+# a failed pass keeps its line and adds the detail
+reset_state();
+spew("$dir/maintain.json", '{"ok":0,"agents":3,"pinged":1,"failed":["ping","purge"],"renewed":[],"renew_failed":[{"agent":"n1","error":"x"}],"rotate":{"rotated":0}}' . "\n");
+spew("$dir/maintain.exit", "1\n");
+($st, $out) = run_tool('once');
+my @fl = lines("$dir/log");
+is($st, 1, '0.14.9: a phase that failed keeps exit status 1');
+like($fl[0], qr/\Awarning .*pass failed: exit status 1, failed phases: ping, purge \(0 renewed, 1 renewal failures \(n1\)\)\z/, '0.14.9: the failure line carries the detail in brackets');
+
+# the fields absent (0.14.7 and 0.14.8): exactly the old line
+($st, $ln) = pass_line('{"ok":1,"agents":3,"pinged":3,"failed":[]}');
+like($ln, qr/\Ainfo .*state=ok hps-ctrl-exec-maintain: pass ok \(3\/3 agents pinged\)\z/, '0.14.8: no new fields, the line is as it was');
 
 done_testing;

@@ -31,6 +31,7 @@ use FindBin qw($RealBin);
 use lib "$RealBin/../lib/perl";
 use IPC::Open3;
 use JSON::PP;
+use HPS::Event ();
 use HPS::Keysafe;
 use HPS::Workload;
 use HPS::Workload::List;
@@ -73,6 +74,9 @@ USAGE
 sub quiet_logger {
     my ($level, $msg) = @_;
     return if $ENV{HPS_WORKLOAD_NO_SYSLOG};
+    # The operator ctrl-exec 0.14.9 names, when it does: a record of who asked, never authorisation.
+    my $op = HPS::Event::caller_name();
+    $msg .= " (operator $op)" if defined $op;
     eval {
         local $SIG{__WARN__} = sub { };
         system('logger', '-t', 'hps', '-p', "local0.$level", "hps-tenant: $msg");

@@ -42,7 +42,10 @@ warning per node where the request failed, nothing when no agent has one staged;
 without the action is skipped. This changes neither the loop nor the status of `once`.
 The pass renews agent certificates that are due (the agent stages the new one),
 rotates the dispatcher's own certificate, expires agents long out of contact and
-purges expired run-store records.
+purges expired run-store records. With ctrl-exec 0.14.9 or later the pass line also
+carries the counts of agents renewed and renewal failures, the rotation of the dispatcher's
+own certificate, and the non-zero counts of agents expired, retired and records purged;
+a renewal failure (the agents are named) or a rotation error makes the pass line a warning.
 Environment: CTRL_EXEC_DISPATCHER (default ctrl-exec-dispatcher), CTRL_EXEC_AGENT
 (default ctrl-exec-agent), HPS_CTRL_EXEC_MAINTAIN_SUPERVISORCTL (default supervisorctl,
 called with -c <HPS_CONFIG_BASE>/services/supervisord.conf),
@@ -88,15 +91,91 @@ sub pass {
     my $status = $? == -1 ? 127 : $? & 127 ? 128 + ($? & 127) : $? >> 8;
     my $res = eval { JSON::PP::decode_json($out =~ /(\{.*\})\s*\z/s ? $1 : $out) };
     my @failed = $res && ref $res->{failed} eq 'ARRAY' ? @{ $res->{failed} } : ();
+    my ($detail, $bad) = outcome_detail($res);
     if ($status == 0) {
-        my $n = $res && defined $res->{pinged} ? " ($res->{pinged}/$res->{agents} agents pinged)" : '';
-        _event('info', 'ok', "hps-ctrl-exec-maintain: pass ok$n");
+        my $n = $res && defined $res->{pinged} ? " ($res->{pinged}/$res->{agents} agents pinged$detail)" : '';
+        _event($bad ? 'warning' : 'info', $bad ? 'failed' : 'ok', "hps-ctrl-exec-maintain: pass ok$n");
     }
     else {
         my $ph = @failed ? join(', ', @failed) : 'none reported';
-        _event('warning', 'failed', "hps-ctrl-exec-maintain: pass failed: exit status $status, failed phases: $ph");
+        _event('warning', 'failed', "hps-ctrl-exec-maintain: pass failed: exit status $status, failed phases: $ph" . (length $detail ? ' (' . substr($detail, 2) . ')' : ''));
     }
     return $status;
+}
+
+# plain($text, $max): the text as plain characters for a log line: anything outside
+# letters, digits, space and . , : _ / ( ) + @ - becomes a space, runs of spaces
+# one, cut to $max characters. A word that HPS::Log would withhold the line for
+# (the secret-name words) is replaced, so the alert is never lost to that rule.
+sub plain {
+    my ($text, $max) = @_;
+    $text = '' unless defined $text && !ref $text;
+    $text =~ s/[^A-Za-z0-9 .,:_\/()+@-]/ /g;
+    $text =~ s/\b\w*(?:secret|passw|token|credential|psk|private|key)\w*\b/[word withheld]/gi;
+    $text =~ s/[0-9A-Fa-f]{64,}/[hex withheld]/g;
+    $text =~ s/\s+/ /g;
+    $text =~ s/\A | \z//g;
+    return length($text) > $max ? substr($text, 0, $max) . '...' : $text;
+}
+
+# name($v): an agent name as a plain token (A-Z a-z 0-9 . _ : @ -, anything else "?"), at most
+# 64 characters; undef for anything that is not a non-empty string.
+sub name {
+    my ($v) = @_;
+    my $name;
+    if (defined $v && !ref $v && length $v) {
+        $name = substr($v, 0, 64);
+        $name =~ s/[^A-Za-z0-9._:@-]/?/g;
+    }
+    return $name;
+}
+
+# count($v): a whole non-negative number from the JSON, else undef (a wrong type is
+# ignored, never died on).
+sub count {
+    my ($v) = @_;
+    my $n;
+    $n = $v + 0 if defined $v && !ref $v && $v =~ /\A[0-9]{1,9}\z/;
+    return $n;
+}
+
+# outcome_detail($res): what ctrl-exec 0.14.9's `maintain --json` adds, as text for the
+# agent-count parenthesis (", 2 renewed, 0 renewal failures, dispatcher certificate
+# rotated") and whether it is a problem (a renewal failed, or the rotation check gave
+# an error). Fields not present (ctrl-exec 0.14.7 and 0.14.8) give ('', 0): the line is
+# as it was. Expired, retired and purged counts only when not zero; the rotation phrase
+# only when rotate.rotated is true.
+sub outcome_detail {
+    my ($res) = @_;
+    return ('', 0) unless ref $res eq 'HASH';
+    my ($text, $bad) = ('', 0);
+    my $renewed = ref $res->{renewed} eq 'ARRAY' ? scalar(grep { defined $_ && !ref $_ } @{ $res->{renewed} }) : undef;
+    $text .= ", $renewed renewed" if defined $renewed;
+    if (ref $res->{renew_failed} eq 'ARRAY') {
+        my @names = grep { defined } map { ref $_ eq 'HASH' ? name($_->{agent}) : undef } @{ $res->{renew_failed} };
+        my $n = @names;
+        $text .= ", $n renewal failures";
+        if ($n) {
+            $bad = 1;
+            my @shown = @names > 5 ? @names[0 .. 4] : @names;
+            my $more = $n - @shown;
+            $text .= ' (' . join(', ', @shown) . ($more > 0 ? ", and $more more" : '') . ')' if @shown;
+        }
+    }
+    my $rot = ref $res->{rotate} eq 'HASH' ? $res->{rotate} : undef;
+    if ($rot) {
+        $text .= ', dispatcher certificate rotated' if $rot->{rotated} && !ref $rot->{rotated};
+        if (defined $rot->{error} && !ref $rot->{error}) {
+            my $e = plain($rot->{error}, 120);
+            $text .= ', dispatcher certificate rotation check failed' . (length $e ? ": $e" : '');
+            $bad = 1;
+        }
+    }
+    for my $k (qw(expired retired purged)) {
+        my $c = count($res->{$k});
+        $text .= ", $c $k" if $c;
+    }
+    return ($text, $bad);
 }
 
 sub _event {

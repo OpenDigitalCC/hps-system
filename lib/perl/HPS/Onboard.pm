@@ -759,7 +759,7 @@ sub accept_move ($self, $mac, %opt) {
         +{ pin => $p, left => [ grep { !/\A(?:system_pin_previous|boot_mode_previous) of \Q$m\E\z/ } @{ $refs->{$p} // [] } ] } } sort keys %named ] : undef;
 
     my $name = $get->('HOSTNAME');
-    my $op   = $opt{operator} // $ENV{SUDO_USER} // $ENV{USER} // 'unknown';
+    my $op   = $opt{operator} // HPS::Event::acting_user('unknown');
     my $res  = { mac => $m, hostname => $name, dry_run => $opt{dry_run} ? 1 : 0, operator => $op, released => \@released,
                  since => $since_text, evidence => \@good, pins => $pins };
     return $res if $opt{dry_run};

@@ -193,7 +193,15 @@ executor*. The `osvc_cmd` eval-style CGI path has been removed.
    `api_forward_token = no`, so the operator's token reaches the hook but never
    an agent. Needs ctrl-exec >= 0.14.7; with an older dispatcher the hook has no
    caller field, refuses operators (fail closed) and bring-up leaves the
-   operator API off.
+   operator API off. With ctrl-exec >= 0.14.9 the hook also names the operator:
+   on an allow for an operator call it prints one line, `caller=<name>`, on
+   standard output (nothing else is ever written there, and nothing on a deny),
+   and ctrl-exec gives the name to the script as `ENVEXEC_CALLER_NAME`, which
+   the tools record as who asked. The name is a record only: no tool compares it
+   with a tenant or an operator to allow anything, and no request field, argument
+   or input can set it (ctrl-exec takes it from the hook's output alone and the
+   agent exports it). Authorisation stays with the hook and each tool's own
+   checks. ctrl-exec before 0.14.9 ignores the hook's output.
 
 ## State ownership
 

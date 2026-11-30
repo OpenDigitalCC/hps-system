@@ -193,6 +193,18 @@ The hook (`scripts/ctrl-exec-auth-hook.sh`):
   an API caller (empty for `ced`). Both are set by ctrl-exec's code path, never
   from the request, so a local API caller that also appears as 127.0.0.1 is not
   taken for `ced`;
+- the caller name: with ctrl-exec 0.14.9 or later an allowed operator call makes the hook
+  print one line, `caller=<operator name>` (the name `hps-operator issue` was given, for a
+  full and for a tenant credential), and ctrl-exec gives it to the tool as
+  `ENVEXEC_CALLER_NAME`. The tools then record that name where they record a person:
+  the `by` of a workload create, destroy, set and forget and of a tenant allocation,
+  `hps-issues` filed, resolved, noted and retried by, `hps-onboard accept-move`, the
+  job queue (`caller` in the job file and the `caller=` of the runner's start line),
+  `hps-tenant`'s log lines (`(operator <name>)`) and the `ips-admin` syslog lines
+  (`caller=<name>`). Root on the unix socket and `ced` name no caller, so a tool
+  records who it did before (`SUDO_USER`, then `USER`, then a fixed word). The name is a record,
+  never an authorisation. Before ctrl-exec 0.14.9 nothing changes: the hook's output is ignored
+  and the tools record as before;
 - an API caller must arrive on the TLS listener (`ENVEXEC_LISTENER=tls`); on
   any other listener it is denied. It must present a live operator credential (the request
   `token`). It may pass the API's pre-route check, ping `ips.<domain>`, and run

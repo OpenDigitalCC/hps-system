@@ -4,7 +4,7 @@ package HPS::Jobs;
 # <cluster>/jobs/new/ - and the root runner (bin/hps-jobs) executes it from a
 # fixed command table and writes <id>.result.json into done/ or failed/.
 #
-#   jobs/new/<epoch>-<pid>-<id>.json   {id, kind, args, requested_by, requested_at}
+#   jobs/new/<epoch>-<pid>-<id>.json   {id, kind, args, requested_by, requested_at[, caller]}
 #                                      <epoch> is nanoseconds from the real clock, so jobs
 #                                      queued in one second sort in submission order (plain
 #                                      seconds, from older files or an injected clock, sort
@@ -27,6 +27,7 @@ use File::Path qw(make_path);
 use Time::HiRes qw(sleep);
 use Time::HiRes ();
 use HPS::Registry;
+use HPS::Event ();
 
 our $OUTPUT_CAP = 64 * 1024;
 my $ID_RE   = qr/^[0-9a-f]{8}\z/;
@@ -284,6 +285,9 @@ sub submit ($self, $kind, @args) {
         id => $id, kind => $kind, args => [@args],
         requested_by => "$>/$prog", requested_at => _now_iso($now),
     };
+    # Who asked, when ctrl-exec 0.14.9 named the caller (a record, never authorisation).
+    my $caller = HPS::Event::caller_name();
+    $job->{caller} = $caller if defined $caller;
     _write_atomic(sprintf('%s/%d-%d-%s.json', $new, $self->_stamp($now), $$, $id), JSON::PP->new->canonical->encode($job) . "\n");
     return $id;
 }

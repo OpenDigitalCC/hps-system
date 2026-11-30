@@ -609,7 +609,7 @@ sub new ($class, %opt) {
         logger => $logger, now => $now, any => $any, st_cache => {}, metrics => $opt{metrics}, util_cache => {},
         images_dir => $opt{images_dir} // "$res/images", ips_url => $opt{ips_url},
         limits_probe => $opt{limits_probe}, pool_probe => $opt{pool_probe},
-        by => $opt{by} // $ENV{SUDO_USER} // $ENV{USER} // 'operator',
+        by => $opt{by} // HPS::Event::acting_user('operator'),
     }, $class;
 }
 

@@ -68,6 +68,29 @@ sub subject_token ($text) {
     return length $text ? $text : '-';
 }
 
+# caller_name(): the name ctrl-exec 0.14.9 or later gives a script in
+# ENVEXEC_CALLER_NAME (the operator the dispatcher's auth hook named, 1 to 64 of
+# A-Z a-z 0-9 . _ @ -), or undef when it is absent, empty or not that shape.
+#
+# FOR RECORDS ONLY: a name for "by", "opened by", "set by" and log lines. It is
+# NEVER authorisation: nothing may compare it to a tenant, an operator or any
+# other name to allow, narrow or widen what a caller may do. Authorisation is
+# the auth hook (scripts/ctrl-exec-auth-hook.sh) and each tool's own label checks.
+# ctrl-exec sets the variable from the hook's output only; no argument or input
+# of a client can set it.
+sub caller_name () {
+    my $n = $ENV{ENVEXEC_CALLER_NAME};
+    return defined $n && !ref $n && $n =~ /\A[A-Za-z0-9._\@-]{1,64}\z/ ? $n : undef;
+}
+
+# acting_user($default): who is acting, for a record. The caller name when
+# there is one (caller_name), else the chain the tools used before:
+# SUDO_USER, USER, then $default. Records only, never authorisation (see
+# caller_name).
+sub acting_user ($default = undef) {
+    return caller_name() // $ENV{SUDO_USER} // $ENV{USER} // $default;
+}
+
 # line(pri =>, kind =>, subject =>, state =>, text =>): the message text.
 # Dies on a word outside the vocabulary: that is a bug in the caller.
 sub line (%f) {

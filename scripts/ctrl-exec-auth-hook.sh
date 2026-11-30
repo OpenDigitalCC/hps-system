@@ -47,6 +47,16 @@
 #      run both scripts for any tenant;
 #   4. everything else is denied and logged.
 #
+# The caller name (ctrl-exec 0.14.9 and later): on an allow for an operator (a full or a
+# tenant credential) the hook prints exactly one line on stdout, "caller=<operator name>"
+# (the name in hps-operators, which is 1 to 32 of a-z 0-9 -; ctrl-exec accepts 1 to 64 of
+# A-Z a-z 0-9 . _ @ -), and ctrl-exec gives it to the script as ENVEXEC_CALLER_NAME so the
+# tools can record who asked. Nothing else is ever written to stdout, and nothing at all
+# on a deny. The unix socket (root: hps-jobs, hps-run.sh) and ced name no caller: neither
+# is a person with an operator credential, and a tool then records who it did before
+# (SUDO_USER, USER). The name is a record, never an authorisation (HPS::Event::caller_name).
+# ctrl-exec before 0.14.9 ignores the hook's standard output, so the line is harmless there.
+#
 # An older dispatcher sets neither variable (ENVEXEC_CALLER absent). The hook
 # then fails closed for operators: no TCP caller is ever treated as an operator,
 # so remote operator access does not work (ce_api_bring_up keeps the operator API
@@ -88,6 +98,16 @@ parent_is_api() {
     cmdline=$(tr '\0' ' ' < "/proc/${PPID}/cmdline" 2> /dev/null) || cmdline=""
   fi
   [[ -z "$cmdline" || "$cmdline" == *ctrl-exec-api* ]]
+}
+
+# allow_operator <name>: the one allow of an operator call. Prints the caller line (the
+# name was matched against ^[a-z][a-z0-9-]{0,31}$ before; checked again here, so
+# a bad value prints nothing) as the last act, then exits 0.
+allow_operator() {
+  if [[ "$1" =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
+    printf 'caller=%s\n' "$1"
+  fi
+  exit 0
 }
 
 # conf_value <key>: one "key = value" line of hps-operator.conf.
@@ -145,11 +165,11 @@ operator_check() {
   [[ -n "$ips_agent" ]] || deny 1 "$who" "no IPS agent named in hps-operator.conf"
   case "$action" in
     api)
-      exit 0 ;;
+      allow_operator "$name" ;;
     ping)
       [[ "$hosts" == "$ips_agent" ]] || deny 3 "$who" "an operator reaches only ${ips_agent}"
       logger -t hps-auth-hook -p auth.info "OPERATOR ping ${who} source=${src} user=${user} hosts=${hosts}"
-      exit 0 ;;
+      allow_operator "$name" ;;
     run)
       [[ "$hosts" == "$ips_agent" ]] || deny 3 "$who" "an operator runs only on ${ips_agent}; nodes are driven through the IPS tools"
       for s in $scripts; do
@@ -165,7 +185,7 @@ operator_check() {
         tenant_args_ok "$tenant" || deny 3 "$who" "a tenant operator runs ${script} with its own tenant as the first argument, and only strings"
       fi
       logger -t hps-auth-hook -p auth.notice "OPERATOR run ${who} source=${src} user=${user} agent=${hosts} script=${script} args=${args_json:0:1024}"
-      exit 0 ;;
+      allow_operator "$name" ;;
     *)
       deny 3 "$who" "action ${action} is not open to operators" ;;
   esac

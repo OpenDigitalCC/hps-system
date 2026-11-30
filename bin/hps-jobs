@@ -155,7 +155,8 @@ sub take_one {
         $jobs->finish($job, exit => 2, stdout => '', stderr => "refused: $problem\n");
         return (undef, 1);
     }
-    log_line(info => "job $job->{id}: start lane=$lane kind=$job->{kind} args=[" . join(' ', @{ $job->{args} }) . "] requested_by=" . ($job->{requested_by} // '?'));
+    log_line(info => "job $job->{id}: start lane=$lane kind=$job->{kind} args=[" . join(' ', @{ $job->{args} }) . "] requested_by=" . ($job->{requested_by} // '?')
+        . (defined $job->{caller} && !ref $job->{caller} && $job->{caller} =~ /\A[A-Za-z0-9._\@-]{1,64}\z/ ? " caller=$job->{caller}" : ''));
     my $h = eval { start_job($jobs, $job, $env) } // { done => [ 127, '', "runner error: $@" ] };
     return ({ job => $job, h => $h, t0 => time, lane => $lane }, 1);
 }

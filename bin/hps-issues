@@ -10,6 +10,7 @@ use lib "$RealBin/../lib/perl";
 use Getopt::Long qw(GetOptionsFromArray);
 use JSON::PP;
 use Encode ();
+use HPS::Event ();
 use HPS::Issues;
 use HPS::IssueWatch;
 
@@ -163,7 +164,7 @@ sub main {
     GetOptionsFromArray(\@argv, 'all' => \$o{all}, 'json' => \$o{json}, 'kind=s' => \$o{kind},
         'key-field=s' => \@kv, 'severity=s' => \$o{severity}, 'summary:s' => \$o{summary}, 'by:s' => \$o{by})
         or return usage();
-    my $who = $ENV{SUDO_USER} // $ENV{USER} // 'operator';
+    my $who = HPS::Event::acting_user('operator');    # records only: ENVEXEC_CALLER_NAME first (ctrl-exec 0.14.9)
     my $out = eval {
         my $is = HPS::Issues->new;
         if ($cmd eq 'list') {

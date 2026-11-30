@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## ctrl-exec 0.14.9: maintenance counts and the caller's name (2026-11-30)
+
+HPS uses what ctrl-exec 0.14.9 adds and works unchanged with 0.14.7 and 0.14.8 (the minimum stays
+0.14.7). `hps-ctrl-exec-maintain` reads the new fields of `maintain --json`: the pass line gains the agents
+renewed, the renewal failures and the dispatcher certificate rotation (`pass ok (5/5 agents pinged, 2 renewed, 0
+renewal failures, dispatcher certificate rotated)`; expired, retired and purged counts when not zero), and a renewal
+failure or a rotation error makes it a warning that names up to five of the agents and gives the error as plain
+text. Without the fields the line is as before. The auth hook prints `caller=<operator name>` on an allow for an
+operator call (full or tenant), nothing else on stdout and nothing on a deny; root on the unix socket and `ced` name
+no caller. The tools record that name, through `HPS::Event::caller_name` and `acting_user` (`ENVEXEC_CALLER_NAME`
+first, then the old `SUDO_USER`, `USER`, fixed word): workload `by`, tenant allocation `set_by`, `hps-issues`
+filed and resolved by, `hps-onboard accept-move`, the job queue, `hps-tenant` log lines and the `ips-admin` syslog
+lines. The name is a record, never an authorisation. See docs/LOGGING.md "ctrl-exec maintenance",
+docs/OPERATOR.md and docs/SECURITY.md.
+
 ## Tenant stop --force, hps-workload forget, refusal log level (2026-11-30)
 
 `hps-tenant <tenant> stop <workload> --force` and `restart ... --force` pass `--force` to the stop of the
