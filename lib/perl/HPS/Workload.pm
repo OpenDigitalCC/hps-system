@@ -1829,6 +1829,13 @@ sub _need_record ($self, $name, $op) {
     _fail('refused', "workload '$name' is partly destroyed (iSCSI legs pending: "
         . join(', ', map {"$_->{iqn} on $_->{host}"} @{ $rec->{destroy_pending} }) . '); finish it with destroy')
         if $rec->{destroy_pending} && $op ne 'status' && $op ne 'destroy' && $op ne 'console';
+    # A move (HPS::Workload::Move) that stopped part way left its mark: the guest is not startable on either host until
+    # move is run again (to the same host, or back to the one it came from). status, console and destroy still work.
+    if (ref $rec->{move_pending} eq 'HASH' && $op ne 'status' && $op ne 'destroy' && $op ne 'console') {
+        my $m = $rec->{move_pending};
+        _fail('refused', "workload '$name' is part way through a move from $m->{from} to $m->{to}; finish it with hps-workload move $name --to $m->{to}, "
+            . "or put it back with hps-workload move $name --to $m->{from}");
+    }
     return $rec;
 }
 

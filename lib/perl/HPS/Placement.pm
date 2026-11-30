@@ -2,7 +2,9 @@ package HPS::Placement;
 # Where a tenant's machines go when its allocation names several compute hosts
 # (docs/TENANTS.md, "Placement"). The choice is made once, at tenant define, and
 # written into the stored definition as each VM's compute_host; nothing moves a
-# machine afterwards. An operator's define names its host and is not placed.
+# machine by itself afterwards. The operator's hps-workload move (HPS::Workload::Move) takes a stopped
+# workload to another host and chooses it here (assign, the current host left out). An operator's define
+# names its host and is not placed.
 #
 # A candidate host of the allocation is: in the registry; paired (host key
 # ctrl_exec_paired_at); not marked powered off (powered_off_at); not draining
@@ -17,11 +19,11 @@ package HPS::Placement;
 #
 # apart_from (a workload-level list of the tenant's own workload names): a host that
 # carries a VM of a named workload is not a candidate for any VM of this workload. It is
-# checked at define only and is not looked at again.
+# checked at define and by move, and is not looked at again.
 #
 # needs (a workload-level list of labels, HPS::Labels): only a host that carries every one is a candidate (a need
 # `name` is met by `name` or any `name=value` on the host, `name=value` by exactly that). This holds with one host in
-# the allocation too. It is checked at define only: a label changed on a host later moves and stops nothing.
+# the allocation too. It is checked at define and by move: a label changed on a host later moves and stops nothing.
 #
 # plan() holds the rules and takes plain data, so it is tested without a cluster;
 # assign() reads the registry, the stored definitions and the nodes, and calls it.
@@ -107,18 +109,22 @@ sub message ($kind, $apart, $needs = undef) {
     return 'no room for the machine now; the HPS operator has the detail';
 }
 
-# assign($wl, tenant => T, name => W, hosts => [..], vms => [{name, mem_mib}], apart_from => [..]|undef, needs => [..]|undef, only_apart => 0|1):
+# assign($wl, tenant => T, name => W, hosts => [..], vms => [{name, mem_mib}], apart_from => [..]|undef, needs => [..]|undef, only_apart => 0|1,
+#         verb => 'define', operator => 0|1):
+# verb: the word the events open with (define; move for hps-workload move). operator: the refusal carries the detail of each host (an
+# operator's verb), not the tenant's two lines.
 # the host of each VM, {vm name => host as the allocation names it}. Dies (refused) with the tenant's text when no
 # host can take a VM, and (failed) when no limit can be read; the detail of each host is logged first.
 # only_apart: the allocation has one host, so nothing is chosen and only apart_from and needs are held to (an empty result).
 # The caller holds the define lock, so two defines cannot both take the last room.
 sub assign ($wl, %o) {
     my ($tenant, $name, $apart, $needs) = @o{qw(tenant name apart_from needs)};
+    my $verb = $o{verb} // 'define';
     $needs = [] unless ref $needs eq 'ARRAY';
     my %apart = map { $_ => 1 } grep { $_ ne $name } @{ $apart // [] };
     my $defs = eval { HPS::Capacity::definitions($wl) };
     unless ($defs) {
-        $wl->_event('notice', $name, 'refused', "define $name: the placement could not be worked out: a stored definition cannot be counted (by $wl->{by})");
+        $wl->_event('notice', $name, 'refused', "$verb $name: the placement could not be worked out: a stored definition cannot be counted (by $wl->{by})");
         _fail('failed', 'the workload could not be placed; the HPS operator has the detail');
     }
     my (%mem, %count, %carries);
@@ -161,12 +167,12 @@ sub assign ($wl, %o) {
     }
     else { $r = plan(hosts => \@hosts, vms => $o{vms}) }
     unless ($r->{ok}) {
-        $wl->_event('notice', $name, 'refused', "define $name: no host can take VM $r->{vm} of tenant $tenant ($r->{kind}): "
+        $wl->_event('notice', $name, 'refused', "$verb $name: no host can take VM $r->{vm} of tenant $tenant ($r->{kind}): "
             . join('; ', @{ $r->{detail} }) . " (by $wl->{by})");
         _fail('failed', 'the workload could not be placed; the HPS operator has the detail') if $r->{kind} eq 'unreadable';
-        _fail('refused', message($r->{kind}, $apart, $needs));
+        _fail('refused', $o{operator} ? "no host can take VM $r->{vm} ($r->{kind}): " . join('; ', @{ $r->{detail} }) : message($r->{kind}, $apart, $needs));
     }
-    $wl->_event('notice', $name, 'done', "define $name: placed " . join(', ', map { "$_ on $r->{host}{$_}" } map { $_->{name} } @{ $o{vms} }) . " for tenant $tenant (by $wl->{by})")
+    $wl->_event('notice', $name, 'done', "$verb $name: placed " . join(', ', map { "$_ on $r->{host}{$_}" } map { $_->{name} } @{ $o{vms} }) . " for tenant $tenant (by $wl->{by})")
         if %{ $r->{host} };
     return $r->{host};
 }
