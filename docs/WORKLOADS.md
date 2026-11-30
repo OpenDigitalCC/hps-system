@@ -265,6 +265,7 @@ Through the operator API: `hps-workload-define` (`docs/OPERATOR.md`).
 ```
 hps-workload list [--project <P>] [--tenant <T>] [--json]
 hps-workload images [--json]
+hps-workload capacity [--json]
 hps-workload status <name> --json          (per VM: addresses)
 ```
 
@@ -870,7 +871,34 @@ JSON, so a later `create` keeps it) and in the record of a created workload. `--
 be absent, not both (4). It stands alone: combined with another `set` option it is a usage error (2). It makes no
 node call and the guests are not touched. It is logged as one event line (kind `workload`, state `done`, notice):
 `set-tenant <name>: tenant none -> acme by <operator> (definition, record)`. It is an operator act: a tenant
-credential reaches `hps-tenant` only.
+credential reaches `hps-tenant` and `hps-tenant-define` only.
+
+`define` and `set --tenant` hold the tenant's allocation (`docs/TENANTS.md`, "The allocation"): a definition that
+carries a `tenant` with an allocation is refused (3) when it would exceed the tenant's workloads, memory, vcpus or
+disk (every leg of every disk counted), or when a VM is on a network that is not in the allocation's list; the text
+names the figure, the limit, the use and the request. `define --replace` counts the replaced definition out. A
+tenant with no allocation is not held, and `define` says so in a note. Every `define` also refuses a definition whose
+memory, with what the other stored definitions commit on the same compute host, exceeds the host's guest memory
+(`guest_mem_max_mib` of its `host-resources` RESERVE line); a host whose limit cannot be read is not checked for an
+operator.
+
+## Capacity
+
+```
+hps-workload capacity [--json]
+```
+
+The cluster's capacity and what the stored definitions commit of it, read-only: per compute host and in total the
+guest memory (limit, committed, remaining) and the vcpus (guest CPUs, committed, ratio), per storage pool the size,
+what the workload disks commit and what remains, and per tenant its allocation and use. A workload counts once it is
+defined, created or not, running or not; every leg of a disk counts, so a mirrored 20G disk is 40 GiB. The limits
+come from the nodes (`host-resources`, `storage-pool-inspect`); a host or pool that cannot be read is named as
+unreadable, the limits of the total are left out and the exit status is 1. `--json` is `{ok, errors, hosts: [{host,
+id, ok, workloads, mem_mib: {committed, limit, remaining}, vcpus: {committed, guest_cpus, ratio}}], pools: [{host,
+pool, ok, committed_mib, size_mib, remaining_mib}], total: {complete, mem_mib, vcpus}, tenants: [{tenant,
+allocation, used: {workloads, mem_mib, vcpus, disk_mib}, exceeds}]}`; an unreadable host or pool has `error` and no
+limit. `hps-node resources` still shows the figures of one host and counts the created guests of its records
+(`COMMITTED`); `capacity` counts the defined workloads.
 
 ## Drain and undrain
 
@@ -1462,8 +1490,8 @@ is not found (4).
 Authorisation is ctrl-exec's alone (ADR 0007, owner ruling 2026-11-11): who may
 run `hps-workload` is decided there. An operator reaches it through the
 `ips-admin` allowlist and the operator API's auth hook (`docs/OPERATOR.md`), or
-runs it as root on the IPS. A tenant credential reaches only `hps-tenant`,
-which calls `hps-workload` for the workloads that carry its tenant label
+runs it as root on the IPS. A tenant credential reaches only `hps-tenant` and `hps-tenant-define`,
+which call `hps-workload` for the workloads that carry its tenant label
 (`docs/TENANTS.md`).
 
 ## A guest paused by a disk error

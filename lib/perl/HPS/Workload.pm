@@ -19,7 +19,7 @@ use JSON::PP;
 use Encode ();
 use Digest::SHA ();
 use MIME::Base64 ();
-use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW LOCK_EX);
 use POSIX qw(strftime);
 use HPS::Event ();
 use HPS::Registry;
@@ -31,6 +31,8 @@ use HPS::IssueHeal ();
 use HPS::Issues ();
 use HPS::Workload::List ();
 use HPS::Workload::Net ();
+use HPS::Capacity ();
+use HPS::Allocation ();
 
 my $NAME_RE  = qr/^[a-z][a-z0-9-]{0,31}\z/;
 my $NAME_RE_S = '[a-z][a-z0-9-]{0,31}';    # the same, to build a longer pattern
@@ -575,6 +577,8 @@ sub class_of ($rec) {
 #=== construction ====================================================================
 
 # new(registry, keysafe, storage => sub ($host) -> HPS::Storage-like,
+#     limits_probe => sub ($mac) -> ({mem_mib, cpus}, undef) | (undef, why)   (default: host-resources on the node),
+#     pool_probe => sub ($mac, $pool) -> (MiB, undef) | (undef, why)   (default: storage-pool-inspect on the node),
 #     runner => obj with call(mac, script, args, input), logger => sub ($level, $msg),
 #     now => sub, images_dir => DIR, ips_url => URL, allow_any_pool_name => 0|1, by => NAME)
 sub new ($class, %opt) {
@@ -595,6 +599,7 @@ sub new ($class, %opt) {
         registry => $reg, keysafe => $ks, storage => $storage, runner => $runner,
         logger => $logger, now => $now, any => $any, st_cache => {}, metrics => $opt{metrics}, util_cache => {},
         images_dir => $opt{images_dir} // "$res/images", ips_url => $opt{ips_url},
+        limits_probe => $opt{limits_probe}, pool_probe => $opt{pool_probe},
         by => $opt{by} // $ENV{SUDO_USER} // $ENV{USER} // 'operator',
     }, $class;
 }
@@ -792,9 +797,13 @@ sub define ($self, $name, $text, %a) {
             if defined $rec;
     }
     _fail('refused', "$path is not a regular file") if $exists && (-l $path || !-f $path);
+    # What the cluster and the tenant's allocation allow (docs/TENANTS.md). Held under a lock when the
+    # definition carries a tenant, so two defines cannot both fit the last of an allocation.
+    my $lock = defined $def->{tenant} && !$a{dry_run} ? $self->_define_lock : undef;
+    my @held = $self->_held_at_define($name, $def, $text, %a);
     my $out = { name => $name, path => $path, replaced => $exists ? 1 : 0, dry_run => $a{dry_run} ? 1 : 0,
         written => 0, vms => [ map { $_->{name} } @{ $def->{vms} } ], derived => $derived };
-    my @notes = _key_notes($def);
+    my @notes = (_key_notes($def), @held);
     $out->{notes} = \@notes if @notes;
     return $out if $a{dry_run};
 
@@ -802,6 +811,54 @@ sub define ($self, $name, $text, %a) {
     $out->{written} = 1;
     $self->_log('info', ($exists ? 'replaced' : 'defined') . " workload $name: $path");
     return $out;
+}
+
+# _held_at_define($name, $def, $text, %a): the allocation of the definition's tenant and the
+# memory room of its compute hosts (HPS::Capacity). Returns notes; dies (refused) when the
+# definition does not fit. as_tenant => T: the call is the tenant's own (hps-tenant define): an
+# allocation is required, and a room that cannot be read refuses. An operator's define is held
+# by an allocation the tenant has, never by the lack of one.
+sub _held_at_define ($self, $name, $def, $text, %a) {
+    my $strict = defined $a{as_tenant} ? 1 : 0;
+    my $new = eval { HPS::Capacity::summarise($name, JSON::PP->new->utf8->decode($text)) };
+    unless ($new) {
+        my $e = $@;
+        die $e if defined $def->{tenant} || $strict;
+        return ();
+    }
+    my @notes = eval {
+        (HPS::Capacity::guard_define($self, $name, $new, as_tenant => $a{as_tenant}),
+         HPS::Capacity::check_room($self, $name, $new, strict => $strict));
+    };
+    if (my $e = $@) {
+        my $why = ref $e ? $e->message : $e =~ s/\s+\z//r;
+        $self->_event('notice', $name, 'refused', "define $name refused: $why");
+        die $e;
+    }
+    return @notes;
+}
+
+# An exclusive lock on the definitions directory, held while the returned handle lives.
+sub _define_lock ($self) {
+    my $dir = $self->{registry}->workload_dir($self->_cluster);
+    HPS::Registry::mkdir_p($dir);
+    sysopen(my $fh, "$dir/.define.lock", O_WRONLY | O_CREAT | O_NOFOLLOW, 0660) or _fail('failed', "cannot take the define lock: $!");
+    flock($fh, LOCK_EX) or _fail('failed', "cannot take the define lock: $!");
+    return $fh;
+}
+
+# forget_definition($name): remove the stored definition of a workload that was never created
+# (or was destroyed without --forget), with its address reservations. A workload that has a
+# record is destroyed first (destroy --forget). Returns {name, notes}.
+sub forget_definition ($self, $name) {
+    my $path = $self->definition_path($name);
+    my $rec = $self->record($name);
+    _fail('refused', "workload '$name' exists (state $rec->{state}); destroy it first") if defined $rec;
+    _fail('notfound', "no workload definition: $path") unless -e $path || -l $path;
+    unlink($path) or _fail('failed', "cannot remove $path: $!");
+    my @notes = HPS::Workload::Net::note_for(sub { HPS::Workload::Net::release($self, $name) });
+    $self->_event('notice', $name, 'done', "forget $name ok: definition removed by $self->{by}");
+    return { name => $name, notes => \@notes };
 }
 
 # Write the definition text to $path through a temporary file and a rename
@@ -894,7 +951,10 @@ sub set_tenant ($self, $name, $tenant, %a) {
         $self->_checked($name, $text, "$path with tenant " . ($tenant // 'none'));
     }
     my $was = $rec ? tenant_of($rec) : $def_was;
+    # A tenant that has an allocation takes a workload in only if it fits (HPS::Capacity).
+    my @held = defined $tenant ? HPS::Capacity::guard_move($self, $name, $tenant) : ();
     my $out = { name => $name, tenant => $tenant, was => $was, definition => $has_def, record => ($rec ? 1 : 0), dry_run => ($a{dry_run} ? 1 : 0) };
+    $out->{notes} = \@held if @held;
     return $out if $a{dry_run};
     $self->_write_definition($name, $path, $text, 1) if $has_def;
     $self->_rec_update($name, sub ($r) { if (defined $tenant) { $r->{tenant} = $tenant } else { delete $r->{tenant} } }) if $rec;

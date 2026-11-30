@@ -35,7 +35,8 @@
 #      (never the input: ctrl-exec gives hooks only its field names);
 #      A credential bound to a tenant (a third field in hps-operators, see
 #      HPS::Operator) is narrower: it may pass the pre-route check, ping the
-#      IPS's agent, and run exactly one script, hps-tenant, on the IPS's own
+#      IPS's agent, and run exactly two scripts, hps-tenant and hps-tenant-define
+#      (the second takes the definition as the run's input), on the IPS's own
 #      agent, and only when the first argument is exactly the credential's tenant
 #      (ENVEXEC_ARGS_JSON decoded as JSON, never matched as text; it must be a
 #      non-empty flat array of strings). Everything else a tenant credential
@@ -43,7 +44,7 @@
 #      whatever is unreadable or malformed on that path is denied too. The
 #      script hps-tenant then authorises each workload by its own tenant label
 #      (docs/TENANTS.md). A two-field line is a full operator as before, and may
-#      run hps-tenant for any tenant;
+#      run both scripts for any tenant;
 #   4. everything else is denied and logged.
 #
 # An older dispatcher sets neither variable (ENVEXEC_CALLER absent). The hook
@@ -158,9 +159,10 @@ operator_check() {
       done
       [[ $ok -eq 1 ]] || deny 3 "$who" "${script} is not an ips-admin script"
       if [[ -n "$tenant" ]]; then
-        # A tenant credential runs hps-tenant for its own tenant, and nothing else.
-        [[ "$script" == "hps-tenant" ]] || deny 3 "$who" "a tenant operator runs only hps-tenant, not ${script}"
-        tenant_args_ok "$tenant" || deny 3 "$who" "a tenant operator runs hps-tenant with its own tenant as the first argument, and only strings"
+        # A tenant credential runs hps-tenant and hps-tenant-define for its own tenant, and nothing else.
+        [[ "$script" == "hps-tenant" || "$script" == "hps-tenant-define" ]] ||
+          deny 3 "$who" "a tenant operator runs only hps-tenant and hps-tenant-define, not ${script}"
+        tenant_args_ok "$tenant" || deny 3 "$who" "a tenant operator runs ${script} with its own tenant as the first argument, and only strings"
       fi
       logger -t hps-auth-hook -p auth.notice "OPERATOR run ${who} source=${src} user=${user} agent=${hosts} script=${script} args=${args_json:0:1024}"
       exit 0 ;;

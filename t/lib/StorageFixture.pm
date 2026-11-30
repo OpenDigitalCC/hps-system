@@ -70,7 +70,8 @@ our $MAC2 = '525400000002';
 # and keeps stdin of --input calls in $SHIM_DIR/stdin.<pid>. Environment:
 # FAKE_NODE_EXIT (the script's exit, default 0), FAKE_NODE_STDERR (its stderr,
 # default "node complains"), FAKE_JOURNAL_OUT (the stdout of node-journal,
-# default "node says hi"), FAKE_RUN_RC (hps-run itself fails with that status
+# default "node says hi"), FAKE_HOST_RESOURCES and FAKE_POOL_INSPECT (the stdout of host-resources
+# and storage-pool-inspect; FAKE_HOST_RESOURCES_<mac> and FAKE_POOL_INSPECT_<mac> for one host), FAKE_RUN_RC (hps-run itself fails with that status
 # and no JSON, as when no agent is registered).
 sub write_hps_run_shim {
     my ($path) = @_;
@@ -95,6 +96,8 @@ case "$2" in
 IOMETHOD random-fsync' ;;
   storage-pool-create) out="IODISK ata-SSD1 600 450 0.40 1.00" ;;
   node-journal) out="${FAKE_JOURNAL_OUT-node says hi}" ;;
+  host-resources) var="FAKE_HOST_RESOURCES_$1"; out="${!var-${FAKE_HOST_RESOURCES-node says hi}}" ;;
+  storage-pool-inspect) var="FAKE_POOL_INSPECT_$1"; out="${!var-${FAKE_POOL_INSPECT-node says hi}}" ;;
   *) out="node says hi" ;;
 esac
 jq -n --argjson e "${FAKE_NODE_EXIT:-0}" --arg o "$out

@@ -85,11 +85,12 @@ Containers
 | Disk throughput limit per machine | Built: a write fraction per tenant disk and a limit per disk |
 | The owner label | Built: the `tenant` key of a workload, `hps-workload set --tenant` |
 | The tenant credential | Built: `hps-operator issue <name> --tenant <t>`, the third field of `hps-operators`, the hook rule |
-| `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart` on the tenant's own workloads |
-| Allocation per tenant | Not built |
-| Cluster capacity report | Not built. Figures exist per host; there is no answer for the cluster as a whole |
+| `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, and `define` (the definition as the run's input, through `hps-tenant-define`) |
+| Allocation per tenant | Built: `hps-tenant-admin set|show|list|unset`, the cluster key `tenant_allocation_<tenant>`, held at `define` and at `set --tenant` |
+| Cluster capacity report | Built: `hps-workload capacity [--json]`, per compute host, per storage pool and per tenant |
+| Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the compute host the allocation names |
 | Segment verbs | Not built. A VXLAN network is added by changing the cluster's network layout |
-| Define and destroy for a tenant | Not built. A tenant credential cannot define or destroy a workload; the operator does, then labels it |
+| A scheduler | Not built. A tenant's workloads go to the one compute host its allocation names |
 
 ## The owner label
 
@@ -125,10 +126,12 @@ the agent runs learns nothing about its caller. The scope therefore has two
 halves.
 
 1. The hook binds the caller to its tenant. A tenant credential may pass the API's
-   pre-route check, ping the IPS's own agent, and run one script, `hps-tenant`,
-   on that agent, and only when the first element of `ENVEXEC_ARGS_JSON`, decoded
-   as JSON, equals its tenant exactly and every element is a string. Anything
-   else is denied with code 3 and a `DENY` line naming operator and tenant.
+   pre-route check, ping the IPS's own agent, and run two scripts, `hps-tenant` and
+   `hps-tenant-define`, on that agent, and only when the first element of
+   `ENVEXEC_ARGS_JSON`, decoded as JSON, equals its tenant exactly and every element
+   is a string. Anything else is denied with code 3 and a `DENY` line naming
+   operator and tenant. `hps-tenant-admin` (the allocation) and every other script
+   are denied.
 2. `hps-tenant` authorises each workload by its label.
 
 ```
@@ -137,14 +140,20 @@ hps-tenant <tenant> status <workload> [--json]
 hps-tenant <tenant> start <workload> [--json]
 hps-tenant <tenant> stop <workload> [--json]
 hps-tenant <tenant> restart <workload> [--json]
+hps-tenant <tenant> create <workload> [--json]
+hps-tenant <tenant> destroy <workload> [--forget] [--json]
+hps-tenant <tenant> show-definition <workload>
+hps-tenant <tenant> define <workload> [--replace] [--dry-run] [--json]   (the definition on stdin)
 ```
 
 Through the operator API: `hps-op --cred FILE hps-tenant <tenant> status web-1`.
 
 Before any verb on a named workload, the workload's recorded tenant must equal
-`<tenant>`. A workload of another tenant, a workload of no tenant and a workload
-that does not exist give the same refusal text and exit status 3, so a tenant
-cannot learn which names exist:
+`<tenant>` (for `create`, `destroy`, `show-definition` and `define --replace`, the
+record's tenant and the stored definition's tenant: each one that exists must name
+`<tenant>`, and at least one must exist). A workload of another tenant, a workload
+of no tenant and a workload that does not exist give the same refusal text and exit
+status 3, so a tenant cannot learn which names exist:
 
 ```
 hps-tenant: no workload <name> of tenant <tenant>
@@ -152,12 +161,13 @@ hps-tenant: no workload <name> of tenant <tenant>
 
 `list` shows only the workloads whose tenant is exactly `<tenant>`; a tenant that
 is a prefix of another (`acme` and `acme-evil`) matches only itself. An unknown
-verb or any other argument is a usage error (exit 2). There is no define,
-destroy, set or any other verb. Exit 1 means the action was not done; the text
+verb or any other argument is a usage error (exit 2). There is no `set`, no
+`grow-disk` and no other verb. Exit 1 means the action was not done; the text
 says so in one line and the operator has the detail in the syslog.
 
-`start` and `stop` run `hps-workload start` and `hps-workload stop`, with their
-readiness gates and record keeping. `restart` is `stop` and then `start` (the
+`start`, `stop`, `create` and `destroy` run `hps-workload` with the same verb, with
+their readiness gates and record keeping, and the tenant sees one short line, never
+`hps-workload`'s node-level text. `restart` is `stop` and then `start` (the
 `hps-workload` has no restart of its own); it does not start when the stop
 failed, and the label is checked again before each step.
 
@@ -166,19 +176,169 @@ recorded state and the node's state, its addresses (network and IP) and its
 latest utilisation. A tenant sees no host, no storage, no mirror, no seed and no
 text of `hps-workload`.
 
-A full operator credential may also run `hps-tenant`, for any tenant: the first
-argument is then whatever the operator names. That is an operator convenience, not
-a boundary.
+A full operator credential may also run `hps-tenant` and `hps-tenant-define`, for any
+tenant: the first argument is then whatever the operator names. That is an operator
+convenience, not a boundary.
+
+## The allocation
+
+The allocation is the share of the cluster a tenant may use, set by the cluster
+operator with `hps-tenant-admin` (an operator's tool; no tenant credential can run
+it):
+
+```
+hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H] [--json]
+hps-tenant-admin show <tenant> [--json]
+hps-tenant-admin list [--json]
+hps-tenant-admin unset <tenant>
+```
+
+It is the cluster key `tenant_allocation_<tenant>`, plain JSON (`docs/REGISTRY-KEYS.md`):
+`mem_mib`, `vcpus`, `disk_gib`, `workloads`, `nets`, `host` (optional), `set_at`,
+`set_by`. `set` replaces the whole allocation and needs every figure and at least
+one `--net`; the nets must be in the cluster's `network_layout` and not a fabric
+(emulated switch) network. `--host` must be a host the registry knows. `unset` is
+refused (exit 3) while the tenant owns a workload, by a stored definition or a
+record. A stored allocation that is not well formed is never read as "no
+allocation": every check that needs it refuses, `show` refuses, and `unset` still
+removes it.
+
+What a tenant uses is the sum over its defined workloads (a stored definition
+that names the tenant, created or not, running or not) of the virtual CPUs and the
+memory of every VM, the disk, and the count of workloads. Disk is counted as the
+cluster spends it: every leg of every disk is its size, so a 20G disk with two
+legs (a mirror) is 40 GiB, on both the tenant's use and the pool's committed.
+`hps-tenant-admin show` and `hps-workload capacity` report it that way. A workload
+whose record exists with no stored definition is owned (`unset` is refused) but its
+use cannot be counted. `grow-disk` is an operator act that does not change the
+definition, so a grown disk counts at its defined size.
+
+### Where the allocation is held
+
+- `hps-workload define` (and `--replace`) of a definition that carries a `tenant`: when
+  that tenant has an allocation the definition is refused (exit 3) if the result would
+  exceed a figure or it uses a network that is not in the allocation's list. The text
+  names the figure, the limit, the use and the request, for example
+  `tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 1024 MiB,
+  requested 1025 MiB`. `--replace` counts the replaced definition out before the new
+  one in. The networks are checked first, then workloads, memory, vcpus and disk.
+- `hps-workload set <name> --tenant <t>` into a tenant that has an allocation applies
+  the same check to the workload's stored definition (a workload that is already
+  the tenant's is not counted twice; a workload with no stored definition is refused).
+- A tenant that has no allocation: an operator's `define` and `set --tenant` go ahead
+  with a note, as before. Operators are not held by the lack of one.
+- Through the tenant credential an allocation is required: no allocation, no define.
+- The memory room of the cluster is checked at every `define`: the memory the
+  definition puts on each compute host, with what the other stored definitions commit
+  there, must fit the host's guest memory (the `guest_mem_max_mib` of its
+  `host-resources` RESERVE line, the figure `hps-node resources` shows). Before this
+  step no check at `define` refused a workload the cluster had no room for;
+  `hps-node resources` only reported it. A host whose limit cannot be read is skipped
+  for an operator (with a note when the definition names a tenant) and refuses a
+  tenant's define.
+
+## Capacity
+
+```
+hps-workload capacity [--json]
+```
+
+Read-only, open through the `ips-admin` gate like the rest of `hps-workload`. It is
+`hps-workload`'s because the stored definitions are, and `list`, `images` and `egress`
+are its catalogue verbs. It reports:
+
+- per compute host and in total: memory for guests (the host's limit, what the stored
+  definitions commit, what remains) and virtual CPUs (guest CPUs, committed, the
+  ratio of committed to guest CPUs);
+- per storage pool (a pool of a host: every leg's host and its pool, `storage_pool` or
+  the cluster name): size, committed to workload disks (every leg counted), remaining;
+- per tenant: its allocation and what it uses, and the figures it is over.
+
+Committed and used come from the stored definitions, so they need no node call. The
+limits only a node knows come from the node: a compute host's guest memory and guest
+CPUs from the RESERVE line of `host-resources`, and a pool's size from
+`storage-pool-inspect <pool> --already-imported` (the `size` property, in the binary
+units `zpool` prints, so a figure such as `3.62T` is rounded to whole MiB). A host
+or pool that cannot be read is named as unreadable with the reason, the limits of the
+total are not given, and the exit status is 1; the report never prints a total over
+a figure it did not read. A definition that cannot be counted is an error, never a
+zero. A compute host with no workload defined on it is not listed.
+
+## Define, create and destroy through the credential
+
+`hps-op --cred FILE hps-tenant-define <tenant> <workload> [--replace] [--dry-run] [--json]`
+sends the definition as the run's input (`hps-op --input`) and runs
+`hps-tenant <tenant> define <workload> ...`. The tenant is the first argument, where the
+hook binds a credential to its tenant. The definition is checked as `hps-workload
+define` checks it, after an allow list and with the allocation held (strictly: the
+allocation and a readable room are required).
+
+Names are global. A tenant that defines a name that exists and is not its own gets
+`hps-tenant: the name <n> is not available` (exit 3), whoever has it. `define --replace`,
+`create`, `destroy` and `show-definition` on a workload that is not the tenant's (another
+tenant's, no tenant's, missing) give the one refusal text. A VM name is a DNS label of
+the cluster too: a VM named as a VM of another stored definition, or as a registered
+host, is refused with the same words.
+
+`define` refuses a definition whose workload exists and is created (destroy it first),
+and a name that is its own already without `--replace`. A refusal says nothing of hosts:
+paths in a message are replaced, and a placement or node failure is one generic line
+with the detail in the syslog.
+
+### The allow list
+
+The definition is held to a positive list; a field that is not on it is refused, naming
+it (`vms[0].priority is not available to a tenant`).
+
+| Level | Allowed | Refused, and why |
+| --- | --- | --- |
+| Workload | `name` (the workload's name), `project`, `access`, `vms`, `flavour`, `egress`, `tenant` | `class` (what happens to the workload when its host goes down: HPS's choice, default 3), `dns` (publishes the VM's name and a wildcard in the cluster's DNS, a name shared with every tenant), and any other field |
+| `tenant` | absent, or the caller's own tenant; the tool sets it | any other value |
+| `project` | a label of `A-Z a-z 0-9 . _ -`, up to 64; the tenant's name when absent | other text |
+| `access` | `ssh_keys`, `console`: act only inside the tenant's own machine (the guest's seed) | any other field |
+| `flavour`, `egress` | declarations the operator acts on: `lab/egress-allow` grants only hosts the owner approved for the flavour | - |
+| VM | `name`, `memory_mib`, `vcpus`, `image`, `disks`, `nets`, `hardware`, `seed`, `cpu_max_pct`, `boot` ("disk" only) | `priority`, `provides_network` (start order and autostart), `compute_host`, `boot_server`, `boot_nic` and `boot: network` (a netboot VM is a cluster node), `cpu_weight` and `io_weight` (shares against other tenants), `mem_hard_limit_mib` (memory beyond the counted figure), and any other field |
+| `image` | a name the boot server holds (`hps-workload images`) | any other, by the existing check |
+| `hardware` | `disk_bus`, `smbios`: what the guest sees | any other field |
+| `seed` | the cloud-init documents: the guest's own text | - |
+| `cpu_max_pct` | a cap on the tenant's own CPU use | - |
+| Disk | `name`, `size` | `legs`, `host`, `pool` (a path into the cluster's storage), `mbps_max`, `iops_max`, `mbps_max_derived` (HPS derives the limit) |
+| `nets` | a network name in the allocation's list, or `{net, model}` (a NIC model: the network is still checked against the list) | `pvid` and `tagged` (a fabric port's VLANs), any other field, a network not in the list |
+
+`cpu_max_pct` can only lower the tenant's own use. The `nets` object form with a
+`model` cannot reach another network: its `net` is held to the allocation like a plain
+name, and fabric networks, the only ones where `pvid` and `tagged` apply, cannot be in
+an allocation.
+
+### Placement
+
+A disk-boot VM's definition needs the host of its disk legs (or `compute_host`): the
+definition has no other place to say where a VM goes, and there is no scheduler. The
+smallest rule: the allocation names the compute host (`--host`), set by the operator,
+and the tool places each of the tenant's disks as one local zvol on that host, in the
+host's pool (`storage_pool`, else the cluster name). A tenant never names a host or a
+pool. An allocation with no `host` cannot be used to define through the credential (the
+text says so). A disk placed this way has one leg, so it is not mirrored across hosts;
+a mirror across hosts is the operator's to define until a scheduler exists.
+`show-definition` prints the stored definition through the same allow list, without legs,
+limits, host or any field the tenant may not set, so what it prints can be sent back.
+
+`destroy` removes the tenant's own workload and its disks through `hps-workload destroy`.
+It keeps the definition, which still counts against the allocation, unless `--forget`; for a
+definition that was never created `destroy --forget` removes it.
 
 ## Setting one up
 
 On the IPS, as root:
 
 ```
+hps-tenant-admin set acme --mem-mib 8192 --vcpus 8 --disk-gib 200 --workloads 4 --net mgmt --host sch-001
 hps-workload set web-1 --tenant acme
 hps-operator issue acme-agent --tenant acme > acme-agent.cred
 ```
 
 The tenant keeps `acme-agent.cred` at mode 0600 and runs
-`hps-op --cred acme-agent.cred hps-tenant acme restart web-1`.
+`hps-op --cred acme-agent.cred hps-tenant acme restart web-1`, and defines a workload with
+`hps-op --cred acme-agent.cred --input hps-tenant-define acme web-2 < web-2.json`, then
+`hps-op --cred acme-agent.cred hps-tenant acme create web-2`.
 `hps-operator revoke acme-agent` ends it at the next call.

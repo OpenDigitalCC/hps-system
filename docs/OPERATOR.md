@@ -29,7 +29,7 @@ Whatever works one level down works one level up, and on a real site.
 | Local agent | the IPS, `program:ctrl-exec-agent` (supervisord, root, syslog) | the ctrl-exec agent `ips.<cluster DNS domain>` (one hostname rule, `docs/NAMING.md`), port 7446, listening on 127.0.0.1 only (`bind`) |
 | `ips-admin` allowlist | `ips-admin/` in hps-system; agent `scripts.conf`, profile `ips-admin` | one thin wrapper per tool, all through `ips-admin/ips-admin-exec` |
 | Operator API | the IPS's `ctrl-exec-api`, TLS on `operator_api_listen`:7445 | the API HPS already runs (unix socket for `hps-jobs`), with a TCP listener added for operators |
-| Auth hook | `scripts/ctrl-exec-auth-hook.sh` (installed as `auth-hook-hps`) | an operator credential may run only `ips-admin` scripts on `ips.<domain>`; a credential bound to a tenant may run only `hps-tenant`, for its own tenant |
+| Auth hook | `scripts/ctrl-exec-auth-hook.sh` (installed as `auth-hook-hps`) | an operator credential may run only `ips-admin` scripts on `ips.<domain>`; a credential bound to a tenant may run only `hps-tenant` and `hps-tenant-define`, for its own tenant |
 | Credentials | `bin/hps-operator` on the IPS | issue (optionally for one tenant), list, revoke; the IPS keeps only a SHA-256 of each |
 | Client | `bin/hps-op` anywhere with this tree and `ctrl-exec-cli` | runs one `ips-admin` script, prints its output, exits with its status |
 
@@ -92,7 +92,9 @@ executor.
 | `hps-metrics` | `bin/hps-metrics` | `last`, `series` (read-only: hps-monitor's latest result and utilisation series per host; docs/MONITORING.md) |
 | `hps-starter` | `bin/hps-starter` | `list`, `verify` (read-only: the starter and package repository this IPS holds, and whether every file still matches its manifest; never `sync` or `add-local`, which fetch or write; docs/STARTER.md) |
 | `hps-issues` | `bin/hps-issues` | `list`, `show`, `open`, `resolve`, `note`, `retry` (the issue register: what the IPS found wrong, what it healed, what needs a human; texts as words after the options; docs/ISSUES.md) |
-| `hps-tenant` | `bin/hps-tenant` | `<tenant> list`, `<tenant> status|start|stop|restart <workload>`, `--json`: the workloads whose tenant is exactly `<tenant>` and nothing else; the one script a tenant credential may run (docs/TENANTS.md) |
+| `hps-tenant` | `bin/hps-tenant` | `<tenant> list`, `<tenant> status|start|stop|restart|create|destroy|show-definition <workload>`, `--json`, `destroy --forget`: the workloads whose tenant is exactly `<tenant>` and nothing else; one of the two scripts a tenant credential may run (docs/TENANTS.md) |
+| `hps-tenant-define` | `bin/hps-tenant <tenant> define <workload>` | the tenant, then one workload name, `--dry-run`, `--replace`, `--json`; the JSON definition is the run's input (`input=raw`); held to the allow list and to the tenant's allocation (docs/TENANTS.md); the other script a tenant credential may run |
+| `hps-tenant-admin` | `bin/hps-tenant-admin` | `set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--host H]`, `show <tenant>`, `list`, `unset <tenant>`: the allocation of each tenant; an operator's tool, never open to a tenant credential (docs/TENANTS.md) |
 
 `ips-admin-exec` passes the arguments through (the tools validate their own)
 but only as conservative tokens: 1 to 256 characters of `A-Z a-z 0-9 _ . , :
@@ -106,7 +108,7 @@ passes, and no argument can name a file. A value that does not fit (a
 description with spaces, a URL, a JSON layout) goes through
 `hps-cluster-config-apply`, whose input is not an argument; a workload
 definition goes through `hps-workload-define` the same way. The tool runs in an
-empty private directory with stdin `/dev/null`, except for the four `input=raw`
+empty private directory with stdin `/dev/null`, except for the five `input=raw`
 scripts. Without `input=raw` the agent writes the request context (the caller's
 token included) to the script's stdin: it never reaches a tool. Each call logs
 two syslog lines, tag `ips-admin`: the tool and its arguments, then its exit
@@ -140,8 +142,8 @@ revoked credential is refused from the next call.
 There are two kinds of credential. A full operator credential (`issue <name>`)
 may run every `ips-admin` tool of that cluster. A tenant credential
 (`issue <name> --tenant <t>`) is bound to one tenant, a name of 1 to 32 of
-`a-z 0-9 -` starting with a letter, and may run one tool, `hps-tenant`, for that
-tenant (docs/TENANTS.md). The tenant is not a secret: it is kept in the keysafe
+`a-z 0-9 -` starting with a letter, and may run two tools, `hps-tenant` and `hps-tenant-define`, for that
+tenant (docs/TENANTS.md); `hps-tenant-define` takes the definition of a workload as the run's input. The tenant is not a secret: it is kept in the keysafe
 record beside the digest (`{"sha256", "issued", "tenant"}`), and the digest
 handling is the same for both kinds. A record whose tenant is not a valid name
 is no credential at all: it is not listed and not exported, so a damaged record
@@ -200,8 +202,8 @@ The hook (`scripts/ctrl-exec-auth-hook.sh`):
   source=<ip> user=<claimed> agent=ips.<domain> script=<script> args=<JSON>`.
   Denials are logged as `DENY ...` with the reason.
 - a credential bound to a tenant (a third field in `hps-operators`) may pass the
-  pre-route check and ping `ips.<domain>`, and may run exactly one script,
-  `hps-tenant`, on `ips.<domain>`, and only when `ENVEXEC_ARGS_JSON`, decoded as
+  pre-route check and ping `ips.<domain>`, and may run exactly two scripts,
+  `hps-tenant` and `hps-tenant-define`, on `ips.<domain>`, and only when `ENVEXEC_ARGS_JSON`, decoded as
   JSON, is a non-empty array of strings whose first element is exactly its
   tenant. The value is decoded, never matched as text: leading or trailing JSON
   whitespace and a JSON-escaped spelling of the tenant (`\u0061cme` for `acme`)
@@ -214,7 +216,10 @@ The hook (`scripts/ctrl-exec-auth-hook.sh`):
   tenant branch: a third field that is not a tenant name, a fourth field, an
   unreadable file and a missing `perl` all deny. The hook only binds the caller to
   its tenant; `hps-tenant` then authorises each workload by its own label. A full
-  operator credential may also run `hps-tenant`, for any tenant.
+  operator credential may also run `hps-tenant` and `hps-tenant-define`, for any
+  tenant, and `hps-tenant-admin`, which no tenant credential reaches. The run's
+  input (the definition) is never a variable of the hook, so no hook line can carry
+  it. The reasons the hook gives avoid the words `hps-log` withholds (`t/329`).
 - an older dispatcher (ctrl-exec < 0.14.7) sets neither variable. The hook then
   fails closed for operators (no caller is ever taken for an operator, so remote
   operator access does not work) and keeps HPS's own callers working: root on

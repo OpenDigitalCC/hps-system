@@ -11,11 +11,20 @@
 # status, so a tenant cannot learn which names exist. Run by hand, the first
 # argument is whatever the operator names; that is not a boundary.
 #
-# Lifecycle is hps-workload's: start and stop run bin/hps-workload (its boot
-# gates, its record keeping), restart is stop then start. Nothing else is open:
-# no define, destroy, set or any other verb. What the tool prints is limited to
+# Lifecycle is hps-workload's: start, stop, create and destroy run bin/hps-workload
+# (its boot gates, its record keeping), restart is stop then start. define is
+# HPS::Workload define, with the definition held to an allow list
+# (HPS::Workload::Tenant) and to the tenant's allocation (HPS::Capacity); the
+# definition arrives on stdin (ips-admin/hps-tenant-define). Nothing else is open:
+# no set, no grow-disk, no drain or any other verb. What the tool prints is limited to
 # the tenant's own machines: names, states, addresses, utilisation. No host, no
 # storage, no other tenant, and none of hps-workload's own text.
+#
+# Names are global. A tenant that defines a name that exists and is not its own is
+# told "the name <n> is not available", whoever has it. Every other verb on a
+# workload that is not the tenant's (another tenant's, none's, missing) gives the
+# one refusal. Ownership of a workload is its record's tenant and its stored
+# definition's tenant: every one of the two that exists must name the tenant.
 use strict;
 use warnings;
 use FindBin qw($RealBin);
@@ -25,10 +34,14 @@ use JSON::PP;
 use HPS::Keysafe;
 use HPS::Workload;
 use HPS::Workload::List;
+use HPS::Workload::Tenant;
 
 # 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
 my %EXIT = (failed => 1, usage => 2, refused => 3);
-my %VERBS = map { $_ => 1 } qw(list status start stop restart);
+my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define);
+# The options each verb takes.
+my %OPTS = (list => [qw(json)], status => [qw(json)], start => [qw(json)], stop => [qw(json)], restart => [qw(json)],
+    create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 
 sub usage {
@@ -41,9 +54,15 @@ Usage:
   hps-tenant <tenant> start <workload> [--json]
   hps-tenant <tenant> stop <workload> [--json]
   hps-tenant <tenant> restart <workload> [--json]
+  hps-tenant <tenant> create <workload> [--json]
+  hps-tenant <tenant> destroy <workload> [--forget] [--json]
+  hps-tenant <tenant> show-definition <workload>
+  hps-tenant <tenant> define <workload> [--replace] [--dry-run] [--json]   (the JSON definition on stdin)
 Acts only on workloads whose tenant is exactly <tenant>. A workload of another tenant, of no
 tenant, or that does not exist is refused the same way (exit 3). restart is stop, then start.
-Exit: 0 ok, 1 failed or not done, 2 usage, 3 refused.
+define of a name that exists and is not the tenant's: "the name <n> is not available" (exit 3).
+destroy keeps the definition unless --forget; a definition that counts against the allocation
+is removed with destroy --forget. Exit: 0 ok, 1 failed or not done, 2 usage, 3 refused.
 USAGE
     return $EXIT{usage};
 }
@@ -94,6 +113,49 @@ sub workload {
     close $out;
     waitpid($pid, 0);
     return $? >> 8;
+}
+
+# The definitions and the records that name <name>: owned($wl, $tenant, $name): 1 when the workload
+# has a record or a stored definition (or both) and every one that exists carries exactly <tenant>;
+# 0 when it does not (another tenant, none, nothing stored, a name no workload can have); undef
+# when it could not be checked (the caller fails closed).
+sub owned {
+    my ($wl, $tenant, $name) = @_;
+    return 0 unless defined $name && $name =~ $NAME_RE;
+    my ($rec, $path);
+    return unless eval { $rec = $wl->record($name); $path = $wl->definition_path($name); 1 };
+    my $sources = 0;
+    if (defined $rec) {
+        $sources++;
+        my $t = HPS::Workload::tenant_of($rec);
+        return 0 unless defined $t && $t eq $tenant;
+    }
+    if (-e $path || -l $path) {
+        return 0 if -l $path || !-f $path;
+        my $raw = eval { JSON::PP->new->utf8->decode($wl->show_definition($name)) };
+        return unless defined $raw;
+        $sources++;
+        return 0 unless ref $raw eq 'HASH' && defined $raw->{tenant} && !ref $raw->{tenant} && HPS::Workload::valid_tenant($raw->{tenant}) && $raw->{tenant} eq $tenant;
+    }
+    return $sources ? 1 : 0;
+}
+
+# stored($wl, $name): true when the name has a record or a stored definition.
+sub stored {
+    my ($wl, $name) = @_;
+    my ($rec, $path);
+    return unless eval { $rec = $wl->record($name); $path = $wl->definition_path($name); 1 };
+    return defined $rec || -e $path || -l $path ? 1 : 0;
+}
+
+# tidy($text): a refusal from HPS::Workload as a tenant may read it: one line, no path.
+sub tidy {
+    my ($m) = @_;
+    $m = '' unless defined $m;
+    $m =~ s/\s+\z//;
+    $m =~ s{(?:/[A-Za-z0-9._@+-]+){2,}}{<path>}g;
+    $m =~ s/[^\x20-\x7e]/?/g;
+    return length $m > 400 ? substr($m, 0, 400) . '...' : $m;
 }
 
 sub emit_json { print JSON::PP->new->canonical->pretty->encode($_[0]); return }
@@ -182,28 +244,164 @@ sub fail_unchecked {
     return $EXIT{failed};
 }
 
+# create and destroy: hps-workload's own, on a workload the tenant owns (record or stored
+# definition). Its text is held back; the tenant gets one short line.
+sub verb_lifecycle {
+    my ($wl, $tenant, $verb, $name, $o) = @_;
+    my $ok = owned($wl, $tenant, $name);
+    return fail_unchecked($verb, $name) unless defined $ok;
+    return refuse($tenant, $name) unless $ok;
+    my $rec = eval { $wl->record($name) };
+    my $note = '';
+    if ($verb eq 'create') {
+        if ($rec) {
+            print STDERR "hps-tenant: create " . safe($name) . ": the workload exists already\n";
+            return $EXIT{failed};
+        }
+    }
+    elsif (!$rec) {
+        # A definition that was never created, or was destroyed and kept: nothing runs. --forget removes
+        # the definition (it counts against the allocation until then); without it there is nothing to do.
+        unless ($o->{forget}) {
+            print STDERR "hps-tenant: destroy " . safe($name) . ": it is not created; destroy --forget removes its definition\n";
+            return $EXIT{failed};
+        }
+        my $r = eval { $wl->forget_definition($name) };
+        unless ($r) {
+            quiet_logger('err', "destroy $name failed: " . tidy(ref $@ && $@->can('message') ? $@->message : $@));
+            print STDERR "hps-tenant: destroy " . safe($name) . ": failed; the HPS operator has the detail\n";
+            return $EXIT{failed};
+        }
+        quiet_logger('notice', "destroy $name by tenant $tenant: definition removed");
+        return done_line($verb, $tenant, $name, $o->{json}, 'definition removed');
+    }
+    my $rc = workload($verb, $name, ($verb eq 'destroy' && $o->{forget} ? ('--forget') : ()));
+    if (!defined $rc || $rc != 0) {
+        my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
+        print STDERR "hps-tenant: $verb " . safe($name) . ": $verb $what; the HPS operator has the detail\n";
+        emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false }) if $o->{json};
+        return $EXIT{failed};
+    }
+    quiet_logger('notice', "$verb $name by tenant $tenant");
+    $note = $o->{forget} ? 'definition removed' : 'definition kept; destroy --forget removes it' if $verb eq 'destroy';
+    return done_line($verb, $tenant, $name, $o->{json}, $note);
+}
+
+sub done_line {
+    my ($verb, $tenant, $name, $json, $note) = @_;
+    if ($json) { emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::true }) }
+    else { print "$verb ok: workload $name" . (length($note // '') ? " ($note)" : '') . "\n" }
+    return 0;
+}
+
+# show-definition: what the stored definition says, as far as a tenant may read and send it back.
+sub verb_show_definition {
+    my ($wl, $tenant, $name) = @_;
+    my $ok = owned($wl, $tenant, $name);
+    return fail_unchecked('show-definition', $name) unless defined $ok;
+    return refuse($tenant, $name) unless $ok;
+    my $raw = eval { JSON::PP->new->utf8->decode($wl->show_definition($name)) };
+    unless (ref $raw eq 'HASH') {
+        print STDERR "hps-tenant: show-definition " . safe($name) . ": no definition is stored\n";
+        return $EXIT{failed};
+    }
+    emit_json(HPS::Workload::Tenant::view($raw));
+    return 0;
+}
+
+# define: the definition on stdin, held to the allow list and the allocation.
+sub verb_define {
+    my ($wl, $tenant, $name, $o) = @_;
+    my $own = owned($wl, $tenant, $name);
+    return fail_unchecked('define', $name) unless defined $own;
+    my $there = stored($wl, $name);
+    return fail_unchecked('define', $name) unless defined $there;
+    if ($o->{replace}) {
+        return refuse($tenant, $name) unless $own;    # not its own, or not there: the one refusal
+    }
+    elsif ($there) {
+        if ($own) {
+            print STDERR 'hps-tenant: define ' . safe($name) . ": the workload is defined already; --replace replaces its definition\n";
+            return $EXIT{refused};
+        }
+        print STDERR 'hps-tenant: the name ' . safe($name) . " is not available\n";
+        return $EXIT{refused};
+    }
+    my $text = '';
+    binmode STDIN;
+    my $max = $HPS::Workload::MAX_DEFINITION_BYTES + 1;
+    while (length $text < $max) {
+        my $got = read(STDIN, $text, $max - length $text, length $text);
+        unless (defined $got) {
+            print STDERR "hps-tenant: define " . safe($name) . ": the definition could not be read\n";
+            return $EXIT{failed};
+        }
+        last if $got == 0;
+    }
+    my ($r, $err);
+    {
+        local $@;
+        $r = eval {
+            my $def = HPS::Workload::Tenant::prepare($wl, $tenant, $name, $text);
+            my $summary = HPS::Capacity::summarise($name, JSON::PP->new->utf8->decode($def));
+            HPS::Workload::Tenant::names_free($wl, $name, $summary->{vm_names});
+            $wl->define($name, $def, replace => $o->{replace}, dry_run => $o->{'dry-run'}, as_tenant => $tenant);
+        };
+        $err = $@;
+    }
+    unless ($r) {
+        my ($kind, $msg) = ref $err && $err->can('kind') ? ($err->kind, $err->message) : ('failed', "$err");
+        quiet_logger('notice', "define $name refused for tenant $tenant") if $kind ne 'failed';
+        quiet_logger('err', "define $name failed for tenant $tenant: " . tidy($msg)) if $kind eq 'failed';
+        if ($kind eq 'failed') {
+            print STDERR 'hps-tenant: define ' . safe($name) . ": failed; the HPS operator has the detail\n";
+            return $EXIT{failed};
+        }
+        print STDERR 'hps-tenant: define ' . safe($name) . ': ' . tidy($msg) . "\n";
+        return $kind eq 'usage' ? $EXIT{usage} : $EXIT{refused};
+    }
+    quiet_logger('notice', ($o->{'dry-run'} ? 'dry run of ' : '') . "define $name by tenant $tenant") ;
+    my @notes = grep { /\Aaccess\./ } @{ $r->{notes} // [] };    # the notes that say nothing of the cluster
+    if ($o->{json}) {
+        emit_json({ workload => $name, tenant => $tenant, verb => 'define', ok => JSON::PP::true, dry_run => ($r->{dry_run} ? JSON::PP::true : JSON::PP::false),
+            replaced => ($r->{replaced} ? JSON::PP::true : JSON::PP::false), vms => $r->{vms}, notes => \@notes });
+    }
+    elsif ($r->{dry_run}) { print "Dry run: define $name; the definition is valid (VMs: " . join(', ', @{ $r->{vms} }) . "); nothing is changed.\n" }
+    else { print "define ok: workload $name " . ($r->{replaced} ? 'replaced' : 'defined') . ' (VMs: ' . join(', ', @{ $r->{vms} }) . ")\n" }
+    print map {"  note: $_\n"} @notes unless $o->{json};
+    return 0;
+}
+
 sub main {
     my (@argv) = @_;
-    my ($json, @pos);
+    my (%o, @pos);
     for my $a (@argv) {
-        if ($a eq '--json') { return usage('--json given twice') if $json; $json = 1 }
+        if ($a =~ /\A--(json|replace|dry-run|forget)\z/) { return usage("--$1 given twice") if $o{$1}++ }
         elsif ($a =~ /\A-/) { return usage('unknown option ' . safe($a)) }
         else { push @pos, $a }
     }
     return usage('a tenant and a verb are needed') if @pos < 2;
     my ($tenant, $verb, @rest) = @pos;
     return usage("the tenant is $HPS::Workload::TENANT_RULE") unless HPS::Workload::valid_tenant($tenant);
-    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart') unless $VERBS{$verb};
+    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define') unless $VERBS{$verb};
+    for my $opt (sort keys %o) {
+        return usage("--$opt is not for $verb") unless grep { $_ eq $opt } @{ $OPTS{$verb} };
+    }
     if ($verb eq 'list') {
         return usage('list takes no workload') if @rest;
     }
     else {
         return usage("$verb needs one workload name") unless @rest == 1;
     }
+    return usage("the workload name is 1-32 of a-z 0-9 -, starting with a letter") if $verb eq 'define' && $rest[0] !~ $NAME_RE;
+    my $json = $o{json};
     my $rc = eval {
         my $wl = HPS::Workload->new(logger => \&quiet_logger);
         return verb_list($wl, $tenant, $json) if $verb eq 'list';
         my $name = $rest[0];
+        return verb_define($wl, $tenant, $name, \%o) if $verb eq 'define';
+        return verb_lifecycle($wl, $tenant, $verb, $name, \%o) if $verb eq 'create' || $verb eq 'destroy';
+        return verb_show_definition($wl, $tenant, $name) if $verb eq 'show-definition';
         my $ok = authorised($wl, $tenant, $name);
         return fail_unchecked($verb, $name) unless defined $ok;
         return refuse($tenant, $name) unless $ok;

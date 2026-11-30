@@ -3,8 +3,8 @@
 # The HPS auth hook (scripts/ctrl-exec-auth-hook.sh) with a credential bound to a
 # tenant (docs/TENANTS.md). A third field in hps-operators ("<name> <sha256>
 # <tenant>") makes the credential a tenant credential: it may pass the API's
-# pre-route check, ping the IPS agent, and run exactly one script, hps-tenant, on
-# the IPS's own agent, and only when the first element of ENVEXEC_ARGS_JSON,
+# pre-route check, ping the IPS agent, and run exactly two scripts, hps-tenant and
+# hps-tenant-define (test_p3_344), on the IPS's own agent, and only when the first element of ENVEXEC_ARGS_JSON,
 # decoded as JSON, is exactly its tenant and every element is a string. Anything
 # else is denied with code 3 and a DENY line naming operator and tenant. A
 # two-field line is a full operator as before. Every new branch fails closed.
@@ -35,7 +35,7 @@ setup() {
   export HOOK
   cp "$ROOT/scripts/ctrl-exec-auth-hook.sh" "$HOOK"
   chmod 0755 "$HOOK"
-  printf 'ips_agent = ips.lab.hps\nscripts = hps-onboard hps-workload hps-workload-define hps-storage hps-tenant\n' > "$TEST_DIR/conf/hps-operator.conf"
+  printf 'ips_agent = ips.lab.hps\nscripts = hps-onboard hps-workload hps-workload-define hps-storage hps-tenant hps-tenant-define hps-tenant-admin\n' > "$TEST_DIR/conf/hps-operator.conf"
   {
     printf '# header\n'
     printf 'alice %s\n' "$(hash_of "$FULL")"
@@ -129,13 +129,17 @@ no() {
 }
 
 @test "every other script is denied for a tenant credential, whatever the arguments" {
-  for s in hps-workload hps-storage hps-workload-define hps-onboard hps-node dataset-unlock hps-tenantx Hps-tenant 'hps-tenant ' ' hps-tenant' hps-tenant/x hps-tenant.sh '' ; do
+  for s in hps-workload hps-storage hps-workload-define hps-onboard hps-node dataset-unlock hps-tenantx Hps-tenant 'hps-tenant ' ' hps-tenant' hps-tenant/x hps-tenant.sh hps-tenant-admin hps-tenant-definex Hps-tenant-define 'hps-tenant-define ' ' hps-tenant-define' hps-tenant-define/x hps-tenant-define.sh hps-tenant-defin hps-tenant-admin-x '' ; do
     run treq "$TENT" "$s" '["acme","list"]'
     [ "$status" -eq 3 ] || { echo "script '$s' got $status"; false; }
   done
   grep -q 'DENY action=run script=hps-workload .*operator=tina tenant=acme' "$TEST_DIR/syslog"
   grep -q 'DENY action=run script=hps-storage .*operator=tina tenant=acme' "$TEST_DIR/syslog"
   grep -q 'DENY action=run script=hps-workload-define .*operator=tina tenant=acme' "$TEST_DIR/syslog"
+  run treq "$TENT" hps-tenant-admin '["acme","list"]'
+  [ "$status" -eq 3 ]
+  grep -q 'DENY action=run script=hps-tenant-admin .*operator=tina tenant=acme' "$TEST_DIR/syslog"
+  grep -q 'a tenant operator runs only hps-tenant and hps-tenant-define' "$TEST_DIR/syslog"
 }
 
 @test "hps-tenant must also be one of the IPS's ips-admin scripts" {

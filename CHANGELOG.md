@@ -24,6 +24,27 @@ per 10 minutes at most. The boot server's DENY lines are also copied by rsyslog
 to `ips/hps-auth-hook/<date>.log` for the watcher. Takes effect at the next boot
 server start. See docs/LOGGING.md "Repeated refusals".
 
+## Tenant scope: allocation, capacity and define through the credential (2026-11-30)
+
+- **Added** the allocation of a tenant: `hps-tenant-admin set|show|list|unset`, stored as the cluster key
+  `tenant_allocation_<tenant>` (memory, vcpus, disk, workloads, the networks the tenant may attach to and the
+  compute host its own workloads go to). `unset` is refused while the tenant owns a workload.
+- **Added** the allocation held at `hps-workload define` (and `--replace`, which counts the replaced definition
+  out) and at `set --tenant`: exceeding a figure, or a network outside the list, is refused (3) with the figure,
+  the limit, the use and the request. A tenant with no allocation is not held for an operator. Disk is counted per
+  leg, as the cluster spends it.
+- **Added** `hps-workload capacity [--json]`: per compute host and in total the guest memory and vcpus, per storage
+  pool the size and what the disks commit, per tenant the allocation and use. Committed comes from the stored
+  definitions; limits come from the nodes. A host or pool that cannot be read is named and the exit status is 1.
+- **Added** a refusal at every `define` for memory that does not fit the guest memory of the compute host (until now
+  only `hps-node resources` reported it).
+- **Added** `create`, `destroy` and `show-definition` to `hps-tenant`, and `define` through the new
+  `hps-tenant-define` (the definition is the run's input). A tenant's definition is held to an allow list; no host,
+  pool, path, priority, class, boot server or limit can be named, and HPS places the disks on the compute host the
+  allocation names. Names are global: a name that is taken is "not available", whoever has it.
+- **Changed** the auth hook: a tenant credential may run `hps-tenant` and `hps-tenant-define`, both only with its own
+  tenant as the first argument. `hps-tenant-admin` stays closed to it.
+
 ## The auth hook's refusals can be read through hps-log (2026-11-30)
 
 Seven of the hook's refusal reasons held the word "credential". `hps-log`

@@ -24,19 +24,20 @@ Usage:
 Runs the ips-admin script <tool> (hps-onboard, hps-cluster-config,
 hps-cluster-config-apply, hps-bmc, hps-bmc-credential, hps-node, hps-storage,
 hps-workload, hps-workload-define, hps-pins, hps-ips-check, hps-osvc, hps-monitor, ips-syslog-forward,
-hps-repo, hps-log, hps-metrics, hps-issues, hps-issues-input, hps-starter, hps-tenant)
+hps-repo, hps-log, hps-metrics, hps-issues, hps-issues-input, hps-starter, hps-tenant, hps-tenant-define,
+hps-tenant-admin)
 on the IPS's own agent, with <args> passed through, and prints its stdout and
 stderr; the exit status is the tool's.
   --cred FILE   the credential from `hps-operator issue` on that IPS (mode 0600
                 or tighter; anything wider is refused). A tenant credential carries a
                 `tenant = <t>` line; the IPS enforces it, hps-op only reads past it, and a
                 file without the line works as before. A tenant credential runs
-                hps-tenant <t> <verb> ... and nothing else.
+                hps-tenant <t> <verb> ... and hps-tenant-define <t> <workload> ..., and nothing else.
   --ips URL     the IPS's API, https://<operator_api_listen>:7445 (default: the
                 credential's url line)
   --ca FILE     the API certificate (default: the one in the credential)
   --input       send stdin as the run's confidential input (hps-bmc-credential,
-                hps-cluster-config-apply, hps-workload-define, hps-issues-input); never in an argument or a log
+                hps-cluster-config-apply, hps-workload-define, hps-issues-input, hps-tenant-define); never in an argument or a log
   --timeout S   seconds to wait for the answer (default 900)
   --json        print the API's JSON reply as it is
 Environment: CTRL_EXEC_CLI (the client; default ctrl-exec-cli on PATH, else the

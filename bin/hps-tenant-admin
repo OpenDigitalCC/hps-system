@@ -1,0 +1,178 @@
+#!/usr/bin/env perl
+# hps-tenant-admin: the allocation of each tenant (docs/TENANTS.md). The cluster
+# operator's tool, through ips-admin/hps-tenant-admin. A tenant credential cannot run
+# it: the auth hook lets a tenant credential run hps-tenant and hps-tenant-define only.
+#
+#   set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H]
+#   show <tenant> [--json]
+#   list [--json]
+#   unset <tenant>
+#
+# The allocation is the cluster key tenant_allocation_<tenant> (HPS::Allocation). set
+# replaces the whole allocation. The figures are held by hps-workload define and
+# set --tenant, and by hps-tenant define (HPS::Capacity). unset is refused while the
+# tenant owns a workload.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use JSON::PP;
+use HPS::Keysafe;
+use HPS::Workload;
+use HPS::Allocation;
+use HPS::Capacity;
+
+# 0 ok, 1 failed, 2 usage, 3 refused, 4 not found
+my %EXIT = (usage => 2, refused => 3, notfound => 4, failed => 1);
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-tenant-admin: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-tenant-admin set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME [--net NAME...] [--host H] [--json]
+  hps-tenant-admin show <tenant> [--json]
+  hps-tenant-admin list [--json]
+  hps-tenant-admin unset <tenant>
+The allocation of a tenant: memory (MiB), virtual CPUs, disk (GiB, every leg of every disk counted),
+workloads, the layout networks it may attach to (--net, at least one) and, for the workloads it
+defines itself through its credential, the compute host they go to (--host). set replaces the
+whole allocation. unset is refused while the tenant owns a workload (destroy --forget them, or
+give them another tenant). A tenant without an allocation cannot define through its credential;
+an operator's define for it is not held.
+Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
+USAGE
+    return $EXIT{usage};
+}
+
+sub quiet_logger {
+    my ($level, $msg) = @_;
+    return if $ENV{HPS_WORKLOAD_NO_SYSLOG};
+    eval {
+        local $SIG{__WARN__} = sub { };
+        system('logger', '-t', 'hps', '-p', "local0.$level", "hps-tenant-admin: $msg");
+    };
+    return;
+}
+
+sub fail_exit {
+    my ($err) = @_;
+    if (ref $err && $err->isa('HPS::Keysafe::Error')) {
+        print STDERR 'hps-tenant-admin: ' . $err->message . "\n";
+        return $EXIT{ $err->kind } // 1;
+    }
+    $err =~ s/\s+\z//;
+    print STDERR "hps-tenant-admin: $err\n";
+    return 1;
+}
+
+sub emit_json { print JSON::PP->new->canonical->pretty->encode($_[0]); return }
+
+# view($wl, $tenant, $alloc): the allocation with what the tenant's defined workloads use.
+sub view {
+    my ($wl, $tenant, $alloc, $defs) = @_;
+    my $u = HPS::Capacity::usage($defs, $tenant);
+    return { tenant => $tenant, allocation => $alloc,
+        used => { workloads => $u->{workloads}, mem_mib => $u->{mem_mib}, vcpus => $u->{vcpus}, disk_gib => $u->{disk_mib} / 1024 } };
+}
+
+sub render_one {
+    my ($v) = @_;
+    my ($a, $u) = @$v{qw(allocation used)};
+    my $of = sub { my ($used, $lim, $unit) = @_; return "$used of $lim $unit" };
+    return "tenant $v->{tenant}\n"
+        . '  workloads  ' . $of->($u->{workloads}, $a->{workloads}, 'workloads') . "\n"
+        . '  memory     ' . $of->($u->{mem_mib}, $a->{mem_mib}, 'MiB') . "\n"
+        . '  vcpus      ' . $of->($u->{vcpus}, $a->{vcpus}, 'vcpus') . "\n"
+        . '  disk       ' . $of->(HPS::Capacity::gib($u->{disk_gib} * 1024), $a->{disk_gib}, 'GiB (every leg counted)') . "\n"
+        . '  networks   ' . join(', ', @{ $a->{nets} }) . "\n"
+        . '  host       ' . ($a->{host} // 'none (a tenant cannot define through its credential until one is set)') . "\n"
+        . '  set        ' . ($a->{set_at} // '-') . ' by ' . ($a->{set_by} // '-') . "\n";
+}
+
+sub main {
+    my @argv = @_;
+    my ($mem, $vcpus, $disk, $workloads, $host, $json, @nets);
+    my $ok = GetOptionsFromArray(\@argv, 'mem-mib=s' => \$mem, 'vcpus=s' => \$vcpus, 'disk-gib=s' => \$disk,
+        'workloads=s' => \$workloads, 'net=s' => \@nets, 'host=s' => \$host, 'json' => \$json);
+    return usage() unless $ok;
+    my $verb = shift @argv // return usage('a verb is needed: set, show, list or unset');
+    my $named = grep { defined $_ } ($mem, $vcpus, $disk, $workloads, $host);
+    return usage('--mem-mib, --vcpus, --disk-gib, --workloads, --net and --host are only for set') if $verb ne 'set' && ($named || @nets);
+    return usage('--json is only for set, show and list') if $json && $verb eq 'unset';
+    my $tenant;
+    if ($verb eq 'list') { return usage('list takes no tenant') if @argv }
+    elsif ($verb eq 'set' || $verb eq 'show' || $verb eq 'unset') {
+        return usage("$verb needs one tenant name") unless @argv == 1;
+        $tenant = shift @argv;
+        return usage("the tenant is $HPS::Workload::TENANT_RULE") unless HPS::Workload::valid_tenant($tenant);
+    }
+    else { return usage('unknown verb ' . ($verb =~ s/[^A-Za-z0-9._-]/?/gr) . '; one of set, show, list, unset') }
+    my $rc = eval {
+        my $wl = HPS::Workload->new(logger => \&quiet_logger);
+        my ($reg, $cluster) = ($wl->{registry}, $wl->_cluster);
+        if ($verb eq 'set') {
+            for my $pair ([ '--mem-mib', $mem ], [ '--vcpus', $vcpus ], [ '--disk-gib', $disk ], [ '--workloads', $workloads ]) {
+                return usage("set needs $pair->[0]") unless defined $pair->[1];
+            }
+            return usage('set needs at least one --net') unless @nets;
+            my $a = HPS::Allocation::normalise({ mem_mib => $mem, vcpus => $vcpus, disk_gib => $disk, workloads => $workloads,
+                nets => \@nets, (defined $host ? (host => $host) : ()) }, layout => $wl->layout);
+            if (defined $a->{host}) {
+                my $mac = eval { $wl->_mac($a->{host}) };
+                die HPS::Keysafe::Error->new('refused', "host '$a->{host}' is not a host in the registry") unless defined $mac;
+            }
+            my $was = HPS::Allocation::get($reg, $cluster, $tenant);
+            my $rec = HPS::Allocation::set($reg, $cluster, $tenant, $a, at => $reg->timestamp, by => $wl->{by});
+            quiet_logger('notice', "set allocation of tenant $tenant by $wl->{by}: $a->{workloads} workloads, $a->{mem_mib} MiB, $a->{vcpus} vcpus, $a->{disk_gib} GiB, networks "
+                . join(',', @{ $a->{nets} }) . (defined $a->{host} ? ", host $a->{host}" : ''));
+            my $v = view($wl, $tenant, $rec, HPS::Capacity::definitions($wl));
+            if ($json) { emit_json($v) }
+            else {
+                print 'set ok: allocation of tenant ' . $tenant . ($was ? ' replaced' : ' set') . "\n" . render_one($v);
+                my @over = grep { $_ } (
+                    $v->{used}{workloads} > $rec->{workloads} ? 'workloads' : (), $v->{used}{mem_mib} > $rec->{mem_mib} ? 'memory' : (),
+                    $v->{used}{vcpus} > $rec->{vcpus} ? 'vcpus' : (), $v->{used}{disk_gib} > $rec->{disk_gib} ? 'disk' : ());
+                print "  note: the tenant already uses more than the allocation in: " . join(', ', @over) . "; nothing more can be defined until it fits\n" if @over;
+            }
+            return 0;
+        }
+        if ($verb eq 'show') {
+            my $a = HPS::Allocation::get($reg, $cluster, $tenant);
+            unless ($a) { print STDERR "hps-tenant-admin: tenant $tenant has no allocation\n"; return $EXIT{notfound} }
+            my $v = view($wl, $tenant, $a, HPS::Capacity::definitions($wl));
+            if ($json) { emit_json($v) } else { print render_one($v) }
+            return 0;
+        }
+        if ($verb eq 'list') {
+            my $defs = HPS::Capacity::definitions($wl);
+            my (@rows, @bad);
+            for my $tn (HPS::Allocation::tenants($reg, $cluster)) {
+                my $a = eval { HPS::Allocation::get($reg, $cluster, $tn) };
+                if ($a) { push @rows, view($wl, $tn, $a, $defs) }
+                else { push @bad, $tn; print STDERR "hps-tenant-admin: " . (ref $@ ? $@->message : $@ =~ s/\s+\z//r) . "\n" }
+            }
+            if ($json) { emit_json({ allocations => \@rows, unreadable => \@bad }) }
+            elsif (!@rows && !@bad) { print "no allocations\n" }
+            else { print join("\n", map { render_one($_) } @rows) }
+            return @bad ? $EXIT{failed} : 0;
+        }
+        # unset: refused while the tenant owns a workload (an allocation that is stored but unreadable can still be removed)
+        unless ($reg->cluster_exists($cluster, HPS::Allocation::key($tenant))) { print STDERR "hps-tenant-admin: tenant $tenant has no allocation\n"; return $EXIT{notfound} }
+        my @own = HPS::Capacity::owned_names($wl, $tenant);
+        if (@own) {
+            print STDERR "hps-tenant-admin: tenant $tenant owns " . scalar(@own) . ' workload' . (@own == 1 ? '' : 's') . ' (' . join(', ', @own)
+                . "); destroy --forget them or give them another tenant first\n";
+            return $EXIT{refused};
+        }
+        my $had = HPS::Allocation::unset($reg, $cluster, $tenant);
+        unless ($had) { print STDERR "hps-tenant-admin: tenant $tenant has no allocation\n"; return $EXIT{notfound} }
+        quiet_logger('notice', "unset allocation of tenant $tenant by $wl->{by}");
+        print "unset ok: allocation of tenant $tenant removed\n";
+        return 0;
+    };
+    return defined $rc ? $rc : fail_exit($@);
+}
+
+exit main(@ARGV);

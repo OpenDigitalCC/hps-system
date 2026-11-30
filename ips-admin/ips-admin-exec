@@ -23,9 +23,9 @@
 #      last, series; hps-issues: list, show, open, resolve, note, retry);
 #   4. the tool runs from an empty private directory, as root (the agent's
 #      user), with the HPS paths from hps.conf. Its stdin is /dev/null, except
-#      for the four input=raw scripts (hps-bmc-credential,
-#      hps-cluster-config-apply, hps-workload-define, hps-issues-input), whose
-#      stdin is the run's confidential input.
+#      for the five input=raw scripts (hps-bmc-credential,
+#      hps-cluster-config-apply, hps-workload-define, hps-issues-input,
+#      hps-tenant-define), whose stdin is the run's confidential input.
 #      Without input=raw the agent puts the request context (the caller's token
 #      included) on stdin: it never reaches a tool;
 #   5. one syslog line before (tag ips-admin: tool and arguments, never the
@@ -79,6 +79,29 @@ case "$TOOL" in
     # hps-tenant <tenant> <verb> [<workload>] [--json]: the tenant's own workloads. The auth hook
     # binds a tenant credential to its tenant as the first argument; the tool checks each workload's label.
     BIN=hps-tenant ;;
+  hps-tenant-admin)
+    # hps-tenant-admin set|show|list|unset ...: the allocation of a tenant. The operator's tool: the
+    # auth hook never lets a tenant credential run it.
+    BIN=hps-tenant-admin ;;
+  hps-tenant-define)
+    # hps-tenant <tenant> define <workload> [--dry-run] [--replace] [--json]; stdin: the definition JSON.
+    # The call is hps-tenant-define <tenant> <workload> ...: the tenant is the first argument, where the
+    # auth hook binds a tenant credential to its own tenant; the verb is put in here.
+    BIN=hps-tenant
+    INPUT=1
+    [[ $# -ge 2 ]] || refuse "hps-tenant-define takes a tenant and exactly one workload name"
+    tenant="$1"
+    shift
+    names=0
+    for a in "$@"; do
+      case "$a" in
+        --dry-run | --replace | --json) ;;
+        -*) refuse "hps-tenant-define takes only --dry-run, --replace and --json; the definition is the input" ;;
+        *) names=$((names + 1)) ;;
+      esac
+    done
+    [[ $names -eq 1 ]] || refuse "hps-tenant-define takes exactly one workload name"
+    set -- "$tenant" define "$@" ;;
   hps-bmc)
     BIN=hps-bmc
     case "${1:-}" in

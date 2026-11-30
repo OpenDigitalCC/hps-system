@@ -9,6 +9,7 @@ use JSON::PP;
 use HPS::Keysafe;
 use HPS::Workload;
 use HPS::Workload::Net;
+use HPS::Capacity;
 use HPS::Workload::Drain;
 use HPS::Workload::Autostart;
 use HPS::Workload::BootServer;
@@ -61,6 +62,7 @@ Usage:
   hps-workload autostart <host> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]] [--dry-run] [--json]   (start the guests recorded running on a host that returned after a restart; guests with a boot_server come last, after one wait per boot server; --on-storage-arrival, passed by the autostart-retry job, skips a host that does not answer)
   hps-workload autostart-retry <storage host> --after-job <id> [--dry-run] [--json]   (the IPS runs it after a storage host's storage-up: queue autostart for every other paired host with a guest recorded running that has a disk leg on it)
   hps-workload images [--json]
+  hps-workload capacity [--json]   (the cluster's capacity, what the stored definitions commit of it, and each tenant's allocation and use; read-only)
   hps-workload egress [--project <P>] [--json]
 start of a VM that boots from the network first waits (cluster key boot_ready_wait_seconds,
 default 60 s) for this IPS's DHCP, TFTP and HTTP boot services to answer, and refuses (exit 3)
@@ -175,6 +177,15 @@ names) and dns (wildcard). none removes a field. The whole new definition is che
 checks it; nothing else of the definition or the record changes and no VM is touched. dns takes
 effect at once (the IPS's DNS files are regenerated); egress is for lab/egress-allow (the owner's
 approved list decides).
+capacity reports, per compute host and in total, the memory for guests (the host's limit, what the stored definitions
+commit, what remains) and the virtual CPUs (guest CPUs, committed, ratio), then per storage pool its size, what the
+workload disks commit and what remains, then per tenant its allocation and what it uses. Committed and used are
+computed from the stored definitions (a workload counts once defined, created or not, running or not; every leg of a
+disk counts, so a mirrored 20G disk is 40 GiB); the host's limit comes from its host-resources RESERVE line and a pool's
+size from storage-pool-inspect. A host or pool that cannot be read is named as unreadable, the limits of the total are
+not given, and the exit status is 1. Read-only (docs/WORKLOADS.md "Capacity", docs/TENANTS.md).
+define and set <name> --tenant refuse (exit 3) what exceeds a tenant's allocation (hps-tenant-admin), and a define
+whose memory does not fit the guest memory of its compute host.
 egress lists the workloads whose definition declares "egress" hosts, with each one's flavour, state and
 addresses (leases); it grants nothing: lab/egress-allow turns it into the egress proxy's per-address allowances,
 and only for the hosts lab/egress-approved lists for that flavour (docs/WORKLOADS.md "Egress hosts").
@@ -334,6 +345,7 @@ sub catalogue_verb {
     return usage("$op takes no arguments") if @$rest;
     return usage('--dry-run is not for ' . $op) if $o{dry_run};
     return usage('--project is only for list and egress') if defined $o{project} && $op ne 'list' && $op ne 'egress';
+    return usage('capacity takes only --json') if $op eq 'capacity' && defined $o{project};
     return usage('--tenant is only for list and set') if defined $o{tenant} && $op ne 'list';
     return usage('--tenant is a tenant name: ' . $HPS::Workload::TENANT_RULE) if defined $o{tenant} && !HPS::Workload::valid_tenant($o{tenant});
     my $js = JSON::PP->new->canonical->pretty;
@@ -346,6 +358,11 @@ sub catalogue_verb {
         elsif ($op eq 'egress') {
             my $rows = HPS::Workload::Net::egress_rows($wl, project => $o{project});
             print $o{json} ? $js->encode({ egress => $rows }) : HPS::Workload::Net::render_egress($rows);
+        }
+        elsif ($op eq 'capacity') {
+            my $r = HPS::Capacity::report($wl);
+            print $o{json} ? $js->encode($r) : HPS::Capacity::render($r);
+            return $r->{ok} ? 0 : 1;
         }
         else {
             my $rows = HPS::Workload::List::images($wl->{images_dir});
@@ -388,6 +405,7 @@ sub tenant_verb {
             my $where = join(' and ', ($r->{definition} ? 'the definition' : ()), ($r->{record} ? 'the record' : ()));
             print(($r->{dry_run} ? 'Dry run: set tenant' : 'set tenant ok:') . " workload $name tenant " . ($r->{was} // 'none') . ' -> '
                 . ($r->{tenant} // 'none') . " in $where" . ($r->{dry_run} ? '; nothing is changed' : '') . "\n");
+            print map {"  note: $_\n"} @{ $r->{notes} // [] };
         }
         return 0;
     };
@@ -582,7 +600,7 @@ sub main {
         my $rname = shift @argv;
         return report_verb($rname, json => $json, vm => $vm, no_probe => $nopr, since => $since, rest => [@argv], dry => $dry);
     }
-    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry) if $op eq 'list' || $op eq 'images' || $op eq 'egress';
+    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry) if $op eq 'list' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
     my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
     return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, other => ($other || defined $afterjob || defined $afternet))
