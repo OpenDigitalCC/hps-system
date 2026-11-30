@@ -172,6 +172,13 @@ sub events { return grep { /HPS-(?:EVENT|ALERT) / } @{ $_[0] } }
     my $r = $ci->run;
     is($r->{rc}, 3, 'an image with no cnh-ips-show and no options: refused (3)');
     like(last_line($r), qr/predates the carry-in/, 'says the image is older');
+    # The reply a real agent gives (seen on a container host built before the carry-in), in either stream.
+    for my $where (qw(err out)) {
+        my ($c2) = mk(rc => { 'cnh-ips-show' => 1 }, out => { 'cnh-ips-show' => $where eq 'out' ? "script not permitted: not in scripts.conf\n" : '' },
+            err => { 'cnh-ips-show' => $where eq 'err' ? "script not permitted: not in scripts.conf\n" : '' });
+        my $r2 = $c2->run(image => 'localhost/hps-container:latest', iface => 'ens4');
+        is($r2->{rc}, 0, "the agent's own 'script not permitted' reply on std$where counts as an older image");
+    }
     ($ci, $ce) = mk(rc => { 'cnh-ips-show' => 1 }, out => { 'cnh-ips-show' => '' }, err => { 'cnh-ips-show' => "not allowed: cnh-ips-show\n" });
     $r = $ci->run(image => 'localhost/hps-container:latest', iface => 'ens4');
     is($r->{rc}, 0, 'an older image with the options given: carried through cnh-ips-run');
