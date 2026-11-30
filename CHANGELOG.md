@@ -12,6 +12,13 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The ips-admin profile under the executor (2026-11-30)
+
+- **Changed** the `ips-admin` profile of the boot server's agent lists `CAP_CHOWN`, `CAP_FOWNER` and `CAP_FSETID`, and bring-up puts root in
+  the groups `ctrl-exec` and `hps` when the image carries the executor (`ce_ips_agent_root_groups`). Tried on a nested cluster on 30 November
+  2026 without them, every tool that reached a node or took a registry lock stopped working: the executor gives root no capability the
+  profile does not list and no group `/etc/group` does not give it. Docs: `docs/OPERATOR.md`.
+
 ## hps-workload restart (2026-11-30)
 
 - **Added** `hps-workload restart <name> [--force] [--dry-run]`: `stop`, then `start`, of the whole workload. Each half runs as the verb alone

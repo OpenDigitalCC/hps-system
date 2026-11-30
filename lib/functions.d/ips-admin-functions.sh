@@ -95,6 +95,42 @@ ips_admin_agent_name() {
 # and, as defence in depth, drops any other source before the TLS handshake
 # (allowed_ips).
 #===============================================================================
+# The capabilities of the ips-admin profile, and the groups root is put in for it.
+# CAP_CHOWN: a rewritten definition or operator file goes back to its owner and group.
+# CAP_FOWNER, CAP_FSETID: mode and setgid on state files and directories another writer made.
+# Groups: ctrl-exec owns the API socket (0660), hps the registry, its locks and the logs.
+: "${CTRL_EXEC_IPS_ADMIN_CAPS:=CAP_CHOWN, CAP_FOWNER, CAP_FSETID}"
+: "${CTRL_EXEC_IPS_ADMIN_GROUPS:=ctrl-exec hps}"
+
+#===============================================================================
+# ce_ips_agent_root_groups
+# ------------------------
+# Put root in each group of CTRL_EXEC_IPS_ADMIN_GROUPS that exists (idempotent).
+# Under the executor a script has the groups /etc/group gives root and nothing
+# else: without them root cannot open the API socket or take a registry lock.
+# A group that does not exist is named and skipped. Returns 1 when a group
+# exists and root could not be added.
+#===============================================================================
+ce_ips_agent_root_groups() {
+  local g rc=0
+  for g in $CTRL_EXEC_IPS_ADMIN_GROUPS; do
+    if ! getent group "$g" > /dev/null 2>&1; then
+      hps_log warn "ips-admin: group $g does not exist; root is not added to it"
+      continue
+    fi
+    if id -nG root 2> /dev/null | tr ' ' '\n' | grep -qx "$g"; then
+      continue
+    fi
+    if usermod -aG "$g" root 2> /dev/null; then
+      hps_log info "ips-admin: root added to group $g for the executor's ips-admin profile"
+    else
+      hps_log error "ips-admin: could not add root to group $g; tools under the executor will not reach what $g owns"
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
 ce_ips_agent_write_config() {
   local name="${1:?Usage: ce_ips_agent_write_config <agent-name>}"
   local etc="$CTRL_EXEC_IPS_AGENT_ETC" dir s mode
@@ -122,8 +158,18 @@ ce_ips_agent_write_config() {
       printf '# program:ctrl-exec-agent) and the profiles below are declared, not applied.\n'
     fi
     printf '\n[profile default]\nrun_as = nobody\nno_new_privileges = yes\n'
-    printf '\n[profile ips-admin]\nrun_as = root\nno_new_privileges = yes\n'
+    printf '\n# The operator tools run as root in root'"'"'s groups. The executor gives a script the\n'
+    printf '# groups /etc/group gives its run_as user and no capability a profile does not list,\n'
+    printf '# so root is put in the groups the tools reach through (ce_ips_agent_root_groups) and\n'
+    printf '# the profile lists only what the tools use: handing a file back to its owner and\n'
+    printf '# group, and keeping setgid on the state directories.\n'
+    printf '[profile ips-admin]\nrun_as = root\nno_new_privileges = yes\ncaps = %s\n' "$CTRL_EXEC_IPS_ADMIN_CAPS"
   } > "$etc/agent.conf.hps-tmp" || return 1
+  if _ce_executor_present; then
+    # A group that could not be given is logged; the bring-up goes on, so the operator API
+    # still comes up and hps-ips-check names what does not work.
+    ce_ips_agent_root_groups || true
+  fi
   mv -f "$etc/agent.conf.hps-tmp" "$etc/agent.conf" || return 1
 
   {

@@ -20,8 +20,72 @@ setup() {
   export HPS_SYSTEM_BASE="$TEST_DIR/sys"
   export CTRL_EXEC_EXECUTOR="$TEST_DIR/bin/ctrl-exec-executor"
   export CTRL_EXEC_EXECUTOR_SOCKET="$TEST_DIR/run/ctrl-exec-agent/exec.sock"
+  # Shims for the group calls of ce_ips_agent_root_groups: the groups in $TEST_DIR/groups exist,
+  # root is in those of $TEST_DIR/root-groups, usermod records its call and adds the group
+  # (or exits 1 when $TEST_DIR/usermod-fails exists).
+  printf 'ctrl-exec\nhps\n' > "$TEST_DIR/groups"
+  : > "$TEST_DIR/root-groups"
+  : > "$TEST_DIR/usermod.calls"
+  cat > "$TEST_DIR/bin/getent" <<'SH'
+#!/bin/sh
+[ "$1" = group ] && grep -qx "$2" "$TEST_DIR/groups" && exit 0
+exit 2
+SH
+  cat > "$TEST_DIR/bin/id" <<'SH'
+#!/bin/sh
+if [ "$1" = -nG ] && [ "$2" = root ]; then
+  echo "root $(tr '\n' ' ' < "$TEST_DIR/root-groups")"
+  exit 0
+fi
+exec /usr/bin/id "$@"
+SH
+  cat > "$TEST_DIR/bin/usermod" <<'SH'
+#!/bin/sh
+echo "$*" >> "$TEST_DIR/usermod.calls"
+[ -e "$TEST_DIR/usermod-fails" ] && exit 1
+echo "$2" >> "$TEST_DIR/root-groups"
+exit 0
+SH
+  chmod +x "$TEST_DIR/bin/getent" "$TEST_DIR/bin/id" "$TEST_DIR/bin/usermod"
+  export PATH="$TEST_DIR/bin:$PATH"
   source "$ROOT/lib/functions.d/ctrl-exec-functions.sh"
   source "$ROOT/lib/functions.d/ips-admin-functions.sh"
+}
+
+@test "the ips-admin profile lists its capabilities, with or without the executor" {
+  run ce_ips_agent_write_config ips.lab.hps
+  [ "$status" -eq 0 ]
+  c="$CTRL_EXEC_IPS_AGENT_ETC/agent.conf"
+  grep -qx 'caps = CAP_CHOWN, CAP_FOWNER, CAP_FSETID' "$c"
+  # no executor: root's groups are left alone
+  [ ! -s "$TEST_DIR/usermod.calls" ]
+}
+
+@test "the executor installed: root is put in ctrl-exec and hps, once" {
+  with_executor
+  run ce_ips_agent_write_config ips.lab.hps
+  [ "$status" -eq 0 ]
+  grep -qx -- '-aG ctrl-exec root' "$TEST_DIR/usermod.calls"
+  grep -qx -- '-aG hps root' "$TEST_DIR/usermod.calls"
+  run ce_ips_agent_write_config ips.lab.hps
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$TEST_DIR/usermod.calls")" -eq 2 ]
+}
+
+@test "a group that does not exist is named and skipped; a group that cannot be given is logged and the bring-up goes on" {
+  with_executor
+  printf 'ctrl-exec\n' > "$TEST_DIR/groups"
+  run ce_ips_agent_write_config ips.lab.hps
+  [ "$status" -eq 0 ]
+  grep -q 'group hps does not exist' "$TEST_DIR/hps.log"
+  run ! grep -q -- '-aG hps root' "$TEST_DIR/usermod.calls"
+  : > "$TEST_DIR/root-groups"
+  touch "$TEST_DIR/usermod-fails"
+  run ce_ips_agent_write_config ips.lab.hps
+  [ "$status" -eq 0 ]
+  grep -q 'could not add root to group ctrl-exec' "$TEST_DIR/hps.log"
+  run ce_ips_agent_root_groups
+  [ "$status" -eq 1 ]
 }
 
 teardown() {

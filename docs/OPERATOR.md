@@ -82,6 +82,14 @@ HPS does the rest, at every start, only when that binary exists:
   are read-only, and only `PATH`, `HOME`, `USER`, `LOGNAME` and
   `ENVEXEC_CALLER_NAME` in its environment (`ips-admin-exec` already reads the
   HPS paths from `hps.conf`).
+- the executor gives a script no capability its profile does not list, even as
+  root, and only the groups `/etc/group` gives root. Root with no capability
+  cannot open a socket or a file it neither owns nor shares a group with. So the
+  profile lists `CAP_CHOWN`, `CAP_FOWNER` and `CAP_FSETID` (a rewritten file goes
+  back to its owner and group; mode and setgid on state another writer made), and
+  bring-up puts root in the groups `ctrl-exec` (the API socket, mode 0660) and
+  `hps` (the registry, its locks and the logs) (`ce_ips_agent_root_groups`). A
+  group that does not exist is named in the log and skipped.
 
 An image without the executor is written as before: no `executor_socket`, no
 program, the profile declared and not applied, and bring-up logs which of the two
