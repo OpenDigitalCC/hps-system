@@ -91,7 +91,7 @@ Containers
 | Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the disk hosts the allocation names: two copies (a local leg on a disk host that is the compute host, a remote leg on any other) or one when the operator chose single copy |
 | The remote legs of a mirrored disk | Built: `create` makes the zvol on each remote disk host and exports it to the compute host, `destroy` removes both; no operator step |
 | Segment verbs | Built: `hps-segment create|remove|list|show` for the operator, `hps-tenant <tenant> segment create|remove|list` for a tenant. HPS supplies the bare network; addresses, DHCP and every other network service on it are the tenant's |
-| Placement across hosts | Built: an allocation may name several compute hosts, and HPS chooses the host of each machine at the tenant's define (the host with the fewest of the tenant's machines, then the most free memory, then the name), keeping apart from the workloads the definition names in `apart_from`. The choice is made once; nothing moves a machine afterwards ("Placement") |
+| Placement across hosts | Built: an allocation may name several compute hosts, and HPS chooses the host of each machine at the tenant's define (the host with the fewest of the tenant's machines, then the most free memory, then the name), keeping apart from the workloads the definition names in `apart_from`. The choice is made at define; only the operator moves a stopped machine afterwards, with `hps-workload move` ("Placement") |
 | Labels on hosts | Built: a host carries labels, derived from its audit (`gpu` from a display-class device of a GPU vendor) and set by the operator (`hps-onboard label-add`). An allocation lists the labels its tenant may ask for (`--label`), a definition names the labels it needs (`needs`), and placement picks only hosts that carry them ("Labels") |
 
 ## The owner label
@@ -561,8 +561,11 @@ With one compute host everything is as before, including a local leg on a disk h
 #### The choice
 
 At `hps-tenant define` HPS chooses the compute host of every VM and writes it into the stored definition (`compute_host`), as it
-does for a thin host today. The choice is made once. Nothing moves a machine afterwards, and restart on another host and
-migration are separate work. An operator's own `define` names its host and is not placed.
+does for a thin host today. The choice is made at define and the host stays fixed until the operator moves the workload: a tenant has no
+verb that moves a machine and is shown no host. The operator's `hps-workload move <name>` takes a stopped workload to another host of the
+allocation, chosen by the same rules (and holding to `apart_from` and `needs`), or to the host `--to` names; it refuses unless the old host
+answers and confirms (`docs/WORKLOADS.md`, "Move a stopped workload"). Restart on another host after a host dies and migration of a running
+guest are separate work. An operator's own `define` names its host and is not placed.
 
 A host is a candidate for a VM when it is one of the allocation's hosts and:
 
@@ -592,7 +595,7 @@ of the same tenant; any other name (another tenant's, nobody's, missing) gives t
 In an operator's definition the key is accepted and checked against the host the operator named: the define is refused when a VM's
 host carries a VM of a named workload. A name that no stored definition has carries nothing and gets a note.
 
-`apart_from` is checked at define only. A later define of a named workload, a change of the allocation or a restart does not look at it again.
+`apart_from` is checked at define and by `hps-workload move`. A later define of a named workload, a change of the allocation or a restart does not look at it again.
 With one compute host in the allocation only `apart_from` is applied (the host is the one the allocation names).
 
 #### When no host will do
@@ -678,7 +681,7 @@ When no host that carries the needs can take the machine the tenant is told `no 
 and nothing of hosts. The log has an event line with each host's reason (`lacks the label gpu (needs)`, not paired, draining, the memory figures)
 and the acting user.
 
-A label is checked at define only. Changing or removing a host's label later does not move or stop anything, and a stored definition is not looked at again
+A label is checked at define and by `hps-workload move`. Changing or removing a host's label later does not move or stop anything, and a stored definition is not looked at again
 until it is defined again (`--replace`), when the check is made afresh.
 
 ## Setting one up

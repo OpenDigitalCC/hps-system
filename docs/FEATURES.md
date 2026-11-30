@@ -473,15 +473,16 @@ name; there is no CHAP and no key per tenant. See
 Status: partial. A tenant's allocation may name several compute hosts and HPS chooses the host of each machine when the tenant defines it:
 the host with the fewest of the tenant's machines, then the most free memory, then by name, among the hosts that are paired, not powered
 off, not draining and with room; an `apart_from` list keeps a machine off the hosts of named workloads of the same tenant. The choice is made
-once. Nothing moves a machine afterwards, and restart on another host and migration are not built. See
-[Several compute hosts](TENANTS.md#several-compute-hosts).
+once. Nothing moves a machine by itself afterwards. The operator moves a stopped workload whose disks are all on storage hosts with
+`hps-workload move`, to a host the same rules allow ([Move a stopped workload](WORKLOADS.md#move-a-stopped-workload)); migration of a
+running guest is not built. See [Several compute hosts](TENANTS.md#several-compute-hosts).
 
 ### Labels on hosts
 
 Status: partial. A host carries labels, `name` or `name=value`: some the audit derives from facts it already records (`gpu`, from a
 display-class device of a GPU vendor in the PCI list) and some the operator sets (`hps-onboard label-add`, for a capability or a
 place such as `location=rack-a`). A tenant's allocation lists the labels it may ask for (`hps-tenant-admin set --label`), a
-definition names the labels it needs (`needs`), and placement picks only hosts that carry them. A label is checked at define; changing
+definition names the labels it needs (`needs`), and placement picks only hosts that carry them. A label is checked at define and by `hps-workload move`; changing
 one later moves and stops nothing. Passing a device into a machine is not built, and the audit derives `gpu` only. See
 [Labels](TENANTS.md#labels).
 
@@ -688,6 +689,11 @@ up and starts the guests recorded as running. See
 Status: planned. A guest on a dead compute host is not restarted elsewhere.
 Planned: the IPS restarts it on another compute host once the dead host is fenced,
 for example by revoking its access on the storage side.
+
+`hps-workload move` is not this. It moves a stopped workload and refuses unless the old host answers and itself confirms that the guests are
+shut off and hold none of their disks; a host that does not answer is the fenced case, which the verb does not handle and cannot be forced
+to. No fence, no revocation of a host's access and no automatic restart exist. See
+[Move a stopped workload](WORKLOADS.md#move-a-stopped-workload).
 
 ### Self-booting disk hosts
 

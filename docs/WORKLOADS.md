@@ -34,8 +34,8 @@ Checked before any node call; a refusal exits 3 and names the field:
 | `name` (workload, VM, disk, net) | `^[a-z][a-z0-9-]{0,31}$`; the workload name equals the file name; VM names are unique |
 | `project` | non-empty string |
 | `tenant` (workload, top level) | optional, a name of 1-32 of `a-z 0-9 -` starting with a letter, as a JSON string: the tenant that owns the workload (`docs/TENANTS.md`). A workload without the key belongs to no tenant. `null`, an empty string and any other type are refused. Changed later with `set --tenant`. See "The tenant label" |
-| `apart_from` (workload, top level) | optional, a non-empty list of workload names (each 1-32 of `a-z 0-9 -`, starting with a letter, no duplicate, not this workload): no VM of this workload goes on a compute host that carries a VM of a named workload. In a tenant's define HPS chooses the hosts so that it holds (`docs/TENANTS.md` "Several compute hosts"); in an operator's define `define` checks it against the host each VM names and refuses when that host carries a VM of a named workload (a name no stored definition has carries nothing and gets a note). Checked at define only; nothing looks at it again |
-| `needs` (workload, top level) | optional, a non-empty list of labels (`name` or `name=value`: a name of 1-32 of `a-z 0-9 -` starting with a letter, a value of 1-32 of `a-z 0-9 . _ -` starting with a letter or digit; no duplicate): every VM of this workload goes only on a compute host that carries every one (host labels are the audit's and the operator's, `docs/TENANTS.md` "Labels"). A need `name` is met by `name` or any `name=value`, a need `name=value` by exactly that. In a tenant's define each need must be listed by the allocation (`label <l> is not in the allocation`) and HPS chooses among the hosts that carry them; in an operator's define `define` checks the host each VM names and refuses when it lacks a need. Checked at define only: changing a host's label later moves and stops nothing |
+| `apart_from` (workload, top level) | optional, a non-empty list of workload names (each 1-32 of `a-z 0-9 -`, starting with a letter, no duplicate, not this workload): no VM of this workload goes on a compute host that carries a VM of a named workload. In a tenant's define HPS chooses the hosts so that it holds (`docs/TENANTS.md` "Several compute hosts"); in an operator's define `define` checks it against the host each VM names and refuses when that host carries a VM of a named workload (a name no stored definition has carries nothing and gets a note). Checked at define and by `hps-workload move`; nothing else looks at it again |
+| `needs` (workload, top level) | optional, a non-empty list of labels (`name` or `name=value`: a name of 1-32 of `a-z 0-9 -` starting with a letter, a value of 1-32 of `a-z 0-9 . _ -` starting with a letter or digit; no duplicate): every VM of this workload goes only on a compute host that carries every one (host labels are the audit's and the operator's, `docs/TENANTS.md` "Labels"). A need `name` is met by `name` or any `name=value`, a need `name=value` by exactly that. In a tenant's define each need must be listed by the allocation (`label <l> is not in the allocation`) and HPS chooses among the hosts that carry them; in an operator's define `define` checks the host each VM names and refuses when it lacks a need. Checked at define and by `hps-workload move`: changing a host's label later moves and stops nothing |
 | `class` (workload, top level) | optional, a whole number 1-4, default 3: the workload's class (1 core, 2 customer-facing, 3 ordinary, 4 batch and test), which decides what `drain` does with it. See "Workload classes" |
 | `flavour`, `egress` (top level) | optional: the kind of workload and the egress hosts it declares; see "Egress hosts". A declaration grants nothing |
 | `dns` (top level) | optional, a list of at most 4 patterns; `"*"` is the one supported: the IPS's DNS answers `<vm>.<domain>` and `*.<vm>.<domain>` with the VM's reserved address. See "DNS for a workload's names" |
@@ -859,6 +859,73 @@ destroy) passes through to `HPS::Storage`: pools are named after the cluster.
 - **While suspended.** `status` shows the VM as `suspended` with the state file, when it was saved and its size (`state_file`, `saved_at`, `size_bytes` in `status --json`; the node state is `shut off`). `start` and `stop` refuse and point to `resume`.
 - **`destroy` of a suspended workload** removes the state file too (`vm-save <vm> --state <file> --discard`), after the VM is stopped and undefined and before the zvols go.
 
+## Move a stopped workload
+
+```
+hps-workload move <name> [--to <host>] [--dry-run] [--json]
+```
+
+`move` takes a stopped workload whose disks are all on storage hosts to another compute host, so that the next `start` runs it there. It
+is an operator's verb: a tenant has no such verb and is shown no host. It does not start the workload. After it `hps-workload start <name>`
+is all that is needed: the guest is defined on the new host from the record, with the MACs it had.
+
+**Why it needs the workload stopped.** The disks of a guest are exported over iSCSI to one initiator, the compute host. The node script
+`iscsi-export` only adds an initiator to a target and nothing takes one away, so the move removes the target (`iscsi-unexport`) and exports
+it again for the new host's initiator alone. A running guest would lose its disks at the first call. Every VM must be recorded `stopped`;
+a `running`, `defined` (never started) or `suspended` VM refuses the move (a suspended VM's memory is a state file on the old host).
+
+**Why it is not for a dead host.** `move` is not the restart of guests after a host dies (`docs/FEATURES.md`, "Guest restart on another
+host", which is planned and needs a confirmed fence that is not designed). It refuses unless the old compute host answers and itself
+confirms, read-only, that every VM of the workload is shut off (or not defined there) and that none of the mirrors of its disks is
+assembled or has an iSCSI session. A host that does not answer is the fenced case and this verb does not handle it: there is no force
+flag, no timeout after which it goes on and no other way round the ask.
+
+What the old host can confirm, and what it cannot. `vm-status <vm>` says `shut off`, or exits 4 `is not defined`. `mirror-status <mirror>`
+says `MIRROR <name> absent`, with the array `absent` and no leg with `session=logged-in`, or exits 3 `is not a mirror on this node`.
+`mirror-status` reads the sessions of the legs a mirror's sidecar file names; `mirror-stop` removes that file only after it has logged every
+leg out, and `mirror-assemble` writes it after the legs are resolved. A session that was opened by a failed assemble and left, with no
+sidecar file, is therefore not shown by any read-only script. No other script lists the initiator's sessions (`iscsi-status` is the
+target side). The move relies on what the stop path guarantees for that case.
+
+**Refusals** (exit 3, nothing changed, each with its reason): no record; a VM not `stopped`; a suspended workload; the VMs on more than one
+host, or the record and the definition naming different hosts; a disk with a leg local to the compute host (the disk cannot follow); the old
+host not answering or not confirming; `--to` not a host in the registry, the current host, a host that `HPS::Placement` does not count as
+usable (not paired, powered off, draining), a host with no room (the node's guest memory limit less what the other stored definitions commit;
+a limit that cannot be read is no room), a host with no address on the storage networks the legs use, a host that holds a leg of the
+workload's disks, a host that does not carry the stored definition's `needs` or carries a workload of its `apart_from`, and, for a tenant's
+workload, a host that is not one of the allocation's compute hosts; an export of one of its disks that is not recorded as this workload's
+(for another initiator than the old host's, for another zvol, a second iqn for the zvol, no export recorded, or a storage host that is not in
+the registry): such an export is never adopted. Without `--to` a tenant's workload is placed among the allocation's hosts with the current
+one left out, by the rule of define (the fewest of the tenant's VMs, then the most memory left, then the name), and an operator's workload
+needs `--to`.
+
+**What it does, in this order.** Everything above is checked first, then:
+
+1. The old host is asked (`vm-status`, `mirror-status`). Anything but a clear answer ends the verb with nothing changed.
+2. The new host gets what `create` gives a host and `start` does not: `net-bridge-ensure` for the nets of the VMs it has no bridge for (the
+   host key `nets` is extended first and put back if the call fails). The VXLAN links are `start`'s own and are made at every start; the
+   image cache is not needed, because the image path in the `vm-define` arguments is a record of where the guest was made from.
+3. The record is marked `move_pending {from, to, at, by}`. From here `start`, `stop` and the other verbs refuse the workload; `status`,
+   `console` and `destroy` still work.
+4. `vm-undefine` of each VM on the old host, so that no stale domain with the same name and MACs is left.
+5. Each export of each disk: `iscsi-unexport`, then `iscsi-export` for the new host's initiator, through `HPS::Storage`, so the storage
+   host's `storage_exports` carries the new initiator and `hps-storage <host> up` re-exports it.
+6. The stored definition (`compute_host` of each VM) and the record (`host` of each VM, the image directory of the recorded `vm-define`
+   arguments, which differs between a host with a pool and a thin host, and `moved_from` and `moved_at`; `last_owner` stays as history) are
+   rewritten and the mark is removed.
+7. One event: `move <name> ok: moved from <old> to <new> by <user>`.
+
+The define lock is held from the first read to the last write.
+
+**A move that stops part way.** Every step can be run again. A failure before step 3 leaves the workload startable on the old host. A failure
+after it says in what state the workload is, that the record is marked, and what to run: `hps-workload move <name> --to <new>` finishes the
+move, `--to <old>` puts it back (the exports go back to the old host's initiator, the definition and record stay as they were). Another `--to`
+is refused while the mark is there. A `start` meanwhile is refused and names both commands.
+
+`--dry-run` prints the plan (the node calls in order, the changes to the registry) and calls no node. `--json` prints the result.
+Exit: 0 moved (or the plan), 3 refused, 1 a step failed part way (the message says in what state it left the workload).
+
+
 ## Workload classes
 
 A definition may carry a top-level `class`: the workload's class, a whole
@@ -1520,6 +1587,8 @@ identity the IPS sees when the VM netboots. A `boot: disk` VM gets `macs` from
 `vm-status` at its first `start` (or its first re-define). Every VM created
 since the re-define landed also has `"define": [...]`, the `vm-define`
 arguments `create` used, against which a re-define checks the definition.
+A moved VM also has `moved_from` and `moved_at` (the last move; `last_owner` is the host that last started it). A move that
+stopped part way leaves `"move_pending": {"from": ..., "to": ..., "at": ..., "by": ...}` on the workload record ("Move a stopped workload").
 
 States. VM: `creating`, `defined`, `running`, `stopped`, `suspended` (with `state_file`, `saved_at`, `size_bytes`). Workload: `creating`
 (an unfinished create; carries `done`, the finished step keys), `created`,

@@ -18,6 +18,29 @@ capabilities and removals are called out explicitly.
   with (through the operator API those are the `ips-admin` profile's); or a FAIL when `agent.conf` names an executor socket that is not
   there. Nothing else showed which of the two an operator run was under.
 
+## hps-workload move (2026-11-30)
+
+- **Added** `hps-workload move <name> [--to <host>] [--dry-run] [--json]`: a STOPPED workload whose disks are all on storage hosts goes to
+  another compute host, and the next `start` runs it there. The old host is asked first (read-only: `vm-status`, `mirror-status`) and the
+  verb refuses (exit 3, nothing changed) unless it answers and confirms that the guests are shut off and none of their mirrors or iSCSI
+  sessions is up; a host that does not answer is the fenced case, which the verb does not handle, and there is no force. It then prepares
+  the new host's bridges, marks the record `move_pending`, removes the guest from the old host (`vm-undefine`), replaces each export with
+  one for the new initiator alone (`iscsi-unexport`, then `iscsi-export`, through `HPS::Storage`, so `storage_exports` agrees) and rewrites
+  the stored definition (`compute_host`) and the record (`host`, the image directory of the recorded `vm-define` arguments, `moved_from`,
+  `moved_at`; `last_owner` stays). Every step can be run again; a move that stops says in what state it is, and `move --to <old host>` puts
+  it back. A tenant's workload with no `--to` is placed by `HPS::Placement` among the allocation's hosts with the current one left out,
+  holding to `apart_from` and `needs`; an operator's needs `--to`. A tenant has no such verb. Docs: `docs/WORKLOADS.md`, `docs/FEATURES.md`,
+  `docs/TENANTS.md`, `docs/QUICKREF.md`, `docs/REGISTRY-KEYS.md`.
+- **Changed** `HPS::Placement::assign` takes `verb` (the word its events open with) and `operator` (a refusal that carries the detail of each
+  host); `define` passes neither and is unchanged.
+
+## The set verbs hold the define lock (2026-11-30)
+
+- **Fixed** `hps-workload set-class`, `set --tenant` and `set` of the network, per-VM and per-disk fields wrote a stored definition without the
+  define lock, so one could interleave with a `define`, another `set` or `hps-segment remove`. They now hold it from the read of the
+  definition to the write, as `define` does; a caller that holds it passes `lock =>` and it is not taken twice, and a dry run takes none.
+  This closes the gap noted under "Every define holds the define lock". Test: `t/380-set-lock.t`.
+
 ## The ips-admin profile under the executor (2026-11-30)
 
 - **Changed** the `ips-admin` profile of the boot server's agent lists `CAP_CHOWN`, `CAP_FOWNER` and `CAP_FSETID`, and bring-up puts root in

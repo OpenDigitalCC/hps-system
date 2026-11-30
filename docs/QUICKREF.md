@@ -151,7 +151,7 @@ Held hosts and their assignment.
 `hps-onboard label-add <mac> LABEL`, `label-remove <mac> LABEL`, `labels [<mac>] [--json]`
 : The labels of a host (`name` or `name=value`), which a tenant's workload may ask for in `needs` when its allocation lists them. `label-add` sets
   one (any label, one the audit gives too); `label-remove` takes back one the operator set and refuses (exit 3) one that only the audit gives, which
-  every audit derives again; `labels` lists a host's labels marked `audit` or `set`, or every host's. A label is checked at define only: a change
+  every audit derives again; `labels` lists a host's labels marked `audit` or `set`, or every host's. A label is checked at define and by `hps-workload move`: a change
   moves and stops nothing (`docs/TENANTS.md` "Labels").
 
 `hps-onboard forget <mac> [--dry-run] [--force]`
@@ -505,6 +505,18 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   2 customer-facing, 3 ordinary (the default), 4 batch and test. A definition
   may carry it as the top-level key `class`. No guest is touched.
 
+`hps-workload move <name> [--to <host>] [--dry-run] [--json]`
+: Moves a STOPPED workload whose disks are all on storage hosts to another
+  compute host; the next `start` runs it there. Refused (exit 3, nothing
+  changed) unless the old host answers and confirms that its guests are shut
+  off and hold none of their disks: a host that does not answer is the fenced
+  case, which this verb does not handle, and there is no force. Each export
+  is replaced by one for the new host's initiator alone (the guest must be
+  stopped for that). Without `--to` a tenant's workload is placed among the
+  allocation's hosts, the current one left out; an operator's needs `--to`.
+  A move that stopped part way marks the record (`move_pending`): `start`
+  refuses until `move` is run again, to the same host or `--to` the old one.
+
 `hps-workload drain <host> [--include-nodes] [--dry-run] [--json]`
 : Empties a compute host before a planned reboot. Marks it not placeable (host
   key `drain`; `create`, `start` and `resume` refuse it), then handles each
@@ -837,6 +849,11 @@ Tool-specific codes:
 `hps-workload undrain`
 : 0 – done, or the host was not drained; 5 – some guests not brought back,
   kept in the record.
+
+`hps-workload move`
+: 0 – moved (or the plan, with `--dry-run`); 3 – refused, nothing changed (also an
+  old host that does not answer); 1 – a step failed part way, the message says in
+  what state the workload is.
 
 `hps-log attention`
 : 0 – nothing needs attention; 10 – attention; 11 – the events could not be read
