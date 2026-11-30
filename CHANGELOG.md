@@ -12,6 +12,12 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The self-check says whether the executor is in use (2026-11-30)
+
+- **Added** `hps-ips-check` has a line `ctrl-exec executor`: not in this image; in use, with the capabilities and groups the check itself ran
+  with (through the operator API those are the `ips-admin` profile's); or a FAIL when `agent.conf` names an executor socket that is not
+  there. Nothing else showed which of the two an operator run was under.
+
 ## The ips-admin profile under the executor (2026-11-30)
 
 - **Changed** the `ips-admin` profile of the boot server's agent lists `CAP_CHOWN`, `CAP_FOWNER` and `CAP_FSETID`, and bring-up puts root in

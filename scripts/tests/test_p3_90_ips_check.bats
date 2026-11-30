@@ -330,6 +330,26 @@ EOF
   [[ "$output" == *"FAIL ctrl-exec api socket: "*"configured nosuchgroup"* ]]
 }
 
+@test "ctrl-exec executor: not in the image, in use (with this check's capabilities and groups), and a named socket that is missing" {
+  mkdir -p "$TEST_DIR/agent-etc"
+  export CTRL_EXEC_IPS_AGENT_ETC="$TEST_DIR/agent-etc"
+  printf 'port = 7446\n\n[profile ips-admin]\nrun_as = root\n' > "$TEST_DIR/agent-etc/agent.conf"
+  run "$ROOT/bin/hps-ips-check"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"PASS ctrl-exec executor: not in this image: the ips-admin profile is declared, not applied"* ]]
+
+  printf 'port = 7446\nexecutor_socket = %s\n' "$TEST_DIR/exec.sock" > "$TEST_DIR/agent-etc/agent.conf"
+  run "$ROOT/bin/hps-ips-check"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL ctrl-exec executor: agent.conf names $TEST_DIR/exec.sock and it is not a socket"* ]]
+
+  perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die $!' "$TEST_DIR/exec.sock"
+  printf 'Name:\tx\nCapEff:\t0000000000000019\n' > "$TEST_DIR/status"
+  HPS_PROC_SELF_STATUS="$TEST_DIR/status" run "$ROOT/bin/hps-ips-check"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"PASS ctrl-exec executor: in use ($TEST_DIR/exec.sock); this check ran with capabilities 0000000000000019 and groups "* ]]
+}
+
 @test "ctrl-exec: a failing health call is a FAIL with its message" {
   FAKE_HEALTH_FAIL=1 run "$ROOT/bin/hps-ips-check"
   [ "$status" -eq 1 ]

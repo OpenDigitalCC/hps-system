@@ -447,6 +447,32 @@ check_ctrl_exec() {
   else
     record FAIL "ctrl-exec api health" "health over ${API_SOCKET} failed: $(head -n 1 <<< "$out")"
   fi
+
+  check_executor
+}
+
+# The executor: is the ips-admin profile applied, and with what. agent.conf names the socket
+# when bring-up found the executor binary; the socket must then exist, or every operator run
+# fails. The capabilities and groups are this check's own (/proc/self/status, id): through the
+# operator API under the executor they are the profile's, anywhere else the caller's.
+check_executor() {
+  local conf="${CTRL_EXEC_IPS_AGENT_ETC:-/etc/ctrl-exec-agent}/agent.conf" sock caps groups
+  if [[ ! -r "$conf" ]]; then
+    record PASS "ctrl-exec executor" "no agent configuration at ${conf}: nothing to check"
+    return 0
+  fi
+  sock="$(sed -n 's/^executor_socket[[:space:]]*=[[:space:]]*//p' "$conf" | head -n 1)"
+  if [[ -z "$sock" ]]; then
+    record PASS "ctrl-exec executor" "not in this image: the ips-admin profile is declared, not applied"
+    return 0
+  fi
+  caps="$(sed -n 's/^CapEff:[[:space:]]*//p' "${HPS_PROC_SELF_STATUS:-/proc/self/status}" 2> /dev/null | head -n 1)"
+  groups="$(id -Gn 2> /dev/null | tr ' ' ',')"
+  if [[ -S "$sock" ]]; then
+    record PASS "ctrl-exec executor" "in use (${sock}); this check ran with capabilities ${caps:-?} and groups ${groups:-?}"
+  else
+    record FAIL "ctrl-exec executor" "agent.conf names ${sock} and it is not a socket: operator runs cannot be executed"
+  fi
 }
 
 #===============================================================================
