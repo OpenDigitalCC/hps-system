@@ -17,9 +17,9 @@
 # reserve"). An absent, empty or unreadable key, or a value out of range, takes
 # the default (logged): the reserve is always on.
 #   host_reserve_cpus     logical CPUs kept for the host: the first N online
-#                         CPUs. Default: 1, or 2 on a host with 16 or more.
+#                         CPUs. Default: 1, or 2 on a host with 16 or more; 2 on a base (BASE).
 #                         0: none kept. At least one CPU is always left to guests.
-#   host_reserve_mem_mib  MiB kept for the host. Default: 10% of RAM, at least 2048.
+#   host_reserve_mem_mib  MiB kept for the host. Default: 10% of RAM, at least 2048; 8192 on a base (BASE).
 #   zfs_arc_max_pct       the ZFS ARC cap, percent of RAM, at least 1024 MiB.
 #                         Default 25. Storage hosts (role SCH) only.
 #   storage_min_free_pct  vm.min_free_kbytes as a percent of RAM (0-10), at least
@@ -48,8 +48,11 @@
 #                       at least 512 MiB (a warning when the floor is used)
 #        MemoryHigh is not set: the nodes have no swap, so throttling the
 #        guests' anonymous memory would only stall them; MemoryMax is the line.
+#   BASE the same machine.slice limits as TCH (the base runs the cluster's own machines): the host keeps 2 CPUs and 8 GiB by
+#        default (the plan of the lab rebuild), everything else goes to its machines. No ZFS ARC cap and no min_free change: the
+#        base holds no pool (those are for SCH). The two cluster keys above, when set, apply to a base as to any host.
 # Then $HPS_RUN_DIR/host-reserve records the values (key=value, read by
-# host-resources). No role SCH or TCH: nothing to set, only the record.
+# host-resources). No role SCH, TCH or BASE: nothing to set, only the record.
 #
 # Last line on success: HOST-RESERVE roles=<r> roles_from=<registry|image|none>
 #   cpus=<n> host_cpus=<list|none> guest_cpus=<list|-> mem_total_mib=<n>
@@ -252,6 +255,8 @@ main() {
   if [[ -z "$reserve_cpus" ]]; then
     reserve_cpus=1
     ((n >= 16)) && reserve_cpus=2
+    # the base keeps two threads for itself (the lab rebuild's plan); a machine with fewer is held by the guard below
+    ! has_role BASE || reserve_cpus=2
   fi
   if ((reserve_cpus >= n)); then
     log "host_reserve_cpus $reserve_cpus leaves no CPU of $n to guests: $((n - 1)) kept"
@@ -267,6 +272,8 @@ main() {
   if [[ -z "$reserve_mem" ]]; then
     reserve_mem=$((total / 10))
     ((reserve_mem >= 2048)) || reserve_mem=2048
+    # the base keeps 8 GiB for itself, whatever its size: the boot server's work and the host's own, not a tenth of 250 GiB
+    ! has_role BASE || reserve_mem=8192
   fi
 
   if has_role SCH; then
@@ -295,7 +302,7 @@ main() {
     budget=$GUEST_MEM_FLOOR
   fi
 
-  if has_role TCH; then
+  if has_role TCH || has_role BASE; then
     run systemctl set-property --runtime machine.slice "AllowedCPUs=$guest_list" \
       "CPUWeight=$GUEST_CPU_WEIGHT" "IOWeight=$GUEST_IO_WEIGHT" "MemoryMax=${budget}M"
   else

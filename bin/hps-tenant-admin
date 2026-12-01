@@ -176,6 +176,12 @@ sub main {
                 die HPS::Keysafe::Error->new('refused', "host '$h' is not a host in the registry") unless defined $mac;
                 die HPS::Keysafe::Error->new('refused', "the compute hosts '$h' and another are the same host") if $compute_mac{$mac}++;
             }
+            # A base host runs only the cluster's own machines and holds no pool: no tenant's machine or disk goes there.
+            for my $h (HPS::Allocation::hosts($a), @{ $a->{disk_hosts} // [] }) {
+                my $mac = eval { $wl->_mac($h) } // next;
+                die HPS::Keysafe::Error->new('refused', "host '$h' is a base host (TYPE BASE): it runs only the machines of the cluster itself and holds no pool, so no tenant's machine or disk goes there")
+                    if HPS::Placement::is_base_host($reg, $mac);
+            }
             if (defined $a->{disk_hosts}) {
                 # The rules define applies to an operator's disk of those legs, and every host registered with a pool.
                 my $why = HPS::Workload::Tenant::check_placement($wl, $a);

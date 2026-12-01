@@ -33,6 +33,17 @@ capabilities and removals are called out explicitly.
   already on it). `docs/IPXE.md` "Drives behind a controller that the OS does not see". Tests: `t/418-hidden-drives.t`,
   `scripts/tests/test_p3_418_hidden_drives_node.bats`, `scripts/tests/test_p3_419_hidden_drives_intake.bats`.
 
+## The base as a kind of host (2026-12-01)
+
+- **Added** the role word `BASE` for the registry `TYPE` (`hps-onboard assign --type BASE`, alone: no other word may go with it): the
+  machine that runs the machines of a cluster that lives on one physical host. The node bundle gives it the compute role (`lib/starter/<os>.roles`
+  `BASE` line, libvirt, AppArmor, md and iSCSI tools, bridges, shutdown order, the `vms` check) and nothing of the storage role. It holds no pool
+  (`hps-storage create` refuses it). `is_compute_host` stays false; placement, `move --to`, drain's choice and `hps-tenant-admin set --host`
+  or `--disk-host` leave it out with the reason; `define` refuses a machine on it that does not boot from the network; `hps-workload
+  capacity` lists it apart (`base` in `--json`). `host-reserve-apply` keeps 2 CPUs and 8192 MiB for a base by default and applies the
+  compute limits to `machine.slice`; no ARC cap. `docs/WORKLOADS.md` "The base". Tests: `t/431-base-host.t`,
+  `scripts/tests/test_p3_251_host_reserve.bats`, `scripts/tests/test_p3_266_node_role.bats`.
+
 ## A disk that is a whole disk of the host, and a machine with no disk (2026-12-01)
 
 - **Added** `"host_disk": "<name under /dev/disk/by-id/>"` for a disk of a machine definition (an operator's definition only; a tenant's

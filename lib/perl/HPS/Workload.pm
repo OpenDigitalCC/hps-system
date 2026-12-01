@@ -921,6 +921,7 @@ sub _held_at_define ($self, $name, $def, $text, %a) {
     my @notes = eval {
         (HPS::Capacity::guard_define($self, $name, $new, as_tenant => $a{as_tenant}),
          HPS::Capacity::check_room($self, $name, $new, strict => $strict),
+         HPS::Placement::check_base($self, $name, $new),
          HPS::Capacity::check_host_disks($self, $name, $new),
          ($def->{apart_from} ? HPS::Placement::check_apart($self, $name, $new, $def->{apart_from}, strict => $strict) : ()),
          ($def->{needs} ? HPS::Placement::check_needs($self, $name, $new, $def->{needs}, strict => $strict) : ()));
@@ -1402,6 +1403,8 @@ sub _steps_create ($self, $def, %a) {
     _fail('refused', "workload '$name' is already created (state $rec->{state}); nothing to resume")
         if $rec && $rec->{state} ne 'creating';
     my $layout = $self->layout;
+    # The definition may be older than the host's role: a base host takes only nodes and infrastructure (HPS::Placement::check_base).
+    HPS::Placement::check_base($self, $name, { vms => [ map { +{ name => $_->{name}, host => $_->{compute}, boot => $_->{boot} } } @{ $def->{vms} } ] });
     $self->{notes} = [];
     my $first = !$rec;    # before $rec->{done} below autovivifies it
     my %rdone = map { $_ => 1 } @{ $rec->{done} // [] };

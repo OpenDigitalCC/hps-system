@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# role - what a storage (SCH) or compute (TCH) node needs beyond the agent
+# role - what a storage (SCH), compute (TCH) or base (BASE) node needs beyond the agent
 # (docs/BUNDLE.md "Storage and compute"). Sourced by init; nothing runs when it is
 # sourced. OS-neutral: the programs come from the role's packages, the services
 # are started through the adapter (svc_start, svc_mask, fw_open), and every
@@ -28,6 +28,14 @@ ROLE_FAILED=""
 # role_is <ROLE>: the node's registry TYPE (a comma list) names the role.
 role_is() {
   [[ ",${NODE_TYPE}," == *",$1,"* ]]
+}
+
+# role_runs_guests: the node defines and starts guests: a compute node (TCH), or the base (BASE), the machine that
+# runs the cluster's own machines. The base gets what a compute node gets (libvirt and QEMU, AppArmor, the md and iSCSI
+# tools, the guests' stop order, the monitor's vms check) and nothing of the storage role: no pool, no targets, no ZFS
+# services. hps-onboard keeps BASE alone in the host's TYPE, so no host is a base and a storage host at once.
+role_runs_guests() {
+  role_is TCH || role_is BASE
 }
 
 # role_try <what> <function> [args]: run a step in a subshell with -e on (a plain
@@ -248,7 +256,7 @@ role_monitor() {
   done
   plugs="check_cpu check_net check_diskio check_fs check_swap_use check_osvc_hb"
   role_is SCH && plugs="$plugs check_zpool check_zpool_io"
-  role_is TCH && plugs="$plugs check_vms"
+  role_runs_guests && plugs="$plugs check_vms"
   path_line="export PATH=$(role_path):\"\$PATH\""
   for p in $plugs; do
     [[ -f "$HERE/plugins/$p" ]] || { log "the bundle has no plugins/$p"; return 1; }
@@ -273,7 +281,7 @@ role_monitor() {
     if role_is SCH; then
       printf 'zpool = check_zpool\nzpool_io = check_zpool_io\nzpool_cap = check_zpool -m cap -w 80 -c 90\n'
     fi
-    if role_is TCH; then printf 'vms = check_vms\n'; fi
+    if role_runs_guests; then printf 'vms = check_vms\n'; fi
   } | write_if_changed "${HPS_ROOT}/etc/nagios-checks/checks.conf" 0644
 }
 
@@ -540,8 +548,8 @@ role_detect() {
 
 role_pre() {
   role_detect
-  if ! role_is SCH && ! role_is TCH; then
-    log "role: registry TYPE '${NODE_TYPE:-none}' is neither SCH nor TCH: no storage or compute services"
+  if ! role_is SCH && ! role_runs_guests; then
+    log "role: registry TYPE '${NODE_TYPE:-none}' is none of SCH, TCH or BASE: no storage or compute services"
     return 0
   fi
   log "role: $NODE_TYPE"
@@ -550,7 +558,7 @@ role_pre() {
   role_try "zfs mounts" role_zfs
   role_try "host reserve" role_reserve
   if role_is SCH; then role_try "storage services" role_storage; fi
-  if role_is TCH; then role_try "compute services" role_compute; fi
+  if role_runs_guests; then role_try "compute services" role_compute; fi
   role_try "bridges" role_bridges
   role_try "om3" role_osvc
   role_try "monitoring checks" role_monitor
@@ -558,7 +566,7 @@ role_pre() {
 }
 
 role_post() {
-  if role_is TCH; then role_try "iSCSI initiator" role_iscsi; fi
+  if role_runs_guests; then role_try "iSCSI initiator" role_iscsi; fi
   if [[ -n "$ROLE_FAILED" ]]; then
     log "role: failed steps: $ROLE_FAILED"
     return 1

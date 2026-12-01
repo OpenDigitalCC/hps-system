@@ -312,3 +312,37 @@ SHIM
   run bash "$ROOT/node-manager/nixos-26/scripts/host-resources"
   [[ "$output" == *"CGROUP machine.slice cpus=1 memory_max=4063232000 memory_current_mib=512"* ]]
 }
+
+# Rebuild R1, L3: the base (TYPE BASE) keeps 2 CPUs and 8 GiB for itself and gives everything else to its machines; no ARC cap, no min_free.
+@test "base: a 48-thread 250 GiB host keeps 2 CPUs and 8192 MiB, the rest to machine.slice, no ARC cap" {
+  echo "BASE" > "$HPS_ROLES_FILE"
+  mem 257708
+  echo "0-47" > "$HPS_CPU_ONLINE"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "HOST-RESERVE roles=BASE roles_from=image cpus=48 host_cpus=0-1 guest_cpus=2-47 mem_total_mib=257708 host_mem_mib=8192 arc_max_mib=- guest_mem_max_mib=249516" ]
+  [ "$(setprop)" = "systemctl set-property --runtime machine.slice AllowedCPUs=2-47 CPUWeight=50 IOWeight=50 MemoryMax=249516M" ]
+  [ ! -e "$HPS_MODPROBE_DIR/hps-zfs-arc.conf" ]
+  grep -qx 'min_free_mib=-' "$HPS_RUN_DIR/host-reserve"
+}
+
+@test "base: the cluster keys, when set, still decide; a host with fewer than 3 CPUs keeps one" {
+  echo "BASE" > "$HPS_ROLES_FILE"
+  key host_reserve_mem_mib 4096
+  key host_reserve_cpus 4
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  [[ "${lines[-1]}" == *"host_cpus=0-3"*"host_mem_mib=4096"* ]]
+  rm -f "$STATE/key.host_reserve_mem_mib" "$STATE/key.host_reserve_cpus"
+  echo "0-1" > "$HPS_CPU_ONLINE"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [[ "${lines[-1]}" == *"host_cpus=0 "*"guest_cpus=1 "* ]]
+}
+
+@test "base: a TCH host is as before (the base's defaults are for BASE only)" {
+  echo "TCH" > "$HPS_ROLES_FILE"
+  mem 257708
+  echo "0-47" > "$HPS_CPU_ONLINE"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [[ "${lines[-1]}" == *"host_mem_mib=25770"* ]]
+}

@@ -878,7 +878,7 @@ destroy) passes through to `HPS::Storage`: pools are named after the cluster.
 
 ## A whole disk of the host, and a machine with no disk
 
-Two shapes a machine of the cluster itself takes (the storage hosts and the compute hosts of a cluster whose hosts are machines of one physical host). Both are an operator's definition: a tenant's define takes `boot: disk` machines with `name` and `size` disks only, and refuses `host_disk`, a machine with no disk and one that boots from the network.
+Two shapes a machine of the cluster itself takes (the storage hosts and the compute hosts of a cluster that runs on one base, "The base" below). Both are an operator's definition: a tenant's define takes `boot: disk` machines with `name` and `size` disks only, and refuses `host_disk`, a machine with no disk and one that boots from the network.
 
 ### A disk that is a whole disk of the host
 
@@ -900,6 +900,23 @@ Whatever else follows from it: the machine is a storage provider (a `boot: netwo
 ### A machine with no disk
 
 A machine that boots from the network (`boot: network`) may have no disk: `disks` is absent or `[]`, and `compute_host` names the host. A `boot: disk` machine needs its image disk, and the message says that only a `boot: network` machine may have none. Where the code reached for a first disk it now handles none: `create` makes no image write, seed, zvol or mirror (the seed and the image write are for `boot: disk` machines, whose first disk is a volume); `start` and `stop` assemble and stop no mirror; `grow-disk` names the disk it was asked for and finds none; `status` has no mirror line; `capacity` and an allocation count its memory and vcpus and no disk; drain's node test reads the recorded `--boot network` and calls it a node (stopped cleanly, never suspended or moved); `move` finds no leg and no export to change and moves it; `destroy` has no zvol or leg to remove. It has nothing to mirror and nothing to export.
+
+## The base
+
+The base is the host that runs the machines of the cluster itself: a cluster whose storage hosts and compute hosts are machines of one physical host (the lab rebuild). Its registry `TYPE` is the role word `BASE`, which is the host's only word (`hps-onboard assign <mac> --type BASE --profile STARTER --os x86_64:nixos:26.05` works for the stock starter; `BASE,TCH` and every other list with `BASE` is refused).
+
+- **It runs machines.** The node bundle gives it what a compute host (`TCH`) gets: the same packages (`lib/starter/<os>.roles`, a `BASE` line equal to the `TCH` one), libvirt and QEMU with AppArmor, the md and iSCSI tools, the bridges, the guests' stop order at power-off (`hps-shutdown-storage`) and the monitor's `vms` check. Nothing of the storage role: no target, no ZFS services, no pool checks.
+- **It holds no pool and is never asked for one.** `hps-storage <base> create` is refused; no `storage_pool` is recorded. A guest on it has host disks or none.
+- **Nothing chooses it.** `HPS::Placement::is_compute_host` is false for it; `host_state` says it is a base host, so placement, `move --to` and drain's choice of a new host leave it out; `hps-tenant-admin set` refuses it as `--host` or `--disk-host`.
+- **Only the cluster's own machines.** `define` (and `create`, for a definition stored before the host had the role) refuses a machine whose compute host is a base unless it boots from the network (`"boot": "network"`: a node or infrastructure of the cluster; a machine that boots from a disk image has no MAC that can be a registered host before it exists, so it is refused). A tenant's machine never reaches it.
+- **Capacity lists it apart.** `hps-workload capacity` has a "Base hosts" section and a `base` list in `--json`, with what its machines commit and what it gives guests; its machines are not in the total of the compute hosts.
+- **Host reserve.** `host-reserve-apply` treats `BASE` as a compute role: the same `machine.slice` limits, with the host keeping 2 CPUs and 8192 MiB by default (the lab plan: 2 threads, 8 GiB; the rest to its machines). No ZFS cache cap and no `vm.min_free_kbytes` change apply, since it holds no pool. The cluster keys `host_reserve_cpus` and `host_reserve_mem_mib`, when set, apply to a base as to every host: they are cluster-wide, so a cluster that sets them for its compute hosts sets them for its base too.
+
+### The machines start with the base
+
+When a base has booted and paired, the pairing hook queues `workload-autostart <mac>` for it as for any host. A base has no `SCH` role, so no `storage-up` and no `net-up` is queued: the job names no job to wait for, and starts its machines with no storage host up (their disks are host disks or none). The order on a base is the definition's order key, `priority` (a storage host, a `boot: network` machine with a disk, is 1 by default and a compute host 3), storage before compute at one priority, then the workload name and the start order inside it; on any other host the order is as before (nodes and storage providers, network providers, then class 1 to 4). Each next machine is tried after the previous `vm-start` has returned, that is when libvirt says it runs, not when the guest has finished booting. A machine that fails to start does not stop the next from being tried: it opens one `guest-not-running` issue and the run ends with outcome `failed` (exit 1). A machine the operator stopped (`hps-workload stop`) is recorded `stopped` and is not started. `workload_autostart=off` and a drained host stop an autostart on a base as on any host.
+
+A clean stop of the machines before the base powers off is what any compute host has: `hps-shutdown-storage` (the node bundle's unit) stops its guests in the priority order recorded at `vm-start`, consumers before providers, before the host goes down, and leaves the records `running`, so the next boot starts them again. It has not been proved on a real base.
 
 ## Suspend and resume
 

@@ -347,7 +347,7 @@ It refuses, with exit 3 and nothing written, when
   the starter and repository for the OS release are not synced or do not verify
   (`hps-starter verify`);
   a word of its `TYPE` has no line in `lib/starter/<os>.roles` (a `DRH`, `CNH` or
-  `BLD` host gets the agent only, so it is not moved);
+  `BLD` host gets the agent only, so it is not moved; a `BASE` host, the machine that runs the cluster's own machines, has its own `BASE` line, the compute list);
   it has a recorded pool and the IPS keysafe holds no pool key for it (the key
   never leaves the IPS, so without it the pool could not be unlocked after the
   starter boot);

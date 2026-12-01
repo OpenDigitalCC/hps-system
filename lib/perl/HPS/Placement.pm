@@ -94,6 +94,7 @@ sub host_state ($wl, $host) {
     my $reg = $wl->{registry};
     return (0, 'not paired') unless $reg->host_exists($mac, 'ctrl_exec_paired_at');
     return (0, 'powered off on purpose') if $reg->host_exists($mac, 'powered_off_at');
+    return (0, "a base host (TYPE BASE): it runs only the machines of the cluster itself, never a tenant's") if is_base_host($reg, $mac);
     return (0, 'draining') if $reg->host_exists($mac, 'drain');
     return (1, $mac);
 }
@@ -107,7 +108,35 @@ sub is_compute_host ($reg, $mac) {
     my $type = $reg->host_get($mac, 'TYPE') // '';
     $type =~ s/\s+//g;
     return 0 unless $type =~ /\A[A-Z]+(?:,[A-Z]+)*\z/;
-    return (grep { $_ eq 'TCH' } split /,/, $type) ? 1 : 0;
+    my @w = split /,/, $type;
+    return 0 if grep { $_ eq 'BASE' } @w;    # a base host is never a compute host of the tenants (is_base_host)
+    return (grep { $_ eq 'TCH' } @w) ? 1 : 0;
+}
+
+# is_base_host($reg, $mac): true when the host's TYPE has the role word BASE: the machine that runs the cluster's own machines (docs/WORKLOADS.md
+# "The base"). It runs machines as a compute host does and holds no pool, but placement, drain's choice of a new host and a tenant's allocation
+# never take it, and only a machine that is a node or infrastructure may be defined on it (check_base). hps-onboard refuses BASE with any other
+# role word, so a host is a base host or not.
+sub is_base_host ($reg, $mac) {
+    return 0 unless $reg->host_exists($mac, 'TYPE');
+    my $type = $reg->host_get($mac, 'TYPE') // '';
+    $type =~ s/\s+//g;
+    return 0 unless $type =~ /\A[A-Z]+(?:,[A-Z]+)*\z/;
+    return (grep { $_ eq 'BASE' } split /,/, $type) ? 1 : 0;
+}
+
+# check_base($wl, $name, \%summary): a refusal (kind refused) when a VM of the definition has a base host as its compute host and is not a node or
+# infrastructure. At define what is known is the way it boots: a VM that boots from the network can be a host of the cluster; a VM that boots from a
+# disk image is refused, because none of its MACs can be a registered host before it has been created. Nothing returned otherwise.
+sub check_base ($wl, $name, $new) {
+    for my $vm (@{ $new->{vms} }) {
+        my $mac = eval { $wl->_mac($vm->{host}) } // next;
+        next unless is_base_host($wl->{registry}, $mac);
+        next if ($vm->{boot} // 'disk') eq 'network';
+        _fail('refused', "VM $vm->{name} has compute host $vm->{host}, a base host (TYPE BASE): it runs only machines that are nodes or infrastructure of the cluster "
+            . '(a machine that boots from the network, "boot": "network"), never a machine that boots from a disk image');
+    }
+    return;
 }
 
 # lacks_text(\@needs): the log's words for a host that does not meet them.

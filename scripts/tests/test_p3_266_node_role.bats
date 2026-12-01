@@ -253,7 +253,7 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
   : > "$CALLS"
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 0 ]
-  [[ "$output" == *"neither SCH nor TCH"* ]]
+  [[ "$output" == *"none of SCH, TCH or BASE"* ]]
   ! grep -q 'systemctl start libvirtd' "$CALLS"
   ! grep -q '^modprobe' "$CALLS"
 }
@@ -951,3 +951,51 @@ EOS
   [ "$status" -eq 1 ]
   [ ! -e "$TEST_DIR/init-result.json" ]
 }
+
+# Rebuild R1, L3: the base (TYPE BASE) runs the cluster's own machines.
+@test "base: TYPE BASE gets the compute services (libvirtd, the initiator after pairing, the md settings, the vms check) and nothing of the storage role" {
+  echo BASE > "$TEST_DIR/serve/type"
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"role: BASE"* ]]
+  ln() { grep -nE "$1" "$CALLS" | head -1 | cut -d: -f1; }
+  pair="$(ln '^hps-pair')"
+  for u in hps-log-journal libvirtd virtlogd hps-shutdown-storage; do
+    [ "$(ln "^systemctl start $u.service")" -lt "$pair" ] || { echo "$u not before pairing"; return 1; }
+  done
+  [ "$(ln '^systemctl start iscsid.service')" -gt "$pair" ]
+  grep -qx 'modprobe kvm_intel' "$CALLS"
+  [ "$(ln '^host-reserve-apply')" -lt "$pair" ]
+  [ "$(ln '^net-bridge-ensure')" -lt "$pair" ]
+  # no storage: no target directory, no portal, no ZFS or target modules, no pool checks
+  [ ! -e "$HPS_ROOT/etc/target" ]
+  ! grep -q 'dport 3260' "$CALLS"
+  ! grep -qx 'modprobe iscsi_target_mod' "$CALLS"
+  ! grep -qx 'modprobe zfs' "$CALLS"
+  c="$HPS_ROOT/etc/nagios-checks/checks.conf"
+  grep -qx 'vms = check_vms' "$c"
+  ! grep -q '^zpool' "$c"
+  [ ! -e "$HPS_RUN_DIR/nagios-plugins/check_zpool" ]
+  [ -e "$HPS_RUN_DIR/nagios-plugins/check_vms" ]
+}
+
+@test "base: a host that is none of SCH, TCH or BASE still gets nothing of either (the base is not a catch-all)" {
+  echo BSL > "$TEST_DIR/serve/type"
+  run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"none of SCH, TCH or BASE"* ]]
+  ! grep -q 'systemctl start libvirtd' "$CALLS"
+}
+
+@test "base: its packages are the compute list and none of the storage list, in the starter data of both OSes" {
+  for f in nixos alpine; do
+    tch=$(grep '^TCH:' "$ROOT/lib/starter/$f.roles" | sed 's/^TCH:[[:space:]]*//')
+    base=$(grep '^BASE:' "$ROOT/lib/starter/$f.roles" | sed 's/^BASE:[[:space:]]*//')
+    [ -n "$base" ]
+    [ "$tch" = "$base" ]
+    sch=$(grep '^SCH:' "$ROOT/lib/starter/$f.roles" | sed 's/^SCH:[[:space:]]*//')
+    [[ " $base " != *" targetcli-fb "* && " $base " != *" targetcli "* ]]
+    [ "$base" != "$sch" ]
+  done
+}
+

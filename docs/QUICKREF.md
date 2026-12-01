@@ -107,7 +107,7 @@ Held hosts and their assignment.
   list "Behind the controller, not presented to the OS" (`docs/IPXE.md`). `<host>` is a MAC (any format) or a registry host name, as for the label verbs (`show`, `set-key`, `unset-key`, `nets`, `repin`,
   `boot-mode`, `accept-move` and `forget` take one; `assign` and `reaudit` take the MAC of a held host). A name two hosts carry is refused.
 
-`hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL --profile NAME --os arch:name:version --pin PIN [--storage "note"] [--host-key NAME=VALUE ...]`
+`hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL,BASE --profile NAME --os arch:name:version --pin PIN [--storage "note"] [--host-key NAME=VALUE ...]`
 : Assigns a held host; when its audit lists drives behind the controller that the OS does not see, one
   line says so. `--host-key` sets an allowed host key before the first
   converged boot (`boot_bridge=br-NAME`, `boot_console=ttyS0` to `ttyS3`). A pin that exists

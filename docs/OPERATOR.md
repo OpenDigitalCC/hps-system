@@ -524,6 +524,9 @@ once, so a changed seed needs destroy, define `--replace` and create.
 
 A machine of the cluster itself may be given a whole disk of its compute host (`"disks": [{"name": "data", "host_disk": "<name under /dev/disk/by-id/>"}]`) or no disk at all when it boots from the network. HPS never writes to such a disk; the node refuses a disk that is mounted, held, in a pool or an md array, a partition, or already given to another machine, at create and before every start, naming why (`docs/WORKLOADS.md` "A whole disk of the host, and a machine with no disk"). `hps-workload status` shows it as `host disk <name>: <id>`, with whether the host still has it.
 
+
+The base is registered like any host, with the role word `BASE` alone (`hps-onboard assign <mac> --type BASE --profile STARTER --os x86_64:nixos:26.05`). It runs the machines of the cluster itself (those that boot from the network, with a whole disk of the host or none), holds no pool, and is never chosen for a tenant's machine: `hps-tenant-admin set` refuses it as `--host` or `--disk-host`, placement, move and drain leave it out, and `hps-workload capacity` lists it apart. After it boots and pairs its machines start without anyone there, storage hosts before compute hosts (`docs/WORKLOADS.md` "The base").
+
 ### Listing workloads, images and free guest memory
 
 `hps-workload list [--project P] [--json]`, `hps-workload images [--json]` and

@@ -36,7 +36,7 @@ Usage:
       <host> is a MAC (any format) or a registry host name (the whole name or its first label), as the label verbs take it; show, set-key,
       unset-key, nets, repin, boot-mode, accept-move and forget take one. A name no host has is refused (exit 4), and a name more than one host
       has is refused naming the hosts (exit 3). assign and reaudit take the MAC of a held host (it has no name yet). show also prints a hand-opened pairing window.
-  hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL --profile NAME \
+  hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL,BASE --profile NAME \
       --os arch:name:version (--pin PIN | no pin with --profile STARTER)
       [--storage "note"] [--host-key NAME=VALUE ...]
       --profile STARTER boots the stock starter of the OS release (hps-starter sync, docs/STARTER.md)

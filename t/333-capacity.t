@@ -194,7 +194,7 @@ sub probes {
     like($out, qr/^  sch-001\s+lab\s+102400\s+40960\s+61440$/m, 'text: the pool size from storage-pool-inspect, 100G');
     ($rc, $out, $err) = $cap->('--json');
     my $j = decode_json($out);
-    is_deeply([ sort keys %$j ], [qw(errors hosts ok pools tenants total)], 'json: the keys');
+    is_deeply([ sort keys %$j ], [qw(base errors hosts ok pools tenants total)], 'json: the keys (base: the hosts of TYPE BASE, listed apart)');
     ok($j->{ok}, 'json: ok');
     is_deeply([ sort keys %{ $j->{hosts}[0] } ], [qw(host id labels mem_mib ok vcpus workloads)], 'json: a host row');
     is_deeply([ sort keys %{ $j->{hosts}[0]{mem_mib} } ], [qw(committed limit remaining)], 'json: host memory');

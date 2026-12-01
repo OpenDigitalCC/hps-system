@@ -234,6 +234,15 @@ sub _create_disks ($self, $disks) {
 }
 
 # A pool goes on an assigned host only (not one still unassigned or HELD).
+# A base host (TYPE BASE) holds no pool and is never asked for one.
+sub _check_not_base ($self) {
+    my $type = $self->_get('TYPE') // '';
+    $type =~ s/\s+//g;
+    _fail('refused', "host $self->{mac} is a base host (TYPE BASE): it holds no pool and is never given one")
+        if grep { $_ eq 'BASE' } split /,/, $type;
+    return;
+}
+
 sub _check_assigned ($self) {
     my $state = $self->_get('STATE');
     _fail('refused', "host $self->{mac} is not assigned (STATE is '" . ($state // '') . "'); run hps-onboard assign first")
@@ -280,6 +289,7 @@ sub _steps_create ($self, %a) {
     my $pool = $self->pool(%a);
     $self->_check_cluster_name($pool);
     $self->_check_assigned;
+    $self->_check_not_base;
     my $disks = $self->_create_disks($a{disks});
     my $wipe = $a{wipe} // 0;
     _fail('usage', 'wipe must be 0 or 1') unless !ref $wipe && $wipe =~ /^[01]\z/;

@@ -373,6 +373,12 @@ sub check_host_disks ($wl, $name, $new) {
 
 #--- the report ----------------------------------------------------------------------
 
+# _is_base($wl, $mac): the host has the role BASE (HPS::Placement::is_base_host; loaded at run time, as Placement loads this module).
+sub _is_base ($wl, $mac) {
+    require HPS::Placement;
+    return HPS::Placement::is_base_host($wl->{registry}, $mac) ? 1 : 0;
+}
+
 sub _host_name ($wl, $mac) {
     my $reg = $wl->{registry};
     return $reg->host_exists($mac, 'HOSTNAME') ? $reg->host_get($mac, 'HOSTNAME') : $mac;
@@ -401,7 +407,7 @@ sub report ($wl) {
                 $h->{workloads}{ $d->{name} } = 1;
                 next;
             }
-            my $h = $host{$mac} //= { id => $mac, host => _host_name($wl, $mac), mem => 0, cpus => 0, workloads => {} };
+            my $h = $host{$mac} //= { id => $mac, host => _host_name($wl, $mac), mem => 0, cpus => 0, workloads => {}, base => _is_base($wl, $mac) };
             $h->{mem} += $vm->{mem_mib};
             $h->{cpus} += $vm->{vcpus};
             $h->{workloads}{ $d->{name} } = 1;
@@ -424,7 +430,7 @@ sub report ($wl) {
         }
     }
 
-    my (@hosts, @pools, %tot);
+    my (@hosts, @base, @pools, %tot);
     my $complete = 1;
     for my $k (sort { $host{$a}{host} cmp $host{$b}{host} } keys %host) {
         my $h = $host{$k};
@@ -450,6 +456,8 @@ sub report ($wl) {
             }
         }
         $complete = 0 unless $row->{ok};
+        # A base host runs the cluster's own machines: listed apart, with what its machines commit, and not in the total of the compute hosts.
+        if ($h->{base}) { push @base, $row; next }
         push @hosts, $row;
         $tot{mem} += $h->{mem};
         $tot{cpus} += $h->{cpus};
@@ -500,7 +508,7 @@ sub report ($wl) {
         }
         push @tenants, { tenant => $tn, allocation => $alloc, placement => ($alloc ? HPS::Allocation::placement($alloc) : undef), used => $u, exceeds => \@over };
     }
-    return { ok => (@errors ? 0 : 1), errors => \@errors, hosts => \@hosts, pools => \@pools, total => $total, tenants => \@tenants };
+    return { ok => (@errors ? 0 : 1), errors => \@errors, hosts => \@hosts, base => \@base, pools => \@pools, total => $total, tenants => \@tenants };
 }
 
 # placement_word(\%placement): the DISKS column: mirrored across the hosts, single-copy, NOT CHOSEN, or '-'.
@@ -528,8 +536,19 @@ sub render ($r) {
     push @h, [ 'TOTAL', '', _n($t->{mem_mib}{limit}), $t->{mem_mib}{committed}, _n($t->{mem_mib}{remaining}),
         _n($t->{vcpus}{guest_cpus}), $t->{vcpus}{committed}, _n($t->{vcpus}{ratio}), ($host_labels ? '' : ()) ] if @{ $r->{hosts} };
     $o .= _table(\@h);
-    $o .= "  no workload is defined\n" unless @{ $r->{hosts} };
+    $o .= "  no workload is defined\n" unless @{ $r->{hosts} } || @{ $r->{base} // [] };
+    $o .= "  no tenant's machine is on a compute host\n" if !@{ $r->{hosts} } && @{ $r->{base} // [] };
     $o .= "  the limits of the total are not given: a host could not be read\n" if @{ $r->{hosts} } && !$t->{complete};
+
+    if (@{ $r->{base} // [] }) {
+        $o .= "\nBase hosts (run the machines of the cluster itself, never a tenant's; guest memory in MiB; committed by their machines)\n";
+        my @b = ([ qw(HOST WORKLOADS MEM-LIMIT MEM-COMMITTED MEM-REMAINING GUEST-CPUS VCPUS-COMMITTED RATIO) ]);
+        for my $x (@{ $r->{base} }) {
+            push @b, [ $x->{host} . ($x->{ok} ? '' : ' (UNREADABLE)'), $x->{workloads}, _n($x->{mem_mib}{limit}), $x->{mem_mib}{committed}, _n($x->{mem_mib}{remaining}),
+                _n($x->{vcpus}{guest_cpus}), $x->{vcpus}{committed}, _n($x->{vcpus}{ratio}) ];
+        }
+        $o .= _table(\@b);
+    }
 
     $o .= "\nStorage pools (MiB; committed to workload disks, every leg counted)\n";
     my @p = ([ qw(HOST POOL SIZE COMMITTED REMAINING) ]);

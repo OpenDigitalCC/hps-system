@@ -28,7 +28,9 @@ package HPS::Onboard::Error {
 # CNH: container host (CS-3.11). BLD: image builder (docs/BUILDER.md). BSL: the bootstrap layer of a
 # disk host (docs/STATE.md), a machine HPS does not boot (registered by hand, hps-onboard add): the boot
 # server sends the copy of its state to a paired host of this type.
-my %TYPES = map { $_ => 1 } qw(SCH TCH DRH CNH BLD BSL);
+# BASE: the base, the machine that runs the cluster's own machines (docs/WORKLOADS.md "The base"): it runs guests as a compute host
+# does, holds no pool and takes no tenant's machine. It is the host's only role word.
+my %TYPES = map { $_ => 1 } qw(SCH TCH DRH CNH BLD BSL BASE);
 
 # Host keys an operator may set through hps-onboard (assign --host-key, set-key):
 # name => [value regex, what a value looks like, effect note].
@@ -304,9 +306,11 @@ sub _validate_args ($self, $a) {
     my @t = split /,/, $type, -1;
     my %seen;
     for my $t (@t) {
-        _fail('usage', "type '$type' must be a comma list of SCH, TCH, DRH, CNH, BLD, BSL")
+        _fail('usage', "type '$type' must be a comma list of SCH, TCH, DRH, CNH, BLD, BSL, BASE")
             unless $TYPES{$t} && !$seen{$t}++;
     }
+    _fail('usage', "type '$type': BASE is the base host and takes no other role (it runs the cluster's own machines and holds no pool)")
+        if @t > 1 && $seen{BASE};
     my $profile = $a->{profile};
     _fail('usage', "profile '" . ($profile // '') . "' must match ^[A-Z][A-Z0-9_]*\$")
         unless defined $profile && $profile =~ /^[A-Z][A-Z0-9_]*\z/;
