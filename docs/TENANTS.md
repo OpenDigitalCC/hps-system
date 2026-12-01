@@ -92,7 +92,7 @@ Containers
 | The remote legs of a mirrored disk | Built: `create` makes the zvol on each remote disk host and exports it to the compute host, `destroy` removes both; no operator step |
 | Segment verbs | Built: `hps-segment create|remove|list|show` for the operator, `hps-tenant <tenant> segment create|remove|list` for a tenant. HPS supplies the bare network; addresses, DHCP and every other network service on it are the tenant's |
 | Placement across hosts | Built: an allocation may name several compute hosts, and HPS chooses the host of each machine at the tenant's define (the host with the fewest of the tenant's machines, then the most free memory, then the name), keeping apart from the workloads the definition names in `apart_from`. The choice is made at define; only the operator moves a stopped machine afterwards, with `hps-workload move` ("Placement") |
-| Labels on hosts | Built: a host carries labels, derived from its audit (`gpu` from a display-class device of a GPU vendor) and set by the operator (`hps-onboard label-add`). An allocation lists the labels its tenant may ask for (`--label`), a definition names the labels it needs (`needs`), and placement picks only hosts that carry them ("Labels") |
+| Labels on hosts | Built: a host carries labels, derived from its audit (`gpu=<model>`, one for each model of display-class device of a GPU vendor) and set by the operator (`hps-onboard label-add`). An allocation lists the labels its tenant may ask for (`--label`), a definition names the labels it needs (`needs`), and placement picks only hosts that carry them ("Labels") |
 
 ## The owner label
 
@@ -628,29 +628,40 @@ The name is a letter then up to 31 of `a-z 0-9 -`; the value is 1 to 32 of `a-z 
 
 #### On a host
 
-A host has two sets of labels and carries their union.
+A host has two sets of labels and carries their union. An audit label is a fact the audit found (host key `labels_audit`, rewritten at each
+audit, not edited by a person); an operator label is a fact a person marked (host key `labels`, set with `hps-onboard label-add`). No verb removes an audit label.
 
 | Set | Host key | Written by |
 | --- | --- | --- |
 | From the audit | `labels_audit` | the audit path only: `hps-audit-labels`, run by the `node_audit` CGI when an audit is stored. An operator cannot reach it through the operator API |
 | From the operator | `labels` | `hps-onboard label-add` and `label-remove` |
 
-The audit gives a label only from what the stored audit already records; nothing new is probed on a node. Today one rule exists:
-`gpu`, from the PCI list the audit captured (`lspci -k -mm`): a device of class VGA compatible controller, 3D controller or
-display controller from NVIDIA or AMD/ATI. The video of a management controller (Matrox, ASPEED, the iLO's own) is of another vendor and
-gives nothing. An Intel display device is not decided on and gives nothing. The labels are derived again at every audit, so a card
-that was taken out is gone from `labels_audit` at the next audit. Another capability becomes an audit label by adding a rule to `HPS::Labels`
-over a fact the audit records.
+The audit gives a label only from what the stored audit already records; nothing new is probed on a node. Today one rule exists, `gpu`,
+from the PCI list the audit captured (`lspci -k -mm`). For every device of class VGA compatible controller, 3D controller or
+display controller from NVIDIA or AMD/ATI it gives one label `gpu=<model>`, never the bare `gpu`. The model is a short vendor word
+(`nvidia`, `amd`) and the device's marketing name: the last square-bracketed part of the device text when there is one, else the whole
+device text. It is lower-cased, every run of characters outside `a-z 0-9` becomes one `-`, leading and trailing `-` are removed, and the value
+is cut to 32 characters (no `-` left at the end of the cut). A device whose text gives no valid value gives no label. For example, vendor
+`NVIDIA Corporation` with device `GA100 [A100 PCIe 40GB]` gives `gpu=nvidia-a100-pcie-40gb`. Two devices of one model give the label once; two models
+give two labels. Integrated AMD graphics are named by model like any other, which is how they are told apart. The video of a management
+controller (Matrox, ASPEED, the iLO's own) is of another vendor and gives nothing. An Intel display device is not decided on and gives
+nothing. The labels are derived again at every audit, so a card that was taken out is gone from `labels_audit` at the next audit.
+A host audited before the audit named the model keeps the bare `gpu` in `labels_audit` until its next audit, or until `bin/hps-audit-labels <mac>`
+is run for it: that tool rewrites the key to the form the rules give now. A need of the bare `gpu` is still met by any `gpu=<model>`, so a
+tenant that wants any GPU asks for `gpu` and one that wants a particular one asks for `gpu=<model>`. Another capability becomes an audit label by
+adding a rule to `HPS::Labels` over a fact the audit records; a rule returns a list of labels.
 
 ```
-hps-onboard label-add <mac> LABEL
-hps-onboard label-remove <mac> LABEL
-hps-onboard labels [<mac>] [--json]
+hps-onboard label-add <host> LABEL
+hps-onboard label-remove <host> LABEL
+hps-onboard labels [<host>] [--json]
 ```
 
-`label-add` takes any label, one the audit gives too. `label-remove` takes back a label the operator set; a label that only the audit gives is
-refused (exit 3), because the next audit derives it again. `labels <mac>` lists the host's labels and marks each `audit`, `set` or both; without
-a MAC it lists every host. `show` prints the labels too. Each change is an event line that names the acting user.
+`<host>` is a MAC in any format or a registry host name (the whole `HOSTNAME` or its first label), resolved as `hps-node` resolves a host. A name
+that no host has is refused (exit 4) with the name in the message, and so is a name that more than one host has (exit 3). `label-add` takes any
+label, one the audit gives too. `label-remove` takes back a label the operator set; a label that only the audit gives is
+refused (exit 3), because the next audit derives it again. `labels <host>` lists the host's labels and marks each `audit`, `set` or both; without
+a host it lists every host. `show` prints the labels too. Each change is an event line that names the acting user.
 
 #### In an allocation
 
@@ -668,9 +679,10 @@ A definition may carry `needs`, a non-empty list of labels without duplicates: e
 The key is on the tenant allow list, is kept in the stored definition and `show-definition` shows it.
 
 - A need `name` is met by a host label `name` or by any `name=value`. A need `name=value` is met by exactly that label.
-- At tenant define each need must be met by the allocation's labels by the same rule, otherwise the define is refused
-  (`label <l> is not in the allocation`, exit 3) and nothing is stored. An allocation that lists `gpu` lets the tenant ask for `gpu` and not for `gpu=a100`;
-  one that lists `gpu=a100` lets it ask for `gpu` or `gpu=a100`.
+- At tenant define each need must be permitted by the allocation's labels, otherwise the define is refused
+  (`label <l> is not in the allocation`, exit 3) and nothing is stored. The allocation is read by its own rule: a bare `name` in the allocation stands for
+  every value, so an allocation that lists `gpu` permits the need `gpu` and every `gpu=<value>`, `gpu=nvidia-a100-pcie-40gb` included; one that lists
+  `gpu=nvidia-a100-pcie-40gb` permits exactly that and does not permit the bare `gpu`. `hps-tenant <tenant> labels` prints what the allocation lists, as stored.
 - Placement keeps only the hosts that carry every need, then orders them as before ("The choice"). This holds with one host in the allocation too:
   with `needs`, that host must carry them. With no `needs` nothing is looked at and the outcome is as it was.
 - A host that carries no label counts as having none: a need is never met by a host the registry does not describe.

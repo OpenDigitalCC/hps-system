@@ -3,7 +3,8 @@
 # docs/TENANTS.md "Labels"). Run by the node_audit CGI (host_audit_intake) after it stores an audit, as it runs
 # hps-bmc select. It is the one writer of the host key labels_audit and it is not an ips-admin script: an operator
 # cannot reach it through the API, and sets labels with hps-onboard label-add. Nothing is probed: the labels come
-# from the stored audit alone.
+# from the stored audit alone. A host audited before the audit named the GPU model holds the bare `gpu` in labels_audit
+# until its next audit or until this tool is run for it: it rewrites the whole key to what the rules give now.
 use strict;
 use warnings;
 use FindBin qw($RealBin);

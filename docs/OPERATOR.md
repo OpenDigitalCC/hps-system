@@ -379,11 +379,11 @@ back to the default of that key. A key the host does not have is reported as not
 `--dry-run` prints what would be removed and writes nothing; the node needs a reboot, as
 after `set-key`.
 
-`hps-onboard label-add <mac> LABEL`, `label-remove <mac> LABEL` and `labels [<mac>] [--json]` give a host labels, each `name` or `name=value`
+`hps-onboard label-add <host> LABEL`, `label-remove <host> LABEL` and `labels [<host>] [--json]` (a MAC or a registry host name such as `tch-001`; an unknown name or one that more than one host has is refused) give a host labels, each `name` or `name=value`
 (for example `gpu`, `nvme`, `location=rack-a`), and list them. A host's labels are two sets: those the operator set (host key `labels`) and those
-the audit derived (host key `labels_audit`; today `gpu`, from a display-class device of a GPU vendor in the PCI list the audit recorded, and nothing
-else is probed). The operator may add any label; a label that only the audit gives cannot be removed here (exit 3), because every audit derives it again.
-A tenant's allocation lists the labels it may ask for and its definitions name the ones they need (`docs/TENANTS.md` "Labels"). A change of a label
+the audit derived (host key `labels_audit`; today `gpu=<model>`, one for each model of display-class device of a GPU vendor in the PCI list the audit recorded, for example
+`gpu=nvidia-a100-pcie-40gb`, and nothing else is probed; a host audited before keeps the bare `gpu` until its next audit or until `bin/hps-audit-labels <mac>` is run for it). The operator may add any label; a label that only the audit gives cannot be removed here (exit 3), because every audit derives it again.
+A tenant's allocation lists the labels it may ask for (a bare `name` there stands for every value of it) and its definitions name the ones they need (`docs/TENANTS.md` "Labels"). A change of a label
 takes effect at the next define: it moves and stops nothing that is defined.
 
 ```

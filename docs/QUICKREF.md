@@ -148,8 +148,8 @@ Held hosts and their assignment.
 : Shows the networks attached to the host. With `--attach` the list is
   replaced; `--attach ''` clears it.
 
-`hps-onboard label-add <mac> LABEL`, `label-remove <mac> LABEL`, `labels [<mac>] [--json]`
-: The labels of a host (`name` or `name=value`), which a tenant's workload may ask for in `needs` when its allocation lists them. `label-add` sets
+`hps-onboard label-add <host> LABEL`, `label-remove <host> LABEL`, `labels [<host>] [--json]`
+: The labels of a host (`name` or `name=value`; `<host>` is a MAC or a registry host name), which a tenant's workload may ask for in `needs` when its allocation permits them (a listed bare `name` covers every value, a listed `name=value` only that). The audit gives `gpu=<model>` for each GPU model, never the bare `gpu`. `label-add` sets
   one (any label, one the audit gives too); `label-remove` takes back one the operator set and refuses (exit 3) one that only the audit gives, which
   every audit derives again; `labels` lists a host's labels marked `audit` or `set`, or every host's. A label is checked at define and by `hps-workload move`: a change
   moves and stops nothing (`docs/TENANTS.md` "Labels").

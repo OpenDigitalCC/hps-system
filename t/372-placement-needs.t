@@ -123,11 +123,16 @@ my @BIG = (mem_mib => 40000, vcpus => 40, disk_gib => 1000, workloads => 30);
     $e = $try->('gpu', 'nvme');
     is(msg($e), 'label nvme is not in the allocation', 'the first need that is not listed is named');
     $e = $try->('gpu=a100');
-    is(msg($e), 'label gpu=a100 is not in the allocation', 'the allocation lists gpu, not gpu=a100: name=value needs that exact label');
+    unlike(msg($e) // '', qr/is not in the allocation/, 'the allocation lists gpu: a bare name covers every value, so gpu=a100 is permitted (the hosts then lack it)');
+    is(msg($e), 'no machine with gpu=a100 has room now; the HPS operator has the detail', 'and placement refuses it: the hosts carry gpu, not gpu=a100');
     $e = $try->('location=rack-b');
     is(msg($e), 'label location=rack-b is not in the allocation', 'another place');
     $e = $try->('zone');
-    is($e, undef, 'the allocation lists zone=1: the need zone is met by it');
+    is(msg($e), 'label zone is not in the allocation', 'the allocation lists zone=1: that permits exactly zone=1, not the bare zone (changed 2026-12-01)');
+    $e = $try->('zone=2');
+    is(msg($e), 'label zone=2 is not in the allocation', 'zone=1 does not permit zone=2');
+    $e = $try->('zone=1');
+    is($e, undef, 'zone=1 permits zone=1');
     $e = $try->('gpu', 'location=rack-a', 'zone=1');
     is($e, undef, 'every need listed: accepted');
     ok(!stored($wl, 'w'), 'cleaned up');
@@ -145,6 +150,30 @@ my @BIG = (mem_mib => 40000, vcpus => 40, disk_gib => 1000, workloads => 30);
     TenantFixture::alloc($f, 'other', hosts => [ 'ca', 'cb' ], @BIG, @DISK, labels => ['nvme']);
     $e = err_of(sub { define($wl, 'bare', 'w', needing('w', 'nvme')) });
     is(msg($e), 'label nvme is not in the allocation', 'what another tenant may ask for is no use to this one');
+}
+
+#--- a bare name in the allocation covers every value (2026-12-01)
+{
+    my ($f, $wl) = fresh();
+    TenantFixture::alloc($f, 'acme', hosts => [ 'ca', 'cb' ], @BIG, @DISK, labels => [ 'gpu', 'location=rack-a' ]);
+    audit_label($f, 'ca', 'gpu=nvidia-a100-pcie-40gb');
+    audit_label($f, 'cb', 'gpu=amd-radeon-graphics');
+    label($f, 'ca', 'location=rack-a');
+    label($f, 'cb', 'location=rack-b');
+    my $d = define($wl, 'acme', 'w1', needing('w1', 'gpu=amd-radeon-graphics'));
+    is(host_of($d), 'cb', 'the allocation lists gpu: a particular model is permitted, and placement finds the host that has it');
+    $d = define($wl, 'acme', 'w2', needing('w2', 'gpu'));
+    ok(host_of($d), 'the bare gpu is permitted and met by any model');
+    unlink $wl->definition_path($_) for qw(w1 w2);
+    my $e = err_of(sub { define($wl, 'acme', 'w3', needing('w3', 'location')) });
+    is(msg($e), 'label location is not in the allocation', 'the allocation lists location=rack-a: the bare location is refused');
+    $e = err_of(sub { define($wl, 'acme', 'w3', needing('w3', 'location=rack-b')) });
+    is(msg($e), 'label location=rack-b is not in the allocation', 'and another value of it');
+    $d = define($wl, 'acme', 'w4', needing('w4', 'location=rack-a'));
+    is(host_of($d), 'ca', 'exactly the listed name=value is permitted');
+    unlink $wl->definition_path('w4');
+    $e = err_of(sub { define($wl, 'acme', 'w5', needing('w5', 'gpu=nvidia-h100-pcie')) });
+    is(msg($e), 'no machine with gpu=nvidia-h100-pcie has room now; the HPS operator has the detail', 'a permitted model no host carries: placement refuses, naming no host');
 }
 
 #--- several hosts: only the hosts that carry every need

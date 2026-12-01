@@ -479,11 +479,11 @@ running guest is not built. See [Several compute hosts](TENANTS.md#several-compu
 
 ### Labels on hosts
 
-Status: partial. A host carries labels, `name` or `name=value`: some the audit derives from facts it already records (`gpu`, from a
+Status: partial. A host carries labels, `name` or `name=value`: some the audit derives from facts it already records (`gpu=<model>`, one for each model of
 display-class device of a GPU vendor in the PCI list) and some the operator sets (`hps-onboard label-add`, for a capability or a
 place such as `location=rack-a`). A tenant's allocation lists the labels it may ask for (`hps-tenant-admin set --label`), a
 definition names the labels it needs (`needs`), and placement picks only hosts that carry them. A label is checked at define and by `hps-workload move`; changing
-one later moves and stops nothing. Passing a device into a machine is not built, and the audit derives `gpu` only. See
+one later moves and stops nothing. Passing a device into a machine is not built, and the audit derives `gpu=<model>` only. See
 [Labels](TENANTS.md#labels).
 
 ### Quotas

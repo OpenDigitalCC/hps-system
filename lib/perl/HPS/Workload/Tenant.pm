@@ -17,7 +17,7 @@ package HPS::Workload::Tenant;
 # VM level; legs, mbps_max, iops_max and mbps_max_derived on a disk.
 # apart_from is a list of the tenant's own workload names (HPS::Placement): no VM of this workload goes on a host
 # that carries a VM of one of them. The host of each VM is HPS's choice among the allocation's hosts, never the tenant's.
-# needs is a non-empty list of labels (HPS::Labels), each of which the allocation lists (it may ask for it); HPS::Placement then
+# needs is a non-empty list of labels (HPS::Labels), each of which the allocation permits (HPS::Labels::permits: a listed `name` covers every `name=value`); HPS::Placement then
 # keeps only the hosts that carry every one, also with one host in the allocation.
 use strict;
 use warnings;
@@ -92,7 +92,7 @@ sub prepare ($wl, $tenant, $name, $text, %o) {
     _refuse("the allocation of tenant $tenant names no compute host: the HPS operator sets one") unless @hosts;
     if ($needs) {
         my @allowed = HPS::Allocation::labels($alloc);
-        for my $l (@$needs) { _refuse("label $l is not in the allocation") unless HPS::Labels::matches($l, \@allowed) }
+        for my $l (@$needs) { _refuse("label $l is not in the allocation") unless HPS::Labels::permits($l, \@allowed) }
     }
     my $mode = HPS::Allocation::placement($alloc)->{mode};
     _refuse("the allocation of tenant $tenant does not say where the disks go: the HPS operator sets two disk hosts (mirrored) or one disk host with single copy on it")

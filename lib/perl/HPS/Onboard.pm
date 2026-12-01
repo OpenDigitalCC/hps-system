@@ -188,12 +188,28 @@ sub nets ($self, $mac) {
 # and what the operator set (host key labels). The operator verbs touch the second set; a label that comes from the
 # audit is not removed here (a new audit re-derives it), but the operator may add any label.
 
-sub _label_host ($self, $mac) {
+# The host of a label verb: a MAC in any format, else a registry host name (the whole HOSTNAME or its first label), the
+# way hps-node resolves a host. An unknown name is refused (not found) with the name; a name that more than one host
+# carries is refused, naming the hosts.
+sub _label_host ($self, $host) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
-    _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
-    return $m;
+    _fail('usage', 'a host (MAC or host name) is required') unless defined $host && length $host;
+    my $m = eval { $reg->resolve_mac($host) };
+    if (defined $m) {
+        _fail('notfound', "No such host: $host") unless $reg->host_exists($m);
+        return $m;
+    }
+    my @hit;
+    for my $k (sort $reg->host_list_all) {
+        my $name = $reg->host_exists($k, 'HOSTNAME') ? $reg->host_get($k, 'HOSTNAME') : undef;
+        next unless defined $name;
+        (my $first = $name) =~ s/\..*//s;
+        push @hit, $k if $name eq $host || $first eq $host;
+    }
+    my $shown = $host =~ s/[^A-Za-z0-9._:=-]/?/gr;
+    _fail('notfound', "No host in the registry matches: $shown") unless @hit;
+    _fail('refused', "The host name $shown matches more than one host (" . join(', ', @hit) . '); use the MAC of the one meant') if @hit > 1;
+    return $hit[0];
 }
 
 sub _check_label ($self, $label) {
@@ -211,7 +227,7 @@ sub _label_event ($self, $m, $text) {
     return;
 }
 
-# host_labels($mac): {mac, audit => [labels], operator => [labels], labels => [the union]}.
+# host_labels($host): a MAC or a host name; {mac, audit => [labels], operator => [labels], labels => [the union]}.
 sub host_labels ($self, $mac) {
     my $m = $self->_label_host($mac);
     my $reg = $self->{registry};
@@ -226,7 +242,7 @@ sub all_labels ($self) {
     return [ map { my $r = $self->host_labels($_); $r->{hostname} = $reg->host_exists($_, 'HOSTNAME') ? $reg->host_get($_, 'HOSTNAME') : undef; $r } $reg->host_list_all ];
 }
 
-# label_add($mac, $label): the operator sets a label (any label, one the audit gave too). Returns
+# label_add($host, $label): the operator sets a label (any label, one the audit gave too). Returns
 # {mac, label, changed (0 when the operator already had it), audit (1 when the audit gives it as well)}.
 sub label_add ($self, $mac, $label) {
     my $l = $self->_check_label($label);

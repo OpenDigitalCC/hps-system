@@ -97,6 +97,30 @@ treq() {
   grep -q 'ips-admin.*run tool=hps-onboard args=label-add 525400000001 location=rack-a' "$TEST_DIR/syslog"
 }
 
+@test "the wrapper passes a host name as the host of the label verbs" {
+  run "$W/hps-onboard" label-add tch-001 gpu=nvidia-a100-pcie-40gb
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-onboard args=label-add tch-001 gpu=nvidia-a100-pcie-40gb"* ]]
+  run "$W/hps-onboard" label-remove sch-001.lab location=rack-a
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-onboard args=label-remove sch-001.lab location=rack-a"* ]]
+  run "$W/hps-onboard" labels tch-001 --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-onboard args=labels tch-001 --json"* ]]
+  run "$W/hps-onboard" label-add 'tch-001;id' gpu
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"tool="* ]]
+}
+
+@test "the auth hook: a full operator runs the label verbs with a host name, a tenant credential does not" {
+  run treq "$FULL" hps-onboard '["label-add","tch-001","gpu"]'
+  [ "$status" -eq 0 ]
+  run treq "$FULL" hps-onboard '["labels","tch-001"]'
+  [ "$status" -eq 0 ]
+  run treq "$TENT" hps-onboard '["label-add","tch-001","gpu"]'
+  [ "$status" -eq 3 ]
+}
+
 @test "the auth hook: a tenant credential runs labels for its own tenant, and not for another" {
   run treq "$TENT" hps-tenant '["acme","labels"]'
   [ "$status" -eq 0 ]

@@ -13,6 +13,8 @@ package HPS::Labels;
 # A need matches a label set when `name` is the name of a label there (with or without a value) or
 # `name=value` is exactly one of them. An allocation lists the labels its tenant may ask for, a
 # definition's `needs` names the labels it requires (HPS::Placement keeps the hosts that carry them).
+# An allocation permits a need by another rule (permits): a bare `name` in the allocation stands for every value
+# (it permits `name` and every `name=<value>`); `name=value` permits exactly that and not the bare name.
 # A label changed on a host later moves and stops nothing: needs are checked at define only.
 use strict;
 use warnings;
@@ -35,6 +37,17 @@ sub matches ($need, $have) {
     return @same ? 1 : 0;
 }
 
+# permits($need, \@allowed): true when an allocation that lists @allowed permits the need. A listed `name` permits the
+# need `name` and every `name=<value>`; a listed `name=value` permits exactly `name=value` and not the bare `name`.
+# (How a need is met by a host's labels is matches(), unchanged.)
+sub permits ($need, $allowed) {
+    return 0 unless valid($need);
+    return 1 if grep { defined && $_ eq $need } @$allowed;
+    return 0 unless $need =~ /=/;
+    my $n = name($need);
+    return (grep { defined && valid($_) && $_ !~ /=/ && $_ eq $n } @$allowed) ? 1 : 0;
+}
+
 # missing(\@needs, \@have): the needs that the label set does not meet, in the order given.
 sub missing ($needs, $have) { return grep { !matches($_, $have) } @$needs }
 
@@ -46,11 +59,11 @@ sub union (@sets) {
 }
 
 #--- derivation from the audit ---------------------------------------------------------
-# Each rule is [label, sub ($audit) -> true when the audit's facts give the label]. The audit holds the PCI
-# devices as `lspci -k -mm` text (key pci): slot "class" "vendor" "device" ... The rules are the only place a
-# fact becomes a label. A rule that cannot decide gives no label.
+# Each rule is [name, sub ($audit) -> the list of labels the audit's facts give (none, one or several)]. The audit holds
+# the PCI devices as `lspci -k -mm` text (key pci): slot "class" "vendor" "device" ... The rules are the only place a
+# fact becomes a label. A rule that cannot decide gives no label; derive() drops any label that is not valid.
 our @AUDIT_RULES = (
-    [ gpu => \&_has_gpu ],
+    [ gpu => \&_gpu_labels ],
 );
 
 # pci_devices(\%audit): [{slot, class, vendor, device}] from the audit's lspci text.
@@ -67,17 +80,51 @@ sub pci_devices ($audit) {
 # A display-class device from a discrete-GPU vendor. The management controller's own video (Matrox, ASPEED,
 # the iLO's, a virtual one) is of another vendor and gives nothing.
 my $DISPLAY_CLASS = qr/\A(?:VGA compatible controller|3D controller|Display controller)\z/;
-my $GPU_VENDOR    = qr/\bNVIDIA\b|\[AMD\/ATI\]|\bAdvanced Micro Devices\b|\bATI Technologies\b/i;
 
-sub _has_gpu ($audit) {
-    return scalar grep { $_->{class} =~ $DISPLAY_CLASS && $_->{vendor} =~ $GPU_VENDOR } pci_devices($audit);
+# The short vendor word of a GPU vendor text, else undef.
+sub _gpu_vendor ($vendor) {
+    return 'nvidia' if $vendor =~ /\bNVIDIA\b/i;
+    return 'amd'    if $vendor =~ /\[AMD\/ATI\]|\bAdvanced Micro Devices\b|\bATI Technologies\b/i;
+    return;
 }
 
-# derive(\%audit): the labels the audit gives, sorted.
+# gpu_model($vendor, $device): the model word of one display device, `<vendor word>-<marketing name>`: the marketing name
+# is the last square-bracketed part of the device text when it has one, else the device text; lower-cased, every run of
+# characters outside a-z 0-9 one `-`, leading and trailing `-` removed, cut so that the value is at most 32 characters
+# with no trailing `-`. undef when the text gives nothing valid.
+sub gpu_model ($vendor, $device) {
+    my $v = _gpu_vendor($vendor // '') // return;
+    my $text = $device // '';
+    my @br = $text =~ /\[([^\[\]]*)\]/g;
+    my $name = @br && $br[-1] =~ /[A-Za-z0-9]/ ? $br[-1] : $text;
+    my $w = lc $name;
+    $w =~ s/[^a-z0-9]+/-/g;
+    $w =~ s/\A-+|-+\z//g;
+    return unless length $w;    # a device text that names nothing gives no label
+    my $m = substr("$v-$w", 0, 32);
+    $m =~ s/-+\z//;
+    return unless length($m) && valid("gpu=$m");
+    return $m;
+}
+
+# One label gpu=<model> for each model of display-class device of a GPU vendor (two of one model give it once).
+sub _gpu_labels ($audit) {
+    my %seen;
+    for my $d (pci_devices($audit)) {
+        next unless $d->{class} =~ $DISPLAY_CLASS && defined _gpu_vendor($d->{vendor});
+        my $m = gpu_model($d->{vendor}, $d->{device});
+        $seen{"gpu=$m"} = 1 if defined $m;
+    }
+    my @l = sort keys %seen;
+    return @l;
+}
+
+# derive(\%audit): the labels the audit gives, each once, sorted.
 sub derive ($audit) {
     return () unless ref $audit eq 'HASH';
-    my @l = map { $_->[1]->($audit) ? $_->[0] : () } @AUDIT_RULES;
-    my @ok = sort grep { valid($_) } @l;
+    my @l = map { $_->[1]->($audit) } @AUDIT_RULES;
+    my %u = map { $_ => 1 } grep { valid($_) } @l;
+    my @ok = sort keys %u;
     return @ok;
 }
 

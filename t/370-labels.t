@@ -50,6 +50,27 @@ use HPS::Log;
     is_deeply([ HPS::Labels::union([ 'b', 'a' ], ['b', 'c']) ], [ 'a', 'b', 'c' ], 'union: each once, sorted');
 }
 
+#--- what an allocation permits (HPS::Labels::permits)
+{
+    my @al = ('gpu', 'location=rack-a', 'zone=1');
+    ok(HPS::Labels::permits('gpu', \@al), 'a listed bare name permits the bare name');
+    ok(HPS::Labels::permits('gpu=a100', \@al), 'a listed bare name permits every name=value of it');
+    ok(HPS::Labels::permits('gpu=nvidia-a100-pcie-40gb', \@al), 'including a model');
+    ok(HPS::Labels::permits('location=rack-a', \@al), 'a listed name=value permits exactly that');
+    ok(!HPS::Labels::permits('location', \@al), 'a listed name=value does not permit the bare name');
+    ok(!HPS::Labels::permits('location=rack-b', \@al), 'nor another value');
+    ok(!HPS::Labels::permits('zone', \@al), 'zone=1 does not permit the bare zone');
+    ok(!HPS::Labels::permits('zone=2', \@al), 'nor zone=2');
+    ok(!HPS::Labels::permits('nvme', \@al), 'a name the allocation does not list');
+    ok(!HPS::Labels::permits('nvme=x', \@al), 'nor a value of it');
+    ok(!HPS::Labels::permits('gp', \@al), 'a prefix of a listed name is not covered');
+    ok(!HPS::Labels::permits('gpu-big=1', \@al), 'a longer name is not covered');
+    ok(!HPS::Labels::permits('gpu', []), 'an allocation with no labels permits nothing');
+    ok(!HPS::Labels::permits('Gpu', \@al), 'a need that is not a label is never permitted');
+    ok(!HPS::Labels::permits('gpu=', \@al), 'nor an empty value');
+    ok(HPS::Labels::matches('gpu', ['gpu=a100']) && !HPS::Labels::permits('gpu', ['gpu=a100']), 'matching a host is unchanged: the bare gpu is met by gpu=a100, but an allocation listing gpu=a100 does not permit it');
+}
+
 #--- derivation from the audit: only what the audit already records
 my $NVIDIA = qq{04:00.0 "VGA compatible controller" "NVIDIA Corporation" "GA102 [GeForce RTX 3090]" -ra1 "ASUSTeK Computer Inc." "Device 87b3"} . qq{\n};
 my $NVIDIA_K = qq{04:00.0 "VGA compatible controller" "NVIDIA Corporation" "GA102 [GeForce RTX 3090]" -ra1 "ASUSTeK Computer Inc." "Device 87b3" "nouveau"} . qq{\n};
@@ -62,21 +83,48 @@ my $ASPEED = qq{03:00.0 "VGA compatible controller" "ASPEED Technology, Inc." "A
 my $INTEL = qq{00:02.0 "VGA compatible controller" "Intel Corporation" "UHD Graphics 630" -r02 "Dell" "Device 0b1c"\n};
 my $NVAUDIO = qq{04:00.1 "Audio device" "NVIDIA Corporation" "GA102 High Definition Audio Controller" -ra1 "ASUSTeK Computer Inc." "Device 87b3"\n};
 my $NVBRIDGE = qq{00:01.0 "PCI bridge" "NVIDIA Corporation" "Bridge" -ra1\n};
+my $A100 = qq{81:00.0 "3D controller" "NVIDIA Corporation" "GA100 [A100 PCIe 40GB]" -ra1 "NVIDIA Corporation" "Device 145f"\n};
+my $A100B = qq{82:00.0 "3D controller" "NVIDIA Corporation" "GA100 [A100 PCIe 40GB]" -ra1 "NVIDIA Corporation" "Device 145f"\n};
+my $AMDIGPU = qq{07:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Cezanne [Radeon Graphics]" -rc9 "Lenovo" "Device 50e1"\n};
+my $NOBRACKET = qq{05:00.0 "3D controller" "NVIDIA Corporation" "Tesla P4 Board" -ra1\n};
+my $TWOBRACKET = qq{06:00.0 "3D controller" "NVIDIA Corporation" "GA102GL [RTX A6000] [RTX A6000]" -ra1\n};
+my $LONG = qq{08:00.0 "VGA compatible controller" "NVIDIA Corporation" "GA102 [GeForce RTX 3090 Ti Founders Edition]" -ra1\n};
+my $LONGDASH = qq{09:00.0 "VGA compatible controller" "NVIDIA Corporation" "GA102 [GeForce RTX 3090 Ti Abcd Efgh]" -ra1\n};
+my $ODD = qq{0c:00.0 "VGA compatible controller" "NVIDIA Corporation" "GP104 [GeForce  GTX/1080_Ti]" -ra1\n};
+my $EMPTYBR = qq{0e:00.0 "VGA compatible controller" "NVIDIA Corporation" "GA102 []" -ra1\n};
+my $SYMBOLS = qq{0f:00.0 "VGA compatible controller" "NVIDIA Corporation" "+++ [***]" -ra1\n};
+my $G = 'gpu=nvidia-geforce-rtx-3090';    # the label $NVIDIA gives
 my $HOSTBR = qq{00:00.0 "Host bridge" "Intel Corporation" "Xeon E7 v4 DMI2" -r01 "Dell" "Device 0000"\n};
 {
     my $d = sub { return [ HPS::Labels::derive({ schema => 'hps-audit/1', pci => $_[0] }) ] };
-    is_deeply($d->($NVIDIA), ['gpu'], 'an NVIDIA display device gives gpu');
-    is_deeply($d->($NVIDIA_K), ['gpu'], 'lspci -k adds the driver column: still gpu');
-    is_deeply($d->($COMPUTE), ['gpu'], 'a 3D controller of a GPU vendor gives gpu');
-    is_deeply($d->($AMD), ['gpu'], 'an AMD/ATI display controller gives gpu');
-    is_deeply($d->($AMDVGA), ['gpu'], 'an AMD/ATI VGA device gives gpu');
+    is_deeply($d->($NVIDIA), ['gpu=nvidia-geforce-rtx-3090'], 'an NVIDIA display device gives gpu=<model>, never the bare gpu');
+    is_deeply($d->($NVIDIA_K), ['gpu=nvidia-geforce-rtx-3090'], 'lspci -k adds the driver column: the same label');
+    is_deeply($d->($COMPUTE), ['gpu=nvidia-h100-pcie'], 'a 3D controller of a GPU vendor gives its model');
+    is_deeply($d->($AMD), ['gpu=amd-instinct-mi250x'], 'an AMD/ATI display controller gives gpu=amd-<model>');
+    is_deeply($d->($AMDVGA), ['gpu=amd-radeon-rx-6900-xt'], 'an AMD/ATI VGA device gives gpu=amd-<model>');
+    is_deeply($d->($A100), ['gpu=nvidia-a100-pcie-40gb'], 'the example of the ruling: GA100 [A100 PCIe 40GB]');
+    is_deeply($d->($AMDIGPU), ['gpu=amd-radeon-graphics'], 'integrated AMD graphics are named by model like any other');
+    is_deeply($d->($NOBRACKET), ['gpu=nvidia-tesla-p4-board'], 'a device text with no square brackets is used whole');
+    is_deeply($d->($TWOBRACKET), ['gpu=nvidia-rtx-a6000'], 'the last square-bracketed part is the name');
+    is_deeply($d->($LONG), ['gpu=nvidia-geforce-rtx-3090-ti-found'], 'a long name is cut to the label rule (value at most 32 characters)');
+    ok(length((split /=/, $d->($LONG)->[0])[1]) <= 32, 'the cut value is within 32 characters');
+    is_deeply($d->($LONGDASH), ['gpu=nvidia-geforce-rtx-3090-ti-abcd'], 'a cut that ends on a dash drops the dash');
+    is_deeply($d->($ODD), ['gpu=nvidia-geforce-gtx-1080-ti'], 'every run of characters outside a-z 0-9 is one dash');
+    is_deeply($d->($EMPTYBR), ['gpu=nvidia-ga102'], 'empty brackets: the device text');
+    is_deeply($d->($SYMBOLS), [], 'a device text that names nothing gives no label (never an invalid one)');
+    is_deeply($d->($A100 . $A100B), ['gpu=nvidia-a100-pcie-40gb'], 'two devices of one model give the label once');
+    is_deeply($d->($A100 . $NVIDIA), [ 'gpu=nvidia-a100-pcie-40gb', 'gpu=nvidia-geforce-rtx-3090' ], 'two models give two labels, sorted');
+    is_deeply($d->($A100 . $AMDIGPU . $AMD), [ 'gpu=amd-instinct-mi250x', 'gpu=amd-radeon-graphics', 'gpu=nvidia-a100-pcie-40gb' ], 'GPUs of both vendors');
+    ok(!(grep { $_ eq 'gpu' } $d->($NVIDIA . $COMPUTE . $AMD)->@*), 'the bare gpu is never given');
+    is(HPS::Labels::gpu_model('NVIDIA Corporation', 'GA100 [A100 PCIe 40GB]'), 'nvidia-a100-pcie-40gb', 'gpu_model: the example');
+    is(HPS::Labels::gpu_model('Intel Corporation', 'UHD Graphics 630'), undef, 'gpu_model: a vendor that is not decided on gives nothing');
+    is(HPS::Labels::gpu_model('NVIDIA Corporation', undef), undef, 'gpu_model: no device text gives nothing');
     is_deeply($d->($HOSTBR . $ILO), [], 'the iLO\'s own video gives nothing');
     is_deeply($d->($MATROX), [], 'the Matrox video of a BMC gives nothing');
     is_deeply($d->($ASPEED), [], 'the ASPEED video of a BMC gives nothing');
     is_deeply($d->($INTEL), [], 'an Intel display device is not decided on: nothing');
     is_deeply($d->($NVAUDIO . $NVBRIDGE), [], 'a device of the vendor that is not display class gives nothing');
-    is_deeply($d->($HOSTBR . $ILO . $NVIDIA . $MATROX), ['gpu'], 'a BMC video and a GPU: gpu, once');
-    is_deeply($d->($NVIDIA . $COMPUTE . $AMD), ['gpu'], 'several GPUs: gpu once');
+    is_deeply($d->($HOSTBR . $ILO . $NVIDIA . $MATROX), [$G], 'a BMC video and a GPU: the GPU\'s label, once');
     is_deeply($d->(''), [], 'an empty PCI list');
     is_deeply($d->("garbage\nnot a pci line\n"), [], 'text that is not an lspci list');
     is_deeply([ HPS::Labels::derive({ schema => 'hps-audit/1' }) ], [], 'an audit without a PCI list gives nothing (no guess)');
@@ -84,6 +132,11 @@ my $HOSTBR = qq{00:00.0 "Host bridge" "Intel Corporation" "Xeon E7 v4 DMI2" -r01
     is_deeply([ HPS::Labels::derive(undef) ], [], 'no audit gives nothing');
     is_deeply([ HPS::Labels::derive('x') ], [], 'a document that is not an object gives nothing');
     is(scalar(@HPS::Labels::AUDIT_RULES), 1, 'one rule: gpu (the hook takes more, each from a recorded fact)');
+    is(ref $HPS::Labels::AUDIT_RULES[0][1], 'CODE', 'a rule is a name and a sub');
+    {
+        local @HPS::Labels::AUDIT_RULES = ( [ one => sub { return ('a-one') } ], [ many => sub { return ( 'b=1', 'b=2', 'a-one', 'BAD', 'c=' ) } ], [ none => sub { return () } ] );
+        is_deeply([ HPS::Labels::derive({}) ], [ 'a-one', 'b=1', 'b=2' ], 'a rule may return a list: each valid label once, sorted, an invalid one dropped');
+    }
 }
 
 #--- the registry, the operator verbs
@@ -106,8 +159,8 @@ sub err_of { my ($code) = @_; eval { $code->(); 1 } and return; return ref $@ ? 
 # the audit path: store_audit writes labels_audit and nothing else
 {
     $reg->host_set($ga, 'audit', { schema => 'hps-audit/1', pci => $HOSTBR . $NVIDIA });
-    is_deeply([ HPS::Labels::store_audit($reg, $ga) ], ['gpu'], 'store_audit returns the labels');
-    is_deeply($reg->host_get_json($ga, 'labels_audit'), ['gpu'], 'and writes them as the host key labels_audit');
+    is_deeply([ HPS::Labels::store_audit($reg, $ga) ], [$G], 'store_audit returns the labels');
+    is_deeply($reg->host_get_json($ga, 'labels_audit'), [$G], 'and writes them as the host key labels_audit');
     ok(!$reg->host_exists($ga, 'labels'), 'the operator\'s key is not written');
     $reg->host_set($gb, 'audit', { schema => 'hps-audit/1', pci => $HOSTBR . $MATROX });
     is_deeply([ HPS::Labels::store_audit($reg, $gb) ], [], 'a host with no GPU: nothing');
@@ -125,7 +178,7 @@ sub err_of { my ($code) = @_; eval { $code->(); 1 } and return; return ref $@ ? 
 # list
 {
     my $r = $ob->host_labels($ga);
-    is_deeply([ @$r{qw(audit operator labels)} ], [ ['gpu'], [], ['gpu'] ], 'labels: the audit set shown apart');
+    is_deeply([ @$r{qw(audit operator labels)} ], [ [$G], [], [$G] ], 'labels: the audit set shown apart');
     is($r->{mac}, '525400000001', 'with the normalised MAC');
     $r = $ob->host_labels($gb);
     is_deeply([ @$r{qw(audit operator labels)} ], [ [], [], [] ], 'a host with none');
@@ -137,14 +190,14 @@ sub err_of { my ($code) = @_; eval { $code->(); 1 } and return; return ref $@ ? 
     my $r = $ob->label_add($ga, 'location=rack-a');
     is_deeply([ @$r{qw(label changed audit)} ], [ 'location=rack-a', 1, 0 ], 'add: changed');
     is_deeply($reg->host_get_json($ga, 'labels'), ['location=rack-a'], 'stored as the host key labels');
-    is_deeply($reg->host_get_json($ga, 'labels_audit'), ['gpu'], 'the audit key is not touched');
+    is_deeply($reg->host_get_json($ga, 'labels_audit'), [$G], 'the audit key is not touched');
     $r = $ob->label_add($ga, 'location=rack-a');
     is($r->{changed}, 0, 'add again: nothing changed');
-    $r = $ob->label_add($ga, 'gpu');
+    $r = $ob->label_add($ga, $G);
     is_deeply([ @$r{qw(changed audit)} ], [ 1, 1 ], 'the operator can add a label the audit gives too (and is told)');
-    is_deeply($reg->host_get_json($ga, 'labels'), [ 'gpu', 'location=rack-a' ], 'the operator set is sorted');
+    is_deeply($reg->host_get_json($ga, 'labels'), [ $G, 'location=rack-a' ], 'the operator set is sorted');
     $ob->label_add($gb, 'nvme');
-    is_deeply($ob->host_labels($ga)->{labels}, [ 'gpu', 'location=rack-a' ], 'the union holds each once');
+    is_deeply($ob->host_labels($ga)->{labels}, [ $G, 'location=rack-a' ], 'the union holds each once');
     is_deeply($ob->host_labels($gb)->{labels}, ['nvme'], 'the other host has its own');
     # invalid labels and hosts
     for my $bad ('GPU', 'gpu=', '', 'a b', 'x' x 40) {
@@ -153,27 +206,68 @@ sub err_of { my ($code) = @_; eval { $code->(); 1 } and return; return ref $@ ? 
     }
     like(err_of(sub { $ob->label_add($ga, 'Bad;id') })->message, qr/Bad\?id/, 'a refusal shows the label with plain characters only');
     is(err_of(sub { $ob->label_add('52:54:00:99:99:99', 'gpu') })->kind, 'notfound', 'add to an unknown host: not found');
-    is(err_of(sub { $ob->label_add('zz', 'gpu') })->kind, 'usage', 'add to a bad MAC: usage');
-    is_deeply($reg->host_get_json($ga, 'labels'), [ 'gpu', 'location=rack-a' ], 'a refused add changes nothing');
+    is(err_of(sub { $ob->label_add('zz', 'gpu') })->kind, 'notfound', 'add to a name no host has: not found (a value that is not a MAC is a host name since 2026-12-01)');
+    is(err_of(sub { $ob->label_add('', 'gpu') })->kind, 'usage', 'add with an empty host: usage');
+    is_deeply($reg->host_get_json($ga, 'labels'), [ $G, 'location=rack-a' ], 'a refused add changes nothing');
 }
 
 # remove
 {
     my $r = $ob->label_remove($ga, 'location=rack-a');
     is_deeply([ @$r{qw(changed audit)} ], [ 1, 0 ], 'remove: changed');
-    is_deeply($reg->host_get_json($ga, 'labels'), ['gpu'], 'the operator set no longer holds it');
-    $r = $ob->label_remove($ga, 'gpu');
+    is_deeply($reg->host_get_json($ga, 'labels'), [$G], 'the operator set no longer holds it');
+    $r = $ob->label_remove($ga, $G);
     is_deeply([ @$r{qw(changed audit)} ], [ 1, 1 ], 'removing the operator\'s copy of an audit label: done, and the audit still gives it');
     ok(!$reg->host_exists($ga, 'labels'), 'an empty operator set removes the key');
-    is_deeply($ob->host_labels($ga)->{labels}, ['gpu'], 'the label is still there, from the audit');
-    my $e = err_of(sub { $ob->label_remove($ga, 'gpu') });
+    is_deeply($ob->host_labels($ga)->{labels}, [$G], 'the label is still there, from the audit');
+    my $e = err_of(sub { $ob->label_remove($ga, $G) });
     is($e && $e->kind, 'refused', 'removing an audit label the operator did not set: refused');
     like($e->message, qr/comes from the audit/, 'the refusal says so');
-    is_deeply($reg->host_get_json($ga, 'labels_audit'), ['gpu'], 'and the audit key is intact');
+    is_deeply($reg->host_get_json($ga, 'labels_audit'), [$G], 'and the audit key is intact');
     $r = $ob->label_remove($ga, 'ssd');
     is($r->{changed}, 0, 'removing a label the host does not have: nothing to do, not an error');
     is(err_of(sub { $ob->label_remove($ga, 'Gpu') })->kind, 'usage', 'a label that is not valid: usage');
     is(err_of(sub { $ob->label_remove('52:54:00:99:99:99', 'gpu') })->kind, 'notfound', 'unknown host: not found');
+}
+
+# a host name in place of the MAC (2026-12-01)
+{
+    $reg->host_set($gb, 'HOSTNAME', 'tch-001.lab.hps');
+    my $r = $ob->label_add('node-a', 'zone=9');
+    is($r->{mac}, '525400000001', 'label-add by the HOSTNAME');
+    is_deeply($reg->host_get_json($ga, 'labels'), ['zone=9'], 'and the label is on that host');
+    $r = $ob->label_add('node-a', 'zone=9');
+    is($r->{changed}, 0, 'again: nothing changed');
+    $r = $ob->host_labels('node-a');
+    is_deeply([ @$r{qw(mac operator)} ], [ '525400000001', ['zone=9'] ], 'labels by the HOSTNAME');
+    $r = $ob->host_labels('tch-001');
+    is($r->{mac}, '525400000002', 'the first label of an FQDN HOSTNAME finds the host');
+    $r = $ob->host_labels('tch-001.lab.hps');
+    is($r->{mac}, '525400000002', 'so does the whole HOSTNAME');
+    $r = $ob->label_remove('node-a', 'zone=9');
+    is_deeply([ @$r{qw(mac changed)} ], [ '525400000001', 1 ], 'label-remove by the HOSTNAME');
+    ok(!$reg->host_exists($ga, 'labels'), 'and the label is gone');
+    my $e = err_of(sub { $ob->label_add('no-such-host', 'zone=9') });
+    is($e && $e->kind, 'notfound', 'an unknown name: not found');
+    like($e->message, qr/no-such-host/, 'the message carries the name');
+    $e = err_of(sub { $ob->host_labels('no-such-host') });
+    is($e && $e->kind, 'notfound', 'labels of an unknown name: not found');
+    $e = err_of(sub { $ob->label_remove('no-such-host', 'zone=9') });
+    is($e && $e->kind, 'notfound', 'label-remove of an unknown name: not found');
+    $reg->host_set($gc, 'HOSTNAME', 'node-a.other.hps');
+    $e = err_of(sub { $ob->label_add('node-a', 'zone=9') });
+    is($e && $e->kind, 'refused', 'a name that two hosts carry (the same first label): refused');
+    like($e->message, qr/node-a.*more than one host/, 'and says so, with the name');
+    ok(!$reg->host_exists($ga, 'labels') && !$reg->host_exists($gc, 'labels'), 'and nothing was set on either');
+    $e = err_of(sub { $ob->label_add('node-a', 'Bad') });
+    is($e && $e->kind, 'usage', 'a bad label is still usage with a name');
+    $r = $ob->label_add('node-a.other.hps', 'zone=8');
+    is($r->{mac}, '525400000003', 'the whole HOSTNAME tells the two apart');
+    $ob->label_remove($gc, 'zone=8');
+    $reg->host_unset($gc, 'HOSTNAME');
+    $reg->host_unset($gb, 'HOSTNAME');
+    $r = $ob->host_labels($gc);
+    is_deeply($r->{operator}, [], 'tidied');
 }
 
 # every host
@@ -181,7 +275,7 @@ sub err_of { my ($code) = @_; eval { $code->(); 1 } and return; return ref $@ ? 
     $ob->label_add($gc, 'zone=2');
     my $all = $ob->all_labels;
     is_deeply([ map { $_->{mac} } @$all ], [qw(525400000001 525400000002 525400000003)], 'every host, by MAC');
-    is_deeply([ map { $_->{labels} } @$all ], [ ['gpu'], ['nvme'], ['zone=2'] ], 'with its labels');
+    is_deeply([ map { $_->{labels} } @$all ], [ [$G], ['nvme'], ['zone=2'] ], 'with its labels');
     is($all->[0]{hostname}, 'node-a', 'and the host name when there is one');
 }
 
@@ -200,12 +294,12 @@ sub err_of { my ($code) = @_; eval { $code->(); 1 } and return; return ref $@ ? 
     ok(scalar(@ev) >= 4, 'each change is an event') or diag join "\n", @LOG;
     like($ev[0], qr/pri=notice kind=node subject=node-a state=done label location=rack-a added of host 525400000001 by alice/, 'the first: label, host, acting user');
     ok((grep { /label location=rack-a removed of host 525400000001 by alice/ } @ev), 'a removal is logged');
-    ok(!(grep { /label gpu added.*by/ && !/by alice/ } @ev), 'every line names the user');
+    ok(!(grep { /label \S+ added.*by/ && !/by alice/ } @ev), 'every line names the user');
     ok(!HPS::Log::is_secret($_), 'not withheld by hps-log: ' . ($_ =~ s/^\S+ //r)) for @ev;
     unlike($_, qr/\b(?:refused|failed|denied|error)\b/i, 'and carries no severity word') for @ev;
     my $n = scalar @ev;
-    $ob->label_add($ga, 'gpu');
-    $ob->label_add($ga, 'gpu');
+    $ob->label_add($ga, $G);
+    $ob->label_add($ga, $G);
     is(scalar(grep { /HPS-EVENT/ } @LOG), $n + 1, 'an add that changes nothing logs nothing');
 }
 
@@ -227,20 +321,20 @@ sub run_cli {
     is($rc, 0, 'labels <mac> exits 0');
     is($out, "Host 525400000003: gpu=a100 (set), zone=2 (set)\n", 'the host\'s labels, each marked');
     ($rc, $out) = run_cli('hps-onboard', 'labels', $ga);
-    is($out, "Host 525400000001: gpu (audit, set)\n", 'an audit label the operator also set: both marks');
+    is($out, "Host 525400000001: $G (audit, set)\n", 'an audit label the operator also set: both marks');
     $reg->host_unset($ga, 'labels');
     ($rc, $out) = run_cli('hps-onboard', 'labels', $ga);
-    is($out, "Host 525400000001: gpu (audit)\n", 'an audit label: audit');
+    is($out, "Host 525400000001: $G (audit)\n", 'an audit label: audit');
     ($rc, $out) = run_cli('hps-onboard', 'labels', $gb, '--json');
     my $j = decode_json($out);
     is_deeply([ @$j{qw(mac audit operator labels)} ], [ '525400000002', [], ['nvme'], ['nvme'] ], 'labels --json');
     ($rc, $out) = run_cli('hps-onboard', 'labels');
     is($rc, 0, 'labels with no MAC exits 0');
-    like($out, qr/^525400000001 +node-a +gpu \(audit\)$/m, 'every host: the first');
+    like($out, qr/^525400000001 +node-a +\Q$G\E \(audit\)$/m, 'every host: the first');
     like($out, qr/^525400000002 +- +nvme \(set\)$/m, 'and the second');
     ($rc, $out) = run_cli('hps-onboard', 'labels', '--json');
     is(scalar(@{ decode_json($out) }), 3, 'labels --json: every host');
-    ($rc, $out) = run_cli('hps-onboard', 'label-remove', $ga, 'gpu');
+    ($rc, $out) = run_cli('hps-onboard', 'label-remove', $ga, $G);
     is($rc, 3, 'label-remove of an audit label: refused (3)');
     like($out, qr/comes from the audit of host 525400000001 and cannot be removed here/, 'and says why');
     ($rc, $out) = run_cli('hps-onboard', 'label-remove', $gc, 'zone=2');
@@ -255,6 +349,23 @@ sub run_cli {
     is($rc, 4, 'an unknown host: not found (4)');
     ($rc, $out) = run_cli('hps-onboard', 'label-add', $gc);
     is($rc, 2, 'label-add without a label: usage');
+    $reg->host_set($gb, 'HOSTNAME', 'tch-001');
+    ($rc, $out) = run_cli('hps-onboard', 'label-add', 'tch-001', 'zone=7');
+    is($rc, 0, 'label-add by host name exits 0') or diag $out;
+    like($out, qr/^Added label zone=7 to host 525400000002$/m, 'and names the host it found');
+    ($rc, $out) = run_cli('hps-onboard', 'labels', 'tch-001');
+    is($out, "Host 525400000002: nvme (set), zone=7 (set)\n", 'labels by host name');
+    ($rc, $out) = run_cli('hps-onboard', 'label-remove', 'tch-001', 'zone=7');
+    is($rc, 0, 'label-remove by host name exits 0');
+    ($rc, $out) = run_cli('hps-onboard', 'label-add', 'tch-999', 'zone=7');
+    is($rc, 4, 'an unknown host name: not found (4)');
+    like($out, qr/tch-999/, 'and the message names it');
+    $reg->host_set($gc, 'HOSTNAME', 'tch-001.other');
+    ($rc, $out) = run_cli('hps-onboard', 'label-add', 'tch-001', 'zone=7');
+    is($rc, 3, 'a name two hosts carry: refused (3)');
+    like($out, qr/tch-001.*more than one host/, 'and says so');
+    $reg->host_unset($gc, 'HOSTNAME');
+    $reg->host_unset($gb, 'HOSTNAME');
     ($rc, $out) = run_cli('hps-onboard', 'label-add', $gc, 'gpu', 'nvme');
     is($rc, 2, 'label-add with two labels: usage');
     ($rc, $out) = run_cli('hps-onboard', 'label-add', $gc, 'gpu', '--dry-run');
@@ -262,7 +373,7 @@ sub run_cli {
     ($rc, $out) = run_cli('hps-onboard', 'labels', $ga, $gb);
     is($rc, 2, 'labels with two MACs: usage');
     ($rc, $out) = run_cli('hps-onboard', 'show', $ga);
-    like($out, qr/^Labels: gpu \(audit\)$/m, 'show lists the labels');
+    like($out, qr/^Labels: \Q$G\E \(audit\)$/m, 'show lists the labels');
     unlike($out, qr/^\s+labels(?:_audit)?:/m, 'and does not dump the keys as identity');
     ($rc, $out) = run_cli('hps-onboard', 'show', $gb, '--json');
     is_deeply(decode_json($out)->{labels}, { audit => [], operator => ['nvme'] }, 'show --json carries both sets');
@@ -271,10 +382,11 @@ sub run_cli {
 #--- the audit path: bin/hps-audit-labels
 {
     $reg->host_set($gb, 'audit', { schema => 'hps-audit/1', pci => $NVIDIA . $ILO });
+    $reg->host_set($gb, 'labels_audit', ['gpu']);    # a host audited before 2026-12-01 holds the bare gpu
     my ($rc, $out) = run_cli('hps-audit-labels', $gb);
     is($rc, 0, 'hps-audit-labels exits 0');
-    is($out, "gpu\n", 'and prints the labels');
-    is_deeply($reg->host_get_json($gb, 'labels_audit'), ['gpu'], 'the audit key is written');
+    is($out, "$G\n", 'and prints the labels');
+    is_deeply($reg->host_get_json($gb, 'labels_audit'), [$G], 'the audit key is written: the old bare gpu is rewritten to the model');
     is_deeply($reg->host_get_json($gb, 'labels'), ['nvme'], 'the operator\'s set is not touched');
     ($rc, $out) = run_cli('hps-audit-labels', '52:54:00:99:99:99');
     is($rc, 4, 'an unknown host: not found');
