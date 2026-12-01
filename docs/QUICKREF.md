@@ -103,7 +103,7 @@ Held hosts and their assignment.
 `hps-onboard show <mac> [--json]`
 : Shows one host.
 
-`hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD --profile NAME --os arch:name:version --pin PIN [--storage "note"] [--host-key NAME=VALUE ...]`
+`hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL --profile NAME --os arch:name:version --pin PIN [--storage "note"] [--host-key NAME=VALUE ...]`
 : Assigns a held host. `--host-key` sets an allowed host key before the first
   converged boot (`boot_bridge=br-NAME`, `boot_console=ttyS0` to `ttyS3`). A pin that exists
   must hold the image the profile boots (`CONTAINER_HOST` node-cnh, `BUILDER` node-builder,

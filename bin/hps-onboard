@@ -32,7 +32,7 @@ Usage:
       without --all: the held hosts. With --all: every host, with its state and
       whether its last init succeeded (FAILED marks a failed init).
   hps-onboard show <mac> [--json]
-  hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD --profile NAME \
+  hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL --profile NAME \
       --os arch:name:version (--pin PIN | no pin with --profile STARTER)
       [--storage "note"] [--host-key NAME=VALUE ...]
       --profile STARTER boots the stock starter of the OS release (hps-starter sync, docs/STARTER.md)

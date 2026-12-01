@@ -32,7 +32,7 @@ A name in angle brackets is a pattern: `<n>` stands for a number, `<name>` for a
 |---|---|---|---|
 | `STATE` | `string` | boot_manager, ipxe menu, host initialisation, hps-onboard | Provisioning state: UNCONFIGURED, CONFIGURED, INSTALLING, NETWORK_BOOT, REINSTALL, UNMANAGED, HELD. |
 | `UPDATED` | `stamp` | every host write (host_registry, HPS::Registry::host_set) | When any key of this host last changed. |
-| `TYPE` | `string` | host initialisation, ipxe menu, hps-onboard | Node type (for example TCH, SCH, NIXOS). |
+| `TYPE` | `string` | host initialisation, ipxe menu, hps-onboard | Node type (for example TCH, SCH, NIXOS): a comma list of the role words SCH, TCH, DRH, CNH, BLD and BSL (BSL: the bootstrap layer of a disk host; the boot server sends the copy of its state to a paired host that has it, docs/STATE.md). |
 | `HOST_PROFILE` | `string` | ipxe menu, hps-onboard | Profile chosen for the node. |
 | `PROFILE` | `string` | hps-onboard | Same profile name as HOST_PROFILE, written alongside it. |
 | `os_id` | `string` | ipxe menu, hps-onboard | Operating system id arch:name:version the node boots. |

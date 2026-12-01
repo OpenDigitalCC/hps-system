@@ -24,8 +24,9 @@ package HPS::Onboard::Error {
     sub message ($self) { return $self->{message} }
 }
 
-# CNH: container host (CS-3.11). BLD: image builder (docs/BUILDER.md).
-my %TYPES = map { $_ => 1 } qw(SCH TCH DRH CNH BLD);
+# CNH: container host (CS-3.11). BLD: image builder (docs/BUILDER.md). BSL: the bootstrap layer of a
+# disk host (docs/STATE.md): the boot server sends the copy of its state to a paired host of this type.
+my %TYPES = map { $_ => 1 } qw(SCH TCH DRH CNH BLD BSL);
 
 # Host keys an operator may set through hps-onboard (assign --host-key, set-key):
 # name => [value regex, what a value looks like, effect note].
@@ -281,7 +282,7 @@ sub _validate_args ($self, $a) {
     my @t = split /,/, $type, -1;
     my %seen;
     for my $t (@t) {
-        _fail('usage', "type '$type' must be a comma list of SCH, TCH, DRH, CNH, BLD")
+        _fail('usage', "type '$type' must be a comma list of SCH, TCH, DRH, CNH, BLD, BSL")
             unless $TYPES{$t} && !$seen{$t}++;
     }
     my $profile = $a->{profile};

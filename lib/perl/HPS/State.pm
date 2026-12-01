@@ -52,6 +52,9 @@ sub in_set ($rel, $is_dir) {
         return 1 if @p == 1;
         return 0 if grep { $EXCLUDED_DIR{$_} } @p[1 .. $#p - ($is_dir ? 0 : 1)];
         return 0 if $is_dir ? $EXCLUDED_DIR{ $p[-1] } : $p[-1] =~ /\.lock\z/ || is_temp($p[-1]);
+        # What the sender records of its own pushes (push_all) is no part of what it sends: the copy of
+        # a generation then has one content however many targets were sent to and in whatever order.
+        return 0 if !$is_dir && $p[-1] eq 'state_generation.json' && @p == 6 && $p[1] eq 'clusters' && $p[3] eq 'hosts';
         return 1;
     }
     if ($p[0] eq 'ctrl-exec') {
@@ -191,6 +194,26 @@ sub _pack ($root, $cfg, $work, $stage, $size, $a) {
     my $chunks = int(($bytes + $size - 1) / $size) || 1;
     @out{qw(stream size sha256 chunks chunk_size)} = ($stream, $bytes, $sha, $chunks, $size);
     return \%out;
+}
+
+# targets($reg, exclude => [mac...]): the hosts the boot server sends its state to: a registry host
+# whose TYPE (a comma list of role words) holds BSL, the bootstrap layer of a disk host, and that is
+# paired (the host key ctrl_exec_paired_at, the test HPS::Placement::host_state and the autostart use).
+# Sorted by host name (the registry HOSTNAME, the MAC when there is none), then MAC. Each is
+# {mac, name}. The boot server has no host record of its own with the role, so it never lists itself;
+# exclude names a host key to leave out all the same.
+sub targets ($reg, %o) {
+    my %skip = map { $_ => 1 } @{ $o{exclude} // [] };
+    my @t;
+    for my $mac ($reg->host_list_all) {
+        next if $skip{$mac};
+        my $type = eval { $reg->host_get($mac, 'TYPE') };
+        next unless defined $type && grep { $_ eq 'BSL' } split /\s*,\s*/, $type;
+        next unless $reg->host_exists($mac, 'ctrl_exec_paired_at');
+        my $name = eval { $reg->host_get($mac, 'HOSTNAME') };
+        push @t, { mac => $mac, name => (defined $name && length $name ? $name : $mac) };
+    }
+    return sort { $a->{name} cmp $b->{name} || $a->{mac} cmp $b->{mac} } @t;
 }
 
 # manifest(root => DIR, sender => NAME): the MANIFEST a pack would make now.
