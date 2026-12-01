@@ -596,6 +596,81 @@ sub bundle_refresh ($self, %a) {
     return { rc => $rc, stdout => $out, stderr => $err, absent => $absent, redacted => $hidden, by => $by, reason => $reason };
 }
 
+#=== net-apply: the layout on a running host ============================================
+
+# net_apply(dry_run => 0|1, wait => SECONDS): the node script net-bridge-ensure (no arguments: the node reads its
+# own host key nets and the cluster's network_layout from this IPS) run on a host that is up, so a change of the
+# layout (a VLAN given to the provisioning network, a network attached) takes effect with no reboot. Before the
+# call the IPS looks at what the host's nets key lists: a name the layout does not hold is refused here and
+# nothing is called (the node would refuse it as well). The call goes through the runner, which reads the
+# script's own exit status from the run's result (the dispatcher's client exits 1 for every failure, so its own
+# status says nothing): 0 done, 5 the untagged drop of the provisioning port was held back (everything else was
+# applied; docs/OPERATOR.md "Changing a host's switch port from access to trunk"), 3 a network was refused,
+# anything else failed. The same per-host lock as net-up is held for the call, so the two never build the
+# same bridge together. With wait the agent is pinged first, as net-up does.
+# Returns {host, mac, result (done|held|refused|failed|dry-run), rc, call, networks => [{name, bridge, vlan, cidr,
+# purpose, uplink, untagged, refused, line}], other => [node lines that name no listed network], lines, stderr,
+# absent, by}. Dies (kind failed) when another net-up or net-apply of the host holds the lock.
+sub net_apply ($self, %a) {
+    my ($host, $reg) = ($self->{host}, $self->{registry});
+    my $c = $reg->active_cluster;
+    my $names = $reg->host_exists($self->{mac}, 'nets') ? eval { $reg->host_get_json($self->{mac}, 'nets') } : [];
+    $names = [] unless ref $names eq 'ARRAY';
+    my $layout = $reg->cluster_exists($c, 'network_layout') ? eval { $reg->cluster_get_json($c, 'network_layout') } : undef;
+    $layout = {} unless ref $layout eq 'HASH';
+    my @nets;
+    for my $name (@$names) {
+        my $l = $layout->{$name};
+        if (ref $l ne 'HASH') {
+            push @nets, { name => "$name", refused => "network '$name' is not in the cluster's network_layout" };
+            next;
+        }
+        push @nets, { name => "$name", map { defined $l->{$_} && !ref $l->{$_} ? ($_ => $l->{$_}) : () } qw(bridge vlan cidr purpose uplink untagged kind) };
+    }
+    my $by = HPS::Event::acting_user('operator') // 'operator';
+    my $res = { host => $host, mac => $self->{mac}, call => { script => 'net-bridge-ensure', args => [] }, networks => \@nets,
+        rc => undef, lines => [], other => [], stderr => '', absent => 0, by => $by };
+    if (grep { $_->{refused} } @nets) {
+        $res->{result} = 'refused';
+        $self->_log('warning', "net-apply $host: " . join('; ', map { $_->{refused} } grep { $_->{refused} } @nets));
+        return $res;
+    }
+    if ($a{dry_run}) {
+        $res->{result} = 'dry-run';
+        $res->{dry_run} = 1;
+        return $res;
+    }
+    my $lock = $self->_net_lock($self->{mac})
+        // _net_fail('failed', "$host: another net-up or net-apply for this host is still running after $self->{lock_wait}s");
+    $self->_await_agent($a{wait} // 0);
+    $self->_log('info', "net-apply $host: net-bridge-ensure");
+    my $r = $self->{runner}->call(mac => $self->{mac}, script => 'net-bridge-ensure', args => [], input => undef);
+    close $lock;
+    my ($out, $err, $rc) = ($r->{stdout} // '', $r->{stderr} // '', defined $r->{rc} ? $r->{rc} : 1);
+    my $hidden = 0;
+    $out = _redact_lines($out, \$hidden);
+    $err = _redact_lines($err, \$hidden);
+    $res->{rc} = $rc + 0;
+    $res->{absent} = ($rc && (join("\n", $out, $err) =~ /script not permitted|not in scripts\.conf/i
+        || (!length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found)/i))) ? 1 : 0;
+    $res->{result} = $rc == 0 ? 'done' : $rc == 5 ? 'held' : $rc == 3 ? 'refused' : 'failed';
+    $res->{stderr} = $err;
+    my @lines = grep { length } split /\n/, $out;
+    $res->{lines} = [@lines];
+    my %by = map { $_->{name} => $_ } @nets;
+    for my $l (@lines) {
+        if ($l =~ /\Anetwork ([a-z][a-z0-9-]*): (.*)\z/s && $by{$1}) { $by{$1}{line} = defined $by{$1}{line} ? "$by{$1}{line}; $2" : $2 }
+        else { push @{ $res->{other} }, $l }
+    }
+    my $s = HPS::Event::subject_token($host);
+    my $why = $res->{absent} ? ' (no such action)' : '';
+    HPS::Event::log_event(sub ($lv, $m) { $self->_log($lv, $m) },
+        pri => ($rc == 0 ? 'notice' : 'warning'), kind => 'node', subject => $s,
+        state => ($rc == 0 ? 'done' : $rc == 5 ? 'held' : $rc == 3 ? 'refused' : 'failed'),
+        text => "net-apply by $by " . ($rc == 0 ? 'done' : "exit $rc$why"));
+    return $res;
+}
+
 # _redact_lines($text, \$count): $text with each line HPS::Log::is_secret flags replaced by
 # "[redacted]" (its newline kept); $count grows by the lines replaced.
 sub _redact_lines ($text, $count) {

@@ -194,6 +194,15 @@ Power and network of a node. `<host>` as above.
 : Gives a NixOS host its addresses on the storage and transit networks and, on
   a TCH, builds its vxlan networks.
 
+`hps-node net-apply <host> [--dry-run] [--json] [--wait SECONDS]`
+: Applies the network layout to a host that is up: runs the node script
+  `net-bridge-ensure` for the networks the host's `nets` key lists and prints each
+  network's line. Exit is the script's own, read from the run's result: 0 done, 5 the
+  untagged drop of the provisioning port was refused and held back (the rest was
+  applied), 3 a network was refused, 1 failed. A name in `nets` that the layout does
+  not hold is refused before any call. `docs/OPERATOR.md`, "Changing a host's switch
+  port from access to trunk".
+
 `hps-node net-status <host>`
 : Shows bridges, VLAN sub-interfaces, members and addresses, then the section `routes`
   (the IPv4 default routes and the IPv4 routes of each physical port that is not a

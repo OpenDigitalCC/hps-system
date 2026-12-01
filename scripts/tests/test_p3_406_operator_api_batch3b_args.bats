@@ -96,6 +96,33 @@ treq() {
   [ "$status" -eq 0 ]
 }
 
+@test "hps-node net-apply: every form passes the filter; a path or a shell word does not" {
+  run "$W/hps-node" net-apply bsl-001
+  [ "$status" -eq 0 ] || { echo "refused: $output"; false; }
+  [[ "$output" == *"tool=hps-node args=net-apply bsl-001"* ]]
+  run "$W/hps-node" net-apply 52:54:00:aa:bb:cc --dry-run --json --wait 60
+  [ "$status" -eq 0 ] || { echo "refused: $output"; false; }
+  [[ "$output" == *"tool=hps-node args=net-apply 52:54:00:aa:bb:cc --dry-run --json --wait 60"* ]]
+  run "$W/hps-node" net-apply bsl-001.lab.hps --wait=900
+  [ "$status" -eq 0 ]
+  local a
+  for a in 'bsl-001;id' 'packages/bsl' '../bsl-001' 'bsl 001' '$(id)'; do
+    run "$W/hps-node" net-apply "$a"
+    [ "$status" -eq 2 ] || { echo "accepted: [$a]"; false; }
+    [[ "$output" != *"tool="* ]]
+  done
+  grep -q 'ips-admin.*run tool=hps-node args=net-apply bsl-001' "$TEST_DIR/syslog"
+}
+
+@test "the auth hook lets a full operator run net-apply and the tenant credential not" {
+  run treq "$FULL" hps-node '["net-apply","bsl-001","--dry-run"]'
+  [ "$status" -eq 0 ]
+  run treq "$FULL" hps-node '["net-apply","bsl-001","--json","--wait","60"]'
+  [ "$status" -eq 0 ]
+  run treq "$TENT" hps-node '["net-apply","bsl-001"]'
+  [ "$status" -eq 3 ]
+}
+
 @test "the auth hook lets a full operator run these and the tenant credential none" {
   run treq "$FULL" hps-node '["carry-in","cnh-001","--package","debian-bsl:13.7","--dry-run"]'
   [ "$status" -eq 0 ]
