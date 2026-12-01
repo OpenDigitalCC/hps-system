@@ -51,8 +51,8 @@ Usage:
       Its agent pairs when you open its window: hps-onboard pair-open. hps-onboard forget removes it.
   hps-onboard pair-open <host> [--seconds N]
       Open the pairing window of a host registered by hand (STATE UNMANAGED): <host> is a MAC or a host name,
-      N is 60 to 600 seconds (default the pairing window, 300). The window is the host's own: the approval of its
-      agent's request needs it open and unused, the request's source address equal to the registered address and
+      N is 60 to 600 seconds (default the pairing window, 300). The window is the host's own: its agent's request is accepted only with the window open and unused,
+      its source address equal to the registered address and
       its name equal to the host's FQDN. One pairing uses the window. Every other state is refused (3): a host that
       HPS boots pairs when it boots. hps-onboard show <host> displays the window.
   hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]

@@ -1087,7 +1087,7 @@ sub add ($self, $mac, $a) {
 
 # pair_window($mac): the hand-opened pairing window of a host (host keys pair_open_at, pair_open_by,
 # pair_open_seconds, pair_open_used_at): {state => none|open|used|expired, opened_at, by, seconds, ends_at, left,
-# used_at}. open: inside its seconds and not used; used: an approval used it; expired: its seconds are over.
+# used_at}. open: inside its seconds and not used; used: a pairing used it; expired: its seconds are over.
 sub pair_window ($self, $m) {
     my $reg = $self->{registry};
     my $get = sub ($k) { my $v = $reg->host_exists($m, $k) ? $reg->host_get($m, $k) : undef; $v =~ s/\s+\z// if defined $v; $v };
