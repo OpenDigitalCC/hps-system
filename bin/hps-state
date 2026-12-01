@@ -19,7 +19,7 @@ Usage:
   hps-state generation [--root DIR]      the generation counter (DIR/hps-config/GENERATION;
                                          without --root, HPS_CONFIG_BASE or /srv/hps-config)
   hps-state manifest [--root DIR]        the MANIFEST a pack would make now (root default /srv)
-  hps-state receive --root DIR begin <generation> <chunks> <stream sha256>
+  hps-state receive --root DIR begin <generation> <chunks> <stream sha256> <content sha256>
   hps-state receive --root DIR chunk <generation> <index>      (the chunk, base64, on stdin)
   hps-state receive --root DIR commit <generation>
   hps-state verify --root DIR <tree>     a tree (for instance replica/current) against its MANIFEST

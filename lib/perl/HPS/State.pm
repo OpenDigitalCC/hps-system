@@ -27,7 +27,11 @@ use Sys::Hostname ();
 use HPS::Generation;
 use HPS::State::Receive;
 
-use constant CHUNK_SIZE => 1024 * 1024;
+# A chunk travels base64-encoded inside the raw input of one ctrl-exec run, and ctrl-exec refuses an
+# input over 1,048,576 bytes (its max_input_bytes default). 512 KiB raw is about 700 KiB of base64;
+# the largest raw chunk that still fits is 786,432, and 700,000 is the limit this module sets.
+use constant CHUNK_SIZE => 512 * 1024;
+use constant CHUNK_MAX_RAW => 700_000;
 use constant TRIES => 5;
 
 my %EXCLUDED_DIR = map { $_ => 1 } qw(jobs services .lock);
@@ -128,7 +132,7 @@ sub _remove ($path) {
 sub make_pack (%a) {
     my $root = $a{root} // '/srv';
     my $size = $a{chunk_size} // CHUNK_SIZE;
-    die "chunk_size must be 1 to " . CHUNK_SIZE . " bytes\n" unless $size =~ /\A[0-9]+\z/ && $size >= 1 && $size <= CHUNK_SIZE;
+    die "chunk_size must be 1 to " . CHUNK_MAX_RAW . " bytes\n" unless $size =~ /\A[0-9]+\z/ && $size >= 1 && $size <= CHUNK_MAX_RAW;
     my $cfg = "$root/hps-config";
     die "no hps-config directory under $root\n" unless -d $cfg;
     my $work = File::Temp::tempdir('.hps-state-pack.XXXXXX', DIR => $a{tmpdir} // $root);

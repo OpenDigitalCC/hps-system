@@ -128,7 +128,10 @@ The pack builds it from the staged copy, never from the live tree.
    again, at most five times; then fail with "the state did not hold still".
 4. Build `MANIFEST` from the staged copy.
 5. Make one tar stream of the staging directory with `MANIFEST` as the last
-   member and numeric owners, and cut it into chunks of at most 1 MiB.
+   member and numeric owners, and cut it into chunks of 512 KiB (the default; `make_pack` refuses a `chunk_size` over
+   700,000 bytes). A chunk is sent base64-encoded as the raw input of one ctrl-exec
+   run, and ctrl-exec refuses an input over 1,048,576 bytes: a 512 KiB chunk is about
+   700 KiB of base64. The receiver still accepts a chunk of up to 1 MiB decoded.
 6. Remove the staging directory in every outcome.
 
 A state whose counter has never moved has no `GENERATION` file; the copy then
