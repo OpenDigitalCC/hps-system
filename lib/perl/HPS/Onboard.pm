@@ -16,6 +16,7 @@ use HPS::Event ();
 use HPS::Starter ();
 use HPS::Keysafe ();
 use HPS::Labels ();
+use HPS::HiddenDrives ();
 
 package HPS::Onboard::Error {
     # kind: usage (2), refused (3), notfound (4), failed (1)
@@ -74,9 +75,21 @@ sub list_held ($self) {
         my $state = $reg->host_get($mac, 'STATE');
         next unless defined $state && $state eq 'HELD';
         my $at = $reg->host_get($mac, 'audit_at');
-        push @held, { mac => $mac, state => $state, audit_at => $at, has_audit => $reg->host_exists($mac, 'audit') ? 1 : 0 };
+        my $hidden = $self->hidden_count($mac);
+        push @held, { mac => $mac, state => $state, audit_at => $at, has_audit => $reg->host_exists($mac, 'audit') ? 1 : 0, hidden_drives => $hidden };
     }
     return @held;
+}
+
+# hidden_count($mac): how many drives the host's stored audit says a controller holds and does not present to the OS
+# (0 when none or when there is no audit; HPS::HiddenDrives, from the stored list or the kernel messages).
+sub hidden_count ($self, $mac) {
+    my $reg = $self->{registry};
+    return 0 unless $reg->host_exists($mac, 'audit');
+    my $a = eval { $reg->host_get_json($mac, 'audit') };
+    return 0 unless ref $a eq 'HASH';
+    my $n = eval { HPS::HiddenDrives::summary($a)->{count} };
+    return defined $n ? $n : 0;
 }
 
 # Every host, as [{mac, state, init_ok, init_at}], sorted by MAC. init_ok is
@@ -472,7 +485,7 @@ sub assign ($self, $mac, $a) {
             or _fail('failed', "Network configuration hook failed for $m (exit " . ($? >> 8) . ')');
     }
     $reg->host_set($m, 'STATE', 'NETWORK_BOOT');
-    return { mac => $m, state => 'NETWORK_BOOT' };
+    return { mac => $m, state => 'NETWORK_BOOT', hidden_drives => $self->hidden_count($m) };
 }
 
 # reaudit($mac): ask a held host to audit again. Marks the stored audit stale
@@ -1542,10 +1555,12 @@ sub _audit_nics ($a) {
     return $out;
 }
 
-sub render_audit ($audit) {
+sub render_audit ($audit, %opt) {
     return "No audit data.\n" unless ref $audit eq 'HASH';
+    # The structured list directly after Disks, the kernel messages it was read from under it as the raw evidence.
+    my $disks = _audit_disks($audit) . HPS::HiddenDrives::render($audit, mac => $opt{mac});
     return join "\n", grep { length } _audit_dmi($audit), _audit_cpu_mem($audit),
-        _audit_controllers($audit), _audit_disks($audit), _audit_hidden_drives($audit),
+        _audit_controllers($audit), $disks, _audit_hidden_drives($audit),
         _audit_nics($audit);
 }
 

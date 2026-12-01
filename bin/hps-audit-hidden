@@ -1,0 +1,35 @@
+#!/usr/bin/env perl
+# hps-audit-hidden: add the list of drives a controller holds and does not present to the OS to an audit document.
+# Reads an hps-audit/1 JSON document on standard input and writes it to standard output with the key hidden_drives
+# set (HPS::HiddenDrives: the kernel messages and the node's hidden_sources merged, one record for each drive).
+# Run by the node_audit CGI (host_audit_intake) on the body it received, before it stores it. Nothing is probed
+# here and no registry is read or written. A document it cannot decode is written back unchanged and the exit
+# status is 1, so the intake can store what it received.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use JSON::PP;
+use HPS::HiddenDrives;
+
+sub main {
+    local $/;
+    my $in = <STDIN>;
+    $in = '' unless defined $in;
+    my $doc = eval { JSON::PP->new->utf8->decode($in) };
+    unless (ref $doc eq 'HASH') {
+        print $in;
+        print STDERR "hps-audit-hidden: the input is not a JSON object\n";
+        return 1;
+    }
+    my $out = eval { HPS::HiddenDrives::annotate($doc) };
+    unless (ref $out eq 'HASH') {
+        print $in;
+        print STDERR "hps-audit-hidden: could not build the list: $@";
+        return 1;
+    }
+    print JSON::PP->new->utf8->canonical->encode($out), "\n";
+    return 0;
+}
+
+exit main();

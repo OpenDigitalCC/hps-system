@@ -90,7 +90,46 @@ verdict: `HBA` (disks are presented plainly), `RAID` (the controller is in RAID
 mode and shows a logical volume) or `UNKNOWN`. HPS builds redundancy above plain
 disks and does not configure hardware RAID, so a controller in RAID mode is
 reported as not acceptable. A drive that a controller hides is not seen by the
-audit and cannot be used.
+audit as a disk and cannot be used, but the audit lists it (next section).
+
+## Drives behind a controller that the OS does not see
+
+A controller can hold a physical drive and not present it to the OS: an HP Smart Array in HBA mode masks
+its SAS drives (the OS sees only the SSDs, and the SAS pair that boots the machine is not in the disk
+list), and a RAID controller hides the members of a logical volume. The audit lists every such drive in
+the audit key `hidden_drives`, and `hps-onboard show <mac>` prints it as "Behind the controller, not
+presented to the OS: N drives", directly after "Disks", one line for each drive: bay, model, size,
+transport and why it is not presented. When N is not zero, a line "Hidden drives: N drives behind the
+controller" stands with the host's headline facts, `hps-onboard list` marks the host, `hps-onboard assign`
+prints a note, and the audit intake writes an event line (`node_audit: N drive(s) behind the controller
+are not presented to the OS`). It opens no issue: a hidden boot pair is normal. With none found, one
+line says so and names the sources asked, so that none differs from not checked.
+
+Presence and visibility only. The audit keeps no serial number, WWN, firmware revision, SMART data,
+erase capability or encryption capability of such a drive, and it sends nothing that writes to a drive or
+a controller or changes its mode. The sources, in this order, are each recorded with their result
+(`hidden_drives.sources`); one that is absent or fails is recorded as not available, with the reason, and
+never fails the audit:
+
+1. The kernel: the driver's own device messages (hpsa: `added`, `removed`, `masked`), every line of the
+   whole boot (`hidden_sources.kernel_lines`, kept before the log is cut to its newest 2000 lines). Only
+   hpsa logs a masked device. smartpqi, megaraid_sas, mpt3sas and aacraid log no per-drive message of
+   this kind, so on those the next sources decide.
+2. `smartctl` (already on the audit image), read-only identity queries: `smartctl --scan`, then
+   `-d cciss,N -i` behind hpsa and smartpqi and `-d megaraid,N -i` behind megaraid_sas, N up to
+   `HPS_HIDDEN_PD_MAX` (31, the scan stops after a run of indexes with no answer). Only vendor, model, size
+   and transport are copied from the answer. A drive whose model matches a disk the OS presents is left out.
+3. sysfs: SAS end devices that have no SCSI target (`/sys/class/sas_end_device`; the bay only).
+4. An SES enclosure (`/sys/class/enclosure`; the audit image loads the `ses` module): a slot with a drive
+   in it and no SCSI device gives a slot number.
+
+Two sources that describe the same drive give one record (`sources` names the ones that said so). The
+reason is `masked` (the driver said so) or `unknown`; `member`, `hot_spare` and `unconfigured` are used only
+when a source says so, and with a logical volume presented the text adds that the drive is probably a
+member or a spare. A host audited before the check holds no list: `show` derives it from the stored kernel
+messages, marks it "from the stored kernel messages", says the audit predates the check, and
+`hps-onboard reaudit <mac>` takes the audit again. The old kernel-message block ("Drives the OS cannot
+see") stays under the list as the raw evidence.
 
 ## Firmware layer (audit image)
 

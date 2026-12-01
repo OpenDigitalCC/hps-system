@@ -8,6 +8,7 @@ use Getopt::Long qw(GetOptionsFromArray);
 use JSON::PP;
 use POSIX ();
 use HPS::Onboard;
+use HPS::HiddenDrives ();
 
 # Network hook for assign: the IPS script, unless the caller overrides it
 # (HPS_ONBOARD_NETCONF_CMD set to a path, or to the empty string for none).
@@ -130,8 +131,9 @@ USAGE
 sub render_list {
     my (@held) = @_;
     return "No held hosts.\n" unless @held;
-    my $out = sprintf("%-14s %-8s %s\n", 'MAC', 'AUDIT', 'AUDITED AT');
-    $out .= sprintf("%-14s %-8s %s\n", $_->{mac}, $_->{has_audit} ? 'yes' : 'none', $_->{audit_at} // '-') for @held;
+    my $out = sprintf("%-14s %-8s %-26s %s\n", 'MAC', 'AUDIT', 'AUDITED AT', 'NOTE');
+    $out .= sprintf("%-14s %-8s %-26s %s\n", $_->{mac}, $_->{has_audit} ? 'yes' : 'none', $_->{audit_at} // '-',
+        ($_->{hidden_drives} ? "$_->{hidden_drives} hidden drive" . ($_->{hidden_drives} == 1 ? '' : 's') . ' behind the controller' : '')) for @held;
     return $out;
 }
 
@@ -237,6 +239,7 @@ sub render_show {
             : 'closed (it ended ' . $when->($pw->{ends_at}) . '; pair-open opens it again)')
             . ", opened by " . ($pw->{by} // '?') . " for $pw->{seconds} s\n";
     }
+    $out .= HPS::HiddenDrives::notice($s->{audit}) if ref $s->{audit} eq 'HASH' && ($s->{audit}{schema} // '') eq 'hps-audit/1';
     $out .= "\nIdentity\n";
     $out .= render_value($s->{identity}, 1);
     $out .= render_macs($s);
@@ -245,7 +248,7 @@ sub render_show {
         my $a = $s->{audit};
         $out .= "\n";
         $out .= (ref $a eq 'HASH' && ($a->{schema} // '') eq 'hps-audit/1')
-            ? HPS::Onboard::render_audit($a)
+            ? HPS::Onboard::render_audit($a, mac => $s->{mac})
             : render_value($a, 1);   # unknown shape: plain dump
     }
     else {
@@ -381,6 +384,7 @@ sub main {
             return usage('assign needs one MAC') unless @argv == 1;
             my $r = $ob->assign($argv[0], { type => $type, profile => $profile, os => $os, pin => $pin, storage_note => $storage, host_keys => \@host_keys });
             print "Assigned $r->{mac}: state now $r->{state}\n";
+            print "  Note: $r->{hidden_drives} drive" . ($r->{hidden_drives} == 1 ? ' is' : 's are') . " behind the controller and not presented to the OS (hps-onboard show $r->{mac} lists them).\n" if $r->{hidden_drives};
         }
         elsif ($cmd eq 'set-key') {
             return usage('set-key needs one host (a MAC or a host name)') unless @argv == 1;

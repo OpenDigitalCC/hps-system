@@ -1174,6 +1174,32 @@ host_labels_select() {
 }
 
 #===============================================================================
+# host_audit_hidden
+# -----------------
+# Add the list of drives a storage controller holds and does not present to the OS
+# (audit key hidden_drives) to the audit file about to be stored: hps-audit-hidden
+# merges the kernel messages and the node's hidden_sources. A failure is logged and
+# the audit is stored as received (the display derives the list from the kernel
+# messages when the key is missing).
+#
+# Parameters:
+#   $1 - audit JSON file (rewritten in place)
+#   $2 - MAC of the host (log lines)
+#===============================================================================
+host_audit_hidden() {
+  local file="${1:?}" mac="${2:-}"
+  local bin="${HPS_AUDIT_HIDDEN_BIN:-${HPS_SYSTEM_BASE:-}/bin/hps-audit-hidden}"
+  [[ -x "$bin" ]] || return 0
+  if "$bin" < "$file" > "$file.hd" 2> /dev/null && jq -e '.schema == "hps-audit/1"' "$file.hd" > /dev/null 2>&1; then
+    mv "$file.hd" "$file"
+  else
+    rm -f "$file.hd"
+    hps_log warn "[$mac] the hidden-drive list of the audit could not be built (hps-audit-hidden); the audit is stored without it"
+  fi
+  return 0
+}
+
+#===============================================================================
 # host_audit_intake
 # -----------------
 # Receive a hardware audit (schema hps-audit/1) POSTed by a held node.
@@ -1198,7 +1224,7 @@ host_audit_intake() {
   local mac="${1:-}"
   local max="${HPS_AUDIT_MAX_BYTES:-262144}"
   local tmp="/tmp/hps-audit-in-$$"
-  local size state schema detail key macs_json conflicts
+  local size state schema detail key macs_json conflicts hidden_count
   local -a macs12
 
   if [[ "${REQUEST_METHOD:-}" != "POST" ]]; then
@@ -1251,6 +1277,8 @@ host_audit_intake() {
     return 1
   fi
 
+  host_audit_hidden "$tmp" "$mac"
+  hidden_count="$(jq -r '.hidden_drives.count // 0' "$tmp" 2> /dev/null)" || hidden_count=0
   detail="$(jq -r '"controllers=" + ((.storage_controllers.scsi_hosts // []) | map(.hba_mode_enabled | tostring) | join(",") | if . == "" then "none" else . end) + " disks=" + ([.block.blockdevices[]? | select(.type == "disk")] | length | tostring)' "$tmp" 2>/dev/null)" || detail=""
   if ! host_registry "$mac" set audit "$(cat "$tmp")"; then
     rm -f "$tmp"
@@ -1268,6 +1296,9 @@ host_audit_intake() {
   host_bmc_select "$mac"
   host_labels_select "$mac"
   hps_log info "[$mac] node_audit stored: ${size} bytes ${detail} (hba_mode_enabled per controller)"
+  if [[ "$hidden_count" =~ ^[0-9]+$ ]] && (( hidden_count > 0 )); then
+    hps_log info "[$mac] node_audit: ${hidden_count} drive(s) behind the controller are not presented to the OS (hps-onboard show $mac lists them)"
+  fi
   cgi_success "ok"
   return 0
 }

@@ -94,7 +94,10 @@ in
 
   # Local IPMI (KCS) interface, so the audit can read the BMC identity with
   # ipmitool (IPS-08). Without the hardware there is simply no /dev/ipmi0.
-  boot.kernelModules = [ "ipmi_si" "ipmi_devintf" ];
+  # "ses" (SES enclosure services) makes the kernel expose enclosure slots under
+  # /sys/class/enclosure, which the audit reads to say which bay a drive the controller
+  # does not present sits in (hidden_sources.ses); without an enclosure it does nothing.
+  boot.kernelModules = [ "ipmi_si" "ipmi_devintf" "ses" ];
 
   # Lab debugging aid: a root console on a held node. The audit image holds no
   # secrets and has no role, so the console exposes nothing; node images never

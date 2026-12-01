@@ -12,6 +12,27 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The audit lists the drives a controller does not present to the OS (2026-12-01)
+
+- **Fixed** the audit of a DL360 Gen9 with a Smart Array P440ar in HBA mode listed two disks, and a reader concluded the machine had no
+  boot disks: its two SAS drives (HP EG0300FCVBF) are masked by `hpsa` and appeared only as kernel-message text. The audit now holds a
+  structured list, the key `hidden_drives` (count, one record for each drive with controller, SCSI address or bay or slot, vendor,
+  model, size, transport, why it is not presented and which sources said so, and the sources asked with their result), built when the
+  audit is stored (`bin/hps-audit-hidden`, run by `host_audit_intake`; `HPS::HiddenDrives`). The node collects the evidence under
+  `hidden_sources`: every device line of the controller driver for the whole boot (kept before the log is cut), read-only `smartctl
+  --scan` and `-d cciss,N -i` / `-d megaraid,N -i` identity queries (vendor, model, size and transport only), SAS end devices without a
+  SCSI target and SES enclosure slots without a device. A source that is absent or fails is recorded as not available with the reason.
+- **Added** to `hps-onboard show`: the line "Hidden drives: N drives behind the controller, not presented to the OS" with the headline facts
+  when N is not zero, and the block "Behind the controller, not presented to the OS" after Disks (one line for each drive, or one line
+  saying none was found and which sources were asked). The old kernel-message block stays under it as the raw evidence. A host audited
+  before this change is shown from its stored kernel messages, marked as such, with the advice to `hps-onboard reaudit <mac>`.
+- **Added** `hps-onboard list` marks a held host that has hidden drives, `assign` prints one line about them, and the audit intake writes
+  an event line when it stores a non-zero count. No issue is opened: a hidden boot pair is normal.
+- **Scope** presence and visibility only. No serial number, WWN, firmware revision, SMART data, erase or encryption capability of a hidden
+  drive is read or stored, and nothing writes to a drive or a controller. The audit image loads the `ses` kernel module (`smartctl` was
+  already on it). `docs/IPXE.md` "Drives behind a controller that the OS does not see". Tests: `t/418-hidden-drives.t`,
+  `scripts/tests/test_p3_418_hidden_drives_node.bats`, `scripts/tests/test_p3_419_hidden_drives_intake.bats`.
+
 ## A card is given the MTU of its bridge (2026-12-01)
 
 - **Fixed** a guest on a VXLAN segment kept an MTU of 1500 under a bridge of 1450 (the transit network less the 50 bytes of VXLAN), so a

@@ -31,7 +31,9 @@ Audit
 
 Held
 : `hps-onboard list` – lists the held hosts. `hps-onboard show <host>` shows one
-  host's audit.
+  host's audit. A host with drives behind its controller that the OS does not see (a masked SAS boot
+  pair, for example) is marked in the list and in `show` ("Behind the controller, not presented to the
+  OS"; `docs/IPXE.md`).
 
 Assign
 : `hps-onboard assign <mac> --type TCH --profile NAME --os arch:name:version --pin PIN`
@@ -97,15 +99,17 @@ what would happen and changes nothing, on the tools that list them.
 Held hosts and their assignment.
 
 `hps-onboard list [--all] [--json]`
-: Lists the held hosts. With `--all`, every host with its state; FAILED marks a
-  failed init.
+: Lists the held hosts; a host whose audit lists drives behind its controller that the OS does not see
+  says how many in the last column. With `--all`, every host with its state; FAILED marks a failed init.
 
 `hps-onboard show <host> [--json]`
-: Shows one host. `<host>` is a MAC (any format) or a registry host name, as for the label verbs (`show`, `set-key`, `unset-key`, `nets`, `repin`,
+: Shows one host. For an audit it prints "Hidden drives: N" with the headline facts and, after Disks, the
+  list "Behind the controller, not presented to the OS" (`docs/IPXE.md`). `<host>` is a MAC (any format) or a registry host name, as for the label verbs (`show`, `set-key`, `unset-key`, `nets`, `repin`,
   `boot-mode`, `accept-move` and `forget` take one; `assign` and `reaudit` take the MAC of a held host). A name two hosts carry is refused.
 
 `hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL --profile NAME --os arch:name:version --pin PIN [--storage "note"] [--host-key NAME=VALUE ...]`
-: Assigns a held host. `--host-key` sets an allowed host key before the first
+: Assigns a held host; when its audit lists drives behind the controller that the OS does not see, one
+  line says so. `--host-key` sets an allowed host key before the first
   converged boot (`boot_bridge=br-NAME`, `boot_console=ttyS0` to `ttyS3`). A pin that exists
   must hold the image the profile boots (`CONTAINER_HOST` node-cnh, `BUILDER` node-builder,
   and for old records `CONVERGED` node-converged, `DEFAULT` node-base): otherwise assign is
