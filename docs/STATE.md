@@ -19,7 +19,9 @@ Given the state root (in the IPS container `/srv`), the set that is copied is:
   writers leave while they write (`<file>.<pid>.tmp`, `.tmp.<pid>.<hex>` in the
   keysafe, `<file>.tmp.<pid>`, `<file>.tmp-<pid>`, `.tmp-<file>.<pid>`). Every
   other file and directory is carried, including the ones beside `system.db`,
-  `os.db` and `clusters/` (for example `tftp/`);
+  `os.db` and `clusters/`, except `tftp/` (the boot loaders, copied from the image
+  and the pins at every start), the `known_hosts-<mac>` files in a `bmc/` directory
+  (written by ssh) and the sender's own files named below;
 - `ctrl-exec/conf/`, all of it;
 - `ctrl-exec/state/`, all of it except `ctrl-exec/state/runs` (run records, tens
   of thousands of files that change constantly) and `ctrl-exec/state/locks`.
@@ -35,8 +37,8 @@ such a link. Hard links are carried as separate files.
 The jobs, the generated `services` tree, the logs, the issue lock and the
 resources are not state that a copy carries: jobs and services are rebuilt, logs
 are forwarded by syslog and resources are copied by manifest
-(`hps-cnh-publish`). Issues (`clusters/<name>/issues/`) are carried but do not
-move the counter.
+(`hps-cnh-publish`). Issues (`clusters/<name>/issues/`) are carried and every write
+of one moves the counter.
 
 Two kinds of file are the sender's own record of its copying and are left out of the
 set, so that the copy of one generation has one content however many targets were
@@ -86,11 +88,34 @@ What moves it:
 A registry directory outside the config tree is not state and does not move the
 counter.
 
-What does not: issues (`HPS::Issues` writes its own files), jobs
-(`HPS::Jobs`), logs, the generated `services` tree and the other files that
-`HPS::DhcpGuard`, `HPS::Workload::Net` and the DNS and DHCP generators write,
-lock files, temporary files, and the `known_hosts-<mac>` files that an ssh BMC
-console driver writes under `clusters/<name>/bmc/` (written by ssh itself).
+- every write of an issue (`HPS::Issues::_write`, which `open_issue`, each repeat
+  sighting, `note`, `set_state`, `retry`, `update` and `resolve` all use; nothing removes
+  an issue). An issue register outside the config tree is not state;
+- the sysadmin keys file `hps-config/sysadmin_authorized_keys` (`HPS::SysadminKey`
+  add and remove);
+- the files ctrl-exec writes itself under `ctrl-exec/conf` and `ctrl-exec/state` (a
+  pairing, an approval, a renewed certificate, the operators file). No HPS writer can
+  count them, so `HPS::State::count_external` does: it takes the path, mode and sha256
+  of every entry of that part of the set (not the times: a touch is no change), and when
+  they differ from the ones it took last time (kept in `hps-config/.ctrl-exec-fingerprint`,
+  which is not in the set) it moves the counter once. It is called before every push and
+  by every pass of `hps-state-sync`; the first call moves the counter once.
+
+One generation therefore has one content: a copy packed twice with no counted write
+between has the same content hash, and a write that changes a file of the set moves the
+counter. The writers are all counted or left out of the set (see "The state set"):
+
+- left out, and why: `tftp/` (copied from the image and the pins at every start by
+  `supervisor_populate_tftp`, so a new IPS makes its own); `bmc/known_hosts-<mac>` (written
+  by ssh, which no code of HPS can count; the new IPS learns the BMC's host key again);
+  `jobs/`, `services/` and the lock and temporary files (rebuilt or private to a writer);
+  the sender's own records `state_generation.json` and `<key file>.pending` and the
+  `.ctrl-exec-fingerprint`;
+- not in the set at all: the logs and the resources.
+
+What does not move it: jobs (`HPS::Jobs`), logs, the generated `services` tree and the
+other files that `HPS::DhcpGuard`, `HPS::Workload::Net` and the DNS and DHCP generators
+write (all under `services/`, which is not in the set), lock files and temporary files.
 
 ## The MANIFEST
 
@@ -231,16 +256,13 @@ package and run
 - Equal generations with different content (a tie after a split) are not
   resolved here; the receiver refuses the second stream. That is step 14.
 - `live/.holder` stands in for the real test of holding the IPS.
-- Issues are carried and do not move the counter, so the content of a copy can change
-  while its generation does not. The sender avoids asking a target to take a second
-  copy of a generation it holds (it compares the content hash it last sent), but a
-  boot server that has lost its `state_generation` records (a new one after a failover)
-  can pack a generation with other issues than the target holds; the target then refuses
-  the second stream as a split until the counter moves.
-- A target that is behind is tried again by every pass of the timer (every
-  `ips_state_sync_seconds`); there is no back-off. A target that is down costs one failed
-  node call a pass (the pack is made only after a target has answered); one that answers
-  and refuses (for instance because it holds the IPS) costs a pack each time.
+- A write that changes the state while a pack is being made is caught by the
+  generation read before and after the copy; a file that ctrl-exec changes between two
+  looks of `count_external` is counted at the next one, so a copy may carry a change that
+  the generation does not yet show for up to one pass of the timer. The next push then
+  carries a higher generation.
+- A target that is down costs one failed node call a pass (the pack is made only after a
+  target has answered).
 
 ## The boot server sends its state
 
@@ -297,6 +319,16 @@ each piece (base64, as the raw input of one run) and `commit`, through
 `begin` with "already held" and gets no chunk. A target that fails (a node call that
 fails, a volume that is not mounted, a refusal at any step) does not stop the others.
 
+A target that answers and then refuses (for instance because it holds the IPS) is not
+sent a full pack on every pass. Its record keeps `refusals`, the number of consecutive
+refusals for the same reason (a different reason starts again at 1), and `next_try_at`:
+a pass skips the target (state `skipped`; the run is not ok) until then, and the wait is
+one interval after the first refusal and doubles, to at most 300 seconds. A confirmation
+removes both. A target that does not answer, or whose volume is not mounted, leaves the
+count as it was. `hps-state push --target H` names the target and ignores the back-off,
+and so does a key that is waiting (it clears `next_try_at` of the targets it waits for).
+`hps-state status` shows the refusals and when the next try is due.
+
 The outcome is recorded on each target's host record, the key `state_generation`
 (JSON): `generation`, `content_sha256` and `confirmed_at` (epoch) of the last copy it
 confirmed and, after a failure, `last_error` and `failed_at`, which the next
@@ -328,7 +360,8 @@ without holding the keysafe.
 the pattern of `hps-log-rotate`), makes a pass every `ips_state_sync_seconds` (cluster
 key, 5 to 3600, default 15, read at every pass). A pass reads `GENERATION` and what each
 target last confirmed. When the cluster has a target and some target does not hold the
-current generation, and no `state-push` job is queued or running, it queues one. With no
+current generation, and no `state-push` job is queued or running, it queues one; when every target that is
+behind is waiting out a back-off it queues none (`backing-off`). With no
 target it does nothing and logs nothing. `hps-state-sync once` is one pass; TERM ends
 `loop` between two passes.
 

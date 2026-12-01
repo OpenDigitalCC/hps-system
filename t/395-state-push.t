@@ -203,6 +203,7 @@ ok($res->{ok}, 'the target is fixed: the next push is ok');
     $res = push_all(names => ['525400000012']);
     like(state_of($res, 'bsl-b')->{text}, qr/a split/, 'a target that refuses begin: its line is the text (a target is named by MAC too)');
     $nodes->allow($B, 'begin');
+    $NOW += 600;    # the refusals set a back-off
     $res = push_all();
     ok($res->{ok}, 'all well again');
 }

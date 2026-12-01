@@ -149,11 +149,11 @@ confirm($A, $g1);
     is(scalar($issues->list), 1, '... one issue');
     # The push fails once, then the target confirms.
     HPS::State::record_put($reg, $B, { %{ HPS::State::record_get($reg, $B) }, last_error => 'boom', failed_at => $NOW });
-    confirm($B, $g1);
+    confirm($B, gen());    # opening the issue moved the counter
     $x = once();
     is_deeply($x->{resolved}, ['bsl-b'], 'the target confirms the generation: the issue is resolved');
     is_deeply([ issue_keys() ], [], '... and no issue is open');
-    is($x->{action}, 'in-step', '... the pass finds everything in step');
+    cmp_ok(gen(), '>', $g1, '... and the resolution moved the counter (every write of an issue does)');
     my ($all) = grep { $_->{key} eq 'state-lag:bsl-b' } $issues->all;
     is($all->{state}, 'resolved', '... the record is kept, resolved');
     is($all->{resolution}{by}, 'monitor', '... by the monitor');

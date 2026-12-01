@@ -88,9 +88,18 @@ my $bmc = HPS::BMC->new(registry => $reg, keysafe => $ks, logger => sub { });
 moves('bmc device_set: one (a cluster key)', 1, sub { $bmc->device_set('pdu1', addr => '192.0.2.9', options => {}) });
 moves('bmc credential_set: one (a keysafe secret)', 1, sub { $bmc->credential_set('device:pdu1', 'u', 'p') });
 
-# --- uncounted: issues, jobs, generated services, lock and temporary files ----------------
+# --- issues: every write of an issue counts (one generation has one content) ---------------
 my $is = HPS::Issues->new(registry => $reg, now => sub { 1_800_000_000 }, logger => sub { });
-moves('an issue written: none', 0, sub { $is->open_issue(kind => 'test', fields => { a => 'b' }, key_fields => ['a']) });
+my $iid;
+moves('an issue opened: one', 1, sub { (my $r) = $is->open_issue(kind => 'test', fields => { a => 'b' }, key_fields => ['a']); $iid = $r->{id} });
+moves('a repeat sighting: one', 1, sub { $is->open_issue(kind => 'test', fields => { a => 'b' }, key_fields => ['a']) });
+moves('a note: one', 1, sub { $is->note($iid, 'seen at the rack') });
+moves('a state change: one', 1, sub { $is->update($iid, sub { $is->set_state($_[0], 'healing', 'trying') }) });
+moves('a retry: one', 1, sub { $is->retry($iid, 'tester') });
+moves('a resolution: one', 1, sub { $is->resolve($iid, 'tester') });
+moves('a read of the issues: none', 0, sub { $is->list; $is->all; $is->get($iid); $is->find_open('test:b') });
+# --- uncounted: jobs, generated services, lock and temporary files ----------------------------
+
 my $jobs = HPS::Jobs->new(registry => $reg);
 $jobs->ensure_dirs;
 moves('a job submitted: none', 0, sub { open(my $o, '>', $jobs->sub_dir('new') . '/x.json'); close $o });

@@ -53,6 +53,12 @@ sub in_set ($rel, $is_dir) {
     my @p = split m{/}, $rel;
     if ($p[0] eq 'hps-config') {
         return 1 if @p == 1;
+        # Files whose writer does not move the counter and cannot be made to (docs/STATE.md, "What moves it"):
+        # the boot loaders copied from the image and the pins at every start (tftp/); the known_hosts file that
+        # ssh writes for a BMC console (bmc/known_hosts-<mac>); the fingerprint count_external keeps.
+        return 0 if $p[1] eq 'tftp';
+        return 0 if !$is_dir && @p >= 3 && $p[-2] eq 'bmc' && $p[-1] =~ /\Aknown_hosts-/;
+        return 0 if @p == 2 && $p[1] eq '.ctrl-exec-fingerprint';
         return 0 if grep { $EXCLUDED_DIR{$_} } @p[1 .. $#p - ($is_dir ? 0 : 1)];
         return 0 if $is_dir ? $EXCLUDED_DIR{ $p[-1] } : $p[-1] =~ /\.lock\z/ || is_temp($p[-1]);
         # What the sender records of its own pushes (push_all) is no part of what it sends: the copy of
@@ -225,6 +231,48 @@ sub targets ($reg, %o) {
     return @sorted;
 }
 
+# count_external($root): the files of ctrl-exec/conf and ctrl-exec/state are written by ctrl-exec itself (a pairing,
+# an approval, a certificate renewal, the operators file), not by HPS, so no HPS writer can count them. This
+# does it for them: it takes the path, mode and sha256 of every entry (not the times: a touch is no change) of that part of the set, and
+# when they differ from the ones it took last time (kept in hps-config/.ctrl-exec-fingerprint, which is not in
+# the set) it moves the counter once. The first call, with no fingerprint, moves it once. Called before every
+# push and by every pass of hps-state-sync. Returns 1 when it moved the counter, 0 when not; with no ctrl-exec
+# directory under the root it does nothing.
+sub count_external ($root) {
+    my $cfg = "$root/hps-config";
+    return 0 unless -d "$root/ctrl-exec" && -d $cfg;
+    my @lines;
+    my $walk;
+    $walk = sub ($rel) {
+        my @st = lstat "$root/$rel" or return;
+        my $dir = -d _ && !-l _;
+        my $kind = $dir ? 'd' : -l _ ? 'l' : 'f';
+        my $sha = $kind eq 'f' ? (eval { HPS::State::Receive::sha_file("$root/$rel") } // 'unreadable') : $kind eq 'l' ? (readlink("$root/$rel") // '') : '-';
+        CORE::push @lines, join(' ', HPS::State::Receive::enc($rel), $kind, $st[2] & 07777, $sha);
+        return unless $dir;
+        opendir(my $dh, "$root/$rel") or return;
+        my @n = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+        for my $n (@n) {
+            my $c = "$rel/$n";
+            my @cs = lstat "$root/$c" or next;
+            next unless in_set($c, -d _ && !-l _);
+            $walk->($c);
+        }
+        return;
+    };
+    $walk->('ctrl-exec');
+    my $sum = Digest::SHA::sha256_hex(join("\n", @lines) . "\n");
+    my $file = "$cfg/.ctrl-exec-fingerprint";
+    my $old;
+    if (open(my $fh, '<', $file)) { local $/; $old = <$fh>; close $fh; $old =~ s/\s+\z// if defined $old }
+    return 0 if defined $old && $old eq $sum;
+    my $n = HPS::Generation::bump($cfg);
+    return 0 unless defined $n;    # the counter could not be moved: leave the old fingerprint, try again next time
+    if (open(my $fh, '>', $file)) { print {$fh} "$sum\n"; close $fh; chmod 0664, $file }
+    return 1;
+}
+
 # manifest(root => DIR, sender => NAME): the MANIFEST a pack would make now.
 sub manifest (%a) {
     my $p = make_pack(%a, only_manifest => 1);
@@ -290,11 +338,32 @@ sub _confirmed ($reg, $t, $gen, $content, $now) {
     return;
 }
 
-sub _failed ($reg, $t, $text, $now) {
+# The longest wait between two tries of a target that keeps refusing (seconds), and the first one is one interval.
+use constant BACKOFF_MAX => 300;
+
+# backoff_delay($interval, $refusals): the wait after the n-th consecutive refusal: one interval, doubled each
+# time, at most 300 seconds.
+sub backoff_delay ($interval, $n) {
+    my $d = $interval;
+    for (2 .. $n) { $d *= 2; last if $d >= BACKOFF_MAX }
+    return $d > BACKOFF_MAX ? BACKOFF_MAX : $d;
+}
+
+# _failed($reg, $t, $text, $now, refusal => 1, interval => S): the failure of a target is recorded and what
+# it last confirmed is kept. A refusal (the target answered and then refused a step) is also counted: refusals
+# is the number of consecutive refusals for the same reason (a different reason starts again at 1) and
+# next_try_at when a pass may try again (backoff_delay); a failure that is no refusal (no answer, a volume that
+# is not mounted) leaves the count as it was. A confirmation (_confirmed) writes a new record and so resets it.
+sub _failed ($reg, $t, $text, $now, %x) {
     my $old = record_get($reg, $t->{mac});
     my %rec = (generation => 0, last_error => $text, failed_at => $now + 0);
-    for my $k (qw(generation content_sha256 confirmed_at behind_since)) {
+    for my $k (qw(generation content_sha256 confirmed_at behind_since refusals refusal_reason next_try_at)) {
         $rec{$k} = $old->{$k} if defined $old->{$k};
+    }
+    if ($x{refusal}) {
+        my $same = defined $old->{refusal_reason} && $old->{refusal_reason} eq $text;
+        my $n = $same ? ($old->{refusals} // 0) + 1 : 1;
+        @rec{qw(refusals refusal_reason next_try_at)} = ($n, $text, $now + backoff_delay($x{interval} // 15, $n));
     }
     record_put($reg, $t->{mac}, \%rec);
     return;
@@ -401,6 +470,8 @@ sub push_all (%a) {
     my $cfg   = "$root/hps-config";
     my $now   = $a{now} // sub { time };
     my $sleep = $a{sleep} // sub ($s) { Time::HiRes::sleep($s) };
+    my $interval = $a{interval} // 15;
+    my $force = $a{force} || ($a{names} && @{ $a{names} }) ? 1 : 0;
     my @t = targets($reg);
     if ($a{names} && @{ $a{names} }) {
         my @want;
@@ -418,6 +489,7 @@ sub push_all (%a) {
     return { ok => 0, generation => undef, results => [],
         text => "cannot read $bad: hps-state push runs as the user that can read the whole state set (root); nothing was sent" }
         if defined $bad;
+    count_external($root);
     my $gen = eval { HPS::Generation::current($cfg) };
     return { ok => 0, generation => undef, results => [], text => ($@ =~ s/\s+\z//r) } unless defined $gen;
     my ($pack, $pack_err);
@@ -431,12 +503,22 @@ sub push_all (%a) {
     my @res;
     for my $t (@t) {
         my %r = (name => $t->{name}, mac => $t->{mac}, state => 'failed', generation => undef);
-        my $fail = sub ($text) {
+        my $fail = sub ($text, %x) {
             $r{text} = $text;
-            _failed($reg, $t, $text, $now->());
+            _failed($reg, $t, $text, $now->(), interval => $interval, %x);
             CORE::push @res, { %r };
             return;
         };
+        # A target that keeps refusing is left alone until next_try_at (an operator who names it, and a key that
+        # is waiting, ask for it and are not held back).
+        if (!$force) {
+            my $b = record_get($reg, $t->{mac});
+            if (defined $b->{next_try_at} && $b->{next_try_at} > $now->()) {
+                CORE::push @res, { %r, state => 'skipped', text => "backing off after $b->{refusals} refusal" . ($b->{refusals} == 1 ? '' : 's')
+                    . ": next try in " . ($b->{next_try_at} - $now->()) . " s; it said: $b->{last_error}" };
+                next;
+            }
+        }
         my $st = _remote_status($runner, $t->{mac});
         if (!$st->{ok}) { $fail->($st->{text}); next }
         if (!$st->{mounted}) { $fail->('its state volume is not mounted'); next }
@@ -451,12 +533,12 @@ sub push_all (%a) {
         if (!$p) { $fail->($pack_err); next }
         my $out = eval { _push(_sender($runner, $t->{mac}), $p) };
         if (!$out) { $fail->('push failed: ' . ($@ =~ s/\s+\z//r)); next }
-        if (!$out->{ok}) { $fail->($out->{text} // 'refused'); next }
+        if (!$out->{ok}) { $fail->($out->{text} // 'refused', refusal => 1); next }
         _confirmed($reg, $t, $p->{generation}, $p->{content_sha256}, $now->());
         CORE::push @res, { %r, state => ($out->{held} ? 'held' : 'sent'), generation => $p->{generation}, text => $out->{text} };
     }
     $pack->{cleanup}->() if $pack;
-    my $ok = !grep { $_->{state} eq 'failed' } @res;
+    my $ok = !grep { $_->{state} eq 'failed' || $_->{state} eq 'skipped' } @res;
     return { ok => $ok ? 1 : 0, generation => ($pack ? $pack->{generation} : $gen), results => \@res,
         text => $ok ? 'every target holds the generation' : 'a target does not hold the generation' };
 }
@@ -478,7 +560,9 @@ sub report (%a) {
             age => (defined $rec->{confirmed_at} ? $now - $rec->{confirmed_at} : undef),
             behind => ($held < $gen ? $gen - $held : 0),
             last_error => $rec->{last_error}, failed_at => $rec->{failed_at},
-            error_age => (defined $rec->{failed_at} ? $now - $rec->{failed_at} : undef) };
+            error_age => (defined $rec->{failed_at} ? $now - $rec->{failed_at} : undef),
+            refusals => $rec->{refusals}, next_try_at => $rec->{next_try_at},
+            next_try_in => (defined $rec->{next_try_at} ? $rec->{next_try_at} - $now : undef) };
     }
     return { generation => $gen, targets => \@t };
 }
@@ -501,6 +585,10 @@ sub report_text ($r) {
             . '; last confirmed ' . (defined $t->{age} ? _age($t->{age}) . ' ago' : 'never');
         CORE::push @l, $line;
         CORE::push @l, "  last error (" . _age($t->{error_age}) . " ago): $t->{last_error}" if defined $t->{last_error};
+        if (defined $t->{next_try_in}) {
+            CORE::push @l, "  refused $t->{refusals} time" . ($t->{refusals} == 1 ? '' : 's') . " in a row; "
+                . ($t->{next_try_in} > 0 ? "next try in $t->{next_try_in} s" : 'next try is due');
+        }
     }
     return join("\n", @l) . "\n";
 }

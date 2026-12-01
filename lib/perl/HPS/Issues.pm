@@ -204,7 +204,20 @@ sub _write ($self, $rec) {
     print {$fh} JSON::PP->new->utf8->canonical->pretty->indent_length(2)->encode($rec);
     close $fh or _fail(failed => "cannot write $tmp: $!");
     rename($tmp, $path) or do { unlink $tmp; _fail(failed => "cannot rename $tmp: $!") };
+    $self->_count;
     return $rec;
+}
+
+# Every write of an issue moves the generation counter (docs/STATE.md): the issues are part of the state that is
+# copied, and one generation must have one content. Every change of an issue (open, a repeat sighting, a trail
+# entry, a note, a state change, the resolution) is one write through _write; nothing removes an issue.
+sub _count ($self) {
+    my $reg = $self->{registry};
+    return unless $reg && $reg->can('generation_bump') && $reg->can('config_base');
+    my $base = eval { $reg->config_base };
+    return unless defined $base && length $base && index($self->dir, "$base/") == 0;
+    $reg->generation_bump;
+    return;
 }
 
 sub _ids ($self) {

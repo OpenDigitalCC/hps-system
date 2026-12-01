@@ -15,6 +15,7 @@ use MIME::Base64 qw(decode_base64 encode_base64);
 use Digest::SHA qw(sha256);
 use File::Temp qw(tempfile);
 use File::Basename qw(dirname);
+use HPS::Generation ();
 
 use constant MIN_RSA_BITS => 3072;
 use constant MAX_INPUT    => 16384;
@@ -151,6 +152,8 @@ sub _write_lines ($self, @lines) {
     my $err = $@;
     unlink $tmp unless $ok;
     die HPS::SysadminKey::Error->new(failed => "Cannot write $f: $err") unless $ok;
+    # The file is part of the state that is copied (docs/STATE.md): the write moves the generation counter.
+    HPS::Generation::bump($dir);
     return 1;
 }
 

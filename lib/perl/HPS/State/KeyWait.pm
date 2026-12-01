@@ -26,6 +26,7 @@ use warnings;
 use feature qw(signatures);
 no warnings 'experimental::signatures';
 
+use Fcntl ();
 use Time::HiRes ();
 use HPS::State ();
 
@@ -55,11 +56,16 @@ sub unconfirmed ($reg, $gen) {
     return @late;
 }
 
+# The marker is made 0600 from the first moment (the umask is closed around the create, and the file is made with
+# that mode); it is never opened up and narrowed after. An old marker is replaced by a new file.
 sub _write_marker ($path, $gen) {
-    open(my $fh, '>', $path) or return;
+    unlink $path;
+    my $old = umask(077);
+    my $ok  = sysopen(my $fh, $path, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL() | Fcntl::O_NOFOLLOW(), 0600);
+    umask($old);
+    return unless $ok;
     print {$fh} "$gen\n";
     close $fh;
-    chmod 0600, $path;
     return 1;
 }
 
@@ -67,7 +73,7 @@ sub _default_push ($reg) {
     require HPS::Storage;
     my $root = $reg->config_base =~ s{/hps-config/?\z}{}r;
     $root = '/srv' if $root eq $reg->config_base;
-    return HPS::State::push_all(registry => $reg, runner => HPS::Storage::Runner::HpsRun->new, root => $root);
+    return HPS::State::push_all(registry => $reg, runner => HPS::Storage::Runner::HpsRun->new, root => $root, force => 1);
 }
 
 sub confirm (%a) {
@@ -83,6 +89,13 @@ sub confirm (%a) {
     my $in_job = exists $a{in_job} ? $a{in_job} : (defined $ENV{HPS_RUNNER_JOB} && length $ENV{HPS_RUNNER_JOB} ? 1 : 0);
     my $deadline = $now->() + $limit;
     my @late;
+    # A key that is waiting is a request to copy now: a target that was backing off after a refusal is tried again.
+    for my $l (unconfirmed($reg, $gen)) {
+        my $rec = HPS::State::record_get($reg, $l->{mac});
+        next unless defined $rec->{next_try_at};
+        delete $rec->{next_try_at};
+        HPS::State::record_put($reg, $l->{mac}, $rec);
+    }
     if ($in_job) {
         eval { ($a{push} // sub { _default_push($reg) })->() };
         @late = unconfirmed($reg, $gen);

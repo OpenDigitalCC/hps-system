@@ -55,7 +55,9 @@ sub pass {
         text => "hps-state-sync: $_") for @bad;
     my $jobs = HPS::Jobs->new(registry => $reg);
     my $issues = HPS::Issues->new(registry => $reg, logger => sub { logger(@_) });
-    return HPS::State::Sync::once(registry => $reg, jobs => $jobs, issues => $issues, interval => $interval, logger => \&logger);
+    my $root = $reg->config_base;
+    $root = $root =~ m{/hps-config/?\z} ? $root =~ s{/hps-config/?\z}{}r : '/srv';
+    return HPS::State::Sync::once(registry => $reg, jobs => $jobs, issues => $issues, interval => $interval, root => $root, logger => \&logger);
 }
 
 sub run_pass {

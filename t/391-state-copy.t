@@ -84,7 +84,7 @@ sub make_source {
     spit("$h/clusters/lab/keysafe/525400000001/zfs-enc.key", ('k' x 32), 0600);
     chmod 0700, "$h/clusters/lab/keysafe", "$h/clusters/lab/keysafe/525400000001";
     spit("$h/clusters/lab/bin-like", "#!/bin/sh\n", 0755);
-    spit("$h/tftp/boot.txt", "tftp\n", 0644);
+    spit("$h/extra/boot.txt", "tftp\n", 0644);
     mkdir "$h/clusters/lab/empty";
     mkdir "$h/clusters/lab/setgid";
     chmod 02775, "$h/clusters/lab/setgid";
@@ -164,7 +164,7 @@ ok(HPS::State::in_set('hps-config/clusters/lab/hosts/x.db/k.json', 0), 'a regist
 ok(!HPS::State::in_set('hps-config/clusters/lab/jobs', 1), 'a jobs directory is out');
 ok(!HPS::State::in_set('ctrl-exec/state/runs', 1), 'ctrl-exec/state/runs is out');
 ok(HPS::State::in_set('ctrl-exec/state/agents', 1), 'ctrl-exec/state/agents is in');
-ok(HPS::State::in_set('hps-config/tftp/boot.txt', 0), 'a plain directory beside clusters/ is in');
+ok(HPS::State::in_set('hps-config/extra/boot.txt', 0), 'a plain directory beside clusters/ is in');
 
 # --- manifest verb ----------------------------------------------------------------------
 my ($rc, $mtext) = state($src, 'manifest');
@@ -359,12 +359,12 @@ sub rewrite_manifest {   # new manifest text for the tree, as the pack would wri
     ok($res->{ok}, "a link whose target stays inside the tree is accepted") or diag $res->{text};
     remove_tree("$recv/replica/gen-8", "$recv/replica/gen-8.meta");
     unlink "$recv/replica/current"; symlink('gen-7', "$recv/replica/current"); }
-{   my $d = unpack_stream($p8->{stream}, 'hard'); link("$d/hps-config/tftp/boot.txt", "$d/hps-config/tftp/boot2.txt") or die;
+{   my $d = unpack_stream($p8->{stream}, 'hard'); link("$d/hps-config/extra/boot.txt", "$d/hps-config/extra/boot2.txt") or die;
     my $res = send_stream(retar($d, 'hard'), 8);
     refused_keeps('a hard link in the stream', $recv, 'gen-7', $res); }
 
 # the content hash
-{   my $d = unpack_stream($p8->{stream}, 'split'); spit("$d/hps-config/tftp/boot.txt", "tfTp\n", 0644);
+{   my $d = unpack_stream($p8->{stream}, 'split'); spit("$d/hps-config/extra/boot.txt", "tfTp\n", 0644);
     spit("$d/hps-config/GENERATION", "7\n", 0664); rewrite_manifest($d, gen => 7);
     my $res = send_stream(retar($d, 'split'), 7);
     refused_keeps('the same generation with other content (a split)', $recv, 'gen-7', $res);
@@ -440,10 +440,10 @@ is(cur($recv), 'gen-9', 'current is gen-9');
 
 # damaged replica fails verify
 {
-    spit("$recv/replica/gen-9/hps-config/tftp/boot.txt", "tfTp\n", 0644);
+    spit("$recv/replica/gen-9/hps-config/extra/boot.txt", "tfTp\n", 0644);
     my ($c, $o) = state($recv, 'verify', 'replica/current');
     isnt($c, 0, 'verify fails on a changed file'); like($o, qr/boot\.txt/, '... naming it');
-    spit("$recv/replica/gen-9/hps-config/tftp/boot.txt", "tftp\n", 0644);
+    spit("$recv/replica/gen-9/hps-config/extra/boot.txt", "tftp\n", 0644);
     ok(whole($recv), 'and passes again when the file is as it was');
 }
 
@@ -526,7 +526,7 @@ is(cur($recv), 'gen-9', 'current is gen-9');
 
     # a damaged replica is not promoted
     spit("$r2/live/hps-config/GENERATION", "2\n", 0664);
-    spit("$r2/replica/gen-9/hps-config/tftp/boot.txt", "damaged\n", 0644);
+    spit("$r2/replica/gen-9/hps-config/extra/boot.txt", "damaged\n", 0644);
     ($c, $o) = state($r2, 'promote');
     isnt($c, 0, 'a replica that does not verify is not promoted'); like($o, qr/does not verify/, '... says so');
     is(slurp("$r2/live/hps-config/GENERATION"), "2\n", '... live is as it was');

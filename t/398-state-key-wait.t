@@ -266,6 +266,21 @@ sub world {
     cmp_ok(scalar(@failed), '>=', 2, 'while a target is behind and no job is queued or running, a new job is queued every 10 s');
 }
 
+# --- the marker is private from the first moment -------------------------------------------------------------------
+{
+    my $f = world();
+    $f->{on_sleep} = sub { $f->{confirm}->($A) };
+    my $old = umask(0);    # a permissive umask must not matter
+    my $seen_mode;
+    $f->{opts}{sleep} = sub { $f->{sleeps}++; $NOW += 1; $seen_mode //= sprintf('%04o', (stat "$f->{kfile}.pending")[2] & 07777); $f->{on_sleep}->($f->{sleeps}) };
+    err_of(sub { $f->{ks2}->()->get_or_create_key($MAC, 'enc') });
+    umask($old);
+    is($seen_mode, '0600', 'the marker is 0600 while the wait runs, whatever the umask');
+    is(sprintf('%04o', (stat "$f->{kfile}.pending")[2] & 07777), '0600', '... and after a refusal');
+    my $src = do { open(my $fh, '<', "$Bin/../lib/perl/HPS/State/KeyWait.pm") or die; local $/; <$fh> };
+    unlike($src, qr/^[^#\n]*\bchmod\b/m, 'KeyWait never chmods: the mode is the one the file is made with');
+}
+
 # --- the rule is not switched by an environment variable -----------------------------------------------------------------------
 {
     my %env;

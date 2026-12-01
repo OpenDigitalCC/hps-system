@@ -54,6 +54,12 @@ capabilities and removals are called out explicitly.
   job runner the push is made in the same process), or it refuses naming the target and leaves the key in the keysafe with a marker, so that
   asking again confirms first. `hps-storage create` makes no node call when a target does not confirm. With no target nothing changes.
   Test: `t/398-state-key-wait.t`.
+- **Changed** one generation has one content: every write of an issue (open, a repeat sighting, a note, a state change, the resolution) and of the
+  sysadmin keys file moves the counter, and the files ctrl-exec writes itself are counted by `HPS::State::count_external` (a fingerprint of their
+  path, mode and hash, looked at before every push and by every pass of `hps-state-sync`). `tftp/` and the BMC `known_hosts` files, whose writers
+  cannot count, are left out of the copy. A target that answers and then refuses is not sent a pack on every pass: it is skipped until a time that
+  doubles from one interval to 300 s, `hps-state push --target` and a waiting key ignore that, and `hps-state status` shows it. Tests: `t/399-state-counting.t`,
+  `t/400-state-backoff.t`.
 - **Changed** the chunk of the copy is 512 KiB (about 700 KiB as base64): ctrl-exec refuses a run whose input is over 1,048,576 bytes, which
   a 1 MiB chunk was not under. `make_pack` refuses a chunk over 700,000 bytes. `hps-onboard assign --type` takes `BSL`.
 

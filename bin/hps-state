@@ -124,9 +124,13 @@ if ($verb eq 'targets' || $verb eq 'sender-status' || $verb eq 'push') {
         exit 0;
     }
     require HPS::Storage;    # the node-call runner
+    require HPS::ClusterConfig;
+    require HPS::State::Sync;
+    my $cc = eval { HPS::ClusterConfig->new(logger => sub { }) };
+    my ($interval) = HPS::State::Sync::interval(sub { $cc ? $cc->get($_[0]) : undef });
     my $res = eval {
         HPS::State::push_all(registry => $reg, runner => HPS::Storage::Runner::HpsRun->new, root => $root,
-            names => \@names, (defined $o{'chunk-size'} ? (chunk_size => $o{'chunk-size'}) : ()));
+            names => \@names, interval => $interval, (defined $o{'chunk-size'} ? (chunk_size => $o{'chunk-size'}) : ()));
     } or bail($@);
     if ($o{json}) { print $json->encode($res) }
     else {

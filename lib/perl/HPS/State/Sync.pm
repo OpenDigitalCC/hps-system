@@ -46,8 +46,9 @@ sub _issue_key ($issues, $name) {
 
 # once(registry => $reg, jobs => $jobs, issues => $issues, interval => S, now => sub, logger => sub ($level, $line))
 # Returns {action, generation, behind => [names], job => id, opened => [names], resolved => [names]};
-# action is none (no target), in-step (every target holds the generation), job-active (a state-push job is
-# queued or running) or queued (this pass queued one).
+# action is none (no target), in-step (every target holds the generation), backing-off (every target that is
+# behind is waiting out the back-off after refusals), job-active (a state-push job is queued or running) or
+# queued (this pass queued one).
 sub once (%a) {
     my ($reg, $jobs, $issues) = @a{qw(registry jobs issues)};
     my $now      = ($a{now} // sub { time })->();
@@ -55,8 +56,10 @@ sub once (%a) {
     my $log      = $a{logger} // sub { };
     my @t = HPS::State::targets($reg);
     return { action => 'none', behind => [], opened => [], resolved => [] } unless @t;
+    # ctrl-exec writes its own files; this moves the counter for them (HPS::State::count_external).
+    HPS::State::count_external($a{root}) if defined $a{root};
     my $gen = HPS::Generation::current($reg->config_base);
-    my (@behind, @opened, @resolved);
+    my (@behind, @opened, @resolved, @due);
     for my $t (@t) {
         my $rec  = HPS::State::record_get($reg, $t->{mac});
         my $held = $rec->{generation} // 0;
@@ -70,6 +73,7 @@ sub once (%a) {
             next;
         }
         push @behind, $t->{name};
+        push @due, $t->{name} unless defined $rec->{next_try_at} && $rec->{next_try_at} > $now;    # not backing off
         if (!defined $rec->{behind_since} || (defined $rec->{confirmed_at} && $rec->{behind_since} < $rec->{confirmed_at})) {
             $rec->{behind_since} = $now;
             HPS::State::record_put($reg, $t->{mac}, $rec);
@@ -88,6 +92,9 @@ sub once (%a) {
     }
     my %r = (generation => $gen, behind => \@behind, opened => \@opened, resolved => \@resolved);
     return { %r, action => 'in-step' } unless @behind;
+    # Every target that is behind has refused and is waiting out its back-off (HPS::State::_failed): a job would
+    # only skip them. The pass that finds one due queues it.
+    return { %r, action => 'backing-off' } unless @due;
     if ($jobs->queued(JOB_KIND) || $jobs->running(JOB_KIND)) {
         return { %r, action => 'job-active' };
     }
