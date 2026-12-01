@@ -14,6 +14,9 @@ that host, never on the boot server. Bash only.
   (for `/usr/local/sbin`, `/usr/local/lib/perl`). Core Perl modules only.
 - `allowlist`: the two scripts for the agent's allowlist, in the format of `node-manager/bundle/allowlist`
   (profile `bootstrap`; `ips-state-receive` takes raw input). Not wired into any image yet.
+- `scripts/agent-setup`: installs the package set (offline, from the boot server's HTTP), the ctrl-exec agent and its
+  allowlist on a host HPS does not boot, and pairs it (`agent-setup --status` reports). `bin/hps-bootstrap-kit` packs this
+  directory with `hps-state` for the boot server to serve (`docs/STATE.md` "The bootstrap kit").
 - `units/`: `hps-state-unlock.service`, `hps-state.target`.
 
 Install the scripts in `/usr/local/sbin/` and the units in `/etc/systemd/system/`. The configuration is

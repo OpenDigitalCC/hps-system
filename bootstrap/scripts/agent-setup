@@ -1,0 +1,676 @@
+#!/usr/bin/env bash
+#
+# agent-setup - give a plain Debian 13 host (a bootstrap layer host HPS does not boot) its package set and a
+# paired ctrl-exec agent.
+#
+# Runs as root on the host. It installs no package from the network: the package set comes from the boot
+# server's own HTTP, every file is checked against the set's manifest, and apt is not allowed a mirror.
+#
+# Usage: agent-setup --ips ADDRESS --mac MAC --name FQDN [--packages-url URL]
+#        agent-setup --status
+#
+#   --ips ADDRESS        the boot server (IPS) address; the agent tarball, the pairing and the package set are
+#                        fetched from it over http
+#   --mac MAC            this host's MAC as registered (hps-onboard add), sent with the pairing report
+#   --name FQDN          the name the agent registers under: the host's FQDN, <hostname>.<cluster dns domain>,
+#                        exactly as hps-onboard show prints it. The kernel hostname is not changed
+#   --packages-url URL   http://ADDRESS/packages/NAME/VERSION, the package set (hps-cnh-publish --index): its
+#                        manifest.json and the .deb files it lists, on the same address as --ips
+#   --status             report what is installed, the agent's name and whether it is paired; change nothing
+#
+# In order: (1) the package set (verified, then `apt-get install` of the local files with a check that apt
+# would fetch nothing; what is installed at the same version is skipped; tangd and avahi are stopped and
+# disabled again, key-server-setup configures them); (2) the ctrl-exec agent from the boot server's tarball
+# with install.sh --agent; (3) agent.conf profiles, scripts.conf from bootstrap/allowlist (each script beside
+# this one is installed to /usr/local/sbin), hps-state and its receiver module; (4) pairing, as hps-pair does
+# it: request-pairing --background --name FQDN, the request id reported to the boot server API with the MAC
+# header, "not yet" answers waited out and retried, a refusal stops with a plain line. The machine is never
+# rebooted. A second run with everything in place changes nothing and says so.
+#
+# Never prints a key or a credential.
+# Exit: 0 done (paired), 1 failed, 2 usage, 3 refused (a file does not verify, apt would use a mirror, the
+# boot server refused the pairing, no pairing window is open).
+#
+# Test hooks (nothing else): HPS_SYSROOT (prefix of every absolute path it writes), HPS_AGENT_SETUP_NO_ROOT_CHECK,
+# HPS_PAIR_TIMEOUT, HPS_PAIR_POLL, HPS_PAIR_BACKOFF, HPS_PAIR_GRACE, HPS_PAIR_WINDOW.
+
+set -euo pipefail
+umask 022
+
+SYSROOT=${HPS_SYSROOT:-}
+AGENT_ETC=$SYSROOT/etc/ctrl-exec-agent
+SBIN=$SYSROOT/usr/local/sbin
+PERL_LIB=$SYSROOT/usr/local/lib/perl
+DEB_DIR=$SYSROOT/var/tmp/hps-debs
+STATE_DIR=$SYSROOT/var/lib/hps-agent-setup
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BOOT=$(cd "$HERE/.." && pwd)
+KIT=$(cd "$BOOT/.." && pwd)
+
+# the pairing request timeout (request-pairing --timeout), and the IPS's pairing window, as hps-pair
+: "${HPS_PAIR_TIMEOUT:=300}"
+: "${HPS_PAIR_POLL:=2}"
+: "${HPS_PAIR_WINDOW:=300}"
+: "${HPS_PAIR_BACKOFF:=5 10 20 40 60}"
+: "${HPS_PAIR_GRACE:=60}"
+# the capabilities an action may keep: the node bundle's profile (node-manager/bundle/init NODE_CAPS)
+NODE_CAPS="CAP_SYS_ADMIN,CAP_SYSLOG,CAP_SYS_RAWIO,CAP_DAC_OVERRIDE,CAP_DAC_READ_SEARCH,CAP_FOWNER,CAP_CHOWN,CAP_FSETID,CAP_MKNOD,CAP_SYS_MODULE,CAP_NET_ADMIN,CAP_NET_RAW,CAP_NET_BIND_SERVICE,CAP_KILL,CAP_SETUID,CAP_SETGID,CAP_SYS_RESOURCE,CAP_SYS_NICE,CAP_IPC_LOCK,CAP_SYS_BOOT,CAP_SYS_PTRACE,CAP_LINUX_IMMUTABLE"
+SCRIPT_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+IPS=""
+MAC=""
+NAME=""
+PKG_URL=""
+STATUS=0
+CHANGED=0
+WORK=""
+
+log() {
+  printf '[agent-setup] %s\n' "$*" >&2
+}
+
+say() {
+  printf '[agent-setup] %s\n' "$*"
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+fail() {
+  log "failed: $*"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: agent-setup --ips ADDRESS --mac MAC --name FQDN [--packages-url http://ADDRESS/packages/NAME/VERSION]
+       agent-setup --status
+Exit: 0 done, 1 failed, 2 usage, 3 refused.
+USAGE
+}
+
+# shellcheck disable=SC2317  # run by the EXIT trap
+cleanup() {
+  [[ -z "$WORK" ]] || rm -rf -- "$WORK"
+}
+trap cleanup EXIT
+
+# changed <what>: one thing was changed, said once
+changed() {
+  CHANGED=$((CHANGED + 1))
+  say "$*"
+}
+
+# write_if_changed <file> <mode>: stdin to the file, replaced only when it differs. Returns 0 when it wrote.
+write_if_changed() {
+  local file="$1" mode="$2"
+  mkdir -p -- "$(dirname "$file")"
+  cat > "$file.new"
+  if cmp -s "$file.new" "$file" 2> /dev/null; then
+    rm -f -- "$file.new"
+    return 1
+  fi
+  chmod "$mode" "$file.new"
+  mv -f -- "$file.new" "$file"
+  return 0
+}
+
+# curl_get <url> <file> [max seconds]: plain http, no redirect, fail on an HTTP error
+curl_get() {
+  curl --fail --silent --show-error --proto =http --max-redirs 0 --max-time "${3:-120}" --output "$2" "$1"
+}
+
+sha_of() {
+  local out
+  out=$(sha256sum -- "$1")
+  printf '%s\n' "${out%% *}"
+}
+
+check_args() {
+  [[ "$IPS" =~ ^[A-Za-z0-9.-]+$ ]] || { usage; log "--ips must be an address"; exit 2; }
+  [[ "$MAC" =~ ^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$|^[0-9A-Fa-f]{12}$ ]] || { usage; log "--mac must be a MAC address"; exit 2; }
+  [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$ && ${#NAME} -le 63 ]] || { usage; log "--name must be the host's FQDN (letters, digits, - and ., at most 63 characters)"; exit 2; }
+  NAME=${NAME,,}
+  if [[ -n "$PKG_URL" ]]; then
+    [[ "$PKG_URL" =~ ^http://([A-Za-z0-9.-]+)(:[0-9]{1,5})?/packages/[a-z][a-z0-9-]*/[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
+      || { usage; log "--packages-url must be http://ADDRESS/packages/NAME/VERSION"; exit 2; }
+    [[ "${BASH_REMATCH[1]}" == "$IPS" ]] || refuse "the package set is not on the boot server: ${BASH_REMATCH[1]} is not $IPS"
+  fi
+}
+
+#-------------------------------------------------------------------------------
+# 1. the package set
+#-------------------------------------------------------------------------------
+
+# manifest_rows <manifest.json>: "<name> <sha256> <size>" per file, from jq or perl's JSON::PP
+manifest_rows() {
+  if command -v jq > /dev/null 2>&1; then
+    jq -r 'if .schema == "hps-pkgset/1" and (.files | type == "object") then (.files | to_entries[] | "\(.key) \(.value.sha256) \(.value.size)") else error("not an hps-pkgset/1 manifest") end' "$1"
+  elif command -v perl > /dev/null 2>&1; then
+    perl -MJSON::PP -e '
+      local $/; open my $f, "<", $ARGV[0] or die "$!\n"; my $m = JSON::PP::decode_json(<$f>);
+      die "not an hps-pkgset/1 manifest\n" unless ref $m eq "HASH" && ($m->{schema} // "") eq "hps-pkgset/1" && ref $m->{files} eq "HASH";
+      print "$_ $m->{files}{$_}{sha256} $m->{files}{$_}{size}\n" for sort keys %{ $m->{files} };' "$1"
+  else
+    return 3
+  fi
+}
+
+DEBS=()
+
+step_fetch_set() {
+  local manifest name sha size rows got
+  WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/agent-setup.XXXXXX")}
+  manifest="$WORK/manifest.json"
+  curl_get "$PKG_URL/manifest.json" "$manifest" 60 || fail "cannot fetch $PKG_URL/manifest.json"
+  rows=$(manifest_rows "$manifest") || refuse "$PKG_URL/manifest.json is not an hps-pkgset/1 manifest (or neither jq nor perl is here to read it)"
+  [[ -n "$rows" ]] || refuse "the package set lists no files"
+  mkdir -p -- "$DEB_DIR"
+  chmod 0755 "$DEB_DIR"
+  while read -r name sha size; do
+    [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_.+-]*\.deb$ ]] || refuse "the manifest lists '$name', which is not a plain .deb file name"
+    [[ "$sha" =~ ^[0-9a-f]{64}$ && "$size" =~ ^[0-9]+$ ]] || refuse "the manifest's record of $name has no usable sha256 and size"
+    if [[ -f "$DEB_DIR/$name" && "$(sha_of "$DEB_DIR/$name")" == "$sha" ]]; then
+      :
+    else
+      rm -f -- "$DEB_DIR/$name.part"
+      curl_get "$PKG_URL/$name" "$DEB_DIR/$name.part" 900 || { rm -f -- "$DEB_DIR/$name.part"; fail "cannot fetch $PKG_URL/$name"; }
+      got=$(sha_of "$DEB_DIR/$name.part")
+      if [[ "$got" != "$sha" || "$(stat -c %s -- "$DEB_DIR/$name.part")" != "$size" ]]; then
+        rm -f -- "$DEB_DIR/$name.part"
+        refuse "$name does not verify against the manifest (sha256 $got, wanted $sha): nothing was installed"
+      fi
+      mv -f -- "$DEB_DIR/$name.part" "$DEB_DIR/$name"
+    fi
+    chmod 0644 "$DEB_DIR/$name"
+    DEBS+=("$DEB_DIR/$name")
+  done <<< "$rows"
+}
+
+# deb_field <file> <field>
+deb_field() {
+  dpkg-deb --field "$1" "$2"
+}
+
+# installed_version <package>: the installed version, or nothing
+installed_version() {
+  local out
+  out=$(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}\n' "$1" 2> /dev/null) || return 0
+  [[ "${out%%$'\t'*}" == ii* ]] || return 0
+  printf '%s\n' "${out#*$'\t'}"
+}
+
+step_packages() {
+  [[ -n "$PKG_URL" ]] || { log "no --packages-url: no package set is installed"; return 0; }
+  local f pkg ver have
+  local -a todo=()
+  step_fetch_set
+  say "the package set verifies: ${#DEBS[@]} files in $DEB_DIR"
+  for f in "${DEBS[@]}"; do
+    pkg=$(deb_field "$f" Package) || fail "cannot read the package name of $f"
+    ver=$(deb_field "$f" Version) || fail "cannot read the version of $f"
+    have=$(installed_version "$pkg")
+    if [[ "$have" == "$ver" ]]; then
+      continue
+    fi
+    todo+=("$f")
+  done
+  if ((${#todo[@]} == 0)); then
+    say "the package set is installed already (every package at the same version)"
+    return 0
+  fi
+  # apt must fetch nothing: a line that starts with 'http (or 'ftp) is a mirror it would use
+  local uris
+  uris=$(DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --print-uris "${todo[@]}" 2>&1) \
+    || fail "apt-get could not plan the install of the package set: $(printf '%s' "$uris" | tail -n 3 | tr '\n' ' ')"
+  if printf '%s\n' "$uris" | grep -qE "^'(http|ftp)"; then
+    refuse "apt would fetch from a mirror ($(printf '%s\n' "$uris" | grep -E "^'(http|ftp)" | head -n 3 | cut -d' ' -f1 | tr '\n' ' ')): the package set is incomplete, nothing was installed"
+  fi
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${todo[@]}" > "$WORK/apt.out" 2>&1 \
+    || { tail -n 5 "$WORK/apt.out" >&2; fail "apt-get install of the package set failed"; }
+  changed "installed ${#todo[@]} of ${#DEBS[@]} packages from the set"
+  # tang and avahi start and enable themselves on install; key-server-setup configures them
+  local u
+  for u in tangd.socket avahi-daemon.socket avahi-daemon.service; do
+    systemctl stop "$u" > /dev/null 2>&1 || true
+    systemctl disable "$u" > /dev/null 2>&1 || true
+  done
+  say "tangd.socket, avahi-daemon.socket and avahi-daemon.service stopped and disabled (key-server-setup configures them)"
+}
+
+#-------------------------------------------------------------------------------
+# 2. the agent
+#-------------------------------------------------------------------------------
+
+agent_installed() {
+  command -v ctrl-exec-agent > /dev/null 2>&1 || [[ -x $SYSROOT/usr/bin/ctrl-exec-agent ]]
+}
+
+step_agent() {
+  if agent_installed; then
+    say "the ctrl-exec agent is installed already"
+    return 0
+  fi
+  local tarball srcdir top sum
+  WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/agent-setup.XXXXXX")}
+  tarball="$WORK/ctrl-exec.tar.gz"
+  curl_get "http://$IPS/packages/ctrl-exec/ctrl-exec-latest.tar.gz" "$tarball" 300 \
+    || fail "cannot fetch http://$IPS/packages/ctrl-exec/ctrl-exec-latest.tar.gz"
+  # The boot server serves no checksum for it (the node paths check none); when a .sha256 is served it is checked.
+  if curl_get "http://$IPS/packages/ctrl-exec/ctrl-exec-latest.tar.gz.sha256" "$WORK/ctrl-exec.sha256" 30 2> /dev/null; then
+    sum=$(sed -n '1s/^\([0-9a-f]\{64\}\).*/\1/p' "$WORK/ctrl-exec.sha256")
+    [[ -n "$sum" && "$(sha_of "$tarball")" == "$sum" ]] || refuse "the ctrl-exec tarball does not match the checksum the boot server serves"
+  fi
+  top=$(tar -tzf "$tarball" | sed -n '1s|^\./||; 1s|/.*||p')
+  [[ "$top" =~ ^ctrl-exec-[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "the ctrl-exec tarball's top directory is '$top', not ctrl-exec-X.Y.Z"
+  tar -xzf "$tarball" -C "$WORK" --no-same-owner
+  srcdir="$WORK/$top"
+  [[ -x "$srcdir/install.sh" ]] || fail "install.sh is not in the ctrl-exec tarball"
+  ( cd "$srcdir" && ./install.sh --agent ) > "$WORK/install.out" 2>&1 \
+    || { tail -n 8 "$WORK/install.out" >&2; fail "ctrl-exec install.sh --agent failed (its Perl modules come from the package set)"; }
+  changed "installed the ctrl-exec agent (${top#ctrl-exec-})"
+}
+
+#-------------------------------------------------------------------------------
+# 3. configuration, allowlist, hps-state
+#-------------------------------------------------------------------------------
+
+step_config() {
+  local allow="$BOOT/allowlist" name opts f dest line prof
+  local -a profiles=()
+  local lines=""
+  mkdir -p -- "$AGENT_ETC" "$SBIN"
+  if [[ -f "$allow" ]]; then
+    while read -r name opts; do
+      [[ -z "$name" || "$name" == \#* ]] && continue
+      [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { log "allowlist: '$name' is not a script name: left out"; continue; }
+      f="$HERE/$name"
+      if [[ ! -f "$f" ]]; then
+        log "allowlist names $name but there is no $name beside agent-setup: left out"
+        continue
+      fi
+      dest="$SBIN/$name"
+      if ! cmp -s "$f" "$dest" 2> /dev/null; then
+        install -m 0755 -- "$f" "$dest"
+        changed "installed $name to /usr/local/sbin"
+      fi
+      lines+="$name = /usr/local/sbin/$name${opts:+ $opts}"$'\n'
+      for prof in $opts; do
+        [[ "$prof" == profile=* ]] && profiles+=("${prof#profile=}")
+      done
+    done < "$allow"
+  else
+    log "there is no allowlist beside agent-setup ($allow): the agent will be allowed to run nothing"
+  fi
+  if printf '# written by agent-setup from bootstrap/allowlist; changes are replaced at the next run\n%s' "$lines" \
+    | write_if_changed "$AGENT_ETC/scripts.conf" 0640; then
+    changed "wrote scripts.conf ($(printf '%s' "$lines" | grep -c . || true) scripts)"
+  fi
+
+  # agent.conf: the file install.sh made stays; the script path and the profiles the allowlist names are added once
+  local conf="$AGENT_ETC/agent.conf" add=""
+  [[ -f "$conf" ]] || fail "$conf is not there: the agent install did not write it"
+  if ! grep -qE '^[[:space:]]*script_path[[:space:]]*=' "$conf"; then
+    add+="script_path = $SCRIPT_PATH"$'\n'
+  fi
+  local seen=" "
+  for prof in "${profiles[@]}"; do
+    [[ "$seen" == *" $prof "* ]] && continue
+    seen+="$prof "
+    grep -qE "^\[profile $prof\]" "$conf" && continue
+    add+=$'\n'"[profile $prof]"$'\nrun_as = root\nno_new_privileges = yes\ncaps = '"$NODE_CAPS"$'\n'
+  done
+  if [[ -n "$add" ]]; then
+    # script_path is a top-level key: it goes before the first [profile ...] block
+    local first
+    first=$(grep -nE '^\[' "$conf" | head -n 1 | cut -d: -f1 || true)
+    {
+      if [[ -n "$first" ]]; then head -n "$((first - 1))" "$conf"; else cat "$conf"; fi
+      printf '%s' "$add" | sed -n '/^script_path/p'
+      if [[ -n "$first" ]]; then tail -n "+$first" "$conf"; fi
+      printf '%s' "$add" | sed '/^script_path/d'
+    } > "$conf.new"
+    chmod --reference="$conf" "$conf.new" 2> /dev/null || chmod 0640 "$conf.new"
+    mv -f -- "$conf.new" "$conf"
+    changed "agent.conf: script path and the profiles ${profiles[*]:-none}"
+  fi
+
+  # hps-state and its receiver module, where hps-state looks (<its directory>/../lib/perl)
+  if [[ -f "$KIT/bin/hps-state" && -f "$KIT/lib/perl/HPS/State/Receive.pm" ]]; then
+    if ! cmp -s "$KIT/bin/hps-state" "$SBIN/hps-state" 2> /dev/null; then
+      install -m 0755 -- "$KIT/bin/hps-state" "$SBIN/hps-state"
+      changed "installed hps-state to /usr/local/sbin"
+    fi
+    mkdir -p -- "$PERL_LIB/HPS/State"
+    if ! cmp -s "$KIT/lib/perl/HPS/State/Receive.pm" "$PERL_LIB/HPS/State/Receive.pm" 2> /dev/null; then
+      install -m 0644 -- "$KIT/lib/perl/HPS/State/Receive.pm" "$PERL_LIB/HPS/State/Receive.pm"
+      changed "installed HPS/State/Receive.pm to /usr/local/lib/perl"
+    fi
+  else
+    log "the kit has no bin/hps-state or lib/perl/HPS/State/Receive.pm: hps-state is not installed"
+  fi
+}
+
+#-------------------------------------------------------------------------------
+# 4. pairing, as node-manager/nixos-26/boot/hps-pair.sh does it (no hostname change, no reboot)
+#-------------------------------------------------------------------------------
+
+REQ_PID=""
+REQ_OUT=""
+REQID=""
+REPLY_CODE=""
+REPLY_REASON=""
+REPLY_DETAILS=""
+REPLY_LEFT=""
+NAME_ARGS=()
+
+have_cert() {
+  [[ -s "$AGENT_ETC/agent.crt" ]]
+}
+
+stop_request() {
+  if [[ -n "$REQ_PID" ]] && kill -0 "$REQ_PID" 2> /dev/null; then
+    kill "$REQ_PID" 2> /dev/null || true
+  fi
+  if [[ -n "$REQ_PID" ]]; then
+    wait "$REQ_PID" 2> /dev/null || true
+  fi
+  [[ -z "$REQ_OUT" ]] || rm -f -- "$REQ_OUT"
+  REQ_PID=""
+  REQ_OUT=""
+  REQID=""
+}
+
+first_reqid_line() {
+  local line
+  [[ -s "$1" ]] || return 1
+  IFS= read -r line < "$1" || return 1
+  line="${line//[$'\r\t ']/}"
+  [[ "$line" =~ ^[a-f0-9]+$ ]] || return 1
+  printf '%s\n' "$line"
+}
+
+await_reqid() {
+  local pid="$1" file="$2" limit="$3" waited=0 reqid
+  while [[ $waited -lt $limit ]]; do
+    if reqid=$(first_reqid_line "$file"); then
+      printf '%s\n' "$reqid"
+      return 0
+    fi
+    if ! kill -0 "$pid" 2> /dev/null; then
+      if reqid=$(first_reqid_line "$file"); then
+        printf '%s\n' "$reqid"
+        return 0
+      fi
+      return 1
+    fi
+    sleep "$HPS_PAIR_POLL"
+    waited=$((waited + HPS_PAIR_POLL))
+  done
+  return 1
+}
+
+start_request() {
+  local limit="$1" rc=0
+  REQ_OUT="$WORK/pair.out"
+  : > "$REQ_OUT"
+  log "+ ctrl-exec-agent request-pairing --background --timeout $HPS_PAIR_TIMEOUT --dispatcher $IPS ${NAME_ARGS[*]}"
+  ctrl-exec-agent request-pairing --background --timeout "$HPS_PAIR_TIMEOUT" --dispatcher "$IPS" "${NAME_ARGS[@]}" > "$REQ_OUT" &
+  REQ_PID=$!
+  if REQID=$(await_reqid "$REQ_PID" "$REQ_OUT" "$limit"); then
+    log "pairing reqid $REQID"
+    return 0
+  fi
+  REQID=""
+  if kill -0 "$REQ_PID" 2> /dev/null; then
+    log "no reqid within ${limit}s; stopping request-pairing"
+    kill "$REQ_PID" 2> /dev/null || true
+  fi
+  wait "$REQ_PID" 2> /dev/null || rc=$?
+  log "request-pairing gave no reqid (exit ${rc})"
+  rm -f -- "$REQ_OUT"
+  REQ_PID=""
+  REQ_OUT=""
+  return 1
+}
+
+# report_pair_request: POST the reqid (an empty one asks only whether to keep trying)
+report_pair_request() {
+  local body reply code
+  body=$(printf '{"action":"ctrl_exec_pair_request","mac":"%s","reqid":"%s"}' "$MAC" "$REQID")
+  reply="$WORK/pair.reply"
+  : > "$reply"
+  code=$(curl -sS --max-time "$((HPS_PAIR_TIMEOUT + 30))" -o "$reply" -w '%{http_code}' \
+    -X POST -H 'Content-Type: application/json' -H "X-HPS-MAC: ${MAC}" \
+    -d "$body" "http://${IPS}/api/api.sh") || code=000
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  REPLY_CODE="$code"
+  REPLY_REASON=""
+  REPLY_DETAILS=""
+  REPLY_LEFT=""
+  if command -v jq > /dev/null 2>&1; then
+    REPLY_REASON=$(jq -r '.reason // empty' "$reply" 2> /dev/null || true)
+    REPLY_DETAILS=$(jq -r '.details // empty' "$reply" 2> /dev/null || true)
+    REPLY_LEFT=$(jq -r '.window_left // empty' "$reply" 2> /dev/null || true)
+  else
+    REPLY_REASON=$(sed -n 's/.*"reason" *: *"\([a-z_]*\)".*/\1/p' "$reply" | head -n 1)
+  fi
+  [[ "$REPLY_LEFT" =~ ^[0-9]+$ ]] || REPLY_LEFT=""
+  # the words come from the boot server: only a short plain text goes on a line
+  REPLY_REASON=${REPLY_REASON//[^a-z_]/}
+  REPLY_DETAILS=$(printf '%s' "$REPLY_DETAILS" | tr -cd 'A-Za-z0-9 ._,:;()/-' | cut -c1-200)
+  rm -f -- "$reply"
+}
+
+wait_for_cert() {
+  local waited=0
+  while [[ $waited -lt $HPS_PAIR_TIMEOUT ]]; do
+    have_cert && return 0
+    sleep "$HPS_PAIR_POLL"
+    waited=$((waited + HPS_PAIR_POLL))
+  done
+  have_cert
+}
+
+finish_paired() {
+  if ! wait_for_cert; then
+    stop_request
+    fail "approved, but no certificate arrived within ${HPS_PAIR_TIMEOUT}s"
+  fi
+  if [[ -n "$REQ_PID" ]]; then
+    wait "$REQ_PID" || log "request-pairing exited ${?} (certificate present; continuing)"
+  fi
+  [[ -z "$REQ_OUT" ]] || rm -f -- "$REQ_OUT"
+  REQ_PID=""
+  systemctl restart ctrl-exec-agent.service > /dev/null 2>&1 || log "the agent did not restart (continuing)"
+  changed "paired: the certificate is in $AGENT_ETC"
+}
+
+backoff_for() {
+  local n="$1"
+  local -a steps
+  read -r -a steps <<< "$HPS_PAIR_BACKOFF"
+  if ((n > ${#steps[@]})); then
+    n=${#steps[@]}
+  fi
+  printf '%s\n' "${steps[n - 1]}"
+}
+
+agent_supports_name() {
+  local help
+  help=$(ctrl-exec-agent request-pairing --help 2>&1 || true)
+  [[ "$help" == *--name* ]]
+}
+
+step_pair() {
+  local attempt=0 window_end now left wait_s
+  if have_cert; then
+    say "the agent is paired already (a certificate is in $AGENT_ETC)"
+    return 0
+  fi
+  WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/agent-setup.XXXXXX")}
+  NAME_ARGS=()
+  if agent_supports_name; then
+    NAME_ARGS=(--name "$NAME")
+  else
+    log "this agent has no request-pairing --name (before ctrl-exec 0.14.3): it registers under its own name, which the boot server will not accept unless it is $NAME"
+  fi
+  window_end=$(( $(date +%s) + HPS_PAIR_WINDOW ))
+  while true; do
+    attempt=$((attempt + 1))
+    now=$(date +%s)
+    left=$((window_end - now))
+    if have_cert; then
+      finish_paired
+      return 0
+    fi
+    if [[ -z "$REQID" ]]; then
+      wait_s=$(( left > 30 ? left : 30 ))
+      start_request "$(( wait_s < HPS_PAIR_TIMEOUT ? wait_s : HPS_PAIR_TIMEOUT ))" || true
+    fi
+    report_pair_request
+    if [[ -n "$REPLY_LEFT" ]]; then
+      window_end=$(( $(date +%s) + REPLY_LEFT ))
+    fi
+    log "attempt ${attempt}: the boot server answered ${REPLY_CODE} ${REPLY_REASON:-<no reason>}${REPLY_DETAILS:+ ($REPLY_DETAILS)}"
+    case "$REPLY_CODE" in
+      200)
+        if [[ -z "$REQID" ]]; then
+          log "the boot server approved without a request id: not expected; asking again"
+        else
+          finish_paired
+          return 0
+        fi
+        ;;
+      403)
+        stop_request
+        if [[ "$REPLY_REASON" == no_window ]]; then
+          refuse "no pairing window is open for $NAME on the boot server. Ask the operator to run: hps-onboard pair-open $NAME -- then run agent-setup again. ${REPLY_DETAILS}"
+        fi
+        refuse "the boot server refused the pairing (${REPLY_REASON:-refused}). ${REPLY_DETAILS}"
+        ;;
+      410)
+        stop_request
+        refuse "the boot server says the pairing window has passed (${REPLY_REASON:-outside_window}); this machine is not rebooted. Ask the operator to run: hps-onboard pair-open $NAME -- then run agent-setup again"
+        ;;
+      503)
+        if [[ "$REPLY_REASON" == unknown_request && -n "$REQID" ]]; then
+          log "the dispatcher does not hold request ${REQID}; requesting pairing again"
+          stop_request
+        fi
+        ;;
+      *)
+        log "no usable answer from the boot server (HTTP ${REPLY_CODE}); counted as not yet"
+        ;;
+    esac
+    now=$(date +%s)
+    left=$((window_end - now))
+    if ((left < -HPS_PAIR_GRACE)); then
+      if have_cert; then
+        finish_paired
+        return 0
+      fi
+      stop_request
+      fail "${HPS_PAIR_GRACE}s past the pairing window with no decision from the boot server"
+    fi
+    wait_s=$(backoff_for "$attempt")
+    if ((left >= 0 && wait_s > left + 1)); then
+      wait_s=$((left + 1))
+    fi
+    log "attempt ${attempt}: next attempt in ${wait_s}s"
+    sleep "$wait_s"
+  done
+}
+
+#-------------------------------------------------------------------------------
+# --status
+#-------------------------------------------------------------------------------
+
+status() {
+  local ver="not installed" cn="" paired="no" rec="$STATE_DIR/setup.conf" n=0 line
+  if agent_installed; then
+    ver=$(ctrl-exec-agent --version 2> /dev/null | head -n 1 || true)
+    ver=${ver:-installed}
+  fi
+  printf 'ctrl-exec agent: %s\n' "$ver"
+  if have_cert; then
+    paired="yes (a certificate is in $AGENT_ETC; the boot server's view is hps-onboard show)"
+    if command -v openssl > /dev/null 2>&1; then
+      cn=$(openssl x509 -noout -subject -in "$AGENT_ETC/agent.crt" 2> /dev/null | sed -n 's/.*CN *= *\([^,\/]*\).*/\1/p' | head -n 1 || true)
+    fi
+  fi
+  if [[ -z "$cn" && -f "$rec" ]]; then
+    cn=$(sed -n 's/^name=//p' "$rec" | head -n 1)
+    [[ -z "$cn" ]] || cn="$cn (as recorded by agent-setup)"
+  fi
+  printf 'agent name: %s\n' "${cn:-unknown}"
+  printf 'paired: %s\n' "$paired"
+  if [[ -f "$AGENT_ETC/scripts.conf" ]]; then
+    n=$(grep -cvE '^[[:space:]]*(#|$)' "$AGENT_ETC/scripts.conf" || true)
+  fi
+  printf 'allowlisted scripts: %s\n' "$n"
+  if [[ -f "$rec" ]]; then
+    while IFS= read -r line; do
+      case "$line" in
+        packages_url=*) printf 'package set: %s\n' "${line#packages_url=}" ;;
+        packages=*) printf 'packages installed from it: %s\n' "${line#packages=}" ;;
+      esac
+    done < "$rec"
+  fi
+  if [[ -d "$DEB_DIR" ]]; then
+    printf 'package files held: %s in %s\n' "$(find "$DEB_DIR" -maxdepth 1 -name '*.deb' | wc -l)" "/var/tmp/hps-debs"
+  fi
+  local s
+  for s in agent-setup state-key key-server-setup hps-state; do
+    [[ -x "$SBIN/$s" ]] && printf 'installed: /usr/local/sbin/%s\n' "$s"
+  done
+  return 0
+}
+
+record() {
+  mkdir -p -- "$STATE_DIR"
+  {
+    printf 'ips=%s\nmac=%s\nname=%s\n' "$IPS" "$MAC" "$NAME"
+    [[ -z "$PKG_URL" ]] || printf 'packages_url=%s\npackages=%s\n' "$PKG_URL" "${#DEBS[@]}"
+  } | write_if_changed "$STATE_DIR/setup.conf" 0644 || true
+}
+
+main() {
+  while (($# > 0)); do
+    case "$1" in
+      --ips) IPS=${2:-}; shift 2 || { usage; exit 2; } ;;
+      --mac) MAC=${2:-}; shift 2 || { usage; exit 2; } ;;
+      --name) NAME=${2:-}; shift 2 || { usage; exit 2; } ;;
+      --packages-url) PKG_URL=${2:-}; shift 2 || { usage; exit 2; } ;;
+      --status) STATUS=1; shift ;;
+      -h | --help) usage; exit 0 ;;
+      *) usage; log "unknown argument '$1'"; exit 2 ;;
+    esac
+  done
+  if ((STATUS)); then
+    [[ -z "$IPS$MAC$NAME$PKG_URL" ]] || { usage; log "--status takes no other option"; exit 2; }
+    status
+    exit 0
+  fi
+  [[ -n "$IPS" && -n "$MAC" && -n "$NAME" ]] || { usage; exit 2; }
+  check_args
+  if [[ -z "${HPS_AGENT_SETUP_NO_ROOT_CHECK:-}" && "$(id -u)" -ne 0 ]]; then
+    log "run as root"
+    exit 2
+  fi
+  step_packages
+  step_agent
+  step_config
+  step_pair
+  record
+  if ((CHANGED == 0)); then
+    say "nothing changed: the package set, the agent, its configuration and its pairing were in place already"
+  else
+    say "done: $CHANGED change(s)"
+  fi
+  exit 0
+}
+
+main "$@"

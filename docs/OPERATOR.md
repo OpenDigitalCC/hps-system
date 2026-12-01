@@ -616,7 +616,7 @@ outside the provisioning network, and any type but `BSL`. The host is never offe
 boot. `pair-open` is refused for every other state with the line that such a host pairs when it
 boots. The window is 60 to 600 seconds (default 300), belongs to that host and serves one pairing.
 
-On the machine (as root, with the bootstrap kit unpacked, `docs/STATE.md` "The bootstrap kit"):
+On the machine (as root, with the bootstrap kit unpacked, `docs/STATE.md` "The bootstrap kit"; `bin/hps-bootstrap-kit` on the boot server makes it):
 
 ```
 agent-setup --ips 10.99.1.1 --mac 52:54:00:aa:bb:cc --name bsl-001.lab.hps \

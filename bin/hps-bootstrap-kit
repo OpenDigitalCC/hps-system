@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+#
+# hps-bootstrap-kit - write the bootstrap kit: one tarball of what a host HPS does not boot needs, so that
+# it needs no hps-system tree.
+#
+# Usage: hps-bootstrap-kit [--resources DIR] [--tree DIR]
+#
+# Writes <resources>/packages/bootstrap-kit/hps-bootstrap-kit.tar.gz and hps-bootstrap-kit.tar.gz.sha256
+# (the boot server serves them over HTTP as /packages/bootstrap-kit/). The tarball holds, under
+# hps-bootstrap-kit/: bootstrap/ (the scripts, units, allowlist), bin/hps-state and
+# lib/perl/HPS/State/Receive.pm, taken from the hps-system tree (default: the one this program is in).
+# It is reproducible: sorted, mtime 0, owner 0, gzip -n, so the same tree gives the same sha256.
+# The .sha256 holds "<sha256>  hps-bootstrap-kit.tar.gz" and the line KIT <sha256> <url path> files=<n>
+# is printed. docs/STATE.md says how a host gets and unpacks it.
+# Exit: 0 ok, 1 failed, 2 usage, 4 a part of the kit is not in the tree.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TREE=$(cd "$HERE/.." && pwd)
+RES="${HPS_RESOURCES:-${HPS_BASE:-/srv}/hps-resources}"
+
+usage() {
+  echo "usage: hps-bootstrap-kit [--resources DIR] [--tree DIR]" >&2
+}
+
+while (($# > 0)); do
+  case "$1" in
+    --resources) RES=${2:-}; shift 2 || { usage; exit 2; } ;;
+    --tree) TREE=${2:-}; shift 2 || { usage; exit 2; } ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+[[ -n "$RES" && -n "$TREE" ]] || { usage; exit 2; }
+
+for part in bootstrap bin/hps-state lib/perl/HPS/State/Receive.pm; do
+  [[ -e "$TREE/$part" ]] || { echo "hps-bootstrap-kit: $TREE/$part is not there" >&2; exit 4; }
+done
+[[ -d "$TREE/bootstrap/scripts" ]] || { echo "hps-bootstrap-kit: $TREE/bootstrap/scripts is not there" >&2; exit 4; }
+
+OUT="$RES/packages/bootstrap-kit"
+mkdir -p -- "$OUT"
+TMP="$OUT/.kit.tmp-$$"
+trap 'rm -f -- "$TMP"' EXIT
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude='*.sw?' \
+  --transform 's|^|hps-bootstrap-kit/|' -I 'gzip -n' -C "$TREE" -cf "$TMP" \
+  bootstrap bin/hps-state lib/perl/HPS/State/Receive.pm
+SUM=$(sha256sum -- "$TMP")
+SUM=${SUM%% *}
+FILES=$(tar -tzf "$TMP" | grep -vc '/$' || true)
+mv -f -- "$TMP" "$OUT/hps-bootstrap-kit.tar.gz"
+printf '%s  hps-bootstrap-kit.tar.gz\n' "$SUM" > "$OUT/hps-bootstrap-kit.tar.gz.sha256.new"
+mv -f -- "$OUT/hps-bootstrap-kit.tar.gz.sha256.new" "$OUT/hps-bootstrap-kit.tar.gz.sha256"
+printf 'KIT %s packages/bootstrap-kit/hps-bootstrap-kit.tar.gz files=%s\n' "$SUM" "$FILES"

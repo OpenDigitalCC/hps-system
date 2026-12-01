@@ -243,6 +243,51 @@ package and run
 
 (`hps-state` itself loads the sender module only for `manifest`, `push`, `status` without `--root` and `targets`).
 
+## The bootstrap kit
+
+A host HPS does not boot (role `BSL`, registered with `hps-onboard add`) has no hps-system tree. What it needs
+from one travels as a kit: `bin/hps-bootstrap-kit` (on the boot server) writes one tarball into the resources
+tree, `packages/bootstrap-kit/hps-bootstrap-kit.tar.gz` with `hps-bootstrap-kit.tar.gz.sha256`, which the boot server
+already serves over HTTP. It holds `bootstrap/` (`scripts/`, `units/`, `allowlist`), `bin/hps-state` and
+`lib/perl/HPS/State/Receive.pm` under `hps-bootstrap-kit/`, and is reproducible (the same tree gives the same sha256).
+
+On the host (Debian 13, root; `curl`, `tar` and `sha256sum` are in a minimal install):
+
+    curl -fsS -O http://IPS/packages/bootstrap-kit/hps-bootstrap-kit.tar.gz -O http://IPS/packages/bootstrap-kit/hps-bootstrap-kit.tar.gz.sha256
+    sha256sum -c hps-bootstrap-kit.tar.gz.sha256
+    tar -xzf hps-bootstrap-kit.tar.gz -C /opt
+    /opt/hps-bootstrap-kit/bootstrap/scripts/agent-setup --ips IPS --mac MAC --name FQDN --packages-url http://IPS/packages/NAME/VERSION
+
+The checksum file comes from the same server, so it guards a damaged download, not a forged one: the network is the
+provisioning network, as for every other file a node takes from the boot server (docs/SECURITY.md). `agent-setup` installs each
+script of `bootstrap/allowlist` that stands beside it into `/usr/local/sbin`, writes the agent's `scripts.conf` from the allowlist, and
+puts `hps-state` in `/usr/local/sbin` and `HPS/State/Receive.pm` in `/usr/local/lib/perl`, where `hps-state` looks
+(`<its directory>/../lib/perl`).
+
+### The package set, as agent-setup installs it
+
+`--packages-url http://IPS/packages/NAME/VERSION` is a package set (`hps-cnh-publish --index`, docs/CONTAINER-HOST.md): its
+`manifest.json` and the `.deb` files it lists, on the boot server's HTTP. The facts that shaped the install, from a run on
+Debian 13 of a 56-file, 52 MB set:
+
+- `apt-get install --no-download ./files` fails ("Unable to fetch some archives") even when every file is local, because
+  apt fetches local files too. It is not used.
+- A file under a home directory fails with "Permission denied": apt's unprivileged fetch user cannot read it. The files are
+  kept in `/var/tmp/hps-debs` (mode 0755, files 0644).
+- A name that carries an encoded epoch (`uidmap_1%3a4.17.4-2+deb13u1_amd64.deb`, as `apt-get --download-only` names it)
+  breaks apt's handling of a local file. `hps-cnh-publish --index` renames `%3a` to `_` when it makes the manifest, so the set
+  holds and lists the clean names.
+- What works is `apt-get install -y --no-install-recommends /var/tmp/hps-debs/*.deb`. Before it, the same command with
+  `--print-uris` is run and `agent-setup` refuses (exit 3) when any line starts with `'http`: that would be a mirror, so the set
+  is incomplete.
+- Installing `tang` and `avahi-daemon` starts and enables `tangd.socket` (port 80) and avahi at once. `agent-setup` stops and
+  disables `tangd.socket`, `avahi-daemon.socket` and `avahi-daemon.service` right after the install; `key-server-setup`
+  configures them.
+- `cryptsetup` is in `/usr/sbin`, outside an ordinary user's PATH: `agent-setup` gives the agent a `script_path` that has it.
+
+Packages already installed at the same version are not installed again. Every file is checked against the manifest (size and
+sha256) before apt is called.
+
 ## Known limits
 
 - POSIX access control lists, which the real config tree carries on its files

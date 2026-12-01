@@ -29,6 +29,11 @@ capabilities and removals are called out explicitly.
   removes a set. The unchanged `cnh-ips-bootstrap` takes the paths. Tests: `t/402-cnh-package-set.t`,
   `scripts/tests/test_p3_403_cnh_package_set_bootstrap.bats`.
 
+- **Added** `bootstrap/scripts/agent-setup` (a host HPS does not boot installs its package set from the boot server's HTTP, offline,
+  installs the ctrl-exec agent, writes its allowlist and pairs; `--status` reports) and `bin/hps-bootstrap-kit` (the tarball of
+  `bootstrap/`, `hps-state` and its receiver module, served from `packages/bootstrap-kit/`). Tests:
+  `scripts/tests/test_p3_404_agent_setup.bats`.
+
 ## A tenant reads its console and the image list (2026-12-01)
 
 - **Added** `hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]`: the serial console text of the tenant's own
