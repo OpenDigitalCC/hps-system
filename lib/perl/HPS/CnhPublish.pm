@@ -39,7 +39,7 @@ package HPS::CnhPublish;
 # index_dir (hps-cnh-publish --index) described. The manifest is the record the starter package repositories
 # use (a `files` map of name => {size, sha256}, read with HPS::Starter's check_files), schema hps-pkgset/1.
 # The set must verify on this IPS before it is listed. Only names cnh-ips-bootstrap's path rule takes are
-# carried (a-z A-Z 0-9 _ . + -): a file named with a tilde or a percent sign is refused with the reason.
+# carried (a-z A-Z 0-9 _ . + -): a file named with another character (a percent sign other than %3a) is refused with the reason; %3a and a tilde are made _ by --index.
 #
 # Every pin is verified with HPS::Pins before it is listed (a pin that fails
 # verification is refused); symlinks inside a pin are refused. The firmware
@@ -227,9 +227,10 @@ sub _set_file_name_ok ($n) {
 # index_dir($dir): describe the plain directory of .deb files <resources>/packages/<name>/<version> as a package
 # set: write its manifest.json (hps-pkgset/1: name, version, created_at, files => {name => {size, sha256}}).
 # A file name is made clean first: an encoded epoch (%3a, as apt-get --download-only names it, which breaks apt's
-# handling of a local file) becomes "_". It verifies nothing but names, sizes and hashes. Refused: not under
+# handling of a local file) and a tilde (a stable-update version such as 3.83-2~deb13u1; apt reads the version from inside the
+# package, not from the file name, and cnh-ips-bootstrap's path rule has no tilde) each become "_". It verifies nothing but names, sizes and hashes. Refused: not under
 # <resources>/packages/<name>/<version>, a subdirectory, a symlink, a name cnh-ips-bootstrap cannot carry (a
-# tilde or another percent sign), two files with one clean name, an empty directory. Returns
+# character outside a-z A-Z 0-9 _ . + - after the renames), two files with one clean name (the whole index is refused), an empty directory. Returns
 # {dir, files, bytes, renamed => [[old, new]], manifest}.
 sub index_dir ($self, $arg) {
     _fail('usage', 'a package set directory is required') unless defined $arg && length $arg;
@@ -247,8 +248,8 @@ sub index_dir ($self, $arg) {
     my (%clean, @renamed);
     for my $n (@names) {
         _fail('refused', "package set $rel holds a symlink or a directory: $n") if -l "$dir/$n" || !-f "$dir/$n";
-        (my $c = $n) =~ s/%3[aA]/_/g;
-        _fail('refused', "package set $rel: '$n' has a name the carry-in cannot take (only a-z A-Z 0-9 _ . + - are carried; a tilde or a percent sign in a version is not): rename the file or leave the package out")
+        (my $c = $n) =~ s/%3[aA]|~/_/g;
+        _fail('refused', "package set $rel: '$n' has a name the carry-in cannot take (only a-z A-Z 0-9 _ . + - are carried, after %3a and ~ are made _): rename the file or leave the package out")
             unless _set_file_name_ok($c);
         _fail('refused', "package set $rel: '$n' and '$clean{$c}' have the same name once cleaned ($c)") if exists $clean{$c};
         $clean{$c} = $n;

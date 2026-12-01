@@ -76,10 +76,10 @@ this prune and one line, `prune: removed <n> manifests and <n> trees, <bytes> by
 at warning and never fails the publish. An event line is logged when something was removed.
 --package packages/NAME/VERSION (a directory, with --code-only or in a full publish) carries a package set: the
 files its manifest.json records, each verified against it first, then manifest.json. A set is a plain directory
-<resources>/packages/NAME/VERSION of .deb files; --index describes one: it renames an encoded epoch (%3a) in a file name to
-_ (apt cannot install a local file with it), then writes manifest.json (schema hps-pkgset/1, name, version, and for each
-file its size and sha256) and prints  INDEX <rel> files=<n> bytes=<n>. It checks nothing but names, sizes and hashes. A name
-with a tilde or another percent sign is refused: cnh-ips-bootstrap cannot carry it. A set is carried as it is on the CNH
+<resources>/packages/NAME/VERSION of .deb files; --index describes one: it renames an encoded epoch (%3a) and a tilde in a file name to
+_ (apt cannot install a local file with %3a, cnh-ips-bootstrap carries no tilde; apt reads the version from inside the package), prints each rename, then writes manifest.json (schema hps-pkgset/1, name, version, and for each
+file its size and sha256) and prints  INDEX <rel> files=<n> bytes=<n>. It checks nothing but names, sizes and hashes. Two files that
+would get the same name refuse the whole index; any other character cnh-ips-bootstrap cannot carry is refused with the reason. A set is carried as it is on the CNH
 (srv/hps-resources/packages/NAME/VERSION/) and is never pruned: --prune removes only manifests and trees of packages/cnh/.
 Exit: 0 ok, 1 failed, 2 usage, 3 refused (a pin does not verify, a symlink),
 4 not found.

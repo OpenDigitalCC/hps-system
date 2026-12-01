@@ -44,6 +44,26 @@ supervisor_prepare_jobs () {
   return 0
 }
 
+# The bootstrap kit a host HPS does not boot fetches (packages/bootstrap-kit/, docs/STATE.md): written from the tree
+# this boot server runs, at every start, so it always matches the code. Idempotent (bin/hps-bootstrap-kit writes nothing
+# when the files are already these). One log line; a failure is a warning and never fails the start.
+supervisor_publish_bootstrap_kit () {
+  local res sys line rc=0
+  res="$(hps_get_config resources 2>/dev/null)" || res=""
+  sys="${HPS_SYSTEM_BASE:-$(hps_get_config system_base 2>/dev/null || true)}"
+  if [[ -z "$res" || -z "$sys" || ! -x "$sys/bin/hps-bootstrap-kit" ]]; then
+    hps_log warn "supervisor_publish_bootstrap_kit: no resources directory or no bin/hps-bootstrap-kit ('${res}', '${sys}'); the kit is not refreshed"
+    return 0
+  fi
+  line="$("$sys/bin/hps-bootstrap-kit" --tree "$sys" --resources "$res" 2>&1)" || rc=$?
+  if (( rc == 0 )); then
+    hps_log info "supervisor_publish_bootstrap_kit: ${line##*$'\n'}"
+  else
+    hps_log warn "supervisor_publish_bootstrap_kit: the bootstrap kit was not written (exit ${rc}: ${line##*$'\n'}); the start goes on"
+  fi
+  return 0
+}
+
 # Get all services ready to start
 supervisor_prepare_services () {
 #  _set_ips_hostname
@@ -55,6 +75,7 @@ supervisor_prepare_services () {
   create_config_rsyslog
   create_config_chrony
   # No OpenSVC package (lab IPS): log and continue, the services above do not need it.
+  supervisor_publish_bootstrap_kit
   osvc_prepare_cluster || hps_log warn "supervisor_prepare_services: OpenSVC not prepared (continuing without it)"
 }
 

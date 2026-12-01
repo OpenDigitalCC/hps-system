@@ -32,7 +32,8 @@ capabilities and removals are called out explicitly.
 - **Added** `bootstrap/scripts/agent-setup` (a host HPS does not boot installs its package set from the boot server's HTTP, offline,
   installs the ctrl-exec agent, writes its allowlist and pairs; `--status` reports) and `bin/hps-bootstrap-kit` (the tarball of
   `bootstrap/`, `hps-state` and its receiver module, served from `packages/bootstrap-kit/`). Tests:
-  `scripts/tests/test_p3_404_agent_setup.bats`.
+  `scripts/tests/test_p3_404_agent_setup.bats`. The boot server writes the kit at every start (`test_p3_405_bootstrap_kit_start.bats`);
+  `--index` renames a tilde in a file name to `_` as it does `%3a`.
 
 ## A tenant reads its console and the image list (2026-12-01)
 

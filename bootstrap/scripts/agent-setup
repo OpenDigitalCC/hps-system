@@ -53,7 +53,10 @@ KIT=$(cd "$BOOT/.." && pwd)
 : "${HPS_PAIR_WINDOW:=300}"
 : "${HPS_PAIR_BACKOFF:=5 10 20 40 60}"
 : "${HPS_PAIR_GRACE:=60}"
-# the capabilities an action may keep: the node bundle's profile (node-manager/bundle/init NODE_CAPS)
+# The capabilities an action may keep. ctrl-exec's executor drops the bounding set to exactly the profile's `caps`, so a profile
+# with no caps line holds NO capability (root, but unable to mount, open a LUKS volume or read past file modes): omitting the line
+# is a restriction, not freedom. Until the state and key scripts have run on a real host and what they need is known, the node
+# bundle's set (node-manager/bundle/init NODE_CAPS) is kept as the default. To be derived from that run (docs/STATE.md).
 NODE_CAPS="CAP_SYS_ADMIN,CAP_SYSLOG,CAP_SYS_RAWIO,CAP_DAC_OVERRIDE,CAP_DAC_READ_SEARCH,CAP_FOWNER,CAP_CHOWN,CAP_FSETID,CAP_MKNOD,CAP_SYS_MODULE,CAP_NET_ADMIN,CAP_NET_RAW,CAP_NET_BIND_SERVICE,CAP_KILL,CAP_SETUID,CAP_SETGID,CAP_SYS_RESOURCE,CAP_SYS_NICE,CAP_IPC_LOCK,CAP_SYS_BOOT,CAP_SYS_PTRACE,CAP_LINUX_IMMUTABLE"
 SCRIPT_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 

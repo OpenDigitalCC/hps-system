@@ -11,7 +11,8 @@
 # lib/perl/HPS/State/Receive.pm, taken from the hps-system tree (default: the one this program is in).
 # It is reproducible: sorted, mtime 0, owner 0, gzip -n, so the same tree gives the same sha256.
 # The .sha256 holds "<sha256>  hps-bootstrap-kit.tar.gz" and the line KIT <sha256> <url path> files=<n>
-# is printed. docs/STATE.md says how a host gets and unpacks it.
+# is printed (with "unchanged" after it when the files already held this sha256 and were not rewritten). The boot server runs it at
+# every start (supervisor_publish_bootstrap_kit). docs/STATE.md says how a host gets and unpacks it.
 # Exit: 0 ok, 1 failed, 2 usage, 4 a part of the kit is not in the tree.
 set -euo pipefail
 
@@ -48,6 +49,13 @@ tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude='*.sw?'
 SUM=$(sha256sum -- "$TMP")
 SUM=${SUM%% *}
 FILES=$(tar -tzf "$TMP" | grep -vc '/$' || true)
+if [[ -f "$OUT/hps-bootstrap-kit.tar.gz" && -f "$OUT/hps-bootstrap-kit.tar.gz.sha256" ]] \
+  && [[ "$(sha256sum -- "$OUT/hps-bootstrap-kit.tar.gz")" == "$SUM  $OUT/hps-bootstrap-kit.tar.gz" ]] \
+  && grep -q "^$SUM  " "$OUT/hps-bootstrap-kit.tar.gz.sha256"; then
+  # the same tree: nothing is written, so a start of the boot server leaves the served files as they are
+  printf 'KIT %s packages/bootstrap-kit/hps-bootstrap-kit.tar.gz files=%s unchanged\n' "$SUM" "$FILES"
+  exit 0
+fi
 mv -f -- "$TMP" "$OUT/hps-bootstrap-kit.tar.gz"
 printf '%s  hps-bootstrap-kit.tar.gz\n' "$SUM" > "$OUT/hps-bootstrap-kit.tar.gz.sha256.new"
 mv -f -- "$OUT/hps-bootstrap-kit.tar.gz.sha256.new" "$OUT/hps-bootstrap-kit.tar.gz.sha256"

@@ -495,8 +495,9 @@ A package set is a directory `<resources>/packages/<name>/<version>/` of `.deb` 
 (schema `hps-pkgset/1`: `files` maps each name to its `size` and `sha256`, the shape the starter package
 repositories use, so `HPS::Starter`'s `check_files` verifies it). `hps-cnh-publish --index packages/NAME/VERSION`
 writes the manifest for a plain directory: it renames an encoded epoch (`%3a`, as `apt-get --download-only` names it;
-apt cannot install a local file named so) to `_`, then records names, sizes and hashes and nothing else. A name with
-a tilde or another percent sign is refused: `cnh-ips-bootstrap` takes only `a-z A-Z 0-9 _ . + -` in a path, and the
+apt cannot install a local file named so) and a tilde (`3.83-2~deb13u1`; apt reads the version from inside the package) to `_`, prints each
+rename, then records names, sizes and hashes and nothing else. Two files that would get one name refuse the whole index, and any other character
+outside `a-z A-Z 0-9 _ . + -` is refused with the reason: `cnh-ips-bootstrap` takes only those in a path, and the
 container hosts that receive a set run an older image whose copy of it cannot change (a test,
 `test_p3_403_cnh_package_set_bootstrap.bats`, runs the script in the repository unchanged against a set).
 

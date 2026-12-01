@@ -48,7 +48,7 @@ unlike($out, qr/renamed/, '... and renames nothing');
 is(slurp("$set/manifest.json") =~ /manifest\.json/ ? 1 : 0, 0, 'manifest.json does not list itself');
 
 # --- index refusals
-for my $t ([ 'tilde', 'p_1.0~rc1_amd64.deb', qr/tilde or a percent sign/ ], [ 'other percent', 'p_%2b_amd64.deb', qr/tilde or a percent sign/ ]) {
+for my $t ([ 'other percent', 'p_%2b_amd64.deb', qr/cannot take/ ], [ 'a space', 'p 1_amd64.deb', qr/cannot take/ ], [ 'a colon', 'p_1:2_amd64.deb', qr/cannot take/ ]) {
     spit("$set/$t->[1]", 'x');
     my $e = err_of(sub { HPS::CnhPublish->new(resources => $res)->index_dir('packages/bsl-base/1') });
     is($e && $e->kind, 'refused', "$t->[0]: refused");
@@ -66,6 +66,22 @@ is($e && $e->kind, 'notfound', 'a missing directory');
 make_path("$res/packages/empty/1");
 $e = err_of(sub { HPS::CnhPublish->new(resources => $res)->index_dir('packages/empty/1') });
 is($e && $e->kind, 'refused', 'an empty directory');
+# a tilde is made _ like %3a, each rename printed
+spit("$set/libhtml-parser-perl_3.83-2~deb13u1_amd64.deb", 'PARSER');
+$out = qx{perl "$BIN" --index packages/bsl-base/1 --resources "$res" 2>&1};
+is($? >> 8, 0, 'a tilde in a file name is accepted by --index') or diag $out;
+like($out, qr{^renamed: libhtml-parser-perl_3\.83-2~deb13u1_amd64\.deb -> libhtml-parser-perl_3\.83-2_deb13u1_amd64\.deb$}m, 'the rename is printed');
+ok(-f "$set/libhtml-parser-perl_3.83-2_deb13u1_amd64.deb" && !-e "$set/libhtml-parser-perl_3.83-2~deb13u1_amd64.deb", 'stored under the clean name');
+ok(exists decode_json(slurp("$set/manifest.json"))->{files}{'libhtml-parser-perl_3.83-2_deb13u1_amd64.deb'}, 'the manifest lists it');
+unlink "$set/libhtml-parser-perl_3.83-2_deb13u1_amd64.deb";
+qx{perl "$BIN" --index packages/bsl-base/1 --resources "$res" 2>&1};
+# two files with one name once cleaned: the whole index is refused, nothing is renamed
+spit("$set/b_1~2_amd64.deb", 'x');
+spit("$set/b_1_2_amd64.deb", 'y');
+$e = err_of(sub { HPS::CnhPublish->new(resources => $res)->index_dir('packages/bsl-base/1') });
+like($e && $e->message, qr/same name once cleaned/, '~ and _ collide: refused');
+ok(-e "$set/b_1~2_amd64.deb", '... and nothing was renamed');
+unlink "$set/b_1~2_amd64.deb", "$set/b_1_2_amd64.deb";
 spit("$set/a_1%3a2_amd64.deb", 'x');
 spit("$set/a_1_2_amd64.deb", 'y');
 $e = err_of(sub { HPS::CnhPublish->new(resources => $res)->index_dir('packages/bsl-base/1') });

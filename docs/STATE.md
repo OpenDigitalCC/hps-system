@@ -248,7 +248,7 @@ package and run
 A host HPS does not boot (role `BSL`, registered with `hps-onboard add`) has no hps-system tree. What it needs
 from one travels as a kit: `bin/hps-bootstrap-kit` (on the boot server) writes one tarball into the resources
 tree, `packages/bootstrap-kit/hps-bootstrap-kit.tar.gz` with `hps-bootstrap-kit.tar.gz.sha256`, which the boot server
-already serves over HTTP. It holds `bootstrap/` (`scripts/`, `units/`, `allowlist`), `bin/hps-state` and
+already serves over HTTP. The boot server writes it at every start (`supervisor_publish_bootstrap_kit`, one log line, a warning and no failed start when it cannot), from the tree it runs, so the kit always matches that code; a second start rewrites nothing. It holds `bootstrap/` (`scripts/`, `units/`, `allowlist`), `bin/hps-state` and
 `lib/perl/HPS/State/Receive.pm` under `hps-bootstrap-kit/`, and is reproducible (the same tree gives the same sha256).
 
 On the host (Debian 13, root; `curl`, `tar` and `sha256sum` are in a minimal install):
@@ -283,6 +283,8 @@ Debian 13 of a 56-file, 52 MB set:
 - Installing `tang` and `avahi-daemon` starts and enables `tangd.socket` (port 80) and avahi at once. `agent-setup` stops and
   disables `tangd.socket`, `avahi-daemon.socket` and `avahi-daemon.service` right after the install; `key-server-setup`
   configures them.
+- A file name with a tilde (a stable-update version, `libhtml-parser-perl_3.83-2~deb13u1_amd64.deb`) is renamed to `_` by the index in the
+  same way; apt reads the version from inside the package. Two files that would get one name refuse the whole index.
 - `cryptsetup` is in `/usr/sbin`, outside an ordinary user's PATH: `agent-setup` gives the agent a `script_path` that has it.
 
 Packages already installed at the same version are not installed again. Every file is checked against the manifest (size and
@@ -319,9 +321,7 @@ the bootstrap layer of a disk host, and that is paired (the host key
 `HPS::State::targets($reg)` returns them, sorted by host name (the registry
 `HOSTNAME`, the MAC when there is none); `hps-state targets` prints them. The boot
 server has no host record of its own with that role, so it never lists itself.
-`BSL` is a role word of `hps-onboard assign --type`. How a bootstrap layer is
-registered, assigned and paired is the next batch: the tests make the host records by
-hand.
+`BSL` is a role word of `hps-onboard assign --type`. A bootstrap layer is registered and paired by hand (`hps-onboard add`, `hps-onboard pair-open`).
 
 ### On the bootstrap layer
 
@@ -453,8 +453,8 @@ never created on a key that one disk host holds.
 
 ## What is not built
 
-- Registering and pairing a bootstrap host (the role `BSL` is a word `hps-onboard`
-  accepts and nothing more), its image and its deployment (step 13).
+- The image of a bootstrap host and its deployment (step 13). Registering and pairing one by
+  hand is built: "A host HPS does not boot" and "The bootstrap kit" in this document.
 - The wiring of `bootstrap/allowlist` into an image, and of the two scripts onto a
   disk host; the encrypted state volume that `ips-state-receive` refuses without.
 - What happens after a split: the report of what differs, `hps-state resync`, the
@@ -463,3 +463,8 @@ never created on a key that one disk host holds.
   receiver.
 - The state key and the network keys, and the OpenSVC placement of the IPS.
 - What `archive --keep` does with `ips_state_keep_archives`.
+- The capability set of the bootstrap profile that `agent-setup` writes into `agent.conf`
+  (`[profile X]`, X named by `bootstrap/allowlist`) is the node bundle's, as a safe default.
+  It is to be derived from what the state and key scripts need once they have run on a real
+  host. A profile with no `caps` line is not a looser one: ctrl-exec's executor then keeps no
+  capability at all.
