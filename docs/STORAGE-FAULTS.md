@@ -232,6 +232,61 @@ The report also says what the guest is doing now (`running`, `paused (ioerror)`)
 
 To assemble a mirror by hand, the report prints the commands with this guest's names in two groups. As an operator, through the operator route: `hps-storage <host> up` for each storage host and `hps-workload start <name> --vm <vm>`, which assembles the mirrors from the recorded legs and starts the guest. In a shell on the IPS, when that does not do it: `mirror-assemble <mirror> --leg <spec> --leg <spec>` on the compute host through `scripts/hps-run.sh`, the same legs `hps-workload start` uses The legs are the recorded ones, so storage is never lost with the sidecar. `mirror-assemble` refuses diverged legs (`DIVERGED`) and there is no override; read its refusal before anything else is tried. `--json` carries the same facts for the HPS browser (`docs/WORKLOADS.md`, `report`).
 
+# One disk out of a mirrored pool
+
+A lab whose one host holds one mirrored pool (two disks, one mirror) can be rebuilt as two storage hosts with one disk each. The
+first step takes one disk out of the mirror while the pool keeps running (`plans/lab-rebuild.md`, "The switch"). Two verbs do it and
+undo it. They act on disks that hold every machine of a lab, so each refuses on the IPS and again on the node, and any doubt is a
+refusal that changes nothing.
+
+`hps-storage <host> pool-detach <pool> <disk-id> [--dry-run] [--json] [--allow-any-pool-name]`
+: One node call, `storage-pool-detach <pool> <disk-id>`, which runs `zpool detach` and nothing else. It is refused unless, as `zpool
+  status -P` reads on the node, the pool is imported and ONLINE, is one mirror of exactly two disks (no log, cache, spare, special or
+  second vdev), both disks are ONLINE with no read, write or checksum error, no resilver or scrub runs (a paused one counts) and the
+  pool reports `No known data errors`, and the disk named is one of the two (a name that only starts like one is not). The IPS refuses
+  before any call when the host does not record the pool (`storage_pool`) or the pool is not named after the active cluster (the
+  pool-name rule, `--allow-any-pool-name` to override that one), when the host is not assigned, and when the host already records
+  that the pool runs on one disk.
+
+`hps-storage <host> pool-attach <pool> <disk-id> [--wipe] [--dry-run] [--json] [--allow-any-pool-name]`
+: The way back, one node call, `storage-pool-attach <pool> --disk <disk-id> [--wipe]`: `zpool attach` of the disk to the pool's one
+  disk. It is refused unless the pool is a plain single-disk pool (ONLINE, no error, no resilver or scrub), and the disk is whole,
+  not mounted, has no holder, is not a member of an imported pool, carries no pool label or signature (unless `--wipe`, which wipes
+  exactly this disk, before the attach) and is at least as large as the pool's disk by whole-disk size. It waits for nothing: the
+  resilver runs on in the kernel and `hps-storage <host> status` shows it. Because it only checks and attaches, it also gives a pool
+  that was always one disk (the normal storage host) a second disk.
+
+What authorises them. HPS keeps no signed approval (ADR 0007, 2026-11-11); `pool-create` and `pool-destroy` have none and these two
+have none. The same two things protect them as protect those: ctrl-exec's per-agent allowlist and the operator API's auth hook
+decide who may run `storage-pool-detach` and `storage-pool-attach` and `hps-storage` (both node scripts are in
+`nix/modules/hps-ctrl-exec.nix` and `node-manager/bundle/allowlist`), and what the approval of earlier builds carried (the host, the
+pool, the action, the disk) is in the call: the host and the verb on the command line, the pool and the disk as arguments, logged by
+the operator API with the caller's name (`ips-admin: run tool=hps-storage args=...`). The disk is a required argument of both verbs
+and is checked as a `/dev/disk/by-id` name.
+
+What the detach leaves on the detached disk. The detach does nothing to it: no wipe, no label clear, no `wipefs`, no partition
+change. `zpool detach` itself erases the ZFS labels of the device it detaches (OpenZFS does so; not proven on a node in this
+change). The GPT partitions ZFS made on the whole disk (a data partition and a small reserved one) and the old data blocks stay. The
+disk therefore still carries a partition signature, so a later `pool-create` on it, or a `pool-attach` of it, needs its own call with
+`--wipe`, as for any disk that carries a signature; without `--wipe` it is refused and nothing is touched.
+
+What the record says. After a detach that worked the host record holds `storage_redundancy` (`{state: none, pool, detached, by,
+at}`: who detached the disk and when; `docs/REGISTRY-KEYS.md`) and `hps-storage <host> status` prints
+`NO REDUNDANCY: pool <pool> runs on one disk; disk <disk> was detached by <who> at <when>`. An issue of kind `pool-no-redundancy`,
+severity warning, keyed by host and pool, stays open (`lib/hps-issue-rules.conf`, `docs/ISSUES.md`); nothing heals it. It is
+resolved, and the record removed, by `pool-attach` of that pool (the pool is a mirror again, while the resilver runs) or by
+destroying the pool. A failure to open or resolve the issue is a warning in the log and does not undo the detach or the attach.
+The record and the issue are made by the IPS, so a detach done by hand on the node (not through `hps-storage`) is not recorded
+and the pool is shown as it always was.
+
+`--dry-run` prints the node calls. Examples, through the operator API (the disk without its directory):
+
+```
+hps-op --cred FILE hps-storage lab-host pool-detach lab ata-Samsung_SSD_870_QVO_1TB_S5RRNF0W123456V --dry-run
+hps-op --cred FILE hps-storage lab-host pool-detach lab ata-Samsung_SSD_870_QVO_1TB_S5RRNF0W123456V
+hps-op --cred FILE hps-storage lab-host pool-attach lab ata-Samsung_SSD_870_QVO_1TB_S5RRNF0W123456V --wipe
+```
+
 # Out of scope
 
 - Raising `replacement_timeout` or any `iscsiadm` timer from 15 s without the measurements above.

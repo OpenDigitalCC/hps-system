@@ -20,6 +20,8 @@ use JSON::PP;
 use POSIX qw(strftime);
 use HPS::Registry;
 use HPS::Keysafe;
+use HPS::Event ();
+use HPS::Issues ();
 
 my $POOL_RE = qr/^[a-z][a-z0-9_.-]*$/;
 my $ZVOL_RE = qr{^[A-Za-z0-9][A-Za-z0-9_.:/-]*$};
@@ -51,7 +53,10 @@ my %OPS = (
     'zvol-create' => '_steps_zvol_create', 'zvol-destroy' => '_steps_zvol_destroy', 'zvol-grow' => '_steps_zvol_grow',
     'zvol-list' => '_steps_zvol_list', 'export' => '_steps_export', 'unexport' => '_steps_unexport',
     'vdev-online' => '_steps_vdev_online', 'zfs-set' => '_steps_zfs_set', 'measure' => '_steps_measure',
+    'pool-detach' => '_steps_pool_detach', 'pool-attach' => '_steps_pool_attach',
 );
+# The issue kind that stands while a pool that was a mirror runs on one disk (hps-issue-rules.conf).
+my $NOREDUNDANCY_KIND = 'pool-no-redundancy';
 
 sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 
@@ -316,6 +321,111 @@ sub _steps_destroy ($self, %a) {
     return _step('storage-pool-destroy', [$pool]);
 }
 
+#--- one disk out of a mirrored pool, and back
+
+# The disk of pool-detach and pool-attach: a /dev/disk/by-id name, with or without the directory, as the
+# node script checks it. The name is part of what the operator states (host, pool, action and disk).
+sub _one_disk ($self, $disk) {
+    _fail('usage', 'a disk (its /dev/disk/by-id name) is required') unless defined $disk && !ref $disk && length $disk;
+    (my $name = $disk) =~ s{^/dev/disk/by-id/}{};
+    _fail('usage', "disk '$disk' is not a /dev/disk/by-id name")
+        unless $name =~ $VDEV_RE && $name !~ /\.\./;
+    return $name;
+}
+
+# The pool must be the one HPS recorded on this host (storage_pool, set by create): a pool nobody
+# recorded here is not touched by these two verbs. The node checks the pool again.
+sub _check_recorded_pool ($self, $pool) {
+    my $rec = $self->_get('storage_pool');
+    _fail('refused', "host $self->{mac} does not record pool '$pool' (storage_pool is '" . ($rec // '') . "'): only a pool HPS made here is detached or attached")
+        unless defined $rec && $rec eq $pool;
+    return;
+}
+
+# The note that a pool that was a mirror runs on one disk (host key storage_redundancy), or undef.
+sub redundancy ($self) {
+    my $reg = $self->{registry};
+    return unless $reg->host_exists($self->{mac}, 'storage_redundancy');
+    my $r = eval { $reg->host_get_json($self->{mac}, 'storage_redundancy') };
+    return ref $r eq 'HASH' ? $r : undef;
+}
+
+# pool-detach POOL DISK: storage-pool-detach on the node (it takes one disk out of a two-disk mirror
+# and does nothing else). The host record then says the pool has no redundancy, who detached the
+# disk and when, and an issue of severity warning stays open until the pool is destroyed or
+# attached to again. Refused here when the host does not record the pool, or already records that
+# the pool runs on one disk. The node checks the pool and the disk again.
+sub _steps_pool_detach ($self, %a) {
+    my $pool = $self->pool(%a);
+    $self->_check_cluster_name($pool);
+    $self->_check_assigned;
+    $self->_check_recorded_pool($pool);
+    my $disk = $self->_one_disk($a{disk});
+    my $r = $self->redundancy;
+    _fail('refused', "host $self->{mac} records that pool '$r->{pool}' already runs on one disk (disk $r->{detached} was detached by $r->{by} at $r->{at}): attach a disk first")
+        if $r && ($r->{pool} // '') eq $pool;
+    return _step('storage-pool-detach', [ $pool, $disk ], after => sub ($res) { $self->_detached($pool, $disk) });
+}
+
+# pool-attach POOL DISK [wipe => 1]: storage-pool-attach on the node (it gives a single-disk pool a
+# second disk; the disk must be whole, unused and at least as large; --wipe for a disk with a
+# signature). It waits for nothing: the resilver runs on.
+sub _steps_pool_attach ($self, %a) {
+    my $pool = $self->pool(%a);
+    $self->_check_cluster_name($pool);
+    $self->_check_assigned;
+    $self->_check_recorded_pool($pool);
+    my $disk = $self->_one_disk($a{disk});
+    my $wipe = $a{wipe} // 0;
+    _fail('usage', 'wipe must be 0 or 1') unless !ref $wipe && $wipe =~ /^[01]\z/;
+    return _step('storage-pool-attach', [ $pool, '--disk', $disk, ($wipe ? ('--wipe') : ()) ],
+        after => sub ($res) { $self->_attached($pool, $disk) });
+}
+
+sub _issues ($self) {
+    return $self->{issues} //= HPS::Issues->new(registry => $self->{registry}, now => $self->{now}, logger => sub ($l, $m) { $self->_log($l, $m) });
+}
+
+sub _short_host ($self) { return HPS::Registry::short_name($self->_get('HOSTNAME') // $self->{mac}) }
+
+sub _redundancy_key ($self, $pool) {
+    return HPS::Issues::make_key($NOREDUNDANCY_KIND, { host => $self->_short_host, pool => $pool }, qw(host pool));
+}
+
+# After a detach that worked: the host record, then the issue. A failure to open the issue is a
+# warning in the log; the detach stands.
+sub _detached ($self, $pool, $disk) {
+    my $by = HPS::Event::acting_user('operator');
+    $by = 'operator' unless defined $by && $by =~ /\A[A-Za-z0-9._\@-]{1,64}\z/;
+    $self->_set('storage_redundancy', { state => 'none', pool => $pool, detached => $disk, by => $by, at => $self->_stamp });
+    $self->_log('warning', "pool $pool of host $self->{mac} runs on one disk: $disk was detached by $by");
+    eval {
+        $self->_issues->open_issue(kind => $NOREDUNDANCY_KIND, fields => { host => $self->_short_host, pool => $pool },
+            key_fields => [qw(host pool)], severity => 'warning', by => 'hps-storage',
+            summary => "pool $pool of " . $self->_short_host . " has no redundancy: disk $disk was detached by $by; hps-storage pool-attach gives it a second disk",
+            detail => "pool-detach $pool $disk by $by");
+        1;
+    } or $self->_log('warning', "pool-detach: the no-redundancy issue was not opened: " . (ref $@ ? $@->message : $@ =~ s/\s+\z//r));
+    return;
+}
+
+# After an attach that worked: the pool is a mirror again, so the note goes and the issue is resolved.
+sub _attached ($self, $pool, $disk) {
+    my $r = $self->redundancy;
+    return unless $r && ($r->{pool} // '') eq $pool;
+    $self->_unset('storage_redundancy');
+    $self->_resolve_redundancy($pool, "pool-attach: disk $disk attached; the pool is a mirror again (resilver running)", 'pool-attach');
+    return;
+}
+
+sub _resolve_redundancy ($self, $pool, $why, $action) {
+    eval {
+        $self->_issues->resolve_key($self->_redundancy_key($pool), $why, resolution => { by => 'hps-storage', action => $action, result => $why });
+        1;
+    } or $self->_log('warning', "$action: the no-redundancy issue was not resolved: " . (ref $@ ? $@->message : $@ =~ s/\s+\z//r));
+    return;
+}
+
 sub _steps_trim ($self, %a) { return _step('storage-trim-check', [ $self->pool(%a) ]) }
 
 # Read-only: pool status, keystatus, zvols, exports. Imports nothing.
@@ -517,8 +627,9 @@ sub _post ($self, $op, $pool, $results) {
         my $recorded = $self->_get('storage_pool');
         if (!defined $recorded || $recorded eq $pool) {
             $self->_unset($_) for (qw(storage_state storage_up_at storage_down_at storage_pool
-                storage_created_at storage_exports), @IO_KEYS);
+                storage_created_at storage_exports storage_redundancy), @IO_KEYS);
         }
+        $self->_resolve_redundancy($pool, "pool-destroy: pool $pool destroyed", 'pool-destroy');
     }
     elsif ($op eq 'trim-check') {
         $self->_record_trim($results);
@@ -631,6 +742,7 @@ sub run ($self, $op, %a) {
     $self->_record($op, 1, undef, 0);
     return { op => $op, mac => $self->{mac}, pool => $pool, ok => 1, steps => \@results,
         ($op eq 'status' || $op eq 'measure' ? (io => $self->io_budget($self->{registry}, $self->{mac})) : ()),
+        (($op eq 'status' || $op eq 'pool-detach') && $self->redundancy ? (redundancy => $self->redundancy) : ()),
         ($op eq 'measure' && $self->{run_io} ? (run_io => $self->{run_io}) : ()) };
 }
 
@@ -767,11 +879,19 @@ and C<storage-pool-create> as C<--sync V> / C<--logbias V> when set and not the
 ZFS default, so a new zvol (and C<POOL/enc> at create) carries the cluster's
 write policy; a key outside its enum refuses the op.
 
+C<pool-detach POOL DISK>: one C<storage-pool-detach POOL DISK> call: one disk out of a pool that is one mirror of exactly two
+disks, both online, no resilver or scrub, no errors (the node checks all of it; the IPS refuses a pool the host does not record).
+It only detaches: no wipe, no label clear. The host record notes C<storage_redundancy>, and an issue C<pool-no-redundancy>
+(severity warning, keyed host and pool) stays open until C<pool-attach> or C<destroy>. C<pool-attach POOL DISK [wipe =E<gt> 1]>:
+one C<storage-pool-attach POOL --disk DISK [--wipe]> call: a second disk for a single-disk pool (whole, unused, at least as large);
+it waits for nothing.
+
 =head1 REGISTRY KEYS (per host)
 
 C<storage_state> (up|down), C<storage_up_at>, C<storage_down_at>,
 C<storage_pool>, C<storage_created_at>, C<storage_exports> (list of
 C<{zvol,iqn,initiator,portal}>), C<storage_trim_at>, C<storage_trim_verdict>, C<storage_trim_ok> (0|1),
+C<storage_redundancy> (C<{state,pool,detached,by,at}>, set by C<pool-detach>, removed by C<pool-attach> and C<destroy>),
 C<storage_last> (C<{op,ok,at,script,rc}>). C<storage_read_mbps>, C<storage_write_mbps>, C<storage_fsync_ms>, C<storage_fsync_max_ms>, C<storage_pool_write_mbps>, C<storage_measured_at> (docs/REGISTRY-KEYS.md; cleared by destroy).
 
 =cut

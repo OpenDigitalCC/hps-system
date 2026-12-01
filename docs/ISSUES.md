@@ -50,7 +50,7 @@ sequence from 001 each day).
 | --- | --- |
 | `id` | `20261112-001` |
 | `key` | `<kind>:<value>:<value>...`, the values of the kind's key fields in order, e.g. `mirror-leg:tch-002:probe-tch-002-root` |
-| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, or any kind a marker names |
+| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `pool-no-redundancy`, or any kind a marker names |
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
@@ -150,6 +150,7 @@ Shipped:
 | (`from=ips`) `... check=zpool state=OK ZPOOL OK - n pools: <pool>=ONLINE` | resolve `zfs-pool` of that host and the first pool listed (an HPS storage host has one pool) |
 | `om: [time level ]daemon: hb: ucast: tx: hb#N: begin a send error period for node <peer>...` | open `om3-hb` keyed by host and peer (short), warning, `urgent_after=600` |
 | `om: ... end a send error period for node <peer>...` | resolve `om3-hb` of that host and peer, `settle=30` |
+| `marker pool-no-redundancy warning host,pool` | the kind `hps-storage <host> pool-detach` opens itself on the IPS, keyed by host and pool, warning: a pool that was a mirror runs on one disk. No log line opens it and nothing heals it. `pool-attach` of that pool, or destroying it, resolves it (`docs/STORAGE-FAULTS.md`, "One disk out of a mirrored pool") |
 | `marker guest-paused warning host,guest` | a node marker of that kind, keyed by host and guest |
 | (`from=ips`, `each=1`) `hps-monitor: host=<h> check=vms state=WARNING ... \| ... <vm>_paused_ioerror=1` | open `guest-paused` keyed by host and guest (one per label of the line), warning; the reason is a field. Healed and resolved by state below, never by a rule |
 | (`from=ips`) `HPS-ALERT ... state=unreachable hps-monitor: host=<h> state=UNREACHABLE ...`, the second within 900 s | open `unreachable` keyed by host, warning |

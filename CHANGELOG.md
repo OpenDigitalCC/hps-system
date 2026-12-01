@@ -71,6 +71,19 @@ capabilities and removals are called out explicitly.
   (`t/430-workload-host-disk.t`). `vm-start` reads the guest's definition (`virsh dumpxml`) before it starts it, so the call order of a
   start has one more call (`domstate dumpxml start domstate dumpxml`; three tests updated).
 
+## One disk out of a mirrored pool, and back (2026-12-01)
+
+- **Added** `hps-storage <host> pool-detach <pool> <disk-id>` and `pool-attach <pool> <disk-id> [--wipe]`, with the node scripts
+  `storage-pool-detach` and `storage-pool-attach` (both allowlists). The detach is refused, on the IPS and again on the node,
+  unless the pool is one mirror of exactly two disks, both online with no error, the pool online with no resilver or scrub and no data
+  errors, and the disk one of the two; it runs `zpool detach` and nothing else (no wipe, no label clear, so a later `create` or
+  `pool-attach` on that disk needs `--wipe`). The host record notes the pool runs on one disk and who detached it and when
+  (`storage_redundancy`, shown by `status`), and a warning issue `pool-no-redundancy` stays open until the pool is attached to again
+  or destroyed. The attach gives a single-disk pool a second disk (whole, unused, at least as large) and waits for nothing. No signed
+  approval is involved (ADR 0007): the host, pool, action and disk are in the call and ctrl-exec's allowlist and the operator API
+  decide who runs it. `docs/STORAGE-FAULTS.md` "One disk out of a mirrored pool". Tests: `t/420-storage-pool-detach-attach.t`,
+  `scripts/tests/test_rebuild_r2_storage_pool_detach.bats`, `..._storage_pool_attach.bats`, `..._operator_gate_storage.bats`.
+
 ## A card is given the MTU of its bridge (2026-12-01)
 
 - **Fixed** a guest on a VXLAN segment kept an MTU of 1500 under a bridge of 1450 (the transit network less the 50 bytes of VXLAN), so a

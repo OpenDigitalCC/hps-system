@@ -90,6 +90,7 @@ A name in angle brackets is a pattern: `<n>` stands for a number, `<name>` for a
 | `storage_pool` | `string` | HPS::Storage | Name of the pool created on the node. |
 | `storage_created_at` | `stamp` | HPS::Storage | When the pool was created. |
 | `storage_exports` | `json` | HPS::Storage | Array of iSCSI exports: zvol, iqn, initiator, portal. |
+| `storage_redundancy` | `json` | HPS::Storage (hps-storage pool-detach sets it; pool-attach and destroy remove it) | Present while a pool that was a mirror runs on one disk: {state: none, pool, detached (the by-id name of the disk taken out), by (who), at (when)}. hps-storage status shows it; the issue pool-no-redundancy (warning) stays open while it is set. A pool that always had one disk has none. |
 | `storage_state` | `string` | HPS::Storage | up or down. |
 | `storage_up_at` | `stamp` | HPS::Storage | When storage last came up. |
 | `storage_down_at` | `stamp` | HPS::Storage | When storage last went down. |

@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+#
+# storage-pool-detach - take one disk out of a two-disk mirrored ZFS pool.
+#
+# ctrl-exec allowlisted node script. Who may run it is ctrl-exec's decision
+# (the agent's script allowlist and the dispatcher's auth hook; docs/adr/0007).
+#
+# Usage: storage-pool-detach <pool> <disk>
+#
+#   <pool>  ^[a-z][a-z0-9_.-]*$, an imported pool
+#   <disk>  the disk to take out, a /dev/disk/by-id name (with or without the
+#           directory), exactly as a member of the pool
+#
+# The pool must be one mirror of exactly two disks and nothing else (no log,
+# cache, spare, special or second vdev), both disks ONLINE with no read, write
+# or checksum error, the pool ONLINE, no resilver or scrub running, and
+# "No known data errors". <disk> must be one of the two. Every one of these is
+# read from `zpool status -P` on this node and any doubt is a refusal that
+# changes nothing.
+#
+# Then `zpool detach <pool> <vdev>` (the vdev as zpool status names it) and
+# nothing else: no wipe, no labelclear, no wipefs, no partition change. The
+# pool stays online on the other disk with no redundancy. What zpool detach
+# itself does to the detached disk (OpenZFS erases its ZFS labels) is ZFS's
+# own; the GPT partitions ZFS made on the whole disk and the old data blocks
+# are left. A later storage-pool-create or storage-pool-attach on that disk
+# therefore needs --wipe, as for any disk with a signature.
+#
+# Output (stdout), after the detach:
+#   DETACHED <pool> <disk> remaining=<other disk>
+#   POOL <pool> <health> redundancy=none
+#
+# Exit: 0 done, 2 usage, 3 refused (nothing changed), 1 a command failed or
+# the pool is not as expected after the detach.
+
+set -euo pipefail
+
+POOL=""
+DISK=""
+STATUS=""
+ROWS=()
+LEAVES=()
+
+log() {
+  printf '[storage-pool-detach] %s\n' "$*" >&2
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: storage-pool-detach <pool> <disk>
+Exit: 0 detached, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+parse_args() {
+  if [[ $# -ne 2 || "$1" == -* || "$2" == -* ]]; then
+    usage
+    exit 2
+  fi
+  POOL=$1
+  DISK=${2#/dev/disk/by-id/}
+  if [[ ! "$POOL" =~ ^[a-z][a-z0-9_.-]*$ ]]; then
+    refuse "pool name '$POOL' does not match ^[a-z][a-z0-9_.-]*\$"
+  fi
+  if [[ ${#DISK} -gt 128 || ! "$DISK" =~ ^[A-Za-z0-9][A-Za-z0-9_.:+-]*$ || "$DISK" == *..* ]]; then
+    refuse "disk '$2' is not a /dev/disk/by-id name (^[A-Za-z0-9][A-Za-z0-9_.:+-]*\$)"
+  fi
+}
+
+# config_rows <zpool status text>: one line per row of the config table
+# (name state read write cksum), the table header excluded; the table ends at
+# the first blank line.
+config_rows() {
+  awk '
+    /^[[:space:]]*NAME[[:space:]]+STATE/ { intab = 1; next }
+    intab && NF == 0 { exit }
+    intab { print $1, $2, $3, $4, $5 }
+  ' <<< "$1"
+}
+
+# bare_name <vdev name as zpool status shows it>: the by-id name without the
+# directory and without the -partN of the partition ZFS made.
+bare_name() {
+  local n=${1#/dev/disk/by-id/}
+  printf '%s\n' "${n%-part[0-9]*}"
+}
+
+# read_pool: STATUS, ROWS[] and LEAVES[] (the vdev names as zpool status
+# shows them) of the pool; every refusal that comes from what the pool is.
+read_pool() {
+  local row name state r w c health
+  if ! zpool list -H -o name "$POOL" > /dev/null 2>&1; then
+    refuse "pool '$POOL' is not imported"
+  fi
+  health=$(run zpool list -H -o health "$POOL")
+  if [[ "$health" != ONLINE ]]; then
+    refuse "pool '$POOL' is $health, not ONLINE"
+  fi
+  STATUS=$(run zpool status -P "$POOL")
+  if ! grep -Eq '^[[:space:]]*state:[[:space:]]+ONLINE[[:space:]]*$' <<< "$STATUS"; then
+    refuse "pool '$POOL' does not report state ONLINE"
+  fi
+  if grep -Eq 'resilver in progress|scrub in progress|scrub paused|resilver paused' <<< "$STATUS"; then
+    refuse "pool '$POOL' has a resilver or scrub running"
+  fi
+  if ! grep -Eq '^errors: No known data errors[[:space:]]*$' <<< "$STATUS"; then
+    refuse "pool '$POOL' does not report 'No known data errors'"
+  fi
+  ROWS=()
+  LEAVES=()
+  while IFS= read -r row; do
+    [[ -n "$row" ]] && ROWS+=("$row")
+  done < <(config_rows "$STATUS")
+  if [[ ${#ROWS[@]} -ne 4 ]]; then
+    refuse "pool '$POOL' is not one mirror of exactly two disks and nothing else (the config lists ${#ROWS[@]} rows, 4 are expected)"
+  fi
+  read -r name state r w c <<< "${ROWS[0]}"
+  if [[ "$name" != "$POOL" ]]; then
+    refuse "the first config row is '$name', not the pool '$POOL'"
+  fi
+  read -r name state r w c <<< "${ROWS[1]}"
+  if [[ ! "$name" =~ ^mirror-[0-9]+$ ]]; then
+    refuse "pool '$POOL' is not a mirror (its only vdev is '$name')"
+  fi
+  for row in "${ROWS[@]:1}"; do
+    read -r name state r w c <<< "$row"
+    if [[ "$state" != ONLINE || "$r" != 0 || "$w" != 0 || "$c" != 0 ]]; then
+      refuse "'$name' is $state with read=$r write=$w cksum=$c: both disks must be ONLINE with no errors"
+    fi
+  done
+  for row in "${ROWS[@]:2}"; do
+    read -r name state r w c <<< "$row"
+    if [[ "$name" =~ ^(mirror|raidz[0-9]?|draid[0-9]*|replacing|spare)- || "$name" =~ ^(logs|cache|spares|special|dedup)$ ]]; then
+      refuse "pool '$POOL' holds '$name' besides the two mirror disks"
+    fi
+    LEAVES+=("$name")
+  done
+}
+
+# the_vdev: the vdev name zpool status shows for the disk named, or refuse.
+the_vdev() {
+  local v
+  for v in "${LEAVES[@]}"; do
+    if [[ "$(bare_name "$v")" == "$DISK" ]]; then
+      printf '%s\n' "$v"
+      return 0
+    fi
+  done
+  refuse "'$DISK' is not one of the two disks of pool '$POOL' as zpool status names them (${LEAVES[*]})"
+}
+
+other_disk() {
+  local v
+  for v in "${LEAVES[@]}"; do
+    if [[ "$(bare_name "$v")" != "$DISK" ]]; then
+      bare_name "$v"
+      return 0
+    fi
+  done
+}
+
+main() {
+  local vdev other after health name
+  parse_args "$@"
+  read_pool
+  vdev=$(the_vdev)
+  other=$(other_disk)
+  if [[ -z "$other" || "$other" == "$DISK" ]]; then
+    refuse "the two disks of pool '$POOL' are not two different disks"
+  fi
+  log "pool $POOL is a mirror of $DISK and $other, both ONLINE, no errors, no resilver or scrub: detaching $DISK"
+  run zpool detach "$POOL" "$vdev"
+  after=$(run zpool status -P "$POOL")
+  health=$(run zpool list -H -o health "$POOL" 2> /dev/null || printf 'unknown')
+  while read -r name _; do
+    if [[ -n "$name" && "$(bare_name "$name")" == "$DISK" ]]; then
+      log "$DISK is still listed in pool $POOL after zpool detach"
+      exit 1
+    fi
+  done < <(config_rows "$after")
+  printf 'DETACHED %s %s remaining=%s\n' "$POOL" "$DISK" "$other"
+  printf 'POOL %s %s redundancy=none\n' "$POOL" "$health"
+  if [[ "$health" != ONLINE ]]; then
+    log "pool $POOL is $health after the detach"
+    exit 1
+  fi
+}
+
+main "$@"

@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+#
+# storage-pool-attach - give a single-disk ZFS pool a second disk: a mirror again.
+#
+# ctrl-exec allowlisted node script. Who may run it is ctrl-exec's decision
+# (the agent's script allowlist and the dispatcher's auth hook; docs/adr/0007).
+#
+# Usage: storage-pool-attach <pool> --disk <by-id> [--wipe]
+#
+#   <pool>  ^[a-z][a-z0-9_.-]*$, an imported pool
+#   --disk  the disk to add, a /dev/disk/by-id name (with or without the
+#           directory)
+#   --wipe  a disk that carries a pool label or a filesystem or partition
+#           signature is wiped (only this disk); without it such a disk is
+#           refused
+#
+# The pool must be a plain single-disk pool and nothing else (one disk vdev, no
+# mirror, log, cache, spare or special), ONLINE with no read, write or checksum
+# error, no resilver or scrub running and "No known data errors". The new disk
+# is checked as storage-pool-create checks a disk: it exists under
+# /dev/disk/by-id, is a whole disk, is not mounted, has no holder (lvm, crypt,
+# md), is not a member of an imported pool, and carries no pool label or
+# signature unless --wipe. It must not be the pool's own disk and at least as
+# large as it (whole-disk sizes). Any doubt is a refusal that changes nothing.
+#
+# Then `zpool attach <pool> <the pool's disk as zpool status names it>
+# /dev/disk/by-id/<disk>` and nothing else. It does not wait: the resilver runs
+# on in the kernel (zpool status shows it).
+#
+# Output (stdout), after the attach:
+#   ATTACHED <pool> <disk> existing=<the pool's first disk>
+#   POOL <pool> <health> resilver=<yes|no>
+#
+# Exit: 0 done, 2 usage, 3 refused (nothing changed), 1 a command failed.
+
+set -euo pipefail
+
+POOL=""
+DISK=""
+WIPE=0
+STATUS=""
+OLD_VDEV=""
+DISK_DIRTY=0
+IMPORT_LISTING=""
+
+log() {
+  printf '[storage-pool-attach] %s\n' "$*" >&2
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: storage-pool-attach <pool> --disk <by-id> [--wipe]
+Exit: 0 attached, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+parse_args() {
+  local arg
+  while [[ $# -gt 0 ]]; do
+    arg=$1
+    case "$arg" in
+      --disk)
+        [[ $# -ge 2 ]] || { log "--disk needs a value"; usage; exit 2; }
+        [[ -z "$DISK" ]] || refuse "only one --disk is accepted"
+        DISK=${2#/dev/disk/by-id/}
+        shift 2
+        ;;
+      --wipe)
+        WIPE=1
+        shift
+        ;;
+      -*) log "unknown option: $arg"; usage; exit 2 ;;
+      *)
+        if [[ -n "$POOL" ]]; then
+          log "only one pool name is accepted"
+          usage
+          exit 2
+        fi
+        POOL=$arg
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$POOL" && -n "$DISK" ]] || { usage; exit 2; }
+  if [[ ! "$POOL" =~ ^[a-z][a-z0-9_.-]*$ ]]; then
+    refuse "pool name '$POOL' does not match ^[a-z][a-z0-9_.-]*\$"
+  fi
+  if [[ ${#DISK} -gt 128 || ! "$DISK" =~ ^[A-Za-z0-9][A-Za-z0-9_.:+-]*$ || "$DISK" == *..* ]]; then
+    refuse "disk '$DISK' is not a /dev/disk/by-id name (^[A-Za-z0-9][A-Za-z0-9_.:+-]*\$)"
+  fi
+}
+
+# config_rows <zpool status text>: one line per row of the config table
+# (name state read write cksum), the header excluded; the table ends at the
+# first blank line.
+config_rows() {
+  awk '
+    /^[[:space:]]*NAME[[:space:]]+STATE/ { intab = 1; next }
+    intab && NF == 0 { exit }
+    intab { print $1, $2, $3, $4, $5 }
+  ' <<< "$1"
+}
+
+# bare_name <vdev name as zpool status shows it>: the by-id name without the
+# directory and without the -partN of the partition ZFS made.
+bare_name() {
+  local n=${1#/dev/disk/by-id/}
+  printf '%s\n' "${n%-part[0-9]*}"
+}
+
+# read_pool: STATUS and OLD_VDEV (the pool's one disk as zpool status shows it).
+read_pool() {
+  local row name state r w c health
+  local -a rows=()
+  if ! zpool list -H -o name "$POOL" > /dev/null 2>&1; then
+    refuse "pool '$POOL' is not imported"
+  fi
+  health=$(run zpool list -H -o health "$POOL")
+  if [[ "$health" != ONLINE ]]; then
+    refuse "pool '$POOL' is $health, not ONLINE"
+  fi
+  STATUS=$(run zpool status -P "$POOL")
+  if ! grep -Eq '^[[:space:]]*state:[[:space:]]+ONLINE[[:space:]]*$' <<< "$STATUS"; then
+    refuse "pool '$POOL' does not report state ONLINE"
+  fi
+  if grep -Eq 'resilver in progress|scrub in progress|scrub paused|resilver paused' <<< "$STATUS"; then
+    refuse "pool '$POOL' has a resilver or scrub running"
+  fi
+  if ! grep -Eq '^errors: No known data errors[[:space:]]*$' <<< "$STATUS"; then
+    refuse "pool '$POOL' does not report 'No known data errors'"
+  fi
+  while IFS= read -r row; do
+    [[ -n "$row" ]] && rows+=("$row")
+  done < <(config_rows "$STATUS")
+  if [[ ${#rows[@]} -ne 2 ]]; then
+    refuse "pool '$POOL' is not a plain single-disk pool (the config lists ${#rows[@]} rows, 2 are expected)"
+  fi
+  read -r name state r w c <<< "${rows[0]}"
+  if [[ "$name" != "$POOL" ]]; then
+    refuse "the first config row is '$name', not the pool '$POOL'"
+  fi
+  read -r name state r w c <<< "${rows[1]}"
+  if [[ "$name" =~ ^(mirror|raidz[0-9]?|draid[0-9]*|replacing|spare)- || "$name" =~ ^(logs|cache|spares|special|dedup)$ ]]; then
+    refuse "pool '$POOL' is not a single disk pool (its vdev is '$name')"
+  fi
+  if [[ "$state" != ONLINE || "$r" != 0 || "$w" != 0 || "$c" != 0 ]]; then
+    refuse "'$name' is $state with read=$r write=$w cksum=$c: the pool's disk must be ONLINE with no errors"
+  fi
+  OLD_VDEV=$name
+  if [[ "$(bare_name "$OLD_VDEV")" == "$DISK" ]]; then
+    refuse "'$DISK' is the pool's own disk"
+  fi
+}
+
+# disk_bytes <device path>: the size of the whole disk in bytes.
+disk_bytes() {
+  local out
+  out=$(run lsblk -bdn -o SIZE "$1") || refuse "lsblk cannot read the size of $1"
+  out=$(printf '%s' "$out" | awk 'NR == 1 { print $1 }')
+  if [[ ! "$out" =~ ^[0-9]+$ ]]; then
+    refuse "the size of $1 is not a number ('$out')"
+  fi
+  printf '%s\n' "$out"
+}
+
+in_active_pool() {
+  local d=$1
+  if zpool status -P 2> /dev/null | grep -qF "/dev/disk/by-id/$d"; then
+    refuse "$d is a member of an imported pool"
+  fi
+}
+
+# check_disk <by-id>: the checks of storage-pool-create; sets DISK_DIRTY=1 when a label or
+# signature is present.
+check_disk() {
+  local d=$1 dev tree
+  dev=$(run readlink -e -- "/dev/disk/by-id/$d") || refuse "/dev/disk/by-id/$d does not exist"
+  tree=$(run lsblk -nr -o TYPE,MOUNTPOINTS "$dev") || refuse "lsblk cannot read $dev"
+  if [[ "$(printf '%s\n' "$tree" | awk 'NR==1{print $1}')" != "disk" ]]; then
+    refuse "$d is not a whole disk"
+  fi
+  if printf '%s\n' "$tree" | awk 'NR>1 && $2!=""{f=1} END{exit !f}'; then
+    refuse "$d (or a partition on it) is mounted"
+  fi
+  if printf '%s\n' "$tree" | awk 'NR>1 && $1!="part"{f=1} END{exit !f}'; then
+    refuse "$d has a holder (lvm/crypt/md) on it"
+  fi
+  in_active_pool "$d"
+  if run blkid -p -o export "$dev" > /dev/null 2>&1; then
+    log "$d carries a filesystem or partition signature"
+    DISK_DIRTY=1
+  fi
+  if run zdb -l "$dev" > /dev/null 2>&1; then
+    log "$d carries a ZFS label"
+    DISK_DIRTY=1
+  fi
+  if printf '%s\n' "$IMPORT_LISTING" | grep -qF "$d"; then
+    log "$d appears in the zpool import listing"
+    DISK_DIRTY=1
+  fi
+}
+
+check_new_disk() {
+  local old_dev new_dev old_size new_size
+  printf '+ zpool import -d /dev/disk/by-id\n' >&2
+  IMPORT_LISTING=$(zpool import -d /dev/disk/by-id 2>&1) || true
+  check_disk "$DISK"
+  if [[ $DISK_DIRTY -eq 1 && "$WIPE" != "1" ]]; then
+    refuse "$DISK carries a pool label or signature; --wipe is needed to wipe it"
+  fi
+  old_dev=$(run readlink -e -- "/dev/disk/by-id/$(bare_name "$OLD_VDEV")") \
+    || refuse "the pool's own disk /dev/disk/by-id/$(bare_name "$OLD_VDEV") is not present, so its size cannot be read"
+  new_dev=$(run readlink -e -- "/dev/disk/by-id/$DISK") || refuse "/dev/disk/by-id/$DISK does not exist"
+  old_size=$(disk_bytes "$old_dev")
+  new_size=$(disk_bytes "$new_dev")
+  if ((new_size < old_size)); then
+    refuse "$DISK ($new_size bytes) is smaller than the pool's disk ($old_size bytes)"
+  fi
+  log "$DISK is $new_size bytes, the pool's disk $old_size"
+}
+
+wipe_disk() {
+  if [[ "$WIPE" != "1" || $DISK_DIRTY -ne 1 ]]; then
+    return 0
+  fi
+  log "WILL WIPE: /dev/disk/by-id/$DISK"
+  run zpool labelclear -f "/dev/disk/by-id/$DISK" || log "no ZFS label to clear on $DISK"
+  run wipefs -a "/dev/disk/by-id/$DISK"
+}
+
+main() {
+  local after health resilver
+  parse_args "$@"
+  read_pool
+  check_new_disk
+  wipe_disk
+  run zpool attach "$POOL" "$OLD_VDEV" "/dev/disk/by-id/$DISK"
+  after=$(run zpool status -P "$POOL")
+  health=$(run zpool list -H -o health "$POOL" 2> /dev/null || printf 'unknown')
+  resilver=no
+  if grep -q 'resilver in progress' <<< "$after"; then
+    resilver=yes
+  fi
+  printf 'ATTACHED %s %s existing=%s\n' "$POOL" "$DISK" "$(bare_name "$OLD_VDEV")"
+  printf 'POOL %s %s resilver=%s\n' "$POOL" "$health" "$resilver"
+}
+
+main "$@"

@@ -108,7 +108,7 @@ the executor.
 | `hps-bmc` | `bin/hps-bmc` | `status`, `list`, `set`, `select`, and the power verbs `on`, `force-off` and `console` (`off`, `reset`, `pxe-once`, `identify`, `credential` and `device` stay closed; a clean power-off is `hps-node power-off`) |
 | `hps-bmc-credential` | `bin/hps-bmc credential` | the user and password lines are the run's confidential input (`input=raw`) |
 | `hps-node` | `bin/hps-node` | `confinement <host> [--json]` is the check that no guest runs unconfined (read-only, `vm-confinement-report`, exit 3 names an unconfined guest); `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate; `capture <host> <interface> <seconds> [dhcp\|all]` samples the frames on one bridge, bridge port or VLAN interface (read-only, `net-capture`, at most 120 seconds and 200 lines) |
-| `hps-storage` | `bin/hps-storage` | - |
+| `hps-storage` | `bin/hps-storage` | `pool-detach <host> <pool> <disk-id>` and `pool-attach` (one disk out of a mirrored pool and back; the disk is a bare by-id name; `docs/STORAGE-FAULTS.md`) |
 | `hps-workload` | `bin/hps-workload` | - |
 | `hps-workload-define` | `bin/hps-workload define <name>` | one workload name, `--dry-run`, `--replace`, `--json`; the JSON definition is the run's input (`input=raw`) |
 | `hps-issues-input` | `bin/hps-issues` | `resolve`, `note` or `open` with the text taken from the run's input (`input=raw`): `--by -`, `note <id> -`, `--summary -`; a whole sentence, any characters (docs/ISSUES.md) |
@@ -423,7 +423,13 @@ hps-op --cred FILE hps-storage sch-001 unexport iqn.2026-01.example.c1:probe-a
 hps-op --cred FILE hps-storage sch-001 vdev-online c1 virtio-c1-sch-001-d3
 hps-op --cred FILE hps-storage sch-001 zfs-set c1/enc/vm/probe-a sync=disabled logbias=throughput
 hps-op --cred FILE hps-storage sch-001 zvol-destroy c1/enc/vm/probe-a
+hps-op --cred FILE hps-storage sch-001 pool-detach c1 ata-SSD_B
+hps-op --cred FILE hps-storage sch-001 pool-attach c1 ata-SSD_B --wipe
 ```
+
+`pool-detach` takes one disk out of a pool that is one mirror of exactly two healthy disks; the pool stays online on the other with
+no redundancy (`status` says so and an issue stays open), and `pool-attach` is the way back (`docs/STORAGE-FAULTS.md`, "One disk out
+of a mirrored pool": what is checked, what is left on the detached disk, which needs `--wipe` later).
 
 `create` measures the disks and the new pool unless `--no-measure`; `measure` does it
 for a host whose pool exists (`docs/CLUSTER-CONFIG.md` "I/O budget").

@@ -62,6 +62,10 @@ in
       storage-pool-create.options.input = "raw";
       storage-pool-destroy.source = mkScript "storage-pool-destroy" (scriptsDir + "/storage-pool-destroy");
       storage-pool-destroy.options.profile = "node";
+      storage-pool-detach.source = mkScript "storage-pool-detach" (scriptsDir + "/storage-pool-detach");
+      storage-pool-detach.options.profile = "node";
+      storage-pool-attach.source = mkScript "storage-pool-attach" (scriptsDir + "/storage-pool-attach");
+      storage-pool-attach.options.profile = "node";
       dataset-unlock.source = mkScript "dataset-unlock" (scriptsDir + "/dataset-unlock");
       dataset-unlock.options.profile = "node";
       dataset-unlock.options.input = "raw";

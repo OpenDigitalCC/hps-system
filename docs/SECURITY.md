@@ -45,13 +45,19 @@ inherent to the problem rather than defects:
    group/world accessible, a symlink or owned by another uid is refused, never
    repaired silently. Keys reach a node only over ctrl-exec mTLS as the
    run's input (`input = raw`). Authorisation of destructive actions (pool
-   create and destroy, zvol and workload destroy, host forget) is ctrl-exec's
+   create and destroy, pool detach and attach, zvol and workload destroy, host
+   forget) is ctrl-exec's
    alone: its per-agent script allowlists and the operator API's auth hook
    decide who runs what (`docs/adr/0007`, owner ruling 2026-11-11). HPS keeps
    the refusals that protect data on their own merits: it wipes a disk that
    carries a signature only with an explicit `--wipe`, and refuses to destroy
    an exported or in-use zvol or a guest that is not shut off, or to forget a
-   host that still holds a pool or a workload. The former Bash keysafe and its
+   host that still holds a pool or a workload. `hps-storage <host> pool-detach`
+   and `pool-attach` name the host, the pool, the action and the disk in the
+   call itself (there is no signed approval to carry them; ADR 0007), and each
+   refuses on the IPS and again on the node unless the pool is exactly what
+   the verb needs (docs/STORAGE-FAULTS.md, "One disk out of a mirrored pool");
+   the operator API logs the run with its arguments. The former Bash keysafe and its
    unauthenticated `keysafe_request_token` route are retired.
 
 ## Node identity at boot

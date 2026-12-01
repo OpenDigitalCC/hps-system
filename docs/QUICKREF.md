@@ -316,6 +316,18 @@ Pools, zvols and exports on a storage host. Every form is
 `destroy <pool> [--dry-run] [--json] [--allow-any-pool-name]`
 : Destroys the pool.
 
+`pool-detach <pool> <disk-id> [--dry-run] [--json] [--allow-any-pool-name]`
+: Takes one disk out of a pool that is one mirror of exactly two disks (both
+  online, no resilver or scrub, no errors; the IPS and the node both check).
+  The pool stays online on the other disk with no redundancy: `status` shows
+  it and an issue (`pool-no-redundancy`, warning) stays open. Nothing else is
+  done to the disk; a later `create` or `pool-attach` on it needs `--wipe`
+  (`docs/STORAGE-FAULTS.md`, "One disk out of a mirrored pool").
+
+`pool-attach <pool> <disk-id> [--wipe] [--dry-run] [--json] [--allow-any-pool-name]`
+: The way back: gives a single-disk pool a second disk (whole, unused, at
+  least as large). Waits for nothing; the resilver runs and `status` shows it.
+
 `zvol-create <pool>/enc/[vm/]<name> <size> [--dry-run] [--json]`
 : Creates a zvol.
 

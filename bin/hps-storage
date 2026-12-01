@@ -15,6 +15,8 @@ use HPS::IssueHeal;
 # 0 ok, 1 failed, 2 usage, 3 refused (policy, node refusal), 4 not found
 # operations that take arguments, and how many
 my %ZVOL_OPS = ('zvol-create' => 2, 'zvol-grow' => 2, 'zvol-destroy' => 1, 'zvol-list' => 0, 'export' => 1, 'unexport' => 1, 'vdev-online' => 2);
+# one disk out of a mirrored pool and back: <pool> <disk>
+my %DISK_OPS = ('pool-detach' => 1, 'pool-attach' => 1);
 my %EXIT = (
     usage => 2, refused => 3, perms => 3,
     malformed => 3, notfound => 4, failed => 1,
@@ -30,6 +32,8 @@ Usage:
   hps-storage <host> create <pool> --disk <by-id> [--disk <by-id>]... [--wipe]
       [--no-measure] [--dry-run] [--json] [--allow-any-pool-name]
   hps-storage <host> destroy <pool> [--dry-run] [--json] [--allow-any-pool-name]
+  hps-storage <host> pool-detach <pool> <disk-id> [--dry-run] [--json] [--allow-any-pool-name]
+  hps-storage <host> pool-attach <pool> <disk-id> [--wipe] [--dry-run] [--json] [--allow-any-pool-name]
   hps-storage <host> zvol-create <pool>/enc/[vm/]<name> <size> [--dry-run] [--json]
   hps-storage <host> zvol-destroy <pool>/enc/[vm/]<name> [--dry-run] [--json] [--allow-any-pool-name]
   hps-storage <host> zvol-grow <pool>/enc/[vm/]<name> <new size> [--dry-run] [--json]
@@ -67,6 +71,17 @@ zfs-set changes the write properties of <pool>/enc or a zvol under it, and
 only these: sync=standard|always|disabled, logbias=latency|throughput. New
 zvols take the cluster keys storage_zvol_sync and storage_zvol_logbias
 (docs/CLUSTER-CONFIG.md "Zvol write properties").
+pool-detach takes one disk out of a pool that is one mirror of exactly two disks,
+both online, with no resilver or scrub running and no errors (the node checks it
+again; any doubt is a refusal that changes nothing). The pool stays online on the
+other disk with no redundancy; the host record notes it (status shows it, with who
+detached the disk and when) and an issue of severity warning stays open until the
+pool is destroyed or pool-attach makes it a mirror again. Nothing else is done to
+the detached disk: no wipe, no label clear beyond what zpool detach itself does, so
+a later create or pool-attach on it needs --wipe. pool-attach gives a single-disk
+pool a second disk (whole, unused, at least as large; --wipe for one that carries a
+signature or a label) and waits for nothing: the resilver runs on, status shows it.
+Both act on the pool HPS made on that host (the host records it) and name the disk.
 --dry-run prints the node calls and redacted inputs and changes nothing.
 Exit: 0 ok, 2 usage, 3 refused, 4 not found, 1 failed.
 USAGE
@@ -111,6 +126,14 @@ sub render_run_io {
     return $out;
 }
 
+# The note of a pool that runs on one disk (host key storage_redundancy), or nothing.
+sub render_redundancy {
+    my ($r) = @_;
+    return '' unless ref $r eq 'HASH';
+    return "NO REDUNDANCY: pool $r->{pool} runs on one disk; disk $r->{detached} was detached by $r->{by} at $r->{at}"
+        . " (hps-storage <host> pool-attach $r->{pool} <disk-id> makes it a mirror again)\n";
+}
+
 sub render_run {
     my ($r) = @_;
     my $out = '';
@@ -120,6 +143,7 @@ sub render_run {
     }
     if ($r->{run_io}) { $out .= render_run_io($r->{run_io}, $r->{io}) }
     elsif ($r->{io}) { $out .= render_io($r->{io}) }
+    $out .= render_redundancy($r->{redundancy});
     return $out . "$r->{op} ok: host $r->{mac}, pool $r->{pool}\n";
 }
 
@@ -153,11 +177,16 @@ sub main {
     my $op   = shift @argv // return usage('operation required');
     my $js   = JSON::PP->new->canonical->pretty->allow_nonref;
     my $needs_pool = $op =~ /^(?:create|destroy)\z/;
-    return usage("unknown operation '$op'") unless $needs_pool || $ZVOL_OPS{$op} || $op eq 'forget-key' || grep { $_ eq $op } HPS::Storage::ops();
+    return usage("unknown operation '$op'") unless $needs_pool || $ZVOL_OPS{$op} || $DISK_OPS{$op} || $op eq 'forget-key' || grep { $_ eq $op } HPS::Storage::ops();
     my ($pool, %opt);
     if ($needs_pool) {
         return usage("$op needs a pool name") unless @argv == 1;
         $pool = shift @argv;
+    }
+    elsif ($DISK_OPS{$op}) {
+        return usage("$op needs a pool name and a disk (its /dev/disk/by-id name)") unless @argv == 2;
+        $pool = shift @argv;
+        $opt{disk} = shift @argv;
     }
     elsif ($op eq 'zfs-set') {
         return usage('zfs-set needs a dataset and at least one <prop>=<value>') unless @argv >= 2;
@@ -179,14 +208,15 @@ sub main {
         $opt{portal} = $portal if defined $portal;
     }
     return usage("$op takes no further arguments") if @argv;
-    return usage('--allow-any-pool-name is only for create, destroy and zvol-destroy') if $any && !$needs_pool && $op ne 'zvol-destroy';
+    return usage('--allow-any-pool-name is only for create, destroy, pool-detach, pool-attach and zvol-destroy') if $any && !$needs_pool && !$DISK_OPS{$op} && $op ne 'zvol-destroy';
     return usage('--no-measure is only for create') if $no_measure && $op ne 'create';
-    return usage('--disk and --wipe are only for create') if $op ne 'create' && (@disks || $wipe);
+    return usage('--disk and --wipe are only for create (pool-attach takes --wipe)') if $op ne 'create' && (@disks || ($wipe && $op ne 'pool-attach'));
     if ($op eq 'create') {
         $opt{disks} = [@disks];
         $opt{wipe} = $wipe ? 1 : 0;
         $opt{measure} = $no_measure ? 0 : 1;
     }
+    $opt{wipe} = $wipe ? 1 : 0 if $op eq 'pool-attach';
     return usage('--yes is only for forget-key') if $yes && $op ne 'forget-key';
     return usage('--wait must be 0 or more seconds') if defined $wait && $wait < 0;
 
