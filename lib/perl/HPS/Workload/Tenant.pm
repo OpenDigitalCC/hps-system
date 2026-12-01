@@ -10,6 +10,7 @@ package HPS::Workload::Tenant;
 #   access     ssh_keys console
 #   vm         name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot ("disk" only)
 #   disk       name size                               (no legs: HPS places the disk)
+#              name memory                             (a disk held in the memory of the compute host: no legs, nothing is placed)
 #   nets       a network name, or {net, model}         (no pvid, no tagged)
 #   hardware   disk_bus smbios
 # Refused, on the same reasoning: class and dns at the workload level; priority, compute_host,
@@ -36,7 +37,7 @@ use HPS::Labels ();
 
 my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant apart_from needs);
 my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot);
-my %DSK  = map { $_ => 1 } qw(name size);
+my %DSK  = map { $_ => 1 } qw(name size memory);
 my %NICK = map { $_ => 1 } qw(net model);
 my %ACC  = map { $_ => 1 } qw(ssh_keys console);
 my $PROJECT_RE = qr/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/;
@@ -119,12 +120,12 @@ sub prepare ($wl, $tenant, $name, $text, %o) {
         for my $d (@{ $vm->{disks} }) {
             _refuse("$w.disks[$j] must be an object") unless ref $d eq 'HASH';
             _only("$w.disks[$j]", $d, \%DSK);
-            $d->{legs} = legs_for($wl, $alloc, $name, $vm->{name}, $d->{name});
+            $d->{legs} = legs_for($wl, $alloc, $name, $vm->{name}, $d->{name}) unless exists $d->{memory};
             $j++;
         }
         # A thin compute host holds no copy itself (both legs are remote): the VM then names its compute host. With
         # several compute hosts every leg is remote: HPS::Placement chooses below, once every VM is known.
-        $vm->{compute_host} = $hosts[0] unless grep { exists $_->{pool} } map { @{ $_->{legs} } } @{ $vm->{disks} };
+        $vm->{compute_host} = $hosts[0] unless grep { exists $_->{pool} } map { @{ $_->{legs} // [] } } @{ $vm->{disks} };
         _refuse("$w.nets must be a non-empty list") unless ref $vm->{nets} eq 'ARRAY' && @{ $vm->{nets} };
         my $k = 0;
         for my $e (@{ $vm->{nets} }) {
@@ -143,7 +144,7 @@ sub prepare ($wl, $tenant, $name, $text, %o) {
             my $vm = $raw->{vms}[$j];
             _refuse("vms[$j].name must be a name") unless defined $vm->{name} && !ref $vm->{name} && length $vm->{name};
             _refuse("vms[$j].memory_mib must be a whole number") unless defined $vm->{memory_mib} && !ref $vm->{memory_mib} && $vm->{memory_mib} =~ /\A[1-9][0-9]*\z/;
-            push @sized, { name => "$vm->{name}", mem_mib => $vm->{memory_mib} + 0 };
+            push @sized, { name => "$vm->{name}", mem_mib => HPS::Capacity::vm_memory_mib($vm) };
         }
         my $at = HPS::Placement::assign($wl, tenant => $tenant, name => $name, hosts => [@hosts], vms => \@sized, apart_from => $apart, needs => $needs, only_apart => (@hosts == 1 ? 1 : 0));
         for my $vm (@{ $raw->{vms} }) { $vm->{compute_host} = $at->{ $vm->{name} } if defined $at->{ $vm->{name} } }
@@ -407,7 +408,7 @@ sub view ($raw) {
         my @disks;
         for my $d (ref $vm->{disks} eq 'ARRAY' ? @{ $vm->{disks} } : ()) {
             next unless ref $d eq 'HASH';
-            push @disks, { map { exists $d->{$_} ? ($_ => $d->{$_}) : () } qw(name size) };
+            push @disks, { map { exists $d->{$_} ? ($_ => $d->{$_}) : () } qw(name size memory) };
         }
         $v{disks} = \@disks;
         my @nets;

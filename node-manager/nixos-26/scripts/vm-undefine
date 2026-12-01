@@ -9,10 +9,14 @@
 # Then virsh undefine --nvram. It does NOT touch the guest's disks, the md
 # mirror, the zvols or the images: destroying data is the IPS's
 # `hps-workload destroy`, never this script.
+# Its memory disk store (vm-define --mem-disk; vm-start makes it) is removed too, when it is not defined any more or is shut
+# off, so a guest that is undefined leaves nothing of its disks held in memory.
 # Last line on success: VM <vm> undefined
 # Exit: 0 done, 2 usage, 3 refused (not shut off), 1 failed.
 
 set -euo pipefail
+
+: "${HPS_RUN_DIR:=/run/hps}"
 
 VM=""
 
@@ -32,6 +36,41 @@ run_q() {
   "$@" 2> /dev/null
 }
 
+# --- memory disk store (the same text is in vm-start, vm-stop and vm-undefine; a test compares them) ---
+# A disk held in memory lives in a tmpfs of its own under $MEMDISK_ROOT/<vm>/d<N>/ (vm-start makes it). Nothing here deletes
+# a tree: a directory is removed with rmdir after its mount is gone.
+MEMDISK_ROOT="$HPS_RUN_DIR/memdisk"
+
+# md_mounted <dir>: the directory is a mount point (an entry of mountinfo; the path has no space in it).
+md_mounted() {
+  local line rest
+  while read -r line; do
+    rest=${line#* * * * }
+    [[ "${rest%% *}" == "$1" ]] && return 0
+  done < "${HPS_MOUNTINFO:-/proc/self/mountinfo}"
+  return 1
+}
+
+# md_remove_store <vm>: unmount what is still mounted under the guest's store directory, then remove its directories and
+# markers. Returns 0 when nothing is left of it, 1 when something could not be removed (said on stderr).
+md_remove_store() {
+  local dir=$MEMDISK_ROOT/$1 d rc=0
+  [[ -d "$dir" ]] || return 0
+  for d in "$dir"/d*; do
+    [[ -d "$d" ]] || continue
+    if md_mounted "$d"; then
+      umount "$d" 2> /dev/null || umount -l "$d" 2> /dev/null || { printf '[memdisk] cannot unmount %s\n' "$d" >&2; rc=1; continue; }
+      if md_mounted "$d"; then printf '[memdisk] %s is still mounted\n' "$d" >&2; rc=1; continue; fi
+    fi
+    rm -f -- "$d/disk.img"
+    rmdir -- "$d" 2> /dev/null || { printf '[memdisk] cannot remove %s\n' "$d" >&2; rc=1; }
+  done
+  rm -f -- "$dir/MIB"
+  if ((rc == 0)); then rmdir -- "$dir" 2> /dev/null || { printf '[memdisk] cannot remove %s\n' "$dir" >&2; rc=1; }; fi
+  return "$rc"
+}
+# --- end of the memory disk store ---
+
 usage() {
   cat >&2 <<'USAGE'
 Usage: vm-undefine <vm>
@@ -44,6 +83,14 @@ refuse() {
   exit 3
 }
 
+# remove_store_or_fail: nothing of the guest's disks held in memory is left (a guest that is shut off or gone has none running).
+remove_store_or_fail() {
+  if ! md_remove_store "$VM"; then
+    log "the memory disk store of $VM could not be removed completely"
+    exit 1
+  fi
+}
+
 main() {
   local state
   [[ $# -eq 1 ]] || { usage; exit 2; }
@@ -54,6 +101,7 @@ main() {
   [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || refuse "vm name '$VM' does not match ^[a-z0-9][a-z0-9-]{0,31}\$"
   if ! state=$(run_q virsh -c qemu:///system domstate "$VM"); then
     log "$VM is not defined; nothing to do"
+    remove_store_or_fail
     printf 'VM %s undefined\n' "$VM"
     return 0
   fi
@@ -61,6 +109,7 @@ main() {
     refuse "$VM is '$state'; stop it first"
   fi
   run virsh -c qemu:///system undefine --nvram "$VM"
+  remove_store_or_fail
   printf 'VM %s undefined\n' "$VM"
 }
 

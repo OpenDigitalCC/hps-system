@@ -32,6 +32,16 @@
 #             mounted, not swap, not a member of an assembled md array or an imported pool, and no other
 #             defined guest of this host has it. Checked at every vm-define and, again, at every vm-start.
 #             HPS never writes to it: no image, no seed, no label, no wipe, and vm-undefine leaves it be.
+#   --mem-disk <MiB>   a DISK HELD IN THE MEMORY OF THIS HOST (64 to 65536 MiB). It takes its place among the --disk options (same
+#             order, same serial, same per-disk limits). Its backing store is made by vm-start, not here: a tmpfs of its own
+#             (exactly <MiB>) under $HPS_RUN_DIR/memdisk/<vm>/d<N>/ in a directory only root can enter, holding one sparse file
+#             disk.img that the guest sees as a raw virtio disk (cache writeback and io threads: a tmpfs page IS the host page
+#             cache, so nothing is cached twice and nothing depends on direct I/O on tmpfs; discard unmap hands a guest TRIM back
+#             to the host at once). vm-start then detaches the mount, so the store lives exactly as long as the QEMU process that
+#             holds the file. The disk is empty at every start and gone at the stop. It cannot be disk 1 of a guest that boots from
+#             its disk (the image would be lost at the first stop); a --boot network guest may have memory disks only. The
+#             domain records each one (<hps:memdisk index= mib=/>) for vm-start and vm-status, and the default --mem-hard-limit
+#             counts them (their pages are charged to the guest's own cgroup).
 #   --net     a bridge (made by net-bridge-ensure); one virtio NIC per --net.
 #   --image   the base qcow2 the FIRST disk was filled from (vm-image-write writes
 #             one disk; the others are left empty). It is only RECORDED in the domain metadata; vm-define neither reads
@@ -91,8 +101,8 @@
 #   --cpu-max-pct <1-100>    <cputune><period>100000 <quota>: each vCPU may use at
 #             most this percent of one host CPU. Default: no cap.
 #   --mem-hard-limit <MiB>   <memtune><hard_limit>: the most the guest's QEMU process
-#             may hold (guest RAM plus QEMU's own); at least --memory + 128.
-#             Default --memory + 256 + --memory/16 (QEMU's overhead with room).
+#             may hold (guest RAM plus QEMU's own and its memory disks); at least --memory + the --mem-disk MiB + 128.
+#             Default --memory + 256 + --memory/16 (QEMU's overhead with room), plus the --mem-disk disks.
 #   --io-weight <10-1000>    <blkiotune><weight>. Default: none written.
 #   per --disk, after it: --disk-iops <n> and --disk-mbps <n> (MiB/s): the disk's
 #             <iotune> total_iops_sec / total_bytes_sec (QEMU throttling).
@@ -150,12 +160,18 @@ set -euo pipefail
 : "${HPS_MOUNTINFO:=/proc/self/mountinfo}"
 : "${HPS_SWAPS:=/proc/swaps}"
 : "${HPS_MDSTAT:=/proc/mdstat}"
+: "${HPS_RUN_DIR:=/run/hps}"
 
 HD_DEV=""
 HD_SYS=""
 HD_SET=""
 HD_ID=""
 HOST_IDS=()
+MEM_MIBS=()
+MEM_SUM=0
+MEM_META=""
+MEMDISK_MIN=64
+MEMDISK_MAX=65536
 VM=""
 MEMORY=""
 VCPUS=""
@@ -220,6 +236,7 @@ Usage: vm-define <vm> --memory <MiB> --vcpus <n> --disk <block device> [--disk <
        vm-define <vm> --boot network --memory <MiB> --vcpus <n>
          --net <bridge> [--mac <mac>] [...] [--disk <dev>] [--serial-log <path>] [--boot-nic <n>]
        --host-disk <by-id name> takes the place of a --disk: a whole disk of this host, handed over as it is
+       --mem-disk <MiB> takes the place of a --disk: a disk held in the memory of this host, made by vm-start, gone at the stop
 Exit: 0 ok, 2 usage, 3 refused, 1 failed.
 USAGE
 }
@@ -277,7 +294,7 @@ parse_args() {
   shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --memory | --vcpus | --disk | --host-disk | --net | --image | --serial-log | --boot | --mac \
+      --memory | --vcpus | --disk | --host-disk | --mem-disk | --net | --image | --serial-log | --boot | --mac \
         | --nic-model | --vlan-pvid | --vlan-tagged | --disk-bus | --smbios \
         | --cpu-weight | --cpu-max-pct | --mem-hard-limit | --io-weight | --disk-iops | --disk-mbps \
         | --disk-error-policy | --boot-nic)
@@ -285,8 +302,9 @@ parse_args() {
         case "$1" in
           --memory) MEMORY=$2 ;;
           --vcpus) VCPUS=$2 ;;
-          --disk) DISKS+=("$2"); HOST_IDS+=(""); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
-          --host-disk) DISKS+=("$HPS_DISK_BY_ID/$2"); HOST_IDS+=("$2"); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
+          --disk) DISKS+=("$2"); HOST_IDS+=(""); MEM_MIBS+=(""); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
+          --host-disk) DISKS+=("$HPS_DISK_BY_ID/$2"); HOST_IDS+=("$2"); MEM_MIBS+=(""); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
+          --mem-disk) [[ -n "$2" ]] || refuse "--mem-disk '' is not a number of MiB"; DISKS+=("$HPS_RUN_DIR/memdisk/$VM/d$((${#DISKS[@]} + 1))/disk.img"); HOST_IDS+=(""); MEM_MIBS+=("$2"); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
           --disk-iops) set_disk_option "$1" DISK_IOPS "$2" ;;
           --disk-mbps) set_disk_option "$1" DISK_MBPS "$2" ;;
           --cpu-weight) CPU_WEIGHT=$2 ;;
@@ -415,9 +433,13 @@ check_limits() {
   fi
   if [[ -n "$MEM_HARD" ]]; then
     [[ "$MEM_HARD" =~ ^[1-9][0-9]{0,6}$ ]] || refuse "--mem-hard-limit '$MEM_HARD' is not a number of MiB"
-    ((MEM_HARD >= MEMORY + 128)) || refuse "--mem-hard-limit $MEM_HARD is below --memory $MEMORY + 128 MiB (QEMU needs room of its own)"
+    if ((MEM_SUM > 0)); then
+      ((MEM_HARD >= MEMORY + MEM_SUM + 128)) || refuse "--mem-hard-limit $MEM_HARD is below --memory $MEMORY + the memory disks $MEM_SUM + 128 MiB (the pages of a memory disk are charged to the guest, and QEMU needs room of its own)"
+    else
+      ((MEM_HARD >= MEMORY + 128)) || refuse "--mem-hard-limit $MEM_HARD is below --memory $MEMORY + 128 MiB (QEMU needs room of its own)"
+    fi
   else
-    MEM_HARD=$((MEMORY + 256 + MEMORY / 16))
+    MEM_HARD=$((MEMORY + 256 + MEMORY / 16 + MEM_SUM))
   fi
   if [[ -n "$IO_WEIGHT" ]]; then
     [[ "$IO_WEIGHT" =~ ^[1-9][0-9]{1,3}$ ]] && ((IO_WEIGHT <= 1000)) || refuse "--io-weight '$IO_WEIGHT' is not 10-1000"
@@ -532,6 +554,27 @@ check_host_disk() {
 }
 # --- end of the host-disk check ---
 
+# check_mem_disks: every --mem-disk is a whole number of MiB from MEMDISK_MIN to MEMDISK_MAX, and none is disk 1 of a guest that
+# boots from its disk (the image goes there and would be lost at the first stop). Fills MEM_SUM (their total) and MEM_META.
+check_mem_disks() {
+  local i m
+  MEM_SUM=0
+  MEM_META=""
+  for i in "${!MEM_MIBS[@]}"; do
+    m=${MEM_MIBS[$i]}
+    [[ -n "$m" ]] || continue
+    [[ "$m" =~ ^[1-9][0-9]{0,6}$ ]] || refuse "--mem-disk '$m' is not a number of MiB"
+    ((m >= MEMDISK_MIN)) || refuse "--mem-disk $m is below $MEMDISK_MIN MiB"
+    ((m <= MEMDISK_MAX)) || refuse "--mem-disk $m is above $MEMDISK_MAX MiB"
+    if ((i == 0)) && [[ "$BOOT" != network ]]; then
+      refuse "--mem-disk cannot be disk 1 of a guest that boots from its disk: the image goes on disk 1 and a disk held in memory is gone at the first stop (only a --boot network guest may have memory disks only)"
+    fi
+    MEM_SUM=$((MEM_SUM + m))
+    MEM_META+="      <hps:memdisk index='$i' mib='$m'/>"$'\n'
+  done
+  return 0
+}
+
 check_args() {
   local n
   [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || refuse "vm name '$VM' does not match ^[a-z0-9][a-z0-9-]{0,31}\$"
@@ -541,6 +584,7 @@ check_args() {
   VCPUS=$((10#$VCPUS))
   ((MEMORY >= 64)) || refuse "--memory $MEMORY is below 64 MiB"
   ((VCPUS >= 1)) || refuse "--vcpus must be at least 1"
+  check_mem_disks
   check_limits
   [[ "$BOOT" == "disk" || "$BOOT" == "network" ]] || refuse "--boot '$BOOT' is not disk or network"
   if [[ -n "$BOOT_NIC" ]]; then
@@ -553,6 +597,10 @@ check_args() {
   local d i seen=" "
   for i in "${!DISKS[@]}"; do
     d=${DISKS[$i]}
+    if [[ -n "${MEM_MIBS[$i]}" ]]; then
+      # a disk held in memory (--mem-disk): its store is made by vm-start; nothing to look for here
+      continue
+    fi
     if [[ -n "${HOST_IDS[$i]}" ]]; then
       # a whole disk of this host (--host-disk <id>): checked below; nothing is ever written to it
       [[ "$seen" != *" $d "* ]] || refuse "--host-disk '${HOST_IDS[$i]}' is given twice"
@@ -632,11 +680,21 @@ render_xml() {
     fi
     for i in "${!DISKS[@]}"; do
       dev=$prefix${letters:$i:1}
-      disk_xml+="    <disk type='block' device='disk'>
+      if [[ -n "${MEM_MIBS[$i]}" ]]; then
+        # a file on a tmpfs of its own: the host page cache IS the storage, so writeback caching (no O_DIRECT, which tmpfs
+        # supports only on newer kernels) and a thread pool; discard unmap returns what the guest trims
+        disk_xml+="    <disk type='file' device='disk'>
+      <driver name='qemu' type='raw' cache='writeback' io='threads' discard='unmap'$POLICY_ATTRS/>
+      <source file='${DISKS[$i]}'/>
+      <target dev='$dev' bus='$DISK_BUS'/>
+      <serial>$(disk_serial "$i")</serial>"
+      else
+        disk_xml+="    <disk type='block' device='disk'>
       <driver name='qemu' type='raw' cache='none' io='native'$POLICY_ATTRS/>
       <source dev='${DISKS[$i]}'/>
       <target dev='$dev' bus='$DISK_BUS'/>
       <serial>$(disk_serial "$i")</serial>"
+      fi
       iotune_xml=""
       if [[ -n "${DISK_IOPS[$i]}" ]]; then
         iotune_xml+=$'\n'"        <total_iops_sec>${DISK_IOPS[$i]}</total_iops_sec>"
@@ -765,6 +823,7 @@ XML
     printf '      <hps:image>%s</hps:image>\n' "$IMAGE"
   fi
   printf '%s' "$NIC_META"
+  printf '%s' "$MEM_META"
   printf "      <hps:spec>%s</hps:spec>\n    </hps:vm>\n  </metadata>\n" "$hash"
   printf '%s\n' "$body" | sed -n '/<\/os>/,$p' | sed '1d'
   printf '</domain>\n'

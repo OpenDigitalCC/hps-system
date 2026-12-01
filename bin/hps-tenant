@@ -226,6 +226,7 @@ sub verb_status {
         +{ vm => $v->{vm}, state => $v->{state}, recorded_state => $v->{recorded_state},
            (defined $v->{pause_reason} ? (pause_reason => $v->{pause_reason}) : ()),
            ok => ($v->{ok} ? JSON::PP::true : JSON::PP::false),
+           (ref $v->{memory_disks} eq 'ARRAY' ? (memory_disks => [ map { +{ disk => $_->{disk}, memory => $_->{memory} } } @{ $v->{memory_disks} } ]) : ()),
            addresses => addresses_of($v->{addresses}),
            (ref $v->{utilisation} eq 'HASH' ? (utilisation => { map { $_ => $v->{utilisation}{$_} } @util }) : ()) }
     } @{ $r->{vms} };
@@ -236,6 +237,7 @@ sub verb_status {
     for my $v (@vms) {
         printf "  %-20s recorded %-9s node %s%s\n", $v->{vm}, $v->{recorded_state} // '-',
             $v->{state} . (defined $v->{pause_reason} ? " ($v->{pause_reason})" : ''), $v->{ok} ? '' : ' (a node call failed)';
+        print "    memory disk $_->{disk}: $_->{memory}, empty at every start and gone when the machine stops\n" for @{ $v->{memory_disks} // [] };
         print "    address $_->{ip}" . (defined $_->{net} ? " ($_->{net})" : '') . "\n" for @{ $v->{addresses} };
         if (my $u = $v->{utilisation}) {
             printf "    utilisation (%s): cpu %s%% rss %s of %s MiB, %s vcpus, disk rd %s wr %s B/s, net rx %s tx %s B/s\n",
@@ -322,8 +324,20 @@ sub verb_power {
         return $EXIT{failed};
     }
     if ($json) { emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::true }) }
-    else { print "$verb ok: workload $name\n" }
+    else {
+        print "$verb ok: workload $name\n";
+        print memdisk_line($wl, $name) if $verb eq 'start' || $verb eq 'restart';
+    }
     return 0;
+}
+
+# memdisk_line($wl, $name): one line after a start saying a machine's disk held in memory is empty and transient, or nothing
+# when the workload has none. It names the machines and their disks and nothing of the host.
+sub memdisk_line {
+    my ($wl, $name) = @_;
+    my $def = eval { $wl->load($name) } or return '';
+    my @m = map { my $vm = $_; map { "$vm->{name}/$_->{name} ($_->{memory})" } grep { defined $_->{memory} } @{ $vm->{disks} } } @{ $def->{vms} };
+    return @m ? 'memory disk' . (@m > 1 ? 's' : '') . ' ' . join(', ', @m) . ": empty and transient, gone when the machine stops\n" : '';
 }
 
 sub fail_unchecked {

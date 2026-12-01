@@ -287,7 +287,7 @@ removes it.
 
 What a tenant uses is the sum over its defined workloads (a stored definition
 that names the tenant, created or not, running or not) of the virtual CPUs and the
-memory of every VM, the disk, and the count of workloads. Disk is counted as the
+memory of every VM, the disk, and the count of workloads. A disk held in memory (`"memory": "8G"`) is memory: the machine counts its `memory_mib` plus the sum of its memory disks against the allocation's `mem_mib`, and the disk counts for nothing in `disk_gib`. A tenant whose allocation holds 12288 MiB can define a machine of 4096 MiB with a memory disk of 8G, and one MiB more is refused with the memory figures. `hps-tenant status` shows each such disk as `memory disk <name>: <size>` and `hps-tenant start` says in one line that it is empty and transient; no host is named. Disk is counted as the
 cluster spends it: every leg of every disk is its size, so a 20G disk with two
 legs (a mirror) is 40 GiB, on both the tenant's use and the pool's committed. A tenant
 whose disks are mirrored ("Placement") therefore uses twice its disk size.
@@ -456,7 +456,7 @@ it (`vms[0].priority is not available to a tenant`).
 | `hardware` | `disk_bus`, `smbios`: what the guest sees | any other field |
 | `seed` | the cloud-init documents: the guest's own text | - |
 | `cpu_max_pct` | a cap on the tenant's own CPU use | - |
-| Disk | `name`, `size` | `legs`, `host`, `pool` (a path into the cluster's storage), `mbps_max`, `iops_max`, `mbps_max_derived` (HPS derives the limit) |
+| Disk | `name`, `size`; or `name`, `memory` (a disk held in the memory of the compute host: empty at every start, gone when the machine stops, counted as memory of the machine in the allocation and as no disk; it cannot be the first disk) | `legs`, `host`, `pool` (a path into the cluster's storage), `mbps_max`, `iops_max`, `mbps_max_derived` (HPS derives the limit) |
 | `nets` | a network name in the allocation's list, or `{net, model}` (a NIC model: the network is still checked against the list) | `pvid` and `tagged` (a fabric port's VLANs), any other field, a network not in the list |
 
 `cpu_max_pct` can only lower the tenant's own use. The `nets` object form with a

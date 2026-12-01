@@ -12,6 +12,30 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A disk held in the memory of the compute host (2026-12-01)
+
+- **Added** the disk `{"name": "scratch", "memory": "8G"}` (64M to 64G; an operator's or a tenant's definition) for work that keeps nothing,
+  such as the storage hosts of a short-lived nested test cluster and scratch space for builds and tests (rebuild piece L9). It is made when
+  the machine starts, is empty at every start and is gone when the machine stops, however it stops, and nothing of it is written to a disk
+  of the host. `memory` excludes `size`, `legs` and `host_disk`; it cannot be the first disk of a machine that boots from its disk (the
+  image would be lost at the first stop); a `boot: network` machine may have memory disks only.
+- **Added** the node side: `vm-define --mem-disk <MiB>` (a `<disk type='file'>` with cache `writeback`, I/O `threads`, discard `unmap`, the
+  serial by position, `<hps:memdisk/>` in the domain, the default hard limit counting the disks), `vm-start` makes a tmpfs of exactly the
+  size for each disk under `/run/hps/memdisk/<vm>/d<N>/` (root only) with one sparse file, takes it out of the mount tree once QEMU holds
+  the file (the kernel frees it when the process ends, on a stop, a shutdown from inside, a crash or a kill), refuses on a host with swap or
+  with less available memory than the disks plus the host's reserve, counts the disks in the guest memory budget (4 GiB of memory and an
+  8 GiB disk need 12 GiB), removes a leftover of an earlier run first and sweeps those of guests that are shut off, and prints one line for
+  each disk that it is empty and transient. `vm-stop`, `vm-undefine` and a failed start remove what is there. `vm-status` prints
+  `MEMDISK <vm> <target> <MiB> present|absent`; `host-resources` adds the disks to what the guests hold; `vm-save` refuses such a guest.
+- **Changed** every budget of a machine's memory goes through one function, `HPS::Capacity::vm_memory_mib` (its `memory_mib` plus its memory
+  disks): the host's guest memory limit at define, move and drain, a tenant's allocation of memory, the capacity report, placement of a
+  tenant's machine, the move's choice of a host and the `COMMITTED` line of `hps-node resources`. A memory disk counts for nothing in a disk
+  figure and a pool's commitment.
+- **Changed** `create` makes nothing for a memory disk; `grow-disk` and `suspend` refuse it with the reason; `move` of a stopped machine
+  works; `drain` never suspends such a machine (stops it, and moves it like a machine of a host with no pool in class 1 to 3) and its plan
+  says its memory disks are lost; `hps-tenant status` and `start` show it with no host detail. `docs/WORKLOADS.md` "A disk held in memory".
+  Tests: `t/440-workload-memdisk.t`, `scripts/tests/test_memdisk_define.bats`, `scripts/tests/test_memdisk_lifecycle.bats`.
+
 ## The audit lists the drives a controller does not present to the OS (2026-12-01)
 
 - **Fixed** the audit of a DL360 Gen9 with a Smart Array P440ar in HBA mode listed two disks, and a reader concluded the machine had no

@@ -438,7 +438,7 @@ sub _place ($wl, $name, $ctx, $from_mac, $alloc, $hosts) {
         . '. Say where it goes with --to <host> when the host is not one of the allocation')
         unless @cand;
     my $mem = 0;
-    $mem += $_->{memory_mib} for @{ $ctx->{def}{vms} };
+    $mem += HPS::Capacity::vm_memory_mib($_) for @{ $ctx->{def}{vms} };    # the memory of a machine counts its memory disks
     my $def = $ctx->{def};
     my $chosen = HPS::Placement::assign($wl, tenant => $def->{tenant}, name => $name, hosts => \@cand, vms => [ { name => $name, mem_mib => $mem } ],
         apart_from => $def->{apart_from}, needs => $def->{needs}, verb => 'move', operator => 1, quiet => $ctx->{quiet});

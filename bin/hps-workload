@@ -281,6 +281,9 @@ sub render_status {
         $out .= "    mirror $_->{name}: $_->{state}\n" for @{ $v->{mirrors} };
         $out .= "    host disk $_->{disk}: $_->{id}, the host " . (!defined $_->{present} ? 'was not asked' : $_->{present} ? 'has it' : 'DOES NOT HAVE IT') . "\n"
             for @{ $v->{host_disks} // [] };
+        $out .= "    memory disk $_->{disk}: $_->{memory}, empty at every start and gone at the stop; its store on the host is "
+            . (!defined $_->{present} ? 'not known (the node did not say)' : $_->{present} ? 'there now' : 'not there now') . "\n"
+            for @{ $v->{memory_disks} // [] };
         if (my $u = $v->{utilisation}) {
             $out .= sprintf("    utilisation (%s): cpu %s%% rss %s of %s MiB, %s vcpus, disk rd %s wr %s B/s, net rx %s tx %s B/s\n",
                 $u->{sampled_at}, map { $_ // '-' } @$u{qw(cpu_pct rss_mib mem_mib vcpus rd_bps wr_bps rx_bps tx_bps)});

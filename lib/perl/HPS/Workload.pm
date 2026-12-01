@@ -74,7 +74,9 @@ my %SMK  = map { $_ => 1 } qw(vendor product serial);
 my %NIC_MODELS = map { $_ => 1 } qw(virtio e1000e rtl8139);
 my %DISK_BUSES = map { $_ => 1 } qw(virtio scsi sata);
 my $SMBIOS_RE = qr/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}\z/;
-my %DSK = map { $_ => 1 } qw(name size legs iops_max mbps_max mbps_max_derived host_disk);
+my %DSK = map { $_ => 1 } qw(name size legs iops_max mbps_max mbps_max_derived host_disk memory);
+# memory: the size of a disk held in the memory of the compute host (docs/WORKLOADS.md "A disk held in memory"): the same
+# size syntax as size, from $HPS::Capacity::MEMDISK_MIN_MIB up to $HPS::Capacity::MEMDISK_MAX_MIB.
 # host_disk: a name under /dev/disk/by-id/ on the machine's compute host (docs/WORKLOADS.md "A whole disk of the host"):
 # a plain token, never a path, and not a name that is only dots.
 my $HOST_DISK_RE = qr/\A[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}\z/;
@@ -181,6 +183,19 @@ sub _validate_disk ($where, $disk) {
     _only($where, $disk, \%DSK);
     _bad($where, "name must match $NAME_RE") unless _plain($disk->{name}) && $disk->{name} =~ $NAME_RE;
     $where .= " disk '$disk->{name}'";
+    if (exists $disk->{memory}) {
+        # A disk held in the memory of the compute host: made when the machine starts, empty at every start, gone when it
+        # stops. It is no volume (no size, no legs, no image) and no disk of the host (no host_disk).
+        for my $k (qw(size legs mbps_max_derived host_disk)) {
+            _bad($where, "memory excludes $k (a disk held in memory is not a volume HPS makes and not a disk of the host)") if exists $disk->{$k};
+        }
+        _bad($where, "memory must match $SIZE_RE (like 8G)") unless _plain($disk->{memory}) && $disk->{memory} =~ $SIZE_RE;
+        my $mib = HPS::Capacity::size_mib($disk->{memory});
+        _bad($where, "memory must be at least $HPS::Capacity::MEMDISK_MIN_MIB MiB (64M)") if $mib < $HPS::Capacity::MEMDISK_MIN_MIB;
+        _bad($where, 'memory must be at most ' . ($HPS::Capacity::MEMDISK_MAX_MIB / 1024) . 'G') if $mib > $HPS::Capacity::MEMDISK_MAX_MIB;
+        my %ml = _limits($where, $disk, \@DISK_LIMITS);
+        return { name => "$disk->{name}", memory => "$disk->{memory}", legs => [], %ml };
+    }
     if (exists $disk->{host_disk}) {
         # A whole disk of the compute host: it has no size, no legs and nothing HPS makes. HPS hands it over as it is
         # (it never writes to it), so every key that belongs to a volume is refused.
@@ -279,6 +294,9 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     # The first disk of a disk-boot VM is the one vm-image-write fills: HPS never writes to a whole disk of the host.
     _bad($where, 'the first disk of a VM that boots from its disk gets the image, so it cannot be a host_disk (HPS never writes to one)')
         if !$net_boot && @d && defined $d[0]{host_disk};
+    # The same for a disk held in memory: the image would go into memory and be lost at the first stop.
+    _bad($where, 'the first disk of a VM that boots from its disk gets the image, so it cannot be a disk held in memory (the image would be lost at the first stop); only a VM with "boot": "network" may have memory disks only')
+        if !$net_boot && @d && defined $d[0]{memory};
     my $nets = $vm->{nets};
     _bad($where, 'nets must be a non-empty list of network names') unless ref $nets eq 'ARRAY' && @$nets;
     # A net may be listed more than once: one NIC per entry, so a VM can have
@@ -380,8 +398,12 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     $prio //= $provides ? 1 : 3;
     my $seed = exists $vm->{seed} ? _validate_seed($where, $vm->{seed}) : undef;
     my %lim = _limits($where, $vm, \@VM_LIMITS);
-    _bad($where, "mem_hard_limit_mib must be at least memory_mib + 128 (QEMU needs room of its own)")
-        if exists $lim{mem_hard_limit_mib} && $lim{mem_hard_limit_mib} < $vm->{memory_mib} + 128;
+    # The pages of a disk held in memory are charged to the machine's own cgroup, so the hard limit counts them too.
+    my $memdisks = 0;
+    $memdisks += HPS::Capacity::size_mib($_->{memory}) for grep { defined $_->{memory} } @d;
+    _bad($where, $memdisks ? "mem_hard_limit_mib must be at least memory_mib + the memory disks ($memdisks MiB) + 128 (QEMU needs room of its own)"
+        : 'mem_hard_limit_mib must be at least memory_mib + 128 (QEMU needs room of its own)')
+        if exists $lim{mem_hard_limit_mib} && $lim{mem_hard_limit_mib} < $vm->{memory_mib} + $memdisks + 128;
     return { name => "$vm->{name}", memory_mib => $vm->{memory_mib} + 0, vcpus => $vm->{vcpus} + 0,
         boot => $boot, (defined $vm->{image} ? (image => "$vm->{image}") : ()), disks => \@d, nets => \@names,
         ($has_obj ? (nics => \@nics) : ()), (%hw ? (hardware => \%hw) : ()), ($seed ? (seed => $seed) : ()),
@@ -780,6 +802,7 @@ sub _fill_limits ($self, $raw) {
         for my $d (@{ $vm->{disks} // [] }) {
             next unless ref $d eq 'HASH';
             next if exists $d->{host_disk};    # not a tenant's disk: no throughput limit is derived for it
+            next if exists $d->{memory};       # a disk held in memory has no storage host: nothing to derive from
             my $row = { vm => $vm->{name}, disk => $d->{name} };
             if (exists $d->{mbps_max} && !exists $d->{mbps_max_derived}) {
                 push @out, { %$row, mbps_max => $d->{mbps_max} + 0, derived => 0, source => 'set in the definition' };
@@ -1233,6 +1256,14 @@ sub _vm_info ($self, $def, $vm) {
         : $reg->host_exists($mac, 'storage_pool') ? $reg->host_get($mac, 'storage_pool') : $self->_cluster;
     my @disks;
     for my $d (@{ $vm->{disks} }) {
+        if (defined $d->{memory}) {
+            # A disk held in the memory of the compute host: vm-start makes its store, vm-stop removes it. No mirror, no zvol,
+            # no legs. Its device is only a label for the record ("memory:8G"): the guest's disk exists while the machine runs.
+            push @disks, { name => $d->{name}, size => undef, mirror => undef, dataset => undef, specs => [], mirrored => 0,
+                memory => $d->{memory}, memory_mib => HPS::Capacity::size_mib($d->{memory}), device => "memory:$d->{memory}",
+                (map { exists $d->{$_} ? ($_ => $d->{$_}) : () } qw(iops_max mbps_max)) };
+            next;
+        }
         if (defined $d->{host_disk}) {
             # A whole disk of the compute host: the node script hands it over as it is. No mirror, no zvol, no legs.
             push @disks, { name => $d->{name}, size => undef, mirror => undef, dataset => undef, specs => [], mirrored => 0,
@@ -1333,7 +1364,7 @@ sub _define_args ($self, $layout, $vm, $in, $macs = undef) {
     my $net_boot = $vm->{boot} eq 'network';
     return [ $vm->{name}, '--memory', $vm->{memory_mib}, '--vcpus', $vm->{vcpus},
         ($net_boot ? ('--boot', 'network') : ()), (defined $vm->{boot_nic} ? ('--boot-nic', $vm->{boot_nic}) : ()),
-        (map { ((defined $_->{host_disk} ? ('--host-disk', $_->{host_disk}) : ('--disk', $_->{device})), _limit_args($_, \@DISK_LIMITS)) } @{ $in->{disks} }),
+        (map { ((defined $_->{memory} ? ('--mem-disk', $_->{memory_mib}) : defined $_->{host_disk} ? ('--host-disk', $_->{host_disk}) : ('--disk', $_->{device})), _limit_args($_, \@DISK_LIMITS)) } @{ $in->{disks} }),
         (map { $self->_net_args($layout, $vm, $_, $macs ? $macs->[$_] : undef) } 0 .. $#{ $vm->{nets} }),
         ($net_boot ? () : ('--image', "$in->{image_dir}/$vm->{image}.qcow2")), _hardware_args($vm),
         _limit_args($vm, \@VM_LIMITS), $self->_error_policy_args ];
@@ -1766,6 +1797,10 @@ sub _steps_suspend ($self, $def, %a) {
     my @s;
     for my $vm (reverse $self->_ordered($def, %a)) {
         _refuse_suspended($rec, $vm->{name}, 'suspend');
+        my @mem = grep { defined $_->{memory} } @{ $vm->{disks} };
+        _fail('refused', "suspend: VM $vm->{name} has " . (@mem == 1 ? 'a disk' : 'disks') . ' held in memory (' . join(', ', map {"$_->{name} $_->{memory}"} @mem)
+            . '): the saved state would not hold ' . (@mem == 1 ? 'it' : 'them') . ', so it would come back with ' . (@mem == 1 ? 'an empty disk' : 'empty disks')
+            . ' under a machine that thinks the data is there. Stop it instead (what is on a memory disk is lost at the stop)') if @mem;
         my $in = $self->_vm_info($def, $vm);
         my $file = $self->_state_file($in, 'suspend');
         my $n = $def->{name};
@@ -2025,6 +2060,9 @@ sub _steps_grow_disk ($self, $def, %a) {
     _fail('notfound', "VM '$vm->{name}' of workload '$def->{name}' has no disk '$a{disk}'") unless $d;
     _fail('refused', "disk '$d->{name}' is a whole disk of the host ($d->{host_disk}): it has no size HPS can change, so grow-disk does not apply")
         if defined $d->{host_disk};
+    _fail('refused', "disk '$d->{name}' is held in memory ($d->{memory}): its size is the memory it takes from the host and is set in the definition, so grow-disk does not apply; "
+        . 'it is empty at every start, so change memory in the definition (destroy and define again) to give the machine a bigger one')
+        if defined $d->{memory};
     _fail('refused', "disk '$d->{name}' is mirrored ($d->{mirror}): grow-disk grows a single local zvol only")
         if $d->{mirrored};
     my $stor = $self->_st($vm->{compute});
@@ -2250,7 +2288,7 @@ sub _new_record ($self, $def) {
         for my $di (0 .. $#{ $vm->{disks} }) {
             my ($d, $id) = ($vm->{disks}[$di], $in->{disks}[$di]);
             my @r;
-            if (defined $d->{host_disk}) { $remote{ $d->{name} } = []; next }
+            if (defined $d->{host_disk} || defined $d->{memory}) { $remote{ $d->{name} } = []; next }
             for my $li (0 .. $#{ $d->{legs} }) {
                 my $l = $d->{legs}[$li];
                 next unless defined $l->{iqn};
@@ -2265,6 +2303,7 @@ sub _new_record ($self, $def) {
         $vms{ $vm->{name} } = { host => $vm->{compute}, state => 'creating', ($vm->{provides_network} ? (provides_network => JSON::PP::true) : ()),
             (_keys_seed($def, $vm) ? (seed_planned => JSON::PP::true) : ()),
             disks => { map { $_->{name} => { md => $_->{device}, legs => $_->{specs}, (defined $_->{host_disk} ? (host_disk => $_->{host_disk}) : ()),
+            (defined $_->{memory} ? (memory => $_->{memory}) : ()),
             (@{ $remote{ $_->{name} } } ? (remote => $remote{ $_->{name} }) : ()) } } @{ $in->{disks} } } };
     }
     return { state => 'creating', class => $def->{class}, (defined $def->{tenant} ? (tenant => $def->{tenant}) : ()),
@@ -2437,6 +2476,8 @@ sub _post_status ($self, $def, $out) {
             $v->{pause_reason} = $pl =~ s/^.*reason=//r if defined $pl && ($v->{state} // '') eq 'paused';
             # a whole disk of the host: the node says whether the host still has it (HOSTDISK <vm> <target> <id> present|missing)
             $v->{host_disk_seen} = { map { /^HOSTDISK \S+ \S+ (\S+) (present|missing)$/ ? ($1 => ($2 eq 'present' ? 1 : 0)) : () } @lines };
+            # a disk held in memory: whether its store exists on the host now (MEMDISK <vm> <target> <MiB> present|absent)
+            $v->{memdisk_seen} = { map { /^MEMDISK \S+ (\S+) [0-9]+ (present|absent)$/ ? ($1 => ($2 eq 'present' ? 1 : 0)) : () } @lines };
         }
         else {
             my ($l) = reverse grep { /^MIRROR \S+ / } @lines;
@@ -2476,8 +2517,23 @@ sub _post_status ($self, $def, $out) {
         my @hd = map { +{ disk => $_->{name}, id => $_->{host_disk}, present => $seen->{ $_->{host_disk} } } } grep { defined $_->{host_disk} } @{ $vm->{disks} };
         $v->{host_disks} = \@hd if @hd;
     }
+    # The disks a VM holds in memory: its size, and whether the host has the store now (undef: the node did not say). The node
+    # names a disk by its target in the guest (vda, vdb, ... or sda, ...), which is its position in the definition.
+    for my $vm (grep { $vms{ $_->{name} } } @{ $def->{vms} }) {
+        my $v = $vms{ $vm->{name} };
+        my $seen = delete $v->{memdisk_seen} // {};
+        my $prefix = (($vm->{hardware} // {})->{disk_bus} // 'virtio') eq 'virtio' ? 'vd' : 'sd';
+        my @md;
+        for my $i (0 .. $#{ $vm->{disks} }) {
+            my $d = $vm->{disks}[$i];
+            next unless defined $d->{memory};
+            push @md, { disk => $d->{name}, memory => $d->{memory}, present => $seen->{ $prefix . substr('abcdefgh', $i, 1) } };
+        }
+        $v->{memory_disks} = \@md if @md;
+    }
     for my $v (values %vms) {
         delete $v->{host_disk_seen};
+        delete $v->{memdisk_seen};
         my ($u, $why) = $self->_utilisation($v->{host}, $v->{vm});
         $v->{utilisation} = $u;
         $v->{utilisation_reason} = $why if defined $why;

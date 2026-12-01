@@ -379,6 +379,9 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   A disk may be `{"name": "data", "host_disk": "<by-id name>"}`: a whole disk of the compute host, handed over as it is
   (operator's definitions only; refused by the node when mounted, held, in a pool or md array, a partition, or
   another machine's). A `boot: network` machine may have no disk (`docs/WORKLOADS.md`).
+  A disk may be `{"name": "scratch", "memory": "8G"}` (64M to 64G, a tenant's define too): a disk held in the memory of the compute
+  host, made at each start, empty, gone at the stop; its size counts as memory of the machine in every budget and as no disk. Not
+  the first disk of a `boot: disk` machine (`docs/WORKLOADS.md` "A disk held in memory").
 
 `hps-workload show-definition <name>`
 : Prints the stored JSON.

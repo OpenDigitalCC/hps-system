@@ -48,6 +48,7 @@ use HPS::Registry;
 use HPS::Keysafe;
 use HPS::Workload::List ();
 use HPS::Workload::Move ();
+use HPS::Capacity ();
 use HPS::Event ();
 
 # Outcome => exit status of the verb. 3 is the tool's "refused"; 5 is drain's
@@ -110,6 +111,17 @@ sub _memory ($rv, $dvm) {
         return $d[ $i + 1 ] + 0 if $d[$i] eq '--memory' && $d[ $i + 1 ] =~ /^[0-9]+\z/;
     }
     return $dvm ? $dvm->{memory_mib} : undef;
+}
+
+# The memory disks of a recorded VM in MiB: the --mem-disk of its recorded vm-define arguments, else the definition's.
+sub _memdisk_mib ($rv, $dvm) {
+    if (ref $rv->{define} eq 'ARRAY') {
+        my @d = @{ $rv->{define} };
+        my $sum = 0;
+        for my $i (0 .. $#d - 1) { $sum += $d[ $i + 1 ] if $d[$i] eq '--mem-disk' && $d[ $i + 1 ] =~ /^[0-9]+\z/ }
+        return $sum;
+    }
+    return $dvm ? (eval { HPS::Capacity::memdisk_total($dvm) } // 0) : 0;
 }
 
 # Whether a guest can keep saved memory on its compute host: the host has a storage pool (host key storage_pool) or the
@@ -185,7 +197,7 @@ sub survey ($wl, $mac) {
                     $dvm{ $_->{name} } = $_ for @{ $def->{vms} };
                 }
             }
-            push @running, { workload => $name, vm => $vm, class => $class, memory_mib => _memory($rv, $dvm{$vm}),
+            push @running, { workload => $name, vm => $vm, class => $class, memory_mib => _memory($rv, $dvm{$vm}), memdisk_mib => _memdisk_mib($rv, $dvm{$vm}),
                 node => scalar _node_reason($reg, $idx, $rv), order => $order{$vm} // 0,
                 no_pool => ($dvm{$vm} && !_has_pool($reg, $mac, $dvm{$vm}) ? 1 : 0),
                 (defined $def_error ? (def_error => $def_error) : ()) };
@@ -201,22 +213,30 @@ sub plan ($running) {
     # A workload whose guests cannot be suspended because their host has no pool is moved as a whole. A workload with a
     # node or infrastructure guest is not: those keep the rule above (the others suspend, and say why they cannot).
     my %nodewl = map { $_->{workload} => 1 } grep { $_->{node} } @$running;
-    my %move = map { $_->{workload} => 1 } grep { !$_->{node} && $_->{class} <= 3 && $_->{no_pool} && !$nodewl{ $_->{workload} } } @$running;
+    # A guest with a disk held in memory is never suspended (the saved state would not hold the disk): it goes the way of a
+    # guest of a host with no pool.
+    my %move = map { $_->{workload} => 1 } grep { !$_->{node} && $_->{class} <= 3 && ($_->{no_pool} || $_->{memdisk_mib}) && !$nodewl{ $_->{workload} } } @$running;
     my @sorted = sort {
         ($a->{node} ? 1 : 0) <=> ($b->{node} ? 1 : 0) || $b->{class} <=> $a->{class}
             || $a->{workload} cmp $b->{workload} || $a->{order} <=> $b->{order} || $a->{vm} cmp $b->{vm}
     } @$running;
     my @out;
     for my $g (@sorted) {
-        my $action = $g->{node} ? 'stop' : $move{ $g->{workload} } ? 'move' : $ACTION{ $g->{class} };
+        my $action = $g->{node} ? 'stop' : $move{ $g->{workload} } ? 'move' : $g->{memdisk_mib} ? 'stop' : $ACTION{ $g->{class} };
         my $note = $g->{node} ? "$g->{node}: never suspended; stopped cleanly after the other guests"
-            : $action eq 'move' ? "class $g->{class}: its host has no storage pool to save memory to, so it cannot be suspended; the workload is stopped cleanly, moved to another host and started there"
+            : $action eq 'move' ? ($g->{memdisk_mib} && !$g->{no_pool}
+                ? "class $g->{class}: it has a disk held in memory, which a suspend would not save, so it is never suspended; the workload is stopped cleanly, moved to another host and started there"
+                : "class $g->{class}: its host has no storage pool to save memory to, so it cannot be suspended; the workload is stopped cleanly, moved to another host and started there")
+            : $g->{memdisk_mib} && $action eq 'stop' && !$g->{node} ? "class $g->{class}: it has a disk held in memory, which a suspend would not save, so it is never suspended; stopped cleanly"
             : $g->{class} <= 2 ? "class $g->{class}: would be live-migrated when migration exists; suspending" : undef;
+        # What the stop costs: the contents of a disk held in memory are gone when the machine stops, and it starts empty.
+        $note = (defined $note ? "$note. " : '') . "its memory disks ($g->{memdisk_mib} MiB) are lost: nothing on them is saved, and they are empty when the machine starts again"
+            if $g->{memdisk_mib};
         # vm-save needs free space of the guest's memory; the file is about that size.
         my $bytes = $action eq 'suspend' && defined $g->{memory_mib} ? $g->{memory_mib} * 1048576 : undef;
         push @out, { workload => $g->{workload}, vm => $g->{vm}, class => $g->{class}, action => $action,
             node => ($g->{node} ? 1 : 0), (defined $g->{node} ? (node_reason => $g->{node}) : ()),
-            memory_mib => $g->{memory_mib}, state_file_bytes_estimate => $bytes,
+            memory_mib => $g->{memory_mib}, ($g->{memdisk_mib} ? (memdisk_mib => $g->{memdisk_mib}) : ()), state_file_bytes_estimate => $bytes,
             (defined $note ? (note => $note) : ()), (defined $g->{def_error} ? (def_error => $g->{def_error}) : ()) };
     }
     return \@out;

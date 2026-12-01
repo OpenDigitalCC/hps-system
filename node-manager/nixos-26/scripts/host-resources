@@ -12,6 +12,8 @@
 #   ZFS arc_max_mib=<c_max> arc_size_mib=<size>   (arcstats), or "ZFS none"
 #   MEM total_mib=<n> available_mib=<n>
 #   GUESTS running=<n> memory_mib=<sum of Max memory>   (when virsh is present)
+#             plus, for a guest with disks held in memory (vm-define --mem-disk), their MiB (the marker vm-start wrote under
+#             $HPS_RUN_DIR/memdisk/<vm>/MIB): such a disk is memory of the host, so it is part of what the guests hold.
 # A missing source prints "-" for its values.
 #
 # Exit: 0 shown, 2 usage, 1 a command failed.
@@ -83,7 +85,7 @@ mem() {
 }
 
 guests() {
-  local list g kib n=0 sum=0
+  local list g kib md n=0 sum=0
   command -v virsh > /dev/null 2>&1 || return 0
   list=$(run virsh -c qemu:///system list --name)
   while read -r g; do
@@ -91,6 +93,10 @@ guests() {
     kib=$(run virsh -c qemu:///system dominfo "$g" | awk '/^Max memory:/ { v = $3 } END { print v }')
     n=$((n + 1))
     [[ "$kib" =~ ^[0-9]+$ ]] && sum=$((sum + kib / 1024))
+    if [[ -r "$HPS_RUN_DIR/memdisk/$g/MIB" ]]; then
+      md=$(< "$HPS_RUN_DIR/memdisk/$g/MIB")
+      [[ "$md" =~ ^[0-9]+$ ]] && sum=$((sum + md))
+    fi
   done <<< "$list"
   printf 'GUESTS running=%s memory_mib=%s\n' "$n" "$sum"
 }

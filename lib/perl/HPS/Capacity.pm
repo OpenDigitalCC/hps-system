@@ -15,6 +15,9 @@ package HPS::Capacity;
 # size, so a mirrored 20G disk is 40 GiB, 20 GiB on each leg's pool. The same count
 # is the "disk" used against an allocation (disk_gib) and the pool's committed.
 #
+# A disk held in memory (a disk with "memory": "8G", docs/WORKLOADS.md "A disk held in memory") is MEMORY, not disk: it
+# counts in the memory of its machine (vm_memory_mib) and in nothing of the disk figures.
+#
 # A definition that cannot be counted (not JSON, a size that is not a size) is an
 # error, never a zero: fail closed.
 use strict;
@@ -39,6 +42,33 @@ sub _msg ($e) { return ref $e && $e->can('message') ? $e->message : ($e =~ s/\s+
 sub size_mib ($s) {
     return unless defined $s && !ref $s && $s =~ /\A([1-9][0-9]*)([MGT])\z/;
     return $1 * $UNIT_MIB{$2};
+}
+
+# The most a memory disk may be (docs/WORKLOADS.md "A disk held in memory"), and the least, in MiB.
+our $MEMDISK_MAX_MIB = 64 * 1024;
+our $MEMDISK_MIN_MIB = 64;
+
+# memdisk_mib(\%disk): the MiB of a memory disk, 0 for a disk that is not one. Dies (refused) for a memory
+# size that is not a size: a figure that cannot be counted is never a zero.
+sub memdisk_mib ($d) {
+    return 0 unless ref $d eq 'HASH' && exists $d->{memory};
+    my $mib = size_mib($d->{memory});
+    _fail('refused', 'a memory disk has no size like 8G') unless defined $mib;
+    return $mib;
+}
+
+# vm_memory_mib(\%vm): THE memory of a machine for every budget (the host's guest memory, a tenant's allocation, the
+# capacity report, placement, the room check of define, move and drain): its memory_mib plus the sum of its memory disks.
+# \%vm is a stored definition's VM (raw) or a checked one. A memory disk that cannot be counted dies (refused).
+sub vm_memory_mib ($vm) {
+    return $vm->{memory_mib} + memdisk_total($vm);
+}
+
+# memdisk_total(\%vm): the MiB of all the memory disks of a machine (0 for none).
+sub memdisk_total ($vm) {
+    my $m = 0;
+    $m += memdisk_mib($_) for grep { ref $_ eq 'HASH' } @{ ref $vm->{disks} eq 'ARRAY' ? $vm->{disks} : [] };
+    return $m;
 }
 
 #--- the stored definitions ---------------------------------------------------------
@@ -72,7 +102,9 @@ sub names ($wl) {
 
 # summarise($name, \%raw): what a definition commits, or a refusal that it cannot be counted.
 # {name, tenant, workloads => 1, mem_mib, vcpus, disk_mib, nets, vm_names,
-#  vms => [{name, host, mem_mib, vcpus}], legs => [{host, pool|iqn, mib}]}
+#  vms => [{name, host, mem_mib, memdisk_mib, vcpus}], legs => [{host, pool|iqn, mib}]}
+# mem_mib (of the workload and of each VM) is the machine's memory plus its memory disks (vm_memory_mib); memdisk_mib is
+# the memory disks' part of it.
 sub summarise ($name, $raw) {
     my $bad = sub ($why) { _fail('failed', "workload $name: its definition cannot be counted ($why)") };
     $bad->('not an object') unless ref $raw eq 'HASH';
@@ -90,8 +122,17 @@ sub summarise ($name, $raw) {
         my $disks = exists $vm->{disks} ? $vm->{disks} : [];
         $bad->("VM $vn: disks is not a list") unless ref $disks eq 'ARRAY';
         my ($first_local, @vm_legs, @host_disks);
+        my $memdisk = 0;
         for my $d (@$disks) {
             $bad->("VM $vn: a disk is not an object") unless ref $d eq 'HASH';
+            if (exists $d->{memory}) {
+                # A disk held in the memory of the compute host: memory, not disk. It adds nothing to the legs, the disk
+                # figure of an allocation or a pool's commitment; vm_memory_mib counts it with the machine's memory.
+                my $mib = size_mib($d->{memory});
+                $bad->("VM $vn: a memory disk has no size like 8G") unless defined $mib;
+                $memdisk += $mib;
+                next;
+            }
             if (exists $d->{host_disk}) {
                 # A whole disk of the compute host: not a volume of any pool, so it adds nothing to the legs, the disk
                 # figure of an allocation or a pool's commitment.
@@ -122,10 +163,11 @@ sub summarise ($name, $raw) {
             $bad->("VM $vn: a net has no name") unless defined $n && !ref $n && length $n;
             $net{$n} = 1;
         }
-        push @{ $s{vms} }, { name => $vn, host => $host, mem_mib => $vm->{memory_mib} + 0, vcpus => $vm->{vcpus} + 0,
+        my $vm_mem = vm_memory_mib($vm);
+        push @{ $s{vms} }, { name => $vn, host => $host, mem_mib => $vm_mem, memdisk_mib => $memdisk, vcpus => $vm->{vcpus} + 0,
             boot => (defined $vm->{boot} && !ref $vm->{boot} && $vm->{boot} eq 'network' ? 'network' : 'disk'), host_disks => \@host_disks };
         push @{ $s{vm_names} }, $vn;
-        $s{mem_mib} += $vm->{memory_mib};
+        $s{mem_mib} += $vm_mem;
         $s{vcpus} += $vm->{vcpus};
     }
     $s{nets} = [ sort keys %net ];

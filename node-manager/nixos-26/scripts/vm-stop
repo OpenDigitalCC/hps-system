@@ -14,6 +14,10 @@
 # the timeout is up: without --force the script exits 1 (the guest keeps
 # running; a later call can wait again); with --force it runs virsh destroy
 # (power off, like pulling the plug) and waits for "shut off".
+# A guest with disks held in memory (vm-define --mem-disk) has its store directories removed once it is shut off, on every
+# path that ends shut off (also "already shut off": a guest that stopped on its own leaves the empty directories), so nothing of
+# it is left; the tmpfs itself is freed by the kernel when QEMU ends. When something cannot be removed the script says so and
+# exits 1 (the guest is shut off).
 # Last line on success: VM <vm> shut off
 # Exit: 0 shut off, 2 usage, 3 refused (paused, no --force), 4 not defined,
 # 1 failed or still running.
@@ -21,6 +25,7 @@
 set -euo pipefail
 
 : "${HPS_VM_STEP:=1}"
+: "${HPS_RUN_DIR:=/run/hps}"
 
 VM=""
 TIMEOUT=60
@@ -72,6 +77,41 @@ parse_args() {
   TIMEOUT=$((10#$TIMEOUT))
 }
 
+# --- memory disk store (the same text is in vm-start, vm-stop and vm-undefine; a test compares them) ---
+# A disk held in memory lives in a tmpfs of its own under $MEMDISK_ROOT/<vm>/d<N>/ (vm-start makes it). Nothing here deletes
+# a tree: a directory is removed with rmdir after its mount is gone.
+MEMDISK_ROOT="$HPS_RUN_DIR/memdisk"
+
+# md_mounted <dir>: the directory is a mount point (an entry of mountinfo; the path has no space in it).
+md_mounted() {
+  local line rest
+  while read -r line; do
+    rest=${line#* * * * }
+    [[ "${rest%% *}" == "$1" ]] && return 0
+  done < "${HPS_MOUNTINFO:-/proc/self/mountinfo}"
+  return 1
+}
+
+# md_remove_store <vm>: unmount what is still mounted under the guest's store directory, then remove its directories and
+# markers. Returns 0 when nothing is left of it, 1 when something could not be removed (said on stderr).
+md_remove_store() {
+  local dir=$MEMDISK_ROOT/$1 d rc=0
+  [[ -d "$dir" ]] || return 0
+  for d in "$dir"/d*; do
+    [[ -d "$d" ]] || continue
+    if md_mounted "$d"; then
+      umount "$d" 2> /dev/null || umount -l "$d" 2> /dev/null || { printf '[memdisk] cannot unmount %s\n' "$d" >&2; rc=1; continue; }
+      if md_mounted "$d"; then printf '[memdisk] %s is still mounted\n' "$d" >&2; rc=1; continue; fi
+    fi
+    rm -f -- "$d/disk.img"
+    rmdir -- "$d" 2> /dev/null || { printf '[memdisk] cannot remove %s\n' "$d" >&2; rc=1; }
+  done
+  rm -f -- "$dir/MIB"
+  if ((rc == 0)); then rmdir -- "$dir" 2> /dev/null || { printf '[memdisk] cannot remove %s\n' "$dir" >&2; rc=1; }; fi
+  return "$rc"
+}
+# --- end of the memory disk store ---
+
 # wait_off <seconds>: true when the guest is shut off within that time.
 wait_off() {
   local limit=$1 waited=0 state
@@ -88,6 +128,15 @@ wait_off() {
   done
 }
 
+# shut_off_line: the guest is shut off: remove what it held in memory, then say so.
+shut_off_line() {
+  if ! md_remove_store "$VM"; then
+    log "$VM is shut off, but its memory disk store could not be removed completely"
+    exit 1
+  fi
+  printf 'VM %s shut off\n' "$VM"
+}
+
 main() {
   local state
   parse_args "$@"
@@ -97,7 +146,7 @@ main() {
   fi
   if [[ "$state" == "shut off" ]]; then
     log "$VM is already shut off; nothing to do"
-    printf 'VM %s shut off\n' "$VM"
+    shut_off_line
     return 0
   fi
   if [[ "$state" == "paused" ]]; then
@@ -111,12 +160,12 @@ main() {
       log "$VM is still not shut off after destroy"
       exit 1
     fi
-    printf 'VM %s shut off\n' "$VM"
+    shut_off_line
     return 0
   fi
   run virsh -c qemu:///system shutdown "$VM"
   if wait_off "$TIMEOUT"; then
-    printf 'VM %s shut off\n' "$VM"
+    shut_off_line
     return 0
   fi
   if ((FORCE == 0)); then
@@ -128,7 +177,7 @@ main() {
     log "$VM is still not shut off after destroy"
     exit 1
   fi
-  printf 'VM %s shut off\n' "$VM"
+  shut_off_line
 }
 
 main "$@"

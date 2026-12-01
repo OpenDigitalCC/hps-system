@@ -204,12 +204,15 @@ sub committed ($reg, $cluster, $mac) {
             (my $hf = lc $h) =~ s/://g;
             next unless $hf eq $flat || (length $name && $h eq $name);
             my @def = ref $rv->{define} eq 'ARRAY' ? @{ $rv->{define} } : ();
-            my ($mem, $cpu);
+            my ($mem, $cpu, $memdisk);
             for my $i (0 .. $#def - 1) {
                 $mem = $def[ $i + 1 ] if $def[$i] eq '--memory';
                 $cpu = $def[ $i + 1 ] if $def[$i] eq '--vcpus';
+                # a disk held in memory is memory of the host: the machine's figure is its memory plus these
+                $memdisk += $def[ $i + 1 ] if $def[$i] eq '--mem-disk' && $def[ $i + 1 ] =~ /^[0-9]+\z/;
             }
             next unless defined $mem && $mem =~ /^[0-9]+\z/;
+            $mem += $memdisk // 0;
             $c{guests}++;
             $c{mem_mib} += $mem;
             $c{vcpus} += $cpu if defined $cpu && $cpu =~ /^[0-9]+\z/;
