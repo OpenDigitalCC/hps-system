@@ -361,23 +361,41 @@ sub drain ($wl, $host, %a) {
         }
         $e->{at} = $wl->_stamp;
         $reg->host_set($mac, 'drain', $rec);
-        push @results, { %$g, result => $e->{result}, (defined $err ? (error => $err) : ()) };
+        push @results, { %$g, result => $e->{result}, (defined $err ? (error => $err, running => 1) : ()) };
     }
-    my @left = grep { $_->{result} eq 'left' } @results;
+    my @left_all = grep { $_->{result} eq 'left' } @results;
+    my @left = grep { $_->{running} // 1 } @left_all;               # a guest still running on the draining host
+    my @stopped = grep { !($_->{running} // 1) } @left_all;         # stopped on it, not moved
     my @mstop = grep { $_->{result} eq 'moved-stopped' } @results;
-    $rec->{state} = (@left || @mstop) ? 'guests-left' : 'drained';
+    $rec->{state} = (@left_all || @mstop) ? 'guests-left' : 'drained';
     $rec->{finished_at} = $wl->_stamp;
     $reg->host_set($mac, 'drain', $rec);
-    my $outcome = !@$plan ? 'nothing-to-do' : (@left || @mstop) ? 'guests-left' : 'drained';
-    _ev($wl, 'node', ((@left || @mstop) ? 'warning' : 'notice'), $label, ((@left || @mstop) ? 'failed' : 'done'), "drain $label: " . (
+    my $outcome = !@$plan ? 'nothing-to-do' : (@left_all || @mstop) ? 'guests-left' : 'drained';
+    my @parts = (
+        (@left ? 'NOT ready for reboot, ' . scalar(@left) . ' guest(s) still running: ' . join(', ', map {"$_->{workload}/$_->{vm}"} @left) : ()),
+        (@stopped ? scalar(@stopped) . " guest(s) stopped on $label, not moved: " . join(', ', map {"$_->{workload}/$_->{vm}"} @stopped) : ()),
+        (@mstop ? scalar(@mstop) . ' guest(s) moved but not started: ' . join(', ', map {"$_->{workload}/$_->{vm} (moved to $_->{moved_to}, not started)"} @mstop) : ()),
+    );
+    _ev($wl, 'node', ((@left_all || @mstop) ? 'warning' : 'notice'), $label, ((@left_all || @mstop) ? 'failed' : 'done'), "drain $label: " . (
         !@$plan ? 'nothing to do, no guest is running on it; ready for reboot'
-        : (@left || @mstop) ? (@left ? 'NOT ready for reboot, ' . scalar(@left) . ' guest(s) still running: ' . join(', ', map {"$_->{workload}/$_->{vm}"} @left) : '')
-            . (@left && @mstop ? '; ' : '') . (@mstop ? scalar(@mstop) . ' guest(s) moved but not started: ' . join(', ', map {"$_->{workload}/$_->{vm} (on $_->{moved_to})"} @mstop) : '')
+        : (@left_all || @mstop) ? join('; ', @parts)
         : scalar(@results) . ' guest(s) handled; ready for reboot'));
     return { %$out, outcome => $outcome, exit => $EXIT{$outcome}, guests => \@results,
         still_running => [ map { +{ workload => $_->{workload}, vm => $_->{vm}, class => $_->{class}, error => $_->{error} } } @left ],
+        not_moved => [ map { +{ workload => $_->{workload}, vm => $_->{vm}, class => $_->{class}, error => $_->{error} } } @stopped ],
         not_started => [ map { +{ workload => $_->{workload}, vm => $_->{vm}, class => $_->{class}, moved_to => $_->{moved_to}, error => $_->{error} } } @mstop ],
         ready_for_reboot => (@left ? 0 : 1) };
+}
+
+# Whether a VM of the workload is still recorded running on the host (unknown counts as running: it is not claimed stopped).
+sub _running_here ($wl, $mac, $name) {
+    my $rec = eval { $wl->record($name) };
+    return 1 unless ref $rec eq 'HASH' && ref $rec->{vms} eq 'HASH';
+    for my $rv (values %{ $rec->{vms} }) {
+        next unless ref $rv eq 'HASH' && defined $rv->{host} && !ref $rv->{host};
+        return 1 if (eval { $wl->_mac($rv->{host}) } // '') eq $mac && ($rv->{state} // '') eq 'running';
+    }
+    return 0;
 }
 
 # _drain_move($wl, $mac, $label, $rec, \@guests, \$seq): one workload that drain moves (all its guests on the host). Under the
@@ -411,8 +429,10 @@ sub _drain_move ($wl, $mac, $label, $rec, $grp, $seq) {
         $reg->host_set($mac, 'drain', $rec);
         if ($result eq 'done') { _ev($wl, 'workload', 'info', $name, 'done', "drain $label: $what ok: stopped, moved to $to and started there") }
         elsif ($result eq 'moved-stopped') { _ev($wl, 'workload', 'warning', $name, 'failed', "drain $label: $what: $error") }
+        elsif (!_running_here($wl, $mac, $name)) { _ev($wl, 'workload', 'warning', $name, 'failed', "drain $label: $what failed: $error; it is stopped on $label, not moved") }
         else { _ev($wl, 'workload', 'warning', $name, 'failed', "drain $label: $what failed: $error") }
-        return map { +{ %$_, result => $result, (defined $error ? (error => $error) : ()), (defined $to ? (moved_to => $to) : ()) } } @$grp;
+        my $run = $result eq 'left' ? _running_here($wl, $mac, $name) : 0;
+        return map { +{ %$_, result => $result, (defined $error ? (error => $error) : ()), (defined $to ? (moved_to => $to) : ()), ($result eq 'left' ? (running => $run) : ()) } } @$grp;
     };
     my $lock = eval { $wl->_workload_lock($name) };
     return $finish->('left', 'not moved and not stopped, the guest still runs: ' . _msg($@)) unless $lock;
@@ -528,7 +548,7 @@ sub _guest_line ($g) {
         $g->{action}, (defined $g->{memory_mib} ? "$g->{memory_mib} MiB" : '-'),
         (defined $g->{state_file_bytes_estimate} ? 'about ' . _mib($g->{state_file_bytes_estimate}) : '-'),
         (defined $g->{result} ? ($g->{result} eq 'done' ? ($g->{action} eq 'move' ? "  ok, moved to $g->{moved_to}" : '  ok')
-            : $g->{result} eq 'moved-stopped' ? "  moved to $g->{moved_to}, NOT started" : $g->{action} eq 'move' ? '  FAILED, not moved' : '  FAILED, left running') : ''));
+            : $g->{result} eq 'moved-stopped' ? "  moved to $g->{moved_to}, NOT started" : $g->{action} eq 'move' ? (($g->{running} // 1) ? '  FAILED, not moved' : '  FAILED, stopped, not moved') : '  FAILED, left running') : ''));
     $out .= "    $g->{note}\n" if defined $g->{note};
     $out .= "    would go to $g->{move_to}\n" if defined $g->{move_to} && !defined $g->{result};
     $out .= "    cannot be moved now: $g->{move_error}\n" if defined $g->{move_error} && !defined $g->{result};
@@ -560,7 +580,8 @@ sub render ($r) {
         else {
             $out .= "drain INCOMPLETE: " . (@{ $r->{still_running} } ? "$h is NOT ready for reboot; still running: "
                     . join(', ', map {"$_->{workload}/$_->{vm}"} @{ $r->{still_running} }) . '. ' : '')
-                . (@{ $r->{not_started} // [] } ? 'moved but not started: ' . join(', ', map {"$_->{workload}/$_->{vm} (on $_->{moved_to})"} @{ $r->{not_started} }) . '. ' : '')
+                . (@{ $r->{not_moved} // [] } ? "stopped on $h, not moved: " . join(', ', map {"$_->{workload}/$_->{vm}"} @{ $r->{not_moved} }) . '. ' : '')
+                . (@{ $r->{not_started} // [] } ? 'moved but not started: ' . join(', ', map {"$_->{workload}/$_->{vm} (moved to $_->{moved_to}, not started)"} @{ $r->{not_started} }) . '. ' : '')
                 . "Put right what stopped them and run drain $h again, or undrain $h to bring back what was handled\n";
         }
         return $out;

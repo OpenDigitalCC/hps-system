@@ -94,6 +94,7 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
     is($r->{guests}[0]{move_to}, 'ca', 'and the host it would go to');
     ok(!exists $r->{guests}[0]{move_error}, 'no reason it cannot');
     is(scalar(() = $sim->calls), 0, 'no node is called');
+    is(scalar(MoveFixture::events($f, qr/placed/)), 0, 'a dry run writes no event that says something was placed');
     ok(!mark($f, $TCH), 'the host is not marked');
     is($js->encode({ rec => MoveFixture::rec_of($f, 'web'), def => MoveFixture::def_of($wl, 'web') }), $before, 'nothing changed');
     my $text = HPS::Workload::Drain::render($r);
@@ -116,7 +117,9 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
     my $tm = MoveFixture::mac($f, $TCH);
     my $ca = MoveFixture::mac($f, 'ca');
     $sim->reset;
+    @{ $f->{log} } = ();
     my $r = drain($wl, $TCH);
+    is(scalar(MoveFixture::events($f, qr/placed/)), 1, 'the pre-check wrote no "placed" event: only the real move did, once');
     is($r->{outcome}, 'drained', 'drained') or diag $js->encode($r);
     is($r->{exit}, 0, 'exit 0');
     ok($r->{ready_for_reboot}, 'ready for reboot');
@@ -247,6 +250,9 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
     my $r = drain($wl, $TCH);
     is($r->{outcome}, 'guests-left', 'the stop fails: guests-left');
     is($r->{exit}, 5, 'exit 5');
+    ok(!$r->{ready_for_reboot}, 'a guest still running blocks the reboot');
+    is(scalar(@{ $r->{still_running} }), 1, 'and is listed as still running');
+    ok((grep { /drain tch-001: NOT ready for reboot, 1 guest\(s\) still running: web\/web-vm/ } @{ $f->{log} }), 'the node event says still running');
     like($r->{guests}[0]{error}, qr/^the clean stop did not complete, so the workload was not moved; it is left as it is/, 'the entry says the stop did not complete');
     ok(!grep({ $_ eq 'vm-undefine' || $_ eq 'vm-start' } scripts($sim)), 'nothing was moved or started');
     my ($stop) = grep { $_->{script} eq 'vm-stop' } $sim->calls;
@@ -265,6 +271,15 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
     my $r = drain($wl, $TCH);
     is($r->{outcome}, 'guests-left', 'the move is refused: guests-left');
     is($r->{exit}, 5, 'exit 5');
+    ok($r->{ready_for_reboot}, 'a guest stopped on the draining host does not block the reboot');
+    is_deeply($r->{still_running}, [], 'nothing is still running');
+    is_deeply([ map { "$_->{workload}/$_->{vm}" } @{ $r->{not_moved} } ], ['web/web-vm'], 'it is listed as not moved');
+    is($r->{guests}[0]{running}, 0, 'the entry says it is not running');
+    like(HPS::Workload::Drain::render($r), qr/FAILED, stopped, not moved.*drain INCOMPLETE: stopped on tch-001, not moved: web\/web-vm\./s, 'the text says stopped, not "still running"');
+    unlike(HPS::Workload::Drain::render($r), qr/still running|NOT ready/, 'and does not say still running');
+    ok((grep { /state=failed drain tch-001: 1 guest\(s\) stopped on tch-001, not moved: web\/web-vm$/ } @{ $f->{log} }), 'the node event says stopped on the host, not moved');
+    ok(!(grep { /drain tch-001: NOT ready for reboot/ } @{ $f->{log} }), 'and not NOT ready for reboot');
+    ok((grep { /subject=web state=failed drain tch-001: move of web .*; it is stopped on tch-001, not moved$/ } @{ $f->{log} }), 'the workload event says so too');
     like($r->{guests}[0]{error}, qr/^stopped cleanly, but the move failed; the workload is left stopped on tch-001 .*: .*did not answer vm-status web-vm on tch-001 usably/, 'the entry says it was stopped and the move failed');
     is_deeply(vms_state($f, 'web'), { 'web-vm' => 'stopped@tch-001' }, 'it is stopped, on the draining host');
     ok(!grep({ $_ eq 'vm-start' } scripts($sim)), 'and was not started anywhere');
@@ -289,9 +304,11 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
     is(MoveFixture::def_of($wl, 'web')->{vms}[0]{compute_host}, 'ca', 'with its definition on ca');
     is_deeply($r->{not_started}, [ { workload => 'web', vm => 'web-vm', class => 3, moved_to => 'ca', error => $r->{guests}[0]{error} } ], 'not_started lists it');
     ok($r->{ready_for_reboot}, 'the draining host has nothing of it left');
+    ok((grep { /state=failed drain tch-001: 1 guest\(s\) moved but not started: web\/web-vm \(moved to ca, not started\)$/ } @{ $f->{log} }), 'the node event says moved to ca, not started');
+    unlike(join("\n", grep { /drain tch-001/ } @{ $f->{log} }), qr/still running/, 'no event calls it still running');
     my $e = mark($f, $TCH)->{guests}[0];
     is_deeply([ @$e{qw(action result moved_to)} ], [ 'move', 'moved-stopped', 'ca' ], 'the record names ca');
-    like(HPS::Workload::Drain::render($r), qr/moved to ca, NOT started.*moved but not started: web\/web-vm \(on ca\)/s, 'the text says so');
+    like(HPS::Workload::Drain::render($r), qr/moved to ca, NOT started.*moved but not started: web\/web-vm \(moved to ca, not started\)/s, 'the text says so');
     $r = undrain($wl, $TCH);
     is($r->{outcome}, 'undrained', 'undrain: nothing to bring back, mark cleared');
     like($r->{guests}[0]{note}, qr/not started there; it is stopped on ca \(hps-workload start web\)/, 'and it says where the workload is and what to do');

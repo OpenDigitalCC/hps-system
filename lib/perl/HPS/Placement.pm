@@ -115,6 +115,7 @@ sub message ($kind, $apart, $needs = undef) {
 # operator's verb), not the tenant's two lines.
 # the host of each VM, {vm name => host as the allocation names it}. Dies (refused) with the tenant's text when no
 # host can take a VM, and (failed) when no limit can be read; the detail of each host is logged first.
+# quiet: write no event that says something was placed (a dry run, drain's check before it stops anything). A refusal is still logged.
 # only_apart: the allocation has one host, so nothing is chosen and only apart_from and needs are held to (an empty result).
 # The caller holds the define lock, so two defines cannot both take the last room.
 sub assign ($wl, %o) {
@@ -173,7 +174,7 @@ sub assign ($wl, %o) {
         _fail('refused', $o{operator} ? "no host can take VM $r->{vm} ($r->{kind}): " . join('; ', @{ $r->{detail} }) : message($r->{kind}, $apart, $needs));
     }
     $wl->_event('notice', $name, 'done', "$verb $name: placed " . join(', ', map { "$_ on $r->{host}{$_}" } map { $_->{name} } @{ $o{vms} }) . " for tenant $tenant (by $wl->{by})")
-        if %{ $r->{host} };
+        if %{ $r->{host} } && !$o{quiet};
     return $r->{host};
 }
 

@@ -167,7 +167,7 @@ sub _move ($wl, $name, %a) {
     my $tenant = $def->{tenant};
     my $alloc = defined $tenant ? HPS::Allocation::get($reg, $wl->_cluster, $tenant) : undef;
     my @alloc_hosts = $alloc ? HPS::Allocation::hosts($alloc) : ();
-    my %ctx = (def => $def, raw => $raw, legmac => \%legmac, disk_hosts => \@disk_hosts, alloc => $alloc);
+    my %ctx = (def => $def, raw => $raw, legmac => \%legmac, disk_hosts => \@disk_hosts, alloc => $alloc, quiet => ($a{dry_run} ? 1 : 0));
     my ($to_name, $to_mac, $placed);
     my $notes = [];
     my $want = $a{to};
@@ -428,7 +428,7 @@ sub _place ($wl, $name, $ctx, $from_mac, $alloc, $hosts) {
     $mem += $_->{memory_mib} for @{ $ctx->{def}{vms} };
     my $def = $ctx->{def};
     my $chosen = HPS::Placement::assign($wl, tenant => $def->{tenant}, name => $name, hosts => \@cand, vms => [ { name => $name, mem_mib => $mem } ],
-        apart_from => $def->{apart_from}, needs => $def->{needs}, verb => 'move', operator => 1);
+        apart_from => $def->{apart_from}, needs => $def->{needs}, verb => 'move', operator => 1, quiet => $ctx->{quiet});
     my $h = $chosen->{$name};
     return ($h, $wl->_mac($h));
 }

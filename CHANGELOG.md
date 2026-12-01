@@ -22,6 +22,10 @@ capabilities and removals are called out explicitly.
   `moved_to`; each is `guests-left`, exit 5. A node or infrastructure guest and a host with a pool are as before. `--dry-run` shows `move` with
   the host it would go to or why it cannot. Before this, drain marked the host and each such guest was attempted and refused for want of a pool,
   so nothing was handled and the exit was 5. `undrain` does not bring a moved workload back: it drops the entry and says where it runs. Test: `t/386-workload-drain-move.t`.
+- **Fixed** drain's wording and readiness for a workload it could not move: a guest left stopped is reported as `stopped on <host>, not moved`
+  (`not_moved`), one moved and not started as `moved to <host>, not started`, and only a guest still running on the draining host is called
+  still running and blocks `ready_for_reboot`. A dry run of `move`, and drain's check before it stops anything, no longer log a "placed" event
+  (`HPS::Placement::assign` takes `quiet`).
 - **Fixed** `hps-workload move` left the workload's entries in the old host's drain record, so `undrain` acted on a guest that was no longer
   there. `move` now takes them out (the mark and the other entries stay), and `undrain` skips an entry whose workload is no longer on the host,
   saying where it is.

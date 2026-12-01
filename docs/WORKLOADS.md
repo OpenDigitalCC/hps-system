@@ -1071,7 +1071,11 @@ One whose clean stop did not complete is left as it is. One that was stopped and
 failed is left stopped on the draining host (the error says so, and when the move is part done, what state it
 is in). One that moved and whose start on the new host failed is on the new host, stopped; its entry has result
 `moved-stopped` and `moved_to`, and the error names the new host and the command to start it. Each of these makes
-the outcome `guests-left` and the exit 5, as for a failed suspend; nothing is forced.
+the outcome `guests-left` and the exit 5, as for a failed suspend; nothing is forced. The text and the event line say what state each
+is in: `still running` (with `NOT ready for reboot`) only for a guest that runs on the draining host, `stopped on <host>, not moved` (`not_moved`
+in `--json`, entry field `running` 0) for one stopped there, and `moved to <host>, not started` (`not_started`) for one that moved. Only a guest
+still running on the draining host sets `ready_for_reboot` to false: one stopped there, or already moved away, does not block the reboot.
+A dry run of `move`, and drain's check before it stops anything, write no event saying a workload was placed.
 
 `--dry-run` shows each such workload with action `move` and, below it, either `would go to <host>` (`move_to`
 in `--json`) or `cannot be moved now: <reason>` (`move_error`), read without changing anything.
