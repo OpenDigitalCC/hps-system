@@ -299,7 +299,7 @@ sub render ($a, %o) {
     my $out = '';
     my $asked = join('; ', map {
         my $s = $_;
-        "$s->{name}: " . ($s->{status} eq 'ok' ? ($s->{found} ? "$s->{found} found" : 'none found') : "not available" . (defined $s->{reason} ? " ($s->{reason})" : ''))
+        "$s->{name}: " . ($s->{status} eq 'ok' ? ($s->{found} ? "$s->{found} found" . (defined $s->{reason} ? " ($s->{reason})" : '') : defined $s->{reason} ? $s->{reason} : 'none found') : "not available" . (defined $s->{reason} ? " ($s->{reason})" : ''))
     } @{ $d->{sources} });
     if ($d->{from} ne 'audit') {
         if (!@{ $d->{sources} } || !grep { $_->{status} eq 'ok' } @{ $d->{sources} }) {

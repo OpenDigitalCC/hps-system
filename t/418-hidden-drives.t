@@ -100,7 +100,7 @@ sub node_audit {
     like($r, qr/Behind the controller, not presented to the OS: 2 drives\n/, 'summary line');
     unlike($r, qr/from the stored kernel messages\)\n  Asked/, 'not marked old');
     like($r, qr/bay 1, scsi 0:0:1:0, HP EG0300FCVBF, 300 GB, SAS, masked by the driver/, 'bay, model, size, transport, why');
-    like($r, qr/Asked: kernel: 2 found; smartctl: 2 found; sysfs: none found; ses: none found/, 'the sources asked');
+    like($r, qr/Asked: kernel: 2 found; smartctl: 2 found; sysfs: the kernel exposes no SAS end devices; ses: no SES enclosure is exposed to the OS/, 'the sources asked: a source with nowhere to look says why, not none found');
     unlike($r, qr/predates/, 'a current audit does not say it predates');
 
     # SES slots paired with the records in order
@@ -119,8 +119,18 @@ sub node_audit {
     HPS::HiddenDrives::annotate($a);
     is($a->{hidden_drives}{count}, 0, 'nothing found');
     my $r = HPS::Onboard::render_audit($a, mac => '525400000001');
-    like($r, qr/not presented to the OS: none found\. Asked: kernel: not available \(no hpsa device message[^)]*\); smartctl: not available \(smartctl is not installed\); sysfs: none found; ses: none found\n/, 'none, with each source and its reason');
+    like($r, qr/not presented to the OS: none found\. Asked: kernel: not available \(no hpsa device message[^)]*\); smartctl: not available \(smartctl is not installed\); sysfs: the kernel exposes no SAS end devices; ses: no SES enclosure is exposed to the OS\n/, 'none, with each source and its reason');
     is(HPS::HiddenDrives::notice($a), '', 'no notice for none');
+}
+
+# A source that looked and found nothing says none found; one with nowhere to look says why.
+{
+    my $a = node_audit();
+    $a->{hidden_sources}{sysfs} = { status => 'ok', drives => [] };
+    $a->{hidden_sources}{smartctl} = { status => 'ok', reason => 'no controller it can ask', drives => [] };
+    HPS::HiddenDrives::annotate($a);
+    my $r = HPS::Onboard::render_audit($a, mac => '525400000001');
+    like($r, qr/smartctl: no controller it can ask; sysfs: none found;/, 'reason printed for a source with nothing to ask, none found for one that looked');
 }
 
 # Nothing identifying a drive is in what the merge keeps, even when the node's sources hold more.

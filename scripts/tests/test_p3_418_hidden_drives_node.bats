@@ -105,6 +105,7 @@ if [[ "$1" == "--scan" ]]; then
 fi
 if [[ "$1" == "-d" && "$3" == "-i" ]]; then
   kind="${2%%,*}"; n="${2##*,}"
+  [[ -n "${FAKE_SLEEP_ALL:-}" || "${FAKE_SLEEP_INDEX:-x}" == "$n" ]] && exec sleep 30
   if [[ -f "$FIX/$kind-$n.txt" ]]; then cat "$FIX/$kind-$n.txt"; exit 4; fi
   echo "Smartctl open device: $4 failed: no such device" >&2
   exit 2
@@ -251,4 +252,28 @@ merge() {
   [[ "$output" == *"HP EG0300FCVBF, 300 GB, SAS, masked by the driver"* ]]
   [[ "$output" == *"Asked: kernel: 2 found; smartctl: none found"* ]] || [[ "$output" == *"Asked: kernel: 2 found; smartctl: 2 found"* ]]
   [[ "$output" == *"Drives the OS cannot see (last 6 hpsa kernel messages"* ]]
+}
+
+@test "a smartctl that does not answer is cut off after the bound: the audit completes, four timeouts stop the controller and the source is not available" {
+  start=$SECONDS
+  HPS_SMARTCTL_TIMEOUT=1 FAKE_SLEEP_ALL=1 FAKE_DMESG_FILE="$FIX/dmesg-hpsa.txt" run bash "$AUDIT"
+  [ "$status" -eq 0 ]
+  [ $((SECONDS - start)) -lt 15 ]
+  jq -e '.hidden_sources.smartctl.status == "not available" and (.hidden_sources.smartctl.reason | test("^the controller did not answer in time"))' "$HPS_AUDIT_OUT"
+  [ "$(grep -c '^smartctl -d cciss,' "$SHIM_LOG")" -eq 4 ]
+  run merge
+  jq -e '.hidden_drives.count == 2 and .hidden_drives.sources[1].status == "not available"' "$TEST_DIR/merged.json"
+}
+
+@test "one call that times out is a miss for that index and is counted once in the source" {
+  HPS_SMARTCTL_TIMEOUT=1 FAKE_SLEEP_INDEX=3 run bash "$AUDIT"
+  [ "$status" -eq 0 ]
+  jq -e '.hidden_sources.smartctl.status == "ok" and (.hidden_sources.smartctl.drives | length) == 3 and (.hidden_sources.smartctl.reason | test("^1 smartctl call.s. timed out"))' "$HPS_AUDIT_OUT"
+}
+
+@test "a timeout is applied to every smartctl call, the scan included" {
+  run grep -c 'timeout "\$HPS_SMARTCTL_TIMEOUT" "\$HPS_SMARTCTL"' "$AUDIT"
+  [ "$output" -eq 2 ]
+  run grep -E '^[^#]*"\$HPS_SMARTCTL" ' "$AUDIT"
+  [[ "$output" != *'  "$HPS_SMARTCTL" -d'* ]]
 }

@@ -48,6 +48,7 @@
 # SES enclosure slots without a device. The IPS merges them into the key hidden_drives.
 # HPS_HIDDEN_PD_MAX (default 31) bounds the drive index asked behind a controller.
 # HPS_SMARTCTL (default smartctl) names the tool, for tests.
+# HPS_SMARTCTL_TIMEOUT (default 10) bounds each smartctl call in seconds (timeout, coreutils).
 
 set -euo pipefail
 
@@ -353,6 +354,7 @@ collect_dmesg() {
 # controller; the scan stops early after a run of indexes that answer nothing.
 : "${HPS_HIDDEN_PD_MAX:=31}"
 : "${HPS_SMARTCTL:=smartctl}"
+: "${HPS_SMARTCTL_TIMEOUT:=10}"
 
 # hidden_source_json <status> <reason> <field> <list file>: the object of a source:
 # its status, the reason it is not available (or a note), and the list under <field>.
@@ -445,14 +447,21 @@ smartctl_targets() {
 smartctl_ask() {
   local dev="$1" kind="$2" idx="$3"
   log "+ $HPS_SMARTCTL -d $kind,$idx -i $dev"
-  "$HPS_SMARTCTL" -d "$kind,$idx" -i "$dev" > "$WORK/sm-id.txt" 2> /dev/null || true
+  local rc=0
+  timeout "$HPS_SMARTCTL_TIMEOUT" "$HPS_SMARTCTL" -d "$kind,$idx" -i "$dev" > "$WORK/sm-id.txt" 2> /dev/null || rc=$?
+  if [[ "$rc" -eq 124 ]]; then
+    log "  smartctl -d $kind,$idx timed out after ${HPS_SMARTCTL_TIMEOUT}s"
+    printf 'x\n' >> "$WORK/sm-timeouts"
+    return 1
+  fi
   grep -Eq '^(Product|Device Model):' "$WORK/sm-id.txt" || return 1
   hidden_identity "$WORK/sm-id.txt"
 }
 
 collect_hidden_smartctl() {
-  local line dev kind drv host idx i misses hits pci status reason rec
+  local line dev kind drv host idx i misses hits pci status reason rec t0 n gave_up=0
   : > "$WORK/hs-sm.ndjson"
+  : > "$WORK/sm-timeouts"
   : > "$WORK/sm-scan"
   status="ok"
   reason=""
@@ -461,13 +470,19 @@ collect_hidden_smartctl() {
     reason="smartctl is not installed"
   else
     log "+ $HPS_SMARTCTL --scan"
-    if ! "$HPS_SMARTCTL" --scan > "$WORK/sm-scan" 2> /dev/null; then
+    local scanrc=0
+    timeout "$HPS_SMARTCTL_TIMEOUT" "$HPS_SMARTCTL" --scan > "$WORK/sm-scan" 2> /dev/null || scanrc=$?
+    if [[ "$scanrc" -ne 0 ]]; then
       : > "$WORK/sm-scan"
       reason="smartctl --scan failed (the controllers are still tried by their drivers)"
+      if [[ "$scanrc" -eq 124 ]]; then
+        printf 'x\n' >> "$WORK/sm-timeouts"
+        reason="smartctl --scan timed out after ${HPS_SMARTCTL_TIMEOUT}s (the controllers are still tried by their drivers)"
+      fi
     fi
     smartctl_targets
     if [[ ! -s "$WORK/sm-targets" ]]; then
-      reason="no Smart Array or MegaRAID controller to ask"
+      reason="no controller it can ask"
     fi
     while read -r dev kind drv host idx; do
       [[ -n "$dev" ]] || continue
@@ -483,7 +498,13 @@ collect_hidden_smartctl() {
       fi
       misses=0
       hits=0
+      t0=$(wc -l < "$WORK/sm-timeouts")
       for ((i = 0; i <= HPS_HIDDEN_PD_MAX; i++)); do
+        if [[ $(($(wc -l < "$WORK/sm-timeouts") - t0)) -gt 3 ]]; then
+          log "  $dev did not answer in time; not asking it again"
+          gave_up=1
+          break
+        fi
         if rec=$(smartctl_ask "$dev" "$kind" "$i"); then
           hits=$((hits + 1))
           misses=0
@@ -500,6 +521,13 @@ collect_hidden_smartctl() {
         reason="$dev answered no -d $kind,N identity query"
       fi
     done < "$WORK/sm-targets"
+    n=$(wc -l < "$WORK/sm-timeouts")
+    if [[ "$gave_up" -eq 1 ]]; then
+      status="not available"
+      reason="the controller did not answer in time ($n smartctl calls timed out after ${HPS_SMARTCTL_TIMEOUT}s each)"
+    elif [[ "$n" -gt 0 ]]; then
+      reason="$n smartctl call(s) timed out after ${HPS_SMARTCTL_TIMEOUT}s each"
+    fi
   fi
   # the same drive found twice (the scan and the sysfs walk): keep one
   jq -s 'unique_by([.driver // "", .index, .host // "", .pci // ""])' "$WORK/hs-sm.ndjson" > "$WORK/hs-sm.list"
