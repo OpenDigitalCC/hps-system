@@ -50,7 +50,6 @@ use HPS::Capacity ();
 use HPS::Placement ();
 use HPS::Workload ();
 use HPS::Workload::Tenant ();
-use HPS::Workload::Drain ();
 
 my $HOST_RE = qr/\A[A-Za-z0-9][A-Za-z0-9_.:-]*\z/;
 my $FENCED = 'A host that does not answer is the fenced case (the guests of a dead host), which this verb does not handle';
@@ -347,6 +346,9 @@ sub _move ($wl, $name, %a) {
     });
     $out->{moved} = 1;
     unless ($back) {
+        # Loaded here and not at the top: Drain uses this module, and two modules that load each other
+        # at compile time redefine every sub of the one that was started first.
+        require HPS::Workload::Drain;
         my $gone = eval { HPS::Workload::Drain::forget_workload($wl, $from_mac, $name) };
         if ($@) { $wl->_log('warning', "move $name: the drain record of $from_label could not be updated: " . _msg($@)) }
         elsif ($gone) {
