@@ -90,7 +90,7 @@ if [[ "${FAKE_RUN_RC:-0}" -ne 0 ]]; then
   exit "$FAKE_RUN_RC"
 fi
 case "$2" in
-  vm-status) out="VM ${3} ${FAKE_VM_STATE-running}" ;;
+  vm-status) out="VM ${3} running" ;;
   vm-console-log) out="${FAKE_CONSOLE_OUT-node says hi}" ;;
   mirror-status) out="MIRROR ${3} clean" ;;
   storage-io-measure) out=$'IOREAD ata-SSD1 600\nIOPOOL '"${3}"' 321 0.50 2.50
@@ -102,6 +102,7 @@ IOMETHOD random-fsync' ;;
   storage-pool-inspect) var="FAKE_POOL_INSPECT_$1"; out="${!var-${FAKE_POOL_INSPECT-node says hi}}" ;;
   *) out="node says hi" ;;
 esac
+if [[ "$2" == vm-status && -n "${FAKE_VM_STATE:-}" ]]; then out="VM ${3} ${FAKE_VM_STATE}"; fi
 exit_var="FAKE_NODE_EXIT_${2//-/_}"
 jq -n --argjson e "${!exit_var-${FAKE_NODE_EXIT:-0}}" --arg o "$out
 " --arg s "${FAKE_NODE_STDERR-node complains}
