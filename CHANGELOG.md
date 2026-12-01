@@ -30,7 +30,7 @@ capabilities and removals are called out explicitly.
   draining host, has the layout networks the VMs name attached (host key `nets`), has no registry problem for the move and has memory room,
   by most guest memory left, then name. A tenant's workload is unchanged. When no host qualifies it is left running, never stopped, with each
   host's reason, `guests-left`, exit 5; `--dry-run` shows the host. `hps-workload move <name>` without `--to` still refuses an operator's
-  workload: `HPS::Workload::Move` takes the option `any_host`, which only drain passes. Test: `t/387-drain-operator-move.t`.
+  workload: `HPS::Workload::Move` takes the option `any_host`, which only drain passes. Test: `t/388-drain-operator-move.t`.
 
 ## Drain on a host with no pool; label rulings of 1 December (2026-12-01)
 
