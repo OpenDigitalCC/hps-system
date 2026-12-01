@@ -25,7 +25,8 @@ package HPS::Onboard::Error {
 }
 
 # CNH: container host (CS-3.11). BLD: image builder (docs/BUILDER.md). BSL: the bootstrap layer of a
-# disk host (docs/STATE.md): the boot server sends the copy of its state to a paired host of this type.
+# disk host (docs/STATE.md), a machine HPS does not boot (registered by hand, hps-onboard add): the boot
+# server sends the copy of its state to a paired host of this type.
 my %TYPES = map { $_ => 1 } qw(SCH TCH DRH CNH BLD BSL);
 
 # Host keys an operator may set through hps-onboard (assign --host-key, set-key):
@@ -123,6 +124,7 @@ sub show ($self, $mac) {
         init      => $reg->host_get_json($m, 'init_result'),
         init_prev => $reg->host_get_json($m, 'init_result_prev'),
         init_ok   => $identity{init_ok},
+        pair_window => $self->pair_window($m),
     };
 }
 
@@ -903,6 +905,248 @@ sub _boot_mode_steps ($self, $m) {
         "hps-bmc on $name                   # power on; the host netboots in the new mode",
         "hps-workload undrain $name         # after it has paired and storage is up",
     ];
+}
+
+#--- a machine HPS does not boot: register by hand, open its pairing window --------------------------
+# add($mac, {type, hostname, ip}): a host record for a machine HPS does not netboot (a plain Debian
+# "bootstrap layer" host): STATE=UNMANAGED, the address and name an operator chose, checked against
+# the same records the network hook allocates from (host keys IP and HOSTNAME, network_reserved, the
+# IPS address, the DHCP reservation file, workload NIC rows, unexpired leases) so DHCP and DNS never
+# hand the address or the name to anything else. The DHCP and DNS files are regenerated through the
+# hook (hps-forget-hook.sh dns-dhcp). Only the roles in %ADD_TYPES may be given.
+# pair_open($host, seconds => N): the operator opens the host's pairing window; see below.
+
+my %ADD_TYPES = (BSL => 'a bootstrap layer host (a plain Debian machine HPS does not boot)');
+our ($PAIR_MIN, $PAIR_MAX) = (60, 600);    # the job runner and the dispatcher stop at 600 s (HPS::Jobs)
+
+sub _ip_int ($ip) {
+    return unless defined $ip && $ip =~ /\A(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\z/;
+    return if grep { $_ > 255 } ($1, $2, $3, $4);
+    return ($1 << 24) | ($2 << 16) | ($3 << 8) | $4;
+}
+
+sub _int_ip ($n) { return join '.', map { ($n >> $_) & 255 } (24, 16, 8, 0) }
+
+# _cluster_val($key): the active cluster's value, quotes stripped, or undef.
+sub _cluster_val ($self, $key) {
+    my $reg = $self->{registry};
+    my $c = $reg->active_cluster;
+    return unless $reg->cluster_exists($c, $key);
+    my $v = $reg->cluster_get($c, $key);
+    return unless defined $v;
+    $v =~ s/\A\s*"|"\s*\z//g;
+    return $v;
+}
+
+# The addresses and names something already holds, other than host $m itself:
+# {ips => {ip => why}, names => {label => why}}.
+sub _held ($self, $m) {
+    my $reg = $self->{registry};
+    my (%ips, %names);
+    my $dhcp = $self->_cluster_val('network_dhcp_ip');
+    $ips{$dhcp} = 'the boot server (network_dhcp_ip)' if defined $dhcp && length $dhcp;
+    $names{ips} = 'the boot server (ips)';
+    for my $r (split /[\s,]+/, ($self->_cluster_val('network_reserved') // '')) {
+        $ips{$r} = 'network_reserved' if length $r;
+    }
+    for my $h (sort $reg->host_list_all) {
+        next if $h eq $m;
+        my $label = $reg->host_exists($h, 'HOSTNAME') ? HPS::Registry::short_name($reg->host_get($h, 'HOSTNAME')) : undef;
+        my $who = "host $h" . (defined $label && length $label ? " ($label)" : '');
+        $names{$label} = $who if defined $label && length $label;
+        for my $k ('IP', map { "storage${_}_ip" } 0 .. 7) {
+            next unless $reg->host_exists($h, $k);
+            my $v = $reg->host_get($h, $k);
+            $ips{$v} = $who if defined $v && length $v;
+        }
+    }
+    my $services = $reg->cluster_dir($reg->active_cluster) . '/services';
+    if (open(my $fh, '<', "$services/dhcp_addresses")) {
+        while (my $l = <$fh>) {
+            chomp $l;
+            next if $l =~ /^\s*(?:#|$)/;
+            my (undef, $ip, $name) = split /,/, $l, 3;
+            $ips{$ip} //= 'a DHCP reservation' if defined $ip && length $ip;
+            $names{ lc $name } //= 'a DHCP reservation' if defined $name && length $name;
+        }
+        close $fh;
+    }
+    if (open(my $fh, '<', "$services/workload_hosts")) {
+        while (my $l = <$fh>) {
+            my ($kind, @f) = split ' ', $l;
+            next unless defined $kind;
+            if ($kind eq 'host' && @f >= 3) { $ips{ $f[1] } //= 'a workload NIC'; $names{ $f[2] } //= 'a workload NIC' }
+            elsif ($kind eq 'wild' && @f >= 2) { $names{ $f[0] } //= 'a workload name'; $ips{ $f[1] } //= 'a workload name' }
+        }
+        close $fh;
+    }
+    return { ips => \%ips, names => \%names };
+}
+
+# An unexpired dnsmasq lease of $ip held by a MAC other than $m: that MAC, else undef.
+sub _leased_to_other ($self, $ip, $m) {
+    my $file = $ENV{HPS_DNSMASQ_LEASES} // '/var/lib/misc/dnsmasq.leases';
+    open(my $fh, '<', $file) or return;
+    my $now = $self->{now}->();
+    while (my $l = <$fh>) {
+        my ($exp, $lmac, $lip) = split ' ', $l;
+        next unless defined $lip && $lip eq $ip && $exp =~ /\A[0-9]+\z/;
+        next unless $exp == 0 || $exp > $now;
+        (my $n = lc $lmac) =~ tr/://d;
+        return $lmac if $n ne $m;
+    }
+    return;
+}
+
+sub add ($self, $mac, $a) {
+    my $reg = $self->{registry};
+    my $m = eval { HPS::Registry::normalise_mac($mac) };
+    _fail('usage', 'Invalid MAC address: ' . ($mac // '')) unless defined $m;
+    _fail('usage', "MAC address $mac is a group (multicast) or all-zero address and cannot be a host's")
+        if hex(substr($m, 0, 2)) & 1 || $m eq '000000000000';
+
+    # the type: only roles that may be registered by hand
+    my $type = $a->{type};
+    _fail('usage', 'type is required (--type BSL)') unless defined $type && length $type;
+    my (%seen, @t);
+    for my $t (split /,/, $type, -1) {
+        _fail('usage', "type '$t' cannot be registered by hand; the roles that can: "
+            . join(', ', map { "$_ ($ADD_TYPES{$_})" } sort keys %ADD_TYPES)) unless $ADD_TYPES{$t};
+        _fail('usage', "type '$t' given twice") if $seen{$t}++;
+        push @t, $t;
+    }
+
+    my $name = $a->{hostname};
+    _fail('usage', 'hostname is required (--hostname NAME)') unless defined $name && length $name;
+    _fail('usage', "hostname '" . ($name =~ s/[^A-Za-z0-9._-]/?/gr) . "' must be one host label: a-z 0-9 and -, 1 to 63 characters, not starting or ending with -")
+        unless $name =~ /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/i;
+    my $label = lc $name;
+    my $fqdn = eval { HPS::Registry::fqdn_of($label, $reg->cluster_dns_domain) };
+    _fail('usage', 'hostname ' . ($@ =~ s/\s+\z//r)) unless defined $fqdn;
+
+    my $ip = $a->{ip};
+    _fail('usage', 'ip is required (--ip A.B.C.D)') unless defined $ip && length $ip;
+    my $n = _ip_int($ip);
+    _fail('usage', "address '" . ($ip =~ s/[^0-9.]/?/gr) . "' is not a dotted IPv4 address") unless defined $n;
+
+    # the provisioning network
+    my $cidr = $self->_cluster_val('network_cidr');
+    _fail('notfound', 'The cluster has no network_cidr: its provisioning network is not defined') unless defined $cidr && length $cidr;
+    my ($cnet, $plen) = $cidr =~ m{\A([0-9.]+)/([0-9]{1,2})\z} ? ($1, $2) : ();
+    my $base = defined $cnet ? _ip_int($cnet) : undef;
+    _fail('failed', "The cluster's network_cidr '$cidr' cannot be read") unless defined $base && $plen >= 8 && $plen <= 30;
+    my $mask = (0xFFFFFFFF << (32 - $plen)) & 0xFFFFFFFF;
+    my ($lo, $hi) = ($base & $mask, ($base & $mask) | (~$mask & 0xFFFFFFFF));
+    _fail('refused', "Address $ip is outside the provisioning network $cidr") if $n < $lo || $n > $hi;
+    _fail('refused', "Address $ip is the network or broadcast address of $cidr") if $n == $lo || $n == $hi;
+
+    # what is taken
+    _fail('refused', "MAC $m is already in the registry" . ($reg->host_exists($m) ? '' : ' (as another MAC of host ' . $reg->mac_index->{$m} . ')'))
+        if defined $reg->mac_index->{$m};
+    my $held = $self->_held($m);
+    _fail('refused', "Address $ip is already held by $held->{ips}{$ip}") if exists $held->{ips}{$ip};
+    _fail('refused', "Name $label is already held by $held->{names}{$label}") if exists $held->{names}{$label};
+    if (defined(my $lm = $self->_leased_to_other($ip, $m))) {
+        _fail('refused', "Address $ip is leased to $lm by the DHCP server; give another address or wait for the lease to end");
+    }
+
+    my @notes;
+    my ($s, $e) = map { $self->_cluster_val($_) } qw(network_static_start network_static_end);
+    my ($sn, $en) = (_ip_int($s), _ip_int($e));
+    push @notes, "address $ip is outside the static range $s-$e; dnsmasq's reservation for it keeps it from other machines"
+        if defined $sn && defined $en && ($n < $sn || $n > $en);
+
+    # write; STATE last, so a half-written record is never UNMANAGED
+    my $by = HPS::Event::acting_user('unknown');
+    $reg->host_set($m, 'IP', $ip);
+    $reg->host_set($m, 'NETMASK', _int_ip($mask));
+    $reg->host_set($m, 'HOSTNAME', $label);
+    $reg->host_set($m, 'TYPE', join(',', @t));
+    $reg->host_set($m, 'added_by', $by);
+    $reg->host_set($m, 'added_at', $reg->timestamp);
+    $reg->host_set($m, 'STATE', 'UNMANAGED');
+    my @steps = ("registered host $m: $fqdn $ip type " . join(',', @t) . ' state UNMANAGED (HPS does not boot it)');
+
+    if (defined $self->_forget_cmd) {
+        my ($rc, $out) = $self->_hook('dns-dhcp');
+        if ($rc != 0) {
+            $reg->host_remove($m);
+            _fail('failed', "regenerating the DHCP and DNS files failed (exit $rc), so the host is not registered: $out");
+        }
+        push @steps, 'regenerated DHCP and DNS files, dnsmasq reloaded';
+    }
+    else { push @steps, 'DHCP and DNS files NOT regenerated: no hook (HPS_ONBOARD_FORGET_CMD)' }
+    eval {
+        HPS::Event::log_event($self->{logger}, pri => 'notice', kind => 'node', subject => $label, state => 'created',
+            text => "hps-onboard add: host $m registered by $by: $fqdn $ip type " . join(',', @t) . ' state UNMANAGED');
+        1;
+    };
+    return { mac => $m, hostname => $label, fqdn => $fqdn, ip => $ip, type => join(',', @t), state => 'UNMANAGED',
+             added_by => $by, steps => \@steps, notes => \@notes };
+}
+
+# pair_window($mac): the hand-opened pairing window of a host (host keys pair_open_at, pair_open_by,
+# pair_open_seconds, pair_open_used_at): {state => none|open|used|expired, opened_at, by, seconds, ends_at, left,
+# used_at}. open: inside its seconds and not used; used: an approval used it; expired: its seconds are over.
+sub pair_window ($self, $m) {
+    my $reg = $self->{registry};
+    my $get = sub ($k) { my $v = $reg->host_exists($m, $k) ? $reg->host_get($m, $k) : undef; $v =~ s/\s+\z// if defined $v; $v };
+    my $at = $get->('pair_open_at');
+    return { state => 'none' } unless defined $at && $at =~ /\A[0-9]+\z/;
+    my $secs = $get->('pair_open_seconds');
+    $secs = 0 unless defined $secs && $secs =~ /\A[0-9]+\z/;
+    my $now  = $self->{now}->();
+    my $left = $at + $secs - $now;
+    my $used = $get->('pair_open_used_at');
+    my $state = defined $used && length $used ? 'used' : $left > 0 && $now >= $at ? 'open' : 'expired';
+    return { state => $state, opened_at => $at + 0, by => $get->('pair_open_by'), seconds => $secs + 0, ends_at => $at + $secs,
+             left => ($left > 0 ? $left : 0), used_at => (defined $used && length $used ? $used : undef) };
+}
+
+# pair_open($host, seconds => N): open the pairing window of an UNMANAGED host (a MAC or a name). Every other
+# state pairs when it boots. Clears the previous pairing marks as the boot path does (nixos_open_pairing_window),
+# sets the keys that stand for the boot event, and opens the dispatcher's window through the hook
+# (hps-forget-hook.sh pair-window N). When the dispatcher's window does not open, the keys are taken back.
+# Returns {mac, hostname, fqdn, seconds, ends_at, by}.
+sub pair_open ($self, $host, %o) {
+    my $reg = $self->{registry};
+    my $m = $self->_label_host($host);
+    my $secs = $o{seconds};
+    $secs = $ENV{CTRL_EXEC_PAIR_WINDOW} // 300 unless defined $secs;
+    _fail('usage', "seconds '$secs' must be a whole number from $PAIR_MIN to $PAIR_MAX")
+        unless $secs =~ /\A[0-9]{1,4}\z/ && $secs >= $PAIR_MIN && $secs <= $PAIR_MAX;
+    my $state = $reg->host_get($m, 'STATE');
+    $state = '(none)' unless defined $state && length $state;
+    _fail('refused', "Host $m is in state $state: only a host registered by hand (STATE UNMANAGED) has its pairing window opened by an operator; "
+        . 'a host that HPS boots pairs when it boots (the boot script opens its window)')
+        unless $state eq 'UNMANAGED';
+    my ($ip, $name) = map { $reg->host_exists($m, $_) ? $reg->host_get($m, $_) : undef } qw(IP HOSTNAME);
+    _fail('refused', "Host $m has no registered address or name, so a pairing request cannot be bound to it; register it with hps-onboard add")
+        unless defined $ip && length $ip && defined $name && length $name;
+    my $fqdn = eval { $self->agent_name($m) };
+    _fail('refused', "Host $m has no usable FQDN: " . ($@ =~ s/\s+\z//r)) unless defined $fqdn;
+    _fail('refused', 'no pairing hook: set HPS_ONBOARD_FORGET_CMD (scripts/hps-forget-hook.sh); the dispatcher window cannot be opened') unless defined $self->_forget_cmd;
+
+    my $by  = HPS::Event::acting_user('unknown');
+    my $now = $self->{now}->();
+    for my $k (qw(ctrl_exec_paired_at ctrl_exec_paired pair_open_used_at)) {
+        $reg->host_unset($m, $k) if $reg->host_exists($m, $k);
+    }
+    $reg->host_set($m, 'pair_open_by', $by);
+    $reg->host_set($m, 'pair_open_seconds', $secs);
+    $reg->host_set($m, 'pair_open_at', $now);
+    my ($rc, $out) = $self->_hook('pair-window', $secs);
+    if ($rc != 0) {
+        $reg->host_unset($m, $_) for qw(pair_open_at pair_open_by pair_open_seconds);
+        $out =~ s/\s+\z//;
+        _fail('failed', "the dispatcher's pairing window did not open (exit $rc), so none is open for $m: $out");
+    }
+    eval {
+        HPS::Event::log_event($self->{logger}, pri => 'notice', kind => 'pairing', subject => $m, state => 'requested',
+            text => "hps-onboard pair-open: window for host $m ($fqdn) opened by $by for ${secs}s");
+        1;
+    };
+    return { mac => $m, hostname => $name, fqdn => $fqdn, seconds => $secs + 0, ends_at => $now + $secs, by => $by };
 }
 
 #--- forgetting a host -------------------------------------------------------------

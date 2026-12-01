@@ -41,6 +41,20 @@ Usage:
       first converged boot. Allowed: boot_bridge=br-NAME (the boot NIC bridge a VM on
       the provisioning network needs) and boot_console=ttyS0..ttyS3 (the serial port that
       carries the console of a netboot; unset: the image's own order).
+  hps-onboard add <mac> --type BSL --hostname NAME --ip A.B.C.D [--json]
+      Register a machine HPS does not boot (a plain Debian "bootstrap layer" host, role BSL): a host record
+      with STATE=UNMANAGED, the name and address you give, and who added it and when (added_by, added_at). It
+      is never offered a network boot. The DHCP reservation and the DNS name are regenerated. Refused (3): a MAC
+      already in the registry, a name or an address another host, a DHCP reservation, a workload NIC or an
+      unexpired lease holds, an address outside the cluster's provisioning network (network_cidr), or the network or
+      broadcast address. Exit 2 for a malformed MAC, a name that is not one host label, or a type other than BSL.
+      Its agent pairs when you open its window: hps-onboard pair-open. hps-onboard forget removes it.
+  hps-onboard pair-open <host> [--seconds N]
+      Open the pairing window of a host registered by hand (STATE UNMANAGED): <host> is a MAC or a host name,
+      N is 60 to 600 seconds (default the pairing window, 300). The window is the host's own: the approval of its
+      agent's request needs it open and unused, the request's source address equal to the registered address and
+      its name equal to the host's FQDN. One pairing uses the window. Every other state is refused (3): a host that
+      HPS boots pairs when it boots. hps-onboard show <host> displays the window.
   hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]
       Set an allowed host key on an already-assigned host (boot_bridge and boot_console).
       Both are read at boot: reboot the node for it to take effect.
@@ -212,6 +226,14 @@ sub render_show {
         my $at = $s->{powered_off_at} =~ /\A\d{9,11}\z/ ? POSIX::strftime('%Y-%m-%d %H:%M:%S UTC', gmtime($s->{powered_off_at})) : $s->{powered_off_at};
         $out .= "  Powered off on purpose: $at (hps-node power-off; cleared at its next network boot or pairing)\n";
     }
+    my $pw = $s->{pair_window};
+    if (ref $pw eq 'HASH' && ($pw->{state} // 'none') ne 'none') {
+        my $when = sub { POSIX::strftime('%Y-%m-%d %H:%M:%S UTC', gmtime($_[0])) };
+        $out .= '  Pairing window: ' . ($pw->{state} eq 'open' ? "OPEN, $pw->{left} s left (ends " . $when->($pw->{ends_at}) . ')'
+            : $pw->{state} eq 'used' ? 'used by a pairing at ' . $when->($pw->{used_at} =~ /\A[0-9]+\z/ ? $pw->{used_at} : 0) . ' (open another with pair-open)'
+            : 'closed (it ended ' . $when->($pw->{ends_at}) . '; pair-open opens it again)')
+            . ", opened by " . ($pw->{by} // '?') . " for $pw->{seconds} s\n";
+    }
     $out .= "\nIdentity\n";
     $out .= render_value($s->{identity}, 1);
     $out .= render_macs($s);
@@ -267,6 +289,8 @@ sub render_nets {
 my %VERB_OPTS = (
     list           => [],
     show           => [],
+    add            => [qw(type hostname ip)],
+    'pair-open'    => [qw(seconds)],
     assign         => [qw(type profile os pin storage host-key)],
     'set-key'      => [qw(host-key)],
     reservations   => [],
@@ -288,7 +312,7 @@ sub unsupported_option {
     my ($cmd, $given) = @_;
     my $ok = $VERB_OPTS{$cmd} or return;
     my %ok = map { $_ => 1 } @$ok;
-    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key)) {
+    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key hostname ip seconds)) {
         return $o if $given->{$o} && !$ok{$o};
     }
     return;
@@ -297,16 +321,17 @@ sub unsupported_option {
 sub main {
     my @argv = @_;
     my @host_keys;
-    my ($json, $type, $profile, $os, $pin, $storage, $to_latest, $attach, $all, $dry, $force, $starter, $pinned);
+    my ($json, $type, $profile, $os, $pin, $storage, $to_latest, $attach, $all, $dry, $force, $starter, $pinned, $hostname, $ip, $seconds);
     my $cmd = shift @argv // return usage('command required');
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'type=s' => \$type, 'profile=s' => \$profile,
-        'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned,
+        'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned, 'hostname=s' => \$hostname, 'ip=s' => \$ip, 'seconds=s' => \$seconds,
     ) or return usage();
     if (my $bad = unsupported_option($cmd, {
             'dry-run' => $dry, force => $force, attach => defined $attach, 'to-latest' => $to_latest,
             starter => $starter, pinned => $pinned, type => defined $type, profile => defined $profile,
-            os => defined $os, pin => defined $pin, storage => defined $storage, 'host-key' => scalar(@host_keys) })) {
+            os => defined $os, pin => defined $pin, storage => defined $storage, 'host-key' => scalar(@host_keys),
+            hostname => defined $hostname, ip => defined $ip, seconds => defined $seconds })) {
         print STDERR "hps-onboard $cmd: --$bad is not supported by this verb; nothing was changed\n";
         return $EXIT{usage};
     }
@@ -328,6 +353,26 @@ sub main {
             return usage('show needs one MAC') unless @argv == 1;
             my $s = $ob->show($argv[0]);
             print $json ? $js->encode($s) : render_show($s);
+        }
+        elsif ($cmd eq 'add') {
+            return usage('add needs one MAC') unless @argv == 1;
+            my $r = $ob->add($argv[0], { type => $type, hostname => $hostname, ip => $ip });
+            if ($json) { print $js->encode($r) }
+            else {
+                print "Added host $r->{mac}: $r->{fqdn} $r->{ip}, type $r->{type}, state $r->{state}\n";
+                print "  $_\n" for @{ $r->{steps} };
+                print "  note: $_\n" for @{ $r->{notes} };
+                print "  Next: hps-onboard pair-open $r->{hostname}, then run agent-setup on the machine (docs/OPERATOR.md)\n";
+            }
+        }
+        elsif ($cmd eq 'pair-open') {
+            return usage('pair-open needs one host (MAC or name)') unless @argv == 1;
+            my $r = $ob->pair_open($argv[0], (defined $seconds ? (seconds => $seconds) : ()));
+            if ($json) { print $js->encode($r) }
+            else {
+                print "Pairing window open for host $r->{mac} ($r->{fqdn}): $r->{seconds} seconds, until " . POSIX::strftime('%Y-%m-%d %H:%M:%S UTC', gmtime($r->{ends_at})) . "\n";
+                print "  One pairing uses it. The request must come from the registered address under the name $r->{fqdn}.\n";
+            }
         }
         elsif ($cmd eq 'assign') {
             return usage('assign needs one MAC') unless @argv == 1;

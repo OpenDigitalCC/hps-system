@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #===============================================================================
-# hps-forget-hook.sh agents | agent <name> | dns-dhcp
-# ---------------------------------------------------
-# The IPS-side steps of `hps-onboard forget` and `hps-onboard prune-agents`.
+# hps-forget-hook.sh agents | agent <name> | dns-dhcp | pair-window <seconds>
+# ---------------------------------------------------------------------------
+# The IPS-side steps of `hps-onboard forget`, `prune-agents`, `add` and `pair-open`.
 # hps-onboard runs this as $HPS_ONBOARD_FORGET_CMD <verb> [name] (a program
 # path, no shell), the same way as hps-netconf-hook.sh.
 #
@@ -10,7 +10,9 @@
 #                 one per line (ce_agent_names)
 #   agent <name>  unregister that agent (ce_unpair_agent). Exit 0 removed, 4 no
 #                 such agent, 1 failed. Needs root.
-#   dns-dhcp      regenerate the DHCP reservations and DNS entries and reload
+#   pair-window N open the dispatcher's pairing window for N seconds (ce_pairing_window_open;
+#                 through the root job runner when not root). `hps-onboard pair-open`.
+#   dns-dhcp      regenerate (also after `hps-onboard add`) the DHCP reservations and DNS entries and reload
 #                 dnsmasq (update_dns_dhcp_files, the same call as after a host
 #                 is configured). IPS-10 owns that generation and may change it.
 #
@@ -20,7 +22,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: hps-forget-hook.sh agents | agent <name> | dns-dhcp" >&2
+  echo "usage: hps-forget-hook.sh agents | agent <name> | dns-dhcp | pair-window <seconds>" >&2
 }
 
 if [[ $# -lt 1 ]]; then
@@ -54,6 +56,11 @@ case "$verb" in
     [[ $# -eq 1 ]] || { usage; exit 2; }
     hps_log info "forget: regenerating DHCP and DNS files"
     update_dns_dhcp_files
+    ;;
+  pair-window)
+    [[ $# -eq 2 && "$2" =~ ^[0-9]{1,3}$ ]] || { usage; exit 2; }
+    hps_log info "pair-open: opening the ctrl-exec pairing window for $2 s"
+    ce_pairing_window_open "$2"
     ;;
   *)
     usage
