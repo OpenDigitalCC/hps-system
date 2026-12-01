@@ -90,9 +90,161 @@ EOS
   [ "$status" -eq 2 ]
 }
 
-@test "the shipped approved list names the one host, for the docker and podman flavours only" {
+@test "the shipped approved list: the CDN host for the docker and podman flavours, and the Hestia hosts" {
   run grep -v '^#' "$LAB/egress-approved"
-  [ "$output" = "$(printf 'podman-host production.cloudfront.docker.com\nodoo-test production.cloudfront.docker.com')" ]
+  want='podman-host production.cloudfront.docker.com
+odoo-test production.cloudfront.docker.com
+hestia-host raw.githubusercontent.com timed=600
+hestia-host apt.hestiacp.com
+hestia-host nginx.org
+hestia-host packages.sury.org'
+  [ "$output" = "$want" ]
+}
+
+# --- timed hosts (owner 2026-12-01) -------------------------------------------------------
+timed_fixture() {
+  cat > "$T/approved" <<'A'
+web-host packages.example.org
+web-host raw.example.org timed=600
+web-host other.example.org timed=120
+A
+  cat > "$T/in.json" <<'J'
+{"egress":[
+ {"name":"w-a","project":"p","flavour":"web-host","state":"running","egress":["packages.example.org","raw.example.org"],"addresses":["10.100.1.101"]},
+ {"name":"w-b","project":"p","flavour":"web-host","state":"running","egress":["raw.example.org","other.example.org"],"addresses":["10.100.1.102","10.100.1.103"]},
+ {"name":"w-c","project":"p","flavour":"web-host","state":"created","egress":["raw.example.org"],"addresses":[]},
+ {"name":"w-d","project":"p","flavour":"web-host","state":"running","egress":["packages.example.org"],"addresses":["10.100.1.104"]}
+]}
+J
+}
+
+@test "timed: the standing run never writes a timed host, notes it, and is not a refusal" {
+  timed_fixture
+  run --separate-stderr "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(printf '10.100.1.101=packages.example.org\n10.100.1.104=packages.example.org')" ]
+  [[ "$stderr" == *"w-a: raw.example.org is approved for 600 s at a time only; open it with --open w-a"* ]]
+  [[ "$stderr" != *refused* ]]
+}
+
+@test "timed: --open grants every timed host the workload declares, for the approved time" {
+  timed_fixture
+  EGRESS_NOW=1000 run --separate-stderr "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-b
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/allow.timed")" = "$(printf '10.100.1.102=other.example.org until=1120\n10.100.1.102=raw.example.org until=1600\n10.100.1.103=other.example.org until=1120\n10.100.1.103=raw.example.org until=1600')" ]
+  [[ "$output" == *"opened raw.example.org for 10.100.1.102 (w-b) for 600 s"* ]]
+  [ ! -e "$T/allow" ]
+}
+
+@test "timed: --seconds asks for less and never gets more; --host opens one host" {
+  timed_fixture
+  EGRESS_NOW=1000 run "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-b --host raw.example.org --seconds 90
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/allow.timed")" = "$(printf '10.100.1.102=raw.example.org until=1090\n10.100.1.103=raw.example.org until=1090')" ]
+  EGRESS_NOW=1000 run "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-b --host other.example.org --seconds 9999
+  [ "$status" -eq 0 ]
+  grep -q '^10.100.1.102=other.example.org until=1120$' "$T/allow.timed"
+}
+
+@test "timed: a host that is standing, undeclared or unapproved is refused by --open (3), and so is nothing to open" {
+  timed_fixture
+  run --separate-stderr "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-a --host packages.example.org
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"packages.example.org is not a timed host"* ]]
+  run --separate-stderr "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-a --host other.example.org
+  [ "$status" -eq 3 ]
+  run --separate-stderr "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-d
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"has no timed host to open"* ]]
+  run --separate-stderr "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-c
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"no address yet"* ]]
+  run --separate-stderr "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open nobody
+  [ "$status" -eq 3 ]
+  [ ! -s "$T/allow.timed" ]
+}
+
+@test "timed: lines whose time has passed are dropped at the next write; --timed lists what is in force; --close removes early" {
+  timed_fixture
+  EGRESS_NOW=1000 run "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-b
+  EGRESS_NOW=1000 run "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --open w-a
+  [ "$(wc -l < "$T/allow.timed")" -eq 5 ]
+  EGRESS_NOW=1200 run "$LAB/egress-allow" --out "$T/allow" --timed
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 3 ]
+  [[ "$output" == *"10.100.1.101=raw.example.org until=1600"*"400 s left"* ]]
+  EGRESS_NOW=1200 run "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$T/allow.timed")" -eq 3 ]
+  EGRESS_NOW=1200 run "$LAB/egress-allow" --approved "$T/approved" --input "$T/in.json" --out "$T/allow" --close w-b
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/allow.timed")" = "10.100.1.101=raw.example.org until=1600" ]
+  EGRESS_NOW=1700 run "$LAB/egress-allow" --out "$T/allow" --timed
+  [ "$output" = "no timed allowance is in force" ]
+}
+
+@test "timed: a malformed timed= in the approved list is exit 2 naming the line" {
+  printf 'web-host raw.example.org timed=5\n' > "$T/bad"
+  run --separate-stderr "$LAB/egress-allow" --approved "$T/bad" --input "$T/in.json"
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"line 1"* ]]
+  printf 'web-host raw.example.org forever\n' > "$T/bad"
+  run --separate-stderr "$LAB/egress-allow" --approved "$T/bad" --input "$T/in.json"
+  [ "$status" -eq 2 ]
+}
+
+@test "timed: the proxy allows a timed host until its time, refuses it after, and never for another client" {
+  command -v perl >/dev/null
+  port=$((20000 + RANDOM % 20000))
+  : > "$T/af"
+  perl "$LAB/egress-proxy.pl" --listen "127.0.0.1:$port" --allow-for-file "$T/af" > "$T/proxy.log" 2>&1 &
+  pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q listening "$T/proxy.log" && break; sleep 0.3; done
+  cat > "$T/connect.pl" <<'P'
+use IO::Socket::INET;
+my ($port, $host) = @ARGV;
+my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1:$port", Timeout => 5) or die "connect: $!";
+print $s "CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\n\r\n";
+my $l = <$s>; $l =~ s/\s+\z//; print "$l\n";
+P
+  run perl "$T/connect.pl" "$port" localhost
+  [[ "$output" == "HTTP/1.1 403 Forbidden" ]]
+  echo "127.0.0.1=localhost until=$(( $(date +%s) + 60 ))" > "$T/af.timed"
+  run perl "$T/connect.pl" "$port" localhost
+  [[ "$output" == "HTTP/1.1 502 Bad Gateway" ]]
+  echo "127.0.0.2=localhost until=$(( $(date +%s) + 60 ))" > "$T/af.timed"
+  run perl "$T/connect.pl" "$port" localhost
+  [[ "$output" == "HTTP/1.1 403 Forbidden" ]]
+  echo "127.0.0.1=localhost until=$(( $(date +%s) - 1 ))" > "$T/af.timed"
+  run perl "$T/connect.pl" "$port" localhost
+  kill "$pid"
+  [[ "$output" == "HTTP/1.1 403 Forbidden" ]]
+  grep -q "REFUSED the timed allowance has expired" "$T/proxy.log"
+}
+
+@test "timed: a running proxy stops allowing a timed host when its time passes, with no restart" {
+  command -v perl >/dev/null
+  port=$((20000 + RANDOM % 20000))
+  : > "$T/af"
+  # The proxy also closes a tunnel that is still open when its allowance runs out. That needs an upstream
+  # on port 443, which a test without root cannot listen on, so it is shown on the lab and not here.
+  perl "$LAB/egress-proxy.pl" --listen "127.0.0.1:$port" --allow-for-file "$T/af" > "$T/proxy.log" 2>&1 &
+  pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q listening "$T/proxy.log" && break; sleep 0.3; done
+  echo "127.0.0.1=localhost until=$(( $(date +%s) + 2 ))" > "$T/af.timed"
+  cat > "$T/connect.pl" <<'P'
+use IO::Socket::INET;
+my ($port, $host) = @ARGV;
+my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1:$port", Timeout => 5) or die "connect: $!";
+print $s "CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\n\r\n";
+my $l = <$s>; $l =~ s/\s+\z//; print "$l\n";
+P
+  run perl "$T/connect.pl" "$port" localhost
+  [[ "$output" == "HTTP/1.1 502 Bad Gateway" ]]
+  sleep 3
+  run perl "$T/connect.pl" "$port" localhost
+  kill "$pid"
+  [[ "$output" == "HTTP/1.1 403 Forbidden" ]]
 }
 
 @test "the proxy no longer carries the CDN host in its default list" {
