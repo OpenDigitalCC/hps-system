@@ -26,7 +26,7 @@ capabilities and removals are called out explicitly.
 ## Drain moves an operator's workload too (2026-12-01)
 
 - **Changed** `hps-workload drain` on a host with no pool now moves a workload that has no tenant as it moves a tenant's, instead of leaving it
-  (owner ruling). Its new host is chosen among every host of the registry that is usable (paired, not powered off, not marked `drain`), is not the
+  (owner ruling). Its new host is chosen among every compute host of the registry (host key `TYPE` has `TCH`; `HPS::Placement::is_compute_host`) that is usable (paired, not powered off, not marked `drain`), is not the
   draining host, has the layout networks the VMs name attached (host key `nets`), has no registry problem for the move and has memory room,
   by most guest memory left, then name. A tenant's workload is unchanged. When no host qualifies it is left running, never stopped, with each
   host's reason, `guests-left`, exit 5; `--dry-run` shows the host. `hps-workload move <name>` without `--to` still refuses an operator's

@@ -13,6 +13,7 @@ use lib "$Bin/../lib/perl", "$Bin/lib";
 use MoveFixture;
 use HPS::Workload::Move;
 use HPS::Workload::Drain;
+use HPS::Placement;
 
 $SIG{__DIE__} = sub { return if $^S; die ref $_[0] && $_[0]->can('message') ? $_[0]->message . "\n" : $_[0] };
 my $js = JSON::PP->new->canonical;
@@ -29,7 +30,7 @@ sub fresh {
     my %o = @_;
     my ($f, $wl, $sim) = MoveFixture::setup();
     $wl->{lock_wait} = 0;
-    $f->{reg}->host_set(MoveFixture::mac($f, $_), 'nets', ['mgmt']) for qw(ca cb cc);
+    for my $h (qw(ca cb cc)) { $f->{reg}->host_set(MoveFixture::mac($f, $h), 'nets', ['mgmt']); $f->{reg}->host_set(MoveFixture::mac($f, $h), 'TYPE', 'TCH') }
     my $d = TenantFixture::odef('ops', undef);
     $d->{vms}[0]{compute_host} = $TCH;
     $d->{vms}[0]{disks}[0]{legs} = [ map { +{ host => $_, iqn => "iqn.2026-11.hps.lab:$_:ops-root", portal => $_ eq 'sch-001' ? '192.0.2.11' : '192.0.2.12', managed => JSON::PP::true } } qw(sch-001 sch-002) ];
@@ -71,6 +72,34 @@ sub fresh {
     my ($f, $wl) = fresh();
     my $r = drain($wl, $TCH, dry_run => 1);
     is($r->{guests}[0]{move_to}, 'ca', 'equal memory left: the first by name');
+}
+
+#--- the role filter: the compute role is TCH in the host key TYPE
+{
+    my ($f, $wl, $sim) = fresh();
+    @MoveFixture::LIMIT{qw(ca cb cc)} = (5000, 9000, 7000);
+    # cb becomes storage-only with the most memory and the network attached: skipped, with the reason
+    $f->{reg}->host_set(MoveFixture::mac($f, 'cb'), 'TYPE', 'SCH');
+    $MoveFixture::LIMIT{cb} = 20000;
+    my $r = drain($wl, $TCH, dry_run => 1);
+    is($r->{guests}[0]{move_to}, 'cc', 'a storage-only host (TYPE SCH) with the most memory is skipped');
+    # converged: accepted
+    $f->{reg}->host_set(MoveFixture::mac($f, 'cb'), 'TYPE', 'SCH,TCH');
+    $r = drain($wl, $TCH, dry_run => 1);
+    is($r->{guests}[0]{move_to}, 'cb', 'a converged SCH,TCH host is accepted');
+    # others: no TYPE, a container host, a builder
+    $f->{reg}->host_set(MoveFixture::mac($f, 'cb'), 'TYPE', 'CNH');
+    $f->{reg}->host_set(MoveFixture::mac($f, 'cc'), 'TYPE', 'BLD');
+    $f->{reg}->host_unset(MoveFixture::mac($f, 'ca'), 'TYPE');
+    $r = drain($wl, $TCH, dry_run => 1);
+    ok(!exists $r->{guests}[0]{move_to}, 'no TYPE, a container host and a builder: none qualifies');
+    like($r->{guests}[0]{move_error}, qr/ca: is not a compute host; cb: is not a compute host; cc: is not a compute host/, 'each reported "is not a compute host"');
+    $r = drain($wl, $TCH);
+    is($r->{outcome}, 'guests-left', 'the drain leaves it');
+    is(scalar(() = $sim->calls), 0, 'never stopped');
+    ok(HPS::Placement::is_compute_host($f->{reg}, MoveFixture::mac($f, $TCH)), 'the thin host itself is a compute host (TYPE TCH)');
+    $f->{reg}->host_set(MoveFixture::mac($f, 'ca'), 'TYPE', 'tch');
+    ok(!HPS::Placement::is_compute_host($f->{reg}, MoveFixture::mac($f, 'ca')), 'a TYPE that is not a role list as the node reads it is no role');
 }
 
 #--- draining and full hosts are skipped

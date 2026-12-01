@@ -522,7 +522,7 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   case, which this verb does not handle, and there is no force. Each export
   is replaced by one for the new host's initiator alone (the guest must be
   stopped for that). Without `--to` a tenant's workload is placed among the
-  allocation's hosts, the current one left out; an operator's needs `--to` (only `drain` chooses for it, among every usable host).
+  allocation's hosts, the current one left out; an operator's needs `--to` (only `drain` chooses for it, among every usable compute host).
   A move that stopped part way marks the record (`move_pending`): `start`
   refuses until `move` is run again, to the same host or `--to` the old one.
   A finished move takes the workload's entries out of the old host's drain

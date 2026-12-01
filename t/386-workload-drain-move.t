@@ -343,6 +343,7 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
     my $d = TenantFixture::odef('ops', undef, legs => [ { host => 'sch-001', iqn => 'iqn.2026-11.hps.lab:sch-001:ops', portal => '192.0.2.11', managed => JSON::PP::true } ]);
     $d->{vms}[0]{compute_host} = $TCH;
     $d->{vms}[0]{disks}[0]{legs} = [ map { +{ host => $_, iqn => "iqn.2026-11.hps.lab:$_:ops-root", portal => $_ eq 'sch-001' ? '192.0.2.11' : '192.0.2.12', managed => JSON::PP::true } } qw(sch-001 sch-002) ];
+    $f->{reg}->host_set(MoveFixture::mac($f, $_), 'TYPE', 'TCH') for qw(ca cb cc);    # compute hosts, none with a network attached
     my $ok = eval { $wl->define('ops', $js->encode($d)); 1 };
     SKIP: {
         skip "the operator's remote-leg definition could not be built here: $@", 6 unless $ok;

@@ -98,6 +98,18 @@ sub host_state ($wl, $host) {
     return (1, $mac);
 }
 
+# is_compute_host($reg, $mac): true when the host has the compute role. A host's roles are its registry host key TYPE, a comma list of
+# role words (SCH storage, TCH compute, DRH, CNH container host, BLD builder; `hps-onboard` writes it and the node's host-reserve-apply
+# reads the same key into `RESERVE roles=...`, `roles_from=registry`). A converged host (TYPE SCH,TCH) is a compute host; one with no
+# TYPE, or one that is not a role list as the node reads it (^[A-Z]+(,[A-Z]+)*$), has no role the registry knows.
+sub is_compute_host ($reg, $mac) {
+    return 0 unless $reg->host_exists($mac, 'TYPE');
+    my $type = $reg->host_get($mac, 'TYPE') // '';
+    $type =~ s/\s+//g;
+    return 0 unless $type =~ /\A[A-Z]+(?:,[A-Z]+)*\z/;
+    return (grep { $_ eq 'TCH' } split /,/, $type) ? 1 : 0;
+}
+
 # lacks_text(\@needs): the log's words for a host that does not meet them.
 sub lacks_text ($lacks) { return 'lacks the label' . (@$lacks == 1 ? ' ' : 's ') . join(', ', @$lacks) . ' (needs)' }
 

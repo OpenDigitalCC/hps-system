@@ -1062,7 +1062,7 @@ runs under the workload's run lock, taken once and passed to the stop, the move 
 (none of them waits on it). A workload with a node or infrastructure VM is not moved: the rule for
 nodes above holds and its other guests keep the `suspend` action (which then says why it cannot be done).
 A workload with no tenant (an operator's) has no allocation, so drain (and only drain) chooses its host among every host of the
-registry: one `HPS::Placement` counts as usable (paired, not powered off, not marked `drain`), not the draining host, with the layout
+registry that has the compute role (host key `TYPE`, a comma list of roles, has `TCH`; a converged `SCH,TCH` host qualifies, a storage-only, container or builder host does not and is reported `is not a compute host`) and that `HPS::Placement` counts as usable (paired, not powered off, not marked `drain`), not the draining host, with the layout
 networks the VMs name attached (host key `nets`), with no registry problem for it (storage addresses, a leg of its disks on the host) and
 with memory room by the rule of `move`; of those the one with the most guest memory left, then the name. A tenant's workload is unchanged:
 its allocation's hosts, `needs`, `apart_from`. When no host qualifies the workload is left running and never stopped, and the entry names

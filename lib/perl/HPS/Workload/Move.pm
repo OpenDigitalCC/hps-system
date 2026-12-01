@@ -36,7 +36,7 @@ package HPS::Workload::Move;
 # undrain does not act on a guest that is no longer there; the mark and the other entries stay.
 #
 # any_host (drain's option, never the verb's default): for a workload with no tenant and no --to, the host is chosen among every
-# host of the registry (_place_any): usable by HPS::Placement::host_state (paired, not powered off, not draining), not the old host,
+# compute host of the registry (HPS::Placement::is_compute_host: TYPE has TCH) (_place_any): usable by HPS::Placement::host_state (paired, not powered off, not draining), not the old host,
 # with the networks of the workload's VMs attached (host key nets), the checks of a target (registry problems, memory room), and
 # the most free memory first, then the name. Without it an operator's workload needs --to.
 #
@@ -444,7 +444,7 @@ sub _place ($wl, $name, $ctx, $from_mac, $alloc, $hosts) {
     return ($h, $wl->_mac($h));
 }
 
-# A workload with no tenant, for drain only (any_host): every host of the registry is looked at, the old one and every draining,
+# A workload with no tenant, for drain only (any_host): every host of the registry is looked at, one that is not a compute host (TYPE without TCH), the old one and every draining,
 # unpaired or powered-off host left out, and so is one without the networks the VMs name attached, with a registry problem or
 # without memory room. Of the rest the one with the most memory left (limit less what the stored definitions commit), then the name.
 # Dies (refused) naming each host's reason when none can take it.
@@ -457,6 +457,7 @@ sub _place_any ($wl, $name, $ctx, $from_mac) {
     for my $m (sort $reg->host_list_all) {
         my $h = $reg->host_exists($m, 'HOSTNAME') ? $reg->host_get($m, 'HOSTNAME') : $m;
         if ($m eq $from_mac) { push @detail, "$h: the workload is on it"; next }
+        if (!HPS::Placement::is_compute_host($reg, $m)) { push @detail, "$h: is not a compute host"; next }
         my ($ok, $why) = HPS::Placement::host_state($wl, $m);
         if (!$ok) { push @detail, "$h: $why"; next }
         my %have = map { $_ => 1 } @{ $wl->_attached($m) };
