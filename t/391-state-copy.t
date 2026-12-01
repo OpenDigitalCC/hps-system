@@ -508,4 +508,17 @@ is(cur($recv), 'gen-9', 'current is gen-9');
     is(scalar(() = glob("$r2/archive/*")), 1, '--keep 1 leaves the newest archive');
     }
 
+# --- the receiver alone: Receive.pm carried to a host with no hps-system tree -------------------------
+{
+    make_path("$TMP/carried/HPS/State");
+    system('cp', "$Bin/../lib/perl/HPS/State/Receive.pm", "$TMP/carried/HPS/State/Receive.pm") == 0 or die;
+    my ($c, $o) = run('', $^X, '-I' . "$TMP/carried", '-MHPS::State::Receive', '-e', 'exit HPS::State::Receive::main(@ARGV)', '--', 'status', '--root', $recv);
+    is($c, 0, 'the receiver module runs alone, with no other HPS module');
+    like($o, qr/replica current: generation/, '... and answers status');
+    ($c, $o) = run('', $^X, '-I' . "$TMP/carried", '-MHPS::State::Receive', '-e', 'exit HPS::State::Receive::main(@ARGV)', '--', 'verify', '--root', $recv, 'replica/current');
+    is($c, 0, '... and verifies a copy');
+    my @uses = grep { /^\s*use\s+HPS::/ } split /\n/, slurp("$Bin/../lib/perl/HPS/State/Receive.pm");
+    is(scalar @uses, 0, '... because it uses no HPS module');
+}
+
 done_testing;

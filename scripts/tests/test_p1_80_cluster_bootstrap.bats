@@ -55,8 +55,9 @@ shared() {
 # key <name>: raw value from the lab cluster registry
 key() { jq -r . "$DB/$1.json"; }
 
+# GENERATION counts writes, not changes (docs/STATE.md), so a repeated run moves it.
 tree_sum() {
-  (cd "$CFG" && find . -type f -not -path '*/.lock/*' | sort | xargs sha256sum)
+  (cd "$CFG" && find . -type f -not -path '*/.lock/*' -not -name GENERATION -not -name '.GENERATION.*' | sort | xargs sha256sum)
 }
 
 @test "writes ACTIVE_CLUSTER and the cluster keys" {
