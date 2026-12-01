@@ -12,6 +12,7 @@ The registry uses a hierarchical directory structure where each configuration sc
 
 ```
 /srv/hps-config/
+├── GENERATION              # The generation counter: a plain integer, see docs/STATE.md
 ├── system.db/              # System-level configuration
 │   └── ACTIVE_CLUSTER.json
 ├── os.db/                  # Operating system definitions
@@ -31,6 +32,11 @@ The registry uses a hierarchical directory structure where each configuration sc
                 ├── IP.json
                 └── STATE.json
 ```
+
+`GENERATION` is not a registry key. It counts the writes of state that cannot be
+rebuilt (every registry write, keysafe write, workload definition write and BMC
+record) so that two copies of the state can be told apart by age; see
+`docs/STATE.md`. A registry write moves it after the write has succeeded.
 
 ### Key Features
 

@@ -40,6 +40,19 @@ capabilities and removals are called out explicitly.
   unknown name, or one that more than one host has, is refused. A value that is not a MAC used to be a usage error and is now a host name (not found).
   Tests: `t/370-labels.t`, `t/372-placement-needs.t`, `scripts/tests/test_p3_371_labels_wrapper.bats`.
 
+## The IPS state has a generation counter and a verified whole copy (2026-12-01)
+
+- **Added** `hps-config/GENERATION`, a plain integer that every registry write (Perl and Bash), keysafe write, workload definition write
+  and removal, and BMC record moves by one, after the write has succeeded, under its own lock. Issues, jobs, logs, the generated
+  `services` tree, lock files and temporary files do not move it. A damaged file is an error that names it and is never read as 0.
+  `hps-state generation` prints it; `HPS::Generation` and `hps_generation_read` read it.
+- **Added** `hps-state` and `HPS::State`: the state set (`hps-config` without `jobs`, `services`, `.lock`, lock and temporary files;
+  `ctrl-exec/conf`; `ctrl-exec/state` without `runs` and `locks`), a MANIFEST that lists every entry with its size, mode, owner and
+  sha256, a pack into a tar stream of chunks of at most 1 MiB, `push` through a transport the caller supplies, and the receiver verbs
+  `receive`, `verify`, `status`, `promote` and `archive`. A copy replaces nothing until every entry has been checked against its
+  MANIFEST; a refused copy leaves `replica/current` as it was. The receiver uses core Perl only. Nothing sends a copy to another host
+  yet. See `docs/STATE.md`.
+
 ## The self-check says whether the executor is in use (2026-11-30)
 
 - **Added** `hps-ips-check` has a line `ctrl-exec executor`: not in this image; in use, with the capabilities and groups the check itself ran
