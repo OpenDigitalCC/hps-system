@@ -33,6 +33,16 @@ capabilities and removals are called out explicitly.
   already on it). `docs/IPXE.md` "Drives behind a controller that the OS does not see". Tests: `t/418-hidden-drives.t`,
   `scripts/tests/test_p3_418_hidden_drives_node.bats`, `scripts/tests/test_p3_419_hidden_drives_intake.bats`.
 
+## The machines of a base start with it, in order (2026-12-01)
+
+- **Changed** `hps-workload autostart` on a base host (TYPE `BASE`) starts its machines in the definition's order key, the VM's `priority`
+  (a storage host, a network-boot machine with a disk, is 1 by default and a compute host 3), storage before compute at one priority,
+  then workload name and start order; the survey carries `priority`, `plan` takes `base => 1`, and the result has `base`. Any other
+  host keeps its order. A base has no `SCH` role, so the pairing hook queues no `storage-up`, `net-up` or retry for it and its
+  `workload-autostart` names nothing to wait for: no storage host has to be up. A machine that fails to start opens its one issue and
+  the next is tried; a machine the operator stopped (recorded `stopped`) is not started. `docs/WORKLOADS.md` "The base". Tests:
+  `t/432-base-autostart.t`, `scripts/tests/test_rebuild_r1_base_hook.bats`.
+
 ## The base as a kind of host (2026-12-01)
 
 - **Added** the role word `BASE` for the registry `TYPE` (`hps-onboard assign --type BASE`, alone: no other word may go with it): the

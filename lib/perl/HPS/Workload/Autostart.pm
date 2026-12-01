@@ -29,6 +29,12 @@ package HPS::Workload::Autostart;
 # not stop the rest; it opens an issue (kind guest-not-running, key workload and
 # VM) that resolves when the guest is started or is seen running.
 #
+# A base host (TYPE BASE, docs/WORKLOADS.md "The base") runs the machines of the cluster itself. Its order is the definition's order key: the
+# VM's priority (a storage host, a network-boot machine with a disk, is 1 by default and a compute host 3), storage before compute at one
+# priority, then workload name and start order. It has no storage role, so the pairing hook queues no storage-up for it and nothing here waits for
+# a storage host: the disks of its machines are host disks or none. Each next machine is tried after the previous start returned (libvirt
+# says it runs), not after its guest has booted; one that fails opens its issue and the next is tried.
+#
 # Nothing here calls a node itself but vm-status (read-only): the actions are
 # HPS::Workload's own start. Every function takes an HPS::Workload object.
 use strict;
@@ -44,6 +50,7 @@ use HPS::Event ();
 use HPS::Issues ();
 use HPS::GuestHeal ();
 use HPS::Workload::BootServer ();
+use HPS::Placement ();
 
 use constant KIND => 'guest-not-running';
 
@@ -161,6 +168,7 @@ sub survey ($wl, $mac) {
             push @running, { workload => $name, vm => $vm, class => $class // 3, class_unreadable => (defined $class ? 0 : 1),
                 node => scalar HPS::Workload::Drain::_node_reason($reg, $idx, $rv),
                 provides_storage => ($dvm{$vm} && $dvm{$vm}{provides_storage} ? 1 : 0),
+                priority => ($dvm{$vm} && defined $dvm{$vm}{priority} ? $dvm{$vm}{priority} : 3),
                 provides_network => (($dvm{$vm} && $dvm{$vm}{provides_network}) || $rv->{provides_network} ? 1 : 0),
                 ($dvm{$vm} && defined $dvm{$vm}{boot_server} ? (boot_server => $dvm{$vm}{boot_server}) : ()),
                 order => $order{$vm} // 0, (defined $def_error ? (def_error => $def_error) : ()) };
@@ -173,10 +181,12 @@ sub survey ($wl, $mac) {
 # providers first, then network providers (routers: other guests' traffic passes through them),
 # then class 1 to 4; inside a class by workload name, inside a
 # workload in its start order.
-sub plan ($running) {
+sub plan ($running, %o) {
     my $tier = sub ($g) { return ($g->{node} || $g->{provides_storage}) ? 0 : $g->{provides_network} ? 1 : 2 };
+    # base => 1 (the host is a base): the definition's order key first, storage before compute at one priority
+    my $key = $o{base} ? sub ($x, $y) { $x->{priority} <=> $y->{priority} || $y->{provides_storage} <=> $x->{provides_storage} } : sub { 0 };
     my @sorted = sort {
-        $tier->($a) <=> $tier->($b)
+        $key->($a, $b) || $tier->($a) <=> $tier->($b)
             || $a->{class} <=> $b->{class} || $a->{workload} cmp $b->{workload} || $a->{order} <=> $b->{order} || $a->{vm} cmp $b->{vm}
     } @$running;
     # Guests with no boot_server first, in the tiers above (the boot servers are among them); then the guests
@@ -389,8 +399,11 @@ sub autostart ($wl, $host, %a) {
     my $s = survey($wl, $mac);
     $out->{idle} = $s->{idle};
     $out->{problems} = $s->{problems};
-    my $plan = plan($s->{running});
+    my $base = HPS::Placement::is_base_host($reg, $mac) ? 1 : 0;
+    $out->{base} = 1 if $base;
+    my $plan = plan($s->{running}, base => $base);
     if ($a{dry_run}) {
+        push @{ $out->{notes} }, 'a base host: the machines start by priority, storage before compute, and no storage host is waited for' if $base;
         push @{ $out->{notes} }, 'workload_autostart is off: a real run starts nothing' if $mode eq 'off';
         push @{ $out->{notes} }, 'guests that boot from another guest (boot_server) come last, grouped by boot server, each group after one wait for it'
             if grep { defined $_->{boot_server} } @$plan;
