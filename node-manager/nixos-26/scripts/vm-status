@@ -5,8 +5,9 @@
 # Usage: vm-status [<vm>]
 # virsh list --all, then for each guest (the named one, else every defined
 # one): virsh dominfo, virsh domblklist, one NIC line per interface
-#   NIC <vm> <index> <tap|-> <bridge> <mac> vlans=<vid[P][U],...|->
-# and a line  VM <vm> <state>  where
+#   NIC <vm> <index> <tap|-> <bridge> <mac> vlans=<vid[P][U],...|-> mtu=<n|->
+# (mtu: the MTU the guest is given for that card, the <mtu size=> of the defined
+# domain; - for a guest defined before vm-define wrote it) and a line  VM <vm> <state>  where
 # state is what virsh domstate prints (running, shut off, paused, ...). A paused
 # guest also gets, just before its VM line,
 #   PAUSED <vm> reason=<token>
@@ -68,12 +69,20 @@ report_pause() {
 }
 
 # report_nics <vm>: one line per interface,
-#   NIC <vm> <index> <tap|-> <bridge> <mac> vlans=<vid[P][U],...|->
-# from virsh domiflist; the VLANs are the tap's on its bridge (bridge vlan
+#   NIC <vm> <index> <tap|-> <bridge> <mac> vlans=<vid[P][U],...|-> mtu=<n|->
+# from virsh domiflist; the new field is last, so a reader that stops at the MAC or at
+# vlans= (HPS::Workload::_status_macs) is unaffected. The VLANs are the tap's on its bridge (bridge vlan
 # show; P = pvid, U = untagged), so a fabric port's configuration is visible.
 report_nics() {
-  local vm=$1 list idx=0 tap typ src _model mac vl
+  local vm=$1 list idx=0 tap typ src _model mac vl xml m
+  local -a mtus=()
   list=$(run_q virsh -c qemu:///system domiflist "$vm") || return 0
+  # the card MTUs, one per <interface> of the defined domain, in the order domiflist lists them
+  xml=$(run_q virsh -c qemu:///system dumpxml "$vm") || xml=""
+  mapfile -t mtus < <(awk -v q="'" '
+    /<interface/ { inif = 1; m = "-" }
+    inif && /<mtu size=/ { m = $0; sub(".*<mtu size=" q, "", m); sub(q ".*", "", m) }
+    /<\/interface>/ { print m; inif = 0 }' <<< "$xml")
   while read -r tap typ src _model mac; do
     [[ "$typ" == bridge ]] || continue
     vl=-
@@ -84,7 +93,8 @@ report_nics() {
             out = out (out == "" ? "" : ",") v f; break } }
         END { print (out == "" ? "-" : out) }')
     fi
-    printf 'NIC %s %s %s %s %s vlans=%s\n' "$vm" "$idx" "$tap" "$src" "$mac" "$vl"
+    m=${mtus[$idx]:--}
+    printf 'NIC %s %s %s %s %s vlans=%s mtu=%s\n' "$vm" "$idx" "$tap" "$src" "$mac" "$vl" "$m"
     idx=$((idx + 1))
   done <<< "$list"
 }

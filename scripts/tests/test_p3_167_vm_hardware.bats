@@ -143,6 +143,8 @@ bridge_cmds() {
   body=$(sed -n "/<name>/,/<\/devices>/p" "$STATE/xml.vm1" | sed "/<metadata>/,/<\/metadata>/d")
   # the default disk error policy is not part of the hash (docs/STORAGE-FAULTS.md)
   body=${body//" error_policy='stop' rerror_policy='stop'"/}
+  # nor are the NIC MTU elements (test_p3_388): a guest defined before them keeps its hash
+  body=$(sed "/^      <mtu size='[0-9]*'\/>\$/d" <<< "$body")
   want=$(printf '%s\n%s\n' "$body" "$IMG" | sha256sum)
   [ "$h" = "${want%% *}" ]
 }

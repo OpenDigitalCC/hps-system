@@ -25,7 +25,11 @@
 #                (bridge fdb append 00:00:00:00:00:00 dev vxlan<vni> dst <peer>):
 #                broadcast, unknown unicast and multicast go to every peer
 #                (head-end replication, no multicast needed from the fabric)
-#   <bridge>     the bridge, no address, IPv6 link-local off
+#   <bridge>     the bridge, no address, IPv6 link-local off, its MTU set to <mtu>
+#                (the VXLAN's own, never the transit's) before vxlan<vni> joins it
+#                and checked again after: a bridge nobody sets follows the smallest
+#                MTU of its ports and reports 1500 while it has none. vm-define reads
+#                this MTU from the bridge and gives it to every NIC on it.
 #
 # A second call with the same arguments changes nothing. A changed peer list
 # replaces the all-zero entries exactly (missing ones appended, others
@@ -385,6 +389,10 @@ main() {
     what=created
   fi
   if set_mtu "$VX" && [[ "$what" == unchanged ]]; then what=updated; fi
+  # The bridge is given the MTU explicitly, BEFORE the VXLAN joins it: a bridge nobody has set follows
+  # the smallest MTU of its ports (and reports 1500 until it has one), and a port added later with
+  # less (a guest's tap) would pull the whole segment down. Set by hand, the kernel keeps it.
+  if set_mtu "$BRIDGE" && [[ "$what" == unchanged ]]; then what=updated; fi
   if [[ "$(link_field "$VX" '.[0].master // ""')" != "$BRIDGE" ]]; then
     run ip link set dev "$VX" master "$BRIDGE" || fail "could not put $VX in $BRIDGE"
     [[ "$what" != unchanged ]] || what=updated

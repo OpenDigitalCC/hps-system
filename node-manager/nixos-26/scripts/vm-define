@@ -39,6 +39,16 @@
 #             boot orders together with it). Without the option nothing changes:
 #             the XML and the spec hash are what they were. A node script older
 #             than this option exits 2 (unknown argument).
+#             Every NIC is given the MTU of its bridge: <mtu size='N'/> inside
+#             <interface>, N read here from $HPS_SYS_NET/<bridge>/mtu (default
+#             /sys/class/net), so libvirt sets the tap to it and a virtio-net
+#             guest is offered it (a guest on a VXLAN segment otherwise keeps 1500
+#             under a bridge of 1450 and loses the big frames). Written for every
+#             NIC, 1500 too. A bridge whose MTU cannot be read is refused (3), by
+#             name. The element is not part of the spec hash: a guest defined
+#             before it existed is "already defined" and keeps its XML until it is
+#             shut off and defined again with --replace (the line "defined without
+#             ... MTU" says so); --replace also applies a bridge MTU that changed.
 #   --mac     the MAC of the NIC given by the --net just before it (lower-case
 #             unicast aa:bb:cc:dd:ee:ff); without it libvirt generates one.
 #   --nic-model   virtio (default) | e1000e | rtl8139: the model of the NIC given
@@ -124,6 +134,7 @@ set -euo pipefail
 : "${HPS_OVMF_CODE:=/run/libvirt/nix-ovmf/edk2-x86_64-code.fd}"
 : "${HPS_OVMF_VARS:=/run/libvirt/nix-ovmf/edk2-i386-vars.fd}"
 : "${HPS_NVRAM_DIR:=/var/lib/libvirt/qemu/nvram}"
+: "${HPS_SYS_NET:=/sys/class/net}"
 : "${HPS_LIBVIRT_LOGDIR:=/var/log/libvirt/qemu}"
 
 VM=""
@@ -137,6 +148,7 @@ BOOT_NIC=""
 REPLACE=0
 NETS=()
 MACS=()
+BR_MTUS=()
 PVIDS=()
 TAGGEDS=()
 MODELS=()
@@ -401,6 +413,21 @@ check_limits() {
   done
 }
 
+# read_bridge_mtus: BR_MTUS[i] = the MTU of bridge NETS[i], read from the bridge
+# itself. A bridge that is missing or whose MTU is not a number is refused.
+read_bridge_mtus() {
+  local i n f v
+  for i in "${!NETS[@]}"; do
+    n=${NETS[$i]}
+    f="$HPS_SYS_NET/$n/mtu"
+    v=$(cat "$f" 2> /dev/null) || refuse "bridge '$n': its MTU cannot be read ($f); the bridge does not exist on this node"
+    if [[ ! "$v" =~ ^[1-9][0-9]{2,4}$ ]] || ((v < 68 || v > 65535)); then
+      refuse "bridge '$n': its MTU '$v' ($f) is not a number of 68-65535"
+    fi
+    BR_MTUS[i]=$v
+  done
+}
+
 check_args() {
   local n
   [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || refuse "vm name '$VM' does not match ^[a-z0-9][a-z0-9-]{0,31}\$"
@@ -430,6 +457,7 @@ check_args() {
   for n in "${NETS[@]}"; do
     [[ "$n" =~ ^[a-z][a-z0-9_.-]{0,14}$ ]] || refuse "--net '$n' is not a bridge name"
   done
+  read_bridge_mtus
   check_serials
   check_macs
   check_hardware
@@ -467,7 +495,7 @@ check_serials() {
 # render_xml <uuid-or-empty>: the domain XML on stdout, the spec hash inside.
 render_xml() {
   local uuid=$1 n i body hash boot_xml disk_xml="" mac_xml smbios_os="" sysinfo_xml="" ctl_xml="" dev m prefix=vd letters=abcdefgh
-  local tune_xml iotune_xml nic_boot
+  local tune_xml iotune_xml nic_boot hbody
   local POLICY_ATTRS=" error_policy='$DISK_POLICY' rerror_policy='$DISK_POLICY'"
   if [[ "$BOOT" == "network" ]]; then
     boot_xml="    <boot dev='network'/>"
@@ -582,7 +610,8 @@ XML
       cat <<XML
     <interface type='bridge'>$mac_xml
       <source bridge='$n'/>
-      <model type='$m'/>$nic_boot
+      <model type='$m'/>
+      <mtu size='${BR_MTUS[$i]}'/>$nic_boot
     </interface>
 XML
     done
@@ -605,7 +634,10 @@ XML
   # The disk error policy joins the hash only when it is not the default (stop),
   # and its attributes are taken out of the body first, so a definition made
   # before the policy existed keeps its hash (and is not refused as "different").
-  hash=$(printf '%s\n%s\n%s%s' "${body//"$POLICY_ATTRS"/}" "$IMAGE" "${NIC_META:+$NIC_META}" \
+  # The NIC MTU elements are taken out of the hashed body too, for the same reason: a
+  # definition made before they existed is not "different" (see "NIC MTU" in main).
+  hbody=$(sed "/^      <mtu size='[0-9]*'\/>\$/d" <<< "${body//"$POLICY_ATTRS"/}")
+  hash=$(printf '%s\n%s\n%s%s' "$hbody" "$IMAGE" "${NIC_META:+$NIC_META}" \
     "${DISK_POLICY/#stop/}" | sha256sum)
   hash=${hash%% *}
   SPEC_HASH=$hash
@@ -629,6 +661,16 @@ XML
 defined_spec() {
   DEFINED_XML=$(run virsh -c qemu:///system dumpxml "$VM")
   HAVE_SPEC=$(sed -n -E 's/.*<hps:spec>([0-9a-f]+)<\/hps:spec>.*/\1/p' <<< "$DEFINED_XML" | head -n 1)
+}
+
+# wanted_mtus / defined_mtus: the NIC MTUs (one per line, NIC order) this run
+# wants, and those in the defined domain's XML (DEFINED_XML).
+wanted_mtus() {
+  printf '%s\n' "${BR_MTUS[@]}"
+}
+
+defined_mtus() {
+  sed -n -E "s/.*<mtu size='([0-9]+)'\/>.*/\1/p" <<< "$DEFINED_XML"
 }
 
 # report_macs: one "VM <vm> defined mac=<mac>" per NIC (--boot network only),
@@ -671,6 +713,13 @@ main() {
           return 0
         fi
         log "$VM is defined without the disk error policy $DISK_POLICY: redefining it"
+      elif [[ "$(defined_mtus)" != "$(wanted_mtus)" ]]; then
+        if ((REPLACE == 0)); then
+          log "$VM is already defined with this definition, but without the NIC MTUs $(wanted_mtus | paste -sd, -) (made before they existed, or a bridge MTU changed); shut it off and run with --replace to apply them"
+          finish
+          return 0
+        fi
+        log "$VM is defined without the NIC MTUs $(wanted_mtus | paste -sd, -): redefining it"
       else
         log "$VM is already defined with this definition; nothing to do"
         finish

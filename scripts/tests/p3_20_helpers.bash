@@ -21,6 +21,13 @@ p3_20_setup() {
   export HPS_VM_WAIT=3
   export HPS_CGROUP_ROOT="$TEST_DIR/cgroup"
   mkdir -p "$HPS_DEV/md" "$HPS_LIBVIRT_LOGDIR"
+  # vm-define reads each bridge's MTU from $HPS_SYS_NET/<bridge>/mtu (a fake /sys/class/net): the
+  # bridges the tests name are all 1500 until a test sets another with p3_20_bridge.
+  export HPS_SYS_NET="$TEST_DIR/sysnet"
+  local b
+  for b in br-work br-store br-prov br-prov2 br-prov3 br-fab br-fab2 br-none br-mgmt br-db; do
+    p3_20_bridge "$b" 1500
+  done
   DISK="$HPS_DEV/md/vm1-disk0"
   head -c 4096 /dev/zero > "$DISK"
   IMG="$TEST_DIR/images/base.qcow2"
@@ -134,6 +141,12 @@ echo "getent $*" >> "$SHIM_LOG"
 exit 2
 SHIM
   chmod +x "$TEST_DIR"/bin/*
+}
+
+# p3_20_bridge <name> <mtu>: the fake kernel's MTU of a bridge ($HPS_SYS_NET/<name>/mtu).
+p3_20_bridge() {
+  mkdir -p "$HPS_SYS_NET/$1"
+  printf '%s\n' "$2" > "$HPS_SYS_NET/$1/mtu"
 }
 
 # p3_20_define_args: the standard vm-define arguments for vm1.
