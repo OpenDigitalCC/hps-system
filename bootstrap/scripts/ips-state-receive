@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+#
+# ips-state-receive - take one step of the copy of the IPS state sent by the boot server.
+#
+# A ctrl-exec node script of the bootstrap layer of a disk host (plain Debian 13 with only the perl
+# package), run as root by the ctrl-exec agent, declared `input=raw` in bootstrap/allowlist. Only the
+# boot server can start a run. Design: docs/STATE.md.
+#
+# Usage: ips-state-receive begin <generation> <chunks> <stream sha256> <content sha256>
+#        ips-state-receive chunk <generation> <index>      (the chunk, base64, on standard input)
+#        ips-state-receive commit <generation>
+#
+# It runs `hps-state receive --root <state root> <action> <args>`, with standard input passed through for
+# chunk. The state root is STATE_MOUNT of ${HPS_PERSIST:-/hps-persist}/bootstrap.conf (default
+# /var/lib/hps-ips), a NAME=value file that is parsed and never executed, by the rule state-key uses.
+# The script refuses when the state volume is not mounted there, so that a copy never lands on the root
+# filesystem. Its arguments are checked here as well as by the receiver: generation, count and index are
+# digits, the two hashes are 64 hex digits.
+#
+# hps-state is looked for beside this script, then in /usr/local/sbin. hps-state loads
+# HPS/State/Receive.pm from ../lib/perl beside the directory it is in (core Perl modules only; with
+# /usr/local/sbin/hps-state that is /usr/local/lib/perl/HPS/State/Receive.pm).
+#
+# The last line of standard output is the receiver's answer. A refusal made here is one line on standard
+# error and no output.
+# Exit: 0 done, 1 the receiver refused or failed (its line is on standard output), 2 usage, 3 refused here
+# (not mounted, bad configuration).
+#
+# Test hook (nothing else): HPS_TEST_ONLY_STATE_MOUNTED, read only when it is set: 1 says the volume is
+# mounted, anything else says it is not. HPS_PERSIST names the directory of bootstrap.conf.
+
+set -euo pipefail
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+CONF=$PERSIST/bootstrap.conf
+STATE_MOUNT=/var/lib/hps-ips
+
+log() {
+  printf '[ips-state-receive] %s\n' "$*" >&2
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+usage_error() {
+  log "usage: $*"
+  log "usage: ips-state-receive begin <generation> <chunks> <stream sha256> <content sha256> | chunk <generation> <index> | commit <generation>"
+  exit 2
+}
+
+# load_state_mount: STATE_MOUNT from bootstrap.conf when the file is there; the default when it is not.
+load_state_mount() {
+  local line n=0 name val re_q re_p seen=0
+  re_q='^([A-Z][A-Z0-9_]*)="([A-Za-z0-9_./:@%+, -]*)"$'
+  re_p='^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:@%+, -]*)$'
+  [[ -f $CONF ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if [[ $line =~ $re_q ]] || [[ $line =~ $re_p ]]; then
+      name=${BASH_REMATCH[1]}
+      val=${BASH_REMATCH[2]}
+      if [[ $name == STATE_MOUNT ]]; then
+        ((seen == 0)) || refuse "$CONF line $n: STATE_MOUNT is set twice"
+        seen=1
+        STATE_MOUNT=$val
+      fi
+    else
+      refuse "$CONF line $n is not NAME=value with a plain value"
+    fi
+  done < "$CONF"
+  if [[ ! $STATE_MOUNT =~ ^/[A-Za-z0-9_./-]*$ || $STATE_MOUNT == *..* || $STATE_MOUNT == / ]]; then
+    refuse "STATE_MOUNT must be an absolute path other than /: $STATE_MOUNT"
+  fi
+}
+
+state_mounted() {
+  if [[ -n ${HPS_TEST_ONLY_STATE_MOUNTED:-} ]]; then
+    [[ $HPS_TEST_ONLY_STATE_MOUNTED == 1 ]]
+    return
+  fi
+  findmnt -n --mountpoint "$STATE_MOUNT" > /dev/null 2>&1
+}
+
+find_hps_state() {
+  local here c
+  here=$(cd "$(dirname "$0")" && pwd)
+  for c in "$here/hps-state" /usr/local/sbin/hps-state; do
+    if [[ -x $c ]]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+check_args() {
+  local action=$1
+  shift
+  case $action in
+    begin)
+      (($# == 4)) || usage_error "begin takes four arguments"
+      [[ $1 =~ ^[0-9]{1,15}$ ]] || usage_error "the generation is not a whole number"
+      [[ $2 =~ ^[0-9]{1,7}$ && $2 != 0 ]] || usage_error "the chunk count is not a positive whole number"
+      [[ $3 =~ ^[0-9a-f]{64}$ ]] || usage_error "the stream hash is not 64 hex digits"
+      [[ $4 =~ ^[0-9a-f]{64}$ ]] || usage_error "the content hash is not 64 hex digits"
+      ;;
+    chunk)
+      (($# == 2)) || usage_error "chunk takes two arguments"
+      [[ $1 =~ ^[0-9]{1,15}$ ]] || usage_error "the generation is not a whole number"
+      [[ $2 =~ ^[0-9]{1,7}$ ]] || usage_error "the chunk index is not a whole number"
+      ;;
+    commit)
+      (($# == 1)) || usage_error "commit takes one argument"
+      [[ $1 =~ ^[0-9]{1,15}$ ]] || usage_error "the generation is not a whole number"
+      ;;
+    *)
+      usage_error "the action is begin, chunk or commit"
+      ;;
+  esac
+}
+
+main() {
+  local action=${1:-} hps_state
+  (($# >= 1)) || usage_error "an action is needed"
+  shift
+  check_args "$action" "$@"
+  load_state_mount
+  state_mounted || refuse "the state volume is not mounted at $STATE_MOUNT; no copy is taken"
+  [[ -d $STATE_MOUNT ]] || refuse "$STATE_MOUNT is not a directory"
+  if ! hps_state=$(find_hps_state); then
+    log "failed: hps-state is not beside this script or in /usr/local/sbin"
+    exit 1
+  fi
+  exec "$hps_state" receive --root "$STATE_MOUNT" "$action" "$@"
+}
+
+main "$@"

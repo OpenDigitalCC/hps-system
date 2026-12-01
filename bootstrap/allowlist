@@ -1,0 +1,8 @@
+# The allowlist of the bootstrap layer of a disk host: the scripts its ctrl-exec agent may run for the
+# boot server, and nothing else. The format is that of node-manager/bundle/allowlist, one per line:
+#   name [key=value ...]     key=value is a scripts.conf option (profile, input)
+# name is a file under bootstrap/scripts/. ips-state-receive takes one chunk of the copy of the IPS
+# state as raw input; ips-state-status takes none and changes nothing (docs/STATE.md).
+# This list is not wired into any image yet: the bootstrap image comes with a later step.
+ips-state-receive profile=bootstrap input=raw
+ips-state-status profile=bootstrap

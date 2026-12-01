@@ -543,7 +543,8 @@ sub status ($root) {
     my %s = (live => live_generation($root), current => undef, previous => undef, incoming => []);
     my $cur = _current($root);
     if ($cur) {
-        $s{current} = { generation => $cur->{generation}, received => _meta_time($cur->{meta}) };
+        $s{current} = { generation => $cur->{generation}, received => _meta_time($cur->{meta}),
+            content_sha256 => $cur->{meta}{content_sha256} };
         my ($prev) = grep { $_ < $cur->{generation} } _gens($root);
         if (defined $prev) {
             $s{previous} = { generation => $prev, received => _meta_time(_kv(_slurp("$root/replica/gen-$prev.meta"))) };

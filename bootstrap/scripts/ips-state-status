@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+#
+# ips-state-status - what this bootstrap layer holds of the copy of the IPS state, and whether the
+# state volume is mounted. Changes nothing.
+#
+# A ctrl-exec node script of the bootstrap layer (plain Debian 13 with only the perl package), run as
+# root by the ctrl-exec agent; the boot server asks it before it sends a copy (docs/STATE.md).
+#
+# Usage: ips-state-status [--json]
+#
+# Text: a first line "state volume: mounted at <root>" or "state volume: not mounted at <root>", then the
+# receiver's status (live, replica current and before, incoming leftovers) when it is mounted.
+# --json: the receiver's status object (live, current {generation, received, content_sha256}, previous,
+# incoming) with two more members, "mounted" (true or false) and "state_root"; when the volume is not
+# mounted the object holds only those two.
+# The state root and the way hps-state is found are those of ips-state-receive.
+# Exit: 0 answered (also when the volume is not mounted: that is the answer), 1 failed, 2 usage,
+# 3 refused (bad configuration).
+#
+# Test hook (nothing else): HPS_TEST_ONLY_STATE_MOUNTED, as in ips-state-receive.
+
+set -euo pipefail
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+CONF=$PERSIST/bootstrap.conf
+STATE_MOUNT=/var/lib/hps-ips
+
+log() {
+  printf '[ips-state-status] %s\n' "$*" >&2
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+usage_error() {
+  log "usage: $*"
+  log "usage: ips-state-status [--json]"
+  exit 2
+}
+
+load_state_mount() {
+  local line n=0 name val re_q re_p seen=0
+  re_q='^([A-Z][A-Z0-9_]*)="([A-Za-z0-9_./:@%+, -]*)"$'
+  re_p='^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:@%+, -]*)$'
+  [[ -f $CONF ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if [[ $line =~ $re_q ]] || [[ $line =~ $re_p ]]; then
+      name=${BASH_REMATCH[1]}
+      val=${BASH_REMATCH[2]}
+      if [[ $name == STATE_MOUNT ]]; then
+        ((seen == 0)) || refuse "$CONF line $n: STATE_MOUNT is set twice"
+        seen=1
+        STATE_MOUNT=$val
+      fi
+    else
+      refuse "$CONF line $n is not NAME=value with a plain value"
+    fi
+  done < "$CONF"
+  if [[ ! $STATE_MOUNT =~ ^/[A-Za-z0-9_./-]*$ || $STATE_MOUNT == *..* || $STATE_MOUNT == / ]]; then
+    refuse "STATE_MOUNT must be an absolute path other than /: $STATE_MOUNT"
+  fi
+}
+
+state_mounted() {
+  if [[ -n ${HPS_TEST_ONLY_STATE_MOUNTED:-} ]]; then
+    [[ $HPS_TEST_ONLY_STATE_MOUNTED == 1 ]]
+    return
+  fi
+  findmnt -n --mountpoint "$STATE_MOUNT" > /dev/null 2>&1
+}
+
+find_hps_state() {
+  local here c
+  here=$(cd "$(dirname "$0")" && pwd)
+  for c in "$here/hps-state" /usr/local/sbin/hps-state; do
+    if [[ -x $c ]]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# add_members <state root> <mounted: true|false>: the receiver's JSON on standard input with the two members added.
+add_members() {
+  perl -MJSON::PP -e '
+    local $/;
+    my $in = <STDIN>;
+    my $d = (defined $in && length $in) ? decode_json($in) : {};
+    $d->{mounted} = $ARGV[1] eq "true" ? JSON::PP::true : JSON::PP::false;
+    $d->{state_root} = $ARGV[0];
+    print JSON::PP->new->canonical->pretty->encode($d);
+  ' "$1" "$2"
+}
+
+main() {
+  local json=0 hps_state
+  while (($# > 0)); do
+    case $1 in
+      --json) json=1 ;;
+      *) usage_error "unknown argument: $1" ;;
+    esac
+    shift
+  done
+  load_state_mount
+  if ! state_mounted || [[ ! -d $STATE_MOUNT ]]; then
+    if ((json)); then
+      add_members "$STATE_MOUNT" false < /dev/null
+    else
+      printf 'state volume: not mounted at %s\n' "$STATE_MOUNT"
+    fi
+    exit 0
+  fi
+  if ! hps_state=$(find_hps_state); then
+    log "failed: hps-state is not beside this script or in /usr/local/sbin"
+    exit 1
+  fi
+  if ((json)); then
+    "$hps_state" status --root "$STATE_MOUNT" --json | add_members "$STATE_MOUNT" true
+  else
+    printf 'state volume: mounted at %s\n' "$STATE_MOUNT"
+    "$hps_state" status --root "$STATE_MOUNT"
+  fi
+}
+
+main "$@"
