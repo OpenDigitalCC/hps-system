@@ -1,0 +1,110 @@
+#!/usr/bin/env bats
+#
+# Batch 3b options through the operator API's own argument filter (ips-admin/ips-admin-exec, reached through the
+# ips-admin wrapper and the auth hook the way test_p3_387 does): a value with a "/" is refused there unless it is an
+# IPv4 CIDR (or --image of hps-node), so a package set is named NAME:VERSION through the API and packages/NAME/VERSION
+# is refused there (it works only when the tool is run directly). Every value form of the options batch 3b added to
+# hps-onboard and hps-node must pass the filter: a form that does not is a tool nobody can reach.
+bats_require_minimum_version 1.5.0
+
+FULL="hpsop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+TENT="hpsop_cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+hash_of() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+
+setup() {
+  TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p3-406.XXXXXX")"
+  export TEST_DIR
+  ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  export ROOT
+  W="$ROOT/ips-admin"
+  mkdir -p "$TEST_DIR/sys/bin" "$TEST_DIR/bin" "$TEST_DIR/conf" "$TEST_DIR/launch"
+  export HPS_BASE="$TEST_DIR"
+  printf 'HPS_SYSTEM_BASE=%s\nHPS_CONFIG_BASE=%s/config\n' "$TEST_DIR/sys" "$TEST_DIR" > "$TEST_DIR/hps.conf"
+  for t in hps-tenant hps-node hps-onboard; do
+    cat > "$TEST_DIR/sys/bin/$t" <<'EOT'
+#!/bin/bash
+echo "tool=${0##*/} args=$*"
+EOT
+    chmod +x "$TEST_DIR/sys/bin/$t"
+  done
+  cat > "$TEST_DIR/bin/logger" <<'EOT'
+#!/bin/bash
+echo "$*" >> "$TEST_DIR/syslog"
+EOT
+  chmod +x "$TEST_DIR/bin/logger"
+  export PATH="$TEST_DIR/bin:$PATH"
+
+  HOOK="$TEST_DIR/conf/auth-hook-hps"
+  export HOOK
+  cp "$ROOT/scripts/ctrl-exec-auth-hook.sh" "$HOOK"
+  chmod 0755 "$HOOK"
+  printf 'ips_agent = ips.lab.hps\nscripts = hps-tenant hps-tenant-define hps-tenant-admin hps-onboard hps-node hps-workload\n' > "$TEST_DIR/conf/hps-operator.conf"
+  {
+    printf 'alice %s\n' "$(hash_of "$FULL")"
+    printf 'tina %s acme\n' "$(hash_of "$TENT")"
+  } > "$TEST_DIR/conf/hps-operators"
+  # shellcheck disable=SC2016  # the launcher runs $HOOK itself
+  printf '#!/bin/bash\n"$HOOK"\nrc=$?\nexit "$rc"\n' > "$TEST_DIR/launch/ctrl-exec-api"
+  chmod +x "$TEST_DIR/launch/ctrl-exec-api"
+  API="$TEST_DIR/launch/ctrl-exec-api"
+  unset ENVEXEC_PEER_UID ENVEXEC_TOKEN ENVEXEC_ARGS_JSON ENVEXEC_USERNAME ENVEXEC_CALLER ENVEXEC_LISTENER
+}
+
+teardown() {
+  rm -rf "$TEST_DIR"
+}
+
+treq() {
+  env -u ENVEXEC_ARGS_JSON ENVEXEC_CALLER=api ENVEXEC_LISTENER=tls ENVEXEC_ACTION=run ENVEXEC_SCRIPT="$2" \
+    ENVEXEC_HOSTS=ips.lab.hps ENVEXEC_SOURCE_IP=10.99.1.50 ENVEXEC_TOKEN="$1" ENVEXEC_USERNAME=erin ENVEXEC_ARGS_JSON="$3" "$API"
+}
+
+@test "hps-node carry-in --package NAME:VERSION passes the filter; the path form is refused there" {
+  run "$W/hps-node" carry-in cnh-001 --package debian-bsl:13.7 --dry-run
+  [ "$status" -eq 0 ] || { echo "refused: $output"; false; }
+  [[ "$output" == *"tool=hps-node args=carry-in cnh-001 --package debian-bsl:13.7 --dry-run"* ]]
+  run "$W/hps-node" carry-in cnh-001 --package debian-bsl:13.7 --package other-set:2~x.1 --no-restart
+  [ "$status" -eq 2 ]    # '~' is not a token character: a version with a tilde is not nameable here (sets hold clean names)
+  run "$W/hps-node" carry-in cnh-001 --package packages/debian-bsl/13.7 --dry-run
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"a '/' is accepted only in an IPv4 CIDR"* ]]
+  [[ "$output" != *"tool="* ]]
+}
+
+@test "the other hps-node carry-in options pass the filter" {
+  run "$W/hps-node" carry-in cnh-001 --no-restart --no-ctrl-exec --wait 300 --json
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run "$W/hps-node" carry-in cnh-001 --image docker.io/library/ips-hps:latest --iface enp2s0 --address 10.15.0.1/24
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "hps-onboard add and pair-open: every value form passes the filter" {
+  run "$W/hps-onboard" add 52:54:00:aa:bb:cc --type BSL --hostname bsl-001 --ip 10.99.1.40 --json
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"tool=hps-onboard args=add 52:54:00:aa:bb:cc --type BSL --hostname bsl-001 --ip 10.99.1.40 --json"* ]]
+  run "$W/hps-onboard" add 525400aabbcc --type BSL --hostname bsl-001 --ip 10.99.1.40
+  [ "$status" -eq 0 ]
+  run "$W/hps-onboard" pair-open bsl-001 --seconds 300
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"args=pair-open bsl-001 --seconds 300"* ]]
+  run "$W/hps-onboard" pair-open 52:54:00:aa:bb:cc --seconds=600
+  [ "$status" -eq 0 ]
+  run "$W/hps-onboard" pair-open bsl-001
+  [ "$status" -eq 0 ]
+  run "$W/hps-onboard" show bsl-001 --json
+  [ "$status" -eq 0 ]
+}
+
+@test "the auth hook lets a full operator run these and the tenant credential none" {
+  run treq "$FULL" hps-node '["carry-in","cnh-001","--package","debian-bsl:13.7","--dry-run"]'
+  [ "$status" -eq 0 ]
+  run treq "$FULL" hps-onboard '["add","52:54:00:aa:bb:cc","--type","BSL","--hostname","bsl-001","--ip","10.99.1.40"]'
+  [ "$status" -eq 0 ]
+  run treq "$FULL" hps-onboard '["pair-open","bsl-001","--seconds","300"]'
+  [ "$status" -eq 0 ]
+  run treq "$TENT" hps-onboard '["pair-open","bsl-001"]'
+  [ "$status" -eq 3 ]
+  run treq "$TENT" hps-node '["carry-in","cnh-001","--package","debian-bsl:13.7"]'
+  [ "$status" -eq 3 ]
+}

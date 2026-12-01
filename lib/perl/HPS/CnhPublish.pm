@@ -34,7 +34,7 @@ package HPS::CnhPublish;
 # takes it as it is and leaves every file on the CNH it does not list (hps-node carry-in,
 # docs/CONTAINER-HOST.md "Carrying new code to an inner boot server").
 #
-# A package set (--package packages/<name>/<version>, a directory) is carried as the files its manifest.json
+# A package set (--package NAME:VERSION or packages/<name>/<version>, a directory) is carried as the files its manifest.json
 # records, then manifest.json itself (listed last, as for a starter set): a plain directory of .deb files that
 # index_dir (hps-cnh-publish --index) described. The manifest is the record the starter package repositories
 # use (a `files` map of name => {size, sha256}, read with HPS::Starter's check_files), schema hps-pkgset/1.
@@ -187,9 +187,26 @@ sub _set_rel ($rel) {
     return ($1, $2);
 }
 
+# package_arg($arg): the packages/NAME/VERSION path of a package set argument. A set is given as that path (direct use) or as
+# NAME:VERSION (debian-bsl:13.7), the form the operator API takes: its argument filter allows no "/" except in an IPv4 CIDR.
+# Both are held to the one pattern of _set_rel for NAME and VERSION; a NAME:VERSION that does not match it is a usage error. Any other
+# argument (a plain file under packages/) is returned as it is.
+sub package_arg ($arg) {
+    return $arg unless defined $arg;
+    if ($arg =~ /\A([^:\/]*):([^:\/]*)\z/) {
+        my $rel = "packages/$1/$2";
+        _fail('usage', "package set '" . ($arg =~ s/[^A-Za-z0-9._+:-]/?/gr) . "' must be NAME:VERSION (NAME a-z 0-9 -, VERSION 0-9 A-Z a-z . _ + -) or packages/NAME/VERSION")
+            unless _set_rel($rel);
+        return $rel;
+    }
+    _fail('usage', "package '" . ($arg =~ s/[^A-Za-z0-9._+:\/-]/?/gr) . "' has a ':' that is not NAME:VERSION") if $arg =~ /:/;
+    return $arg;
+}
+
 # package_entries($rel): the manifest entries of one --package argument: a file under packages/ is one
 # entry (package_entry); a directory packages/<name>/<version> is a package set (set_entries).
 sub package_entries ($self, $rel) {
+    $rel = package_arg($rel);
     return $self->set_entries($rel) if defined $rel && _check_rel($rel) && -d "$self->{resources}/$rel" && !-l "$self->{resources}/$rel";
     return $self->package_entry($rel);
 }
@@ -235,10 +252,10 @@ sub _set_file_name_ok ($n) {
 sub index_dir ($self, $arg) {
     _fail('usage', 'a package set directory is required') unless defined $arg && length $arg;
     my $res = $self->{resources};
-    (my $rel = $arg) =~ s{\A\Q$res\E/}{};
+    (my $rel = package_arg($arg)) =~ s{\A\Q$res\E/}{};
     $rel =~ s{/\z}{};
     my ($name, $ver) = _set_rel($rel);
-    _fail('usage', "'$arg' must be <resources>/packages/<name>/<version> (or packages/<name>/<version>)") unless defined $name;
+    _fail('usage', "'$arg' must be NAME:VERSION, packages/<name>/<version> or <resources>/packages/<name>/<version>") unless defined $name;
     my $dir = "$res/$rel";
     _fail('notfound', "package set directory $rel not found under $res") unless -d $dir && !-l $dir;
     opendir(my $dh, $dir) or _fail('failed', "$dir: $!");
@@ -434,7 +451,7 @@ sub ctrl_exec_entry ($self) {
 # (set is its path).
 sub _package_files ($self, @rel) {
     my (%seen, @out);
-    for my $r (@rel) {
+    for my $r (map { package_arg($_) } @rel) {
         _fail('usage', "package $r given twice") if $seen{$r}++;
         push @out, { set => $r, entries => [ $self->package_entries($r) ] };
     }

@@ -21,8 +21,8 @@ Usage:
   hps-cnh-publish --source-only [--resources DIR] [--system DIR]
   hps-cnh-publish --prune [--keep N] [--days D] [--dry-run] [--resources DIR]
   (a publish also takes --no-prune, --keep N and --days D)
-  hps-cnh-publish --code-only [--with-ctrl-exec] [--package packages/NAME/VERSION ...] [--resources DIR] [--system DIR]
-  hps-cnh-publish --index packages/NAME/VERSION [--resources DIR]
+  hps-cnh-publish --code-only [--with-ctrl-exec] [--package NAME:VERSION ...] [--resources DIR] [--system DIR]
+  hps-cnh-publish --index NAME:VERSION [--resources DIR]
 Writes into <resources>/packages/cnh/ (served as http://<ips>/packages/cnh/):
   hps-system-<sha16>.tar.gz   the hps-system tree (default /srv/hps-system)
   manifest-<sha256>.json      the files a CNH copies into /var/lib/hps-ips:
@@ -74,7 +74,8 @@ recorded anywhere on this IPS, so the age rule (D days) is the only guard for on
 this prune and one line, `prune: removed <n> manifests and <n> trees, <bytes> bytes freed (...)` or
 `prune: nothing due (...)`, before the MANIFEST line; --no-prune skips it, and a failure of it is logged
 at warning and never fails the publish. An event line is logged when something was removed.
---package packages/NAME/VERSION (a directory, with --code-only or in a full publish) carries a package set: the
+--package NAME:VERSION (for example debian-bsl:13.7; also packages/NAME/VERSION, the directory) carries a package set, with --code-only or in a full publish.
+NAME:VERSION is the form the operator API accepts, which allows no "/" in an argument. It carries a package set: the
 files its manifest.json records, each verified against it first, then manifest.json. A set is a plain directory
 <resources>/packages/NAME/VERSION of .deb files; --index describes one: it renames an encoded epoch (%3a) and a tilde in a file name to
 _ (apt cannot install a local file with %3a, cnh-ips-bootstrap carries no tilde; apt reads the version from inside the package), prints each rename, then writes manifest.json (schema hps-pkgset/1, name, version, and for each

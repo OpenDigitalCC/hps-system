@@ -35,6 +35,14 @@ capabilities and removals are called out explicitly.
   `scripts/tests/test_p3_404_agent_setup.bats`. The boot server writes the kit at every start (`test_p3_405_bootstrap_kit_start.bats`);
   `--index` renames a tilde in a file name to `_` as it does `%3a`.
 
+## A package set is named NAME:VERSION through the operator API (2026-12-01)
+
+- **Fixed** `hps-node carry-in --package packages/NAME/VERSION` could not be run through the operator API: its argument filter allows a `/` only in
+  an IPv4 CIDR. `--package` (of `hps-node carry-in` and `hps-cnh-publish`) and `hps-cnh-publish --index` now also take `NAME:VERSION`
+  (`debian-bsl:13.7`), meaning `packages/NAME/VERSION`, held to the same pattern; the path form still works for direct use. The filter is
+  unchanged. Test: `scripts/tests/test_p3_406_operator_api_batch3b_args.bats` sends the new options through the real filter and the auth hook
+  (`hps-node carry-in`, `hps-onboard add`, `pair-open`).
+
 ## A tenant reads its console and the image list (2026-12-01)
 
 - **Added** `hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]`: the serial console text of the tenant's own

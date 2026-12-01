@@ -28,7 +28,7 @@ Usage:
   hps-node bundle-refresh <host> [--wait SECONDS] [--json]
   hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]
   hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS]
-                           [--package packages/NAME/VERSION ...] [--image REF --iface NAME [--address A.B.C.D/N]]
+                           [--package NAME:VERSION ...] [--image REF --iface NAME [--address A.B.C.D/N]]
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
 hps-storage <host> down, then the node script node-poweroff (the node stops
 guests and mirrors and exports its pools), then waits for the BMC to report
@@ -131,7 +131,7 @@ line names the version carried (read from the tarball) and the version the conta
 restart (cnh-ips-show asks `ctrl-exec-dispatcher --version` of it; ctrl_exec=unchecked when the CNH image has
 no cnh-ips-show that asks, unreadable when the reply is not a version). Only a version read after the
 restart is ever reported as running. --no-ctrl-exec leaves the ctrl-exec tarball out (the manifest holds
-the tree alone). --package packages/NAME/VERSION (repeatable) also carries a package set, a directory of
+the tree alone). --package NAME:VERSION (repeatable; debian-bsl:13.7 means packages/debian-bsl/13.7, the form the operator API takes, which allows no "/" in an argument; the path form works too when run directly) also carries a package set, a directory of
 files with a manifest.json (hps-cnh-publish --index): its files, each verified against the manifest here, are fetched
 under srv/hps-resources/packages/NAME/VERSION/ and nothing else is done with them; --dry-run lists each set's files and
 bytes, and the CARRY-IN ok line then ends with package_sets=<n> package_files=<n>. Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.

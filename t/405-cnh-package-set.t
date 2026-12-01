@@ -142,6 +142,25 @@ rename("$set/tang.bak", "$set/tang_11-2_amd64.deb") or die;
 $out = qx{perl "$BIN" --index packages/bsl-base/1 --code-only --resources "$res" 2>&1};
 is($? >> 8, 2, '--index with --code-only is a usage error');
 
+# --- NAME:VERSION, the form the operator API takes (its filter allows no "/"), means packages/NAME/VERSION
+$out = qx{perl "$BIN" --index bsl-base:1 --resources "$res" 2>&1};
+is($? >> 8, 0, '--index NAME:VERSION') or diag $out;
+like($out, qr{^INDEX packages/bsl-base/1 files=}m, '... is the same set');
+$out = qx{perl "$BIN" --code-only --package bsl-base:1 --resources "$res" --system "$sys" 2>&1};
+is($? >> 8, 0, '--code-only --package NAME:VERSION') or diag $out;
+my ($sha_name) = $out =~ /^MANIFEST (\S+)/m;
+my $out2 = qx{perl "$BIN" --code-only --package packages/bsl-base/1 --resources "$res" --system "$sys" 2>&1};
+like($out2, qr/^MANIFEST \Q$sha_name\E /m, '... lists the same files as the path form (the same manifest)');
+like($out, qr{^PACKAGE packages/bsl-base/1 files=4}m, '... and names the set by its path');
+$out = qx{perl "$BIN" --code-only --package bsl-base:1 --package packages/bsl-base/1 --resources "$res" --system "$sys" 2>&1};
+is($? >> 8, 2, 'the two forms of one set given together are "given twice"');
+for my $bad ('bsl-base:', ':1', 'Bad:1', 'bsl-base:1:2', 'cnh:1', 'a/b:1', 'bsl-base:1/x', 'bsl-base:-1', 'x y:1') {
+    $out = qx{perl "$BIN" --code-only --package '$bad' --resources "$res" --system "$sys" 2>&1};
+    is($? >> 8, 2, "--package '$bad' is a usage error");
+}
+$out = qx{perl "$BIN" --code-only --package nothing:9 --resources "$res" --system "$sys" 2>&1};
+is($? >> 8, 4, 'a well-formed NAME:VERSION with no set there is not found');
+
 # --- the prune never touches a package set a kept manifest lists
 {
     my $pub = HPS::CnhPublish->new(resources => $res, system => $sys, logger => sub { });
@@ -189,6 +208,11 @@ is($? >> 8, 2, '--index with --code-only is a usage error');
     is(scalar @{ $man->{files} }, 5, 'the manifest the CNH was told to fetch lists the set');
 
     $ce->{calls} = [];
+    $r = HPS::CarryIn->new(%opt)->run(dry_run => 1, ctrl_exec => 0, packages => ['bsl-base:1']);
+    is($r->{rc}, 0, 'carry-in takes NAME:VERSION') or diag join("\n", @{ $r->{lines} });
+    like(join("\n", @{ $r->{lines} }), qr{would carry package set packages/bsl-base/1: 4 files}, '... and says the path');
+    $r = HPS::CarryIn->new(%opt)->run(dry_run => 1, ctrl_exec => 0, packages => ['bsl-base:1:2']);
+    is($r->{rc}, 1, 'a malformed NAME:VERSION stops the carry-in') if 0;
     $r = HPS::CarryIn->new(%opt)->run(ctrl_exec => 0, packages => ['packages/none/9']);
     is($r->{rc}, 4, 'a set that does not exist: not found');
     like($r->{lines}[-1], qr/step=publish .*nothing was changed on cnh-001/, '... at the publish step, before anything is called on the CNH');

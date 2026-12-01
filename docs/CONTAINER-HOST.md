@@ -493,7 +493,7 @@ carry all 64.
 
 A package set is a directory `<resources>/packages/<name>/<version>/` of `.deb` files with a `manifest.json`
 (schema `hps-pkgset/1`: `files` maps each name to its `size` and `sha256`, the shape the starter package
-repositories use, so `HPS::Starter`'s `check_files` verifies it). `hps-cnh-publish --index packages/NAME/VERSION`
+repositories use, so `HPS::Starter`'s `check_files` verifies it). `hps-cnh-publish --index NAME:VERSION` (or `packages/NAME/VERSION`)
 writes the manifest for a plain directory: it renames an encoded epoch (`%3a`, as `apt-get --download-only` names it;
 apt cannot install a local file named so) and a tilde (`3.83-2~deb13u1`; apt reads the version from inside the package) to `_`, prints each
 rename, then records names, sizes and hashes and nothing else. Two files that would get one name refuse the whole index, and any other character
@@ -501,14 +501,21 @@ outside `a-z A-Z 0-9 _ . + -` is refused with the reason: `cnh-ips-bootstrap` ta
 container hosts that receive a set run an older image whose copy of it cannot change (a test,
 `test_p3_403_cnh_package_set_bootstrap.bats`, runs the script in the repository unchanged against a set).
 
-`hps-cnh-publish --code-only --package packages/NAME/VERSION` (repeatable) lists the tarball, the ctrl-exec tarball
+`hps-cnh-publish --code-only --package NAME:VERSION` (repeatable) lists the tarball, the ctrl-exec tarball
 when asked, and the set's files, each verified against its `manifest.json` first, then `manifest.json` last, as for a
-starter set. `hps-node carry-in <cnh> --package packages/NAME/VERSION` passes it through: `--dry-run` lists each set's
+starter set. `hps-node carry-in <cnh> --package NAME:VERSION` passes it through: `--dry-run` lists each set's
 files and bytes (`would carry package set ...`) and the `CARRY-IN dry-run` line ends with `package_sets=<n> package_files=<n>
 package_bytes=<n>`; a real run prints a `CARRY-IN package` line per set and ends `CARRY-IN ok ... package_sets=<n> package_files=<n>`.
 The files land under `srv/hps-resources/packages/NAME/VERSION/` on the CNH and nothing else is done with them. The prune
 (`--prune`, and the one at the end of a publish) removes only manifests and trees in `packages/cnh/`: a package set is never
 a candidate, whatever manifests are kept or removed.
+
+A package set is named `NAME:VERSION` (for example `debian-bsl:13.7`) wherever an option takes one: the operator API's argument filter
+allows a `/` in an argument only in an IPv4 CIDR (and in `hps-node carry-in --image`), so `lab-op hps-node carry-in cnh-001 --package
+debian-bsl:13.7 --dry-run` is the form to use through it, and `--package packages/debian-bsl/13.7` is refused there. The path form works
+when the tool is run directly. Both are held to the same pattern: NAME is `a-z`, digits and `-`, VERSION is `0-9 A-Z a-z . _ + -`; anything
+else, a `:` that is not `NAME:VERSION`, or the name `cnh`, is a usage error (exit 2). `test_p3_406` sends the arguments of every option batch 3b
+added through the real filter.
 
 ### An existing CNH
 
