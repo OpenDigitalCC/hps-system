@@ -402,7 +402,10 @@ EOT
   run grep -qE 'isStorage|isCompute|check_zpool_io|check_vms' "$MOD"
   [ "$status" -ne 0 ]
   grep -qF 'role_is SCH && plugs="$plugs check_zpool check_zpool_io"' "$ROOT/node-manager/bundle/role"
-  grep -qF 'role_is TCH && plugs="$plugs check_vms"' "$ROOT/node-manager/bundle/role"
+  # a host that runs guests: a compute host, or a base (role_runs_guests)
+  grep -qF 'role_runs_guests && plugs="$plugs check_vms"' "$ROOT/node-manager/bundle/role"
+  grep -qF 'role_runs_guests() {' "$ROOT/node-manager/bundle/role"
+  grep -qxF '  role_is TCH || role_is BASE' "$ROOT/node-manager/bundle/role"
 }
 
 @test "wiring: the plugins are installed from node-manager with a tool PATH" {
