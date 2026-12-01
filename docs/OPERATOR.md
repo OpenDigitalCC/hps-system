@@ -469,7 +469,9 @@ pool). `start` and `stop` of a suspended VM refuse and point to `resume`;
 ### Draining a host before a reboot
 
 `hps-workload drain <host> [--dry-run]` marks a compute host not placeable and
-stops or suspends its running guests by class; `hps-workload undrain
+stops or suspends its running guests by class (on a host with no storage pool
+a guest that cannot be suspended is stopped, moved to another host the placement
+chooses and started there; `--dry-run` shows where each would go, and `undrain` does not bring it back); `hps-workload undrain
 <host>` brings back exactly those and clears the mark. Both pass the
 `ips-admin` gate as they are (the host is a plain token), so `hps-op --cred
 FILE hps-workload drain sch-001 --dry-run` works. Exit 0 drained, 5 guests

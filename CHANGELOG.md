@@ -12,6 +12,30 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Drain on a host with no pool; label rulings of 1 December (2026-12-01)
+
+- **Changed** `hps-workload drain` on a compute host with no storage pool: a running guest of class 1 to 3 cannot be suspended there (suspend
+  saves its memory to the host's pool), so its workload is now stopped cleanly (never forced), moved with `hps-workload move` (the host is
+  chosen by `HPS::Placement`: the tenant's allocation, `needs`, `apart_from`, never the draining host or another draining host) and started on
+  the new host, action `move`. The workload is the unit and the run lock is taken once for the three steps. A workload that cannot be moved is
+  left where it is (running when never stopped, stopped when the move failed); one that moved and did not start is `moved-stopped` with
+  `moved_to`; each is `guests-left`, exit 5. A node or infrastructure guest and a host with a pool are as before. `--dry-run` shows `move` with
+  the host it would go to or why it cannot. Before this, drain marked the host and each such guest was attempted and refused for want of a pool,
+  so nothing was handled and the exit was 5. `undrain` does not bring a moved workload back: it drops the entry and says where it runs. Test: `t/386-workload-drain-move.t`.
+- **Fixed** `hps-workload move` left the workload's entries in the old host's drain record, so `undrain` acted on a guest that was no longer
+  there. `move` now takes them out (the mark and the other entries stay), and `undrain` skips an entry whose workload is no longer on the host,
+  saying where it is.
+- **Changed** an allocation label that is a bare name covers every value: an allocation that lists `gpu` permits the need `gpu` and every
+  `gpu=<value>`; one that lists `gpu=<value>` permits exactly that and no longer the bare name (it used to permit the bare name). How a need
+  is matched against a host's labels is unchanged.
+- **Changed** the audit names the GPU model: for each display-class PCI device of an NVIDIA or AMD/ATI vendor it gives `gpu=<model>`
+  (for example `gpu=nvidia-a100-pcie-40gb`), once for each model, and no longer the bare `gpu`; a need of `gpu` is still met by any of them.
+  `AUDIT_RULES` may return a list. A host audited before keeps `gpu` in `labels_audit` until its next audit or until `bin/hps-audit-labels <mac>`
+  is run for it.
+- **Changed** `hps-onboard label-add`, `label-remove` and `labels` take a MAC or a registry host name, resolved as `hps-node` resolves a host; an
+  unknown name, or one that more than one host has, is refused. A value that is not a MAC used to be a usage error and is now a host name (not found).
+  Tests: `t/370-labels.t`, `t/372-placement-needs.t`, `scripts/tests/test_p3_371_labels_wrapper.bats`.
+
 ## The self-check says whether the executor is in use (2026-11-30)
 
 - **Added** `hps-ips-check` has a line `ctrl-exec executor`: not in this image; in use, with the capabilities and groups the check itself ran

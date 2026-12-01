@@ -29,6 +29,14 @@ package HPS::Workload::Move;
 # --to <the old host> to put it back (exports for the old host's initiator, definition and record as they were).
 #
 # The workload's own lock (HPS::Workload::_workload_lock) and the define lock are held from the first read to the last write.
+# A caller that holds the workload's lock passes it (lock => handle) and it is not taken again (drain, which stops, moves and
+# starts a workload under one hold).
+#
+# After a move the workload's entries are taken out of the old host's drain record (HPS::Workload::Drain::forget_workload), so
+# undrain does not act on a guest that is no longer there; the mark and the other entries stay.
+#
+# assume_stopped (with dry_run, drain's use): a VM recorded as running counts as stopped, so that the host the workload would go
+# to, or the reason it cannot be moved, can be read before anything is stopped. It changes nothing and is not for a real move.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -42,6 +50,7 @@ use HPS::Capacity ();
 use HPS::Placement ();
 use HPS::Workload ();
 use HPS::Workload::Tenant ();
+use HPS::Workload::Drain ();
 
 my $HOST_RE = qr/\A[A-Za-z0-9][A-Za-z0-9_.:-]*\z/;
 my $FENCED = 'A host that does not answer is the fenced case (the guests of a dead host), which this verb does not handle';
@@ -111,6 +120,7 @@ sub _move ($wl, $name, %a) {
         my $rv = $rvm{ $vm->{name} };
         _refuse("VM $vm->{name} of workload '$name' has no entry in its record") unless ref $rv eq 'HASH';
         my $s = $rv->{state} // 'unknown';
+        $s = 'stopped' if $a{assume_stopped} && $a{dry_run} && $s eq 'running';
         _refuse("VM $vm->{name} is suspended (its memory is saved in " . ($rv->{state_file} // 'a state file on its compute host')
             . '); resume it and stop it, or destroy the workload: a move needs every VM stopped') if $s eq 'suspended';
         _refuse("VM $vm->{name} is recorded as $s, not stopped; stop it first (hps-workload stop $name)") unless $s eq 'stopped';
@@ -336,6 +346,14 @@ sub _move ($wl, $name, %a) {
         });
     });
     $out->{moved} = 1;
+    unless ($back) {
+        my $gone = eval { HPS::Workload::Drain::forget_workload($wl, $from_mac, $name) };
+        if ($@) { $wl->_log('warning', "move $name: the drain record of $from_label could not be updated: " . _msg($@)) }
+        elsif ($gone) {
+            push @{ $out->{notes} }, "removed $gone entr" . ($gone == 1 ? 'y' : 'ies') . " of $name from the drain record of $from_label (the host stays marked)";
+            $wl->_log('info', "move $name: removed $gone entr" . ($gone == 1 ? 'y' : 'ies') . " of the workload from the drain record of $from_label");
+        }
+    }
     push @{ $out->{notes} }, "start it with: hps-workload start $name (it re-defines the guest on $to_label, with its recorded MACs)";
     $wl->_event('notice', $name, 'done', $back
         ? "move $name ok: put back on $to_label after a move to another host did not finish, by $wl->{by}"

@@ -915,7 +915,10 @@ needs `--to`.
    rewritten and the mark is removed.
 7. One event: `move <name> ok: moved from <old> to <new> by <user>`.
 
-The define lock is held from the first read to the last write.
+The define lock is held from the first read to the last write. After a successful move the workload's entries are taken out of
+the old host's drain record (`drain` and `undrain` of that host), leaving the mark and the other entries, so that `undrain` does
+not act on a guest that is no longer there; the move says how many it removed. `drain` itself moves a workload this way when its host has no pool
+("Drain and undrain").
 
 **One operation at a time on a workload.** Every verb that changes a workload's running state or its node-side objects (`create`, `start`,
 `stop`, `restart`, `suspend`, `resume`, `resume-paused`, `grow-disk`, `destroy`, `move`, and what `drain`, `undrain`, `autostart` and the boot
@@ -944,9 +947,9 @@ VM's `priority`, which orders start and stop inside one workload.
 
 | Class | Meaning | `drain` does |
 | --- | --- | --- |
-| 1 | Core: IPS, DNS, syslog, dispatcher, edge firewalls | suspends it (live migration is not built) |
-| 2 | Customer-facing services | suspends it (live migration is not built) |
-| 3 | Ordinary workloads (default) | suspends it |
+| 1 | Core: IPS, DNS, syslog, dispatcher, edge firewalls | suspends it (live migration is not built); on a host with no storage pool, stops it cleanly, moves it and starts it elsewhere |
+| 2 | Customer-facing services | suspends it (live migration is not built); on a host with no pool, as class 1 |
+| 3 | Ordinary workloads (default) | suspends it; on a host with no pool, as class 1 |
 | 4 | Batch and test | stops it cleanly |
 
 `define` and `create` refuse (3) any other value, a string or a fraction
@@ -1035,7 +1038,43 @@ migration exists; suspending`. Inside a class the order is by workload name,
 and inside a workload its stop order. Guests that are stopped, suspended or
 only defined are listed as `left as it is` and not touched. The actions are the
 `stop` and `suspend` of this page, one VM at a time, so their node calls,
-refusals and records are the same.
+refusals and records are the same. A guest that cannot be suspended because its
+host has no storage pool is not suspended but moved ("A host with no pool").
+
+**A host with no pool.** `suspend` saves a guest's memory to the pool of its
+compute host (`<pool>/enc/state`), so on a host with no pool of its own (no host
+key `storage_pool`, and no local disk leg of the VM) there is nowhere to put it,
+and `suspend` refuses. For a running guest of class 1 to 3 on such a host `drain`
+therefore stops its workload and moves it, with action `move`:
+
+1. The move is checked first, changing nothing (`hps-workload move --dry-run`, with
+   a running VM counted as stopped). A workload that cannot be moved is left running
+   and is never stopped.
+2. The workload is stopped cleanly, never forced (`stop`).
+3. It is moved with `hps-workload move` ("Move a stopped workload"), which chooses
+   the host: for a tenant's workload `HPS::Placement` among the allocation's hosts, the
+   draining host left out, never a host marked `drain` or one that is powered off or not paired,
+   honouring the definition's `needs` and `apart_from` and the memory room of each host.
+4. It is started on the new host (`start`).
+
+The workload is the unit: all its VMs on the draining host go together, and the whole sequence
+runs under the workload's run lock, taken once and passed to the stop, the move and the start
+(none of them waits on it). A workload with a node or infrastructure VM is not moved: the rule for
+nodes above holds and its other guests keep the `suspend` action (which then says why it cannot be done).
+A workload with no tenant (an operator's) has no allocation to choose a host from, so it is left where it is
+and the entry says `its host is not chosen for it`; move it yourself with `hps-workload move <name> --to <host>`.
+A host with a pool behaves as before.
+
+What is left, and where. A workload that cannot be moved (a disk with a leg on the compute host,
+no host with room, no host in the allocation, a lock held by another operation) is left running, never stopped.
+One whose clean stop did not complete is left as it is. One that was stopped and whose move then
+failed is left stopped on the draining host (the error says so, and when the move is part done, what state it
+is in). One that moved and whose start on the new host failed is on the new host, stopped; its entry has result
+`moved-stopped` and `moved_to`, and the error names the new host and the command to start it. Each of these makes
+the outcome `guests-left` and the exit 5, as for a failed suspend; nothing is forced.
+
+`--dry-run` shows each such workload with action `move` and, below it, either `would go to <host>` (`move_to`
+in `--json`) or `cannot be moved now: <reason>` (`move_error`), read without changing anything.
 
 **The mark.** Host key `drain`. While it is there `create`, `start` and
 `resume` refuse (3) that host: `compute host <host> is draining (host key
@@ -1051,9 +1090,9 @@ node, the IPS's own host), or a `boot: network` VM. While one runs on the host
 give `--include-nodes`: they are then stopped cleanly after every other guest,
 whatever their class.
 
-**A guest that cannot be handled.** When a `suspend` or `stop` fails (no room
-for the state file, a node refusal, a definition that no longer loads) the
-guest is reported and left running, and the rest are still handled. `drain`
+**A guest that cannot be handled.** When a `suspend`, `stop` or `move` fails (no room
+for the state file, a node refusal, a definition that no longer loads, no host to move to) the
+guest is reported and left where it was, and the rest are still handled. `drain`
 then exits 5 and says the host is NOT ready for reboot, with what still runs.
 Put the cause right and run `drain` again: it handles only what still runs.
 
@@ -1072,7 +1111,12 @@ the host key: it resumes what `drain` suspended and starts what `drain`
 stopped, nodes first (they were stopped last), then class 1 to 4. A guest that
 was stopped or suspended before the drain, and one `drain` left running, are
 not in the record and are not touched. A guest that is no longer as `drain`
-left it (destroyed meanwhile, or in another state) is skipped with a note.
+left it (destroyed meanwhile, or in another state) is skipped with a note. A
+workload `drain` moved is not brought back: its entry is dropped, the output says
+`drain moved the workload to <host>, where it now runs`, and it counts as done (an entry
+of `moved-stopped` says it is stopped there and how to start it). An entry whose workload is
+no longer on the host (an operator moved it with `hps-workload move`) is nothing to do:
+it is skipped with `the workload is no longer on <host>; it now runs on <other>`.
 When every guest is back the key is removed and the host is placeable again. A
 guest that cannot be brought back stays in the record, the mark stays, and
 `undrain` exits 5; run it again. `undrain` of a host that is not drained says
@@ -1091,14 +1135,16 @@ so and exits 0.
 
 `--json` also gives `host`, `mac`, `key` (`drain`), `guests` (per guest:
 `workload`, `vm`, `class`, `action`, `node`, `memory_mib`,
-`state_file_bytes_estimate`, `note`, `result`, `error`), `idle` and
-`ready_for_reboot`. A host the registry does not know is not found (4).
+`state_file_bytes_estimate`, `note`, `result`, `error`, and for a move `move_to`, `move_error`, `moved_to`), `idle`,
+`still_running`, `not_started` (moved, not started) and `ready_for_reboot`. A host the registry does not know is not found (4).
 
 **The record.** Host key `drain`: `{"state": "draining|drained|guests-left|undrain-incomplete",
 "started_at": "...", "finished_at": "...", "by": "operator", "guests":
 [{"workload": "...", "vm": "...", "class": 3, "action": "suspend", "node": 0,
-"seq": 1, "result": "done", "at": "..."}]}`. `result` is `attempting` (written
-before the node call), `done`, or `left` (the action failed, with `error`). An
+"seq": 1, "result": "done", "at": "..."}]}`. `action` is `stop`, `suspend` or `move`
+(with `moved_to`, the host the workload went to). `result` is `attempting` (written
+before the node call), `done`, `left` (the action failed, with `error`) or `moved-stopped`
+(a move that finished and a start that failed, with `moved_to` and `error`). An
 entry still `attempting` belongs to a drain that died mid-call; the next
 `drain` or `undrain` settles it from the workload record.
 
@@ -1118,7 +1164,7 @@ reboot, ...` (warning, `failed`: shows in `hps-log attention` until the
 again` (notice, `done`). The terminal output carries the text alone.
 
 **Limits.** Live migration is not built: a class 1 or 2 guest is off for the
-length of the reboot. A suspended guest resumes on the same host only (its
+length of the reboot (also when it is moved: it is stopped and started). A suspended guest resumes on the same host only (its
 state file is on that host's pool). `drain` acts on what the records say, not
 on what the node reports: a guest running outside the records is not seen.
 

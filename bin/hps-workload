@@ -138,7 +138,12 @@ drain empties a compute host before a planned reboot: it marks the host not plac
 key drain: create, start and resume refuse it), then handles each running guest, class 4
 first: class 4 is stopped, class 3 suspended, class 1 and 2 suspended too (live migration is
 not built). A guest that is a cluster node (a registered host, or a network-boot VM) is never
-suspended: drain refuses while one runs there, or with --include-nodes stops them last.
+suspended: drain refuses while one runs there, or with --include-nodes stops them last. A running guest of class 1 to 3 whose
+host has no storage pool cannot be suspended (suspend saves its memory to the pool): drain stops its workload cleanly (never
+forced), moves it as move does (the host is chosen by HPS::Placement: the tenant's allocation, needs, apart_from, never a
+draining host) and starts it there, action move; the workload is the unit, all its VMs on the host go together. A workload
+that cannot be moved is left where it is (running when it was never stopped) and counts as guests left; --dry-run shows the
+host it would go to or why it cannot. undrain does not bring a moved workload back: it says where it runs.
 autostart starts, on a compute host that has returned after a restart, each guest the workload records say is
 running whose node state is not running, by the path of start (the re-define of a guest the host no longer has
 included): nodes and storage providers first, then network providers (routers), then class 1 to 4. It never starts a guest recorded stopped or
@@ -152,7 +157,7 @@ autostart-retry queues, once a storage host's storage-up (--after-job <id>, must
 autostart job for each other paired host that has a guest recorded running with a disk leg on that storage host.
 It starts nothing itself; a guest recorded stopped is never counted.
 undrain resumes what drain suspended and starts what drain stopped (class 1 first), leaves
-what was already stopped or suspended, and clears the mark. Exit of drain: 0 drained and
+what was already stopped or suspended and what drain moved (or an operator moved since), and clears the mark. Exit of drain: 0 drained and
 ready for reboot (also when no guest was running), 5 guests still running (NOT ready), 3
 refused (nothing changed). Exit of undrain: 0 done or not drained, 5 some guests not brought
 back (kept in the record; run it again), 3 refused.

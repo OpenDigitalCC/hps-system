@@ -516,19 +516,27 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   allocation's hosts, the current one left out; an operator's needs `--to`.
   A move that stopped part way marks the record (`move_pending`): `start`
   refuses until `move` is run again, to the same host or `--to` the old one.
+  A finished move takes the workload's entries out of the old host's drain
+  record (the mark and other entries stay).
 
 `hps-workload drain <host> [--include-nodes] [--dry-run] [--json]`
 : Empties a compute host before a planned reboot. Marks it not placeable (host
   key `drain`; `create`, `start` and `resume` refuse it), then handles each
   running guest, class 4 first: class 4 is stopped, class 3 suspended, class 1
-  and 2 suspended too until live migration exists. A guest that is a cluster
+  and 2 suspended too until live migration exists. On a host with no storage
+  pool a guest of class 1 to 3 cannot be suspended, so its workload is stopped
+  cleanly, moved as `move` moves it (the host is chosen by placement: allocation,
+  needs, apart_from, never a draining host) and started there (action `move`); one
+  that cannot be moved is left, never forced. A guest that is a cluster
   node is never suspended: drain refuses while one runs there, or with
   `--include-nodes` stops them last. `--dry-run` prints the plan with each
-  guest's memory and estimated state file size.
+  guest's memory and estimated state file size, and for a move the host it would go to or why it cannot.
 
 `hps-workload undrain <host> [--dry-run] [--json]`
 : Resumes what drain suspended and starts what drain stopped, class 1 first,
-  and clears the mark. What was already stopped or suspended stays so. After a
+  and clears the mark. What was already stopped or suspended stays so; a workload
+  drain moved stays on its new host (the output says where), and an entry whose workload
+  an operator has moved since is skipped. After a
   partial failure the record keeps the failures; run it again.
 
 `hps-workload images [--json]`
