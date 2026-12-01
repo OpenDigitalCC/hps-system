@@ -30,7 +30,7 @@ Audit
   Nothing to type.
 
 Held
-: `hps-onboard list` – lists the held hosts. `hps-onboard show <mac>` shows one
+: `hps-onboard list` – lists the held hosts. `hps-onboard show <host>` shows one
   host's audit.
 
 Assign
@@ -100,8 +100,9 @@ Held hosts and their assignment.
 : Lists the held hosts. With `--all`, every host with its state; FAILED marks a
   failed init.
 
-`hps-onboard show <mac> [--json]`
-: Shows one host.
+`hps-onboard show <host> [--json]`
+: Shows one host. `<host>` is a MAC (any format) or a registry host name, as for the label verbs (`show`, `set-key`, `unset-key`, `nets`, `repin`,
+  `boot-mode`, `accept-move` and `forget` take one; `assign` and `reaudit` take the MAC of a held host). A name two hosts carry is refused.
 
 `hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL --profile NAME --os arch:name:version --pin PIN [--storage "note"] [--host-key NAME=VALUE ...]`
 : Assigns a held host. `--host-key` sets an allowed host key before the first
@@ -120,11 +121,11 @@ Held hosts and their assignment.
 : Opens the pairing window (60 to 600 s, default 300) of a host registered by hand. One pairing uses it.
   Any other state is refused: a host HPS boots pairs when it boots. `show` displays the window.
 
-`hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]`
+`hps-onboard set-key <host> --host-key NAME=VALUE [--host-key ...]`
 : Sets an allowed host key on an assigned host (`boot_bridge`, `boot_console`). Reboot the
   node for it to take effect.
 
-`hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run]`
+`hps-onboard unset-key <host> --host-key NAME [--host-key ...] [--dry-run]`
 : Removes an allowed host key (`boot_bridge`, `boot_console`; no `=VALUE`) from a host. A key
   that is not set is reported, not an error. Reboot the node for it to take effect.
 
@@ -133,17 +134,17 @@ Held hosts and their assignment.
   the other MACs (pool addresses), and whether the file agrees with the registry (`ok`, `differs`,
   `missing`, `no-file`, `no-address`). Exit 1 when one differs or is missing.
 
-`hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]`
+`hps-onboard repin <host> (--pin PIN | --to-latest) [--dry-run] [--json]`
 : Moves a host to another image pin. `--dry-run` runs every check, prints the
   old and new pin and each registry key it would change (`system_pin`,
   `system_pin_previous`, `repinned_at`), writes nothing and calls no node.
 
-`hps-onboard boot-mode <mac> (--starter [--os ID] | --pinned [--pin PIN]) [--dry-run] [--json]`
+`hps-onboard boot-mode <host> (--starter [--os ID] | --pinned [--pin PIN]) [--dry-run] [--json]`
 : Switches an assigned host between its pinned image and the stock starter, in
   place, at its next boot (`docs/STARTER.md`). Records what it replaced in
   `boot_mode_previous`; `--pinned` with no pin restores it.
 
-`hps-onboard accept-move <mac> [--dry-run] [--json]`
+`hps-onboard accept-move <host> [--dry-run] [--json]`
 : Releases the way back of a host seen to work since its move: removes `boot_mode_previous` and
   `system_pin_previous`, logs an event line and prints which pins have no reference left. Deletes no
   pin. Refused (exit 3) with no record, or before the host has booted and paired since the switch
@@ -153,7 +154,7 @@ Held hosts and their assignment.
 : Marks a held host's audit stale, so its next boot serves the audit image
   again. Held hosts only.
 
-`hps-onboard nets <mac> [--attach NAME[,NAME...]] [--json]`
+`hps-onboard nets <host> [--attach NAME[,NAME...]] [--json]`
 : Shows the networks attached to the host. With `--attach` the list is
   replaced; `--attach ''` clears it.
 
@@ -163,7 +164,7 @@ Held hosts and their assignment.
   every audit derives again; `labels` lists a host's labels marked `audit` or `set`, or every host's. A label is checked at define and by `hps-workload move`: a change
   moves and stops nothing (`docs/TENANTS.md` "Labels").
 
-`hps-onboard forget <mac> [--dry-run] [--force]`
+`hps-onboard forget <host> [--dry-run] [--force]`
 : Removes a host that will not come back: agent registration, registry entry,
   DHCP and DNS entries. Refused for a host with exports, a pool or workloads.
   `--force` forgets a host with a pool recorded anyway and discards the pool

@@ -130,8 +130,10 @@ for my $bad ([ ['STATE'], qr/'STATE' is not settable here/ ], [ ['ssh_key'], qr/
 ok($reg->host_exists($h4, 'STATE'), 'a refused unset-key removed nothing (STATE still there)');
 $e = err_of(sub { $ob->unset_key('52:54:00:99:99:99', ['boot_bridge']) });
 is($e && $e->kind, 'notfound', 'unset-key: unknown host');
+$e = err_of(sub { $ob->unset_key('non sense', ['boot_bridge']) });
+is($e && $e->kind, 'usage', 'unset-key: neither a MAC nor a host name');
 $e = err_of(sub { $ob->unset_key('nonsense', ['boot_bridge']) });
-is($e && $e->kind, 'usage', 'unset-key: bad MAC');
+is($e && $e->kind, 'notfound', 'unset-key: a name no host has');
 ($rc, $out) = run_cli('unset-key', $h4, '--host-key', 'boot_console', '--dry-run');
 is($rc, 0, 'CLI unset-key --dry-run exits 0') or diag $out;
 like($out, qr/Would unset boot_console on 525400000104 \(now ttyS1\)/, 'CLI says what it would remove');

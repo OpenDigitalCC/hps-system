@@ -50,8 +50,10 @@ my %good = (type => 'SCH,TCH', profile => 'CONVERGED', os => 'x86_64:nixos:26.05
 # refusals
 my $e = err_of(sub { $ob->show('52:54:00:99:99:99') });
 is($e && $e->kind, 'notfound', 'show unknown host');
+$e = err_of(sub { $ob->show('z z') });
+is($e && $e->kind, 'usage', 'show: neither a MAC nor a host name');
 $e = err_of(sub { $ob->show('zz') });
-is($e && $e->kind, 'usage', 'show bad MAC');
+is($e && $e->kind, 'notfound', 'show: a name no host has');
 $e = err_of(sub { $ob->assign($other, {%good}) });
 is($e && $e->kind, 'refused', 'non-HELD host refused');
 like($e->message, qr/INSTALLED/, 'refusal names the state');

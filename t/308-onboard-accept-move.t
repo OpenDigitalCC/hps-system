@@ -195,6 +195,6 @@ ok(!$reg->host_exists($cl, 'boot_mode_previous') && !$reg->host_exists($cl, 'sys
 is($rc, 3, 'cli: boot-mode --pinned afterwards exits 3');
 like($out, qr/no previous record to return to/, 'cli: and says there is no record');
 ($rc, $out) = cli('--help');
-like($out, qr/hps-onboard accept-move <mac> \[--dry-run\] \[--json\]/, 'cli: the usage names the verb');
+like($out, qr/hps-onboard accept-move <host> \[--dry-run\] \[--json\]/, 'cli: the usage names the verb');
 
 done_testing;

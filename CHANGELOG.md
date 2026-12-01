@@ -43,6 +43,13 @@ capabilities and removals are called out explicitly.
   unchanged. Test: `scripts/tests/test_p3_406_operator_api_batch3b_args.bats` sends the new options through the real filter and the auth hook
   (`hps-node carry-in`, `hps-onboard add`, `pair-open`).
 
+## hps-onboard takes a host name (2026-12-01)
+
+- **Changed** `hps-onboard show`, `set-key`, `unset-key`, `nets`, `repin`, `boot-mode`, `accept-move` and `forget` take a registry host name (the
+  whole name or its first label) as well as a MAC, resolved as the label verbs resolve one: an unknown name is refused (4), a name more than one host
+  carries is refused naming them (3). `assign` and `reaudit` stay MAC-only: they act on a held host, which has no name yet. `hps-onboard add` prints
+  `Next: hps-onboard pair-open NAME` and `show NAME` now works. Test: `t/406-onboard-host-names.t`.
+
 ## A tenant reads its console and the image list (2026-12-01)
 
 - **Added** `hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]`: the serial console text of the tenant's own

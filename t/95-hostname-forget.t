@@ -64,9 +64,10 @@ sub hook_calls { open(my $l, '<', $log) or return (); my @l = <$l>; chomp @l; re
 sub reset_log  { unlink $log }
 
 my $ob = HPS::Onboard->new(registry => $reg, forget_cmd => $hook);
-
-my $e = err_of(sub { $ob->forget('zz') });
-is($e && $e->kind, 'usage', 'bad MAC');
+my $e = err_of(sub { $ob->forget('z z') });
+is($e && $e->kind, 'usage', 'neither a MAC nor a host name');
+$e = err_of(sub { $ob->forget('zz') });
+is($e && $e->kind, 'notfound', 'a name no host has (it was a bad MAC before forget took names)');
 $e = err_of(sub { $ob->forget('52:54:00:99:99:99') });
 is($e && $e->kind, 'notfound', 'unknown host');
 
@@ -232,7 +233,7 @@ is($rc, 0, 'forget --force of a host with no pool is a plain forget') or diag $o
 unlike($out, qr/discarded/, '... and prints no discarded line');
 ($rc, $out) = cli('forget', '--help');
 is($rc, 2, 'usage exits 2');
-like($out, qr/hps-onboard forget <mac> \[--dry-run\] \[--force\]/, '... and the usage names --force');
+like($out, qr/hps-onboard forget <host> \[--dry-run\] \[--force\]/, '... and the usage names --force');
 ($rc) = cli('forget');
 is($rc, 2, 'forget needs a MAC');
 ($rc) = cli('forget', '525400000077');

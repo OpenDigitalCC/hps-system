@@ -51,7 +51,7 @@ gate() {
 
 @test "the usage text names the verb" {
   run perl "$ROOT/bin/hps-onboard" --help
-  [[ "$output" == *"hps-onboard accept-move <mac> [--dry-run] [--json]"* ]]
+  [[ "$output" == *"hps-onboard accept-move <host> [--dry-run] [--json]"* ]]
 }
 
 @test "the key catalogue says accept-move releases both records" {

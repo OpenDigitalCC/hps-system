@@ -102,8 +102,7 @@ sub list_all ($self) {
 #  macs => [{mac, ifname, driver, speed}]|undef, boot_mac_last}. Any recorded MAC of the host finds it.
 sub show ($self, $mac) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my %identity;
     for my $key ($reg->host_list($m)) {
@@ -146,8 +145,7 @@ sub network_layout ($self) {
 # {mac, nets => [names]}. Nothing is written when any name is refused.
 sub attach_nets ($self, $mac, $names) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my @names = @{ $names // [] };
     my %seen;
@@ -176,8 +174,7 @@ sub attach_nets ($self, $mac, $names) {
 # (layout fields; a name no longer in the layout shows with undef fields).
 sub nets ($self, $mac) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my $attached = $reg->host_get_json($m, 'nets');
     return [] unless ref $attached eq 'ARRAY';
@@ -213,6 +210,16 @@ sub _label_host ($self, $host) {
     _fail('notfound', "No host in the registry matches: $shown") unless @hit;
     _fail('refused', "The host name $shown matches more than one host (" . join(', ', @hit) . '); use the MAC of the one meant') if @hit > 1;
     return $hit[0];
+}
+
+# _host_key($host): the host key of a MAC (any format) or of a registry host name (the whole HOSTNAME or its first label), the way the
+# label verbs resolve one (_label_host): an unknown name is refused (notfound), a name more than one host carries is refused naming the
+# hosts. A MAC that is no host is the caller's own notfound. Text that is neither a MAC nor a plausible host name is a usage error.
+sub _host_key ($self, $host) {
+    my $m = eval { $self->{registry}->resolve_mac($host) };
+    return $m if defined $m;
+    _fail('usage', 'Invalid MAC address or host name: ' . ($host // '')) unless defined $host && $host =~ /\A[A-Za-z0-9][A-Za-z0-9.-]{0,254}\z/;
+    return $self->_label_host($host);
 }
 
 sub _check_label ($self, $label) {
@@ -326,8 +333,7 @@ sub host_keys ($self, $specs) {
 # Returns {mac, state, keys => {name => value}, notes => [..]}.
 sub set_key ($self, $mac, $specs) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     my $keys = $self->host_keys($specs);
     _fail('usage', 'set-key needs at least one --host-key name=value') unless %$keys;
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
@@ -342,8 +348,7 @@ sub set_key ($self, $mac, $specs) {
 # Returns {mac, state, dry_run, keys => [{key, old}]} (old undef: was not set).
 sub unset_key ($self, $mac, $names, %opt) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     my (@keys, %seen);
     for my $k (@{ $names // [] }) {
         _fail('usage', "host key '$k' must be a name only (unset-key removes the key; no =VALUE)") if $k =~ /=/;
@@ -563,8 +568,7 @@ sub _verify_pin ($self, $pin) {
 # changes => [{key, old, new}] for each key the repin would write.
 sub repin ($self, $mac, $a) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     my $pin = $a->{pin};
     _fail('usage', 'give exactly one of pin and to_latest')
         if ($a->{to_latest} && defined $pin) || (!$a->{to_latest} && !defined $pin);
@@ -665,8 +669,7 @@ sub boot_mode ($self, $mac, $a) {
     _fail('usage', 'boot-mode needs --starter or --pinned') unless $mode eq 'starter' || $mode eq 'pinned';
     _fail('usage', '--os is for --starter') if $mode eq 'pinned' && defined $a->{os};
     _fail('usage', '--pin is for --pinned') if $mode eq 'starter' && defined $a->{pin};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my $state = $reg->host_get($m, 'STATE');
     _fail('refused', "Host $m has no STATE or is HELD: boot-mode is for assigned hosts (assign it first)")
@@ -780,8 +783,7 @@ sub _epoch ($t) {
 
 sub accept_move ($self, $mac, %opt) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my $has_bm = $reg->host_exists($m, 'boot_mode_previous');
     my $has_pp = $reg->host_exists($m, 'system_pin_previous');
@@ -1242,8 +1244,7 @@ sub _forget_refusals ($self, $mac, $force = 0) {
 
 sub forget ($self, $mac, %opt) {
     my $reg = $self->{registry};
-    my $m = eval { $reg->resolve_mac($mac) };
-    _fail('usage', "Invalid MAC address: $mac") unless defined $m;
+    my $m = $self->_host_key($mac);
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my $hostname = $reg->host_get($m, 'HOSTNAME');
     my $agent = eval { $self->agent_name($m) };

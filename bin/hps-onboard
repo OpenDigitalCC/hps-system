@@ -31,7 +31,10 @@ Usage:
   hps-onboard list [--all] [--json]
       without --all: the held hosts. With --all: every host, with its state and
       whether its last init succeeded (FAILED marks a failed init).
-  hps-onboard show <mac> [--json]
+  hps-onboard show <host> [--json]
+      <host> is a MAC (any format) or a registry host name (the whole name or its first label), as the label verbs take it; show, set-key,
+      unset-key, nets, repin, boot-mode, accept-move and forget take one. A name no host has is refused (exit 4), and a name more than one host
+      has is refused naming the hosts (exit 3). assign and reaudit take the MAC of a held host (it has no name yet). show also prints a hand-opened pairing window.
   hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL --profile NAME \
       --os arch:name:version (--pin PIN | no pin with --profile STARTER)
       [--storage "note"] [--host-key NAME=VALUE ...]
@@ -55,7 +58,7 @@ Usage:
       its source address equal to the registered address and
       its name equal to the host's FQDN. One pairing uses the window. Every other state is refused (3): a host that
       HPS boots pairs when it boots. hps-onboard show <host> displays the window.
-  hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]
+  hps-onboard set-key <host> --host-key NAME=VALUE [--host-key ...]
       Set an allowed host key on an already-assigned host (boot_bridge and boot_console).
       Both are read at boot: reboot the node for it to take effect.
   hps-onboard reservations [--json]
@@ -64,21 +67,21 @@ Usage:
       from, else its host key MAC), its other recorded MACs (answered from the pool), and
       whether the file agrees with the registry: ok, differs, missing, no-file or no-address.
       Nothing is regenerated or reloaded. Exit 0 all agree, 1 at least one differs or is missing.
-  hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run]
+  hps-onboard unset-key <host> --host-key NAME [--host-key ...] [--dry-run]
       Remove an allowed host key (the same two names set-key may set; no =VALUE) from a host,
       so the key is unset again. A key the host does not have is reported as not set. --dry-run
       prints what would be removed and writes nothing. Read at boot: reboot the node for it to take effect.
-  hps-onboard repin <mac> (--pin PIN | --to-latest) [--dry-run] [--json]
+  hps-onboard repin <host> (--pin PIN | --to-latest) [--dry-run] [--json]
       Change an assigned host's system_pin; the old pin is kept as system_pin_previous.
       --dry-run runs every check, prints the old and new pin and each registry key that would
       change, and writes nothing and calls no node.
-  hps-onboard boot-mode <mac> (--starter [--os arch:name:version] | --pinned [--pin PIN]) [--dry-run] [--json]
+  hps-onboard boot-mode <host> (--starter [--os arch:name:version] | --pinned [--pin PIN]) [--dry-run] [--json]
       Switch an assigned host between its pinned image and the stock starter, in place: only
       HOST_PROFILE, PROFILE, os_id and system_pin change; the host's previous values are kept in
       boot_mode_previous, so --pinned with no --pin restores exactly them. It takes effect at the
       host's next boot; nothing is rebooted or stopped (the commands to run are printed).
       --dry-run prints each key with its old and new value and writes nothing.
-  hps-onboard accept-move <mac> [--dry-run] [--json]
+  hps-onboard accept-move <host> [--dry-run] [--json]
       Release the way back of a host whose move is accepted: remove its boot_mode_previous
       and system_pin_previous records, so the pins they name lose that reference and boot-mode
       --pinned has no record to return to. Refused (exit 3) when the host has neither record,
@@ -89,7 +92,7 @@ Usage:
   hps-onboard reaudit <mac>
       Mark a held host's stored audit stale: its next boot request serves the audit
       image again (the node posts a new audit and waits at iPXE). Held hosts only.
-  hps-onboard nets <mac> [--attach NAME[,NAME...]] [--json]
+  hps-onboard nets <host> [--attach NAME[,NAME...]] [--json]
       without --attach: the networks attached to the host. With --attach:
       REPLACE the list (names from the cluster network layout; an empty
       --attach '' clears it).
@@ -105,7 +108,7 @@ Usage:
   hps-onboard labels [<host>] [--json]
       With a MAC or a host name: the labels of the host, each marked audit (derived from its audit), set (by the operator) or both.
       Without: every host with its labels.
-  hps-onboard forget <mac> [--dry-run] [--force]
+  hps-onboard forget <host> [--dry-run] [--force]
       Remove a host that will not come back: its ctrl-exec agent registration, its
       registry entry, and its DHCP reservation and DNS entries (files regenerated,
       dnsmasq reloaded); each removal is printed. Refused for a host with storage
@@ -350,7 +353,7 @@ sub main {
             }
         }
         elsif ($cmd eq 'show') {
-            return usage('show needs one MAC') unless @argv == 1;
+            return usage('show needs one host (a MAC or a host name)') unless @argv == 1;
             my $s = $ob->show($argv[0]);
             print $json ? $js->encode($s) : render_show($s);
         }
@@ -380,13 +383,13 @@ sub main {
             print "Assigned $r->{mac}: state now $r->{state}\n";
         }
         elsif ($cmd eq 'set-key') {
-            return usage('set-key needs one MAC') unless @argv == 1;
+            return usage('set-key needs one host (a MAC or a host name)') unless @argv == 1;
             my $r = $ob->set_key($argv[0], \@host_keys);
             print "Set on $r->{mac}: " . join(', ', map { "$_=$r->{keys}{$_}" } sort keys %{ $r->{keys} }) . "\n";
             print "  $_\n" for @{ $r->{notes} };
         }
         elsif ($cmd eq 'unset-key') {
-            return usage('unset-key needs one MAC') unless @argv == 1;
+            return usage('unset-key needs one host (a MAC or a host name)') unless @argv == 1;
             my $r = $ob->unset_key($argv[0], \@host_keys, dry_run => $dry);
             print $js->encode($r) if $json;
             unless ($json) {
@@ -406,7 +409,7 @@ sub main {
             return 1 if grep { $_->{status} =~ /^(?:differs|missing|no-file)$/ } @{ $r->{hosts} };
         }
         elsif ($cmd eq 'nets') {
-            return usage('nets needs one MAC') unless @argv == 1;
+            return usage('nets needs one host (a MAC or a host name)') unless @argv == 1;
             if (defined $attach) {
                 my @names = grep { length } split /,/, $attach;
                 my $r = $ob->attach_nets($argv[0], \@names);
@@ -438,7 +441,7 @@ sub main {
             else { print render_labels($r) }
         }
         elsif ($cmd eq 'forget') {
-            return usage('forget needs one MAC') unless @argv == 1;
+            return usage('forget needs one host (a MAC or a host name)') unless @argv == 1;
             my $r = $ob->forget($argv[0], dry_run => $dry, force => $force);
             if ($json) { print $js->encode($r) }
             else {
@@ -468,7 +471,7 @@ sub main {
             print "Audit of $r->{mac} marked stale: its next boot request runs the audit image\n";
         }
         elsif ($cmd eq 'accept-move') {
-            return usage('accept-move needs one MAC') unless @argv == 1;
+            return usage('accept-move needs one host (a MAC or a host name)') unless @argv == 1;
             my $r = $ob->accept_move($argv[0], dry_run => $dry);
             if ($json) { print $js->encode($r) }
             else {
@@ -492,7 +495,7 @@ sub main {
             }
         }
         elsif ($cmd eq 'boot-mode') {
-            return usage('boot-mode needs one MAC') unless @argv == 1;
+            return usage('boot-mode needs one host (a MAC or a host name)') unless @argv == 1;
             return usage('boot-mode needs exactly one of --starter and --pinned') unless ($starter xor $pinned);
             my $r = $ob->boot_mode($argv[0], { mode => ($starter ? 'starter' : 'pinned'), os => $os, pin => $pin, dry_run => $dry });
             if ($json) { print $js->encode($r) }
@@ -507,7 +510,7 @@ sub main {
             }
         }
         elsif ($cmd eq 'repin') {
-            return usage('repin needs one MAC') unless @argv == 1;
+            return usage('repin needs one host (a MAC or a host name)') unless @argv == 1;
             my $r = $ob->repin($argv[0], { pin => $pin, to_latest => $to_latest, dry_run => $dry });
             if ($json) { print $js->encode($r) }
             elsif ($r->{dry_run}) {

@@ -62,6 +62,6 @@ gate() {
 
 @test "the usage text names both verbs" {
   run perl "$ROOT/bin/hps-onboard" --help
-  [[ "$output" == *"hps-onboard unset-key <mac> --host-key NAME"* ]]
+  [[ "$output" == *"hps-onboard unset-key <host> --host-key NAME"* ]]
   [[ "$output" == *"hps-onboard reservations [--json]"* ]]
 }
