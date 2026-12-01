@@ -45,10 +45,12 @@
 #     (MemAvailable) is less than the disks plus the host's reserve (host_mem_mib of $HPS_RUN_DIR/host-reserve);
 #   - the memory budget below counting the disks: the guest's memory is "Max memory" PLUS its memory disks, so a guest of 4 GiB
 #     with an 8 GiB disk needs 12 GiB; each running guest counts the same (the size marker its start wrote);
-#   - one tmpfs of its own per disk, exactly the disk's size, under $HPS_RUN_DIR/memdisk/<vm>/d<N>/ (root only, mode 0700), with
-#     one sparse file disk.img of that size.
-# When the guest runs, each tmpfs is detached from the mount tree (the kernel keeps it while QEMU has the file open and frees it
-# when the process ends, whether by vm-stop, a shutdown from inside the guest, a crash or a kill), and the line
+#   - a refusal (3) when the filesystem that holds $HPS_RUN_DIR is not a tmpfs, or has less free than the disks together;
+#   - one sparse file disk.img per disk, of exactly the disk's size (its size is its cap), in $HPS_RUN_DIR/memdisk/<vm>/d<N>/
+#     (directories 0711 so the user QEMU runs as can enter; the file 0660, its owner set by libvirt). Nothing is mounted: a mount
+#     made by a node script (which runs in a service's own mount namespace) is not seen by libvirtd.
+# When the guest runs, each file and its directory is unlinked (the kernel keeps the pages while QEMU has the file open and frees
+# them when the process ends, whether by vm-stop, a shutdown from inside the guest, a crash or a kill), and the line
 #   VM <vm> memory disk <target>: <n> MiB, empty and transient (gone when the machine stops)
 # is printed once for each. A start that fails after the stores were made removes them. The directories left behind by a guest
 # that stopped on its own are removed by the next vm-start, vm-stop or vm-undefine of any guest.
@@ -153,31 +155,18 @@ guest_mem_mib() {
 }
 
 # --- memory disk store (the same text is in vm-start, vm-stop and vm-undefine; a test compares them) ---
-# A disk held in memory lives in a tmpfs of its own under $MEMDISK_ROOT/<vm>/d<N>/ (vm-start makes it). Nothing here deletes
-# a tree: a directory is removed with rmdir after its mount is gone.
+# A disk held in memory is a sparse file $MEMDISK_ROOT/<vm>/d<N>/disk.img on the tmpfs that holds $HPS_RUN_DIR (vm-start makes it
+# and unlinks it again once QEMU holds it). No script here mounts anything: a mount made by a node script is not seen by libvirtd.
+# Nothing here deletes a tree: a file is unlinked and a directory is removed with rmdir.
 MEMDISK_ROOT="$HPS_RUN_DIR/memdisk"
 
-# md_mounted <dir>: the directory is a mount point (an entry of mountinfo; the path has no space in it).
-md_mounted() {
-  local line rest
-  while read -r line; do
-    rest=${line#* * * * }
-    [[ "${rest%% *}" == "$1" ]] && return 0
-  done < "${HPS_MOUNTINFO:-/proc/self/mountinfo}"
-  return 1
-}
-
-# md_remove_store <vm>: unmount what is still mounted under the guest's store directory, then remove its directories and
-# markers. Returns 0 when nothing is left of it, 1 when something could not be removed (said on stderr).
+# md_remove_store <vm>: remove the guest's store files, directories and marker. Returns 0 when nothing is left of it, 1 when
+# something could not be removed (said on stderr).
 md_remove_store() {
   local dir=$MEMDISK_ROOT/$1 d rc=0
   [[ -d "$dir" ]] || return 0
   for d in "$dir"/d*; do
     [[ -d "$d" ]] || continue
-    if md_mounted "$d"; then
-      umount "$d" 2> /dev/null || umount -l "$d" 2> /dev/null || { printf '[memdisk] cannot unmount %s\n' "$d" >&2; rc=1; continue; }
-      if md_mounted "$d"; then printf '[memdisk] %s is still mounted\n' "$d" >&2; rc=1; continue; fi
-    fi
     rm -f -- "$d/disk.img"
     rmdir -- "$d" 2> /dev/null || { printf '[memdisk] cannot remove %s\n' "$d" >&2; rc=1; }
   done
@@ -450,36 +439,49 @@ memdisk_sweep_others() {
   rmdir -- "$MEMDISK_ROOT" 2> /dev/null || true
 }
 
-# memdisk_make_stores: one tmpfs per disk of exactly its size, root only, with the sparse file disk.img. Anything that goes wrong
-# removes what was made and refuses/fails.
+# check_memdisk_fs: the filesystem that holds $HPS_RUN_DIR is a tmpfs (an entry of mountinfo: the longest mount point that is
+# a prefix of the directory) and has at least the disks together free (df). Refuses (3) otherwise, changing nothing.
+check_memdisk_fs() {
+  local fstype free
+  fstype=$(awk -v d="$HPS_RUN_DIR" '
+    { mp = $5; for (i = 6; i <= NF && $i != "-"; i++) ; ft = $(i + 1)
+      if ((mp == "/" || d == mp || index(d, mp "/") == 1) && length(mp) >= best) { best = length(mp); t = ft } }
+    END { print t }' "$HPS_MOUNTINFO" 2> /dev/null) || fstype=""
+  [[ "$fstype" == tmpfs ]] || refuse "$HPS_RUN_DIR is on a filesystem of type '${fstype:-unknown}', not a tmpfs, so a disk held in memory would be written to a disk of the host. Nothing was changed"
+  free=$(df -Pm -- "$HPS_RUN_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }') || free=""
+  [[ "$free" =~ ^[0-9]+$ ]] || refuse "the free space of the filesystem of $HPS_RUN_DIR cannot be read (df), so there is no way to say it has room for $MD_SUM MiB of memory disks"
+  ((free >= MD_SUM)) || refuse "the tmpfs that holds $HPS_RUN_DIR has $free MiB free; the memory disks of $VM need $MD_SUM MiB. Nothing was changed"
+  log "memory disk store: $HPS_RUN_DIR is a tmpfs with $free MiB free"
+}
+
+# memdisk_make_stores: one sparse file disk.img per disk of exactly its size (a new, empty one: any file there is removed first).
+# Anything that goes wrong removes what was made and fails.
 memdisk_make_stores() {
   local i n mib dir
   MD_MADE=1
   mkdir -p -- "$MEMDISK_ROOT" "$MEMDISK_ROOT/$VM"
-  chmod 0700 -- "$MEMDISK_ROOT" "$MEMDISK_ROOT/$VM"
+  # QEMU runs as an unprivileged user (qemu-libvirtd): it must be able to enter the directories; libvirt gives it the file
+  chmod 0711 -- "$MEMDISK_ROOT" "$MEMDISK_ROOT/$VM"
   for i in "${!MD_IDX[@]}"; do
     n=$((MD_IDX[i] + 1))
     mib=${MD_MIB[$i]}
     dir=$MEMDISK_ROOT/$VM/d$n
-    mkdir -m 0700 -- "$dir" || { md_remove_store "$VM" || true; log "cannot make $dir"; exit 1; }
-    if ! run mount -t tmpfs -o "size=${mib}m,mode=0700,nr_inodes=16" "hps-$VM-d$n" "$dir"; then
-      md_remove_store "$VM" || true
-      log "cannot mount a tmpfs of $mib MiB on $dir"
-      exit 1
-    fi
+    mkdir -p -- "$dir" || { md_remove_store "$VM" || true; log "cannot make $dir"; exit 1; }
+    chmod 0711 -- "$dir"
+    rm -f -- "$dir/disk.img"
     if ! run truncate -s "${mib}M" "$dir/disk.img"; then
       md_remove_store "$VM" || true
       log "cannot make the file of $dir"
       exit 1
     fi
-    chmod 0600 "$dir/disk.img" || true
+    chmod 0660 "$dir/disk.img" || true
   done
   printf '%s\n' "$MD_SUM" > "$MEMDISK_ROOT/$VM/MIB"
   chmod 0600 -- "$MEMDISK_ROOT/$VM/MIB"
 }
 
-# memdisk_detach: once QEMU holds the files, take each tmpfs out of the mount tree. The kernel keeps it while the file is open
-# and frees its memory when QEMU ends, however it ends. Prints the one line for each disk.
+# memdisk_detach: once QEMU holds the files, unlink each file and remove its directory. The kernel keeps the pages while the file
+# is open and frees them when QEMU ends, however it ends. The size marker stays. Prints the one line for each disk.
 memdisk_detach() {
   local i n mib dir letters=abcdefgh prefix=vd
   if [[ "$GUEST_XML" == *"bus='sata'"* || "$GUEST_XML" == *"bus='scsi'"* || "$GUEST_XML" == *'bus="sata"'* || "$GUEST_XML" == *'bus="scsi"'* ]]; then prefix=sd; fi
@@ -487,9 +489,8 @@ memdisk_detach() {
     n=$((MD_IDX[i] + 1))
     mib=${MD_MIB[$i]}
     dir=$MEMDISK_ROOT/$VM/d$n
-    if md_mounted "$dir"; then
-      umount -l "$dir" 2> /dev/null || log "cannot detach the store $dir from the mount tree; it is removed when the machine is stopped"
-    fi
+    rm -f -- "$dir/disk.img"
+    rmdir -- "$dir" 2> /dev/null || log "cannot remove $dir; it is removed when the machine is stopped"
     printf 'VM %s memory disk %s%s: %s MiB, empty and transient (gone when the machine stops)\n' "$VM" "$prefix" "${letters:$((n - 1)):1}" "$mib"
   done
 }
@@ -529,6 +530,7 @@ main() {
   if ((${#MD_IDX[@]} > 0)); then
     memdisk_sweep_others
     check_memdisk_host
+    check_memdisk_fs
   fi
   check_memory_budget
   if ((${#MD_IDX[@]} > 0)); then

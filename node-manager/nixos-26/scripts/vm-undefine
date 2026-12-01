@@ -37,31 +37,18 @@ run_q() {
 }
 
 # --- memory disk store (the same text is in vm-start, vm-stop and vm-undefine; a test compares them) ---
-# A disk held in memory lives in a tmpfs of its own under $MEMDISK_ROOT/<vm>/d<N>/ (vm-start makes it). Nothing here deletes
-# a tree: a directory is removed with rmdir after its mount is gone.
+# A disk held in memory is a sparse file $MEMDISK_ROOT/<vm>/d<N>/disk.img on the tmpfs that holds $HPS_RUN_DIR (vm-start makes it
+# and unlinks it again once QEMU holds it). No script here mounts anything: a mount made by a node script is not seen by libvirtd.
+# Nothing here deletes a tree: a file is unlinked and a directory is removed with rmdir.
 MEMDISK_ROOT="$HPS_RUN_DIR/memdisk"
 
-# md_mounted <dir>: the directory is a mount point (an entry of mountinfo; the path has no space in it).
-md_mounted() {
-  local line rest
-  while read -r line; do
-    rest=${line#* * * * }
-    [[ "${rest%% *}" == "$1" ]] && return 0
-  done < "${HPS_MOUNTINFO:-/proc/self/mountinfo}"
-  return 1
-}
-
-# md_remove_store <vm>: unmount what is still mounted under the guest's store directory, then remove its directories and
-# markers. Returns 0 when nothing is left of it, 1 when something could not be removed (said on stderr).
+# md_remove_store <vm>: remove the guest's store files, directories and marker. Returns 0 when nothing is left of it, 1 when
+# something could not be removed (said on stderr).
 md_remove_store() {
   local dir=$MEMDISK_ROOT/$1 d rc=0
   [[ -d "$dir" ]] || return 0
   for d in "$dir"/d*; do
     [[ -d "$d" ]] || continue
-    if md_mounted "$d"; then
-      umount "$d" 2> /dev/null || umount -l "$d" 2> /dev/null || { printf '[memdisk] cannot unmount %s\n' "$d" >&2; rc=1; continue; }
-      if md_mounted "$d"; then printf '[memdisk] %s is still mounted\n' "$d" >&2; rc=1; continue; fi
-    fi
     rm -f -- "$d/disk.img"
     rmdir -- "$d" 2> /dev/null || { printf '[memdisk] cannot remove %s\n' "$d" >&2; rc=1; }
   done

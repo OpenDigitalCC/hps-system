@@ -20,8 +20,8 @@
 # A guest with a disk held in memory (a disk whose source is under $HPS_RUN_DIR/memdisk, vm-define --mem-disk) also gets, before
 # its VM line,
 #   MEMDISK <vm> <target> <MiB> present|absent
-# one line per such disk. present: its store is there now (the guest runs and vm-start made the store, or the guest is shut off
-# and a tmpfs of it is still mounted, which a vm-start, vm-stop or vm-undefine removes); absent: there is none.
+# one line per such disk. present: the guest runs (or is paused) and the size marker its vm-start wrote exists (the file itself is
+# unlinked once QEMU holds it, so only the marker shows); absent: it does not.
 # The last line is always a VM line, or "no VMs" when none is defined.
 # Exit: 0, 2 usage, 4 the named VM is not defined.
 
@@ -30,7 +30,6 @@ set -euo pipefail
 : "${HPS_DEV:=/dev}"
 : "${HPS_DISK_BY_ID:=$HPS_DEV/disk/by-id}"
 : "${HPS_RUN_DIR:=/run/hps}"
-: "${HPS_MOUNTINFO:=/proc/self/mountinfo}"
 
 log() {
   printf '[vm-status] %s\n' "$*" >&2
@@ -84,20 +83,10 @@ report_host_disks() {
   done <<< "$2"
 }
 
-# md_mounted <dir>: the directory is a mount point (an entry of mountinfo; the path has no space in it).
-md_mounted() {
-  local line rest
-  while read -r line; do
-    rest=${line#* * * * }
-    [[ "${rest%% *}" == "$1" ]] && return 0
-  done < "$HPS_MOUNTINFO"
-  return 1
-}
-
 # report_memdisks <vm> <domblklist output> <state>: a MEMDISK line per disk of the guest held in memory (a source
 # $HPS_RUN_DIR/memdisk/<vm>/d<N>/disk.img). The size is the one vm-define recorded (<hps:memdisk index= mib=/>, index N-1).
 report_memdisks() {
-  local vm=$1 target source n mib dir here xml=""
+  local vm=$1 target source n mib here xml=""
   local root=$HPS_RUN_DIR/memdisk/$vm
   while read -r target source; do
     [[ "$source" == "$root"/d[0-9]*/disk.img ]] || continue
@@ -111,11 +100,9 @@ report_memdisks() {
         m = $0; sub(".*mib=[" q "\"]", "", m); sub("[" q "\"].*", "", m)
         if (i == want) { print m; exit }
       }' <<< "$xml")
-    dir=$root/d$n
     here=absent
     case "$3" in
-      running | paused) [[ -d "$dir" ]] && here=present ;;
-      *) md_mounted "$dir" && here=present ;;
+      running | paused) [[ -e "$root/MIB" ]] && here=present ;;
     esac
     printf 'MEMDISK %s %s %s %s\n' "$vm" "$target" "${mib:--}" "$here"
   done <<< "$2"

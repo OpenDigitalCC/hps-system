@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A disk held in memory: no mount (2026-12-01)
+
+- **Fixed** a machine with a disk held in memory failed to start on a real node (`Cannot access storage file
+  '/run/hps/memdisk/<vm>/d3/disk.img': No such file or directory`). `vm-start` mounted a tmpfs per disk, but node scripts run in the ctrl-exec
+  service's own mount namespace (`ProtectSystem=strict`, `PrivateTmp`), so libvirtd and QEMU, in the host's namespace, saw an empty
+  directory. The tests did not see it because they run the scripts and the shims in one namespace. `vm-start` now mounts nothing: it checks that
+  the filesystem of `/run/hps` is a tmpfs with the disks free (refuses, exit 3, otherwise), makes one new sparse file of exactly the size
+  per disk (directories 0711, file 0660; QEMU runs as `qemu-libvirtd` with `dynamic_ownership`), and unlinks it once QEMU holds it. The size
+  marker stays; `vm-status` shows `present` while the machine runs and the marker exists.
+
 ## A disk held in the memory of the compute host (2026-12-01)
 
 - **Added** the disk `{"name": "scratch", "memory": "8G"}` (64M to 64G; an operator's or a tenant's definition) for work that keeps nothing,

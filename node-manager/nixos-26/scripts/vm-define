@@ -33,12 +33,12 @@
 #             defined guest of this host has it. Checked at every vm-define and, again, at every vm-start.
 #             HPS never writes to it: no image, no seed, no label, no wipe, and vm-undefine leaves it be.
 #   --mem-disk <MiB>   a DISK HELD IN THE MEMORY OF THIS HOST (64 to 65536 MiB). It takes its place among the --disk options (same
-#             order, same serial, same per-disk limits). Its backing store is made by vm-start, not here: a tmpfs of its own
-#             (exactly <MiB>) under $HPS_RUN_DIR/memdisk/<vm>/d<N>/ in a directory only root can enter, holding one sparse file
-#             disk.img that the guest sees as a raw virtio disk (cache writeback and io threads: a tmpfs page IS the host page
+#             order, same serial, same per-disk limits). Its backing store is made by vm-start, not here: one sparse file
+#             disk.img of exactly <MiB> (its size is its cap) under $HPS_RUN_DIR/memdisk/<vm>/d<N>/, on the tmpfs that holds
+#             $HPS_RUN_DIR, that the guest sees as a raw virtio disk (cache writeback and io threads: a tmpfs page IS the host page
 #             cache, so nothing is cached twice and nothing depends on direct I/O on tmpfs; discard unmap hands a guest TRIM back
-#             to the host at once). vm-start then detaches the mount, so the store lives exactly as long as the QEMU process that
-#             holds the file. The disk is empty at every start and gone at the stop. It cannot be disk 1 of a guest that boots from
+#             to the host at once). vm-start then unlinks the file, so the store lives exactly as long as the QEMU process that
+#             holds it. Nothing is mounted. The disk is empty at every start and gone at the stop. It cannot be disk 1 of a guest that boots from
 #             its disk (the image would be lost at the first stop); a --boot network guest may have memory disks only. The
 #             domain records each one (<hps:memdisk index= mib=/>) for vm-start and vm-status, and the default --mem-hard-limit
 #             counts them (their pages are charged to the guest's own cgroup).
@@ -681,7 +681,7 @@ render_xml() {
     for i in "${!DISKS[@]}"; do
       dev=$prefix${letters:$i:1}
       if [[ -n "${MEM_MIBS[$i]}" ]]; then
-        # a file on a tmpfs of its own: the host page cache IS the storage, so writeback caching (no O_DIRECT, which tmpfs
+        # a file on the tmpfs of /run: the host page cache IS the storage, so writeback caching (no O_DIRECT, which tmpfs
         # supports only on newer kernels) and a thread pool; discard unmap returns what the guest trims
         disk_xml+="    <disk type='file' device='disk'>
       <driver name='qemu' type='raw' cache='writeback' io='threads' discard='unmap'$POLICY_ATTRS/>

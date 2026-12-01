@@ -2,10 +2,12 @@
 #
 # Rebuild L9: a disk held in the memory of the host across vm-start, vm-stop, vm-undefine, vm-status, host-resources and
 # vm-save (docs/WORKLOADS.md "A disk held in memory"). A fake /run ($HPS_RUN_DIR), a fake /proc/meminfo, /proc/swaps and
-# mountinfo, and shims for mount and umount that keep the fake mountinfo. What is checked: the store is made exactly as
-# asked (a tmpfs of the disk's size, mode 0700, one sparse file), the checks that refuse before anything is made, the
-# memory budget counting the disks, a leftover recognised and removed, and that nothing is left after a stop, a failed
-# start, a start that never reached running, an undefine, or a guest that stopped on its own.
+# mountinfo (which says what holds the run directory), and a df shim. What is checked: the store is one sparse file of
+# the disk's size on the tmpfs of the run directory and nothing is mounted (the node scripts run in a mount namespace of
+# their own, so a mount would not reach libvirtd), the checks that refuse before anything is made (swap, memory, not a
+# tmpfs, too little free), the memory budget counting the disks, a leftover recognised and replaced, and that nothing but
+# the size marker is left once the guest runs, and nothing at all after a stop, a failed start, a start that never reached
+# running, an undefine, or a guest that stopped on its own.
 
 bats_require_minimum_version 1.5.0
 load p2_30_helpers
@@ -20,29 +22,36 @@ setup() {
   export HPS_SWAPS="$TEST_DIR/swaps"
   export HPS_MEMINFO="$TEST_DIR/meminfo"
   RUN="$HPS_RUN_DIR/memdisk"
-  : > "$HPS_MOUNTINFO"
+  printf '100 1 0:50 / / rw - tmpfs tmpfs rw\n' > "$HPS_MOUNTINFO"
   printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n' > "$HPS_SWAPS"
   printf 'MemTotal:       32768000 kB\nMemAvailable:   %s kB\n' "$((20000 * 1024))" > "$HPS_MEMINFO"
   mkdir -p "$HPS_RUN_DIR"
   printf 'roles=TCH\nhost_mem_mib=2048\nguest_mem_max_mib=30000\n' > "$HPS_RUN_DIR/host-reserve"
-  # mount and umount keep the fake mountinfo; truncate is the real one (the files are sparse)
+  # mount and umount are logged and fail the test's idea of the node (a script that calls them is wrong); truncate is the
+  # real one (the files are sparse); df answers the free MiB of $STATE/df-free when that file exists (set to plenty here)
   cat > "$TEST_DIR/bin/mount" <<'SHIM'
 #!/usr/bin/env bash
 echo "mount $*" >> "$SHIM_LOG"
-[[ -e "$STATE/mount-fails" ]] && { echo "mount: boom" >&2; exit 32; }
-dir="${*: -1}"
-echo "100 1 0:50 / $dir rw - tmpfs hps rw" >> "$HPS_MOUNTINFO"
+exit 32
 SHIM
   cat > "$TEST_DIR/bin/umount" <<'SHIM'
 #!/usr/bin/env bash
 echo "umount $*" >> "$SHIM_LOG"
-dir="${*: -1}"
-[[ -e "$STATE/umount-fails" ]] && exit 32
-grep -v " $dir " "$HPS_MOUNTINFO" > "$HPS_MOUNTINFO.new" || true
-mv "$HPS_MOUNTINFO.new" "$HPS_MOUNTINFO"
+exit 32
 SHIM
+  cat > "$TEST_DIR/bin/df" <<'SHIM'
+#!/usr/bin/env bash
+if [[ -e "$STATE/df-free" ]]; then
+  printf 'Filesystem 1048576-blocks Used Available Capacity Mounted on\ntmpfs 99999 0 %s 0%% /\n' "$(cat "$STATE/df-free")"
+  exit 0
+fi
+exec /usr/bin/df "$@"
+SHIM
+  echo 1000000 > "$STATE/df-free"
+  # a hook the fake virsh runs at start: what the store looks like the moment the guest starts
+  sed -i 's|^  start)$|  start)\n    [[ -e "$STATE/start-hook" ]] \&\& bash "$STATE/start-hook"|' "$TEST_DIR/bin/virsh"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_DIR/bin/bridge"
-  chmod +x "$TEST_DIR/bin/mount" "$TEST_DIR/bin/umount" "$TEST_DIR/bin/bridge"
+  chmod +x "$TEST_DIR/bin/mount" "$TEST_DIR/bin/umount" "$TEST_DIR/bin/df" "$TEST_DIR/bin/bridge"
   # the domblklist the status test needs: a file $STATE/blk.<vm> when there is one
   sed -i 's|^  domblklist) printf.*$|  domblklist) if [[ -e "$STATE/blk.$vm" ]]; then cat "$STATE/blk.$vm"; else printf " Target   Source\\n------------------\\n vda      /dev/md/%s-disk0\\n" "$vm"; fi ;;|' "$TEST_DIR/bin/virsh"
 }
@@ -63,23 +72,91 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
 
 # --- the store ---
 
-@test "vm-start: makes a tmpfs of exactly the disk's size per disk, root only, with one sparse file, then detaches it" {
+@test "vm-start: makes one sparse file of exactly the disk's size per disk, mounts nothing, and unlinks them once the guest runs" {
   md_defined vm1 1024 100 64
+  cat > "$STATE/start-hook" <<HOOK
+{
+  stat -c '%s %a' "$RUN/vm1/d2/disk.img"
+  stat -c '%s %a' "$RUN/vm1/d3/disk.img"
+  stat -c '%a' "$RUN" "$RUN/vm1" "$RUN/vm1/d2" "$RUN/vm1/d3"
+} > "$STATE/at-start"
+HOOK
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
-  grep -q "^mount -t tmpfs -o size=100m,mode=0700,nr_inodes=16 hps-vm1-d2 $RUN/vm1/d2\$" "$SHIM_LOG"
-  grep -q "^mount -t tmpfs -o size=64m,mode=0700,nr_inodes=16 hps-vm1-d3 $RUN/vm1/d3\$" "$SHIM_LOG"
-  [ "$(stat -c %a "$RUN")" = 700 ]
-  [ "$(stat -c %a "$RUN/vm1")" = 700 ]
-  [ "$(stat -c %a "$RUN/vm1/d2")" = 700 ]
-  [ "$(stat -c %s "$RUN/vm1/d2/disk.img")" -eq $((100 * 1048576)) ]
-  [ "$(stat -c %s "$RUN/vm1/d3/disk.img")" -eq $((64 * 1048576)) ]
-  [ "$(stat -c %a "$RUN/vm1/d2/disk.img")" = 600 ]
+  # at the moment the guest starts: the files are there, of the size, 0660, in 0711 directories
+  [ "$(sed -n 1p "$STATE/at-start")" = "$((100 * 1048576)) 660" ]
+  [ "$(sed -n 2p "$STATE/at-start")" = "$((64 * 1048576)) 660" ]
+  [ "$(sed -n '3,6p' "$STATE/at-start" | sort -u)" = 711 ]
+  # once the guest runs: files and directories gone, the marker stays
+  [ ! -e "$RUN/vm1/d2" ]
+  [ ! -e "$RUN/vm1/d3" ]
   [ "$(cat "$RUN/vm1/MIB")" -eq 164 ]
-  # detached from the mount tree once the guest runs: the kernel frees it when QEMU ends
-  grep -q "^umount -l $RUN/vm1/d2\$" "$SHIM_LOG"
-  grep -q "^umount -l $RUN/vm1/d3\$" "$SHIM_LOG"
-  [ ! -s "$HPS_MOUNTINFO" ]
+  run ! grep -qE '^(mount|umount) ' "$SHIM_LOG"
+}
+
+@test "vm-start: the file is sparse and all zeros when the guest starts" {
+  md_defined vm1 1024 100
+  cat > "$STATE/start-hook" <<HOOK
+stat -c '%b' "$RUN/vm1/d2/disk.img" > "$STATE/blocks"
+cmp -n 4096 "$RUN/vm1/d2/disk.img" /dev/zero && echo zero > "$STATE/zero"
+HOOK
+  run bash "$S/vm-start" vm1
+  [ "$status" -eq 0 ]
+  [ "$(cat "$STATE/blocks")" -eq 0 ]
+  [ -e "$STATE/zero" ]
+}
+
+@test "vm-start: a filesystem that is not a tmpfs refuses (3), saying why, and changes nothing" {
+  md_defined vm1 1024 100
+  printf '100 1 0:50 / / rw - ext4 /dev/sda1 rw\n' > "$HPS_MOUNTINFO"
+  run bash "$S/vm-start" vm1
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"is on a filesystem of type 'ext4', not a tmpfs"* ]]
+  [ ! -e "$RUN" ]
+  run ! grep -q '^virsh start' "$SHIM_LOG"
+}
+
+@test "vm-start: the longest mount point decides: a tmpfs on the run directory under an ext4 root starts" {
+  md_defined vm1 1024 100
+  printf '100 1 0:50 / / rw - ext4 /dev/sda1 rw\n101 100 0:51 / %s rw - tmpfs tmpfs rw\n' "$HPS_RUN_DIR" > "$HPS_MOUNTINFO"
+  run bash "$S/vm-start" vm1
+  [ "$status" -eq 0 ]
+}
+
+@test "vm-start: too little free on the tmpfs refuses (3) with both figures; exactly enough starts" {
+  md_defined vm1 1024 100 64
+  echo 163 > "$STATE/df-free"
+  run bash "$S/vm-start" vm1
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"has 163 MiB free; the memory disks of vm1 need 164 MiB"* ]]
+  [ ! -e "$RUN" ]
+  run ! grep -q '^virsh start' "$SHIM_LOG"
+  echo 164 > "$STATE/df-free"
+  run bash "$S/vm-start" vm1
+  [ "$status" -eq 0 ]
+}
+
+@test "vm-start: an existing leftover file is replaced by a new empty one before the guest starts" {
+  md_defined vm1 1024 100
+  mkdir -p "$RUN/vm1/d2"
+  echo stale > "$RUN/vm1/d2/disk.img"
+  cat > "$STATE/start-hook" <<HOOK
+cmp -n 5 "$RUN/vm1/d2/disk.img" /dev/zero && echo zero > "$STATE/zero"
+stat -c '%s' "$RUN/vm1/d2/disk.img" > "$STATE/size"
+HOOK
+  run bash "$S/vm-start" vm1
+  [ "$status" -eq 0 ]
+  [ -e "$STATE/zero" ]
+  [ "$(cat "$STATE/size")" -eq $((100 * 1048576)) ]
+}
+
+@test "the node scripts never mount or umount (a mount made there is not seen by libvirtd)" {
+  local f
+  for f in vm-start vm-stop vm-undefine; do
+    grep -vE '^[[:space:]]*#' "$S/$f" > "$TEST_DIR/nocomment.$f"
+    run ! grep -wE 'mount|umount|mountpoint' "$TEST_DIR/nocomment.$f"
+  done
+  run ! grep -n 'md_mounted' "$S/vm-start" "$S/vm-stop" "$S/vm-undefine" "$S/vm-status"
 }
 
 @test "vm-start: prints one line for each disk, that it is empty and transient, then VM running last" {
@@ -94,13 +171,14 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
 
 @test "vm-start: the store is made before the guest starts, in that order" {
   md_defined vm1 1024 100
+  # truncate is the real one and leaves no line: the hook shows the file was there at the start
+  cat > "$STATE/start-hook" <<HOOK
+[ -e "$RUN/vm1/d2/disk.img" ] && echo there > "$STATE/there"
+HOOK
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
-  m=$(grep -n '^mount ' "$SHIM_LOG" | head -n 1 | cut -d: -f1)
-  s=$(grep -n '^virsh start' "$SHIM_LOG" | head -n 1 | cut -d: -f1)
-  u=$(grep -n '^umount -l' "$SHIM_LOG" | head -n 1 | cut -d: -f1)
-  [ "$m" -lt "$s" ]
-  [ "$s" -lt "$u" ]
+  [ -e "$STATE/there" ]
+  [ ! -e "$RUN/vm1/d2/disk.img" ]
 }
 
 @test "vm-start: a guest with no memory disk makes nothing and calls neither mount nor umount" {
@@ -117,7 +195,7 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
   sed -i "s|<hps:memdisk index='1' mib='100'/>|<hps:memdisk index=\"1\" mib=\"100\"></hps:memdisk>|" "$STATE/xml.vm1"
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
-  grep -q "^mount -t tmpfs -o size=100m," "$SHIM_LOG"
+  [ "$(cat "$RUN/vm1/MIB")" -eq 100 ]
 }
 
 # --- the checks that refuse, changing nothing ---
@@ -203,24 +281,23 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
 
 # --- nothing left behind ---
 
-@test "vm-start: a mount that fails refuses nothing silently: exit 1, nothing left, no start" {
+@test "vm-start: a file that cannot be made is said, exit 1, nothing left, no start" {
   md_defined vm1 1024 100
-  touch "$STATE/mount-fails"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_DIR/bin/truncate"
+  chmod +x "$TEST_DIR/bin/truncate"
   run bash "$S/vm-start" vm1
   [ "$status" -eq 1 ]
-  [[ "$output" == *"cannot mount a tmpfs of 100 MiB"* ]]
+  [[ "$output" == *"cannot make the file of $RUN/vm1/d2"* ]]
   [ ! -e "$RUN/vm1" ]
-  [ ! -s "$HPS_MOUNTINFO" ]
   run ! grep -q '^virsh start' "$SHIM_LOG"
 }
 
-@test "vm-start: a start that never reaches running removes what it made, mounts and directories both" {
+@test "vm-start: a start that never reaches running removes what it made, files and directories both" {
   md_defined vm1 1024 100 64
   touch "$STATE/never-running"
   HPS_VM_WAIT=1 run bash "$S/vm-start" vm1
   [ "$status" -eq 1 ]
   [ ! -e "$RUN/vm1" ]
-  [ ! -s "$HPS_MOUNTINFO" ]
   grep -q '^virsh start' "$SHIM_LOG"
 }
 
@@ -235,34 +312,30 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
   mkdir -p "$RUN/vm1/d2"
   echo stale > "$RUN/vm1/d2/disk.img"
   echo 999 > "$RUN/vm1/MIB"
-  echo "100 1 0:50 / $RUN/vm1/d2 rw - tmpfs hps rw" > "$HPS_MOUNTINFO"
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
   [[ "$output" == *"removing a memory disk store left from an earlier run of vm1"* ]]
-  [ "$(grep -n '^umount ' "$SHIM_LOG" | head -n 1 | cut -d: -f2)" = "umount $RUN/vm1/d2" ]
-  [ "$(stat -c %s "$RUN/vm1/d2/disk.img")" -eq $((100 * 1048576)) ]
+  [ ! -e "$RUN/vm1/d2" ]
   [ "$(cat "$RUN/vm1/MIB")" -eq 100 ]
 }
 
-@test "vm-start: a leftover that is only directories (the tmpfs was detached) is removed and the start goes on" {
+@test "vm-start: a leftover that is only directories and a marker is removed and the start goes on" {
   md_defined vm1 1024 100
   mkdir -p "$RUN/vm1/d2"
   echo 100 > "$RUN/vm1/MIB"
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
   [[ "$output" == *"removing a memory disk store left from an earlier run of vm1"* ]]
-  run ! grep -q '^umount .*d2$' <(grep -v 'umount -l' "$SHIM_LOG")
 }
 
 @test "vm-start: a leftover that cannot be removed refuses (3) and starts nothing" {
   md_defined vm1 1024 100
   mkdir -p "$RUN/vm1/d2"
-  echo "100 1 0:50 / $RUN/vm1/d2 rw - tmpfs hps rw" > "$HPS_MOUNTINFO"
-  touch "$STATE/umount-fails"
+  echo odd > "$RUN/vm1/d2/other"
   run bash "$S/vm-start" vm1
   [ "$status" -eq 3 ]
   [[ "$output" == *"a store left from an earlier run of vm1 cannot be removed completely"* ]]
-  run ! grep -qE '^mount |^virsh start' "$SHIM_LOG"
+  run ! grep -q '^virsh start' "$SHIM_LOG"
 }
 
 @test "vm-start: the stores of other guests that are shut off or no longer defined are swept; a running guest's is never touched" {
@@ -274,50 +347,47 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
   echo 100 > "$RUN/vm7/MIB"
   echo 100 > "$RUN/vm8/MIB"
   echo 100 > "$RUN/vm9/MIB"
-  echo "100 1 0:50 / $RUN/vm7/d2 rw - tmpfs hps rw" > "$HPS_MOUNTINFO"
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
   [ ! -e "$RUN/vm7" ]
   [ ! -e "$RUN/vm9" ]
   [ -d "$RUN/vm8/d2" ]
   [ "$(cat "$RUN/vm8/MIB")" -eq 100 ]
-  [ -d "$RUN/vm1/d2" ]
+  [ -e "$RUN/vm1/MIB" ]
   [[ "$output" == *"removing the memory disk store left by vm7 (shut off)"* ]]
   [[ "$output" == *"removing the memory disk store left by vm9 (undefined)"* ]]
 }
 
-@test "vm-stop: removes the store directories and the marker; nothing is left" {
+@test "vm-stop: removes the size marker; nothing is left" {
   md_defined vm1 1024 100
   bash "$S/vm-start" vm1 > /dev/null 2>&1
-  [ -d "$RUN/vm1/d2" ]
+  [ -e "$RUN/vm1/MIB" ]
   run bash "$S/vm-stop" vm1
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "VM vm1 shut off" ]
   [ ! -e "$RUN/vm1" ]
-  [ ! -s "$HPS_MOUNTINFO" ]
 }
 
-@test "vm-stop: a guest that stopped on its own and left directories: vm-stop removes them (already shut off)" {
+@test "vm-stop: a guest that stopped on its own and left its marker: vm-stop removes it (already shut off)" {
   md_defined vm1 1024 100
   bash "$S/vm-start" vm1 > /dev/null 2>&1
   echo "shut off" > "$STATE/dom.vm1"
-  [ -d "$RUN/vm1/d2" ]
+  [ -e "$RUN/vm1/MIB" ]
   run bash "$S/vm-stop" vm1
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "VM vm1 shut off" ]
   [ ! -e "$RUN/vm1" ]
 }
 
-@test "vm-stop: a tmpfs still mounted is unmounted first, then its directory removed" {
+@test "vm-stop: a leftover file and directory are removed too, and nothing is mounted or unmounted" {
   md_defined vm1 1024 100
   echo "shut off" > "$STATE/dom.vm1"
   mkdir -p "$RUN/vm1/d2"
-  echo "100 1 0:50 / $RUN/vm1/d2 rw - tmpfs hps rw" > "$HPS_MOUNTINFO"
+  echo stale > "$RUN/vm1/d2/disk.img"
   run bash "$S/vm-stop" vm1
   [ "$status" -eq 0 ]
-  grep -q "^umount $RUN/vm1/d2\$" "$SHIM_LOG"
   [ ! -e "$RUN/vm1" ]
-  [ ! -s "$HPS_MOUNTINFO" ]
+  run ! grep -qE '^(mount|umount) ' "$SHIM_LOG"
 }
 
 @test "vm-stop: --force after a stubborn guest removes the store too" {
@@ -335,7 +405,6 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
   touch "$STATE/stubborn"
   run bash "$S/vm-stop" vm1 --timeout 1
   [ "$status" -eq 1 ]
-  [ -d "$RUN/vm1/d2" ]
   [ -e "$RUN/vm1/MIB" ]
 }
 
@@ -343,8 +412,7 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
   md_defined vm1 1024 100
   echo "shut off" > "$STATE/dom.vm1"
   mkdir -p "$RUN/vm1/d2"
-  echo "100 1 0:50 / $RUN/vm1/d2 rw - tmpfs hps rw" > "$HPS_MOUNTINFO"
-  touch "$STATE/umount-fails"
+  echo odd > "$RUN/vm1/d2/other"
   run bash "$S/vm-stop" vm1
   [ "$status" -eq 1 ]
   [[ "$output" == *"its memory disk store could not be removed completely"* ]]
@@ -384,15 +452,14 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
   bash "$S/vm-start" vm1 > /dev/null 2>&1
   run bash "$S/vm-undefine" vm1
   [ "$status" -eq 3 ]
-  [ -d "$RUN/vm1/d2" ]
+  [ -e "$RUN/vm1/MIB" ]
 }
 
 @test "vm-undefine: a store that cannot be removed is exit 1" {
   md_defined vm1 1024 100
   echo "shut off" > "$STATE/dom.vm1"
   mkdir -p "$RUN/vm1/d2"
-  echo "100 1 0:50 / $RUN/vm1/d2 rw - tmpfs hps rw" > "$HPS_MOUNTINFO"
-  touch "$STATE/umount-fails"
+  echo odd > "$RUN/vm1/d2/other"
   run bash "$S/vm-undefine" vm1
   [ "$status" -eq 1 ]
   [[ "$output" == *"the memory disk store of vm1 could not be removed completely"* ]]
@@ -418,7 +485,7 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
   [[ "$output" == *"MEMDISK vm1 vdb 100 present"* ]]
   [[ "$output" == *"MEMDISK vm1 vdc 64 present"* ]]
   [ "${lines[-1]}" = "VM vm1 running" ]
-  # shut off, directories gone: absent
+  # shut off, marker gone: absent
   bash "$S/vm-stop" vm1 > /dev/null 2>&1
   run bash "$S/vm-status" vm1
   [[ "$output" == *"MEMDISK vm1 vdb 100 absent"* ]]
@@ -426,15 +493,19 @@ calls() { awk '{print $1}' "$SHIM_LOG" | grep -c "^$1\$" || true; }
   [ "${lines[-1]}" = "VM vm1 shut off" ]
 }
 
-@test "vm-status: a shut off guest with a tmpfs still mounted says present (it holds memory); with directories only, absent" {
+@test "vm-status: a shut off guest says absent even with a marker left; a running one with the marker says present, without it absent" {
   md_defined vm1 1024 100
   printf ' Target   Source\n------------------\n vda      /dev/md/vm1-disk0\n vdb      %s/vm1/d2/disk.img\n' "$RUN" > "$STATE/blk.vm1"
-  mkdir -p "$RUN/vm1/d2"
+  mkdir -p "$RUN/vm1"
+  echo 100 > "$RUN/vm1/MIB"
   run bash "$S/vm-status" vm1
   [[ "$output" == *"MEMDISK vm1 vdb 100 absent"* ]]
-  echo "100 1 0:50 / $RUN/vm1/d2 rw - tmpfs hps rw" > "$HPS_MOUNTINFO"
+  p3_20_fake_dom vm1 running
   run bash "$S/vm-status" vm1
   [[ "$output" == *"MEMDISK vm1 vdb 100 present"* ]]
+  rm "$RUN/vm1/MIB"
+  run bash "$S/vm-status" vm1
+  [[ "$output" == *"MEMDISK vm1 vdb 100 absent"* ]]
 }
 
 @test "vm-status: a guest with no memory disk gets no MEMDISK line and no extra call" {
