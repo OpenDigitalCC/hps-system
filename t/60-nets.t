@@ -84,8 +84,10 @@ is($rc, 2, 'bad name: usage (2)');
 is($rc, 2, 'duplicate: usage (2)');
 ($rc) = run_cli('nets', '52:54:00:00:00:99', '--attach', 'odoo');
 is($rc, 4, 'unknown host: 4');
+($rc) = run_cli('nets', 'z z', '--attach', 'odoo');
+is($rc, 2, 'neither a MAC nor a host name: 2');
 ($rc) = run_cli('nets', 'zz', '--attach', 'odoo');
-is($rc, 2, 'bad MAC: 2');
+is($rc, 4, 'a bare word is a host name no host has: 4');
 ($rc) = run_cli('nets');
 is($rc, 2, 'no MAC: usage');
 
