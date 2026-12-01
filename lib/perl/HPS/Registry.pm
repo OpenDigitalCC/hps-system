@@ -168,6 +168,7 @@ sub _db_set ($self, $db, $key, $value) {
 sub generation_bump ($self) { return HPS::Generation::bump($self->config_base) }
 
 sub _count ($self, $db) {
+    return if $self->{uncounted};
     my $base = $self->{config_base};
     return unless defined $base && length $base && index($db, "$base/") == 0;
     $self->generation_bump;
@@ -315,6 +316,16 @@ sub host_set ($self, $mac, $key, $v) {
     my $db = $self->_host_db($mac);
     $self->_db_set($db, $key, $v);
     $self->_db_set($db, 'UPDATED', $self->timestamp);
+    return 1;
+}
+
+# host_set_uncounted($mac, $key, $v): a host key written without moving the generation counter and
+# without the UPDATED stamp. Only for what the boot server records about its own copying of the state
+# (state_generation, HPS::State::push_all): if that moved the counter, every push would make the
+# next one due. The key is left out of the state set (HPS::State::in_set).
+sub host_set_uncounted ($self, $mac, $key, $v) {
+    local $self->{uncounted} = 1;
+    $self->_db_set($self->_host_db($mac), $key, $v);
     return 1;
 }
 

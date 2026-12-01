@@ -19,6 +19,9 @@ use feature qw(signatures);
 no warnings 'experimental::signatures';
 
 use Digest::SHA ();
+use Fcntl ();
+use JSON::PP ();
+use Time::HiRes ();
 use MIME::Base64 ();
 use File::Copy ();
 use File::Path ();
@@ -257,6 +260,239 @@ sub _push ($send, $p) {
     close $fh;
     my $c = $send->('commit', [$g], '');
     return { %res, ok => $c->{ok} ? 1 : 0, text => $c->{text} };
+}
+
+#--- the push to the targets (docs/STATE.md, "The boot server sends its state") ----------------------
+
+# The record the sender keeps of one target, host key state_generation (JSON object, in no copy):
+#   generation, content_sha256, confirmed_at (epoch): the last copy the target confirmed
+#   last_error, failed_at (epoch): the last failure, removed by the next confirmation
+sub record_get ($reg, $mac) {
+    my $r = eval { $reg->host_get_json($mac, 'state_generation') };
+    return ref $r eq 'HASH' ? $r : {};
+}
+
+sub _record_put ($reg, $mac, $rec) {
+    $reg->host_set_uncounted($mac, 'state_generation', $rec);
+    return;
+}
+
+sub _confirmed ($reg, $t, $gen, $content, $now) {
+    _record_put($reg, $t->{mac}, { generation => $gen + 0, content_sha256 => $content, confirmed_at => $now + 0 });
+    return;
+}
+
+sub _failed ($reg, $t, $text, $now) {
+    my $old = record_get($reg, $t->{mac});
+    my %rec = (generation => 0, %{$old}{ grep { defined $old->{$_} } qw(generation content_sha256 confirmed_at) },
+        last_error => $text, failed_at => $now + 0);
+    _record_put($reg, $t->{mac}, \%rec);
+    return;
+}
+
+sub _last_line ($text) {
+    return unless defined $text;
+    my @l = grep { /\S/ } split /\n/, $text;
+    return @l ? $l[-1] =~ s/\s+\z//r : undef;
+}
+
+# unreadable($root): the first path of the state set that this process cannot read, relative to the
+# root, or undef when it can read the whole set. A push that cannot read a file would send a copy that
+# lacks it, or none.
+sub unreadable ($root) {
+    my $found;
+    my $walk;
+    $walk = sub ($rel) {
+        return if defined $found;
+        my $abs = "$root/$rel";
+        my @st = lstat $abs or return;
+        return if -l _;
+        if (-d _) {
+            my $dh;
+            if (!opendir($dh, $abs)) { $found = $rel; return }
+            my @n = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+            closedir $dh;
+            for my $n (@n) {
+                my $c = "$rel/$n";
+                my @cs = lstat "$root/$c" or next;
+                next unless in_set($c, -d _ && !-l _);
+                $walk->($c);
+            }
+        }
+        elsif (-f _) {
+            my $fh;
+            if (!open($fh, '<:raw', $abs)) { $found = $rel; return }
+            close $fh;
+        }
+        return;
+    };
+    for my $top (qw(hps-config ctrl-exec)) {
+        next unless -d "$root/$top" && !-l "$root/$top";
+        $walk->($top);
+    }
+    return $found;
+}
+
+# The one lock of a push run (hps-config/.state-push.lock, a lock file: not in the set). A second run
+# waits for it up to lock_wait seconds (default 600), then says another push is running. Waiting is the
+# choice because a push queued by a new key has to run after the one that was already running, which may
+# have packed the state before the key existed.
+sub _push_lock ($cfg, $wait, $sleep) {
+    open(my $fh, '>>', "$cfg/.state-push.lock") or return (undef, "cannot open $cfg/.state-push.lock: $!");
+    my $end = time + $wait;
+    while (!flock($fh, Fcntl::LOCK_EX() | Fcntl::LOCK_NB())) {
+        return (undef, "another push is running (waited $wait s)") if time >= $end;
+        $sleep->(0.25);
+    }
+    return ($fh, undef);
+}
+
+# _remote_status($runner, $mac): {ok, mounted, generation, content_sha256, text}: ips-state-status --json.
+sub _remote_status ($runner, $mac) {
+    my $r = eval { $runner->call(mac => $mac, script => 'ips-state-status', args => ['--json'], input => undef) };
+    return { ok => 0, text => 'the node call failed: ' . ($@ =~ s/\s+\z//r) } unless $r;
+    if ($r->{rc} != 0) {
+        return { ok => 0, text => 'ips-state-status exited ' . $r->{rc} . ': ' . (_last_line($r->{stderr}) // _last_line($r->{stdout}) // 'no output') };
+    }
+    my $j = eval { JSON::PP->new->decode($r->{stdout} // '') };
+    return { ok => 0, text => 'ips-state-status gave no JSON answer' } unless ref $j eq 'HASH';
+    my $cur = ref $j->{current} eq 'HASH' ? $j->{current} : undef;
+    return { ok => 1, mounted => ($j->{mounted} ? 1 : 0), generation => ($cur ? $cur->{generation} : undef),
+        content_sha256 => ($cur ? $cur->{content_sha256} : undef) };
+}
+
+# _sender($runner, $mac): the transport of one target for _push: ips-state-receive through the runner.
+sub _sender ($runner, $mac) {
+    return sub ($action, $args, $input) {
+        my $r = eval {
+            $runner->call(mac => $mac, script => 'ips-state-receive', args => [ $action, @$args ],
+                input => (defined $input && length $input ? $input : undef));
+        };
+        return { ok => 0, text => 'the node call failed: ' . ($@ =~ s/\s+\z//r) } unless $r;
+        my $text = _last_line($r->{stdout}) // _last_line($r->{stderr}) // "exit $r->{rc}";
+        return { ok => ($r->{rc} == 0 ? 1 : 0), text => $text };
+    };
+}
+
+# push_all(registry => $reg, runner => $runner, root => DIR, names => [host name or MAC ...], sender => NAME,
+#          chunk_size => BYTES, tmpdir => DIR, lock_wait => S, now => sub, sleep => sub)
+# Sends the state to every target (HPS::State::targets), or to those named. The runner is the object of
+# HPS::Storage::Runner::HpsRun: ->call(mac, script, args, input) -> {rc, stdout, stderr}. For each target
+# its ips-state-status is asked; one that holds this generation with the content last confirmed for it is
+# left alone; for the others one pack is made (once for the whole run) and sent (begin, each chunk, commit).
+# A target that fails does not stop the others. The outcome of each is written to its host record
+# (state_generation). Returns {ok, generation, text, results => [{name, mac, state, generation, text}]}
+# where state is held (it held the copy already, or a pack of this run says so), sent or failed. ok is 1 when
+# every target holds the generation (and when there is no target), 0 otherwise, also when the run could not
+# start (no process can read the whole set, another push does not end).
+sub push_all (%a) {
+    my ($reg, $runner) = @a{qw(registry runner)};
+    my $root  = $a{root} // '/srv';
+    my $cfg   = "$root/hps-config";
+    my $now   = $a{now} // sub { time };
+    my $sleep = $a{sleep} // sub ($s) { Time::HiRes::sleep($s) };
+    my @t = targets($reg);
+    if ($a{names} && @{ $a{names} }) {
+        my @want;
+        for my $n (@{ $a{names} }) {
+            my ($t) = grep { $_->{name} eq $n || $_->{mac} eq $n } @t;
+            return { ok => 0, generation => undef, results => [], text => "no target named $n (a paired host of type BSL)" } unless $t;
+            CORE::push @want, $t unless grep { $_->{mac} eq $t->{mac} } @want;
+        }
+        @t = @want;
+    }
+    return { ok => 1, generation => undef, results => [], text => 'no target: no paired host of type BSL' } unless @t;
+    my ($lock, $why) = _push_lock($cfg, $a{lock_wait} // 600, $sleep);
+    return { ok => 0, generation => undef, results => [], text => $why } unless $lock;
+    my $bad = unreadable($root);
+    return { ok => 0, generation => undef, results => [],
+        text => "cannot read $bad: hps-state push runs as the user that can read the whole state set (root); nothing was sent" }
+        if defined $bad;
+    my $gen = eval { HPS::Generation::current($cfg) };
+    return { ok => 0, generation => undef, results => [], text => ($@ =~ s/\s+\z//r) } unless defined $gen;
+    my ($pack, $pack_err);
+    my $need_pack = sub {
+        return $pack if $pack;
+        return if defined $pack_err;
+        $pack = eval { make_pack(root => $root, sender => $a{sender}, chunk_size => $a{chunk_size}, tmpdir => $a{tmpdir}) };
+        $pack_err = $pack ? '' : 'pack failed: ' . ($@ =~ s/\s+\z//r);
+        return $pack;
+    };
+    my @res;
+    for my $t (@t) {
+        my %r = (name => $t->{name}, mac => $t->{mac}, state => 'failed', generation => undef);
+        my $fail = sub ($text) {
+            $r{text} = $text;
+            _failed($reg, $t, $text, $now->());
+            CORE::push @res, { %r };
+            return;
+        };
+        my $st = _remote_status($runner, $t->{mac});
+        if (!$st->{ok}) { $fail->($st->{text}); next }
+        if (!$st->{mounted}) { $fail->('its state volume is not mounted'); next }
+        my $rec = record_get($reg, $t->{mac});
+        if (defined $st->{generation} && $st->{generation} == $gen && defined $st->{content_sha256}
+            && defined $rec->{content_sha256} && ($rec->{generation} // -1) == $gen && $rec->{content_sha256} eq $st->{content_sha256}) {
+            _confirmed($reg, $t, $gen, $st->{content_sha256}, $now->());
+            CORE::push @res, { %r, state => 'held', generation => $gen, text => "already holds generation $gen" };
+            next;
+        }
+        my $p = $need_pack->();
+        if (!$p) { $fail->($pack_err); next }
+        my $out = eval { _push(_sender($runner, $t->{mac}), $p) };
+        if (!$out) { $fail->('push failed: ' . ($@ =~ s/\s+\z//r)); next }
+        if (!$out->{ok}) { $fail->($out->{text} // 'refused'); next }
+        _confirmed($reg, $t, $p->{generation}, $p->{content_sha256}, $now->());
+        CORE::push @res, { %r, state => ($out->{held} ? 'held' : 'sent'), generation => $p->{generation}, text => $out->{text} };
+    }
+    $pack->{cleanup}->() if $pack;
+    my $ok = !grep { $_->{state} eq 'failed' } @res;
+    return { ok => $ok ? 1 : 0, generation => ($pack ? $pack->{generation} : $gen), results => \@res,
+        text => $ok ? 'every target holds the generation' : 'a target does not hold the generation' };
+}
+
+# report(registry => $reg, root => DIR, now => sub): the state of the copy as the boot server knows it:
+# {generation, targets => [{name, mac, generation, confirmed_at, age, behind, last_error, failed_at, error_age}]}.
+# generation is the counter now; each target's is the one it last confirmed (0 when none); age and
+# error_age are seconds, undef when there is no time.
+sub report (%a) {
+    my $reg = $a{registry};
+    my $now = ($a{now} // sub { time })->();
+    my $gen = HPS::Generation::current("$a{root}/hps-config");
+    my @t;
+    for my $t (targets($reg)) {
+        my $rec = record_get($reg, $t->{mac});
+        my $held = $rec->{generation} // 0;
+        CORE::push @t, { name => $t->{name}, mac => $t->{mac}, generation => $held + 0,
+            content_sha256 => $rec->{content_sha256}, confirmed_at => $rec->{confirmed_at},
+            age => (defined $rec->{confirmed_at} ? $now - $rec->{confirmed_at} : undef),
+            behind => ($held < $gen ? $gen - $held : 0),
+            last_error => $rec->{last_error}, failed_at => $rec->{failed_at},
+            error_age => (defined $rec->{failed_at} ? $now - $rec->{failed_at} : undef) };
+    }
+    return { generation => $gen, targets => \@t };
+}
+
+sub _age ($s) {
+    return 'never' unless defined $s;
+    $s = 0 if $s < 0;
+    return "$s s" if $s < 120;
+    return int($s / 60) . ' min' if $s < 7200;
+    return int($s / 3600) . ' h' if $s < 172800;
+    return int($s / 86400) . ' days';
+}
+
+sub report_text ($r) {
+    my @l = ("generation: $r->{generation}");
+    CORE::push @l, 'targets: none (no paired host of type BSL)' unless @{ $r->{targets} };
+    for my $t (@{ $r->{targets} }) {
+        my $line = "$t->{name} ($t->{mac}): holds generation $t->{generation}"
+            . ($t->{behind} ? ", $t->{behind} behind" : ', in step')
+            . '; last confirmed ' . (defined $t->{age} ? _age($t->{age}) . ' ago' : 'never');
+        CORE::push @l, $line;
+        CORE::push @l, "  last error (" . _age($t->{error_age}) . " ago): $t->{last_error}" if defined $t->{last_error};
+    }
+    return join("\n", @l) . "\n";
 }
 
 1;
