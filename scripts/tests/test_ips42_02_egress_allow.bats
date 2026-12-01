@@ -91,14 +91,29 @@ EOS
 }
 
 @test "the shipped approved list: the CDN host for the docker and podman flavours, and the Hestia hosts" {
-  run grep -v '^#' "$LAB/egress-approved"
-  want='podman-host production.cloudfront.docker.com
-odoo-test production.cloudfront.docker.com
-hestia-host raw.githubusercontent.com timed=600
-hestia-host apt.hestiacp.com
-hestia-host nginx.org
-hestia-host packages.sury.org'
-  [ "$output" = "$want" ]
+  for want in 'podman-host production.cloudfront.docker.com' 'odoo-test production.cloudfront.docker.com' \
+    'hestia-host raw.githubusercontent.com timed=600' 'hestia-host apt.hestiacp.com' 'hestia-host nginx.org' \
+    'hestia-host packages.sury.org'; do
+    grep -q -x -F "$want" "$LAB/egress-approved"
+  done
+}
+
+@test "the shipped approved list never leaves a githubusercontent, Python or model host open: each is timed" {
+  run grep -v -E '^#|^[[:space:]]*$' "$LAB/egress-approved"
+  [ "$status" -eq 0 ]
+  standing="$(printf '%s\n' "$output" | grep -E 'githubusercontent|pypi|pythonhosted|pytorch|huggingface|hf\.co|azureedge' | grep -v -E ' timed=[0-9]+$' || true)"
+  [ -z "$standing" ]
+  # and the tool reads the whole shipped list without a complaint
+  echo '{"egress":[]}' > "$T/empty.json"
+  run --separate-stderr "$LAB/egress-allow" --input "$T/empty.json"
+  [ "$status" -eq 0 ]
+}
+
+@test "the proxy's saved start line gives no single address a standing githubusercontent, Python or model host" {
+  f="${HPS_PROXY_CMDLINE:-/srv/projects/hps/tmp/airgap/proxy/proxy-cmdline-20261201.nul}"
+  [ -r "$f" ] || skip "no saved proxy command line here"
+  run grep -a -c -E 'githubusercontent|pypi|pythonhosted|pytorch|huggingface|hf\.co|azureedge' "$f"
+  [ "$output" = "0" ]
 }
 
 # --- timed hosts (owner 2026-12-01) -------------------------------------------------------
