@@ -32,6 +32,31 @@ capabilities and removals are called out explicitly.
   host's reason, `guests-left`, exit 5; `--dry-run` shows the host. `hps-workload move <name>` without `--to` still refuses an operator's
   workload: `HPS::Workload::Move` takes the option `any_host`, which only drain passes. Test: `t/388-drain-operator-move.t`.
 
+## The boot server sends its state to the other disk hosts (2026-12-01)
+
+- **Added** `hps-state push [--target HOST]...`: the boot server sends its state to every paired host whose `TYPE` holds the new role word
+  `BSL` (the bootstrap layer of a disk host), or to those named, over the node-call channel (ctrl-exec): one pack for the run, `begin`,
+  `chunk` and `commit` to each target, which holds the copy only when the receiver has checked it. A target that already holds the generation
+  is left alone and one that fails does not stop the others. The outcome is the host key `state_generation` of each target (generation, content
+  hash, confirmed time, last error), written without moving the counter and left out of the copy. It reads every file of the set, keys
+  included, so it refuses with one line unless it can (it runs as root); a second push waits for the first. `hps-state status` without
+  `--root` shows the generation now and, for each target, the generation it holds, the age of its last confirmed push and its last error;
+  `hps-state targets` lists them. Tests: `t/393-state-targets.t`, `t/395-state-push.t`.
+- **Added** the bootstrap-layer scripts `ips-state-receive` (`begin`, `chunk`, `commit`) and `ips-state-status` with `bootstrap/allowlist`
+  (profile `bootstrap`, raw input for the receiver). They refuse unless the state volume is mounted at `STATE_MOUNT`. Not wired into any image
+  yet. Test: `t/394-bootstrap-state-scripts.t`.
+- **Added** the job kind `state-push` (no arguments, 900 s, work lane; nineteen kinds now) and `bin/hps-state-sync`, a supervisor program that
+  queues it every `ips_state_sync_seconds` (new cluster key, default 15) while a target is behind, and opens the issue `state-lag` for a target
+  behind for more than three intervals. `ips_state_keep_archives` (default 3) is catalogued for a later step. Tests: `t/396-state-push-job.t`,
+  `t/397-state-sync.t`, `scripts/tests/test_state3a_01_sync_wiring.bats`.
+- **Added** a new key is copied before it is used: `HPS::Keysafe` does not return a new key, cluster secret or stored secret until every target
+  holds a generation that has it (a `state-push` job is queued and waited for, up to `HPS_STATE_KEY_WAIT` seconds, 120 by default; inside the
+  job runner the push is made in the same process), or it refuses naming the target and leaves the key in the keysafe with a marker, so that
+  asking again confirms first. `hps-storage create` makes no node call when a target does not confirm. With no target nothing changes.
+  Test: `t/398-state-key-wait.t`.
+- **Changed** the chunk of the copy is 512 KiB (about 700 KiB as base64): ctrl-exec refuses a run whose input is over 1,048,576 bytes, which
+  a 1 MiB chunk was not under. `make_pack` refuses a chunk over 700,000 bytes. `hps-onboard assign --type` takes `BSL`.
+
 ## Drain on a host with no pool; label rulings of 1 December (2026-12-01)
 
 - **Changed** `hps-workload drain` on a compute host with no storage pool: a running guest of class 1 to 3 cannot be suspended there (suspend

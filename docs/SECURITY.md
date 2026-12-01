@@ -243,6 +243,16 @@ trusted as the web user is. Destroying a workload is not a queue
 kind (owner ruling 2026-11-11, ADR 0007): it runs only as `hps-workload
 destroy`, by root on the IPS or an operator through the operator API. See `docs/adr/0006-ips-privilege-split.md`.
 
+## The copy of the IPS state
+
+`hps-state push` sends the state of the IPS to the disk hosts (a paired registry host whose `TYPE` holds `BSL`) over the ctrl-exec
+channel: mutual TLS, a per-agent allowlist (`bootstrap/allowlist`), and only the IPS can start a run. The state holds the keysafe, so a
+disk host holds every pool key and credential in the cluster: that is the design (`docs/STATE.md`), as the pool keys are held by the IPS
+already, and the state volume of a disk host is meant to be encrypted (`docs/STATE-KEYS.md`; the wiring comes with the bootstrap image). The push runs as root, from the `state-push` job or in the
+process that creates a key; it refuses when it cannot read the whole set. The receiving script refuses unless its state volume is mounted, so
+a copy never lands in the clear on the root filesystem of the bootstrap layer.
+
+
 ## Node scripts under the executor
 
 Node scripts run as root with capabilities through the ctrl-exec executor;
