@@ -1,0 +1,19 @@
+[Unit]
+Description=Ask for the HPS state volume recovery key on the console (active only while the volume is closed)
+Documentation=file:///usr/local/share/doc/hps-bootstrap/STATE-KEYS.md
+# Started by hps-state-unlock.service and stopped by it when the volume has opened. The script also
+# ends by itself as soon as "state-key is-open" succeeds. It has no After= on the unlock unit: that unit
+# stays "activating" for as long as the volume is closed, so an After= would hold this prompt back.
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/state-key-console
+# The prompt is on the machine's console. systemd-ask-password asks on the terminal it is given and
+# does not log the answer; the key goes on to state-key on standard input.
+StandardInput=tty-force
+TTYPath=/dev/console
+TTYReset=yes
+TTYVHangup=yes
+StandardOutput=journal+console
+StandardError=journal+console
+# No sandboxing options: the mount made by state-key must be seen by the whole system.

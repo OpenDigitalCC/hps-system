@@ -1,0 +1,1106 @@
+#!/usr/bin/env bash
+#
+# state-key - the one key of the HPS state volume: create, wrap, unwrap, open, rotate.
+#
+# Runs as root on the bootstrap layer of a disk host (plain Debian 13 with cryptsetup-bin, clevis, jose,
+# curl, coreutils and util-linux). Never on the boot server. Design: docs/STATE-KEYS.md.
+#
+# Usage: state-key <verb> [options]
+#   check                          commands, configuration, device and key servers; changes nothing
+#   init [--yes] [--key-file F]    make the LUKS2 state volume and wrap its key (refuses a used device)
+#   wrap | rewrap [--recovery]     make state.jwe again (changed key server list); old one kept as .prev
+#   unwrap --check                 unwrap state.jwe and say only whether it gave 32 bytes
+#   open [--once] [--recovery]     the unlock sequence: unwrap, retry, recovery device, console key
+#   close                          unmount and close the volume (refused while busy)
+#   rotate-add --key-file F [--recovery] | rotate-prove | rotate-finish [--recovery]
+#   rotate-abort [--key-file F] [--recovery]
+#   rotate --local [--yes] [--recovery]   the four steps on this host with a new key made in RAM
+#   status [--json]                state of the volume and the wrapped key; no secret
+#   is-open                        exit 0 when the volume is open and mounted, 1 when not
+#
+# Configuration: ${HPS_PERSIST:-/hps-persist}/bootstrap.conf, NAME=value lines, parsed and never executed.
+# A key in the clear exists only in a file under /run/hps-state-key/<pid>/ (tmpfs, 0700), removed on exit.
+# A key is never an argument, an environment variable, a log line or standard output; init and rotate
+# show the recovery key once on /dev/tty only.
+#
+# Exit: 0 done, 1 failed, 2 usage, 3 refused.
+#
+# Test hooks (nothing else): HPS_RUN (prefix of /run), HPS_STATE_KEY_NO_ROOT_CHECK (skip the root check).
+# The tmpfs check is always made, with findmnt.
+
+set -euo pipefail
+umask 077
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+RUN_ROOT=${HPS_RUN:-/run}
+KEYROOT=$RUN_ROOT/hps-state-key
+CONF=$PERSIST/bootstrap.conf
+JWE=$PERSIST/state.jwe
+JWE_NEW=$PERSIST/state.jwe.new
+JWE_PREV=$PERSIST/state.jwe.prev
+
+# The state key is 32 random bytes, so a memory-hard KDF adds nothing to it, and the default argon2id
+# made every key-slot operation warn "keyslot operation could fail as it requires more than available
+# memory" on a 1.5 GiB machine. LUKS2 with pbkdf2 and the least iterations is used for format and add.
+PBKDF=(--pbkdf pbkdf2 --pbkdf-force-iterations 1000)
+
+PD=""             # this process's private directory under KEYROOT
+RECMNT=""         # the recovery device mount point while it is mounted
+OPENED_BY_ME=0    # init: the volume is open and must be closed on exit
+TMPFILES=()       # temporary wrapped keys to remove on exit
+CONFIG_ERR=""
+SERVERS=()
+STATE_DEVICE=""
+STATE_NAME=hps-state
+STATE_MOUNT=/var/lib/hps-ips
+KEY_THRESHOLD=1
+RETRY_SECONDS=15
+RECOVERY_LABEL=hps-recovery
+
+log() {
+  printf '[state-key] %s\n' "$*" >&2
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+fail() {
+  log "failed: $*"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: state-key <verb> [options]
+  check | init [--yes] [--key-file F] | wrap | rewrap [--recovery] | unwrap --check
+  open [--once] [--recovery] | close | status [--json] | is-open
+  rotate-add --key-file F [--recovery] | rotate-prove | rotate-finish [--recovery]
+  rotate-abort [--key-file F] [--recovery] | rotate --local [--yes] [--recovery]
+Exit: 0 done, 1 failed, 2 usage, 3 refused.
+USAGE
+}
+
+usage_error() {
+  log "usage: $*"
+  usage
+  exit 2
+}
+
+cleanup() {
+  local rc=$? f
+  trap - EXIT
+  if [[ -n $RECMNT ]]; then
+    umount "$RECMNT" >/dev/null 2>&1 || true
+    RECMNT=""
+  fi
+  if ((OPENED_BY_ME)); then
+    cryptsetup close "$STATE_NAME" >/dev/null 2>&1 || true
+  fi
+  for f in "${TMPFILES[@]}"; do
+    rm -f -- "$f"
+  done
+  if [[ -n $PD && -d $PD ]]; then
+    rm -f -- "$PD"/* 2>/dev/null || true
+    rmdir -- "$PD/recovery-mnt" 2>/dev/null || true
+    rmdir -- "$PD" 2>/dev/null || true
+    rmdir -- "$KEYROOT" 2>/dev/null || true
+  fi
+  exit "$rc"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+need_root() {
+  [[ -n ${HPS_STATE_KEY_NO_ROOT_CHECK:-} || $EUID -eq 0 ]] || refuse "state-key must run as root"
+}
+
+# ---------------------------------------------------------------- configuration
+
+# load_config: parse bootstrap.conf; on a problem set CONFIG_ERR and return 1.
+load_config() {
+  local line n=0 name val re_q re_p own addr h
+  local -A cfg=()
+  re_q='^([A-Z][A-Z0-9_]*)="([A-Za-z0-9_./:@%+, -]*)"$'
+  re_p='^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:@%+, -]*)$'
+  if [[ ! -f $CONF ]]; then
+    CONFIG_ERR="no configuration file $CONF"
+    return 1
+  fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if [[ $line =~ $re_q ]] || [[ $line =~ $re_p ]]; then
+      name=${BASH_REMATCH[1]}
+      val=${BASH_REMATCH[2]}
+      if [[ -n ${cfg[$name]+x} ]]; then
+        CONFIG_ERR="$CONF line $n: $name is set twice"
+        return 1
+      fi
+      cfg[$name]=$val
+    else
+      CONFIG_ERR="$CONF line $n is not NAME=value with a plain value"
+      return 1
+    fi
+  done < "$CONF"
+
+  STATE_DEVICE=${cfg[STATE_DEVICE]:-}
+  STATE_NAME=${cfg[STATE_NAME]:-hps-state}
+  STATE_MOUNT=${cfg[STATE_MOUNT]:-/var/lib/hps-ips}
+  RETRY_SECONDS=${cfg[RETRY_SECONDS]:-15}
+  RECOVERY_LABEL=${cfg[RECOVERY_LABEL]:-hps-recovery}
+
+  if [[ -z $STATE_DEVICE ]]; then
+    CONFIG_ERR="STATE_DEVICE is required"
+    return 1
+  fi
+  if [[ ! $STATE_DEVICE =~ ^/dev/[A-Za-z0-9_./:@%+,-]+$ || $STATE_DEVICE == *..* ]]; then
+    CONFIG_ERR="STATE_DEVICE must be a path under /dev: $STATE_DEVICE"
+    return 1
+  fi
+  if [[ ! $STATE_NAME =~ ^[A-Za-z0-9_.-]+$ ]]; then
+    CONFIG_ERR="STATE_NAME must be letters, digits, '_', '.' or '-': $STATE_NAME"
+    return 1
+  fi
+  if [[ ! $STATE_MOUNT =~ ^/[A-Za-z0-9_./-]*$ || $STATE_MOUNT == *..* || $STATE_MOUNT == / ]]; then
+    CONFIG_ERR="STATE_MOUNT must be an absolute path other than /: $STATE_MOUNT"
+    return 1
+  fi
+  if [[ ! $RETRY_SECONDS =~ ^[0-9]{1,5}$ ]]; then
+    CONFIG_ERR="RETRY_SECONDS must be a whole number of seconds: $RETRY_SECONDS"
+    return 1
+  fi
+  if [[ ! $RECOVERY_LABEL =~ ^[A-Za-z0-9_.-]+$ ]]; then
+    CONFIG_ERR="RECOVERY_LABEL must be letters, digits, '_', '.' or '-': $RECOVERY_LABEL"
+    return 1
+  fi
+
+  SERVERS=()
+  local -a list=()
+  read -ra list <<< "${cfg[KEY_SERVERS]:-}"
+  own=$(hostname -s 2>/dev/null || true)
+  addr=$(hostname -I 2>/dev/null || true)
+  local s host seen=" "
+  for s in "${list[@]}"; do
+    if [[ ! $s =~ ^http://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$ ]]; then
+      CONFIG_ERR="KEY_SERVERS entry is not http://name.local or http://address:port: $s"
+      return 1
+    fi
+    host=${s#http://}
+    host=${host%%:*}
+    host=${host,,}
+    if [[ $host == localhost || $host == 127.* || ( -n $own && ( $host == "${own,,}" || $host == "${own,,}.local" ) ) ]]; then
+      CONFIG_ERR="KEY_SERVERS names this host ($s): a host never lists itself"
+      return 1
+    fi
+    for h in $addr; do
+      if [[ $host == "$h" ]]; then
+        CONFIG_ERR="KEY_SERVERS names an address of this host ($s): a host never lists itself"
+        return 1
+      fi
+    done
+    if [[ $seen == *" $s "* ]]; then
+      CONFIG_ERR="KEY_SERVERS lists $s twice"
+      return 1
+    fi
+    seen+="$s "
+    SERVERS+=("$s")
+  done
+
+  local n_srv=${#SERVERS[@]}
+  if [[ -n ${cfg[KEY_THRESHOLD]+x} ]]; then
+    KEY_THRESHOLD=${cfg[KEY_THRESHOLD]}
+    if [[ ! $KEY_THRESHOLD =~ ^[0-9]{1,3}$ ]] || ((KEY_THRESHOLD < 1)); then
+      CONFIG_ERR="KEY_THRESHOLD must be a whole number of at least 1: $KEY_THRESHOLD"
+      return 1
+    fi
+    if ((KEY_THRESHOLD > n_srv)); then
+      CONFIG_ERR="KEY_THRESHOLD $KEY_THRESHOLD is larger than the number of key servers ($n_srv)"
+      return 1
+    fi
+  elif ((n_srv >= 3)); then
+    KEY_THRESHOLD=2
+  else
+    KEY_THRESHOLD=1
+  fi
+  return 0
+}
+
+need_config() {
+  load_config || refuse "$CONFIG_ERR"
+}
+
+need_servers() {
+  ((${#SERVERS[@]} >= 1)) || refuse "KEY_SERVERS is empty: a wrapped key needs at least one other key server"
+}
+
+make_policy() {
+  local u pins=""
+  for u in "${SERVERS[@]}"; do
+    pins+="{\"url\":\"$u\"},"
+  done
+  printf '{"t":%d,"pins":{"tang":[%s]}}' "$KEY_THRESHOLD" "${pins%,}"
+}
+
+# ---------------------------------------------------------------- key files on the tmpfs
+
+size_of() {
+  stat -c %s -- "$1"
+}
+
+on_tmpfs() {
+  local t
+  t=$(findmnt -n -o FSTYPE --target "$1" 2>/dev/null || true)
+  [[ $t == tmpfs || $t == ramfs ]]
+}
+
+setup_keydir() {
+  [[ -z $PD ]] || return 0
+  [[ -d $KEYROOT ]] || mkdir -m 0700 -- "$KEYROOT"
+  chmod 0700 -- "$KEYROOT"
+  if ! on_tmpfs "$KEYROOT"; then
+    rmdir -- "$KEYROOT" 2>/dev/null || true
+    refuse "$KEYROOT is not on a tmpfs: a key in the clear must never reach a disk"
+  fi
+  PD=$KEYROOT/$$
+  mkdir -m 0700 -- "$PD"
+}
+
+# check_key_file F: a regular file of 32 bytes on a tmpfs.
+check_key_file() {
+  [[ -f $1 && ! -L $1 ]] || refuse "key file $1 is not a regular file"
+  [[ $(size_of "$1") -eq 32 ]] || refuse "key file $1 is not exactly 32 bytes"
+  on_tmpfs "$1" || refuse "key file $1 is not on a tmpfs"
+}
+
+# decode_b64_file SRC DEST: base64 text of exactly 32 bytes -> DEST. Returns 1 and leaves no DEST otherwise.
+decode_b64_file() {
+  tr -d ' \t\r\n' < "$1" > "$PD/clean.b64" || return 1
+  if ! base64 -d < "$PD/clean.b64" > "$2" 2>/dev/null; then
+    rm -f -- "$PD/clean.b64" "$2"
+    return 1
+  fi
+  rm -f -- "$PD/clean.b64"
+  if [[ $(size_of "$2") -ne 32 ]]; then
+    rm -f -- "$2"
+    return 1
+  fi
+}
+
+# read_console_key DEST: one base64 recovery key from standard input (no echo on a terminal).
+read_console_key() {
+  local line=""
+  if [[ -t 0 ]]; then
+    printf 'Recovery key (base64, not shown): ' >&2
+    IFS= read -rs line || true
+    printf '\n' >&2
+  else
+    IFS= read -r line || true
+  fi
+  printf '%s' "$line" > "$PD/stdin.b64"
+  line=""
+  if ! decode_b64_file "$PD/stdin.b64" "$1"; then
+    rm -f -- "$PD/stdin.b64"
+    return 1
+  fi
+  rm -f -- "$PD/stdin.b64"
+}
+
+# need_tty: init and rotate show the recovery key on the terminal only.
+need_tty() {
+  { : > /dev/tty; } 2>/dev/null || refuse "no terminal: the recovery key is shown on /dev/tty only, and nothing was changed"
+}
+
+# show_recovery KEYFILE YES: the recovery key once, on /dev/tty only.
+show_recovery() {
+  {
+    printf '\nRECOVERY KEY (base64 of the 32-byte state key).\n'
+    printf 'Store it offline now. It is shown once, is not kept anywhere on this host, and opens the volume of every host of the cluster:\n\n'
+    base64 -w0 "$1"
+    printf '\n\n'
+  } > /dev/tty
+  if [[ $2 -eq 0 ]]; then
+    printf 'Press Enter when it is stored, then clear the terminal: ' > /dev/tty
+    read -r _ < /dev/tty || true
+  fi
+}
+
+# ---------------------------------------------------------------- the wrap
+
+servers_up() {
+  local u rc=0
+  for u in "${SERVERS[@]}"; do
+    if curl -fsS --max-time 5 "$u/adv" > /dev/null 2>&1; then
+      log "key server $u answers"
+    else
+      log "key server $u does not answer"
+      rc=1
+    fi
+  done
+  return $rc
+}
+
+# unwrap_to JWE DEST: clevis decrypt; 32 bytes or nothing.
+unwrap_to() {
+  [[ -f $1 ]] || return 1
+  if ! clevis decrypt < "$1" > "$2"; then
+    rm -f -- "$2"
+    return 1
+  fi
+  if [[ $(size_of "$2") -ne 32 ]]; then
+    rm -f -- "$2"
+    return 2
+  fi
+}
+
+# wrap_prove KEYFILE TMP: clevis encrypt into TMP and prove it by unwrapping and comparing.
+wrap_prove() {
+  local key=$1 tmp=$2
+  TMPFILES+=("$tmp")
+  servers_up || fail "every key server must answer when a key is wrapped (clevis contacts each one)"
+  log "wrapping the key under the policy of ${#SERVERS[@]} key server(s), threshold $KEY_THRESHOLD"
+  clevis encrypt sss "$(make_policy)" -y < "$key" > "$tmp" || fail "clevis encrypt failed"
+  [[ -s $tmp ]] || fail "clevis encrypt gave an empty file"
+  unwrap_to "$tmp" "$PD/proof" || {
+    rm -f -- "$PD/proof"
+    fail "the new wrap does not unwrap (threshold not met, or the wrap is bad); nothing was replaced"
+  }
+  if ! cmp -s "$PD/proof" "$key"; then
+    rm -f -- "$PD/proof"
+    fail "the new wrap unwraps to a different key; nothing was replaced"
+  fi
+  rm -f -- "$PD/proof"
+  log "the new wrap is proved: it unwraps to the same key"
+}
+
+# install_jwe TMP DEST: replace DEST by TMP; the present state.jwe is kept as state.jwe.prev first.
+install_jwe() {
+  if [[ $2 == "$JWE" && -f $JWE ]]; then
+    ln -f -- "$JWE" "$JWE_PREV"
+  fi
+  mv -f -- "$1" "$2"
+  TMPFILES=()
+}
+
+# ---------------------------------------------------------------- the volume
+
+test_pass() {
+  cryptsetup open --test-passphrase --key-file "$1" "$STATE_DEVICE" > /dev/null 2>&1
+}
+
+is_open() {
+  cryptsetup status "$STATE_NAME" > /dev/null 2>&1
+}
+
+mounted_source() {
+  findmnt -n -o SOURCE --mountpoint "$STATE_MOUNT" 2>/dev/null || true
+}
+
+is_mounted() {
+  local src
+  src=$(mounted_source)
+  [[ $src == "/dev/mapper/$STATE_NAME" ]]
+}
+
+device_present() {
+  lsblk -dn -o TYPE "$STATE_DEVICE" > /dev/null 2>&1
+}
+
+# The luksDump text is kept in a variable: a pipeline into grep -q would end with SIGPIPE under pipefail.
+DUMP=""
+read_dump() {
+  DUMP=$(cryptsetup luksDump "$STATE_DEVICE" 2>/dev/null || true)
+}
+
+dump_slots() {
+  awk '
+    /^Keyslots:/ { k = 1; next }
+    /^[A-Za-z]/ { k = 0 }
+    k && /^[[:space:]]+[0-9]+: / { n++ }
+    END { print n + 0 }' <<< "$DUMP"
+}
+
+dump_is_luks2() {
+  grep -q '^Version:[[:space:]]*2[[:space:]]*$' <<< "$DUMP"
+}
+
+# obtain_key DEST [JWE]: the key from the wrapped file (threshold met) or, with RECOVERY=1, standard input.
+obtain_key() {
+  local dest=$1 jwe=${2:-$JWE} rc=0
+  if [[ ${RECOVERY:-0} -eq 1 ]]; then
+    read_console_key "$dest" || refuse "the recovery key read from standard input is not base64 of exactly 32 bytes"
+    return 0
+  fi
+  [[ -f $jwe ]] || refuse "no wrapped key $jwe (use --recovery with the recovery key)"
+  unwrap_to "$jwe" "$dest" || rc=$?
+  case $rc in
+    0) ;;
+    2) fail "$jwe unwrapped to something that is not 32 bytes" ;;
+    *) fail "$jwe did not unwrap (key servers below the threshold; use --recovery)" ;;
+  esac
+}
+
+# finish_open: mount the opened volume at STATE_MOUNT.
+finish_open() {
+  local src
+  src=$(mounted_source)
+  if [[ -n $src ]]; then
+    [[ $src == "/dev/mapper/$STATE_NAME" ]] || refuse "$STATE_MOUNT already has $src mounted, not the state volume"
+    log "open and mounted at $STATE_MOUNT"
+    return 0
+  fi
+  mkdir -p -- "$STATE_MOUNT"
+  mount "/dev/mapper/$STATE_NAME" "$STATE_MOUNT" || fail "the volume is open but could not be mounted at $STATE_MOUNT"
+  log "open and mounted at $STATE_MOUNT"
+}
+
+# try_open KEYFILE: cryptsetup open with the key; 0 when it opened.
+try_open() {
+  cryptsetup open --type luks2 --key-file "$1" "$STATE_DEVICE" "$STATE_NAME"
+}
+
+# try_recovery_device: look for a filesystem labelled RECOVERY_LABEL that holds state.key; 0 when it opened the volume.
+try_recovery_device() {
+  local -a devs=()
+  local dev got
+  mapfile -t devs < <(blkid -o device -t "LABEL=$RECOVERY_LABEL" 2>/dev/null || true)
+  for dev in "${devs[@]}"; do
+    [[ -n $dev ]] || continue
+    got=0
+    [[ -d $PD/recovery-mnt ]] || mkdir -m 0700 -- "$PD/recovery-mnt"
+    if mount -o ro,nodev,nosuid,noexec "$dev" "$PD/recovery-mnt" 2>/dev/null; then
+      RECMNT=$PD/recovery-mnt
+      if [[ -f $RECMNT/state.key && ! -L $RECMNT/state.key ]]; then
+        head -c 4096 < "$RECMNT/state.key" > "$PD/rec.raw" && got=1
+      fi
+      umount "$RECMNT" > /dev/null 2>&1 || log "could not unmount the recovery device $dev"
+      RECMNT=""
+    else
+      log "could not mount the recovery device $dev"
+      continue
+    fi
+    ((got)) || continue
+    log "recovery device $dev holds a state.key"
+    if [[ $(size_of "$PD/rec.raw") -eq 32 ]]; then
+      mv -f -- "$PD/rec.raw" "$PD/cand"
+    elif ! decode_b64_file "$PD/rec.raw" "$PD/cand"; then
+      rm -f -- "$PD/rec.raw"
+      log "the key on the recovery device is neither 32 raw bytes nor base64 of 32 bytes: refused, not tried"
+      continue
+    fi
+    rm -f -- "$PD/rec.raw"
+    if try_open "$PD/cand"; then
+      rm -f -- "$PD/cand"
+      log "the recovery device opened the volume"
+      return 0
+    fi
+    rm -f -- "$PD/cand"
+    log "the volume refused the key on the recovery device"
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------- verbs
+
+verb_check() {
+  local rc=0 c u
+  for c in cryptsetup clevis curl blkid mount umount findmnt mkfs.ext4 lsblk base64 stat cmp; do
+    if command -v "$c" > /dev/null 2>&1; then
+      printf 'ok   command %s\n' "$c"
+    else
+      printf 'FAIL command %s: not found\n' "$c"
+      rc=1
+    fi
+  done
+  if ! load_config; then
+    printf 'FAIL configuration: %s\n' "$CONFIG_ERR"
+    return 1
+  fi
+  printf 'ok   configuration %s: device %s, %d key server(s), threshold %d\n' "$CONF" "$STATE_DEVICE" "${#SERVERS[@]}" "$KEY_THRESHOLD"
+  if device_present; then
+    printf 'ok   device %s exists\n' "$STATE_DEVICE"
+  else
+    printf 'FAIL device %s does not exist\n' "$STATE_DEVICE"
+    rc=1
+  fi
+  if ((${#SERVERS[@]} == 0)); then
+    printf 'FAIL key servers: KEY_SERVERS is empty\n'
+    rc=1
+  fi
+  for u in "${SERVERS[@]}"; do
+    if curl -fsS --max-time 5 "$u/adv" > /dev/null 2>&1; then
+      printf 'ok   key server %s answers\n' "$u"
+    else
+      printf 'FAIL key server %s does not answer GET /adv\n' "$u"
+      rc=1
+    fi
+  done
+  return $rc
+}
+
+verb_init() {
+  local yes=0 keyfile=""
+  while (($#)); do
+    case $1 in
+      --yes) yes=1 ;;
+      --key-file)
+        [[ $# -ge 2 ]] || usage_error "init: --key-file needs a path"
+        keyfile=$2
+        shift
+        ;;
+      *) usage_error "init: unknown argument $1" ;;
+    esac
+    shift
+  done
+  need_root
+  need_config
+  need_servers
+  [[ -z $keyfile ]] && need_tty
+  [[ ! -e $JWE ]] || refuse "$JWE exists: this host already has a wrapped key (use rewrap)"
+  device_present || refuse "state device $STATE_DEVICE does not exist"
+  if cryptsetup isLuks --type luks2 "$STATE_DEVICE" > /dev/null 2>&1; then
+    refuse "$STATE_DEVICE already holds a LUKS header"
+  fi
+  if blkid -p "$STATE_DEVICE" > /dev/null 2>&1; then
+    refuse "$STATE_DEVICE already carries a filesystem or other signature (blkid)"
+  fi
+  if is_open; then
+    refuse "device-mapper name $STATE_NAME is already in use"
+  fi
+  setup_keydir
+  if [[ -n $keyfile ]]; then
+    check_key_file "$keyfile"
+    cp -- "$keyfile" "$PD/cur"
+    log "using the key given with --key-file"
+  else
+    head -c 32 /dev/urandom > "$PD/cur"
+    log "made a new 32-byte state key in RAM"
+  fi
+  wrap_prove "$PD/cur" "$JWE.tmp.$$"
+  log "formatting $STATE_DEVICE as LUKS2"
+  cryptsetup luksFormat --type luks2 "${PBKDF[@]}" --batch-mode --key-file "$PD/cur" "$STATE_DEVICE" ||
+    fail "luksFormat failed; nothing was written to $JWE"
+  cryptsetup open --type luks2 --key-file "$PD/cur" "$STATE_DEVICE" "$STATE_NAME" ||
+    fail "the new volume did not open; $STATE_DEVICE now has a LUKS header and no $JWE (wipe the header before init is run again)"
+  OPENED_BY_ME=1
+  mkfs.ext4 -q -L hps-state "/dev/mapper/$STATE_NAME" || fail "mkfs.ext4 failed; $STATE_DEVICE has a LUKS header and no $JWE"
+  cryptsetup close "$STATE_NAME" || fail "the new volume did not close"
+  OPENED_BY_ME=0
+  install_jwe "$JWE.tmp.$$" "$JWE"
+  log "wrote $JWE"
+  if [[ -z $keyfile ]]; then
+    show_recovery "$PD/cur" "$yes"
+  fi
+  log "init done: $STATE_DEVICE is a LUKS2 volume with ext4 inside, wrapped in $JWE"
+}
+
+verb_rewrap() {
+  RECOVERY=0
+  while (($#)); do
+    case $1 in
+      --recovery) RECOVERY=1 ;;
+      *) usage_error "rewrap: unknown argument $1" ;;
+    esac
+    shift
+  done
+  need_root
+  need_config
+  need_servers
+  device_present || refuse "state device $STATE_DEVICE does not exist"
+  setup_keydir
+  obtain_key "$PD/cur"
+  test_pass "$PD/cur" || refuse "the key does not open the volume on $STATE_DEVICE; nothing was wrapped"
+  wrap_prove "$PD/cur" "$JWE.tmp.$$"
+  install_jwe "$JWE.tmp.$$" "$JWE"
+  log "rewrapped: $JWE replaced, the old one is $JWE_PREV"
+}
+
+verb_unwrap() {
+  [[ ${1:-} == --check && $# -eq 1 ]] || usage_error "unwrap: only 'unwrap --check' exists; the key is never printed"
+  need_root
+  need_config
+  setup_keydir
+  local rc=0
+  unwrap_to "$JWE" "$PD/cur" || rc=$?
+  case $rc in
+    0) log "unwrap ok: 32 bytes" ;;
+    2) fail "unwrap gave something that is not 32 bytes" ;;
+    *) [[ -f $JWE ]] || refuse "no wrapped key $JWE"
+       fail "unwrap failed" ;;
+  esac
+}
+
+verb_open() {
+  local once=0
+  RECOVERY=0
+  while (($#)); do
+    case $1 in
+      --once) once=1 ;;
+      --recovery) RECOVERY=1 ;;
+      *) usage_error "open: unknown argument $1" ;;
+    esac
+    shift
+  done
+  need_root
+  need_config
+  if is_open && is_mounted; then
+    log "already open and mounted at $STATE_MOUNT"
+    return 0
+  fi
+  setup_keydir
+  if ((RECOVERY)); then
+    if is_open; then
+      finish_open
+      return 0
+    fi
+    read_console_key "$PD/cand" || refuse "the recovery key read from standard input is not base64 of exactly 32 bytes; not tried"
+    if ! try_open "$PD/cand"; then
+      rm -f -- "$PD/cand"
+      fail "the volume refused the recovery key"
+    fi
+    rm -f -- "$PD/cand"
+    log "the recovery key opened the volume"
+    finish_open
+    return 0
+  fi
+  while :; do
+    if is_open; then
+      finish_open
+      return 0
+    fi
+    if [[ -f $JWE ]]; then
+      if unwrap_to "$JWE" "$PD/cur"; then
+        if try_open "$PD/cur"; then
+          rm -f -- "$PD/cur"
+          log "the wrapped key opened the volume"
+          finish_open
+          return 0
+        fi
+        rm -f -- "$PD/cur"
+        log "the volume refused the unwrapped key"
+      fi
+    else
+      log "no wrapped key $JWE: only the recovery fallbacks can open the volume"
+    fi
+    log "waiting for key servers"
+    if try_recovery_device; then
+      finish_open
+      return 0
+    fi
+    if ((once)); then
+      log "the volume did not open"
+      return 1
+    fi
+    sleep "$RETRY_SECONDS"
+  done
+}
+
+verb_close() {
+  [[ $# -eq 0 ]] || usage_error "close takes no arguments"
+  need_root
+  need_config
+  if is_mounted; then
+    umount "$STATE_MOUNT" || refuse "$STATE_MOUNT is busy or could not be unmounted; the volume stays open"
+  fi
+  if is_open; then
+    cryptsetup close "$STATE_NAME" || refuse "$STATE_NAME is busy or could not be closed"
+    log "closed"
+  else
+    log "already closed"
+  fi
+}
+
+verb_is_open() {
+  need_root
+  need_config
+  if is_open && is_mounted; then
+    return 0
+  fi
+  return 1
+}
+
+# ---- rotation
+
+# load_old: the old key into $PD/old (once), proved against the volume.
+load_old() {
+  [[ -f $PD/old ]] && return 0
+  obtain_key "$PD/old"
+  test_pass "$PD/old" || refuse "the current key does not open the volume on $STATE_DEVICE"
+}
+
+# rot_add NEWFILE: the new key as a second slot, wrapped to state.jwe.new.
+rot_add() {
+  local new=$1
+  load_old
+  if cmp -s "$PD/old" "$new"; then
+    log "the new key is already the current key: nothing to add"
+    return 0
+  fi
+  if test_pass "$new"; then
+    log "the new key already holds a key slot"
+  else
+    cryptsetup luksAddKey "${PBKDF[@]}" --batch-mode --key-file "$PD/old" --new-keyfile "$new" "$STATE_DEVICE" || fail "luksAddKey failed"
+    test_pass "$new" || fail "the new key was added but does not open the volume"
+    log "added the new key as a second key slot"
+  fi
+  if [[ -f $JWE_NEW ]] && unwrap_to "$JWE_NEW" "$PD/chk" && cmp -s "$PD/chk" "$new"; then
+    rm -f -- "$PD/chk"
+    log "$JWE_NEW already wraps the new key"
+  else
+    rm -f -- "$PD/chk"
+    wrap_prove "$new" "$JWE_NEW.tmp.$$"
+    install_jwe "$JWE_NEW.tmp.$$" "$JWE_NEW"
+    log "wrote $JWE_NEW"
+  fi
+}
+
+# rot_prove: state.jwe.new unwraps to a key that opens the volume. Leaves it in $PD/new.
+rot_prove() {
+  local rc=0
+  [[ -f $JWE_NEW ]] || refuse "no $JWE_NEW: no rotation is in progress here"
+  unwrap_to "$JWE_NEW" "$PD/new" || rc=$?
+  ((rc == 0)) || fail "$JWE_NEW did not unwrap to 32 bytes (key servers below the threshold?)"
+  test_pass "$PD/new" || fail "the key in $JWE_NEW does not open the volume"
+  log "rotate-prove ok: $JWE_NEW unwraps and opens the volume"
+}
+
+rot_finish() {
+  if [[ ! -f $JWE_NEW ]]; then
+    log "no $JWE_NEW: no rotation in progress, nothing to finish"
+    return 0
+  fi
+  rm -f -- "$PD/new"
+  rot_prove_for_finish
+  load_old_for_finish
+  if cmp -s "$PD/old" "$PD/new"; then
+    refuse "$JWE and $JWE_NEW hold the same key: rotation state is not what finish expects"
+  fi
+  if test_pass "$PD/old"; then
+    cryptsetup luksRemoveKey --batch-mode --key-file "$PD/old" "$STATE_DEVICE" || fail "luksRemoveKey of the old key failed"
+    if test_pass "$PD/old"; then
+      fail "the old key still opens the volume after its slot was removed"
+    fi
+    test_pass "$PD/new" || fail "the new key no longer opens the volume after the old slot was removed"
+    log "removed the old key slot"
+  else
+    log "the old key no longer opens the volume (its slot was removed earlier)"
+  fi
+  ln -f -- "$JWE" "$JWE_PREV"
+  mv -f -- "$JWE_NEW" "$JWE"
+  log "rotate-finish done: $JWE holds the new wrap, the old one is $JWE_PREV"
+}
+
+rot_prove_for_finish() {
+  local rc=0
+  unwrap_to "$JWE_NEW" "$PD/new" || rc=$?
+  if ((rc != 0)) || ! test_pass "$PD/new"; then
+    refuse "rotate-prove does not pass now: the old key slot stays"
+  fi
+}
+
+# The old key for finish: the key in the present state.jwe, which may already be removed from the volume.
+load_old_for_finish() {
+  [[ -f $PD/old ]] && return 0
+  if [[ ${RECOVERY:-0} -eq 1 ]]; then
+    obtain_key "$PD/old"
+  else
+    [[ -f $JWE ]] || refuse "no $JWE: the old key cannot be found (use --recovery)"
+    unwrap_to "$JWE" "$PD/old" || fail "$JWE did not unwrap: the old key cannot be identified (use --recovery)"
+  fi
+}
+
+rot_abort() {
+  local newkey=${1:-} rc=0
+  if [[ -n $newkey ]]; then
+    check_key_file "$newkey"
+    cp -- "$newkey" "$PD/new"
+  elif [[ -f $JWE_NEW ]]; then
+    unwrap_to "$JWE_NEW" "$PD/new" || rc=$?
+    ((rc == 0)) || fail "$JWE_NEW did not unwrap: give the new key with --key-file to remove its slot"
+  else
+    log "no $JWE_NEW and no --key-file: no rotation in progress, nothing to abort"
+    return 0
+  fi
+  load_old_for_finish
+  test_pass "$PD/old" || refuse "the old key does not open the volume: the new slot is the only way in and stays"
+  if cmp -s "$PD/old" "$PD/new"; then
+    refuse "the new key is the old key: nothing is removed"
+  fi
+  if test_pass "$PD/new"; then
+    cryptsetup luksRemoveKey --batch-mode --key-file "$PD/new" "$STATE_DEVICE" || fail "luksRemoveKey of the new key failed"
+    test_pass "$PD/old" || fail "the old key no longer opens the volume"
+    log "removed the new key slot"
+  else
+    log "the new key holds no slot"
+  fi
+  rm -f -- "$JWE_NEW"
+  log "rotate-abort done: the old key works, $JWE_NEW is gone"
+}
+
+verb_rotate_add() {
+  local newkey=""
+  RECOVERY=0
+  while (($#)); do
+    case $1 in
+      --key-file)
+        [[ $# -ge 2 ]] || usage_error "rotate-add: --key-file needs a path"
+        newkey=$2
+        shift
+        ;;
+      --recovery) RECOVERY=1 ;;
+      *) usage_error "rotate-add: unknown argument $1" ;;
+    esac
+    shift
+  done
+  [[ -n $newkey ]] || usage_error "rotate-add needs --key-file F"
+  need_root
+  need_config
+  need_servers
+  device_present || refuse "state device $STATE_DEVICE does not exist"
+  setup_keydir
+  check_key_file "$newkey"
+  cp -- "$newkey" "$PD/newin"
+  rot_add "$PD/newin"
+  log "rotate-add done"
+}
+
+verb_rotate_prove() {
+  [[ $# -eq 0 ]] || usage_error "rotate-prove takes no arguments"
+  need_root
+  need_config
+  setup_keydir
+  rot_prove
+}
+
+verb_rotate_finish() {
+  RECOVERY=0
+  while (($#)); do
+    case $1 in
+      --recovery) RECOVERY=1 ;;
+      *) usage_error "rotate-finish: unknown argument $1" ;;
+    esac
+    shift
+  done
+  need_root
+  need_config
+  setup_keydir
+  rot_finish
+}
+
+verb_rotate_abort() {
+  local newkey=""
+  RECOVERY=0
+  while (($#)); do
+    case $1 in
+      --key-file)
+        [[ $# -ge 2 ]] || usage_error "rotate-abort: --key-file needs a path"
+        newkey=$2
+        shift
+        ;;
+      --recovery) RECOVERY=1 ;;
+      *) usage_error "rotate-abort: unknown argument $1" ;;
+    esac
+    shift
+  done
+  need_root
+  need_config
+  setup_keydir
+  rot_abort "$newkey"
+}
+
+verb_rotate() {
+  local yes=0 local_run=0
+  RECOVERY=0
+  while (($#)); do
+    case $1 in
+      --local) local_run=1 ;;
+      --yes) yes=1 ;;
+      --recovery) RECOVERY=1 ;;
+      *) usage_error "rotate: unknown argument $1" ;;
+    esac
+    shift
+  done
+  ((local_run)) || usage_error "rotate needs --local (the per-host steps are rotate-add, -prove, -finish, -abort)"
+  need_root
+  need_config
+  need_servers
+  need_tty
+  device_present || refuse "state device $STATE_DEVICE does not exist"
+  setup_keydir
+  load_old
+  head -c 32 /dev/urandom > "$PD/newin"
+  log "made a new 32-byte state key in RAM"
+  rot_add "$PD/newin"
+  rm -f -- "$PD/new"
+  rot_prove
+  show_recovery "$PD/newin" "$yes"
+  rot_finish
+  log "rotate --local done: the recovery key a person holds is the one just shown"
+}
+
+verb_status() {
+  local json=0 luks2=no slots=0 open=no mounted=no u t src s
+  local -a urls=()
+  case ${1:-} in
+    "") ;;
+    --json) json=1 ;;
+    *) usage_error "status: unknown argument $1" ;;
+  esac
+  [[ $# -le 1 ]] || usage_error "status: too many arguments"
+  need_root
+  need_config
+  local present=no
+  if device_present; then
+    present=yes
+    if cryptsetup isLuks --type luks2 "$STATE_DEVICE" > /dev/null 2>&1; then
+      read_dump
+      if dump_is_luks2; then
+        luks2=yes
+      fi
+      slots=$(dump_slots)
+    fi
+  fi
+  is_open && open=yes
+  src=$(mounted_source)
+  [[ -n $src ]] && mounted=yes
+  local jwe_s=absent new_s=absent prev_s=absent
+  [[ -f $JWE ]] && jwe_s=present
+  [[ -f $JWE_NEW ]] && new_s=present
+  [[ -f $JWE_PREV ]] && prev_s=present
+  # the policy from the JWE header where that is possible without a key
+  local pol_src=configuration pol_t=$KEY_THRESHOLD
+  POL_T=""
+  POL_URLS=()
+  if [[ -f $JWE ]]; then
+    jwe_policy "$JWE"
+    if [[ -n $POL_T && ${#POL_URLS[@]} -gt 0 ]]; then
+      pol_src=jwe
+      pol_t=$POL_T
+      urls=("${POL_URLS[@]}")
+    fi
+  fi
+  if [[ $pol_src == configuration ]]; then
+    urls=("${SERVERS[@]}")
+  fi
+  local -a reach=()
+  for u in "${urls[@]}"; do
+    if curl -fsS --max-time 3 "$u/adv" > /dev/null 2>&1; then
+      reach+=(reachable)
+    else
+      reach+=(unreachable)
+    fi
+  done
+  if ((json)); then
+    printf '{"device":"%s","device_present":"%s","luks2":"%s","key_slots":%d,"open":"%s","mounted":"%s",' \
+      "$STATE_DEVICE" "$present" "$luks2" "$slots" "$open" "$mounted"
+    printf '"state_jwe":"%s","state_jwe_new":"%s","state_jwe_prev":"%s","policy_source":"%s","threshold":%d,"servers":[' \
+      "$jwe_s" "$new_s" "$prev_s" "$pol_src" "$pol_t"
+    s=""
+    t=0
+    for u in "${urls[@]}"; do
+      printf '%s{"url":"%s","state":"%s"}' "$s" "$u" "${reach[$t]}"
+      s=,
+      t=$((t + 1))
+    done
+    printf ']}\n'
+  else
+    printf 'device:        %s (%s)\n' "$STATE_DEVICE" "$present"
+    printf 'luks2:         %s\n' "$luks2"
+    printf 'key slots:     %d in use\n' "$slots"
+    printf 'volume:        %s as %s\n' "$open" "$STATE_NAME"
+    printf 'mounted:       %s at %s\n' "$mounted" "$STATE_MOUNT"
+    printf 'state.jwe:     %s\n' "$jwe_s"
+    printf 'state.jwe.new: %s\n' "$new_s"
+    printf 'state.jwe.prev: %s\n' "$prev_s"
+    printf 'policy:        threshold %d of %d (from the %s)\n' "$pol_t" "${#urls[@]}" "$pol_src"
+    t=0
+    for u in "${urls[@]}"; do
+      printf 'key server:    %s %s\n' "$u" "${reach[$t]}"
+      t=$((t + 1))
+    done
+  fi
+}
+
+# ---------------------------------------------------------------- reading the policy from a JWE
+
+POL_T=""
+POL_URLS=()
+
+b64url_decode() {
+  local s=$1
+  s=${s//-/+}
+  s=${s//_//}
+  while ((${#s} % 4)); do
+    s+="="
+  done
+  printf '%s' "$s" | base64 -d 2>/dev/null || true
+}
+
+# scan_header TOKEN DEPTH: collect the threshold and the Tang URLs from a base64url header, and from the
+# headers nested in it. Best effort: the layout of a real clevis sss JWE is an assumption (docs/STATE-KEYS.md).
+scan_header() {
+  local txt rest tok re_url re_tok
+  re_url='"url":"([^"]+)"'
+  re_tok='"(eyJ[A-Za-z0-9_-]+)'
+  txt=$(b64url_decode "$1")
+  [[ -n $txt ]] || return 0
+  if (($2 == 0)) && [[ $txt =~ \"t\":([0-9]+) ]]; then
+    POL_T=${BASH_REMATCH[1]}
+  fi
+  rest=$txt
+  while [[ $rest =~ $re_url ]]; do
+    POL_URLS+=("${BASH_REMATCH[1]}")
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+  done
+  (($2 < 3)) || return 0
+  rest=$txt
+  while [[ $rest =~ $re_tok ]]; do
+    tok=${BASH_REMATCH[1]}
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+    scan_header "$tok" $(($2 + 1))
+  done
+}
+
+jwe_policy() {
+  local head
+  head=$(head -c 65536 "$1" | tr -d '\n')
+  head=${head%%.*}
+  [[ $head == eyJ* ]] || return 0
+  scan_header "$head" 0
+}
+
+# ---------------------------------------------------------------- main
+
+main() {
+  local verb=${1:-}
+  [[ -n $verb ]] || {
+    usage
+    exit 2
+  }
+  shift
+  case $verb in
+    check) verb_check "$@" ;;
+    init) verb_init "$@" ;;
+    wrap | rewrap) verb_rewrap "$@" ;;
+    unwrap) verb_unwrap "$@" ;;
+    open) verb_open "$@" ;;
+    close) verb_close "$@" ;;
+    rotate-add) verb_rotate_add "$@" ;;
+    rotate-prove) verb_rotate_prove "$@" ;;
+    rotate-finish) verb_rotate_finish "$@" ;;
+    rotate-abort) verb_rotate_abort "$@" ;;
+    rotate) verb_rotate "$@" ;;
+    status) verb_status "$@" ;;
+    is-open) verb_is_open "$@" ;;
+    -h | --help | help)
+      usage
+      exit 0
+      ;;
+    *) usage_error "unknown verb $verb" ;;
+  esac
+}
+
+main "$@"

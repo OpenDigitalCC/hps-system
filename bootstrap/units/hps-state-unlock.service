@@ -1,0 +1,25 @@
+[Unit]
+Description=Open the HPS state volume (network-bound key, with console and recovery-device fallbacks)
+Documentation=file:///usr/local/share/doc/hps-bootstrap/STATE-KEYS.md
+# The Tang server of this host and the network come up from hps-persist alone, so two hosts that start
+# together do not wait on each other. The key servers are on other hosts: the retry is inside state-key.
+Wants=network-online.target tangd.socket avahi-daemon.service hps-state-console.service
+After=network-online.target tangd.socket avahi-daemon.service
+Before=hps-state.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# state-key open retries without end ("waiting for key servers"), so the start never times out.
+TimeoutStartSec=infinity
+ExecStart=/usr/local/sbin/state-key open
+# The volume is open: the console prompt is no longer needed.
+ExecStartPost=-/usr/bin/systemctl stop --no-block hps-state-console.service
+StandardOutput=journal+console
+StandardError=journal+console
+# No sandboxing options on purpose (no PrivateTmp, ProtectSystem, PrivateMounts and the like): they give
+# the service its own mount namespace, and the mount of the state volume made inside it would not be
+# seen by any other unit. state-key never writes a key to a log; the key is in /run/hps-state-key only.
+
+[Install]
+WantedBy=multi-user.target

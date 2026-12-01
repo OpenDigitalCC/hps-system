@@ -53,6 +53,17 @@ capabilities and removals are called out explicitly.
   MANIFEST; a refused copy leaves `replica/current` as it was. The receiver uses core Perl only. Nothing sends a copy to another host
   yet. See `docs/STATE.md`.
 
+## The state volume and its network keys (2026-12-01)
+
+- **Added** `bootstrap/`: the host-side scripts for the encrypted state volume of a disk host. `bootstrap/scripts/state-key` makes the
+  LUKS2 volume with one 32-byte key (`init`), wraps it with Clevis against the Tang servers of other hosts (`wrap`, `rewrap`,
+  `unwrap --check`), opens it at boot with an endless retry, a recovery device labelled `hps-recovery` and a key typed at the console
+  (`open`), and rotates the key one host at a time (`rotate-add`, `-prove`, `-finish`, `-abort`, `rotate --local`). A key in the clear
+  lives only in a file on a tmpfs and is removed on exit; it is never an argument. `bootstrap/scripts/key-server-setup` makes a host a Tang
+  server (port, key directory and avahi advertisement, by drop-ins). Three systemd units open the volume at boot and prompt on the console.
+  Nothing is installed or run by any image yet. Document: `docs/STATE-KEYS.md`, including the list of what is not established until the
+  scripts run on Debian. Tests: `scripts/tests/test_state2_*.bats`, against fake commands.
+
 ## The self-check says whether the executor is in use (2026-11-30)
 
 - **Added** `hps-ips-check` has a line `ctrl-exec executor`: not in this image; in use, with the capabilities and groups the check itself ran

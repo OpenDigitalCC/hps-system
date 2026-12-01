@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#
+# state-key-console - ask for the recovery key on the console and feed it to "state-key open --recovery".
+#
+# Run by hps-state-console.service, which is wanted by hps-state-unlock.service and stopped when the
+# volume has opened. Loops until the volume is open and mounted. The key stays in this shell's memory:
+# it goes to state-key on standard input, never as an argument, never to a file, never to the journal.
+#
+# Exit: 0 when the volume is open.
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname -- "$0")" && pwd)
+STATE_KEY=$HERE/state-key
+
+log() {
+  printf '[state-key-console] %s\n' "$*" >&2
+}
+
+while ! "$STATE_KEY" is-open; do
+  key=$(systemd-ask-password --timeout=0 --id=hps-state-unlock "HPS state volume: recovery key (base64), or plug in the recovery device:" || true)
+  if [[ -z $key ]]; then
+    sleep 1
+    continue
+  fi
+  if printf '%s\n' "$key" | "$STATE_KEY" open --recovery; then
+    key=""
+    break
+  fi
+  key=""
+  log "that key did not open the volume"
+done
+log "the state volume is open"

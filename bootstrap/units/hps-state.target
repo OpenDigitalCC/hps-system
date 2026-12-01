@@ -1,0 +1,14 @@
+[Unit]
+Description=The HPS state volume is open and mounted
+Documentation=file:///usr/local/share/doc/hps-bootstrap/STATE-KEYS.md
+# Reached when hps-state-unlock.service has opened and mounted the state volume. Units that need the
+# state say:
+#   Requires=hps-state.target
+#   After=hps-state.target
+# This target stands in for a mount unit because the mount point is set in bootstrap.conf (STATE_MOUNT)
+# and state-key does the mounting.
+Requires=hps-state-unlock.service
+After=hps-state-unlock.service
+
+[Install]
+WantedBy=multi-user.target

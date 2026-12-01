@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+#
+# key-server-setup - make this host a Tang key server: tangd.socket, its port and key directory, mDNS.
+#
+# Runs as root on a disk host's bootstrap layer or on the key device (Debian 13 with tang, jose, curl and
+# avahi-daemon installed; this script installs nothing). Design: docs/STATE-KEYS.md.
+#
+# Usage: key-server-setup [--port N] [--name NAME] [--key-dir DIR] [--no-mdns]
+#        key-server-setup --status
+#
+#   --port N      the TCP port of tangd.socket (default 80), by a drop-in of the socket unit
+#   --name NAME   the mDNS host name advertised (default: hostname -s); the URL is http://NAME.local
+#   --key-dir DIR keep Tang's keys in DIR (the design wants it on hps-persist), by a drop-in of tangd@.service
+#   --no-mdns     write no avahi service file and leave avahi alone
+#   --status      report the same facts and change nothing
+#
+# Safe to repeat: a file is rewritten only when its content changes, and a service restarts only then.
+# Prints the URL and the key thumbprints at the end.
+# Exit: 0 done, 1 failed, 2 usage, 3 refused (a package is missing: it is named, nothing is installed).
+#
+# Test hooks (nothing else): HPS_SYSROOT (prefix of /etc), HPS_KEY_SERVER_SETUP_NO_ROOT_CHECK.
+
+set -euo pipefail
+umask 022
+
+SYSROOT=${HPS_SYSROOT:-}
+SOCK_DROPIN=$SYSROOT/etc/systemd/system/tangd.socket.d/10-hps.conf
+SVC_DROPIN=$SYSROOT/etc/systemd/system/tangd@.service.d/10-hps.conf
+AVAHI_SVC=$SYSROOT/etc/avahi/services/tang.service
+AVAHI_CONF=$SYSROOT/etc/avahi/avahi-daemon.conf
+
+PORT=80
+NAME=""
+KEYDIR=""
+MDNS=1
+STATUS=0
+CHANGED=0
+
+log() {
+  printf '[key-server-setup] %s\n' "$*" >&2
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+fail() {
+  log "failed: $*"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: key-server-setup [--port N] [--name NAME] [--key-dir DIR] [--no-mdns]
+       key-server-setup --status
+Exit: 0 done, 1 failed, 2 usage, 3 refused (a package is missing).
+USAGE
+}
+
+usage_error() {
+  log "usage: $*"
+  usage
+  exit 2
+}
+
+# write_if_changed PATH TEXT: set CHANGED=1 when the file was written because its content differed.
+write_if_changed() {
+  local path=$1 text=$2 tmp
+  mkdir -p -- "$(dirname -- "$path")"
+  tmp=$path.tmp.$$
+  printf '%s\n' "$text" > "$tmp"
+  if [[ -f $path ]] && cmp -s "$tmp" "$path"; then
+    rm -f -- "$tmp"
+    return 0
+  fi
+  mv -f -- "$tmp" "$path"
+  CHANGED=1
+  log "wrote $path"
+}
+
+check_packages() {
+  local missing=()
+  command -v systemctl > /dev/null 2>&1 || missing+=("systemd (systemctl)")
+  command -v tang-show-keys > /dev/null 2>&1 || missing+=("tang (tang-show-keys)")
+  command -v curl > /dev/null 2>&1 || missing+=("curl")
+  if ((MDNS)); then
+    command -v avahi-daemon > /dev/null 2>&1 || missing+=("avahi-daemon")
+  fi
+  if ((${#missing[@]} > 0)); then
+    refuse "missing: ${missing[*]}. This script installs nothing; install them with apt and run it again"
+  fi
+  systemctl cat tangd.socket > /dev/null 2>&1 || refuse "the unit tangd.socket is not known to systemd: the package tang is not installed"
+}
+
+# unit_execstart: the last non-empty ExecStart= line of tangd@.service, drop-ins included.
+unit_execstart() {
+  local text line=""
+  text=$(systemctl cat 'tangd@.service' 2>/dev/null || true)
+  while IFS= read -r l; do
+    [[ $l == ExecStart=?* ]] && line=$l
+  done <<< "$text"
+  printf '%s' "$line"
+}
+
+# exec_dir EXECLINE: the key directory the packaged unit passes (its last word).
+exec_dir() {
+  local -a w=()
+  local body=${1#ExecStart=}
+  read -ra w <<< "$body"
+  ((${#w[@]} >= 2)) || return 1
+  [[ ${w[-1]} == /* ]] || return 1
+  printf '%s' "${w[-1]}"
+}
+
+dropin_port() {
+  local p=80 l
+  if [[ -f $SOCK_DROPIN ]]; then
+    while IFS= read -r l; do
+      [[ $l == ListenStream=?* ]] && p=${l#ListenStream=}
+    done < "$SOCK_DROPIN"
+  fi
+  printf '%s' "${p##*:}"
+}
+
+url_of() {
+  local name=$1 port=$2
+  if [[ $port == 80 ]]; then
+    printf 'http://%s.local' "$name"
+  else
+    printf 'http://%s.local:%s' "$name" "$port"
+  fi
+}
+
+do_status() {
+  local port exline dir name="" enabled active
+  check_packages
+  port=$(dropin_port)
+  enabled=$(systemctl is-enabled tangd.socket 2>/dev/null || true)
+  active=$(systemctl is-active tangd.socket 2>/dev/null || true)
+  printf 'tangd.socket:  %s, %s\n' "${enabled:-unknown}" "${active:-unknown}"
+  printf 'port:          %s\n' "$port"
+  exline=$(unit_execstart)
+  if [[ -f $SVC_DROPIN ]]; then
+    printf 'key dir:       %s (drop-in %s)\n' "$(exec_dir "$exline" || printf unknown)" "$SVC_DROPIN"
+  else
+    dir=$(exec_dir "$exline" || printf unknown)
+    printf 'key dir:       %s (the packaged default)\n' "$dir"
+  fi
+  if [[ -f $AVAHI_SVC ]]; then
+    name=$(sed -n 's|.*<name>\(.*\)</name>.*|\1|p' "$AVAHI_SVC" | head -n 1)
+    printf 'mDNS:          %s advertises _tang._tcp (%s)\n' "${name:-?}" "$AVAHI_SVC"
+    printf 'url:           %s\n' "$(url_of "${name:-$(hostname -s)}" "$port")"
+  else
+    printf 'mDNS:          no service file %s\n' "$AVAHI_SVC"
+    printf 'url:           %s (by the host name, if it resolves)\n' "$(url_of "$(hostname -s)" "$port")"
+  fi
+  if [[ $active == active ]]; then
+    printf 'thumbprints:\n'
+    tang-show-keys "$port" || printf '  (tang-show-keys failed)\n'
+  else
+    printf 'thumbprints:   not shown: the socket is not active\n'
+  fi
+}
+
+# unit_key KEY UNIT: the last value of KEY= in the unit text (drop-ins included).
+unit_key() {
+  local key=$1 unit=$2 text l v=""
+  text=$(systemctl cat "$unit" 2>/dev/null || true)
+  while IFS= read -r l; do
+    [[ $l == "$key="?* ]] && v=${l#"$key="}
+  done <<< "$text"
+  printf '%s' "$v"
+}
+
+# socket_prestart: the ExecStartPre= lines now in force for tangd.socket (a bare ExecStartPre= resets the list).
+socket_prestart() {
+  local text l
+  text=$(systemctl cat tangd.socket 2>/dev/null || true)
+  while IFS= read -r l; do
+    if [[ $l == "ExecStartPre=" ]]; then
+      PRESTART=()
+    elif [[ $l == ExecStartPre=?* ]]; then
+      PRESTART+=("$l")
+    fi
+  done <<< "$text"
+}
+
+# listen_ok: tangd.socket listens on PORT and, for another port, no longer on 80.
+listen_ok() {
+  local l
+  l=$(systemctl show tangd.socket -p Listen --value 2>/dev/null || true)
+  [[ $l == *":$PORT "* ]] || return 1
+  if [[ $PORT != 80 && $l == *":80 "* ]]; then
+    return 1
+  fi
+  return 0
+}
+
+do_setup() {
+  local exline dir user group sockbody svcbody keygen bindir l
+  PRESTART=()
+  check_packages
+  exline=$(unit_execstart)
+  dir=$(exec_dir "$exline" || true)
+  [[ -n $dir ]] || fail "cannot read the key directory from the ExecStart of tangd@.service ($exline)"
+  user=$(unit_key User 'tangd@.service')
+  group=$(unit_key Group 'tangd@.service')
+  [[ -n $group ]] || group=$user
+
+  # the key directory: a drop-in of the service (ExecStart) and one of the socket (its ExecStartPre lines)
+  local olddir=$dir pre=""
+  if [[ -n $KEYDIR ]]; then
+    local body=${exline#ExecStart=} w
+    local -a words=()
+    read -ra words <<< "$body"
+    local head=""
+    for w in "${words[@]:0:${#words[@]}-1}"; do
+      head+="$w "
+    done
+    svcbody="[Service]
+ExecStart=
+ExecStart=${head}${KEYDIR}"
+    write_if_changed "$SVC_DROPIN" "$svcbody"
+    dir=$KEYDIR
+    socket_prestart
+    if ((${#PRESTART[@]} > 0)); then
+      pre="ExecStartPre="
+      for l in "${PRESTART[@]}"; do
+        pre+=$'\n'"${l//"$olddir"/"$KEYDIR"}"
+      done
+    fi
+  fi
+
+  # the socket: its port, and with --key-dir its ExecStartPre lines
+  sockbody="[Socket]
+ListenStream=
+ListenStream=$PORT"
+  [[ -z $pre ]] || sockbody+=$'\n'"$pre"
+  write_if_changed "$SOCK_DROPIN" "$sockbody"
+  local any_changed=$CHANGED
+  CHANGED=0
+
+  if ((any_changed > 0)); then
+    systemctl daemon-reload
+  fi
+
+  # the directory: owned by the service user, mode 0750
+  if [[ -n $KEYDIR && ! -d $KEYDIR ]]; then
+    mkdir -p -- "$KEYDIR"
+  fi
+  # keys: made by tangd-keygen when the directory has none
+  if [[ ! -d $dir ]] || ! compgen -G "$dir/*.jwk" > /dev/null; then
+    keygen=""
+    if command -v tangd-keygen > /dev/null 2>&1; then
+      keygen=$(command -v tangd-keygen)
+    else
+      bindir=$(dirname -- "$(printf '%s' "${exline#ExecStart=}" | awk '{ sub(/^[-@+!:]+/, "", $1); print $1 }')")
+      [[ -x $bindir/tangd-keygen ]] && keygen=$bindir/tangd-keygen
+    fi
+    if [[ -n $keygen ]]; then
+      mkdir -p -- "$dir"
+      "$keygen" "$dir"
+      log "made the Tang keys in $dir"
+    else
+      log "no tangd-keygen found: Tang is left to make its keys on first use"
+    fi
+  fi
+  if [[ -d $dir ]]; then
+    chmod 0750 -- "$dir"
+    if [[ -n $user && $user != root ]]; then
+      chown -R "$user:$group" -- "$dir" 2> /dev/null || log "could not hand $dir to $user:$group: tangd may not be able to read its keys"
+    fi
+  fi
+
+  # The package starts tangd.socket on port 80 when it is installed: restart it when the drop-in changed
+  # or when what it listens on is not what was asked, and fail when it still listens wrongly.
+  systemctl enable tangd.socket
+  if ((any_changed)); then
+    systemctl restart tangd.socket
+  else
+    systemctl start tangd.socket
+  fi
+  if ! listen_ok; then
+    systemctl restart tangd.socket
+    listen_ok || fail "tangd.socket does not listen on port $PORT only (systemctl show tangd.socket -p Listen)"
+  fi
+
+  if ((MDNS)); then
+    mdns_setup
+  fi
+
+  printf 'key server:    %s\n' "$(url_of "$NAME" "$PORT")"
+  printf 'key directory: %s\n' "$dir"
+  printf 'thumbprints:\n'
+  tang-show-keys "$PORT" || fail "tang-show-keys failed: the key server does not answer on port $PORT"
+}
+
+mdns_setup() {
+  local text
+  [[ -f $AVAHI_CONF ]] || fail "no $AVAHI_CONF: is avahi-daemon installed?"
+  text="<?xml version=\"1.0\" standalone='no'?>
+<!DOCTYPE service-group SYSTEM \"avahi-service.dtd\">
+<service-group>
+  <name>$NAME</name>
+  <service><type>_tang._tcp</type><port>$PORT</port></service>
+</service-group>"
+  write_if_changed "$AVAHI_SVC" "$text"
+  CHANGED=0
+  if ! grep -qxF "host-name=$NAME" "$AVAHI_CONF"; then
+    if grep -q '^#\?host-name=' "$AVAHI_CONF"; then
+      sed -i "s/^#\?host-name=.*/host-name=$NAME/" "$AVAHI_CONF"
+    else
+      sed -i "/^\[server\]/a host-name=$NAME" "$AVAHI_CONF"
+    fi
+    log "set host-name=$NAME in $AVAHI_CONF"
+    systemctl restart avahi-daemon
+  fi
+}
+
+main() {
+  while (($#)); do
+    case $1 in
+      --port)
+        [[ $# -ge 2 ]] || usage_error "--port needs a number"
+        PORT=$2
+        shift
+        ;;
+      --name)
+        [[ $# -ge 2 ]] || usage_error "--name needs a host name"
+        NAME=$2
+        shift
+        ;;
+      --key-dir)
+        [[ $# -ge 2 ]] || usage_error "--key-dir needs a directory"
+        KEYDIR=$2
+        shift
+        ;;
+      --no-mdns) MDNS=0 ;;
+      --status) STATUS=1 ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) usage_error "unknown argument $1" ;;
+    esac
+    shift
+  done
+  [[ $PORT =~ ^[0-9]{1,5}$ ]] || usage_error "--port must be 1 to 65535"
+  ((PORT >= 1 && PORT <= 65535)) || usage_error "--port must be 1 to 65535"
+  if [[ -n $KEYDIR ]]; then
+    [[ $KEYDIR =~ ^/[A-Za-z0-9_./-]+$ && $KEYDIR != *..* ]] || usage_error "--key-dir must be an absolute path of plain characters"
+  fi
+  if ((STATUS)); then
+    [[ -z $KEYDIR && -z $NAME && $PORT == 80 && $MDNS -eq 1 ]] || usage_error "--status takes no other option"
+    do_status
+    return 0
+  fi
+  [[ -n ${HPS_KEY_SERVER_SETUP_NO_ROOT_CHECK:-} || $EUID -eq 0 ]] || refuse "key-server-setup must run as root"
+  [[ -n $NAME ]] || NAME=$(hostname -s)
+  [[ $NAME =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || usage_error "--name must be a host name label: $NAME"
+  do_setup
+}
+
+main "$@"
