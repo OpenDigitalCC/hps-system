@@ -264,6 +264,33 @@ script of `bootstrap/allowlist` that stands beside it into `/usr/local/sbin`, wr
 puts `hps-state` in `/usr/local/sbin` and `HPS/State/Receive.pm` in `/usr/local/lib/perl`, where `hps-state` looks
 (`<its directory>/../lib/perl`).
 
+### What agent-setup prints, how long it may wait, and the agent it leaves running
+
+Output. One line starts and one ends each of its four steps (`step 1/4 package set`, `2/4 agent`, `3/4 configuration`, `4/4 pairing
+and serving`) with what was done: files verified and fetched with their bytes and the packages installed; the agent's version and the
+name it registers under; the scripts allowlisted; the name paired and what the agent listens on. A pairing attempt the boot server
+refused or told to wait shows with its reason (`no pairing window is open: an operator opens one with hps-onboard pair-open <name>`)
+at most once a minute. No key or credential is in any line. Every line is also appended, with a time, to
+`/var/log/hps-agent-setup.log`, so a host that cannot be reached by console is read later; and when the standard output is not a
+terminal each line is also written to `/dev/console` when that is writable (a first-boot unit's output may not reach the serial
+console, and the journal may be restarted by a package).
+
+Limits. Every command that can wait is bounded and says what it waits for. `curl` has a connect limit (10 s) and a total limit.
+`apt-get` runs with `DEBIAN_FRONTEND=noninteractive`, `NEEDRESTART_MODE=a`, `-o DPkg::Lock::Timeout=600` (a first boot's own apt or
+unattended-upgrades may hold the dpkg lock; the line before it says it waits) and `-o Dpkg::Options::=--force-confold`, for at most an
+hour; `install.sh --agent` runs with its input from `/dev/null` for at most ten minutes; `systemctl` for at most a minute; the
+pairing request has its own limit as before. A command that runs long prints a line a minute with its limit; one that passes its limit
+is stopped and the run fails (1) naming it.
+
+The agent. `install.sh --agent` installs the unit `ctrl-exec-agent.service` and leaves it neither enabled nor started (the
+renewal timer is enabled and started: that is all that was seen running on the real host after a pairing). After pairing,
+and on every run, `agent-setup` enables the unit, restarts it when it was just paired (so it serves with the certificate and the
+allowlist) and waits up to 30 s for port 7443 (the `port` of `agent.conf`) to listen on an address the boot server can reach, read from
+`/proc/net/tcp` and `tcp6`: not only on 127.0.0.1. The agent listens on every address when `agent.conf` has no `bind` (as a node's agent
+does); a `bind` to loopback is commented out. When it is still not listening the run fails (1) with a plain line. A host that is paired
+already whose agent is not running, or listens on loopback only, is repaired by the next run, which says so. `agent-setup --status` shows
+the unit's state and what it listens on, with a warning when that is loopback only.
+
 ### The package set, as agent-setup installs it
 
 `--packages-url http://IPS/packages/NAME/VERSION` is a package set (`hps-cnh-publish --index`, docs/CONTAINER-HOST.md): its

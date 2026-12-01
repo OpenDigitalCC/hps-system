@@ -25,19 +25,40 @@
 # this one is installed to /usr/local/sbin), hps-state and its receiver module; (4) pairing, as hps-pair does
 # it: request-pairing --background --name FQDN, the request id reported to the boot server API with the MAC
 # header, "not yet" answers waited out and retried, a refusal stops with a plain line. The machine is never
-# rebooted. A second run with everything in place changes nothing and says so.
+# rebooted. A second run with everything in place changes nothing and says so. After pairing (and on every run) the agent unit
+# ctrl-exec-agent.service is enabled, restarted when it was just paired (so it serves with the certificate), and the port must be
+# listening within 30 s on an address the boot server can reach (a loopback-only bind is taken out); a paired host whose agent is
+# not serving is repaired and says so. One line starts and one ends each of the four steps, with what was done; a refused or
+# waiting pairing attempt shows at most once a minute. Every command that can wait is bounded and says what for (curl: connect
+# and total limits; apt-get: noninteractive, dpkg lock wait 600 s, needrestart off, a time limit; install.sh: no stdin, a time
+# limit). All output is also appended with a time to /var/log/hps-agent-setup.log and, when stdout is not a terminal, written
+# to /dev/console when that is writable.
 #
 # Never prints a key or a credential.
 # Exit: 0 done (paired), 1 failed, 2 usage, 3 refused (a file does not verify, apt would use a mirror, the
 # boot server refused the pairing, no pairing window is open).
 #
 # Test hooks (nothing else): HPS_SYSROOT (prefix of every absolute path it writes), HPS_AGENT_SETUP_NO_ROOT_CHECK,
-# HPS_PAIR_TIMEOUT, HPS_PAIR_POLL, HPS_PAIR_BACKOFF, HPS_PAIR_GRACE, HPS_PAIR_WINDOW.
+# HPS_PAIR_TIMEOUT, HPS_PAIR_POLL, HPS_PAIR_BACKOFF, HPS_PAIR_GRACE, HPS_PAIR_WINDOW, HPS_CONSOLE, HPS_PROC_NET,
+# HPS_HEARTBEAT, HPS_TICK, HPS_NOTE_INTERVAL, HPS_SERVE_WAIT, HPS_APT_LIMIT, HPS_INSTALL_LIMIT, HPS_CURL_CONNECT.
 
 set -euo pipefail
 umask 022
 
 SYSROOT=${HPS_SYSROOT:-}
+# Everything it prints is also appended, with a time, to this file, and (when its standard output is not a terminal) written to the
+# console when that is writable: a unit's output may not reach the serial console, and a host nobody can reach by console is read
+# from the file later. Every step that can wait is bounded and says what it waits for.
+LOG_FILE=$SYSROOT/var/log/hps-agent-setup.log
+CONSOLE=${HPS_CONSOLE:-$SYSROOT/dev/console}
+PROC_NET=${HPS_PROC_NET:-/proc/net}
+: "${HPS_HEARTBEAT:=60}"       # seconds between "still running" lines of a long command
+: "${HPS_TICK:=1}"             # seconds between looks at a running command
+: "${HPS_NOTE_INTERVAL:=60}"   # at most one line a minute for a refused or "not yet" pairing attempt
+: "${HPS_SERVE_WAIT:=30}"      # seconds to wait for the agent's port to listen
+: "${HPS_APT_LIMIT:=3600}"     # seconds apt-get may run (the dpkg lock wait inside it is DPkg::Lock::Timeout=600)
+: "${HPS_INSTALL_LIMIT:=600}"  # seconds install.sh --agent may run
+: "${HPS_CURL_CONNECT:=10}"    # seconds to connect (curl --connect-timeout)
 AGENT_ETC=$SYSROOT/etc/ctrl-exec-agent
 SBIN=$SYSROOT/usr/local/sbin
 PERL_LIB=$SYSROOT/usr/local/lib/perl
@@ -67,13 +88,73 @@ PKG_URL=""
 STATUS=0
 CHANGED=0
 WORK=""
+SCRIPT_COUNT=0
+JUST_PAIRED=0
+BIND_CHANGED=0
+AGENT_UNIT=ctrl-exec-agent.service
+
+# record_line <text>: the line to the log file with a time, and to the console when stdout is not a terminal
+record_line() {
+  printf '%s [agent-setup] %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE" 2> /dev/null || true
+  if [[ ! -t 1 && -w "$CONSOLE" ]]; then
+    printf '[agent-setup] %s\n' "$1" >> "$CONSOLE" 2> /dev/null || true
+  fi
+  return 0
+}
 
 log() {
   printf '[agent-setup] %s\n' "$*" >&2
+  record_line "$*"
 }
 
 say() {
   printf '[agent-setup] %s\n' "$*"
+  record_line "$*"
+}
+
+# note_attempt <text>: a pairing attempt that was refused or told to wait, at most one line a minute
+LAST_NOTE=0
+note_attempt() {
+  local now
+  now=$(date +%s)
+  if ((LAST_NOTE == 0 || now - LAST_NOTE >= HPS_NOTE_INTERVAL)); then
+    LAST_NOTE=$now
+    log "$*"
+  else
+    record_line "(not shown again within ${HPS_NOTE_INTERVAL}s) $*"
+  fi
+}
+
+# run_bounded <label> <limit seconds> <output file> <command...>: the command with no stdin, at most <limit> seconds, its output
+# in the file (and, once it ends, in the log file); a line every HPS_HEARTBEAT seconds says it is still running and what for.
+run_bounded() {
+  local label="$1" limit="$2" out="$3" start el next pid rc=0
+  shift 3
+  start=$(date +%s)
+  next=$HPS_HEARTBEAT
+  timeout "$limit" "$@" < /dev/null > "$out" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2> /dev/null; do
+    sleep "$HPS_TICK"
+    el=$(($(date +%s) - start))
+    if ((el >= next)); then
+      say "$label: still running after ${el}s (it is given ${limit}s)"
+      next=$((next + HPS_HEARTBEAT))
+    fi
+  done
+  wait "$pid" || rc=$?
+  while IFS= read -r el; do
+    record_line "$label: $el"
+  done < "$out"
+  if ((rc == 124)); then
+    log "$label: stopped after ${limit}s, the time it is given"
+  fi
+  return "$rc"
+}
+
+# sctl <systemctl arguments>: systemctl, bounded
+sctl() {
+  timeout 60 systemctl "$@"
 }
 
 refuse() {
@@ -122,7 +203,7 @@ write_if_changed() {
 
 # curl_get <url> <file> [max seconds]: plain http, no redirect, fail on an HTTP error
 curl_get() {
-  curl --fail --silent --show-error --proto =http --max-redirs 0 --max-time "${3:-120}" --output "$2" "$1"
+  curl --fail --silent --show-error --proto =http --max-redirs 0 --connect-timeout "$HPS_CURL_CONNECT" --max-time "${3:-120}" --output "$2" "$1"
 }
 
 sha_of() {
@@ -189,6 +270,9 @@ manifest_rows() {
 }
 
 DEBS=()
+FETCHED=0
+FETCHED_BYTES=0
+PKG_SUMMARY="no package set was asked for"
 
 step_fetch_set() {
   local manifest name sha size rows got
@@ -207,6 +291,8 @@ step_fetch_set() {
     else
       rm -f -- "$DEB_DIR/$name.part"
       curl_get "$PKG_URL/$name" "$DEB_DIR/$name.part" 900 || { rm -f -- "$DEB_DIR/$name.part"; fail "cannot fetch $PKG_URL/$name"; }
+      FETCHED=$((FETCHED + 1))
+      FETCHED_BYTES=$((FETCHED_BYTES + $(stat -c %s -- "$DEB_DIR/$name.part")))
       got=$(sha_of "$DEB_DIR/$name.part")
       if [[ "$got" != "$sha" || "$(stat -c %s -- "$DEB_DIR/$name.part")" != "$size" ]]; then
         rm -f -- "$DEB_DIR/$name.part"
@@ -236,8 +322,10 @@ step_packages() {
   [[ -n "$PKG_URL" ]] || { log "no --packages-url: no package set is installed"; return 0; }
   local f pkg ver have
   local -a todo=()
+  say "fetching the package set manifest and files from $PKG_URL (each file is given up to 900 s, 10 s to connect)"
   step_fetch_set
-  say "the package set verifies: ${#DEBS[@]} files in $DEB_DIR"
+  say "the package set verifies: ${#DEBS[@]} files in $DEB_DIR ($FETCHED fetched, $FETCHED_BYTES bytes)"
+  PKG_SUMMARY="${#DEBS[@]} files verified ($FETCHED fetched, $FETCHED_BYTES bytes), 0 packages to install"
   for f in "${DEBS[@]}"; do
     pkg=$(deb_field "$f" Package) || fail "cannot read the package name of $f"
     ver=$(deb_field "$f" Version) || fail "cannot read the version of $f"
@@ -253,19 +341,25 @@ step_packages() {
   fi
   # apt must fetch nothing: a line that starts with 'http (or 'ftp) is a mirror it would use
   local uris
-  uris=$(DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --print-uris "${todo[@]}" 2>&1) \
-    || fail "apt-get could not plan the install of the package set: $(printf '%s' "$uris" | tail -n 3 | tr '\n' ' ')"
+  local -a aptcmd=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends
+    -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold)
+  say "planning the install of ${#todo[@]} packages with apt-get (it waits up to 600 s for the dpkg lock if a first-boot apt or unattended-upgrades holds it)"
+  run_bounded "apt-get plan" "$HPS_APT_LIMIT" "$WORK/apt.plan" "${aptcmd[@]}" --print-uris "${todo[@]}" \
+    || { tail -n 3 "$WORK/apt.plan" >&2; fail "apt-get could not plan the install of the package set: $(tail -n 3 "$WORK/apt.plan" | tr '\n' ' ')"; }
+  uris=$(cat "$WORK/apt.plan")
   if printf '%s\n' "$uris" | grep -qE "^'(http|ftp)"; then
     refuse "apt would fetch from a mirror ($(printf '%s\n' "$uris" | grep -E "^'(http|ftp)" | head -n 3 | cut -d' ' -f1 | tr '\n' ' ')): the package set is incomplete, nothing was installed"
   fi
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${todo[@]}" > "$WORK/apt.out" 2>&1 \
+  say "installing ${#todo[@]} packages with apt-get (up to ${HPS_APT_LIMIT} s; a line every ${HPS_HEARTBEAT} s while it runs)"
+  run_bounded "apt-get install" "$HPS_APT_LIMIT" "$WORK/apt.out" "${aptcmd[@]}" "${todo[@]}" \
     || { tail -n 5 "$WORK/apt.out" >&2; fail "apt-get install of the package set failed"; }
   changed "installed ${#todo[@]} of ${#DEBS[@]} packages from the set"
+  PKG_SUMMARY="${#DEBS[@]} files verified ($FETCHED fetched, $FETCHED_BYTES bytes), ${#todo[@]} packages installed"
   # tang and avahi start and enable themselves on install; key-server-setup configures them
   local u
   for u in tangd.socket avahi-daemon.socket avahi-daemon.service; do
-    systemctl stop "$u" > /dev/null 2>&1 || true
-    systemctl disable "$u" > /dev/null 2>&1 || true
+    sctl stop "$u" > /dev/null 2>&1 || true
+    sctl disable "$u" > /dev/null 2>&1 || true
   done
   say "tangd.socket, avahi-daemon.socket and avahi-daemon.service stopped and disabled (key-server-setup configures them)"
 }
@@ -294,6 +388,7 @@ step_agent() {
   local tarball srcdir top sum
   WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/agent-setup.XXXXXX")}
   tarball="$WORK/ctrl-exec.tar.gz"
+  say "fetching the ctrl-exec agent tarball from http://$IPS/packages/ctrl-exec/ctrl-exec-latest.tar.gz"
   curl_get "http://$IPS/packages/ctrl-exec/ctrl-exec-latest.tar.gz" "$tarball" 300 \
     || fail "cannot fetch http://$IPS/packages/ctrl-exec/ctrl-exec-latest.tar.gz"
   # The boot server serves no checksum for it (the node paths check none); when a .sha256 is served it is checked.
@@ -306,8 +401,10 @@ step_agent() {
   tar -xzf "$tarball" -C "$WORK" --no-same-owner
   srcdir="$WORK/$top"
   [[ -x "$srcdir/install.sh" ]] || fail "install.sh is not in the ctrl-exec tarball"
-  ( cd "$srcdir" && ./install.sh --agent ) > "$WORK/install.out" 2>&1 \
-    || { tail -n 8 "$WORK/install.out" >&2; fail "ctrl-exec install.sh --agent failed (its Perl modules come from the package set)"; }
+  say "running install.sh --agent from the ctrl-exec tarball (no stdin, up to ${HPS_INSTALL_LIMIT} s)"
+  # shellcheck disable=SC2016  # $1 is for the inner bash
+  run_bounded "install.sh --agent" "$HPS_INSTALL_LIMIT" "$WORK/install.out" bash -c 'cd "$1" && exec ./install.sh --agent' _ "$srcdir" \
+    || { tail -n 8 "$WORK/install.out" >&2; fail "ctrl-exec install.sh --agent failed or ran past ${HPS_INSTALL_LIMIT}s (its Perl modules come from the package set)"; }
   changed "installed the ctrl-exec agent (${top#ctrl-exec-})"
 }
 
@@ -342,6 +439,7 @@ step_config() {
   else
     log "there is no allowlist beside agent-setup ($allow): the agent will be allowed to run nothing"
   fi
+  SCRIPT_COUNT=$(printf '%s' "$lines" | grep -c . || true)
   if printf '# written by agent-setup from bootstrap/allowlist; changes are replaced at the next run\n%s' "$lines" \
     | write_if_changed "$AGENT_ETC/scripts.conf" 0640; then
     changed "wrote scripts.conf ($(printf '%s' "$lines" | grep -c . || true) scripts)"
@@ -480,7 +578,7 @@ report_pair_request() {
   body=$(printf '{"action":"ctrl_exec_pair_request","mac":"%s","reqid":"%s"}' "$MAC" "$REQID")
   reply="$WORK/pair.reply"
   : > "$reply"
-  code=$(curl -sS --max-time "$((HPS_PAIR_TIMEOUT + 30))" -o "$reply" -w '%{http_code}' \
+  code=$(curl -sS --connect-timeout "$HPS_CURL_CONNECT" --max-time "$((HPS_PAIR_TIMEOUT + 30))" -o "$reply" -w '%{http_code}' \
     -X POST -H 'Content-Type: application/json' -H "X-HPS-MAC: ${MAC}" \
     -d "$body" "http://${IPS}/api/api.sh") || code=000
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
@@ -522,7 +620,7 @@ finish_paired() {
   fi
   [[ -z "$REQ_OUT" ]] || rm -f -- "$REQ_OUT"
   REQ_PID=""
-  systemctl restart ctrl-exec-agent.service > /dev/null 2>&1 || log "the agent did not restart (continuing)"
+  JUST_PAIRED=1    # step_serve restarts the agent so that it serves with the certificate
   changed "paired: the certificate is in $AGENT_ETC"
 }
 
@@ -572,7 +670,11 @@ step_pair() {
     if [[ -n "$REPLY_LEFT" ]]; then
       window_end=$(( $(date +%s) + REPLY_LEFT ))
     fi
-    log "attempt ${attempt}: the boot server answered ${REPLY_CODE} ${REPLY_REASON:-<no reason>}${REPLY_DETAILS:+ ($REPLY_DETAILS)}"
+    if [[ "$REPLY_CODE" == 200 ]]; then
+      log "attempt ${attempt}: the boot server answered ${REPLY_CODE} ${REPLY_REASON:-<no reason>}${REPLY_DETAILS:+ ($REPLY_DETAILS)}"
+    else
+      note_attempt "attempt ${attempt}: the boot server answered ${REPLY_CODE} ${REPLY_REASON:-<no reason>}${REPLY_DETAILS:+ ($REPLY_DETAILS)}"
+    fi
     case "$REPLY_CODE" in
       200)
         if [[ -z "$REQID" ]]; then
@@ -617,9 +719,128 @@ step_pair() {
     if ((left >= 0 && wait_s > left + 1)); then
       wait_s=$((left + 1))
     fi
-    log "attempt ${attempt}: next attempt in ${wait_s}s"
+    note_attempt "attempt ${attempt}: next attempt in ${wait_s}s"
     sleep "$wait_s"
   done
+}
+
+#-------------------------------------------------------------------------------
+# 4b. the agent serves: ctrl-exec's install.sh installs the unit and leaves it neither enabled nor started
+# (a node does it itself: node-manager/base/n_ctrl-exec.sh restarts it after pairing). The agent has to be
+# listening on an address the boot server can reach, so a bind to loopback is taken out.
+#-------------------------------------------------------------------------------
+
+# agent_port: the port of agent.conf (default 7443)
+agent_port() {
+  local p
+  p=$(sed -n 's/^[[:space:]]*port[[:space:]]*=[[:space:]]*\([0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$AGENT_ETC/agent.conf" 2> /dev/null | head -n 1 || true)
+  printf '%s\n' "${p:-7443}"
+}
+
+# listen_addrs <port>: the addresses something listens on for that port, one per line (from /proc/net/tcp and tcp6)
+listen_addrs() {
+  local hex f
+  hex=$(printf '%04X' "$1")
+  for f in tcp tcp6; do
+    [[ -r "$PROC_NET/$f" ]] || continue
+    awk -v hp="$hex" -v fam="$f" '
+      function hexv(s,   i, v, c) { v = 0; for (i = 1; i <= length(s); i++) { c = index("0123456789ABCDEF", toupper(substr(s, i, 1))) - 1; v = v * 16 + c } return v }
+      NR > 1 { split($2, a, ":"); if (a[2] == hp && $4 == "0A") {
+        if (fam == "tcp") {
+          if (a[1] == "00000000") print "0.0.0.0"
+          else print hexv(substr(a[1], 7, 2)) "." hexv(substr(a[1], 5, 2)) "." hexv(substr(a[1], 3, 2)) "." hexv(substr(a[1], 1, 2))
+        } else {
+          if (a[1] == "00000000000000000000000000000000") print "::"
+          else if (a[1] == "00000000000000000000000001000000") print "::1"
+          else print "ipv6:" a[1]
+        } } }' "$PROC_NET/$f"
+  done
+}
+
+# reachable_addr <address list on stdin>: true when one is not loopback
+reachable_addr() {
+  local a
+  while read -r a; do
+    case "$a" in
+      "" | 127.* | ::1) ;;
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# fix_bind: a bind to loopback in agent.conf is commented out (a node's agent has none and listens on every address)
+fix_bind() {
+  local conf="$AGENT_ETC/agent.conf" v
+  [[ -f "$conf" ]] || return 0
+  v=$(sed -n 's/^[[:space:]]*bind[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$conf" | head -n 1)
+  case "$v" in
+    127.* | ::1 | localhost)
+      sed -i 's/^\([[:space:]]*bind[[:space:]]*=.*\)$/# agent-setup: a node'"'"'s agent listens on every address, so the boot server can reach it\n# \1/' "$conf"
+      BIND_CHANGED=1
+      changed "agent.conf: bind = $v (loopback only) commented out: the agent now listens on every address, as a node's agent does"
+      ;;
+  esac
+}
+
+unit_state() {
+  local en act
+  en=$(sctl is-enabled "$AGENT_UNIT" 2> /dev/null) || en=${en:-disabled}
+  act=$(sctl is-active "$AGENT_UNIT" 2> /dev/null) || act=${act:-inactive}
+  printf 'enabled=%s active=%s\n' "${en:-unknown}" "${act:-unknown}"
+}
+
+SERVE_SUMMARY=""
+
+# step_serve: the unit enabled, running with the paired certificate and the configuration, listening on a reachable address
+# within HPS_SERVE_WAIT seconds; a plain failure when it is not. A host paired already whose agent is not serving is repaired.
+step_serve() {
+  local port addrs reason="" waited=0 st repaired=0
+  command -v systemctl > /dev/null 2>&1 || fail "there is no systemctl: the agent cannot be started here"
+  fix_bind
+  port=$(agent_port)
+  addrs=$(listen_addrs "$port")
+  st=$(unit_state)
+  if ((JUST_PAIRED)); then
+    reason="it was just paired: it is restarted to serve with the certificate and the allowlist"
+  elif ((BIND_CHANGED)); then
+    reason="its bind was changed: a restart applies it"
+  elif [[ "$st" != *"active=active"* ]]; then
+    reason="the unit is not running ($st)"
+    repaired=1
+  elif ! printf '%s\n' "$addrs" | reachable_addr; then
+    reason="it does not listen on port $port on an address the boot server can reach (listening on: ${addrs:-nothing})"
+    repaired=1
+  fi
+  if [[ "$st" != *"enabled=enabled"* ]]; then
+    sctl enable "$AGENT_UNIT" > /dev/null 2>&1 || fail "cannot enable $AGENT_UNIT"
+    changed "$AGENT_UNIT enabled (it was $st)"
+  fi
+  if [[ -n "$reason" ]]; then
+    say "$AGENT_UNIT: $reason"
+    sctl restart "$AGENT_UNIT" > /dev/null 2>&1 || fail "cannot restart $AGENT_UNIT (see: journalctl -u ctrl-exec-agent)"
+  fi
+  say "waiting up to ${HPS_SERVE_WAIT}s for the agent to listen on port $port on an address the boot server can reach"
+  while true; do
+    addrs=$(listen_addrs "$port")
+    if printf '%s\n' "$addrs" | reachable_addr; then
+      break
+    fi
+    ((waited >= HPS_SERVE_WAIT)) && break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if ! printf '%s\n' "$addrs" | reachable_addr; then
+    fail "the ctrl-exec agent is not listening on port $port on an address the boot server can reach after ${HPS_SERVE_WAIT}s (unit $(unit_state); listening on: ${addrs:-nothing}); see: journalctl -u ctrl-exec-agent"
+  fi
+  local alist
+  alist=$(printf '%s\n' "$addrs" | tr '\n' ' ' | sed 's/ *$//')
+  SERVE_SUMMARY="$AGENT_UNIT $(unit_state), listening on $alist port $port"
+  if ((repaired)); then
+    changed "the agent was not serving ($reason): restarted, now $SERVE_SUMMARY"
+  else
+    say "the agent is serving: $SERVE_SUMMARY"
+  fi
 }
 
 #-------------------------------------------------------------------------------
@@ -649,6 +870,13 @@ status() {
     n=$(grep -cvE '^[[:space:]]*(#|$)' "$AGENT_ETC/scripts.conf" || true)
   fi
   printf 'allowlisted scripts: %s\n' "$n"
+  if command -v systemctl > /dev/null 2>&1 && agent_installed; then
+    local port addrs
+    port=$(agent_port)
+    addrs=$(listen_addrs "$port" | tr '\n' ' ')
+    printf 'agent unit: %s %s\n' "$AGENT_UNIT" "$(unit_state)"
+    printf 'agent listens on: %sport %s%s\n' "${addrs:-nothing, }" "$port" "$(printf '%s\n' "$addrs" | tr ' ' '\n' | reachable_addr && echo '' || echo ' (NOT on an address the boot server can reach)')"
+  fi
   if [[ -f "$rec" ]]; then
     while IFS= read -r line; do
       case "$line" in
@@ -698,11 +926,22 @@ main() {
     log "run as root"
     exit 2
   fi
+  mkdir -p -- "$(dirname "$LOG_FILE")" 2> /dev/null || true
+  say "started for $NAME (boot server $IPS); everything printed is also appended to $LOG_FILE"
+  say "step 1/4 package set: start"
   step_packages
   step_perl_check
+  say "step 1/4 package set: done: $PKG_SUMMARY"
+  say "step 2/4 agent: start"
   step_agent
+  say "step 2/4 agent: done: $(timeout 20 ctrl-exec-agent --version 2> /dev/null | head -n 1 || true), it registers as $NAME"
+  say "step 3/4 configuration: start"
   step_config
+  say "step 3/4 configuration: done: $SCRIPT_COUNT scripts allowlisted in $AGENT_ETC/scripts.conf"
+  say "step 4/4 pairing and serving: start"
   step_pair
+  step_serve
+  say "step 4/4 pairing and serving: done: $NAME is paired; $SERVE_SUMMARY"
   record
   if ((CHANGED == 0)); then
     say "nothing changed: the package set, the agent, its configuration and its pairing were in place already"

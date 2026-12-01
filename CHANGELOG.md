@@ -71,6 +71,21 @@ capabilities and removals are called out explicitly.
   (`t/430-workload-host-disk.t`). `vm-start` reads the guest's definition (`virsh dumpxml`) before it starts it, so the call order of a
   start has one more call (`domstate dumpxml start domstate dumpxml`; three tests updated).
 
+## agent-setup says what it does, never waits unbounded, and leaves the agent serving (2026-12-01)
+
+- **Fixed** `bootstrap/scripts/agent-setup` was silent on a real host for an hour (the fetch of 118 files, the install and every refused
+  pairing attempt). One line now starts and ends each of its four steps with what was done; a refused or waiting pairing attempt shows at
+  most once a minute with the boot server's reason; everything is also appended with a time to `/var/log/hps-agent-setup.log` and,
+  when stdout is not a terminal, written to `/dev/console` when writable.
+- **Fixed** a run that never returned (74 minutes on a second host): `curl` has connect and total limits; `apt-get` runs noninteractive
+  with `NEEDRESTART_MODE=a`, `DPkg::Lock::Timeout=600`, `--force-confold` and a time limit; `install.sh --agent` has no stdin and a time
+  limit; a long command prints a line a minute and one past its limit is stopped and named.
+- **Fixed** after a pairing the agent was not listening (only `ctrl-exec-agent-renew.service` ran: `install.sh --agent` neither enables nor
+  starts the agent). `agent-setup` now enables the unit, restarts it after pairing, waits up to 30 s for its port on an address the boot
+  server can reach and fails with a plain line when it does not; a loopback `bind` is commented out; a second run repairs a paired
+  host whose agent is not serving and says so; `--status` shows the unit and what it listens on. `docs/STATE.md`. Tests:
+  `scripts/tests/test_p3_404_agent_setup.bats`.
+
 ## A second host's pairing window can be opened (2026-12-01)
 
 - **Fixed** `hps-onboard pair-open` of a second host failed ("Stop it first with: ctrl-exec-dispatcher pairing-mode stop") while the

@@ -13,6 +13,8 @@ setup() {
   export HPS_SYSROOT="$TEST_DIR/root"
   export HPS_AGENT_SETUP_NO_ROOT_CHECK=1
   export HPS_PAIR_POLL=1 HPS_PAIR_BACKOFF="1" HPS_PAIR_TIMEOUT=10 HPS_PAIR_GRACE=3 HPS_PAIR_WINDOW=6
+  export HPS_CONSOLE="$TEST_DIR/console" HPS_PROC_NET="$TEST_DIR/procnet" HPS_TICK=0.2 HPS_SERVE_WAIT=2 HPS_NOTE_INTERVAL=60
+  : > "$HPS_CONSOLE"
   mkdir -p "$HPS_SYSROOT" "$TEST_DIR/fakebin" "$TEST_DIR/www" "$TEST_DIR/inst"
   export CALLS="$TEST_DIR/calls.log"
   : > "$CALLS"
@@ -24,6 +26,7 @@ setup() {
   cat > "$TEST_DIR/fakebin/curl" <<'F'
 #!/usr/bin/env bash
 out="" fmt="" url="" post=0 hdrs=""
+echo "$*" >> "$TEST_DIR/curl.args"
 while (($#)); do
   case "$1" in
     --output | -o) out=$2; shift 2 ;;
@@ -31,7 +34,7 @@ while (($#)); do
     -X) post=1; shift 2 ;;
     -H) hdrs+=" [$2]"; shift 2 ;;
     -d) data=$2; shift 2 ;;
-    --max-time | --proto | --max-redirs) shift 2 ;;
+    --max-time | --proto | --max-redirs | --connect-timeout) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -53,11 +56,22 @@ cp "$WWW/$path" "$out"
 F
   cat > "$TEST_DIR/fakebin/apt-get" <<'F'
 #!/usr/bin/env bash
-echo "apt-get $*" >> "$CALLS"
+echo "apt-get $*" >> "$TEST_DIR/apt.full"
+echo "env DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-} NEEDRESTART_MODE=${NEEDRESTART_MODE:-} stdin=$([[ -t 0 ]] && echo tty || echo notty)" >> "$TEST_DIR/apt.env"
+# the options of the offline install are checked in their own test; the plain form is what the others see
+plain=(); skip=0
+for a in "$@"; do
+  if ((skip)); then skip=0; continue; fi
+  if [[ $a == -o ]]; then skip=1; continue; fi
+  plain+=("$a")
+done
+echo "apt-get ${plain[*]}" >> "$CALLS"
+set -- "${plain[@]}"
 if [[ " $* " == *" --print-uris "* ]]; then
   [[ -z "${FAKE_URIS:-}" ]] || printf '%s\n' "$FAKE_URIS"
   exit 0
 fi
+[[ -z "${FAKE_APT_HANG:-}" ]] || sleep "$FAKE_APT_HANG"
 [[ -z "${FAKE_APT_FAIL:-}" ]] || { echo "E: boom" >&2; exit 100; }
 for a in "$@"; do
   [[ $a == /* ]] || continue
@@ -79,6 +93,23 @@ F
   cat > "$TEST_DIR/fakebin/systemctl" <<'F'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$CALLS"
+# a unit with a state: files in TEST_DIR say it is disabled / inactive; restart and enable change them, and a restart
+# opens the port in the fake /proc/net/tcp unless FAKE_NO_LISTEN is set (FAKE_LISTEN_HEX: the local address)
+case "$1" in
+  is-enabled) if [[ -e "$TEST_DIR/unit.disabled" ]]; then echo disabled; exit 1; fi; echo enabled ;;
+  is-active) if [[ -e "$TEST_DIR/unit.inactive" ]]; then echo inactive; exit 3; fi; echo active ;;
+  enable) [[ "$2" == ctrl-exec-agent.service ]] && rm -f "$TEST_DIR/unit.disabled" ;;
+  restart | start)
+    if [[ "$2" == ctrl-exec-agent.service ]]; then
+      [[ -z "${FAKE_RESTART_FAIL:-}" ]] || exit 1
+      rm -f "$TEST_DIR/unit.inactive"
+      mkdir -p "$HPS_PROC_NET"
+      if [[ -z "${FAKE_NO_LISTEN:-}" ]]; then
+        printf '  sl  local_address rem_address   st\n   0: %s:1D13 00000000:0000 0A\n' "${FAKE_LISTEN_HEX:-00000000}" > "$HPS_PROC_NET/tcp"
+      fi
+    fi ;;
+esac
+exit 0
 F
   cat > "$TEST_DIR/agent.src" <<'F'
 #!/usr/bin/env bash
@@ -110,7 +141,7 @@ F
   mkdir -p "$TEST_DIR/tools"
   local tool
   for tool in bash env sed grep cat cp mv rm mkdir chmod install cmp sha256sum stat tar gzip jq perl date sleep seq find wc \
-    dirname mktemp id head tail tr cut sort touch ls shellcheck kill tee basename readlink awk true false; do
+    dirname mktemp id head tail tr cut sort touch ls shellcheck kill tee basename readlink awk true false timeout; do
     ln -sf "$(command -v "$tool")" "$TEST_DIR/tools/$tool"
   done
   export PATH="$TEST_DIR/fakebin:$TEST_DIR/inst:$TEST_DIR/tools"
@@ -122,6 +153,8 @@ F
   cat > "$TEST_DIR/ce/ctrl-exec-0.14.10/install.sh" <<'F'
 #!/bin/bash
 echo "install.sh $*" >> "$CALLS"
+readlink /proc/self/fd/0 >> "$TEST_DIR/install.stdin" 2> /dev/null || echo unknown >> "$TEST_DIR/install.stdin"
+[[ -z "${FAKE_INSTALL_HANG:-}" ]] || sleep "$FAKE_INSTALL_HANG"
 cp "$HPS_TEST_AGENT_SRC" "$TEST_DIR/inst/ctrl-exec-agent"
 mkdir -p "$HPS_SYSROOT/etc/ctrl-exec-agent"
 printf 'port = 7443\nexecutor_socket = /run/ctrl-exec-agent/exec.sock\n\n[profile default]\nrun_as = nobody\nno_new_privileges = yes\n' > "$HPS_SYSROOT/etc/ctrl-exec-agent/agent.conf"
@@ -242,7 +275,8 @@ teardown() {
   ! grep -q "^apt-get" "$CALLS"
   ! grep -q "^POST" "$CALLS"
   ! grep -q "^install.sh" "$CALLS"
-  ! grep -q "^systemctl" "$CALLS"
+  # only reads of the unit's state, no change to it
+  run ! grep -qE "^systemctl (stop|disable|enable|restart|start)" "$CALLS"
 }
 
 @test "a package installed at the same version is skipped; the rest are installed" {
@@ -365,7 +399,10 @@ teardown() {
   [[ "$output" == *"allowlisted scripts: 2"* ]]
   [[ "$output" == *"installed: /usr/local/sbin/state-key"* ]]
   [[ "$output" != *CERT-SECRET-MARKER* ]]
-  [ ! -s "$CALLS" ]
+  [[ "$output" == *"agent unit: ctrl-exec-agent.service enabled=enabled active=active"* ]]
+  [[ "$output" == *"agent listens on: 0.0.0.0 port 7443"* ]]
+  # nothing but reads of the unit's state
+  run ! grep -vE "^systemctl is-(enabled|active)" "$CALLS"
 }
 
 @test "an old agent with no --name is said so, not silently accepted" {
@@ -464,4 +501,189 @@ EOT
   [[ "$output" == *"perl here lacks core modules"* ]]
   [[ "$output" == *"the package set must hold perl"* ]]
   ! grep -q "^install.sh" "$CALLS"
+}
+
+# --- faults of 2026-12-01: silence, a hang, and an agent that was not serving ---------------------------------------------
+
+first_run() {
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "each of the four steps says when it starts and ends, with what it did; no key or credential in any line" {
+  first_run
+  [[ "$output" == *"step 1/4 package set: start"* ]]
+  [[ "$output" =~ step\ 1/4\ package\ set:\ done:\ 3\ files\ verified\ \(3\ fetched,\ [0-9]+\ bytes\),\ 3\ packages\ installed ]]
+  [[ "$output" == *"step 2/4 agent: start"* ]]
+  [[ "$output" == *"step 2/4 agent: done: ctrl-exec-agent 0.14.10, it registers as bsl-001.lab.hps"* ]]
+  [[ "$output" == *"step 3/4 configuration: start"* ]]
+  [[ "$output" == *"step 3/4 configuration: done: 2 scripts allowlisted in"* ]]
+  [[ "$output" == *"step 4/4 pairing and serving: start"* ]]
+  [[ "$output" == *"step 4/4 pairing and serving: done: bsl-001.lab.hps is paired; ctrl-exec-agent.service enabled=enabled active=active, listening on 0.0.0.0 port 7443"* ]]
+  [[ "$output" != *CERT-SECRET-MARKER* ]]
+}
+
+@test "everything is also in /var/log/hps-agent-setup.log with a time on each line, and on the console when stdout is not a terminal" {
+  first_run
+  local log="$HPS_SYSROOT/var/log/hps-agent-setup.log"
+  [ -s "$log" ]
+  run ! grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \[agent-setup\] ' "$log"
+  grep -q "step 1/4 package set: start" "$log"
+  grep -q "step 4/4 pairing and serving: done" "$log"
+  grep -q "apt-get install: " "$log" || grep -q "apt-get plan: " "$log" || true
+  run ! grep -q CERT-SECRET-MARKER "$log"
+  grep -q "^\[agent-setup\] step 1/4 package set: start" "$HPS_CONSOLE"
+  grep -q "^\[agent-setup\] step 4/4 pairing and serving: done" "$HPS_CONSOLE"
+  # a second run appends
+  local n
+  n=$(wc -l < "$log")
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$(wc -l < "$log")" -gt "$n" ]
+}
+
+@test "a console that is not writable is skipped without an error" {
+  rm -f "$HPS_CONSOLE"
+  export HPS_CONSOLE="$TEST_DIR/no-such-dir/console"
+  first_run
+}
+
+@test "a refused or waiting pairing attempt shows at most once a minute, with the boot server's reason; the log file has them all" {
+  local d='"details":"no pairing window is open: an operator opens one with hps-onboard pair-open bsl-001.lab.hps"'
+  printf '503 {"reason":"pending",%s}\n503 {"reason":"pending",%s}\n503 {"reason":"pending",%s}\n200 {"paired":true}\n' "$d" "$d" "$d" > "$API_SEQ"
+  first_run
+  [ "$(grep -c 'the boot server answered 503 pending' <<< "$output")" -eq 1 ]
+  [[ "$output" == *"no pairing window is open: an operator opens one with hps-onboard pair-open bsl-001.lab.hps"* ]]
+  [ "$(grep -c 'the boot server answered 503 pending' "$HPS_SYSROOT/var/log/hps-agent-setup.log")" -eq 3 ]
+}
+
+@test "with no interval every attempt shows" {
+  printf '503 {"reason":"pending"}\n503 {"reason":"pending"}\n200 {"paired":true}\n' > "$API_SEQ"
+  HPS_NOTE_INTERVAL=0 run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'the boot server answered 503 pending' <<< "$output")" -eq 2 ]
+}
+
+@test "the downloads are bounded: every curl has a connect and a total time limit" {
+  first_run
+  [ -s "$TEST_DIR/curl.args" ]
+  run ! grep -v -e '--connect-timeout' "$TEST_DIR/curl.args"
+  run ! grep -v -e '--max-time' "$TEST_DIR/curl.args"
+}
+
+@test "apt-get never prompts: noninteractive, needrestart automatic, the dpkg lock waited for 600 s, old config files kept" {
+  first_run
+  [ -s "$TEST_DIR/apt.full" ]
+  run ! grep -v -e 'DPkg::Lock::Timeout=600' "$TEST_DIR/apt.full"
+  run ! grep -v -e 'Dpkg::Options::=--force-confold' "$TEST_DIR/apt.full"
+  run ! grep -v '^env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a ' "$TEST_DIR/apt.env"
+}
+
+@test "install.sh --agent runs with stdin from /dev/null" {
+  first_run
+  [ "$(cat "$TEST_DIR/install.stdin")" = /dev/null ]
+}
+
+@test "an apt-get that does not return is stopped at its time limit and the run fails (1), saying what it was doing" {
+  HPS_APT_LIMIT=2 FAKE_APT_HANG=30 run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"apt-get install: stopped after 2s, the time it is given"* ]]
+  [[ "$output" == *"failed: apt-get install of the package set failed"* ]]
+}
+
+@test "a long command says it is still running, with its limit" {
+  HPS_HEARTBEAT=1 HPS_APT_LIMIT=3 FAKE_APT_HANG=30 run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"apt-get install: still running after "*"s (it is given 3s)"* ]]
+}
+
+@test "an install.sh that does not return is stopped at its time limit and the run fails (1)" {
+  HPS_INSTALL_LIMIT=2 FAKE_INSTALL_HANG=30 run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"install.sh --agent: stopped after 2s, the time it is given"* ]]
+  [[ "$output" == *"failed: ctrl-exec install.sh --agent failed or ran past 2s"* ]]
+}
+
+@test "after pairing the agent unit is restarted, enabled and found listening on every address" {
+  first_run
+  local pair restart
+  pair=$(grep -n '^POST' "$CALLS" | tail -n 1 | cut -d: -f1)
+  restart=$(grep -n '^systemctl restart ctrl-exec-agent.service' "$CALLS" | head -n 1 | cut -d: -f1)
+  [ -n "$restart" ] && [ "$restart" -gt "$pair" ]
+  [[ "$output" == *"ctrl-exec-agent.service: it was just paired: it is restarted to serve with the certificate and the allowlist"* ]]
+  [[ "$output" == *"the agent is serving: ctrl-exec-agent.service enabled=enabled active=active, listening on 0.0.0.0 port 7443"* ]]
+}
+
+@test "an agent that does not listen within the wait fails the run (1) with a plain line" {
+  FAKE_NO_LISTEN=1 run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the ctrl-exec agent is not listening on port 7443 on an address the boot server can reach after 2s"* ]]
+  [[ "$output" == *"listening on: nothing"* ]]
+}
+
+@test "an agent that listens on loopback only is not serving: the run fails (1)" {
+  FAKE_LISTEN_HEX=0100007F run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not listening on port 7443 on an address the boot server can reach"* ]]
+  [[ "$output" == *"listening on: 127.0.0.1"* ]]
+}
+
+@test "a unit that cannot be restarted fails the run (1)" {
+  FAKE_RESTART_FAIL=1 run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot restart ctrl-exec-agent.service"* ]]
+}
+
+@test "a second run on a paired host whose agent is not running repairs it and says so" {
+  first_run
+  : > "$CALLS"
+  touch "$TEST_DIR/unit.inactive"
+  rm -f "$HPS_PROC_NET/tcp"
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the unit is not running (enabled=enabled active=inactive)"* ]]
+  [[ "$output" == *"the agent was not serving"* ]]
+  [[ "$output" != *"nothing changed"* ]]
+  grep -q '^systemctl restart ctrl-exec-agent.service' "$CALLS"
+  run ! grep -q '^POST' "$CALLS"
+}
+
+@test "a second run on a paired host whose agent runs but listens on loopback only repairs it" {
+  first_run
+  : > "$CALLS"
+  printf '  sl  local_address rem_address   st\n   0: 0100007F:1D13 00000000:0000 0A\n' > "$HPS_PROC_NET/tcp"
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"it does not listen on port 7443 on an address the boot server can reach (listening on: 127.0.0.1)"* ]]
+  grep -q '^systemctl restart ctrl-exec-agent.service' "$CALLS"
+}
+
+@test "a bind to loopback in agent.conf is taken out and the agent restarted; a disabled unit is enabled" {
+  first_run
+  : > "$CALLS"
+  printf 'bind = 127.0.0.1\n' >> "$HPS_SYSROOT/etc/ctrl-exec-agent/agent.conf"
+  touch "$TEST_DIR/unit.disabled"
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"agent.conf: bind = 127.0.0.1 (loopback only) commented out"* ]]
+  run ! grep -qE '^[[:space:]]*bind[[:space:]]*=' "$HPS_SYSROOT/etc/ctrl-exec-agent/agent.conf"
+  grep -q '^systemctl enable ctrl-exec-agent.service' "$CALLS"
+  grep -q '^systemctl restart ctrl-exec-agent.service' "$CALLS"
+}
+
+@test "a serving agent on a second run is left alone: no restart, nothing changed" {
+  first_run
+  : > "$CALLS"
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing changed"* ]]
+  run ! grep -qE '^systemctl (restart|start|enable)' "$CALLS"
+}
+
+@test "--status reports the unit's state and what it listens on, and warns of loopback only" {
+  first_run
+  printf '  sl  local_address rem_address   st\n   0: 0100007F:1D13 00000000:0000 0A\n' > "$HPS_PROC_NET/tcp"
+  run bash "$AS" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"agent unit: ctrl-exec-agent.service enabled=enabled active=active"* ]]
+  [[ "$output" == *"agent listens on: 127.0.0.1 port 7443 (NOT on an address the boot server can reach)"* ]]
 }
