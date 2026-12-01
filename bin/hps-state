@@ -1,0 +1,63 @@
+#!/usr/bin/env perl
+# hps-state: the generation counter and the copy of the IPS state (docs/STATE.md).
+# The receiver verbs (receive, promote, archive, verify, status) load only
+# HPS::State::Receive, which needs nothing but core Perl, tar and coreutils; the
+# others load the sender side.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+
+my @RECEIVER = qw(receive promote archive verify status);
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-state: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-state generation [--root DIR]      the generation counter (DIR/hps-config/GENERATION;
+                                         without --root, HPS_CONFIG_BASE or /srv/hps-config)
+  hps-state manifest [--root DIR]        the MANIFEST a pack would make now (root default /srv)
+  hps-state receive --root DIR begin <generation> <chunks> <stream sha256>
+  hps-state receive --root DIR chunk <generation> <index>      (the chunk, base64, on stdin)
+  hps-state receive --root DIR commit <generation>
+  hps-state verify --root DIR <tree>     a tree (for instance replica/current) against its MANIFEST
+  hps-state status --root DIR [--json]   live, replica current and before, incoming leftovers
+  hps-state promote --root DIR           keep live, or archive it and copy replica/current to live
+  hps-state archive --root DIR [--keep N]  move live to archive/; --keep N removes all but the N newest
+The receiver's root holds live/, replica/, incoming/ and archive/.
+USAGE
+    return 2;
+}
+
+my $verb = shift @ARGV // '';
+exit usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
+
+if (grep { $_ eq $verb } @RECEIVER) {
+    require HPS::State::Receive;
+    exit HPS::State::Receive::main($verb, @ARGV);
+}
+
+if ($verb eq 'generation') {
+    require HPS::Generation;
+    my %o;
+    GetOptionsFromArray(\@ARGV, \%o, 'root=s') or exit usage();
+    my $base = defined $o{root} ? "$o{root}/hps-config" : HPS::Generation::default_base();
+    my $n = eval { HPS::Generation::current($base) };
+    if (!defined $n) { my $e = $@; $e =~ s/\s+\z//; print STDERR "hps-state: $e\n"; exit 1 }
+    print "$n\n";
+    exit 0;
+}
+
+if ($verb eq 'manifest') {
+    require HPS::State;
+    my %o;
+    GetOptionsFromArray(\@ARGV, \%o, 'root=s', 'sender=s') or exit usage();
+    my $t = eval { HPS::State::manifest(root => $o{root} // '/srv', (defined $o{sender} ? (sender => $o{sender}) : ())) };
+    if (!defined $t) { my $e = $@; $e =~ s/\s+\z//; print STDERR "hps-state: $e\n"; exit 1 }
+    print $t;
+    exit 0;
+}
+
+exit usage("unknown verb '$verb'");
