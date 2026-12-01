@@ -152,3 +152,61 @@ Still one listener for the IPS (IPS-17)
     window ends. Its retries then get no reqid and ask with an empty one
     (503 `no_request` until its window ends, then 410 and a reboot, which
     reopens the listener). A per-node window (IPS-17) removes this.
+
+## Amendment 2026-12-01: a host HPS does not boot, registered by hand
+
+Owner ruling of 1 December 2026. Until now an agent paired only on a machine the
+IPS had just netbooted: the node's last boot script (`last_boot_at`) was the
+event that opened its window. The ruling adds one other case: a machine HPS does
+not boot (a plain Debian "bootstrap layer" host, role `BSL`) is registered by hand,
+an operator opens a pairing window for it, and a script on that machine
+(`bootstrap/scripts/agent-setup`) installs its packages and the ctrl-exec agent
+and pairs.
+
+The case
+:   `hps-onboard add` records the host with `STATE=UNMANAGED`, the address and
+    name the operator chose, `added_by` and `added_at`. `hps-onboard pair-open
+    <host> [--seconds N]` (60 to 600, default `CTRL_EXEC_PAIR_WINDOW`) is the
+    only thing that opens its window: it writes `pair_open_at` (epoch),
+    `pair_open_seconds` and `pair_open_by`, clears `ctrl_exec_paired_at`,
+    `ctrl_exec_paired` and `pair_open_used_at` as the boot path does, and opens
+    the dispatcher's pairing window. `ce_approve_pair_request` approves a host
+    with `STATE=UNMANAGED` only when that window is open now and unused.
+
+What binds it, unchanged
+:   Checks 2 and 4 hold as written: the request's source address equals the
+    registry `IP`, the request's name equals the host's FQDN
+    (`<HOSTNAME>.<cluster dns domain>`), the reqid is well formed and held by the
+    dispatcher, and the host is not already paired in this window
+    (`ctrl_exec_paired_at` unset). One pairing uses the window: the approval
+    writes `pair_open_used_at`, and a used window approves nothing more. Check 1's
+    list of states gains `UNMANAGED` and no other; check 3 for `UNMANAGED` reads
+    the hand-opened window in place of `last_boot_at`.
+
+The answer
+:   An `UNMANAGED` host with no window, an ended one, a used one or an unusable
+    one is refused: return 1, reason `no_window` (HTTP 403, `reason` in the body),
+    which the host-side script tells from the other refusals. It is never the
+    reboot answer (410, `outside_window`): a host HPS does not boot has nothing to
+    reboot into, and no `pair_reboots` is counted. A request with no reqid yet,
+    inside the window, is the usual 503 `no_request`.
+
+What it does not change
+:   Every other state behaves exactly as before; `scripts/tests/test_p3_400`
+    pins each state's answer and was written and run before the change. A
+    netbooted host's rules, windows and reboot counting are untouched. The
+    dispatcher's window is still one listener: it is closed after an approval
+    unless another host waits, and an `UNMANAGED` host inside its open window
+    counts as waiting. The `api_*_after_pair` hooks do nothing for such a host
+    (the storage, net and om3 hooks by their own conditions; the workload
+    autostart by a guard on `STATE=UNMANAGED`). `ctrl_exec_paired_at` is
+    recorded as before, so `hps-onboard forget` unregisters the agent as for any
+    host.
+
+Residual risk
+:   An on-LAN attacker must still race the operator's window with the registered
+    address and the host's FQDN, as for a netbooted node; the window is opened by
+    a person, for a named host, for at most 600 seconds, and serves one pairing.
+    The binding to the registered address is the strong check; an operator who
+    registers a wrong address makes the host unable to pair, not another one able
+    to.

@@ -135,6 +135,18 @@ identity post-enrolment (mitigated). The enrolment window is the exposure —
 the registry-bound approver limits it (`docs/adr/0002`); an HMAC single-use pairing
 ticket from `HPS::Keysafe` is the planned hardening if ever needed.
 
+**Enrolment of a host HPS does not boot.** One other case pairs an agent: a machine
+registered by hand (`hps-onboard add`, `STATE=UNMANAGED`, role `BSL`). It has no boot script, so
+its window is one an operator opens (`hps-onboard pair-open <host>`, 60 to 600 seconds, one
+pairing). The approver's other bindings are the same as for a netbooted node: the request's
+source address is the registered address, its name is the host's FQDN, the host is not already
+paired in this window. With no open window the answer is refused (`no_window`), never a
+reboot request. The exposure is a LAN attacker answering from the registered address inside
+an operator-opened window; the operator opens the window only when the machine is about to
+run `agent-setup`, and a used window approves nothing more. The package set `agent-setup`
+installs is verified by sha256 against its manifest, and apt is not allowed to fetch from
+a mirror. See ADR 0002, amendment 2026-12-01.
+
 **Tampering.** Config lives in a file-per-key JSON registry with locking; the
 integrity of downloaded distro/package artefacts is checked with gpg where
 signatures are available (partial — coverage is an open item). ctrl-exec runs

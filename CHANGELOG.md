@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A host HPS does not boot is registered, paired and given packages (2026-12-01)
+
+- **Added** `hps-onboard add <mac> --type BSL --hostname NAME --ip A.B.C.D`: registers a machine HPS does not boot
+  (`STATE=UNMANAGED`, role `BSL`, `added_by`, `added_at`), with the address and name checked against the registry, the
+  reservations and the leases, and the DHCP and DNS files regenerated. `hps-onboard forget` removes it as any host.
+  Test: `t/400-onboard-add.t`.
+- **Added** `hps-onboard pair-open <host> [--seconds N]` and the one new case of `ce_approve_pair_request`: an `UNMANAGED`
+  host is approved only inside the window an operator opened, once, with the other bindings unchanged; with none the answer is
+  refused, reason `no_window`. ADR 0002 has the amendment. The pairing approver's answer for every other state is pinned by
+  `scripts/tests/test_p3_400_approver_states_pinned.bats`; the new case by `test_p3_401_approver_unmanaged.bats` and
+  `t/401-onboard-pair-open.t`. The workload autostart after a pairing is skipped for such a host (`test_p3_402`).
 ## A tenant reads its console and the image list (2026-12-01)
 
 - **Added** `hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]`: the serial console text of the tenant's own

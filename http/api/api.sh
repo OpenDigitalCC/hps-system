@@ -326,7 +326,7 @@ api_osvc_after_pair() {
 # A host runs from RAM: after its reboot every guest the workload records say is
 # running on it is shut off or no longer defined there. The role is no sign that
 # a host has no guests (a storage-only host can carry a workload VM), so every
-# host that pairs gets a `workload-autostart <mac>` job, queued after
+# host that pairs (one registered by hand, STATE UNMANAGED, excepted) gets a `workload-autostart <mac>` job, queued after
 # the net, storage and osvc jobs (the work lane runs oldest first, one job at a
 # time). When the net hook queued a net-up, the job names it
 # (--after-net-job <id>) and when the storage hook queued a storage-up it names that
@@ -342,7 +342,15 @@ api_osvc_after_pair() {
 # host marked drain are decided by the job, not here (docs/WORKLOADS.md
 # "Guests after a host restart"). The pairing goes on whatever happens here.
 api_workload_after_pair() {
-  local mac="$1" id
+  local mac="$1" id wstate
+  # A host registered by hand (STATE UNMANAGED, role BSL) is not one HPS boots: it keeps
+  # its own state across a restart, so there is nothing to restart for it (ADR 0002,
+  # amendment 2026-12-01). The other hooks already do nothing for it: no SCH/TCH type, no om3 delivery.
+  wstate=$(host_registry "$mac" get STATE 2>/dev/null) || wstate=""
+  if [[ "$wstate" == UNMANAGED ]]; then
+    hps_log info "$API_LOG_PREFIX autostart hook: $mac is registered by hand (UNMANAGED); HPS does not boot it, nothing to restart"
+    return 0
+  fi
   if [[ -n "${API_STORAGE_UP_FAILED:-}" ]]; then
     hps_log error "$API_LOG_PREFIX autostart hook: storage-up for $mac could not be queued; no guest is started"
     return 0

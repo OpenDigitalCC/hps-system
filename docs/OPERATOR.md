@@ -598,6 +598,42 @@ hps-op --cred FILE hps-workload console w1 --json
 The scale test's board (`lab/scale/board.pl`, lab-only) reads each probe's
 `PROBE` line this way.
 
+## A host HPS does not boot: register it, open its window, run `agent-setup`
+
+A plain Debian 13 machine that HPS does not netboot (a "bootstrap layer" host, role `BSL`) can
+have a ctrl-exec agent paired with the IPS. On the IPS, as an operator:
+
+```
+hps-onboard add <mac> --type BSL --hostname bsl-001 --ip 10.99.1.40
+hps-onboard pair-open bsl-001 --seconds 300
+hps-onboard show bsl-001            # Pairing window: OPEN, <n> s left
+```
+
+`add` registers the host with `STATE=UNMANAGED`, `added_by`, `added_at`, and regenerates the DHCP
+reservation and the DNS name. It is refused for a MAC already in the registry, a name or an
+address another host, a DHCP reservation, a workload NIC or an unexpired lease holds, an address
+outside the provisioning network, and any type but `BSL`. The host is never offered a network
+boot. `pair-open` is refused for every other state with the line that such a host pairs when it
+boots. The window is 60 to 600 seconds (default 300), belongs to that host and serves one pairing.
+
+On the machine (as root, with the bootstrap kit unpacked, `docs/STATE.md` "The bootstrap kit"):
+
+```
+agent-setup --ips 10.99.1.1 --mac 52:54:00:aa:bb:cc --name bsl-001.lab.hps \
+    --packages-url http://10.99.1.1/packages/bsl-base/1
+```
+
+It installs the package set from the IPS's own HTTP (every file checked against its manifest,
+apt allowed no mirror), installs the ctrl-exec agent, writes its allowlist, requests pairing and
+waits for the IPS's answer. `agent-setup --status` says what is installed and paired. A refusal
+with reason `no_window` means no window is open: run `pair-open` again and repeat the command.
+`hps-onboard forget <mac>` removes the host and its agent registration.
+
+The answer codes of a pairing request (`reason` in the JSON body) are `paired` (200),
+`pending`, `unknown_request`, `no_request` (503, retry), `outside_window` (410, a netbooted node
+reboots), `refused`, `reboots_exhausted` (403) and, for a host registered by hand, `no_window`
+(403: open its window).
+
 ## Optional: forward the IPS's syslog
 
 `ips-syslog-forward <ipv4> <prefix>` (`bin/hps-syslog-forward`) forwards

@@ -705,9 +705,65 @@ _ce_pair_answer() {
   case "$1" in
     paired)
       hps_event notice pairing "${mac:-unknown}" paired "ce_approve: ${mac:-?} approved: $2" || true ;;
-    refused | reboots_exhausted)
+    refused | reboots_exhausted | no_window)
       hps_event warning pairing "${mac:-unknown}" refused "ce_approve: ${mac:-?} refused: $2" || true ;;
   esac
+}
+
+#===============================================================================
+# _ce_hand_window
+# ---------------
+# The window of a host registered by hand (STATE UNMANAGED), which no boot script
+# opens: an operator opened it with `hps-onboard pair-open` (host keys pair_open_at,
+# epoch; pair_open_seconds; pair_open_by). It stands where last_boot_at stands for
+# a netbooted host (ADR 0002 amendment 2026-12-01). It is open when pair_open_at is
+# a number not in the future, pair_open_seconds a number of 1 to 600, the time
+# since pair_open_at is at most pair_open_seconds, and no approval has used it
+# (pair_open_used_at unset). Anything unusable refuses, never passes.
+#
+# Arguments:
+#   $1 - mac
+#
+# Sets CE_PAIR_WINDOW_LEFT (seconds left). On a refusal it sets the answer
+# (reason no_window) and the detail says which part failed.
+#
+# Returns: 0 open and unused; 1 otherwise.
+#===============================================================================
+_ce_hand_window() {
+  local mac="$1" at secs used now age
+  CE_PAIR_WINDOW_LEFT=0
+  at=$(host_registry "$mac" get pair_open_at 2>/dev/null) || at=""
+  secs=$(host_registry "$mac" get pair_open_seconds 2>/dev/null) || secs=""
+  if [[ ! "$at" =~ ^[0-9]+$ ]]; then
+    hps_log error "ce_approve: ${mac} is registered by hand and has no open pairing window (pair_open_at '${at}'); refusing"
+    _ce_pair_answer no_window "no pairing window is open for this host: an operator opens one with hps-onboard pair-open"
+    return 1
+  fi
+  if [[ ! "$secs" =~ ^[0-9]+$ ]] || (( 10#$secs < 1 || 10#$secs > 600 )); then
+    hps_log error "ce_approve: ${mac} pair_open_seconds '${secs}' is unusable; refusing"
+    _ce_pair_answer no_window "the pairing window's length is unusable: open it again with hps-onboard pair-open"
+    return 1
+  fi
+  now=$(date +%s)
+  age=$((now - at))
+  if (( age < 0 )); then
+    hps_log error "ce_approve: ${mac} pair_open_at is ${age#-}s in the future; refusing"
+    _ce_pair_answer no_window "the pairing window's start is in the future: open it again with hps-onboard pair-open"
+    return 1
+  fi
+  used=$(host_registry "$mac" get pair_open_used_at 2>/dev/null) || used=""
+  if [[ -n "$used" ]]; then
+    hps_log error "ce_approve: ${mac} pairing window already used (${used}); refusing"
+    _ce_pair_answer no_window "the pairing window was used by an earlier pairing: open another with hps-onboard pair-open"
+    return 1
+  fi
+  if (( age > 10#$secs )); then
+    hps_log error "ce_approve: ${mac} request ${age}s after the window was opened; the window was ${secs}s"
+    _ce_pair_answer no_window "the pairing window ended ${age}s after it was opened (it was ${secs}s): open another with hps-onboard pair-open"
+    return 1
+  fi
+  CE_PAIR_WINDOW_LEFT=$((10#$secs - age))
+  return 0
 }
 
 #===============================================================================
@@ -750,7 +806,7 @@ _ce_pair_missed_window() {
 # epoch>" per host. Without list_cluster_hosts (a bare test harness) none.
 #===============================================================================
 _ce_hosts_awaiting_pairing() {
-  local h state last now
+  local h state last secs now
   declare -F list_cluster_hosts > /dev/null || return 0
   now=$(date +%s)
   while IFS= read -r h; do
@@ -758,6 +814,17 @@ _ce_hosts_awaiting_pairing() {
     state=$(host_registry "$h" get STATE 2>/dev/null) || continue
     case "$state" in
       INSTALLING|CONFIGURING|NETWORK_BOOT|HELD) ;;
+      UNMANAGED)
+        # a host registered by hand waits while its hand-opened window is open and unused
+        last=$(host_registry "$h" get pair_open_at 2>/dev/null) || continue
+        secs=$(host_registry "$h" get pair_open_seconds 2>/dev/null) || continue
+        [[ "$last" =~ ^[0-9]+$ && "$secs" =~ ^[0-9]+$ ]] || continue
+        (( now - last >= 0 && now - last <= 10#$secs )) || continue
+        host_registry "$h" get pair_open_used_at > /dev/null 2>&1 && continue
+        host_registry "$h" get ctrl_exec_paired_at > /dev/null 2>&1 && continue
+        printf '%s %s\n' "$h" "$((last + 10#$secs))"
+        continue
+        ;;
       *) continue ;;
     esac
     last=$(host_registry "$h" get last_boot_at 2>/dev/null) || continue
@@ -884,13 +951,18 @@ _ce_dispatcher_supports_replace() {
 # Checks (all must pass):
 #   1. Host registry entry exists for MAC and STATE is enrolment-eligible
 #      (INSTALLING, CONFIGURING, NETWORK_BOOT for a RAM-booted node, or HELD:
-#      a held node in the audit image pairs so it can be inspected).
+#      a held node in the audit image pairs so it can be inspected; or UNMANAGED,
+#      a host registered by hand, which is approved only inside the window an
+#      operator opened with hps-onboard pair-open).
 #   2. Pairing request exists and its hostname (exactly the host's FQDN) + IP
 #      match the registry allocation.
 #   3. The request arrives within CTRL_EXEC_PAIR_WINDOW seconds of the host's
 #      last boot-script issue (last_boot_at); a missing key refuses. This
 #      per-host window is the security control; a late node is told to reboot
 #      (a new boot script renews it), at most CTRL_EXEC_PAIR_MAX_REBOOTS times.
+#      For an UNMANAGED host the window is the hand-opened one (_ce_hand_window):
+#      open now, not yet used; with none the answer is refused, reason no_window,
+#      never a reboot. Its approval marks the window used (pair_open_used_at).
 #   4. No prior approval this provisioning cycle (ctrl_exec_paired_at unset;
 #      ctrl_exec_paired, the pre-IPS-07 name, is read as a fallback).
 #
@@ -944,6 +1016,7 @@ ce_approve_pair_request() {
   }
   case "$state" in
     INSTALLING|CONFIGURING|NETWORK_BOOT|HELD) ;;
+    UNMANAGED) ;;   # a host registered by hand: check 3 is its hand-opened window (below)
     *)
       hps_log error "ce_approve: ${mac} STATE '${state}' not enrolment-eligible"
       _ce_pair_answer refused "STATE ${state} is not enrolment-eligible"
@@ -951,17 +1024,26 @@ ce_approve_pair_request() {
       ;;
   esac
 
-  # Check 3: arrival within the window of the last boot-script issue.
-  _ce_within_pair_window "$mac" || rc=$?
-  if (( rc == 4 )); then
-    rc=0
-    _ce_pair_missed_window "$mac" || rc=$?
-    _ce_close_window_unless_awaited
-    return "$rc"
-  elif (( rc != 0 )); then
-    _ce_pair_answer refused "no usable last_boot_at"
-    _ce_close_window_unless_awaited
-    return 1
+  # Check 3: arrival within the window of the last boot-script issue. A host
+  # registered by hand (UNMANAGED) has no boot script: its window is the one an
+  # operator opened (_ce_hand_window); a refusal there is never a reboot request.
+  if [[ "$state" == UNMANAGED ]]; then
+    _ce_hand_window "$mac" || {
+      _ce_close_window_unless_awaited
+      return 1
+    }
+  else
+    _ce_within_pair_window "$mac" || rc=$?
+    if (( rc == 4 )); then
+      rc=0
+      _ce_pair_missed_window "$mac" || rc=$?
+      _ce_close_window_unless_awaited
+      return "$rc"
+    elif (( rc != 0 )); then
+      _ce_pair_answer refused "no usable last_boot_at"
+      _ce_close_window_unless_awaited
+      return 1
+    fi
   fi
 
   # Check 4 (cheap, do before reading files): one approval per cycle.
@@ -1101,6 +1183,12 @@ ce_approve_pair_request() {
   host_registry "$mac" delete pair_reboots > /dev/null 2>&1 || true
   host_registry "$mac" delete pair_failed_at > /dev/null 2>&1 || true
   host_registry "$mac" delete powered_off_at > /dev/null 2>&1 || true
+  # The hand-opened window of an UNMANAGED host serves one pairing.
+  if [[ "$state" == UNMANAGED ]]; then
+    host_registry "$mac" set pair_open_used_at "$paired_at" || {
+      hps_log warn "ce_approve: approved ${reqid} but failed to mark the pairing window of ${mac} used"
+    }
+  fi
   _ce_pair_answer paired "approved"
   _ce_close_window_after_approval
   return 0

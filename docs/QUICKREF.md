@@ -111,6 +111,15 @@ Held hosts and their assignment.
   refused (exit 3) with `Pin P has no IMAGE image, which host profile NAME boots`, as `repin` and
   `boot-mode --pinned` refuse. `--profile STARTER` takes no pin and is not checked.
 
+`hps-onboard add <mac> --type BSL --hostname NAME --ip A.B.C.D [--json]`
+: Registers a machine HPS does not boot (role `BSL`, `STATE=UNMANAGED`): name, address, `added_by`,
+  `added_at`; DHCP and DNS regenerated. Refused for a MAC, name or address already held, an address
+  outside the provisioning network, any other type.
+
+`hps-onboard pair-open <host> [--seconds N]`
+: Opens the pairing window (60 to 600 s, default 300) of a host registered by hand. One pairing uses it.
+  Any other state is refused: a host HPS boots pairs when it boots. `show` displays the window.
+
 `hps-onboard set-key <mac> --host-key NAME=VALUE [--host-key ...]`
 : Sets an allowed host key on an assigned host (`boot_bridge`, `boot_console`). Reboot the
   node for it to take effect.
