@@ -722,6 +722,20 @@ and the acting user.
 A label is checked at define and by `hps-workload move`. Changing or removing a host's label later does not move or stop anything, and a stored definition is not looked at again
 until it is defined again (`--replace`), when the check is made afresh.
 
+## One copy on a named storage host: not built yet
+
+The lab rebuild (`plans/lab-rebuild.md`, L7) wants an allocation `--single-copy --disk-host H`, with compute hosts that are not
+`H`, to put the one copy of every disk on `H`, so that a nested test cluster's two storage hosts each keep one copy on a different
+real storage host (a write inside the test cluster then lands once on each). `hps-tenant-admin set` takes that allocation, and two
+tenants can each name a different `H`; what stops it is the next step. The placement turns it into one remote managed leg,
+and a disk with one leg must have a local leg (`HPS::Workload::validate`: "a disk with one leg needs a local {host,pool} leg").
+Both `set` ("a single copy cannot be a remote leg") and a tenant define refuse it, as pinned by `t/330-tenant-allocation.t` and
+`t/357-allocation-hosts.t`. A one-leg disk is today always a plain zvol on the compute host (`/dev/zvol/...`); only a disk of two legs
+has the md mirror (`mirror-create`, `mirror-assemble`, `mirror-stop`, which take exactly two legs). So a single copy on another
+storage host does not exist, and neither does a second copy to add to it. Building it needs a disk shape of its own across
+create, start, stop, destroy, move, drain, heal and report (an md mirror of one member on the compute host, so that a second copy
+can later be added to a running machine), and is not done here.
+
 ## Setting one up
 
 On the IPS, as root:
