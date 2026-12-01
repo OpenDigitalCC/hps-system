@@ -214,7 +214,16 @@ ok(!leftover($src), 'no staging directory is left behind');
 
 $r = HPS::State::_push(transport($recv), $p7);
 $p7->{cleanup}->();
-{ my $again = do_push($src, $recv, chunk_size => 4096); ok($again->{ok} ? $again->{held} : $again->{text} =~ /different stream hash/, "a second pack of the same generation is either already held (same second) or refused as another stream (created time differs)") }
+{
+    sleep 2;    # a pack made in another second has another created time and another stream hash
+    my $again = do_push($src, $recv, chunk_size => 4096);
+    ok($again->{ok} && $again->{held}, 'a second pack of the same generation, made later, is already held') or diag $again->{text};
+    my @acts;
+    my $held = HPS::State::push(root => $src, sender => 'ips-b', send => transport($recv, filter => sub { push @acts, $_[0]; return }));
+    is_deeply(\@acts, ['begin'], '... and the sender sends no chunk (a different sender name does not matter)');
+    ok($held->{ok} && $held->{held}, '... and counts it a success');
+    is(cur($recv), 'gen-7', '... nothing was written');
+}
 ok($r->{ok} && $r->{held}, 'the same state again: already held');
 like($r->{text}, qr/^already held/, '... and the receiver says so');
 is(cur($recv), 'gen-7', '... nothing changed');
@@ -234,8 +243,11 @@ sub send_stream {
     my $bytes = slurp($stream);
     my $cs = $o{chunk_size} // 4096;
     my $n  = int((length($bytes) + $cs - 1) / $cs) || 1;
+    my $mf = qx(tar -xOf '$stream' MANIFEST 2>/dev/null);
+    my $content = $o{content_begin} // (eval { HPS::State::Receive::parse_manifest($mf)->{content} } // ('c' x 64));
     return HPS::State::_push(transport($recv, %{ $o{t} // {} }),
-        { generation => $o{gen_begin} // $gen, chunks => $n, sha256 => sha256_hex($bytes), stream => $stream, chunk_size => $cs });
+        { generation => $o{gen_begin} // $gen, chunks => $n, sha256 => sha256_hex($bytes), content_sha256 => $content,
+          stream => $stream, chunk_size => $cs });
 }
 
 # cut after every chunk
@@ -351,9 +363,34 @@ sub rewrite_manifest {   # new manifest text for the tree, as the pack would wri
     my $res = send_stream(retar($d, 'hard'), 8);
     refused_keeps('a hard link in the stream', $recv, 'gen-7', $res); }
 
+# the content hash
+{   my $d = unpack_stream($p8->{stream}, 'split'); spit("$d/hps-config/tftp/boot.txt", "tfTp\n", 0644);
+    spit("$d/hps-config/GENERATION", "7\n", 0664); rewrite_manifest($d, gen => 7);
+    my $res = send_stream(retar($d, 'split'), 7);
+    refused_keeps('the same generation with other content (a split)', $recv, 'gen-7', $res);
+    like($res->{text}, qr/same generation and differ/, '... says the two states differ at one generation'); }
+{   my $res = send_stream($p8->{stream}, 8, content_begin => 'd' x 64);
+    refused_keeps('a content hash at begin that is not the manifest\'s', $recv, 'gen-7', $res);
+    like($res->{text}, qr/content hash/, '... says so'); }
+{   my $d = unpack_stream($p8->{stream}, 'cline');
+    my $t = slurp("$d/MANIFEST"); $t =~ s/^(content )[0-9a-f]{64}$/$1 . ('e' x 64)/me;
+    $t =~ s/^sha256 .*\n\z//m; $t .= 'sha256 ' . sha256_hex($t) . "\n";
+    spit("$d/MANIFEST", $t);
+    my $res = send_stream(retar($d, 'cline'), 8);
+    refused_keeps('a content line that is not the hash of the entries', $recv, 'gen-7', $res);
+    like($res->{text}, qr/content hash/, '... says so'); }
+{   my $m = HPS::State::Receive::parse_manifest(slurp("$TMP/ctl/MANIFEST"));
+    like($m->{content}, qr/\A[0-9a-f]{64}\z/, 'the manifest carries a content hash');
+    my $e = HPS::State::Receive::scan_tree("$TMP/ctl");
+    $e->{$_}{sha} = HPS::State::Receive::sha_file("$TMP/ctl/$_") for grep { $e->{$_}{kind} eq 'f' } keys %$e;
+    my $a = HPS::State::Receive::manifest_text($e, 8, 'one', '2026-12-01T00:00:00Z');
+    my $b = HPS::State::Receive::manifest_text($e, 8, 'two', '2027-01-01T00:00:00Z');
+    isnt($a, $b, 'two manifests of one state with another sender and time differ');
+    is(HPS::State::Receive::parse_manifest($a)->{content}, HPS::State::Receive::parse_manifest($b)->{content}, '... and have one content hash'); }
+
 # receiver action refusals
 {
-    my ($rc2, $o) = run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64);
+    my ($rc2, $o) = run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64, 'b' x 64);
     is($rc2, 0, 'begin accepted');
     ok(-d "$recv/incoming/8.partial", '... the partial exists');
     my %c = (ok => sub { run(encode_base64('abc', ''), $^X, $BIN, 'receive', '--root', $recv, 'chunk', '8', '0') });
@@ -362,16 +399,16 @@ sub rewrite_manifest {   # new manifest text for the tree, as the pack would wri
     ok(-d "$recv/incoming/8.partial", '... the partial is still there');
     my ($rc3, $o3) = run(encode_base64('abc', ''), $^X, $BIN, 'receive', '--root', $recv, 'chunk', '8', '4');
     isnt($rc3, 0, 'an index out of range is refused'); like($o3, qr/out of range/, '... says so');
-    run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64);
+    run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64, 'b' x 64);
     ($rc3, $o3) = run(encode_base64('abc', ''), $^X, $BIN, 'receive', '--root', $recv, 'chunk', '9', '0');
     isnt($rc3, 0, 'a chunk for another generation is refused'); like($o3, qr/no begin/, '... says so');
-    run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64);
+    run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64, 'b' x 64);
     ($rc3, $o3) = run('not base64 !!', $^X, $BIN, 'receive', '--root', $recv, 'chunk', '8', '0');
     isnt($rc3, 0, 'bad base64 is refused'); like($o3, qr/base64/, '... says so');
-    run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64);
+    run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64, 'b' x 64);
     ($rc3, $o3) = run(encode_base64('x' x (1024 * 1024 + 1), ''), $^X, $BIN, 'receive', '--root', $recv, 'chunk', '8', '0');
     isnt($rc3, 0, 'a chunk over 1 MiB decoded is refused'); like($o3, qr/1 MiB/, '... says so');
-    run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64);
+    run('', $^X, $BIN, 'receive', '--root', $recv, 'begin', '8', '4', 'a' x 64, 'b' x 64);
     run(encode_base64('abc', ''), $^X, $BIN, 'receive', '--root', $recv, 'chunk', '8', '0');
     ($rc3, $o3) = run(encode_base64('abd', ''), $^X, $BIN, 'receive', '--root', $recv, 'chunk', '8', '0');
     isnt($rc3, 0, 'the same index with other content is refused');

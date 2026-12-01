@@ -10,12 +10,13 @@ package HPS::State::Receive;
 # THE MANIFEST
 # ------------
 # MANIFEST is the last member of the tar stream and of the unpacked tree. It is
-# text, written as bytes, one line per entry then four trailer lines, every line
+# text, written as bytes, one line per entry then five trailer lines, every line
 # ending in a newline:
 #
 #   HPS-STATE-MANIFEST 1
 #   <kind> <size> <mode> <uid> <gid> <hash-or-target> <path>      (one per entry)
 #   generation <N>
+#   content <64 hex digits>
 #   sender <name>
 #   created <YYYY-MM-DDTHH:MM:SSZ>
 #   sha256 <64 hex digits>
@@ -150,17 +151,22 @@ sub scan_tree ($dir) {
 
 sub utc_now ($t = time) { return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $t) }
 
+# The content hash: sha256 of the entry lines and the generation line, nothing else (not the sender,
+# not the creation time), so two packs of one state have one content hash.
+sub content_hash ($body, $generation) { return Digest::SHA::sha256_hex($body . "generation $generation\n") }
+
 # manifest_text($entries, $generation, $sender, $created): $entries as scan_tree gives them, each
 # file with its sha256 in {sha}.
 sub manifest_text ($entries, $generation, $sender, $created) {
-    my $t = HEADER . "\n";
+    my $body = '';
     for my $p (sort keys %$entries) {
         my $r = $entries->{$p};
         my @f = ($r->{kind}, $r->{kind} eq 'f' ? $r->{size} : '-', sprintf('%04o', $r->{mode}), $r->{uid}, $r->{gid},
             $r->{kind} eq 'f' ? $r->{sha} : $r->{kind} eq 'l' ? enc($r->{target}) : '-', enc($p));
-        $t .= join(' ', @f) . "\n";
+        $body .= join(' ', @f) . "\n";
     }
-    $t .= "generation $generation\nsender " . enc($sender) . "\ncreated $created\n";
+    my $t = HEADER . "\n" . $body;
+    $t .= "generation $generation\ncontent " . content_hash($body, $generation) . "\nsender " . enc($sender) . "\ncreated $created\n";
     $t .= 'sha256 ' . Digest::SHA::sha256_hex($t) . "\n";
     return $t;
 }
@@ -172,7 +178,7 @@ sub parse_manifest ($text) {
     die "MANIFEST does not end in a newline\n" unless $text =~ /\n\z/;
     my @lines = split /\n/, $text, -1;
     pop @lines;
-    die "MANIFEST is too short\n" if @lines < 6;
+    die "MANIFEST is too short\n" if @lines < 7;
     my $last = $lines[-1];
     die "MANIFEST has no hash line\n" unless $last =~ /\Asha256 ([0-9a-f]{64})\z/;
     my $want = $1;
@@ -180,15 +186,20 @@ sub parse_manifest ($text) {
     die "MANIFEST hash line is wrong\n" unless Digest::SHA::sha256_hex($above) eq $want;
     die "MANIFEST header is not " . HEADER . "\n" unless $lines[0] eq HEADER;
     my %m = (entries => {}, order => []);
-    my ($g, $s, $c) = @lines[-4 .. -2];
+    my ($g, $h, $s, $c) = @lines[-5 .. -2];
     die "MANIFEST has no generation line\n" unless $g =~ /\Ageneration ([0-9]+)\z/;
     $m{generation} = $1 + 0;
+    die "MANIFEST has no content hash line\n" unless $h =~ /\Acontent ([0-9a-f]{64})\z/;
+    $m{content} = $1;
+    my $body = join('', map { "$_\n" } @lines[1 .. $#lines - 5]);
+    die "MANIFEST content hash is not that of its entries and generation\n"
+        unless content_hash($body, $m{generation}) eq $m{content};
     die "MANIFEST has no sender line\n" unless $s =~ /\Asender (\S+)\z/ && defined dec($1);
     $m{sender} = dec($1);
     die "MANIFEST has no created line\n" unless $c =~ /\Acreated ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z)\z/;
     $m{created} = $1;
     my $prev;
-    for my $i (1 .. $#lines - 4) {
+    for my $i (1 .. $#lines - 5) {
         my $l = $lines[$i];
         my @f = split / /, $l, -1;
         die "MANIFEST line " . ($i + 1) . " is not an entry\n" unless @f == 7;
@@ -238,6 +249,8 @@ sub check_tree ($dir, %o) {
     my $m = parse_manifest($text);
     die "MANIFEST generation $m->{generation} is not the generation $o{expected_generation} named at begin\n"
         if defined $o{expected_generation} && $m->{generation} != $o{expected_generation};
+    die "MANIFEST content hash is not the one named at begin\n"
+        if defined $o{expected_content} && $m->{content} ne $o{expected_content};
     my $disk = scan_tree($dir);
     for my $p (@{ $m->{order} }) {
         my $w = $m->{entries}{$p};
@@ -265,7 +278,7 @@ sub check_tree ($dir, %o) {
     my $carried = tree_generation($dir);
     die "MANIFEST generation $m->{generation} is not that of the carried hps-config/GENERATION ($carried)\n"
         unless defined $carried && $carried == $m->{generation};
-    return { generation => $m->{generation}, entries => scalar @{ $m->{order} }, sender => $m->{sender}, created => $m->{created} };
+    return { generation => $m->{generation}, content => $m->{content}, entries => scalar @{ $m->{order} }, sender => $m->{sender}, created => $m->{created} };
 }
 
 #--- the receiver ----------------------------------------------------------------------
@@ -367,17 +380,18 @@ sub _receive ($root, $action, $args, $input) {
 }
 
 sub _begin ($root, @a) {
-    _refuse('begin takes <generation> <chunks> <stream sha256>') unless @a == 3;
+    _refuse('begin takes <generation> <chunks> <stream sha256> <content sha256>') unless @a == 4;
     my $gen = _gen_arg($a[0]);
-    my ($n, $sha) = @a[1, 2];
+    my ($n, $sha, $content) = @a[1, 2, 3];
+    _refuse('the content hash is not 64 hex digits') unless $content =~ /\A[0-9a-f]{64}\z/;
     _refuse('the chunk count is not a positive integer') unless $n =~ /\A[0-9]{1,7}\z/ && $n > 0;
     _refuse('the stream hash is not 64 hex digits') unless $sha =~ /\A[0-9a-f]{64}\z/;
     my $cur = _current($root);
     if ($cur) {
         _refuse("generation $gen is lower than the generation $cur->{generation} held") if $gen < $cur->{generation};
         if ($gen == $cur->{generation}) {
-            return "already held: generation $gen, nothing written" if ($cur->{meta}{stream_sha256} // '') eq $sha;
-            _refuse("generation $gen is held with a different stream hash");
+            return "already held: generation $gen, nothing written" if ($cur->{meta}{content_sha256} // '') eq $content;
+            _refuse("generation $gen is held and the two states have the same generation and differ (a split)");
         }
     }
     _mkdir("$root/incoming");
@@ -386,7 +400,7 @@ sub _begin ($root, @a) {
     closedir $dh;
     my $p = "$root/incoming/$gen.partial";
     mkdir $p or die "cannot create $p: $!\n";
-    _spit("$p/meta", "generation $gen\nchunks $n\nsha256 $sha\n");
+    _spit("$p/meta", "generation $gen\nchunks $n\nsha256 $sha\ncontent $content\n");
     return "begin: generation $gen, $n chunks";
 }
 
@@ -455,13 +469,14 @@ sub _commit ($root, @a) {
         $e =~ s/\s+/ /g;
         _refuse("the stream does not unpack ($e)");
     }
-    my $r = eval { check_tree($tree, expected_generation => $gen) };
+    _refuse('the begin of generation ' . $gen . ' has no content hash') unless ($m->{content} // '') =~ /\A[0-9a-f]{64}\z/;
+    my $r = eval { check_tree($tree, expected_generation => $gen, expected_content => $m->{content}) };
     if (!$r) { my $e = $@; $e =~ s/\s+\z//; _refuse($e) }
     _mkdir("$root/replica");
     my $dest = "$root/replica/gen-$gen";
     _rm($dest);
     rename($tree, $dest) or die "cannot move the tree to $dest: $!\n";
-    _spit("$dest.meta", "generation $gen\nstream_sha256 $m->{sha256}\nreceived " . time . "\nsender $r->{sender}\n");
+    _spit("$dest.meta", "generation $gen\nstream_sha256 $m->{sha256}\ncontent_sha256 $r->{content}\nreceived " . time . "\nsender $r->{sender}\n");
     my $new = "$root/replica/current.new.$$";
     unlink $new;
     symlink("gen-$gen", $new) or die "cannot make $new: $!\n";

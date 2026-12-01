@@ -173,7 +173,7 @@ sub _pack ($root, $cfg, $work, $stage, $size, $a) {
     }
     my $sender = $a->{sender} // Sys::Hostname::hostname();
     my $mtext = HPS::State::Receive::manifest_text($entries, $gen, $sender, HPS::State::Receive::utc_now());
-    my %out = (generation => $gen, manifest => $mtext);
+    my %out = (generation => $gen, manifest => $mtext, content_sha256 => HPS::State::Receive::parse_manifest($mtext)->{content});
     return \%out if $a->{only_manifest};
     open(my $m, '>:raw', "$stage/MANIFEST") or die "cannot write the MANIFEST: $!\n";
     print {$m} $mtext or die "cannot write the MANIFEST: $!\n";
@@ -216,7 +216,7 @@ sub push (%a) {
 sub _push ($send, $p) {
     my $g = $p->{generation};
     my %res = (generation => $g, chunks => $p->{chunks});
-    my $r = $send->('begin', [ $g, $p->{chunks}, $p->{sha256} ], '');
+    my $r = $send->('begin', [ $g, $p->{chunks}, $p->{sha256}, $p->{content_sha256} ], '');
     return { %res, ok => 0, text => $r->{text} } unless $r->{ok};
     return { %res, ok => 1, held => 1, text => $r->{text} } if ($r->{text} // '') =~ /\Aalready held/;
     open(my $fh, '<:raw', $p->{stream}) or die "cannot read $p->{stream}: $!\n";

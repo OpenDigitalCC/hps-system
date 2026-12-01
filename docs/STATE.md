@@ -87,7 +87,7 @@ console driver writes under `clusters/<name>/bmc/` (written by ssh itself).
 
 ## The MANIFEST
 
-The last member of the copy. A text file of entry lines then four trailer lines;
+The last member of the copy. A text file of entry lines then five trailer lines;
 the full format is at the top of `lib/perl/HPS/State/Receive.pm`.
 
 ```
@@ -96,6 +96,7 @@ d - 0755 1000 1000 - hps-config
 f 7 0664 1000 1000 <sha256> hps-config/GENERATION
 l - 0777 1000 1000 system.db/ACTIVE_CLUSTER.json hps-config/active-link
 generation 7
+content <sha256 of the entry lines and the generation line>
 sender ips-a
 created 2026-12-01T06:00:00Z
 sha256 <sha256 of every byte above this line>
@@ -109,6 +110,10 @@ the path, the target and the sender are percent-encoded (every byte other than
 letters, digits and `._/@+=,:-`), so a path with spaces is not ambiguous. A path
 with a newline is refused by the pack. Entries are sorted by path with no
 repeats.
+
+The content hash is the sha256 of the entry lines and the generation line only,
+not the sender and not the creation time, so two packs of one state have one
+content hash whatever second they were made in. The last line covers all of it.
 
 The pack builds it from the staged copy, never from the live tree.
 
@@ -134,10 +139,10 @@ carries one that says 0.
 `HPS::State::push(root => DIR, send => $code, sender => NAME)` takes a
 transport, a code reference called as `$send->($action, \@args, $input_bytes)`
 that returns a hash with `ok` and `text`. It calls `begin <generation> <chunks>
-<stream sha256>`, then `chunk <generation> <index>` for each chunk with the chunk
+<stream sha256> <content sha256>`, then `chunk <generation> <index>` for each chunk with the chunk
 base64-encoded as the input (indexes from 0), then `commit <generation>`. Any
 refusal stops the push and is returned with the receiver's text. When `begin`
-answers "already held" the push stops with `held => 1`.
+answers "already held" the push stops with `held => 1`, success, without sending a chunk.
 
 ### Receive
 
@@ -145,14 +150,13 @@ answers "already held" the push stops with `held => 1`.
 `replica/`, `incoming/` and `archive/`.
 
 - `begin`: removes everything in `incoming/`, makes
-  `incoming/<generation>.partial`, records the chunk count and stream hash.
+  `incoming/<generation>.partial`, records the chunk count, stream hash and content hash.
   Refused when `live/.holder` exists (this host holds the IPS; the real test of
   holding comes with step 14) and when the generation is lower than that of
-  `replica/current`. An equal generation is accepted only when the stream hash is
-  that of the copy held (answer "already held", nothing written); a different
-  stream at the same generation is refused. The stream hash covers the creation
-  time in the MANIFEST, so a sender should ask `status` for the generation held
-  and not push an unchanged generation again.
+  `replica/current`. An equal generation with the content hash of the copy held is
+  answered "already held", nothing written, exit 0, whatever time the pack was
+  made. An equal generation with a different content hash is refused ("the two
+  states have the same generation and differ"): that is the sign of a split.
 - `chunk`: stores one chunk. Refused: an index out of range, a chunk for a
   generation with no `begin`, a chunk over 1 MiB decoded, bad base64, an index
   already held with other content. The same chunk twice is accepted.
@@ -163,7 +167,8 @@ answers "already held" the push stops with `held => 1`.
   every entry on disk against `MANIFEST` (kind, size, mode, uid, gid, sha256 or
   link target), that nothing is on disk that `MANIFEST` does not list, that the
   hash line is right, and that its generation is the one named at `begin` and the
-  content of the carried `hps-config/GENERATION`. Only then does it move the tree
+  content of the carried `hps-config/GENERATION`, and that the content hash named
+  at `begin` is the one in the MANIFEST and the one computed from its entries. Only then does it move the tree
   to `replica/gen-<generation>`, write `replica/gen-<generation>.meta`, switch
   `replica/current` by renaming a new link, and remove generations older than the
   two newest.
