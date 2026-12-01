@@ -130,14 +130,14 @@ sub main {
             my $rows = $seg->list(defined $tenant ? (tenant => $tenant) : ());
             if ($json) { emit_json({ segments => [ map { +{ %$_ } } @$rows ] }); return 0 }
             unless (@$rows) { print "no segments\n"; return 0 }
-            print table([ [qw(NAME VNI BRIDGE OVER TENANT WORKLOADS)],
-                map { [ $_->{name}, $_->{vni}, $_->{bridge}, $_->{over}, $_->{tenant} // '-', $_->{workloads} ] } @$rows ]);
+            print table([ [qw(NAME VNI BRIDGE OVER MTU TENANT WORKLOADS)],
+                map { [ $_->{name}, $_->{vni}, $_->{bridge}, $_->{over}, $_->{mtu}, $_->{tenant} // '-', $_->{workloads} ] } @$rows ]);
             return 0;
         }
         my $row = $seg->show($name);
         if ($json) { emit_json($row); return 0 }
         print "segment $row->{name}\n";
-        print "  vni        $row->{vni}\n  bridge     $row->{bridge}\n  over       $row->{over}\n";
+        print "  vni        $row->{vni}\n  bridge     $row->{bridge}\n  over       $row->{over}\n  mtu        $row->{mtu}\n";
         print '  tenant     ' . ($row->{tenant} // '-') . "\n";
         print '  workloads  ' . ($row->{workloads} ? join(', ', @{ $row->{workload_names} }) : '-') . "\n";
         return 0;

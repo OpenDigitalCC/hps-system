@@ -117,8 +117,8 @@ TenantFixture::alloc($f, 'acme-evil', nets => ['mgmt'], host => 'sch-001', segme
     my ($rc, $out, $err) = tenant('acme', 'segment', 'list');
     is($rc, 0, 'list exits 0');
     like($out, qr/^segments: 3 of 2$/m, 'the use against the cap (over, by the operator\'s own act)');
-    like($out, qr/^NAME\s+WORKLOADS$/m, 'the columns');
-    like($out, qr/^acme-lan\s+0$/m, 'a segment by its full name');
+    like($out, qr/^NAME\s+MTU\s+WORKLOADS$/m, 'the columns');
+    like($out, qr/^acme-lan\s+8950\s+0$/m, 'a segment by its full name');
     unlike($out, qr/vni|br-s|transit|client|mgmt/i, 'no number, bridge or other network');
     ($rc, $out) = tenant('beta', 'segment', 'list');
     like($out, qr/^segments: 0 of 1$/m, "another tenant's list: none of acme's");

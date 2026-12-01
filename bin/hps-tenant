@@ -420,15 +420,15 @@ sub verb_segment {
         my $alloc = HPS::Allocation::get($seg->registry, $seg->registry->active_cluster, $tenant);
         my $limit = $alloc ? $alloc->{segments} : 0;
         if ($json) {
-            emit_json({ tenant => $tenant, segments => [ map { +{ name => $_->{name}, workloads => $_->{workloads} } } @$rows ],
+            emit_json({ tenant => $tenant, segments => [ map { +{ name => $_->{name}, mtu => $_->{mtu}, workloads => $_->{workloads} } } @$rows ],
                 used => scalar(@$rows), limit => $limit + 0 });
             return 0;
         }
         print "segments: " . scalar(@$rows) . " of $limit\n";
         return 0 unless @$rows;
-        my @r = ([ qw(NAME WORKLOADS) ], map { [ $_->{name}, $_->{workloads} ] } @$rows);
-        my @w = map { my $c = $_; (sort { $b <=> $a } map { length $_->[$c] } @r)[0] } 0 .. 1;
-        print join('', map { my $x = $_; (join('  ', map { sprintf('%-*s', $w[$_], $x->[$_]) } 0 .. 1) =~ s/\s+\z//r) . "\n" } @r);
+        my @r = ([ qw(NAME MTU WORKLOADS) ], map { [ $_->{name}, $_->{mtu}, $_->{workloads} ] } @$rows);
+        my @w = map { my $c = $_; (sort { $b <=> $a } map { length $_->[$c] } @r)[0] } 0 .. 2;
+        print join('', map { my $x = $_; (join('  ', map { sprintf('%-*s', $w[$_], $x->[$_]) } 0 .. 2) =~ s/\s+\z//r) . "\n" } @r);
         return 0;
     }
     my $r = eval {

@@ -110,9 +110,9 @@ sub layout { return $f->{reg}->cluster_get_json('lab', 'network_layout') }
     ($rc, $out) = seg(['list']);
     is($rc, 0, 'list exits 0');
     my @l = split /\n/, $out;
-    like($l[0], qr/^NAME\s+VNI\s+BRIDGE\s+OVER\s+TENANT\s+WORKLOADS$/, 'the columns');
-    like($out, qr/^acme-web\s+\d+\s+br-s\d+\s+transit\s+acme\s+1$/m, 'a tenant row with its workload count');
-    like($out, qr/^lan\s+10000\s+br-s10000\s+transit\s+-\s+0$/m, 'an operator row');
+    like($l[0], qr/^NAME\s+VNI\s+BRIDGE\s+OVER\s+MTU\s+TENANT\s+WORKLOADS$/, 'the columns');
+    like($out, qr/^acme-web\s+\d+\s+br-s\d+\s+transit\s+8950\s+acme\s+1$/m, 'a tenant row with its workload count');
+    like($out, qr/^lan\s+10000\s+br-s10000\s+transit\s+8950\s+-\s+0$/m, 'an operator row');
     unlike($out, qr/\bclient\b|\bmgmt\b/, 'a hand-written network is not listed');
     ($rc, $out) = seg([ 'list', '--tenant', 'acme' ]);
     like($out, qr/^acme-web /m, 'list --tenant');
@@ -124,6 +124,7 @@ sub layout { return $f->{reg}->cluster_get_json('lab', 'network_layout') }
     is_deeply([ map { $_->{name} } @{ $j->{segments} } ], [ 'acme-web', 'js', 'lan', 'late', 'later' ], 'list --json: sorted names');
     ($rc, $out) = seg([ 'show', 'acme-web' ]);
     like($out, qr/^segment acme-web$/m, 'show');
+    like($out, qr/^  mtu        8950$/m, 'show states the MTU: the transit 9000 less the 50 bytes of VXLAN, worked out from the layout');
     like($out, qr/^  workloads  w1$/m, 'show names the workloads');
     ($rc, $out) = seg([ 'show', 'acme-web', '--json' ]);
     is(decode_json($out)->{tenant}, 'acme', 'show --json');

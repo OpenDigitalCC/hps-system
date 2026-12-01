@@ -409,9 +409,13 @@ sub remove ($self, %a) {
 
 #--- list and show -----------------------------------------------------------------------------
 
-# _row($name, \%entry, \%count_by_net, \%names_by_net)
-sub _row ($name, $e, $works) {
+# _row($name, \%entry, \%names_by_net, \%layout)
+# mtu: what the segment's bridge and VXLAN carry (net-vxlan-ensure --mtu): the entry's own mtu, else its transit
+# network's MTU (9000 unless the layout says) less the 50 bytes of VXLAN over IPv4. Worked out from the layout alone,
+# no node is asked; a card on the segment is given it by vm-define (docs/TENANTS.md).
+sub _row ($name, $e, $works, $layout) {
     return { name => $name, vni => $e->{vni} + 0, bridge => $e->{bridge}, over => $e->{over}, tenant => $e->{tenant},
+        mtu => HPS::ClusterConfig::vxlan_mtu($e, $layout->{ $e->{over} // '' }),
         workloads => scalar(@{ $works->{$name} // [] }), workload_names => [ @{ $works->{$name} // [] } ] };
 }
 
@@ -425,19 +429,19 @@ sub _workloads_by_net ($self) {
     return \%w;
 }
 
-# list(tenant => T): the segments, sorted: [{name, vni, bridge, over, tenant, workloads, workload_names}].
+# list(tenant => T): the segments, sorted: [{name, vni, bridge, over, mtu, tenant, workloads, workload_names}].
 sub list ($self, %a) {
     my ($layout) = $self->_layout;
     my $works = $self->_workloads_by_net;
     my @names = exists $a{tenant} ? HPS::Vxlan::segments($layout, tenant => $a{tenant}) : HPS::Vxlan::segments($layout);
-    return [ map { _row($_, $layout->{$_}, $works) } @names ];
+    return [ map { _row($_, $layout->{$_}, $works, $layout) } @names ];
 }
 
 # show($name): the row of one segment; dies (refused) when it is not one.
 sub show ($self, $name) {
     my ($layout) = $self->_layout;
     _fail('refused', "no segment '" . _safe($name) . "' in the layout") unless defined $name && HPS::Vxlan::is_segment($layout, $name);
-    return _row($name, $layout->{$name}, $self->_workloads_by_net);
+    return _row($name, $layout->{$name}, $self->_workloads_by_net, $layout);
 }
 
 1;
