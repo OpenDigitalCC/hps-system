@@ -54,12 +54,29 @@ my %KINDS = (
     'workload-autostart-retry' => [ \&_args_wl_autostart_retry, 600 ],
     'dhcp-follow'          => [ \&_args_dhcp_follow, 60 ],
     'pins-prune'           => [ \&_args_pins_prune, 600 ],
-    'state-push'           => [ \&_args_none,       900 ],
+    'state-push'           => [ \&_args_state_push, 900 ],
 );
 
 sub kinds { my @sorted = sort keys %KINDS; return @sorted }
 
 sub _args_none (@args) { return @args ? 'takes no arguments' : undef }
+
+# [--json] [--target NAME]...: the options hps-state push takes through the operator API (the ips-admin hps-state verb queues this job
+# because a push reads every file of the state set, which the ips-admin profile may not). A target is a host name, FQDN or MAC.
+sub _args_state_push (@args) {
+    my @a = @args;
+    my (%seen, %names);
+    while (@a) {
+        my $o = shift @a;
+        if ($o eq '--json') { return '--json given twice' if $seen{json}++; next }
+        return 'only --json and --target NAME are allowed' unless $o eq '--target';
+        return '--target needs a host name or MAC' unless @a && $a[0] =~ /\A[A-Za-z0-9][A-Za-z0-9._:-]{0,62}\z/;
+        my $n = shift @a;
+        return "--target $n given twice" if $names{$n}++;
+        return 'at most 32 targets' if keys %names > 32;
+    }
+    return;
+}
 
 sub _args_seconds (@args) {
     return unless @args;
@@ -193,7 +210,7 @@ sub command ($kind, $args, %env) {
     return ($env{pins} // 'hps-pins', 'prune', @a) if $kind eq 'pins-prune';
     return ($env{node} // 'hps-node', 'net-up', $a[0], '--wait', 120) if $kind eq 'net-up';
     return ($env{osvc} // 'hps-osvc', 'deliver', $a[0])                if $kind eq 'osvc-deliver';
-    return ($env{state} // 'hps-state', 'push')                        if $kind eq 'state-push';
+    return ($env{state} // 'hps-state', 'push', @a)                  if $kind eq 'state-push';
     my $st = $env{storage} // 'hps-storage';
     return ($st, $a[0], 'up', '--wait', 120)                           if $kind eq 'storage-up';
     return ($st, $a[0], 'down')                                        if $kind eq 'storage-down';

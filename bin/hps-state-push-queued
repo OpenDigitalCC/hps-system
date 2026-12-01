@@ -1,0 +1,32 @@
+#!/usr/bin/env perl
+# hps-state-push-queued [--json] [--target NAME]...: `hps-state push` through the root job runner. The operator API runs
+# its scripts as the ips-admin profile (root with a short capability list), which need not be able to read every file of the
+# state set (keys owned by other users, the keysafe); a push must. So the ips-admin hps-state verb queues the state-push job
+# (ADR 0006), which the runner runs as full root, waits for it and prints its output and exit status as hps-state push would.
+# Run by ips-admin/ips-admin-exec only; nothing else about the job is open to it.
+# Exit: the job's exit (0 every target holds the generation, 1 not), 2 usage, 124 the job did not finish in time.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use HPS::Jobs;
+
+my @args = @ARGV;
+if (my $why = HPS::Jobs::validate('state-push', @args)) {
+    $why =~ s/\s+\z//;
+    print STDERR "hps-state: push: $why\n";
+    exit 2;
+}
+my $jobs = eval { HPS::Jobs->new } or do { my $e = $@ =~ s/\s+\z//r; print STDERR "hps-state: the job queue is not available: $e\n"; exit 1 };
+my $wait = ($ENV{HPS_STATE_PUSH_QUEUED_WAIT} // 960) + 0;
+my $id = eval { $jobs->submit('state-push', @args) } or do { my $e = $@ =~ s/\s+\z//r; print STDERR "hps-state: the push could not be queued: $e\n"; exit 1 };
+my $r = $jobs->wait($id, $wait);
+unless ($r) {
+    print STDERR "hps-state: push: job $id did not finish within ${wait}s (is hps-jobs running? hps-state status shows what the targets hold)\n";
+    exit 124;
+}
+print $r->{stdout} if defined $r->{stdout} && length $r->{stdout};
+print STDERR $r->{stderr} if defined $r->{stderr} && length $r->{stderr};
+my $rc = $r->{exit} // 1;
+$rc = 255 if $rc > 255;
+exit $rc;

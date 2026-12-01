@@ -422,6 +422,25 @@ target, the generation it holds, how far behind it is, how long ago it last
 confirmed, and its last error. With `--root DIR` it is the receiver's status, as
 before. Both work.
 
+### Through the operator API
+
+A full operator reaches the copy of the state through the operator API as `hps-state` (an `ips-admin` script, `ips-admin/hps-state`,
+named in `hps-operator.conf` with the other boot-server tools; a tenant login is refused for all of it by the auth hook):
+
+    lab-op hps-state generation
+    lab-op hps-state targets [--json]
+    lab-op hps-state status [--json]
+    lab-op hps-state push [--json] [--target HOST]...
+
+These four verbs and these options only. `receive`, `promote`, `archive`, `verify`, `manifest` and anything with `--root` or `--chunk-size`
+belong on a bootstrap host and are refused with a plain line (exit 2) before anything runs. `generation`, `targets` and `status` read the
+registry and `hps-config/GENERATION`, which the `ips-admin` profile (root, `CAP_CHOWN`, `CAP_FOWNER`, `CAP_FSETID`, groups `ctrl-exec` and `hps`)
+can read. `push` reads every file of the state set, keys included, and that profile has no `CAP_DAC_OVERRIDE` or `CAP_DAC_READ_SEARCH`: a
+file of another owner with a closed mode (the ctrl-exec keys, the keysafe) it could not read, and a push that read part of the set would fail
+late or send less than the set. So the API verb does not run the push itself: `bin/hps-state-push-queued` queues the `state-push` job with the
+options, the root job runner runs `hps-state push` as full root, and the verb waits (up to 960 s) and prints the job's output and exit
+status. The job kind takes only `--json` and `--target NAME` (a host name, FQDN or MAC).
+
 ### The job and the timer
 
 The job kind `state-push` (no arguments, `hps-state push`, 900 s, the work lane;

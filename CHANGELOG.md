@@ -43,6 +43,14 @@ capabilities and removals are called out explicitly.
   unchanged. Test: `scripts/tests/test_p3_406_operator_api_batch3b_args.bats` sends the new options through the real filter and the auth hook
   (`hps-node carry-in`, `hps-onboard add`, `pair-open`).
 
+## hps-state through the operator API (2026-12-01)
+
+- **Added** `hps-state generation|targets|status|push` as an `ips-admin` script: a full operator can see and drive the copy of the state through the
+  operator API; a tenant login is refused. `push` is queued as the `state-push` job (now taking `--json` and `--target NAME`) and waited for
+  (`bin/hps-state-push-queued`), because the `ips-admin` profile cannot read every file of the state set. The receiver verbs and anything with
+  `--root` are refused with a plain line. Tests: `scripts/tests/test_p3_406_operator_api_batch3b_args.bats`, `test_p3_407_state_push_queued.bats`,
+  `t/396-state-push-job.t`.
+
 ## hps-onboard takes a host name (2026-12-01)
 
 - **Changed** `hps-onboard show`, `set-key`, `unset-key`, `nets`, `repin`, `boot-mode`, `accept-move` and `forget` take a registry host name (the

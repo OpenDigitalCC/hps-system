@@ -95,7 +95,7 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   run ce_ips_agent_bring_up
   [ "$status" -eq 0 ]
   s="$CTRL_EXEC_IPS_AGENT_ETC/scripts.conf"
-  [ "$(grep -c ' profile=ips-admin' "$s")" -eq 25 ]
+  [ "$(grep -c ' profile=ips-admin' "$s")" -eq 26 ]
   grep -qx "hps-onboard = $TEST_DIR/sys/ips-admin/hps-onboard profile=ips-admin" "$s"
   grep -qx "hps-bmc-credential = $TEST_DIR/sys/ips-admin/hps-bmc-credential profile=ips-admin input=raw" "$s"
   grep -qx "hps-cluster-config-apply = $TEST_DIR/sys/ips-admin/hps-cluster-config-apply profile=ips-admin input=raw" "$s"
@@ -106,6 +106,7 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   grep -qx "hps-tenant-define = $TEST_DIR/sys/ips-admin/hps-tenant-define profile=ips-admin input=raw" "$s"
   grep -qx "hps-tenant-admin = $TEST_DIR/sys/ips-admin/hps-tenant-admin profile=ips-admin" "$s"
   grep -qx "hps-segment = $TEST_DIR/sys/ips-admin/hps-segment profile=ips-admin" "$s"
+  grep -qx "hps-state = $TEST_DIR/sys/ips-admin/hps-state profile=ips-admin" "$s"
   [ "$(grep -c 'input=raw' "$s")" -eq 5 ]
   # the one script that prints a login is output=confidential, and it alone
   grep -qx "hps-tenant-login-issue = $TEST_DIR/sys/ips-admin/hps-tenant-login-issue profile=ips-admin output=confidential" "$s"
@@ -117,7 +118,7 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   [ "$status" -eq 0 ]
   h="$CTRL_EXEC_DISPATCHER_CONF_DIR/hps-operator.conf"
   grep -qx 'ips_agent = ips.lab.hps' "$h"
-  grep -q '^scripts = hps-onboard hps-cluster-config .*ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment$' "$h"
+  grep -q '^scripts = hps-onboard hps-cluster-config .*ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state$' "$h"
 }
 
 @test "an unpaired agent is paired: window, verified request under ips.<domain>, guarded approve, window closed" {

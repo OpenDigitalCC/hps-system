@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# The job kind state-push (ADR 0006): no arguments, hps-state push, 900 s, the work lane; the Perl and the
+# The job kind state-push (ADR 0006): hps-state push with at most --json and --target NAME, 900 s, the work lane; the Perl and the
 # Bash lists agree; and the kind end to end: queued through HPS::Jobs, taken by bin/hps-jobs, run as
 # `hps-state push` against the real node scripts of the bootstrap layer, its result in done/ or failed/.
 use strict;
@@ -26,11 +26,13 @@ sub spit  { make_path($_[0] =~ s{/[^/]+\z}{}r); open(my $fh, '>:raw', $_[0]) or 
 
 # --- the kind --------------------------------------------------------------------------------------
 is(HPS::Jobs::validate('state-push'), undef, 'state-push with no argument is allowed');
-for my $bad ([ 'state-push', 'x' ], [ 'state-push', '--force' ], [ 'state-push', '' ], [ 'state-push', 'bsl-a', 'bsl-b' ]) {
+for my $bad ([ 'state-push', 'x' ], [ 'state-push', '--force' ], [ 'state-push', '' ], [ 'state-push', 'bsl-a', 'bsl-b' ], [ 'state-push', '--root', '/x' ], [ 'state-push', '--target' ], [ 'state-push', '--target', 'a b' ], [ 'state-push', '--target', '-x' ], [ 'state-push', '--json', '--json' ], [ 'state-push', '--target', 'a', '--target', 'a' ]) {
     my $why = HPS::Jobs::validate(@$bad);
-    like($why // '', qr/\Astate-push: takes no arguments/, 'refused: ' . join(' ', map { "'$_'" } @$bad));
+    like($why // '', qr/\Astate-push: (?:only --json and --target NAME are allowed|--target needs|--json given twice|--target a given twice)/, 'refused: ' . join(' ', map { "'$_'" } @$bad));
 }
 is_deeply([ HPS::Jobs::command('state-push', [], state => 'hs') ], [qw(hs push)], 'the command is hps-state push, an argument list');
+is(HPS::Jobs::validate('state-push', '--json', '--target', 'bsl-001', '--target', '525400aabbcc'), undef, 'the options the operator API passes: --json and --target NAME');
+is_deeply([ HPS::Jobs::command('state-push', [qw(--target bsl-001 --json)], state => 'hs') ], [qw(hs push --target bsl-001 --json)], '... reach the command');
 is_deeply([ HPS::Jobs::command('state-push', []) ], [qw(hps-state push)], '... hps-state by default');
 is(HPS::Jobs::timeout_for('state-push'), 900, 'it times out after 900 s');
 is(HPS::Jobs::lane_of('state-push'), 'work', 'it runs in the work lane');
@@ -41,7 +43,11 @@ ok((grep { $_ eq 'state-push' } HPS::Jobs::kinds()), 'it is in the kind list');
     my $lib = "$ROOT/lib/functions.d/jobs-functions.sh";
     my $v = sub { system('bash', '-c', 'source "$1"; shift; hps_job_validate "$@"', 'x', $lib, @_) >> 8 };
     is($v->('state-push'), 0, 'Bash hps_job_validate: state-push is allowed');
-    is($v->('state-push', 'x'), 1, '... with an argument it is refused');
+    is($v->('state-push', 'x'), 1, '... with a stray argument it is refused');
+    is($v->('state-push', '--json', '--target', 'bsl-001', '--target', '525400aabbcc'), 0, '... --json and --target NAME are allowed');
+    is($v->('state-push', '--target', 'a b'), 1, '... a target that is not a plain name is refused');
+    is($v->('state-push', '--target', 'a', '--target', 'a'), 1, '... a target twice is refused');
+    is($v->('state-push', '--root', '/x'), 1, '... --root is refused');
     is($v->('state-pushx'), 1, '... a name that only starts like it is not a kind');
 }
 

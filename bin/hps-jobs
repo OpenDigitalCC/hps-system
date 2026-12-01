@@ -47,7 +47,7 @@ workload-create <name> [--resume], workload-start|stop|status <name> [--vm <vm>]
 workload-autostart <mac> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]], workload-autostart-retry <mac> --after-job <id>,
 dhcp-follow <host mac> <previous reserved mac>,
 pins-prune [--keep-previous N] [--dry-run],
-state-push (no arguments: hps-state push, the state to the disk hosts).
+state-push [--json] [--target NAME]... (hps-state push, the state to the disk hosts, or to those named).
 Environment: HPS_JOBS_DIR, CTRL_EXEC_DISPATCHER, HPS_STORAGE_CMD, HPS_WORKLOAD_CMD, HPS_PINS_CMD, HPS_NODE_CMD,
 HPS_OSVC_CMD, HPS_DHCP_FOLLOW_CMD, HPS_STATE_CMD. The runner sets HPS_RUNNER_JOB=<job id> for the command it runs.
 USAGE

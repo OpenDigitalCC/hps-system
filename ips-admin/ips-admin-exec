@@ -78,6 +78,40 @@ PREFIX=()
 case "$TOOL" in
   hps-onboard | hps-cluster-config | hps-node | hps-storage | hps-workload | hps-pins | hps-ips-check | hps-osvc | hps-repo)
     BIN="$TOOL" ;;
+  hps-state)
+    # hps-state generation | targets [--json] | status [--json] | push [--json] [--target HOST]...: the operator's view and drive of the
+    # copy of the IPS state to the bootstrap hosts. The receiver verbs (receive, promote, archive, verify), manifest, and anything with
+    # --root or --chunk-size belong on a bootstrap host and are refused here. A push reads every file of the state set, which this
+    # profile may not be able to: it is queued as the state-push job and waited for (bin/hps-state-push-queued).
+    BIN=hps-state
+    st_verb="${1:-}"
+    case "$st_verb" in
+      generation | targets | status | push) ;;
+      "") refuse "hps-state: a verb is needed: generation, targets, status or push" ;;
+      *) refuse "hps-state: only generation, targets, status and push are open to ips-admin (receive, promote, archive, verify and anything with --root belong on a bootstrap host)" ;;
+    esac
+    st_n=0
+    for a in "$@"; do
+      st_n=$((st_n + 1))
+      case "$a" in
+        --root | --root=* | --chunk-size | --chunk-size=*)
+          refuse "hps-state: ${a%%=*} is not open to ips-admin (a state root and a chunk size belong on a bootstrap host)" ;;
+      esac
+      ((st_n > 1)) || continue
+      case "$st_verb" in
+        generation) refuse "hps-state generation takes no argument here" ;;
+        targets | status) [[ "$a" == --json ]] || refuse "hps-state $st_verb takes only --json here" ;;
+        push)
+          [[ "$a" == --json || "$a" == --target || "${prev_st:-}" == --target ]] || refuse "hps-state push takes only --json and --target HOST here" ;;
+      esac
+      prev_st="$a"
+    done
+    if [[ "$st_verb" == push ]]; then
+      # --target must be followed by a host: the job validates names; here a trailing --target is refused
+      [[ "${*: -1}" != --target ]] || refuse "hps-state push: --target needs a host name or MAC"
+      BIN=hps-state-push-queued
+      shift
+    fi ;;
   hps-segment)
     # hps-segment create|remove|list|show ...: VXLAN segments. The operator's tool: the auth hook never lets a
     # tenant credential run it (a tenant makes its own with hps-tenant <tenant> segment ...).

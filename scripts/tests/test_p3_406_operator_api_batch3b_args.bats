@@ -21,7 +21,7 @@ setup() {
   mkdir -p "$TEST_DIR/sys/bin" "$TEST_DIR/bin" "$TEST_DIR/conf" "$TEST_DIR/launch"
   export HPS_BASE="$TEST_DIR"
   printf 'HPS_SYSTEM_BASE=%s\nHPS_CONFIG_BASE=%s/config\n' "$TEST_DIR/sys" "$TEST_DIR" > "$TEST_DIR/hps.conf"
-  for t in hps-tenant hps-node hps-onboard; do
+  for t in hps-tenant hps-node hps-onboard hps-state hps-state-push-queued; do
     cat > "$TEST_DIR/sys/bin/$t" <<'EOT'
 #!/bin/bash
 echo "tool=${0##*/} args=$*"
@@ -39,7 +39,7 @@ EOT
   export HOOK
   cp "$ROOT/scripts/ctrl-exec-auth-hook.sh" "$HOOK"
   chmod 0755 "$HOOK"
-  printf 'ips_agent = ips.lab.hps\nscripts = hps-tenant hps-tenant-define hps-tenant-admin hps-onboard hps-node hps-workload\n' > "$TEST_DIR/conf/hps-operator.conf"
+  printf 'ips_agent = ips.lab.hps\nscripts = hps-tenant hps-tenant-define hps-tenant-admin hps-onboard hps-node hps-state hps-workload\n' > "$TEST_DIR/conf/hps-operator.conf"
   {
     printf 'alice %s\n' "$(hash_of "$FULL")"
     printf 'tina %s acme\n' "$(hash_of "$TENT")"
@@ -106,5 +106,71 @@ treq() {
   run treq "$TENT" hps-onboard '["pair-open","bsl-001"]'
   [ "$status" -eq 3 ]
   run treq "$TENT" hps-node '["carry-in","cnh-001","--package","debian-bsl:13.7"]'
+  [ "$status" -eq 3 ]
+}
+
+# --- hps-state: the operator's view and drive of the copy of the state to the bootstrap hosts
+@test "hps-state generation, targets, status and push pass the filter; push goes to the queued tool" {
+  run "$W/hps-state" generation
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"tool=hps-state args=generation"* ]]
+  run "$W/hps-state" targets --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-state args=targets --json"* ]]
+  run "$W/hps-state" status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-state args=status"* ]]
+  run "$W/hps-state" status --json
+  [ "$status" -eq 0 ]
+  run "$W/hps-state" push
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-state-push-queued args="* ]]
+  run "$W/hps-state" push --json --target bsl-001 --target 52:54:00:aa:bb:cc --target bsl-002.lab.hps
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"tool=hps-state-push-queued args=--json --target bsl-001 --target 52:54:00:aa:bb:cc --target bsl-002.lab.hps"* ]]
+}
+
+@test "hps-state: the receiver verbs and anything with --root are refused with a plain line, and nothing runs" {
+  local v
+  for v in receive promote archive verify manifest sender-status bogus; do
+    run "$W/hps-state" "$v" --json
+    [ "$status" -eq 2 ] || { echo "accepted: $v $output"; false; }
+    [[ "$output" == *"only generation, targets, status and push are open to ips-admin"* ]]
+    [[ "$output" != *"tool="* ]]
+  done
+  run "$W/hps-state"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"a verb is needed"* ]]
+  for v in "status --root /srv/state" "status --root=/srv/state" "generation --root=/x" "push --root /x" "targets --root /x" "push --chunk-size 5" "push --chunk-size=5"; do
+    # shellcheck disable=SC2086  # the words are the test
+    run "$W/hps-state" $v
+    [ "$status" -eq 2 ] || { echo "accepted: $v $output"; false; }
+    [[ "$output" == *"not open to ips-admin"* ]]
+    [[ "$output" != *"tool="* ]]
+  done
+  for v in "generation --json" "targets --target x" "status x" "push --force" "push x" "push --target" "push --json --target"; do
+    # shellcheck disable=SC2086
+    run "$W/hps-state" $v
+    [ "$status" -eq 2 ] || { echo "accepted: $v $output"; false; }
+    [[ "$output" != *"tool="* ]]
+  done
+  run "$W/hps-state" push --target 'a;b'
+  [ "$status" -eq 2 ]
+  run "$W/hps-state" push --target packages/x
+  [ "$status" -eq 2 ]
+}
+
+@test "hps-state: a full operator runs it through the hook, a tenant login none of it" {
+  run treq "$FULL" hps-state '["targets","--json"]'
+  [ "$status" -eq 0 ]
+  run treq "$FULL" hps-state '["push","--target","bsl-001"]'
+  [ "$status" -eq 0 ]
+  run treq "$TENT" hps-state '["targets"]'
+  [ "$status" -eq 3 ]
+  run treq "$TENT" hps-state '["push"]'
+  [ "$status" -eq 3 ]
+  run treq "$TENT" hps-state '["generation"]'
+  [ "$status" -eq 3 ]
+  run treq "$TENT" hps-state '["status"]'
   [ "$status" -eq 3 ]
 }

@@ -58,8 +58,24 @@ hps_job_validate() {
           || { echo "$kind: seconds must be 1-600" >&2; return 1; }
       fi
       ;;
-    pairing-window-close | pairing-list | state-push)
+    pairing-window-close | pairing-list)
       (( $# == 0 )) || { echo "$kind: takes no arguments" >&2; return 1; }
+      ;;
+    state-push)
+      local sp_seen=" " sp_json=0
+      while (( $# > 0 )); do
+        case "$1" in
+          --json)
+            (( sp_json == 0 )) || { echo "$kind: --json given twice" >&2; return 1; }
+            sp_json=1; shift ;;
+          --target)
+            [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,62}$ ]] || { echo "$kind: --target needs a host name or MAC" >&2; return 1; }
+            [[ "$sp_seen" != *" $2 "* ]] || { echo "$kind: --target $2 given twice" >&2; return 1; }
+            sp_seen+="$2 "; shift 2 ;;
+          *) echo "$kind: only --json and --target NAME are allowed" >&2; return 1 ;;
+        esac
+      done
+      (( ${#sp_seen} <= 32 * 64 )) || { echo "$kind: too many targets" >&2; return 1; }
       ;;
     pairing-approve)
       (( $# >= 1 && $# <= 2 )) || { echo "$kind: needs <reqid> [--replace]" >&2; return 1; }

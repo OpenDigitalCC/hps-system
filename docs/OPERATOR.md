@@ -634,6 +634,12 @@ The answer codes of a pairing request (`reason` in the JSON body) are `paired` (
 reboots), `refused`, `reboots_exhausted` (403) and, for a host registered by hand, `no_window`
 (403: open its window).
 
+## The copy of the state to the bootstrap hosts
+
+`hps-state generation | targets | status | push [--target HOST]... [--json]` through the operator API shows and drives the copy of the IPS state
+to the paired hosts of type `BSL` (docs/STATE.md "Through the operator API"). `push` is run by the root job runner, not by the API's own
+profile, because it reads the whole state set. The receiver verbs and anything with `--root` are not open here: they belong on a bootstrap host.
+
 ## Optional: forward the IPS's syslog
 
 `ips-syslog-forward <ipv4> <prefix>` (`bin/hps-syslog-forward`) forwards
