@@ -214,7 +214,9 @@ sub targets ($reg, %o) {
     for my $mac ($reg->host_list_all) {
         next if $skip{$mac};
         my $type = eval { $reg->host_get($mac, 'TYPE') };
-        next unless defined $type && grep { $_ eq 'BSL' } split /\s*,\s*/, $type;
+        next unless defined $type;
+        $type =~ s/\s+//g;    # the same reading of TYPE as HPS::Placement::is_compute_host (on main)
+        next unless $type =~ /\A[A-Z]+(?:,[A-Z]+)*\z/ && grep { $_ eq 'BSL' } split /,/, $type;
         next unless $reg->host_exists($mac, 'ctrl_exec_paired_at');
         my $name = eval { $reg->host_get($mac, 'HOSTNAME') };
         push @t, { mac => $mac, name => (defined $name && length $name ? $name : $mac) };
