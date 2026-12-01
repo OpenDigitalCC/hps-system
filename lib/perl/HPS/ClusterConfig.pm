@@ -199,6 +199,11 @@ my @CATALOGUE = (
     # Run records (docs/LOGGING.md "Run records"): hps-log-rotate removes the dispatcher's old ones.
     _q(key => 'run_records_keep_days', group => 'monitoring', menu => 0,
         prompt => 'Days the ctrl-exec run records (one file per node call) are kept (1-3650; 0 keeps them for ever)', rule => 'int0:1..3650', default => '7'),
+    # The copy of the IPS state to the disk hosts (docs/STATE.md): hps-state-sync, a supervisor program.
+    _q(key => 'ips_state_sync_seconds', group => 'operator', menu => 0,
+        prompt => 'Seconds between the passes that queue a push of the IPS state to the disk hosts that are behind (5-3600)', rule => 'int:5..3600', default => '15'),
+    _q(key => 'ips_state_keep_archives', group => 'operator', menu => 0,
+        prompt => 'Archived states a disk host keeps (archive --keep; 1-20)', rule => 'int:1..20', default => '3'),
     _q(key => 'held_reboot_after_audit', group => 'onboarding', menu => 0,
         prompt => 'Reboot the audit image after the IPS accepts its audit (false keeps it up for inspection)', rule => 'bool', default => 'true'),
 

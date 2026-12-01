@@ -54,6 +54,7 @@ my %KINDS = (
     'workload-autostart-retry' => [ \&_args_wl_autostart_retry, 600 ],
     'dhcp-follow'          => [ \&_args_dhcp_follow, 60 ],
     'pins-prune'           => [ \&_args_pins_prune, 600 ],
+    'state-push'           => [ \&_args_none,       900 ],
 );
 
 sub kinds { my @sorted = sort keys %KINDS; return @sorted }
@@ -181,7 +182,7 @@ sub lanes { return qw(pairing work) }
 
 # command($kind, \@args, %env): the argv for the kind (never a shell string).
 # env: dispatcher (CLI name/path), storage (hps-storage path), workload (hps-workload path),
-# pins (hps-pins path), node (hps-node path), dhcp (hps-dhcp-follow path).
+# pins (hps-pins path), node (hps-node path), dhcp (hps-dhcp-follow path), state (hps-state path).
 sub command ($kind, $args, %env) {
     my $ced = $env{dispatcher} // 'ctrl-exec-dispatcher';
     my @a   = @$args;
@@ -192,6 +193,7 @@ sub command ($kind, $args, %env) {
     return ($env{pins} // 'hps-pins', 'prune', @a) if $kind eq 'pins-prune';
     return ($env{node} // 'hps-node', 'net-up', $a[0], '--wait', 120) if $kind eq 'net-up';
     return ($env{osvc} // 'hps-osvc', 'deliver', $a[0])                if $kind eq 'osvc-deliver';
+    return ($env{state} // 'hps-state', 'push')                        if $kind eq 'state-push';
     my $st = $env{storage} // 'hps-storage';
     return ($st, $a[0], 'up', '--wait', 120)                           if $kind eq 'storage-up';
     return ($st, $a[0], 'down')                                        if $kind eq 'storage-down';
@@ -428,6 +430,23 @@ sub finish ($self, $job, %r) {
     _write_atomic($self->sub_dir($dest) . "/$job->{id}.result.json", JSON::PP->new->canonical->encode($res) . "\n");
     unlink $self->sub_dir('run') . "/$job->{file}" if defined $job->{file};
     return $dest;
+}
+
+# queued($kind): the file names in new/ of the jobs of that kind, oldest first (the runner has not taken them).
+sub queued ($self, $kind) {
+    my @q = grep { ($self->peek_kind($_) // '') eq $kind } $self->pending;
+    return @q;
+}
+
+# running($kind): the file names in run/ of the jobs of that kind (the runner has taken them and has not finished).
+sub running ($self, $kind) {
+    my @r;
+    for my $name ($self->stale_run) {
+        my $text = _slurp($self->sub_dir('run') . "/$name");
+        my $job = defined $text ? eval { decode_json($text) } : undef;
+        push @r, $name if ref $job eq 'HASH' && ($job->{kind} // '') eq $kind;
+    }
+    return @r;
 }
 
 # stale_run: the run/ entries left by a runner that died mid-job.

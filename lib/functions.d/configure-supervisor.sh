@@ -378,6 +378,22 @@ environment=$(_get_hps_environment)
 EOF
 )" || return 3
 
+  # --- hps-state-sync (queues a state-push job when a disk host is behind; docs/STATE.md) ---
+  # Needs root like hps-log-rotate: the job it queues runs as root in hps-jobs.
+  _supervisor_append_once "program:hps-state-sync" "$(cat <<EOF
+[program:hps-state-sync]
+command=${HPS_SYSTEM_BASE}/bin/hps-state-sync loop
+autostart=true
+autorestart=true
+startsecs=2
+stopsignal=TERM
+user=root
+stdout_logfile=syslog
+stderr_logfile=syslog
+environment=$(_get_hps_environment)
+EOF
+)" || return 3
+
   # --- hps-ctrl-exec-maintain (ctrl-exec-dispatcher maintain every 4 hours; docs/LOGGING.md) ---
   # Needs root, as every other dispatcher call in HPS does (hps-jobs, hps-monitor,
   # the pairing functions): maintain signs renewals with the CA key.

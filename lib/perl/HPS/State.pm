@@ -216,7 +216,8 @@ sub targets ($reg, %o) {
         my $name = eval { $reg->host_get($mac, 'HOSTNAME') };
         push @t, { mac => $mac, name => (defined $name && length $name ? $name : $mac) };
     }
-    return sort { $a->{name} cmp $b->{name} || $a->{mac} cmp $b->{mac} } @t;
+    my @sorted = sort { $a->{name} cmp $b->{name} || $a->{mac} cmp $b->{mac} } @t;
+    return @sorted;
 }
 
 # manifest(root => DIR, sender => NAME): the MANIFEST a pack would make now.
@@ -267,26 +268,30 @@ sub _push ($send, $p) {
 # The record the sender keeps of one target, host key state_generation (JSON object, in no copy):
 #   generation, content_sha256, confirmed_at (epoch): the last copy the target confirmed
 #   last_error, failed_at (epoch): the last failure, removed by the next confirmation
+#   behind_since (epoch): when hps-state-sync first saw the target behind; kept while it is, removed by
+#   the next confirmation
 sub record_get ($reg, $mac) {
     my $r = eval { $reg->host_get_json($mac, 'state_generation') };
     return ref $r eq 'HASH' ? $r : {};
 }
 
-sub _record_put ($reg, $mac, $rec) {
+sub record_put ($reg, $mac, $rec) {
     $reg->host_set_uncounted($mac, 'state_generation', $rec);
     return;
 }
 
 sub _confirmed ($reg, $t, $gen, $content, $now) {
-    _record_put($reg, $t->{mac}, { generation => $gen + 0, content_sha256 => $content, confirmed_at => $now + 0 });
+    record_put($reg, $t->{mac}, { generation => $gen + 0, content_sha256 => $content, confirmed_at => $now + 0 });
     return;
 }
 
 sub _failed ($reg, $t, $text, $now) {
     my $old = record_get($reg, $t->{mac});
-    my %rec = (generation => 0, %{$old}{ grep { defined $old->{$_} } qw(generation content_sha256 confirmed_at) },
-        last_error => $text, failed_at => $now + 0);
-    _record_put($reg, $t->{mac}, \%rec);
+    my %rec = (generation => 0, last_error => $text, failed_at => $now + 0);
+    for my $k (qw(generation content_sha256 confirmed_at behind_since)) {
+        $rec{$k} = $old->{$k} if defined $old->{$k};
+    }
+    record_put($reg, $t->{mac}, \%rec);
     return;
 }
 

@@ -1,0 +1,100 @@
+package HPS::State::Sync;
+# The timer of the copy of the IPS state (docs/STATE.md, "The timer"): one pass of bin/hps-state-sync.
+# It reads the generation counter and what each target (HPS::State::targets) last confirmed (the host key
+# state_generation), queues one state-push job when a target does not hold the generation and none is
+# queued or running, and keeps the issue state-lag: opened for a target that has been behind for more than
+# three intervals, resolved when it holds the generation again.
+#
+# With no target a pass does nothing and logs nothing.
+#
+# "Behind for more than three intervals" counts from the later of the target's last confirmed push and the
+# first pass that saw it behind (kept in the record as behind_since), not from the last confirmed push alone:
+# on a quiet cluster that is hours old, and every change would otherwise be a lag at once.
+use strict;
+use warnings;
+use feature qw(signatures);
+no warnings 'experimental::signatures';
+
+use HPS::State ();
+use HPS::Generation ();
+use HPS::Issues ();
+use HPS::Event ();
+
+use constant KEY            => 'ips_state_sync_seconds';
+use constant DEFAULT        => 15;
+use constant LAG_INTERVALS  => 3;
+use constant JOB_KIND       => 'state-push';
+use constant ISSUE_KIND     => 'state-lag';
+
+# interval($getter): (seconds, @warnings). $getter->($key) gives the stored value or undef. A whole number
+# 5..3600 is used; unset gives 15; anything else gives 15 and a warning.
+sub interval ($getter) {
+    my $raw = eval { $getter->(KEY) };
+    return (DEFAULT) unless defined $raw && length $raw;
+    my $v = $raw =~ s/\A\s+|\s+\z//gr;
+    return ($v + 0) if $v =~ /\A[0-9]{1,4}\z/ && $v >= 5 && $v <= 3600;
+    return (DEFAULT, KEY . "='$raw' is not a whole number of seconds from 5 to 3600; using " . DEFAULT);
+}
+
+sub _ago ($s) {
+    return $s < 120 ? "$s s" : $s < 7200 ? int($s / 60) . ' min' : int($s / 3600) . ' h';
+}
+
+sub _issue_key ($issues, $name) {
+    return HPS::Issues::make_key(ISSUE_KIND, HPS::Issues::check_fields({ host => $name }), 'host');
+}
+
+# once(registry => $reg, jobs => $jobs, issues => $issues, interval => S, now => sub, logger => sub ($level, $line))
+# Returns {action, generation, behind => [names], job => id, opened => [names], resolved => [names]};
+# action is none (no target), in-step (every target holds the generation), job-active (a state-push job is
+# queued or running) or queued (this pass queued one).
+sub once (%a) {
+    my ($reg, $jobs, $issues) = @a{qw(registry jobs issues)};
+    my $now      = ($a{now} // sub { time })->();
+    my $interval = $a{interval} // DEFAULT;
+    my $log      = $a{logger} // sub { };
+    my @t = HPS::State::targets($reg);
+    return { action => 'none', behind => [], opened => [], resolved => [] } unless @t;
+    my $gen = HPS::Generation::current($reg->config_base);
+    my (@behind, @opened, @resolved);
+    for my $t (@t) {
+        my $rec  = HPS::State::record_get($reg, $t->{mac});
+        my $held = $rec->{generation} // 0;
+        my $key  = _issue_key($issues, $t->{name});
+        if ($held >= $gen) {
+            if ($issues->find_open($key)) {
+                $issues->resolve_key($key, 'hps-state-sync', resolution => { by => 'monitor', action => 'the state was copied to the target',
+                    result => "the target holds generation $held" });
+                push @resolved, $t->{name};
+            }
+            next;
+        }
+        push @behind, $t->{name};
+        if (!defined $rec->{behind_since} || (defined $rec->{confirmed_at} && $rec->{behind_since} < $rec->{confirmed_at})) {
+            $rec->{behind_since} = $now;
+            HPS::State::record_put($reg, $t->{mac}, $rec);
+        }
+        my $since = $rec->{behind_since};
+        $since = $rec->{confirmed_at} if defined $rec->{confirmed_at} && $rec->{confirmed_at} > $since;
+        my $age = $now - $since;
+        if ($age > LAG_INTERVALS * $interval && !$issues->find_open($key)) {
+            my $why = defined $rec->{last_error} ? "; its last push failed: $rec->{last_error}" : '';
+            $issues->open_issue(kind => ISSUE_KIND, fields => { host => $t->{name}, held => $held, current => $gen, age => $age },
+                key_fields => ['host'], severity => 'warning', by => 'hps-state-sync',
+                summary => "$t->{name} holds generation $held of the IPS state, the boot server is at $gen",
+                detail => "the target has been behind for " . _ago($age) . ", more than " . LAG_INTERVALS . " intervals of $interval s$why");
+            push @opened, $t->{name};
+        }
+    }
+    my %r = (generation => $gen, behind => \@behind, opened => \@opened, resolved => \@resolved);
+    return { %r, action => 'in-step' } unless @behind;
+    if ($jobs->queued(JOB_KIND) || $jobs->running(JOB_KIND)) {
+        return { %r, action => 'job-active' };
+    }
+    my $id = $jobs->submit(JOB_KIND);
+    HPS::Event::log_event($log, pri => 'info', kind => 'job', subject => JOB_KIND, state => 'requested',
+        text => 'hps-state-sync: ' . join(', ', @behind) . " not at generation $gen; queued job $id");
+    return { %r, action => 'queued', job => $id };
+}
+
+1;

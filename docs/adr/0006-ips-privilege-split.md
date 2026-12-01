@@ -50,7 +50,7 @@ which keep the same file shapes and argument patterns.
 ### The allowlist
 
 The table shows the kinds of the first split; the full table is `%KINDS` in
-`lib/perl/HPS/Jobs.pm` (eighteen kinds, listed in `docs/SECURITY.md`).
+`lib/perl/HPS/Jobs.pm` (nineteen kinds, listed in `docs/SECURITY.md`).
 
 | kind | arguments | runs |
 |---|---|---|
@@ -60,6 +60,7 @@ The table shows the kinds of the first split; the full table is `%KINDS` in
 | `pairing-approve` | `<reqid hex> [--replace]` | `ctrl-exec-dispatcher approve <reqid> [--replace]` |
 | `storage-up` | `<mac 12 hex>` | `bin/hps-storage <mac> up --wait 120` |
 | `storage-down`, `storage-trim-check`, `storage-status` | `<mac>` | `bin/hps-storage <mac> down\|trim-check\|status` |
+| `state-push` | none | `bin/hps-state push` (work lane, 900 s): sends the IPS state to the disk hosts; queued by `bin/hps-state-sync` and by the creation of a key |
 
 Anything else, and any argument outside its pattern, is refused twice: by the
 submitter, and again by the runner (the queue is writable by the web user, so the

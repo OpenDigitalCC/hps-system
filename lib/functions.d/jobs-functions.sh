@@ -58,7 +58,7 @@ hps_job_validate() {
           || { echo "$kind: seconds must be 1-600" >&2; return 1; }
       fi
       ;;
-    pairing-window-close | pairing-list)
+    pairing-window-close | pairing-list | state-push)
       (( $# == 0 )) || { echo "$kind: takes no arguments" >&2; return 1; }
       ;;
     pairing-approve)

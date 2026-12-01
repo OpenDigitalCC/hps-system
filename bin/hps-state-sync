@@ -1,0 +1,111 @@
+#!/usr/bin/env perl
+# hps-state-sync: the timer of the copy of the IPS state (docs/STATE.md, "The timer"). `loop` runs under
+# supervisor (program:hps-state-sync) as root, like hps-log-rotate; there is no cron in the container.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use HPS::ClusterConfig;
+use HPS::Event;
+use HPS::Issues;
+use HPS::Jobs;
+use HPS::Registry;
+use HPS::State::Sync;
+
+$| = 1;
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-state-sync: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-state-sync once
+  hps-state-sync loop [--max-ticks N]
+once: one pass. When the cluster has a target (a paired host of type BSL) and some target does not hold the
+  generation of the state now, and no state-push job is queued or running, it queues one. A target that has
+  been behind for more than three intervals gets an issue (state-lag), resolved when it holds the generation.
+  With no target it does nothing and says nothing.
+loop: a pass every ips_state_sync_seconds (cluster key; 5 to 3600, default 15), read again at every pass.
+  TERM or INT ends it between two passes.
+Environment: HPS_CONFIG_BASE and HPS_SYSTEM_REGISTRY (the registry), HPS_JOBS_DIR (the job queue),
+HPS_STATE_SYNC_LOGGER (command called as <cmd> <level> <line>; default logger -t hps).
+Exit: 0 done, 1 a pass failed, 2 usage.
+USAGE
+    return 2;
+}
+
+sub logger {
+    my ($level, $line) = @_;
+    my $cmd = $ENV{HPS_STATE_SYNC_LOGGER};
+    my @argv = defined $cmd && length $cmd ? ($cmd, $level, $line) : ('logger', '-t', 'hps', '-p', "local0.$level", '--', $line);
+    local $SIG{__WARN__} = sub { };
+    system { $argv[0] } @argv;
+    return;
+}
+
+my $LAST_ERROR = '';
+
+# pass(): one pass, the interval taken from the cluster configuration. Returns the result of once().
+sub pass {
+    my $reg = HPS::Registry->new;
+    my $cc = eval { HPS::ClusterConfig->new(logger => sub { }) };
+    my ($interval, @bad) = HPS::State::Sync::interval(sub { $cc ? $cc->get($_[0]) : undef });
+    HPS::Event::log_event(\&logger, pri => 'warning', kind => 'job', subject => 'state-push', state => 'bad-setting',
+        text => "hps-state-sync: $_") for @bad;
+    my $jobs = HPS::Jobs->new(registry => $reg);
+    my $issues = HPS::Issues->new(registry => $reg, logger => sub { logger(@_) });
+    return HPS::State::Sync::once(registry => $reg, jobs => $jobs, issues => $issues, interval => $interval, logger => \&logger);
+}
+
+sub run_pass {
+    my $r = eval { pass() };
+    if (!$r) {
+        my $e = $@ =~ s/\s+/ /gr;
+        logger('warning', "hps-state-sync: pass failed: $e") unless $e eq $LAST_ERROR;
+        $LAST_ERROR = $e;
+        return;
+    }
+    $LAST_ERROR = '';
+    return $r;
+}
+
+sub current_interval {
+    my $cc = eval { HPS::ClusterConfig->new(logger => sub { }) };
+    my ($interval) = HPS::State::Sync::interval(sub { $cc ? $cc->get($_[0]) : undef });
+    return $interval;
+}
+
+sub loop {
+    my ($max) = @_;
+    my $stop = 0;
+    $SIG{TERM} = $SIG{INT} = sub { $stop = 1 };
+    my $n = 0;
+    while (!$stop) {
+        run_pass();
+        $n++;
+        last if defined $max && $n >= $max;
+        my $end = time + current_interval();
+        while (!$stop && time < $end) { sleep 1 }
+    }
+    return 0;
+}
+
+sub main {
+    my @argv = @_;
+    my $cmd = shift @argv // return usage();
+    my $max;
+    GetOptionsFromArray(\@argv, 'max-ticks=i' => \$max) or return usage();
+    return usage() if @argv;
+    if ($cmd eq 'once') {
+        return usage('--max-ticks is for loop') if defined $max;
+        my $r = run_pass();
+        return 1 unless $r;
+        print "hps-state-sync: $r->{action}" . (@{ $r->{behind} } ? ' (behind: ' . join(', ', @{ $r->{behind} }) . ')' : '') . "\n" if $r->{action} ne 'none';
+        return 0;
+    }
+    return loop($max) if $cmd eq 'loop';
+    return usage("unknown command: $cmd");
+}
+
+exit main(@ARGV);

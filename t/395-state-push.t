@@ -18,6 +18,7 @@ use HPS::Generation;
 use HPS::State;
 use HPS::State::Receive;
 use StateNodes;
+use StateCli;
 
 local $ENV{HPS_STATE_NO_SYSLOG} = 1;
 my $TMP  = tempdir(CLEANUP => 1);
@@ -286,34 +287,7 @@ SKIP: {
 # --- the command line, with the real node scripts ------------------------------------------------------------------------------------------------------
 {
     my $cli = "$TMP/cli";
-    my $bin = "$cli/sbin";
-    make_path($bin, "$cli/nodes");
-    for my $s (qw(ips-state-receive ips-state-status)) { copy("$ROOT/bootstrap/scripts/$s", "$bin/$s"); chmod 0755, "$bin/$s" }
-    symlink("$ROOT/bin/hps-state", "$bin/hps-state");
-    # The runner stand-in: hps-run.sh --json [--input] <mac> <script> [args], on the scripts above.
-    spit("$cli/hps-run", <<'SHIM', 0755);
-#!/usr/bin/env perl
-use strict; use warnings; use JSON::PP;
-my @a = @ARGV;
-shift @a while @a && $a[0] =~ /^--/ && ($a[0] eq '--json' ? 1 : $a[0] eq '--input' ? ($ENV{SHIM_INPUT} = 1) : 0);
-my ($mac, $script, @args) = @a;
-my $dir = "$ENV{SHIM_BASE}/nodes/$mac";
-mkdir $dir; mkdir "$dir/persist"; mkdir "$dir/state";
-open(my $c, '>', "$dir/persist/bootstrap.conf") or die; print {$c} "STATE_MOUNT=$dir/state\n"; close $c;
-local $ENV{HPS_PERSIST} = "$dir/persist";
-local $ENV{HPS_TEST_ONLY_STATE_MOUNTED} = 1;
-my $in = '';
-if ($ENV{SHIM_INPUT}) { local $/; $in = <STDIN> // '' }
-my $pid = open(my $kid, '-|') // die;
-if (!$pid) {
-    if (length $in) { pipe(my $r, my $w); my $p = fork(); if (!$p) { close $r; print {$w} $in; close $w; exit 0 } close $w; open(STDIN, '<&', $r) }
-    else { open(STDIN, '<', '/dev/null') }
-    open(STDERR, '>&', \*STDOUT);
-    exec("$ENV{SHIM_BASE}/sbin/$script", @args) or exit 127;
-}
-local $/; my $out = <$kid>; close $kid; my $rc = $? >> 8;
-print encode_json({ ok => 1, results => [ { host => 'h', exit => $rc, stdout => $out, stderr => '' } ] });
-SHIM
+    my $sc = StateCli::setup($cli);
     my $hps = sub {
         my ($in, @cmd) = @_;
         my $f = "$TMP/cli.$$.io";
@@ -322,7 +296,7 @@ SHIM
             open(STDIN, '<', '/dev/null');
             open(STDOUT, '>', "$f.out");
             open(STDERR, '>', "$f.err");
-            %ENV = (PATH => $ENV{PATH}, HPS_STATE_NO_SYSLOG => 1, HPS_RUN_CMD => "$cli/hps-run", SHIM_BASE => $cli, %{ $in // {} });
+            %ENV = (PATH => $ENV{PATH}, %{ $sc->{env} }, %{ $in // {} });
             exec($^X, "$ROOT/bin/hps-state", @cmd) or exit 127;
         }
         waitpid($pid, 0);

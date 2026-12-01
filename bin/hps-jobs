@@ -46,9 +46,10 @@ osvc-deliver <mac>,
 workload-create <name> [--resume], workload-start|stop|status <name> [--vm <vm>],
 workload-autostart <mac> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]], workload-autostart-retry <mac> --after-job <id>,
 dhcp-follow <host mac> <previous reserved mac>,
-pins-prune [--keep-previous N] [--dry-run].
+pins-prune [--keep-previous N] [--dry-run],
+state-push (no arguments: hps-state push, the state to the disk hosts).
 Environment: HPS_JOBS_DIR, CTRL_EXEC_DISPATCHER, HPS_STORAGE_CMD, HPS_WORKLOAD_CMD, HPS_PINS_CMD, HPS_NODE_CMD,
-HPS_OSVC_CMD, HPS_DHCP_FOLLOW_CMD.
+HPS_OSVC_CMD, HPS_DHCP_FOLLOW_CMD, HPS_STATE_CMD. The runner sets HPS_RUNNER_JOB=<job id> for the command it runs.
 USAGE
     return 2;
 }
@@ -77,6 +78,9 @@ sub start_argv {
         open(STDIN,  '<', '/dev/null') or exit 126;
         open(STDOUT, '>', $h->{outf})  or exit 126;
         open(STDERR, '>', $h->{errf})  or exit 126;
+        # A command that creates a key (HPS::Keysafe) must not queue a state-push and wait for it: it holds
+        # the work lane. It sees this and sends the state itself (HPS::State::KeyWait).
+        $ENV{HPS_RUNNER_JOB} = $id;
         { exec { $argv->[0] } @$argv; }
         print STDERR "cannot run $argv->[0]: $!\n";
         exit 127;
@@ -229,6 +233,7 @@ sub main {
         node       => $ENV{HPS_NODE_CMD} // "$RealBin/hps-node",
         osvc       => $ENV{HPS_OSVC_CMD} // "$RealBin/hps-osvc",
         dhcp       => $ENV{HPS_DHCP_FOLLOW_CMD} // "$RealBin/hps-dhcp-follow",
+        state      => $ENV{HPS_STATE_CMD} // "$RealBin/hps-state",
     };
     log_line(info => 'started; queue ' . $jobs->dir);
     recover_stale($jobs);

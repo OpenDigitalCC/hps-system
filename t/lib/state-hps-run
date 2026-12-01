@@ -1,0 +1,51 @@
+#!/usr/bin/env perl
+# A stand-in for scripts/hps-run.sh for the tests of the push of the IPS state (t/lib/StateCli.pm):
+#   hps-run --json [--input] <mac> <script> [args]
+# runs $SHIM_BASE/sbin/<script> with the state root of that MAC (nodes/<mac>/state), the standard input of
+# this process as the script's input when --input is given, and answers one JSON run result.
+use strict;
+use warnings;
+use JSON::PP;
+
+my @a = @ARGV;
+my $input = 0;
+while (@a && $a[0] =~ /\A--/) {
+    my $o = shift @a;
+    $input = 1 if $o eq '--input';
+}
+my ($mac, $script, @args) = @a;
+my $dir = "$ENV{SHIM_BASE}/nodes/$mac";
+mkdir "$ENV{SHIM_BASE}/nodes";
+mkdir $dir;
+mkdir "$dir/persist";
+mkdir "$dir/state";
+open(my $c, '>', "$dir/persist/bootstrap.conf") or die "bootstrap.conf: $!";
+print {$c} "STATE_MOUNT=$dir/state\n";
+close $c;
+$ENV{HPS_PERSIST} = "$dir/persist";
+$ENV{HPS_TEST_ONLY_STATE_MOUNTED} = 1;
+my $in = '';
+if ($input) { local $/; $in = <STDIN>; $in = '' unless defined $in }
+
+pipe(my $from_kid, my $kid_out) or die;
+pipe(my $kid_in, my $to_kid) or die;
+my $pid = fork() // die;
+if (!$pid) {
+    close $from_kid;
+    close $to_kid;
+    open(STDIN, '<&', $kid_in) or exit 126;
+    open(STDOUT, '>&', $kid_out) or exit 126;
+    open(STDERR, '>&', $kid_out) or exit 126;
+    exec("$ENV{SHIM_BASE}/sbin/$script", @args) or exit 127;
+}
+close $kid_out;
+close $kid_in;
+{
+    local $SIG{PIPE} = 'IGNORE';
+    print {$to_kid} $in;
+    close $to_kid;
+}
+my $out = do { local $/; <$from_kid> };
+waitpid($pid, 0);
+my $rc = $? >> 8;
+print encode_json({ ok => 1, results => [ { host => 'h', exit => $rc, stdout => ($out // ''), stderr => '' } ] });

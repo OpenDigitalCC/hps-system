@@ -230,12 +230,14 @@ id. keysafe (`clusters/<cluster>/keysafe/`) is the exception: root-only
 The web user holds no dispatcher and no keysafe access. The CGI asks for a
 privileged action by writing a job file into `clusters/<cluster>/jobs/new/`;
 `bin/hps-jobs`, a root process under supervisor, runs it from a fixed table of
-eighteen kinds (`%KINDS` in `lib/perl/HPS/Jobs.pm`): `pairing-window-open`,
+nineteen kinds (`%KINDS` in `lib/perl/HPS/Jobs.pm`): `pairing-window-open`,
 `pairing-window-close`, `pairing-list`, `pairing-approve`; `storage-up`,
 `storage-down`, `storage-trim-check`, `storage-status`; `net-up`; `osvc-deliver`; `workload-create`,
 `workload-start`, `workload-stop`, `workload-status`, `workload-autostart`, `workload-autostart-retry`; `dhcp-follow`
-(two MACs of a host: the DHCP reservation moves to the port it booted from, run in the fast lane); and
-`pins-prune`. `hps-jobs` validates the arguments again. Anything that can
+(two MACs of a host: the DHCP reservation moves to the port it booted from, run in the fast lane); `pins-prune`; and
+`state-push` (no arguments: `hps-state push`, which reads every file of the state set, keys included, and sends it to the
+disk hosts over ctrl-exec; it needs root, which is why it is a job and not a call of the web user; a timer, `hps-state-sync`,
+and the creation of a key queue it). `hps-jobs` validates the arguments again. Anything that can
 write that queue (group `hps`) can request those actions, so group membership is
 trusted as the web user is. Destroying a workload is not a queue
 kind (owner ruling 2026-11-11, ADR 0007): it runs only as `hps-workload
