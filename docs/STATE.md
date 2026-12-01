@@ -290,6 +290,33 @@ Debian 13 of a 56-file, 52 MB set:
 Packages already installed at the same version are not installed again. Every file is checked against the manifest (size and
 sha256) before apt is called.
 
+### What a bare cloud image holds
+
+A Debian 13 cloud image has `perl-base` and no `jq`. Only step 1 of `agent-setup` runs before the package set is installed, so it
+reads the set's `manifest.json` with `jq` when there is one, else with `JSON::PP` when perl has it, else with a small parser in
+Perl's core language alone, which takes the document `hps-cnh-publish --index` writes (any key order, any whitespace), only the
+file names and hashes the index itself allows, and refuses a document in which it read a different number of entries than there
+are `"sha256"` keys. After the install `agent-setup` checks `perl -MJSON::PP -MDigest::SHA -MMIME::Base64 -MFile::Temp -MPOSIX
+-MGetopt::Long` and refuses (exit 3) with a plain line when it fails: the package set must hold `perl` and what it needs.
+
+What each part needs, by the package that provides it on Debian 13 (read from the package file lists of `perl-base`, `perl-modules-5.40`
+and `libperl5.40`):
+
+- In `perl-base` (a bare image has them): `strict`, `warnings`, `feature`, `constant`, `POSIX`, `Fcntl`, `Cwd`, `File::Path`, `File::Temp`,
+  `Getopt::Long`.
+- Not in `perl-base`: `JSON::PP`, `FindBin`, `Time::Local` (`perl-modules-5.40`); `Digest::SHA`, `MIME::Base64` (`libperl5.40`). Both
+  come with the `perl` package, so the set must hold `perl`, `perl-modules-5.40` and `libperl5.40`.
+- `bin/hps-state` and `HPS/State/Receive.pm` (used by `ips-state-receive`, `ips-state-status`): `FindBin`, `Getopt::Long`, `Digest::SHA`,
+  `MIME::Base64`, `File::Path`, `Fcntl`, `POSIX`, `Cwd`, `JSON::PP`, plus `tar` and `cp`. They need the full `perl`. `ips-state-status` also
+  runs `perl -MJSON::PP`.
+- Tools: `sha256sum`, `stat`, `mktemp`, `install`, `cmp`, `timeout`, `base64`, `cut`, `tr`, `head` (`coreutils`), `tar`, `gzip`, `sed`, `grep`,
+  `find`, `dpkg-deb`, `dpkg-query` (essential packages); `apt-get` (`apt`); `systemctl` (`systemd`); `findmnt`, `mountpoint`, `blkid`, `lsblk`
+  (`util-linux`); `udevadm` (`udev`); `awk` (`gawk` or `mawk`); `openssl` (`openssl`, used by `--status` only, optional); `jq` (`jq`, optional).
+- `curl` (`curl`) is not essential and a minimal image may lack it; the host needs it to fetch the kit and `agent-setup` uses it for every
+  fetch. It is not provided by anything before the set.
+- `state-key` and `key-server-setup` need, from the set: `cryptsetup`, `clevis` (and its `clevis-luks`, `clevis-systemd`, `clevis-tang`),
+  `jose`, `tang`, `avahi-daemon`, `e2fsprogs` (`mkfs.ext4`), `curl`; they run after the install.
+
 ## Known limits
 
 - POSIX access control lists, which the real config tree carries on its files

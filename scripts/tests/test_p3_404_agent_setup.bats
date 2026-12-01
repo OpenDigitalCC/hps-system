@@ -381,3 +381,87 @@ teardown() {
   [ "$status" -eq 0 ]
   ! grep -nE '\b(wget|ssh|scp|rsync)\b' "$ROOT/bootstrap/scripts/agent-setup"
 }
+
+# --- a pristine Debian cloud image: perl-base only (no JSON::PP) and no jq; the set brings both
+plain_image() {
+  rm -f "$TEST_DIR/tools/jq"
+  rm -f "$TEST_DIR/tools/perl"
+  real_perl="$(command -v perl 2> /dev/null || true)"
+  cat > "$TEST_DIR/tools/perl" <<EOT
+#!/bin/bash
+# perl-base: no JSON::PP, no Digest::SHA, no MIME::Base64 until the set is installed (apt-get touches the marker)
+if [[ ! -e "$TEST_DIR/perl-full" && "\$*" == *-MJSON::PP* ]]; then echo "Can't locate JSON/PP.pm in @INC" >&2; exit 2; fi
+exec /usr/bin/perl "\$@"
+EOT
+  chmod +x "$TEST_DIR/tools/perl"
+  # the install of the set makes the full perl appear
+  sed -i 's|^for a in "\$@"; do$|touch "$TEST_DIR/perl-full"\nfor a in "$@"; do|' "$TEST_DIR/fakebin/apt-get"
+}
+
+@test "a perl-base image with no jq: the manifest is read, the set installed, and the run completes" {
+  plain_image
+  [ ! -x "$TEST_DIR/tools/jq" ]
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep "^apt-get install -y --no-install-recommends /" "$CALLS" | grep -q "tang_11-2_amd64.deb"
+  grep "^apt-get install -y --no-install-recommends /" "$CALLS" | grep -q "cryptsetup_2_2.7.5-2_amd64.deb"
+}
+
+@test "the plain reader gives the rows the JSON::PP path gives, for the manifest the index wrote" {
+  local f="$RES/packages/bsl-base/1/manifest.json" fn want got
+  fn=$(sed -n '/^manifest_rows_plain() {/,/^}/p' "$ROOT/bootstrap/scripts/agent-setup")
+  want=$(/usr/bin/perl -MJSON::PP -e 'local $/; open my $f, "<", $ARGV[0] or die; my $m = JSON::PP::decode_json(<$f>); print "$_ $m->{files}{$_}{sha256} $m->{files}{$_}{size}\n" for sort keys %{ $m->{files} };' "$f")
+  [ "$(printf '%s\n' "$want" | wc -l)" -eq 3 ]
+  [[ "$want" == *"cryptsetup_2_2.7.5-2_amd64.deb "* ]]
+  got=$(bash -c "$fn"$'\nmanifest_rows_plain "$1"' x "$f")
+  [ "$got" = "$want" ]
+  # any key order and any whitespace
+  /usr/bin/perl -MJSON::PP -e 'local $/; open my $f, "<", $ARGV[0] or die; my $m = JSON::PP::decode_json(<$f>); print JSON::PP->new->encode({ files => { map { $_ => { size => $m->{files}{$_}{size}, sha256 => $m->{files}{$_}{sha256} } } reverse sort keys %{ $m->{files} } }, schema => $m->{schema} });' "$f" > "$TEST_DIR/min.json"
+  got=$(bash -c "$fn"$'\nmanifest_rows_plain "$1"' x "$TEST_DIR/min.json")
+  [ "$got" = "$want" ]
+  sed 's/:/ :\n\t/g' "$TEST_DIR/min.json" > "$TEST_DIR/odd.json"
+  got=$(bash -c "$fn"$'\nmanifest_rows_plain "$1"' x "$TEST_DIR/odd.json")
+  [ "$got" = "$want" ]
+}
+
+@test "the plain reader refuses what it cannot be sure of" {
+  local f="$RES/packages/bsl-base/1/manifest.json" fn
+  fn=$(sed -n '/^manifest_rows_plain() {/,/^}/p' "$ROOT/bootstrap/scripts/agent-setup")
+  rows() { bash -c "$fn"$'\nmanifest_rows_plain "$1"' x "$1"; }
+  # an entry the parser would miss: a sha256 key outside the files it reads
+  sed 's/^{/{\n"extra" : {"sha256" : "00"},/' "$f" > "$TEST_DIR/a.json"
+  run rows "$TEST_DIR/a.json"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"sha256 keys but"* ]]
+  sed 's/tang_11-2_amd64\.deb/..\/tang.deb/' "$f" > "$TEST_DIR/b.json"
+  run rows "$TEST_DIR/b.json"
+  [ "$status" -ne 0 ]
+  sed -E '0,/"sha256" *: *"[0-9a-f]{64}"/s//"sha256" : "xyz"/' "$f" > "$TEST_DIR/c.json"
+  run rows "$TEST_DIR/c.json"
+  [ "$status" -ne 0 ]
+  sed 's|hps-pkgset/1|hps-other/1|' "$f" > "$TEST_DIR/d.json"
+  run rows "$TEST_DIR/d.json"
+  [ "$status" -ne 0 ]
+  printf '{"schema":"hps-pkgset/1","files":{}}' > "$TEST_DIR/e.json"
+  run rows "$TEST_DIR/e.json"
+  [ "$status" -ne 0 ]
+  printf 'garbage' > "$TEST_DIR/g.json"
+  run rows "$TEST_DIR/g.json"
+  [ "$status" -ne 0 ]
+}
+
+@test "after the install perl must have its core modules: a plain refusal (3) when it still lacks them" {
+  plain_image
+  sed -i 's|^touch "\$TEST_DIR/perl-full"$||' "$TEST_DIR/fakebin/apt-get"
+  # the manifest is read by the plain reader; the install happens; perl is still perl-base
+  cat > "$TEST_DIR/tools/perl" <<EOT
+#!/bin/bash
+for a in "\$@"; do case "\$a" in -MJSON::PP|-MDigest::SHA|-MMIME::Base64) echo "Can't locate" >&2; exit 2 ;; esac; done
+exec /usr/bin/perl "\$@"
+EOT
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"perl here lacks core modules"* ]]
+  [[ "$output" == *"the package set must hold perl"* ]]
+  ! grep -q "^install.sh" "$CALLS"
+}

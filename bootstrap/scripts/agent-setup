@@ -147,15 +147,42 @@ check_args() {
 # 1. the package set
 #-------------------------------------------------------------------------------
 
-# manifest_rows <manifest.json>: "<name> <sha256> <size>" per file, from jq or perl's JSON::PP
+# manifest_rows <manifest.json>: "<name> <sha256> <size>" per file. jq when there is one, else perl with JSON::PP, else a plain
+# parser in Perl's core language alone (no module): a pristine Debian cloud image has perl-base only, no JSON::PP and no jq, and the
+# manifest to be read is that of the set which brings them. The plain parser reads the document `hps-cnh-publish --index` writes (any key
+# order, any whitespace), takes a name and a hash only in the shapes the index itself enforces, and refuses the document when it read a
+# different number of entries than there are "sha256" keys in it, so a parse that missed entries cannot pass.
+manifest_rows_plain() {
+  perl -e '
+    local $/; open my $f, "<", $ARGV[0] or die "cannot read the manifest\n"; my $d = <$f>; close $f;
+    die "not an hps-pkgset/1 manifest\n" unless $d =~ /"schema"\s*:\s*"hps-pkgset\/1"/;
+    $d =~ /"files"\s*:\s*\{/g or die "no files object\n";
+    my @rows; my $pos = pos($d);
+    while (1) {
+      pos($d) = $pos;
+      last if $d =~ /\G\s*\}/gc;
+      $d =~ /\G\s*,?\s*"([^"\\\x00-\x1f]*)"\s*:\s*\{([^{}]*)\}/gc or die "an entry of the manifest cannot be read\n";
+      my ($n, $b) = ($1, $2); $pos = pos($d);
+      die "a file name in the manifest is not a plain name\n" unless $n =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]*\z/;
+      my @h = $b =~ /"sha256"\s*:\s*"([0-9a-f]{64})"/g; my @z = $b =~ /"size"\s*:\s*([0-9]+)\s*(?:,|\z)/g;
+      die "the record of $n has no usable sha256 and size\n" unless @h == 1 && @z == 1 && ($b =~ s/"sha256"//g) == 1 && ($b =~ s/"size"//g) == 1;
+      push @rows, "$n $h[0] $z[0]";
+    }
+    pos($d) = 0; my $keys = () = $d =~ /"sha256"/g;
+    die "the manifest holds $keys sha256 keys but " . scalar(@rows) . " entries were read\n" unless $keys == @rows && @rows;
+    print "$_\n" for sort @rows;' "$1"
+}
+
 manifest_rows() {
   if command -v jq > /dev/null 2>&1; then
     jq -r 'if .schema == "hps-pkgset/1" and (.files | type == "object") then (.files | to_entries[] | "\(.key) \(.value.sha256) \(.value.size)") else error("not an hps-pkgset/1 manifest") end' "$1"
-  elif command -v perl > /dev/null 2>&1; then
+  elif command -v perl > /dev/null 2>&1 && perl -MJSON::PP -e1 2> /dev/null; then
     perl -MJSON::PP -e '
       local $/; open my $f, "<", $ARGV[0] or die "$!\n"; my $m = JSON::PP::decode_json(<$f>);
       die "not an hps-pkgset/1 manifest\n" unless ref $m eq "HASH" && ($m->{schema} // "") eq "hps-pkgset/1" && ref $m->{files} eq "HASH";
       print "$_ $m->{files}{$_}{sha256} $m->{files}{$_}{size}\n" for sort keys %{ $m->{files} };' "$1"
+  elif command -v perl > /dev/null 2>&1; then
+    manifest_rows_plain "$1"
   else
     return 3
   fi
@@ -168,7 +195,7 @@ step_fetch_set() {
   WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/agent-setup.XXXXXX")}
   manifest="$WORK/manifest.json"
   curl_get "$PKG_URL/manifest.json" "$manifest" 60 || fail "cannot fetch $PKG_URL/manifest.json"
-  rows=$(manifest_rows "$manifest") || refuse "$PKG_URL/manifest.json is not an hps-pkgset/1 manifest (or neither jq nor perl is here to read it)"
+  rows=$(manifest_rows "$manifest") || refuse "$PKG_URL/manifest.json is not an hps-pkgset/1 manifest (or there is no perl to read it)"
   [[ -n "$rows" ]] || refuse "the package set lists no files"
   mkdir -p -- "$DEB_DIR"
   chmod 0755 "$DEB_DIR"
@@ -241,6 +268,14 @@ step_packages() {
     systemctl disable "$u" > /dev/null 2>&1 || true
   done
   say "tangd.socket, avahi-daemon.socket and avahi-daemon.service stopped and disabled (key-server-setup configures them)"
+}
+
+# The package set must hold the full perl package (JSON::PP, Digest::SHA, MIME::Base64 and the rest of the core modules the agent,
+# install.sh and hps-state use; a cloud image has perl-base only). Checked here, after the install, with a plain refusal.
+step_perl_check() {
+  if ! perl -MJSON::PP -MDigest::SHA -MMIME::Base64 -MFile::Temp -MPOSIX -MGetopt::Long -e1 > /dev/null 2>&1; then
+    refuse "perl here lacks core modules (JSON::PP, Digest::SHA, MIME::Base64, File::Temp, POSIX or Getopt::Long: the Debian package 'perl', not perl-base): the package set must hold perl and what it needs; the agent and hps-state cannot run without them"
+  fi
 }
 
 #-------------------------------------------------------------------------------
@@ -664,6 +699,7 @@ main() {
     exit 2
   fi
   step_packages
+  step_perl_check
   step_agent
   step_config
   step_pair
