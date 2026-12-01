@@ -17,16 +17,16 @@ capabilities and removals are called out explicitly.
 - **Added** `hps-onboard add <mac> --type BSL --hostname NAME --ip A.B.C.D`: registers a machine HPS does not boot
   (`STATE=UNMANAGED`, role `BSL`, `added_by`, `added_at`), with the address and name checked against the registry, the
   reservations and the leases, and the DHCP and DNS files regenerated. `hps-onboard forget` removes it as any host.
-  Test: `t/400-onboard-add.t`.
+  Test: `t/403-onboard-add.t`.
 - **Added** `hps-onboard pair-open <host> [--seconds N]` and the one new case of `ce_approve_pair_request`: an `UNMANAGED`
   host is approved only inside the window an operator opened, once, with the other bindings unchanged; with none the answer is
   refused, reason `no_window`. ADR 0002 has the amendment. The pairing approver's answer for every other state is pinned by
   `scripts/tests/test_p3_400_approver_states_pinned.bats`; the new case by `test_p3_401_approver_unmanaged.bats` and
-  `t/401-onboard-pair-open.t`. The workload autostart after a pairing is skipped for such a host (`test_p3_402`).
+  `t/404-onboard-pair-open.t`. The workload autostart after a pairing is skipped for such a host (`test_p3_402`).
 - **Added** package sets through the carry-in: `hps-cnh-publish --index packages/NAME/VERSION` writes a `hps-pkgset/1` manifest for a
   directory of `.deb` files (an encoded epoch `%3a` in a name becomes `_`); `hps-cnh-publish --code-only --package packages/NAME/VERSION`
   and `hps-node carry-in <cnh> --package ...` carry its files; the dry run lists them and the result line counts them. The prune never
-  removes a set. The unchanged `cnh-ips-bootstrap` takes the paths. Tests: `t/402-cnh-package-set.t`,
+  removes a set. The unchanged `cnh-ips-bootstrap` takes the paths. Tests: `t/405-cnh-package-set.t`,
   `scripts/tests/test_p3_403_cnh_package_set_bootstrap.bats`.
 
 - **Added** `bootstrap/scripts/agent-setup` (a host HPS does not boot installs its package set from the boot server's HTTP, offline,
