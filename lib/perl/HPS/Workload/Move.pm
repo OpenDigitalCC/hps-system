@@ -35,6 +35,11 @@ package HPS::Workload::Move;
 # After a move the workload's entries are taken out of the old host's drain record (HPS::Workload::Drain::forget_workload), so
 # undrain does not act on a guest that is no longer there; the mark and the other entries stay.
 #
+# any_host (drain's option, never the verb's default): for a workload with no tenant and no --to, the host is chosen among every
+# host of the registry (_place_any): usable by HPS::Placement::host_state (paired, not powered off, not draining), not the old host,
+# with the networks of the workload's VMs attached (host key nets), the checks of a target (registry problems, memory room), and
+# the most free memory first, then the name. Without it an operator's workload needs --to.
+#
 # assume_stopped (with dry_run, drain's use): a VM recorded as running counts as stopped, so that the host the workload would go
 # to, or the reason it cannot be moved, can be read before anything is stopped. It changes nothing and is not for a real move.
 use strict;
@@ -180,6 +185,10 @@ sub _move ($wl, $name, %a) {
     elsif ($mark) { ($to_name, $to_mac) = ($mark->{to}, $mark_to_mac) }
     elsif ($alloc) {
         ($to_name, $to_mac) = _place($wl, $name, \%ctx, $from_mac, $alloc, \@alloc_hosts);
+        $placed = 1;
+    }
+    elsif ($a{any_host}) {
+        ($to_name, $to_mac) = _place_any($wl, $name, \%ctx, $from_mac);
         $placed = 1;
     }
     else { _refuse("workload '$name' is an operator's: its host is not chosen for it. Say where it goes with --to <host>") }
@@ -433,6 +442,47 @@ sub _place ($wl, $name, $ctx, $from_mac, $alloc, $hosts) {
         apart_from => $def->{apart_from}, needs => $def->{needs}, verb => 'move', operator => 1, quiet => $ctx->{quiet});
     my $h = $chosen->{$name};
     return ($h, $wl->_mac($h));
+}
+
+# A workload with no tenant, for drain only (any_host): every host of the registry is looked at, the old one and every draining,
+# unpaired or powered-off host left out, and so is one without the networks the VMs name attached, with a registry problem or
+# without memory room. Of the rest the one with the most memory left (limit less what the stored definitions commit), then the name.
+# Dies (refused) naming each host's reason when none can take it.
+sub _place_any ($wl, $name, $ctx, $from_mac) {
+    my $reg = $wl->{registry};
+    my (@ok, @detail);
+    my %u;
+    my $layout = $wl->layout;
+    my @nets = grep { !HPS::Vxlan::is_vxlan($layout, $_) } grep { !$u{$_}++ } map { @{ $_->{nets} } } @{ $ctx->{def}{vms} };
+    for my $m (sort $reg->host_list_all) {
+        my $h = $reg->host_exists($m, 'HOSTNAME') ? $reg->host_get($m, 'HOSTNAME') : $m;
+        if ($m eq $from_mac) { push @detail, "$h: the workload is on it"; next }
+        my ($ok, $why) = HPS::Placement::host_state($wl, $m);
+        if (!$ok) { push @detail, "$h: $why"; next }
+        my %have = map { $_ => 1 } @{ $wl->_attached($m) };
+        my @lack = grep { !$have{$_} } @nets;
+        if (@lack) { push @detail, "$h: it does not have the network" . (@lack == 1 ? ' ' : 's ') . join(', ', @lack) . ' attached (host key nets)'; next }
+        my $prob = _registry_problem($wl, $ctx, $name, $h, $m);
+        if (defined $prob) { push @detail, "$h: $prob"; next }
+        my $room = eval { _room_and_labels($wl, $name, $ctx, $h, $m); 1 };
+        if (!$room) {
+            my $e = _msg($@);
+            $e =~ s/\Ahost '\Q$h\E'\s*//;
+            push @detail, "$h: $e";
+            next;
+        }
+        my ($lim) = HPS::Capacity::host_limits($wl, $m);
+        my $committed = 0;
+        for my $d (@{ HPS::Capacity::definitions($wl) }) {
+            next if $d->{name} eq $name;
+            for my $vm (@{ $d->{vms} }) { $committed += $vm->{mem_mib} if (eval { $wl->_mac($vm->{host}) } // '') eq $m }
+        }
+        push @ok, { name => $h, mac => $m, left => $lim->{mem_mib} - $committed };
+    }
+    _refuse("no host of the cluster can take workload '$name': " . join('; ', @detail)) unless @ok;
+    my ($best) = sort { $b->{left} <=> $a->{left} || $a->{name} cmp $b->{name} } @ok;
+    $wl->_event('notice', $name, 'done', "move $name: chose $best->{name} among the hosts of the cluster ($best->{left} MiB of guest memory left) (by $wl->{by})") unless $ctx->{quiet};
+    return ($best->{name}, $best->{mac});
 }
 
 # The legs of the workload and what each export needs: [{vm, disk, host, iqn, dataset, portal, managed, action}], action

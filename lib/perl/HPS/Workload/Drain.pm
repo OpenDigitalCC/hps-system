@@ -309,7 +309,7 @@ sub drain ($wl, $host, %a) {
         my %pre;
         for my $g (grep { $_->{action} eq 'move' } @$plan) {
             my $pre = $pre{ $g->{workload} } //= do {
-                my $r = eval { HPS::Workload::Move::move($wl, $g->{workload}, dry_run => 1, assume_stopped => 1) };
+                my $r = eval { HPS::Workload::Move::move($wl, $g->{workload}, dry_run => 1, assume_stopped => 1, any_host => 1) };
                 $r ? { move_to => $r->{to} } : { move_error => _msg($@) };
             };
             @$g{ keys %$pre } = values %$pre;
@@ -436,12 +436,12 @@ sub _drain_move ($wl, $mac, $label, $rec, $grp, $seq) {
     };
     my $lock = eval { $wl->_workload_lock($name) };
     return $finish->('left', 'not moved and not stopped, the guest still runs: ' . _msg($@)) unless $lock;
-    my $pre = eval { HPS::Workload::Move::move($wl, $name, dry_run => 1, assume_stopped => 1) };
+    my $pre = eval { HPS::Workload::Move::move($wl, $name, dry_run => 1, assume_stopped => 1, any_host => 1) };
     return $finish->('left', 'not moved and not stopped, the guest still runs: ' . _msg($@)) unless $pre;
     _ev($wl, 'workload', 'info', $name, 'requested', "drain $label: $what: stopping it cleanly, then moving it to $pre->{to}");
     return $finish->('left', 'the clean stop did not complete, so the workload was not moved; it is left as it is (hps-workload status ' . "$name): " . _msg($@))
         unless eval { $wl->run('stop', $name, lock => $lock); 1 };
-    my $mv = eval { HPS::Workload::Move::move($wl, $name, lock => $lock) };
+    my $mv = eval { HPS::Workload::Move::move($wl, $name, lock => $lock, any_host => 1) };
     return $finish->('left', "stopped cleanly, but the move failed; the workload is left stopped on $label (or as the message says): " . _msg($@)) unless $mv;
     my $to = $mv->{to};
     return $finish->('moved-stopped', "moved to $to, but the start on $to failed (it is stopped there; hps-workload start $name): " . _msg($@), $to)

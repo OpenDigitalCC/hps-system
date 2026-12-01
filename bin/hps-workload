@@ -132,7 +132,7 @@ move takes a STOPPED workload whose disks are all on storage hosts to another co
 there. It asks the old host first (read-only) and refuses, exit 3 with nothing changed, unless that host answers and says the
 guests are shut off and none of their mirrors or iSCSI sessions is up: a host that does not answer is the fenced case, which
 move does not handle, and there is no way to force it. A tenant's workload with no --to is placed by HPS::Placement among the
-allocation's hosts, the current one left out; an operator's workload needs --to. A move that stopped part way marks the record
+allocation's hosts, the current one left out; an operator's workload needs --to (only drain chooses for it). A move that stopped part way marks the record
 (move_pending); start and the other verbs refuse until it is run again with the same --to, or with --to the old host.
 drain empties a compute host before a planned reboot: it marks the host not placeable (host
 key drain: create, start and resume refuse it), then handles each running guest, class 4

@@ -23,6 +23,15 @@ capabilities and removals are called out explicitly.
 - The ips-admin gate and the auth hook needed no change (`--vm`, `--lines` and their values are plain tokens; the tenant is the first
   argument). Test: `scripts/tests/test_p3_387_console_images_wrapper.bats`.
 
+## Drain moves an operator's workload too (2026-12-01)
+
+- **Changed** `hps-workload drain` on a host with no pool now moves a workload that has no tenant as it moves a tenant's, instead of leaving it
+  (owner ruling). Its new host is chosen among every host of the registry that is usable (paired, not powered off, not marked `drain`), is not the
+  draining host, has the layout networks the VMs name attached (host key `nets`), has no registry problem for the move and has memory room,
+  by most guest memory left, then name. A tenant's workload is unchanged. When no host qualifies it is left running, never stopped, with each
+  host's reason, `guests-left`, exit 5; `--dry-run` shows the host. `hps-workload move <name>` without `--to` still refuses an operator's
+  workload: `HPS::Workload::Move` takes the option `any_host`, which only drain passes. Test: `t/387-drain-operator-move.t`.
+
 ## Drain on a host with no pool; label rulings of 1 December (2026-12-01)
 
 - **Changed** `hps-workload drain` on a compute host with no storage pool: a running guest of class 1 to 3 cannot be suspended there (suspend

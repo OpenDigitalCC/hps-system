@@ -336,7 +336,7 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
     is(scalar(@{ mark($f, $TCH)->{guests} }), 2, 'two entries, both move');
 }
 
-#--- an operator's workload (no tenant): its host is not chosen for it, so it is left
+#--- an operator's workload (no tenant), no host with its network attached: left (t/387 has the moves)
 {
     my ($f, $wl, $sim) = MoveFixture::setup();
     $wl->{lock_wait} = 0;
@@ -351,7 +351,7 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
         $sim->reset;
         my $r = drain($wl, $TCH);
         is($r->{outcome}, 'guests-left', "an operator's workload: guests-left");
-        like($r->{guests}[0]{error}, qr/is an operator's: its host is not chosen for it/, 'the reason, from the move');
+        like($r->{guests}[0]{error}, qr/no host of the cluster can take workload 'ops': .*ca: it does not have the network mgmt attached/, 'the reason, for each host (changed 2026-12-01: drain now chooses for an operator\'s workload)');
         is(scalar(() = $sim->calls), 0, 'never stopped');
         is_deeply(vms_state($f, 'ops'), { 'ops-vm' => 'running@tch-001' }, 'it runs where it was');
         is($r->{exit}, 5, 'exit 5');

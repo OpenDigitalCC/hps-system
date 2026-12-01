@@ -1061,8 +1061,13 @@ The workload is the unit: all its VMs on the draining host go together, and the 
 runs under the workload's run lock, taken once and passed to the stop, the move and the start
 (none of them waits on it). A workload with a node or infrastructure VM is not moved: the rule for
 nodes above holds and its other guests keep the `suspend` action (which then says why it cannot be done).
-A workload with no tenant (an operator's) has no allocation to choose a host from, so it is left where it is
-and the entry says `its host is not chosen for it`; move it yourself with `hps-workload move <name> --to <host>`.
+A workload with no tenant (an operator's) has no allocation, so drain (and only drain) chooses its host among every host of the
+registry: one `HPS::Placement` counts as usable (paired, not powered off, not marked `drain`), not the draining host, with the layout
+networks the VMs name attached (host key `nets`), with no registry problem for it (storage addresses, a leg of its disks on the host) and
+with memory room by the rule of `move`; of those the one with the most guest memory left, then the name. A tenant's workload is unchanged:
+its allocation's hosts, `needs`, `apart_from`. When no host qualifies the workload is left running and never stopped, and the entry names
+the reason for each host (`no host of the cluster can take workload '<name>': <host>: <reason>; ...`). The plain `hps-workload move <name>`
+without `--to` still refuses an operator's workload: drain passes the option, the verb's default is not changed.
 A host with a pool behaves as before.
 
 What is left, and where. A workload that cannot be moved (a disk with a leg on the compute host,
