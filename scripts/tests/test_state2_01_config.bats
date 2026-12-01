@@ -16,7 +16,7 @@ teardown() {
 
 @test "scripts are executable, env shebang, set -euo pipefail, shellcheck clean" {
   local f
-  for f in state-key key-server-setup state-key-console; do
+  for f in state-key key-server-setup; do
     [ -x "$ROOT/bootstrap/scripts/$f" ]
     [ "$(head -1 "$ROOT/bootstrap/scripts/$f")" = "#!/usr/bin/env bash" ]
     grep -q '^set -euo pipefail' "$ROOT/bootstrap/scripts/$f"
@@ -35,9 +35,10 @@ teardown() {
   grep -q 'state-key open$' "$ROOT/bootstrap/units/hps-state-unlock.service"
   run grep -E '^(PrivateTmp|ProtectSystem|PrivateMounts|ProtectHome)=' "$ROOT"/bootstrap/units/*
   [ "$status" -ne 0 ]
-  run grep -E '^(Environment|ExecStart).*(key|KEY)' "$ROOT/bootstrap/units/hps-state-console.service"
-  [ "$status" -eq 0 ] # the only match is the script name state-key-console
-  [[ "$output" != *"--key"* ]]
+  [ ! -e "$ROOT/bootstrap/units/hps-state-console.service" ]
+  [ ! -e "$ROOT/bootstrap/scripts/state-key-console" ]
+  run grep -E "console\.service|ExecStartPost" "$ROOT/bootstrap/units/hps-state-unlock.service"
+  [ "$status" -ne 0 ]
 }
 
 @test "no verb: usage, 2; unknown verb: 2" {

@@ -46,8 +46,9 @@ teardown() {
   [ "$status" -eq 0 ]
   [ -f "$SOCKD" ]
   [ -f "$SVCD" ]
-  run find "$HPS_SYSROOT" -type f
+  run find "$HPS_SYSROOT/etc" -type f
   [[ "$output" != *"/usr/lib/"* ]]
+  [[ "$output" == *"tangd.socket.d/10-hps.conf"* ]]
 }
 
 @test "repeating changes nothing and restarts nothing" {
@@ -64,7 +65,7 @@ teardown() {
   cmp -s "$SVCD" "$TEST_DIR/svc.before"
   cmp -s "$AVS" "$TEST_DIR/avs.before"
   [[ "$output" == *"FAKETHUMBPRINT-SIG-1"* ]]
-  run grep -E "^systemctl (restart|daemon-reload)" "$W/calls.log"
+  run grep -E "^systemctl restart" "$W/calls.log"
   [ "$status" -ne 0 ]
   run grep "^tangd-keygen" "$W/calls.log"
   [ "$status" -ne 0 ]
@@ -149,6 +150,7 @@ teardown() {
   [[ "$output" == *"avahi-daemon"* ]]
   rm "$W/unit.tangd.socket"
   state2_make_fakes
+  rm -f "$HPS_SYSROOT/usr/lib/systemd/system/tangd.socket"
   run bash "$KSS" --name tang-x
   [ "$status" -eq 3 ]
   [[ "$output" == *"package tang is not installed"* ]]
@@ -204,53 +206,35 @@ teardown() {
   [[ "$output" == *"no service file"* ]]
 }
 
-# ---------------------------------------------------------------- state-key-console
 
-console_setup() {
-  state2_key k1 11
-  state2_init k1
-  : > "$W/calls.log"
-  cat > "$BIN/systemd-ask-password" <<'FAKE'
-#!/usr/bin/env bash
-W=${FAKE_WORLD:?}
-printf 'systemd-ask-password %s\n' "$*" >> "$W/calls.log"
-head -n 1 "$W/pw" > "$W/pw.line" || true
-sed -i 1d "$W/pw"
-cat "$W/pw.line"
-FAKE
-  chmod +x "$BIN/systemd-ask-password"
-  : > "$W/up"
+@test "systemd re-reads its units before tangd.socket is asked for: a stale systemctl cat does not mean the package is missing" {
+  touch "$W/stale_cat"
+  run bash "$KSS" --name tang-x
+  [ "$status" -eq 0 ]
+  local reload cat
+  reload=$(grep -n '^systemctl daemon-reload$' "$W/calls.log" | head -1 | cut -d: -f1)
+  cat=$(grep -n '^systemctl cat tangd.socket$' "$W/calls.log" | head -1 | cut -d: -f1)
+  [ "$reload" -lt "$cat" ]
 }
 
-@test "console: a wrong key is asked again, the right one opens the volume, the key is never an argument" {
-  console_setup
-  state2_key wrong 33
-  { base64 -w0 "$KD/wrong"; echo; base64 -w0 "$KD/k1"; echo; } > "$W/pw"
-  run timeout 30 bash "$CONSOLE"
-  [ "$status" -eq 0 ]
-  [ -e "$W/active.hps-state" ]
-  grep -q "$TEST_DIR/mnt/state" "$W/mounts"
-  [ "$(grep -c '^systemd-ask-password' "$W/calls.log")" -eq 2 ]
-  state2_assert_key_not_in_calls k1 wrong
-  [[ "$output" != *"$(state2_b64 "$KD/k1")"* ]]
-  state2_keydir_gone
+@test "systemctl cat failing while the unit file exists is not called a missing package" {
+  mkdir -p "$TEST_DIR/bin2"
+  rm "$W/unit.tangd.socket"
+  run bash "$KSS" --name tang-x
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"although the unit file exists"* ]]
+  [[ "$output" != *"not installed"* ]]
+  rm "$HPS_SYSROOT/usr/lib/systemd/system/tangd.socket"
+  run bash "$KSS" --name tang-x
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"package tang is not installed"* ]]
 }
 
-@test "console: a key of the wrong length is refused without being tried" {
-  console_setup
-  { head -c 31 "$KD/k1" | base64 -w0; echo; base64 -w0 "$KD/k1"; echo; } > "$W/pw"
-  run timeout 30 bash "$CONSOLE"
+@test "the thumbprints end with a newline before any later text" {
+  run bash "$KSS" --name tang-x
   [ "$status" -eq 0 ]
-  [ "$(grep -c '^cryptsetup open --type luks2' "$W/calls.log")" -eq 1 ]
-}
-
-@test "console: ends at once when the volume is already open and mounted" {
-  console_setup
-  run timeout 30 bash "$SK" open --recovery < <(base64 -w0 "$KD/k1")
-  [ "$status" -eq 0 ]
-  : > "$W/calls.log"
-  run timeout 30 bash "$CONSOLE"
-  [ "$status" -eq 0 ]
-  run grep '^systemd-ask-password' "$W/calls.log"
-  [ "$status" -ne 0 ]
+  [[ "${lines[-1]}" == "FAKETHUMBPRINT-EXC-2" ]]
+  run bash "$KSS" --status
+  [[ "${lines[-1]}" == "FAKETHUMBPRINT-EXC-2" ]]
+  [ -z "$(bash "$KSS" --status | tail -c 1 | tr -d '\n')" ]
 }

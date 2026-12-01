@@ -223,3 +223,17 @@ EOF
   [ -f "$HPS_PERSIST/state.jwe" ]
   grep -q "Press Enter" "$TEST_DIR/typescript"
 }
+
+@test "init: udev is settled before the close, and a close that is busy at first is tried again" {
+  echo 2 > "$W/close_fail_n"
+  run bash "$SK" init --yes --key-file "$KD/k1"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^cryptsetup close hps-state$' "$W/calls.log")" -eq 3 ]
+  [ "$(grep -c '^udevadm settle$' "$W/calls.log")" -eq 3 ]
+  local mk first
+  mk=$(grep -n '^mkfs.ext4' "$W/calls.log" | head -1 | cut -d: -f1)
+  first=$(grep -n '^udevadm settle$' "$W/calls.log" | head -1 | cut -d: -f1)
+  [ "$first" -gt "$mk" ]
+  [ -f "$HPS_PERSIST/state.jwe" ]
+  [ ! -e "$W/active.hps-state" ]
+}

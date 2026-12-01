@@ -3,7 +3,7 @@
 The IPS state of a disk host lives on an encrypted volume on the host's boot disk. The volume is opened at
 boot by a key that is wrapped with Clevis against Tang servers on other hosts, so a disk taken out of the
 building cannot open it, and a host in the building opens it by itself. Two fallbacks exist for a cold
-start that no key server can answer: a recovery key typed at the console, and a recovery device plugged in.
+start that no key server can answer: a recovery key typed by a person logged in on the console, and a recovery device plugged in.
 
 This document describes the host-side scripts of the second batch of step 12 (`bootstrap/`). The design is
 `plans/steps-12-14-design.md` (choices C1 and C2, "The network-key scheme", "The unlock sequence at a cold
@@ -25,7 +25,7 @@ run on Debian".
   pairs only and knows nothing of the state key.
 - At boot the unlock unit unwraps the key (`clevis decrypt`) and opens the volume with it. When no key server
   answers it prints `waiting for key servers`, looks for a recovery device, sleeps 15 seconds and tries again,
-  for ever. A person at the console may type the recovery key at any time.
+  for ever. A person logged in on the console may type the recovery key at any time (`state-key open --recovery`); every waiting line says so.
 - A key in the clear exists only in a file under `/run/hps-state-key/<pid>/` (a tmpfs, mode 0700, files 0600)
   and is removed when the command ends, by success, failure or signal. It is never an argument, an
   environment variable, a log line, standard output or a file elsewhere. `init` and `rotate` show the recovery
@@ -36,9 +36,7 @@ run on Debian".
 ```
 bootstrap/scripts/state-key           the verbs below (bash)
 bootstrap/scripts/key-server-setup    makes a host a Tang key server (bash)
-bootstrap/scripts/state-key-console   the console prompt for the recovery key (bash)
 bootstrap/units/hps-state-unlock.service
-bootstrap/units/hps-state-console.service
 bootstrap/units/hps-state.target
 ```
 
@@ -126,8 +124,7 @@ All verbs but `check` must run as root.
   output says which). No secret in the output.
 
 `is-open`
-: Exit 0 when the volume is open and mounted, 1 when not. Not in the first list of verbs; the console prompt
-  uses it to know when to end.
+: Exit 0 when the volume is open and mounted, 1 when not. Not in the first list of verbs; it is a quick test for scripts.
 
 ## Rotation
 
@@ -174,6 +171,7 @@ or restarts a service only when the content changes, so it is safe to repeat.
 - mDNS: an avahi service file `/etc/avahi/services/tang.service` advertising `_tang._tcp` on the port, and
   `host-name=NAME` in `avahi-daemon.conf` (avahi restarts only when that changes). `--no-mdns` writes nothing,
   and does not start, enable or restart avahi.
+- It runs `systemctl daemon-reload` before it asks `systemctl cat tangd.socket`, so a drop-in removed by hand does not make it report a missing package.
 - It ends by printing the URL (`http://NAME.local`, with `:PORT` when not 80), the key directory and the key
   thumbprints from `tang-show-keys`.
 
@@ -189,20 +187,12 @@ namespace, and the mount of the state volume made inside it would not be seen by
 `state-key` does the mounting. Units that need the state say `Requires=hps-state.target` and
 `After=hps-state.target`.
 
-`hps-state-console.service` is wanted by the unlock unit and runs `state-key-console`, which asks for the
-recovery key with `systemd-ask-password` on `/dev/console` and feeds the answer to `state-key open
---recovery` on standard input, again and again, until the volume is open. The unlock unit stops it
-(`ExecStartPost`) when the volume has opened, so it is active only while the volume is closed. No unit logs the
-key; `state-key` never writes it to a log, and the answer is held in the shell's memory only.
+There is no console prompt unit. A first version had one (`hps-state-console.service` running `systemd-ask-password`, wanted by the unlock unit), and on the trial VMs it stayed `inactive` while the unlock unit was waiting, so nothing prompted. The cause was not found, and whether `systemd-ask-password` can prompt reliably on a console that a getty shares is not established, so the unit and its script were removed. The documented way to enter the key is below: a person logs in on the console and runs `state-key open --recovery`, and every `waiting for key servers` line of the unlock unit says exactly that. No unit logs the key; `state-key` never writes it to a log.
 
 ## How a person uses each fallback
 
 Recovery key at the console
-: At a cold start no key server can answer, the console shows `waiting for key servers`, and a prompt
-  `HPS state volume: recovery key (base64), or plug in the recovery device:`. Type the base64 recovery key
-  (it is not echoed) and press Enter. A wrong key shows `that key did not open the volume` and the prompt
-  returns. From a login shell on the host the same thing is `state-key open --recovery`, typing the key when
-  asked. Use `rewrap --recovery` afterwards if the key servers changed.
+: At a cold start no key server can answer, the console (and the journal) shows, every 15 to 18 seconds, `waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery)`. Log in as root on the console (on a serial console, on the getty of that line), run `state-key open --recovery`, type the base64 recovery key (it is not echoed) and press Enter. A wrong key is refused (exit 1), one that is not base64 of 32 bytes is refused untried (3); run the command again. When the volume opens it is mounted and the waiting unit finishes by itself. Use `rewrap --recovery` afterwards if the key servers changed.
 
 Recovery device
 : Plug in a removable device with a filesystem labelled `hps-recovery` (or the `RECOVERY_LABEL` of the host)
@@ -245,7 +235,7 @@ The DRH in a rebuild
 - The key device as hardware (the Raspberry Pi image and its set-up); `key-server-setup` is the script it will
   use.
 - The bootstrap image: the scripts and units are not packaged or installed by any image build; the units
-  assume `/usr/local/sbin/state-key` and `/usr/local/sbin/state-key-console`.
+  assume `/usr/local/sbin/state-key`.
 - Anything that erases a volume, destroys a key as a goal, records evidence or keeps a key per tenant. A volume
   left half made by a failed `init` after the format has to be wiped by a person before `init` is run again.
 - Swap: a key in a tmpfs could be swapped to disk if the host had swap on a disk; the bootstrap layer must run
@@ -260,8 +250,7 @@ The DRH in a rebuild
   recovery key is shown on `/dev/tty` only.
 - Each process uses its own directory `/run/hps-state-key/<pid>/`, so a running `open` and a person's `status`
   do not remove each other's key files.
-- `state-key-console`, `hps-state-console.service`, `hps-state.target` and the verb `is-open` are additions the
-  console prompt and the "equivalent of a mount unit" needed.
+- `hps-state.target` and the verb `is-open` are additions: the target is the "equivalent of a mount unit". The spec asked for a console prompt that feeds `open --recovery`; it did not work on the trial VMs (see "Units") and was replaced by the login-and-run way above.
 - Test hooks: `HPS_RUN` (prefix of `/run`), `HPS_STATE_KEY_NO_ROOT_CHECK` and, for `key-server-setup`,
   `HPS_SYSROOT` (prefix of `/etc`) and `HPS_KEY_SERVER_SETUP_NO_ROOT_CHECK`. The tmpfs check is never
   replaced: the tests answer it through the fake `findmnt`.
@@ -294,89 +283,141 @@ the scripts are written to them:
   0750. Installing `tang` enables and starts `tangd.socket` on port 80 at once, and `avahi-daemon` starts
   itself on install.
 
+### Established by running the scripts on three Debian 13 VMs
+
+- `status` reads the threshold and the servers from the header of a real two-server `sss` JWE (3.8 KiB), so
+  the layout the reader expects is the layout `clevis` writes.
+- `init` works on a terminal and with `--key-file`; a second `init` is refused; `open --once`, `close`,
+  `is-open` and `unwrap --check` work.
+- With both key servers stopped, `open --once` exits 1 after one pass; a wrong 32-byte recovery key fails (1);
+  a 20-byte one is refused untried (3); the right recovery key on standard input opens the volume.
+- A loop device holding an ext4 labelled `hps-recovery` with a raw `state.key` is found by `blkid`, opens the
+  volume, and is not left mounted.
+- `rotate-add` then `rotate-abort` leaves one key slot and the old key working. `rotate --local` on a terminal
+  ends with one slot, the old recovery key failing (exit 2), the new one opening, and `state.jwe.prev` kept.
+- Tang keys under `/hps-persist/tang`, with the packaged unit, work and survive a reboot.
+  `key-server-setup --port 7500 --no-mdns` leaves nothing listening on port 80.
+- The unlock unit at boot: two hosts started together with the third key server stopped each opened by the
+  other (10 s and 27 s after boot, the slower one on its second try). A host started alone stayed `activating`,
+  printing `waiting for key servers` on the serial console every 15 to 18 seconds, and opened within 16 seconds
+  of a key server coming back.
+- The mount made by the unit is visible system-wide. `systemd-analyze verify` printed nothing for the three
+  units of the first version. No clear-key file was left under `/run/hps-state-key` after any verb.
+
+Faults found by that run and fixed in the second commit:
+
+- The prompt unit did not work (see "Units"); replaced by login and `state-key open --recovery`.
+- `key-server-setup` asked `systemctl cat tangd.socket` before systemd had re-read its units, so a drop-in
+  removed by hand made it say the package was not installed. It now runs `systemctl daemon-reload` first, and
+  a failure of `systemctl cat` while the unit file exists says so and exits 1; only a missing unit file says
+  that the package is not installed (3).
+- The thumbprints ran into the text after them: `tang-show-keys` does not end its output with a newline.
+- `init` printed `device-mapper: remove ioctl on hps-state failed: Device or resource busy` at the close after
+  `mkfs.ext4`. udev still held the mapping. `init` now runs `udevadm settle` before the close and tries the
+  close up to five times, one second apart. The earlier assumption that no settle is needed was wrong.
+- `status` said `volume: no as hps-state`; it now says `closed` or `open as hps-state`.
+
 ## Not established until run on Debian
 
 The tests stand fakes in for `cryptsetup`, `clevis`, `blkid`, `curl`, `mount`, `umount`, `findmnt`,
-`mkfs.ext4`, `lsblk`, `systemctl`, `systemd-ask-password`, `tang-show-keys` and `tangd-keygen`. Each of the
-following is something the scripts rely on and the fakes assume. The real run on a Debian 13 VM is to check
-each one. The fake `clevis` writes a JWE of the layout the reader of `status` expects, so the two agree by
-construction; the first is the one most likely to differ.
+`mkfs.ext4`, `lsblk`, `systemctl`, `udevadm`, `tang-show-keys` and `tangd-keygen`. What is listed here is what
+the scripts rely on and no run has shown yet; the real run on a Debian 13 VM is to check each one.
 
 Clevis and Tang
 
-1. The layout of a real `clevis encrypt sss` JWE: the protected header carries `clevis.sss.t` and a `jwe`
-   list of base64url headers (compact JWEs) whose own headers carry `clevis.tang.url`. `status` reads the
-   threshold and URLs this way and falls back to the configuration when it finds none.
-2. `clevis encrypt sss` with several Tang servers contacts every one at encryption time, so every server must
+1. `clevis encrypt sss` with several Tang servers contacts every one at encryption time, so every server must
    answer when a key is wrapped even with a threshold below the count; the scripts check this first and stop.
-3. `clevis encrypt sss ... -y` accepts `-y` for the Tang pins of the sss policy (tried with one server only).
-4. `clevis decrypt` with fewer than `t` servers answering exits non-zero and writes nothing to standard
-   output, and does not block for long: how long a server that is down, or does not resolve, delays an unwrap
-   is not known; the retry period is 15 seconds on top of that.
-5. `.local` names of the key servers resolve at boot, from `libnss-mdns` and avahi, before the unlock unit
-   needs them. Address and port URLs are tried only with one server in the trial.
-6. A `clevis decrypt` result is exactly the 32 bytes that were wrapped, with no added newline.
-7. `tangd.socket` answers `GET /adv` on the port with the keys of the key directory; `tangd` makes its keys on
-   first use, or `tangd-keygen DIR` (found on `PATH` or beside the `tangd` binary of `ExecStart`) makes them. It
-   is not known that `tangd-keygen` is installed, or where.
-8. `tang-show-keys PORT` prints the thumbprints and works for a port other than 80.
-9. A Tang key directory under `/hps-persist` is readable and writable by `_tang` with the packaged unit's
-   sandboxing options (the unit may restrict paths); the `ExecStartPre=` drop-in reset (`ExecStartPre=` on an
-   empty line, then the new lines) replaces the packaged lines; `systemctl cat` shows the packaged lines and
-   the drop-ins in order so that the script reads the lines in force.
-10. `systemctl show tangd.socket -p Listen --value` prints `[::]:7500 (Stream)`-style entries: the script
-    looks for `:PORT ` and, for another port, for no `:80 `.
-11. `ListenStream=N` in the drop-in binds IPv4 and IPv6 as `ListenStream=80` does.
+2. `clevis encrypt sss ... -y` with a policy of more than one server (one server is established).
+3. `clevis decrypt` with fewer than `t` servers answering exits non-zero and writes nothing to standard output.
+   How long a server that is down, or does not resolve, delays an unwrap is not known beyond what the boot
+   trial showed (an unwrap pass of a few seconds).
+4. `.local` names of the key servers resolve at boot, from `libnss-mdns` and avahi, before the unlock unit
+   needs them. The trial used address and port URLs.
+5. `tangd-keygen DIR` exists and is found on `PATH` or beside the `tangd` binary, or `tangd` makes its keys
+   on first use. The trial ran with keys already present.
+6. `tang-show-keys PORT` works for a port other than 80 (the thumbprints are printed; the missing newline is
+   handled).
+7. The `ExecStartPre=` drop-in reset replaces the packaged lines when the key directory is not
+   `/var/lib/tang` (the trial used the key directory drop-in with `/hps-persist/tang` and it worked).
+8. `systemctl show tangd.socket -p Listen --value` prints `[::]:7500 (Stream)`-style entries (the script
+   passed on the trial, so this holds at least for `--port 7500`); `ListenStream=N` binds IPv4 and IPv6.
 
 cryptsetup
 
-12. `cryptsetup luksFormat`, `open` and `luksAddKey` read the whole key file, 32 raw bytes (established for
-    standard input; the scripts use key files on the tmpfs).
-13. `cryptsetup luksDump DEV` prints `Version:` with `2` and a `Keyslots:` section whose slots are lines of
-    two spaces, a number and a colon; `status` counts them. No secret is in that output; `status` prints only
-    the count.
-14. `cryptsetup status NAME` exits 0 for an active mapping and non-zero otherwise; `cryptsetup open` on a name
-    already in use fails.
-15. `cryptsetup close NAME` fails while the mapping is in use; the script treats any failure as busy (3).
-16. `cryptsetup luksRemoveKey --key-file OLD` does not ask for confirmation with `--batch-mode` and refuses to
-    remove the last key slot. The script never removes a slot unless the other key has been shown to open the
-    volume.
-17. `--pbkdf pbkdf2 --pbkdf-force-iterations 1000` is accepted by `luksFormat` and `luksAddKey` (established)
-    and the resulting slots unlock quickly and without a memory warning on a small machine.
-18. The mapping `/dev/mapper/NAME` exists as soon as `cryptsetup open` returns, so `mkfs.ext4` and `mount` can
-    follow at once; no `udevadm settle` is needed.
+9. `cryptsetup luksFormat`, `open` and `luksAddKey` read the whole key file, 32 raw bytes (the trial ran them
+   through the scripts; the standard-input form is the established one).
+10. `cryptsetup luksRemoveKey --key-file OLD` removes the slot with `--batch-mode` in `rotate-finish` (the
+    abort path was run on the trial; the finish path was run by `rotate --local`) and refuses to remove the
+    last key slot. The script never removes a slot unless the other key has been shown to open the volume.
+11. `cryptsetup close NAME` fails while the mapping is in use; the script treats any failure as busy (3). After
+    `init` the close is retried five times, one second apart, after `udevadm settle`.
 
 Block devices and mounts
 
-19. `blkid -p DEV` exits 0 for a device that holds a LUKS header or any filesystem and 2 for an empty one
-    (the empty case is established).
-20. `blkid -o device -t LABEL=hps-recovery` lists the device of a recovery device plugged in after boot, with
-    no stale cache entry, and exits non-zero when none; a recovery device with a partition table is found by its
-    partition.
-21. `mount -o ro,nodev,nosuid,noexec DEV DIR` detects the filesystem of a recovery device (ext4, vfat, exfat)
-    and the kernel of the bootstrap layer has the driver.
-22. `lsblk -dn -o TYPE DEV` exits non-zero for a device that does not exist.
-23. `findmnt -n -o FSTYPE --target /run/hps-state-key` prints `tmpfs`, and `findmnt -n -o SOURCE --mountpoint
-    DIR` prints `/dev/mapper/NAME` (not `/dev/dm-N`) for the mounted volume; the script compares it with
-    `/dev/mapper/NAME`.
-24. A hard link on `hps-persist` (ext4) works for `state.jwe.prev`.
+12. `blkid -p DEV` exits 0 for a device that holds a LUKS header or any other filesystem signature (the empty
+    case, exit 2, is established).
+13. A recovery device with a partition table is found by its partition; a recovery device plugged in while the
+    unlock loop runs is found at the next pass, with no stale `blkid` cache entry; vfat and exfat recovery
+    devices mount (ext4 is established).
+14. `lsblk -dn -o TYPE DEV` exits non-zero for a device that does not exist.
+15. `findmnt -n -o SOURCE --mountpoint DIR` prints `/dev/mapper/NAME` (not `/dev/dm-N`) for the mounted volume
+    (the unit's mount was found mounted by `is-open` on the trial, so this holds there).
+16. A hard link on `hps-persist` (ext4) works for `state.jwe.prev` (a `state.jwe.prev` was kept on the trial).
 
 systemd and the console
 
-25. `Type=oneshot` with `TimeoutStartSec=infinity` stays "activating" while `state-key open` retries, and
-    `ExecStartPost` runs once it exits 0.
-26. `ExecStartPost=-/usr/bin/systemctl stop --no-block hps-state-console.service` is allowed from inside the
-    unlock unit's own start job.
-27. `Wants=hps-state-console.service` starts the console prompt in parallel with the unlock unit, and the
-    console unit has no `After=` on it.
-28. `network-online.target` is reached when the network is up: a wait-online service is enabled in the
-    bootstrap image.
-29. `StandardInput=tty-force` with `TTYPath=/dev/console` lets `systemd-ask-password --timeout=0` prompt on
-    the console while boot messages scroll, and it prints the answer on standard output without logging it. A
-    console that is serial only, or has several consoles, may need `TTYPath` set.
-30. A mount made by `state-key` inside a service with no namespace options is seen system-wide, so units that
-    `Require=hps-state.target` find the state at `STATE_MOUNT`.
-31. `/dev/tty` is available to `state-key init` and `rotate --local` when run by a person at a console or
-    over ssh with a terminal (`ssh -t`).
-32. Bash 5.2 as on Debian 13: no here-string or temporary file carries a key (the scripts put every key
-    in files under the tmpfs and never in a here-string).
+17. A person can log in on the serial console (the getty of that line) while the unlock unit is activating and
+    run `state-key open --recovery`; the volume then opens and the unit finishes. The waiting line is printed
+    on that console. This is the way that replaced the prompt unit and has not been run yet; the commands to
+    check it are in "Checks for the console on the VM".
+18. `network-online.target` is reached when the network is up (the boot trial opened both hosts, so a
+    wait-online service was in effect there).
+19. Bash 5.2 as on Debian 13: no here-string or temporary file carries a key (the scripts put every key in
+    files under the tmpfs and never in a here-string).
+
+## Checks for the console on the VM
+
+The prompt unit failed and its cause is not known. These commands, run as root on a VM whose console is a
+serial line with a getty (`serial-getty@ttyS0.service`), find out why and prove the way that replaced it. The
+first group is diagnosis, for anyone who wants to bring a prompt unit back; the second is the proof of the
+documented way.
+
+Is the unlock unit waiting, and what did it say?
+
+```
+systemctl status hps-state-unlock.service
+journalctl -b -u hps-state-unlock.service --no-pager | tail -n 20
+```
+
+Expected while waiting: `Active: activating (start)` and lines `waiting for key servers (to enter the recovery
+key: log in on the console and run: state-key open --recovery)` about every 15 to 18 seconds. The same lines on
+the serial console.
+
+Does the waiting line reach the serial console, and is the getty on it?
+
+```
+cat /proc/cmdline
+systemctl status serial-getty@ttyS0.service
+```
+
+The documented way (log in on the serial console, then):
+
+```
+state-key open --recovery
+systemctl status hps-state-unlock.service
+findmnt /var/lib/hps-ips
+```
+
+Expected: after the key is typed, `state-key` prints `the recovery key opened the volume` and `open and
+mounted at /var/lib/hps-ips`; the unlock unit leaves `activating` and shows `active (exited)` within one retry
+period; `findmnt` shows the volume. Also try a wrong key (exit 1) and a short one (exit 3), as on the first
+trial.
+
+Diagnosis of the old prompt unit, if wanted: restore the removed unit and script from the history of this
+branch (the commit before the one that removed them), then run
+`systemctl start hps-state-unlock.service`, and
+`systemctl status hps-state-console.service` followed by
+`journalctl -b -u hps-state-console.service --no-pager`. Things to look for: whether `Wants=` started it at
+all (`systemctl list-dependencies hps-state-unlock.service`), whether it ran and exited (a status line
+`Active: inactive (dead)` with an exit code), and whether `StandardInput=tty-force` on `/dev/console` failed
+because the serial getty already has that line.

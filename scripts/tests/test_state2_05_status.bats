@@ -24,7 +24,7 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"luks2:         yes"* ]]
   [[ "$output" == *"key slots:     1 in use"* ]]
-  [[ "$output" == *"volume:        no"* ]]
+  [[ "$output" == *"volume:        closed"* ]]
   [[ "$output" == *"mounted:       no"* ]]
   [[ "$output" == *"state.jwe:     present"* ]]
   [[ "$output" == *"state.jwe.new: absent"* ]]
@@ -41,7 +41,7 @@ teardown() {
   mv "$W/up.new" "$W/up"
   run bash "$SK" status
   [ "$status" -eq 0 ]
-  [[ "$output" == *"volume:        yes"* ]]
+  [[ "$output" == *"volume:        open as hps-state"* ]]
   [[ "$output" == *"mounted:       yes"* ]]
   [[ "$output" == *"key slots:     2 in use"* ]]
   [[ "$output" == *"state.jwe.new: present"* ]]

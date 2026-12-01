@@ -60,7 +60,7 @@ capabilities and removals are called out explicitly.
   `unwrap --check`), opens it at boot with an endless retry, a recovery device labelled `hps-recovery` and a key typed at the console
   (`open`), and rotates the key one host at a time (`rotate-add`, `-prove`, `-finish`, `-abort`, `rotate --local`). A key in the clear
   lives only in a file on a tmpfs and is removed on exit; it is never an argument. `bootstrap/scripts/key-server-setup` makes a host a Tang
-  server (port, key directory and avahi advertisement, by drop-ins). Three systemd units open the volume at boot and prompt on the console.
+  server (port, key directory and avahi advertisement, by drop-ins). A systemd unit opens the volume at boot, and its waiting line says how to enter the recovery key at the console.
   Nothing is installed or run by any image yet. Document: `docs/STATE-KEYS.md`, including the list of what is not established until the
   scripts run on Debian. Tests: `scripts/tests/test_state2_*.bats`, against fake commands.
 

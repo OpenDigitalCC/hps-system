@@ -457,6 +457,20 @@ finish_open() {
   log "open and mounted at $STATE_MOUNT"
 }
 
+# close_settled: let udev finish with the new mapping, then close; the close can fail with "Device or resource busy"
+# right after mkfs while udev still holds the device, so it is tried again a few times.
+close_settled() {
+  local tries=5
+  while ((tries-- > 0)); do
+    udevadm settle || true
+    if cryptsetup close "$STATE_NAME"; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 # try_open KEYFILE: cryptsetup open with the key; 0 when it opened.
 try_open() {
   cryptsetup open --type luks2 --key-file "$1" "$STATE_DEVICE" "$STATE_NAME"
@@ -587,7 +601,7 @@ verb_init() {
     fail "the new volume did not open; $STATE_DEVICE now has a LUKS header and no $JWE (wipe the header before init is run again)"
   OPENED_BY_ME=1
   mkfs.ext4 -q -L hps-state "/dev/mapper/$STATE_NAME" || fail "mkfs.ext4 failed; $STATE_DEVICE has a LUKS header and no $JWE"
-  cryptsetup close "$STATE_NAME" || fail "the new volume did not close"
+  close_settled || fail "the new volume did not close"
   OPENED_BY_ME=0
   install_jwe "$JWE.tmp.$$" "$JWE"
   log "wrote $JWE"
@@ -685,7 +699,7 @@ verb_open() {
     else
       log "no wrapped key $JWE: only the recovery fallbacks can open the volume"
     fi
-    log "waiting for key servers"
+    log "waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery)"
     if try_recovery_device; then
       finish_open
       return 0
@@ -1010,7 +1024,11 @@ verb_status() {
     printf 'device:        %s (%s)\n' "$STATE_DEVICE" "$present"
     printf 'luks2:         %s\n' "$luks2"
     printf 'key slots:     %d in use\n' "$slots"
-    printf 'volume:        %s as %s\n' "$open" "$STATE_NAME"
+    if [[ $open == yes ]]; then
+      printf "volume:        open as %s\n" "$STATE_NAME"
+    else
+      printf "volume:        closed\n"
+    fi
     printf 'mounted:       %s at %s\n' "$mounted" "$STATE_MOUNT"
     printf 'state.jwe:     %s\n' "$jwe_s"
     printf 'state.jwe.new: %s\n' "$new_s"

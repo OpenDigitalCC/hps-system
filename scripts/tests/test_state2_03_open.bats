@@ -306,3 +306,10 @@ mounted() {
   [[ "$output" == *"not 32 bytes"* ]]
   state2_keydir_gone
 }
+
+@test "open: every waiting line says how to enter the recovery key" {
+  : > "$W/up"
+  run timeout 30 bash "$SK" open --once
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery)"* ]]
+}

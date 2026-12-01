@@ -80,7 +80,7 @@ write_if_changed() {
 }
 
 check_packages() {
-  local missing=()
+  local missing=() reload=${1:-0}
   command -v systemctl > /dev/null 2>&1 || missing+=("systemd (systemctl)")
   command -v tang-show-keys > /dev/null 2>&1 || missing+=("tang (tang-show-keys)")
   command -v curl > /dev/null 2>&1 || missing+=("curl")
@@ -90,7 +90,16 @@ check_packages() {
   if ((${#missing[@]} > 0)); then
     refuse "missing: ${missing[*]}. This script installs nothing; install them with apt and run it again"
   fi
-  systemctl cat tangd.socket > /dev/null 2>&1 || refuse "the unit tangd.socket is not known to systemd: the package tang is not installed"
+  if ((reload)); then
+    # a drop-in removed by hand makes `systemctl cat` fail until systemd has re-read its units
+    systemctl daemon-reload
+  fi
+  if ! systemctl cat tangd.socket > /dev/null 2>&1; then
+    if [[ -e $SYSROOT/usr/lib/systemd/system/tangd.socket || -e $SYSROOT/lib/systemd/system/tangd.socket || -e $SYSROOT/etc/systemd/system/tangd.socket ]]; then
+      fail "systemctl cat tangd.socket fails although the unit file exists: run systemctl daemon-reload, and check the drop-ins in $SYSROOT/etc/systemd/system/tangd.socket.d"
+    fi
+    refuse "no unit file tangd.socket is installed: the package tang is not installed"
+  fi
 }
 
 # unit_execstart: the last non-empty ExecStart= line of tangd@.service, drop-ins included.
@@ -132,6 +141,13 @@ url_of() {
   fi
 }
 
+# show_thumbprints PORT: tang-show-keys does not end its output with a newline.
+show_thumbprints() {
+  local out
+  out=$(tang-show-keys "$1") || return 1
+  printf "%s\n" "$out"
+}
+
 do_status() {
   local port exline dir name="" enabled active
   check_packages
@@ -157,7 +173,7 @@ do_status() {
   fi
   if [[ $active == active ]]; then
     printf 'thumbprints:\n'
-    tang-show-keys "$port" || printf '  (tang-show-keys failed)\n'
+    show_thumbprints "$port" || printf "  (tang-show-keys failed)\n"
   else
     printf 'thumbprints:   not shown: the socket is not active\n'
   fi
@@ -200,7 +216,7 @@ listen_ok() {
 do_setup() {
   local exline dir user group sockbody svcbody keygen bindir l
   PRESTART=()
-  check_packages
+  check_packages 1
   exline=$(unit_execstart)
   dir=$(exec_dir "$exline" || true)
   [[ -n $dir ]] || fail "cannot read the key directory from the ExecStart of tangd@.service ($exline)"
@@ -293,7 +309,7 @@ ListenStream=$PORT"
   printf 'key server:    %s\n' "$(url_of "$NAME" "$PORT")"
   printf 'key directory: %s\n' "$dir"
   printf 'thumbprints:\n'
-  tang-show-keys "$PORT" || fail "tang-show-keys failed: the key server does not answer on port $PORT"
+  show_thumbprints "$PORT" || fail "tang-show-keys failed: the key server does not answer on port $PORT"
 }
 
 mdns_setup() {

@@ -22,7 +22,7 @@
 
 state2_make_fakes() {
   local f
-  for f in cryptsetup clevis blkid lsblk curl mount umount findmnt mkfs.ext4 sleep systemctl tang-show-keys tangd-keygen avahi-daemon; do
+  for f in cryptsetup clevis blkid lsblk curl mount umount findmnt mkfs.ext4 sleep systemctl tang-show-keys tangd-keygen avahi-daemon udevadm; do
     printf '#!/usr/bin/env bash\nW=${FAKE_WORLD:?}\n' > "$BIN/$f"
   done
 
@@ -60,6 +60,7 @@ case $sub in
     echo "${args[0]}" > "$W/active.${args[1]}" ;;
   close)
     [[ -e $W/busy ]] && exit 5
+    if [[ -s $W/close_fail_n ]]; then n=$(<"$W/close_fail_n"); if ((n > 0)); then echo $((n - 1)) > "$W/close_fail_n"; echo "device-mapper: remove ioctl failed: Device or resource busy" >&2; exit 5; fi; fi
     [[ -e $W/active.${args[0]} ]] || exit 4
     rm -f "$W/active.${args[0]}" ;;
   status) [[ -e $W/active.${args[0]} ]] || exit 4 ;;
@@ -229,6 +230,7 @@ printf 'systemctl %s\n' "$*" >> "$W/calls.log"
 sub=$1; shift
 case $sub in
   cat)
+    [[ -e $W/stale_cat ]] && exit 1
     [[ -f $W/unit.$1 ]] || exit 1
     cat "$W/unit.$1"
     d=$HPS_SYSROOT/etc/systemd/system/$1.d
@@ -245,15 +247,15 @@ case $sub in
   is-active) [[ -f $W/active_unit.$1 ]] && echo active || { echo inactive; exit 3; } ;;
   enable) touch "$W/enabled.$1" ;;
   start | restart) touch "$W/active_unit.$1" ;;
-  daemon-reload | stop) ;;
+  daemon-reload) rm -f "$W/stale_cat" ;;
+  stop) ;;
   *) exit 1 ;;
 esac
 FAKE
 
   cat >> "$BIN/tang-show-keys" <<'FAKE'
 printf 'tang-show-keys %s\n' "$*" >> "$W/calls.log"
-echo "FAKETHUMBPRINT-SIG-1"
-echo "FAKETHUMBPRINT-EXC-2"
+printf "FAKETHUMBPRINT-SIG-1\nFAKETHUMBPRINT-EXC-2"
 FAKE
 
   cat >> "$BIN/tangd-keygen" <<'FAKE'
@@ -263,6 +265,10 @@ FAKE
 
   cat >> "$BIN/avahi-daemon" <<'FAKE'
 exit 0
+FAKE
+
+  cat >> "$BIN/udevadm" <<'FAKE'
+printf 'udevadm %s\n' "$*" >> "$W/calls.log"
 FAKE
 
   chmod +x "$BIN"/*
@@ -365,6 +371,8 @@ User=_tang
 Group=_tang
 UNIT
   sed -i "s|/var/lib/tang|$TEST_DIR/var-lib-tang|g" "$W/unit.tangd.socket" "$W/unit.tangd@.service"
+  mkdir -p "$TEST_DIR/sys/usr/lib/systemd/system"
+  touch "$TEST_DIR/sys/usr/lib/systemd/system/tangd.socket"
   touch "$W/active_unit.tangd.socket"
   mkdir -p "$TEST_DIR/sys/etc/avahi/services"
   printf "[server]\n#host-name=foo\n" > "$TEST_DIR/sys/etc/avahi/avahi-daemon.conf"
