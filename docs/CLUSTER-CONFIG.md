@@ -166,7 +166,10 @@ It makes `vxlan<vni>` (`ip link add vxlan<vni> type vxlan id <vni> local <ip>
 dstport 4789 nolearning`) in the bridge, one all-zero MAC FDB entry per peer
 (`bridge fdb append 00:00:00:00:00:00 dev vxlan<vni> dst <peer>`: head-end
 replication, no multicast needed on the transit), sets both MTUs and brings
-both up; `05-hps-<bridge>.network` (Unmanaged) keeps networkd off them. It is
+both up (`--mtu` is the VXLAN's own, the transit MTU less 50, not the transit's: the bridge is set to it by hand before
+`vxlan<vni>` joins it, because a bridge nobody has set follows the smallest MTU of its ports, reports 1500 while it has none and
+is pulled down by a port with less; `vm-define` reads this bridge MTU and gives it to every card on the segment, `docs/WORKLOADS.md`
+"Network cards and MTU"); `05-hps-<bridge>.network` (Unmanaged) keeps networkd off them. It is
 idempotent; a changed peer list replaces the entries exactly. It refuses a
 local address that is not on the host (net-up gives it first) and a transit
 link whose MTU is below the VXLAN MTU plus 50. Local is the host's transit

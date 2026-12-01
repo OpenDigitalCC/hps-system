@@ -12,6 +12,23 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A card is given the MTU of its bridge (2026-12-01)
+
+- **Fixed** a guest on a VXLAN segment kept an MTU of 1500 under a bridge of 1450 (the transit network less the 50 bytes of VXLAN), so a
+  frame over 1450 was dropped on the bridge and a bulk transfer between two guests stalled; HPS never told a guest the size of its
+  network. `vm-define` now reads each bridge's MTU on the node (`/sys/class/net/<bridge>/mtu`) and writes `<mtu size='N'/>` in every
+  card's `<interface>`, 1500 too, so a virtio guest takes it by itself; a bridge it cannot read refuses the define, by name. The
+  element is not in the spec hash: a guest defined before keeps its XML until it is defined again (create, a start that finds no
+  definition, or `vm-define --replace` while it is shut off, which also applies a changed bridge MTU). `docs/WORKLOADS.md` "Network
+  cards and MTU". Tests: `scripts/tests/test_p3_388_nic_mtu.bats`.
+- **Changed** `vm-status` ends each `NIC` line with `mtu=<n>` (`-` when the definition has none). The one reader of the line
+  (`HPS::Workload::_status_macs`) stops at the MAC and is unaffected.
+- **Fixed** `net-vxlan-ensure` set the bridge MTU only when the bridge reported another value, and a bridge follows the smallest MTU
+  of its ports until it is set by hand: it now sets it by hand to the VXLAN's MTU before `vxlan<vni>` joins it, so no later port with
+  less pulls the segment down.
+- **Added** the segment's MTU, worked out from the layout (the entry's `mtu`, else the transit's less 50), in `hps-segment list` and
+  `show` (an MTU column and line; `--json` key `mtu`) and `hps-tenant <tenant> segment list`. `docs/TENANTS.md`.
+
 ## A host HPS does not boot is registered, paired and given packages (2026-12-01)
 
 - **Added** `hps-onboard add <mac> --type BSL --hostname NAME --ip A.B.C.D`: registers a machine HPS does not boot

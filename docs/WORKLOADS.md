@@ -71,14 +71,41 @@ With the layout entries `"transit": {"cidr": "10.11.2.0/24", "vlan": 112,
 `compute_host` (or local leg host) that is a TCH. `create` and `start` run
 `net-vxlan-ensure` on that host before the VM's `vm-define` / `vm-start`;
 `hps-node net-up` (after every pairing) builds the same network on every TCH,
-so VMs on different TCHs share one L2 segment. The guest's MTU is its own
-(1500 by default, within the 8950 of the network).
+so VMs on different TCHs share one L2 segment. Each card is given the network's size when the machine is defined
+(next section): 8950 by default, not the 1500 a guest would choose for itself.
 
 A vxlan network made at run time, a segment (`hps-segment create`, `hps-tenant <tenant> segment create`; `docs/TENANTS.md`
 "Segments"), is named in `nets` the same way, by its full name (`<tenant>-<name>` for a tenant's), which may have up to 40
 characters. Net names in a definition take 40 characters; a VM's, workload's and disk's names keep 32. A segment has no address
 range: a machine on it gets its address from the tenant's own router, not from HPS. `hps-segment remove` and a tenant's
 `segment remove` are refused while a stored definition names the segment.
+
+### Network cards and MTU
+
+A frame larger than the MTU of a VXLAN segment's bridge (`br-s<vni>`, or the layout's own bridge) is dropped there. The bridge has the
+MTU of the VXLAN under it, the transit network's MTU less the 50 bytes of VXLAN over IPv4 (1450 over a transit of 1500, 8950 over
+9000), so a guest left at 1500 stalls a bulk transfer to another guest on the segment: the small frames pass and the large ones
+vanish. HPS therefore tells each guest the size of the network it is attached to.
+
+When `vm-define` defines a machine on a node, every card is given the MTU of the bridge it is attached to, read on the node at
+that moment from the bridge itself (`/sys/class/net/<bridge>/mtu`), never passed by the boot server: an `<mtu size='N'/>` element
+inside the card's `<interface>`. libvirt sets the tap to it and offers it to a virtio-net guest, which takes it by itself
+(unproven on a real node for Linux and OpenWrt guests: see "Not verified here"). The element is written for every card, 1500 too, so the XML always states it. A bridge whose MTU cannot
+be read refuses the define (exit 3) and names the bridge. Only a virtio-net card is offered the value; a card of another model (`e1000e`, `rtl8139`) has the tap set to it and the guest
+keeps its own MTU.
+
+`vm-status` shows it as the last field of each `NIC` line, `mtu=<n>`, from the defined XML; `mtu=-` is a guest defined before the
+element existed. A segment's MTU is also shown by `hps-segment list` and `show` and by `hps-tenant <tenant> segment list`
+(`docs/TENANTS.md`).
+
+**When an existing machine gets it.** A machine defined before this change keeps its XML, with no `<mtu/>`, until it is defined
+again; nothing migrates it. HPS defines a guest again in three cases: `create`; a `start` that finds no definition on its compute
+host (the node runs from RAM and lost it in a reboot, or the workload was moved there); and a changed `boot_nic` or disk limit
+applied to a shut-off guest. An operator can force it: stop the machine, then run `vm-define` on its compute host with the
+arguments recorded for it (the `define` list of the workload record) and `--replace`. `vm-define` also redefines, under `--replace`,
+a guest whose recorded MTU differs from its bridge's now. Without `--replace` the same call changes nothing and says so ("defined
+without the NIC MTUs ..."). The element is not part of the spec hash, so the machine is never refused as "different" for lacking it.
+The guest picks the value up at its next boot (a running guest keeps what it was started with).
 
 ### A guest seed (cloud-init NoCloud)
 
@@ -1699,3 +1726,7 @@ The unit tests of this page do not run against libvirt, mdadm, ZFS or ctrl-exec;
 they use a recording runner or a shim `hps-run`. The real runs are the lab's.
 `drain` and `undrain` have not run against a host: their guest actions are the
 `stop`, `suspend`, `start` and `resume` above.
+
+The card MTU (`<mtu size=/>`, "Network cards and MTU") has run only against shims: that libvirt sets the tap to it, that a Linux
+guest and an OpenWrt guest on virtio-net take the offered value as their own MTU, and that a bulk transfer between two guests on a
+segment then completes with no setting made in either guest, are the lab's to prove.

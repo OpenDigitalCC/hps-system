@@ -382,6 +382,13 @@ each host not built or not cleaned.
 A tenant's workload names its segment like any network (`"nets": ["acme-lan"]`); `define` accepts it because the allocation lists
 it, and refuses another tenant's segment because that tenant's allocation lists it, not this one's.
 
+A segment has an MTU: the transit network's less the 50 bytes of VXLAN over IPv4 (8950 over a transit of 9000, 1450 over 1500), or
+the layout entry's own `mtu`. `hps-segment list` and `show` and `hps-tenant <tenant> segment list` state it, worked out from the
+layout with no call to a node. A card on a segment is given the segment's size when its machine is defined, and a virtio guest takes
+it by itself. A guest that sets its own MTU must not set one above it: a frame larger than the segment's MTU is dropped at the
+bridge, so a transfer between two machines stalls while small packets still pass. A machine defined before the MTU was given keeps
+its old definition until it is defined again (`docs/WORKLOADS.md` "Network cards and MTU").
+
 ## Capacity
 
 ```
