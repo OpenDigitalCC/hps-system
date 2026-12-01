@@ -230,6 +230,7 @@ os_config_undefine_section() {
   rm -rf "$db_path"
   
   if [[ $? -eq 0 ]]; then
+    hps_generation_bump_for "$db_path"
     hps_log info "Removed OS configuration: $os_id (${key_count} keys: ${keys:-none})"
     return 0
   else

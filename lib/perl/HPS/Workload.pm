@@ -966,6 +966,7 @@ sub forget_definition ($self, $name, %a) {
         return { name => $name, notes => \@n, dry_run => 1 };
     }
     unlink($path) or _fail('failed', "cannot remove $path: $!");
+    $self->_count_generation;
     my @notes = HPS::Workload::Net::note_for(sub { HPS::Workload::Net::release($self, $name) });
     $self->_event('notice', $name, 'done', "forget $name ok: definition removed by $self->{by}");
     return { name => $name, notes => \@notes };
@@ -1003,6 +1004,14 @@ sub _write_definition ($self, $name, $path, $text, $exists) {
         $err =~ s/\s+\z//;
         _fail('failed', $err);
     }
+    $self->_count_generation;
+    return;
+}
+
+# A definition write or removal that has succeeded moves the generation counter (docs/STATE.md).
+sub _count_generation ($self) {
+    my $reg = $self->{registry};
+    $reg->generation_bump if $reg->can('generation_bump');
     return;
 }
 

@@ -140,9 +140,11 @@ json_registry() {
       fi
       
       release_lock "$lock"
+      # The generation counter moves after a write that succeeded (docs/STATE.md)
+      [[ $result -eq 0 ]] && hps_generation_bump_for "$db_path"
       return $result
       ;;
-      
+
     delete)
       if [[ -f "$file" ]]; then
         if ! acquire_lock "$lock" "write"; then
@@ -152,6 +154,7 @@ json_registry() {
         rm -f "$file"
         local result=$?
         release_lock "$lock"
+        [[ $result -eq 0 ]] && hps_generation_bump_for "$db_path"
         return $result
       else
         return 0  # Already gone
@@ -214,6 +217,7 @@ json_registry() {
       
       # Remove entire registry directory
       if rm -rf "$db_path" 2>/dev/null; then
+        hps_generation_bump_for "$db_path"
         return 0
       else
         release_lock "$destroy_lock" 2>/dev/null

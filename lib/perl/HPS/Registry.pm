@@ -14,6 +14,7 @@ use Sys::Hostname qw(hostname);
 use Time::HiRes qw(sleep);
 use POSIX qw(strftime);
 use HPS::Registry::Keys;
+use HPS::Generation ();
 
 my $KEY_RE = qr/^[A-Za-z0-9_-]+$/;
 
@@ -157,7 +158,20 @@ sub _db_set ($self, $db, $key, $value) {
     unlink $tmp if !$ok;
     _release($lock);
     die $err unless $ok;
+    $self->_count($db);
     return 1;
+}
+
+# The generation counter (docs/STATE.md) moves after a write that has
+# succeeded, for a registry directory under the config tree. A failure to move
+# it is a warning and does not fail the write.
+sub generation_bump ($self) { return HPS::Generation::bump($self->config_base) }
+
+sub _count ($self, $db) {
+    my $base = $self->{config_base};
+    return unless defined $base && length $base && index($db, "$base/") == 0;
+    $self->generation_bump;
+    return;
 }
 
 sub _db_unset ($self, $db, $key) {
@@ -167,8 +181,9 @@ sub _db_unset ($self, $db, $key) {
     mkdir_p("$db/.lock");
     my $lock = "$db/.lock/$key.lock";
     $self->_acquire($lock, 'write') or die "Cannot acquire lock for $key\n";
-    unlink $file;
+    my $gone = unlink $file;
     _release($lock);
+    $self->_count($db) if $gone;
     return 1;
 }
 
@@ -405,6 +420,7 @@ sub host_remove ($self, $mac) {
     require File::Path;
     File::Path::remove_tree($db);
     die "Cannot remove $db\n" if -d $db;
+    $self->generation_bump;
     return 1;
 }
 

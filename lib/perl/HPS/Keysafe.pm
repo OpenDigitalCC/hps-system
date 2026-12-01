@@ -174,18 +174,28 @@ sub _create_key ($path, $len = $KEY_BYTES) {
     }
     if (link($tmp, $path)) {
         unlink $tmp;
-        return $key;
+        return wantarray ? ($key, 1) : $key;
     }
     my $lerr = $!;
     unlink $tmp;
     _fail('failed', "Cannot place $path: $lerr") unless -e $path || -l $path;
-    return _read_key($path, $len);   # lost the race, or it was already there
+    my $theirs = _read_key($path, $len);   # lost the race, or it was already there
+    return wantarray ? ($theirs, 0) : $theirs;
+}
+
+# The generation counter moves after a keysafe write that has succeeded (docs/STATE.md).
+sub _bump ($self) {
+    my $reg = $self->{registry};
+    $reg->generation_bump if $reg->can('generation_bump');
+    return;
 }
 
 sub _get_or_create ($self, $dir, $file, $len = $KEY_BYTES) {
     my $path = "$dir/$file";
     return _read_key($path, $len) if -e $path || -l $path;
-    return _create_key($path, $len);
+    my ($key, $created) = _create_key($path, $len);
+    $self->_bump if $created;
+    return $key;
 }
 
 # The key for one host and name; created on first use. Returns raw bytes.
@@ -208,6 +218,7 @@ sub delete_key ($self, $mac, $name) {
     my $path = "$dir/$name.key";
     return 0 unless -e $path || -l $path;
     unlink $path or _fail('failed', "Cannot remove $path: $!");
+    $self->_bump;
     return 1;
 }
 
@@ -268,6 +279,7 @@ sub put_secret ($self, $name, $value) {
         unlink $tmp;
         _fail('failed', "Cannot place $path: $e");
     }
+    $self->_bump;
     return 1;
 }
 
@@ -310,6 +322,7 @@ sub delete_secret ($self, $name) {
     my $path = "$dir/$name.cred";
     return 0 unless -e $path || -l $path;
     unlink $path or _fail('failed', "Cannot remove $path: $!");
+    $self->_bump;
     return 1;
 }
 
@@ -354,6 +367,7 @@ sub repair_permissions ($self) {
         }
     }
     closedir $dh;
+    $self->_bump if @changed;
     return @changed;
 }
 

@@ -104,3 +104,82 @@ hps_state_fix_tree() {
   HPS_STATE_FIX_COUNT=$(find "$top" -name keysafe -prune -o -print | wc -l)
   return 0
 }
+
+#===============================================================================
+# The generation counter (docs/STATE.md)
+#===============================================================================
+# A plain non-negative integer in the file GENERATION at the top of the config
+# tree (HPS_CONFIG_BASE, default /srv/hps-config). Perl twin: HPS::Generation;
+# both take the same lock file, .GENERATION.lock beside the counter, with flock.
+
+# hps_generation_read [config_base]: print the counter; 0 when the file is
+# missing. A file that is not a plain non-negative integer is an error that
+# names it (status 1, nothing printed); it is never read as 0.
+hps_generation_read() {
+  local base=${1:-${HPS_CONFIG_BASE:-/srv/hps-config}}
+  local file="$base/GENERATION" text
+  if [[ ! -e "$file" && ! -L "$file" ]]; then
+    echo 0
+    return 0
+  fi
+  # the trailing x keeps every trailing newline: digits and at most one newline
+  if ! text=$(cat -- "$file" 2>/dev/null && echo x); then
+    text=bad
+  fi
+  text=${text%x}
+  text=${text%$'\n'}
+  if [[ ! "$text" =~ ^[0-9]+$ ]]; then
+    echo "hps-state: $file is not a plain non-negative integer; it is left as it is" >&2
+    return 1
+  fi
+  echo $((10#$text))
+}
+
+# hps_generation_bump [config_base]: add one, under the lock, by a temporary
+# file and a rename in the same directory. Call it after the write it counts
+# has succeeded. It always returns 0: a failure is a warning through the logger
+# and never fails the write; a damaged file is left as it was.
+hps_generation_bump() {
+  local base=${1:-${HPS_CONFIG_BASE:-/srv/hps-config}}
+  local file="$base/GENERATION" lock="$base/.GENERATION.lock" err
+  if ! err=$(_hps_generation_bump_locked "$base" "$file" "$lock" 2>&1); then
+    _hps_state_log warn "generation not incremented (${file}): ${err}"
+  fi
+  return 0
+}
+
+_hps_generation_bump_locked() {
+  local base=$1 file=$2 lock=$3 n tmp
+  (
+    exec 9>>"$lock" || { echo "cannot open $lock"; exit 1; }
+    flock -x 9 || { echo "cannot lock $lock"; exit 1; }
+    n=$(hps_generation_read "$base" 2>&1) || { echo "$n"; exit 1; }
+    n=$((n + 1))
+    tmp="$base/.GENERATION.$$.tmp"
+    if ! (umask 077; printf '%s\n' "$n" > "$tmp"); then
+      rm -f "$tmp"
+      echo "cannot write $tmp"
+      exit 1
+    fi
+    if [[ -e "$file" ]]; then
+      chmod --reference="$file" "$tmp" 2>/dev/null || true
+      if [[ "$(id -u)" -eq 0 ]]; then chown --reference="$file" "$tmp" 2>/dev/null || true; fi
+    else
+      chmod 664 "$tmp" 2>/dev/null || true
+      if _hps_state_group_usable; then chgrp "$HPS_STATE_GROUP" "$tmp" 2>/dev/null || true; fi
+    fi
+    if ! mv -f "$tmp" "$file"; then
+      rm -f "$tmp"
+      echo "cannot rename $tmp to $file"
+      exit 1
+    fi
+  )
+}
+
+# hps_generation_bump_for <registry dir>: bump after a registry write, but only
+# for a directory under the config tree (a registry kept elsewhere is not state).
+hps_generation_bump_for() {
+  local base=${HPS_CONFIG_BASE:-/srv/hps-config}
+  [[ "${1:-}" == "$base"/* ]] || return 0
+  hps_generation_bump "$base"
+}
