@@ -12,6 +12,14 @@ package HPS::Keysafe;
 # accessible, a symlink, or not owned by the running uid is refused (kind
 # 'perms') and never chmod'ed silently; repair_permissions is the operator's
 # explicit call.
+#
+# A new key file or a new stored secret is copied to the other disk hosts before the call returns
+# (HPS::State::KeyWait, docs/STATE.md): when the cluster has a target (a paired host of type BSL) the
+# call waits until each holds a generation that has the new file, or dies with kind 'refused' naming the
+# target; the file stays in the keysafe. While it is unconfirmed a marker <file>.pending holds the
+# generation, and the next call that would give out the file confirms first. With no target nothing
+# is waited for. new(state_sync => sub ($keysafe, $generation, $marker)) replaces the wait (for tests),
+# new(state_sync_opts => {...}) passes options to HPS::State::KeyWait::confirm.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -20,6 +28,7 @@ no warnings 'experimental::signatures';
 use Fcntl qw(O_WRONLY O_RDONLY O_CREAT O_EXCL O_NOFOLLOW);
 use IO::Handle;
 use HPS::Registry;
+use HPS::Generation ();
 
 package HPS::Keysafe::Error {
     # kind: usage, refused, notfound, failed, perms, malformed
@@ -36,7 +45,7 @@ sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 # new(registry => $reg | registry_opts => {...}, cluster => $name)
 sub new ($class, %opt) {
     my $reg = $opt{registry} // HPS::Registry->new(%{ $opt{registry_opts} // {} });
-    my $self = bless { registry => $reg, cluster => $opt{cluster} }, $class;
+    my $self = bless { registry => $reg, cluster => $opt{cluster}, state_sync => $opt{state_sync}, state_sync_opts => $opt{state_sync_opts} }, $class;
     return $self;
 }
 
@@ -183,18 +192,53 @@ sub _create_key ($path, $len = $KEY_BYTES) {
     return wantarray ? ($theirs, 0) : $theirs;
 }
 
-# The generation counter moves after a keysafe write that has succeeded (docs/STATE.md).
+# The generation counter moves after a keysafe write that has succeeded (docs/STATE.md). Returns the
+# generation after the move (undef when the registry has no counter or it could not be read).
 sub _bump ($self) {
     my $reg = $self->{registry};
-    $reg->generation_bump if $reg->can('generation_bump');
+    return unless $reg->can('generation_bump');
+    my $g = $reg->generation_bump;
+    return $g if defined $g;
+    return eval { HPS::Generation::current($reg->config_base) };
+}
+
+# The copy of a new file to the other disk hosts (see the head of this file): $gen the generation that
+# has it, $path the file. Dies, kind 'refused', when a target does not confirm.
+sub _copied ($self, $gen, $path) {
+    my $sync = $self->{state_sync} // \&_default_sync;
+    $sync->($self, $gen, "$path.pending");
+    return;
+}
+
+sub _default_sync ($self, $gen, $marker) {
+    require HPS::State::KeyWait;
+    HPS::State::KeyWait::confirm(registry => $self->{registry}, generation => $gen, marker => $marker, %{ $self->{state_sync_opts} // {} });
+    return;
+}
+
+# A file whose creation was not confirmed (its marker is there) is confirmed before it is given out.
+sub _confirm_pending ($self, $path) {
+    my $marker = "$path.pending";
+    return unless -f $marker;
+    open(my $fh, '<', $marker) or return;
+    my $gen = <$fh>;
+    close $fh;
+    return unless defined $gen && $gen =~ /\A([0-9]+)\s*\z/;
+    $self->_copied($1 + 0, $path);
     return;
 }
 
 sub _get_or_create ($self, $dir, $file, $len = $KEY_BYTES) {
     my $path = "$dir/$file";
-    return _read_key($path, $len) if -e $path || -l $path;
+    if (-e $path || -l $path) {
+        $self->_confirm_pending($path);
+        return _read_key($path, $len);
+    }
     my ($key, $created) = _create_key($path, $len);
-    $self->_bump if $created;
+    if ($created) {
+        my $gen = $self->_bump;
+        $self->_copied($gen, $path) if defined $gen;
+    }
     return $key;
 }
 
@@ -261,6 +305,7 @@ sub put_secret ($self, $name, $value) {
     _fail('usage', 'An empty secret is refused') unless defined $value && length $value;
     my $dir  = $self->_secret_dir(1);
     my $path = "$dir/$name.cred";
+    my $is_new = (-e $path || -l $path) ? 0 : 1;
     my $tmp  = sprintf('%s/.tmp.%d.%s', $dir, $$, unpack('H*', _random(6)));
     my $old  = umask(077);
     my $ok   = sysopen(my $fh, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -279,7 +324,8 @@ sub put_secret ($self, $name, $value) {
         unlink $tmp;
         _fail('failed', "Cannot place $path: $e");
     }
-    $self->_bump;
+    my $gen = $self->_bump;
+    $self->_copied($gen, $path) if $is_new && defined $gen;
     return 1;
 }
 

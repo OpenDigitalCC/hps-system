@@ -58,6 +58,9 @@ sub in_set ($rel, $is_dir) {
         # What the sender records of its own pushes (push_all) is no part of what it sends: the copy of
         # a generation then has one content however many targets were sent to and in whatever order.
         return 0 if !$is_dir && $p[-1] eq 'state_generation.json' && @p == 6 && $p[1] eq 'clusters' && $p[3] eq 'hosts';
+        # The marker of a key whose copy to the other disk hosts is not confirmed (HPS::State::KeyWait): the
+        # sender's own business, and it ends when the copy is confirmed.
+        return 0 if !$is_dir && $p[-1] =~ /\.pending\z/ && grep { $_ eq 'keysafe' } @p[ 1 .. $#p - 1 ];
         return 1;
     }
     if ($p[0] eq 'ctrl-exec') {
