@@ -33,6 +33,23 @@ capabilities and removals are called out explicitly.
   already on it). `docs/IPXE.md` "Drives behind a controller that the OS does not see". Tests: `t/418-hidden-drives.t`,
   `scripts/tests/test_p3_418_hidden_drives_node.bats`, `scripts/tests/test_p3_419_hidden_drives_intake.bats`.
 
+## A disk that is a whole disk of the host, and a machine with no disk (2026-12-01)
+
+- **Added** `"host_disk": "<name under /dev/disk/by-id/>"` for a disk of a machine definition (an operator's definition only; a tenant's
+  define refuses it): the whole disk of the machine's compute host is handed to the guest as it is, a raw virtio disk (cache `none`,
+  I/O `native`, as for a zvol or an md mirror). HPS never writes to it. `vm-define --host-disk <id>` refuses, with the reason, an id that
+  is missing, a partition, a device-mapper, md, zvol or loop device, a disk with a holder, a mounted one (or a partition of it), swap,
+  a member of an assembled md array or an imported pool, or a disk another defined machine of the host has, and refuses when a check
+  cannot be made; `vm-start` makes the check again before every start. `define` refuses the same disk of the same host twice. No
+  throughput limit is derived for it; an explicit `mbps_max` or `iops_max` stands. `vm-status` adds a `HOSTDISK <vm> <target> <id>
+  present|missing` line and `hps-workload status` shows it. Capacity does not count it; `destroy` never touches it; `grow-disk`,
+  `move` and a drain's move refuse it with the reason. `docs/WORKLOADS.md` "A whole disk of the host, and a machine with no disk".
+  Tests: `t/430-workload-host-disk.t`, `scripts/tests/test_rebuild_r1_host_disk.bats`.
+- **Changed** a `boot: disk` machine with no disk is refused with a message that says only a `boot: network` machine may have none; the
+  paths that assumed a first disk (image write, seed, `grow-disk`, status, capacity, drain's node test, move) are tested with none
+  (`t/430-workload-host-disk.t`). `vm-start` reads the guest's definition (`virsh dumpxml`) before it starts it, so the call order of a
+  start has one more call (`domstate dumpxml start domstate dumpxml`; three tests updated).
+
 ## A card is given the MTU of its bridge (2026-12-01)
 
 - **Fixed** a guest on a VXLAN segment kept an MTU of 1500 under a bridge of 1450 (the transit network less the 50 bytes of VXLAN), so a

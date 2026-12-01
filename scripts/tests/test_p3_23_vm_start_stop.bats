@@ -22,7 +22,7 @@ teardown() {
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "VM vm1 running" ]
-  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate start domstate dumpxml" ]
+  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate dumpxml start domstate dumpxml" ]
 }
 
 @test "vm-start: idempotent, a running guest is a no-op (no start call) and exits 0" {

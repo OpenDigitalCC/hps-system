@@ -522,6 +522,8 @@ To change it later: `hps-workload destroy w1`, then `hps-workload-define w1
 (`vm-seed-write`, the seed as that node run's input), and cloud-init reads it
 once, so a changed seed needs destroy, define `--replace` and create.
 
+A machine of the cluster itself may be given a whole disk of its compute host (`"disks": [{"name": "data", "host_disk": "<name under /dev/disk/by-id/>"}]`) or no disk at all when it boots from the network. HPS never writes to such a disk; the node refuses a disk that is mounted, held, in a pool or an md array, a partition, or already given to another machine, at create and before every start, naming why (`docs/WORKLOADS.md` "A whole disk of the host, and a machine with no disk"). `hps-workload status` shows it as `host disk <name>: <id>`, with whether the host still has it.
+
 ### Listing workloads, images and free guest memory
 
 `hps-workload list [--project P] [--json]`, `hps-workload images [--json]` and

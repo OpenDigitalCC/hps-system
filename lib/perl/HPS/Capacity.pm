@@ -89,9 +89,16 @@ sub summarise ($name, $raw) {
         }
         my $disks = exists $vm->{disks} ? $vm->{disks} : [];
         $bad->("VM $vn: disks is not a list") unless ref $disks eq 'ARRAY';
-        my ($first_local, @vm_legs);
+        my ($first_local, @vm_legs, @host_disks);
         for my $d (@$disks) {
             $bad->("VM $vn: a disk is not an object") unless ref $d eq 'HASH';
+            if (exists $d->{host_disk}) {
+                # A whole disk of the compute host: not a volume of any pool, so it adds nothing to the legs, the disk
+                # figure of an allocation or a pool's commitment.
+                $bad->("VM $vn: host_disk is not a name") unless defined $d->{host_disk} && !ref $d->{host_disk} && length $d->{host_disk};
+                push @host_disks, "$d->{host_disk}";
+                next;
+            }
             my $mib = size_mib($d->{size});
             $bad->("VM $vn: a disk has no size like 20G") unless defined $mib;
             $bad->("VM $vn: a disk has no legs") unless ref $d->{legs} eq 'ARRAY' && @{ $d->{legs} } >= 1 && @{ $d->{legs} } <= 2;
@@ -115,7 +122,8 @@ sub summarise ($name, $raw) {
             $bad->("VM $vn: a net has no name") unless defined $n && !ref $n && length $n;
             $net{$n} = 1;
         }
-        push @{ $s{vms} }, { name => $vn, host => $host, mem_mib => $vm->{memory_mib} + 0, vcpus => $vm->{vcpus} + 0 };
+        push @{ $s{vms} }, { name => $vn, host => $host, mem_mib => $vm->{memory_mib} + 0, vcpus => $vm->{vcpus} + 0,
+            boot => (defined $vm->{boot} && !ref $vm->{boot} && $vm->{boot} eq 'network' ? 'network' : 'disk'), host_disks => \@host_disks };
         push @{ $s{vm_names} }, $vn;
         $s{mem_mib} += $vm->{memory_mib};
         $s{vcpus} += $vm->{vcpus};
@@ -332,6 +340,35 @@ sub check_room ($wl, $name, $new, %o) {
         _fail('refused', $detail);
     }
     return @notes;
+}
+
+# check_host_disks($wl, $name, \%summary): a whole disk of a host (host_disk) is given to one machine of that host only. Refuses
+# (kind refused) a definition that gives a disk to a VM on a compute host where another stored definition, or another VM of this one,
+# has it already. The node refuses the same at create and at every start (vm-define, vm-start); this is the early answer, by the
+# definitions. Returns notes (none).
+sub check_host_disks ($wl, $name, $new) {
+    return () unless grep { @{ $_->{host_disks} // [] } } @{ $new->{vms} };
+    my $defs = eval { definitions($wl) } or _fail('failed', "define $name: the host disks could not be checked: a stored definition cannot be counted");
+    my %have;
+    for my $d (@$defs) {
+        next if $d->{name} eq $name;
+        for my $vm (@{ $d->{vms} }) {
+            my $mac = eval { $wl->_mac($vm->{host}) } // next;
+            $have{"$mac $_"} = "$d->{name}/$vm->{name}" for @{ $vm->{host_disks} // [] };
+        }
+    }
+    my %mine;
+    for my $vm (@{ $new->{vms} }) {
+        my $mac = eval { $wl->_mac($vm->{host}) } // next;
+        for my $id (@{ $vm->{host_disks} // [] }) {
+            _fail('refused', "VM $vm->{name}: the host disk $id of compute host $vm->{host} is given to $have{\"$mac $id\"} already; a whole disk goes to one machine")
+                if $have{"$mac $id"};
+            _fail('refused', "VM $vm->{name}: the host disk $id of compute host $vm->{host} is given to VM $mine{\"$mac $id\"} of this workload already; a whole disk goes to one machine")
+                if $mine{"$mac $id"};
+            $mine{"$mac $id"} = $vm->{name};
+        }
+    }
+    return ();
 }
 
 #--- the report ----------------------------------------------------------------------

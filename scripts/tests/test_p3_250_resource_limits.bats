@@ -106,7 +106,7 @@ budget() {
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
   [[ "$output" == *"no guest memory budget"* ]]
-  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate start domstate dumpxml" ]
+  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate dumpxml start domstate dumpxml" ]
 }
 
 @test "vm-start: memory.max 'max' is no budget" {

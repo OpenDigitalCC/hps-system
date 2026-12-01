@@ -279,6 +279,8 @@ sub render_status {
             $v->{recorded_state} // '-', $v->{state} . (defined $v->{pause_reason} ? " ($v->{pause_reason})" : ''),
             $v->{ok} ? '' : ' (a node call failed)');
         $out .= "    mirror $_->{name}: $_->{state}\n" for @{ $v->{mirrors} };
+        $out .= "    host disk $_->{disk}: $_->{id}, the host " . (!defined $_->{present} ? 'was not asked' : $_->{present} ? 'has it' : 'DOES NOT HAVE IT') . "\n"
+            for @{ $v->{host_disks} // [] };
         if (my $u = $v->{utilisation}) {
             $out .= sprintf("    utilisation (%s): cpu %s%% rss %s of %s MiB, %s vcpus, disk rd %s wr %s B/s, net rx %s tx %s B/s\n",
                 $u->{sampled_at}, map { $_ // '-' } @$u{qw(cpu_pct rss_mib mem_mib vcpus rd_bps wr_bps rx_bps tx_bps)});

@@ -635,7 +635,7 @@ sub _load ($self, $name, %o) {
             push @mirrors, $mirror if $mirrored;
             push @iqns, map { $_->{target} } grep { $_->{kind} eq 'iscsi' } @$legs;
             push @disks, { disk => $dn, mirror => ($mirrored ? $mirror : 'not applicable (one leg, no mirror)'), mirror_name => $mirror,
-                size => $dd{$dn}{size} // $legs->[0]{size} // NOT_RECORDED, mirrored => $mirrored, device => $rvm->{disks}{$dn}{md} // NOT_RECORDED, legs => $legs };
+                size => $dd{$dn}{size} // (defined $dd{$dn}{host_disk} ? "a whole disk of the host: $dd{$dn}{host_disk}" : @$legs ? $legs->[0]{size} : undef) // NOT_RECORDED, mirrored => $mirrored, device => $rvm->{disks}{$dn}{md} // NOT_RECORDED, legs => $legs };
         }
         push @vms, { vm => $vn, _ch => $ch, _mirrors => \@mirrors, _iqns => \@iqns,
             compute_host => { name => $cname // NOT_RECORDED, address => $ch->{ip} // NOT_RECORDED, recorded_from => defined $rvm->{host} ? 'workload record' : defined $cname ? 'workload definition' : NOT_RECORDED },

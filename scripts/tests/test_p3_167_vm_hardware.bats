@@ -271,7 +271,7 @@ bridge vlan add dev vnet2 vid 120 pvid untagged" ]
   : > "$SHIM_LOG"
   run bash "$S/vm-start" n1
   [ "$status" -eq 0 ]
-  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate start domstate dumpxml" ]
+  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate dumpxml start domstate dumpxml" ]
   s=$(grep -n '^virsh start' "$SHIM_LOG" | cut -d: -f1)
   b=$(grep -n '^bridge vlan del' "$SHIM_LOG" | head -n 1 | cut -d: -f1)
   [ "$s" -lt "$b" ]

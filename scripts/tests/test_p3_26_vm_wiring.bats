@@ -84,6 +84,8 @@ code() {
     # vm-image-write paces its write with dd (--mbps-max); no other script here runs dd
     case "$s" in
       vm-image-write) run ! bash -c "grep -v '^[[:space:]]*#' '$SD/$s' | grep -E '(^|[ (])(zpool|mdadm|wipefs|mkfs[.a-z0-9]*)[ ]'" ;;
+      # the host-disk check (a whole disk of the host handed to a guest) READS the imported pools: `zpool status -P`, nothing else of zpool
+      vm-define | vm-start) run ! bash -c "grep -v '^[[:space:]]*#' '$SD/$s' | grep -vE 'zpool status -P|command -v zpool ' | grep -E '(^|[ (])(zpool|mdadm|wipefs|dd|mkfs[.a-z0-9]*)[ ]'" ;;
       *) run ! bash -c "grep -v '^[[:space:]]*#' '$SD/$s' | grep -E '(^|[ (])(zpool|mdadm|wipefs|dd|mkfs[.a-z0-9]*)[ ]'" ;;
     esac
     case "$s" in

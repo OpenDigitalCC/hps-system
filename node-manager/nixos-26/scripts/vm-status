@@ -14,10 +14,16 @@
 # the pause reason of virsh domstate --reason as one lower-case token: ioerror
 # (a disk I/O error: vm-resume can resume it), user (an operator paused it),
 # migrating, saving, ..., unknown (libvirt gave none, or it could not be read).
+# A guest with a whole disk of this host (a disk whose source is under /dev/disk/by-id) also gets, before its VM line,
+#   HOSTDISK <vm> <target> <id> present|missing
+# one line per such disk: present when the host still has the id, missing when it does not.
 # The last line is always a VM line, or "no VMs" when none is defined.
 # Exit: 0, 2 usage, 4 the named VM is not defined.
 
 set -euo pipefail
+
+: "${HPS_DEV:=/dev}"
+: "${HPS_DISK_BY_ID:=$HPS_DEV/disk/by-id}"
 
 log() {
   printf '[vm-status] %s\n' "$*" >&2
@@ -43,15 +49,31 @@ USAGE
 }
 
 report_one() {
-  local vm=$1 state
+  local vm=$1 state blk
   run virsh -c qemu:///system dominfo "$vm"
-  run virsh -c qemu:///system domblklist "$vm"
+  blk=$(run virsh -c qemu:///system domblklist "$vm")
+  printf '%s\n' "$blk"
   state=$(run virsh -c qemu:///system domstate "$vm")
   report_nics "$vm"
+  report_host_disks "$vm" "$blk"
   if [[ "$state" == paused ]]; then
     report_pause "$vm"
   fi
   printf 'VM %s %s\n' "$vm" "$state"
+}
+
+# report_host_disks <vm> <domblklist output>: a HOSTDISK line per disk of the guest that is a whole disk of this host.
+report_host_disks() {
+  local vm=$1 target source id
+  while read -r target source; do
+    [[ "$source" == "$HPS_DISK_BY_ID"/* ]] || continue
+    id=${source#"$HPS_DISK_BY_ID"/}
+    if [[ -e "$source" ]]; then
+      printf 'HOSTDISK %s %s %s present\n' "$vm" "$target" "$id"
+    else
+      printf 'HOSTDISK %s %s %s missing\n' "$vm" "$target" "$id"
+    fi
+  done <<< "$2"
 }
 
 # report_pause <vm>: the PAUSED line, the reason as a token ("I/O error" and

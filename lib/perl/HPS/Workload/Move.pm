@@ -157,6 +157,8 @@ sub _move ($wl, $name, %a) {
     my (%legmac, @disk_hosts, %seen_host);
     for my $vm (@{ $def->{vms} }) {
         for my $d (@{ $vm->{disks} }) {
+            _refuse("disk $d->{name} of VM $vm->{name} is a whole disk of its compute host ($d->{host_disk}): it is a disk of that machine and cannot follow the guest to another host")
+                if defined $d->{host_disk};
             for my $l (@{ $d->{legs} }) {
                 _refuse("disk $d->{name} of VM $vm->{name} has a leg on the compute host itself (a local zvol in pool $l->{pool}): the disk cannot follow the guest to another host")
                     if exists $l->{pool};

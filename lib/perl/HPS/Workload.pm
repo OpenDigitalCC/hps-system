@@ -74,7 +74,11 @@ my %SMK  = map { $_ => 1 } qw(vendor product serial);
 my %NIC_MODELS = map { $_ => 1 } qw(virtio e1000e rtl8139);
 my %DISK_BUSES = map { $_ => 1 } qw(virtio scsi sata);
 my $SMBIOS_RE = qr/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}\z/;
-my %DSK = map { $_ => 1 } qw(name size legs iops_max mbps_max mbps_max_derived);
+my %DSK = map { $_ => 1 } qw(name size legs iops_max mbps_max mbps_max_derived host_disk);
+# host_disk: a name under /dev/disk/by-id/ on the machine's compute host (docs/WORKLOADS.md "A whole disk of the host"):
+# a plain token, never a path, and not a name that is only dots.
+my $HOST_DISK_RE = qr/\A[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}\z/;
+my $HOST_DISK_RULE = 'a name under /dev/disk/by-id/: letters, digits and _ . : + -, no /, starting with a letter or digit';
 # Resource limits (docs/WORKLOADS.md "Resource limits"): field => [min, max] and
 # the vm-define option; per VM, then per disk.
 my @VM_LIMITS = ([ cpu_weight => 1, 10000, '--cpu-weight' ], [ cpu_max_pct => 1, 100, '--cpu-max-pct' ],
@@ -177,6 +181,16 @@ sub _validate_disk ($where, $disk) {
     _only($where, $disk, \%DSK);
     _bad($where, "name must match $NAME_RE") unless _plain($disk->{name}) && $disk->{name} =~ $NAME_RE;
     $where .= " disk '$disk->{name}'";
+    if (exists $disk->{host_disk}) {
+        # A whole disk of the compute host: it has no size, no legs and nothing HPS makes. HPS hands it over as it is
+        # (it never writes to it), so every key that belongs to a volume is refused.
+        for my $k (qw(size legs mbps_max_derived)) {
+            _bad($where, "host_disk excludes $k (a whole disk of the host is not a volume HPS makes)") if exists $disk->{$k};
+        }
+        _bad($where, "host_disk must be $HOST_DISK_RULE") unless _plain($disk->{host_disk}) && $disk->{host_disk} =~ $HOST_DISK_RE;
+        my %hl = _limits($where, $disk, \@DISK_LIMITS);
+        return { name => "$disk->{name}", host_disk => "$disk->{host_disk}", legs => [], %hl };
+    }
     _bad($where, "size must match $SIZE_RE (like 20G)") unless _plain($disk->{size}) && $disk->{size} =~ $SIZE_RE;
     my $legs = $disk->{legs};
     _bad($where, 'legs must be a list of 1 or 2 legs') unless ref $legs eq 'ARRAY' && @$legs >= 1 && @$legs <= 2;
@@ -253,7 +267,7 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     my $prio = exists $vm->{priority} ? $vm->{priority} : undef;
     _bad($where, 'priority must be 1-5') if defined $prio && !_int_in($prio, 1, 5);
     my $disks = $net_boot ? ($vm->{disks} // []) : $vm->{disks};
-    _bad($where, $net_boot ? 'disks must be a list' : 'disks must be a non-empty list')
+    _bad($where, $net_boot ? 'disks must be a list' : 'disks must be a non-empty list (only a VM with "boot": "network" may have no disk)')
         unless ref $disks eq 'ARRAY' && ($net_boot || @$disks);
     _bad($where, "at most $MAX_DISKS disks per VM") if @$disks > $MAX_DISKS;
     my (%seen, @d);
@@ -262,6 +276,9 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
         _bad($where, "disk name '$nd->{name}' is used twice") if $seen{ $nd->{name} }++;
         push @d, $nd;
     }
+    # The first disk of a disk-boot VM is the one vm-image-write fills: HPS never writes to a whole disk of the host.
+    _bad($where, 'the first disk of a VM that boots from its disk gets the image, so it cannot be a host_disk (HPS never writes to one)')
+        if !$net_boot && @d && defined $d[0]{host_disk};
     my $nets = $vm->{nets};
     _bad($where, 'nets must be a non-empty list of network names') unless ref $nets eq 'ARRAY' && @$nets;
     # A net may be listed more than once: one NIC per entry, so a VM can have
@@ -762,6 +779,7 @@ sub _fill_limits ($self, $raw) {
     for my $vm (@{ $raw->{vms} // [] }) {
         for my $d (@{ $vm->{disks} // [] }) {
             next unless ref $d eq 'HASH';
+            next if exists $d->{host_disk};    # not a tenant's disk: no throughput limit is derived for it
             my $row = { vm => $vm->{name}, disk => $d->{name} };
             if (exists $d->{mbps_max} && !exists $d->{mbps_max_derived}) {
                 push @out, { %$row, mbps_max => $d->{mbps_max} + 0, derived => 0, source => 'set in the definition' };
@@ -903,6 +921,7 @@ sub _held_at_define ($self, $name, $def, $text, %a) {
     my @notes = eval {
         (HPS::Capacity::guard_define($self, $name, $new, as_tenant => $a{as_tenant}),
          HPS::Capacity::check_room($self, $name, $new, strict => $strict),
+         HPS::Capacity::check_host_disks($self, $name, $new),
          ($def->{apart_from} ? HPS::Placement::check_apart($self, $name, $new, $def->{apart_from}, strict => $strict) : ()),
          ($def->{needs} ? HPS::Placement::check_needs($self, $name, $new, $def->{needs}, strict => $strict) : ()));
     };
@@ -1213,6 +1232,13 @@ sub _vm_info ($self, $def, $vm) {
         : $reg->host_exists($mac, 'storage_pool') ? $reg->host_get($mac, 'storage_pool') : $self->_cluster;
     my @disks;
     for my $d (@{ $vm->{disks} }) {
+        if (defined $d->{host_disk}) {
+            # A whole disk of the compute host: the node script hands it over as it is. No mirror, no zvol, no legs.
+            push @disks, { name => $d->{name}, size => undef, mirror => undef, dataset => undef, specs => [], mirrored => 0,
+                host_disk => $d->{host_disk}, device => "/dev/disk/by-id/$d->{host_disk}",
+                (map { exists $d->{$_} ? ($_ => $d->{$_}) : () } qw(iops_max mbps_max)) };
+            next;
+        }
         my $mirror = "$vm->{name}-$d->{name}";
         my ($local) = grep { exists $_->{pool} } @{ $d->{legs} };
         my $ds = $local ? _dataset($def->{name}, $vm->{name}, $d->{name}, $local->{pool}) : undef;
@@ -1306,7 +1332,7 @@ sub _define_args ($self, $layout, $vm, $in, $macs = undef) {
     my $net_boot = $vm->{boot} eq 'network';
     return [ $vm->{name}, '--memory', $vm->{memory_mib}, '--vcpus', $vm->{vcpus},
         ($net_boot ? ('--boot', 'network') : ()), (defined $vm->{boot_nic} ? ('--boot-nic', $vm->{boot_nic}) : ()),
-        (map { ('--disk', $_->{device}, _limit_args($_, \@DISK_LIMITS)) } @{ $in->{disks} }),
+        (map { ((defined $_->{host_disk} ? ('--host-disk', $_->{host_disk}) : ('--disk', $_->{device})), _limit_args($_, \@DISK_LIMITS)) } @{ $in->{disks} }),
         (map { $self->_net_args($layout, $vm, $_, $macs ? $macs->[$_] : undef) } 0 .. $#{ $vm->{nets} }),
         ($net_boot ? () : ('--image', "$in->{image_dir}/$vm->{image}.qcow2")), _hardware_args($vm),
         _limit_args($vm, \@VM_LIMITS), $self->_error_policy_args ];
@@ -1994,6 +2020,8 @@ sub _steps_grow_disk ($self, $def, %a) {
     my $in = $self->_vm_info($def, $vm);
     my ($d) = grep { $_->{name} eq $a{disk} } @{ $in->{disks} };
     _fail('notfound', "VM '$vm->{name}' of workload '$def->{name}' has no disk '$a{disk}'") unless $d;
+    _fail('refused', "disk '$d->{name}' is a whole disk of the host ($d->{host_disk}): it has no size HPS can change, so grow-disk does not apply")
+        if defined $d->{host_disk};
     _fail('refused', "disk '$d->{name}' is mirrored ($d->{mirror}): grow-disk grows a single local zvol only")
         if $d->{mirrored};
     my $stor = $self->_st($vm->{compute});
@@ -2219,6 +2247,7 @@ sub _new_record ($self, $def) {
         for my $di (0 .. $#{ $vm->{disks} }) {
             my ($d, $id) = ($vm->{disks}[$di], $in->{disks}[$di]);
             my @r;
+            if (defined $d->{host_disk}) { $remote{ $d->{name} } = []; next }
             for my $li (0 .. $#{ $d->{legs} }) {
                 my $l = $d->{legs}[$li];
                 next unless defined $l->{iqn};
@@ -2232,7 +2261,8 @@ sub _new_record ($self, $def) {
         }
         $vms{ $vm->{name} } = { host => $vm->{compute}, state => 'creating', ($vm->{provides_network} ? (provides_network => JSON::PP::true) : ()),
             (_keys_seed($def, $vm) ? (seed_planned => JSON::PP::true) : ()),
-            disks => { map { $_->{name} => { md => $_->{device}, legs => $_->{specs}, (@{ $remote{ $_->{name} } } ? (remote => $remote{ $_->{name} }) : ()) } } @{ $in->{disks} } } };
+            disks => { map { $_->{name} => { md => $_->{device}, legs => $_->{specs}, (defined $_->{host_disk} ? (host_disk => $_->{host_disk}) : ()),
+            (@{ $remote{ $_->{name} } } ? (remote => $remote{ $_->{name} }) : ()) } } @{ $in->{disks} } } };
     }
     return { state => 'creating', class => $def->{class}, (defined $def->{tenant} ? (tenant => $def->{tenant}) : ()),
         vms => \%vms, created_at => $self->_stamp, by => $self->{by}, done => [] };
@@ -2402,6 +2432,8 @@ sub _post_status ($self, $def, $out) {
             # a paused guest: why (an older node image prints no PAUSED line)
             my ($pl) = reverse grep { /^PAUSED \S+ reason=[a-z0-9]+$/ } @lines;
             $v->{pause_reason} = $pl =~ s/^.*reason=//r if defined $pl && ($v->{state} // '') eq 'paused';
+            # a whole disk of the host: the node says whether the host still has it (HOSTDISK <vm> <target> <id> present|missing)
+            $v->{host_disk_seen} = { map { /^HOSTDISK \S+ \S+ (\S+) (present|missing)$/ ? ($1 => ($2 eq 'present' ? 1 : 0)) : () } @lines };
         }
         else {
             my ($l) = reverse grep { /^MIRROR \S+ / } @lines;
@@ -2433,7 +2465,16 @@ sub _post_status ($self, $def, $out) {
             : !defined $now ? 'written at create; the definition has none now'
             : $was eq $now ? 'as written' : 'changed since create (destroy and create to apply it)';
     }
+    # The whole disks of the host a VM is defined with: its id, and whether the compute host still has it (undef: the node did
+    # not say, as when the VM is not defined there).
+    for my $vm (grep { $vms{ $_->{name} } } @{ $def->{vms} }) {
+        my $v = $vms{ $vm->{name} };
+        my $seen = delete $v->{host_disk_seen} // {};
+        my @hd = map { +{ disk => $_->{name}, id => $_->{host_disk}, present => $seen->{ $_->{host_disk} } } } grep { defined $_->{host_disk} } @{ $vm->{disks} };
+        $v->{host_disks} = \@hd if @hd;
+    }
     for my $v (values %vms) {
+        delete $v->{host_disk_seen};
         my ($u, $why) = $self->_utilisation($v->{host}, $v->{vm});
         $v->{utilisation} = $u;
         $v->{utilisation_reason} = $why if defined $why;

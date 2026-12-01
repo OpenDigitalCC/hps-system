@@ -23,6 +23,15 @@
 #             next letters in the order given (vdb, vdc, ... / sdb, sdc, ...).
 #             All share the one --disk-bus. With --boot network the NIC boots
 #             first, then disk 1; without it disk 1 is the boot disk.
+#   --host-disk <id>   a WHOLE DISK OF THIS HOST handed to the guest as it is: <id> is a name under
+#             /dev/disk/by-id/ ($HPS_DISK_BY_ID). Takes its place among the --disk options (same order,
+#             same serial, same per-disk limits, the same raw virtio disk, cache none and io native as a
+#             zvol or an md mirror, which are block devices opened O_DIRECT). Refused (3), by reason, unless
+#             the id exists, resolves to a whole disk (not a partition, not a device-mapper, md, zvol or
+#             loop device, with a device behind it), nothing holds it, it and its partitions are not
+#             mounted, not swap, not a member of an assembled md array or an imported pool, and no other
+#             defined guest of this host has it. Checked at every vm-define and, again, at every vm-start.
+#             HPS never writes to it: no image, no seed, no label, no wipe, and vm-undefine leaves it be.
 #   --net     a bridge (made by net-bridge-ensure); one virtio NIC per --net.
 #   --image   the base qcow2 the FIRST disk was filled from (vm-image-write writes
 #             one disk; the others are left empty). It is only RECORDED in the domain metadata; vm-define neither reads
@@ -136,7 +145,17 @@ set -euo pipefail
 : "${HPS_NVRAM_DIR:=/var/lib/libvirt/qemu/nvram}"
 : "${HPS_SYS_NET:=/sys/class/net}"
 : "${HPS_LIBVIRT_LOGDIR:=/var/log/libvirt/qemu}"
+: "${HPS_DISK_BY_ID:=$HPS_DEV/disk/by-id}"
+: "${HPS_SYS_BLOCK:=/sys/class/block}"
+: "${HPS_MOUNTINFO:=/proc/self/mountinfo}"
+: "${HPS_SWAPS:=/proc/swaps}"
+: "${HPS_MDSTAT:=/proc/mdstat}"
 
+HD_DEV=""
+HD_SYS=""
+HD_SET=""
+HD_ID=""
+HOST_IDS=()
 VM=""
 MEMORY=""
 VCPUS=""
@@ -200,6 +219,7 @@ Usage: vm-define <vm> --memory <MiB> --vcpus <n> --disk <block device> [--disk <
          [--disk-error-policy stop|report]
        vm-define <vm> --boot network --memory <MiB> --vcpus <n>
          --net <bridge> [--mac <mac>] [...] [--disk <dev>] [--serial-log <path>] [--boot-nic <n>]
+       --host-disk <by-id name> takes the place of a --disk: a whole disk of this host, handed over as it is
 Exit: 0 ok, 2 usage, 3 refused, 1 failed.
 USAGE
 }
@@ -257,7 +277,7 @@ parse_args() {
   shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --memory | --vcpus | --disk | --net | --image | --serial-log | --boot | --mac \
+      --memory | --vcpus | --disk | --host-disk | --net | --image | --serial-log | --boot | --mac \
         | --nic-model | --vlan-pvid | --vlan-tagged | --disk-bus | --smbios \
         | --cpu-weight | --cpu-max-pct | --mem-hard-limit | --io-weight | --disk-iops | --disk-mbps \
         | --disk-error-policy | --boot-nic)
@@ -265,7 +285,8 @@ parse_args() {
         case "$1" in
           --memory) MEMORY=$2 ;;
           --vcpus) VCPUS=$2 ;;
-          --disk) DISKS+=("$2"); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
+          --disk) DISKS+=("$2"); HOST_IDS+=(""); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
+          --host-disk) DISKS+=("$HPS_DISK_BY_ID/$2"); HOST_IDS+=("$2"); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
           --disk-iops) set_disk_option "$1" DISK_IOPS "$2" ;;
           --disk-mbps) set_disk_option "$1" DISK_MBPS "$2" ;;
           --cpu-weight) CPU_WEIGHT=$2 ;;
@@ -428,6 +449,89 @@ read_bridge_mtus() {
   done
 }
 
+# --- host-disk check (the same text is in vm-define and vm-start; a test compares them) ---
+# A whole disk of this host handed to a guest (<disk> whose source is under $HPS_DISK_BY_ID). HPS never writes to it:
+# these functions only read. Every doubt refuses (the caller's refuse: exit 3).
+# hd_names <id>: sets HD_DEV (the device the id resolves to), HD_SYS (its /sys/class/block entry) and HD_SET (the
+# names that stand for the disk or a partition of it: the device name, its partitions, the id and its -part ids).
+hd_names() {
+  local id=$1 link="$HPS_DISK_BY_ID/$1" name p
+  [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}$ ]] || refuse "host disk '$id' is not a plain name under $HPS_DISK_BY_ID"
+  [[ -e "$link" ]] || refuse "host disk $id: $link does not exist on this host"
+  HD_DEV=$(readlink -f -- "$link") || refuse "host disk $id: $link cannot be resolved"
+  name=${HD_DEV##*/}
+  HD_SYS="$HPS_SYS_BLOCK/$name"
+  [[ -d "$HD_SYS" ]] || refuse "host disk $id: $HD_DEV is not a block device of this host ($HD_SYS is not there)"
+  HD_SET=" $name $id "
+  for p in "$HD_SYS"/"$name"*/; do
+    [[ -e "${p}partition" ]] && HD_SET+="$(basename "$p") "
+  done
+  return 0
+}
+
+# hd_in_set <token>: the token (a path or a name) is the disk, one of its partitions, or the id or a partition id of it.
+hd_in_set() {
+  local t=${1##*/} r
+  r=$(readlink -f -- "$1" 2> /dev/null || true)
+  [[ "$HD_SET" == *" $t "* || "$t" == "$HD_ID"-part* ]] && return 0
+  [[ -n "$r" && "$HD_SET" == *" ${r##*/} "* ]] && return 0
+  return 1
+}
+
+# check_host_disk <id> <vm>: the id is a whole disk, free, and no other machine of this host has it.
+check_host_disk() {
+  local id=$1 self=$2 name src line other xml p tok out
+  HD_ID=$id
+  hd_names "$id"
+  name=${HD_DEV##*/}
+  [[ ! -e "$HD_SYS/partition" ]] || refuse "host disk $id is a partition ($HD_DEV), not a whole disk"
+  case "$name" in
+    dm-* | md* | zd* | loop* | ram* | nbd* | sr* | fd* | zram*) refuse "host disk $id is $HD_DEV: a device-mapper, md, zvol or virtual device, not a whole disk" ;;
+  esac
+  [[ ! -d "$HD_SYS/dm" && ! -d "$HD_SYS/md" ]] || refuse "host disk $id is a device-mapper or md device, not a whole disk"
+  [[ -e "$HD_SYS/device" ]] || refuse "host disk $id: $HD_DEV has no device behind it ($HD_SYS/device): it is not a physical or virtio disk"
+  for p in "$HD_SYS/holders" "$HD_SYS"/"$name"*/holders; do
+    [[ -d "$p" && -n "$(ls -A "$p" 2> /dev/null)" ]] && refuse "host disk $id (or a partition of it) is held by $(ls "$p" | head -n 1) (device-mapper, md or another holder)"
+  done
+  [[ -r "$HPS_MOUNTINFO" ]] || refuse "host disk $id: $HPS_MOUNTINFO cannot be read, so it cannot be shown that the disk is not mounted"
+  while read -r line; do
+    src=${line#* - }
+    src=${src#* }
+    src=${src%% *}
+    [[ "$src" == /* ]] || continue
+    hd_in_set "$src" && refuse "host disk $id (or a partition of it) is mounted ($src)"
+  done < "$HPS_MOUNTINFO"
+  if [[ -r "$HPS_SWAPS" ]]; then
+    while read -r src _; do
+      [[ "$src" == /* ]] || continue
+      hd_in_set "$src" && refuse "host disk $id (or a partition of it) is in use as swap ($src)"
+    done < "$HPS_SWAPS"
+  fi
+  if [[ -r "$HPS_MDSTAT" ]]; then
+    for tok in $(grep -oE '[A-Za-z0-9_.:+-]+\[[0-9]+\]' "$HPS_MDSTAT" | sed 's/\[[0-9]*\]$//'); do
+      [[ "$HD_SET" == *" $tok "* ]] && refuse "host disk $id (or a partition of it) is a member of the assembled md array ($tok in $HPS_MDSTAT)"
+    done
+  elif [[ -e /proc/mdstat || "$HPS_MDSTAT" != /proc/mdstat ]]; then
+    refuse "host disk $id: $HPS_MDSTAT cannot be read, so it cannot be shown that the disk is in no md array"
+  fi
+  if command -v zpool > /dev/null 2>&1; then
+    out=$(run_q zpool status -P) || refuse "host disk $id: the imported pools cannot be listed, so it cannot be shown that the disk is in no imported pool"
+    for tok in $(grep -oE '/dev/[^[:space:]]+' <<< "$out"); do
+      hd_in_set "$tok" && refuse "host disk $id (or a partition of it) is a member of an imported pool ($tok)"
+    done
+  fi
+  out=$(run_q virsh -c qemu:///system list --all --name) || refuse "host disk $id: the guests of this host cannot be listed, so it cannot be shown that no other has the disk"
+  while read -r other; do
+    [[ -n "$other" && "$other" != "$self" ]] || continue
+    xml=$(run_q virsh -c qemu:///system dumpxml "$other") || refuse "host disk $id: the definition of $other cannot be read, so it cannot be shown that it does not have the disk"
+    for tok in $(sed -n -E "s/.*<source dev='([^']*)'.*/\1/p" <<< "$xml"); do
+      hd_in_set "$tok" && refuse "host disk $id is given to $other already (source $tok); a whole disk goes to one machine"
+    done
+  done <<< "$out"
+  log "host disk $id: $HD_DEV is a whole disk, not mounted, in no pool or md array, and no other machine has it"
+}
+# --- end of the host-disk check ---
+
 check_args() {
   local n
   [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || refuse "vm name '$VM' does not match ^[a-z0-9][a-z0-9-]{0,31}\$"
@@ -446,13 +550,23 @@ check_args() {
     ((BOOT_NIC < ${#NETS[@]})) || refuse "--boot-nic $BOOT_NIC: only ${#NETS[@]} --net given (the first is 0)"
   fi
   ((${#DISKS[@]} <= MAX_DISKS)) || refuse "${#DISKS[@]} --disk given; at most $MAX_DISKS per guest"
-  local d seen=" "
-  for d in "${DISKS[@]}"; do
+  local d i seen=" "
+  for i in "${!DISKS[@]}"; do
+    d=${DISKS[$i]}
+    if [[ -n "${HOST_IDS[$i]}" ]]; then
+      # a whole disk of this host (--host-disk <id>): checked below; nothing is ever written to it
+      [[ "$seen" != *" $d "* ]] || refuse "--host-disk '${HOST_IDS[$i]}' is given twice"
+      seen+="$d "
+      continue
+    fi
     [[ "$d" =~ ^[A-Za-z0-9/_.:-]+$ && "$d" != *..* ]] || refuse "--disk '$d' has characters outside [A-Za-z0-9/_.:-] or contains .."
     [[ "$d" == "$HPS_DEV"/* ]] || refuse "--disk '$d' is not under $HPS_DEV"
     [[ -e "$d" && ! -d "$d" ]] || refuse "--disk '$d' does not exist"
     [[ "$seen" != *" $d "* ]] || refuse "--disk '$d' is given twice"
     seen+="$d "
+  done
+  for i in "${!HOST_IDS[@]}"; do
+    [[ -z "${HOST_IDS[$i]}" ]] || check_host_disk "${HOST_IDS[$i]}" "$VM"
   done
   for n in "${NETS[@]}"; do
     [[ "$n" =~ ^[a-z][a-z0-9_.-]{0,14}$ ]] || refuse "--net '$n' is not a bridge name"
