@@ -51,6 +51,17 @@
 # state in /var/lib/ctrl-exec. Overridable for tests.
 : "${CTRL_EXEC_DISPATCHER_CONF_DIR:=/etc/ctrl-exec-dispatcher}"
 : "${CTRL_EXEC_DISPATCHER_STATE_DIR:=/var/lib/ctrl-exec}"
+# The dispatcher's pairing listener keeps the pid of its background process here
+# (ctrl-exec-dispatcher $PAIRING_PIDFILE), and nothing says how long it will run.
+# HPS notes "<pid> <epoch it ends>" in CTRL_EXEC_PAIRING_UNTIL_FILE each time it
+# starts the listener, so the next pair-open can tell whether the listener lasts
+# past its own window (ce_pairing_window_ensure). Overridable for tests.
+: "${CTRL_EXEC_PAIRING_PIDFILE:=${CTRL_EXEC_DISPATCHER_STATE_DIR}/pairing-mode.pid}"
+: "${CTRL_EXEC_PAIRING_UNTIL_FILE:=${CTRL_EXEC_DISPATCHER_STATE_DIR}/hps-pairing-until}"
+# Seconds ce_pairing_window_ensure waits for an approved pairing to be delivered to
+# its agent before it restarts the listener (the listener hands the certificate over
+# within 2 s of the approval); past it the restart is not made.
+: "${CTRL_EXEC_PAIR_RESTART_WAIT:=20}"
 # Floating dispatcher tarball served from the IPS package repo (see the
 # node-side CTRL_EXEC_TARBALL note; the same latest-symlink convention).
 : "${CTRL_EXEC_DISPATCHER_TARBALL:=/srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz}"
@@ -600,6 +611,144 @@ ce_pairing_window_close() {
     }
   fi
   return 0
+}
+
+#===============================================================================
+# ce_pairing_window_ensure
+# ------------------------
+# The window of one host registered by hand (hps-onboard pair-open) while the
+# dispatcher's pairing listener is ONE shared process that cannot be asked for
+# its remaining time and cannot be extended (`pairing-mode start` while one runs
+# fails with "Stop it first"; incident 2026-12-01: pair-open of a second host was
+# refused while the first host's window was open, and that host was refused
+# no_window for an hour). A host's window is its own record (pair_open_at,
+# pair_open_seconds, pair_open_used_at); this makes the listener last at least
+# until the end of this host's window, and of every other host's window that is
+# still open and unused (_ce_hosts_awaiting_pairing):
+#   - listener off: start it for the longest of those windows;
+#   - listener on, and noted by HPS (CTRL_EXEC_PAIRING_UNTIL_FILE, for that very
+#     process) as lasting past that end: nothing is done;
+#   - listener on otherwise (its end is not known): restart it for the longest
+#     remaining window. A restart drops the waiting connections of the agents,
+#     which ask again by themselves, and it would drop a pairing that is
+#     approved and not yet handed over, which cannot be asked again (its window
+#     is then used); so it waits up to CTRL_EXEC_PAIR_RESTART_WAIT seconds for no
+#     approved request to be left in CTRL_EXEC_PAIRING_DIR, and past that makes
+#     no restart and returns 6.
+#
+# As non-root the job runner cannot do several steps in a row: the plain
+# ce_pairing_window_open is called (it cannot extend a running listener).
+#
+# Arguments:
+#   $1 - seconds of this host's window, 1 to 600 (default CTRL_EXEC_PAIR_WINDOW)
+#
+# Returns: 0 the listener lasts to the end of the window; 1 it could not be
+# started (or stopped); 6 it runs, ends before the window does, and an approved
+# pairing is being handed over, so it was left as it is.
+#===============================================================================
+ce_pairing_window_ensure() {
+  local secs="${1:-$CTRL_EXEC_PAIR_WINDOW}" now end longest need pid until waited=0 step
+  if [[ ! "$secs" =~ ^[0-9]+$ ]] || (( 10#$secs < 1 || 10#$secs > 600 )); then
+    hps_log error "ce_pairing_window_ensure: seconds must be 1 to 600: ${secs}"
+    return 1
+  fi
+  secs=$((10#$secs))
+  if ! _ce_is_root; then
+    ce_pairing_window_open "$secs"
+    return
+  fi
+  now=$(date +%s)
+  end=$((now + secs))
+  longest=$(_ce_longest_window_end "$end")
+  need=$((longest - now))
+  (( need > 600 )) && need=600
+  (( need < secs )) && need=$secs
+  pid=$(_ce_pairing_pid)
+  if [[ -z "$pid" ]]; then
+    hps_log info "pairing listener is off: starting it for ${need}s (the longest window open ends in $((longest - now))s)"
+    _ce_pairing_start "$need" || return 1
+    return 0
+  fi
+  until=$(_ce_pairing_until "$pid")
+  if [[ -n "$until" ]] && (( until >= longest )); then
+    hps_log info "pairing listener (pid ${pid}) already runs for $((until - now))s more, past the end of the window ($((longest - now))s): left as it is"
+    return 0
+  fi
+  hps_log info "pairing listener (pid ${pid}) runs until ${until:-an unknown time}; its remaining time cannot be extended: restarting it for ${need}s"
+  step=2
+  while _ce_pairing_handover_pending; do
+    if (( waited >= CTRL_EXEC_PAIR_RESTART_WAIT )); then
+      hps_log error "ce_pairing_window_ensure: an approved pairing is still being handed over after ${waited}s; the listener is left as it is (its end may be before the window's)"
+      echo "an approved pairing is being handed over to its agent; the listener was left as it is. Try again in a minute." >&2
+      return 6
+    fi
+    sleep "$step"
+    waited=$((waited + step))
+  done
+  ce_pairing_window_close > /dev/null 2>&1 || {
+    hps_log error "ce_pairing_window_ensure: could not stop the running listener"
+    echo "the running pairing listener could not be stopped" >&2
+    return 1
+  }
+  _ce_pairing_start "$need" || return 1
+  return 0
+}
+
+# _ce_longest_window_end <epoch>: the latest end among <epoch> and the windows of
+# the hosts still awaiting their pairing (_ce_hosts_awaiting_pairing).
+_ce_longest_window_end() {
+  local longest="$1" mac ends
+  while read -r mac ends; do
+    [[ "$ends" =~ ^[0-9]+$ ]] || continue
+    (( ends > longest )) && longest=$ends
+  done < <(_ce_hosts_awaiting_pairing)
+  printf '%s\n' "$longest"
+}
+
+# _ce_pairing_pid: the pid of the running background listener, or nothing.
+_ce_pairing_pid() {
+  local pid
+  [[ -r "$CTRL_EXEC_PAIRING_PIDFILE" ]] || return 0
+  pid=$(head -n 1 "$CTRL_EXEC_PAIRING_PIDFILE" 2> /dev/null) || return 0
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  kill -0 "$pid" 2> /dev/null || return 0
+  # a process that ended and was not reaped yet is not a listener
+  if [[ -r "/proc/${pid}/stat" ]] && [[ "$(awk '{ sub(/^.*\) /, ""); print $1 }' "/proc/${pid}/stat" 2> /dev/null)" == Z ]]; then
+    return 0
+  fi
+  printf '%s\n' "$pid"
+}
+
+# _ce_pairing_until <pid>: the epoch the listener of that pid ends, as HPS noted it
+# when it started it; nothing when none was noted for that process.
+_ce_pairing_until() {
+  local pid="$1" npid nuntil
+  [[ -r "$CTRL_EXEC_PAIRING_UNTIL_FILE" ]] || return 0
+  read -r npid nuntil < "$CTRL_EXEC_PAIRING_UNTIL_FILE" || return 0
+  [[ "$npid" == "$pid" && "$nuntil" =~ ^[0-9]+$ ]] || return 0
+  printf '%s\n' "$nuntil"
+}
+
+# _ce_pairing_start <seconds>: start the listener and note its pid and its end.
+_ce_pairing_start() {
+  local need="$1" pid
+  if ! "$CTRL_EXEC_DISPATCHER" pairing-mode start --timeout "$need"; then
+    hps_log error "Failed to start ctrl-exec pairing mode"
+    return 1
+  fi
+  pid=$(_ce_pairing_pid)
+  if [[ -n "$pid" ]]; then
+    printf '%s %s\n' "$pid" "$(( $(date +%s) + need ))" > "$CTRL_EXEC_PAIRING_UNTIL_FILE" 2> /dev/null \
+      || hps_log warn "ce_pairing_window_ensure: cannot note the end of the listener in ${CTRL_EXEC_PAIRING_UNTIL_FILE}"
+  fi
+  return 0
+}
+
+# _ce_pairing_handover_pending: true while an approved request is still in the
+# dispatcher's queue (an .approved file: the listener removes it when it hands the
+# certificate to the agent that waits for it).
+_ce_pairing_handover_pending() {
+  compgen -G "${CTRL_EXEC_PAIRING_DIR}/*.approved" > /dev/null 2>&1
 }
 
 #===============================================================================

@@ -71,6 +71,24 @@ capabilities and removals are called out explicitly.
   (`t/430-workload-host-disk.t`). `vm-start` reads the guest's definition (`virsh dumpxml`) before it starts it, so the call order of a
   start has one more call (`domstate dumpxml start domstate dumpxml`; three tests updated).
 
+## A second host's pairing window can be opened (2026-12-01)
+
+- **Fixed** `hps-onboard pair-open` of a second host failed ("Stop it first with: ctrl-exec-dispatcher pairing-mode stop") while the
+  first host's window was open, and the second host was refused `no_window` for an hour. `hps-forget-hook.sh pair-window` now runs
+  `ce_pairing_window_ensure`: it starts the listener when off, leaves it when HPS noted that it lasts past every open window, and
+  otherwise restarts it for the longest remaining window, never while an approved pairing is being handed over (then exit 6 and the
+  host's window is taken back). `docs/OPERATOR.md`. Tests: `scripts/tests/test_rebuild_r2_pair_open_two_hosts.bats`,
+  `t/422-onboard-pair-open-two-hosts.t`.
+
+## An operator applies the network layout to a running host (2026-12-01)
+
+- **Added** `hps-node net-apply <host> [--dry-run] [--json] [--wait SECONDS]`: runs the node script `net-bridge-ensure` on a host that
+  is up and prints one line per network its `nets` key lists. The exit status is the script's own, read from the run's result (the
+  dispatcher's client reports 1 for any failure): 0 done, 5 a requested drop of the untagged provisioning port was refused and held
+  back, 3 refused, 1 failed. A name in `nets` the layout does not hold is refused before any call. One `net-up` or `net-apply` at a time
+  per host. It replaces the root-only `hps-run --json <host> net-bridge-ensure` of `docs/OPERATOR.md` ("Changing a host's switch port
+  from access to trunk"). Tests: `t/421-node-net-apply.t`, `scripts/tests/test_p3_406_operator_api_batch3b_args.bats`.
+
 ## One disk out of a mirrored pool, and back (2026-12-01)
 
 - **Added** `hps-storage <host> pool-detach <pool> <disk-id>` and `pool-attach <pool> <disk-id> [--wipe]`, with the node scripts

@@ -10,8 +10,13 @@
 #                 one per line (ce_agent_names)
 #   agent <name>  unregister that agent (ce_unpair_agent). Exit 0 removed, 4 no
 #                 such agent, 1 failed. Needs root.
-#   pair-window N open the dispatcher's pairing window for N seconds (ce_pairing_window_open;
-#                 through the root job runner when not root). `hps-onboard pair-open`.
+#   pair-window N make the dispatcher's pairing listener last at least N seconds, and past the end of
+#                 every other hand-opened window still open (ce_pairing_window_ensure: it starts the
+#                 listener when it is off and restarts it when it is on and ends too soon, since a
+#                 running listener can neither be asked for its time nor extended; as non-root it is
+#                 ce_pairing_window_open through the job runner). `hps-onboard pair-open`. Exit 0 the
+#                 listener lasts, 1 it could not be started or stopped, 6 left as it was (an approved
+#                 pairing was being handed over).
 #   dns-dhcp      regenerate (also after `hps-onboard add`) the DHCP reservations and DNS entries and reload
 #                 dnsmasq (update_dns_dhcp_files, the same call as after a host
 #                 is configured). IPS-10 owns that generation and may change it.
@@ -59,8 +64,8 @@ case "$verb" in
     ;;
   pair-window)
     [[ $# -eq 2 && "$2" =~ ^[0-9]{1,3}$ ]] || { usage; exit 2; }
-    hps_log info "pair-open: opening the ctrl-exec pairing window for $2 s"
-    ce_pairing_window_open "$2"
+    hps_log info "pair-open: making the ctrl-exec pairing listener last for a window of $2 s"
+    ce_pairing_window_ensure "$2"
     ;;
   *)
     usage

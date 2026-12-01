@@ -107,7 +107,7 @@ the executor.
 | `hps-cluster-config-apply` | `bin/hps-cluster-config apply -` | `--dry-run`, `--json`; the `key = value` lines are the run's input (`input=raw`) |
 | `hps-bmc` | `bin/hps-bmc` | `status`, `list`, `set`, `select`, and the power verbs `on`, `force-off` and `console` (`off`, `reset`, `pxe-once`, `identify`, `credential` and `device` stay closed; a clean power-off is `hps-node power-off`) |
 | `hps-bmc-credential` | `bin/hps-bmc credential` | the user and password lines are the run's confidential input (`input=raw`) |
-| `hps-node` | `bin/hps-node` | `confinement <host> [--json]` is the check that no guest runs unconfined (read-only, `vm-confinement-report`, exit 3 names an unconfined guest); `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate; `capture <host> <interface> <seconds> [dhcp\|all]` samples the frames on one bridge, bridge port or VLAN interface (read-only, `net-capture`, at most 120 seconds and 200 lines) |
+| `hps-node` | `bin/hps-node` | `net-apply <host> [--dry-run] [--json] [--wait SECONDS]` runs `net-bridge-ensure` on a host that is up, for the networks its `nets` key lists, and exits with the script's own status (0, 5 a held-back untagged drop, 3, 1); `confinement <host> [--json]` is the check that no guest runs unconfined (read-only, `vm-confinement-report`, exit 3 names an unconfined guest); `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate; `capture <host> <interface> <seconds> [dhcp\|all]` samples the frames on one bridge, bridge port or VLAN interface (read-only, `net-capture`, at most 120 seconds and 200 lines) |
 | `hps-storage` | `bin/hps-storage` | `pool-detach <host> <pool> <disk-id>` and `pool-attach` (one disk out of a mirrored pool and back; the disk is a bare by-id name; `docs/STORAGE-FAULTS.md`) |
 | `hps-workload` | `bin/hps-workload` | - |
 | `hps-workload-define` | `bin/hps-workload define <name>` | one workload name, `--dry-run`, `--replace`, `--json`; the JSON definition is the run's input (`input=raw`) |
@@ -627,6 +627,16 @@ outside the provisioning network, and any type but `BSL`. The host is never offe
 boot. `pair-open` is refused for every other state with the line that such a host pairs when it
 boots. The window is 60 to 600 seconds (default 300), belongs to that host and serves one pairing.
 
+Several hosts can have a window open at once: a window is the host's own record, and the dispatcher's
+pairing listener is one shared process that can neither tell its remaining time nor be extended.
+`pair-open` therefore makes the listener last to the end of the longest window open: it starts it when
+it is off, leaves it when HPS noted that it lasts long enough, and otherwise restarts it for the longest
+remaining window, after waiting up to 20 s (`CTRL_EXEC_PAIR_RESTART_WAIT`) for an approved pairing to be
+handed over to its agent (a restart would lose it); if one is still being handed over it makes no
+restart, takes back this host's window and says so (exit 6 of the hook): run it again in a minute. A
+pairing leaves the listener on while another host's window is open and unused. Through the job runner
+(not root) the listener is only started, as before.
+
 On the machine (as root, with the bootstrap kit unpacked, `docs/STATE.md` "The bootstrap kit"; the boot server writes it at every start with `bin/hps-bootstrap-kit`):
 
 ```
@@ -686,18 +696,23 @@ The host's `nets` key must name the provisioning network (`hps-onboard nets <mac
    Set it with `hps-cluster-config set network_layout '<the whole object>'`; the validator
    refuses a `vlan` another network already uses, and `untagged` without a `vlan`.
 
-2. Apply it to the host. As root on the IPS:
+2. Apply it to the host, as an operator (no root shell on the IPS is needed):
 
    ```
-   hps-run --json <host> net-bridge-ensure
+   hps-node net-apply <host> --dry-run
+   hps-node net-apply <host>
    ```
 
-   `--json` is needed to see the script's own exit status (`results[0].exit`): without it `ced run`
-   exits 1 for every exit but 0. The script makes `<bootnic>.110`, gives it the bridge's MTU, brings
-   it up and adds it to `br-prov` as a second port. The boot NIC stays a port, the bridge's address
-   is never touched. There is no operator-API verb that runs this script (`hps-node` has none):
-   an operator without root asks the administrator, or the next boot applies it (the node runs
-   `net-bridge-ensure` once at boot).
+   `net-apply` runs the node script `net-bridge-ensure` on the host, which reads the host's `nets`
+   key and the cluster's `network_layout` from the IPS itself, and prints one line per network the
+   host's `nets` lists, as the node reports it. It reads the script's own exit status from the run's
+   result (a plain `ced run` exits 1 for every exit but 0) and exits with it: 0 done, 5 the untagged
+   drop was refused and held back (below), 3 a network was refused, 1 failed. `--dry-run` lists the
+   networks and what the layout says of each and calls nothing; a name in `nets` that the layout does
+   not hold is refused before any call. The script makes `<bootnic>.110`, gives it the bridge's MTU,
+   brings it up and adds it to `br-prov` as a second port. The boot NIC stays a port, the bridge's
+   address is never touched. The node applies it at every boot as well; `net-apply` is for a host
+   that is up. Through the operator API it is `hps-op --cred FILE hps-node net-apply <host>`.
 
 3. The person responsible changes the switch port to a trunk. Nothing is needed from HPS at that
    moment.
@@ -722,7 +737,7 @@ The host's `nets` key must name the provisioning network (`hps-onboard nets <mac
    probed). A read straight after the change may need a moment of traffic.
 
 5. When the tagged path is carrying the host, take the boot NIC out of the bridge: set
-   `"untagged": "drop"` in the layout and apply again (`hps-run --json <host> net-bridge-ensure`).
+   `"untagged": "drop"` in the layout and apply again (`hps-node net-apply <host>`).
    The script probes the boot server once and takes the boot NIC out of the bridge only when the
    boot server's MAC is learnt on the tagged port and not on the boot NIC. It then probes again
    over the tagged port, and puts the boot NIC back at once when the boot server does not answer.
@@ -733,9 +748,10 @@ The host's `nets` key must name the provisioning network (`hps-onboard nets <mac
    52:54:00:aa:bb:01 is learnt on eth0, not on eth0.110; eth0 stays in br-prov, nothing changed
    ```
 
-   or `the boot server was not seen`. The exit status is 5 for that (`results[0].exit` 5): everything
-   else was applied, the host is as it was. 0 is done, 1 a command failed, 3 a network was refused;
-   a 1 or a 3 is reported ahead of a 5. Repeat the step after the switch has been changed, or when
+   or `the boot server was not seen`. `hps-node net-apply` shows that line under the network and
+   exits 5 for it (the script's own status, `results[0].exit` 5): everything else was applied, the
+   host is as it was. 0 is done, 1 a command failed, 3 a network was refused; a 1 or a 3 is
+   reported ahead of a 5. Repeat the step after the switch has been changed, or when
    `net-status` shows `learnt on: eth0.110`.
 
    `networkd` or NetworkManager may put the boot NIC back into the bridge when the link goes down
