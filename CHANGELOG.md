@@ -12,6 +12,17 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A tenant reads its console and the image list (2026-12-01)
+
+- **Added** `hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]`: the serial console text of the tenant's own
+  machines, as `hps-workload console` reads it, with none of what HPS adds (no heading naming the compute host, no node call line, no
+  node text). `--lines` is 1 to 500 (default 60), otherwise a usage error. The ownership check and the one refusal are `status`'s; a
+  machine that is not running, or whose console cannot be read, gives one line that names no host, with the detail in the operator's
+  event log. Read-only, no workload lock. Test: `t/387-hps-tenant-console.t`.
+- **Added** `hps-tenant <tenant> images [--json]`: the names and sizes of the images a definition may name, with no path, checksum or host.
+- The ips-admin gate and the auth hook needed no change (`--vm`, `--lines` and their values are plain tokens; the tenant is the first
+  argument). Test: `scripts/tests/test_p3_387_console_images_wrapper.bats`.
+
 ## Drain on a host with no pool; label rulings of 1 December (2026-12-01)
 
 - **Changed** `hps-workload drain` on a compute host with no storage pool: a running guest of class 1 to 3 cannot be suspended there (suspend

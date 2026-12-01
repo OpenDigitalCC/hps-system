@@ -62,7 +62,7 @@ sub norm { my ($t, $name) = @_; $t =~ s/\Q$name\E/<NAME>/g; return $t }
         '--forget on stop'             => [ 'acme', 'stop', 'acme-web', '--forget' ],
         '--replace on list'            => [ 'acme', 'list', '--replace' ],
         'set-class'                    => [ 'acme', 'set-class', 'acme-web', '1' ],
-        'console'                      => [ 'acme', 'console', 'acme-web' ],
+        'console without a workload'   => [ 'acme', 'console' ],
         'suspend'                      => [ 'acme', 'suspend', 'acme-web' ],
         'drain'                        => [ 'acme', 'drain', 'sch-001' ],
         'an empty verb'                => [ 'acme', '' ],

@@ -18,7 +18,9 @@
 # definition arrives on stdin (ips-admin/hps-tenant-define). Nothing else is open:
 # no set, no grow-disk, no drain or any other verb. The one addition is `segment` (create, remove, list): the tenant's own
 # VXLAN networks, within the segments figure of its allocation (HPS::Segment; a segment of another tenant, a hand-written
-# network and a name that does not exist are refused with one line, like a workload). What the tool prints is limited to
+# network and a name that does not exist are refused with one line, like a workload). Two read-only verbs more:
+# `console` (the guest's serial console text of an own machine, none of HPS's own lines) and `images` (names and
+# sizes of the catalogue a definition may name). What the tool prints is limited to
 # the tenant's own machines: names, states, addresses, utilisation. No host, no
 # storage, no other tenant, and none of hps-workload's own text.
 #
@@ -44,9 +46,9 @@ use HPS::Vxlan;
 
 # 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
 my %EXIT = (failed => 1, usage => 2, refused => 3);
-my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels);
-# The options each verb takes.
-my %OPTS = (list => [qw(json)], status => [qw(json)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
+my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels console images);
+# The options each verb takes (vm and lines carry a value).
+my %OPTS = (console => [qw(json vm lines)], images => [qw(json)], list => [qw(json)], status => [qw(json)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
     create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)], segment => [qw(json)], labels => [qw(json)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 
@@ -68,6 +70,8 @@ Usage:
   hps-tenant <tenant> segment remove <name> [--json]
   hps-tenant <tenant> segment list [--json]
   hps-tenant <tenant> labels [--json]
+  hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]
+  hps-tenant <tenant> images [--json]
 Acts only on workloads whose tenant is exactly <tenant>. A workload of another tenant, of no
 tenant, or that does not exist is refused the same way (exit 3). restart is stop, then start.
 --force (stop, restart) powers the machine off at once when it does not shut down in its time;
@@ -83,6 +87,9 @@ is removed with destroy --forget.
 segment create makes a VXLAN network named <tenant>-<name> (a bare network: addresses and DHCP on it are the
 tenant's own), as many as the allocation allows; remove takes the short or the full name and is refused while a
 workload names the segment. A segment that is not the tenant's, or does not exist, is refused the same way (exit 3).
+console prints the serial console text of the tenant's own machines (the last --lines lines, 1 to 500, default 60;
+--vm narrows it to one machine); a machine that is not running or whose console cannot be read is said so and the
+HPS operator has the detail. images lists the names and sizes of the images a definition may name.
 Exit: 0 ok, 1 failed or not done, 2 usage, 3 refused, 4 segment made or removed but not yet built or cleaned on some hosts.
 USAGE
     return $EXIT{usage};
@@ -236,6 +243,59 @@ sub verb_status {
         }
     }
     return $rc;
+}
+
+# console: the guest's serial console text of the tenant's own machines, as hps-workload console reads it, and
+# nothing HPS adds (no heading naming a compute host, no node call line, no exit text of a node). Read-only: no
+# workload lock. The caller has been through authorised(). A machine that is not running, or whose console cannot
+# be read, is named by its workload only; the detail goes to the operator's event log.
+sub verb_console {
+    my ($wl, $tenant, $name, $o) = @_;
+    my $lines = defined $o->{lines} ? $o->{lines} : 60;
+    my $want = $o->{vm};
+    my $unreadable = sub {
+        my ($why) = @_;
+        quiet_logger('err', "console $name failed for tenant $tenant: " . tidy($why));
+        print STDERR "hps-tenant: the console of " . safe($name) . " cannot be read now; the HPS operator has the detail\n";
+        return $EXIT{failed};
+    };
+    my $st = eval { $wl->run('status', $name) };
+    return $unreadable->($@ ? (ref $@ && $@->can('message') ? $@->message : "$@") : 'status gave nothing') unless $st;
+    my @known = map { $_->{vm} } @{ $st->{vms} // [] };
+    if (defined $want && !grep { $_ eq $want } @known) {
+        print STDERR 'hps-tenant: console ' . safe($name) . ': no machine ' . safe($want) . " in it\n";
+        return $EXIT{refused};
+    }
+    my (@got, @bad);
+    for my $v (grep { !defined $want || $_->{vm} eq $want } @{ $st->{vms} }) {
+        my $state = $v->{state} // '';
+        if ($state ne 'running') { push @bad, "$v->{vm} is $state"; next }
+        my $r = eval { $wl->run('console', $name, vm => $v->{vm}, lines => $lines) };
+        unless ($r) { push @bad, "$v->{vm}: " . ($@ ? (ref $@ && $@->can('message') ? $@->message : "$@") : 'no result'); next }
+        my $c = $r->{vms}[0];
+        if (!$c || $c->{rc}) { push @bad, "$v->{vm}: " . ($c && defined $c->{error} ? $c->{error} : 'no console'); next }
+        push @got, { vm => $v->{vm}, log => $c->{log} };
+    }
+    if ($o->{json}) {
+        emit_json({ workload => $name, tenant => $tenant, lines => $lines + 0, machines => \@got, ok => (@bad ? JSON::PP::false : JSON::PP::true) });
+    }
+    else {
+        for my $c (@got) {
+            print "== $c->{vm}\n" if @got > 1;
+            print $c->{log}, ($c->{log} =~ /\n\z/ || !length $c->{log} ? '' : "\n");
+        }
+    }
+    return 0 unless @bad;
+    return $unreadable->(join('; ', @bad));
+}
+
+# images: the names and sizes of the catalogue a definition may name (hps-workload images), no path, no sum.
+sub verb_images {
+    my ($wl, $tenant, $json) = @_;
+    my @rows = map { +{ name => $_->{name}, size => $_->{size} + 0 } } @{ HPS::Workload::List::images($wl->{images_dir}) };
+    if ($json) { emit_json({ tenant => $tenant, images => \@rows }); return 0 }
+    print @rows ? (map { sprintf("%-32s %12d\n", $_->{name}, $_->{size}) } @rows) : "no images in the catalogue\n";
+    return 0;
 }
 
 # start, stop and restart. Each step re-checks the label first.
@@ -488,15 +548,25 @@ sub verb_define {
 sub main {
     my (@argv) = @_;
     my (%o, @pos);
-    for my $a (@argv) {
+    for (my $i = 0; $i < @argv; $i++) {
+        my $a = $argv[$i];
         if ($a =~ /\A--(json|replace|dry-run|forget|force)\z/) { return usage("--$1 given twice") if $o{$1}++ }
+        elsif ($a =~ /\A--(vm|lines)(?:=(.*))?\z/s) {    # the options that carry a value
+            my ($k, $v) = ($1, $2);
+            unless (defined $v) {
+                return usage("--$k needs a value") if $i == $#argv;
+                $v = $argv[ ++$i ];
+            }
+            return usage("--$k given twice") if exists $o{$k};
+            $o{$k} = $v;
+        }
         elsif ($a =~ /\A-/) { return usage('unknown option ' . safe($a)) }
         else { push @pos, $a }
     }
     return usage('a tenant and a verb are needed') if @pos < 2;
     my ($tenant, $verb, @rest) = @pos;
     return usage("the tenant is $HPS::Workload::TENANT_RULE") unless HPS::Workload::valid_tenant($tenant);
-    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels') unless $VERBS{$verb};
+    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels, console, images') unless $VERBS{$verb};
     for my $opt (sort keys %o) {
         return usage("--$opt is not for $verb") unless grep { $_ eq $opt } @{ $OPTS{$verb} };
     }
@@ -506,19 +576,26 @@ sub main {
         return usage($sub eq 'list' ? 'segment list takes no name' : "segment $sub needs one name") unless @rest == ($sub eq 'list' ? 0 : 1);
         @rest = ($sub, @rest);
     }
-    elsif ($verb eq 'list' || $verb eq 'labels') {
+    elsif ($verb eq 'list' || $verb eq 'labels' || $verb eq 'images') {
         return usage("$verb takes no workload") if @rest;
     }
     else {
         return usage("$verb needs one workload name") unless @rest == 1;
     }
     return usage("the workload name is 1-32 of a-z 0-9 -, starting with a letter") if $verb eq 'define' && $rest[0] !~ $NAME_RE;
+    if (defined $o{lines}) {
+        return usage('--lines is a number from 1 to 500') unless $o{lines} =~ /\A[0-9]{1,3}\z/ && $o{lines} >= 1 && $o{lines} <= 500;
+        $o{lines} += 0;
+    }
+    return usage('--vm is a machine name: a-z 0-9 -, 1-32 characters') if defined $o{vm} && $o{vm} !~ /\A[a-z0-9][a-z0-9-]{0,31}\z/;
     my $json = $o{json};
     my $rc = eval {
+
         my $wl = HPS::Workload->new(logger => \&quiet_logger);
         return verb_list($wl, $tenant, $json) if $verb eq 'list';
         return verb_segment($tenant, $rest[0], $rest[1], $json) if $verb eq 'segment';
         return verb_labels($wl, $tenant, $json) if $verb eq 'labels';
+        return verb_images($wl, $tenant, $json) if $verb eq 'images';
         my $name = $rest[0];
         return verb_define($wl, $tenant, $name, \%o) if $verb eq 'define';
         return verb_lifecycle($wl, $tenant, $verb, $name, \%o) if $verb eq 'create' || $verb eq 'destroy';
@@ -527,6 +604,7 @@ sub main {
         return fail_unchecked($verb, $name) unless defined $ok;
         return refuse($tenant, $name) unless $ok;
         return verb_status($wl, $tenant, $name, $json) if $verb eq 'status';
+        return verb_console($wl, $tenant, $name, \%o) if $verb eq 'console';
         return verb_power($wl, $tenant, $verb, $name, $json, $o{force});
     };
     return $rc if defined $rc;

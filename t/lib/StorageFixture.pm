@@ -90,7 +90,8 @@ if [[ "${FAKE_RUN_RC:-0}" -ne 0 ]]; then
   exit "$FAKE_RUN_RC"
 fi
 case "$2" in
-  vm-status) out="VM ${3} running" ;;
+  vm-status) out="VM ${3} ${FAKE_VM_STATE-running}" ;;
+  vm-console-log) out="${FAKE_CONSOLE_OUT-node says hi}" ;;
   mirror-status) out="MIRROR ${3} clean" ;;
   storage-io-measure) out=$'IOREAD ata-SSD1 600\nIOPOOL '"${3}"' 321 0.50 2.50
 IOMETHOD random-fsync' ;;

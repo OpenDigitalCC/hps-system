@@ -85,7 +85,7 @@ Containers
 | Disk throughput limit per machine | Built: a write fraction per tenant disk and a limit per disk |
 | The owner label | Built: the `tenant` key of a workload, `hps-workload set --tenant` |
 | The tenant credential | Built: `hps-operator issue <name> --tenant <t>`, the third field of `hps-operators`, the hook rule; and remotely, by a full operator, `hps-tenant-login-issue`, `hps-tenant-admin login-list` and `login-revoke` |
-| `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, `define` (the definition as the run's input, through `hps-tenant-define`) and `labels` (the labels the allocation lets the tenant ask for) |
+| `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, `define` (the definition as the run's input, through `hps-tenant-define`) `labels` (the labels the allocation lets the tenant ask for), `console` (the serial console text of an own machine) and `images` (the names and sizes of the images a definition may name) |
 | Allocation per tenant | Built: `hps-tenant-admin set|show|list|unset`, the cluster key `tenant_allocation_<tenant>`, held at `define` and at `set --tenant` |
 | Cluster capacity report | Built: `hps-workload capacity [--json]`, per compute host, per storage pool and per tenant |
 | Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the disk hosts the allocation names: two copies (a local leg on a disk host that is the compute host, a remote leg on any other) or one when the operator chose single copy |
@@ -194,6 +194,8 @@ hps-tenant <tenant> create <workload> [--json]
 hps-tenant <tenant> destroy <workload> [--forget] [--json]
 hps-tenant <tenant> show-definition <workload>
 hps-tenant <tenant> define <workload> [--replace] [--dry-run] [--json]   (the definition on stdin)
+hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]
+hps-tenant <tenant> images [--json]
 ```
 
 Through the operator API: `hps-op --cred FILE hps-tenant <tenant> status web-1`.
@@ -233,6 +235,23 @@ What a tenant sees is limited to its own machines: for each VM its name, its
 recorded state and the node's state, its addresses (network and IP) and its
 latest utilisation. A tenant sees no host, no storage, no mirror, no seed and no
 text of `hps-workload`.
+
+`console` prints the last `--lines` lines (1 to 500, default 60; another value is a usage error, exit 2) of the serial
+console of the workload's machines, as `hps-workload console` reads them, and only what the guest itself printed: the
+heading that names the compute host, the node call lines and a node's own words are left out, and what the guest
+printed (its own host name included) is passed through unchanged. A workload of one machine prints the text alone; one of
+several prints each machine's text under `== <machine>`, and `--vm NAME` narrows it to one (a name the workload does not
+have is refused, exit 3, `hps-tenant: console <workload>: no machine <name> in it`). `--json` gives
+`{workload, tenant, lines, machines: [{vm, log}], ok}`. The ownership check and the refusal are those of `status`: a
+workload that is another tenant's, of no tenant or missing gives the one refusal. A machine that is not running, or whose
+console cannot be read, gives one line, `hps-tenant: the console of <workload> cannot be read now; the HPS operator has the
+detail` (exit 1), naming no host; the detail is in the operator's event log (priority error, `console <workload> failed for
+tenant <tenant>`). A machine that did print is still shown. It changes nothing and takes no workload lock.
+
+`images` prints the name and size in bytes of each image the catalogue holds, which are the names a definition's `image` may
+take, and `--json` gives `{tenant, images: [{name, size}]}`. No path, checksum or date is shown. An empty catalogue prints
+`no images in the catalogue`. Both verbs pass the ips-admin gate and the auth hook as they are: `--vm` and `--lines` and their
+values are plain tokens, and the first argument is the tenant.
 
 A full operator credential may also run `hps-tenant` and `hps-tenant-define`, for any
 tenant: the first argument is then whatever the operator names. That is an operator

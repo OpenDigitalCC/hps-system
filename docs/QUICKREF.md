@@ -458,6 +458,15 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 `hps-tenant <tenant> labels [--json]`
 : The labels the tenant's allocation lets it ask for in the `needs` of a definition, one on each line. Nothing of any host.
 
+`hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]`
+: The serial console text of the tenant's own machines (the last N lines, 1 to 500, default 60), the guest's own text only: no host
+  name, no HPS heading or node line. Another tenant's or a missing workload gives the refusal of `status` (exit 3). A machine that is
+  not running or cannot be read gives `hps-tenant: the console of <workload> cannot be read now; the HPS operator has the detail`
+  (exit 1). Read-only, no lock.
+
+`hps-tenant <tenant> images [--json]`
+: The names and sizes (bytes) of the images a definition may name, as `hps-workload images` lists them, without path, checksum or host.
+
 `hps-tenant <tenant> segment create <name>`, `segment remove <name>`, `segment list`
 : A tenant's own segments (`<tenant>-<name>`), up to the `segments` figure of its allocation (exit 3 beyond it). A segment that is not
   the tenant's, or does not exist, gives one line, `hps-tenant: no segment <name> of tenant <tenant>` (exit 3). Exit 4: done, but not
