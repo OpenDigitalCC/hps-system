@@ -22,10 +22,12 @@ package HPS::ClusterConfig;
 #   subnet_base     X.Y, the first two octets of the storage subnets
 #   iplist          IPv4 addresses separated by commas and/or spaces
 #   hostlist        host names or IPv4 addresses separated by commas and/or spaces
-#   layout          JSON object {"<name>": {cidr, vlan, bridge, purpose, nic?, uplink?}}
+#   layout          JSON object {"<name>": {cidr, vlan, bridge, purpose, nic?, uplink?, untagged?}}
 #                   or a fabric entry {kind: "fabric", purpose: "emulated-switch", bridge, mtu?}
 #                   (no cidr, vlan, nic or uplink: a VLAN-aware bridge with no uplink)
-#                   (uplink boot, only with purpose provisioning: the bridge hps-net builds on the boot NIC)
+#                   (uplink boot, only with purpose provisioning: the bridge hps-net builds on the boot NIC;
+#                   it may carry vlan N, provisioning also tagged on the boot NIC, and then untagged:
+#                   "keep" (default) or "drop"; untagged without a vlan is refused)
 #                   or a vxlan entry {kind: "vxlan", vni, over, bridge, purpose: "workload", mtu?}
 #                   (over: a purpose-transit network; VNIs unique; no cidr, vlan, nic or uplink;
 #                   a name of up to 40 characters, other kinds 16; segment: true and tenant: T
@@ -466,7 +468,7 @@ sub validate_layout ($text) {
             return "network name '$name' must match ^[a-z][a-z0-9-]{0,15}\$" unless $name =~ /^[a-z][a-z0-9-]{0,15}\z/;
         }
         return "network '$name' must be an object" unless ref $n eq 'HASH';
-        my %ok = map { $_ => 1 } qw(cidr vlan bridge purpose nic uplink kind mtu vni over segment tenant);
+        my %ok = map { $_ => 1 } qw(cidr vlan bridge purpose nic uplink kind mtu vni over segment tenant untagged);
         my ($extra) = grep { !$ok{$_} } sort keys %$n;
         return "network '$name': unknown field '$extra'" if defined $extra;
         if (!$vxlan) {
@@ -512,8 +514,19 @@ sub validate_layout ($text) {
         if (defined $n->{uplink}) {
             return "network '$name': uplink must be \"boot\"" unless !ref $n->{uplink} && $n->{uplink} eq 'boot';
             return "network '$name': uplink boot is only for purpose provisioning" unless $n->{purpose} eq 'provisioning';
-            return "network '$name': uplink boot (a bridge hps-net builds on the boot NIC) takes no vlan and no nic"
-                if defined $n->{vlan} || defined $n->{nic};
+            return "network '$name': uplink boot (a bridge hps-net builds on the boot NIC) takes no nic"
+                if defined $n->{nic};
+            # A trunk port: with vlan, provisioning is also carried tagged on the boot NIC (docs/CLUSTER-CONFIG.md,
+            # "Provisioning on a trunk port"); untagged says whether the boot NIC stays in the bridge.
+            if (defined $n->{untagged}) {
+                return "network '$name': untagged is only for a provisioning network that has a vlan (uplink boot with a vlan)"
+                    unless defined $n->{vlan};
+                return "network '$name': untagged must be \"keep\" or \"drop\""
+                    unless !ref $n->{untagged} && ($n->{untagged} eq 'keep' || $n->{untagged} eq 'drop');
+            }
+        }
+        elsif (defined $n->{untagged}) {
+            return "network '$name': untagged is only for a provisioning network with uplink boot and a vlan";
         }
         if (defined $n->{vlan}) {
             return "network '$name': vlan must be 1 to 4094"

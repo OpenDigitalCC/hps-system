@@ -29,6 +29,27 @@ capabilities and removals are called out explicitly.
 - **Added** the segment's MTU, worked out from the layout (the entry's `mtu`, else the transit's less 50), in `hps-segment list` and
   `show` (an MTU column and line; `--json` key `mtu`) and `hps-tenant <tenant> segment list`. `docs/TENANTS.md`.
 
+## A running host carries provisioning on a trunk port (2026-12-01)
+
+- **Added** `vlan` and `untagged` (`keep` or `drop`) on a `network_layout` network with `uplink` `boot`. `net-bridge-ensure`
+  makes `<bootnic>.<vlan>`, brings it up with the bridge's MTU and adds it to the boot bridge as a second port; the boot NIC stays a
+  port, and the bridge's address is never touched, restarted or flushed, so the host's own connection to the IPS holds while the
+  switch port is changed from access to trunk at any moment. `untagged` `drop` takes the boot NIC out of the bridge only when
+  the boot server's MAC is learnt (`bridge fdb`, after one probe) on the tagged port and not on the boot NIC, probes again
+  afterwards and puts the NIC back when the boot server does not answer; a held-back drop says why, changes nothing, applies
+  the other networks and exits 5 (the bundle's role step does not count 5 as a failure). `keep` after `drop` puts the NIC
+  back; taking `vlan` out of the layout removes the tagged port, only while the boot NIC is a port of the bridge.
+- **Changed** the layout validator: `uplink` `boot` now accepts a `vlan` (it was refused) and `untagged`; `untagged` without a
+  `vlan`, a value other than `keep` or `drop`, and a `vlan` another network already uses are refused with plain messages. The
+  node refuses the same VLAN number twice, and never moves a tagged port of the boot bridge to another network.
+- **Added** the section `=== boot bridge ===` to `net-status` (and so to `hps-node net-status`): the bridge's ports with their
+  VLANs, and the port the boot server's MAC is learnt on, which shows that the switch change has taken effect.
+- **Not changed** a host still BOOTS untagged (`hps-net`, firmware, iPXE and the kernel command line are as they were).
+  `docs/OPERATOR.md` ("Changing a host's switch port from access to trunk") has the procedure and says what this means for a
+  port whose untagged frames are not the provisioning VLAN; `docs/CLUSTER-CONFIG.md` has the layout fields. Tests:
+  `scripts/tests/test_p3_417_trunk_provisioning.bats`, `t/417-trunk-layout.t`; `test_p3_81` and `t/81` no longer
+  refuse an `uplink` `boot` network with a `vlan` (the test that did is now about a `nic`).
+
 ## A host HPS does not boot is registered, paired and given packages (2026-12-01)
 
 - **Added** `hps-onboard add <mac> --type BSL --hostname NAME --ip A.B.C.D`: registers a machine HPS does not boot

@@ -639,6 +639,110 @@ reboots), `refused`, `reboots_exhausted` (403) and, for a host registered by han
 `hps-state generation | targets | status | push [--target HOST]... [--json]` through the operator API shows and drives the copy of the IPS state
 to the paired hosts of type `BSL` (docs/STATE.md "Through the operator API"). `push` is run by the root job runner, not by the API's own
 profile, because it reads the whole state set. The receiver verbs and anything with `--root` are not open here: they belong on a bootstrap host.
+## Changing a host's switch port from access to trunk
+
+A running host's switch port is moved from an access port (one VLAN, untagged) to a trunk (several
+VLANs, each tagged). The host carries provisioning on a tagged sub-interface of its boot NIC
+(`<bootnic>.<vlan>`) next to the untagged one, so the switch can be changed at any moment: before,
+during or after it, the host keeps its connection to the IPS. The layout fields are in
+`docs/CLUSTER-CONFIG.md` ("Provisioning on a trunk port"). Every step below can be repeated.
+
+What this version does not do: a host still BOOTS untagged. At every boot `hps-net` builds the
+provisioning bridge on the boot NIC with no tag, the kernel command line carries no VLAN, and
+firmware and iPXE send and expect untagged frames. A port whose untagged frames no longer belong
+to the provisioning VLAN (the switch's native or untagged VLAN is another one, or none) therefore
+cannot netboot the host: it will not get a DHCP answer or an image. A host that is up and paired
+carries on over the tagged path; a host that reboots on such a port does not come back until the
+port is changed back or the untagged frames are put on the provisioning VLAN. Do not reboot a
+host on a trunk whose untagged frames are not the provisioning VLAN. Keep the native VLAN of the
+trunk on the provisioning VLAN, or leave it unset only for hosts that will not reboot meanwhile.
+
+Do not put the same VLAN on the trunk as the provisioning VLAN both tagged and as the untagged
+(native) VLAN: the host's bridge joins its two ports, and a switch that connects the tagged and
+the untagged side of one VLAN gives the frames a loop. Use one or the other, then `drop`.
+
+The host's `nets` key must name the provisioning network (`hps-onboard nets <mac>` shows it;
+`--attach prov,...` replaces the list), since `net-bridge-ensure` builds the networks that list names.
+
+1. In `network_layout`, give the provisioning network the tagged VLAN and leave the untagged
+   side as it is:
+
+   ```
+   "prov": {"cidr": "10.100.1.0/24", "bridge": "br-prov", "purpose": "provisioning",
+            "uplink": "boot", "vlan": 110, "untagged": "keep"}
+   ```
+
+   Set it with `hps-cluster-config set network_layout '<the whole object>'`; the validator
+   refuses a `vlan` another network already uses, and `untagged` without a `vlan`.
+
+2. Apply it to the host. As root on the IPS:
+
+   ```
+   hps-run --json <host> net-bridge-ensure
+   ```
+
+   `--json` is needed to see the script's own exit status (`results[0].exit`): without it `ced run`
+   exits 1 for every exit but 0. The script makes `<bootnic>.110`, gives it the bridge's MTU, brings
+   it up and adds it to `br-prov` as a second port. The boot NIC stays a port, the bridge's address
+   is never touched. There is no operator-API verb that runs this script (`hps-node` has none):
+   an operator without root asks the administrator, or the next boot applies it (the node runs
+   `net-bridge-ensure` once at boot).
+
+3. The person responsible changes the switch port to a trunk. Nothing is needed from HPS at that
+   moment.
+
+4. Read the result, as an operator:
+
+   ```
+   hps-node net-status <host>
+   ```
+
+   The section `=== boot bridge ===` says, for example:
+
+   ```
+   bridge br-prov ports: eth0 (untagged), eth0.110 (tagged, vlan 110)
+   boot server 10.100.1.1 (52:54:00:aa:bb:01) learnt on: eth0.110 (tagged, vlan 110)
+   ```
+
+   `learnt on: eth0.110` means the boot server's frames now reach the host through the tag, so the
+   switch change has taken effect. `learnt on: eth0 (untagged)` means they still arrive untagged
+   (the switch is not changed yet, or not on this port); `not learnt` means the bridge has seen no
+   frame from the boot server lately (the line is the forwarding table as it is now; nothing is
+   probed). A read straight after the change may need a moment of traffic.
+
+5. When the tagged path is carrying the host, take the boot NIC out of the bridge: set
+   `"untagged": "drop"` in the layout and apply again (`hps-run --json <host> net-bridge-ensure`).
+   The script probes the boot server once and takes the boot NIC out of the bridge only when the
+   boot server's MAC is learnt on the tagged port and not on the boot NIC. It then probes again
+   over the tagged port, and puts the boot NIC back at once when the boot server does not answer.
+   When it will not drop, it says why and changes nothing:
+
+   ```
+   network prov: untagged DROP REFUSED: provisioning still arrives untagged: the boot server
+   52:54:00:aa:bb:01 is learnt on eth0, not on eth0.110; eth0 stays in br-prov, nothing changed
+   ```
+
+   or `the boot server was not seen`. The exit status is 5 for that (`results[0].exit` 5): everything
+   else was applied, the host is as it was. 0 is done, 1 a command failed, 3 a network was refused;
+   a 1 or a 3 is reported ahead of a 5. Repeat the step after the switch has been changed, or when
+   `net-status` shows `learnt on: eth0.110`.
+
+   `networkd` or NetworkManager may put the boot NIC back into the bridge when the link goes down
+   and up (the switch change itself does that): the host is then at `keep` again, which is safe.
+   Apply again to drop it again.
+
+The way back:
+
+1. `"untagged": "keep"` in the layout and apply: the boot NIC is put back into the bridge (this
+   is refused if the boot NIC holds an address of its own or belongs to another bridge).
+2. The person responsible changes the switch port back to an access port.
+3. Take `vlan` (and `untagged`) out of the provisioning network and apply: the tagged port is taken
+   out of the bridge and `<bootnic>.110` is deleted. This is refused, with the reason, while the
+   boot NIC is not a port of the bridge: removing the tagged port then would cut the host off, so
+   go through step 1 first.
+
+Other VLANs of the trunk need nothing new: they are ordinary `vlan` networks (`<bootnic>.<vlan>`
+in a bridge of their own) and live next to the provisioning VLAN on the same boot NIC.
 
 ## Optional: forward the IPS's syslog
 

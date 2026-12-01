@@ -103,15 +103,43 @@ interface, from bootstrap or from a file.
 ### Network layout
 
 `network_layout` is one JSON object, as `net-bridge-ensure` reads it:
-`{"<name>": {"cidr", "vlan", "bridge", "purpose", "nic"?, "uplink"?}}`. Names match
+`{"<name>": {"cidr", "vlan", "bridge", "purpose", "nic"?, "uplink"?, "untagged"?}}`. Names match
 `^[a-z][a-z0-9-]{0,15}$`; `cidr` is IPv4/prefix; `vlan` is 1 to 4094, or
 `null` or absent for untagged; `bridge` matches `^br-[a-z0-9-]{1,12}$`;
 `purpose` is a short word; `nic` is a MAC address when present. `uplink`
-is `boot` only, and only with `purpose` `provisioning`, with no `vlan` and no
-`nic`: the bridge is the one `hps-net` builds on the node's boot NIC (host key
+is `boot` only, and only with `purpose` `provisioning`, with no `nic`:
+the bridge is the one `hps-net` builds on the node's boot NIC (host key
 `boot_bridge`, see `docs/VM-LIFECYCLE.md`), so a VM can sit on the provisioning
-segment itself; `net-bridge-ensure` only checks that it exists. VLANs and
-bridges may not repeat.
+segment itself; `net-bridge-ensure` checks that it exists (and, with a `vlan`,
+adds the tagged port, below). VLANs and bridges may not repeat: the same `vlan`
+number on two networks, the provisioning network among them, is refused.
+
+#### Provisioning on a trunk port
+
+A `provisioning` network with `uplink` `boot` may also carry:
+
+`vlan`
+: 1 to 4094. Provisioning is also (or, after `untagged` `drop`, only) carried tagged with that
+  VLAN on the boot NIC: `net-bridge-ensure` makes `<bootnic>.<vlan>` and adds it to the boot
+  bridge, up, with the bridge's MTU. The boot NIC stays a port of the bridge, so tagged and
+  untagged provisioning both reach it. Without `vlan` nothing changes.
+
+`untagged`
+: `keep` (the default when `vlan` is set) or `drop`. Refused without `vlan`, and on any network
+  that is not an uplink-boot provisioning network. `drop` takes the boot NIC out of the bridge
+  (it stays up as the parent of the VLAN devices), but only when the node can show that the
+  boot server is reached through the tagged port: after one probe, the boot server's MAC is
+  learnt on the tagged port in the bridge's forwarding table and not on the boot NIC. Otherwise
+  the drop is refused with the reason, nothing is changed and `net-bridge-ensure` exits 5.
+  `keep` after a `drop` puts the boot NIC back. Taking `vlan` out of the layout removes the tagged
+  port and its device, only while the boot NIC is a port of the bridge.
+
+The bridge's address is never removed and the bridge is never restarted or flushed, so the host's
+own connection to the boot server holds while this is applied. Nothing on the boot server changes:
+addresses, DHCP and DNS are those of the same provisioning network. A host still BOOTS untagged in
+this version (`hps-net` builds the bridge on the boot NIC without a tag): see
+`docs/OPERATOR.md`, "Changing a host's switch port from access to trunk", for the procedure and for
+what that means for a port whose untagged frames are not the provisioning VLAN.
 
 A tenant VM on the provisioning network therefore needs two things: a `prov`
 entry in `network_layout` (`purpose` `provisioning`, `uplink` `boot`, a

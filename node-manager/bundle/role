@@ -189,7 +189,15 @@ role_bridges() {
   # a failure here is a failed role step (role_try says it, counts it and init ends non-zero naming
   # it): a node with a network missing is not a node that booted well. net-bridge-ensure builds
   # the networks it can and names each one it cannot; its exit is what fails the step.
-  run env HPS_CMDLINE="$HPS_CMDLINE" bash "$HERE/actions/net-bridge-ensure"
+  # Exit 5 is not a failure: every network was built and only an untagged drop on a trunk port was
+  # held back (the host is as it was, reachable); the script's own log line says so.
+  local rc=0
+  run env HPS_CMDLINE="$HPS_CMDLINE" bash "$HERE/actions/net-bridge-ensure" || rc=$?
+  if [[ $rc -eq 5 ]]; then
+    log "net-bridge-ensure exited 5: an untagged drop is held back, the rest is built (continuing)"
+    return 0
+  fi
+  return "$rc"
 }
 
 # om3: membership, health and local service management (nix/modules/hps-opensvc.nix).

@@ -212,7 +212,8 @@ bad('network_layout', '{"prov":{"cidr":"10.100.1.0/24","bridge":"br-prov","purpo
 bad('network_layout', '{"prov":{"cidr":"10.100.1.0/24","bridge":"br-prov","purpose":"storage","uplink":"boot"}}', 'uplink boot on a storage network');
 bad('network_layout', '{"prov":{"cidr":"10.100.1.0/24","bridge":"br-prov","purpose":"provisioning","uplink":"eth0"}}', 'an uplink that is not boot');
 bad('network_layout', '{"prov":{"cidr":"10.100.1.0/24","bridge":"br-prov","purpose":"provisioning","uplink":["boot"]}}', 'an uplink that is not a word');
-bad('network_layout', '{"prov":{"cidr":"10.100.1.0/24","vlan":7,"bridge":"br-prov","purpose":"provisioning","uplink":"boot"}}', 'uplink boot with a vlan');
+# a vlan on uplink boot is the trunk-port change (t/417-trunk-layout.t has the messages and the edge cases)
+good('network_layout', '{"prov":{"cidr":"10.100.1.0/24","vlan":7,"bridge":"br-prov","purpose":"provisioning","uplink":"boot"}}', 'uplink boot with a vlan (a trunk port)');
 good('network_layout', '{"fab":{"kind":"fabric","purpose":"emulated-switch","bridge":"br-fab"}}', 'a fabric network');
 good('network_layout', '{"fab":{"kind":"fabric","purpose":"emulated-switch","bridge":"br-fab","mtu":1500}}', 'a fabric network with an mtu');
 bad('network_layout', '{"fab":{"kind":"switch","purpose":"emulated-switch","bridge":"br-fab"}}', 'a kind that is not fabric');

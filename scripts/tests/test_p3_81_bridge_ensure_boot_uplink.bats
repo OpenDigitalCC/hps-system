@@ -22,7 +22,7 @@ setup() {
   "prov": {"cidr": "10.100.1.0/24", "vlan": null, "bridge": "br-prov", "purpose": "provisioning", "uplink": "boot"},
   "flat": {"cidr": "10.42.0.0/24", "vlan": null, "bridge": "br-flat", "purpose": "workload"},
   "p2":   {"cidr": "10.45.0.0/24", "vlan": null, "bridge": "br-p2", "purpose": "provisioning"},
-  "pv":   {"cidr": "10.46.0.0/24", "vlan": 46, "bridge": "br-pv", "purpose": "provisioning", "uplink": "boot"},
+  "pn":   {"cidr": "10.46.0.0/24", "vlan": null, "bridge": "br-pn", "purpose": "provisioning", "uplink": "boot", "nic": "aa:bb:cc:00:00:02"},
   "wb":   {"cidr": "10.47.0.0/24", "vlan": null, "bridge": "br-wb", "purpose": "workload", "uplink": "boot"}
 }
 JSON
@@ -162,11 +162,11 @@ attach() {
   [[ "$output" == *"purpose 'provisioning' is not workload or storage"* ]]
 }
 
-@test "uplink boot with a vlan is refused (3)" {
-  attach '["pv"]'
+@test "uplink boot with a nic is refused (3) (a vlan is allowed since the trunk-port change: test_p3_417)" {
+  attach '["pn"]'
   run "$SCRIPT"
   [ "$status" -eq 3 ]
-  [[ "$output" == *"takes no vlan and no nic"* ]]
+  [[ "$output" == *"uplink boot takes no nic"* ]]
 }
 
 @test "uplink boot on a workload network is refused (3)" {

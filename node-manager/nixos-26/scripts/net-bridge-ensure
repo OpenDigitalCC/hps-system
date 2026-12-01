@@ -34,6 +34,25 @@
 #                     NIC itself (host key boot_bridge). Only checked: it must
 #                     exist and be a bridge; its members, address and the
 #                     networkd files stay hps-net's and networkd's.
+#                     With "vlan": N (a trunk port) the provisioning network is also
+#                     carried tagged: <bootnic>.<N> is made and added to the boot
+#                     bridge as a second port, the boot NIC staying a port. Only ports
+#                     are ever added; the bridge, its address and its other ports are
+#                     never restarted, flushed or removed, because this host's own
+#                     connection to the IPS runs over that bridge while this script
+#                     runs. "untagged": "keep" (the default) leaves the boot NIC in the
+#                     bridge (and puts it back after a drop). "untagged": "drop" takes
+#                     the boot NIC out of the bridge, only when the boot server's MAC
+#                     is learnt (bridge fdb, after one probe) on the tagged port and not
+#                     on the boot NIC; otherwise nothing is changed, the refusal is
+#                     named on stdout and in the log, and the exit is 5. After a drop
+#                     the boot server is probed again over the tagged port and the NIC
+#                     is put back at once when it does not answer. Taking "vlan" out of
+#                     the layout removes the tagged port and the VLAN device, only when
+#                     the boot NIC is a port of the bridge (else refused: it would cut
+#                     the host off). A host still BOOTS untagged (hps-net); this is the
+#                     running host only (docs/CLUSTER-CONFIG.md, "Provisioning on a
+#                     trunk port").
 #
 # No address is ever configured on a workload bridge or its members (guests get
 # addresses from their own networks), and IPv6 link-local generation is turned
@@ -64,7 +83,9 @@
 # devices. Bridges of networks no longer attached are not removed.
 #
 # Exit: 0 done (also: nothing attached), 1 a command failed, 2 usage,
-#       3 refused (network not in the layout, layout missing, name clash, ...).
+#       3 refused (network not in the layout, layout missing, name clash, ...),
+#       5 everything was applied except an "untagged": "drop" that was held back
+#       (the host is as it was: reachable the way it was; a 1 or 3 wins over 5).
 # The networks are taken in the host's order, each on its own: every attached
 # network is checked against the layout before the first ip command, one that is
 # refused (or whose build fails) is named in the log and skipped, the others are
@@ -72,13 +93,15 @@
 # with a last line "FAILED: n of m network(s) not built: ...". Nothing at all is
 # changed when the layout, the host's list or the boot NIC cannot be had.
 #
-# Overrides for tests: HPS_CMDLINE (file), HPS_NETWORK_DIR, HPS_NM_CONF_DIR.
+# Overrides for tests: HPS_CMDLINE (file), HPS_NETWORK_DIR, HPS_NM_CONF_DIR, HPS_ARPING (the ARP probe
+# command, default arping; one that is not installed makes the probe one HTTP request to the IPS).
 
 set -euo pipefail
 
 : "${HPS_CMDLINE:=/proc/cmdline}"
 : "${HPS_NETWORK_DIR:=/run/systemd/network}"
 : "${HPS_NM_CONF_DIR:=/run/NetworkManager/conf.d}"
+: "${HPS_ARPING:=arping}"
 
 IPS=""
 BOOT_MAC=""
@@ -230,7 +253,7 @@ net_field() {
 
 # check_net <name>: refuse a network the layout does not define or cannot be built.
 check_net() {
-  local name="$1" bridge vlan nic purpose uplink kind mtu
+  local name="$1" bridge vlan nic purpose uplink kind mtu untagged other
   printf '%s' "$LAYOUT" | jq -e --arg n "$name" 'has($n) and (.[$n] | type == "object")' > /dev/null 2>&1 \
     || refuse "network '$name' is not in the network layout"
   bridge=$(net_field "$name" bridge)
@@ -240,7 +263,11 @@ check_net() {
   uplink=$(net_field "$name" uplink)
   kind=$(net_field "$name" kind)
   mtu=$(net_field "$name" mtu)
+  untagged=$(net_field "$name" untagged)
   [[ "$bridge" =~ ^[a-z][a-z0-9-]{0,14}$ ]] || refuse "network '$name': bridge '$bridge' is not a valid interface name"
+  if [[ -n "$untagged" && -z "$uplink" ]]; then
+    refuse "network '$name': untagged is only for a provisioning network with uplink boot and a vlan"
+  fi
   if [[ "$kind" == "vxlan" ]]; then
     return 0
   fi
@@ -259,6 +286,10 @@ check_net() {
     (( vlan >= 1 && vlan <= 4094 )) || refuse "network '$name': vlan '$vlan' is not 1-4094"
     (( ${#BOOT_NIC} + ${#vlan} + 1 <= 15 )) \
       || refuse "network '$name': ${BOOT_NIC}.${vlan} is longer than the 15 characters of an interface name"
+    # One VLAN number, one device <bootnic>.<vlan>: two networks naming it would fight over the port.
+    other=$(printf '%s' "$LAYOUT" | jq -r --arg n "$name" --arg v "$vlan" \
+      '[to_entries[] | select(.key != $n and (.value | type == "object") and ((.value.vlan // "" | tostring) == $v)) | .key] | .[0] // empty')
+    [[ -z "$other" ]] || refuse "network '$name': vlan $vlan is also used by network '$other'"
   fi
   if [[ -n "$vlan" && -n "$nic" ]]; then
     refuse "network '$name' names both a vlan and a nic"
@@ -271,7 +302,13 @@ check_net() {
   if [[ -n "$uplink" ]]; then
     [[ "$uplink" == "boot" ]] || refuse "network '$name': uplink '$uplink' is not boot"
     [[ "$purpose" == "provisioning" ]] || refuse "network '$name': uplink boot is only for purpose provisioning"
-    [[ -z "$vlan" && -z "$nic" ]] || refuse "network '$name': uplink boot takes no vlan and no nic"
+    [[ -z "$nic" ]] || refuse "network '$name': uplink boot takes no nic"
+    if [[ -n "$vlan" ]]; then
+      [[ -z "$untagged" || "$untagged" == "keep" || "$untagged" == "drop" ]] \
+        || refuse "network '$name': untagged '$untagged' is not keep or drop"
+    else
+      [[ -z "$untagged" ]] || refuse "network '$name': untagged is only for an uplink boot network that has a vlan"
+    fi
     return 0
   fi
   [[ "$purpose" == "workload" || "$purpose" == "storage" ]] \
@@ -314,11 +351,18 @@ Unmanaged=yes
 
 write_unmanaged_for() {
   local name="$1" bridge vlan nic names
-  if [[ -n "$(net_field "$name" uplink)" || "$(net_field "$name" kind)" == "vxlan" ]]; then
-    return 0
-  fi
   bridge=$(net_field "$name" bridge)
   vlan=$(net_field "$name" vlan)
+  if [[ -n "$(net_field "$name" uplink)" ]]; then
+    # The boot bridge is hps-net's; only the tagged port made here is kept away from the manager.
+    if [[ -n "$vlan" ]]; then
+      write_unmanaged "05-hps-${bridge}-vlan.network" "Name=${BOOT_NIC}.${vlan}"
+    fi
+    return 0
+  fi
+  if [[ "$(net_field "$name" kind)" == "vxlan" ]]; then
+    return 0
+  fi
   nic=$(net_field "$name" nic)
   names="Name=${bridge}"
   if [[ -n "$vlan" ]]; then
@@ -345,11 +389,18 @@ reload_networkd() {
 # every NIC but the boot NIC aside).
 nm_collect() {
   local name="$1" vlan
-  if [[ -n "$(net_field "$name" uplink)" || "$(net_field "$name" kind)" == "vxlan" ]]; then
+  vlan=$(net_field "$name" vlan)
+  if [[ -n "$(net_field "$name" uplink)" ]]; then
+    # the boot bridge is NetworkManager's own; the tagged port made here is not
+    if [[ -n "$vlan" ]]; then
+      NM_NAMES+=("${BOOT_NIC}.${vlan}")
+    fi
+    return 0
+  fi
+  if [[ "$(net_field "$name" kind)" == "vxlan" ]]; then
     return 0
   fi
   NM_NAMES+=("$(net_field "$name" bridge)")
-  vlan=$(net_field "$name" vlan)
   if [[ -n "$vlan" ]]; then
     NM_NAMES+=("${BOOT_NIC}.${vlan}")
   fi
@@ -456,8 +507,10 @@ enslave() {
   fi
 }
 
-ensure_vlan() {
-  local sub="$1" vlan="$2" bridge="$3" kind id parent
+# vlan_device_ensure <sub> <vlan>: <bootnic>.<vlan> exists as that VLAN on the boot NIC (made when
+# absent, refused when the name is something else). Never moves or enslaves it.
+vlan_device_ensure() {
+  local sub="$1" vlan="$2" kind id parent
   if link_json "$sub" > /dev/null; then
     kind=$(link_field "$sub" '.[0].linkinfo.info_kind // ""')
     id=$(link_field "$sub" '.[0].linkinfo.info_data.id // ""')
@@ -467,6 +520,24 @@ ensure_vlan() {
   else
     run ip link add link "$BOOT_NIC" name "$sub" type vlan id "$vlan"
     run ip link set dev "$sub" addrgenmode none
+  fi
+}
+
+# boot_bridges: the bridges of the layout's uplink-boot networks, one per line.
+boot_bridges() {
+  printf '%s' "$LAYOUT" | jq -r '.[] | select(type == "object" and (.uplink // "") == "boot") | .bridge // empty'
+}
+
+ensure_vlan() {
+  local sub="$1" vlan="$2" bridge="$3" master b
+  vlan_device_ensure "$sub" "$vlan"
+  # A tagged port of the boot bridge is never taken for another network's: moving it would
+  # take the tagged provisioning path away.
+  master=$(link_field "$sub" '.[0].master // ""')
+  if [[ -n "$master" && "$master" != "$bridge" ]]; then
+    while IFS= read -r b; do
+      [[ "$b" != "$master" ]] || refuse "interface $sub is a port of the boot bridge $master; take the vlan out of the provisioning network first"
+    done < <(boot_bridges)
   fi
   enslave "$sub" "$bridge"
 }
@@ -489,8 +560,202 @@ check_boot_bridge() {
   [[ "$kind" == "bridge" ]] || refuse "interface $bridge exists and is a '${kind:-plain}' link, not a bridge"
 }
 
+# --- provisioning on a trunk port (uplink boot with a vlan) -------------------------------------
+#
+# Safety rule for everything below: the host's connection to the IPS runs over the boot bridge.
+# Nothing here removes the bridge's address, restarts or flushes the bridge, or takes a port out
+# of it unless the other path is proved to carry the boot server (drop), and then it is put back
+# if the proof fails afterwards. Every step before that only ADDS a port.
+
+# nic_has_address: the boot NIC itself carries an IP address (then it is not a bridge port by
+# design, and putting it in the bridge would cut the host off).
+nic_has_address() {
+  local n
+  # when it cannot be read, say yes: in doubt, refuse. A link-local address (IPv6 fe80::, which a
+  # bridge port keeps) is not the host's own address.
+  n=$(ip -j addr show dev "$BOOT_NIC" 2> /dev/null | jq -r '[.[].addr_info[]? | select((.scope // "") != "link")] | length') || return 0
+  [[ "$n" != "0" ]]
+}
+
+# probe_boot_server <bridge> <target>: one probe to the neighbour that carries the boot server; 0
+# when it answered. arping when the node has it (one ARP request), else one HTTP request to the IPS
+# (any answer, an error status too, proves the frames came back).
+probe_boot_server() {
+  local bridge="$1" target="$2" rc=0
+  if command -v "$HPS_ARPING" > /dev/null 2>&1; then
+    run "$HPS_ARPING" -c 1 -w 3 -I "$bridge" "$target" > /dev/null || rc=$?
+  else
+    run curl -s -m 3 -o /dev/null "http://${IPS}/" || rc=$?
+  fi
+  [[ $rc -eq 0 ]]
+}
+
+# boot_server_port <bridge>: on success prints "<port> <mac>", the bridge port the boot server's MAC
+# is learnt on (after one probe); on failure prints the reason (one line) and returns 1.
+boot_server_port() {
+  local bridge="$1" route dev gw target mac ports
+  route=$(ip -j route get "$IPS" 2> /dev/null || true)
+  dev=$(printf '%s' "$route" | jq -r '.[0].dev // empty' 2> /dev/null || true)
+  gw=$(printf '%s' "$route" | jq -r '.[0].gateway // empty' 2> /dev/null || true)
+  if [[ "$dev" != "$bridge" ]]; then
+    printf 'the boot server %s is not reached through %s (route says %s)\n' "$IPS" "$bridge" "${dev:-nothing}"
+    return 1
+  fi
+  target="${gw:-$IPS}"
+  if ! probe_boot_server "$bridge" "$target"; then
+    printf 'the boot server was not seen: %s did not answer a probe on %s\n' "$target" "$bridge"
+    return 1
+  fi
+  mac=$(ip -j neigh show to "$target" dev "$bridge" 2> /dev/null | jq -r '
+    [.[] | select(.lladdr != null) | select((.state // []) | tostring | test("FAILED|INCOMPLETE") | not) | .lladdr][0] // empty' 2> /dev/null || true)
+  mac=$(normalise_mac "$mac" || true)
+  if [[ -z "$mac" ]]; then
+    printf 'the boot server was not seen: no MAC for %s in the neighbour table of %s\n' "$target" "$bridge"
+    return 1
+  fi
+  ports=$(bridge -j fdb show br "$bridge" 2> /dev/null | jq -r --arg m "$mac" '
+    [.[] | select((.mac // "" | ascii_downcase) == $m)
+         | select((.state // "") != "permanent" and ((.flags // []) | index("permanent") | not))
+         | .ifname] | unique | .[]' 2> /dev/null || true)
+  if [[ -z "$ports" ]]; then
+    printf 'the boot server was not seen: its MAC %s is not in the forwarding table of %s\n' "$mac" "$bridge"
+    return 1
+  fi
+  if [[ "$(printf '%s\n' "$ports" | wc -l)" -ne 1 ]]; then
+    printf 'the boot server MAC %s is learnt on more than one port of %s (%s)\n' "$mac" "$bridge" "$(printf '%s' "$ports" | tr '\n' ' ')"
+    return 1
+  fi
+  printf '%s %s\n' "$ports" "$mac"
+}
+
+# ensure_tagged_port <sub> <vlan> <bridge>: the VLAN device exists, has the bridge's MTU, is up and
+# is a port of the bridge. Only adds; each step leaves the host as it was when the next fails.
+ensure_tagged_port() {
+  local sub="$1" vlan="$2" bridge="$3" bmtu master
+  vlan_device_ensure "$sub" "$vlan"
+  bmtu=$(link_field "$bridge" '.[0].mtu // 0')
+  if [[ "$bmtu" != "0" && "$(link_field "$sub" '.[0].mtu // 0')" != "$bmtu" ]]; then
+    run ip link set dev "$sub" mtu "$bmtu"
+  fi
+  if ! link_is_up "$sub"; then
+    run ip link set dev "$sub" up
+  fi
+  master=$(link_field "$sub" '.[0].master // ""')
+  if [[ -n "$master" && "$master" != "$bridge" ]]; then
+    refuse "interface $sub is a port of $master, not of the boot bridge $bridge; nothing changed"
+  fi
+  if [[ "$master" != "$bridge" ]]; then
+    run ip link set dev "$sub" master "$bridge"
+  fi
+}
+
+# held_back <name> <why> <bridge>: the drop is not made; said on stdout and in the log.
+held_back() {
+  local name="$1" why="$2" bridge="$3"
+  log "network '$name': untagged drop REFUSED, held back: ${why}; ${BOOT_NIC} stays in ${bridge}, nothing changed"
+  printf 'network %s: untagged DROP REFUSED: %s; %s stays in %s, nothing changed\n' "$name" "$why" "$BOOT_NIC" "$bridge"
+}
+
+# drop_untagged <name> <bridge> <sub>: take the boot NIC out of the bridge when the boot server is
+# proved to be reached through <sub>. Returns 0 dropped, 5 held back. It is called in a context where
+# "set -e" does not act, so every step that can fail is handled here.
+drop_untagged() {
+  local name="$1" bridge="$2" sub="$3" found port mac why
+  if ! found=$(boot_server_port "$bridge"); then
+    held_back "$name" "$found" "$bridge"
+    return 5
+  fi
+  port="${found%% *}"
+  mac="${found#* }"
+  if [[ "$port" != "$sub" ]]; then
+    if [[ "$port" == "$BOOT_NIC" ]]; then
+      why="provisioning still arrives untagged: the boot server ${mac} is learnt on ${BOOT_NIC}, not on ${sub}"
+    else
+      why="the boot server ${mac} is learnt on ${port}, which is neither ${sub} nor ${BOOT_NIC}"
+    fi
+    held_back "$name" "$why" "$bridge"
+    return 5
+  fi
+  if ! run ip link set dev "$BOOT_NIC" nomaster; then
+    log "ip could not take ${BOOT_NIC} out of ${bridge}"
+    exit 1
+  fi
+  if ! probe_boot_server "$bridge" "$(boot_target)"; then
+    log "the boot server did not answer over ${sub} after the drop: putting ${BOOT_NIC} back into ${bridge}"
+    if ! run ip link set dev "$BOOT_NIC" master "$bridge"; then
+      log "FAULT: could not put ${BOOT_NIC} back into ${bridge}"
+      exit 1
+    fi
+    held_back "$name" "the boot server did not answer over ${sub} after the drop (${BOOT_NIC} was put back)" "$bridge"
+    return 5
+  fi
+  printf 'network %s: untagged dropped: %s is out of %s; the boot server %s is reached over %s\n' "$name" "$BOOT_NIC" "$bridge" "$mac" "$sub"
+  return 0
+}
+
+# boot_target: the neighbour that carries the boot server (the gateway when it is routed).
+boot_target() {
+  local gw
+  gw=$(ip -j route get "$IPS" 2> /dev/null | jq -r '.[0].gateway // empty' 2> /dev/null || true)
+  printf '%s\n' "${gw:-$IPS}"
+}
+
+# put_nic_back <bridge>: the boot NIC is out of the bridge (a host that was at drop): put it back,
+# unless it holds an address itself or belongs to another bridge.
+put_nic_back() {
+  local bridge="$1"
+  if nic_has_address; then
+    refuse "boot NIC $BOOT_NIC carries an address itself; it is not put into $bridge"
+  fi
+  enslave "$BOOT_NIC" "$bridge"
+}
+
+# ensure_boot_vlan <name> <bridge> <vlan> <untagged>: 0 done, 5 the drop was held back.
+ensure_boot_vlan() {
+  local name="$1" bridge="$2" vlan="$3" untagged="$4" sub nic_master rc=0
+  sub="${BOOT_NIC}.${vlan}"
+  nic_master=$(link_field "$BOOT_NIC" '.[0].master // ""')
+  if [[ -n "$nic_master" && "$nic_master" != "$bridge" ]]; then
+    refuse "network '$name': boot NIC $BOOT_NIC is a port of $nic_master, not of the boot bridge $bridge; nothing changed"
+  fi
+  ensure_tagged_port "$sub" "$vlan" "$bridge"
+  if [[ "$nic_master" == "$bridge" ]]; then
+    if [[ "$untagged" == "drop" ]]; then
+      drop_untagged "$name" "$bridge" "$sub" || rc=$?
+    fi
+  elif [[ "$untagged" == "keep" ]]; then
+    put_nic_back "$bridge"
+    printf 'network %s: untagged kept: %s is a port of %s again\n' "$name" "$BOOT_NIC" "$bridge"
+  else
+    printf 'network %s: untagged already dropped: %s is not a port of %s\n' "$name" "$BOOT_NIC" "$bridge"
+  fi
+  printf 'network %s: bridge %s ready (boot NIC bridge, made by hps-net; tagged vlan %s on %s)\n' "$name" "$bridge" "$vlan" "$BOOT_NIC"
+  return "$rc"
+}
+
+# release_boot_vlan <bridge>: the layout has no vlan for the boot network any more: a tagged port
+# made here is taken out of the bridge and its VLAN device removed, only when the boot NIC is a
+# port of the bridge (else the host would be cut off: refused).
+release_boot_vlan() {
+  local bridge="$1" sub master subs
+  subs=$(ip -j link show 2> /dev/null | jq -r --arg p "${BOOT_NIC}." '.[].ifname | select(startswith($p))' 2> /dev/null || true)
+  while IFS= read -r sub; do
+    [[ -n "$sub" ]] || continue
+    [[ "$(link_field "$sub" '.[0].linkinfo.info_kind // ""')" == "vlan" ]] || continue
+    [[ "$(link_field "$sub" '.[0].link // ""')" == "$BOOT_NIC" ]] || continue
+    [[ "$(link_field "$sub" '.[0].master // ""')" == "$bridge" ]] || continue
+    master=$(link_field "$BOOT_NIC" '.[0].master // ""')
+    [[ "$master" == "$bridge" ]] \
+      || refuse "$sub is a port of $bridge and the boot NIC $BOOT_NIC is not: taking it out would cut the host off; set untagged keep and apply first"
+    run ip link set dev "$sub" nomaster
+    run ip link del dev "$sub"
+    rm -f "$HPS_NETWORK_DIR/05-hps-${bridge}-vlan.network"
+    printf 'network tagged port removed: %s is out of %s and deleted\n' "$sub" "$bridge"
+  done <<< "$subs"
+}
+
 ensure_net() {
-  local name="$1" bridge vlan nic mtu
+  local name="$1" bridge vlan nic mtu untagged
   bridge=$(net_field "$name" bridge)
   if [[ "$(net_field "$name" kind)" == "vxlan" ]]; then
     printf 'network %s: vxlan, skipped (net-vxlan-ensure builds bridge %s)\n' "$name" "$bridge"
@@ -504,6 +769,14 @@ ensure_net() {
   fi
   if [[ -n "$(net_field "$name" uplink)" ]]; then
     check_boot_bridge "$bridge"
+    vlan=$(net_field "$name" vlan)
+    if [[ -n "$vlan" ]]; then
+      untagged=$(net_field "$name" untagged)
+      # not in a "||" list: set -e must act inside it; it returns 5 itself when a drop is held back
+      ensure_boot_vlan "$name" "$bridge" "$vlan" "${untagged:-keep}"
+      return 0
+    fi
+    release_boot_vlan "$bridge"
     printf 'network %s: bridge %s ready (boot NIC bridge, made by hps-net)\n' "$name" "$bridge"
     return 0
   fi
@@ -520,7 +793,7 @@ ensure_net() {
 
 main() {
   local name r
-  local -a ok=() built=() failed=()
+  local -a ok=() built=() failed=() held=()
   local worst=0
   if [[ $# -ne 0 ]]; then
     log "takes no arguments"
@@ -581,6 +854,10 @@ main() {
     set -e
     if ((r == 0)); then
       built+=("$name")
+    elif ((r == 5)); then
+      # built, except an untagged drop that was held back: not a failure
+      built+=("$name")
+      held+=("$name")
     else
       failed+=("$name")
       log "network '$name' is NOT built (exit $r)"
@@ -593,6 +870,10 @@ main() {
   if ((${#failed[@]} > 0)); then
     log "FAILED: ${#failed[@]} of ${#NETS[@]} network(s) not built: ${failed[*]}; built: ${built[*]:-none}"
     exit "$worst"
+  fi
+  if ((${#held[@]} > 0)); then
+    log "HELD: the untagged drop of ${held[*]} was not made (the host is as it was); everything else was applied"
+    exit 5
   fi
 }
 

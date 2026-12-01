@@ -10,6 +10,11 @@
 # routes of each physical port that is not a bridge member) and the section
 # "resolver" (DNS servers and search domains as the node's resolver reports
 # them). A tool that is missing or fails prints "unknown" for that line.
+# The section "boot bridge" (the bridge named by hps.bridge= on the kernel command line) lists its
+# ports, which of them is the tagged one with which VLAN (a trunk port: docs/CLUSTER-CONFIG.md,
+# "Provisioning on a trunk port"), and on which port the boot server's MAC is learnt (the bridge's
+# forwarding table and the neighbour table as they are now; nothing is probed here). That line is
+# what shows that the switch change has taken effect.
 # Changes nothing.
 #
 # Exit: 0 shown, 2 usage, 1 a command failed.
@@ -45,8 +50,62 @@ main() {
          | select((.addr_info // []) | length > 0)
          | "\(.ifname): " + ([.addr_info[] | "\(.local)/\(.prefixlen)"] | join(" "))]
     | if length == 0 then "none" else .[] end'
+  boot_bridge_section
   routes_section
   resolver_section
+}
+
+# cmdline_value <key>: the value of key=<value> on the kernel command line (HPS_CMDLINE in tests).
+cmdline_value() {
+  local key="$1" word file="${HPS_CMDLINE:-/proc/cmdline}"
+  [[ -r "$file" ]] || return 1
+  # shellcheck disable=SC2013  # words of a one-line file
+  for word in $(cat "$file"); do
+    if [[ "$word" == "$key="* ]]; then
+      printf '%s\n' "${word#"$key"=}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# boot_bridge_section: the ports of the boot bridge (tagged ones with their VLAN) and where the boot
+# server's MAC is learnt. Nothing here may fail the script: what cannot be read says unknown.
+boot_bridge_section() {
+  local bridge ips json ports route gw target mac learnt
+  printf '\n=== boot bridge ===\n'
+  bridge="$(cmdline_value hps.bridge || true)"
+  if [[ -z "$bridge" ]]; then
+    printf 'none (no hps.bridge= on the kernel command line)\n'
+    return 0
+  fi
+  json="$(ip -j -d link show 2> /dev/null || true)"
+  ports="$(printf '%s' "$json" | jq -r --arg b "$bridge" '
+    [.[] | select(.master == $b)
+         | if .linkinfo.info_kind == "vlan" then "\(.ifname) (tagged, vlan \(.linkinfo.info_data.id))" else "\(.ifname) (untagged)" end]
+    | join(", ")' 2> /dev/null || true)"
+  printf 'bridge %s ports: %s\n' "$bridge" "${ports:-none}"
+  ips="$(cmdline_value hps.ips || true)"
+  if [[ -z "$ips" ]]; then
+    printf 'boot server: unknown (no hps.ips= on the kernel command line)\n'
+    return 0
+  fi
+  route="$(ip -j route get "$ips" 2> /dev/null || true)"
+  gw="$(printf '%s' "$route" | jq -r '.[0].gateway // empty' 2> /dev/null || true)"
+  target="${gw:-$ips}"
+  mac="$(ip -j neigh show to "$target" dev "$bridge" 2> /dev/null | jq -r '
+    [.[] | select(.lladdr != null) | select((.state // []) | tostring | test("FAILED|INCOMPLETE") | not) | .lladdr][0] // empty' 2> /dev/null || true)"
+  mac="${mac,,}"
+  if [[ -z "$mac" ]]; then
+    printf 'boot server %s: MAC unknown (not in the neighbour table of %s)\n' "$ips" "$bridge"
+    return 0
+  fi
+  learnt="$(bridge -j fdb show br "$bridge" 2> /dev/null | jq -r --arg m "$mac" --argjson l "$(printf '%s' "$json" | jq -c '[.[] | {key: .ifname, value: (if .linkinfo.info_kind == "vlan" then "tagged, vlan \(.linkinfo.info_data.id)" else "untagged" end)}] | from_entries' 2> /dev/null || echo '{}')" '
+    [.[] | select((.mac // "" | ascii_downcase) == $m)
+         | select((.state // "") != "permanent" and ((.flags // []) | index("permanent") | not))
+         | "\(.ifname) (\($l[.ifname] // "unknown"))"] | unique | join(", ")' 2> /dev/null || true)"
+  printf 'boot server %s (%s) learnt on: %s\n' "$ips" "$mac" "${learnt:-not learnt (no frame from it seen by the bridge)}"
+  return 0
 }
 
 # joined: stdin to one line, "a; b", or "none" when it is empty
