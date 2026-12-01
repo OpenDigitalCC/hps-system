@@ -64,6 +64,11 @@ teardown() {
 }
 
 @test "without ctrl-exec-cli on PATH the plugins .deb location is tried" {
+  # On a host that has the plugins .deb installed the fallback path exists, and the real client would run
+  # (seen on 1 December 2026: it answered "insufficient privilege", exit 255). The test is for a host without it.
+  if [ -e /usr/share/ctrl-exec/plugins/ce-api-plugins/ctrl-exec-cli/ctrl-exec-cli ]; then
+    skip "the ctrl-exec plugins package is installed on this host: the fallback would run the real client"
+  fi
   rm -f "$TEST_DIR/bin/ctrl-exec-cli"
   run -127 bash -c "echo doc | bash '$RUN' --input aabbccddeeff dataset-unlock lab/enc 2>&1"
   [[ "$output" == *"/usr/share/ctrl-exec/plugins/ce-api-plugins/ctrl-exec-cli/ctrl-exec-cli"* ]]
