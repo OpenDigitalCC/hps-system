@@ -29,9 +29,17 @@ package HPS::CnhPublish;
 # sets must verify clean on the parent first. The manifest is unchanged without it.
 #
 # A code-only manifest (publish_code_only, hps-cnh-publish --code-only) lists the tarball alone: no pin,
-# package, image or starter; with --with-ctrl-exec it also lists the ctrl-exec tarball. cnh-ips-bootstrap
+# image or starter; with --with-ctrl-exec it also lists the ctrl-exec tarball, and with --package the files of
+# each package set (below). cnh-ips-bootstrap
 # takes it as it is and leaves every file on the CNH it does not list (hps-node carry-in,
 # docs/CONTAINER-HOST.md "Carrying new code to an inner boot server").
+#
+# A package set (--package packages/<name>/<version>, a directory) is carried as the files its manifest.json
+# records, then manifest.json itself (listed last, as for a starter set): a plain directory of .deb files that
+# index_dir (hps-cnh-publish --index) described. The manifest is the record the starter package repositories
+# use (a `files` map of name => {size, sha256}, read with HPS::Starter's check_files), schema hps-pkgset/1.
+# The set must verify on this IPS before it is listed. Only names cnh-ips-bootstrap's path rule takes are
+# carried (a-z A-Z 0-9 _ . + -): a file named with a tilde or a percent sign is refused with the reason.
 #
 # Every pin is verified with HPS::Pins before it is listed (a pin that fails
 # verification is refused); symlinks inside a pin are refused. The firmware
@@ -172,6 +180,97 @@ sub package_entry ($self, $rel) {
     return _entry("srv/hps-resources/$rel", $rel, $f);
 }
 
+# _set_rel($rel): ($name, $version) when $rel is packages/<name>/<version> of a package set, else empty.
+sub _set_rel ($rel) {
+    return unless defined $rel && $rel =~ m{\Apackages/([a-z][a-z0-9-]{0,31})/([0-9A-Za-z][0-9A-Za-z._+-]{0,31})\z};
+    return if $1 eq 'cnh';
+    return ($1, $2);
+}
+
+# package_entries($rel): the manifest entries of one --package argument: a file under packages/ is one
+# entry (package_entry); a directory packages/<name>/<version> is a package set (set_entries).
+sub package_entries ($self, $rel) {
+    return $self->set_entries($rel) if defined $rel && _check_rel($rel) && -d "$self->{resources}/$rel" && !-l "$self->{resources}/$rel";
+    return $self->package_entry($rel);
+}
+
+# set_entries($rel): the files of the package set <resources>/<rel>, each verified against its manifest.json
+# (size and sha256), then manifest.json. Refused: no manifest.json, a manifest that is not hps-pkgset/1, a
+# file that is missing or differs, a symlink, a name the carry-in's path rule does not take.
+sub set_entries ($self, $rel) {
+    my ($name, $ver) = _set_rel($rel);
+    _fail('usage', "package set '" . ($rel // '') . "' must be packages/<name>/<version> (name a-z 0-9 -, version 0-9 A-Z a-z . _ + -)")
+        unless defined $name;
+    my $dir = "$self->{resources}/$rel";
+    my $mf  = "$dir/manifest.json";
+    _fail('refused', "package set $rel has no manifest.json: run hps-cnh-publish --index $rel first") unless -f $mf && !-l $mf;
+    my $m = eval { JSON::PP::decode_json(do { open(my $h, '<:raw', $mf) or die "$!\n"; local $/; <$h> }) };
+    _fail('refused', "package set $rel: manifest.json is not valid JSON") unless ref $m eq 'HASH';
+    _fail('refused', "package set $rel: manifest.json is not an hps-pkgset/1 record") unless ($m->{schema} // '') eq 'hps-pkgset/1' && ref $m->{files} eq 'HASH' && %{ $m->{files} };
+    for my $n (sort keys %{ $m->{files} }) {
+        _fail('refused', "package set $rel records a file with a name the carry-in cannot take: $n") unless _set_file_name_ok($n);
+        my $e = $m->{files}{$n};
+        _fail('refused', "package set $rel: the record of $n has no size and sha256") unless ref $e eq 'HASH' && defined $e->{size} && $e->{size} =~ /\A[0-9]+\z/ && ($e->{sha256} // '') =~ /\A[0-9a-f]{64}\z/;
+        _fail('refused', "package set $rel: $n is a symlink") if -l "$dir/$n";
+    }
+    my $bad = HPS::Starter->new(resources => $self->{resources})->check_files($dir, $m->{files});
+    _fail('refused', "package set $rel does not verify (" . join('; ', @$bad) . ')') if @$bad;
+    return map { _entry("srv/hps-resources/$rel/$_", "$rel/$_", "$dir/$_") } ((sort keys %{ $m->{files} }), 'manifest.json');
+}
+
+# What cnh-ips-bootstrap's path rule takes of a file name: [A-Za-z0-9_][A-Za-z0-9_.+-]*, not manifest.json
+# (that one closes the set), no .part.
+sub _set_file_name_ok ($n) {
+    return $n =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]*\z/ && $n ne 'manifest.json' && $n !~ /\.part\z/ ? 1 : 0;
+}
+
+# index_dir($dir): describe the plain directory of .deb files <resources>/packages/<name>/<version> as a package
+# set: write its manifest.json (hps-pkgset/1: name, version, created_at, files => {name => {size, sha256}}).
+# A file name is made clean first: an encoded epoch (%3a, as apt-get --download-only names it, which breaks apt's
+# handling of a local file) becomes "_". It verifies nothing but names, sizes and hashes. Refused: not under
+# <resources>/packages/<name>/<version>, a subdirectory, a symlink, a name cnh-ips-bootstrap cannot carry (a
+# tilde or another percent sign), two files with one clean name, an empty directory. Returns
+# {dir, files, bytes, renamed => [[old, new]], manifest}.
+sub index_dir ($self, $arg) {
+    _fail('usage', 'a package set directory is required') unless defined $arg && length $arg;
+    my $res = $self->{resources};
+    (my $rel = $arg) =~ s{\A\Q$res\E/}{};
+    $rel =~ s{/\z}{};
+    my ($name, $ver) = _set_rel($rel);
+    _fail('usage', "'$arg' must be <resources>/packages/<name>/<version> (or packages/<name>/<version>)") unless defined $name;
+    my $dir = "$res/$rel";
+    _fail('notfound', "package set directory $rel not found under $res") unless -d $dir && !-l $dir;
+    opendir(my $dh, $dir) or _fail('failed', "$dir: $!");
+    my @names = sort grep { $_ ne '.' && $_ ne '..' && $_ ne 'manifest.json' && $_ !~ /\Amanifest\.json\.tmp-/ } readdir $dh;
+    closedir $dh;
+    _fail('refused', "package set $rel holds no files") unless @names;
+    my (%clean, @renamed);
+    for my $n (@names) {
+        _fail('refused', "package set $rel holds a symlink or a directory: $n") if -l "$dir/$n" || !-f "$dir/$n";
+        (my $c = $n) =~ s/%3[aA]/_/g;
+        _fail('refused', "package set $rel: '$n' has a name the carry-in cannot take (only a-z A-Z 0-9 _ . + - are carried; a tilde or a percent sign in a version is not): rename the file or leave the package out")
+            unless _set_file_name_ok($c);
+        _fail('refused', "package set $rel: '$n' and '$clean{$c}' have the same name once cleaned ($c)") if exists $clean{$c};
+        $clean{$c} = $n;
+    }
+    for my $c (sort keys %clean) {
+        my $n = $clean{$c};
+        next if $n eq $c;
+        rename("$dir/$n", "$dir/$c") or _fail('failed', "rename $dir/$n: $!");
+        push @renamed, [ $n, $c ];
+    }
+    my (%files, $bytes);
+    for my $c (sort keys %clean) {
+        my $f = "$dir/$c";
+        $files{$c} = { size => (-s $f) + 0, sha256 => _sha256_file($f) };
+        $bytes += -s $f;
+    }
+    my $doc = { schema => 'hps-pkgset/1', name => $name, version => $ver,
+                created_at => strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($self->{now}->())), files => \%files };
+    _write_atomic("$dir/manifest.json", JSON::PP->new->canonical->pretty->encode($doc));
+    return { dir => $dir, rel => $rel, files => scalar(keys %files), bytes => $bytes, renamed => \@renamed, manifest => "$dir/manifest.json" };
+}
+
 # starter_entries($spec): manifest entries for the synced starter and the package
 # repository of "<os>/<version>" (the sets hps-starter verify checks). Both must be
 # synced and verify clean, as HPS::Starter->verify reads them. For each set: every file
@@ -273,8 +372,9 @@ sub system_tarball ($self, %o) {
 sub code_only_plan ($self, %o) {
     _fail('usage', 'code_only_plan needs a scratch directory (out)') unless defined $o{out};
     my $ce = $o{with_ctrl_exec} ? $self->ctrl_exec_entry : undef;
+    my @pk = $self->_package_files(@{ $o{packages} // [] });
     File::Path::make_path($o{out});
-    return { tarball => $self->system_tarball(out => $o{out}), commit => $self->_commit, ctrl_exec => $ce };
+    return { tarball => $self->system_tarball(out => $o{out}), commit => $self->_commit, ctrl_exec => $ce, packages => \@pk };
 }
 
 # _tar_out(@tar_args): what tar prints on stdout, or undef when it exits non-zero.
@@ -328,6 +428,24 @@ sub ctrl_exec_entry ($self) {
     return { entry => $e, version => $v };
 }
 
+# _package_files(@rel): the entries of the --package arguments of a code-only publish, each with the set it
+# came from: [{set => REL, entries => [..]}]; a repeated argument is refused. A single file is a set of one
+# (set is its path).
+sub _package_files ($self, @rel) {
+    my (%seen, @out);
+    for my $r (@rel) {
+        _fail('usage', "package $r given twice") if $seen{$r}++;
+        push @out, { set => $r, entries => [ $self->package_entries($r) ] };
+    }
+    my %path;
+    for my $p (@out) {
+        for my $e (@{ $p->{entries} }) {
+            _fail('usage', "package $p->{set}: $e->{path} is also listed by another option") if $path{ $e->{path} }++;
+        }
+    }
+    return @out;
+}
+
 # publish_code_only(with_ctrl_exec => 0|1): the code-only form. The manifest lists the hps-system
 # tarball and nothing else (no pin, no package, no image, no starter), so a publish needs no pin and
 # a CNH that bootstraps it fetches one file. source.pins is empty and source.code_only true.
@@ -340,14 +458,16 @@ sub ctrl_exec_entry ($self) {
 # Returns {sha256, manifest, url, files, commit, tarball, ctrl_exec}.
 sub publish_code_only ($self, %o) {
     my $ce     = $o{with_ctrl_exec} ? $self->ctrl_exec_entry : undef;
+    my @pk     = $self->_package_files(@{ $o{packages} // [] });
     my $tar    = $self->system_tarball;
     my $commit = $self->_commit;
     my $doc = {
         schema     => $SCHEMA,
         created_at => strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($self->{now}->())),
         source     => { hps_system_commit => $commit, pins => [], code_only => JSON::PP::true,
-                        ($ce ? (ctrl_exec_version => $ce->{version}) : ()) },
-        files      => [$tar, ($ce ? ($ce->{entry}) : ())],
+                        ($ce ? (ctrl_exec_version => $ce->{version}) : ()),
+                        (@pk ? (packages => [ map { $_->{set} } @pk ]) : ()) },
+        files      => [$tar, ($ce ? ($ce->{entry}) : ()), map { @{ $_->{entries} } } @pk],
     };
     # The manifest carries created_at, so its sha256 differs on every run. A repeat publish of the same
     # files (same tarball, same ctrl-exec entry) reuses the newest code-only manifest instead.
@@ -355,7 +475,7 @@ sub publish_code_only ($self, %o) {
         my $p = $self->out_dir . "/manifest-$prev->{sha256}.json";
         utime(undef, undef, $p);    # a reused manifest is the current one: the prune's age rules must not take it
         return { sha256 => $prev->{sha256}, manifest => $p, url => "packages/cnh/manifest-$prev->{sha256}.json",
-                 files => scalar @{ $doc->{files} }, commit => $commit, tarball => $tar, ctrl_exec => $ce,
+                 files => scalar @{ $doc->{files} }, commit => $commit, tarball => $tar, ctrl_exec => $ce, packages => \@pk,
                  reused => 1, created_at => $prev->{created_at}, prune => scalar($self->_auto_prune(%o)) };
     }
     my $json = JSON::PP->new->canonical->pretty->encode($doc);
@@ -363,7 +483,7 @@ sub publish_code_only ($self, %o) {
     my $name = "manifest-$sha.json";
     _write_atomic($self->out_dir . "/$name", $json);
     return { sha256 => $sha, manifest => $self->out_dir . "/$name", url => "packages/cnh/$name", files => scalar @{ $doc->{files} },
-             commit => $commit, tarball => $tar, ctrl_exec => $ce, reused => 0, prune => scalar($self->_auto_prune(%o)) };
+             commit => $commit, tarball => $tar, ctrl_exec => $ce, packages => \@pk, reused => 0, prune => scalar($self->_auto_prune(%o)) };
 }
 
 # _reusable_code_only($doc): the newest code-only manifest of the served directory (by modification time)
@@ -426,7 +546,7 @@ sub publish ($self, %o) {
     my %pk;
     for my $rel (@packages) {
         _fail('usage', "package $rel given twice") if $pk{$rel}++;
-        push @files, $self->package_entry($rel);
+        push @files, $self->package_entries($rel);
     }
     my %im;
     for my $name (@{ $o{images} // [] }) {

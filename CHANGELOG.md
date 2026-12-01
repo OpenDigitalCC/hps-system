@@ -23,6 +23,12 @@ capabilities and removals are called out explicitly.
   refused, reason `no_window`. ADR 0002 has the amendment. The pairing approver's answer for every other state is pinned by
   `scripts/tests/test_p3_400_approver_states_pinned.bats`; the new case by `test_p3_401_approver_unmanaged.bats` and
   `t/401-onboard-pair-open.t`. The workload autostart after a pairing is skipped for such a host (`test_p3_402`).
+- **Added** package sets through the carry-in: `hps-cnh-publish --index packages/NAME/VERSION` writes a `hps-pkgset/1` manifest for a
+  directory of `.deb` files (an encoded epoch `%3a` in a name becomes `_`); `hps-cnh-publish --code-only --package packages/NAME/VERSION`
+  and `hps-node carry-in <cnh> --package ...` carry its files; the dry run lists them and the result line counts them. The prune never
+  removes a set. The unchanged `cnh-ips-bootstrap` takes the paths. Tests: `t/402-cnh-package-set.t`,
+  `scripts/tests/test_p3_403_cnh_package_set_bootstrap.bats`.
+
 ## A tenant reads its console and the image list (2026-12-01)
 
 - **Added** `hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]`: the serial console text of the tenant's own

@@ -163,7 +163,9 @@ sub _ver_gt ($x, $y) {
     return 0;
 }
 
-# run(dry_run => 0|1, restart => 1|0, ctrl_exec => 1|0, image => REF, iface => NAME, address => CIDR)
+# run(dry_run => 0|1, restart => 1|0, ctrl_exec => 1|0, image => REF, iface => NAME, address => CIDR, packages => [packages/NAME/VERSION ...])
+# packages: package sets (hps-cnh-publish --index) carried as files beside the tree: the manifest lists each set's files and its
+# manifest.json, cnh-ips-bootstrap puts them under srv/hps-resources/packages/NAME/VERSION/ and the restart does nothing with them.
 sub run ($self, %o) {
     my @lines;
     $self->{label} = $self->{host};
@@ -244,16 +246,25 @@ sub _run ($self, $lines, $dry, $restart, $o) {
     # dry run
     if ($dry) {
         my $tmp = File::Temp->newdir(CLEANUP => 1);
-        my $plan = $self->_publisher->code_only_plan(out => "$tmp", with_ctrl_exec => $withce);
+        my $plan = $self->_publisher->code_only_plan(out => "$tmp", with_ctrl_exec => $withce, packages => $o->{packages} // []);
         my $t = $plan->{tarball};
         my $ce = $plan->{ctrl_exec};
-        my $nf = $ce ? 2 : 1;
+        my @sets = @{ $plan->{packages} // [] };
+        my ($pfiles, $pbytes) = (0, 0);
+        for my $s (@sets) { $pfiles += @{ $s->{entries} }; $pbytes += $_->{size} for @{ $s->{entries} } }
+        my $nf = ($ce ? 2 : 1) + $pfiles;
         my $known = $st && $st->{tree} ne '-' ? $st->{tree} : undef;
         my $same = defined $known && $known eq $t->{sha256};
         push @$lines, "carry-in dry run for $name (nothing is published, fetched or restarted)";
         push @$lines, "would publish: a code-only manifest of " . ($ce ? 'two files' : 'one file') . ", hps-system.tar.gz sha256=$t->{sha256} bytes=$t->{size} commit=$plan->{commit} (built in a scratch directory, removed)";
         push @$lines, "would carry ctrl-exec: $ce->{version} as srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz sha256=$ce->{entry}{sha256} bytes=$ce->{entry}{size} (the release this IPS serves; the inner boot server upgrades itself to it at the restart when it holds an older one; nothing else of packages/ is touched)" if $ce;
         push @$lines, 'would not carry ctrl-exec (--no-ctrl-exec): the inner boot server keeps the ctrl-exec it has' unless $ce;
+        for my $s (@sets) {
+            my $b = 0;
+            $b += $_->{size} for @{ $s->{entries} };
+            push @$lines, "would carry package set $s->{set}: " . scalar(@{ $s->{entries} }) . " files, $b bytes (each verified against its manifest.json here), as srv/hps-resources/$s->{set}/ on the CNH; a file the CNH already holds with the same sha256 is not fetched";
+            push @$lines, "  $_->{path} sha256=$_->{sha256} bytes=$_->{size}" for @{ $s->{entries} };
+        }
         push @$lines, "would fetch: base $base; cnh-ips-bootstrap fetches " . ($ce ? 'at most two files (a file the CNH already holds with the same sha256 is not fetched)' : 'one file') . " and leaves every other file on the CNH as it is";
         if ($same) { push @$lines, "bytes to fetch: 0, the CNH already holds this tree (tree=$known); bootstrap would find it present" }
         elsif (defined $known) { push @$lines, "bytes to fetch: $t->{size}, the tarball differs from the CNH's tree (tree=$known)" }
@@ -264,12 +275,12 @@ sub _run ($self, $lines, $dry, $restart, $o) {
             ? ($recorded ? "would restart: cnh-ips-restart with the recorded arguments image=$st->{image} iface=$st->{iface} address=$st->{address}"
                          : "would restart: cnh-ips-run $o->{image} $o->{iface}" . (defined $o->{address} ? " $o->{address}" : '') . ' (it records them)')
             : 'would not restart (--no-restart): the inner boot server keeps running on the old code';
-        push @$lines, "CARRY-IN dry-run $self->{label} files=$nf tarball=$t->{sha256} bytes=" . (($same ? 0 : $t->{size}) + ($ce ? $ce->{entry}{size} : 0)) . ($ce ? " ctrl_exec=$ce->{version}" : '') . " restart=" . ($restart ? 'yes' : 'no');
+        push @$lines, "CARRY-IN dry-run $self->{label} files=$nf tarball=$t->{sha256} bytes=" . (($same ? 0 : $t->{size}) + ($ce ? $ce->{entry}{size} : 0) + $pbytes) . ($ce ? " ctrl_exec=$ce->{version}" : '') . (@sets ? " package_sets=" . scalar(@sets) . " package_files=$pfiles package_bytes=$pbytes" : '') . " restart=" . ($restart ? 'yes' : 'no');
         return 1;
     }
 
     # 4 publish
-    my $pub = eval { $self->_publisher->publish_code_only(with_ctrl_exec => $withce) };
+    my $pub = eval { $self->_publisher->publish_code_only(with_ctrl_exec => $withce, packages => $o->{packages} // []) };
     unless ($pub) {
         my $e = $@;
         my ($kind, $m) = Scalar::Util::blessed($e) && $e->can('kind') ? ($e->kind, $e->message) : ('failed', "$e");
@@ -286,6 +297,14 @@ sub _run ($self, $lines, $dry, $restart, $o) {
     }
     else {
         push @$lines, "CARRY-IN published $self->{label} manifest=$pub->{sha256} files=$pfiles tarball=$tar commit=$pub->{commit}";
+    }
+    my @psets = @{ $pub->{packages} // [] };
+    my $pfiles_n = 0;
+    for my $s (@psets) {
+        my $b = 0;
+        $b += $_->{size} for @{ $s->{entries} };
+        $pfiles_n += @{ $s->{entries} };
+        push @$lines, "CARRY-IN package $self->{label}: set=$s->{set} files=" . scalar(@{ $s->{entries} }) . " bytes=$b (each verified against its manifest.json on this IPS)";
     }
     push @$lines, "CARRY-IN ctrl-exec $self->{label}: carried=$carried file=srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz sha256=$ce->{entry}{sha256} bytes=$ce->{entry}{size} (version read from the tarball)" if $ce;
 
@@ -388,8 +407,9 @@ sub _run ($self, $lines, $dry, $restart, $o) {
     }
     push @$lines, "CARRY-IN check $self->{label}: files=verified(bootstrap, sha256) "
         . ($restart ? "container_tree=$tree_state status=$status_state ctrl_exec=$ce_state" : 'restart=skipped (--no-restart): the running container still uses the old code until cnh-ips-restart' . ($ce ? ' ctrl_exec=pending(--no-restart)' : ' ctrl_exec=not-carried'));
-    push @$lines, "CARRY-IN ok $self->{label} manifest=$pub->{sha256} files=$nfiles fetched=$nfetched restarted=" . ($restart ? 'yes' : 'no');
-    $self->_ev('info', 'done', "hps-node carry-in $self->{label}: by $self->{by}: manifest=$pub->{sha256} files=$nfiles fetched=$nfetched restarted=" . ($restart ? 'yes' : 'no') . ($ce ? " ctrl_exec=$ce_state" : ''));
+    push @$lines, "CARRY-IN ok $self->{label} manifest=$pub->{sha256} files=$nfiles fetched=$nfetched restarted=" . ($restart ? 'yes' : 'no')
+        . (@psets ? " package_sets=" . scalar(@psets) . " package_files=$pfiles_n" : '');
+    $self->_ev('info', 'done', "hps-node carry-in $self->{label}: by $self->{by}: manifest=$pub->{sha256} files=$nfiles fetched=$nfetched restarted=" . ($restart ? 'yes' : 'no') . ($ce ? " ctrl_exec=$ce_state" : '') . (@psets ? " package_sets=" . scalar(@psets) . " package_files=$pfiles_n" : ''));
     return 1;
 }
 

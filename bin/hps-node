@@ -28,7 +28,7 @@ Usage:
   hps-node bundle-refresh <host> [--wait SECONDS] [--json]
   hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]
   hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS]
-                           [--image REF --iface NAME [--address A.B.C.D/N]]
+                           [--package packages/NAME/VERSION ...] [--image REF --iface NAME [--address A.B.C.D/N]]
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
 hps-storage <host> down, then the node script node-poweroff (the node stops
 guests and mirrors and exports its pools), then waits for the BMC to report
@@ -131,7 +131,10 @@ line names the version carried (read from the tarball) and the version the conta
 restart (cnh-ips-show asks `ctrl-exec-dispatcher --version` of it; ctrl_exec=unchecked when the CNH image has
 no cnh-ips-show that asks, unreadable when the reply is not a version). Only a version read after the
 restart is ever reported as running. --no-ctrl-exec leaves the ctrl-exec tarball out (the manifest holds
-the tree alone). Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
+the tree alone). --package packages/NAME/VERSION (repeatable) also carries a package set, a directory of
+files with a manifest.json (hps-cnh-publish --index): its files, each verified against the manifest here, are fetched
+under srv/hps-resources/packages/NAME/VERSION/ and nothing else is done with them; --dry-run lists each set's files and
+bytes, and the CARRY-IN ok line then ends with package_sets=<n> package_files=<n>. Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
 
 confinement checks that no guest on the host runs unconfined: it runs the node script
 vm-confinement-report (read-only; every running guest) and reads each guest's QEMU AppArmor label. A guest
@@ -211,14 +214,14 @@ sub main {
     }
     if ($op eq 'carry-in') {
         shift @argv;
-        my ($dry, $norestart, $noce, $wait, %run);
-        GetOptionsFromArray(\@argv, 'dry-run' => \$dry, 'no-restart' => \$norestart, 'no-ctrl-exec' => \$noce, 'wait=s' => \$wait,
+        my ($dry, $norestart, $noce, $wait, @pkgs, %run);
+        GetOptionsFromArray(\@argv, 'dry-run' => \$dry, 'no-restart' => \$norestart, 'no-ctrl-exec' => \$noce, 'wait=s' => \$wait, 'package=s' => \@pkgs,
             'image=s' => \$run{image}, 'iface=s' => \$run{iface}, 'address=s' => \$run{address}) or return usage();
         my $host = shift @argv // return usage('host required');
         return usage('carry-in takes one host') if @argv;
         my $r = eval {
             HPS::CarryIn->new(host => $host, (defined $wait ? (wait => $wait) : ()))
-                ->run(dry_run => $dry ? 1 : 0, restart => $norestart ? 0 : 1, ctrl_exec => $noce ? 0 : 1, map { defined $run{$_} ? ($_ => $run{$_}) : () } sort keys %run);
+                ->run(dry_run => $dry ? 1 : 0, restart => $norestart ? 0 : 1, ctrl_exec => $noce ? 0 : 1, (@pkgs ? (packages => [@pkgs]) : ()), map { defined $run{$_} ? ($_ => $run{$_}) : () } sort keys %run);
         };
         return fail_from($@) unless $r;
         print "$_\n" for @{ $r->{lines} };

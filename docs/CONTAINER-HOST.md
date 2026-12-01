@@ -489,6 +489,26 @@ refusal `HPS-EVENT pri=notice ... state=refused`. The hashes are cut to 16 hex d
 64 hex digits makes `hps-log` withhold the line as a possible key. The `CARRY-IN` lines on stdout
 carry all 64.
 
+### Carrying a package set
+
+A package set is a directory `<resources>/packages/<name>/<version>/` of `.deb` files with a `manifest.json`
+(schema `hps-pkgset/1`: `files` maps each name to its `size` and `sha256`, the shape the starter package
+repositories use, so `HPS::Starter`'s `check_files` verifies it). `hps-cnh-publish --index packages/NAME/VERSION`
+writes the manifest for a plain directory: it renames an encoded epoch (`%3a`, as `apt-get --download-only` names it;
+apt cannot install a local file named so) to `_`, then records names, sizes and hashes and nothing else. A name with
+a tilde or another percent sign is refused: `cnh-ips-bootstrap` takes only `a-z A-Z 0-9 _ . + -` in a path, and the
+container hosts that receive a set run an older image whose copy of it cannot change (a test,
+`test_p3_403_cnh_package_set_bootstrap.bats`, runs the script in the repository unchanged against a set).
+
+`hps-cnh-publish --code-only --package packages/NAME/VERSION` (repeatable) lists the tarball, the ctrl-exec tarball
+when asked, and the set's files, each verified against its `manifest.json` first, then `manifest.json` last, as for a
+starter set. `hps-node carry-in <cnh> --package packages/NAME/VERSION` passes it through: `--dry-run` lists each set's
+files and bytes (`would carry package set ...`) and the `CARRY-IN dry-run` line ends with `package_sets=<n> package_files=<n>
+package_bytes=<n>`; a real run prints a `CARRY-IN package` line per set and ends `CARRY-IN ok ... package_sets=<n> package_files=<n>`.
+The files land under `srv/hps-resources/packages/NAME/VERSION/` on the CNH and nothing else is done with them. The prune
+(`--prune`, and the one at the end of a publish) removes only manifests and trees in `packages/cnh/`: a package set is never
+a candidate, whatever manifests are kept or removed.
+
 ### An existing CNH
 
 `cnh-ips-restart` and `cnh-ips-show` are node scripts of the `node-cnh` image: the CNH's allowlist is

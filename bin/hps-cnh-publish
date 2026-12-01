@@ -21,7 +21,8 @@ Usage:
   hps-cnh-publish --source-only [--resources DIR] [--system DIR]
   hps-cnh-publish --prune [--keep N] [--days D] [--dry-run] [--resources DIR]
   (a publish also takes --no-prune, --keep N and --days D)
-  hps-cnh-publish --code-only [--with-ctrl-exec] [--resources DIR] [--system DIR]
+  hps-cnh-publish --code-only [--with-ctrl-exec] [--package packages/NAME/VERSION ...] [--resources DIR] [--system DIR]
+  hps-cnh-publish --index packages/NAME/VERSION [--resources DIR]
 Writes into <resources>/packages/cnh/ (served as http://<ips>/packages/cnh/):
   hps-system-<sha16>.tar.gz   the hps-system tree (default /srv/hps-system)
   manifest-<sha256>.json      the files a CNH copies into /var/lib/hps-ips:
@@ -45,7 +46,7 @@ On the CNH:  cnh-ips-bootstrap http://<this ips> <sha256>
 and prints  SOURCE <sha256> <url path>; an image builder builds from it:
 builder-build <sha256> (docs/BUILDER.md).
 --code-only is the code-only form: a manifest that lists the hps-system tarball and nothing else (no
-pin, package, image or starter is named or needed). cnh-ips-bootstrap takes it as it is, fetches
+pin, image or starter is named or needed; --package adds the files of a package set). cnh-ips-bootstrap takes it as it is, fetches
 the one file and leaves every other file on the CNH's disk where it is (it never removes a file
 the manifest does not list). `latest` is not moved. Prints  MANIFEST <sha256> <url path> files=1
 like any publish. hps-node carry-in <cnh> is the operator verb that uses it.
@@ -73,6 +74,13 @@ recorded anywhere on this IPS, so the age rule (D days) is the only guard for on
 this prune and one line, `prune: removed <n> manifests and <n> trees, <bytes> bytes freed (...)` or
 `prune: nothing due (...)`, before the MANIFEST line; --no-prune skips it, and a failure of it is logged
 at warning and never fails the publish. An event line is logged when something was removed.
+--package packages/NAME/VERSION (a directory, with --code-only or in a full publish) carries a package set: the
+files its manifest.json records, each verified against it first, then manifest.json. A set is a plain directory
+<resources>/packages/NAME/VERSION of .deb files; --index describes one: it renames an encoded epoch (%3a) in a file name to
+_ (apt cannot install a local file with it), then writes manifest.json (schema hps-pkgset/1, name, version, and for each
+file its size and sha256) and prints  INDEX <rel> files=<n> bytes=<n>. It checks nothing but names, sizes and hashes. A name
+with a tilde or another percent sign is refused: cnh-ips-bootstrap cannot carry it. A set is carried as it is on the CNH
+(srv/hps-resources/packages/NAME/VERSION/) and is never pruned: --prune removes only manifests and trees of packages/cnh/.
 Exit: 0 ok, 1 failed, 2 usage, 3 refused (a pin does not verify, a symlink),
 4 not found.
 USAGE
@@ -81,14 +89,23 @@ USAGE
 
 sub main {
     my @argv = @_;
-    my (@pins, @packages, @images, @starters, $resources, $system, $help, $source_only, $code_only, $with_ce, $prune, $noprune, $keep, $days, $dry);
+    my (@pins, @packages, @images, @starters, $resources, $system, $help, $source_only, $code_only, $with_ce, $prune, $noprune, $keep, $days, $dry, $index);
     GetOptionsFromArray(\@argv, 'pin=s' => \@pins, 'package=s' => \@packages, 'image=s' => \@images, 'starter=s' => \@starters,
-        'resources=s' => \$resources, 'system=s' => \$system, 'source-only' => \$source_only, 'code-only' => \$code_only, 'with-ctrl-exec' => \$with_ce,
+        'index=s' => \$index, 'resources=s' => \$resources, 'system=s' => \$system, 'source-only' => \$source_only, 'code-only' => \$code_only, 'with-ctrl-exec' => \$with_ce,
         'prune' => \$prune, 'no-prune' => \$noprune, 'keep=s' => \$keep, 'days=s' => \$days, 'dry-run' => \$dry,
         'help|h' => \$help) or return usage();
     if ($help) { usage(); return 0 }
     return usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     return usage('--code-only and --source-only exclude each other') if $code_only && $source_only;
+    if (defined $index) {
+        return usage('--index takes no other option but --resources') if @pins || @packages || @images || @starters || $code_only || $source_only || $with_ce || $prune || $noprune || defined $keep || defined $days || $dry || defined $system;
+        my $r = eval { HPS::CnhPublish->new(resources => $resources)->index_dir($index) };
+        return report($@) unless $r;
+        print "renamed: $_->[0] -> $_->[1]\n" for @{ $r->{renamed} };
+        print "manifest: $r->{manifest}\n";
+        print "INDEX $r->{rel} files=$r->{files} bytes=$r->{bytes}\n";
+        return 0;
+    }
     return usage('--with-ctrl-exec is an option of --code-only') if $with_ce && !$code_only;
     return usage('--keep and --days must be whole numbers') if grep { defined $_ && !/\A[0-9]{1,5}\z/ } ($keep, $days);
     return usage('--dry-run is an option of --prune') if $dry && !$prune;
@@ -106,12 +123,17 @@ sub main {
     }
     return usage('--keep and --days are options of --prune (or of a publish that prunes)') if $noprune && (defined $keep || defined $days);
     if ($code_only) {
-        return usage('--code-only takes no --pin, --package, --image or --starter') if @pins || @packages || @images || @starters;
-        my $r = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->publish_code_only(with_ctrl_exec => $with_ce ? 1 : 0, %po) };
+        return usage('--code-only takes no --pin, --image or --starter') if @pins || @images || @starters;
+        my $r = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->publish_code_only(with_ctrl_exec => $with_ce ? 1 : 0, packages => \@packages, %po) };
         if ($r) {
             print "manifest: $r->{manifest}\n";
             print "reused: the files are identical to the newest code-only manifest" . (defined $r->{created_at} ? " (published $r->{created_at})" : '') . "; no new manifest or tarball was written\n" if $r->{reused};
             print_prune($r);
+            for my $p (@{ $r->{packages} // [] }) {
+                my $b = 0;
+                $b += $_->{size} for @{ $p->{entries} };
+                print "PACKAGE $p->{set} files=" . scalar(@{ $p->{entries} }) . " bytes=$b\n";
+            }
             if ($r->{ctrl_exec}) {
                 my $c = $r->{ctrl_exec};
                 print "CTRL-EXEC $c->{version} $c->{entry}{url} sha256=$c->{entry}{sha256} bytes=$c->{entry}{size}\n";
