@@ -116,3 +116,18 @@ teardown() {
   run perl "$ROOT/bin/hps-registry-keys" --check --config-base "$TEST_DIR/cfg"
   [ "$status" -eq 0 ]
 }
+
+@test "a JSON document larger than one command argument (128 KiB) is stored whole" {
+  # The audit of a real server: the DL360's was refused on 2 December 2026 ("could not store the audit").
+  big="$(jq -n '{schema: "hps-audit/1", pad: [range(0; 40000) | "0123456789"]}')"
+  [ "${#big}" -gt 300000 ]
+  host_registry "$M" set audit "$big"
+  [ "$(jq -r '.schema' "$HOSTS/5254000870e4.db/audit.json")" = "hps-audit/1" ]
+  [ "$(jq -r '.pad | length' "$HOSTS/5254000870e4.db/audit.json")" = "40000" ]
+}
+
+@test "a long text that is not JSON is stored as the string given" {
+  long="$(printf 'x%.0s' $(seq 1 200000))"
+  host_registry "$M" set probe "$long"
+  [ "$(host_registry "$M" get probe)" = "$long" ]
+}

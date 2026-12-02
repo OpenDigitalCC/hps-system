@@ -38,9 +38,15 @@ export HPS_SYSTEM_REGISTRY="${HPS_SYSTEM_REGISTRY:-${HPS_CONFIG_BASE:-/srv/hps-c
 # jq re-print a number-looking value (5254000870e4 became 5.254000870E+13,
 # a hex id 8187e907 became 8.187E+910, 007 became 7).
 #===============================================================================
+#
+# The text goes to jq on its standard input, never as an argument: one
+# argument of a command is limited to 128 KiB by the kernel, and the audit of
+# a real server is larger (the DL360's on 2 December 2026: "could not store
+# the audit", the host held for ever with no audit stored).
 registry_encode_value() {
-  jq -n --arg v "${1-}" '
-    ($v | try fromjson catch null) as $d
+  printf '%s' "${1-}" | jq -Rs '
+    . as $v
+    | ($v | try fromjson catch null) as $d
     | if ($d | type) == "object" or ($d | type) == "array" then $d else $v end'
 }
 
