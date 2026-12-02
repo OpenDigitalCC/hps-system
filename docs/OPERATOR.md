@@ -107,7 +107,7 @@ the executor.
 | `hps-cluster-config-apply` | `bin/hps-cluster-config apply -` | `--dry-run`, `--json`; the `key = value` lines are the run's input (`input=raw`) |
 | `hps-bmc` | `bin/hps-bmc` | `status`, `list`, `set`, `select`, and the power verbs `on`, `force-off` and `console` (`off`, `reset`, `pxe-once`, `identify`, `credential` and `device` stay closed; a clean power-off is `hps-node power-off`) |
 | `hps-bmc-credential` | `bin/hps-bmc credential` | the user and password lines are the run's confidential input (`input=raw`) |
-| `hps-node` | `bin/hps-node` | `net-apply <host> [--dry-run] [--json] [--wait SECONDS]` runs `net-bridge-ensure` on a host that is up, for the networks its `nets` key lists, and exits with the script's own status (0, 5 a held-back untagged drop, 3, 1); `confinement <host> [--json]` is the check that no guest runs unconfined (read-only, `vm-confinement-report`, exit 3 names an unconfined guest); `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate; `capture <host> <interface> <seconds> [dhcp\|all]` samples the frames on one bridge, bridge port or VLAN interface (read-only, `net-capture`, at most 120 seconds and 200 lines) |
+| `hps-node` | `bin/hps-node` | `net-apply <host> [--dry-run] [--json] [--wait SECONDS]` runs `net-bridge-ensure` on a host that is up, for the networks its `nets` key lists, and exits with the script's own status (0, 5 a held-back untagged drop, 3, 1); `confinement <host> [--json]` is the check that no guest runs unconfined (read-only, `vm-confinement-report`, exit 3 names an unconfined guest); `journal <host> <unit> [--lines N] [--json]` reads one unit's journal on a node (read-only, `node-journal`; no unit allowlist, see `docs/QUICKREF.md`); the unit is a plain token to the gate; `capture <host> <interface> <seconds> [dhcp\|all]` samples the frames on one bridge, bridge port or VLAN interface (read-only, `net-capture`, at most 120 seconds and 200 lines); `net-replug <host> [--dry-run] [--json] [--wait SECONDS]` puts the taps of running guests back on their bridge (`net-guest-replug`; exit 0 when nothing failed, 1 when a NIC failed, see "A guest cut off from its bridge") |
 | `hps-storage` | `bin/hps-storage` | `pool-detach <host> <pool> <disk-id>` and `pool-attach` (one disk out of a mirrored pool and back; the disk is a bare by-id name; `docs/STORAGE-FAULTS.md`) |
 | `hps-workload` | `bin/hps-workload` | - |
 | `hps-workload-define` | `bin/hps-workload define <name>` | one workload name, `--dry-run`, `--replace`, `--json`; the JSON definition is the run's input (`input=raw`) |
@@ -770,6 +770,45 @@ The way back:
 
 Other VLANs of the trunk need nothing new: they are ordinary `vlan` networks (`<bootnic>.<vlan>`
 in a bridge of their own) and live next to the provisioning VLAN on the same boot NIC.
+
+## A guest cut off from its bridge
+
+A guest's tap device is a port of its bridge only for as long as the bridge device lives. When the bridge
+is taken down and made again (on a NetworkManager host, each failed activation of the boot bridge
+profile does it, for example when the boot server was away for longer than the DHCP lease), every tap
+falls off it: the guest runs and cannot reach anything. `hps-node net-status <host>` then shows the
+bridge with `members: eno49` and no `vnetN`. The cluster shows it:
+
+```
+hps-issues list
+<id>  open  warning  guest-nic-off-bridge:sch-001:web seen=1 guest-nic-off-bridge fix=net-replug guest=web host=sch-001
+```
+
+The issue is opened by the `guest_nics` check (`check_guest_nics`, `docs/MONITORING.md`) and its summary
+names the verb that repairs it:
+
+```
+hps-node net-replug <host> --dry-run
+hps-node net-replug <host>
+```
+
+For every running guest and every NIC whose source is a bridge, the node script `net-guest-replug` checks
+that the tap is a port of that bridge; when it is not, it puts it back (`ip link set <tap> master <bridge>`)
+and restores the NIC's VLAN port settings on a VLAN-aware bridge (the call `vm-start <guest> --vlans-only`,
+which reads the `<hps:nic>` metadata `vm-define` wrote and sets what `vm-start` sets). One line per NIC,
+`NIC <guest> <tap> <bridge> ok|replugged|failed <why>`, then
+`NET-REPLUG <host> checked=<n> replugged=<n> failed=<n>`, then the verb's own line
+`<host>: net-replug done|failed (exit N)`. It is idempotent (a second run finds every NIC `ok`) and
+changes no bridge, address or route. Exit 0 when nothing failed, 1 when a NIC failed (a tap that does not
+exist, a bridge that does not exist, `ip` refusing, or the VLAN settings not restored) or the node
+answered nothing. `--dry-run` calls nothing; `--json` prints `{host, result, rc, nics[], summary, lines,
+stderr, by}`. Through the operator API it is `hps-op --cred FILE hps-node net-replug <host>`. The issue
+resolves itself at the next monitor tick that shows the guest on its bridge; an issue of a guest that was
+stopped or removed is resolved by hand (`hps-issues resolve`).
+
+To stop it happening again, `hps-node net-apply <host>` sets `ipv4.dhcp-timeout` to infinity on a
+host whose boot bridge profile lacks it (`docs/VM-LIFECYCLE.md`, "A VM on the provisioning segment"); the
+line it prints names what was set and says the running device takes it at its next activation.
 
 ## Optional: forward the IPS's syslog
 

@@ -50,7 +50,7 @@ sequence from 001 each day).
 | --- | --- |
 | `id` | `20261112-001` |
 | `key` | `<kind>:<value>:<value>...`, the values of the kind's key fields in order, e.g. `mirror-leg:tch-002:probe-tch-002-root` |
-| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `pool-no-redundancy`, or any kind a marker names |
+| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `pool-no-redundancy`, or any kind a marker names |
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
@@ -153,6 +153,7 @@ Shipped:
 | `marker pool-no-redundancy warning host,pool` | the kind `hps-storage <host> pool-detach` opens itself on the IPS, keyed by host and pool, warning: a pool that was a mirror runs on one disk. No log line opens it and nothing heals it. `pool-attach` of that pool, or destroying it, resolves it (`docs/STORAGE-FAULTS.md`, "One disk out of a mirrored pool") |
 | `marker guest-paused warning host,guest` | a node marker of that kind, keyed by host and guest |
 | (`from=ips`, `each=1`) `hps-monitor: host=<h> check=vms state=WARNING ... \| ... <vm>_paused_ioerror=1` | open `guest-paused` keyed by host and guest (one per label of the line), warning; the reason is a field. Healed and resolved by state below, never by a rule |
+| (`from=ips`, `each=1`) `hps-monitor: host=<h> check=guest_nics state=WARNING ... \| ... <vm>_nic_off=1` | open `guest-nic-off-bridge` keyed by host and guest, warning, urgent after 10 minutes; the summary carries `fix=net-replug`. The same guest's `<vm>_nic_off=0` label resolves it |
 | (`from=ips`) `HPS-ALERT ... state=unreachable hps-monitor: host=<h> state=UNREACHABLE ...`, the second within 900 s | open `unreachable` keyed by host, warning |
 | (`from=ips`) `hps-monitor: host=<h> checks=<n> worst=...` (the summary line of a host that answered), or `HPS-EVENT ... state=stopped hps-monitor: host=<h> state=STOPPED ...` | resolve `unreachable` of that host; the summary line also resolves `pair-failed` |
 | (`from=ips`) `HPS-ALERT ... state=pair-failed hps-monitor: host=<h> state=PAIR_FAILED ...` | open `pair-failed` keyed by host, urgent |
@@ -237,6 +238,18 @@ ends them):
     CRITICAL (90%, `monitor_disk_crit_pct`) makes it urgent; the check back at OK
     resolves it. `disk_root` (the RAM root of a netbooted node), `zpool_cap` (pool
     capacity) and the checks that are UNKNOWN are not rules.
+
+## A guest cut off from its bridge: guest-nic-off-bridge
+
+`check_guest_nics` (the monitor check `guest_nics`, on every host that runs guests) reads, for each running
+guest, whether the tap of every bridge NIC is a port of its bridge. A guest with a tap off its bridge runs
+and is cut off; nothing else shows it. The check is WARNING and its text names the guest, the tap, the bridge
+and the repair: `GUEST_NICS WARNING - 1 NIC off its bridge: web vnet3 br-prov; repair: hps-node net-replug
+sch-001`. The rule above opens one issue per host and guest (`guest-nic-off-bridge:<host>:<guest>`), whose
+summary reads `guest-nic-off-bridge fix=net-replug guest=<guest> host=<host>`. It is repaired by
+`hps-node net-replug <host>` (`docs/OPERATOR.md`, "A guest cut off from its bridge"), not healed by the
+healer. The next tick that shows the guest on its bridge resolves it. A guest that is stopped has no label any
+more: its issue is resolved by hand.
 
 ## A paused guest: guest-paused
 

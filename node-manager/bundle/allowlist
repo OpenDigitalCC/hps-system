@@ -31,6 +31,7 @@ storage-vdev-online profile=node
 storage-io-measure profile=node
 net-bridge-ensure profile=node
 net-status profile=node
+net-guest-replug profile=node
 net-capture profile=node
 leg-resolve profile=node
 mirror-create profile=node

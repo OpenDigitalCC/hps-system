@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+#
+# check_guest_nics - Nagios plugin: is every NIC of a running libvirt guest a port of its bridge?
+#
+# Run by nagios-check (ctrl-exec) on hosts that run guests (compute nodes, bases). A guest's tap
+# device (vnetN) is made a port of its bridge by libvirt when the guest starts. When the bridge is
+# taken down and made again (NetworkManager does it to the boot bridge on every failed activation,
+# for example while the boot server is away for longer than the DHCP lease), every tap falls off it:
+# the guest runs and is cut off, and nothing else shows it. This check reads, for each running guest
+#   virsh -c qemu:///system list --name
+#   virsh -c qemu:///system domiflist <guest>      (interface = tap, type, source = bridge)
+# and for each NIC of type bridge whether /sys/class/net/<tap>/master is that bridge. Per guest one
+# label (name lower-cased, characters outside [a-z0-9_-] become "_"):
+#   <vm>_nic_off=0   every NIC of the guest is on its bridge
+#   <vm>_nic_off=1   at least one is not (a NIC with no tap counts as off)
+# plus guests=<n> nics=<n> off=<n> (NICs off). WARNING (exit 1) when any NIC is off, and the text
+# names each one and the verb that repairs it:
+#   GUEST_NICS WARNING - 1 NIC off its bridge: web vnet3 br-prov; repair: hps-node net-replug sch-001 | guests=2 nics=3 off=1 web_nic_off=1 db_nic_off=0
+# The IPS opens one guest-nic-off-bridge issue per guest from the =1 labels and resolves it from the
+# =0 label (lib/hps-issue-rules.conf, docs/ISSUES.md). No running guest, or none with a bridge NIC,
+# is OK. A virsh that fails or outlives LIMIT seconds (8, shared by all calls) is UNKNOWN. A
+# guest that vanishes between the list and domiflist is skipped.
+#
+# Usage: check_guest_nics          (no options)
+# Environment (tests): HPS_VIRSH (default virsh), HPS_SYS_NET (default /sys/class/net),
+#   HPS_HOSTNAME (default hostname -s).
+# Exit: 0 OK, 1 WARNING (a NIC is off its bridge), 3 UNKNOWN.
+
+set -uo pipefail
+
+# @HPS_PATH@
+
+VIRSH=${HPS_VIRSH:-virsh}
+SYS_NET=${HPS_SYS_NET:-/sys/class/net}
+LIMIT=8
+
+unknown() {
+  echo "GUEST_NICS UNKNOWN - $1"
+  exit 3
+}
+
+[[ $# -eq 0 ]] || unknown "usage: check_guest_nics (no options)"
+
+started=$SECONDS
+
+# call <virsh args...>: stdout of virsh within what is left of LIMIT; on failure the reason on stdout, return 1.
+call() {
+  local left=$((LIMIT - (SECONDS - started))) out rc
+  ((left >= 1)) || { echo "timed out after ${LIMIT}s"; return 1; }
+  out=$(timeout "$left" "$VIRSH" -c qemu:///system "$@" 2>&1)
+  rc=$?
+  if ((rc == 124)); then
+    echo "timed out after ${LIMIT}s"
+    return 1
+  fi
+  if ((rc != 0)); then
+    printf 'failed: %s\n' "${out:-exit $rc}"
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
+names=$(call list --name) || unknown "virsh list ${names//$'\n'/ }"
+
+guests=0
+nics=0
+off=0
+perf=""
+offtext=""
+while read -r vm; do
+  [[ -n $vm ]] || continue
+  if ! ifs=$(call domiflist "$vm"); then
+    # a guest that went away since the list is not a fault; a virsh that stopped answering is
+    [[ $ifs == "timed out"* ]] && unknown "virsh domiflist $vm $ifs"
+    continue
+  fi
+  guests=$((guests + 1))
+  goff=0
+  while read -r tap type bridge _; do
+    [[ $type == bridge ]] || continue
+    nics=$((nics + 1))
+    if [[ -z $tap || $tap == "-" ]]; then
+      goff=1
+      off=$((off + 1))
+      offtext+="${offtext:+, }$vm - $bridge"
+      continue
+    fi
+    master=""
+    if [[ -L $SYS_NET/$tap/master ]]; then
+      master=$(basename -- "$(readlink -- "$SYS_NET/$tap/master")")
+    fi
+    if [[ $master != "$bridge" ]]; then
+      goff=1
+      off=$((off + 1))
+      offtext+="${offtext:+, }$vm $tap $bridge"
+    fi
+  done <<< "$(printf '%s\n' "$ifs" | tail -n +3)"
+  lab=${vm,,}
+  lab=${lab//[^a-z0-9_-]/_}
+  perf+=" ${lab}_nic_off=$goff"
+done <<< "$names"
+
+if ((off > 0)); then
+  host=${HPS_HOSTNAME:-$(hostname -s)}
+  noun=NICs
+  ((off == 1)) && noun=NIC
+  printf 'GUEST_NICS WARNING - %d %s off %s bridge: %s; repair: hps-node net-replug %s | guests=%d nics=%d off=%d%s\n' \
+    "$off" "$noun" "$([[ $off -eq 1 ]] && echo its || echo their)" "$offtext" "$host" "$guests" "$nics" "$off" "$perf"
+  exit 1
+fi
+if ((nics == 0)); then
+  printf 'GUEST_NICS OK - no running guest has a bridge NIC | guests=%d nics=0 off=0%s\n' "$guests" "$perf"
+else
+  printf 'GUEST_NICS OK - %d NICs of %d running guests are on their bridges | guests=%d nics=%d off=0%s\n' "$nics" "$guests" "$guests" "$nics" "$perf"
+fi

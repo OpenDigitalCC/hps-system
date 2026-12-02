@@ -671,6 +671,63 @@ sub net_apply ($self, %a) {
     return $res;
 }
 
+#=== net-replug: running guests back on their bridge ====================================
+
+# net_replug(dry_run => 0|1, wait => SECONDS): the node script net-guest-replug (no arguments) run on a host
+# that is up. When a bridge is taken down and made again (the boot bridge, when NetworkManager fails its
+# activation) every guest tap falls off it; the script puts each tap of a running guest back on the bridge
+# its NIC names and restores the NIC's VLAN port settings (docs/OPERATOR.md "A guest cut off from its
+# bridge"). The same per-host lock as net-up and net-apply is held for the call. The script's own exit status
+# is read from the run's result: 0 nothing failed, 1 a NIC failed (or the node answered nothing).
+# dry_run calls nothing (the node's own --check is not used: hps-issues shows the same state).
+# Returns {host, mac, result (done|failed|dry-run), rc, call, nics => [{guest, tap, bridge, state, why}], summary =>
+# {host, checked, replugged, failed} (undef when the node printed no NET-REPLUG line), lines, stderr, absent, by}.
+sub net_replug ($self, %a) {
+    my $host = $self->{host};
+    my $by = HPS::Event::acting_user('operator') // 'operator';
+    my $res = { host => $host, mac => $self->{mac}, call => { script => 'net-guest-replug', args => [] }, nics => [],
+        summary => undef, rc => undef, lines => [], stderr => '', absent => 0, by => $by };
+    if ($a{dry_run}) {
+        $res->{result} = 'dry-run';
+        $res->{dry_run} = 1;
+        return $res;
+    }
+    my $lock = $self->_net_lock($self->{mac})
+        // _net_fail('failed', "$host: another net-up, net-apply or net-replug for this host is still running after $self->{lock_wait}s");
+    $self->_await_agent($a{wait} // 0);
+    $self->_log('info', "net-replug $host: net-guest-replug");
+    my $r = $self->{runner}->call(mac => $self->{mac}, script => 'net-guest-replug', args => [], input => undef);
+    close $lock;
+    my ($out, $err, $rc) = ($r->{stdout} // '', $r->{stderr} // '', defined $r->{rc} ? $r->{rc} : 1);
+    my $hidden = 0;
+    $out = _redact_lines($out, \$hidden);
+    $err = _redact_lines($err, \$hidden);
+    $res->{rc} = $rc + 0;
+    $res->{absent} = ($rc && (join("\n", $out, $err) =~ /script not permitted|not in scripts\.conf/i
+        || (!length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found)/i))) ? 1 : 0;
+    $res->{result} = $rc == 0 ? 'done' : 'failed';
+    $res->{stderr} = $err;
+    my @lines = grep { length } split /\n/, $out;
+    $res->{lines} = [@lines];
+    for my $l (@lines) {
+        if ($l =~ /\ANIC (\S+) (\S+) (\S+) (ok|replugged|failed)(?: (.*))?\z/s) {
+            push @{ $res->{nics} }, { guest => $1, tap => $2, bridge => $3, state => $4, why => $5 // '' };
+        }
+        elsif ($l =~ /\ANET-REPLUG (\S+) checked=(\d+) replugged=(\d+) failed=(\d+)\z/) {
+            $res->{summary} = { host => $1, checked => $2 + 0, replugged => $3 + 0, failed => $4 + 0 };
+        }
+    }
+    # a clean exit with no summary line is not a clean answer
+    if ($rc == 0 && !$res->{summary}) { $res->{result} = 'failed'; $res->{rc} = 1 }
+    my $s = HPS::Event::subject_token($host);
+    my $n = $res->{summary} ? $res->{summary}{replugged} : 0;
+    HPS::Event::log_event(sub ($lv, $m) { $self->_log($lv, $m) },
+        pri => ($res->{result} eq 'done' ? ($n ? 'warning' : 'notice') : 'warning'), kind => 'node', subject => $s,
+        state => $res->{result},
+        text => "net-replug by $by " . ($res->{result} eq 'done' ? "done, $n replugged" : "exit $rc" . ($res->{absent} ? ' (no such action)' : '')));
+    return $res;
+}
+
 # _redact_lines($text, \$count): $text with each line HPS::Log::is_secret flags replaced by
 # "[redacted]" (its newline kept); $count grows by the lines replaced.
 sub _redact_lines ($text, $count) {

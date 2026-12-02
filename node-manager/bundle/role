@@ -256,7 +256,7 @@ role_monitor() {
   done
   plugs="check_cpu check_net check_diskio check_fs check_swap_use check_osvc_hb"
   role_is SCH && plugs="$plugs check_zpool check_zpool_io"
-  role_runs_guests && plugs="$plugs check_vms"
+  role_runs_guests && plugs="$plugs check_vms check_guest_nics"
   path_line="export PATH=$(role_path):\"\$PATH\""
   for p in $plugs; do
     [[ -f "$HERE/plugins/$p" ]] || { log "the bundle has no plugins/$p"; return 1; }
@@ -281,7 +281,7 @@ role_monitor() {
     if role_is SCH; then
       printf 'zpool = check_zpool\nzpool_io = check_zpool_io\nzpool_cap = check_zpool -m cap -w 80 -c 90\n'
     fi
-    if role_runs_guests; then printf 'vms = check_vms\n'; fi
+    if role_runs_guests; then printf 'vms = check_vms\nguest_nics = check_guest_nics\n'; fi
   } | write_if_changed "${HPS_ROOT}/etc/nagios-checks/checks.conf" 0644
 }
 

@@ -203,6 +203,10 @@ Power and network of a node. `<host>` as above.
   not hold is refused before any call. `docs/OPERATOR.md`, "Changing a host's switch
   port from access to trunk".
 
+`hps-node net-replug <host> [--dry-run] [--json] [--wait SECONDS]`
+: puts the taps of running guests back on their bridge (node script `net-guest-replug`; docs/OPERATOR.md,
+"A guest cut off from its bridge"). Exit 0 nothing failed, 1 a NIC failed.
+
 `hps-node net-status <host>`
 : Shows bridges, VLAN sub-interfaces, members and addresses, then the section `routes`
   (the IPv4 default routes and the IPv4 routes of each physical port that is not a

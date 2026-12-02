@@ -47,6 +47,7 @@ The IPS sends the script name and `--all` and nothing else.
 | `procs` | `check_procs -k -w 1000 -c 2000` (user-space processes; kernel threads left out) | every node |
 | `swap` | `check_swap_use -w 50 -c 80` (swap space and traffic, see below) | every node |
 | `osvc_hb` | `check_osvc_hb` (the OpenSVC heartbeat, see below) | nodes that run om3 (converged, container hosts) |
+| `guest_nics` | `check_guest_nics` (every NIC of a running guest is a port of its bridge; WARNING names the guest, the tap, the bridge and `hps-node net-replug <host>`; labels `<vm>_nic_off=0|1`, `guests`, `nics`, `off`) | hosts that run guests (a compute host, or a base; the node bundle's) |
 | `zpool` | `check_zpool` (pool health; DEGRADED is WARNING, FAULTED and worse CRITICAL; capacity as perfdata) | storage nodes |
 | `zpool_io` | `check_zpool_io` (pool I/O and capacity in bytes, see below) | storage nodes |
 | `zpool_cap` | `check_zpool -m cap -w 80 -c 90` (how full each pool is, see below) | storage nodes |

@@ -98,6 +98,8 @@ in
       net-bridge-ensure.options.profile = "node";
       net-status.source = mkScript "net-status" (scriptsDir + "/net-status");
       net-status.options.profile = "node";
+      net-guest-replug.source = mkScript "net-guest-replug" (scriptsDir + "/net-guest-replug");
+      net-guest-replug.options.profile = "node";
       net-capture.source = mkScript "net-capture" (scriptsDir + "/net-capture");
       net-capture.options.profile = "node";
       # CS-3.2: legs and md mirrors (mdadm and open-iscsi come with the compute profile, CS-3.1).

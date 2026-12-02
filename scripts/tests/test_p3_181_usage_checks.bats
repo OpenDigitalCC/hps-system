@@ -403,7 +403,7 @@ EOT
   [ "$status" -ne 0 ]
   grep -qF 'role_is SCH && plugs="$plugs check_zpool check_zpool_io"' "$ROOT/node-manager/bundle/role"
   # a host that runs guests: a compute host, or a base (role_runs_guests)
-  grep -qF 'role_runs_guests && plugs="$plugs check_vms"' "$ROOT/node-manager/bundle/role"
+  grep -qF 'role_runs_guests && plugs="$plugs check_vms check_guest_nics"' "$ROOT/node-manager/bundle/role"
   grep -qF 'role_runs_guests() {' "$ROOT/node-manager/bundle/role"
   grep -qxF '  role_is TCH || role_is BASE' "$ROOT/node-manager/bundle/role"
 }

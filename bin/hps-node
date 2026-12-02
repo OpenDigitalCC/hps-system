@@ -22,6 +22,7 @@ Usage:
   hps-node power-off <host> [--force-after SECONDS]
   hps-node net-up <host> [--dry-run] [--json] [--wait SECONDS]
   hps-node net-apply <host> [--dry-run] [--json] [--wait SECONDS]
+  hps-node net-replug <host> [--dry-run] [--json] [--wait SECONDS]
   hps-node net-status <host>
   hps-node resources <host>
   hps-node journal <host> <unit> [--lines N] [--json]
@@ -76,6 +77,18 @@ network was refused, 1 failed (or the node answered nothing). The last line is `
 refused|failed (exit N), <n> network(s)`. --dry-run lists the networks and the call and calls nothing;
 --wait pings the agent first (0 to 900 seconds); --json prints {host, result, rc, networks[{name, bridge,
 vlan, ..., line}], other, lines, stderr, by}. One net-up or net-apply at a time per host. One event line
+records the act and the acting user.
+
+net-replug puts the running guests of a host back on their bridge: the node script net-guest-replug looks at every
+NIC of every running guest whose source is a bridge, and when the guest's tap is not a port of that bridge puts it
+back (ip link set <tap> master <bridge>) and restores the NIC's VLAN port settings (the same call vm-start makes).
+It is the repair for a guest that runs and is cut off after its bridge was taken down and made again; the issue
+guest-nic-off-bridge (hps-issues list) names it. One line per NIC, `NIC <guest> <tap> <bridge> ok|replugged|failed
+<why>`, then `NET-REPLUG <host> checked=<n> replugged=<n> failed=<n>`, then the verb's own last line `<host>:
+net-replug done|failed (exit N)`. Idempotent: a second run finds every NIC ok. Exit 0 when nothing failed, 1 when a NIC
+failed or the node answered nothing (or its image has no net-guest-replug), 2 usage, 4 not found. --dry-run calls
+nothing; --wait pings the agent first (0 to 900 seconds); --json prints {host, result, rc, nics[{guest, tap, bridge,
+state, why}], summary, lines, stderr, by}. One net-up, net-apply or net-replug at a time per host. One event line
 records the act and the acting user.
 
 net-status shows the host's bridges, VLAN sub-interfaces, their members and
@@ -259,6 +272,37 @@ sub net_apply {
     return $APPLY_EXIT{ $res->{result} } // 1;
 }
 
+sub net_replug {
+    my (@argv) = @_;
+    my ($dry, $json, $wait);
+    GetOptionsFromArray(\@argv, 'dry-run' => \$dry, 'json' => \$json, 'wait=i' => \$wait) or return usage();
+    my $host = shift @argv // return usage('host required');
+    return usage('net-replug takes one host') if @argv;
+    return usage('--wait must be 0 to 900 seconds') if defined $wait && ($wait < 0 || $wait > 900);
+    my $res = eval {
+        my $n = HPS::Node->new(host => $host);
+        $n->net_replug(dry_run => $dry ? 1 : 0, wait => $wait // 0);
+    };
+    return fail_from($@) unless $res;
+    my $rc = $res->{result} eq 'done' || $res->{result} eq 'dry-run' ? 0 : 1;
+    if ($json) {
+        print JSON::PP->new->canonical->pretty->encode({ %$res, ok => ($rc ? JSON::PP::false : JSON::PP::true) });
+        return $rc;
+    }
+    if ($res->{result} eq 'dry-run') {
+        print "${host}: dry run: net-guest-replug would be run; nothing is called\n";
+        return 0;
+    }
+    print "$_\n" for @{ $res->{lines} };
+    print STDERR "hps-node: $host has no net-guest-replug script (its image predates it) or does not allow it\n" if $res->{absent};
+    unless ($res->{summary}) {
+        my ($last) = reverse grep { length } split /\n/, $res->{stderr};
+        print STDERR "hps-node: $host: " . (defined $last ? $last : "net-guest-replug exited $res->{rc}") . "\n";
+    }
+    print "${host}: net-replug $res->{result} (exit $res->{rc})\n";
+    return $rc;
+}
+
 sub main {
     my @argv = @_;
     my $op = $argv[0];
@@ -266,6 +310,10 @@ sub main {
     if ($op eq 'net-apply') {
         shift @argv;
         return net_apply(@argv);
+    }
+    if ($op eq 'net-replug') {
+        shift @argv;
+        return net_replug(@argv);
     }
     if ($op eq 'net-status' || $op eq 'resources') {
         shift @argv;

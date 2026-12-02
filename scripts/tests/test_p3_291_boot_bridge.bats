@@ -144,6 +144,8 @@ EOF
   run bash "$TEST_DIR/h.sh" boot_bridge_up br-prov aa:bb:cc:dd:ee:ff
   [ "$status" -eq 0 ]
   grep -q "^nmcli connection add type bridge ifname br-prov con-name hps-boot-bridge bridge.stp no bridge.mac-address aa:bb:cc:dd:ee:ff ipv4.method auto" "$CALLS"
+  # the profile never fails its activation for want of a DHCP answer (2147483647 is infinity)
+  grep -q "^nmcli connection add type bridge ifname br-prov .* ipv4.method auto ipv4.dhcp-timeout 2147483647\$" "$CALLS"
   grep -q "^nmcli connection add type bridge-slave ifname enp1s0 master br-prov con-name hps-boot-member" "$CALLS"
   grep -q "^nmcli connection modify Wired connection 1 connection.autoconnect no" "$CALLS"
   # the bridge before the member

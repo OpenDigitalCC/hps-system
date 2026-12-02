@@ -12,6 +12,23 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## The boot bridge keeps its guests through a boot server outage (2026-12-02)
+
+- **Fixed** on 2026-12-02 the lab boot server was away from 05:35 to 08:58 UTC. The boot bridge `br-prov` of a NetworkManager
+  host holds its address by DHCP with a lease of one hour; with no server NetworkManager failed the activation of `hps-boot-bridge` every
+  45 seconds, and each failure took the bridge device down and made it again, so every guest tap fell off it. The guests ran, cut off, after
+  the boot server came back, and `hps-issues list` said nothing. The profile is now made with `ipv4.dhcp-timeout 2147483647` (infinity):
+  the activation waits for a lease and the bridge and its members stay. The systemd-networkd form (`hps-net.sh`) has no activation to fail
+  and is unchanged.
+- **Added** `net-bridge-ensure` (so `hps-node net-apply <host>`) sets the setting on the stored profile of a running host that lacks it,
+  with `nmcli connection modify` only, and says so in one line; it never activates or reapplies the bridge (the host is reached over it), so
+  the running device takes the setting at its next activation.
+- **Added** `hps-node net-replug <host> [--dry-run] [--json] [--wait SECONDS]` and the node script `net-guest-replug`: for every NIC of a
+  running guest whose source is a bridge, a tap that is not a port of it is put back, with its VLAN port settings (`vm-start <guest>
+  --vlans-only`, new). One line per NIC, then `NET-REPLUG <host> checked= replugged= failed=`.
+- **Added** the monitor check `guest_nics` (`check_guest_nics`) and the issue `guest-nic-off-bridge`: a running guest with a NIC off its
+  bridge is an issue in `hps-issues list`, naming the host, the guest and `fix=net-replug`.
+
 ## A disk held in memory: no mount (2026-12-01)
 
 - **Fixed** a machine with a disk held in memory failed to start on a real node (`Cannot access storage file

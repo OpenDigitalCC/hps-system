@@ -750,7 +750,7 @@ EOS
     grep -qxF "$l" "$c" || { echo "no $l in checks.conf"; return 1; }
     grep -qF "\"$l\"" "$m" || { echo "$l is not in hps-monitor.nix"; return 1; }
   done
-  for l in 'zpool = check_zpool' 'zpool_io = check_zpool_io' 'vms = check_vms'; do
+  for l in 'zpool = check_zpool' 'zpool_io = check_zpool_io' 'vms = check_vms' 'guest_nics = check_guest_nics'; do
     grep -qxF "$l" "$c" || { echo "no $l in checks.conf"; return 1; }
   done
   # the two with a threshold from the module's own variables
@@ -760,14 +760,14 @@ EOS
   grep -qF 'diskCrit = "90";' "$m"
   grep -qF '"disk_other = check_fs -a"' "$m"
   # and no check beyond those: the module's and the role's three storage and compute ones
-  [ "$(grep -cE '^[a-z_]+ = ' "$c")" -eq 17 ]
+  [ "$(grep -cE '^[a-z_]+ = ' "$c")" -eq 18 ]
 }
 
 @test "monitoring: the plugin directory holds real files: the package's four standard checks and the bundle's usage checks with the PATH line filled in" {
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 0 ]
   d="$HPS_RUN_DIR/nagios-plugins"
-  for p in check_disk check_load check_procs check_mem check_cpu check_net check_diskio check_fs check_swap_use check_osvc_hb check_zpool check_zpool_io check_vms; do
+  for p in check_disk check_load check_procs check_mem check_cpu check_net check_diskio check_fs check_swap_use check_osvc_hb check_zpool check_zpool_io check_vms check_guest_nics; do
     [ -f "$d/$p" ] && [ ! -L "$d/$p" ] && [ -x "$d/$p" ] || { echo "$p is not a real executable file in $d"; return 1; }
   done
   # the package's own file, as it is
@@ -777,7 +777,7 @@ EOS
   grep -qxF "export PATH=$HPS_NIX_PROFILE/bin:$HPS_NIX_PROFILE/sbin:/run/wrappers/bin:/run/current-system/sw/bin:\"\$PATH\"" "$d/check_vms"
   diff <(grep -vE '^(export PATH=|# @HPS_PATH@)' "$d/check_vms") <(grep -vE '^# @HPS_PATH@' "$ROOT/node-manager/nixos-26/plugins/check_vms")
   # every usage check of the tree that the pinned module installs carries the marker the substitution needs
-  for p in check_cpu check_net check_diskio check_fs check_swap_use check_zpool_io check_vms check_osvc_hb; do
+  for p in check_cpu check_net check_diskio check_fs check_swap_use check_zpool_io check_vms check_guest_nics check_osvc_hb; do
     grep -qx '# @HPS_PATH@' "$ROOT/node-manager/nixos-26/plugins/$p" || { echo "$p has no marker line"; return 1; }
   done
 }
@@ -788,6 +788,7 @@ EOS
   [ "$status" -eq 0 ]
   c="$HPS_ROOT/etc/nagios-checks/checks.conf"
   grep -qx 'vms = check_vms' "$c"
+  grep -qx 'guest_nics = check_guest_nics' "$c"
   ! grep -q '^zpool' "$c"
   [ ! -e "$HPS_RUN_DIR/nagios-plugins/check_zpool" ]
   rm -rf "$HPS_ROOT/etc/nagios-checks" "$HPS_RUN_DIR/nagios-plugins"
@@ -796,6 +797,7 @@ EOS
   [ "$status" -eq 0 ]
   grep -qx 'zpool_io = check_zpool_io' "$c"
   ! grep -q '^vms' "$c"
+  ! grep -q '^guest_nics' "$c"
   [ ! -e "$HPS_RUN_DIR/nagios-plugins/check_vms" ]
 }
 

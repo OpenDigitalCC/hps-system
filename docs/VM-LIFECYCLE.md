@@ -90,9 +90,27 @@ NIC's MAC), `11-hps-boot-member.network` (the NIC, `Bridge=`) and moves
 `10-hps-boot.network` (DHCP) to the bridge. Without the key nothing changes. The
 layout entry `{"cidr": ..., "bridge": "<br-name>", "purpose": "provisioning",
 "uplink": "boot"}` names the bridge for workloads; `net-bridge-ensure` checks it
-and leaves it alone. `iscsi-login-test <portal-ip> <iqn>` is the node-side proof
+and leaves it alone, apart from the DHCP timeout of a NetworkManager host's stored profile (below). `iscsi-login-test <portal-ip> <iqn>` is the node-side proof
 (log in, read 1 MiB, log out, delete the node record; last line
 `ISCSI <iqn> <device> <bytes> OK`).
+
+The boot bridge keeps its guests through a boot server outage. On a NetworkManager host (the starter
+bundle, `node-manager/bundle/adapter/nixos.sh`) the bridge profile `hps-boot-bridge` holds the host's
+address by DHCP, with a lease of one hour. NetworkManager's default is to give up a DHCP transaction
+after 45 seconds and fail the activation; with the boot server away for longer than the lease, every
+failed activation took the bridge device down and made it again, every 45 seconds, and each time every
+guest tap (`vnetN`) fell off the bridge: the guests ran, cut off, and stayed so after the boot server
+came back. The profile is now made with `ipv4.dhcp-timeout 2147483647` (infinity; NetworkManager's
+documentation: "Set to 2147483647 (MAXINT32) for infinity"), so the activation waits for a lease for as
+long as it takes and the bridge and its members stay. A host that has the older profile gets the setting
+from `hps-node net-apply <host>`: `net-bridge-ensure` sets it on the stored profile with `nmcli connection
+modify` and says so in one line (`boot bridge br-prov: profile hps-boot-bridge: ipv4.dhcp-timeout set to
+infinity ...`). It never activates, deactivates or reapplies the profile or the device, because the host
+is reached over that bridge: the running device reads the setting at its next activation. The
+systemd-networkd form (`hps-net.sh`, the pinned images) makes the bridge as a `.netdev` and has no
+activation that can fail: a lease that runs out drops the address, not the bridge, so it has no such fault.
+A guest whose tap is off its bridge is an issue (`guest-nic-off-bridge`, `docs/ISSUES.md`) and
+`hps-node net-replug <host>` repairs it (`docs/OPERATOR.md`, "A guest cut off from its bridge").
 
 ### Emulated switch ports and emulated hardware (scale test)
 

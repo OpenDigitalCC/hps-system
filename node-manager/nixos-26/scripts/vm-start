@@ -4,7 +4,11 @@
 #
 # ctrl-exec allowlisted node script.
 #
-# Usage: vm-start <vm> [--priority <1-5>] [--provides-storage]
+# Usage: vm-start <vm> [--priority <1-5>] [--provides-storage] [--vlans-only]
+#
+# --vlans-only: a running guest only gets its VLAN port settings applied again (the paragraph
+# "Fabric ports" below) and nothing else: no stop order recorded, nothing started. net-guest-replug
+# uses it after it put a guest's taps back on their bridge. A guest that is not running is refused (3).
 #
 # Stop order. --priority (the workload VM's priority, default 3) and
 # --provides-storage (the guest provides storage to others, e.g. a nested SCH)
@@ -80,6 +84,7 @@ HD_ID=""
 VM=""
 PRIORITY=3
 PROVIDES_STORAGE=0
+VLANS_ONLY=0
 GUEST_XML=""
 MD_IDX=()
 MD_MIB=()
@@ -105,7 +110,7 @@ run_q() {
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: vm-start <vm> [--priority <1-5>] [--provides-storage]
+Usage: vm-start <vm> [--priority <1-5>] [--provides-storage] [--vlans-only]
 Exit: 0 ok, 2 usage, 3 refused, 4 not defined, 1 failed.
 USAGE
 }
@@ -130,6 +135,7 @@ parse_args() {
         shift 2
         ;;
       --provides-storage) PROVIDES_STORAGE=1; shift ;;
+      --vlans-only) VLANS_ONLY=1; shift ;;
       *) log "unknown argument: $1"; usage; exit 2 ;;
     esac
   done
@@ -508,6 +514,12 @@ main() {
   if ! state=$(run_q virsh -c qemu:///system domstate "$VM"); then
     log "$VM is not defined"
     exit 4
+  fi
+  if ((VLANS_ONLY == 1)); then
+    [[ "$state" == running ]] || refuse "$VM is '$state', not running: --vlans-only is for a running guest"
+    apply_vlans
+    printf 'VM %s vlans applied\n' "$VM"
+    return 0
   fi
   case "$state" in
     running)

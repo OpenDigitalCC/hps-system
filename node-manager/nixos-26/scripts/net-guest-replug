@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+#
+# net-guest-replug - put the NICs of running guests back on their bridge.
+#
+# ctrl-exec allowlisted node script. Usage: net-guest-replug [--check]
+#
+# A guest's tap device (vnetN) is made a port of its bridge by libvirt when the guest starts. When
+# the bridge device is taken down and made again (NetworkManager does that to the boot bridge each
+# time an activation fails, hps-node net-apply / docs/VM-LIFECYCLE.md "The boot bridge"), every tap
+# falls off it: the guest runs and is cut off. This script finds those taps and puts them back.
+#
+# For every running guest (virsh list --name), for every NIC whose type is bridge (virsh domiflist:
+# interface = the tap, source = the bridge), one line:
+#   NIC <guest> <tap> <bridge> ok|replugged|failed <why>
+#   ok         the tap is a port of the bridge
+#   replugged  it was not: `ip link set <tap> master <bridge>` (and up) put it back
+#   failed     it was not and could not be put back (no such tap, no such bridge, ip refused),
+#              or its VLAN port settings could not be restored
+# After the taps of a guest are back, the VLAN port settings of its NICs (the pvid and tagged VLANs
+# on a VLAN-aware bridge, which libvirt never sets) are restored by `vm-start <guest> --vlans-only`:
+# the one place that knows them (vm-start's apply_vlans, from the <hps:nic> metadata vm-define
+# wrote). That is not copied here. A guest whose taps are all in place is not touched.
+# --check: report only; a NIC that is off its bridge is a "failed ... off the bridge (--check)" line
+# and nothing is changed (the exit is 1 then, as for any failed NIC).
+# Last line: NET-REPLUG <host> checked=<n> replugged=<n> failed=<n>
+# Idempotent: the second run finds every NIC ok. Never touches a bridge, an address or the host's
+# own link; a NIC that is not on a bridge (macvtap, user) is not counted.
+# Exit: 0 nothing failed, 1 something failed, 2 usage.
+# Overrides (tests): HPS_VIRSH, HPS_VM_START, HPS_HOSTNAME.
+
+set -euo pipefail
+
+: "${HPS_VIRSH:=virsh}"
+: "${HPS_VM_START:=$(dirname "$0")/vm-start}"
+
+CHECK=0
+CHECKED=0
+REPLUGGED=0
+FAILED=0
+
+log() {
+  printf '[net-guest-replug] %s\n' "$*" >&2
+}
+
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: net-guest-replug [--check]
+Exit: 0 ok, 1 a NIC failed, 2 usage.
+USAGE
+}
+
+# port_master <link>: the bridge the link is a port of, empty when none or no such link.
+port_master() {
+  ip -j link show dev "$1" 2> /dev/null | jq -r '.[0].master // empty' 2> /dev/null || true
+}
+
+# replug_guest <guest>: the lines of one guest, the counts, and the VLAN restore when a tap was put back.
+replug_guest() {
+  local vm="$1" out tap type bridge master why
+  local -a lines=() back=()
+  local i
+  if ! out=$(run "$HPS_VIRSH" -c qemu:///system domiflist "$vm" 2> /dev/null); then
+    printf 'NIC %s - - failed domiflist could not be read\n' "$vm"
+    FAILED=$((FAILED + 1))
+    CHECKED=$((CHECKED + 1))
+    return 0
+  fi
+  while read -r tap type bridge _; do
+    [[ "$type" == "bridge" ]] || continue
+    CHECKED=$((CHECKED + 1))
+    if [[ -z "$tap" || "$tap" == "-" ]]; then
+      lines+=("NIC $vm - $bridge failed the guest has no tap for this NIC")
+      FAILED=$((FAILED + 1))
+      continue
+    fi
+    master=$(port_master "$tap")
+    if [[ "$master" == "$bridge" ]]; then
+      lines+=("NIC $vm $tap $bridge ok")
+      continue
+    fi
+    if [[ -z "$(ip -j link show dev "$tap" 2> /dev/null || true)" ]]; then
+      lines+=("NIC $vm $tap $bridge failed no such tap device")
+      FAILED=$((FAILED + 1))
+      continue
+    fi
+    if [[ -z "$(ip -j link show dev "$bridge" 2> /dev/null || true)" ]]; then
+      lines+=("NIC $vm $tap $bridge failed no such bridge")
+      FAILED=$((FAILED + 1))
+      continue
+    fi
+    why="off the bridge (was ${master:-none})"
+    if ((CHECK == 1)); then
+      lines+=("NIC $vm $tap $bridge failed $why (--check: not changed)")
+      FAILED=$((FAILED + 1))
+      continue
+    fi
+    if run ip link set dev "$tap" master "$bridge" && run ip link set dev "$tap" up; then
+      lines+=("NIC $vm $tap $bridge replugged $why")
+      back+=("${#lines[@]}")
+      REPLUGGED=$((REPLUGGED + 1))
+    else
+      lines+=("NIC $vm $tap $bridge failed ip could not make it a port of $bridge")
+      FAILED=$((FAILED + 1))
+    fi
+  done <<< "$(printf '%s\n' "$out" | tail -n +3)"
+  if ((${#back[@]} > 0)); then
+    if ! run "$HPS_VM_START" "$vm" --vlans-only > /dev/null; then
+      # the taps are back but the VLAN port settings are not: say so on each of them
+      for i in "${back[@]}"; do
+        lines[i - 1]="${lines[i - 1]/ replugged / failed }; its VLAN port settings could not be restored (vm-start --vlans-only)"
+        FAILED=$((FAILED + 1))
+        REPLUGGED=$((REPLUGGED - 1))
+      done
+    fi
+  fi
+  for i in "${!lines[@]}"; do
+    printf '%s\n' "${lines[$i]}"
+  done
+}
+
+main() {
+  local vm host names
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --check) CHECK=1; shift ;;
+      *) log "unknown argument: $1"; usage; exit 2 ;;
+    esac
+  done
+  names=$(run "$HPS_VIRSH" -c qemu:///system list --name 2> /dev/null) || {
+    log "virsh cannot list the guests"
+    names=""
+    FAILED=1
+  }
+  while read -r vm; do
+    [[ -n "$vm" ]] || continue
+    replug_guest "$vm"
+  done <<< "$names"
+  host="${HPS_HOSTNAME:-$(hostname -s)}"
+  printf 'NET-REPLUG %s checked=%d replugged=%d failed=%d\n' "$host" "$CHECKED" "$REPLUGGED" "$FAILED"
+  ((FAILED == 0)) || exit 1
+}
+
+main "$@"

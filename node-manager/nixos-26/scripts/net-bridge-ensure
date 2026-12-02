@@ -33,7 +33,10 @@
 #   uplink "boot"    (purpose provisioning) the bridge hps-net builds on the boot
 #                     NIC itself (host key boot_bridge). Only checked: it must
 #                     exist and be a bridge; its members, address and the
-#                     networkd files stay hps-net's and networkd's.
+#                     networkd files stay hps-net's and networkd's. One
+#                     exception, on NetworkManager: a stored profile without
+#                     ipv4.dhcp-timeout infinity gets it (nmcli connection modify,
+#                     never an activation; hold_boot_bridge_lease).
 #                     With "vlan": N (a trunk port) the provisioning network is also
 #                     carried tagged: <bootnic>.<N> is made and added to the boot
 #                     bridge as a second port, the boot NIC staying a port. Only ports
@@ -560,6 +563,39 @@ check_boot_bridge() {
   [[ "$kind" == "bridge" ]] || refuse "interface $bridge exists and is a '${kind:-plain}' link, not a bridge"
 }
 
+# hold_boot_bridge_lease <bridge>: NetworkManager hosts only. The boot bridge profile must never fail
+# its activation for want of a DHCP answer (ipv4.dhcp-timeout 2147483647 = infinity, NetworkManager
+# settings-ipv4; the default 45 s makes a boot server outage longer than the lease take the bridge
+# down and up every 45 s, with every guest tap falling off it). A profile made before the setting
+# existed lacks it: it is set on the STORED profile, `nmcli connection modify` only. The profile and
+# the device are never activated, deactivated or reapplied here (this host's connection to the IPS
+# runs over the bridge): the running device reads the setting at its next activation. One line says
+# what was set. A node without NetworkManager, or without the profile, says so in the log only.
+hold_boot_bridge_lease() {
+  local bridge="$1" con want=2147483647 have
+  [[ $NM_ACTIVE -eq 1 ]] || return 0
+  command -v nmcli > /dev/null 2>&1 || return 0
+  con=$(nmcli -g GENERAL.CONNECTION device show "$bridge" 2> /dev/null | head -n 1 || true)
+  if [[ -z "$con" || "$con" == "--" ]]; then
+    con="${HPS_BOOT_BRIDGE_CON:-hps-boot-bridge}"
+  fi
+  if ! have=$(nmcli -g ipv4.dhcp-timeout connection show "$con" 2> /dev/null); then
+    log "boot bridge $bridge: no NetworkManager profile '$con'; its DHCP timeout is not touched"
+    return 0
+  fi
+  have="${have%% *}"
+  if [[ "$have" == "$want" || "$have" == infinity ]]; then
+    return 0
+  fi
+  if run nmcli connection modify "$con" ipv4.dhcp-timeout "$want"; then
+    printf 'boot bridge %s: profile %s: ipv4.dhcp-timeout set to infinity (%s, was %s); the running device was not re-activated and takes it at its next activation\n' \
+      "$bridge" "$con" "$want" "${have:-unset}"
+  else
+    log "boot bridge $bridge: nmcli could not set ipv4.dhcp-timeout on profile '$con' (continuing)"
+    printf 'boot bridge %s: profile %s: ipv4.dhcp-timeout NOT set (nmcli failed); a boot server outage longer than the lease can still drop the bridge\n' "$bridge" "$con"
+  fi
+}
+
 # --- provisioning on a trunk port (uplink boot with a vlan) -------------------------------------
 #
 # Safety rule for everything below: the host's connection to the IPS runs over the boot bridge.
@@ -769,6 +805,7 @@ ensure_net() {
   fi
   if [[ -n "$(net_field "$name" uplink)" ]]; then
     check_boot_bridge "$bridge"
+    hold_boot_bridge_lease "$bridge"
     vlan=$(net_field "$name" vlan)
     if [[ -n "$vlan" ]]; then
       untagged=$(net_field "$name" untagged)

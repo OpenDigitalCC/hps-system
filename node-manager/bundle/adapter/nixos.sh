@@ -342,6 +342,15 @@ host_cgroups() { return 0; }
 # starter host, as hps-net does with 99-hps-others.network on a pinned image.
 BOOT_BRIDGE_CON=hps-boot-bridge
 BOOT_BRIDGE_MEMBER=hps-boot-member
+# ipv4.dhcp-timeout of the boot bridge profile: 2147483647 (MAXINT32) is infinity (NetworkManager
+# settings-ipv4: "A timeout for a DHCP transaction in seconds. If zero (the default), a globally
+# configured default is used ... usually 45 seconds. Set to 2147483647 (MAXINT32) for infinity").
+# With the default a boot server that is away for longer than the lease (1 hour) makes every
+# activation fail after 45 s; each failure takes the bridge device down and up again, and every
+# guest tap falls off it. With infinity the activation just waits for a lease and the bridge and
+# its members stay. ipv4.may-fail (default yes) is left: it only matters after a timeout, and
+# there is none.
+BOOT_BRIDGE_DHCP_TIMEOUT=2147483647
 
 # _bb_nic_of_mac <mac> <bridge>: the link that carries the MAC and is not the bridge.
 _bb_nic_of_mac() {
@@ -404,7 +413,7 @@ boot_bridge_up() {
   nmcli connection delete "$BOOT_BRIDGE_MEMBER" > /dev/null 2>&1 || true
   nmcli connection delete "$BOOT_BRIDGE_CON" > /dev/null 2>&1 || true
   if ! { run nmcli connection add type bridge ifname "$br" con-name "$BOOT_BRIDGE_CON" bridge.stp no \
-           bridge.mac-address "$mac" ipv4.method auto \
+           bridge.mac-address "$mac" ipv4.method auto ipv4.dhcp-timeout "$BOOT_BRIDGE_DHCP_TIMEOUT" \
       && run nmcli connection add type bridge-slave ifname "$nic" master "$br" con-name "$BOOT_BRIDGE_MEMBER" \
       && { [[ -z "$old" ]] || run nmcli connection modify "$old" connection.autoconnect no; } \
       && run nmcli -w 0 connection up "$BOOT_BRIDGE_CON" \
