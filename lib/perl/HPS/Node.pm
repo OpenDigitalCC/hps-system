@@ -4,7 +4,10 @@ package HPS::Node;
 # node-poweroff over ctrl-exec (systemctl poweroff; the node's own shutdown unit
 # stops guests and mirrors and exports the pools), then it waits for the BMC to
 # report Off (hps-bmc, IPS-08) and forces power off only after force_after
-# seconds, logged as a fault. With no BMC driver it stops after the node script
+# seconds, logged as a fault, and then polls the BMC for up to the cluster key
+# bmc_power_settle_seconds (60) for it to read off: a BMC that accepted the
+# force-off but still reads on at the limit is a fault of its own (result
+# not-done, exit 8, issue power-off-not-done). With no BMC driver it stops after the node script
 # and says the power state is not confirmed. net_up() gives a NixOS host its
 # addresses on the storage and transit VLANs (net-vlan-address per network),
 # then, on a transit host, builds the layout's vxlan networks
@@ -27,6 +30,8 @@ use File::Path qw(make_path);
 use HPS::Jobs ();
 use HPS::Registry;
 use HPS::Storage;
+use HPS::BMC ();
+use HPS::Issues ();
 use HPS::ClusterConfig ();
 use HPS::Log ();
 use HPS::Event ();
@@ -36,7 +41,7 @@ use HPS::Workload::List ();
 our $DEFAULT_FORCE_AFTER = 120;
 
 # Result codes of power_off(): the CLI's exit status.
-our %CODE = (off => 0, failed => 1, forced => 6, 'no-bmc' => 7);
+our %CODE = (off => 0, failed => 1, forced => 6, 'no-bmc' => 7, 'not-done' => 8);
 
 # new(host => MAC|HOSTNAME, registry => $reg, storage => $obj (has run('down')),
 #     runner => $obj (call(mac, script, args)), bmc => $obj (run($action, $host)),
@@ -102,10 +107,34 @@ sub _wait_off ($self, $force_after) {
         my $p = $self->_power;
         return 'no-bmc' unless defined $p;
         $self->_log('info', "BMC power state: $p");
+        $self->{last_state} = $p;
         return 'off' if $p eq 'off';
         return 'timeout' if $self->{now}->() >= $deadline;
         $self->{sleep}->($self->{poll});
     }
+}
+
+# The settle limit after an accepted force-off: the argument, else the cluster
+# key bmc_power_settle_seconds (default 60).
+sub _settle_seconds ($self, $given) {
+    return $given if defined $given;
+    my ($v, $warn) = HPS::BMC::settle_seconds(registry => $self->{registry});
+    $self->_log('warning', $warn) if $warn;
+    return $v;
+}
+
+# The BMC accepted a force-off but the host is still on at the settle limit: the
+# cluster must say so. One issue per host (kind power-off-not-done), urgent.
+sub _open_not_done_issue ($self, $summary, $detail) {
+    my $short = HPS::Registry::short_name($self->{registry}->host_exists($self->{mac}, 'HOSTNAME')
+        ? $self->{registry}->host_get($self->{mac}, 'HOSTNAME') : $self->{mac});
+    eval {
+        HPS::Issues->new(registry => $self->{registry}, now => $self->{now}, logger => sub ($l, $m) { $self->_log($l, $m) })
+            ->open_issue(kind => 'power-off-not-done', fields => { host => $short }, key_fields => ['host'],
+                severity => 'urgent', by => 'hps-node', summary => $summary, detail => $detail);
+        1;
+    } or $self->_log('warning', "power-off $self->{host}: the power-off-not-done issue was not opened: " . (ref $@ && $@->can('message') ? $@->message : $@ =~ s/\s+\z//r));
+    return;
 }
 
 sub _force_off ($self) {
@@ -162,10 +191,32 @@ sub power_off ($self, %a) {
         $self->_record('failed', "not off after $force_after s; force-off failed");
         return { result => 'failed', message => "not off after $force_after s and the BMC force-off failed" };
     }
-    my $after = $self->_power // 'unknown';
-    $self->_log('error', "FAULT power-off $host: forced; BMC power state after force-off: $after");
-    $self->_record('forced', "not off after $force_after s; BMC force-off sent");
-    return { result => 'forced', message => "not off after $force_after s: forced off through the BMC (fault)" };
+    # The BMC takes seconds to carry out a forced power-off it accepted (iLO 4, lab
+    # 2026-12-02: read once at once, it still said on): poll for the settle limit.
+    my $settle = $self->_settle_seconds($a{settle});
+    my $t0 = $self->{now}->();
+    $self->{last_state} = 'unknown';
+    my $s = $self->_wait_off($settle);
+    my $took = $self->{now}->() - $t0;
+    if ($s eq 'off') {
+        $self->_log('error', "FAULT power-off $host: forced; BMC reads off after $took s");
+        $self->_record('forced', "not off after $force_after s; BMC force-off sent; BMC reads off after $took s");
+        return { result => 'forced', message => "not off after $force_after s: forced off through the BMC, BMC reads off after $took s (fault)" };
+    }
+    my $state = $s eq 'no-bmc' ? 'unknown' : $self->{last_state};
+    if ($state eq 'unknown') {
+        # The force-off was accepted but the BMC could not be read afterwards: the
+        # state is not confirmed either way, so this is not claimed as "not done".
+        $self->_log('error', "FAULT power-off $host: forced; the BMC power state could not be read for $settle s after the force-off");
+        $self->_record('forced', "not off after $force_after s; BMC force-off sent; power state unreadable afterwards");
+        return { result => 'forced', message => "not off after $force_after s: forced off through the BMC, but its power state could not be read afterwards (not confirmed) (fault)" };
+    }
+    eval { $self->{registry}->host_unset($self->{mac}, 'powered_off_at') } if $flagged;
+    $self->_log('error', "FAULT power-off $host: the BMC accepted the force-off but did not carry it out: it still reads $state after $settle s");
+    $self->_record('not-done', "not off after $force_after s; BMC force-off accepted; BMC still reads $state after $settle s");
+    $self->_open_not_done_issue("$host: the BMC accepted a force-off but the host still reads $state after $settle s",
+        "hps-node power-off: not off after $force_after s, force-off accepted, BMC reads $state after $settle s; the host may still be running");
+    return { result => 'not-done', message => "not off after $force_after s: the BMC accepted the force-off but did not carry it out, it still reads $state after $settle s (fault)" };
 }
 
 #=== net-up: host addresses on the storage and transit VLANs ====================
@@ -841,7 +892,10 @@ C<power_off>: C<HPS::Storage> C<down> (a failure stops here; the node is left
 alone); ctrl-exec script C<node-poweroff>; then poll C<hps-bmc status HOST
 --json> every C<HPS_NODE_POLL> (5) seconds until it reports C<off>. After
 C<force_after> seconds (default 120) C<hps-bmc force-off HOST> is sent and
-logged as a fault. A missing command or exit 5 from C<hps-bmc> is the no-BMC
+logged as a fault; the BMC is then polled for up to C<bmc_power_settle_seconds>
+(default 60) and the true final state is reported: forced, with the seconds the
+BMC took to read off (exit 6), or C<not-done> when it still reads on (exit 8,
+and an urgent issue C<power-off-not-done> for the host). A missing command or exit 5 from C<hps-bmc> is the no-BMC
 path: stop after the node script and report; the CLI exits 7 for it (0 is only a
 confirmed off, 6 forced, 1 failed).
 
@@ -863,6 +917,6 @@ transit network with the NIC, its speed and the key named.
 
 =head1 REGISTRY KEYS (per host)
 
-C<poweroff_last> (C<{result,at,detail}>; result off, forced, no-bmc, failed).
+C<poweroff_last> (C<{result,at,detail}>; result off, forced, no-bmc, failed, not-done).
 
 =cut

@@ -48,6 +48,20 @@ network once and then powers the host on (or restarts it when it is on),
 `identify` lights the chassis LED.
 `console` (see "Console" below) attaches to the serial console.
 
+A BMC takes seconds to carry out an `off` or `force-off` it accepted, and a driver
+answers `on` with "already on" from one read of the power state. So `hps-bmc on`
+(`HPS::BMC`) checks first whether a power-off or force-off was issued for the host
+less than `bmc_power_settle_seconds` (cluster key, default 60) ago: the host key
+`bmc_off_at` (set by every `off` and `force-off` that exits 0, removed by `on` and
+`reset`), or `powered_off_at` (set by `hps-node power-off`). If so it reads `status`
+every 5 seconds until the BMC reads off, the window ends or the BMC cannot be read,
+and only then hands the `on` to the driver: a host that settled off is sent the
+power-on; a host still on at the limit gets "already on". With no recent power-off
+nothing is read first and nothing waits. The drivers are unchanged (lab 2026-12-02:
+an iLO 4 answered "already on" one second after the force-off it was still carrying
+out, and the host stayed off). `hps-node power-off` polls the same way after a
+force-off (docs/QUICKREF.md).
+
 ## Driver contract
 
 A driver is one executable `lib/bmc/drivers/<name>` (bash; core tools only:
@@ -210,7 +224,8 @@ variables to pass (a test and lab aid).
 ## Registry keys
 
 Host: `bmc_driver`, `bmc_driver_source`, `bmc_addr`, `bmc_options`,
-`bmc_evidence`, `bmc_last`. Cluster: `power_devices`. See
+`bmc_evidence`, `bmc_last`, `bmc_off_at`. Cluster: `power_devices`,
+`bmc_power_settle_seconds`. See
 `docs/REGISTRY-KEYS.md`.
 
 ## Adding a driver

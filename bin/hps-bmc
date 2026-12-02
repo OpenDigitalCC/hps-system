@@ -36,6 +36,9 @@ Usage:
 on and pxe-once first wait (cluster key boot_ready_wait_seconds, default 60 s) for this IPS's
 DHCP, TFTP and HTTP boot services to answer, and refuse (exit 3) naming what does not;
 --no-boot-wait skips that (docs/BOOT-RELIABILITY.md).
+on, when a power-off or force-off was issued for the host less than bmc_power_settle_seconds
+(cluster key, default 60) ago, reads the power state until it reads off or that time ends, then
+sends the on (docs/BMC.md); with no recent power-off it reads once and does not wait.
 Exit: 0 ok, 3 refused, 4 target unreachable, 5 not supported by this device,
 1 failed, 2 usage.
 USAGE

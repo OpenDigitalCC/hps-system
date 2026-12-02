@@ -12,6 +12,19 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A forced power-off is read until it settles; `on` waits for it (2026-12-02)
+
+- **Fixed** `hps-node power-off base-001` forced the power off after 120 s, read the BMC once, immediately (it still said on; an iLO 4 takes
+  seconds to act), and exited 6 saying "BMC power state after force-off: on". The host went off moments later and stayed off, and nothing
+  in the cluster said so. After an accepted force-off the BMC is now read every 5 seconds until it reads off or the cluster key
+  `bmc_power_settle_seconds` (default 60) ends. It reports "forced off through the BMC, BMC reads off after N s" (exit 6), or, when it
+  still reads on, "the BMC accepted the force-off but did not carry it out" (new exit 8) and opens the urgent issue `power-off-not-done`
+  for the host.
+- **Fixed** `hps-bmc on` one second after that force-off was answered "already on" from one read and sent nothing. When a power-off or
+  force-off was issued for the host less than `bmc_power_settle_seconds` ago (host key `bmc_off_at`, new, or `powered_off_at`), `on` reads
+  the state until it reads off or the window ends, then sends the power-on when the state is off; "already on" stands only when it is still
+  on at the limit. With no recent power-off `on` is as before: one read, no delay.
+
 ## The boot bridge keeps its guests through a boot server outage (2026-12-02)
 
 - **Fixed** on 2026-12-02 the lab boot server was away from 05:35 to 08:58 UTC. The boot bridge `br-prov` of a NetworkManager

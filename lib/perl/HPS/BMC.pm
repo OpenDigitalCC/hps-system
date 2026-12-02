@@ -54,7 +54,30 @@ sub new ($class, %opt) {
         tries       => $opt{tries} // 4,
         retry_delay => $opt{retry_delay} // $ENV{HPS_BMC_RETRY_DELAY} // 20,
         timeout     => $opt{timeout} // 90,
+        now         => $opt{now} // sub { time },
+        settle      => $opt{settle},
+        settle_poll => $opt{settle_poll} // $ENV{HPS_BMC_SETTLE_POLL} // 5,
     }, $class;
+}
+
+our $DEFAULT_SETTLE = 60;
+
+# settle_seconds(registry => $reg): (seconds, warning) of the cluster key
+# bmc_power_settle_seconds, the time a BMC is given to carry out a power-off it
+# accepted (docs/BMC.md). Shared with HPS::Node.
+sub settle_seconds (%opt) {
+    my $reg = $opt{registry} // eval { HPS::Registry->new } or return ($DEFAULT_SETTLE, undef);
+    my $cl  = eval { $reg->active_cluster };
+    my $raw = defined $cl ? eval { $reg->cluster_get($cl, 'bmc_power_settle_seconds') } : undef;
+    require HPS::BootReady;
+    return HPS::BootReady::int_setting($raw, $DEFAULT_SETTLE, 0, 600, 'bmc_power_settle_seconds');
+}
+
+sub _settle ($self) {
+    return $self->{settle} if defined $self->{settle};
+    my ($v, $warn) = settle_seconds(registry => $self->{registry});
+    $self->_log('warn', $warn) if $warn;
+    return $v;
 }
 
 sub registry ($self) { return $self->{registry} }
@@ -412,6 +435,7 @@ sub run ($self, $host, $action) {
         return $res;
     }
     my $cred = $self->{keysafe}->get_secret($r->{cred});
+    $self->_settle_before_on($r, $cred) if $action eq 'on';
     for my $try (1 .. $self->{tries}) {
         $res->{tries} = $try;
         my $x = $self->_exec($r, $action, $cred);
@@ -437,6 +461,53 @@ sub run ($self, $host, $action) {
     return $res;
 }
 
+# _settle_before_on($r, $cred): a driver answers "already on" from one read of the
+# power state. Inside the settle window after a power-off or force-off was issued
+# that read can still say on while the BMC carries the off out (lab 2026-12-02:
+# an iLO 4 took seconds to act on a force-off, and an on one second later was
+# answered "already on" and sent nothing). So when this host was sent a power-off
+# (host key bmc_off_at, or powered_off_at from hps-node power-off) less than the
+# window ago, read the state until it reads off, the window ends or the BMC cannot
+# be read; the on then goes to the driver, which sends the power-on when the
+# state is off and answers "already on" when it is still on at the limit. With no
+# recent power-off nothing is read here and nothing waits.
+sub _settle_before_on ($self, $r, $cred) {
+    my $reg = $self->{registry};
+    my $mac = $r->{mac};
+    my @t = grep { defined && /\A[0-9]+\z/ }
+        map { $reg->host_exists($mac, $_) ? $reg->host_get($mac, $_) : undef } qw(bmc_off_at powered_off_at);
+    return unless @t;
+    my ($last) = sort { $b <=> $a } @t;
+    my $now = $self->{now}->();
+    my $window = $self->_settle;
+    my $left = $last + $window - $now;
+    $left = $window if $left > $window;    # an off stamped in the future (clock step): at most one window
+    return unless $left > 0;
+    my $deadline = $now + $left;
+    $self->_log('info', "action=on host=$mac: a power-off was issued " . ($now - $last > 0 ? $now - $last : 0) . " s ago; waiting up to $left s for the BMC state to settle");
+    while (1) {
+        my $x = $self->_exec($r, 'status', $cred);
+        if ($x->{rc} != 0) {
+            $self->_log('warn', "action=on host=$mac: BMC state not readable (status exit $x->{rc}); sending the on without waiting");
+            return;
+        }
+        my $st = eval { JSON::PP::decode_json($x->{stdout}) };
+        my $p  = ref $st eq 'HASH' ? ($st->{power} // '') : '';
+        if ($p eq 'off') {
+            $self->_log('info', "action=on host=$mac: BMC reads off after the power-off; sending the on");
+            return;
+        }
+        my $t = $self->{now}->();
+        if ($t >= $deadline) {
+            $self->_log('info', "action=on host=$mac: BMC still reads " . ($p || 'unknown') . " at the end of the settle window; the on goes to the driver");
+            return;
+        }
+        my $nap = $deadline - $t;
+        $nap = $self->{settle_poll} if $nap > $self->{settle_poll};
+        $self->{sleep}->($nap);
+    }
+}
+
 sub _record ($self, $mac, $res) {
     my $last = { action => $res->{action}, rc => $res->{rc}, at => strftime('%Y-%m-%d %H:%M:%S UTC', gmtime) };
     $last->{power} = $res->{status}{power} if $res->{status};
@@ -445,9 +516,11 @@ sub _record ($self, $mac, $res) {
     # powered on or reset that never netboots afterwards is stalled. An off clears it.
     if ($res->{rc} == 0 && ($res->{action} eq 'on' || $res->{action} eq 'reset')) {
         eval { $self->{registry}->host_set($mac, 'bmc_power_on_at', time) };
+        eval { $self->{registry}->host_unset($mac, 'bmc_off_at') };
     }
     elsif ($res->{rc} == 0 && ($res->{action} eq 'off' || $res->{action} eq 'force-off')) {
         eval { $self->{registry}->host_unset($mac, 'bmc_power_on_at') };
+        eval { $self->{registry}->host_set($mac, 'bmc_off_at', $self->{now}->()) };
     }
     return;
 }

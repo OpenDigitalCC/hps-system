@@ -170,6 +170,8 @@ my @CATALOGUE = (
     # Boot reliability (docs/BOOT-RELIABILITY.md): read afresh by hps-workload, hps-bmc and hps-issue-watch.
     _q(key => 'boot_ready_wait_seconds', group => 'monitoring', menu => 0,
         prompt => 'Seconds hps-workload start and hps-bmc on/pxe-once wait for the IPS boot services to answer before refusing (0-600; 0 checks once)', rule => 'int:0..600', default => '60'),
+    _q(key => 'bmc_power_settle_seconds', group => 'monitoring', menu => 0,
+        prompt => 'Seconds a BMC is given to carry out a power-off it accepted: hps-node power-off polls the BMC this long after a force-off, and hps-bmc on waits this long after a power-off or force-off was issued before it trusts a read of on (0-600; 0 reads once)', rule => 'int:0..600', default => '60'),
     _q(key => 'boot_server_wait_seconds', group => 'monitoring', menu => 0,
         prompt => 'Seconds an autostart or hps-workload start waits for the boot server guest of a network-boot VM (VM field boot_server) to answer before the VM is not started (0-3600; 0 checks once)', rule => 'int:0..3600', default => '600'),
     _q(key => 'boot_server_settle_seconds', group => 'monitoring', menu => 0,

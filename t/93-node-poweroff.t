@@ -9,9 +9,9 @@ use StorageFixture;
 use HPS::Node;
 
 # A scripted BMC: statuses are consumed in order (the last one repeats); every
-# call is recorded.
+# call is recorded. after_force replaces the status list once a force-off is accepted.
 package FakeBmc {
-    sub new { my ($c, %o) = @_; return bless { status => $o{status} || ['off'], rc => $o{rc} || {}, calls => [], missing => $o{missing} }, $c }
+    sub new { my ($c, %o) = @_; return bless { status => $o{status} || ['off'], after_force => $o{after_force}, rc => $o{rc} || {}, calls => [], missing => $o{missing} }, $c }
     sub run {
         my ($s, $action, $host, @x) = @_;
         push @{ $s->{calls} }, join ' ', $action, $host, @x;
@@ -22,6 +22,8 @@ package FakeBmc {
             my $p = @{ $s->{status} } > 1 ? shift @{ $s->{status} } : $s->{status}[0];
             return { rc => 0, stdout => qq({"power":"$p"}\n), stderr => '', missing => 0 };
         }
+        # an accepted force-off changes what the BMC reads next (after_force), as a real one does
+        $s->{status} = [ @{ $s->{after_force} } ] if $action eq 'force-off' && $s->{after_force};
         return { rc => 0, stdout => '', stderr => '', missing => 0 };
     }
     sub calls { return @{ $_[0]{calls} } }
@@ -88,17 +90,55 @@ sub node {
 
 # --- force path: never reports off; force-off only after force_after
 {
-    my ($n, $f, $bmc, $log) = node(bmc => FakeBmc->new(status => ['on']));
-    my $r = $n->power_off(force_after => 20);
+    my ($n, $f, $bmc, $log) = node(bmc => FakeBmc->new(status => ['on'], after_force => [ 'on', 'on', 'off' ]));
+    my $r = $n->power_off(force_after => 20, settle => 60);
     is($r->{result}, 'forced', 'force path: forced');
     my @c = $bmc->calls;
-    is($c[-1] // '', 'status sch-001 --json', 'status checked once more after the force-off');
     is((grep { /^force-off sch-001$/ } @c), 1, 'force-off sent once');
-    my @status_before = grep { /^status/ } @c[ 0 .. ((grep { $c[$_] =~ /^force-off/ } 0 .. $#c)[0] - 1) ];
+    my $fi = (grep { $c[$_] =~ /^force-off/ } 0 .. $#c)[0];
+    my @status_before = grep { /^status/ } @c[ 0 .. $fi - 1 ];
     cmp_ok(scalar(@status_before), '>=', 4, 'it waited (polling at 5 s up to 20 s) before forcing');
+    my @status_after = grep { /^status/ } @c[ $fi + 1 .. $#c ];
+    is(scalar(@status_after), 3, 'after the accepted force-off the BMC is polled until it reads off (on, on, off)');
+    is($r->{message}, 'not off after 20 s: forced off through the BMC, BMC reads off after 10 s (fault)', 'the message gives the seconds the BMC took');
     ok((grep { /^error .*FAULT .*forcing/ } @$log), 'the force is logged as a fault');
+    ok((grep { /^error FAULT power-off sch-001: forced; BMC reads off after 10 s$/ } @$log), 'the settled state is logged');
     is(res($f), 'forced', 'recorded as forced');
     ok($f->{reg}->host_exists($mac, 'powered_off_at'), 'forced off: the flag stays');
+    is(scalar(() = glob("$f->{base}/clusters/lab/issues/*.json")), 0, 'a settled force-off raises no issue');
+}
+
+# --- force-off accepted, the BMC never reads off within the settle limit: its own fault, issue raised
+{
+    my ($n, $f, $bmc, $log) = node(bmc => FakeBmc->new(status => ['on']));
+    my $r = $n->power_off(force_after => 20, settle => 30);
+    is($r->{result}, 'not-done', 'force never carried out: not-done');
+    is($r->{message}, 'not off after 20 s: the BMC accepted the force-off but did not carry it out, it still reads on after 30 s (fault)', 'the message says the BMC did not carry it out');
+    ok((grep { /^error FAULT power-off sch-001: the BMC accepted the force-off but did not carry it out: it still reads on after 30 s$/ } @$log), 'logged as a fault');
+    my @c = $bmc->calls;
+    my $fi = (grep { $c[$_] =~ /^force-off/ } 0 .. $#c)[0];
+    my @status_after = grep { /^status/ } @c[ $fi + 1 .. $#c ];
+    is(scalar(@status_after), 7, 'polled at 5 s over the 30 s settle limit (7 reads), not once');
+    is(res($f), 'not-done', 'recorded as not-done');
+    ok(!$f->{reg}->host_exists($mac, 'powered_off_at'), 'the host is still on: the powered-off flag is removed');
+    my @issues = glob("$f->{base}/clusters/lab/issues/*.json");
+    is(scalar(@issues), 1, 'an issue is raised');
+    my $rec = JSON::PP::decode_json(do { open my $h, '<', $issues[0] or die; local $/; <$h> });
+    is($rec->{key}, 'power-off-not-done:sch-001', 'issue key: kind and host');
+    is($rec->{severity}, 'urgent', 'urgent');
+    like($rec->{summary}, qr/still reads on after 30 s/, 'summary says what was seen');
+    is($HPS::Node::CODE{'not-done'}, 8, 'its own exit code, 8');
+}
+
+# --- the settle limit is the cluster key bmc_power_settle_seconds (default 60)
+{
+    my ($n, $f, $bmc) = node(bmc => FakeBmc->new(status => ['on']));
+    $f->{reg}->cluster_set('lab', 'bmc_power_settle_seconds', 15);
+    my $r = $n->power_off(force_after => 5);
+    like($r->{message}, qr/still reads on after 15 s/, 'the cluster key sets the limit');
+    ($n, $f, $bmc) = node(bmc => FakeBmc->new(status => ['on']));
+    $r = $n->power_off(force_after => 5);
+    like($r->{message}, qr/still reads on after 60 s/, 'default 60 s');
 }
 
 # --- force-off fails
@@ -113,8 +153,9 @@ sub node {
 # --- BMC unreachable at status: polled as unknown, then forced after the wait
 {
     my ($n, $f, $bmc) = node(bmc => FakeBmc->new(rc => { status => 4 }));
-    my $r = $n->power_off(force_after => 10);
+    my $r = $n->power_off(force_after => 10, settle => 10);
     is($r->{result}, 'forced', 'unreachable BMC is not the no-BMC path: waits, then tries force-off');
+    like($r->{message}, qr/could not be read afterwards \(not confirmed\)/, 'a BMC that cannot be read after the force is not claimed as not-done');
 }
 
 # --- no BMC: command missing, and exit 5
@@ -129,7 +170,7 @@ for my $case ([ 'command missing', FakeBmc->new(missing => 1) ], [ 'exit 5', Fak
     is(res($f), 'no-bmc', 'recorded');
 }
 
-is_deeply({ %HPS::Node::CODE }, { off => 0, failed => 1, forced => 6, "no-bmc" => 7 }, "exit codes: only a confirmed off is 0; no-bmc is its own code");
+is_deeply({ %HPS::Node::CODE }, { off => 0, failed => 1, forced => 6, "no-bmc" => 7, "not-done" => 8 }, "exit codes: only a confirmed off is 0; no-bmc is its own code");
 
 # --- the real BMC command wrapper: missing command, and a shim
 {
@@ -162,6 +203,7 @@ exit 0
 BMC
     close $s;
     chmod 0755, "$tmp/bmc";
+    $fx->{reg}->cluster_set('lab', 'bmc_power_settle_seconds', 0);    # a CLI run has a real clock: no settle polling
     local $ENV{HPS_CONFIG_BASE}     = $fx->{base};
     local $ENV{HPS_SYSTEM_REGISTRY} = "$fx->{base}/system.db";
     local $ENV{HPS_RUN_CMD}         = "$tmp/hps-run";
@@ -191,7 +233,8 @@ BMC
     like(join('', @args), qr/node-poweroff/, 'cli: node-poweroff went through hps-run');
     local $ENV{FAKE_POWER} = 'on';
     ($rc, $out) = $run->('power-off', 'sch-001', '--force-after', '0');
-    is($rc, 6, 'cli: never off: forced, exit 6');
+    is($rc, 8, 'cli: force-off accepted but the BMC never reads off: exit 8');
+    like($out, qr/did not carry it out/, 'cli: says the BMC did not carry it out');
     like($out, qr/FAULT/, 'cli: fault is logged');
     open(my $b, '<', "$tmp/bmc") or die;
     like(join('', <$b>), qr/^force-off sch-001$/m, 'cli: force-off sent to the BMC command');
