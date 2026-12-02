@@ -70,7 +70,10 @@ stops() {
   for g in s1-tch-001 s1-tch-002; do echo "4 0" > "$HPS_GUEST_ORDER_DIR/$g"; done
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  [ "$(stops)" = "s1-tch-001 s1-tch-002 s1-ips s1-sch-001 s1-sch-002" ]
+  # the members of one group stop at the same time: their order in the log is theirs to choose,
+  # the consumers' group is wholly before the providers'
+  [ "$(stops | cut -d' ' -f1-2 | tr ' ' '\n' | sort | paste -sd' ' -)" = "s1-tch-001 s1-tch-002" ]
+  [ "$(stops | cut -d' ' -f3- | tr ' ' '\n' | sort | paste -sd' ' -)" = "s1-ips s1-sch-001 s1-sch-002" ]
   [[ "$output" == *"guest stop order: s1-tch-001 s1-tch-002 s1-ips s1-sch-001 s1-sch-002"* ]]
 }
 
@@ -95,4 +98,84 @@ stops() {
 @test "6: node-poweroff goes through this ordering (systemctl poweroff runs hps-shutdown-storage)" {
   grep -q 'systemctl poweroff' "$ROOT/node-manager/nixos-26/scripts/node-poweroff"
   grep -q 'hps-shutdown-storage' "$ROOT/nix/modules/hps-common.nix"
+}
+
+# The guests of one group (same priority, same storage role) stop at the same time, the groups one
+# after the other (lab 2026-12-02: five machines one by one outlasted the IPS wait of 120 s).
+# The fake vm-stop logs "begin <vm>", waits until the peers named in $TEST_DIR/peers/<vm> have
+# logged their own begin (no sleep: the wait is a bounded spin on the log), then logs "end <vm>".
+# A vm-stop that runs one guest at a time never sees its peer begin, so it is cut off by the
+# budget and the order below does not come out.
+group_rig() {
+  shutdown_rig "$@"
+  mkdir -p "$TEST_DIR/peers"
+  mkdir -p "$TEST_DIR/iscsi/iqn.2026-12.hps.lab:a"
+  touch "$TEST_DIR/mirrors/m0.json"
+  cat > "$TEST_DIR/scripts/vm-stop" <<'SHIM'
+#!/usr/bin/env bash
+vm=$1
+echo "begin $vm" >> "$SHIM_LOG"
+if [[ -r "$TEST_DIR/peers/$vm" ]]; then
+  for peer in $(cat "$TEST_DIR/peers/$vm"); do
+    n=0
+    until grep -q "^begin $peer\$" "$SHIM_LOG"; do
+      n=$((n + 1))
+      [[ "$n" -lt 3000 ]] || break
+    done
+  done
+fi
+echo "end $vm" >> "$SHIM_LOG"
+[[ "$vm" != "${FAKE_FAIL_VM:-}" ]] || exit 1
+exit 0
+SHIM
+  chmod +x "$TEST_DIR/scripts/vm-stop"
+  # a1 a2: priority 5 consumers; b1 b2: priority 3 consumers; c1: priority 3 provider
+  for g in a1 a2; do echo "5 0" > "$HPS_GUEST_ORDER_DIR/$g"; done
+  for g in b1 b2; do echo "3 0" > "$HPS_GUEST_ORDER_DIR/$g"; done
+  echo "3 1" > "$HPS_GUEST_ORDER_DIR/c1"
+  echo "a2" > "$TEST_DIR/peers/a1"
+  echo "a1" > "$TEST_DIR/peers/a2"
+  echo "b2" > "$TEST_DIR/peers/b1"
+  echo "b1" > "$TEST_DIR/peers/b2"
+}
+
+# the begin/end lines n..m of the log, sorted (the members of a group may log in either order)
+phase() {
+  sed -n "$1,$2p" "$SHIM_LOG" | sort | paste -sd, -
+}
+
+@test "7: a group's members are all started before any is waited for; the groups run strictly in order" {
+  group_rig a1 a2 b1 b2 c1
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(phase 1 2)" = "begin a1,begin a2" ]
+  [ "$(phase 3 4)" = "end a1,end a2" ]
+  [ "$(phase 5 6)" = "begin b1,begin b2" ]
+  [ "$(phase 7 8)" = "end b1,end b2" ]
+  [ "$(phase 9 10)" = "begin c1,end c1" ]
+  [[ "$output" == *"stopping 2 guest(s) together (priority 5, storage consumers): a1 a2"* ]]
+  [[ "$output" == *"stopping 1 guest(s) together (priority 3, storage providers): c1"* ]]
+}
+
+@test "8: a stop that fails in a group is a fault of its own, its sibling is still stopped and the next group still runs" {
+  group_rig a1 a2 b1 b2 c1
+  FAKE_FAIL_VM=a1 run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAULT: guest a1 did not stop (exit 1)"* ]]
+  [[ "$output" != *"FAULT: guest a2"* ]]
+  grep -qx 'end a2' "$SHIM_LOG"
+  [ "$(phase 5 6)" = "begin b1,begin b2" ]
+  grep -qx 'end c1' "$SHIM_LOG"
+  grep -q -e '^mirror-stop' "$SHIM_LOG"
+}
+
+@test "9: the mirrors, the targets and the logout come only after every guest has stopped" {
+  group_rig a1 a2 b1 b2 c1
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  last_end=$(grep -n '^end ' "$SHIM_LOG" | tail -1 | cut -d: -f1)
+  first_storage=$(grep -n -e '^mirror-stop' -e '^iscsi-unexport' "$SHIM_LOG" | head -1 | cut -d: -f1)
+  [ "$last_end" -lt "$first_storage" ]
+  [ "$(grep -c '^end ' "$SHIM_LOG")" -eq 5 ]
+  [ "$(grep -c -e '^mirror-stop' -e '^iscsi-unexport' "$SHIM_LOG")" -eq 2 ]
 }

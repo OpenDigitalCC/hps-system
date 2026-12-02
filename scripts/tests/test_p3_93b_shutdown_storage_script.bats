@@ -65,6 +65,8 @@ teardown() {
 @test "clean run: every layer is stopped, in order, and the exit is 0" {
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
+  # g1 and g2 have no record (priority 3, consumers): one group, stopped at the same time, so
+  # their lines are in either order
   expected="vm-stop g1 --timeout 1 --force
 vm-stop g2 --timeout 1 --force
 mirror-stop m0
@@ -73,7 +75,7 @@ iscsi-unexport iqn.2026-11.hps.lab:b
 iscsiadm -m node --logoutall=all
 zpool export lab
 zpool export other"
-  actual="$(grep -v -e '^virsh' -e '^zpool list' "$SHIM_LOG")"
+  actual="$({ grep '^vm-stop ' "$SHIM_LOG" | sort; grep -v -e '^virsh' -e '^zpool list' -e '^vm-stop ' "$SHIM_LOG"; })"
   [ "$actual" = "$expected" ]
   [[ "$output" == *"done: storage quiesced"* ]]
 }

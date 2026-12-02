@@ -185,7 +185,13 @@ Power and network of a node. `<host>` as above.
 `hps-node power-off <host> [--force-after SECONDS]`
 : Runs `hps-storage <host> down`, then stops the node and waits for the BMC to
   report Off. The BMC is asked to force power off only after `--force-after`
-  seconds (default 120), and that is logged as a fault; the BMC is then read for up to the cluster
+  seconds. Without it the wait follows what the host carries: `power_off_wait_seconds` (cluster key,
+  default 120) plus `power_off_guest_stop_seconds` (default 120) for each group of running machines
+  (the same priority and storage role: the node stops a group at the same time and the groups one
+  after the other; the workload records give the machines), at most `power_off_wait_max_seconds`
+  (default 1800). A host with no machine waits 120. The first output line states the limit and why
+  ("waits up to 480 s before forcing: 5 machines in 3 stop groups"); an explicit `--force-after` is
+  used as given. Forcing is logged as a fault; the BMC is then read for up to the cluster
   key `bmc_power_settle_seconds` (default 60), because a BMC takes seconds to carry out a forced
   power-off it accepted. Exit 0 only when the BMC reported Off.
   Exit 7 when the node was asked to stop but its state could not be confirmed (no BMC driver);

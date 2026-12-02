@@ -30,7 +30,22 @@ setup() {
 @test "the unit is a RemainAfterExit oneshot wanted by multi-user.target with a bounded stop" {
   grep -q 'Type = "oneshot";' "$COMMON"
   grep -q 'wantedBy = \[ "multi-user.target" \];' "$COMMON"
-  grep -q 'TimeoutStopSec = 300;' "$COMMON"
+  grep -q 'TimeoutStopSec = 1800;' "$COMMON"
+}
+
+# The unit's limit must cover the worst case of the grouped stop: at most 10 groups (priorities 1-5,
+# two storage roles) of one guest's bound (the script's guest timeout plus step timeout defaults),
+# plus room for the mirrors, targets, logout and pool exports.
+@test "the unit's stop limit covers 10 groups of guests at the script's own per-guest bound, plus 600 s" {
+  SCRIPT="$ROOT/node-manager/nixos-26/boot/hps-shutdown-storage.sh"
+  guest=$(sed -n 's/^: "\${HPS_SHUTDOWN_GUEST_TIMEOUT:=\([0-9]*\)}"$/\1/p' "$SCRIPT")
+  step=$(sed -n 's/^: "\${HPS_SHUTDOWN_STEP_TIMEOUT:=\([0-9]*\)}"$/\1/p' "$SCRIPT")
+  [ -n "$guest" ] && [ -n "$step" ]
+  want=$(( 10 * (guest + step) + 600 ))
+  have=$(sed -n 's/^ *TimeoutStopSec = \([0-9]*\);$/\1/p' "$COMMON" | head -1)
+  [ "$have" -ge "$want" ]
+  role=$(sed -n 's/.*--opt TimeoutStopSec=\([0-9]*\) \\$/\1/p' "$ROOT/node-manager/bundle/role" | head -1)
+  [ "$role" -ge "$want" ]
 }
 
 @test "ordering: After= libvirt, iSCSI, network and log forwarder, so the stop runs before them" {

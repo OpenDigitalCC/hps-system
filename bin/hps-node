@@ -35,8 +35,13 @@ Usage:
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
 hps-storage <host> down, then the node script node-poweroff (the node stops
 guests and mirrors and exports its pools), then waits for the BMC to report
-Off. Only after --force-after seconds (default 120) is the BMC asked to force
-power off, and that is logged as a fault; the BMC is then read for up to the cluster key
+Off. Only after --force-after seconds is the BMC asked to force power off. Without
+--force-after the wait follows what the host carries: the cluster key power_off_wait_seconds
+(default 120) plus power_off_guest_stop_seconds (default 120) for each group of machines
+running on it (the same priority and storage role; the node stops a group at the same
+time, the groups one after the other), at most power_off_wait_max_seconds (default 1800);
+a host with no machine waits 120. The first line of output states the limit and why. The
+force is logged as a fault; the BMC is then read for up to the cluster key
 bmc_power_settle_seconds (default 60) until it reports Off, and the final state is reported.
 With no BMC driver (hps-bmc missing,
 or exit 5) it stops after the node script and says the power state is not

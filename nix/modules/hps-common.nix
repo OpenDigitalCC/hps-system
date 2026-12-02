@@ -254,7 +254,16 @@
         RemainAfterExit = true;
         ExecStart = "${pkgs.coreutils}/bin/true";
         ExecStop = "${pkgs.bash}/bin/bash /etc/hps/hps-shutdown-storage";
-        TimeoutStopSec = 300;
+        # The unit must not give up before the script can finish. The script stops the guests
+        # group by group (same priority and storage role together, the groups in order), one
+        # group taking at most one guest's bound of 120 s (HPS_SHUTDOWN_GUEST_TIMEOUT 60 for the
+        # clean stop plus HPS_SHUTDOWN_STEP_TIMEOUT 60 for the forced one). Priorities 1-5
+        # and the two storage roles give at most 10 groups: 10 x 120 = 1200 s. Mirrors, targets,
+        # the iSCSI logout and the pool exports follow, each bounded at 60 s (a pool is tried
+        # three times): 600 s is room for them. 1200 + 600 = 1800 s (it was 300, enough for
+        # two machines one after the other). hps-node power-off waits at most the same
+        # (cluster key power_off_wait_max_seconds, default 1800).
+        TimeoutStopSec = 1800;
         StandardOutput = "journal+console";
         StandardError = "journal+console";
       };

@@ -4,7 +4,8 @@ package HPS::Node;
 # node-poweroff over ctrl-exec (systemctl poweroff; the node's own shutdown unit
 # stops guests and mirrors and exports the pools), then it waits for the BMC to
 # report Off (hps-bmc, IPS-08) and forces power off only after force_after
-# seconds, logged as a fault, and then polls the BMC for up to the cluster key
+# seconds (default: 120 plus an allowance per group of machines the host runs,
+# force_limit; the first log line states it), logged as a fault, and then polls the BMC for up to the cluster key
 # bmc_power_settle_seconds (60) for it to read off: a BMC that accepted the
 # force-off but still reads on at the limit is a fault of its own (result
 # not-done, exit 8, issue power-off-not-done). With no BMC driver it stops after the node script
@@ -46,6 +47,7 @@ our %CODE = (off => 0, failed => 1, forced => 6, 'no-bmc' => 7, 'not-done' => 8)
 # new(host => MAC|HOSTNAME, registry => $reg, storage => $obj (has run('down')),
 #     runner => $obj (call(mac, script, args)), bmc => $obj (run($action, $host)),
 #     logger => sub ($level, $msg), now => sub, sleep => sub ($s), poll => SECONDS,
+#     workload => HPS::Workload (reads the machines running on the host; default built from the registry),
 #     lock_dir => DIR (net-up locks; default the jobs run/ dir),
 #     lock_wait => SECONDS (how long net_up waits for another net-up; 300))
 sub new ($class, %opt) {
@@ -60,6 +62,7 @@ sub new ($class, %opt) {
         poll     => $opt{poll} // $ENV{HPS_NODE_POLL} // 5,
         bmc      => $opt{bmc} // HPS::Node::Bmc->new,
         lock_dir => $opt{lock_dir},
+        workload => $opt{workload},
         lock_wait => $opt{lock_wait} // $ENV{HPS_NODE_LOCK_WAIT} // 300,
     }, $class;
     $self->{storage} = $opt{storage} // HPS::Storage->new(host => $opt{host}, registry => $reg, logger => $log);
@@ -137,6 +140,55 @@ sub _open_not_done_issue ($self, $summary, $detail) {
     return;
 }
 
+# A cluster integer key, or its default with a warning in the log.
+sub _int_key ($self, $key, $default, $min, $max) {
+    my $reg = $self->{registry};
+    my $cl  = eval { $reg->active_cluster };
+    my $raw = defined $cl ? eval { $reg->cluster_get($cl, $key) } : undef;
+    require HPS::BootReady;
+    my ($v, $warn) = HPS::BootReady::int_setting($raw, $default, $min, $max, $key);
+    $self->_log('warning', $warn) if $warn;
+    return $v;
+}
+
+# The machines running on the host as the workload records say (HPS::Workload::Autostart::survey,
+# the list the autostart uses; the node is not asked): [{priority, provides_storage}, ...], or
+# (undef, why) when the records cannot be read.
+sub _running_machines ($self) {
+    require HPS::Workload;
+    require HPS::Workload::Autostart;
+    my $s = eval {
+        my $wl = $self->{workload} // HPS::Workload->new(registry => $self->{registry}, now => $self->{now}, logger => sub { });
+        HPS::Workload::Autostart::survey($wl, $self->{mac});
+    };
+    return (undef, ($@ ? (ref $@ && $@->can('message') ? $@->message : "$@") =~ s/\s+\z//r : 'unreadable')) unless $s;
+    return (undef, $s->{problems}[0]) if @{ $s->{problems} };
+    return $s->{running};
+}
+
+# force_limit(): the seconds power_off waits for the host to read off before it forces the power off,
+# and why. The node stops the machines of one group (the same priority and storage role) at the same
+# time and the groups one after the other (node-manager/nixos-26/boot/hps-shutdown-storage.sh), each
+# group within power_off_guest_stop_seconds: limit = power_off_wait_seconds (120) + groups *
+# power_off_guest_stop_seconds (120), at most power_off_wait_max_seconds (1800). A host with no machine
+# keeps power_off_wait_seconds. When the records cannot be read the limit is the maximum: waiting too
+# long costs nothing once the host is off, forcing too soon loses data.
+sub force_limit ($self) {
+    my $base = $self->_int_key('power_off_wait_seconds', $DEFAULT_FORCE_AFTER, 0, 1800);
+    my $per  = $self->_int_key('power_off_guest_stop_seconds', 120, 1, 1800);
+    my $max  = $self->_int_key('power_off_wait_max_seconds', 1800, 60, 7200);
+    my ($run, $why) = $self->_running_machines;
+    return ($max, "the machines on the host cannot be read ($why), so the longest wait") unless $run;
+    my %group = map { ("$_->{priority}/" . ($_->{provides_storage} ? 1 : 0) => 1) } @$run;
+    my $n = @$run;
+    my $g = keys %group;
+    return ($base, 'no machines running on the host') unless $n;
+    my $total = $base + $g * $per;
+    my $note = sprintf('%d machine%s in %d stop group%s', $n, $n == 1 ? '' : 's', $g, $g == 1 ? '' : 's');
+    return ($max, "$note; capped at power_off_wait_max_seconds") if $total > $max;
+    return ($total, $note);
+}
+
 sub _force_off ($self) {
     my $r = $self->{bmc}->run('force-off', $self->{host});
     return 0 if $r->{missing};
@@ -148,8 +200,9 @@ sub _force_off ($self) {
 # message}. 'failed' means the node was not (confirmed) powered off by a clean
 # path and was not forced: the message says which step.
 sub power_off ($self, %a) {
-    my $force_after = $a{force_after} // $DEFAULT_FORCE_AFTER;
     my $host = $self->{host};
+    my ($force_after, $why) = defined $a{force_after} ? ($a{force_after}, 'given with --force-after') : $self->force_limit;
+    $self->_log('info', "power-off $host: waits up to $force_after s before forcing: $why");
     $self->_log('info', "power-off $host: storage down");
     my $ok = eval { $self->{storage}->run('down'); 1 };
     unless ($ok) {
@@ -891,7 +944,10 @@ HPS::Node - IPS-side node power control (power-off) and host VLAN addresses (net
 C<power_off>: C<HPS::Storage> C<down> (a failure stops here; the node is left
 alone); ctrl-exec script C<node-poweroff>; then poll C<hps-bmc status HOST
 --json> every C<HPS_NODE_POLL> (5) seconds until it reports C<off>. After
-C<force_after> seconds (default 120) C<hps-bmc force-off HOST> is sent and
+C<force_after> seconds (default: C<power_off_wait_seconds> (120) plus
+C<power_off_guest_stop_seconds> (120) for each group of machines running on the
+host, at most C<power_off_wait_max_seconds> (1800); see C<force_limit>, and the
+first log line states the limit and why) C<hps-bmc force-off HOST> is sent and
 logged as a fault; the BMC is then polled for up to C<bmc_power_settle_seconds>
 (default 60) and the true final state is reported: forced, with the seconds the
 BMC took to read off (exit 6), or C<not-done> when it still reads on (exit 8,

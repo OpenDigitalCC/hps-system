@@ -9,8 +9,12 @@
 # and before they are stopped. Order, each step bounded by a timeout and logged
 # when it is hit:
 #   1. running guests    vm-stop <vm> --timeout N --force   (clean ACPI first),
-#                        one after the other in stop order: priority 5 first,
-#                        1 last, consumers of storage before its providers
+#                        group by group in stop order: priority 5 first, 1 last,
+#                        consumers of storage before its providers; the guests
+#                        of one group (same priority, same storage role) are
+#                        stopped at the same time, so a group takes as long as
+#                        its slowest guest (at most the guest timeout plus the
+#                        step timeout, 120 s), not the sum
 #   2. md mirrors        mirror-stop <name>                 (each sidecar)
 #   3. iSCSI targets     iscsi-unexport <iqn>               (each target)
 #   4. iSCSI sessions    iscsiadm -m node --logoutall=all
@@ -67,15 +71,17 @@ bounded() {
   return "$rc"
 }
 
-# order_guests <vm>...: the guests in stop order, one per line. vm-start records
-# "<priority> <provides storage 0|1>" per guest in $HPS_GUEST_ORDER_DIR/<vm>
-# (the workload VM's priority, 1-5; a guest without a record counts as 3, a
-# consumer). Priority 5 stops first and 1 last (docs/WORKLOADS.md); within one
-# priority the storage consumers (VMs with md mirrors over iSCSI legs, nested
-# TCH nodes) stop before the providers (nested SCH nodes, exporters), so no
-# consumer loses its legs while it still runs (incident 2026-11-12). Ties keep
-# virsh's order.
-order_guests() {
+# guest_groups <vm>...: the guests in stop order, one per line as "<group> <vm>".
+# vm-start records "<priority> <provides storage 0|1>" per guest in
+# $HPS_GUEST_ORDER_DIR/<vm> (the workload VM's priority, 1-5; a guest without a
+# record counts as 3, a consumer). Priority 5 stops first and 1 last
+# (docs/WORKLOADS.md); within one priority the storage consumers (VMs with md
+# mirrors over iSCSI legs, nested TCH nodes) stop before the providers (nested
+# SCH nodes, exporters), so no consumer loses its legs while it still runs
+# (incident 2026-11-12). The group is the rank of that order, (5 - priority) * 2
+# + provides: guests of one group do not depend on each other and stop at the
+# same time (stop_group). Inside a group virsh's order is kept.
+guest_groups() {
   local vm prio prov i=0
   for vm in "$@"; do
     prio=3
@@ -87,13 +93,41 @@ order_guests() {
     [[ "$prov" == 1 ]] || prov=0
     printf '%d %d %s\n' "$(( (5 - prio) * 2 + prov ))" "$i" "$vm"
     i=$((i + 1))
-  done | sort -n -k1,1 -k2,2 | cut -d' ' -f3
+  done | sort -n -k1,1 -k2,2 | cut -d' ' -f1,3
 }
 
-# stop_guests: every running libvirt guest in stop order (order_guests), clean
-# stop then forced after the timeout.
+# stop_group <group> <vm>...: one group of guests, stopped at the same time. Every
+# vm-stop is started (clean stop, forced after the timeout, the whole bounded by
+# the budget) before the first is waited for, then each is waited for in turn and
+# every one that failed is a fault of its own: a failed or slow stop does not hide
+# another's and does not end the sequence. The caller does not go on to the next
+# group until every member is done, so the groups stay strictly in order. The
+# bound of a group is the bound of one guest (the budget), not the sum.
+stop_group() {
+  local group=$1 budget=$2 vm i rc role=consumers
+  local -a vms pids
+  shift 2
+  vms=("$@")
+  pids=()
+  [[ $((group % 2)) -eq 0 ]] || role=providers
+  log "stopping ${#vms[@]} guest(s) together (priority $((5 - group / 2)), storage $role): ${vms[*]}"
+  for vm in "${vms[@]}"; do
+    log "stopping guest $vm"
+    bounded "$budget" "$HPS_SCRIPTS_DIR/vm-stop" "$vm" --timeout "$HPS_SHUTDOWN_GUEST_TIMEOUT" --force &
+    pids+=("$!")
+  done
+  for i in "${!vms[@]}"; do
+    rc=0
+    wait "${pids[$i]}" || rc=$?
+    [[ "$rc" -eq 0 ]] || fault "guest ${vms[$i]} did not stop (exit $rc)"
+  done
+}
+
+# stop_guests: every running libvirt guest, group by group in stop order
+# (guest_groups), each group at the same time (stop_group).
 stop_guests() {
-  local vms vm budget
+  local vms lines budget key vm cur=""
+  local -a group=()
   if ! command -v virsh > /dev/null 2>&1; then
     log "no virsh on this node: no guests to stop"
     return 0
@@ -104,13 +138,20 @@ stop_guests() {
   fi
   budget=$((HPS_SHUTDOWN_GUEST_TIMEOUT + HPS_SHUTDOWN_STEP_TIMEOUT))
   # shellcheck disable=SC2086  # $vms is virsh's list of names, one per line
-  vms=$(order_guests $vms)
-  [[ -z "$vms" ]] || log "guest stop order: $(printf '%s ' $vms)"
-  for vm in $vms; do
-    log "stopping guest $vm"
-    bounded "$budget" "$HPS_SCRIPTS_DIR/vm-stop" "$vm" --timeout "$HPS_SHUTDOWN_GUEST_TIMEOUT" --force \
-      || fault "guest $vm did not stop"
-  done
+  lines=$(guest_groups $vms)
+  [[ -z "$lines" ]] || log "guest stop order: $(cut -d' ' -f2 <<< "$lines" | tr '\n' ' ')"
+  while read -r key vm; do
+    [[ -n "$vm" ]] || continue
+    if [[ -n "$cur" && "$key" != "$cur" ]]; then
+      stop_group "$cur" "$budget" "${group[@]}"
+      group=()
+    fi
+    cur=$key
+    group+=("$vm")
+  done <<< "$lines"
+  if [[ "${#group[@]}" -gt 0 ]]; then
+    stop_group "$cur" "$budget" "${group[@]}"
+  fi
 }
 
 # stop_mirrors: every mirror HPS assembled (one sidecar each).

@@ -225,7 +225,9 @@ variables to pass (a test and lab aid).
 
 Host: `bmc_driver`, `bmc_driver_source`, `bmc_addr`, `bmc_options`,
 `bmc_evidence`, `bmc_last`, `bmc_off_at`. Cluster: `power_devices`,
-`bmc_power_settle_seconds`. See
+`bmc_power_settle_seconds`, and for the wait before `hps-node power-off` forces a power
+off `power_off_wait_seconds`, `power_off_guest_stop_seconds`,
+`power_off_wait_max_seconds` (`docs/WORKLOADS.md` "Stop order on a node"). See
 `docs/REGISTRY-KEYS.md`.
 
 ## Adding a driver

@@ -1640,12 +1640,31 @@ time.
 A compute host stops its guests when it powers off or reboots, however that
 was asked for (`hps-node <host> power-off` / `node-poweroff`, `systemctl
 reboot`, the power button): `hps-shutdown-storage.service` runs
-`hps-shutdown-storage`, which stops the guests one after the other before
+`hps-shutdown-storage`, which stops the guests group by group before
 the mirrors, the iSCSI exports and sessions, and the pools. The order:
 
 1. priority 5 first, 1 last (the reverse of `start`);
 2. at one priority, the storage consumers before the storage providers;
 3. otherwise the order `virsh list` gives.
+
+Guests of the same priority and the same storage role form a group. The members of a
+group are stopped at the same time (every `vm-stop` is started, then all are waited
+for) and the next group starts only when every member of the group before has stopped, so
+the order above holds between groups and a group takes as long as its slowest guest, not
+the sum (a clean stop for up to 60 s, then forced; 120 s at most per guest). A stop that
+fails is reported as a fault of its own (`FAULT: guest <vm> did not stop`) and neither hides
+another's nor ends the sequence. The mirrors, targets, sessions and pools follow only when
+every guest has stopped. This reaches a host with a new node image (it is node code);
+until then a host stops its guests one after the other.
+
+`hps-node power-off` waits for the host to read off before it forces the power off. That
+wait follows the machines: `power_off_wait_seconds` (120) plus `power_off_guest_stop_seconds`
+(120) per group of the machines the workload records say are running on the host, at most
+`power_off_wait_max_seconds` (1800). A base host with two storage hosts (priority 1,
+providers) and three compute hosts (priority 3, one of them 2) has five machines in three
+groups: 120 + 3 x 120 = 480 s. The boot server side takes effect at once; it needs no
+new node image. The node's own unit limit (`TimeoutStopSec`) is 1800 s, room for 10 groups
+of 120 s and 600 s for the storage steps.
 
 A storage provider is a VM that serves storage to other guests: a `boot:
 network` VM with disks (a nested SCH, or a nested IPS). Everything else

@@ -12,6 +12,26 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## Power-off waits for the machines the host carries (2026-12-02)
+
+- **Fixed** `hps-node power-off base-001` forced the power off through the BMC 120 s after asking the host to halt. The host is a base
+  with five machines (240 GiB of guest memory); the node stopped them one after the other (up to 60 s of clean stop each, 120 s at most),
+  so the force cut their clean shutdown short, and the shutdown unit's own limit (300 s) would have done the same on a host with more than
+  about five machines. This is boot server side and takes effect with this release: without `--force-after` the wait is now
+  `power_off_wait_seconds` (new cluster key, default 120) plus `power_off_guest_stop_seconds` (new, default 120) for each group of
+  machines running on the host (the same priority and storage role; the workload records say which, the node is not asked), at most
+  `power_off_wait_max_seconds` (new, default 1800). A host with no machine still waits 120 s. `base-001` (two storage hosts, three
+  compute hosts, three groups) waits 480 s. `--force-after N` is used as given. The first line of the output states the limit and why:
+  "waits up to 480 s before forcing: 5 machines in 3 stop groups". When the records cannot be read the wait is the maximum.
+- **Changed** node side, **reaches a host only with a new node image** (it is `hps-shutdown-storage` and the unit that runs it): the guests
+  of one priority and storage role are stopped at the same time (every `vm-stop` is started, then all are waited for) and the groups one
+  after the other as before (every consumer before any provider, priority 5 before 4 and so on); the mirrors, targets, sessions and pools
+  follow only when every guest has stopped. A stop that fails is a fault of its own and does not hide another's or end the sequence. A
+  group takes as long as its slowest guest (120 s at most), not the sum. `TimeoutStopSec` of the unit is 1800 s (was 300), room for 10
+  groups of 120 s and 600 s for the storage steps. Until a host has the new image it stops its guests one after the other and its unit
+  still gives up at 300 s: the boot server's longer wait helps the machines that stop in time, it does not make an old image stop five
+  machines faster.
+
 ## A forced power-off is read until it settles; `on` waits for it (2026-12-02)
 
 - **Fixed** `hps-node power-off base-001` forced the power off after 120 s, read the BMC once, immediately (it still said on; an iLO 4 takes
