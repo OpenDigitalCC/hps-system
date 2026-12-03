@@ -91,13 +91,13 @@ is(slurp($path), $text2, 'replace: the new definition');
 is(sprintf('%04o', (stat $path)[2] & 07777), '0640', 'replace: the file keeps its mode');
 
 $f->{reg}->cluster_set('lab', 'workload_t0', { state => 'created', vms => {} });
-refused_like(sub { $wl->define('t0', $text, replace => 1) }, qr/exists \(state created\); destroy it/,
-    '--replace while the workload exists');
-refused_like(sub { $wl->define('t0', $text, replace => 1, dry_run => 1) }, qr/exists/,
+refused_like(sub { $wl->define('t0', $text, replace => 1) }, qr/is not changed: .*REFUSED .*no entry for this machine/s,
+    '--replace while the workload exists is an edit: a record that holds no machine is refused with the field');
+refused_like(sub { $wl->define('t0', $text, replace => 1, dry_run => 1) }, qr/is not changed/,
     '--replace while the workload exists, dry run too');
 is(slurp($path), $text2, 'refused replace: the file is unchanged');
 $f->{reg}->cluster_set('lab', 'workload_t0', { state => 'creating', vms => {} });
-refused_like(sub { $wl->define('t0', $text, replace => 1) }, qr/state creating/, '--replace while creating');
+refused_like(sub { $wl->define('t0', $text, replace => 1) }, qr/cannot be edited now: the create is not finished/, '--replace while creating');
 $f->{reg}->cluster_unset('lab', 'workload_t0');
 $f->{reg}->cluster_set('lab', 'workload_t0_destroyed', { at => 'x', by => 'y' });
 ok($wl->define('t0', $text, replace => 1)->{written}, '--replace after destroy: allowed');

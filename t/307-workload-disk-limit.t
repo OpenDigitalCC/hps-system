@@ -155,7 +155,7 @@ sub set_disk { my ($wl, %a) = @_; return HPS::Workload::Net::set_net($wl, 't0', 
           '--net', 'br-mgmt', '--mac', $DB_MACS[0], '--net', 'br-db', '--mac', $DB_MACS[1],
           '--image', '/lab/enc/images/debian-13-generic-amd64.qcow2', '--replace' ],
         [ 'vm-start', 't0-db', '--priority', 1 ] ], 'status, the re-define in place with the limits and the recorded MACs, start') or diag explain calls($f);
-    ok((grep { /VM t0-db is defined with disk limits \Q$DEV\E none, the definition says \Q$DEV\E iops=2000,mbps=50; re-defining it in place/ } @{ $f->{log} }), 'logged');
+    ok((grep { /VM t0-db is defined with disk limits \Q$DEV\E none.*, the definition says \Q$DEV\E iops=2000,mbps=50.*; re-defining it in place/ } @{ $f->{log} }), 'logged') or diag explain $f->{log};
     like(db_define($f), qr/--disk \Q$DEV\E --disk-iops 2000 --disk-mbps 50 /, 'the record holds what it was defined with');
     is_deeply(rec($f)->{vms}{'t0-db'}{macs}, \@DB_MACS, 'the MACs are unchanged');
     $f->{ce}{calls} = [];
@@ -214,7 +214,7 @@ sub set_disk { my ($wl, %a) = @_; return HPS::Workload::Net::set_net($wl, 't0', 
     set_disk($wl, disk_mbps => '50');
     my $r = $wl->run('start', 't0', vm => 't0-db', dry_run => 1);
     is_deeply([ map { $_->{script} } @{ $r->{plan} } ], [ 'mirror-assemble', 'vm-status', 'vm-define', 'vm-define', 'vm-start' ], 'dry run: the lost-guest define and the in-place define');
-    like($r->{plan}[3]{only}, qr/only if t0-db is defined and shut off and its disk limits \(\Q$DEV\E mbps=50\) differ from the ones it was defined with \(\Q$DEV\E none\)/, 'dry run says when');
+    like($r->{plan}[3]{only}, qr/only if t0-db is defined and shut off and its disk limits and machine settings \(\Q$DEV\E mbps=50 \| [^)]*\) differ from the ones it was defined with \(\Q$DEV\E none \| [^)]*\)/, 'dry run says when');
     is(scalar($f->{ce}->calls), 0, 'dry run sends nothing');
 }
 
@@ -226,9 +226,10 @@ sub set_disk { my ($wl, %a) = @_; return HPS::Workload::Net::set_net($wl, 't0', 
     $d->{vms}[1]{memory_mib} = 8192;
     StorageFixture::write_def($f, $d);
     $f->{ce}{rc}{'vm-status'} = 4;
-    my $e = err_of(sub { $wl->run('start', 't0', vm => 't0-db') });
-    is($e && $e->kind, 'refused', 'a memory edit is still refused');
-    like($e->message, qr/vm-define arguments differ from the ones create used/, '... for the memory, not for the limit');
+    my $r = $wl->run('start', 't0', vm => 't0-db');
+    ok($r->{ok}, 'a memory edit is a NEXT START field: the lost guest is defined as the definition now says');
+    my ($def) = grep { $_->{script} eq 'vm-define' } $f->{ce}->calls;
+    is_deeply([ @{ $def->{args} }[ 1, 2 ] ], [ '--memory', 8192 ], '... with the new memory');
 }
 
 #--- the CLI

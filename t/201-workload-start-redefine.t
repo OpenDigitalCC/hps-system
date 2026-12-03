@@ -99,12 +99,10 @@ sub created {
     $d->{vms}[1]{memory_mib} = 8192;
     StorageFixture::write_def($f, $d);
     $f->{ce}{rc}{'vm-status'} = 4;
-    my $e = err_of(sub { $wl->run('start', 't0', vm => 't0-db') });
-    is($e && $e->kind, 'refused', 'edited definition, VM missing: refused');
-    like($e->message, qr/VM t0-db is not defined on its compute host and cannot be re-defined: its vm-define arguments differ from the ones create used.*--memory 4096.*--memory 8192/,
-        'says why, with both argument lists');
-    like($e->message, qr/Put back the definition it was created with, or destroy and create the workload/, 'says what to do');
-    ok(!grep({ $_->{script} =~ /vm-define|vm-start/ } $f->{ce}->calls), 'nothing defined or started');
+    # memory is a field an edit changes (NEXT START): the definition is the current description, so the lost guest is defined as it now says
+    ok($wl->run('start', 't0', vm => 't0-db')->{ok}, 'edited memory, VM missing: defined as the definition now says, and started');
+    my ($def) = grep { $_->{script} eq 'vm-define' } $f->{ce}->calls;
+    is_deeply([ @{ $def->{args} }[ 1, 2 ] ], [ '--memory', 8192 ], 'with the new memory');
     $f->{ce}{calls} = [];
     delete $f->{ce}{rc}{'vm-status'};
     ok($wl->run('start', 't0', vm => 't0-db')->{ok}, 'edited definition, VM defined: started as before');
@@ -143,7 +141,8 @@ sub created {
     $d->{vms}[1]{vcpus} = 8;
     StorageFixture::write_def($f, $d);
     $r = $wl->run('start', 't0', vm => 't0-db', dry_run => 1);
-    like($r->{plan}[2]{only}, qr/refused then: its vm-define arguments differ/, 'dry run: an impossible re-define says so');
+    unlike($r->{plan}[2]{only}, qr/refused then/, 'dry run: a vcpus edit is a NEXT START field, the re-define is not refused');
+    like($r->{plan}[2]{only}, qr/only if vm-status reports t0-db not defined/, 'dry run: and it still says when it runs');
 }
 
 #--- the CLI shows it in --dry-run
