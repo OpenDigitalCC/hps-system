@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+#
+# leg-rescan - make the initiator see the new size of a mirror leg.
+#
+# ctrl-exec allowlisted node script (compute host). Who may run it is ctrl-exec's
+# decision (the agent's script allowlist and the dispatcher's auth hook; docs/adr/0007).
+#
+# Usage: leg-rescan <leg-spec> [--size <N>[MGT]]
+#        leg-rescan --probe
+#   <leg-spec>  local:<pool>/enc/vm/<name> | iscsi:<portal-ip>:<iqn>  (see leg-resolve)
+#   --size      the size the leg was grown to: exit 3 while the device reads smaller
+#   --probe     prints "PROBE leg-rescan 1" and exits 0 (the IPS asks a node whether it has
+#               the script before it changes anything)
+#
+# After the storage host grew the zvol of an iSCSI leg (storage-zvol-grow, and iscsi-lun-size
+# said the LUN presents it), the session of the leg is rescanned:
+#   iscsiadm -m node -T <iqn> -p <ip> --rescan   (a failure is logged, not fatal)
+#   echo 1 > /sys/block/<sdX>/device/rescan      (the SCSI device re-reads its capacity)
+# until the device (/dev/disk/by-path/ip-<ip>:3260-iscsi-<iqn>-lun-0) reads the wanted size, for
+# at most HPS_RESCAN_WAIT seconds (default 10), the rescan repeated each second. The leg is
+# never logged in or out here (leg-resolve logs in; a leg with no session is refused (3):
+# a stopped machine's legs are logged in by mirror-assemble first). A local: leg needs no
+# rescan: its zvol device follows the volume at once; the size is read and checked the same.
+#
+# Last line: LEG-RESCAN <spec> dev=<device> bytes=<n> was=<n>
+# Test hooks: HPS_DEV (default /dev), HPS_SYS (default /sys), HPS_RESCAN_WAIT.
+# Exit: 0 done, 2 usage, 3 refused (no session, size not reached), 1 a command failed.
+
+set -euo pipefail
+
+SPEC=""
+SIZE=""
+WANT=0
+DEV=""
+
+: "${HPS_DEV:=/dev}"
+: "${HPS_SYS:=/sys}"
+: "${HPS_RESCAN_WAIT:=10}"
+
+log() {
+  printf '[leg-rescan] %s\n' "$*" >&2
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: leg-rescan <leg-spec> [--size <N>[MGT]]
+       leg-rescan --probe
+Exit: 0 ok, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+parse_args() {
+  local num unit sh
+  if [[ $# -eq 1 && "$1" == --probe ]]; then
+    printf 'PROBE leg-rescan 1\n'
+    exit 0
+  fi
+  case $# in
+    1) ;;
+    3) [[ "$2" == --size ]] || { usage; exit 2; } ;;
+    *) usage; exit 2 ;;
+  esac
+  SPEC=$1
+  case "$SPEC" in
+    -*) usage; exit 2 ;;
+    local:* | iscsi:*) ;;
+    *) refuse "leg spec '$SPEC' is neither local:... nor iscsi:..." ;;
+  esac
+  if [[ $# -eq 3 ]]; then
+    SIZE=$3
+    [[ "$SIZE" =~ ^[1-9][0-9]*[MGT]$ ]] || { log "size '$SIZE' is not like 3G (M, G or T)"; usage; exit 2; }
+    num=${SIZE%?}
+    unit=${SIZE: -1}
+    case "$unit" in
+      M) sh=20 ;;
+      G) sh=30 ;;
+      T) sh=40 ;;
+    esac
+    ((${#num} <= 9)) || { log "size '$SIZE' is out of range"; usage; exit 2; }
+    WANT=$((10#$num << sh))
+  fi
+}
+
+# device_path: DEV from the spec, without logging anything in.
+device_path() {
+  local rest ip iqn
+  case "$SPEC" in
+    local:*)
+      rest=${SPEC#local:}
+      [[ "$rest" =~ ^[a-z][a-z0-9_.-]*/enc/vm/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "local leg '$rest' does not match <pool>/enc/vm/<name>"
+      DEV="$HPS_DEV/zvol/$rest"
+      [[ -e "$DEV" ]] || refuse "zvol device $DEV does not exist"
+      ;;
+    iscsi:*)
+      rest=${SPEC#iscsi:}
+      ip=${rest%%:*}
+      iqn=${rest#*:}
+      [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || refuse "portal '$ip' is not an IPv4 address"
+      if [[ "$rest" == "$ip" || ! "$iqn" =~ ^iqn\.[0-9]{4}-[0-9]{2}\.[a-z0-9.-]+(:[A-Za-z0-9._:-]+)?$ ]]; then
+        refuse "iqn '$iqn' is not an iSCSI qualified name"
+      fi
+      DEV="$HPS_DEV/disk/by-path/ip-$ip:3260-iscsi-$iqn-lun-0"
+      [[ -e "$DEV" ]] || refuse "no session for $iqn on this node ($DEV is absent): the leg is logged in first (mirror-assemble)"
+      ;;
+  esac
+}
+
+dev_bytes() {
+  local b
+  b=$(blockdev --getsize64 "$DEV" 2> /dev/null) || b=""
+  [[ "$b" =~ ^[0-9]+$ ]] || { log "cannot read the size of $DEV"; exit 1; }
+  printf '%s\n' "$b"
+}
+
+# rescan_once: ask the session and the SCSI device to re-read the capacity.
+rescan_once() {
+  local real name rf ip iqn rest
+  rest=${SPEC#iscsi:}
+  ip=${rest%%:*}
+  iqn=${rest#*:}
+  printf '+ iscsiadm -m node -T %s -p %s --rescan\n' "$iqn" "$ip" >&2
+  iscsiadm -m node -T "$iqn" -p "$ip" --rescan >&2 || log "iscsiadm --rescan of $iqn exited $? (the device rescan below still runs)"
+  real=$(readlink -f -- "$DEV" 2> /dev/null || true)
+  name=${real##*/}
+  rf="$HPS_SYS/block/$name/device/rescan"
+  if [[ -n "$name" && -w "$rf" ]]; then
+    printf '+ echo 1 > %s\n' "$rf" >&2
+    printf '1\n' > "$rf" || log "could not write $rf"
+  else
+    log "WARNING: no writable $rf: only the iscsiadm rescan was asked for"
+  fi
+}
+
+main() {
+  local was now waited=0
+  parse_args "$@"
+  device_path
+  was=$(dev_bytes)
+  now=$was
+  if [[ "$SPEC" == iscsi:* ]]; then
+    while :; do
+      rescan_once
+      now=$(dev_bytes)
+      if ((WANT == 0 || now >= WANT)); then break; fi
+      if ((waited >= HPS_RESCAN_WAIT)); then break; fi
+      sleep 1
+      waited=$((waited + 1))
+    done
+  fi
+  if ((WANT > 0 && now < WANT)); then
+    refuse "$DEV reads $now bytes after the rescan, wanted at least $WANT ($SIZE): the storage host's LUN does not present the new size yet (iscsi-lun-size on that host says what it presents)"
+  fi
+  log "$SPEC: $DEV reads $now bytes (was $was)"
+  printf 'LEG-RESCAN %s dev=%s bytes=%s was=%s\n' "$SPEC" "$DEV" "$now" "$was"
+}
+
+main "$@"

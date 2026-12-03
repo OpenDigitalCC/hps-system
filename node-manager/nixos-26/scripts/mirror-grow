@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+#
+# mirror-grow - grow the md RAID1 of a VM disk to the size its two legs now have.
+#
+# ctrl-exec allowlisted node script (compute host). Who may run it is ctrl-exec's
+# decision (the agent's script allowlist and the dispatcher's auth hook; docs/adr/0007).
+#
+# Usage: mirror-grow <name> --leg <spec> --leg <spec> [--size <N>[MGT]] [--check]
+#        mirror-grow --probe
+#   <name>   the mirror, <vm>-<disk>; the array is /dev/md/<name>
+#   <spec>   local:<pool>/enc/vm/<name> | iscsi:<portal-ip>:<iqn>  (see leg-resolve)
+#   --size   the size the legs were grown to (a whole disk size like 3G): the run is
+#            refused (3) while either leg is smaller, so one leg grown and the other
+#            not is a legal resting state in which md keeps the smaller size
+#   --check  read-only: the refusals of a grow, with nothing changed. With --size the grow is
+#            intended while the array is not yet at that size (less 128 MiB of md metadata), so a
+#            degraded or resyncing mirror is refused before the legs are grown, not only once
+#            they are
+#   --probe  prints "PROBE mirror-grow 1" and exits 0 (the IPS asks a node whether it
+#            has the script before it changes anything)
+#
+# The array must be assembled (mirror-assemble), whole and not resyncing:
+#   - not assembled                                  -> refused (3)
+#   - a leg is not an active member, or the array is degraded (a lost leg, a leg
+#     rejoining)                                     -> refused (3): the mirror must be
+#     whole first (mirror-rejoin); growing a mirror that is one leg short would leave the
+#     returning leg to be rebuilt over a size it never had
+#   - a resync is running and the legs are bigger    -> refused (3): the kernel refuses a
+#     size change while a sync thread runs (md update_size: EBUSY); the resync of an
+#     earlier grow is normal, wait for it
+# Then, when the smaller leg offers more than the array uses (mdadm --examine "Avail Dev
+# Size" of each leg against mdadm --detail "Used Dev Size", more than 1 MiB apart):
+#   mdadm --grow /dev/md/<name> --size=max
+# The metadata is 1.2 with an internal write-intent bitmap (mirror-create). The kernel
+# resizes that bitmap with the array (raid1_resize calls md_bitmap_resize; the chunk grows
+# when the reserved bitmap space is too small), so the bitmap is left in place and the
+# mirror keeps its intent log at every moment: it is never removed and added again. The new
+# region is resynced by md in the background (the array is "resyncing", both legs stay
+# active members, no leg fails): mirror-status says resyncing, mdadm logs a rebuild, and
+# hps-md-event opens no issue (it opens one for Fail, FailSpare and DegradedArray only).
+# An array already at the legs' size is left alone (exit 0, grown=no) even while the
+# resync of an earlier grow runs, so the verb can be run again after any step.
+#
+# Last line: MIRROR-GROW <name> used_kib=<n> was_kib=<n> grown=<yes|no> resync=<yes|no>
+#            (--check: MIRROR-GROW-CHECK <name> used_kib=<n> avail_kib=<n> need=<yes|no> intend=<yes|no>)
+# Test hooks: HPS_DEV (default /dev), HPS_SYS (default /sys), HPS_LEG_RESOLVE.
+# Exit: 0 done (or already), 2 usage, 3 refused, 1 a command failed.
+
+set -euo pipefail
+
+NAME=""
+LEGS=()
+SIZE=""
+SIZE_BYTES=0
+CHECK=0
+DEVS=()
+
+# One MiB in KiB: the most the array may lag the legs' room and still count as grown
+# (md rounds the component size down).
+TOLERANCE_KIB=1024
+# What md may keep of a leg for its own metadata and bitmap (data offset, reserved bitmap space): the array counts as at an
+# asked size when it is within this of it.
+SLACK_KIB=131072
+
+log() {
+  printf '[mirror-grow] %s\n' "$*" >&2
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: mirror-grow <name> --leg <spec> --leg <spec> [--size <N>[MGT]] [--check]
+       mirror-grow --probe
+Exit: 0 ok, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+: "${HPS_DEV:=/dev}"
+: "${HPS_SYS:=/sys}"
+: "${HPS_LEG_RESOLVE:=$(dirname "$0")/leg-resolve}"
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+check_spec() {
+  case "$1" in
+    local:* | iscsi:*) ;;
+    *) refuse "leg spec '$1' is neither local:... nor iscsi:..." ;;
+  esac
+}
+
+parse_args() {
+  local arg num unit sh
+  if [[ $# -eq 1 && "$1" == --probe ]]; then
+    printf 'PROBE mirror-grow 1\n'
+    exit 0
+  fi
+  while [[ $# -gt 0 ]]; do
+    arg=$1
+    case "$arg" in
+      --leg | --size)
+        [[ $# -ge 2 ]] || { log "$arg needs a value"; usage; exit 2; }
+        case "$arg" in
+          --leg) LEGS+=("$2") ;;
+          --size) SIZE=$2 ;;
+        esac
+        shift 2
+        ;;
+      --check)
+        CHECK=1
+        shift
+        ;;
+      -*) log "unknown option: $arg"; usage; exit 2 ;;
+      *)
+        if [[ -n "$NAME" ]]; then
+          log "only one mirror name is accepted"
+          usage
+          exit 2
+        fi
+        NAME=$arg
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$NAME" && ${#LEGS[@]} -eq 2 ]] || { usage; exit 2; }
+  if [[ ! "$NAME" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]]; then
+    refuse "mirror name '$NAME' does not match ^[A-Za-z][A-Za-z0-9_-]*\$"
+  fi
+  check_spec "${LEGS[0]}"
+  check_spec "${LEGS[1]}"
+  if [[ "${LEGS[0]}" == "${LEGS[1]}" ]]; then
+    refuse "the two legs are the same"
+  fi
+  if [[ -n "$SIZE" ]]; then
+    [[ "$SIZE" =~ ^[1-9][0-9]*[MGT]$ ]] || { log "size '$SIZE' is not like 3G (M, G or T)"; usage; exit 2; }
+    num=${SIZE%?}
+    unit=${SIZE: -1}
+    case "$unit" in
+      M) sh=20 ;;
+      G) sh=30 ;;
+      T) sh=40 ;;
+    esac
+    ((${#num} <= 9)) || { log "size '$SIZE' is out of range"; usage; exit 2; }
+    SIZE_BYTES=$((10#$num << sh))
+  fi
+}
+
+# num_after <text> <label>: the first number after "<label> :" (mdadm --detail / --examine).
+num_after() {
+  sed -n -E "/^[[:space:]]*$2[[:space:]]*:[[:space:]]*([0-9]+).*/{s//\\1/;p;q}" <<< "$1"
+}
+
+# leg_bytes <device>: the size of the device in bytes.
+leg_bytes() {
+  local b
+  b=$(blockdev --getsize64 "$1" 2> /dev/null) || b=""
+  [[ "$b" =~ ^[0-9]+$ ]] || { log "cannot read the size of $1"; exit 1; }
+  printf '%s\n' "$b"
+}
+
+# md_sysdir: /sys/block/<mdX>/md of the assembled array, empty when it has none.
+md_sysdir() {
+  local real
+  real=$(readlink -f -- "$HPS_DEV/md/$NAME" 2> /dev/null || true)
+  [[ -n "$real" && -d "$HPS_SYS/block/${real##*/}/md" ]] && printf '%s\n' "$HPS_SYS/block/${real##*/}/md"
+  return 0
+}
+
+# resyncing <detail>: 0 when a sync thread runs (the detail says so, or sysfs sync_action is not idle).
+resyncing() {
+  local detail=$1 state sd act
+  state=$(sed -n -E '/^[[:space:]]*State[[:space:]]*:/{s/^[^:]*:[[:space:]]*//;p;q}' <<< "$detail")
+  if [[ "$state" == *resync* || "$state" == *recover* || "$state" == *reshape* ]]; then
+    return 0
+  fi
+  if grep -qE '^[[:space:]]*(Rebuild|Resync|Reshape) Status' <<< "$detail"; then
+    return 0
+  fi
+  sd=$(md_sysdir)
+  if [[ -n "$sd" && -r "$sd/sync_action" ]]; then
+    act=$(< "$sd/sync_action")
+    [[ "$act" == idle ]] || return 0
+  fi
+  return 1
+}
+
+# member_ok <detail> <device>: the device is an active, in-sync member of the array.
+member_ok() {
+  local detail=$1 real line
+  real=$(readlink -f -- "$2" 2> /dev/null || printf '%s' "$2")
+  line=$(awk -v d="$real" -v e="$2" '$NF == d || $NF == e { print; exit }' <<< "$detail")
+  [[ -n "$line" && "$line" == *"active sync"* && "$line" != *faulty* && "$line" != *rebuilding* ]]
+}
+
+main() {
+  local detail used_kib min_avail=0 i ex a b was_kib now_kib need=0 intend=0 rs=no state
+  parse_args "$@"
+  if ! detail=$(mdadm --detail "/dev/md/$NAME" 2> /dev/null); then
+    refuse "/dev/md/$NAME is not assembled on this node: the array is grown while it is assembled (a running machine, or the verb assembles it for a stopped one)"
+  fi
+  for i in 0 1; do
+    DEVS[i]=$(run "$HPS_LEG_RESOLVE" "${LEGS[$i]}") || refuse "leg ${LEGS[$i]} cannot be resolved on this node"
+  done
+  used_kib=$(num_after "$detail" 'Used Dev Size')
+  [[ "$used_kib" =~ ^[0-9]+$ ]] || { log "no Used Dev Size in mdadm --detail of $NAME"; exit 1; }
+  for i in 0 1; do
+    printf '+ mdadm --examine %s\n' "${DEVS[$i]}" >&2
+    ex=$(mdadm --examine "${DEVS[$i]}" 2> /dev/null) || refuse "no md superblock on ${LEGS[$i]} (${DEVS[$i]})"
+    a=$(num_after "$ex" 'Avail Dev Size')
+    [[ "$a" =~ ^[0-9]+$ ]] || { log "no Avail Dev Size in mdadm --examine of ${DEVS[$i]}"; exit 1; }
+    a=$((a / 2))
+    if ((min_avail == 0 || a < min_avail)); then min_avail=$a; fi
+  done
+  if ((min_avail - used_kib > TOLERANCE_KIB)); then need=1; fi
+  if ((SIZE_BYTES > 0)); then
+    # intended: the array is not at the asked size yet (md keeps up to SLACK_KIB of the legs for its own metadata)
+    if ((used_kib + SLACK_KIB < SIZE_BYTES / 1024)); then intend=1; fi
+  else
+    intend=$need
+  fi
+  if resyncing "$detail"; then rs=yes; fi
+  if ((CHECK == 0 && SIZE_BYTES > 0)); then
+    for i in 0 1; do
+      b=$(leg_bytes "${DEVS[$i]}")
+      ((b >= SIZE_BYTES)) || refuse "leg ${LEGS[$i]} is $b bytes, the grow is to $SIZE ($SIZE_BYTES bytes): the leg has not grown yet (the array keeps the smaller size until both have)"
+    done
+  fi
+  if ((need == 0 && intend == 0)); then
+    log "$NAME uses ${used_kib} KiB of the legs' ${min_avail} KiB: nothing to grow"
+    if ((CHECK == 1)); then
+      printf 'MIRROR-GROW-CHECK %s used_kib=%s avail_kib=%s need=no intend=no\n' "$NAME" "$used_kib" "$min_avail"
+    else
+      printf 'MIRROR-GROW %s used_kib=%s was_kib=%s grown=no resync=%s\n' "$NAME" "$used_kib" "$used_kib" "$rs"
+    fi
+    return 0
+  fi
+  if ((need == 0 && CHECK == 0)); then
+    log "$NAME uses ${used_kib} KiB, all the legs offer (${min_avail} KiB): nothing to grow"
+    printf 'MIRROR-GROW %s used_kib=%s was_kib=%s grown=no resync=%s\n' "$NAME" "$used_kib" "$used_kib" "$rs"
+    return 0
+  fi
+  # A grow is intended or needed: the mirror must be whole and quiet.
+  state=$(sed -n -E '/^[[:space:]]*State[[:space:]]*:/{s/^[^:]*:[[:space:]]*//;p;q}' <<< "$detail")
+  if [[ "$state" == *degraded* ]]; then
+    refuse "$NAME is degraded ($state): a mirror is grown only when both legs are active members; bring the missing leg back (mirror-rejoin) and run it again"
+  fi
+  for i in 0 1; do
+    member_ok "$detail" "${DEVS[$i]}" || refuse "leg ${LEGS[$i]} is not an active in-sync member of $NAME: a mirror is grown only when both legs are; bring it back (mirror-rejoin) and run it again"
+  done
+  if [[ "$rs" == yes ]]; then
+    refuse "$NAME is resyncing: the kernel refuses a size change while a resync runs (the resync of an earlier grow is normal); wait until mirror-status says clean, then run it again"
+  fi
+  if ((CHECK == 1)); then
+    printf 'MIRROR-GROW-CHECK %s used_kib=%s avail_kib=%s need=%s intend=yes\n' "$NAME" "$used_kib" "$min_avail" "$([[ $need == 1 ]] && echo yes || echo no)"
+    return 0
+  fi
+  was_kib=$used_kib
+  log "growing $NAME from $was_kib KiB to the legs' $min_avail KiB; the internal write-intent bitmap is resized by the kernel with the array"
+  run mdadm --grow "/dev/md/$NAME" --size=max || {
+    log "mdadm --grow --size=max failed: the array keeps its size ($was_kib KiB) and both legs stay in it"
+    exit 1
+  }
+  detail=$(mdadm --detail "/dev/md/$NAME" 2> /dev/null) || { log "cannot read /dev/md/$NAME after the grow"; exit 1; }
+  now_kib=$(num_after "$detail" 'Used Dev Size')
+  [[ "$now_kib" =~ ^[0-9]+$ ]] || { log "no Used Dev Size in mdadm --detail of $NAME after the grow"; exit 1; }
+  if ((now_kib <= was_kib)); then
+    log "$NAME still uses $now_kib KiB after mdadm --grow --size=max (was $was_kib)"
+    exit 1
+  fi
+  rs=no
+  if resyncing "$detail"; then rs=yes; fi
+  log "$NAME now uses $now_kib KiB (was $was_kib); resync of the new region: $rs"
+  printf 'MIRROR-GROW %s used_kib=%s was_kib=%s grown=yes resync=%s\n' "$NAME" "$now_kib" "$was_kib" "$rs"
+}
+
+main "$@"

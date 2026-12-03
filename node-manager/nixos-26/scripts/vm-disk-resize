@@ -7,10 +7,16 @@
 # Usage: vm-disk-resize <vm> <disk>
 #
 #   <vm>    ^[a-z0-9][a-z0-9-]{0,31}$
-#   <disk>  the guest's target (vda, vdb, sda, ...) or the disk's source zvol
-#           /dev/zvol/<pool>/enc/[vm/]<name>, as virsh domblklist lists it
+#   <disk>  the guest's target (vda, vdb, sda, ...) or the disk's source, as virsh
+#           domblklist lists it: the zvol /dev/zvol/<pool>/enc/[vm/]<name> of a
+#           one-copy disk, or the md array /dev/md/<mirror> of a mirrored one
 #
-# After storage-zvol-grow made the zvol bigger, this sets the guest's disk to
+# vm-disk-resize --probe prints "PROBE vm-disk-resize 2" and exits 0: version 2 takes
+# /dev/md/<mirror>; the IPS asks before it grows a mirrored disk, so a node still on
+# version 1 (which refuses an md source) is found before anything is changed.
+#
+# After storage-zvol-grow made the zvol bigger (or mirror-grow made the md array
+# bigger), this sets the guest's disk to
 # the device's new size, so a running guest sees it without a restart:
 #   blockdev --getsize64 <source>
 #   virsh blockresize <vm> <target> <bytes>B
@@ -51,13 +57,18 @@ run_q() {
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: vm-disk-resize <vm> <vda|vdb|sda|...|/dev/zvol/<pool>/enc/[vm/]<name>>
+Usage: vm-disk-resize <vm> <vda|vdb|sda|...|/dev/zvol/<pool>/enc/[vm/]<name>|/dev/md/<mirror>>
+       vm-disk-resize --probe
 Exit: 0 ok, 2 usage, 3 refused, 4 not defined, 1 failed.
 USAGE
 }
 
 parse_args() {
-  if [[ $# -ne 2 || "$1" == -* || "$2" == -* ]]; then
+  if [[ $# -eq 1 && "$1" == --probe ]]; then
+    printf 'PROBE vm-disk-resize 2\n'
+    exit 0
+  fi
+  if [[ $# -ne 2|| "$1" == -* || "$2" == -* ]]; then
     usage
     exit 2
   fi
@@ -70,7 +81,10 @@ parse_args() {
   if [[ "$DISK" =~ ^/dev/zvol/[a-z][a-z0-9_.-]*/enc/(vm/)?[A-Za-z0-9_-]+$ ]]; then
     return 0
   fi
-  refuse "disk '$DISK' is not a target (vda, sda, ...) or /dev/zvol/<pool>/enc/[vm/]<name>"
+  if [[ "$DISK" =~ ^/dev/md/[A-Za-z][A-Za-z0-9_-]*$ ]]; then
+    return 0
+  fi
+  refuse "disk '$DISK' is not a target (vda, sda, ...), /dev/zvol/<pool>/enc/[vm/]<name> or /dev/md/<mirror>"
 }
 
 main() {

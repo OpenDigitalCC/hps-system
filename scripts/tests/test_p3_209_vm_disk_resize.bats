@@ -90,7 +90,7 @@ teardown() {
 
 @test "disk arguments other than a target or a /dev/zvol path are refused (3) before virsh" {
   local d
-  for d in /dev/sda /dev/zvol/lab/t0 /dev/zvol/lab/enc/../x vda1 'vda;x' /etc/passwd /dev/md/s1-cnh-d1; do
+  for d in /dev/sda /dev/zvol/lab/t0 /dev/zvol/lab/enc/../x vda1 'vda;x' /etc/passwd /dev/md/ /dev/md/../x '/dev/md/a b' /dev/md/1bad; do
     run bash "$SCRIPT" s1-cnh "$d"
     [ "$status" -eq 3 ]
   done
@@ -118,4 +118,23 @@ teardown() {
   rm "$STATE/size.s1-cnh-d0"
   run bash "$SCRIPT" s1-cnh vda
   [ "$status" -eq 1 ]
+}
+
+@test "a mirrored disk: the md source /dev/md/<mirror> is found through domblklist and resized to the array's size" {
+  run --separate-stderr bash "$SCRIPT" s1-cnh /dev/md/s1-cnh-d1
+  [ "$status" -eq 0 ]
+  echo $((8 << 30)) > "$STATE/size.s1-cnh-d1"
+  [ "$output" = "VM-DISK s1-cnh vdb source=/dev/md/s1-cnh-d1 bytes=$((8 << 30)) resized=yes" ]
+  grep -qxF "virsh -c qemu:///system blockresize s1-cnh vdb $((8 << 30))B" "$SHIM_LOG"
+  run bash "$SCRIPT" s1-cnh /dev/md/other-d9
+  [ "$status" -eq 3 ]
+}
+
+@test "--probe prints PROBE vm-disk-resize 2 and touches nothing; --probe with another argument is usage" {
+  run bash "$SCRIPT" --probe
+  [ "$status" -eq 0 ]
+  [ "$output" = "PROBE vm-disk-resize 2" ]
+  [ ! -s "$SHIM_LOG" ]
+  run bash "$SCRIPT" --probe vda
+  [ "$status" -eq 2 ]
 }

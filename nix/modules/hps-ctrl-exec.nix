@@ -80,6 +80,8 @@ in
       iscsi-revoke.options.profile = "node";
       iscsi-status.source = mkScript "iscsi-status" (scriptsDir + "/iscsi-status");
       iscsi-status.options.profile = "node";
+      iscsi-lun-size.source = mkScript "iscsi-lun-size" (scriptsDir + "/iscsi-lun-size");
+      iscsi-lun-size.options.profile = "node";
       storage-zvol-create.source = mkScript "storage-zvol-create" (scriptsDir + "/storage-zvol-create");
       storage-zvol-create.options.profile = "node";
       storage-zvol-destroy.source = mkScript "storage-zvol-destroy" (scriptsDir + "/storage-zvol-destroy");
@@ -108,6 +110,8 @@ in
       # CS-3.2: legs and md mirrors (mdadm and open-iscsi come with the compute profile, CS-3.1).
       leg-resolve.source = mkScript "leg-resolve" (scriptsDir + "/leg-resolve");
       leg-resolve.options.profile = "node";
+      leg-rescan.source = mkScript "leg-rescan" (scriptsDir + "/leg-rescan");
+      leg-rescan.options.profile = "node";
       mirror-create.source = mkScript "mirror-create" (scriptsDir + "/mirror-create");
       mirror-create.options.profile = "node";
       mirror-assemble.source = mkScript "mirror-assemble" (scriptsDir + "/mirror-assemble");
@@ -120,6 +124,8 @@ in
       mirror-stop.options.profile = "node";
       mirror-detach-leg.source = mkScript "mirror-detach-leg" (scriptsDir + "/mirror-detach-leg");
       mirror-detach-leg.options.profile = "node";
+      mirror-grow.source = mkScript "mirror-grow" (scriptsDir + "/mirror-grow");
+      mirror-grow.options.profile = "node";
       # CS-3.3: VM lifecycle, image fetch, confinement report (virsh and qemu-img come with the compute profile; curl must be on the system path).
       image-fetch.source = mkScript "image-fetch" (scriptsDir + "/image-fetch");
       image-fetch.options.profile = "node";
