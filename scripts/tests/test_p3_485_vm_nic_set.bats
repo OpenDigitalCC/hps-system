@@ -7,7 +7,7 @@ bats_require_minimum_version 1.5.0
 load p2_30_helpers
 
 setup() {
-  TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p3-480.XXXXXX")"
+  TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p3-485.XXXXXX")"
   export TEST_DIR
   p2_setup_dirs
   SCRIPT="$S/vm-nic-set"
@@ -30,7 +30,7 @@ case "$1" in
       read -r mac br mtu <<< "$line"
       printf "<interface type='bridge'>\n  <mac address='%s'/>\n  <source bridge='%s'/>\n  <target dev='vnet0'/>\n  <model type='virtio'/>\n  <mtu size='%s'/>\n</interface>\n" "$mac" "$br" "$mtu"
     else
-      echo "<domain/>"
+      cat "$STATE/domxml.$2" 2> /dev/null || echo "<domain/>"
     fi ;;
   domif-setlink) ;;
   update-device)
@@ -137,5 +137,33 @@ teardown() { rm -rf "$TEST_DIR"; }
   run --separate-stderr bash "$SCRIPT" g1 move notamac br-b
   [ "$status" -eq 2 ]
   run --separate-stderr bash "$SCRIPT" g1 swap 52:54:00:00:00:01 br-b
+  [ "$status" -eq 2 ]
+}
+
+@test "--probe changes nothing and counts the free PCIe root ports of a q35 guest" {
+  cat > "$STATE/domxml.g1" <<'XML'
+<domain><os><type machine='pc-q35-9.0'>hvm</type></os><devices>
+<controller type='pci' index='1' model='pcie-root-port'>
+<controller type='pci' index='2' model='pcie-root-port'>
+<controller type='pci' index='3' model='pcie-root-port'>
+<interface type='bridge'><address type='pci' domain='0x0000' bus='0x01' slot='0x00' function='0x0'/></interface>
+<disk><address type='pci' domain='0x0000' bus='0x0a' slot='0x00' function='0x0'/></disk>
+</devices></domain>
+XML
+  run --separate-stderr bash "$SCRIPT" --probe g1
+  [ "$status" -eq 0 ]
+  [ "$output" = "VM-NIC-PROBE g1 running free-slots=2" ]
+  run ! grep -E "update-device|attach-device|detach-device|setlink" "$SHIM_LOG"
+}
+
+@test "--probe: no root ports to count is unknown, or none on a q35 guest; not defined is 4; usage is 2" {
+  run --separate-stderr bash "$SCRIPT" --probe g1
+  [ "$output" = "VM-NIC-PROBE g1 running free-slots=unknown" ]
+  echo "<domain><os><type machine='pc-q35-9.0'>hvm</type></os></domain>" > "$STATE/domxml.g1"
+  run --separate-stderr bash "$SCRIPT" --probe g1
+  [ "$output" = "VM-NIC-PROBE g1 running free-slots=0" ]
+  run --separate-stderr bash "$SCRIPT" --probe nope
+  [ "$status" -eq 4 ]
+  run --separate-stderr bash "$SCRIPT" --probe
   [ "$status" -eq 2 ]
 }

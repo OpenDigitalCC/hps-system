@@ -10,6 +10,6 @@ setup() {
 }
 
 @test "edit of a machine that exists: classification, refusals, networks live and stopped, failures and re-run, tenant rules, kept disk, IPS-63 G3" {
-  run perl "$ROOT/t/480-workload-edit.t"
+  run perl "$ROOT/t/485-workload-edit.t"
   [ "$status" -eq 0 ]
 }

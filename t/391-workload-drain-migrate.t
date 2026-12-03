@@ -55,6 +55,22 @@ sub guest { my ($r, $vm) = @_; my ($g) = grep { $_->{vm} eq $vm } @{ $r->{guests
     is($sim->{domain}{"$ca web-vm"}, undef, 'and starts nothing on ca');
 }
 
+#--- drain plans the same migration: an edited memory waits for the next start
+{
+    my ($f, $wl, $sim) = fresh();
+    my $rv = MoveFixture::rec_of($f, 'web')->{vms}{'web-vm'};
+    my ($mem) = map { $rv->{define}[ $_ + 1 ] } grep { $rv->{define}[$_] eq '--memory' } 0 .. $#{ $rv->{define} };
+    my $d = MoveFixture::def_of($wl, 'web');
+    $d->{vms}[0]{memory_mib} = $mem + 512;
+    $wl->define('web', JSON::PP->new->canonical->encode($d), replace => 1);
+    my $r = drain($wl);
+    my $g = guest($r, 'web-vm');
+    is($g->{result}, 'done', 'the guest is migrated');
+    my ($def) = grep { $_->{script} eq 'vm-define' } $sim->on(MoveFixture::mac($f, $g->{moved_to}));
+    my ($got) = map { $def->{args}[ $_ + 1 ] } grep { $def->{args}[$_] eq '--memory' } 0 .. $#{ $def->{args} };
+    is($got, $mem, 'defined on the destination with the memory it runs with');
+}
+
 #--- no host can take it: the fallback, with the reason
 {
     my ($f, $wl, $sim) = fresh();

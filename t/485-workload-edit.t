@@ -18,7 +18,8 @@ my $js = JSON::PP->new->canonical;
 my @DISK = qw(storage- zvol export mirror-create mirror-stop image-write image-fetch seed wipe iscsi-);
 sub disk_calls { my ($sim) = @_; return grep { my $s = $_; grep { index($s, $_) >= 0 } @DISK } map { $_->{script} } $sim->calls }
 sub scripts { my ($sim) = @_; return map { $_->{script} } $sim->calls }
-sub nic_ops { my ($sim) = @_; return map { join ' ', @{ $_->{args} } } grep { $_->{script} eq 'vm-nic-set' } $sim->calls }
+sub nic_ops { my ($sim) = @_; return map { join ' ', @{ $_->{args} } } grep { $_->{script} eq 'vm-nic-set' && $_->{args}[0] ne '--probe' } $sim->calls }
+sub probes { my ($sim) = @_; return grep { $_->{script} eq 'vm-nic-set' && $_->{args}[0] eq '--probe' } $sim->calls }
 sub fresh { my (%o) = @_; my ($f, $wl, $sim) = EditFixture::setup(%o); EditFixture::running($wl, 'web', %o); $sim->reset; return ($f, $wl, $sim) }
 sub refused { my ($label, $code, $re) = @_; my $e = MoveFixture::err_of($code); ok($e && MoveFixture::kind($e) eq 'refused', "$label: refused") or diag MoveFixture::msg($e); like(MoveFixture::msg($e), $re, "$label: says why"); return $e }
 sub recmacs { my ($f) = @_; return @{ MoveFixture::rec_of($f, 'web')->{vms}{'web-vm'}{macs} } }
@@ -39,7 +40,7 @@ sub setnets { my (@n) = @_; return sub { $_[0]{vms}[0]{nets} = [@n] } }
     is($c{project}{class}, 'STORED', 'project: STORED');
     is(scalar(() = $sim->calls), 0, 'a dry run calls no node');
     is(EditFixture::state($f, $wl, 'web'), $before, 'and changes nothing');
-    is_deeply([ map { $_->{script} } @{ $r->{edit}{plan} } ], [ 'vm-status', 'net-bridge-ensure / net-vxlan-ensure', 'vm-nic-set' ], 'the plan: ask, ensure, move the card');
+    is_deeply([ map { $_->{script} } @{ $r->{edit}{plan} } ], [ 'vm-status', 'net-bridge-ensure / net-vxlan-ensure', 'vm-nic-set', 'vm-nic-set' ], 'the plan: ask, ensure, probe the script, move the card');
     ok($r->{edit}{no_disk}, 'the plan says no disk is touched');
     like(HPS::Workload::Edit::render($r->{edit}), qr/no disk is touched: no zvol, export, mirror, image or wipe call is made/, 'and says it in one line');
     my $none = EditFixture::edit($wl, 'web', sub { }, dry_run => 1);
@@ -140,6 +141,46 @@ sub setnets { my (@n) = @_; return sub { $_[0]{vms}[0]{nets} = [@n] } }
     is(scalar @{ resv($f)->{'web-vm'} }, 1, 'the first card keeps its reservation');
     # a swap of places: the cards keep their MACs by place, the reservations are released
     $sim->reset;
+}
+
+#--- a node without vm-nic-set (an older image): refused before the mark, nothing changed, the way out named
+{
+    my ($f, $wl, $sim) = fresh();
+    my $before = EditFixture::state($f, $wl, 'web');
+    $sim->{no_nic_script} = 1;
+    my $e = refused('a node without the script', sub { EditFixture::edit($wl, 'web', setnets('db')) }, qr/the node ca has no node script vm-nic-set.*hps-node bundle-refresh ca.*or stop web-vm, run define --replace, and start it.*nothing was changed/s);
+    is(EditFixture::state($f, $wl, 'web'), $before, 'nothing changed, no mark');
+    ok(!exists MoveFixture::rec_of($f, 'web')->{nets_pending}, 'no nets_pending');
+    is_deeply([ nic_ops($sim) ], [], 'no card operation was sent');
+    ok(!(grep { $_ eq 'net-bridge-ensure' } scripts($sim)), 'no bridge was ensured either');
+    # a stopped machine needs no script
+    $sim->{no_nic_script} = 1;
+    $wl->run('stop', 'web');
+    $sim->reset;
+    $sim->{no_nic_script} = 1;
+    ok(EditFixture::edit($wl, 'web', setnets('db'))->{written}, 'a stopped machine is edited on a node without the script');
+    is_deeply([ probes($sim) ], [], 'and no probe is sent for it');
+}
+
+#--- the probe knows there is no free slot: refused before anything changes
+{
+    my ($f, $wl, $sim) = fresh();
+    my $before = EditFixture::state($f, $wl, 'web');
+    $sim->{free_slots} = 0;
+    refused('no free PCIe slot, as the probe counts', sub { EditFixture::edit($wl, 'web', setnets('mgmt', 'db')) }, qr/has 0 free PCIe slot\(s\) for the 1 card\(s\) to add.*Stop it, run define --replace again, and start it.*nothing was changed/s);
+    is(EditFixture::state($f, $wl, 'web'), $before, 'nothing changed, no mark');
+    is_deeply([ nic_ops($sim) ], [], 'no card operation was sent');
+    $sim->{free_slots} = 1;
+    ok(EditFixture::edit($wl, 'web', setnets('mgmt', 'db'))->{written}, 'one free slot is enough for one card');
+    is(scalar(probes($sim)), 2, 'one probe each time');
+}
+
+#--- the order of the card operations: adds first, then moves, then removes
+{
+    my ($f, $wl, $sim) = fresh();
+    ok(EditFixture::edit($wl, 'web', setnets('db', 'mgmt'))->{written}, 'a move and an add in one edit');
+    my @ops = map { (split ' ', $_)[1] } nic_ops($sim);
+    is_deeply(\@ops, [ 'add', 'move' ], 'the add comes before the move');
 }
 
 #--- no free slot: not applied, nothing changed (stopping it applies it)
@@ -249,6 +290,8 @@ sub setnets { my (@n) = @_; return sub { $_[0]{vms}[0]{nets} = [@n] } }
     EditFixture::edit($wl, 'web', sub { $_[0]{vms}[0]{memory_mib} = 2048; $_[0]{vms}[0]{vcpus} = 2; $_[0]{class} = 2 });
     is(MoveFixture::rec_of($f, 'web')->{class}, 2, 'class: the record follows at once');
     is_deeply([ scripts($sim) ], [], 'memory and vcpus of a running machine: no node call');
+    my $st = $wl->run('status', 'web');
+    is_deeply($st->{vms}{'web-vm'}{waits_for_next_start}, [ 'memory', 'vcpus' ], 'status says the machine waits for its next start for memory and vcpus');
     $wl->run('stop', 'web');
     $sim->reset;
     my @macs = recmacs($f);

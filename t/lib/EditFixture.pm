@@ -18,7 +18,7 @@ package EditSim {
         if ($script =~ /\A(?:vm-define|vm-status|vm-nic-set|vm-undefine|net-bridge-ensure|vm-start|vm-stop)\z/) {
             push @{ $s->{calls} }, {%c};
             $s->{hook}->($s, %c) if $s->{hook};
-            if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
+            if (!($script eq 'vm-nic-set' && ($a[0] // '') eq '--probe') && defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
             my $key = $a[0] ? "$mac $a[0]" : '';
             if ($script eq 'net-bridge-ensure') { return $ok->() }
             if ($script eq 'vm-define') {
@@ -39,6 +39,14 @@ package EditSim {
                 return { rc => 4, stdout => '', stderr => "[vm-status] $a[0] is not defined\n" } unless defined $st;
                 my $i = 0;
                 return $ok->((join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
+            }
+            if ($script eq 'vm-nic-set' && $s->{no_nic_script}) {
+                return { rc => 1, stdout => '', stderr => "ctrl-exec: script vm-nic-set is not allowed on this node\n" };
+            }
+            if ($script eq 'vm-nic-set' && $a[0] eq '--probe') {
+                my $k = "$mac $a[1]";
+                return { rc => 4, stdout => '', stderr => "not defined\n" } unless defined $s->{domain}{$k};
+                return $ok->("VM-NIC-PROBE $a[1] $s->{domain}{$k} free-slots=" . ($s->{free_slots} // 'unknown') . "\n");
             }
             if ($script eq 'vm-nic-set') {
                 my ($vm, $op, $m, $br) = @a;

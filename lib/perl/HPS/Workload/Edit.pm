@@ -187,6 +187,7 @@ sub _plan ($wl, $nc, $new) {
         push @p, { host => $host, script => 'net-bridge-ensure / net-vxlan-ensure', args => [], what => "the bridges for the networks " . join(', ', grep { defined } map { $_->{to} } @{ $c->{ops} }) . ' (never removes one'
             . ' another guest uses)' } if grep { defined $_->{to} } @{ $c->{ops} };
         if (($c->{mode} // '') eq 'live') {
+            push @p, { host => $host, script => 'vm-nic-set', args => [ '--probe', $n ], what => 'read-only: the node has the script, and the guest has a free PCIe slot for each card to add' };
             push @p, { host => $host, script => 'vm-nic-set', args => [ $n, $_->{op}, "<mac of card $_->{i}>", ($_->{to} ? ($_->{to}) : ()) ], what => $_->{op} eq 'move' ? "card $_->{i}: $_->{from} -> $_->{to}, same MAC (link down, new bridge, link up)" : $_->{op} eq 'add' ? "card $_->{i}: new, on $_->{to}" : "card $_->{i}: removed from $_->{from}" } for @{ $c->{ops} };
         }
         else {
@@ -194,6 +195,25 @@ sub _plan ($wl, $nc, $new) {
         }
     }
     return [ map { +{ n => $_ + 1, %{ $p[$_] } } } 0 .. $#p ];
+}
+
+# _probe($wl, $name, $vm, $mac, $label, $adds): before anything changes, the node is asked (read-only) whether it has vm-nic-set at all
+# (HPS::Workload::Migrate::_absent reads the dispatcher's refusal: the one place to correct once the lab shows its real wording) and
+# how many PCIe root ports of the guest are free for the cards to be added. A node without the script, or with fewer free ports than cards
+# to add, is a refusal with nothing changed and no mark.
+sub _probe ($wl, $name, $vm, $mac, $label, $adds) {
+    require HPS::Workload::Migrate;
+    my $r = $wl->{runner}->call(mac => $mac, script => 'vm-nic-set', args => [ '--probe', $vm ], input => undef);
+    _fail('refused', "the node $label has no node script vm-nic-set (an older node image: bring it up to date with hps-node bundle-refresh $label, then run this again; "
+        . "or stop $vm, run define --replace, and start it, which needs no script); nothing was changed")
+        if HPS::Workload::Migrate::_absent($r);
+    _fail('failed', "vm-nic-set --probe $vm on $label exited " . ($r->{rc} // '?') . '; nothing was changed') if ($r->{rc} // 1) != 0;
+    my ($free) = ($r->{stdout} // '') =~ /^VM-NIC-PROBE \S+ .*? free-slots=(\d+|unknown)\s*$/m;
+    _fail('failed', "vm-nic-set --probe $vm on $label gave no answer; nothing was changed") unless defined $free;
+    _fail('refused', "VM $vm has $free free PCIe slot(s) for the $adds card(s) to add on $label; a running guest cannot take them. Stop it, run define --replace again, and start it: "
+        . 'a stopped machine is changed directly; nothing was changed')
+        if $free ne 'unknown' && $free < $adds;
+    return;
 }
 
 sub _all_macs ($wl) {
@@ -348,6 +368,7 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         _fail('refused', "VM $n is " . ($c->{mode} eq 'live' ? "recorded running but its host says '$is'" : "recorded " . ($c->{rv}{state} // '?') . " but its host says '$is'")
             . '; nothing was changed. Run hps-workload status ' . $name . ' and define --replace again')
             if $c->{mode} eq 'live' ? $is ne 'running' : !($is eq 'absent' || $is eq 'shut off');
+        _probe($wl, $name, $n, $mac, $label_of->($mac), scalar(grep { $_->{op} eq 'add' } @{ $c->{ops} })) if $c->{mode} eq 'live';
         my @macs = $c->{mode} eq 'live' && $st ? map { $_->{mac} } @{ $st->{cards} } : map { defined $_->{mac} ? lc $_->{mac} : () } @{ $c->{cards} };
         @macs = map { $_->{mac} } @{ $st->{cards} } if !@macs && $st;
         my @f;
@@ -390,7 +411,9 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
                     elsif (defined $want) { push @todo, [ 'add', $final{$n}[$i], $layout->{$want}{bridge}, ($vmd{$n}{nics} && $vmd{$n}{nics}[$i]{model} ? $vmd{$n}{nics}[$i]{model} : ()) ] }
                     elsif ($have) { push @todo, [ 'remove', $have->{mac} ] }
                 }
-                for my $t (sort { ($a->[0] eq 'remove' ? 0 : $a->[0] eq 'add' ? 1 : 2) <=> ($b->[0] eq 'remove' ? 0 : $b->[0] eq 'add' ? 1 : 2) } @todo) {
+                # adds first (the one step that can find the guest has no slot; when the probe could not count them it fails here with nothing yet
+                # changed), then the moves, the removes last
+                for my $t (sort { ($a->[0] eq 'add' ? 0 : $a->[0] eq 'move' ? 1 : 2) <=> ($b->[0] eq 'add' ? 0 : $b->[0] eq 'move' ? 1 : 2) } @todo) {
                     my $r = $wl->{runner}->call(mac => $mac, script => 'vm-nic-set', args => [ $n, @$t ], input => undef);
                     my $rc = $r->{rc} // 1;
                     my ($l) = reverse grep { length } split /\n/, ($r->{stderr} // '');

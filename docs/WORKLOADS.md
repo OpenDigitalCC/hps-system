@@ -1048,8 +1048,24 @@ verbs refuse until `define --replace` is run again with the same networks (a run
 twice) or with the ones it had; `stop` and `destroy` still work. Renaming a segment is: create the new one, `define --replace` each machine
 onto it, remove the old.
 
-New node script: `vm-nic-set` (`profile=node`, allowlisted like `vm-disk-hotplug`). A node image without it fails the call and the edit stops
-and the edit stops with the mark left (above); stopping the machine and running the edit again applies it without the script, which a stopped machine does not need.
+Before anything changes, an edit of a running machine asks its node (read-only, `vm-nic-set --probe <vm>`) whether the script is there and how many
+PCIe root ports of the guest have no device behind them (`free-slots`, a count from the guest's definition; `unknown` for a machine that is not q35).
+A node without the script (an older image: the case until each node has had `hps-node bundle-refresh <host>`) is refused with the host named, that
+command, and the way that needs no script (stop the machine, run the edit again, start it); too few free slots for the cards to add is refused the
+same way. Neither sets `nets_pending` or changes anything. Where the count is `unknown` the add itself may still answer exit 5; the operations
+are ordered adds first, then moves, then removes, so that a guest that cannot take the card fails before any other card of the edit was changed
+(with two machines or two added cards the later one can still fail after the earlier was done: that failure leaves the mark and a re-run finishes it).
+Absence of the script is read from the dispatcher's refusal wording by the helper migrate uses (`HPS::Workload::Migrate::_absent`): one place to correct
+once the lab shows the real wording.
+
+**A NEXT START field and migrate or drain.** A migration restores the guest as it runs: the machine settings the guest was last defined with (the
+`define` argument list of the record, which an edit of the networks updates and an edit of memory, vcpus and the limits does not) are what the
+destination guest is defined with, never the edited values of the definition. The edited values apply at the next stop and start, on whichever host.
+The networks were applied live and the record follows, so a migrated guest has the edited cards with the MACs it had. `drain` plans its
+migrations through the same code. `status` says `waits for next start: memory, vcpus` for a machine whose definition holds settings the guest has not
+taken yet (one line, read from the record).
+
+New node script: `vm-nic-set` (`profile=node`, allowlisted like `vm-disk-hotplug`). A node image without it is refused before any change (above); a stopped machine's edit does not need the script.
 
 ## Move a stopped workload
 

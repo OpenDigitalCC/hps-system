@@ -26,6 +26,12 @@
 # Last line: VM-NIC <vm> <mac> moved|already-on|added|already-added|removed|already-removed [<bridge>]
 # Exit: 0 ok, 2 usage, 3 refused (no such card, no such bridge, a state that is not running or shut off), 4 not defined,
 #       5 not applied (see above), 1 a command failed.
+#
+#        vm-nic-set --probe <vm>
+#   Changes nothing. Last line: VM-NIC-PROBE <vm> <running|shut off|state> free-slots=<n|unknown>. free-slots counts the PCIe root
+#   ports of the guest's definition that no device sits behind (what a hot-added card needs); "unknown" when the guest has no
+#   such ports to count (not a q35 machine). A caller that only wants to know the script exists uses it too (exit 0 or 4).
+#   Exit: 0, 4 not defined, 2 usage.
 # Overrides (tests): HPS_VIRSH, HPS_SYS_NET, HPS_NIC_TMP.
 
 set -euo pipefail
@@ -76,8 +82,31 @@ bridge_mtu() {
   cat "$f"
 }
 
+# probe: the state of the guest and the free PCIe root ports of its definition. Changes nothing.
+probe() {
+  local vm=$1 st dom free
+  [[ "$vm" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { log "bad vm name"; usage; exit 2; }
+  st=$(vs domstate "$vm" 2> /dev/null) || { log "$vm is not defined"; exit 4; }
+  dom=$("$HPS_VIRSH" -c qemu:///system dumpxml "$vm" 2> /dev/null || true)
+  free=$(awk '
+    function hex(s,   i, n, c) { n = 0; s = tolower(s); for (i = 1; i <= length(s); i++) { c = index("0123456789abcdef", substr(s, i, 1)) - 1; n = n * 16 + c } return n }
+    /<controller type=.pci. / && /model=.pcie-root-port./ { if (match($0, /index=.[0-9]+./)) { v = substr($0, RSTART + 7, RLENGTH - 8); ports[v] = 1; np++ } }
+    /<controller type=.pci. / && /model=.pcie-root-port./ { next }
+    /<address type=.pci./ && match($0, /bus=.0x[0-9a-f]+./) { b = substr($0, RSTART + 5, RLENGTH - 6); sub(/^0x/, "", b); used[hex(b)] = 1 }
+    /machine=.pc-q35/ { q35 = 1 }
+    END { if (!np) { print (q35 ? 0 : "unknown"); exit }
+          f = 0; for (p in ports) if (!(p + 0 in used)) f++; print f }' <<< "$dom" 2> /dev/null || echo unknown)
+  [[ -n "$free" ]] || free=unknown
+  printf 'VM-NIC-PROBE %s %s free-slots=%s\n' "$vm" "$st" "$free"
+}
+
 main() {
   local xml cur new_mtu old_mtu file
+  if [[ "${1:-}" == --probe ]]; then
+    [[ $# -eq 2 ]] || { usage; exit 2; }
+    probe "$2"
+    return 0
+  fi
   parse_args "$@"
   GSTATE=$(vs domstate "$VM" 2> /dev/null) || { log "$VM is not defined"; exit 4; }
   case "$GSTATE" in running) LIVE=1 ;; "shut off") LIVE=0 ;; *) refuse "$VM is $GSTATE: a card is changed on a running or a shut-off guest" ;; esac

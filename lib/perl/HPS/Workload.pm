@@ -1889,6 +1889,30 @@ sub _without_core (@args) {
     return @o;
 }
 
+# _args_as_running(\@args, $recorded): the vm-define arguments of the definition with the machine settings (the CORE_ARG pairs) the
+# guest was last defined with, which the record holds (define). A running guest has those: an edit of the definition (HPS::Workload::Edit,
+# NEXT START fields) is applied at its next stop and start, on whichever host, so a migration restores the guest AS IT RUNS. The
+# networks are not among them: an edit applied those live and the record follows. A record without the argument list gives the list as it is.
+sub _args_as_running ($args, $recorded) {
+    return $args unless ref $recorded eq 'ARRAY' && @$recorded;
+    my %rec;
+    for (my $i = 0; $i < @$recorded - 1; $i++) { $rec{ $recorded->[$i] } = $recorded->[ $i + 1 ] if $CORE_ARG{ $recorded->[$i] } }
+    my (@o, %seen);
+    for (my $i = 0; $i < @$args; $i++) {
+        if ($CORE_ARG{ $args->[$i] } && $i < $#$args) {
+            my $k = $args->[$i];
+            $i++;
+            next unless exists $rec{$k};    # the running guest has none of this setting
+            push @o, $k, $rec{$k};
+            $seen{$k} = 1;
+            next;
+        }
+        push @o, $args->[$i];
+    }
+    push @o, map { ($_, $rec{$_}) } grep { !$seen{$_} } sort keys %rec;
+    return \@o;
+}
+
 # The argument list without its --disk-iops <n> and --disk-mbps <n> pairs.
 sub _without_disk_limits (@args) {
     my @o;
@@ -3021,6 +3045,18 @@ sub _post_status ($self, $def, $out) {
         $vms{ $vm->{name} }{seed} = !defined $was ? 'none written (the seed was added after create; destroy and create to apply it)'
             : !defined $now ? 'written at create; the definition has none now'
             : $was eq $now ? 'as written' : 'changed since create (destroy and create to apply it)';
+    }
+    # Machine settings an edit of the definition changed (define --replace, NEXT START fields) that the guest has not taken yet: the
+    # record holds the vm-define arguments the guest was last defined with. One line from the record, no node is asked.
+    for my $vm (grep { $vms{ $_->{name} } } @{ $def->{vms} }) {
+        my $rv = $rec->{vms}{ $vm->{name} };
+        next unless ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY';
+        my $want = eval { $self->_define_args($self->layout, $vm, $self->_vm_info($def, $vm)) } or next;
+        my (%a, %b);
+        for (my $i = 0; $i < @$want - 1; $i++) { $a{ $want->[$i] } = $want->[ $i + 1 ] if $CORE_ARG{ $want->[$i] } }
+        for (my $i = 0; $i < @{ $rv->{define} } - 1; $i++) { $b{ $rv->{define}[$i] } = $rv->{define}[ $i + 1 ] if $CORE_ARG{ $rv->{define}[$i] } }
+        my @diff = sort grep { ($a{$_} // "\0none") ne ($b{$_} // "\0none") } keys %{ { %a, %b } };
+        $vms{ $vm->{name} }{waits_for_next_start} = [ map { s/\A--//r } @diff ] if @diff;
     }
     # The whole disks of the host a VM is defined with: its id, and whether the compute host still has it (undef: the node did
     # not say, as when the VM is not defined there).

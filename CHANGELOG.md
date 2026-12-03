@@ -40,7 +40,7 @@ capabilities and removals are called out explicitly.
   nothing changed), a card removed is hot-detached; a stopped machine is changed directly (its record rewritten, its guest defined again at the next start). The reservation
   of a card that changed network or was removed is released, the DNS names follow, the new bridge or VXLAN network is ensured, an interrupted edit is marked
   `nets_pending` and finished by running it again. Memory, vcpus, the limits and the hardware are `NEXT START` (start defines a shut-off guest again with the recorded MACs); declarations
-  and labels are `STORED`. Needs the new node script `vm-nic-set` on a node for a running machine's card (a stopped machine's edit needs no new node script). Not run on the lab.
+  and labels are `STORED`. Needs the new node script `vm-nic-set` on a node for a running machine's card, asked first with `--probe`: a node without it is refused with `hps-node bundle-refresh <host>` named and nothing changed (a stopped machine's edit needs no new node script). A migration restores a guest as it runs: an edited memory or vcpus applies at its next stop and start; `status` says so. Not run on the lab.
   `docs/WORKLOADS.md` "Editing the definition of a machine that exists".
 - **Fixed** `hps-workload destroy --forget` of a workload that has no machine and a kept disk answered "has not been created" (4) and did not name `drop-disk` (IPS-63 G3): it is refused (3) naming
   the kept disks and `drop-disk`, as the other forget paths do.

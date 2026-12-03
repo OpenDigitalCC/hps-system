@@ -672,7 +672,7 @@ sub _assemble ($c, $mac, $label, $defx, $what) {
             $missing = $q->{rc} == 4 ? 1 : 0;
         }
         if ($missing) {
-            my $args = $wl->_define_args($wl->layout, $v, $in, $macs);
+            my $args = HPS::Workload::_args_as_running($wl->_define_args($wl->layout, $v, $in, $macs), $c->{rvm}{ $vm->{name} }{define});
             my $r = _do($c, $mac, $label, 'vm-define', $args, "the guest is defined on $what with the MACs it had");
             _fail($r->{rc} == 3 ? 'refused' : 'failed', "vm-define $vm->{name} on $label exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0;
         }
@@ -786,7 +786,7 @@ sub _back ($c) {
                 my $q = $c->{dry} ? { rc => 0, stdout => '' } : _ask($c, $fm, $from, 'vm-status', [ $vm->{name} ]);
                 if ($q->{rc} == 4) {
                     my $macs = [ @{ $c->{rvm}{ $vm->{name} }{macs} } ];
-                    my $r = _do($c, $fm, $from, 'vm-define', $wl->_define_args($wl->layout, $vm, $in, $macs), 'the guest is defined on the source again with its MACs');
+                    my $r = _do($c, $fm, $from, 'vm-define', HPS::Workload::_args_as_running($wl->_define_args($wl->layout, $vm, $in, $macs), $c->{rvm}{ $vm->{name} }{define}), 'the guest is defined on the source again with its MACs');
                     _fail('failed', "vm-define $vm->{name} on $from exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0;
                 }
                 next if !$c->{dry} && ($q->{stdout} // '') =~ /^VM \Q$vm->{name}\E running\s*$/m;

@@ -83,6 +83,25 @@ my ($SRC, $DST);
     is_deeply([ map { $_->{mac} } grep { $_->{script} eq 'vm-stop' } $sim->calls ], [ $cb ], 'stop goes to the new host');
 }
 
+#--- a NEXT START edit (define --replace of memory and vcpus) of a running guest: a migration restores the guest AS IT RUNS
+{
+    my ($f, $wl, $sim) = fresh();
+    my ($cb) = macs($f, 'cb');
+    my $rv = MoveFixture::rec_of($f, 'web')->{vms}{'web-vm'};
+    my %had = map { $rv->{define}[$_] => $rv->{define}[ $_ + 1 ] } grep { $rv->{define}[$_] =~ /\A--(?:memory|vcpus)\z/ } 0 .. $#{ $rv->{define} };
+    ok($had{'--memory'} && $had{'--vcpus'}, 'the record holds the memory and vcpus the guest was defined with');
+    my $d = MoveFixture::def_of($wl, 'web');
+    $d->{vms}[0]{memory_mib} = $had{'--memory'} + 512;
+    $d->{vms}[0]{vcpus} = $had{'--vcpus'} + 1;
+    ok($wl->define('web', $js->encode($d), replace => 1)->{written}, 'the edit is stored (NEXT START)');
+    my $r = mig($wl, to => 'cb');
+    ok($r->{migrated}, 'migrated');
+    my ($def) = grep { $_->{script} eq 'vm-define' } $sim->on($cb);
+    my %got = map { $def->{args}[$_] => $def->{args}[ $_ + 1 ] } grep { $def->{args}[$_] =~ /\A--(?:memory|vcpus)\z/ } 0 .. $#{ $def->{args} };
+    is_deeply(\%got, \%had, 'the destination is defined with the memory and vcpus the guest runs with, not the edited ones');
+    is(MoveFixture::def_of($wl, 'web')->{vms}[0]{memory_mib}, $had{'--memory'} + 512, 'the definition still has the edited value for the next start');
+}
+
 #--- the refusals, each with nothing changed and nothing mutating called
 {
     my ($f, $wl, $sim) = fresh();
