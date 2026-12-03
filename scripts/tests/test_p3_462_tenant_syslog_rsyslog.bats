@@ -350,6 +350,26 @@ tenant_host_of() {
   [ "$status" -eq 1 ]
 }
 
+@test "a forwarder whose address lies inside a node network is the tenant's: its rule comes first and stops, so the views and the per-address day file never see its lines" {
+  TENANTS="10.100.1.2=aidev"
+  gen
+  # the address passes the sender test of the views: only the order keeps the line out
+  in_net 10.100.1.2
+  in_views 10.100.1.2 ai-dev
+  rule_line=$(grep -n '^if (\$fromhost-ip == "10.100.1.2") then {' "$CONF" | cut -d: -f1)
+  first_view=$(grep -n 're_match(\$fromhost-ip' "$CONF" | head -1 | cut -d: -f1)
+  remote=$(grep -n 'dynaFile="RemoteLogFile"' "$CONF" | head -1 | cut -d: -f1)
+  [ -n "$rule_line" ] && [ -n "$first_view" ]
+  [ "$rule_line" -lt "$first_view" ]
+  [ "$rule_line" -lt "$remote" ]
+  rule="$(awk '/^if \(\$fromhost-ip == "10.100.1.2"\) then \{/{f=1} f{print} f&&/^}/{exit}' "$CONF")"
+  [[ "$rule" == *'  stop'* ]]
+  [ "$(printf '%s\n' "$rule" | grep -c 'action(')" -eq 1 ]
+  [[ "$rule" == *'HPSTenantFile_aidev'* ]]
+  # a node of the same network is still the cluster's
+  in_views 10.100.1.20 sch-001
+}
+
 @test "the forward to a collector, the views and the routing keep their order with forwarders set" {
   TENANTS="172.31.199.1=acme"
   gen

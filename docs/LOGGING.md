@@ -333,8 +333,13 @@ in the format of the other day files (`<timestamp> <source ip> [<hostname>] <tag
 <message>`). The line is in no other file: not in `events.log`, `audit.log` or
 `metrics.log`, whatever its tag (a line with `hps-node:` and FAULT, or
 `hps-bmc: action=`, is a line of the tenant), and not in the day file of the
-forwarder's own address. The test is the sender address alone, so a forwarder
-inside the cluster's own network is the tenant's, never the cluster's.
+forwarder's own address. The test is the sender address alone, and the rule comes before the views, so a
+forwarder's address may lie inside a node network (the provisioning network, for
+example `10.100.1.2=aidev` when the tenant's collector sits on the provisioning
+network): the address then also passes the sender test of the views, and the
+forwarder rule still wins. Everything from that address is the tenant's, the
+forwarding host's own syslog included if it sends any; none of it reaches the
+views, and none of it is filed in the day file of the address.
 
 `<host>` is the host name inside the line, which is hostile text and names a
 directory. It is used when it is plain: lower case, 1 to 63 of `a-z 0-9 _ . -`,
