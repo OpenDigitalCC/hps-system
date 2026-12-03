@@ -219,7 +219,7 @@ up | Reached target Multi-User System (a node's console) | info, node, up
 off | reboot: Power down or Reached target System Power Off | info, node, off
 down | Stopping HPS: stop guests | info, node, down
 held | is HELD, or a console line saying held for onboarding | notice, pairing, held
-bmc | hps-bmc: action= other than action=status | notice, power, done
+bmc | hps-bmc: action= other than action=status and action=sensors (reads) | notice, power, done
 node-fault | hps-node: with FAULT | warning, node, error
 node | hps-node: | notice, node, done
 storage | hps-storage: with exit | notice, storage, done

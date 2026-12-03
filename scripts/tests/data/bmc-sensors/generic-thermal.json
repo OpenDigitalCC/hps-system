@@ -1,0 +1,61 @@
+{
+  "@odata.id": "/redfish/v1/Chassis/Self/ThermalSubsystem/LegacyThermal",
+  "@odata.type": "#Thermal.v1_7_1.Thermal",
+  "Id": "Thermal",
+  "Name": "Thermal",
+  "Fans": [
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Thermal#/Fans/0",
+      "MemberId": "0",
+      "Name": "System Fan 1",
+      "Reading": 5400,
+      "ReadingUnits": "RPM",
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "UpperThresholdCritical": 18000
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Thermal#/Fans/1",
+      "MemberId": "1",
+      "Name": "System Fan 2",
+      "Reading": 5280,
+      "ReadingUnits": "RPM",
+      "Status": { "Health": "OK", "State": "Enabled" }
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Thermal#/Fans/2",
+      "MemberId": "2",
+      "Name": "Rear Fan",
+      "Reading": 41,
+      "ReadingUnits": "Percent",
+      "Status": { "Health": "OK", "State": "Enabled" }
+    }
+  ],
+  "Temperatures": [
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Thermal#/Temperatures/0",
+      "MemberId": "0",
+      "Name": "Inlet Temp",
+      "ReadingCelsius": 24,
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "UpperThresholdNonCritical": 38,
+      "UpperThresholdCritical": 42,
+      "UpperThresholdFatal": 47
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Thermal#/Temperatures/1",
+      "MemberId": "1",
+      "Name": "CPU1 Temp",
+      "ReadingCelsius": 51.5,
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "UpperThresholdNonCritical": 85,
+      "UpperThresholdCritical": 95
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Thermal#/Temperatures/2",
+      "MemberId": "2",
+      "Name": "Exhaust Temp",
+      "ReadingCelsius": null,
+      "Status": { "State": "Disabled" }
+    }
+  ]
+}

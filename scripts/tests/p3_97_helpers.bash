@@ -112,6 +112,8 @@ case "$args" in
     printf 'Device ID                 : 32\nFirmware Revision         : 2.55\nManufacturer ID           : 11\nProduct ID                : 8199 (0x2007)\n' ;;
   "fru print 0")
     printf 'Product Manufacturer  : HPE\nProduct Name          : ProLiant DL360 Gen9\nProduct Serial        : SER123\n' ;;
+  "sdr")
+    printf 'Inlet Temp       | 21 degrees C      | ok\nCPU1 Temp        | 47 degrees C      | nc\nExhaust Temp     | no reading        | ns\nFan 1            | 5400 RPM          | ok\nFan 2            | 5280 RPM          | ok\nFan 3            | 31 percent        | cr\nPwr Consumption  | 196 Watts         | ok\nPS1 Input Power  | 101 Watts         | ok\nPS1 Status       | 0x01              | ok\nPS2 Status       | 0x08              | cr\nVoltage 1        | 12 Volts          | ok\n' ;;
   "lan print")
     printf 'IP Address Source       : Static Address\nIP Address              : 192.0.2.50\nMAC Address             : aa:bb:cc:00:11:22\n' ;;
 esac

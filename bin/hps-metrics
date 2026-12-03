@@ -44,6 +44,10 @@ flight, not a share of capacity: shown, not in the compound); swap = swap used %
 compound. net is shown as
 throughput only (no link capacity is known) and is not in the compound.
 compound = the max of cpu, mem, load, disk and pool.
+A host with a BMC also has the check bmc (fans, temperatures and power from the BMC; every
+fan, temperature and the watts are in its perfdata, shown by last --json); series carries
+the raw bmc_temp_max_c (hottest sensor), bmc_fan_max_pct, bmc_fan_max_rpm and bmc_power_watts.
+None of them is a utilisation or in the compound.
 Source: <log>/metrics.log when it exists (the lab collector; lines of hosts
 outside this cluster's DNS domain, forwarded from inner IPSs, are left out),
 else <log>/ips/hps/<date>.log (the IPS's own hps lines). "source" names it.

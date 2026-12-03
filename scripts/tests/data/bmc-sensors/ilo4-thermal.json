@@ -1,0 +1,89 @@
+{
+  "@odata.context": "/redfish/v1/$metadata#Chassis/Members/1/Thermal$entity",
+  "@odata.id": "/redfish/v1/Chassis/1/Thermal/",
+  "@odata.type": "#Thermal.1.1.0.Thermal",
+  "Id": "Thermal",
+  "Name": "Thermal",
+  "Fans": [
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal/#Fans/0",
+      "CurrentReading": 23,
+      "FanName": "Fan 1",
+      "MemberId": "0",
+      "Oem": { "Hp": { "Location": "System Board", "Type": "HpServerFan" } },
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "Units": "Percent"
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal/#Fans/1",
+      "CurrentReading": 31,
+      "FanName": "Fan 2",
+      "MemberId": "1",
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "Units": "Percent"
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal/#Fans/2",
+      "CurrentReading": 27,
+      "FanName": "Fan 3",
+      "MemberId": "2",
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "Units": "Percent"
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal/#Fans/3",
+      "FanName": "Fan 4",
+      "MemberId": "3",
+      "Status": { "State": "Absent" }
+    }
+  ],
+  "Temperatures": [
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal/#Temperatures/0",
+      "CurrentReading": 22,
+      "LowerThresholdCritical": null,
+      "LowerThresholdFatal": null,
+      "MemberId": "0",
+      "Name": "01-Inlet Ambient",
+      "Number": 1,
+      "PhysicalContext": "Intake",
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "Units": "Celsius",
+      "UpperThresholdCritical": 42,
+      "UpperThresholdFatal": 47
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal/#Temperatures/1",
+      "CurrentReading": 40,
+      "MemberId": "1",
+      "Name": "02-CPU 1",
+      "Number": 2,
+      "PhysicalContext": "CPU",
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "Units": "Celsius",
+      "UpperThresholdCritical": 70,
+      "UpperThresholdFatal": 0
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal/#Temperatures/2",
+      "CurrentReading": 38,
+      "MemberId": "2",
+      "Name": "03-CPU 2",
+      "Number": 3,
+      "PhysicalContext": "CPU",
+      "Status": { "Health": "OK", "State": "Enabled" },
+      "Units": "Celsius",
+      "UpperThresholdCritical": 70,
+      "UpperThresholdFatal": 0
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal/#Temperatures/3",
+      "CurrentReading": null,
+      "MemberId": "3",
+      "Name": "04-P1 DIMM 7-12",
+      "Number": 4,
+      "Status": { "State": "Absent" },
+      "Units": "Celsius"
+    }
+  ]
+}

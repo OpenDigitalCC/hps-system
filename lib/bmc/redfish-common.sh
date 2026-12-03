@@ -14,6 +14,7 @@
 #   RF_TRAILING_SLASH   1: every path ends in / (iLO 4 redirects otherwise)
 #   RF_PXE_MODE         send | omit | auto: BootSourceOverrideMode in pxe-once
 #   RF_PXE_MODE_VALUE   value sent (default UEFI; option boot_mode=bios sends Legacy)
+#   RF_CHASSIS_DEFAULT  Chassis path used without discovery (sensors)
 #   RF_CONSOLE         console method (ssh-vsp); unset: exit 5
 #   RF_CONSOLE_OPTION  1: the host option console=<method> chooses it (redfish-generic)
 set -euo pipefail
@@ -24,6 +25,7 @@ rf_here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 
 : "${RF_SYSTEM_DEFAULT:=}"
 : "${RF_MANAGER_DEFAULT:=}"
+: "${RF_CHASSIS_DEFAULT:=}"
 : "${RF_TRAILING_SLASH:=0}"
 : "${RF_PXE_MODE:=auto}"
 : "${RF_PXE_MODE_VALUE:=UEFI}"
@@ -312,6 +314,94 @@ act_identify() {
   rf_check "identify"
 }
 
+# rf_try <path>: GET the path; 0 when it answered 2xx (RF_BODY is JSON), 1 when
+# the BMC does not have it (404, 405, 501, or a body that is not JSON); any other
+# answer exits with the contract code (401/403 give 3, the rest 1).
+rf_try() {
+  rf_req GET "$1"
+  case "$RF_CODE" in
+    404 | 405 | 501) return 1 ;;
+  esac
+  rf_check "read $1"
+  jq -e . <<< "$RF_BODY" > /dev/null 2>&1 || return 1
+}
+
+# find_chassis: the Chassis paths in RF_CHASSIS (the quirk default, else every
+# member of the collection).
+find_chassis() {
+  RF_CHASSIS=()
+  if [[ -n "$RF_CHASSIS_DEFAULT" ]]; then
+    RF_CHASSIS=("$RF_CHASSIS_DEFAULT")
+    return 0
+  fi
+  rf_req GET /redfish/v1/Chassis
+  rf_check "list chassis"
+  mapfile -t RF_CHASSIS < <(jq -r '(.Members // [])[]["@odata.id"] // empty' <<< "$RF_BODY")
+  [[ ${#RF_CHASSIS[@]} -gt 0 ]] || die 5 "no Chassis found"
+}
+
+# The sensors document (docs/BMC.md "Sensors"): one jq program over
+# {thermal: [Thermal documents], power: [Power documents]}. Only names, readings,
+# thresholds and health are kept: no serial number, model or address.
+# shellcheck disable=SC2016  # jq program, not shell
+RF_SENSORS_JQ='
+def health: ((.Status // {}).Health // "" | ascii_downcase) | if . == "ok" or . == "warning" or . == "critical" then . else "unknown" end;
+def present: ((.Status // {}).State // "" | ascii_downcase) != "absent";
+def opt($k; $v): if $v == null then {} else {($k): $v} end;
+{
+  fans: [ .thermal[] | (.Fans // [])[] | select(present)
+    | ((.ReadingUnits // .Units // "") | ascii_downcase) as $u
+    | (.Reading // .CurrentReading) as $r
+    | {name: (.Name // .FanName // .MemberId // "fan"), health: health}
+      + (if $u == "rpm" then opt("rpm"; $r) elif $u == "percent" then opt("percent"; $r) else {} end) ],
+  temperatures: [ .thermal[] | (.Temperatures // [])[] | select(present)
+    | (.ReadingCelsius // .CurrentReading) as $r | select($r != null)
+    | {name: (.Name // .MemberId // "temperature"), celsius: $r, health: health}
+      + opt("upper_warning"; .UpperThresholdNonCritical)
+      + opt("upper_critical"; .UpperThresholdCritical)
+      + opt("upper_fatal"; .UpperThresholdFatal) ],
+  power: (
+    ([ .power[] | (.PowerControl // []) | (if type == "array" then . else [.] end)[]
+       | (.PowerConsumedWatts // (.PowerMetrics // {}).AverageConsumedWatts) | select(. != null) ] | .[0]) as $w
+    | opt("consumed_watts"; $w)
+      + {supplies: [ .power[] | (.PowerSupplies // [])[] | select(present)
+          | {name: (.Name // .MemberId // "power supply"), health: health}
+            + opt("watts"; (.PowerOutputWatts // .LastPowerOutputWatts)) ]} )
+}'
+
+# act_sensors: fans, temperatures and power from the Thermal and Power resources
+# of the chassis. Read-only (GET only). stdout: one JSON line. Exit 5 when the
+# BMC has neither resource.
+act_sensors() {
+  local c cp tp pp thermals='[]' powers='[]' got=0
+  find_chassis
+  for c in "${RF_CHASSIS[@]}"; do
+    tp="${c%/}/Thermal"
+    pp="${c%/}/Power"
+    if [[ -z "$RF_CHASSIS_DEFAULT" ]]; then
+      # discovered: follow the chassis document's own links when it has them
+      if rf_try "$c"; then
+        cp="$RF_BODY"
+        tp="$(jq -r '.Thermal["@odata.id"] // empty' <<< "$cp")"
+        pp="$(jq -r '.Power["@odata.id"] // empty' <<< "$cp")"
+        [[ -n "$tp" ]] || tp="${c%/}/Thermal"
+        [[ -n "$pp" ]] || pp="${c%/}/Power"
+      fi
+    fi
+    if rf_try "$tp"; then
+      thermals="$(jq -c --argjson d "$RF_BODY" '. + [$d]' <<< "$thermals")"
+      got=1
+    fi
+    if rf_try "$pp"; then
+      powers="$(jq -c --argjson d "$RF_BODY" '. + [$d]' <<< "$powers")"
+      got=1
+    fi
+  done
+  [[ $got -eq 1 ]] || die 5 "no Thermal or Power resource on this BMC"
+  jq -cn --argjson thermal "$thermals" --argjson power "$powers" \
+    '{thermal: $thermal, power: $power}' | jq -c "$RF_SENSORS_JQ"
+}
+
 # rf_console: the serial console, by the driver's method.
 rf_console() {
   local method="$RF_CONSOLE"
@@ -329,12 +419,13 @@ rf_main() {
   local action="${1:-}"
   case "$action" in
     console) rf_console; return ;;
-    status | on | off | force-off | reset | pxe-once | identify) ;;
-    *) die 1 "usage: <driver> status|on|off|force-off|reset|pxe-once|identify|console" ;;
+    status | on | off | force-off | reset | pxe-once | identify | sensors) ;;
+    *) die 1 "usage: <driver> status|on|off|force-off|reset|pxe-once|identify|sensors|console" ;;
   esac
   read_credential
   case "$action" in
     status) act_status ;;
+    sensors) act_sensors ;;
     pxe-once) act_pxe_once ;;
     identify) act_identify ;;
     *) act_power "$action" ;;

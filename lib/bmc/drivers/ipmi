@@ -105,6 +105,40 @@ act_status() {
     '{power: $power, model: $model, serial: $serial, bmc_firmware: $fw}'
 }
 
+# act_sensors: fans, temperatures and power from `ipmitool sdr` (read-only; the
+# thresholds are not in that listing, so none are given). The reading's unit
+# says what a sensor is: "degrees C" a temperature, "RPM" or "percent" a fan,
+# "Watts" power; the status column gives the health (ok, nc warning, cr and nr
+# critical, anything else unknown). consumed_watts is the first Watts sensor
+# named Consumption, else the first named Total or System. A power supply is a
+# sensor named PS, PSU, Power Supply or Power Unit followed by a number, with a
+# non-numeric reading (its status word).
+act_sensors() {
+  local sdr rows
+  sdr="$(ipmi_run sdr)"
+  rows="$(awk -F'|' '
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    {
+      n = trim($1); r = trim($2); s = trim($3)
+      if (n == "") next
+      h = (s == "ok") ? "ok" : (s == "nc") ? "warning" : (s == "cr" || s == "nr") ? "critical" : "unknown"
+      if (r ~ /^[0-9.]+ degrees C$/) { sub(/ degrees C$/, "", r); print "temp\t" n "\t" r "\t" h }
+      else if (r ~ /^[0-9.]+ RPM$/) { sub(/ RPM$/, "", r); print "fan_rpm\t" n "\t" r "\t" h }
+      else if (r ~ /^[0-9.]+ percent$/ && n ~ /[Ff]an/) { sub(/ percent$/, "", r); print "fan_pct\t" n "\t" r "\t" h }
+      else if (r ~ /^[0-9.]+ Watts$/) { sub(/ Watts$/, "", r); print "watts\t" n "\t" r "\t" h }
+      else if (n ~ /^(PS|PSU|Power Supply|Power Unit) ?[0-9]/ && r !~ /^[0-9.]+ [A-Za-z]/ && s != "ns") print "psu\t" n "\t\t" h
+    }' <<< "$sdr")"
+  jq -cRn '
+    [inputs | select(length > 0) | split("\t") | {kind: .[0], name: .[1], v: .[2], health: .[3]}] as $r
+    | ([ $r[] | select(.kind == "watts") ]) as $w
+    | (([ $w[] | select(.name | test("consum"; "i")) ] + [ $w[] | select(.name | test("total|system"; "i")) ]) | .[0]) as $c
+    | { fans: [ $r[] | select(.kind == "fan_rpm" or .kind == "fan_pct")
+                | {name, health} + (if .kind == "fan_rpm" then {rpm: (.v | tonumber)} else {percent: (.v | tonumber)} end) ],
+        temperatures: [ $r[] | select(.kind == "temp") | {name, celsius: (.v | tonumber), health} ],
+        power: ((if $c == null then {} else {consumed_watts: ($c.v | tonumber)} end)
+                + {supplies: [ $r[] | select(.kind == "psu") | {name, health} ]}) }' <<< "$rows"
+}
+
 current_power() {
   local chassis
   chassis="$(ipmi_run chassis power status)"
@@ -114,8 +148,8 @@ current_power() {
 main() {
   local action="${1:-}"
   case "$action" in
-    status | on | off | force-off | reset | pxe-once | identify | console) ;;
-    *) die 1 "usage: ipmi status|on|off|force-off|reset|pxe-once|identify|console" ;;
+    status | on | off | force-off | reset | pxe-once | identify | sensors | console) ;;
+    *) die 1 "usage: ipmi status|on|off|force-off|reset|pxe-once|identify|sensors|console" ;;
   esac
   if [[ "$action" == console ]]; then
     act_console
@@ -124,6 +158,7 @@ main() {
   read_credential
   case "$action" in
     status) act_status ;;
+    sensors) act_sensors ;;
     on) ipmi_run chassis power on > /dev/null ;;
     off) ipmi_run chassis power soft > /dev/null ;;
     force-off) ipmi_run chassis power off > /dev/null ;;

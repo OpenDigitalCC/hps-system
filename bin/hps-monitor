@@ -6,6 +6,8 @@
 # the IPS sends nothing but that) and logs every result to syslog, OK ones too.
 # No node script runs on the IPS: its own resources and log filesystems are
 # checked here, with df (host=ips.<domain>, checks disk_resources and disk_log).
+# Every host that has a BMC driver also gets the check `bmc` (fans, temperatures and
+# power read through the BMC by bin/check_bmc), run on the IPS beside the node calls.
 # Disk checks of the nodes (disk_<mount>, disk_other, zpool_cap) are graded
 # again with the cluster keys monitor_disk_warn_pct and monitor_disk_crit_pct.
 # `loop` runs under supervisor (program:hps-monitor).
@@ -21,11 +23,13 @@ use Time::HiRes qw(sleep time);
 use HPS::Registry;
 use HPS::ClusterConfig;
 use HPS::Monitor;
+use HPS::BMCSensors;
 
 $| = 1;
 
 my $PARALLEL     = 8;     # nodes checked at once
 my $HOST_TIMEOUT = 70;    # seconds per node call (the node's own budget is 50)
+my $BMC_TIMEOUT  = 60;    # seconds per BMC check (bin/check_bmc bounds its own call at 45)
 my @THRESH = (HPS::Monitor::DISK_WARN, HPS::Monitor::DISK_CRIT);    # this run's disk grades
 
 sub usage {
@@ -41,7 +45,10 @@ once, logs one line per check and one summary line per host to syslog and prints
 same lines; a node that is a VM of a stopped or suspended workload is not called in
 a run of every node ("state=STOPPED workload=<name> ..."; a named --host is called);
 a run of every node also checks the IPS's own resources and log
-filesystems (host=ips.<domain>: disk_resources, disk_log; space and inodes); then
+filesystems (host=ips.<domain>: disk_resources, disk_log; space and inodes), and runs
+the check `bmc` (bin/check_bmc: fans, temperatures and power from the BMC) for every host
+that has a BMC driver, as host=<fqdn> check=bmc (a run with --host does it for the named
+hosts that have one); then
 "hps-monitor: tick hosts=<n> duration=<s>". Disk checks (the IPS's, and the nodes'
 disk_<mount>, disk_other and zpool_cap) are graded WARNING at monitor_disk_warn_pct
 (default 80) percent used and CRITICAL at monitor_disk_crit_pct (default 90). loop runs run every
@@ -52,7 +59,7 @@ Environment: HPS_MONITOR_RUN (default scripts/hps-run.sh), HPS_MONITOR_AGENTS (c
 printing the paired agent names; default: ctrl-exec-dispatcher list-agents --json),
 HPS_MONITOR_LINE_MAX (longest record in bytes, default 32000; a longer one is cut and marked hps_truncated=<bytes dropped>),
 HPS_MONITOR_LOGGER (command called as <cmd> <priority> <line>; default logger -t hps
--p local0.<priority>), HPS_MONITOR_DF (df command; default df), HPS_RESOURCES and
+-p local0.<priority>), HPS_MONITOR_DF (df command; default df), HPS_MONITOR_BMC_CHECK (the BMC check, called as <cmd> <mac>; default bin/check_bmc), HPS_RESOURCES and
 HPS_LOG (the two IPS paths; default /srv/hps-resources, /srv/hps-log).
 Exit: 0 ok, 2 usage, 1 failed.
 USAGE
@@ -161,6 +168,77 @@ sub call_host {
     return ($rc, $out // '', $err);
 }
 
+# The BMC check of one host: (rc, stdout) of bin/check_bmc <mac>, bounded by $BMC_TIMEOUT.
+sub call_bmc {
+    my ($mac) = @_;
+    my $cmd = $ENV{HPS_MONITOR_BMC_CHECK};
+    $cmd = "$RealBin/check_bmc" unless defined $cmd && length $cmd;
+    pipe(my $rd, my $wr) or return (3, '');
+    my $pid = fork();
+    return (3, '') unless defined $pid;
+    if (!$pid) {
+        close $rd;
+        open(STDIN,  '<',  '/dev/null') or exit 126;
+        open(STDOUT, '>&', $wr)         or exit 126;
+        open(STDERR, '>',  '/dev/null') or exit 126;
+        my @argv = ('timeout', '-k', '5', $BMC_TIMEOUT, $cmd, $mac);
+        { exec { $argv[0] } @argv; }
+        exit 127;
+    }
+    close $wr;
+    my $out = do { local $/; <$rd> };
+    close $rd;
+    waitpid($pid, 0);
+    my $rc = $? == -1 ? 3 : ($? & 127) ? 128 + ($? & 127) : $? >> 8;
+    return ($rc, $out // '');
+}
+
+# start_bmc($dir, \%targets): one child that runs the BMC check for each target
+# (fqdn => mac), one after the other, while the node calls run; it writes
+# $dir/bmc.json. Returns its pid, or undef with no target. The BMC is the IPS's to
+# ask: a host that is down is still checked, and a BMC that does not answer is that
+# check's UNKNOWN, never a failure of the run.
+sub start_bmc {
+    my ($dir, $targets) = @_;
+    return unless %$targets;
+    my $pid = fork();
+    return unless defined $pid;
+    return $pid if $pid;
+    my %res;
+    for my $f (sort keys %$targets) {
+        my ($rc, $out) = eval { call_bmc($targets->{$f}) };
+        @{ $res{$f} } = defined $rc ? ($rc, $out) : (3, '');
+    }
+    if (open(my $fh, '>', "$dir/bmc.json")) { print {$fh} JSON::PP::encode_json(\%res); close $fh }
+    POSIX::_exit(0);
+}
+
+# bmc_results($pid, $dir, \%targets): { fqdn => check } once the child is done.
+sub bmc_results {
+    my ($pid, $dir, $targets) = @_;
+    return () unless $pid;
+    waitpid($pid, 0);
+    my $d = {};
+    if (open(my $fh, '<', "$dir/bmc.json")) { local $/; $d = eval { JSON::PP::decode_json(<$fh>) } // {}; close $fh }
+    my %out;
+    for my $f (keys %$targets) {
+        my $r = $d->{$f};
+        $out{$f} = ref $r eq 'ARRAY' ? HPS::BMCSensors::parse_plugin($r->[0], $r->[1])
+                                     : HPS::BMCSensors::parse_plugin(3, "BMC UNKNOWN - the check recorded no result\n");
+    }
+    return %out;
+}
+
+# emit_bmc($host, $check, $memo): the check line of a host (and its event line when
+# the state changed).
+sub emit_bmc {
+    my ($host, $check, $memo) = @_;
+    my $pair = HPS::Monitor::check_line($host, $check);
+    emit(@$pair);
+    emit_log_only(@$_) for HPS::Monitor::check_events($memo, time, $pair);
+    return;
+}
+
 sub check_host {
     my ($host, $dir, $idx) = @_;
     my $t0 = time;
@@ -211,6 +289,12 @@ sub run_once {
         $memo->{$_}{tried} = $now for grep { $memo->{$_} } @hosts;
     }
     my $dir = tempdir('hps-monitor-XXXXXX', TMPDIR => 1, CLEANUP => 1);
+    my $targets = HPS::Monitor::bmc_targets($reg);
+    if (!$all) {
+        my %want = map { lc($_) => 1 } @hosts;
+        delete $targets->{$_} for grep { !$want{$_} } keys %$targets;
+    }
+    my $bmc_pid = start_bmc($dir, $targets);
     my %running;
     my $i = 0;
     for my $host (@hosts) {
@@ -235,6 +319,7 @@ sub run_once {
         last if $p < 0;
         delete $running{$p};
     }
+    my %bmc = bmc_results($bmc_pid, $dir, $targets);
     for my $idx (0 .. $#hosts) {
         my $lines = [ [ 'err', "hps-monitor: host=$hosts[$idx] state=UNREACHABLE no result recorded" ] ];
         if (open(my $fh, '<', "$dir/$idx.json")) {
@@ -244,6 +329,9 @@ sub run_once {
             close $fh;
         }
         my @emit = $memo ? HPS::Monitor::throttle($memo, $hosts[$idx], $lines, time) : @$lines;
+        # The BMC line comes first: hps-metrics reads a host's newest run back from its summary line, so the check
+        # joins the node's run when it stands before the node's lines (and stays out of an UNREACHABLE host's).
+        emit_bmc($hosts[$idx], delete $bmc{ lc $hosts[$idx] }, $memo) if $bmc{ lc $hosts[$idx] };
         emit(@{ HPS::Monitor::mark($_) }) for @emit;
         emit_log_only(@$_) for HPS::Monitor::check_events($memo, time, @emit);
     }
@@ -254,6 +342,8 @@ sub run_once {
         emit(@$_) for @own;
         emit_log_only(@$_) for HPS::Monitor::check_events($memo, time, @own);
     }
+    # Hosts with a BMC that were not called (stopped, off on purpose, not paired): their BMC check, before their other lines.
+    emit_bmc($_, delete $bmc{$_}, $memo) for sort keys %bmc;
     emit(@{ HPS::Monitor::mark($_) }) for @stopped;
     # Hosts the IPS gave up pairing are not targets (not paired): say so here.
     emit(@{ HPS::Monitor::mark($_) }) for HPS::Monitor::pair_failed_lines($reg, time, $memo);

@@ -277,6 +277,28 @@ sub heartbeat ($memo, $now, $interval) {
     return (service_event('ok', $interval ? "alive interval=${interval}s" : 'alive, checks off'));
 }
 
+# check_line($host, $check): [priority, line] of one check result ({name, state,
+# summary, perf}).
+sub check_line ($host, $c) {
+    my $line = "hps-monitor: host=$host check=$c->{name} state=$c->{state} $c->{summary}";
+    $line .= " | $c->{perf}" if length $c->{perf};
+    return [ priority($c->{state}), $line ];
+}
+
+# bmc_targets($reg): { fqdn => mac } of the hosts the BMC check covers: a host with
+# a recorded BMC driver that reads sensors (not manual, not external: a power
+# device has none) and a registered name. Paired or not.
+sub bmc_targets ($reg) {
+    my %t;
+    for my $mac ($reg->host_list_all) {
+        my $drv = eval { $reg->host_exists($mac, 'bmc_driver') ? $reg->host_get($mac, 'bmc_driver') : undef };
+        next unless defined $drv && length $drv && $drv !~ /\A(?:manual|external)\z/;
+        my $f = eval { $reg->fqdn($mac) };
+        $t{ lc $f } = $mac if defined $f && length $f;
+    }
+    return \%t;
+}
+
 # host_lines($host, $parsed, $duration): list of [priority, line] for one host.
 sub host_lines ($host, $parsed, $duration) {
     my $dur = sprintf '%.1f', $duration;
@@ -286,9 +308,7 @@ sub host_lines ($host, $parsed, $duration) {
     my @out;
     my $worst = 'OK';
     for my $c (@{ $parsed->{checks} }) {
-        my $line = "hps-monitor: host=$host check=$c->{name} state=$c->{state} $c->{summary}";
-        $line .= " | $c->{perf}" if length $c->{perf};
-        push @out, [ priority($c->{state}), $line ];
+        push @out, check_line($host, $c);
         $worst = $c->{state} if $RANK{ $c->{state} } > $RANK{$worst};
     }
     my $n = @{ $parsed->{checks} };

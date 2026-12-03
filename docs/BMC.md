@@ -20,6 +20,7 @@ never get an interface there).
 
 ```
 hps-bmc status|on|off|force-off|reset|pxe-once|identify <host> [--json]
+hps-bmc sensors <host> [--json]
 hps-bmc console <host> [--seconds N]
 hps-bmc set <host> --driver NAME|auto [--addr A] [--option k=v]...
 hps-bmc credential <host|device:NAME> [--user U]
@@ -45,7 +46,8 @@ Exit codes of the actions (the contract IPS-04 and the lab chains rely on):
 `off` is a graceful shutdown, `force-off` is the hard power cut (the fence
 action), `reset` is a hard restart, `pxe-once` makes the next boot come from the
 network once and then powers the host on (or restarts it when it is on),
-`identify` lights the chassis LED.
+`identify` lights the chassis LED. `sensors` reads the fans, temperatures and power ("Sensors" below); it
+changes nothing on the BMC.
 `console` (see "Console" below) attaches to the serial console.
 
 A BMC takes seconds to carry out an `off` or `force-off` it accepted, and a driver
@@ -73,7 +75,7 @@ A driver is one executable `lib/bmc/drivers/<name>` (bash; core tools only:
   `console` action is the exception: stdin carries keystrokes, so the credential
   arrives on file descriptor 3 (same two lines). The
   controller starts the driver with a clean environment (plus `PATH`).
-- stdout: only `status` prints (the JSON above). Messages go to stderr.
+- stdout: only `status` and `sensors` print (the JSON above and the document of "Sensors"). Messages go to stderr.
 - Exit codes as in the table above. A driver that cannot do an action exits 5.
 
 The Redfish drivers pass the credential to `curl` through a config on its stdin
@@ -89,8 +91,13 @@ the credential to the PDU command's stdin. The IPMI user name does appear in the
 | `redfish-generic` | any DMTF Redfish BMC | system and manager discovered from the collections; `ResetType` taken from `@Redfish.AllowableValues` (candidates in order: on `On ForceOn`; off `GracefulShutdown`; force-off `ForceOff`; reset `ForceRestart PowerCycle GracefulRestart`); the boot mode is sent only when the system has that property; `Pxe` must be an allowed override target |
 | `dell-idrac` | Dell iDRAC | Redfish with the iDRAC paths (`System.Embedded.1`, `iDRAC.Embedded.1`); the boot override sends no mode. Written to the contract and unproven until a Dell is in the lab |
 | `ipmi` | IPMI-only devices | `ipmitool -I lanplus` (`BMC_OPT_interface` overrides); `off` is `chassis power soft`; `pxe-once` is `chassis bootdev pxe options=efiboot` then power on or reset |
-| `external` | switched PDU outlet, smart plug | see below; `pxe-once` and `identify` exit 5, the node relies on network-first boot order |
+| `external` | switched PDU outlet, smart plug | see below; `pxe-once`, `identify` and `sensors` exit 5, the node relies on network-first boot order |
 | `manual` | nothing automatable | every action logs an operator instruction and exits 5 |
+
+The Redfish drivers read `sensors` from the chassis `Thermal` and `Power` resources: `hpe-ilo` from
+`/redfish/v1/Chassis/1/Thermal/` and `.../Power/` (trailing slashes), `redfish-generic` and `dell-idrac` from every
+member of `/redfish/v1/Chassis` (the chassis document's own `Thermal` and `Power` links, else `<chassis>/Thermal` and
+`<chassis>/Power`). `ipmi` reads `ipmitool sdr`. See "Sensors".
 
 Redfish options: `tls_verify=yes` verifies the BMC certificate (default: BMCs
 carry self-signed certificates, so verification is off), `timeout` (seconds,
@@ -113,6 +120,45 @@ or `status`. The command prints `on` or `off` for `status`, reads the
 credential on stdin, and exits 0, or 3/4/5/1 as the contract says. `reset`
 cycles the outlet (`off`, `BMC_OPT_cycle_delay` seconds, default 5, `on`).
 A device still used by a host cannot be deleted.
+
+## Sensors
+
+`hps-bmc sensors <host> [--json]` reads the fans, temperatures and power the BMC reports. It is read-only: the Redfish
+drivers send GET requests only and `ipmi` runs `ipmitool sdr`; nothing is changed on the BMC, `bmc_last` and the power keys
+are left as they are, and a successful read is not logged (the monitor repeats it every tick; a failed one is, as
+`action=sensors ... exit=<n>`, and the `bmc` event rule of `docs/LOGGING.md` leaves it out). The credential is handled as
+for every action: on the driver's stdin, never in an argument, a log, an output or a test fixture.
+
+The driver prints one JSON line (the controller, `HPS::BMC::normalise_sensors`, reduces it to this form and drops anything
+else, so no serial number, model or address leaves it):
+
+```
+{"fans":[{"name":"Fan 1","health":"ok","percent":23}],
+ "temperatures":[{"name":"01-Inlet Ambient","celsius":22,"health":"ok","upper_critical":42,"upper_fatal":47}],
+ "power":{"consumed_watts":168,"supplies":[{"name":"HpeServerPowerSupply","health":"ok","watts":84}]}}
+```
+
+- `fans`: `name`, `health`, and `percent` or `rpm` (what the BMC measures in; a fan with no reading has neither). A fan whose
+  `Status.State` is `Absent` is left out.
+- `temperatures`: `name`, `celsius`, `health` and, when the BMC gives them, `upper_warning` (Redfish
+  `UpperThresholdNonCritical`), `upper_critical` and `upper_fatal`. A sensor with no reading is left out.
+- `power`: `consumed_watts` (the first chassis `PowerControl` that has `PowerConsumedWatts`, else its
+  `PowerMetrics.AverageConsumedWatts`; absent when the BMC gives none) and `supplies`, each with `name`, `health` and `watts`
+  (`PowerOutputWatts`, else `LastPowerOutputWatts`) when given. Names are the BMC's own and need not be unique (an iLO 4
+  names every supply `HpeServerPowerSupply`).
+- `health` is `ok`, `warning`, `critical` (the BMC's `Status.Health`) or `unknown` (it gave none).
+
+The text form lists the same figures, one sensor a line. Exit codes are the contract's: 0 ok, 3 credential refused, 4
+unreachable (retried like any action by `hps-bmc`; the monitor's check makes one try), 5 no sensors on this device (the BMC
+has neither a `Thermal` nor a `Power` resource, the driver is `external` or `manual`, or no driver is recorded), 1 failed.
+
+`ipmi` takes the figures from `ipmitool sdr`, which gives readings and a status but no thresholds: a reading in `degrees C`
+is a temperature, `RPM` or `percent` (on a sensor named Fan) a fan, `Watts` power; the status column gives the health (`ok`;
+`nc` warning; `cr` and `nr` critical; any other unknown). `consumed_watts` is the first `Watts` sensor whose name contains
+"Consum", else the first containing "Total" or "System". A supply is a sensor named PS, PSU, Power Supply or Power Unit and a
+number with a status word instead of a measurement. This reading is tested against a shim only, like the rest of `ipmi`.
+
+The check that records these figures every tick is `bin/check_bmc` (`docs/MONITORING.md`, "The BMC check").
 
 ## Console
 
@@ -242,7 +288,8 @@ off `power_off_wait_seconds`, `power_off_guest_stop_seconds`,
    catch-all, and a case to `t/97-bmc.t`.
 4. A driver without a console exits 5 for `console`; one with a console reads
    the credential from fd 3 and honours `BMC_CONSOLE_SECONDS` (see "Console").
-5. Test it with PATH shims for `curl` or `ipmitool` as in
+5. Add `sensors` to it (Redfish drivers get it from `redfish-common.sh`; a chassis path that cannot be discovered is the
+   quirk `RF_CHASSIS_DEFAULT`). Test it with PATH shims for `curl` or `ipmitool` as in
    `scripts/tests/test_p3_97_bmc_drivers.bats`: canned answers, an argv record,
    and an assertion that the credential is in no argv. The console shims are in
    `scripts/tests/test_p3_163_bmc_console.bats`.
@@ -258,7 +305,8 @@ run 15. The credential is in the keysafe only; `lab/ilo.sh` and
 `lab/secrets/ilo` are deleted, and the lab console tools call `hps-bmc console`.
 
 Tested against shims only, never against a real device: the `ipmi`, `external`
-and `redfish-generic` drivers, and `dell-idrac`. `ipmi` cannot be used with the
+and `redfish-generic` drivers, and `dell-idrac`. The `sensors` action is tested against fixtures in the shape of an iLO 4
+and of a generic BMC (`scripts/tests/data/bmc-sensors`); a first read of the real iLO is the proof for `hpe-ilo`. `ipmi` cannot be used with the
 DL360 because its iLO password exceeds IPMI 2.0's 20-byte limit. The audit's
 `ipmitool` and DMI collection has not run on the DL360, and the audit image
 build is not checked here.

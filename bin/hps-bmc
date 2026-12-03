@@ -23,6 +23,8 @@ sub usage {
 Usage:
   hps-bmc status|on|off|force-off|reset|pxe-once|identify <host> [--json] [--no-boot-wait]
   hps-bmc status <host> --json      {"power":"on|off|unknown","model","serial","bmc_firmware"}
+  hps-bmc sensors <host> [--json]
+      fans, temperatures and power read from the BMC (read-only; docs/BMC.md "Sensors")
   hps-bmc console <host> [--seconds N]
       serial console: stdin keystrokes in, console output out; ends after N seconds
       (1..3600, default 600) or when the far end closes, then detaches cleanly
@@ -80,6 +82,40 @@ sub cmd_action {
     }
     elsif ($action ne 'status' && length $r->{stdout}) { print $r->{stdout} }
     return $r->{rc};
+}
+
+sub cmd_sensors {
+    my ($bmc, @args) = @_;
+    my $json;
+    GetOptionsFromArray(\@args, 'json' => \$json) or return usage();
+    return usage('sensors needs one host') unless @args == 1;
+    my $r = $bmc->run($args[0], 'sensors');
+    print STDERR $r->{stderr} if length $r->{stderr};
+    return $r->{rc} unless $r->{sensors};
+    if ($json) { print JSON::PP->new->canonical->encode($r->{sensors}), "\n"; return 0 }
+    print render_sensors($r->{sensors});
+    return 0;
+}
+
+# render_sensors(\%sensors): the text form, one sensor a line.
+sub render_sensors {
+    my ($s) = @_;
+    my $out = '';
+    $out .= "fans:\n" . join('', map {
+        sprintf("  %-28s %-9s %s\n", $_->{name}, (defined $_->{percent} ? "$_->{percent} %" : defined $_->{rpm} ? "$_->{rpm} rpm" : '-'), $_->{health})
+    } @{ $s->{fans} });
+    $out .= "temperatures:\n" . join('', map {
+        my @u = (defined $_->{upper_warning} ? "warning $_->{upper_warning}" : (), defined $_->{upper_critical} ? "critical $_->{upper_critical}" : (),
+                 defined $_->{upper_fatal} ? "fatal $_->{upper_fatal}" : ());
+        sprintf("  %-28s %-9s %s%s\n", $_->{name}, "$_->{celsius} C", $_->{health}, (@u ? '  (upper ' . join(', ', @u) . ')' : ''))
+    } @{ $s->{temperatures} });
+    my $p = $s->{power};
+    $out .= "power:\n";
+    $out .= sprintf("  %-28s %-9s\n", 'consumed', "$p->{consumed_watts} W") if defined $p->{consumed_watts};
+    $out .= join('', map {
+        sprintf("  %-28s %-9s %s\n", $_->{name}, (defined $_->{watts} ? "$_->{watts} W" : '-'), $_->{health})
+    } @{ $p->{supplies} });
+    return $out;
 }
 
 sub cmd_console {
@@ -176,6 +212,7 @@ sub main {
     return usage() if $cmd =~ /^(?:-h|--help|help)$/;
     my $bmc = HPS::BMC->new;
     return cmd_action($bmc, $cmd, @args) if $ACTION{$cmd};
+    return cmd_sensors($bmc, @args)  if $cmd eq 'sensors';
     return cmd_console($bmc, @args)  if $cmd eq 'console';
     return cmd_set($bmc, @args)        if $cmd eq 'set';
     return cmd_credential($bmc, @args) if $cmd eq 'credential';

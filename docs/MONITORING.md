@@ -22,6 +22,8 @@ beyond the log.
   `hps-monitor loop`. It calls `scripts/hps-run.sh --json <fqdn> nagios-check --all`
   for each paired node and logs the result.
 
+- Also on the IPS: the check `bmc` (`bin/check_bmc`, run by `hps-monitor`) for every host that has a BMC; see "The BMC check".
+
 The targets are the paired nodes only: hosts of the registry that the dispatcher
 also lists as agents (names starting `stale-` are ignored). No node script runs
 on the IPS; a run of every node also checks the IPS's own resources and log
@@ -228,6 +230,56 @@ guest"). A guest that is resumed leaves `paused` at the next run.
   - 3 of 4 peers beating; stale: tch-004`. The issue register opens `om3-hb`
   issues from om3's own send error lines (docs/ISSUES.md).
 
+## The BMC check
+
+The IPS asks the BMC of each host that has one for its fans, temperatures and power, and logs the answer like any other
+check, so the figures reach `metrics.log` and `hps-metrics` (owner's request of 2026-12-03: the DL360 `base-001`). The
+read is `hps-bmc sensors` (`docs/BMC.md`, "Sensors"); the check is `bin/check_bmc <mac|hostname>`, a nagios-style
+plugin that prints one line, `BMC <STATE> - <text> | <perfdata>`, and exits 0, 1, 2 or 3.
+
+- **Which hosts:** every registry host with a BMC driver recorded (`bmc_driver`) other than `manual` and `external` (a power
+  outlet has no sensors), paired or not, up or down: the BMC is the IPS's to ask. A host with no driver is not checked.
+- **When:** in every run of every host, that is at `monitor_interval_seconds` (the monitor has no interval per check, so
+  the BMC check has none of its own: see "Not built" below). `hps-monitor run --host <host>` checks the named host's BMC
+  too. The BMC calls run in one child while the node calls run, host after host, each bounded at 60 seconds (the plugin's
+  own call at 45, one try, no retry: the next tick is the retry).
+- **Logged as** `hps-monitor: host=<fqdn> check=bmc state=<STATE> <text> | <perfdata>`, the line before the host's node
+  checks, so `hps-metrics last` counts it in the host's newest run (a host that is UNREACHABLE shows as such: its `bmc`
+  line is in the log and in `series`, not in `last`).
+- **State:** the worst of every sensor. A temperature at or over its `upper_critical` threshold is CRITICAL, at or over
+  its `upper_warning` WARNING; a fan, temperature or power supply the BMC itself reports `critical` is CRITICAL and
+  `warning` WARNING (the BMC's own health, not a threshold of ours); a health the BMC does not give counts for nothing.
+  UNKNOWN when the BMC cannot be read (it does not answer, refuses the credential, has no sensors, or no driver is
+  recorded) with the reason in the text, and when it reports no sensor at all. The check never fails the run: a BMC that
+  does not answer is that one UNKNOWN line. Like any check that is not OK it also gets an event line when its state changes
+  and again every 50 minutes while it holds (above).
+
+| Label | Meaning |
+| --- | --- |
+| `<name>_fan_pct` | a fan read as a percent of its speed (`%`) |
+| `<name>_fan_rpm` | a fan read in rpm (plain number) |
+| `<name>_temp_c` | a temperature in Celsius, with the BMC's upper non-critical and critical thresholds as `warn;crit` (`22;;42` when it gives only the critical one) |
+| `power_watts` | the consumed power, in watts |
+| `<name>_psu_watts` | a power supply's output in watts, when the BMC gives it |
+| `fans`, `temps`, `psus` | how many of each the BMC reported |
+
+`<name>` is the BMC's name for the sensor in lower case with other characters as `_` (`01-Inlet Ambient` is
+`01-inlet_ambient`); a second sensor of the same name gets `_2`, `_3` (an iLO 4 names its supplies alike). Example, the
+lab DL360 in the shape of an iLO 4:
+
+```
+hps-monitor: host=base-001.lab.hps check=bmc state=OK BMC OK - 3 fans (max 31%), 3 temperatures (max 40 C, 02-CPU 1), 168 W, 2 power supplies | fans=3 temps=3 psus=2 fan_1_fan_pct=23% fan_2_fan_pct=31% fan_3_fan_pct=27% 01-inlet_ambient_temp_c=22;;42 02-cpu_1_temp_c=40;;70 03-cpu_2_temp_c=38;;70 power_watts=168 hpeserverpowersupply_psu_watts=84 hpeserverpowersupply_2_psu_watts=84
+hps-monitor: host=base-001.lab.hps check=bmc state=UNKNOWN BMC UNKNOWN - the BMC did not answer: hpe-ilo: BMC 192.0.2.50 unreachable (curl exit 7)
+```
+
+It takes effect when the boot server's `hps-monitor` is restarted on the tree that has it (the loop is a long-lived
+process); no cluster key is needed. It is a boot server side check: no node image changes.
+
+Not built: an interval of its own for a check, so that the BMC (slow, and an iLO 4 is slower under load) could be read
+every 5 minutes while the nodes are read every 30 seconds. The smallest change is a second timestamp in the loop's memo
+(`$memo->{_bmc_at}`, as the heartbeat keeps its own) and a cluster key `monitor_bmc_interval_seconds`: `run_once` would call
+`start_bmc` only when the time since the last pass reaches the key.
+
 ## Log lines
 
 Every line goes to syslog (tag `hps`, facility `local0`; OK is `info`, WARNING
@@ -322,6 +374,10 @@ health badge's monitor row call it.
   an overview in one call.
 - `ips` is the IPS itself (`ips.<domain>`, its `disk_resources` and `disk_log`
   checks).
+- A host's `bmc` check ("The BMC check") shows in `last` as its text and, in `--json`, every fan, temperature and the
+  watts in its `perf`. It has no utilisation and is not in the compound; `series` carries the raw `bmc_temp_max_c` (the
+  hottest sensor, `C`), `bmc_fan_max_pct` (`%`), `bmc_fan_max_rpm` (`rpm`) and `bmc_power_watts` (`W`), bucketed like the
+  other raw values.
 - `series <host> --guest <vm>`: one guest's series, see "Per guest" below.
 
 ### Per guest

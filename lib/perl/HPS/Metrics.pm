@@ -35,6 +35,10 @@ package HPS::Metrics;
 #   net    = throughput is recorded (raw net_rx_Bps, net_tx_Bps) but no link
 #            capacity is known anywhere (the audit's speed is null), so net has
 #            no utilisation and stays out of the compound
+#   bmc    = (check bmc, the host's BMC: docs/MONITORING.md "The BMC check") no
+#            utilisation and not in the compound; raw bmc_temp_max_c (the hottest
+#            <name>_temp_c, Celsius), bmc_fan_max_pct and bmc_fan_max_rpm (the
+#            fastest <name>_fan_pct, <name>_fan_rpm) and bmc_power_watts (power_watts)
 #   compound = the max of cpu, mem, load, disk and pool: anything high
 #            makes it high.
 # In a series a bucket keeps the max of each utilisation and raw value, and the
@@ -72,9 +76,10 @@ our %GUEST_UNIT  = (cpu_pct => '%', rss => 'B', mem => 'B', vcpus => '', rd_Bps 
 
 our @COMPOUND   = qw(cpu mem load disk pool);            # in the compound, in this order
 our @RESOURCES  = (@COMPOUND, 'diskio', 'swap');        # every utilisation; diskio and swap are not in the compound
-our @RAW        = qw(cpu_busy_pct mem_available_pct load1 net_rx_Bps net_tx_Bps diskio_rd_Bps diskio_wr_Bps swap_total_bytes swap_in_Bps swap_out_Bps);
+our @RAW        = qw(cpu_busy_pct mem_available_pct load1 net_rx_Bps net_tx_Bps diskio_rd_Bps diskio_wr_Bps swap_total_bytes swap_in_Bps swap_out_Bps bmc_temp_max_c bmc_fan_max_pct bmc_fan_max_rpm bmc_power_watts);
 our %RAW_UNIT   = (cpu_busy_pct => '%', mem_available_pct => '%', load1 => '', net_rx_Bps => 'B/s',
-                   net_tx_Bps => 'B/s', diskio_rd_Bps => 'B/s', diskio_wr_Bps => 'B/s', swap_total_bytes => 'B', swap_in_Bps => 'B/s', swap_out_Bps => 'B/s');
+                   net_tx_Bps => 'B/s', diskio_rd_Bps => 'B/s', diskio_wr_Bps => 'B/s', swap_total_bytes => 'B', swap_in_Bps => 'B/s', swap_out_Bps => 'B/s',
+                   bmc_temp_max_c => 'C', bmc_fan_max_pct => '%', bmc_fan_max_rpm => 'rpm', bmc_power_watts => 'W');
 
 {
     package HPS::Metrics::Error;
@@ -190,6 +195,15 @@ sub utilisation ($r) {
         $u{swap} = _pct($p->{used_pct}{value});
         $raw{swap_total_bytes} = $p->{swap_total}{value} if $p->{swap_total};
         $raw{$_} = $p->{$_}{value} for grep { $p->{$_} } qw(swap_in_Bps swap_out_Bps);
+    }
+    elsif ($c eq 'bmc') {
+        my %m = (
+            bmc_temp_max_c  => _max(map { $p->{$_}{value} } grep { /_temp_c\z/ } keys %$p),
+            bmc_fan_max_pct => _max(map { $p->{$_}{value} } grep { /_fan_pct\z/ } keys %$p),
+            bmc_fan_max_rpm => _max(map { $p->{$_}{value} } grep { /_fan_rpm\z/ } keys %$p),
+            bmc_power_watts => $p->{power_watts} ? $p->{power_watts}{value} : undef,
+        );
+        defined $m{$_} and $raw{$_} = $m{$_} for keys %m;
     }
     elsif ($c eq 'net') {
         # the busiest interface each way (a bridge and its port carry the same bytes)

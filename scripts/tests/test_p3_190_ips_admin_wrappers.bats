@@ -137,8 +137,8 @@ teardown() {
   run ! grep -q 'S3cret-pw' "$TEST_DIR/syslog"
 }
 
-@test "hps-bmc is narrowed to status, list, set, select, on, console and force-off" {
-  for s in status list set select on console force-off; do
+@test "hps-bmc is narrowed to status, sensors, list, set, select, on, console and force-off" {
+  for s in status sensors list set select on console force-off; do
     run "$W/hps-bmc" "$s" tch-001
     [ "$status" -eq 0 ]
   done

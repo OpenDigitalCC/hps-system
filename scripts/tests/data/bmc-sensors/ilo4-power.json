@@ -1,0 +1,51 @@
+{
+  "@odata.context": "/redfish/v1/$metadata#Chassis/Members/1/Power$entity",
+  "@odata.id": "/redfish/v1/Chassis/1/Power/",
+  "@odata.type": "#Power.1.1.0.Power",
+  "Id": "Power",
+  "Name": "PowerMetrics",
+  "PowerCapacityWatts": 1000,
+  "PowerConsumedWatts": 168,
+  "PowerControl": [
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Power/#PowerControl/0",
+      "MemberId": "0",
+      "PowerCapacityWatts": 1000,
+      "PowerConsumedWatts": 168,
+      "PowerMetrics": {
+        "AverageConsumedWatts": 163,
+        "IntervalInMin": 20,
+        "MaxConsumedWatts": 201,
+        "MinConsumedWatts": 142
+      }
+    }
+  ],
+  "PowerSupplies": [
+    {
+      "FirmwareVersion": "1.00",
+      "LastPowerOutputWatts": 84,
+      "LineInputVoltage": 230,
+      "LineInputVoltageType": "ACHighLine",
+      "Model": "EXAMPLE-PSU-MODEL",
+      "Name": "HpeServerPowerSupply",
+      "PowerCapacityWatts": 800,
+      "PowerSupplyType": "Unknown",
+      "SerialNumber": "SN-EXAMPLE-0001",
+      "SparePartNumber": "EXAMPLE-SPARE",
+      "Status": { "Health": "OK", "State": "Enabled" }
+    },
+    {
+      "FirmwareVersion": "1.00",
+      "LastPowerOutputWatts": 84,
+      "LineInputVoltage": 230,
+      "LineInputVoltageType": "ACHighLine",
+      "Model": "EXAMPLE-PSU-MODEL",
+      "Name": "HpeServerPowerSupply",
+      "PowerCapacityWatts": 800,
+      "PowerSupplyType": "Unknown",
+      "SerialNumber": "SN-EXAMPLE-0002",
+      "SparePartNumber": "EXAMPLE-SPARE",
+      "Status": { "Health": "OK", "State": "Enabled" }
+    }
+  ]
+}

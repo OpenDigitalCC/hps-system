@@ -732,6 +732,11 @@ Out-of-band power and console. `<host>` as above.
   `hps-workload start` does, and are refused (exit 3) while they do not answer;
   `--no-boot-wait` skips that.
 
+`hps-bmc sensors <host> [--json]`
+: Fans, temperatures and power as the BMC reports them (read-only; "Sensors" in
+  `docs/BMC.md`). The boot server records them every monitor tick as the check `bmc`
+  (`docs/MONITORING.md`).
+
 `hps-bmc console <host> [--seconds N]`
 : Serial console: stdin in, output out; ends after N seconds (1 to 3600,
   default 600).

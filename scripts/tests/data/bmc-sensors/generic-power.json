@@ -1,0 +1,33 @@
+{
+  "@odata.id": "/redfish/v1/Chassis/Self/Power",
+  "@odata.type": "#Power.v1_5_4.Power",
+  "Id": "Power",
+  "Name": "Power",
+  "PowerControl": [
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Power#/PowerControl/0",
+      "MemberId": "0",
+      "Name": "System Power Control",
+      "PowerConsumedWatts": 212,
+      "PowerCapacityWatts": 1600
+    }
+  ],
+  "PowerSupplies": [
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Power#/PowerSupplies/0",
+      "MemberId": "0",
+      "Name": "Power Supply 1",
+      "PowerOutputWatts": 106,
+      "SerialNumber": "SN-EXAMPLE-0003",
+      "Status": { "Health": "OK", "State": "Enabled" }
+    },
+    {
+      "@odata.id": "/redfish/v1/Chassis/Self/Power#/PowerSupplies/1",
+      "MemberId": "1",
+      "Name": "Power Supply 2",
+      "PowerOutputWatts": 106,
+      "SerialNumber": "SN-EXAMPLE-0004",
+      "Status": { "Health": "OK", "State": "Enabled" }
+    }
+  ]
+}

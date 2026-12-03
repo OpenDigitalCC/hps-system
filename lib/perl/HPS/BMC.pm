@@ -34,7 +34,7 @@ package HPS::BMC::Error {
 }
 
 my $LIBBMC = File::Spec->catdir(dirname(dirname(dirname(File::Spec->rel2abs(__FILE__)))), 'bmc');
-my %ACTIONS = map { $_ => 1 } qw(status on off force-off reset pxe-once identify);
+my %ACTIONS = map { $_ => 1 } qw(status on off force-off reset pxe-once identify sensors);
 my $NAME_RE = qr/^[a-z0-9][a-z0-9_-]*$/;
 my $OPT_RE  = qr/^[a-z][a-z0-9_]*$/;
 
@@ -444,8 +444,21 @@ sub run ($self, $host, $action) {
         $self->_log('warn', "action=$action host=$r->{mac} driver=$r->{driver} exit=4 try=$try; retrying");
         $self->{sleep}->($self->{retry_delay});
     }
+    # sensors is a read the monitor repeats every tick: only a failure is logged
+    # (the success line would be an event "power done" every time).
     $self->_log($res->{rc} == 0 ? 'info' : 'warn',
-        "action=$action host=$r->{mac} driver=$r->{driver} exit=$res->{rc} tries=$res->{tries}");
+        "action=$action host=$r->{mac} driver=$r->{driver} exit=$res->{rc} tries=$res->{tries}")
+        unless $action eq 'sensors' && $res->{rc} == 0;
+    if ($action eq 'sensors' && $res->{rc} == 0) {
+        my $s = eval { normalise_sensors(JSON::PP::decode_json($res->{stdout})) };
+        if ($s) { $res->{sensors} = $s }
+        else {
+            $res->{rc} = 1;
+            $res->{stderr} .= "Driver $r->{driver} printed no valid sensors JSON\n";
+            $self->_log('warn', "action=sensors host=$r->{mac} driver=$r->{driver} exit=1 tries=$res->{tries}");
+        }
+    }
+    return $res if $action eq 'sensors';    # read-only: bmc_last and the power keys are left as they are
     if ($action eq 'status' && $res->{rc} == 0) {
         my $st = eval { JSON::PP::decode_json($res->{stdout}) };
         if (ref $st eq 'HASH') {
@@ -459,6 +472,45 @@ sub run ($self, $host, $action) {
     }
     $self->_record($r->{mac}, $res);
     return $res;
+}
+
+# normalise_sensors($doc): the driver's sensors document reduced to the contract
+# (docs/BMC.md "Sensors"): {fans => [{name, health, percent|rpm}], temperatures =>
+# [{name, celsius, health, upper_warning?, upper_critical?, upper_fatal?}], power =>
+# {consumed_watts?, supplies => [{name, health, watts?}]}}. Numbers are numbers,
+# health is ok, warning, critical or unknown, other fields are dropped. Dies when
+# the document is not that shape.
+sub normalise_sensors ($d) {
+    die "not an object\n" unless ref $d eq 'HASH';
+    my $num = sub ($v) { return (defined $v && !ref $v && $v =~ /\A-?[0-9]+(?:\.[0-9]+)?\z/) ? $v + 0 : undef };
+    my $hl  = sub ($v) { return (defined $v && !ref $v && $v =~ /\A(?:ok|warning|critical)\z/) ? $v : 'unknown' };
+    my $nm  = sub ($v) { return (defined $v && !ref $v && length $v) ? "$v" : 'unnamed' };
+    my $list = sub ($k) { my $l = $d->{$k} // []; die "$k is not a list\n" unless ref $l eq 'ARRAY'; return grep { ref $_ eq 'HASH' } @$l };
+    my (@fans, @temps, @psus);
+    for my $f ($list->('fans')) {
+        my %o = (name => $nm->($f->{name}), health => $hl->($f->{health}));
+        for my $k (qw(percent rpm)) { my $v = $num->($f->{$k}); $o{$k} = $v if defined $v }
+        push @fans, \%o;
+    }
+    for my $t ($list->('temperatures')) {
+        my $c = $num->($t->{celsius});
+        next unless defined $c;
+        my %o = (name => $nm->($t->{name}), celsius => $c, health => $hl->($t->{health}));
+        for my $k (qw(upper_warning upper_critical upper_fatal)) { my $v = $num->($t->{$k}); $o{$k} = $v if defined $v }
+        push @temps, \%o;
+    }
+    my $p = $d->{power} // {};
+    die "power is not an object\n" unless ref $p eq 'HASH';
+    for my $s (ref $p->{supplies} eq 'ARRAY' ? grep { ref $_ eq 'HASH' } @{ $p->{supplies} } : ()) {
+        my %o = (name => $nm->($s->{name}), health => $hl->($s->{health}));
+        my $w = $num->($s->{watts});
+        $o{watts} = $w if defined $w;
+        push @psus, \%o;
+    }
+    my %power = (supplies => \@psus);
+    my $w = $num->($p->{consumed_watts});
+    $power{consumed_watts} = $w if defined $w;
+    return { fans => \@fans, temperatures => \@temps, power => \%power };
 }
 
 # _settle_before_on($r, $cred): a driver answers "already on" from one read of the

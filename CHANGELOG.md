@@ -28,6 +28,27 @@ capabilities and removals are called out explicitly.
   `hps-workload status` and in the refusal of `start`; the state stays `creating`. `create` on a `creating` workload continues it exactly as
   `create --resume` does; steps already done are skipped. A created workload is refused as before.
 
+## BMC sensors: fans, temperatures and power, read and kept in the stats (2026-12-03)
+
+- **New** `hps-bmc sensors <host> [--json]`, a read-only action of the driver contract: the fans (name, percent or rpm, health),
+  temperatures (name, Celsius, the BMC's upper thresholds when given, health) and power (consumed watts, power supplies with
+  health) of the host's BMC. `hpe-ilo` reads `/redfish/v1/Chassis/1/Thermal/` and `Power/`, `redfish-generic` (and `dell-idrac`)
+  discover the chassis and follow its links, `ipmi` reads `ipmitool sdr`, `external` and `manual` exit 5. Only GET is sent; the
+  credential is handled as by every other action. The verb is open through `ips-admin` (`hps-op hps-bmc sensors <host>`).
+  A successful read is not logged and is not recorded as `bmc_last`; the rsyslog `bmc` event rule leaves `action=sensors` out.
+- **New** the check `bmc` (`bin/check_bmc`, nagios-style: exit 0 to 3), run by `hps-monitor` on the boot server for every host
+  with a BMC driver (not `manual` or `external`) in each run of every host, beside the node calls, and logged as
+  `host=<fqdn> check=bmc` so its perfdata reaches `metrics.log`: `<name>_fan_pct` or `<name>_fan_rpm` per fan, `<name>_temp_c`
+  per temperature (with the BMC's thresholds), `power_watts`, `<name>_psu_watts`, `fans`, `temps`, `psus`. WARNING or CRITICAL
+  from the BMC's own health and from a temperature at its upper threshold; UNKNOWN, with the reason, when the BMC does not
+  answer (one try, never an error that stops another check). **Boot server side:** it starts when `hps-monitor` is restarted on
+  this tree; no cluster key, no node image. It runs at `monitor_interval_seconds` (the monitor has no interval per check).
+- **Changed** `hps-metrics`: the `bmc` check shows in `last` with its text (every figure in `--json`); `series` has the raw
+  `bmc_temp_max_c`, `bmc_fan_max_pct`, `bmc_fan_max_rpm` and `bmc_power_watts`. Not a utilisation and not in the compound.
+- Tests: `scripts/tests/test_p3_460_bmc_sensors.bats` (drivers, fixtures in the shape of an iLO 4 and a generic BMC under
+  `scripts/tests/data/bmc-sensors`), `test_p3_461_bmc_sensors_check.bats` (CLI, check, monitor), `t/460-bmc-sensors.t`.
+  `docs/BMC.md` "Sensors", `docs/MONITORING.md` "The BMC check".
+
 ## Power-off waits for the machines the host carries (2026-12-02)
 
 - **Fixed** `hps-node power-off base-001` forced the power off through the BMC 120 s after asking the host to halt. The host is a base

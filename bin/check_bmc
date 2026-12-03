@@ -1,0 +1,51 @@
+#!/usr/bin/env perl
+# check_bmc: nagios-style check of a host's fans, temperatures and power, read
+# from its BMC through `hps-bmc sensors` (HPS::BMC, docs/BMC.md "Sensors"; the
+# check itself is docs/MONITORING.md "The BMC check"). hps-monitor runs it for
+# every host that has a BMC driver, on the boot server, and logs its line.
+#
+#   check_bmc <mac|hostname>
+#
+# Prints one line, "BMC <STATE> - <text> | <perfdata>", and exits 0 OK, 1 WARNING,
+# 2 CRITICAL, 3 UNKNOWN. A BMC that does not answer, refuses the credential or has
+# no sensors is UNKNOWN and says why; the check never dies, so a failing BMC stops
+# nothing else. Read-only: the only BMC call is the sensors action. One try, no
+# retry (the next tick is the retry); the call is bounded by CHECK_BMC_TIMEOUT
+# seconds (default 45).
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use HPS::BMC;
+use HPS::BMCSensors;
+
+$| = 1;
+
+sub finish {
+    my ($r) = @_;
+    print HPS::BMCSensors::line($r), "\n";
+    exit $r->{code};
+}
+
+my $host = shift @ARGV;
+finish(HPS::BMCSensors::unknown('usage: check_bmc <mac|hostname>')) unless defined $host && length $host && !@ARGV;
+
+my $t = $ENV{CHECK_BMC_TIMEOUT};
+$t = 45 unless defined $t && $t =~ /\A[1-9][0-9]{0,2}\z/;
+
+my $r = eval {
+    my $bmc = HPS::BMC->new(tries => 1, timeout => $t);
+    $bmc->run($host, 'sensors');
+};
+if (!$r) {
+    my $e = $@;
+    my $m = ref $e && $e->can('message') ? $e->message : "$e";
+    finish(HPS::BMCSensors::unknown($m || 'the BMC could not be asked'));
+}
+if ($r->{rc} != 0 || !$r->{sensors}) {
+    my %why = (3 => 'the BMC refused the credential', 4 => 'the BMC did not answer', 5 => 'no sensors from this BMC');
+    my ($line) = grep { length } split /\n/, $r->{stderr} // '';
+    my $why = $why{ $r->{rc} } // "the BMC read failed (exit $r->{rc})";
+    finish(HPS::BMCSensors::unknown(defined $line ? "$why: $line" : $why));
+}
+finish(eval { HPS::BMCSensors::result($r->{sensors}) } // HPS::BMCSensors::unknown('the sensors reading could not be graded'));
