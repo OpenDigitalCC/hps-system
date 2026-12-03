@@ -291,7 +291,9 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
     my $path = $wl->definition_path($name);
     my $old = $wl->load($name);
     my @bad = ((($rec->{state} // '') eq 'creating' ? ('the create is not finished (finish it with create --resume, or destroy)') : ()),
-        (ref $rec->{move_pending} eq 'HASH' ? ('a move is part done') : ()), ($rec->{destroy_pending} ? ('a destroy is part done') : ()));
+        (ref $rec->{move_pending} eq 'HASH' ? ('a move is part done (finish it with hps-workload move)') : ()),
+        (ref $rec->{migrate_pending} eq 'HASH' ? ('a migration is part done (finish it with hps-workload migrate)') : ()),
+        ($rec->{destroy_pending} ? ('a destroy is part done') : ()));
     _fail('refused', "workload '$name' cannot be edited now: @bad") if @bad;
     my ($changes, $netch) = classify($wl, $name, $old, $def, $rec);
     if (ref $rec->{nets_pending} eq 'HASH') {

@@ -101,6 +101,23 @@ sub setnets { my (@n) = @_; return sub { $_[0]{vms}[0]{nets} = [@n] } }
     is($sim->{cards}{ MoveFixture::mac($f, 'ca') . ' web-vm' }[0]{bridge}, 'br-db', 'the guest as the host has it is on br-db');
     my $again = EditFixture::edit($wl, 'web', setnets('db'), dry_run => 1);
     is(scalar @{ $again->{edit}{changes} }, 0, 'a second run differs in nothing');
+    # migrate (HPS::Workload::Migrate) defines the destination guest from the stored definition and the recorded MACs: that is the edited machine
+    my $def = $wl->load('web');
+    my $v = $def->{vms}[0];
+    my $args = $wl->_define_args($wl->layout, $v, $wl->_vm_info($def, $v), [ recmacs($f) ]);
+    my @a = @$args;
+    is_deeply([ map { $a[ $_ + 1 ] } grep { $a[$_] eq '--net' } 0 .. $#a - 1 ], ['br-db'], 'migrate would define the guest on the destination on the edited bridge');
+    is_deeply([ map { $a[ $_ + 1 ] } grep { $a[$_] eq '--mac' } 0 .. $#a - 1 ], [$mac0], '... with the MAC it had');
+}
+
+#--- an edit is refused while a migration or a move is part done
+{
+    my ($f, $wl, $sim) = fresh();
+    $wl->_rec_update('web', sub { $_[0]{migrate_pending} = { from => 'a', to => 'b', phase => 'saved', at => 'x', by => 'y' } });
+    refused('a migration part done', sub { EditFixture::edit($wl, 'web', setnets('db')) }, qr/cannot be edited now: a migration is part done/);
+    $wl->_rec_update('web', sub { delete $_[0]{migrate_pending}; $_[0]{move_pending} = { from => 'a', to => 'b', at => 'x', by => 'y' } });
+    refused('a move part done', sub { EditFixture::edit($wl, 'web', setnets('db')) }, qr/cannot be edited now: a move is part done/);
+    is_deeply([ scripts($sim) ], [], 'no node call');
 }
 
 #--- a leg added, a leg removed, a reservation that stays
