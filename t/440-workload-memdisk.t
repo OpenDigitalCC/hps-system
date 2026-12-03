@@ -399,7 +399,7 @@ sub drain_def {
     my %act = map { $_->{vm} => $_->{action} } @$p;
     is($act{m}, 'stop', 'drain: next to a node VM the memory-disk guest is stopped, never suspended');
     # a guest with no memory disk is untouched
-    $p = HPS::Workload::Drain::plan([ $g->() ]);
+    $p = HPS::Workload::Drain::plan([ $g->() ], no_migrate => 1);
     is($p->[0]{action}, 'suspend', 'drain: a guest with no memory disk on a host with a pool is suspended as before');
     unlike($p->[0]{note} // '', qr/memory disks/, 'drain: and says nothing of memory disks');
 }

@@ -226,7 +226,7 @@ sub plan ($running, %o) {
     for my $g (@sorted) {
         # What drain did before migrate existed (and still does with --no-migrate, and when no host can take a migration).
         my $today = $g->{node} ? 'stop' : $move{ $g->{workload} } ? 'move' : $g->{memdisk_mib} ? 'stop' : $ACTION{ $g->{class} };
-        my $migrate = !$g->{node} && $g->{class} <= 3 && !$nodewl{ $g->{workload} } && !$o{no_migrate} ? 1 : 0;
+        my $migrate = !$g->{node} && $g->{class} <= 3 && !$g->{memdisk_mib} && !$nodewl{ $g->{workload} } && !$o{no_migrate} ? 1 : 0;    # a disk held in memory is never saved: it is stopped and moved
         my $action = $migrate ? 'migrate' : $today;
         my $tnote = $g->{node} ? "$g->{node}: never suspended; stopped cleanly after the other guests"
             : $action eq 'move' ? ($g->{memdisk_mib} && !$g->{no_pool}
@@ -246,6 +246,16 @@ sub plan ($running, %o) {
             (defined $note ? (note => $note) : ()), ($action ne $today ? (today_note => $tnote) : ()), (defined $g->{def_error} ? (def_error => $g->{def_error}) : ()) };
     }
     return \@out;
+}
+
+# _fallback($row, $reason): a row planned as migrate is handled as drain did before migrate existed; the note says it was not migrated and why.
+sub _fallback ($x, $reason) {
+    $x->{action} = $x->{fallback};
+    $x->{note} = "class $x->{class}: not migrated: $reason. " . ($x->{today_note} // ucfirst({ move => 'stopped, moved to another host and started there', suspend => 'suspended', stop => 'stopped cleanly' }->{ $x->{action} }) . ' as before');
+    $x->{note} .= ". its memory disks ($x->{memdisk_mib} MiB) are lost: nothing on them is saved, and they are empty when the machine starts again" if $x->{memdisk_mib} && $x->{action} ne 'suspend' && $x->{note} !~ /memory disks/;
+    delete $x->{today_note};
+    $x->{state_file_bytes_estimate} = $x->{memory_mib} * 1048576 if $x->{action} eq 'suspend' && defined $x->{memory_mib};
+    return;
 }
 
 sub _entry ($rec, $g) {
@@ -334,11 +344,12 @@ sub drain ($wl, $host, %a) {
         # What can be known without changing anything: where each workload to move would go, or why it cannot.
         my %pre;
         for my $g (grep { $_->{action} eq 'migrate' } @$plan) {
-            my $pre = $pre{ $g->{workload} } //= do {
+            my $pre = $pre{"migrate $g->{workload}"} //= do {
                 my $r = eval { HPS::Workload::Migrate::migrate($wl, $g->{workload}, dry_run => 1, any_host => 1) };
-                $r ? { move_to => $r->{to} } : { move_error => _msg($@) };
+                $r ? { move_to => $r->{to} } : { migrate_error => _msg($@) };
             };
-            @$g{ keys %$pre } = values %$pre;
+            if (defined $pre->{migrate_error}) { _fallback($g, $pre->{migrate_error}); $g->{migrate_error} = $pre->{migrate_error} }
+            else { @$g{ keys %$pre } = values %$pre }
         }
         for my $g (grep { $_->{action} eq 'move' } @$plan) {
             my $pre = $pre{ $g->{workload} } //= do {
@@ -370,13 +381,7 @@ sub drain ($wl, $host, %a) {
             my $d = $decided{ $g->{workload} } //= _drain_migrate($wl, $mac, $label, $rec, [ grep { $_->{action} eq 'migrate' && $_->{workload} eq $g->{workload} } @$plan ], \$seq);
             if ($d->{results}) { push @results, @{ $d->{results} } unless $d->{pushed}++; next }
             # no host can take a migration, or it is not allowed here: what drain did before migrate existed
-            for my $x (grep { $_->{action} eq 'migrate' && $_->{workload} eq $g->{workload} } @$plan) {
-                $x->{action} = $x->{fallback};
-                $x->{note} = "class $x->{class}: not migrated: $d->{fallback}. " . ($x->{today_note} // ucfirst({ move => 'stopped, moved to another host and started there', suspend => 'suspended', stop => 'stopped cleanly' }->{ $x->{action} }) . ' as before');
-                $x->{note} .= ". its memory disks ($x->{memdisk_mib} MiB) are lost: nothing on them is saved, and they are empty when the machine starts again" if $x->{memdisk_mib} && $x->{action} ne 'suspend' && $x->{note} !~ /memory disks/;
-                delete $x->{today_note};
-                $x->{state_file_bytes_estimate} = $x->{memory_mib} * 1048576 if $x->{action} eq 'suspend' && defined $x->{memory_mib};
-            }
+            _fallback($_, $d->{fallback}) for grep { $_->{action} eq 'migrate' && $_->{workload} eq $g->{workload} } @$plan;
         }
         if ($g->{action} eq 'move') {
             next if $moved_wl{ $g->{workload} }++;

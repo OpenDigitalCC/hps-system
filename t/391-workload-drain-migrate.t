@@ -61,7 +61,9 @@ sub guest { my ($r, $vm) = @_; my ($g) = grep { $_->{vm} eq $vm } @{ $r->{guests
     $sim->{compat}{ MoveFixture::mac($f, $_) } = { qemu => '8.0.0' } for qw(cb cc tch-001);
     my $r = drain($wl, dry_run => 1);
     my $g = guest($r, 'web-vm');
-    like($g->{move_error} // '', qr/QEMU is older|cannot take|no host/, 'the dry run says why it cannot be migrated') or diag $g->{move_error};
+    like($g->{migrate_error} // '', qr/QEMU is older/, 'the dry run says why it cannot be migrated') or diag $g->{migrate_error};
+    is($g->{action}, 'suspend', 'and shows the action it falls back to');
+    like($g->{note}, qr/not migrated: .*QEMU is older/, 'with the reason in the note');
     my $r2 = drain($wl);
     my $g2 = guest($r2, 'web-vm');
     is($g2->{action}, 'suspend', 'handled as before: suspended');

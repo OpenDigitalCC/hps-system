@@ -1213,7 +1213,7 @@ when one can take its workload, and otherwise handled as drain did before migrat
 class 1 and 2 suspended as well, or on a host with no pool stopped and moved (below). The migration is checked first
 (a dry run of `migrate`, the host chosen as drain chooses for a move) under the workload's lock; when it cannot be done
 the note says `not migrated: <reason>` and the old action follows, so a drain is never refused for want of a migration. `--no-migrate` skips
-the migration and does what drain did before. A migration that fails is backed out by `migrate` itself and the guest is `left` running
+the migration and does what drain did before. `--dry-run` asks the nodes the read-only questions of `migrate --dry-run` (it sends nothing that changes anything) to say, for each such workload, `would migrate to <host>` or `not migrated: <reason>` with the action that follows. A migration that fails is backed out by `migrate` itself and the guest is `left` running
 on the draining host (the error says so), which counts as guests left and exit 5; one whose clean-up of the old host did not finish is
 done, with the error as a note, and `hps-workload migrate <workload>` finishes it. The workload is the unit: all its guests on the host go together. Inside a class the order is by workload name,
 and inside a workload its stop order. Guests that are stopped, suspended or

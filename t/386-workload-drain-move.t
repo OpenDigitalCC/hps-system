@@ -21,7 +21,8 @@ $SIG{__DIE__} = sub { return if $^S; die ref $_[0] && $_[0]->can('message') ? $_
 my $js = JSON::PP->new->canonical;
 my $TCH = 'tch-001';
 
-sub drain   { my ($wl, $host, @a) = @_; return HPS::Workload::Drain::drain($wl, $host, @a) }
+# these tests are of the move path (--no-migrate); t/391 is of drain choosing migrate first
+sub drain   { my ($wl, $host, @a) = @_; return HPS::Workload::Drain::drain($wl, $host, no_migrate => 1, @a) }
 sub undrain { my ($wl, $host, @a) = @_; return HPS::Workload::Drain::undrain($wl, $host, @a) }
 sub mark    { my ($f, $host) = @_; my $m = MoveFixture::mac($f, $host); return $f->{reg}->host_exists($m, 'drain') ? $f->{reg}->host_get_json($m, 'drain') : undef }
 sub calls   { my ($sim) = @_; return map { "$_->{mac} $_->{script}" } $sim->calls }
@@ -45,19 +46,19 @@ sub fresh { my ($f, $wl, $sim) = MoveFixture::setup(hosts => [$TCH]); $wl->{lock
 #--- plan(): the rule on plain data
 {
     my $g = sub { my ($w, $v, %o) = @_; return { workload => $w, vm => $v, class => 3, memory_mib => 512, node => undef, order => 0, no_pool => 1, %o } };
-    my $p = HPS::Workload::Drain::plan([ $g->('a', 'a1'), $g->('a', 'a2', order => 1) ]);
+    my $p = HPS::Workload::Drain::plan([ $g->('a', 'a1'), $g->('a', 'a2', order => 1) ], no_migrate => 1);
     is_deeply([ map { $_->{action} } @$p ], [ 'move', 'move' ], 'guests of class 3 whose host has no pool: move, every VM of the workload');
     like($p->[0]{note}, qr/no storage pool to save memory to/, 'with the reason');
     ok(!defined $p->[0]{state_file_bytes_estimate}, 'and no state file estimate');
-    $p = HPS::Workload::Drain::plan([ $g->('a', 'a1', class => 1) ]);
+    $p = HPS::Workload::Drain::plan([ $g->('a', 'a1', class => 1) ], no_migrate => 1);
     is($p->[0]{action}, 'move', 'class 1 as well');
-    $p = HPS::Workload::Drain::plan([ $g->('a', 'a1', no_pool => 0) ]);
+    $p = HPS::Workload::Drain::plan([ $g->('a', 'a1', no_pool => 0) ], no_migrate => 1);
     is($p->[0]{action}, 'suspend', 'a host with a pool: suspend, as before');
-    $p = HPS::Workload::Drain::plan([ $g->('a', 'a1', class => 4) ]);
+    $p = HPS::Workload::Drain::plan([ $g->('a', 'a1', class => 4) ], no_migrate => 1);
     is($p->[0]{action}, 'stop', 'class 4: stop, as before, with or without a pool');
-    $p = HPS::Workload::Drain::plan([ $g->('n', 'n1', node => 'registered host x') ]);
+    $p = HPS::Workload::Drain::plan([ $g->('n', 'n1', node => 'registered host x') ], no_migrate => 1);
     is($p->[0]{action}, 'stop', 'a node or infrastructure guest keeps its rule: stop');
-    $p = HPS::Workload::Drain::plan([ $g->('m', 'm1', node => 'registered host x'), $g->('m', 'm2') ]);
+    $p = HPS::Workload::Drain::plan([ $g->('m', 'm1', node => 'registered host x'), $g->('m', 'm2') ], no_migrate => 1);
     is_deeply([ sort map { "$_->{vm} $_->{action}" } @$p ], [ 'm1 stop', 'm2 suspend' ], 'a workload with a node guest is not moved: the others keep the suspend rule');
 }
 

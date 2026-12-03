@@ -18,7 +18,8 @@ use HPS::Placement;
 $SIG{__DIE__} = sub { return if $^S; die ref $_[0] && $_[0]->can('message') ? $_[0]->message . "\n" : $_[0] };
 my $js = JSON::PP->new->canonical;
 my $TCH = 'tch-001';
-sub drain { my ($wl, $host, @a) = @_; return HPS::Workload::Drain::drain($wl, $host, @a) }
+# these tests are of the move path (--no-migrate); t/391 is of drain choosing migrate first
+sub drain { my ($wl, $host, @a) = @_; return HPS::Workload::Drain::drain($wl, $host, no_migrate => 1, @a) }
 sub undrain { my ($wl, $host, @a) = @_; return HPS::Workload::Drain::undrain($wl, $host, @a) }
 sub mark { my ($f, $h) = @_; my $m = MoveFixture::mac($f, $h); return $f->{reg}->host_exists($m, 'drain') ? $f->{reg}->host_get_json($m, 'drain') : undef }
 sub scripts { my ($sim) = @_; return map { $_->{script} } $sim->calls }
