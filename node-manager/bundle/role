@@ -6,11 +6,11 @@
 # directory outside /run/hps is under ${HPS_ROOT}, so that the tests can run it.
 #
 # This is what the converged image's storage and compute profiles (retired from the build)
-# and hps-opensvc.nix and hps-common.nix arranged at build time, done at
+# and hps-common.nix arranged at build time, done at
 # boot from the bundle instead; the node scripts themselves are the same files.
 #
 #   role_pre   before pairing: clock, log forwarding, the storage or compute
-#              services, host reserve, bridges, om3, the shutdown unit
+#              services, host reserve, bridges, the shutdown unit
 #   role_post  after pairing set the hostname: the iSCSI initiator (its name is
 #              the node's FQDN)
 #
@@ -208,23 +208,6 @@ role_bridges() {
   return "$rc"
 }
 
-# om3: membership, health and local service management (nix/modules/hps-opensvc.nix).
-# The cluster secret arrives later, over the agent (osvc-secret-set), which
-# restarts the unit; until then the unit's condition keeps it down.
-role_osvc() {
-  local om
-  om="$(role_bin om)" || { log "om (om3) is not installed"; return 1; }
-  role_group opensvc
-  run install -d -m 0700 "${HPS_ROOT}/etc/opensvc" "${HPS_ROOT}/var/lib/opensvc"
-  svc_start --when-exists "$HPS_RUN_DIR/osvc-cluster-secret" --port 1215 --unit-opt StartLimitIntervalSec=0 \
-    --opt Restart=always --opt RestartSec=15 \
-    --opt "EnvironmentFile=-$HPS_RUN_DIR/opensvc.env" --opt WorkingDirectory=/var/lib/opensvc \
-    --opt "ExecStartPre=$(command -v bash) $HPS_RUN_DIR/bundle/lib/hps-osvc-config" \
-    opensvc-daemon "PATH=$(role_path)" HOME=/var/lib/opensvc \
-    "$om" daemon run '$OSVC_DAEMON_ARGS'
-  fw_open 10000
-}
-
 # The monitoring checks, as the pinned images have them (nix/modules/hps-monitor.nix,
 # docs/MONITORING.md): hps-monitor on the IPS asks the allowlisted action nagios-check
 # for the checks named in /etc/nagios-checks/checks.conf, which says how. Nothing
@@ -254,7 +237,7 @@ role_monitor() {
     [[ -e "$plg/$p" ]] || { log "$NAGIOS_PLUGINS has no $p"; return 1; }
     run install -m 0755 "$plg/$p" "$d/$p"
   done
-  plugs="check_cpu check_net check_diskio check_fs check_swap_use check_osvc_hb"
+  plugs="check_cpu check_net check_diskio check_fs check_swap_use"
   role_is SCH && plugs="$plugs check_zpool check_zpool_io"
   role_runs_guests && plugs="$plugs check_vms check_guest_nics"
   path_line="export PATH=$(role_path):\"\$PATH\""
@@ -277,7 +260,6 @@ role_monitor() {
     printf 'procs = check_procs -k -w 1000 -c 2000\n'
     printf 'cpu = check_cpu\nnet = check_net\ndiskio = check_diskio\n'
     printf 'disk_other = check_fs -a -w 80 -c 90\n'
-    printf 'osvc_hb = check_osvc_hb\n'
     if role_is SCH; then
       printf 'zpool = check_zpool\nzpool_io = check_zpool_io\nzpool_cap = check_zpool -m cap -w 80 -c 90\n'
     fi
@@ -564,7 +546,6 @@ role_pre() {
   if role_is SCH; then role_try "storage services" role_storage; fi
   if role_runs_guests; then role_try "compute services" role_compute; fi
   role_try "bridges" role_bridges
-  role_try "om3" role_osvc
   role_try "monitoring checks" role_monitor
   role_try "shutdown unit" role_shutdown
 }

@@ -4,7 +4,7 @@
 #   scripts/sbom-generate > sbom.json     regenerate the committed file
 #
 # Inputs, all in the repository, no network, no Nix:
-#   flake.lock                 the locked flake inputs (nixpkgs, ctrl-exec, ctrl-exec-plugins, om3)
+#   flake.lock                 the locked flake inputs (nixpkgs, ctrl-exec, ctrl-exec-plugins)
 #   lib/starter/nixos.packages the packages of the NixOS starter repository
 #   lib/starter/alpine.packages the packages of the Alpine starter repository
 # Output is deterministic: sorted, no timestamp, no serial number.

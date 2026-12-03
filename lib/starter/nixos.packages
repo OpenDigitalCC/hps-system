@@ -33,12 +33,6 @@ xxd /nix/store/anbhv1x4z9s5xpvpi5v4z2dzq0943ma0-xxd-tinyxxd-1.3.15
 # `hps-starter add-local nixos --from <cache> <path>`. Its store name is the
 # derivation's (qemu-host-cpu-only-headless); the list name is qemu-headless.
 qemu-headless /nix/store/4168iy83xa9hziyz2kv26x4hrvah1cix-qemu-host-cpu-only-headless-10.2.4
-# om3 (OpenSVC v3): a LOCAL package, the build the pinned images use (pinned
-# v3.0.0-rc62 in flake.nix), from the lab's Nix cache; not in nixpkgs. Put on the
-# IPS with `hps-starter add-local nixos --from <cache> <path>` like the agent.
-# 3.0.0-rc62 has no upstream signature in the lab cache either, so a node takes it
-# unchecked, in its own call.
-om3 /nix/store/icpkmfz7s1kdv444l7sfdsvijk7m7qvx-om3-3.0.0-rc62
 # AppArmor for the guests (docs/BUNDLE.md "AppArmor"): the parser and the abstractions
 # the profiles include, 4.1.7, the store paths of the pinned images (upstream, signed).
 apparmor-parser /nix/store/3imv6g6axmczk448vcd0j0jfb6cil7gl-apparmor-parser-4.1.7

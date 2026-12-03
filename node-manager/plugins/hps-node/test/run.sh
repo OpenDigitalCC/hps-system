@@ -24,7 +24,6 @@ cat > "$STUB" <<EOF
 hps_load_node_functions() { :; }
 n_init_run()             { echo "n_init_run" > "$WORK/called"; }
 n_remote_host_variable() { echo "n_remote_host_variable \$*" > "$WORK/called"; }
-n_opensvc_join()         { echo "n_opensvc_join \$*" > "$WORK/called"; }
 n_vm_create()            { echo "n_vm_create \$*" > "$WORK/called"; }
 EOF
 export HPS_BOOTSTRAP_LIB="$STUB"
@@ -52,15 +51,11 @@ ok "run-init dispatches n_init_run" "n_init_run" "$(cat "$WORK/called" 2>/dev/nu
 rm -f "$WORK/called"; run set-status INSTALLED >/dev/null
 ok "set-status passes <name> <value> (STATE INSTALLED), not a leading verb" "n_remote_host_variable STATE INSTALLED" "$(cat "$WORK/called" 2>/dev/null)"
 
-rm -f "$WORK/called"; run opensvc-join tok123 >/dev/null
-ok "opensvc-join dispatches n_opensvc_join" "n_opensvc_join tok123" "$(cat "$WORK/called" 2>/dev/null)"
-
 rm -f "$WORK/called"; run vm-create vm1 "My VM" "a description" >/dev/null
 ok "vm-create dispatches n_vm_create with id/title/desc" "n_vm_create vm1 My VM a description" "$(cat "$WORK/called" 2>/dev/null)"
 
 # --- argument validation ---------------------------------------------------
 r=$(run set-status); ok "set-status without state -> exit 2" 2 "$r"
-r=$(run opensvc-join); ok "opensvc-join without token -> exit 2" 2 "$r"
 r=$(run vm-create); ok "vm-create without id -> exit 2" 2 "$r"
 
 echo

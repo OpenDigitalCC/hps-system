@@ -15,7 +15,7 @@
 #   svc_restart_later  restart services from a timer, after the caller has answered
 #   svc_mask        keep a unit the OS ships from ever starting (the md last-resort timers)
 #   svc_env         give a service of the OS a setting of its environment (hostnamed's file)
-#   fw_open         open a TCP port in the host firewall (the iSCSI portal, om3)
+#   fw_open         open a TCP port in the host firewall (the iSCSI portal)
 #
 # and the small differences init and role ask the adapter about (adapter/alpine.sh has
 # the same names): pkg_kind, pkg_agent_dir, pkg_nagios_check, pkg_nagios_plugins,

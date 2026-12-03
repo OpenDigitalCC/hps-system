@@ -53,29 +53,11 @@
         "type": "github"
       }
     },
-    "om3-src": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1794401548,
-        "narHash": "sha256-mGDWG0JMXSO9JbBCdz1/NmDz7A2B8wptRmDuv1WbSXw=",
-        "owner": "opensvc",
-        "repo": "om3",
-        "rev": "e29c763a7fdd45b4259e344479fb16285ce0d7f3",
-        "type": "github"
-      },
-      "original": {
-        "owner": "opensvc",
-        "ref": "v3.0.0-rc62",
-        "repo": "om3",
-        "type": "github"
-      }
-    },
     "root": {
       "inputs": {
         "ctrl-exec": "ctrl-exec",
         "ctrl-exec-plugins": "ctrl-exec-plugins",
-        "nixpkgs": "nixpkgs",
-        "om3-src": "om3-src"
+        "nixpkgs": "nixpkgs"
       }
     }
   },

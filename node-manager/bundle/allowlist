@@ -64,16 +64,6 @@ vm-status profile=node
 vm-undefine profile=node
 vm-console-log profile=node
 vm-confinement-report profile=node
-osvc-status profile=node
-osvc-object-set profile=node
-osvc-object-start profile=node
-osvc-object-stop profile=node
-osvc-object-delete profile=node
-osvc-freeze profile=node
-osvc-thaw profile=node
-osvc-secret-set profile=node input=raw
-osvc-ca-export profile=node
-osvc-rig-probe profile=node
 node-poweroff profile=node
 iscsi-login-test profile=node
 net-vlan-address profile=node

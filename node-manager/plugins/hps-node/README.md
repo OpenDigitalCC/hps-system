@@ -28,7 +28,6 @@ caller-supplied function name.
 | `ping` | Confirm the agent can load the HPS function bundle |
 | `run-init` | Run this node's `HPS_INIT_SEQUENCE` (`n_init_run`) |
 | `set-status <state>` | Report a lifecycle STATE to the IPS |
-| `opensvc-join <token>` | Join the OpenSVC cluster with an IPS-minted token |
 | `vm-create <name> <spec>` | Create a KVM VM on this node (TCH KVM profile) |
 
 Exit codes: 0 success, 1 operation error, 2 usage or configuration error.
@@ -89,8 +88,6 @@ ced run tch-050 hps-node -- vm-create web01 /srv/vm-specs/web01.spec
   not configuration.
 - Without the ctrl-exec C executor, the plugin runs as the agent user with no
   namespace or capability sandbox; the allowlist is the only containment.
-- `opensvc-join` requires a token minted on the IPS and passed as an argument;
-  the plugin does not mint or fetch tokens itself.
 - Diskless nodes rebuild their root each boot, so the plugin and its allowlist
   entry must be reinstalled per boot cycle by the HPS bootstrap.
 

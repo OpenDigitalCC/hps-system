@@ -539,7 +539,7 @@ EOF
 #
 # Example usage:
 #   n_install_packages zfs-lts zfs-openrc
-#   n_install_packages opensvc-server
+#   n_install_packages targetcli-fb
 #
 #===============================================================================
 n_install_packages() {

@@ -43,7 +43,6 @@ Subcommands:
   ping                    Confirm the agent can load the HPS function bundle
   run-init                Run this node's HPS_INIT_SEQUENCE
   set-status <state>      Report a lifecycle STATE back to the IPS
-  opensvc-join <token>    Join the OpenSVC cluster with an IPS-minted token
   vm-create <id> [title] [desc]
                           Create a KVM VM on this node (TCH KVM profile)
 
@@ -113,13 +112,6 @@ main() {
             load_bundle || exit $?
             require_fn n_remote_host_variable || exit 1
             n_remote_host_variable STATE "$state"
-            ;;
-        opensvc-join)
-            local token="${1:-}"
-            [[ -n "$token" ]] || { echo "hps-node: opensvc-join needs <token>" >&2; exit 2; }
-            load_bundle || exit $?
-            require_fn n_opensvc_join || exit 1
-            n_opensvc_join "$token"
             ;;
         vm-create)
             local vm_id="${1:-}" title="${2:-}" desc="${3:-}"

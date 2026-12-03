@@ -3,7 +3,7 @@
 # nixos.init
 # Init sequence for a RAM-booted NixOS node. base/ inits run first (common-post
 # is os=*; its functions are safe or skip with a log line on NixOS). ctrl-exec
-# and opensvc inits are not selected for nixos: hps-node-init pairs the agent.
+# init is not selected for nixos: hps-node-init pairs the agent.
 #
 # Not added: syslog forwarding. Alpine's n_configure_syslog edits OpenRC files;
 # on NixOS the logger set-up belongs in the image (nix/modules). Until then

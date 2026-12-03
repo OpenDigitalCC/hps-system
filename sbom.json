@@ -1089,45 +1089,6 @@
       "type" : "library"
     },
     {
-      "name" : "om3",
-      "properties" : [
-        {
-          "name" : "hps:source",
-          "value" : "lib/starter/alpine.packages"
-        },
-        {
-          "name" : "hps:ecosystem",
-          "value" : "alpine-starter"
-        },
-        {
-          "name" : "hps:local",
-          "value" : "built elsewhere, added with hps-starter add-local"
-        }
-      ],
-      "purl" : "pkg:generic/om3?repository=alpine-starter",
-      "type" : "library"
-    },
-    {
-      "name" : "om3",
-      "properties" : [
-        {
-          "name" : "hps:source",
-          "value" : "lib/starter/nixos.packages"
-        },
-        {
-          "name" : "hps:store-name",
-          "value" : "om3-3.0.0-rc62"
-        },
-        {
-          "name" : "hps:ecosystem",
-          "value" : "nixos-starter"
-        }
-      ],
-      "purl" : "pkg:generic/om3@3.0.0-rc62?repository=nixos-starter",
-      "type" : "library",
-      "version" : "3.0.0-rc62"
-    },
-    {
       "name" : "open-iscsi",
       "properties" : [
         {
@@ -1304,26 +1265,6 @@
       "purl" : "pkg:github/OpenDigitalCC/ctrl-exec@3d307e6246a30834505572ea28fe3a1e9a368716",
       "type" : "library",
       "version" : "3d307e6246a3"
-    },
-    {
-      "name" : "om3",
-      "properties" : [
-        {
-          "name" : "hps:source",
-          "value" : "flake.lock"
-        },
-        {
-          "name" : "hps:flake-input",
-          "value" : "om3-src"
-        },
-        {
-          "name" : "hps:rev",
-          "value" : "e29c763a7fdd45b4259e344479fb16285ce0d7f3"
-        }
-      ],
-      "purl" : "pkg:github/opensvc/om3@e29c763a7fdd45b4259e344479fb16285ce0d7f3",
-      "type" : "library",
-      "version" : "v3.0.0-rc62"
     }
   ],
   "metadata" : {

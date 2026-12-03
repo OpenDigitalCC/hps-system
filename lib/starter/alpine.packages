@@ -1,7 +1,7 @@
 # Alpine package list for hps-starter sync alpine (docs/STARTER.md "Alpine").
 # One name per line: an upstream package of the release's main or community
 # repository, resolved with its dependencies in ONE snapshot. NAME local is a
-# package that is not in Alpine's repository (the ctrl-exec agent, om3 and the
+# package that is not in Alpine's repository (the ctrl-exec agent and the
 # like): built elsewhere and added with hps-starter add-local alpine; until it
 # is added, sync reports it as missing and a role that names it is refused.
 # The roles say which node gets which (alpine.roles).
@@ -90,8 +90,7 @@ umount
 losetup
 qemu-edk2-i386-vars
 
-# monitoring and cluster membership
+# monitoring
 monitoring-plugins
 nagios-check local
 hps-nagios-plugins local
-om3 local

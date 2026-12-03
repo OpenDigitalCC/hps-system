@@ -25,15 +25,6 @@ n_zpool_create_on_free_disk
 # Configure iSCSI target service
 n_configure_iscsi_target
 
-# Install OpenSVC packages from IPS
-n_install_opensvc_packages
-
-# Start OpenSVC daemon
-n_osvc_start
-
-# Initialize OpenSVC cluster membership
-n_initialise_opensvc_cluster
-
 # Initialise iSCSI
 n_lio_initialize
 

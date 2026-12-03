@@ -85,7 +85,7 @@ fetch_hostname() {
 # fqdn_of <name>: the node's one identity, <first label>.<hps.domain>
 # (docs/NAMING.md). The label alone when the command line carries no domain.
 # Fails, naming the reason, when the domain is malformed or the result is
-# longer than 63 characters (the om3 node-name cap).
+# longer than 63 characters (the node-name limit).
 fqdn_of() {
   local label="${1%%.*}"
   local domain name
@@ -105,7 +105,7 @@ fqdn_of() {
     name="${label}.${domain}"
   fi
   if [[ ${#name} -gt 63 ]]; then
-    log "$name is ${#name} characters; the limit is 63 (om3 node names): the cluster DNS domain is too long"
+    log "$name is ${#name} characters; the limit is 63 (node names): the cluster DNS domain is too long"
     return 1
   fi
   printf '%s\n' "$name"

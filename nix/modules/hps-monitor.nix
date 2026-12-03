@@ -52,20 +52,14 @@ let
     patchShebangs "$out/${name}"
     substituteInPlace "$out/${name}" --replace-fail '# @HPS_PATH@' 'export PATH=${toolPath}:"$PATH"' ${extra}
   '';
-  usagePlugins = lib.concatStrings (
-    [
-      (usagePlugin "check_cpu" "")
-      (usagePlugin "check_net" "")
-      (usagePlugin "check_diskio" "")
-      (usagePlugin "check_fs" "")
-      (usagePlugin "check_swap_use" "")
-    ]
-    ++ lib.optional hasOsvc (usagePlugin "check_osvc_hb"
-      "--replace-fail 'HPS_OM:-om}' 'HPS_OM:-${pkgs.om3}/bin/om}'")
-  );
+  usagePlugins = lib.concatStrings [
+    (usagePlugin "check_cpu" "")
+    (usagePlugin "check_net" "")
+    (usagePlugin "check_diskio" "")
+    (usagePlugin "check_fs" "")
+    (usagePlugin "check_swap_use" "")
+  ];
 
-  # om3 runs here (hps-opensvc.nix sets this): the osvc_hb check
-  hasOsvc = config.hps.monitor.osvc;
   isCnh = lib.hasInfix "CNH" config.hps.roles;
   isBuilder = lib.hasInfix "BLD" config.hps.roles;
 
@@ -110,17 +104,9 @@ let
     "net = check_net"
     "diskio = check_diskio"
   ]
-  ++ diskLines
-  ++ lib.optional hasOsvc "osvc_hb = check_osvc_hb") + "\n";
+  ++ diskLines) + "\n";
 in
 {
-  options.hps.monitor.osvc = lib.mkOption {
-    type = lib.types.bool;
-    default = false;
-    internal = true;
-    description = "om3 runs on this node (set by hps-opensvc.nix): the osvc_hb check is offered.";
-  };
-
   config = {
     services.ctrl-exec-agent.scripts.nagios-check = {
       source = nagiosCheck;

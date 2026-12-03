@@ -24,12 +24,6 @@
       url = "github:OpenDigitalCC/ctrl-exec";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # OpenSVC v3 (om3), pinned to the newest release tag (owner ruling
-    # 2026-11-09: a current OpenSVC, bumped as releases land). Not in nixpkgs.
-    om3-src = {
-      url = "github:opensvc/om3/v3.0.0-rc62"; # e29c763a7fdd45b4259e344479fb16285ce0d7f3
-      flake = false;
-    };
     # ctrl-exec agent plugins (nagios-check, check_mem): the node resource
     # monitor (docs/MONITORING.md). Pinned to a release tag, bumped as releases
     # land; the lab builder overrides it with a local export, like ctrl-exec:
@@ -40,19 +34,11 @@
     };
   };
 
-  outputs = { self, nixpkgs, ctrl-exec, om3-src, ctrl-exec-plugins }:
+  outputs = { self, nixpkgs, ctrl-exec, ctrl-exec-plugins }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       lib = nixpkgs.lib;
-
-      # om3 from the pinned source; modules use pkgs.om3 through this overlay.
-      om3Overlay = final: _prev: {
-        om3 = final.callPackage ./nix/pkgs/om3.nix {
-          src = om3-src;
-          version = "3.0.0-rc62";
-        };
-      };
 
       # Profile name -> the modules that distinguish it from hps-common.
       profiles = {
@@ -66,7 +52,7 @@
       # The platform is set once, in hps-common.nix (nixpkgs.hostPlatform).
       mkSystem = name: extra: lib.nixosSystem {
         specialArgs = { inherit ctrl-exec ctrl-exec-plugins; hpsProfile = name; };
-        modules = [ ./nix/modules/hps-common.nix { nixpkgs.overlays = [ om3Overlay ]; } ] ++ extra;
+        modules = [ ./nix/modules/hps-common.nix ] ++ extra;
       };
 
       # The netboot artefact set for one built system. boot.json carries only
@@ -142,21 +128,17 @@
         '';
     in
     {
-      overlays.default = om3Overlay;
-
       nixosConfigurations = lib.mapAttrs mkSystem profiles;
 
       packages.${system} =
         lib.mapAttrs (name: _: netbootArtefacts name self.nixosConfigurations.${name}) profiles
         // {
           ipxe = ipxeArtefacts;
-          om3 = (pkgs.extend om3Overlay).om3;
           # Local packages built by name on the builder (nix/build.sh package
           # mode, docs/BUILDER.md "Local packages"): the ctrl-exec agent as the
-          # images carry it, and the static builds for Alpine (no libc, no
+          # images carry it, and the static build for Alpine (no libc, no
           # Nix store at run time).
           ctrl-exec-agent = ctrl-exec.packages.${system}.ctrl-exec-agent;
-          om3-static = ((pkgs.extend om3Overlay).om3.override { static = true; });
           ctrl-exec-executor-static = pkgs.pkgsStatic.callPackage ./nix/pkgs/ctrl-exec-executor-static.nix { src = ctrl-exec; };
           # QEMU for the compute role without what a node never uses: the
           # reference is what lib/starter/nixos.packages names today

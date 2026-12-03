@@ -4,7 +4,7 @@
 #===============================================================================
 # n_check_build_dependencies
 # --------------------------
-# Verify required build tools are present for building OpenSVC Alpine APK packages.
+# Verify required build tools are present for building Alpine APK packages.
 #
 # Behaviour:
 #   - Checks for presence of required commands from package array

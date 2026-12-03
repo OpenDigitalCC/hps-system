@@ -8,7 +8,7 @@
 #   n_fqdn <name> [domain]      print <first label of name, lower case>.<domain>
 #                               (the label alone when the domain is empty);
 #                               fails when the result is longer than 63
-#                               characters (the om3 node-name cap)
+#                               characters (the node-name limit)
 #   n_shortname <name>          print the first label, lower case
 #   n_set_kernel_hostname <fqdn> make it the static and the transient kernel
 #                               hostname (hostnamectl); when the static name
@@ -39,7 +39,7 @@ n_fqdn() {
         name="${label}.${domain}"
     fi
     if [[ ${#name} -gt 63 ]]; then
-        echo "n_fqdn: ${name} is ${#name} characters; the limit is 63 (om3 node names). Use a shorter DNS domain." >&2
+        echo "n_fqdn: ${name} is ${#name} characters; the limit is 63 (node names). Use a shorter DNS domain." >&2
         return 1
     fi
     printf '%s\n' "$name"

@@ -424,7 +424,7 @@ job_update() {
 
 # newest_tag <owner/repo>: the newest release tag (vX.Y.Z, vX.Y.Z-rcN, -betaN or
 # -alphaN), from GitHub's tags API. Within one version: alpha < beta < rc <
-# final, then the number (2026-11-12: om3 v3.0.0-alpha111 was reported as
+# final, then the number (2026-11-12: v3.0.0-alpha111 was reported as
 # newer than v3.0.0-rc62).
 newest_tag() {
   local repo="$1" page tags="$TMPDIR/tags.json"

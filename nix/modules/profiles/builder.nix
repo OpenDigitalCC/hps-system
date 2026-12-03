@@ -5,8 +5,7 @@
 #
 # What it carries:
 #  - the HPS node base (hps-node.nix: ctrl-exec agent, pairing, node init,
-#    monitor; hps-common.nix: hps-net, log forwarding, time, power-off); no
-#    om3: a builder is no cluster member
+#    monitor; hps-common.nix: hps-net, log forwarding, time, power-off)
 #  - the builder disk: an ext4 filesystem labelled hps-builder, made once by
 #    the node script builder-disk-prepare (on a device that carries no
 #    signature) and mounted at every boot at /var/lib/hps-builder by

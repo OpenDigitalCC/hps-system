@@ -1,5 +1,5 @@
 # profiles/container-host.nix - the container host (CNH) role: podman containers,
-# om3 membership, the HPS node base; one profile for metal and for guests
+# the HPS node base; one profile for metal and for guests
 # (CS-3.11, plans/cs311-container-host.md).
 #
 # UNEVALUATED: nix is not installed on the development host. Option names were
@@ -10,7 +10,6 @@
 # What it carries:
 #  - the HPS node base (hps-node.nix: ctrl-exec agent, pairing, node init,
 #    monitor; hps-common.nix: hps-net, log forwarding, time, power-off)
-#  - om3 (hps-opensvc.nix, unchanged): membership, health, local services
 #  - podman with the netavark network backend, root (rootless later), overlay
 #    storage in /var/lib/containers. The root is RAM: container storage
 #    persists only on the CNH disk, made once by the node script
@@ -41,7 +40,7 @@ let
   };
 in
 {
-  imports = [ ../hps-node.nix ../hps-opensvc.nix ];
+  imports = [ ../hps-node.nix ];
 
   hps.roles = "CNH";
 

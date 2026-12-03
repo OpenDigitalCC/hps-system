@@ -24,7 +24,7 @@
 #                 pointing at actions/, the two services
 #   4. legacy     the older function bundle that the hps-node plugin sources
 #   5. role       a storage (SCH) or compute (TCH) node: log forwarding, the
-#                 storage or compute services, bridges, om3 (role, role_pre)
+#                 storage or compute services, bridges (role, role_pre)
 #   6. pairing    hps-pair, the existing pairing flow: registry hostname, pairing
 #                 request, report to the IPS, certificate, agent restart
 #   7. role, after pairing   the iSCSI initiator, named by the FQDN (role_post)

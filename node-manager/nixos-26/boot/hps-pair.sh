@@ -138,7 +138,7 @@ valid_hostname() {
 
 # fqdn_of <label>: <label>.<hps.domain> (docs/NAMING.md), the label alone when
 # the command line has no domain. A malformed domain, or an FQDN over 63
-# characters (the om3 node-name cap), fails.
+# characters (the node-name limit), fails.
 fqdn_of() {
   local label="${1,,}"
   local domain name
@@ -153,7 +153,7 @@ fqdn_of() {
     name="${label}.${domain}"
   fi
   if [[ ${#name} -gt 63 ]]; then
-    log "$name is ${#name} characters; the limit is 63 (om3 node names): the cluster DNS domain is too long"
+    log "$name is ${#name} characters; the limit is 63 (node names): the cluster DNS domain is too long"
     return 1
   fi
   printf '%s\n' "$name"
@@ -192,7 +192,7 @@ ensure_hostname() {
   set_hostname "$name"
   # hostnamectl --transient answers 0 and changes nothing when the OS has a
   # static hostname (the stock NixOS starter has one, "nixos"). The kernel name
-  # is what om3 reads, so make it so with hostname(1).
+  # is what the node names itself by, so make it so with hostname(1).
   if [[ "$(hostname 2> /dev/null || true)" != "$name" ]]; then
     log "the hostname is not $name after hostnamectl (a static hostname wins); using hostname(1)"
     run hostname "$name"
