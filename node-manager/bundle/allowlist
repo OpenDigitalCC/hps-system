@@ -49,6 +49,7 @@ vm-start profile=node
 vm-stop profile=node
 vm-disk-resize profile=node
 vm-disk-hotplug profile=node
+vm-nic-set profile=node
 vm-save profile=node
 vm-restore profile=node
 vm-state-save profile=node

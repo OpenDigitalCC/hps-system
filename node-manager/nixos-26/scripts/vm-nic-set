@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+#
+# vm-nic-set - move a card of a guest to another bridge, add a card, remove a card: the "cable swap" of a virtual machine.
+#
+# ctrl-exec allowlisted node script.
+#
+# Usage: vm-nic-set <vm> move   <mac> <bridge>
+#        vm-nic-set <vm> add    <mac> <bridge> [<model>]
+#        vm-nic-set <vm> remove <mac>
+#
+#   <vm>      ^[a-z0-9][a-z0-9-]{0,31}$
+#   <mac>     the card's MAC (lower-case, colons): the card is found by it
+#   <bridge>  a bridge of this host (made by net-bridge-ensure or net-vxlan-ensure)
+#   <model>   virtio (default), e1000e or rtl8139
+#
+# KVM's own tools do the work, on the guest as it is: a running guest is changed live and in its persistent
+# definition (virsh ... --live --config, so the two agree), a shut-off guest in its definition only.
+#   move    the card keeps its MAC and its place: `domif-setlink down`, `update-device` with the card's own <interface>
+#           element and the new <source bridge=>, then `domif-setlink up`, so the guest's DHCP client asks again. The
+#           card is never removed from the guest. A running guest keeps the MTU it was started with: a new bridge with
+#           another MTU is exit 5 (nothing changed); a shut-off guest gets the new bridge's MTU in its definition.
+#   add     `attach-device` of a new <interface type='bridge'> element (MAC, bridge, model, the bridge's MTU).
+#   remove  `detach-device` of the card's own element, then a check that the guest no longer lists it.
+# Exit 5 means "not applied, nothing changed, this guest needs a restart (or a shut-off guest) for it": no free PCIe
+# slot for an added card, a different MTU, a card whose VLAN port settings (a fabric bridge) vm-start applies.
+# Last line: VM-NIC <vm> <mac> moved|already-on|added|already-added|removed|already-removed [<bridge>]
+# Exit: 0 ok, 2 usage, 3 refused (no such card, no such bridge, a state that is not running or shut off), 4 not defined,
+#       5 not applied (see above), 1 a command failed.
+# Overrides (tests): HPS_VIRSH, HPS_SYS_NET, HPS_NIC_TMP.
+
+set -euo pipefail
+
+: "${HPS_VIRSH:=virsh}"
+: "${HPS_SYS_NET:=/sys/class/net}"
+: "${HPS_NIC_TMP:=/run/hps/nic}"
+
+VM="" OP="" MAC="" BRIDGE="" MODEL="virtio" GSTATE="" LIVE=0
+
+log() { printf '[vm-nic-set] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+notapplied() { log "not applied, nothing changed: $*"; exit 5; }
+vs() { printf '+ virsh %s\n' "$*" >&2; "$HPS_VIRSH" -c qemu:///system "$@"; }
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: vm-nic-set <vm> move <mac> <bridge> | add <mac> <bridge> [<model>] | remove <mac>
+Exit: 0 ok, 2 usage, 3 refused, 4 not defined, 5 not applied (needs a restart), 1 failed.
+USAGE
+}
+
+parse_args() {
+  [[ $# -ge 3 ]] || { usage; exit 2; }
+  VM=$1 OP=$2 MAC=$3
+  [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { log "bad vm name"; usage; exit 2; }
+  [[ "$MAC" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] || { log "bad MAC"; usage; exit 2; }
+  case "$OP" in
+    move) [[ $# -eq 4 ]] || { usage; exit 2; }; BRIDGE=$4 ;;
+    add) [[ $# -eq 4 || $# -eq 5 ]] || { usage; exit 2; }; BRIDGE=$4; MODEL=${5:-virtio} ;;
+    remove) [[ $# -eq 3 ]] || { usage; exit 2; } ;;
+    *) log "operation must be move, add or remove"; usage; exit 2 ;;
+  esac
+  if [[ -n "$BRIDGE" ]]; then
+    [[ "$BRIDGE" =~ ^[a-z][a-z0-9_.-]{0,14}$ ]] || { log "bad bridge name"; usage; exit 2; }
+  fi
+  [[ "$MODEL" =~ ^(virtio|e1000e|rtl8139)$ ]] || { log "bad model"; usage; exit 2; }
+}
+
+# card_xml: the <interface> element of the card with the MAC, from the live domain when running, else the definition.
+card_xml() {
+  vs dumpxml "$VM" --xpath "//devices/interface[mac/@address='$MAC']" 2> /dev/null || true
+}
+
+bridge_mtu() {
+  local f="$HPS_SYS_NET/$BRIDGE/mtu"
+  [[ -r "$f" ]] || refuse "the bridge $BRIDGE is not on this host (no $f)"
+  cat "$f"
+}
+
+main() {
+  local xml cur new_mtu old_mtu file
+  parse_args "$@"
+  GSTATE=$(vs domstate "$VM" 2> /dev/null) || { log "$VM is not defined"; exit 4; }
+  case "$GSTATE" in running) LIVE=1 ;; "shut off") LIVE=0 ;; *) refuse "$VM is $GSTATE: a card is changed on a running or a shut-off guest" ;; esac
+  mkdir -p "$HPS_NIC_TMP"
+  file="$HPS_NIC_TMP/$VM-${MAC//:/}.xml"
+  xml=$(card_xml)
+  if [[ "$OP" == add ]]; then
+    if [[ -n "$xml" ]]; then
+      log "$VM already has a card $MAC"
+      printf 'VM-NIC %s %s already-added\n' "$VM" "$MAC"
+      return 0
+    fi
+    new_mtu=$(bridge_mtu)
+    printf "<interface type='bridge'>\n  <mac address='%s'/>\n  <source bridge='%s'/>\n  <model type='%s'/>\n  <mtu size='%s'/>\n</interface>\n" \
+      "$MAC" "$BRIDGE" "$MODEL" "$new_mtu" > "$file"
+    if ((LIVE)); then
+      vs attach-device "$VM" "$file" --live --config >&2 || notapplied "the running guest took no new card (no free PCIe slot, or the guest refused it); stop it, apply the edit, start it"
+    else
+      vs attach-device "$VM" "$file" --config >&2 || { log "attach failed"; exit 1; }
+    fi
+    rm -f "$file"
+    printf 'VM-NIC %s %s added %s\n' "$VM" "$MAC" "$BRIDGE"
+    return 0
+  fi
+  if [[ -z "$xml" ]]; then
+    if [[ "$OP" == remove ]]; then
+      printf 'VM-NIC %s %s already-removed\n' "$VM" "$MAC"
+      return 0
+    fi
+    refuse "$VM has no card with the MAC $MAC"
+  fi
+  if [[ "$OP" == remove ]]; then
+    printf '%s\n' "$xml" > "$file"
+    if ((LIVE)); then
+      vs detach-device "$VM" "$file" --live --config >&2 || notapplied "the running guest did not release the card (it needs the guest's help); stop it, apply the edit, start it"
+      sleep 2
+      [[ -z "$(card_xml)" ]] || { log "$VM still lists $MAC: the guest has not released it"; exit 1; }
+    else
+      vs detach-device "$VM" "$file" --config >&2 || { log "detach failed"; exit 1; }
+    fi
+    rm -f "$file"
+    printf 'VM-NIC %s %s removed\n' "$VM" "$MAC"
+    return 0
+  fi
+  # move
+  cur=$(sed -n -E "s/.*<source bridge='([^']+)'.*/\1/p" <<< "$xml" | head -n 1)
+  if [[ "$cur" == "$BRIDGE" ]]; then
+    printf 'VM-NIC %s %s already-on %s\n' "$VM" "$MAC" "$BRIDGE"
+    return 0
+  fi
+  new_mtu=$(bridge_mtu)
+  old_mtu=$(sed -n -E "s/.*<mtu size='([0-9]+)'.*/\1/p" <<< "$xml" | head -n 1)
+  if ((LIVE)) && [[ -n "$old_mtu" && "$old_mtu" != "$new_mtu" ]]; then
+    notapplied "the card has the MTU $old_mtu and $BRIDGE has $new_mtu: a running guest keeps the MTU it was started with"
+  fi
+  if ((LIVE)) && "$HPS_VIRSH" -c qemu:///system dumpxml "$VM" 2> /dev/null | grep -q '<hps:nic '; then
+    notapplied "the guest has VLAN port settings (a fabric bridge) that vm-start applies"
+  fi
+  sed -E "s/(<source bridge=')[^']+(')/\1$BRIDGE\2/; s/(<mtu size=')[0-9]+(')/\1$new_mtu\2/; /<target dev=/d; /<alias /d" <<< "$xml" > "$file"
+  if ((LIVE)); then
+    vs domif-setlink "$VM" "$MAC" down >&2 || { log "cannot set the link down"; exit 1; }
+    if ! vs update-device "$VM" "$file" --live >&2; then
+      vs domif-setlink "$VM" "$MAC" up >&2 || true
+      log "the live update to $BRIDGE failed; the link is up again on $cur"
+      exit 1
+    fi
+    vs update-device "$VM" "$file" --config >&2 || { log "$VM is on $BRIDGE live but its persistent definition could not be updated"; exit 1; }
+    vs domif-setlink "$VM" "$MAC" up >&2 || { log "cannot set the link up"; exit 1; }
+  else
+    vs update-device "$VM" "$file" --config >&2 || { log "update of the definition failed"; exit 1; }
+  fi
+  rm -f "$file"
+  printf 'VM-NIC %s %s moved %s\n' "$VM" "$MAC" "$BRIDGE"
+}
+
+main "$@"

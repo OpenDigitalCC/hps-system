@@ -1,0 +1,141 @@
+#!/usr/bin/env bats
+#
+# vm-nic-set: move a card of a guest to another bridge (link down, update-device --live and --config with the card's own
+# element, link up), add a card, remove a card. Stateful virsh shim: the cards of a guest are lines "mac bridge mtu" in $STATE/cards.<vm>.
+
+bats_require_minimum_version 1.5.0
+load p2_30_helpers
+
+setup() {
+  TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p3-480.XXXXXX")"
+  export TEST_DIR
+  p2_setup_dirs
+  SCRIPT="$S/vm-nic-set"
+  export HPS_NIC_TMP="$TEST_DIR/nic" HPS_SYS_NET="$TEST_DIR/sys"
+  mkdir -p "$HPS_SYS_NET/br-a" "$HPS_SYS_NET/br-b" "$HPS_SYS_NET/br-j"
+  echo 1500 > "$HPS_SYS_NET/br-a/mtu"; echo 1500 > "$HPS_SYS_NET/br-b/mtu"; echo 9000 > "$HPS_SYS_NET/br-j/mtu"
+  echo running > "$STATE/domstate.g1"
+  echo "52:54:00:00:00:01 br-a 1500" > "$STATE/cards.g1"
+  cat > "$TEST_DIR/bin/virsh" <<'SHIM'
+#!/usr/bin/env bash
+echo "virsh $*" >> "$SHIM_LOG"
+shift 2  # -c qemu:///system
+case "$1" in
+  domstate) cat "$STATE/domstate.$2" 2> /dev/null || { echo "error: no domain" >&2; exit 1; } ;;
+  dumpxml)
+    if [[ "${3:-}" == --xpath ]]; then
+      m=$(printf '%s' "$4" | sed -E "s/.*@address='([^']+)'.*/\1/")
+      line=$(grep "^$m " "$STATE/cards.$2" || true)
+      [[ -n "$line" ]] || exit 0
+      read -r mac br mtu <<< "$line"
+      printf "<interface type='bridge'>\n  <mac address='%s'/>\n  <source bridge='%s'/>\n  <target dev='vnet0'/>\n  <model type='virtio'/>\n  <mtu size='%s'/>\n</interface>\n" "$mac" "$br" "$mtu"
+    else
+      echo "<domain/>"
+    fi ;;
+  domif-setlink) ;;
+  update-device)
+    [[ -n "${FAKE_UPDATE_RC:-}" && "$4" == --live ]] && exit "$FAKE_UPDATE_RC"
+    m=$(sed -E -n "s/.*<mac address='([^']+)'.*/\1/p" "$3"); br=$(sed -E -n "s/.*<source bridge='([^']+)'.*/\1/p" "$3"); mt=$(sed -E -n "s/.*<mtu size='([0-9]+)'.*/\1/p" "$3")
+    grep -v "^$m " "$STATE/cards.$2" > "$STATE/c.new" || true; echo "$m $br $mt" >> "$STATE/c.new"; mv "$STATE/c.new" "$STATE/cards.$2" ;;
+  attach-device)
+    [[ -n "${FAKE_ATTACH_RC:-}" ]] && exit "$FAKE_ATTACH_RC"
+    m=$(sed -E -n "s/.*<mac address='([^']+)'.*/\1/p" "$3"); br=$(sed -E -n "s/.*<source bridge='([^']+)'.*/\1/p" "$3"); mt=$(sed -E -n "s/.*<mtu size='([0-9]+)'.*/\1/p" "$3")
+    echo "$m $br $mt" >> "$STATE/cards.$2" ;;
+  detach-device)
+    m=$(sed -E -n "s/.*<mac address='([^']+)'.*/\1/p" "$3")
+    grep -v "^$m " "$STATE/cards.$2" > "$STATE/c.new" || true; mv "$STATE/c.new" "$STATE/cards.$2" ;;
+esac
+SHIM
+  chmod +x "$TEST_DIR"/bin/*
+}
+
+teardown() { rm -rf "$TEST_DIR"; }
+
+@test "is executable, env shebang, set -euo pipefail, shellcheck clean" {
+  [ -x "$SCRIPT" ]
+  [ "$(head -1 "$SCRIPT")" = "#!/usr/bin/env bash" ]
+  grep -q '^set -euo pipefail' "$SCRIPT"
+  shellcheck -S warning "$SCRIPT"
+}
+
+@test "move of a running guest: link down, live update, config update, link up; the card keeps its MAC and place" {
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 0 ]
+  [ "$output" = "VM-NIC g1 52:54:00:00:00:01 moved br-b" ]
+  grep -qx "52:54:00:00:00:01 br-b 1500" "$STATE/cards.g1"
+  run grep -n -E "domif-setlink|update-device" "$SHIM_LOG"
+  [[ "${lines[0]}" == *"domif-setlink g1 52:54:00:00:00:01 down"* ]]
+  [[ "${lines[1]}" == *"update-device g1 "*" --live"* ]]
+  [[ "${lines[2]}" == *"update-device g1 "*" --config"* ]]
+  [[ "${lines[3]}" == *"domif-setlink g1 52:54:00:00:00:01 up"* ]]
+  run ! grep -E "detach-device|attach-device" "$SHIM_LOG"
+}
+
+@test "move to the bridge the card is on is a no-op" {
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-a
+  [ "$status" -eq 0 ]
+  [ "$output" = "VM-NIC g1 52:54:00:00:00:01 already-on br-a" ]
+  run ! grep -E "update-device|setlink" "$SHIM_LOG"
+}
+
+@test "move of a running guest to a bridge with another MTU is not applied, nothing changed (exit 5)" {
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-j
+  [ "$status" -eq 5 ]
+  grep -qx "52:54:00:00:00:01 br-a 1500" "$STATE/cards.g1"
+  run ! grep -E "update-device|setlink" "$SHIM_LOG"
+}
+
+@test "a live update that fails puts the link up again on the old bridge (exit 1)" {
+  FAKE_UPDATE_RC=1 run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 1 ]
+  grep -qx "52:54:00:00:00:01 br-a 1500" "$STATE/cards.g1"
+  [ "$(grep -c 'domif-setlink g1 52:54:00:00:00:01 up' "$SHIM_LOG")" -eq 1 ]
+}
+
+@test "move of a shut-off guest changes its definition only, with the new bridge's MTU" {
+  echo "shut off" > "$STATE/domstate.g1"
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-j
+  [ "$status" -eq 0 ]
+  grep -qx "52:54:00:00:00:01 br-j 9000" "$STATE/cards.g1"
+  run ! grep -E -- "--live|setlink" "$SHIM_LOG"
+}
+
+@test "add plugs a new card live and in the definition; no free slot is exit 5 with nothing changed" {
+  run --separate-stderr bash "$SCRIPT" g1 add 52:54:00:00:00:02 br-b
+  [ "$status" -eq 0 ]
+  [ "$output" = "VM-NIC g1 52:54:00:00:00:02 added br-b" ]
+  grep -qx "52:54:00:00:00:02 br-b 1500" "$STATE/cards.g1"
+  grep -q "attach-device g1 .* --live --config" "$SHIM_LOG"
+  FAKE_ATTACH_RC=1 run --separate-stderr bash "$SCRIPT" g1 add 52:54:00:00:00:03 br-b
+  [ "$status" -eq 5 ]
+  run ! grep -q "^52:54:00:00:00:03" "$STATE/cards.g1"
+}
+
+@test "add of a card that is there is a no-op; remove detaches live and in the definition" {
+  run --separate-stderr bash "$SCRIPT" g1 add 52:54:00:00:00:01 br-b
+  [ "$output" = "VM-NIC g1 52:54:00:00:00:01 already-added" ]
+  run --separate-stderr bash "$SCRIPT" g1 remove 52:54:00:00:00:01
+  [ "$status" -eq 0 ]
+  [ "$output" = "VM-NIC g1 52:54:00:00:00:01 removed" ]
+  grep -q "detach-device g1 .* --live --config" "$SHIM_LOG"
+  run --separate-stderr bash "$SCRIPT" g1 remove 52:54:00:00:00:01
+  [ "$output" = "VM-NIC g1 52:54:00:00:00:01 already-removed" ]
+}
+
+@test "refusals: no such card (3), no such bridge (3), a guest that is paused (3), not defined (4), bad arguments (2)" {
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:09 br-b
+  [ "$status" -eq 3 ]
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-none
+  [ "$status" -eq 3 ]
+  echo paused > "$STATE/domstate.g1"
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 3 ]
+  run --separate-stderr bash "$SCRIPT" nope move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 4 ]
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01
+  [ "$status" -eq 2 ]
+  run --separate-stderr bash "$SCRIPT" g1 move notamac br-b
+  [ "$status" -eq 2 ]
+  run --separate-stderr bash "$SCRIPT" g1 swap 52:54:00:00:00:01 br-b
+  [ "$status" -eq 2 ]
+}
