@@ -12,6 +12,16 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A disk can outlive its machine (2026-12-03)
+
+- **Added** `"keep": true` on a disk of a definition (an operator's or a tenant's): `destroy` removes the machine and every other disk, and
+  leaves the kept disk's volumes, exports and mirror legs, with a record of them (`workloadkept_<name>`). `create` attaches them again
+  with no zvol-create, image or wipe, and refuses (3), changing nothing, when the size, legs, hosts, tenant or workload name differ or a
+  leg is missing. `hps-workload drop-disk <name> <vm> <disk>` (and `hps-tenant <tenant> drop-disk`) removes one, only when the machine
+  does not exist; `destroy --forget` and `forget` refuse while a kept disk exists; `list --kept` shows them; `define --replace` refuses
+  to rename a kept disk, take `keep` off it or shrink it. A kept disk counts in the allocation, `capacity` and the pools while its
+  machine is gone. A definition without `keep` is unchanged. Not run on the lab. `docs/WORKLOADS.md` "A disk that outlives its machine".
+
 ## A tenant is told how to stop a guest that will not shut down, and reads its console whole (2026-12-03)
 
 - **Fixed** `hps-tenant <tenant> stop <workload>` of a guest stuck in its firmware (nested cluster, 3 December) failed with "the HPS

@@ -53,11 +53,13 @@ Usage:
   hps-workload forget  <name> [--dry-run] [--json]   (remove a stored definition that has no workload behind it)
   hps-workload status  <name> [--vm <vm>] [--dry-run] [--json]   (per VM: its latest utilisation from the hypervisor)
   hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]
+  hps-workload drop-disk <name> <vm> <disk> [--dry-run] [--json]   (remove a kept disk of a machine that does not exist: its volumes, exports and mirror legs)
   hps-workload console <name> [--vm <vm>] [--lines N] [--dry-run] [--json]
   hps-workload report  <name> [--vm <vm>] [--no-probe] [--since <N>m|h|d] [--json]   (a VM that will not start: storage, why, last errors; read-only)
   hps-workload define  <name> [--replace] [--dry-run] [--json]   (the JSON definition on stdin)
   hps-workload show-definition <name>
   hps-workload list   [--project <P>] [--tenant <T>] [--json]
+  hps-workload list --kept [--tenant <T>] [--json]   (the disks kept beyond their machines, with whether the machine exists)
   hps-workload set-class <name> <1-4> [--dry-run] [--json]
   hps-workload set <name> --tenant <T|''> [--dry-run] [--json]   (the owner label; '' removes it; stands alone)
   hps-workload reserve <name> [--dry-run] [--json]
@@ -100,6 +102,16 @@ keeps workloads/<name>.json, so a later create works; destroy --forget also remo
 the definition and forgets the registry host record of each of its VMs whose key is one of the
 VM's own MACs (the host a network-booted VM onboards as), as hps-onboard forget does; one line
 per host, and a host that cannot be forgotten is a note, with the destroy done.
+A disk of a definition may carry "keep": true (not the first disk of a VM that boots from its disk, not a memory disk, not a host_disk).
+destroy then removes the machine and every disk that is not kept; a kept disk's volumes, exports and mirror legs stay as they are on the
+storage hosts, a record of them (disk, size, legs, when) stays with the stored definition, and destroy prints one line for each kept disk
+saying how it is removed. create attaches the retained volumes again: no zvol-create, no image, no wipe, nothing written to them; it
+refuses, changing nothing, when they do not match the definition (size, legs and hosts, a leg that is gone, the tenant, the workload name),
+naming what differs. create --dry-run says attach retained or create for each kept disk. A kept disk counts against the tenant's disk
+allocation, capacity and the pools while the machine does not exist (the definition counts it). destroy --forget and forget refuse while a
+kept disk exists; drop-disk <name> <vm> <disk> removes one, only when the machine does not exist (through the same node calls destroy uses
+for any disk). list --kept shows them. define --replace refuses to rename a kept disk, to take its keep off or to make it smaller
+(docs/WORKLOADS.md "A disk that outlives its machine").
 grow-disk grows one disk of a VM (a single local zvol, never shrunk) to the new
 size, like 64G, and tells the running guest (storage-zvol-grow, vm-disk-resize);
 the filesystem inside the guest is grown there (cnh-disk-grow on a CNH).
@@ -296,6 +308,8 @@ sub render_status {
         elsif (defined $v->{utilisation_reason}) { $out .= "    utilisation: none ($v->{utilisation_reason})\n" }
         $out .= sprintf("    suspended since %s: memory in %s (%s bytes)\n", $v->{saved_at} // '-', $v->{state_file} // '-', $v->{size_bytes} // '-')
             if ($v->{recorded_state} // '') eq 'suspended';
+        $out .= "    kept disk $_->{disk}: $_->{size}, stays when the machine is destroyed" . ($_->{volumes} ? '' : ' (its volumes are not recorded yet)') . "\n"
+            for @{ $v->{kept_disks} // [] };
         $out .= "    seed: $v->{seed}\n" if defined $v->{seed};
         $out .= "    $v->{netboot_note}\n" if defined $v->{netboot_note};
         $out .= "    address $_->{ip} ($_->{net}, $_->{mac}, $_->{source}"
@@ -408,11 +422,17 @@ sub catalogue_verb {
     return usage('--project is only for list and egress') if defined $o{project} && $op ne 'list' && $op ne 'egress';
     return usage('capacity takes only --json') if $op eq 'capacity' && defined $o{project};
     return usage('--tenant is only for list and set') if defined $o{tenant} && $op ne 'list';
+    return usage('--kept is only for list') if $o{kept} && $op ne 'list';
+    return usage('--kept takes no --project') if $o{kept} && defined $o{project};
     return usage('--tenant is a tenant name: ' . $HPS::Workload::TENANT_RULE) if defined $o{tenant} && !HPS::Workload::valid_tenant($o{tenant});
     my $js = JSON::PP->new->canonical->pretty;
     my $rc = eval {
         my $wl = HPS::Workload->new;
-        if ($op eq 'list') {
+        if ($op eq 'list' && $o{kept}) {
+            my $rows = HPS::Workload::List::kept($wl, tenant => $o{tenant});
+            print $o{json} ? $js->encode({ kept => $rows }) : HPS::Workload::List::render_kept($rows, legs => 1);
+        }
+        elsif ($op eq 'list') {
             my $rows = HPS::Workload::List::list($wl, project => $o{project}, tenant => $o{tenant});
             print $o{json} ? $js->encode({ workloads => $rows }) : HPS::Workload::List::render_list($rows);
         }
@@ -659,24 +679,26 @@ sub main {
     my @argv = @_;
     my ($flavour, $egress, $dns, $tenant);
     my ($onarr, $nopr, $since, $afterjob, $afternet, $pnet, $prio, $bsrv, $bnic, $disk_o, $dmbps, $diops);
+    my ($kept);
     my ($json, $dry, $resume, $any, $vm, $forget, $replace, $lines, $force, $project, $imgw, $nodes, $nobw, $anyr, $to);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'resume' => \$resume,
         'allow-any-pool-name' => \$any, 'vm=s' => \$vm, 'forget' => \$forget, 'image-written' => \$imgw,
         'replace' => \$replace, 'lines=s' => \$lines, 'force' => \$force, 'project=s' => \$project,
-        'include-nodes' => \$nodes, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
+        'include-nodes' => \$nodes, 'kept' => \$kept, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
         'disk=s' => \$disk_o, 'disk-mbps=s' => \$dmbps, 'disk-iops=s' => \$diops,
         'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to,
     ) or return usage();
     my $op   = shift @argv // return usage('operation required');
     return usage('--tenant is only for list and set') if defined $tenant && $op ne 'list' && $op ne 'set';
     return usage('--to is only for move') if defined $to && $op ne 'move';
+    return usage('--kept is only for list') if $kept && $op ne 'list';
     if ($op eq 'report') {
         return usage('workload name required') unless @argv;
         my $rname = shift @argv;
         return report_verb($rname, json => $json, vm => $vm, no_probe => $nopr, since => $since, rest => [@argv], dry => $dry);
     }
-    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry) if $op eq 'list' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
+    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry, kept => $kept) if $op eq 'list' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
     my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
     return move_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'move';
@@ -709,6 +731,11 @@ sub main {
         other => ($resume || $forget || $imgw || $anyr || defined $vm || defined $lines || $nobw)) if $op eq 'restart';
     return usage("unknown operation '$op'") unless grep { $_ eq $op } HPS::Workload::ops();
     my ($disk, $size);
+    if ($op eq 'drop-disk') {
+        return usage('drop-disk takes the VM as an argument, not --vm') if defined $vm;
+        return usage('drop-disk needs <vm> <disk>') unless @argv == 2;
+        ($vm, $disk) = splice(@argv, 0, 2);
+    }
     if ($op eq 'grow-disk') {
         return usage('grow-disk takes the VM as an argument, not --vm') if defined $vm;
         return usage('grow-disk needs <vm> <disk> <new size>') unless @argv == 3;

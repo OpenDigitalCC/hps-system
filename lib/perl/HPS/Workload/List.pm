@@ -145,6 +145,39 @@ sub render_list ($rows) {
     return $line->(\@h) . join('', map { $line->($_) } @r);
 }
 
+#--- the kept disks ---------------------------------------------------------------
+
+# kept($wl, tenant => T): the disks kept beyond their machine (docs/WORKLOADS.md "A disk that outlives its machine"), by workload, VM and disk:
+# [{workload, tenant, vm, disk, size, legs, machine ('exists' or 'absent'), state, kept_at, by}]. tenant => T keeps only the workloads of that
+# tenant. Read-only, from the record of what is kept and the machines' records.
+sub kept ($wl, %a) {
+    my @out;
+    for my $key (sort grep { /\Aworkloadkept_[a-z][a-z0-9-]{0,31}\z/ } $wl->{registry}->cluster_list($wl->_cluster)) {
+        (my $name = $key) =~ s/\Aworkloadkept_//;
+        my $kr = $wl->kept_record($name);
+        next unless ref $kr eq 'HASH';
+        my $tenant = defined $kr->{tenant} && HPS::Workload::valid_tenant($kr->{tenant}) ? "$kr->{tenant}" : undef;
+        next if defined $a{tenant} && (!defined $tenant || $tenant ne $a{tenant});
+        my $rec = $wl->record($name);
+        for my $e ($wl->kept_disks($name)) {
+            push @out, { workload => $name, tenant => $tenant, vm => $e->{vm}, disk => $e->{disk},
+                size => (defined $e->{grown_to} ? $e->{grown_to} : $e->{size}), legs => [ map { HPS::Workload::_leg_text($_) } @{ $e->{legs} // [] } ],
+                machine => ($rec ? 'exists' : 'absent'), state => ($rec ? $rec->{state} : undef), kept_at => $e->{kept_at}, by => $e->{by} };
+        }
+    }
+    return \@out;
+}
+
+sub render_kept ($rows, %a) {
+    return "no kept disks\n" unless @$rows;
+    my @h = (qw(WORKLOAD VM DISK SIZE MACHINE KEPT TENANT), ($a{legs} ? 'LEGS' : ()));
+    my @r = map { [ @$_{qw(workload vm disk size)}, $_->{machine} . (defined $_->{state} ? " ($_->{state})" : ''), $_->{kept_at} // '-', $_->{tenant} // '-',
+        ($a{legs} ? join(' + ', @{ $_->{legs} }) : ()) ] } @$rows;
+    my @w = map { my $c = $_; (sort { $b <=> $a } map { length $_->[$c] } \@h, @r)[0] } 0 .. $#h;
+    my $line = sub ($r) { return join('  ', map { sprintf('%-*s', $w[$_], $r->[$_]) } 0 .. $#h) =~ s/\s+\z//r . "\n" };
+    return $line->(\@h) . join('', map { $line->($_) } @r);
+}
+
 #--- the image catalogue ---------------------------------------------------------
 
 # images($dir): [{name, size, sha256, mtime}] for every <name>.qcow2 with its

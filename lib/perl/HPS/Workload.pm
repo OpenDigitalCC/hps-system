@@ -55,7 +55,7 @@ my $KEYS_MAX = 32;      # keys in the list
 # vm-define takes --disk 1..8 times.
 my $MAX_DISKS = 8;
 
-my %OPS = map { $_ => 1 } qw(create start stop destroy status grow-disk console suspend resume resume-paused);
+my %OPS = map { $_ => 1 } qw(create start stop destroy status grow-disk console suspend resume resume-paused drop-disk);
 my %TOP = map { $_ => 1 } qw(name project access vms class flavour egress dns tenant apart_from needs);
 # The owner label (docs/TENANTS.md): the tenant a workload belongs to, a name and
 # nothing more. A workload without it belongs to no tenant.
@@ -74,7 +74,9 @@ my %SMK  = map { $_ => 1 } qw(vendor product serial);
 my %NIC_MODELS = map { $_ => 1 } qw(virtio e1000e rtl8139);
 my %DISK_BUSES = map { $_ => 1 } qw(virtio scsi sata);
 my $SMBIOS_RE = qr/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}\z/;
-my %DSK = map { $_ => 1 } qw(name size legs iops_max mbps_max mbps_max_derived host_disk memory);
+my %DSK = map { $_ => 1 } qw(name size legs iops_max mbps_max mbps_max_derived host_disk memory keep);
+# keep: true makes the disk outlive its machine (docs/WORKLOADS.md "A disk that outlives its machine"): destroy leaves its volumes,
+# exports and mirror legs where they are and create attaches them again. Only a disk HPS makes as a volume can be kept.
 # memory: the size of a disk held in the memory of the compute host (docs/WORKLOADS.md "A disk held in memory"): the same
 # size syntax as size, from $HPS::Capacity::MEMDISK_MIN_MIB up to $HPS::Capacity::MEMDISK_MAX_MIB.
 # host_disk: a name under /dev/disk/by-id/ on the machine's compute host (docs/WORKLOADS.md "A whole disk of the host"):
@@ -183,6 +185,15 @@ sub _validate_disk ($where, $disk) {
     _only($where, $disk, \%DSK);
     _bad($where, "name must match $NAME_RE") unless _plain($disk->{name}) && $disk->{name} =~ $NAME_RE;
     $where .= " disk '$disk->{name}'";
+    my $keep = 0;
+    if (exists $disk->{keep}) {
+        _bad($where, 'keep must be true or false') unless JSON::PP::is_bool($disk->{keep});
+        $keep = $disk->{keep} ? 1 : 0;
+        _bad($where, 'a disk held in memory cannot be kept (it is empty at every start and gone when the machine stops; there is no volume to keep)')
+            if $keep && exists $disk->{memory};
+        _bad($where, 'a whole disk of the host cannot be kept (it is the host\'s own disk: HPS never makes or removes it, so there is nothing for destroy to leave)')
+            if $keep && exists $disk->{host_disk};
+    }
     if (exists $disk->{memory}) {
         # A disk held in the memory of the compute host: made when the machine starts, empty at every start, gone when it
         # stops. It is no volume (no size, no legs, no image) and no disk of the host (no host_disk).
@@ -219,7 +230,7 @@ sub _validate_disk ($where, $disk) {
             unless _plain($disk->{mbps_max_derived}) && !ref $disk->{mbps_max_derived} && length $disk->{mbps_max_derived} <= 400;
         _bad($where, 'mbps_max_derived without mbps_max') unless exists $disk->{mbps_max};
     }
-    return { name => "$disk->{name}", size => "$disk->{size}", legs => \@l, %lim };
+    return { name => "$disk->{name}", size => "$disk->{size}", legs => \@l, %lim, ($keep ? (keep => 1) : ()) };
 }
 
 # A JSON string (not a number, boolean, null, list or object).
@@ -297,6 +308,10 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     # The same for a disk held in memory: the image would go into memory and be lost at the first stop.
     _bad($where, 'the first disk of a VM that boots from its disk gets the image, so it cannot be a disk held in memory (the image would be lost at the first stop); only a VM with "boot": "network" may have memory disks only')
         if !$net_boot && @d && defined $d[0]{memory};
+    # The same disk is the one the image goes on: destroy would leave an old image there for create to attach, and the image is the
+    # part of the machine that a new create replaces.
+    _bad($where, "the first disk of a VM that boots from its disk gets the image, so it cannot be kept (a machine is made again from a new image: keep a later disk)")
+        if !$net_boot && @d && $d[0]{keep};
     my $nets = $vm->{nets};
     _bad($where, 'nets must be a non-empty list of network names') unless ref $nets eq 'ARRAY' && @$nets;
     # A net may be listed more than once: one NIC per entry, so a VM can have
@@ -913,6 +928,8 @@ sub define ($self, $name, $text, %a) {
             if defined $rec;
     }
     _fail('refused', "$path is not a regular file") if $exists && (-l $path || !-f $path);
+    # A disk that is kept (volumes on the storage hosts that no machine holds, or holds now) keeps its name, its keep flag and at least its size.
+    $self->_check_kept_define($name, $def);
     # What the cluster and the tenant's allocation allow (docs/TENANTS.md), under the define lock taken above,
     # so two defines cannot both fit the last of an allocation.
     my @held = $self->_held_at_define($name, $def, $text, %a);
@@ -926,6 +943,26 @@ sub define ($self, $name, $text, %a) {
     $out->{written} = 1;
     $self->_log('info', ($exists ? 'replaced' : 'defined') . " workload $name: $path");
     return $out;
+}
+
+# _check_kept_define($name, $def): a definition that replaces a stored one keeps every disk that has kept volumes: the VM and the disk by
+# name, keep true, and a size that is not smaller than the volume was made (grow-disk is how a kept volume gets bigger). Dies (refused)
+# naming the disk and the reason; any other change goes through.
+sub _check_kept_define ($self, $name, $def) {
+    for my $e ($self->kept_disks($name)) {
+        my ($vm) = grep { $_->{name} eq $e->{vm} } @{ $def->{vms} };
+        my ($d) = $vm ? grep { $_->{name} eq $e->{disk} } @{ $vm->{disks} } : ();
+        my $what = "disk '$e->{disk}' of VM '$e->{vm}'";
+        my $tail = "; the kept volumes are removed by hps-workload drop-disk $name $e->{vm} $e->{disk}";
+        _fail('refused', "workload '$name' keeps $what, and the new definition has no such disk: a kept disk's name (and its VM's) cannot change while its volumes are kept$tail")
+            unless $d;
+        _fail('refused', "workload '$name' keeps $what, and the new definition does not say \"keep\": true for it: the flag cannot be taken off while its volumes are kept$tail")
+            unless $d->{keep};
+        my ($have, $want) = (HPS::Capacity::size_mib($e->{size}), HPS::Capacity::size_mib($d->{size}));
+        _fail('refused', "workload '$name' keeps $what at $e->{size}, and the new definition says $d->{size}, which is smaller: a kept volume is never shrunk$tail")
+            if defined $have && defined $want && $want < $have;
+    }
+    return;
 }
 
 # _held_at_define($name, $def, $text, %a): the allocation of the definition's tenant and the
@@ -1002,6 +1039,10 @@ sub forget_definition ($self, $name, %a) {
     my $path = $self->definition_path($name);
     my $rec = $self->record($name);
     _fail('refused', "workload '$name' exists (state $rec->{state}); destroy it first") if defined $rec;
+    my @kept = $self->kept_disks($name);
+    _fail('refused', "workload '$name' keeps " . (@kept == 1 ? 'a disk' : 'disks') . ' (' . join(', ', map { "$_->{vm}/$_->{disk}" } @kept)
+        . '): the definition is what counts them against the allocation and the pools, so it stays until each is removed with '
+        . "hps-workload drop-disk $name <vm> <disk>") if @kept;
     _fail('notfound', "no workload definition: $path") unless -e $path || -l $path;
     if ($a{dry_run}) {
         my @n = ("would remove $path");
@@ -1119,6 +1160,12 @@ sub set_tenant ($self, $name, $tenant, %a) {
         $self->_checked($name, $text, "$path with tenant " . ($tenant // 'none'));
     }
     my $was = $rec ? tenant_of($rec) : $def_was;
+    if (my $kr = $self->kept_record($name)) {
+        my $kt = ref $kr eq 'HASH' ? $kr->{tenant} : undef;
+        _fail('refused', "workload '$name' keeps disks made for " . (defined $kt ? "tenant $kt" : 'no tenant') . ': the owner label cannot change while they are kept '
+            . "(a create would refuse them); remove them with hps-workload drop-disk $name <vm> <disk> first")
+            if ($kt // '') ne ($tenant // '') && $self->kept_disks($name);
+    }
     # A tenant that has an allocation takes a workload in only if it fits (HPS::Capacity).
     my @held = defined $tenant ? HPS::Capacity::guard_move($self, $name, $tenant) : ();
     my $out = { name => $name, tenant => $tenant, was => $was, definition => $has_def, record => ($rec ? 1 : 0), dry_run => ($a{dry_run} ? 1 : 0) };
@@ -1164,6 +1211,135 @@ sub _rec_update ($self, $name, $cb) {
     $cb->($rec);
     $self->_rec_set($name, $rec);
     return;
+}
+
+#=== disks that outlive their machine ==================================================
+# docs/WORKLOADS.md "A disk that outlives its machine". The cluster key workloadkept_<name> holds what is on the storage hosts for
+# each kept disk: {workload, tenant?, disks => [{vm, disk, size, grown_to?, mirror?, dataset?, device, legs, kept_at, by}]}, a leg
+# being {host, pool, dataset} (a local zvol) or {host, iqn, dataset, portal, managed?}. It is written when create has made the
+# disk's volumes (and by destroy for a machine made before the record), stays through destroy and is removed only by drop-disk.
+# Its prefix is not workload_: the scanners of the workload records never see it.
+
+sub _kept_key ($name) { return "workloadkept_$name" }
+
+# kept_record($name): the record, or undef when nothing is kept for the workload.
+sub kept_record ($self, $name) {
+    my $reg = $self->{registry};
+    return $reg->cluster_exists($self->_cluster, _kept_key($name)) ? $reg->cluster_get_json($self->_cluster, _kept_key($name)) : undef;
+}
+
+# kept_disks($name): the retained disks of the workload, by VM then disk: [{vm, disk, size, ...}].
+sub kept_disks ($self, $name) {
+    my $r = $self->kept_record($name);
+    return () unless ref $r eq 'HASH' && ref $r->{disks} eq 'ARRAY';
+    return sort { $a->{vm} cmp $b->{vm} || $a->{disk} cmp $b->{disk} } grep { ref $_ eq 'HASH' && defined $_->{vm} && defined $_->{disk} } @{ $r->{disks} };
+}
+
+sub _kept_write ($self, $name, $tenant, $disks) {
+    my $reg = $self->{registry};
+    if (!@$disks) { $reg->cluster_unset($self->_cluster, _kept_key($name)); return }
+    $reg->cluster_set($self->_cluster, _kept_key($name),
+        { workload => $name, (defined $tenant ? (tenant => $tenant) : ()), disks => [ sort { $a->{vm} cmp $b->{vm} || $a->{disk} cmp $b->{disk} } @$disks ] });
+    return;
+}
+
+# _kept_put($name, $tenant, \%entry): the entry of that VM and disk added, or replaced.
+sub _kept_put ($self, $name, $tenant, $entry) {
+    my @keep = grep { !($_->{vm} eq $entry->{vm} && $_->{disk} eq $entry->{disk}) } $self->kept_disks($name);
+    $self->_kept_write($name, $tenant, [ @keep, $entry ]);
+    return;
+}
+
+# _kept_update($name, $vm, $disk, $cb): $cb->(\%entry) on the entry, when there is one.
+sub _kept_update ($self, $name, $vm, $disk, $cb) {
+    my $r = $self->kept_record($name) // return;
+    my @all = $self->kept_disks($name);
+    my ($e) = grep { $_->{vm} eq $vm && $_->{disk} eq $disk } @all or return;
+    $cb->($e);
+    $self->_kept_write($name, $r->{tenant}, \@all);
+    return;
+}
+
+sub _leg_text ($l) { return exists $l->{pool} ? "$l->{host} pool $l->{pool}" : "$l->{host} iqn $l->{iqn}" }
+
+# A leg's identity for the comparison of what is kept with what the definition says: its host (the MAC when the registry knows it, so a name
+# and a MAC are one host) and its pool or iqn.
+sub _leg_id ($self, $l) {
+    my $h = eval { $self->_mac($l->{host}) } // $l->{host};
+    return exists $l->{pool} ? "$h pool $l->{pool}" : "$h iqn $l->{iqn}" . ($l->{managed} ? ' managed' : '');
+}
+
+# _kept_entry($def, $vm, $d, $id): what is kept for the definition's disk $d ($id: the disk of _vm_info), as it is now.
+sub _kept_entry ($self, $def, $vm, $d, $id) {
+    my @legs;
+    for my $li (0 .. $#{ $d->{legs} }) {
+        my $l = $d->{legs}[$li];
+        if (exists $l->{pool}) { push @legs, { host => $l->{host}, pool => $l->{pool}, dataset => $id->{dataset} }; next }
+        my $ds = $l->{managed} ? $self->_managed_dataset($def, $vm, $d, $l) : $self->_export_zvol($l->{host}, $l->{iqn});
+        my ($portal) = $id->{specs}[$li] =~ /\Aiscsi:([^:]+):/;
+        push @legs, { host => $l->{host}, iqn => $l->{iqn}, dataset => $ds, portal => $portal, ($l->{managed} ? (managed => JSON::PP::true) : ()) };
+    }
+    return { vm => $vm->{name}, disk => $d->{name}, size => $d->{size}, ($id->{mirrored} ? (mirror => $id->{mirror}) : ()),
+        dataset => $id->{dataset}, device => $id->{device}, legs => \@legs, kept_at => $self->_stamp, by => $self->{by} };
+}
+
+# _kept_diffs($def, $d, \%entry): what differs between what is kept and the definition's disk $d: a list of texts, empty when they agree.
+# The size of the volume is the recorded one, or the one a grow-disk made it (grown_to); a definition may say either.
+sub _kept_diffs ($self, $def, $d, $e) {
+    my @why;
+    my $kr = $self->kept_record($def->{name});
+    $kr = {} unless ref $kr eq 'HASH';
+    push @why, "the volumes were kept for workload '$kr->{workload}', not '$def->{name}'" if defined $kr->{workload} && $kr->{workload} ne $def->{name};
+    my ($et, $dt) = ($kr->{tenant} // '', $def->{tenant} // '');
+    push @why, 'the volumes were kept for ' . (length $et ? "tenant $et" : 'no tenant') . ', the definition says ' . (length $dt ? "tenant $dt" : 'no tenant')
+        if $et ne $dt;
+    my $want = HPS::Capacity::size_mib($d->{size});
+    my @have = grep { defined } map { HPS::Capacity::size_mib($_) } grep { defined } @$e{qw(size grown_to)};
+    unless (grep { $_ == $want } @have) {
+        my $now = defined $e->{grown_to} ? $e->{grown_to} : $e->{size};
+        my $rel = !@have ? 'unreadable' : $want < $have[-1] ? 'smaller' : 'larger';
+        push @why, "the kept volume is $now" . (defined $e->{grown_to} ? " (made $e->{size}, grown by grow-disk)" : '') . ", the definition says $d->{size}, which is $rel: "
+            . 'a kept volume is never shrunk or grown by create (grow-disk grows it while the machine exists)';
+    }
+    my %have = map { $self->_leg_id($_) => 1 } @{ $e->{legs} // [] };
+    my %wantl = map { $self->_leg_id($_) => 1 } @{ $d->{legs} };
+    if (join("\n", sort keys %have) ne join("\n", sort keys %wantl)) {
+        push @why, 'the legs differ: kept on ' . join(' and ', map { _leg_text($_) } @{ $e->{legs} // [] })
+            . ', the definition says ' . join(' and ', map { _leg_text($_) } @{ $d->{legs} });
+    }
+    return @why;
+}
+
+# A volume size as `zfs list` prints it (20G, 512M, 1.50T) in MiB with the half unit of its last printed digit, or undef.
+sub _zfs_size ($s) {
+    return unless defined $s && $s =~ /\A([0-9]+)(?:\.([0-9]+))?([KMGTP])\z/;
+    my ($int, $frac, $u) = ($1, $2, $3);
+    my %mib = (K => 1 / 1024, M => 1, G => 1024, T => 1024 ** 2, P => 1024 ** 3);
+    my $v = $int + (defined $frac ? "0.$frac" : 0);
+    my $tol = 0.5 * (defined $frac ? 10 ** -length($frac) : 1) * $mib{$u};
+    return ($v * $mib{$u}, $tol);
+}
+
+# The read-only step that checks what a create is about to attach: the zvols of the pool (storage-zvol-list) must list each dataset at
+# its size. It runs before the create's record is made, so a refusal changes nothing (run: preflight).
+sub _kept_probe_step ($self, $mac, $pool, $expect) {
+    return _step($mac, 'storage-zvol-list', [$pool], preflight => 1, check => sub ($r) {
+        _fail('refused', "storage-zvol-list $pool exited $r->{rc}: the kept volumes cannot be checked now; nothing was changed") if $r->{rc} != 0;
+        my %seen;
+        for my $line (split /\n/, $r->{stdout} // '') {
+            my ($n, $sz) = split ' ', $line;
+            $seen{$n} = $sz if defined $sz;
+        }
+        for my $x (@$expect) {
+            _fail('refused', "kept disk '$x->{disk}' of VM '$x->{vm}': its volume $x->{dataset} is not in pool $pool any more (a leg is missing); nothing was changed")
+                unless exists $seen{ $x->{dataset} };
+            my ($mib, $tol) = _zfs_size($seen{ $x->{dataset} });
+            my $want = HPS::Capacity::size_mib($x->{size});
+            _fail('refused', "kept disk '$x->{disk}' of VM '$x->{vm}': the volume $x->{dataset} is $seen{ $x->{dataset} } on the node, the record says $x->{size}; nothing was changed")
+                unless defined $mib && abs($mib - $want) <= $tol + 1e-9;
+        }
+        return;
+    });
 }
 
 # _mirrors_assembled($name, $vm, $in, $op): a start or resume of the VM worked, so
@@ -1219,10 +1395,11 @@ sub _managed_dataset ($self, $def, $vm, $d, $leg) {
 # code behind hps-storage zvol-create and export). Both are idempotent on the node (a zvol of the same size and an
 # export that is there change nothing); one that is there and differs is refused, never adopted: a zvol of
 # another size (storage-zvol-create exits 3), an iqn exported to another initiator or for another zvol (here).
-sub _managed_leg_steps ($self, $def, $vm, $in) {
+sub _managed_leg_steps ($self, $def, $vm, $in, $skip = {}) {
     my $reg = $self->{registry};
     my @s;
     for my $d (@{ $vm->{disks} }) {
+        next if $skip->{ $d->{name} };    # a kept disk that is attached again: its zvols and exports are there (create checks them)
         for my $leg (grep { $_->{managed} } @{ $d->{legs} }) {
             my $st = $self->_st($leg->{host});
             my $mac = $st->mac;
@@ -1277,6 +1454,7 @@ sub _vm_info ($self, $def, $vm) {
         my @specs = map { exists $_->{pool} ? "local:$ds" : 'iscsi:' . $self->_portal($_) . ":$_->{iqn}" } @{ $d->{legs} };
         push @disks, { name => $d->{name}, size => $d->{size}, mirror => $mirror, dataset => $ds,
             specs => \@specs, mirrored => (@specs == 2 ? 1 : 0), (map { exists $d->{$_} ? ($_ => $d->{$_}) : () } qw(iops_max mbps_max)),
+            ($d->{keep} ? (keep => 1) : ()),
             device => (@specs == 2 ? "/dev/md/$mirror" : "/dev/zvol/$ds") };
     }
     return { vm => $vm, name => $vm->{name}, host => $vm->{compute}, mac => $mac, pool => $pool, has_pool => ($has_pool ? 1 : 0), disks => \@disks,
@@ -1441,18 +1619,55 @@ sub _steps_create ($self, $def, %a) {
     my $first = !$rec;    # before $rec->{done} below autovivifies it
     my %rdone = map { $_ => 1 } @{ $rec->{done} // [] };
     my $asserted = 0;
-    my (@s, %fetched, %attached, %vx, %ensured);
+    my (@s, %fetched, %attached, %vx, %ensured, @probes);
+    # Kept disks (docs/WORKLOADS.md "A disk that outlives its machine"): what is kept for this workload, by VM/disk.
+    my %kept = map { ("$_->{vm}/$_->{disk}" => $_) } $self->kept_disks($name);
+    {
+        my %keeps = map { my $v = $_; map { ("$v->{name}/$_->{name}" => 1) } grep { $_->{keep} } @{ $v->{disks} } } @{ $def->{vms} };
+        for my $k (sort keys %kept) {
+            next if $keeps{$k};
+            my ($v, $dk) = split m{/}, $k, 2;
+            _fail('refused', "workload '$name': disk '$dk' of VM '$v' has volumes kept from an earlier machine, and the definition no longer says keep for it "
+                . "(or no longer has the disk); put it back, or remove the volumes with hps-workload drop-disk $name $v $dk. Nothing was changed");
+        }
+    }
     for my $vm (@{ $def->{vms} }) {
         $self->_refuse_draining('create', $vm->{compute}, %a);
         my $in = $self->_vm_info($def, $vm);
         my $mac = $in->{mac};
-        for my $d (grep { defined $_->{dataset} } @{ $in->{disks} }) {
+        # A kept disk with volumes already is attached, not made: it is checked against what was kept (and, when the node is asked, against the
+        # zvols the nodes list); a kept disk this very create made (a --resume) is made as the steps below say, its done steps skipped.
+        my %attach;
+        for my $d (grep { $_->{keep} } @{ $in->{disks} }) {
+            my $e = $kept{"$vm->{name}/$d->{name}"};
+            my $dname = "$vm->{name}/$d->{name}";
+            if (!$e) {
+                push @{ $self->{notes} }, "disk $dname: create (kept: its volumes stay when the machine is destroyed)";
+                next;
+            }
+            next if $rdone{ $d->{mirrored} ? "mirror:$d->{mirror}" : "zvol:$d->{dataset}" };
+            my @probe = eval { $self->_kept_attach_check($def, $vm, $in, $d, $e) };
+            if (my $err = $@) {
+                _fail('refused', "workload '$name': create refused: kept disk '$d->{name}' of VM '$vm->{name}' does not match the definition: "
+                    . (ref $err ? $err->message : $err =~ s/\s+\z//r) . ". Nothing was changed. Put the definition back as it was, or remove the kept volumes with hps-workload drop-disk $name $vm->{name} $d->{name}");
+            }
+            $attach{ $d->{name} } = $e;
+            push @{ $self->{notes} }, "disk $dname: attach retained (" . ($d->{mirrored} ? "mirror $d->{mirror}, " : '')
+                . "$e->{size}" . (defined $e->{grown_to} ? ", grown to $e->{grown_to}" : '') . ", kept $e->{kept_at}): no zvol-create, no image, no wipe, nothing is written to it";
+            my %by;
+            push @{ $by{"$_->{mac} $_->{pool}"} }, $_ for @probe;
+            push @probes, map { my ($m, $p) = split ' ', $_; $self->_kept_probe_step($m, $p, $by{$_}) } sort keys %by;
+        }
+        for my $d (grep { defined $_->{dataset} && !$attach{ $_->{name} } } @{ $in->{disks} }) {
             my $stor = $self->_st($vm->{compute});
             my $shown = $stor->plan('zvol-create', dataset => $d->{dataset}, size => $d->{size})->[0];
+            my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
             push @s, _step($mac, $shown->{script}, $shown->{args}, key => "zvol:$d->{dataset}",
-                storage => [ 'zvol-create', dataset => $d->{dataset}, size => $d->{size} ]);
+                storage => [ 'zvol-create', dataset => $d->{dataset}, size => $d->{size} ],
+                # a kept disk of one copy: its record is made when its volume is (a mirrored one: at its mirror-create, below)
+                ($d->{keep} && !$d->{mirrored} ? (after => sub ($r) { $self->_kept_put($name, $def->{tenant}, $self->_kept_entry($def, $vm, $vd, $d)) }) : ()));
         }
-        push @s, $self->_managed_leg_steps($def, $vm, $in);
+        push @s, $self->_managed_leg_steps($def, $vm, $in, \%attach);
         my $net_boot = $vm->{boot} eq 'network';
         my $image = $vm->{image};
         my $path = $net_boot ? undef : "$in->{image_dir}/$image.qcow2";
@@ -1462,8 +1677,15 @@ sub _steps_create ($self, $def, %a) {
                 '--sha256', $sum, '--dest', $in->{image_dir} ], key => "image:$mac:$image");
         }
         for my $d (grep { $_->{mirrored} } @{ $in->{disks} }) {
+            if ($attach{ $d->{name} }) {
+                # the mirror of a kept disk is assembled from its legs, never made: mirror-assemble writes nothing to them
+                push @s, _step($mac, 'mirror-assemble', [ $d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} } ], key => "attach:$d->{mirror}");
+                next;
+            }
+            my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
             push @s, _step($mac, 'mirror-create', [ $d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} } ],
-                key => "mirror:$d->{mirror}");
+                key => "mirror:$d->{mirror}",
+                ($d->{keep} ? (after => sub ($r) { $self->_kept_put($name, $def->{tenant}, $self->_kept_entry($def, $vm, $vd, $d)) }) : ()));
         }
         unless ($net_boot) {
             my ($mbps, $why) = $self->_derive('image_write_fraction', $vm->{disks}[0]{legs});
@@ -1531,7 +1753,43 @@ sub _steps_create ($self, $def, %a) {
     }
     _fail('refused', '--image-written: no image write is pending (every image write is recorded as done, or no VM boots from a disk image)')
         if $a{image_written} && !$asserted;
-    return @s;
+    return (@probes, @s);    # the read-only looks at the kept volumes come first: run does them before it records anything
+}
+
+# _kept_attach_check($def, $vm, $in, $d, $e): dies (refused, the reasons joined) when what is kept for the disk $d ($in's disk, $e the kept
+# entry) does not match the definition: the workload, the tenant, the size, the legs, an export that is gone, taken by another zvol or
+# given to another compute host. Returns the zvols the nodes are asked about: [{mac, pool, vm, disk, dataset, size}].
+sub _kept_attach_check ($self, $def, $vm, $in, $d, $e) {
+    my $reg = $self->{registry};
+    my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
+    my @why = $self->_kept_diffs($def, $vd, $e);
+    my $size = defined $e->{grown_to} ? $e->{grown_to} : $e->{size};
+    my @probe;
+    unless (@why) {
+        for my $l (@{ $e->{legs} // [] }) {
+            if (defined $l->{pool}) {
+                push @probe, { mac => $in->{mac}, pool => $l->{pool}, vm => $vm->{name}, disk => $d->{name}, dataset => $l->{dataset}, size => $size };
+                next;
+            }
+            next unless defined $l->{dataset};    # an operator's own remote leg that HPS did not make: its target is not ours to look at
+            my $st = eval { $self->_st($l->{host}) } or next;
+            my @ex = eval { $st->exports };
+            if ($@) { push @why, "the exports of $l->{host} cannot be read"; next }
+            my ($x) = grep { $_->{iqn} eq $l->{iqn} } @ex;
+            if (!$x) { push @why, "the export of $l->{iqn} on $l->{host} is gone (a leg is missing)"; next }
+            push @why, "$l->{iqn} on $l->{host} exports $x->{zvol} now, not $l->{dataset} (a leg is missing)" if $x->{zvol} ne $l->{dataset};
+            my $init = $reg->initiator_iqn($in->{mac});
+            push @why, "$l->{iqn} on $l->{host} is exported to $x->{initiator}, not to the initiator of the compute host $vm->{compute}"
+                . (defined $init ? " ($init)" : '') . ' (a machine that moved to another compute host needs its exports moved: hps-workload move)'
+                if defined $init && $x->{initiator} ne $init;
+            my ($dl) = grep { ($_->{iqn} // '') eq $l->{iqn} } @{ $vd->{legs} };
+            my $portal = $dl ? eval { $self->_portal($dl) } : undef;
+            push @why, "$l->{iqn} on $l->{host} is exported on $x->{portal}, the legs of the mirror log in to $portal" if defined $portal && $x->{portal} ne $portal;
+            push @probe, { mac => $st->mac, pool => (split m{/}, $l->{dataset})[0], vm => $vm->{name}, disk => $d->{name}, dataset => $l->{dataset}, size => $size };
+        }
+    }
+    _fail('refused', join('; ', @why)) if @why;
+    return @probe;
 }
 
 # --boot-nic <n> in a vm-define argument list: its value, else undef.
@@ -1953,10 +2211,11 @@ sub _need_record ($self, $name, $op) {
 # The iSCSI legs of a VM's disks that destroy removes: the recorded ones (create wrote
 # host, iqn and the leg's zvol into the record), else those of the definition, the zvol
 # then taken from the storage host's export list. [{vm, disk, host, iqn, dataset}]
-sub _remote_legs ($self, $rec, $vm, $def) {
+sub _remote_legs ($self, $rec, $vm, $def, $skip = {}) {
     my $rv = $rec->{vms}{ $vm->{name} };
     my @out;
     for my $d (@{ $vm->{disks} }) {
+        next if $skip->{ $d->{name} };    # a kept disk: its legs stay
         my $recd = ref $rv eq 'HASH' && ref $rv->{disks} eq 'HASH' ? $rv->{disks}{ $d->{name} } : undef;
         my @legs = ref $recd eq 'HASH' && ref $recd->{remote} eq 'ARRAY' ? @{ $recd->{remote} }
             : map { +{ host => $_->{host}, iqn => $_->{iqn}, dataset => ($_->{managed} ? $self->_managed_dataset($def, $vm, $d, $_) : undef),
@@ -2006,6 +2265,18 @@ sub _leg_steps ($self, $l, $notes, %only) {
 sub _steps_destroy ($self, $def, %a) {
     $self->_need_record($def->{name}, 'destroy');
     my $rec = $self->record($def->{name});
+    my $wname = $def->{name};
+    @$self{qw(kept_out kept_new)} = ([], []);
+    my %kept = map { ("$_->{vm}/$_->{disk}" => $_) } $self->kept_disks($wname);
+    if ($a{forget}) {
+        my @k = sort keys %kept;
+        if (!@k && $rec->{state} ne 'creating') {    # a machine made before the record: destroy would keep these, so the refusal stands for them too
+            @k = map { my $v = $_; map { "$v->{name}/$_->{name}" } grep { $_->{keep} } @{ $v->{disks} } } @{ $def->{vms} };
+        }
+        _fail('refused', "workload '$wname' keeps " . (@k == 1 ? 'a disk' : 'disks') . ' (' . join(', ', @k) . '): destroy --forget would remove the definition '
+            . 'and leave volumes nothing names. Destroy the workload without --forget, then remove each kept disk with hps-workload drop-disk '
+            . "$wname <vm> <disk>, then forget it") if @k;
+    }
     if ($rec->{destroy_pending}) {
         # A later destroy of a partly destroyed workload: only the pending legs.
         my @n = ('only the iSCSI legs still pending from the earlier destroy are removed');
@@ -2026,7 +2297,27 @@ sub _steps_destroy ($self, $def, %a) {
     my (@s, @zvols, @legs);
     for my $vm (reverse $self->_ordered($def)) {
         my $in = $self->_vm_info($def, $vm);
-        push @legs, $self->_remote_legs($rec, $vm, $def);
+        # The kept disks of the machine (docs/WORKLOADS.md "A disk that outlives its machine"): a disk with volumes on record stays whole; a
+        # kept disk without a record is kept too when the machine was complete (the record is made from the definition), and removed like any
+        # disk when its create never finished it.
+        my %keepd;
+        for my $d (grep { $_->{keep} } @{ $in->{disks} }) {
+            my $key = "$vm->{name}/$d->{name}";
+            my $e = $kept{$key};
+            unless ($e) {
+                next if $partial;
+                my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
+                $e = $self->_kept_entry($def, $vm, $vd, $d);
+                push @{ $self->{kept_new} }, $e;
+            }
+            $keepd{ $d->{name} } = $e;
+            push @{ $self->{kept_out} }, { vm => $vm->{name}, disk => $d->{name}, size => (defined $e->{grown_to} ? $e->{grown_to} : $e->{size}),
+                legs => [ map { _leg_text($_) } @{ $e->{legs} } ] };
+            push @notes, "kept disk $key: " . (defined $e->{grown_to} ? $e->{grown_to} : $e->{size}) . ' on ' . join(' and ', map { _leg_text($_) } @{ $e->{legs} })
+                . ' stays, its volumes, exports and mirror legs untouched (counted against the allocation and the pools as before); '
+                . "it is removed by hps-workload drop-disk $wname $vm->{name} $d->{name}";
+        }
+        push @legs, $self->_remote_legs($rec, $vm, $def, \%keepd);
         if ($want->("define:$vm->{name}", "vm-stop and vm-undefine of $vm->{name}")) {
             # destroy throws the guest away: after vm-stop's graceful wait it is
             # forced off (a guest that ignores ACPI blocked destroy for good).
@@ -2039,7 +2330,7 @@ sub _steps_destroy ($self, $def, %a) {
         push @s, map { _step($in->{mac}, 'mirror-stop', [ $_->{mirror} ]) }
             grep { $_->{mirrored} && $want->("mirror:$_->{mirror}", "mirror-stop of $_->{mirror}") } @{ $in->{disks} };
         push @zvols, map { [ $in->{mac}, $_->{dataset} ] }
-            grep { defined $_->{dataset} && $want->("zvol:$_->{dataset}", "zvol destroy of $_->{dataset}") } @{ $in->{disks} };
+            grep { defined $_->{dataset} && !$keepd{ $_->{name} } && $want->("zvol:$_->{dataset}", "zvol destroy of $_->{dataset}") } @{ $in->{disks} };
     }
     for my $z (@zvols) {
         my ($mac, $ds) = @$z;
@@ -2078,17 +2369,77 @@ sub _steps_grow_disk ($self, $def, %a) {
         if $d->{mirrored};
     my $stor = $self->_st($vm->{compute});
     my $shown = $stor->plan('zvol-grow', dataset => $d->{dataset}, size => $a{size})->[0];
-    $self->{notes} = [ "the definition still says $d->{size} for $vm->{name}/$d->{name}; a later create (after destroy) makes it at that size" ];
+    $self->{notes} = [ $d->{keep}
+        ? "the definition still says $d->{size} for $vm->{name}/$d->{name}; the record of the kept disk now says $a{size}, which create accepts as well as $d->{size} when the disk is attached again"
+        : "the definition still says $d->{size} for $vm->{name}/$d->{name}; a later create (after destroy) makes it at that size" ];
+    my ($wl, $vmn, $dn, $to) = ($def->{name}, $vm->{name}, $d->{name}, $a{size});
     return (
-        _step($in->{mac}, $shown->{script}, $shown->{args}, storage => [ 'zvol-grow', dataset => $d->{dataset}, size => $a{size} ]),
+        _step($in->{mac}, $shown->{script}, $shown->{args}, storage => [ 'zvol-grow', dataset => $d->{dataset}, size => $a{size} ],
+            # a kept disk: the record of what is kept follows the volume, so a later create attaches it at the size it has
+            ($d->{keep} ? (after => sub ($r) { $self->_kept_update($wl, $vmn, $dn, sub ($e) { $e->{grown_to} = $to }) }) : ())),
         _step($in->{mac}, 'vm-disk-resize', [ $vm->{name}, $d->{device} ]),
     );
+}
+
+# drop-disk <name> <vm> <disk>: remove a kept disk that has no machine: its volumes, exports and legs, by the node calls destroy uses for any
+# disk (iscsi-unexport and storage-zvol-destroy through HPS::Storage, so its refusals hold). Refused while the workload has a record (the
+# machine exists: destroy it first). Each leg is dropped from the record of what is kept once its own calls have worked, so a run that
+# stopped at a storage host that was down is finished by running it again; the last leg takes the record with it. The definition is not
+# read: the record of what is kept says what there is.
+sub _steps_drop_disk ($self, $name, %a) {
+    _fail('usage', 'drop-disk needs a VM and a disk') unless defined $a{vm} && defined $a{disk};
+    my $rec = $self->record($name);
+    _fail('refused', "workload '$name' exists (state $rec->{state}): drop-disk removes a kept disk only when the machine does not exist; "
+        . "destroy $name first (a plain destroy leaves the kept disk), then drop-disk")
+        if $rec;
+    my @all = $self->kept_disks($name);
+    my ($e) = grep { $_->{vm} eq $a{vm} && $_->{disk} eq $a{disk} } @all;
+    _fail('notfound', "workload '$name' has no kept disk '$a{disk}' of VM '$a{vm}'" . (@all ? ' (kept: ' . join(', ', map { "$_->{vm}/$_->{disk}" } @all) . ')' : ' (it keeps none)'))
+        unless $e;
+    my (@s, @notes);
+    $self->{drop_unknown} = [];
+    for my $l (@{ $e->{legs} // [] }) {
+        my $text = _leg_text($l);
+        my $gone = sub ($r = undef) { $self->_kept_leg_gone($name, $e->{vm}, $e->{disk}, $text) };
+        my $st = eval { $self->_st($l->{host}) };
+        unless ($st) {
+            push @notes, "leg $text: host '$l->{host}' is not in the registry; its export and zvol are left alone, and the leg is dropped from the record of what is kept"
+                . ' (remove them where they are)';
+            push @{ $self->{drop_unknown} }, [ $name, $e->{vm}, $e->{disk}, $text ];    # dropped from the record by _post, once the rest has worked
+            next;
+        }
+        my $mac = $st->mac;
+        my @leg;
+        push @leg, _step($mac, 'iscsi-unexport', [ $l->{iqn} ], storage => [ 'unexport', iqn => $l->{iqn} ]) if defined $l->{iqn};
+        if (defined $l->{dataset}) {
+            push @leg, _step($mac, 'storage-zvol-destroy', [ $l->{dataset} ], storage => [ 'zvol-destroy', dataset => $l->{dataset} ]);
+        }
+        else { push @notes, "leg $text: no zvol is recorded for it; only its export is removed" }
+        next unless @leg;
+        $leg[-1]{after} = $gone;
+        push @s, @leg;
+    }
+    push @notes, "kept disk $a{vm}/$a{disk} of $name (" . (defined $e->{grown_to} ? $e->{grown_to} : $e->{size}) . '): its volumes and exports are removed; this cannot be undone';
+    $self->{notes} = \@notes;
+    return @s;
+}
+
+# _kept_leg_gone($name, $vm, $disk, $leg_text): the leg is removed from the record of what is kept; the last leg takes the disk's entry.
+sub _kept_leg_gone ($self, $name, $vm, $disk, $text) {
+    my $r = $self->kept_record($name) // return;
+    my @all = $self->kept_disks($name);
+    for my $e (grep { $_->{vm} eq $vm && $_->{disk} eq $disk } @all) {
+        $e->{legs} = [ grep { _leg_text($_) ne $text } @{ $e->{legs} // [] } ];
+    }
+    @all = grep { !($_->{vm} eq $vm && $_->{disk} eq $disk && !@{ $_->{legs} }) } @all;
+    $self->_kept_write($name, $r->{tenant}, \@all);
+    return;
 }
 
 my %STEPS = (create => '_steps_create', start => '_steps_start', stop => '_steps_stop',
     destroy => '_steps_destroy', status => '_steps_status', 'grow-disk' => '_steps_grow_disk',
     console => '_steps_console', suspend => '_steps_suspend', resume => '_steps_resume',
-    'resume-paused' => '_steps_resume_paused');
+    'resume-paused' => '_steps_resume_paused', 'drop-disk' => '_steps_drop_disk');
 
 sub _prepare ($self, $op, $name, %a) {
     my $m = $STEPS{ $op // '' } // _fail('usage', 'unknown operation; one of: ' . join(', ', ops()));
@@ -2096,9 +2447,12 @@ sub _prepare ($self, $op, $name, %a) {
     _fail('usage', '--resume is only for create') if $a{resume} && $op ne 'create';
     _fail('usage', '--forget is only for destroy') if $a{forget} && $op ne 'destroy';
     _fail('usage', '--image-written is only for create --resume') if $a{image_written} && !($op eq 'create' && $a{resume});
-    _fail('usage', '--disk and --size are only for grow-disk') if (defined $a{disk} || defined $a{size}) && $op ne 'grow-disk';
+    _fail('usage', '--disk and --size are only for grow-disk') if (defined $a{disk} || defined $a{size}) && $op ne 'grow-disk' && $op ne 'drop-disk';
+    _fail('usage', '--size is only for grow-disk') if defined $a{size} && $op ne 'grow-disk';
     _fail('usage', '--lines is only for console') if defined $a{lines} && $op ne 'console';
     _fail('usage', '--any-reason is only for resume-paused') if $a{any_reason} && $op ne 'resume-paused';
+    # drop-disk needs no definition: it removes what is kept, by the record of it (the definition may even be gone or wrong by then).
+    return ({ name => $name }, $self->_steps_drop_disk($name, %a)) if $op eq 'drop-disk';
     my $def = $self->load($name, strict => ($op eq 'create' && !$self->record($name)));
     return ($def, $self->$m($def, %a));
 }
@@ -2156,7 +2510,8 @@ sub run ($self, $op, $name, %a) {
     if ($a{dry_run}) {
         my $plan = eval { $self->plan($op, $name, %a) };
         if (my $e = $@) { $self->_log('warning', "$op $name refused: " . (ref $e ? $e->message : $e)); die $e }
-        return { dry_run => 1, op => $op, name => $name, plan => $plan, ($op eq 'destroy' || $op eq 'grow-disk' || $op eq 'create' ? (notes => $self->{notes} // []) : ()) };
+        return { dry_run => 1, op => $op, name => $name, plan => $plan, ($op eq 'destroy' || $op eq 'grow-disk' || $op eq 'create' || $op eq 'drop-disk' ? (notes => $self->{notes} // []) : ()),
+            ($op eq 'destroy' && @{ $self->{kept_out} // [] } ? (kept => $self->{kept_out}) : ()) };
     }
     my ($def, @steps) = eval { $self->_prepare($op, $name, %a) };
     if (my $e = $@) {
@@ -2164,6 +2519,29 @@ sub run ($self, $op, $name, %a) {
         die $e;
     }
     $self->_log('info', "$op $name: " . scalar(@steps) . ' step(s)');
+    # The read-only looks a create takes at the kept volumes it will attach (preflight steps) come before anything is recorded or made:
+    # one that finds the volumes not as they were kept refuses, and nothing has changed.
+    my (@results, $n);
+    $n = 0;
+    if (my @pre = grep { $_->{preflight} } @steps) {
+        @steps = grep { !$_->{preflight} } @steps;
+        my $total = @pre + @steps;
+        my $ok = eval {
+            for my $st (@pre) {
+                $n++;
+                my $r = $self->_run_step($st, $n, $total, $op);
+                push @results, { n => $n, host => $st->{host}, script => $st->{script}, args => $st->{args}, rc => $r->{rc},
+                    stdout => $r->{stdout} // '', stderr => $r->{stderr} // '' };
+                $st->{check}->($r);
+            }
+            1;
+        };
+        if (!$ok) {
+            my $e = $@;
+            $self->_event('notice', $name, 'refused', "$op $name refused: " . (ref $e ? $e->message : $e =~ s/\s+\z//r));
+            die $e;
+        }
+    }
     my %done;
     if ($op eq 'create') {
         my $rec = $self->record($name);
@@ -2174,8 +2552,7 @@ sub run ($self, $op, $name, %a) {
         else { $self->_rec_set($name, $self->_new_record($def)) }
         $self->{registry}->cluster_unset($self->_cluster, _destroyed_key($name));
     }
-    my (@results, $n, @pending, %legfail);
-    $n = 0;
+    my (@pending, %legfail);
     # A create that dies on a step leaves its record saying which one (create_failed), then dies as before.
     my $cur;
     my $looped = eval {
@@ -2286,7 +2663,8 @@ sub run ($self, $op, $name, %a) {
         die $e;
     }
     my $out = { op => $op, name => $name, ok => (@pending ? 0 : 1), steps => \@results,
-        ($op eq 'destroy' || $op eq 'grow-disk' || $op eq 'create' || $op eq 'resume-paused' ? (notes => $self->{notes} // []) : ()) };
+        ($op eq 'destroy' || $op eq 'grow-disk' || $op eq 'create' || $op eq 'resume-paused' || $op eq 'drop-disk' ? (notes => $self->{notes} // []) : ()),
+        ($op eq 'destroy' && @{ $self->{kept_out} // [] } ? (kept => $self->{kept_out}) : ()) };
     $out->{pending} = \@pending if @pending;
     $self->_post($op, $def, $out, %a);
     if ($op eq 'status' || $op eq 'console') { $self->_log('info', "$op $name ok") }
@@ -2377,6 +2755,9 @@ sub _post ($self, $op, $def, $out, %a) {
     elsif ($op eq 'destroy') {
         my $old = $self->record($name) // {};
         my $forget = $a{forget} || $old->{destroy_forget};
+        # A kept disk of a machine made before the record existed gets its record now, whether or not the destroy is complete: what is
+        # kept must be on record before the machine's own record goes.
+        $self->_kept_put($name, $def->{tenant}, $_) for @{ delete $self->{kept_new} // [] };
         if ($out->{pending}) {
             # Not finished: the record stays, with what is left, until a later destroy completes it.
             my @p = @{ $out->{pending} };
@@ -2405,10 +2786,13 @@ sub _post ($self, $op, $def, $out, %a) {
             push @{ $out->{notes} }, HPS::Workload::Net::note_for(sub { HPS::Workload::Net::refresh($self) });
         }
     }
+    elsif ($op eq 'drop-disk') {
+        $self->_kept_leg_gone(@$_) for @{ delete $self->{drop_unknown} // [] };
+    }
     elsif ($op eq 'status') {
         $self->_post_status($def, $out);
     }
-    elsif ($op eq 'start' || $op eq 'stop' || $op eq 'resume' || $op eq 'suspend' || $op eq 'resume-paused') {
+    elsif ($op eq 'start' ||$op eq 'stop' || $op eq 'resume' || $op eq 'suspend' || $op eq 'resume-paused') {
         # A state-changing verb records the reservation of a NIC that now holds a
         # lease and has none (IPS-42 row 5); one with no lease yet is left for the
         # next such verb or `hps-workload reserve`.
@@ -2580,6 +2964,13 @@ sub _post_status ($self, $def, $out) {
             push @md, { disk => $d->{name}, memory => $d->{memory}, present => $seen->{ $prefix . substr('abcdefgh', $i, 1) } };
         }
         $v->{memory_disks} = \@md if @md;
+    }
+    # The disks a VM keeps when it is destroyed (docs/WORKLOADS.md "A disk that outlives its machine"): marked kept, with the size the volume has.
+    my %kept = map { ("$_->{vm}/$_->{disk}" => $_) } $self->kept_disks($def->{name});
+    for my $vm (grep { $vms{ $_->{name} } } @{ $def->{vms} }) {
+        my @kd = map { my $e = $kept{"$vm->{name}/$_->{name}"}; +{ disk => $_->{name}, size => (defined $e && defined $e->{grown_to} ? $e->{grown_to} : $_->{size}),
+            kept => JSON::PP::true, volumes => ($e ? JSON::PP::true : JSON::PP::false) } } grep { $_->{keep} } @{ $vm->{disks} };
+        $vms{ $vm->{name} }{kept_disks} = \@kd if @kd;
     }
     for my $v (values %vms) {
         delete $v->{host_disk_seen};

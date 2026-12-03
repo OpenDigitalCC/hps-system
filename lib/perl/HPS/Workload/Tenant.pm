@@ -11,6 +11,7 @@ package HPS::Workload::Tenant;
 #   vm         name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot ("disk" only)
 #   disk       name size                               (no legs: HPS places the disk)
 #              name memory                             (a disk held in the memory of the compute host: no legs, nothing is placed)
+#              name size keep                          (keep: true, a disk that outlives its machine; HPS::Workload refuses it on the first disk and on a memory disk)
 #   nets       a network name, or {net, model}         (no pvid, no tagged)
 #   hardware   disk_bus smbios
 # Refused, on the same reasoning: class and dns at the workload level; priority, compute_host,
@@ -37,7 +38,7 @@ use HPS::Labels ();
 
 my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant apart_from needs);
 my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot);
-my %DSK  = map { $_ => 1 } qw(name size memory);
+my %DSK  = map { $_ => 1 } qw(name size memory keep);
 my %NICK = map { $_ => 1 } qw(net model);
 my %ACC  = map { $_ => 1 } qw(ssh_keys console);
 my $PROJECT_RE = qr/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/;
@@ -408,7 +409,7 @@ sub view ($raw) {
         my @disks;
         for my $d (ref $vm->{disks} eq 'ARRAY' ? @{ $vm->{disks} } : ()) {
             next unless ref $d eq 'HASH';
-            push @disks, { map { exists $d->{$_} ? ($_ => $d->{$_}) : () } qw(name size memory) };
+            push @disks, { map { exists $d->{$_} ? ($_ => $d->{$_}) : () } qw(name size memory keep) };
         }
         $v{disks} = \@disks;
         my @nets;
