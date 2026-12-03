@@ -239,11 +239,11 @@ nothing else: it never logs in to a guest, edits its `authorized_keys` or asks
 cloud-init to run again. A record made before the keys were read has no
 `seed_keys` mark, and `status` compares the stored seed for it as before. To give a running guest another key, add it by hand,
 or `destroy`, `define --replace` and `create` the workload (the disk is written
-fresh).
+fresh). An edit of `access` or `seed` of a machine that exists is stored (`STORED`) and says so: it is used at the next create.
 
 `hps-workload set` has no option for `access`. The definition of an existing
-workload changes through `define --replace`, which needs the workload destroyed
-first, so a workload's keys change at its next create.
+workload changes through `define --replace` (an edit); the keys are on the disk already, so an edit of them is stored and
+reaches a guest at its next create.
 
 HPS learns a guest's address from the DHCP lease (`hps-workload status` and
 `list`, see "Finding workloads, images and addresses"); it reads no line of the
@@ -287,10 +287,8 @@ hps-workload show-definition <name>
 `define` reads the JSON definition on stdin (at most 1 MiB) and checks it with
 the same code `create` uses to load a definition (the table above, the
 `network_layout` nets included, and the workload `name` equal to `<name>`).
-It refuses (3) an existing definition unless `--replace`, and refuses
-`--replace` while the workload exists (a registry record `workload_<name>`:
-`creating`, `created`, `running`, `stopped` or `partial`; `destroy` removes
-it). A symlink at the path is never replaced. The file is written as given
+It refuses (3) an existing definition unless `--replace`. `--replace` of a workload that exists (a registry record
+`workload_<name>`) is an edit of the machine: see "Editing the definition of a machine that exists" below. A symlink at the path is never replaced. The file is written as given
 (a final newline added) through a temporary file in the same directory and a
 rename: a new file is mode 0664 with the directory's group (the shared `hps`
 group), a replaced one keeps its mode, owner and group. `--dry-run` checks
@@ -480,8 +478,7 @@ owner has not approved for its flavour therefore gets nothing, and a
 definition cannot add a line to the list. A workload with no address yet is
 noted and skipped; run the tool again once it has one.
 
-A workload that exists cannot be redefined (`define --replace` refuses), so its
-declarations are changed with `hps-workload set <name> [--flavour F|none]
+`set` is the same idea for three fields, kept as it is (`define --replace` edits them too). The declarations of a workload that exists are changed with `hps-workload set <name> [--flavour F|none]
 [--egress h1,h2|none] [--dns wildcard|none] [--dry-run] [--json]`. It changes
 exactly those three fields of the stored definition (`flavour` is the label the
 approved list is looked up by), checks the whole new definition as `define` does,
@@ -992,6 +989,68 @@ A clean stop of the machines before the base powers off is what any compute host
 - **While suspended.** `status` shows the VM as `suspended` with the state file, when it was saved and its size (`state_file`, `saved_at`, `size_bytes` in `status --json`; the node state is `shut off`). `start` and `stop` refuse and point to `resume`.
 - **`destroy` of a suspended workload** removes the state file too (`vm-save <vm> --state <file> --discard`), after the VM is stopped and undefined and before the zvols go.
 
+## Editing the definition of a machine that exists
+
+The stand taken: a machine changes over its life, and its stored definition follows it. The definition is the current description of the
+machine, not the record of how it was born. Nothing in HPS assumes that an existing machine equals what `create` would make from its
+definition today: an edit never writes the image of an existing machine again. The design is that `status` describes the machine truthfully
+from the definition, the record and the guest as libvirt has it, and reports a difference as a difference, never as an error; today it does
+so for the seed, the cards and the vm-define arguments, and a pending `NEXT START` field is shown by name only in the edit's own output (a later slice).
+
+```
+hps-workload define <name> --replace [--dry-run] [--json]   < <name>.json
+hps-tenant <tenant> define <workload> --replace [--dry-run] [--json]   < definition.json
+```
+
+`define --replace` of a workload that has a record (an operator's and a tenant's) computes the difference between the stored definition and
+the new one and puts every changed field in exactly one class:
+
+| Class | Meaning | Fields as built |
+|---|---|---|
+| `LIVE` | applied now, on the running guest with KVM's own tools and in its persistent definition, and in the record; applied directly when the machine is stopped | `nets` of each VM (below) |
+| `NEXT START` | stored now; `start` defines a shut-off guest again (`vm-define --replace`, the recorded MACs kept) when what it was defined with differs from the definition; a running guest keeps its settings until it is stopped and started | `memory_mib`, `vcpus`, `cpu_weight`, `cpu_max_pct`, `mem_hard_limit_mib`, `io_weight`, `hardware`, `boot_nic`, a disk's `iops_max` and `mbps_max` |
+| `STORED` | stored now; read from the definition where it is used (start order, autostart, placement, the DNS and egress declarations), or used only at the next create | `project`, `class` (the record follows), `flavour`, `egress`, `dns`, `apart_from`, `needs`, `access`, and a VM's `priority`, `provides_network`, `boot_server`, `seed` |
+| `REFUSED` | a change that destroys or risks data, or that cannot be applied to a machine that exists; the field, the reason and what to do instead are named | removing, adding, shrinking or growing a disk, a disk's `legs`, `keep`, `host_disk` or `memory`, `image`, `boot`, `compute_host` (the `move` verb), a VM added or removed, `tenant` (`set-tenant`), a card's model or VLAN port settings, a fabric network, another tenant's segment |
+
+All or nothing: one refused field refuses the edit (3) and nothing changes; the message lists every changed field with its class. No disk
+step is ever part of an edit: no zvol, export, mirror, image or wipe call. Live changes of memory, vcpus and the limits (libvirt's
+`setvcpus`, `setmem`, `schedinfo`, `blkdeviotune`) are a later slice: today they are `NEXT START`. A new empty disk is a later slice too: it is refused,
+with the reason, because its volumes would have to be made on the storage hosts. The tenant's allocation and the capacity of the hosts
+are checked for the new definition, counting the replaced one out, as `define --replace` does for a machine that does not exist. The
+stored definition of a tenant's edit keeps the machine's compute host and its disks' legs (a tenant sets neither). `--dry-run` prints the
+class of every changed field and each step with its host, and says in one line that no disk is touched; it calls no node.
+
+**The networks of a machine (`LIVE`).** A card is its place in `nets`: card *i* keeps its MAC whatever network it is moved to. So:
+
+- a card whose network changes is the cable swap: on a running guest `vm-nic-set <vm> move <mac> <bridge>` sets the link down, updates the
+  card's own `<interface>` to the new bridge (`virsh update-device --live` and `--config`, the card is never removed) and sets the link up, so
+  the guest's DHCP client asks again; a stopped machine's guest is undefined and defined again from the record at its next start;
+- cards past the old length are new: a new MAC in libvirt's range (`52:54:00:...`), hot-added with `attach-device --live --config`; a running guest
+  with no free PCIe slot (`vm-define` leaves none spare: libvirt gives a q35 guest only the root ports its devices need; unverified on a real
+  node) answers exit 5 from the script, nothing is changed, and the edit is refused with "stop the machine and run it again": a stopped
+  machine is changed directly. `vm-define` could reserve spare root ports for machines defined from now on; it does not yet;
+- cards past the new length are removed (`detach-device --live --config`, then a check that the guest no longer lists the card; a guest that
+  does not release it is a failure, with the mark below), and their MAC, reservation and names go with them;
+- a running guest keeps the MTU it was started with: a new bridge with another MTU is exit 5 as above; a stopped machine's card gets the MTU of its
+  bridge when the guest is defined at the next start, as at create;
+- the reservation of a card stays only while its network is the same; one that moved or was removed is released (as `destroy --forget` releases it for that
+  card alone), and the DNS names, including the wildcard names of NIC 0, are published again from what remains. A moved card is reserved
+  again when it holds a lease on its new network, as for any card;
+- the new bridge or VXLAN network is ensured on the compute host (`net-bridge-ensure`, `net-vxlan-ensure`) before anything changes; one that other guests
+  use is never removed; the tenant's own rules hold as `define` holds them: each network is in the allocation's `nets` (this is the whole of the
+  rule for `prov` and every network the operator has not listed), and a segment of another tenant is refused even when the allocation lists it.
+  The seed's `network_config` and anything inside the guest are not changed: the system disk is never touched.
+
+The order of an edit that changes cards: the nodes are asked (`vm-status`, read-only: a running machine must be running there and a
+stopped one shut off or not defined); the new bridges are ensured; the record is marked `nets_pending {vm, from, to, macs}`; the guests are
+changed; the stored definition, the reservations and names and the record (with the mark removed) are written. A failure leaves the mark: `start` and the other
+verbs refuse until `define --replace` is run again with the same networks (a running guest is read as it is, so a card already moved is not moved
+twice) or with the ones it had; `stop` and `destroy` still work. Renaming a segment is: create the new one, `define --replace` each machine
+onto it, remove the old.
+
+New node script: `vm-nic-set` (`profile=node`, allowlisted like `vm-disk-hotplug`). A node image without it fails the call and the edit stops
+and the edit stops with the mark left (above); stopping the machine and running the edit again applies it without the script, which a stopped machine does not need.
+
 ## Move a stopped workload
 
 ```
@@ -1457,8 +1516,7 @@ guest. `undrain` orders nodes, then class 1 to 4, with no network tier, and
 that shares a workload with its clients needs a lower `priority` number there.
 To mark an existing workload use `set` (below): `hps-workload set <name> --vm <vm>
 --provides-network on` (`--vm` may be left out when the workload has one VM).
-`define --replace` refuses while the workload exists and destroying a workload to
-mark it would remove its disks, which is why `set` exists. Autostart reads the
+`set` changes it without a replace of the whole definition. Autostart reads the
 definition at run time, so a router created before the flag existed is a network
 provider as soon as `set` has written the flag; `set` keeps the record's copy in step.
 

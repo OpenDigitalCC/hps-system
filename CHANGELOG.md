@@ -28,6 +28,23 @@ capabilities and removals are called out explicitly.
   keeps the old behaviour. The "live migration is not built" notes are gone (a migration with a pause exists; one without does not).
   Not run on the lab.
 
+## The definition of a machine that exists can be edited (2026-12-03)
+
+- **Changed** `define --replace` (an operator's, and a tenant's through `hps-tenant <tenant> define`) no longer refuses a workload that exists.
+  The stand taken: a machine changes over its life, and the stored definition follows it; it is the current description, not the record of the birth.
+  Every changed field is `LIVE`, `NEXT START`, `STORED` or `REFUSED` (one refused field refuses all, nothing changes; the field, the reason and what to do
+  instead are named); no disk step is ever part of an edit; the image of an existing machine is never written again; the tenant's allocation is checked for the
+  new definition with the replaced one counted out; `--dry-run` shows each field's class and each step with its host. Slice one: the networks of a machine.
+  A card whose network changes keeps its MAC: on a running guest the new node script `vm-nic-set` (virsh `domif-setlink`, `update-device`, `--live --config`)
+  sets the link down, moves the card to the new bridge and sets it up; a card added is hot-added (a running guest with no free PCIe slot answers "stop it and run it again":
+  nothing changed), a card removed is hot-detached; a stopped machine is changed directly (its record rewritten, its guest defined again at the next start). The reservation
+  of a card that changed network or was removed is released, the DNS names follow, the new bridge or VXLAN network is ensured, an interrupted edit is marked
+  `nets_pending` and finished by running it again. Memory, vcpus, the limits and the hardware are `NEXT START` (start defines a shut-off guest again with the recorded MACs); declarations
+  and labels are `STORED`. Needs the new node script `vm-nic-set` on a node for a running machine's card (a stopped machine's edit needs no new node script). Not run on the lab.
+  `docs/WORKLOADS.md` "Editing the definition of a machine that exists".
+- **Fixed** `hps-workload destroy --forget` of a workload that has no machine and a kept disk answered "has not been created" (4) and did not name `drop-disk` (IPS-63 G3): it is refused (3) naming
+  the kept disks and `drop-disk`, as the other forget paths do.
+
 ## A disk can outlive its machine (2026-12-03)
 
 - **Added** `"keep": true` on a disk of a definition (an operator's or a tenant's): `destroy` removes the machine and every other disk, and
