@@ -246,7 +246,7 @@ sub _rekey ($entries, $old_nets, $new_nets, $macs) {
 # _ask_status($wl, $vm, $mac): {state, cards => [{i, bridge, mac}]} or undef when the guest is not defined; dies (failed) when the host does not answer.
 sub _ask_status ($wl, $vm, $mac, $label) {
     my $r = $wl->{runner}->call(mac => $mac, script => 'vm-status', args => [$vm], input => undef);
-    return undef if ($r->{rc} // 1) == 4;
+    return if ($r->{rc} // 1) == 4;
     _fail('failed', "vm-status of $vm on $label exited " . ($r->{rc} // '?') . ": the host did not answer, so the state of the guest is not known; nothing was changed") if ($r->{rc} // 1) != 0;
     my ($state) = ($r->{stdout} // '') =~ /^VM \Q$vm\E (.+?)\s*$/m;
     _fail('failed', "vm-status of $vm on $label gave no state; nothing was changed") unless defined $state;
