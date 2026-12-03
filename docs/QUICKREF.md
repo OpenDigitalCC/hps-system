@@ -585,11 +585,11 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   A finished move takes the workload's entries out of the old host's drain
   record (the mark and other entries stay).
 
-`hps-workload drain <host> [--include-nodes] [--dry-run] [--json]`
+`hps-workload drain <host> [--include-nodes] [--no-migrate] [--dry-run] [--json]`
 : Empties a compute host before a planned reboot. Marks it not placeable (host
   key `drain`; `create`, `start` and `resume` refuse it), then handles each
-  running guest, class 4 first: class 4 is stopped, class 3 suspended, class 1
-  and 2 suspended too until live migration exists. On a host with no storage
+  running guest, class 4 first: class 4 is stopped, a running guest of class 1 to 3 is migrated (`migrate`)
+  to another host when one can take it (else class 3 suspended, class 1 and 2 suspended too; `--no-migrate` skips it). On a host with no storage
   pool a guest of class 1 to 3 cannot be suspended, so its workload is stopped
   cleanly, moved as `move` moves it (the host is chosen by placement: allocation,
   needs, apart_from, never a draining host) and started there (action `move`); one

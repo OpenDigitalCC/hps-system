@@ -1070,6 +1070,49 @@ is refused while the mark is there. A `start` meanwhile is refused and names bot
 `--dry-run` prints the plan (the node calls in order, the changes to the registry) and calls no node. `--json` prints the result.
 Exit: 0 moved (or the plan), 3 refused, 1 a step failed part way (the message says in what state it left the workload).
 
+## Migrate a running workload
+
+```
+hps-workload migrate <name> [--to <host>] [--cold] [--dry-run] [--json]
+```
+
+`migrate` takes a RUNNING workload, its disks all on storage hosts, to another compute host with a pause: the guests are saved, their disks are handed to the other host, and they are restored there where they left off. It is warm, not live: the guests are off from the save to the end of the restore (seconds for a small guest, minutes for a large one, since the memory is written and read once), and open TCP connections time out as they would in any pause. The pause is measured and printed (`migrate_pause_seconds` in the record). `move` is the verb for a stopped workload; `migrate` refuses a stopped one and says so. It is an operator's verb: a tenant has none (the tenant credential is denied `hps-workload` altogether) and is shown no host. A tenant's workload with no `--to` is placed by `HPS::Placement` as `move` places it; an operator's workload needs `--to`.
+
+Everything is an ordinary component: the memory is libvirt's saved state (`virsh save` and `virsh restore`), the mirror is ordinary md assembled on the compute host, the legs are ordinary iSCSI. A disk is open on ONE host at every moment, and no export is ever open to every host.
+
+**The order.**
+
+1. Check everything, changing nothing: the record, the hosts, the disks, the exports, the destination's room, and the read-only questions to the nodes (below).
+2. Mark the record (`migrate_pending`, phase `begun`) and make a scratch volume for each VM on a storage host, exported to the source's initiator alone (`prepared`).
+3. The pause begins. The VMs are recorded `migrating`; each is saved onto its scratch volume with `vm-state-save` and stops (`saved`).
+4. Every mirror is stopped on the source, and the source is asked, read-only, to confirm that no mirror is assembled and no session is logged in (`stopped`).
+5. Hand each export over: the destination's initiator is admitted (`iscsi-export`), then the source's is removed (`iscsi-revoke`). The scratch volumes go the same way (`handed`).
+6. On the destination, define each guest with the MACs it had, assemble the mirrors (`assembled`), and `vm-state-restore` each guest (`restoring`).
+7. The guests run: the point of no return (`restored`). The definition and the record are rewritten (the host, state `running`, `moved_from`, `migrated_at`), the source's shut-off definitions are removed, the scratch volumes are unexported and destroyed, the mark is removed.
+
+The mirror is never assembled on two hosts, and nothing is assembled on a host before the other host's mirror is stopped and confirmed. The save comes before the stop (the guest is writing until it is saved), the stop before the hand-over, the hand-over before the assemble.
+
+**Where the memory goes.** The saved memory is on a scratch volume, not on a host: a zvol on the storage host of the workload's first leg (a storage host with a pool when the workload has no disk leg), `<pool>/enc/vm/<workload>-<vm>-memstate`, sized from the guest's memory plus a tenth and 512 MiB, exported over iSCSI to the source's initiator, written by `vm-state-save` (log in, a fresh `ext4`, mount, `virsh save --running`, sync, unmount, log out), handed to the destination like any disk, read and removed by `vm-state-restore`, then unexported and destroyed. It counts against nothing of the tenant's (it is in no definition and no allocation) and is destroyed on every path: after the migration, after a back-out. No compute host needs a pool: a host with no pool of its own (the lab's compute hosts) is the normal case, and nothing in this verb uses `vm-save` or a host pool. Compute nodes need `mkfs.ext4` (package `e2fsprogs`); `vm-compat` reports whether the node has it and `migrate` refuses, changing nothing, where it is missing. No node needs to trust or reach another.
+
+**What it refuses (exit 3, nothing changed).** A workload with no record; one not running (a stopped one is moved; a suspended one is resumed first); a partly destroyed one; one with an unfinished move; `--to` not a host, the current host, not placeable (draining, powered off, not paired), outside the tenant's allocation, or without room; a disk with a leg on the compute host itself or a whole host disk; a disk held in memory (a saved state would not hold it); the VMs on more than one host; no recorded MACs; a source that does not answer or does not confirm that each guest is running and each mirror clean and every leg an in-sync member ("A host that does not answer is the fenced case, which this verb does not handle", as for `move`); a node that lacks one of the scripts; a destination that cannot take the saved state (next). Each refusal is before any change on a node or in the registry.
+
+**CPU and machine type.** A saved state is only as portable as the CPU and machine it was made on. The preflight asks both hosts (`vm-compat`, read-only) and refuses, with the reason, when the destination's QEMU is older than the source's, when it does not know the machine type the guest runs (the canonical `pc-q35-N`, as the running domain says it), or when the guest's CPU mode is `host-passthrough` and the CPU vendor, family or model differs or the destination lacks a feature of the source's. A `host-model` or named CPU is expanded by libvirt and is accepted with another CPU.
+
+**A node that lacks a script.** `vm-state-save`, `vm-state-restore`, `vm-compat` and `iscsi-revoke` are new node scripts. A node whose image is older than this release does not have them: `migrate` asks each node it will use, with `--check`, before the first change, and refuses with `the node <host> has no node script <name> (an older node image: bring it up to date with hps-node bundle-refresh <host>, then run this again); nothing was changed`. `bundle-refresh` delivers the scripts to a running node without a reboot (the allowlist is rewritten and the agent reloads it); a node that boots from the new image has them already. On the lab, run `bundle-refresh` on the compute hosts and the storage hosts first, and check that `mkfs.ext4` is on the compute hosts (`vm-compat` says).
+
+**Kept, mirrored, one-copy and several disks; several VMs.** A mirrored disk is stopped on the source and assembled on the destination from its two legs. A one-copy disk is the same with one leg. A kept disk (`keep`) is a disk like another: its legs are handed over with the rest, and it is kept when the workload is destroyed as before. Every disk of every VM goes over together; the workload is the unit. The VMs are saved consumers first, and every save comes before any mirror stop; they are restored providers first (the order of `start`).
+
+**A migration that stops part way.** Every step can be run again, and the way back is the mirror image of the way forward.
+
+- Before the guests run on the destination (any phase before `restored`) the saved memory is intact and the disks are untouched since the save, so a failure BACKS OUT BY ITSELF: the destination's mirrors are stopped and confirmed, any guest defined there removed, the exports go back (the source's initiator admitted, the destination's removed), the mirrors are assembled on the source, the guests are restored there, the scratch volumes are destroyed, the record says `running` on the old host again and the mark goes. The error says it was put back.
+- If the back-out fails too, the mark stays (`migrate_pending`, with its phase) and every other verb refuses the workload except `status` and `console`: `hps-workload migrate <name> --to <old host>` runs the back-out again (and `migrate <name>` with no `--to` does too once a back-out has begun). A migration whose process died before it could back out is gone forward with `migrate <name>` and no `--to`. Another `--to` is refused while the mark is there.
+- `--cold` with `--to <old host>` is the last resort when the saved state cannot be read on the source either: the guests are started from their disks (`vm-start`), as after a power cut. The memory is lost, and the event says so.
+- After `restored` the way back is closed (refused, saying so): the guests run on the destination. A failure of the clean-up (the old host's shut-off definitions, the scratch volumes) leaves the mark at `restored`; run `migrate <name>` again to finish it.
+- The point of no return is the destination's successful `vm-state-restore`: a restore consumes the saved state.
+
+**Events and audit.** As `move` writes them: a notice `migrate <name> ok: migrated from <a> to <b> by <who>, pause N s` (`done`), `refused` and `failed` events for a refusal or a failure with the reason, and the audit line of the operator's call. A drain migration writes `drain <host>: migration of <workload> (class N) ...` events.
+
+`--dry-run` asks the nodes the read-only questions (the compatibility, the guests' state, the mirrors) and prints the plan, the node calls in order with the reason for each and the changes to the registry; it changes nothing and takes no lock. `--json` prints the result. Exit: 0 migrated (or the plan; also a put-back), 3 refused, 1 a step failed part way (the message says in what state it left the workload).
 
 ## Workload classes
 
@@ -1080,9 +1123,9 @@ VM's `priority`, which orders start and stop inside one workload.
 
 | Class | Meaning | `drain` does |
 | --- | --- | --- |
-| 1 | Core: IPS, DNS, syslog, dispatcher, edge firewalls | suspends it (live migration is not built); on a host with no storage pool, stops it cleanly, moves it and starts it elsewhere |
-| 2 | Customer-facing services | suspends it (live migration is not built); on a host with no pool, as class 1 |
-| 3 | Ordinary workloads (default) | suspends it; on a host with no pool, as class 1 |
+| 1 | Core: IPS, DNS, syslog, dispatcher, edge firewalls | migrates it to another host with a pause (`migrate`); when none can take it, suspends it; on a host with no storage pool, stops it cleanly, moves it and starts it elsewhere |
+| 2 | Customer-facing services | migrates it, else suspends it; on a host with no pool, as class 1 |
+| 3 | Ordinary workloads (default) | migrates it, else suspends it; on a host with no pool, as class 1 |
 | 4 | Batch and test | stops it cleanly |
 
 `define` and `create` refuse (3) any other value, a string or a fraction
@@ -1156,7 +1199,7 @@ limit. `hps-node resources` still shows the figures of one host and counts the c
 ## Drain and undrain
 
 ```
-hps-workload drain   <host> [--include-nodes] [--dry-run] [--json]
+hps-workload drain   <host> [--include-nodes] [--no-migrate] [--dry-run] [--json]
 hps-workload undrain <host> [--dry-run] [--json]
 ```
 
@@ -1165,9 +1208,14 @@ guests back afterwards. `<host>` is a MAC or a registry hostname.
 
 **What drain does.** It marks the host not placeable, then handles each guest
 the workload records say is running there, lowest class first: class 4 is
-stopped (`stop`, never forced), class 3 is suspended (`suspend`), class 1 and 2
-are suspended as well and each prints `class N: would be live-migrated when
-migration exists; suspending`. Inside a class the order is by workload name,
+stopped (`stop`, never forced); a running guest of class 1 to 3 is MIGRATED (`migrate`, action `migrate`) to another host
+when one can take its workload, and otherwise handled as drain did before migrate existed: class 3 suspended (`suspend`),
+class 1 and 2 suspended as well, or on a host with no pool stopped and moved (below). The migration is checked first
+(a dry run of `migrate`, the host chosen as drain chooses for a move) under the workload's lock; when it cannot be done
+the note says `not migrated: <reason>` and the old action follows, so a drain is never refused for want of a migration. `--no-migrate` skips
+the migration and does what drain did before. A migration that fails is backed out by `migrate` itself and the guest is `left` running
+on the draining host (the error says so), which counts as guests left and exit 5; one whose clean-up of the old host did not finish is
+done, with the error as a note, and `hps-workload migrate <workload>` finishes it. The workload is the unit: all its guests on the host go together. Inside a class the order is by workload name,
 and inside a workload its stop order. Guests that are stopped, suspended or
 only defined are listed as `left as it is` and not touched. The actions are the
 `stop` and `suspend` of this page, one VM at a time, so their node calls,
@@ -1305,8 +1353,8 @@ reboot, ...` (warning, `failed`: shows in `hps-log attention` until the
 `undrain <host>: mark cleared (host key drain removed); the host is placeable
 again` (notice, `done`). The terminal output carries the text alone.
 
-**Limits.** Live migration is not built: a class 1 or 2 guest is off for the
-length of the reboot (also when it is moved: it is stopped and started). A suspended guest resumes on the same host only (its
+**Limits.** Migration is warm, not live: a migrated guest is off for the pause (the save, the hand-over of its disks and the restore), not for the
+length of the reboot; a guest that is suspended, stopped or moved is off for the reboot. A suspended guest resumes on the same host only (its
 state file is on that host's pool). `drain` acts on what the records say, not
 on what the node reports: a guest running outside the records is not seen.
 

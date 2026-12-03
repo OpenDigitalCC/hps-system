@@ -475,7 +475,7 @@ the host with the fewest of the tenant's machines, then the most free memory, th
 off, not draining and with room; an `apart_from` list keeps a machine off the hosts of named workloads of the same tenant. The choice is made
 once. Nothing moves a machine by itself afterwards. The operator moves a stopped workload whose disks are all on storage hosts with
 `hps-workload move`, to a host the same rules allow ([Move a stopped workload](WORKLOADS.md#move-a-stopped-workload)); migration of a
-running guest is not built. See [Several compute hosts](TENANTS.md#several-compute-hosts).
+running guest is warm, with a pause, by `hps-workload migrate` ([Migrate a running workload](WORKLOADS.md#migrate-a-running-workload)); there is no live migration without a pause. See [Several compute hosts](TENANTS.md#several-compute-hosts).
 
 ### Labels on hosts
 
@@ -727,8 +727,7 @@ See [Storage and compute](BUNDLE.md#storage-and-compute).
 
 ### Expansion without disks
 
-Status: partial. A new compute host pairs from the IPS and needs no disk. Live
-migration and a replace-host flow are planned: workloads move to a new host and the
+Status: partial. A new compute host pairs from the IPS and needs no disk. A warm migration with a pause (`hps-workload migrate`) exists; live migration without a pause and a replace-host flow are planned: workloads move to a new host and the
 old one is decommissioned. See
 [Moving an assigned host to the starter, and back](STARTER.md#moving-an-assigned-host-to-the-starter-and-back).
 

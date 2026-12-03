@@ -48,6 +48,7 @@ use HPS::Registry;
 use HPS::Keysafe;
 use HPS::Workload::List ();
 use HPS::Workload::Move ();
+use HPS::Workload::Migrate ();
 use HPS::Capacity ();
 use HPS::Event ();
 
@@ -60,6 +61,7 @@ our %EXIT = (drained => 0, 'guests-left' => 5, 'nothing-to-do' => 0, refused => 
 my %ACTION  = (4 => 'stop', 3 => 'suspend', 2 => 'suspend', 1 => 'suspend');
 my %REVERSE = (stop => 'start', suspend => 'resume');
 my %TARGET  = (stop => 'stopped', suspend => 'suspended');
+my %MOVED   = (move => 1, migrate => 1);    # the actions after which the workload runs (or sits stopped) on another host
 my %KNOWN   = map { $_ => 1 } qw(creating defined running stopped suspended);
 
 sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
@@ -209,7 +211,7 @@ sub survey ($wl, $mac) {
 # plan(\@running): the guests in the order drain handles them, each with its
 # action: ordinary guests class 4 first, then the nodes (stopped, last). Inside
 # a class by workload name, inside a workload in its stop order.
-sub plan ($running) {
+sub plan ($running, %o) {
     # A workload whose guests cannot be suspended because their host has no pool is moved as a whole. A workload with a
     # node or infrastructure guest is not: those keep the rule above (the others suspend, and say why they cannot).
     my %nodewl = map { $_->{workload} => 1 } grep { $_->{node} } @$running;
@@ -222,22 +224,26 @@ sub plan ($running) {
     } @$running;
     my @out;
     for my $g (@sorted) {
-        my $action = $g->{node} ? 'stop' : $move{ $g->{workload} } ? 'move' : $g->{memdisk_mib} ? 'stop' : $ACTION{ $g->{class} };
-        my $note = $g->{node} ? "$g->{node}: never suspended; stopped cleanly after the other guests"
+        # What drain did before migrate existed (and still does with --no-migrate, and when no host can take a migration).
+        my $today = $g->{node} ? 'stop' : $move{ $g->{workload} } ? 'move' : $g->{memdisk_mib} ? 'stop' : $ACTION{ $g->{class} };
+        my $migrate = !$g->{node} && $g->{class} <= 3 && !$nodewl{ $g->{workload} } && !$o{no_migrate} ? 1 : 0;
+        my $action = $migrate ? 'migrate' : $today;
+        my $tnote = $g->{node} ? "$g->{node}: never suspended; stopped cleanly after the other guests"
             : $action eq 'move' ? ($g->{memdisk_mib} && !$g->{no_pool}
                 ? "class $g->{class}: it has a disk held in memory, which a suspend would not save, so it is never suspended; the workload is stopped cleanly, moved to another host and started there"
                 : "class $g->{class}: its host has no storage pool to save memory to, so it cannot be suspended; the workload is stopped cleanly, moved to another host and started there")
             : $g->{memdisk_mib} && $action eq 'stop' && !$g->{node} ? "class $g->{class}: it has a disk held in memory, which a suspend would not save, so it is never suspended; stopped cleanly"
-            : $g->{class} <= 2 ? "class $g->{class}: would be live-migrated when migration exists; suspending" : undef;
+            : undef;
+        my $note = $migrate ? "class $g->{class}: migrated to another host with a pause (hps-workload migrate); when no host can take it, " . ({ move => 'stopped, moved and started on another host', suspend => 'suspended', stop => 'stopped' }->{$today}) . ' as before' : $tnote;
         # What the stop costs: the contents of a disk held in memory are gone when the machine stops, and it starts empty.
         $note = (defined $note ? "$note. " : '') . "its memory disks ($g->{memdisk_mib} MiB) are lost: nothing on them is saved, and they are empty when the machine starts again"
-            if $g->{memdisk_mib};
+            if $g->{memdisk_mib} && !$migrate;
         # vm-save needs free space of the guest's memory; the file is about that size.
-        my $bytes = $action eq 'suspend' && defined $g->{memory_mib} ? $g->{memory_mib} * 1048576 : undef;
-        push @out, { workload => $g->{workload}, vm => $g->{vm}, class => $g->{class}, action => $action,
+        my $bytes = $today eq 'suspend' && $action ne 'migrate' && defined $g->{memory_mib} ? $g->{memory_mib} * 1048576 : undef;
+        push @out, { workload => $g->{workload}, vm => $g->{vm}, class => $g->{class}, action => $action, ($action ne $today ? (fallback => $today) : ()),
             node => ($g->{node} ? 1 : 0), (defined $g->{node} ? (node_reason => $g->{node}) : ()),
             memory_mib => $g->{memory_mib}, ($g->{memdisk_mib} ? (memdisk_mib => $g->{memdisk_mib}) : ()), state_file_bytes_estimate => $bytes,
-            (defined $note ? (note => $note) : ()), (defined $g->{def_error} ? (def_error => $g->{def_error}) : ()) };
+            (defined $note ? (note => $note) : ()), ($action ne $today ? (today_note => $tnote) : ()), (defined $g->{def_error} ? (def_error => $g->{def_error}) : ()) };
     }
     return \@out;
 }
@@ -314,7 +320,7 @@ sub drain ($wl, $host, %a) {
     my $s = survey($wl, $mac);
     return _refused($wl, $out, "the workload records do not say for certain what runs on $label, so nothing is changed: "
         . join('; ', @{ $s->{problems} }), problems => $s->{problems}) if @{ $s->{problems} };
-    my $plan = plan($s->{running});
+    my $plan = plan($s->{running}, no_migrate => $a{no_migrate});
     my @nodes = grep { $_->{node} } @$plan;
     if (@nodes && !$a{include_nodes}) {
         return _refused($wl, $out, scalar(@nodes) . " guest(s) running on $label are cluster nodes or infrastructure: "
@@ -327,6 +333,13 @@ sub drain ($wl, $host, %a) {
     if ($a{dry_run}) {
         # What can be known without changing anything: where each workload to move would go, or why it cannot.
         my %pre;
+        for my $g (grep { $_->{action} eq 'migrate' } @$plan) {
+            my $pre = $pre{ $g->{workload} } //= do {
+                my $r = eval { HPS::Workload::Migrate::migrate($wl, $g->{workload}, dry_run => 1, any_host => 1) };
+                $r ? { move_to => $r->{to} } : { move_error => _msg($@) };
+            };
+            @$g{ keys %$pre } = values %$pre;
+        }
         for my $g (grep { $_->{action} eq 'move' } @$plan) {
             my $pre = $pre{ $g->{workload} } //= do {
                 my $r = eval { HPS::Workload::Move::move($wl, $g->{workload}, dry_run => 1, assume_stopped => 1, any_host => 1) };
@@ -351,8 +364,20 @@ sub drain ($wl, $host, %a) {
     my $seq = 0;
     for my $e (@{ $rec->{guests} }) { $seq = $e->{seq} if ($e->{seq} // 0) > $seq }
     my @results;
-    my %moved_wl;
+    my (%moved_wl, %decided);
     for my $g (@$plan) {
+        if ($g->{action} eq 'migrate') {
+            my $d = $decided{ $g->{workload} } //= _drain_migrate($wl, $mac, $label, $rec, [ grep { $_->{action} eq 'migrate' && $_->{workload} eq $g->{workload} } @$plan ], \$seq);
+            if ($d->{results}) { push @results, @{ $d->{results} } unless $d->{pushed}++; next }
+            # no host can take a migration, or it is not allowed here: what drain did before migrate existed
+            for my $x (grep { $_->{action} eq 'migrate' && $_->{workload} eq $g->{workload} } @$plan) {
+                $x->{action} = $x->{fallback};
+                $x->{note} = "class $x->{class}: not migrated: $d->{fallback}. " . ($x->{today_note} // ucfirst({ move => 'stopped, moved to another host and started there', suspend => 'suspended', stop => 'stopped cleanly' }->{ $x->{action} }) . ' as before');
+                $x->{note} .= ". its memory disks ($x->{memdisk_mib} MiB) are lost: nothing on them is saved, and they are empty when the machine starts again" if $x->{memdisk_mib} && $x->{action} ne 'suspend' && $x->{note} !~ /memory disks/;
+                delete $x->{today_note};
+                $x->{state_file_bytes_estimate} = $x->{memory_mib} * 1048576 if $x->{action} eq 'suspend' && defined $x->{memory_mib};
+            }
+        }
         if ($g->{action} eq 'move') {
             next if $moved_wl{ $g->{workload} }++;
             _ev($wl, 'workload', 'notice', $g->{workload}, 'requested', "drain $label: $g->{note}") if defined $g->{note};
@@ -469,6 +494,60 @@ sub _drain_move ($wl, $mac, $label, $rec, $grp, $seq) {
     return $finish->('done', undef, $to);
 }
 
+# _drain_migrate($wl, $mac, $label, $rec, \@guests, \$seq): one workload that drain migrates (all its guests on the host). Under the
+# workload's run lock the migration is checked first without changing anything (HPS::Workload::Migrate, dry run, the host chosen as
+# drain chooses for a move). When it cannot be done (no host with room, a disk on the host, a node that lacks the new scripts, a CPU
+# that cannot take the saved state, ...) {fallback => reason} is returned, nothing is written and nothing is changed: the caller
+# handles the workload as drain did before migrate existed. Else it is migrated, and the result of each guest is returned as
+# {results => [...]}: done (moved_to the host it runs on), or left (the migration failed; it backed out by itself and the guest
+# runs on the draining host, or the error says in what state it is left). A migration that failed after the guests run on the
+# new host (the clean-up of the old host did not finish) is done, with the error as a note: hps-workload migrate <name> finishes it.
+sub _drain_migrate ($wl, $mac, $label, $rec, $grp, $seq) {
+    my $reg = $wl->{registry};
+    my $name = $grp->[0]{workload};
+    my $what = "migration of $name (class $grp->[0]{class})";
+    my $lock = eval { $wl->_workload_lock($name) };
+    return { fallback => 'the workload is locked by another operation: ' . _msg($@) } unless $lock;
+    my $pre = eval { HPS::Workload::Migrate::migrate($wl, $name, dry_run => 1, any_host => 1) };
+    return { fallback => _msg($@) } unless $pre;
+    my @e;
+    for my $g (@$grp) {
+        my $e = _entry($rec, $g);
+        if (!$e) {
+            $e = { workload => $g->{workload}, vm => $g->{vm} };
+            push @{ $rec->{guests} }, $e;
+        }
+        delete @$e{qw(error moved_to)};
+        @$e{qw(class action node seq result at)} = ($g->{class}, 'migrate', 0, ++$$seq, 'attempting', $wl->_stamp);
+        push @e, $e;
+    }
+    $reg->host_set($mac, 'drain', $rec);
+    my $finish = sub ($result, $error, $to = undef, $note = undef) {
+        for my $e (@e) {
+            $e->{result} = $result;
+            $e->{at} = $wl->_stamp;
+            if (defined $error) { $e->{error} = $error } else { delete $e->{error} }
+            if (defined $to) { $e->{moved_to} = $to } else { delete $e->{moved_to} }
+        }
+        $reg->host_set($mac, 'drain', $rec);
+        if ($result eq 'done') { _ev($wl, 'workload', 'info', $name, 'done', "drain $label: $what ok: migrated to $to" . (defined $note ? " ($note)" : '')) }
+        else { _ev($wl, 'workload', 'warning', $name, 'failed', "drain $label: $what failed: $error") }
+        my $run = $result eq 'left' ? _running_here($wl, $mac, $name) : 0;
+        return { results => [ map { +{ %$_, action => 'migrate', result => $result, (defined $error ? (error => $error) : ()), (defined $to ? (moved_to => $to) : ()),
+            (defined $note ? (note => $note) : ()), ($result eq 'left' ? (running => $run) : ()) } } @$grp ] };
+    };
+    _ev($wl, 'workload', 'info', $name, 'requested', "drain $label: $what: migrating it to $pre->{to}");
+    my $r = eval { HPS::Workload::Migrate::migrate($wl, $name, lock => $lock, any_host => 1) };
+    return $finish->('done', undef, $r->{to}, (defined $r->{pause_seconds} ? "pause $r->{pause_seconds} s" : undef)) if $r;
+    my $err = _msg($@);
+    # Past the point of no return the guests run on the new host: the migration is done and its clean-up is not.
+    my $m = eval { $wl->record($name) };
+    if (ref $m eq 'HASH' && ref $m->{migrate_pending} eq 'HASH' && ($m->{migrate_pending}{phase} // '') eq 'restored') {
+        return $finish->('done', undef, $m->{migrate_pending}{to}, "the clean-up of $label did not finish: $err");
+    }
+    return $finish->('left', "the migration failed; " . (ref $m eq 'HASH' && ref $m->{migrate_pending} eq 'HASH' ? 'the workload is marked migrate_pending (hps-workload migrate ' . $name . ' goes on, --to the old host puts it back): ' : 'the workload runs where it ran: ') . $err);
+}
+
 # undrain($wl, $host, dry_run => 0|1): reverse what drain did and clear the
 # mark. Returns {op, host, mac, key, outcome, exit, guests, failed}. outcome:
 # undrained, not-drained (exit 0, nothing changed), incomplete (the record
@@ -491,7 +570,7 @@ sub undrain ($wl, $host, %a) {
     my @todo = sort {
         ($b->{node} ? 1 : 0) <=> ($a->{node} ? 1 : 0) || ($a->{class} // 9) <=> ($b->{class} // 9)
             || $a->{workload} cmp $b->{workload} || ($b->{seq} // 0) <=> ($a->{seq} // 0)
-    } grep { my $r = $_->{result} // ''; my $a = $_->{action} // ''; ($r eq 'done' && ($REVERSE{$a} || $a eq 'move')) || $r eq 'moved-stopped' } @{ $rec->{guests} };
+    } grep { my $r = $_->{result} // ''; my $a = $_->{action} // ''; ($r eq 'done' && ($REVERSE{$a} || $MOVED{$a})) || $r eq 'moved-stopped' } @{ $rec->{guests} };
     my @rows = map { +{ workload => $_->{workload}, vm => $_->{vm}, class => $_->{class}, node => ($_->{node} ? 1 : 0),
         was => $_->{action}, action => ($REVERSE{ $_->{action} } // 'none'), (defined $_->{moved_to} ? (moved_to => $_->{moved_to}) : ()) } } @todo;
     if ($a{dry_run}) {
@@ -509,7 +588,7 @@ sub undrain ($wl, $host, %a) {
             push @results, { %$row, result => 'skipped', note => 'the workload no longer exists' };
             next;
         }
-        if (!defined $err && ($e->{action} // '') eq 'move') {
+        if (!defined $err && $MOVED{ $e->{action} // '' }) {
             # Drain moved it: it stays where it went. Dropped from the record, counted as done.
             my $at = $where // $e->{moved_to} // 'another host';
             my $note = $e->{result} eq 'moved-stopped' ? "drain moved it to $at but it was not started there; it is stopped on $at (hps-workload start $e->{workload}); not brought back"
@@ -567,11 +646,12 @@ sub _guest_line ($g) {
     my $out = sprintf("  %-28s class %s  %-8s memory %-10s state file %s%s\n", "$g->{workload}/$g->{vm}", $g->{class} // '?',
         $g->{action}, (defined $g->{memory_mib} ? "$g->{memory_mib} MiB" : '-'),
         (defined $g->{state_file_bytes_estimate} ? 'about ' . _mib($g->{state_file_bytes_estimate}) : '-'),
-        (defined $g->{result} ? ($g->{result} eq 'done' ? ($g->{action} eq 'move' ? "  ok, moved to $g->{moved_to}" : '  ok')
-            : $g->{result} eq 'moved-stopped' ? "  moved to $g->{moved_to}, NOT started" : $g->{action} eq 'move' ? (($g->{running} // 1) ? '  FAILED, not moved' : '  FAILED, stopped, not moved') : '  FAILED, left running') : ''));
+        (defined $g->{result} ? ($g->{result} eq 'done' ? ($MOVED{ $g->{action} } ? "  ok, " . ($g->{action} eq 'migrate' ? 'migrated' : 'moved') . " to $g->{moved_to}" : '  ok')
+            : $g->{result} eq 'moved-stopped' ? "  moved to $g->{moved_to}, NOT started" : $MOVED{ $g->{action} } ? (($g->{running} // 1) ? '  FAILED, not moved' : '  FAILED, stopped, not moved') : '  FAILED, left running') : ''));
     $out .= "    $g->{note}\n" if defined $g->{note};
-    $out .= "    would go to $g->{move_to}\n" if defined $g->{move_to} && !defined $g->{result};
-    $out .= "    cannot be moved now: $g->{move_error}\n" if defined $g->{move_error} && !defined $g->{result};
+    my $verb = $g->{action} eq 'migrate' ? 'migrated' : 'moved';
+    $out .= "    would " . ($g->{action} eq 'migrate' ? 'migrate' : 'go') . " to $g->{move_to}\n" if defined $g->{move_to} && !defined $g->{result};
+    $out .= "    cannot be $verb now: $g->{move_error}" . ($g->{action} eq 'migrate' && defined $g->{fallback} ? "; it would then be handled as before: $g->{fallback}" : '') . "\n" if defined $g->{move_error} && !defined $g->{result};
     $out .= "    the definition cannot be loaded, so the action will fail: $g->{def_error}\n" if defined $g->{def_error} && !defined $g->{result};
     $out .= "    $g->{error}\n" if defined $g->{error};
     return $out;

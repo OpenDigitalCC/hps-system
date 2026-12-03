@@ -12,7 +12,8 @@ use StorageFixture;
 use DrainFixture;
 
 my $D = 'HPS::Workload::Drain';
-sub drain { my ($wl, @a) = @_; return HPS::Workload::Drain::drain($wl, 'sch-001', @a) }
+# the tests of this file are of drain as it was before migrate existed (--no-migrate); t/391-workload-drain-migrate.t is of the migration
+sub drain { my ($wl, @a) = @_; return HPS::Workload::Drain::drain($wl, 'sch-001', no_migrate => 1, @a) }
 sub fleet {
     my %o = @_;
     my ($f, $wl) = DrainFixture::setup(%o);
@@ -38,8 +39,8 @@ sub err_of { my ($cb) = @_; return eval { $cb->(); 1 } ? undef : $@ }
     is_deeply([ map { $_->{memory_mib} } @{ $r->{guests} } ], [ 512, 1024, 2048, 4096 ], 'the memory of each guest');
     is_deeply([ map { $_->{state_file_bytes_estimate} } @{ $r->{guests} } ], [ undef, 1024 * 1048576, 2048 * 1048576, 4096 * 1048576 ],
         'the state file estimate is the memory of a suspended guest, none for a stopped one');
-    is($r->{guests}[2]{note}, 'class 2: would be live-migrated when migration exists; suspending', 'class 2: the migration gap is named');
-    is($r->{guests}[3]{note}, 'class 1: would be live-migrated when migration exists; suspending', 'class 1: the migration gap is named');
+    is($r->{guests}[2]{note}, undef, 'class 2: no note (--no-migrate)');
+    is($r->{guests}[3]{note}, undef, 'class 1: no note (--no-migrate)');
     ok(!defined $r->{guests}[1]{note}, 'class 3: no note');
     is(scalar(() = $f->{ce}->calls), 0, 'dry run sends nothing');
     ok(!DrainFixture::mark($f), 'dry run does not mark the host');
@@ -49,7 +50,7 @@ sub err_of { my ($cb) = @_; return eval { $cb->(); 1 } ? undef : $@ }
     like($text, qr/^Drain sch-001 \(dry run: the plan, nothing is sent or changed\):$/m, 'text: the heading');
     like($text, qr/^  batch\/batch-vm\s+class 4  stop\s+memory 512 MiB\s+state file -$/m, 'text: a stopped guest');
     like($text, qr/^  core\/core-vm\s+class 1  suspend\s+memory 4096 MiB\s+state file about 4096 MiB$/m, 'text: a suspended guest with the estimate');
-    like($text, qr/^    class 1: would be live-migrated when migration exists; suspending$/m, 'text: the gap line');
+    unlike($text, qr/live-migrated/, 'text: no claim that migration is not built');
 }
 
 #--- drained clean
@@ -74,7 +75,7 @@ sub err_of { my ($cb) = @_; return eval { $cb->(); 1 } ? undef : $@ }
     is($ev[0], DrainFixture::ev('notice', 'node', 'sch-001', 'started', 'drain sch-001: host marked not placeable (host key drain) by tester; 4 guest(s) to handle'), 'event: the mark (node, started)');
     ok(scalar(grep { $_ eq DrainFixture::ev('info', 'workload', 'batch', 'done', 'drain sch-001: stop of batch/batch-vm (class 4) ok') } @ev), 'event: the stop');
     ok(scalar(grep { $_ eq DrainFixture::ev('info', 'workload', 'core', 'done', 'drain sch-001: suspend of core/core-vm (class 1) ok') } @ev), 'event: a suspend');
-    ok(scalar(grep { $_ eq DrainFixture::ev('notice', 'workload', 'core', 'requested', 'drain sch-001: class 1: would be live-migrated when migration exists; suspending') } @ev), 'event: the migration gap');
+    ok(!scalar(grep { /live-migrated/ } @ev), 'event: no claim that migration is not built');
     is($ev[-1], DrainFixture::ev('notice', 'node', 'sch-001', 'done', 'drain sch-001: 4 guest(s) handled; ready for reboot'), 'event: the end (node, done)');
     like(HPS::Workload::Drain::render($r), qr/^drain ok: sch-001 is drained and ready for reboot; it is marked not placeable \(host key drain\) until hps-workload undrain sch-001$/m, 'text: the result');
 

@@ -353,6 +353,8 @@ hps-op --cred FILE hps-storage sch-001 destroy s1
 hps-op --cred FILE hps-workload destroy t0 --dry-run
 hps-op --cred FILE hps-workload suspend t0 --dry-run
 hps-op --cred FILE hps-workload resume t0
+hps-op --cred FILE hps-workload migrate t0 --to tch-002 --dry-run
+hps-op --cred FILE hps-workload migrate t0 --to tch-002
 hps-op --cred FILE hps-onboard forget 525400000009
 hps-op --cred FILE hps-onboard forget 525400000009 --force
 hps-op --cred FILE hps-onboard assign 525400000009 --type CNH --profile CONTAINER_HOST --os x86_64:nixos:26.05 --pin PIN --host-key boot_bridge=br-prov
@@ -420,6 +422,7 @@ hps-op --cred FILE hps-storage sch-001 export c1/enc/vm/probe-a \
   --iqn iqn.2026-01.example.c1:probe-a --initiator iqn.2026-01.example.c1:tch-001 \
   --portal 192.0.2.10
 hps-op --cred FILE hps-storage sch-001 unexport iqn.2026-01.example.c1:probe-a
+hps-op --cred FILE hps-storage sch-001 revoke iqn.2026-01.example.c1:probe-a --initiator iqn.2026-01.example.c1:tch-001
 hps-op --cred FILE hps-storage sch-001 vdev-online c1 virtio-c1-sch-001-d3
 hps-op --cred FILE hps-storage sch-001 zfs-set c1/enc/vm/probe-a sync=disabled logbias=throughput
 hps-op --cred FILE hps-storage sch-001 zvol-destroy c1/enc/vm/probe-a

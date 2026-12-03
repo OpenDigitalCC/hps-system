@@ -54,7 +54,7 @@ sub fleet {
     my ($rc, $out, $err) = cli($f, 'drain');
     is($rc, 2, 'drain without a host: usage (2)');
     like($err, qr/host required/, 'says a host is required');
-    like($err, qr/^  hps-workload drain   <host> \[--include-nodes\] \[--dry-run\] \[--json\]$/m, 'usage: the drain line');
+    like($err, qr/^  hps-workload drain   <host> \[--include-nodes\] \[--no-migrate\] \[--dry-run\] \[--json\]$/m, 'usage: the drain line');
     like($err, qr/^  hps-workload undrain <host> \[--dry-run\] \[--json\]$/m, 'usage: the undrain line');
     like($err, qr/^  hps-workload set-class <name> <1-4> \[--dry-run\] \[--json\]$/m, 'usage: the set-class line');
     is((cli($f, 'drain', 'sch-001', 'extra'))[0], 2, 'drain with an extra argument: usage');
@@ -72,8 +72,8 @@ sub fleet {
 #--- dry run, then drained clean (0), then undrain (0)
 {
     my ($f) = fleet();
-    my ($rc, $out, $err) = cli($f, 'drain', 'sch-001', '--dry-run');
-    is($rc, 0, 'drain --dry-run: exit 0');
+    my ($rc, $out, $err) = cli($f, 'drain', 'sch-001', '--dry-run', '--no-migrate');
+    is($rc, 0, 'drain --dry-run --no-migrate: exit 0');
     like($out, qr/^Drain sch-001 \(dry run: the plan, nothing is sent or changed\):\n  batch\/batch-vm\s+class 4  stop\s.*\n  plain\/plain-vm\s+class 3  suspend\s+memory 1024 MiB\s+state file about 1024 MiB\n/, 'the plan: guest, class, action, memory, state file estimate');
     is(scalar(() = node_calls()), 0, 'dry run calls no node');
     ok(!DrainFixture::mark($f), 'dry run does not mark');

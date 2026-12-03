@@ -12,6 +12,22 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A running workload migrates to another host with a pause (2026-12-03)
+
+- **Added** `hps-workload migrate <name> [--to <host>] [--cold] [--dry-run] [--json]`, an operator's verb: a warm migration of a RUNNING
+  workload whose disks are all on storage hosts. The guests' memory is saved (libvirt's saved state) onto a scratch volume on a storage
+  host exported to the source, each mirror is stopped on the source and confirmed absent, every export is handed to the destination (its
+  initiator admitted, then the source's removed), the mirrors are assembled there and the memory restored. A disk is open on one host at
+  every moment; no export is ever open to every host; no compute host needs a pool. The CPU, QEMU and machine type of the destination are
+  checked first; any refusal is before a change. A failure before the restore backs out by itself; a back-out that fails leaves
+  `migrate_pending` (other verbs refuse the workload) and `migrate <name> --to <old host>` runs it again (`--cold` starts the guests from
+  their disks as a last resort). The pause is measured. Events and audit as `move` writes them. `docs/WORKLOADS.md` "Migrate a running workload".
+- **Added** node scripts `vm-state-save`, `vm-state-restore`, `vm-compat` and `iscsi-revoke` (and the `revoke` op of `hps-storage`); a node
+  with an older image is refused before any change and told to run `hps-node bundle-refresh`.
+- **Changed** `drain` migrates a running guest of class 1 to 3 when another host can take it, and otherwise does what it did; `--no-migrate`
+  keeps the old behaviour. The "live migration is not built" notes are gone (a migration with a pause exists; one without does not).
+  Not run on the lab.
+
 ## A disk can outlive its machine (2026-12-03)
 
 - **Added** `"keep": true` on a disk of a definition (an operator's or a tenant's): `destroy` removes the machine and every other disk, and
