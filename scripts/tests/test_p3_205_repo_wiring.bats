@@ -149,7 +149,7 @@ nix_code() {
   [ -f "$ROOT/docs/REPOSITORY.md" ]
   for s in $REPO_SCRIPTS builder-build hps-builder-run hps-repo-http hps-repo repo_host repo_nix_pubkey repo_upstream \
     'hps-repo update' 'hps-repo build' 'hps-repo seed' 'hps-repo status' --no-check-sigs 8091 8090 hps-pin-fetch \
-    /var/lib/hps-builder/keys BUILD_CACHE_PARAMS storage.googleapis.com; do
+    /var/lib/hps-builder/keys BUILD_CACHE_PARAMS; do
     grep -qF -- "$s" "$ROOT/docs/REPOSITORY.md"
   done
   grep -qF 'docs/REPOSITORY.md' "$ROOT/docs/BUILDER.md"

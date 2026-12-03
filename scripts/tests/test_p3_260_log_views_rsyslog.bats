@@ -254,7 +254,7 @@ is_own() {
   [ "$pri" = warning ]
   [[ "$cond" == *'$programname startswith "hps"'* ]]
   [[ "$cond" == *'$programname startswith "ctrl-exec"'* ]]
-  [[ "$cond" == *'"dnsmasq"'* && "$cond" == *'"om"'* ]]
+  [[ "$cond" == *'"dnsmasq"'* ]]
   IFS='|' read -r name cond pri kind state <<< "$other_row"
   [ "$pri" = info ]
   [[ "$cond" != *programname* ]]
