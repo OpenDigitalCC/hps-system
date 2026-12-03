@@ -905,11 +905,15 @@ sub define ($self, $name, $text, %a) {
     # that was checked against the layout cannot be stored after the segment is gone. A caller that holds
     # the lock passes it (lock => handle: hps-tenant define, from the choice of host) and it is not taken again.
     # A dry run writes nothing and takes none.
+    # An edit of a machine that exists (--replace, a record) holds the workload's lock first (lock order: that one, then this).
+    my $wlock = $a{replace} && !$a{dry_run} && !$a{lock} && $self->record($name) ? $self->_workload_lock($name) : undef;
     my $lock = $a{lock} // ($a{dry_run} ? undef : $self->_define_lock);
     _fail('refused', 'no definition: the JSON definition is the input') unless defined $text && length $text;
     _fail('refused', "the definition is larger than $MAX_DEFINITION_BYTES bytes") if length $text > $MAX_DEFINITION_BYTES;
     my $def = $self->_checked($name, $text, 'the definition', strict => 1);
-    HPS::Workload::List::check_images($self, $def);
+    my $exists_rec = $a{replace} ? $self->record($name) : undef;
+    # A machine that exists keeps its image (an edit never re-images it): the catalogue is not asked.
+    HPS::Workload::List::check_images($self, $def) unless $exists_rec;
     my $derived = [];
     {
         my $raw = JSON::PP->new->utf8->decode($text);
@@ -922,11 +926,7 @@ sub define ($self, $name, $text, %a) {
     my $exists = -e $path || -l $path;
     _fail('refused', "workload '$name' is already defined ($path); give --replace to overwrite it")
         if $exists && !$a{replace};
-    if ($a{replace}) {
-        my $rec = $self->record($name);
-        _fail('refused', "workload '$name' exists (state $rec->{state}); destroy it before replacing its definition")
-            if defined $rec;
-    }
+
     _fail('refused', "$path is not a regular file") if $exists && (-l $path || !-f $path);
     # A disk that is kept (volumes on the storage hosts that no machine holds, or holds now) keeps its name, its keep flag and at least its size.
     $self->_check_kept_define($name, $def);
@@ -937,6 +937,13 @@ sub define ($self, $name, $text, %a) {
         written => 0, vms => [ map { $_->{name} } @{ $def->{vms} } ], derived => $derived };
     my @notes = (_key_notes($def), @held);
     $out->{notes} = \@notes if @notes;
+    # A machine that exists: the edit (docs/WORKLOADS.md "Editing the definition of a machine that exists"): every changed field is
+    # classified, a refused one stops it all, the rest is applied; the file is written by it, after the guest and the record.
+    if ($exists_rec) {
+        require HPS::Workload::Edit;
+        HPS::Workload::Edit::replace($self, $name, $def, $text, $exists_rec, $out, dry_run => $a{dry_run});
+        return $out;
+    }
     return $out if $a{dry_run};
 
     $self->_write_definition($name, $path, $text, $exists);
@@ -1862,6 +1869,26 @@ sub _disk_limits_of (@args) {
     return join('; ', map { my $d = $_; "$d " . (join(',', map {"$_=$l{$d}{$_}"} grep { exists $l{$d}{$_} } qw(iops mbps)) || 'none') } @order);
 }
 
+# The machine settings of a vm-define argument list that an edit of the definition may change on a machine that exists
+# (memory, vcpus, the VM's limits, the hardware): as text, so two lists compare. They are applied at the next start of a shut-off
+# guest (_define_if_missing), never refused as a difference from what create used.
+my %CORE_ARG = map { $_ => 1 } qw(--memory --vcpus --cpu-weight --cpu-max-pct --mem-hard-limit --io-weight --disk-bus --smbios);
+sub _core_of (@args) {
+    my @o;
+    for (my $i = 0; $i < @args - 1; $i++) { push @o, "$args[$i]=$args[ $i + 1 ]" if $CORE_ARG{ $args[$i] } }
+    return join(',', sort @o);
+}
+
+# The argument list without the pairs _core_of reads.
+sub _without_core (@args) {
+    my @o;
+    for (my $i = 0; $i < @args; $i++) {
+        if ($CORE_ARG{ $args[$i] } && $i < $#args) { $i++; next }
+        push @o, $args[$i];
+    }
+    return @o;
+}
+
 # The argument list without its --disk-iops <n> and --disk-mbps <n> pairs.
 sub _without_disk_limits (@args) {
     my @o;
@@ -1897,7 +1924,7 @@ sub _redefine_mismatch ($self, $rv, $vm, $in, $args) {
     if (ref $rv->{define} eq 'ARRAY') {
         # --boot-nic and the per-disk limits are fields set after create (hps-workload set --boot-nic, --disk-mbps,
         # --disk-iops), not edits of the definition: left out of the comparison.
-        my ($was, $now) = (join(' ', _without_disk_limits(_without_boot_nic(@{ $rv->{define} }))), join(' ', _without_disk_limits(_without_boot_nic(@$args))));
+        my ($was, $now) = (join(' ', _without_core(_without_disk_limits(_without_boot_nic(@{ $rv->{define} })))), join(' ', _without_core(_without_disk_limits(_without_boot_nic(@$args)))));
         return "its vm-define arguments differ from the ones create used (create: $was; now: $now)" if $was ne $now;
     }
     return;
@@ -1941,8 +1968,8 @@ sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
     my $was_nic = ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY' ? _boot_nic_of(@{ $rv->{define} }) : undef;
     # The per-disk limits (iops_max, mbps_max: hps-workload set --disk-mbps, --disk-iops) are tracked the same way,
     # against the limits in the record's define arguments.
-    my $want_lim = _disk_limits_of(@{ $self->_define_args($layout, $vm, $in) });
-    my $was_lim = ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY' ? _disk_limits_of(@{ $rv->{define} }) : undef;
+    my $want_lim = _disk_limits_of(@{ $self->_define_args($layout, $vm, $in) }) . ' | ' . _core_of(@{ $self->_define_args($layout, $vm, $in) });
+    my $was_lim = ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY' ? _disk_limits_of(@{ $rv->{define} }) . ' | ' . _core_of(@{ $rv->{define} }) : undef;
     my $lim_differs = defined $was_lim && $was_lim ne $want_lim ? 1 : 0;
     my $nic_differs = (defined $want_nic || defined $was_nic) && (defined $want_nic ? $want_nic : -1) != (defined $was_nic ? $was_nic : -1) ? 1 : 0;
     my $track = defined $want_nic || defined $was_nic || $lim_differs;
@@ -1981,7 +2008,7 @@ sub _define_if_missing ($self, $rec, $def, $vm, $in, $op = 'start') {
         ($track ? (after => sub ($r) { $record_nic->() }) : ()),
         before => sub { $self->_log('notice', "$op $n: VM $vname is not defined on $host; re-defining it from the definition and the record") });
     my $ntxt = 'its boot_nic (' . (defined $want_nic ? $want_nic : 'none') . ') differs from the one it was defined with (' . (defined $was_nic ? $was_nic : 'none') . ')';
-    my $ltxt = "its disk limits ($want_lim) differ from the ones it was defined with (" . (defined $was_lim ? $was_lim : 'unknown') . ')';
+    my $ltxt = "its disk limits and machine settings ($want_lim) differ from the ones it was defined with (" . (defined $was_lim ? $was_lim : 'unknown') . ')';
     my $dtxt = join(' and ', ($nic_differs || !$lim_differs ? ($ntxt) : ()), ($lim_differs ? ($ltxt) : ()));
     if ($track) {
         # The probe goes before the define steps, so an older node script is found before anything changes.
@@ -2245,6 +2272,12 @@ sub _need_record ($self, $name, $op) {
         _fail('refused', "workload '$name' is part way through a migration from $m->{from} to $m->{to} (phase $m->{phase}); finish it with hps-workload migrate $name, "
             . "or put it back with hps-workload migrate $name --to $m->{from}");
     }
+    # An edit of the networks (HPS::Workload::Edit) that stopped part way marked the record: the guest is not described by the record
+    # until define --replace is run again with the same definition (or the one it had).
+    if (ref $rec->{nets_pending} eq 'HASH' && $op !~ /\A(?:status|destroy|console|stop)\z/) {
+        _fail('refused', "workload '$name' is part way through a change of networks (VM $rec->{nets_pending}{vm}); finish it by running the same hps-workload define --replace again, "
+            . 'or put the old networks back in the definition and define --replace that');
+    }
     return $rec;
 }
 
@@ -2303,6 +2336,12 @@ sub _leg_steps ($self, $l, $notes, %only) {
 # The iSCSI legs (each on its storage host: iscsi-unexport, then storage-zvol-destroy)
 # follow; a leg that cannot be removed (its host down) is recorded as pending.
 sub _steps_destroy ($self, $def, %a) {
+    # IPS-63 G3: --forget of a workload with no machine and a kept disk is refused as every other forget path is, naming the disks and drop-disk.
+    if ($a{forget} && !$self->record($def->{name}) && (my @kd = $self->kept_disks($def->{name}))) {
+        _fail('refused', "workload '$def->{name}' has no machine, but keeps " . (@kd == 1 ? 'a disk' : 'disks') . ' (' . join(', ', map { "$_->{vm}/$_->{disk}" } @kd)
+            . '): --forget would remove the definition and leave volumes nothing names. Remove each kept disk with hps-workload drop-disk '
+            . "$def->{name} <vm> <disk>, then forget it");
+    }
     $self->_need_record($def->{name}, 'destroy');
     my $rec = $self->record($def->{name});
     my $wname = $def->{name};

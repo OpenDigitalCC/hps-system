@@ -1,0 +1,470 @@
+package HPS::Workload::Edit;
+# define --replace of a machine that exists (docs/WORKLOADS.md "Editing the definition of a machine that exists").
+#
+# The stand taken here: a machine changes over its life, and the stored definition follows it. It is the current description
+# of the machine, not the record of how it was born. Nothing here assumes that an existing machine equals what create would
+# make from its definition today: the image of a machine that exists is never written again by an edit.
+#
+# Every field that differs between the stored definition and the new one is put in exactly one class:
+#   LIVE        applied now. A running guest is changed with KVM's own tools (node script vm-nic-set: virsh update-device,
+#               attach-device, detach-device, domif-setlink, each with --live --config so the guest and its persistent
+#               definition agree); a stopped one is defined again from the record at its next start, which this edit has
+#               already rewritten (the card's MAC, the DHCP reservation, the DNS names). The record is changed in both.
+#   NEXT START  stored now, applied by start, which defines a shut-off guest again (vm-define --replace, the MACs kept)
+#               when what it was defined with differs from the definition. A running guest keeps its settings until then.
+#   STORED      stored now, read from the definition when it is used (start order, autostart, placement, the DNS and the egress
+#               declarations) or only at the next create (a seed, the access keys: they are on the disk already).
+#   REFUSED     a change that destroys or risks data, or that cannot be applied to a machine that exists. The field, the reason
+#               and what to do instead are named; one refused field refuses the whole edit and nothing changes.
+# No step of an edit touches a disk: no zvol, export, mirror, image or wipe call.
+#
+# The order of an edit that changes cards: the nodes are asked (read-only: vm-status), the new bridges are ensured, the record is
+# marked nets_pending, the guests are changed, then the stored definition, the DHCP reservations and DNS names, and the record
+# (with the mark removed) are written. A failure leaves the mark; the same define --replace run again finishes it (a running
+# guest is read as it is, so a card already moved is not moved twice), and a guest that was stopped meanwhile is applied
+# directly. A card is identified by its place in nets: card i keeps its MAC whatever network it is moved to; its DHCP reservation
+# stays only while the network is the same. Cards past the new length are removed (MAC, reservation and names with them); cards
+# past the old length are new (a new MAC, as libvirt makes them: 52:54:00:...).
+use strict;
+use warnings;
+use feature qw(signatures);
+no warnings 'experimental::signatures';
+
+use JSON::PP ();
+use HPS::Keysafe ();
+
+my $J = JSON::PP->new->canonical->allow_nonref;
+
+sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
+sub _j ($v) { return defined $v ? $J->encode($v) : 'null' }
+sub _same ($a, $b) { return _j($a) eq _j($b) }
+sub _msg ($e) { my $m = ref $e && $e->can('message') ? $e->message : "$e"; $m =~ s/\s+\z//; return $m }
+
+my %STORED_TOP = map { $_ => 1 } qw(project class flavour egress dns apart_from needs access);
+my %VM_CLASS = (priority => 'STORED', provides_network => 'STORED', boot_server => 'STORED', seed => 'STORED',
+    memory_mib => 'NEXT START', vcpus => 'NEXT START', cpu_weight => 'NEXT START', cpu_max_pct => 'NEXT START',
+    mem_hard_limit_mib => 'NEXT START', io_weight => 'NEXT START', hardware => 'NEXT START', boot_nic => 'NEXT START');
+my %VM_WHY = (
+    seed => 'the seed is on the disk already; an edit is used at the next create',
+    memory_mib => 'a running guest keeps its memory until it is stopped and started (memory on demand is a separate item)',
+    vcpus => 'a running guest keeps its CPUs until it is stopped and started',
+    hardware => 'the hardware of a guest is defined when it starts',
+    provides_network => 'read at autostart', priority => 'read at start', boot_server => 'read at autostart and start',
+);
+my %VM_REFUSE = (
+    boot => [ 'the way a machine boots cannot change on a machine that exists', 'destroy it and create it again' ],
+    image => [ 'a machine that exists is never written from an image again by an edit: its system disk is its own', 'destroy it and create it again from the new image (its kept disks stay)' ],
+    compute => [ 'a machine moves to another host with the move verb, which also moves its disks\' exports', 'hps-workload move <name> --to <host>' ],
+);
+
+sub _ch ($field, $class, $was, $now, %x) { return { field => $field, class => $class, was => $was, now => $now, %x } }
+sub _refuse_ch ($field, $was, $now, $why, $instead) { return _ch($field, 'REFUSED', $was, $now, why => $why, instead => $instead) }
+
+# classify($wl, $name, $old, $new, $rec): ([changes], {vm => net change}). $old and $new are checked definitions.
+sub classify ($wl, $name, $old, $new, $rec) {
+    my @c;
+    for my $k (sort keys %STORED_TOP) {
+        next if _same($old->{$k}, $new->{$k});
+        push @c, _ch($k, 'STORED', $old->{$k}, $new->{$k}, why => $k eq 'access' ? 'the keys and the console flag are in the seed written at create; an edit is used at the next create' : $k eq 'class' ? 'the record follows' : $k eq 'apart_from' || $k eq 'needs' ? 'placement of this machine changes at its next move' : 'a declaration read from the definition');
+    }
+    push @c, _refuse_ch('tenant', $old->{tenant}, $new->{tenant}, 'the owner label of a machine that exists', "hps-workload set $name --tenant <T>") unless _same($old->{tenant}, $new->{tenant});
+    my %ov = map { $_->{name} => $_ } @{ $old->{vms} };
+    my %nv = map { $_->{name} => $_ } @{ $new->{vms} };
+    for my $n (sort keys %ov) { push @c, _refuse_ch("vm $n", 'present', 'removed', 'a machine of the workload that exists cannot be taken out of it', 'hps-workload destroy, then define again') unless $nv{$n} }
+    for my $n (sort keys %nv) { push @c, _refuse_ch("vm $n", 'absent', 'added', 'a machine added to a workload that exists is made by create, which would write its disks', 'define it as a workload of its own') unless $ov{$n} }
+    my %netch;
+    for my $n (sort grep { $nv{$_} } keys %ov) {
+        my ($o, $v) = ($ov{$n}, $nv{$n});
+        my $p = "vm $n";
+        for my $k (sort keys %VM_REFUSE) {
+            push @c, _refuse_ch("$p $k", $o->{$k}, $v->{$k}, @{ $VM_REFUSE{$k} }) unless _same($o->{$k}, $v->{$k});
+        }
+        for my $k (sort keys %VM_CLASS) {
+            next if _same($o->{$k}, $v->{$k});
+            push @c, _ch("$p $k", $VM_CLASS{$k}, $o->{$k}, $v->{$k}, (defined $VM_WHY{$k} ? (why => $VM_WHY{$k}) : ()));
+        }
+        push @c, _disks($p, $name, $o, $v);
+        unless (ref $rec->{vms}{$n} eq 'HASH') { push @c, _refuse_ch("$p nets", undef, undef, 'the record of the workload has no entry for this machine', 'hps-workload status ' . $name); next }
+        my ($nc, @nr) = _nets($wl, $name, $p, $o, $v, $rec->{vms}{$n}, $new->{tenant});
+        push @c, @nr;
+        if ($nc) { $netch{$n} = $nc; push @c, $nc->{change} }
+    }
+    return (\@c, \%netch);
+}
+
+sub _disks ($p, $name, $o, $v) {
+    $o = { %$o };
+    my (@c, %od, %nd);
+    %od = map { $_->{name} => $_ } @{ $o->{disks} };
+    %nd = map { $_->{name} => $_ } @{ $v->{disks} };
+    for my $d (sort keys %od) {
+        push @c, _refuse_ch("$p disk $d", 'present', 'removed', 'a disk is never removed by an edit: its data would be lost', "hps-workload destroy (a kept disk stays; drop-disk removes it)") unless $nd{$d};
+    }
+    for my $d (sort keys %nd) {
+        push @c, _refuse_ch("$p disk $d", 'absent', 'added', 'a disk added to a machine that exists is not built yet: its volumes would be made on the storage hosts', 'a later slice; today destroy and create, or give the machine the disk when it is first defined') unless $od{$d};
+    }
+    for my $d (sort grep { $nd{$_} } keys %od) {
+        my ($a, $b) = ($od{$d}, $nd{$d});
+        my $q = "$p disk $d";
+        for my $k (qw(legs keep host_disk memory)) {
+            push @c, _refuse_ch("$q $k", $a->{$k}, $b->{$k}, "a disk's $k cannot change on a machine that exists: it would move, drop or risk its data", 'destroy and create (a kept disk keeps its data)') unless _same($a->{$k}, $b->{$k});
+        }
+        unless (_same($a->{size}, $b->{size})) {
+            push @c, _refuse_ch("$q size", $a->{size}, $b->{size}, 'a disk is grown with its own verb and never shrunk', "hps-workload grow-disk $name $o->{name} $d <new size>");
+        }
+        for my $k (qw(iops_max mbps_max)) {
+            push @c, _ch("$q $k", 'NEXT START', $a->{$k}, $b->{$k}, why => 'applied when the guest is next defined from the definition (start, shut off)') unless _same($a->{$k}, $b->{$k});
+        }
+    }
+    return @c;
+}
+
+# _old_cards($wl, $oldvm, $rv): [{net, mac}] as the record has them (the bridges of the recorded vm-define, the recorded MACs).
+sub _old_cards ($wl, $o, $rv) {
+    my $layout = $wl->layout;
+    my %net_of = map { ref $layout->{$_} eq 'HASH' && defined $layout->{$_}{bridge} ? ($layout->{$_}{bridge} => $_) : () } keys %$layout;
+    my @a = ref $rv->{define} eq 'ARRAY' ? @{ $rv->{define} } : ();
+    my @br = map { $a[ $_ + 1 ] } grep { $a[$_] eq '--net' } 0 .. $#a - 1;
+    my @mac = ref $rv->{macs} eq 'ARRAY' ? @{ $rv->{macs} } : ();
+    return [ map { +{ net => $net_of{ $br[$_] } // $br[$_], mac => $mac[$_] } } 0 .. $#br ] if @br;
+    return [ map { +{ net => $o->{nets}[$_], mac => $mac[$_] } } 0 .. $#{ $o->{nets} } ];
+}
+
+sub _nic ($vm, $i) { return $vm->{nics} ? $vm->{nics}[$i] : { net => $vm->{nets}[$i] } }
+
+# _nets($wl, $name, $p, $oldvm, $newvm, $rv, $tenant): (\%netchange | undef, @refusals). %netchange: {vm, cards => old, ops, mode, change}.
+sub _nets ($wl, $name, $p, $o, $v, $rv, $tenant) {
+    my @old = @{ $o->{nets} };
+    my $cards = _old_cards($wl, $o, $rv);
+    my @cur = map { $_->{net} } @$cards;
+    @old = @cur if @cur;    # what the record has (an earlier edit that stopped part way may have written the definition already)
+    my @new = @{ $v->{nets} };
+    my $layout = $wl->layout;
+    my (@ops, @refuse);
+    for my $i (0 .. ($#old > $#new ? $#old : $#new)) {
+        my ($a, $b) = ($old[$i], $new[$i]);
+        if (defined $a && defined $b) {
+            if ($a ne $b) { push @ops, { op => 'move', i => $i, from => $a, to => $b } }
+            elsif (!_same(_nic($o, $i), _nic($v, $i))) {
+                push @refuse, _refuse_ch("$p nets[$i]", _nic($o, $i), _nic($v, $i), "a card's model and VLAN port settings cannot change on a machine that exists", 'destroy and create');
+            }
+        }
+        elsif (defined $b) { push @ops, { op => 'add', i => $i, to => $b } }
+        else { push @ops, { op => 'remove', i => $i, from => $a } }
+    }
+    return (undef, @refuse) unless @ops;
+    for my $op (@ops) {
+        for my $n (grep { defined } @$op{qw(from to)}) {
+            push @refuse, _refuse_ch("$p nets[$op->{i}]", $op->{from}, $op->{to}, "network '$n' is a fabric (emulated switch): its card has VLAN port settings that only a start applies", 'destroy and create')
+                if ref $layout->{$n} eq 'HASH' && ($layout->{$n}{kind} // '') eq 'fabric';
+        }
+        if (defined $tenant && defined $op->{to}) {
+            my $l = $layout->{ $op->{to} };
+            push @refuse, _refuse_ch("$p nets[$op->{i}]", $op->{from}, $op->{to}, "network '$op->{to}' is a segment of another tenant", 'use one of your own networks')
+                if ref $l eq 'HASH' && defined $l->{tenant} && $l->{tenant} ne $tenant;
+        }
+    }
+    my $state = $rv->{state} // 'unknown';
+    my $mode = $state eq 'running' ? 'live' : ($state eq 'stopped' || $state eq 'defined') ? 'stopped' : undef;
+    push @refuse, _refuse_ch("$p nets", \@old, \@new, ($state eq 'suspended' ? "the guest is suspended and its saved state names its cards" : "the machine is $state, not running or stopped"), 'resume or stop it, or wait; then define --replace again')
+        unless defined $mode;
+    my $change = _ch("$p nets", defined $mode ? ($mode eq 'live' ? 'LIVE' : 'LIVE') : 'REFUSED', \@old, \@new,
+        why => ($mode // '') eq 'live' ? 'the running guest is changed with KVM (link down, new bridge, link up; cards added or removed by hot-plug where the guest has a free slot)'
+            : 'the machine is stopped: its record is rewritten now and its guest is defined from it at the next start');
+    return ({ vm => $v->{name}, cards => $cards, ops => \@ops, mode => $mode, change => $change, old => \@old, new => \@new, rv => $rv }, @refuse);
+}
+
+# plan lines of the edit, for --dry-run and the result: [{n, host, script, args, what}].
+sub _label ($wl, $mac) { my $r = $wl->{registry}; return $r->host_exists($mac, 'HOSTNAME') ? $r->host_get($mac, 'HOSTNAME') : $mac }
+
+sub _plan ($wl, $nc, $new) {
+    my @p;
+    my %vm = map { $_->{name} => $_ } @{ $new->{vms} };
+    for my $n (sort keys %$nc) {
+        my $c = $nc->{$n};
+        my $host = _label($wl, $wl->_mac($vm{$n}{compute}));
+        push @p, { host => $host, script => 'vm-status', args => [$n], what => 'asked first, read-only: the state and the cards of the guest as the host has them' };
+        push @p, { host => $host, script => 'net-bridge-ensure / net-vxlan-ensure', args => [], what => "the bridges for the networks " . join(', ', grep { defined } map { $_->{to} } @{ $c->{ops} }) . ' (never removes one'
+            . ' another guest uses)' } if grep { defined $_->{to} } @{ $c->{ops} };
+        if (($c->{mode} // '') eq 'live') {
+            push @p, { host => $host, script => 'vm-nic-set', args => [ $n, $_->{op}, "<mac of card $_->{i}>", ($_->{to} ? ($_->{to}) : ()) ], what => $_->{op} eq 'move' ? "card $_->{i}: $_->{from} -> $_->{to}, same MAC (link down, new bridge, link up)" : $_->{op} eq 'add' ? "card $_->{i}: new, on $_->{to}" : "card $_->{i}: removed from $_->{from}" } for @{ $c->{ops} };
+        }
+        else {
+            push @p, { host => $host, script => 'vm-undefine', args => [$n], what => 'the shut-off guest, so that start defines it again from the record (only if defined)' };
+        }
+    }
+    return [ map { +{ n => $_ + 1, %{ $p[$_] } } } 0 .. $#p ];
+}
+
+sub _all_macs ($wl) {
+    my %m;
+    for my $k ($wl->{registry}->cluster_list($wl->_cluster)) {
+        next unless $k =~ /\Aworkload_([a-z][a-z0-9-]{0,31})\z/;
+        my $r = $wl->record($1) or next;
+        for my $rv (values %{ $r->{vms} // {} }) { $m{ lc $_ } = 1 for @{ $rv->{macs} // [] } }
+    }
+    return \%m;
+}
+
+sub _new_mac ($taken) {
+    for (1 .. 1000) {
+        my $m = sprintf('52:54:00:%02x:%02x:%02x', int(rand 256), int(rand 256), int(rand 256));
+        return $m unless $taken->{$m}++;
+    }
+    _fail('failed', 'no free MAC address could be made');
+}
+
+# The recorded vm-define arguments with the --net groups replaced by those of the new definition (no --mac: start gives the recorded ones).
+sub _define_with_nets ($wl, $rv, $vm) {
+    my $layout = $wl->layout;
+    my @new = map { $wl->_net_args($layout, $vm, $_) } 0 .. $#{ $vm->{nets} };
+    my (@out, $placed);
+    my @a = @{ $rv->{define} };
+    for (my $i = 0; $i < @a; $i++) {
+        if ($a[$i] eq '--net') {
+            unless ($placed++) { push @out, @new }
+            $i++;    # the bridge
+            while ($i + 1 < @a && $a[ $i + 1 ] =~ /\A--(?:mac|nic-model|vlan-pvid|vlan-tagged)\z/) { $i += 2 }    # each option and its value
+            next;
+        }
+        push @out, $a[$i];
+    }
+    return [ map {"$_"} @out ];
+}
+
+# The reservations of a VM after the edit: card i keeps its entry while its network is the same; a moved or removed card's is released.
+sub _rekey ($entries, $old_nets, $new_nets, $macs) {
+    my @keep;
+    for my $e (@{ $entries // [] }) {
+        my $i = $e->{nic};
+        next unless defined $i && $i < @$old_nets && $i < @$new_nets && $old_nets->[$i] eq $new_nets->[$i];
+        push @keep, { %$e, mac => ($macs->[$i] // $e->{mac}) };
+    }
+    return \@keep;
+}
+
+# _ask_status($wl, $vm, $mac): {state, cards => [{i, bridge, mac}]} or undef when the guest is not defined; dies (failed) when the host does not answer.
+sub _ask_status ($wl, $vm, $mac, $label) {
+    my $r = $wl->{runner}->call(mac => $mac, script => 'vm-status', args => [$vm], input => undef);
+    return undef if ($r->{rc} // 1) == 4;
+    _fail('failed', "vm-status of $vm on $label exited " . ($r->{rc} // '?') . ": the host did not answer, so the state of the guest is not known; nothing was changed") if ($r->{rc} // 1) != 0;
+    my ($state) = ($r->{stdout} // '') =~ /^VM \Q$vm\E (.+?)\s*$/m;
+    _fail('failed', "vm-status of $vm on $label gave no state; nothing was changed") unless defined $state;
+    my @cards;
+    while (($r->{stdout} // '') =~ /^NIC \Q$vm\E ([0-9]+) \S+ (\S+) ([0-9a-f]{2}(?::[0-9a-f]{2}){5})\b/mg) { push @cards, { i => $1 + 0, bridge => $2, mac => $3 } }
+    return { state => $state, cards => [ sort { $a->{i} <=> $b->{i} } @cards ] };
+}
+
+sub _ensure ($wl, $name, $new, $nc, $label_of) {
+    my $reg = $wl->{registry};
+    my $layout = $wl->layout;
+    my (%seen, %vx);
+    my %vm = map { $_->{name} => $_ } @{ $new->{vms} };
+    for my $n (sort keys %$nc) {
+        my $vmd = $vm{$n};
+        my $mac = $wl->_mac($vmd->{compute});
+        my @to = grep { defined } map { $_->{to} } @{ $nc->{$n}{ops} };
+        my @missing = grep { my $x = $_; !HPS::Vxlan::is_vxlan($layout, $x) && !grep { $_ eq $x } @{ $wl->_attached($mac) } } @to;
+        my %u;
+        @missing = grep { !$u{$_}++ } @missing;
+        if (@missing) {
+            my $prev = $reg->host_exists($mac, 'nets') ? $reg->host_get_json($mac, 'nets') : undef;
+            $reg->host_set($mac, 'nets', [ @{ $wl->_attached($mac) }, @missing ]);
+            my $r = $wl->{runner}->call(mac => $mac, script => 'net-bridge-ensure', args => [], input => undef);
+            if (($r->{rc} // 1) != 0) {
+                defined $prev ? $reg->host_set($mac, 'nets', $prev) : $reg->host_unset($mac, 'nets');
+                my ($l) = reverse grep { length } split /\n/, ($r->{stderr} // '');
+                _fail('failed', "net-bridge-ensure on " . $label_of->($mac) . " exited " . ($r->{rc} // '?') . ': ' . ($l // 'no reason given') . '; nothing was changed');
+            }
+        }
+        my %copy = (%$vmd, nets => [ grep { HPS::Vxlan::is_vxlan($layout, $_) } @to ]);
+        for my $s ($wl->_vxlan_calls(\%copy, $mac, \%vx)) {
+            my $r = $wl->{runner}->call(mac => $mac, script => $s->{script}, args => $s->{args}, input => undef);
+            _fail('failed', "$s->{script} on " . $label_of->($mac) . ' exited ' . ($r->{rc} // '?') . '; nothing was changed') if ($r->{rc} // 1) != 0;
+        }
+    }
+    return;
+}
+
+# replace($wl, $name, $def, $text, $rec, $out, dry_run => 0|1): the edit. Fills $out->{edit}; dies (refused) naming every refused field.
+sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
+    my $path = $wl->definition_path($name);
+    my $old = $wl->load($name);
+    my @bad = ((($rec->{state} // '') eq 'creating' ? ('the create is not finished (finish it with create --resume, or destroy)') : ()),
+        (ref $rec->{move_pending} eq 'HASH' ? ('a move is part done') : ()), ($rec->{destroy_pending} ? ('a destroy is part done') : ()));
+    _fail('refused', "workload '$name' cannot be edited now: @bad") if @bad;
+    my ($changes, $netch) = classify($wl, $name, $old, $def, $rec);
+    if (ref $rec->{nets_pending} eq 'HASH') {
+        # an earlier edit stopped part way: only the networks it was changing to, or the ones it came from, may be asked for
+        my $m = $rec->{nets_pending};
+        for my $v (grep { defined } split /,/, $m->{vm}) {
+            my ($nv) = grep { $_->{name} eq $v } @{ $def->{vms} };
+            my $ok = $nv && (_same($nv->{nets}, $m->{to}{$v}) || _same($nv->{nets}, $m->{from}{$v}));
+            _fail('refused', "workload '$name' is part way through a change of the networks of VM $v (to " . join(',', @{ $m->{to}{$v} // [] }) . ' from ' . join(',', @{ $m->{from}{$v} // [] })
+                . '): define --replace with those networks finishes it, or with the old ones puts it back') unless $ok;
+        }
+    }
+    if (ref $rec->{nets_pending} eq 'HASH') {
+        # the machines an earlier edit marked are settled again even when the definition now says what the record has (the way back)
+        for my $n (grep { defined && length } split /,/, $rec->{nets_pending}{vm}) {
+            next if $netch->{$n};
+            my ($ov) = grep { $_->{name} eq $n } @{ $old->{vms} };
+            my ($nv) = grep { $_->{name} eq $n } @{ $def->{vms} };
+            my $rv = $rec->{vms}{$n};
+            next unless $ov && $nv && ref $rv eq 'HASH';
+            my $cards = _old_cards($wl, $ov, $rv);
+            my $mode = ($rv->{state} // '') eq 'running' ? 'live' : (($rv->{state} // '') eq 'stopped' || ($rv->{state} // '') eq 'defined') ? 'stopped' : next;
+            my @o = map { $_->{net} } @$cards;
+            $netch->{$n} = { vm => $n, cards => $cards, ops => [], mode => $mode, old => \@o, new => [ @{ $nv->{nets} } ], rv => $rv,
+                change => _ch("vm $n nets", 'LIVE', \@o, $nv->{nets}, why => 'finishing an earlier edit that stopped part way') };
+            push @$changes, $netch->{$n}{change};
+        }
+    }
+    my @ref = grep { $_->{class} eq 'REFUSED' } @$changes;
+    my $res = { changes => $changes, refused => scalar(@ref), no_disk => 1, plan => _plan($wl, $netch, $def) };
+    $out->{edit} = $res;
+    if (@ref) {
+        my $m = "workload '$name' is not changed: " . scalar(@ref) . ' of ' . scalar(@$changes) . " change(s) cannot be applied to a machine that exists:\n" . render($res);
+        $wl->_event('notice', $name, 'refused', "define --replace $name refused: " . join('; ', map { "$_->{field}: $_->{why}" } @ref)) unless $a{dry_run};
+        _fail('refused', $m);
+    }
+    return $res if $a{dry_run} || !@$changes;
+    my $reg = $wl->{registry};
+    my $label_of = sub ($mac) { _label($wl, $mac) };
+    my %vmd = map { $_->{name} => $_ } @{ $def->{vms} };
+
+    #--- 1. the nodes are asked; the MACs are settled
+    my $taken = _all_macs($wl);
+    my (%final, %stat);
+    my $mark = ref $rec->{nets_pending} eq 'HASH' ? $rec->{nets_pending} : undef;
+    for my $n (sort keys %$netch) {
+        my $c = $netch->{$n};
+        my $mac = $wl->_mac($vmd{$n}{compute});
+        my $st = _ask_status($wl, $n, $mac, $label_of->($mac));
+        $stat{$n} = $st;
+        my $is = !$st ? 'absent' : $st->{state};
+        _fail('refused', "VM $n is " . ($c->{mode} eq 'live' ? "recorded running but its host says '$is'" : "recorded " . ($c->{rv}{state} // '?') . " but its host says '$is'")
+            . '; nothing was changed. Run hps-workload status ' . $name . ' and define --replace again')
+            if $c->{mode} eq 'live' ? $is ne 'running' : !($is eq 'absent' || $is eq 'shut off');
+        my @macs = $c->{mode} eq 'live' && $st ? map { $_->{mac} } @{ $st->{cards} } : map { defined $_->{mac} ? lc $_->{mac} : () } @{ $c->{cards} };
+        @macs = map { $_->{mac} } @{ $st->{cards} } if !@macs && $st;
+        my @f;
+        for my $i (0 .. $#{ $c->{new} }) { $f[$i] = $macs[$i] // ($mark && ref $mark->{macs}{$n} eq 'ARRAY' ? $mark->{macs}{$n}[$i] : undef) }
+        # a new card past the known ones gets a MAC; when no MAC is known at all (a guest never defined, none recorded) none is made: libvirt makes them all
+        if (@macs) { $f[$_] //= _new_mac($taken) for 0 .. $#{ $c->{new} } }
+        $final{$n} = [ @f ];
+    }
+
+    #--- 2. the new bridges
+    _ensure($wl, $name, $def, $netch, $label_of) if %$netch;
+
+    #--- 3. the mark, 4. the guests
+    if (%$netch) {
+        $wl->_rec_update($name, sub ($r) {
+            $r->{nets_pending} = { vm => join(',', sort keys %$netch), at => $wl->_stamp, by => $wl->{by},
+                from => { map { $_ => $netch->{$_}{old} } keys %$netch }, to => { map { $_ => $netch->{$_}{new} } keys %$netch },
+                macs => { map { $_ => $final{$_} } keys %$netch } };
+        }) unless $mark;
+        my $stage = sub ($label, $code) {
+            my $ok = eval { $code->(); 1 };
+            return if $ok;
+            my $e = $@;
+            die $e unless ref $e && $e->can('kind');
+            _fail($e->kind, "define --replace $name: $label: " . _msg($e) . '. The record is marked nets_pending; run the same define --replace again to finish (a guest that was stopped meanwhile is applied directly), or put the old networks back and define --replace that');
+        };
+        my $done = 0;
+        for my $n (sort keys %$netch) {
+            my $c = $netch->{$n};
+            my $mac = $wl->_mac($vmd{$n}{compute});
+            my $label = $label_of->($mac);
+            if ($c->{mode} eq 'live') {
+                my %act = map { $_->{i} => $_ } @{ $stat{$n}{cards} };
+                my $layout = $wl->layout;
+                my @todo;
+                for my $i (0 .. ($#{ $c->{new} } > $#{ $stat{$n}{cards} } ? $#{ $c->{new} } : $#{ $stat{$n}{cards} })) {
+                    my $want = $c->{new}[$i];
+                    my $have = $act{$i};
+                    if ($have && defined $want) { push @todo, [ 'move', $have->{mac}, $layout->{$want}{bridge} ] if $have->{bridge} ne $layout->{$want}{bridge} }
+                    elsif (defined $want) { push @todo, [ 'add', $final{$n}[$i], $layout->{$want}{bridge}, ($vmd{$n}{nics} && $vmd{$n}{nics}[$i]{model} ? $vmd{$n}{nics}[$i]{model} : ()) ] }
+                    elsif ($have) { push @todo, [ 'remove', $have->{mac} ] }
+                }
+                for my $t (sort { ($a->[0] eq 'remove' ? 0 : $a->[0] eq 'add' ? 1 : 2) <=> ($b->[0] eq 'remove' ? 0 : $b->[0] eq 'add' ? 1 : 2) } @todo) {
+                    my $r = $wl->{runner}->call(mac => $mac, script => 'vm-nic-set', args => [ $n, @$t ], input => undef);
+                    my $rc = $r->{rc} // 1;
+                    my ($l) = reverse grep { length } split /\n/, ($r->{stderr} // '');
+                    $l //= 'no reason given';
+                    if ($rc == 5 && !$done) {
+                        $wl->_rec_update($name, sub ($r2) { delete $r2->{nets_pending} }) unless $mark;
+                        _fail('refused', "VM $n: $t->[0] could not be applied to the running guest on $label ($l); nothing was changed. Stop the machine and run define --replace again: a stopped machine is changed directly");
+                    }
+                    $stage->("$t->[0] on $label", sub { _fail($rc == 3 || $rc == 5 ? 'refused' : 'failed', "vm-nic-set $n $t->[0] exited $rc: $l") }) if $rc != 0;
+                    $done++;
+                }
+            }
+            elsif ($stat{$n}) {
+                $stage->("vm-undefine of $n on $label", sub {
+                    my $r = $wl->{runner}->call(mac => $mac, script => 'vm-undefine', args => [$n], input => undef);
+                    _fail('failed', "vm-undefine $n exited " . ($r->{rc} // '?')) if ($r->{rc} // 1) != 0;
+                });
+            }
+        }
+    }
+
+    #--- 5. the definition, the reservations and names, the record, the mark
+    $wl->_write_definition($name, $path, $text, 1);
+    my @notes;
+    if (%$netch) {
+        my $cur = HPS::Workload::List::reserved($wl, $name);
+        my $had = 0;
+        for my $n (sort keys %$netch) {
+            my $c = $netch->{$n};
+            my $before = scalar @{ $cur->{$n} // [] };
+            my $k = _rekey($cur->{$n}, $c->{old}, $c->{new}, $final{$n});
+            $had += $before - @$k;
+            if (@$k) { $cur->{$n} = $k } else { delete $cur->{$n} }
+        }
+        if ($reg->cluster_exists($wl->_cluster, HPS::Workload::Net::reserved_key($name))) {
+            if (%$cur) { $reg->cluster_set($wl->_cluster, HPS::Workload::Net::reserved_key($name), $cur) }
+            else { $reg->cluster_unset($wl->_cluster, HPS::Workload::Net::reserved_key($name)) }
+            push @notes, "released $had DHCP reservation(s) of cards that changed network or were removed" if $had;
+        }
+    }
+    push @notes, HPS::Workload::Net::note_for(sub { HPS::Workload::Net::refresh($wl) });
+    $wl->_rec_update($name, sub ($r) {
+        for my $n (keys %$netch) {
+            my $rv = $r->{vms}{$n};
+            $rv->{define} = _define_with_nets($wl, $rv, $vmd{$n}) if ref $rv->{define} eq 'ARRAY';
+            $rv->{macs} = [ grep { defined } @{ $final{$n} } ] if grep { defined } @{ $final{$n} };
+            delete $rv->{macs} unless grep { defined } @{ $final{$n} };
+        }
+        for my $n (keys %vmd) {
+            next unless ref $r->{vms}{$n} eq 'HASH';
+            if ($vmd{$n}{provides_network}) { $r->{vms}{$n}{provides_network} = JSON::PP::true } else { delete $r->{vms}{$n}{provides_network} }
+        }
+        $r->{class} = $def->{class};
+        delete $r->{nets_pending};
+    });
+    $out->{written} = 1;
+    $out->{notes} = [ @{ $out->{notes} // [] }, @notes ];
+    $wl->_event('notice', $name, 'done', "define --replace $name ok: " . join(', ', map { "$_->{field} ($_->{class})" } @$changes) . " by $wl->{by}");
+    return $res;
+}
+
+sub _show ($v) { return defined $v ? $J->encode($v) : 'none' }
+
+# render($edit): the classification and the plan, as text.
+sub render ($e, %o) {
+    my $t = '';
+    for my $c (@{ $e->{changes} }) {
+        $t .= sprintf("  %-10s %s: %s -> %s\n", $c->{class}, $c->{field}, _show($c->{was}), _show($c->{now}));
+        $t .= "             $c->{why}\n" if defined $c->{why};
+        $t .= "             instead: $c->{instead}\n" if defined $c->{instead};
+    }
+    $t .= "  nothing differs from the stored definition\n" unless @{ $e->{changes} };
+    $t .= sprintf("  %d. on %s: %s %s  (%s)\n", $_->{n}, $_->{host}, $_->{script}, join(' ', @{ $_->{args} }), $_->{what}) for @{ $e->{plan} };
+    $t .= "  registry: the stored definition, the record (the cards' MACs and recorded vm-define), the DHCP reservations and DNS names follow\n" if grep { $_->{field} =~ /nets\z/ } @{ $e->{changes} };
+    $t .= "  no disk is touched: no zvol, export, mirror, image or wipe call is made\n" if $e->{no_disk};
+    return $t;
+}
+
+1;

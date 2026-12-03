@@ -380,12 +380,19 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     like($err, qr/^hps-tenant: create own: the workload exists already$/, 'one line');
     ($rc, $out, $err) = tenant('acme', 'list');
     like($out, qr/^own\s/m, 'it is listed');
-    # replace while it exists: refused, the definition untouched
-    ($rc, $out, $err) = tdefine('acme', 'own', TenantFixture::tdef('own', mem => 512), '--replace');
-    is($rc, 3, 'replace of a created workload: refused');
-    like($err, qr/destroy it before replacing its definition/, 'tells it to destroy first');
-    unlike($err, qr/\/srv/, 'with no path');
+    # replace while it exists: the edit (docs/WORKLOADS.md "Editing the definition of a machine that exists")
+    ($rc, $out, $err) = tdefine('acme', 'own', TenantFixture::tdef('own', mem => 512, disk => '20G'), '--replace');
+    is($rc, 3, 'replace of a created workload with a disk made larger: refused, with the field');
+    like($err, qr/is not changed: .*REFUSED .*disk root size/, 'it names the field');
+    unlike($err, qr/\/srv|instead: hps-workload/, 'with no path and no operator verb');
     is(def_of('own')->{vms}[0]{memory_mib}, 1024, 'the definition is untouched');
+    ($rc, $out, $err) = tdefine('acme', 'own', TenantFixture::tdef('own', mem => 512), '--replace');
+    is($rc, 0, 'replace of a created workload with a changed memory: done');
+    like($out, qr/NEXT START\s+vm own-vm memory_mib: 1024 -> 512/, 'it says the change is applied at the next start');
+    is(def_of('own')->{vms}[0]{memory_mib}, 512, 'the definition has it');
+    TenantFixture::tdef('own');
+    ($rc, $out, $err) = tdefine('acme', 'own', TenantFixture::tdef('own', mem => 1024), '--replace');
+    is($rc, 0, 'and back');
 
     # destroy
     reset_calls();
@@ -548,11 +555,11 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     ($rc, $out, $err) = tdefine('repl', 'rp2', TenantFixture::tdef('rp2'));
     is($rc, 0, 'a second workload, single copy') or diag $err;
     $wl->run('create', 'rp2');
-    my $before = TenantFixture::slurp($wl->definition_path('rp2'));
+    # (the stored definition before the edit is what create built)
     TenantFixture::alloc($f, 'repl', mem_mib => 8192, vcpus => 8, disk_gib => 100, workloads => 5, nets => ['mgmt'], host => 'sch-001', disk_hosts => ['sch-001', 'sch-002']);
     ($rc, $out, $err) = tdefine('repl', 'rp2', TenantFixture::tdef('rp2'), '--replace');
-    is($rc, 3, '--replace of a created workload after the placement changed: refused (destroy it first)');
-    is(TenantFixture::slurp($wl->definition_path('rp2')), $before, 'its definition is untouched: it still matches what create built');
+    is($rc, 0, '--replace of a created workload after the placement changed: accepted, and differs in nothing');
+    is_deeply([ map { $_->{host} } @{ def_of('rp2')->{vms}[0]{disks}[0]{legs} } ], [ 'sch-001' ], 'its disks keep the legs it was created with: an edit never moves a disk');
     ($rc, $out, $err) = tenant('repl', 'destroy', 'rp2', '--forget');
     is($rc, 0, 'destroy --forget frees the name') or diag $err;
     ($rc, $out, $err) = tdefine('repl', 'rp2', TenantFixture::tdef('rp2'));

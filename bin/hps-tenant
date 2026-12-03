@@ -75,7 +75,7 @@ Usage:
   hps-tenant <tenant> destroy <workload> [--forget] [--json]
   hps-tenant <tenant> drop-disk <workload> <machine> <disk> [--json]
   hps-tenant <tenant> show-definition <workload>
-  hps-tenant <tenant> define <workload> [--replace] [--dry-run] [--json]   (the JSON definition on stdin)
+  hps-tenant <tenant> define <workload> [--replace] [--dry-run] [--json]   (the JSON definition on stdin; --replace of a machine that exists is an edit: each change is LIVE, NEXT START, STORED or REFUSED, no disk is touched)
   hps-tenant <tenant> segment create <name> [--json]
   hps-tenant <tenant> segment remove <name> [--json]
   hps-tenant <tenant> segment list [--json]
@@ -576,6 +576,35 @@ sub verb_labels {
     return 0;
 }
 
+# keep_placement($wl, $name, $text): the prepared definition of a machine that exists, with the compute host and the legs of the
+# stored one: a tenant sets neither, and an edit never moves a machine or its disks (the allocation may have changed since).
+sub keep_placement {
+    my ($wl, $name, $text) = @_;
+    my $new = JSON::PP->new->utf8->decode($text);
+    my $old = JSON::PP->new->utf8->decode($wl->show_definition($name));
+    my %ov = map { $_->{name} => $_ } grep { ref $_ eq 'HASH' } @{ $old->{vms} // [] };
+    for my $v (@{ $new->{vms} }) {
+        my $o = $ov{ $v->{name} } or next;
+        $v->{compute_host} = $o->{compute_host} if defined $o->{compute_host};
+        my %od = map { $_->{name} => $_ } grep { ref $_ eq 'HASH' } @{ $o->{disks} // [] };
+        for my $d (@{ $v->{disks} }) { $d->{legs} = $od{ $d->{name} }{legs} if $od{ $d->{name} } && ref $od{ $d->{name} }{legs} eq 'ARRAY' && !exists $d->{memory} }
+    }
+    return JSON::PP->new->utf8->canonical->pretty->encode($new);
+}
+
+# edit_text($edit): the classification of an edit of a machine that exists, as a tenant reads it (no host, no operator's verb).
+sub edit_text {
+    my ($e) = @_;
+    return '' unless ref $e eq 'HASH';
+    my $j = JSON::PP->new->canonical->allow_nonref;
+    my $t = '';
+    for my $c (@{ $e->{changes} }) {
+        $t .= sprintf("  %-10s %s: %s -> %s%s\n", $c->{class}, $c->{field}, defined $c->{was} ? $j->encode($c->{was}) : 'none', defined $c->{now} ? $j->encode($c->{now}) : 'none', defined $c->{why} ? " ($c->{why})" : '');
+    }
+    $t .= "  no disk is touched\n" if $e->{no_disk} && @{ $e->{changes} };
+    return $t;
+}
+
 sub verb_define {
     my ($wl, $tenant, $name, $o) = @_;
     my $own = owned($wl, $tenant, $name);
@@ -608,9 +637,12 @@ sub verb_define {
     {
         local $@;
         $r = eval {
+            # An edit of a machine that exists holds the workload's lock first (lock order: that, then the define lock).
+            my $wlock = $o->{replace} && !$o->{'dry-run'} && $wl->record($name) ? $wl->_workload_lock($name) : undef;
             # The define lock is held from the choice of host (prepare) to the write (define): two defines cannot both take the last room.
             my $lock = $wl->_define_lock;
             my $def = HPS::Workload::Tenant::prepare($wl, $tenant, $name, $text, owned => sub { owned($wl, $tenant, $_[0]) });
+            $def = keep_placement($wl, $name, $def) if $o->{replace} && $wl->record($name);
             my $summary = HPS::Capacity::summarise($name, JSON::PP->new->utf8->decode($def));
             HPS::Workload::Tenant::names_free($wl, $name, $summary->{vm_names});
             $wl->define($name, $def, replace => $o->{replace}, dry_run => $o->{'dry-run'}, as_tenant => $tenant, lock => $lock);
@@ -629,7 +661,13 @@ sub verb_define {
             print STDERR 'hps-tenant: define ' . safe($name) . ": failed; the HPS operator has the detail\n";
             return $EXIT{failed};
         }
-        print STDERR 'hps-tenant: define ' . safe($name) . ': ' . tidy($msg) . "\n";
+        if ($msg =~ /^workload '[^']*' is not changed:/) {    # an edit with a refused field: the reasons in one line, without the operator's verbs
+            $msg =~ s/^\s*instead: hps-workload[^\n]*\n//mg;
+            $msg =~ s/\n\s*/ | /g;
+            $msg = substr($msg, 0, 900) =~ s/[^\x20-\x7e]/?/gr;
+        }
+        else { $msg = tidy($msg) }
+        print STDERR 'hps-tenant: define ' . safe($name) . ': ' . $msg . "\n";
         return $kind eq 'usage' ? $EXIT{usage} : $EXIT{refused};
     }
     quiet_logger('notice', ($o->{'dry-run'} ? 'dry run of ' : '') . "define $name by tenant $tenant") ;
@@ -638,8 +676,8 @@ sub verb_define {
         emit_json({ workload => $name, tenant => $tenant, verb => 'define', ok => JSON::PP::true, dry_run => ($r->{dry_run} ? JSON::PP::true : JSON::PP::false),
             replaced => ($r->{replaced} ? JSON::PP::true : JSON::PP::false), vms => $r->{vms}, notes => \@notes });
     }
-    elsif ($r->{dry_run}) { print "Dry run: define $name; the definition is valid (VMs: " . join(', ', @{ $r->{vms} }) . "); nothing is changed.\n" }
-    else { print "define ok: workload $name " . ($r->{replaced} ? 'replaced' : 'defined') . ' (VMs: ' . join(', ', @{ $r->{vms} }) . ")\n" }
+    elsif ($r->{dry_run}) { print "Dry run: define $name; the definition is valid (VMs: " . join(', ', @{ $r->{vms} }) . "); nothing is changed.\n", edit_text($r->{edit}) }
+    else { print "define ok: workload $name " . ($r->{replaced} ? 'replaced' : 'defined') . ' (VMs: ' . join(', ', @{ $r->{vms} }) . ")\n", edit_text($r->{edit}) }
     print map {"  note: $_\n"} @notes unless $o->{json};
     return 0;
 }

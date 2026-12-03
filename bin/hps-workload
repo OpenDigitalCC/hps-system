@@ -13,6 +13,7 @@ use HPS::Capacity;
 use HPS::Workload::Drain;
 use HPS::Workload::Move;
 use HPS::Workload::Migrate;
+use HPS::Workload::Edit;
 use HPS::Workload::Autostart;
 use HPS::Workload::BootServer;
 use HPS::BootReady;
@@ -57,7 +58,7 @@ Usage:
   hps-workload drop-disk <name> <vm> <disk> [--dry-run] [--json]   (remove a kept disk of a machine that does not exist: its volumes, exports and mirror legs)
   hps-workload console <name> [--vm <vm>] [--lines N] [--dry-run] [--json]
   hps-workload report  <name> [--vm <vm>] [--no-probe] [--since <N>m|h|d] [--json]   (a VM that will not start: storage, why, last errors; read-only)
-  hps-workload define  <name> [--replace] [--dry-run] [--json]   (the JSON definition on stdin)
+  hps-workload define  <name> [--replace] [--dry-run] [--json]   (the JSON definition on stdin; --replace of a machine that exists is an edit: each change is LIVE, NEXT START, STORED or REFUSED, no disk is touched)
   hps-workload show-definition <name>
   hps-workload list   [--project <P>] [--tenant <T>] [--json]
   hps-workload list --kept [--tenant <T>] [--json]   (the disks kept beyond their machines, with whether the machine exists)
@@ -411,10 +412,12 @@ sub definition_verb {
         elsif ($r->{dry_run}) {
             print "Dry run: define $name; the definition is valid (VMs: " . join(', ', @{ $r->{vms} })
                 . "); $r->{path} would be " . ($r->{replaced} ? 'replaced' : 'written') . "; nothing is changed.\n";
+            print HPS::Workload::Edit::render($r->{edit}) if $r->{edit};
         }
         else {
             print 'define ok: workload ' . $name . ' ' . ($r->{replaced} ? 'replaced' : 'defined')
                 . " in $r->{path} (VMs: " . join(', ', @{ $r->{vms} }) . ")\n";
+            print HPS::Workload::Edit::render($r->{edit}) if $r->{edit};
         }
         print render_derived($r), map {"  note: $_\n"} @{ $r->{notes} // [] } unless $o{json};
         return 0;
