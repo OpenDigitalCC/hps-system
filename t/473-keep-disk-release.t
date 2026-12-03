@@ -121,6 +121,43 @@ sub release {
     like(MoveFixture::msg($e), qr/is gone \(a leg is missing\)/, 'an export that is gone: refused, a leg is missing');
 }
 
+#--- the re-point stops between its two steps (the unexport worked, the export did not): create continues it, plain or --resume
+for my $mode ('plain create', 'create --resume') {
+    my ($f, $wl, $sim) = setup_kept();
+    release($f, $wl, host => 'cb');
+    my $m1 = MoveFixture::mac($f, 'sch-001');
+    my $tripped = 0;
+    $sim->{hook} = sub { my ($s, %c) = @_; $s->fail_once($c{mac}, 'iscsi-export', 1) if $c{script} eq q(iscsi-export) && $c{args}[0] eq $DS && !$tripped++ };
+    my $e = KeepFixture::err_of(sub { $wl->run('create', 'web') });
+    ok($e, "$mode: the first create fails at the export of the kept disk");
+    is(MoveFixture::rec_of($f, 'web')->{state}, 'creating', "$mode: and is left creating");
+    is(scalar(grep { $_->{zvol} eq $DS } @{ MoveFixture::exports_of($f, 'sch-001') }), 0, "$mode: the export on sch-001 is gone (the unexport worked)");
+    my $before = MoveFixture::rec_of($f, 'web');
+    ok((grep { $_ eq 'reunexport:iqn.2026-11.hps.lab:sch-001:web-web-vm-data' } @{ $before->{done} }), "$mode: the record has the unexport done");
+    $sim->{hook} = undef;
+    $sim->reset;
+    my @res = $mode eq 'create --resume' ? (resume => 1) : ();
+    my $dry = $wl->run('create', 'web', dry_run => 1, @res);
+    ok($dry->{dry_run}, "$mode: the dry run of the continuation works, the export is not judged missing");
+    my $r = KeepFixture::err_of(sub { $wl->run('create', 'web', @res) });
+    ok(!$r, "$mode: the continuation works") or diag MoveFixture::msg($r);
+    my $init = MoveFixture::init_of($f, 'cb');
+    for my $h ('sch-001', 'sch-002') {
+        is_deeply([ map { $_->{initiator} } grep { $_->{zvol} eq $DS } @{ MoveFixture::exports_of($f, $h) } ], [$init], "$mode: $h exports the kept zvol to the initiator of cb");
+    }
+    my @c = map { $_->{script} } $sim->calls;
+    is(scalar(grep { $_ eq 'storage-zvol-create' } @c), 0, "$mode: no zvol is made again (the root's were made by the first run)");
+    is(MoveFixture::rec_of($f, 'web')->{state}, 'created', "$mode: the machine is created");
+}
+#--- a missing export that no create of ours removed is still a missing leg
+{
+    my ($f, $wl, $sim) = setup_kept();
+    release($f, $wl, host => 'cb');
+    $f->{reg}->host_set(MoveFixture::mac($f, 'sch-001'), 'storage_exports', []);
+    my $e = KeepFixture::err_of(sub { $wl->run('create', 'web') });
+    like(MoveFixture::msg($e), qr/is gone \(a leg is missing\)/, 'still refused when no earlier create removed it');
+}
+
 #--- an export HPS did not make for this disk is not re-pointed, and the refusal does not name move
 {
     my ($f, $wl, $sim) = setup_kept();

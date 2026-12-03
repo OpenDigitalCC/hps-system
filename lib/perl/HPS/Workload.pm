@@ -1653,7 +1653,7 @@ sub _steps_create ($self, $def, %a) {
             }
             next if $rdone{ $d->{mirrored} ? "mirror:$d->{mirror}" : "zvol:$d->{dataset}" };
             my (@probe, @reex);
-            eval { my ($p, $r) = $self->_kept_attach_check($def, $vm, $in, $d, $e); @probe = @$p; @reex = @$r; 1 } or do {
+            eval { my ($p, $r) = $self->_kept_attach_check($def, $vm, $in, $d, $e, \%rdone); @probe = @$p; @reex = @$r; 1 } or do {
                 my $err = $@;
                 _fail('refused', "workload '$name': create refused: kept disk '$d->{name}' of VM '$vm->{name}' does not match the definition: "
                     . (ref $err ? $err->message : $err =~ s/\s+\z//r) . ". Nothing was changed. Put the definition back as it was, or remove the kept volumes with hps-workload drop-disk $name $vm->{name} $d->{name}");
@@ -1780,7 +1780,7 @@ sub _steps_create ($self, $def, %a) {
 # _kept_attach_check($def, $vm, $in, $d, $e): dies (refused, the reasons joined) when what is kept for the disk $d ($in's disk, $e the kept
 # entry) does not match the definition: the workload, the tenant, the size, the legs, an export that is gone, taken by another zvol or
 # given to another compute host. Returns the zvols the nodes are asked about: [{mac, pool, vm, disk, dataset, size}].
-sub _kept_attach_check ($self, $def, $vm, $in, $d, $e) {
+sub _kept_attach_check ($self, $def, $vm, $in, $d, $e, $rdone = {}) {
     my $reg = $self->{registry};
     my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
     my @why = $self->_kept_diffs($def, $vd, $e);
@@ -1797,7 +1797,17 @@ sub _kept_attach_check ($self, $def, $vm, $in, $d, $e) {
             my @ex = eval { $st->exports };
             if ($@) { push @why, "the exports of $l->{host} cannot be read"; next }
             my ($x) = grep { $_->{iqn} eq $l->{iqn} } @ex;
-            if (!$x) { push @why, "the export of $l->{iqn} on $l->{host} is gone (a leg is missing)"; next }
+            if (!$x) {
+                # A create that removed the export for the new initiator (reunexport done) and stopped before making it (reexport not done) is
+                # continued: the export is planned again from what was kept, to the new initiator. Any other missing export is a leg that is gone.
+                my $init0 = $reg->initiator_iqn($in->{mac});
+                if ($l->{managed} && defined $init0 && $rdone->{"reunexport:$l->{iqn}"} && !$rdone->{"reexport:$l->{iqn}"}) {
+                    push @reex, { host => $l->{host}, iqn => $l->{iqn}, dataset => $l->{dataset}, portal => $l->{portal}, from => '(removed by the create that stopped)', to => $init0 };
+                    push @probe, { mac => $st->mac, pool => (split m{/}, $l->{dataset})[0], vm => $vm->{name}, disk => $d->{name}, dataset => $l->{dataset}, size => $size };
+                }
+                else { push @why, "the export of $l->{iqn} on $l->{host} is gone (a leg is missing)" }
+                next;
+            }
             push @why, "$l->{iqn} on $l->{host} exports $x->{zvol} now, not $l->{dataset} (a leg is missing)" if $x->{zvol} ne $l->{dataset};
             my $init = $reg->initiator_iqn($in->{mac});
             if (defined $init && $x->{initiator} ne $init) {
