@@ -1428,9 +1428,10 @@ sub _seed_step ($self, $def, $vm, $in, $own = undef, $ntp = undef) {
 sub _steps_create ($self, $def, %a) {
     my $name = $def->{name};
     my $rec = $self->record($name);
-    _fail('refused', "workload '$name' already exists (state $rec->{state})"
-        . ($rec->{state} eq 'creating' ? '; --resume continues the unfinished create' : ''))
-        if $rec && !$a{resume};
+    # A create that stopped part way (state creating) is simply continued by create: a plain retry and
+    # --resume are the same; steps already done are skipped (the record's done list).
+    _fail('refused', "workload '$name' already exists (state $rec->{state})")
+        if $rec && $rec->{state} ne 'creating' && !$a{resume};
     _fail('refused', "workload '$name' is already created (state $rec->{state}); nothing to resume")
         if $rec && $rec->{state} ne 'creating';
     my $layout = $self->layout;
@@ -1924,7 +1925,7 @@ sub _record_macs ($self, $name, $vm, $r) {
 
 sub _need_record ($self, $name, $op) {
     my $rec = $self->record($name) // _fail('notfound', "workload '$name' has not been created (no registry record)");
-    _fail('refused', "workload '$name' is not fully created (state $rec->{state}); finish it with create --resume, or remove it with destroy")
+    _fail('refused', "workload '$name' is not fully created (state $rec->{state}); finish it with create --resume, or remove it with destroy" . _create_failed_text($rec))
         if $rec->{state} eq 'creating' && $op ne 'status' && $op ne 'destroy' && $op ne 'console';
     _fail('refused', "workload '$name' is partly destroyed (iSCSI legs pending: "
         . join(', ', map {"$_->{iqn} on $_->{host}"} @{ $rec->{destroy_pending} }) . '); finish it with destroy')
@@ -2156,14 +2157,21 @@ sub run ($self, $op, $name, %a) {
     my %done;
     if ($op eq 'create') {
         my $rec = $self->record($name);
-        if ($rec) { %done = map { $_ => 1 } @{ $rec->{done} // [] } }
+        if ($rec) {
+            %done = map { $_ => 1 } @{ $rec->{done} // [] };
+            $self->_rec_update($name, sub ($r) { delete $r->{create_failed} }) if $rec->{create_failed};
+        }
         else { $self->_rec_set($name, $self->_new_record($def)) }
         $self->{registry}->cluster_unset($self->_cluster, _destroyed_key($name));
     }
     my (@results, $n, @pending, %legfail);
     $n = 0;
+    # A create that dies on a step leaves its record saying which one (create_failed), then dies as before.
+    my $cur;
+    my $looped = eval {
     for my $st (@steps) {
         $n++;
+        $cur = $st;
         if ($st->{leg}) {
             # An iSCSI leg of destroy: a failure (its storage host down) is recorded as pending,
             # not fatal; the zvol step of a leg whose export step failed is not tried.
@@ -2260,6 +2268,13 @@ sub run ($self, $op, $name, %a) {
             $self->_rec_update($name, sub ($rec) { push @{ $rec->{done} }, $st->{key}; delete $rec->{attempting} });
         }
     }
+    1;
+    };
+    if (!$looped) {
+        my $e = $@;
+        $self->_note_create_failure($name, $n, scalar(@steps), $cur, $e) if $op eq 'create' && $cur;
+        die $e;
+    }
     my $out = { op => $op, name => $name, ok => (@pending ? 0 : 1), steps => \@results,
         ($op eq 'destroy' || $op eq 'grow-disk' || $op eq 'create' || $op eq 'resume-paused' ? (notes => $self->{notes} // []) : ()) };
     $out->{pending} = \@pending if @pending;
@@ -2274,6 +2289,30 @@ sub _export_zvol ($self, $host, $iqn) {
     my $st = eval { $self->_st($host) } or return;
     my ($z) = map { $_->{zvol} } grep { $_->{iqn} eq $iqn } (eval { $st->exports });
     return $z;
+}
+
+# _note_create_failure($name, $n, $total, $step, $err): the record of a create that stopped says where
+# (create_failed: step n of total, the node script, the step's key, the error line, the time). State stays
+# creating (what start refuses and create continues); a retry of create, or --resume, clears it at its start.
+sub _note_create_failure ($self, $name, $n, $total, $st, $err) {
+    my $msg = ref $err && eval { $err->can('message') } ? $err->message : "$err";
+    $msg =~ s/\s+\z//;
+    $msg = substr($msg =~ s/[\r\n\t]+/ /gr, 0, 400);
+    eval {
+        $self->_rec_update($name, sub ($rec) {
+            $rec->{create_failed} = { step => $n + 0, of => $total + 0, script => $st->{script}, (defined $st->{key} ? (key => $st->{key}) : ()),
+                error => $msg, at => $self->_stamp };
+        });
+        1;
+    } or $self->_log('warning', "create $name: could not record the failed step: $@");
+    return;
+}
+
+# The text that says where an unfinished create stopped, or '' (for refusals and status).
+sub _create_failed_text ($rec) {
+    my $f = $rec->{create_failed};
+    return '' unless ref $f eq 'HASH';
+    return "; the create stopped at step $f->{step}/$f->{of} ($f->{script}) at " . ($f->{at} // '?') . ": " . ($f->{error} // '');
 }
 
 sub _new_record ($self, $def) {
@@ -2318,6 +2357,7 @@ sub _post ($self, $op, $def, $out, %a) {
             $r->{state} = 'created';
             delete $r->{done};
             delete $r->{attempting};
+            delete $r->{create_failed};
         });
         # A re-created VM has new MACs: a reservation made for the workload earlier
         # (IPS-42 row 5) moves to them, so the address stays. A problem is a note.
@@ -2539,6 +2579,7 @@ sub _post_status ($self, $def, $out) {
         $v->{utilisation_reason} = $why if defined $why;
     }
     $out->{state} = $rec->{state};
+    $out->{create_failed} = $rec->{create_failed} if ref $rec->{create_failed} eq 'HASH';
     $out->{class} = class_of($rec);
     $out->{tenant} = tenant_of($rec);
     $out->{vms} =[ map { $vms{ $_->{name} } }

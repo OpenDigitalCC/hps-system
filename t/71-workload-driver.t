@@ -327,10 +327,10 @@ my $f = StorageFixture::setup_workload();
     is_deeply($rec->{done}, [ "zvol:$APP", "image:$MAC:debian-13-generic-amd64", 'mirror:t0-app-root', 'write:t0-app', "nets:$MAC:mgmt", 'define:t0-app', "zvol:$DB" ],
         'progress recorded step by step') or diag explain $rec->{done};
 
-    $e = err_of(sub { $wl->run('create', 't0') });
-    like($e->message, qr/already exists \(state creating\); --resume continues/, 'create without --resume refuses and names --resume');
+    is($rec->{create_failed}{script}, 'mirror-create', 'the record names the failed step');
     $e = err_of(sub { $wl->run('start', 't0') });
     like($e->message, qr/not fully created \(state creating\)/, 'start on an unfinished create is refused');
+    like($e->message, qr/create stopped at step \d+\/\d+ \(mirror-create\)/, 'and the refusal names the step');
 
     my $plan = $wl->plan('create', 't0', resume => 1);
     is(scalar @$plan, 10, 'the plan no longer lists the bridge step for the network already attached');

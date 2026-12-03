@@ -94,8 +94,8 @@ restart is stop and then start of the whole workload, each as the verb alone is 
 exit codes, the boot gate of start); --force is stop's. It stops at the first half that does not end 0, says
 which half it was and exits with that half's code. It takes no --vm and no --json.
 <name> is the workload: workloads/<name>.json under the cluster's config directory.
-create refuses a workload that already exists unless --resume (continue an
-unfinished create). destroy removes the instance (VMs, zvols, mirrors, record) and
+create refuses a workload that is already created; a workload whose create stopped part way (state
+creating, status names the failed step) is continued by create or create --resume alike. destroy removes the instance (VMs, zvols, mirrors, record) and
 keeps workloads/<name>.json, so a later create works; destroy --forget also removes
 the definition and forgets the registry host record of each of its VMs whose key is one of the
 VM's own MACs (the host a network-booted VM onboards as), as hps-onboard forget does; one line
@@ -274,6 +274,11 @@ sub render_run {
 sub render_status {
     my ($r) = @_;
     my $out = "Workload $r->{name}: $r->{state} (class " . ($r->{class} // 'unreadable') . (defined $r->{tenant} ? ", tenant $r->{tenant}" : '') . ")\n";
+    if (ref $r->{create_failed} eq 'HASH') {
+        my $f = $r->{create_failed};
+        $out .= "  the create stopped at step $f->{step}/$f->{of} ($f->{script}) at " . ($f->{at} // '?') . ": " . ($f->{error} // '') . "\n"
+            . "  run create $r->{name} again to finish it, or destroy $r->{name}\n";
+    }
     for my $v (@{ $r->{vms} }) {
         $out .= sprintf("  %-20s host %-14s recorded %-9s node %s%s\n", $v->{vm}, $v->{host} // '-',
             $v->{recorded_state} // '-', $v->{state} . (defined $v->{pause_reason} ? " ($v->{pause_reason})" : ''),

@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A create that stops says where, and a plain retry finishes it (2026-12-03)
+
+- **Fixed** `hps-workload create` that failed part way (nested cluster `nt1`, 2 December: `vm-define` refused for a missing bridge) left the
+  record `creating` with no sign of the step, and `create` without `--resume` refused the retry, so the lab build script grew a "resume of
+  creating" step. The record now carries `create_failed` (step n of m, the node script, the step key, the error line, the time), shown by
+  `hps-workload status` and in the refusal of `start`; the state stays `creating`. `create` on a `creating` workload continues it exactly as
+  `create --resume` does; steps already done are skipped. A created workload is refused as before.
+
 ## Power-off waits for the machines the host carries (2026-12-02)
 
 - **Fixed** `hps-node power-off base-001` forced the power off through the BMC 120 s after asking the host to halt. The host is a base
