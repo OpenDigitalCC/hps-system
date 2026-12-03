@@ -134,6 +134,9 @@ like($w->{summary}, qr/\ABMC WARNING - temperature 02-CPU 1 40 C at or over warn
 is($w->{code}, 1, 'exit code 1');
 is(with(sub { $_[0]{temperatures}[0]{celsius} = 42 })->{state}, 'CRITICAL', 'a temperature at its upper critical threshold: CRITICAL');
 is(with(sub { $_[0]{temperatures}[0]{celsius} = 41.9 })->{state}, 'OK', 'just below it: OK');
+my $zero = with(sub { $_[0]{temperatures}[1]{upper_critical} = 0; $_[0]{temperatures}[1]{upper_warning} = 0 });
+is($zero->{state}, 'OK', 'a threshold of 0 is no threshold (an iLO gives 0 for a sensor without one): OK');
+like($zero->{perf}, qr/ 02-cpu_1_temp_c=40;; /, 'and it is left out of the perfdata');
 is(with(sub { $_[0]{fans}[1]{health} = 'warning' })->{state}, 'WARNING', 'a fan the BMC calls warning: WARNING');
 is(with(sub { $_[0]{fans}[1]{health} = 'critical' })->{code}, 2, 'a fan the BMC calls critical: exit code 2');
 is(with(sub { $_[0]{power}{supplies}[1]{health} = 'critical' })->{state}, 'CRITICAL', 'a power supply the BMC calls critical: CRITICAL');

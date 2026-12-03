@@ -81,6 +81,9 @@ sub result ($s) {
     my ($temp_max, $temp_max_name);
     for my $t (@temps) {
         my ($w, $c) = @$t{qw(upper_warning upper_critical)};
+        # An iLO gives 0 for a threshold a sensor does not have (the power supply sensors
+        # of a DL360 Gen9): 0 is no threshold, never one that every reading is over.
+        for ($w, $c) { undef $_ if defined $_ && $_ <= 0 }
         push @perf, $label->($t->{name}, 'temp_c') . '=' . _num($t->{celsius}) . ';' . (defined $w ? _num($w) : '') . ';' . (defined $c ? _num($c) : '');
         if (!defined $temp_max || $t->{celsius} > $temp_max) { ($temp_max, $temp_max_name) = ($t->{celsius}, $t->{name}) }
         if (defined $c && $t->{celsius} >= $c) { $bad->('CRITICAL', "temperature $t->{name} $t->{celsius} C at or over critical $c") }
