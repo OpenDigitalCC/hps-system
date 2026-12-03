@@ -39,7 +39,7 @@ bold: 1
 Audit | ctrl-exec-api, ctrl-exec-agent, ctrl-exec-executor and ctrl-exec-dispatcher lines (ACTION=, REQID=, RTT=); hps-auth-hook OPERATOR, ALLOW and DENY lines; ips-admin run and end lines | audit.log only
 Metric | hps-monitor host=, check= and tick lines | metrics.log, and the day file ips/hps/<date>.log
 Event | a marker line (HPS-EVENT or HPS-ALERT) of an IPS program, and the derived lines below | events.log, and the day file of its program
-Debug and the rest | hps_log function chatter, dnsmasq, lighttpd access lines, OpenSVC, kernel and systemd lines, console captures, node syslog | the day files ips/<date>.log, ips/<program>/<date>.log and <ip>/<date>.log
+Debug and the rest | hps_log function chatter, dnsmasq, lighttpd access lines, kernel and systemd lines, console captures, node syslog | the day files ips/<date>.log, ips/<program>/<date>.log and <ip>/<date>.log
 A tenant's forwarded line | a line from an address named in the cluster key syslog_tenant_forwarders | tenant/<tenant>/<host>/<date>.log only
 ```
 
@@ -69,7 +69,7 @@ chronyd | $HPS_LOG/ips/chronyd/<date>.log
 supervisord program output | $HPS_LOG/ips/supervisord/<date>.log
 hps_log (CGI and API scripts, tools) | $HPS_LOG/ips/hps/<date>.log
 hps-jobs, hps-monitor, hps-issue-watch, hps-log-rotate, hps-ctrl-exec-maintain | $HPS_LOG/ips/<program>/<date>.log
-Anything else local (rsyslogd, OpenSVC, ...) | $HPS_LOG/ips/<date>.log
+Anything else local (rsyslogd, ...) | $HPS_LOG/ips/<date>.log
 A node's syslog | $HPS_LOG/<node ip>/<date>.log
 A tenant's forwarded syslog | $HPS_LOG/tenant/<tenant>/<host>/<date>.log
 supervisord's own log | $HPS_LOG/supervisord.log (a file; supervisord cannot log to syslog)
@@ -226,7 +226,7 @@ node-fault | hps-node: with FAULT | warning, node, error
 node | hps-node: | notice, node, done
 storage | hps-storage: with exit | notice, storage, done
 ips-check | hps-ips-check FAIL or summary | warning, service, failed
-error | a line at syslog severity err or worse of a program HPS runs (`hps*`, `ctrl-exec*`, OpenSVC `om`, dnsmasq, lighttpd, chronyd, supervisord, rsyslogd), except hps-monitor lines | warning, log, error
+error | a line at syslog severity err or worse of a program HPS runs (`hps*`, `ctrl-exec*`, dnsmasq, lighttpd, chronyd, supervisord, rsyslogd), except hps-monitor lines | warning, log, error
 error-other | a line at syslog severity err or worse of any other program, except hps-monitor lines | info, log, error
 ```
 
@@ -630,7 +630,7 @@ operator runs it through `hps-op` (`docs/OPERATOR.md`); the cluster browser's
   recorded (the audit boot's DHCP address). The directories are merged by time.
 
 `ips`
-: `ips/<date>.log` (rsyslogd, OpenSVC), `ips/hps/<date>.log` (`hps_log`) and
+: `ips/<date>.log` (rsyslogd), `ips/hps/<date>.log` (`hps_log`) and
   `ips/dnsmasq-dhcp/<date>.log` (the DHCP leases: `hps-log ips --grep DHCPACK` is
   how the browser finds an address). hps-monitor's per-check results are left
   out (a line per check per node every tick; `metrics.log` keeps them).

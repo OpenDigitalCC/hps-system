@@ -1,8 +1,9 @@
 # ADR 0001 — Split orchestration: ctrl-exec for remote setup, OpenSVC for durable services
 
-- Status: accepted
+- Status: accepted; the OpenSVC parts are superseded by ADR 0012 (2026-12-03). The ctrl-exec decision stands.
 - Date: 2026-07-08
 - Tags: orchestration, ctrl-exec, opensvc, architecture
+- Superseded in part by: ADR 0012 (OpenSVC leaves the design). `docs/OPENSVC.md`, named below, was removed with it.
 
 ## Context
 

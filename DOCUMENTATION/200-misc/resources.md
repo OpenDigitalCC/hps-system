@@ -40,12 +40,6 @@ These provide additional background, tooling, or dependencies that are either di
 
 **Summary:** Red Hat-based distributions’ automated installation system. Kickstart files are used in HPS to perform unattended OS deployments.
 
-### OpenSVC
-
-**Link:** https://www.opensvc.com
-
-**Summary:** Cluster resource manager and service orchestrator considered for integration with HPS for managing ZFS-backed iSCSI storage and service failover.
-
 ### Pandoc
 
 **Link:** https://pandoc.org

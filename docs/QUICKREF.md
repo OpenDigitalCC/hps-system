@@ -763,20 +763,6 @@ Out-of-band power and console. `<host>` as above.
 `hps-bmc list [--json]`
 : Lists BMC settings.
 
-## hps-osvc
-
-OpenSVC cluster membership of a node.
-
-`hps-osvc deliver <host> [--dry-run]`
-: Sends the cluster secret and CA to the node and restarts its daemon. Run it
-  for every node, and again on every node after a node is paired.
-
-`hps-osvc status <host>`
-: Shows the daemon's peers. Exit 0 healthy, 2 a peer stale, 1 not answering.
-
-`hps-osvc ca-forget`
-: Deletes the stored CA for a deliberate re-bootstrap.
-
 ## hps-cluster-config
 
 Cluster keys. The cluster defaults to the active one; `--cluster NAME` selects
@@ -889,7 +875,7 @@ Operator credentials, run on the IPS.
 
 Tools it runs: `hps-onboard`, `hps-cluster-config`, `hps-cluster-config-apply`,
 `hps-bmc`, `hps-bmc-credential`, `hps-node`, `hps-storage`, `hps-workload`,
-`hps-workload-define`, `hps-pins`, `hps-ips-check`, `hps-osvc`, `hps-monitor`,
+`hps-workload-define`, `hps-pins`, `hps-ips-check`, `hps-monitor`,
 `ips-syslog-forward`, `hps-repo`, `hps-log`, `hps-metrics`, `hps-issues`,
 `hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-segment`, `hps-tenant`
 (`<tenant> list|status|start|stop|restart|create|destroy|show-definition [<workload>]`, `<tenant> segment create|remove|list`, `<tenant> labels`),
@@ -944,9 +930,6 @@ Tool-specific codes:
 : 0 – nothing needs attention; 10 – attention; 11 – the events could not be read
   (no `events.log`, an empty one, an unreadable one, or no event line in the window).
 
-`hps-osvc status`
-: 2 – a peer is stale.
-
 `hps-ips-check`
 : 1 – any FAIL; WARNs do not fail.
 
@@ -999,7 +982,7 @@ Works at once on the IPS, with no node involved
   every `--dry-run`.
 
 Needs a booted, paired node
-: `hps-node`, `hps-storage`, `hps-osvc` and the `hps-workload` verbs that act
+: `hps-node`, `hps-storage` and the `hps-workload` verbs that act
   on VMs (create, start, stop, suspend, resume, resume-paused, drain, undrain, destroy,
   status, grow-disk, console) call node scripts through the IPS's dispatcher. `hps-node net-up`
   needs a NixOS host.
@@ -1031,5 +1014,5 @@ Needs a BMC driver
 - `docs/WORKLOADS.md` – the definition, limits, suspend and resume, workload
   classes, drain and undrain.
 - `docs/CLUSTER-CONFIG.md`, `docs/STORAGE-FAULTS.md`, `docs/ISSUES.md`,
-  `docs/LOGGING.md`, `docs/MONITORING.md`, `docs/BMC.md`, `docs/OPENSVC.md`,
+  `docs/LOGGING.md`, `docs/MONITORING.md`, `docs/BMC.md`,
   `docs/IPS-CHECK.md`.

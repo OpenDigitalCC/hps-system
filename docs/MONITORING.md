@@ -15,7 +15,7 @@ beyond the log.
   `nix/modules/hps-monitor.nix` installs it, a directory of plugins
   (`check_disk`, `check_load`, `check_procs` from
   monitoring-plugins, `check_mem` from the plugin repository, and HPS's own
-  `check_zpool`, `check_fs`, `check_swap_use`, `check_osvc_hb` and usage checks
+  `check_zpool`, `check_fs`, `check_swap_use` and usage checks
   `check_cpu`, `check_net`, `check_diskio`, `check_zpool_io` and `check_vms`) and
   `/etc/nagios-checks/checks.conf`.
 - On the IPS: `bin/hps-monitor`, supervisor program `hps-monitor` running
@@ -48,7 +48,6 @@ The IPS sends the script name and `--all` and nothing else.
 | `mem` | `check_mem -w 10 -c 5` | every node |
 | `procs` | `check_procs -k -w 1000 -c 2000` (user-space processes; kernel threads left out) | every node |
 | `swap` | `check_swap_use -w 50 -c 80` (swap space and traffic, see below) | every node |
-| `osvc_hb` | `check_osvc_hb` (the OpenSVC heartbeat, see below) | nodes that run om3 (converged, container hosts) |
 | `guest_nics` | `check_guest_nics` (every NIC of a running guest is a port of its bridge; WARNING names the guest, the tap, the bridge and `hps-node net-replug <host>`; labels `<vm>_nic_off=0|1`, `guests`, `nics`, `off`) | hosts that run guests (a compute host, or a base; the node bundle's) |
 | `zpool` | `check_zpool` (pool health; DEGRADED is WARNING, FAULTED and worse CRITICAL; capacity as perfdata) | storage nodes |
 | `zpool_io` | `check_zpool_io` (pool I/O and capacity in bytes, see below) | storage nodes |
@@ -205,7 +204,7 @@ A guest recorded running that is in neither list is shut off or not defined; the
 healer resumes it once its disks are healthy (`docs/ISSUES.md`, "A paused
 guest"). A guest that is resumed leaves `paused` at the next run.
 
-### swap and osvc_hb
+### swap
 
 - `swap` (`check_swap_use`): `SwapTotal` and `SwapFree` of `/proc/meminfo`, and
   `pswpin` and `pswpout` of `/proc/vmstat` sampled twice one second apart.
@@ -218,17 +217,16 @@ guest"). A guest that is resumed leaves `paused` at the next run.
   `swap_out_Bps` (bytes per second: pages x the page size). Example: `SWAP OK -
   3.1% used (32.0 MiB of 1.0 GiB), in 0.0 KiB/s out 0.0 KiB/s`. A node may have
   swap (the lab DL360 has 4 GiB) or not.
-- `osvc_hb` (`check_osvc_hb`): `om daemon status --format json`, read as the
-  `osvc-status` node script reads it (`hps-osvc status`): a peer is beating when
-  any heartbeat stream sees it beating, stale otherwise. OK when every peer
-  beats (or there is none); WARNING when a peer is stale; CRITICAL when the
-  beating nodes (beating peers and this node) are fewer than a quorum of
-  (peers + 1) / 2 + 1; UNKNOWN when `om` is not installed or the daemon does not
-  answer (8 s). The peers are the nodes of the node list the IPS gave om3, which
-  holds only hosts that were delivered an om3 configuration (docs/OPENSVC.md), so
-  a paired host never delivered to is not a stale peer. Perfdata `peers`, `beating`, `stale`. Example: `OSVC_HB WARNING
-  - 3 of 4 peers beating; stale: tch-004`. The issue register opens `om3-hb`
-  issues from om3's own send error lines (docs/ISSUES.md).
+
+A node that stops answering is `UNREACHABLE` (see "Log lines" below); the issue register opens an
+`unreachable` issue at the second such line within 15 minutes and resolves it when the host answers
+again. This is how a lost node is detected, and it is the boot server's view: the monitor asks each
+node over ctrl-exec once per `monitor_interval_seconds`, and the line repeats while the host stays silent.
+A cut between two nodes that both still reach the boot server is not seen by it; the storage paths
+(`storage-path` issues from the iSCSI initiator's log lines) and the mirror legs (`mirror-leg`) report
+the cuts that matter to a guest. The OpenSVC heartbeat, which saw node-to-node reachability within
+15 seconds, left the design (`docs/adr/0012-opensvc-leaves-the-design.md`); an `osvc_hb` result from a
+node that still runs an older image is dropped.
 
 ## The BMC check
 
@@ -363,7 +361,7 @@ health badge's monitor row call it.
   and `stopped_at` (worst `STOPPED`) when a newer `STOPPED` line says it is a
   VM of a stopped workload. When the host's worst state is WARNING, CRITICAL or
   UNKNOWN, the text output's first line for the host names the checks in that state in
-  square brackets (`UNKNOWN [osvc_hb]`). Hosts with no
+  square brackets (`UNKNOWN [mem]`). Hosts with no
   line in the newest 15 minutes (or 3 intervals, when longer) are left out.
 - `series`: the host's utilisation per bucket of `--step` seconds (30 to 86400,
   default 300) over the last `--hours` (1 to 168, default 24), at most 10080

@@ -33,7 +33,7 @@
 - **Kickstart and preseed templates** – Structure, variables, and customisation.
 - **iPXE menus** – How menus are built and extended.
 - **Storage provisioning** – SCH node disk detection, reporting, and configuration.
-- **Integration points** – Hooks for OpenSVC, monitoring, and external systems.
+- **Integration points** – Hooks for monitoring and external systems.
 
 ## Troubleshooting
 

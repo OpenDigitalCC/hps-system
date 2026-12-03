@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-07-08
 - Tags: security, enrolment, ctrl-exec, trust-bootstrap
+- Amended 2026-12-03: the OpenSVC join path and the om3 hook named below are gone; OpenSVC left the design (ADR 0012).
 
 ## Context
 

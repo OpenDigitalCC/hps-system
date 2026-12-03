@@ -114,7 +114,6 @@ the executor.
 | `hps-issues-input` | `bin/hps-issues` | `resolve`, `note` or `open` with the text taken from the run's input (`input=raw`): `--by -`, `note <id> -`, `--summary -`; a whole sentence, any characters (docs/ISSUES.md) |
 | `hps-pins` | `bin/hps-pins` | - |
 | `hps-ips-check` | `bin/hps-ips-check` | - |
-| `hps-osvc` | `bin/hps-osvc` | - |
 | `hps-monitor` | `bin/hps-monitor run` | `run` |
 | `ips-syslog-forward` | `bin/hps-syslog-forward` | `<ipv4> <prefix>`, `off`, `show` |
 | `hps-repo` | `bin/hps-repo` | - (`seed` from the IPS's own cache only: a URL has a `/`; `--profiles a,b`) |
@@ -317,7 +316,7 @@ run's confidential input, for `hps-bmc-credential`, `hps-cluster-config-apply`
 printf '%s\n%s\n' "$user" "$password" | hps-op --cred FILE --input hps-bmc-credential tch-003
 hps-op --cred FILE --input hps-cluster-config-apply < s1.conf
 hps-op --cred FILE --input hps-workload-define w1 < w1.json
-printf '%s\n' 'om3 5/5 beating, checked by hand' | hps-op --cred FILE --input hps-issues-input resolve 20261112-001 --by -
+printf '%s\n' 'peer answering, checked by hand' | hps-op --cred FILE --input hps-issues-input resolve 20261112-001 --by -
 ```
 
 A credential file readable by group or others, a plain `http://` URL, or a

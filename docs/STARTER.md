@@ -37,8 +37,7 @@ cache. `nix-cache-info`, one `<hash>.narinfo` per store path and the
 `nar/<hash>.nar.xz` files they name, exactly as `cache.nixos.org` publishes
 them, so the upstream signatures stay valid (a node trusts the stock key). It
 holds the closure of the packages in `lib/starter/nixos.packages` (libvirt,
-QEMU, open-iscsi, mdadm, targetcli-fb, jq, smartmontools, tcpdump, xxd, and om3 as a
-local package, perl, the Perl modules and openssl the agent needs); ZFS is already in the starter. Which node gets which package is
+QEMU, open-iscsi, mdadm, targetcli-fb, jq, smartmontools, tcpdump, xxd, and perl, the Perl modules and openssl the agent needs); ZFS is already in the starter. Which node gets which package is
 `lib/starter/nixos.roles` (`docs/BUNDLE.md`). A node reads the repository with
 `--option substituters http://<ips>/packages/nixos/26.05`.
 
@@ -158,7 +157,7 @@ node installs `linux-lts` from the repository (signed) into RAM with `apk`, with
 of the repository the feasibility check measured, are not held or sent).
 
 **Local packages.** A line `NAME local` in the list names a package that Alpine does not have
-(`ctrl-exec-agent`, `om3`, `nagios-check`, `hps-nagios-plugins`). `hps-starter add-local alpine --from DIR
+(`ctrl-exec-agent`, `nagios-check`, `hps-nagios-plugins`). `hps-starter add-local alpine --from DIR
 FILE.apk...` copies built `.apk` files to `local/alpine/3.24/`; `sync` puts them in the repository's
 `local/` directory with an index it writes itself (`HPS::Apk`, plain Perl). They carry no Alpine
 signature and a node installs them knowing so (`--allow-untrusted`, from the local repository only).
@@ -277,7 +276,7 @@ A pinned image's own scripts are in the image: nothing about progress reports ch
 
 Works (shown on the nested cluster `s1`, 2026-11-27)
 : Boot, pairing (84 s after power-on), the boot bridge, the other-NICs step, packages, the agent, log
-  forwarding, the monitor, om3 delivery, and the autostart job, which leaves a guest recorded stopped alone.
+  forwarding, the monitor, and the autostart job, which leaves a guest recorded stopped alone.
 
 Also works (shown on `s1`, 27 November 2026)
 : `net-up` on a node with storage or transit networks: the VLAN addresses come from NetworkManager profiles

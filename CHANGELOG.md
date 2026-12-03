@@ -87,6 +87,24 @@ capabilities and removals are called out explicitly.
   limits and exit codes of the other verbs (4 for a tenant with no forwarder or no lines yet), open to the operator API like `dns`.
   Tests: `t/462-tenant-syslog.t`, `scripts/tests/test_p3_462_tenant_syslog_rsyslog.bats`, and the `tenant` case of `test_p3_206_hps_log_wiring.bats`.
 
+## OpenSVC leaves the design (2026-12-03)
+
+- **Removed** OpenSVC (om3) from HPS, by the owner's ruling of 3 December: it did membership and heartbeat only, and `hps-monitor`
+  with ctrl-exec cover what is needed (`docs/adr/0012-opensvc-leaves-the-design.md`, which supersedes the OpenSVC parts of ADR 0001;
+  `docs/OPENSVC.md` is gone). The node image and the node bundle carry no om3: the nix module, the package and flake input, the unit,
+  the ports 1215 and 10000, the `osvc-*` node scripts and their allowlist entries, and the `check_osvc_hb` plugin and its check. The
+  boot server no longer delivers anything at pairing: `bin/hps-osvc`, the `osvc-deliver` job and the `osvc_delivered_at` key, the node
+  list (`cmd=cluster_nodes`), the older `opensvc-functions.sh` and the supervisor calls, the operator-API entry, the `osvc_*` cluster
+  keys and their menu step, the `om3-hb` issue rules and healer check, the `om` row of the syslog files and the label in
+  `hps-metrics`.
+- **Added** the tolerance for what older nodes and an older boot server leave behind. An `osvc_hb` result from a node that has not
+  rebooted is dropped when the monitor reads the reply. An open `om3-hb` issue is resolved by the healer's next tick, once, with the
+  reason. A queued `osvc-deliver` job is refused as an unknown kind. A host record holding `osvc_delivered_at` pairs as any other, with
+  no deliver job. `t/462-opensvc-retired.t` and `scripts/tests/test_p3_199_net_up_hook.bats` pin them.
+- **Unchanged** a lost node is still reported: `hps-monitor` logs `UNREACHABLE` and `REACHABLE` and the issue register opens and
+  resolves the `unreachable` issue. What is no longer seen is a cut between two nodes that both reach the boot server, and the
+  15-second staleness of a peer (`docs/MONITORING.md`). Guests are untouched.
+
 ## A tenant is told how to stop a guest that will not shut down, and reads its console whole (2026-12-03)
 
 - **Fixed** `hps-tenant <tenant> stop <workload>` of a guest stuck in its firmware (nested cluster, 3 December) failed with "the HPS

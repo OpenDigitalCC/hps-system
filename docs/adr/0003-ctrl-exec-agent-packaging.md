@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-07-08
 - Tags: packaging, ctrl-exec, alpine, rocky, node-manager
+- Amended 2026-12-03: the OpenSVC apk and its build pipeline named below are gone; OpenSVC left the design (ADR 0012).
 
 ## Context
 

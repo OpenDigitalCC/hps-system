@@ -78,7 +78,7 @@ cache (a URL has a `/`).
 - **hps-repo status** (`repo-status`): the public key, the cache (paths,
   signed, unsigned, NAR bytes), every package HPS built itself (`PACKAGE
   <name> <version> <store path> signed=<yes|no>`: a path with no upstream
-  signature whose name is HPS's own, `om3*` with its Go modules, `ctrl-exec-agent-*`, `hps-nagios-plugins`,
+  signature whose name is HPS's own, `ctrl-exec-agent-*`, `hps-nagios-plugins`,
   `hps-netboot-*`, `hps-ipxe-*`, `hps-firmware-layer-*`; the NixOS-generated files are not listed), the pins, the last job and the `INPUT` lines of the last update.
   Last line `REPO state= key= paths= signed= unsigned= packages= pins=
   last=<mode>:<id>:<result> newer=<n>`.
@@ -88,30 +88,27 @@ cache (a URL has a `/`).
   `packages/repo/seed-<sha16>.txt`, and the node fetches that list straight
   from the IPS and checks its sha256 and every line. Another cache needs
   `--paths FILE` (its store paths). This is how a repository is filled on a
-  site with no egress, and how the lab repository got om3 (step 2 below).
+  site with no egress,.
 - **hps-repo update** (`repo-update`): fill the repository from upstream for
   a source tree, through the site's egress (`https_proxy` from
   `egress_proxy`). For every profile `--profiles` names (required: there is no
   default list) and `ipxe` it runs `nix build --dry-run`, substitutes every path nix would fetch, and
-  builds every fixed-output derivation nix would build (sources, om3's Go
-  modules: fetches); it builds no image. Everything in the store is then
+  builds every fixed-output derivation nix would build (sources: fetches); it builds no image. Everything in the store is then
   signed into the repository. A fetch that fails names the hosts its log
-  names (`UPDATE-FETCH-FAILED <drv>: hosts its log names: ...`): om3's Go
-  modules come from `proxy.golang.org`, which redirects to
-  `storage.googleapis.com`, a host the lab proxy does not allow. Then each
-  GitHub input of `flake.nix` pinned to a release tag (om3-src,
-  ctrl-exec-plugins; ctrl-exec follows its branch, so it is `unpinned`) is
+  names (`UPDATE-FETCH-FAILED <drv>: hosts its log names: ...`). Then each
+  GitHub input of `flake.nix` pinned to a release tag (ctrl-exec-plugins;
+  ctrl-exec follows its branch, so it is `unpinned`) is
   compared with its newest release tag from GitHub's tags API, through the
   proxy: `INPUT github:<owner>/<repo> pinned=<tag> newest=<tag>
   <current|NEWER|unpinned|unknown>`, kept in `state/inputs.txt` and shown by
-  status. A bump is a source change (`flake.nix` and om3's `vendorHash`),
+  status. A bump is a source change (`flake.nix`),
   never made by update.
 - **hps-repo build** (`builder-build`, plus `--upstream` when
   `repo_upstream` is true): the source's `nix/build.sh` with the repository
   and the builder's store as the only substituters, its copies into the
   repository signed (`BUILD_CACHE_PARAMS`). After the build, ok or not, every
   path in the store (no `.drv`) is signed into the repository, so whatever it
-  built or fetched is kept: om3, its Go modules, the ctrl-exec builds, the
+  built or fetched is kept: the ctrl-exec builds, the
   images. The pin is in `out/` (port 8090), from which the IPS pulls it:
   `hps-pin-fetch --from http://<repository>:8090 --pin <pin> [--latest]`.
 

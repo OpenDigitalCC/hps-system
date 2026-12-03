@@ -10,8 +10,8 @@ derived, never stored, and only the helpers below join or split names.
 
 ## The limit
 
-Every node FQDN is at most 63 characters (om3 refuses longer node names:
-letters, digits, `.` and `-`, first character alphanumeric, 63 characters). So:
+Every node FQDN is at most 63 characters (letters, digits, `.` and `-`, first character alphanumeric). The limit has not changed since
+the naming rule was made. So:
 
 - `hps-cluster-config` refuses a `network_dns_domain` longer than 52
   characters (10 are kept for the label; the longest generated is
@@ -26,9 +26,8 @@ letters, digits, `.` and `-`, first character alphanumeric, 63 characters). So:
 | Identity | Form | Produced by | Compared by |
 |---|---|---|---|
 | Registry `HOSTNAME` | `$LABEL` | `host_network_configure` (`_find_available_hostname`) | helpers that derive the FQDN |
-| Kernel hostname (transient) | `$LABEL.$DOMAIN` | `hps-node-init` (`hostnamectl set-hostname --transient`: `/etc` is read-only on a netbooted node); the bundle step `n_set_hostname_and_hosts` sets the same | `hps-iscsi-name`, `hps-osvc-config` (read it back with `hostname`) |
+| Kernel hostname (transient) | `$LABEL.$DOMAIN` | `hps-node-init` (`hostnamectl set-hostname --transient`: `/etc` is read-only on a netbooted node); the bundle step `n_set_hostname_and_hosts` sets the same | `hps-iscsi-name` (reads it back with `hostname`) |
 | DHCP-supplied name | none (`UseHostname=false`, `SendHostname=false` in the `hps-net` units) | | |
-| om3 node name | `$LABEL.$DOMAIN` | the kernel hostname (om3 takes `os.Hostname()`); the IPS list (`osvc_cluster_node_list`, `cmd=cluster_nodes`) names the same FQDN | `hps-osvc-config`: this node must equal one listed name exactly; the names go to `cluster.conf` and `node.conf` as listed |
 | ctrl-exec agent name | `$LABEL.$DOMAIN` (`hps-<mac>.$DOMAIN` for a node with no `HOSTNAME`) | `hps-pair` (`request-pairing --name`; with `--no-hostname` it uses the kernel hostname) | `ce_approve_pair_request` (request hostname equals `host_fqdn`, case-insensitive), `hps-run.sh` (the FQDN must be a registered agent, no other form tried), `hps-onboard prune-agents` |
 | iSCSI initiator name | `iqn.2026-11.hps.$CLUSTER:$LABEL.$DOMAIN`, i.e. `iqn.2026-11.hps.<cluster>:<fqdn>` | `hps-iscsi-name` (cluster from `cmd=cluster_variable&name=CLUSTER_NAME`); `HPS::Registry::initiator_iqn` on the IPS | the operator gives it as `--initiator` to `hps-storage export`; `HPS::Storage` and `iscsi-export` check the LIO rule |
 | iSCSI target name | `iqn.2026-11.hps.$CLUSTER:$HOST:$NAME` (chosen by the operator) | `hps-storage export --iqn` | LIO, `HPS::Storage`, `iscsi-export` |
@@ -57,11 +56,9 @@ refuses on the node (exit 3).
 | Place | Before | After |
 |---|---|---|
 | `hps-node-init` | transient `<label>.<domain>`; a malformed domain left the bare label | static and transient FQDN; a bad domain or an FQDN over 63 refuses |
-| `n_set_hostname_and_hosts` (bundle, run after `hps-node-init`) | set the transient hostname to the bare label: the source of the short kernel name om3 saw | sets the FQDN (also `/etc/hostname`, Alpine and Rocky files, on non-Nix systems) |
+| `n_set_hostname_and_hosts` (bundle, run after `hps-node-init`) | set the transient hostname to the bare label: the source of the short kernel name | sets the FQDN (also `/etc/hostname`, Alpine and Rocky files, on non-Nix systems) |
 | `hps-pair` | FQDN with `--name`, but with `--no-hostname` (the node path) no `--name`, so the agent chose its own | FQDN; `--no-hostname` registers under the kernel hostname |
 | `hps-net` / `hps-common.nix` | `UseHostname=false` already | unchanged; comments corrected |
-| `hps-osvc-config` | matched the first label and wrote the node's own form | exact match; first-label fallback removed; a short kernel name is refused |
-| `osvc_cluster_node_list` | label + domain joined inline | `fqdn_join`; skips a host whose FQDN is refused; a forgotten host has no entry |
 | `ce_approve_pair_request` | compared first labels | request hostname equals `host_fqdn` |
 | `hps-run.sh` | tried `<name>.<domain>`, `<name>`, `<name>..` | the FQDN only |
 | `hps-iscsi-name` | `iqn.2026-11.hps:<short>` | `iqn.2026-11.hps.<cluster>:<fqdn>` |
@@ -98,11 +95,8 @@ re-pair on every boot).
 ## Verified live
 
 Lab runs fifteen to nineteen (IPS-06 close-out,
-`inbox/archive/2026-11-11-IPS-06-one-hostname-rule.md`; IPS-12 close-out,
-`inbox/archive/2026-11-11-IPS-12-om3-shared-cluster-ca.md`):
+`inbox/archive/2026-11-11-IPS-06-one-hostname-rule.md`):
 
-* dotted om3 node names: `sch-001.lab.hps` and `tch-001.lab.hps` beat each other
-  (run nineteen);
 * the kernel hostname carries the FQDN on the nested node (run seventeen);
 * LIO accepts the FQDN-based initiator name: login and a 1 MiB read from
   `tch-001` (runs fifteen to nineteen);

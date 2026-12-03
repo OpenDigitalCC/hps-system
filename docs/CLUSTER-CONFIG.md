@@ -85,8 +85,9 @@ network_storage_subnet_cidr = 24
 network_syslog_server = $IPS_ADDRESS
 network_name_server = $IPS_ADDRESS
 network_time_server = $IPS_ADDRESS
-osvc_hb_type = unicast
 ```
+
+A file written before OpenSVC left the design may carry `osvc_*` lines. `apply` refuses them as unknown keys and names the line; delete the lines. The `osvc_*` values already in a cluster registry stay there and nothing reads them.
 
 ## Menu and bootstrap
 
@@ -455,15 +456,6 @@ keys may be empty.
 | `network_time_upstream` | services | Upstream time servers (host names or IPv4, comma or space separated; may be empty) | `hostlist` | (empty) | no |
 | `network_layout` | networks | Workload network layout (one-line JSON object) | `layout` | - | no |
 | `network_min_link_mbps` | networks | Lowest audited link speed, Mb/s, of a node's boot NIC that `net-up` accepts for a storage or transit network (10-1000000; 0 = no check; an unknown speed is accepted) | `int0:10..1000000` | `1000` | no |
-| `osvc_log_level` | opensvc | Log level (debug/info/warn/error) | `enum:debug,info,warn,error` | `info` | no |
-| `osvc_listener_port` | opensvc | Listener port (1024-65535) | `int:1024..65535` | `1215` | no |
-| `osvc_web_ui` | opensvc | Enable Web UI? | `enum:yes,no` | `yes` | no |
-| `osvc_web_port` | opensvc | Web UI port (1024-65535) | `int:1024..65535` | `1214` | no |
-| `osvc_hb_interval` | opensvc | Heartbeat interval in seconds (1-60) | `int:1..60` | `5` | no |
-| `osvc_hb_timeout` | opensvc | Heartbeat timeout in seconds (5-300) | `int:5..300` | `15` | no |
-| `osvc_templates_url` | opensvc | Templates URL | `text` | (empty) | no |
-| `osvc_packages_url` | opensvc | Packages URL | `text` | (empty) | no |
-| `osvc_hb_type` | opensvc | Heartbeat type (multicast/unicast) | `enum:multicast,unicast` | `unicast` | no |
 | `hold_retry_seconds` | onboarding | Seconds a held node with its audit stored waits at iPXE between requests (5-3600) | `int:5..3600` | `30` | no |
 | `audit_max_concurrent` | onboarding | Audit boots the IPS serves at once (0-1000; 0 = no limit) | `int:0..1000` | `2` | no |
 | `audit_timeout_seconds` | onboarding | Seconds after serving the audit image that an unfinished audit frees its slot (30-86400) | `int:30..86400` | `900` | no |

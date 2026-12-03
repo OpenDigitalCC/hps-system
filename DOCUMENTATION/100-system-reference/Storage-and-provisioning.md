@@ -1,3 +1,5 @@
+> Historical page (2025). It describes the OpenSVC-based design and functions that are gone. OpenSVC left the design (`docs/adr/0012-opensvc-leaves-the-design.md`); the current description is in `docs/`.
+
 ## Storage configuration
 
 This section describes how storage is provisioned and managed within HPS.  

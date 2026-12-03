@@ -214,73 +214,6 @@ For any host withut full audit, boot to temp image, get full hardware audit, and
 ## Boot simplification
 - use DNSMasq to detect current state, send client stright to the command, skipping ipxe logic
 
-
-
-
-### OpenSVC / om
-
-- Requires manual install on IPS: root@docker-01:/# dpkg -i /srv/hps-resources/packages/downloads/opensvc-server_3.0.0~alpha96.0.g36e4abf6+deb13_amd64.deb 
-
-
-#### instead of scripts, call functions:
-
-oot@dev2n1:~/dev/om3# om restarts config show --section task#envfunc
-[task#envfunc]
-command = . /tmp/functions.sh && envfunc
-
-root@dev2n1:~/dev/om3# cat /tmp/functions.sh
-envfunc() {
-    /usr/bin/env
-}
-root@dev2n1:~/dev/om3# om restarts run --rid task#envfunc
-
-#### Create a task with om to report on free disk i stead of app
-
-Call with:  om restarts run --rid task#env --node=\*
-will respond with:
-OBJECT    NODE    SID                                   
-restarts  dev2n1  847b0b13-0e1b-4237-bc0b-90330ccf0dd5  
-restarts  dev2n3  a878ea67-3636-488e-aec6-15177fd9fbc0  
-restarts  dev2n2  8eb2f65b-752b-4e61-a1e2-a7f31c7f9879  
-
-and also can catch stdout etc matching on the SID
-
-root@dev2n1:~/dev/om3# om restarts config show --section task#env
-[task#env]
-command = /usr/bin/env
-
-Create function to make the opensvc app that runs lio:
-
-om svc create -s iscsi-manager --wait
-om svc set -s iscsi-manager \
-  --kw app#iscsi_manager.type=forking \
-  --kw app#iscsi_manager.start="/srv/scripts/lio start" \
-  --kw app#iscsi_manager.stop="/srv/scripts/lio stop" \
-  --kw app#iscsi_manager.check="/srv/scripts/lio check"
-
-
-om svc provision -s iscsi-manager --wait
-
-
-root@dev2n1:~/dev/om3# om restarts config show --section task#envfunc
-[task#envfunc]
-command = . /tmp/functions.sh && envfunc
-
-root@dev2n1:~/dev/om3# cat /tmp/functions.sh
-envfunc() {
-    /usr/bin/env
-}
-
-root@dev2n1:~/dev/om3# om restarts config show --section task#env
-[task#env]
-command = /usr/bin/env
-
-root@dev2n1:~/dev/om3# om restarts run --rid task#env --node=\*
-OBJECT    NODE    SID                                   
-restarts  dev2n1  847b0b13-0e1b-4237-bc0b-90330ccf0dd5  
-restarts  dev2n3  a878ea67-3636-488e-aec6-15177fd9fbc0  
-restarts  dev2n2  8eb2f65b-752b-4e61-a1e2-a7f31c7f9879 
-
 Implementation of IQN is not fully compliant with the RFC 3720/3721 IQN naming standard (iqn.yyyy-mm.naming-authority:unique-nameiqn.yyyy-mm.naming-authority:unique-name) as a reverse domain name is not used (unless the cluster happens to be a reverse domain name).
 
 The main compliance issue is that the naming authority part must be a reversed DNS name, not just a cluster or arbitrary name. The unique name section after the colon can contain host and volume names as in the example.
@@ -439,7 +372,6 @@ Outline:
 - Must exist 2 times plus DRH
 - Auto sync data (resoirces, config)
 - Config relayed to replicants?
-- OpenSVC to stop/start container when required with IPS address
 
 ### Cluster network config
 

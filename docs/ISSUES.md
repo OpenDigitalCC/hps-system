@@ -2,7 +2,7 @@
 
 The IPS keeps a register of the problems it has seen that have to be
 addressed: a lost mirror leg, a lost or returned ZFS pool disk, a storage path
-or an OpenSVC heartbeat that fails, a guest the hypervisor paused on a disk
+or a host that stops answering, a guest the hypervisor paused on a disk
 I/O error. Each problem is an issue with a trail of
 what happened to it. The IPS fixes what it can by itself and leaves the trail;
 what it cannot fix stays open for a human. Nothing is deleted: a resolved issue
@@ -50,7 +50,7 @@ sequence from 001 each day).
 | --- | --- |
 | `id` | `20261112-001` |
 | `key` | `<kind>:<value>:<value>...`, the values of the kind's key fields in order, e.g. `mirror-leg:tch-002:probe-tch-002-root` |
-| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `om3-hb`, `guest-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `pool-no-redundancy`, or any kind a marker names |
+| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `guest-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `pool-no-redundancy`, or any kind a marker names |
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
@@ -148,8 +148,6 @@ Shipped:
 | (`from=ips`) `hps-monitor: host=<h> check=zpool state=WARNING ... <pool>=DEGRADED` | open `zfs-pool` keyed by host and pool, warning |
 | (`from=ips`) `... state=CRITICAL ... <pool>=FAULTED\|UNAVAIL\|OFFLINE\|REMOVED\|SUSPENDED` | open `zfs-pool`, urgent |
 | (`from=ips`) `... check=zpool state=OK ZPOOL OK - n pools: <pool>=ONLINE` | resolve `zfs-pool` of that host and the first pool listed (an HPS storage host has one pool) |
-| `om: [time level ]daemon: hb: ucast: tx: hb#N: begin a send error period for node <peer>...` | open `om3-hb` keyed by host and peer (short), warning, `urgent_after=600` |
-| `om: ... end a send error period for node <peer>...` | resolve `om3-hb` of that host and peer, `settle=30` |
 | `marker pool-no-redundancy warning host,pool` | the kind `hps-storage <host> pool-detach` opens itself on the IPS, keyed by host and pool, warning: a pool that was a mirror runs on one disk. No log line opens it and nothing heals it. `pool-attach` of that pool, or destroying it, resolves it (`docs/STORAGE-FAULTS.md`, "One disk out of a mirrored pool") |
 | `hps-node power-off` (no log line) | opens `power-off-not-done` keyed by host, urgent, when the BMC accepted a force-off but still reads on after `bmc_power_settle_seconds`: the host may still be running and nothing else says so. Nothing heals it; resolve it once the host is dealt with |
 | `marker guest-paused warning host,guest` | a node marker of that kind, keyed by host and guest |
@@ -164,42 +162,17 @@ Shipped:
 The kernel's `md/raid1:mdN: Disk failure on <dev>` is not a rule: the mdadm
 monitor's marker reports the same failure by mirror name, and an issue keyed by
 the kernel name only duplicated it (s1 drill, 2026-11-12). A zio flood (one line
-per failed I/O) and the om3 pairs (one per peer, each logged twice: with and
-without om's own time and level) add to one issue per key (`seen`). om3 ends a
-send error period and at once begins another when only the error changes (no
-route to host, then connection refused): `settle=30` keeps that from resolving
-and reopening the issue. om3-hb issues are not healed (the peer is down or
-unreachable; hps-monitor's `osvc_hb` check grades the heartbeat,
-docs/MONITORING.md) but they resolve by state too: see Resolving by state.
+per failed I/O) adds to one issue per key (`seen`).
+
+The kind `om3-hb` is retired (OpenSVC left the design,
+`docs/adr/0012-opensvc-leaves-the-design.md`). No rule opens it. An `om3-hb` issue that an older boot
+server left open is resolved by the healer's next tick, with the resolution `by` healer, `action`
+`retired kind om3-hb` and a `result` that says why; a resolved one is left as it is. A node that has
+not yet rebooted into a new image still logs om3 lines; no rule reads them.
 
 ## Resolving by state
 
-A rule that resolves on an "end" line depends on the node printing it. om3
-prints "end a send error period" only while its daemon runs: a daemon restarted
-in between (a node cycled, the cluster stopped and started) never does, and the
-`om3-hb` issue stayed open and turned urgent at `urgent_after` while om3 was
-healthy (s2, 2026-11-13: six issues, open about 4 hours). So `om3-hb` also
-resolves by state, in the healer (HPS::IssueHeal, run by `hps-issue-watch` after
-every poll, 2 s):
-
-- every unresolved `om3-hb` issue is checked once 30 s have passed since it was
-  last reported (`last_seen_at`), then every 60 s, for as long as it is
-  unresolved (the check does not need the issue to be `open`: a retry or note
-  does not stop it);
-- the check runs the node script `osvc-status` on the issue's host (the reader
-  behind hps-monitor's `osvc_hb` check and `hps-osvc status <host>`). Its
-  summary line `OSVC <node> peers=<n> beating=<n> stale=<list or -> ...` says
-  which peers are stale. The peer in the issue key is beating when it is not in
-  the stale list and at least one peer beats;
-- beating: the issue resolves `by osvc_hb: peer <peer> beating`, resolution
-  `by` healer, `action` `osvc_hb check: osvc-status on <host>`, `result`
-  `osvc_hb: peer <peer> beating (<the OSVC line>)`;
-- still stale, or `om` not answering, or no summary line: the issue stays as it
-  is (severity and `urgent_at` untouched) and the trail gets a `check` entry
-  (`osvc_hb: peer <peer> stale (...)`; the same entry again only counts up).
-
-The end line still resolves the issue (`settle=30`); whichever comes first wins.
-The other begin/end rules: `storage-path` (iscsid failed / operational) has no
+A rule that resolves on an "end" line depends on the node printing it. `storage-path` (iscsid failed / operational) has no
 state reader on the node that is a reliable peer of that log line, so it keeps
 the end line only (a storage-path issue that resolves still makes its mirror-leg
 issues due at once, below); `zfs-pool` resolves by state already (hps-monitor's
@@ -466,7 +439,7 @@ Through the operator API:
 
     hps-op --cred op.cred hps-issues list
     hps-op --cred op.cred hps-issues resolve 20261112-001 --by replaced the NAS disk
-    printf '%s\n' 'operator: om3 5/5 beating, checked by hand' | hps-op --cred op.cred --input hps-issues-input resolve 20261112-001 --by -
+    printf '%s\n' 'operator: peer 5/5 answering, checked by hand' | hps-op --cred op.cred --input hps-issues-input resolve 20261112-001 --by -
     printf '%s\n' 'peer rebooted at 12:03 (cycle)' | hps-op --cred op.cred --input hps-issues-input note 20261112-001 -
 
 Exit: 0 ok, 1 failed, 2 usage, 3 refused (already resolved; retry of a resolved issue), 4 no such issue.

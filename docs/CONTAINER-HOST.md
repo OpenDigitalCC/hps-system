@@ -1,7 +1,7 @@
 # Container host (CNH)
 
-A container host is an HPS node whose job is to run containers: podman, om3
-membership and the HPS node base, nothing of the storage or compute roles. One
+A container host is an HPS node whose job is to run containers: podman and
+the HPS node base, nothing of the storage or compute roles. One
 NixOS profile serves metal and guests alike (CS-3.11,
 `plans/cs311-container-host.md`). Its first use is to run a cluster's own IPS:
 the `hps-container` image on a CNH guest, which is how each cluster of the
@@ -28,8 +28,6 @@ The image carries:
 - the HPS node base: the ctrl-exec agent and pairing, `hps-node-init`, the
   resource monitor, `hps-net` (DHCP on the boot NIC only), log forwarding to
   the IPS, time from the IPS, the power-off unit;
-- om3 (`hps-opensvc.nix`, unchanged), started once the IPS delivers the
-  cluster secret;
 - podman as root (rootless is a later step), network backend netavark, overlay
   storage in `/var/lib/containers`, no docker socket or alias;
 - the units `hps-cnh-mount` and `hps-ips` (below) and the CNH node scripts.
@@ -566,11 +564,9 @@ it fetches anything; a disk that is already full is recovered from outside:
 ## Hazards
 
 - Host networking: the IPS container and the CNH share ports. The CNH has the
-  ctrl-exec agent (7443) and om3 (1215, 10000); the IPS has the dispatcher
-  pairing port (7444), the API (7445, on `operator_api_listen` when that is
-  set) and, if the image ever carries
-  `om`, an om3 daemon on 1215 and 10000, which would clash with the CNH's own.
-  The hps-container image carries no `om` today.
+  ctrl-exec agent (7443); the IPS has the dispatcher
+  pairing port (7444) and the API (7445, on `operator_api_listen` when that is
+  set).
 - The firewall step expects the iptables backend of the NixOS firewall (the
   `nixos-fw` chain). With `networking.nftables` on, it finds no chain, logs it
   and adds no rule, and the IPS services stay closed on the provisioning

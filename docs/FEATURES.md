@@ -97,10 +97,8 @@ Structure) and [Cluster configuration](CLUSTER-CONFIG.md).
 
 Status: implemented. A Debian-based container with dnsmasq (DHCP, DNS, TFTP) and
 lighttpd, scripts in bash and Perl, ctrl-exec for authenticated commands, ZFS
-native encryption, iSCSI and mdadm mirrors, KVM and libvirt, OpenSVC for
-membership and health, and NixOS 26.05 or Alpine 3.24 as the node starter. See
-[Layout](STARTER.md#layout), [ADR 0004](adr/0004-lighttpd.md) and
-[OpenSVC](OPENSVC.md#what-it-does-here).
+native encryption, iSCSI and mdadm mirrors, KVM and libvirt, and NixOS 26.05 or Alpine 3.24 as the node starter. See
+[Layout](STARTER.md#layout), [ADR 0004](adr/0004-lighttpd.md).
 
 ### Licence and open source
 
@@ -659,9 +657,9 @@ packages are not in it. See
 
 Status: planned. The control plane is the IPS (DHCP, TFTP, HTTP and DNS for the
 boot, the registry, the key store, the dispatcher and the operator API). There is
-one IPS on one host. Planned: the boot server runs as a single OpenSVC service on
+one IPS on one host. Planned: the boot server runs on
 the bootstrap layer of a disk host, its state replicated between disk hosts, and
-one that is not running is spawned.
+one that is not running is spawned. What moves it and keeps it available is not designed yet.
 
 ### Without the boot server
 

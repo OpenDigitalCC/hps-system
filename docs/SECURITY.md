@@ -36,7 +36,7 @@ inherent to the problem rather than defects:
 3. **ctrl-exec (node setup/exec).** Post-enrolment node execution is over
    **mutual TLS** with per-node certificates issued by the IPS-hosted CA, and a
    per-node script allowlist (see *Node scripts under the executor*). This is the
-   authenticated channel; it replaces the former MAC-trust `osvc_cmd` join
+   authenticated channel; it replaces the former MAC-trust node-join
    path. Enrolment is bound to provisioning state (`docs/adr/0002`).
 4. **Keysafe secret store (`HPS::Keysafe`).**
    Keys are 32 random bytes from `/dev/urandom`, one file per host and name
@@ -162,8 +162,7 @@ tampering of node operations.
 **Repudiation.** rsyslog centralises logs from the IPS and nodes; ctrl-exec
 logs each run with a request id. Audit completeness is an open item.
 
-**Information disclosure.** Cluster secrets (OpenSVC agent key, cluster
-secret) and keysafe keys (`clusters/<cluster>/keysafe/`, 0700 root) live under the config tree; the SBOM and any
+**Information disclosure.** Cluster secrets and keysafe keys (`clusters/<cluster>/keysafe/`, 0700 root) live under the config tree; the SBOM and any
 security artefacts are handled per the open-source-steward distribution
 posture. No customer data is processed. Secrets in the tree should be reviewed
 against least-exposure at each close-out.
@@ -178,7 +177,7 @@ start.
 runs through `setpriv` as an unprivileged user with no capability and
 `no_new_privs`), and scripts run under the same root executor and profile `node`
 as on NixOS (`docs/BUNDLE.md`, the Alpine adapter). See *Node scripts under the
-executor*. The `osvc_cmd` eval-style CGI path has been removed.
+executor*.
 
 5. **Operator access (the IPS's own ctrl-exec API; `docs/OPERATOR.md`).** A
    cluster is run only through its own IPS. The IPS's local ctrl-exec agent,
@@ -248,9 +247,9 @@ id. keysafe (`clusters/<cluster>/keysafe/`) is the exception: root-only
 The web user holds no dispatcher and no keysafe access. The CGI asks for a
 privileged action by writing a job file into `clusters/<cluster>/jobs/new/`;
 `bin/hps-jobs`, a root process under supervisor, runs it from a fixed table of
-nineteen kinds (`%KINDS` in `lib/perl/HPS/Jobs.pm`): `pairing-window-open`,
+eighteen kinds (`%KINDS` in `lib/perl/HPS/Jobs.pm`): `pairing-window-open`,
 `pairing-window-close`, `pairing-list`, `pairing-approve`; `storage-up`,
-`storage-down`, `storage-trim-check`, `storage-status`; `net-up`; `osvc-deliver`; `workload-create`,
+`storage-down`, `storage-trim-check`, `storage-status`; `net-up`; `workload-create`,
 `workload-start`, `workload-stop`, `workload-status`, `workload-autostart`, `workload-autostart-retry`; `dhcp-follow`
 (two MACs of a host: the DHCP reservation moves to the port it booted from, run in the fast lane); `pins-prune`; and
 `state-push` (no arguments: `hps-state push`, which reads every file of the state set, keys included, and sends it to the

@@ -1516,8 +1516,8 @@ IPS runs it by itself after a pairing, and by hand it shows what it would do.
 **When it runs by itself.** The pairing hook (`http/api/api.sh`, after
 `ctrl_exec_pair_request` is approved) queues the job `workload-autostart
 <mac>` for every host that pairs, whatever its `TYPE` (a storage host can carry a
-workload VM; a host with no guest recorded running has nothing to start), behind the net,
-storage and om3 jobs it already queues (the job runner takes one job at a time in its work lane,
+workload VM; a host with no guest recorded running has nothing to start), behind the net
+and storage jobs it already queues (the job runner takes one job at a time in its work lane,
 oldest first). When the hook queued a `net-up` for the host (a NixOS host whose
 `TYPE` has `SCH` or `TCH`), the job names it (`--after-net-job <id>`); when it
 queued a `storage-up`, the job names that too (`--after-job <id>`). The verb

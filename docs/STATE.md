@@ -511,9 +511,8 @@ never created on a key that one disk host holds.
 - Inside the job runner (`bin/hps-jobs` sets `HPS_RUNNER_JOB` to the job id for the
   command it runs) the push is made in the same process instead: the work lane runs
   one job at a time, and a job that waited for another job in it would wait for itself.
-  The caller that creates a key inside a job is `osvc-deliver` (`hps-osvc deliver` makes
-  the `opensvc-cluster` secret and stores the `opensvc-ca` secret); `storage-up` only
-  reads a key that exists, and confirms one whose marker is there.
+  `storage-up` only reads a key that exists, and confirms one whose marker is there; no job kind
+  creates a key now.
 - Until a target confirms, a marker `<file>.pending` holds the generation. The next call
   that would give out that file (a second `hps-storage create` after a refusal) confirms
   first, with the same wait, and removes the marker. Without it a refusal could be turned
@@ -534,7 +533,7 @@ never created on a key that one disk host holds.
   holder test that replaces `live/.holder` (step 14). A copy never replaces the live
   state of a host that holds the IPS, and a push to such a host is refused by the
   receiver.
-- The state key and the network keys, and the OpenSVC placement of the IPS.
+- The state key and the network keys.
 - What `archive --keep` does with `ips_state_keep_archives`.
 - The capability set of the bootstrap profile that `agent-setup` writes into `agent.conf`
   (`[profile X]`, X named by `bootstrap/allowlist`) is the node bundle's, as a safe default.

@@ -217,7 +217,7 @@ healer (`HPS::IssueHeal`), as `HPS::BootWatch`, scanning at most once every 15
 seconds. The healer's loop was chosen over the monitor and the jobs runner
 because it already holds what recovery needs (the issue register, the runner,
 a root process that writes the workload record) and already has the pattern of
-a state check that resolves an issue (`om3-hb`). `hps-monitor` only reads and
+a state check that resolves an issue (`mirror-leg`). `hps-monitor` only reads and
 logs; `hps-jobs` runs requested jobs, it does not watch. A reset can take a
 minute or two (the graceful wait of `vm-stop`), during which the issue watcher
 does not poll; it reads the log files from where it stopped, so no line is lost.

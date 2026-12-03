@@ -50,7 +50,7 @@ node runs it by its store path.
 | `plugins/<check>` | `node-manager/nixos-26/plugins/`, the monitoring checks as they are ("Monitoring") |
 | `apparmor/<profile>` | `node-manager/apparmor/`, the libvirt profile texts, which the flake check `apparmor-profiles` parses too ("AppArmor") |
 | `lib/hps-pair` | `node-manager/nixos-26/boot/hps-pair.sh`, the existing pairing flow |
-| `lib/hps-time`, `hps-iscsi-name`, `hps-osvc-config`, `hps-md-event`, `hps-shutdown-storage` | `node-manager/nixos-26/boot/hps-*.sh`: the scripts the pinned images run as units, as they are |
+| `lib/hps-time`, `hps-iscsi-name`, `hps-md-event`, `hps-shutdown-storage` | `node-manager/nixos-26/boot/hps-*.sh`: the scripts the pinned images run as units, as they are |
 
 It is built when a node asks, so a script changed in the tree is in the next
 bundle a node fetches (and nothing is regenerated or restarted on the IPS). The
@@ -136,7 +136,7 @@ kernel-command-line`) and the main events on the IPS log.
    sources. Not fatal. It goes with the pinned images (plan step 7).
 
 5. **role** (plan step 3). For a node whose registry `TYPE` is `SCH` or `TCH`: the
-   log forwarding, the storage or compute services, the bridges, om3 and
+   log forwarding, the storage or compute services, the bridges and
    the power-off unit, before pairing. Its own section: "Storage and compute".
    The clock step is not one of them: `init` runs it first for every host, of any
    role, right after the OS compatibility step (the table below names it first).
@@ -183,8 +183,8 @@ the executor is a file in the package.
 
 ```
 *:   ctrl-exec-agent
-SCH: targetcli-fb mdadm smartmontools xxd jq om3 nagios-check hps-nagios-plugins
-TCH: libvirt qemu-headless open-iscsi mdadm tcpdump jq om3 apparmor-parser apparmor-profiles nagios-check hps-nagios-plugins
+SCH: targetcli-fb mdadm smartmontools xxd jq nagios-check hps-nagios-plugins
+TCH: libvirt qemu-headless open-iscsi mdadm tcpdump jq apparmor-parser apparmor-profiles nagios-check hps-nagios-plugins
 ```
 
 A role is a word of the host's registry `TYPE` (`SCH,TCH` gets both lines);
@@ -193,10 +193,10 @@ A role is a word of the host's registry `TYPE` (`SCH,TCH` gets both lines);
 `manifest.json` (`roots`) and the node gets exactly what the repository holds; a
 name the repository does not hold is an error that names it (the node reports
 it and stops), never a silent omission. What the storage and compute scripts
-need beyond the starter (smartmontools, xxd, tcpdump, jq, om3) is in the lines above
+need beyond the starter (smartmontools, xxd, tcpdump, jq) is in the lines above
 since step 3 ("Storage and compute"). `jq`, `smartmontools`, `tcpdump` and `xxd` are
 named in `nixos.packages` by the store path the pinned images use (upstream,
-signed), so no search chooses among candidates; `om3` is a local package.
+signed), so no search chooses among candidates.
 
 **openssl and Perl JSON.** The agent needs both, and they are in its package's closure: the JSON module is the starter's own path (`perl5.42.3-JSON-4.10`), openssl is the bin output of the starter's own version (`openssl-3.6.5-bin`). Nothing is listed for them any more; a new agent build brings its own.
 
@@ -351,7 +351,7 @@ line records the act and the acting user.
 
 ## Local packages
 
-A package that is not in nixpkgs (the ctrl-exec agent, later om3 and others the
+A package that is not in nixpkgs (the ctrl-exec agent and others the
 builder compiles) is a **local package**. Three lines:
 
 1. A store path, built elsewhere (the builder), as a narinfo and a nar, goes into
@@ -377,22 +377,6 @@ The agent: the lab's Nix cache holds the build the pinned images use
 (`ctrl-exec-agent-<version>`, with `bin/ctrl-exec-executor`; no compiler is
 needed to use it). To change version: `add-local` the new path, change the
 list line, `sync`; the nodes take it at their next refresh.
-
-**om3** is the second local package (OpenSVC v3, `3.0.0-rc62`, the tag `flake.nix`
-pins; plan step 3). The same cache holds the pinned images' build, and it is put in
-the same way, with no compiling:
-
-```
-hps-starter add-local nixos --from /srv/hps-resources/nix-cache /nix/store/icpkmfz7s1kdv444l7sfdsvijk7m7qvx-om3-3.0.0-rc62
-hps-starter sync nixos --only repository
-```
-
-(its closure is eight store paths, 96 MiB unpacked, 21 MiB in the repository beyond
-what it already holds). `nixos.packages` names it by path and both `SCH` and `TCH`
-lines of `nixos.roles` carry it; it arrives at a node's next refresh, and a node that
-already runs takes it with no reboot. It has no upstream signature (the narinfo has no
-`Sig:` line) and is installed in its own call, as the agent is. The unit that runs it
-is `opensvc-daemon`, the pinned image's own, in `role`.
 
 ## The adapter
 
@@ -436,7 +420,7 @@ registry host as for every node (state, source address, FQDN, window).
 
 A node whose registry `TYPE` is `SCH` or `TCH` (or both) does what the storage and
 compute profiles of the converged image did (those modules are no longer in the
-tree; `hps-opensvc.nix` and `hps-common.nix` are), from the bundle and not
+tree; `hps-common.nix` is), from the bundle and not
 from an image. The node scripts it runs are the same files; the boot scripts
 those images start as units travel in the bundle as `lib/*`. This is plan step 3.
 `init` sources `role` and calls two functions of it:
@@ -449,7 +433,6 @@ those images start as units travel in the bundle as `lib/*`. This is plan step 3
 | | storage (SCH) | `zfs` and the LIO modules, `/etc/target` for targetcli's saved configuration, port 3260 in the firewall |
 | | compute (TCH) | KVM module of the CPU vendor, `vhost_net`, `8021q`, `bridge`, `raid1`, `iscsi_tcp`; AppArmor (`role_apparmor`, "AppArmor"); the user `qemu-libvirtd`; libvirt's `qemu.conf`; the UEFI firmware linked into `/run/libvirt/nix-ovmf`; `mdadm.conf`; the units `virtlogd` and `libvirtd` |
 | | bridges | `actions/net-bridge-ensure`, once, so they exist before any workload; its failure is a failed role step (below) |
-| | om3 | the unit `opensvc-daemon`; ports 1215 and 10000; the group `opensvc` |
 | | monitoring | the plugin directory, the link to `nagios-check` and `checks.conf` (`role_monitor`, "Monitoring"); no unit |
 | | power-off | the unit `hps-shutdown-storage`: guests, mirrors, targets, sessions and pools stop in that order while everything they need is still up (the guests group by group, the members of a group of one priority and storage role at the same time; `TimeoutStopSec=1800`, room for 10 groups of 120 s and 600 s for the rest); every guest's machine scope is ordered `Before=` the unit by the drop-in `machine-.scope.d/50-hps-order.conf` (a scope is `After=` libvirtd and machine.slice only, and systemd kills it the moment it stops: started before the unit, it stops after it; the Alpine adapter has nothing to do, a guest there is a child of libvirtd); it is the only thing that stops guests: the NixOS compute image disables nixpkgs' `libvirt-guests.service` (`systemd.services.libvirt-guests.enable = false`), which had no ordering against the unit and, stopping at the same moment, shut guests down in libvirt's domain order, storage hosts under their consumers (sch-001, 2026-11-27); it is `After=` `NetworkManager.service`, `network.target` and `network-online.target` (and networkd and resolved, where an OS has them): `After=` means it is stopped before them at shutdown, so the network is there for the iSCSI logouts and the IPS |
 | after pairing | initiator (TCH) | `lib/hps-iscsi-name` writes the initiator name from the FQDN pairing set; `iscsid` with the package's own `iscsid.conf` and the fail-fast timeouts |
@@ -484,7 +467,7 @@ pins built with them still hold it, and the tree no longer builds it.
 | `hps-monitor.nix`: `nagios-check` in the agent's scripts and `/etc/nagios-checks/checks.conf` | the allowlist entry, the plugin and the plugin directory, the same `checks.conf` (see "Monitoring") |
 | libvirtd-config linking QEMU's firmware into `/run/libvirt/nix-ovmf` | the same links, made by the role step, for `vm-define` |
 | `hps-kvm` (the vendor's KVM module) | the same decision, read from `/proc/cpuinfo` |
-| `hps-host-reserve`, `hps-iscsi-initiator`, `hps-shutdown-storage`, `opensvc-daemon`, `hps-time`, `hps-log-target` + rsyslog | the same scripts as units of the bundle (log forwarding by `hps-log-journal`, see below) |
+| `hps-host-reserve`, `hps-iscsi-initiator`, `hps-shutdown-storage`, `hps-time`, `hps-log-target` + rsyslog | the same scripts as units of the bundle (log forwarding by `hps-log-journal`, see below) |
 
 ### What is not carried
 
@@ -502,7 +485,7 @@ pins built with them still hold it, and the tree no longer builds it.
   measured on a nested node (`plans/step5`); the figures below are the stock QEMU's. A node keeps
   its added packages in RAM (the overlay on the starter's store): the `TCH` set
   measured 1,277 MiB of it in the step 1 check (273 paths the starter lacks), and
-  step 3 adds `tcpdump` and `jq` and om3 (96 MiB) on top. A 6,144 MiB node
+  step 3 adds `tcpdump` and `jq` on top. A 6,144 MiB node
   therefore has about 3.5 GiB left for the base, ZFS's ARC, the host reserve and the
   guests; 4,096 MiB is not enough for a compute node with a guest.
 
@@ -726,7 +709,7 @@ pinned image answers with the ctrl-exec plugin `nagios-check.pl` and
 | --- | --- |
 | the action | `nagios-check profile=node` on the bundle's allowlist (the pinned image's own entry: same profile, no `input`). The bundle's `actions/nagios-check` runs the plugin through `/run/hps/nagios-check` with the arguments it was given and nothing else; the plugin takes check names or `--all` and refuses the rest. No link yet (a node whose role step failed) is a plain message and exit 3. |
 | the plugin | `nagios-check`, a local package (the pinned image's build, from the lab's cache, one 13 KiB file whose only reference is Perl). Realised by its store path outside the profile, as the agent is, and linked to `/run/hps/nagios-check`. |
-| the plugin directory | `/run/hps/nagios-plugins/`, one directory of real files (nagios-check refuses a plugin that resolves outside its directory). `check_disk`, `check_load`, `check_procs` and `check_mem` come from the local package `hps-nagios-plugins` (the build of `hps-monitor.nix`, which holds them next to the `monitoring-plugins` they were copied from). The usage checks (`check_cpu`, `check_net`, `check_diskio`, `check_fs`, `check_swap_use`, `check_osvc_hb`, and `check_zpool`, `check_zpool_io` on a storage node and `check_vms` on a compute node) are the bundle's `plugins/` files, copied as they are with their one `# @HPS_PATH@` line replaced by a `PATH` of the program directories (the nix module replaces it with the store paths of its tools). |
+| the plugin directory | `/run/hps/nagios-plugins/`, one directory of real files (nagios-check refuses a plugin that resolves outside its directory). `check_disk`, `check_load`, `check_procs` and `check_mem` come from the local package `hps-nagios-plugins` (the build of `hps-monitor.nix`, which holds them next to the `monitoring-plugins` they were copied from). The usage checks (`check_cpu`, `check_net`, `check_diskio`, `check_fs`, `check_swap_use`, and `check_zpool`, `check_zpool_io` on a storage node and `check_vms` on a compute node) are the bundle's `plugins/` files, copied as they are with their one `# @HPS_PATH@` line replaced by a `PATH` of the program directories (the nix module replaces it with the store paths of its tools). |
 | the checks | `/etc/nagios-checks/checks.conf`, written by `role_monitor`: the set `hps-monitor.nix` generates for the node's roles, line for line (a test compares each line with the module's). |
 | what starts | Nothing. The pinned images run no timer or unit for monitoring; the IPS asks, and the checks run when it does. |
 
@@ -735,7 +718,7 @@ line into the IPS log, and the `guest-paused` rule of `lib/hps-issue-rules.conf`
 the issue (`docs/ISSUES.md` "A paused guest"); the healer then runs `vm-resume`, which
 was already on the bundle's allowlist. The missing piece on a starter node was the
 reading, and it is now there. `hps-nagios-plugins` and `nagios-check` are put on the IPS
-with `hps-starter add-local` like `om3` (`plans/step3b-trial.md`). The packages'
+with `hps-starter add-local` (`plans/step3b-trial.md`). The packages'
 closure beyond the repository (the `monitoring-plugins` libraries that `check_disk`
 and the others link) has not been measured on a node; it adds to the RAM of every
 storage and compute node.
@@ -763,10 +746,10 @@ A node boots from the IPS alone: the kernel, the initramfs, the bundle, the pack
 and the guest images are all served by the IPS. What the node lost with its RAM (the
 imported pool, the exports, the mirror, the guest) the operator verbs bring back
 from the registry record: `hps-storage <host> up` imports and unlocks the pool and
-exports the recorded targets again, `hps-osvc deliver` gives om3 its secret, and
+exports the recorded targets again, and
 `hps-workload start` assembles the mirror, defines the guest and starts it. Nothing in `init` or `role`
 reaches outside the provisioning network (the agent's package, the role's packages
-and om3 come from `/packages/` on the IPS; `curl` addresses only `hps.ips`). The
+come from `/packages/` on the IPS; `curl` addresses only `hps.ips`). The
 check is the egress proxy's log, which holds no line from the node's address during
 the boot (`plans/step3-trial.md`).
 
@@ -781,7 +764,7 @@ the boot (`plans/step3-trial.md`).
 | see the bundle a node runs | `ls -l /run/hps/bundle` on the node; the id is in the IPS log line `node bundle served` |
 | change an action | change the file under `node-manager/nixos-26/scripts/`, then `hps-run <host> bundle-refresh` (operator: `hps-node bundle-refresh <host>`) |
 | see why a node did not come up | the IPS log, `hps-log ips --grep $MAC` (`boot progress:` and `boot network:` lines, see "Boot progress"); its console (a VM: set `boot_console=ttyS0`); or `journalctl -u kernel-command-line` over SSH as `sysadmin` |
-| see what a storage or compute node runs | `systemctl list-units 'hps-*' libvirtd iscsid opensvc-daemon` over SSH; the units are in `/run/systemd/system` and say what they run |
+| see what a storage or compute node runs | `systemctl list-units 'hps-*' libvirtd iscsid` over SSH; the units are in `/run/systemd/system` and say what they run |
 | see that guests are confined | on a compute node, `cat /sys/kernel/security/apparmor/profiles` lists the `libvirtd` and `virt-aa-helper` profiles, and `hps-run <host> vm-confinement-report <vm>` says `model=apparmor` with a `libvirt-<uuid>` label |
 | see what the monitor gets from a node | `hps-run <host> nagios-check --all`, or `hps-monitor run --host <host>` on the IPS |
 | add a program to a role | name it in `nixos.packages`, put it on the role line of `nixos.roles`, `hps-starter sync nixos --only repository`, then `hps-run <host> bundle-refresh` (operator: `hps-node bundle-refresh <host>`); `role` then finds it, or says `missing programs: ...` |
@@ -869,12 +852,12 @@ is not active: `libvirtd` is not started, the step "compute services" fails and 
 is no setting that accepts an unconfined guest.
 
 **Local packages (built).** The Alpine builds of `ctrl-exec-agent` (the Perl tree and the C
-executor), `om3`, `nagios-check` and `hps-nagios-plugins` come from the builder as static binaries and
+executor), `nagios-check` and `hps-nagios-plugins` come from the builder as static binaries and
 apks (`docs/BUILDER.md` "Local packages"). The NixOS builds in the lab's cache are glibc binaries with
-`/nix/store` interpreters and do not run on Alpine, so the executor and `om` are built static (musl,
+`/nix/store` interpreters and do not run on Alpine, so the executor is built static (musl,
 no libc dependency) and put in apks that carry the files where the adapter looks: `/usr/bin/ctrl-exec-agent`,
-`/usr/bin/ctrl-exec-executor`, `/usr/bin/om`, `/usr/bin/nagios-check`, `/usr/lib/hps-nagios-plugins/`. An
-Alpine node with the four in `local/` pairs: on the nested lab, Alpine nodes installed the four, paired and answered
+`/usr/bin/ctrl-exec-executor`, `/usr/bin/nagios-check`, `/usr/lib/hps-nagios-plugins/`. An
+Alpine node with the three in `local/` pairs: on the nested lab, Alpine nodes installed them, paired and answered
 `node-facts` through the agent (`docs/STARTER.md` "What works").
 
 `libvirt-apparmor` (the AppArmor build of libvirt) is built by the recipe `alpine/recipes/libvirt-apparmor` through the

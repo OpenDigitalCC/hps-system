@@ -3,6 +3,7 @@
 - Status: accepted (recorded after the fact; the decision is built)
 - Date: 2026-11-28
 - Tags: reliability, issues, healing, ips, logging
+- Amended 2026-12-03: the `om3-hb` kind, the OpenSVC log lines and the `osvc-status` script named below are gone; the healer resolves an `om3-hb` issue left by an older boot server (ADR 0012).
 
 ## Context
 

@@ -4,6 +4,7 @@
 - Date: 2026-11-11
 - Tags: security, ctrl-exec, storage, workloads, operator
 - Amends: ADR 0005 (storage role driver), ADR 0006 (IPS privilege split)
+- Amended 2026-12-03: `cluster_secret` has no other user now; the OpenSVC one is gone (ADR 0012).
 
 ## Context
 
