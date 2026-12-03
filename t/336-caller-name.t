@@ -104,7 +104,7 @@ $ENV{HPS_ONBOARD_NO_SYSLOG}   = 1;
 {
     IssuesCli::setup();    # USER=tester, no SUDO_USER
     my $show = sub { my (undef, $o) = IssuesCli::cli(undef, 'show', $_[0], '--json'); return decode_json($o) };
-    my $open = sub { my ($rc, $o) = IssuesCli::cli(undef, 'open', '--kind', 'om3-hb', '--key-field', "host=$_[0]", '--key-field', 'peer=p1'); my ($id) = $o =~ /^opened (\S+)/m; return $id };
+    my $open = sub { my ($rc, $o) = IssuesCli::cli(undef, 'open', '--kind', 'peer-beat', '--key-field', "host=$_[0]", '--key-field', 'peer=p1'); my ($id) = $o =~ /^opened (\S+)/m; return $id };
 
     local $ENV{ENVEXEC_CALLER_NAME} = 'erin';
     my $id = $open->('c1');

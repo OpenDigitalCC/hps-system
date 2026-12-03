@@ -64,8 +64,8 @@ moves('a read changes nothing', 0, sub { $reg->system_get('ACTIVE_CLUSTER'); $re
 # --- keysafe -------------------------------------------------------------------------
 moves('get_or_create_key creating: one', 1, sub { $ks->get_or_create_key($StorageFixture::MAC, 'zfs-enc') });
 moves('get_or_create_key of an existing key: none', 0, sub { $ks->get_or_create_key($StorageFixture::MAC, 'zfs-enc') });
-moves('cluster_secret creating: one', 1, sub { $ks->cluster_secret('opensvc-cluster', 16) });
-moves('cluster_secret existing: none', 0, sub { $ks->cluster_secret('opensvc-cluster', 16) });
+moves('cluster_secret creating: one', 1, sub { $ks->cluster_secret('sample-cluster', 16) });
+moves('cluster_secret existing: none', 0, sub { $ks->cluster_secret('sample-cluster', 16) });
 moves('put_secret: one', 1, sub { $ks->put_secret('cred-a', 'pw') });
 moves('put_secret again: one', 1, sub { $ks->put_secret('cred-a', 'pw2') });
 moves('delete_secret: one', 1, sub { $ks->delete_secret('cred-a') });

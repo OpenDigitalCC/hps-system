@@ -25,8 +25,8 @@ nix_code() {
   grep -v '^[[:space:]]*#' "$1"
 }
 
-@test "the profile is the node base plus om3, role CNH, and nothing of the compute or storage roles" {
-  grep -q 'imports = \[ ../hps-node.nix ../hps-opensvc.nix \];' "$CNH"
+@test "the profile is the node base, role CNH, and nothing of the compute or storage roles" {
+  grep -q 'imports = \[ ../hps-node.nix \];' "$CNH"
   grep -q '^  hps.roles = "CNH";' "$CNH"
   run ! bash -c "grep -v '^[[:space:]]*#' '$CNH' | grep -E 'storage\\.nix|compute\\.nix|converged\\.nix|libvirtd|services\\.target|extraPools|zpool'"
 }

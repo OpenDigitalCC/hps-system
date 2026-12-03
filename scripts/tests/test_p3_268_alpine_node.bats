@@ -234,18 +234,6 @@ svc() { cat "$HPS_OPENRC_DIR/$1"; }
   grep -qx 'rc-service hps-shutdown-storage start' "$CALLS"
 }
 
-@test "init, Alpine, SCH: om3 waits for its cluster secret, takes its arguments from the environment file, restarts itself" {
-  run bash "$TEST_DIR/bundle/init" boot
-  ok0
-  run svc opensvc-daemon
-  [[ "$output" == *"supervisor=supervise-daemon"* ]]
-  [[ "$output" == *'command_args="daemon run $OSVC_DAEMON_ARGS"'* ]]
-  [[ "$output" == *"opensvc.env"* ]]
-  [[ "$output" == *"osvc-cluster-secret"* ]]
-  [[ "$output" == *"respawn_delay=5"* ]]
-  ! grep -qx 'rc-service opensvc-daemon start' "$CALLS"
-}
-
 @test "init, Alpine: logs go to the IPS by syslog, one mirror monitor, no firewall to open" {
   run bash "$TEST_DIR/bundle/init" boot
   ok0

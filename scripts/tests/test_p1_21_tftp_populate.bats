@@ -65,7 +65,6 @@ teardown() {
   update_dns_dhcp_files() { :; }
   create_config_rsyslog() { :; }
   create_config_chrony() { :; }
-  osvc_prepare_cluster() { :; }
   run supervisor_prepare_services
   [ "$status" -eq 0 ]
   [ -f "$TEST_DIR/config/tftp/snponly.efi" ]

@@ -20,10 +20,10 @@ nix_code() {
   grep -v '^[[:space:]]*#' "$1"
 }
 
-@test "the profile is the node base, role BLD, nothing of om3, storage, compute or podman" {
+@test "the profile is the node base, role BLD, nothing of storage, compute or podman" {
   grep -q 'imports = \[ ../hps-node.nix \];' "$BLD"
   grep -q '^  hps.roles = "BLD";' "$BLD"
-  run ! bash -c "nix_code() { grep -v '^[[:space:]]*#' \"\$1\"; }; nix_code '$BLD' | grep -E 'hps-opensvc|storage\\.nix|compute\\.nix|converged\\.nix|libvirtd|podman|zpool'"
+  run ! bash -c "nix_code() { grep -v '^[[:space:]]*#' \"\$1\"; }; nix_code '$BLD' | grep -E 'storage\\.nix|compute\\.nix|converged\\.nix|libvirtd|podman|zpool'"
 }
 
 @test "every builder script is allowlisted under profile node in the builder profile only" {

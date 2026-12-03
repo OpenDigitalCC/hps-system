@@ -106,13 +106,12 @@ build_bundle() {
   [ "$base_at" -lt "$nixos_at" ]
 }
 
-@test "nixos init sequence runs base inits first and leaves out ctrl-exec and opensvc" {
+@test "nixos init sequence runs base inits first and leaves out ctrl-exec" {
   build_bundle
   seq=$(sed -n '/^HPS_INIT_SEQUENCE=(/,/^)/p' "$TEST_DIR/bundle.sh" | tr -d ' ')
   [[ "$seq" == *'"n_configure_reboot_logging"'* ]]
   [[ "$seq" == *'"n_set_hostname_and_hosts"'* ]]
   [[ "$seq" != *n_ctrl_exec_enrol* ]]
-  [[ "$seq" != *n_install_opensvc_packages* ]]
   # base/common-post (os=*) precedes the nixos.init action.
   post_at=$(printf '%s\n' "$seq" | grep -n n_configure_ips_profile | cut -d: -f1)
   host_at=$(printf '%s\n' "$seq" | grep -n n_set_hostname_and_hosts | cut -d: -f1)
@@ -203,10 +202,7 @@ build_bundle() {
 @test "base package-installing paths skip on nixos instead of failing" {
   make_nixos
   load_base
-  source "$NM/base/n_install_opensvc_packages.sh"
   source "$NM/base/n_ctrl-exec.sh"
-  run n_install_opensvc_packages
-  [ "$status" -eq 0 ]
   run n_install_ctrl_exec
   [ "$status" -eq 0 ]
   run n_ctrl_exec_enrol

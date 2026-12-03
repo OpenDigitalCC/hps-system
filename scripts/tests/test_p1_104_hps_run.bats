@@ -156,7 +156,7 @@ teardown() {
 }
 
 @test "a dispatcher that never returns is cut off after CE_RUN_TIMEOUT (124)" {
-  FAKE_CED_HANG=1 CE_RUN_TIMEOUT=1 run bash "$RUN" held01 osvc-status
+  FAKE_CED_HANG=1 CE_RUN_TIMEOUT=1 run bash "$RUN" held01 vm-status
   [ "$status" -eq 124 ]
-  [[ "$output" == *"osvc-status on held01.lab.hps: no answer from the dispatcher within 1s"* ]]
+  [[ "$output" == *"vm-status on held01.lab.hps: no answer from the dispatcher within 1s"* ]]
 }

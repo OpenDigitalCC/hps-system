@@ -22,7 +22,7 @@ my $SHA  = 'a' x 64;
 my $CE   = 'c' x 64;
 my $PUB  = 'hps-repo-bld-001-1:' . ('B' x 43) . '=';
 my $PUB2 = 'hps-repo-bld-001-1:' . ('C' x 43) . '=';
-my $P1   = '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-om3-3.0.0-rc60';
+my $P1   = '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hps-nagios-plugins-3.0.0-rc60';
 my $P2   = '/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-glibc-2.42';
 
 package FakeRun {

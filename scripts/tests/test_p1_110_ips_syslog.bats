@@ -33,7 +33,6 @@ setup() {
   }
   generate_dhcp_range_simple() { echo "192.0.2.100,192.0.2.119,12h"; }
   get_path_cluster_services_dir() { echo "$TEST_DIR/services"; }
-  install_opensvc_foreground_wrapper() { :; }
   _get_hps_environment() { echo "HPS_X=1"; }
   export -f hps_log hps_get_config cluster_registry generate_dhcp_range_simple
   export HPS_LOG="$TEST_DIR/log"
@@ -108,9 +107,11 @@ teardown() {
   run supervisor_configure_core_services
   [ "$status" -eq 0 ]
   conf="$TEST_DIR/supervisord.conf"
-  for p in dnsmasq lighttpd rsyslogd chronyd opensvc; do
+  for p in dnsmasq lighttpd rsyslogd chronyd; do
     grep -q "^\[program:$p\]" "$conf"
   done
+  run grep -qE '^\[eventlistener:post_start_config\]' "$conf"
+  [ "$status" -ne 0 ]
   run grep -cE '^std(out|err)_logfile=' "$conf"
   total="$output"
   run grep -cE '^std(out|err)_logfile=syslog$' "$conf"

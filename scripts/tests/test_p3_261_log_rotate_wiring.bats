@@ -21,7 +21,6 @@ setup() {
     esac
   }
   get_path_cluster_services_dir() { echo "$TEST_DIR/services"; }
-  install_opensvc_foreground_wrapper() { :; }
   _get_hps_environment() { echo "HPS_X=1"; }
   export -f hps_log hps_get_config get_path_cluster_services_dir
   export HPS_LOG="$TEST_DIR/log"

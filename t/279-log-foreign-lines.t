@@ -50,7 +50,7 @@ my @foreign = (
 );
 my @own = (
     ev('09:30:00', 'ips', 'info', 'service', 'hps-monitor', 'ok', 'hps-monitor: alive'),
-    ev('09:40:00', 'ips', 'warning', 'issue', 'om3-hb:a:b', 'open', 'hps-issue: opened I-2'),
+    ev('09:40:00', 'ips', 'warning', 'issue', 'peer-beat:a:b', 'open', 'hps-issue: opened I-2'),
 );
 spew("$logd/events.log", @own, @foreign);
 my $log = HPS::Log->new(log_dir => $logd, now => $now, domain => '');
@@ -58,7 +58,7 @@ my $a = $log->attention;
 is($a->{status}, 'attention', 'attention: this cluster\'s own problem is there');
 is($a->{counts}{warning}, 1, 'one warning: the foreign ones are not counted');
 is($a->{counts}{urgent}, 0, 'and the foreign urgent line is not shown');
-is_deeply([ map { "$_->{kind} $_->{subject}" } @{ $a->{problems} } ], ['issue om3-hb:a:b'], 'the problems list holds only this cluster\'s');
+is_deeply([ map { "$_->{kind} $_->{subject}" } @{ $a->{problems} } ], ['issue peer-beat:a:b'], 'the problems list holds only this cluster\'s');
 is($a->{events}, 2, 'the event count holds only this cluster\'s lines');
 
 spew("$logd/events.log", ev('09:30:00', 'ips', 'info', 'service', 'hps-monitor', 'ok', 'hps-monitor: alive'), @foreign);

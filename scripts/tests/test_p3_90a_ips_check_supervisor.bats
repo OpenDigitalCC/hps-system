@@ -17,7 +17,6 @@ setup() {
       *) return 1 ;;
     esac
   }
-  install_opensvc_foreground_wrapper() { :; }
   _get_hps_environment() { echo "HPS_X=1"; }
   export -f hps_log hps_get_config
   export HPS_LOG="$TEST_DIR/log" HPS_SYSTEM_BASE="/srv/hps-system"

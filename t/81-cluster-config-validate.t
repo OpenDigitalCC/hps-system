@@ -61,17 +61,11 @@ good('network_time_server', '10.99.1.1', 'an ip');
 bad('network_time_server', '10.99.1', 'a malformed ip');
 good('network_time_server', '', 'empty (optional)');
 bad('network_syslog_server', 'host', 'a name for an ip rule');
-good('osvc_log_level', 'warn', 'warn');
-bad('osvc_log_level', 'trace', 'trace');
-good('osvc_listener_port', '1024', 'port 1024');
-bad('osvc_listener_port', '1023', 'port 1023');
-bad('osvc_listener_port', '65536', 'port 65536');
-good('osvc_web_ui', 'no', 'no');
-bad('osvc_web_ui', 'true', 'true for yes/no');
-bad('osvc_hb_interval', '61', 'interval 61');
-bad('osvc_hb_timeout', '4', 'timeout 4');
-bad('osvc_hb_type', 'broadcast', 'broadcast');
-good('osvc_templates_url', '', 'empty url');
+good('workload_autostart', 'off', 'off');
+bad('workload_autostart', 'maybe', 'maybe');
+good('zfs_arc_max_pct', '90', 'pct 90');
+bad('zfs_arc_max_pct', '91', 'pct 91');
+bad('zfs_arc_max_pct', '0', 'pct 0');
 
 # --- derived DHCP keys
 is_deeply(HPS::ClusterConfig::derive_dhcp('10.99.1.77/24'),
@@ -170,10 +164,6 @@ is($reg->cluster_get('lab', 'network_storage_vlan31_allocated'), 'true', 'apply 
 $plan = $cc->plan([ { key => 'network_dhcp_ip', value => '10.99.1.2', line => 7 } ]);
 like($plan->{errors}[0]{message}, qr/expected 10\.99\.1\.1/, 'a given derived key must agree');
 is($plan->{errors}[0]{line}, 7, 'the error carries its line');
-$plan = $cc->plan([ { key => 'osvc_web_port', value => '1215', line => 1 } ]);
-like($plan->{errors}[0]{message}, qr/same as the listener/, 'web port equal to the listener port is refused');
-$plan = $cc->plan([ { key => 'osvc_hb_timeout', value => '5', line => 1 } ]);
-like($plan->{errors}[0]{message}, qr/greater than interval/, 'timeout not above interval is refused');
 $plan = $cc->plan([ { key => 'bogus', value => '1', line => 9 }, { key => 'network_storage_mtu', value => 'x', line => 10 } ]);
 is(scalar @{ $plan->{errors} }, 2, 'every error is reported');
 $plan = $cc->plan([ { key => 'api_secret_key', value => '1', line => 1 } ]);
@@ -182,13 +172,13 @@ $plan = $cc->plan([ { key => 'network_storage_vlan33_subnet', value => '10.31.2.
 like($plan->{errors}[0]{message}, qr/outside/, 'a VLAN key outside the range is refused');
 
 # --- parse_file
-my ($entries, $errors) = HPS::ClusterConfig::parse_file("# c\n\nDESCRIPTION = a b\nosvc_hb_type=multicast\n");
-is_deeply([ map { "$_->{key}=$_->{value}\@$_->{line}" } @$entries ], [ 'DESCRIPTION=a b@3', 'osvc_hb_type=multicast@4' ], 'key = value lines parse with line numbers');
+my ($entries, $errors) = HPS::ClusterConfig::parse_file("# c\n\nDESCRIPTION = a b\nzfs_arc_max_pct=30\n");
+is_deeply([ map { "$_->{key}=$_->{value}\@$_->{line}" } @$entries ], [ 'DESCRIPTION=a b@3', 'zfs_arc_max_pct=30@4' ], 'key = value lines parse with line numbers');
 is(scalar @$errors, 0, 'no parse errors');
 ($entries, $errors) = HPS::ClusterConfig::parse_file("a = 1\nnonsense\na = 2\n");
 is(scalar @$errors, 2, 'a bad line and a duplicate are both reported');
-($entries, $errors) = HPS::ClusterConfig::parse_file('{"osvc_hb_interval": 7, "network_dhcp_enabled": true}');
-is_deeply({ map { $_->{key} => $_->{value} } @$entries }, { osvc_hb_interval => '7', network_dhcp_enabled => 'true' }, 'JSON object parses, booleans become true/false');
+($entries, $errors) = HPS::ClusterConfig::parse_file('{"zfs_arc_max_pct": 7, "network_dhcp_enabled": true}');
+is_deeply({ map { $_->{key} => $_->{value} } @$entries }, { zfs_arc_max_pct => '7', network_dhcp_enabled => 'true' }, 'JSON object parses, booleans become true/false');
 
 # --- bootstrap keys and the layout
 good('network_static_start', '10.99.1.200', 'an ip');

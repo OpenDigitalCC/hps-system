@@ -23,9 +23,9 @@ teardown() {
 }
 
 P1=/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-glibc-2.42
-P2=/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-om3-3.0.0-rc60
+P2=/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-hps-nagios-plugins-3.0.0-rc60
 P3=/nix/store/cccccccccccccccccccccccccccccccc-ctrl-exec-agent-0.14.7
-D1=/nix/store/dddddddddddddddddddddddddddddddd-om3-3.0.0-rc60.drv
+D1=/nix/store/dddddddddddddddddddddddddddddddd-hps-nagios-plugins-3.0.0-rc60.drv
 
 # a_runner: HPS_BUILDER_RUN records its arguments.
 a_runner() {
@@ -271,14 +271,14 @@ an_update() {
   p3_204_key
   p3_204_src
   echo "BOOT_IMAGE=bzImage hps.ips=10.99.1.1 hps.proxy=http://10.99.1.2:3128" > "$HPS_CMDLINE"
-  printf 'these 2 derivations will be built:\n  %s\n  /nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-om3-3.0.0-rc60-go-modules.drv\nthese 2 paths will be fetched (1.0 MiB download, 3.0 MiB unpacked):\n  %s\n  %s\n' \
+  printf 'these 2 derivations will be built:\n  %s\n  /nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-hps-nagios-plugins-3.0.0-rc60-go-modules.drv\nthese 2 paths will be fetched (1.0 MiB download, 3.0 MiB unpacked):\n  %s\n  %s\n' \
     "$D1" "$P1" "$P3" > "$STATE/dry.node-base"
   printf 'this path will be fetched (1.0 MiB download, 3.0 MiB unpacked):\n  %s\n' "$P1" > "$STATE/dry.node-builder"
   cat > "$STATE/drvshow.json" <<EOF
 {"$D1": {"outputs": {"out": {"path": "$P2"}}, "env": {}},
- "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-om3-3.0.0-rc60-go-modules.drv": {"outputs": {"out": {"hash": "abc", "method": "nar"}}, "env": {"outputHash": "sha256-x"}}}
+ "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-hps-nagios-plugins-3.0.0-rc60-go-modules.drv": {"outputs": {"out": {"hash": "abc", "method": "nar"}}, "env": {"outputHash": "sha256-x"}}}
 EOF
-  p3_204_tags opensvc/om3 v3.0.0-rc59 v3.0.0-rc60 v3.0.0-alpha111 v3.0.0-rc62 v3.0.0-beta9 v3.0.0-rc61 v2.1.9
+  p3_204_tags example/tool v3.0.0-rc59 v3.0.0-rc60 v3.0.0-alpha111 v3.0.0-rc62 v3.0.0-beta9 v3.0.0-rc61 v2.1.9
   p3_204_tags OpenDigitalCC/ctrl-exec-plugins v0.3.10 v0.3.11
   p3_204_tags OpenDigitalCC/ctrl-exec v0.14.6 v0.14.7
 }
@@ -292,25 +292,25 @@ EOF
   grep -qE "nix .*build --dry-run .*path:$MNT/src/s1#node-builder$" "$SHIM_LOG"
   grep -qE "nix .*build --dry-run .*path:$MNT/src/s1#ipxe$" "$SHIM_LOG"
   [ "$(sort "$STATE/realised")" = "$(printf '%s\n' "$P1" "$P3")" ]
-  [ "$(cat "$STATE/fod-built")" = /nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-om3-3.0.0-rc60-go-modules.drv ]
+  [ "$(cat "$STATE/fod-built")" = /nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-hps-nagios-plugins-3.0.0-rc60-go-modules.drv ]
   run ! grep -q "build .*$D1" "$SHIM_LOG"
   run ! grep -q 'build.sh' "$SHIM_LOG"
   grep -qF 'egress through http://10.99.1.2:3128' "$MNT/state/build-20261112T100000Z.log"
   grep -qxF 'INPUT github:OpenDigitalCC/ctrl-exec pinned=none newest=v0.14.7 unpinned' "$MNT/state/inputs.txt"
-  grep -qxF 'INPUT github:opensvc/om3 pinned=v3.0.0-rc60 newest=v3.0.0-rc62 NEWER' "$MNT/state/inputs.txt"
+  grep -qxF 'INPUT github:example/tool pinned=v3.0.0-rc60 newest=v3.0.0-rc62 NEWER' "$MNT/state/inputs.txt"
   grep -qxF 'INPUT github:OpenDigitalCC/ctrl-exec-plugins pinned=v0.3.11 newest=v0.3.11 current' "$MNT/state/inputs.txt"
   run ! grep -q 'NixOS/nixpkgs' "$MNT/state/inputs.txt"
-  grep -qE "^curl .*--proto =https http://gh.test/repos/opensvc/om3/tags\?per_page=100&page=1$" "$SHIM_LOG"
+  grep -qE "^curl .*--proto =https http://gh.test/repos/example/tool/tags\?per_page=100&page=1$" "$SHIM_LOG"
   jq -e '.mode == "update" and .state == "ok" and (.detail | startswith("fetched=2 fixed_output=1 left_to_build=1"))' "$MNT/state/last.json"
 }
 
 @test "run update: a fixed-output fetch that fails names the hosts its log names and fails the update; the rest is still published" {
   an_update
-  echo /nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-om3-3.0.0-rc60-go-modules.drv > "$STATE/fod-fail"
+  echo /nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-hps-nagios-plugins-3.0.0-rc60-go-modules.drv > "$STATE/fod-fail"
   echo "$P3" >> "$STATE/store"
   run bash "$B/hps-builder-run.sh" --id 20261112T100000Z --mode update --src "$MNT/src/s1" --profiles "node-base node-builder"
   [ "$status" -eq 1 ]
-  grep -qF 'UPDATE-FETCH-FAILED om3-3.0.0-rc60-go-modules.drv: hosts its log names: proxy.golang.org storage.googleapis.com' "$MNT/state/build-20261112T100000Z.log"
+  grep -qF 'UPDATE-FETCH-FAILED hps-nagios-plugins-3.0.0-rc60-go-modules.drv: hosts its log names: proxy.golang.org storage.googleapis.com' "$MNT/state/build-20261112T100000Z.log"
   grep -qF 'REPO-UPDATE FAILED' "$MNT/state/build-20261112T100000Z.log"
   [ -f "$MNT/repo/nix-cache/cccccccccccccccccccccccccccccccc.narinfo" ]
   jq -e '.state == "failed"' "$MNT/state/last.json"
@@ -321,7 +321,7 @@ EOF
   rm -rf "$STATE/www/repos"
   run bash "$B/hps-builder-run.sh" --id 20261112T100000Z --mode update --src "$MNT/src/s1" --profiles "node-base node-builder"
   [ "$status" -eq 0 ]
-  grep -qxF 'INPUT github:opensvc/om3 pinned=v3.0.0-rc60 newest=unknown unknown' "$MNT/state/inputs.txt"
+  grep -qxF 'INPUT github:example/tool pinned=v3.0.0-rc60 newest=unknown unknown' "$MNT/state/inputs.txt"
 }
 
 # --- repo-status ----------------------------------------------------------------------
@@ -344,13 +344,13 @@ EOF
   mkdir -p "$MNT/out/nixos-a" "$MNT/out/nixos-b"
   echo nixos-b > "$MNT/out/latest"
   echo '{"id":"20261112T100000Z","mode":"update","state":"ok","rc":0,"seconds":9}' > "$MNT/state/last.json"
-  printf 'INPUT github:opensvc/om3 pinned=v3.0.0-rc60 newest=v3.0.0-rc62 NEWER\nINPUT github:x/y pinned=v1.0.0 newest=v1.0.0 current\n' > "$MNT/state/inputs.txt"
+  printf 'INPUT github:example/tool pinned=v3.0.0-rc60 newest=v3.0.0-rc62 NEWER\nINPUT github:x/y pinned=v1.0.0 newest=v1.0.0 current\n' > "$MNT/state/inputs.txt"
   echo 'last line' > "$MNT/state/build-20261112T100000Z.log"
   run bash "$S/repo-status" --log 1
   [ "$status" -eq 0 ]
   [[ "$output" == *"REPO-PUBKEY hps-repo-test-1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="* ]]
   [[ "$output" == *"paths=4 signed=3 unsigned=1 nar_bytes=601"* ]]
-  [[ "$output" == *"PACKAGE om3 3.0.0-rc60 $P2 signed=yes"* ]]
+  [[ "$output" == *"PACKAGE hps-nagios-plugins 3.0.0-rc60 $P2 signed=yes"* ]]
   [[ "$output" == *"PACKAGE ctrl-exec-agent 0.14.7 $P3 signed=no"* ]]
   [[ "$output" == *"PACKAGE hps-netboot-node-base - /nix/store/ffffffffffffffffffffffffffffffff-hps-netboot-node-base signed=yes"* ]]
   [[ "$output" != *"PACKAGE glibc"* ]]

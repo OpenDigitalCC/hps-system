@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 #
 # IPS-06: one hostname rule (docs/NAMING.md). Every identity is the FQDN
-# <label>.<cluster dns domain>: kernel hostname, om3 node names, ctrl-exec
+# <label>.<cluster dns domain>: kernel hostname, node names, ctrl-exec
 # agent names, iSCSI initiator name. Helpers, producers and comparers, the
 # 63-character cap, the LIO IQN rule, and the Nix wiring (no nix on this host:
 # source greps).
@@ -132,21 +132,6 @@ node_shims() {
   run -0 n_set_hostname_and_hosts
   grep -qxE 'hostnamectl set-hostname (--transient )?node-01.lab.hps' "$SHIM_LOG"
   ! grep -q 'hostnamectl set-hostname node-01$' "$SHIM_LOG"
-}
-
-# ---- om3 names ---------------------------------------------------------------------
-
-@test "hps-osvc-config matches the FQDN exactly and writes the FQDNs as listed" {
-  export OSVC_ETC="$T/osvc" HPS_HOSTNAME=sch-001.lab.hps
-  mkdir -p "$HPS_RUN_DIR"
-  echo "hps.ips=192.0.2.1" > "$HPS_CMDLINE"
-  printf '%s\n' "$(printf 'ab%.0s' {1..16})" > "$HPS_RUN_DIR/osvc-cluster-secret"
-  printf '#!/usr/bin/env bash\ncase "${*: -1}" in *cmd=cluster_nodes*) printf "cluster lab\\nnode sch-001.lab.hps 192.0.2.11\\nnode tch-002.lab.hps 192.0.2.12\\n" ;; *) exit 22 ;; esac\n' > "$T/bin/curl"
-  chmod +x "$T/bin/curl"
-  PATH="$T/bin:$PATH" run -0 bash "$BOOT/hps-osvc-config.sh"
-  grep -qx 'nodes = sch-001.lab.hps tch-002.lab.hps' "$OSVC_ETC/cluster.conf"
-  HPS_HOSTNAME=sch-001 PATH="$T/bin:$PATH" run -3 bash "$BOOT/hps-osvc-config.sh"
-  ! grep -q 'first label' "$BOOT/hps-osvc-config.sh" || grep -q 'No first-label match' "$BOOT/hps-osvc-config.sh"
 }
 
 # ---- iSCSI names ----------------------------------------------------------------------

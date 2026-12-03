@@ -139,7 +139,7 @@ EOF
 # programs: the packages' programs, as the profile and the packages' own store paths would have them
 programs() {
   local p
-  for p in virsh qemu-img tcpdump jq mdadm targetcli smartctl xxd om zpool zfs awk; do
+  for p in virsh qemu-img tcpdump jq mdadm targetcli smartctl xxd zpool zfs awk; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\n' "$p" > "$HPS_NIX_PROFILE/bin/$p"
   done
   mkdir -p "$TEST_DIR/qemu/bin" "$TEST_DIR/qemu/share/qemu" "$TEST_DIR/iscsi/sbin" "$TEST_DIR/iscsi/etc/iscsi"
@@ -207,7 +207,7 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
 
 @test "the bundle carries the role file and the boot scripts the pinned images run as units" {
   mkdir -p "$TEST_DIR/x" && tar -xzf "$TEST_DIR/serve/bundle.tgz" -C "$TEST_DIR/x"
-  for f in role lib/hps-time lib/hps-log-journal lib/hps-iscsi-name lib/hps-osvc-config lib/hps-md-event lib/hps-shutdown-storage lib/hps-pair; do
+  for f in role lib/hps-time lib/hps-log-journal lib/hps-iscsi-name lib/hps-md-event lib/hps-shutdown-storage lib/hps-pair; do
     [ -f "$TEST_DIR/x/$f" ] || { echo "no $f"; return 1; }
   done
   [ -x "$TEST_DIR/x/lib/hps-md-event" ] && [ -x "$TEST_DIR/x/lib/hps-log-journal" ]
@@ -217,7 +217,7 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
 }
 
 @test "every action the starter node may run is a file of the bundle, including the waiting fixes" {
-  for n in vm-resume vm-save vm-restore mirror-stop mirror-detach-leg leg-resolve host-reserve-apply osvc-secret-set; do
+  for n in vm-resume vm-save vm-restore mirror-stop mirror-detach-leg leg-resolve host-reserve-apply; do
     grep -q "^$n " "$ROOT/node-manager/bundle/allowlist" || { echo "$n not in the allowlist"; return 1; }
     [ -x "$ROOT/node-manager/bundle/../nixos-26/scripts/$n" ] || { echo "no script $n"; return 1; }
   done
@@ -232,7 +232,7 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
   [[ "$output" == *"done: bundle"* ]]
   ln() { grep -nE "$1" "$CALLS" | head -1 | cut -d: -f1; }
   pair="$(ln '^hps-pair')"
-  for u in hps-log-journal libvirtd opensvc-daemon hps-shutdown-storage; do
+  for u in hps-log-journal libvirtd hps-shutdown-storage; do
     [ "$(ln "^systemctl start $u.service")" -lt "$pair" ] || { echo "$u not before pairing"; return 1; }
   done
   [ "$(ln '^systemctl start iscsid.service')" -gt "$pair" ]
@@ -262,7 +262,7 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
   echo CNH > "$TEST_DIR/serve/type"
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 0 ]
-  ! grep -qE 'systemctl start (libvirtd|iscsid|opensvc|hps-log-journal)' "$CALLS"
+  ! grep -qE 'systemctl start (libvirtd|iscsid|hps-log-journal)' "$CALLS"
   [ ! -e "$HPS_SYSTEMD_DIR/libvirtd.service" ]
 }
 
@@ -386,27 +386,6 @@ unit() { cat "$HPS_SYSTEMD_DIR/$1.service"; }
   ! grep -q 'dport 3260' "$CALLS"
 }
 
-@test "om3: its unit waits for the cluster secret, is restarted by osvc-secret-set under that name, ports 1215 and 10000" {
-  run bash "$TEST_DIR/bundle/init" boot
-  [ "$status" -eq 0 ]
-  u="$(unit opensvc-daemon)"
-  [[ "$u" == *"ConditionPathExists=$HPS_RUN_DIR/osvc-cluster-secret"* ]]
-  [[ "$u" == *"StartLimitIntervalSec=0"* ]]
-  [[ "$u" == *"EnvironmentFile=-$HPS_RUN_DIR/opensvc.env"* ]]
-  [[ "$u" == *"ExecStart=$HPS_NIX_PROFILE/bin/om daemon run \$OSVC_DAEMON_ARGS"* ]]
-  [[ "$u" == *"ExecStartPre="*"$HPS_RUN_DIR/bundle/lib/hps-osvc-config"* ]]
-  [[ "$u" == *"WorkingDirectory=/var/lib/opensvc"* ]]
-  [[ "$u" == *"HOME=/var/lib/opensvc"* ]]
-  [[ "$u" == *"Restart=always"* ]]
-  # the [Unit] options are in [Unit], the rest in [Service]
-  [ "$(printf '%s\n' "$u" | sed -n '/^\[Unit\]/,/^\[Service\]/p' | grep -c StartLimitIntervalSec)" -eq 1 ]
-  grep -q 'systemctl restart opensvc-daemon.service' "$ROOT/node-manager/nixos-26/scripts/osvc-secret-set"
-  grep -qx 'iptables -I nixos-fw 1 -p tcp --dport 1215 -j nixos-fw-accept' "$CALLS"
-  grep -qx 'iptables -I nixos-fw 1 -p tcp --dport 10000 -j nixos-fw-accept' "$CALLS"
-  [ -d "$HPS_ROOT/etc/opensvc" ] && [ "$(stat -c %a "$HPS_ROOT/etc/opensvc")" = 700 ]
-  grep -qx 'groupadd --system opensvc' "$CALLS"
-}
-
 @test "log forwarding: a unit sends the journal to the IPS with the bundle's script, not rsyslog (335 MiB of RAM)" {
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 0 ]
@@ -499,17 +478,17 @@ EOS
 # --- failure and repeat ---------------------------------------------------------
 
 @test "a failed role step is said, does not stop the pairing, and makes the exit 1 with its name" {
-  rm "$HPS_NIX_PROFILE/bin/om"
+  rm "$HPS_NIX_PROFILE/bin/awk"
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 1 ]
-  [[ "$output" == *"om (om3) is not installed"* ]]
+  [[ "$output" == *"missing programs: awk"* ]]
   [[ "$output" == *"role step failed"* ]]
-  [[ "$output" == *"a role step failed: om3"* ]]
+  [[ "$output" == *"a role step failed: monitoring checks"* ]]
   grep -q '^hps-pair' "$CALLS"
   # the rest of the role was done
   grep -q 'systemctl start libvirtd.service' "$CALLS"
   grep -q 'systemctl start iscsid.service' "$CALLS"
-  grep -q 'message=error: role step failed: om3' "$CALLS"
+  grep -q 'message=error: role step failed: monitoring checks' "$CALLS"
 }
 
 @test "a failed net-bridge-ensure is a failed role step: said, counted, init ends 1 naming 'bridges', the IPS log has it; the pairing and the rest of the role still run" {
@@ -520,7 +499,7 @@ EOS
   [[ "$output" != *"(continuing)"* ]]
   grep -q 'message=error: role step failed: bridges' "$CALLS"
   grep -q '^hps-pair' "$CALLS"
-  grep -q 'systemctl start opensvc-daemon.service' "$CALLS"
+  grep -q 'systemctl start libvirtd.service' "$CALLS"
   grep -q 'systemctl start hps-shutdown-storage.service' "$CALLS"
 }
 
@@ -575,10 +554,7 @@ EOS
   done
 }
 
-@test "the new local package is om3, by store path, and nothing named by path is a guess: every path is one the lab's pinned images use" {
-  grep -qE '^om3 /nix/store/[0-9a-z]{32}-om3-3\.0\.0-rc62$' "$ROOT/lib/starter/nixos.packages"
-  # the flake pins the same tag
-  grep -q 'v3.0.0-rc62' "$ROOT/flake.nix"
+@test "a package named by store path is never a guess: every path is one the lab's pinned images use" {
   # a package list line names a store path or a name, never both a path and a version search
   ! grep -E '^[a-z]' "$ROOT/lib/starter/nixos.packages" | grep -vE '^[A-Za-z0-9][A-Za-z0-9._+-]*( [a-z]+| /nix/store/[0-9a-z]{32}-[A-Za-z0-9._+-]+)?$'
 }
@@ -593,7 +569,7 @@ EOS
 @test "the programs the storage and compute scripts call are all in the starter or in a role's packages" {
   # the programs a script calls that the starter (a NixOS installer image) does not have must come from a role line
   have="$(sed 's/#.*//' "$ROOT/lib/starter/nixos.packages" | awk 'NF {print $1}')"
-  for want in "jq jq" "smartctl smartmontools" "xxd xxd" "tcpdump tcpdump" "targetcli targetcli-fb" "iscsiadm open-iscsi" "virsh libvirt" "qemu-img qemu-headless" "om om3" "mdadm mdadm"; do
+  for want in "jq jq" "smartctl smartmontools" "xxd xxd" "tcpdump tcpdump" "targetcli targetcli-fb" "iscsiadm open-iscsi" "virsh libvirt" "qemu-img qemu-headless" "mdadm mdadm"; do
     pkg="${want#* }"
     printf '%s\n' "$have" | grep -qx "$pkg" || { echo "no package $pkg for ${want%% *}"; return 1; }
   done
@@ -746,7 +722,7 @@ EOS
   m="$ROOT/nix/modules/hps-monitor.nix"
   for l in 'timeout = 10' 'budget = 50' 'disk_root = check_disk -w 20% -c 10% -p /' 'load = check_load -r -w 1.5,1.2,1 -c 3,2.5,2' \
     'mem = check_mem -w 10 -c 5' 'swap = check_swap_use -w 50 -c 80' 'procs = check_procs -k -w 1000 -c 2000' \
-    'cpu = check_cpu' 'net = check_net' 'diskio = check_diskio' 'osvc_hb = check_osvc_hb'; do
+    'cpu = check_cpu' 'net = check_net' 'diskio = check_diskio'; do
     grep -qxF "$l" "$c" || { echo "no $l in checks.conf"; return 1; }
     grep -qF "\"$l\"" "$m" || { echo "$l is not in hps-monitor.nix"; return 1; }
   done
@@ -760,14 +736,14 @@ EOS
   grep -qF 'diskCrit = "90";' "$m"
   grep -qF '"disk_other = check_fs -a"' "$m"
   # and no check beyond those: the module's and the role's three storage and compute ones
-  [ "$(grep -cE '^[a-z_]+ = ' "$c")" -eq 18 ]
+  [ "$(grep -cE '^[a-z_]+ = ' "$c")" -eq 17 ]
 }
 
 @test "monitoring: the plugin directory holds real files: the package's four standard checks and the bundle's usage checks with the PATH line filled in" {
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 0 ]
   d="$HPS_RUN_DIR/nagios-plugins"
-  for p in check_disk check_load check_procs check_mem check_cpu check_net check_diskio check_fs check_swap_use check_osvc_hb check_zpool check_zpool_io check_vms check_guest_nics; do
+  for p in check_disk check_load check_procs check_mem check_cpu check_net check_diskio check_fs check_swap_use check_zpool check_zpool_io check_vms check_guest_nics; do
     [ -f "$d/$p" ] && [ ! -L "$d/$p" ] && [ -x "$d/$p" ] || { echo "$p is not a real executable file in $d"; return 1; }
   done
   # the package's own file, as it is
@@ -777,7 +753,7 @@ EOS
   grep -qxF "export PATH=$HPS_NIX_PROFILE/bin:$HPS_NIX_PROFILE/sbin:/run/wrappers/bin:/run/current-system/sw/bin:\"\$PATH\"" "$d/check_vms"
   diff <(grep -vE '^(export PATH=|# @HPS_PATH@)' "$d/check_vms") <(grep -vE '^# @HPS_PATH@' "$ROOT/node-manager/nixos-26/plugins/check_vms")
   # every usage check of the tree that the pinned module installs carries the marker the substitution needs
-  for p in check_cpu check_net check_diskio check_fs check_swap_use check_zpool_io check_vms check_guest_nics check_osvc_hb; do
+  for p in check_cpu check_net check_diskio check_fs check_swap_use check_zpool_io check_vms check_guest_nics; do
     grep -qx '# @HPS_PATH@' "$ROOT/node-manager/nixos-26/plugins/$p" || { echo "$p has no marker line"; return 1; }
   done
 }

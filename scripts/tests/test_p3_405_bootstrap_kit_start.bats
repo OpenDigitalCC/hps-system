@@ -74,9 +74,8 @@ teardown() {
   grep -q "^warn " "$TEST_DIR/log"
 }
 
-@test "supervisor_prepare_services calls it, before the OpenSVC step" {
+@test "supervisor_prepare_services calls it" {
   local body
   body=$(declare -f supervisor_prepare_services)
   [[ "$body" == *supervisor_publish_bootstrap_kit* ]]
-  [[ "${body%%osvc_prepare_cluster*}" == *supervisor_publish_bootstrap_kit* ]]
 }

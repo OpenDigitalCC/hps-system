@@ -36,7 +36,7 @@ key() { jq -r . "$DB/$1.json"; }
 @test "a good pending set is written through apply, derived keys included, then DNS/DHCP files are generated" {
   CLUSTER_CONFIG_PENDING=("DESCRIPTION:Lab cluster" "network_dns_domain:lab.example"
     "network_dhcp_cidr:10.99.1.1/24" "network_storage_count:2" "network_storage_base_vlan:31"
-    "network_storage_subnet_base:10.31" "network_storage_subnet_cidr:24" "osvc_hb_type:unicast")
+    "network_storage_subnet_base:10.31" "network_storage_subnet_cidr:24" "dhcp_guard:report")
   run commit_changes
   [ "$status" -eq 0 ]
   [ "$(key DESCRIPTION)" = "Lab cluster" ]
@@ -49,40 +49,40 @@ key() { jq -r . "$DB/$1.json"; }
 }
 
 @test "the pending array is cleared after a good commit" {
-  CLUSTER_CONFIG_PENDING=("osvc_log_level:debug")
+  CLUSTER_CONFIG_PENDING=("hold_retry_seconds:45")
   commit_changes
   [ "${#CLUSTER_CONFIG_PENDING[@]}" -eq 0 ]
-  [ "$(key osvc_log_level)" = "debug" ]
+  [ "$(key hold_retry_seconds)" = "45" ]
 }
 
 @test "an invalid pair rejects the whole set: non-zero, errors printed, nothing written, no DNS/DHCP run" {
-  CLUSTER_CONFIG_PENDING=("DESCRIPTION:Lab cluster" "osvc_listener_port:80" "osvc_hb_type:broadcast")
+  CLUSTER_CONFIG_PENDING=("DESCRIPTION:Lab cluster" "hold_retry_seconds:2" "dhcp_guard:loud")
   run --separate-stderr commit_changes
   [ "$status" -ne 0 ]
   # shellcheck disable=SC2154
-  [[ "$stderr" == *"osvc_listener_port"* ]]
-  [[ "$stderr" == *"osvc_hb_type"* ]]
+  [[ "$stderr" == *"hold_retry_seconds"* ]]
+  [[ "$stderr" == *"dhcp_guard"* ]]
   [ ! -e "$DB/DESCRIPTION.json" ]
   [ ! -s "$DNS_CALLS" ]
 }
 
 @test "a rejected set stays pending so the menu can show it again" {
-  CLUSTER_CONFIG_PENDING=("osvc_listener_port:80")
+  CLUSTER_CONFIG_PENDING=("hold_retry_seconds:2")
   commit_changes || true
   [ "${#CLUSTER_CONFIG_PENDING[@]}" -eq 1 ]
 }
 
 @test "a value containing a colon is split at the first colon only" {
-  CLUSTER_CONFIG_PENDING=("osvc_templates_url:https://example.invalid:8443/t" "osvc_packages_url:")
+  CLUSTER_CONFIG_PENDING=("DESCRIPTION:Lab: east" "dhcp_guard:off")
   commit_changes
-  [ "$(key osvc_templates_url)" = "https://example.invalid:8443/t" ]
-  [ "$(key osvc_packages_url)" = "" ]
+  [ "$(key DESCRIPTION)" = "Lab: east" ]
+  [ "$(key dhcp_guard)" = "off" ]
 }
 
 @test "a key pended twice keeps its last value, as sequential writes did" {
-  CLUSTER_CONFIG_PENDING=("osvc_log_level:debug" "osvc_log_level:warn")
+  CLUSTER_CONFIG_PENDING=("hold_retry_seconds:45" "hold_retry_seconds:60")
   commit_changes
-  [ "$(key osvc_log_level)" = "warn" ]
+  [ "$(key hold_retry_seconds)" = "60" ]
 }
 
 @test "the keys cluster-bootstrap.sh pends beyond the menu are accepted" {

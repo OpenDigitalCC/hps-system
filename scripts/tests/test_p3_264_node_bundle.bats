@@ -28,7 +28,7 @@ build() {
   for f in TEMPLATE.qemu libvirt-qemu libvirtd virt-aa-helper; do
     cmp "$TEST_DIR/x/apparmor/$f" "$ROOT/node-manager/apparmor/$f"
   done
-  for f in check_cpu check_net check_diskio check_fs check_swap_use check_zpool check_zpool_io check_vms check_guest_nics check_osvc_hb; do
+  for f in check_cpu check_net check_diskio check_fs check_swap_use check_zpool check_zpool_io check_vms check_guest_nics; do
     cmp "$TEST_DIR/x/plugins/$f" "$ROOT/node-manager/nixos-26/plugins/$f"
     [ -x "$TEST_DIR/x/plugins/$f" ]
   done
@@ -154,7 +154,6 @@ repo() {
  "smartmontools":"/nix/store/77777777777777777777777777777777-smartmontools-7.5",
  "tcpdump":"/nix/store/88888888888888888888888888888888-tcpdump-4.99.6",
  "xxd":"/nix/store/99999999999999999999999999999999-xxd-tinyxxd-1.3.15",
- "om3":"/nix/store/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd-om3-3.0.0-rc62",
  "apparmor-parser":"/nix/store/abababababababababababababababab-apparmor-parser-4.1.7",
  "apparmor-profiles":"/nix/store/acacacacacacacacacacacacacacacac-apparmor-profiles-4.1.7",
  "nagios-check":"/nix/store/adadadadadadadadadadadadadadadad-nagios-check",
@@ -169,7 +168,7 @@ EOF
   [[ "$output" == *"-ctrl-exec-agent-0.14.7"* ]]
   [[ "$output" == *"-libvirt-12.2.0"* && "$output" == *"-qemu-host-cpu-only-headless-"* ]]
   [[ "$output" != *"targetcli"* ]]
-  [[ "$output" == *"-tcpdump-"* && "$output" == *"-om3-"* && "$output" == *"-jq-"* ]]
+  [[ "$output" == *"-tcpdump-"* && "$output" == *"-jq-"* ]]
   [[ "$output" != *"smartmontools"* && "$output" != *"-xxd-"* ]]
   # AppArmor for the guests is a compute thing; the monitoring checks are on both roles
   [[ "$output" == *"-apparmor-parser-"* && "$output" == *"-apparmor-profiles-"* ]]
@@ -177,7 +176,7 @@ EOF
   run node_role_packages x86_64:nixos:26.05 SCH "$ROOT" "$TEST_DIR/res"
   [ "$status" -eq 0 ]
   [[ "$output" == *"targetcli-fb"* && "$output" != *"libvirt"* ]]
-  [[ "$output" == *"smartmontools"* && "$output" == *"-xxd-"* && "$output" == *"-om3-"* ]]
+  [[ "$output" == *"smartmontools"* && "$output" == *"-xxd-"* ]]
   [[ "$output" != *"tcpdump"* ]]
   [[ "$output" != *"apparmor"* ]]
   [[ "$output" == *"-nagios-check"* && "$output" == *"-hps-nagios-plugins"* ]]

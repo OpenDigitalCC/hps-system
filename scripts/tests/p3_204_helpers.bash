@@ -148,8 +148,8 @@ p3_204_src() {
     ctrl-exec = {
       url = "github:OpenDigitalCC/ctrl-exec";
     };
-    om3-src = {
-      url = "github:opensvc/om3/v3.0.0-rc60"; # rev
+    tool-src = {
+      url = "github:example/tool/v3.0.0-rc60"; # rev
       flake = false;
     };
     ctrl-exec-plugins = {
@@ -165,7 +165,7 @@ PROFILES="node-base node-builder"
 echo "build.sh $*" >> "$SHIM_LOG"
 echo "env https_proxy=${https_proxy:-} BUILD_CACHE_PARAMS=${BUILD_CACHE_PARAMS:-}" >> "$SHIM_LOG"
 printf 'NIX_CONFIG<<\n%s\n>>\n' "${NIX_CONFIG:-}" >> "$SHIM_LOG"
-echo /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-om3-3.0.0-rc60 >> "$STATE/store"
+echo /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-hps-nagios-plugins-3.0.0-rc60 >> "$STATE/store"
 [[ "${FAKE_BUILD_RC:-0}" -eq 0 ]] || exit "$FAKE_BUILD_RC"
 out=""
 while [[ $# -gt 0 ]]; do [[ "$1" == --out ]] && out=$2; shift; done

@@ -10,7 +10,7 @@ use HPS::ClusterConfig;
 
 my $dir = "$Bin/../scripts/cluster-config.d";
 my @scripts = sort glob("$dir/*.sh");
-ok(scalar @scripts >= 6, 'the menu scripts are found');
+ok(scalar @scripts >= 5, 'the menu scripts are found');
 
 my %by_prompt = map { $_->{prompt} => $_ } HPS::ClusterConfig::questions();
 my %by_key    = map { $_->{key} => $_ } HPS::ClusterConfig::questions();
@@ -21,8 +21,6 @@ my %NOT_A_KEY = map { $_ => 1 } (
     'Keep current storage network configuration?',
     'Configure storage networks?',
     'Keep current system service configuration?',
-    'Keep current OpenSVC configuration?',
-    'Customize OpenSVC parameters?',
 );
 
 my ($n_prompts, $n_keys) = (0, 0);
@@ -48,7 +46,7 @@ for my $s (@scripts) {
             ok(HPS::ClusterConfig::is_derived_key($probe), "$name: stored key $k is a derived key");
         }
         elsif ($k eq '${key}') {
-            pass("$name: loop over the osvc defaults table (checked below)");
+            pass("$name: loop over a defaults table");
         }
         elsif ($k =~ /\$/) {
             fail("$name: unexpected variable key $k");
@@ -58,24 +56,11 @@ for my $s (@scripts) {
         }
     }
 }
-cmp_ok($n_prompts, '>=', 20, 'the prompt scan found the questions');
+cmp_ok($n_prompts, '>=', 15, 'the prompt scan found the questions');
 cmp_ok($n_keys, '>=', 25, 'the stored-key scan found the keys');
 
-# osvc keys of 090 are stored through a loop over the defaults table.
-open(my $fh, '<', "$dir/090-set-opensvc-params.sh") or die $!;
-my $osvc = do { local $/; <$fh> };
-close $fh;
-my @osvc = $osvc =~ /\["(osvc_[a-z_]+)"\]=/g;
-is(scalar @osvc, 9, '090 defines nine osvc parameters');
-ok($by_key{$_}, "090 default table key $_ is catalogued") for @osvc;
-
-# The stored-value check: defaults in the catalogue equal the script defaults.
-my %osvc_default;
-@osvc_default{@osvc} = $osvc =~ /\["osvc_[a-z_]+"\]="([^"]*)"/g;
-is($by_key{$_}{default}, $osvc_default{$_}, "$_ default matches 090") for @osvc;
-
 # Catalogue shape.
-my %groups = map { $_ => 1 } qw(description dns dhcp storage-networks services networks opensvc onboarding monitoring operator resources);
+my %groups = map { $_ => 1 } qw(description dns dhcp storage-networks services networks onboarding monitoring operator resources);
 for my $q (HPS::ClusterConfig::questions()) {
     ok($groups{ $q->{group} }, "$q->{key}: group $q->{group} is a known group");
     ok(length $q->{prompt} && length $q->{rule}, "$q->{key}: prompt and rule present");
@@ -85,11 +70,11 @@ is(scalar(keys %by_key), scalar(HPS::ClusterConfig::questions()), 'no key appear
 
 # The keys cluster-bootstrap.sh pends beyond the menu are catalogued too, so
 # the menu's commit step (shared with bootstrap) can send every pair through apply.
-open($fh, '<', "$Bin/../scripts/cluster-bootstrap.sh") or die $!;
+open(my $fh, '<', "$Bin/../scripts/cluster-bootstrap.sh") or die $!;
 my $boot = do { local $/; <$fh> };
 close $fh;
 my %boot_keys = map { $_ => 1 } $boot =~ /CLUSTER_CONFIG_PENDING\+=\("([A-Za-z0-9_-]+):/g;
-cmp_ok(scalar(keys %boot_keys), '>=', 30, 'the bootstrap key scan found the keys');
+cmp_ok(scalar(keys %boot_keys), '>=', 25, 'the bootstrap key scan found the keys');
 for my $k (sort keys %boot_keys) {
     ok($by_key{$k} || HPS::ClusterConfig::is_derived_key($k), "bootstrap key $k is catalogued or derived");
 }

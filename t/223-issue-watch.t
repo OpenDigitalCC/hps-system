@@ -22,7 +22,7 @@ my $RULES = "$Bin/../lib/hps-issue-rules.conf";
 my $rules = HPS::IssueWatch::load_rules($RULES);
 is_deeply($rules->{marker}{'mirror-leg'}, { severity => 'warning', key_fields => [qw(host mirror)] },
     'shipped: mirror-leg markers keyed by host,mirror');
-is(scalar @{ $rules->{rules} }, 19, 'shipped: nineteen raw-line rules');
+is(scalar @{ $rules->{rules} }, 17, 'shipped: seventeen raw-line rules');
 is(scalar(grep { ($_->{from} // '') eq 'ips' } @{ $rules->{rules} }), 14, 'fourteen of them for the IPS\'s own lines (from=ips)');
 
 for my $bad (
@@ -357,57 +357,18 @@ $w3->poll;
 is($is->get($du->{id})->{state}, 'resolved', 'OK resolves it');
 is(scalar(grep { $_->{kind} eq 'disk-usage' } $is->list(all => 1)), 1, 'one issue for the three lines');
 
-# om3 heartbeat send errors: one issue per host and peer, the end/begin pair of
-# a changed error does not resolve it, a real end does after settle, urgent
-# after 10 minutes
+# OpenSVC left the design (ADR 0012): the om3 heartbeat lines open nothing, from
+# an old node that still runs the old image or from anywhere else
 for my $l ('15:21:35.040 WRN daemon: hb: ucast: tx: hb#1: begin a send error period for node sch-002.s1.hps: dial tcp 10.11.0.10:0->10.11.0.11:10000: connect: connection refused',
-           'daemon: hb: ucast: tx: hb#1: begin a send error period for node sch-002.s1.hps: dial tcp 10.11.0.10:0->10.11.0.11:10000: connect: no route to host') {
+           'daemon: hb: ucast: tx: hb#1: end a send error period for node sch-002.s1.hps: dial tcp x: i/o timeout') {
     @m = HPS::IssueWatch::match($rules, rec('om', $l, 'sch-001'));
-    is_deeply([ map { "$_->{action} $_->{kind} $_->{fields}{host} $_->{fields}{peer}" } @m ], ['open om3-hb sch-001 sch-002'],
-        'om3 begin a send error period (with or without its time and level): open om3-hb, peer short');
+    is(scalar @m, 0, 'an om3 heartbeat line: no rule, nothing opened or resolved');
 }
-@m = HPS::IssueWatch::match($rules, rec('om', '15:21:30.622 INF daemon: hb: ucast: tx: hb#1: end a send error period for node sch-002.s1.hps: dial tcp x: i/o timeout', 'sch-001'));
-is_deeply([ map { "$_->{action} $_->{kind} $_->{fields}{peer}" } @m ], ['resolve om3-hb sch-002'], 'end a send error period: resolve');
-is($m[0]{rule}{settle}, 30, 'held back 30 s');
-my ($omo) = grep { $_->{kind} eq 'om3-hb' && $_->{action} eq 'open' } @{ $rules->{rules} };
-is($omo->{urgent_after}, 600, 'urgent after 10 minutes');
-
+ok(!(grep { ($_->{kind} // '') eq 'om3-hb' } @{ $rules->{rules} }), 'no om3-hb rule is shipped');
 my $om = "$logd/10.9.0.10/2026-11-13.log";
-my $omline = sub { my ($s, $what, $err) = @_;
-    "Nov 13 00:10:$s 10.9.0.10 [sch-001] om: daemon: hb: ucast: tx: hb#1: $what a send error period for node tch-003.lab.hps: dial tcp 10.9.0.10:0->10.9.0.13:10000: $err\n" };
-append($om, join '', map { $omline->(sprintf('%02d', $_), 'begin', 'connect: no route to host') } 1 .. 6);
+append($om, "Nov 13 00:10:01 10.9.0.10 [sch-001] om: daemon: hb: ucast: tx: hb#1: begin a send error period for node tch-003.lab.hps: dial tcp 10.9.0.10:0->10.9.0.13:10000: connect: no route to host\n");
 $w3->poll;
-my @hb = grep { $_->{kind} eq 'om3-hb' } $is->list;
-is(scalar @hb, 1, 'six begin lines: one om3-hb issue');
-is($hb[0]{key}, 'om3-hb:sch-001:tch-003', 'keyed by host and peer');
-is($hb[0]{seen}, 6, 'all counted');
-ok($hb[0]{urgent_at}, 'it carries its urgent_at');
-append($om, $omline->('10', 'end', 'connect: no route to host') . $omline->('10', 'begin', 'connect: connection refused'));
-$w3->poll;
-$now += 31;
-$w3->poll;
-is($is->get($hb[0]{id})->{state}, 'open', 'end then begin at once (the error changed): still open, no churn');
-is(scalar(grep { $_->{kind} eq 'om3-hb' } $is->list(all => 1)), 1, 'and no second issue');
-$now += 600;
-$w3->poll;
-is($is->get($hb[0]{id})->{severity}, 'urgent', 'still open after 10 minutes: urgent');
-is(scalar(grep { $_->{event} eq 'escalated' } @{ $is->get($hb[0]{id})->{trail} }), 1, 'escalated once');
-ok((grep { /\Aerr HPS-ALERT pri=urgent kind=issue subject=om3-hb:sch-001:tch-003 state=escalated hps-issue: escalated \S+ om3-hb:sch-001:tch-003: still unresolved, now urgent\z/ } @log), 'the escalation is an urgent event line');
-$now += 60;
-$w3->poll;
-is(scalar(grep { $_->{event} eq 'escalated' } @{ $is->get($hb[0]{id})->{trail} }), 1, 'and only once');
-append($om, $omline->('20', 'end', 'connect: connection refused'));
-$w3->poll;
-is($is->get($hb[0]{id})->{state}, 'open', 'a real end: not resolved at once');
-$now += 29;
-$w3->poll;
-is($is->get($hb[0]{id})->{state}, 'open', 'nor before 30 s');
-$now += 1;
-$w3->poll;
-is($is->get($hb[0]{id})->{state}, 'resolved', 'resolved once settled');
-like($is->get($hb[0]{id})->{trail}[-1]{detail}, qr/by log sch-001 om: .*end a send error period/, 'by the end line');
-is($is->get($hb[0]{id})->{resolution}{by}, 'log', 'a settled resolve keeps its resolution: by log');
-like($is->get($hb[0]{id})->{resolution}{result}, qr/\Aom: daemon: hb: ucast: tx: hb#1: end a send error period for node tch-003/, 'the end line');
+is(scalar(grep { $_->{kind} eq 'om3-hb' } $is->list(all => 1)), 0, 'a log line from an old node opens no om3-hb issue');
 
 # max_read: a big backlog is read in pieces, in order
 my $w4 = watcher(max_read => 200);
@@ -420,7 +381,7 @@ is($total, 10, 'a backlog larger than max_read is read over several polls');
 # the watcher binary checks its rules
 my $o = qx($^X $Bin/../bin/hps-issue-watch check-rules $RULES 2>&1);
 is($? >> 8, 0, 'hps-issue-watch check-rules: exit 0');
-like($o, qr/3 marker rule\(s\), 19 line rule\(s\)/, 'and counts them');
+like($o, qr/3 marker rule\(s\), 17 line rule\(s\)/, 'and counts them');
 my $badf = "$base/bad.conf";
 append($badf, "open x\n");
 $o = qx($^X $Bin/../bin/hps-issue-watch check-rules $badf 2>&1);

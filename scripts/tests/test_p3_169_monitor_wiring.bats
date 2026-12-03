@@ -18,7 +18,7 @@ teardown() {
 
 @test "the flake pins ctrl-exec-plugins to a release tag as a non-flake input and passes it to the modules" {
   grep -qE 'url = "github:OpenDigitalCC/ctrl-exec-plugins/v[0-9]+\.[0-9]+\.[0-9]+";' "$ROOT/flake.nix"
-  grep -q 'outputs = { self, nixpkgs, ctrl-exec, om3-src, ctrl-exec-plugins }' "$ROOT/flake.nix"
+  grep -q 'outputs = { self, nixpkgs, ctrl-exec, ctrl-exec-plugins }' "$ROOT/flake.nix"
   grep -q 'specialArgs = { inherit ctrl-exec ctrl-exec-plugins;' "$ROOT/flake.nix"
   run awk '/ctrl-exec-plugins = \{/ {f=1} f && /flake = false;/ {print "ok"; exit}' "$ROOT/flake.nix"
   [ "$output" = ok ]
@@ -64,7 +64,7 @@ teardown() {
   grep -qF '"plugin_dir = ${plugins}"' "$MOD"
 }
 
-@test "the check set: root, load, mem, procs, swap everywhere; disk and zpool on storage nodes; osvc_hb where om3 runs; thresholds as the plugin example" {
+@test "the check set: root, load, mem, procs, swap everywhere; disk and zpool on storage nodes; no osvc_hb; thresholds as the plugin example" {
   grep -qF '"disk_root = check_disk -w 20% -c 10% -p /"' "$MOD"
   grep -qF '"load = check_load -r -w 1.5,1.2,1 -c 3,2.5,2"' "$MOD"
   grep -qF '"mem = check_mem -w 10 -c 5"' "$MOD"
@@ -72,12 +72,7 @@ teardown() {
   grep -qF '"swap = check_swap_use -w 50 -c 80"' "$MOD"
   grep -qF '(usagePlugin "check_swap_use" "")' "$MOD"
   run ! grep -q 'hasSwap' "$MOD"
-  grep -qF 'lib.optional hasOsvc "osvc_hb = check_osvc_hb"' "$MOD"
-  grep -qF 'hasOsvc = config.hps.monitor.osvc;' "$MOD"
-  grep -qF "lib.optional hasOsvc (usagePlugin \"check_osvc_hb\"" "$MOD"
-  grep -qF "'HPS_OM:-\${pkgs.om3}/bin/om}'" "$MOD"
-  grep -qF 'options.hps.monitor.osvc = lib.mkOption {' "$MOD"
-  grep -qx '  hps.monitor.osvc = true;' "$ROOT/nix/modules/hps-opensvc.nix"
+  run ! grep -qiE 'osvc|om3|hasOsvc' "$MOD"
   grep -qF 'pkgs.jq' "$MOD"
   run ! grep -q '"disk = check_disk' "$MOD"
   # the storage and compute checks are the node bundle's (node-manager/bundle/role); no image carries them

@@ -71,7 +71,7 @@ sub world {
     ok(!-e "$f->{kfile}.pending", '... no marker');
     is(scalar(@{ $f->{log} }), 0, '... nothing is logged');
     is($f->{gen}->(), $g0 + 1, '... the counter moved once, as before');
-    $ks->cluster_secret('opensvc-cluster', 16);
+    $ks->cluster_secret('sample-cluster', 16);
     $ks->put_secret('cred-a', 'pw');
     is($f->{sleeps} + $f->{njobs}->(), 0, 'a cluster secret and a stored secret wait for nothing either');
     # A host that is paired but not BSL, or BSL but not paired, is no target.
@@ -116,9 +116,9 @@ sub world {
     is($calls, 1, 'put_secret of a new secret waits');
     $ks->put_secret('cred-a', 'pw2');
     is($calls, 1, '... replacing it does not');
-    $ks->cluster_secret('opensvc-cluster', 16);
+    $ks->cluster_secret('sample-cluster', 16);
     is($calls, 2, 'cluster_secret creating waits');
-    $ks->cluster_secret('opensvc-cluster', 16);
+    $ks->cluster_secret('sample-cluster', 16);
     is($calls, 2, '... reading it does not');
     $ks->get_or_create_key($MAC, 'enc');
     is($calls, 3, 'a new key waits');

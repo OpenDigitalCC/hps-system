@@ -46,7 +46,6 @@ teardown() {
   create_config_dnsmasq() { :; }
   update_dns_dhcp_files() { :; }
   create_config_rsyslog() { :; }
-  osvc_prepare_cluster() { :; }
   run supervisor_prepare_services
   [ "$status" -eq 0 ]
   [ -f "$OSDIR/boot.json" ]

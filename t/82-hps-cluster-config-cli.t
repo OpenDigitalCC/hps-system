@@ -44,7 +44,7 @@ network_storage_count = 2
 network_storage_base_vlan = 31
 network_storage_subnet_cidr = 24
 network_syslog_server = 10.99.1.1
-osvc_hb_type = multicast
+zfs_arc_max_pct = 30
 CFG
 
 # --- questions
@@ -52,9 +52,9 @@ my ($rc, $out, $err) = run_cli('', 'questions', '--json');
 is($rc, 0, 'questions --json exits 0');
 my $qs = decode_json($out);
 is($qs->[0]{key}, 'DESCRIPTION', 'the catalogue starts at the first menu question');
-ok((grep { $_->{key} eq 'osvc_hb_type' } @$qs), 'and holds the last');
+ok((grep { $_->{key} eq 'storage_min_free_pct' } @$qs), 'and holds the last');
 ($rc, $out) = run_cli('', 'questions');
-like($out, qr/\[opensvc\]/, 'questions text groups the keys');
+like($out, qr/\[resources\]/, 'questions text groups the keys');
 
 # --- dry run writes nothing
 ($rc, $out, $err) = run_cli($good, 'apply', '-', '--dry-run');
@@ -64,10 +64,10 @@ like($out, qr/network_storage_vlan32_subnet: \(unset\) -> '10\.31\.1\.0\/24'  \[
 is($reg->cluster_get('lab', 'DESCRIPTION'), undef, 'nothing was written');
 
 # --- all or nothing
-my $broken = $good . "osvc_listener_port = 80\nnetwork_storage_mtu = 1400\nnot a pair\n";
+my $broken = $good . "zfs_arc_max_pct = 99\nnetwork_storage_mtu = 1400\nnot a pair\n";
 ($rc, $out, $err) = run_cli($broken, 'apply', '-');
 is($rc, 3, 'validation errors exit 3');
-like($err, qr/line 12: osvc_listener_port: must be a whole number from 1024 to 65535/, 'error names the line and key');
+like($err, qr/line 12: zfs_arc_max_pct: /, 'error names the line and key');
 like($err, qr/line 13: network_storage_mtu/, 'a second error is reported too');
 like($err, qr/line 14: .*key = value/, 'a syntax error is reported too');
 is($reg->cluster_get('lab', 'DESCRIPTION'), undef, 'the valid lines were not written either');
@@ -97,14 +97,14 @@ is($p->{ok}, JSON::PP::true, '--json ok is true');
 # --- get / set / show
 ($rc, $out) = run_cli('', 'get', 'DESCRIPTION');
 is($out, "Lab cluster\n", 'get prints the value');
-($rc) = run_cli('', 'get', 'osvc_log_level');
+($rc) = run_cli('', 'get', 'workload_autostart');
 is($rc, 4, 'get of an unset key exits 4');
-($rc, $out) = run_cli('', 'set', 'osvc_log_level', 'debug');
+($rc, $out) = run_cli('', 'set', 'workload_autostart', 'off');
 is($rc, 0, 'set exits 0');
-is($reg->cluster_get('lab', 'osvc_log_level'), 'debug', 'set wrote the key');
-($rc, $out, $err) = run_cli('', 'set', 'osvc_log_level', 'loud');
+is($reg->cluster_get('lab', 'workload_autostart'), 'off', 'set wrote the key');
+($rc, $out, $err) = run_cli('', 'set', 'workload_autostart', 'maybe');
 is($rc, 3, 'set of an invalid value exits 3');
-is($reg->cluster_get('lab', 'osvc_log_level'), 'debug', 'and left the value alone');
+is($reg->cluster_get('lab', 'workload_autostart'), 'off', 'and left the value alone');
 ($rc, $out) = run_cli('', 'set', 'network_storage_count', '3');
 is($reg->cluster_get('lab', 'network_storage_vlan33_subnet'), '10.31.2.0/24', 'set recomputes the derived keys');
 $reg->cluster_set('lab', 'legacy_extra', 'keepme');
@@ -131,7 +131,7 @@ my $exported = $out;
 is($rc, 0, 'the export applies');
 is(scalar @{ decode_json($out)->{changes} }, 0, 'export then apply changes nothing');
 ($rc, $out) = run_cli('', 'export', '--json');
-is(decode_json($out)->{osvc_hb_type}, 'multicast', 'export --json is a key/value object');
+is(decode_json($out)->{zfs_arc_max_pct}, '30', 'export --json is a key/value object');
 my $json_cfg = $out;
 ($rc, $out) = run_cli($json_cfg, 'apply', '-', '--json');
 is(scalar @{ decode_json($out)->{changes} }, 0, 'a JSON file applies and round trips');

@@ -28,7 +28,7 @@ setup() {
 @test "the SBOM names every flake input and every starter package, and states its scope" {
   run grep -c '"hps:scope"' "$ROOT/sbom.json"
   [ "$output" = "1" ]
-  for n in nixpkgs ctrl-exec ctrl-exec-plugins om3; do
+  for n in nixpkgs ctrl-exec ctrl-exec-plugins; do
     run grep -F "\"name\" : \"$n\"" "$ROOT/sbom.json"
     [ "$status" -eq 0 ]
   done

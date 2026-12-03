@@ -413,7 +413,7 @@ EOT
   grep -qF 'lib.makeBinPath [ pkgs.coreutils pkgs.gawk pkgs.jq ]' "$MOD"
   grep -qF -e "--replace-fail '# @HPS_PATH@'" "$MOD"
   local p
-  for p in check_cpu check_net check_diskio check_swap_use check_osvc_hb; do
+  for p in check_cpu check_net check_diskio check_swap_use; do
     grep -qF "\"$p\"" "$MOD"
     [ -f "$P/$p" ]
   done

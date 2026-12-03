@@ -88,7 +88,7 @@ for my $w (@written) {
 }
 
 # The scan reads the ClusterConfig catalogue and the derived keys.
-ok($seen{'cluster network_dhcp_ip'} && $seen{'cluster osvc_hb_type'} && $seen{'host UPDATED'}, 'ClusterConfig keys, derived keys and UPDATED are scanned');
+ok($seen{'cluster network_dhcp_ip'} && $seen{'cluster zfs_arc_max_pct'} && $seen{'host UPDATED'}, 'ClusterConfig keys, derived keys and UPDATED are scanned');
 
 # The table itself: every row complete, types known, names unique per scope.
 my %types = map { $_->{name} => 1 } HPS::Registry::Keys::types();

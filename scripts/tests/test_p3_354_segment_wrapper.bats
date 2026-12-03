@@ -69,7 +69,7 @@ treq() {
   [ -x "$ROOT/ips-admin/hps-segment" ]
   grep -qxF 'exec "${0%/*}/ips-admin-exec" hps-segment "$@"' "$ROOT/ips-admin/hps-segment"
   [ "$(wc -l < "$ROOT/ips-admin/hps-segment")" -eq 3 ]
-  grep -q 'hps-osvc, hps-segment, hps-monitor' "$ROOT/bin/hps-op"
+  grep -q 'hps-ips-check, hps-segment, hps-monitor' "$ROOT/bin/hps-op"
   grep -q '^  hps-segment)$' "$ROOT/ips-admin/ips-admin-exec"
   # every wrapper in ips-admin/ is in the allowlist, and the reverse
   for f in "$ROOT"/ips-admin/hps-* "$ROOT"/ips-admin/ips-syslog-forward; do

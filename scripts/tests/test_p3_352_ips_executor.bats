@@ -108,7 +108,6 @@ supervisor() {
       *) return 1 ;;
     esac
   }
-  install_opensvc_foreground_wrapper() { :; }
   _get_hps_environment() { echo "HPS_X=1"; }
   export HPS_LOG="$TEST_DIR/log"
   source "$ROOT/lib/functions.d/configure-supervisor.sh"

@@ -60,7 +60,7 @@ spew("$bad/events.log",
     line(40, 'warning', 'monitor', 'sch-001.hps/disk_log', 'warning', 'disk 85%'),
     line(30, 'urgent',  'monitor', 'sch-001.hps/disk_log', 'critical', 'disk 95%'),
     line(10, 'urgent',  'monitor', 'sch-001.hps/disk_log', 'critical', 'disk 96%'),
-    line(9,  'warning', 'issue', 'om3-hb:a:b', 'open', 'hps-issue: opened I-2'),
+    line(9,  'warning', 'issue', 'peer-beat:a:b', 'open', 'hps-issue: opened I-2'),
     line(2,  'info',    'service', 'hps-monitor', 'ok', 'hps-monitor: alive'),
 );
 ($rc, $out) = run($bad, 'attention');
@@ -69,7 +69,7 @@ my @l = split /\n/, $out;
 is(scalar @l, 3, 'attention: a header and one line per problem');
 like($l[0], qr/\Aattention: last 60 min: 1 urgent, 1 warning \(5 event lines, newest /, 'attention: counts by priority');
 like($l[1], qr/\Aurgent  monitor sch-001\.hps\/disk_log critical since \d\d:\d\dZ x3 disk 96%\z/, 'attention: urgent first, with its run');
-like($l[2], qr/\Awarning issue om3-hb:a:b open since /, 'attention: then the warning');
+like($l[2], qr/\Awarning issue peer-beat:a:b open since /, 'attention: then the warning');
 ($rc, $out) = run($bad, 'attention', '--json');
 is($rc, 10, 'attention --json: exit 10');
 my $d = decode_json($out);
@@ -131,8 +131,8 @@ is($d->{count}, 2, 'events --min-level error: the two urgent lines');
 is($d->{lines}[0]{kind}, 'monitor', 'events --json: kind');
 is($d->{lines}[0]{pri}, 'urgent', 'events --json: pri');
 is($d->{lines}[0]{level}, 'error', 'events --json: level');
-($rc, $out) = run($bad, 'events', '--grep', 'om3-hb');
-like($out, qr/om3-hb:a:b/, 'events --grep');
+($rc, $out) = run($bad, 'events', '--grep', 'peer-beat');
+like($out, qr/peer-beat:a:b/, 'events --grep');
 ($rc, $out) = run("$base/nowhere", 'events');
 is($rc, 0, 'events: no file is no lines, exit 0');
 like($out, qr/# no log lines/, 'events: says so');
@@ -146,7 +146,7 @@ my $aud = "$base/aud";
 make_path($aud);
 spew("$aud/audit.log",
     '2026-11-12T09:00:00Z 10.1.2.3 [s3.ips] ctrl-exec-api[44]:  ACTION=run EXIT=0 SCRIPT=hps-workload',
-    '2026-11-12T09:00:01Z 127.0.0.1 [ips] hps-auth-hook:  OPERATOR run operator=lab script=hps-osvc',
+    '2026-11-12T09:00:01Z 127.0.0.1 [ips] hps-auth-hook:  OPERATOR run operator=lab script=hps-run',
 );
 ($rc, $out) = run($aud, 'audit', '--lines', '1', '--json');
 is($rc, 0, 'audit: exit 0');

@@ -78,13 +78,6 @@ tree_sum() {
   [ "$(key network_syslog_server)" = "10.100.1.1" ]
   [ "$(key network_name_server)" = "10.100.1.1" ]
   [ "$(key network_time_server)" = "10.100.1.1" ]
-  [ "$(key osvc_log_level)" = "info" ]
-  [ "$(key osvc_listener_port)" = "1215" ]
-  [ "$(key osvc_web_ui)" = "yes" ]
-  [ "$(key osvc_web_port)" = "1214" ]
-  [ "$(key osvc_hb_interval)" = "5" ]
-  [ "$(key osvc_hb_timeout)" = "15" ]
-  [ "$(key osvc_hb_type)" = "unicast" ]
 }
 
 @test "a storage network writes the vlan keys the interactive fragment writes" {
@@ -139,7 +132,6 @@ tree_sum() {
   cat "$HPS_BASE"/hps-log/* "$BATS_FILE_TMPDIR/logger.log" > "$TEST_DIR/all.log" 2>/dev/null || true
   grep -q 'Set: network_dhcp_iface=ens9' "$TEST_DIR/all.log"
   grep -q 'Set: network_dhcp_range_start=10.100.1.100' "$TEST_DIR/all.log"
-  grep -q 'Set: osvc_hb_type=unicast' "$TEST_DIR/all.log"
   grep -q 'bootstrap: set ACTIVE_CLUSTER=lab' "$TEST_DIR/all.log"
 }
 

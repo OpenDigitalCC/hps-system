@@ -74,11 +74,11 @@ teardown() {
 }
 
 @test "pkg-<attr> builds the attribute by name and stages cache, pkg.json and SHA256SUMS" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-om3 pkg-ctrl-exec-agent"
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-qemu-headless pkg-ctrl-exec-agent"
   [ "$status" -eq 0 ]
-  grep -q 'build .*#om3 --out-link' "$NIX_LOG"
+  grep -q 'build .*#qemu-headless --out-link' "$NIX_LOG"
   grep -q 'build .*#ctrl-exec-agent --out-link' "$NIX_LOG"
-  for a in om3 ctrl-exec-agent; do
+  for a in qemu-headless ctrl-exec-agent; do
     [ -f "$OUT/pkgs/$a/cache/aaaa.narinfo" ]
     [ -f "$OUT/pkgs/$a/pkg.json" ]
     jq -e --arg a "$a" --arg p "$NIX_STORE_DIR/aaaa-$a-1.0" \
@@ -90,7 +90,7 @@ teardown() {
 
 @test "package mode makes no pin and leaves latest alone" {
   echo nixos-26.05-20261101-0123456-abcdef0 > "$OUT/latest"
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-om3"
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-qemu-headless"
   [ "$status" -eq 0 ]
   [ "$(cat "$OUT/latest")" = nixos-26.05-20261101-0123456-abcdef0 ]
   [ "$(find "$OUT" -maxdepth 1 -name 'nixos-*' | wc -l)" -eq 0 ]
@@ -98,35 +98,35 @@ teardown() {
 }
 
 @test "pkg- also copies into the repository cache URL with BUILD_CACHE_PARAMS" {
-  BUILD_CACHE_PARAMS="compression=zstd&secret-key=/k" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-om3"
+  BUILD_CACHE_PARAMS="compression=zstd&secret-key=/k" run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-qemu-headless"
   [ "$status" -eq 0 ]
   grep -q "copy --to file://$CACHE?compression=zstd&secret-key=/k " "$NIX_LOG"
 }
 
 @test "out-<attr> stages the output as a file tree, links resolved, and no cache" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "out-om3-static"
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "out-ctrl-exec-executor-static"
   [ "$status" -eq 0 ]
-  [ "$(cat "$OUT/pkgs/om3-static/files/bin/om3-static")" = binary-om3-static ]
-  [ ! -L "$OUT/pkgs/om3-static/files/bin/om3-static-link" ]
-  [ "$(cat "$OUT/pkgs/om3-static/files/bin/om3-static-link")" = binary-om3-static ]
-  [ ! -e "$OUT/pkgs/om3-static/cache" ]
-  jq -e '.kind == "out"' "$OUT/pkgs/om3-static/pkg.json"
-  grep -q ' \./files/bin/om3-static$' "$OUT/pkgs/om3-static/SHA256SUMS"
+  [ "$(cat "$OUT/pkgs/ctrl-exec-executor-static/files/bin/ctrl-exec-executor-static")" = binary-ctrl-exec-executor-static ]
+  [ ! -L "$OUT/pkgs/ctrl-exec-executor-static/files/bin/ctrl-exec-executor-static-link" ]
+  [ "$(cat "$OUT/pkgs/ctrl-exec-executor-static/files/bin/ctrl-exec-executor-static-link")" = binary-ctrl-exec-executor-static ]
+  [ ! -e "$OUT/pkgs/ctrl-exec-executor-static/cache" ]
+  jq -e '.kind == "out"' "$OUT/pkgs/ctrl-exec-executor-static/pkg.json"
+  grep -q ' \./files/bin/ctrl-exec-executor-static$' "$OUT/pkgs/ctrl-exec-executor-static/SHA256SUMS"
   ! grep -q 'copy --to' "$NIX_LOG"
 }
 
 @test "a package is replaced whole by a second build" {
-  bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-om3"
-  echo stale > "$OUT/pkgs/om3/cache/stale"
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-om3"
+  bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-qemu-headless"
+  echo stale > "$OUT/pkgs/qemu-headless/cache/stale"
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-qemu-headless"
   [ "$status" -eq 0 ]
-  [ ! -e "$OUT/pkgs/om3/cache/stale" ]
-  [ ! -e "$OUT/pkgs/om3.old" ]
-  [ ! -e "$OUT/pkgs/om3.tmp" ]
+  [ ! -e "$OUT/pkgs/qemu-headless/cache/stale" ]
+  [ ! -e "$OUT/pkgs/qemu-headless.old" ]
+  [ ! -e "$OUT/pkgs/qemu-headless.tmp" ]
 }
 
 @test "a mixture of packages and netboot profiles is refused before anything is built" {
-  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-om3 node-base"
+  run bash "$BUILD" --out "$OUT" --cache "$CACHE" --profiles "pkg-qemu-headless node-base"
   [ "$status" -eq 2 ]
   [[ "$output" == *"mixes packages"* ]]
   ! grep -q ' build ' "$NIX_LOG"
@@ -145,7 +145,7 @@ teardown() {
 }
 
 @test "the flake exports the local package attributes build.sh is asked for" {
-  for a in ctrl-exec-agent om3 om3-static ctrl-exec-executor-static qemu-headless qemu-host-cpu-only; do
+  for a in ctrl-exec-agent ctrl-exec-executor-static qemu-headless qemu-host-cpu-only; do
     grep -qE "^ +$a = " "$SRC/flake.nix"
   done
 }

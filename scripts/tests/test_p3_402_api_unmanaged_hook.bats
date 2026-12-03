@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 #
 # Step 12 batch 3b part B: after a pairing is approved, the api_*_after_pair hooks do
-# nothing for a host registered by hand (STATE UNMANAGED, role BSL): not the net, storage
-# or om3 hooks (no SCH/TCH type, never delivered) and, by a guard added with this batch,
+# nothing for a host registered by hand (STATE UNMANAGED, role BSL): not the net or storage
+# hooks (no SCH/TCH type) and, by a guard added with this batch,
 # not the workload autostart that every netbooted host gets. A netbooted host still gets
 # it (test_p3_304 holds that). Same CGI rig as test_p3_304.
 bats_require_minimum_version 1.5.0
@@ -73,7 +73,6 @@ kinds() {
   grep -q "autostart hook: .* registered by hand (UNMANAGED)" "$TEST_DIR/hps.log"
   grep -q "net hook: .* is not an SCH or TCH host" "$TEST_DIR/hps.log"
   grep -q "storage hook: .* is not an SCH host" "$TEST_DIR/hps.log"
-  grep -q "osvc hook: .* not an om3 cluster member" "$TEST_DIR/hps.log"
 }
 
 @test "a BSL host with a storage_state key still gets no storage job: the storage hook needs SCH" {

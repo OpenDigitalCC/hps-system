@@ -121,9 +121,9 @@ kinds() {
   [ "$status" -eq 1 ]
 }
 
-# IPS-34 item 2: om3 back after a reboot. A host with osvc_delivered_at (an om3
-# cluster member) also gets osvc-deliver <mac>, queued after net-up and
-# storage-up; one without gets nothing, and pairing succeeds either way.
+# OpenSVC left the design (ADR 0012): no pairing queues a deliver job. A host
+# record that still carries the old key osvc_delivered_at (a host paired before the
+# change) pairs as any other, and the old job kind is refused.
 
 # queued: the kinds in the order the runner takes them (the file names sort by
 # their nanosecond epoch, which is submission order, as HPS::Jobs::pending takes them). The autostart job
@@ -137,7 +137,7 @@ queued() {
   done | paste -sd' ' -
 }
 
-@test "7: an om3 member gets osvc-deliver <mac> after net-up and storage-up" {
+@test "7: a host record with the old osvc_delivered_at key pairs and gets net-up and storage-up only" {
   host TYPE SCH,TCH
   host os_id x86_64:nixos:26.05
   host storage_state up
@@ -145,40 +145,34 @@ queued() {
   run call_api
   [ "$status" -eq 0 ]
   [[ "$output" == *'"paired": true'* ]]
-  [ "$(queued)" = "net-up storage-up osvc-deliver" ]
-  f=$(grep -l '"osvc-deliver"' "$HPS_JOBS_DIR"/new/*.json)
-  [ "$(jq -c .args "$f")" = '["aabbccddee01"]' ]
-  grep -q "osvc hook: queued osvc-deliver for aabbccddee01" "$TEST_DIR/hps.log"
+  [ "$(queued)" = "net-up storage-up" ]
+  run ! grep -q "osvc" "$TEST_DIR/hps.log"
 }
 
-@test "8: a host never delivered to is not an om3 member: no osvc-deliver, pairing still succeeds" {
+@test "8: a host never delivered to pairs with no deliver job" {
   host TYPE TCH
   host os_id x86_64:nixos:26.05
   run call_api
   [ "$status" -eq 0 ]
   [[ "$output" == *'"paired": true'* ]]
   [ "$(kinds)" = "net-up workload-autostart" ]
-  grep -q "osvc hook: $FAKE_MAC is not an om3 cluster member" "$TEST_DIR/hps.log"
+  run ! grep -q "osvc" "$TEST_DIR/hps.log"
 }
 
 @test "9: a queue that cannot take the job is logged and the pairing still succeeds" {
   host TYPE TCH
   host os_id x86_64:nixos:26.05
-  host osvc_delivered_at 1800000000
   export HPS_JOBS_DIR="$TEST_DIR/no-such-queue/x"
   : > "$TEST_DIR/no-such-queue"
   run call_api
   [ "$status" -eq 0 ]
   [[ "$output" == *'"paired": true'* ]]
-  grep -q "osvc hook: could not queue osvc-deliver" "$TEST_DIR/hps.log"
+  grep -q "net hook: could not queue net-up" "$TEST_DIR/hps.log"
 }
 
-@test "10: the bash job validator takes osvc-deliver <mac> only" {
+@test "10: the bash job validator no longer takes osvc-deliver" {
   # shellcheck source=/dev/null
   source "$ROOT/lib/functions.d/jobs-functions.sh"
-  hps_job_validate osvc-deliver aabbccddee01
-  run hps_job_validate osvc-deliver
-  [ "$status" -eq 1 ]
-  run hps_job_validate osvc-deliver tch-001
+  run hps_job_validate osvc-deliver aabbccddee01
   [ "$status" -eq 1 ]
 }

@@ -83,7 +83,6 @@ teardown() {
       active_cluster)   echo "lab" ;;
     esac
   }
-  install_opensvc_foreground_wrapper() { :; }
   _get_hps_environment() { echo "HPS_X=1"; }
   source "$ROOT/lib/functions.d/configure-supervisor.sh"
   run supervisor_configure_core_services
@@ -106,7 +105,6 @@ teardown() {
   create_config_dnsmasq() { :; }
   update_dns_dhcp_files() { :; }
   create_config_rsyslog() { :; }
-  osvc_prepare_cluster() { :; }
   create_config_chrony() { echo chrony >> "$CALLS"; }
   run supervisor_prepare_services
   [ "$status" -eq 0 ]

@@ -108,25 +108,6 @@ seed_pairable() {
   [ "$status" -eq 1 ]
 }
 
-@test "the node list reads ctrl_exec_paired_at" {
-  source "$ROOT/lib/functions.d/cluster-functions.sh"
-  source "$ROOT/lib/functions.d/host-functions.sh"
-  hps_log() { :; }
-  hps_get_config() { [[ "$1" == active_cluster ]] && echo lab; return 0; }
-  cluster_registry() { return 1; }
-  list_cluster_hosts() { printf '%s\n' aabbccddee01; }
-  host_registry() {
-    case "$1:$3" in
-      aabbccddee01:ctrl_exec_paired_at | aabbccddee01:osvc_delivered_at) echo 1794321826 ;;
-      aabbccddee01:HOSTNAME) echo tch-001 ;;
-      aabbccddee01:IP) echo 192.0.2.12 ;;
-      *) return 1 ;;
-    esac
-  }
-  run -0 osvc_cluster_node_list
-  [ "${lines[1]}" = "node tch-001 192.0.2.12" ]
-}
-
 @test "reopening the pairing window clears both pairing keys" {
   source "$ROOT/lib/functions.d/nixos-boot-functions.sh"
   ce_pairing_window_open() { return 0; }

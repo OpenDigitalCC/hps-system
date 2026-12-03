@@ -12,10 +12,10 @@ use IssuesCli;
 use HPS::Issues;
 
 IssuesCli::setup();
-sub open_one { my ($h) = @_; my ($rc, $o) = IssuesCli::cli(undef, 'open', '--kind', 'om3-hb', '--key-field', "host=$h", '--key-field', 'peer=p1'); my ($id) = $o =~ /^opened (\S+)/m; return $id }
+sub open_one { my ($h) = @_; my ($rc, $o) = IssuesCli::cli(undef, 'open', '--kind', 'peer-beat', '--key-field', "host=$h", '--key-field', 'peer=p1'); my ($id) = $o =~ /^opened (\S+)/m; return $id }
 sub show { my ($id) = @_; my (undef, $o) = IssuesCli::cli(undef, 'show', $id, '--json'); return decode_json($o) }
 
-my $sentence = "operator: om3 5/5 beating (osvc_hb OK), after the 12:20 cycle - 'checked' by hand";
+my $sentence = "operator: peer 5/5 beating (check OK), after the 12:20 cycle - 'checked' by hand";
 
 my $id = open_one('a1');
 my ($rc, $out) = IssuesCli::cli("$sentence\n", 'resolve', $id, '--by', '-');
@@ -28,12 +28,12 @@ is($r->{resolution}{by}, 'operator tester', 'by operator <who>');
 is($r->{trail}[-1]{detail}, "by tester: $sentence", 'the trail has it');
 
 $id = open_one('a2');
-($rc, $out) = IssuesCli::cli("om3 beating\nchecked twice\n\n", 'resolve', $id);
+($rc, $out) = IssuesCli::cli("peer beating\nchecked twice\n\n", 'resolve', $id);
 is($rc, 0, 'resolve with no text reads stdin') or diag $out;
-is(show($id)->{resolution}{result}, 'om3 beating checked twice', 'newlines become spaces, the ends are trimmed');
+is(show($id)->{resolution}{result}, 'peer beating checked twice', 'newlines become spaces, the ends are trimmed');
 
 $id = open_one('a3');
-($rc, $out) = IssuesCli::cli("fixed via keyed resolve\n", 'resolve', '--kind', 'om3-hb', '--key-field', 'host=a3', '--key-field', 'peer=p1', '--by', '-');
+($rc, $out) = IssuesCli::cli("fixed via keyed resolve\n", 'resolve', '--kind', 'peer-beat', '--key-field', 'host=a3', '--key-field', 'peer=p1', '--by', '-');
 is($rc, 0, 'resolve by key with --by - too') or diag $out;
 is(show($id)->{resolution}{result}, 'fixed via keyed resolve', 'the text');
 

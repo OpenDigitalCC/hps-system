@@ -200,7 +200,7 @@ spew("$base/e/events.log",
     line('09:10:00', 'ips.lab', 'warning', 'monitor', 'n1', 'warning', 'disk 85%'),
     line('09:15:00', 'ips.lab', 'urgent',  'monitor', 'n1', 'critical', 'disk 95%'),
     line('09:20:00', 'ips.lab', 'urgent',  'monitor', 'n1', 'critical', 'disk 96%'),
-    line('09:21:00', 'ips.lab', 'warning', 'issue',   'om3-hb:a:b', 'open', 'beat missing'),
+    line('09:21:00', 'ips.lab', 'warning', 'issue',   'peer-beat:a:b', 'open', 'beat missing'),
     line('09:22:00', 'ips.lab', 'urgent',  'issue',   'key-x', 'escalated', 'api_key=abc leaked'),
 );
 $a = fresh("$base/e")->attention;

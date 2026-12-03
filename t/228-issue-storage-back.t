@@ -71,7 +71,7 @@ ok((grep { /^info hps-issue: retry \Q$app\E mirror-leg:tch-002:t1-app-root: stor
 
 is_deeply([ $heal->resolved($is->get($sp->{id})) ], [], 'again: already due, nothing changes');
 is_deeply(retries($app), ['storage 10.113.0.20 back'], 'no second trail entry');
-my ($other) = $is->open_issue(kind => 'om3-hb', key_fields => [qw(host peer)], fields => { host => 'tch-002', peer => 'sch-002' });
+my ($other) = $is->open_issue(kind => 'peer-beat', key_fields => [qw(host peer)], fields => { host => 'tch-002', peer => 'sch-002' });
 is_deeply([ $heal->resolved($is->resolve($other->{id}, 'x')) ], [], 'another kind resolving: nothing');
 my ($noportal) = $is->open_issue(kind => 'storage-path', key_fields => ['host'], fields => { host => 'tch-003' });
 is_deeply([ $heal->resolved($is->resolve($noportal->{id}, 'x')) ], [], 'a storage-path issue without a portal: nothing');
