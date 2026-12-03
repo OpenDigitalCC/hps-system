@@ -2238,6 +2238,13 @@ sub _need_record ($self, $name, $op) {
         _fail('refused', "workload '$name' is part way through a move from $m->{from} to $m->{to}; finish it with hps-workload move $name --to $m->{to}, "
             . "or put it back with hps-workload move $name --to $m->{from}");
     }
+    # A migration (HPS::Workload::Migrate) that stopped part way: the guests are saved on a scratch volume, or stopped on one host and
+    # not yet on the other. Nothing may start, stop or destroy them meanwhile (a destroy would leave the scratch volume and its exports).
+    if (ref $rec->{migrate_pending} eq 'HASH' && $op ne 'status' && $op ne 'console') {
+        my $m = $rec->{migrate_pending};
+        _fail('refused', "workload '$name' is part way through a migration from $m->{from} to $m->{to} (phase $m->{phase}); finish it with hps-workload migrate $name, "
+            . "or put it back with hps-workload migrate $name --to $m->{from}");
+    }
     return $rec;
 }
 
