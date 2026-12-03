@@ -291,7 +291,7 @@ sub setnets { my (@n) = @_; return sub { $_[0]{vms}[0]{nets} = [@n] } }
     is(MoveFixture::rec_of($f, 'web')->{class}, 2, 'class: the record follows at once');
     is_deeply([ scripts($sim) ], [], 'memory and vcpus of a running machine: no node call');
     my $st = $wl->run('status', 'web');
-    is_deeply($st->{vms}{'web-vm'}{waits_for_next_start}, [ 'memory', 'vcpus' ], 'status says the machine waits for its next start for memory and vcpus');
+    is_deeply((grep { $_->{vm} eq 'web-vm' } @{ $st->{vms} })[0]{waits_for_next_start}, [ 'memory', 'vcpus' ], 'status says the machine waits for its next start for memory and vcpus');
     $wl->run('stop', 'web');
     $sim->reset;
     my @macs = recmacs($f);
