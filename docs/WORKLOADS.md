@@ -943,10 +943,12 @@ A disk of a definition may say `"keep": true`. A machine can then be destroyed a
 
 - the size in the definition is smaller or larger than recorded (a `grow-disk` that was applied is recorded, and counts as the size; the definition may still say the size the disk was made at);
 - the legs or the hosts differ from what was kept;
-- a leg is missing: the zvol is not in its pool, or an export of a mirrored disk is gone, exports another volume, or is allowed to another compute host than the machine's;
+- a leg is missing: the zvol is not in its pool, or an export of a mirrored disk is gone, exports another volume or is on another portal;
 - the volume on the node is not the size that was recorded;
 - the workload was kept under a different owner label (tenant), or the record was made for a different workload name;
 - the definition no longer says `keep` for a disk that has retained volumes (put the definition back, or remove the volumes).
+
+A kept disk's managed legs whose export is as it was but goes to another compute host's initiator (a release that `define` placed on another host, or an operator who changed `compute_host`) are not a refusal: the machine does not exist, so `move` cannot be used, and `create` points the exports at the new host's initiator itself, with the node calls `move` uses (`iscsi-unexport`, then `iscsi-export` for the new initiator alone, through `HPS::Storage`, before `mirror-assemble`; the zvol is never touched). `create --dry-run` prints one line for each export (`export of <iqn> on <host> moved from the initiator <old> to <new>`). The registry cannot say whether the old compute host still holds a session on the target; the machine's own `destroy` ran `mirror-stop`, so none is expected. An export that is not a managed leg's (an operator's own target) is never re-pointed: `create` refuses it. A kept disk with a local leg is tied to the host that holds the pool: `define --replace` and `create` refuse a definition that puts it on another compute host, saying so.
 
 The node is asked only `storage-zvol-list <pool>`, which reads. The refusal names the verb that removes the volumes.
 

@@ -27,6 +27,11 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
+@test "keep disk: a release moves a kept disk's exports to the new compute host and refuses what else differs" {
+  run perl "$ROOT/t/473-keep-disk-release.t"
+  [ "$status" -eq 0 ]
+}
+
 @test "keep disk: hps-workload usage names drop-disk and list --kept" {
   run perl "$ROOT/bin/hps-workload" --help
   [[ "$output" == *"hps-workload drop-disk <name> <vm> <disk>"* ]]

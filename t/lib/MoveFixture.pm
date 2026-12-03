@@ -42,6 +42,7 @@ package MoveSim {
             return { rc => 4, stdout => '', stderr => "[vm-status] $a[0] is not defined\n" } unless defined $st;
             return $ok->("NIC $a[0] 0 - br-mgmt 52:54:00:aa:bb:01 vlans=-\nVM $a[0] $st\n");
         }
+        if ($script eq q(storage-zvol-list) && $s->{zvols}) { my $z = $s->{zvols}{"$mac $a[0]"} // {}; return $ok->(join q(), map { "$_ $z->{$_}\n" } sort keys %$z) }
         if ($script eq 'mirror-create' || $script eq 'mirror-assemble') { $s->{mirror}{"$mac $a[0]"} = 'clean'; return $ok->() }
         if ($script eq 'mirror-stop') { delete $s->{mirror}{"$mac $a[0]"}; return $ok->() }
         if ($script eq 'mirror-status') {

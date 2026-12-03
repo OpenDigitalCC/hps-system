@@ -958,6 +958,10 @@ sub _check_kept_define ($self, $name, $def) {
             unless $d;
         _fail('refused', "workload '$name' keeps $what, and the new definition does not say \"keep\": true for it: the flag cannot be taken off while its volumes are kept$tail")
             unless $d->{keep};
+        for my $l (grep { exists $_->{pool} } @{ $e->{legs} // [] }) {
+            next if grep { exists $_->{pool} && $_->{host} eq $l->{host} && $_->{pool} eq $l->{pool} } @{ $d->{legs} };
+            _fail('refused', "workload '$name' keeps $what on a local volume (pool $l->{pool} of $l->{host}), and the new definition puts the disk elsewhere: a local volume is tied to the host that holds it and cannot follow the machine to another compute host; keep the machine on $l->{host}$tail");
+        }
         my ($have, $want) = (HPS::Capacity::size_mib($e->{size}), HPS::Capacity::size_mib($d->{size}));
         _fail('refused', "workload '$name' keeps $what at $e->{size}, and the new definition says $d->{size}, which is smaller: a kept volume is never shrunk$tail")
             if defined $have && defined $want && $want < $have;
@@ -1306,7 +1310,8 @@ sub _kept_diffs ($self, $def, $d, $e) {
     my %wantl = map { $self->_leg_id($_) => 1 } @{ $d->{legs} };
     if (join("\n", sort keys %have) ne join("\n", sort keys %wantl)) {
         push @why, 'the legs differ: kept on ' . join(' and ', map { _leg_text($_) } @{ $e->{legs} // [] })
-            . ', the definition says ' . join(' and ', map { _leg_text($_) } @{ $d->{legs} });
+            . ', the definition says ' . join(' and ', map { _leg_text($_) } @{ $d->{legs} })
+            . (grep({ exists $_->{pool} } @{ $e->{legs} // [] }) ? ': a local volume is tied to the storage pool of the host that holds it and cannot follow the machine to another compute host (put the machine back on that host, or remove the kept volumes)' : '');
     }
     return @why;
 }
@@ -1638,7 +1643,7 @@ sub _steps_create ($self, $def, %a) {
         my $mac = $in->{mac};
         # A kept disk with volumes already is attached, not made: it is checked against what was kept (and, when the node is asked, against the
         # zvols the nodes list); a kept disk this very create made (a --resume) is made as the steps below say, its done steps skipped.
-        my %attach;
+        my (%attach, %reex);
         for my $d (grep { $_->{keep} } @{ $in->{disks} }) {
             my $e = $kept{"$vm->{name}/$d->{name}"};
             my $dname = "$vm->{name}/$d->{name}";
@@ -1647,12 +1652,14 @@ sub _steps_create ($self, $def, %a) {
                 next;
             }
             next if $rdone{ $d->{mirrored} ? "mirror:$d->{mirror}" : "zvol:$d->{dataset}" };
-            my @probe = eval { $self->_kept_attach_check($def, $vm, $in, $d, $e) };
-            if (my $err = $@) {
+            my (@probe, @reex);
+            eval { my ($p, $r) = $self->_kept_attach_check($def, $vm, $in, $d, $e); @probe = @$p; @reex = @$r; 1 } or do {
+                my $err = $@;
                 _fail('refused', "workload '$name': create refused: kept disk '$d->{name}' of VM '$vm->{name}' does not match the definition: "
                     . (ref $err ? $err->message : $err =~ s/\s+\z//r) . ". Nothing was changed. Put the definition back as it was, or remove the kept volumes with hps-workload drop-disk $name $vm->{name} $d->{name}");
-            }
+            };
             $attach{ $d->{name} } = $e;
+            $reex{ $d->{name} } = \@reex if @reex;
             push @{ $self->{notes} }, "disk $dname: attach retained (" . ($d->{mirrored} ? "mirror $d->{mirror}, " : '')
                 . "$e->{size}" . (defined $e->{grown_to} ? ", grown to $e->{grown_to}" : '') . ", kept $e->{kept_at}): no zvol-create, no image, no wipe, nothing is written to it";
             my %by;
@@ -1669,6 +1676,19 @@ sub _steps_create ($self, $def, %a) {
                 ($d->{keep} && !$d->{mirrored} ? (after => sub ($r) { $self->_kept_put($name, $def->{tenant}, $self->_kept_entry($def, $vm, $vd, $d)) }) : ()));
         }
         push @s, $self->_managed_leg_steps($def, $vm, $in, \%attach);
+        # The exports of a kept disk's managed legs that go to another compute host's initiator (the machine is made again on another host): the
+        # target is removed and exported again for the new initiator, by the node calls move uses; the zvol is never touched.
+        for my $dn (sort keys %reex) {
+            for my $r (@{ $reex{$dn} }) {
+                my $st = $self->_st($r->{host});
+                my $u = $st->plan('unexport', iqn => $r->{iqn})->[0];
+                push @s, _step($st->mac, $u->{script}, $u->{args}, key => "reunexport:$r->{iqn}", storage => [ 'unexport', iqn => $r->{iqn} ]);
+                my $x = $st->plan('export', dataset => $r->{dataset}, iqn => $r->{iqn}, initiator => $r->{to}, portal => $r->{portal})->[0];
+                push @s, _step($st->mac, $x->{script}, $x->{args}, key => "reexport:$r->{iqn}",
+                    storage => [ 'export', dataset => $r->{dataset}, iqn => $r->{iqn}, initiator => $r->{to}, portal => $r->{portal} ]);
+                push @{ $self->{notes} }, "disk $vm->{name}/$dn: export of $r->{iqn} on $r->{host} moved from the initiator $r->{from} to $r->{to} (the initiator of $vm->{compute}); the zvol is not touched";
+            }
+        }
         my $net_boot = $vm->{boot} eq 'network';
         my $image = $vm->{image};
         my $path = $net_boot ? undef : "$in->{image_dir}/$image.qcow2";
@@ -1765,7 +1785,7 @@ sub _kept_attach_check ($self, $def, $vm, $in, $d, $e) {
     my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
     my @why = $self->_kept_diffs($def, $vd, $e);
     my $size = defined $e->{grown_to} ? $e->{grown_to} : $e->{size};
-    my @probe;
+    my (@probe, @reex);
     unless (@why) {
         for my $l (@{ $e->{legs} // [] }) {
             if (defined $l->{pool}) {
@@ -1780,17 +1800,19 @@ sub _kept_attach_check ($self, $def, $vm, $in, $d, $e) {
             if (!$x) { push @why, "the export of $l->{iqn} on $l->{host} is gone (a leg is missing)"; next }
             push @why, "$l->{iqn} on $l->{host} exports $x->{zvol} now, not $l->{dataset} (a leg is missing)" if $x->{zvol} ne $l->{dataset};
             my $init = $reg->initiator_iqn($in->{mac});
-            push @why, "$l->{iqn} on $l->{host} is exported to $x->{initiator}, not to the initiator of the compute host $vm->{compute}"
-                . (defined $init ? " ($init)" : '') . ' (a machine that moved to another compute host needs its exports moved: hps-workload move)'
-                if defined $init && $x->{initiator} ne $init;
-            my ($dl) = grep { ($_->{iqn} // '') eq $l->{iqn} } @{ $vd->{legs} };
-            my $portal = $dl ? eval { $self->_portal($dl) } : undef;
-            push @why, "$l->{iqn} on $l->{host} is exported on $x->{portal}, the legs of the mirror log in to $portal" if defined $portal && $x->{portal} ne $portal;
+            if (defined $init && $x->{initiator} ne $init) {
+                # The machine does not exist, so the export is not in use by it: a managed leg's export that is otherwise as it was is pointed at the
+                # new compute host's initiator by create. What the registry cannot say is whether the old host still holds a session.
+                if ($l->{managed}) { push @reex, { host => $l->{host}, iqn => $l->{iqn}, dataset => $l->{dataset}, portal => $x->{portal}, from => $x->{initiator}, to => $init } }
+                else { push @why, "$l->{iqn} on $l->{host} is exported to $x->{initiator}, not to the initiator of the compute host $vm->{compute} ($init), and it is not an export HPS made for this disk, so it is not ours to change" }
+            }
+            # the portal the legs of the mirror log in to is the one recorded when the disk was kept
+            push @why, "$l->{iqn} on $l->{host} is exported on $x->{portal}, the legs of the mirror log in to $l->{portal}" if defined $l->{portal} && $x->{portal} ne $l->{portal};
             push @probe, { mac => $st->mac, pool => (split m{/}, $l->{dataset})[0], vm => $vm->{name}, disk => $d->{name}, dataset => $l->{dataset}, size => $size };
         }
     }
     _fail('refused', join('; ', @why)) if @why;
-    return @probe;
+    return (\@probe, \@reex);
 }
 
 # --boot-nic <n> in a vm-define argument list: its value, else undef.
@@ -2793,7 +2815,7 @@ sub _post ($self, $op, $def, $out, %a) {
     elsif ($op eq 'status') {
         $self->_post_status($def, $out);
     }
-    elsif ($op eq 'start' ||$op eq 'stop' || $op eq 'resume' || $op eq 'suspend' || $op eq 'resume-paused') {
+    elsif ($op eq 'start' || $op eq 'stop' || $op eq 'resume' || $op eq 'suspend' || $op eq 'resume-paused') {
         # A state-changing verb records the reservation of a NIC that now holds a
         # lease and has none (IPS-42 row 5); one with no lease yet is left for the
         # next such verb or `hps-workload reserve`.
