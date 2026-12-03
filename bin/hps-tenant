@@ -43,6 +43,7 @@ use HPS::Workload::Tenant;
 use HPS::Segment;
 use HPS::Allocation;
 use HPS::Vxlan;
+use Encode ();
 
 # 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
 my %EXIT = (failed => 1, usage => 2, refused => 3);
@@ -51,6 +52,13 @@ my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy sho
 my %OPTS = (console => [qw(json vm lines)], images => [qw(json)], list => [qw(json)], status => [qw(json)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
     create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)], segment => [qw(json)], labels => [qw(json)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
+# console: the tail a tenant gets when it names no --lines, and the most it may ask for. The default is the
+# operator's (hps-workload console: the node's own default, vm-console-log), so a ready line printed during a chatty boot
+# is not out of view between two polls; the top is the tenant's own and stays below the operator's 10000.
+my $CONSOLE_DEFAULT_LINES = 200;
+my $CONSOLE_MAX_LINES     = 500;
+# The text of the last hps-workload run, for the one thing a tenant is told from it (workload()).
+my $LAST_WORKLOAD_TEXT = '';
 
 sub usage {
     my ($msg) = @_;
@@ -70,12 +78,12 @@ Usage:
   hps-tenant <tenant> segment remove <name> [--json]
   hps-tenant <tenant> segment list [--json]
   hps-tenant <tenant> labels [--json]
-  hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]
+  hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]   (N: 1 to 500, default 200)
   hps-tenant <tenant> images [--json]
 Acts only on workloads whose tenant is exactly <tenant>. A workload of another tenant, of no
 tenant, or that does not exist is refused the same way (exit 3). restart is stop, then start.
---force (stop, restart) powers the machine off at once when it does not shut down in its time;
-restart --force forces its stop half.
+--force (stop, restart) powers the machine off at once when it does not shut down in its time (a stop
+that fails with "did not shut off within N s" is the case for it); restart --force forces its stop half.
 define of a name that exists and is not the tenant's: "the name <n> is not available" (exit 3).
 labels prints the labels the allocation lets the tenant ask for, one on each line. A definition may carry needs, a list of
 those labels: HPS places it only on a machine that has every one (a need `gpu` is met by `gpu` or any `gpu=value`, a need
@@ -87,7 +95,7 @@ is removed with destroy --forget.
 segment create makes a VXLAN network named <tenant>-<name> (a bare network: addresses and DHCP on it are the
 tenant's own), as many as the allocation allows; remove takes the short or the full name and is refused while a
 workload names the segment. A segment that is not the tenant's, or does not exist, is refused the same way (exit 3).
-console prints the serial console text of the tenant's own machines (the last --lines lines, 1 to 500, default 60;
+console prints the serial console text of the tenant's own machines (the last --lines lines, 1 to 500, default 200;
 --vm narrows it to one machine); a machine that is not running or whose console cannot be read is said so and the
 HPS operator has the detail. images lists the names and sizes of the images a definition may name.
 Exit: 0 ok, 1 failed or not done, 2 usage, 3 refused, 4 segment made or removed but not yet built or cleaned on some hosts.
@@ -135,6 +143,7 @@ sub workload {
     my (@args) = @_;
     my $text = '';
     my ($in, $out);
+    $LAST_WORKLOAD_TEXT = '';
     my $pid = eval { open3($in, $out, undef, $^X, "$RealBin/hps-workload", @args) } or return;
     close $in;
     {
@@ -143,6 +152,7 @@ sub workload {
     }
     close $out;
     waitpid($pid, 0);
+    $LAST_WORKLOAD_TEXT = defined $text ? $text : '';
     return $? >> 8;
 }
 
@@ -253,7 +263,7 @@ sub verb_status {
 # be read, is named by its workload only; the detail goes to the operator's event log.
 sub verb_console {
     my ($wl, $tenant, $name, $o) = @_;
-    my $lines = defined $o->{lines} ? $o->{lines} : 60;
+    my $lines = defined $o->{lines} ? $o->{lines} : $CONSOLE_DEFAULT_LINES;
     my $want = $o->{vm};
     my $unreadable = sub {
         my ($why) = @_;
@@ -294,7 +304,8 @@ sub verb_console {
 # images: the names and sizes of the catalogue a definition may name (hps-workload images), no path, no sum.
 sub verb_images {
     my ($wl, $tenant, $json) = @_;
-    my @rows = map { +{ name => $_->{name}, size => $_->{size} + 0 } } @{ HPS::Workload::List::images($wl->{images_dir}) };
+    # A file name is bytes: decoded once here, encoded once on output (main sets the layer).
+    my @rows = map { +{ name => Encode::decode('UTF-8', $_->{name}), size => $_->{size} + 0 } } @{ HPS::Workload::List::images($wl->{images_dir}) };
     if ($json) { emit_json({ tenant => $tenant, images => \@rows }); return 0 }
     print @rows ? (map { sprintf("%-32s %12d\n", $_->{name}, $_->{size}) } @rows) : "no images in the catalogue\n";
     return 0;
@@ -318,8 +329,17 @@ sub verb_power {
         my $what = defined $rc && $rc == 3 ? 'refused' : 'failed';
         # A refusal of the tenant's own request is its mistake, not a fault: notice. A failure stays at error.
         quiet_logger($what eq 'refused' ? 'notice' : 'err', "$verb $name " . ($what eq 'refused' ? 'not accepted' : $what) . " for tenant $tenant ($step)");
-        print STDERR "hps-tenant: $verb " . safe($name) . ": $step $what"
-            . (@done ? ' (' . join(', ', @done) . ' done)' : '') . "; the HPS operator has the detail\n";
+        # A stop that waited out the guest's shutdown and was not forced: the one thing of the node's text a tenant is
+        # told (the seconds only), and the way out.
+        my ($waited) = !$force && $step eq 'stop' && $what eq 'failed' ? $LAST_WORKLOAD_TEXT =~ /did not shut off within ([0-9]{1,5}) s/ : ();
+        if (defined $waited) {
+            print STDERR "hps-tenant: $verb " . safe($name) . ": the machine did not shut off within $waited s; "
+                . "$verb " . safe($name) . " --force powers it off\n";
+        }
+        else {
+            print STDERR "hps-tenant: $verb " . safe($name) . ": $step $what"
+                . (@done ? ' (' . join(', ', @done) . ' done)' : '') . "; the HPS operator has the detail\n";
+        }
         emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::false, step => $step }) if $json;
         return $EXIT{failed};
     }
@@ -561,6 +581,10 @@ sub verb_define {
 
 sub main {
     my (@argv) = @_;
+    # What a node sends back (the console text, a definition) is decoded to characters on input and encoded to UTF-8
+    # once, here, on the way out. Nothing printed is a byte string.
+    binmode(STDOUT, ':encoding(UTF-8)');
+    binmode(STDERR, ':encoding(UTF-8)');
     my (%o, @pos);
     for (my $i = 0; $i < @argv; $i++) {
         my $a = $argv[$i];
@@ -598,7 +622,7 @@ sub main {
     }
     return usage("the workload name is 1-32 of a-z 0-9 -, starting with a letter") if $verb eq 'define' && $rest[0] !~ $NAME_RE;
     if (defined $o{lines}) {
-        return usage('--lines is a number from 1 to 500') unless $o{lines} =~ /\A[0-9]{1,3}\z/ && $o{lines} >= 1 && $o{lines} <= 500;
+        return usage("--lines is a number from 1 to $CONSOLE_MAX_LINES") unless $o{lines} =~ /\A[0-9]{1,3}\z/ && $o{lines} >= 1 && $o{lines} <= $CONSOLE_MAX_LINES;
         $o{lines} += 0;
     }
     return usage('--vm is a machine name: a-z 0-9 -, 1-32 characters') if defined $o{vm} && $o{vm} !~ /\A[a-z0-9][a-z0-9-]{0,31}\z/;

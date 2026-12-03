@@ -516,7 +516,7 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 : The labels the tenant's allocation lets it ask for in the `needs` of a definition, one on each line. Nothing of any host.
 
 `hps-tenant <tenant> console <workload> [--vm NAME] [--lines N] [--json]`
-: The serial console text of the tenant's own machines (the last N lines, 1 to 500, default 60), the guest's own text only: no host
+: The serial console text of the tenant's own machines (the last N lines, 1 to 500, default 200), the guest's own text only: no host
   name, no HPS heading or node line. Another tenant's or a missing workload gives the refusal of `status` (exit 3). A machine that is
   not running or cannot be read gives `hps-tenant: the console of <workload> cannot be read now; the HPS operator has the detail`
   (exit 1). Read-only, no lock.

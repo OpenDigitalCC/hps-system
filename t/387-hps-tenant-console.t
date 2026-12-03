@@ -7,6 +7,7 @@ use strict;
 use warnings;
 use Test::More;
 use JSON::PP;
+use Encode ();
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use lib "$Bin/../lib/perl", "$Bin/lib";
@@ -78,7 +79,7 @@ my $LEAK = qr/sch-001|\Q$StorageFixture::MAC\E|vm-console-log|node complains|nod
     run('acme', 'console', 'acme-web');
     my @c = grep { /vm-console-log/ } calls();
     is(scalar @c, 1, 'one console read');
-    like($c[0], qr/vm-console-log acme-web-vm --lines 60$/, 'the default is 60 lines');
+    like($c[0], qr/vm-console-log acme-web-vm --lines 200$/, 'the default is 200 lines, the operator\'s (the node\'s) default');
     ok(!(grep { /vm-start|vm-stop|vm-define/ } calls()), 'nothing is changed on a node');
 
     reset_calls();
@@ -104,6 +105,41 @@ my $LEAK = qr/sch-001|\Q$StorageFixture::MAC\E|vm-console-log|node complains|nod
     local $ENV{FAKE_CONSOLE_OUT} = "line one\nsch-001 login: ";
     my ($rc, $out) = run('acme', 'console', 'acme-web');
     like($out, qr/^sch-001 login: $/m, 'a name the guest printed itself is not touched');
+}
+
+#--- the default and the top, against the operator's console verb; no --grep (the operator's has none)
+{
+    my $src = slurp("$Bin/../bin/hps-tenant");
+    my ($def) = $src =~ /\$CONSOLE_DEFAULT_LINES\s*=\s*(\d+)/;
+    my $node = slurp("$Bin/../node-manager/nixos-26/scripts/vm-console-log");
+    my ($op) = $node =~ /^LINES_N=(\d+)/m;
+    ok(defined $def && defined $op && $def >= $op, "the tenant default ($def) is no smaller than the operator's ($op)");
+    my ($rc, $out, $err) = run('acme', 'console', 'acme-web', '--help');
+    is($rc, 2, 'an option the operator\'s console verb has not (--help) is usage');
+    ($rc, $out, $err) = run('acme', 'console', 'acme-web', '--grep', 'x');
+    is($rc, 2, 'no --grep: the operator\'s console verb has none');
+    like($err, qr/unknown option --grep/, 'and it is named unknown');
+    ($rc, $out, $err) = run('acme', 'console', 'acme-web', '--lines', '501');
+    like($err, qr/--lines is a number from 1 to 500/, 'the usage text states the top');
+    unlike(slurp("$Bin/../bin/hps-workload"), qr/--grep/, 'hps-workload console has no --grep');
+    ($rc, $out, $err) = run('acme', 'console');
+    like($err, qr/console <workload> \[--vm NAME\] \[--lines N\] \[--json\]\s+\(N: 1 to 500, default 200\)/, 'the usage line says 1 to 500, default 200');
+}
+
+#--- UTF-8 in the guest's text: byte-exact, no warning, once
+{
+    my $text = "caf\xc3\xa9 \xe2\x94\x80\xe2\x95\x90 \xe2\x80\xa2 ready";    # bytes: e-acute, box drawing, bullet
+    local $ENV{FAKE_CONSOLE_OUT} = $text;
+    my ($rc, $out, $err) = run('acme', 'console', 'acme-web');
+    is($rc, 0, 'console with UTF-8 exits 0');
+    is($out, "$text\n", 'the text arrives byte for byte');
+    is($err, '', 'nothing on stderr: no Wide character warning');
+    ($rc, $out, $err) = run('acme', 'console', 'acme-web', '--json');
+    is($err, '', 'json: nothing on stderr');
+    is(decode_json($out)->{machines}[0]{log}, Encode::decode('UTF-8', "$text\n"), 'json: the characters intact');
+    ($rc, $out, $err) = run('acme', 'console', 'acme-duo');
+    is($out, "== acme-duo-vm\n$text\n== acme-duo-b\n$text\n", 'two machines: byte for byte too');
+    is($err, '', 'two machines: nothing on stderr');
 }
 
 #--- two machines, and --vm

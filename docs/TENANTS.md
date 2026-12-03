@@ -224,7 +224,21 @@ their readiness gates and record keeping, and the tenant sees one short line, ne
 failed, and the label is checked again before each step. `--force` (`stop` and `restart` only; a usage error
 (exit 2) on any other verb) gives `hps-workload stop --force` for the tenant's own workload, under the same
 ownership check: the machine is powered off when it does not shut down in its time. `restart --force` forces
-its stop half. The ips-admin gate and the auth hook pass the option as a plain token and need no change.
+its stop half. The ips-admin gate and the auth hook pass the option as a plain token and need no change; the
+gate lets any plain token through, and `hps-tenant` itself refuses (exit 2) every option a verb does not list, so
+`--force` is the only way to a forced stop and nothing else (no timeout, no machine, no dry run) can be passed.
+
+A guest that does not answer the shutdown (stuck in its firmware, or never booted) makes a plain `stop` fail
+after the wait. The tenant is told so, with the seconds `hps-workload` waited and the way out, instead of the
+generic line:
+
+```
+hps-tenant: stop vm1: the machine did not shut off within 60 s; stop vm1 --force powers it off
+```
+
+(`restart` names `restart vm1 --force`.) Any other failure keeps `stop failed; the HPS operator has the detail`.
+`destroy` needs no `--force`: `hps-workload destroy` forces the stop itself after the graceful wait, so a tenant
+can destroy a guest that never shut down, and then create it again.
 
 A refusal of the tenant's own request (a definition that is refused, a verb the node refuses with exit 3) is
 logged at notice with the tenant and the workload; a failure (exit 1, a check that could not be made, a node
@@ -236,8 +250,8 @@ recorded state and the node's state, its addresses (network and IP) and its
 latest utilisation. A tenant sees no host, no storage, no mirror, no seed and no
 text of `hps-workload`.
 
-`console` prints the last `--lines` lines (1 to 500, default 60; another value is a usage error, exit 2) of the serial
-console of the workload's machines, as `hps-workload console` reads them, and only what the guest itself printed: the
+`console` prints the last `--lines` lines (1 to 500, default 200, the default of `hps-workload console`; another value is
+a usage error, exit 2, and the usage text states the range) of the serial console of the workload's machines, as `hps-workload console` reads them, and only what the guest itself printed: the
 heading that names the compute host, the node call lines and a node's own words are left out, and what the guest
 printed (its own host name included) is passed through unchanged. A workload of one machine prints the text alone; one of
 several prints each machine's text under `== <machine>`, and `--vm NAME` narrows it to one (a name the workload does not
@@ -247,6 +261,12 @@ workload that is another tenant's, of no tenant or missing gives the one refusal
 console cannot be read, gives one line, `hps-tenant: the console of <workload> cannot be read now; the HPS operator has the
 detail` (exit 1), naming no host; the detail is in the operator's event log (priority error, `console <workload> failed for
 tenant <tenant>`). A machine that did print is still shown. It changes nothing and takes no workload lock.
+The operator's console verb has no `--grep`, so the tenant's has none; the way to find a line in a chatty boot is a
+larger `--lines` (up to 500; the operator's top is 10000).
+
+Text from a node (the console, a stored definition) is decoded from UTF-8 once on input and written as UTF-8 once on
+output by every verb of `hps-tenant`, so a box-drawing character or a bullet in the guest's console arrives as it was
+printed, with no warning.
 
 `images` prints the name and size in bytes of each image the catalogue holds, which are the names a definition's `image` may
 take, and `--json` gives `{tenant, images: [{name, size}]}`. No path, checksum or date is shown. An empty catalogue prints

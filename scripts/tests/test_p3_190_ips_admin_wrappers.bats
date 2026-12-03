@@ -198,6 +198,25 @@ teardown() {
   [[ "$output" == *"stdin=[]"* ]]
 }
 
+@test "hps-tenant: stop --force and restart --force pass the gate to the tool" {
+  run "$W/hps-tenant" acme stop w1 --force
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-tenant args=acme stop w1 --force"* ]]
+  run "$W/hps-tenant" acme restart w1 --force --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-tenant args=acme restart w1 --force --json"* ]]
+}
+
+@test "hps-tenant: the gate passes plain option tokens and bin/hps-tenant alone refuses the ones it does not own" {
+  # The gate is a token filter; which option belongs to which verb is the tool's (t/328): --force is for stop and restart.
+  run "$W/hps-tenant" acme stop w1 --timeout 5
+  [ "$status" -eq 0 ]
+  run "$W/hps-tenant" acme stop w1 '--force;id'
+  [ "$status" -eq 2 ]
+  run "$W/hps-tenant" acme stop w1 '--force $(id)'
+  [ "$status" -eq 2 ]
+}
+
 @test "hps-tenant: a metacharacter in an argument is refused here, before the tool" {
   run "$W/hps-tenant" acme 'status;id' 
   [ "$status" -eq 2 ]

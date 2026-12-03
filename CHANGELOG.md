@@ -12,6 +12,21 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A tenant is told how to stop a guest that will not shut down, and reads its console whole (2026-12-03)
+
+- **Fixed** `hps-tenant <tenant> stop <workload>` of a guest stuck in its firmware (nested cluster, 3 December) failed with "the HPS
+  operator has the detail" while the operator's `hps-workload stop` said "did not shut off within 60 s; not forcing (use --force)". A tenant
+  could always pass `--force` (it is `hps-workload stop --force` under the one ownership check, and it passes the ips-admin gate), but
+  nothing said so. A stop or restart that fails for that reason now says `the machine did not shut off within N s; stop <workload> --force
+  powers it off`; any other failure keeps its wording. `destroy` of a running guest needed no change: `hps-workload destroy` already forces
+  the stop after the graceful wait. New tests pin the forced stop, the refusal of another tenant's workload and that no other option passes.
+- **Fixed** `hps-tenant <tenant> console` showed the last 60 lines by default, so a ready line of a chatty boot scrolled out between two
+  polls. The default is now 200, the operator's; the top stays 500 and the usage text and `docs/TENANTS.md` say so. The operator's console
+  verb has no `--grep`, so none was added.
+- **Fixed** a guest console holding a non-ASCII character (box drawing, a bullet) wrote `Wide character in print at .../hps-tenant line 287.`
+  into the text. `hps-tenant` now writes UTF-8 once, on STDOUT and STDERR, for every verb (the text from a node is characters, decoded on
+  input); an image name read from a file name is decoded once too. `hps-workload console` has the same print and is not changed here.
+
 ## A create builds the fabric bridge of its machine (2026-12-03)
 
 - **Fixed** `hps-workload create` of a machine with a fabric NIC (nested cluster `nt1`, 2 December) ran `vm-define` on a host that had no

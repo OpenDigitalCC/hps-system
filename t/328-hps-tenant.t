@@ -266,4 +266,84 @@ sub norm { my ($t, $name) = @_; $t =~ s/\Q$name\E/<NAME>/g; return $t }
     is($rc, 3, 'the label removed: nobody reaches it');
 }
 
+#--- a guest that does not answer the shutdown: the unforced stop says why, --force forces it
+{
+    my $why = '[vm-stop] acme-web-vm did not shut off within 60 s; not forcing (use --force)';
+    my ($rc, $out, $err);
+    {
+        local $ENV{FAKE_NODE_EXIT_vm_stop} = 1;
+        local $ENV{FAKE_NODE_STDERR}       = $why;
+        reset_calls();
+        ($rc, $out, $err) = run('acme', 'stop', 'acme-web');
+        is($rc, 1, 'stop of a guest that will not shut off: exit 1');
+        is($err, "hps-tenant: stop acme-web: the machine did not shut off within 60 s; stop acme-web --force powers it off\n", 'the line says so and names --force');
+        is($out, '', 'nothing on stdout');
+        unlike($err, qr/operator has the detail|acme-web-vm|vm-stop|sch-001/, 'no generic line, no node word, no machine name of the node');
+        ok(!(grep { /vm-stop.* --force/ } calls()), 'the unforced stop did not force');
+        reset_calls();
+        ($rc, $out, $err) = run('acme', 'restart', 'acme-web');
+        is($rc, 1, 'restart whose stop times out: exit 1');
+        is($err, "hps-tenant: restart acme-web: the machine did not shut off within 60 s; restart acme-web --force powers it off\n", 'restart names its own --force');
+        ok(!(grep { /vm-start/ } calls()), 'restart: no start after it');
+        ($rc, $out, $err) = run('acme', 'stop', 'acme-web', '--json');
+        is(decode_json($out)->{ok}, JSON::PP::false, '--json: ok false');
+        # another failure of the same stop keeps today's wording
+        local $ENV{FAKE_NODE_STDERR} = '[vm-stop] libvirt said no';
+        ($rc, $out, $err) = run('acme', 'stop', 'acme-web');
+        is($err, "hps-tenant: stop acme-web: stop failed; the HPS operator has the detail\n", 'any other failure: the generic line');
+        # --force that still fails keeps it too: the hint is for the unforced stop
+        reset_calls();
+        local $ENV{FAKE_NODE_STDERR} = $why;
+        ($rc, $out, $err) = run('acme', 'stop', 'acme-web', '--force');
+        is($rc, 1, '--force that still fails: exit 1');
+        is($err, "hps-tenant: stop acme-web: stop failed; the HPS operator has the detail\n", 'with the generic line, not the --force hint');
+        ok((grep { /vm-stop acme-web-vm --force/ } calls()), 'and the forced stop was asked for');
+    }
+    reset_calls();
+    ($rc, $out, $err) = run('acme', 'stop', 'acme-web', '--force');
+    is($rc, 0, 'stop --force of its own workload: exit 0') or diag "$out$err";
+    is($out, "stop ok: workload acme-web\n", 'the one line');
+    ok((grep { /vm-stop acme-web-vm --force/ } calls()), 'the forced operator stop was run for the machine');
+    is(node_state('acme-web'), 'stopped', 'the record says stopped');
+    $wl->run('start', 'acme-web');
+    reset_calls();
+    ($rc, $out, $err) = run('acme', 'restart', 'acme-web', '--force');
+    is($rc, 0, 'restart --force: exit 0');
+    my @vm = grep { /vm-stop|vm-start/ } calls();
+    like($vm[0], qr/vm-stop acme-web-vm --force/, 'restart --force: the stop half is forced');
+    unlike($vm[1], qr/--force/, 'the start half is not');
+    # the same ownership checks: another tenant's, none's and a missing one are refused, nothing is sent
+    reset_calls();
+    my %seen;
+    for my $n (qw(beta-web loose evil-web ghost)) {
+        ($rc, $out, $err) = run('acme', 'stop', $n, '--force');
+        is($rc, 3, "stop --force of $n: refused (3)");
+        $seen{ norm($err, $n) }++;
+    }
+    is_deeply([ keys %seen ], ["hps-tenant: no workload <NAME> of tenant acme\n"], 'one refusal text for all of them');
+    ($rc) = run('acme-evil', 'stop', 'acme-web', '--force');
+    is($rc, 3, 'stop --force of acme\'s workload by acme-evil: refused');
+    ($rc) = run('acme', 'restart', 'beta-web', '--force');
+    is($rc, 3, 'restart --force of beta\'s workload: refused');
+    is(scalar(() = calls()), 0, 'nothing was sent to a node');
+    # no other new option: --force is for stop and restart only, and the node's own options are not the tenant's
+    for my $c ([ 'start', '--force' ], [ 'destroy', '--force' ], [ 'create', '--force' ], [ 'status', '--force' ], [ 'console', '--force' ],
+        [ 'stop', '--timeout', '5' ], [ 'stop', '--no-wait' ], [ 'stop', '--now' ], [ 'stop', '--vm', 'acme-web-vm' ], [ 'stop', '--dry-run' ],
+        [ 'stop', '--force=1' ], [ 'stop', '--force', '--force' ]) {
+        my ($v, @o) = @$c;
+        ($rc, $out) = run('acme', $v, 'acme-web', @o);
+        is($rc, 2, "usage: $v @o") or diag $out;
+    }
+    is(scalar(() = calls()), 0, 'none of them sent anything');
+}
+
+#--- destroy of a running guest: hps-workload destroy forces the stop itself after the graceful wait; no hole to close
+{
+    local $ENV{FAKE_NODE_STDERR} = '[vm-stop] acme-web-vm did not shut off within 60 s; not forcing (use --force)';
+    reset_calls();
+    my ($rc, $out, $err) = run('acme', 'destroy', 'acme-web');
+    is($rc, 0, 'destroy of a running own guest: exit 0') or diag "$out$err";
+    ok((grep { /vm-stop acme-web-vm --force/ } calls()), 'its stop is forced by destroy itself');
+}
+
 done_testing;
