@@ -189,6 +189,7 @@ sub new ($class, %opt) {
         scanned  => 0,
         gz_window => $opt{gz_window},
         (exists $opt{domain} ? (domain => $opt{domain}) : ()),    # tests: network_dns_domain, or undef for unreadable
+        (exists $opt{tenants} ? (tenants => $opt{tenants}) : ()),    # tests: the tenants named in syslog_tenant_forwarders, or undef for unreadable
     }, $class;
     return $self;
 }
@@ -546,6 +547,84 @@ sub ips_log ($self, %raw) {
         push @lists, [ $self->_collect(\@files, \&parse_syslog, $src->[0], $opt, \&_not_monitor) ];
     }
     return $self->_result({ target => 'ips', host => 'ips', addresses => [] }, \@sources, $opt, @lists);
+}
+
+#--- a tenant's forwarded lines ------------------------------------------------------------
+# A forwarder named in the cluster key syslog_tenant_forwarders (docs/LOGGING.md "A tenant's
+# forwarded lines") has its lines filed by rsyslog as tenant/<tenant>/<host>/<date>.log, in the
+# format of the other day files, and nowhere else. <host> is the host name of the line made plain
+# (lower case, 1 to 63 of a-z 0-9 _ . -, not starting with a dot or a dash; anything else is
+# "unsafe"). hps-log tenant reads those files; no path here is built from text that was not
+# checked against these rules.
+use constant TENANT_HOSTS_MAX => 200;    # host directories read in one call (a sender can invent them)
+my $TENANT_RE      = qr/\A[a-z0-9][a-z0-9-]{0,31}\z/;
+my $TENANT_HOST_RE = qr/\A[a-z0-9_][a-z0-9_.-]{0,62}\z/;
+
+# tenant_host($name): the directory name rsyslog files a host name under: the lower-cased name
+# when it is plain, else "unsafe" (the same rule as the generated rsyslog.conf).
+sub tenant_host ($name) {
+    my $h = lc($name // '');
+    return $h =~ $TENANT_HOST_RE ? $h : 'unsafe';
+}
+
+# _tenant_names(): the tenants named in syslog_tenant_forwarders; undef when the key cannot be read.
+# Given with new(tenants => [...]) in tests.
+sub _tenant_names ($self) {
+    return $self->{tenants} if exists $self->{tenants};
+    my $raw = eval {
+        my $reg = $self->registry;
+        my $c = $reg->active_cluster;
+        $reg->cluster_exists($c, 'syslog_tenant_forwarders') ? $reg->cluster_get($c, 'syslog_tenant_forwarders') : '';
+    };
+    return $self->{tenants} = undef unless defined $raw;
+    $raw =~ s/\A"|"\z//g;
+    my %n;
+    for my $e (split /[,\s]+/, $raw) {
+        my ($ip, $t) = $e =~ /\A([^=]*)=([a-z0-9][a-z0-9-]{0,31})\z/ or next;
+        $n{$t} = 1;
+    }
+    return $self->{tenants} = [ sort keys %n ];
+}
+
+# tenant_log($name, %opt): the newest lines of a tenant's forwarded lines (every host, or the one
+# in host => H), newest last. Dies notfound when the tenant has no forwarder or no lines directory.
+sub tenant_log ($self, $name, %raw) {
+    my $host = delete $raw{host};
+    my $opt = options(%raw);
+    _fail(usage => 'tenant needs a tenant name') unless defined $name && length $name;
+    _fail(usage => 'a tenant name is 1 to 32 of a-z 0-9 - and starts with a letter or digit') unless $name =~ $TENANT_RE;
+    my $names = $self->_tenant_names;
+    _fail(failed => 'the cluster key syslog_tenant_forwarders cannot be read') unless defined $names;
+    _fail(notfound => "no forwarder is named for tenant $name") unless grep { $_ eq $name } @$names;
+    my $root = $self->log_dir . "/tenant/$name";
+    _fail(notfound => "no lines of tenant $name yet ($root is not there)") unless -d $root && !-l $root;
+    my @hosts;
+    if (defined $host) {
+        _fail(usage => '--host is a host name: 1 to 63 of a-z 0-9 _ . - (not starting with a dot or a dash)')
+            unless lc($host) =~ $TENANT_HOST_RE;
+        @hosts = (lc $host);
+        _fail(notfound => "no lines of host $hosts[0] for tenant $name") unless -d "$root/$hosts[0]" && !-l "$root/$hosts[0]";
+    } else {
+        opendir(my $dh, $root) or _fail(failed => "cannot read $root");
+        my @all = grep { $_ =~ $TENANT_HOST_RE && -d "$root/$_" && !-l "$root/$_" } readdir $dh;
+        closedir $dh;
+        # the most recently written first; a sender can invent host names, so the read is bounded
+        my %mt = map { $_ => (stat "$root/$_")[9] // 0 } @all;
+        @all = sort { $mt{$b} <=> $mt{$a} || $a cmp $b } @all;
+        if (@all > TENANT_HOSTS_MAX) { splice(@all, TENANT_HOSTS_MAX); $self->{hosts_capped} = 1 }
+        @hosts = sort @all;
+    }
+    my (@lists, @sources);
+    for my $h (@hosts) {
+        my @files = _day_files("$root/$h");
+        next unless @files;
+        push @sources, "tenant/$name/$h";
+        push @lists, [ $self->_collect(\@files, \&parse_syslog, "tenant/$name/$h", $opt) ];
+    }
+    my $r = $self->_result({ target => 'tenant', tenant => $name, host => $host // $name, addresses => [], hosts => \@hosts }, \@sources, $opt, @lists);
+    $r->{unreadable} = [ @{ $self->{unreadable} // [] } ];
+    $r->{hosts_capped} = delete $self->{hosts_capped} ? JSON::PP::true() : JSON::PP::false();
+    return $r;
 }
 
 #--- the DNS query log ------------------------------------------------------------------

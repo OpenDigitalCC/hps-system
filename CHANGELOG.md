@@ -38,6 +38,26 @@ capabilities and removals are called out explicitly.
   to rename a kept disk, take `keep` off it or shrink it. A kept disk counts in the allocation, `capacity` and the pools while its
   machine is gone. A definition without `keep` is unchanged. Not run on the lab. `docs/WORKLOADS.md` "A disk that outlives its machine".
 
+## A foreign sender no longer writes into the cluster's views; a tenant's forwarded syslog has its own files (2026-12-03)
+
+- **Fixed** the boot server's views (`events.log`, `audit.log`, `metrics.log`) took a line when the host name inside it was a single label or
+  `<label>.<network_dns_domain>`, whatever machine sent it. One `logger -n <boot server> -P 514` line from a foreign machine appeared in
+  `hps-log events`, and a line with a tag of the derived table (`hps-node:` with FAULT, `hps-bmc: action=`) would have been read as a cluster
+  event or alert. A view now takes a line from the boot server itself (loopback), or from a sender whose address lies in a network the
+  cluster's nodes live in (the provisioning network, the storage networks, a layout network of purpose provisioning) **and** whose host name
+  has the cluster's form. A workload or transit network of the layout is not on the list. What the file cannot know is which hosts of those
+  networks are registered (they change as nodes pair and the file is made once), so a machine inside them is still not told from a node;
+  `docs/LOGGING.md` "Whose lines" says what remains. The nested clusters' forward (`<prefix>.<hostname>`) behaves as before. Takes effect at
+  a boot server start (the file is generated then).
+- **New** cluster key `syslog_tenant_forwarders`: `<address>=<tenant>` entries separated by commas or spaces (at most 16; the tenant 1 to 32 of
+  `a-z 0-9 -`; checked by `hps-cluster-config set`). Lines from such an address are filed as `tenant/<tenant>/<host>/<date>.log` under
+  `$HPS_LOG` and nowhere else: not in the views, not in the day file of the forwarder's address. The host is the host name of the line, made
+  a plain path component (lower case, 1 to 63 of `a-z 0-9 _ . -`, no leading dot or dash; anything else is `unsafe`). `hps-log-rotate`
+  compresses and prunes these files like the other day files (`log_retention_days`), one directory level deeper.
+- **New** `hps-log tenant <name> [--host H] [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]`, read-only, with the redaction,
+  limits and exit codes of the other verbs (4 for a tenant with no forwarder or no lines yet), open to the operator API like `dns`.
+  Tests: `t/462-tenant-syslog.t`, `scripts/tests/test_p3_462_tenant_syslog_rsyslog.bats`, and the `tenant` case of `test_p3_206_hps_log_wiring.bats`.
+
 ## A tenant is told how to stop a guest that will not shut down, and reads its console whole (2026-12-03)
 
 - **Fixed** `hps-tenant <tenant> stop <workload>` of a guest stuck in its firmware (nested cluster, 3 December) failed with "the HPS

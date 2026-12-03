@@ -39,17 +39,117 @@ _rsyslog_forward_block() {
   printf '*.* action(type="omfwd" target="%s" port="514" protocol="tcp" template="HPSForward" action.resumeRetryCount="-1" queue.type="LinkedList" queue.size="10000")\n' "$ip"
 }
 
+# _rsyslog_cidr_regex <a.b.c.d/p>: a regular expression (the text between ^( and )$) that
+# matches the dotted text of every IPv4 address inside the network, for $fromhost-ip. rsyslog
+# has no network-membership test, so the network becomes octets: the whole octets of the
+# prefix are written out, the one octet a prefix cuts is the list of its values, the rest is
+# any octet. The prefix is 8 to 32 (a broader network would not tell a sender from another).
+# The backslash is doubled, as inside a double-quoted rsyslog string.
+_rsyslog_cidr_regex() {
+  local cidr="$1" o p n rem i size lo hi v part re="" sep='\\.'
+  [[ "$cidr" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$ ]] || return 1
+  local -a oct=("${BASH_REMATCH[@]:1:4}")
+  p=$((10#${BASH_REMATCH[5]}))
+  for i in 0 1 2 3; do
+    oct[i]=$((10#${oct[i]}))
+    ((oct[i] <= 255)) || return 1
+  done
+  ((p >= 8 && p <= 32)) || return 1
+  n=$((p / 8))
+  rem=$((p % 8))
+  for ((i = 0; i < 4; i++)); do
+    if ((i < n)); then
+      part="${oct[i]}"
+    elif ((i == n && rem > 0)); then
+      size=$((1 << (8 - rem)))
+      lo=$((oct[i] & ~(size - 1) & 255))
+      hi=$((lo + size - 1))
+      part=""
+      for ((v = lo; v <= hi; v++)); do
+        part+="${part:+|}$v"
+      done
+      part="($part)"
+    else
+      part='[0-9]{1,3}'
+    fi
+    re+="${re:+$sep}$part"
+  done
+  printf '%s' "$re"
+}
+
+# _rsyslog_node_networks: the networks this cluster's own machines send syslog from, one
+# a.b.c.d/p per line: the provisioning network (network_cidr), the storage networks
+# (network_storage_vlanN_subnet) and a network_layout network of purpose provisioning. What the
+# generated file can know is the layout of the networks; the hosts in them change as nodes pair,
+# and the file is made once (docs/LOGGING.md "Whose lines"). The workload and transit networks
+# are not listed: no node sends its syslog to the boot server from them.
+_rsyslog_node_networks() {
+  local cluster cidr count base i layout
+  cluster=$(hps_get_config active_cluster 2> /dev/null) || return 0
+  [[ -n "$cluster" ]] || return 0
+  cidr=$(cluster_registry "$cluster" get network_cidr 2> /dev/null) || cidr=""
+  cidr="${cidr//\"/}"
+  [[ -n "$cidr" ]] && printf '%s\n' "$cidr"
+  count=$(cluster_registry "$cluster" get network_storage_count 2> /dev/null) || count=0
+  base=$(cluster_registry "$cluster" get network_storage_base_vlan 2> /dev/null) || base=""
+  count="${count//\"/}"
+  base="${base//\"/}"
+  if [[ "$count" =~ ^[0-9]+$ && "$base" =~ ^[0-9]+$ ]]; then
+    for ((i = 0; i < count && i < 10; i++)); do
+      cidr=$(cluster_registry "$cluster" get "network_storage_vlan$((base + i))_subnet" 2> /dev/null) || cidr=""
+      cidr="${cidr//\"/}"
+      [[ -n "$cidr" ]] && printf '%s\n' "$cidr"
+    done
+  fi
+  layout=$(cluster_registry "$cluster" get network_layout 2> /dev/null) || layout=""
+  if [[ -n "$layout" ]]; then
+    printf '%s' "$layout" | perl -MJSON::PP -e '
+      my $t = do { local $/; <STDIN> }; $t =~ s/\A"|"\z//g;
+      my $d = eval { JSON::PP->new->decode($t) } or exit 0;
+      ref $d eq "HASH" or exit 0;
+      for my $n (sort keys %$d) {
+        my $x = $d->{$n};
+        print "$x->{cidr}\n" if ref $x eq "HASH" && ($x->{purpose} // "") eq "provisioning" && defined $x->{cidr} && !ref $x->{cidr};
+      }' 2> /dev/null || true
+  fi
+  return 0
+}
+
+# _rsyslog_sender_condition: the rsyslog condition "the sender is in a network the cluster's
+# nodes live in", or nothing when the networks cannot be read (then the view rule is the host
+# name form alone, as it was, and one warning says so).
+_rsyslog_sender_condition() {
+  local cidr re alt="" nets=0
+  while IFS= read -r cidr; do
+    [[ -n "$cidr" ]] || continue
+    if re=$(_rsyslog_cidr_regex "$cidr"); then
+      alt+="${alt:+|}${re}"
+      nets=$((nets + 1))
+    else
+      hps_log warn "create_config_rsyslog: network '${cidr}' not usable for the views' sender test (a prefix of 8 to 32 is needed); left out"
+    fi
+  done < <(_rsyslog_node_networks)
+  if ((nets == 0)); then
+    hps_log warn "create_config_rsyslog: no node network could be read; the views take a line by its host name alone"
+    return 0
+  fi
+  # rsyslog refuses a bare $ inside a double-quoted string: the end anchor is written \$
+  printf 're_match($fromhost-ip, "^(%s)\\$")' "$alt"
+}
+
 # _rsyslog_own_condition: the rsyslog condition for "this line belongs to this cluster",
-# which gates audit.log, metrics.log and events.log (docs/LOGGING.md "Whose lines"). A
-# line is this cluster's when it comes from this IPS itself (the loopback sender) or from
-# a host named as this cluster names its hosts: a single label, or <label>.<the cluster's
-# network_dns_domain> (docs/NAMING.md). A line forwarded here by the IPS of another cluster
-# (the lab's arrangement, ips-syslog-forward) carries <prefix>.<hostname> as its host name
-# (_rsyslog_forward_block), so it matches neither form. The sender address cannot tell
-# them apart: a nested cluster's IPS sits on the same network as the hosts. Lines that do
-# not match still go to the day files, which hold everything received.
+# which gates audit.log, metrics.log and events.log (docs/LOGGING.md "Whose lines"). A line is
+# this cluster's when it comes from this IPS itself (the loopback sender), or when BOTH hold:
+#   the sender address lies in a network the cluster's nodes live in (_rsyslog_sender_condition), and
+#   the host name in the line is as this cluster names its hosts: a single label, or
+#   <label>.<the cluster's network_dns_domain> (docs/NAMING.md).
+# A line forwarded here by the IPS of another cluster (the lab's arrangement, ips-syslog-forward)
+# carries <prefix>.<hostname> as its host name (_rsyslog_forward_block), so it fails the second
+# test, and the nested IPS's address is not the test (it is on the nodes' network). A tenant's
+# forwarder is filed before the views (_rsyslog_tenant_block). Lines that do not match still go
+# to the day files, which hold everything received.
 _rsyslog_own_condition() {
-  local cluster domain="" re
+  local cluster domain="" re sender
   cluster=$(hps_get_config active_cluster 2> /dev/null) || cluster=""
   if [[ -n "$cluster" ]]; then
     domain=$(cluster_registry "$cluster" get network_dns_domain 2> /dev/null) || domain=""
@@ -63,7 +163,64 @@ _rsyslog_own_condition() {
   fi
   # rsyslog refuses a bare $ inside a double-quoted string: the end anchor is written \$
   re+='\$'
-  printf '($fromhost-ip == "127.0.0.1" or re_match($hostname, "%s"))' "$re"
+  sender=$(_rsyslog_sender_condition)
+  if [[ -n "$sender" ]]; then
+    printf '($fromhost-ip == "127.0.0.1" or (%s and re_match($hostname, "%s")))' "$sender" "$re"
+  else
+    printf '($fromhost-ip == "127.0.0.1" or re_match($hostname, "%s"))' "$re"
+  fi
+}
+
+# _rsyslog_tenant_forwarders: "<ip> <tenant>" per line from the cluster key syslog_tenant_forwarders
+# (docs/LOGGING.md "A tenant's forwarded lines"). The key is checked as HPS::ClusterConfig checks it;
+# a value that is not valid logs one warning and gives none.
+_rsyslog_tenant_forwarders() {
+  local cluster raw e ip t seen=" " out="" count=0
+  cluster=$(hps_get_config active_cluster 2> /dev/null) || return 0
+  [[ -n "$cluster" ]] || return 0
+  raw=$(cluster_registry "$cluster" get syslog_tenant_forwarders 2> /dev/null) || raw=""
+  raw="${raw//\"/}"
+  raw="${raw//,/ }"
+  [[ -n "${raw//[[:space:]]/}" ]] || return 0
+  for e in $raw; do
+    ip="${e%%=*}"
+    t="${e#*=}"
+    count=$((count + 1))
+    if [[ "$e" != *=* || "$t" == *=* ]] || ! _rsyslog_forward_valid "$ip" "$t" || [[ "$seen" == *" $ip "* ]] || ((count > 16)); then
+      hps_log warn "create_config_rsyslog: syslog_tenant_forwarders entry '${e}' not valid; no tenant forwarder is set up"
+      return 0
+    fi
+    seen+="$ip "
+    out+="$ip $t"$'\n'
+  done
+  printf '%s' "$out"
+}
+
+# _rsyslog_tenant_block <log dir>: one rule for each tenant forwarder, written before the views and
+# stopping its message, so a forwarder's line is in tenant/<tenant>/<host>/<date>.log and nowhere
+# else: not the views, not the per-address day file. The host name is text from the line; it names
+# a directory, so it is used only when it is plain: lower case, 1 to 63 of a-z 0-9 _ . -, not
+# starting with a dot or a dash (so no "..", no slash, no option-like name). Anything else is
+# filed under "unsafe". The tenant name is from the key, checked above.
+_rsyslog_tenant_block() {
+  local dir="$1" ip t pairs tenants=" "
+  pairs=$(_rsyslog_tenant_forwarders)
+  [[ -n "$pairs" ]] || return 0
+  printf '## # Tenant forwarders (cluster key syslog_tenant_forwarders): a tenant'"'"'s lines are filed under\n'
+  printf '## # tenant/<tenant>/<host>/<date>.log, never in the views and never in the forwarder'"'"'s own day file\n'
+  while read -r ip t; do
+    [[ -n "$ip" ]] || continue
+    if [[ "$tenants" != *" $t "* ]]; then
+      tenants+="$t "
+      printf 'template(name="HPSTenantFile_%s" type="string" string="%s/tenant/%s/%%$.tenanthost%%/%%$YEAR%%-%%$MONTH%%-%%$DAY%%.log")\n' "${t//-/_}" "$dir" "$t"
+    fi
+  done <<< "$pairs"
+  while read -r ip t; do
+    [[ -n "$ip" ]] || continue
+    printf 'if ($fromhost-ip == "%s") then {\n' "$ip"
+    printf '  set $.tenanthost = re_extract(tolower($hostname), "^[a-z0-9_][a-z0-9_.-]{0,62}\\$", 0, 0, "unsafe");\n'
+    printf '  action(type="omfile" dynaFile="HPSTenantFile_%s" template="HPSLogFormat")\n  stop\n}\n' "${t//-/_}"
+  done <<< "$pairs"
 }
 
 # The programs whose lines are the audit trail (docs/LOGGING.md): every
@@ -161,6 +318,8 @@ hps_log info "Configuring rsyslog"
 # Before the routing rules, which stop each message.
 local FORWARD_BLOCK
 FORWARD_BLOCK=$(_rsyslog_forward_block)
+local TENANT_BLOCK
+TENANT_BLOCK=$(_rsyslog_tenant_block "${RSYSLOG_LOG_DIR}")
 local VIEWS_BLOCK
 VIEWS_BLOCK=$(_rsyslog_log_views_block "${RSYSLOG_LOG_DIR}")
 if [[ -n "$FORWARD_BLOCK" ]]; then
@@ -221,6 +380,8 @@ template(name="IPSServiceLogFile" type="string"
 )
 
 ${FORWARD_BLOCK}
+
+${TENANT_BLOCK}
 
 ${VIEWS_BLOCK}
 

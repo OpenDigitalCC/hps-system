@@ -26,6 +26,7 @@ Usage:
   hps-log host <mac|hostname> [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
   hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
   hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]
+  hps-log tenant <name> [--host H] [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
 attention: is anything wrong, from events.log alone: the counts of open
   problems by priority and one line per problem (at most 20), newest decides
   per kind and subject (docs/LOGGING.md). --since defaults to 1h.
@@ -44,6 +45,10 @@ dns: the DNS query log: the lines of ips/dnsmasq/<date>.log, every query and its
   about a name outside the cluster's own domain (network_dns_domain), so a leak
   attempt by name shows; a name of one label and the reverse name of a private
   address are the cluster's own. --grep takes a name or a client address.
+tenant: the lines a tenant's forwarder sent (the cluster key syslog_tenant_forwarders), filed
+  under tenant/<name>/<host>/<date>.log and never in the views; every host of the tenant merged by
+  time, or one with --host (the host name of the line, lower case). Exit 4 when the tenant has no
+  forwarder or no lines yet.
   --lines N        how many lines, newest last (default 50, at most 500). Without
                    --since the newest N matching lines are found: the newest file
                    is read first, from its end backwards, and the read stops at N
@@ -69,7 +74,7 @@ marker, an operator token or 64 hex digits, is shown as [redacted].
 level is error, warning or info, read from the text (an event line says its own
 priority). Environment: HPS_LOG (the log tree, default /srv/hps-log),
 HPS_CONFIG_BASE (the registry).
-Exit: 0 ok, 1 failed, 2 usage, 4 no such host; attention 10 and 11 (above).
+Exit: 0 ok, 1 failed, 2 usage, 4 no such host or tenant; attention 10 and 11 (above).
 USAGE
     return 2;
 }
@@ -119,8 +124,9 @@ sub main {
     my $cmd = shift @argv;
     return usage() if !defined $cmd || $cmd eq '--help' || $cmd eq '-h';
     GetOptionsFromArray(\@argv, 'lines=s' => \$o{lines}, 'since=s' => \$o{since},
-        'grep=s' => \$o{grep}, 'min-level=s' => \$o{min_level}, 'outside' => \$o{outside}, 'json' => \$o{json}) or return usage();
+        'grep=s' => \$o{grep}, 'min-level=s' => \$o{min_level}, 'host=s' => \$o{host}, 'outside' => \$o{outside}, 'json' => \$o{json}) or return usage();
     return usage('--outside is an option of dns only') if $o{outside} && $cmd ne 'dns';
+    return usage('--host is an option of tenant only') if defined $o{host} && $cmd ne 'tenant';
     my $json = delete $o{json};
     my %opt = map { defined $o{$_} ? ($_ => $o{$_}) : () } keys %o;
     my $r = eval {
@@ -131,6 +137,9 @@ sub main {
         } elsif ($cmd eq 'ips') {
             HPS::Log::_fail(usage => 'ips takes no arguments') if @argv;
             $log->ips_log(%opt);
+        } elsif ($cmd eq 'tenant') {
+            HPS::Log::_fail(usage => 'tenant needs one tenant name') unless @argv == 1;
+            $log->tenant_log($argv[0], %opt);
         } elsif ($cmd eq 'dns') {
             HPS::Log::_fail(usage => 'dns takes no arguments') if @argv;
             $log->dns_log(%opt);

@@ -22,6 +22,8 @@ package HPS::ClusterConfig;
 #   subnet_base     X.Y, the first two octets of the storage subnets
 #   iplist          IPv4 addresses separated by commas and/or spaces
 #   hostlist        host names or IPv4 addresses separated by commas and/or spaces
+#   tenantfwd       <IPv4>=<tenant> entries separated by commas and/or spaces (at most 16, an address once;
+#                   the tenant 1 to 32 of a-z 0-9 -): the syslog forwarders of tenants (docs/LOGGING.md)
 #   layout          JSON object {"<name>": {cidr, vlan, bridge, purpose, nic?, uplink?, untagged?}}
 #                   or a fabric entry {kind: "fabric", purpose: "emulated-switch", bridge, mtu?}
 #                   (no cidr, vlan, nic or uplink: a VLAN-aware bridge with no uplink)
@@ -235,6 +237,10 @@ my @CATALOGUE = (
         prompt => 'Collector to forward every syslog message to over TCP 514 (empty: no forwarding)', rule => 'ip', default => ''),
     _q(key => 'syslog_forward_prefix', group => 'operator', menu => 0,
         prompt => 'Host name prefix of the forwarded messages (<prefix>.<hostname>)', rule => 'regex:[a-z0-9][a-z0-9-]{0,31}', default => ''),
+    # Tenant forwarders (docs/LOGGING.md "A tenant's forwarded lines"): read when rsyslog.conf is generated.
+    _q(key => 'syslog_tenant_forwarders', group => 'operator', menu => 0,
+        prompt => 'Tenant syslog forwarders: <address>=<tenant> entries, comma or space separated (empty: none); their lines are filed under tenant/<tenant>/ and never reach the views',
+        rule => 'tenantfwd', default => ''),
     # Image builder (docs/BUILDER.md): its one way out, passed as hps.proxy=.
     _q(key => 'egress_proxy', group => 'operator', menu => 0,
         prompt => 'HTTP proxy the image builder reaches the internet through, http://<host>:<port> (empty: none)',
@@ -409,7 +415,34 @@ sub validate_value ($q, $value) {
         return;
     }
     if ($kind eq 'layout') { return validate_layout($v) }
+    if ($kind eq 'tenantfwd') { return validate_tenant_forwarders($v) }
     die "Unknown rule '$q->{rule}' for $q->{key}\n";
+}
+
+# tenant_forwarders($text): the (address, tenant) pairs of a syslog_tenant_forwarders value, or
+# undef and a reason when it is not valid. An entry is <IPv4>=<tenant>; the tenant is 1 to 32 of
+# a-z 0-9 - starting with a letter or digit (it becomes a directory name under tenant/); the
+# address is not loopback, 0.0.0.0 or the broadcast address; an address appears once; at most 16.
+our $TENANT_RE = qr/\A[a-z0-9][a-z0-9-]{0,31}\z/;
+sub tenant_forwarders ($text) {
+    my @pairs;
+    my %seen;
+    for my $e (grep { length } split /[,\s]+/, $text // '') {
+        my ($ip, $t) = $e =~ /\A([^=]*)=([^=]*)\z/ or return (undef, "'$e' is not <address>=<tenant>");
+        return (undef, "'$ip' is not an IPv4 address") unless _valid_ip($ip);
+        return (undef, "'$ip' is not an address a forwarder can send from (loopback, 0.0.0.0 or broadcast)")
+            if $ip =~ /\A127\./ || $ip eq '0.0.0.0' || $ip eq '255.255.255.255';
+        return (undef, "tenant '$t' must be 1 to 32 of a-z 0-9 - and start with a letter or digit") unless $t =~ $TENANT_RE;
+        return (undef, "address $ip is named twice") if $seen{$ip}++;
+        push @pairs, [ $ip, $t ];
+    }
+    return (undef, 'more than 16 forwarders') if @pairs > 16;
+    return (\@pairs, undef);
+}
+
+sub validate_tenant_forwarders ($v) {
+    my ($pairs, $why) = tenant_forwarders($v);
+    return $pairs ? undef : $why;
 }
 
 # The transit VLAN is jumbo by default (plans/networking.md); a transit network

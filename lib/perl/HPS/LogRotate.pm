@@ -7,6 +7,9 @@ package HPS::LogRotate;
 #   <name>-<date>[.<n>].log[.gz]       a view after its rotation
 #   <dir>/<date>.log[.gz]              rsyslog's day files, <dir> one or two
 #                                      levels down (<ip>, ips, ips/<program>)
+#   tenant/<t>/<host>/<date>.log[.gz]  a tenant forwarder's lines (docs/LOGGING.md "A tenant's
+#                                      forwarded lines"), three levels down; kept as the other
+#                                      day files are (log_retention_days)
 #
 # Three jobs, in this order:
 #   rotate    once per local day (and once at the first run): each view file
@@ -160,13 +163,14 @@ sub files ($self) {
                 push @out, { path => $p, name => $n, view => $v, date => $d };
             }
         } elsif (-d $p && !-l $p) {
-            push @out, $self->_day_files($p);
+            # tenant/<tenant>/<host>/<date>.log is one level deeper than the other trees
+            push @out, $self->_day_files($p, 1, $n eq 'tenant' ? 3 : 2);
         }
     }
     return @out;
 }
 
-sub _day_files ($self, $dir, $depth = 1) {
+sub _day_files ($self, $dir, $depth = 1, $max = 2) {
     my @out;
     opendir(my $dh, $dir) or return @out;
     my @n = sort readdir $dh;
@@ -177,8 +181,8 @@ sub _day_files ($self, $dir, $depth = 1) {
         if (-l $p) { next }
         if (-f $p && $n =~ /\A([0-9]{4}-[0-9]{2}-[0-9]{2})\.log(?:\.gz)?\z/) {
             push @out, { path => $p, name => $n, dir => $dir, view => undef, date => $1 };
-        } elsif (-d $p && $depth < 2) {
-            push @out, $self->_day_files($p, $depth + 1);
+        } elsif (-d $p && $depth < $max) {
+            push @out, $self->_day_files($p, $depth + 1, $max);
         }
     }
     return @out;

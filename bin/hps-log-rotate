@@ -29,7 +29,7 @@ run: one pass. Renames events.log, metrics.log and audit.log that hold lines to
 loop: run every S seconds (default 60, 5 to 3600).
 Retention (cluster keys, days): log_events_retention_days 365,
   log_metrics_retention_days 30, log_audit_retention_days 14,
-  log_retention_days 7 (the day files).
+  log_retention_days 7 (the day files, tenant/<tenant>/<host>/<date>.log among them).
 Run records: on the pass that rotates (once per day) the ctrl-exec run records
   (<id>.json in the runs directory) older than run_records_keep_days (default 7;
   0 keeps them for ever) are deleted; the count removed and remaining is logged.

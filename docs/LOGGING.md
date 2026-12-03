@@ -40,6 +40,7 @@ Audit | ctrl-exec-api, ctrl-exec-agent, ctrl-exec-executor and ctrl-exec-dispatc
 Metric | hps-monitor host=, check= and tick lines | metrics.log, and the day file ips/hps/<date>.log
 Event | a marker line (HPS-EVENT or HPS-ALERT) of an IPS program, and the derived lines below | events.log, and the day file of its program
 Debug and the rest | hps_log function chatter, dnsmasq, lighttpd access lines, OpenSVC, kernel and systemd lines, console captures, node syslog | the day files ips/<date>.log, ips/<program>/<date>.log and <ip>/<date>.log
+A tenant's forwarded line | a line from an address named in the cluster key syslog_tenant_forwarders | tenant/<tenant>/<host>/<date>.log only
 ```
 
 Audit lines are routed by program name before the day files, so they are in
@@ -70,6 +71,7 @@ hps_log (CGI and API scripts, tools) | $HPS_LOG/ips/hps/<date>.log
 hps-jobs, hps-monitor, hps-issue-watch, hps-log-rotate, hps-ctrl-exec-maintain | $HPS_LOG/ips/<program>/<date>.log
 Anything else local (rsyslogd, OpenSVC, ...) | $HPS_LOG/ips/<date>.log
 A node's syslog | $HPS_LOG/<node ip>/<date>.log
+A tenant's forwarded syslog | $HPS_LOG/tenant/<tenant>/<host>/<date>.log
 supervisord's own log | $HPS_LOG/supervisord.log (a file; supervisord cannot log to syslog)
 ```
 
@@ -242,33 +244,123 @@ never the quiet one.
 ## Whose lines
 
 The views hold this cluster's lines only. A line is this cluster's when it comes
-from this IPS itself (the loopback sender), or from a host named as the cluster
-names its hosts: a single label, or `<label>.<network_dns_domain>`
-(`docs/NAMING.md`). The generated `rsyslog.conf` puts `audit.log`, `metrics.log`
-and `events.log` behind that one condition. Everything else is filed as before in
-the per-sender day files, so nothing is lost: `hps-log host` and `hps-log ips`
-still read it.
+from this IPS itself (the loopback sender), or when both of these hold:
+
+- the sender address lies in a network the cluster's nodes live in: the
+  provisioning network (`network_cidr`), a storage network
+  (`network_storage_vlanN_subnet`), or a `network_layout` network of purpose
+  `provisioning`; and
+- the host name inside the line is as the cluster names its hosts: a single
+  label, or `<label>.<network_dns_domain>` (`docs/NAMING.md`).
+
+The generated `rsyslog.conf` puts `audit.log`, `metrics.log` and `events.log`
+behind that one condition. Everything else is filed as before in the per-sender
+day files, so nothing is lost: `hps-log host` and `hps-log ips` still read it.
+
+What the file can know. It is generated once, at a boot server start. The
+layout of the networks does not change between starts, so the sender test is the
+networks and is written into the file as a regular expression of the dotted
+address (rsyslog has no network-membership test, so the network becomes octets;
+a prefix of 8 to 32 is accepted). The registered host names and addresses
+change as nodes pair, so no list of hosts is written: a sender is known by the
+network it is in, not by being registered. Workload and transit networks of the
+layout are not listed, so a guest on a workload network is not the cluster's by
+its address. A network that cannot be read is left out; when none can be read
+the condition is the host name form alone, as it was before the sender test, and
+one warning says so at generation.
+
+What it cannot exclude. A machine inside a listed network, with a host name of
+the cluster's form, is taken as the cluster's: a workload VM on the provisioning
+network, a nested cluster's IPS sending a plain name, a device an operator
+plugged in. The provisioning network cannot be narrowed to the static pool,
+because a node in its audit boot sends from a DHCP address before it is
+registered. A sender address on UDP can be forged by a machine on the same
+network (TCP cannot). A line from outside those networks, the case of IPS-59 (a
+foreign machine sending a plain name from another network), no longer reaches the
+views. The reader is not told the sender (a view line holds the host name only),
+so `hps-log attention`, `events` and `audit` still apply the host name test to
+what older files hold, and a view written before this change may hold a foreign
+line that the reader cannot tell by its address.
 
 The lab forwards the syslog of its nested clusters' IPSs to the lab IPS
 (`ips-syslog-forward`, host names `<prefix>.<hostname>`: `s1.ips`, `s3.tch-001`).
-Those lines match neither form. The sender address cannot be the test: the nested
-IPS is a VM on the same network as the hosts of the lab cluster. The registered
-host names cannot be either: they change as nodes pair, and the file is generated
-once. The host name form is fixed by the cluster's naming rule and by
-`_rsyslog_forward_block`, which is what puts the prefix there.
+Those lines match neither form of host name, so they are not the cluster's, and
+that is unchanged: the nested IPS is a VM on the same network as the hosts of
+the lab cluster, so its address passes the sender test, and the host name form
+is what keeps its lines out. The host name form is fixed by the cluster's naming
+rule and by `_rsyslog_forward_block`, which is what puts the prefix there.
 
 A host of this cluster whose syslog host name is neither a single label nor
 `<label>.<network_dns_domain>` (set by hand, another domain) has its lines in the
 day file of its address only, and an `hps-log host` finds them there. If
 `network_dns_domain` is empty only single labels are the cluster's.
 
-`hps-log attention`, `events` and `audit` apply the same test to what older files
-already hold (the reader looks up `network_dns_domain`; when it cannot be read,
-nothing is left out). A foreign line is never counted as an event of this
+`hps-log attention`, `events` and `audit` apply the host name test to what older
+files already hold (the reader looks up `network_dns_domain`; when it cannot be
+read, nothing is left out). A foreign line is never counted as an event of this
 cluster, so a window that holds only foreign lines is `silent`, not `clear`.
 The rule is generated with the other rsyslog rules; after a deploy, `rsyslogd
--N1` checks the file (`re_match` on `$hostname` is the one construct this adds; the expression's end
-anchor is written `\$`, since rsyslog refuses a bare `$` in a double-quoted string).
+-N1` checks the file (`re_match` on `$hostname` and on `$fromhost-ip` are the
+constructs this adds; an expression's end anchor is written `\$`, since rsyslog
+refuses a bare `$` in a double-quoted string).
+
+A tenant's own forwarder is not a node of the cluster. It is named in a cluster
+key and its lines are filed apart (next section), before the views are reached.
+
+# A tenant's forwarded lines
+
+A tenant that runs its own log collector can forward it to the boot server, which
+holds the lines for the tenant and for the operator, and not for the cluster.
+The forwarder is named in the cluster key `syslog_tenant_forwarders`:
+
+    hps-cluster-config set syslog_tenant_forwarders '172.31.199.1=acme'
+
+The value is `<address>=<tenant>` entries, separated by commas or spaces, at
+most 16. The address is an IPv4 address that is not loopback, `0.0.0.0` or the
+broadcast address, and appears once. The tenant is 1 to 32 of `a-z 0-9 -`,
+starting with a letter or digit (it becomes a directory name). A value that is
+not valid is refused by `hps-cluster-config`; one that gets into the registry by
+another way sets up no forwarder at generation, with one warning.
+
+For each entry `rsyslog.conf` has one rule, before the views and before the
+routing, which files the line and stops it:
+
+```
+$HPS_LOG/tenant/<tenant>/<host>/<date>.log
+```
+
+in the format of the other day files (`<timestamp> <source ip> [<hostname>] <tag>
+<message>`). The line is in no other file: not in `events.log`, `audit.log` or
+`metrics.log`, whatever its tag (a line with `hps-node:` and FAULT, or
+`hps-bmc: action=`, is a line of the tenant), and not in the day file of the
+forwarder's own address. The test is the sender address alone, so a forwarder
+inside the cluster's own network is the tenant's, never the cluster's.
+
+`<host>` is the host name inside the line, which is hostile text and names a
+directory. It is used when it is plain: lower case, 1 to 63 of `a-z 0-9 _ . -`,
+not starting with a dot or a dash. Anything else (a slash, a name of dots only,
+a space, a control character, a longer name, an empty one) is filed under
+`unsafe`, and the line still shows the name it carried. A name that differs only
+in case is the same host. A sender can still invent host names, so a tenant
+forwarder can make many directories: `hps-log tenant` reads the 200 most
+recently written and says when it capped, and retention removes the rest with the
+day files.
+
+Retention. The files are day files: `hps-log-rotate` compresses a file of an
+earlier day and deletes one older than `log_retention_days` (7), and an empty
+directory goes with the last file, up to `tenant/<tenant>`.
+
+Reading. `hps-log tenant <tenant>` (below). The operator reads it through
+`hps-op`, like the other verbs.
+
+Taking effect. The rule is generated at each boot server start
+(`create_config_rsyslog`). Without a restart, regenerate `rsyslog.conf` and
+restart `rsyslogd`. A forwarder added to the key sends nothing to the files until
+then: its lines go on to the day file of its address, and, if its host names
+have the cluster's form, into the views (that is the point of the start).
+
+TCP is the sender the key trusts: an address on UDP can be forged by a machine on
+the network that reaches port 514. The tenant sets its collector to TCP.
 
 # Repeated refusals
 
@@ -352,7 +444,7 @@ bold: 1
 events.log and events-<date>.log.gz | log_events_retention_days | 365
 metrics.log and metrics-<date>.log.gz | log_metrics_retention_days | 30
 audit.log and audit-<date>.log.gz | log_audit_retention_days | 14
-Day files: ips/<date>.log, ips/<program>/<date>.log and <ip>/<date>.log | log_retention_days | 7
+Day files: ips/<date>.log, ips/<program>/<date>.log, <ip>/<date>.log and tenant/<tenant>/<host>/<date>.log | log_retention_days | 7
 ```
 
 The keys are whole numbers from 1 to 3650, read at every pass
@@ -504,6 +596,7 @@ operator runs it through `hps-op` (`docs/OPERATOR.md`); the cluster browser's
     hps-log host <mac|hostname> [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
     hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
     hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]
+    hps-log tenant <name> [--host H] [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
 
 `attention`
 : Is anything wrong, from `events.log` alone: one header line with the counts of
@@ -556,6 +649,18 @@ operator runs it through `hps-op` (`docs/OPERATOR.md`); the cluster browser's
   (below) is still listed, as `[redacted]`, when it is about an outside name.
   `--json` adds `outside` and, with `--outside`, `domain`.
 
+`tenant`
+: The lines of a tenant's forwarder (`syslog_tenant_forwarders`, "A tenant's
+  forwarded lines"): `tenant/<name>/<host>/<date>.log` of every host of the
+  tenant, merged by time, or the one host given with `--host` (the host name of
+  the line, lower case). Read-only, with the redaction, limits and options of the
+  other verbs. The tenant name is validated as the key validates it; `--host` is
+  a plain host name and never a path. Exit 4 when the tenant has no forwarder in
+  the key, or no lines directory yet (a forwarder that sent nothing). At most 200
+  host directories are read (the most recently written), and `--json` says
+  `hosts_capped` when more were there; it also gives `tenant`, `hosts` and, as
+  `source` of each line, `tenant/<name>/<host>`.
+
 The options are common. `--lines` is 1 to 500, default 50, newest last.
 `--since` is 1 to 43200 minutes, or a number with `m`, `h` or `d` (`30m`, `1h`,
 `2d`); rotated and compressed files are read as far back as it asks. `--grep` is
@@ -591,7 +696,7 @@ bold: 1
 0 | Done. For attention: nothing needs attention.
 1 | Failed.
 2 | Usage.
-4 | No such host.
+4 | No such host, or no such tenant (no forwarder, or no lines yet).
 10 | attention only: something needs attention.
 11 | attention only: the events could not be read (absent, empty, unreadable, silent).
 ```
@@ -664,7 +769,12 @@ start.
    fight with the daily rename: retire it for those two files (its `all.log`
    rotation and day-file pruning are the lab's own and `hps-log-rotate` now does
    the day files).
-5. Check: `ls $HPS_LOG` shows `events.log`, `metrics.log` and `audit.log`;
+5. The views take a line by its sender address as well (`Whose lines`), and a tenant
+   forwarder is filed apart (`A tenant's forwarded lines`): both are in the file
+   `create_config_rsyslog` generates, so both take effect at a boot server start
+   (or after a regenerated `rsyslog.conf` and a restart of `rsyslogd`). Before it,
+   the old rule stands.
+6. Check: `ls $HPS_LOG` shows `events.log`, `metrics.log` and `audit.log`;
    `hps-log events --lines 5` shows marker lines; `hps-log attention` exits 0 or
    10 within an hour; `hps-log ips --grep DHCPACK` shows the leases;
    `hps-log-rotate run --dry-run` lists what the next pass would do.

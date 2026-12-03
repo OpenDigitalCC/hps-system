@@ -671,8 +671,9 @@ Read-only syslog lines, newest last, secrets shown as `[redacted]`. `--lines N`
 without `--since` is the newest N matching lines (newest file first, from its end
 backwards, a 64 MiB budget per source); a read that hit the budget says how far
 back it got (`scanned_back_to`). The event, audit and metrics views hold this
-cluster's lines only: lines another cluster's IPS forwarded here (`s1.ips`) are
-in the day files, not in `attention` or `events`.
+cluster's lines only (a sender in the cluster's own networks, a host name of the cluster): lines
+another cluster's IPS forwarded here (`s1.ips`) or a foreign machine sent are in the day files, not in
+`attention` or `events`.
 
 `hps-log attention [--since 1h] [--json]`
 : Is anything wrong: the open problems from the event lines, at most a
@@ -695,6 +696,11 @@ in the day files, not in `attention` or `events`.
 : The DNS query log (`ips/dnsmasq`): every query and its answer. `--outside`
   keeps only the lines about a name outside the cluster's own domain. `--grep`
   takes a name or a client address.
+
+`hps-log tenant <name> [--host H] [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]`
+: The lines a tenant's forwarder sent (cluster key `syslog_tenant_forwarders`), filed under
+  `tenant/<name>/<host>/<date>.log` and never in the views. Every host of the tenant merged by time,
+  or one with `--host`. Exit 4: the tenant has no forwarder, or no lines yet.
 
 `--lines` defaults to 50 (at most 500). `--since` is 1 to 43200 minutes, or a
 number with `m`, `h` or `d` (`30m`, `1h`, `2d`); rotated and compressed files

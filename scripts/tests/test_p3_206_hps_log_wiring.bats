@@ -56,6 +56,20 @@ gate() {
   [[ "$output" != *"tool="* ]]
 }
 
+@test "the ips-admin gate: hps-log tenant passes with a tenant name, --host and the common options, and nothing else" {
+  gate tenant acme --host web01 --lines 100 --since 2h --grep error --min-level warning --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-log args=tenant acme --host web01 --lines 100 --since 2h --grep error --min-level warning --json"* ]]
+  gate tenant ../acme
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"tool="* ]]
+  gate tenant acme --host ../x
+  [ "$status" -eq 2 ]
+  gate tenant 'a b'
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"tool="* ]]
+}
+
 @test "the ips-admin gate: --min-level passes for host and ips (the browser's filtered log)" {
   gate host 52:54:00:02:d3:ca --lines 50 --min-level warning --json
   [ "$status" -eq 0 ]
@@ -94,7 +108,7 @@ gate() {
   [ "$status" -eq 2 ]
   gate tail cnh-001
   [ "$status" -eq 2 ]
-  [[ "$output" == *"only host, ips, dns, events, audit and attention"* ]]
+  [[ "$output" == *"only host, ips, dns, tenant, events, audit and attention"* ]]
   gate --json host cnh-001
   [ "$status" -eq 2 ]
   gate host ../../etc/passwd

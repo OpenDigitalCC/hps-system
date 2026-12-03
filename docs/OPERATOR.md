@@ -118,7 +118,7 @@ the executor.
 | `hps-monitor` | `bin/hps-monitor run` | `run` |
 | `ips-syslog-forward` | `bin/hps-syslog-forward` | `<ipv4> <prefix>`, `off`, `show` |
 | `hps-repo` | `bin/hps-repo` | - (`seed` from the IPS's own cache only: a URL has a `/`; `--profiles a,b`) |
-| `hps-log` | `bin/hps-log` | `host`, `ips`, `events`, `audit`, `attention`, `dns` (read-only: the newest syslog lines of a host or of the IPS, the DNS query log (`dns --outside`: names outside the cluster's domain), the event lines, the audit records, and `attention`, whether anything needs attention in the last hour (exit 0 nothing, 10 attention, 11 could not read); secret lines redacted; `--min-level warning` (or `error`) for the warnings and errors only; docs/LOGGING.md) |
+| `hps-log` | `bin/hps-log` | `host`, `ips`, `events`, `audit`, `attention`, `dns`, `tenant` (read-only: the newest syslog lines of a host or of the IPS, the DNS query log (`dns --outside`: names outside the cluster's domain), the lines a tenant's forwarder sent (`tenant <name> [--host H]`; cluster key `syslog_tenant_forwarders`), the event lines, the audit records, and `attention`, whether anything needs attention in the last hour (exit 0 nothing, 10 attention, 11 could not read); secret lines redacted; `--min-level warning` (or `error`) for the warnings and errors only; docs/LOGGING.md) |
 | `hps-metrics` | `bin/hps-metrics` | `last`, `series` (read-only: hps-monitor's latest result and utilisation series per host; docs/MONITORING.md) |
 | `hps-starter` | `bin/hps-starter` | `list`, `verify` (read-only: the starter and package repository this IPS holds, and whether every file still matches its manifest; never `sync` or `add-local`, which fetch or write; docs/STARTER.md) |
 | `hps-issues` | `bin/hps-issues` | `list`, `show`, `open`, `resolve`, `note`, `retry` (the issue register: what the IPS found wrong, what it healed, what needs a human; texts as words after the options; docs/ISSUES.md) |
@@ -825,6 +825,11 @@ nothing of the kind by itself. It is kept in the cluster keys
 restarted at once. `ips-syslog-forward off` stops it, `show` prints it. The lab
 uses it to gather its clusters' logs on the lab IPS (it replaces
 `lab/syslog-lab.pl --upstream`).
+
+The other direction, a tenant's own collector forwarding to this IPS, is the cluster key
+`syslog_tenant_forwarders` (`<address>=<tenant>`, `hps-cluster-config set`): the lines of that address are
+filed under `tenant/<tenant>/` and read with `hps-log tenant <tenant>`; they never reach the cluster's views
+(`docs/LOGGING.md`, "A tenant's forwarded lines"). It takes effect at a boot server start.
 
 ## ctrl-exec 0.14.7 is required
 

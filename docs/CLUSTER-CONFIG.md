@@ -428,7 +428,7 @@ The owner verifies the discovery on the next hardware device added.
 Produced by `hps-cluster-config questions --json` (rows in menu order). The
 rule is `text`, `regex:`, `enum:`, `int:MIN..MAX`, `bool`, `ip`, `cidr`,
 `host` (address or host name), `dnsdomain`, `subnet_base` (`X.Y`), `iplist` and
-`hostlist` (comma or space separated) or `layout`. Optional
+`hostlist` (comma or space separated), `tenantfwd` (`<address>=<tenant>` entries) or `layout`. Optional
 keys may be empty.
 
 | Key | Group | Prompt | Rule | Default | Required |
@@ -494,6 +494,7 @@ keys may be empty.
 | `ips_admin_read_timeout` | operator | Seconds to wait for the IPS's own ips-admin agent to answer, so long jobs (publish, storage) return their output (60-3600; needs ctrl-exec 0.14.7; `docs/OPERATOR.md`) | `int:60..3600` | `900` | no |
 | `syslog_forward_host` | operator | Collector to forward every syslog message to over TCP 514 (empty: no forwarding; set by `ips-syslog-forward`) | `ip` | (empty) | no |
 | `syslog_forward_prefix` | operator | Host name prefix of the forwarded messages (`<prefix>.<hostname>`) | `regex:[a-z0-9][a-z0-9-]{0,31}` | (empty) | no |
+| `syslog_tenant_forwarders` | operator | Tenant syslog forwarders, `<address>=<tenant>` entries separated by commas or spaces (at most 16; the tenant 1-32 of a-z 0-9 -); their lines are filed under `tenant/<tenant>/` and never reach the views (empty: none; `docs/LOGGING.md`) | `tenantfwd` | (empty) | no |
 | `egress_proxy` | operator | HTTP proxy the image builder reaches the internet through, `http://<host>:<port>` (empty: none; `docs/BUILDER.md`) | `regex:http://[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5}` | (empty) | no |
 | `repo_host` | operator | The host that holds the site repository, its registry HOSTNAME or MAC (empty: none, `hps-repo` refuses; `docs/REPOSITORY.md`) | `regex:[A-Za-z0-9][A-Za-z0-9.:-]{0,62}` | (empty) | no |
 | `repo_nix_pubkey` | operator | The site repository's Nix cache public key, `<name>:<base64>` (`hps-repo status` stores it when empty) | `regex:[A-Za-z0-9][A-Za-z0-9._-]{0,63}:[A-Za-z0-9+/]{43}=` | (empty) | no |

@@ -169,6 +169,6 @@ is($rc, 2, 'attention --since soon: usage');
 is($rc, 2, 'an unknown option prints usage');
 ($rc, $out, $err) = run($bad, '--help');
 like($err, qr/hps-log attention \[--since 1h\]/, 'usage names attention');
-like($err, qr/Exit: 0 ok, 1 failed, 2 usage, 4 no such host; attention 10 and 11/, 'usage names the exit codes');
+like($err, qr/Exit: 0 ok, 1 failed, 2 usage, 4 no such host or tenant; attention 10 and 11/, 'usage names the exit codes');
 
 done_testing;
