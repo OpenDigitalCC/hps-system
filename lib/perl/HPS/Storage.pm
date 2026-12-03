@@ -51,7 +51,7 @@ my %OPS = (
     'up' => '_steps_up', 'down' => '_steps_down', 'create' => '_steps_create',
     'destroy' => '_steps_destroy', 'trim-check' => '_steps_trim', 'status' => '_steps_status',
     'zvol-create' => '_steps_zvol_create', 'zvol-destroy' => '_steps_zvol_destroy', 'zvol-grow' => '_steps_zvol_grow',
-    'zvol-list' => '_steps_zvol_list', 'export' => '_steps_export', 'unexport' => '_steps_unexport',
+    'zvol-list' => '_steps_zvol_list', 'export' => '_steps_export', 'unexport' => '_steps_unexport', 'revoke' => '_steps_revoke',
     'vdev-online' => '_steps_vdev_online', 'zfs-set' => '_steps_zfs_set', 'measure' => '_steps_measure',
     'pool-detach' => '_steps_pool_detach', 'pool-attach' => '_steps_pool_attach',
 );
@@ -507,6 +507,20 @@ sub _steps_export ($self, %a) {
             my @keep = grep { $_->{iqn} ne $iqn } $self->exports;
             $self->_set('storage_exports', [ @keep, { zvol => $ds, iqn => $iqn, initiator => $init, portal => $portal } ]);
         });
+}
+
+# revoke: remove ONE initiator from a target (iscsi-revoke), the other half of a hand-over: the new initiator was admitted first
+# (export), so the target is never left with none. The record keeps naming the last initiator admitted, so revoking the one
+# it names is refused: it would leave an export that the registry says belongs to the host that was just removed.
+sub _steps_revoke ($self, %a) {
+    my ($iqn, $init) = ($a{iqn}, $a{initiator});
+    _fail('usage', 'an iqn is required') unless defined $iqn && $iqn =~ $IQN_RE;
+    _fail('usage', '--initiator must be an iqn name') unless defined $init && $init =~ $IQN_RE;
+    for my $e ($self->exports) {
+        _fail('refused', "initiator $init is the one the record of $iqn names: admit the other initiator with export first, then revoke this one")
+            if $e->{iqn} eq $iqn && $e->{initiator} eq $init;
+    }
+    return _step('iscsi-revoke', [ $iqn, '--initiator', $init ]);
 }
 
 sub _steps_unexport ($self, %a) {

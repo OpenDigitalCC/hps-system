@@ -190,6 +190,8 @@ case "$path $verb" in
     echo "  o- lun0 ...... [block/$n (/dev/zvol/x) (default_tg_pt_gp)]" >> "$(key "$path")" ;;
   */tpg1/acls\ create)
     echo "  o- $3 ...... [Mapped LUNs: 1]" >> "$(key "$path")" ;;
+  */tpg1/acls\ delete)
+    grep -vF "o- $3 " "$(key "$path")" > "$L/tmp" || true; mv "$L/tmp" "$(key "$path")" ;;
   */tpg1/portals\ create)
     echo "  o- $3:3260 ...... [OK]" >> "$(key "$path")" ;;
   */tpg1/portals\ delete)

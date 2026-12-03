@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+#
+# vm-compat - what this node can tell about taking a guest's saved memory
+# (read-only; the preflight of a warm migration reads it from both hosts).
+#
+# ctrl-exec allowlisted node script. Nothing is changed.
+#
+# Usage: vm-compat [<vm>]
+#        vm-compat --check
+#
+#   <vm>   ^[a-z0-9][a-z0-9-]{0,31}$ - also say the machine type and CPU mode
+#          of that guest's domain (virsh dumpxml of the running guest, where
+#          libvirt has made the alias q35 into the QEMU's own pc-q35-N)
+#
+# Lines on stdout, each only when the node can tell it:
+#   COMPAT-CPU vendor=<id> family=<n> model=<n> stepping=<n> name=<libvirt model>
+#   COMPAT-FEATURES <feature> <feature> ...     (the host CPU features libvirt lists)
+#   COMPAT-QEMU <version>                       (the running hypervisor)
+#   COMPAT-MACHINES <type> <type> ...           (machine types and their aliases)
+#   COMPAT-TOOL mkfs.ext4 present|missing       (the scratch volume of a migration needs it)
+#   COMPAT-VM <vm> machine=<type> cpu=<mode>
+# vm-compat --check prints "vm-compat ok" and nothing else, so a caller can
+# know the node has this script before it changes anything.
+#
+# Test hook: HPS_PROC (default /proc), the directory holding cpuinfo.
+# Exit: 0 done, 2 usage, 4 the VM is not defined, 1 libvirt could not be asked.
+
+set -euo pipefail
+
+: "${HPS_PROC:=/proc}"
+
+VM=""
+
+log() {
+  printf '[vm-compat] %s\n' "$*" >&2
+}
+
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: vm-compat [<vm>]
+       vm-compat --check
+Exit: 0 ok, 2 usage, 4 not defined, 1 failed.
+USAGE
+}
+
+parse_args() {
+  if [[ $# -eq 1 && "$1" == --check ]]; then
+    printf 'vm-compat ok\n'
+    exit 0
+  fi
+  [[ $# -le 1 ]] || { usage; exit 2; }
+  if [[ $# -eq 1 ]]; then
+    VM=$1
+    [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { log "bad vm name"; usage; exit 2; }
+  fi
+}
+
+# cpuinfo_line <key>: the value of the first "<key>\t: value" line of cpuinfo (the key may be several words).
+cpuinfo_line() {
+  local want=$1 k v
+  while IFS=: read -r k v; do
+    k=${k%"${k##*[![:space:]]}"}
+    if [[ "$k" == "$want" ]]; then
+      v=${v#"${v%%[![:space:]]*}"}
+      printf '%s\n' "$v"
+      return 0
+    fi
+  done < "$HPS_PROC/cpuinfo"
+  return 0
+}
+
+main() {
+  local caps vendor family model stepping name features machines ver tool xml mach mode
+  parse_args "$@"
+  caps=$(run virsh -c qemu:///system capabilities) || { log "virsh capabilities failed"; exit 1; }
+  vendor=$(cpuinfo_line vendor_id)
+  family=$(cpuinfo_line 'cpu family')
+  model=$(cpuinfo_line model)
+  stepping=$(cpuinfo_line stepping)
+  name=$(printf '%s\n' "$caps" | sed -n 's|.*<model>\([^<]*\)</model>.*|\1|p' | head -n 1)
+  printf 'COMPAT-CPU vendor=%s family=%s model=%s stepping=%s name=%s\n' "${vendor:-unknown}" "${family:-unknown}" "${model:-unknown}" "${stepping:-unknown}" "${name:-unknown}"
+  features=$(printf '%s\n' "$caps" | grep -o "<feature name='[^']*'" | sed "s/<feature name='//; s/'\$//" | sort -u | tr '\n' ' ' || true)
+  printf 'COMPAT-FEATURES %s\n' "${features% }"
+  ver=$(run virsh -c qemu:///system version | sed -n 's/^Running hypervisor: QEMU \([0-9][0-9.]*\).*/\1/p' | head -n 1) || ver=""
+  [[ -z "$ver" ]] || printf 'COMPAT-QEMU %s\n' "$ver"
+  machines=$(printf '%s\n' "$caps" | grep -o '<machine[^>]*>[^<]*</machine>' | sed -n "s|^<machine[^>]*canonical='\([^']*\)'.*|\1|p; s|^<machine[^>]*>\([^<]*\)</machine>$|\1|p" | sort -u | tr '\n' ' ' || true)
+  printf 'COMPAT-MACHINES %s\n' "${machines% }"
+  if command -v mkfs.ext4 > /dev/null 2>&1; then tool=present; else tool=missing; fi
+  printf 'COMPAT-TOOL mkfs.ext4 %s\n' "$tool"
+  if [[ -n "$VM" ]]; then
+    xml=$(run virsh -c qemu:///system dumpxml "$VM" 2> /dev/null) || { log "$VM is not defined"; exit 4; }
+    mach=$(printf '%s\n' "$xml" | sed -n "s|.*<type [^>]*machine='\([^']*\)'.*|\1|p" | head -n 1)
+    mode=$(printf '%s\n' "$xml" | sed -n "s|.*<cpu mode='\([^']*\)'.*|\1|p" | head -n 1)
+    printf 'COMPAT-VM %s machine=%s cpu=%s\n' "$VM" "${mach:-unknown}" "${mode:-custom}"
+  fi
+}
+
+main "$@"

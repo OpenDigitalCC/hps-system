@@ -75,6 +75,9 @@ in
       iscsi-export.options.profile = "node";
       iscsi-unexport.source = mkScript "iscsi-unexport" (scriptsDir + "/iscsi-unexport");
       iscsi-unexport.options.profile = "node";
+      # Warm migration (docs/WORKLOADS.md "Migrate a running workload"): remove one initiator from a target.
+      iscsi-revoke.source = mkScript "iscsi-revoke" (scriptsDir + "/iscsi-revoke");
+      iscsi-revoke.options.profile = "node";
       iscsi-status.source = mkScript "iscsi-status" (scriptsDir + "/iscsi-status");
       iscsi-status.options.profile = "node";
       storage-zvol-create.source = mkScript "storage-zvol-create" (scriptsDir + "/storage-zvol-create");
@@ -141,6 +144,13 @@ in
       vm-save.options.profile = "node";
       vm-restore.source = mkScript "vm-restore" (scriptsDir + "/vm-restore");
       vm-restore.options.profile = "node";
+      # Warm migration: the guest's RAM onto a scratch iSCSI volume and back, and what a host can tell about taking it.
+      vm-state-save.source = mkScript "vm-state-save" (scriptsDir + "/vm-state-save");
+      vm-state-save.options.profile = "node";
+      vm-state-restore.source = mkScript "vm-state-restore" (scriptsDir + "/vm-state-restore");
+      vm-state-restore.options.profile = "node";
+      vm-compat.source = mkScript "vm-compat" (scriptsDir + "/vm-compat");
+      vm-compat.options.profile = "node";
       # Resume of a guest paused by a disk I/O error, once its disks are healthy again (the healer runs it).
       vm-resume.source = mkScript "vm-resume" (scriptsDir + "/vm-resume");
       vm-resume.options.profile = "node";

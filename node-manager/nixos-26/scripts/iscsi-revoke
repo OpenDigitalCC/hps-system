@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+#
+# iscsi-revoke - remove one initiator from an iSCSI target (LIO, via targetcli).
+#
+# ctrl-exec allowlisted node script. The other half of a warm migration's
+# hand-over (docs/WORKLOADS.md "Migrate a running workload"): iscsi-export
+# admits the destination host's initiator, then this removes the source host's.
+# The target, its LUN, its backstore and the zvol are never touched.
+#
+# Usage: iscsi-revoke <target-iqn> --initiator <initiator-iqn>
+#        iscsi-revoke --check
+#
+#   targetcli /iscsi/<target-iqn>/tpg1/acls delete <initiator-iqn>
+#   targetcli saveconfig
+#
+# LIO drops the session of an initiator whose ACL is deleted, so a stray login
+# of the revoked initiator is closed by this call as well.
+#
+# Refused (3), nothing changed: the initiator is the only one the target
+# admits (an export is never left with none: the caller admits the new
+# initiator first), or an argument is not an iqn name. Done (0), nothing
+# changed: the target is not there, or the initiator is not admitted by it.
+# --check changes nothing and prints "iscsi-revoke ok": a caller asks it to
+# know a node has this script before it changes anything.
+#
+# Last line: REVOKE <target-iqn> <initiator-iqn> removed|absent|no-target
+# Exit: 0 done, 2 usage, 3 refused, 1 a command failed.
+
+set -euo pipefail
+
+IQN=""
+INITIATOR=""
+
+log() {
+  printf '[iscsi-revoke] %s\n' "$*" >&2
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: iscsi-revoke <target-iqn> --initiator <initiator-iqn>
+       iscsi-revoke --check
+Exit: 0 ok, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+parse_args() {
+  local arg
+  if [[ $# -eq 1 && "$1" == --check ]]; then
+    printf 'iscsi-revoke ok\n'
+    exit 0
+  fi
+  while [[ $# -gt 0 ]]; do
+    arg=$1
+    case "$arg" in
+      --initiator)
+        [[ $# -ge 2 ]] || { log "$arg needs a value"; usage; exit 2; }
+        INITIATOR=$2
+        shift 2
+        ;;
+      -*) log "unknown option: $arg"; usage; exit 2 ;;
+      *)
+        if [[ -n "$IQN" ]]; then
+          log "only one target is accepted"
+          usage
+          exit 2
+        fi
+        IQN=$arg
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$IQN" && -n "$INITIATOR" ]] || { usage; exit 2; }
+  local iqn_re='^iqn\.[0-9]{4}-[0-9]{2}\.[a-z0-9.-]+(:[A-Za-z0-9._:-]+)?$'
+  [[ "$IQN" =~ $iqn_re ]] || refuse "target '$IQN' is not an iqn name"
+  [[ "$INITIATOR" =~ $iqn_re ]] || refuse "initiator '$INITIATOR' is not an iqn name"
+}
+
+listing() {
+  printf '+ targetcli ls %s\n' "$1" >&2
+  targetcli ls "$1" 2> /dev/null || true
+}
+
+main() {
+  local acls n
+  parse_args "$@"
+  if ! listing /iscsi | grep -qF "o- ${IQN} "; then
+    log "target $IQN is not present; nothing to do"
+    printf 'REVOKE %s %s no-target\n' "$IQN" "$INITIATOR"
+    exit 0
+  fi
+  acls=$(listing "/iscsi/$IQN/tpg1/acls")
+  if ! printf '%s\n' "$acls" | grep -qF "o- ${INITIATOR} "; then
+    log "initiator $INITIATOR is not admitted by $IQN; nothing to do"
+    printf 'REVOKE %s %s absent\n' "$IQN" "$INITIATOR"
+    exit 0
+  fi
+  n=$(printf '%s\n' "$acls" | grep -c 'o- iqn\.' || true)
+  if ((n < 2)); then
+    refuse "$INITIATOR is the only initiator $IQN admits; an export is never left with none (admit the new initiator first)"
+  fi
+  run targetcli "/iscsi/$IQN/tpg1/acls" delete "$INITIATOR"
+  run targetcli saveconfig
+  printf 'REVOKE %s %s removed\n' "$IQN" "$INITIATOR"
+}
+
+main "$@"

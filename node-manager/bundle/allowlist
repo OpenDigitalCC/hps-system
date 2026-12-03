@@ -20,6 +20,7 @@ dataset-unlock profile=node input=raw
 storage-trim-check profile=node
 iscsi-export profile=node
 iscsi-unexport profile=node
+iscsi-revoke profile=node
 iscsi-status profile=node
 storage-zvol-create profile=node
 storage-zvol-destroy profile=node
@@ -50,6 +51,9 @@ vm-disk-resize profile=node
 vm-disk-hotplug profile=node
 vm-save profile=node
 vm-restore profile=node
+vm-state-save profile=node
+vm-state-restore profile=node
+vm-compat profile=node
 vm-resume profile=node
 vm-reassemble profile=node
 vm-status profile=node

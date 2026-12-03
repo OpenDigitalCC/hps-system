@@ -14,7 +14,7 @@ use HPS::IssueHeal;
 
 # 0 ok, 1 failed, 2 usage, 3 refused (policy, node refusal), 4 not found
 # operations that take arguments, and how many
-my %ZVOL_OPS = ('zvol-create' => 2, 'zvol-grow' => 2, 'zvol-destroy' => 1, 'zvol-list' => 0, 'export' => 1, 'unexport' => 1, 'vdev-online' => 2);
+my %ZVOL_OPS = ('zvol-create' => 2, 'zvol-grow' => 2, 'zvol-destroy' => 1, 'zvol-list' => 0, 'export' => 1, 'unexport' => 1, 'revoke' => 1, 'vdev-online' => 2);
 # one disk out of a mirrored pool and back: <pool> <disk>
 my %DISK_OPS = ('pool-detach' => 1, 'pool-attach' => 1);
 my %EXIT = (
@@ -40,6 +40,7 @@ Usage:
   hps-storage <host> zvol-list [--json]
   hps-storage <host> export <pool>/enc/[vm/]<name> --iqn <iqn> --initiator <iqn> [--portal <ip>] [--dry-run] [--json]
   hps-storage <host> unexport <iqn> [--dry-run] [--json]
+  hps-storage <host> revoke <iqn> --initiator <iqn> [--dry-run] [--json]   (remove one initiator from a target; never the last)
   hps-storage <host> vdev-online <pool> <vdev> [--dry-run] [--json]
   hps-storage <host> zfs-set <pool>/enc[/[vm/]<name>] <prop>=<value>... [--dry-run] [--json]
   hps-storage <host> forget-key [--yes] [--dry-run] [--json]
@@ -196,12 +197,17 @@ sub main {
     elsif ($ZVOL_OPS{$op}) {
         my $n = $ZVOL_OPS{$op};
         return usage("$op needs $n argument" . ($n == 1 ? '' : 's')) unless @argv == $n;
-        if ($op eq 'unexport') { $opt{iqn} = shift @argv }
+        if ($op eq 'unexport' || $op eq 'revoke') { $opt{iqn} = shift @argv }
         elsif ($op eq 'vdev-online') { $pool = shift @argv; $opt{vdev} = shift @argv }
         elsif ($n) { $opt{dataset} = shift @argv }
         $opt{size} = shift @argv if $op eq 'zvol-create' || $op eq 'zvol-grow';
     }
-    return usage('--iqn, --initiator and --portal are only for export') if $op ne 'export' && (defined $iqn || defined $initiator || defined $portal);
+    return usage('--iqn, --initiator and --portal are only for export (revoke takes --initiator)') if $op ne 'export' && $op ne 'revoke' && (defined $iqn || defined $initiator || defined $portal);
+    return usage('revoke takes --initiator only') if $op eq 'revoke' && (defined $iqn || defined $portal);
+    if ($op eq 'revoke') {
+        return usage('revoke needs --initiator') unless defined $initiator;
+        $opt{initiator} = $initiator;
+    }
     if ($op eq 'export') {
         return usage('export needs --iqn and --initiator') unless defined $iqn && defined $initiator;
         @opt{qw(iqn initiator)} = ($iqn, $initiator);
