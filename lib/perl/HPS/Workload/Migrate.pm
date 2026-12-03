@@ -479,12 +479,6 @@ sub _run_forward ($c) {
         . ". The workload is marked migrate_pending (phase $c->{mark}{phase}): hps-workload migrate $c->{name} --to $c->{from_name} tries the back-out again, hps-workload migrate $c->{name} goes forward");
 }
 
-sub _storage_hosts_of ($c) {
-    my %h;
-    $h{ $_->{host} } = 1 for @{ $c->{legs} }, values %{ $c->{scratch} };
-    return sort keys %h;
-}
-
 # Make the scratch volumes and export them to the source's initiator.
 sub _prepare_scratch ($c) {
     for my $vm (@{ $c->{def}{vms} }) {
