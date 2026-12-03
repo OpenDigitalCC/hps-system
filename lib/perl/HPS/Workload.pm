@@ -1347,9 +1347,10 @@ sub _kept_probe_step ($self, $mac, $pool, $expect) {
             _fail('refused', "kept disk '$x->{disk}' of VM '$x->{vm}': its volume $x->{dataset} is not in pool $pool any more (a leg is missing); nothing was changed")
                 unless exists $seen{ $x->{dataset} };
             my ($mib, $tol) = _zfs_size($seen{ $x->{dataset} });
-            my $want = HPS::Capacity::size_mib($x->{size});
-            _fail('refused', "kept disk '$x->{disk}' of VM '$x->{vm}': the volume $x->{dataset} is $seen{ $x->{dataset} } on the node, the record says $x->{size}; nothing was changed")
-                unless defined $mib && abs($mib - $want) <= $tol + 1e-9;
+            # a grow-disk that stopped between its legs leaves one volume at the size it was growing to (growing_to): that is the record too
+            my @sizes = grep { defined } map { HPS::Capacity::size_mib($_) } grep { defined } ($x->{size}, $x->{also});
+            _fail('refused', "kept disk '$x->{disk}' of VM '$x->{vm}': the volume $x->{dataset} is $seen{ $x->{dataset} } on the node, the record says $x->{size}" . (defined $x->{also} ? " (or $x->{also}, the size a grow-disk was growing it to)" : '') . "; nothing was changed")
+                unless defined $mib && grep { abs($mib - $_) <= $tol + 1e-9 } @sizes;
         }
         return;
     });
@@ -1828,6 +1829,7 @@ sub _kept_attach_check ($self, $def, $vm, $in, $d, $e, $rdone = {}) {
             push @probe, { mac => $st->mac, pool => (split m{/}, $l->{dataset})[0], vm => $vm->{name}, disk => $d->{name}, dataset => $l->{dataset}, size => $size };
         }
     }
+    $_->{also} = $e->{growing_to} for grep { defined $e->{growing_to} } @probe;    # a grow-disk that stopped between its legs: either size is the volume's
     _fail('refused', join('; ', @why)) if @why;
     return (\@probe, \@reex);
 }
@@ -2449,14 +2451,27 @@ sub _steps_destroy ($self, $def, %a) {
     return @s;
 }
 
-# grow-disk: one disk of one VM to a new size, while the workload runs. The
-# zvol of the disk's local leg grows through HPS::Storage (storage-zvol-grow,
-# which never shrinks), then vm-disk-resize tells the guest. The filesystem
-# inside the guest is the guest's business (cnh-disk-grow on a container host).
-# Only a disk of one leg (always local): a mirrored disk would need both legs
-# and the md grown.
+# grow-disk <name> <vm> <disk> <size>: one disk of one VM to a new size, never smaller (docs/WORKLOADS.md "grow-disk").
+#
+# A disk of one local volume: storage-zvol-grow on the compute host, then vm-disk-resize.
+# A mirrored disk, machine running: each leg's volume grows on its own host (the local one on the compute host, a remote one on its
+# storage host), each remote LUN is checked to present the new size (iscsi-lun-size) and rescanned by the initiator (leg-rescan), md is
+# grown once BOTH legs are bigger (mirror-grow), then the guest's disk is resized (vm-disk-resize). Machine stopped: the same, with
+# mirror-assemble before and mirror-stop after, so the array is grown here and now and nothing is left for a later assemble to do
+# (mirror-assemble refuses a diverged mirror and never forces, and mirror-grow refuses a mirror that is not whole, so the offline path
+# is as safe as a start; it needs the compute host, which a stopped machine still has).
+#
+# Before anything changes, read-only looks (preflight steps, run does them first and refuses on the first that finds a reason): the VM is
+# in the state the record says; the node scripts the grow needs are on the hosts (a node on an older image is named, with how to refresh
+# it); each leg's volume is exported and not already bigger than the size asked (never a shrink); the mirror is whole and not resyncing;
+# the tenant's allocation and every pool the legs sit on hold the growth (every leg counted).
+#
+# Order and what is recorded when: the volumes grow first (one leg grown and the other not is a legal resting state: md keeps the smaller
+# size), then the initiator, then md. The record of the machine (disks.<disk>.grown_to, which capacity counts) and the record of what
+# is kept (grown_to) are written only after mirror-grow said the array has the size, never before; a kept disk carries growing_to from
+# before the first volume grows until then, so create can attach the volumes of a grow that stopped between its legs.
 sub _steps_grow_disk ($self, $def, %a) {
-    $self->_need_record($def->{name}, 'grow-disk');
+    my $rec = $self->_need_record($def->{name}, 'grow-disk');
     _fail('usage', 'grow-disk needs a VM, a disk and a new size') unless defined $a{vm} && defined $a{disk} && defined $a{size};
     _fail('usage', "size '$a{size}' is not like 64G (M, G or T)") unless $a{size} =~ $SIZE_RE;
     my ($vm) = $self->_ordered($def, vm => $a{vm});
@@ -2468,20 +2483,193 @@ sub _steps_grow_disk ($self, $def, %a) {
     _fail('refused', "disk '$d->{name}' is held in memory ($d->{memory}): its size is the memory it takes from the host and is set in the definition, so grow-disk does not apply; "
         . 'it is empty at every start, so change memory in the definition (destroy and define again) to give the machine a bigger one')
         if defined $d->{memory};
-    _fail('refused', "disk '$d->{name}' is mirrored ($d->{mirror}): grow-disk grows a single local zvol only")
-        if $d->{mirrored};
-    my $stor = $self->_st($vm->{compute});
-    my $shown = $stor->plan('zvol-grow', dataset => $d->{dataset}, size => $a{size})->[0];
-    $self->{notes} = [ $d->{keep}
-        ? "the definition still says $d->{size} for $vm->{name}/$d->{name}; the record of the kept disk now says $a{size}, which create accepts as well as $d->{size} when the disk is attached again"
-        : "the definition still says $d->{size} for $vm->{name}/$d->{name}; a later create (after destroy) makes it at that size" ];
+    my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
     my ($wl, $vmn, $dn, $to) = ($def->{name}, $vm->{name}, $d->{name}, $a{size});
-    return (
-        _step($in->{mac}, $shown->{script}, $shown->{args}, storage => [ 'zvol-grow', dataset => $d->{dataset}, size => $a{size} ],
-            # a kept disk: the record of what is kept follows the volume, so a later create attaches it at the size it has
-            ($d->{keep} ? (after => sub ($r) { $self->_kept_update($wl, $vmn, $dn, sub ($e) { $e->{grown_to} = $to }) }) : ())),
-        _step($in->{mac}, 'vm-disk-resize', [ $vm->{name}, $d->{device} ]),
-    );
+    my $mirrored = $d->{mirrored} ? 1 : 0;
+
+    # the size it has now (the definition's, or the one an earlier grow-disk made it) and never a shrink
+    my $over = HPS::Capacity::grown_overlay($self, $wl);
+    my ($now_mib, $now_text) = (HPS::Capacity::size_mib($vd->{size}), $vd->{size});
+    my $gm = $over->{"$vmn/$dn"};
+    ($now_mib, $now_text) = ($gm, _mib_text($gm)) if defined $gm && $gm > $now_mib;
+    my $want_mib = HPS::Capacity::size_mib($to);
+    _fail('refused', "disk '$dn' of VM '$vmn' is $now_text: grow-disk never shrinks a disk, and $to is smaller (the same size is accepted, it finishes a grow that stopped)")
+        if $want_mib < $now_mib;
+    my $delta = $want_mib > $now_mib ? $want_mib - $now_mib : 0;
+
+    # the legs: where each volume is and who grows it
+    my @leg;
+    if ($mirrored) {
+        for my $li (0 .. $#{ $vd->{legs} }) {
+            my $l = $vd->{legs}[$li];
+            if (exists $l->{pool}) {
+                push @leg, { local => 1, mac => $in->{mac}, ds => $d->{dataset}, st => $self->_st($vm->{compute}), spec => $d->{specs}[$li], pool => $l->{pool} };
+                next;
+            }
+            my $ds = $l->{managed} ? $self->_managed_dataset($def, $vm, $vd, $l) : $self->_export_zvol($l->{host}, $l->{iqn});
+            _fail('refused', "leg $l->{iqn} of disk '$dn' is not a volume HPS made or can find ($l->{host} exports no zvol for it): grow-disk grows the volumes HPS made, "
+                . 'so grow that LUN where it is and the mirror with it by hand (mirror-grow on the compute host); nothing was changed')
+                unless defined $ds;
+            my $st = eval { $self->_st($l->{host}) }
+                or _fail('refused', "leg host '$l->{host}' of disk '$dn' is not in the registry: grow-disk cannot grow its volume; nothing was changed");
+            push @leg, { local => 0, mac => $st->mac, ds => $ds, st => $st, spec => $d->{specs}[$li], iqn => $l->{iqn}, host => $l->{host}, pool => (split m{/}, $ds)[0] };
+        }
+    }
+    else {
+        push @leg, { local => 1, mac => $in->{mac}, ds => $d->{dataset}, st => $self->_st($vm->{compute}), pool => (split m{/}, $d->{dataset})[0] };
+    }
+
+    # the capacity: the tenant's allocation and the pools, every leg counted, before anything changes
+    my @notes = HPS::Capacity::guard_grow($self, $wl, $def->{tenant}, $delta * @leg);
+    my @pre;
+    my $committed = $delta ? HPS::Capacity::pool_committed($self, HPS::Capacity::definitions($self)) : {};
+    my %pool_delta;
+    $pool_delta{"$_->{mac}/$_->{pool}"} += $delta for @leg;
+
+    # the state the machine is in (the record says; the node confirms before anything changes)
+    my $state = $rec->{vms}{$vmn}{state} // '';
+    my $online = $state eq 'running' ? 1 : 0;
+    if ($mirrored) {
+        _fail('refused', "VM '$vmn' is $state: grow-disk grows a mirrored disk of a machine that is running or stopped" . ($state eq 'suspended'
+            ? ' (resume it first: its saved memory expects the disk it had)' : ''))
+            unless $online || $state eq 'stopped' || $state eq 'defined';
+        push @pre, $self->_grow_look($in->{mac}, 'vm-status', [$vmn], pass => [4], ok => sub ($r, $host) {
+            my ($s) = ($r->{stdout} // '') =~ /^VM \Q$vmn\E (.+?)\s*$/m;
+            if ($online) {
+                _fail('refused', "VM '$vmn' is " . ($r->{rc} == 4 ? 'not defined' : defined $s ? $s : 'in no state the node reports') . " on $host, but the record says it runs: "
+                    . 'grow-disk grows a running machine\'s mirror online; start it (or correct the record) and run it again; nothing was changed') unless ($s // '') eq 'running';
+            }
+            else {
+                _fail('refused', "VM '$vmn' is $s on $host, but the record says it is stopped: stop it first (a mirror is grown assembled by one user); nothing was changed")
+                    if $r->{rc} != 4 && defined $s && $s ne 'shut off';
+            }
+        });
+    }
+
+    # the node scripts the grow needs are there (and new enough), and the legs are as they should be
+    my $cstop = sub { eval { $self->{runner}->call(mac => $in->{mac}, script => 'mirror-stop', args => [ $d->{mirror} ], input => undef) }; return };
+    my @cargs = $mirrored ? ($d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} }) : ();
+    my $bytes = $want_mib * 1048576;
+    if ($mirrored) {
+        push @pre, $online
+            ? $self->_grow_look($in->{mac}, 'mirror-grow', [ @cargs, '--size', $to, '--check' ])
+            : $self->_grow_look($in->{mac}, 'mirror-grow', ['--probe']);
+        push @pre, $self->_grow_look($in->{mac}, 'leg-rescan', ['--probe']) if grep { !$_->{local} } @leg;
+        push @pre, $self->_grow_look($in->{mac}, 'vm-disk-resize', ['--probe'], old_rc => 2) if $online;
+    }
+    for my $l (@leg) {
+        if ($l->{local}) {
+            next unless $mirrored;    # one volume: the node's storage-zvol-grow refuses a shrink before it changes anything
+            push @pre, $self->_grow_look($l->{mac}, 'storage-zvol-list', [ $l->{pool} ], ok => sub ($r, $host) {
+                my ($sz) = ($r->{stdout} // '') =~ /^\Q$l->{ds}\E (\S+)\s*$/m;
+                _fail('refused', "volume $l->{ds} is not listed by $host: the disk has no volume there; nothing was changed") unless defined $sz;
+                my ($mib, $tol) = _zfs_size($sz);
+                _fail('refused', "volume $l->{ds} on $host is $sz, bigger than $to: grow-disk never shrinks (nothing was changed)") if defined $mib && $mib > $want_mib + $tol;
+            });
+            next;
+        }
+        push @pre, $self->_grow_look($l->{mac}, 'iscsi-lun-size', [ $l->{ds}, '--iqn', $l->{iqn} ], ok => sub ($r, $host) {
+            my ($vol) = ($r->{stdout} // '') =~ /\bvolsize=(\d+)\b/;
+            _fail('refused', "iscsi-lun-size on $host did not say the size of $l->{ds}; nothing was changed") unless defined $vol;
+            _fail('refused', "volume $l->{ds} on $host is $vol bytes, bigger than $to: grow-disk never shrinks (nothing was changed)") if $vol > $bytes;
+        });
+    }
+    if ($delta) {
+        for my $k (sort keys %pool_delta) {
+            my ($mac, $pool) = split m{/}, $k, 2;
+            my $c = $committed->{$k} // 0;
+            push @pre, $self->_grow_look($mac, 'storage-pool-inspect', [ $pool, '--already-imported' ], ok => sub ($r, $host) {
+                my ($v) = ($r->{stdout} // '') =~ /^\Q$pool\E\tsize\t(\S+)\t/m;
+                my $size = HPS::Capacity::pool_mib($v);
+                _fail('refused', "the size of pool $pool on $host could not be read, so what the grow needs cannot be checked; nothing was changed") unless defined $size;
+                _fail('refused', "pool $pool on $host: the stored definitions commit $c MiB of its $size MiB, and the grow needs $pool_delta{$k} MiB more; nothing was changed")
+                    if $c + $pool_delta{$k} > $size;
+            });
+        }
+    }
+
+    # the steps
+    $self->{notes} = [ @notes, $d->{keep}
+        ? "the definition still says $d->{size} for $vmn/$dn; the record of the kept disk now says $to once the grow is done, which create accepts as well as $d->{size} when the disk is attached again"
+        : "the definition still says $d->{size} for $vmn/$dn; a later create (after destroy) makes it at that size" ];
+    my $done = sub ($r = undef) {
+        $self->_rec_update($wl, sub ($x) { $x->{vms}{$vmn}{disks}{$dn}{grown_to} = $to });
+        $self->_kept_update($wl, $vmn, $dn, sub ($e) { $e->{grown_to} = $to; delete $e->{growing_to} }) if $d->{keep};
+        return;
+    };
+    unless ($mirrored) {
+        my $shown = $leg[0]{st}->plan('zvol-grow', dataset => $d->{dataset}, size => $to)->[0];
+        return (@pre,
+            _step($in->{mac}, $shown->{script}, $shown->{args}, storage => [ 'zvol-grow', dataset => $d->{dataset}, size => $to ],
+                # the record of the machine and, for a kept disk, of what is kept follow the volume, so a later create attaches it at the size it has
+                after => $done),
+            _step($in->{mac}, 'vm-disk-resize', [ $vmn, $d->{device} ]));
+    }
+    push @{ $self->{notes} }, "the new region of $d->{mirror} is resynced by md in the background (mirror-status says resyncing while it runs): both legs stay in the array and no issue is opened for it";
+    my @s;
+    my %undo = $online ? () : (undo => $cstop);
+    unless ($online) {
+        push @s, _step($in->{mac}, 'mirror-assemble', [@cargs]);
+        push @s, _step($in->{mac}, 'mirror-grow', [ @cargs, '--size', $to, '--check' ], %undo);
+    }
+    my $first = 1;
+    for my $l (@leg) {
+        my $z = $l->{st}->plan('zvol-grow', dataset => $l->{ds}, size => $to)->[0];
+        push @s, _step($l->{mac}, $z->{script}, $z->{args}, storage => [ 'zvol-grow', dataset => $l->{ds}, size => $to ], %undo,
+            ($first && $d->{keep} ? (before => sub { $self->_kept_update($wl, $vmn, $dn, sub ($e) { $e->{growing_to} = $to }) }) : ()));
+        $first = 0;
+    }
+    for my $l (grep { !$_->{local} } @leg) {
+        push @s, _step($l->{mac}, 'iscsi-lun-size', [ $l->{ds}, '--iqn', $l->{iqn}, '--size', $to ], %undo);
+    }
+    for my $l (grep { !$_->{local} } @leg) {
+        push @s, _step($in->{mac}, 'leg-rescan', [ $l->{spec}, '--size', $to ], %undo);
+    }
+    push @s, _step($in->{mac}, 'mirror-grow', [ @cargs, '--size', $to ], %undo, after => $done);
+    push @s, $online ? _step($in->{mac}, 'vm-disk-resize', [ $vmn, $d->{device} ]) : _step($in->{mac}, 'mirror-stop', [ $d->{mirror} ]);
+    return (@pre, @s);
+}
+
+# _grow_look($mac, $script, \@args, %o): a read-only step of grow-disk that run does before anything changes (preflight). A node that does
+# not have the script (or, old_rc, answers a script it has in an older form with that exit) is named with how to refresh it; exit 3 is the
+# script's own refusal, its reason shown; pass => [rc...] are exits the check below reads; ok => CODE->($r, $host) judges the answer.
+sub _grow_look ($self, $mac, $script, $args, %o) {
+    my $host = $self->_host_name($mac);
+    return _step($mac, $script, $args, preflight => 1, check => sub ($r) {
+        if (_script_absent($r) || (defined $o{old_rc} && $r->{rc} == $o{old_rc})) {
+            _fail('refused', "host $host does not have the node script $script in the form this release needs (its image is older): refresh its bundle first "
+                . "(hps-node bundle-refresh $host, or hps-run $host bundle-refresh as root on the IPS), then run grow-disk again; nothing was changed");
+        }
+        unless (grep { $r->{rc} == $_ } 0, @{ $o{pass} // [] }) {
+            my $last = _last_line($r->{stderr});
+            _fail($r->{rc} == 3 ? 'refused' : 'failed', "$script on $host" . ($r->{rc} == 3 ? '' : " exited $r->{rc}") . ": $last; nothing was changed");
+        }
+        $o{ok}->($r, $host) if $o{ok};
+        return;
+    });
+}
+
+# A node's answer for a script it does not have (the ctrl-exec reply for an action its allowlist does not list; as HPS::Node reads it).
+sub _script_absent ($r) {
+    return ($r->{rc} && !length($r->{stdout} // '') && ($r->{stderr} // '') =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
+}
+
+# The last line of a node script's stderr, without its "[script] refused: " lead.
+sub _last_line ($text) {
+    my ($l) = reverse grep { length } split /\n/, ($text // '');
+    return '(no reason given)' unless defined $l;
+    $l =~ s/^\[[^\]]+\]\s*(?:refused:\s*)?//;
+    return $l;
+}
+
+sub _host_name ($self, $mac) {
+    my $reg = $self->{registry};
+    return $reg->host_exists($mac, 'HOSTNAME') ? $reg->host_get($mac, 'HOSTNAME') : $mac;
+}
+
+# _mib_text($mib): 3072 as 3G (the largest unit that is whole).
+sub _mib_text ($mib) {
+    return $mib % 1048576 == 0 ? ($mib / 1048576) . 'T' : $mib % 1024 == 0 ? ($mib / 1024) . 'G' : "${mib}M";
 }
 
 # drop-disk <name> <vm> <disk>: remove a kept disk that has no machine: its volumes, exports and legs, by the node calls destroy uses for any
@@ -2586,6 +2774,7 @@ sub _run_step ($self, $st, $n, $total, $op) {
             my ($kind, $msg) = ref $e && $e->isa('HPS::Keysafe::Error') ? ($e->kind, $e->message) : ('failed', "$e");
             # A refusal (kind refused: the request does not fit what is there) is not a fault of the platform: notice.
             $self->_log($kind eq 'refused' ? 'notice' : 'err', "$op: step $n/$total $st->{script} failed: $msg");
+            $st->{undo}->() if $st->{undo};
             _fail($kind, "$op: step $n/$total $st->{script}: $msg");
         }
         $r = { rc => 0, stdout => join('', map { $_->{stdout} // '' } @{ $res->{steps} }), stderr => '' };

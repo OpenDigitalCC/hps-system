@@ -115,8 +115,9 @@ allocation, capacity and the pools while the machine does not exist (the definit
 kept disk exists; drop-disk <name> <vm> <disk> removes one, only when the machine does not exist (through the same node calls destroy uses
 for any disk). list --kept shows them. define --replace refuses to rename a kept disk, to take its keep off or to make it smaller
 (docs/WORKLOADS.md "A disk that outlives its machine").
-grow-disk grows one disk of a VM (a single local zvol, never shrunk) to the new
-size, like 64G, and tells the running guest (storage-zvol-grow, vm-disk-resize);
+grow-disk grows one disk of a VM, mirrored or not, running or stopped, never shrunk, to the
+new size, like 64G (storage-zvol-grow of each leg, and for a mirror iscsi-lun-size, leg-rescan,
+mirror-grow; then vm-disk-resize tells a running guest);
 the filesystem inside the guest is grown there (cnh-disk-grow on a CNH).
 define checks the JSON on stdin as create checks a definition and writes it to
 workloads/<name>.json; an existing definition is replaced only with --replace,

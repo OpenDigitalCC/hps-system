@@ -105,7 +105,10 @@ sub names ($wl) {
 #  vms => [{name, host, mem_mib, memdisk_mib, vcpus}], legs => [{host, pool|iqn, mib}]}
 # mem_mib (of the workload and of each VM) is the machine's memory plus its memory disks (vm_memory_mib); memdisk_mib is
 # the memory disks' part of it.
-sub summarise ($name, $raw) {
+#
+# $grown (optional): {"<vm>/<disk>" => MiB} the sizes grow-disk made the volumes (grown_overlay): a disk counts at that size when it is
+# bigger than the definition says, every leg of it, so the allocation and the pools hold what the disks really use.
+sub summarise ($name, $raw, $grown = {}) {
     my $bad = sub ($why) { _fail('failed', "workload $name: its definition cannot be counted ($why)") };
     $bad->('not an object') unless ref $raw eq 'HASH';
     $bad->('no VMs') unless ref $raw->{vms} eq 'ARRAY' && @{ $raw->{vms} };
@@ -142,6 +145,8 @@ sub summarise ($name, $raw) {
             }
             my $mib = size_mib($d->{size});
             $bad->("VM $vn: a disk has no size like 20G") unless defined $mib;
+            my $gm = defined $d->{name} && !ref $d->{name} ? $grown->{"$vn/$d->{name}"} : undef;
+            $mib = $gm if defined $gm && $gm > $mib;
             $bad->("VM $vn: a disk has no legs") unless ref $d->{legs} eq 'ARRAY' && @{ $d->{legs} } >= 1 && @{ $d->{legs} } <= 2;
             for my $l (@{ $d->{legs} }) {
                 $bad->("VM $vn: a leg is not an object") unless ref $l eq 'HASH';
@@ -176,7 +181,53 @@ sub summarise ($name, $raw) {
 
 # definitions($wl): the summary of every stored definition, by name. Dies when one cannot be counted.
 sub definitions ($wl) {
-    return [ map { summarise($_, _read_json($wl, $_)) } names($wl) ];
+    return [ map { summarise($_, _read_json($wl, $_), grown_overlay($wl, $_)) } names($wl) ];
+}
+
+# grown_overlay($wl, $name): {"<vm>/<disk>" => MiB} of the disks of the workload that grow-disk made bigger than the definition says:
+# the record of the machine (disks.<disk>.grown_to, while the machine exists) and the record of what is kept (grown_to, which stays
+# after the machine is destroyed). A figure is there only once the array (or the single volume) really has the size: grow-disk writes
+# it after the node said so, never before.
+sub grown_overlay ($wl, $name) {
+    my %g;
+    my $set = sub ($k, $v) { my $m = size_mib($v); $g{$k} = $m if defined $m && (!defined $g{$k} || $m > $g{$k}) };
+    my $rec = $wl->record($name);
+    if (ref $rec eq 'HASH' && ref $rec->{vms} eq 'HASH') {
+        for my $vm (keys %{ $rec->{vms} }) {
+            my $ds = ref $rec->{vms}{$vm} eq 'HASH' ? $rec->{vms}{$vm}{disks} : undef;
+            next unless ref $ds eq 'HASH';
+            for my $dn (keys %$ds) { $set->("$vm/$dn", $ds->{$dn}{grown_to}) if ref $ds->{$dn} eq 'HASH' }
+        }
+    }
+    $set->("$_->{vm}/$_->{disk}", $_->{grown_to}) for $wl->kept_disks($name);
+    return \%g;
+}
+
+# pool_committed($wl, \@defs): {"<mac>/<pool>" => MiB} that the stored definitions commit on each pool, every leg counted (as report does).
+sub pool_committed ($wl, $defs) {
+    my %c;
+    for my $d (@$defs) {
+        for my $l (@{ $d->{legs} }) {
+            my $mac = eval { $wl->_mac($l->{host}) } // next;
+            my $p = $l->{pool} // eval { $wl->_st($l->{host})->pool } // next;
+            $c{"$mac/$p"} += $l->{mib};
+        }
+    }
+    return \%c;
+}
+
+# guard_grow($wl, $name, $tenant, $extra_mib): applies the tenant's disk allocation to a grow-disk of $extra_mib MiB over all the
+# legs of the disk (a mirror of 2G grown to 3G is 2 x 1 GiB). Nothing for a workload with no tenant or a tenant with no allocation (a
+# note says so). Dies (refused) when it does not fit; the use counted is the sizes the disks have now (grown_overlay).
+sub guard_grow ($wl, $name, $tenant, $extra_mib) {
+    return () unless defined $tenant && $extra_mib > 0;
+    my $alloc = HPS::Allocation::get($wl->{registry}, $wl->_cluster, $tenant);
+    return ("tenant $tenant has no allocation: nothing is held, as for any operator grow-disk") unless $alloc;
+    my $used = usage(definitions($wl), $tenant);
+    my $limit = $alloc->{disk_gib} * 1024;
+    _fail('refused', "tenant $tenant: disk would exceed the allocation: limit " . gib($limit) . ' GiB, in use ' . gib($used->{disk_mib})
+        . ' GiB, requested ' . gib($extra_mib) . ' GiB (every leg counted)') if $used->{disk_mib} + $extra_mib > $limit;
+    return ();
 }
 
 # usage(\@defs, $tenant, exclude => $name): what the tenant's defined workloads use.
@@ -270,7 +321,7 @@ sub guard_move ($wl, $name, $tenant) {
     return ("tenant $tenant has no allocation: nothing is held") unless $alloc;
     my $path = eval { $wl->definition_path($name) };
     _fail('refused', "tenant $tenant has an allocation and workload $name has no stored definition to count; define it first") unless defined $path && -f $path;
-    my $mine = summarise($name, _read_json($wl, $name));
+    my $mine = summarise($name, _read_json($wl, $name), grown_overlay($wl, $name));
     return () if defined $mine->{tenant} && $mine->{tenant} eq $tenant;    # already counted for it
     my $defs = definitions($wl);
     my $why = held($tenant, $alloc, usage($defs, $tenant, exclude => $name), $mine, $mine->{nets});

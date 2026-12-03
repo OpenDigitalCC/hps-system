@@ -456,7 +456,7 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 : Shows each VM's latest utilisation and its addresses.
 
 `hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]`
-: Grows one disk of a VM. The filesystem inside the guest is grown there.
+: Grows one disk of a VM, a mirrored one too (running or stopped; never smaller; a leg grown and the other not is a legal stop, run it again). The filesystem inside the guest is grown there.
 
 `hps-workload console <name> [--vm <vm>] [--lines N] [--dry-run] [--json]`
 : Prints the tail of each VM's serial console log (read-only), `N` from 1 to

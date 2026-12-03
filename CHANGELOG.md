@@ -44,6 +44,18 @@ capabilities and removals are called out explicitly.
   `docs/WORKLOADS.md` "Editing the definition of a machine that exists".
 - **Fixed** `hps-workload destroy --forget` of a workload that has no machine and a kept disk answered "has not been created" (4) and did not name `drop-disk` (IPS-63 G3): it is refused (3) naming
   the kept disks and `drop-disk`, as the other forget paths do.
+## grow-disk grows a mirrored disk (2026-12-03)
+
+- **Added** `hps-workload grow-disk` of a mirrored disk (two remote legs, or one local and one remote), machine running or stopped, never
+  smaller. Per leg the volume grows on its host, each remote LUN is checked (`iscsi-lun-size`) and rescanned by the initiator (`leg-rescan`),
+  `mirror-grow` runs `mdadm --grow --size=max` once BOTH legs read the new size, then `vm-disk-resize` of the md device (running); a stopped
+  machine's mirror is assembled and stopped around it. One leg grown and the other not is a legal resting state (md keeps the smaller
+  size); run the verb again to finish. The machine's record, the kept record (`grown_to`; `growing_to` while a grow is part way, which
+  `create` accepts as the volumes' size too) and the tenant's count change only after the array has the size. Capacity counts a grown disk
+  at its grown size on every leg, and the verb checks the tenant's allocation (every leg counted) and each pool before anything changes.
+  A degraded or resyncing mirror is refused with the reason; a node whose image lacks a script is named (`bundle-refresh`) before anything
+  changes. The resync of the new region opens no issue. New node scripts `mirror-grow`, `leg-rescan`, `iscsi-lun-size`; `vm-disk-resize`
+  takes `/dev/md/<mirror>`. Not run on the lab: the nodes need `bundle-refresh`. `docs/WORKLOADS.md` "grow-disk".
 
 ## A disk can outlive its machine (2026-12-03)
 

@@ -76,7 +76,7 @@ sub setup {
     $name{$StorageFixture::MAC} = 'sch-001';
     $name{$TenantFixture::MAC2} = 'sch-002';
     $name{$TenantFixture::MAC3} = 'tch-001';
-    my $sim = MoveSim->new;
+    my $sim = $o{sim} // MoveSim->new;    # sim => a MoveSim subclass object (GrowFixture's)
     my $wl = $f->{wl}->(runner => $sim, storage => sub { $f->{mk}->(host => $_[0], runner => $sim) },
         limits_probe => sub {
             my ($mac) = @_;
@@ -84,6 +84,7 @@ sub setup {
             return defined $LIMIT{$n} ? ({ mem_mib => $LIMIT{$n}, cpus => 8 }, undef) : (undef, 'the node did not answer');
         }, pool_probe => sub { (102400, undef) });
     $f->{sim} = $sim;
+    $sim->{names} = { %name };
     @$f{qw(tmp env)} = ($tmp, $env);
     $f->{names} = \%name;
     TenantFixture::alloc($f, 'acme', hosts => $o{hosts} // [ 'ca', 'cb', 'cc', 'tch-001' ], disk_hosts => [ 'sch-001', 'sch-002' ],

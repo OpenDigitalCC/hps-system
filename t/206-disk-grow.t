@@ -2,7 +2,7 @@
 # Growing a VM's disk (lab 2026-11-12, cnh-001's state disk filled):
 # HPS::Storage zvol-grow (one storage-zvol-grow call, the host's pool only),
 # hps-storage zvol-grow, and HPS::Workload / hps-workload grow-disk
-# (storage-zvol-grow then vm-disk-resize, a single local zvol only).
+# (storage-zvol-grow then vm-disk-resize, a single local zvol; the mirrored disks are t/480-grow-mirror.t).
 use strict;
 use warnings;
 use Test::More;
@@ -12,6 +12,7 @@ use lib "$Bin/../lib/perl", "$Bin/lib";
 use StorageFixture;
 
 my $MAC = $StorageFixture::MAC;
+my $POOL_OUT = "lab\tsize\t1T\t0\t0\n";    # what storage-pool-inspect says of the pool: room for any grow here
 my $DS  = 'lab/enc/vm/t1-t1-cnh-d0';
 
 sub err_of { my ($code) = @_; eval { $code->(); 1 } and return undef; return $@ }
@@ -91,7 +92,7 @@ sub cnh_def {
 }
 
 sub wl_fixture {
-    my $f = StorageFixture::setup_workload(no_def => 1);
+    my $f = StorageFixture::setup_workload(no_def => 1, ce => { out => { 'storage-pool-inspect' => $POOL_OUT } });
     StorageFixture::write_def($f, cnh_def());
     return $f;
 }
@@ -106,19 +107,17 @@ ok(scalar(grep { $_ eq 'grow-disk' } HPS::Workload::ops()), 'grow-disk is an op'
 
     my $plan = $f->{wl}->()->plan('grow-disk', 't1', vm => 't1-cnh', disk => 'd0', size => '64G');
     is_deeply([ map { [ $_->{script}, @{ $_->{args} } ] } @$plan ],
-        [ [ 'storage-zvol-grow', $DS, '64G' ], [ 'vm-disk-resize', 't1-cnh', "/dev/zvol/$DS" ] ],
-        'plan: storage-zvol-grow of the disk\'s zvol, then vm-disk-resize by its device');
-    is($plan->[0]{host}, $MAC, 'on the compute host');
+        [ [ 'storage-pool-inspect', 'lab', '--already-imported' ], [ 'storage-zvol-grow', $DS, '64G' ], [ 'vm-disk-resize', 't1-cnh', "/dev/zvol/$DS" ] ],
+        'plan: the pool looked at (read-only), storage-zvol-grow of the disk\'s zvol, then vm-disk-resize by its device');
+    is($plan->[1]{host}, $MAC, 'on the compute host');
 
     my $r = $f->{wl}->()->run('grow-disk', 't1', vm => 't1-cnh', disk => 'd0', size => '64G');
     ok($r->{ok}, 'grow-disk runs');
-    is_deeply([ $f->{ce}->scripts ], [ 'storage-zvol-grow', 'vm-disk-resize' ], 'the two calls, in order');
+    is_deeply([ $f->{ce}->scripts ], [ 'storage-pool-inspect', 'storage-zvol-grow', 'vm-disk-resize' ], 'the look at the pool, then the two calls, in order');
     like(join(' ', @{ $r->{notes} }), qr/definition still says 20G/, 'notes that the definition keeps its size');
     is($f->{reg}->cluster_get_json('lab', 'workload_t1')->{state}, 'created', 'the record is unchanged');
 
     $f->{ce}{calls} = [];
-    is(err_of(sub { $f->{wl}->()->plan('grow-disk', 't1', vm => 't1-cnh', disk => 'd1', size => '64G') })->kind,
-        'refused', 'a mirrored disk is refused');
     is(err_of(sub { $f->{wl}->()->plan('grow-disk', 't1', vm => 't1-cnh', disk => 'd9', size => '64G') })->kind,
         'notfound', 'an unknown disk: not found');
     is(err_of(sub { $f->{wl}->()->plan('grow-disk', 't1', vm => 'nosuch', disk => 'd0', size => '64G') })->kind,
@@ -132,13 +131,17 @@ ok(scalar(grep { $_ eq 'grow-disk' } HPS::Workload::ops()), 'grow-disk is an op'
     is(scalar($f->{ce}->calls), 0, 'refusals called nothing');
 }
 {
-    my $f = StorageFixture::setup_workload(no_def => 1, ce => { rc => { 'storage-zvol-grow' => 3 } });
+    my $f = StorageFixture::setup_workload(no_def => 1, ce => { rc => { 'storage-zvol-grow' => 3 }, out => { 'storage-pool-inspect' => $POOL_OUT } });
     StorageFixture::write_def($f, cnh_def());
     $f->{wl}->()->run('create', 't1');
     $f->{ce}{calls} = [];
     my $e = err_of(sub { $f->{wl}->()->run('grow-disk', 't1', vm => 't1-cnh', disk => 'd0', size => '8G') });
-    is($e->kind, 'refused', 'the node refusing the grow (a shrink) stops the run');
-    is_deeply([ $f->{ce}->scripts ], ['storage-zvol-grow'], 'vm-disk-resize is not called after a refused grow');
+    is($e->kind, 'refused', 'a size below the disk\'s is refused before any node is asked');
+    like($e->message, qr/never shrinks/, 'and says so');
+    is(scalar($f->{ce}->calls), 0, 'no node was called');
+    $e = err_of(sub { $f->{wl}->()->run('grow-disk', 't1', vm => 't1-cnh', disk => 'd0', size => '64G') });
+    is($e->kind, 'refused', 'the node refusing the grow (exit 3: a volume that is bigger already) stops the run');
+    is_deeply([ $f->{ce}->scripts ], [ 'storage-pool-inspect', 'storage-zvol-grow' ], 'vm-disk-resize is not called after a refused grow');
 }
 
 #--- hps-workload grow-disk usage

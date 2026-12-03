@@ -315,7 +315,9 @@ whose disks are mirrored ("Placement") therefore uses twice its disk size.
 tenant whether its disks are mirrored (and across which hosts) or single-copy. A workload
 whose record exists with no stored definition is owned (`unset` is refused) but its
 use cannot be counted. `grow-disk` is an operator act that does not change the
-definition, so a grown disk counts at its defined size.
+definition; the record of the machine (or of the kept disk) says the size it grew to, and a grown
+disk counts at that size on every leg, for the tenant and for the pool. A `grow-disk` of a
+tenant's workload is refused when the growth, every leg counted, does not fit the allocation.
 
 ### Where the allocation is held
 

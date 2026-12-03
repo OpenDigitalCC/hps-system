@@ -28,6 +28,8 @@ sub setup {
     my $f = StorageFixture::setup_workload(no_def => 1);
     bless $f->{ce}, 'KeepCE';
     $f->{ce}{zvols} = {};
+    # what storage-pool-inspect says of the pool (grow-disk looks before it grows): room for any grow here
+    $f->{ce}{out}{'storage-pool-inspect'} = "lab\tsize\t1T\t0\t0\n";
     return ($f, $f->{wl}->());
 }
 

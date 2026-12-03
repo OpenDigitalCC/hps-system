@@ -19,7 +19,7 @@ is history.
 
   `DegradedArray` carries `component=-` (mdadm names none); `leg=` is
   optional and last; the resolve is only logged once the array is no longer
-  degraded (in practice `RebuildFinished`). Markers come from mdadm events on
+  degraded (in practice `RebuildFinished`). A `grow-disk` of a mirrored disk opens nothing: the resync of the new region keeps both legs active members, so there is no `Fail`, `FailSpare` or `DegradedArray` event, and the progress events and `RebuildStarted` write no marker (its `RebuildFinished` only resolves, a no-op when no issue is open). Markers come from mdadm events on
   assembled arrays only: a workload stop (the array stopped, then its iSCSI
   sessions logged out) logs none.
 

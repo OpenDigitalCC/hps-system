@@ -861,18 +861,82 @@ nothing). A node call that exits non-zero ends the run at once.
     Exit 0; 4 for an unknown workload or VM; 2 for a bad `--since`.
 
 `grow-disk <name> <vm> <disk> <new size>`
-:   Grows one disk of one VM while it runs. Two calls on the compute host:
-    `storage-zvol-grow <pool>/enc/vm/<name>-<vm>-<disk> <new size>` (through
-    `HPS::Storage`, the same as `hps-storage <host> zvol-grow`; the node only
-    grows, a smaller size is refused, 3), then `vm-disk-resize <vm>
-    /dev/zvol/<dataset>` (`virsh blockresize` to the zvol's new size; a shut
-    off guest sees it at its next start). The size is the new size of the whole
-    disk, like `64G`. Only a disk of one local leg: a mirrored disk is refused
-    (3). The filesystem inside the guest is grown there (`cnh-disk-grow` on a
-    container host, `docs/CONTAINER-HOST.md` "When the state disk fills").
-    The definition keeps its old size; a `create` after a `destroy` makes the
-    disk at that size again (the run says so in a `note:` line). Needs the
-    workload created (4 when it has no record).
+:   Grows one disk of one VM, whatever its legs, with the machine running or stopped, and never to a smaller
+    size (a smaller size is refused, 3, before any node is asked; the same size is accepted and finishes a
+    grow that stopped). The size is the new size of the whole disk, like `64G`. The filesystem inside the
+    guest is grown there (`cnh-disk-grow` on a container host, `docs/CONTAINER-HOST.md` "When the state disk
+    fills"). The definition keeps its old size and so do `iops_max` and `mbps_max` (no `vm-define` is run);
+    a `create` after a `destroy` makes the disk at the definition's size again (the run says so in a `note:`
+    line). Needs the workload created (4 when it has no record), and the machine running or stopped (a
+    suspended one is refused: resume it first).
+
+    *A disk of one local volume.* `storage-zvol-grow` on the compute host (through `HPS::Storage`, the same
+    as `hps-storage <host> zvol-grow`; the node only grows), then `vm-disk-resize <vm> /dev/zvol/<dataset>`
+    (`virsh blockresize` to the zvol's new size; a shut off guest sees it at its next start).
+
+    *A mirrored disk* (two legs: two remote LUNs, or one local volume and one remote). Per leg the volume
+    grows on the host that holds it (the local one on the compute host, a remote one on its storage host),
+    then the chain is, in this order:
+
+    1. `storage-zvol-grow` of each leg's volume, on its host.
+    2. `iscsi-lun-size <zvol> --iqn <iqn> --size <new size>` on each remote leg's host: read-only, it checks
+       that the target presents the new size (a LIO block backstore answers READ CAPACITY from the
+       volume's own size, so the target needs nothing done to it; the script is the one place to change
+       if a lab run shows otherwise).
+    3. `leg-rescan <leg> --size <new size>` on the compute host for each remote leg: the initiator rescans
+       the session and the SCSI device until it reads the new size.
+    4. `mirror-grow <mirror> --leg .. --leg .. --size <new size>` on the compute host: `mdadm --grow
+       --size=max`, only when BOTH legs read the new size, the array is assembled, whole (both legs
+       active and in sync) and not resyncing.
+    5. A running machine: `vm-disk-resize <vm> /dev/md/<mirror>` (the guest sees the new size at once).
+       A stopped machine: the verb runs `mirror-assemble` first and `mirror-stop` last, so the array is
+       grown there and then (`mirror-assemble` refuses a diverged mirror and never forces; `mirror-grow`
+       refuses a mirror that is not whole), and the guest sees the new size at its next start.
+
+    Before ANYTHING changes the run does the read-only looks, which `--dry-run` lists with their hosts
+    like every other step: `vm-status` (the machine is in the state the record says), `mirror-grow
+    --check --size` (a degraded or resyncing mirror is refused here, with the reason: bring the missing
+    leg back with `mirror-rejoin`, or wait for `mirror-status` to say clean), `--probe` of `mirror-grow`,
+    `leg-rescan` and `vm-disk-resize` (a node whose image is older has no such script or no such
+    form: the verb refuses, naming the host, and says to run `hps-node bundle-refresh <host>`, or
+    `hps-run <host> bundle-refresh` as root on the IPS; nothing was changed), `iscsi-lun-size` and
+    `storage-zvol-list` (each leg's volume is there and not already bigger than the size asked), and the
+    capacity (below). For a stopped machine the degraded refusal comes after `mirror-assemble` (it stops
+    the array again), before any volume grows.
+
+    *Order, failure and what is recorded.* One leg grown and the other not is a legal resting state: md
+    keeps the smaller size, so the mirror is whole at every step and the guest never sees a size the
+    array lacks. A step that fails ends the run at once (a stopped machine's mirror is stopped again);
+    run the verb again with the same size, it finds the volumes that are grown and carries on (every step
+    is idempotent: `storage-zvol-grow` of the size a volume has is a no-op, so is `mirror-grow` of an
+    array at the size). The machine's record (`vms.<vm>.disks.<disk>.grown_to`) and the record of what is
+    kept (`grown_to`), which is what capacity counts, are written only after `mirror-grow` said the array
+    has the size (after `storage-zvol-grow` for a disk of one volume), never before: they never claim a
+    size the array lacks.
+
+    *The resync.* The array's internal write-intent bitmap is resized by the kernel with the array; no
+    leg is failed, removed or added, and the new region is resynced in the background (`mirror-status`
+    says `resyncing` while it runs). Both legs stay active members, so the md monitor raises no `Fail`
+    or `DegradedArray` event and `hps-md-event` writes nothing for the resync (it opens a `mirror-leg`
+    issue only for those): no issue and no alert is opened by a grow. A second `grow-disk` while the
+    resync runs is refused by `mirror-grow` (the kernel refuses a size change while a resync runs), or
+    is a no-op if the array is at the size already.
+
+    *Capacity.* Before anything changes the verb checks, for a tenant's workload, that the tenant's
+    disk allocation holds the growth with EVERY leg counted (a mirror of 2G grown to 3G needs 2 GiB more),
+    and that each pool the legs sit on holds it (the stored definitions' commitments on that pool, as
+    `hps-workload capacity` counts them, plus the growth, against the pool's size from
+    `storage-pool-inspect`; a pool whose size cannot be read refuses). Capacity counts a grown disk at
+    its grown size, on every leg, for the tenant and for the pool.
+
+    *Not covered.* A remote leg that HPS did not make (an operator's iqn on a host that does not list
+    its volume in the registry) is refused with the reason: grow that LUN where it is and run
+    `mirror-grow` on the compute host by hand. A whole disk of the host and a memory disk have no size
+    HPS changes (refused, with the reason).
+
+    What the lab's nodes need: the new node scripts `mirror-grow`, `leg-rescan` and `iscsi-lun-size`, and
+    the `vm-disk-resize` that takes `/dev/md/<mirror>`, on every compute and storage host that holds a
+    leg (`hps-node bundle-refresh <host>`); until then the verb refuses at its looks and changes nothing.
 
 `--vm` selects one VM (start, stop, status, console). `--allow-any-pool-name` (create,
 destroy) passes through to `HPS::Storage`: pools are named after the cluster.
@@ -938,7 +1002,7 @@ A disk of a definition may say `"keep": true`. A machine can then be destroyed a
 
 **What `create` does with it.** A kept disk with no retained volumes (the first create) is made empty, like any disk. A kept disk with retained volumes is attached: no `storage-zvol-create`, no image, no seed, no wipe, and nothing is written to the volume (a mirrored disk is assembled with `mirror-assemble`, which writes nothing to the legs). `create --dry-run` prints `disk <vm>/<disk>: attach retained (...)` or `disk <vm>/<disk>: create (kept: ...)` for each. Before anything is recorded or made, `create` checks the retained disk against the definition and the node, and refuses (3), changing nothing, with the differences named, when:
 
-- the size in the definition is smaller or larger than recorded (a `grow-disk` that was applied is recorded, and counts as the size; the definition may still say the size the disk was made at);
+- the size in the definition is smaller or larger than recorded (a `grow-disk` that was applied is recorded, and counts as the size; the definition may still say the size the disk was made at; a `grow-disk` that stopped between the legs of a mirror leaves `growing_to` in the entry, and the volumes may then be at either size);
 - the legs or the hosts differ from what was kept;
 - a leg is missing: the zvol is not in its pool, or an export of a mirrored disk is gone, exports another volume or is on another portal;
 - the volume on the node is not the size that was recorded;

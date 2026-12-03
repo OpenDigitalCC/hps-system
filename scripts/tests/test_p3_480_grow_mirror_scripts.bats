@@ -412,8 +412,9 @@ lun_exported() {
 
 @test "iscsi-lun-size: not exported (no backstore, no LUN under that iqn) and not a zvol are refused (3)" {
   echo "$ZV" >> "$STATE/zvols"
-  run bash "$S/iscsi-lun-size" "$ZV" --iqn "$IQN"
+  run --separate-stderr bash "$S/iscsi-lun-size" "$ZV" --iqn "$IQN"
   [ "$status" -eq 3 ]
+  [[ "$stderr" == *"it is not exported"* ]]
   lun_exported
   rm "$STATE/ls/_iscsi_${IQN}_tpg1_luns"
   run --separate-stderr bash "$S/iscsi-lun-size" "$ZV" --iqn "$IQN"
@@ -424,4 +425,39 @@ lun_exported() {
   echo "lab/enc/ds" >> "$STATE/datasets"
   run bash "$S/iscsi-lun-size" lab/enc/ds --iqn "$IQN"
   [ "$status" -eq 3 ]
+}
+
+@test "wiring: allowlisted once each under profile node (nix module and bundle allowlist), no raw input, no --force, no literal address" {
+  local s nix="$S/../../../nix/modules/hps-ctrl-exec.nix" al="$S/../../bundle/allowlist"
+  for s in mirror-grow leg-rescan iscsi-lun-size; do
+    [ "$(grep -cF "$s.source = mkScript \"$s\" (scriptsDir + \"/$s\");" "$nix")" -eq 1 ]
+    [ "$(grep -cF "$s.options.profile = \"node\";" "$nix")" -eq 1 ]
+    run ! grep -qF "$s.options.input" "$nix"
+    [ "$(grep -cE "^$s( |$)" "$al")" -eq 1 ]
+    run ! bash -c "grep -v '^[[:space:]]*#' '$S/$s' | grep -E -- '--force'"
+    run ! grep -nE '(^|[^0-9.])(1[0-9]{2}|2[0-4][0-9]|[0-9]{1,2})\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)' "$S/$s"
+    run ! grep -nE -- '--approval-file|--declaration-file|hmac|password|PRIVATE KEY' "$S/$s"
+  done
+  [ "$(grep -cE '^(mirror-grow|leg-rescan|iscsi-lun-size|vm-disk-resize)( |$)' "$al")" -eq 4 ]
+}
+
+@test "a grow never opens an issue: the monitor's events for the resync it starts (RebuildStarted, progress) write nothing, and its end only resolves" {
+  local EV="$S/../boot/hps-md-event.sh" e
+  export HPS_DEV="$TEST_DIR/dev" HPS_SYS="$TEST_DIR/sys" HPS_HOSTNAME_FILE="$TEST_DIR/hostname"
+  echo "cnh-001.lab.example" > "$HPS_HOSTNAME_FILE"
+  mkdir -p "$HPS_DEV/md" "$HPS_SYS/block/md127/md"
+  : > "$HPS_DEV/md127"
+  ln -s ../md127 "$HPS_DEV/md/vm1-disk0"
+  echo 0 > "$HPS_SYS/block/md127/md/degraded"
+  printf '#!/usr/bin/env bash\necho "logger $*" >> "$SHIM_LOG"\n' > "$TEST_DIR/bin/logger"
+  printf '#!/usr/bin/env bash\necho "mdadm $*" >> "$SHIM_LOG"\nexit 1\n' > "$TEST_DIR/bin/mdadm"
+  chmod +x "$TEST_DIR/bin/logger" "$TEST_DIR/bin/mdadm"
+  for e in RebuildStarted Rebuild20 Rebuild40 Rebuild60 Rebuild80 NewArray; do
+    run bash "$EV" "$e" /dev/md/vm1-disk0
+    [ "$status" -eq 0 ]
+  done
+  run ! grep '^logger' "$SHIM_LOG"
+  run bash "$EV" RebuildFinished /dev/md/vm1-disk0
+  [ "$status" -eq 0 ]
+  run ! grep -E 'HPS-ISSUE open' "$SHIM_LOG"
 }
