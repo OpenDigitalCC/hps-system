@@ -936,6 +936,25 @@
       "version" : "0.14.7"
     },
     {
+      "name" : "e2fsprogs",
+      "properties" : [
+        {
+          "name" : "hps:source",
+          "value" : "lib/starter/nixos.packages"
+        },
+        {
+          "name" : "hps:store-path",
+          "value" : "resolved by hps-starter sync from the release"
+        },
+        {
+          "name" : "hps:ecosystem",
+          "value" : "nixos-starter"
+        }
+      ],
+      "purl" : "pkg:generic/e2fsprogs?repository=nixos-starter",
+      "type" : "library"
+    },
+    {
       "name" : "hps-nagios-plugins",
       "properties" : [
         {

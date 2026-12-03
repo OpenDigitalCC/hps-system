@@ -11,6 +11,7 @@
 libvirt
 open-iscsi
 mdadm
+e2fsprogs
 targetcli-fb
 # The ctrl-exec agent and its executor: a LOCAL package, built by the builder
 # (nix/package.nix of ctrl-exec), not in nixpkgs. Its path is put in the local

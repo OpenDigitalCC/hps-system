@@ -146,7 +146,7 @@ repo() {
 {"schema":"hps-repo/1","roots":{
  "ctrl-exec-agent":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ctrl-exec-agent-0.14.7",
  "targetcli-fb":"/nix/store/11111111111111111111111111111111-targetcli-fb-3.0.2",
- "mdadm":"/nix/store/22222222222222222222222222222222-mdadm-4.4",
+ "mdadm":"/nix/store/22222222222222222222222222222222-mdadm-4.4","e2fsprogs":"/nix/store/afafafafafafafafafafafafafafafaf-e2fsprogs-1.47.2",
  "libvirt":"/nix/store/33333333333333333333333333333333-libvirt-12.2.0",
  "qemu-headless":"/nix/store/44444444444444444444444444444444-qemu-host-cpu-only-headless-10.2.4",
  "open-iscsi":"/nix/store/55555555555555555555555555555555-open-iscsi-2.1.13",
@@ -168,7 +168,7 @@ EOF
   [[ "$output" == *"-ctrl-exec-agent-0.14.7"* ]]
   [[ "$output" == *"-libvirt-12.2.0"* && "$output" == *"-qemu-host-cpu-only-headless-"* ]]
   [[ "$output" != *"targetcli"* ]]
-  [[ "$output" == *"-tcpdump-"* && "$output" == *"-jq-"* ]]
+  [[ "$output" == *"-tcpdump-"* && "$output" == *"-jq-"* && "$output" == *"-e2fsprogs-"* ]]
   [[ "$output" != *"smartmontools"* && "$output" != *"-xxd-"* ]]
   # AppArmor for the guests is a compute thing; the monitoring checks are on both roles
   [[ "$output" == *"-apparmor-parser-"* && "$output" == *"-apparmor-profiles-"* ]]

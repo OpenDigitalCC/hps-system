@@ -184,7 +184,7 @@ the executor is a file in the package.
 ```
 *:   ctrl-exec-agent
 SCH: targetcli-fb mdadm smartmontools xxd jq nagios-check hps-nagios-plugins
-TCH: libvirt qemu-headless open-iscsi mdadm tcpdump jq apparmor-parser apparmor-profiles nagios-check hps-nagios-plugins
+TCH: libvirt qemu-headless open-iscsi mdadm e2fsprogs tcpdump jq apparmor-parser apparmor-profiles nagios-check hps-nagios-plugins
 ```
 
 A role is a word of the host's registry `TYPE` (`SCH,TCH` gets both lines);
