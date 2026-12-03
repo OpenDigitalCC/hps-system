@@ -175,6 +175,23 @@ sub op_up {
     like(msg($e), qr/the volume lab\/enc\/vm\/web-web-vm-data is 7168M|is 7\.?\d*G.*the record says 5G|record says 5G/, 'a volume at a size the record never had is refused') or diag msg($e);
 }
 
+#--- a workload part way through a migration, or a move, is refused (the record's marks), with no node called
+{
+    my ($f, $wl, $sim) = GrowFixture::setup();
+    GrowFixture::up($f, $wl, 'web');
+    for my $mark (qw(migrate_pending move_pending)) {
+        my $r = MoveFixture::rec_of($f, 'web');
+        $r->{$mark} = { from => 'ca', to => 'cb', phase => 'saved' };
+        $f->{reg}->cluster_set('lab', 'workload_web', $r);
+        my $e = err_of(sub { $wl->run('grow-disk', 'web', vm => 'web-vm', disk => 'root', size => '12G') });
+        is(kind($e), 'refused', "$mark: grow-disk is refused");
+        like(msg($e), qr/part way through a (migration|move)/, "$mark: and says why");
+        delete $r->{$mark};
+        $f->{reg}->cluster_set('lab', 'workload_web', $r);
+    }
+    is(scalar(() = $sim->calls), 0, 'no node was called');
+}
+
 #--- capacity: grown_overlay and guard_grow
 {
     my ($f, $wl, $sim) = GrowFixture::setup();
