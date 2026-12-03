@@ -1232,7 +1232,8 @@ sub kept_record ($self, $name) {
 sub kept_disks ($self, $name) {
     my $r = $self->kept_record($name);
     return () unless ref $r eq 'HASH' && ref $r->{disks} eq 'ARRAY';
-    return sort { $a->{vm} cmp $b->{vm} || $a->{disk} cmp $b->{disk} } grep { ref $_ eq 'HASH' && defined $_->{vm} && defined $_->{disk} } @{ $r->{disks} };
+    my @out = sort { $a->{vm} cmp $b->{vm} || $a->{disk} cmp $b->{disk} } grep { ref $_ eq 'HASH' && defined $_->{vm} && defined $_->{disk} } @{ $r->{disks} };
+    return @out;
 }
 
 sub _kept_write ($self, $name, $tenant, $disks) {
