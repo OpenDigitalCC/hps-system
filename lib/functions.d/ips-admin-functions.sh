@@ -45,7 +45,7 @@
 # The ips-admin allowlist: one wrapper per name in ips-admin/. The input=raw
 # names take their stdin as confidential input (ips-admin/ips-admin-exec).
 IPS_ADMIN_SCRIPTS=(hps-onboard hps-cluster-config hps-cluster-config-apply hps-bmc hps-bmc-credential
-  hps-node hps-storage hps-workload hps-workload-define hps-pins hps-ips-check hps-osvc hps-monitor
+  hps-node hps-storage hps-workload hps-workload-define hps-pins hps-ips-check hps-monitor
   ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant
   hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state)
 IPS_ADMIN_RAW_SCRIPTS=(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define)

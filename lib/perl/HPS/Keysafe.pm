@@ -275,9 +275,9 @@ sub list ($self, $mac) {
     return @names;
 }
 
-# The per-cluster secret for a purpose (e.g. 'opensvc-cluster'); created on first use.
+# The per-cluster secret for a purpose; created on first use.
 # $bytes is the length (default 32); a purpose whose consumer needs another
-# length (OpenSVC: 16) passes it every time, and a file of another length is refused.
+# length passes it every time, and a file of another length is refused.
 sub cluster_secret ($self, $purpose, $bytes = $KEY_BYTES) {
     _check_name('purpose', $purpose);
     _fail('usage', "Invalid secret length: $bytes") unless $bytes =~ /^[0-9]+\z/ && $bytes >= 1 && $bytes <= 128;

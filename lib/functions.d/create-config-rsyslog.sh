@@ -247,7 +247,7 @@ RSYSLOG_DERIVED_EVENTS=(
   'node|$msg contains "hps-node:"|notice|node|done'
   'storage|$msg contains "hps-storage:" and $msg contains " exit "|notice|storage|done'
   'ips-check|$programname == "hps-ips-check" and ($msg contains "FAIL " or $msg contains "summary:")|warning|service|failed'
-  'error|$syslogseverity <= 3 and not ($msg contains "hps-monitor: ") and ($programname startswith "hps" or $programname startswith "ctrl-exec" or $programname == ["om", "dnsmasq", "dnsmasq-dhcp", "dnsmasq-tftp", "lighttpd", "chronyd", "supervisord", "rsyslogd"])|warning|log|error'
+  'error|$syslogseverity <= 3 and not ($msg contains "hps-monitor: ") and ($programname startswith "hps" or $programname startswith "ctrl-exec" or $programname == ["dnsmasq", "dnsmasq-dhcp", "dnsmasq-tftp", "lighttpd", "chronyd", "supervisord", "rsyslogd"])|warning|log|error'
   'error-other|$syslogseverity <= 3 and not ($msg contains "hps-monitor: ")|info|log|error'
 )
 

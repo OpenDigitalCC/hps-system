@@ -74,9 +74,7 @@ supervisor_prepare_services () {
   update_dns_dhcp_files
   create_config_rsyslog
   create_config_chrony
-  # No OpenSVC package (lab IPS): log and continue, the services above do not need it.
   supervisor_publish_bootstrap_kit
-  osvc_prepare_cluster || hps_log warn "supervisor_prepare_services: OpenSVC not prepared (continuing without it)"
 }
 
 
@@ -160,17 +158,6 @@ supervisor_populate_tftp () {
   hps_log info "supervisor_populate_tftp: $copied file(s) copied to $dest"
   return 0
 }
-
-# Functions to run straight after supervisor has started. The IPS image has
-# no om (the IPS never runs om3; nodes do), so that is the normal case: info.
-_supervisor_post_start () {
-  if ! command -v om >/dev/null 2>&1; then
-    hps_log info "_supervisor_post_start: OpenSVC (om) not installed, skipping osvc_configure_cluster"
-    return 0
-  fi
-  osvc_configure_cluster
-}
-
 
 supervisor_reload_core_config () {
   local SUPERVISORD_CONF

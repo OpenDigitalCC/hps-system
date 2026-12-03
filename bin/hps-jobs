@@ -42,14 +42,13 @@ Usage: hps-jobs [--once] [--interval SECONDS] [--dir JOBS_DIR]
 Runs queued privileged jobs. Without --once it polls new/ until stopped.
 Kinds: pairing-window-open [seconds], pairing-window-close, pairing-list,
 pairing-approve <reqid> [--replace], storage-up|down|trim-check|status <mac>, net-up <mac>,
-osvc-deliver <mac>,
 workload-create <name> [--resume], workload-start|stop|status <name> [--vm <vm>],
 workload-autostart <mac> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]], workload-autostart-retry <mac> --after-job <id>,
 dhcp-follow <host mac> <previous reserved mac>,
 pins-prune [--keep-previous N] [--dry-run],
 state-push [--json] [--target NAME]... (hps-state push, the state to the disk hosts, or to those named).
 Environment: HPS_JOBS_DIR, CTRL_EXEC_DISPATCHER, HPS_STORAGE_CMD, HPS_WORKLOAD_CMD, HPS_PINS_CMD, HPS_NODE_CMD,
-HPS_OSVC_CMD, HPS_DHCP_FOLLOW_CMD, HPS_STATE_CMD. The runner sets HPS_RUNNER_JOB=<job id> for the command it runs.
+HPS_DHCP_FOLLOW_CMD, HPS_STATE_CMD. The runner sets HPS_RUNNER_JOB=<job id> for the command it runs.
 USAGE
     return 2;
 }
@@ -231,7 +230,6 @@ sub main {
         workload   => $ENV{HPS_WORKLOAD_CMD} // "$RealBin/hps-workload",
         pins       => $ENV{HPS_PINS_CMD} // "$RealBin/hps-pins",
         node       => $ENV{HPS_NODE_CMD} // "$RealBin/hps-node",
-        osvc       => $ENV{HPS_OSVC_CMD} // "$RealBin/hps-osvc",
         dhcp       => $ENV{HPS_DHCP_FOLLOW_CMD} // "$RealBin/hps-dhcp-follow",
         state      => $ENV{HPS_STATE_CMD} // "$RealBin/hps-state",
     };

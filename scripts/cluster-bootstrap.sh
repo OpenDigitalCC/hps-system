@@ -564,19 +564,6 @@ pending_system_services() {
   CLUSTER_CONFIG_PENDING+=("network_time_upstream:$ARG_TIME_UPSTREAM")
 }
 
-# 090 defaults (the "customize? n" path).
-pending_opensvc() {
-  CLUSTER_CONFIG_PENDING+=("osvc_log_level:info")
-  CLUSTER_CONFIG_PENDING+=("osvc_listener_port:1215")
-  CLUSTER_CONFIG_PENDING+=("osvc_web_ui:yes")
-  CLUSTER_CONFIG_PENDING+=("osvc_web_port:1214")
-  CLUSTER_CONFIG_PENDING+=("osvc_hb_interval:5")
-  CLUSTER_CONFIG_PENDING+=("osvc_hb_timeout:15")
-  CLUSTER_CONFIG_PENDING+=("osvc_templates_url:")
-  CLUSTER_CONFIG_PENDING+=("osvc_packages_url:")
-  CLUSTER_CONFIG_PENDING+=("osvc_hb_type:unicast")
-}
-
 build_pending() {
   CLUSTER_CONFIG_PENDING=()
   pending_description
@@ -584,7 +571,6 @@ build_pending() {
   pending_dhcp
   pending_storage
   pending_system_services
-  pending_opensvc
 }
 
 #-------------------------------------------------------------------------------

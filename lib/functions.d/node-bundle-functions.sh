@@ -35,7 +35,7 @@ _node_tree_base() {
 #                                  images' nix module reads as well)
 #   plugins/hps-node/hps-node.sh   as actions/hps-node
 #   nixos-26/boot/hps-pair.sh      as lib/hps-pair   (the existing pairing flow)
-#   nixos-26/boot/hps-{time,iscsi-name,osvc-config,md-event,shutdown-storage}.sh
+#   nixos-26/boot/hps-{time,iscsi-name,md-event,shutdown-storage}.sh
 #                                  as lib/hps-*      (what the pinned images run as units; the
 #                                  starter node runs the same files, docs/BUNDLE.md)
 # Returns 1 with a log line when the tree has no bundle.
@@ -54,7 +54,7 @@ node_bundle_tar() {
     -C "${nm}/bundle" . \
     -C "${nm}/nixos-26" scripts plugins \
     -C "${nm}" apparmor \
-    -C "${nm}/nixos-26/boot" hps-pair.sh hps-time.sh hps-iscsi-name.sh hps-osvc-config.sh hps-md-event.sh hps-shutdown-storage.sh \
+    -C "${nm}/nixos-26/boot" hps-pair.sh hps-time.sh hps-iscsi-name.sh hps-md-event.sh hps-shutdown-storage.sh \
     -C "${nm}/plugins/hps-node" hps-node.sh \
     | gzip -n
 }
@@ -133,7 +133,7 @@ node_role_packages() {
     fi
     if [[ "$os" == alpine ]]; then
       # apk resolves versions itself: the node gets names. A local package (the
-      # agent, om3: no Alpine signature) is marked, so that the node installs it
+      # agent: no Alpine signature) is marked, so that the node installs it
       # from the local repository knowing so (adapter/alpine.sh pkg_add).
       if [[ "$path" == local/* ]]; then printf 'local/%s\n' "$name"; else printf '%s\n' "$name"; fi
       continue

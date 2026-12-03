@@ -152,7 +152,7 @@ EOF
 # supervisor_configure_core_services
 # ----------------------------------
 # Generate supervisord.conf with dnsmasq, lighttpd, rsyslog, chronyd, hps-jobs,
-# hps-monitor, hps-dhcp-guard, hps-issue-watch, ctrl-exec-api, OpenSVC and the one-shot hps-ips-check.
+# hps-monitor, hps-dhcp-guard, hps-issue-watch, ctrl-exec-api and the one-shot hps-ips-check.
 #
 # Usage:
 #   supervisor_configure_core_services
@@ -478,25 +478,6 @@ EOF
 )" || return 3
   fi
 
-  # --- OpenSVC agent ---
-  install_opensvc_foreground_wrapper
-
-  _supervisor_append_once "program:opensvc" "$(cat <<EOF
-[program:opensvc]
-command=/bin/bash -c 'source ${HPS_SYSTEM_BASE}/lib/functions.sh && _opensvc_foreground_wrapper'
-autostart=true
-autorestart=true
-startsecs=2
-startretries=3
-stopsignal=TERM
-user=root
-directory=/
-stdout_logfile=syslog
-stderr_logfile=syslog
-environment=$(_get_hps_environment)
-EOF
-)" || return 3
-
   # --- hps-ips-check (one-shot self-check after the services start) ---
   # autorestart=false: it runs once per supervisord start and exits (0 all
   # pass, 1 a FAIL; supervisord logs a FAIL exit as unexpected). --wait lets the
@@ -514,25 +495,6 @@ autorestart=false
 startsecs=0
 startretries=0
 user=root
-stdout_logfile=syslog
-stderr_logfile=syslog
-environment=$(_get_hps_environment)
-EOF
-)" || return 3
-
-  # --- Event listener to run post_start ---
-  # The command runs once and exits. startsecs=0 counts that as a start, not as
-  # "exited too quickly" (which supervisord retries startretries times: four
-  # runs per IPS start); autorestart=false keeps a failing run from looping.
-  _supervisor_append_once "eventlistener:post_start_config" "$(cat <<EOF
-[eventlistener:post_start_config]
-command=/bin/bash -c 'source ${HPS_SYSTEM_BASE}/lib/functions.sh && _supervisor_post_start'
-events=PROCESS_STATE_RUNNING
-buffer_size=100
-autostart=true
-startsecs=0
-startretries=0
-autorestart=false
 stdout_logfile=syslog
 stderr_logfile=syslog
 environment=$(_get_hps_environment)

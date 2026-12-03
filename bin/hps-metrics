@@ -26,7 +26,7 @@ last: each host's latest hps-monitor result: the state, text and perfdata of
   when a newer line says it did not answer. Hosts with no line in the newest
   15 minutes (or 3 monitor intervals, if longer) are left out. A host whose worst state
   is WARNING, CRITICAL or UNKNOWN has the checks in that state named in square brackets
-  on its first line (UNKNOWN [osvc_hb]).
+  on its first line (UNKNOWN [cpu]).
 series: one host's utilisation per bucket of S seconds over the last N hours
   (the max in each bucket; for each check its last state), its raw throughput
   and load, and the compound. all: every host's compound only.

@@ -202,13 +202,6 @@ node_build_functions() {
     fi
   fi
   
-  #---------------------------------------------------------------------------
-  # Relay OpenSVC o_ functions
-  #---------------------------------------------------------------------------
-  echo "# === Relay OpenSVC o_ functions ==="
-  declare -f | awk '/^o_[a-zA-Z_]+ \(\)/, /^}/'
-  echo ""
-  
   hps_log info "Library loading complete: $file_count files loaded"
   
   #---------------------------------------------------------------------------

@@ -1089,7 +1089,7 @@ _ce_dispatcher_supports_replace() {
 # -----------------------
 # Registry-bound auto-approval. Approves a node's pairing request ONLY when
 # every binding check ties the request to a node HPS is actively provisioning
-# (see ADR 0002). This replaces the MAC-only OpenSVC join-token path.
+# (see ADR 0002). This replaces the earlier MAC-only join-token path.
 #
 # Arguments:
 #   $1 - mac   : reporting node's MAC (from the authenticated API caller)
@@ -1355,7 +1355,7 @@ ce_approve_pair_request() {
 #   $@  - args   : remaining args passed after '--' to the script
 #
 # The call is bounded by CE_RUN_TIMEOUT seconds (default 900): lab
-# 2026-11-10, the agent answered osvc-status (EXIT=0, 257 ms) and the
+# 2026-11-10, the agent answered a script (EXIT=0, 257 ms) and the
 # dispatcher CLI never returned, holding chain P for nine hours.
 #
 # Returns: the dispatcher's exit status (0 all-ok); 124 when the call did not

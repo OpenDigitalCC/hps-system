@@ -440,7 +440,7 @@ sub host_remove ($self, $mac) {
 # registry keeps the label (HOSTNAME). These are the only places Perl joins or
 # splits names; the Bash twins are fqdn_join / host_fqdn (host-functions.sh).
 
-use constant FQDN_MAX => 63;     # om3's node-name cap
+use constant FQDN_MAX => 63;     # the node-name limit
 
 # short_name($name): the first label, lower case.
 sub short_name ($name) {
@@ -460,7 +460,7 @@ sub fqdn_of ($name, $domain = '') {
     die "'$domain' is not a usable DNS domain\n"
         if length $domain && $domain !~ /^[a-z0-9][a-z0-9.-]*\z/;
     my $fqdn = length $domain ? "$label.$domain" : $label;
-    die "$fqdn is " . length($fqdn) . " characters; the limit is " . FQDN_MAX . " (om3 node names). Use a shorter cluster DNS domain.\n"
+    die "$fqdn is " . length($fqdn) . " characters; the limit is " . FQDN_MAX . " (node names). Use a shorter cluster DNS domain.\n"
         if length $fqdn > FQDN_MAX;
     return $fqdn;
 }

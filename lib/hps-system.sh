@@ -106,7 +106,7 @@ hps_verify_dependencies() {
   # - lighttpd, dnsmasq, rsyslogd, logger
   # - ipxe (network boot)
   # - zfs, targetcli (storage)
-  # - osvc, sozu (optional)
+  # - sozu (optional)
   
   if [[ $missing -eq 0 ]]; then
     hps_log info "✓ All dependencies verified ($deps_checked binaries)"

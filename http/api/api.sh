@@ -295,39 +295,13 @@ api_net_after_pair() {
 }
 
 #===============================================================================
-# IPS-34 hook: om3 back on a rebooted node
-#===============================================================================
-# Nodes run from RAM: the OpenSVC secret osvc-secret-set wrote is gone after a
-# reboot and opensvc-daemon stays down until it is delivered again. After
-# pairing, a host that is an om3 cluster member (host key osvc_delivered_at,
-# recorded by every successful hps-osvc deliver) gets an `osvc-deliver <mac>`
-# job. It is queued after the net and storage hooks' jobs (the work lane runs
-# oldest first). A host never delivered to is not a member: a no-op with a log
-# line, and the pairing goes on whatever happens here.
-api_osvc_after_pair() {
-  local mac="$1" id
-  if ! host_registry "$mac" get osvc_delivered_at > /dev/null 2>&1; then
-    hps_log info "$API_LOG_PREFIX osvc hook: $mac is not an om3 cluster member (never delivered); nothing to do"
-    return 0
-  fi
-  mac="${mac//[:.-]/}"
-  mac="${mac,,}"
-  if id=$(hps_job_submit osvc-deliver "$mac"); then
-    hps_log info "$API_LOG_PREFIX osvc hook: queued osvc-deliver for $mac as job $id"
-  else
-    hps_log error "$API_LOG_PREFIX osvc hook: could not queue osvc-deliver for $mac"
-  fi
-  return 0
-}
-
-#===============================================================================
 # Guests after a host restart: autostart behind the net-up and the storage-up
 #===============================================================================
 # A host runs from RAM: after its reboot every guest the workload records say is
 # running on it is shut off or no longer defined there. The role is no sign that
 # a host has no guests (a storage-only host can carry a workload VM), so every
 # host that pairs (one registered by hand, STATE UNMANAGED, excepted) gets a `workload-autostart <mac>` job, queued after
-# the net, storage and osvc jobs (the work lane runs oldest first, one job at a
+# the net and storage jobs (the work lane runs oldest first, one job at a
 # time). When the net hook queued a net-up, the job names it
 # (--after-net-job <id>) and when the storage hook queued a storage-up it names that
 # too (--after-job <id>); hps-workload autostart starts nothing unless each named job
@@ -345,7 +319,7 @@ api_workload_after_pair() {
   local mac="$1" id wstate
   # A host registered by hand (STATE UNMANAGED, role BSL) is not one HPS boots: it keeps
   # its own state across a restart, so there is nothing to restart for it (ADR 0002,
-  # amendment 2026-12-01). The other hooks already do nothing for it: no SCH/TCH type, no om3 delivery.
+  # amendment 2026-12-01). The other hooks already do nothing for it: no SCH/TCH type.
   wstate=$(host_registry "$mac" get STATE 2>/dev/null) || wstate=""
   if [[ "$wstate" == UNMANAGED ]]; then
     hps_log info "$API_LOG_PREFIX autostart hook: $mac is registered by hand (UNMANAGED); HPS does not boot it, nothing to restart"
@@ -742,7 +716,6 @@ handle_system_action() {
           API_STORAGE_UP_FAILED=""
           api_net_after_pair "$REQUEST_MAC"
           api_storage_after_pair "$REQUEST_MAC"
-          api_osvc_after_pair "$REQUEST_MAC"
           api_workload_after_pair "$REQUEST_MAC"
           api_success "{\"paired\": true, \"mac\": \"$REQUEST_MAC\"}"
           ;;

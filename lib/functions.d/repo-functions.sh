@@ -543,7 +543,7 @@ validate_apkindex() {
 
 ## Rocky / RPM
 
-# prepare_custom_repo_for_distro "x86_64-linux-rockylinux-10.0" "https://zfsonlinux.org/epel/zfs-release.el8.noarch.rpm" "/tmp/opensvc-2.2.3.rpm"
+# prepare_custom_repo_for_distro "x86_64-linux-rockylinux-10.0" "https://zfsonlinux.org/epel/zfs-release.el8.noarch.rpm" "/tmp/package-1.0.rpm"
 
 prepare_custom_repo_for_distro() {
   local dist_string="$1"
@@ -639,7 +639,7 @@ build_yum_repo() {
 
 
 verify_required_repo_packages() {
-# usage: verify_required_repo_packages "${HPS_PACKAGES_DIR}/${DIST_STRING}/Repo" zfs opensvc
+# usage: verify_required_repo_packages "${HPS_PACKAGES_DIR}/${DIST_STRING}/Repo" zfs jq
   local repo_path="$1"
   shift
   local required_packages=("$@")

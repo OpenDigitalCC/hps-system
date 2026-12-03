@@ -529,7 +529,7 @@ sub host_log ($self, $name, %raw) {
     return $self->_result({ target => 'host', host => $hn, mac => $mac, addresses => \@addr }, \@sources, $opt, @lists);
 }
 
-# ips_log(%opt): the IPS's own lines: ips/<date>.log (rsyslogd, OpenSVC: every
+# ips_log(%opt): the IPS's own lines: ips/<date>.log (rsyslogd: every
 # local program that has no file of its own), ips/hps/<date>.log (hps_log: the
 # CGI, API scripts and tools) and ips/dnsmasq-dhcp/<date>.log (the DHCP leases
 # the browser greps for). Left out: hps-monitor's results (a line per check per

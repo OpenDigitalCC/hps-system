@@ -50,7 +50,7 @@ Two ways to give the summary, the --by text or the note:
            whole sentence, any characters, up to 4096 bytes, newlines made
            spaces. Through the operator API that is hps-issues-input, whose
            stdin is the run's confidential input (hps-op --input):
-             printf '%s\n' 'om3 5/5 beating, checked by hand' |
+             printf '%s\n' 'peer checked by hand' |
                hps-op --cred FILE --input hps-issues-input resolve 20261112-001 --by -
            (the plain hps-issues gate has no input: the same words there are
            an empty text, refused). One text per call.

@@ -424,14 +424,14 @@ _find_available_ip() {
 # fqdn_join / host_fqdn / cluster_dns_domain
 # ------------------------------------------
 # The one hostname rule (docs/NAMING.md): a host's identity everywhere (kernel
-# hostname, om3 node name, ctrl-exec agent name, iSCSI IQN) is the FQDN
+# hostname, node name, ctrl-exec agent name, iSCSI IQN) is the FQDN
 # <label>.<cluster dns domain>. The registry keeps the label (HOSTNAME); the
 # FQDN is derived here and nowhere else on the IPS.
 #
 #   fqdn_join <name> [domain]   <first label of name, lower case>.<domain>; the
 #                               label alone when the domain is empty. Returns 1
 #                               (message on stderr) for an unusable label or
-#                               domain, or an FQDN over 63 characters (om3's
+#                               domain, or an FQDN over 63 characters (the
 #                               node-name cap).
 #   cluster_dns_domain [cluster] the cluster's network_dns_domain, empty when
 #                               unset or not a usable domain (active cluster
@@ -459,7 +459,7 @@ fqdn_join() {
     name="${label}.${domain}"
   fi
   if [[ ${#name} -gt 63 ]]; then
-    echo "fqdn_join: ${name} is ${#name} characters; the limit is 63 (om3 node names). Use a shorter cluster DNS domain." >&2
+    echo "fqdn_join: ${name} is ${#name} characters; the limit is 63 (node names). Use a shorter cluster DNS domain." >&2
     return 1
   fi
   printf '%s\n' "$name"
@@ -661,7 +661,7 @@ host_network_configure() {
   fi
 
   # One hostname rule: the FQDN <hostname>.<cluster dns domain> must be usable
-  # (om3 refuses node names over 63 characters). Refuse before anything is written.
+  # (a node name is limited to 63 characters). Refuse before anything is written.
   fqdn_join "$assigned_hostname" "$(cluster_dns_domain)" > /dev/null || {
     hps_log error "[$macid] $assigned_hostname plus the cluster DNS domain is not a usable host name (63 character limit); not configuring"
     return 1

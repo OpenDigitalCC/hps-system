@@ -17,7 +17,7 @@ package HPS::ClusterConfig;
 #   host            IPv4 address or host name
 #   dnsdomain       DNS domain, labels of at most 63 characters, the whole domain at
 #                   most 52 (every node FQDN <label>.<domain> must stay within 63,
-#                   om3's node-name cap; 10 characters are kept for the label,
+#                   the node-name limit; 10 characters are kept for the label,
 #                   the longest generated being nixos-001; docs/NAMING.md)
 #   subnet_base     X.Y, the first two octets of the storage subnets
 #   iplist          IPv4 addresses separated by commas and/or spaces
@@ -131,25 +131,6 @@ my @CATALOGUE = (
         rule => 'hostlist', default => ''),
     _q(key => 'network_layout', group => 'networks', menu => 0,
         prompt => 'Workload network layout (one-line JSON object)', rule => 'layout'),
-
-    _q(key => 'osvc_log_level', group => 'opensvc',
-        prompt => 'Log level (debug/info/warn/error)', rule => 'enum:debug,info,warn,error', default => 'info'),
-    _q(key => 'osvc_listener_port', group => 'opensvc',
-        prompt => 'Listener port (1024-65535)', rule => 'int:1024..65535', default => '1215'),
-    _q(key => 'osvc_web_ui', group => 'opensvc',
-        prompt => 'Enable Web UI?', rule => 'enum:yes,no', default => 'yes'),
-    _q(key => 'osvc_web_port', group => 'opensvc',
-        prompt => 'Web UI port (1024-65535)', rule => 'int:1024..65535', default => '1214'),
-    _q(key => 'osvc_hb_interval', group => 'opensvc',
-        prompt => 'Heartbeat interval in seconds (1-60)', rule => 'int:1..60', default => '5'),
-    _q(key => 'osvc_hb_timeout', group => 'opensvc',
-        prompt => 'Heartbeat timeout in seconds (5-300)', rule => 'int:5..300', default => '15'),
-    _q(key => 'osvc_templates_url', group => 'opensvc',
-        prompt => 'Templates URL', rule => 'text', default => ''),
-    _q(key => 'osvc_packages_url', group => 'opensvc',
-        prompt => 'Packages URL', rule => 'text', default => ''),
-    _q(key => 'osvc_hb_type', group => 'opensvc',
-        prompt => 'Heartbeat type (multicast/unicast)', rule => 'enum:multicast,unicast', default => 'unicast'),
 
     # Held nodes (IPS-14): read by the iPXE hold script and the audit boot, not asked by the menu.
     _q(key => 'hold_retry_seconds', group => 'onboarding', menu => 0,
@@ -394,7 +375,7 @@ sub validate_value ($q, $value) {
         return 'must be a DNS domain such as cluster.local'
             unless $v =~ /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?))*\z/;
         return 'a label is longer than 63 characters' if grep { length($_) > 63 } split /\./, $v;
-        return 'is longer than 52 characters: a node FQDN <name>.<domain> must stay within 63 (om3 node names)' if length($v) > 52;
+        return 'is longer than 52 characters: a node FQDN <name>.<domain> must stay within 63 (node names)' if length($v) > 52;
         return;
     }
     if ($kind eq 'subnet_base') {
@@ -816,17 +797,7 @@ sub plan ($self, $entries) {
     };
     my $firstline = sub (@keys) { my ($k) = grep { exists $given{$_} } @keys; return $k };
 
-    # Cross-field rules, only when one of the keys involved was given.
-    if (grep { exists $given{$_} } qw(osvc_hb_interval osvc_hb_timeout)) {
-        my ($i, $t) = ($eff->('osvc_hb_interval'), $eff->('osvc_hb_timeout'));
-        $err->($firstline->(qw(osvc_hb_timeout osvc_hb_interval)), "heartbeat timeout ($t) must be greater than interval ($i)")
-            if $i =~ /^\d+\z/ && $t =~ /^\d+\z/ && $t <= $i;
-    }
-    if (grep { exists $given{$_} } qw(osvc_web_ui osvc_web_port osvc_listener_port)) {
-        my ($ui, $w, $l) = ($eff->('osvc_web_ui'), $eff->('osvc_web_port'), $eff->('osvc_listener_port'));
-        $err->($firstline->(qw(osvc_web_port osvc_listener_port osvc_web_ui)), 'web port cannot be the same as the listener port')
-            if $ui eq 'yes' && $w eq $l;
-    }
+    # Cross-field rules, only when one of the keys involved was given: none today.
 
     # Derived keys: DHCP.
     my %derived;

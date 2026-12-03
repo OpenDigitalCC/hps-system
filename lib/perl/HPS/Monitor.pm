@@ -62,6 +62,12 @@ sub perf_text ($perf) {
     return join ' ', @out;
 }
 
+# Check names a node of an older image still reports and the boot server no longer reads:
+# osvc_hb was the om3 heartbeat (OpenSVC left the design, docs/adr/0012). Such a result
+# is dropped here, so a node that has not yet rebooted into a new image cannot raise
+# an alert nothing reads or resolves.
+our %RETIRED_CHECKS = (osvc_hb => 1);
+
 # parse_reply($rc, $text): the answer of `hps-run.sh --json <host> nagios-check
 # --all` (ctrl-exec-cli JSON: {ok, results:[{exit, stdout, stderr, error}]}, the
 # stdout being the nagios-check document). Returns { checks => [...] } or
@@ -85,6 +91,7 @@ sub parse_reply ($rc, $text, $err = '') {
     my @checks;
     for my $c (@{ $w->{checks} }) {
         next unless ref $c eq 'HASH' && defined $c->{name};
+        next if $RETIRED_CHECKS{ $c->{name} };
         my $s = $c->{state} // '';
         $s = 'UNKNOWN' unless exists $RANK{$s};
         push @checks, { name => $c->{name}, state => $s, summary => _one_line($c->{summary}),

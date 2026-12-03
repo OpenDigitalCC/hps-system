@@ -76,7 +76,7 @@ BIN=""
 INPUT=0
 PREFIX=()
 case "$TOOL" in
-  hps-onboard | hps-cluster-config | hps-node | hps-storage | hps-workload | hps-pins | hps-ips-check | hps-osvc | hps-repo)
+  hps-onboard | hps-cluster-config | hps-node | hps-storage | hps-workload | hps-pins | hps-ips-check | hps-repo)
     BIN="$TOOL" ;;
   hps-state)
     # hps-state generation | targets [--json] | status [--json] | push [--json] [--target HOST]...: the operator's view and drive of the

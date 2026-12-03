@@ -24,5 +24,4 @@ get_active_cluster_filename
 
 #  create_config_lighttpd
 #  create_config_dnsmasq
-  create_config_opensvc
 
