@@ -1441,7 +1441,7 @@ sub _steps_create ($self, $def, %a) {
     my $first = !$rec;    # before $rec->{done} below autovivifies it
     my %rdone = map { $_ => 1 } @{ $rec->{done} // [] };
     my $asserted = 0;
-    my (@s, %fetched, %attached, %vx);
+    my (@s, %fetched, %attached, %vx, %ensured);
     for my $vm (@{ $def->{vms} }) {
         $self->_refuse_draining('create', $vm->{compute}, %a);
         my $in = $self->_vm_info($def, $vm);
@@ -1496,6 +1496,12 @@ sub _steps_create ($self, $def, %a) {
         my $have = $attached{$mac} //= $self->_attached($mac);
         # vxlan nets are not host nets: net-vxlan-ensure builds them (below).
         my @missing = grep { my $n = $_; !HPS::Vxlan::is_vxlan($layout, $n) && !grep { $_ eq $n } @$have } @{ $vm->{nets} };
+        # A fabric network (emulated switch) listed in the host key nets is not yet a bridge on the host:
+        # `hps-onboard nets --attach` only writes the key. The node script that builds it is the one
+        # `hps-node net-apply` runs (net-bridge-ensure, idempotent), so it runs here as well for every
+        # fabric net of the VM, attached already or not.
+        my %fseen;
+        my @fabric = grep { ref $layout->{$_} eq 'HASH' && ($layout->{$_}{kind} // '') eq 'fabric' && !$fseen{$_}++ } @{ $vm->{nets} };
         if (@missing) {
             push @$have, @missing;
             my @new = @$have;
@@ -1507,6 +1513,10 @@ sub _steps_create ($self, $def, %a) {
                     $reg->host_set($mac, 'nets', [@new]);
                 },
                 undo => sub { defined $prev ? $reg->host_set($mac, 'nets', $prev) : $reg->host_unset($mac, 'nets') });
+            $ensured{$mac} = 1;
+        }
+        elsif (@fabric && !$ensured{$mac}++) {
+            push @s, _step($mac, 'net-bridge-ensure', [], key => "nets:$mac:fabric:" . join(',', @fabric));
         }
         push @s, map { _step($mac, $_->{script}, $_->{args}, key => "vxlan:$mac:$_->{name}") } $self->_vxlan_calls($vm, $mac, \%vx);
         my ($wl, $vmname) = ($name, $vm->{name});

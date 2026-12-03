@@ -12,6 +12,14 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## A create builds the fabric bridge of its machine (2026-12-03)
+
+- **Fixed** `hps-workload create` of a machine with a fabric NIC (nested cluster `nt1`, 2 December) ran `vm-define` on a host that had no
+  fabric bridge when `hps-onboard nets --attach fab` had listed the network in the host key `nets` first: create only built the networks
+  the key did not list, and `--attach` only writes the key, so `vm-define` was refused ("bridge 'br-fab' does not exist") and the build
+  script ran `hps-node net-apply` by hand. create now runs the node script `net-bridge-ensure` (the one `net-apply` runs, idempotent) once
+  per compute host for every fabric network of the machine, listed or not, before `vm-define`. Plain networks are as before.
+
 ## A create that stops says where, and a plain retry finishes it (2026-12-03)
 
 - **Fixed** `hps-workload create` that failed part way (nested cluster `nt1`, 2 December: `vm-define` refused for a missing bridge) left the

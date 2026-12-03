@@ -160,7 +160,9 @@ Held hosts and their assignment.
 
 `hps-onboard nets <host> [--attach NAME[,NAME...]] [--json]`
 : Shows the networks attached to the host. With `--attach` the list is
-  replaced; `--attach ''` clears it.
+  replaced; `--attach ''` clears it. `--attach` only writes the list: the bridges are built by
+  `hps-node net-apply <host>`, at the host's boot, and by `hps-workload create` for the networks of
+  the machine it creates (a fabric network is built there even when it is listed already).
 
 `hps-onboard label-add <host> LABEL`, `label-remove <host> LABEL`, `labels [<host>] [--json]`
 : The labels of a host (`name` or `name=value`; `<host>` is a MAC or a registry host name), which a tenant's workload may ask for in `needs` when its allocation permits them (a listed bare `name` covers every value, a listed `name=value` only that). The audit gives `gpu=<model>` for each GPU model, never the bare `gpu`. `label-add` sets
