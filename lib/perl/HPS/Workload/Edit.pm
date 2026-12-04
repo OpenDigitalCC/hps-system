@@ -47,10 +47,8 @@ my %VM_CLASS = (priority => 'STORED', provides_network => 'STORED', boot_server 
     mem_hard_limit_mib => 'NEXT START', io_weight => 'NEXT START', hardware => 'NEXT START', boot_nic => 'NEXT START');
 my %VM_WHY = (
     seed => 'the seed is on the disk already; an edit is used at the next create',
-    memory_mib => 'a running guest keeps its memory until it is stopped and started: vm-define gives the guest a maximum equal to its memory (<memory> and <currentMemory> the same), so the balloon has no room above it (maximum = the memory it has now, the edit is outside it); memory on demand is a separate item (IPS-50, IPS-62)',
     memory_max_mib => 'the maximum is written into the guest when it is defined (<memory>; the balloon works up to it); a running guest has the one it was started with, nothing is restarted for the edit',
     vcpus_max => 'the maximum is written into the guest when it is defined (<vcpu>); a running guest has the one it was started with, nothing is restarted for the edit',
-    vcpus => 'a running guest keeps its CPUs until it is stopped and started: vm-define gives the guest as many CPUs as its maximum (<vcpu> with no <current>), so no CPU can be added live (maximum = the CPUs it has now, the edit is outside it); taking one away live is not offered either',
     hardware => 'the hardware of a guest is defined when it starts',
     provides_network => 'read at autostart', priority => 'read at start', boot_server => 'read at autostart and start',
 );
@@ -62,6 +60,39 @@ my %VM_REFUSE = (
 
 sub _ch ($field, $class, $was, $now, %x) { return { field => $field, class => $class, was => $was, now => $now, %x } }
 sub _refuse_ch ($field, $was, $now, $why, $instead) { return _ch($field, 'REFUSED', $was, $now, why => $why, instead => $instead) }
+
+# _running_max($rv, $memory): what the running guest was defined with as its maximum: the --memory-max (--vcpus-max) of the recorded vm-define,
+# else its --memory (--vcpus), which is no headroom; undef when the record holds no vm-define.
+sub _running_max ($rv, $memory) {
+    return unless ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY';
+    my %a;
+    for (my $i = 0; $i < @{ $rv->{define} } - 1; $i++) { $a{ $rv->{define}[$i] } = $rv->{define}[ $i + 1 ] if $rv->{define}[$i] =~ /\A--(?:memory|vcpus)(?:-max)?\z/ }
+    return $memory ? ($a{'--memory-max'} // $a{'--memory'}) : ($a{'--vcpus-max'} // $a{'--vcpus'});
+}
+
+# _resource_change($p, $k, $o, $v, $rv): the change of memory_mib or vcpus of one machine (IPS-50). LIVE on a running guest when the figure is within
+# the maximum the guest was defined with (CPUs: only upward; memory has the floor of 256 MiB in the definition already), applied by the node script vm-resources-set with a
+# read-back; NEXT START otherwise, and the reason names the maximum.
+sub _resource_change ($p, $k, $o, $v, $rv) {
+    my ($was, $now) = ($o->{$k}, $v->{$k});
+    my $mem = $k eq 'memory_mib';
+    my $f = "$p $k";
+    my $unit = $mem ? ' MiB' : ' CPUs';
+    my $running = ref $rv eq 'HASH' && ($rv->{state} // '') eq 'running';
+    return _ch($f, 'NEXT START', $was, $now, why => 'the machine is not running: it has the figure from its definition when it is next defined and started') unless $running;
+    my $max = _running_max($rv, $mem);
+    return _ch($f, 'NEXT START', $was, $now, why => 'the record holds no vm-define of this machine, so its maximum is not known: it has the figure at its next start') unless defined $max;
+    my $field = $mem ? 'memory_max_mib' : 'vcpus_max';
+    my $headroom = $max > ($mem ? $was : $was) ? '' : ' (it was defined with a maximum equal to its figure: no headroom)';
+    return _ch($f, 'NEXT START', $was, $now, why => "above the maximum the running guest was defined with ($max$unit)$headroom: the guest has $field from its next definition, so set $field too and it has both at its next stop and start")
+        if $now > $max;
+    return _ch($f, 'NEXT START', $was, $now, why => 'taking CPUs away from a running guest is not done live: libvirt\'s manual says a hypervisor may refuse to disable some vCPUs and the guest has to give each one up; the guest has it at its next stop and start')
+        if !$mem && $now < $was;
+    return _ch($f, 'LIVE', $was, $now, res => { vm => $o->{name}, field => $k, mem => ($mem ? 1 : 0), from => $was, to => $now, max => $max }, why => $mem
+        ? ($now > $was ? "applied now with virsh setmem --live (the balloon), within the maximum of $max MiB; the node reads the balloon back"
+            : "applied now as a request to the guest's balloon (virsh setmem --live): the guest gives back what it can, the answer says how much, nothing is forced")
+        : "applied now with virsh setvcpus --live, within the maximum of $max CPUs; the guest must bring the added CPUs online");
+}
 
 # classify($wl, $name, $old, $new, $rec): ([changes], {vm => net change}). $old and $new are checked definitions.
 sub classify ($wl, $name, $old, $new, $rec) {
@@ -84,6 +115,7 @@ sub classify ($wl, $name, $old, $new, $rec) {
         }
         for my $k (sort keys %VM_CLASS) {
             next if _same($o->{$k}, $v->{$k});
+            if ($k eq 'memory_mib' || $k eq 'vcpus') { push @c, _resource_change($p, $k, $o, $v, $rec->{vms}{$n}); next }
             push @c, _ch("$p $k", $VM_CLASS{$k}, $o->{$k}, $v->{$k}, (defined $VM_WHY{$k} ? (why => $VM_WHY{$k}) : ()));
         }
         push @c, _disks($wl, $p, $name, $o, $v, $rec->{vms}{$n}, $rec->{disks_pending});
@@ -487,6 +519,92 @@ sub _probe ($wl, $name, $vm, $mac, $label, $adds) {
     return;
 }
 
+# _res_probe($wl, $name, $vm, $mac, $label): vm-resources-set --probe, read-only: the node has the script, the guest is running, and its maximums as the node
+# reports them. Dies (refused) with nothing changed when the node lacks the script or the guest is not running. Pushes the node's line.
+sub _res_probe ($wl, $name, $vm, $mac, $label) {
+    require HPS::Workload::Migrate;
+    my $r = $wl->{runner}->call(mac => $mac, script => 'vm-resources-set', args => [ '--probe', $vm ], input => undef);
+    _fail('refused', "the node $label has no node script vm-resources-set (an older node image: bring it up to date with hps-node bundle-refresh $label, then run this again; "
+        . "or stop $vm, run define --replace, and start it, which needs no script); nothing was changed")
+        if HPS::Workload::Migrate::_absent($r);
+    _fail('failed', "vm-resources-set --probe $vm on $label exited " . ($r->{rc} // '?') . '; nothing was changed') if ($r->{rc} // 1) != 0;
+    my ($line) = reverse grep { /\AVM-RES-PROBE / } split /\n/, ($r->{stdout} // '');
+    _fail('failed', "vm-resources-set --probe $vm on $label gave no answer; nothing was changed") unless defined $line;
+    push @{ $wl->{node_lines} }, { label => $label, line => $line };
+    my %p = $line =~ /\b([a-z-]+)=(\S+)/g;
+    my ($state) = $line =~ /\AVM-RES-PROBE \S+ (.+?) memory-max=/;
+    _fail('refused', "VM $vm is recorded running but its host says '" . ($state // '?') . "'; nothing was changed. Run hps-workload status $name and define --replace again")
+        unless ($state // '') eq 'running';
+    return { state => $state, memory_max => $p{'memory-max'}, memory_now => $p{'memory-now'},
+        vcpus_max => (defined $p{'vcpus-max'} && $p{'vcpus-max'} =~ /\A\d+\z/ ? $p{'vcpus-max'} : undef), vcpus_now => $p{'vcpus-now'} };
+}
+
+# _res_preflight($wl, $name, $def, \@res, $label_of): the nodes are asked, nothing is changed: a figure above the maximum the NODE reports is refused naming it.
+sub _res_preflight ($wl, $name, $def, $res, $label_of) {
+    my %vmd = map { $_->{name} => $_ } @{ $def->{vms} };
+    my %probe;
+    for my $c (@$res) {
+        my $n = $c->{res}{vm};
+        next if $probe{$n};
+        my $mac = $wl->_mac($vmd{$n}{compute});
+        $probe{$n} = _res_probe($wl, $name, $n, $mac, $label_of->($mac));
+    }
+    for my $c (@$res) {
+        my ($x, $pr) = ($c->{res}, $probe{ $c->{res}{vm} });
+        my $max = $x->{mem} ? $pr->{memory_max} : $pr->{vcpus_max};
+        _fail('refused', "VM $x->{vm}: " . ($x->{mem} ? 'memory' : 'CPUs') . " $x->{to} is above the maximum its host reports for the running guest ($max); nothing was changed")
+            if defined $max && $x->{to} > $max;
+    }
+    return \%probe;
+}
+
+# _apply_resources($wl, $name, $def, \@res, $label_of, $marked): the guests are changed one figure at a time by vm-resources-set, which reads each back.
+# The record is marked resources_pending first; a failure leaves the mark and says so (the same define --replace finishes it: a figure that is at its
+# value is "unchanged"); each figure that arrived is written to the record at once (the recorded vm-define, and for memory what the guest gave back).
+sub _apply_resources ($wl, $name, $def, $res, $label_of, $marked) {
+    my %vmd = map { $_->{name} => $_ } @{ $def->{vms} };
+    my %vms = map { $_->{res}{vm} => 1 } @$res;
+    $wl->_rec_update($name, sub ($r) {
+        $r->{resources_pending} = { vm => join(',', sort keys %vms), at => $wl->_stamp, by => $wl->{by},
+            to => { map { +("$_->{res}{vm} $_->{res}{field}" => $_->{res}{to}) } @$res } };
+    }) unless $marked;
+    my $done = 0;
+    for my $c (sort { $a->{res}{vm} cmp $b->{res}{vm} || $b->{res}{mem} <=> $a->{res}{mem} } @$res) {
+        my $x = $c->{res};
+        my $n = $x->{vm};
+        my $mac = $wl->_mac($vmd{$n}{compute});
+        my $label = $label_of->($mac);
+        my $what = $x->{mem} ? 'memory' : 'vcpus';
+        my $r = $wl->{runner}->call(mac => $mac, script => 'vm-resources-set', args => [ $n, $what, $x->{to} ], input => undef);
+        my $rc = $r->{rc} // 1;
+        my $l = HPS::NodeAnswer::reason($r->{stderr});
+        for my $sl (split /\n/, ($r->{stderr} // '')) { push @{ $wl->{node_lines} }, { label => $label, line => $1 } if $sl =~ /(VM-RES-(?:NOTE|FAILED) .*)/ }
+        if ($rc != 0) {
+            if ($rc == 5 && !$done) {
+                $wl->_rec_update($name, sub ($r2) { delete $r2->{resources_pending} }) unless $marked;
+                _fail('refused', "VM $n: $what $x->{to} could not be applied to the running guest on $label ($l); nothing was changed. The guest has it at its next stop and start");
+            }
+            _fail($rc == 3 || $rc == 5 ? 'refused' : 'failed', "define --replace $name: $label: vm-resources-set $n $what $x->{to} exited $rc: $l. The record is marked resources_pending; "
+                . 'run the same define --replace again to finish (a figure that has arrived is then "unchanged"), or put the old figure back and define --replace again');
+        }
+        my ($line) = reverse grep { length } split /\n/, ($r->{stdout} // '');
+        my ($how, $asked, $actual);
+        ($how, $asked, $actual) = ($1, $2, $3) if defined $line && $line =~ /\AVM-RES \Q$n\E \Q$what\E (raised|lowered|requested|unchanged) asked=(\d+) actual=(\d+)\s*\z/;
+        _fail('failed', "define --replace $name: $label: vm-resources-set $n $what exited 0 but did not say the figure (last line: " . ($line // 'none') . '). The record is marked resources_pending; run the same define --replace again')
+            unless defined $how && $asked == $x->{to};
+        push @{ $wl->{node_lines} }, { label => $label, line => $line };
+        my $arg = $x->{mem} ? '--memory' : '--vcpus';
+        $wl->_rec_update($name, sub ($r2) {
+            my $rv = $r2->{vms}{$n};
+            return unless ref $rv eq 'HASH';
+            if (ref $rv->{define} eq 'ARRAY') { for my $i (0 .. $#{ $rv->{define} } - 1) { $rv->{define}[ $i + 1 ] = $x->{to} if $rv->{define}[$i] eq $arg } }
+            $rv->{live}{memory} = { asked => $asked + 0, actual => $actual + 0, result => $how, at => $wl->_stamp } if $x->{mem};
+        });
+        $done++;
+    }
+    return;
+}
+
 sub _all_macs ($wl) {
     my %m;
     for my $k ($wl->{registry}->cluster_list($wl->_cluster)) {
@@ -648,6 +766,8 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
             my $mac = $wl->_mac($vmx->{compute});
             _probe($wl, $name, $n, $mac, _label($wl, $mac), scalar(grep { $_->{op} eq 'add' } @{ $c->{ops} }));
         }
+        my @dres = grep { $_->{res} } @$changes;
+        _res_preflight($wl, $name, $def, \@dres, sub ($mac) { _label($wl, $mac) }) if @dres;
         my @nl = @{ delete $wl->{node_lines} // [] };
         $out->{notes} = [ @{ $out->{notes} // [] }, map { "node $_->{label}: $_->{line}" } @nl ];
         $out->{node_lines} = [ map { $_->{line} } @nl ];    # the tenant's answer shows them without the host
@@ -683,6 +803,8 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
 
     my $dpre = %adds && !%backs ? _disks_preflight($wl, $name, $def, $rec, \%adds, $label_of) : undef;
     my $backed = %backs ? _back_out($wl, $name, $def, $rec, \%backs, $label_of) : undef;
+    my @res = grep { $_->{res} } @$changes;
+    my $rprobe = @res ? _res_preflight($wl, $name, $def, \@res, $label_of) : undef;
 
     #--- 2. the new bridges
     _ensure($wl, $name, $def, $netch, $label_of) if %$netch;
@@ -752,6 +874,9 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         }
     }
 
+    #--- 4a. memory and CPUs of running guests: the mark, the node script, the read-back
+    _apply_resources($wl, $name, $def, \@res, $label_of, ref $rec->{resources_pending} eq 'HASH') if @res;
+
     #--- 4b. the new disks: the mark, the volumes, the guest
     _add_disks($wl, $name, $def, $text, $path, $rec, $dpre) if $dpre;
 
@@ -789,6 +914,7 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         $r->{class} = $def->{class};
         delete $r->{nets_pending};
         delete $r->{disks_pending};
+        delete $r->{resources_pending};
         for my $x (@{ $backed // [] }) {
             my ($n, undef, undef, $m) = @$x;
             my $rv = $r->{vms}{$n};

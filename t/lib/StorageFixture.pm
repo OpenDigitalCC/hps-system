@@ -102,6 +102,12 @@ case "$2" in
     if [[ "${3}" == --probe ]]; then
       out="VM-NIC-CARD ${4} 52:54:00:aa:bb:01 domiflist=vnet0 master=br-mgmt xml-bridge=br-mgmt"$'\n'"VM-NIC-XPATH ${4} 52:54:00:aa:bb:01 1 line(s), quotes double"$'\n'"VM-NIC-PROBE ${4} running free-slots=5"
     fi ;;
+  vm-resources-set)
+    if [[ "${3}" == --probe ]]; then
+      out="VM-RES-PROBE ${4} running memory-max=4096 memory-now=1024 vcpus-max=4 vcpus-now=1 floor=256"
+    else
+      out="VM-RES ${3} ${4} raised asked=${5} actual=${5}"
+    fi ;;
   vm-console-log) out="${FAKE_CONSOLE_OUT-node says hi}" ;;
   mirror-status) out="MIRROR ${3} clean" ;;
   storage-zvol-snapshot)

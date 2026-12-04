@@ -794,7 +794,7 @@ sub verb_define {
     my @notes = grep { /\Aaccess\./ } @{ $r->{notes} // [] };    # the notes that say nothing of the cluster
     # the node's own lines of a live edit (VM-DISK ... added, VM-NIC ... moved, VM-NIC-METHOD ...) and of the probe a dry run asks
     # (VM-NIC-CARD, VM-NIC-XPATH, VM-NIC-PROBE): they name the machine, the card, the tap or the bridge, never a host
-    my @node = grep { /\AVM-(?:DISK|NIC(?:-METHOD|-CARD|-XPATH|-PROBE)?) [\x21-\x7e ]+\z/ } @{ $r->{node_lines} // [] };
+    my @node = grep { /\AVM-(?:DISK|NIC(?:-METHOD|-CARD|-XPATH|-PROBE)?|RES(?:-PROBE|-NOTE|-FAILED)?) [\x21-\x7e ]+\z/ } @{ $r->{node_lines} // [] };
     if ($o->{json}) {
         emit_json({ workload => $name, tenant => $tenant, verb => 'define', ok => JSON::PP::true, dry_run => ($r->{dry_run} ? JSON::PP::true : JSON::PP::false),
             replaced => ($r->{replaced} ? JSON::PP::true : JSON::PP::false), vms => $r->{vms}, notes => \@notes, node_lines => \@node });

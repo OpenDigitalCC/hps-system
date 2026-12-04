@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+#
+# vm-resources-set - change the memory or the CPUs of a RUNNING guest, within the maximums it was defined with (IPS-50).
+#
+# ctrl-exec allowlisted node script.
+#
+# Usage: vm-resources-set <vm> memory <MiB> [--wait <seconds>]
+#        vm-resources-set <vm> vcpus <n>
+#        vm-resources-set --probe <vm>
+#
+#   <vm>   ^[a-z0-9][a-z0-9-]{0,31}$
+#
+# KVM's own tools do the work. A guest is defined with <memory> as its maximum, <currentMemory> as what it starts with and
+# <vcpu current=> as the CPUs it starts with (vm-define --memory-max, --vcpus-max); every guest has a virtio memory balloon.
+#   memory  `virsh setmem <vm> <KiB> --live --config`: the balloon is moved (libvirt: "perform a memory balloon of a running guest"),
+#           and the definition agrees. The balloon's own figure is then READ BACK (`virsh dommemstat`, "actual") for up to --wait
+#           seconds (default 20). A RAISE is expected to arrive: when the balloon is not at the figure after the wait, exit 1.
+#           A LOWER is a request to the guest, which gives back what it can: the last line says what it gave back and the script
+#           never forces it. More than the maximum and less than the floor (256 MiB) are refused (exit 3).
+#   vcpus   `virsh setvcpus <vm> <n> --live --config`, upward only, up to the maximum; the count the hypervisor reports
+#           (`virsh vcpucount --live --current`) is read back. A decrease is refused (exit 3): libvirt's manual says a hypervisor may
+#           refuse to disable some vCPUs, and a guest has to give a CPU up; the edit waits for the next start. The guest must bring
+#           added CPUs online itself (VM-RES-NOTE says so).
+# Last line (stdout):
+#   VM-RES <vm> memory raised|lowered|requested|unchanged asked=<MiB> actual=<MiB>
+#       lowered: the balloon is at or under the figure asked; requested: the guest has not given it all back (actual above asked)
+#   VM-RES <vm> vcpus raised|unchanged asked=<n> actual=<n>
+# Failure: exit 1 with VM-RES-FAILED <vm> <what> <why> on stderr. Exit 3 refused (not running, outside the maximum or the floor, a
+# decrease of CPUs), 4 not defined, 2 usage, 5 not applied (libvirt refused the change and nothing changed).
+#
+#        vm-resources-set --probe <vm>
+#   Changes nothing. Last line: VM-RES-PROBE <vm> <state> memory-max=<MiB> memory-now=<MiB> vcpus-max=<n> vcpus-now=<n> floor=256.
+#   A caller that only wants to know the script exists uses it too (exit 0 or 4).
+# Overrides (tests): HPS_VIRSH.
+
+set -euo pipefail
+
+: "${HPS_VIRSH:=virsh}"
+FLOOR_MIB=256
+
+VM="" WHAT="" VALUE="" WAIT=20
+
+log() { printf '[vm-resources-set] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+notapplied() { log "not applied, nothing changed: $*"; exit 5; }
+failed() { printf 'VM-RES-FAILED %s %s %s\n' "$VM" "$1" "$2" >&2; exit 1; }
+vs() { printf '+ virsh %s\n' "$*" >&2; "$HPS_VIRSH" -c qemu:///system "$@"; }
+vq() { "$HPS_VIRSH" -c qemu:///system "$@"; }
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: vm-resources-set <vm> memory <MiB> [--wait <s>] | <vm> vcpus <n> | --probe <vm>
+Exit: 0 ok, 2 usage, 3 refused, 4 not defined, 5 not applied, 1 failed.
+USAGE
+}
+
+# info_kib <field>: a figure of `virsh dominfo` in KiB ("Max memory", "Used memory")
+info_kib() { vq dominfo "$VM" | awk -F: -v f="$1" '$1 == f { gsub(/[^0-9]/, "", $2); print $2; exit }'; }
+
+# balloon_mib: the balloon's own figure (virsh dommemstat, "actual", KiB), in MiB rounded down; empty when the node gives none
+balloon_mib() { vq dommemstat "$VM" 2> /dev/null | awk '$1 == "actual" { print int($2 / 1024); exit }' || true; }
+
+state_of() { vq domstate "$VM" 2> /dev/null | head -n 1 | sed 's/[[:space:]]*$//' || true; }
+
+count() { vq vcpucount "$VM" "$@" 2> /dev/null | awk 'NR == 1 { print $1 }' || true; }
+
+parse_args() {
+  if [[ "${1:-}" == --probe ]]; then
+    [[ $# -eq 2 ]] || { usage; exit 2; }
+    VM=$2 WHAT=probe
+  else
+    [[ $# -ge 3 ]] || { usage; exit 2; }
+    VM=$1 WHAT=$2 VALUE=$3
+    shift 3
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --wait) [[ $# -ge 2 && "$WHAT" == memory ]] || { usage; exit 2; }; WAIT=$2; shift 2 ;;
+        *) usage; exit 2 ;;
+      esac
+    done
+  fi
+  [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { log "bad vm name"; usage; exit 2; }
+  [[ "$WAIT" =~ ^[0-9]{1,3}$ ]] || { log "bad --wait"; usage; exit 2; }
+  case "$WHAT" in
+    probe) ;;
+    memory | vcpus) [[ "$VALUE" =~ ^[1-9][0-9]{0,7}$ ]] || { log "bad figure '$VALUE'"; usage; exit 2; } ;;
+    *) log "operation must be memory or vcpus"; usage; exit 2 ;;
+  esac
+}
+
+defined_state() {
+  local st
+  st=$(state_of)
+  [[ -n "$st" ]] || { log "$VM is not defined"; exit 4; }
+  printf '%s\n' "$st"
+}
+
+probe() {
+  local st mmax mnow vmax vnow
+  st=$(defined_state)
+  mmax=$(($(info_kib "Max memory") / 1024))
+  mnow=$(($(info_kib "Used memory") / 1024))
+  if [[ "$st" == running ]]; then
+    vmax=$(count --maximum --live)
+    vnow=$(count --current --live)
+  else
+    vmax=$(count --maximum --config)
+    vnow=$(count --current --config)
+  fi
+  printf 'VM-RES-PROBE %s %s memory-max=%s memory-now=%s vcpus-max=%s vcpus-now=%s floor=%s\n' "$VM" "$st" "$mmax" "$mnow" "${vmax:-unknown}" "${vnow:-unknown}" "$FLOOR_MIB"
+}
+
+set_memory() {
+  local st mmax before actual waited=0 how
+  st=$(defined_state)
+  [[ "$st" == running ]] || refuse "$VM is $st; memory is changed live on a running guest only (a shut-off guest has it from its definition at the next start)"
+  mmax=$(($(info_kib "Max memory") / 1024))
+  ((VALUE <= mmax)) || refuse "$VALUE MiB is above the maximum the guest was defined with ($mmax MiB)"
+  ((VALUE >= FLOOR_MIB)) || refuse "$VALUE MiB is below the floor of $FLOOR_MIB MiB"
+  before=$(balloon_mib)
+  [[ -n "$before" ]] || before=$(($(info_kib "Used memory") / 1024))
+  if ((before == VALUE)); then
+    printf 'VM-RES %s memory unchanged asked=%s actual=%s\n' "$VM" "$VALUE" "$before"
+    return 0
+  fi
+  if ! vs setmem "$VM" "$((VALUE * 1024))" --live --config; then
+    notapplied "virsh setmem was refused"
+  fi
+  actual=$before
+  while :; do
+    actual=$(balloon_mib)
+    [[ -n "$actual" ]] || failed memory "the balloon's figure cannot be read (virsh dommemstat gives no actual)"
+    if ((VALUE >= before)); then
+      ((actual == VALUE)) && break
+    else
+      ((actual <= VALUE)) && break
+    fi
+    ((waited >= WAIT)) && break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if ((VALUE > before)); then
+    ((actual == VALUE)) || failed memory "the balloon is at $actual MiB after $waited s, asked $VALUE MiB"
+    how=raised
+  elif ((actual <= VALUE)); then
+    how=lowered
+  else
+    how=requested
+    log "the guest has given back down to $actual MiB of the $VALUE MiB asked; the request stays with it and is not forced"
+  fi
+  printf 'VM-RES %s memory %s asked=%s actual=%s\n' "$VM" "$how" "$VALUE" "$actual"
+}
+
+set_vcpus() {
+  local st vmax now actual waited=0
+  st=$(defined_state)
+  [[ "$st" == running ]] || refuse "$VM is $st; CPUs are changed live on a running guest only"
+  vmax=$(count --maximum --live)
+  now=$(count --current --live)
+  [[ -n "$vmax" && -n "$now" ]] || failed vcpus "the hypervisor reports no CPU count (virsh vcpucount)"
+  ((VALUE <= vmax)) || refuse "$VALUE CPUs is above the maximum the guest was defined with ($vmax)"
+  ((VALUE >= now)) || refuse "taking CPUs away from a running guest is not done live ($now now, $VALUE asked); the edit waits for the next start"
+  if ((VALUE == now)); then
+    printf 'VM-RES %s vcpus unchanged asked=%s actual=%s\n' "$VM" "$VALUE" "$now"
+    return 0
+  fi
+  if ! vs setvcpus "$VM" "$VALUE" --live --config; then
+    notapplied "virsh setvcpus was refused"
+  fi
+  while :; do
+    actual=$(count --current --live)
+    [[ "$actual" == "$VALUE" ]] && break
+    ((waited >= 10)) && break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  [[ "$actual" == "$VALUE" ]] || failed vcpus "the hypervisor reports $actual CPUs after $waited s, asked $VALUE"
+  log "VM-RES-NOTE $VM vcpus the hypervisor has $VALUE CPUs; the guest must bring the added ones online (/sys/devices/system/cpu/cpuN/online)"
+  printf 'VM-RES %s vcpus raised asked=%s actual=%s\n' "$VM" "$VALUE" "$actual"
+}
+
+main() {
+  parse_args "$@"
+  case "$WHAT" in
+    probe) probe ;;
+    memory) set_memory ;;
+    vcpus) set_vcpus ;;
+  esac
+}
+
+main "$@"

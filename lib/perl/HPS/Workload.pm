@@ -3451,7 +3451,9 @@ sub _post_status ($self, $def, $out) {
             $v->{state} = $l =~ s/^VM \S+ //r if defined $l;
             # what the node says the machine has (virsh dominfo, and one NIC line per card): the figures `waits for next start` shows as running
             my ($mk) = map { /^Max memory:\s+(\d+)\s+KiB/ ? $1 : () } @lines;
-            $v->{node_memory_mib} = int($mk / 1024) if defined $mk;
+            $v->{node_memory_max_mib} = int($mk / 1024) if defined $mk;
+            my ($uk) = map { /^Used memory:\s+(\d+)\s+KiB/ ? $1 : () } @lines;    # the current allocation (<currentMemory>), what a balloon changes
+            $v->{node_memory_mib} = int($uk / 1024) if defined $uk;
             my ($cp) = map { /^CPU\(s\):\s+(\d+)\s*$/ ? $1 : () } @lines;
             $v->{node_vcpus} = $cp if defined $cp;
             my @nic = map { /^NIC \S+ (\d+) \S+ (\S+) \S+ vlans=/ ? [ $1, $2 ] : () } @lines;
@@ -3515,8 +3517,11 @@ sub _post_status ($self, $def, $out) {
         my @drift;
         for my $k (sort keys %{ { %a, %b } }) {
             my ($run, $want_v, $src) = ($b{$k}, $a{$k}, 'record');
+            # a maximum that is absent is the figure the guest starts with: compared as that, so a definition that says it equal to the figure is no drift
+            if ($k eq '--memory-max' || $k eq '--vcpus-max') { my $base = $k eq '--memory-max' ? '--memory' : '--vcpus'; ($run, $want_v) = ($run // $b{$base}, $want_v // $a{$base}) }
             if ($live && $k eq '--memory' && defined $v->{node_memory_mib}) { ($run, $src) = ($v->{node_memory_mib}, 'node') }
             if ($live && $k eq '--vcpus' && defined $v->{node_vcpus}) { ($run, $src) = ($v->{node_vcpus}, 'node') }
+            if ($live && $k eq '--memory-max' && defined $v->{node_memory_max_mib}) { ($run, $src) = ($v->{node_memory_max_mib}, 'node') }
             next if ($want_v // "\0none") eq ($run // "\0none");
             push @drift, { field => $k =~ s/\A--//r, running => $run // 'default', defined => $want_v // 'default', source => $src };
         }

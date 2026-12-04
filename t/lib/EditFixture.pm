@@ -15,7 +15,7 @@ package EditSim {
         my ($s, %c) = @_;
         my ($mac, $script, @a) = ($c{mac}, $c{script}, @{ $c{args} });
         my $ok = sub { return { rc => 0, stdout => $_[0] // "ok $script\n", stderr => '' } };
-        if ($script =~ /\A(?:vm-define|vm-status|vm-nic-set|vm-disk-add|vm-undefine|net-bridge-ensure|vm-start|vm-stop)\z/) {
+        if ($script =~ /\A(?:vm-define|vm-status|vm-nic-set|vm-disk-add|vm-resources-set|vm-undefine|net-bridge-ensure|vm-start|vm-stop)\z/) {
             push @{ $s->{calls} }, {%c};
             $s->{hook}->($s, %c) if $s->{hook};
             if (!($script eq 'vm-nic-set' && ($a[0] // '') eq '--probe') && defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
@@ -28,8 +28,9 @@ package EditSim {
                     elsif ($a[$i] eq '--mac') { $cards[-1]{mac} = $a[ ++$i ] }
                 }
                 $s->{domain}{$key} = 'shut off';
-                my %arg = map { $a[$_] => $a[ $_ + 1 ] } grep { $a[$_] =~ /\A--(?:memory|vcpus)\z/ } 1 .. $#a - 1;
-                $s->{info}{$key} = { mem => $arg{'--memory'}, vcpus => $arg{'--vcpus'} };    # what virsh dominfo says of the domain
+                my %arg = map { $a[$_] => $a[ $_ + 1 ] } grep { $a[$_] =~ /\A--(?:memory|vcpus)(?:-max)?\z/ } 1 .. $#a - 1;
+                # what virsh dominfo says of the domain: the maximum, the figure it has now (the balloon), the CPUs
+                $s->{info}{$key} = { mem => $arg{'--memory'}, mem_max => $arg{'--memory-max'} // $arg{'--memory'}, vcpus => $arg{'--vcpus'}, vcpus_max => $arg{'--vcpus-max'} // $arg{'--vcpus'} };
                 $s->{cards}{$key} = \@cards;
                 $s->{disks}{$key} = [ map { $a[ $_ + 1 ] } grep { $a[$_] eq '--disk' } 0 .. $#a - 1 ];
                 return $ok->("VM $a[0] defined\n");
@@ -42,9 +43,35 @@ package EditSim {
                 return { rc => 4, stdout => '', stderr => "[vm-status] $a[0] is not defined\n" } unless defined $st;
                 my $i = 0;
                 my $inf = $s->{info}{$key};
-                return $ok->((defined $inf && defined $inf->{mem} ? 'Max memory:     ' . ($inf->{mem} * 1024) . " KiB\nCPU(s):         $inf->{vcpus}\n" : '') . (join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
+                return $ok->((defined $inf && defined $inf->{mem} ? 'Max memory:     ' . ($inf->{mem_max} * 1024) . ' KiB' . "\nUsed memory:    " . ($inf->{mem} * 1024) . " KiB\nCPU(s):         $inf->{vcpus}\n" : '') . (join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
+            }
+            if ($script eq 'vm-resources-set') {
+                return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" } if $s->{no_res_script};
+                my $probe = $a[0] eq '--probe';
+                my ($vm, $what, $val) = $probe ? ($a[1]) : @a;
+                $key = "$mac $vm";
+                my ($st, $inf) = ($s->{domain}{$key}, $s->{info}{$key});
+                return { rc => 4, stdout => '', stderr => "not defined\n" } unless defined $st;
+                return $ok->("VM-RES-PROBE $vm $st memory-max=$inf->{mem_max} memory-now=$inf->{mem} vcpus-max=$inf->{vcpus_max} vcpus-now=$inf->{vcpus} floor=256\n") if $probe;
+                return { rc => 3, stdout => '', stderr => "refused: $vm is $st\n" } unless $st eq 'running';
+                if ($what eq 'memory') {
+                    return { rc => 3, stdout => '', stderr => "refused: $val MiB is above the maximum the guest was defined with ($inf->{mem_max} MiB)\n" } if $val > $inf->{mem_max};
+                    return { rc => 1, stdout => '', stderr => "VM-RES-FAILED $vm memory the balloon is at $inf->{mem} MiB after 20 s, asked $val MiB\n" } if $s->{res_stuck} && $val > $inf->{mem};
+                    my ($was, $how) = ($inf->{mem}, $val == $inf->{mem} ? 'unchanged' : $val > $inf->{mem} ? 'raised' : 'lowered');
+                    if ($val < $inf->{mem} && defined $s->{res_gives_back}) { $inf->{mem} = $s->{res_gives_back}; $how = 'requested' }
+                    else { $inf->{mem} = $val }
+                    $s->{res_calls}++;
+                    return { rc => 0, stdout => "VM-RES $vm memory $how asked=$val actual=$inf->{mem}\n", stderr => '' };
+                }
+                return { rc => 3, stdout => '', stderr => "refused: $val CPUs is above the maximum the guest was defined with ($inf->{vcpus_max})\n" } if $val > $inf->{vcpus_max};
+                return { rc => 3, stdout => '', stderr => "refused: taking CPUs away from a running guest is not done live\n" } if $val < $inf->{vcpus};
+                return { rc => 1, stdout => '', stderr => "VM-RES-FAILED $vm vcpus the hypervisor reports $inf->{vcpus} CPUs after 10 s, asked $val\n" } if $s->{res_cpu_stuck};
+                my $how = $val == $inf->{vcpus} ? 'unchanged' : 'raised';
+                $inf->{vcpus} = $val;
+                return { rc => 0, stdout => "VM-RES $vm vcpus $how asked=$val actual=$val\n", stderr => "[vm-resources-set] VM-RES-NOTE $vm vcpus the hypervisor has $val CPUs; the guest must bring the added ones online (/sys/devices/system/cpu/cpuN/online)\n" };
             }
             if ($script eq 'vm-disk-add' && $s->{no_disk_script}) {
+
                 return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" };
             }
             if ($script eq 'vm-disk-add' && $a[0] eq '--probe') {
