@@ -473,7 +473,7 @@ it (`vms[0].priority is not available to a tenant`).
 | `project` | a label of `A-Z a-z 0-9 . _ -`, up to 64; the tenant's name when absent | other text |
 | `access` | `ssh_keys`, `console`: act only inside the tenant's own machine (the guest's seed) | any other field |
 | `flavour`, `egress` | declarations the operator acts on: `lab/egress-allow` grants only hosts the owner approved for the flavour | - |
-| VM | `name`, `memory_mib`, `vcpus`, `image`, `disks`, `nets`, `hardware`, `seed`, `cpu_max_pct`, `boot` ("disk" only) | `priority`, `provides_network` (start order and autostart), `compute_host` (HPS chooses it), `boot_server`, `boot_nic` and `boot: network` (a netboot VM is a cluster node), `cpu_weight` and `io_weight` (shares against other tenants), `mem_hard_limit_mib` (memory beyond the counted figure), and any other field |
+| VM | `name`, `memory_mib`, `vcpus`, `image`, `disks`, `nets`, `hardware`, `seed`, `cpu_max_pct`, `boot` ("disk" only), `provides_network` (`true` or `false` only: a router the tenant declares; stored at once, nothing on a running guest changes, and `define --replace` takes it; at the top level of the definition it is refused, the field is per machine) | `priority` (start order), `compute_host` (HPS chooses it), `boot_server`, `boot_nic` and `boot: network` (a netboot VM is a cluster node), `cpu_weight` and `io_weight` (shares against other tenants), `mem_hard_limit_mib` (memory beyond the counted figure), and any other field |
 | `image` | a name the boot server holds (`hps-workload images`) | any other, by the existing check |
 | `hardware` | `disk_bus`, `smbios`: what the guest sees | any other field |
 | `seed` | the cloud-init documents: the guest's own text | - |

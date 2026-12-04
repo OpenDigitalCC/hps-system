@@ -8,14 +8,14 @@ package HPS::Workload::Tenant;
 # The allow list, by level (everything else is refused):
 #   workload   name project access vms flavour egress tenant apart_from needs
 #   access     ssh_keys console
-#   vm         name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot ("disk" only)
+#   vm         name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot ("disk" only) provides_network (true or false only)
 #   disk       name size                               (no legs: HPS places the disk)
 #              name memory                             (a disk held in the memory of the compute host: no legs, nothing is placed)
 #              name size keep                          (keep: true, a disk that outlives its machine; HPS::Workload refuses it on the first disk and on a memory disk)
 #   nets       a network name, or {net, model}         (no pvid, no tagged)
 #   hardware   disk_bus smbios
 # Refused, on the same reasoning: class and dns at the workload level; priority, compute_host,
-# provides_network, boot_server, boot_nic, cpu_weight, io_weight and mem_hard_limit_mib at the
+# boot_server, boot_nic, cpu_weight, io_weight and mem_hard_limit_mib at the
 # VM level; legs, mbps_max, iops_max and mbps_max_derived on a disk.
 # apart_from is a list of the tenant's own workload names (HPS::Placement): no VM of this workload goes on a host
 # that carries a VM of one of them. The host of each VM is HPS's choice among the allocation's hosts, never the tenant's.
@@ -37,7 +37,7 @@ use HPS::Placement ();
 use HPS::Labels ();
 
 my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant apart_from needs);
-my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot);
+my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot provides_network);
 my %DSK  = map { $_ => 1 } qw(name size memory keep);
 my %NICK = map { $_ => 1 } qw(net model);
 my %ACC  = map { $_ => 1 } qw(ssh_keys console);
@@ -113,6 +113,9 @@ sub prepare ($wl, $tenant, $name, $text, %o) {
         $i++;
         _refuse("$w must be an object") unless ref $vm eq 'HASH';
         _only($w, $vm, \%VMK);
+        if (exists $vm->{provides_network}) {
+            _refuse("$w.provides_network must be true or false") unless JSON::PP::is_bool($vm->{provides_network});
+        }
         if (exists $vm->{boot}) {
             _refuse("$w.boot must be \"disk\"") unless defined $vm->{boot} && !ref $vm->{boot} && $vm->{boot} eq 'disk';
         }
