@@ -665,6 +665,12 @@ sub _assemble ($c, $mac, $label, $defx, $what) {
             my $r = _do($c, $mac, $label, $x->{script}, $x->{args}, "the VXLAN link of $what");
             _fail('failed', "$x->{script} exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0;
         }
+        # The mirrors first: vm-define refuses a --disk whose device (/dev/md/<mirror>) is not there, and it is there once the mirror is assembled
+        # (the way forward and the way back, start and resume, all assemble before they define).
+        for my $d (grep { $_->{mirrored} } @{ $in->{disks} }) {
+            my $r = _do($c, $mac, $label, 'mirror-assemble', [ $d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} } ], "the mirror of $vm->{name}/$d->{name} is assembled on $what");
+            _fail($r->{rc} == 3 ? 'refused' : 'failed', "mirror-assemble $d->{mirror} on $label exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0;
+        }
         my $macs = [ @{ $c->{rvm}{ $vm->{name} }{macs} } ];
         my $missing = 1;
         unless ($c->{dry}) {
@@ -675,10 +681,6 @@ sub _assemble ($c, $mac, $label, $defx, $what) {
             my $args = HPS::Workload::_args_as_running($wl->_define_args($wl->layout, $v, $in, $macs), $c->{rvm}{ $vm->{name} }{define});
             my $r = _do($c, $mac, $label, 'vm-define', $args, "the guest is defined on $what with the MACs it had");
             _fail($r->{rc} == 3 ? 'refused' : 'failed', "vm-define $vm->{name} on $label exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0;
-        }
-        for my $d (grep { $_->{mirrored} } @{ $in->{disks} }) {
-            my $r = _do($c, $mac, $label, 'mirror-assemble', [ $d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} } ], "the mirror of $vm->{name}/$d->{name} is assembled on $what");
-            _fail($r->{rc} == 3 ? 'refused' : 'failed', "mirror-assemble $d->{mirror} on $label exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0;
         }
     }
     return;

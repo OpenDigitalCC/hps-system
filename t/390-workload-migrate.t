@@ -33,7 +33,7 @@ my ($SRC, $DST);
     is(scalar(mutating($sim)), 0, 'it changed nothing on any node');
     is(state($f, $wl, 'web'), $before, 'nor in the registry');
     my @s = map { $_->{script} } @{ $r->{plan} };
-    my @want = qw(net-bridge-ensure storage-zvol-create iscsi-export vm-state-save mirror-stop vm-status mirror-status iscsi-export iscsi-revoke iscsi-export iscsi-revoke iscsi-export iscsi-revoke vm-define mirror-assemble vm-state-restore vm-undefine iscsi-unexport storage-zvol-destroy);
+    my @want = qw(net-bridge-ensure storage-zvol-create iscsi-export vm-state-save mirror-stop vm-status mirror-status iscsi-export iscsi-revoke iscsi-export iscsi-revoke iscsi-export iscsi-revoke mirror-assemble vm-define vm-state-restore vm-undefine iscsi-unexport storage-zvol-destroy);
     is_deeply(\@s, [ map { /^storage-/ ? $_ : $_ } @want ], 'the steps, in order') or diag "@s";
     my ($save) = grep { $_->{script} eq 'vm-state-save' } @{ $r->{plan} };
     my ($stop) = grep { $_->{script} eq 'mirror-stop' } @{ $r->{plan} };

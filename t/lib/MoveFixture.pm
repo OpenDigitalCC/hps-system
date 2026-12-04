@@ -33,7 +33,14 @@ package MoveSim {
         return { rc => 1, stdout => '', stderr => "the dispatcher reply was not a run result (hps-run exit 1)\n" } if $s->{down}{$mac};
         if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
         my $ok = sub { return { rc => 0, stdout => $_[0] // "ok $script\n", stderr => '' } };
-        if ($script eq 'vm-define') { $s->{domain}{"$mac $a[0]"} = 'shut off'; return $ok->("VM $a[0] defined mac=52:54:00:aa:bb:01\n") }
+        if ($script eq 'vm-define') {
+            # the real vm-define refuses a --disk whose device is not there (the lab, 4 December 2026): a mirror's device /dev/md/<name> exists on a host only
+            # while the mirror is assembled there
+            for my $i (0 .. $#a - 1) {
+                next unless $a[$i] eq '--disk' && $a[$i + 1] =~ m{\A/dev/md/(.+)\z};
+                return { rc => 3, stdout => '', stderr => "[vm-define] refused: --disk '$a[$i + 1]' does not exist\n" } unless exists $s->{mirror}{"$mac $1"};
+            }
+            $s->{domain}{"$mac $a[0]"} = 'shut off'; return $ok->("VM $a[0] defined mac=52:54:00:aa:bb:01\n") }
         if ($script eq 'vm-undefine') { delete $s->{domain}{"$mac $a[0]"}; return $ok->("VM $a[0] undefined\n") }
         if ($script eq 'vm-start') { $s->{domain}{"$mac $a[0]"} = 'running'; return $ok->() }
         if ($script eq 'vm-stop') { $s->{domain}{"$mac $a[0]"} = 'shut off' if exists $s->{domain}{"$mac $a[0]"}; return $ok->() }
