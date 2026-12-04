@@ -98,6 +98,47 @@ _nix_opts() {
     --option trusted-public-keys "$NIX_CACHE_KEY" --option connect-timeout 5
 }
 
+# _pkg_key <store path>: what a package is called, whatever its version or hash: the name with the hash, the version and the
+# output ("-bin", "-dev", "-lib", "-man", "-doc", "-info", "-out") taken off, and the output put back after a colon so that the
+# outputs of one package are distinct: /nix/store/<hash>-jq-1.8.2-bin -> jq:bin, -qemu-host-cpu-only-headless-10.2.4 ->
+# qemu-host-cpu-only-headless, -libvirt-12.0.0 -> libvirt.
+_pkg_key() {
+  local n="${1#/nix/store/}" out=""
+  n="${n:33}"
+  if [[ "$n" =~ ^(.+)-(bin|dev|lib|man|doc|info|out|static|debug)$ ]]; then n="${BASH_REMATCH[1]}"; out=":${BASH_REMATCH[2]}"; fi
+  while [[ "$n" =~ ^(.+)-[0-9][A-Za-z0-9._+]*$ ]]; do n="${BASH_REMATCH[1]}"; done    # "-2.40-66" is one version
+  printf '%s%s\n' "$n" "$out"
+}
+
+# _pkg_held: the store paths of the profile, one per line (nothing when it has none yet).
+_pkg_held() {
+  [[ -e "$NIX_PROFILE/manifest.json" ]] || return 0
+  grep -oE '/nix/store/[0-9a-z]{32}-[A-Za-z0-9._+-]+' "$NIX_PROFILE/manifest.json" 2> /dev/null | LC_ALL=C sort -u || true
+}
+
+# _nix_why <file>: the reason nix gave for a failure, from its own "error:" lines: no option value, no key, one line.
+_nix_why() {
+  local why
+  why="$(grep -E '^error:' "$1" 2> /dev/null | sed -E 's/^error:[[:space:]]*//; s/--option[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+//g; s/(trusted-public-keys|substituters)[^[:space:]]*//g; s/[A-Za-z0-9._-]+-[0-9]:[A-Za-z0-9+\/=]{20,}//g' | tr -s ' \n' ' ;' | head -c 400 | sed -E 's/[; ]+$//')" || true
+  printf '%s\n' "${why:-nix profile install exited with an error and gave no error line}"
+}
+
+# _pkg_install <nix args...>: run nix profile install; on failure leave the reason in PKG_FAIL_REASON (init prints it as the
+# marked last line HPS-INIT-FAILED packages <reason>) and show nix's own text.
+_pkg_install() {
+  local err
+  err="$(mktemp "${TMPDIR:-/tmp}/hps-nix-err.XXXXXX")"
+  if run nix --extra-experimental-features nix-command profile install --profile "$NIX_PROFILE" "$@" 2> "$err"; then
+    rm -f "$err"
+    return 0
+  fi
+  grep -vE 'trusted-public-keys|substituters' "$err" >&2 || true
+  # shellcheck disable=SC2034  # read by init, which sources this file
+  PKG_FAIL_REASON="$(_nix_why "$err")"
+  rm -f "$err"
+  return 1
+}
+
 # pkg_add <store path>...: make the packages available in the profile. The paths
 # come from the IPS (cmd=node_packages); the closure is substituted from the IPS
 # repository, the plain HTTP Nix binary cache hps-starter filled, and nothing
@@ -105,28 +146,45 @@ _nix_opts() {
 # installed with their signatures checked; a local package (no signature) in a
 # second call without the check, after the signed ones, so that what it shares
 # with them is already there.
+#
+# A running node never has a package replaced: a package whose NAME (_pkg_key) is in the profile at another path is kept, one line
+# says so, and the new path is taken at the next boot (a node that boots installs the whole list into an empty profile). Only a name
+# the profile lacks is installed. Replacing libvirt or qemu under running guests, or putting a second copy of a package beside the old
+# one (a file conflict in the profile), is what a refresh must never do. PKG_KEPT is the number kept.
 pkg_add() {
   local -a signed=() unsigned=() opts=()
-  local p
+  local p h k
+  local -A held_path=()
+  PKG_KEPT=0
+  PKG_KEPT_NAMES=""
   mapfile -t opts < <(_nix_opts)
+  while read -r h; do
+    [[ -z "$h" ]] || held_path["$(_pkg_key "$h")"]="$h"
+  done < <(_pkg_held)
   for p in "$@"; do
     [[ "$p" =~ ^/nix/store/[0-9a-z]{32}-[A-Za-z0-9._+-]+$ ]] || { log "pkg_add: '$p' is not a store path"; return 1; }
-    # already in the profile: nothing to install (a second run, a refresh)
-    if [[ -e "$NIX_PROFILE/manifest.json" ]] && grep -qF -- "$p" "$NIX_PROFILE/manifest.json" 2> /dev/null; then
+    k="$(_pkg_key "$p")"
+    if [[ -n "${held_path[$k]:-}" ]]; then
+      # already in the profile: nothing to install (a second run, a refresh); at another path: kept as it is
+      if [[ "${held_path[$k]}" != "$p" ]]; then
+        log "kept ${k%%:*}: ${held_path[$k]}, the repository now has $p; taken at the next boot"
+        PKG_KEPT=$((PKG_KEPT + 1))
+        PKG_KEPT_NAMES="${PKG_KEPT_NAMES:+$PKG_KEPT_NAMES }${k%%:*}"
+      fi
       continue
     fi
     if _unsigned "$p"; then unsigned+=("$p"); else signed+=("$p"); fi
   done
   if ((${#signed[@]} + ${#unsigned[@]} == 0)); then
-    log "pkg_add: every package is installed already"
+    if ((PKG_KEPT > 0)); then log "pkg_add: every package is installed already ($PKG_KEPT kept at the release the node booted on)"; else log "pkg_add: every package is installed already"; fi
     return 0
   fi
   if ((${#signed[@]} > 0)); then
-    run nix --extra-experimental-features nix-command profile install --profile "$NIX_PROFILE" "${opts[@]}" "${signed[@]}" || return 1
+    _pkg_install "${opts[@]}" "${signed[@]}" || return 1
   fi
   if ((${#unsigned[@]} > 0)); then
     log "pkg_add: local (unsigned) packages: ${unsigned[*]}"
-    run nix --extra-experimental-features nix-command profile install --profile "$NIX_PROFILE" "${opts[@]}" --option require-sigs false "${unsigned[@]}" || return 1
+    _pkg_install "${opts[@]}" --option require-sigs false "${unsigned[@]}" || return 1
   fi
 }
 

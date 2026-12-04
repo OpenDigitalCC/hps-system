@@ -391,8 +391,12 @@ sub names_free ($wl, $name, $vm_names) {
     return;
 }
 
+# allowed_fields(): the allow lists, by level (for the test that show-definition prints every field a tenant may set).
+sub allowed_fields { return (top => [ sort keys %TOP ], vm => [ sort keys %VMK ], disk => [ sort keys %DSK ], nic => [ sort keys %NICK ], access => [ sort keys %ACC ], hardware => [qw(disk_bus smbios)]) }
+
 # view(\%raw): the stored definition as a tenant may see and send it back: the fields of the
-# allow list only (no disk legs, no host, no limit HPS derived, nothing an operator set that a
+# allow list only: every field a tenant may set is shown, so that the output given back to define --replace changes nothing
+# (t/495-tenant-roundtrip.t; no disk legs, no host, no limit HPS derived, nothing an operator set that a
 # tenant may not set).
 sub view ($raw) {
     my %o;
@@ -407,7 +411,7 @@ sub view ($raw) {
     my @vms;
     for my $vm (ref $raw->{vms} eq 'ARRAY' ? @{ $raw->{vms} } : ()) {
         next unless ref $vm eq 'HASH';
-        my %v = map { exists $vm->{$_} ? ($_ => $vm->{$_}) : () } qw(name memory_mib vcpus image seed cpu_max_pct);
+        my %v = map { exists $vm->{$_} ? ($_ => $vm->{$_}) : () } qw(name memory_mib vcpus image seed cpu_max_pct provides_network);
         $v{boot} = 'disk' if ($vm->{boot} // 'disk') eq 'disk' && exists $vm->{boot};
         my @disks;
         for my $d (ref $vm->{disks} eq 'ARRAY' ? @{ $vm->{disks} } : ()) {

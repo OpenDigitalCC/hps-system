@@ -192,6 +192,14 @@ sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} }
         unlike($out, qr/\Q$hex\E/, 'CLI --json: the digits are not in the output');
     }
     {
+        # the lab, 4 December 2026: the node's last line was the "adding the packages failed" of init; its own marked line says why
+        local $ENV{FAKE_NODE_EXIT} = 1;
+        local $ENV{FAKE_NODE_STDERR} = "[hps-init] pkg_add: x\nerror: file conflict at /nix/store/xx-qemu/bin/qemu-img\n[hps-init] error: adding the packages failed\nHPS-INIT-FAILED packages file conflict at /nix/store/xx-qemu/bin/qemu-img\n";
+        ($rc, $out) = $cli->('bundle-refresh', 'sch-001');
+        like($out, qr/BUNDLE-REFRESH failed sch-001: the node call exited 1: packages file conflict at \/nix\/store\/xx-qemu\/bin\/qemu-img\n\z/, 'CLI: the reason is the marked line of init, not "adding the packages failed"');
+        unlike($out, qr/BUNDLE-REFRESH failed.*adding the packages/, 'and not the line init ends with');
+    }
+    {
         local $ENV{FAKE_NODE_EXIT} = 1;
         ($rc, $out) = $cli->('bundle-refresh', 'sch-001');
         is($rc, 1, 'CLI: the node call failing is exit 1');

@@ -36,6 +36,7 @@ use HPS::Issues ();
 use HPS::ClusterConfig ();
 use HPS::Log ();
 use HPS::Event ();
+use HPS::NodeAnswer ();
 use HPS::Vxlan ();
 use HPS::Workload::List ();
 
@@ -689,7 +690,8 @@ sub bundle_refresh ($self, %a) {
     my $reason = '';
     if ($absent) { $reason = 'the node bundle has no bundle-refresh action' }
     elsif ($rc) {
-        my ($last) = reverse grep { length } split /\n/, $err;
+        # the script's own marked line (HPS-INIT-FAILED packages <reason>) when it has one, else the last line
+        my $last = length $err ? HPS::NodeAnswer::reason($err) : undef;
         $reason = defined $last ? "the node call exited $rc: $last" : "the node call exited $rc";
     }
     my $s = HPS::Event::subject_token($host);

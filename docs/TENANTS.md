@@ -590,7 +590,7 @@ tenant verb for that) or with other legs, the image, `boot`, a machine added or 
 each machine onto it, remove the old. The count against the allocation follows the stored definitions, and an edit is checked against it with the replaced definition counted out.
 
 `show-definition` prints the stored definition through the same allow list, without legs,
-limits, host or any field the tenant may not set, so what it prints can be sent back. It shows `apart_from` and `needs`.
+limits, host or any field the tenant may not set, so what it prints can be sent back: it prints every stored field a tenant may set (`provides_network` of a VM included), so that its output given back to `define --replace` changes nothing (`t/495-tenant-roundtrip.t` defines every allowed field and sends the view back). It shows `apart_from` and `needs`.
 
 `destroy` removes the tenant's own workload and its disks through `hps-workload destroy`.
 It keeps the definition, which still counts against the allocation, unless `--forget`; for a

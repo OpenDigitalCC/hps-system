@@ -14,7 +14,7 @@ capabilities and removals are called out explicitly.
 
 ## 2026-12-04
 
-Eight faults found by a proof on the lab; each has a test that fails without its fix.
+Eight faults found by a proof on the lab; each has a test that fails without its fix. Two more found by the re-proof follow them.
 
 - **Fixed** a node without a script (the dispatcher's `script not permitted: not in scripts.conf`) is read the same way by `migrate`, `grow-disk`, the live edit and the carry-in, and each now names `hps-node bundle-refresh`.
 - **Fixed** `grow-disk` of a mirrored disk recorded a size the array lacked: `mirror-grow` decided from the member's recorded size, which does not follow a device that grew, and answered `grown=no`. It now tells md the members grew, reads the array size back, and fails (`MIRROR-GROW-FAILED`) when the array is not at the size; HPS records a size only after the array (and the guest's disk) report it.
@@ -23,6 +23,8 @@ Eight faults found by a proof on the lab; each has a test that fails without its
 - **Fixed** `vm-nic-set move` on a running guest reports a move only when the guest's card is on the bridge; `define --replace` requires that and otherwise leaves `nets_pending` set.
 - **Added** `vms[N].provides_network` (true or false only) in a tenant's `define` and `define --replace`.
 - **Changed** `drain` migrates only with `--migrate`; `--no-migrate` is still accepted and is what a drain does without the flag.
+- **Fixed** `hps-node bundle-refresh` failed on every running compute node after the repository moved to a new release: the refresh handed `nix profile install` the new libvirt, qemu and the rest beside the old ones. A refresh now keeps a package the node already holds by name (one log line each, taken at the next boot) and installs only the names it lacks (the new `e2fsprogs`); a failed install ends with `HPS-INIT-FAILED packages <reason>`, which `bundle-refresh` shows.
+- **Fixed** `hps-tenant show-definition` left out `provides_network`, so an edit that started from it unset the router flag. It shows every field a tenant may set, and a test sends a definition with every allowed field back and checks that nothing changes.
 
 ## A running workload migrates to another host with a pause (2026-12-03)
 

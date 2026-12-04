@@ -318,7 +318,18 @@ After a refresh, with **no reboot**:
   `bundle` link);
 - the allowlist is rewritten if it changed (the agent reloads it by itself);
 - a package the node's role gained on the IPS is installed (`nix profile
-  install` of the new path only; what the node has is left alone);
+  install` of a name the profile does not hold; what the node has is left alone). A package the
+  profile holds under the same name at another path (the repository moved to a new release after
+  the node booted) is **kept**, never replaced: libvirt and qemu are not swapped under running
+  guests, and a second copy beside the old one would be a file conflict in the profile. The refresh
+  logs one line for each, `kept <name>: <installed path>, the repository now has <new path>; taken at
+  the next boot`, and a summary line, `<n> package(s) kept at the release this node booted on
+  (<names>)`: such a node runs packages older than the repository until it boots again. A name is
+  read from the store path (the hash, the version and an output such as `-bin` taken off; `jq-1.8.2-bin`
+  is `jq:bin`); the node has no `jq` for the manifest, so the paths are read from the profile's
+  `manifest.json`. A first install on an empty profile installs every package. When `nix profile
+  install` fails, init ends with `HPS-INIT-FAILED packages <nix's own error lines>` (no option value, no
+  key text), and `hps-node bundle-refresh` shows that as the reason;
 - a node that is paired is not paired again;
 - **a new agent version** is taken: the IPS lists the agent by store path, so a
   new version is a new path. The refresh fetches it beside the old one,

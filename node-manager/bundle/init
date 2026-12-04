@@ -98,6 +98,9 @@ die() {
   INIT_LAST_ERR="$*"
   log "error: $*"
   ips_log "error: $*"
+  # the last line, marked, for whoever reads the end of the output (hps-node bundle-refresh shows it as the reason); a boot
+  # prints it from the exit trap, after the report
+  [[ -z "${INIT_FAIL_MARK:-}" || "$MODE" == boot ]] || printf 'HPS-INIT-FAILED %s\n' "$INIT_FAIL_MARK" >&2
   exit 1
 }
 
@@ -322,6 +325,7 @@ init_report() {
   else
     log "warning: init result not reported: $code"
   fi
+  [[ -z "${INIT_FAIL_MARK:-}" ]] || printf 'HPS-INIT-FAILED %s\n' "$INIT_FAIL_MARK" >&2
   return 0
 }
 trap init_report EXIT
@@ -422,7 +426,8 @@ step_packages() {
   [[ -z "$NAGIOS_CHECK_PKG" ]] || NAGIOS_CHECK="$(pkg_nagios_check "$NAGIOS_CHECK_PKG")"
   [[ -z "$NAGIOS_PLUGINS_PKG" ]] || NAGIOS_PLUGINS="$(pkg_nagios_plugins "$NAGIOS_PLUGINS_PKG")"
   if ((${#rest[@]} > 0)); then
-    pkg_add "${rest[@]}" || die "adding the packages failed"
+    pkg_add "${rest[@]}" || { INIT_FAIL_MARK="packages ${PKG_FAIL_REASON:-the package step failed}"; die "adding the packages failed"; }
+    [[ "${PKG_KEPT:-0}" -eq 0 ]] || log "$PKG_KEPT package(s) kept at the release this node booted on (${PKG_KEPT_NAMES}); the new release is taken at the next boot"
   fi
   adapter_init "$IPS" "$OS_VERSION"
 }

@@ -112,6 +112,7 @@ EOS
   cat > "$b/nix" <<'EOF'
 #!/bin/bash
 echo "nix $*" >> "$CALLS"
+[[ -n "${FAIL_NIX_MSG:-}" ]] && { printf '%b\n' "$FAIL_NIX_MSG" >&2; exit 1; }
 [[ -n "${FAIL_NIX:-}" ]] && exit 1
 # record the installed paths in the profile's manifest, as nix profile does
 for a in "$@"; do [[ "$a" == /nix/store/* ]] && echo "$a" >> "$HPS_NIX_PROFILE/manifest.json"; done
@@ -540,7 +541,7 @@ extract_bundle() {
 # firewall port a service needs, fw_open)
 @test "adapter: the per-OS things are all it defines (plus its variables, and the few small questions init and role ask it); Alpine has its own (test_p3_268)" {
   grep -qE '^(pkg_add|svc_start|svc_reload|adapter_init)\(\)' "$ROOT/node-manager/bundle/adapter/nixos.sh"
-  [ "$(grep -oE '^[a-z_]+\(\) \{' "$ROOT/node-manager/bundle/adapter/nixos.sh" | tr -d '(){ ' | LC_ALL=C sort | tr '\n' ' ')" = "_bb_addr _bb_nic_of_mac _bb_rollback _bb_wait_addr _nix_opts _no_addrs _no_aside_one _no_boot_addr _no_default_devs _no_defaults _no_enslaved _no_have _no_held _no_nics _no_nm_conf _no_note _no_report _no_resolver _unsigned aa_libvirt_check aa_libvirtd_path aa_parser_path aa_profile_dir aa_roots aa_sed_args acpi_button adapter_init boot_bridge_up fw_open host_cgroups hostname_apply iscsi_links iscsid_conf_source libvirt_prepare log_forward md_dev_dir md_monitor net_keep_lease net_others_off os_compat pkg_add pkg_agent_dir pkg_kind pkg_nagios_check pkg_nagios_plugins pkg_realise pkg_stamp refresh_watch sshd_prepare sudo_grant svc_before_guests svc_ensure svc_env svc_mask svc_reload svc_restart_later svc_start time_sync user_unlock zfs_hostid_set zvol_links " ]
+  [ "$(grep -oE '^[a-z_]+\(\) \{' "$ROOT/node-manager/bundle/adapter/nixos.sh" | tr -d '(){ ' | LC_ALL=C sort | tr '\n' ' ')" = "_bb_addr _bb_nic_of_mac _bb_rollback _bb_wait_addr _nix_opts _nix_why _no_addrs _no_aside_one _no_boot_addr _no_default_devs _no_defaults _no_enslaved _no_have _no_held _no_nics _no_nm_conf _no_note _no_report _no_resolver _pkg_held _pkg_install _pkg_key _unsigned aa_libvirt_check aa_libvirtd_path aa_parser_path aa_profile_dir aa_roots aa_sed_args acpi_button adapter_init boot_bridge_up fw_open host_cgroups hostname_apply iscsi_links iscsid_conf_source libvirt_prepare log_forward md_dev_dir md_monitor net_keep_lease net_others_off os_compat pkg_add pkg_agent_dir pkg_kind pkg_nagios_check pkg_nagios_plugins pkg_realise pkg_stamp refresh_watch sshd_prepare sudo_grant svc_before_guests svc_ensure svc_env svc_mask svc_reload svc_restart_later svc_start time_sync user_unlock zfs_hostid_set zvol_links " ]
   [ -e "$ROOT/node-manager/bundle/adapter/alpine.sh" ]
 }
 
@@ -651,4 +652,101 @@ extract_bundle() {
   echo nixos > "$TEST_DIR/khost"
   run bash "$TEST_DIR/bundle/init" boot
   [ ! -e "$HPS_ROOT/etc/hostname" ]
+}
+
+# --- a running node never has a package replaced (the lab, 4 December 2026) ----------------------------------------------
+# The repository moved to a new release; a node that booted on the old one has the old paths in its profile, and handing nix the new
+# libvirt beside the old one is a file conflict. A refresh keeps a package whose name is in the profile and installs only new names.
+
+pkg_adapter() {
+  PATH="$TEST_DIR/bin:$PATH" bash -c "source '$ROOT/node-manager/bundle/adapter/nixos.sh'; log() { echo \"\$*\"; }; run() { \"\$@\"; }; adapter_init 10.9.9.9 26.05; $1"
+}
+H1=/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+H2=/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+H3=/nix/store/cccccccccccccccccccccccccccccccc
+H4=/nix/store/dddddddddddddddddddddddddddddddd
+
+@test "pkg_add: a package is called by its name, whatever its hash, version or output" {
+  run pkg_adapter "for p in $H1-libvirt-12.0.0 $H2-jq-1.8.2-bin $H2-jq-1.8.2 $H1-qemu-host-cpu-only-headless-10.2.4 $H1-glibc-2.40-66 $H3-e2fsprogs-1.47.3-bin $H4-mdadm-4.4; do _pkg_key \$p; done"
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = libvirt ]
+  [ "${lines[1]}" = jq:bin ]
+  [ "${lines[2]}" = jq ]
+  [ "${lines[3]}" = qemu-host-cpu-only-headless ]
+  [ "${lines[4]}" = glibc ]
+  [ "${lines[5]}" = e2fsprogs:bin ]
+  [ "${lines[6]}" = mdadm ]
+}
+
+@test "pkg_add: a fresh node (an empty profile) gets every package, as before" {
+  run pkg_adapter "pkg_add $H1-libvirt-12.0.0 $H2-mdadm-4.4 $H3-e2fsprogs-1.47.3"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"kept "* ]]
+  [ "$(grep -c 'profile install' "$CALLS")" -eq 1 ]
+  grep -qF -- "$H1-libvirt-12.0.0 $H2-mdadm-4.4 $H3-e2fsprogs-1.47.3" "$CALLS"
+}
+
+@test "pkg_add: a node holding the old release keeps its packages (one line each) and installs only the new name" {
+  printf '%s\n%s\n' "$H1-libvirt-11.9.0" "$H2-mdadm-4.3" > "$HPS_NIX_PROFILE/manifest.json"
+  run pkg_adapter "pkg_add $H3-libvirt-12.0.0 $H4-mdadm-4.4 $H4-e2fsprogs-1.47.3"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"kept libvirt: $H1-libvirt-11.9.0, the repository now has $H3-libvirt-12.0.0; taken at the next boot"* ]]
+  [[ "$output" == *"kept mdadm: $H2-mdadm-4.3, the repository now has $H4-mdadm-4.4; taken at the next boot"* ]]
+  [ "$(grep -c '^kept ' <<< "$output")" -eq 2 ]
+  inst="$(grep 'profile install' "$CALLS")"
+  [[ "$inst" == *"$H4-e2fsprogs-1.47.3"* ]]
+  [[ "$inst" != *libvirt* && "$inst" != *mdadm* ]]
+}
+
+@test "pkg_add: every package held at the old release is a no-op for nix (nothing installed), the kept ones counted" {
+  printf '%s\n%s\n' "$H1-libvirt-11.9.0" "$H2-mdadm-4.3" > "$HPS_NIX_PROFILE/manifest.json"
+  run pkg_adapter "pkg_add $H3-libvirt-12.0.0 $H4-mdadm-4.4; echo kept=\$PKG_KEPT names=\$PKG_KEPT_NAMES"
+  [ "$status" -eq 0 ]
+  ! grep -q 'profile install' "$CALLS"
+  [[ "$output" == *"every package is installed already (2 kept"* ]]
+  [[ "$output" == *"kept=2 names=libvirt mdadm"* ]]
+}
+
+@test "pkg_add: the exact path already in the profile is a no-op, as before" {
+  printf '%s\n' "$H2-mdadm-4.4" > "$HPS_NIX_PROFILE/manifest.json"
+  run pkg_adapter "pkg_add $H2-mdadm-4.4"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"every package is installed already"* ]]
+  [[ "$output" != *"kept"* ]]
+  ! grep -q 'profile install' "$CALLS"
+}
+
+@test "init: a refresh of a node on the old release installs only the new package and says what it kept" {
+  extract_bundle
+  printf '%s\n' /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mdadm-4.3 > "$HPS_NIX_PROFILE/manifest.json"
+  printf '%s\n' "$AGENT_V1" /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mdadm-4.4 /nix/store/dddddddddddddddddddddddddddddddd-e2fsprogs-1.47.3 > "$TEST_DIR/serve/packages"
+  run bash "$TEST_DIR/bundle/init" boot
+  grep -q '^nix .*profile install.*e2fsprogs-1.47.3' "$CALLS"
+  ! grep -q '^nix .*profile install.*mdadm' "$CALLS"
+  [[ "$output" == *"kept mdadm:"* ]]
+  [[ "$output" == *"1 package(s) kept at the release this node booted on (mdadm)"* ]]
+}
+
+@test "init: a failed install ends with the marked line HPS-INIT-FAILED packages <nix's reason>, with no key text" {
+  extract_bundle
+  FAIL_NIX_MSG='error: Unable to build profile. There is a conflict for the following files:\n\n        /nix/store/xx-libvirt-12/bin/virsh\nerror: while running --option trusted-public-keys cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= failed' run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 1 ]
+  [[ "${lines[-1]}" == "HPS-INIT-FAILED packages "* ]]
+  [[ "${lines[-1]}" == *"conflict for the following files"* ]]
+  [[ "${lines[-1]}" != *trusted-public-keys* && "${lines[-1]}" != *"cache.nixos.org-1"* && "${lines[-1]}" != *6NCH* ]]
+}
+
+@test "init: a failed install that gave no error line still ends with the marked line" {
+  extract_bundle
+  FAIL_NIX=1 run bash "$TEST_DIR/bundle/init" boot
+  [ "$status" -eq 1 ]
+  [[ "${lines[-1]}" == "HPS-INIT-FAILED packages nix profile install exited with an error and gave no error line" ]]
+}
+
+@test "refresh: a failed install ends with the marked line too (what hps-node bundle-refresh shows)" {
+  extract_bundle
+  FAIL_NIX_MSG='error: file conflict at /nix/store/xx-qemu/bin/qemu-img' run bash "$TEST_DIR/bundle/init" refresh
+  [ "$status" -eq 1 ]
+  [ "${lines[-1]}" = "HPS-INIT-FAILED packages file conflict at /nix/store/xx-qemu/bin/qemu-img" ]
+  [ "$(grep -c '^HPS-INIT-FAILED' <<< "$output")" -eq 1 ]
 }
