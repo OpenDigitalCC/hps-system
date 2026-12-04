@@ -147,6 +147,8 @@ in
       vm-disk-hotplug.options.profile = "node";
       vm-nic-set.source = mkScript "vm-nic-set" (scriptsDir + "/vm-nic-set");
       vm-nic-set.options.profile = "node";
+      vm-disk-add.source = mkScript "vm-disk-add" (scriptsDir + "/vm-disk-add");
+      vm-disk-add.options.profile = "node";
       # Suspend and resume: the guest's RAM to a file on the compute host's pool, and back.
       vm-save.source = mkScript "vm-save" (scriptsDir + "/vm-save");
       vm-save.options.profile = "node";

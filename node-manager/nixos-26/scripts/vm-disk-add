@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+#
+# vm-disk-add - add a disk to a guest that exists: appended after its disks, hot-plugged when the guest runs.
+#
+# ctrl-exec allowlisted node script.
+#
+# Usage: vm-disk-add <vm> <device> --position <N> [--iops <n>] [--mbps <MiB/s>]
+#        vm-disk-add --probe <vm>
+#
+#   <vm>        ^[a-z0-9][a-z0-9-]{0,31}$
+#   <device>    the block device of the new disk (the md mirror of mirror-create, or a zvol), under /dev
+#   --position  the disk's place in the guest, counted from 1: the guest must have exactly N-1 disks now. The new disk is the
+#               one after them: its target is the next letter after theirs (vdb after vda, sdb after sda) on their bus, its
+#               serial is "<vm>-d<N>" (its last 20 characters when longer), as vm-define gives them. A disk that is there is
+#               never moved, renamed or renumbered.
+#   --iops, --mbps   the disk's limits, as vm-define's --disk-iops and --disk-mbps
+#
+# KVM's own tools do the work, on the guest as it is: a running guest gets the disk live and in its persistent definition
+# (virsh attach-device --live --config), a shut-off guest in its definition only (its next start has the disk). The answer of
+# attach-device is not the evidence: the guest's disks are READ BACK, and the disk must be there under its serial; otherwise the
+# last line on stderr is VM-DISK-FAILED <vm> <target> <why> and the exit is 1.
+# Last line: VM-DISK <vm> <target> added|already-added <serial>
+# Exit: 0 ok, 2 usage, 3 refused (the guest does not have exactly N-1 disks, no such device, a state that is not running or shut
+#       off), 4 not defined, 5 not applied and nothing changed (a running guest with no free PCIe slot for it: it needs a
+#       restart or a shut-off guest), 1 a command failed or the read-back did not show the disk.
+#
+#        vm-disk-add --probe <vm>
+#   Changes nothing. Last line: VM-DISK-PROBE <vm> <state> free-slots=<n|unknown> disks=<n> bus=<virtio|scsi|sata>. free-slots counts the
+#   PCIe root ports of the guest's definition that no device sits behind (what a hot-added virtio disk needs; a scsi or sata disk
+#   needs none); "unknown" when the guest has no such ports to count (not a q35 machine). Exit: 0, 4 not defined, 2 usage.
+# Overrides (tests): HPS_VIRSH, HPS_DISK_TMP, HPS_DEV.
+
+set -euo pipefail
+
+: "${HPS_VIRSH:=virsh}"
+: "${HPS_DISK_TMP:=/run/hps/diskadd}"
+: "${HPS_DEV:=/dev}"
+SERIAL_MAX=20
+
+VM="" DEVICE="" POS="" IOPS="" MBPS="" GSTATE="" LIVE=0
+
+log() { printf '[vm-disk-add] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+notapplied() { log "not applied, nothing changed: $*"; exit 5; }
+vs() { printf '+ virsh %s\n' "$*" >&2; "$HPS_VIRSH" -c qemu:///system "$@"; }
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: vm-disk-add <vm> <device> --position <N> [--iops <n>] [--mbps <MiB/s>] | vm-disk-add --probe <vm>
+Exit: 0 ok, 2 usage, 3 refused, 4 not defined, 5 not applied (needs a restart), 1 failed.
+USAGE
+}
+
+parse_args() {
+  [[ $# -ge 4 ]] || { usage; exit 2; }
+  VM=$1 DEVICE=$2
+  shift 2
+  while [[ $# -gt 0 ]]; do
+    [[ $# -ge 2 ]] || { usage; exit 2; }
+    case "$1" in
+      --position) POS=$2 ;;
+      --iops) IOPS=$2 ;;
+      --mbps) MBPS=$2 ;;
+      *) log "unknown argument: $1"; usage; exit 2 ;;
+    esac
+    shift 2
+  done
+  [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { log "bad vm name"; usage; exit 2; }
+  [[ "$DEVICE" =~ ^[A-Za-z0-9/_.:-]+$ && "$DEVICE" != *..* && "$DEVICE" == "$HPS_DEV"/* ]] || { log "bad device"; usage; exit 2; }
+  [[ "$POS" =~ ^[1-9][0-9]?$ ]] || { log "--position is a whole number from 1"; usage; exit 2; }
+  [[ -z "$IOPS" || "$IOPS" =~ ^[1-9][0-9]{0,7}$ ]] || { log "bad --iops"; usage; exit 2; }
+  [[ -z "$MBPS" || "$MBPS" =~ ^[1-9][0-9]{0,5}$ ]] || { log "bad --mbps"; usage; exit 2; }
+}
+
+# targets: the target devices of the guest's disks (not cdroms), one per line, in the order of the definition.
+targets() {
+  vs dumpxml "$VM" --xpath "//devices/disk[@device='disk']/target/@dev" 2> /dev/null | sed -n -E "s/^ *dev=.([a-z]+).*/\1/p" || true
+}
+
+# bus_of: the bus of the guest's first disk.
+bus_of() {
+  vs dumpxml "$VM" --xpath "//devices/disk[@device='disk'][1]/target/@bus" 2> /dev/null | sed -n -E "s/^ *bus=.([a-z]+).*/\1/p" | head -n 1 || true
+}
+
+serial_of() {
+  local s="$VM-d$1"
+  if ((${#s} > SERIAL_MAX)); then s=${s:${#s}-SERIAL_MAX}; fi
+  printf '%s' "$s"
+}
+
+probe() {
+  local vm=$1 st dom free n bus
+  [[ "$vm" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { log "bad vm name"; usage; exit 2; }
+  VM=$vm
+  st=$(vs domstate "$vm" 2> /dev/null) || { log "$vm is not defined"; exit 4; }
+  dom=$("$HPS_VIRSH" -c qemu:///system dumpxml "$vm" 2> /dev/null || true)
+  free=$(awk '
+    function hex(s,   i, n, c) { n = 0; s = tolower(s); for (i = 1; i <= length(s); i++) { c = index("0123456789abcdef", substr(s, i, 1)) - 1; n = n * 16 + c } return n }
+    /<controller type=.pci. / && /model=.pcie-root-port./ { if (match($0, /index=.[0-9]+./)) { v = substr($0, RSTART + 7, RLENGTH - 8); ports[v] = 1; np++ } }
+    /<controller type=.pci. / && /model=.pcie-root-port./ { next }
+    /<address type=.pci./ && match($0, /bus=.0x[0-9a-f]+./) { b = substr($0, RSTART + 5, RLENGTH - 6); sub(/^0x/, "", b); used[hex(b)] = 1 }
+    /machine=.pc-q35/ { q35 = 1 }
+    END { if (!np) { print (q35 ? 0 : "unknown"); exit }
+          f = 0; for (p in ports) if (!(p + 0 in used)) f++; print f }' <<< "$dom" 2> /dev/null || echo unknown)
+  [[ -n "$free" ]] || free=unknown
+  n=$(targets | grep -c . || true)
+  bus=$(bus_of)
+  printf 'VM-DISK-PROBE %s %s free-slots=%s disks=%s bus=%s\n' "$vm" "$st" "$free" "$n" "${bus:-virtio}"
+}
+
+main() {
+  local file letters=abcdefgh serial target prefix bus n have all
+  if [[ "${1:-}" == --probe ]]; then
+    [[ $# -eq 2 ]] || { usage; exit 2; }
+    probe "$2"
+    return 0
+  fi
+  parse_args "$@"
+  GSTATE=$(vs domstate "$VM" 2> /dev/null) || { log "$VM is not defined"; exit 4; }
+  case "$GSTATE" in running) LIVE=1 ;; "shut off") LIVE=0 ;; *) refuse "$VM is $GSTATE: a disk is added to a running or a shut-off guest" ;; esac
+  [[ -e "$DEVICE" && ! -d "$DEVICE" ]] || refuse "the device $DEVICE does not exist on this host"
+  serial=$(serial_of "$POS")
+  all=$(targets)
+  n=$(printf '%s\n' "$all" | grep -c . || true)
+  # a disk that is there under this serial is the disk: nothing is done twice
+  if vs dumpxml "$VM" --xpath "//devices/disk[serial='$serial']" 2> /dev/null | grep -q "<serial>$serial</serial>"; then
+    target=$(vs dumpxml "$VM" --xpath "//devices/disk[serial='$serial']/target/@dev" 2> /dev/null | sed -n -E "s/^ *dev=.([a-z]+).*/\1/p" | head -n 1)
+    log "$VM already has the disk $serial"
+    printf 'VM-DISK %s %s already-added %s\n' "$VM" "$target" "$serial"
+    return 0
+  fi
+  ((n == POS - 1)) || refuse "$VM has $n disk(s), not $((POS - 1)): the new disk goes after exactly the disks the definition lists before it"
+  have=$(printf '%s\n' "$all" | head -n 1)
+  prefix=${have%?}
+  bus=$(bus_of)
+  bus=${bus:-virtio}
+  [[ -n "$prefix" ]] || { prefix=vd; bus=virtio; }
+  target=$prefix${letters:$((POS - 1)):1}
+  mkdir -p "$HPS_DISK_TMP"
+  file="$HPS_DISK_TMP/$VM-$target.xml"
+  {
+    printf "<disk type='block' device='disk'>\n  <driver name='qemu' type='raw' cache='none' io='native'/>\n"
+    printf "  <source dev='%s'/>\n  <target dev='%s' bus='%s'/>\n  <serial>%s</serial>\n" "$DEVICE" "$target" "$bus" "$serial"
+    if [[ -n "$IOPS" || -n "$MBPS" ]]; then
+      printf '  <iotune>\n'
+      [[ -z "$IOPS" ]] || printf '    <total_iops_sec>%s</total_iops_sec>\n' "$IOPS"
+      [[ -z "$MBPS" ]] || printf '    <total_bytes_sec>%s</total_bytes_sec>\n' "$((MBPS * 1048576))"
+      printf '  </iotune>\n'
+    fi
+    printf '</disk>\n'
+  } > "$file"
+  if ((LIVE)); then
+    vs attach-device "$VM" "$file" --live --config >&2 || notapplied "the running guest took no new disk (no free PCIe slot, or the guest refused it); stop it, apply the edit, start it"
+  else
+    vs attach-device "$VM" "$file" --config >&2 || { log "attach failed"; exit 1; }
+  fi
+  rm -f "$file"
+  # the answer of attach-device is not the evidence: the guest's disks are read back, and the disk must be there under its serial
+  if ! vs dumpxml "$VM" --xpath "//devices/disk[serial='$serial']" 2> /dev/null | grep -q "<serial>$serial</serial>"; then
+    log "attach-device answered, but $VM lists no disk with the serial $serial"
+    printf 'VM-DISK-FAILED %s %s the guest lists no disk with the serial %s\n' "$VM" "$target" "$serial" >&2
+    exit 1
+  fi
+  printf 'VM-DISK %s %s added %s\n' "$VM" "$target" "$serial"
+}
+
+main "$@"
