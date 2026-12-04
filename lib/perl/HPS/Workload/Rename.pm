@@ -92,6 +92,14 @@ sub _xform_kept ($kept, $vm, $new) {
     return $k;
 }
 
+# the snapshots (HPS::Workload::Snapshot) follow the workload and the machines' names; the datasets they name keep theirs (workloadstorage_<new> claims the prefix)
+sub _xform_snap ($snap, $vm, $new) {
+    my $k = JSON::PP->new->canonical->decode(JSON::PP->new->canonical->encode($snap));
+    $k->{workload} = $new;
+    $_->{vm} = $vm->{ $_->{vm} } // $_->{vm} for @{ $k->{snapshots} // [] };
+    return $k;
+}
+
 sub _xform_resv ($resv, $vm) { return { map { ($vm->{$_} // $_) => $resv->{$_} } keys %$resv } }
 
 # _plan($wl, $old, $new): where a rename of these two names stands. The arguments are the names of the workload and of the name it is to have;
@@ -128,6 +136,7 @@ sub rename ($wl, $old, $new, %a) {
         # the volume prefix of the new name is removed only when the old name did not have it too (it is the new name's own)
         _del($wl, _key('workload', $old));
         _del($wl, _key('workloadkept', $old));
+        _del($wl, _key('workloadsnap', $old));
         _del($wl, _key('workloadnet', $old));
         _del($wl, _key('workloadstorage', $old));
         unlink $wl->definition_path($old) if -f $wl->definition_path($old);
@@ -171,6 +180,7 @@ sub rename ($wl, $old, $new, %a) {
             (_has($wl, _key('workload', $new)) ? 'a workload record' : ()),
             (-e $wl->definition_path($new) || -l $wl->definition_path($new) ? 'a stored definition' : ()),
             (_has($wl, _key('workloadkept', $new)) ? 'kept disks' : ()),
+            (_has($wl, _key('workloadsnap', $new)) ? 'snapshots' : ()),
             (_has($wl, _key('workloadnet', $new)) ? 'DHCP reservations' : ()),
             (_has($wl, _key('workloadstorage', $new)) ? 'volumes under a renamed workload\'s names' : ()));
         _fail('refused', $a{as_tenant} ? "the name '$new' is not available" : "the name '$new' is not available: it has " . join(' and ', @taken) . '. Nothing was changed') if @taken;
@@ -246,6 +256,8 @@ sub rename ($wl, $old, $new, %a) {
     $wl->_rec_set($new, $nrec);
     my $kept = _get($wl, _key('workloadkept', $old));
     _put($wl, _key('workloadkept', $new), _xform_kept($kept, $map, $new)) if ref $kept eq 'HASH';
+    my $snap = _get($wl, _key('workloadsnap', $old));
+    _put($wl, _key('workloadsnap', $new), _xform_snap($snap, $map, $new)) if ref $snap eq 'HASH';
     my $resv = _get($wl, _key('workloadnet', $old));
     _put($wl, _key('workloadnet', $new), _xform_resv($resv, $map)) if ref $resv eq 'HASH';
     my $path = $wl->definition_path($new);
@@ -265,6 +277,7 @@ sub rename ($wl, $old, $new, %a) {
 # _finish($wl, $old, $new): what the commit leaves: the old records, the old definition, the mark of the new record.
 sub _finish ($wl, $old, $new) {
     _del($wl, _key('workloadkept', $old));
+    _del($wl, _key('workloadsnap', $old));
     _del($wl, _key('workloadnet', $old));
     _del($wl, _key('workloadstorage', $old));
     my $p = $wl->definition_path($old);

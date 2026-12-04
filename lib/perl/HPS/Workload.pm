@@ -37,6 +37,7 @@ use HPS::Capacity ();
 use HPS::Placement ();
 use HPS::Labels ();
 use HPS::Allocation ();
+use HPS::Workload::Snapshot ();
 
 my $NAME_RE  = qr/^[a-z][a-z0-9-]{0,31}\z/;
 my $NAME_RE_S = '[a-z][a-z0-9-]{0,31}';    # the same, to build a longer pattern
@@ -1056,6 +1057,9 @@ sub forget_definition ($self, $name, %a) {
     _fail('refused', "workload '$name' keeps " . (@kept == 1 ? 'a disk' : 'disks') . ' (' . join(', ', map { "$_->{vm}/$_->{disk}" } @kept)
         . '): the definition is what counts them against the allocation and the pools, so it stays until each is removed with '
         . "hps-workload drop-disk $name <vm> <disk>") if @kept;
+    my @sn = HPS::Workload::Snapshot::entries($self, $name);
+    _fail('refused', "workload '$name' has snapshots (" . join(', ', map { "$_->{vm}/$_->{disk}\@$_->{name}" } @sn) . '): forget would leave them with nothing that names them. Delete each with hps-workload snapshot-delete '
+        . "$name <vm> <disk> <snapshot>, then forget it") if @sn;
     _fail('notfound', "no workload definition: $path") unless -e $path || -l $path;
     if ($a{dry_run}) {
         my @n = ("would remove $path");
@@ -2530,6 +2534,30 @@ sub _leg_steps ($self, $l, $notes, %only) {
 # The zvols of the local legs go through HPS::Storage (its zvol-destroy refusals hold).
 # The iSCSI legs (each on its storage host: iscsi-unexport, then storage-zvol-destroy)
 # follow; a leg that cannot be removed (its host down) is recorded as pending.
+# _snapshot_steps_destroy($name, \@entries, \@notes, $verb, $with): the snapshots a verb that removes disks would destroy (HPS::Workload::Snapshot). Without
+# $with the verb is refused, naming each one; with it, a storage-zvol-snapshot destroy per leg comes first (a zvol with snapshots cannot be destroyed, and
+# a remote leg is unexported before its zvol), and the records go once the last is destroyed.
+sub _snapshot_steps_destroy ($self, $name, $entries, $notes, $verb, $with) {
+    return unless @$entries;
+    my $list = join(', ', map { "$_->{vm}/$_->{disk}\@$_->{name}" } @$entries);
+    _fail('refused', "$verb of '$name' would destroy " . (@$entries == 1 ? 'a snapshot' : 'snapshots') . " ($list): a snapshot goes with its disk and cannot be got back. "
+        . "Delete them first (snapshot-delete $name <vm> <disk> <snapshot>), or say so: $verb $name " . ($verb eq 'drop-disk' ? '<vm> <disk> ' : '') . '--with-snapshots. Nothing was changed')
+        unless $with;
+    my @s;
+    for my $e (@$entries) {
+        for my $l (@{ $e->{legs} }) {
+            my $mac = eval { $self->_mac($l->{host}) };
+            unless (defined $mac) { push @$notes, "snapshot $e->{name} of $e->{vm}/$e->{disk}: host '$l->{host}' is not in the registry; its snapshot is left where it is"; next }
+            push @s, _step($mac, 'storage-zvol-snapshot', [ 'destroy', $l->{dataset}, $e->{name} ]);
+        }
+    }
+    my @gone = map { [ $_->{vm}, $_->{disk}, $_->{name} ] } @$entries;
+    if (@s) { $s[-1]{after} = sub ($r = undef) { HPS::Workload::Snapshot::_drop($self, $name, @$_) for @gone } }
+    else { HPS::Workload::Snapshot::_drop($self, $name, @$_) for @gone }
+    push @$notes, "the " . (@$entries == 1 ? 'snapshot' : 'snapshots') . " $list " . (@$entries == 1 ? 'is' : 'are') . ' destroyed with the disk (--with-snapshots)';
+    return @s;
+}
+
 sub _steps_destroy ($self, $def, %a) {
     # IPS-63 G3: --forget of a workload with no machine and a kept disk is refused as every other forget path is, naming the disks and drop-disk.
     if ($a{forget} && !$self->record($def->{name}) && (my @kd = $self->kept_disks($def->{name}))) {
@@ -2568,7 +2596,8 @@ sub _steps_destroy ($self, $def, %a) {
         push @notes, "skipped $what: never created (the create stopped before it)";
         return 0;
     };
-    my (@s, @zvols, @legs);
+    my (@s, @zvols, @legs, @snap_go);
+    $self->{snap_kept} = [];
     for my $vm (reverse $self->_ordered($def)) {
         my $in = $self->_vm_info($def, $vm);
         # The kept disks of the machine (docs/WORKLOADS.md "A disk that outlives its machine"): a disk with volumes on record stays whole; a
@@ -2592,6 +2621,11 @@ sub _steps_destroy ($self, $def, %a) {
                 . "it is removed by hps-workload drop-disk $wname $vm->{name} $d->{name}";
         }
         push @legs, $self->_remote_legs($rec, $vm, $def, \%keepd);
+        # Snapshots (HPS::Workload::Snapshot): those of a kept disk stay with it; those of a disk that goes are destroyed only when told to.
+        for my $e (HPS::Workload::Snapshot::entries($self, $wname, vm => $vm->{name})) {
+            if ($keepd{ $e->{disk} }) { push @{ $self->{snap_kept} }, $e; next }
+            push @snap_go, $e unless $partial;
+        }
         if ($want->("define:$vm->{name}", "vm-stop and vm-undefine of $vm->{name}")) {
             # destroy throws the guest away: after vm-stop's graceful wait it is
             # forced off (a guest that ignores ACPI blocked destroy for good).
@@ -2606,6 +2640,8 @@ sub _steps_destroy ($self, $def, %a) {
         push @zvols, map { [ $in->{mac}, $_->{dataset} ] }
             grep { defined $_->{dataset} && !$keepd{ $_->{name} } && $want->("zvol:$_->{dataset}", "zvol destroy of $_->{dataset}") } @{ $in->{disks} };
     }
+    push @notes, map { "snapshot $_->{vm}/$_->{disk}\@$_->{name} stays with the kept disk (counted against the allocation as before); it is destroyed with the disk by drop-disk --with-snapshots, or by snapshot-delete" } @{ $self->{snap_kept} };
+    push @s, $self->_snapshot_steps_destroy($wname, \@snap_go, \@notes, 'destroy', $a{with_snapshots});
     for my $z (@zvols) {
         my ($mac, $ds) = @$z;
         push @s, _step($mac, 'storage-zvol-destroy', [$ds], key => "zvol:$ds",
@@ -2758,6 +2794,10 @@ sub _steps_grow_disk ($self, $def, %a) {
     }
 
     # the steps
+    require HPS::Workload::Snapshot;
+    my @snaps = HPS::Workload::Snapshot::entries($self, $wl, vm => $vmn, disk => $dn);
+    push @notes, "the " . (@snaps == 1 ? 'snapshot' : 'snapshots') . ' of this disk (' . join(', ', map { $_->{name} } @snaps) . ') stay; they were taken at the smaller size, so a put-back to '
+        . (@snaps == 1 ? 'it is' : 'them is') . ' refused once the disk is bigger' if @snaps;
     $self->{notes} = [ @notes, $d->{keep}
         ? "the definition still says $d->{size} for $vmn/$dn; the record of the kept disk now says $to once the grow is done, which create accepts as well as $d->{size} when the disk is attached again"
         : "the definition still says $d->{size} for $vmn/$dn; a later create (after destroy) makes it at that size" ];
@@ -2877,6 +2917,7 @@ sub _steps_drop_disk ($self, $name, %a) {
         unless $e;
     my (@s, @notes);
     $self->{drop_unknown} = [];
+    push @s, $self->_snapshot_steps_destroy($name, [ HPS::Workload::Snapshot::entries($self, $name, vm => $a{vm}, disk => $a{disk}) ], \@notes, 'drop-disk', $a{with_snapshots});
     for my $l (@{ $e->{legs} // [] }) {
         my $text = _leg_text($l);
         my $gone = sub ($r = undef) { $self->_kept_leg_gone($name, $e->{vm}, $e->{disk}, $text) };
@@ -2925,6 +2966,7 @@ sub _prepare ($self, $op, $name, %a) {
     _fail('usage', '--vm is not for ' . $op) if defined $a{vm} && ($op eq 'create' || $op eq 'destroy');
     _fail('usage', '--resume is only for create') if $a{resume} && $op ne 'create';
     _fail('usage', '--forget is only for destroy') if $a{forget} && $op ne 'destroy';
+    _fail('usage', '--with-snapshots is only for destroy and drop-disk') if $a{with_snapshots} && $op ne 'destroy' && $op ne 'drop-disk';
     _fail('usage', '--image-written is only for create --resume') if $a{image_written} && !($op eq 'create' && $a{resume});
     _fail('usage', '--disk and --size are only for grow-disk') if (defined $a{disk} || defined $a{size}) && $op ne 'grow-disk' && $op ne 'drop-disk';
     _fail('usage', '--size is only for grow-disk') if defined $a{size} && $op ne 'grow-disk';

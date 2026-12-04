@@ -30,6 +30,10 @@ package SnapSim {
     sub call {
         my ($s, %c) = @_;
         my ($mac, $script, @a) = ($c{mac}, $c{script}, @{ $c{args} });
+        if ($script eq 'storage-zvol-destroy' && $s->list_of($s->name_of($mac) // $mac, $a[0])) {    # zfs destroy of a zvol with snapshots fails, as ZFS does
+            push @{ $s->{calls} }, {%c};
+            return { rc => 1, stdout => '', stderr => "[storage-zvol-destroy] cannot destroy '$a[0]': volume has children (snapshots)\n" };
+        }
         return $s->SUPER::call(%c) unless $script eq 'storage-zvol-snapshot' || $script eq 'storage-zvol-rollback';
         push @{ $s->{calls} }, {%c};
         my $fail = sub { return { rc => $_[0], stdout => '', stderr => "[$script] " . ($_[0] == 3 ? 'refused: ' : '') . "$_[1]\n" } };

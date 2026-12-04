@@ -54,7 +54,7 @@ Usage:
   hps-workload suspend <name> [--vm <vm>] [--dry-run] [--json]
   hps-workload resume  <name> [--vm <vm>] [--dry-run] [--json]
   hps-workload resume-paused <name> [--vm <vm>] [--any-reason] [--dry-run] [--json]
-  hps-workload destroy <name> [--forget] [--dry-run] [--json] [--allow-any-pool-name]
+  hps-workload destroy <name> [--forget] [--with-snapshots] [--dry-run] [--json] [--allow-any-pool-name]
   hps-workload forget  <name> [--dry-run] [--json]   (remove a stored definition that has no workload behind it)
   hps-workload status  <name> [--vm <vm>] [--dry-run] [--json]   (per VM: its latest utilisation from the hypervisor)
   hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]
@@ -63,7 +63,7 @@ Usage:
   hps-workload snapshots <name> [<vm> <disk>] [--no-probe] [--json]   (the snapshots of a workload's disks and the space each holds)
   hps-workload snapshot-delete <name> <vm> <disk> <snapshot> [--dry-run] [--json]
   hps-workload put-back <name> <vm> <disk> <snapshot> [--destroy-later] [--dry-run] [--json]   (roll the disk of a STOPPED machine back to the snapshot; later snapshots are named and refused unless --destroy-later)
-  hps-workload drop-disk <name> <vm> <disk> [--dry-run] [--json]   (remove a kept disk of a machine that does not exist: its volumes, exports and mirror legs)
+  hps-workload drop-disk <name> <vm> <disk> [--with-snapshots] [--dry-run] [--json]   (remove a kept disk of a machine that does not exist: its volumes, exports and mirror legs)
   hps-workload console <name> [--vm <vm>] [--lines N] [--dry-run] [--json]
   hps-workload report  <name> [--vm <vm>] [--no-probe] [--since <N>m|h|d] [--json]   (a VM that will not start: storage, why, last errors; read-only)
   hps-workload define  <name> [--replace] [--dry-run] [--json]   (the JSON definition on stdin; --replace of a machine that exists is an edit: each change is LIVE, NEXT START, STORED or REFUSED, no disk is touched)
@@ -762,7 +762,7 @@ sub main {
     my ($flavour, $egress, $dns, $tenant);
     my ($onarr, $nopr, $since, $afterjob, $afternet, $pnet, $prio, $bsrv, $bnic, $disk_o, $dmbps, $diops);
     my ($kept, $withdef);
-    my ($cold, $nomig, $domig, $dlater);
+    my ($cold, $nomig, $domig, $dlater, $wsnap);
     my ($json, $dry, $resume, $any, $vm, $forget, $replace, $lines, $force, $project, $imgw, $nodes, $nobw, $anyr, $to);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'resume' => \$resume,
@@ -770,10 +770,11 @@ sub main {
         'replace' => \$replace, 'lines=s' => \$lines, 'force' => \$force, 'project=s' => \$project,
         'include-nodes' => \$nodes, 'kept' => \$kept, 'defined' => \$withdef, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
         'disk=s' => \$disk_o, 'disk-mbps=s' => \$dmbps, 'disk-iops=s' => \$diops,
-        'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to, 'cold' => \$cold, 'destroy-later' => \$dlater, 'no-migrate' => \$nomig, 'migrate' => \$domig,
+        'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to, 'cold' => \$cold, 'destroy-later' => \$dlater, 'with-snapshots' => \$wsnap, 'no-migrate' => \$nomig, 'migrate' => \$domig,
     ) or return usage();
     my $op   = shift @argv // return usage('operation required');
     return usage('--tenant is only for list, volumes and set') if defined $tenant && $op ne 'list' && $op ne 'set' && $op ne 'volumes';
+    return usage('--with-snapshots is only for destroy and drop-disk') if $wsnap && $op ne 'destroy' && $op ne 'drop-disk';
     return usage('--to is only for move and migrate') if defined $to && $op ne 'move' && $op ne 'migrate';
     return usage('--cold is only for migrate') if $cold && $op ne 'migrate';
     return usage('--no-migrate is only for drain') if $nomig && $op ne 'drain';
@@ -845,7 +846,7 @@ sub main {
     return usage("--vm is not for $op") if defined $vm && ($op eq 'create' || $op eq 'destroy');
     return usage('--allow-any-pool-name is only for create and destroy') if $any && $op ne 'create' && $op ne 'destroy';
     return run_op($op, $name, json => $json, any => $any, nobw => $nobw,
-        a => { vm => $vm, resume => $resume, dry_run => $dry, forget => $forget, image_written => $imgw, disk => $disk, size => $size, lines => $lines, force => $force, any_reason => $anyr });
+        a => { vm => $vm, resume => $resume, dry_run => $dry, forget => $forget, image_written => $imgw, disk => $disk, size => $size, lines => $lines, force => $force, any_reason => $anyr, with_snapshots => $wsnap });
 }
 
 # restart <name> [--force]: stop (with --force as stop takes it), then start: the steps of HPS::Workload::restart_steps,
