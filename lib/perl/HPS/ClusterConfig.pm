@@ -22,6 +22,8 @@ package HPS::ClusterConfig;
 #   subnet_base     X.Y, the first two octets of the storage subnets
 #   iplist          IPv4 addresses separated by commas and/or spaces
 #   hostlist        host names or IPv4 addresses separated by commas and/or spaces
+#   cidrlist        IPv4 networks a.b.c.d/n separated by commas and/or spaces (at most 32; no host bits set;
+#                   a prefix shorter than /8 is refused so that no entry opens a list to everyone)
 #   tenantfwd       <IPv4>=<tenant> entries separated by commas and/or spaces (at most 16, an address once;
 #                   the tenant 1 to 32 of a-z 0-9 -): the syslog forwarders of tenants (docs/LOGGING.md)
 #   layout          JSON object {"<name>": {cidr, vlan, bridge, purpose, nic?, uplink?, untagged?}}
@@ -129,6 +131,20 @@ my @CATALOGUE = (
     _q(key => 'network_time_upstream', group => 'services', menu => 0,
         prompt => 'Upstream time servers (host names or IPv4, comma or space separated; may be empty)',
         rule => 'hostlist', default => ''),
+    # The cluster as DNS upstream of its routers (docs/NETWORKING-DNS.md; IPS-64): read by
+    # hps-dns-upstream, which dns_regenerate runs. No default opens resolution to everyone.
+    _q(key => 'network_dns_mode', group => 'services', menu => 0,
+        prompt => 'DNS mode of the cluster resolver: root (answers its own domain, forwards each segment domain to that segment\'s router, and the rest to network_dns_upstream when set) or forward (as root, and everything else must go to the one address of network_dns_upstream)',
+        rule => 'enum:root,forward', default => 'root'),
+    _q(key => 'network_dns_upstream', group => 'services', menu => 0,
+        prompt => 'DNS servers the cluster resolver asks for names that are not its own (IPv4, comma or space separated, at most 4; empty: the cluster answers its own names only; mode forward needs exactly one)',
+        rule => 'iplist', default => ''),
+    _q(key => 'network_dns_permit', group => 'services', menu => 0,
+        prompt => 'Networks allowed to resolve through the cluster resolver besides the cluster\'s own networks and its routers (IPv4/prefix, comma or space separated, at most 32; empty: the cluster\'s own networks and routers only)',
+        rule => 'cidrlist', default => ''),
+    _q(key => 'network_dns_listen', group => 'services', menu => 0,
+        prompt => 'Addresses of the boot server\'s host, besides the provisioning address, that the resolver also answers on (IPv4, comma or space separated, at most 4; empty: the provisioning address only)',
+        rule => 'iplist', default => ''),
     _q(key => 'network_layout', group => 'networks', menu => 0,
         prompt => 'Workload network layout (one-line JSON object)', rule => 'layout'),
 
@@ -392,6 +408,20 @@ sub validate_value ($q, $value) {
             next if _valid_ip($h);
             return "not a host name or IPv4 address: $h" if $h =~ /^[0-9.]+\z/;
             return "not a host name or IPv4 address: $h" unless $h =~ /^[A-Za-z0-9][A-Za-z0-9.-]*\z/;
+        }
+        return;
+    }
+    if ($kind eq 'cidrlist') {
+        my @e = grep { length } split /[,\s]+/, $v;
+        return 'more than 32 networks' if @e > 32;
+        my %seen;
+        for my $e (@e) {
+            my ($ip, $p) = $e =~ m{\A([0-9.]+)/([0-9]{1,2})\z};
+            return "'$e' is not an IPv4 network a.b.c.d/n" unless defined $ip && _valid_ip($ip) && $p <= 32;
+            return "'$e' opens the resolver to a range shorter than /8; list the networks" if $p < 8;
+            my $mask = _ip_to_int(_netmask($p));
+            return "'$e' has host bits set (the network is " . _int_to_ip(_ip_to_int($ip) & $mask) . "/$p)" if (_ip_to_int($ip) & ~$mask & 0xFFFFFFFF);
+            return "'$e' is named twice" if $seen{$e}++;
         }
         return;
     }
@@ -797,7 +827,29 @@ sub plan ($self, $entries) {
     };
     my $firstline = sub (@keys) { my ($k) = grep { exists $given{$_} } @keys; return $k };
 
-    # Cross-field rules, only when one of the keys involved was given: none today.
+    # Cross-field rules, only when one of the keys involved was given.
+    # The DNS keys together (network_dns_*): an upstream is a usable address, there are at most four,
+    # forward mode names exactly one, a listen address is not the loopback or unspecified address.
+    if (grep { exists $given{$_} } qw(network_dns_mode network_dns_upstream network_dns_listen)) {
+        my $mode = $eff->('network_dns_mode') // 'root';
+        my @up = grep { length } split /[,\s]+/, ($eff->('network_dns_upstream') // '');
+        my $at = $firstline->(qw(network_dns_upstream network_dns_mode));
+        if (defined $at && !defined validate_value($BY_KEY{network_dns_upstream}, join(' ', @up))) {
+            $err->('network_dns_upstream', 'more than 4 upstream servers') if @up > 4;
+            my @bad = grep { /\A127\./ || $_ eq '0.0.0.0' || $_ eq '255.255.255.255' } @up;
+            $err->('network_dns_upstream', 'not an address a resolver can ask (loopback, 0.0.0.0 or broadcast): ' . join(', ', @bad)) if @bad;
+            $err->('network_dns_upstream', 'an address is named twice') if @up != keys %{ { map { $_ => 1 } @up } };
+            $err->($at, 'network_dns_mode forward needs exactly one address in network_dns_upstream (it has ' . scalar(@up) . ')')
+                if ($mode eq 'forward' && @up != 1);
+        }
+        if (exists $given{network_dns_listen}) {
+            my @l = grep { length } split /[,\s]+/, $given{network_dns_listen};
+            $err->('network_dns_listen', 'more than 4 addresses') if @l > 4;
+            my @bad = grep { /\A127\./ || $_ eq '0.0.0.0' || $_ eq '255.255.255.255' } @l;
+            $err->('network_dns_listen', 'not an address the resolver can answer on (loopback, 0.0.0.0 or broadcast): ' . join(', ', @bad)) if @bad;
+        }
+    }
+
 
     # Derived keys: DHCP.
     my %derived;

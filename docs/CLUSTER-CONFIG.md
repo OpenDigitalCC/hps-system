@@ -429,7 +429,7 @@ The owner verifies the discovery on the next hardware device added.
 Produced by `hps-cluster-config questions --json` (rows in menu order). The
 rule is `text`, `regex:`, `enum:`, `int:MIN..MAX`, `bool`, `ip`, `cidr`,
 `host` (address or host name), `dnsdomain`, `subnet_base` (`X.Y`), `iplist` and
-`hostlist` (comma or space separated), `tenantfwd` (`<address>=<tenant>` entries) or `layout`. Optional
+`hostlist` (comma or space separated), `cidrlist` (IPv4 networks `a.b.c.d/n`, none shorter than /8, no host bits), `tenantfwd` (`<address>=<tenant>` entries) or `layout`. Optional
 keys may be empty.
 
 | Key | Group | Prompt | Rule | Default | Required |
@@ -454,6 +454,10 @@ keys may be empty.
 | `network_name_server` | services | DNS server IP address | `ip` | from `network_dhcp_ip` | no |
 | `network_time_server` | services | NTP server address | `host` | from `network_dhcp_ip` | no |
 | `network_time_upstream` | services | Upstream time servers (host names or IPv4, comma or space separated; may be empty) | `hostlist` | (empty) | no |
+| `network_dns_mode` | services | DNS mode of the cluster resolver: `root` (answers its own domain, forwards each segment domain to that segment's router, and the rest to `network_dns_upstream` when set) or `forward` (as `root`, and everything else goes to the one address of `network_dns_upstream`) | `enum:root,forward` | `root` | no |
+| `network_dns_upstream` | services | DNS servers the cluster resolver asks for names that are not its own (IPv4, comma or space separated, at most 4; empty: the cluster answers its own names only; `forward` needs exactly one) | `iplist` | (empty) | no |
+| `network_dns_permit` | services | Networks allowed to resolve through the cluster resolver besides the cluster's own networks and its routers (`a.b.c.d/n`, at most 32; empty: the cluster's own networks and routers only) | `cidrlist` | (empty) | no |
+| `network_dns_listen` | services | Addresses of the boot server's host, besides the provisioning address, that the resolver also answers on (IPv4, at most 4; empty: the provisioning address only) | `iplist` | (empty) | no |
 | `network_layout` | networks | Workload network layout (one-line JSON object) | `layout` | - | no |
 | `network_min_link_mbps` | networks | Lowest audited link speed, Mb/s, of a node's boot NIC that `net-up` accepts for a storage or transit network (10-1000000; 0 = no check; an unknown speed is accepted) | `int0:10..1000000` | `1000` | no |
 | `hold_retry_seconds` | onboarding | Seconds a held node with its audit stored waits at iPXE between requests (5-3600) | `int:5..3600` | `30` | no |
