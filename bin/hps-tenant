@@ -40,6 +40,7 @@ use HPS::Keysafe;
 use HPS::Workload;
 use HPS::Workload::List;
 use HPS::Workload::Tenant;
+use HPS::Workload::Rename;
 use HPS::Segment;
 use HPS::Allocation;
 use HPS::Vxlan;
@@ -47,9 +48,9 @@ use Encode ();
 
 # 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
 my %EXIT = (failed => 1, usage => 2, refused => 3);
-my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels console images drop-disk);
+my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels console images drop-disk rename);
 # The options each verb takes (vm and lines carry a value).
-my %OPTS = (console => [qw(json vm lines)], images => [qw(json)], list => [qw(json kept)], status => [qw(json)], 'drop-disk' => [qw(json)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
+my %OPTS = (console => [qw(json vm lines)], images => [qw(json)], list => [qw(json kept)], status => [qw(json)], 'drop-disk' => [qw(json)], rename => [qw(json dry-run)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
     create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)], segment => [qw(json)], labels => [qw(json)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 # console: the tail a tenant gets when it names no --lines, and the most it may ask for. The default is the
@@ -74,6 +75,7 @@ Usage:
   hps-tenant <tenant> create <workload> [--json]
   hps-tenant <tenant> destroy <workload> [--forget] [--json]
   hps-tenant <tenant> drop-disk <workload> <machine> <disk> [--json]
+  hps-tenant <tenant> rename <workload> <new name> [--dry-run] [--json]   (a STOPPED workload under another name: its machines are named after it, its disks, MACs and address are kept)
   hps-tenant <tenant> show-definition <workload>
   hps-tenant <tenant> define <workload> [--replace] [--dry-run] [--json]   (the JSON definition on stdin; --replace of a machine that exists is an edit: each change is LIVE, NEXT START, STORED or REFUSED, no disk is touched)
   hps-tenant <tenant> segment create <name> [--json]
@@ -476,6 +478,37 @@ sub verb_drop_disk {
     return done_line('drop-disk', $tenant, $name, $o->{json}, "kept disk $vm/$disk removed");
 }
 
+# rename <workload> <new name>: a STOPPED workload of the tenant's under another name (HPS::Workload::Rename). The tenant is told what its own workload says;
+# a name that is taken says only that it is not available, and a failure only that the HPS operator has the detail.
+sub verb_rename {
+    my ($wl, $tenant, $name, $new, $o) = @_;
+    my $ok = owned($wl, $tenant, $name);
+    return fail_unchecked('rename', $name) unless defined $ok;
+    return refuse($tenant, $name) unless $ok;
+    my $r = eval { HPS::Workload::Rename::rename($wl, $name, $new, dry_run => $o->{'dry-run'}, as_tenant => $tenant) };
+    unless ($r) {
+        my $err = $@;
+        my ($kind, $msg) = ref $err && $err->can('kind') ? ($err->kind, $err->message) : ('failed', "$err");
+        quiet_logger($kind eq 'failed' ? 'err' : 'notice', "rename $name to $new " . ($kind eq 'failed' ? 'failed: ' . tidy($msg) : 'not accepted') . " for tenant $tenant");
+        if ($kind eq 'failed') {
+            print STDERR 'hps-tenant: rename ' . safe($name) . ": failed; the HPS operator has the detail\n";
+            return $EXIT{failed};
+        }
+        print STDERR 'hps-tenant: rename ' . safe($name) . ': ' . tidy($msg) . "\n";
+        return $kind eq 'usage' ? $EXIT{usage} : $EXIT{refused};
+    }
+    quiet_logger('notice', ($o->{'dry-run'} ? 'dry run of ' : '') . "rename $name to $new by tenant $tenant");
+    my %vm = %{ $r->{vms} // {} };
+    if ($o->{json}) {
+        emit_json({ workload => $name, to => $new, tenant => $tenant, verb => 'rename', ok => JSON::PP::true, dry_run => ($r->{dry_run} ? JSON::PP::true : JSON::PP::false), vms => \%vm });
+        return 0;
+    }
+    print(($r->{dry_run} ? "Dry run: rename $name to $new; nothing is changed.\n" : "rename ok: workload $name is now $new\n"),
+        map { "  machine $_ is now $vm{$_}\n" } grep { $vm{$_} ne $_ } sort keys %vm);
+    print "  the disks, the MAC addresses and the address are kept; the guest's own host name is its own (a guest that takes its name from DHCP has the new one at its next boot)\n";
+    return 0;
+}
+
 sub done_line {
     my ($verb, $tenant, $name, $json, $note) = @_;
     if ($json) { emit_json({ workload => $name, tenant => $tenant, verb => $verb, ok => JSON::PP::true }) }
@@ -709,7 +742,7 @@ sub main {
     return usage('a tenant and a verb are needed') if @pos < 2;
     my ($tenant, $verb, @rest) = @pos;
     return usage("the tenant is $HPS::Workload::TENANT_RULE") unless HPS::Workload::valid_tenant($tenant);
-    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels, console, images, drop-disk') unless $VERBS{$verb};
+    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels, console, images, drop-disk, rename') unless $VERBS{$verb};
     for my $opt (sort keys %o) {
         return usage("--$opt is not for $verb") unless grep { $_ eq $opt } @{ $OPTS{$verb} };
     }
@@ -721,6 +754,10 @@ sub main {
     }
     elsif ($verb eq 'list' || $verb eq 'labels' || $verb eq 'images') {
         return usage("$verb takes no workload") if @rest;
+    }
+    elsif ($verb eq 'rename') {
+        return usage('rename needs a workload and its new name') unless @rest == 2;
+        return usage('the workload names are 1-32 of a-z 0-9 -, starting with a letter') if grep { $_ !~ $NAME_RE } @rest;
     }
     elsif ($verb eq 'drop-disk') {
         return usage('drop-disk needs a workload, a machine and a disk') unless @rest == 3;
@@ -742,6 +779,7 @@ sub main {
         return verb_list_kept($wl, $tenant, $json) if $verb eq 'list' && $o{kept};
         return verb_list($wl, $tenant, $json) if $verb eq 'list';
         return verb_drop_disk($wl, $tenant, @rest, \%o) if $verb eq 'drop-disk';
+        return verb_rename($wl, $tenant, @rest, \%o) if $verb eq 'rename';
         return verb_segment($tenant, $rest[0], $rest[1], $json) if $verb eq 'segment';
         return verb_labels($wl, $tenant, $json) if $verb eq 'labels';
         return verb_images($wl, $tenant, $json) if $verb eq 'images';

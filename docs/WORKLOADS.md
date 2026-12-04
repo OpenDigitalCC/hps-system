@@ -612,6 +612,7 @@ tooling before this: the owner sets it once.
 `hps-workload report <name> [--vm $VM] [--no-probe] [--since N{m,h,d}] [--json]`,
 `hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]`,
 `hps-workload drop-disk <name> <vm> <disk> [--dry-run] [--json]`,
+`hps-workload rename <old> <new> [--dry-run] [--json]` (a stopped workload under another name, below),
 `hps-workload list --kept [--tenant <T>] [--json]`
 (and `define`, `show-definition` above, which make no node call).
 Each operation is an ordered list of node calls (`--dry-run` prints it, changes
@@ -1166,6 +1167,70 @@ migrations through the same code. `status` says `waits for next start: memory, v
 taken yet (one line, read from the record).
 
 New node scripts: `vm-nic-set` and `vm-disk-add` (`profile=node`, allowlisted like `vm-disk-hotplug`). A node image without one is refused before any change (above); a stopped machine's edit does not need either script.
+
+## Renaming a workload
+
+```
+hps-workload rename <old> <new> [--dry-run] [--json]
+hps-tenant <tenant> rename <old> <new> [--dry-run] [--json]
+```
+
+A workload that has been created is given another name and keeps its data. This is for the name that was a mistake or has changed meaning; it is not
+a copy and not a move: nothing on a storage host or a compute host is renamed, copied or moved, and no volume is written.
+
+**The machine must be stopped.** Every machine of the workload is `stopped` in the record (or created and never started), and its host says so
+(`vm-status`: shut off, or not defined). The name is carried by things that a running guest holds and that cannot be changed under it: its libvirt
+domain, the name of its md array (`/dev/md/<machine>-<disk>`, which the guest's disks are), and the iSCSI initiator sessions of its legs. A running
+workload is refused with that reason; stop it, rename it, start it. A host that does not answer is a failure with nothing changed, not a guess.
+
+**Where the data stays.** The volumes keep the names they were made with (`<pool>/enc/vm/<workload>-<machine>-<disk>` and the iqns of the legs, which
+are in the definition). The registry says which: `workloadstorage_<new>` holds, for each machine, the prefix its volumes are named by. Every place that
+derives a volume name (`create` after a `destroy`, `status`, `destroy`, `drop-disk`, `grow-disk`, `move`, `migrate`, a disk added later) reads that
+prefix, so all of them find the volumes. A disk added to the machine after the rename is named with the same prefix as the others. The key lasts as long as
+the volumes do: `destroy` that keeps no disk, and `drop-disk` of the last kept disk, remove it. While it is there, `define` and `create` refuse a
+workload whose volumes would be named by a prefix in it (two workloads would hold one volume); and the old name stays free to define again, for new volumes.
+
+**What follows the name.** The machines are named after the workload: a machine called `<old>` becomes `<new>`, one called `<old>-<rest>` becomes
+`<new>-<rest>`. If the workload has one machine that does not carry the workload name it keeps its own name. A workload of several machines of which any
+does not carry the workload name is refused, naming the machine: HPS does not choose a name for it. The rename writes, under the new name: the definition
+(`name`, the machine names, a `boot_server` that names the workload); the record (`workload_<new>`: the machines, the md devices and mirror names, the
+recorded `vm-define` arguments; the MACs, the host, the state and the disks' legs are copied as they are); the record of kept disks; the DHCP reservations
+(`workloadnet_<new>`: the MACs and the reserved address are kept, the DNS names become the new ones and are published again). It undefines the old shut-off
+libvirt domain on its host, so that `start` defines it again from the record under the new name, with the MACs it had. The mirror is assembled at that start
+under its new name from the same legs.
+
+**The guest's own host name is the guest's.** HPS does not run the seed again and does not write into the guest. A guest that was given its host name by its
+seed has the name it had. A guest that takes its name from DHCP has the new one at its next boot (the reservation carries the new name); one that
+keeps the old name at boot has to be told its name from inside. A guest's DNS name from HPS is the new one at once.
+
+**Refused, with nothing changed.**
+
+- the new name is taken: by a workload (record), a stored definition, kept disks, reservations, or the volumes of a renamed workload; the operator is told
+  which, a tenant is told only that the name is not available (and a machine name that another workload or host has is refused the same way);
+- the name is not a workload name (1 to 32 of a-z 0-9 -, a letter first), or both names are the same (usage, exit 2);
+- the workload does not exist, has no machine, or is part way through a create, a destroy, a move, a migrate or an edit (its mark is named);
+- a tenant renames only its own workload; another tenant's, or none, is refused as a workload that does not exist;
+- another workload names this one in `apart_from` or `boot_server`: define that one without it first;
+- the workload has several machines and one does not carry its name (above);
+- a machine runs, or its host says it does.
+
+**An interrupted rename is finished by running it again.** The order is: the nodes are asked; the volume prefixes are claimed (`workloadstorage_<new>`); the
+old record is marked `rename_pending` `{to, at, by}`; the new record (marked `renamed_from` `{workload, at, by, pending}`), the new kept record, the new
+reservations and the new definition are written; the old guests are undefined; the old record is removed (the commit: from here the new record is the
+workload); the old kept record, reservations, claim and definition are removed; the mark is cleared. Before the commit the old record is the workload and the
+new one waits, marked pending: `start` and the other verbs refuse both (status and console work), so no machine runs under two names and no disk has two
+owners. After the commit only the new record exists. `rename <old> <new>` run again finishes it from wherever it stopped (every step is repeatable);
+`rename <new> <old>` (the names the other way round) puts it back while the old record is still there, removing what was made. A `--dry-run` says which of these
+it would be.
+
+**Operator API.** `rename` is an `hps-workload` and an `hps-tenant` verb like the others: the `ips-admin` wrapper passes plain tokens and logs them, a full
+operator credential may run `hps-workload`, and a tenant credential reaches only `hps-tenant <its tenant> rename`. There is no list of verbs to extend.
+
+**Not observed in this repository** (the tests run the real code against a simulated node, as for `move`): that `start` of a renamed machine assembles the
+md array under the new name from the legs of the old one (`mdadm` names the array by what `mirror-assemble` gives it; the superblock still holds the old name,
+and `--update=name` is not used); that libvirt defines the guest again under the new name with the same disks and MACs; and that `vm-undefine` of the old
+shut-off domain leaves the disks alone. Lab step: create a two-leg workload, `stop` it, `rename` it, read `vm-status` on the compute host (no domain of the old
+name), `start` it, and read `mdadm --detail /dev/md/<new machine>-root`, `virsh domiflist` (the MACs), and the guest's disks.
 
 ## Move a stopped workload
 

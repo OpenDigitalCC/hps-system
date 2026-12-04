@@ -931,6 +931,7 @@ sub define ($self, $name, $text, %a) {
     _fail('refused', "$path is not a regular file") if $exists && (-l $path || !-f $path);
     # A disk that is kept (volumes on the storage hosts that no machine holds, or holds now) keeps its name, its keep flag and at least its size.
     $self->_check_kept_define($name, $def);
+    $self->_check_storage_names($name, $def) unless $a{replace} && $self->record($name);
     # What the cluster and the tenant's allocation allow (docs/TENANTS.md), under the define lock taken above,
     # so two defines cannot both fit the last of an allocation.
     my @held = $self->_held_at_define($name, $def, $text, %a);
@@ -1384,6 +1385,52 @@ sub _state_of ($rec) {
 
 sub _dataset ($wl, $vm, $disk, $pool) { return "$pool/enc/vm/$wl-$vm-$disk" }
 
+# The prefix a machine's volumes are named by: <workload>-<machine>, as create names them, unless the workload was renamed: the volumes keep the names they were
+# made with and the registry key workloadstorage_<workload> ({vms: {<machine>: <prefix>}}) says which (HPS::Workload::Rename). Every volume of the machine, a
+# disk added later too, is named by that prefix.
+sub _storage_prefix ($self, $wl, $vm) {
+    my $reg = $self->{registry};
+    my $k = "workloadstorage_$wl";
+    if ($reg->cluster_exists($self->_cluster, $k)) {
+        my $m = $reg->cluster_get_json($self->_cluster, $k);
+        return $m->{vms}{$vm} if ref $m eq 'HASH' && ref $m->{vms} eq 'HASH' && defined $m->{vms}{$vm};
+    }
+    return "$wl-$vm";
+}
+
+sub _dataset_for ($self, $wl, $vm, $disk, $pool) { return "$pool/enc/vm/" . $self->_storage_prefix($wl, $vm) . "-$disk" }
+
+# _check_storage_names($name, $def): the volume names a new workload would make are not those another workload keeps its volumes under after a rename (two workloads
+# would hold one volume). Dies (refused).
+sub _check_storage_names ($self, $name, $def) {
+    my $reg = $self->{registry};
+    my $c = $self->_cluster;
+    my %held;
+    for my $k (grep { /\Aworkloadstorage_([a-z][a-z0-9-]{0,31})\z/ } $reg->cluster_list($c)) {
+        (my $w = $k) =~ s/\Aworkloadstorage_//;
+        next if $w eq $name;
+        my $m = eval { $reg->cluster_get_json($c, $k) } or next;
+        $held{$_} = $w for grep { defined } values %{ $m->{vms} // {} };
+    }
+    return unless %held;
+    for my $vm (@{ $def->{vms} }) {
+        my $p = $self->_storage_prefix($name, $vm->{name});
+        _fail('refused', "workload '$name': the volume names of machine '$vm->{name}' ($p-<disk>) are in use by the renamed workload '$held{$p}', which keeps its volumes under them; use another workload or machine name")
+            if exists $held{$p};
+    }
+    return;
+}
+
+# The claim of a renamed workload's volumes lasts as long as the volumes: the machine's record, or kept disks. destroy and drop-disk end it with the last of them.
+sub _storage_gc ($self, $name) {
+    my $reg = $self->{registry};
+    my $k = "workloadstorage_$name";
+    return unless $reg->cluster_exists($self->_cluster, $k);
+    return if $self->record($name) || $self->kept_disks($name);
+    $reg->cluster_unset($self->_cluster, $k);
+    return;
+}
+
 # The portal of a remote leg: the leg's own, else the one the leg host exports
 # that iqn on, else the leg host's registry IP.
 sub _portal ($self, $leg) {
@@ -1402,7 +1449,7 @@ sub _portal ($self, $leg) {
 # host's storage role uses (host key storage_pool, else the cluster name).
 sub _managed_dataset ($self, $def, $vm, $d, $leg) {
     my $pool = $self->_st($leg->{host})->pool;
-    return _dataset($def->{name}, $vm->{name}, $d->{name}, $pool);
+    return $self->_dataset_for($def->{name}, $vm->{name}, $d->{name}, $pool);
 }
 
 # The steps making the managed remote legs of a VM: per leg, on the leg's host, storage-zvol-create at the disk's
@@ -1465,7 +1512,7 @@ sub _vm_info ($self, $def, $vm) {
         }
         my $mirror = "$vm->{name}-$d->{name}";
         my ($local) = grep { exists $_->{pool} } @{ $d->{legs} };
-        my $ds = $local ? _dataset($def->{name}, $vm->{name}, $d->{name}, $local->{pool}) : undef;
+        my $ds = $local ? $self->_dataset_for($def->{name}, $vm->{name}, $d->{name}, $local->{pool}) : undef;
         my @specs = map { exists $_->{pool} ? "local:$ds" : 'iscsi:' . $self->_portal($_) . ":$_->{iqn}" } @{ $d->{legs} };
         push @disks, { name => $d->{name}, size => $d->{size}, mirror => $mirror, dataset => $ds,
             specs => \@specs, mirrored => (@specs == 2 ? 1 : 0), (map { exists $d->{$_} ? ($_ => $d->{$_}) : () } qw(iops_max mbps_max)),
@@ -1778,6 +1825,7 @@ sub _steps_create ($self, $def, %a) {
     # The definition may be older than the host's role: a base host takes only nodes and infrastructure (HPS::Placement::check_base).
     HPS::Placement::check_base($self, $name, { vms => [ map { +{ name => $_->{name}, host => $_->{compute}, boot => $_->{boot} } } @{ $def->{vms} } ] });
     $self->{notes} = [];
+    $self->_check_storage_names($name, $def) unless $rec;
     my $first = !$rec;    # before $rec->{done} below autovivifies it
     my %rdone = map { $_ => 1 } @{ $rec->{done} // [] };
     my $asserted = 0;
@@ -2386,6 +2434,15 @@ sub _need_record ($self, $name, $op) {
     }
     # A migration (HPS::Workload::Migrate) that stopped part way: the guests are saved on a scratch volume, or stopped on one host and
     # not yet on the other. Nothing may start, stop or destroy them meanwhile (a destroy would leave the scratch volume and its exports).
+    # A rename (HPS::Workload::Rename) that stopped part way: the old record is the workload (marked rename_pending) and the new one, marked renamed_from.pending,
+    # waits. Nothing but status and console runs on either until the rename is finished (run again) or put back (the names the other way round).
+    if (ref $rec->{rename_pending} eq 'HASH' && $op ne 'status' && $op ne 'console') {
+        my $m = $rec->{rename_pending};
+        _fail('refused', "workload '$name' is part way through being renamed to '$m->{to}'; finish it with hps-workload rename $name $m->{to}, or put it back with hps-workload rename $m->{to} $name");
+    }
+    if (ref $rec->{renamed_from} eq 'HASH' && $rec->{renamed_from}{pending} && $op ne 'status' && $op ne 'console') {
+        _fail('refused', "workload '$name' is the new name of '$rec->{renamed_from}{workload}', whose rename did not finish; finish it with hps-workload rename $rec->{renamed_from}{workload} $name, or put it back with hps-workload rename $name $rec->{renamed_from}{workload}");
+    }
     if (ref $rec->{migrate_pending} eq 'HASH' && $op ne 'status' && $op ne 'console') {
         my $m = $rec->{migrate_pending};
         _fail('refused', "workload '$name' is part way through a migration from $m->{from} to $m->{to} (phase $m->{phase}); finish it with hps-workload migrate $name, "
@@ -3201,9 +3258,11 @@ sub _post ($self, $op, $def, $out, %a) {
         else {
             push @{ $out->{notes} }, HPS::Workload::Net::note_for(sub { HPS::Workload::Net::refresh($self) });
         }
+        $self->_storage_gc($name);    # a renamed workload's claim on its volume names ends with its last volumes
     }
     elsif ($op eq 'drop-disk') {
         $self->_kept_leg_gone(@$_) for @{ delete $self->{drop_unknown} // [] };
+        $self->_storage_gc($name);
     }
     elsif ($op eq 'status') {
         $self->_post_status($def, $out);

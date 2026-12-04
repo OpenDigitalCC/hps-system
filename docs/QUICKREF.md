@@ -513,6 +513,13 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   `net-vxlan-remove` on every transit host. Exit 0, 3 refused, 4 done but N host(s) not built (create) or not cleaned (remove).
   Open through the operator API; no tenant credential runs it.
 
+`hps-workload rename <old> <new> [--dry-run] [--json]`, `hps-tenant <tenant> rename <old> <new> [--dry-run] [--json]`
+: A stopped workload under another name; its machines are named after it (`<old>-x` becomes `<new>-x`), its disks, MACs and reserved address are kept
+  and nothing on a node is renamed, copied or moved (the volumes keep the names they were made with, `workloadstorage_<new>` says which). Refused while a
+  machine runs, when the new name is taken, for several machines that do not carry the workload name, and for another tenant's workload. The guest's own
+  host name is not touched (a guest named by DHCP has the new name at its next boot). An interrupted rename is finished by running it again, put back by
+  `rename <new> <old>`. Exit 0 renamed or planned, 3 refused, 2 usage, 1 failed. See `docs/WORKLOADS.md` "Renaming a workload".
+
 `hps-tenant <tenant> labels [--json]`
 : The labels the tenant's allocation lets it ask for in the `needs` of a definition, one on each line. Nothing of any host.
 
