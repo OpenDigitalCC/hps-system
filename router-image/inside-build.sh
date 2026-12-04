@@ -74,6 +74,13 @@ install -d -m 0700 -o 0 -g 0 "$R/etc/dropbear"
 install -m 0600 -o 0 -g 0 /r/static/authorized_keys "$R/etc/dropbear/authorized_keys"
 install -d -m 0755 -o 0 -g 0 "$R/etc/hps-router"
 install -m 0644 -o 0 -g 0 "$G/hps-router.params" "$R/etc/hps-router/params"
+# the image says which DNS mode it was built with: HPS_DNS_MODE in /etc/hps-router/params and a banner line
+DNS_MODE=$(sed -n "s/^HPS_DNS_MODE='\(.*\)'\$/\1/p" "$G/hps-router.params")
+case "$DNS_MODE" in
+  cluster) echo " DNS: the cluster's resolver (built with DNS_RESOLVER_KEY_FILE)" >> "$R/etc/banner" ;;
+  dhcp) echo " DNS: from the outside DHCP lease (built with DNS_UPSTREAM=dhcp: not under a cluster resolver)" >> "$R/etc/banner" ;;
+  *) echo "inside-build: hps-router.params records no HPS_DNS_MODE" >&2; exit 1 ;;
+esac
 for s in odhcpd uhttpd; do
   rm -f "$R"/etc/rc.d/S??"$s" "$R"/etc/rc.d/K??"$s"
 done

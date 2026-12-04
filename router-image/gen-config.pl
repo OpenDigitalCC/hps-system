@@ -5,6 +5,10 @@
 # network_dns_listen (DNS_RESOLVER_KEY_FILE): the address of that list that lies on the router's outside
 # network. No address of a house or of a gateway is typed here or in PARAMS. Names of the machines behind
 # a router come from its DHCP leases (dnsmasq domain and local), never from per-machine records.
+# A router that is not under a cluster resolver (a test or bench router) says so: DNS_UPSTREAM=dhcp. It then takes
+# its upstream from its outside DHCP lease, has no dns_from_cluster_resolver rule, and records the mode in its
+# parameters (HPS_DNS_MODE). It is never the default: without a usable DNS_RESOLVER_KEY_FILE and without
+# DNS_UPSTREAM the build is refused, and the refusal names both ways.
 # Writes into OUTDIR: network dhcp firewall system dropbear hps-router.params agent.bind
 use strict;
 use warnings;
@@ -21,7 +25,7 @@ while (<$fh>) {
 }
 close $fh;
 for my $k (qw(NAME WAN_IP WAN_GW LAN_IP LAN_PREFIX POOL_START POOL_LIMIT LEASE MACHINE_IP FORWARDS DIAG
-              TUNNEL_PEER_KEY TUNNEL_PEER_IP TUNNEL_NET TUNNEL_PORT MGMT_SRC_IP DISPATCHER PAIR_PORT AGENT_PORT CA_FPR RETRY DNS_RESOLVER_KEY_FILE)) {
+              TUNNEL_PEER_KEY TUNNEL_PEER_IP TUNNEL_NET TUNNEL_PORT MGMT_SRC_IP DISPATCHER PAIR_PORT AGENT_PORT CA_FPR RETRY)) {
     die "$pf: $k missing\n" unless defined $p{$k};
 }
 use JSON::PP;
@@ -36,18 +40,31 @@ if (defined $p{DNS_KEY_FILE} && length $p{DNS_KEY_FILE}) {
 }
 # The cluster's resolver: the address in the cluster key network_dns_listen that is on the router's outside
 # network (the /24 of WAN_IP, the netmask the image gives the outside leg). Read at build, never typed.
-my $resolver;
+my $resolver = '';
+my $dns_mode;
 {
-    open(my $rf, '<', $p{DNS_RESOLVER_KEY_FILE}) or die "cluster key file $p{DNS_RESOLVER_KEY_FILE}: $!\n";
-    my $raw = do { local $/; <$rf> }; close $rf;
-    my $v = JSON::PP->new->allow_nonref->decode($raw);
-    $v = join(' ', @$v) if ref $v eq 'ARRAY';
-    my @addr = grep { length } split /[,\s]+/, ($v // '');
-    die "network_dns_listen is empty: the cluster has no resolver on a network this router reaches (docs/NETWORKING-DNS.md)\n" unless @addr;
-    my ($net) = $p{WAN_IP} =~ /^(\d+\.\d+\.\d+)\.\d+$/ or die "bad WAN_IP\n";
-    my @on = grep { /^\Q$net\E\.\d+$/ } @addr;
-    die "network_dns_listen (@addr) holds no address on the router's outside network $net.0/24\n" unless @on;
-    $resolver = $on[0];
+    my $up = $p{DNS_UPSTREAM};
+    my $key = $p{DNS_RESOLVER_KEY_FILE};
+    my $both = "set DNS_RESOLVER_KEY_FILE to a readable file holding the cluster key network_dns_listen with an address on the router's outside network, or, for a router that is not under a cluster resolver, set DNS_UPSTREAM=dhcp";
+    if (defined $up && length $up) {
+        die "$pf: DNS_UPSTREAM='$up' is not a mode (the only one is dhcp)\n" unless $up eq 'dhcp';
+        die "$pf: DNS_UPSTREAM=dhcp and DNS_RESOLVER_KEY_FILE are both set: a router is under a cluster resolver or it is not; remove one\n" if defined $key && length $key;
+        $dns_mode = 'dhcp';
+        print "gen-config: DNS_UPSTREAM=dhcp: $p{NAME} is not under a cluster resolver; its DNS upstream comes from its outside DHCP lease and it has no dns_from_cluster_resolver rule\n";
+    } else {
+        die "$pf: no DNS upstream: $both\n" unless defined $key && length $key;
+        open(my $rf, '<', $key) or die "cluster key file $key: $!: $both\n";
+        my $raw = do { local $/; <$rf> }; close $rf;
+        my $v = JSON::PP->new->allow_nonref->decode($raw);
+        $v = join(' ', @$v) if ref $v eq 'ARRAY';
+        my @addr = grep { length } split /[,\s]+/, ($v // '');
+        die "network_dns_listen is empty: the cluster has no resolver on a network this router reaches (docs/NETWORKING-DNS.md): $both\n" unless @addr;
+        my ($net) = $p{WAN_IP} =~ /^(\d+\.\d+\.\d+)\.\d+$/ or die "bad WAN_IP\n";
+        my @on = grep { /^\Q$net\E\.\d+$/ } @addr;
+        die "network_dns_listen (@addr) holds no address on the router's outside network $net.0/24: $both\n" unless @on;
+        $resolver = $on[0];
+        $dns_mode = 'cluster';
+    }
 }
 
 my ($last) = $p{WAN_IP} =~ /\.(\d+)$/ or die "bad WAN_IP\n";
@@ -65,6 +82,12 @@ sub w {
 
 my $fwlist = join(', ', map { my ($n, $s, $d) = split /:/; "$s -> $d" } @fwd);
 
+# The outside leg: static with the cluster's resolver as its only DNS server, or (a router not under a
+# cluster resolver) a DHCP client whose address, gateway and DNS come from its outside lease. WAN_IP then
+# only names the router (its tunnel address, its reservation at the cluster).
+my $wan_proto = $dns_mode eq 'dhcp'
+    ? "\toption proto 'dhcp'\n\toption peerdns '1'\n"
+    : "\toption proto 'static'\n\toption ipaddr '$p{WAN_IP}'\n\toption netmask '255.255.255.0'\n\toption gateway '$p{WAN_GW}'\n\tlist dns '$resolver'\n";
 # ---- network
 w('network', <<"EOF");
 # $p{NAME} edge router: network. Two cards.
@@ -79,12 +102,7 @@ config interface 'loopback'
 
 config interface 'wan'
 	option device 'eth0'
-	option proto 'static'
-	option ipaddr '$p{WAN_IP}'
-	option netmask '255.255.255.0'
-	option gateway '$p{WAN_GW}'
-	list dns '$resolver'
-
+${wan_proto}
 config interface 'lan'
 	option device 'eth1'
 	option proto 'static'
@@ -278,7 +296,7 @@ config redirect
 	option target 'DNAT'
 EOF
 }
-$fw .= <<"EOF";
+$fw .= <<"EOF" if $dns_mode eq 'cluster';
 
 config rule
 	option name 'dns_from_cluster_resolver'
@@ -401,6 +419,7 @@ w('hps-router.params', <<"EOF");
 HPS_NAME='$p{NAME}'
 HPS_WAN_IP='$p{WAN_IP}'
 HPS_RESOLVER_IP='$resolver'
+HPS_DNS_MODE='$dns_mode'
 HPS_TUNNEL_IF='wg_hps'
 HPS_TUNNEL_IP='$tip'
 HPS_TUNNEL_PORT='$p{TUNNEL_PORT}'
