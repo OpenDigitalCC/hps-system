@@ -700,7 +700,7 @@ sub bundle_refresh ($self, %a) {
     else { HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'notice', kind => 'node', subject => $s, state => 'done',
         text => "bundle-refresh requested by $by") }
     return { rc => $rc, stdout => $out, stderr => $err, absent => $absent, redacted => $hidden, by => $by, reason => $reason,
-        summary => ($rc ? undef : _refresh_summary($out, $err)) };
+        summary => ($rc ? undef : scalar _refresh_summary($out, $err)) };
 }
 
 # _refresh_summary($stdout, $stderr): the package summary the node's init prints at the end of a refresh, from the two marked lines
@@ -710,7 +710,7 @@ sub bundle_refresh ($self, %a) {
 sub _refresh_summary ($out, $err) {
     my $text = join "\n", grep { defined } $out, $err;
     my ($k, $i) = $text =~ /^HPS-INIT-SUMMARY kept=([0-9]+) installed=([0-9]+)\s*$/m ? ($1, $2) : ();
-    return undef unless defined $k;
+    return unless defined $k;
     my ($kn, $in) = $text =~ /^HPS-INIT-PACKAGES kept=(\S*) installed=(\S*)\s*$/m ? ($1, $2) : ('', '');
     my $names = sub ($s) { [ grep { /\A[A-Za-z0-9._+-]+\z/ } split /,/, $s ] };
     return { kept => $k + 0, installed => $i + 0, kept_names => $names->($kn), installed_names => $names->($in) };
