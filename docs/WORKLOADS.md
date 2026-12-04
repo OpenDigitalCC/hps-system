@@ -579,19 +579,21 @@ is as it was.
 
 ### Names and lifetime: the date suffix means "destroy me"
 
-A workload cannot be renamed: its name is the definition's file name, the key of
-its record, the prefix of its zvols and mirrors, and (through the seed) the
-guest's hostname and any agent identity made from it. The skill's naming rule
-reads accordingly. A transient VM is `<project>-<purpose>-<YYYYMMDD>`, and the
+A workload's name is the definition's file name, the key of its record, the prefix
+its zvols and mirrors were made with, and (through the seed) the guest's hostname
+and any agent identity made from it. `hps-workload rename <old> <new>` changes it
+for a workload whose machines are stopped, and only what HPS holds (the
+definition, the record, the reservations, the machine names): the volumes keep the
+names they were made with, and the guest's own host name is the guest's, which HPS
+does not change (see "Renaming a workload"). The skill's naming rule is still to
+get the name right the first time. A transient VM is `<project>-<purpose>-<YYYYMMDD>`, and the
 date suffix marks "destroy me after this task", not "made on". A VM that may
 live beyond one task is named without the date from the start
 (`<project>-<purpose>`), with the reason in the request and in the project's
 docs. A transient VM that turns out to be wanted for longer keeps its name and
-its date, and is said to be persistent where the project records it; there is no
-`rename` verb: a rename would have to reseed the guest and change every record
-that holds the name. A new name is a new workload (`destroy --forget` the old one,
-`define` and `create` the new), which does not carry the address over; decide the
-name before the first create.
+its date, and is said to be persistent where the project records it; renaming it
+is possible but leaves the guest's own host name and any identity made from the old
+name as they were, so decide the name before the first create.
 
 ### The owner's key
 
