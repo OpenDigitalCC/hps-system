@@ -30,11 +30,11 @@ sub text { my ($st) = @_; return $st }
 {
     my ($f, $wl) = machine();
     my $st = $wl->run('status', 'web');
-    is_deeply($st->{vms}[0]{resources}, { memory_mib => 1024, memory_max_mib => 4096, balloon_mib => 1024, vcpus => 1, vcpus_max => 4 }, 'both figures, the balloon and the CPUs');
+    is_deeply($st->{vms}[0]{resources}, { memory_mib => 1024, memory_max_mib => 4096, balloon_mib => 1024, balloon_state => 'settled', vcpus => 1, vcpus_max => 4 }, 'both figures, the balloon and the CPUs');
     is($st->{vms}[0]{drift}, undef, 'no drift');
     edit($wl, sub { $_[0]{memory_mib} = 3072; $_[0]{vcpus} = 3 });
     $st = $wl->run('status', 'web');
-    is_deeply($st->{vms}[0]{resources}, { memory_mib => 3072, memory_max_mib => 4096, balloon_mib => 3072, vcpus => 3, vcpus_max => 4 }, 'after a live change: the figures now');
+    is_deeply($st->{vms}[0]{resources}, { memory_mib => 3072, memory_max_mib => 4096, balloon_mib => 3072, balloon_state => 'settled', vcpus => 3, vcpus_max => 4 }, 'after a live change: the figures now');
     is($st->{vms}[0]{drift}, undef, 'a live-changed figure is not drift');
     ok(!exists $st->{vms}[0]{waits_for_next_start}, 'and nothing waits for the next start');
 }
@@ -48,6 +48,7 @@ sub text { my ($st) = @_; return $st }
     my $st = $wl->run('status', 'web');
     is($st->{vms}[0]{resources}{memory_mib}, 1024, 'the figure asked');
     is($st->{vms}[0]{resources}{balloon_mib}, 2500, 'and what the balloon is at: the guest gave back only part');
+    is($st->{vms}[0]{resources}{balloon_state}, 'partial', 'and it is said partial');
     is($st->{vms}[0]{drift}, undef, 'not drift');
 }
 
@@ -72,7 +73,7 @@ sub text { my ($st) = @_; return $st }
     is($st->{vms}[0]{resources}{memory_mib}, 1024, 'the figure still the definition\'s');
     @$inf{qw(mem balloon)} = (1024, 1024);
     $st = $wl->run('status', 'web');
-    ok(!exists $st->{vms}[0]{resources}{balloon_state}, 'settled: no state');
+    is($st->{vms}[0]{resources}{balloon_state}, 'settled', 'settled: the state says so');
 }
 
 # a lower the guest answered in part, the node's figure following the balloon: the record says what was asked
@@ -94,7 +95,7 @@ sub text { my ($st) = @_; return $st }
     my ($f, $wl, $sim) = machine();
     delete $sim->{info};
     my $st = $wl->run('status', 'web');
-    is_deeply($st->{vms}[0]{resources}, { memory_mib => 1024, memory_max_mib => 4096, vcpus => 1, vcpus_max => 4 }, 'an older node: the definition\'s figures, no balloon');
+    is_deeply($st->{vms}[0]{resources}, { memory_mib => 1024, memory_max_mib => 4096, balloon_state => 'settled', vcpus => 1, vcpus_max => 4 }, 'an older node: the definition\'s figures, no balloon');
 }
 
 # an edit part way
@@ -124,7 +125,7 @@ sub text { my ($st) = @_; return $st }
     unlike($out . $err, qr/\bca\b|sch-00/, 'with no host');
     ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web', '--json' ]);
     my $j = decode_json($out);
-    is_deeply($j->{vms}[0]{resources}, { memory_mib => 1024, memory_max_mib => 4096, balloon_mib => 1024, vcpus => 1, vcpus_max => 4 }, '--json: the same');
+    is_deeply($j->{vms}[0]{resources}, { memory_mib => 1024, memory_max_mib => 4096, balloon_mib => 1024, balloon_state => 'settled', vcpus => 1, vcpus_max => 4 }, '--json: the same');
     local $ENV{FAKE_RES_LINE} = 'RES web-vm memory-max=4096 memory-now=1024 balloon=2500 vcpus-max=4 vcpus-now=1';
     ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web' ]);
     like($out, qr/balloon at 2500 MiB \(the figure asked is 1024: the guest has not given it all back\)/, 'a lower answered in part is said') or diag $out;

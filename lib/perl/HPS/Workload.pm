@@ -3614,6 +3614,9 @@ sub _post_status ($self, $def, $out) {
                 my $part = ref $rv eq 'HASH' && ref $rv->{live} eq 'HASH' && ref $rv->{live}{memory} eq 'HASH' && ($rv->{live}{memory}{result} // '') eq 'requested' ? 1 : 0;
                 $v->{resources}{balloon_state} = $part ? 'partial' : 'settling';
             }
+            # always a value: settled (the balloon is at the figure, or the node reports none), settling (above it since the start), partial (a
+            # balloon that is not at the figure and is not settling since the start: the guest has not given back all that was asked)
+            $v->{resources}{balloon_state} //= defined $balloon && $balloon != $mem_now ? 'partial' : 'settled';
         }
         delete @$v{qw(balloon_settling memory_figure_mib)};
         $v->{resources_pending} = JSON::PP::true if ref $rec->{resources_pending} eq 'HASH' && grep { $_ eq $vm->{name} } split /,/, ($rec->{resources_pending}{vm} // '');
