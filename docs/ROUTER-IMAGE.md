@@ -26,6 +26,19 @@ Names
     domain so that the plugin's `openwrt-dns-domain-change` sees the domain as
     its own and can change or clear it.
 
+A router that is not under a cluster resolver
+:   A test or bench router, or one on a cluster with no `network_dns_listen`, is
+    built only when its parameters say so: `DNS_UPSTREAM=dhcp`. Its outside leg
+    is then a DHCP client (`proto dhcp`, `peerdns 1`): address, gateway and DNS
+    come from its outside lease, `WAN_IP` only names it (its tunnel address, its
+    reservation), there is no `dns_from_cluster_resolver` rule, and the build
+    prints one line saying so. It is never the default. With neither a usable
+    `DNS_RESOLVER_KEY_FILE` (readable, with an address on the router's outside
+    network) nor `DNS_UPSTREAM=dhcp` the build is refused and the refusal names
+    both. Giving both is refused too. The image records the mode it was built
+    with: `HPS_DNS_MODE='cluster'` or `'dhcp'` in `/etc/hps-router/params`, and
+    a line of `/etc/banner`.
+
 The outside instance
 :   `dns_wan` answers the router's own domain on the outside leg and has no
     upstream, so any other name is refused there.
@@ -48,10 +61,24 @@ plugin's own installer writes the `scripts.conf` entries of the scripts it
 ships, so the plugin version decides which `openwrt-dns-*` scripts the router
 has. The seed directory is `CE_SEED`.
 
+## Putting a ctrl-exec version into the seed
+
+`router-image/ce-seed-add.sh [--dry-run] plugin|agent VERSION SOURCEDIR SEED`
+copies one version from a release directory (for the plugin, the ctrl-exec
+project's `plugins/dist`, read only) into the layout above:
+`<SEED>/plugins-<version>/` or `<SEED>/<version>/`. Each file is checked against
+the `.sha256` beside it before anything is copied; a mismatch, a file with no
+checksum, a version the source does not hold (the router's package must be
+there) or a seed file of that name that differs refuses the whole add. The seed
+gets a `SHA256SUMS` for the version. `--dry-run` prints what would be copied.
+It makes no network call. Example: `ce-seed-add.sh plugin 0.3.24 <release dir>
+<seed>`; then set `PLUGIN_VERSION=0.3.24` in the router's parameters.
+
 ## What the next build needs from an operator
 
 1. In the router's parameters file: remove `HOSTS` and `EXTRA_NAMES`; add
-   `DNS_RESOLVER_KEY_FILE` (the file of the cluster key `network_dns_listen`),
+   `DNS_RESOLVER_KEY_FILE` (the file of the cluster key `network_dns_listen`), or
+   `DNS_UPSTREAM=dhcp` for a router that is not under a cluster resolver,
    `AGENT_VERSION` and `PLUGIN_VERSION`. The repository holds a verified copy of
    plugins 0.3.23; the agent version is the one the repository holds for the
    agent.
@@ -76,6 +103,7 @@ has. The seed directory is `CE_SEED`.
 - That OpenWrt's dnsmasq init ignores the unknown option `ce_dns_domain`.
 - That the plugin 0.3.23 `openwrt-dns-domain-change` recognises the marker as
   its own (read from the plugin's source, not run).
+- That a `proto dhcp` outside leg with `peerdns 1` gives the router its lease's DNS server (`DNS_UPSTREAM=dhcp`), and that the outside network's DHCP gives it a lease at all.
 - That `list dns` on a static interface reaches `/tmp/resolv.conf.d/resolv.conf.auto`
   and so the `dns_lan` instance, as the gateway's address did.
 
