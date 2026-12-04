@@ -751,16 +751,17 @@ sub get ($self, $key) {
 # default_note($key): for a key the catalogue gives a default (its `default`, or `default_from` another key), the words that say the key is not
 # set and what it is read as: "KEY is not set (default 2.0)"; undef for a key with no default or one the catalogue does not know.
 sub default_note ($self, $key) {
-    my $q = $BY_KEY{$key} or return undef;
-    if (defined $q->{default}) {
-        return "$key is not set (default " . ($q->{default} eq '' ? 'empty' : $q->{default}) . ')';
+    my $q = $BY_KEY{$key};
+    my $note;    # undef: no default to say (a scalar, so callers take it in scalar context)
+    if ($q && defined $q->{default}) {
+        $note = "$key is not set (default " . ($q->{default} eq '' ? 'empty' : $q->{default}) . ')';
     }
-    if (defined $q->{default_from}) {
+    elsif ($q && defined $q->{default_from}) {
         my $from = $q->{default_from};
         my $v = $self->get($from);
-        return "$key is not set (default: the value of $from" . (defined $v && length $v ? ", $v now" : ', which is not set either') . ')';
+        $note = "$key is not set (default: the value of $from" . (defined $v && length $v ? ", $v now" : ', which is not set either') . ')';
     }
-    return undef;
+    return $note;
 }
 
 #--- files ---------------------------------------------------------------------------------
