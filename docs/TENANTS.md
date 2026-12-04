@@ -57,7 +57,9 @@ HPS offers a tenant four things.
 Capacity
 : HPS is responsible for knowing its overall capacity and what can still be
   provisioned. A request that exceeds the tenant's allocation, or what the
-  cluster has left, is refused when the machine is defined.
+  cluster has left, is refused when the machine is defined. The allocation is held to first: a definition it cannot hold is refused with the tenant's own
+  figures (the limit, what is in use and what is asked, for memory, vCPUs and disk) and nothing of a host; only a definition the allocation holds and no host can
+  take is refused as `no room for the machine now`.
 
 Usage inside an allocation
 : A tenant sets its own usage limits within what it has been given. HPS enforces

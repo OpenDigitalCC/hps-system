@@ -150,7 +150,15 @@ sub prepare ($wl, $tenant, $name, $text, %o) {
             _refuse("vms[$j].memory_mib must be a whole number") unless defined $vm->{memory_mib} && !ref $vm->{memory_mib} && $vm->{memory_mib} =~ /\A[1-9][0-9]*\z/;
             push @sized, { name => "$vm->{name}", mem_mib => HPS::Capacity::vm_memory_mib($vm), mem_max_mib => HPS::Capacity::vm_memory_max_mib($vm) };
         }
-        my $at = HPS::Placement::assign($wl, tenant => $tenant, name => $name, hosts => [@hosts], vms => \@sized, apart_from => $apart, needs => $needs, only_apart => (@hosts == 1 ? 1 : 0));
+        my $at = eval { HPS::Placement::assign($wl, tenant => $tenant, name => $name, hosts => [@hosts], vms => \@sized, apart_from => $apart, needs => $needs, only_apart => (@hosts == 1 ? 1 : 0)) };
+        if (my $e = $@) {
+            # A refusal for room: when the tenant's allocation cannot hold the definition either, that is what the tenant is told, with its own
+            # figures (limit, in use, requested: memory, vCPUs, disk), never the host-room text, which is for a definition the allocation holds.
+            my $text = ref $e && $e->can('message') ? $e->message : '';
+            my $counted = eval { HPS::Capacity::summarise($name, { %$raw, tenant => $tenant }, HPS::Capacity::grown_overlay($wl, $name)) };
+            HPS::Capacity::guard_define($wl, $name, $counted, as_tenant => $tenant) if $counted && $text !~ /cannot be kept apart/;
+            die $e;
+        }
         for my $vm (@{ $raw->{vms} }) { $vm->{compute_host} = $at->{ $vm->{name} } if defined $at->{ $vm->{name} } }
     }
     $raw->{tenant}  = $tenant;
