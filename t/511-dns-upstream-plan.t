@@ -93,6 +93,29 @@ unlike($nft, qr/0\.0\.0\.0\/0/, 'never everyone');
 put(network_dns_listen => '203.0.113.5');
 $nft = HPS::DnsUpstream::nft_file(planned());
 like($nft, qr/ip daddr \{ 10\.100\.1\.1, 203\.0\.113\.5 \} udp dport 53/, 'the extra listen address is covered by the same drop');
+like($nft, qr/ip daddr \{ 10\.100\.1\.1, 203\.0\.113\.5 \} udp dport \{ 67, 69 \} drop/, 'DHCP and TFTP are not offered on the resolver addresses to anyone');
+like($nft, qr/^table inet hps_dns_permit$/m, 'the rules are their own table');
+is(scalar(() = $nft =~ /^delete table /mg), 1, 'one delete, of that table only');
+unlike($nft, qr/flush|ruleset|\bip6?\s+filter\b|inet filter/, 'nothing else of the host firewall is flushed or named');
+unlike($nft, qr/accept\n\t\t/, 'the chain only drops (policy accept leaves every other address and port as it is)');
+like($nft, qr/policy accept;/, 'the chain policy is accept');
+# --- serving: what show says of each extra address
+{
+    my $pp = planned();
+    is_deeply([ map { $_->{text} } @{ HPS::DnsUpstream::serving($pp, { loaded => 0, addresses => [], cause => 'nft is not installed in the boot server' }) } ],
+        ['not serving on 203.0.113.5: the permit rules are not loaded (nft is not installed in the boot server)'], 'rules not loaded: not serving, with the cause');
+    is_deeply([ map { $_->{text} } @{ HPS::DnsUpstream::serving($pp, { loaded => 1, addresses => ['203.0.113.5'], cause => '' }) } ],
+        ['serving on 203.0.113.5: the permit rules are loaded'], 'rules loaded for it: serving');
+    like(HPS::DnsUpstream::serving($pp, { loaded => 1, addresses => ['198.51.100.9'], cause => '' })->[0]{text},
+        qr/^not serving on 203\.0\.113\.5: the permit rules are not loaded/, 'rules loaded for other addresses only: not serving');
+    my $s = HPS::DnsUpstream::read_state("$base/no-such-dir");
+    is($s->{loaded}, 0, 'no state file is "not loaded"');
+    my $sd = "$base/state"; make_path($sd);
+    open(my $sf, '>', "$sd/dns_permit.state") or die; print {$sf} "loaded 203.0.113.5 198.51.100.9\n"; close $sf;
+    is_deeply(HPS::DnsUpstream::read_state($sd), { loaded => 1, addresses => ['203.0.113.5', '198.51.100.9'], cause => '' }, 'a loaded state is read');
+    open($sf, '>', "$sd/dns_permit.state") or die; print {$sf} "not-loaded nft -f failed: boom\n"; close $sf;
+    is_deeply(HPS::DnsUpstream::read_state($sd), { loaded => 0, addresses => [], cause => 'nft -f failed: boom' }, 'a not-loaded state carries its cause');
+}
 
 # --- a forward to the resolver's own address would loop
 put(network_dns_listen => '203.0.113.20');

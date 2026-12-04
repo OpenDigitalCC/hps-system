@@ -51,12 +51,12 @@ sub main {
         if ($verb eq 'generate' && !$dry) {
             @changed = HPS::DnsUpstream::write_files($plan, $reg->cluster_dir($cluster) . '/services');
         }
-        if ($json) { print JSON::PP->new->canonical->pretty->encode({ %$plan, written => \@changed }) }
+        my $serving = HPS::DnsUpstream::serving($plan, HPS::DnsUpstream::read_state($reg->cluster_dir($cluster) . '/services'));
+        if ($json) { print JSON::PP->new->canonical->pretty->encode({ %$plan, written => \@changed, serving => $serving }) }
         else {
             print HPS::DnsUpstream::render($plan);
             if ($verb eq 'generate') { print $dry ? "\ndry run: nothing written\n" : "\nwritten: " . (@changed ? join(', ', @changed) : 'nothing changed') . "\n" }
-            print "\nnetwork_dns_listen is set, so dnsmasq.conf listens on more than the provisioning address: load services/dns_permit.nft before the resolver is relied on there\n"
-                if @{ $plan->{listen} } > 1;
+            print "\nExtra listen addresses (network_dns_listen):\n" . join('', map { "  $_->{text}\n" } @$serving) if @$serving;
         }
         return @changed ? 10 : 0;
     };

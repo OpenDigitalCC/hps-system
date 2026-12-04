@@ -54,9 +54,17 @@ it, so the files follow every change that path follows.
     needs no restart.
 
 `dns_permit.nft`
-:   An nftables file that drops DNS (UDP and TCP 53) to the resolver's
-    addresses from every source that is not permitted: the provisioning
-    network, the outside address of each router, and `network_dns_permit`.
+:   An nftables file in its own table, `hps_dns_permit`, which it deletes and
+    makes again and which touches nothing else of the boot server's firewall
+    (policy accept; no flush of any other table). On the extra listen addresses
+    only it drops DNS (UDP and TCP 53) from every source that is not permitted
+    (the provisioning network, the outside address of each router, and
+    `network_dns_permit`), and drops UDP 67 and 69 (DHCP and TFTP) from every
+    source. Every other address and port of the boot server is as it was.
+
+`dns_permit.state`
+:   One line written by the loader: `loaded <addresses>` or `not-loaded <cause>`.
+    `hps-dns-upstream show` reads it.
 
 A segment with no router gets no forward. A router with no leased or reserved
 address on a network outside the segments gets none either. The generator
@@ -80,19 +88,43 @@ boot server's host that `network_dns_listen` names. With the key empty the
 resolver is reachable by the provisioning network only, and a router cannot
 use it; the router image build refuses in that case.
 
-dnsmasq has no list of permitted sources. Where `network_dns_listen` is set,
-the permitted list is enforced by `dns_permit.nft`, which `dns_regenerate`
-loads with `nft -f` at every regeneration; if `nft` is not there or fails to
-load the file, an error line says that the resolver answers to every source
-until it is loaded. dnsmasq also serves TFTP on every address it listens on.
+dnsmasq has no list of permitted sources, so the permitted list is enforced by
+`dns_permit.nft`, and the resolver fails closed:
+
+- `dnsmasq.conf` lists an extra address (`listen-address=`) only when the rules
+  for it are loaded. `create_config_dnsmasq` generates the files and loads the
+  rules first; if the generator fails, `nft` is not installed in the boot
+  server, the file is missing or `nft -f` fails, the file is written without
+  the extra addresses (the line `# dns-listen-extras: none` says so), an error
+  names the cause, and `hps-dns-upstream show` prints `not serving on <address>:
+  the permit rules are not loaded` with the cause.
+- The same function runs when the boot services start, before dnsmasq does, so
+  a restart never leaves the resolver listening with no rules.
+- `dns_regenerate` loads the rules again and, when what dnsmasq may listen on
+  has changed (rules that loaded now do not, or the other way round, or the key
+  changed), writes `dnsmasq.conf` again and restarts dnsmasq, because dnsmasq
+  reads its listen addresses at start only. When nothing about the listen
+  addresses changed it is the one reload as before.
+
+What else answers on an extra address: dnsmasq listens for DNS, DHCP and TFTP
+on every `listen-address`, and its documented options bind DHCP and TFTP by
+interface name (`no-dhcp-interface`, `enable-tftp=<interface>`), not by address;
+the extra address is on an interface the boot server does not know, so the same
+table drops UDP 67 and 69 on the extra addresses. DHCP also needs a
+`dhcp-range` that matches the network, which none of the external networks has.
+
+The boot server must have `nft` (Debian package `nftables`) and the right to
+change its firewall (the container runs privileged on the host network, so the
+table is the host's). The boot server image is built from the Dockerfile of
+`hps-container`, another repository; its package list does not hold
+`nftables` today. Until it does, the extra addresses are never served and the
+error line says `nft is not installed in the boot server`.
 
 ## What is not built
 
 - A resolver of its own on the external network (a service machine beside the
   site firewall and the package repository). The boot server stays off the
   external network; the listen addresses above are what the code supports now.
-- Loading `dns_permit.nft` at the start of the boot services: it is loaded
-  when `dns_regenerate` runs.
 - A regeneration when a router's lease changes by itself. The files are
   rewritten at the next `dns_regenerate` (a workload reserve, create, destroy
   or forget, a host change); until then the old address stands.
@@ -112,6 +144,9 @@ These come from the dnsmasq manual and have not been seen to run here:
   domains take precedence), and that the file is read again at SIGHUP;
 - that `listen-address` with `interface` and `bind-interfaces` listens on both,
   and that no DHCP is offered where no `dhcp-range` matches the address;
+- that a `table inet` with a filter hook at priority -5 sees the packets to the
+  extra address on the boot server's host as input traffic, in the host's
+  network namespace, and that `nft -f` replaces the table without a gap;
 - that `filter-AAAA`, set in `dnsmasq.conf`, also removes AAAA answers for the
   routers' clients.
 
@@ -119,5 +154,5 @@ The lab step that shows them: set `network_dns_listen` to an address of the
 host on the external network, run `hps-dns-upstream show`, run
 `dns_regenerate`, then from a machine behind a router ask the router for a
 name of the cluster domain, a name of another segment and an outside name, and
-from an address not on the list ask the resolver directly; `hps-log dns`
+from an address not on the list ask the resolver directly (it must not answer); with `nft` made unavailable, run `dns_regenerate` and confirm that dnsmasq no longer answers on the extra address; `hps-log dns`
 shows each query and its answer.

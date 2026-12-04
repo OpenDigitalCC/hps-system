@@ -133,6 +133,8 @@ sub nft_file ($p) {
         . "\tchain input {\n\t\ttype filter hook input priority -5; policy accept;\n"
         . "\t\tip daddr { $addrs } udp dport 53 ip saddr != \@permitted drop\n"
         . "\t\tip daddr { $addrs } tcp dport 53 ip saddr != \@permitted drop\n"
+        . "\t\t# what else dnsmasq serves (TFTP, DHCP) is not offered on these addresses to anyone\n"
+        . "\t\tip daddr { $addrs } udp dport { 67, 69 } drop\n"
         . "\t}\n}\n";
 }
 
@@ -212,6 +214,40 @@ sub write_files ($p, $dir) {
         push @changed, $name;
     }
     return @changed;
+}
+
+# state_file_name: where the shell side records whether the permit rules were loaded.
+sub state_file_name { return 'dns_permit.state' }
+
+# read_state($dir): the shell side's record: { loaded => 0|1, addresses => [..], cause => text }.
+# No record is "not loaded": the rules have never been loaded by dns_regenerate or the service start.
+sub read_state ($dir) {
+    my $f = "$dir/" . state_file_name();
+    my $line;
+    if (open(my $in, '<', $f)) { $line = <$in>; close $in }
+    $line //= '';
+    chomp $line;
+    return { loaded => 1, addresses => [ _list($1) ], cause => '' } if $line =~ /\Aloaded\s+(.*)\z/;
+    return { loaded => 0, addresses => [], cause => $1 } if $line =~ /\Anot-loaded\s+(.*)\z/;
+    return { loaded => 0, addresses => [], cause => 'the rules have not been loaded yet' };
+}
+
+# serving($plan, $state): one row per extra listen address (the first listen address is the
+# provisioning one): { address, serving, text }. dnsmasq listens on an extra address only when the
+# rules for it are loaded (create_config_dnsmasq), so this is what the next start of dnsmasq does.
+sub serving ($p, $state) {
+    my @l = @{ $p->{listen} };
+    shift @l;
+    my %ok = map { $_ => 1 } ($state->{loaded} ? @{ $state->{addresses} } : ());
+    my @rows;
+    for my $a (@l) {
+        if ($ok{$a}) { push @rows, { address => $a, serving => 1, text => "serving on $a: the permit rules are loaded" } }
+        else {
+            my $why = $state->{loaded} ? 'the permit rules loaded do not include it' : $state->{cause};
+            push @rows, { address => $a, serving => 0, text => "not serving on $a: the permit rules are not loaded" . (length $why ? " ($why)" : '') };
+        }
+    }
+    return \@rows;
 }
 
 1;

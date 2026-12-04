@@ -90,16 +90,21 @@ create_config_dnsmasq() {
   # The cluster as DNS upstream of its routers (IPS-64): network_dns_listen names addresses of this
   # host the resolver also answers on, besides the provisioning address. Empty: provisioning only.
   # dnsmasq cannot restrict queries by source address: services/dns_permit.nft does (docs/NETWORKING-DNS.md).
-  local dns_listen_extra="" dns_listen_ip dns_listen_raw
-  dns_listen_raw=$(cluster_registry "$cluster" get network_dns_listen 2>/dev/null) || dns_listen_raw=""
-  dns_listen_raw=${dns_listen_raw//\"/}
-  for dns_listen_ip in ${dns_listen_raw//,/ }; do
-    if [[ "$dns_listen_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-      dns_listen_extra+="listen-address=${dns_listen_ip}"$'\n'
+  # The permit rules are generated and loaded FIRST; the extra addresses are written only if that worked
+  # (fail closed: with the rules not loaded dnsmasq answers on the provisioning address only), and the
+  # line "# dns-listen-extras:" records which, for dns_regenerate.
+  local dns_listen_extra="" dns_listen_ip dns_listen_list="" dns_listen_have
+  dns_listen_have=$(dns_listen_extras "$cluster")
+  if [[ -n "$dns_listen_have" ]]; then
+    if build_dns_upstream_file "$cluster"; then
+      for dns_listen_ip in $dns_listen_have; do
+        dns_listen_extra+="listen-address=${dns_listen_ip}"$'\n'
+        dns_listen_list+="${dns_listen_list:+ }${dns_listen_ip}"
+      done
     else
-      hps_log warn "network_dns_listen entry '${dns_listen_ip}' is not an IPv4 address; ignored"
+      hps_log error "dnsmasq.conf is written without the extra listen addresses (${dns_listen_have//$'\n'/ }): the permit rules are not loaded"
     fi
-  done
+  fi
 
   hps_log info "Configuring dnsmasq on ${dhcp_ip}..."
   
@@ -113,6 +118,7 @@ create_config_dnsmasq() {
 log-facility=DAEMON
 # Bind only to this IP (set dynamically from cluster config)
 listen-address=${dhcp_ip}
+# dns-listen-extras: ${dns_listen_list:-none}
 ${dns_listen_extra}# Answer on this interface only (the IPS is host-networked)
 interface=${dhcp_iface}
 bind-interfaces

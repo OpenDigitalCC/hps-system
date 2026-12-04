@@ -823,7 +823,7 @@ cluster defaults to the active one; `--cluster NAME` selects another.
 
 `hps-dns-upstream show [--json]`
 : Read-only. Prints what the resolver would be told and why: one forward per
-  segment domain to the router that declares `provides_network` on it, the
+  segment domain to the router that declares `provides_network` on it, whether each extra listen address is served (`not serving on <address>: the permit rules are not loaded`), the
   segments that get none and the reason, the upstreams, and each permitted
   source and why it is permitted. Writes nothing.
 

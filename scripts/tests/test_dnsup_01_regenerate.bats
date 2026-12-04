@@ -4,7 +4,8 @@
 # regenerates DHCP and DNS) runs hps-dns-upstream generate, so a change of a segment, of its router or
 # of the router's address reaches dnsmasq with it; create_config_dnsmasq includes the generated servers
 # file and listens on the extra addresses of network_dns_listen only; the nft file of permitted
-# sources is loaded when the resolver answers beyond the provisioning address.
+# sources is loaded BEFORE dnsmasq.conf lists an extra address, and the extra addresses are left out of
+# the file (fail closed) when the rules are not loaded.
 #
 # The registry, the supervisor, the generator program and nft are stubbed; the files are read.
 
@@ -28,6 +29,7 @@ setup() {
   cat > "$TEST_DIR/gen" <<'G'
 #!/bin/bash
 echo "gen $*" >> "$CALLS"
+case "${FAKE_GEN_RC:-0}" in 0|10) echo "table inet hps_dns_permit" > "$CFG/clusters/lab/services/dns_permit.nft" ;; esac
 exit "${FAKE_GEN_RC:-0}"
 G
   chmod +x "$TEST_DIR/gen"
@@ -122,12 +124,6 @@ teardown() {
   grep -qx "nft -f $CFG/clusters/lab/services/dns_permit.nft" "$CALLS"
 }
 
-@test "an nft that fails to load is an error line naming the address that is then open" {
-  FAKE_LISTEN="203.0.113.5" FAKE_NFT_RC=1 run dns_regenerate lab
-  [ "$status" -eq 0 ]
-  grep -q 'dns_permit.nft was not loaded.*answers on 203.0.113.5 to every source' "$LOGS"
-}
-
 @test "dnsmasq.conf includes the servers file and keeps the file in existence" {
   run create_config_dnsmasq
   [ "$status" -eq 0 ]
@@ -153,4 +149,84 @@ teardown() {
   FAKE_LISTEN='dns.example.org' run create_config_dnsmasq
   [ "$(grep -c '^listen-address=' "$CONF")" -eq 1 ]
   grep -q "network_dns_listen entry 'dns.example.org' is not an IPv4 address" "$LOGS"
+}
+
+# ---- fail closed: the extra listen addresses only while the permit rules are loaded ----
+
+extras_in_conf() { grep -c '^listen-address=' "$CONF"; }
+
+@test "the rules are loaded before dnsmasq.conf lists an extra address, and the file says which" {
+  FAKE_LISTEN='203.0.113.5' run create_config_dnsmasq
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "$(printf 'gen generate --cluster lab\nnft -f %s/clusters/lab/services/dns_permit.nft' "$CFG")" ]
+  grep -qx 'listen-address=203.0.113.5' "$CONF"
+  grep -qx '# dns-listen-extras: 203.0.113.5' "$CONF"
+  grep -qx 'loaded 203.0.113.5' "$CFG/clusters/lab/services/dns_permit.state"
+}
+
+@test "an nft that fails to load: no extra listen address, an error naming the cause, the state says so" {
+  FAKE_LISTEN='203.0.113.5' FAKE_NFT_RC=1 run create_config_dnsmasq
+  [ "$status" -eq 0 ]
+  [ "$(extras_in_conf)" -eq 1 ]
+  ! grep -q '203.0.113.5' "$CONF"
+  grep -qx '# dns-listen-extras: none' "$CONF"
+  grep -q 'dns_permit.nft is not loaded \(.*nft -f failed:.*\).*dnsmasq does not listen on 203.0.113.5' "$LOGS"
+  grep -q 'dnsmasq.conf is written without the extra listen addresses (203.0.113.5)' "$LOGS"
+  grep -q '^not-loaded .*nft -f failed' "$CFG/clusters/lab/services/dns_permit.state"
+}
+
+@test "nft absent from the boot server: no extra listen address, and the cause says it is not installed" {
+  FAKE_LISTEN='203.0.113.5' HPS_NFT="$TEST_DIR/no-such-nft" run create_config_dnsmasq
+  [ "$status" -eq 0 ]
+  [ "$(extras_in_conf)" -eq 1 ]
+  grep -q 'no-such-nft is not installed in the boot server' "$LOGS"
+  grep -q '^not-loaded .*is not installed' "$CFG/clusters/lab/services/dns_permit.state"
+}
+
+@test "a generator that fails leaves the extra addresses out (the rules on disk may be out of date)" {
+  FAKE_LISTEN='203.0.113.5' FAKE_GEN_RC=1 run create_config_dnsmasq
+  [ "$(extras_in_conf)" -eq 1 ]
+  ! grep -q '^nft' "$CALLS"
+  grep -q '^not-loaded the generator failed' "$CFG/clusters/lab/services/dns_permit.state"
+}
+
+@test "the start path loads the rules before dnsmasq can start: create_config_dnsmasq is in supervisor_prepare_services" {
+  FAKE_LISTEN='203.0.113.5' run create_config_dnsmasq
+  grep -q '^nft -f' "$CALLS"
+  grep -q '^  create_config_dnsmasq$' "$ROOT/lib/functions.d/supervisor-functions.sh"
+}
+
+@test "dns_regenerate: the rules stop loading while dnsmasq listens on the extra address: conf rewritten without it, dnsmasq restarted" {
+  FAKE_LISTEN='203.0.113.5' run create_config_dnsmasq
+  grep -qx 'listen-address=203.0.113.5' "$CONF"
+  : > "$CALLS"
+  FAKE_LISTEN='203.0.113.5' FAKE_NFT_RC=1 run dns_regenerate lab
+  [ "$status" -eq 0 ]
+  ! grep -q '203.0.113.5' "$CONF"
+  grep -q '^restart dnsmasq' "$CALLS"
+  ! grep -q '^reload' "$CALLS"
+  grep -q 'the permit rules are not loaded: dnsmasq does not listen on the extra addresses' "$LOGS"
+}
+
+@test "dns_regenerate: the rules load again after a failure: conf rewritten with the address, dnsmasq restarted" {
+  FAKE_LISTEN='203.0.113.5' FAKE_NFT_RC=1 run create_config_dnsmasq
+  ! grep -q '203.0.113.5' "$CONF"
+  : > "$CALLS"
+  FAKE_LISTEN='203.0.113.5' run dns_regenerate lab
+  grep -qx 'listen-address=203.0.113.5' "$CONF"
+  grep -q '^restart dnsmasq' "$CALLS"
+}
+
+@test "dns_regenerate: nothing about the listen addresses changed: one reload, no restart" {
+  FAKE_LISTEN='203.0.113.5' run create_config_dnsmasq
+  : > "$CALLS"
+  FAKE_LISTEN='203.0.113.5' run dns_regenerate lab
+  [ "$(grep -c '^reload' "$CALLS")" -eq 1 ]
+  ! grep -q '^restart' "$CALLS"
+}
+
+@test "dns_regenerate with the listen key empty never touches the state file or nft" {
+  run dns_regenerate lab
+  [ ! -e "$CFG/clusters/lab/services/dns_permit.state" ]
+  ! grep -q '^nft' "$CALLS"
 }

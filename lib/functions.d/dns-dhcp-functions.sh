@@ -81,7 +81,16 @@ dns_regenerate() {
   # The cluster as DNS upstream of its routers (IPS-64): forwards and permitted sources from the registry.
   # dnsmasq reads dns_servers at SIGHUP, so a change needs no restart; a failure leaves the files as
   # they were and does not stop the DHCP and DNS files above being used.
-  build_dns_upstream_file "$cluster" || hps_log warn "DNS upstream files not regenerated; the previous ones stand"
+  # The extra listen addresses are served only while the permit rules are loaded (fail closed): rc 2 is
+  # "generated, rules not loaded", rc 1 "generator failed"; either way dnsmasq must not listen on them.
+  local up_rc=0 listen_changed=0
+  build_dns_upstream_file "$cluster" || up_rc=$?
+  case "$up_rc" in
+    0) ;;
+    2) hps_log warn "DNS upstream files written, the permit rules are not loaded: dnsmasq does not listen on the extra addresses" ;;
+    *) hps_log warn "DNS upstream files not regenerated; the previous ones stand" ;;
+  esac
+  listen_changed=$(_dns_listen_changed "$cluster" "$up_rc")
 
   if [[ $dhcp_result -ne 0 ]] || [[ $dns_result -ne 0 ]]; then
     hps_log error "DNS/DHCP regeneration completed with errors"
@@ -94,7 +103,8 @@ dns_regenerate() {
   if [[ "$cluster" == "$active_cluster" ]]; then
     _ips_resolv_conf_update "$cluster" || hps_log warn "resolv.conf not updated"
     if [[ "$reload_services" == "true" ]]; then
-      if [[ "$wild_changed" == 1 ]]; then
+      if [[ "$wild_changed" == 1 || "$listen_changed" == 1 ]]; then
+        # dnsmasq reads its listen addresses and address= lines at start only: write the file again and restart
         create_config_dnsmasq || hps_log warn "dnsmasq.conf not rewritten; the wildcard file is included from the next start"
         supervisor_restart_service dnsmasq || hps_log warn "dnsmasq restart failed; the files are written and are read at the next dnsmasq start"
       else
@@ -108,6 +118,30 @@ dns_regenerate() {
 }
 
 #===============================================================================
+# _dns_listen_changed
+# -------------------
+# Prints 1 when the extra listen addresses dnsmasq.conf holds (its "# dns-listen-extras:" line) are not
+# the ones it may have now: the addresses of network_dns_listen when the permit rules are loaded
+# (build_dns_upstream_file returned 0), none otherwise. Prints 0 when they agree.
+#
+# Usage: _dns_listen_changed <cluster> <build_dns_upstream_file status>
+#===============================================================================
+_dns_listen_changed() {
+  local cluster="$1" up_rc="$2" want="" have="" conf
+  if [[ "$up_rc" == 0 ]]; then
+    want=$(dns_listen_extras "$cluster")
+    want=${want//$'\n'/ }
+  fi
+  conf="$(hps_get_config config_base)/clusters/${cluster}/services/dnsmasq.conf"
+  if [[ -r "$conf" ]]; then
+    have=$(sed -n 's/^# dns-listen-extras: //p' "$conf" | head -n1)
+  fi
+  [[ "$have" == none ]] && have=""
+  want=${want% }
+  if [[ "$have" == "$want" ]]; then echo 0; else echo 1; fi
+}
+
+#===============================================================================
 # build_dns_upstream_file
 # -----------------------
 # Write services/dns_servers and services/dns_permit.nft from the registry: the cluster as the
@@ -118,12 +152,12 @@ dns_regenerate() {
 #
 # Behaviour:
 #   - HPS_DNS_UPSTREAM_CMD overrides the program (tests)
-#   - when network_dns_listen is set (the resolver answers beyond the provisioning address) the file
-#     is loaded with nft at every regeneration (it replaces its own table, so twice is harmless;
-#     HPS_NFT overrides the program); a
-#     failure to load is logged as an error, because the permitted list is then not enforced
+#   - when network_dns_listen is set (the resolver would answer beyond the provisioning address) the
+#     permit rules are loaded with dns_permit_load, and dnsmasq listens on those addresses only while
+#     they are loaded (create_config_dnsmasq, dns_regenerate): the permitted list fails closed
 #
-# Returns: 0 written or unchanged, 1 on failure (the files are left as they were)
+# Returns: 0 written or unchanged (and, with network_dns_listen set, loaded); 1 the generator failed;
+#          2 generated, but the permit rules are not loaded (the cause is in services/dns_permit.state)
 #===============================================================================
 build_dns_upstream_file() {
   local cluster="${1:-}" cmd rc=0 out
@@ -140,18 +174,83 @@ build_dns_upstream_file() {
     10) hps_log info "DNS upstream files written" ;;
     *)
       hps_log error "hps-dns-upstream generate failed (exit $rc): ${out//$'\n'/ }"
+      _dns_permit_mark_failed "$cluster" "the generator failed (exit $rc), so the rules may be out of date"
       return 1
       ;;
   esac
-  local listen config_base nft
-  listen=$(cluster_registry "$cluster" get network_dns_listen 2> /dev/null) || listen=""
-  listen=${listen//\"/}
-  if [[ -n "${listen// /}" ]]; then
-    config_base=$(hps_get_config config_base) || return 1
-    nft="${HPS_NFT:-nft}"
-    "$nft" -f "${config_base}/clusters/${cluster}/services/dns_permit.nft" > /dev/null 2>&1 \
-      || hps_log error "dns_permit.nft was not loaded (${nft} -f failed): the resolver answers on ${listen} to every source until it is"
+  dns_permit_load "$cluster" || return 2
+  return 0
+}
+
+#===============================================================================
+# dns_listen_extras
+# -----------------
+# The addresses of network_dns_listen that the resolver may answer on besides the provisioning
+# address, one per line: IPv4 only; an entry that is not an address is logged and left out.
+#
+# Usage: dns_listen_extras <cluster>
+#===============================================================================
+dns_listen_extras() {
+  local cluster="${1:-}" raw ip
+  raw=$(cluster_registry "$cluster" get network_dns_listen 2> /dev/null) || raw=""
+  raw=${raw//\"/}
+  for ip in ${raw//,/ }; do
+    if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+      printf '%s\n' "$ip"
+    else
+      hps_log warn "network_dns_listen entry '${ip}' is not an IPv4 address; ignored"
+    fi
+  done
+  return 0
+}
+
+#===============================================================================
+# dns_permit_load
+# ---------------
+# Load services/dns_permit.nft (the permitted sources of the extra listen addresses) with nft and
+# record the result in services/dns_permit.state, which hps-dns-upstream show reads:
+#   loaded <addresses>   the rules are in the kernel; dnsmasq may listen on those addresses
+#   not-loaded <cause>   they are not: the file is missing, nft is not installed, or nft failed
+# The file replaces its own table only (hps_dns_permit), so loading twice is harmless and nothing
+# else of the boot server's firewall is touched. HPS_NFT overrides the program (tests).
+#
+# Usage: dns_permit_load <cluster>
+# Returns: 0 loaded, or no extra address to guard; 1 not loaded
+#===============================================================================
+dns_permit_load() {
+  local cluster="${1:-}" addrs services file nft cause="" err
+  addrs=$(dns_listen_extras "$cluster")
+  addrs=${addrs//$'\n'/ }
+  services="$(hps_get_config config_base)/clusters/${cluster}/services"
+  file="${services}/dns_permit.nft"
+  if [[ -z "${addrs// /}" ]]; then
+    rm -f "${services}/dns_permit.state"
+    return 0
   fi
+  nft="${HPS_NFT:-nft}"
+  if [[ ! -s "$file" ]]; then
+    cause="${file} does not exist"
+  elif ! command -v "$nft" > /dev/null 2>&1; then
+    cause="${nft} is not installed in the boot server"
+  elif ! err=$("$nft" -f "$file" 2>&1); then
+    cause="${nft} -f failed: ${err//$'\n'/ }"
+  fi
+  if [[ -n "$cause" ]]; then
+    printf 'not-loaded %s\n' "$cause" > "${services}/dns_permit.state"
+    hps_log error "dns_permit.nft is not loaded (${cause}): dnsmasq does not listen on ${addrs}"
+    return 1
+  fi
+  printf 'loaded %s\n' "${addrs}" > "${services}/dns_permit.state"
+  return 0
+}
+
+# _dns_permit_mark_failed <cluster> <cause>: with extra listen addresses, record that the rules cannot
+# be trusted, so that dnsmasq does not listen on them.
+_dns_permit_mark_failed() {
+  local cluster="$1" cause="$2" services
+  [[ -n "$(dns_listen_extras "$cluster")" ]] || return 0
+  services="$(hps_get_config config_base)/clusters/${cluster}/services"
+  printf 'not-loaded %s\n' "$cause" > "${services}/dns_permit.state" 2> /dev/null || true
   return 0
 }
 

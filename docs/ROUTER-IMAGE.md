@@ -57,7 +57,9 @@ has. The seed directory is `CE_SEED`.
    agent.
 2. In the cluster: `network_dns_listen` set to an address of the boot server's
    host on the router's outside network, and that address reachable from the
-   router. Without it the build is refused.
+   router. Without it the build is refused. The boot server must also have
+   `nft` (package `nftables`; the `hps-container` Dockerfile does not list it
+   yet): without it dnsmasq does not listen on that address at all.
 3. In the cluster: `network_dns_permit` holding the outside network, or the
    router's outside address (a router that declares `provides_network` and has
    a leased or reserved address is permitted by itself).
