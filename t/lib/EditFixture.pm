@@ -57,9 +57,19 @@ package EditSim {
                     return { rc => 5, stdout => '', stderr => "no free PCIe slot\n" } if $s->{no_slot};
                     push @$cards, { bridge => $br, mac => $m };
                 }
-                elsif ($op eq 'move') { my ($c) = grep { $_->{mac} eq $m } @$cards; return { rc => 3, stdout => '', stderr => "no such card\n" } unless $c; $c->{bridge} = $br }
-                elsif ($op eq 'remove') { @$cards = grep { $_->{mac} ne $m } @$cards }
-                return $ok->("VM-NIC $vm $m $op\n");
+                elsif ($op eq 'move') {
+                    my ($c) = grep { $_->{mac} eq $m } @$cards; return { rc => 3, stdout => '', stderr => "no such card\n" } unless $c;
+                    # the lab (3 December 2026): update-device answered and the guest's card stayed; the node script now reads the card back
+                    if ($s->{move_stuck}) {
+                        return { rc => 1, stdout => '', stderr => "VM-NIC-FAILED $vm $m the card is on $c->{bridge}, not $br\n" } unless $s->{move_old_script};
+                        return $ok->("VM-NIC $vm $m moved $br\n") if $s->{move_old_script} eq 'lies';
+                        return $ok->('');
+                    }
+                    $c->{bridge} = $br;
+                    return $ok->("VM-NIC $vm $m moved $br\n");
+                }
+                elsif ($op eq 'remove') { @$cards = grep { $_->{mac} ne $m } @$cards; return $ok->("VM-NIC $vm $m removed\n") }
+                return $ok->("VM-NIC $vm $m " . ($op eq 'add' ? "added $br" : $op) . "\n");
             }
         }
         return MoveSim::call($s, %c);

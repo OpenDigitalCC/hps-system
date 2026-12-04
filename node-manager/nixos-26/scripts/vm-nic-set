@@ -24,6 +24,8 @@
 # Exit 5 means "not applied, nothing changed, this guest needs a restart (or a shut-off guest) for it": no free PCIe
 # slot for an added card, a different MTU, a card whose VLAN port settings (a fabric bridge) vm-start applies.
 # Last line: VM-NIC <vm> <mac> moved|already-on|added|already-added|removed|already-removed [<bridge>]
+#   A move of a running guest reads the card back from the guest and says "moved <bridge>" only when the card is on that bridge;
+#   otherwise exit 1 with the last line VM-NIC-FAILED <vm> <mac> the card is on <bridge>, not <bridge>.
 # Exit: 0 ok, 2 usage, 3 refused (no such card, no such bridge, a state that is not running or shut off), 4 not defined,
 #       5 not applied (see above), 1 a command failed.
 #
@@ -101,7 +103,7 @@ probe() {
 }
 
 main() {
-  local xml cur new_mtu old_mtu file
+  local xml cur new_mtu old_mtu file now
   if [[ "${1:-}" == --probe ]]; then
     [[ $# -eq 2 ]] || { usage; exit 2; }
     probe "$2"
@@ -175,6 +177,13 @@ main() {
     fi
     vs update-device "$VM" "$file" --config >&2 || { log "$VM is on $BRIDGE live but its persistent definition could not be updated"; exit 1; }
     vs domif-setlink "$VM" "$MAC" up >&2 || { log "cannot set the link up"; exit 1; }
+    # the answer of update-device is not the evidence: the guest's own card is read back, and it must be on the bridge asked for
+    now=$(card_xml | sed -n -E "s/.*<source bridge='([^']+)'.*/\1/p" | head -n 1)
+    if [[ "$now" != "$BRIDGE" ]]; then
+      log "update-device answered, but $VM's card $MAC is on '${now:-no bridge}', not $BRIDGE"
+      printf 'VM-NIC-FAILED %s %s the card is on %s, not %s\n' "$VM" "$MAC" "${now:-no bridge}" "$BRIDGE" >&2
+      exit 1
+    fi
   else
     vs update-device "$VM" "$file" --config >&2 || { log "update of the definition failed"; exit 1; }
   fi

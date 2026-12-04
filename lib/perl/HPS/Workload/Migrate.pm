@@ -51,19 +51,7 @@ my $FENCED = 'A host that does not answer is the fenced case (the guests of a de
 sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
 sub _refuse ($msg) { _fail('refused', $msg) }
 sub _msg ($e) { my $m = ref $e && $e->can('message') ? $e->message : "$e"; $m =~ s/\s+\z//; return $m }
-# The reason a node script gave for failing, from its stderr. A script under set -x ends with its cleanup trace ("+ iscsiadm ... -o
-# delete"), which says nothing of why, so: the script's own marked failure line (<SCRIPT>-FAILED <subject> <reason>: VM-STATE-SAVE-FAILED,
-# MIRROR-GROW-FAILED, VM-NIC-FAILED) when there is one, else the last line that is not a trace line ("+ ..."), else the last line. The
-# marker word is dropped. The scripts put no secret in these lines (a name, a size, an iqn); the text is cut at 400 characters.
-sub _last ($t) {
-    my @l = grep { length } map { s/\r\z//r } split /\n/, ($t // '');
-    my ($m) = reverse grep { /\A[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-FAILED\s+\S/ } @l;
-    my ($l) = defined $m ? ($m =~ s/\A\S+\s+//r) : (reverse grep { !/\A\+/ } @l);
-    $l = $l[-1] unless defined $l;
-    return 'no reason given' unless defined $l;
-    $l =~ s/[^\x20-\x7e]/?/g;
-    return length $l > 400 ? substr($l, 0, 400) . '...' : $l;
-}
+sub _last ($t) { return HPS::NodeAnswer::reason($t) }
 
 sub phases { return @PHASES }
 

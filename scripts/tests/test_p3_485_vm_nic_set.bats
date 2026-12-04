@@ -35,6 +35,7 @@ case "$1" in
   domif-setlink) ;;
   update-device)
     [[ -n "${FAKE_UPDATE_RC:-}" && "$4" == --live ]] && exit "$FAKE_UPDATE_RC"
+    [[ -n "${FAKE_UPDATE_NOOP:-}" ]] && exit 0   # the lab: it answers, and the guest's card stays where it was
     m=$(sed -E -n "s/.*<mac address='([^']+)'.*/\1/p" "$3"); br=$(sed -E -n "s/.*<source bridge='([^']+)'.*/\1/p" "$3"); mt=$(sed -E -n "s/.*<mtu size='([0-9]+)'.*/\1/p" "$3")
     grep -v "^$m " "$STATE/cards.$2" > "$STATE/c.new" || true; echo "$m $br $mt" >> "$STATE/c.new"; mv "$STATE/c.new" "$STATE/cards.$2" ;;
   attach-device)
@@ -166,4 +167,20 @@ XML
   [ "$status" -eq 4 ]
   run --separate-stderr bash "$SCRIPT" --probe
   [ "$status" -eq 2 ]
+}
+
+@test "a live move the guest did not take (update-device answers 0, the card stays) is exit 1, no 'moved' line, VM-NIC-FAILED last" {
+  FAKE_UPDATE_NOOP=1 run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 1 ]
+  [[ "$output" != *moved* ]]
+  last=$(tail -n 1 <<< "$stderr")
+  [ "$last" = "VM-NIC-FAILED g1 52:54:00:00:00:01 the card is on br-a, not br-b" ]
+  grep -qx "52:54:00:00:00:01 br-a 1500" "$STATE/cards.g1"
+}
+
+@test "a live move the guest took is read back and says moved <bridge>" {
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 0 ]
+  [ "$output" = "VM-NIC g1 52:54:00:00:00:01 moved br-b" ]
+  [ "$(grep -c 'dumpxml g1 --xpath' "$SHIM_LOG")" -ge 2 ]
 }

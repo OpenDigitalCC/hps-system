@@ -32,6 +32,7 @@ no warnings 'experimental::signatures';
 
 use JSON::PP ();
 use HPS::Keysafe ();
+use HPS::NodeAnswer ();
 
 my $J = JSON::PP->new->canonical->allow_nonref;
 
@@ -416,13 +417,20 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
                 for my $t (sort { ($a->[0] eq 'add' ? 0 : $a->[0] eq 'move' ? 1 : 2) <=> ($b->[0] eq 'add' ? 0 : $b->[0] eq 'move' ? 1 : 2) } @todo) {
                     my $r = $wl->{runner}->call(mac => $mac, script => 'vm-nic-set', args => [ $n, @$t ], input => undef);
                     my $rc = $r->{rc} // 1;
-                    my ($l) = reverse grep { length } split /\n/, ($r->{stderr} // '');
-                    $l //= 'no reason given';
+                    my $l = HPS::NodeAnswer::reason($r->{stderr});
                     if ($rc == 5 && !$done) {
                         $wl->_rec_update($name, sub ($r2) { delete $r2->{nets_pending} }) unless $mark;
                         _fail('refused', "VM $n: $t->[0] could not be applied to the running guest on $label ($l); nothing was changed. Stop the machine and run define --replace again: a stopped machine is changed directly");
                     }
                     $stage->("$t->[0] on $label", sub { _fail($rc == 3 || $rc == 5 ? 'refused' : 'failed', "vm-nic-set $n $t->[0] exited $rc: $l") }) if $rc != 0;
+                    # A move is done when the node says the card is on the bridge asked for (it reads the card back from the guest): its marked
+                    # last line names the bridge. An exit 0 without that line (an older script, which answered whatever the guest did) is not done.
+                    if ($t->[0] eq 'move') {
+                        my ($out) = reverse grep { length } split /\n/, ($r->{stdout} // '');
+                        my $bridge = $t->[2];
+                        $stage->("move on $label", sub { _fail('failed', "vm-nic-set $n move exited 0 but did not say the card is on $bridge (last line: " . ($out // 'none') . ')') })
+                            unless defined $out && $out =~ /\AVM-NIC \S+ \S+ (?:moved|already-on) \Q$bridge\E\s*\z/;
+                    }
                     $done++;
                 }
             }
