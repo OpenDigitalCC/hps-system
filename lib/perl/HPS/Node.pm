@@ -699,7 +699,21 @@ sub bundle_refresh ($self, %a) {
         text => "bundle-refresh by $by exit $rc" . ($absent ? ' (no such action)' : '')) }
     else { HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'notice', kind => 'node', subject => $s, state => 'done',
         text => "bundle-refresh requested by $by") }
-    return { rc => $rc, stdout => $out, stderr => $err, absent => $absent, redacted => $hidden, by => $by, reason => $reason };
+    return { rc => $rc, stdout => $out, stderr => $err, absent => $absent, redacted => $hidden, by => $by, reason => $reason,
+        summary => ($rc ? undef : _refresh_summary($out, $err)) };
+}
+
+# _refresh_summary($stdout, $stderr): the package summary the node's init prints at the end of a refresh, from the two marked lines
+# `HPS-INIT-SUMMARY kept=<n> installed=<n>` and `HPS-INIT-PACKAGES kept=<a,b> installed=<c,d>` (read from the already redacted text, so
+# a line that was withheld is simply absent). Returns {kept, installed, kept_names => [], installed_names => []} or undef when the node
+# printed no summary (an older bundle, a refresh with no package step).
+sub _refresh_summary ($out, $err) {
+    my $text = join "\n", grep { defined } $out, $err;
+    my ($k, $i) = $text =~ /^HPS-INIT-SUMMARY kept=([0-9]+) installed=([0-9]+)\s*$/m ? ($1, $2) : ();
+    return undef unless defined $k;
+    my ($kn, $in) = $text =~ /^HPS-INIT-PACKAGES kept=(\S*) installed=(\S*)\s*$/m ? ($1, $2) : ('', '');
+    my $names = sub ($s) { [ grep { /\A[A-Za-z0-9._+-]+\z/ } split /,/, $s ] };
+    return { kept => $k + 0, installed => $i + 0, kept_names => $names->($kn), installed_names => $names->($in) };
 }
 
 #=== net-apply: the layout on a running host ============================================

@@ -128,7 +128,12 @@ _nix_why() {
 _pkg_install() {
   local err
   err="$(mktemp "${TMPDIR:-/tmp}/hps-nix-err.XXXXXX")"
-  if run nix --extra-experimental-features nix-command profile install --profile "$NIX_PROFILE" "$@" 2> "$err"; then
+  # not run(): the line says how many packages, never the store paths, the options or the cache key
+  local -a paths=()
+  local a
+  for a in "$@"; do [[ "$a" == /nix/store/* ]] && paths+=("$a"); done
+  log "+ nix profile install (${#paths[@]} package(s); options not shown)"
+  if nix --extra-experimental-features nix-command profile install --profile "$NIX_PROFILE" "$@" 2> "$err"; then
     rm -f "$err"
     return 0
   fi
@@ -157,6 +162,8 @@ pkg_add() {
   local -A held_path=()
   PKG_KEPT=0
   PKG_KEPT_NAMES=""
+  PKG_INSTALLED=0
+  PKG_INSTALLED_NAMES=""
   mapfile -t opts < <(_nix_opts)
   while read -r h; do
     [[ -z "$h" ]] || held_path["$(_pkg_key "$h")"]="$h"
@@ -174,6 +181,12 @@ pkg_add() {
       continue
     fi
     if _unsigned "$p"; then unsigned+=("$p"); else signed+=("$p"); fi
+  done
+  # the names (and the count) of what this call installs, for the summary init prints; a name once, whatever its outputs
+  for p in "${signed[@]}" "${unsigned[@]}"; do
+    k="$(_pkg_key "$p")"
+    PKG_INSTALLED=$((PKG_INSTALLED + 1))
+    [[ " $PKG_INSTALLED_NAMES " == *" ${k%%:*} "* ]] || PKG_INSTALLED_NAMES="${PKG_INSTALLED_NAMES:+$PKG_INSTALLED_NAMES }${k%%:*}"
   done
   if ((${#signed[@]} + ${#unsigned[@]} == 0)); then
     if ((PKG_KEPT > 0)); then log "pkg_add: every package is installed already ($PKG_KEPT kept at the release the node booted on)"; else log "pkg_add: every package is installed already"; fi
@@ -200,7 +213,8 @@ pkg_realise() {
   [[ -e "$p" ]] && return 0
   mapfile -t opts < <(_nix_opts)
   if _unsigned "$p"; then opts+=(--option require-sigs false); fi
-  run nix-store --realise "${opts[@]}" "$p" > /dev/null
+  log "+ nix-store --realise ${p:44} (options not shown)"
+  nix-store --realise "${opts[@]}" "$p" > /dev/null
 }
 
 # svc_start [--when-exists FILE] [--port N] [--opt Key=Value]... <name> [VAR=value...] <command> [args...]

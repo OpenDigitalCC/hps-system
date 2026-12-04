@@ -329,7 +329,15 @@ After a refresh, with **no reboot**:
   is `jq:bin`); the paths are read from the profile's
   `manifest.json`. A first install on an empty profile installs every package. When `nix profile
   install` fails, init ends with `HPS-INIT-FAILED packages <nix's own error lines>` (no option value, no
-  key text), and `hps-node bundle-refresh` shows that as the reason;
+  key text), and `hps-node bundle-refresh` shows that as the reason. No line init logs holds a cache key,
+  an `--option` value or a store path of the nix command (the log line says `+ nix profile install (<n>
+  package(s); options not shown)`; `run` shows `<value>` for every option value): the operator's views
+  withhold a whole line that holds a word that looks like a secret, so a result must not share a line with
+  the command. A refresh ends its package step with two marked lines, `HPS-INIT-SUMMARY kept=<n>
+  installed=<n>` (counts only, always readable) and `HPS-INIT-PACKAGES kept=<a,b> installed=<c,d>` (the
+  names; a name that looks like a secret withholds this line alone), and `hps-node bundle-refresh` answers
+  `BUNDLE-REFRESH ok <host>: kept <n>, installed <n> (kept <names>) (installed <names>)`; `--json` has the same
+  as `summary`;
 - a node that is paired is not paired again;
 - **a new agent version** is taken: the IPS lists the agent by store path, so a
   new version is a new path. The refresh fetches it beside the old one,

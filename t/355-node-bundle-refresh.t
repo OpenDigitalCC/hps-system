@@ -181,6 +181,24 @@ sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} }
     is($j->{reason}, '', 'CLI --json: no reason');
 
     {
+        # the lab, 4 December 2026: the summary of the refresh is in the answer, not only in the node's log
+        local $ENV{FAKE_NODE_STDERR} = "[hps-init] kept libvirt: x\nHPS-INIT-SUMMARY kept=2 installed=1\nHPS-INIT-PACKAGES kept=libvirt,mdadm installed=jq\n";
+        ($rc, $out) = $cli->('bundle-refresh', 'sch-001');
+        like($out, qr/BUNDLE-REFRESH ok sch-001: kept 2, installed 1 \(kept libvirt, mdadm\) \(installed jq\)\n\z/, 'CLI: the ok line carries the summary');
+        ($rc, $out) = $cli->('bundle-refresh', 'sch-001', '--json');
+        $j = decode_json($out);
+        is_deeply($j->{summary}, { kept => 2, installed => 1, kept_names => ['libvirt', 'mdadm'], installed_names => ['jq'] }, 'CLI --json: summary');
+        # a names line that looks like a secret is withheld alone; the counts survive
+        local $ENV{FAKE_NODE_STDERR} = "HPS-INIT-SUMMARY kept=0 installed=1\nHPS-INIT-PACKAGES kept= installed=libsecret\n";
+        ($rc, $out) = $cli->('bundle-refresh', 'sch-001');
+        like($out, qr/BUNDLE-REFRESH ok sch-001: kept 0, installed 1\n\z/, 'CLI: counts remain when the names line is withheld');
+    }
+    {
+        local $ENV{FAKE_NODE_STDERR} = "";
+        ($rc, $out) = $cli->('bundle-refresh', 'sch-001');
+        is($out, "node says hi\nBUNDLE-REFRESH ok sch-001\n", 'CLI: a node with no summary prints the plain ok line');
+    }
+    {
         my $hex = 'ef' x 32;
         local $ENV{FAKE_BUNDLE_OUT} = "fine line\nkey $hex here\nsecret=1";
         ($rc, $out) = $cli->('bundle-refresh', 'sch-001');

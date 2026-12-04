@@ -750,3 +750,55 @@ H4=/nix/store/dddddddddddddddddddddddddddddddd
   [ "${lines[-1]}" = "HPS-INIT-FAILED packages file conflict at /nix/store/xx-qemu/bin/qemu-img" ]
   [ "$(grep -c '^HPS-INIT-FAILED' <<< "$output")" -eq 1 ]
 }
+
+# F11 (lab re-proof, 4 December): the operator's views withhold a whole line that holds a word that looks like a secret, so a result
+# (kept, installed, the summary, HPS-INIT-FAILED) must never share a line with a key, an option value or the nix command.
+
+@test "init: no line of a refresh holds the cache key, an option value, or the word trusted-public-keys; the nix lines carry no store path" {
+  extract_bundle
+  printf '%s\n' /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mdadm-4.3 > "$HPS_NIX_PROFILE/manifest.json"
+  printf '%s\n' "$AGENT_V1" /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mdadm-4.4 /nix/store/dddddddddddddddddddddddddddddddd-e2fsprogs-1.47.3 > "$TEST_DIR/serve/packages"
+  run bash "$TEST_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  [[ "$output" != *trusted-public-keys* ]]
+  [[ "$output" != *"cache.nixos.org-1"* ]]
+  [[ "$output" != *6NCH* ]]
+  [[ "$output" == *"+ nix profile install (1 package(s); options not shown)"* ]]
+  # and nix itself still got its options
+  grep -q '^nix .*profile install.*--option trusted-public-keys' "$CALLS"
+}
+
+@test "run: logs the command with the value of every --option replaced, and still runs it whole" {
+  run bash -c "source '$ROOT/node-manager/bundle/adapter/nixos.sh' 2>/dev/null; $(sed -n '/^log() {/,/^}/p; /^run() {/,/^}/p' "$ROOT/node-manager/bundle/init"); run echo a --option trusted-public-keys SECRETVALUE --option x y b"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"+ echo a --option trusted-public-keys <value> --option x <value> b"* ]]
+  [[ "$output" == *"a --option trusted-public-keys SECRETVALUE --option x y b"* ]]
+}
+
+@test "init: a refresh ends its package step with two marked lines, the counts alone on the first, the names on the second" {
+  extract_bundle
+  printf '%s\n' /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mdadm-4.3 > "$HPS_NIX_PROFILE/manifest.json"
+  printf '%s\n' "$AGENT_V1" /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mdadm-4.4 /nix/store/dddddddddddddddddddddddddddddddd-e2fsprogs-1.47.3 > "$TEST_DIR/serve/packages"
+  run bash "$TEST_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^HPS-INIT-SUMMARY ' <<< "$output")" -eq 1 ]
+  grep -qx 'HPS-INIT-SUMMARY kept=1 installed=1' <<< "$output"
+  grep -qx 'HPS-INIT-PACKAGES kept=mdadm installed=e2fsprogs' <<< "$output"
+}
+
+@test "init: a boot prints no summary lines (only a refresh answers an operator)" {
+  extract_bundle
+  printf '%s\n' "$AGENT_V1" /nix/store/dddddddddddddddddddddddddddddddd-e2fsprogs-1.47.3 > "$TEST_DIR/serve/packages"
+  run bash "$TEST_DIR/bundle/init" boot
+  [[ "$output" != *HPS-INIT-SUMMARY* ]]
+}
+
+@test "the lines an operator reads survive the redaction rule: kept, the summary, the failure marker" {
+  extract_bundle
+  printf '%s\n' /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mdadm-4.3 > "$HPS_NIX_PROFILE/manifest.json"
+  printf '%s\n' "$AGENT_V1" /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mdadm-4.4 /nix/store/dddddddddddddddddddddddddddddddd-e2fsprogs-1.47.3 > "$TEST_DIR/serve/packages"
+  run bash "$TEST_DIR/bundle/init" refresh
+  printf '%s\n' "$output" > "$TEST_DIR/refresh.out"
+  run perl -I "$ROOT/lib/perl" -MHPS::Log -ne 'chomp; print HPS::Log::is_secret($_) ? "SECRET: $_\n" : "" if /^(\[hps-init\] (kept |.*package\(s\) kept|\+ nix)|HPS-INIT-)/' "$TEST_DIR/refresh.out"
+  [ -z "$output" ]
+}

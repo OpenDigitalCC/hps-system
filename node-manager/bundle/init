@@ -62,8 +62,19 @@ log() {
 }
 
 # run <command...>: log then execute; the caller decides what a failure means.
+# run <command...>: log then execute; the caller decides what a failure means. The log line has the command's words but never the value of
+# an --option (a cache key, a substituter): the lines the operator reads (hps-log host, hps-node journal) are withheld whole when a word on
+# them looks like a secret, and a result must not share a line with one.
 run() {
-  log "+ $*"
+  local -a shown=()
+  local w skip=0
+  for w in "$@"; do
+    if ((skip == 2)); then shown+=("$w"); skip=1; continue; fi       # the option's name
+    if ((skip == 1)); then shown+=("<value>"); skip=0; continue; fi  # its value is not shown
+    shown+=("$w")
+    [[ "$w" == --option ]] && skip=2
+  done
+  log "+ ${shown[*]}"
   "$@"
 }
 
@@ -428,6 +439,12 @@ step_packages() {
   if ((${#rest[@]} > 0)); then
     pkg_add "${rest[@]}" || { INIT_FAIL_MARK="packages ${PKG_FAIL_REASON:-the package step failed}"; die "adding the packages failed"; }
     [[ "${PKG_KEPT:-0}" -eq 0 ]] || log "$PKG_KEPT package(s) kept at the release this node booted on (${PKG_KEPT_NAMES}); the new release is taken at the next boot"
+    # the answer of a refresh: two marked lines, the counts alone on the first (always readable) and the names on the second (a name
+    # that looks like a secret hides only that line). hps-node bundle-refresh shows them.
+    if [[ "$MODE" != boot ]]; then
+      printf 'HPS-INIT-SUMMARY kept=%s installed=%s\n' "${PKG_KEPT:-0}" "${PKG_INSTALLED:-0}" >&2
+      printf 'HPS-INIT-PACKAGES kept=%s installed=%s\n' "${PKG_KEPT_NAMES// /,}" "${PKG_INSTALLED_NAMES// /,}" >&2
+    fi
   fi
   adapter_init "$IPS" "$OS_VERSION"
 }

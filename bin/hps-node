@@ -141,8 +141,9 @@ from the address on the node's kernel line, and relays its output and exit statu
 `hps-run <host> bundle-refresh` does for root on the IPS, open to an operator here. Any host type that runs
 the agent with that action takes it. --wait pings the agent first, as net-up does (0 to 900 seconds). The agent
 may be restarted a few seconds after the call returns (docs/BUNDLE.md). The node's output is printed, a line
-that may carry a secret as [redacted] by the rule hps-log uses; the last line is `BUNDLE-REFRESH ok <host>`
-or `BUNDLE-REFRESH failed <host>: <reason>`. --json prints {host, ok, rc, lines, redacted, stderr, reason}.
+that may carry a secret as [redacted] by the rule hps-log uses; the last line is `BUNDLE-REFRESH ok <host>: kept <n>, installed <n> (kept <names>) (installed <names>)`
+(the package summary the node's init prints; no summary part from a node whose bundle is older) or `BUNDLE-REFRESH failed <host>: <reason>`.
+--json prints {host, ok, rc, lines, redacted, stderr, reason, summary}, summary being {kept, installed, kept_names, installed_names} or null.
 The call can last as long as the node's fetch (the dispatcher's run limit is 900 s): give --timeout on the
 operator API call. One event line records the act and the acting user. Exit: 0 ok, 1 the node call failed,
 the host did not answer or its bundle has no bundle-refresh action, 2 usage, 4 not found.
@@ -448,12 +449,19 @@ sub main {
         if ($json) {
             my @l = split /\n/, $r->{stdout};
             print JSON::PP->new->canonical->pretty->encode({ host => $host, ok => ($ok ? JSON::PP::true : JSON::PP::false), rc => $r->{rc},
-                lines => \@l, redacted => $r->{redacted} + 0, stderr => $r->{stderr}, reason => $r->{reason} });
+                lines => \@l, redacted => $r->{redacted} + 0, stderr => $r->{stderr}, reason => $r->{reason}, summary => $r->{summary} });
             return $ok ? 0 : 1;
         }
         print $r->{stdout};
         print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
-        print $ok ? "BUNDLE-REFRESH ok $host\n" : "BUNDLE-REFRESH failed $host: $r->{reason}\n";
+        my $sum = '';
+        if ($ok && ref $r->{summary} eq 'HASH') {
+            my $s = $r->{summary};
+            $sum = ": kept $s->{kept}, installed $s->{installed}";
+            $sum .= ' (kept ' . join(', ', @{ $s->{kept_names} }) . ')' if @{ $s->{kept_names} };
+            $sum .= ' (installed ' . join(', ', @{ $s->{installed_names} }) . ')' if @{ $s->{installed_names} };
+        }
+        print $ok ? "BUNDLE-REFRESH ok $host$sum\n" : "BUNDLE-REFRESH failed $host: $r->{reason}\n";
         return $ok ? 0 : 1;
     }
     if ($op eq 'net-up') {
