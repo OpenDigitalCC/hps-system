@@ -95,7 +95,7 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   run ce_ips_agent_bring_up
   [ "$status" -eq 0 ]
   s="$CTRL_EXEC_IPS_AGENT_ETC/scripts.conf"
-  [ "$(grep -c ' profile=ips-admin' "$s")" -eq 25 ]
+  [ "$(grep -c ' profile=ips-admin' "$s")" -eq 26 ]
   grep -qx "hps-onboard = $TEST_DIR/sys/ips-admin/hps-onboard profile=ips-admin" "$s"
   grep -qx "hps-bmc-credential = $TEST_DIR/sys/ips-admin/hps-bmc-credential profile=ips-admin input=raw" "$s"
   grep -qx "hps-cluster-config-apply = $TEST_DIR/sys/ips-admin/hps-cluster-config-apply profile=ips-admin input=raw" "$s"
