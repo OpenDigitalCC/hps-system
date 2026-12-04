@@ -543,7 +543,7 @@ sub _drain_migrate ($wl, $mac, $label, $rec, $grp, $seq) {
     };
     _ev($wl, 'workload', 'info', $name, 'requested', "drain $label: $what: migrating it to $pre->{to}");
     my $r = eval { HPS::Workload::Migrate::migrate($wl, $name, lock => $lock, any_host => 1) };
-    return $finish->('done', undef, $r->{to}, (defined $r->{pause_seconds} ? "pause $r->{pause_seconds} s" : undef)) if $r;
+    return $finish->('done', undef, $r->{to}, (defined $r->{pause_seconds} ? "paused $r->{pause_seconds} s" : undef)) if $r;
     my $err = _msg($@);
     # Past the point of no return the guests run on the new host: the migration is done and its clean-up is not.
     my $m = eval { $wl->record($name) };

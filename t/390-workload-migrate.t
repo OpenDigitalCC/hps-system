@@ -33,13 +33,23 @@ my ($SRC, $DST);
     is(scalar(mutating($sim)), 0, 'it changed nothing on any node');
     is(state($f, $wl, 'web'), $before, 'nor in the registry');
     my @s = map { $_->{script} } @{ $r->{plan} };
-    my @want = qw(net-bridge-ensure storage-zvol-create iscsi-export vm-state-save mirror-stop vm-status mirror-status iscsi-export iscsi-revoke iscsi-export iscsi-revoke iscsi-export iscsi-revoke mirror-assemble vm-define vm-state-restore vm-undefine iscsi-unexport storage-zvol-destroy);
+    # before the pause: the scratch volume made and exported to both hosts, both disk legs admitted to the destination; in the pause: the
+    # save, the stop and its confirmation, the assembly, the define, the restore; after it: the source's revokes, the clean-up
+    my @want = qw(net-bridge-ensure storage-zvol-create iscsi-export iscsi-export iscsi-export iscsi-export vm-state-save mirror-stop vm-status mirror-status mirror-assemble vm-define vm-state-restore iscsi-revoke iscsi-revoke vm-undefine iscsi-unexport storage-zvol-destroy);
     is_deeply(\@s, [ map { /^storage-/ ? $_ : $_ } @want ], 'the steps, in order') or diag "@s";
     my ($save) = grep { $_->{script} eq 'vm-state-save' } @{ $r->{plan} };
     my ($stop) = grep { $_->{script} eq 'mirror-stop' } @{ $r->{plan} };
     my ($assemble) = grep { $_->{script} eq 'mirror-assemble' } @{ $r->{plan} };
     ok($save->{n} < $stop->{n} && $stop->{n} < $assemble->{n}, 'the save comes before the stop and the stop before the assemble on the other host');
+    is_deeply([ map { $_->{script} } grep { $_->{paused} } @{ $r->{plan} } ], [qw(vm-state-save mirror-stop vm-status mirror-status mirror-assemble vm-define vm-state-restore)],
+        'the plan marks exactly the save, the stop and its confirmation, the assembly, the define and the restore as inside the pause');
+    my ($firstrevoke) = grep { $_->{script} eq 'iscsi-revoke' } @{ $r->{plan} };
+    my ($restore) = grep { $_->{script} eq 'vm-state-restore' } @{ $r->{plan} };
+    ok($firstrevoke->{n} > $restore->{n}, 'the revokes of the source come after the restore');
+    my @grants = grep { $_->{script} eq 'iscsi-export' } @{ $r->{plan} };
+    ok(@grants == 4 && !grep({ $_->{n} > $save->{n} } @grants), 'every grant to the destination comes before the save');
     like(HPS::Workload::Migrate::render($r), qr/^Dry run: migrate web from ca to cb; nothing is changed\./, 'the text says so');
+    like(HPS::Workload::Migrate::render($r), qr/^  \d+\. \[paused\] on ca: vm-state-save /m, 'and marks the steps in the pause in the text');
     like(HPS::Workload::Migrate::render($r), qr/note: the saved memory goes to a scratch volume on sch-001, a disk reached over iSCSI.*slower than NVRAM/, 'and says where the memory goes and that it is a disk');
     ok(scalar(grep { $_->{script} =~ /^(vm-compat|vm-status|mirror-status)$/ } $sim->calls) >= 3, 'the nodes were asked (read-only) to make the plan');
 }
@@ -50,15 +60,18 @@ my ($SRC, $DST);
     my ($ca, $cb) = macs($f, 'ca', 'cb');
     my $r = mig($wl, to => 'cb');
     ok($r->{migrated}, 'migrated');
-    like(HPS::Workload::Migrate::render($r), qr/^migrate ok: workload web migrated from ca to cb \(pause \d+ s\)/, 'the text says so');
+    like(HPS::Workload::Migrate::render($r), qr/^migrate ok: workload web migrated from ca to cb \(paused \d+ s, total \d+ s\)/, 'the text says so');
     my @log = @{ $sim->{log} };
     my $save = $sim->index_of(qr/^$ca save web-vm/);
     my $stop = $sim->index_of(qr/^$ca stop web-vm-root/);
-    my $first_export_dest = $sim->index_of(qr/export iqn\.\S*web-web-vm-root iqn\.\S*:cb$/);
+    my $last_export_dest = 0;
+    for my $i (0 .. $#log) { $last_export_dest = $i if $log[$i] =~ /export iqn\.\S*web-web-vm-\S+ iqn\.\S*:cb$/ }
     my $assemble_dest = $sim->index_of(qr/^$cb assemble web-vm-root/);
     my $restore = $sim->index_of(qr/^$cb restore web-vm/);
-    ok($save >= 0 && $save < $stop && $stop < $first_export_dest && $first_export_dest < $assemble_dest && $assemble_dest < $restore, 'one place: saved, stopped on the source, handed over, assembled on the destination, restored')
-        or diag join "\n", @log;
+    my $revoke = $sim->index_of(qr/revoke iqn\.\S*web-web-vm-root iqn\.\S*:ca$/);
+    ok($last_export_dest < $save && $save < $stop && $stop < $assemble_dest && $assemble_dest < $restore && $restore < $revoke,
+        'one place: the destination admitted, saved, stopped on the source, assembled on the destination, restored, and only then the source revoked') or diag join "\n", @log;
+    is_deeply($sim->{denied}, [], 'no node logged in to a leg it had no access to');
     is_deeply($sim->{violations}, [], 'the simulated nodes saw no mirror assembled in two places');
     for my $k (grep { /web-web-vm-root$/ } keys %{ $sim->{acl} }) {
         is_deeply([ sort keys %{ $sim->{acl}{$k} } ], [ MoveFixture::init_of($f, 'cb') ], "target $k admits the destination alone");
@@ -216,27 +229,35 @@ for my $case ([ 'ca', 'vm-state-save' ], [ 'cb', 'vm-state-restore' ], [ 'cb', '
     my ($ca, $cb) = macs($f, 'ca', 'cb');
     $sim->{stop_noop}{$ca} = 1;
     my $e = failed('a mirror that is still assembled after its stop', $wl, qr/stopping the mirrors on ca/, to => 'cb');
-    is($sim->index_of(qr/export \S+ \S+:cb$/), -1, 'no export was handed to the destination');
+    is($sim->index_of(qr/^$cb assemble/), -1, 'the destination assembled nothing');
+    is($sim->index_of(qr/revoke \S+ \S+:ca$/), -1, 'and nothing was revoked from the source before the back-out');
     is_deeply($sim->{violations}, [], 'never in two places');
 }
 
 #--- a failure at each step: it backs out by itself and the guest runs on the source
-my @steps = (
-    [ 'the scratch volume is created', 'sch-001', 'storage-zvol-create' ],
-    [ 'the scratch export', 'sch-001', 'iscsi-export' ],
-    [ 'the save', 'ca', 'vm-state-save' ],
-    [ 'the mirror stop', 'ca', 'mirror-stop' ],
-    [ 'the revoke of the hand-over', 'sch-001', 'iscsi-revoke' ],
-    [ 'the define on the destination', 'cb', 'vm-define' ],
-    [ 'the assemble on the destination', 'cb', 'mirror-assemble' ],
-    [ 'the restore on the destination', 'cb', 'vm-state-restore' ],
-);
+# EVERY step of the plan up to and including the restore, one run each: the call fails, the back-out puts the guest back on the source
+# (the source's admission was never removed; the destination's is taken away; the scratch volume is gone). The steps after the restore
+# are the next block.
+my (@steps, @after);
+{
+    my ($f, $wl, $sim) = fresh();
+    my $r = mig($wl, to => 'cb', dry_run => 1);
+    my (%seen, $rn);
+    for my $p (@{ $r->{plan} }) {
+        next if $p->{script} =~ /^(vm-status|mirror-status|net-bridge-ensure)$/;    # the bridge is made before the mark: nothing to back out
+        my $nth = ++$seen{"$p->{host} $p->{script}"};
+        $rn = $p->{n} if $p->{script} eq 'vm-state-restore';
+        push @{ defined $rn && $p->{n} > $rn ? \@after : \@steps }, [ "step $p->{n}, $p->{script} on $p->{host} (call $nth)", $p->{host}, $p->{script}, $nth ];
+    }
+}
+is(scalar(@steps), 10, 'ten steps up to the restore (the scratch volume, four grants, the save, the stop, the assembly, the define, the restore) are each failed once') or diag join "\n", map { $_->[0] } @steps;
+is(scalar(@after), 5, 'and five after it');
 for my $s (@steps) {
-    my ($label, $host, $script) = @$s;
+    my ($label, $host, $script, $nth) = @$s;
     my ($f, $wl, $sim) = fresh();
     my ($ca, $cb) = macs($f, 'ca', 'cb');
     my $mac = MoveFixture::mac($f, $host);
-    $sim->fail_once($mac, $script, 1);
+    $sim->fail_nth($mac, $script, $nth, 1);
     my $e = failed("a failure at $label", $wl, qr/migrate web: .*(The workload was put back and runs on ca|back-out)/, to => 'cb');
     my $rec = MoveFixture::rec_of($f, 'web');
     is($sim->{domain}{"$ca web-vm"}, 'running', "$label: the guest runs on the source again");
@@ -244,6 +265,7 @@ for my $s (@steps) {
     is($rec->{vms}{'web-vm'}{state}, 'running', "$label: running");
     ok(!$rec->{migrate_pending}, "$label: the mark is gone");
     is_deeply($sim->{violations}, [], "$label: never assembled in two places");
+    is_deeply($sim->{denied}, [], "$label: no login without access");
     is($sim->{mirror}{"$ca web-vm-root"}, 'clean', "$label: the mirror is assembled on the source");
     ok(!exists $sim->{mirror}{"$cb web-vm-root"}, "$label: and not on the destination");
     for my $k (grep { /web-web-vm-root$/ } keys %{ $sim->{acl} }) {
@@ -252,6 +274,95 @@ for my $s (@steps) {
     is(MoveFixture::def_of($wl, 'web')->{vms}[0]{compute_host}, 'ca', "$label: the definition is unchanged");
     is(scalar(keys %{ $sim->{saved} }), 0, "$label: no saved state is left");
     ok(scalar(MoveFixture::events($f, qr/migrate web failed/)), "$label: an event says it failed");
+}
+
+#--- every step AFTER the restore: the guests run on the destination (the point of no return); run again, it finishes
+for my $s (@after) {
+    my ($label, $host, $script, $nth) = @$s;
+    my ($f, $wl, $sim) = fresh();
+    my ($ca, $cb) = macs($f, 'ca', 'cb');
+    $sim->fail_nth(MoveFixture::mac($f, $host), $script, $nth, 1);
+    failed("a failure at $label", $wl, qr/The guests run on cb; run hps-workload migrate web again to finish cleaning up ca/, to => 'cb');
+    is($sim->{domain}{"$cb web-vm"}, 'running', "$label: the guest runs on the destination");
+    is(MoveFixture::rec_of($f, 'web')->{migrate_pending}{phase}, 'restored', "$label: the mark is at restored");
+    ok(!grep({ $_->{mac} eq $ca && $_->{script} eq 'mirror-assemble' } $sim->calls), "$label: nothing was put back on the source");
+    my $r = mig($wl);
+    ok($r->{migrated}, "$label: run again, it finishes");
+    ok(!MoveFixture::rec_of($f, 'web')->{migrate_pending}, "$label: the mark is gone");
+    is($sim->{domain}{"$ca web-vm"}, undef, "$label: the source holds nothing");
+    for my $k (grep { /web-web-vm-root$/ } keys %{ $sim->{acl} }) {
+        is_deeply([ sort keys %{ $sim->{acl}{$k} } ], [ MoveFixture::init_of($f, 'cb') ], "$label: $k admits the destination alone");
+    }
+    is_deeply($sim->{violations}, [], "$label: never in two places");
+}
+
+#--- an interrupted run (the process is gone): resumed at each phase it can stop in, it goes on and finishes
+for my $case ([ 'vm-state-save', 'saving' ], [ 'mirror-stop', 'saved' ], [ 'mirror-assemble', 'stopped' ], [ 'vm-state-restore', 'restoring' ]) {
+    my ($script, $phase) = @$case;
+    my ($f, $wl, $sim) = fresh();
+    my ($ca, $cb) = macs($f, 'ca', 'cb');
+    $sim->fail_nth(MoveFixture::mac($f, $script =~ /^vm-state-save|^mirror-stop/ ? 'ca' : 'cb'), $script, 1, 1);
+    failed("stopped at $script, no back-out", $wl, qr/migrate web: /, to => 'cb', no_backout => 1);
+    is(MoveFixture::rec_of($f, 'web')->{migrate_pending}{phase}, $phase, "the mark is at $phase");
+    my $r = mig($wl);
+    ok($r->{migrated}, "resumed from $phase: it goes forward and finishes");
+    is($sim->{domain}{"$cb web-vm"}, 'running', "resumed from $phase: the guest runs on cb");
+    is_deeply($sim->{violations}, [], "resumed from $phase: never in two places");
+    is_deeply($sim->{denied}, [], "resumed from $phase: no login without access");
+    for my $k (grep { /web-web-vm-root$/ } keys %{ $sim->{acl} }) {
+        is_deeply([ sort keys %{ $sim->{acl}{$k} } ], [ MoveFixture::init_of($f, 'cb') ], "resumed from $phase: $k admits the destination alone");
+    }
+}
+
+#--- a back-out that is itself interrupted after the guest is back (the revoke of the destination fails): the mark stays, run --to ca again, it finishes
+{
+    my ($f, $wl, $sim) = fresh();
+    my ($ca, $cb) = macs($f, 'ca', 'cb');
+    $sim->fail_once($cb, 'vm-state-restore', 1);
+    $sim->fail_nth(MoveFixture::mac($f, 'sch-001'), 'iscsi-revoke', 1, 1);
+    failed('the restore fails and the back-out cannot revoke the destination', $wl, qr/The back-out to ca failed as well.*taking the admission of cb away/, to => 'cb');
+    is($sim->{domain}{"$ca web-vm"}, 'running', 'the guest runs on the source meanwhile');
+    ok(MoveFixture::rec_of($f, 'web')->{migrate_pending}, 'the mark stays');
+    my $r = mig($wl, to => 'ca');
+    ok($r->{back}, 'migrate --to ca finishes the back-out');
+    ok(!MoveFixture::rec_of($f, 'web')->{migrate_pending}, 'the mark is gone');
+    for my $k (grep { /web-web-vm-root$/ } keys %{ $sim->{acl} }) {
+        is_deeply([ sort keys %{ $sim->{acl}{$k} } ], [ MoveFixture::init_of($f, 'ca') ], "$k admits the source alone");
+    }
+    is_deeply($sim->{violations}, [], 'never in two places');
+}
+
+#--- a mark an older run left (it has no `order`, it stopped before its own hand-over): going forward does that hand-over, then finishes
+{
+    my ($f, $wl, $sim) = fresh();
+    my ($ca, $cb) = macs($f, 'ca', 'cb');
+    $sim->fail_nth($cb, 'mirror-assemble', 1, 1);
+    failed('stopped at the assemble, no back-out', $wl, qr/migrate web: /, to => 'cb', no_backout => 1);
+    $wl->_rec_update('web', sub { my ($r) = @_; delete $r->{migrate_pending}{order}; $r->{migrate_pending}{phase} = 'stopped' });
+    my $r = mig($wl);
+    ok($r->{migrated}, 'an older mark: it goes forward and finishes');
+    is($sim->{domain}{"$cb web-vm"}, 'running', 'the guest runs on cb');
+    for my $k (grep { /web-web-vm-/ } keys %{ $sim->{acl} }) {
+        is_deeply([ sort keys %{ $sim->{acl}{$k} } ], [ MoveFixture::init_of($f, 'cb') ], "$k admits the destination alone");
+    }
+    is_deeply($sim->{violations}, [], 'never in two places');
+}
+
+#--- the simulated nodes enforce what the order relies on: no assemble where the source's array is still assembled, no login without access
+{
+    my ($f, $wl, $sim) = fresh();
+    my ($ca, $cb) = macs($f, 'ca', 'cb');
+    my $r = $sim->call(mac => $cb, script => 'mirror-assemble', args => [ 'web-vm-root' ], input => undef);
+    is($r->{rc}, 1, 'an assemble on the destination while the source holds the array: refused');
+    like($r->{stderr}, qr/assembled on another host/, 'with the node\'s kind of words');
+    is(scalar(@{ $sim->{violations} }), 1, 'and recorded as a violation');
+    my ($leg) = grep { /web-web-vm-root$/ } map { (split ' ', $_, 2)[1] } keys %{ $sim->{acl} };
+    $sim->{violations} = [];
+    delete $sim->{mirror}{"$ca web-vm-root"};
+    my $d = $sim->call(mac => $cb, script => 'mirror-assemble', args => [ 'web-vm-root', '--leg', "iscsi:192.0.2.11:$leg" ], input => undef);
+    is($d->{rc}, 1, 'a login of the destination to a leg whose target does not admit it: refused');
+    like($d->{stderr}, qr/authorization failure/, 'as an iSCSI initiator is');
+    is(scalar(@{ $sim->{denied} }), 1, 'and recorded');
 }
 
 #--- the back-out fails as well: the mark stays; --to the source runs it again; the other verbs refuse meanwhile

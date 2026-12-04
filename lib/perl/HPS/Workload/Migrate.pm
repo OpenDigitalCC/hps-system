@@ -7,20 +7,31 @@ package HPS::Workload::Migrate;
 # scratch iSCSI volume a storage host exports to one compute host after the other; every export is handed over by admitting the
 # destination's initiator and then revoking the source's (iscsi-export, then iscsi-revoke), never opened to every host.
 #
+# THE PAUSE (the guest is off from the start of vm-state-save to the end of vm-state-restore) holds only what needs the guest off:
+# the save, the stop of the mirrors on the source (and the read-only confirmation), the assembly of the mirrors on the destination,
+# the define and the restore. Everything else is outside it: BEFORE the save the scratch volumes are made and exported to BOTH
+# hosts, every disk leg is also admitted to the destination (an ACL entry is permission to log in, not a login: the destination logs
+# in only at its mirror-assemble, after the source's mirror-stop has logged the source out) and the destination's VXLAN link is made;
+# AFTER the restore the source's initiator is revoked from every leg, the source's shut-off definition is removed and the scratch
+# volumes are discarded. A volume is still never open on two hosts: nothing logs in on the destination before the source's arrays
+# are stopped and confirmed absent with no session.
+#
 # The record is marked migrate_pending {from, to, at, by, phase, scratch, paused_at}; every other verb refuses the workload
 # while it is there (status and console excepted). The phases, in order:
 #   begun      the mark is written; nothing has changed on a node (but the destination's bridges)
-#   prepared   one scratch zvol per VM exists on a storage host and is exported to the SOURCE's initiator
+#   prepared   one scratch zvol per VM exists on a storage host and is exported to the source's AND the destination's initiator,
+#              every disk leg also admits the destination, the destination's VXLAN link is up (nothing logged in there)
 #   saving     the VMs are recorded `migrating` and vm-state-save is being run (the pause begins)
 #   saved      every VM is saved onto its scratch volume and is off on the source
 #   stopped    every mirror is stopped on the source and CONFIRMED (read-only) absent with no session
-#   handed     every export (disks and scratch) admits the destination alone
-#   assembled  the guests are defined on the destination (with their MACs) and the mirrors assembled there
+#   handed     (no longer set: the hand-over is split into the admission before the save and the revoke after the restore; a mark
+#              of that phase written by an older run is still read)
+#   assembled  the mirrors are assembled on the destination and the guests defined there (with their MACs)
 #   restoring  vm-state-restore is being run on the destination
 #   restored   the guests run on the destination: THE POINT OF NO RETURN. Only the clean-up of the source is left
 # Before `restored` the memory file is intact and the disks are untouched since the save, so the source can always restore: the
-# back-out is the mirror image of the way forward (stop on the destination and confirm, admit the source and revoke the
-# destination, assemble on the source, restore). A failure before `restored` backs out by itself; if that fails too the mark
+# back-out is the mirror image of the way forward (stop on the destination and confirm, assemble on the source, restore, and only
+# then take the destination's admission away again: the source's was never removed). A failure before `restored` backs out by itself; if that fails too the mark
 # stays and `migrate <name> --to <source>` runs it again; `migrate <name>` with a mark and no --to goes forward. A restore consumes
 # the saved state (vm-state-restore removes it), and nothing offers the scratch volume to a restore after `restored`.
 #
@@ -273,7 +284,7 @@ sub _scratch ($c) {
 
 sub _do ($c, $mac, $label, $script, $args, $what = undef) {
     if ($c->{dry}) {
-        push @{ $c->{plan} }, { n => scalar(@{ $c->{plan} }) + 1, host => $label, script => $script, args => [@$args], (defined $what ? (what => $what) : ()) };
+        push @{ $c->{plan} }, { n => scalar(@{ $c->{plan} }) + 1, host => $label, script => $script, args => [@$args], (defined $what ? (what => $what) : ()), paused => ($c->{in_window} ? 1 : 0) };
         return { rc => 0, stdout => '', stderr => '', dry => 1 };
     }
     my $t0 = $c->{wl}{now}->();
@@ -288,7 +299,7 @@ sub _do ($c, $mac, $label, $script, $args, $what = undef) {
 # the verb's answer and in the text of a failure, so the pause can be read step by step.
 sub _took ($c, $label, $what, $t0) {
     my $s = int($c->{wl}{now}->() - $t0 + 0.5);
-    push @{ $c->{steps} }, { host => $label, script => $what, seconds => $s };
+    push @{ $c->{steps} }, { host => $label, script => $what, seconds => $s, paused => ($c->{in_window} ? 1 : 0) };
     return $s;
 }
 
@@ -311,7 +322,7 @@ sub _st ($c, $host, $op, %a) {
     if ($c->{dry}) {
         # a plan does not run the export before it, so the record still names the initiator the revoke removes: the plan is written out
         my $p = $op eq 'revoke' ? { script => 'iscsi-revoke', args => [ $a{iqn}, '--initiator', $a{initiator} ] } : $st->plan($op, %a)->[0];
-        push @{ $c->{plan} }, { n => scalar(@{ $c->{plan} }) + 1, host => $host, script => $p->{script}, args => [ @{ $p->{args} } ], what => ($a{what} // "storage $op") };
+        push @{ $c->{plan} }, { n => scalar(@{ $c->{plan} }) + 1, host => $host, script => $p->{script}, args => [ @{ $p->{args} } ], what => ($a{what} // "storage $op"), paused => ($c->{in_window} ? 1 : 0) };
         return;
     }
     delete $a{what};
@@ -498,13 +509,37 @@ sub _run_forward ($c) {
         . ". The workload is marked migrate_pending (phase $c->{mark}{phase}): hps-workload migrate $c->{name} --to $c->{from_name} tries the back-out again, hps-workload migrate $c->{name} goes forward");
 }
 
-# Make the scratch volumes and export them to the source's initiator.
+# Before the save, with the guests still running: the scratch volumes are made and exported to the source's initiator (which writes
+# the memory) and then admitted to the destination's (which logs in only at the restore, after the source's save has logged out);
+# every disk leg also admits the destination's initiator (the source's stays: the target admits both for this while, and nothing is
+# logged in on the destination); the destination's VXLAN link is made. None of it needs the guest off.
 sub _prepare_scratch ($c) {
     for my $vm (@{ $c->{def}{vms} }) {
         my $s = $c->{scratch}{ $vm->{name} };
         _st($c, $s->{host}, 'zvol-create', dataset => $s->{dataset}, size => $s->{size}, what => "the scratch volume for the saved memory of $vm->{name}");
         _st($c, $s->{host}, 'export', dataset => $s->{dataset}, iqn => $s->{iqn}, initiator => $c->{old_init}, portal => $s->{portal},
-            what => "the scratch volume is exported to the initiator of $c->{from_label} alone");
+            what => "the scratch volume is exported to the initiator of $c->{from_label} (it writes the saved memory)");
+        _st($c, $s->{host}, 'export', dataset => $s->{dataset}, iqn => $s->{iqn}, initiator => $c->{new_init}, portal => $s->{portal},
+            what => "the scratch volume also admits the initiator of $c->{to_label} (it logs in at the restore, after the save has logged out)");
+    }
+    return;
+}
+
+# The destination admitted to every disk leg and its VXLAN link made, before the save. An ACL entry is permission to log in, not a
+# login: the destination logs in only in mirror-assemble, after the source's mirror-stop has logged the source out.
+sub _admit_destination ($c) {
+    my ($wl, $to) = @$c{qw(wl to_label)};
+    for my $l (@{ $c->{legs} }) {
+        _st($c, $l->{host}, 'export', dataset => $l->{dataset}, iqn => $l->{iqn}, initiator => $c->{new_init}, portal => $l->{portal},
+            what => "admits the initiator of $to as well as the source's: nothing is logged in on $to until its mirror-assemble, after the source's mirror-stop");
+    }
+    my %vx;
+    for my $vm (_vms_start($c)) {
+        my ($v) = grep { $_->{name} eq $vm->{name} } @{ $c->{def_to}{vms} };
+        for my $x ($wl->_vxlan_calls($v, $c->{to_mac}, \%vx)) {
+            my $r = _do($c, $c->{to_mac}, $to, $x->{script}, $x->{args}, "the VXLAN link on the destination, made before the pause");
+            _fail('failed', "$x->{script} exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0;
+        }
     }
     return;
 }
@@ -515,13 +550,15 @@ sub _leg ($s) { return "iscsi:$s->{portal}:$s->{iqn}" }
 sub _vms_stop ($c) { return reverse $c->{wl}->_ordered($c->{def}) }
 sub _vms_start ($c) { return $c->{wl}->_ordered($c->{def}) }
 
-sub _handover ($c, $to_init, $from_init, $to_label) {
+# _handover($c, $to_init, $from_init, $to_label, scratch => 0|1): the disk legs admit $to_init alone ("export" first: it also makes the
+# record name it, so the revoke is allowed). The scratch volumes only for an older run's hand-over (scratch => 1).
+sub _handover ($c, $to_init, $from_init, $to_label, %o) {
     for my $l (@{ $c->{legs} }) {
         _st($c, $l->{host}, 'export', dataset => $l->{dataset}, iqn => $l->{iqn}, initiator => $to_init, portal => $l->{portal},
             what => "admits the initiator of $to_label (the target keeps the other one for this moment: nothing is logged in on either)");
         _st($c, $l->{host}, 'revoke', iqn => $l->{iqn}, initiator => $from_init, what => 'removes the other host\'s initiator: the export admits one host');
     }
-    for my $vm (@{ $c->{def}{vms} }) {
+    for my $vm ($o{scratch} ? @{ $c->{def}{vms} } : ()) {
         my $s = $c->{scratch}{ $vm->{name} };
         _st($c, $s->{host}, 'export', dataset => $s->{dataset}, iqn => $s->{iqn}, initiator => $to_init, portal => $s->{portal}, what => "the scratch volume of $vm->{name}: admits $to_label");
         _st($c, $s->{host}, 'revoke', iqn => $s->{iqn}, initiator => $from_init, what => "the scratch volume of $vm->{name}: removes the other host");
@@ -545,7 +582,7 @@ sub _forward ($c) {
             else { _stage($c, "preparing $to", "Nothing else was changed.", sub { HPS::Workload::Move::_prepare_nets($wl, $name, $c->{def_to}, $tm, $to) }) }
         }
         unless ($c->{dry}) {
-            $wl->_rec_update($name, sub ($r) { $r->{migrate_pending} = { from => $c->{from_name}, to => $c->{to_name}, at => $wl->_stamp, by => $wl->{by}, phase => 'begun', scratch => $c->{scratch} } });
+            $wl->_rec_update($name, sub ($r) { $r->{migrate_pending} = { from => $c->{from_name}, to => $c->{to_name}, at => $wl->_stamp, by => $wl->{by}, phase => 'begun', order => 2, scratch => $c->{scratch} } });
             $c->{mark} = $wl->record($name)->{migrate_pending};
         }
         $c->{ph} = $PH{begun};
@@ -556,11 +593,13 @@ sub _forward ($c) {
     #--- the scratch volumes, exported to the source
     if ($at < $PH{prepared}) {
         $stg->('the scratch volumes for the saved memory', sub { _prepare_scratch($c) });
+        $stg->("admitting $to to the disks (nothing is logged in there)", sub { _admit_destination($c) });
         _set_phase($c, 'prepared');
         $at = $c->{ph} // $PH{prepared};
     }
 
     #--- the pause begins: every VM saved onto its scratch volume, consumers first
+    if ($at < $PH{restored}) { $c->{in_window} = 1 }
     if ($at < $PH{saved}) {
         unless ($c->{dry}) {
             _set_phase($c, 'saving');
@@ -599,7 +638,7 @@ sub _forward ($c) {
                 my $in = $wl->_vm_info($def, $vm);
                 my @q = ([ 'vm-status', [ $vm->{name} ] ], map { [ 'mirror-status', [ $_->{mirror} ] ] } grep { $_->{mirrored} } @{ $in->{disks} });
                 for my $q (@q) {
-                    if ($c->{dry}) { _do($c, $fm, $from, @$q, 'asked, read-only: nothing is assembled or logged in on the source before the hand-over'); next }
+                    if ($c->{dry}) { _do($c, $fm, $from, @$q, 'asked, read-only: nothing is assembled or logged in on the source before the destination logs in'); next }
                     my $r = _ask($c, $fm, $from, @$q);
                     HPS::Workload::Move::_confirm($from, @$q, $r);
                 }
@@ -609,14 +648,14 @@ sub _forward ($c) {
         $at = $c->{ph} // $PH{stopped};
     }
 
-    #--- the hand-over: the destination is admitted, then the source is removed
-    if ($at < $PH{handed}) {
-        $stg->('the hand-over of the exports', sub { _handover($c, $c->{new_init}, $c->{old_init}, $to) });
+    #--- a mark of an older run (no `order`) that stopped before its hand-over: it is done now, as that run would have, so the destination is admitted
+    if ($at < $PH{handed} && $c->{mark} && !$c->{mark}{order} && !$c->{dry}) {
+        $stg->('the hand-over of the exports', sub { _handover($c, $c->{new_init}, $c->{old_init}, $to, scratch => 1) });
         _set_phase($c, 'handed');
-        $at = $c->{ph} // $PH{handed};
+        $at = $PH{handed};
     }
 
-    #--- the destination: the guests defined with their MACs, the mirrors assembled
+    #--- the destination (already admitted to every disk before the save): the mirrors assembled, the guests defined with their MACs
     if ($at < $PH{assembled}) {
         $stg->("preparing the guests on $to", sub { _assemble($c, $tm, $to, $c->{def_to}, 'the destination') });
         _set_phase($c, 'assembled');
@@ -642,9 +681,16 @@ sub _forward ($c) {
                 _fail($r->{rc} == 3 ? 'refused' : 'failed', "vm-state-restore $vm->{name} exited $r->{rc}: " . _last($r->{stderr}));
             });
         }
-        _set_phase($c, 'restored') unless $c->{dry};
+        unless ($c->{dry}) {
+            my $pause = $wl->{now}->() - ($c->{mark}{paused_at} // $wl->{now}->());
+            $c->{pause_seconds} = $pause;
+            _mark($c, window_seconds => $pause);
+            _set_phase($c, 'restored');
+        }
+        $c->{in_window} = 0;
         $at = $PH{restored};
     }
+    $c->{in_window} = 0;
     $c->{ph} = $PH{restored};
 
     #--- after the point of no return: the record, the definition, the source, the scratch volumes
@@ -654,6 +700,11 @@ sub _forward ($c) {
         'rewrite the record: host, state running, the image directory of the vm-define arguments, moved_from and moved_at; last_owner is the destination',
         'remove the mark' if $c->{dry};
     _stage($c, "cleaning $from", $fwd, sub {
+        # the source's initiator is revoked from every leg now that its arrays are stopped and the destination runs on them (the
+        # record names the destination since it was admitted; a revoke of an initiator that is gone answers absent, so a re-run is safe)
+        for my $l (@{ $c->{legs} }) {
+            _st($c, $l->{host}, 'revoke', iqn => $l->{iqn}, initiator => $c->{old_init}, what => 'removes the source\'s initiator: the export admits the destination alone');
+        }
         for my $vm (@{ $def->{vms} }) {
             my $r = _do($c, $fm, $from, 'vm-undefine', [ $vm->{name} ], "the shut-off definition of $vm->{name} on the source (its saved memory was on the scratch volume, not on the host)");
             _fail('failed', "vm-undefine $vm->{name} on $from exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0 || $r->{rc} == 4;
@@ -661,14 +712,14 @@ sub _forward ($c) {
         _drop_scratch($c);
     });
     return if $c->{dry};
-    my $pause = $wl->{now}->() - ($c->{mark}{paused_at} // $wl->{now}->());
+    my $pause = $c->{pause_seconds} // $c->{mark}{window_seconds} // ($wl->{now}->() - ($c->{mark}{paused_at} // $wl->{now}->()));
     $c->{pause_seconds} = $pause;
     $wl->_rec_update($name, sub ($r) { delete $r->{migrate_pending}; $r->{migrate_pause_seconds} = $pause });
     require HPS::Workload::Drain;
     my $gone = eval { HPS::Workload::Drain::forget_workload($wl, $fm, $name) };
     push @{ $c->{notes} }, "removed $gone entr" . ($gone == 1 ? 'y' : 'ies') . " of $name from the drain record of $from (the host stays marked)" if $gone;
-    push @{ $c->{notes} }, "the pause was $pause s (the guests were off from the save to the end of the restore)";
-    $wl->_event('notice', $name, 'done', "migrate $name ok: migrated from $from to $to by $wl->{by}, pause $pause s");
+    push @{ $c->{notes} }, "paused $pause s (the guests were off from the start of the save to the end of the restore; the rest of the run is outside it)";
+    $wl->_event('notice', $name, 'done', "migrate $name ok: migrated from $from to $to by $wl->{by}, paused $pause s");
     return;
 }
 
@@ -680,10 +731,7 @@ sub _assemble ($c, $mac, $label, $defx, $what) {
     for my $vm (_vms_start($c)) {
         my ($v) = grep { $_->{name} eq $vm->{name} } @{ $defx->{vms} };
         my $in = $wl->_vm_info($defx, $v);
-        for my $x ($wl->_vxlan_calls($v, $mac, \%vx)) {
-            my $r = _do($c, $mac, $label, $x->{script}, $x->{args}, "the VXLAN link of $what");
-            _fail('failed', "$x->{script} exited $r->{rc}: " . _last($r->{stderr})) unless $c->{dry} || $r->{rc} == 0;
-        }
+        # (the VXLAN link was made before the pause: _admit_destination)
         # The mirrors first: vm-define refuses a --disk whose device (/dev/md/<mirror>) is not there, and it is there once the mirror is assembled
         # (the way forward and the way back, start and resume, all assemble before they define).
         for my $d (grep { $_->{mirrored} } @{ $in->{disks} }) {
@@ -750,6 +798,7 @@ sub _back ($c) {
     my ($fm, $tm) = @$c{qw(from_mac to_mac)};
     my $phase = $c->{mark}{phase} // 'begun';
     my $at = $PH{$phase};
+    my $old = !$c->{mark}{order} && $at >= $PH{handed};    # a run of an older order: its hand-over (source revoked, scratch moved) was done
     _mark($c, backing => 1);
     my $under = "The migration is marked migrate_pending (phase $phase): hps-workload migrate $name --to $c->{from_name} runs the back-out again (the destination is being emptied: it does not go forward).";
     my $stg = sub ($label, $code) { _stage($c, $label, $under, $code) };
@@ -766,7 +815,7 @@ sub _back ($c) {
         $saved = 0 if $running == @{ $def->{vms} };
     }
 
-    if ($at >= $PH{handed}) {
+    if ($at >= $PH{stopped}) {
         # the destination holds nothing: any guest it has is shut off (a running one is the point of no return), its mirrors are stopped and confirmed
         $stg->("making sure $to holds nothing", sub {
             for my $vm (@{ $def->{vms} }) {
@@ -790,8 +839,10 @@ sub _back ($c) {
             }
         });
     }
-    # a hand-over that stopped half way: the source is admitted again (replacing the record) and the destination revoked; both are idempotent
-    $stg->('handing the exports back', sub { _handover($c, $c->{old_init}, $c->{new_init}, $from) }) if $at >= $PH{stopped};
+    # a hand-over of an older run (phase handed or later) took the source's admission away and moved the scratch volumes: the source is
+    # admitted again (replacing the record) and the destination revoked, before the source assembles or restores. A run of this order never
+    # removes the source's admission before `restored`, so for it nothing is needed here: the destination's admission goes after the restore.
+    $stg->('handing the exports back', sub { _handover($c, $c->{old_init}, $c->{new_init}, $from, scratch => 1) }) if $old;
 
     #--- the source: mirrors, definition, restore (or a cold start)
     if ($saved) {
@@ -825,6 +876,10 @@ sub _back ($c) {
             }
         });
     }
+    $c->{in_window} = 0;
+    # the guests run on the source again (or never left): the destination's admission to the disk legs is taken away (the source is
+    # admitted again first, which makes the record name it, and the revoke is allowed); idempotent, so a re-run after a failure is safe
+    $stg->("taking the admission of $to away", sub { _handover($c, $c->{old_init}, $c->{new_init}, $from) }) unless $old;
     $stg->('discarding the scratch volumes', sub { _drop_scratch($c) });
     return if $c->{dry};
     _vm_states($c, 'running');
@@ -839,16 +894,17 @@ sub _back ($c) {
 sub render ($r) {
     my $o = $r->{dry_run} ? "Dry run: migrate $r->{name} from $r->{from} to $r->{to}; nothing is changed" . ($r->{back} ? ' (putting it back)' : '') . ".\n"
         : $r->{back} ? "migrate ok: workload $r->{name} put back on $r->{from}\n"
-        : "migrate ok: workload $r->{name} migrated from $r->{from} to $r->{to}" . (defined $r->{pause_seconds} ? " (pause $r->{pause_seconds} s)" : '') . "\n";
+        : "migrate ok: workload $r->{name} migrated from $r->{from} to $r->{to}" . (defined $r->{pause_seconds} ? " (paused $r->{pause_seconds} s" . (defined $r->{seconds} ? ", total $r->{seconds} s" : '') . ')' : '') . "\n";
     if ($r->{dry_run}) {
         $o .= "  the nodes are asked read-only first (what they have, whether the destination can take the saved state); the verb goes on only if they answer and confirm\n";
-        $o .= sprintf("  %d. on %s: %s %s%s\n", $_->{n}, $_->{host}, $_->{script}, join(' ', @{ $_->{args} }), defined $_->{what} ? "  ($_->{what})" : '') for @{ $r->{plan} };
+        $o .= sprintf("  %d.%s on %s: %s %s%s\n", $_->{n}, $_->{paused} ? ' [paused]' : '', $_->{host}, $_->{script}, join(' ', @{ $_->{args} }), defined $_->{what} ? "  ($_->{what})" : '') for @{ $r->{plan} };
+        $o .= "  [paused] marks the steps inside the pause (the guest is off from the start of vm-state-save to the end of vm-state-restore); every other step runs while it runs\n" if grep { $_->{paused} } @{ $r->{plan} };
         $o .= "  registry: $_\n" for @{ $r->{registry} };
     }
     $o .= "  note: $_\n" for @{ $r->{notes} };
     if (!$r->{dry_run} && @{ $r->{steps} || [] }) {
-        $o .= "  steps (seconds each, the pause is the run from vm-state-save to the end of vm-state-restore):\n";
-        $o .= sprintf("    %2d. %s on %s: %d s\n", $_ + 1, $r->{steps}[$_]{script}, $r->{steps}[$_]{host}, $r->{steps}[$_]{seconds}) for 0 .. $#{ $r->{steps} };
+        $o .= "  steps (seconds each; [paused] marks the steps inside the pause, the run from the start of vm-state-save to the end of vm-state-restore):\n";
+        $o .= sprintf("    %2d.%s %s on %s: %d s\n", $_ + 1, $r->{steps}[$_]{paused} ? ' [paused]' : '', $r->{steps}[$_]{script}, $r->{steps}[$_]{host}, $r->{steps}[$_]{seconds}) for 0 .. $#{ $r->{steps} };
     }
     return $o;
 }

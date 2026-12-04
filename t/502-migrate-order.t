@@ -44,6 +44,7 @@ sub idx { my ($l, $re) = @_; for my $i (0 .. $#$l) { return $i if $l->[$i] =~ $r
     my $a = $sim->call(mac => $cb, script => 'vm-define', args => [ 'web-vm', '--disk', '/dev/md/web-vm-root' ], input => undef);
     is($a->{rc}, 3, 'vm-define of a device that is not assembled: refused (3)');
     like($a->{stderr}, qr/--disk '\/dev\/md\/web-vm-root' does not exist/, 'with the node script\'s words');
+    delete $sim->{mirror}{MoveFixture::mac($f, 'ca') . ' web-vm-root'};    # the source has let go of the array (the simulated node refuses an assemble in two places)
     $sim->call(mac => $cb, script => 'mirror-assemble', args => [ 'web-vm-root' ], input => undef);
     is($sim->call(mac => $cb, script => 'vm-define', args => [ 'web-vm', '--disk', '/dev/md/web-vm-root' ], input => undef)->{rc}, 0, 'and accepted once it is');
 }

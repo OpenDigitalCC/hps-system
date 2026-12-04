@@ -16,16 +16,51 @@ package MigSim {
     sub new {
         my ($c) = @_;
         my $s = MoveSim::new($c);
-        @$s{qw(saved acl violations log absent compat cpu running_mem)} = ({}, {}, [], [], {}, {}, {}, {});
+        @$s{qw(saved acl violations log absent compat cpu running_mem init nth nth_rc count denied)} = ({}, {}, [], [], {}, {}, {}, {}, {}, {}, {}, {}, []);
         return $s;
     }
 
     # absent($mac, $script): that node lacks the script (the dispatcher refuses it)
     sub absent_on { my ($s, $mac, $script) = @_; $s->{absent}{"$mac $script"} = 1; return }
 
+    # fail_nth($mac, $script, $n, $rc): the $n-th call of that script on that host from now on exits $rc ($n = 1 is the next one)
+    sub fail_nth { my ($s, $mac, $script, $n, $rc) = @_; $s->{nth}{"$mac $script"} = ($s->{count}{"$mac $script"} // 0) + $n; $s->{nth_rc}{"$mac $script"} = $rc // 1; return }
+
+    # login_denied($mac, @args): the iSCSI logins a node script makes (a mirror's or the scratch volume's --leg iscsi:<portal>:<iqn>) need the
+    # host's initiator in the target's ACL, as LIO requires: a login to a leg the host has no access to is refused. Undef when every
+    # login is allowed, else the node's complaint.
+    sub login_denied {
+        my ($s, $mac, @a) = @_;
+        my $init = $s->{init}{$mac};
+        return undef unless $init;
+        for my $i (0 .. $#a - 1) {
+            next unless $a[$i] eq '--leg' && $a[ $i + 1 ] =~ /\Aiscsi:[^:]+:(.+)\z/;
+            my $iqn = $1;
+            my @acl = grep { /\s\Q$iqn\E\z/ } keys %{ $s->{acl} };
+            next unless @acl;    # a target the simulation never saw exported: not modelled
+            next if grep { $s->{acl}{$_}{$init} } @acl;
+            push @{ $s->{denied} }, "$mac logged in to $iqn without access";
+            return "iscsiadm: initiator reported error (24 - iSCSI login failed due to authorization failure): $iqn does not admit $init\n";
+        }
+        return undef;
+    }
+
     sub call {
         my ($s, %c) = @_;
         my ($mac, $script, @a) = ($c{mac}, $c{script}, @{ $c{args} });
+        $s->{tick}->($script) if $s->{tick} && !(@a == 1 && $a[0] eq '--check');    # a clock that moves inside the calls
+        unless (@a == 1 && $a[0] eq '--check') {
+            my $k = "$mac $script";
+            $s->{count}{$k}++;
+            if (defined $s->{nth}{$k} && $s->{count}{$k} == $s->{nth}{$k}) {
+                push @{ $s->{calls} }, {%c};
+                return { rc => $s->{nth_rc}{$k}, stdout => '', stderr => "boom from $script (call $s->{count}{$k})\n" };
+            }
+        }
+        if ($script =~ /^(vm-state-save|vm-state-restore|mirror-assemble)$/ && defined(my $why = $s->login_denied($mac, @a))) {
+            push @{ $s->{calls} }, {%c};
+            return { rc => 1, stdout => '', stderr => $why };
+        }
         if ($s->{absent}{"$mac $script"}) {
             push @{ $s->{calls} }, {%c};
             return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" };
@@ -95,7 +130,10 @@ package MigSim {
         if ($script eq 'mirror-assemble') {
             for my $k (keys %{ $s->{mirror} }) {
                 my ($m2, $n2) = split ' ', $k;
-                push @{ $s->{violations} }, "mirror $a[0] assembled on $mac while assembled on $m2" if $n2 eq $a[0] && $m2 ne $mac;
+                next unless $n2 eq $a[0] && $m2 ne $mac;
+                push @{ $s->{violations} }, "mirror $a[0] assembled on $mac while assembled on $m2";
+                push @{ $s->{calls} }, {%c};
+                return { rc => 1, stdout => '', stderr => "mdadm: $a[0] is assembled on another host: refused by the simulated node (one place only)\n" };
             }
             my $r = $s->SUPER::call(%c);
             push @{ $s->{log} }, "$mac assemble $a[0]" if $r->{rc} == 0;
@@ -124,6 +162,7 @@ sub setup {
     my $sim = MigSim->new;
     $f->{sim} = $sim;
     my %name = %{ $f->{names} };
+    $sim->{init}{ MoveFixture::mac($f, $_) } = MoveFixture::init_of($f, $_) for qw(ca cb cc tch-001);
     my $wl = $f->{wl}->(runner => $sim, storage => sub { $f->{mk}->(host => $_[0], runner => $sim) },
         limits_probe => sub {
             my ($mac) = @_;

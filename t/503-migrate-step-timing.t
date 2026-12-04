@@ -25,7 +25,7 @@ sub fresh { my ($f, $wl, $sim) = MigrateFixture::setup(); MigrateFixture::runnin
     ok($sv, 'vm-state-save is a step');
     my $text = HPS::Workload::Migrate::render($r);
     like($text, qr/^  steps \(seconds each/m, 'the text has the steps heading');
-    like($text, qr/^\s+\d+\. vm-state-restore on \S+: 3 s$/m, 'and a line per step');
+    like($text, qr/^\s+\d+\. \[paused\] vm-state-restore on \S+: 3 s$/m, 'and a line per step');
 }
 
 {
@@ -46,6 +46,22 @@ sub fresh { my ($f, $wl, $sim) = MigrateFixture::setup(); MigrateFixture::runnin
         my $m = ref $err && $err->can('message') ? $err->message : "$err";
         like($m, qr/Per step: .*vm-state-save on \S+ 2 s/, 'a failure carries the steps');
     }
+}
+
+# the pause is the run from the start of the save to the end of the restore, apart from the total: a clock that moves only inside the
+# calls (the figures of the lab proof of 4 December 2026: save 9, stop 1+2, export 8, revoke 5, assemble 5, define 2, restore 8)
+{
+    my ($f, $wl, $sim) = fresh();
+    my $t = 1000;
+    $wl->{now} = sub { $t };
+    my %cost = ('vm-state-save' => 9, 'mirror-stop' => 1, 'mirror-assemble' => 5, 'vm-define' => 2, 'vm-state-restore' => 8, 'iscsi-export' => 8, 'iscsi-revoke' => 5, 'iscsi-unexport' => 8, 'storage-zvol-create' => 2);
+    $sim->{tick} = sub { $t += $cost{ $_[0] } // 0 };
+    my $r = HPS::Workload::Migrate::migrate($wl, 'web', to => 'cb');
+    is($r->{pause_seconds}, 9 + 1 + 5 + 2 + 8, 'the pause is the save, the stop, the assemble, the define and the restore: 25 s');
+    is($r->{seconds}, 25 + 2 + 4 * 8 + 2 * 5 + 8, 'the total adds the scratch volume, the four grants, the two revokes and the unexport: 77 s');
+    is_deeply([ map { $_->{script} } grep { $_->{paused} } @{ $r->{steps} } ], [qw(vm-state-save mirror-stop mirror-assemble vm-define vm-state-restore)], 'the steps inside the pause are marked');
+    like(HPS::Workload::Migrate::render($r), qr/^migrate ok: workload web migrated from ca to cb \(paused 25 s, total 77 s\)$/m, 'the answer says both figures');
+    is(MoveFixture::rec_of($f, 'web')->{migrate_pause_seconds}, 25, 'the record keeps the pause, not the total');
 }
 
 done_testing;
