@@ -209,11 +209,36 @@ sub summarise ($name, $raw, $grown = {}) {
     return \%s;
 }
 
-# definitions($wl): the summary of every stored definition, by name. Dies when one cannot be counted.
+# as_running($wl, $name, \%raw): the definition with the memory_mib and vcpus of each machine that EXISTS (a record with its vm-define) set to the
+# figures it has now: the recorded --memory and --vcpus. A NEXT START edit of a machine that runs stores a larger (or smaller) figure in the
+# definition that the machine does not have yet; by the owner's ruling (4 December 2026) what is counted is what a machine has now, so the one
+# place that counts (this module, and with it the tenant's usage, `capacity`, placement, the room of a host, move and drain) reads the record.
+# A machine with no record (not created) is counted at its definition's figures. Returns a copy; \%raw is not changed.
+sub as_running ($wl, $name, $raw) {
+    return $raw unless ref $raw eq 'HASH' && ref $raw->{vms} eq 'ARRAY';
+    my $rec = eval { $wl->record($name) };
+    return $raw unless ref $rec eq 'HASH' && ref $rec->{vms} eq 'HASH';
+    my @vms;
+    for my $vm (@{ $raw->{vms} }) {
+        my $rv = ref $vm eq 'HASH' && defined $vm->{name} && !ref $vm->{name} ? $rec->{vms}{ $vm->{name} } : undef;
+        if (ref $rv eq 'HASH' && ref $rv->{define} eq 'ARRAY') {
+            my %now;
+            for my $i (0 .. $#{ $rv->{define} } - 1) {
+                my $k = $rv->{define}[$i];
+                $now{ $k eq '--memory' ? 'memory_mib' : 'vcpus' } = $rv->{define}[ $i + 1 ] if ($k eq '--memory' || $k eq '--vcpus') && ($rv->{define}[ $i + 1 ] // '') =~ /\A[1-9][0-9]*\z/;
+            }
+            $vm = { %$vm, %now } if %now;
+        }
+        push @vms, $vm;
+    }
+    return { %$raw, vms => \@vms };
+}
+
+# definitions($wl): the summary of every stored definition, by name, counted at the figures each machine has now (as_running). Dies when one cannot be counted.
 sub definitions ($wl) {
     require HPS::Workload::Snapshot;
     # snapshot_mib: what the workload's snapshots hold (HPS::Workload::Snapshot::held_mib); usage() counts it with the disk
-    return [ map { my $s = summarise($_, _read_json($wl, $_), grown_overlay($wl, $_)); $s->{snapshot_mib} = HPS::Workload::Snapshot::held_mib($wl, $_); $s } names($wl) ];
+    return [ map { my $s = summarise($_, as_running($wl, $_, _read_json($wl, $_)), grown_overlay($wl, $_)); $s->{snapshot_mib} = HPS::Workload::Snapshot::held_mib($wl, $_); $s } names($wl) ];
 }
 
 # grown_overlay($wl, $name): {"<vm>/<disk>" => MiB} of the disks of the workload that grow-disk made bigger than the definition says:

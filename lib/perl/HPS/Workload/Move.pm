@@ -407,7 +407,7 @@ sub _registry_problem ($wl, $ctx, $name, $host, $mac) {
 sub _room_and_labels ($wl, $name, $ctx, $host, $mac) {
     my $def = $ctx->{def};
     my ($def2, $raw2) = _def_on($wl, $name, $ctx->{raw}, $host);
-    my $new = HPS::Capacity::summarise($name, $raw2);
+    my $new = HPS::Capacity::summarise($name, HPS::Capacity::as_running($wl, $name, $raw2));    # the destination must hold what the machine has now
     my ($lim, $why) = HPS::Capacity::host_limits($wl, $mac);
     _refuse("host '$host': the memory it gives guests cannot be read ($why), so there is no way to say it has room") unless $lim && defined $lim->{mem_mib};
     my $have = 0;
@@ -447,9 +447,10 @@ sub _place ($wl, $name, $ctx, $from_mac, $alloc, $hosts) {
         . '. Say where it goes with --to <host> when the host is not one of the allocation')
         unless @cand;
     my $mem = 0;
-    $mem += HPS::Capacity::vm_memory_mib($_) for @{ $ctx->{def}{vms} };    # the memory of a machine counts its memory disks
+    my $now_vms = HPS::Capacity::as_running($wl, $name, $ctx->{def})->{vms};    # what the machine has now, not a NEXT START figure
+    $mem += HPS::Capacity::vm_memory_mib($_) for @$now_vms;    # the memory of a machine counts its memory disks
     my $mem_max = 0;
-    $mem_max += HPS::Capacity::vm_memory_max_mib($_) for @{ $ctx->{def}{vms} };
+    $mem_max += HPS::Capacity::vm_memory_max_mib($_) for @$now_vms;
     my $def = $ctx->{def};
     my $chosen = HPS::Placement::assign($wl, tenant => $def->{tenant}, name => $name, hosts => \@cand, vms => [ { name => $name, mem_mib => $mem, mem_max_mib => $mem_max } ],
         apart_from => $def->{apart_from}, needs => $def->{needs}, verb => 'move', operator => 1, quiet => $ctx->{quiet});
