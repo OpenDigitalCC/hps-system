@@ -22,7 +22,7 @@ teardown() {
   run bash "$S/vm-start" vm1
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "VM vm1 running" ]
-  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate dumpxml start domstate dumpxml dumpxml" ]
+  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate dumpxml start domstate dumpxml" ]
 }
 
 @test "vm-start: idempotent, a running guest is a no-op (no start call) and exits 0" {
@@ -147,35 +147,4 @@ teardown() {
   [ "$status" -eq 2 ]
   run bash "$S/vm-stop" -f
   [ "$status" -eq 2 ]
-}
-
-@test "vm-start: a guest defined below its maximum is asked once for its starting figure after the start (virsh setmem --live, KiB of currentMemory)" {
-  p3_20_fake_dom vm1 "shut off"
-  printf "<domain><memory unit='MiB'>4096</memory><currentMemory unit='MiB'>1024</currentMemory></domain>\n" > "$STATE/xml.vm1"
-  run bash "$S/vm-start" vm1
-  [ "$status" -eq 0 ]
-  [ "${lines[-1]}" = "VM vm1 running" ]
-  [ "$(cat "$STATE/setmem.vm1")" = "setmem vm1 1048576KiB --live" ]
-  [ "$(p3_20_virsh_cmds | paste -sd' ' -)" = "domstate dumpxml start domstate dumpxml setmem dumpxml" ]
-}
-
-@test "vm-start: libvirt's own KiB units are read too, and a guest with no balloon headroom is not asked" {
-  p3_20_fake_dom vm1 "shut off"
-  printf "<domain><memory unit='KiB'>4194304</memory><currentMemory unit='KiB'>2097152</currentMemory></domain>\n" > "$STATE/xml.vm1"
-  run bash "$S/vm-start" vm1
-  [ "$(cat "$STATE/setmem.vm1")" = "setmem vm1 2097152KiB --live" ]
-  p3_20_fake_dom vm2 "shut off"
-  printf "<domain><memory unit='MiB'>2048</memory><currentMemory unit='MiB'>2048</currentMemory></domain>\n" > "$STATE/xml.vm2"
-  run bash "$S/vm-start" vm2
-  [ "$status" -eq 0 ]
-  [ ! -e "$STATE/setmem.vm2" ]
-}
-
-@test "vm-start: a setmem that fails is logged and the start still succeeds" {
-  p3_20_fake_dom vm1 "shut off"
-  printf "<domain><memory unit='MiB'>4096</memory><currentMemory unit='MiB'>1024</currentMemory></domain>\n" > "$STATE/xml.vm1"
-  FAKE_SETMEM_RC=1 run --separate-stderr bash "$S/vm-start" vm1
-  [ "$status" -eq 0 ]
-  [ "${lines[-1]}" = "VM vm1 running" ]
-  [[ "$stderr" == *"could not ask vm1 for its starting figure of 1024 MiB (continuing)"* ]]
 }

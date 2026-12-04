@@ -170,35 +170,6 @@ guest_mem_mib() {
   printf '%s\n' $((kib / 1024))
 }
 
-# xml_kib <element>: the KiB an element of the domain XML on stdin holds (<memory>, <currentMemory>), whatever unit it names.
-xml_kib() {
-  awk -v el="$1" '
-    match($0, "<" el "[ >]") {
-      s = substr($0, RSTART)
-      n = s; sub(/^[^>]*>/, "", n); sub(/<.*$/, "", n)
-      u = 1
-      if (s ~ /unit=.MiB./) u = 1024
-      if (s ~ /unit=.GiB./) u = 1048576
-      v = n * u
-    }
-    END { if (v != "") print v }'
-}
-
-# ask_balloon <vm>: a guest defined to start below its maximum (<currentMemory> under <memory>, IPS-50) is asked once more for the figure
-# it should hold, with virsh setmem --live to <currentMemory> of the stored definition: the same figure again, so it changes nothing when
-# libvirt has set it already. Until the guest's own balloon driver loads (the guest kernel's boot: about 75 s on the lab) the balloon
-# stays at the maximum whatever the host asks, and status says so. A failure is logged and never stops the start.
-ask_balloon() {
-  local xml cur max
-  xml=$(run_q virsh -c qemu:///system dumpxml --inactive "$1") || return 0
-  # the KiB of <memory> and <currentMemory>, whatever unit the text names
-  max=$(xml_kib memory <<< "$xml")
-  cur=$(xml_kib currentMemory <<< "$xml")
-  [[ "$max" =~ ^[0-9]+$ && "$cur" =~ ^[0-9]+$ ]] || return 0
-  ((cur > 0 && cur < max)) || return 0
-  run_q virsh -c qemu:///system setmem "$1" "${cur}KiB" --live || log "could not ask $1 for its starting figure of $((cur / 1024)) MiB (continuing)"
-}
-
 # --- memory disk store (the same text is in vm-start, vm-stop and vm-undefine; a test compares them) ---
 # A disk held in memory is a sparse file $MEMDISK_ROOT/<vm>/d<N>/disk.img on the tmpfs that holds $HPS_RUN_DIR (vm-start makes it
 # and unlinks it again once QEMU holds it). No script here mounts anything: a mount made by a node script is not seen by libvirtd.
@@ -591,7 +562,6 @@ main() {
   run virsh -c qemu:///system start "$VM"
   wait_running
   START_OK=1
-  ask_balloon "$VM"
   if ((${#MD_IDX[@]} > 0)); then
     memdisk_detach
   fi
