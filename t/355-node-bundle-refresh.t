@@ -51,6 +51,17 @@ sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} }
     ok(!HPS::Log::is_secret($e[0] =~ s/\A\S+ //r), 'the success line is not withheld by the log viewer');
 }
 
+# --- F14: the event line (what hps-log shows for the host) carries the counts of the node's summary
+{
+    local $ENV{ENVEXEC_CALLER_NAME} = 'alice';
+    my ($n, $f, $ev) = node(ce => { err => { 'bundle-refresh' => "HPS-INIT-SUMMARY kept=1 installed=2\nHPS-INIT-PACKAGES kept=libvirt installed=jq,mdadm\n" } });
+    $n->bundle_refresh;
+    my @e = grep { /HPS-EVENT/ } @$ev;
+    like($e[0], qr/state=done .*requested by alice: kept 1, installed 2/, 'the event line carries the counts');
+    unlike($e[0], qr/libvirt|mdadm/, 'and not the names');
+    ok(!HPS::Log::is_secret($e[0] =~ s/\A\S+ //r), 'it is not withheld by the log viewer');
+}
+
 # --- the event line's user falls back as acting_user does
 {
     local $ENV{ENVEXEC_CALLER_NAME};

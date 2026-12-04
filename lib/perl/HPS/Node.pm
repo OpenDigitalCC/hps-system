@@ -695,12 +695,15 @@ sub bundle_refresh ($self, %a) {
         $reason = defined $last ? "the node call exited $rc: $last" : "the node call exited $rc";
     }
     my $s = HPS::Event::subject_token($host);
+    my $summary = $rc ? undef : scalar _refresh_summary($out, $err);
+    # The node's own lines of a refresh stay in its journal (hps-node journal) and in the answer; this event line, which hps-log shows
+    # for the host, carries the counts (never the names, which the answer has).
     if ($rc) { HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'warning', kind => 'node', subject => $s, state => 'failed',
         text => "bundle-refresh by $by exit $rc" . ($absent ? ' (no such action)' : '')) }
     else { HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'notice', kind => 'node', subject => $s, state => 'done',
-        text => "bundle-refresh requested by $by") }
+        text => "bundle-refresh requested by $by" . ($summary ? ": kept $summary->{kept}, installed $summary->{installed}" : '')) }
     return { rc => $rc, stdout => $out, stderr => $err, absent => $absent, redacted => $hidden, by => $by, reason => $reason,
-        summary => ($rc ? undef : scalar _refresh_summary($out, $err)) };
+        summary => $summary };
 }
 
 # _refresh_summary($stdout, $stderr): the package summary the node's init prints at the end of a refresh, from the two marked lines
