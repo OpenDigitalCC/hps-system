@@ -28,9 +28,18 @@
 #   - a resync is running and the legs are bigger    -> refused (3): the kernel refuses a
 #     size change while a sync thread runs (md update_size: EBUSY); the resync of an
 #     earlier grow is normal, wait for it
-# Then, when the smaller leg offers more than the array uses (mdadm --examine "Avail Dev
-# Size" of each leg against mdadm --detail "Used Dev Size", more than 1 MiB apart):
+# Then, when a leg offers more than the array uses (the leg's own size, blockdev --getsize64, against mdadm --detail "Used Dev Size";
+# and, with --size, when the array is not yet at that size), the members are made to take the room and the array to use it:
+#   echo 0 > /sys/block/<mdX>/md/dev-<leg>/size   (each member: md rereads the device's size and rewrites its superblock)
 #   mdadm --grow /dev/md/<name> --size=max
+# The first step is the one a v1.x member needs. md keeps a member's usable size in its superblock (mdadm --examine "Avail Dev Size"
+# is that field, not the device's size) and loads it at assembly: a device that grew underneath a running array leaves the field at
+# the old value, so "--size=max" finds nothing larger (md update_size: the smallest member's recorded size) and the array stays. The
+# per-member sysfs "size" file is how the kernel is told: with 0 it takes the device's own maximum (super_1_rdev_size_change); a
+# number is KiB. So "Avail Dev Size" is never the decision: the decision is the device's size and the array's own size, read again
+# after the grow (mdadm --detail Used Dev Size and Array Size, and the md device's own size). The script exits 1, with the last line
+# MIRROR-GROW-FAILED <name> <reason>, when the array did not reach the size asked (--size) or did not change (no --size).
+# An array already at the legs' size, or at the size asked, is left alone (grown=no): grown=no means "nothing to do", never "could not".
 # The metadata is 1.2 with an internal write-intent bitmap (mirror-create). The kernel
 # resizes that bitmap with the array (raid1_resize calls md_bitmap_resize; the chunk grows
 # when the reserved bitmap space is too small), so the bitmap is left in place and the
@@ -42,8 +51,10 @@
 # resync of an earlier grow runs, so the verb can be run again after any step.
 #
 # Last line: MIRROR-GROW <name> used_kib=<n> was_kib=<n> grown=<yes|no> resync=<yes|no>
+#            (a failure: MIRROR-GROW-FAILED <name> <reason>, exit 1)
 #            (--check: MIRROR-GROW-CHECK <name> used_kib=<n> avail_kib=<n> need=<yes|no> intend=<yes|no>)
 # Test hooks: HPS_DEV (default /dev), HPS_SYS (default /sys), HPS_LEG_RESOLVE.
+# Not observed on a real node when this was written: that the sysfs write takes a member's grown device size on the lab's kernel.
 # Exit: 0 done (or already), 2 usage, 3 refused, 1 a command failed.
 
 set -euo pipefail
@@ -87,6 +98,13 @@ run() {
 refuse() {
   log "refused: $*"
   exit 3
+}
+
+# fail <reason>: the script's own failure, as the last line (HPS shows it, not the trace above it).
+fail() {
+  log "$*"
+  printf 'MIRROR-GROW-FAILED %s %s\n' "$NAME" "$*" >&2
+  exit 1
 }
 
 check_spec() {
@@ -173,6 +191,33 @@ md_sysdir() {
   return 0
 }
 
+# refresh_member <device> [<kib>]: tell md the member's device has grown: write the member's sysfs size file (0 = the device's own
+# maximum, else KiB). A member with no such file (an md without it, a test) is left to mdadm --grow.
+refresh_member() {
+  local real f sd
+  real=$(readlink -f -- "$1" 2> /dev/null || printf '%s' "$1")
+  sd=$(md_sysdir)
+  f="$sd/dev-${real##*/}/size"
+  if [[ -z "$sd" || ! -w "$f" ]]; then
+    log "no writable $f: the member $1 is left to mdadm --grow"
+    return 0
+  fi
+  printf '+ echo %s > %s\n' "${2:-0}" "$f" >&2
+  printf '%s\n' "${2:-0}" > "$f" 2> /dev/null || log "writing ${2:-0} to $f failed: md keeps that member's recorded size"
+  return 0
+}
+
+# array_kib <detail> <used_kib>: the size the array has now, in KiB: mdadm --detail "Array Size", else the used size; the md
+# device's own size too when it can be read (the smaller of them: what the guest will be given).
+array_kib() {
+  local a b
+  a=$(num_after "$1" 'Array Size')
+  [[ "$a" =~ ^[0-9]+$ ]] || a=$2
+  b=$(blockdev --getsize64 "/dev/md/$NAME" 2> /dev/null || true)
+  if [[ "$b" =~ ^[0-9]+$ ]] && ((b / 1024 < a)); then a=$((b / 1024)); fi
+  printf '%s\n' "$a"
+}
+
 # resyncing <detail>: 0 when a sync thread runs (the detail says so, or sysfs sync_action is not idle).
 resyncing() {
   local detail=$1 state sd act
@@ -200,7 +245,7 @@ member_ok() {
 }
 
 main() {
-  local detail used_kib min_avail=0 i ex a b was_kib now_kib need=0 intend=0 rs=no state
+  local detail used_kib min_avail=0 min_dev=0 d i ex a b was_kib now_kib need=0 intend=0 rs=no state want_kib=0 arr_kib
   parse_args "$@"
   if ! detail=$(mdadm --detail "/dev/md/$NAME" 2> /dev/null); then
     refuse "/dev/md/$NAME is not assembled on this node: the array is grown while it is assembled (a running machine, or the verb assembles it for a stopped one)"
@@ -217,8 +262,16 @@ main() {
     [[ "$a" =~ ^[0-9]+$ ]] || { log "no Avail Dev Size in mdadm --examine of ${DEVS[$i]}"; exit 1; }
     a=$((a / 2))
     if ((min_avail == 0 || a < min_avail)); then min_avail=$a; fi
+    # the device's own size: the superblock's figure above is what md recorded, which a device that grew does not change
+    d=$(blockdev --getsize64 "${DEVS[$i]}" 2> /dev/null || true)
+    if [[ "$d" =~ ^[0-9]+$ ]]; then
+      d=$((d / 1024))
+      if ((min_dev == 0 || d < min_dev)); then min_dev=$d; fi
+    fi
   done
   if ((min_avail - used_kib > TOLERANCE_KIB)); then need=1; fi
+  # a leg bigger than the array by more than md may keep for itself is room the array does not use, whatever the superblock says
+  if ((min_dev - used_kib > SLACK_KIB)); then need=1; fi
   if ((SIZE_BYTES > 0)); then
     # intended: the array is not at the asked size yet (md keeps up to SLACK_KIB of the legs for its own metadata)
     if ((used_kib + SLACK_KIB < SIZE_BYTES / 1024)); then intend=1; fi
@@ -241,11 +294,8 @@ main() {
     fi
     return 0
   fi
-  if ((need == 0 && CHECK == 0)); then
-    log "$NAME uses ${used_kib} KiB, all the legs offer (${min_avail} KiB): nothing to grow"
-    printf 'MIRROR-GROW %s used_kib=%s was_kib=%s grown=no resync=%s\n' "$NAME" "$used_kib" "$used_kib" "$rs"
-    return 0
-  fi
+  # (need == 0 with intend == 1 is NOT "nothing to grow": the array is below the size asked and the recorded size of a member may be
+  # stale, so the members are refreshed and the grow is tried; the verdict is the array's size read back below)
   # A grow is intended or needed: the mirror must be whole and quiet.
   state=$(sed -n -E '/^[[:space:]]*State[[:space:]]*:/{s/^[^:]*:[[:space:]]*//;p;q}' <<< "$detail")
   if [[ "$state" == *degraded* ]]; then
@@ -263,16 +313,30 @@ main() {
   fi
   was_kib=$used_kib
   log "growing $NAME from $was_kib KiB to the legs' $min_avail KiB; the internal write-intent bitmap is resized by the kernel with the array"
-  run mdadm --grow "/dev/md/$NAME" --size=max || {
-    log "mdadm --grow --size=max failed: the array keeps its size ($was_kib KiB) and both legs stay in it"
-    exit 1
-  }
-  detail=$(mdadm --detail "/dev/md/$NAME" 2> /dev/null) || { log "cannot read /dev/md/$NAME after the grow"; exit 1; }
+  ((SIZE_BYTES > 0)) && want_kib=$((SIZE_BYTES / 1024 - SLACK_KIB))
+  for i in 0 1; do refresh_member "${DEVS[$i]}"; done
+  run mdadm --grow "/dev/md/$NAME" --size=max || fail "mdadm --grow --size=max failed: the array keeps its size ($was_kib KiB) and both legs stay in it"
+  detail=$(mdadm --detail "/dev/md/$NAME" 2> /dev/null) || fail "cannot read /dev/md/$NAME after the grow"
   now_kib=$(num_after "$detail" 'Used Dev Size')
-  [[ "$now_kib" =~ ^[0-9]+$ ]] || { log "no Used Dev Size in mdadm --detail of $NAME after the grow"; exit 1; }
+  [[ "$now_kib" =~ ^[0-9]+$ ]] || fail "no Used Dev Size in mdadm --detail of $NAME after the grow"
+  if ((now_kib <= was_kib)) || ((now_kib < want_kib)); then
+    # a member whose recorded size did not follow its device: give it the size explicitly (the kernel caps it at the device's maximum)
+    log "$NAME uses $now_kib KiB after mdadm --grow --size=max (was $was_kib); the members are given their size explicitly and it is tried once more"
+    for i in 0 1; do
+      d=$(blockdev --getsize64 "${DEVS[$i]}" 2> /dev/null || true)
+      [[ "$d" =~ ^[0-9]+$ ]] && refresh_member "${DEVS[$i]}" $((d / 1024))
+    done
+    run mdadm --grow "/dev/md/$NAME" --size=max || fail "mdadm --grow --size=max failed the second time: the array keeps its size ($was_kib KiB) and both legs stay in it"
+    detail=$(mdadm --detail "/dev/md/$NAME" 2> /dev/null) || fail "cannot read /dev/md/$NAME after the grow"
+    now_kib=$(num_after "$detail" 'Used Dev Size')
+    [[ "$now_kib" =~ ^[0-9]+$ ]] || fail "no Used Dev Size in mdadm --detail of $NAME after the grow"
+  fi
   if ((now_kib <= was_kib)); then
-    log "$NAME still uses $now_kib KiB after mdadm --grow --size=max (was $was_kib)"
-    exit 1
+    fail "$NAME still uses $now_kib KiB after mdadm --grow --size=max (was $was_kib): the array did not take the legs' room"
+  fi
+  arr_kib=$(array_kib "$detail" "$now_kib")
+  if ((arr_kib < want_kib)) || ((now_kib < want_kib)); then
+    fail "$NAME is $arr_kib KiB (members use $now_kib KiB) after the grow, not the $SIZE asked: the array did not reach the size"
   fi
   rs=no
   if resyncing "$detail"; then rs=yes; fi

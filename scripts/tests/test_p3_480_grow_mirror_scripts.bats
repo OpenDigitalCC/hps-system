@@ -461,3 +461,80 @@ lun_exported() {
   [ "$status" -eq 0 ]
   run ! grep -E 'HPS-ISSUE open' "$SHIM_LOG"
 }
+
+# ---- the lab proof of 3 December 2026 (G1, G5, G6): the superblock's size is stale, the legs are not --------------------
+
+# the md sysfs tree of the array: /dev/md/<mirror> -> md127, and a size file for each leg's member directory
+md_sysfs() {
+  local dev
+  mkdir -p "$HPS_DEV/md" "$HPS_SYS/block/md127/md"
+  touch "$HPS_DEV/md127"
+  ln -sf ../md127 "$HPS_DEV/md/$MIRROR"
+  echo idle > "$HPS_SYS/block/md127/md/sync_action"
+  for dev in "$LOCDEV" "$REMDEV"; do
+    mkdir -p "$HPS_SYS/block/md127/md/dev-$(basename "$(readlink -f "$dev")")"
+    echo 2094080 > "$HPS_SYS/block/md127/md/dev-$(basename "$(readlink -f "$dev")")/size"
+  done
+}
+
+@test "mirror-grow: both legs read 3G, the superblock still says 2G (Avail Dev Size stale): the grow is tried, members refreshed, grown=yes" {
+  md_whole "$(kib 2)"
+  legs_are "$(sect 2)" $((3 * GB))
+  md_sysfs
+  echo "$(kib 3)" > "$STATE/grow-to"
+  run --separate-stderr bash "$S/mirror-grow" "$MIRROR" --leg "$P3_LOC_SPEC" --leg "$P3_REM_SPEC" --size 3G
+  [ "$status" -eq 0 ]
+  grep -qxF "mdadm --grow /dev/md/$MIRROR --size=max" "$SHIM_LOG"
+  [ "${lines[-1]}" = "MIRROR-GROW $MIRROR used_kib=$(kib 3) was_kib=$(kib 2) grown=yes resync=yes" ]
+  [ "$(cat "$HPS_SYS/block/md127/md/dev-$(basename "$(readlink -f "$LOCDEV")")/size")" = 0 ]
+  [ "$(cat "$HPS_SYS/block/md127/md/dev-$(basename "$(readlink -f "$REMDEV")")/size")" = 0 ]
+  [[ "$stderr" == *"+ echo 0 > "* ]]
+}
+
+@test "mirror-grow: the same stale superblock, no --size: the devices' size alone says the array is short, and it is grown" {
+  md_whole "$(kib 2)"
+  legs_are "$(sect 2)" $((3 * GB))
+  md_sysfs
+  echo "$(kib 3)" > "$STATE/grow-to"
+  run --separate-stderr bash "$S/mirror-grow" "$MIRROR" --leg "$P3_LOC_SPEC" --leg "$P3_REM_SPEC"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "MIRROR-GROW $MIRROR used_kib=$(kib 3) was_kib=$(kib 2) grown=yes resync=yes" ]
+}
+
+@test "mirror-grow: the array stays at 2G after the grow and the second try: exit 1, last line MIRROR-GROW-FAILED, never grown=no exit 0" {
+  md_whole "$(kib 2)"
+  legs_are "$(sect 2)" $((3 * GB))
+  md_sysfs
+  echo "$(kib 2)" > "$STATE/grow-to"
+  run --separate-stderr bash "$S/mirror-grow" "$MIRROR" --leg "$P3_LOC_SPEC" --leg "$P3_REM_SPEC" --size 3G
+  [ "$status" -eq 1 ]
+  [[ "$stdout" != *"grown=no"* ]]
+  [[ "$stderr" == *"MIRROR-GROW-FAILED $MIRROR "* ]]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "MIRROR-GROW-FAILED $MIRROR "* ]]
+  [[ "$last" == *"still uses"* ]]
+  # the explicit second try: the member's size file holds a KiB figure (the device's), and mdadm --grow ran twice
+  [ "$(grep -c -- '--grow' "$SHIM_LOG")" -eq 2 ]
+  [ "$(cat "$HPS_SYS/block/md127/md/dev-$(basename "$(readlink -f "$LOCDEV")")/size")" = $((3 * GB / 1024)) ]
+}
+
+@test "mirror-grow: an array that grew, but not to the size asked, is a failure (1), not grown=yes" {
+  md_whole "$(kib 2)"
+  legs_are "$(sect 2)" $((3 * GB))
+  md_sysfs
+  echo $(($(kib 2) + 524288)) > "$STATE/grow-to"
+  run --separate-stderr bash "$S/mirror-grow" "$MIRROR" --leg "$P3_LOC_SPEC" --leg "$P3_REM_SPEC" --size 3G
+  [ "$status" -eq 1 ]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "MIRROR-GROW-FAILED $MIRROR "* ]]
+  [[ "$last" == *"not the 3G asked"* ]]
+}
+
+@test "mirror-grow: mdadm --grow failing prints the marked failure line last" {
+  md_whole "$(kib 2)"
+  legs_are "$(sect 3)" $((3 * GB))
+  FAKE_GROW_RC=1 run --separate-stderr bash "$S/mirror-grow" "$MIRROR" --leg "$P3_LOC_SPEC" --leg "$P3_REM_SPEC" --size 3G
+  [ "$status" -eq 1 ]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "MIRROR-GROW-FAILED $MIRROR mdadm --grow --size=max failed"* ]]
+}

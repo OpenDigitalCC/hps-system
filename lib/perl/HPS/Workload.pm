@@ -2598,13 +2598,32 @@ sub _steps_grow_disk ($self, $def, %a) {
         $self->_kept_update($wl, $vmn, $dn, sub ($e) { $e->{grown_to} = $to; delete $e->{growing_to} }) if $d->{keep};
         return;
     };
+    # What a node reports is what is recorded: a size is written only when the node says the array (or the guest's disk) is AT it. The
+    # array is at the size when its used size is within md's own metadata and bitmap (SLACK_KIB, as mirror-grow counts it) of the size asked.
+    my $slack_kib = 131072;
+    my $array_at = sub ($r) {
+        my ($used) = ($r->{stdout} // '') =~ /^MIRROR-GROW \S+ used_kib=(\d+)\b/m;
+        return if defined $used && $used + $slack_kib >= $want_mib * 1024;
+        $cstop->() unless $online;
+        my ($grown) = ($r->{stdout} // '') =~ /\bgrown=(\w+)/;
+        _fail('failed', "mirror-grow $d->{mirror}: " . (defined $used
+            ? "the array uses $used KiB, not the $to asked (grown=" . ($grown // '?') . ')'
+            : 'the node did not report the size of the array (a node on an older bundle: hps-node bundle-refresh)')
+            . "; the size is not recorded (" . ($d->{keep} ? 'the kept disk stays at growing_to ' . $to . ', ' : '') . "the record of $vmn/$dn is unchanged): run grow-disk $wl $vmn $dn $to again to finish it");
+    };
+    my $guest_at = sub ($r) {
+        my ($got) = ($r->{stdout} // '') =~ /^VM-DISK \S+ \S+ source=\S+ bytes=(\d+)\b/m;
+        return if defined $got && $got + $slack_kib * 1024 >= $bytes;
+        _fail('failed', "vm-disk-resize $vmn: " . (defined $got ? "the guest's disk is $got bytes, not the $to asked" : 'the node did not report the size of the guest\'s disk')
+            . "; the size is not recorded: run grow-disk $wl $vmn $dn $to again to finish it");
+    };
     unless ($mirrored) {
         my $shown = $leg[0]{st}->plan('zvol-grow', dataset => $d->{dataset}, size => $to)->[0];
         return (@pre,
             _step($in->{mac}, $shown->{script}, $shown->{args}, storage => [ 'zvol-grow', dataset => $d->{dataset}, size => $to ],
                 # the record of the machine and, for a kept disk, of what is kept follow the volume, so a later create attaches it at the size it has
                 after => $done),
-            _step($in->{mac}, 'vm-disk-resize', [ $vmn, $d->{device} ]));
+            _step($in->{mac}, 'vm-disk-resize', [ $vmn, $d->{device} ], after => $guest_at));
     }
     push @{ $self->{notes} }, "the new region of $d->{mirror} is resynced by md in the background (mirror-status says resyncing while it runs): both legs stay in the array and no issue is opened for it";
     my @s;
@@ -2626,8 +2645,10 @@ sub _steps_grow_disk ($self, $def, %a) {
     for my $l (grep { !$_->{local} } @leg) {
         push @s, _step($in->{mac}, 'leg-rescan', [ $l->{spec}, '--size', $to ], %undo);
     }
-    push @s, _step($in->{mac}, 'mirror-grow', [ @cargs, '--size', $to ], %undo, after => $done);
-    push @s, $online ? _step($in->{mac}, 'vm-disk-resize', [ $vmn, $d->{device} ]) : _step($in->{mac}, 'mirror-stop', [ $d->{mirror} ]);
+    # Stopped: the array at the size is the record (the guest sees it at its next start). Running: the record follows the guest's disk, read
+    # back from vm-disk-resize, so a run that stops after md grew is finished by the next one.
+    push @s, _step($in->{mac}, 'mirror-grow', [ @cargs, '--size', $to ], %undo, after => sub ($r) { $array_at->($r); $done->($r) unless $online });
+    push @s, $online ? _step($in->{mac}, 'vm-disk-resize', [ $vmn, $d->{device} ], after => sub ($r) { $guest_at->($r); $done->($r) }) : _step($in->{mac}, 'mirror-stop', [ $d->{mirror} ]);
     return (@pre, @s);
 }
 

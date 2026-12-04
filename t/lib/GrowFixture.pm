@@ -88,7 +88,11 @@ package GrowSim {
             return $ok->("PROBE vm-disk-resize 2\n") unless $s->{old_resize} || !$flag->('--probe');
             return { rc => 2, stdout => '', stderr => "usage: vm-disk-resize <vm> <source>\n" } if $s->{old_resize} && $flag->('--probe');
             push @{ $s->{vmres} }, "@a";
-            return $ok->("VM-DISK-RESIZE @a\n");
+            # the node's own last line: the size of the device behind the guest's disk (the md array less its metadata, or the volume)
+            my ($vm, $src) = @a;
+            my $bytes = $src =~ m{\A/dev/md/(.+)\z} ? ($s->arr_of($mac, $1) - 4) * 1048576 : $src =~ m{\A/dev/zvol/(.+)\z} ? $s->zsize($me, $1) * 1048576 : 0;
+            $bytes = 2048 * 1048576 if $s->{guest_stale};    # the guest's disk did not take the new size
+            return $ok->("VM-DISK $vm vda source=$src bytes=$bytes resized=yes\n");
         }
         if ($script eq 'mirror-grow') {
             return $ok->("PROBE mirror-grow 1\n") if $flag->('--probe');
@@ -106,11 +110,13 @@ package GrowSim {
                 return $ok->("MIRROR-GROW-CHECK $name used_kib=" . $arr * 1024 . " need=yes intend=yes\n");
             }
             return $fail->(3, "leg has not grown yet (the array keeps the smaller size)") if defined $size && $seen < mib($size);
-            return $ok->("MIRROR-GROW $name grown=no\n") if $seen <= $arr;
+            my $kib = sub { return ($_[0] - 4) * 1024 };    # the array is a little under the legs (md keeps room for its own metadata)
+            return $ok->("MIRROR-GROW $name used_kib=" . $kib->($arr) . " was_kib=" . $kib->($arr) . " grown=no resync=no\n") if $seen <= $arr || $s->{md_stuck};
             return $fail->(3, "$name is degraded") if $s->{degraded};
             return $fail->(3, "$name is resyncing") if $s->{resync};
             $s->{arr}{"$mac $name"} = $seen;
-            return $ok->("MIRROR-GROW $name grown=yes\n");
+            return $ok->("MIRROR-GROW $name grown=yes\n") if $s->{no_used_kib};    # a node on an older bundle
+            return $ok->("MIRROR-GROW $name used_kib=" . $kib->($seen) . " was_kib=" . $kib->($arr) . " grown=yes resync=yes\n");
         }
         die "unreachable $script";
     }
