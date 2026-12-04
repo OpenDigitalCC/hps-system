@@ -25,6 +25,7 @@ use Time::HiRes ();
 use HPS::Event ();
 use HPS::Registry;
 use HPS::Keysafe;
+use HPS::NodeAnswer ();
 use HPS::Vxlan ();
 use HPS::Storage;
 use HPS::Metrics ();
@@ -2650,9 +2651,7 @@ sub _grow_look ($self, $mac, $script, $args, %o) {
 }
 
 # A node's answer for a script it does not have (the ctrl-exec reply for an action its allowlist does not list; as HPS::Node reads it).
-sub _script_absent ($r) {
-    return ($r->{rc} && !length($r->{stdout} // '') && ($r->{stderr} // '') =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
-}
+sub _script_absent ($r) { return HPS::NodeAnswer::script_absent($r) }
 
 # The last line of a node script's stderr, without its "[script] refused: " lead.
 sub _last_line ($text) {

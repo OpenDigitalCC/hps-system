@@ -35,6 +35,7 @@ no warnings 'experimental::signatures';
 use JSON::PP ();
 use Scalar::Util qw(blessed);
 use HPS::Keysafe ();
+use HPS::NodeAnswer ();
 use HPS::Allocation ();
 use HPS::Capacity ();
 use HPS::Placement ();
@@ -302,9 +303,8 @@ sub _st ($c, $host, $op, %a) {
     return;
 }
 
-sub _absent ($r) {
-    return ($r->{rc} && !length($r->{stdout} // '') && ($r->{stderr} // '') =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
-}
+# A node that does not have the script (HPS::NodeAnswer::script_absent: the one reading of the dispatcher's wording).
+sub _absent ($r) { return HPS::NodeAnswer::script_absent($r) }
 
 sub _stage ($c, $label, $state, $code) {
     my $ok = eval { $code->(); 1 };

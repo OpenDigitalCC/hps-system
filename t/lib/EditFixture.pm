@@ -41,7 +41,7 @@ package EditSim {
                 return $ok->((join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
             }
             if ($script eq 'vm-nic-set' && $s->{no_nic_script}) {
-                return { rc => 1, stdout => '', stderr => "ctrl-exec: script vm-nic-set is not allowed on this node\n" };
+                return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" };
             }
             if ($script eq 'vm-nic-set' && $a[0] eq '--probe') {
                 my $k = "$mac $a[1]";

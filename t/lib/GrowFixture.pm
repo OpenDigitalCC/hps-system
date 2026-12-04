@@ -50,7 +50,7 @@ package GrowSim {
         my $fail = sub { return { rc => $_[0], stdout => '', stderr => "[$script] " . ($_[0] == 3 ? 'refused: ' : '') . "$_[1]\n" } };
         return $fail->(1, 'the dispatcher reply was not a run result') if $s->{down}{$mac};
         if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return $fail->($rc, 'boom (once)') }
-        return { rc => 1, stdout => '', stderr => "ctrl-exec: action '$script' is not allowed on this host\n" } if $s->{absent}{"$mac $script"};
+        return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" } if $s->{absent}{"$mac $script"};
         my $me = $s->name_of($mac) // $mac;
         my $ok = sub { return { rc => 0, stdout => $_[0], stderr => '' } };
         my $flag = sub { my ($f) = @_; return scalar grep { $_ eq $f } @a };

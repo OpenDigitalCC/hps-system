@@ -45,6 +45,7 @@ no warnings 'experimental::signatures';
 
 use File::Temp ();
 use HPS::Registry ();
+use HPS::NodeAnswer ();
 use HPS::Event ();
 use HPS::CnhPublish ();
 use HPS::Storage ();
@@ -101,13 +102,7 @@ sub _stop ($rc, $step, $msg) { die HPS::CarryIn::Stop->new($rc, $step, $msg) }
 
 sub _last ($text) { my ($l) = reverse grep { length } split /\n/, ($text // ''); return $l // '' }
 
-sub _absent ($r) {
-    return 0 unless $r->{rc};
-    # The agent's own reply for a script its scripts.conf does not list (seen on a container host built before
-    # the carry-in: "script not permitted: not in scripts.conf"), wherever the runner puts it.
-    return 1 if join("\n", $r->{stdout} // '', $r->{stderr} // '') =~ /script not permitted|not in scripts\.conf/i;
-    return (!length($r->{stdout} // '') && ($r->{stderr} // '') =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
-}
+sub _absent ($r) { return HPS::NodeAnswer::script_absent($r) }
 
 # The rules cnh-ips-run applies to its arguments (node-manager/nixos-26/scripts/cnh-ips-run).
 sub _valid_image ($v) { return defined $v && $v =~ m{\A[a-z0-9][a-z0-9._/:@-]{0,254}\z} && $v !~ /\.\./ }

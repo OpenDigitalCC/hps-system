@@ -197,7 +197,7 @@ sub _plan ($wl, $nc, $new) {
     return [ map { +{ n => $_ + 1, %{ $p[$_] } } } 0 .. $#p ];
 }
 
-# _probe($wl, $name, $vm, $mac, $label, $adds): before anything changes, the node is asked (read-only) whether it has vm-nic-set at all
+# (HPS::NodeAnswer::script_absent reads the dispatcher's refusal "script not permitted: not in scripts.conf", the one reading every refusal that names bundle-refresh shares) and
 # (HPS::Workload::Migrate::_absent reads the dispatcher's refusal: the one place to correct once the lab shows its real wording) and
 # how many PCIe root ports of the guest are free for the cards to be added. A node without the script, or with fewer free ports than cards
 # to add, is a refusal with nothing changed and no mark.

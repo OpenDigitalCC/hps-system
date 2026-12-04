@@ -28,7 +28,7 @@ package MigSim {
         my ($mac, $script, @a) = ($c{mac}, $c{script}, @{ $c{args} });
         if ($s->{absent}{"$mac $script"}) {
             push @{ $s->{calls} }, {%c};
-            return { rc => 1, stdout => '', stderr => "ctrl-exec: script '$script' is not allowed on this agent\n" };
+            return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" };
         }
         if ($script =~ /^(vm-state-save|vm-state-restore|iscsi-revoke)$/ && @a == 1 && $a[0] eq '--check') {
             push @{ $s->{calls} }, {%c};
