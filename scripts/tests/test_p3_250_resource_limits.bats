@@ -189,3 +189,66 @@ budget() {
   [ "$status" -eq 3 ]
   [[ "$output" == *"disk held in memory"* ]]
 }
+
+#--- vm-start: the budget counts the figure a machine has now (IPS-50)
+
+# the table of cases shared with t/531-start-budget-both-sides.t (the boot server's side): `node` is what vm-start does with each
+@test "vm-start: the memory budget counts each running guest at the memory it has now and the one to start at its start figure, never a maximum (table of cases)" {
+  local cases n i j v now max want name json="$BATS_TEST_DIRNAME/../../t/data/start-budget-cases.json"
+  n=$(perl -MJSON::PP -e 'local $/; my $d = decode_json(<STDIN>); print scalar @{ $d->{cases} }' < "$json")
+  [ "$n" -ge 5 ]
+  for ((i = 0; i < n; i++)); do
+    rm -f "$STATE"/dom.* "$STATE"/mem.* "$STATE"/used.* "$STATE"/xml.*
+    : > "$SHIM_LOG"
+    mapfile -t rows < <(perl -MJSON::PP -e 'local $/; my $d = decode_json(<STDIN>); my $c = $d->{cases}[$ARGV[0]]; print "$d->{budget_mib}\n$c->{name}\n$c->{node}\n$c->{start}{now} $c->{start}{max}\n"; print "$_->{now} $_->{max}\n" for @{ $c->{running} }' "$i" < "$json")
+    budget "${rows[0]}"
+    name=${rows[1]}
+    want=${rows[2]}
+    read -r now max <<< "${rows[3]}"
+    p3_20_fake_dom vm1 "shut off"
+    echo '<domain/>' > "$STATE/xml.vm1"
+    echo "$max" > "$STATE/mem.vm1"
+    echo "$now" > "$STATE/used.vm1"
+    for ((j = 4; j < ${#rows[@]}; j++)); do
+      read -r now max <<< "${rows[j]}"
+      p3_20_fake_dom "run$j" running
+      echo "$max" > "$STATE/mem.run$j"
+      echo "$now" > "$STATE/used.run$j"
+    done
+    run bash "$S/vm-start" vm1
+    if [ "$want" = admit ]; then
+      [ "$status" -eq 0 ] || { echo "$name: expected admit, got $status: $output"; false; }
+      [ "${lines[-1]}" = "VM vm1 running" ]
+    else
+      [ "$status" -eq 3 ] || { echo "$name: expected refuse (3), got $status: $output"; false; }
+      [[ "$output" == *"Counted: each running guest at the memory it has now"* ]]
+      run ! grep -q '^virsh start' "$SHIM_LOG"
+    fi
+  done
+}
+
+@test "vm-start: the refusal says what is counted (the figure now; a guest just started still holds its maximum until its balloon driver loads), and nothing waits" {
+  budget 2000
+  p3_20_fake_dom vm1 "shut off"
+  echo '<domain/>' > "$STATE/xml.vm1"
+  echo 4096 > "$STATE/mem.vm1"
+  echo 1500 > "$STATE/used.vm1"
+  p3_20_fake_dom vm2 running
+  echo 4096 > "$STATE/mem.vm2"
+  echo 4096 > "$STATE/used.vm2"    # started a few seconds ago: the balloon is still at the maximum
+  SECONDS=0
+  run bash "$S/vm-start" vm1
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"would put the running guests at 5596 MiB, over the guest memory budget of 2000 MiB"* ]]
+  [[ "$output" == *"a guest started in the last minute or so still holds its maximum until its balloon driver loads"* ]]
+  [[ "$output" == *"vm1 at its start figure, never at a maximum"* ]]
+  [ "$SECONDS" -lt 5 ]
+}
+
+@test "the guest-memory-now helper is the same text in vm-start and host-resources" {
+  local a b
+  a=$(sed -n '/^# --- guest memory now/,/^# --- end guest memory now/p' "$S/vm-start")
+  b=$(sed -n '/^# --- guest memory now/,/^# --- end guest memory now/p' "$S/host-resources")
+  [ -n "$a" ]
+  [ "$a" = "$b" ]
+}

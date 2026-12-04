@@ -1,0 +1,13 @@
+{
+  "comment": "IPS-50: the cases the node (vm-start's memory budget) and the boot server (Capacity::check_room) must decide the same way. A host gives guests 3000 MiB (the machine.slice memory.max on the node, host_limits on the server); the ceiling host_memory_max_ratio is 2.0, so 6000 MiB of maximums. 'running' are the machines already on the host, 'start' the one being started or placed; now is the figure it has now (the start figure for the one to start), max what it could be ballooned up to. The node never looks at maximums: the ceiling is the boot server's one check on them, so a machine over the ceiling only is admitted by the node and refused by the server (by_ceiling).",
+  "budget_mib": 3000,
+  "ratio": 2.0,
+  "cases": [
+    { "name": "fits by the figure now and by the ceiling", "running": [ { "now": 1000, "max": 3000 } ], "start": { "now": 1000, "max": 3000 }, "node": "admit", "server": "admit" },
+    { "name": "fits by the figure now, exactly at the budget", "running": [ { "now": 1500, "max": 2000 } ], "start": { "now": 1500, "max": 2000 }, "node": "admit", "server": "admit" },
+    { "name": "fits by the figure now, over the ceiling", "running": [ { "now": 1000, "max": 5000 } ], "start": { "now": 1000, "max": 2000 }, "node": "admit", "server": "refuse", "by_ceiling": true },
+    { "name": "a maximum alone would have refused it (old rule): admitted", "running": [ { "now": 1000, "max": 4000 } ], "start": { "now": 1000, "max": 2000 }, "node": "admit", "server": "admit" },
+    { "name": "over by the figure now", "running": [ { "now": 2500, "max": 2500 } ], "start": { "now": 1000, "max": 1000 }, "node": "refuse", "server": "refuse" },
+    { "name": "over by the figure now, a start figure alone over the budget", "running": [], "start": { "now": 3500, "max": 3500 }, "node": "refuse", "server": "refuse" }
+  ]
+}

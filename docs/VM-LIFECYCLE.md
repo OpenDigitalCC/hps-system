@@ -69,9 +69,15 @@ of the spec hash: another value is a different definition (3, or
 `--replace`). `hps-workload` passes them from the definition
 (`docs/WORKLOADS.md` "Resource limits").
 
-`vm-start` checks the guest memory budget before `virsh start`: the guest's
-"Max memory" plus that of every running guest must fit
-`machine.slice`'s `memory.max`; over it, refused (3). No limit on the slice
+`vm-start` checks the guest memory budget before `virsh start`: the memory each
+running guest has NOW ("Used memory" of `virsh dominfo`, `<currentMemory>`: what a balloon leaves it) plus the START figure of the guest to start
+(`<currentMemory>` of its definition) must fit `machine.slice`'s `memory.max`; over it, refused (3). Never a maximum: the host's room counts
+what a machine has (IPS-50), and the one check on maximums is the ceiling `host_memory_max_ratio`, made by the boot server at define and placement.
+The refusal says what is counted. A guest holds its maximum for about a minute after its start, until its own balloon driver loads (75 s on the
+lab), and `dominfo` says so for that time, so a guest started in the last minute is counted at that; nothing waits for it. The same figure is the
+`memory_mib` of the `GUESTS` line of `host-resources` (one helper text, `guest_now_kib`, in both scripts, compared by a test). No node script
+counts a maximum of CPUs: `vcpus_max` is read by `vm-define`, `vm-status` and `vm-resources-set` (the cap of a raise) alone; the host's CPU ratio is
+the boot server's and counts the CPUs a machine has now. No limit on the slice
 (`max`, or host-reserve-apply has not run): not checked, logged.
 
 Two host scripts, profile `node`:

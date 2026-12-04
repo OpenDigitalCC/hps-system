@@ -88,6 +88,13 @@ mem() {
     END { printf "MEM total_mib=%s available_mib=%s\n", (t == "" ? "-" : t), (a == "" ? "-" : a) }' "$HPS_MEMINFO"
 }
 
+# --- guest memory now (the same text is in vm-start and host-resources; a test compares them) ---
+# guest_now_kib <dominfo text>: the memory a guest has NOW, in KiB: "Used memory" of virsh dominfo (<currentMemory>: what the balloon leaves it; for a
+# defined guest that is not running, the figure it starts with), else "Max memory" on a node whose dominfo gives no "Used memory". Never the maximum
+# a balloon could raise it to (IPS-50: the host's room counts the figure a machine has now).
+guest_now_kib() { awk '/^Used memory:/ { u = $3 } /^Max memory:/ { m = $3 } END { print (u != "" ? u : m) }' <<< "$1"; }
+# --- end guest memory now ---
+
 guests() {
   local list g kib usedkib info md n=0 sum=0 maxsum=0
   command -v virsh > /dev/null 2>&1 || return 0
@@ -96,7 +103,7 @@ guests() {
     [[ -n "$g" ]] || continue
     info=$(run virsh -c qemu:///system dominfo "$g")
     kib=$(awk '/^Max memory:/ { v = $3 } END { print v }' <<< "$info")
-    usedkib=$(awk '/^Used memory:/ { v = $3 } END { print v }' <<< "$info")
+    usedkib=$(guest_now_kib "$info")
     n=$((n + 1))
     [[ "$usedkib" =~ ^[0-9]+$ ]] || usedkib=$kib
     [[ "$kib" =~ ^[0-9]+$ ]] && maxsum=$((maxsum + kib / 1024))

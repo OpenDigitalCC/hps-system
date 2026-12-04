@@ -39,7 +39,10 @@
 # and the ZFS ARC cap. Over it: refused (3), nothing started; the guest would
 # otherwise push the slice into its OOM killer, which kills a running guest.
 # No budget set (no file, or "max": host-reserve-apply has not run): no check,
-# one log line. Memory per guest: "Max memory" of virsh dominfo.
+# one log line. Memory per guest: the figure it has NOW, "Used memory" of virsh dominfo (<currentMemory>, what a balloon leaves it; the figure it
+# starts with for the guest to start), never the maximum a balloon could raise it to (the host's room counts what a machine has: IPS-50; the ceiling
+# host_memory_max_ratio is the one check on maximums, made by the boot server). A guest holds its maximum for about a minute after its start, until
+# its own balloon driver loads, and dominfo says so for that time: it is counted at what dominfo says. Nothing here waits for it.
 #
 # Disks held in memory (vm-define --mem-disk; docs/WORKLOADS.md "A disk held in memory"). A guest whose definition has them
 # (<hps:memdisk index= mib=/> in its metadata) gets, before it starts:
@@ -47,7 +50,7 @@
 #   - a refusal (3), changing nothing more, when the host has swap (/proc/swaps lists a device: a page of the disk could be
 #     written to it), when the host's reserve is not known (host-reserve-apply has not run), or when the host's available memory
 #     (MemAvailable) is less than the disks plus the host's reserve (host_mem_mib of $HPS_RUN_DIR/host-reserve);
-#   - the memory budget below counting the disks: the guest's memory is "Max memory" PLUS its memory disks, so a guest of 4 GiB
+#   - the memory budget below counting the disks: the guest's memory is the figure it has now PLUS its memory disks, so a guest of 4 GiB
 #     with an 8 GiB disk needs 12 GiB; each running guest counts the same (the size marker its start wrote);
 #   - a refusal (3) when the filesystem that holds $HPS_RUN_DIR is not a tmpfs, or has less free than the disks together;
 #   - one sparse file disk.img per disk, of exactly the disk's size (its size is its cap), in $HPS_RUN_DIR/memdisk/<vm>/d<N>/
@@ -151,12 +154,19 @@ record_order() {
     || log "cannot record the stop order in $HPS_GUEST_ORDER_DIR/$VM (continuing)"
 }
 
-# guest_mem_mib <vm>: the guest's memory in MiB ("Max memory: <n> KiB" of virsh dominfo).
+# --- guest memory now (the same text is in vm-start and host-resources; a test compares them) ---
+# guest_now_kib <dominfo text>: the memory a guest has NOW, in KiB: "Used memory" of virsh dominfo (<currentMemory>: what the balloon leaves it; for a
+# defined guest that is not running, the figure it starts with), else "Max memory" on a node whose dominfo gives no "Used memory". Never the maximum
+# a balloon could raise it to (IPS-50: the host's room counts the figure a machine has now).
+guest_now_kib() { awk '/^Used memory:/ { u = $3 } /^Max memory:/ { m = $3 } END { print (u != "" ? u : m) }' <<< "$1"; }
+# --- end guest memory now ---
+
+# guest_mem_mib <vm>: the guest's memory now in MiB (guest_now_kib of virsh dominfo): what a running guest has, the start figure of the one to start.
 guest_mem_mib() {
   local info kib
   info=$(run virsh -c qemu:///system dominfo "$1")
-  kib=$(awk '/^Max memory:/ { print $3; exit }' <<< "$info")
-  [[ "$kib" =~ ^[0-9]+$ ]] || { log "no Max memory for $1 in virsh dominfo"; exit 1; }
+  kib=$(guest_now_kib "$info")
+  [[ "$kib" =~ ^[0-9]+$ ]] || { log "no memory for $1 in virsh dominfo"; exit 1; }
   printf '%s\n' $((kib / 1024))
 }
 
@@ -264,7 +274,7 @@ check_memory_budget() {
     others+=" $g"
   done <<< "$list"
   if ((used + want > budget)); then
-    refuse "starting $VM ($want MiB) would put the running guests at $((used + want)) MiB, over the guest memory budget of $budget MiB (machine.slice memory.max: host RAM less host_reserve_mem_mib and the ZFS ARC cap); running:${others:- none}"
+    refuse "starting $VM ($want MiB) would put the running guests at $((used + want)) MiB, over the guest memory budget of $budget MiB (machine.slice memory.max: host RAM less host_reserve_mem_mib and the ZFS ARC cap). Counted: each running guest at the memory it has now (virsh dominfo Used memory; a guest started in the last minute or so still holds its maximum until its balloon driver loads) and $VM at its start figure, never at a maximum; running:${others:- none}"
   fi
   log "guest memory: $((used + want)) of $budget MiB with $VM"
 }
