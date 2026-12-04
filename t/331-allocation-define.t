@@ -106,13 +106,13 @@ sub fresh {
     define($wl, TenantFixture::odef('r1', 'acme', mem => 2048), replace => 1);
     pass('replace with the same size fits: the old one is not counted twice');
     $e = refusal($wl, TenantFixture::odef('r1', 'acme', mem => 2049), replace => 1);
-    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 0 MiB, requested 2049 MiB', 'replace over the limit: the use is what the others hold (none)');
+    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 2048 MiB, requested 1 MiB', 'replace over the limit: the use holds the replaced machine, and what is asked is the 1 MiB more');
     is(decode_json(TenantFixture::slurp($wl->definition_path('r1')))->{vms}[0]{memory_mib}, 2048, 'the refused replace left the old definition');
     my ($f2, $wl2) = fresh(mem_mib => 2048);
     define($wl2, TenantFixture::odef('r1', 'acme', mem => 1024));
     define($wl2, TenantFixture::odef('r2', 'acme', mem => 1024));
     $e = refusal($wl2, TenantFixture::odef('r1', 'acme', mem => 1025), replace => 1);
-    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 1024 MiB, requested 1025 MiB', 'the other workload counts');
+    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 2048 MiB, requested 1 MiB', 'the other workload counts in the use, and the request is the 1 MiB more');
     define($wl2, TenantFixture::odef('r1', 'acme', mem => 1024), replace => 1);
     pass('and the replace that fits goes through');
     define($wl2, TenantFixture::odef('r1', 'acme', mem => 256), replace => 1);
@@ -255,7 +255,7 @@ sub fresh {
     define($w, TenantFixture::odef('r1', undef, mem => 3000), replace => 1);
     pass('replace counts the old definition out');
     $e = refusal($w, TenantFixture::odef('r1', undef, mem => 3001), replace => 1);
-    like(msg($e), qr/3001 MiB requested exceed/, 'replace over the room: refused');
+    like(msg($e), qr/memory 4096 MiB committed and 1 MiB requested exceed/, 'replace over the room: refused, the host holds the machine and the request is the 1 MiB more');
     # a limit that cannot be read: an operator's define goes ahead; a tenant's note says so
     my $dead = $f->{wl}->(limits_probe => sub { (undef, 'the node did not answer') });
     my $r = define($dead, TenantFixture::odef('r5', undef, mem => 8192));

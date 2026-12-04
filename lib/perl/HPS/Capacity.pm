@@ -283,7 +283,7 @@ sub held ($tenant, $alloc, $used, $req, $nets) {
         my ($fig, $akey, $ukey, $unit, $div) = @$row;
         my $limit = $akey eq 'disk_gib' ? $alloc->{disk_gib} * 1024 : $alloc->{$akey};
         my ($cur, $ask) = ($used->{$ukey}, $req->{$ukey});
-        next if $cur + $ask <= $limit;
+        next if $ask <= 0 || $cur + $ask <= $limit;    # a request of nothing, or less (an edit that gives back), fits whatever the use is
         my $show = $div == 1 ? sub { $_[0] } : \&gib;
         return "tenant $tenant: $fig would exceed the allocation: limit " . $show->($limit) . " $unit, in use " . $show->($cur)
             . " $unit, requested " . $show->($ask) . " $unit";
@@ -309,9 +309,28 @@ sub guard_define ($wl, $name, $new, %o) {
         return ("tenant $tenant has no allocation: nothing is held, as for any operator define");
     }
     my $defs = definitions($wl);
-    my $why = held($tenant, $alloc, usage($defs, $tenant, exclude => $name), $new, $new->{nets});
+    # What the tenant uses counts the stored definition of this name, if it is the tenant's; what is asked is the DIFFERENCE between the new
+    # definition and that one (a replaced machine is counted once: the figures it already holds are not asked for again).
+    my $why = held($tenant, $alloc, usage($defs, $tenant), request($name, $tenant, $new, $defs), $new->{nets});
     _fail('refused', $why) if defined $why;
     return ();
+}
+
+# _held_by($name, $tenant, \@defs): the stored definition of this name as a summary when it counts for the tenant, else undef.
+sub _held_by ($name, $tenant, $defs) {
+    my ($old) = grep { $_->{name} eq $name } @$defs;
+    return $old if $old && defined $old->{tenant} && $old->{tenant} eq $tenant;
+    return;
+}
+
+# request($name, $tenant, \%new, \@defs): what the new definition asks of the tenant's allocation beyond what the stored definition of the
+# same name holds: {workloads, mem_mib, vcpus, disk_mib}, each the new figure less the old one (the whole machine when there is no old
+# definition; below nothing when the edit gives back). A disk is its size times its copies, kept or not. \%new is summarised with the
+# sizes grow-disk made the volumes (grown_overlay), as the stored definitions are, so a definition that still says the size a disk was
+# made at asks nothing for the growth.
+sub request ($name, $tenant, $new, $defs) {
+    my $old = _held_by($name, $tenant, $defs);
+    return { map { $_ => $new->{$_} - ($old ? $old->{$_} : 0) } qw(workloads mem_mib vcpus disk_mib) };
 }
 
 # guard_move($wl, $name, $tenant): the same for a workload given to a tenant by `set --tenant`
@@ -412,20 +431,25 @@ sub check_room ($wl, $name, $new, %o) {
         return $skip->('a compute host is not known') unless defined $mac;
         $want{$mac} += $vm->{mem_mib};
     }
+    # A stored definition of this name is a replaced one: what it commits on a host is counted in what the host holds, and what is asked of
+    # the host is the new definition's memory there LESS the old one's (the machine is not counted twice).
+    my %was;
     for my $d (@$defs) {
-        next if $d->{name} eq $name;
         for my $vm (@{ $d->{vms} }) {
             my $mac = eval { $wl->_mac($vm->{host}) } // next;
-            $committed{$mac} += $vm->{mem_mib} if exists $want{$mac};
+            next unless exists $want{$mac};
+            $committed{$mac} += $vm->{mem_mib};
+            $was{$mac} += $vm->{mem_mib} if $d->{name} eq $name;
         }
     }
     for my $mac (sort keys %want) {
         my ($lim, $why) = host_limits($wl, $mac);
         return $skip->($why) unless $lim;
         my $have = $committed{$mac} // 0;
-        next if $have + $want{$mac} <= $lim->{mem_mib};
+        my $ask = $want{$mac} - ($was{$mac} // 0);
+        next if $ask <= 0 || $have + $ask <= $lim->{mem_mib};
         my $host = $wl->{registry}->host_exists($mac, 'HOSTNAME') ? $wl->{registry}->host_get($mac, 'HOSTNAME') : $mac;
-        my $detail = "compute host $host: memory $have MiB committed and $want{$mac} MiB requested exceed the $lim->{mem_mib} MiB it gives guests";
+        my $detail = "compute host $host: memory $have MiB committed and $ask MiB requested exceed the $lim->{mem_mib} MiB it gives guests";
         if ($o{strict}) {
             $wl->_event('notice', $name, 'refused', "define $name: $detail");    # the operator's detail; the tenant is told no more than this
             _fail('refused', 'the cluster has no room for this workload; the HPS operator has the detail');

@@ -984,7 +984,7 @@ sub _check_kept_define ($self, $name, $def) {
 # by an allocation the tenant has, never by the lack of one.
 sub _held_at_define ($self, $name, $def, $text, %a) {
     my $strict = defined $a{as_tenant} ? 1 : 0;
-    my $new = eval { HPS::Capacity::summarise($name, JSON::PP->new->utf8->decode($text)) };
+    my $new = eval { HPS::Capacity::summarise($name, JSON::PP->new->utf8->decode($text), HPS::Capacity::grown_overlay($self, $name)) };
     unless ($new) {
         my $e = $@;
         die $e if defined $def->{tenant} || $strict;
