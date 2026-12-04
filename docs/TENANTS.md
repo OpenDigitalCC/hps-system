@@ -324,9 +324,9 @@ tenant's workload is refused when the growth, every leg counted, does not fit th
 - `hps-workload define` (and `--replace`) of a definition that carries a `tenant`: when
   that tenant has an allocation the definition is refused (exit 3) if the result would
   exceed a figure or it uses a network that is not in the allocation's list. The text
-  names the figure, the limit, the use and the request, for example
+  names the figure, the limit, the use, the request and what remains, for example
   `tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 1024 MiB,
-  requested 1025 MiB`. `--replace` asks for the DIFFERENCE: the use holds the replaced definition once, and the
+  requested 1025 MiB; 1024 MiB remain`. `--replace` asks for the DIFFERENCE: the use holds the replaced definition once, and the
   request is the new definition's figure less the old one's, for each of workloads, memory, vCPUs and disk (an
   unchanged definition asks nothing, an edit that gives back asks less than nothing and always fits; a disk grown by
   `grow-disk` counts at its grown size on both sides). A new disk costs its size times its copies, kept or not: 100G
@@ -530,7 +530,7 @@ ordinary disk. The operator says where the copies go, once, on the allocation:
 Disk use counts every leg at full size, so a mirrored tenant's disk use is twice its disk
 size, each leg on its own host's pool; a refusal for the disk figure states the limit, what is in use and what is requested
 on that same count (`tenant acme: disk would exceed the allocation: limit 50 GiB, in use 50 GiB,
-requested 2 GiB` for one 1G mirrored disk). `hps-tenant-admin show` and `list` and `hps-workload
+requested 2 GiB; 0 GiB remain` for one 1G mirrored disk). `hps-tenant-admin show` and `list` and `hps-workload
 capacity` (text and `--json`) state per tenant `mirrored` (with both hosts, for the operator's
 view only), `single copy` or `NOT CHOSEN`. `hps-tenant` shows a tenant none of it.
 

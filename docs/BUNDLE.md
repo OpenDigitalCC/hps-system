@@ -337,7 +337,10 @@ After a refresh, with **no reboot**:
   installed=<n>` (counts only, always readable) and `HPS-INIT-PACKAGES kept=<a,b> installed=<c,d>` (the
   names; a name that looks like a secret withholds this line alone), and `hps-node bundle-refresh` answers
   `BUNDLE-REFRESH ok <host>: kept <n>, installed <n> (kept <names>) (installed <names>)`; `--json` has the same
-  as `summary`;
+  as `summary`. The node's own lines of a refresh (`kept <name>`, the summary) are in its journal
+  (`hps-node journal`) and in this answer; they are not forwarded to the IPS log. The record the operator reads
+  is the answer line, and `hps-log` shows the event line `bundle-refresh requested by <user>: kept <n>, installed <n>`
+  (counts only);
 - a node that is paired is not paired again;
 - **a new agent version** is taken: the IPS lists the agent by store path, so a
   new version is a new path. The refresh fetches it beside the old one,
