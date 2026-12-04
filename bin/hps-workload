@@ -66,7 +66,7 @@ Usage:
   hps-workload drop-disk <name> <vm> <disk> [--with-snapshots] [--dry-run] [--json]   (remove a kept disk of a machine that does not exist: its volumes, exports and mirror legs)
   hps-workload console <name> [--vm <vm>] [--lines N] [--dry-run] [--json]
   hps-workload report  <name> [--vm <vm>] [--no-probe] [--since <N>m|h|d] [--json]   (a VM that will not start: storage, why, last errors; read-only)
-  hps-workload define  <name> [--replace] [--dry-run] [--json]   (the JSON definition on stdin; --replace of a machine that exists is an edit: each change is LIVE, NEXT START, STORED or REFUSED, no disk is touched)
+  hps-workload define  <name> [--replace] [--dry-run] [--json]   (the JSON definition on stdin; through the operator API the tool is hps-workload-define <name>, with the definition as its input: hps-op --input hps-workload-define <name> < file; --replace of a machine that exists is an edit: each change is LIVE, NEXT START, STORED or REFUSED, no disk is touched)
   hps-workload show-definition <name>
   hps-workload list   [--project <P>] [--tenant <T>] [--defined] [--json]   (--defined adds the stored definitions that have no machine, with the state "defined")
   hps-workload list --kept [--tenant <T>] [--json]   (the disks kept beyond their machines, with whether the machine exists)

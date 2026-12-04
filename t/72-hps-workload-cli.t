@@ -42,6 +42,7 @@ sub rec { return $f->{reg}->cluster_get_json('lab', 'workload_t0') }
 # --- usage
 my ($rc, $out) = cli();
 is($rc, 2, 'no arguments: usage (2)');
+like($out, qr/hps-workload define .*through the operator API the tool is hps-workload-define <name>/, 'the usage text names hps-workload-define for the operator API');
 ($rc, $out) = cli('create');
 is($rc, 2, 'operation only: usage');
 ($rc, $out) = cli('explode', 't0');

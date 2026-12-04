@@ -110,7 +110,7 @@ $bad{vms} = [ { %{ $f->{def}{vms}[0] }, nets => ['nowhere'] } ];
 refused_like(sub { $wl->define('t0', $js->encode(\%bad), replace => 1) }, qr/nowhere/, 'a net missing from the layout (create checks it)');
 my %unk = (%{ $f->{def} }, colour => 'blue');
 refused_like(sub { $wl->define('t0', $js->encode(\%unk), replace => 1) }, qr/unknown field 'colour'/, 'unknown field');
-refused_like(sub { $wl->define('t1', '') }, qr/no definition/, 'empty input');
+refused_like(sub { $wl->define('t1', '') }, qr/no definition: the JSON definition is the input.*hps-workload-define/, 'empty input: names hps-workload-define, the operator API tool');
 refused_like(sub { $wl->define('t1', ' ' x ($HPS::Workload::MAX_DEFINITION_BYTES + 1)) }, qr/larger than/, 'oversized input');
 ok(!-e "$dir/t1.json", 'refusals write nothing');
 for my $n ('../x', 'Bad', 'a/b', '') {

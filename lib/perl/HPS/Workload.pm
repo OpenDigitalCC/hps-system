@@ -927,7 +927,7 @@ sub define ($self, $name, $text, %a) {
     # An edit of a machine that exists (--replace, a record) holds the workload's lock first (lock order: that one, then this).
     my $wlock = $a{replace} && !$a{dry_run} && !$a{lock} && $self->record($name) ? $self->_workload_lock($name) : undef;
     my $lock = $a{lock} // ($a{dry_run} ? undef : $self->_define_lock);
-    _fail('refused', 'no definition: the JSON definition is the input') unless defined $text && length $text;
+    _fail('refused', 'no definition: the JSON definition is the input (on stdin of hps-workload define; through the operator API the tool is hps-workload-define, whose input it is)') unless defined $text && length $text;
     _fail('refused', "the definition is larger than $MAX_DEFINITION_BYTES bytes") if length $text > $MAX_DEFINITION_BYTES;
     my $def = $self->_checked($name, $text, 'the definition', strict => 1);
     my $exists_rec = $a{replace} ? $self->record($name) : undef;
