@@ -2623,7 +2623,7 @@ sub _steps_grow_disk ($self, $def, %a) {
             _step($in->{mac}, $shown->{script}, $shown->{args}, storage => [ 'zvol-grow', dataset => $d->{dataset}, size => $to ],
                 # the record of the machine and, for a kept disk, of what is kept follow the volume, so a later create attaches it at the size it has
                 after => $done),
-            _step($in->{mac}, 'vm-disk-resize', [ $vmn, $d->{device} ], after => $guest_at));
+            _step($in->{mac}, 'vm-disk-resize', [ $vmn, $d->{device} ]));    # no array here: as before (the mirrored path reads the guest back)
     }
     push @{ $self->{notes} }, "the new region of $d->{mirror} is resynced by md in the background (mirror-status says resyncing while it runs): both legs stay in the array and no issue is opened for it";
     my @s;
