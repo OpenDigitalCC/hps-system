@@ -24,8 +24,11 @@
 # Exit 5 means "not applied, nothing changed, this guest needs a restart (or a shut-off guest) for it": no free PCIe
 # slot for an added card, a different MTU, a card whose VLAN port settings (a fabric bridge) vm-start applies.
 # Last line: VM-NIC <vm> <mac> moved|already-on|added|already-added|removed|already-removed [<bridge>]
-#   A move of a running guest reads the card back from the guest and says "moved <bridge>" only when the card is on that bridge;
-#   otherwise exit 1 with the last line VM-NIC-FAILED <vm> <mac> the card is on <bridge>, not <bridge>.
+#   A move of a running guest is judged by the kernel: the card's tap must be a port of the new bridge (/sys/class/net/<tap>/master).
+#   update-device --live with the card's own element is tried first; when the tap is not on the new bridge after it, `ip link set <tap>
+#   master <bridge>` moves it and the method that ran is said on stderr (VM-NIC-METHOD <vm> <mac> update-device|ip-link).
+#   Otherwise exit 1 with the last line VM-NIC-FAILED <vm> <mac> the card is not on <bridge>: tap <tap> is on <bridge|no bridge>, libvirt
+#   shows <bridge|no bridge>[; update-device said: <libvirt's error>][; ip link said: <error>].
 # Exit: 0 ok, 2 usage, 3 refused (no such card, no such bridge, a state that is not running or shut off), 4 not defined,
 #       5 not applied (see above), 1 a command failed.
 #
@@ -34,12 +37,13 @@
 #   ports of the guest's definition that no device sits behind (what a hot-added card needs); "unknown" when the guest has no
 #   such ports to count (not a q35 machine). A caller that only wants to know the script exists uses it too (exit 0 or 4).
 #   Exit: 0, 4 not defined, 2 usage.
-# Overrides (tests): HPS_VIRSH, HPS_SYS_NET, HPS_NIC_TMP.
+# Overrides (tests): HPS_VIRSH, HPS_IP, HPS_SYS_NET, HPS_NIC_TMP.
 
 set -euo pipefail
 
 : "${HPS_VIRSH:=virsh}"
 : "${HPS_SYS_NET:=/sys/class/net}"
+: "${HPS_IP:=ip}"
 : "${HPS_NIC_TMP:=/run/hps/nic}"
 
 VM="" OP="" MAC="" BRIDGE="" MODEL="virtio" GSTATE="" LIVE=0
@@ -102,8 +106,65 @@ probe() {
   printf 'VM-NIC-PROBE %s %s free-slots=%s\n' "$vm" "$st" "$free"
 }
 
+# _why <file>: the text of a command's error, one line without option noise, cut at 300 characters (what the VM-NIC-FAILED line carries).
+_why() {
+  local w
+  w="$(tr -s ' \n\t' ' ' < "$1" 2> /dev/null | sed -E 's/\[?vm-nic-set\]? ?//g; s/^ *(error: *)?//; s/ +$//' | head -c 300)" || true
+  printf '%s\n' "${w:-no error text}"
+}
+
+# tap_master <tap>: the bridge the tap is a port of, from the kernel (/sys/class/net/<tap>/master), empty when it is none.
+tap_master() {
+  [[ -n "$1" && -L "$HPS_SYS_NET/$1/master" ]] || return 0
+  basename "$(readlink "$HPS_SYS_NET/$1/master")"
+}
+
+# libvirt_bridge: the bridge libvirt's own live view gives the card, empty when its dump has none.
+libvirt_bridge() {
+  card_xml | sed -n -E "s/.*<source bridge='([^']+)'.*/\1/p" | head -n 1
+}
+
+# move_live <live xml> <config xml> <tap>: a card of a running guest to the bridge. The documented way first: update-device
+# --live with the card's own element (libvirt's qemuDomainChangeNet moves the tap with virNetDevTapReattachBridge). Whatever it answers,
+# the evidence is the kernel: the tap must be a port of the new bridge. If it is not, the tap is moved by `ip link set <tap> master
+# <bridge>` (what net-guest-replug does for a tap that fell off its bridge), and the method that ran is said. The persistent definition
+# is updated either way; libvirt's live view may then still name the old bridge until the guest is started again.
+move_live() {
+  local live="$1" cfg="$2" tap="$3" method=update-device err="$HPS_NIC_TMP/$VM-${MAC//:/}.err" master lvb why="" ipwhy=""
+  vs domif-setlink "$VM" "$MAC" down >&2 || { log "cannot set the link down"; exit 1; }
+  printf "+ virsh update-device %s %s --live\n" "$VM" "$live" >&2
+  if ! "$HPS_VIRSH" -c qemu:///system update-device "$VM" "$live" --live > /dev/null 2> "$err"; then
+    why="$(_why "$err")"
+    log "update-device --live failed: $why"
+  fi
+  cat "$err" >&2 2> /dev/null || true
+  master="$(tap_master "$tap")"
+  lvb="$(libvirt_bridge)"
+  if [[ -n "$tap" ]]; then
+    [[ "$master" == "$BRIDGE" ]] || {
+      log "libvirt left the tap $tap on '${master:-no bridge}' (its view: '${lvb:-no bridge}'); moving it with ip link set $tap master $BRIDGE"
+      method=ip-link
+      if "$HPS_IP" link set dev "$tap" master "$BRIDGE" 2> "$err"; then master="$(tap_master "$tap")"; else ipwhy="$(_why "$err")"; log "ip link set failed: $ipwhy"; fi
+    }
+    if [[ "$master" == "$BRIDGE" && "$method" == ip-link ]]; then lvb="$(libvirt_bridge)"; fi
+  else
+    master="$lvb"
+  fi
+  if [[ "$master" != "$BRIDGE" ]]; then
+    vs domif-setlink "$VM" "$MAC" up >&2 || true
+    log "$VM's card $MAC is not on $BRIDGE"
+    printf 'VM-NIC-FAILED %s %s the card is not on %s: tap %s is on %s, libvirt shows %s%s%s\n' "$VM" "$MAC" "$BRIDGE" "${tap:-unknown}" "${master:-no bridge}" "${lvb:-no bridge}" \
+      "${why:+; update-device said: $why}" "${ipwhy:+; ip link said: $ipwhy}" >&2
+    exit 1
+  fi
+  vs update-device "$VM" "$cfg" --config >&2 || { log "$VM is on $BRIDGE live but its persistent definition could not be updated"; exit 1; }
+  vs domif-setlink "$VM" "$MAC" up >&2 || { log "cannot set the link up"; exit 1; }
+  log "the card is on $BRIDGE by $method (tap ${tap:-unknown}); libvirt's live view names ${lvb:-no bridge}"
+  printf 'VM-NIC-METHOD %s %s %s\n' "$VM" "$MAC" "$method" >&2
+}
+
 main() {
-  local xml cur new_mtu old_mtu file now
+  local xml cur new_mtu old_mtu file
   if [[ "${1:-}" == --probe ]]; then
     [[ $# -eq 2 ]] || { usage; exit 2; }
     probe "$2"
@@ -167,25 +228,18 @@ main() {
   if ((LIVE)) && "$HPS_VIRSH" -c qemu:///system dumpxml "$VM" 2> /dev/null | grep -q '<hps:nic '; then
     notapplied "the guest has VLAN port settings (a fabric bridge) that vm-start applies"
   fi
-  sed -E "s/(<source bridge=')[^']+(')/\1$BRIDGE\2/; s/(<mtu size=')[0-9]+(')/\1$new_mtu\2/; /<target dev=/d; /<alias /d" <<< "$xml" > "$file"
+  # The new element is the card's own, as the live guest has it (its <target>, <alias> and <address> stay, which libvirt compares with
+  # the live device), with only the bridge (and the MTU, equal on a running guest) changed. The persistent definition gets the same
+  # without the <target> and <alias> libvirt made up at the start.
+  sed -E "s/(<source bridge=')[^']+(')/\1$BRIDGE\2/; s/(<mtu size=')[0-9]+(')/\1$new_mtu\2/" <<< "$xml" > "$file"
+  sed -E '/<target dev=/d; /<alias /d' "$file" > "$file.cfg"
   if ((LIVE)); then
-    vs domif-setlink "$VM" "$MAC" down >&2 || { log "cannot set the link down"; exit 1; }
-    if ! vs update-device "$VM" "$file" --live >&2; then
-      vs domif-setlink "$VM" "$MAC" up >&2 || true
-      log "the live update to $BRIDGE failed; the link is up again on $cur"
-      exit 1
-    fi
-    vs update-device "$VM" "$file" --config >&2 || { log "$VM is on $BRIDGE live but its persistent definition could not be updated"; exit 1; }
-    vs domif-setlink "$VM" "$MAC" up >&2 || { log "cannot set the link up"; exit 1; }
-    # the answer of update-device is not the evidence: the guest's own card is read back, and it must be on the bridge asked for
-    now=$(card_xml | sed -n -E "s/.*<source bridge='([^']+)'.*/\1/p" | head -n 1)
-    if [[ "$now" != "$BRIDGE" ]]; then
-      log "update-device answered, but $VM's card $MAC is on '${now:-no bridge}', not $BRIDGE"
-      printf 'VM-NIC-FAILED %s %s the card is on %s, not %s\n' "$VM" "$MAC" "${now:-no bridge}" "$BRIDGE" >&2
-      exit 1
-    fi
+    tap=$(sed -n -E "s/.*<target dev='([^']+)'.*/\1/p" <<< "$xml" | head -n 1)
+    move_live "$file" "$file.cfg" "$tap"
+    rm -f "$file.cfg"
   else
-    vs update-device "$VM" "$file" --config >&2 || { log "update of the definition failed"; exit 1; }
+    vs update-device "$VM" "$file.cfg" --config >&2 || { log "update of the definition failed"; exit 1; }
+    rm -f "$file.cfg"
   fi
   rm -f "$file"
   printf 'VM-NIC %s %s moved %s\n' "$VM" "$MAC" "$BRIDGE"
