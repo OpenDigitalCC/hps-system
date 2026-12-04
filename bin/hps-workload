@@ -331,7 +331,7 @@ sub render_status {
         $out .= "    snapshot $_->{disk}\@$_->{name}: $_->{state}, taken " . ($_->{taken_at} // '-') . ", holds $_->{held_mib} MiB (counted against the allocation)\n" for @{ $v->{snapshots} // [] };
         $out .= "    PUT-BACK PART WAY: $v->{putback_pending}{disk} to snapshot $v->{putback_pending}{snapshot}; run put-back again to finish it, the machine does not start meanwhile\n" if ref $v->{putback_pending} eq 'HASH';
         $out .= "    seed: $v->{seed}\n" if defined $v->{seed};
-        if (my $x = $v->{resources}) { $out .= "    memory $x->{memory_mib} MiB of $x->{memory_max_mib} MiB" . (defined $x->{balloon_mib} ? ($x->{balloon_mib} == $x->{memory_mib} ? ", balloon at $x->{balloon_mib} MiB" : ", balloon at $x->{balloon_mib} MiB (the figure asked is $x->{memory_mib}: the guest has not given it all back)") : '') . ", vcpus $x->{vcpus} of $x->{vcpus_max}\n" }
+        if (my $x = $v->{resources}) { $out .= '    ' . HPS::Workload::resources_line($x) . "\n" }
         $out .= "    RESOURCES EDIT PART WAY: run the same define --replace again to finish it\n" if $v->{resources_pending};
         $out .= "    waits for next start: $_->{field} $_->{running} -> $_->{defined}" . ($_->{source} eq 'node' ? '' : ' (from the record: the node does not report it)') . "\n" for @{ $v->{drift} // [] };
         $out .= "    not compared: $_\n" for @{ $v->{drift_unreported} // [] };

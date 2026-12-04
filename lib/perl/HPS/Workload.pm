@@ -3438,6 +3438,22 @@ sub _utilisation ($self, $host, $vm) {
     }, undef);
 }
 
+# resources_line($x): the line `status` prints for a machine's resources (the operator's and the tenant's alike): the figure now and the maximum, what
+# the balloon gives the guest, and the CPUs. A balloon above the figure is said as what it is: settling since the start (the guest's balloon driver
+# loads with its kernel) or the part of a lower the guest has not given back. How many CPUs the guest has online is the guest's own: not known to HPS.
+sub resources_line ($x) {
+    my $s = "memory $x->{memory_mib} MiB of $x->{memory_max_mib} MiB";
+    if (defined $x->{balloon_mib}) {
+        $s .= ", balloon at $x->{balloon_mib} MiB";
+        if ($x->{balloon_mib} != $x->{memory_mib}) {
+            my $st = $x->{balloon_state} // '';
+            $s .= $st eq 'settling' ? " (settling to $x->{memory_mib} MiB since start)" : " (the figure asked is $x->{memory_mib}: the guest has not given it all back)";
+        }
+    }
+    return "$s, vcpus $x->{vcpus} of $x->{vcpus_max} (of which the guest has online: not known to HPS)";
+}
+
+
 # Status: the recorded and the node-reported state per VM and mirror.
 sub _post_status ($self, $def, $out) {
     my $rec = $self->record($def->{name});
@@ -3524,11 +3540,19 @@ sub _post_status ($self, $def, $out) {
         my $v = $vms{ $vm->{name} };
         my $live = ($v->{state} // '') =~ /\A(?:running|paused)\z/ ? 1 : 0;    # what the node says is the machine's own only while it runs
         my @drift;
+        # The node's memory figure (virsh dominfo "Used memory") follows the balloon, so a guest whose balloon driver has not loaded yet (after a start) or
+        # that has not given back all of a lower reports MORE than the figure the machine was defined or last changed to. That is the balloon settling, not a
+        # difference of the definition: the figure the machine has is the recorded one and nothing waits for a next start. A node figure BELOW the record is
+        # still read as the node's (a change made outside HPS, or a raise on its way).
+        my $rec_mem = $b{'--memory'};
+        my $settle = $live && defined $v->{node_memory_mib} && defined $rec_mem && $rec_mem =~ /\A\d+\z/ && $v->{node_memory_mib} > $rec_mem ? 1 : 0;
+        $v->{memory_figure_mib} = $rec_mem + 0 if $settle;
+        $v->{balloon_settling} = 1 if $settle;
         for my $k (sort keys %{ { %a, %b } }) {
             my ($run, $want_v, $src) = ($b{$k}, $a{$k}, 'record');
             # a maximum that is absent is the figure the guest starts with: compared as that, so a definition that says it equal to the figure is no drift
             if ($k eq '--memory-max' || $k eq '--vcpus-max') { my $base = $k eq '--memory-max' ? '--memory' : '--vcpus'; ($run, $want_v) = ($run // $b{$base}, $want_v // $a{$base}) }
-            if ($live && $k eq '--memory' && defined $v->{node_memory_mib}) { ($run, $src) = ($v->{node_memory_mib}, 'node') }
+            if ($live && $k eq '--memory' && defined $v->{node_memory_mib} && !$settle) { ($run, $src) = ($v->{node_memory_mib}, 'node') }
             if ($live && $k eq '--vcpus' && defined $v->{node_vcpus}) { ($run, $src) = ($v->{node_vcpus}, 'node') }
             if ($live && $k eq '--memory-max' && defined $v->{node_memory_max_mib}) { ($run, $src) = ($v->{node_memory_max_mib}, 'node') }
             next if ($want_v // "\0none") eq ($run // "\0none");
@@ -3570,7 +3594,7 @@ sub _post_status ($self, $def, $out) {
     for my $vm (grep { $vms{ $_->{name} } } @{ $def->{vms} }) {
         my $v = $vms{ $vm->{name} };
         my $live = ($v->{state} // '') =~ /\A(?:running|paused)\z/ ? 1 : 0;
-        my ($mem_now, $mem_max) = $live && defined $v->{node_memory_mib} ? ($v->{node_memory_mib}, $v->{node_memory_max_mib}) : ($vm->{memory_mib}, $vm->{memory_max_mib} // $vm->{memory_mib});
+        my ($mem_now, $mem_max) = $live && defined $v->{node_memory_mib} ? ($v->{memory_figure_mib} // $v->{node_memory_mib}, $v->{node_memory_max_mib}) : ($vm->{memory_mib}, $vm->{memory_max_mib} // $vm->{memory_mib});
         my ($cpu_now, $cpu_max) = $live && defined $v->{node_vcpus} ? ($v->{node_vcpus}, $v->{node_vcpus_max}) : ($vm->{vcpus}, $vm->{vcpus_max} // $vm->{vcpus});
         $mem_max //= $mem_now;
         $cpu_max //= $cpu_now;
@@ -3578,7 +3602,15 @@ sub _post_status ($self, $def, $out) {
         if ($mem_max > $mem_now || $cpu_max > $cpu_now || (defined $balloon && $balloon != $mem_now)) {
             $v->{resources} = { memory_mib => $mem_now + 0, memory_max_mib => $mem_max + 0, (defined $balloon ? (balloon_mib => $balloon + 0) : ()),
                 vcpus => $cpu_now + 0, vcpus_max => $cpu_max + 0 };
+            # a balloon above the figure: said as what it is. A lower the guest answered in part is the one the record says was asked (live.memory
+            # result "requested"); otherwise the balloon is settling to the figure since the start (the guest's balloon driver loads with its kernel)
+            if ($v->{balloon_settling} && defined $balloon && $balloon > $mem_now) {
+                my $rv = ref $rec->{vms} eq 'HASH' ? $rec->{vms}{ $vm->{name} } : undef;
+                my $part = ref $rv eq 'HASH' && ref $rv->{live} eq 'HASH' && ref $rv->{live}{memory} eq 'HASH' && ($rv->{live}{memory}{result} // '') eq 'requested' ? 1 : 0;
+                $v->{resources}{balloon_state} = $part ? 'partial' : 'settling';
+            }
         }
+        delete @$v{qw(balloon_settling memory_figure_mib)};
         $v->{resources_pending} = JSON::PP::true if ref $rec->{resources_pending} eq 'HASH' && grep { $_ eq $vm->{name} } split /,/, ($rec->{resources_pending}{vm} // '');
     }
     # The whole disks of the host a VM is defined with: its id, and whether the compute host still has it (undef: the node did

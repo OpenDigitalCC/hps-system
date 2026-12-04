@@ -66,6 +66,7 @@ case "$cmd" in
       else echo "$((n - 1)) $target" > "$STATE/pending.$vm"; fi
     fi
     state "$vm" ;;
+  setmem) [[ -z "${FAKE_SETMEM_RC:-}" ]] || exit "$FAKE_SETMEM_RC"; echo "setmem $*" > "$STATE/setmem.$1" ;;
   domuuid) echo "11111111-2222-3333-4444-555555555555" ;;
   dumpxml)
     [[ -e "$STATE/xml.$vm" ]] || exit 1

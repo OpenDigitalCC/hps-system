@@ -58,6 +58,37 @@ sub text { my ($st) = @_; return $st }
     ok(!exists $st->{vms}[0]{resources}, 'a machine with no maximum above its figure: no resources entry');
 }
 
+# the simulated node: just after a start the balloon sits at the maximum and the node's own memory figure with it; the figure is the definition's
+{
+    my ($f, $wl, $sim) = machine();
+    my ($inf) = values %{ $sim->{info} };
+    @$inf{qw(mem balloon)} = (4096, 4096);
+    my $st = $wl->run('status', 'web');
+    is_deeply($st->{vms}[0]{resources}, { memory_mib => 1024, memory_max_mib => 4096, balloon_mib => 4096, balloon_state => 'settling', vcpus => 1, vcpus_max => 4 }, 'just after a start: the figure 1024, the balloon at 4096, said as settling');
+    ok(!exists $st->{vms}[0]{waits_for_next_start} && !exists $st->{vms}[0]{drift}, 'and no drift line');
+    @$inf{qw(mem balloon)} = (3347, 3281);
+    $st = $wl->run('status', 'web');
+    is($st->{vms}[0]{resources}{balloon_mib}, 3281, 'on its way down');
+    is($st->{vms}[0]{resources}{memory_mib}, 1024, 'the figure still the definition\'s');
+    @$inf{qw(mem balloon)} = (1024, 1024);
+    $st = $wl->run('status', 'web');
+    ok(!exists $st->{vms}[0]{resources}{balloon_state}, 'settled: no state');
+}
+
+# a lower the guest answered in part, the node's figure following the balloon: the record says what was asked
+{
+    my ($f, $wl, $sim) = machine();
+    edit($wl, sub { $_[0]{memory_mib} = 3072 });
+    $sim->{res_gives_back} = 2500;
+    edit($wl, sub { $_[0]{memory_mib} = 1024 });
+    my ($inf) = values %{ $sim->{info} };
+    $inf->{mem} = 2500;
+    my $st = $wl->run('status', 'web');
+    is($st->{vms}[0]{resources}{balloon_state}, 'partial', 'the record says a lower was requested: partial, not settling');
+    is($st->{vms}[0]{resources}{memory_mib}, 1024, 'the figure asked');
+    ok(!exists $st->{vms}[0]{waits_for_next_start}, 'not drift');
+}
+
 # a node that gives no RES line (an older node image): the definition's figures, no balloon
 {
     my ($f, $wl, $sim) = machine();
@@ -89,7 +120,7 @@ sub text { my ($st) = @_; return $st }
     local $ENV{FAKE_RES_LINE} = 'RES web-vm memory-max=4096 memory-now=1024 balloon=1024 vcpus-max=4 vcpus-now=1';
     ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web' ]);
     is($rc, 0, 'tenant status') or diag $err;
-    like($out, qr/^    memory 1024 MiB of 4096 MiB, balloon at 1024 MiB, vcpus 1 of 4$/m, 'the text shows both figures, the balloon and the CPUs') or diag $out;
+    like($out, qr/^    memory 1024 MiB of 4096 MiB, balloon at 1024 MiB, vcpus 1 of 4 \(of which the guest has online: not known to HPS\)$/m, 'the text shows both figures, the balloon and the CPUs') or diag $out;
     unlike($out . $err, qr/\bca\b|sch-00/, 'with no host');
     ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web', '--json' ]);
     my $j = decode_json($out);
@@ -98,7 +129,20 @@ sub text { my ($st) = @_; return $st }
     ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web' ]);
     like($out, qr/balloon at 2500 MiB \(the figure asked is 1024: the guest has not given it all back\)/, 'a lower answered in part is said') or diag $out;
     ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-workload', [ 'status', 'web' ]);
-    like($out, qr/^    memory 1024 MiB of 4096 MiB, balloon at 2500 MiB \(the figure asked is 1024: the guest has not given it all back\), vcpus 1 of 4$/m, 'the operator text says the same') or diag $out . $err;
+    like($out, qr/^    memory 1024 MiB of 4096 MiB, balloon at 2500 MiB \(the figure asked is 1024: the guest has not given it all back\), vcpus 1 of 4 \(of which the guest has online: not known to HPS\)$/m, 'the operator text says the same') or diag $out . $err;
+    # a balloon that has not settled since the start: the node's memory figure follows the balloon (4096 until the guest's driver loads, then falling)
+    local $ENV{FAKE_RES_LINE} = 'RES web-vm memory-max=4096 memory-now=3347 balloon=3281 vcpus-max=4 vcpus-now=1';
+    ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web' ]);
+    like($out, qr/^    memory 1024 MiB of 4096 MiB, balloon at 3281 MiB \(settling to 1024 MiB since start\), vcpus 1 of 4 /m, 'the tenant text: settling since start') or diag $out;
+    unlike($out, qr/waits for next start|not given it all back/, 'no drift line and no "given back" claim') or diag $out;
+    ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web', '--json' ]);
+    $j = decode_json($out);
+    is($j->{vms}[0]{resources}{balloon_state}, 'settling', '--json: balloon_state settling');
+    is($j->{vms}[0]{resources}{memory_mib}, 1024, '--json: the figure is the definition\'s, not the balloon\'s');
+    ok(!exists $j->{vms}[0]{waits_for_next_start}, '--json: nothing waits for a next start');
+    ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-workload', [ 'status', 'web' ]);
+    like($out, qr/^    memory 1024 MiB of 4096 MiB, balloon at 3281 MiB \(settling to 1024 MiB since start\)/m, 'the operator text says the same') or diag $out;
+    unlike($out, qr/waits for next start/, 'the operator sees no drift line') or diag $out;
 }
 
 # at its maximum, the balloon behind the figure is still said
