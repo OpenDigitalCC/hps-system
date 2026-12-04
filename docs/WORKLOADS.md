@@ -863,7 +863,10 @@ nothing). A node call that exits non-zero ends the run at once.
 `grow-disk <name> <vm> <disk> <new size>`
 :   Grows one disk of one VM, whatever its legs, with the machine running or stopped, and never to a smaller
     size (a smaller size is refused, 3, before any node is asked; the same size is accepted and finishes a
-    grow that stopped). The size is the new size of the whole disk, like `64G`. The filesystem inside the
+    grow that stopped). The size is the new size of the whole disk, like `64G`. A size is recorded only after
+    the node has reported the array at it (`mirror-grow` reads the array size back, and exits 1 with a last line
+    `MIRROR-GROW-FAILED` when it is not) and, on a running machine, the guest's disk at it (`vm-disk-resize`); the same
+    `grow-disk` run again resumes, and heals a record that says a size the array does not have. The filesystem inside the
     guest is grown there (`cnh-disk-grow` on a container host, `docs/CONTAINER-HOST.md` "When the state disk
     fills"). The definition keeps its old size and so do `iops_max` and `mbps_max` (no `vm-define` is run);
     a `create` after a `destroy` makes the disk at the definition's size again (the run says so in a `note:`
@@ -1107,7 +1110,7 @@ class of every changed field and each step with its host, and says in one line t
 
 The order of an edit that changes cards: the nodes are asked (`vm-status`, read-only: a running machine must be running there and a
 stopped one shut off or not defined); the new bridges are ensured; the record is marked `nets_pending {vm, from, to, macs}`; the guests are
-changed; the stored definition, the reservations and names and the record (with the mark removed) are written. A failure leaves the mark: `start` and the other
+changed; the stored definition, the reservations and names and the record (with the mark removed) are written. A move of a card of a running guest is done only when the node reads the card back from the guest and says it is on the bridge asked for (`VM-NIC <vm> <mac> moved <bridge>`); a guest that did not take it is a failure (`VM-NIC-FAILED`, exit 1) and so is an exit 0 without that line. A failure leaves the mark: `start` and the other
 verbs refuse until `define --replace` is run again with the same networks (a running guest is read as it is, so a card already moved is not moved
 twice) or with the ones it had; `stop` and `destroy` still work. Renaming a segment is: create the new one, `define --replace` each machine
 onto it, remove the old.
@@ -1237,9 +1240,13 @@ The mirror is never assembled on two hosts, and nothing is assembled on a host b
 
 **CPU and machine type.** A saved state is only as portable as the CPU and machine it was made on. The preflight asks both hosts (`vm-compat`, read-only) and refuses, with the reason, when the destination's QEMU is older than the source's, when it does not know the machine type the guest runs (the canonical `pc-q35-N`, as the running domain says it), or when the guest's CPU mode is `host-passthrough` and the CPU vendor, family or model differs or the destination lacks a feature of the source's. A `host-model` or named CPU is expanded by libvirt and is accepted with another CPU.
 
-**A node that lacks a script.** `vm-state-save`, `vm-state-restore`, `vm-compat` and `iscsi-revoke` are new node scripts. A node whose image is older than this release does not have them: `migrate` asks each node it will use, with `--check`, before the first change, and refuses with `the node <host> has no node script <name> (an older node image: bring it up to date with hps-node bundle-refresh <host>, then run this again); nothing was changed`. `bundle-refresh` delivers the scripts to a running node without a reboot (the allowlist is rewritten and the agent reloads it); a node that boots from the new image has them already. On the lab, run `bundle-refresh` on the compute hosts and the storage hosts first, and check that `mkfs.ext4` is on the compute hosts (`vm-compat` says).
+**A node that lacks a script.** (The dispatcher says `script not permitted: not in scripts.conf`; every verb reads it the same way.) `vm-state-save`, `vm-state-restore`, `vm-compat` and `iscsi-revoke` are new node scripts. A node whose image is older than this release does not have them: `migrate` asks each node it will use, with `--check`, before the first change, and refuses with `the node <host> has no node script <name> (an older node image: bring it up to date with hps-node bundle-refresh <host>, then run this again); nothing was changed`. `bundle-refresh` delivers the scripts to a running node without a reboot (the allowlist is rewritten and the agent reloads it); a node that boots from the new image has them already. On the lab, run `bundle-refresh` on the compute hosts and the storage hosts first, and check that `mkfs.ext4` is on the compute hosts (`vm-compat` says).
 
 **Kept, mirrored, one-copy and several disks; several VMs.** A mirrored disk is stopped on the source and assembled on the destination from its two legs. A one-copy disk is the same with one leg. A kept disk (`keep`) is a disk like another: its legs are handed over with the rest, and it is kept when the workload is destroyed as before. Every disk of every VM goes over together; the workload is the unit. The VMs are saved consumers first, and every save comes before any mirror stop; they are restored providers first (the order of `start`).
+
+**Where the memory is saved.** `virsh save` and `virsh restore` are carried out by libvirtd, in the host's mount namespace, not in the private namespace of the node script. `vm-state-save` and `vm-state-restore` therefore mount the scratch volume under `<run dir>/vmstate/<vm>` through the init system (`systemd-run --wait --pipe`, as `hps-node bundle-refresh` leaves the executor) and check that it is a mount of the host namespace before the guest is touched (refused, 3, the guest running). A failure after `virsh save` has stopped the guest brings it back from the file just written. A node without `systemd-run` is refused by `--check`.
+
+**What a failure says.** A node script that fails ends its error output with one marked line (`VM-STATE-SAVE-FAILED`, `VM-STATE-RESTORE-FAILED`, `MIRROR-GROW-FAILED`, `VM-NIC-FAILED`, then the subject and the reason, no secret). The message shows that line, else the last line that is not a `+` trace line. After a back-out the message names the host the workload was put back on.
 
 **A migration that stops part way.** Every step can be run again, and the way back is the mirror image of the way forward.
 
@@ -1338,7 +1345,7 @@ limit. `hps-node resources` still shows the figures of one host and counts the c
 ## Drain and undrain
 
 ```
-hps-workload drain   <host> [--include-nodes] [--no-migrate] [--dry-run] [--json]
+hps-workload drain   <host> [--include-nodes] [--migrate | --no-migrate] [--dry-run] [--json]
 hps-workload undrain <host> [--dry-run] [--json]
 ```
 
@@ -1348,11 +1355,11 @@ guests back afterwards. `<host>` is a MAC or a registry hostname.
 **What drain does.** It marks the host not placeable, then handles each guest
 the workload records say is running there, lowest class first: class 4 is
 stopped (`stop`, never forced); a running guest of class 1 to 3 is MIGRATED (`migrate`, action `migrate`) to another host
-when one can take its workload, and otherwise handled as drain did before migrate existed: class 3 suspended (`suspend`),
+only when `--migrate` is given and one can take its workload; without it, and when none can, it is handled as drain did before migrate existed: class 3 suspended (`suspend`),
 class 1 and 2 suspended as well, or on a host with no pool stopped and moved (below). The migration is checked first
 (a dry run of `migrate`, the host chosen as drain chooses for a move) under the workload's lock; when it cannot be done
-the note says `not migrated: <reason>` and the old action follows, so a drain is never refused for want of a migration. `--no-migrate` skips
-the migration and does what drain did before. `--dry-run` asks the nodes the read-only questions of `migrate --dry-run` (it sends nothing that changes anything) to say, for each such workload, `would migrate to <host>` or `not migrated: <reason>` with the action that follows. A migration that fails is backed out by `migrate` itself and the guest is `left` running
+the note says `not migrated: <reason>` and the old action follows, so a drain is never refused for want of a migration. `--migrate` asks for the migration (a drain
+migrates nothing otherwise); `--no-migrate` is accepted and is what a drain does without `--migrate`; giving both is a usage error (2). `--dry-run` asks the nodes the read-only questions of `migrate --dry-run` (it sends nothing that changes anything) to say, for each such workload, `would migrate to <host>` or `not migrated: <reason>` with the action that follows. A migration that fails is backed out by `migrate` itself and the guest is `left` running
 on the draining host (the error says so), which counts as guests left and exit 5; one whose clean-up of the old host did not finish is
 done, with the error as a note, and `hps-workload migrate <workload>` finishes it. The workload is the unit: all its guests on the host go together. Inside a class the order is by workload name,
 and inside a workload its stop order. Guests that are stopped, suspended or

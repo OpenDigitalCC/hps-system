@@ -12,7 +12,7 @@ use MigrateFixture;
 use HPS::Workload::Drain;
 
 $SIG{__DIE__} = sub { return if $^S; die ref $_[0] && $_[0]->can('message') ? $_[0]->message . "\n" : $_[0] };
-sub drain { my ($wl, @a) = @_; return HPS::Workload::Drain::drain($wl, 'ca', @a) }
+sub drain { my ($wl, @a) = @_; return HPS::Workload::Drain::drain($wl, 'ca', migrate => 1, @a) }
 sub fresh { my ($f, $wl, $sim) = MigrateFixture::setup(); MigrateFixture::running($wl, 'web'); $sim->reset; $sim->{log} = []; return ($f, $wl, $sim) }
 sub guest { my ($r, $vm) = @_; my ($g) = grep { $_->{vm} eq $vm } @{ $r->{guests} }; return $g }
 
@@ -32,6 +32,18 @@ sub guest { my ($r, $vm) = @_; my ($g) = grep { $_->{vm} eq $vm } @{ $r->{guests
     my ($f, $wl, $sim) = fresh();
     my $r = drain($wl, dry_run => 1, no_migrate => 1);
     is(guest($r, 'web-vm')->{action}, 'suspend', '--no-migrate: suspended, as before');
+}
+
+{
+    # no --migrate: drain does not migrate (the lab proof of 3 December 2026: a migration is asked for, never a default)
+    my ($f, $wl, $sim) = fresh();
+    my $r = HPS::Workload::Drain::drain($wl, 'ca', dry_run => 1);
+    is(guest($r, 'web-vm')->{action}, 'suspend', 'no --migrate: suspended');
+    unlike(HPS::Workload::Drain::render($r), qr/migrate/, 'and the text does not speak of a migration');
+    $r = HPS::Workload::Drain::drain($wl, 'ca', dry_run => 1, migrate => 1, no_migrate => 1);
+    is(guest($r, 'web-vm')->{action}, 'suspend', '--no-migrate is accepted and wins');
+    $r = HPS::Workload::Drain::drain($wl, 'ca', dry_run => 1, migrate => 1);
+    is(guest($r, 'web-vm')->{action}, 'migrate', '--migrate: migrate');
 }
 
 #--- a run: the guest is migrated, the host is empty

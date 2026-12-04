@@ -23,7 +23,7 @@ my $before = state();
 
 for my $c ([ ['migrate'], 'no name' ], [ [ 'migrate', 'web', 'extra' ], 'an extra argument' ], [ [ 'migrate', 'web', '--to' ], '--to with no host' ],
     [ [ 'migrate', 'web', '--force' ], '--force' ], [ [ 'migrate', 'web', '--vm', 'web-vm' ], '--vm' ], [ [ 'migrate', 'web', '--include-nodes' ], '--include-nodes' ],
-    [ [ 'move', 'web', '--cold' ], '--cold on move' ], [ [ 'start', 'web', '--no-migrate' ], '--no-migrate on start' ],
+    [ [ 'move', 'web', '--cold' ], '--cold on move' ], [ [ 'start', 'web', '--no-migrate' ], '--no-migrate on start' ], [ [ 'start', 'web', '--migrate' ], '--migrate on start' ], [ [ 'drain', 'ca', '--migrate', '--no-migrate' ], '--migrate with --no-migrate' ],
     [ [ 'migrate', 'web', '--no-migrate' ], '--no-migrate on migrate' ], [ [ 'drain', 'ca', '--cold' ], '--cold on drain' ]) {
     my ($args, $what) = @$c;
     my ($rc, $out, $err) = cli(@$args);
@@ -31,7 +31,7 @@ for my $c ([ ['migrate'], 'no name' ], [ [ 'migrate', 'web', 'extra' ], 'an extr
 }
 my ($rc, $out, $err) = cli('--help');
 like($err, qr/hps-workload migrate <name> \[--to <host>\] \[--cold\] \[--dry-run\] \[--json\]/, 'the usage lists migrate');
-like($err, qr/hps-workload drain\s+<host> \[--include-nodes\] \[--no-migrate\]/, 'and drain\'s --no-migrate');
+like($err, qr/hps-workload drain\s+<host> \[--include-nodes\] \[--migrate \| --no-migrate\]/, 'and drain\'s --no-migrate');
 like($err, qr/migrate takes a RUNNING workload whose disks are all on storage hosts to another compute host, with a pause/, 'the help says what it is');
 unlike($err, qr/live migration is\s+not built/, 'and no longer says live migration is not built');
 

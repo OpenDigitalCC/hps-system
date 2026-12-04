@@ -70,7 +70,7 @@ Usage:
   hps-workload set <name> [--vm <vm>] [--disk <disk>] [--disk-mbps <n|derived>] [--disk-iops <n|none>] [--dry-run] [--json]
   hps-workload move    <name> [--to <host>] [--dry-run] [--json]   (a STOPPED workload, its disks all on storage hosts, to another compute host; refused unless the old host answers and confirms)
   hps-workload migrate <name> [--to <host>] [--cold] [--dry-run] [--json]   (a RUNNING workload, its disks all on storage hosts, to another compute host with a pause: memory saved, mirrors stopped and assembled on the other host, memory restored)
-  hps-workload drain   <host> [--include-nodes] [--no-migrate] [--dry-run] [--json]
+  hps-workload drain   <host> [--include-nodes] [--migrate | --no-migrate] [--dry-run] [--json]
   hps-workload undrain <host> [--dry-run] [--json]
   hps-workload autostart <host> [--after-net-job <id>] [--after-job <id> [--on-storage-arrival]] [--dry-run] [--json]   (start the guests recorded running on a host that returned after a restart; guests with a boot_server come last, after one wait per boot server; --on-storage-arrival, passed by the autostart-retry job, skips a host that does not answer)
   hps-workload autostart-retry <storage host> --after-job <id> [--dry-run] [--json]   (the IPS runs it after a storage host's storage-up: queue autostart for every other paired host with a guest recorded running that has a disk leg on it)
@@ -157,8 +157,8 @@ migration that stopped marks the record (migrate_pending, phase): migrate <name>
 starts the guests from their disks if the saved memory cannot be read. An operator's verb: a tenant has none. Exit 0 migrated or planned, 3 refused (nothing changed), 1 failed part way.
 drain empties a compute host before a planned reboot: it marks the host not placeable (host
 key drain: create, start and resume refuse it), then handles each running guest, class 4
-first: class 4 is stopped; a running guest of class 1 to 3 is migrated (migrate, above) when another host can take it, and otherwise handled as before: class 3 suspended, class 1 and 2 suspended
-too; --no-migrate does what drain did before migrate existed. A guest that is a cluster node (a registered host, or a network-boot VM) is never
+first: class 4 is stopped; a running guest of class 1 to 3 is suspended (class 3, 2 and 1), unless --migrate is given: then it is migrated (migrate, above) when another host can take it, and
+otherwise handled as without it. --no-migrate is accepted and is the default. A guest that is a cluster node (a registered host, or a network-boot VM) is never
 suspended: drain refuses while one runs there, or with --include-nodes stops them last. A running guest of class 1 to 3 whose
 host has no storage pool cannot be suspended (suspend saves its memory to the pool): drain stops its workload cleanly (never
 forced), moves it as move does (the host is chosen by HPS::Placement: the tenant's allocation, needs, apart_from, never a
@@ -610,7 +610,7 @@ sub drain_verb {
     return usage("$op needs a host: a MAC or a registry hostname") unless $host =~ /\A[A-Za-z0-9][A-Za-z0-9_.:-]*\z/;
     my $rc = eval {
         my $wl = HPS::Workload->new;
-        my $r = $op eq 'drain' ? HPS::Workload::Drain::drain($wl, $host, dry_run => $o{dry_run}, include_nodes => $o{include_nodes}, no_migrate => $o{no_migrate})
+        my $r = $op eq 'drain' ? HPS::Workload::Drain::drain($wl, $host, dry_run => $o{dry_run}, include_nodes => $o{include_nodes}, migrate => $o{migrate}, no_migrate => $o{no_migrate})
             : HPS::Workload::Drain::undrain($wl, $host, dry_run => $o{dry_run});
         if ($o{json}) { print JSON::PP->new->canonical->pretty->encode($r) }
         else { print HPS::Workload::Drain::render($r) }
@@ -706,7 +706,7 @@ sub main {
     my ($flavour, $egress, $dns, $tenant);
     my ($onarr, $nopr, $since, $afterjob, $afternet, $pnet, $prio, $bsrv, $bnic, $disk_o, $dmbps, $diops);
     my ($kept);
-    my ($cold, $nomig);
+    my ($cold, $nomig, $domig);
     my ($json, $dry, $resume, $any, $vm, $forget, $replace, $lines, $force, $project, $imgw, $nodes, $nobw, $anyr, $to);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'resume' => \$resume,
@@ -714,13 +714,15 @@ sub main {
         'replace' => \$replace, 'lines=s' => \$lines, 'force' => \$force, 'project=s' => \$project,
         'include-nodes' => \$nodes, 'kept' => \$kept, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
         'disk=s' => \$disk_o, 'disk-mbps=s' => \$dmbps, 'disk-iops=s' => \$diops,
-        'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to, 'cold' => \$cold, 'no-migrate' => \$nomig,
+        'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to, 'cold' => \$cold, 'no-migrate' => \$nomig, 'migrate' => \$domig,
     ) or return usage();
     my $op   = shift @argv // return usage('operation required');
     return usage('--tenant is only for list and set') if defined $tenant && $op ne 'list' && $op ne 'set';
     return usage('--to is only for move and migrate') if defined $to && $op ne 'move' && $op ne 'migrate';
     return usage('--cold is only for migrate') if $cold && $op ne 'migrate';
     return usage('--no-migrate is only for drain') if $nomig && $op ne 'drain';
+    return usage('--migrate is only for drain') if $domig && $op ne 'drain';
+    return usage('--migrate and --no-migrate are opposites: give one') if $domig && $nomig;
     return usage('--kept is only for list') if $kept && $op ne 'list';
     if ($op eq 'report') {
         return usage('workload name required') unless @argv;
@@ -733,7 +735,7 @@ sub main {
     return move_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'move';
     return migrate_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, cold => $cold, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'migrate';
     return forget_verb($name, \@argv, json => $json, dry_run => $dry, other => ($other || $nodes || $nopr || defined $since)) if $op eq 'forget';
-    return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, no_migrate => $nomig, other => ($other || defined $afterjob || defined $afternet))
+    return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, no_migrate => $nomig, migrate => $domig, other => ($other || defined $afterjob || defined $afternet))
         if $op eq 'drain' || $op eq 'undrain';
     return autostart_verb($name, \@argv, json => $json, dry_run => $dry, after_job => $afterjob, after_net_job => $afternet, on_arrival => $onarr, other => $other || $nodes) if $op eq 'autostart';
     return usage('--on-storage-arrival is only for autostart') if $onarr;

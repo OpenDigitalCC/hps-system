@@ -12,6 +12,18 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## 2026-12-04
+
+Eight faults found by a proof on the lab; each has a test that fails without its fix.
+
+- **Fixed** a node without a script (the dispatcher's `script not permitted: not in scripts.conf`) is read the same way by `migrate`, `grow-disk`, the live edit and the carry-in, and each now names `hps-node bundle-refresh`.
+- **Fixed** `grow-disk` of a mirrored disk recorded a size the array lacked: `mirror-grow` decided from the member's recorded size, which does not follow a device that grew, and answered `grown=no`. It now tells md the members grew, reads the array size back, and fails (`MIRROR-GROW-FAILED`) when the array is not at the size; HPS records a size only after the array (and the guest's disk) report it.
+- **Fixed** `vm-state-save` and `vm-state-restore` mounted the scratch volume where libvirtd could not see it, so a warm migration failed with the guest left shut off. They mount in the host's mount namespace, and a failure after the save brings the guest back.
+- **Fixed** a failed migration showed the node script's cleanup trace as its reason; the script's own marked failure line is shown. After a `--cold` back-out the message names the host the workload went back to.
+- **Fixed** `vm-nic-set move` on a running guest reports a move only when the guest's card is on the bridge; `define --replace` requires that and otherwise leaves `nets_pending` set.
+- **Added** `vms[N].provides_network` (true or false only) in a tenant's `define` and `define --replace`.
+- **Changed** `drain` migrates only with `--migrate`; `--no-migrate` is still accepted and is what a drain does without the flag.
+
 ## A running workload migrates to another host with a pause (2026-12-03)
 
 - **Added** `hps-workload migrate <name> [--to <host>] [--cold] [--dry-run] [--json]`, an operator's verb: a warm migration of a RUNNING

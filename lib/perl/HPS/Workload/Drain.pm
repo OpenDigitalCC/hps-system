@@ -224,9 +224,9 @@ sub plan ($running, %o) {
     } @$running;
     my @out;
     for my $g (@sorted) {
-        # What drain did before migrate existed (and still does with --no-migrate, and when no host can take a migration).
+        # What drain does unless it is asked to migrate (--migrate), and when no host can take a migration. --no-migrate is accepted and is the same.
         my $today = $g->{node} ? 'stop' : $move{ $g->{workload} } ? 'move' : $g->{memdisk_mib} ? 'stop' : $ACTION{ $g->{class} };
-        my $migrate = !$g->{node} && $g->{class} <= 3 && !$g->{memdisk_mib} && !$nodewl{ $g->{workload} } && !$o{no_migrate} ? 1 : 0;    # a disk held in memory is never saved: it is stopped and moved
+        my $migrate = !$g->{node} && $g->{class} <= 3 && !$g->{memdisk_mib} && !$nodewl{ $g->{workload} } && $o{migrate} && !$o{no_migrate} ? 1 : 0;    # a disk held in memory is never saved: it is stopped and moved
         my $action = $migrate ? 'migrate' : $today;
         my $tnote = $g->{node} ? "$g->{node}: never suspended; stopped cleanly after the other guests"
             : $action eq 'move' ? ($g->{memdisk_mib} && !$g->{no_pool}
@@ -330,7 +330,7 @@ sub drain ($wl, $host, %a) {
     my $s = survey($wl, $mac);
     return _refused($wl, $out, "the workload records do not say for certain what runs on $label, so nothing is changed: "
         . join('; ', @{ $s->{problems} }), problems => $s->{problems}) if @{ $s->{problems} };
-    my $plan = plan($s->{running}, no_migrate => $a{no_migrate});
+    my $plan = plan($s->{running}, migrate => $a{migrate}, no_migrate => $a{no_migrate});
     my @nodes = grep { $_->{node} } @$plan;
     if (@nodes && !$a{include_nodes}) {
         return _refused($wl, $out, scalar(@nodes) . " guest(s) running on $label are cluster nodes or infrastructure: "

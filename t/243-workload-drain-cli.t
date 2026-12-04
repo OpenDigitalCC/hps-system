@@ -54,7 +54,7 @@ sub fleet {
     my ($rc, $out, $err) = cli($f, 'drain');
     is($rc, 2, 'drain without a host: usage (2)');
     like($err, qr/host required/, 'says a host is required');
-    like($err, qr/^  hps-workload drain   <host> \[--include-nodes\] \[--no-migrate\] \[--dry-run\] \[--json\]$/m, 'usage: the drain line');
+    like($err, qr/^  hps-workload drain   <host> \[--include-nodes\] \[--migrate \| --no-migrate\] \[--dry-run\] \[--json\]$/m, 'usage: the drain line');
     like($err, qr/^  hps-workload undrain <host> \[--dry-run\] \[--json\]$/m, 'usage: the undrain line');
     like($err, qr/^  hps-workload set-class <name> <1-4> \[--dry-run\] \[--json\]$/m, 'usage: the set-class line');
     is((cli($f, 'drain', 'sch-001', 'extra'))[0], 2, 'drain with an extra argument: usage');
