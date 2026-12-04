@@ -122,6 +122,7 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ "$status" -eq 0 ]
   [ "$output" = "VM-RES g1 vcpus raised asked=3 actual=3" ]
   [[ "$stderr" == *"VM-RES-NOTE g1 vcpus"*"must bring the added ones online"* ]]
+  [[ "$stderr" == *"of which the guest has online: not known to HPS"* ]]
   run grep "setvcpus" "$SHIM_LOG"
   [[ "${lines[0]}" == *"setvcpus g1 3 --live --config" ]]
 }

@@ -14,6 +14,7 @@ capabilities and removals are called out explicitly.
 
 ## 2026-12-04
 
+- **Documented** what the lab showed of live CPUs (IPS-50): a Debian 13 cloud image does not bring a hot-added processor online by itself (`present=0-2`, `online=0`); the guest writes 1 to `/sys/devices/system/cpu/cpuN/online` or carries a udev rule the tenant seeds (HPS puts nothing in a guest); `VM-RES-NOTE` and `status` say "of which the guest has online: not known to HPS"; the timings seen (raise 11 s, lower 30 s, vCPUs 7 s, warm migrate pause 30 s).
 - **Changed** a definition with `memory_mib` above its own `memory_max_mib` (or `vcpus` above `vcpus_max`) is refused naming both figures and which to raise, for the operator and the tenant, instead of the range text (IPS-50, lab proof).
 - **Changed** `hps-cluster-config get KEY` of a key that is not set but has a default prints the default and that it is the default, `host_memory_max_ratio is not set (default 2.0)`, exit 0, for every key the catalogue gives a default (a key with none is still "not set", exit 4) (IPS-50, lab proof).
 - **Changed** the `GUESTS` line of `hps-node resources` (`host-resources`) says which figure is which (IPS-50): `memory_mib` is the memory the running guests have now (`Used memory`; it was the maximum), and the new `memory_max_mib` the sum of the maximums, so a ballooned guest is no longer counted at its maximum beside `COMMITTED`. The key `memory_mib` keeps its place in the line, so a parser that reads it now reads the figure now.

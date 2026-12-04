@@ -176,7 +176,7 @@ set_vcpus() {
     waited=$((waited + 1))
   done
   [[ "$actual" == "$VALUE" ]] || failed vcpus "the hypervisor reports $actual CPUs after $waited s, asked $VALUE"
-  log "VM-RES-NOTE $VM vcpus the hypervisor has $VALUE CPUs; the guest must bring the added ones online (/sys/devices/system/cpu/cpuN/online)"
+  log "VM-RES-NOTE $VM vcpus the hypervisor has $VALUE CPUs, of which the guest has online: not known to HPS; the guest must bring the added ones online (/sys/devices/system/cpu/cpuN/online)"
   printf 'VM-RES %s vcpus raised asked=%s actual=%s\n' "$VM" "$VALUE" "$actual"
 }
 
