@@ -216,7 +216,13 @@ sub main {
         elsif ($cmd eq 'get') {
             return usage('get needs one KEY') unless @argv == 1;
             my $v = $cc->get($argv[0]);
-            die HPS::ClusterConfig::Error->new('notfound', "$argv[0] is not set") unless defined $v;
+            unless (defined $v) {
+                # a key with a default says so and what it is (exit 0: the default is in force); a key with none is not found
+                my $note = $cc->default_note($argv[0]);
+                die HPS::ClusterConfig::Error->new('notfound', "$argv[0] is not set") unless defined $note;
+                print "$note\n";
+                return 0;
+            }
             print "$v\n";
         }
         elsif ($cmd eq 'set') {

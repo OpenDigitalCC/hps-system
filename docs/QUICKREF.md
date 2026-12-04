@@ -790,7 +790,7 @@ another.
 : Shows the configuration.
 
 `hps-cluster-config [--cluster NAME] get KEY`
-: Prints one key. Exit 4 when it is unset.
+: Prints one key. An unset key with a default prints `KEY is not set (default V)` and exits 0; exit 4 when it is unset and has none.
 
 `hps-cluster-config [--cluster NAME] set KEY VALUE [--dry-run] [--json]`
 : Sets one key.

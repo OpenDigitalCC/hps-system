@@ -97,8 +97,11 @@ is($p->{ok}, JSON::PP::true, '--json ok is true');
 # --- get / set / show
 ($rc, $out) = run_cli('', 'get', 'DESCRIPTION');
 is($out, "Lab cluster\n", 'get prints the value');
-($rc) = run_cli('', 'get', 'workload_autostart');
-is($rc, 4, 'get of an unset key exits 4');
+($rc) = run_cli('', 'get', 'network_static_start');
+is($rc, 4, 'get of an unset key that has no default exits 4');
+($rc, $out) = run_cli('', 'get', 'workload_autostart');
+is($rc, 0, 'get of an unset key that has a default exits 0');
+like($out, qr/\Aworkload_autostart is not set \(default \S+\)\n\z/, 'and says it is the default');
 ($rc, $out) = run_cli('', 'set', 'workload_autostart', 'off');
 is($rc, 0, 'set exits 0');
 is($reg->cluster_get('lab', 'workload_autostart'), 'off', 'set wrote the key');

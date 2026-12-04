@@ -31,6 +31,8 @@ hps-cluster-config [--cluster NAME] export [--json]
 
 The cluster defaults to `ACTIVE_CLUSTER`.
 
+`get` of a key that is not set but has a default (every key the catalogue gives a default, the "default" column of the tables below) prints that it is the default and what it is, and exits 0: `host_memory_max_ratio is not set (default 2.0)`, `... (default empty)`, or for a key that follows another `... (default: the value of network_dhcp_ip, 10.99.1.1 now)`. A key with no default that is not set is `... is not set` on standard error and exit 4.
+
 `show` lists every catalogued key (unset keys as unset), then derived keys,
 then registry keys that are not in the catalogue (listed, never dropped).
 `export` writes the current configuration in the `apply` format with the
@@ -523,7 +525,7 @@ keys may be empty.
 | 1 | failed (registry error) |
 | 2 | usage |
 | 3 | refused: validation errors, nothing written |
-| 4 | not found: cluster, input file, or an unset key for `get` |
+| 4 | not found: cluster, input file, or an unset key with no default for `get` |
 
 With `--json`, `apply` and `set` print one object (`ok`, `dry_run`,
 `cluster`, `errors`, `changes`, `unchanged`, `missing_required`) on stdout,
