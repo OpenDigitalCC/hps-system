@@ -646,7 +646,9 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
             my $mac = $wl->_mac($vmx->{compute});
             _probe($wl, $name, $n, $mac, _label($wl, $mac), scalar(grep { $_->{op} eq 'add' } @{ $c->{ops} }));
         }
-        $out->{notes} = [ @{ $out->{notes} // [] }, map { "node $_->{label}: $_->{line}" } @{ delete $wl->{node_lines} // [] } ];
+        my @nl = @{ delete $wl->{node_lines} // [] };
+        $out->{notes} = [ @{ $out->{notes} // [] }, map { "node $_->{label}: $_->{line}" } @nl ];
+        $out->{node_lines} = [ map { $_->{line} } @nl ];    # the tenant's answer shows them without the host
         return $res;
     }
     return $res if !@$changes;

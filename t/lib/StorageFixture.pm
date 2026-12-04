@@ -98,6 +98,10 @@ case "$2" in
       for ((i = 3; i <= $#; i++)); do if [[ "${!i}" == --position ]]; then j=$((i + 1)); pos="${!j}"; fi; done
       out="VM-DISK ${3} vdb added ${3}-d${pos}"
     fi ;;
+  vm-nic-set)
+    if [[ "${3}" == --probe ]]; then
+      out="VM-NIC-CARD ${4} 52:54:00:aa:bb:01 domiflist=vnet0 master=br-mgmt xml-bridge=br-mgmt"$'\n'"VM-NIC-XPATH ${4} 52:54:00:aa:bb:01 1 line(s), quotes double"$'\n'"VM-NIC-PROBE ${4} running free-slots=5"
+    fi ;;
   vm-console-log) out="${FAKE_CONSOLE_OUT-node says hi}" ;;
   mirror-status) out="MIRROR ${3} clean" ;;
   storage-zvol-snapshot)
