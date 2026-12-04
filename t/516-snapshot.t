@@ -89,6 +89,11 @@ sub fresh {
     for my $k (keys %{ $sim->{domain} }) { $sim->{domain}{$k} = 'running' if $k =~ /\Q$VM\E\z/ }
     $e = err_of(sub { take($wl, 'x') });
     like(msg($e), qr/says VM \Q$VM\E is 'running'/, 'the node says it runs although the record says stopped: refused');
+    my $compute = MoveFixture::rec_of($f, 'web')->{vms}{$VM}{host} // MoveFixture::def_of($wl, 'web')->{vms}[0]{compute};
+    like(msg($e), qr/\b\Q$compute\E\b/, 'the operator is told which host says so');
+    my $t = HPS::Workload::Snapshot::scrub($wl, 'web', msg($e) . " (exit 1: lab/enc/vm/web-web-vm-root on sch-001 broke) $DS");
+    unlike($t, qr/\b\Q$compute\E\b|sch-001|lab\/enc|\bexit 1:/, 'scrub: the tenant is told no host, volume or node word');
+    like($t, qr/says VM \Q$VM\E is 'running'/, '... and still the reason');
     is(scalar(changes($sim)), 0, '... nothing taken');
 }
 

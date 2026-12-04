@@ -100,6 +100,20 @@ case "$2" in
     fi ;;
   vm-console-log) out="${FAKE_CONSOLE_OUT-node says hi}" ;;
   mirror-status) out="MIRROR ${3} clean" ;;
+  storage-zvol-snapshot)
+    f="$SHIM_DIR/snaps"; touch "$f"
+    case "$3" in
+      take) echo "$4 $5 ${FAKE_SNAP_USED:-0}" >> "$f"; out="SNAP-TAKEN $4@$5" ;;
+      destroy) { grep -v "^$4 $5 " "$f" || true; } > "$f.n"; mv "$f.n" "$f"; out="SNAP-DESTROYED $4@$5" ;;
+      list) out="$(awk -v d="$4" '$1 == d { printf "SNAP %s used=%s referenced=1 creation=1\n", $2, $3; n++ } END { printf "SNAPS %s count=%d used=0 volsize=1\n", d, n + 0 }' "$f")" ;;
+    esac ;;
+  storage-zvol-rollback)
+    f="$SHIM_DIR/snaps"; touch "$f"
+    n=0
+    if [[ "${5:-}" == --destroy-later ]]; then
+      awk -v d="$3" -v s="$4" '$1 == d && f { n++; next } { print } $1 == d && $2 == s { f = 1 }' "$f" > "$f.n"; mv "$f.n" "$f"
+    fi
+    out="ZVOL-ROLLBACK $3@$4 destroyed_later=$n volsize=1" ;;
   storage-io-measure) out=$'IOREAD ata-SSD1 600\nIOPOOL '"${3}"' 321 0.50 2.50
 IOMETHOD random-fsync' ;;
   storage-pool-create) out="IODISK ata-SSD1 600 450 0.40 1.00" ;;

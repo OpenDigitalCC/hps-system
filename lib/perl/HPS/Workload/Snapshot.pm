@@ -453,9 +453,22 @@ sub render_list ($r, %a) {
     return $t;
 }
 
+# scrub($wl, $name, $text): the text of a refusal with what a tenant is not told taken out: the names of the hosts the workload's disks sit on or run
+# on, the node's own words after "exit N:", and the names of volumes.
+sub scrub ($wl, $name, $text) {
+    my %h;
+    for my $d (eval { _disks($wl, $name) }) {
+        $h{$_} = 1 for grep { defined } $d->{compute}, map { $_->{host} } @{ $d->{legs} };
+    }
+    $text =~ s{\(exit \d+: [^)]*\)}{(the host did not answer usably)}g;
+    $text =~ s{\S*/enc/vm/\S+}{a volume}g;
+    $text =~ s{\b\Q$_\E\b}{a host}g for sort { length $b <=> length $a } keys %h;
+    return $text;
+}
+
 # for_tenant(\%list): no host names.
 sub for_tenant ($r) {
-    return { %$r, snapshots => [ map { +{ %$_, legs => [ map { +{ present => $_->{present} } } @{ $_->{legs} } ] } } @{ $r->{snapshots} } ],
+    return { %$r, snapshots => [ map { my %s = %$_; delete $s{note}; +{ %s, legs => [ map { +{ present => $_->{present} } } @{ $_->{legs} } ] } } @{ $r->{snapshots} } ],
         unrecorded => [ map { +{ vm => $_->{vm}, disk => $_->{disk}, name => $_->{name} } } @{ $r->{unrecorded} } ], notes => [] };
 }
 

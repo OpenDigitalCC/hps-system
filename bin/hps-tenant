@@ -49,9 +49,9 @@ use Encode ();
 
 # 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
 my %EXIT = (failed => 1, usage => 2, refused => 3);
-my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels console images drop-disk rename volumes);
+my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels console images drop-disk rename volumes snapshot snapshots snapshot-delete put-back);
 # The options each verb takes (vm and lines carry a value).
-my %OPTS = (console => [qw(json vm lines)], images => [qw(json)], list => [qw(json kept)], volumes => [qw(json no-probe)], status => [qw(json)], 'drop-disk' => [qw(json)], rename => [qw(json dry-run)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
+my %OPTS = (console => [qw(json vm lines)], images => [qw(json)], list => [qw(json kept)], volumes => [qw(json no-probe)], snapshot => [qw(json dry-run)], snapshots => [qw(json no-probe)], 'snapshot-delete' => [qw(json dry-run)], 'put-back' => [qw(json dry-run destroy-later)], status => [qw(json)], 'drop-disk' => [qw(json)], rename => [qw(json dry-run)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
     create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)], segment => [qw(json)], labels => [qw(json)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 # console: the tail a tenant gets when it names no --lines, and the most it may ask for. The default is the
@@ -69,6 +69,10 @@ sub usage {
 Usage:
   hps-tenant <tenant> list [--json]
   hps-tenant <tenant> list --kept [--json]
+  hps-tenant <tenant> snapshot <workload> <machine> <disk> <snapshot> [--dry-run] [--json]   (a snapshot of the disk of your STOPPED machine, every copy of the disk as one operation)
+  hps-tenant <tenant> snapshots <workload> [<machine> <disk>] [--no-probe] [--json]   (your snapshots and the space each holds; it counts against your disk allocation)
+  hps-tenant <tenant> snapshot-delete <workload> <machine> <disk> <snapshot> [--dry-run] [--json]
+  hps-tenant <tenant> put-back <workload> <machine> <disk> <snapshot> [--destroy-later] [--dry-run] [--json]   (the disk of your STOPPED machine as it was at the snapshot; later snapshots are named and refused unless --destroy-later)
   hps-tenant <tenant> volumes [--no-probe] [--json]   (the tenant's own volumes: machine and disk, size, copies and the state of each copy; no host)
   hps-tenant <tenant> status <workload> [--json]
   hps-tenant <tenant> start <workload> [--json]
@@ -273,6 +277,8 @@ sub verb_status {
            ok => ($v->{ok} ? JSON::PP::true : JSON::PP::false),
            (ref $v->{memory_disks} eq 'ARRAY' ? (memory_disks => [ map { +{ disk => $_->{disk}, memory => $_->{memory} } } @{ $v->{memory_disks} } ]) : ()),
            (ref $v->{kept_disks} eq 'ARRAY' ? (kept_disks => [ map { +{ disk => $_->{disk}, size => $_->{size} } } @{ $v->{kept_disks} } ]) : ()),
+           (ref $v->{snapshots} eq 'ARRAY' ? (snapshots => [ map { +{ disk => $_->{disk}, name => $_->{name}, state => $_->{state}, held_mib => $_->{held_mib} } } @{ $v->{snapshots} } ]) : ()),
+           (ref $v->{putback_pending} eq 'HASH' ? (putback_pending => { disk => $v->{putback_pending}{disk}, snapshot => $v->{putback_pending}{snapshot} }) : ()),
            addresses => addresses_of($v->{addresses}),
            (ref $v->{utilisation} eq 'HASH' ? (utilisation => { map { $_ => $v->{utilisation}{$_} } @util }) : ()) }
     } @{ $r->{vms} };
@@ -285,6 +291,8 @@ sub verb_status {
             $v->{state} . (defined $v->{pause_reason} ? " ($v->{pause_reason})" : ''), $v->{ok} ? '' : ' (a node call failed)';
         print "    memory disk $_->{disk}: $_->{memory}, empty at every start and gone when the machine stops\n" for @{ $v->{memory_disks} // [] };
         print "    kept disk $_->{disk}: $_->{size}, stays when the machine is destroyed\n" for @{ $v->{kept_disks} // [] };
+        print "    snapshot $_->{disk}\@$_->{name}: $_->{state}, holds $_->{held_mib} MiB (counted against your disk allocation)\n" for @{ $v->{snapshots} // [] };
+        print "    put-back of $v->{putback_pending}{disk} to snapshot $v->{putback_pending}{snapshot} is part way: run put-back again to finish it; the machine does not start meanwhile\n" if ref $v->{putback_pending} eq 'HASH';
         print "    address $_->{ip}" . (defined $_->{net} ? " ($_->{net})" : '') . "\n" for @{ $v->{addresses} };
         if (my $u = $v->{utilisation}) {
             printf "    utilisation (%s): cpu %s%% rss %s of %s MiB, %s vcpus, disk rd %s wr %s B/s, net rx %s tx %s B/s\n",
@@ -420,6 +428,15 @@ sub verb_lifecycle {
             . "; destroy " . safe($name) . ' (without --forget) leaves the kept disks, then drop-disk ' . safe($name) . " <machine> <disk> removes each\n";
         return $EXIT{refused};
     }
+    if ($verb eq 'destroy') {
+        my %kept = map { ("$_->{vm}/$_->{disk}" => 1) } @kept;
+        my @sn = grep { !$kept{"$_->{vm}/$_->{disk}"} } eval { HPS::Workload::Snapshot::entries($wl, $name) };
+        if (@sn && ($rec || $o->{forget})) {
+            print STDERR 'hps-tenant: destroy ' . safe($name) . ': refused, it has snapshots ' . join(', ', map { safe($_->{vm}) . "/" . safe($_->{disk}) . "@" . safe($_->{name}) } @sn)
+                . '; a snapshot goes with its disk, so delete each first: snapshot-delete ' . safe($name) . " <machine> <disk> <snapshot>\n";
+            return $EXIT{refused};
+        }
+    }
     if ($verb eq 'create') {
         if ($rec) {
             print STDERR "hps-tenant: create " . safe($name) . ": the workload exists already\n";
@@ -472,6 +489,12 @@ sub verb_drop_disk {
         print STDERR 'hps-tenant: drop-disk ' . safe($name) . ': the machine exists; destroy ' . safe($name) . " first (that leaves the kept disk), then drop-disk\n";
         return $EXIT{refused};
     }
+    my @sn = eval { HPS::Workload::Snapshot::entries($wl, $name, vm => $vm, disk => $disk) };
+    if (@sn) {
+        print STDERR 'hps-tenant: drop-disk ' . safe($name) . ': refused, ' . safe($disk) . ' has snapshots ' . join(', ', map { safe($_->{name}) } @sn)
+            . '; a snapshot goes with its disk, so delete each first: snapshot-delete ' . safe($name) . ' ' . safe($vm) . ' ' . safe($disk) . " <snapshot>\n";
+        return $EXIT{refused};
+    }
     my ($e) = grep { $_->{vm} eq $vm && $_->{disk} eq $disk } eval { $wl->kept_disks($name) };
     unless ($e) {
         print STDERR 'hps-tenant: drop-disk ' . safe($name) . ': no kept disk ' . safe($disk) . ' of machine ' . safe($vm) . "\n";
@@ -517,6 +540,53 @@ sub verb_rename {
     print(($r->{dry_run} ? "Dry run: rename $name to $new; nothing is changed.\n" : "rename ok: workload $name is now $new\n"),
         map { "  machine $_ is now $vm{$_}\n" } grep { $vm{$_} ne $_ } sort keys %vm);
     print "  the disks, the MAC addresses and the address are kept; the guest's own host name is its own (a guest that takes its name from DHCP has the new one at its next boot)\n";
+    return 0;
+}
+
+# snapshot, snapshots, snapshot-delete and put-back (HPS::Workload::Snapshot) on a workload the tenant owns, through the same ownership check as
+# rename. A refusal says what the module says with the hosts, the node's words and the volume names taken out; a failure says only that the
+# HPS operator has the detail. The dry run says what would be done, in the tenant's terms.
+sub verb_snapshot {
+    my ($wl, $tenant, $verb, $rest, $o) = @_;
+    my ($name, $vm, $disk, $snap) = @$rest;
+    my $ok = owned($wl, $tenant, $name);
+    return fail_unchecked($verb, $name) unless defined $ok;
+    return refuse($tenant, $name) unless $ok;
+    my %a = (as_tenant => $tenant, dry_run => $o->{'dry-run'});
+    my $r = eval {
+        $verb eq 'snapshot' ? HPS::Workload::Snapshot::take($wl, $name, $vm, $disk, $snap, %a)
+        : $verb eq 'snapshot-delete' ? HPS::Workload::Snapshot::delete_snapshot($wl, $name, $vm, $disk, $snap, %a)
+        : $verb eq 'put-back' ? HPS::Workload::Snapshot::putback($wl, $name, $vm, $disk, $snap, %a, destroy_later => $o->{'destroy-later'})
+        : HPS::Workload::Snapshot::list($wl, $name, as_tenant => $tenant, probe => $o->{'no-probe'} ? 0 : 1, (@$rest == 3 ? (vm => $rest->[1], disk => $rest->[2]) : ()));
+    };
+    unless ($r) {
+        my $err = $@;
+        my ($kind, $msg) = ref $err && $err->can('kind') ? ($err->kind, $err->message) : ('failed', "$err");
+        quiet_logger($kind eq 'failed' ? 'err' : 'notice', "$verb $name " . ($kind eq 'failed' ? 'failed: ' . tidy($msg) : 'not accepted') . " for tenant $tenant");
+        if ($kind eq 'failed') {
+            print STDERR 'hps-tenant: ' . $verb . ' ' . safe($name) . ": failed; the HPS operator has the detail\n";
+            return $EXIT{failed};
+        }
+        return refuse($tenant, $name) if $kind eq 'notfound' && $msg =~ /\Ano workload /;
+        print STDERR 'hps-tenant: ' . $verb . ' ' . safe($name) . ': ' . tidy(HPS::Workload::Snapshot::scrub($wl, $name, $msg)) . "\n";
+        return $kind eq 'usage' ? $EXIT{usage} : $kind eq 'notfound' ? $EXIT{refused} : $EXIT{refused};
+    }
+    quiet_logger('notice', ($r->{dry_run} ? 'dry run of ' : '') . "$verb $name by tenant $tenant");
+    if ($verb eq 'snapshots') {
+        my $v = HPS::Workload::Snapshot::for_tenant($r);
+        if ($o->{json}) { emit_json({ workload => $name, tenant => $tenant, snapshots => $v->{snapshots}, held_mib => $v->{held_mib}, unrecorded => $v->{unrecorded} }); return 0 }
+        print HPS::Workload::Snapshot::render_list($v, tenant => 1);
+        return 0;
+    }
+    if ($o->{json}) {
+        emit_json({ workload => $name, tenant => $tenant, verb => $verb, machine => $vm, disk => $disk, snapshot => $snap, ok => JSON::PP::true, dry_run => ($r->{dry_run} ? JSON::PP::true : JSON::PP::false),
+            (ref $r->{destroyed_later} eq 'ARRAY' ? (destroyed_later => $r->{destroyed_later}) : ()) });
+        return 0;
+    }
+    my $what = $verb eq 'snapshot' ? "snapshot $vm/$disk as $snap (every copy of the disk, as one operation)"
+        : $verb eq 'snapshot-delete' ? "delete snapshot $snap of $vm/$disk"
+        : "put $vm/$disk back to snapshot $snap" . (@{ $r->{destroyed_later} // [] } ? ' and destroy the later snapshot(s) ' . join(', ', @{ $r->{destroyed_later} }) : '');
+    print $r->{dry_run} ? "Dry run: would $what; nothing is changed.\n" : "$verb ok: workload $name, $what\n";
     return 0;
 }
 
@@ -741,7 +811,7 @@ sub main {
     my (%o, @pos);
     for (my $i = 0; $i < @argv; $i++) {
         my $a = $argv[$i];
-        if ($a =~ /\A--(json|replace|dry-run|forget|force|kept|no-probe)\z/) { return usage("--$1 given twice") if $o{$1}++ }
+        if ($a =~ /\A--(json|replace|dry-run|forget|force|kept|no-probe|destroy-later)\z/) { return usage("--$1 given twice") if $o{$1}++ }
         elsif ($a =~ /\A--(vm|lines)(?:=(.*))?\z/s) {    # the options that carry a value
             my ($k, $v) = ($1, $2);
             unless (defined $v) {
@@ -757,7 +827,7 @@ sub main {
     return usage('a tenant and a verb are needed') if @pos < 2;
     my ($tenant, $verb, @rest) = @pos;
     return usage("the tenant is $HPS::Workload::TENANT_RULE") unless HPS::Workload::valid_tenant($tenant);
-    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels, console, images, drop-disk, rename, volumes') unless $VERBS{$verb};
+    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels, console, images, drop-disk, rename, volumes, snapshot, snapshots, snapshot-delete, put-back') unless $VERBS{$verb};
     for my $opt (sort keys %o) {
         return usage("--$opt is not for $verb") unless grep { $_ eq $opt } @{ $OPTS{$verb} };
     }
@@ -769,6 +839,14 @@ sub main {
     }
     elsif ($verb eq 'list' || $verb eq 'labels' || $verb eq 'images' || $verb eq 'volumes') {
         return usage("$verb takes no workload") if @rest;
+    }
+    elsif ($verb =~ /\A(?:snapshot|snapshot-delete|put-back)\z/) {
+        return usage("$verb needs a workload, a machine, a disk and a snapshot name") unless @rest == 4;
+        return usage('the workload, machine, disk and snapshot names are 1-32 of a-z 0-9 -, starting with a letter') if grep { $_ !~ $NAME_RE } @rest;
+    }
+    elsif ($verb eq 'snapshots') {
+        return usage('snapshots needs a workload, and may name a machine and a disk') unless @rest == 1 || @rest == 3;
+        return usage('the workload, machine and disk names are 1-32 of a-z 0-9 -, starting with a letter') if grep { $_ !~ $NAME_RE } @rest;
     }
     elsif ($verb eq 'rename') {
         return usage('rename needs a workload and its new name') unless @rest == 2;
@@ -796,6 +874,7 @@ sub main {
         return verb_list($wl, $tenant, $json) if $verb eq 'list';
         return verb_drop_disk($wl, $tenant, @rest, \%o) if $verb eq 'drop-disk';
         return verb_rename($wl, $tenant, @rest, \%o) if $verb eq 'rename';
+        return verb_snapshot($wl, $tenant, $verb, \@rest, \%o) if $verb =~ /\A(?:snapshot|snapshots|snapshot-delete|put-back)\z/;
         return verb_segment($tenant, $rest[0], $rest[1], $json) if $verb eq 'segment';
         return verb_labels($wl, $tenant, $json) if $verb eq 'labels';
         return verb_images($wl, $tenant, $json) if $verb eq 'images';
