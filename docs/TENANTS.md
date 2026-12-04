@@ -85,7 +85,7 @@ Containers
 | Disk throughput limit per machine | Built: a write fraction per tenant disk and a limit per disk |
 | The owner label | Built: the `tenant` key of a workload, `hps-workload set --tenant` |
 | The tenant credential | Built: `hps-operator issue <name> --tenant <t>`, the third field of `hps-operators`, the hook rule; and remotely, by a full operator, `hps-tenant-login-issue`, `hps-tenant-admin login-list` and `login-revoke` |
-| `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, `define` (the definition as the run's input, through `hps-tenant-define`) `labels` (the labels the allocation lets the tenant ask for), `console` (the serial console text of an own machine), `rename` (a stopped workload under another name, its disks, MACs and address kept; `docs/WORKLOADS.md` "Renaming a workload") and `images` (the names and sizes of the images a definition may name) |
+| `hps-tenant` verbs | Built: `list`, `status`, `start`, `stop`, `restart`, `create`, `destroy`, `show-definition` on the tenant's own workloads, `define` (the definition as the run's input, through `hps-tenant-define`) `labels` (the labels the allocation lets the tenant ask for), `console` (the serial console text of an own machine), `rename` (a stopped workload under another name, its disks, MACs and address kept; `docs/WORKLOADS.md` "Renaming a workload"), `volumes` (the tenant's own volumes, no host), `snapshot`, `snapshots`, `snapshot-delete` and `put-back` (snapshots of the disks of the tenant's own stopped machines; `docs/WORKLOADS.md` "Snapshots of a stopped machine's disk") and `images` (the names and sizes of the images a definition may name) |
 | Allocation per tenant | Built: `hps-tenant-admin set|show|list|unset`, the cluster key `tenant_allocation_<tenant>`, held at `define` and at `set --tenant` |
 | Cluster capacity report | Built: `hps-workload capacity [--json]`, per compute host, per storage pool and per tenant |
 | Define, create and destroy for a tenant | Built: the definition is held to an allow list and to the allocation; the disks are placed by HPS on the disk hosts the allocation names: two copies (a local leg on a disk host that is the compute host, a remote leg on any other) or one when the operator chose single copy |
@@ -441,6 +441,18 @@ or pool that cannot be read is named as unreadable with the reason, the limits o
 total are not given, and the exit status is 1; the report never prints a total over
 a figure it did not read. A definition that cannot be counted is an error, never a
 zero. A compute host with no workload defined on it is not listed.
+
+## Snapshots
+
+`hps-tenant <tenant> snapshot <workload> <machine> <disk> <snapshot> [--dry-run]`, `snapshots <workload> [<machine> <disk>]`, `snapshot-delete <workload> <machine> <disk> <snapshot> [--dry-run]` and
+`put-back <workload> <machine> <disk> <snapshot> [--destroy-later] [--dry-run]` act on the tenant's own workloads only, through the same ownership check as `rename`: a
+workload that is another tenant's, no tenant's or missing gets the one refusal text. The machine must be stopped; a running machine is refused with the reason. What the
+tenant reads names no host, volume or node text: a refusal is the module's own words with the hosts, the node's output and the volume names taken out, and a failure is
+one generic line with the detail in the syslog. `snapshots` shows each snapshot, its state and the space it holds, and the total that counts against the tenant's disk
+allocation: a snapshot counts as the space it holds (the ZFS `used` of each copy, added up and rounded up to a MiB), as last read. A snapshot is refused when the allocation
+has no room for one more MiB. `status` names the snapshots of each machine. `destroy` and `drop-disk` of a disk that has snapshots are refused, naming them; the tenant
+deletes them with `snapshot-delete` first, and has no flag that destroys them for it. `put-back` names the later snapshots it would destroy and refuses unless
+`--destroy-later` is given. The operator verbs are in `docs/WORKLOADS.md` "Snapshots of a stopped machine's disk".
 
 ## Define, create and destroy through the credential
 

@@ -1033,6 +1033,106 @@ The node is asked only `storage-zvol-list <pool>`, which reads. The refusal name
 
 A definition without `keep` behaves exactly as before: `create` asks the node nothing about a volume, no record is written, `destroy` removes every disk and prints nothing of kept disks.
 
+## Volumes of the cluster
+
+```
+hps-workload volumes [--tenant <t>] [--no-probe] [--json]
+hps-tenant <tenant> volumes [--no-probe] [--json]
+```
+
+`volumes` lists the volumes the cluster holds, one row for each. A row has the owner, the size, the number of copies, the host of each copy and the
+state of each copy. The owner is the workload, machine and disk that a record names (`web/web-vm/root`), `kept, no machine` for a kept disk whose
+machine has been destroyed, or `unowned` for a volume under `<pool>/enc/vm/` that no record names. An unowned volume is shown and never touched by any
+verb. A memory-state volume (`-memstate`) is shown as scratch. The state of a copy is `present`, `missing` (the host answered and has no such volume),
+`unreachable` (the host did not answer) or `not-probed` (`--no-probe`, which asks no node). The health of the row is `ok`, `degraded`, `missing` or
+`unknown` from those states. `--json` has the same facts. `--tenant` limits the list to one tenant's volumes. The tenant's own verb lists the tenant's
+own volumes only, with no host and no dataset name, and never an unowned volume.
+
+## Snapshots of a stopped machine's disk
+
+```
+hps-workload snapshot <name> <vm> <disk> <snapshot> [--dry-run] [--json]
+hps-workload snapshots <name> [<vm> <disk>] [--no-probe] [--json]
+hps-workload snapshot-delete <name> <vm> <disk> <snapshot> [--dry-run] [--json]
+hps-workload put-back <name> <vm> <disk> <snapshot> [--destroy-later] [--dry-run] [--json]
+```
+
+A snapshot is a ZFS snapshot of the volume of each copy of one disk, with the same name on every host. It is taken only while the machine is stopped:
+no guest quiesce exists, and a snapshot of a disk that the guest is writing is not a consistent copy. A machine that runs, is suspended or is not
+defined as shut off is refused with that reason before anything is taken. The record must say `stopped` and the compute host is asked (read-only) that
+the guest is shut off and that the disk's mirror is not assembled. Snapshots of a running machine, clones and new machines from a snapshot,
+replication and scheduled snapshots are not built.
+
+**Take.** Both copies of a mirrored disk are one operation. The entry is written first, marked `partial`. Each copy is then snapshotted in order. If a
+later copy fails, the copies already taken are destroyed again: the snapshot is rolled back, nothing is left of it, and the answer says so. If one of
+those cannot be destroyed, the entry stays `partial` and the answer says that the snapshot is marked partial and unusable: put-back refuses it, and
+`snapshot-delete` removes what exists of it. Only when every copy has it is the entry `complete`. A name is 1 to 32 characters of a-z, 0-9 and
+hyphen, a letter first, and is unique for the disk.
+
+**List.** `snapshots` reads each copy from its host (`storage-zvol-snapshot list`) and shows, for each snapshot, the state, when it was taken and the
+space it holds, with the host of each copy and what that copy holds. A snapshot that is on a host and not in the record (taken by hand) is named under
+the list and never touched. A host that does not answer keeps the recorded figure and is noted. `--no-probe` reads the record only.
+
+**Space.** A snapshot counts against the tenant's disk allocation as the space it holds: the ZFS `used` of the snapshot on each copy, added over the
+copies and rounded up to a whole MiB, as last read from the nodes (`snapshot`, `snapshots` read it and the record keeps it, as `held_mib`). This is the rule: a snapshot of an unchanged disk holds nothing, and holds more as the disk changes. The allocation counts the figure as disk in use. The request for a new machine or a grow is not changed by snapshots. A snapshot is refused (3) for a tenant
+whose disk allocation has no room left for one more MiB. The pool commitment of a host is the disks' and is unchanged.
+
+**Delete.** `snapshot-delete` destroys the snapshot on every copy (a copy that has none is nothing to do) and then removes the entry. A copy that
+cannot be reached leaves the entry marked `partial`; run it again. A kept disk with no machine can have its snapshots deleted.
+
+**Put back.** `put-back` rolls every copy of the disk back to the snapshot (`storage-zvol-rollback`). Everything written to the disk since is lost. It
+is refused (3), with nothing changed, when:
+
+- the machine is not stopped, in the record or on its host;
+- the snapshot is `partial`;
+- the disk is bigger than it was when the snapshot was taken (`grow-disk` since): the roll back would shrink it, and a volume is never shrunk;
+- a copy cannot be read, or does not have the snapshot (it cannot be restored from the other copy alone);
+- later snapshots exist on any copy, recorded or not. They are named, and `--destroy-later` says that they may be destroyed. ZFS refuses to roll back
+  past a later snapshot, and destroys them when it is told to (`rollback -r`); HPS never uses `-R`, so clones are never destroyed.
+
+`--dry-run` makes the same read-only checks and changes nothing. Before the first copy is rolled back the machine's record is marked
+`putback_pending`. A copy that fails leaves the mark, says which copies are rolled back, and the machine does not start, move, migrate or change until
+the same `put-back` has been run again (`status` names it). When every copy is rolled back the mark is cleared and the destroyed later snapshots leave
+the record.
+
+`--dry-run` is on every verb that changes anything. `status` names each snapshot of a machine's disks, its state and what it holds, from the record.
+Exit 0 done or planned, 3 refused (nothing changed), 4 not found, 2 usage, 1 failed.
+
+### Snapshots and the other verbs
+
+No verb destroys a snapshot silently.
+
+`grow-disk`
+: Allowed. The snapshots stay, and the notes say that a put-back to a snapshot taken at the smaller size is refused once the disk is bigger. A snapshot
+  taken after the grow is at the new size.
+
+`rename`
+: The record follows the new name (`workloadsnap_<new>`, with the workload and machine names); the datasets keep the names they were made with.
+  A new name that already has snapshots is not available. Nothing on a node is touched.
+
+`move`, `migrate`
+: The snapshots are not touched: the volumes stay where they are.
+
+`destroy`, `drop-disk`
+: A disk that goes with the verb takes its snapshots with it, because a volume with snapshots cannot be destroyed and they cannot be got back. The verb
+  is refused (3), naming each snapshot, unless `--with-snapshots` is given: `destroy <name> --with-snapshots`, `drop-disk <name> <vm> <disk>
+  --with-snapshots`. With it the snapshots are destroyed first and their records removed. The tenant has no such flag: it deletes its snapshots with
+  `snapshot-delete`, then destroys. `destroy` of a machine whose snapshots are of a kept disk leaves them with the disk and says so; `drop-disk` of that
+  disk is the verb that needs the flag.
+
+`destroy --forget`, `forget`
+: Refused while snapshots exist, naming them.
+
+**Registry.** The snapshots of a workload are in `workloadsnap_<name>` (`docs/REGISTRY-KEYS.md`).
+
+**Not verified here.** No lab was used. The work relies on the OpenZFS manual pages: `zfs rollback` refuses to roll back past newer snapshots unless
+`-r` is given, `-r` destroys newer snapshots and bookmarks and not clones, and snapshots are atomic. Not stated there and not observed: whether
+`zfs rollback` works on a zvol that is exported over iSCSI with no session logged in (the machine is stopped, so the initiator's sessions are logged
+out, and `storage-zvol-rollback` refuses when lsblk shows a holder or a mount); that `volsize` is restored by a rollback (HPS refuses a put-back after
+a grow to avoid depending on it); the `used` of a snapshot as the figure of the space it holds; and `zfs snapshot` of an exported zvol. The lab step:
+on a storage host with a test zvol exported and no initiator, run `storage-zvol-snapshot take`, write to the zvol, `storage-zvol-snapshot list` (`used`
+rises), grow it with `storage-zvol-grow`, `storage-zvol-rollback` to the snapshot with `--destroy-later` given or not, and read `zfs get volsize`.
+
 ## The base
 
 The base is the host that runs the machines of the cluster itself: a cluster whose storage hosts and compute hosts are machines of one physical host (the lab rebuild). Its registry `TYPE` is the role word `BASE`, which is the host's only word (`hps-onboard assign <mac> --type BASE --profile STARTER --os x86_64:nixos:26.05` works for the stock starter; `BASE,TCH` and every other list with `BASE` is refused).

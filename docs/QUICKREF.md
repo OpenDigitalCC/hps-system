@@ -520,6 +520,13 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   host name is not touched (a guest named by DHCP has the new name at its next boot). An interrupted rename is finished by running it again, put back by
   `rename <new> <old>`. Exit 0 renamed or planned, 3 refused, 2 usage, 1 failed. See `docs/WORKLOADS.md` "Renaming a workload".
 
+`hps-workload volumes [--tenant <t>] [--no-probe] [--json]`, `hps-tenant <tenant> volumes [--no-probe] [--json]`
+: The volumes of the cluster: owner (workload, machine and disk; `kept, no machine`; or `unowned`), size, copies, the host of each copy and its state
+  (`present`, `missing`, `unreachable`, `not-probed`). An unowned volume is shown and never touched. The tenant sees its own volumes only, with no host. See `docs/WORKLOADS.md` "Volumes of the cluster".
+
+`hps-workload snapshot <name> <vm> <disk> <snapshot>`, `snapshots <name> [<vm> <disk>] [--no-probe]`, `snapshot-delete <name> <vm> <disk> <snapshot>`, `put-back <name> <vm> <disk> <snapshot> [--destroy-later]`, each with `[--json]` and (not `snapshots`) `[--dry-run]`; the same four under `hps-tenant <tenant>` on the tenant's own workloads
+: A snapshot of the disk of a STOPPED machine, every copy of a mirrored disk as one operation (a failing later copy rolls the earlier ones back, or marks the snapshot partial and unusable, and says which). A machine that runs is refused with the reason (no guest quiesce). `put-back` rolls the disk back; it is refused for a running machine, a partial snapshot, a disk grown since, and, naming them, later snapshots unless `--destroy-later`; a put-back that stops part way marks the machine and it does not start until the same put-back is run again. A snapshot counts against the disk allocation as the space it holds (ZFS `used`, summed over the copies, rounded up to a MiB). `destroy` and `drop-disk` refuse naming the snapshots a disk would lose unless `--with-snapshots` (the tenant deletes them first); `rename` carries them, `grow-disk`, `move` and `migrate` leave them. `status` names them. Exit 0 done or planned, 3 refused, 4 not found, 2 usage, 1 failed. See `docs/WORKLOADS.md` "Snapshots of a stopped machine's disk".
+
 `hps-tenant <tenant> labels [--json]`
 : The labels the tenant's allocation lets it ask for in the `needs` of a definition, one on each line. Nothing of any host.
 
