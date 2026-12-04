@@ -9,52 +9,86 @@
 # Usage: vm-state-restore <vm> --leg iscsi:<portal-ip>:<target-iqn>
 #        vm-state-restore --check
 #
+# The volume is mounted in the HOST's mount namespace, under <run dir>/vmstate/<vm>, as vm-state-save does and for the same
+# reason: libvirtd reads the file, and a mount made in this script's own (the executor's private) namespace is invisible to it.
+# Every command that touches the mount (mkdir, mount, test, rm, umount) runs as a transient unit of the init system
+# (systemd-run --wait --pipe). The unmount and the iSCSI logout run on every exit path.
+#
 # In this one run:
 #   leg-resolve <leg>                       logs the scratch volume in
-#   mount <device> <run dir>/vmstate/<vm>
+#   (host namespace) mount <device> <run dir>/vmstate/<vm>
 #   virsh restore <dir>/<vm>.save           the guest carries on where it was saved
-#   rm <dir>/<vm>.save                      a restore consumes the state
-#   umount; iscsiadm --logout and -o delete
+#   (host namespace) rm <dir>/<vm>.save     a restore consumes the state
+#   (host namespace) umount; iscsiadm --logout and -o delete
 # The VM's definition must exist and the VM be shut off (the caller defines it
 # first, with the MACs it had), and its disks must be as they were when it was
 # saved. Refused (3) before anything is restored, the state intact: the volume
 # holds no state for this VM (it was restored already, or never saved there),
-# the VM is running. Not defined: 4. A restore that fails leaves the state file
+# the VM is running, the volume is not a mount of the host namespace. Not defined: 4. A restore that fails leaves the state file
 # where it is, so a second attempt (here or on the host that saved it) can
 # use it. Once virsh restore has succeeded the guest runs and the exit is 0:
 # a failure to unmount or log out is a warning on stderr, not a failure.
 # --check prints "vm-state-restore ok" and does nothing.
 #
-# Test hooks: HPS_RUN_DIR (default /run/hps), HPS_LEG_RESOLVE.
+# Test hooks: HPS_RUN_DIR (default /run/hps), HPS_LEG_RESOLVE, HPS_SYSTEMD_RUN (default systemd-run).
 # Last line: VM-STATE-RESTORE <vm> running
+#            on a refusal or a failure: VM-STATE-RESTORE-FAILED <vm> <reason>
 # Exit: 0 ok, 2 usage, 3 refused, 4 not defined, 1 a command failed.
 
 set -euo pipefail
 
 : "${HPS_RUN_DIR:=/run/hps}"
 : "${HPS_LEG_RESOLVE:=$(dirname "$0")/leg-resolve}"
+: "${HPS_SYSTEMD_RUN:=systemd-run}"
 
 VM=""
 LEG=""
 IP=""
 IQN=""
 MNT=""
-MOUNTED=0
+MOUNT_TRIED=0
 LOGGED_IN=0
+HOSTN=0
 
 log() {
   printf '[vm-state-restore] %s\n' "$*" >&2
 }
 
+# marked <reason>: the one last line HPS shows for a refusal or a failure (never the cleanup trace above it).
+marked() {
+  [[ -z "$VM" ]] || printf 'VM-STATE-RESTORE-FAILED %s %s\n' "$VM" "$*" >&2
+}
+
+# refuse <reason>: exit 3, the cleanup first, then the marked line.
 refuse() {
   log "refused: $*"
+  cleanup
+  marked "refused: $*"
   exit 3
+}
+
+# die <reason>: exit 1, the cleanup first, then the marked line.
+die() {
+  log "$*"
+  cleanup
+  marked "$*"
+  exit 1
 }
 
 # run <command...>: log then execute.
 run() {
   printf '+ %s\n' "$*" >&2
   "$@"
+}
+
+# hostrun <command...>: the command in the host's mount namespace (see the head of this file), by its full path.
+hostrun() {
+  local bin
+  HOSTN=$((HOSTN + 1))
+  bin=$(command -v "$1") || { log "$1 is not on this node"; return 127; }
+  shift
+  printf '+ (host namespace) %s %s\n' "$bin" "$*" >&2
+  "$HPS_SYSTEMD_RUN" --quiet --wait --pipe --collect --unit="hps-vmstate-$VM-$$-$HOSTN" -- "$bin" "$@" < /dev/null
 }
 
 usage() {
@@ -68,13 +102,14 @@ USAGE
 parse_args() {
   local rest
   if [[ $# -eq 1 && "$1" == --check ]]; then
+    command -v "$HPS_SYSTEMD_RUN" > /dev/null 2>&1 || { log "refused: $HPS_SYSTEMD_RUN is not on this node: the scratch volume cannot be mounted where libvirtd sees it"; exit 3; }
     printf 'vm-state-restore ok\n'
     exit 0
   fi
   [[ $# -eq 3 && "$2" == --leg ]] || { usage; exit 2; }
   VM=$1
   LEG=$3
-  [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { log "bad vm name"; usage; exit 2; }
+  [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { VM=""; log "bad vm name"; usage; exit 2; }
   [[ "$LEG" == iscsi:* ]] || refuse "leg '$LEG' is not iscsi:<portal-ip>:<target-iqn>"
   rest=${LEG#iscsi:}
   IP=${rest%%:*}
@@ -84,16 +119,35 @@ parse_args() {
   MNT="$HPS_RUN_DIR/vmstate/$VM"
 }
 
-# cleanup: unmount and log the volume out. Never fails the script by itself.
+# umount_host: unmount in the host namespace (a few tries); true when it is not mounted afterwards.
+umount_host() {
+  for _ in 1 2 3 4 5; do
+    hostrun mountpoint -q "$MNT" || return 0
+    if hostrun umount "$MNT" >&2; then return 0; fi
+    sleep 1
+  done
+  log "umount of $MNT failed"
+  return 1
+}
+
+# cleanup: unmount and log the volume out, whatever happened (EXIT, INT, TERM). Never fails the script by itself.
 cleanup() {
-  if [[ "$MOUNTED" == 1 ]]; then
-    if run umount "$MNT" >&2; then MOUNTED=0; else log "umount of $MNT failed"; fi
+  trap - EXIT INT TERM
+  if [[ "$MOUNT_TRIED" == 1 ]]; then
+    if umount_host; then MOUNT_TRIED=0; else log "umount of $MNT failed"; fi
   fi
   if [[ "$LOGGED_IN" == 1 ]]; then
     run iscsiadm -m node -T "$IQN" -p "$IP" --logout >&2 || log "logout of $IQN failed (it may already be out)"
     run iscsiadm -m node -T "$IQN" -p "$IP" -o delete >&2 || log "deleting the node record of $IQN failed"
     LOGGED_IN=0
   fi
+}
+
+on_signal() {
+  log "interrupted"
+  cleanup
+  marked "interrupted"
+  exit 1
 }
 
 main() {
@@ -105,19 +159,22 @@ main() {
   fi
   [[ "$state" != running ]] || refuse "$VM is already running"
   trap cleanup EXIT
+  trap on_signal INT TERM
   LOGGED_IN=1
-  dev=$(run "$HPS_LEG_RESOLVE" "$LEG") || { log "cannot log in the scratch volume $IQN at $IP"; exit 1; }
-  run mkdir -p "$MNT" >&2
-  run mount "$dev" "$MNT" >&2 || { log "cannot mount $dev on $MNT"; exit 1; }
-  MOUNTED=1
-  [[ -f "$MNT/$VM.save" ]] || refuse "the scratch volume $IQN holds no saved state for $VM: it was restored already, or it was not saved there"
-  run virsh -c qemu:///system restore "$MNT/$VM.save" >&2 || { log "virsh restore of $VM failed; the state is kept on $IQN"; exit 1; }
-  run rm -f "$MNT/$VM.save" >&2 || log "the state file could not be removed (the guest runs; the volume is discarded by the caller)"
-  trap - EXIT
+  dev=$(run "$HPS_LEG_RESOLVE" "$LEG") || die "cannot log in the scratch volume $IQN at $IP"
+  hostrun mkdir -p "$HPS_RUN_DIR/vmstate" "$MNT" >&2 || die "cannot make $MNT in the host namespace"
+  umount_host || die "$MNT is still mounted from an earlier run and cannot be unmounted"
+  MOUNT_TRIED=1
+  hostrun mount "$dev" "$MNT" >&2 || die "cannot mount $dev on $MNT in the host namespace"
+  hostrun mountpoint -q "$MNT" || refuse "$MNT is not a mount of the host namespace, where libvirtd reads"
+  hostrun test -f "$MNT/$VM.save" || refuse "the scratch volume $IQN holds no saved state for $VM: it was restored already, or it was not saved there"
+  run virsh -c qemu:///system restore "$MNT/$VM.save" >&2 || die "virsh restore of $VM failed; the state is kept on $IQN"
+  hostrun rm -f "$MNT/$VM.save" >&2 || log "the state file could not be removed (the guest runs; the volume is discarded by the caller)"
+  trap - EXIT INT TERM
   cleanup
-  [[ "$MOUNTED" == 0 && "$LOGGED_IN" == 0 ]] || log "warning: the scratch volume is still mounted or logged in; the guest runs"
+  [[ "$MOUNT_TRIED" == 0 && "$LOGGED_IN" == 0 ]] || log "warning: the scratch volume is still mounted or logged in; the guest runs"
   state=$(run virsh -c qemu:///system domstate "$VM" 2> /dev/null) || state=unknown
-  [[ "$state" == running ]] || { log "virsh restore returned but $VM is $state"; exit 1; }
+  [[ "$state" == running ]] || { log "virsh restore returned but $VM is $state"; marked "virsh restore returned but $VM is $state"; exit 1; }
   log "$VM restored and running"
   printf 'VM-STATE-RESTORE %s running\n' "$VM"
 }

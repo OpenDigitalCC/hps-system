@@ -36,11 +36,14 @@ case "$1" in
   save)
     [[ -n "${FAKE_SAVE_RC:-}" ]] && exit "$FAKE_SAVE_RC"
     echo "shut off" > "$STATE/domstate.$3"
-    head -c 4096 /dev/zero > "$4" ;;
+    # libvirtd runs in the host namespace: the file lands on the volume only when the volume is mounted THERE; else on the host's tmpfs,
+    # which the executor's namespace (where a mount would hide it) does not show
+    if [[ -e "$STATE/mounted_host" ]]; then head -c 4096 /dev/zero > "$4"; else head -c 4096 /dev/zero > "$STATE/leaked.save"; fi ;;
   restore)
     [[ -n "${FAKE_RESTORE_RC:-}" ]] && exit "$FAKE_RESTORE_RC"
     [[ -f "$2" ]] || exit 1
     echo running > "$STATE/domstate.t-vm" ;;
+  resume) echo running > "$STATE/domstate.$2" ;;
 esac
 SHIM
   cat > "$TEST_DIR/bin/mkfs.ext4" <<'SHIM'
@@ -52,21 +55,40 @@ SHIM
 #!/usr/bin/env bash
 echo "mount $*" >> "$SHIM_LOG"
 [[ -z "${FAKE_MOUNT_RC:-}" ]] || exit "$FAKE_MOUNT_RC"
-touch "$STATE/mounted"
+echo "${HPS_FAKE_NS:-executor}" >> "$STATE/ns.mount"
+[[ -n "${FAKE_MOUNT_INVISIBLE:-}" ]] || touch "$STATE/mounted"
+# a mount made in the executor's namespace is not seen by the host's
+if [[ "${HPS_FAKE_NS:-executor}" == host && -z "${FAKE_MOUNT_INVISIBLE:-}" ]]; then touch "$STATE/mounted_host"; fi
 SHIM
   cat > "$TEST_DIR/bin/umount" <<'SHIM'
 #!/usr/bin/env bash
 echo "umount $*" >> "$SHIM_LOG"
 [[ -z "${FAKE_UMOUNT_RC:-}" ]] || exit "$FAKE_UMOUNT_RC"
-rm -f "$STATE/mounted"
+echo "${HPS_FAKE_NS:-executor}" >> "$STATE/ns.umount"
+rm -f "$STATE/mounted" "$STATE/mounted_host"
 SHIM
   cat > "$TEST_DIR/bin/iscsiadm" <<'SHIM'
 #!/usr/bin/env bash
 echo "iscsiadm $*" >> "$SHIM_LOG"
 SHIM
+  # systemd-run: the init system's transient unit, i.e. the host's mount namespace (what the node scripts leave the executor by)
+  cat > "$TEST_DIR/bin/systemd-run" <<'SHIM'
+#!/usr/bin/env bash
+echo "systemd-run $*" >> "$SHIM_LOG"
+while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+shift
+HPS_FAKE_NS=host exec "$@"
+SHIM
+  cat > "$TEST_DIR/bin/mountpoint" <<'SHIM'
+#!/usr/bin/env bash
+echo "mountpoint $*" >> "$SHIM_LOG"
+[[ "${HPS_FAKE_NS:-executor}" == host ]] || exit 2
+[[ -e "$STATE/mounted_host" ]]
+SHIM
   cat > "$TEST_DIR/bin/df" <<'SHIM'
 #!/usr/bin/env bash
 echo "df $*" >> "$SHIM_LOG"
+echo "${HPS_FAKE_NS:-executor}" >> "$STATE/ns.df"
 printf 'Avail\n%s\n' "${FAKE_AVAIL:-4294967296}"
 SHIM
   cat > "$TEST_DIR/bin/leg-resolve" <<'SHIM'
@@ -96,10 +118,22 @@ logged() {
 
 @test "--check on each: prints its name and ok, runs nothing" {
   local f
+  export HPS_SYSTEMD_RUN=true
   for f in iscsi-revoke vm-compat vm-state-save vm-state-restore; do
     run bash "$S/$f" --check
     [ "$status" -eq 0 ]
     [ "$output" = "$f ok" ]
+  done
+  [ ! -s "$SHIM_LOG" ]
+}
+
+@test "--check of save and restore: a node with no way into the host namespace is refused (3), before anything is changed" {
+  local f
+  export HPS_SYSTEMD_RUN=/nonexistent/systemd-run
+  for f in vm-state-save vm-state-restore; do
+    run bash "$S/$f" --check
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"cannot be mounted where libvirtd sees it"* ]]
   done
   [ ! -s "$SHIM_LOG" ]
 }
@@ -240,8 +274,8 @@ SHIM
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "VM-STATE-SAVE t-vm 4096" ]
   local seq
-  seq=$(grep -oE '^(leg-resolve|mkfs.ext4|mount|virsh -c qemu:///system save|umount|iscsiadm -m node -T [^ ]+ -p [^ ]+ --logout|iscsiadm -m node -T [^ ]+ -p [^ ]+ -o delete)' "$SHIM_LOG" | cut -d' ' -f1-2 | tr '\n' ',')
-  [ "$seq" = "leg-resolve,mkfs.ext4,mount,virsh -c,umount,iscsiadm -m,iscsiadm -m," ] || { echo "$seq"; false; }
+  seq=$(grep -oE '^(leg-resolve|mkfs\.ext4|mount /|virsh -c qemu:///system save|umount /|iscsiadm -m node -T [^ ]+ -p [^ ]+ --logout|iscsiadm -m node -T [^ ]+ -p [^ ]+ -o delete)' "$SHIM_LOG" | sed -E 's/^virsh.*/save/; s/^iscsiadm.*--logout/logout/; s/^iscsiadm.*/delete/; s/ \/$//' | tr '\n' ',')
+  [ "$seq" = "leg-resolve,mkfs.ext4,mount,save,umount,logout,delete," ] || { echo "$seq"; false; }
   [ "$(cat "$STATE/domstate.t-vm")" = "shut off" ]
   [ ! -e "$STATE/mounted" ]
   grep -q "^mkfs.ext4 .* /dev/fake-state" "$SHIM_LOG"
@@ -413,4 +447,106 @@ saved_state() {
   [ "$status" -eq 2 ]
   run bash "$S/vm-state-restore" t-vm --leg 'zfs:x'
   [ "$status" -eq 3 ]
+}
+
+# --- the lab proof of 3 December 2026 (F3): libvirtd writes in the host's mount namespace -------------------------------
+
+@test "save: the volume is mounted, looked at and unmounted in the HOST namespace (systemd-run), never in the executor's" {
+  shims_state
+  run bash "$S/vm-state-save" t-vm --leg "$LEG"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "VM-STATE-SAVE t-vm 4096" ]
+  # every mount, df and umount ran as a transient unit of the init system
+  [ "$(sort -u "$STATE/ns.mount")" = host ]
+  [ "$(sort -u "$STATE/ns.df")" = host ]
+  [ "$(sort -u "$STATE/ns.umount")" = host ]
+  grep -q '^systemd-run --quiet --wait --pipe --collect --unit=hps-vmstate-t-vm-' "$SHIM_LOG"
+  # the file is on the volume (what libvirtd saw), not on the host's tmpfs
+  [ ! -e "$STATE/leaked.save" ]
+  [ ! -e "$STATE/mounted_host" ]
+}
+
+@test "save: a mount libvirtd cannot see is refused (3) BEFORE virsh save: the guest keeps running, nothing is written, all cleaned up" {
+  shims_state
+  export FAKE_MOUNT_INVISIBLE=1
+  run bash "$S/vm-state-save" t-vm --leg "$LEG"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"is not a mount of the host namespace"* ]]
+  [ "$(cat "$STATE/domstate.t-vm")" = "running" ]
+  [ "$(logged 'virsh .* save')" -eq 0 ]
+  [ ! -e "$STATE/leaked.save" ]
+  [ ! -e "$STATE/mounted" ]
+  [ "$(logged ' --logout')" -eq 1 ]
+}
+
+@test "save: a failure after virsh stopped the guest brings it back from the file it wrote, and the last line says so" {
+  shims_state
+  export FAKE_UMOUNT_RC=1
+  run --separate-stderr bash "$S/vm-state-save" t-vm --leg "$LEG"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$STATE/domstate.t-vm")" = "running" ]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "VM-STATE-SAVE-FAILED t-vm "* ]]
+  [[ "$last" == *"the guest runs again from its saved state"* ]]
+}
+
+@test "save: every failure ends with the marked line, after the cleanup trace (never the trace as the last line)" {
+  shims_state
+  FAKE_MKFS_RC=1 run --separate-stderr bash "$S/vm-state-save" t-vm --leg "$LEG"
+  [ "$status" -eq 1 ]
+  last=$(tail -n 1 <<< "$stderr")
+  [ "$last" = "VM-STATE-SAVE-FAILED t-vm mkfs.ext4 of /dev/fake-state failed; the guest is running" ]
+  grep -q -- '-o delete' <<< "$stderr"
+  FAKE_SAVE_RC=1 run --separate-stderr bash "$S/vm-state-save" t-vm --leg "$LEG"
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "VM-STATE-SAVE-FAILED t-vm virsh save of t-vm failed; "* ]]
+}
+
+@test "save: a paused guest after a failed virsh save is resumed" {
+  shims_state
+  export FAKE_SAVE_RC=1
+  echo paused > "$STATE/domstate.t-vm.after"
+  run bash "$S/vm-state-save" t-vm --leg "$LEG"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$STATE/domstate.t-vm")" = "running" ]
+}
+
+@test "save: the mount directory is under the fixed private directory and is never left mounted, on a refusal too" {
+  shims_state
+  export FAKE_AVAIL=1000
+  run bash "$S/vm-state-save" t-vm --leg "$LEG"
+  [ "$status" -eq 3 ]
+  [ ! -e "$STATE/mounted_host" ]
+  grep -qF "mount /dev/fake-state $HPS_RUN_DIR/vmstate/t-vm" "$SHIM_LOG"
+}
+
+@test "restore: the volume is mounted, read and unmounted in the HOST namespace, where libvirtd reads the file" {
+  shims_state
+  run bash "$S/vm-state-save" t-vm --leg "$LEG"
+  [ "$status" -eq 0 ]
+  echo "shut off" > "$STATE/domstate.t-vm"
+  rm -f "$STATE"/ns.*
+  mkdir -p "$HPS_RUN_DIR/vmstate/t-vm"
+  : > "$HPS_RUN_DIR/vmstate/t-vm/t-vm.save"
+  run bash "$S/vm-state-restore" t-vm --leg "$LEG"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "VM-STATE-RESTORE t-vm running" ]
+  [ "$(sort -u "$STATE/ns.mount")" = host ]
+  [ "$(sort -u "$STATE/ns.umount")" = host ]
+  [ ! -e "$STATE/mounted_host" ]
+}
+
+@test "restore: a volume that is not a host-namespace mount, and one with no state, are refused (3) with the marked line last" {
+  shims_state
+  echo "shut off" > "$STATE/domstate.t-vm"
+  FAKE_MOUNT_INVISIBLE=1 run --separate-stderr bash "$S/vm-state-restore" t-vm --leg "$LEG"
+  [ "$status" -eq 3 ]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "VM-STATE-RESTORE-FAILED t-vm refused: "*"is not a mount of the host namespace"* ]]
+  rm -f "$HPS_RUN_DIR/vmstate/t-vm/t-vm.save"
+  run --separate-stderr bash "$S/vm-state-restore" t-vm --leg "$LEG"
+  [ "$status" -eq 3 ]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "VM-STATE-RESTORE-FAILED t-vm refused: the scratch volume "*"holds no saved state"* ]]
+  [ ! -e "$STATE/mounted" ]
 }

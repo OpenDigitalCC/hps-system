@@ -13,43 +13,64 @@
 #
 #   <vm>   ^[a-z0-9][a-z0-9-]{0,31}$
 #
-# In this one run (the executor's mount namespace ends with it, so nothing may
-# be left mounted for another script):
+# WHERE THE VOLUME IS MOUNTED. The file is written by libvirtd (virsh save asks it), which runs in the host's mount namespace. A
+# node script runs in the executor's private mount namespace, so a mount made here is invisible to libvirtd: it would write the
+# file at the same path on the host's own tmpfs (RAM), the volume would stay empty, and a stat here would find nothing (the lab
+# proof of 3 December 2026: exit 1 with the guest already stopped). So every command that touches the mount (mkdir, mount, chmod,
+# df, test, umount) is run in the host's namespace, as a transient unit of the init system (systemd-run --wait --pipe, the way
+# bundle-refresh leaves the executor), under the fixed private directory <run dir>/vmstate/<vm>. The mount is verified to be a mount
+# of the host namespace before the guest is touched. The unmount and the iSCSI logout run on every exit path (EXIT, INT, TERM).
+#
+# In this one run:
 #   leg-resolve <leg>                       logs the volume in, prints its device
 #   mkfs.ext4 -F <device>                   a fresh filesystem: the volume is scratch
-#   mount <device> <run dir>/vmstate/<vm>
+#   (host namespace) mount <device> <run dir>/vmstate/<vm>
 #   virsh save --running <vm> <dir>/<vm>.save   the guest stops; its definition stays
-#   sync; umount; iscsiadm --logout and -o delete
-# Refused (3) before the guest is touched, so it keeps running: it is not
-# running, it has a disk held in memory (a saved state would not hold it), mkfs.ext4 is not on
-# the node, the volume has less room than the guest's memory (both figures
-# named). Not defined: 4. Whatever fails before virsh save leaves the volume
-# unmounted and logged out. --check prints "vm-state-save ok" and does nothing.
+#   (host namespace) the file is looked at; umount; iscsiadm --logout and -o delete
+# Refused (3) before the guest is touched, so it keeps running: it is not running, it has a disk held in memory (a saved state
+# would not hold it), mkfs.ext4 is not on the node, the volume has less room than the guest's memory (both figures named), the
+# volume is not mounted in the host namespace. Not defined: 4. Whatever fails before virsh save leaves the volume unmounted and
+# logged out, and the guest running. A virsh save that fails leaves the guest running (a paused one is resumed). A failure AFTER
+# virsh saved (the guest is stopped then) brings the guest back from the file it just wrote when that file is there, and says in the
+# last line whether the guest runs or is shut off.
+# --check prints "vm-state-save ok" and does nothing.
 #
-# Test hooks: HPS_RUN_DIR (default /run/hps), HPS_LEG_RESOLVE (default the
-# leg-resolve next to this script).
+# Test hooks: HPS_RUN_DIR (default /run/hps), HPS_LEG_RESOLVE (default the leg-resolve next to this script), HPS_SYSTEMD_RUN
+# (default systemd-run).
 # Last line: VM-STATE-SAVE <vm> <bytes>
+#            on a failure: VM-STATE-SAVE-FAILED <vm> <reason>   (the reason ends with where the guest is: running or shut off)
 # Exit: 0 ok, 2 usage, 3 refused, 4 not defined, 1 a command failed.
 
 set -euo pipefail
 
 : "${HPS_RUN_DIR:=/run/hps}"
 : "${HPS_LEG_RESOLVE:=$(dirname "$0")/leg-resolve}"
+: "${HPS_SYSTEMD_RUN:=systemd-run}"
 
 VM=""
 LEG=""
 IP=""
 IQN=""
 MNT=""
-MOUNTED=0
+MOUNT_TRIED=0
 LOGGED_IN=0
+SAVED=0
+HOSTN=0
 
 log() {
   printf '[vm-state-save] %s\n' "$*" >&2
 }
 
+# marked <reason>: the one last line HPS shows for a failure (never the trace above it).
+marked() {
+  [[ -z "$VM" ]] || printf 'VM-STATE-SAVE-FAILED %s %s\n' "$VM" "$*" >&2
+}
+
+# refuse <reason>: exit 3 before the guest is touched, the cleanup first, then the marked line.
 refuse() {
   log "refused: $*"
+  cleanup
+  marked "refused: $*; the guest is running"
   exit 3
 }
 
@@ -57,6 +78,17 @@ refuse() {
 run() {
   printf '+ %s\n' "$*" >&2
   "$@"
+}
+
+# hostrun <command...>: the command in the host's mount namespace (a transient unit of the init system), with the stdout and exit
+# status of the command. The command is given by its full path: the unit has its own PATH.
+hostrun() {
+  local bin
+  HOSTN=$((HOSTN + 1))
+  bin=$(command -v "$1") || { log "$1 is not on this node"; return 127; }
+  shift
+  printf '+ (host namespace) %s %s\n' "$bin" "$*" >&2
+  "$HPS_SYSTEMD_RUN" --quiet --wait --pipe --collect --unit="hps-vmstate-$VM-$$-$HOSTN" -- "$bin" "$@" < /dev/null
 }
 
 usage() {
@@ -70,13 +102,15 @@ USAGE
 parse_args() {
   local rest
   if [[ $# -eq 1 && "$1" == --check ]]; then
+    # the host namespace is reached through the init system: a node that cannot is refused before anything is changed
+    command -v "$HPS_SYSTEMD_RUN" > /dev/null 2>&1 || { log "refused: $HPS_SYSTEMD_RUN is not on this node: the scratch volume cannot be mounted where libvirtd sees it"; exit 3; }
     printf 'vm-state-save ok\n'
     exit 0
   fi
   [[ $# -eq 3 && "$2" == --leg ]] || { usage; exit 2; }
   VM=$1
   LEG=$3
-  [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { log "bad vm name"; usage; exit 2; }
+  [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { VM=""; log "bad vm name"; usage; exit 2; }
   [[ "$LEG" == iscsi:* ]] || refuse "leg '$LEG' is not iscsi:<portal-ip>:<target-iqn>"
   rest=${LEG#iscsi:}
   IP=${rest%%:*}
@@ -86,16 +120,65 @@ parse_args() {
   MNT="$HPS_RUN_DIR/vmstate/$VM"
 }
 
+# umount_host: unmount in the host namespace (a few tries: the file was closed a moment ago); true when it is not mounted afterwards.
+umount_host() {
+  for _ in 1 2 3 4 5; do
+    hostrun mountpoint -q "$MNT" || return 0
+    if hostrun umount "$MNT" >&2; then return 0; fi
+    sleep 1
+  done
+  log "umount of $MNT failed"
+  return 1
+}
+
 # cleanup: unmount and log the volume out, whatever happened. Never fails the script by itself.
 cleanup() {
-  if [[ "$MOUNTED" == 1 ]]; then
-    if run umount "$MNT" >&2; then MOUNTED=0; else log "umount of $MNT failed"; fi
+  trap - EXIT INT TERM
+  if [[ "$MOUNT_TRIED" == 1 ]]; then
+    if umount_host; then MOUNT_TRIED=0; fi
   fi
   if [[ "$LOGGED_IN" == 1 ]]; then
     run iscsiadm -m node -T "$IQN" -p "$IP" --logout >&2 || log "logout of $IQN failed (it may already be out)"
     run iscsiadm -m node -T "$IQN" -p "$IP" -o delete >&2 || log "deleting the node record of $IQN failed"
     LOGGED_IN=0
   fi
+}
+
+# on_signal: the same cleanup, then out.
+on_signal() {
+  log "interrupted"
+  cleanup
+  exit 1
+}
+
+# guest_state: what virsh says the guest is, or unknown.
+guest_state() {
+  virsh -c qemu:///system domstate "$VM" 2> /dev/null || printf 'unknown\n'
+}
+
+# give_back: after virsh saved (the guest is stopped), bring it back from the file just written, when the file is there.
+# Prints where the guest is: running or shut off.
+give_back() {
+  local st
+  if hostrun test -s "$MNT/$VM.save" > /dev/null 2>&1; then
+    if run virsh -c qemu:///system restore "$MNT/$VM.save" >&2; then
+      st=$(guest_state)
+      if [[ "$st" == running ]]; then printf 'the guest runs again from its saved state\n'; return 0; fi
+    fi
+  fi
+  printf 'the guest is shut off (hps-workload migrate <workload> --to <this host> puts it back)\n'
+}
+
+# die <reason>: a failure of the script: the volume is cleaned up first (the guest brought back when virsh already stopped it), then the
+# marked line is the last thing printed.
+die() {
+  local why=$1 where=""
+  log "$why"
+  if [[ "$SAVED" == 1 ]]; then where=$(give_back || true); log "$where"; fi
+  cleanup
+  if [[ "$SAVED" == 0 ]]; then where="the guest is $(guest_state)"; fi
+  marked "$why; $where"
+  exit 1
 }
 
 # used_bytes: the guest's memory in bytes, from virsh dominfo.
@@ -106,7 +189,7 @@ used_bytes() {
       kib=${rest//[!0-9]/}
     fi
   done < <(run virsh -c qemu:///system dominfo "$VM")
-  [[ -n "$kib" ]] || { log "cannot read the memory of $VM from virsh dominfo"; exit 1; }
+  [[ -n "$kib" ]] || die "cannot read the memory of $VM from virsh dominfo"
   printf '%s\n' "$((kib * 1024))"
 }
 
@@ -122,24 +205,36 @@ main() {
   command -v mkfs.ext4 > /dev/null 2>&1 || refuse "mkfs.ext4 is not on this node (the scratch volume needs a filesystem): the compute role needs the e2fsprogs package"
   need=$(used_bytes)
   trap cleanup EXIT
-  dev=$(run "$HPS_LEG_RESOLVE" "$LEG") || { log "cannot log in the scratch volume $IQN at $IP"; LOGGED_IN=1; exit 1; }
+  trap on_signal INT TERM
   LOGGED_IN=1
-  run mkfs.ext4 -q -F -L hpsstate "$dev" >&2 || { log "mkfs.ext4 of $dev failed"; exit 1; }
-  run mkdir -p "$MNT" >&2
-  run mount "$dev" "$MNT" >&2 || { log "cannot mount $dev on $MNT"; exit 1; }
-  MOUNTED=1
-  run chmod 0711 "$MNT" >&2
-  have=$(run df -B1 --output=avail "$MNT" | tail -n 1 | tr -d ' ')
-  [[ "$have" =~ ^[0-9]+$ ]] || { log "cannot read the free space of $MNT"; exit 1; }
+  dev=$(run "$HPS_LEG_RESOLVE" "$LEG") || die "cannot log in the scratch volume $IQN at $IP"
+  run mkfs.ext4 -q -F -L hpsstate "$dev" >&2 || die "mkfs.ext4 of $dev failed"
+  hostrun mkdir -p "$HPS_RUN_DIR/vmstate" "$MNT" >&2 || die "cannot make $MNT in the host namespace"
+  # a mount left by an earlier run that was killed: never save over it
+  umount_host || die "$MNT is still mounted from an earlier run and cannot be unmounted"
+  MOUNT_TRIED=1
+  hostrun mount "$dev" "$MNT" >&2 || die "cannot mount $dev on $MNT in the host namespace"
+  hostrun mountpoint -q "$MNT" || refuse "$MNT is not a mount of the host namespace, where libvirtd writes: the guest is not touched"
+  hostrun chmod 0711 "$MNT" >&2 || die "cannot set the mode of $MNT"
+  have=$(hostrun df -B1 --output=avail "$MNT" | tail -n 1 | tr -d ' ') || have=""
+  [[ "$have" =~ ^[0-9]+$ ]] || die "cannot read the free space of $MNT"
   if ((have < need)); then
     refuse "not enough room on the scratch volume for $VM's memory: needs $need bytes, has $have bytes ($VM keeps running)"
   fi
-  run virsh -c qemu:///system save --running "$VM" "$MNT/$VM.save" >&2 || { log "virsh save of $VM failed; check its state with vm-status"; exit 1; }
-  bytes=$(stat -c %s "$MNT/$VM.save")
+  if ! run virsh -c qemu:///system save --running "$VM" "$MNT/$VM.save" >&2; then
+    # a save that fails leaves the guest as it was: a paused one is resumed
+    state=$(guest_state)
+    if [[ "$state" == paused ]]; then run virsh -c qemu:///system resume "$VM" >&2 || true; fi
+    die "virsh save of $VM failed"
+  fi
+  SAVED=1
+  bytes=$(hostrun stat -c %s "$MNT/$VM.save") || die "$VM was saved but $MNT/$VM.save cannot be read in the host namespace"
+  [[ "$bytes" =~ ^[0-9]+$ && "$bytes" -gt 0 ]] || die "$VM was saved but $MNT/$VM.save is empty"
   run sync >&2
-  trap - EXIT
+  umount_host || die "$VM saved ($bytes bytes) but the volume could not be unmounted"
+  MOUNT_TRIED=0
+  SAVED=0
   cleanup
-  [[ "$MOUNTED" == 0 ]] || { log "$VM saved ($bytes bytes) but the volume could not be unmounted"; exit 1; }
   log "$VM saved onto $IQN ($bytes bytes); it is off until vm-state-restore"
   printf 'VM-STATE-SAVE %s %s\n' "$VM" "$bytes"
 }
