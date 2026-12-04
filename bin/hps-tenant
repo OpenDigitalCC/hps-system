@@ -41,6 +41,7 @@ use HPS::Workload;
 use HPS::Workload::List;
 use HPS::Workload::Tenant;
 use HPS::Workload::Rename;
+use HPS::Workload::Volumes;
 use HPS::Segment;
 use HPS::Allocation;
 use HPS::Vxlan;
@@ -48,9 +49,9 @@ use Encode ();
 
 # 0 ok, 1 failed or not done, 2 usage, 3 refused (the one refusal for a workload that is not the tenant's)
 my %EXIT = (failed => 1, usage => 2, refused => 3);
-my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels console images drop-disk rename);
+my %VERBS = map { $_ => 1 } qw(list status start stop restart create destroy show-definition define segment labels console images drop-disk rename volumes);
 # The options each verb takes (vm and lines carry a value).
-my %OPTS = (console => [qw(json vm lines)], images => [qw(json)], list => [qw(json kept)], status => [qw(json)], 'drop-disk' => [qw(json)], rename => [qw(json dry-run)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
+my %OPTS = (console => [qw(json vm lines)], images => [qw(json)], list => [qw(json kept)], volumes => [qw(json no-probe)], status => [qw(json)], 'drop-disk' => [qw(json)], rename => [qw(json dry-run)], start => [qw(json)], stop => [qw(json force)], restart => [qw(json force)],
     create => [qw(json)], destroy => [qw(json forget)], 'show-definition' => [], define => [qw(json replace dry-run)], segment => [qw(json)], labels => [qw(json)]);
 my $NAME_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 # console: the tail a tenant gets when it names no --lines, and the most it may ask for. The default is the
@@ -68,6 +69,7 @@ sub usage {
 Usage:
   hps-tenant <tenant> list [--json]
   hps-tenant <tenant> list --kept [--json]
+  hps-tenant <tenant> volumes [--no-probe] [--json]   (the tenant's own volumes: machine and disk, size, copies and the state of each copy; no host)
   hps-tenant <tenant> status <workload> [--json]
   hps-tenant <tenant> start <workload> [--json]
   hps-tenant <tenant> stop <workload> [--force] [--json]
@@ -226,6 +228,15 @@ sub verb_list_kept {
     my @w = map { my $c = $_; (sort { $b <=> $a } map { length $_->[$c] } \@h, @r)[0] } 0 .. $#h;
     my $line = sub { my ($x) = @_; return join('  ', map { sprintf('%-*s', $w[$_], $x->[$_]) } 0 .. $#h) =~ s/\s+\z//r . "\n" };
     print $line->(\@h), map { $line->($_) } @r;
+    return 0;
+}
+
+sub verb_volumes {
+    my ($wl, $tenant, $o) = @_;
+    # the tenant's own volumes only (the tenant filter of the list), with no host or dataset name and never an unowned volume
+    my $r = HPS::Workload::Volumes::for_tenant(HPS::Workload::Volumes::list($wl, tenant => $tenant, probe => $o->{'no-probe'} ? 0 : 1));
+    if ($o->{json}) { emit_json({ tenant => $tenant, volumes => [ map { +{ workload => $_->{owner}{workload}, machine => $_->{owner}{vm}, disk => $_->{owner}{disk}, size => $_->{size}, copies => $_->{copies}, kept => $_->{kept}, health => $_->{health}, legs => $_->{legs} } } @{ $r->{volumes} } ] }); return 0 }
+    print HPS::Workload::Volumes::render($r);
     return 0;
 }
 
@@ -730,7 +741,7 @@ sub main {
     my (%o, @pos);
     for (my $i = 0; $i < @argv; $i++) {
         my $a = $argv[$i];
-        if ($a =~ /\A--(json|replace|dry-run|forget|force|kept)\z/) { return usage("--$1 given twice") if $o{$1}++ }
+        if ($a =~ /\A--(json|replace|dry-run|forget|force|kept|no-probe)\z/) { return usage("--$1 given twice") if $o{$1}++ }
         elsif ($a =~ /\A--(vm|lines)(?:=(.*))?\z/s) {    # the options that carry a value
             my ($k, $v) = ($1, $2);
             unless (defined $v) {
@@ -746,7 +757,7 @@ sub main {
     return usage('a tenant and a verb are needed') if @pos < 2;
     my ($tenant, $verb, @rest) = @pos;
     return usage("the tenant is $HPS::Workload::TENANT_RULE") unless HPS::Workload::valid_tenant($tenant);
-    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels, console, images, drop-disk, rename') unless $VERBS{$verb};
+    return usage('unknown verb ' . safe($verb) . '; one of list, status, start, stop, restart, create, destroy, show-definition, define, segment, labels, console, images, drop-disk, rename, volumes') unless $VERBS{$verb};
     for my $opt (sort keys %o) {
         return usage("--$opt is not for $verb") unless grep { $_ eq $opt } @{ $OPTS{$verb} };
     }
@@ -756,7 +767,7 @@ sub main {
         return usage($sub eq 'list' ? 'segment list takes no name' : "segment $sub needs one name") unless @rest == ($sub eq 'list' ? 0 : 1);
         @rest = ($sub, @rest);
     }
-    elsif ($verb eq 'list' || $verb eq 'labels' || $verb eq 'images') {
+    elsif ($verb eq 'list' || $verb eq 'labels' || $verb eq 'images' || $verb eq 'volumes') {
         return usage("$verb takes no workload") if @rest;
     }
     elsif ($verb eq 'rename') {
@@ -781,6 +792,7 @@ sub main {
 
         my $wl = HPS::Workload->new(logger => \&quiet_logger);
         return verb_list_kept($wl, $tenant, $json) if $verb eq 'list' && $o{kept};
+        return verb_volumes($wl, $tenant, \%o) if $verb eq 'volumes';
         return verb_list($wl, $tenant, $json) if $verb eq 'list';
         return verb_drop_disk($wl, $tenant, @rest, \%o) if $verb eq 'drop-disk';
         return verb_rename($wl, $tenant, @rest, \%o) if $verb eq 'rename';

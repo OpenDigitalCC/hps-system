@@ -14,6 +14,7 @@ use HPS::Workload::Drain;
 use HPS::Workload::Move;
 use HPS::Workload::Rename;
 use HPS::Workload::Migrate;
+use HPS::Workload::Volumes;
 use HPS::Workload::Edit;
 use HPS::Workload::Autostart;
 use HPS::Workload::BootServer;
@@ -64,6 +65,7 @@ Usage:
   hps-workload show-definition <name>
   hps-workload list   [--project <P>] [--tenant <T>] [--defined] [--json]   (--defined adds the stored definitions that have no machine, with the state "defined")
   hps-workload list --kept [--tenant <T>] [--json]   (the disks kept beyond their machines, with whether the machine exists)
+  hps-workload volumes [--tenant <T>] [--no-probe] [--json]   (every volume of the cluster: owner, size, copies, the host and state of each leg; a volume no record names is "unowned" and is never touched; read-only)
   hps-workload set-class <name> <1-4> [--dry-run] [--json]
   hps-workload set <name> --tenant <T|''> [--dry-run] [--json]   (the owner label; '' removes it; stands alone)
   hps-workload reserve <name> [--dry-run] [--json]
@@ -435,7 +437,8 @@ sub catalogue_verb {
     return usage('--dry-run is not for ' . $op) if $o{dry_run};
     return usage('--project is only for list and egress') if defined $o{project} && $op ne 'list' && $op ne 'egress';
     return usage('capacity takes only --json') if $op eq 'capacity' && defined $o{project};
-    return usage('--tenant is only for list and set') if defined $o{tenant} && $op ne 'list';
+    return usage('--tenant is only for list and volumes') if defined $o{tenant} && $op ne 'list' && $op ne 'volumes';
+    return usage('--no-probe is only for volumes') if $o{no_probe} && $op ne 'volumes';
     return usage('--kept is only for list') if $o{kept} && $op ne 'list';
     return usage('--kept takes no --project') if $o{kept} && defined $o{project};
     return usage('--tenant is a tenant name: ' . $HPS::Workload::TENANT_RULE) if defined $o{tenant} && !HPS::Workload::valid_tenant($o{tenant});
@@ -449,6 +452,10 @@ sub catalogue_verb {
         elsif ($op eq 'list') {
             my $rows = HPS::Workload::List::list($wl, project => $o{project}, tenant => $o{tenant}, with_definitions => $o{defined});
             print $o{json} ? $js->encode({ workloads => $rows }) : HPS::Workload::List::render_list($rows);
+        }
+        elsif ($op eq 'volumes') {
+            my $r = HPS::Workload::Volumes::list($wl, tenant => $o{tenant}, probe => $o{no_probe} ? 0 : 1);
+            print $o{json} ? $js->encode($r) : HPS::Workload::Volumes::render($r, tenant_col => 1);
         }
         elsif ($op eq 'egress') {
             my $rows = HPS::Workload::Net::egress_rows($wl, project => $o{project});
@@ -733,7 +740,7 @@ sub main {
         'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to, 'cold' => \$cold, 'no-migrate' => \$nomig, 'migrate' => \$domig,
     ) or return usage();
     my $op   = shift @argv // return usage('operation required');
-    return usage('--tenant is only for list and set') if defined $tenant && $op ne 'list' && $op ne 'set';
+    return usage('--tenant is only for list, volumes and set') if defined $tenant && $op ne 'list' && $op ne 'set' && $op ne 'volumes';
     return usage('--to is only for move and migrate') if defined $to && $op ne 'move' && $op ne 'migrate';
     return usage('--cold is only for migrate') if $cold && $op ne 'migrate';
     return usage('--no-migrate is only for drain') if $nomig && $op ne 'drain';
@@ -746,7 +753,7 @@ sub main {
         my $rname = shift @argv;
         return report_verb($rname, json => $json, vm => $vm, no_probe => $nopr, since => $since, rest => [@argv], dry => $dry);
     }
-    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry, kept => $kept, defined => $withdef) if $op eq 'list' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
+    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry, kept => $kept, defined => $withdef, no_probe => $nopr) if $op eq 'list' || $op eq 'volumes' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
     my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
     return move_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'move';
