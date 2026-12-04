@@ -23,6 +23,8 @@
 #   remove  `detach-device` of the card's own element, then a check that the guest no longer lists it.
 # Exit 5 means "not applied, nothing changed, this guest needs a restart (or a shut-off guest) for it": no free PCIe
 # slot for an added card, a different MTU, a card whose VLAN port settings (a fabric bridge) vm-start applies.
+# The card is found by its MAC in `virsh domiflist` (tap, bridge) and in the full `virsh dumpxml`, either quote style; never by
+# `dumpxml --xpath`, whose libxml output has double quotes.
 # Last line: VM-NIC <vm> <mac> moved|already-on|added|already-added|removed|already-removed [<bridge>]
 #   A move of a running guest is judged by the kernel: the card's tap must be a port of the new bridge (/sys/class/net/<tap>/master).
 #   update-device --live with the card's own element is tried first; when the tap is not on the new bridge after it, `ip link set <tap>
@@ -77,10 +79,36 @@ parse_args() {
   [[ "$MODEL" =~ ^(virtio|e1000e|rtl8139)$ ]] || { log "bad model"; usage; exit 2; }
 }
 
+# The card is found in the FULL domain XML (virsh dumpxml, live when the guest runs, else the definition), not with --xpath: the
+# --xpath form prints the node through libxml, which writes its attributes in double quotes (<source bridge="br0"/>), where
+# libvirt's own XML has single quotes; a reader written for the one finds nothing in the other (the lab, 4 December: "tap unknown ...
+# no bridge"). Every pattern below takes either quote.
+#
+# iface_block <mac>: stdin is the domain XML; prints the <interface> element that holds that MAC (either quote, any case).
+iface_block() {
+  awk -v want="${1,,}" -v sq="'" -v dq='"' '
+    /<interface[ >]/ { inb = 1; blk = ""; hit = 0 }
+    inb { blk = blk $0 "\n"
+          l = tolower($0)
+          if (index(l, "<mac address=" sq want sq) || index(l, "<mac address=" dq want dq)) hit = 1 }
+    inb && /<\/interface>/ { if (hit) { printf "%s", blk; exit } inb = 0 }'
+}
+
 # card_xml: the <interface> element of the card with the MAC, from the live domain when running, else the definition.
 card_xml() {
-  vs dumpxml "$VM" --xpath "//devices/interface[mac/@address='$MAC']" 2> /dev/null || true
+  { "$HPS_VIRSH" -c qemu:///system dumpxml "$VM" 2> /dev/null || true; } | iface_block "$MAC"
 }
+
+# iface_row <mac>: virsh domiflist's row of the card ("Interface Type Source Model MAC", the MAC compared in lower case); empty when it
+# lists none. The interface is "-" for a guest that is not running.
+iface_row() {
+  "$HPS_VIRSH" -c qemu:///system domiflist "$VM" 2> /dev/null | awk -v want="${1,,}" 'tolower($5) == want { print $1, $2, $3, $4, $5; exit }' || true
+}
+
+# xml_bridge, xml_tap, xml_mtu: from an <interface> element on stdin, either quote.
+xml_bridge() { sed -n -E "s/.*<source bridge=['\"]([^'\"]+)['\"].*/\1/p" | head -n 1; }
+xml_tap() { sed -n -E "s/.*<target dev=['\"]([^'\"]+)['\"].*/\1/p" | head -n 1; }
+xml_mtu() { sed -n -E "s/.*<mtu size=['\"]([0-9]+)['\"].*/\1/p" | head -n 1; }
 
 bridge_mtu() {
   local f="$HPS_SYS_NET/$BRIDGE/mtu"
@@ -103,7 +131,29 @@ probe() {
     END { if (!np) { print (q35 ? 0 : "unknown"); exit }
           f = 0; for (p in ports) if (!(p + 0 in used)) f++; print f }' <<< "$dom" 2> /dev/null || echo unknown)
   [[ -n "$free" ]] || free=unknown
+  probe_cards "$vm" "$dom"
   printf 'VM-NIC-PROBE %s %s free-slots=%s\n' "$vm" "$st" "$free"
+}
+
+# probe_cards <vm> <domain xml>: one line per card with what this node sees, so that one run shows the facts a move depends on:
+#   VM-NIC-CARD <vm> <mac> domiflist=<tap type source model> master=<bridge the tap is a port of|none> xml-bridge=<..|none>
+#   VM-NIC-XPATH <vm> <mac> <n> line(s), quotes <single|double|none>   (what `virsh dumpxml --xpath` gives for the card)
+probe_cards() {
+  local vm=$1 dom=$2 mac row tap master xb xp q n
+  VM=$vm
+  while read -r mac; do
+    [[ -n "$mac" ]] || continue
+    row=$(iface_row "$mac" | tr -s ' ' ' ')
+    tap=$(awk '{ print $1 }' <<< "$row")
+    master=$(tap_master "${tap#-}")
+    xb=$(iface_block "$mac" <<< "$dom" | xml_bridge)
+    printf 'VM-NIC-CARD %s %s domiflist=%s master=%s xml-bridge=%s\n' "$vm" "$mac" "${row:-none}" "${master:-none}" "${xb:-none}"
+    xp=$("$HPS_VIRSH" -c qemu:///system dumpxml "$vm" --xpath "//devices/interface[mac/@address='$mac']" 2> /dev/null || true)
+    n=$(grep -c . <<< "$xp" || true)
+    q=none
+    if [[ "$xp" == *"bridge='"* ]]; then q=single; elif [[ "$xp" == *'bridge="'* ]]; then q=double; fi
+    printf 'VM-NIC-XPATH %s %s %s line(s), quotes %s\n' "$vm" "$mac" "$n" "$q"
+  done < <(sed -n -E "s/.*<mac address=['\"]([0-9A-Fa-f:]+)['\"].*/\1/p" <<< "$dom" | tr 'A-F' 'a-f')
 }
 
 # _why <file>: the text of a command's error, one line without option noise, cut at 300 characters (what the VM-NIC-FAILED line carries).
@@ -119,9 +169,25 @@ tap_master() {
   basename "$(readlink "$HPS_SYS_NET/$1/master")"
 }
 
-# libvirt_bridge: the bridge libvirt's own live view gives the card, empty when its dump has none.
+# libvirt_bridge: the bridge libvirt's own live view gives the card (its XML, else domiflist's source), empty when it has none.
 libvirt_bridge() {
-  card_xml | sed -n -E "s/.*<source bridge='([^']+)'.*/\1/p" | head -n 1
+  local b row
+  b=$(card_xml | xml_bridge)
+  if [[ -z "$b" ]]; then
+    row=$(iface_row "$MAC")
+    b=$(awk '{ print $3 }' <<< "$row")
+  fi
+  printf '%s\n' "$b"
+}
+
+# card_tap: the tap of the card: domiflist's first column, else the <target dev=> of its XML; empty when the guest has none (shut off).
+card_tap() {
+  local t row
+  row=$(iface_row "$MAC")
+  t=$(awk '{ print $1 }' <<< "$row")
+  [[ -n "$t" && "$t" != - ]] || t=$(card_xml | xml_tap)
+  [[ "$t" == - ]] && t=""
+  printf '%s\n' "$t"
 }
 
 # move_live <live xml> <config xml> <tap>: a card of a running guest to the bridge. The documented way first: update-device
@@ -153,8 +219,8 @@ move_live() {
   if [[ "$master" != "$BRIDGE" ]]; then
     vs domif-setlink "$VM" "$MAC" up >&2 || true
     log "$VM's card $MAC is not on $BRIDGE"
-    printf 'VM-NIC-FAILED %s %s the card is not on %s: tap %s is on %s, libvirt shows %s%s%s\n' "$VM" "$MAC" "$BRIDGE" "${tap:-unknown}" "${master:-no bridge}" "${lvb:-no bridge}" \
-      "${why:+; update-device said: $why}" "${ipwhy:+; ip link said: $ipwhy}" >&2
+    printf 'VM-NIC-FAILED %s %s the card is not on %s: tap %s is on %s, libvirt shows %s; domiflist: %s%s%s\n' "$VM" "$MAC" "$BRIDGE" "${tap:-unknown}" "${master:-no bridge}" "${lvb:-no bridge}" \
+      "$(iface_row "$MAC" | tr -s ' ' ' ' || true)" "${why:+; update-device said: $why}" "${ipwhy:+; ip link said: $ipwhy}" >&2
     exit 1
   fi
   vs update-device "$VM" "$cfg" --config >&2 || { log "$VM is on $BRIDGE live but its persistent definition could not be updated"; exit 1; }
@@ -215,13 +281,13 @@ main() {
     return 0
   fi
   # move
-  cur=$(sed -n -E "s/.*<source bridge='([^']+)'.*/\1/p" <<< "$xml" | head -n 1)
+  cur=$(xml_bridge <<< "$xml")
   if [[ "$cur" == "$BRIDGE" ]]; then
     printf 'VM-NIC %s %s already-on %s\n' "$VM" "$MAC" "$BRIDGE"
     return 0
   fi
   new_mtu=$(bridge_mtu)
-  old_mtu=$(sed -n -E "s/.*<mtu size='([0-9]+)'.*/\1/p" <<< "$xml" | head -n 1)
+  old_mtu=$(xml_mtu <<< "$xml")
   if ((LIVE)) && [[ -n "$old_mtu" && "$old_mtu" != "$new_mtu" ]]; then
     notapplied "the card has the MTU $old_mtu and $BRIDGE has $new_mtu: a running guest keeps the MTU it was started with"
   fi
@@ -231,10 +297,10 @@ main() {
   # The new element is the card's own, as the live guest has it (its <target>, <alias> and <address> stay, which libvirt compares with
   # the live device), with only the bridge (and the MTU, equal on a running guest) changed. The persistent definition gets the same
   # without the <target> and <alias> libvirt made up at the start.
-  sed -E "s/(<source bridge=')[^']+(')/\1$BRIDGE\2/; s/(<mtu size=')[0-9]+(')/\1$new_mtu\2/" <<< "$xml" > "$file"
+  sed -E "s/(<source bridge=['\"])[^'\"]+(['\"])/\1$BRIDGE\2/; s/(<mtu size=['\"])[0-9]+(['\"])/\1$new_mtu\2/" <<< "$xml" > "$file"
   sed -E '/<target dev=/d; /<alias /d' "$file" > "$file.cfg"
   if ((LIVE)); then
-    tap=$(sed -n -E "s/.*<target dev='([^']+)'.*/\1/p" <<< "$xml" | head -n 1)
+    tap=$(card_tap)
     move_live "$file" "$file.cfg" "$tap"
     rm -f "$file.cfg"
   else

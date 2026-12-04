@@ -31,10 +31,30 @@ case "$1" in
       if [[ -n "${FAKE_DUMP_NOBRIDGE:-}" && -e "$STATE/updated" ]]; then   # the lab: after update-device the card's dump has no <source bridge>
         printf "<interface type='bridge'>\n  <mac address='%s'/>\n  <target dev='vnet0'/>\n  <model type='virtio'/>\n</interface>\n" "$mac"; exit 0
       fi
-      printf "<interface type='bridge'>\n  <mac address='%s'/>\n  <source bridge='%s'/>\n  <target dev='vnet0'/>\n  <model type='virtio'/>\n  <mtu size='%s'/>\n</interface>\n" "$mac" "$br" "$mtu"
+      # the node's --xpath output: libxml writes the attributes in DOUBLE quotes (libvirt's own dump has single quotes)
+      printf "<interface type=\"bridge\">\n  <mac address=\"%s\"/>\n  <source bridge=\"%s\"/>\n  <target dev=\"vnet0\"/>\n  <model type=\"virtio\"/>\n  <mtu size=\"%s\"/>\n</interface>\n" "$mac" "$br" "$mtu"
     else
-      cat "$STATE/domxml.$2" 2> /dev/null || echo "<domain/>"
+      # the full domain XML: the interfaces of the cards (single quotes, as libvirt writes them), then whatever a test put in domxml.<vm>
+      echo "<domain type='kvm'>"
+      while read -r mac br mtu; do
+        [[ -n "$mac" ]] || continue
+        if [[ -n "${FAKE_DUMP_NOBRIDGE:-}" && -e "$STATE/updated" ]]; then
+          printf "<interface type='bridge'>\n  <mac address='%s'/>\n  <target dev='vnet0'/>\n  <model type='virtio'/>\n</interface>\n" "$mac"
+        else
+          printf "<interface type='bridge'>\n  <mac address='%s'/>\n  <source bridge='%s'/>\n  <target dev='vnet0'/>\n  <model type='virtio'/>\n  <mtu size='%s'/>\n</interface>\n" "$mac" "$br" "$mtu"
+        fi
+      done < "$STATE/cards.$2"
+      cat "$STATE/domxml.$2" 2> /dev/null || true
+      echo "</domain>"
     fi ;;
+  domiflist)
+    printf ' Interface   Type     Source   Model    MAC\n-------------------------------------------------------\n'
+    while read -r mac br mtu; do
+      [[ -n "$mac" ]] || continue
+      [[ -z "${FAKE_NO_DOMIFLIST:-}" ]] || continue
+      shown=$mac; [[ -z "${FAKE_DOMIFLIST_UPPER:-}" ]] || shown=$(tr 'a-f' 'A-F' <<< "$mac")
+      printf ' vnet0       bridge   %s     virtio   %s\n' "$br" "$shown"
+    done < "$STATE/cards.$2" ;;
   domif-setlink) ;;
   update-device)
     [[ -n "${FAKE_UPDATE_RC:-}" && "$4" == --live ]] && { echo "error: ${FAKE_UPDATE_ERR:-internal error: unable to execute QEMU command}" >&2; exit "$FAKE_UPDATE_RC"; }
@@ -168,16 +188,16 @@ teardown() { rm -rf "$TEST_DIR"; }
 XML
   run --separate-stderr bash "$SCRIPT" --probe g1
   [ "$status" -eq 0 ]
-  [ "$output" = "VM-NIC-PROBE g1 running free-slots=2" ]
+  [ "${lines[-1]}" = "VM-NIC-PROBE g1 running free-slots=2" ]
   run ! grep -E "update-device|attach-device|detach-device|setlink" "$SHIM_LOG"
 }
 
 @test "--probe: no root ports to count is unknown, or none on a q35 guest; not defined is 4; usage is 2" {
   run --separate-stderr bash "$SCRIPT" --probe g1
-  [ "$output" = "VM-NIC-PROBE g1 running free-slots=unknown" ]
+  [ "${lines[-1]}" = "VM-NIC-PROBE g1 running free-slots=unknown" ]
   echo "<domain><os><type machine='pc-q35-9.0'>hvm</type></os></domain>" > "$STATE/domxml.g1"
   run --separate-stderr bash "$SCRIPT" --probe g1
-  [ "$output" = "VM-NIC-PROBE g1 running free-slots=0" ]
+  [ "${lines[-1]}" = "VM-NIC-PROBE g1 running free-slots=0" ]
   run --separate-stderr bash "$SCRIPT" --probe nope
   [ "$status" -eq 4 ]
   run --separate-stderr bash "$SCRIPT" --probe
@@ -197,14 +217,15 @@ XML
   run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
   [ "$status" -eq 0 ]
   [ "$output" = "VM-NIC g1 52:54:00:00:00:01 moved br-b" ]
-  [ "$(grep -c 'dumpxml g1 --xpath' "$SHIM_LOG")" -ge 2 ]
+  [ "$(grep -c 'dumpxml g1$' "$SHIM_LOG")" -ge 2 ]
+  run ! grep -q -- '--xpath' "$SHIM_LOG"
 }
 
 @test "(c) the failure line carries libvirt's own error, the ip error and the bridge the tap is really on" {
   FAKE_UPDATE_RC=1 FAKE_UPDATE_ERR="internal error: unable to execute QEMU command 'netdev_add': bridge helper failed" FAKE_IP_RC=2 FAKE_IP_ERR="Cannot find device vnet0" run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
   [ "$status" -eq 1 ]
   last=$(tail -n 1 <<< "$stderr")
-  [[ "$last" == "VM-NIC-FAILED g1 52:54:00:00:00:01 the card is not on br-b: tap vnet0 is on br-a, libvirt shows br-a; update-device said: internal error: unable to execute QEMU command 'netdev_add': bridge helper failed; ip link said: RTNETLINK answers: Cannot find device vnet0" ]]
+  [[ "$last" == "VM-NIC-FAILED g1 52:54:00:00:00:01 the card is not on br-b: tap vnet0 is on br-a, libvirt shows br-a; domiflist: vnet0 bridge br-a virtio 52:54:00:00:00:01; update-device said: internal error: unable to execute QEMU command 'netdev_add': bridge helper failed; ip link said: RTNETLINK answers: Cannot find device vnet0" ]]
   [ "$(grep -c 'domif-setlink g1 52:54:00:00:00:01 up' "$SHIM_LOG")" -eq 1 ]
 }
 
@@ -236,7 +257,7 @@ XML
   FAKE_DUMP_NOBRIDGE=1 run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
   [ "$status" -eq 0 ]
   [ "$output" = "VM-NIC g1 52:54:00:00:00:01 moved br-b" ]
-  [[ "$stderr" == *"libvirt's live view names no bridge"* ]]
+  [[ "$stderr" == *"by update-device"* ]]
 }
 
 @test "the element sent live is the card's own: its target, alias and address stay, only the bridge changes; the persistent one has no target or alias" {
@@ -249,4 +270,44 @@ SH
   grep -q "<source bridge='br-b'/>" "$STATE/sent.--live"
   ! grep -q "<target dev=" "$STATE/sent.--config"
   grep -q "<source bridge='br-b'/>" "$STATE/sent.--config"
+}
+
+# F5b (lab proof of 4 December, main 141847b): "the card is not on br-s10004: tap unknown is on no bridge, libvirt shows no bridge". The
+# --xpath form of virsh dumpxml prints the node through libxml, which writes double quotes; the script read single quotes only.
+@test "the card is found by domiflist and the full dump, not --xpath: a move works though --xpath gives only double-quoted XML" {
+  run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 0 ]
+  [ "$output" = "VM-NIC g1 52:54:00:00:00:01 moved br-b" ]
+  run ! grep -q -- '--xpath' "$SHIM_LOG"
+  grep -q 'domiflist g1' "$SHIM_LOG"
+}
+
+@test "domiflist lists the MAC in upper case: the card is still found, and its tap is the domiflist one" {
+  FAKE_DOMIFLIST_UPPER=1 run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"tap vnet0"* ]]
+}
+
+@test "double-quoted card XML (as --xpath or another libvirt writes it) is read and the new element keeps its quotes" {
+  run --separate-stderr bash -c "source <(sed -n '/^xml_bridge()/,/^xml_mtu()/p' '$SCRIPT'); printf '<source bridge=\"br-q\"/>\n<mtu size=\"1450\"/>\n' | xml_bridge; printf '<mtu size=\"1450\"/>\n' | xml_mtu; printf '<target dev=\"vnet9\"/>\n' | xml_tap"
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = br-q ]
+  [ "${lines[1]}" = 1450 ]
+  [ "${lines[2]}" = vnet9 ]
+}
+
+@test "--probe prints the facts of every card: the domiflist row, the tap's master, the bridge of the XML, what --xpath gives" {
+  run --separate-stderr bash "$SCRIPT" --probe g1
+  [ "$status" -eq 0 ]
+  grep -qx 'VM-NIC-CARD g1 52:54:00:00:00:01 domiflist=vnet0 bridge br-a virtio 52:54:00:00:00:01 master=br-a xml-bridge=br-a' <<< "$output"
+  grep -qE '^VM-NIC-XPATH g1 52:54:00:00:00:01 [0-9]+ line\(s\), quotes double$' <<< "$output"
+  [[ "${lines[-1]}" == "VM-NIC-PROBE g1 running free-slots="* ]]
+  run ! grep -E "update-device|attach-device|detach-device|setlink" "$SHIM_LOG"
+}
+
+@test "a failure line carries the domiflist row and the tap's master even when update-device and ip say nothing useful" {
+  FAKE_UPDATE_NOOP=1 FAKE_IP_RC=1 FAKE_IP_ERR="Operation not permitted" run --separate-stderr bash "$SCRIPT" g1 move 52:54:00:00:00:01 br-b
+  [ "$status" -eq 1 ]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == *"tap vnet0 is on br-a"*"domiflist: vnet0 bridge br-a virtio 52:54:00:00:00:01"*"ip link said: RTNETLINK answers: Operation not permitted" ]]
 }
