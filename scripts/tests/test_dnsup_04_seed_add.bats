@@ -109,10 +109,15 @@ teardown() {
   ! grep -E '\b(curl|wget|ssh|scp|rsync|nc)\b' "$AD"
 }
 
-@test "the real 0.3.24 release directory verifies (dry run, read only), when present" {
-  [ -d /srv/projects/ctrl-exec/plugins/dist ] || skip "no release directory on this host"
-  run bash "$AD" --dry-run plugin 0.3.24 /srv/projects/ctrl-exec/plugins/dist "$TEST_DIR/seed2"
+@test "the real release directory verifies (dry run, read only), whichever plugin version it holds" {
+  D=/srv/projects/ctrl-exec/plugins/dist
+  [ -d "$D" ] || skip "no release directory on this host"
+  apk=$(ls "$D"/ctrl-exec-plugin-openwrt_*_all.apk 2> /dev/null | head -n 1)
+  [ -n "$apk" ] || skip "the release directory holds no openwrt plugin package"
+  v=${apk##*openwrt_}
+  v=${v%_all.apk}
+  run bash "$AD" --dry-run plugin "$v" "$D" "$TEST_DIR/seed2"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"ctrl-exec-plugin-openwrt_0.3.24_all.apk"* ]]
+  [[ "$output" == *"ctrl-exec-plugin-openwrt_${v}_all.apk"* ]]
   [ ! -e "$TEST_DIR/seed2" ]
 }

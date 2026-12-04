@@ -78,6 +78,7 @@ install -m 0644 -o 0 -g 0 "$G/hps-router.params" "$R/etc/hps-router/params"
 DNS_MODE=$(sed -n "s/^HPS_DNS_MODE='\(.*\)'\$/\1/p" "$G/hps-router.params")
 case "$DNS_MODE" in
   cluster) echo " DNS: the cluster's resolver (built with DNS_RESOLVER_KEY_FILE)" >> "$R/etc/banner" ;;
+  gateway) echo " DNS: the outside gateway (built with DNS_UPSTREAM=gateway: not under a cluster resolver)" >> "$R/etc/banner" ;;
   dhcp) echo " DNS: from the outside DHCP lease (built with DNS_UPSTREAM=dhcp: not under a cluster resolver)" >> "$R/etc/banner" ;;
   *) echo "inside-build: hps-router.params records no HPS_DNS_MODE" >&2; exit 1 ;;
 esac
@@ -115,6 +116,9 @@ chroot "$R" sh /usr/share/ctrl-exec/plugins/ce-agent-plugins/openwrt/install.sh 
 echo "-- installer, second run (no warning expected):"
 grep -c -E '^(warn|FAIL)' "$B/plugin-install-2.log" || true
 grep -E '^(warn|FAIL)' "$B/plugin-install-2.log" || true
+echo "== the allowlist the plugin's installer made is complete (and holds what the parameters require)"
+PLUGIN_REQ=$(sed -n "s/^HPS_PLUGIN_REQUIRE_SCRIPTS='\(.*\)'\$/\1/p" "$G/hps-router.params")
+bash /g/check-allowlist.sh "$R" "$PLUGIN_REQ"
 find "$R/tmp" -mindepth 1 -delete
 ls "$R/etc/rc.d" | tr '\n' ' '; echo
 

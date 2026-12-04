@@ -2,7 +2,7 @@
 
 A tenant's router is an OpenWrt image that HPS builds from a parameters file.
 The builder is `router-image/` (`build-router.sh`, `inside-build.sh`,
-`gen-config.pl`, `ce-packages.sh`); its overlay and static files stay in the
+`gen-config.pl`, `ce-packages.sh`, `ce-seed-add.sh`, `check-allowlist.sh`); its overlay and static files stay in the
 build directory that `ROUTER_BUILD_DIR` names. The examples use the documentation
 networks `203.0.113.0/24` for the outside and `192.0.2.0/24` for the segment.
 
@@ -27,17 +27,42 @@ Names
     its own and can change or clear it.
 
 A router that is not under a cluster resolver
-:   A test or bench router, or one on a cluster with no `network_dns_listen`, is
-    built only when its parameters say so: `DNS_UPSTREAM=dhcp`. Its outside leg
-    is then a DHCP client (`proto dhcp`, `peerdns 1`): address, gateway and DNS
-    come from its outside lease, `WAN_IP` only names it (its tunnel address, its
-    reservation), there is no `dns_from_cluster_resolver` rule, and the build
-    prints one line saying so. It is never the default. With neither a usable
-    `DNS_RESOLVER_KEY_FILE` (readable, with an address on the router's outside
-    network) nor `DNS_UPSTREAM=dhcp` the build is refused and the refusal names
-    both. Giving both is refused too. The image records the mode it was built
-    with: `HPS_DNS_MODE='cluster'` or `'dhcp'` in `/etc/hps-router/params`, and
-    a line of `/etc/banner`.
+:   A test or bench router, one on a cluster with no `network_dns_listen`, or one
+    whose outside gateway answers DNS, is built only when its parameters say so:
+    `DNS_UPSTREAM=dhcp` (the outside lease's DNS) or `DNS_UPSTREAM=gateway` (the
+    outside gateway, `WAN_GW`, answers). There is no `dns_from_cluster_resolver`
+    rule, and the build prints one line saying so. It is never the default. With
+    neither a usable `DNS_RESOLVER_KEY_FILE` (readable, with an address on the
+    router's outside network) nor `DNS_UPSTREAM` the build is refused and the
+    refusal names the ways. A key file together with `DNS_UPSTREAM` is refused too.
+    The image records the mode it was built with: `HPS_DNS_MODE` (`cluster`,
+    `dhcp` or `gateway`) in `/etc/hps-router/params`, and a line of `/etc/banner`.
+
+The outside leg
+:   How the outside leg gets its address is `WAN_PROTO`, apart from where its DNS
+    comes from. `static` (the default) is `WAN_IP`, a `/24` and `WAN_GW`; `dhcp`
+    takes address and gateway from a lease, and `WAN_IP` then only names the router
+    (its tunnel address, its reservation at the cluster). The DNS upstream is set
+    on either leg: the cluster's resolver (on a `dhcp` leg with `peerdns 0`), the
+    gateway (a static leg only: a `dhcp` leg does not know it), or the lease's
+    DNS (`DNS_UPSTREAM=dhcp`, a `dhcp` leg only: a static leg has no lease). The
+    pairs that cannot work are refused with the choice named. `DNS_UPSTREAM=dhcp`
+    with `WAN_PROTO` left out takes `dhcp`, as it did before the two were separated;
+    a router that is to keep a static address states `WAN_PROTO=static`.
+
+DHCP reservations
+:   `DHCP_RESERVE` is a comma list of `<mac>=<ip>` or `<name>=<ip>`: a machine
+    keeps its address, by the MAC it has or by the host name it sends with its
+    DHCP request (a `config host` entry). It is a reservation of an address and
+    it is not a name record: the names of the machines still come from their
+    leases (`domain` and `local` above). `HOSTS` and `EXTRA_NAMES` were fixed name
+    records (a `config domain` entry for each name, whatever the machine is or
+    does) and stay refused. Each address must be on the segment, not the
+    router's own, with no repeat of a MAC, a name or an address. The MAC is the
+    key that does not depend on what the machine calls itself. OpenWrt's dnsmasq
+    may also publish the name and address of a reservation that carries both (a
+    name reservation), which is not observed here: a reservation by MAC carries
+    no name and publishes none.
 
 The outside instance
 :   `dns_wan` answers the router's own domain on the outside leg and has no
@@ -46,8 +71,19 @@ The outside instance
 ## Firewall
 
 The rule `dns_from_cluster_resolver` admits TCP and UDP 53 on the outside zone
-from the address of the cluster's resolver only. It replaces a rule typed by
-hand for one source. The rules for the web source (`WEB_FROM`) are as before.
+from the address of the cluster's resolver (cluster mode only).
+`DNS_ALLOW_FROM` is a comma list of further sources admitted for DNS on the
+outside zone: IPv4 addresses or networks (`a.b.c.d` or `a.b.c.d/n`). Each gets one
+rule, for TCP and UDP 53, named from its value (`dns_from_198_51_100_1`,
+`dns_from_198_51_100_64_26`), with the source address in `src_ip`. Never
+everyone: `0.0.0.0`, broadcast, a prefix shorter than `/8`, host bits set in a
+network, an octet above 255 and a repeat are refused, each naming the entry.
+The management network is `WEB_FROM`: it is admitted for DNS (`dns_from_lan125`)
+and for TCP 80 and 443 to the segment (`web_to_segment`), and the tunnel from
+`MGMT_SRC_IP` (`Wan-wg-hps-from-manager-host`) is as it always was.
+
+A parameter the generator does not read (a misspelt name) is refused and named,
+so that it cannot lose its effect silently.
 
 ## The ctrl-exec packages
 
@@ -60,6 +96,16 @@ does not hold, a file with no checksum or a mismatch refuses the build. The
 plugin's own installer writes the `scripts.conf` entries of the scripts it
 ships, so the plugin version decides which `openwrt-dns-*` scripts the router
 has. The seed directory is `CE_SEED`.
+
+After the plugin's own installer (`install.sh`) has run in the image, the build runs
+`check-allowlist.sh`: every script the installer's `SCRIPTS` list names must have a
+`scripts.conf` entry (`profile=openwrt`) and an executable file, and so must every
+name in `PLUGIN_REQUIRE_SCRIPTS` (a comma list, for example
+`openwrt-dns-alias-change`). A name the plugin version built in does not ship refuses
+the build, naming it. Plugin 0.3.25's `install.sh` allowlists `openwrt-dns-alias-change`
+among its scripts (read from its source and run into a scratch root; the build runs the
+same installer in the image). The package's own post-install activates nothing: the
+allowlist comes from `install.sh`, which this builder runs.
 
 ## Putting a ctrl-exec version into the seed
 
@@ -78,11 +124,14 @@ It makes no network call. Example: `ce-seed-add.sh plugin 0.3.24 <release dir>
 
 1. In the router's parameters file: remove `HOSTS` and `EXTRA_NAMES`; add
    `DNS_RESOLVER_KEY_FILE` (the file of the cluster key `network_dns_listen`), or
-   `DNS_UPSTREAM=dhcp` for a router that is not under a cluster resolver,
+   `DNS_UPSTREAM=dhcp` or `DNS_UPSTREAM=gateway` for a router that is not under a cluster
+   resolver (and `WAN_PROTO` where the leg is not static), `DNS_ALLOW_FROM` and
+   `DHCP_RESERVE` where wanted, `PLUGIN_REQUIRE_SCRIPTS` for allowlist entries the
+   image must hold,
    `AGENT_VERSION` and `PLUGIN_VERSION`. The repository holds a verified copy of
    plugins 0.3.23; the agent version is the one the repository holds for the
    agent.
-2. In the cluster: `network_dns_listen` set to an address of the boot server's
+2. For a router under the cluster resolver, in the cluster: `network_dns_listen` set to an address of the boot server's
    host on the router's outside network, and that address reachable from the
    router. Without it the build is refused. The boot server must also have
    `nft` (package `nftables`; the `hps-container` Dockerfile does not list it
@@ -104,6 +153,8 @@ It makes no network call. Example: `ce-seed-add.sh plugin 0.3.24 <release dir>
 - That the plugin 0.3.23 `openwrt-dns-domain-change` recognises the marker as
   its own (read from the plugin's source, not run).
 - That a `proto dhcp` outside leg with `peerdns 1` gives the router its lease's DNS server (`DNS_UPSTREAM=dhcp`), and that the outside network's DHCP gives it a lease at all.
+- That the outside gateway answers DNS (`DNS_UPSTREAM=gateway`), as it did for the image this replaces.
+- That OpenWrt's dnsmasq does not publish a name for a reservation by host name beyond the lease. A reservation that carries a name and an address may be written to the hosts it serves; one by MAC carries no name.
 - That `list dns` on a static interface reaches `/tmp/resolv.conf.d/resolv.conf.auto`
   and so the `dns_lan` instance, as the gateway's address did.
 

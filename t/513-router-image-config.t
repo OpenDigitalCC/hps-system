@@ -89,6 +89,6 @@ my $all = join('', map { read_file("$o/$_") } qw(network dhcp firewall hps-route
 unlike($all, qr/\b10\.125\.|192\.168\.125/, 'no address of the lab or of a house in the generated files');
 my $src = read_file($gen);
 my @lit = grep { !/^\s*#/ } grep { /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/ } split /\n/, $src;
-is_deeply([ grep { !/127\.0\.0\.1|255\.0\.0\.0|255\.255\.255\.0/ } @lit ], [], 'the generator names no address of its own');
+is_deeply([ grep { !/127\.0\.0\.1|255\.0\.0\.0|255\.255\.255\.0|0\.0\.0\.0|255\.255\.255\.255/ } @lit ], [], 'the generator names no address of its own');
 
 done_testing;

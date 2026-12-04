@@ -78,7 +78,7 @@ for my $case (
 # --- the parameter is exact, and not combined with a key file
 ($rc, $out) = run_gen(DNS_UPSTREAM => 'yes');
 isnt($rc, 0, 'DNS_UPSTREAM=yes is refused');
-like($out, qr/not a mode \(the only one is dhcp\)/, 'and the only mode is named');
+like($out, qr/not a mode \(dhcp or gateway\)/, 'and the modes are named');
 ($rc, $out) = run_gen(DNS_UPSTREAM => '', _resolver_key => "\"203.0.113.5\"\n");
 is($rc, 0, 'an empty DNS_UPSTREAM is no parameter: the key file stands');
 ($rc, $out) = run_gen(DNS_UPSTREAM => 'dhcp', _resolver_key => "\"203.0.113.5\"\n");

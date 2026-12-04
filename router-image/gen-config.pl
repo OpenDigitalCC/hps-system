@@ -5,10 +5,13 @@
 # network_dns_listen (DNS_RESOLVER_KEY_FILE): the address of that list that lies on the router's outside
 # network. No address of a house or of a gateway is typed here or in PARAMS. Names of the machines behind
 # a router come from its DHCP leases (dnsmasq domain and local), never from per-machine records.
-# A router that is not under a cluster resolver (a test or bench router) says so: DNS_UPSTREAM=dhcp. It then takes
-# its upstream from its outside DHCP lease, has no dns_from_cluster_resolver rule, and records the mode in its
-# parameters (HPS_DNS_MODE). It is never the default: without a usable DNS_RESOLVER_KEY_FILE and without
-# DNS_UPSTREAM the build is refused, and the refusal names both ways.
+# A router that is not under a cluster resolver says so: DNS_UPSTREAM=dhcp (the outside lease's DNS) or
+# DNS_UPSTREAM=gateway (the outside gateway, WAN_GW, answers). It then has no dns_from_cluster_resolver rule and
+# records the mode in its parameters (HPS_DNS_MODE). It is never the default: without a usable
+# DNS_RESOLVER_KEY_FILE and without DNS_UPSTREAM the build is refused, and the refusal names the ways.
+# The other parameters this generator validates: WAN_PROTO (static or dhcp, independent of the upstream),
+# DNS_ALLOW_FROM (extra sources admitted for DNS on wan), DHCP_RESERVE (addresses kept by MAC or name),
+# PLUGIN_REQUIRE_SCRIPTS (allowlist entries the image must hold; checked by inside-build.sh).
 # Writes into OUTDIR: network dhcp firewall system dropbear hps-router.params agent.bind
 use strict;
 use warnings;
@@ -24,7 +27,16 @@ while (<$fh>) {
     $p{$k} = $v;
 }
 close $fh;
-for my $k (qw(NAME WAN_IP WAN_GW LAN_IP LAN_PREFIX POOL_START POOL_LIMIT LEASE MACHINE_IP FORWARDS DIAG
+# a parameter this generator does not read is refused, not ignored: a misspelt name would otherwise lose its effect silently
+my %known = map { $_ => 1 } qw(NAME WAN_IP WAN_GW WAN_PROTO LAN_IP LAN_PREFIX LAN_NAME POOL_START POOL_LIMIT LEASE MACHINE_IP FORWARDS DIAG
+    TUNNEL_PEER_KEY TUNNEL_PEER_IP TUNNEL_NET TUNNEL_PORT MGMT_SRC_IP DISPATCHER PAIR_PORT AGENT_PORT CA_FPR RETRY PAIR_BIN
+    DNS_KEY_FILE DNS_RESOLVER_KEY_FILE DNS_UPSTREAM DNS_ALLOW_FROM DHCP_RESERVE WEB_FROM SYSLOG_IP SYSLOG_PORT
+    HOSTS EXTRA_NAMES AGENT_VERSION PLUGIN_VERSION PLUGIN_REQUIRE_SCRIPTS);
+if (my @unknown = grep { !$known{$_} } sort keys %p) {
+    die "$pf: parameter" . (@unknown > 1 ? 's' : '') . " not read by the generator: @unknown (a misspelling would lose its effect silently)\n";
+}
+for my $k (qw(NAME WAN_IP
+ WAN_GW LAN_IP LAN_PREFIX POOL_START POOL_LIMIT LEASE MACHINE_IP FORWARDS DIAG
               TUNNEL_PEER_KEY TUNNEL_PEER_IP TUNNEL_NET TUNNEL_PORT MGMT_SRC_IP DISPATCHER PAIR_PORT AGENT_PORT CA_FPR RETRY)) {
     die "$pf: $k missing\n" unless defined $p{$k};
 }
@@ -38,34 +50,108 @@ if (defined $p{DNS_KEY_FILE} && length $p{DNS_KEY_FILE}) {
     die "LAN_NAME missing\n" unless length($p{LAN_NAME} // '');
     $p{DOMAIN} = "$p{LAN_NAME}.$cd";
 }
-# The cluster's resolver: the address in the cluster key network_dns_listen that is on the router's outside
-# network (the /24 of WAN_IP, the netmask the image gives the outside leg). Read at build, never typed.
+# How the outside leg gets its address, and where the router's DNS upstream comes from, are two separate
+# choices (never one deciding the other):
+#   WAN_PROTO   static (default: WAN_IP and WAN_GW are the leg's address and gateway) or dhcp (the address
+#               and gateway come from a lease; WAN_IP then only names the router: its tunnel address, its
+#               reservation at the cluster). Left out, it is static, except that DNS_UPSTREAM=dhcp (which
+#               needs a lease) takes dhcp when WAN_PROTO is not stated.
+#   upstream    the cluster's resolver (DNS_RESOLVER_KEY_FILE: the address of the cluster key
+#               network_dns_listen on the router's outside network, read at build, never typed), or
+#               DNS_UPSTREAM=dhcp (the outside lease's DNS), or DNS_UPSTREAM=gateway (the outside
+#               gateway, WAN_GW, answers). Never a default: with none of them the build is refused.
 my $resolver = '';
 my $dns_mode;
+my $wan_mode;
 {
     my $up = $p{DNS_UPSTREAM};
     my $key = $p{DNS_RESOLVER_KEY_FILE};
-    my $both = "set DNS_RESOLVER_KEY_FILE to a readable file holding the cluster key network_dns_listen with an address on the router's outside network, or, for a router that is not under a cluster resolver, set DNS_UPSTREAM=dhcp";
+    my $ways = "set DNS_RESOLVER_KEY_FILE to a readable file holding the cluster key network_dns_listen with an address on the router's outside network, or set DNS_UPSTREAM=dhcp (the outside lease's DNS) or DNS_UPSTREAM=gateway (the outside gateway answers) for a router that is not under a cluster resolver";
+    my $wp = $p{WAN_PROTO};
+    die "$pf: WAN_PROTO='$wp' is not a mode (static or dhcp)\n" if defined $wp && length $wp && $wp !~ /\A(?:static|dhcp)\z/;
     if (defined $up && length $up) {
-        die "$pf: DNS_UPSTREAM='$up' is not a mode (the only one is dhcp)\n" unless $up eq 'dhcp';
-        die "$pf: DNS_UPSTREAM=dhcp and DNS_RESOLVER_KEY_FILE are both set: a router is under a cluster resolver or it is not; remove one\n" if defined $key && length $key;
-        $dns_mode = 'dhcp';
-        print "gen-config: DNS_UPSTREAM=dhcp: $p{NAME} is not under a cluster resolver; its DNS upstream comes from its outside DHCP lease and it has no dns_from_cluster_resolver rule\n";
+        die "$pf: DNS_UPSTREAM='$up' is not a mode (dhcp or gateway)\n" unless $up =~ /\A(?:dhcp|gateway)\z/;
+        die "$pf: DNS_UPSTREAM=$up and DNS_RESOLVER_KEY_FILE are both set: a router is under a cluster resolver or it is not; remove one\n" if defined $key && length $key;
+        $dns_mode = $up;
+        $wan_mode = (defined $wp && length $wp) ? $wp : ($up eq 'dhcp' ? 'dhcp' : 'static');
+        die "$pf: DNS_UPSTREAM=dhcp takes its DNS from the outside lease, and WAN_PROTO=static has none: state WAN_PROTO=dhcp, or choose DNS_UPSTREAM=gateway\n" if $up eq 'dhcp' && $wan_mode ne 'dhcp';
+        die "$pf: DNS_UPSTREAM=gateway asks the outside gateway (WAN_GW), which a WAN_PROTO=dhcp leg does not know: state WAN_PROTO=static, or choose DNS_UPSTREAM=dhcp\n" if $up eq 'gateway' && $wan_mode ne 'static';
+        if ($up eq 'dhcp') {
+            print "gen-config: DNS_UPSTREAM=dhcp: $p{NAME} is not under a cluster resolver; its DNS upstream comes from its outside DHCP lease and it has no dns_from_cluster_resolver rule\n";
+        } else {
+            print "gen-config: DNS_UPSTREAM=gateway: $p{NAME} is not under a cluster resolver; its DNS upstream is its outside gateway $p{WAN_GW} and it has no dns_from_cluster_resolver rule\n";
+        }
     } else {
-        die "$pf: no DNS upstream: $both\n" unless defined $key && length $key;
-        open(my $rf, '<', $key) or die "cluster key file $key: $!: $both\n";
+        die "$pf: no DNS upstream: $ways\n" unless defined $key && length $key;
+        open(my $rf, '<', $key) or die "cluster key file $key: $!: $ways\n";
         my $raw = do { local $/; <$rf> }; close $rf;
         my $v = JSON::PP->new->allow_nonref->decode($raw);
         $v = join(' ', @$v) if ref $v eq 'ARRAY';
         my @addr = grep { length } split /[,\s]+/, ($v // '');
-        die "network_dns_listen is empty: the cluster has no resolver on a network this router reaches (docs/NETWORKING-DNS.md): $both\n" unless @addr;
+        die "network_dns_listen is empty: the cluster has no resolver on a network this router reaches (docs/NETWORKING-DNS.md): $ways\n" unless @addr;
         my ($net) = $p{WAN_IP} =~ /^(\d+\.\d+\.\d+)\.\d+$/ or die "bad WAN_IP\n";
         my @on = grep { /^\Q$net\E\.\d+$/ } @addr;
-        die "network_dns_listen (@addr) holds no address on the router's outside network $net.0/24: $both\n" unless @on;
+        die "network_dns_listen (@addr) holds no address on the router's outside network $net.0/24: $ways\n" unless @on;
         $resolver = $on[0];
         $dns_mode = 'cluster';
+        $wan_mode = (defined $wp && length $wp) ? $wp : 'static';
     }
 }
+
+# Extra sources admitted for DNS on the outside zone: DNS_ALLOW_FROM, a comma list of IPv4 addresses or
+# networks (a.b.c.d or a.b.c.d/n, n from 8 to 32, no host bits in a network). One rule each, named from
+# the value (dns_from_10_0_0_1, dns_from_10_0_0_0_24). Never everyone: 0.0.0.0, a prefix shorter than /8 and a repeat are refused.
+my @dns_allow;
+{
+    my %seen;
+    for my $e (grep { length } split /\s*,\s*/, ($p{DNS_ALLOW_FROM} // '')) {
+        my ($ip, $len) = $e =~ m{\A(\d{1,3}(?:\.\d{1,3}){3})(?:/(\d{1,2}))?\z}
+            or die "$pf: DNS_ALLOW_FROM entry '$e' is not an IPv4 address or network (a.b.c.d or a.b.c.d/n)\n";
+        my @o = split /\./, $ip;
+        die "$pf: DNS_ALLOW_FROM entry '$e' has an octet above 255\n" if grep { $_ > 255 } @o;
+        die "$pf: DNS_ALLOW_FROM entry '$e' is not an address a source can have (0.0.0.0 or broadcast)\n" if $ip eq '0.0.0.0' || $ip eq '255.255.255.255';
+        if (defined $len) {
+            die "$pf: DNS_ALLOW_FROM entry '$e' opens DNS to a range shorter than /8 (or longer than /32)\n" if $len < 8 || $len > 32;
+            my $n = unpack('N', pack('C4', @o));
+            my $mask = $len == 32 ? 0xFFFFFFFF : (0xFFFFFFFF << (32 - $len)) & 0xFFFFFFFF;
+            die "$pf: DNS_ALLOW_FROM entry '$e' has host bits set (the network is " . join('.', unpack('C4', pack('N', $n & $mask))) . "/$len)\n" if ($n & $mask) != $n;
+        }
+        die "$pf: DNS_ALLOW_FROM lists '$e' twice\n" if $seen{$e}++;
+        (my $rn = "dns_from_$e") =~ s/[^A-Za-z0-9]/_/g;
+        push @dns_allow, { src => $e, rule => $rn };
+    }
+    my %names;
+    for my $a (@dns_allow) { die "$pf: DNS_ALLOW_FROM entries give the same rule name $a->{rule}\n" if $names{$a->{rule}}++ }
+}
+
+# DHCP reservations: DHCP_RESERVE, a comma list of <mac>=<ip> or <name>=<ip>. A reservation keeps a machine's
+# ADDRESS (by the MAC it has, or by the host name it sends with its DHCP request); it is not a name record.
+# The names of the machines still come from their leases (domain and local). HOSTS and EXTRA_NAMES, which
+# were fixed name records, stay refused. Each address must be on the segment, and not the router's own.
+my @reserve;
+{
+    my (%ids, %ips);
+    for my $e (grep { length } split /\s*,\s*/, ($p{DHCP_RESERVE} // '')) {
+        my ($id, $ip) = $e =~ /\A([^=]+)=(\d{1,3}(?:\.\d{1,3}){3})\z/
+            or die "$pf: DHCP_RESERVE entry '$e' is not <mac>=<ip> or <name>=<ip>\n";
+        my $kind;
+        if ($id =~ /\A[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\z/) { $kind = 'mac'; $id = lc $id }
+        elsif ($id =~ /\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z/) { $kind = 'name' }
+        else { die "$pf: DHCP_RESERVE entry '$e': '$id' is neither a MAC (aa:bb:cc:dd:ee:ff) nor a host name (letters, digits and hyphens)\n" }
+        my @o = split /\./, $ip;
+        die "$pf: DHCP_RESERVE entry '$e' has an octet above 255\n" if grep { $_ > 255 } @o;
+        my $prefix = join('.', @o[0 .. 2]);
+        die "$pf: DHCP_RESERVE entry '$e': $ip is not on the segment $p{LAN_PREFIX}.0/24\n" unless $prefix eq $p{LAN_PREFIX} && $o[3] >= 1 && $o[3] <= 254;
+        die "$pf: DHCP_RESERVE entry '$e': $ip is the router's own address\n" if $ip eq $p{LAN_IP};
+        die "$pf: DHCP_RESERVE lists '$id' twice\n" if $ids{lc $id}++;
+        die "$pf: DHCP_RESERVE gives $ip to two machines\n" if $ips{$ip}++;
+        push @reserve, { kind => $kind, id => $id, ip => $ip };
+    }
+}
+
+# the plugin's allowlist: names the image must hold in scripts.conf once the plugin's own installer has run
+my @plugin_require = grep { length } split /\s*,\s*/, ($p{PLUGIN_REQUIRE_SCRIPTS} // '');
+for my $s (@plugin_require) { die "$pf: PLUGIN_REQUIRE_SCRIPTS entry '$s' is not a script name (letters, digits and hyphens, for example openwrt-dns-alias-change)\n" unless $s =~ /\A[a-z][a-z0-9-]*\z/ }
 
 my ($last) = $p{WAN_IP} =~ /\.(\d+)$/ or die "bad WAN_IP\n";
 my $tip = "$p{TUNNEL_NET}.$last";    # TUNNEL_NET is the first three octets, for example 172.31.199 (a tunnel network)
@@ -82,17 +168,24 @@ sub w {
 
 my $fwlist = join(', ', map { my ($n, $s, $d) = split /:/; "$s -> $d" } @fwd);
 
-# The outside leg: static with the cluster's resolver as its only DNS server, or (a router not under a
-# cluster resolver) a DHCP client whose address, gateway and DNS come from its outside lease. WAN_IP then
-# only names the router (its tunnel address, its reservation at the cluster).
-my $wan_proto = $dns_mode eq 'dhcp'
-    ? "\toption proto 'dhcp'\n\toption peerdns '1'\n"
-    : "\toption proto 'static'\n\toption ipaddr '$p{WAN_IP}'\n\toption netmask '255.255.255.0'\n\toption gateway '$p{WAN_GW}'\n\tlist dns '$resolver'\n";
+# The outside leg. WAN_PROTO static: WAN_IP, /24 and WAN_GW. WAN_PROTO dhcp: address and gateway from the lease.
+# Its DNS: the cluster's resolver (cluster), the lease's DNS (dhcp) or the outside gateway (gateway).
+my $wan_body = $wan_mode eq 'static'
+    ? "\toption proto 'static'\n\toption ipaddr '$p{WAN_IP}'\n\toption netmask '255.255.255.0'\n\toption gateway '$p{WAN_GW}'\n"
+    : "\toption proto 'dhcp'\n";
+if    ($dns_mode eq 'cluster') { $wan_body .= ($wan_mode eq 'dhcp' ? "\toption peerdns '0'\n" : '') . "\tlist dns '$resolver'\n" }
+elsif ($dns_mode eq 'gateway') { $wan_body .= "\tlist dns '$p{WAN_GW}'\n" }
+else                           { $wan_body .= "\toption peerdns '1'\n" }
+my $up_text = $dns_mode eq 'cluster' ? "the cluster's resolver $resolver"
+            : $dns_mode eq 'gateway' ? "the outside gateway $p{WAN_GW}"
+            :                          "the outside lease's DNS";
+my $wan_dns_text = join('; ', ($dns_mode eq 'cluster' ? ("DNS from the cluster's resolver ($resolver)") : ()),
+                              (map { "DNS from $_->{src}" } @dns_allow)) || 'no DNS from any source on wan';
 # ---- network
 w('network', <<"EOF");
 # $p{NAME} edge router: network. Two cards.
-#   eth0 = wan: the lab's external network (ext, VLAN 202), static address
-#          from the range HPS gives out, the owner's router as gateway; DNS is the cluster's resolver ONLY
+#   eth0 = wan: the external network; the address is static or by lease (WAN_PROTO), the DNS upstream is
+#          the cluster's resolver, the lease's DNS or the outside gateway (DNS_UPSTREAM; see HPS_DNS_MODE)
 #   eth1 = lan: the tenant's segment; this router is its gateway, DHCP and DNS
 config interface 'loopback'
 	option device 'lo'
@@ -102,7 +195,7 @@ config interface 'loopback'
 
 config interface 'wan'
 	option device 'eth0'
-${wan_proto}
+${wan_body}
 config interface 'lan'
 	option device 'eth1'
 	option proto 'static'
@@ -132,7 +225,7 @@ if (defined $p{DOMAIN}) {
     $dhcp = <<"EOF";
 # $p{NAME} edge router: DHCP and DNS. Two dnsmasq instances.
 #   dns_lan: DHCP and DNS on lan (pool start $p{POOL_START} limit $p{POOL_LIMIT}); names of the machines come from their DHCP leases
-#            (domain and local below, expandhosts); other names go to the cluster's resolver $resolver
+#            (domain and local below, expandhosts); other names go to $up_text
 #   dns_wan: DNS on wan only, for $D only; no upstream, so any other name is refused
 # domain $D = <LAN_NAME>.<cluster key network_dns_domain>, read from the cluster key at build ($cd)
 # ce_dns_domain is the marker of the openwrt plugin (openwrt-dns-domain-change): with domain and local equal to it
@@ -184,10 +277,14 @@ config dhcp 'wan'
 config odhcpd 'odhcpd'
 	option maindhcp '0'
 EOF
-    # No per-machine record: a name is the host name a machine gives with its DHCP request, answered
-    # as <host>.<domain> from the lease. A fixed address or name for a machine is refused here.
+    # No per-machine name record: a name is the host name a machine gives with its DHCP request, answered
+    # as <host>.<domain> from the lease. A fixed address or name for a machine (HOSTS, EXTRA_NAMES) is refused
+    # here. A reservation (DHCP_RESERVE) only keeps a machine's ADDRESS, by its MAC or by the name it sends.
     die "$pf: HOSTS and EXTRA_NAMES are per-machine fixed records; names follow the DHCP leases (IPS-65 D5)\n"
         if @hosts || length($p{EXTRA_NAMES} // '');
+    for my $r (@reserve) {
+        $dhcp .= "\nconfig host\n\toption " . ($r->{kind} eq 'mac' ? 'mac' : 'name') . " '$r->{id}'\n\toption ip '$r->{ip}'\n";
+    }
 } else {
 $dhcp = <<"EOF";
 # $p{NAME} edge router: DHCP and DNS on lan only. The pool is twenty addresses (start $p{POOL_START},
@@ -234,11 +331,11 @@ my $fw = <<"EOF";
 # $p{NAME} edge router: firewall (fw4).
 #
 # zones:   lan = eth1 (the tenant's segment, $p{LAN_PREFIX}.0/24)
-#          wan = eth0 (the external network the cluster gives it, $p{WAN_IP}/24), masquerade on
+#          wan = eth0 (the external network, the /24 of $p{WAN_IP}), masquerade on
 #          mgmt = wg_hps (the management tunnel, $p{TUNNEL_NET}.0/24): reaches the router itself only
 # policy:  lan -> wan: allowed (the machine behind reaches out through NAT)
 #          wan -> lan: ONLY the forwards below, to the one machine behind, $p{MACHINE_IP}
-#          router itself: DHCP, DNS, ssh and ping from lan; ping from wan; DNS from the cluster's resolver ($resolver) on wan; nothing else on wan
+#          router itself: DHCP, DNS, ssh and ping from lan; ping from wan; $wan_dns_text; nothing else on wan
 #          wan: UDP $p{TUNNEL_PORT} (the management tunnel) from $p{MGMT_SRC_IP} only
 #          mgmt: the agent (TCP $p{AGENT_PORT}) and ping from $p{TUNNEL_PEER_IP} only, as input to the router
 #          mgmt <-> lan: forwarded only between $p{TUNNEL_PEER_IP} and $p{LAN_PREFIX}.0/24, with no address translation
@@ -294,6 +391,20 @@ config redirect
 	option dest_ip '$p{MACHINE_IP}'
 	option dest_port '$d'
 	option target 'DNAT'
+EOF
+}
+for my $a (@dns_allow) {
+    $fw .= <<"EOF";
+
+config rule
+	option name '$a->{rule}'
+	option src 'wan'
+	list proto 'tcp'
+	list proto 'udp'
+	option dest_port '53'
+	option src_ip '$a->{src}'
+	option family 'ipv4'
+	option target 'ACCEPT'
 EOF
 }
 $fw .= <<"EOF" if $dns_mode eq 'cluster';
@@ -420,6 +531,9 @@ HPS_NAME='$p{NAME}'
 HPS_WAN_IP='$p{WAN_IP}'
 HPS_RESOLVER_IP='$resolver'
 HPS_DNS_MODE='$dns_mode'
+HPS_WAN_PROTO='$wan_mode'
+HPS_DNS_ALLOW_FROM='@{[ join(',', map { $_->{src} } @dns_allow) ]}'
+HPS_PLUGIN_REQUIRE_SCRIPTS='@{[ join(',', @plugin_require) ]}'
 HPS_TUNNEL_IF='wg_hps'
 HPS_TUNNEL_IP='$tip'
 HPS_TUNNEL_PORT='$p{TUNNEL_PORT}'
