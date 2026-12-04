@@ -1126,8 +1126,13 @@ Not built: a disk removed by an edit, a disk grown or shrunk by an edit (`grow-d
 **The networks of a machine (`LIVE`).** A card is its place in `nets`: card *i* keeps its MAC whatever network it is moved to. So:
 
 - a card whose network changes is the cable swap: on a running guest `vm-nic-set <vm> move <mac> <bridge>` sets the link down, updates the
-  card's own `<interface>` to the new bridge (`virsh update-device --live` and `--config`, the card is never removed) and sets the link up, so
-  the guest's DHCP client asks again; a stopped machine's guest is undefined and defined again from the record at its next start;
+  card's own `<interface>` to the new bridge (`virsh update-device --live` with the live element, its `<target>`, `<alias>` and `<address>` kept
+  because libvirt compares them with the live card, only `<source bridge>` changed; then `--config` without `<target>` and `<alias>`; the card is never
+  removed) and sets the link up, so the guest's DHCP client asks again. The evidence is the kernel: the card's tap must be a port of the new bridge
+  (`/sys/class/net/<tap>/master`). When it is not after `update-device`, the script moves the tap with `ip link set <tap> master <bridge>` (what
+  `net-guest-replug` does) and says on its stderr which method ran (`VM-NIC-METHOD <vm> <mac> update-device|ip-link`). A card that is still not on the
+  bridge is `VM-NIC-FAILED <vm> <mac> the card is not on <bridge>: tap <tap> is on <bridge|no bridge>, libvirt shows <bridge|no bridge>`, followed by libvirt's
+  own error and `ip`'s when there were any; a stopped machine's guest is undefined and defined again from the record at its next start;
 - cards past the old length are new: a new MAC in libvirt's range (`52:54:00:...`), hot-added with `attach-device --live --config`; a running guest
   with no free PCIe slot (`vm-define` leaves none spare: libvirt gives a q35 guest only the root ports its devices need; unverified on a real
   node) answers exit 5 from the script, nothing is changed, and the edit is refused with "stop the machine and run it again": a stopped
@@ -1329,7 +1334,7 @@ Everything is an ordinary component: the memory is libvirt's saved state (`virsh
 3. The pause begins. The VMs are recorded `migrating`; each is saved onto its scratch volume with `vm-state-save` and stops (`saved`).
 4. Every mirror is stopped on the source, and the source is asked, read-only, to confirm that no mirror is assembled and no session is logged in (`stopped`).
 5. Hand each export over: the destination's initiator is admitted (`iscsi-export`), then the source's is removed (`iscsi-revoke`). The scratch volumes go the same way (`handed`).
-6. On the destination, define each guest with the MACs it had, assemble the mirrors (`assembled`), and `vm-state-restore` each guest (`restoring`).
+6. On the destination, per guest: the VXLAN links, then every mirror assembled (`mirror-assemble`; the device `/dev/md/<mirror>` exists on a host only while the mirror is assembled there), then the guest defined with the MACs it had (`vm-define` refuses a `--disk` device that is not there), and so (`assembled`) `vm-state-restore` each guest (`restoring`). The dry run lists the same order.
 7. The guests run: the point of no return (`restored`). The definition and the record are rewritten (the host, state `running`, `moved_from`, `migrated_at`), the source's shut-off definitions are removed, the scratch volumes are unexported and destroyed, the mark is removed.
 
 The mirror is never assembled on two hosts, and nothing is assembled on a host before the other host's mirror is stopped and confirmed. The save comes before the stop (the guest is writing until it is saved), the stop before the hand-over, the hand-over before the assemble.
