@@ -314,6 +314,7 @@ full budget; an SCH or `SCH,TCH` host is unchanged.
 | --- | --- | --- |
 | `host_reserve_cpus` | empty: 1 logical CPU, 2 on a host with 16 or more | the first N online CPUs are left out of `machine.slice` (`AllowedCPUs`); `0` keeps none; at least one CPU always stays with the guests |
 | `host_reserve_mem_mib` | empty: 10 % of RAM, at least 2048 | `machine.slice` `MemoryMax` = RAM - this - the ARC cap (at least 512 MiB) |
+| `host_memory_max_ratio` | `2.0` (a default the owner may change); `0`: no ceiling | the sum of the memory maximums (`memory_max_mib`) of the machines on a compute host may be this many times its guest memory (`hps-workload define`, `move`, `drain`, tenant placement); allocations and room count the figure a machine has now |
 | `zfs_arc_max_pct` | `25` | storage hosts (role SCH): `zfs_arc_max` = this percent of RAM, at least 1024 MiB, so the ARC and the guests do not compete |
 
 The guests' slice also gets `CPUWeight=50` and `IOWeight=50` against the
@@ -500,6 +501,7 @@ keys may be empty.
 | `ctrl_exec_cert_overlap_days` | operator | Days after a rotation that unreachable ctrl-exec agents are kept before they are marked stale (1-3650; empty: ctrl-exec's default; applied at the next boot server start) | `int:1..3650` | (empty) | no |
 | `host_reserve_cpus` | resources | Logical CPUs every node keeps from its guests for itself (0-1024; 0 = none; empty: 1, or 2 on a host with 16 or more) | `int0:1..1024` | (empty) | no |
 | `host_reserve_mem_mib` | resources | MiB of RAM every node keeps from its guests for itself (256-16777216; empty: 10% of RAM, at least 2048) | `int:256..16777216` | (empty) | no |
+| `host_memory_max_ratio` | resources | How many times a compute host's guest memory the sum of its machines' memory maximums (memory_max_mib) may be (0 = no ceiling; default 2.0, a default the owner may change) | `regex:(?:0\|[1-9][0-9]{0,2}(?:\.[0-9]{1,2})?)` | `2.0` | no |
 | `zfs_arc_max_pct` | resources | ZFS ARC cap on storage nodes, percent of RAM, at least 1024 MiB (1-90) | `int:1..90` | `25` | no |
 | `storage_min_free_pct` | resources | `vm.min_free_kbytes` of a storage host as a percent of RAM (0-10; 0 = the kernel's value), at least 128 and at most 2048 MiB (`docs/STORAGE-FAULTS.md`) | `int0:1..10` | `2` | no |
 | `vm_disk_error_policy` | resources | What QEMU does with an I/O error of a guest disk: `stop` (pause the guest) or `report` (hand the error to it) (`docs/STORAGE-FAULTS.md`) | `enum:stop,report` | `stop` | no |

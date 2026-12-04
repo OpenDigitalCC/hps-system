@@ -46,16 +46,16 @@ sub rank ($hosts) {
     return @order;
 }
 
-# plan(hosts => [\%h], vms => [{name, mem_mib}]): the choice for every VM, in order.
+# plan(hosts => [\%h], vms => [{name, mem_mib, mem_max_mib?}]): the choice for every VM, in order.
 #   %h: {name, usable (1|0), why (when not usable), limit (MiB, undef when unreadable), limit_why,
-#        committed (MiB), count (VMs of this tenant), carries => [workload names of apart_from on it],
+#        committed (MiB), max_committed (MiB of memory maximums) and max_ceiling (MiB, undef: none), count (VMs of this tenant), carries => [workload names of apart_from on it],
 #        lacks => [the needs the host does not meet] (absent or empty: it meets them all)}
 # Returns {ok => 1, host => {vm => host name}} or
 #   {ok => 0, kind => 'room'|'label'|'apart'|'unreadable', vm => name, detail => [one line for each host]}.
 # kind: room (no host is usable or has the memory), label (no usable host meets the needs), apart (the hosts that
 # had room all carry a named workload), unreadable (every usable host has a limit that could not be read).
 sub plan (%o) {
-    my %st = map { $_->{name} => { %$_, placed_mem => 0, placed => 0 } } @{ $o{hosts} };
+    my %st = map { $_->{name} => { %$_, placed_mem => 0, placed_max => 0, placed => 0 } } @{ $o{hosts} };
     my @order = map { $_->{name} } @{ $o{hosts} };
     my %choice;
     for my $vm (@{ $o{vms} }) {
@@ -73,6 +73,15 @@ sub plan (%o) {
                 push @detail, "$n: memory $have MiB committed and $vm->{mem_mib} MiB requested exceed the $h->{limit} MiB it gives guests";
                 next;
             }
+            # the ceiling on the sum of the memory maximums (cluster key host_memory_max_ratio); what is counted above is the figure each machine has now
+            if (defined $h->{max_ceiling}) {
+                my $mhave = ($h->{max_committed} // 0) + $h->{placed_max};
+                my $mask = $vm->{mem_max_mib} // $vm->{mem_mib};
+                if ($mhave + $mask > $h->{max_ceiling}) {
+                    push @detail, "$n: memory maximums $mhave MiB committed and $mask MiB requested exceed the $h->{max_ceiling} MiB ceiling (cluster key host_memory_max_ratio)";
+                    next;
+                }
+            }
             push @room, $h;
             if (@{ $h->{carries} // [] }) { push @detail, "$n: carries a VM of " . join(', ', @{ $h->{carries} }) . ' (apart_from)'; next }
             push @free, $h;
@@ -83,6 +92,7 @@ sub plan (%o) {
         $choice{ $vm->{name} } = $best->{name};
         $st{ $best->{name} }{placed}++;
         $st{ $best->{name} }{placed_mem} += $vm->{mem_mib};
+        $st{ $best->{name} }{placed_max} += $vm->{mem_max_mib} // $vm->{mem_mib};
     }
     return { ok => 1, host => \%choice };
 }
@@ -169,12 +179,14 @@ sub assign ($wl, %o) {
         $wl->_event('notice', $name, 'refused', "$verb $name: the placement could not be worked out: a stored definition cannot be counted (by $wl->{by})");
         _fail('failed', 'the workload could not be placed; the HPS operator has the detail');
     }
-    my (%mem, %count, %carries);
+    my (%mem, %mem_max, %count, %carries);
+    my $ratio = HPS::Capacity::max_ratio($wl);
     for my $d (@$defs) {
         next if $d->{name} eq $name;
         for my $vm (@{ $d->{vms} }) {
             my $mac = eval { $wl->_mac($vm->{host}) } // next;
             $mem{$mac} += $vm->{mem_mib};
+            $mem_max{$mac} += $vm->{mem_max_mib} // $vm->{mem_mib};
             $count{$mac}++ if defined $d->{tenant} && $d->{tenant} eq $tenant;
             $carries{$mac}{ $d->{name} } = 1 if $apart{ $d->{name} };
         }
@@ -194,6 +206,8 @@ sub assign ($wl, %o) {
                 my ($lim, $why) = HPS::Capacity::host_limits($wl, $v);
                 @row{qw(limit limit_why)} = ($lim ? $lim->{mem_mib} : undef, $why // 'no guest memory limit');
                 @row{qw(committed count)} = ($mem{$v} // 0, $count{$v} // 0);
+                $row{max_committed} = $mem_max{$v} // 0;
+                $row{max_ceiling} = defined $ratio && $lim ? int($lim->{mem_mib} * $ratio) : undef;
                 $row{carries} = [ sort keys %{ $carries{$v} // {} } ];
                 $row{lacks} = [ HPS::Labels::missing($needs, [ HPS::Labels::of($wl->{registry}, $v) ]) ] if @$needs;
             }

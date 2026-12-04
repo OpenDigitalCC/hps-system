@@ -417,6 +417,15 @@ sub _room_and_labels ($wl, $name, $ctx, $host, $mac) {
     }
     _refuse("host '$host' has no room: memory $have MiB committed and $new->{mem_mib} MiB requested exceed the $lim->{mem_mib} MiB it gives guests")
         if $have + $new->{mem_mib} > $lim->{mem_mib};
+    my $have_max = 0;
+    for my $d (@{ HPS::Capacity::definitions($wl) }) {
+        next if $d->{name} eq $name;
+        for my $vm (@{ $d->{vms} }) { $have_max += $vm->{mem_max_mib} // $vm->{mem_mib} if (eval { $wl->_mac($vm->{host}) } // '') eq $mac }
+    }
+    my $new_max = 0;
+    $new_max += $_->{mem_max_mib} // $_->{mem_mib} for @{ $new->{vms} };
+    my $over = HPS::Capacity::max_refusal($wl, $host, $lim->{mem_mib}, $have_max, $new_max);
+    _refuse("host '$host' has no room: " . ($over =~ s/\Acompute host \S+: //r)) if defined $over;
     my @notes;
     push @notes, HPS::Placement::check_apart($wl, $name, $new, $def->{apart_from}) if $def->{apart_from};
     HPS::Placement::check_needs($wl, $name, $new, $def->{needs}) if $def->{needs};
@@ -439,8 +448,10 @@ sub _place ($wl, $name, $ctx, $from_mac, $alloc, $hosts) {
         unless @cand;
     my $mem = 0;
     $mem += HPS::Capacity::vm_memory_mib($_) for @{ $ctx->{def}{vms} };    # the memory of a machine counts its memory disks
+    my $mem_max = 0;
+    $mem_max += HPS::Capacity::vm_memory_max_mib($_) for @{ $ctx->{def}{vms} };
     my $def = $ctx->{def};
-    my $chosen = HPS::Placement::assign($wl, tenant => $def->{tenant}, name => $name, hosts => \@cand, vms => [ { name => $name, mem_mib => $mem } ],
+    my $chosen = HPS::Placement::assign($wl, tenant => $def->{tenant}, name => $name, hosts => \@cand, vms => [ { name => $name, mem_mib => $mem, mem_max_mib => $mem_max } ],
         apart_from => $def->{apart_from}, needs => $def->{needs}, verb => 'move', operator => 1, quiet => $ctx->{quiet});
     my $h = $chosen->{$name};
     return ($h, $wl->_mac($h));

@@ -64,6 +64,36 @@ sub vm_memory_mib ($vm) {
     return $vm->{memory_mib} + memdisk_total($vm);
 }
 
+# vm_memory_max_mib(\%vm): the most memory a machine can be given while it runs (memory_max_mib, else memory_mib) plus its memory disks.
+# NEVER counted in an allocation or in a host's room (owner, 4 December 2026: those count the figure the machine has now); it is what
+# the ceiling of host_memory_max_ratio holds the sum of on a host under.
+sub vm_memory_max_mib ($vm) {
+    my $max = defined $vm->{memory_max_mib} && !ref $vm->{memory_max_mib} && $vm->{memory_max_mib} =~ /\A[1-9][0-9]*\z/ && $vm->{memory_max_mib} > $vm->{memory_mib}
+        ? $vm->{memory_max_mib} : $vm->{memory_mib};
+    return $max + memdisk_total($vm);
+}
+
+# max_ratio($wl): the ceiling of the cluster key host_memory_max_ratio: the sum of the memory maximums on a compute host may be this many
+# times the guest memory the host gives (default 2.0, a default the owner may change; 0: no ceiling, returned as undef).
+sub max_ratio ($wl) {
+    my $reg = $wl->{registry};
+    my $v = $reg->cluster_exists($wl->_cluster, 'host_memory_max_ratio') ? $reg->cluster_get($wl->_cluster, 'host_memory_max_ratio') : undef;
+    $v = '2.0' unless defined $v && !ref $v && length $v;
+    return unless $v =~ /\A[0-9]+(?:\.[0-9]+)?\z/ && $v > 0;
+    return $v + 0;
+}
+
+# max_refusal($wl, $host_text, $limit_mib, $have_max_mib, $ask_max_mib): the refusal text (or undef) when the maximums on a host, those it
+# holds and those asked, exceed the ratio of the guest memory it gives. A request that adds nothing is never refused by it.
+sub max_refusal ($wl, $host, $limit, $have, $ask) {
+    return if $ask <= 0;
+    my $ratio = max_ratio($wl);
+    return unless defined $ratio;
+    my $ceiling = int($limit * $ratio);
+    return if $have + $ask <= $ceiling;
+    return "compute host $host: memory maximums $have MiB committed and $ask MiB requested exceed $ratio times the $limit MiB it gives guests ($ceiling MiB; cluster key host_memory_max_ratio)";
+}
+
 # memdisk_total(\%vm): the MiB of all the memory disks of a machine (0 for none).
 sub memdisk_total ($vm) {
     my $m = 0;
@@ -169,7 +199,7 @@ sub summarise ($name, $raw, $grown = {}) {
             $net{$n} = 1;
         }
         my $vm_mem = vm_memory_mib($vm);
-        push @{ $s{vms} }, { name => $vn, host => $host, mem_mib => $vm_mem, memdisk_mib => $memdisk, vcpus => $vm->{vcpus} + 0,
+        push @{ $s{vms} }, { name => $vn, host => $host, mem_mib => $vm_mem, mem_max_mib => vm_memory_max_mib($vm), memdisk_mib => $memdisk, vcpus => $vm->{vcpus} + 0,
             boot => (defined $vm->{boot} && !ref $vm->{boot} && $vm->{boot} eq 'network' ? 'network' : 'disk'), host_disks => \@host_disks };
         push @{ $s{vm_names} }, $vn;
         $s{mem_mib} += $vm_mem;
@@ -439,11 +469,12 @@ sub check_room ($wl, $name, $new, %o) {
     };
     my $defs = eval { definitions($wl) };
     return $skip->('a stored definition cannot be counted') unless $defs;
-    my (%want, %committed);
+    my (%want, %committed, %want_max, %committed_max, %was_max);
     for my $vm (@{ $new->{vms} }) {
         my $mac = eval { $wl->_mac($vm->{host}) };
         return $skip->('a compute host is not known') unless defined $mac;
         $want{$mac} += $vm->{mem_mib};
+        $want_max{$mac} += $vm->{mem_max_mib} // $vm->{mem_mib};
     }
     # A stored definition of this name is a replaced one: what it commits on a host is counted in what the host holds, and what is asked of
     # the host is the new definition's memory there LESS the old one's (the machine is not counted twice).
@@ -453,7 +484,9 @@ sub check_room ($wl, $name, $new, %o) {
             my $mac = eval { $wl->_mac($vm->{host}) } // next;
             next unless exists $want{$mac};
             $committed{$mac} += $vm->{mem_mib};
+            $committed_max{$mac} += $vm->{mem_max_mib} // $vm->{mem_mib};
             $was{$mac} += $vm->{mem_mib} if $d->{name} eq $name;
+            $was_max{$mac} += $vm->{mem_max_mib} // $vm->{mem_mib} if $d->{name} eq $name;
         }
     }
     for my $mac (sort keys %want) {
@@ -461,9 +494,10 @@ sub check_room ($wl, $name, $new, %o) {
         return $skip->($why) unless $lim;
         my $have = $committed{$mac} // 0;
         my $ask = $want{$mac} - ($was{$mac} // 0);
-        next if $ask <= 0 || $have + $ask <= $lim->{mem_mib};
         my $host = $wl->{registry}->host_exists($mac, 'HOSTNAME') ? $wl->{registry}->host_get($mac, 'HOSTNAME') : $mac;
-        my $detail = "compute host $host: memory $have MiB committed and $ask MiB requested exceed the $lim->{mem_mib} MiB it gives guests";
+        my $detail = $ask <= 0 || $have + $ask <= $lim->{mem_mib} ? undef : "compute host $host: memory $have MiB committed and $ask MiB requested exceed the $lim->{mem_mib} MiB it gives guests";
+        $detail //= max_refusal($wl, $host, $lim->{mem_mib}, $committed_max{$mac} // 0, ($want_max{$mac} // 0) - ($was_max{$mac} // 0));
+        next unless defined $detail;
         if ($o{strict}) {
             $wl->_event('notice', $name, 'refused', "define $name: $detail");    # the operator's detail; the tenant is told no more than this
             _fail('refused', 'the cluster has no room for this workload; the HPS operator has the detail');

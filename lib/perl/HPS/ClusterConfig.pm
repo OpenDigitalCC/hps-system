@@ -261,6 +261,11 @@ my @CATALOGUE = (
     _q(key => 'host_reserve_mem_mib', group => 'resources', menu => 0,
         prompt => 'MiB of RAM every node keeps from its guests for itself (256-16777216; empty: 10% of RAM, at least 2048)',
         rule => 'int:256..16777216', default => ''),
+    # The ceiling on memory maximums (IPS-50; docs/WORKLOADS.md "Live memory and CPUs"): what a compute host counts is the memory each machine has
+    # NOW, so the sum of the maximums may exceed the host's guest memory; this bounds that overcommit. 0: no ceiling.
+    _q(key => 'host_memory_max_ratio', group => 'resources', menu => 0,
+        prompt => 'How many times a compute host\'s guest memory the sum of its machines\' memory maximums (memory_max_mib) may be (0 = no ceiling; default 2.0, a default the owner may change)',
+        rule => 'regex:(?:0|[1-9][0-9]{0,2}(?:\.[0-9]{1,2})?)', default => '2.0'),
     _q(key => 'zfs_arc_max_pct', group => 'resources', menu => 0,
         prompt => 'ZFS ARC cap on storage nodes, percent of RAM, at least 1024 MiB (1-90)',
         rule => 'int:1..90', default => '25'),
