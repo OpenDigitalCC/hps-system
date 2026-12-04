@@ -317,6 +317,7 @@ sub _add_disks ($wl, $name, $def, $text, $path, $rec, $pre) {
                 my $serial = _serial($n, $a->{position});
                 _fail('failed', $again->("vm-disk-add $n exited 0 but did not say the guest lists the disk (last line: " . ($last // 'none') . ')'))
                     unless defined $last && $last =~ /\AVM-DISK \Q$n\E \S+ (?:added|already-added) \Q$serial\E\s*\z/;
+                push @{ $wl->{node_lines} }, "node $p->{label}: $last";    # the node's own line is in the operator's output
             }
         }
         elsif ($p->{st}) {
@@ -574,6 +575,7 @@ sub _ensure ($wl, $name, $new, $nc, $label_of) {
 
 # replace($wl, $name, $def, $text, $rec, $out, dry_run => 0|1): the edit. Fills $out->{edit}; dies (refused) naming every refused field.
 sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
+    delete $wl->{node_lines};
     my $path = $wl->definition_path($name);
     my $old = $wl->load($name);
     my @bad = ((($rec->{state} // '') eq 'creating' ? ('the create is not finished (finish it with create --resume, or destroy)') : ()),
@@ -706,6 +708,8 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
                         _fail('refused', "VM $n: $t->[0] could not be applied to the running guest on $label ($l); nothing was changed. Stop the machine and run define --replace again: a stopped machine is changed directly");
                     }
                     $stage->("$t->[0] on $label", sub { _fail($rc == 3 || $rc == 5 ? 'refused' : 'failed', "vm-nic-set $n $t->[0] exited $rc: $l") }) if $rc != 0;
+                    my ($nodeline) = reverse grep { length } split /\n/, ($r->{stdout} // '');
+                    push @{ $wl->{node_lines} }, "node $label: $nodeline" if defined $nodeline && $nodeline =~ /\AVM-NIC /;
                     # A move is done when the node says the card is on the bridge asked for (it reads the card back from the guest): its marked
                     # last line names the bridge. An exit 0 without that line (an older script, which answered whatever the guest did) is not done.
                     if ($t->[0] eq 'move') {
@@ -775,7 +779,7 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         }
     });
     $out->{written} = 1;
-    $out->{notes} = [ @{ $out->{notes} // [] }, @notes ];
+    $out->{notes} = [ @{ $out->{notes} // [] }, @notes, @{ delete $wl->{node_lines} // [] } ];
     $wl->_event('notice', $name, 'done', "define --replace $name ok: " . join(', ', map { "$_->{field} ($_->{class})" } @$changes) . " by $wl->{by}");
     return $res;
 }

@@ -2419,7 +2419,13 @@ sub _record_macs ($self, $name, $vm, $r) {
 }
 
 sub _need_record ($self, $name, $op) {
-    my $rec = $self->record($name) // _fail('notfound', "workload '$name' has not been created (no registry record)");
+    my $rec = $self->record($name) // do {
+        # destroy of a name that has a stored definition and no machine (after drop-disk, say): the definition is what remains, and
+        # forget removes it
+        my $p = eval { $self->definition_path($name) };
+        my $hint = $op eq 'destroy' && defined $p && (-e $p || -l $p) ? "; its stored definition remains: remove it with hps-workload forget $name" : '';
+        _fail('notfound', "workload '$name' has not been created (no registry record)$hint");
+    };
     _fail('refused', "workload '$name' is not fully created (state $rec->{state}); finish it with create --resume, or remove it with destroy" . _create_failed_text($rec))
         if $rec->{state} eq 'creating' && $op ne 'status' && $op ne 'destroy' && $op ne 'console';
     _fail('refused', "workload '$name' is partly destroyed (iSCSI legs pending: "
