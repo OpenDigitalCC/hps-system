@@ -34,6 +34,7 @@
 # Overrides (tests): HPS_VIRSH.
 
 set -euo pipefail
+: "${HPS_VM_STEP:=1}"  # seconds between read-backs; a test sets it to a fraction
 
 : "${HPS_VIRSH:=virsh}"
 FLOOR_MIB=256
@@ -55,12 +56,12 @@ USAGE
 }
 
 # info_kib <field>: a figure of `virsh dominfo` in KiB ("Max memory", "Used memory")
-info_kib() { vq dominfo "$VM" | awk -F: -v f="$1" '$1 == f { gsub(/[^0-9]/, "", $2); print $2; exit }'; }
+info_kib() { vq dominfo "$VM" | awk -F: -v f="$1" '$1 == f { gsub(/[^0-9]/, "", $2); if (!d) print $2; d = 1 }'; }
 
 # balloon_mib: the balloon's own figure (virsh dommemstat, "actual", KiB), in MiB rounded down; empty when the node gives none
-balloon_mib() { vq dommemstat "$VM" 2> /dev/null | awk '$1 == "actual" { print int($2 / 1024); exit }' || true; }
+balloon_mib() { vq dommemstat "$VM" 2> /dev/null | awk '$1 == "actual" { if (!d) print int($2 / 1024); d = 1 }' || true; }
 
-state_of() { vq domstate "$VM" 2> /dev/null | head -n 1 | sed 's/[[:space:]]*$//' || true; }
+state_of() { vq domstate "$VM" 2> /dev/null | sed -n 1p | sed 's/[[:space:]]*$//' || true; }
 
 count() { vq vcpucount "$VM" "$@" 2> /dev/null | awk 'NR == 1 { print $1 }' || true; }
 
@@ -136,7 +137,7 @@ set_memory() {
       ((actual <= VALUE)) && break
     fi
     ((waited >= WAIT)) && break
-    sleep 1
+    sleep "$HPS_VM_STEP"
     waited=$((waited + 1))
   done
   if ((VALUE > before)); then
@@ -171,7 +172,7 @@ set_vcpus() {
     actual=$(count --current --live)
     [[ "$actual" == "$VALUE" ]] && break
     ((waited >= 10)) && break
-    sleep 1
+    sleep "$HPS_VM_STEP"
     waited=$((waited + 1))
   done
   [[ "$actual" == "$VALUE" ]] || failed vcpus "the hypervisor reports $actual CPUs after $waited s, asked $VALUE"

@@ -10,6 +10,7 @@ load p2_30_helpers
 setup() {
   TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p3-526.XXXXXX")"
   export TEST_DIR
+  export HPS_VM_STEP=0.01
   p2_setup_dirs
   SCRIPT="$S/vm-resources-set"
   echo running > "$STATE/domstate.g1"

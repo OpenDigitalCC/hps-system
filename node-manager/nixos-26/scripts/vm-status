@@ -137,11 +137,11 @@ report_resources() {
   [[ -n "$maxk" && -n "$usedk" ]] || return 0
   if [[ "$state" == running ]]; then
     where=--live
-    bal=$(run_q virsh -c qemu:///system dommemstat "$vm" 2> /dev/null | awk '$1 == "actual" { print int($2 / 1024); exit }') || bal=""
+    bal=$(run_q virsh -c qemu:///system dommemstat "$vm" 2> /dev/null | awk '$1 == "actual" { if (!d) print int($2 / 1024); d = 1 }') || bal=""
     : "${bal:=-}"
   fi
-  vmax=$(run_q virsh -c qemu:///system vcpucount "$vm" --maximum "$where" 2> /dev/null | head -n 1) || vmax=""
-  vnow=$(run_q virsh -c qemu:///system vcpucount "$vm" --current "$where" 2> /dev/null | head -n 1) || vnow=""
+  vmax=$(run_q virsh -c qemu:///system vcpucount "$vm" --maximum "$where" 2> /dev/null | awk 'NR == 1') || vmax=""
+  vnow=$(run_q virsh -c qemu:///system vcpucount "$vm" --current "$where" 2> /dev/null | awk 'NR == 1') || vnow=""
   printf 'RES %s memory-max=%s memory-now=%s balloon=%s vcpus-max=%s vcpus-now=%s\n' "$vm" "$((maxk / 1024))" "$((usedk / 1024))" "$bal" "${vmax:--}" "${vnow:--}"
 }
 

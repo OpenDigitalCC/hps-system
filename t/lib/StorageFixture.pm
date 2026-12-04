@@ -90,7 +90,7 @@ if [[ "${FAKE_RUN_RC:-0}" -ne 0 ]]; then
   exit "$FAKE_RUN_RC"
 fi
 case "$2" in
-  vm-status) out="${FAKE_RES_LINE:+$FAKE_RES_LINE$'\n'}VM ${3} running" ;;
+  vm-status) out="VM ${3} running" ;;
   vm-disk-add)
     if [[ "${3}" == --probe ]]; then out="VM-DISK-PROBE ${4} running free-slots=5 disks=1 bus=virtio"
     else
@@ -135,6 +135,8 @@ IOMETHOD random-fsync' ;;
   *) out="node says hi" ;;
 esac
 if [[ "$2" == vm-status && -n "${FAKE_VM_STATE:-}" ]]; then out="VM ${3} ${FAKE_VM_STATE}"; fi
+if [[ "$2" == vm-status && -n "${FAKE_RES_LINE:-}" ]]; then out="$FAKE_RES_LINE
+$out"; fi
 exit_var="FAKE_NODE_EXIT_${2//-/_}"
 jq -n --argjson e "${!exit_var-${FAKE_NODE_EXIT:-0}}" --arg o "$out
 " --arg s "${FAKE_NODE_STDERR-node complains}
