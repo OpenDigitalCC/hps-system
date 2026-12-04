@@ -15,7 +15,7 @@ package EditSim {
         my ($s, %c) = @_;
         my ($mac, $script, @a) = ($c{mac}, $c{script}, @{ $c{args} });
         my $ok = sub { return { rc => 0, stdout => $_[0] // "ok $script\n", stderr => '' } };
-        if ($script =~ /\A(?:vm-define|vm-status|vm-nic-set|vm-undefine|net-bridge-ensure|vm-start|vm-stop)\z/) {
+        if ($script =~ /\A(?:vm-define|vm-status|vm-nic-set|vm-disk-add|vm-undefine|net-bridge-ensure|vm-start|vm-stop)\z/) {
             push @{ $s->{calls} }, {%c};
             $s->{hook}->($s, %c) if $s->{hook};
             if (!($script eq 'vm-nic-set' && ($a[0] // '') eq '--probe') && defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
@@ -29,6 +29,7 @@ package EditSim {
                 }
                 $s->{domain}{$key} = 'shut off';
                 $s->{cards}{$key} = \@cards;
+                $s->{disks}{$key} = [ map { $a[ $_ + 1 ] } grep { $a[$_] eq '--disk' } 0 .. $#a - 1 ];
                 return $ok->("VM $a[0] defined\n");
             }
             if ($script eq 'vm-undefine') { delete $s->{domain}{$key}; delete $s->{cards}{$key}; return $ok->() }
@@ -39,6 +40,24 @@ package EditSim {
                 return { rc => 4, stdout => '', stderr => "[vm-status] $a[0] is not defined\n" } unless defined $st;
                 my $i = 0;
                 return $ok->((join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
+            }
+            if ($script eq 'vm-disk-add' && $s->{no_disk_script}) {
+                return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" };
+            }
+            if ($script eq 'vm-disk-add' && $a[0] eq '--probe') {
+                my $k = "$mac $a[1]";
+                return { rc => 4, stdout => '', stderr => "not defined\n" } unless defined $s->{domain}{$k};
+                return $ok->("VM-DISK-PROBE $a[1] $s->{domain}{$k} free-slots=" . ($s->{disk_slots} // 'unknown') . ' disks=' . scalar(@{ $s->{disks}{$k} // [] }) . " bus=virtio\n");
+            }
+            if ($script eq 'vm-disk-add') {
+                my ($vm, $dev, undef, $pos) = @a;
+                $key = "$mac $vm";
+                return { rc => 4, stdout => '', stderr => "not defined\n" } unless defined $s->{domain}{$key};
+                return { rc => 5, stdout => '', stderr => "not applied, nothing changed: no free PCIe slot\n" } if $s->{no_disk_slot} && $s->{domain}{$key} eq 'running';
+                return { rc => 1, stdout => '', stderr => "VM-DISK-FAILED $vm vdb the guest lists no disk with the serial $vm-d$pos\n" } if $s->{disk_stuck};
+                return $ok->("ok vm-disk-add\n") if $s->{disk_silent};
+                push @{ $s->{disks}{$key} }, $dev unless grep { $_ eq $dev } @{ $s->{disks}{$key} // [] };
+                return $ok->("VM-DISK $vm vdb added $vm-d$pos\n");
             }
             if ($script eq 'vm-nic-set' && $s->{no_nic_script}) {
                 return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" };

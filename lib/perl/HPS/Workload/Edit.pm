@@ -84,7 +84,7 @@ sub classify ($wl, $name, $old, $new, $rec) {
             next if _same($o->{$k}, $v->{$k});
             push @c, _ch("$p $k", $VM_CLASS{$k}, $o->{$k}, $v->{$k}, (defined $VM_WHY{$k} ? (why => $VM_WHY{$k}) : ()));
         }
-        push @c, _disks($p, $name, $o, $v);
+        push @c, _disks($wl, $p, $name, $o, $v, $rec->{vms}{$n}, $rec->{disks_pending});
         unless (ref $rec->{vms}{$n} eq 'HASH') { push @c, _refuse_ch("$p nets", undef, undef, 'the record of the workload has no entry for this machine', 'hps-workload status ' . $name); next }
         my ($nc, @nr) = _nets($wl, $name, $p, $o, $v, $rec->{vms}{$n}, $new->{tenant});
         push @c, @nr;
@@ -93,16 +93,67 @@ sub classify ($wl, $name, $old, $new, $rec) {
     return (\@c, \%netch);
 }
 
-sub _disks ($p, $name, $o, $v) {
+# The place of a disk in the guest decides its device and its serial (vm-define: vda, vdb ... and <vm>-d<N>); a disk added to a machine that exists is put
+# after the disks it has, never between them. At most vm-define's own limit (MAX_DISKS) a guest.
+my $MAX_DISKS = 8;
+
+# _disks($wl, $p, $name, $o, $v, $rv, $pend): the changes of the disks of one VM. $rv is the VM's entry of the record, $pend the record's disks_pending mark.
+# A disk the new definition has and the stored one lacks is ADDED: LIVE on a running guest (volumes made, the disk handed to the guest), NEXT START on
+# a stopped one (volumes made, the guest defined again with it at its next start); one that was added by an edit that stopped part way (the mark names it,
+# the stored definition has it already) is finished the same way, and one the new definition no longer has is backed out: only the volumes the
+# edit made, nothing else. Any other disk change is as it was: a removal, a size reduction, legs, keep, host_disk and memory are REFUSED.
+sub _disks ($wl, $p, $name, $o, $v, $rv, $pend) {
     $o = { %$o };
     my (@c, %od, %nd);
     %od = map { $_->{name} => $_ } @{ $o->{disks} };
     %nd = map { $_->{name} => $_ } @{ $v->{disks} };
+    my %pend = ref $pend eq 'HASH' && ref $pend->{vms}{ $v->{name} } eq 'ARRAY' ? map { $_->{disk} => $_ } @{ $pend->{vms}{ $v->{name} } } : ();
+    my $state = ref $rv eq 'HASH' ? ($rv->{state} // '') : '';
+    my $live = $state eq 'running';
+    my $mode = $live ? 'LIVE' : 'NEXT START';
     for my $d (sort keys %od) {
-        push @c, _refuse_ch("$p disk $d", 'present', 'removed', 'a disk is never removed by an edit: its data would be lost', "hps-workload destroy (a kept disk stays; drop-disk removes it)") unless $nd{$d};
+        next if $nd{$d};
+        if ($pend{$d}) {
+            push @c, _ch("$p disk $d", $mode, 'present', 'removed', why => 'backing out an earlier edit that stopped part way: the volumes it made are removed (a kept disk it attached is left as it was), no disk the machine had before is touched', back_out => { vm => $v->{name}, disk => $d });
+            next;
+        }
+        push @c, _refuse_ch("$p disk $d", 'present', 'removed', 'a disk is never removed by an edit: its data would be lost', "hps-workload destroy (a kept disk stays; drop-disk removes it)");
     }
-    for my $d (sort keys %nd) {
-        push @c, _refuse_ch("$p disk $d", 'absent', 'added', 'a disk added to a machine that exists is not built yet: its volumes would be made on the storage hosts', 'a later slice; today destroy and create, or give the machine the disk when it is first defined') unless $od{$d};
+    my @new = grep { !$od{$_->{name}} || $pend{$_->{name}} } @{ $v->{disks} };
+    if (@new) {
+        my @pos = map { $_->{name} } @{ $v->{disks} };
+        my %pos = map { $pos[$_] => $_ + 1 } 0 .. $#pos;
+        my @was = map { $_->{name} } grep { !$pend{ $_->{name} } } @{ $o->{disks} };
+        my $appended = !grep { ($pos[$_] // '') ne $was[$_] } 0 .. $#was;
+        my %kept = map { ("$_->{vm}/$_->{disk}" => $_) } $wl->kept_disks($name);
+        for my $nd (@new) {
+            my $d = $nd->{name};
+            my $q = "$p disk $d";
+            if (defined $nd->{memory} || defined $nd->{host_disk}) {
+                push @c, _refuse_ch($q, 'absent', 'added', 'a disk held in memory, or a whole disk of the host, is not added to a machine that exists: it is defined with the machine', 'destroy and create, or define the machine with it first');
+                next;
+            }
+            if (!$appended) {
+                push @c, _refuse_ch($q, 'absent', 'added', 'it would take the place of a disk the machine has: the place of a disk in the guest is its device and its serial, which an edit never changes', 'list the new disk after the disks the machine has');
+                next;
+            }
+            if (@{ $v->{disks} } > $MAX_DISKS) {
+                push @c, _refuse_ch($q, 'absent', 'added', "a guest has at most $MAX_DISKS disks", 'a disk the machine does not need is not added');
+                next;
+            }
+            unless ($state =~ /\A(?:running|defined|stopped)\z/ || $pend{$d}) {
+                push @c, _refuse_ch($q, 'absent', 'added', 'the machine is ' . (length $state ? $state : 'in no state the record knows') . ': a disk is added to a running machine or a stopped one', 'hps-workload resume, or stop it, then define --replace');
+                next;
+            }
+            my $n = $pos{$d};
+            my $att = $kept{"$v->{name}/$d"} && $nd->{keep};
+            push @c, _ch($q, $mode, $pend{$d} ? 'part added' : 'absent', 'added',
+                why => ($live ? 'the volumes are made on the storage hosts, then the disk is handed to the running guest' : 'the volumes are made on the storage hosts and the guest is defined again with the disk at its next start')
+                    . " (disk $n of the guest, serial $v->{name}-d$n); no existing disk is touched"
+                    . ($att ? '; the volumes kept for this disk are attached, nothing is made or written to them' : '')
+                    . ($pend{$d} ? '; finishing an earlier edit that stopped part way' : ''),
+                add_disk => { vm => $v->{name}, disk => $d, position => $n, attach => $att ? 1 : 0, mode => $live ? 'live' : 'stopped' });
+        }
     }
     for my $d (sort grep { $nd{$_} } keys %od) {
         my ($a, $b) = ($od{$d}, $nd{$d});
@@ -118,6 +169,220 @@ sub _disks ($p, $name, $o, $v) {
         }
     }
     return @c;
+}
+
+# --- disks added to a machine that exists -----------------------------------------------------------------------------------------------------------
+# The order of an edit that adds disks: the nodes are asked (read-only: vm-status, and for a running guest vm-disk-add --probe: the node has the script and
+# the guest has a free slot), the networks are changed (above), then the record is marked disks_pending with the new disks (their device, mirror, legs and
+# volumes) and holds their entries and the vm-define arguments with them, the stored definition is written (so the volumes are counted from the moment
+# they exist), the volumes are made as create makes them (HPS::Workload::_steps_add_disk: zvol-create, export, mirror-create, or mirror-assemble for kept
+# volumes that are attached), and the disk goes to the guest: a running one gets it with vm-disk-add (virsh attach-device --live --config, read back), a shut-off
+# one is undefined, so that start defines it again from the record with the disk. The mark is removed with the last write of the edit.
+# A failure leaves the mark. The same define --replace run again finishes it (every step is idempotent: a zvol of that size, an export that is there, a mirror
+# that exists, a disk the guest lists already). define --replace with the definition WITHOUT the disk backs it out: the mirror is stopped and the volumes this
+# edit made are removed (volumes it attached are left as they were); a disk that a running guest already has is not backed out.
+
+sub _serial ($vm, $n) { my $s = "$vm-d$n"; return length $s > 20 ? substr($s, -20) : $s }
+
+# _disk_probe($wl, $name, $vm, $mac, $label, $adds, $oldcount): the node has vm-disk-add and the running guest has a slot for each disk not in it yet.
+sub _disk_probe ($wl, $name, $vm, $mac, $label, $adds, $oldcount) {
+    my $r = $wl->{runner}->call(mac => $mac, script => 'vm-disk-add', args => [ '--probe', $vm ], input => undef);
+    _fail('refused', "the node $label has no node script vm-disk-add (an older node image: bring it up to date with hps-node bundle-refresh $label, then run this again; "
+        . "or stop $vm, run define --replace, and start it, which needs no script); nothing was changed")
+        if HPS::NodeAnswer::script_absent($r);
+    _fail('failed', "vm-disk-add --probe $vm on $label exited " . ($r->{rc} // '?') . '; nothing was changed') if ($r->{rc} // 1) != 0;
+    my ($free, $has, $bus) = ($r->{stdout} // '') =~ /^VM-DISK-PROBE \S+ .*? free-slots=(\d+|unknown) disks=(\d+) bus=(\S+)\s*$/m;
+    _fail('failed', "vm-disk-add --probe $vm on $label gave no answer; nothing was changed") unless defined $free;
+    my $have_new = $has > $oldcount ? $has - $oldcount : 0;    # a disk of an edit that stopped part way is in the guest already
+    my $need = $adds - $have_new;
+    _fail('refused', "VM $vm has $free free PCIe slot(s) for the $need disk(s) to add on $label; a running guest cannot take them. Stop it, define --replace, start it: "
+        . 'a stopped machine is changed directly (the new disk is there at its next start); nothing was changed')
+        if $bus eq 'virtio' && $free ne 'unknown' && $free < $need;
+    return $has;
+}
+
+# _vm_state_check: the guest is as the record says (running, or shut off or not defined), or a refusal with nothing changed.
+sub _state_check ($wl, $name, $n, $live, $st) {
+    my $is = !$st ? 'absent' : $st->{state};
+    _fail('refused', "VM $n is " . ($live ? "recorded running but its host says '$is'" : "recorded stopped but its host says '$is'") . '; nothing was changed. Run hps-workload status ' . $name . ' and define --replace again')
+        if $live ? $is ne 'running' : !($is eq 'absent' || $is eq 'shut off');
+    return;
+}
+
+# _disk_plan($wl, $name, $def, $vm, \@adds, $rec): the plan lines of the new disks of a VM (nothing is sent).
+sub _disk_plan ($wl, $name, $def, $vm, $adds, $rec) {
+    my @ad = sort { $a->{position} <=> $b->{position} } @$adds;
+    my $mac = $wl->_mac($vm->{compute});
+    my $host = _label($wl, $mac);
+    my $live = $ad[0]{mode} eq 'live';
+    my @p = ({ host => $host, script => 'vm-status', args => [ $vm->{name} ], what => 'asked first, read-only: the guest is as the record says' });
+    push @p, { host => $host, script => 'vm-disk-add', args => [ '--probe', $vm->{name} ], what => 'read-only: the node has the script, and the guest has a free slot for each disk' } if $live;
+    my $pl = $wl->plan('add-disk', $name, def => $def, vm => $vm->{name}, disks => [ map { $_->{disk} } @ad ]);
+    push @p, map { +{ host => _label($wl, $_->{host}), script => $_->{script}, args => $_->{args}, what => 'the new disk: ' . ($_->{only} // 'its volume, export or mirror, made as create makes them') } } @$pl;
+    my $in = $wl->_vm_info($def, $vm);
+    for my $a (@ad) {
+        my ($id) = grep { $_->{name} eq $a->{disk} } @{ $in->{disks} };
+        if ($live) { push @p, { host => $host, script => 'vm-disk-add', args => [ $vm->{name}, $id->{device}, '--position', $a->{position} ], what => "hands the disk to the running guest as disk $a->{position} (serial " . _serial($vm->{name}, $a->{position}) . '), live and in its definition, then reads the guest back: the disk must be there' } }
+    }
+    push @p, { host => $host, script => 'vm-undefine', args => [ $vm->{name} ], what => 'the shut-off guest, so that start defines it again from the record, with the new disk (only if defined)' } unless $live;
+    return @p;
+}
+
+# _disks_preflight($wl, $name, $def, $rec, $adds, $label_of): {vm => {st, mac, label, live, has}}: the nodes are asked, nothing is changed.
+sub _disks_preflight ($wl, $name, $def, $rec, $adds, $label_of) {
+    my %vmd = map { $_->{name} => $_ } @{ $def->{vms} };
+    my %pre;
+    for my $n (sort keys %$adds) {
+        my @ad = sort { $a->{position} <=> $b->{position} } @{ $adds->{$n} };
+        my $mac = $wl->_mac($vmd{$n}{compute});
+        my $label = $label_of->($mac);
+        my $live = $ad[0]{mode} eq 'live';
+        my $st = _ask_status($wl, $n, $mac, $label);
+        _state_check($wl, $name, $n, $live, $st);
+        my $has = $live ? _disk_probe($wl, $name, $n, $mac, $label, scalar(@ad), $ad[0]{position} - 1) : undef;
+        $pre{$n} = { st => $st, mac => $mac, label => $label, live => $live, has => $has, adds => \@ad };
+    }
+    return \%pre;
+}
+
+# _disk_legs($vm_def, $disk_def, $info): the volumes of a new disk as the mark names them: [{host, dataset, iqn?}].
+sub _disk_legs ($wl, $def, $vm, $d, $id) {
+    my @l;
+    for my $li (0 .. $#{ $d->{legs} }) {
+        my $l = $d->{legs}[$li];
+        if (exists $l->{pool}) { push @l, { host => $l->{host}, dataset => $id->{dataset} }; next }
+        next unless defined $l->{iqn};
+        my $ds = $l->{managed} ? $wl->_managed_dataset($def, $vm, $d, $l) : undef;
+        push @l, { host => $l->{host}, iqn => $l->{iqn}, (defined $ds ? (dataset => $ds) : ()), managed => ($l->{managed} ? JSON::PP::true : JSON::PP::false) };
+    }
+    return \@l;
+}
+
+# _add_disks($wl, $name, $def, $text, $path, $rec, $pre): the mutation, as the comment above says. $pre is _disks_preflight's answer.
+sub _add_disks ($wl, $name, $def, $text, $path, $rec, $pre) {
+    my %vmd = map { $_->{name} => $_ } @{ $def->{vms} };
+    my $again = sub ($why) { "define --replace $name: $why. The record is marked disks_pending; run the same define --replace again to finish it, or define --replace without the disk to back it out" };
+    # 1. the mark, the record's entries and the vm-define arguments with the disks
+    my %entries;
+    for my $n (sort keys %$pre) {
+        my $vm = $vmd{$n};
+        my $in = $wl->_vm_info($def, $vm);
+        my %only = map { $_->{disk} => 1 } @{ $pre->{$n}{adds} };
+        my $recd = $wl->_record_disks($def, $vm, $in, \%only);
+        my $args = $wl->_define_args($wl->layout, $vm, $in);
+        $entries{$n} = { recd => $recd, args => $args,
+            mark => [ map { my $a = $_; my ($d) = grep { $_->{name} eq $a->{disk} } @{ $vm->{disks} }; my ($id) = grep { $_->{name} eq $a->{disk} } @{ $in->{disks} };
+                +{ disk => $a->{disk}, position => $a->{position}, serial => _serial($n, $a->{position}), device => $id->{device}, (defined $id->{mirror} ? (mirror => $id->{mirror}) : ()),
+                   attach => ($a->{attach} ? JSON::PP::true : JSON::PP::false), legs => _disk_legs($wl, $def, $vm, $d, $id) } } @{ $pre->{$n}{adds} } ],
+            has => scalar(grep { $_->{name} } @{ $in->{disks} }) };
+    }
+    $wl->_rec_update($name, sub ($r) {
+        $r->{disks_pending} //= { at => $wl->_stamp, by => $wl->{by}, vms => {} };
+        for my $n (keys %entries) {
+            my $e = $entries{$n};
+            $r->{disks_pending}{vms}{$n} = $e->{mark};
+            my $rv = $r->{vms}{$n};
+            $rv->{disks}{$_} = $e->{recd}{$_} for keys %{ $e->{recd} };
+            if (ref $rv->{define} eq 'ARRAY') {
+                my ($have) = HPS::Workload::_disk_groups(@{ $rv->{define} });
+                my ($want) = HPS::Workload::_disk_groups(@{ $e->{args} });
+                $rv->{define} = HPS::Workload::_args_with_disks($rv->{define}, $e->{args}, scalar @$have) if @$have < @$want;
+            }
+        }
+    });
+    # 2. the stored definition, so that the volumes are counted from the moment they exist
+    $wl->_write_definition($name, $path, $text, 1);
+    # 3. the volumes, 4. the guest
+    for my $n (sort keys %$pre) {
+        my $p = $pre->{$n};
+        my @ad = @{ $p->{adds} };
+        my $res = eval { $wl->run('add-disk', $name, def => $def, vm => $n, disks => [ map { $_->{disk} } @ad ], lock => 1); 1 };
+        if (!$res) {
+            my $e = $@;
+            die $e unless ref $e && $e->can('kind');
+            _fail($e->kind, $again->("the volumes of the new disk(s) of $n: " . _msg($e)));
+        }
+        if ($p->{live}) {
+            for my $a (@ad) {
+                my ($d) = grep { $_->{name} eq $a->{disk} } @{ $vmd{$n}{disks} };
+                my $device = $entries{$n}{mark}[ (grep { $ad[$_]{disk} eq $a->{disk} } 0 .. $#ad)[0] ]{device};
+                my @args = ($n, $device, '--position', $a->{position}, (defined $d->{iops_max} ? ('--iops', $d->{iops_max}) : ()), (defined $d->{mbps_max} ? ('--mbps', $d->{mbps_max}) : ()));
+                my $r = $wl->{runner}->call(mac => $p->{mac}, script => 'vm-disk-add', args => \@args, input => undef);
+                my $rc = $r->{rc} // 1;
+                my $why = HPS::NodeAnswer::reason($r->{stderr});
+                if (HPS::NodeAnswer::script_absent($r)) { _fail('refused', $again->("the node $p->{label} has no node script vm-disk-add (hps-node bundle-refresh $p->{label}; or stop $n and run define --replace again)")) }
+                if ($rc == 5) { _fail('refused', $again->("VM $n: the disk $a->{disk} could not be applied to the running guest on $p->{label} ($why); stop, define --replace, start: a stopped machine takes it directly")) }
+                _fail($rc == 3 ? 'refused' : 'failed', $again->("vm-disk-add $n on $p->{label} exited $rc: $why")) if $rc != 0;
+                my ($last) = reverse grep { length } split /\n/, ($r->{stdout} // '');
+                my $serial = _serial($n, $a->{position});
+                _fail('failed', $again->("vm-disk-add $n exited 0 but did not say the guest lists the disk (last line: " . ($last // 'none') . ')'))
+                    unless defined $last && $last =~ /\AVM-DISK \Q$n\E \S+ (?:added|already-added) \Q$serial\E\s*\z/;
+            }
+        }
+        elsif ($p->{st}) {
+            my $r = $wl->{runner}->call(mac => $p->{mac}, script => 'vm-undefine', args => [$n], input => undef);
+            _fail('failed', $again->("vm-undefine of $n on $p->{label} exited " . ($r->{rc} // '?'))) if ($r->{rc} // 1) != 0;
+        }
+    }
+    return;
+}
+
+# _back_out($wl, $name, $def, $text, $path, $rec, $backs, $label_of): define --replace without the disks an edit that stopped part way was adding.
+sub _back_out ($wl, $name, $def, $rec, $backs, $label_of) {
+    my $pend = $rec->{disks_pending};
+    my %vmd = map { $_->{name} => $_ } @{ $def->{vms} };
+    my @todo;
+    for my $n (sort keys %$backs) {
+        my %want = map { $_ => 1 } @{ $backs->{$n} };
+        my @m = grep { $want{ $_->{disk} } } @{ $pend->{vms}{$n} // [] };
+        my $mac = $wl->_mac($vmd{$n}{compute});
+        my $label = $label_of->($mac);
+        my $live = ($rec->{vms}{$n}{state} // '') eq 'running';
+        my $st = _ask_status($wl, $n, $mac, $label);
+        _state_check($wl, $name, $n, $live, $st);
+        if ($live && @m) {
+            my $has = _disk_probe_has($wl, $n, $mac, $label);
+            _fail('refused', "VM $n runs with the disk $m[0]{disk} already (the guest lists $has disks, it had " . ($m[0]{position} - 1) . "): it cannot be taken out of a running guest. Finish the edit instead (define --replace with the disk), or stop the machine first; nothing was changed")
+                if defined $has && $has >= $m[0]{position};
+        }
+        push @todo, [ $n, $mac, $label, \@m ];
+    }
+    for my $x (@todo) {
+        my ($n, $mac, $label, $m) = @$x;
+        for my $e (@$m) {
+            if (defined $e->{mirror}) {
+                my $r = $wl->{runner}->call(mac => $mac, script => 'mirror-stop', args => [ $e->{mirror} ], input => undef);
+                _fail('failed', "back out: mirror-stop $e->{mirror} on $label exited " . ($r->{rc} // '?') . ': ' . HPS::NodeAnswer::reason($r->{stderr}) . '; the record is still marked disks_pending, run define --replace again')
+                    unless grep { ($r->{rc} // 1) == $_ } (0, 3, 4);
+            }
+            next if $e->{attach};    # volumes that were kept are attached, never removed
+            for my $l (@{ $e->{legs} }) {
+                my $st = eval { $wl->_st($l->{host}) } or next;
+                my $ok = eval {
+                    $st->run('unexport', iqn => $l->{iqn}) if defined $l->{iqn};
+                    $st->run('zvol-destroy', dataset => $l->{dataset}) if defined $l->{dataset};
+                    1;
+                };
+                unless ($ok) {
+                    my $er = $@;
+                    _fail('failed', "back out: the volume of $e->{disk} on $l->{host}: " . _msg($er) . '; the record is still marked disks_pending, run define --replace again');
+                }
+            }
+            my @cur = $wl->kept_disks($name);
+            my @all = grep { !($_->{vm} eq $n && $_->{disk} eq $e->{disk}) } @cur;
+            my $kr = $wl->kept_record($name);
+            $wl->_kept_write($name, ref $kr eq 'HASH' ? $kr->{tenant} : undef, \@all) if @all != @cur;
+        }
+    }
+    return \@todo;
+}
+
+# _disk_probe_has: how many disks a running guest lists (the probe's answer), or undef when the node cannot say.
+sub _disk_probe_has ($wl, $vm, $mac, $label) {
+    my $r = $wl->{runner}->call(mac => $mac, script => 'vm-disk-add', args => [ '--probe', $vm ], input => undef);
+    return if ($r->{rc} // 1) != 0;
+    my ($has) = ($r->{stdout} // '') =~ /^VM-DISK-PROBE \S+ .*? disks=(\d+)/m;
+    return $has;
 }
 
 # _old_cards($wl, $oldvm, $rv): [{net, mac}] as the record has them (the bridges of the recorded vm-define, the recorded MACs).
@@ -344,12 +609,27 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         }
     }
     my @ref = grep { $_->{class} eq 'REFUSED' } @$changes;
-    my $res = { changes => $changes, refused => scalar(@ref), no_disk => 1, plan => _plan($wl, $netch, $def) };
+    my (%adds, %backs);
+    for my $c (@$changes) {
+        push @{ $adds{ $c->{add_disk}{vm} } }, $c->{add_disk} if $c->{add_disk};
+        push @{ $backs{ $c->{back_out}{vm} } }, $c->{back_out}{disk} if $c->{back_out};
+    }
+    my $res = { changes => $changes, refused => scalar(@ref), no_disk => (%adds || %backs ? 0 : 1), new_disk => (%adds || %backs ? 1 : 0), plan => _plan($wl, $netch, $def) };
     $out->{edit} = $res;
     if (@ref) {
         my $m = "workload '$name' is not changed: " . scalar(@ref) . ' of ' . scalar(@$changes) . " change(s) cannot be applied to a machine that exists:\n" . render($res);
         $wl->_event('notice', $name, 'refused', "define --replace $name refused: " . join('; ', map { "$_->{field}: $_->{why}" } @ref)) unless $a{dry_run};
         _fail('refused', $m);
+    }
+    if (%adds && !%backs) {
+        # the steps of the new disks as create makes them, asked of the same code (nothing is sent): a refusal here (a kept disk that does not match) is one before anything changed
+        my @pl;
+        for my $n (sort keys %adds) {
+            my ($vmx) = grep { $_->{name} eq $n } @{ $def->{vms} };
+            push @pl, _disk_plan($wl, $name, $def, $vmx, $adds{$n}, $rec);
+        }
+        push @{ $res->{plan} }, map { +{ n => scalar(@{ $res->{plan} }) + $_ + 1, %{ $pl[$_] } } } 0 .. $#pl;
+        push @{ $out->{notes} }, @{ delete $wl->{notes} // [] };
     }
     return $res if $a{dry_run} || !@$changes;
     my $reg = $wl->{registry};
@@ -378,6 +658,9 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         if (@macs) { $f[$_] //= _new_mac($taken) for 0 .. $#{ $c->{new} } }
         $final{$n} = [ @f ];
     }
+
+    my $dpre = %adds && !%backs ? _disks_preflight($wl, $name, $def, $rec, \%adds, $label_of) : undef;
+    my $backed = %backs ? _back_out($wl, $name, $def, $rec, \%backs, $label_of) : undef;
 
     #--- 2. the new bridges
     _ensure($wl, $name, $def, $netch, $label_of) if %$netch;
@@ -443,6 +726,9 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         }
     }
 
+    #--- 4b. the new disks: the mark, the volumes, the guest
+    _add_disks($wl, $name, $def, $text, $path, $rec, $dpre) if $dpre;
+
     #--- 5. the definition, the reservations and names, the record, the mark
     $wl->_write_definition($name, $path, $text, 1);
     my @notes;
@@ -476,6 +762,17 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         }
         $r->{class} = $def->{class};
         delete $r->{nets_pending};
+        delete $r->{disks_pending};
+        for my $x (@{ $backed // [] }) {
+            my ($n, undef, undef, $m) = @$x;
+            my $rv = $r->{vms}{$n};
+            delete $rv->{disks}{ $_->{disk} } for @$m;
+            if (ref $rv->{define} eq 'ARRAY') {
+                my ($g) = HPS::Workload::_disk_groups(@{ $rv->{define} });
+                my ($want) = HPS::Workload::_disk_groups(@{ $wl->_define_args($wl->layout, $vmd{$n}, $wl->_vm_info($def, $vmd{$n})) });
+                $rv->{define} = HPS::Workload::_args_without_disks($rv->{define}, scalar @$want) if @$g > @$want;
+            }
+        }
     });
     $out->{written} = 1;
     $out->{notes} = [ @{ $out->{notes} // [] }, @notes ];
@@ -497,6 +794,7 @@ sub render ($e, %o) {
     $t .= sprintf("  %d. on %s: %s %s  (%s)\n", $_->{n}, $_->{host}, $_->{script}, join(' ', @{ $_->{args} }), $_->{what}) for @{ $e->{plan} };
     $t .= "  registry: the stored definition, the record (the cards' MACs and recorded vm-define), the DHCP reservations and DNS names follow\n" if grep { $_->{field} =~ /nets\z/ } @{ $e->{changes} };
     $t .= "  no disk is touched: no zvol, export, mirror, image or wipe call is made\n" if $e->{no_disk};
+    $t .= "  no existing disk is touched: the volumes of the new disk are made on the storage hosts as create makes them, nothing is written to a disk the machine has, and no image is written\n" if $e->{new_disk};
     return $t;
 }
 

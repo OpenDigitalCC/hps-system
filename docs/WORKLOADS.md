@@ -1076,18 +1076,49 @@ the new one and puts every changed field in exactly one class:
 
 | Class | Meaning | Fields as built |
 |---|---|---|
-| `LIVE` | applied now, on the running guest with KVM's own tools and in its persistent definition, and in the record; applied directly when the machine is stopped | `nets` of each VM (below) |
-| `NEXT START` | stored now; `start` defines a shut-off guest again (`vm-define --replace`, the recorded MACs kept) when what it was defined with differs from the definition; a running guest keeps its settings until it is stopped and started | `memory_mib`, `vcpus`, `cpu_weight`, `cpu_max_pct`, `mem_hard_limit_mib`, `io_weight`, `hardware`, `boot_nic`, a disk's `iops_max` and `mbps_max` |
+| `LIVE` | applied now, on the running guest with KVM's own tools and in its persistent definition, and in the record; applied directly when the machine is stopped | `nets` of each VM, and a disk added to a running machine (below) |
+| `NEXT START` | stored now; `start` defines a shut-off guest again (`vm-define --replace`, the recorded MACs kept) when what it was defined with differs from the definition; a running guest keeps its settings until it is stopped and started | `memory_mib`, `vcpus`, `cpu_weight`, `cpu_max_pct`, `mem_hard_limit_mib`, `io_weight`, `hardware`, `boot_nic`, a disk's `iops_max` and `mbps_max`, a disk added to a stopped machine |
 | `STORED` | stored now; read from the definition where it is used (start order, autostart, placement, the DNS and egress declarations), or used only at the next create | `project`, `class` (the record follows), `flavour`, `egress`, `dns`, `apart_from`, `needs`, `access`, and a VM's `priority`, `provides_network`, `boot_server`, `seed` |
-| `REFUSED` | a change that destroys or risks data, or that cannot be applied to a machine that exists; the field, the reason and what to do instead are named | removing, adding, shrinking or growing a disk, a disk's `legs`, `keep`, `host_disk` or `memory`, `image`, `boot`, `compute_host` (the `move` verb), a VM added or removed, `tenant` (`set-tenant`), a card's model or VLAN port settings, a fabric network, another tenant's segment |
+| `REFUSED` | a change that destroys or risks data, or that cannot be applied to a machine that exists; the field, the reason and what to do instead are named | removing, shrinking or growing a disk, a disk added before one the machine has, a disk with `host_disk` or `memory` added, a disk's `legs`, `keep`, `host_disk` or `memory`, `image`, `boot`, `compute_host` (the `move` verb), a VM added or removed, `tenant` (`set-tenant`), a card's model or VLAN port settings, a fabric network, another tenant's segment |
 
-All or nothing: one refused field refuses the edit (3) and nothing changes; the message lists every changed field with its class. No disk
-step is ever part of an edit: no zvol, export, mirror, image or wipe call. Live changes of memory, vcpus and the limits (libvirt's
-`setvcpus`, `setmem`, `schedinfo`, `blkdeviotune`) are a later slice: today they are `NEXT START`. A new empty disk is a later slice too: it is refused,
-with the reason, because its volumes would have to be made on the storage hosts. The tenant's allocation and the capacity of the hosts
-are checked for the new definition, counting the replaced one out, as `define --replace` does for a machine that does not exist. The
+All or nothing: one refused field refuses the edit (3) and nothing changes; the message lists every changed field with its class. No step of an
+edit touches a disk the machine has: no zvol, export, mirror, image or wipe call is made for it. The one disk step an edit may make is the volumes of a
+disk it ADDS (below). Live changes of memory, vcpus and the limits (libvirt's `setvcpus`, `setmem`, `schedinfo`, `blkdeviotune`) are a later slice: today
+they are `NEXT START`. The tenant's allocation and the capacity of the hosts are checked for the DIFFERENCE between the new definition and the stored
+one, in every figure (disks, memory, vCPUs, workloads) and in the operator's room check of the compute host: the use holds the machine once and the request is
+what the new definition adds to it (a disk costs its size times its copies, kept or not; an edit that gives back asks less than nothing and always fits).
+A message names that request: adding 100G on two copies to a machine of 150G on two copies is `in use 300 GiB, requested 200 GiB`. The
 stored definition of a tenant's edit keeps the machine's compute host and its disks' legs (a tenant sets neither). `--dry-run` prints the
 class of every changed field and each step with its host, and says in one line that no disk is touched; it calls no node.
+
+**A disk added to a machine that exists (`LIVE` or `NEXT START`).** A disk the new definition has and the stored one lacks is added, as one of
+the edit's changes, with its own `size`, `keep` and `iops_max`/`mbps_max`. On the operator's path its `legs` are the definition's; on the tenant's the legs come from the allocation as
+at define (`HPS::Workload::Tenant::legs_for`: the disk hosts of the allocation, on iqns of the new disk's own), while the legs of the disks the machine has are kept.
+
+- It is appended. The disks the machine has keep their place in the guest: their position in `disks`, their name, their serial (`<vm>-d<N>`, N the 1-based place in the
+  list) and their device (`vda`, `vdb`, ...). A disk listed before a disk the machine has, a disk with `memory` or `host_disk`, a ninth disk (`vm-define` takes eight) and a machine that is
+  suspended or migrating are refused, each with its reason. Nothing is renumbered. Disk names count from 0 in what the lab reads and serials from 1; the code is as it was.
+- Its volumes are made as `create` makes them, by the same steps (`HPS::Workload::_volume_steps`, `_mirror_steps`, `_kept_attach_plan`): the local zvol, the managed remote legs (zvol and export for the compute host's initiator only), the mirror.
+  No image is written, no seed, no wipe, nothing to a disk the machine has.
+- A machine that is running gets the disk now (`LIVE`): the node script `vm-disk-add <vm> <device> --position <N>` (`virsh attach-device --live --config`), asked first
+  with `--probe` whether the script is there and the guest has a free PCIe slot, and followed by a READ-BACK: the node lists the guest's disks and the new one must be there under its
+  serial; the answer of `attach-device` is not the evidence (`VM-DISK-FAILED`, exit 1, otherwise; so is an exit 0 without the line `VM-DISK <vm> <target> added`). A machine that is not
+  running takes it at its next start (`NEXT START`): the volumes are made now, the record holds the disk, and the shut-off guest is undefined so that `start` defines it again from the record with the disk, its MACs kept.
+- A guest with no free slot is refused before anything is made: `stop`, `define --replace`, `start` (the stopped machine takes the disk directly, and the disk is there when it starts). A node without the script is refused with
+  `hps-node bundle-refresh <host>` named, before anything is made. Neither marks the record.
+- A kept disk (`keep`) of that name that exists for the workload already (`workloadkept_<name>`) is ATTACHED by the rule `create` uses (`_kept_attach_check`: the size, the legs and the exports must be as kept; `mirror-assemble`, nothing made, nothing written to it) and the
+  dry run says so. A new kept disk is recorded as `create` records it.
+- The dry run lists the disk as `LIVE` or `NEXT START`, says that no existing disk is touched, and prints the steps (the storage calls, the node script calls); it sends nothing.
+
+The order for disks: the nodes are asked (read-only); the networks are changed when the edit changes them; the record is marked `disks_pending` and holds the new disks' entries and the
+`vm-define` arguments with them; the stored definition is written, so the volumes are counted from the moment they exist; the volumes are made; the disk goes to the guest; the mark is removed with the last write.
+`disks_pending {at, by, vms: {<vm>: [{disk, position, serial, device, mirror, attach, legs: [{host, dataset, iqn}]}]}}` means: an edit that adds those disks stopped part way, their volumes may be part made, and the machine
+is not described by its record until the edit is finished or backed out. `start` and the other verbs but `status`, `console`, `stop` and `destroy` refuse the workload. The same `define --replace` run again finishes it (every step is idempotent: a zvol of that
+size, an export that is there, a mirror that exists, a disk the guest lists already; a running guest that cannot take the disk is stopped and the same edit run again). `define --replace` with the definition WITHOUT the disk backs it out: the mirror is stopped
+and the volumes the edit made are removed; volumes it attached (a kept disk) are left as they were; a disk that a running guest already has is not backed out (stop the machine first). The record of what is kept loses the disk's entry only
+when the edit made the volumes. A half-made volume is therefore never unnamed (the mark names it) and never uncounted (the stored definition is written before the volumes are made).
+
+Not built: a disk removed by an edit, a disk grown or shrunk by an edit (`grow-disk` grows), legs or `keep` changed on a disk the machine has, a disk in memory or a whole host disk added, and moving a volume between machines.
 
 **The networks of a machine (`LIVE`).** A card is its place in `nets`: card *i* keeps its MAC whatever network it is moved to. So:
 
@@ -1134,7 +1165,7 @@ The networks were applied live and the record follows, so a migrated guest has t
 migrations through the same code. `status` says `waits for next start: memory, vcpus` for a machine whose definition holds settings the guest has not
 taken yet (one line, read from the record).
 
-New node script: `vm-nic-set` (`profile=node`, allowlisted like `vm-disk-hotplug`). A node image without it is refused before any change (above); a stopped machine's edit does not need the script.
+New node scripts: `vm-nic-set` and `vm-disk-add` (`profile=node`, allowlisted like `vm-disk-hotplug`). A node image without one is refused before any change (above); a stopped machine's edit does not need either script.
 
 ## Move a stopped workload
 

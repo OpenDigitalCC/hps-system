@@ -603,6 +603,7 @@ sub edit_text {
         $t .= sprintf("  %-10s %s: %s -> %s%s\n", $c->{class}, $c->{field}, defined $c->{was} ? $j->encode($c->{was}) : 'none', defined $c->{now} ? $j->encode($c->{now}) : 'none', defined $c->{why} ? " ($c->{why})" : '');
     }
     $t .= "  no disk is touched\n" if $e->{no_disk} && @{ $e->{changes} };
+    $t .= "  no existing disk is touched\n" if $e->{new_disk};
     return $t;
 }
 

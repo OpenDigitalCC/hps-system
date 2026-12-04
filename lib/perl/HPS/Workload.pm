@@ -1618,6 +1618,153 @@ sub _seed_step ($self, $def, $vm, $in, $own = undef, $ntp = undef) {
             $rec->{vms}{$vname}{seed_ntp} = [ @$ntp ] if $own && ref $ntp eq 'ARRAY' && @$ntp }) });
 }
 
+# _kept_attach_plan($def, $vm, $in, \%kept, \%rdone, $op, \%only): the kept disks of $vm ($only: those it names, else all) that have volumes
+# already are attached, not made: it is checked against what was kept (and, when the node is asked, against the zvols the nodes list); a kept
+# disk this very create made (a --resume) is made as the steps say, its done steps skipped. Returns (\%attach by disk name => the kept
+# entry, \%reex by disk name => the exports to point at this compute host, \@probes the read-only looks). Dies (refused) when what is kept
+# does not match the definition. A kept disk with no volumes is noted: it is made kept.
+sub _kept_attach_plan ($self, $def, $vm, $in, $kept, $rdone, $op, $only = undef) {
+    my $name = $def->{name};
+    my %kept = %$kept;
+    my %rdone = %{ $rdone // {} };
+    my (%attach, %reex, @probes);
+    for my $d (grep { $_->{keep} && (!$only || $only->{ $_->{name} }) } @{ $in->{disks} }) {
+        my $e = $kept{"$vm->{name}/$d->{name}"};
+        my $dname = "$vm->{name}/$d->{name}";
+        if (!$e) {
+            push @{ $self->{notes} }, "disk $dname: create (kept: its volumes stay when the machine is destroyed)";
+            next;
+        }
+        next if $rdone{ $d->{mirrored} ? "mirror:$d->{mirror}" : "zvol:$d->{dataset}" };
+        my (@probe, @reex);
+        eval { my ($p, $r) = $self->_kept_attach_check($def, $vm, $in, $d, $e, \%rdone); @probe = @$p; @reex = @$r; 1 } or do {
+            my $err = $@;
+            _fail('refused', "workload '$name': $op refused: kept disk '$d->{name}' of VM '$vm->{name}' does not match the definition: "
+                . (ref $err ? $err->message : $err =~ s/\s+\z//r) . ". Nothing was changed. Put the definition back as it was, or remove the kept volumes with hps-workload drop-disk $name $vm->{name} $d->{name}");
+        };
+        $attach{ $d->{name} } = $e;
+        $reex{ $d->{name} } = \@reex if @reex;
+        push @{ $self->{notes} }, "disk $dname: attach retained (" . ($d->{mirrored} ? "mirror $d->{mirror}, " : '')
+            . "$e->{size}" . (defined $e->{grown_to} ? ", grown to $e->{grown_to}" : '') . ", kept $e->{kept_at}): no zvol-create, no image, no wipe, nothing is written to it";
+        my %by;
+        push @{ $by{"$_->{mac} $_->{pool}"} }, $_ for @probe;
+        push @probes, map { my ($m, $p) = split ' ', $_; $self->_kept_probe_step($m, $p, $by{$_}) } sort keys %by;
+    }
+    return (\%attach, \%reex, \@probes);
+}
+
+# _volume_steps($def, $vm, $in, \%attach, \%reex, \%only): the steps that make the volumes of the VM's disks ($only: those it names, else all):
+# the local zvol of each (a kept one records itself when it is made), the managed remote legs (zvol and export), and the exports of a kept
+# disk's managed legs that go to another compute host's initiator. A disk in %attach is not made.
+sub _volume_steps ($self, $def, $vm, $in, $attach, $reex, $only = undef) {
+    my ($name, $mac) = ($def->{name}, $in->{mac});
+    my @s;
+    my $want = sub ($n) { !$only || $only->{$n} };
+    for my $d (grep { defined $_->{dataset} && !$attach->{ $_->{name} } && $want->($_->{name}) } @{ $in->{disks} }) {
+        my $stor = $self->_st($vm->{compute});
+        my $shown = $stor->plan('zvol-create', dataset => $d->{dataset}, size => $d->{size})->[0];
+        my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
+        push @s, _step($mac, $shown->{script}, $shown->{args}, key => "zvol:$d->{dataset}",
+            storage => [ 'zvol-create', dataset => $d->{dataset}, size => $d->{size} ],
+            # a kept disk of one copy: its record is made when its volume is (a mirrored one: at its mirror-create, below)
+            ($d->{keep} && !$d->{mirrored} ? (after => sub ($r) { $self->_kept_put($name, $def->{tenant}, $self->_kept_entry($def, $vm, $vd, $d)) }) : ()));
+    }
+    my %skip = (%$attach, ($only ? (map { $_->{name} => 1 } grep { !$only->{ $_->{name} } } @{ $vm->{disks} }) : ()));
+    push @s, $self->_managed_leg_steps($def, $vm, $in, \%skip);
+    # The exports of a kept disk's managed legs that go to another compute host's initiator (the machine is made again on another host): the
+    # target is removed and exported again for the new initiator, by the node calls move uses; the zvol is never touched.
+    for my $dn (sort grep { $want->($_) } keys %$reex) {
+        for my $r (@{ $reex->{$dn} }) {
+            my $st = $self->_st($r->{host});
+            my $u = $st->plan('unexport', iqn => $r->{iqn})->[0];
+            push @s, _step($st->mac, $u->{script}, $u->{args}, key => "reunexport:$r->{iqn}", storage => [ 'unexport', iqn => $r->{iqn} ]);
+            my $x = $st->plan('export', dataset => $r->{dataset}, iqn => $r->{iqn}, initiator => $r->{to}, portal => $r->{portal})->[0];
+            push @s, _step($st->mac, $x->{script}, $x->{args}, key => "reexport:$r->{iqn}",
+                storage => [ 'export', dataset => $r->{dataset}, iqn => $r->{iqn}, initiator => $r->{to}, portal => $r->{portal} ]);
+            push @{ $self->{notes} }, "disk $vm->{name}/$dn: export of $r->{iqn} on $r->{host} moved from the initiator $r->{from} to $r->{to} (the initiator of $vm->{compute}); the zvol is not touched";
+        }
+    }
+    return @s;
+}
+
+# _mirror_steps($def, $vm, $in, \%attach, \%only): the mirror of each two-leg disk ($only: those it names, else all): made, with a kept disk's
+# record written when it is; assembled from its legs, never made, when the disk is attached.
+sub _mirror_steps ($self, $def, $vm, $in, $attach, $only = undef) {
+    my ($name, $mac) = ($def->{name}, $in->{mac});
+    my @s;
+    for my $d (grep { $_->{mirrored} && (!$only || $only->{ $_->{name} }) } @{ $in->{disks} }) {
+        if ($attach->{ $d->{name} }) {
+            # the mirror of a kept disk is assembled from its legs, never made: mirror-assemble writes nothing to them
+            push @s, _step($mac, 'mirror-assemble', [ $d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} } ], key => "attach:$d->{mirror}");
+            next;
+        }
+        my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
+        push @s, _step($mac, 'mirror-create', [ $d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} } ],
+            key => "mirror:$d->{mirror}",
+            ($d->{keep} ? (after => sub ($r) { $self->_kept_put($name, $def->{tenant}, $self->_kept_entry($def, $vm, $vd, $d)) }) : ()));
+    }
+    return @s;
+}
+
+# _disk_groups(@args): the disk groups of a vm-define argument list, each [<--disk|--mem-disk|--host-disk>, <value>, <its --disk-iops/--disk-mbps pairs>],
+# with the index of the first argument after the last one: (\@groups, $end). $end is where a disk added later is put.
+sub _disk_groups (@args) {
+    my (@g, $end);
+    for (my $i = 0; $i < @args; $i++) {
+        next unless $args[$i] =~ /\A--(?:disk|mem-disk|host-disk)\z/ && $i < $#args;
+        my @grp = ($args[$i], $args[ $i + 1 ]);
+        $i++;
+        while ($i + 2 <= $#args && $args[ $i + 1 ] =~ /\A--disk-(?:iops|mbps)\z/) { push @grp, $args[ $i + 1 ], $args[ $i + 2 ]; $i += 2 }
+        push @g, \@grp;
+        $end = $i + 1;
+    }
+    return (\@g, $end);
+}
+
+# _args_with_disks(\@recorded, \@now, $have): the recorded vm-define arguments with the disk groups of @now past the first $have appended after the
+# last disk group: an edit that adds disks changes nothing else the record holds (the machine settings stay as the guest was defined).
+sub _args_with_disks ($recorded, $now, $have) {
+    my ($rg, $end) = _disk_groups(@$recorded);
+    my ($ng) = _disk_groups(@$now);
+    my @add = map { @$_ } @{$ng}[ $have .. $#$ng ];
+    my @o = @$recorded;
+    splice @o, (defined $end ? $end : scalar @o), 0, @add;
+    return [ map {"$_"} @o ];
+}
+
+# _args_without_disks(\@recorded, $keep): the arguments without the disk groups past the first $keep (an edit backed out).
+sub _args_without_disks ($recorded, $keep) {
+    my @o = @$recorded;
+    my ($g) = _disk_groups(@o);
+    for my $grp (reverse @{$g}[ $keep .. $#$g ]) {
+        for my $i (reverse 0 .. $#o - $#$grp) {
+            next unless join("\0", @o[ $i .. $i + $#$grp ]) eq join("\0", @$grp);
+            splice @o, $i, scalar @$grp;
+            last;
+        }
+    }
+    return [ map {"$_"} @o ];
+}
+
+# _steps_add_disk($def, vm => $vm, disks => [names]): the steps that make the volumes of disks added to a machine that exists (docs/WORKLOADS.md
+# "Editing the definition of a machine that exists"): what create makes for those disks and nothing for the others, the read-only looks at the
+# kept volumes the edit attaches first. Nothing here touches the guest, the image or a disk the machine has; the node script that hands the disk
+# to the guest is called by HPS::Workload::Edit, which also writes the record.
+sub _steps_add_disk ($self, $def, %a) {
+    my $name = $def->{name};
+    my ($vm) = grep { $_->{name} eq $a{vm} } @{ $def->{vms} };
+    _fail('notfound', "workload '$name' has no VM '$a{vm}'") unless $vm;
+    my %only = map { $_ => 1 } @{ $a{disks} };
+    $self->{notes} = [];
+    $self->_refuse_draining('define --replace', $vm->{compute}, %a);
+    my $in = $self->_vm_info($def, $vm);
+    my %kept = map { ("$_->{vm}/$_->{disk}" => $_) } $self->kept_disks($name);
+    my ($attach, $reex, $probes) = $self->_kept_attach_plan($def, $vm, $in, \%kept, {}, 'define --replace', \%only);
+    my @s = ($self->_volume_steps($def, $vm, $in, $attach, $reex, \%only), $self->_mirror_steps($def, $vm, $in, $attach, \%only));
+    $self->{added_disks} = { attach => $attach };
+    return (@$probes, @s);
+}
+
 sub _steps_create ($self, $def, %a) {
     my $name = $def->{name};
     my $rec = $self->record($name);
@@ -1650,54 +1797,9 @@ sub _steps_create ($self, $def, %a) {
         $self->_refuse_draining('create', $vm->{compute}, %a);
         my $in = $self->_vm_info($def, $vm);
         my $mac = $in->{mac};
-        # A kept disk with volumes already is attached, not made: it is checked against what was kept (and, when the node is asked, against the
-        # zvols the nodes list); a kept disk this very create made (a --resume) is made as the steps below say, its done steps skipped.
-        my (%attach, %reex);
-        for my $d (grep { $_->{keep} } @{ $in->{disks} }) {
-            my $e = $kept{"$vm->{name}/$d->{name}"};
-            my $dname = "$vm->{name}/$d->{name}";
-            if (!$e) {
-                push @{ $self->{notes} }, "disk $dname: create (kept: its volumes stay when the machine is destroyed)";
-                next;
-            }
-            next if $rdone{ $d->{mirrored} ? "mirror:$d->{mirror}" : "zvol:$d->{dataset}" };
-            my (@probe, @reex);
-            eval { my ($p, $r) = $self->_kept_attach_check($def, $vm, $in, $d, $e, \%rdone); @probe = @$p; @reex = @$r; 1 } or do {
-                my $err = $@;
-                _fail('refused', "workload '$name': create refused: kept disk '$d->{name}' of VM '$vm->{name}' does not match the definition: "
-                    . (ref $err ? $err->message : $err =~ s/\s+\z//r) . ". Nothing was changed. Put the definition back as it was, or remove the kept volumes with hps-workload drop-disk $name $vm->{name} $d->{name}");
-            };
-            $attach{ $d->{name} } = $e;
-            $reex{ $d->{name} } = \@reex if @reex;
-            push @{ $self->{notes} }, "disk $dname: attach retained (" . ($d->{mirrored} ? "mirror $d->{mirror}, " : '')
-                . "$e->{size}" . (defined $e->{grown_to} ? ", grown to $e->{grown_to}" : '') . ", kept $e->{kept_at}): no zvol-create, no image, no wipe, nothing is written to it";
-            my %by;
-            push @{ $by{"$_->{mac} $_->{pool}"} }, $_ for @probe;
-            push @probes, map { my ($m, $p) = split ' ', $_; $self->_kept_probe_step($m, $p, $by{$_}) } sort keys %by;
-        }
-        for my $d (grep { defined $_->{dataset} && !$attach{ $_->{name} } } @{ $in->{disks} }) {
-            my $stor = $self->_st($vm->{compute});
-            my $shown = $stor->plan('zvol-create', dataset => $d->{dataset}, size => $d->{size})->[0];
-            my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
-            push @s, _step($mac, $shown->{script}, $shown->{args}, key => "zvol:$d->{dataset}",
-                storage => [ 'zvol-create', dataset => $d->{dataset}, size => $d->{size} ],
-                # a kept disk of one copy: its record is made when its volume is (a mirrored one: at its mirror-create, below)
-                ($d->{keep} && !$d->{mirrored} ? (after => sub ($r) { $self->_kept_put($name, $def->{tenant}, $self->_kept_entry($def, $vm, $vd, $d)) }) : ()));
-        }
-        push @s, $self->_managed_leg_steps($def, $vm, $in, \%attach);
-        # The exports of a kept disk's managed legs that go to another compute host's initiator (the machine is made again on another host): the
-        # target is removed and exported again for the new initiator, by the node calls move uses; the zvol is never touched.
-        for my $dn (sort keys %reex) {
-            for my $r (@{ $reex{$dn} }) {
-                my $st = $self->_st($r->{host});
-                my $u = $st->plan('unexport', iqn => $r->{iqn})->[0];
-                push @s, _step($st->mac, $u->{script}, $u->{args}, key => "reunexport:$r->{iqn}", storage => [ 'unexport', iqn => $r->{iqn} ]);
-                my $x = $st->plan('export', dataset => $r->{dataset}, iqn => $r->{iqn}, initiator => $r->{to}, portal => $r->{portal})->[0];
-                push @s, _step($st->mac, $x->{script}, $x->{args}, key => "reexport:$r->{iqn}",
-                    storage => [ 'export', dataset => $r->{dataset}, iqn => $r->{iqn}, initiator => $r->{to}, portal => $r->{portal} ]);
-                push @{ $self->{notes} }, "disk $vm->{name}/$dn: export of $r->{iqn} on $r->{host} moved from the initiator $r->{from} to $r->{to} (the initiator of $vm->{compute}); the zvol is not touched";
-            }
-        }
+        my ($attach, $reex, $kp) = $self->_kept_attach_plan($def, $vm, $in, \%kept, \%rdone, 'create');
+        push @probes, @$kp;
+        push @s, $self->_volume_steps($def, $vm, $in, $attach, $reex);
         my $net_boot = $vm->{boot} eq 'network';
         my $image = $vm->{image};
         my $path = $net_boot ? undef : "$in->{image_dir}/$image.qcow2";
@@ -1706,17 +1808,7 @@ sub _steps_create ($self, $def, %a) {
             push @s, _step($mac, 'image-fetch', [ $image, '--from', $self->_ips_url . "/images/$image.qcow2",
                 '--sha256', $sum, '--dest', $in->{image_dir} ], key => "image:$mac:$image");
         }
-        for my $d (grep { $_->{mirrored} } @{ $in->{disks} }) {
-            if ($attach{ $d->{name} }) {
-                # the mirror of a kept disk is assembled from its legs, never made: mirror-assemble writes nothing to them
-                push @s, _step($mac, 'mirror-assemble', [ $d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} } ], key => "attach:$d->{mirror}");
-                next;
-            }
-            my $vd = (grep { $_->{name} eq $d->{name} } @{ $vm->{disks} })[0];
-            push @s, _step($mac, 'mirror-create', [ $d->{mirror}, map { ('--leg', $_) } @{ $d->{specs} } ],
-                key => "mirror:$d->{mirror}",
-                ($d->{keep} ? (after => sub ($r) { $self->_kept_put($name, $def->{tenant}, $self->_kept_entry($def, $vm, $vd, $d)) }) : ()));
-        }
+        push @s, $self->_mirror_steps($def, $vm, $in, $attach);
         unless ($net_boot) {
             my ($mbps, $why) = $self->_derive('image_write_fraction', $vm->{disks}[0]{legs});
             my $vmn = $vm->{name};
@@ -2305,6 +2397,12 @@ sub _need_record ($self, $name, $op) {
         _fail('refused', "workload '$name' is part way through a change of networks (VM $rec->{nets_pending}{vm}); finish it by running the same hps-workload define --replace again, "
             . 'or put the old networks back in the definition and define --replace that');
     }
+    # An edit that adds disks (HPS::Workload::Edit) that stopped part way marked the record: the volumes of the new disks may be part made and the guest
+    # does not have them. Started as it is, the guest would run without them, so nothing starts, moves or migrates meanwhile.
+    if (ref $rec->{disks_pending} eq 'HASH' && $op !~ /\A(?:status|destroy|console|stop)\z/) {
+        _fail('refused', "workload '$name' is part way through adding disks (" . join(', ', map { my $v = $_; map { "$v/$_->{disk}" } @{ $rec->{disks_pending}{vms}{$v} } } sort keys %{ $rec->{disks_pending}{vms} })
+            . '); finish it by running the same hps-workload define --replace again, or back it out with a define --replace without those disks');
+    }
     return $rec;
 }
 
@@ -2750,7 +2848,7 @@ sub _kept_leg_gone ($self, $name, $vm, $disk, $text) {
 my %STEPS = (create => '_steps_create', start => '_steps_start', stop => '_steps_stop',
     destroy => '_steps_destroy', status => '_steps_status', 'grow-disk' => '_steps_grow_disk',
     console => '_steps_console', suspend => '_steps_suspend', resume => '_steps_resume',
-    'resume-paused' => '_steps_resume_paused', 'drop-disk' => '_steps_drop_disk');
+    'resume-paused' => '_steps_resume_paused', 'drop-disk' => '_steps_drop_disk', 'add-disk' => '_steps_add_disk');
 
 sub _prepare ($self, $op, $name, %a) {
     my $m = $STEPS{ $op // '' } // _fail('usage', 'unknown operation; one of: ' . join(', ', ops()));
@@ -2764,6 +2862,8 @@ sub _prepare ($self, $op, $name, %a) {
     _fail('usage', '--any-reason is only for resume-paused') if $a{any_reason} && $op ne 'resume-paused';
     # drop-disk needs no definition: it removes what is kept, by the record of it (the definition may even be gone or wrong by then).
     return ({ name => $name }, $self->_steps_drop_disk($name, %a)) if $op eq 'drop-disk';
+    # add-disk is the edit's own (HPS::Workload::Edit, define --replace adding a disk): the new definition is passed, the stored one is not yet changed.
+    return ($a{def}, $self->_steps_add_disk($a{def}, %a)) if $op eq 'add-disk';
     my $def = $self->load($name, strict => ($op eq 'create' && !$self->record($name)));
     return ($def, $self->$m($def, %a));
 }
@@ -3015,35 +3115,39 @@ sub _create_failed_text ($rec) {
     return "; the create stopped at step $f->{step}/$f->{of} ($f->{script}) at " . ($f->{at} // '?') . ": " . ($f->{error} // '');
 }
 
+# _record_disks($def, $vm, $in, \%only): the record's entry of each disk of the VM ($only: the disks it names, else all): the device, the legs,
+# the iSCSI legs HPS made or knows (remote: host, iqn, the zvol the storage host exports for the iqn, the leg's pool, portal, the mirror
+# name and the disk size, so that hps-workload report prints them from the record alone and destroy removes what is recorded).
+sub _record_disks ($self, $def, $vm, $in, $only = undef) {
+    my %remote;
+    for my $di (0 .. $#{ $vm->{disks} }) {
+        my ($d, $id) = ($vm->{disks}[$di], $in->{disks}[$di]);
+        next if $only && !$only->{ $d->{name} };
+        my @r;
+        if (defined $d->{host_disk} || defined $d->{memory}) { $remote{ $d->{name} } = []; next }
+        for my $li (0 .. $#{ $d->{legs} }) {
+            my $l = $d->{legs}[$li];
+            next unless defined $l->{iqn};
+            my $ds = $l->{managed} ? $self->_managed_dataset($def, $vm, $d, $l) : $self->_export_zvol($l->{host}, $l->{iqn});
+            my ($portal) = $id->{specs}[$li] =~ /\Aiscsi:([^:]+):/;
+            push @r, { host => $l->{host}, iqn => $l->{iqn}, dataset => $ds, portal => $portal,
+                pool => (defined $ds ? (split m{/}, $ds)[0] : undef), mirror => $id->{mirror}, size => $d->{size},
+                ($l->{managed} ? (managed => JSON::PP::true) : ()) };
+        }
+        $remote{ $d->{name} } = \@r;
+    }
+    return { map { $_->{name} => { md => $_->{device}, legs => $_->{specs}, (defined $_->{host_disk} ? (host_disk => $_->{host_disk}) : ()),
+        (defined $_->{memory} ? (memory => $_->{memory}) : ()),
+        (@{ $remote{ $_->{name} } } ? (remote => $remote{ $_->{name} }) : ()) } } grep { !$only || $only->{ $_->{name} } } @{ $in->{disks} } };
+}
+
 sub _new_record ($self, $def) {
     my %vms;
     for my $vm (@{ $def->{vms} }) {
         my $in = $self->_vm_info($def, $vm);
-        # remote: the iSCSI legs (host, iqn, and the zvol the storage host exports for the iqn,
-        # when it does): the IPS does not create those zvols, so destroy removes what is recorded here.
-        my %remote;
-        # Also the leg's pool, portal, mirror name and the disk size (hps-workload report prints them
-        # from the record alone, with every node off); pool is undef when the zvol is not known.
-        for my $di (0 .. $#{ $vm->{disks} }) {
-            my ($d, $id) = ($vm->{disks}[$di], $in->{disks}[$di]);
-            my @r;
-            if (defined $d->{host_disk} || defined $d->{memory}) { $remote{ $d->{name} } = []; next }
-            for my $li (0 .. $#{ $d->{legs} }) {
-                my $l = $d->{legs}[$li];
-                next unless defined $l->{iqn};
-                my $ds = $l->{managed} ? $self->_managed_dataset($def, $vm, $d, $l) : $self->_export_zvol($l->{host}, $l->{iqn});
-                my ($portal) = $id->{specs}[$li] =~ /\Aiscsi:([^:]+):/;
-                push @r, { host => $l->{host}, iqn => $l->{iqn}, dataset => $ds, portal => $portal,
-                    pool => (defined $ds ? (split m{/}, $ds)[0] : undef), mirror => $id->{mirror}, size => $d->{size},
-                    ($l->{managed} ? (managed => JSON::PP::true) : ()) };
-            }
-            $remote{ $d->{name} } = \@r;
-        }
         $vms{ $vm->{name} } = { host => $vm->{compute}, state => 'creating', ($vm->{provides_network} ? (provides_network => JSON::PP::true) : ()),
             (_keys_seed($def, $vm) ? (seed_planned => JSON::PP::true) : ()),
-            disks => { map { $_->{name} => { md => $_->{device}, legs => $_->{specs}, (defined $_->{host_disk} ? (host_disk => $_->{host_disk}) : ()),
-            (defined $_->{memory} ? (memory => $_->{memory}) : ()),
-            (@{ $remote{ $_->{name} } } ? (remote => $remote{ $_->{name} }) : ()) } } @{ $in->{disks} } } };
+            disks => $self->_record_disks($def, $vm, $in) };
     }
     return { state => 'creating', class => $def->{class}, (defined $def->{tenant} ? (tenant => $def->{tenant}) : ()),
         vms => \%vms, created_at => $self->_stamp, by => $self->{by}, done => [] };

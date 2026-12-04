@@ -51,7 +51,7 @@ sub setnets { my (@n) = @_; return sub { $_[0]{vms}[0]{nets} = [@n] } }
 {
     my ($f, $wl, $sim) = fresh();
     my $before = EditFixture::state($f, $wl, 'web');
-    refused('a disk removed', sub { EditFixture::edit($wl, 'web', sub { push @{ $_[0]{vms}[0]{disks} }, { name => 'x', memory => '1G' }; }) }, qr/disk x.*not built yet/s);
+    refused('a disk held in memory added', sub { EditFixture::edit($wl, 'web', sub { push @{ $_[0]{vms}[0]{disks} }, { name => 'x', memory => '1G' }; }) }, qr/disk x.*is not added to a machine that exists/s);
     refused('the first disk grown', sub { EditFixture::edit($wl, 'web', sub { $_[0]{vms}[0]{disks}[0]{size} = '20G' }) }, qr/grow-disk web web-vm root/);
     refused('the first disk shrunk', sub { EditFixture::edit($wl, 'web', sub { $_[0]{vms}[0]{disks}[0]{size} = '5G' }) }, qr/never shrunk/);
     refused('the image changed', sub { EditFixture::edit($wl, 'web', sub { $_[0]{vms}[0]{image} = 'other-image' }) }, qr/never written from an image again/);

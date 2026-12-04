@@ -391,7 +391,8 @@ Virtual-machine workloads. `<name>` is the workload, stored as
 `hps-workload define <name> [--replace] [--dry-run] [--json]`
 : Reads the JSON definition on stdin, checks it and stores it. An existing
   definition is replaced only with `--replace`; when the workload exists that is an edit of the machine, every changed
-  field classified `LIVE`, `NEXT START`, `STORED` or `REFUSED` (`docs/WORKLOADS.md`). Through `hps-op` this is `hps-workload-define` (see below).
+  field classified `LIVE`, `NEXT START`, `STORED` or `REFUSED` (`docs/WORKLOADS.md`); a new disk after the machine's disks is added (volumes made, handed to a running guest with
+  `vm-disk-add`, or defined in at the next start), and an edit that stopped part way is marked `disks_pending` and finished by the same `define --replace`, or backed out by it without the disk. Through `hps-op` this is `hps-workload-define` (see below).
   A disk may be `{"name": "data", "host_disk": "<by-id name>"}`: a whole disk of the compute host, handed over as it is
   (operator's definitions only; refused by the node when mounted, held, in a pool or md array, a partition, or
   another machine's). A `boot: network` machine may have no disk (`docs/WORKLOADS.md`).

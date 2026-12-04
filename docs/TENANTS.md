@@ -582,15 +582,16 @@ refused, not adopted.
 
 `--replace` of a tenant definition writes the new definition with the allocation's placement
 as it is now. A workload that has been created is edited by `define --replace` (an edit: `docs/WORKLOADS.md`, "Editing the definition of a
-machine that exists"): every changed field is `LIVE`, `NEXT START`, `STORED` or `REFUSED`, one refused field refuses all, and no disk is ever
+machine that exists"): every changed field is `LIVE`, `NEXT START`, `STORED` or `REFUSED`, one refused field refuses all, and no disk the machine has is ever
 touched. A tenant's edit keeps the machine's compute host and the legs of its disks as they were created (a tenant sets neither), so a workload
 created under the old placement keeps the definition, legs and mirror it was created with; changing the allocation never alters it, and
 `create` and `start` still find the definition they built from. To give it the new placement the tenant destroys it (`destroy --forget`) and
 defines it again. What a tenant can change on a machine that exists: the networks of a machine (the "cable swap": a card moved to another network of the
 allocation, a card added or removed; a running machine's card is moved live and keeps its MAC, its address comes from the new network's DHCP or router, and
-the old network's reservation is released), its memory, vcpus and limits (at the next start), and its declarations and labels. A network must be in the
-allocation's `nets`, and a segment of another tenant is refused. Refused with the field and the reason: a disk removed, added, shrunk, grown (there is no
-tenant verb for that) or with other legs, the image, `boot`, a machine added or removed. Renaming a segment is: make the new segment, `define --replace`
+the old network's reservation is released), a disk added (its legs come from the allocation as at define, on its own iqns; a running machine gets it at once, a stopped one at its next start, and the dry run says which; it is
+appended, so the disks the machine has keep their place, name, serial and device; the allocation is asked for the new disk's cost alone), its memory, vcpus and limits (at the next start), and its declarations and labels. A network must be in the
+allocation's `nets`, and a segment of another tenant is refused. Refused with the field and the reason: a disk removed, shrunk, grown (there is no
+tenant verb for that), a disk added before one the machine has, a disk in memory added or with other legs, the image, `boot`, a machine added or removed. Renaming a segment is: make the new segment, `define --replace`
 each machine onto it, remove the old. The count against the allocation follows the stored definitions, and an edit is checked against it with the replaced definition counted out.
 
 `show-definition` prints the stored definition through the same allow list, without legs,
