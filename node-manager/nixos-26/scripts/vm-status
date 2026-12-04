@@ -22,6 +22,11 @@
 #   MEMDISK <vm> <target> <MiB> present|absent
 # one line per such disk. present: the guest runs (or is paused) and the size marker its vm-start wrote exists (the file itself is
 # unlinked once QEMU holds it, so only the marker shows); absent: it does not.
+# Every guest also gets, before its VM line, what it has and can have (IPS-50):
+#   RES <vm> memory-max=<MiB> memory-now=<MiB> balloon=<MiB|-> vcpus-max=<n|-> vcpus-now=<n|->
+# memory-max is <memory> (what the guest sees at boot), memory-now <currentMemory> (what the balloon is set to), balloon the figure the balloon
+# itself reports (virsh dommemstat, actual; - when the guest is not running or reports none); the CPU counts are virsh vcpucount
+# (live for a running guest, the definition's otherwise; - when it cannot be read).
 # The last line is always a VM line, or "no VMs" when none is defined.
 # Exit: 0, 2 usage, 4 the named VM is not defined.
 
@@ -55,14 +60,16 @@ USAGE
 }
 
 report_one() {
-  local vm=$1 state blk
-  run virsh -c qemu:///system dominfo "$vm"
+  local vm=$1 state blk info
+  info=$(run virsh -c qemu:///system dominfo "$vm")
+  printf '%s\n' "$info"
   blk=$(run virsh -c qemu:///system domblklist "$vm")
   printf '%s\n' "$blk"
   state=$(run virsh -c qemu:///system domstate "$vm")
   report_nics "$vm"
   report_host_disks "$vm" "$blk"
   report_memdisks "$vm" "$blk" "$state"
+  report_resources "$vm" "$state" "$info"
   if [[ "$state" == paused ]]; then
     report_pause "$vm"
   fi
@@ -120,6 +127,22 @@ report_pause() {
   fi
   reason=$(tr -d -c 'a-z0-9' <<< "${reason,,}")
   printf 'PAUSED %s reason=%s\n' "$vm" "${reason:-unknown}"
+}
+
+# report_resources <vm> <state> <dominfo output>: the RES line above. Nothing it reads can fail the report: a figure it cannot read is "-".
+report_resources() {
+  local vm=$1 state=$2 info=$3 maxk usedk bal=- vmax vnow where=--config
+  maxk=$(awk -F: '$1 == "Max memory" { gsub(/[^0-9]/, "", $2); print $2; exit }' <<< "$info")
+  usedk=$(awk -F: '$1 == "Used memory" { gsub(/[^0-9]/, "", $2); print $2; exit }' <<< "$info")
+  [[ -n "$maxk" && -n "$usedk" ]] || return 0
+  if [[ "$state" == running ]]; then
+    where=--live
+    bal=$(run_q virsh -c qemu:///system dommemstat "$vm" 2> /dev/null | awk '$1 == "actual" { print int($2 / 1024); exit }') || bal=""
+    : "${bal:=-}"
+  fi
+  vmax=$(run_q virsh -c qemu:///system vcpucount "$vm" --maximum "$where" 2> /dev/null | head -n 1) || vmax=""
+  vnow=$(run_q virsh -c qemu:///system vcpucount "$vm" --current "$where" 2> /dev/null | head -n 1) || vnow=""
+  printf 'RES %s memory-max=%s memory-now=%s balloon=%s vcpus-max=%s vcpus-now=%s\n' "$vm" "$((maxk / 1024))" "$((usedk / 1024))" "$bal" "${vmax:--}" "${vnow:--}"
 }
 
 # report_nics <vm>: one line per interface,

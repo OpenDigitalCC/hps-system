@@ -3456,6 +3456,15 @@ sub _post_status ($self, $def, $out) {
             $v->{node_memory_mib} = int($uk / 1024) if defined $uk;
             my ($cp) = map { /^CPU\(s\):\s+(\d+)\s*$/ ? $1 : () } @lines;
             $v->{node_vcpus} = $cp if defined $cp;
+            # the RES line (IPS-50) says it all at once and is read in preference to the dominfo lines above
+            my ($rl) = reverse grep { /^RES \S+ / } @lines;
+            if (defined $rl) {
+                my %p = $rl =~ /\b([a-z-]+)=(\S+)/g;
+                my $n = sub ($k) { return defined $p{$k} && $p{$k} =~ /\A\d+\z/ ? $p{$k} + 0 : undef };
+                my %g = (node_memory_max_mib => $n->('memory-max'), node_memory_mib => $n->('memory-now'), node_balloon_mib => $n->('balloon'),
+                    node_vcpus_max => $n->('vcpus-max'), node_vcpus => $n->('vcpus-now'));
+                $v->{$_} = $g{$_} for grep { defined $g{$_} } keys %g;
+            }
             my @nic = map { /^NIC \S+ (\d+) \S+ (\S+) \S+ vlans=/ ? [ $1, $2 ] : () } @lines;
             $v->{node_cards} = [ map { $_->[1] } sort { $a->[0] <=> $b->[0] } @nic ] if @nic;
             # a paused guest: why (an older node image prints no PAUSED line)
@@ -3555,6 +3564,22 @@ sub _post_status ($self, $def, $out) {
         next unless @drift;
         $v->{drift} = \@drift;
         $v->{waits_for_next_start} = [ map { $_->{field} } @drift ];
+    }
+    # What each machine has and can have (IPS-50): the figures now and the maximums and the balloon's own figure. Shown when the machine has headroom (a maximum above its figure) or the balloon is not at the figure (a lower the guest answered in part: the figure asked is memory_mib, the balloon what it gave back). A machine that is not running
+    # has the definition's figures (the node reports no balloon); a node that does not report them leaves them out.
+    for my $vm (grep { $vms{ $_->{name} } } @{ $def->{vms} }) {
+        my $v = $vms{ $vm->{name} };
+        my $live = ($v->{state} // '') =~ /\A(?:running|paused)\z/ ? 1 : 0;
+        my ($mem_now, $mem_max) = $live && defined $v->{node_memory_mib} ? ($v->{node_memory_mib}, $v->{node_memory_max_mib}) : ($vm->{memory_mib}, $vm->{memory_max_mib} // $vm->{memory_mib});
+        my ($cpu_now, $cpu_max) = $live && defined $v->{node_vcpus} ? ($v->{node_vcpus}, $v->{node_vcpus_max}) : ($vm->{vcpus}, $vm->{vcpus_max} // $vm->{vcpus});
+        $mem_max //= $mem_now;
+        $cpu_max //= $cpu_now;
+        my $balloon = $live ? $v->{node_balloon_mib} : undef;
+        if ($mem_max > $mem_now || $cpu_max > $cpu_now || (defined $balloon && $balloon != $mem_now)) {
+            $v->{resources} = { memory_mib => $mem_now + 0, memory_max_mib => $mem_max + 0, (defined $balloon ? (balloon_mib => $balloon + 0) : ()),
+                vcpus => $cpu_now + 0, vcpus_max => $cpu_max + 0 };
+        }
+        $v->{resources_pending} = JSON::PP::true if ref $rec->{resources_pending} eq 'HASH' && grep { $_ eq $vm->{name} } split /,/, ($rec->{resources_pending}{vm} // '');
     }
     # The whole disks of the host a VM is defined with: its id, and whether the compute host still has it (undef: the node did
     # not say, as when the VM is not defined there).

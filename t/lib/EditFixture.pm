@@ -43,7 +43,8 @@ package EditSim {
                 return { rc => 4, stdout => '', stderr => "[vm-status] $a[0] is not defined\n" } unless defined $st;
                 my $i = 0;
                 my $inf = $s->{info}{$key};
-                return $ok->((defined $inf && defined $inf->{mem} ? 'Max memory:     ' . ($inf->{mem_max} * 1024) . ' KiB' . "\nUsed memory:    " . ($inf->{mem} * 1024) . " KiB\nCPU(s):         $inf->{vcpus}\n" : '') . (join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
+                my $res = defined $inf && defined $inf->{mem} && $st eq 'running' ? "RES $a[0] memory-max=$inf->{mem_max} memory-now=$inf->{mem} balloon=" . ($inf->{balloon} // $inf->{mem}) . " vcpus-max=$inf->{vcpus_max} vcpus-now=$inf->{vcpus}\n" : '';
+                return $ok->((defined $inf && defined $inf->{mem} ? 'Max memory:     ' . ($inf->{mem_max} * 1024) . ' KiB' . "\nUsed memory:    " . ($inf->{mem} * 1024) . " KiB\nCPU(s):         $inf->{vcpus}\n" : '') . $res . (join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
             }
             if ($script eq 'vm-resources-set') {
                 return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" } if $s->{no_res_script};
@@ -58,10 +59,10 @@ package EditSim {
                     return { rc => 3, stdout => '', stderr => "refused: $val MiB is above the maximum the guest was defined with ($inf->{mem_max} MiB)\n" } if $val > $inf->{mem_max};
                     return { rc => 1, stdout => '', stderr => "VM-RES-FAILED $vm memory the balloon is at $inf->{mem} MiB after 20 s, asked $val MiB\n" } if $s->{res_stuck} && $val > $inf->{mem};
                     my ($was, $how) = ($inf->{mem}, $val == $inf->{mem} ? 'unchanged' : $val > $inf->{mem} ? 'raised' : 'lowered');
-                    if ($val < $inf->{mem} && defined $s->{res_gives_back}) { $inf->{mem} = $s->{res_gives_back}; $how = 'requested' }
-                    else { $inf->{mem} = $val }
+                    if ($val < $inf->{mem} && defined $s->{res_gives_back}) { $inf->{balloon} = $s->{res_gives_back}; $inf->{mem} = $val; $how = 'requested' }
+                    else { $inf->{mem} = $val; delete $inf->{balloon} }
                     $s->{res_calls}++;
-                    return { rc => 0, stdout => "VM-RES $vm memory $how asked=$val actual=$inf->{mem}\n", stderr => '' };
+                    return { rc => 0, stdout => "VM-RES $vm memory $how asked=$val actual=" . ($inf->{balloon} // $inf->{mem}) . "\n", stderr => '' };
                 }
                 return { rc => 3, stdout => '', stderr => "refused: $val CPUs is above the maximum the guest was defined with ($inf->{vcpus_max})\n" } if $val > $inf->{vcpus_max};
                 return { rc => 3, stdout => '', stderr => "refused: taking CPUs away from a running guest is not done live\n" } if $val < $inf->{vcpus};

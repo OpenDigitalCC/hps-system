@@ -53,7 +53,11 @@ case "$cmd" in
     if [[ -e "$STATE/mem.$vm" ]]; then mem=$(cat "$STATE/mem.$vm")
     elif [[ -e "$STATE/xml.$vm" ]] && grep -q "<memory unit='MiB'>" "$STATE/xml.$vm"; then
       mem=$(sed -n -E "s/.*<memory unit='MiB'>([0-9]+)<.*/\1/p" "$STATE/xml.$vm" | head -n 1); fi
-    printf 'Name:           %s\nState:          %s\nMax memory:     %s KiB\nSecurity model: %s\nSecurity DOI:   0\n' "$vm" "$(state "$vm")" "$((mem * 1024))" "${FAKE_SECMODEL:-apparmor}" ;;
+    printf 'Name:           %s\nState:          %s\nMax memory:     %s KiB\n' "$vm" "$(state "$vm")" "$((mem * 1024))"
+    [[ ! -e "$STATE/used.$vm" ]] || printf 'Used memory:    %s KiB\n' "$(($(cat "$STATE/used.$vm") * 1024))"
+    printf 'Security model: %s\nSecurity DOI:   0\n' "${FAKE_SECMODEL:-apparmor}" ;;
+  dommemstat) [[ -e "$STATE/balloon.$vm" ]] || exit 1; printf 'actual %s\nrss 1\n' "$(($(cat "$STATE/balloon.$vm") * 1024))" ;;
+  vcpucount) [[ -e "$STATE/vcpus.$vm" ]] || exit 1; read -r vmax vnow < "$STATE/vcpus.$vm"; case "$*" in *--maximum*) echo "$vmax" ;; *) echo "$vnow" ;; esac ;;
   domstate)
     [[ -e "$STATE/dom.$vm" ]] || { echo "error: failed to get domain '$vm'" >&2; exit 1; }
     if [[ -e "$STATE/pending.$vm" ]]; then

@@ -142,3 +142,24 @@ teardown() {
   [[ "$output" == *"NIC vm1 0 vnet1 br-fab 52:54:00:aa:00:01 vlans=110PU,111"* ]]
   [ "${lines[-1]}" = "VM vm1 running" ]
 }
+
+@test "vm-status: a RES line says the maximum, the figure now, what the balloon reports and the CPUs, before the VM line" {
+  p3_20_fake_dom vm1 running
+  echo 4096 > "$STATE/mem.vm1"
+  echo 1024 > "$STATE/used.vm1"
+  echo 1000 > "$STATE/balloon.vm1"
+  echo "4 2" > "$STATE/vcpus.vm1"
+  run bash "$S/vm-status" vm1
+  [ "$status" -eq 0 ]
+  [ "${lines[-2]}" = "RES vm1 memory-max=4096 memory-now=1024 balloon=1000 vcpus-max=4 vcpus-now=2" ]
+  [ "${lines[-1]}" = "VM vm1 running" ]
+}
+
+@test "vm-status: a stopped guest has no balloon figure, and what it cannot read is a dash, never a failure" {
+  p3_20_fake_dom vm1 "shut off"
+  echo 4096 > "$STATE/mem.vm1"
+  echo 2048 > "$STATE/used.vm1"
+  run bash "$S/vm-status" vm1
+  [ "$status" -eq 0 ]
+  [ "${lines[-2]}" = "RES vm1 memory-max=4096 memory-now=2048 balloon=- vcpus-max=- vcpus-now=-" ]
+}

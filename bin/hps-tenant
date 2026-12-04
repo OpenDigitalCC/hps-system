@@ -279,6 +279,8 @@ sub verb_status {
            (ref $v->{kept_disks} eq 'ARRAY' ? (kept_disks => [ map { +{ disk => $_->{disk}, size => $_->{size} } } @{ $v->{kept_disks} } ]) : ()),
            (ref $v->{snapshots} eq 'ARRAY' ? (snapshots => [ map { +{ disk => $_->{disk}, name => $_->{name}, state => $_->{state}, held_mib => $_->{held_mib} } } @{ $v->{snapshots} } ]) : ()),
            (ref $v->{putback_pending} eq 'HASH' ? (putback_pending => { disk => $v->{putback_pending}{disk}, snapshot => $v->{putback_pending}{snapshot} }) : ()),
+           (ref $v->{resources} eq 'HASH' ? (resources => { map { $_ => $v->{resources}{$_} } qw(memory_mib memory_max_mib balloon_mib vcpus vcpus_max) }) : ()),
+           ($v->{resources_pending} ? (resources_pending => JSON::PP::true) : ()),
            (ref $v->{drift} eq 'ARRAY' ? (waits_for_next_start => [ map { +{ field => $_->{field}, running => $_->{running}, defined => $_->{defined}, source => $_->{source} } } @{ $v->{drift} } ]) : ()),
            (ref $v->{drift_unreported} eq 'ARRAY' ? (not_compared => [ @{ $v->{drift_unreported} } ]) : ()),
            addresses => addresses_of($v->{addresses}),
@@ -295,6 +297,8 @@ sub verb_status {
         print "    kept disk $_->{disk}: $_->{size}, stays when the machine is destroyed\n" for @{ $v->{kept_disks} // [] };
         print "    snapshot $_->{disk}\@$_->{name}: $_->{state}, holds $_->{held_mib} MiB (counted against your disk allocation)\n" for @{ $v->{snapshots} // [] };
         print "    put-back of $v->{putback_pending}{disk} to snapshot $v->{putback_pending}{snapshot} is part way: run put-back again to finish it; the machine does not start meanwhile\n" if ref $v->{putback_pending} eq 'HASH';
+        if (my $x = $v->{resources}) { print "    memory $x->{memory_mib} MiB of $x->{memory_max_mib} MiB" . (defined $x->{balloon_mib} ? ($x->{balloon_mib} == $x->{memory_mib} ? ", balloon at $x->{balloon_mib} MiB" : ", balloon at $x->{balloon_mib} MiB (the figure asked is $x->{memory_mib}: the guest has not given it all back)") : '') . ", vcpus $x->{vcpus} of $x->{vcpus_max}\n" }
+        print "    resources edit part way: run the same define --replace again to finish it\n" if $v->{resources_pending};
         print "    waits for next start: $_->{field} $_->{running} -> $_->{defined}" . ($_->{source} eq 'node' ? '' : ' (from the record: the node does not report it)') . "\n" for @{ $v->{waits_for_next_start} // [] };
         print "    not compared: $_\n" for @{ $v->{not_compared} // [] };
         print "    address $_->{ip}" . (defined $_->{net} ? " ($_->{net})" : '') . "\n" for @{ $v->{addresses} };

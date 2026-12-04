@@ -90,7 +90,7 @@ if [[ "${FAKE_RUN_RC:-0}" -ne 0 ]]; then
   exit "$FAKE_RUN_RC"
 fi
 case "$2" in
-  vm-status) out="VM ${3} running" ;;
+  vm-status) out="${FAKE_RES_LINE:+$FAKE_RES_LINE$'\n'}VM ${3} running" ;;
   vm-disk-add)
     if [[ "${3}" == --probe ]]; then out="VM-DISK-PROBE ${4} running free-slots=5 disks=1 bus=virtio"
     else
