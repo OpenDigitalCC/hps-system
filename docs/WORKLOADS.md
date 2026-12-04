@@ -1277,8 +1277,7 @@ once the lab shows the real wording.
 `define` argument list of the record, which an edit of the networks updates and an edit of memory, vcpus and the limits does not) are what the
 destination guest is defined with, never the edited values of the definition. The edited values apply at the next stop and start, on whichever host.
 The networks were applied live and the record follows, so a migrated guest has the edited cards with the MACs it had. `drain` plans its
-migrations through the same code. `status` says `waits for next start: memory, vcpus` for a machine whose definition holds settings the guest has not
-taken yet (one line, read from the record).
+migrations through the same code. `status` says what the guest has not taken yet, one line per field: `waits for next start: <field> <running> -> <defined>` (for example `memory 768 -> 1024`, `vcpus 1 -> 2`, `card 0 segment mgmt -> db`, `disk data size 5G -> 10G`), in the text and in `--json` (`drift`: field, running, defined, source; `waits_for_next_start` keeps the field names; the tenant's `waits_for_next_start` carries the objects, with no host). The running memory and vcpus are the node's own (`virsh dominfo`, in `vm-status`) and the cards are the node's `NIC` lines, so a machine whose guest was changed some other way shows it; the settings the node does not report (the cpu and io limits, the disk bus, smbios, a volume's size) are the record's, and the line says `(from the record: the node does not report it)`. When the node lists no card for a running machine whose definition has some, `not compared: cards and their segments (the node listed no card)` says so.
 
 New node scripts: `vm-nic-set` and `vm-disk-add` (`profile=node`, allowlisted like `vm-disk-hotplug`). A node image without one is refused before any change (above); a stopped machine's edit does not need either script.
 

@@ -331,7 +331,8 @@ sub render_status {
         $out .= "    snapshot $_->{disk}\@$_->{name}: $_->{state}, taken " . ($_->{taken_at} // '-') . ", holds $_->{held_mib} MiB (counted against the allocation)\n" for @{ $v->{snapshots} // [] };
         $out .= "    PUT-BACK PART WAY: $v->{putback_pending}{disk} to snapshot $v->{putback_pending}{snapshot}; run put-back again to finish it, the machine does not start meanwhile\n" if ref $v->{putback_pending} eq 'HASH';
         $out .= "    seed: $v->{seed}\n" if defined $v->{seed};
-        $out .= "    waits for next start: " . join(', ', @{ $v->{waits_for_next_start} }) . " (changed in the definition; the guest has them from its next stop and start)\n" if ref $v->{waits_for_next_start} eq 'ARRAY';
+        $out .= "    waits for next start: $_->{field} $_->{running} -> $_->{defined}" . ($_->{source} eq 'node' ? '' : ' (from the record: the node does not report it)') . "\n" for @{ $v->{drift} // [] };
+        $out .= "    not compared: $_\n" for @{ $v->{drift_unreported} // [] };
         $out .= "    $v->{netboot_note}\n" if defined $v->{netboot_note};
         $out .= "    address $_->{ip} ($_->{net}, $_->{mac}, $_->{source}"
             . ($_->{reserved} ? ', reserved' : defined $_->{reserved_ip} ? ", reserved $_->{reserved_ip}"

@@ -34,4 +34,15 @@ my $j = decode_json($out);
 ok(scalar(grep { /^VM-NIC-CARD / } @{ $j->{node_lines} }), 'node_lines holds the probe lines') or diag $out;
 ok(!scalar(grep { /\bca\b|sch-00/ } @{ $j->{node_lines} }), 'and no host');
 
+# `status` shows what waits for the next start, by field, with no host (the node here reports no dominfo, so the figures are the record's)
+($rc, $out, $err) = tdefine('web', TenantFixture::tdef('web', mem => 3072), '--replace');
+is($rc, 0, 'a memory edit of a running machine: accepted') or diag $err;
+($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web' ]);
+like($out, qr/^    waits for next start: memory \d+ -> 3072 \(from the record: the node does not report it\)$/m, 'tenant status: one line per field, running -> defined') or diag $out . $err;
+unlike($out . $err, qr/\bca\b|sch-00/, 'with no host');
+($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'status', 'web', '--json' ]);
+my $s = decode_json($out);
+is($s->{vms}[0]{waits_for_next_start}[0]{field}, 'memory', '--json: the field') or diag $out;
+is($s->{vms}[0]{waits_for_next_start}[0]{defined}, 3072, 'and its defined value');
+
 done_testing;

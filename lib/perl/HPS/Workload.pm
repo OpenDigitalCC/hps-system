@@ -3435,6 +3435,13 @@ sub _post_status ($self, $def, $out) {
         if ($r->{script} eq 'vm-status') {
             my ($l) = reverse grep { /^VM \S+ / } @lines;
             $v->{state} = $l =~ s/^VM \S+ //r if defined $l;
+            # what the node says the machine has (virsh dominfo, and one NIC line per card): the figures `waits for next start` shows as running
+            my ($mk) = map { /^Max memory:\s+(\d+)\s+KiB/ ? $1 : () } @lines;
+            $v->{node_memory_mib} = int($mk / 1024) if defined $mk;
+            my ($cp) = map { /^CPU\(s\):\s+(\d+)\s*$/ ? $1 : () } @lines;
+            $v->{node_vcpus} = $cp if defined $cp;
+            my @nic = map { /^NIC \S+ (\d+) \S+ (\S+) \S+ vlans=/ ? [ $1, $2 ] : () } @lines;
+            $v->{node_cards} = [ map { $_->[1] } sort { $a->[0] <=> $b->[0] } @nic ] if @nic;
             # a paused guest: why (an older node image prints no PAUSED line)
             my ($pl) = reverse grep { /^PAUSED \S+ reason=[a-z0-9]+$/ } @lines;
             $v->{pause_reason} = $pl =~ s/^.*reason=//r if defined $pl && ($v->{state} // '') eq 'paused';
@@ -3489,8 +3496,46 @@ sub _post_status ($self, $def, $out) {
         my (%a, %b);
         for (my $i = 0; $i < @$want - 1; $i++) { $a{ $want->[$i] } = $want->[ $i + 1 ] if $CORE_ARG{ $want->[$i] } }
         for (my $i = 0; $i < @{ $rv->{define} } - 1; $i++) { $b{ $rv->{define}[$i] } = $rv->{define}[ $i + 1 ] if $CORE_ARG{ $rv->{define}[$i] } }
-        my @diff = sort grep { ($a{$_} // "\0none") ne ($b{$_} // "\0none") } keys %{ { %a, %b } };
-        $vms{ $vm->{name} }{waits_for_next_start} = [ map { s/\A--//r } @diff ] if @diff;
+        my $v = $vms{ $vm->{name} };
+        my $live = ($v->{state} // '') =~ /\A(?:running|paused)\z/ ? 1 : 0;    # what the node says is the machine's own only while it runs
+        my @drift;
+        for my $k (sort keys %{ { %a, %b } }) {
+            my ($run, $want_v, $src) = ($b{$k}, $a{$k}, 'record');
+            if ($live && $k eq '--memory' && defined $v->{node_memory_mib}) { ($run, $src) = ($v->{node_memory_mib}, 'node') }
+            if ($live && $k eq '--vcpus' && defined $v->{node_vcpus}) { ($run, $src) = ($v->{node_vcpus}, 'node') }
+            next if ($want_v // "\0none") eq ($run // "\0none");
+            push @drift, { field => $k =~ s/\A--//r, running => $run // 'default', defined => $want_v // 'default', source => $src };
+        }
+        # cards and their segments: what the node lists, card by card, against the networks of the definition (names, not bridges, as a tenant knows them)
+        my %net_of = map { ref $self->layout->{$_} eq 'HASH' && defined $self->layout->{$_}{bridge} ? ($self->layout->{$_}{bridge} => $_) : () } keys %{ $self->layout };
+        my @want_net = map { ref $_ eq 'HASH' ? $_->{net} : $_ } @{ $vm->{nets} };
+        if ($live && ref $v->{node_cards} eq 'ARRAY') {
+            for my $i (0 .. ($#{ $v->{node_cards} } > $#want_net ? $#{ $v->{node_cards} } : $#want_net)) {
+                my ($rn, $dn) = ($v->{node_cards}[$i], $want_net[$i]);
+                $rn = $net_of{$rn} // $rn if defined $rn;
+                next if defined $rn && defined $dn && $rn eq $dn;
+                push @drift, { field => "card $i segment", running => $rn // 'none', defined => $dn // 'none', source => 'node' };
+            }
+        }
+        elsif ($live && @want_net) { push @{ $v->{drift_unreported} }, 'cards and their segments (the node listed no card)' }
+        # disks and their sizes: the node reports a guest's devices, not the size of a volume, so these are the record's (what create and grow-disk made)
+        for my $d (@{ $vm->{disks} }) {
+            my $rd = ref $rv->{disks} eq 'HASH' ? $rv->{disks}{ $d->{name} } : undef;
+            unless ($rd) { push @drift, { field => "disk $d->{name}", running => 'none', defined => ($d->{size} // 'present'), source => 'record' }; next }
+            next unless defined $d->{size} && ref $rd->{remote} eq 'ARRAY' && @{ $rd->{remote} };
+            my $had = $rv->{disks}{ $d->{name} }{grown_to} // $rd->{remote}[0]{size};
+            my $norm = sub { my $s = uc(shift // ''); $s =~ s/IB?\z//; $s =~ s/B\z//; $s };
+            # the definition may say the size the volume was made at or the one a grow-disk made it: only a third size is a difference
+            my %ok = map { $norm->($_) => 1 } grep { defined } ($had, $rd->{remote}[0]{size});
+            push @drift, { field => "disk $d->{name} size", running => $had, defined => $d->{size}, source => 'record' } if defined $had && !$ok{ $norm->($d->{size}) };
+        }
+        if (ref $rv->{disks} eq 'HASH') {
+            my %defd = map { $_->{name} => 1 } @{ $vm->{disks} };
+            push @drift, { field => "disk $_", running => 'present', defined => 'none', source => 'record' } for sort grep { !$defd{$_} } keys %{ $rv->{disks} };
+        }
+        next unless @drift;
+        $v->{drift} = \@drift;
+        $v->{waits_for_next_start} = [ map { $_->{field} } @drift ];
     }
     # The whole disks of the host a VM is defined with: its id, and whether the compute host still has it (undef: the node did
     # not say, as when the VM is not defined there).

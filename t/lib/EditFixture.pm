@@ -28,6 +28,8 @@ package EditSim {
                     elsif ($a[$i] eq '--mac') { $cards[-1]{mac} = $a[ ++$i ] }
                 }
                 $s->{domain}{$key} = 'shut off';
+                my %arg = map { $a[$_] => $a[ $_ + 1 ] } grep { $a[$_] =~ /\A--(?:memory|vcpus)\z/ } 1 .. $#a - 1;
+                $s->{info}{$key} = { mem => $arg{'--memory'}, vcpus => $arg{'--vcpus'} };    # what virsh dominfo says of the domain
                 $s->{cards}{$key} = \@cards;
                 $s->{disks}{$key} = [ map { $a[ $_ + 1 ] } grep { $a[$_] eq '--disk' } 0 .. $#a - 1 ];
                 return $ok->("VM $a[0] defined\n");
@@ -39,7 +41,8 @@ package EditSim {
                 my $st = $s->{domain}{$key};
                 return { rc => 4, stdout => '', stderr => "[vm-status] $a[0] is not defined\n" } unless defined $st;
                 my $i = 0;
-                return $ok->((join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
+                my $inf = $s->{info}{$key};
+                return $ok->((defined $inf && defined $inf->{mem} ? 'Max memory:     ' . ($inf->{mem} * 1024) . " KiB\nCPU(s):         $inf->{vcpus}\n" : '') . (join '', map { "NIC $a[0] " . $i++ . " - $_->{bridge} $_->{mac} vlans=- mtu=1500\n" } @{ $s->{cards}{$key} }) . "VM $a[0] $st\n");
             }
             if ($script eq 'vm-disk-add' && $s->{no_disk_script}) {
                 return { rc => 1, stdout => '', stderr => "script not permitted: not in scripts.conf\n" };
