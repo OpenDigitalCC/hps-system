@@ -49,7 +49,7 @@ package MigSim {
         if ($script eq 'vm-state-save') {
             push @{ $s->{calls} }, {%c};
             return { rc => 1, stdout => '', stderr => "the dispatcher reply was not a run result (hps-run exit 1)\n" } if $s->{down}{$mac};
-            if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
+            if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => ($s->{fail_text}{"$mac $script"} // "boom from $script\n") } }
             my $st = $s->{domain}{"$mac $a[0]"};
             return { rc => 4, stdout => '', stderr => "$a[0] is not defined\n" } unless defined $st;
             return { rc => 3, stdout => '', stderr => "refused: $a[0] is $st: only a running guest can be saved\n" } unless $st eq 'running';
@@ -61,7 +61,7 @@ package MigSim {
         if ($script eq 'vm-state-restore') {
             push @{ $s->{calls} }, {%c};
             return { rc => 1, stdout => '', stderr => "the dispatcher reply was not a run result (hps-run exit 1)\n" } if $s->{down}{$mac};
-            if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
+            if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => ($s->{fail_text}{"$mac $script"} // "boom from $script\n") } }
             my $st = $s->{domain}{"$mac $a[0]"};
             return { rc => 4, stdout => '', stderr => "$a[0] is not defined\n" } unless defined $st;
             return { rc => 3, stdout => '', stderr => "refused: $a[0] is already running\n" } if $st eq 'running';
@@ -76,7 +76,7 @@ package MigSim {
         if ($script eq 'iscsi-revoke') {
             push @{ $s->{calls} }, {%c};
             return { rc => 1, stdout => '', stderr => "the dispatcher reply was not a run result (hps-run exit 1)\n" } if $s->{down}{$mac};
-            if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => "boom from $script\n" } }
+            if (defined(my $rc = delete $s->{once}{"$mac $script"})) { return { rc => $rc, stdout => '', stderr => ($s->{fail_text}{"$mac $script"} // "boom from $script\n") } }
             my ($iqn, undef, $init) = @a;
             my $set = $s->{acl}{"$mac $iqn"} //= {};
             delete $set->{$init};
