@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+#
+# storage-zvol-snapshot - take, list or destroy ONE snapshot of a zvol.
+#
+# ctrl-exec allowlisted node script. Usage:
+#   storage-zvol-snapshot take    <dataset> <name>
+#   storage-zvol-snapshot list    <dataset>
+#   storage-zvol-snapshot destroy <dataset> <name>
+#
+#   <dataset>  <pool>/enc/<name> or <pool>/enc/vm/<name>  (as storage-zvol-create)
+#   <name>     ^[a-z][a-z0-9-]{0,31}$   the snapshot is <dataset>@<name>
+#
+# take      zfs snapshot <dataset>@<name>. An existing snapshot of that name is
+#           refused (3), never replaced. The volume is not written, stopped or
+#           quiesced by this script: a snapshot is as consistent as the volume
+#           is at that moment (HPS takes it only of a stopped machine's disk).
+# list      READ-ONLY. One line per snapshot of the zvol itself (not of a child),
+#           oldest first:  SNAP <name> used=<bytes> referenced=<bytes> creation=<epoch>
+#           then the last line  SNAPS <dataset> count=<n> used=<bytes> volsize=<bytes>
+#           used is what the snapshot alone holds (ZFS "used" of the snapshot).
+# destroy   zfs destroy <dataset>@<name>: one snapshot, never the zvol, never
+#           with -r or -R. A snapshot that is not there exits 0 (nothing to do).
+#
+# Last line: SNAP-TAKEN | SNAP-DESTROYED <dataset>@<name>, or the SNAPS line.
+# Exit: 0 done, 2 usage, 3 refused, 1 a command failed.
+
+set -euo pipefail
+
+ACTION=""
+DATASET=""
+SNAP=""
+
+log() {
+  printf '[storage-zvol-snapshot] %s\n' "$*" >&2
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: storage-zvol-snapshot take|destroy <pool>/enc/[vm/]<name> <snapshot>
+       storage-zvol-snapshot list <pool>/enc/[vm/]<name>
+Exit: 0 ok, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+parse_args() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      -*) log "unknown option: $arg"; usage; exit 2 ;;
+    esac
+  done
+  [[ $# -ge 2 ]] || { usage; exit 2; }
+  ACTION=$1
+  DATASET=$2
+  case "$ACTION" in
+    take | destroy) [[ $# -eq 3 ]] || { usage; exit 2; }; SNAP=$3 ;;
+    list) [[ $# -eq 2 ]] || { usage; exit 2; } ;;
+    *) usage; exit 2 ;;
+  esac
+  if [[ ! "$DATASET" =~ ^[a-z][a-z0-9_.-]*/enc/(vm/)?[A-Za-z0-9_-]+$ ]]; then
+    refuse "dataset '$DATASET' is not <pool>/enc/[vm/]<name>"
+  fi
+  if [[ -n "$SNAP" && ! "$SNAP" =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
+    refuse "snapshot name '$SNAP' does not match ^[a-z][a-z0-9-]{0,31}\$"
+  fi
+}
+
+# require_zvol: refuses an unknown dataset or one that is not a zvol.
+require_zvol() {
+  local type
+  printf '+ zfs list -H -o type %s\n' "$DATASET" >&2
+  if ! type=$(zfs list -H -o type "$DATASET" 2> /dev/null); then
+    refuse "'$DATASET' does not exist"
+  fi
+  [[ "$type" == "volume" ]] || refuse "'$DATASET' is a $type, not a zvol"
+}
+
+have_snapshot() {
+  zfs list -H -t snapshot -o name "$DATASET@$SNAP" > /dev/null 2>&1
+}
+
+do_take() {
+  require_zvol
+  if have_snapshot; then
+    refuse "'$DATASET@$SNAP' exists already; a snapshot is never replaced"
+  fi
+  run zfs snapshot "$DATASET@$SNAP"
+  printf 'SNAP-TAKEN %s@%s\n' "$DATASET" "$SNAP"
+}
+
+do_destroy() {
+  require_zvol
+  if ! have_snapshot; then
+    log "$DATASET@$SNAP does not exist; nothing to do"
+    printf 'SNAP-DESTROYED %s@%s\n' "$DATASET" "$SNAP"
+    return 0
+  fi
+  log "WILL DESTROY: snapshot $DATASET@$SNAP"
+  run zfs destroy "$DATASET@$SNAP"
+  printf 'SNAP-DESTROYED %s@%s\n' "$DATASET" "$SNAP"
+}
+
+do_list() {
+  local rows name used ref created count=0 total=0 vs
+  require_zvol
+  rows=$(run zfs list -H -p -t snapshot -d 1 -s createtxg -o name,used,referenced,creation "$DATASET")
+  while IFS=$'\t' read -r name used ref created; do
+    [[ -n "$name" ]] || continue
+    printf 'SNAP %s used=%s referenced=%s creation=%s\n' "${name#*@}" "$used" "$ref" "$created"
+    count=$((count + 1))
+    total=$((total + used))
+  done <<< "$rows"
+  vs=$(run zfs get -H -p -o value volsize "$DATASET")
+  printf 'SNAPS %s count=%s used=%s volsize=%s\n' "$DATASET" "$count" "$total" "$vs"
+}
+
+main() {
+  parse_args "$@"
+  case "$ACTION" in
+    take) do_take ;;
+    destroy) do_destroy ;;
+    list) do_list ;;
+  esac
+}
+
+main "$@"

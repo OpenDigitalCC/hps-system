@@ -181,7 +181,9 @@ sub summarise ($name, $raw, $grown = {}) {
 
 # definitions($wl): the summary of every stored definition, by name. Dies when one cannot be counted.
 sub definitions ($wl) {
-    return [ map { summarise($_, _read_json($wl, $_), grown_overlay($wl, $_)) } names($wl) ];
+    require HPS::Workload::Snapshot;
+    # snapshot_mib: what the workload's snapshots hold (HPS::Workload::Snapshot::held_mib); usage() counts it with the disk
+    return [ map { my $s = summarise($_, _read_json($wl, $_), grown_overlay($wl, $_)); $s->{snapshot_mib} = HPS::Workload::Snapshot::held_mib($wl, $_); $s } names($wl) ];
 }
 
 # grown_overlay($wl, $name): {"<vm>/<disk>" => MiB} of the disks of the workload that grow-disk made bigger than the definition says:
@@ -230,6 +232,17 @@ sub guard_grow ($wl, $name, $tenant, $extra_mib) {
     return ();
 }
 
+# guard_snapshot($wl, $name, $tenant): a snapshot is refused for a tenant whose use (snapshots included) leaves no room for even one MiB; the
+# snapshot itself holds nothing when it is taken, and what it comes to hold is counted as it is read (HPS::Workload::Snapshot). Returns notes.
+sub guard_snapshot ($wl, $name, $tenant) {
+    return () unless defined $tenant;
+    my $alloc = HPS::Allocation::get($wl->{registry}, $wl->_cluster, $tenant);
+    return ("tenant $tenant has no allocation: nothing is held") unless $alloc;
+    my $why = held($tenant, $alloc, usage(definitions($wl), $tenant), { workloads => 0, mem_mib => 0, vcpus => 0, disk_mib => 1 }, []);
+    _fail('refused', $why) if defined $why;
+    return ();
+}
+
 # usage(\@defs, $tenant, exclude => $name): what the tenant's defined workloads use.
 sub usage ($defs, $tenant, %o) {
     my %u = (mem_mib => 0, vcpus => 0, disk_mib => 0, workloads => 0);
@@ -237,6 +250,7 @@ sub usage ($defs, $tenant, %o) {
         next unless defined $d->{tenant} && $d->{tenant} eq $tenant;
         next if defined $o{exclude} && $d->{name} eq $o{exclude};
         $u{$_} += $d->{$_} for keys %u;
+        $u{disk_mib} += $d->{snapshot_mib} // 0;    # the space snapshots hold counts as disk (docs/WORKLOADS.md "Snapshots")
     }
     return \%u;
 }

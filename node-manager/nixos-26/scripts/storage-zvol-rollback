@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+#
+# storage-zvol-rollback - roll a zvol back to one of its snapshots.
+#
+# ctrl-exec allowlisted node script. Usage:
+#   storage-zvol-rollback <dataset> <snapshot> [--destroy-later]
+#
+#   <dataset>   <pool>/enc/<name> or <pool>/enc/vm/<name>
+#   <snapshot>  ^[a-z][a-z0-9-]{0,31}$   the snapshot <dataset>@<snapshot>
+#
+# Everything written to the zvol since the snapshot is lost. The snapshot must
+# exist. Snapshots LATER than it are never destroyed unless --destroy-later is
+# given: without it the script refuses (3), naming them, and runs nothing
+# (zfs rollback itself refuses the same). With it: zfs rollback -r, which
+# destroys the later snapshots (never clones: -R is not used). The zvol must
+# not be in use on this host (mounted, or holders/partitions on the device).
+# It may be exported: whoever logs in to it must be logged out first (HPS
+# asks the compute host, read-only, before it calls this).
+#
+# Last line: ZVOL-ROLLBACK <dataset>@<snapshot> destroyed_later=<n> volsize=<bytes>
+# Exit: 0 done, 2 usage, 3 refused, 1 a command failed.
+
+set -euo pipefail
+
+DATASET=""
+SNAP=""
+LATER=0
+
+log() {
+  printf '[storage-zvol-rollback] %s\n' "$*" >&2
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: storage-zvol-rollback <pool>/enc/[vm/]<name> <snapshot> [--destroy-later]
+Exit: 0 ok, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+parse_args() {
+  local arg pos=()
+  for arg in "$@"; do
+    case "$arg" in
+      --destroy-later) LATER=1 ;;
+      -*) log "unknown option: $arg"; usage; exit 2 ;;
+      *) pos+=("$arg") ;;
+    esac
+  done
+  [[ ${#pos[@]} -eq 2 ]] || { usage; exit 2; }
+  DATASET=${pos[0]}
+  SNAP=${pos[1]}
+  if [[ ! "$DATASET" =~ ^[a-z][a-z0-9_.-]*/enc/(vm/)?[A-Za-z0-9_-]+$ ]]; then
+    refuse "dataset '$DATASET' is not <pool>/enc/[vm/]<name>"
+  fi
+  if [[ ! "$SNAP" =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
+    refuse "snapshot name '$SNAP' does not match ^[a-z][a-z0-9-]{0,31}\$"
+  fi
+}
+
+require_zvol() {
+  local type
+  printf '+ zfs list -H -o type %s\n' "$DATASET" >&2
+  if ! type=$(zfs list -H -o type "$DATASET" 2> /dev/null); then
+    refuse "'$DATASET' does not exist"
+  fi
+  [[ "$type" == "volume" ]] || refuse "'$DATASET' is a $type, not a zvol"
+}
+
+# refuse_if_in_use: as storage-zvol-destroy: mounted, or a holder other than a partition.
+refuse_if_in_use() {
+  local rows row type mp first=1
+  printf '+ lsblk -n -r -o TYPE,MOUNTPOINTS /dev/zvol/%s\n' "$DATASET" >&2
+  rows=$(lsblk -n -r -o TYPE,MOUNTPOINTS "/dev/zvol/$DATASET" 2> /dev/null) || rows=""
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    type=${row%% *}
+    mp=""
+    [[ "$row" == *" "* ]] && mp=${row#* }
+    if ((first)); then
+      first=0
+      [[ -z "$mp" ]] || refuse "'$DATASET' is in use (mounted at $mp)"
+      continue
+    fi
+    [[ "$type" == part ]] || refuse "'$DATASET' is in use ($type holder on the device)"
+    [[ -z "$mp" ]] || refuse "'$DATASET' is in use (partition mounted at $mp)"
+  done <<< "$rows"
+}
+
+main() {
+  local later=() names n vs
+  parse_args "$@"
+  require_zvol
+  if ! zfs list -H -t snapshot -o name "$DATASET@$SNAP" > /dev/null 2>&1; then
+    refuse "'$DATASET@$SNAP' does not exist"
+  fi
+  refuse_if_in_use
+  # the snapshots of the zvol, oldest first; those after $SNAP are the later ones
+  names=$(run zfs list -H -t snapshot -d 1 -s createtxg -o name "$DATASET")
+  local seen=0
+  while IFS= read -r n; do
+    [[ -n "$n" ]] || continue
+    if ((seen)); then later+=("${n#*@}"); fi
+    [[ "${n#*@}" == "$SNAP" ]] && seen=1
+  done <<< "$names"
+  if ((${#later[@]} > 0 && !LATER)); then
+    refuse "rolling '$DATASET' back to '$SNAP' would destroy the later snapshot(s) ${later[*]}; give --destroy-later to do that"
+  fi
+  if ((${#later[@]} > 0)); then
+    log "WILL DESTROY: later snapshot(s) ${later[*]} of $DATASET"
+    run zfs rollback -r "$DATASET@$SNAP"
+  else
+    run zfs rollback "$DATASET@$SNAP"
+  fi
+  vs=$(run zfs get -H -p -o value volsize "$DATASET")
+  printf 'ZVOL-ROLLBACK %s@%s destroyed_later=%s volsize=%s\n' "$DATASET" "$SNAP" "${#later[@]}" "$vs"
+}
+
+main "$@"

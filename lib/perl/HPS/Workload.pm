@@ -2449,6 +2449,13 @@ sub _need_record ($self, $name, $op) {
     if (ref $rec->{renamed_from} eq 'HASH' && $rec->{renamed_from}{pending} && $op ne 'status' && $op ne 'console') {
         _fail('refused', "workload '$name' is the new name of '$rec->{renamed_from}{workload}', whose rename did not finish; finish it with hps-workload rename $rec->{renamed_from}{workload} $name, or put it back with hps-workload rename $name $rec->{renamed_from}{workload}");
     }
+    # A put-back (HPS::Workload::Snapshot) that stopped part way: some legs of the disk are rolled back and some are not. Nothing but status, console
+    # and destroy runs until the same put-back is run again.
+    if (ref $rec->{putback_pending} eq 'HASH' && $op !~ /\A(?:status|destroy|console)\z/) {
+        my $m = $rec->{putback_pending};
+        _fail('refused', "workload '$name' is part way through a put-back of $m->{vm}/$m->{disk} to snapshot '$m->{snapshot}'; finish it with hps-workload put-back $name $m->{vm} $m->{disk} $m->{snapshot}"
+            . ($m->{destroy_later} ? ' --destroy-later' : ''));
+    }
     if (ref $rec->{migrate_pending} eq 'HASH' && $op ne 'status' && $op ne 'console') {
         my $m = $rec->{migrate_pending};
         _fail('refused', "workload '$name' is part way through a migration from $m->{from} to $m->{to} (phase $m->{phase}); finish it with hps-workload migrate $name, "
@@ -3464,6 +3471,15 @@ sub _post_status ($self, $def, $out) {
         my @kd = map { my $e = $kept{"$vm->{name}/$_->{name}"}; +{ disk => $_->{name}, size => (defined $e && defined $e->{grown_to} ? $e->{grown_to} : $_->{size}),
             kept => JSON::PP::true, volumes => ($e ? JSON::PP::true : JSON::PP::false) } } grep { $_->{keep} } @{ $vm->{disks} };
         $vms{ $vm->{name} }{kept_disks} = \@kd if @kd;
+    }
+    # The snapshots of a VM's disks (HPS::Workload::Snapshot): from the record, no node is asked. A put-back that is part way is named.
+    require HPS::Workload::Snapshot;
+    for my $e (HPS::Workload::Snapshot::entries($self, $def->{name})) {
+        push @{ $vms{ $e->{vm} }{snapshots} }, { disk => $e->{disk}, name => $e->{name}, state => $e->{state}, taken_at => $e->{taken_at}, held_mib => $e->{held_mib} // 0 } if $vms{ $e->{vm} };
+    }
+    if (ref $rec->{putback_pending} eq 'HASH' && $vms{ $rec->{putback_pending}{vm} }) {
+        my $m = $rec->{putback_pending};
+        $vms{ $m->{vm} }{putback_pending} = { disk => $m->{disk}, snapshot => $m->{snapshot} };
     }
     for my $v (values %vms) {
         delete $v->{host_disk_seen};

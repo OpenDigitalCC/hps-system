@@ -90,6 +90,10 @@ in
       storage-zvol-grow.options.profile = "node";
       storage-zvol-list.source = mkScript "storage-zvol-list" (scriptsDir + "/storage-zvol-list");
       storage-zvol-list.options.profile = "node";
+      storage-zvol-snapshot.source = mkScript "storage-zvol-snapshot" (scriptsDir + "/storage-zvol-snapshot");
+      storage-zvol-snapshot.options.profile = "node";
+      storage-zvol-rollback.source = mkScript "storage-zvol-rollback" (scriptsDir + "/storage-zvol-rollback");
+      storage-zvol-rollback.options.profile = "node";
       storage-zfs-set.source = mkScript "storage-zfs-set" (scriptsDir + "/storage-zfs-set");
       storage-zfs-set.options.profile = "node";
       storage-status.source = mkScript "storage-status" (scriptsDir + "/storage-status");

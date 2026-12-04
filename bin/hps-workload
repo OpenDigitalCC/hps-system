@@ -15,6 +15,7 @@ use HPS::Workload::Move;
 use HPS::Workload::Rename;
 use HPS::Workload::Migrate;
 use HPS::Workload::Volumes;
+use HPS::Workload::Snapshot;
 use HPS::Workload::Edit;
 use HPS::Workload::Autostart;
 use HPS::Workload::BootServer;
@@ -58,6 +59,10 @@ Usage:
   hps-workload status  <name> [--vm <vm>] [--dry-run] [--json]   (per VM: its latest utilisation from the hypervisor)
   hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]
   hps-workload rename  <old> <new> [--dry-run] [--json]   (a STOPPED machine under another name, its disks, MACs and address kept; nothing on a node is renamed or copied; run again to finish, run <new> <old> to put it back)
+  hps-workload snapshot <name> <vm> <disk> <snapshot> [--dry-run] [--json]   (a snapshot of the disk of a STOPPED machine, every leg of a mirrored disk as one operation)
+  hps-workload snapshots <name> [<vm> <disk>] [--no-probe] [--json]   (the snapshots of a workload's disks and the space each holds)
+  hps-workload snapshot-delete <name> <vm> <disk> <snapshot> [--dry-run] [--json]
+  hps-workload put-back <name> <vm> <disk> <snapshot> [--destroy-later] [--dry-run] [--json]   (roll the disk of a STOPPED machine back to the snapshot; later snapshots are named and refused unless --destroy-later)
   hps-workload drop-disk <name> <vm> <disk> [--dry-run] [--json]   (remove a kept disk of a machine that does not exist: its volumes, exports and mirror legs)
   hps-workload console <name> [--vm <vm>] [--lines N] [--dry-run] [--json]
   hps-workload report  <name> [--vm <vm>] [--no-probe] [--since <N>m|h|d] [--json]   (a VM that will not start: storage, why, last errors; read-only)
@@ -323,6 +328,8 @@ sub render_status {
             if ($v->{recorded_state} // '') eq 'suspended';
         $out .= "    kept disk $_->{disk}: $_->{size}, stays when the machine is destroyed" . ($_->{volumes} ? '' : ' (its volumes are not recorded yet)') . "\n"
             for @{ $v->{kept_disks} // [] };
+        $out .= "    snapshot $_->{disk}\@$_->{name}: $_->{state}, taken " . ($_->{taken_at} // '-') . ", holds $_->{held_mib} MiB (counted against the allocation)\n" for @{ $v->{snapshots} // [] };
+        $out .= "    PUT-BACK PART WAY: $v->{putback_pending}{disk} to snapshot $v->{putback_pending}{snapshot}; run put-back again to finish it, the machine does not start meanwhile\n" if ref $v->{putback_pending} eq 'HASH';
         $out .= "    seed: $v->{seed}\n" if defined $v->{seed};
         $out .= "    waits for next start: " . join(', ', @{ $v->{waits_for_next_start} }) . " (changed in the definition; the guest has them from its next stop and start)\n" if ref $v->{waits_for_next_start} eq 'ARRAY';
         $out .= "    $v->{netboot_note}\n" if defined $v->{netboot_note};
@@ -595,6 +602,32 @@ sub move_verb {
     return defined $rc ? $rc : fail_exit($@);
 }
 
+# snapshot, snapshots, snapshot-delete and put-back (HPS::Workload::Snapshot): 0 done or planned, 3 refused (nothing changed), 1 failed part way, 4 not found.
+sub snapshot_verb {
+    my ($op, $name, $rest, %o) = @_;
+    my $want = $op eq 'snapshots' ? '<name> [<vm> <disk>]' : "<name> <vm> <disk> <snapshot>";
+    return usage("$op takes $want and " . ($op eq 'snapshots' ? '--no-probe, --json' : $op eq 'put-back' ? '--destroy-later, --dry-run, --json' : '--dry-run, --json')) if $o{other}
+        || ($op eq 'snapshots' ? (@$rest != 0 && @$rest != 2) || $o{dry_run} : @$rest != 3)
+        || ($o{later} && $op ne 'put-back') || ($o{no_probe} && $op ne 'snapshots');
+    my $rc = eval {
+        my $wl = HPS::Workload->new;
+        my ($vm, $disk, $snap) = @$rest;
+        if ($op eq 'snapshots') {
+            my $r = HPS::Workload::Snapshot::list($wl, $name, (@$rest ? (vm => $rest->[0], disk => $rest->[1]) : ()), probe => $o{no_probe} ? 0 : 1);
+            print $o{json} ? JSON::PP->new->canonical->pretty->encode($r) : HPS::Workload::Snapshot::render_list($r);
+            return 0;
+        }
+        my %a = (dry_run => $o{dry_run});
+        my $r = $op eq 'snapshot' ? HPS::Workload::Snapshot::take($wl, $name, $vm, $disk, $snap, %a)
+            : $op eq 'snapshot-delete' ? HPS::Workload::Snapshot::delete_snapshot($wl, $name, $vm, $disk, $snap, %a)
+            : HPS::Workload::Snapshot::putback($wl, $name, $vm, $disk, $snap, %a, destroy_later => $o{later});
+        print $o{json} ? JSON::PP->new->canonical->pretty->encode($r) : HPS::Workload::Snapshot::render_change($r, $op);
+        print "$op ok: $name $vm/$disk $snap\n" unless $o{dry_run} || $o{json};
+        return 0;
+    };
+    return defined $rc ? $rc : fail_exit($@);
+}
+
 # rename <old> <new> (HPS::Workload::Rename): the exit status is 0 renamed or planned, 3 refused (nothing changed), 1 failed part way (run it again).
 sub rename_verb {
     my ($name, $rest, %o) = @_;
@@ -729,7 +762,7 @@ sub main {
     my ($flavour, $egress, $dns, $tenant);
     my ($onarr, $nopr, $since, $afterjob, $afternet, $pnet, $prio, $bsrv, $bnic, $disk_o, $dmbps, $diops);
     my ($kept, $withdef);
-    my ($cold, $nomig, $domig);
+    my ($cold, $nomig, $domig, $dlater);
     my ($json, $dry, $resume, $any, $vm, $forget, $replace, $lines, $force, $project, $imgw, $nodes, $nobw, $anyr, $to);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'resume' => \$resume,
@@ -737,7 +770,7 @@ sub main {
         'replace' => \$replace, 'lines=s' => \$lines, 'force' => \$force, 'project=s' => \$project,
         'include-nodes' => \$nodes, 'kept' => \$kept, 'defined' => \$withdef, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
         'disk=s' => \$disk_o, 'disk-mbps=s' => \$dmbps, 'disk-iops=s' => \$diops,
-        'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to, 'cold' => \$cold, 'no-migrate' => \$nomig, 'migrate' => \$domig,
+        'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to, 'cold' => \$cold, 'destroy-later' => \$dlater, 'no-migrate' => \$nomig, 'migrate' => \$domig,
     ) or return usage();
     my $op   = shift @argv // return usage('operation required');
     return usage('--tenant is only for list, volumes and set') if defined $tenant && $op ne 'list' && $op ne 'set' && $op ne 'volumes';
@@ -756,6 +789,10 @@ sub main {
     return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry, kept => $kept, defined => $withdef, no_probe => $nopr) if $op eq 'list' || $op eq 'volumes' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
     my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
+    return snapshot_verb($op, $name, \@argv, json => $json, dry_run => $dry, later => $dlater, no_probe => $nopr,
+        other => ($other || $nodes || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops || defined $to || $cold))
+        if $op eq 'snapshot' || $op eq 'snapshots' || $op eq 'snapshot-delete' || $op eq 'put-back';
+    return usage('--destroy-later is only for put-back') if $dlater;
     return move_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'move';
     return migrate_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, cold => $cold, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'migrate';
     return rename_verb($name, \@argv, json => $json, dry_run => $dry, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops || defined $to || $cold)) if $op eq 'rename';
