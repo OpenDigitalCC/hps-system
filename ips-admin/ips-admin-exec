@@ -116,6 +116,10 @@ case "$TOOL" in
     # hps-segment create|remove|list|show ...: VXLAN segments. The operator's tool: the auth hook never lets a
     # tenant credential run it (a tenant makes its own with hps-tenant <tenant> segment ...).
     BIN=hps-segment ;;
+  hps-dns-upstream)
+    # hps-dns-upstream show|generate [--dry-run] [--cluster C] [--json]: the cluster as DNS upstream of its
+    # routers (docs/NETWORKING-DNS.md). The operator's tool: the auth hook never lets a tenant credential run it.
+    BIN=hps-dns-upstream ;;
   hps-tenant)
     # hps-tenant <tenant> <verb> [<workload>] [--json]: the tenant's own workloads. The auth hook
     # binds a tenant credential to its tenant as the first argument; the tool checks each workload's label.

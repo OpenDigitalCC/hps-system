@@ -118,7 +118,7 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   [ "$status" -eq 0 ]
   h="$CTRL_EXEC_DISPATCHER_CONF_DIR/hps-operator.conf"
   grep -qx 'ips_agent = ips.lab.hps' "$h"
-  grep -q '^scripts = hps-onboard hps-cluster-config .*ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state$' "$h"
+  grep -q '^scripts = hps-onboard hps-cluster-config .*ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state hps-dns-upstream$' "$h"
 }
 
 @test "an unpaired agent is paired: window, verified request under ips.<domain>, guarded approve, window closed" {
