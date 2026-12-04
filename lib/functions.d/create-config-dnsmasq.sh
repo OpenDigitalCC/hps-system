@@ -38,6 +38,7 @@ create_config_dnsmasq() {
   local dns_hosts="${services_dir}/dns_hosts"
   local dhcp_addresses="${services_dir}/dhcp_addresses"
   local dns_wildcards="${services_dir}/dns_wildcards"
+  local dns_servers="${services_dir}/dns_servers"
   
   # Get TFTP directory (populated at pre-start from the system tftp/ tree)
   local tftp_dir
@@ -86,6 +87,20 @@ create_config_dnsmasq() {
   dns_domain=$(cluster_registry "$cluster" get network_dns_domain 2>/dev/null)
   dns_domain=${dns_domain:-local}
   
+  # The cluster as DNS upstream of its routers (IPS-64): network_dns_listen names addresses of this
+  # host the resolver also answers on, besides the provisioning address. Empty: provisioning only.
+  # dnsmasq cannot restrict queries by source address: services/dns_permit.nft does (docs/NETWORKING-DNS.md).
+  local dns_listen_extra="" dns_listen_ip dns_listen_raw
+  dns_listen_raw=$(cluster_registry "$cluster" get network_dns_listen 2>/dev/null) || dns_listen_raw=""
+  dns_listen_raw=${dns_listen_raw//\"/}
+  for dns_listen_ip in ${dns_listen_raw//,/ }; do
+    if [[ "$dns_listen_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+      dns_listen_extra+="listen-address=${dns_listen_ip}"$'\n'
+    else
+      hps_log warn "network_dns_listen entry '${dns_listen_ip}' is not an IPv4 address; ignored"
+    fi
+  done
+
   hps_log info "Configuring dnsmasq on ${dhcp_ip}..."
   
   # Generate dnsmasq configuration
@@ -98,7 +113,7 @@ create_config_dnsmasq() {
 log-facility=DAEMON
 # Bind only to this IP (set dynamically from cluster config)
 listen-address=${dhcp_ip}
-# Answer on this interface only (the IPS is host-networked)
+${dns_listen_extra}# Answer on this interface only (the IPS is host-networked)
 interface=${dhcp_iface}
 bind-interfaces
 
@@ -126,6 +141,10 @@ addn-hosts=${dns_hosts}
 # Names answered for a whole workload, <vm>.<domain> and *.<vm>.<domain> (address=
 # lines written by dns_regenerate; dnsmasq reads them at start, so a change restarts it)
 conf-file=${dns_wildcards}
+# One forward per segment domain (to the router that declares provides_network on it) and the
+# upstream servers of the cluster (network_dns_upstream), written by hps-dns-upstream; dnsmasq re-reads
+# this file at SIGHUP (IPS-64)
+servers-file=${dns_servers}
 # Do not use /etc/hosts or /etc/resolv.conf
 no-hosts
 no-resolv
@@ -172,6 +191,11 @@ EOF
 
   touch "${dns_wildcards}" || {
     hps_log error "Failed to create ${dns_wildcards}"
+    return 1
+  }
+
+  touch "${dns_servers}" || {
+    hps_log error "Failed to create ${dns_servers}"
     return 1
   }
   

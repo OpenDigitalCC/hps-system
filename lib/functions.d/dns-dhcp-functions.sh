@@ -20,6 +20,10 @@
 #   - build_dhcp_addresses_file: MAC,IP,label reservations (dhcp_addresses)
 #   - build_dns_hosts_file: dns_hosts, from the registry, whether the host is
 #     powered on or not (a host with a reserved address always resolves)
+#   - build_dns_upstream_file: the cluster as DNS upstream of its routers (IPS-64): one forward per
+#     segment domain to the router that declares provides_network on it, the upstream servers, and
+#     the nftables file of the permitted sources (services/dns_servers, dns_permit.nft). dnsmasq
+#     re-reads dns_servers at the SIGHUP below. A failure is logged and does not fail the rest.
 #   - rewrites the IPS's own /etc/resolv.conf (active cluster only)
 #   - one dnsmasq reload (supervisor_reload_services dnsmasq); a failed reload
 #     is logged and is not an error: the files are right and the next start
@@ -73,6 +77,12 @@ dns_regenerate() {
     *) hps_log error "Failed to build DNS wildcards file"; dns_result=1; wild_changed=0 ;;
   esac
   
+
+  # The cluster as DNS upstream of its routers (IPS-64): forwards and permitted sources from the registry.
+  # dnsmasq reads dns_servers at SIGHUP, so a change needs no restart; a failure leaves the files as
+  # they were and does not stop the DHCP and DNS files above being used.
+  build_dns_upstream_file "$cluster" || hps_log warn "DNS upstream files not regenerated; the previous ones stand"
+
   if [[ $dhcp_result -ne 0 ]] || [[ $dns_result -ne 0 ]]; then
     hps_log error "DNS/DHCP regeneration completed with errors"
     return 1
@@ -94,6 +104,54 @@ dns_regenerate() {
   fi
 
   hps_log info "DNS/DHCP regeneration completed successfully"
+  return 0
+}
+
+#===============================================================================
+# build_dns_upstream_file
+# -----------------------
+# Write services/dns_servers and services/dns_permit.nft from the registry: the cluster as the
+# DNS upstream of the routers under it (IPS-64, docs/NETWORKING-DNS.md). The work is
+# bin/hps-dns-upstream generate (HPS::DnsUpstream); nothing is typed by hand.
+#
+# Usage: build_dns_upstream_file [cluster_name]
+#
+# Behaviour:
+#   - HPS_DNS_UPSTREAM_CMD overrides the program (tests)
+#   - when network_dns_listen is set (the resolver answers beyond the provisioning address) the file
+#     is loaded with nft at every regeneration (it replaces its own table, so twice is harmless;
+#     HPS_NFT overrides the program); a
+#     failure to load is logged as an error, because the permitted list is then not enforced
+#
+# Returns: 0 written or unchanged, 1 on failure (the files are left as they were)
+#===============================================================================
+build_dns_upstream_file() {
+  local cluster="${1:-}" cmd rc=0 out
+  if [[ -z "$cluster" ]]; then
+    cluster=$(hps_get_config active_cluster) || {
+      hps_log error "No cluster specified and no active cluster configured"
+      return 1
+    }
+  fi
+  cmd="${HPS_DNS_UPSTREAM_CMD:-${HPS_SYSTEM_BASE:-${HPS_BASE:-/srv}/hps-system}/bin/hps-dns-upstream}"
+  out=$("$cmd" generate --cluster "$cluster" 2>&1) || rc=$?
+  case "$rc" in
+    0) hps_log info "DNS upstream files unchanged" ;;
+    10) hps_log info "DNS upstream files written" ;;
+    *)
+      hps_log error "hps-dns-upstream generate failed (exit $rc): ${out//$'\n'/ }"
+      return 1
+      ;;
+  esac
+  local listen config_base nft
+  listen=$(cluster_registry "$cluster" get network_dns_listen 2> /dev/null) || listen=""
+  listen=${listen//\"/}
+  if [[ -n "${listen// /}" ]]; then
+    config_base=$(hps_get_config config_base) || return 1
+    nft="${HPS_NFT:-nft}"
+    "$nft" -f "${config_base}/clusters/${cluster}/services/dns_permit.nft" > /dev/null 2>&1 \
+      || hps_log error "dns_permit.nft was not loaded (${nft} -f failed): the resolver answers on ${listen} to every source until it is"
+  fi
   return 0
 }
 

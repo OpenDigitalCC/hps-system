@@ -1,0 +1,67 @@
+#!/usr/bin/env perl
+# hps-dns-upstream: the cluster as the DNS upstream of its routers (IPS-64, docs/NETWORKING-DNS.md).
+#
+#   show [--json]       READ-ONLY. Print what generate would write and why each forward, each
+#                       missing forward and each permitted source exists. Writes nothing.
+#   generate [--dry-run] [--json]
+#                       Write services/dns_servers (dnsmasq --servers-file) and
+#                       services/dns_permit.nft from the registry. --dry-run is show.
+#                       Exit 0 unchanged, 10 changed (dnsmasq must be told), 1 failed, 2 usage.
+#
+# dns_regenerate (the one path that regenerates DHCP and DNS) runs generate, so a change of a
+# segment, of its router or of the router's address reaches the resolver with it.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use JSON::PP;
+use HPS::Registry;
+use HPS::DnsUpstream;
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-dns-upstream: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-dns-upstream show [--cluster NAME] [--json]
+  hps-dns-upstream generate [--cluster NAME] [--dry-run] [--json]
+show reads the registry and prints what the resolver would be told and why; it writes nothing.
+generate writes services/dns_servers and services/dns_permit.nft; exit 0 unchanged, 10 changed.
+USAGE
+    return 2;
+}
+
+sub main {
+    my @argv = @_;
+    my ($cluster, $dry, $json);
+    GetOptionsFromArray(\@argv, 'cluster=s' => \$cluster, 'dry-run' => \$dry, 'json' => \$json) or return usage();
+    my $verb = shift @argv // return usage('a verb is needed: show or generate');
+    return usage("unknown verb '" . ($verb =~ s/[^A-Za-z0-9._-]/?/gr) . "'; one of show, generate") unless $verb =~ /\A(?:show|generate)\z/;
+    return usage("$verb takes no argument") if @argv;
+    return usage('--dry-run is for generate; show never writes') if $dry && $verb eq 'show';
+    my $rc = eval {
+        my $reg = HPS::Registry->new;
+        $cluster //= $reg->active_cluster;
+        my %in = HPS::DnsUpstream::gather($reg, $cluster, (defined $ENV{HPS_DNSMASQ_LEASES} ? (leases_file => $ENV{HPS_DNSMASQ_LEASES}) : ()));
+        die "network_dns_domain is not set for cluster $cluster\n" unless length $in{domain};
+        die "network_dhcp_ip is not set for cluster $cluster\n" unless length $in{ips_ip};
+        my $plan = HPS::DnsUpstream::plan(%in);
+        my @changed;
+        if ($verb eq 'generate' && !$dry) {
+            @changed = HPS::DnsUpstream::write_files($plan, $reg->cluster_dir($cluster) . '/services');
+        }
+        if ($json) { print JSON::PP->new->canonical->pretty->encode({ %$plan, written => \@changed }) }
+        else {
+            print HPS::DnsUpstream::render($plan);
+            if ($verb eq 'generate') { print $dry ? "\ndry run: nothing written\n" : "\nwritten: " . (@changed ? join(', ', @changed) : 'nothing changed') . "\n" }
+            print "\nnetwork_dns_listen is set, so dnsmasq.conf listens on more than the provisioning address: load services/dns_permit.nft before the resolver is relied on there\n"
+                if @{ $plan->{listen} } > 1;
+        }
+        return @changed ? 10 : 0;
+    };
+    unless (defined $rc) { my $e = $@; $e =~ s/\s+\z//; print STDERR "hps-dns-upstream: $e\n"; return 1 }
+    return $rc;
+}
+
+exit main(@ARGV);
