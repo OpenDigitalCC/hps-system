@@ -199,7 +199,8 @@ sub _users ($self, $name) {
         my $a = HPS::Allocation::get($self->{registry}, $self->_cluster, $t);    # dies (refused) when it cannot be read
         push @t, $t if $a && grep { $_ eq $name } @{ $a->{nets} };
     }
-    return (\@w, \@t);
+    my %own = map { $_->{name} => $_->{tenant} } @$defs;    # the label of each workload, for a message to a tenant
+    return (\@w, \@t, \%own);
 }
 
 #--- the hosts ----------------------------------------------------------------------
@@ -358,12 +359,16 @@ sub remove ($self, %a) {
     }
     my $entry  = $layout->{$name};
     my $owner  = $entry->{tenant};
-    my ($works, $tenants) = $self->_users($name);
+    my ($works, $tenants, $labels) = $self->_users($name);
     my @others = grep { !defined $owner || $_ ne $owner } @$tenants;
     my $why;
     if (@$works) {
+        # A tenant is told which of ITS OWN workloads hold the segment (a stored definition with no machine too), and only how many belong to others.
+        my @mine = defined $as ? grep { defined $labels->{$_} && $labels->{$_} eq $as } @$works : ();
+        my $other = defined $as ? @$works - @mine : 0;
         $why = defined $as
-            ? 'the segment ' . $name . ' is used by a workload: destroy it, or define it without the segment, first'
+            ? 'the segment ' . $name . ' is used by ' . (@mine ? (@mine == 1 ? 'a workload of yours' : scalar(@mine) . ' workloads of yours') . ' (' . join(', ', map { _safe($_) } @mine) . ')' : 'a workload')
+                . ($other ? ($other == 1 ? ' and 1 of another owner' : " and $other of another owner") : '') . ': destroy it, or define it without the segment, first'
             : "segment $name is named by " . scalar(@$works) . ' stored definition' . (@$works == 1 ? '' : 's') . ' (' . join(', ', @$works)
                 . '): destroy --forget them or define them without it first';
     }

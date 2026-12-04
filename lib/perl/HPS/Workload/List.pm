@@ -132,7 +132,30 @@ sub list ($wl, %a) {
         push @out, { name => $name, project => $project, state => $rec->{state}, class => HPS::Workload::class_of($rec), hosts => [ sort keys %host ],
             vms => scalar(keys %$vms), addresses => \@addr, created_at => $rec->{created_at}, tenant => $tenant };
     }
+    push @out, definition_rows($wl, %a) if $a{with_definitions};
+    @out = sort { $a->{name} cmp $b->{name} } @out;
     return \@out;
+}
+
+# definition_rows($wl, project => P, tenant => T): the stored definitions that have no record (no machine), as rows of list with the
+# state `defined` (not created): {name, project, state => 'defined', class, hosts, vms, addresses => [], created_at => undef, tenant}. The
+# tenant and the project are read from the definition; tenant => T keeps only the definitions whose tenant is exactly T.
+sub definition_rows ($wl, %a) {
+    my @out;
+    for my $name (HPS::Capacity::names($wl)) {
+        next if $wl->record($name);
+        my $raw = eval { HPS::Capacity::_read_json($wl, $name) };
+        next unless ref $raw eq 'HASH';
+        my $project = defined $raw->{project} && !ref $raw->{project} ? "$raw->{project}" : undef;
+        next if defined $a{project} && (!defined $project || $project ne $a{project});
+        my $tenant = HPS::Workload::tenant_of($raw);
+        next if defined $a{tenant} && (!defined $tenant || $tenant ne $a{tenant});
+        my @vms = grep { ref $_ eq 'HASH' } ref $raw->{vms} eq 'ARRAY' ? @{ $raw->{vms} } : ();
+        my %host = map { defined $_->{compute_host} && !ref $_->{compute_host} ? ($_->{compute_host} => 1) : () } @vms;
+        push @out, { name => $name, project => $project, state => 'defined', class => HPS::Workload::class_of($raw), hosts => [ sort keys %host ],
+            vms => scalar(@vms), addresses => [], created_at => undef, tenant => $tenant };
+    }
+    return @out;
 }
 
 sub render_list ($rows) {

@@ -229,7 +229,8 @@ sub verb_list_kept {
 
 sub verb_list {
     my ($wl, $tenant, $json) = @_;
-    my $rows = HPS::Workload::List::list($wl, tenant => $tenant);
+    # The machines and, marked in the STATE column as `defined`, the tenant's stored definitions that have no machine yet (or any more).
+    my $rows = HPS::Workload::List::list($wl, tenant => $tenant, with_definitions => 1);
     my @rows = map { +{ name => $_->{name}, tenant => $_->{tenant}, state => $_->{state}, class => $_->{class},
         vms => $_->{vms}, addresses => addresses_of($_->{addresses}), created_at => $_->{created_at} } }
         grep { defined $_->{tenant} && $_->{tenant} eq $tenant } @$rows;    # the filter again: nothing but the tenant's own

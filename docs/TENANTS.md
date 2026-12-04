@@ -185,7 +185,7 @@ halves.
 2. `hps-tenant` authorises each workload by its label.
 
 ```
-hps-tenant <tenant> list [--json]
+hps-tenant <tenant> list [--json]   (the machines, and the tenant's stored definitions with no machine, state `defined`)
 hps-tenant <tenant> status <workload> [--json]
 hps-tenant <tenant> start <workload> [--json]
 hps-tenant <tenant> stop <workload> [--force] [--json]
@@ -326,8 +326,12 @@ tenant's workload is refused when the growth, every leg counted, does not fit th
   exceed a figure or it uses a network that is not in the allocation's list. The text
   names the figure, the limit, the use and the request, for example
   `tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 1024 MiB,
-  requested 1025 MiB`. `--replace` counts the replaced definition out before the new
-  one in. The networks are checked first, then workloads, memory, vcpus and disk.
+  requested 1025 MiB`. `--replace` asks for the DIFFERENCE: the use holds the replaced definition once, and the
+  request is the new definition's figure less the old one's, for each of workloads, memory, vCPUs and disk (an
+  unchanged definition asks nothing, an edit that gives back asks less than nothing and always fits; a disk grown by
+  `grow-disk` counts at its grown size on both sides). A new disk costs its size times its copies, kept or not: 100G
+  on two copies is `requested 200 GiB`. The compute host's memory room is checked the same way (`memory <held> MiB
+  committed and <asked> MiB requested`, the held figure with the machine in it). The networks are checked first, then workloads, memory, vcpus and disk.
 - `hps-workload set <name> --tenant <t>` into a tenant that has an allocation applies
   the same check to the workload's stored definition (a workload that is already
   the tenant's is not counted twice; a workload with no stored definition is refused).
@@ -380,7 +384,7 @@ is named on one line and the segment stays created: the next `net-up`, or a work
 every host is built; exit 4, "created, N host(s) not built", otherwise.
 
 Remove acts only on a segment (`segment` true): a hand-written network is never removed by it (exit 3). It is refused (exit 3,
-nothing changed) while a stored workload definition names the segment (the workloads are listed), while an allocation other than the
+nothing changed) while a stored workload definition names the segment (a tenant is told which of its own workloads, a stored definition with no machine too, and how many of another owner, never their names; the operator's message lists them all), while an allocation other than the
 owner's lists it (the tenants are listed), and when the segment is the only network of its owner's allocation (an allocation keeps
 at least one). It then runs `net-vxlan-remove <vni> <bridge>` on every transit host and takes the name out of the owner's allocation
 and the layout. A host that fails, cannot be reached or has an older bundle without the script (the agent answers that the script

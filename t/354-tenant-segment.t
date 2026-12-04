@@ -194,7 +194,15 @@ TenantFixture::alloc($f, 'acme-evil', nets => ['mgmt'], host => 'sch-001', segme
     reset_calls();
     ($rc, $out, $err) = tenant('beta', 'segment', 'remove', 'web');
     is($rc, 3, 'remove while a workload names it: refused');
-    is($err, "hps-tenant: segment remove web: the segment beta-web is used by a workload: destroy it, or define it without the segment, first\n", 'in plain words, with no workload name');
+    is($err, "hps-tenant: segment remove web: the segment beta-web is used by a workload of yours (app): destroy it, or define it without the segment, first\n", 'in plain words, naming the tenant\'s own workload (a stored definition with no machine too)');
+    # a holder of another owner is counted, never named
+    StorageFixture::write_def($f, TenantFixture::odef('opx', 'acme', nets => [ 'mgmt', 'beta-web' ]));
+    ($rc, $out, $err) = tenant('beta', 'segment', 'remove', 'web');
+    is($err, "hps-tenant: segment remove web: the segment beta-web is used by a workload of yours (app) and 1 of another owner: destroy it, or define it without the segment, first\n", 'another owner\'s workload is only counted');
+    unlike($err, qr/opx/, 'its name is not shown');
+    unlink $wl->definition_path('opx');
+    ($rc, $out, $err) = tenant('beta', 'segment', 'remove', 'web');
+    like($err, qr/workload of yours \(app\):/, 'and gone again');
     is_deeply(node_calls(), [], 'no node called');
     ok(exists layout()->{'beta-web'}, 'still there');
     # destroy the definition: removable

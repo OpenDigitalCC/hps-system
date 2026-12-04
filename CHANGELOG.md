@@ -14,6 +14,10 @@ capabilities and removals are called out explicitly.
 
 ## 2026-12-04
 
+- **Fixed** `define --replace` of a machine that exists asked the allocation and the compute host for the whole new machine and printed it as the request (`requested 500 GiB` for a 100G disk added to a 150G root on two copies). It now asks for the difference between the new definition and the stored one for disk, memory, vCPUs and workloads, in a use that holds the machine once (`in use 706 GiB, requested 200 GiB`); an unchanged definition asks nothing and an edit that gives back always fits. The host's memory room is checked the same way.
+- **Changed** a tenant's `segment remove` refusal names the tenant's own workloads that hold the segment (a stored definition with no machine too) and says only how many belong to another owner.
+- **Added** `hps-tenant <tenant> list` shows the tenant's stored definitions that have no machine, state `defined`; `hps-workload list --defined` does the same for the operator (the plain `list` is as before).
+
 Eight faults found by a proof on the lab; each has a test that fails without its fix. Two more found by the re-proof follow them.
 
 - **Fixed** a node without a script (the dispatcher's `script not permitted: not in scripts.conf`) is read the same way by `migrate`, `grow-disk`, the live edit and the carry-in, and each now names `hps-node bundle-refresh`.

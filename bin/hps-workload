@@ -60,7 +60,7 @@ Usage:
   hps-workload report  <name> [--vm <vm>] [--no-probe] [--since <N>m|h|d] [--json]   (a VM that will not start: storage, why, last errors; read-only)
   hps-workload define  <name> [--replace] [--dry-run] [--json]   (the JSON definition on stdin; --replace of a machine that exists is an edit: each change is LIVE, NEXT START, STORED or REFUSED, no disk is touched)
   hps-workload show-definition <name>
-  hps-workload list   [--project <P>] [--tenant <T>] [--json]
+  hps-workload list   [--project <P>] [--tenant <T>] [--defined] [--json]   (--defined adds the stored definitions that have no machine, with the state "defined")
   hps-workload list --kept [--tenant <T>] [--json]   (the disks kept beyond their machines, with whether the machine exists)
   hps-workload set-class <name> <1-4> [--dry-run] [--json]
   hps-workload set <name> --tenant <T|''> [--dry-run] [--json]   (the owner label; '' removes it; stands alone)
@@ -445,7 +445,7 @@ sub catalogue_verb {
             print $o{json} ? $js->encode({ kept => $rows }) : HPS::Workload::List::render_kept($rows, legs => 1);
         }
         elsif ($op eq 'list') {
-            my $rows = HPS::Workload::List::list($wl, project => $o{project}, tenant => $o{tenant});
+            my $rows = HPS::Workload::List::list($wl, project => $o{project}, tenant => $o{tenant}, with_definitions => $o{defined});
             print $o{json} ? $js->encode({ workloads => $rows }) : HPS::Workload::List::render_list($rows);
         }
         elsif ($op eq 'egress') {
@@ -705,14 +705,14 @@ sub main {
     my @argv = @_;
     my ($flavour, $egress, $dns, $tenant);
     my ($onarr, $nopr, $since, $afterjob, $afternet, $pnet, $prio, $bsrv, $bnic, $disk_o, $dmbps, $diops);
-    my ($kept);
+    my ($kept, $withdef);
     my ($cold, $nomig, $domig);
     my ($json, $dry, $resume, $any, $vm, $forget, $replace, $lines, $force, $project, $imgw, $nodes, $nobw, $anyr, $to);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'resume' => \$resume,
         'allow-any-pool-name' => \$any, 'vm=s' => \$vm, 'forget' => \$forget, 'image-written' => \$imgw,
         'replace' => \$replace, 'lines=s' => \$lines, 'force' => \$force, 'project=s' => \$project,
-        'include-nodes' => \$nodes, 'kept' => \$kept, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
+        'include-nodes' => \$nodes, 'kept' => \$kept, 'defined' => \$withdef, 'after-job=s' => \$afterjob, 'after-net-job=s' => \$afternet, 'on-storage-arrival' => \$onarr, 'provides-network=s' => \$pnet, 'priority=s' => \$prio, 'boot-server=s' => \$bsrv, 'boot-nic=s' => \$bnic,
         'disk=s' => \$disk_o, 'disk-mbps=s' => \$dmbps, 'disk-iops=s' => \$diops,
         'no-boot-wait' => \$nobw, 'no-probe' => \$nopr, 'since=s' => \$since, 'any-reason' => \$anyr, 'flavour=s' => \$flavour, 'egress=s' => \$egress, 'dns=s' => \$dns, 'tenant=s' => \$tenant, 'to=s' => \$to, 'cold' => \$cold, 'no-migrate' => \$nomig, 'migrate' => \$domig,
     ) or return usage();
@@ -724,12 +724,13 @@ sub main {
     return usage('--migrate is only for drain') if $domig && $op ne 'drain';
     return usage('--migrate and --no-migrate are opposites: give one') if $domig && $nomig;
     return usage('--kept is only for list') if $kept && $op ne 'list';
+    return usage('--defined is only for list') if $withdef && $op ne 'list';
     if ($op eq 'report') {
         return usage('workload name required') unless @argv;
         my $rname = shift @argv;
         return report_verb($rname, json => $json, vm => $vm, no_probe => $nopr, since => $since, rest => [@argv], dry => $dry);
     }
-    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry, kept => $kept) if $op eq 'list' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
+    return catalogue_verb($op, \@argv, json => $json, project => $project, tenant => $tenant, dry_run => $dry, kept => $kept, defined => $withdef) if $op eq 'list' || $op eq 'images' || $op eq 'egress' || $op eq 'capacity';
     my $name = shift @argv // return usage($op eq 'drain' || $op eq 'undrain' || $op eq 'autostart' || $op eq 'autostart-retry' ? 'host required' : 'workload name required');
     my $other = ($resume || $any || defined $vm || $forget || $replace || defined $lines || $force || defined $project || $imgw || $anyr);
     return move_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'move';

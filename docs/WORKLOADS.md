@@ -313,11 +313,13 @@ Through the operator API: `hps-workload-define` (`docs/OPERATOR.md`).
 ### Finding workloads, images and addresses
 
 ```
-hps-workload list [--project <P>] [--tenant <T>] [--json]
+hps-workload list [--project <P>] [--tenant <T>] [--defined] [--json]
 hps-workload images [--json]
 hps-workload capacity [--json]
 hps-workload status <name> --json          (per VM: addresses)
 ```
+
+`list --defined` adds the stored definitions that have no machine (never created, or destroyed without `--forget`), with the state `defined`, their project, class, VM count and tenant from the definition and no address or time of creation. The plain `list` shows machines only, as the browser reads it; `hps-tenant <tenant> list` shows the tenant's own definitions with no machine in its list, marked `defined` in the STATE column and in `--json`.
 
 `list` shows every recorded workload (a `workload_<name>` key of the cluster
 configuration; the `_destroyed` audit keys are not workloads): name, project
