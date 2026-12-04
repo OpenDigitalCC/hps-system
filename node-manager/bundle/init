@@ -443,7 +443,7 @@ step_packages() {
     # that looks like a secret hides only that line). hps-node bundle-refresh shows them.
     if [[ "$MODE" != boot ]]; then
       printf 'HPS-INIT-SUMMARY kept=%s installed=%s\n' "${PKG_KEPT:-0}" "${PKG_INSTALLED:-0}" >&2
-      printf 'HPS-INIT-PACKAGES kept=%s installed=%s\n' "${PKG_KEPT_NAMES// /,}" "${PKG_INSTALLED_NAMES// /,}" >&2
+      printf 'HPS-INIT-PACKAGES kept=%s installed=%s\n' "$(tr ' ' , <<< "${PKG_KEPT_NAMES:-}")" "$(tr ' ' , <<< "${PKG_INSTALLED_NAMES:-}")" >&2
     fi
   fi
   adapter_init "$IPS" "$OS_VERSION"
