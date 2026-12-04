@@ -744,7 +744,12 @@ nothing). A node call that exits non-zero ends the run at once.
 `status`
 :   Per VM `vm-status` and per mirror `mirror-status`; reports the recorded and
     the node-reported state. A failing node call makes the exit status 1 but
-    the report is still printed. For a VM with a seed (now or at create) a
+    the report is still printed. A stopped (or only defined) machine's mirrors
+    are stopped on its host, and `mirror-status` says so with exit 3 (`is not a
+    mirror on this node`): that is its normal state, shown as `mirror <name>: not
+    assembled (the machine is stopped)` and not a failed call; the same answer
+    for a machine recorded running is a failure, and any other failed call still
+    exits 1. For a VM with a seed (now or at create) a
     `seed:` line: `as written`, or `changed since create` / `none written`
     (destroy and create to apply it). Each VM also carries its latest
     utilisation, read (read-only, once per compute host) from the host's newest

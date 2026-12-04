@@ -3445,6 +3445,13 @@ sub _post_status ($self, $def, $out) {
         }
         else {
             my ($l) = reverse grep { /^MIRROR \S+ / } @lines;
+            # A stopped machine's mirrors are stopped on its host (vm-stop, then mirror-stop, which removes the mirror's record there), so
+            # mirror-status of one answers exit 3 "<mirror> is not a mirror on this node": that is the normal state, said as such and not a
+            # failed call. The same answer for a machine recorded running (or paused, migrating) stays a failure.
+            if ($r->{rc} == 3 && !defined $l && ($r->{stderr} // '') =~ /is not a mirror on this node/ && ($rec->{vms}{ $r->{vm} }{state} // '') =~ /\A(?:stopped|defined)\z/) {
+                push @{ $v->{mirrors} }, { name => $r->{mirror}, state => 'not assembled (the machine is stopped)', rc => 0 };
+                next;
+            }
             push @{ $v->{mirrors} }, { name => $r->{mirror}, state => (defined $l ? $l =~ s/^MIRROR \S+ //r : 'unknown'), rc => $r->{rc} };
         }
         if ($r->{rc} != 0) { $v->{ok} = 0; $out->{ok} = 0 }
