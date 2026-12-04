@@ -154,7 +154,7 @@ sub disk_of { my ($wl) = @_; return GrowFixture::disk_mib($wl, 'acme') }
     my $before = state($f, $wl, $sim);
     # 20 GiB in use; the grow is 2 GiB x 2 legs = 4 GiB more
     TenantFixture::alloc($f, 'acme', hosts => [ 'ca', 'cb', 'cc', 'tch-001' ], disk_hosts => [ 'sch-001', 'sch-002' ], mem_mib => 20000, vcpus => 16, disk_gib => 23, workloads => 20);
-    refused('the tenant allocation (23 GiB, 24 needed with both legs)', $wl, qr/tenant acme: disk would exceed the allocation: limit 23 GiB, in use 20 GiB, requested 4 GiB \(every leg counted\)/, '12G');
+    refused('the tenant allocation (23 GiB, 24 needed with both legs)', $wl, qr/tenant acme: disk would exceed the allocation: limit 23 GiB, in use 20 GiB, requested 4 GiB \(every leg counted\); 3 GiB remain/, '12G');
     is(scalar(() = $sim->calls), 0, 'no node was asked');
     TenantFixture::alloc($f, 'acme', hosts => [ 'ca', 'cb', 'cc', 'tch-001' ], disk_gib => 24, mem_mib => 20000, vcpus => 16, workloads => 20, disk_hosts => [ 'sch-001', 'sch-002' ]);
     ok(grow($wl, '12G')->{ok}, 'with 24 GiB it fits exactly');

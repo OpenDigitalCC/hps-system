@@ -117,7 +117,7 @@ sub events { my ($log, $state) = @_; return grep { /HPS-(?:EVENT|ALERT) pri=\S+ 
     # The tenant's own create is capped.
     my $cap = err(sub { $seg->create(name => 'third', tenant => 'acme', as_tenant => 1) });
     is($cap->kind, 'refused', 'a tenant create beyond the cap is refused');
-    like($cap->message, qr/tenant acme: segments would exceed the allocation: limit 1, in use 2, requested 1/, 'with the limit and the use');
+    like($cap->message, qr/tenant acme: segments would exceed the allocation: limit 1, in use 2, requested 1; 0 remain/, 'with the limit and the use');
     ok(!exists layout($f)->{'acme-third'}, 'nothing written');
     TenantFixture::alloc($f, 'acme', nets => [ 'mgmt', 'acme-lan', 'acme-second' ], segments => 3);
     my $r3 = $seg->create(name => 'third', tenant => 'acme', as_tenant => 1);

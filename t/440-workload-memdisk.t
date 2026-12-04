@@ -160,14 +160,14 @@ sub tmem {
     local $MoveFixture::LIMIT{ca} = 100000;
     my $e = err_of(sub { tmem($wl, 't1', mem => 4096, memory => '8193M') });
     is(kind($e), 'refused', 'tenant: 4096 + 8193 is one MiB over the allocation of 12288: refused');
-    like(msg($e), qr/tenant acme: memory would exceed the allocation: limit 12288 MiB, in use 0 MiB, requested 12289 MiB/, 'tenant: the text counts the disk');
+    like(msg($e), qr/tenant acme: memory would exceed the allocation: limit 12288 MiB, in use 0 MiB, requested 12289 MiB; 12288 MiB remain/, 'tenant: the text counts the disk');
     ok(!-e $wl->definition_path('t1'), 'tenant: nothing was written');
     ok(!err_of(sub { tmem($wl, 't1', mem => 4096, memory => '8G') }), 'tenant: exactly at the allocation: accepted') or diag msg($@);
     my $def = MoveFixture::def_of($wl, 't1');
     is_deeply($def->{vms}[0]{disks}[1], { name => 'scratch', memory => '8G' }, 'tenant: the stored disk is {name, memory}: HPS gave it no legs');
     ok(exists $def->{vms}[0]{disks}[0]{legs}, 'tenant: the root disk still got its legs');
     $e = err_of(sub { tmem($wl, 't2', mem => 256, memory => '64M') });
-    like(msg($e), qr/memory would exceed the allocation: limit 12288 MiB, in use 12288 MiB, requested 320 MiB/, 'tenant: the use is memory plus disk');
+    like(msg($e), qr/memory would exceed the allocation: limit 12288 MiB, in use 12288 MiB, requested 320 MiB; 0 MiB remain/, 'tenant: the use is memory plus disk');
     my $u = HPS::Capacity::usage(HPS::Capacity::definitions($wl), 'acme');
     is($u->{mem_mib}, 12288, 'usage: memory plus the memory disk');
     is($u->{disk_mib}, 20 * 1024, 'usage: the disk figure is the root disk only (10G, two legs), the memory disk is not in it');
@@ -175,7 +175,7 @@ sub tmem {
     my $op = md_def(name => 'op', vm => 'op-vm', host => 'ca', mem => 256, memory => '64M');
     $wl->define('op', MoveFixture::js($op));
     $e = err_of(sub { $wl->set_tenant('op', 'acme') });
-    like(msg($e), qr/memory would exceed the allocation: limit 12288 MiB, in use 12288 MiB, requested 320 MiB/, 'set --tenant: held by memory plus disk');
+    like(msg($e), qr/memory would exceed the allocation: limit 12288 MiB, in use 12288 MiB, requested 320 MiB; 0 MiB remain/, 'set --tenant: held by memory plus disk');
 }
 {
     # the allocation of exactly the machine and a disk only for the disk: a tenant that may use the disk's memory

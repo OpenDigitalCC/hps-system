@@ -45,13 +45,13 @@ sub exceeds { my ($e) = @_; return MoveFixture::msg($e) =~ /exceed the allocatio
     fit($f, disk_gib => 29);
     $e = tenant_edit($wl, grow_disks([ data => '5G' ]));
     is(MoveFixture::kind($e), 'refused', 'one GiB short: refused');
-    is(MoveFixture::msg($e), 'tenant acme: disk would exceed the allocation: limit 29 GiB, in use 20 GiB, requested 10 GiB',
+    is(MoveFixture::msg($e), 'tenant acme: disk would exceed the allocation: limit 29 GiB, in use 20 GiB, requested 10 GiB; 9 GiB remain',
         'the in use holds the machine once and the request is the new disk alone');
     fit($f, disk_gib => 40);
     $e = tenant_edit($wl, grow_disks([ data => '5G' ], [ more => '5G' ]));
     ok(!exceeds($e), 'two new disks: 20 in use and 20 asked fit in 40') or diag MoveFixture::msg($e);
     $e = tenant_edit($wl, grow_disks([ data => '5G' ], [ more => '6G' ]));
-    is(MoveFixture::msg($e), 'tenant acme: disk would exceed the allocation: limit 40 GiB, in use 20 GiB, requested 22 GiB', 'the request is the sum of the new disks, each size times copies');
+    is(MoveFixture::msg($e), 'tenant acme: disk would exceed the allocation: limit 40 GiB, in use 20 GiB, requested 22 GiB; 20 GiB remain', 'the request is the sum of the new disks, each size times copies');
 }
 
 # a kept disk is counted as any other: its size times its copies
@@ -59,7 +59,7 @@ sub exceeds { my ($e) = @_; return MoveFixture::msg($e) =~ /exceed the allocatio
     my ($f, $wl) = fresh();
     fit($f, disk_gib => 29);
     my $e = tenant_edit($wl, sub { my $legs = $_[0]{vms}[0]{disks}[0]{legs}; push @{ $_[0]{vms}[0]{disks} }, { name => 'data', size => '5G', keep => JSON::PP::true, legs => $legs } });
-    like(MoveFixture::msg($e), qr/limit 29 GiB, in use 20 GiB, requested 10 GiB\z/, 'a new kept disk of 5G on two copies asks 10 GiB');
+    like(MoveFixture::msg($e), qr/limit 29 GiB, in use 20 GiB, requested 10 GiB; 9 GiB remain\z/, 'a new kept disk of 5G on two copies asks 10 GiB');
 }
 
 # every figure of the allocation is the difference, not the whole machine again
@@ -67,13 +67,13 @@ sub exceeds { my ($e) = @_; return MoveFixture::msg($e) =~ /exceed the allocatio
     my ($f, $wl) = fresh();
     fit($f);
     my $e = tenant_edit($wl, sub { $_[0]{vms}[0]{memory_mib} = 1536 });
-    is(MoveFixture::msg($e), 'tenant acme: memory would exceed the allocation: limit 1024 MiB, in use 1024 MiB, requested 512 MiB', 'memory: the 512 MiB more, in a use that holds the 1024');
+    is(MoveFixture::msg($e), 'tenant acme: memory would exceed the allocation: limit 1024 MiB, in use 1024 MiB, requested 512 MiB; 0 MiB remain', 'memory: the 512 MiB more, in a use that holds the 1024');
     fit($f, mem_mib => 1536);
     $e = tenant_edit($wl, sub { $_[0]{vms}[0]{memory_mib} = 1536 });
     ok(!exceeds($e), 'memory raised to exactly the allocation: accepted') or diag MoveFixture::msg($e);
     fit($f);
     $e = tenant_edit($wl, sub { $_[0]{vms}[0]{vcpus} = 3 });
-    is(MoveFixture::msg($e), 'tenant acme: vcpus would exceed the allocation: limit 1 vcpus, in use 1 vcpus, requested 2 vcpus', 'vCPUs: the 2 more');
+    is(MoveFixture::msg($e), 'tenant acme: vcpus would exceed the allocation: limit 1 vcpus, in use 1 vcpus, requested 2 vcpus; 0 vcpus remain', 'vCPUs: the 2 more');
     fit($f, vcpus => 3);
     $e = tenant_edit($wl, sub { $_[0]{vms}[0]{vcpus} = 3 });
     ok(!exceeds($e), 'vCPUs raised to exactly the allocation: accepted') or diag MoveFixture::msg($e);
@@ -89,7 +89,7 @@ sub exceeds { my ($e) = @_; return MoveFixture::msg($e) =~ /exceed the allocatio
     my $e = tenant_edit($wl, sub { $_[0]{project} = 'other' });
     ok(!exceeds($e), 'one workload allowed, one stored: replacing it asks for no second') or diag MoveFixture::msg($e);
     $e = MoveFixture::err_of(sub { MoveFixture::tdefine($wl, 'second') });
-    is(MoveFixture::msg($e), 'tenant acme: workloads would exceed the allocation: limit 1 workloads, in use 1 workloads, requested 1 workloads', 'a second workload is still asked for whole');
+    is(MoveFixture::msg($e), 'tenant acme: workloads would exceed the allocation: limit 1 workloads, in use 1 workloads, requested 1 workloads; 0 workloads remain', 'a second workload is still asked for whole');
 }
 
 # a disk grown by grow-disk counts at its grown size on both sides: a definition that still says the size it was made at asks nothing
@@ -100,7 +100,7 @@ sub exceeds { my ($e) = @_; return MoveFixture::msg($e) =~ /exceed the allocatio
     my $e = tenant_edit($wl, sub { });
     ok(!exceeds($e), 'the grown disk (15G, 30 GiB on two copies) in a 30 GiB allocation: the unchanged definition asks nothing') or diag MoveFixture::msg($e);
     $e = tenant_edit($wl, grow_disks([ data => '1G' ]));
-    is(MoveFixture::msg($e), 'tenant acme: disk would exceed the allocation: limit 30 GiB, in use 30 GiB, requested 2 GiB', 'a new disk beside it asks its own 2 GiB, in a use that holds the grown 30');
+    is(MoveFixture::msg($e), 'tenant acme: disk would exceed the allocation: limit 30 GiB, in use 30 GiB, requested 2 GiB; 0 GiB remain', 'a new disk beside it asks its own 2 GiB, in a use that holds the grown 30');
 }
 
 # the operator's guard of the compute host's memory: the same difference, said so

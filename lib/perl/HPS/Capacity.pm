@@ -226,7 +226,7 @@ sub guard_grow ($wl, $name, $tenant, $extra_mib) {
     my $used = usage(definitions($wl), $tenant);
     my $limit = $alloc->{disk_gib} * 1024;
     _fail('refused', "tenant $tenant: disk would exceed the allocation: limit " . gib($limit) . ' GiB, in use ' . gib($used->{disk_mib})
-        . ' GiB, requested ' . gib($extra_mib) . ' GiB (every leg counted)') if $used->{disk_mib} + $extra_mib > $limit;
+        . ' GiB, requested ' . gib($extra_mib) . ' GiB (every leg counted); ' . gib($limit > $used->{disk_mib} ? $limit - $used->{disk_mib} : 0) . ' GiB remain') if $used->{disk_mib} + $extra_mib > $limit;
     return ();
 }
 
@@ -272,7 +272,7 @@ sub gib ($mib) {
 }
 
 # held($tenant, \%alloc, \%in_use, \%request, \@nets): undef when the request fits, else the
-# refusal text naming the figure, its limit, the current use and the request. The first
+# refusal text naming the figure, its limit, the current use, the request and what remains. The first
 # figure that does not fit is named; the network list is checked first, since it is not a quantity.
 sub held ($tenant, $alloc, $used, $req, $nets) {
     for my $n (@$nets) {
@@ -286,7 +286,7 @@ sub held ($tenant, $alloc, $used, $req, $nets) {
         next if $ask <= 0 || $cur + $ask <= $limit;    # a request of nothing, or less (an edit that gives back), fits whatever the use is
         my $show = $div == 1 ? sub { $_[0] } : \&gib;
         return "tenant $tenant: $fig would exceed the allocation: limit " . $show->($limit) . " $unit, in use " . $show->($cur)
-            . " $unit, requested " . $show->($ask) . " $unit";
+            . " $unit, requested " . $show->($ask) . " $unit; " . $show->($limit > $cur ? $limit - $cur : 0) . " $unit remain";
     }
     return;
 }

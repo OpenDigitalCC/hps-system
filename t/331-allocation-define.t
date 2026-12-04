@@ -32,19 +32,19 @@ sub fresh {
     define($wl, TenantFixture::odef('a1', 'acme', mem => 1024, vcpus => 1, disk => '10G'));
     my $e = refusal($wl, TenantFixture::odef('a2', 'acme', mem => 1025));
     is($e && $e->kind, 'refused', 'memory one MiB over: refused');
-    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 1024 MiB, requested 1025 MiB', 'the text names the figure, the limit, the use and the request');
+    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 1024 MiB, requested 1025 MiB; 1024 MiB remain', 'the text names the figure, the limit, the use and the request');
     ok(!stored($wl, 'a2'), 'nothing was written');
     define($wl, TenantFixture::odef('a2', 'acme', mem => 1024));
     ok(stored($wl, 'a2'), 'exactly at the limit: accepted');
     $e = refusal($wl, TenantFixture::odef('a3', 'acme', mem => 256));
-    is(msg($e), 'tenant acme: workloads would exceed the allocation: limit 2 workloads, in use 2 workloads, requested 1 workloads', 'the third workload: refused, the count in the text');
+    is(msg($e), 'tenant acme: workloads would exceed the allocation: limit 2 workloads, in use 2 workloads, requested 1 workloads; 0 workloads remain', 'the third workload: refused, the count in the text');
     ok(!stored($wl, 'a3'), 'nothing was written');
 }
 {
     my ($f, $wl) = fresh(vcpus => 3, mem_mib => 8192);
     define($wl, TenantFixture::odef('a1', 'acme', vcpus => 2));
     my $e = refusal($wl, TenantFixture::odef('a2', 'acme', vcpus => 2));
-    is(msg($e), 'tenant acme: vcpus would exceed the allocation: limit 3 vcpus, in use 2 vcpus, requested 2 vcpus', 'vcpus: refused with the numbers');
+    is(msg($e), 'tenant acme: vcpus would exceed the allocation: limit 3 vcpus, in use 2 vcpus, requested 2 vcpus; 1 vcpus remain', 'vcpus: refused with the numbers');
     define($wl, TenantFixture::odef('a2', 'acme', vcpus => 1));
     ok(stored($wl, 'a2'), 'vcpus: at the limit is accepted');
 }
@@ -52,7 +52,7 @@ sub fresh {
     my ($f, $wl) = fresh(disk_gib => 20, mem_mib => 8192);
     define($wl, TenantFixture::odef('a1', 'acme', disk => '10G'));
     my $e = refusal($wl, TenantFixture::odef('a2', 'acme', disk => '11G'));
-    is(msg($e), 'tenant acme: disk would exceed the allocation: limit 20 GiB, in use 10 GiB, requested 11 GiB', 'disk: refused with the numbers in GiB');
+    is(msg($e), 'tenant acme: disk would exceed the allocation: limit 20 GiB, in use 10 GiB, requested 11 GiB; 10 GiB remain', 'disk: refused with the numbers in GiB');
     define($wl, TenantFixture::odef('a2', 'acme', disk => '10G'));
     ok(stored($wl, 'a2'), 'disk: at the limit is accepted');
 }
@@ -62,11 +62,11 @@ sub fresh {
     my ($f, $wl) = fresh(disk_gib => 30, mem_mib => 8192);
     my @mirror = ({ host => 'sch-001', pool => 'lab' }, { host => 'sch-002', iqn => 'iqn.2026-01.lab.sch-002:x-root', portal => '192.0.2.50' });
     my $e = refusal($wl, TenantFixture::odef('m1', 'acme', disk => '16G', legs => \@mirror));
-    is(msg($e), 'tenant acme: disk would exceed the allocation: limit 30 GiB, in use 0 GiB, requested 32 GiB', 'a 16G disk with two legs is 32 GiB');
+    is(msg($e), 'tenant acme: disk would exceed the allocation: limit 30 GiB, in use 0 GiB, requested 32 GiB; 30 GiB remain', 'a 16G disk with two legs is 32 GiB');
     define($wl, TenantFixture::odef('m1', 'acme', disk => '15G', legs => \@mirror));
     ok(stored($wl, 'm1'), 'a 15G disk with two legs is 30 GiB: accepted');
     $e = refusal($wl, TenantFixture::odef('m2', 'acme', disk => '1G'));
-    is(msg($e), 'tenant acme: disk would exceed the allocation: limit 30 GiB, in use 30 GiB, requested 1 GiB', 'the mirror is counted twice in the use');
+    is(msg($e), 'tenant acme: disk would exceed the allocation: limit 30 GiB, in use 30 GiB, requested 1 GiB; 0 GiB remain', 'the mirror is counted twice in the use');
     my $u = HPS::Capacity::usage(HPS::Capacity::definitions($wl), 'acme');
     is($u->{disk_mib}, 30 * 1024, 'usage: 30720 MiB');
 }
@@ -106,13 +106,13 @@ sub fresh {
     define($wl, TenantFixture::odef('r1', 'acme', mem => 2048), replace => 1);
     pass('replace with the same size fits: the old one is not counted twice');
     $e = refusal($wl, TenantFixture::odef('r1', 'acme', mem => 2049), replace => 1);
-    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 2048 MiB, requested 1 MiB', 'replace over the limit: the use holds the replaced machine, and what is asked is the 1 MiB more');
+    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 2048 MiB, requested 1 MiB; 0 MiB remain', 'replace over the limit: the use holds the replaced machine, and what is asked is the 1 MiB more');
     is(decode_json(TenantFixture::slurp($wl->definition_path('r1')))->{vms}[0]{memory_mib}, 2048, 'the refused replace left the old definition');
     my ($f2, $wl2) = fresh(mem_mib => 2048);
     define($wl2, TenantFixture::odef('r1', 'acme', mem => 1024));
     define($wl2, TenantFixture::odef('r2', 'acme', mem => 1024));
     $e = refusal($wl2, TenantFixture::odef('r1', 'acme', mem => 1025), replace => 1);
-    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 2048 MiB, requested 1 MiB', 'the other workload counts in the use, and the request is the 1 MiB more');
+    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 2048 MiB, requested 1 MiB; 0 MiB remain', 'the other workload counts in the use, and the request is the 1 MiB more');
     define($wl2, TenantFixture::odef('r1', 'acme', mem => 1024), replace => 1);
     pass('and the replace that fits goes through');
     define($wl2, TenantFixture::odef('r1', 'acme', mem => 256), replace => 1);
@@ -201,7 +201,7 @@ sub fresh {
     $wl->run('create', 'big');
     my $e = eval { $wl->set_tenant('big', 'acme'); 1 } ? undef : $@;
     is($e && $e->kind, 'refused', 'set --tenant into a full allocation: refused');
-    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 1024 MiB, requested 2048 MiB', 'with the numbers');
+    is(msg($e), 'tenant acme: memory would exceed the allocation: limit 2048 MiB, in use 1024 MiB, requested 2048 MiB; 1024 MiB remain', 'with the numbers');
     ok(!defined HPS::Workload::tenant_of(DrainFixture::rec($f, 'big')), 'the record is unchanged');
     ok(!exists decode_json(TenantFixture::slurp($wl->definition_path('big')))->{tenant}, 'the definition is unchanged');
     $e = eval { $wl->set_tenant('big', 'acme', dry_run => 1); 1 } ? undef : $@;
@@ -214,7 +214,7 @@ sub fresh {
     # a third workload: the count
     StorageFixture::write_def($f, TenantFixture::odef('tiny', undef, mem => 256));
     $e = eval { $wl->set_tenant('tiny', 'acme'); 1 } ? undef : $@;
-    like(msg($e), qr/^tenant acme: workloads would exceed the allocation: limit 2 workloads, in use 2 workloads, requested 1 workloads/, 'the workload count holds at set --tenant');
+    like(msg($e), qr/^tenant acme: workloads would exceed the allocation: limit 2 workloads, in use 2 workloads, requested 1 workloads; 0 workloads remain/, 'the workload count holds at set --tenant');
     # moving a workload that is already the tenant's is not counted twice
     $r = $wl->set_tenant('own', 'acme');
     is($r->{tenant}, 'acme', 'a workload already of the tenant: no check against itself');

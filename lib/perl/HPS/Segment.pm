@@ -297,7 +297,7 @@ sub create ($self, %a) {
                 or _fail('refused', "tenant $tenant has no allocation: the HPS operator sets one before a segment is made for it");
             if ($a{as_tenant}) {
                 my $have = () = HPS::Vxlan::segments($layout, tenant => $tenant);
-                _fail('refused', "tenant $tenant: segments would exceed the allocation: limit $alloc->{segments}, in use $have, requested 1")
+                _fail('refused', "tenant $tenant: segments would exceed the allocation: limit $alloc->{segments}, in use $have, requested 1; " . ($alloc->{segments} > $have ? $alloc->{segments} - $have : 0) . ' remain')
                     if $have + 1 > $alloc->{segments};
             }
         }

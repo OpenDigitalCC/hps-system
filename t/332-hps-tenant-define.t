@@ -199,7 +199,7 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     is($rc, 0, 'memory within the allocation') or diag $err;
     ($rc, $out, $err) = tdefine('acme', 'm2', TenantFixture::tdef('m2', mem => 1100));
     is($rc, 3, 'memory over: refused (3)');
-    like($err, qr/^hps-tenant: define m2: tenant acme: memory would exceed the allocation: limit 4096 MiB, in use 3000 MiB, requested 1100 MiB$/, 'the figure, the limit, the use and the request');
+    like($err, qr/^hps-tenant: define m2: tenant acme: memory would exceed the allocation: limit 4096 MiB, in use 3000 MiB, requested 1100 MiB; 1096 MiB remain$/, 'the figure, the limit, the use and the request');
     ok(!stored('m2'), 'nothing written');
     ($rc) = tdefine('acme', 'm2', TenantFixture::tdef('m2', vcpus => 4));
     is($rc, 3, 'vcpus over');
@@ -507,7 +507,7 @@ for my $w ([ 'beta-web', 'beta', 1 ], [ 'evil-web', 'acme-evil', 1 ], [ 'loose',
     # mir1 (20) and mir2 (30) are in use: 50 of 50
     ($rc, $out, $err) = tdefine('mirt', 'mir4', TenantFixture::tdef('mir4', disk => '1G', mem => 256));
     is($rc, 3, 'a mirrored disk over the allocation: refused') or diag $err;
-    is($err, "hps-tenant: define mir4: tenant mirt: disk would exceed the allocation: limit 50 GiB, in use 50 GiB, requested 2 GiB\n",
+    is($err, "hps-tenant: define mir4: tenant mirt: disk would exceed the allocation: limit 50 GiB, in use 50 GiB, requested 2 GiB; 0 GiB remain\n",
         'the refusal states the limit, the use and the request, all as the cluster spends them');
     ok(HPS::Log::is_secret($err) ? 0 : 1, 'the refusal is not withheld by hps-log');
     ok(!stored('mir4'), 'nothing written');

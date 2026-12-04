@@ -86,14 +86,14 @@ TenantFixture::alloc($f, 'acme-evil', nets => ['mgmt'], host => 'sch-001', segme
     reset_calls();
     ($rc, $out, $err) = tenant('acme', 'segment', 'create', 'third');
     is($rc, 3, 'beyond the cap: refused (3)');
-    is($err, "hps-tenant: segment create third: tenant acme: segments would exceed the allocation: limit 2, in use 2, requested 1\n", 'a plain message with the figures');
+    is($err, "hps-tenant: segment create third: tenant acme: segments would exceed the allocation: limit 2, in use 2, requested 1; 0 remain\n", 'a plain message with the figures');
     ok(!exists layout()->{'acme-third'}, 'nothing written');
     is_deeply(node_calls(), [], 'no node called');
 
     # a tenant with the default cap of 0
     ($rc, $out, $err) = tenant('nocap', 'segment', 'create', 'lan');
     is($rc, 3, 'the default figure is 0: the tenant cannot create');
-    like($err, qr/limit 0, in use 0, requested 1/, 'says limit 0');
+    like($err, qr/limit 0, in use 0, requested 1; 0 remain/, 'says limit 0');
     # a tenant with no allocation
     ($rc, $out, $err) = tenant('stranger', 'segment', 'create', 'lan');
     is($rc, 3, 'a tenant with no allocation: refused');
@@ -109,7 +109,7 @@ TenantFixture::alloc($f, 'acme-evil', nets => ['mgmt'], host => 'sch-001', segme
     is($rc, 0, 'the operator creates beyond the cap') or diag $err;
     is(scalar(HPS::Vxlan::segments(layout(), tenant => 'acme')), 3, 'and it counts: 3 segments');
     ($rc, $out, $err) = tenant('acme', 'segment', 'create', 'more');
-    like($err, qr/limit 2, in use 3, requested 1/, 'the tenant is then over the figure');
+    like($err, qr/limit 2, in use 3, requested 1; 0 remain/, 'the tenant is then over the figure');
 }
 
 #=== list ==================================================================================================
