@@ -47,8 +47,8 @@ my %VM_CLASS = (priority => 'STORED', provides_network => 'STORED', boot_server 
     mem_hard_limit_mib => 'NEXT START', io_weight => 'NEXT START', hardware => 'NEXT START', boot_nic => 'NEXT START');
 my %VM_WHY = (
     seed => 'the seed is on the disk already; an edit is used at the next create',
-    memory_mib => 'a running guest keeps its memory until it is stopped and started (memory on demand is a separate item)',
-    vcpus => 'a running guest keeps its CPUs until it is stopped and started',
+    memory_mib => 'a running guest keeps its memory until it is stopped and started: vm-define gives the guest a maximum equal to its memory (<memory> and <currentMemory> the same), so the balloon has no room above it (maximum = the memory it has now, the edit is outside it); memory on demand is a separate item (IPS-50, IPS-62)',
+    vcpus => 'a running guest keeps its CPUs until it is stopped and started: vm-define gives the guest as many CPUs as its maximum (<vcpu> with no <current>), so no CPU can be added live (maximum = the CPUs it has now, the edit is outside it); taking one away live is not offered either',
     hardware => 'the hardware of a guest is defined when it starts',
     provides_network => 'read at autostart', priority => 'read at start', boot_server => 'read at autostart and start',
 );
