@@ -816,6 +816,27 @@ what they do is in `docs/STORAGE-FAULTS.md`.
 Through `hps-op`, values that do not fit an argument go through
 `hps-cluster-config-apply` with `--input`.
 
+## hps-dns-upstream
+
+The cluster as the DNS upstream of its routers (`docs/NETWORKING-DNS.md`). The
+cluster defaults to the active one; `--cluster NAME` selects another.
+
+`hps-dns-upstream show [--json]`
+: Read-only. Prints what the resolver would be told and why: one forward per
+  segment domain to the router that declares `provides_network` on it, the
+  segments that get none and the reason, the upstreams, and each permitted
+  source and why it is permitted. Writes nothing.
+
+`hps-dns-upstream generate [--dry-run] [--json]`
+: Writes `services/dns_servers` (dnsmasq `servers-file`) and
+  `services/dns_permit.nft` from the registry. `--dry-run` prints without
+  writing. Exit 0 unchanged, 10 changed, 1 failed, 2 usage. `dns_regenerate` runs it.
+
+The keys are `network_dns_mode`, `network_dns_upstream`, `network_dns_permit`
+and `network_dns_listen`, set with `hps-cluster-config set`. An empty permitted
+list means the cluster's own networks and its routers only. Through the
+operator API: `hps-op --cred FILE hps-dns-upstream show`.
+
 ## hps-registry-keys
 
 The registry key catalogue, and a read-only check of stored values.
@@ -885,7 +906,7 @@ Tools it runs: `hps-onboard`, `hps-cluster-config`, `hps-cluster-config-apply`,
 `hps-bmc`, `hps-bmc-credential`, `hps-node`, `hps-storage`, `hps-workload`,
 `hps-workload-define`, `hps-pins`, `hps-ips-check`, `hps-monitor`,
 `ips-syslog-forward`, `hps-repo`, `hps-log`, `hps-metrics`, `hps-issues`,
-`hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-segment`, `hps-tenant`
+`hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-segment`, `hps-dns-upstream`, `hps-tenant`
 (`<tenant> list|status|start|stop|restart|create|destroy|show-definition [<workload>]`, `<tenant> segment create|remove|list`, `<tenant> labels`),
 `hps-tenant-define` (`<tenant> <workload>`, the definition as the run's input; with `hps-tenant`, the two
 tools a tenant credential runs) and `hps-tenant-admin` (the allocation; never a tenant's).
