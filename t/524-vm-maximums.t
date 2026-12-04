@@ -26,10 +26,10 @@ ok(!exists $v->{vms}[0]{memory_max_mib} && !exists $v->{vms}[0]{vcpus_max}, 'abs
 $v = accepts(sub { $_[0]{memory_max_mib} = 4096; $_[0]{vcpus_max} = 4 }, 'both maximums');
 is_deeply([ @{ $v->{vms}[0] }{qw(memory_max_mib vcpus_max)} ], [ 4096, 4 ], 'kept');
 accepts(sub { $_[0]{memory_max_mib} = 2048; $_[0]{vcpus_max} = 2 }, 'a maximum equal to the start figure');
-refuses(sub { $_[0]{memory_max_mib} = 1024 }, qr/memory_max_mib must be a whole number from memory_mib \(2048\)/, 'memory_max_mib below memory_mib');
+refuses(sub { $_[0]{memory_max_mib} = 1024 }, qr/memory_mib \(2048\) is above memory_max_mib \(1024\): raise memory_max_mib to at least 2048, or lower memory_mib to at most 1024/, 'memory_max_mib below memory_mib: both figures and which to raise');
 refuses(sub { $_[0]{memory_max_mib} = 'x' }, qr/memory_max_mib/, 'memory_max_mib text');
 refuses(sub { $_[0]{memory_max_mib} = 262145 }, qr/memory_max_mib/, 'memory_max_mib over the cap');
-refuses(sub { $_[0]{vcpus_max} = 1 }, qr/vcpus_max must be a whole number from vcpus \(2\)/, 'vcpus_max below vcpus');
+refuses(sub { $_[0]{vcpus_max} = 1 }, qr/vcpus \(2\) is above vcpus_max \(1\): raise vcpus_max to at least 2, or lower vcpus to at most 1/, 'vcpus_max below vcpus: both figures and which to raise');
 refuses(sub { $_[0]{vcpus_max} = 65 }, qr/vcpus_max/, 'vcpus_max over the cap');
 refuses(sub { $_[0]{vcpus_max} = undef }, qr/vcpus_max/, 'vcpus_max null');
 refuses(sub { $_[0]{memory_max_mib} = 4096; push @{ $_[0]{disks} }, { name => 'ram', memory => '128M' } }, qr/memory_max_mib is refused for a machine with a disk held in memory/, 'a maximum with a disk held in memory');
@@ -75,6 +75,16 @@ refuses(sub { $_[0]{memory_max_mib} = 4096; $_[0]{mem_hard_limit_mib} = 2048 + 1
     ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'define', 'mx', '--replace' ], stdin => JSON::PP->new->encode($def));
     isnt($rc, 0, 'a wrong maximum is refused');
     like($out . $err, qr/vcpus_max/, 'naming the field');
+    # an edit with the figure above the maximum of the same definition: both figures and which to raise, for the tenant too
+    $def->{vms}[0]{vcpus_max} = 4;
+    $def->{vms}[0]{memory_mib} = 8192;
+    ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'define', 'mx', '--replace' ], stdin => JSON::PP->new->encode($def));
+    isnt($rc, 0, 'memory above the maximum of the same definition: refused');
+    like($out . $err, qr/memory_mib \(8192\) is above memory_max_mib \(4096\): raise memory_max_mib to at least 8192, or lower memory_mib to at most 4096/, 'both figures named and which to raise');
+    $def->{vms}[0]{memory_mib} = 1024;
+    $def->{vms}[0]{vcpus} = 6;
+    ($rc, $out, $err) = TenantFixture::run_cli($tmp, 'hps-tenant', [ 'acme', 'define', 'mx', '--replace' ], stdin => JSON::PP->new->encode($def));
+    like($out . $err, qr/vcpus \(6\) is above vcpus_max \(4\): raise vcpus_max to at least 6, or lower vcpus to at most 4/, 'the same for the CPUs');
 }
 
 done_testing;

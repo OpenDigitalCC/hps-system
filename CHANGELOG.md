@@ -14,6 +14,7 @@ capabilities and removals are called out explicitly.
 
 ## 2026-12-04
 
+- **Changed** a definition with `memory_mib` above its own `memory_max_mib` (or `vcpus` above `vcpus_max`) is refused naming both figures and which to raise, for the operator and the tenant, instead of the range text (IPS-50, lab proof).
 - **Changed** `hps-cluster-config get KEY` of a key that is not set but has a default prints the default and that it is the default, `host_memory_max_ratio is not set (default 2.0)`, exit 0, for every key the catalogue gives a default (a key with none is still "not set", exit 4) (IPS-50, lab proof).
 - **Changed** the `GUESTS` line of `hps-node resources` (`host-resources`) says which figure is which (IPS-50): `memory_mib` is the memory the running guests have now (`Used memory`; it was the maximum), and the new `memory_max_mib` the sum of the maximums, so a ballooned guest is no longer counted at its maximum beside `COMMITTED`. The key `memory_mib` keeps its place in the line, so a parser that reads it now reads the figure now.
 - **Changed** one count of what a machine holds (IPS-50, the owner's ruling): while a `NEXT START` edit of memory or vCPUs is stored, `hps-workload capacity`, `hps-tenant-admin show`, the allocation check, placement, a host's room and the destination of `move`/`migrate`/`drain` all count the figure the machine has now (`HPS::Capacity::as_running`), the same figure `hps-node resources` `COMMITTED` counts; the edit is checked against the allocation for its stored figure when it is stored.

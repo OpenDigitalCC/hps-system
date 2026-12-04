@@ -270,6 +270,11 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     _bad($where, 'memory_mib must be 256-262144') unless _int_in($vm->{memory_mib}, 256, 262144);
     _bad($where, 'vcpus must be 1-64') unless _int_in($vm->{vcpus}, 1, 64);
     # The maximums (IPS-50): what a running machine can be given by a balloon and by adding CPUs. Absent means the figure it starts with.
+    # a maximum BELOW the figure in the same definition: both figures named and which to raise (a lower figure fits under the maximum, a higher maximum fits the figure)
+    _bad($where, "memory_mib ($vm->{memory_mib}) is above memory_max_mib ($vm->{memory_max_mib}): raise memory_max_mib to at least $vm->{memory_mib}, or lower memory_mib to at most $vm->{memory_max_mib}")
+        if exists $vm->{memory_max_mib} && _plain($vm->{memory_max_mib}) && $vm->{memory_max_mib} =~ /^[0-9]+\z/ && $vm->{memory_max_mib} < $vm->{memory_mib};
+    _bad($where, "vcpus ($vm->{vcpus}) is above vcpus_max ($vm->{vcpus_max}): raise vcpus_max to at least $vm->{vcpus}, or lower vcpus to at most $vm->{vcpus_max}")
+        if exists $vm->{vcpus_max} && _plain($vm->{vcpus_max}) && $vm->{vcpus_max} =~ /^[0-9]+\z/ && $vm->{vcpus_max} < $vm->{vcpus};
     _bad($where, 'memory_max_mib must be a whole number from memory_mib (' . $vm->{memory_mib} . ') to 262144')
         if exists $vm->{memory_max_mib} && !_int_in($vm->{memory_max_mib}, $vm->{memory_mib}, 262144);
     _bad($where, 'vcpus_max must be a whole number from vcpus (' . $vm->{vcpus} . ') to 64')
