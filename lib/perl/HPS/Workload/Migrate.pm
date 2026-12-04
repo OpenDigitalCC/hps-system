@@ -92,7 +92,7 @@ sub _context ($wl, $name, %a) {
     _refuse("workload '$name' is partly destroyed (iSCSI legs pending); finish it with destroy") if $rec->{destroy_pending};
     _refuse("a move of workload '$name' is unfinished (move_pending); finish it with hps-workload move $name --to $rec->{move_pending}{to}") if ref $rec->{move_pending} eq 'HASH';
     _refuse("--to '$a{to}' is not a host name or MAC") if defined $a{to} && $a{to} !~ $HOST_RE;
-    my $c = { wl => $wl, name => $name, rec => $rec, def => $def, raw => $raw, mark => $mark, dry => ($a{dry_run} ? 1 : 0), plan => [], registry => [],
+    my $c = { wl => $wl, name => $name, rec => $rec, def => $def, raw => $raw, mark => $mark, dry => ($a{dry_run} ? 1 : 0), plan => [], steps => [], registry => [],
         notes => [], cold => ($a{cold} ? 1 : 0), no_backout => ($a{no_backout} ? 1 : 0), reg => $reg, a => \%a };
     my %rvm = ref $rec->{vms} eq 'HASH' ? %{ $rec->{vms} } : ();
     $c->{rvm} = \%rvm;
@@ -276,10 +276,26 @@ sub _do ($c, $mac, $label, $script, $args, $what = undef) {
         push @{ $c->{plan} }, { n => scalar(@{ $c->{plan} }) + 1, host => $label, script => $script, args => [@$args], (defined $what ? (what => $what) : ()) };
         return { rc => 0, stdout => '', stderr => '', dry => 1 };
     }
+    my $t0 = $c->{wl}{now}->();
     my $r = $c->{wl}{runner}->call(mac => $mac, script => $script, args => [@$args], input => undef);
     $r->{rc} //= 1;
-    $c->{wl}->_log('info', "migrate $c->{name}: $label: $script @$args: exit $r->{rc}");
+    my $s = _took($c, $label, $script, $t0);
+    $c->{wl}->_log('info', "migrate $c->{name}: $label: $script @$args: exit $r->{rc} ($s s)");
     return $r;
+}
+
+# _took($c, $label, $what, $t0): records how long a call took (whole seconds, from the verb's clock) and returns it. The steps are in
+# the verb's answer and in the text of a failure, so the pause can be read step by step.
+sub _took ($c, $label, $what, $t0) {
+    my $s = int($c->{wl}{now}->() - $t0 + 0.5);
+    push @{ $c->{steps} }, { host => $label, script => $what, seconds => $s };
+    return $s;
+}
+
+# " Per step: ..." for the text of a failure, or nothing when no call has been made.
+sub _timing ($c) {
+    return '' unless @{ $c->{steps} || [] };
+    return ' Per step: ' . join(', ', map { "$_->{script} on $_->{host} $_->{seconds} s" } @{ $c->{steps} }) . '.';
 }
 
 # A read-only question, asked in the plan and in the run.
@@ -299,7 +315,9 @@ sub _st ($c, $host, $op, %a) {
         return;
     }
     delete $a{what};
+    my $t0 = $c->{wl}{now}->();
     $st->run($op, %a);
+    _took($c, $host, "storage $op", $t0);
     return;
 }
 
@@ -444,6 +462,7 @@ sub _migrate ($wl, $name, %a) {
         $out->{pause_seconds} = $c->{pause_seconds} if defined $c->{pause_seconds};
         $out->{migrated} = $back ? 0 : 1;
         $out->{backed_out} = $c->{backed_out} if $c->{backed_out};
+        $out->{steps} = $c->{steps};
         $out->{seconds} = $wl->{now}->() - $started;
         return $out;
     }
@@ -472,10 +491,10 @@ sub _run_forward ($c) {
     my $ok2 = eval { _back($c2); 1 };
     if ($ok2) {
         $c->{backed_out} = 1;
-        _fail($e->kind eq 'refused' ? 'refused' : 'failed', "migrate $c->{name}: $reason. The workload was put back and runs on $c->{from_label}; nothing is left to clean up");
+        _fail($e->kind eq 'refused' ? 'refused' : 'failed', "migrate $c->{name}: $reason. The workload was put back and runs on $c->{from_label}; nothing is left to clean up." . _timing($c));
     }
     my $e2 = $@;
-    _fail('failed', "migrate $c->{name}: $reason. The back-out to $c->{from_label} failed as well: " . _msg($e2)
+    _fail('failed', "migrate $c->{name}: $reason. The back-out to $c->{from_label} failed as well: " . _msg($e2) . _timing($c)
         . ". The workload is marked migrate_pending (phase $c->{mark}{phase}): hps-workload migrate $c->{name} --to $c->{from_name} tries the back-out again, hps-workload migrate $c->{name} goes forward");
 }
 
@@ -827,6 +846,10 @@ sub render ($r) {
         $o .= "  registry: $_\n" for @{ $r->{registry} };
     }
     $o .= "  note: $_\n" for @{ $r->{notes} };
+    if (!$r->{dry_run} && @{ $r->{steps} || [] }) {
+        $o .= "  steps (seconds each, the pause is the run from vm-state-save to the end of vm-state-restore):\n";
+        $o .= sprintf("    %2d. %s on %s: %d s\n", $_ + 1, $r->{steps}[$_]{script}, $r->{steps}[$_]{host}, $r->{steps}[$_]{seconds}) for 0 .. $#{ $r->{steps} };
+    }
     return $o;
 }
 

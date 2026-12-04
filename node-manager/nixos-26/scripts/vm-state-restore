@@ -22,7 +22,9 @@
 #   (host namespace) umount; iscsiadm --logout and -o delete
 # The VM's definition must exist and the VM be shut off (the caller defines it
 # first, with the MACs it had), and its disks must be as they were when it was
-# saved. Refused (3) before anything is restored, the state intact: the volume
+# saved. Its uuid is made the saved image's first (same_uuid below): libvirt
+# restores into the XML of the image and refuses a persistent domain of that
+# name with another uuid; the rest of the definition stays as this host has it. Refused (3) before anything is restored, the state intact: the volume
 # holds no state for this VM (it was restored already, or never saved there),
 # the VM is running, the volume is not a mount of the host namespace. Not defined: 4. A restore that fails leaves the state file
 # where it is, so a second attempt (here or on the host that saved it) can
@@ -143,6 +145,34 @@ cleanup() {
   fi
 }
 
+# same_uuid: libvirt restores a saved image into the domain XML the image carries, uuid included, and refuses ("operation failed:
+# domain '<vm>' already exists with uuid ...") when a persistent domain of that NAME has another uuid. The caller defined this guest
+# on this host, so it has a uuid of its own, made by virsh define, and the image holds the one it had on the host that saved it.
+# So the definition here is made to carry the image's uuid first: the same XML as defined here (disks, bridges, metadata: what is
+# host-specific stays as this host has it) with only <uuid> replaced. `virsh undefine --keep-nvram` first (a UEFI guest's undefine
+# fails without --nvram or --keep-nvram); when the new definition cannot be made, the old one is put back. Nothing to do when the
+# image has no uuid we can read, or when it is this host's own (the way back, onto the host that saved it).
+same_uuid() {
+  local img have xml new
+  img=$(virsh -c qemu:///system save-image-dumpxml "$MNT/$VM.save" 2> /dev/null | sed -n 's|.*<uuid>\([0-9a-fA-F-]\{36\}\)</uuid>.*|\1|p' | head -n 1) || img=""
+  [[ -n "$img" ]] || { log "the saved image shows no uuid; restoring as it is"; return 0; }
+  have=$(run virsh -c qemu:///system domuuid "$VM") || die "cannot read the uuid of $VM's definition"
+  [[ "$have" != "$img" ]] || return 0
+  log "the definition of $VM here has the uuid $have, the saved image $img: the definition is made to carry the image's"
+  xml=$(mktemp "${TMPDIR:-/tmp}/vm-state-restore.XXXXXX")
+  new="$xml.new"
+  run virsh -c qemu:///system dumpxml --inactive --security-info "$VM" > "$xml" || { rm -f "$xml"; die "cannot read the definition of $VM"; }
+  sed "s|<uuid>$have</uuid>|<uuid>$img</uuid>|" "$xml" > "$new"
+  grep -q "<uuid>$img</uuid>" "$new" || { rm -f "$xml" "$new"; die "the definition of $VM has no <uuid> to replace"; }
+  run virsh -c qemu:///system undefine --keep-nvram "$VM" >&2 || { rm -f "$xml" "$new"; die "cannot undefine $VM to give it the saved image's uuid"; }
+  if ! run virsh -c qemu:///system define "$new" >&2; then
+    run virsh -c qemu:///system define "$xml" >&2 || log "the old definition of $VM could not be put back either"
+    rm -f "$xml" "$new"
+    die "cannot define $VM with the saved image's uuid $img"
+  fi
+  rm -f "$xml" "$new"
+}
+
 on_signal() {
   log "interrupted"
   cleanup
@@ -168,7 +198,17 @@ main() {
   hostrun mount "$dev" "$MNT" >&2 || die "cannot mount $dev on $MNT in the host namespace"
   hostrun mountpoint -q "$MNT" || refuse "$MNT is not a mount of the host namespace, where libvirtd reads"
   hostrun test -f "$MNT/$VM.save" || refuse "the scratch volume $IQN holds no saved state for $VM: it was restored already, or it was not saved there"
-  run virsh -c qemu:///system restore "$MNT/$VM.save" >&2 || die "virsh restore of $VM failed; the state is kept on $IQN"
+  same_uuid
+  local rerr why
+  rerr=$(mktemp "${TMPDIR:-/tmp}/vm-state-restore.XXXXXX")
+  printf '+ virsh -c qemu:///system restore %s\n' "$MNT/$VM.save" >&2
+  if ! virsh -c qemu:///system restore "$MNT/$VM.save" 2> "$rerr"; then
+    cat "$rerr" >&2
+    why=$(tr -s ' \n\t' ' ' < "$rerr" | sed -E 's/^ *(error: *)?//; s/ +$//' | head -c 300)
+    rm -f "$rerr"
+    die "virsh restore of $VM failed${why:+ ($why)}; the state is kept on $IQN"
+  fi
+  rm -f "$rerr"
   hostrun rm -f "$MNT/$VM.save" >&2 || log "the state file could not be removed (the guest runs; the volume is discarded by the caller)"
   trap - EXIT INT TERM
   cleanup

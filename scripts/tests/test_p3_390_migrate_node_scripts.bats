@@ -39,9 +39,29 @@ case "$1" in
     # libvirtd runs in the host namespace: the file lands on the volume only when the volume is mounted THERE; else on the host's tmpfs,
     # which the executor's namespace (where a mount would hide it) does not show
     if [[ -e "$STATE/mounted_host" ]]; then head -c 4096 /dev/zero > "$4"; else head -c 4096 /dev/zero > "$STATE/leaked.save"; fi ;;
+  domuuid) cat "$STATE/uuid.$2" 2> /dev/null || { echo "error: no domain" >&2; exit 1; } ;;
+  save-image-dumpxml)
+    u=$(sed -n 's/^uuid=//p' "$2" 2> /dev/null | head -n 1)
+    printf "<domain type='kvm'>\n  <name>t-vm</name>\n  <uuid>%s</uuid>\n</domain>\n" "$u" ;;
+  dumpxml)
+    printf "<domain type='kvm'>\n  <name>%s</name>\n  <uuid>%s</uuid>\n  <disk source='/dev/md/%s-root'/>\n</domain>\n" "${@: -1}" "$(cat "$STATE/uuid.${@: -1}")" "${@: -1}" ;;
+  undefine)
+    # a UEFI guest's undefine fails without --nvram or --keep-nvram (the manual)
+    [[ "$*" == *--keep-nvram* || "$*" == *--nvram* ]] || { echo "error: Requested operation is not valid: cannot undefine domain with nvram" >&2; exit 1; }
+    rm -f "$STATE/uuid.${@: -1}" ;;
+  define)
+    [[ -n "${FAKE_DEFINE_RC:-}" && ! -e "$STATE/define_failed_once" ]] && { touch "$STATE/define_failed_once"; echo "error: define failed" >&2; exit "$FAKE_DEFINE_RC"; }
+    sed -n 's|.*<uuid>\(.*\)</uuid>.*|\1|p' "$2" > "$STATE/uuid.t-vm" ;;
   restore)
-    [[ -n "${FAKE_RESTORE_RC:-}" ]] && exit "$FAKE_RESTORE_RC"
+    [[ -n "${FAKE_RESTORE_RC:-}" ]] && { echo "error: ${FAKE_RESTORE_ERR:-Failed to restore domain from $2}" >&2; exit "$FAKE_RESTORE_RC"; }
     [[ -f "$2" ]] || exit 1
+    # libvirt restores into the XML of the image; a persistent domain of the same name and another uuid blocks it
+    iu=$(sed -n 's/^uuid=//p' "$2" | head -n 1)
+    if [[ -n "$iu" && -e "$STATE/uuid.t-vm" && "$(cat "$STATE/uuid.t-vm")" != "$iu" ]]; then
+      echo "error: Failed to restore domain from $2" >&2
+      echo "error: operation failed: domain 't-vm' already exists with uuid $(cat "$STATE/uuid.t-vm")" >&2
+      exit 1
+    fi
     echo running > "$STATE/domstate.t-vm" ;;
   resume) echo running > "$STATE/domstate.$2" ;;
 esac
@@ -549,4 +569,68 @@ saved_state() {
   last=$(tail -n 1 <<< "$stderr")
   [[ "$last" == "VM-STATE-RESTORE-FAILED t-vm refused: the scratch volume "*"holds no saved state"* ]]
   [ ! -e "$STATE/mounted" ]
+}
+
+# F12b (lab proof of 4 December, main 141847b): the guest defined on the destination has a uuid of its own, the saved image holds the
+# source's, and libvirt refuses a restore onto a persistent domain of that name with another uuid.
+image_with_uuid() {
+  mkdir -p "$HPS_RUN_DIR/vmstate/t-vm"
+  printf 'uuid=%s\n' "$1" > "$HPS_RUN_DIR/vmstate/t-vm/t-vm.save"
+}
+
+@test "restore: a destination definition with another uuid than the image is made to carry the image's, then the restore succeeds" {
+  shims_state
+  echo "shut off" > "$STATE/domstate.t-vm"
+  echo "11111111-1111-1111-1111-111111111111" > "$STATE/uuid.t-vm"
+  image_with_uuid ddefde2f-cb0f-4b61-92b4-9a88c6cc4855
+  run bash "$S/vm-state-restore" t-vm --leg "$LEG"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "VM-STATE-RESTORE t-vm running" ]
+  [ "$(cat "$STATE/uuid.t-vm")" = ddefde2f-cb0f-4b61-92b4-9a88c6cc4855 ]
+  grep -q "^virsh .*undefine --keep-nvram t-vm" "$SHIM_LOG"
+  # the order: the uuid is made the same, then the restore
+  [ "$(grep -n 'undefine' "$SHIM_LOG" | head -n 1 | cut -d: -f1)" -lt "$(grep -n ' restore ' "$SHIM_LOG" | head -n 1 | cut -d: -f1)" ]
+}
+
+@test "restore: the same uuid (the way back, onto the host that saved it) is restored as it is, nothing undefined" {
+  shims_state
+  echo "shut off" > "$STATE/domstate.t-vm"
+  echo "ddefde2f-cb0f-4b61-92b4-9a88c6cc4855" > "$STATE/uuid.t-vm"
+  image_with_uuid ddefde2f-cb0f-4b61-92b4-9a88c6cc4855
+  run bash "$S/vm-state-restore" t-vm --leg "$LEG"
+  [ "$status" -eq 0 ]
+  ! grep -qE "^virsh .*(undefine|define) " "$SHIM_LOG"
+}
+
+@test "restore: an image with no readable uuid is restored as it is" {
+  shims_state
+  echo "shut off" > "$STATE/domstate.t-vm"
+  mkdir -p "$HPS_RUN_DIR/vmstate/t-vm"
+  head -c 4096 /dev/zero > "$HPS_RUN_DIR/vmstate/t-vm/t-vm.save"
+  run bash "$S/vm-state-restore" t-vm --leg "$LEG"
+  [ "$status" -eq 0 ]
+  ! grep -qE "^virsh .*undefine" "$SHIM_LOG"
+}
+
+@test "restore: when the definition with the image's uuid cannot be made, the old one is put back and the marked line says so" {
+  shims_state
+  echo "shut off" > "$STATE/domstate.t-vm"
+  echo "11111111-1111-1111-1111-111111111111" > "$STATE/uuid.t-vm"
+  image_with_uuid ddefde2f-cb0f-4b61-92b4-9a88c6cc4855
+  FAKE_DEFINE_RC=1 run --separate-stderr bash "$S/vm-state-restore" t-vm --leg "$LEG"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$STATE/uuid.t-vm")" = 11111111-1111-1111-1111-111111111111 ]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "VM-STATE-RESTORE-FAILED t-vm cannot define t-vm with the saved image's uuid ddefde2f-"* ]]
+  [ -e "$HPS_RUN_DIR/vmstate/t-vm/t-vm.save" ]
+}
+
+@test "restore: libvirt's own error is in the marked failure line" {
+  shims_state
+  echo "shut off" > "$STATE/domstate.t-vm"
+  mkdir -p "$HPS_RUN_DIR/vmstate/t-vm"; head -c 4096 /dev/zero > "$HPS_RUN_DIR/vmstate/t-vm/t-vm.save"
+  FAKE_RESTORE_RC=1 FAKE_RESTORE_ERR="operation failed: domain 't-vm' already exists with uuid x" run --separate-stderr bash "$S/vm-state-restore" t-vm --leg "$LEG"
+  [ "$status" -eq 1 ]
+  last=$(tail -n 1 <<< "$stderr")
+  [[ "$last" == "VM-STATE-RESTORE-FAILED t-vm virsh restore of t-vm failed (operation failed: domain 't-vm' already exists with uuid x); the state is kept on "* ]]
 }
