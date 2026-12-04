@@ -91,6 +91,13 @@ if [[ "${FAKE_RUN_RC:-0}" -ne 0 ]]; then
 fi
 case "$2" in
   vm-status) out="VM ${3} running" ;;
+  vm-disk-add)
+    if [[ "${3}" == --probe ]]; then out="VM-DISK-PROBE ${4} running free-slots=5 disks=1 bus=virtio"
+    else
+      pos=""
+      for ((i = 3; i <= $#; i++)); do if [[ "${!i}" == --position ]]; then j=$((i + 1)); pos="${!j}"; fi; done
+      out="VM-DISK ${3} vdb added ${3}-d${pos}"
+    fi ;;
   vm-console-log) out="${FAKE_CONSOLE_OUT-node says hi}" ;;
   mirror-status) out="MIRROR ${3} clean" ;;
   storage-io-measure) out=$'IOREAD ata-SSD1 600\nIOPOOL '"${3}"' 321 0.50 2.50

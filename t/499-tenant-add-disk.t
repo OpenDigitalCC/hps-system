@@ -52,4 +52,16 @@ is($rc, 3, 'over the allocation: refused');
 like($err, qr/disk would exceed the allocation: limit 100 GiB, in use \d+ GiB, requested 200 GiB/, 'the request is the new disk alone');
 is(scalar @{ def_of('web')->{vms}[0]{disks} }, 2, 'nothing stored');
 
+# a running machine: the node's own line is in the tenant's answer, without a host (the operator's has "node <host>: ...")
+$wl->run('start', 'web');
+$ENV{FAKE_VM_STATE} = 'running';
+my $three = TenantFixture::tdef('web');
+push @{ $three->{vms}[0]{disks} }, { name => 'data', size => '5G' }, { name => 'more', size => '5G' };
+($rc, $out, $err) = tdefine('web', $three, '--replace');
+is($rc, 0, 'a live add-disk: accepted') or diag $err;
+like($out, qr/^  node: VM-DISK web-vm \S+ added web-vm-d3$/m, 'the node\'s VM-DISK line is in the answer') or diag $out;
+unlike($out . $err, qr/\bca\b|sch-00|node \S+:/, 'and names no host');
+($rc, $out, $err) = tdefine('web', $three, '--replace', '--json');
+is($rc, 0, 'again, as JSON');
+
 done_testing;

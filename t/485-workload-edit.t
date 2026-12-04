@@ -28,7 +28,7 @@ sub seed_resv { my ($f, @rows) = @_; $f->{reg}->cluster_set('lab', 'workloadnet_
 sub resv { my ($f) = @_; return $f->{reg}->cluster_exists('lab', 'workloadnet_web') ? $f->{reg}->cluster_get_json('lab', 'workloadnet_web') : {} }
 sub setnets { my (@n) = @_; return sub { $_[0]{vms}[0]{nets} = [@n] } }
 
-#--- the classification, in a dry run: no node is called, and no disk step is in the plan
+#--- the classification, in a dry run: no node is called but for the read-only probe of a live card edit, and no disk step is in the plan
 {
     my ($f, $wl, $sim) = fresh();
     my $before = EditFixture::state($f, $wl, 'web');
@@ -38,7 +38,7 @@ sub setnets { my (@n) = @_; return sub { $_[0]{vms}[0]{nets} = [@n] } }
     is($c{'vm web-vm memory_mib'}{class}, 'NEXT START', 'memory_mib: NEXT START');
     is($c{class}{class}, 'STORED', 'class: STORED');
     is($c{project}{class}, 'STORED', 'project: STORED');
-    is(scalar(() = $sim->calls), 0, 'a dry run calls no node');
+    is_deeply([ map { "$_->{script} @{ $_->{args} }" } $sim->calls ], [ 'vm-nic-set --probe web-vm' ], 'a dry run calls the node only for the read-only probe of the card edit');
     is(EditFixture::state($f, $wl, 'web'), $before, 'and changes nothing');
     is_deeply([ map { $_->{script} } @{ $r->{edit}{plan} } ], [ 'vm-status', 'net-bridge-ensure / net-vxlan-ensure', 'vm-nic-set', 'vm-nic-set' ], 'the plan: ask, ensure, probe the script, move the card');
     ok($r->{edit}{no_disk}, 'the plan says no disk is touched');

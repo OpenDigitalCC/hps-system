@@ -317,7 +317,7 @@ sub _add_disks ($wl, $name, $def, $text, $path, $rec, $pre) {
                 my $serial = _serial($n, $a->{position});
                 _fail('failed', $again->("vm-disk-add $n exited 0 but did not say the guest lists the disk (last line: " . ($last // 'none') . ')'))
                     unless defined $last && $last =~ /\AVM-DISK \Q$n\E \S+ (?:added|already-added) \Q$serial\E\s*\z/;
-                push @{ $wl->{node_lines} }, "node $p->{label}: $last";    # the node's own line is in the operator's output
+                push @{ $wl->{node_lines} }, { label => $p->{label}, line => $last };    # the node's own line is in the answer (the operator's with the host, the tenant's without)
             }
         }
         elsif ($p->{st}) {
@@ -477,6 +477,8 @@ sub _probe ($wl, $name, $vm, $mac, $label, $adds) {
     _fail('failed', "vm-nic-set --probe $vm on $label exited " . ($r->{rc} // '?') . '; nothing was changed') if ($r->{rc} // 1) != 0;
     my ($free) = ($r->{stdout} // '') =~ /^VM-NIC-PROBE \S+ .*? free-slots=(\d+|unknown)\s*$/m;
     _fail('failed', "vm-nic-set --probe $vm on $label gave no answer; nothing was changed") unless defined $free;
+    # what the node found of each card (domiflist row, the bridge of its tap, how the XML read) is shown with the answer: the facts a refused move needs
+    push @{ $wl->{node_lines} }, map { +{ label => $label, line => $_ } } grep { /\AVM-NIC-(?:CARD|XPATH|PROBE) / } split /\n/, ($r->{stdout} // '');
     _fail('refused', "VM $vm has $free free PCIe slot(s) for the $adds card(s) to add on $label; a running guest cannot take them. Stop it, run define --replace again, and start it: "
         . 'a stopped machine is changed directly; nothing was changed')
         if $free ne 'unknown' && $free < $adds;
@@ -633,7 +635,21 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         push @{ $res->{plan} }, map { +{ n => scalar(@{ $res->{plan} }) + $_ + 1, %{ $pl[$_] } } } 0 .. $#pl;
         push @{ $out->{notes} }, @{ delete $wl->{notes} // [] };
     }
-    return $res if $a{dry_run} || !@$changes;
+    if ($a{dry_run}) {
+        # A dry run of a LIVE card edit asks the node the one read-only question the run asks first (vm-nic-set --probe: it changes nothing): that the
+        # node has the script, that the guest has a slot for each card to add, and what it finds of each card (VM-NIC-CARD, VM-NIC-XPATH).
+        delete $wl->{node_lines};
+        for my $n (sort keys %$netch) {
+            my $c = $netch->{$n};
+            next unless ($c->{mode} // '') eq 'live' && @{ $c->{ops} };
+            my ($vmx) = grep { $_->{name} eq $n } @{ $def->{vms} };
+            my $mac = $wl->_mac($vmx->{compute});
+            _probe($wl, $name, $n, $mac, _label($wl, $mac), scalar(grep { $_->{op} eq 'add' } @{ $c->{ops} }));
+        }
+        $out->{notes} = [ @{ $out->{notes} // [] }, map { "node $_->{label}: $_->{line}" } @{ delete $wl->{node_lines} // [] } ];
+        return $res;
+    }
+    return $res if !@$changes;
     my $reg = $wl->{registry};
     my $label_of = sub ($mac) { _label($wl, $mac) };
     my %vmd = map { $_->{name} => $_ } @{ $def->{vms} };
@@ -709,7 +725,9 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
                     }
                     $stage->("$t->[0] on $label", sub { _fail($rc == 3 || $rc == 5 ? 'refused' : 'failed', "vm-nic-set $n $t->[0] exited $rc: $l") }) if $rc != 0;
                     my ($nodeline) = reverse grep { length } split /\n/, ($r->{stdout} // '');
-                    push @{ $wl->{node_lines} }, "node $label: $nodeline" if defined $nodeline && $nodeline =~ /\AVM-NIC /;
+                    # the method that ran (update-device or ip-link) is the node's line on stderr; the card line is its last line on stdout
+                    push @{ $wl->{node_lines} }, map { +{ label => $label, line => $_ } } grep { /\AVM-NIC-METHOD / } split /\n/, ($r->{stderr} // '');
+                    push @{ $wl->{node_lines} }, { label => $label, line => $nodeline } if defined $nodeline && $nodeline =~ /\AVM-NIC /;
                     # A move is done when the node says the card is on the bridge asked for (it reads the card back from the guest): its marked
                     # last line names the bridge. An exit 0 without that line (an older script, which answered whatever the guest did) is not done.
                     if ($t->[0] eq 'move') {
@@ -779,7 +797,9 @@ sub replace ($wl, $name, $def, $text, $rec, $out, %a) {
         }
     });
     $out->{written} = 1;
-    $out->{notes} = [ @{ $out->{notes} // [] }, @notes, @{ delete $wl->{node_lines} // [] } ];
+    my @nl = @{ delete $wl->{node_lines} // [] };
+    $out->{notes} = [ @{ $out->{notes} // [] }, @notes, map { "node $_->{label}: $_->{line}" } @nl ];
+    $out->{node_lines} = [ map { $_->{line} } @nl ];
     $wl->_event('notice', $name, 'done', "define --replace $name ok: " . join(', ', map { "$_->{field} ($_->{class})" } @$changes) . " by $wl->{by}");
     return $res;
 }

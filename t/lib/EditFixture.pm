@@ -65,7 +65,8 @@ package EditSim {
             if ($script eq 'vm-nic-set' && $a[0] eq '--probe') {
                 my $k = "$mac $a[1]";
                 return { rc => 4, stdout => '', stderr => "not defined\n" } unless defined $s->{domain}{$k};
-                return $ok->("VM-NIC-PROBE $a[1] $s->{domain}{$k} free-slots=" . ($s->{free_slots} // 'unknown') . "\n");
+                my $o = join '', map { "VM-NIC-CARD $a[1] $_->{mac} domiflist=tap$_->{mac} master=$_->{bridge} xml-bridge=$_->{bridge}\nVM-NIC-XPATH $a[1] $_->{mac} 1 line(s), quotes double\n" } @{ $s->{cards}{$k} // [] };
+                return $ok->($o . "VM-NIC-PROBE $a[1] $s->{domain}{$k} free-slots=" . ($s->{free_slots} // 'unknown') . "\n");
             }
             if ($script eq 'vm-nic-set') {
                 my ($vm, $op, $m, $br) = @a;
@@ -85,7 +86,7 @@ package EditSim {
                         return $ok->('');
                     }
                     $c->{bridge} = $br;
-                    return $ok->("VM-NIC $vm $m moved $br\n");
+                    return { rc => 0, stdout => "VM-NIC $vm $m moved $br\n", stderr => "VM-NIC-METHOD $vm $m ip-link\n" };
                 }
                 elsif ($op eq 'remove') { @$cards = grep { $_->{mac} ne $m } @$cards; return $ok->("VM-NIC $vm $m removed\n") }
                 return $ok->("VM-NIC $vm $m " . ($op eq 'add' ? "added $br" : $op) . "\n");

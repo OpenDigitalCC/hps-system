@@ -707,13 +707,17 @@ sub verb_define {
     }
     quiet_logger('notice', ($o->{'dry-run'} ? 'dry run of ' : '') . "define $name by tenant $tenant") ;
     my @notes = grep { /\Aaccess\./ } @{ $r->{notes} // [] };    # the notes that say nothing of the cluster
+    # the node's own lines of a live edit (VM-DISK ... added, VM-NIC ... moved, VM-NIC-METHOD ...): they name the machine, the device or the
+    # bridge, never a host
+    my @node = grep { /\AVM-(?:DISK|NIC|NIC-METHOD) [\x21-\x7e ]+\z/ } @{ $r->{node_lines} // [] };
     if ($o->{json}) {
         emit_json({ workload => $name, tenant => $tenant, verb => 'define', ok => JSON::PP::true, dry_run => ($r->{dry_run} ? JSON::PP::true : JSON::PP::false),
-            replaced => ($r->{replaced} ? JSON::PP::true : JSON::PP::false), vms => $r->{vms}, notes => \@notes });
+            replaced => ($r->{replaced} ? JSON::PP::true : JSON::PP::false), vms => $r->{vms}, notes => \@notes, node_lines => \@node });
     }
     elsif ($r->{dry_run}) { print "Dry run: define $name; the definition is valid (VMs: " . join(', ', @{ $r->{vms} }) . "); nothing is changed.\n", edit_text($r->{edit}) }
     else { print "define ok: workload $name " . ($r->{replaced} ? 'replaced' : 'defined') . ' (VMs: ' . join(', ', @{ $r->{vms} }) . ")\n", edit_text($r->{edit}) }
     print map {"  note: $_\n"} @notes unless $o->{json};
+    print map {"  node: $_\n"} @node unless $o->{json};
     return 0;
 }
 
