@@ -26,7 +26,7 @@ my $full = {
     name => 'rt', project => 'acme', flavour => undef, egress => undef,
     access => { ssh_keys => [ 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBvZkQ9mXfJq0mG2yQ3nqYk0n1b2c3d4e5f6g7h8i9j0 admin@site' ], console => JSON::PP::true },
     vms => [ {
-        name => 'rt-vm', memory_mib => 1024, vcpus => 2, image => 'debian-13-generic-amd64', seed => undef, cpu_max_pct => 50,
+        name => 'rt-vm', memory_mib => 1024, vcpus => 2, memory_max_mib => 1024, vcpus_max => 2, image => 'debian-13-generic-amd64', seed => undef, cpu_max_pct => 50,
         boot => 'disk', provides_network => JSON::PP::true,
         disks => [ { name => 'root', size => '10G' }, { name => 'data', size => '1G', keep => JSON::PP::true }, { name => 'ram', memory => '128M' } ],
         nets => [ 'mgmt' ], hardware => { disk_bus => 'virtio' },

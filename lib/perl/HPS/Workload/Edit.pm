@@ -43,11 +43,13 @@ sub _msg ($e) { my $m = ref $e && $e->can('message') ? $e->message : "$e"; $m =~
 
 my %STORED_TOP = map { $_ => 1 } qw(project class flavour egress dns apart_from needs access);
 my %VM_CLASS = (priority => 'STORED', provides_network => 'STORED', boot_server => 'STORED', seed => 'STORED',
-    memory_mib => 'NEXT START', vcpus => 'NEXT START', cpu_weight => 'NEXT START', cpu_max_pct => 'NEXT START',
+    memory_mib => 'NEXT START', vcpus => 'NEXT START', memory_max_mib => 'NEXT START', vcpus_max => 'NEXT START', cpu_weight => 'NEXT START', cpu_max_pct => 'NEXT START',
     mem_hard_limit_mib => 'NEXT START', io_weight => 'NEXT START', hardware => 'NEXT START', boot_nic => 'NEXT START');
 my %VM_WHY = (
     seed => 'the seed is on the disk already; an edit is used at the next create',
     memory_mib => 'a running guest keeps its memory until it is stopped and started: vm-define gives the guest a maximum equal to its memory (<memory> and <currentMemory> the same), so the balloon has no room above it (maximum = the memory it has now, the edit is outside it); memory on demand is a separate item (IPS-50, IPS-62)',
+    memory_max_mib => 'the maximum is written into the guest when it is defined (<memory>; the balloon works up to it); a running guest has the one it was started with, nothing is restarted for the edit',
+    vcpus_max => 'the maximum is written into the guest when it is defined (<vcpu>); a running guest has the one it was started with, nothing is restarted for the edit',
     vcpus => 'a running guest keeps its CPUs until it is stopped and started: vm-define gives the guest as many CPUs as its maximum (<vcpu> with no <current>), so no CPU can be added live (maximum = the CPUs it has now, the edit is outside it); taking one away live is not offered either',
     hardware => 'the hardware of a guest is defined when it starts',
     provides_network => 'read at autostart', priority => 'read at start', boot_server => 'read at autostart and start',

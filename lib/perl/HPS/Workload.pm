@@ -68,7 +68,7 @@ my $TENANT_RE = qr/\A[a-z][a-z0-9-]{0,31}\z/;
 # per-VM priority, which is the start and stop order inside one workload.
 our $CLASS_DEFAULT = 3;
 our $CLASS_RULE = 'a whole number 1 to 4 (1 core, 2 customer-facing, 3 ordinary, 4 batch and test; default 3)';
-my %VMK = map { $_ => 1 } qw(name memory_mib vcpus image disks nets priority compute_host boot hardware seed provides_network boot_server boot_nic
+my %VMK = map { $_ => 1 } qw(name memory_mib vcpus memory_max_mib vcpus_max image disks nets priority compute_host boot hardware seed provides_network boot_server boot_nic
     cpu_weight cpu_max_pct mem_hard_limit_mib io_weight);
 my %NICK = map { $_ => 1 } qw(net pvid tagged model);
 my %HWK  = map { $_ => 1 } qw(disk_bus smbios);
@@ -269,6 +269,11 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     $where = "vm '$vm->{name}'";
     _bad($where, 'memory_mib must be 256-262144') unless _int_in($vm->{memory_mib}, 256, 262144);
     _bad($where, 'vcpus must be 1-64') unless _int_in($vm->{vcpus}, 1, 64);
+    # The maximums (IPS-50): what a running machine can be given by a balloon and by adding CPUs. Absent means the figure it starts with.
+    _bad($where, 'memory_max_mib must be a whole number from memory_mib (' . $vm->{memory_mib} . ') to 262144')
+        if exists $vm->{memory_max_mib} && !_int_in($vm->{memory_max_mib}, $vm->{memory_mib}, 262144);
+    _bad($where, 'vcpus_max must be a whole number from vcpus (' . $vm->{vcpus} . ') to 64')
+        if exists $vm->{vcpus_max} && !_int_in($vm->{vcpus_max}, $vm->{vcpus}, 64);
     my $boot = exists $vm->{boot} ? $vm->{boot} : 'disk';
     _bad($where, 'boot must be "disk" or "network"') unless _plain($boot) && ($boot eq 'disk' || $boot eq 'network');
     my $net_boot = $boot eq 'network';
@@ -415,13 +420,20 @@ sub _validate_vm ($where, $vm, $layout_given, $layout) {
     $prio //= $provides ? 1 : 3;
     my $seed = exists $vm->{seed} ? _validate_seed($where, $vm->{seed}) : undef;
     my %lim = _limits($where, $vm, \@VM_LIMITS);
+    # A maximum above the figure the machine starts with is a balloon and CPU hot-add: refused for a storage host, whose pool cache takes what it
+    # is given, and for a machine with a disk held in memory, whose pages a balloon does not give back.
+    for my $mk (grep { exists $vm->{$_} && $vm->{$_} != $vm->{ $_ eq 'memory_max_mib' ? 'memory_mib' : 'vcpus' } } qw(memory_max_mib vcpus_max)) {
+        _bad($where, "$mk is refused for a storage host (a VM with disks of its own that netboots): its pool cache takes what it is given") if $provides;
+        _bad($where, "$mk is refused for a machine with a disk held in memory: its pages are charged to the machine and a balloon does not give them back") if grep { defined $_->{memory} } @d;
+    }
     # The pages of a disk held in memory are charged to the machine's own cgroup, so the hard limit counts them too.
     my $memdisks = 0;
     $memdisks += HPS::Capacity::size_mib($_->{memory}) for grep { defined $_->{memory} } @d;
     _bad($where, $memdisks ? "mem_hard_limit_mib must be at least memory_mib + the memory disks ($memdisks MiB) + 128 (QEMU needs room of its own)"
         : 'mem_hard_limit_mib must be at least memory_mib + 128 (QEMU needs room of its own)')
-        if exists $lim{mem_hard_limit_mib} && $lim{mem_hard_limit_mib} < $vm->{memory_mib} + $memdisks + 128;
+        if exists $lim{mem_hard_limit_mib} && $lim{mem_hard_limit_mib} < ($vm->{memory_max_mib} // $vm->{memory_mib}) + $memdisks + 128;
     return { name => "$vm->{name}", memory_mib => $vm->{memory_mib} + 0, vcpus => $vm->{vcpus} + 0,
+        (exists $vm->{memory_max_mib} ? (memory_max_mib => $vm->{memory_max_mib} + 0) : ()), (exists $vm->{vcpus_max} ? (vcpus_max => $vm->{vcpus_max} + 0) : ()),
         boot => $boot, (defined $vm->{image} ? (image => "$vm->{image}") : ()), disks => \@d, nets => \@names,
         ($has_obj ? (nics => \@nics) : ()), (%hw ? (hardware => \%hw) : ()), ($seed ? (seed => $seed) : ()),
         (defined $bsrv ? (boot_server => $bsrv) : ()), (defined $bnic ? (boot_nic => $bnic) : ()),
@@ -1607,6 +1619,8 @@ sub _hardware_args ($vm) {
 sub _define_args ($self, $layout, $vm, $in, $macs = undef) {
     my $net_boot = $vm->{boot} eq 'network';
     return [ $vm->{name}, '--memory', $vm->{memory_mib}, '--vcpus', $vm->{vcpus},
+        (defined $vm->{memory_max_mib} && $vm->{memory_max_mib} != $vm->{memory_mib} ? ('--memory-max', $vm->{memory_max_mib}) : ()),
+        (defined $vm->{vcpus_max} && $vm->{vcpus_max} != $vm->{vcpus} ? ('--vcpus-max', $vm->{vcpus_max}) : ()),
         ($net_boot ? ('--boot', 'network') : ()), (defined $vm->{boot_nic} ? ('--boot-nic', $vm->{boot_nic}) : ()),
         (map { ((defined $_->{memory} ? ('--mem-disk', $_->{memory_mib}) : defined $_->{host_disk} ? ('--host-disk', $_->{host_disk}) : ('--disk', $_->{device})), _limit_args($_, \@DISK_LIMITS)) } @{ $in->{disks} }),
         (map { $self->_net_args($layout, $vm, $_, $macs ? $macs->[$_] : undef) } 0 .. $#{ $vm->{nets} }),
@@ -2019,7 +2033,7 @@ sub _disk_limits_of (@args) {
 # The machine settings of a vm-define argument list that an edit of the definition may change on a machine that exists
 # (memory, vcpus, the VM's limits, the hardware): as text, so two lists compare. They are applied at the next start of a shut-off
 # guest (_define_if_missing), never refused as a difference from what create used.
-my %CORE_ARG = map { $_ => 1 } qw(--memory --vcpus --cpu-weight --cpu-max-pct --mem-hard-limit --io-weight --disk-bus --smbios);
+my %CORE_ARG = map { $_ => 1 } qw(--memory --vcpus --memory-max --vcpus-max --cpu-weight --cpu-max-pct --mem-hard-limit --io-weight --disk-bus --smbios);
 sub _core_of (@args) {
     my @o;
     for (my $i = 0; $i < @args - 1; $i++) { push @o, "$args[$i]=$args[ $i + 1 ]" if $CORE_ARG{ $args[$i] } }

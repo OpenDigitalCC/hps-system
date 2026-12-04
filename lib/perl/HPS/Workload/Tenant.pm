@@ -8,7 +8,7 @@ package HPS::Workload::Tenant;
 # The allow list, by level (everything else is refused):
 #   workload   name project access vms flavour egress tenant apart_from needs
 #   access     ssh_keys console
-#   vm         name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot ("disk" only) provides_network (true or false only)
+#   vm         name memory_mib vcpus memory_max_mib vcpus_max image disks nets hardware seed cpu_max_pct boot ("disk" only) provides_network (true or false only)
 #   disk       name size                               (no legs: HPS places the disk)
 #              name memory                             (a disk held in the memory of the compute host: no legs, nothing is placed)
 #              name size keep                          (keep: true, a disk that outlives its machine; HPS::Workload refuses it on the first disk and on a memory disk)
@@ -37,7 +37,7 @@ use HPS::Placement ();
 use HPS::Labels ();
 
 my %TOP  = map { $_ => 1 } qw(name project access vms flavour egress tenant apart_from needs);
-my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus image disks nets hardware seed cpu_max_pct boot provides_network);
+my %VMK  = map { $_ => 1 } qw(name memory_mib vcpus memory_max_mib vcpus_max image disks nets hardware seed cpu_max_pct boot provides_network);
 my %DSK  = map { $_ => 1 } qw(name size memory keep);
 my %NICK = map { $_ => 1 } qw(net model);
 my %ACC  = map { $_ => 1 } qw(ssh_keys console);
@@ -411,7 +411,7 @@ sub view ($raw) {
     my @vms;
     for my $vm (ref $raw->{vms} eq 'ARRAY' ? @{ $raw->{vms} } : ()) {
         next unless ref $vm eq 'HASH';
-        my %v = map { exists $vm->{$_} ? ($_ => $vm->{$_}) : () } qw(name memory_mib vcpus image seed cpu_max_pct provides_network);
+        my %v = map { exists $vm->{$_} ? ($_ => $vm->{$_}) : () } qw(name memory_mib vcpus memory_max_mib vcpus_max image seed cpu_max_pct provides_network);
         $v{boot} = 'disk' if ($vm->{boot} // 'disk') eq 'disk' && exists $vm->{boot};
         my @disks;
         for my $d (ref $vm->{disks} eq 'ARRAY' ? @{ $vm->{disks} } : ()) {

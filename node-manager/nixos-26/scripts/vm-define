@@ -32,6 +32,9 @@
 #             mounted, not swap, not a member of an assembled md array or an imported pool, and no other
 #             defined guest of this host has it. Checked at every vm-define and, again, at every vm-start.
 #             HPS never writes to it: no image, no seed, no label, no wipe, and vm-undefine leaves it be.
+#   --memory-max <MiB>  the most memory the guest can be given while it runs (IPS-50): <memory> is this, <currentMemory> is --memory, so a
+#             balloon (virsh setmem --live) can raise the guest up to it. At least --memory. Absent: the maximum is --memory.
+#             Refused with --mem-disk. --vcpus-max <n>: <vcpu current=--vcpus>n</vcpu>, so virsh setvcpus --live can add up to it.
 #   --mem-disk <MiB>   a DISK HELD IN THE MEMORY OF THIS HOST (64 to 65536 MiB). It takes its place among the --disk options (same
 #             order, same serial, same per-disk limits). Its backing store is made by vm-start, not here: one sparse file
 #             disk.img of exactly <MiB> (its size is its cap) under $HPS_RUN_DIR/memdisk/<vm>/d<N>/, on the tmpfs that holds
@@ -175,6 +178,8 @@ MEMDISK_MAX=65536
 VM=""
 MEMORY=""
 VCPUS=""
+MEMORY_MAX=""
+VCPUS_MAX=""
 DISKS=()
 IMAGE=""
 SERIAL=""
@@ -294,7 +299,7 @@ parse_args() {
   shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --memory | --vcpus | --disk | --host-disk | --mem-disk | --net | --image | --serial-log | --boot | --mac \
+      --memory | --vcpus | --memory-max | --vcpus-max | --disk | --host-disk | --mem-disk | --net | --image | --serial-log | --boot | --mac \
         | --nic-model | --vlan-pvid | --vlan-tagged | --disk-bus | --smbios \
         | --cpu-weight | --cpu-max-pct | --mem-hard-limit | --io-weight | --disk-iops | --disk-mbps \
         | --disk-error-policy | --boot-nic)
@@ -302,6 +307,8 @@ parse_args() {
         case "$1" in
           --memory) MEMORY=$2 ;;
           --vcpus) VCPUS=$2 ;;
+          --memory-max) MEMORY_MAX=$2 ;;
+          --vcpus-max) VCPUS_MAX=$2 ;;
           --disk) DISKS+=("$2"); HOST_IDS+=(""); MEM_MIBS+=(""); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
           --host-disk) DISKS+=("$HPS_DISK_BY_ID/$2"); HOST_IDS+=("$2"); MEM_MIBS+=(""); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
           --mem-disk) [[ -n "$2" ]] || refuse "--mem-disk '' is not a number of MiB"; DISKS+=("$HPS_RUN_DIR/memdisk/$VM/d$((${#DISKS[@]} + 1))/disk.img"); HOST_IDS+=(""); MEM_MIBS+=("$2"); DISK_IOPS+=(""); DISK_MBPS+=("") ;;
@@ -422,6 +429,9 @@ check_hardware() {
 # MEM_HARD). Runs after MEMORY and VCPUS are checked.
 check_limits() {
   local i v
+  if ((MEM_SUM > 0)) && [[ -n "$MEMORY_MAX" || -n "$VCPUS_MAX" ]]; then
+    refuse "--memory-max and --vcpus-max are refused with a disk held in memory (its pages are charged to the guest and a balloon does not give them back)"
+  fi
   if [[ -n "$CPU_WEIGHT" ]]; then
     [[ "$CPU_WEIGHT" =~ ^[1-9][0-9]{0,4}$ ]] && ((CPU_WEIGHT <= 10000)) || refuse "--cpu-weight '$CPU_WEIGHT' is not 1-10000"
   else
@@ -434,12 +444,12 @@ check_limits() {
   if [[ -n "$MEM_HARD" ]]; then
     [[ "$MEM_HARD" =~ ^[1-9][0-9]{0,6}$ ]] || refuse "--mem-hard-limit '$MEM_HARD' is not a number of MiB"
     if ((MEM_SUM > 0)); then
-      ((MEM_HARD >= MEMORY + MEM_SUM + 128)) || refuse "--mem-hard-limit $MEM_HARD is below --memory $MEMORY + the memory disks $MEM_SUM + 128 MiB (the pages of a memory disk are charged to the guest, and QEMU needs room of its own)"
+      ((MEM_HARD >= MEMORY_TOP + MEM_SUM + 128)) || refuse "--mem-hard-limit $MEM_HARD is below --memory $MEMORY_TOP + the memory disks $MEM_SUM + 128 MiB (the pages of a memory disk are charged to the guest, and QEMU needs room of its own)"
     else
-      ((MEM_HARD >= MEMORY + 128)) || refuse "--mem-hard-limit $MEM_HARD is below --memory $MEMORY + 128 MiB (QEMU needs room of its own)"
+      ((MEM_HARD >= MEMORY_TOP + 128)) || refuse "--mem-hard-limit $MEM_HARD is below --memory $MEMORY_TOP + 128 MiB (QEMU needs room of its own)"
     fi
   else
-    MEM_HARD=$((MEMORY + 256 + MEMORY / 16 + MEM_SUM))
+    MEM_HARD=$((MEMORY_TOP + 256 + MEMORY_TOP / 16 + MEM_SUM))
   fi
   if [[ -n "$IO_WEIGHT" ]]; then
     [[ "$IO_WEIGHT" =~ ^[1-9][0-9]{1,3}$ ]] && ((IO_WEIGHT <= 1000)) || refuse "--io-weight '$IO_WEIGHT' is not 10-1000"
@@ -575,6 +585,25 @@ check_mem_disks() {
   return 0
 }
 
+# check_maximums: --memory-max and --vcpus-max (IPS-50). Absent means the figure the guest starts with, and the definition is written
+# as it always was. Present: <memory> is the maximum (what the guest sees at boot), <currentMemory> the start figure the balloon leaves
+# it, and <vcpu current=> the CPUs enabled at start. Refused with a disk held in memory, whose pages are charged to the guest and
+# are not given back by a balloon.
+check_maximums() {
+  if [[ -n "$MEMORY_MAX" ]]; then
+    [[ "$MEMORY_MAX" =~ ^[0-9]{1,7}$ ]] || refuse "--memory-max '$MEMORY_MAX' is not a number of MiB"
+    MEMORY_MAX=$((10#$MEMORY_MAX))
+    ((MEMORY_MAX >= MEMORY)) || refuse "--memory-max $MEMORY_MAX is below --memory $MEMORY"
+  fi
+  if [[ -n "$VCPUS_MAX" ]]; then
+    [[ "$VCPUS_MAX" =~ ^[0-9]{1,3}$ ]] || refuse "--vcpus-max '$VCPUS_MAX' is not a number"
+    VCPUS_MAX=$((10#$VCPUS_MAX))
+    ((VCPUS_MAX >= VCPUS)) || refuse "--vcpus-max $VCPUS_MAX is below --vcpus $VCPUS"
+  fi
+  MEMORY_TOP=${MEMORY_MAX:-$MEMORY}
+  VCPUS_TOP=${VCPUS_MAX:-$VCPUS}
+}
+
 check_args() {
   local n
   [[ "$VM" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || refuse "vm name '$VM' does not match ^[a-z0-9][a-z0-9-]{0,31}\$"
@@ -584,6 +613,7 @@ check_args() {
   VCPUS=$((10#$VCPUS))
   ((MEMORY >= 64)) || refuse "--memory $MEMORY is below 64 MiB"
   ((VCPUS >= 1)) || refuse "--vcpus must be at least 1"
+  check_maximums
   check_mem_disks
   check_limits
   [[ "$BOOT" == "disk" || "$BOOT" == "network" ]] || refuse "--boot '$BOOT' is not disk or network"
@@ -746,9 +776,9 @@ render_xml() {
   body=$(
     cat <<XML
   <name>$VM</name>
-  <memory unit='MiB'>$MEMORY</memory>
+  <memory unit='MiB'>$MEMORY_TOP</memory>
   <currentMemory unit='MiB'>$MEMORY</currentMemory>
-  <vcpu placement='static'>$VCPUS</vcpu>
+  <vcpu placement='static'${VCPUS_MAX:+ current='$VCPUS'}>$VCPUS_TOP</vcpu>
 $tune_xml
   <os>
     <type arch='x86_64' machine='q35'>hvm</type>

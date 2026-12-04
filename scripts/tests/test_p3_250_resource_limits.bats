@@ -156,3 +156,36 @@ budget() {
   [ "$status" -eq 0 ]
   run ! grep -q '^virsh dominfo' "$SHIM_LOG"
 }
+
+#--- vm-define: maximums (IPS-50)
+
+@test "no maximum: memory and currentMemory are the same, vcpu has no current" {
+  run p3_20_define
+  [ "$status" -eq 0 ]
+  x="$STATE/xml.vm1"
+  grep -q "<memory unit='MiB'>2048</memory>" "$x"
+  grep -q "<currentMemory unit='MiB'>2048</currentMemory>" "$x"
+  grep -q "<vcpu placement='static'>2</vcpu>" "$x"
+  grep -q "<memballoon model='virtio'/>" "$x"
+}
+
+@test "--memory-max and --vcpus-max: memory is the maximum, currentMemory the start figure, vcpu current the start count" {
+  run p3_20_define --memory-max 4096 --vcpus-max 4
+  [ "$status" -eq 0 ]
+  x="$STATE/xml.vm1"
+  grep -q "<memory unit='MiB'>4096</memory>" "$x"
+  grep -q "<currentMemory unit='MiB'>2048</currentMemory>" "$x"
+  grep -q "<vcpu placement='static' current='2'>4</vcpu>" "$x"
+  grep -q "<memballoon model='virtio'/>" "$x"
+  grep -q "<hard_limit unit='MiB'>4608</hard_limit>" "$x"
+}
+
+@test "a maximum below the start figure, and a maximum with a memory disk, are refused" {
+  run p3_20_define --memory-max 1024
+  [ "$status" -eq 3 ]
+  run p3_20_define --vcpus-max 1
+  [ "$status" -eq 3 ]
+  run bash "$S/vm-define" vm1 --memory 2048 --vcpus 2 --memory-max 4096 --mem-disk 512 --net br-work --image "$IMG"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"disk held in memory"* ]]
+}
