@@ -346,3 +346,18 @@ SHIM
   run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
   [[ "${lines[-1]}" == *"host_mem_mib=25770"* ]]
 }
+
+@test "host-resources: GUESTS memory_mib is the memory the guests have now (Used memory), memory_max_mib the memory they can be given (Max memory)" {
+  cat > "$TEST_DIR/bin/virsh" <<'SHIM'
+#!/usr/bin/env bash
+[[ "$1" == "-c" ]] && shift 2
+case "$1" in
+  list) printf 'g1\ng2\n\n' ;;
+  dominfo) printf 'Name: %s\nMax memory:     4194304 KiB\nUsed memory:    1048576 KiB\n' "$2" ;;
+esac
+SHIM
+  chmod +x "$TEST_DIR/bin/virsh"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-resources"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"GUESTS running=2 memory_mib=2048 memory_max_mib=8192"* ]]
+}

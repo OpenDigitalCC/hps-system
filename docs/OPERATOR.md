@@ -547,6 +547,8 @@ hps-op --cred FILE hps-workload images --json
 hps-op --cred FILE hps-node resources sch-001
 ```
 
+In the `hps-node resources` output the `GUESTS` line says both: `memory_mib` is the memory the running guests have now and `memory_max_mib` the sum of the maximums they can be ballooned up to (a machine defined with `memory_max_mib`); the `COMMITTED` line counts the figures now of every defined guest, so `GUESTS memory_mib` and `COMMITTED` agree for machines that run, and `memory_max_mib` is checked against the `host_memory_max_ratio` ceiling, not against the host's guest memory.
+
 `hps-node journal <host> <unit>` is read-only too and open through the gate; a unit name with dots and
 dashes (`libvirt-guests.service`) is a plain token, a path or a shell character is refused there. Every
 line it prints passes the redaction `hps-log` applies (`docs/LOGGING.md`, "Redaction"), on the IPS:

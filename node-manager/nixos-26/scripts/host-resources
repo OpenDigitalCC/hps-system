@@ -11,7 +11,11 @@
 #     memory_current_mib=<n>  (what the kernel enforces, read from the cgroup)
 #   ZFS arc_max_mib=<c_max> arc_size_mib=<size>   (arcstats), or "ZFS none"
 #   MEM total_mib=<n> available_mib=<n>
-#   GUESTS running=<n> memory_mib=<sum of Max memory>   (when virsh is present)
+#   GUESTS running=<n> memory_mib=<sum of the memory the guests have now> memory_max_mib=<sum of the memory they can be given>
+#             (when virsh is present). memory_mib is "Used memory" of virsh dominfo (<currentMemory>: what a balloon leaves the guest; the
+#             same figure `COMMITTED` counts and the allocation counts), memory_max_mib is "Max memory" (<memory>, the maximum a guest
+#             defined with memory_max_mib can be ballooned up to; the figure the ceiling host_memory_max_ratio is checked against). A node
+#             whose dominfo gives no "Used memory" reads the figure now as the maximum, as before (IPS-50).
 #             plus, for a guest with disks held in memory (vm-define --mem-disk), their MiB (the marker vm-start wrote under
 #             $HPS_RUN_DIR/memdisk/<vm>/MIB): such a disk is memory of the host, so it is part of what the guests hold.
 # A missing source prints "-" for its values.
@@ -85,20 +89,24 @@ mem() {
 }
 
 guests() {
-  local list g kib md n=0 sum=0
+  local list g kib usedkib info md n=0 sum=0 maxsum=0
   command -v virsh > /dev/null 2>&1 || return 0
   list=$(run virsh -c qemu:///system list --name)
   while read -r g; do
     [[ -n "$g" ]] || continue
-    kib=$(run virsh -c qemu:///system dominfo "$g" | awk '/^Max memory:/ { v = $3 } END { print v }')
+    info=$(run virsh -c qemu:///system dominfo "$g")
+    kib=$(awk '/^Max memory:/ { v = $3 } END { print v }' <<< "$info")
+    usedkib=$(awk '/^Used memory:/ { v = $3 } END { print v }' <<< "$info")
     n=$((n + 1))
-    [[ "$kib" =~ ^[0-9]+$ ]] && sum=$((sum + kib / 1024))
+    [[ "$usedkib" =~ ^[0-9]+$ ]] || usedkib=$kib
+    [[ "$kib" =~ ^[0-9]+$ ]] && maxsum=$((maxsum + kib / 1024))
+    [[ "$usedkib" =~ ^[0-9]+$ ]] && sum=$((sum + usedkib / 1024))
     if [[ -r "$HPS_RUN_DIR/memdisk/$g/MIB" ]]; then
       md=$(< "$HPS_RUN_DIR/memdisk/$g/MIB")
-      [[ "$md" =~ ^[0-9]+$ ]] && sum=$((sum + md))
+      [[ "$md" =~ ^[0-9]+$ ]] && { sum=$((sum + md)); maxsum=$((maxsum + md)); }
     fi
   done <<< "$list"
-  printf 'GUESTS running=%s memory_mib=%s\n' "$n" "$sum"
+  printf 'GUESTS running=%s memory_mib=%s memory_max_mib=%s\n' "$n" "$sum" "$maxsum"
 }
 
 main() {
