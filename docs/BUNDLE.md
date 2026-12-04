@@ -326,7 +326,7 @@ After a refresh, with **no reboot**:
   the next boot`, and a summary line, `<n> package(s) kept at the release this node booted on
   (<names>)`: such a node runs packages older than the repository until it boots again. A name is
   read from the store path (the hash, the version and an output such as `-bin` taken off; `jq-1.8.2-bin`
-  is `jq:bin`); the node has no `jq` for the manifest, so the paths are read from the profile's
+  is `jq:bin`); the paths are read from the profile's
   `manifest.json`. A first install on an empty profile installs every package. When `nix profile
   install` fails, init ends with `HPS-INIT-FAILED packages <nix's own error lines>` (no option value, no
   key text), and `hps-node bundle-refresh` shows that as the reason;
