@@ -16,6 +16,7 @@
 p3_20_setup() {
   p2_setup_dirs
   export HPS_DEV="$TEST_DIR/dev"
+  export HPS_IMAGE_WRITE_DIR="$TEST_DIR/image-write"
   export HPS_LIBVIRT_LOGDIR="$TEST_DIR/log"
   export HPS_VM_STEP=0.01
   export HPS_VM_WAIT=3

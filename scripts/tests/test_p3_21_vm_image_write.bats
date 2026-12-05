@@ -101,3 +101,41 @@ teardown() {
   [ "$status" -eq 1 ]
   [[ "$output" != *"IMAGE vm1"* ]]
 }
+
+@test "--resume-own: a write that left its marker and did not end is written again over the data it left" {
+  run bash "$S/vm-image-write" vm1 --disk "$DISK" --image "$IMG"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HPS_IMAGE_WRITE_DIR/vm1")" = "$DISK" ]
+  printf 'PART' | dd of="$DISK" conv=notrunc status=none
+  run bash "$S/vm-image-write" vm1 --disk "$DISK" --image "$IMG"
+  [ "$status" -eq 3 ]
+  : > "$SHIM_LOG"
+  run bash "$S/vm-image-write" vm1 --disk "$DISK" --image "$IMG" --resume-own
+  [ "$status" -eq 0 ]
+  grep -q '^qemu-img convert' "$SHIM_LOG"
+  head -c 8 "$DISK" | grep -q RAWIMAGE
+}
+
+@test "--resume-own: data that was on the disk before any write of this script is refused (3), nothing written" {
+  printf 'THEIRS' | dd of="$DISK" conv=notrunc status=none
+  run bash "$S/vm-image-write" vm1 --disk "$DISK" --image "$IMG" --resume-own
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"first sector"* ]]
+  run ! grep -q qemu-img "$SHIM_LOG"
+  head -c 6 "$DISK" | grep -q THEIRS
+  [ ! -e "$HPS_IMAGE_WRITE_DIR/vm1" ]
+}
+
+@test "--resume-own: a marker that names another disk does not make this disk the script's own" {
+  mkdir -p "$HPS_IMAGE_WRITE_DIR"
+  printf '%s\n' "$HPS_DEV/md/other" > "$HPS_IMAGE_WRITE_DIR/vm1"
+  printf 'THEIRS' | dd of="$DISK" conv=notrunc status=none
+  run bash "$S/vm-image-write" vm1 --disk "$DISK" --image "$IMG" --resume-own
+  [ "$status" -eq 3 ]
+  run ! grep -q qemu-img "$SHIM_LOG"
+}
+
+@test "--force and --resume-own together are a usage error (2)" {
+  run bash "$S/vm-image-write" vm1 --disk "$DISK" --image "$IMG" --force --resume-own
+  [ "$status" -eq 2 ]
+}

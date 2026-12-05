@@ -640,7 +640,14 @@ nothing). A node call that exits non-zero ends the run at once.
     with a `seed` gets `vm-seed-write <vm> --disk <boot disk>` (the seed on
     stdin) right after its `vm-image-write`. Refuses (3) if the workload
     already exists. `--resume` continues a `creating` workload: steps already
-    recorded in `done` are skipped. The image write is recorded the moment
+    recorded in `done` are skipped. A create cut at any step is finished by `--resume`: the node steps that make a volume (`storage-zvol-create`,
+    `iscsi-export`, `mirror-create`) answer success for what is already there as asked, so a cut before their record is only run again; a
+    cut during the image write, or after it and before its record, is written again: the record says the image write was the step being attempted
+    and the root volume was made by this create (its `zvol:` or `mirror:` step is in `done`), so `vm-image-write` is called with `--resume-own`, which
+    the node script honours only for a disk its own earlier write marked (`/run/hps/image-write/<vm>`); the `note:` line says so. A disk of a machine
+    that never started holds nothing of the tenant's. A disk that held data before this create (a kept disk attached, a host disk, a zvol that was
+    there already) has no such record or no such marker and is refused as before, `has data in its first sector`; a node image older than this
+    flag is run in the plain form and refuses as before (`--image-written` remains the operator's way on). The image write is recorded the moment
     `vm-image-write` returns. `create --resume --image-written` is an operator
     assertion that the image on the root disk is complete (the create was cut
     off after `vm-image-write` wrote it but before the step was recorded, and a

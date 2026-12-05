@@ -12,6 +12,10 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## 2026-12-05
+
+- **Fixed** `create --resume` of a create cut during the image write, or after it and before it was recorded (the session died with a mirrored disk): it was refused with `has data in its first sector` and only destroy and create again went on. The resume now writes the image again with `vm-image-write --resume-own`, when the record says the write was being attempted and the root volume was made by this create, and only for a disk that script's own earlier write marked (`/run/hps/image-write/<vm>`); a disk that held data before the create is refused as before (IPS-50 lab fault; `t/533-create-resume-cut-points.t`).
+
 ## 2026-12-04
 
 - **Fixed** `status --json` `resources.balloon_state` was absent once the balloon had settled: it always has a value now, `settled`, `settling` or `partial` (IPS-50, lab proof; `docs/WORKLOADS.md` says what each is).

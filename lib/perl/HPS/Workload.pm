@@ -1885,6 +1885,18 @@ sub _steps_create ($self, $def, %a) {
             my $vmn = $vm->{name};
             my @wargs = ($vm->{name}, '--disk', $in->{disks}[0]{device}, '--image', $path, (defined $mbps ? ('--mbps-max', $mbps) : ()));
             my %assume;
+            # A create cut during the image write (or between its end and its record): the key is the one the record says was being attempted.
+            # What is on the disk is then this create's own and nothing else's when the volume was made by this very create (its step is in
+            # the record's done list, under the name the definition gives it: a kept disk that was attached, a host disk and a disk another
+            # create made are not), so the write is made again over it with --resume-own (the node script checks its own marker as well): a machine that never started holds nothing of the
+            # tenant's. Anything else keeps vm-image-write's own refusal of a disk with data.
+            my $d_first = $in->{disks}[0];
+            my $made = $d_first->{mirrored} ? "mirror:$d_first->{mirror}" : defined $d_first->{dataset} ? "zvol:$d_first->{dataset}" : undef;
+            if (!$a{image_written} && !$rdone{"write:$vmn"} && ($rec->{attempting} // '') eq "write:$vmn"
+                && defined $made && $rdone{$made}) {
+                push @wargs, '--resume-own';
+                push @{ $self->{notes} }, "vm-image-write of $vmn is made again over $d_first->{device}: the create was cut during it, and the disk is this create's own (its volume was made by this create); the image on it is written whole";
+            }
             if ($a{image_written} && !$rdone{"write:$vmn"}) {
                 # An operator assertion (create --resume --image-written): the image on the root
                 # disk is complete, so vm-image-write (which refuses a disk with data) is skipped.
@@ -1900,6 +1912,7 @@ sub _steps_create ($self, $def, %a) {
             }
             # early_done: recorded the moment the node call returns, before any later step.
             push @s, _step($mac, 'vm-image-write', \@wargs, key => "write:$vmn", early_done => 1, %assume,
+                (grep { $_ eq '--resume-own' } @wargs) ? (fallback_args => [ grep { $_ ne '--resume-own' } @wargs ]) : (),
                 before => sub { $self->_log('info', defined $mbps ? "image write of $vmn paced to $mbps MiB/s: $why" : "image write of $vmn is not paced: $why") });
         }
         # A VM with no seed of its own gets one carrying the keys, at the first create of the

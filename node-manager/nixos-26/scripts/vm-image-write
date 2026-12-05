@@ -4,7 +4,7 @@
 #
 # ctrl-exec allowlisted node script.
 #
-# Usage: vm-image-write <vm> --disk <block device> --image <qcow2> [--force] [--mbps-max N]
+# Usage: vm-image-write <vm> --disk <block device> --image <qcow2> [--force | --resume-own] [--mbps-max N]
 #
 # Writes ONE disk. For a VM with several disks the IPS passes the first (the
 # boot disk); the other disks are never touched.
@@ -15,6 +15,14 @@
 # has been written to, so a second run of this script changes nothing.
 # --force skips that check and overwrites a disk that has data. The IPS never
 # passes it on its own; it exists for an operator re-imaging a disk by hand.
+# --resume-own: a write of this script that began on this disk and did not end (or ended and was
+# not recorded: the session that called it died) is written again over the data it left. The
+# script knows it was its own because every write leaves, after the first-sector check passed
+# and before qemu-img starts, a marker /run/hps/image-write/<vm> that holds the disk path
+# (HPS_IMAGE_WRITE_DIR for tests); with --resume-own a disk with data is written only when the
+# marker names this very disk. No marker, or another disk: refused (3) as without the flag, so
+# data that was on the disk before this script began is never written over. --force and
+# --resume-own are not given together.
 # Also refused (3): the VM is defined and not shut off (the disk is in use).
 # --mbps-max N paces the write to at most N MiB/s (1-999999). The IPS derives N
 # from the storage hosts' measured pool write speed (cluster key
@@ -32,11 +40,13 @@
 set -euo pipefail
 
 : "${HPS_DEV:=/dev}"
+: "${HPS_IMAGE_WRITE_DIR:=/run/hps/image-write}"
 
 VM=""
 DISK=""
 IMAGE=""
 FORCE=0
+RESUME_OWN=0
 MBPS=""
 MBPS_SET=0
 
@@ -52,7 +62,7 @@ run() {
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: vm-image-write <vm> --disk <block device> --image <qcow2> [--force] [--mbps-max N]
+Usage: vm-image-write <vm> --disk <block device> --image <qcow2> [--force | --resume-own] [--mbps-max N]
 Exit: 0 ok, 2 usage, 3 refused, 1 failed.
 USAGE
 }
@@ -83,10 +93,16 @@ parse_args() {
         shift 2
         ;;
       --force) FORCE=1; shift ;;
+      --resume-own) RESUME_OWN=1; shift ;;
       *) log "unknown argument: $1"; usage; exit 2 ;;
     esac
   done
   if [[ -z "$DISK" || -z "$IMAGE" ]]; then
+    usage
+    exit 2
+  fi
+  if ((FORCE && RESUME_OWN)); then
+    log "--force and --resume-own are not given together"
     usage
     exit 2
   fi
@@ -121,6 +137,19 @@ first_sector_zero() {
   [[ "$nonzero" -eq 0 ]]
 }
 
+# marker_names_disk: true when an earlier write of this script on this disk left its marker.
+marker_names_disk() {
+  local m="$HPS_IMAGE_WRITE_DIR/$VM"
+  [[ -f "$m" && ! -L "$m" ]] && [[ "$(cat -- "$m")" == "$DISK" ]]
+}
+
+# leave_marker: this write passed the first-sector check (or was the script's own, over its own marker).
+leave_marker() {
+  mkdir -p -- "$HPS_IMAGE_WRITE_DIR"
+  printf '%s\n' "$DISK" > "$HPS_IMAGE_WRITE_DIR/$VM.tmp"
+  mv -f -- "$HPS_IMAGE_WRITE_DIR/$VM.tmp" "$HPS_IMAGE_WRITE_DIR/$VM"
+}
+
 # write_image: qemu-img convert, paced by its own rate limit (-r bytes/s)
 # when --mbps-max is given. 2026-11-13: the first paced form (convert to
 # /dev/stdout into a dd loop) wrote 0 bytes on a real node — qemu-img cannot
@@ -142,8 +171,13 @@ main() {
   check_args
   check_not_in_use
   if ((FORCE == 0)) && ! first_sector_zero; then
-    refuse "$DISK has data in its first sector; it has been written to already"
+    if ((RESUME_OWN)) && marker_names_disk; then
+      log "$DISK has data in its first sector, left by an earlier write of this script that did not end or was not recorded (--resume-own); written again"
+    else
+      refuse "$DISK has data in its first sector; it has been written to already"
+    fi
   fi
+  ((FORCE)) || leave_marker
   sum=$(run sha256sum -- "$IMAGE")
   sum=${sum%% *}
   log "image sha256 $sum"
