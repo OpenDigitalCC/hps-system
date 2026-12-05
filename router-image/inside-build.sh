@@ -1,23 +1,57 @@
 #!/bin/bash
 # Runs INSIDE the build container (ccfe-ci:latest, root, no network). Mounts:
-#   /w     the work directory (read-write): base.p2 in, build-NAME/ out
+#   /w     the work directory (read-write): base.p2 and gen-NAME/ in, build-NAME/ out (the outputs only)
 #   /r     the build directory (read-only): overlay/, static/
 #   /g     this directory (read-only): inside-build.sh
 #   /seed  /srv/projects/hps/tmp/repo-seed/openwrt (read-only): the 25.12.6 packages
 #   /ce    the two ctrl-exec apk files, verified on the host (read-only)
+# The whole tree is built in the container's own temporary space (BUILD_TMP, /tmp), where root owns it and it goes
+# with the container. Only the outputs (new.p2, the logs and the audit files: the regular files beside the tree) are
+# copied to /w/build-NAME, each made with the owner HOST_UID:HOST_GID (the calling user's numeric uid and gid, which the
+# builder passes in), so the host holds no root-owned path from a build, and the user can remove what it holds. The
+# outputs are copied when the script ends, a failed build included: its logs are what says why. Nothing on the host
+# is removed.
+# The directories are the container's; HPS_W, HPS_R, HPS_G, HPS_SEED, HPS_CE name others for a test.
 # Steps: root of the stock image -> real `apk add` of the local packages in a chroot (the packages'
 # own post-install runs) -> the router's configuration and scripts -> new ext4 root filesystem.
 set -eu
 N=$1
 : "${AGENT_VERSION:?AGENT_VERSION is not set (the router's parameters name it)}"
 : "${PLUGIN_VERSION:?PLUGIN_VERSION is not set (the router's parameters name it)}"
-B=/w/build-$N
-G=/w/gen-$N
+W=${HPS_W:-/w}
+RD=${HPS_R:-/r}
+GD=${HPS_G:-/g}
+SEEDD=${HPS_SEED:-/seed}
+CED=${HPS_CE:-/ce}
+# who owns the outputs: numeric, the caller's own, passed in by the builder
+: "${HOST_UID:?HOST_UID is not set (the calling user numeric uid)}"
+: "${HOST_GID:?HOST_GID is not set (the calling user numeric gid)}"
+[[ "$HOST_UID" =~ ^[0-9]{1,10}$ && "$HOST_GID" =~ ^[0-9]{1,10}$ ]] || { echo "HOST_UID and HOST_GID must be numeric (got '$HOST_UID' and '$HOST_GID')" >&2; exit 2; }
+((10#$HOST_UID <= 4294967294 && 10#$HOST_GID <= 4294967294)) || { echo "HOST_UID and HOST_GID are out of range" >&2; exit 2; }
+[[ "$N" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || { echo "build name '$N' is not a plain name" >&2; exit 2; }
+G=$W/gen-$N
+B=${BUILD_TMP:-/tmp}/build-$N
 R=$B/root
+OUT=$W/build-$N
+# export_outputs: the outputs to the work directory, owned by the caller; runs at the end of every build, failed or not
+export_outputs() {
+  local rc=$? f
+  trap - EXIT
+  set +e
+  if [[ -d "$B" ]]; then
+    install -d -m 0755 -o "$HOST_UID" -g "$HOST_GID" "$OUT" || rc=1
+    for f in "$B"/*; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      install -m 0644 -o "$HOST_UID" -g "$HOST_GID" "$f" "$OUT/${f##*/}" || rc=1
+    done
+  fi
+  exit "$rc"
+}
+trap export_outputs EXIT
 rm -rf "$B"
 mkdir -p "$B" "$R"
 echo "== rdump the stock root filesystem"
-debugfs -R "rdump / $R" /w/base.p2 2>&1 | tail -n 2
+debugfs -R "rdump / $R" "$W/base.p2" 2>&1 | tail -n 2
 # rdump gives the symlinks the directory's group: make them root
 find "$R" -type l -exec chown -h 0:0 {} +
 rm -rf "$R/lost+found"
@@ -28,9 +62,9 @@ mknod -m 666 "$R/dev/null" c 1 3
 mknod -m 666 "$R/dev/zero" c 1 5
 mknod -m 666 "$R/dev/urandom" c 1 9
 mknod -m 666 "$R/dev/random" c 1 8
-cp -a /seed/25.12.6 "$R/seed/"
+cp -a "$SEEDD/25.12.6" "$R/seed/"
 mkdir -p "$R/seed/local"
-cp /ce/*.apk "$R/seed/local/"
+cp "$CED"/*.apk "$R/seed/local/"
 
 SEEDREPO="-X /seed/25.12.6/x86_64/base/packages.adb -X /seed/25.12.6/x86_64/packages/packages.adb -X /seed/25.12.6/targets/x86/64/kmods/6.12.112-1-b4125196ecec75391093e1e2edeba490/packages.adb -X /seed/25.12.6/targets/x86/64/packages/packages.adb"
 echo "== apk add: wireguard and the agent's dependencies (feeds, no network)"
@@ -60,18 +94,18 @@ find "$R/tmp" -mindepth 1 -delete
 ls -la "$R/dev" "$R/tmp"
 
 echo "== the router's configuration and scripts"
-cp -r --no-preserve=ownership "/r/${OVERLAY:-overlay}/." "$R/"
+cp -r --no-preserve=ownership "$RD/${OVERLAY:-overlay}/." "$R/"
 chown -R 0:0 "$R/etc/init.d/hps-router-mgmt" "$R/etc/uci-defaults/95-hps-router-key" "$R/usr/libexec/hps-router"
 chmod 0755 "$R/etc/init.d/hps-router-mgmt" "$R/etc/uci-defaults/95-hps-router-key" "$R/usr/libexec/hps-router" "$R"/usr/libexec/hps-router/*
 if grep -q "^HPS_DIAG='3'" "$G/hps-router.params"; then
   echo "== proof router only (HPS_DIAG=3): the stand-in for request-pairing"
-  install -m 0755 -o 0 -g 0 /r/overlay-test/usr/libexec/hps-router/standin-agent "$R/usr/libexec/hps-router/standin-agent"
+  install -m 0755 -o 0 -g 0 "$RD"/overlay-test/usr/libexec/hps-router/standin-agent "$R/usr/libexec/hps-router/standin-agent"
 fi
 for f in network firewall dhcp system dropbear; do
   install -m 0600 -o 0 -g 0 "$G/$f" "$R/etc/config/$f"
 done
 install -d -m 0700 -o 0 -g 0 "$R/etc/dropbear"
-install -m 0600 -o 0 -g 0 /r/static/authorized_keys "$R/etc/dropbear/authorized_keys"
+install -m 0600 -o 0 -g 0 "$RD"/static/authorized_keys "$R/etc/dropbear/authorized_keys"
 install -d -m 0755 -o 0 -g 0 "$R/etc/hps-router"
 install -m 0644 -o 0 -g 0 "$G/hps-router.params" "$R/etc/hps-router/params"
 # the image says which DNS mode it was built with: HPS_DNS_MODE in /etc/hps-router/params and a banner line
@@ -118,7 +152,7 @@ grep -c -E '^(warn|FAIL)' "$B/plugin-install-2.log" || true
 grep -E '^(warn|FAIL)' "$B/plugin-install-2.log" || true
 echo "== the allowlist the plugin's installer made is complete (and holds what the parameters require)"
 PLUGIN_REQ=$(sed -n "s/^HPS_PLUGIN_REQUIRE_SCRIPTS='\(.*\)'\$/\1/p" "$G/hps-router.params")
-bash /g/check-allowlist.sh "$R" "$PLUGIN_REQ"
+bash "$GD/check-allowlist.sh" "$R" "$PLUGIN_REQ"
 find "$R/tmp" -mindepth 1 -delete
 ls "$R/etc/rc.d" | tr '\n' ' '; echo
 
@@ -146,7 +180,7 @@ echo "== identity audit of the root tree (before the filesystem is made)"
 cat "$B/audit-tree.txt"
 
 echo "== make the ext4 root filesystem"
-BLOCKS=$(( $(stat -c %s /w/base.p2) / 4096 ))
+BLOCKS=$(( $(stat -c %s "$W/base.p2") / 4096 ))
 rm -f "$B/new.p2"
 mke2fs -q -t ext4 -b 4096 -L rootfs -U ff313567-e9f1-5a5d-9895-3ba130b4a864 -I 256 -N 14000 -m 0 \
   -O ^metadata_csum,^orphan_file,^64bit,uninit_bg -J size=4 -E root_owner=0:0 -d "$R" "$B/new.p2" "$BLOCKS"

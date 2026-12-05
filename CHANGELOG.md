@@ -14,6 +14,7 @@ capabilities and removals are called out explicitly.
 
 ## 2026-12-05
 
+- **Fixed** `router-image/inside-build.sh` built as root in the work directory bound from the host, so every build left a root-owned tree there (247 MB after the last) that the user could not remove. It builds in the container's own temporary space and copies out only the outputs (`new.p2`, logs, audit files), each owned by the caller's uid and gid (`HOST_UID`, `HOST_GID`, passed in by `build-router.sh`, numeric, validated); a failed build still leaves its logs; nothing on the host is removed (`docs/ROUTER-IMAGE.md`).
 - **Fixed** `create --resume` of a create cut during the image write, or after it and before it was recorded (the session died with a mirrored disk): it was refused with `has data in its first sector` and only destroy and create again went on. The resume now writes the image again with `vm-image-write --resume-own`, when the record says the write was being attempted and the root volume was made by this create, and only for a disk that script's own earlier write marked (`/run/hps/image-write/<vm>`); a disk that held data before the create is refused as before (IPS-50 lab fault; `t/533-create-resume-cut-points.t`).
 
 ## 2026-12-04

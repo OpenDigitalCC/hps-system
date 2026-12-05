@@ -6,6 +6,21 @@ The builder is `router-image/` (`build-router.sh`, `inside-build.sh`,
 build directory that `ROUTER_BUILD_DIR` names. The examples use the documentation
 networks `203.0.113.0/24` for the outside and `192.0.2.0/24` for the segment.
 
+## Where a build is made, and who owns what it leaves
+
+`inside-build.sh` runs as root in the build container, with the work directory (`<ROUTER_BUILD_DIR>/work`) bound read-write as `/w`.
+It makes the whole tree (the root of the stock image, the packages, the configuration, `new.p2`) in the container's own
+temporary space (`BUILD_TMP`, `/tmp`), which goes with the container, and copies out to `/w/build-<name>` only the
+outputs: the regular files beside the tree (`new.p2`, the logs `apk-1.log`, `apk-2.log`, `plugin-install-1.log`,
+`plugin-install-2.log`, `postinstall-state.txt`, `audit-tree.txt`, `fs-summary.txt`). Each is made with the owner
+`HOST_UID:HOST_GID`, the calling user's numeric uid and gid, which `build-router.sh` passes in (`-e HOST_UID=$(id -u) -e
+HOST_GID=$(id -g)`); the script refuses a build with either missing or not a whole number. The copy is made when the script
+ends, so a failed build leaves its logs, owned by the user too. A build leaves no root-owned path on the host (an earlier
+build left a root-owned tree of about 247 MB under `work/build-<name>`, which the user could not remove; the scripts remove
+nothing of the host's: such a tree is removed by an administrator). A build that stops early leaves its logs and no
+`new.p2`; the `new.p2` of an earlier build stays until a build ends well. The test `scripts/tests/test_router_inside_build_ownership.bats` runs the real script with the tools that need root as shims
+and reads from them which owner each path under the work directory was made with.
+
 ## DNS
 
 The upstream

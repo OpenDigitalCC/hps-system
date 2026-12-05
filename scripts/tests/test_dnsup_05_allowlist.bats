@@ -74,7 +74,7 @@ teardown() {
 }
 
 @test "inside-build.sh runs it after the installer, with the names the parameters record" {
-  grep -q 'bash /g/check-allowlist.sh "\$R" "\$PLUGIN_REQ"' "$ROOT/router-image/inside-build.sh"
+  grep -q 'bash "\$GD/check-allowlist.sh" "\$R" "\$PLUGIN_REQ"' "$ROOT/router-image/inside-build.sh"
   grep -q "HPS_PLUGIN_REQUIRE_SCRIPTS" "$ROOT/router-image/inside-build.sh"
   # after the second installer run
   a=$(grep -n 'plugin-install-2.log" || true' "$ROOT/router-image/inside-build.sh" | tail -n 1 | cut -d: -f1)

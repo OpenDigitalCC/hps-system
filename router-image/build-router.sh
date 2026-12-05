@@ -44,7 +44,7 @@ dd if="$W/base.raw" of="$W/base.p2" bs=1M iflag=skip_bytes,count_bytes skip="$O2
 
 echo "== build in the container"
 docker run --rm --network none --pull never \
-  -e OVERLAY="${OVERLAY:-overlay}" -v "$W:/w" -v "$D:/r:ro" -v "$HERE:/g:ro" -e AGENT_VERSION="$AGENT_VERSION" -e PLUGIN_VERSION="$PLUGIN_VERSION" -v "$SEED:/seed:ro" -v "$CE:/ce:ro" \
+  -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e OVERLAY="${OVERLAY:-overlay}" -v "$W:/w" -v "$D:/r:ro" -v "$HERE:/g:ro" -e AGENT_VERSION="$AGENT_VERSION" -e PLUGIN_VERSION="$PLUGIN_VERSION" -v "$SEED:/seed:ro" -v "$CE:/ce:ro" \
   --entrypoint bash ccfe-ci:latest /g/inside-build.sh "$N" 2>&1 | tee "$W/build-$N.log"
 test "${PIPESTATUS[0]}" = 0
 
