@@ -1,0 +1,110 @@
+#!/usr/bin/env bats
+#
+# Step 13 (the bootstrap layer), stage 2: bootstrap/scripts/bootstrap-ips-prepare, what hps-ips.service needs before the
+# boot server container starts: no other boot server, the image loaded from its archive, ips.env.
+
+load bsl2_helpers
+
+setup() {
+  bsl2_setup
+  P="$ROOT/bootstrap/scripts/bootstrap-ips-prepare"
+  export HPS_IPS_DIR="$TEST_DIR/ipsdir" HPS_GUARD="$TEST_DIR/bin/guard"
+  printf 'image-archive-bytes\n' > "$TEST_DIR/persist/ips-image.tar"
+  SHA=$(sha256sum "$TEST_DIR/persist/ips-image.tar" | cut -d' ' -f1)
+  printf '%s\n' 'IPS_ADDRESS=192.0.2.5' 'HOST_ADDRESS=192.0.2.10/24' 'BOOT_BRIDGE=br-prov' 'IPS_IMAGE=hps-ips:1' \
+    'IPS_IMAGE_ARCHIVE=/hps-persist/ips-image.tar' "IPS_IMAGE_SHA256=$SHA" > "$TEST_DIR/persist/bootstrap.conf"
+  cat > "$TEST_DIR/bin/guard" << 'EOF'
+#!/bin/bash
+echo "guard $*" >> "$TEST_DIR/calls"
+echo "${SHIM_GUARD_OUT:-no foreign DHCP server}"
+exit "${SHIM_GUARD_RC:-0}"
+EOF
+  cat > "$TEST_DIR/bin/podman" << 'EOF'
+#!/bin/bash
+echo "podman $*" >> "$TEST_DIR/calls"
+case $1 in
+  image) [[ -f "$TEST_DIR/loaded" ]] && [[ -z ${SHIM_NO_IMAGE:-} ]]; exit $? ;;
+  load) [[ -n ${SHIM_LOAD_FAIL:-} ]] && exit 1; touch "$TEST_DIR/loaded" ;;
+esac
+EOF
+  chmod +x "$TEST_DIR/bin/guard" "$TEST_DIR/bin/podman"
+}
+
+teardown() { bsl2_teardown; }
+
+@test "a start loads the image from its archive and writes ips.env with the address and prefix on the bridge" {
+  run bash "$P"
+  [ "$status" -eq 0 ]
+  grep -q "guard probe --iface br-prov --own-ip 192.0.2.10" "$TEST_DIR/calls"
+  grep -q "podman load -i $TEST_DIR/persist/ips-image.tar" "$TEST_DIR/calls"
+  [ "$(cat "$HPS_IPS_DIR/ips.env")" == "$(printf '%s\n' '# written by bootstrap-ips-prepare from bootstrap.conf at every start' 'IMAGE=hps-ips:1' 'IFACE=br-prov' 'ADDRESS=192.0.2.5/24')" ]
+}
+
+@test "an image already in the container store is not loaded again" {
+  touch "$TEST_DIR/loaded"
+  run bash "$P"
+  [ "$status" -eq 0 ]
+  ! grep -q "podman load" "$TEST_DIR/calls"
+}
+
+@test "another boot server answering refuses the start (3) and writes nothing" {
+  SHIM_GUARD_RC=1 SHIM_GUARD_OUT="foreign DHCP server 192.0.2.99" run bash "$P"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"another DHCP server answers on br-prov"*"192.0.2.99"* ]]
+  [ ! -e "$HPS_IPS_DIR/ips.env" ]
+  ! grep -q "podman load" "$TEST_DIR/calls"
+}
+
+@test "a probe that could not run is said and the start goes on" {
+  SHIM_GUARD_RC=2 run bash "$P"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"could not run (exit 2)"* ]]
+  [ -f "$HPS_IPS_DIR/ips.env" ]
+}
+
+@test "an archive that does not match its sha256 is refused and not loaded" {
+  printf 'tampered\n' >> "$TEST_DIR/persist/ips-image.tar"
+  run bash "$P"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"has sha256"* ]]
+  ! grep -q "podman load" "$TEST_DIR/calls"
+  [ ! -e "$HPS_IPS_DIR/ips.env" ]
+}
+
+@test "no image and no archive, a missing archive file, and a load that fails or yields another image are refused" {
+  grep -v 'IPS_IMAGE_ARCHIVE\|IPS_IMAGE_SHA256' "$TEST_DIR/persist/bootstrap.conf" > "$TEST_DIR/c2"
+  cp "$TEST_DIR/persist/bootstrap.conf" "$TEST_DIR/c1"
+  cp "$TEST_DIR/c2" "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$P"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"IPS_IMAGE_ARCHIVE is not set"* ]]
+  cp "$TEST_DIR/c1" "$TEST_DIR/persist/bootstrap.conf"
+  rm "$TEST_DIR/persist/ips-image.tar"
+  run bash "$P"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"is not there"* ]]
+  printf 'image-archive-bytes\n' > "$TEST_DIR/persist/ips-image.tar"
+  SHIM_LOAD_FAIL=1 run bash "$P"
+  [ "$status" -eq 1 ]
+  SHIM_NO_IMAGE=1 run bash "$P"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"holds no image named hps-ips:1"* ]]
+}
+
+@test "each bad or missing value of bootstrap.conf is refused (3)" {
+  local bad
+  for bad in 'IPS_ADDRESS=192.0.2' 'HOST_ADDRESS=192.0.2.10' 'BOOT_BRIDGE=eth0' 'IPS_IMAGE=Bad Image'; do
+    k=${bad%%=*}
+    grep -v "^$k=" "$TEST_DIR/persist/bootstrap.conf" > "$TEST_DIR/c"
+    echo "$bad" >> "$TEST_DIR/c"
+    cp "$TEST_DIR/c" "$TEST_DIR/persist/bootstrap.conf"
+    run bash "$P"
+    [ "$status" -eq 3 ] || { echo "$bad: $status"; return 1; }
+    printf '%s\n' 'IPS_ADDRESS=192.0.2.5' 'HOST_ADDRESS=192.0.2.10/24' 'BOOT_BRIDGE=br-prov' 'IPS_IMAGE=hps-ips:1' > "$TEST_DIR/persist/bootstrap.conf"
+    echo "IPS_IMAGE_ARCHIVE=/hps-persist/ips-image.tar" >> "$TEST_DIR/persist/bootstrap.conf"
+    echo "IPS_IMAGE_SHA256=$SHA" >> "$TEST_DIR/persist/bootstrap.conf"
+  done
+  rm "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$P"
+  [ "$status" -eq 3 ]
+}

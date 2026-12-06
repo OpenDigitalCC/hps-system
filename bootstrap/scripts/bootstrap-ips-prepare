@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-prepare - everything hps-ips.service needs before the boot server container starts, on the bootstrap layer.
+#
+# Run as ExecStartPre of hps-ips.service (after hps-state.target, so the state volume is mounted at STATE_MOUNT).
+#   1. Another boot server on the network is refused: hps-dhcp-guard probe sends one DHCPDISCOVER out of the layer's bridge
+#      and any server that offers stops the start (exit 3, the unit fails and is retried by its restart policy). A probe
+#      that could not run (exit 2 of the guard) is said and does not stop the start: a cold start on a network that
+#      cannot be probed must still bring its boot server up. The layer's own address is the guard's own-ip, which never
+#      offers.
+#   2. The boot server image is there: already in the container store, or loaded from IPS_IMAGE_ARCHIVE (on hps-persist),
+#      whose sha256 must be IPS_IMAGE_SHA256 before it is loaded.
+#   3. <STATE_MOUNT>/ips.env (IMAGE, IFACE, ADDRESS) is written from bootstrap.conf, the file hps-ips-launch reads: the boot
+#      server's address IPS_ADDRESS, with the prefix of HOST_ADDRESS, on the bridge BOOT_BRIDGE. The bridge is the boot
+#      NIC's (layer-network): the layer's address and the boot server's both sit on it, the container runs with the host
+#      network, and no macvlan is used.
+# Exit: 0 ready, 3 refused (a key missing or malformed, another boot server answers, the archive does not match), 1 a command
+# failed. Test hooks: HPS_PERSIST, HPS_GUARD (the hps-dhcp-guard command), HPS_IPS_DIR (the state mount).
+
+set -euo pipefail
+umask 022
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+GUARD=${HPS_GUARD:-/usr/local/sbin/hps-dhcp-guard}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-prepare: hps-conf.sh not found" >&2; exit 1; }
+
+log() { printf '[bootstrap-ips-prepare] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+
+conf_load "$PERSIST/bootstrap.conf" || refuse "$CONF_ERR"
+ips=$(conf_get IPS_ADDRESS)
+host=$(conf_get HOST_ADDRESS)
+br=$(conf_get BOOT_BRIDGE br-prov)
+img=$(conf_get IPS_IMAGE)
+archive=$(conf_get IPS_IMAGE_ARCHIVE)
+want=$(conf_get IPS_IMAGE_SHA256)
+dir=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+conf_check_value ipv4 "$ips" || refuse "IPS_ADDRESS is an IPv4 address: '$ips'"
+conf_check_value cidr "$host" || refuse "HOST_ADDRESS is a.b.c.d/prefix: '$host'"
+conf_check_value bridge "$br" || refuse "BOOT_BRIDGE is br-NAME: '$br'"
+conf_check_value image "$img" || refuse "IPS_IMAGE is an image reference: '$img'"
+[[ $dir =~ ^/[A-Za-z0-9_./-]+$ && $dir != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$dir'"
+prefix=${host#*/}
+own=${host%/*}
+
+# 1. no other boot server
+grc=0
+gout=$("$GUARD" probe --iface "$br" --own-ip "$own" 2>&1) || grc=$?
+case $grc in
+  0) log "no other DHCP server answered on $br" ;;
+  1) refuse "another DHCP server answers on $br (another boot server is running): $gout" ;;
+  *) log "the DHCP probe could not run (exit $grc): $gout; starting anyway" ;;
+esac
+
+# 2. the image
+if podman image exists "$img" 2> /dev/null; then
+  log "image $img is in the container store"
+else
+  [[ -n $archive ]] || refuse "image $img is not in the container store and IPS_IMAGE_ARCHIVE is not set"
+  conf_check_value sha256 "$want" || refuse "IPS_IMAGE_SHA256 is 64 hex digits: '$want'"
+  [[ $archive =~ ^/[A-Za-z0-9_./-]+$ && $archive != *..* ]] || refuse "IPS_IMAGE_ARCHIVE is an absolute path: '$archive'"
+  [[ -f $PERSIST${archive#/hps-persist} || -f $archive ]] || refuse "the archive $archive is not there"
+  file=$archive
+  [[ -f $file ]] || file=$PERSIST${archive#/hps-persist}
+  got=$(sha256sum "$file" | cut -d' ' -f1)
+  [[ $got == "$want" ]] || refuse "the archive $archive has sha256 $got, bootstrap.conf says $want"
+  podman load -i "$file" > /dev/null || { log "podman load of $file failed"; exit 1; }
+  podman image exists "$img" || refuse "the archive was loaded but holds no image named $img"
+  log "image $img loaded from $archive"
+fi
+
+# 3. ips.env
+mkdir -p -- "$dir"
+printf '# written by bootstrap-ips-prepare from bootstrap.conf at every start\nIMAGE=%s\nIFACE=%s\nADDRESS=%s/%s\n' "$img" "$br" "$ips" "$prefix" > "$dir/ips.env.new"
+mv -f -- "$dir/ips.env.new" "$dir/ips.env"
+log "ips.env: $img on $br as $ips/$prefix"
