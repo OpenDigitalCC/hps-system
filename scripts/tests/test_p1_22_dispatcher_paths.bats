@@ -31,6 +31,9 @@ fi
 exit "${FAKE_CED_RC:-0}"
 EOS
   chmod +x "$CTRL_EXEC_DISPATCHER"
+  # the API server is looked up by name too: the test says it is installed (or not), and not the PATH of the host
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_DIR/bin/ctrl-exec-api"
+  chmod +x "$TEST_DIR/bin/ctrl-exec-api"
 
   source "${BATS_TEST_DIRNAME}/../../lib/functions.d/ctrl-exec-functions.sh"
 }
@@ -129,4 +132,11 @@ EOS
   run ce_dispatcher_bring_up
   [ "$status" -eq 1 ]
   grep -q '^install.sh --dispatcher$' "$CALLS"
+}
+
+@test "bring-up with the dispatcher and the API server both on PATH (the test's own) installs nothing, whatever the host holds" {
+  make_tarball
+  run ce_dispatcher_bring_up
+  [ "$status" -eq 0 ]
+  ! grep -q '^install.sh' "$CALLS"
 }
