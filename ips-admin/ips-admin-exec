@@ -75,6 +75,7 @@ done
 BIN=""
 INPUT=0
 PREFIX=()
+HINT=""
 case "$TOOL" in
   hps-onboard | hps-cluster-config | hps-node | hps-storage | hps-workload | hps-pins | hps-ips-check | hps-repo)
     BIN="$TOOL" ;;
@@ -203,6 +204,7 @@ case "$TOOL" in
   hps-issues-input)
     # hps-issues <resolve|note|open> ...; stdin: the free text (--by -, note <id> -, --summary -).
     BIN=hps-issues
+    HINT=" (the text is not an argument here: it is the standard input of the call, and '-' stands in its place: --by -, note ID -, --summary -)"
     INPUT=1
     case "${1:-}" in
       resolve | note | open) ;;
@@ -232,6 +234,7 @@ case "$TOOL" in
     esac ;;
   hps-issues)
     BIN=hps-issues
+    HINT=" (a sentence cannot go in an argument here: use the tool hps-issues-input, with the text on standard input and '-' in its place: printf '%s\\n' 'the sentence' | hps-op --cred FILE --input hps-issues-input resolve ID --by -)"
     case "${1:-}" in
       list | show | open | resolve | note | retry) ;;
       *) refuse "hps-issues: only list, show, open, resolve, note and retry are open to ips-admin" ;;
@@ -268,10 +271,10 @@ for a in "$@"; do
       [[ ${#a} -le 256 && ( "$a" =~ $CIDR_RE || "$a" =~ $DATASET_RE ) ]] ||
         refuse "argument $n: a '/' is accepted only in an IPv4 CIDR or a dataset <pool>/enc[/[vm/]<name>]"
     else
-      [[ "$a" =~ $CIDR_RE ]] || refuse "argument $n: a '/' is accepted only in an IPv4 CIDR"
+      [[ "$a" =~ $CIDR_RE ]] || refuse "argument $n: a '/' is accepted only in an IPv4 CIDR$HINT"
     fi
   elif [[ ! "$a" =~ $TOKEN_RE ]]; then
-    refuse "argument $n is not a plain token (letters, digits and _ . , : = @ + - only)"
+    refuse "argument $n is not a plain token (letters, digits and _ . , : = @ + - only)$HINT"
   fi
   if [[ "$a" == *..* ]]; then
     refuse "argument $n contains '..'"

@@ -319,6 +319,12 @@ hps-op --cred FILE --input hps-workload-define w1 < w1.json
 printf '%s\n' 'peer answering, checked by hand' | hps-op --cred FILE --input hps-issues-input resolve 20261112-001 --by -
 ```
 
+A reason for `hps-issues resolve` that is a sentence goes this way only. The plain tool `hps-issues` takes tokens (letters, digits
+and `_ . , : = @ + -`, no space), so a sentence given as an argument is refused with `argument N is not a plain token`; the
+refusal now names `hps-issues-input`. `--input` goes before the tool name (`lab-op --input hps-issues-input resolve ID --by -`),
+the text is the standard input of the call (up to 4096 bytes, newlines made spaces, a text that looks like a secret refused), and `-`
+stands in its place.
+
 A credential file readable by group or others, a plain `http://` URL, or a
 credential without a certificate (and no `--ca`) is refused.
 

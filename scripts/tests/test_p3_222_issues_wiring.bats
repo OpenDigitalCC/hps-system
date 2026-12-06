@@ -156,3 +156,17 @@ gate() {
   run perl -I "$ROOT/lib/perl" -c "$ROOT/bin/hps-dhcp-guard"
   [ "$status" -eq 0 ]
 }
+
+@test "a sentence given as an argument is refused with the way that works: hps-issues-input, '-' and the input" {
+  gate resolve 20261112-001 --by 'peer checked by hand'
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"not a plain token"* ]]
+  [[ "$output" == *"use the tool hps-issues-input"* ]]
+  [[ "$output" == *"--input hps-issues-input resolve ID --by -"* ]]
+  gate note 20261112-001 'a/b'
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"use the tool hps-issues-input"* ]]
+  run bash -c "printf 'x' | HPS_BASE='$TEST_DIR' PATH='$TEST_DIR/bin:$PATH' '$ROOT/ips-admin/hps-issues-input' resolve 20261112-001 --by 'two words'"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the text is not an argument here"* ]]
+}

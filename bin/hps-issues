@@ -138,7 +138,7 @@ sub input_text {
     my ($what) = @_;
     binmode STDIN;
     my $got = read(STDIN, my $buf, INPUT_MAX + 1) // 0;
-    HPS::Issues::_fail(usage => "$what: no text on standard input") unless $got && $buf =~ /\S/;
+    HPS::Issues::_fail(usage => "$what: no text on standard input (through the operator API the text is the run's input: hps-op --cred FILE --input hps-issues-input resolve ID --by -; the plain hps-issues tool has no input)") unless $got && $buf =~ /\S/;
     HPS::Issues::_fail(usage => "$what: more than " . INPUT_MAX . " bytes on standard input") if $got > INPUT_MAX;
     my $s = eval { Encode::decode('UTF-8', $buf, Encode::FB_CROAK | Encode::LEAVE_SRC) } // $buf;
     $s =~ s/[\x00-\x1f\x7f]+/ /g;

@@ -325,7 +325,7 @@ not use are ignored, because one file carries the settings of every script of th
 Name | Used by | Meaning
 :--- | :--- | :---
 `STATE_DEVICE`, `STATE_NAME`, `STATE_MOUNT` | `state-key` | the state volume's device (part 5, or `/dev/md/hps-state`), its mapper name and its mount point (default `/var/lib/hps-ips`)
-`KEY_SERVERS`, `KEY_THRESHOLD`, `RETRY_SECONDS`, `RECOVERY_LABEL` | `state-key` | the Tang servers and the number needed, the retry time, the label of the recovery device
+`KEY_SERVERS`, `KEY_THRESHOLD`, `RETRY_SECONDS`, `RECOVERY_LABEL` | `state-key` | the Tang servers (`hps-bootstrap deploy --key-server`) and the number needed, the retry time, the label of the recovery device
 `IPS_ADDRESS` | timesync, `bootstrap-ips-prepare` | the boot server's address: the layer's own boot server answers on it (and a layer that does not hold the boot server asks it)
 `HOST_ADDRESS` | `layer-network` | the layer's own address with its prefix, `a.b.c.d/p`, p from 8 to 30
 `HOST_GATEWAY` | `layer-network` | the default route (optional)
@@ -358,10 +358,12 @@ and dot files.
    `os_id` `x86_64:debian:13`, which routes it to `ipxe_boot_debian` (`ipxe_network_boot` takes the boot function from
    the OS name). The host key `bootstrap_version` names an image; without it the newest
    published one is booted.
-3. Start the host from the network. It RAM-boots the image, the agent pairs, and the host answers
-   `hps-run.sh --ping`.
+3. Open the host's pairing window: `hps-onboard pair-open <host>` (60 to 600 seconds, `--seconds N`). A host registered by hand
+   with `hps-onboard add` answers `no_window` to its agent's pairing until a window is open, and the deployment cannot
+   reach it. Then start the host from the network. It RAM-boots the image, the agent pairs, and the host answers
+   `hps-run.sh --ping`. If the window ended first, open it again and repeat.
 4. Dry run: `hps-bootstrap deploy --host <name> --boot-disk <id> [--boot-disk <id>] [--data-disk <id> ...]
-   --host-address <a.b.c.d/p> --boot-nic-mac <mac>`. The disks are named by stable id (`/dev/disk/by-id/...`); a data
+   --host-address <a.b.c.d/p> --boot-nic-mac <mac> [--key-server http://<name>.local ...]`. The disks are named by stable id (`/dev/disk/by-id/...`); a data
    disk is every disk of the host that is not a boot disk, and is never touched. For a two-disk host with one data
    disk:
 
@@ -375,6 +377,7 @@ and dot files.
    DRY-RUN nothing was changed
    + fetch vmlinuz initrd rootfs.squashfs (N bytes) into RAM and check them against the manifest
    + write bootstrap.conf and network_layout on hps-persist
+   + KEY_SERVERS of bootstrap.conf: none (state-key init refuses until key servers are given)
    + bootstrap-slot-write --slot 1 --default on every boot partition
    DEPLOY version=0123456789ab boot_disks=2 dry-run
    DRY-RUN nothing was changed
@@ -392,8 +395,41 @@ and dot files.
 6. Put the boot server's image archive on `hps-persist` (the file named by `IPS_IMAGE_ARCHIVE`, its sha256 in
    `IPS_IMAGE_SHA256`); the `--ips-image-archive`, `--ips-image` and `--ips-image-sha256` options of the deploy write
    those keys.
-7. Restart the host from its disk. `hps-onboard deploy-boot <host> --off` first, or the host RAM-boots again. The state volume is made with `state-key init` (`docs/STATE-KEYS.md`); the
+7. Restart the host from its disk. `hps-onboard deploy-boot <host> --off` first, or the host RAM-boots again. The state volume is made next ("The state volume" below); the
    layer's units then start in the order below.
+
+### The state volume
+
+The layer's state volume (LUKS2 on part 5, `docs/STATE-KEYS.md`) is made from the boot server with no terminal on the host.
+The key is wrapped by key servers first; the recovery key is the fallback and is added at the console afterwards. Every call
+below goes through ctrl-exec to two wrappers of the layer's allowlist, `state-key-remote` and `key-server-remote`. Each is
+a few fixed calls and takes no argument: `state-key` and `key-server-setup` are not on the allowlist, so the boot server cannot
+open, rotate or close a volume, and the key is never an argument, a log line or a reply.
+
+1. Give the host its key servers when it is deployed (step 4 above): `--key-server http://<name>.local`, once for each, an http
+   URL of a Tang server (a name or an address, an optional port, plain characters). They become `KEY_SERVERS` of
+   `bootstrap.conf`, and the dry run shows them (`+ KEY_SERVERS of bootstrap.conf: ...`). A host never lists itself: the
+   address and the host name of the host being deployed are refused. A Tang server is a host of the cluster (the twin disk host or the key device), set up in step 2.
+   With no key server `init` refuses.
+2. Make a host a key server: `hps-bootstrap key-server <host> setup`. It runs `key-server-setup` with Tang on port 80,
+   advertised by mDNS as `http://<host>.local`, and its keys under `/hps-persist/tang`; the last lines are the URL and the key
+   thumbprints. `hps-bootstrap key-server <host> status` says the same and changes nothing. Do this on the other host (or the
+   key device) before the host that lists it makes its volume.
+3. Check the way: `hps-bootstrap state-key <host> check`. It lists the commands, the configuration, the device, and each key
+   server (`GET /adv`: does it answer and advertise). It changes nothing.
+4. Make the volume: `hps-bootstrap state-key <host> init`. The host makes the state key in memory (tmpfs, 32 bytes from
+   `/dev/urandom`), wraps it under the key servers and proves the wrap by unwrapping it, formats the volume and closes it.
+   It is refused, with nothing written, when the device already holds a LUKS header or a signature, when `state.jwe` is
+   there, or when a key server does not answer. The last line is
+   `recovery key: none; add one at the console with state-key recovery-add`: the volume has the network-key slot only.
+5. `hps-bootstrap state-key <host> status` reports the volume, the wrapped key, the key servers and
+   `recovery key:  none` or `present`. Every refusal that would have used the recovery key says plainly when the volume
+   has none.
+6. At the console of the host, when a person is there: `state-key recovery-add` opens the volume with the network key,
+   adds a recovery key as a second slot and shows it once on the terminal (it needs one). Store it offline. Until then a
+   cold start with no key server answering waits for ever.
+
+
 
 ## The layer at run time
 

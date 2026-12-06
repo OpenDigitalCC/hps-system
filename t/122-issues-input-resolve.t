@@ -46,6 +46,7 @@ $id = open_one('a5');
 ($rc, $out) = IssuesCli::cli("\n", 'resolve', $id, '--by', '-');
 is($rc, 2, 'an empty input: usage error');
 like($out, qr/no text on standard input/, 'saying so');
+like($out, qr/--input hps-issues-input resolve ID --by -/, "and names the operator tool that carries a text");
 ($rc, $out) = IssuesCli::cli(undef, 'resolve', $id, '--by');
 is($rc, 2, '--by with nothing and no input: usage');
 ($rc, $out) = IssuesCli::cli('x' x 5000, 'resolve', $id, '--by', '-');
