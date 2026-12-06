@@ -31,7 +31,7 @@ against its index. It fetches only through the proxy (--proxy, else the cluster 
 of an empty system (bootstrap-image/packages, Essential, Priority: required, and their dependencies). ctrl-exec-agent and
 ctrl-exec-common (bootstrap-image/local-packages) and the --extra sets (cluster key bootstrap_extra_packages, NAME=DIR under
 the resources) are taken from sets the boot server holds, never from the network. --dry-run prints what would be fetched and
-the total size and writes nothing. Defaults from the cluster keys bootstrap_debian_mirror, bootstrap_debian_security_mirror,
+the total size and writes nothing. Before any fetch (a dry run too) it checks gpgv, curl, xz and the keyring and names every one that is missing (exit 4). Defaults from the cluster keys bootstrap_debian_mirror, bootstrap_debian_security_mirror,
 bootstrap_debian_release. Last line: SYNCED <stamp> packages=N fetched=M bytes=B sets/<stamp>.
 deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with
 the Debian OS), through ctrl-exec. DRY RUN unless --apply: the host checks everything, plans the disk layout and fetches the manifest,
@@ -49,7 +49,7 @@ Builds the bootstrap image from a HELD set of Debian 13 packages, with no networ
   --work DIR       the work directory (default <out>/.work-<pid>, removed at the end; the build is as root
                    and leaves nothing root-owned outside <out>/<version>/)
   --dry-run        verify the held set, resolve what the image needs and print the version; build and write
-                   nothing. Lists every package the held set lacks. Needs neither debootstrap nor root.
+                   nothing. Lists every package the held set lacks and every missing tool (debootstrap, mksquashfs: exit 4). Needs no root.
   --rebuild-check  build again and compare the bytes with the published version; publishes nothing
 <resources> is $HPS_RESOURCES, else ${HPS_BASE:-/srv}/hps-resources.
 The version is the first 12 hex digits of the sha256 of the inputs: the packages, the files and the build format.

@@ -305,6 +305,10 @@ for my $c (sort keys %cases) {
     my ($r, $t) = run(["--debs $set", "--out $root/out-notool"], PATH => '/usr/bin:/bin');
     is($r, 4, 'no debootstrap or mksquashfs: exit 4');
     like($t, qr/debootstrap is not installed here/, 'names the tool and the package');
+    like($t, qr/mksquashfs is not installed here \(Debian package squashfs-tools\)/, 'and every other one that is missing, at once');
+    ($r, $t) = run(["--debs $set", "--out $root/out-notool", '--dry-run'], PATH => '/usr/bin:/bin');
+    is($r, 4, 'a dry run checks the tools too: exit 4');
+    like($t, qr/debootstrap is not installed here.*\n.*mksquashfs is not installed here/, 'and names both');
 }
 SKIP: {
     skip 'run as root: the root check cannot be shown', 2 if $> == 0;

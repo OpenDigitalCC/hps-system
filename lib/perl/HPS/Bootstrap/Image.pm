@@ -445,6 +445,14 @@ sub find_tool ($name) {
     return;
 }
 
+# check_build_tools(): debootstrap and mksquashfs, every one that is missing named at once (exit 4)
+sub check_build_tools ($self) {
+    my %pkg = (debootstrap => 'debootstrap', mksquashfs => 'squashfs-tools');
+    my @m = map { "$_ is not installed here (Debian package $pkg{$_})" } grep { !find_tool($_) } qw(debootstrap mksquashfs);
+    return unless @m;
+    fail_with(4, join("\n", @m) . "\nthe image is built where they are, as root");
+}
+
 sub run_logged ($self, $log, $env, @cmd) {
     my $pid = fork();
     fail_with(1, "cannot fork: $!") unless defined $pid;
@@ -499,7 +507,10 @@ sub build ($self, %o) {
     my $out = $self->{out} or fail_with(2, 'no output directory named');
     my $pub = "$out/$version";
     $self->say_("version $version (inputs sha256 $s->{inputs_sha256})");
-    return { %$s, published => 0, dry_run => 1 } if $o{dry_run};
+    if ($o{dry_run}) {
+        $self->check_build_tools;
+        return { %$s, published => 0, dry_run => 1 };
+    }
     fail_with(4, "version $version is not published in $out: nothing to compare a rebuild with") if $o{rebuild_check} && !-f "$pub/rootfs.squashfs";
 
     if (-d $pub && !$o{rebuild_check}) {
@@ -508,9 +519,7 @@ sub build ($self, %o) {
         $self->say_("version $version is built already; nothing is changed");
         return { %$s, published => 0, unchanged => 1, sha256 => file_sha("$pub/rootfs.squashfs"), dir => $pub };
     }
-    for my $t (qw(debootstrap mksquashfs)) {
-        fail_with(4, "$t is not installed here (Debian packages debootstrap and squashfs-tools): the image is built where they are, as root") unless find_tool($t);
-    }
+    $self->check_build_tools;
     fail_with(3, 'the image is built as root (debootstrap makes device nodes and mounts /proc); run it on the boot server, or set HPS_BOOTSTRAP_NO_ROOT_CHECK for a test with shims')
         if $> != 0 && !$ENV{HPS_BOOTSTRAP_NO_ROOT_CHECK};
 

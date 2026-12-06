@@ -232,6 +232,31 @@ ok(unchanged(), 'the held set is as it was after the package refusals');
     $fx->release('trixie');
 }
 
+# the tools: a missing one is named as missing, before any fetch, never as a signature that does not verify
+{
+    my $flag = "$root/curl-ran";
+    my $spy = "$root/curl-spy";
+    SyncFixture::spit($spy, "#!/bin/sh\ntouch $flag\nexec curl \"\$@\"\n");
+    chmod 0755, $spy;
+    unlink $flag;
+    my ($r2, $e2) = try_sync(gpgv => "$root/no-such-gpgv", curl => $spy);
+    ok(!$r2 && ref $e2 && $e2->{code} == 4 && $e2->{msg} eq 'gpgv is not installed on the boot server (Debian package gpgv)',
+        'no gpgv: exit 4 and "gpgv is not installed on the boot server"') or diag(ref $e2 ? $e2->{msg} : $e2);
+    unlike($e2->{msg}, qr/does not verify/, 'it is not reported as a signature that does not verify');
+    ok(!-e $flag, 'and nothing was fetched');
+    ($r2, $e2) = try_sync(gpgv => "$root/no-such-gpgv", run => { dry_run => 1 });
+    ok(!$r2 && ref $e2 && $e2->{code} == 4, 'a dry run checks the tools too');
+    ($r2, $e2) = try_sync(gpgv => "$root/no-such-gpgv", xz => "$root/no-such-xz", curl => "$root/no-such-curl", keyring => "$root/no-such.gpg", run => { dry_run => 1 });
+    ok(!$r2 && ref $e2 && $e2->{code} == 4 && $e2->{msg} =~ /gpgv is not installed/ && $e2->{msg} =~ /curl is not installed/
+        && $e2->{msg} =~ /xz is not installed/ && $e2->{msg} =~ /archive keyring \S+no-such\.gpg is not there/, 'every missing tool and the keyring are named at once');
+    local $ENV{HPS_RESOURCES} = $res;
+    local $ENV{HPS_CONFIG_BASE} = "$root/nocfg";
+    local $ENV{HPS_SYSTEM_REGISTRY} = "$root/nocfg/system.db";
+    my $o = `PATH=/usr/bin:/bin $^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap sync --out $root/outtool --proxy http://127.0.0.1:1 --keyring $root/no-such.gpg --dry-run 2>&1`;
+    is($? >> 8, 4, 'the verb exits 4 for a missing keyring');
+    like($o, qr/archive keyring .*no-such\.gpg is not there/, 'and names it');
+}
+
 # the proxy
 {
     my ($r2, $e2) = try_sync(mirror => 'http://127.0.0.1:9/debian');

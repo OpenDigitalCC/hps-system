@@ -141,6 +141,11 @@ What it writes
 `--dry-run` does everything up to the fetch of the packages, names each package it would fetch with its size and
 prints `SYNC-PLAN packages=N fetch=M bytes=B`; it writes nothing outside a work directory that is removed.
 
+Tools
+:   Before any fetch, a sync (a dry run too) checks `gpgv`, `curl`, `xz` and the keyring file, and names every one that
+    is missing at once, for example `gpgv is not installed on the boot server (Debian package gpgv)`, with exit 4, the
+    status the build uses for a missing tool. A missing `gpgv` is never reported as a signature that does not verify.
+
 Admission and audit
 :   Like `hps-starter sync`, `sync` is run by an operator on the boot server and is not open to the operator API
     (`ips-admin` allows `hps-starter list` and `verify` only, because a sync fetches). Its record is `SYNC.json` and
@@ -148,8 +153,8 @@ Admission and audit
 
 What the boot server image gains
 :   `debootstrap` and `squashfs-tools` (the build), and `debian-archive-keyring` (the keyring the sync verifies
-    against). The rest it has already: `curl` and `gpg` (which brings `gpgv`) and `xz-utils` and `dpkg`
-    (`hps-container/Dockerfile`).
+    against). The rest it has already: `curl`, `xz-utils` and `dpkg` (`hps-container/Dockerfile`). The sync also needs `gpgv`, which is its own Debian
+    package and which `gpg` does not bring.
 
 ### The version and the bytes
 
@@ -202,7 +207,7 @@ hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR] [--dr
 ```
 
 `--dry-run` verifies the held set, works out the closure and the version, names every missing package, and
-writes nothing; it needs neither `debootstrap` nor root. A real build needs `debootstrap` and `squashfs-tools`
+writes nothing; it needs no root, but checks `debootstrap` and `mksquashfs` up front and names each missing one (exit 4). A real build needs `debootstrap` and `squashfs-tools`
 (Debian packages) and runs as root, because debootstrap makes device nodes and mounts `/proc`. The work directory
 is `<out>/.work-<pid>`; it is removed at the end, whether the build succeeded or not, and is left in place with a
 message when a mount is still under it (never removed through a mount). The published files take the owner of the

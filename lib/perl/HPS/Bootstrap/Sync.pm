@@ -110,6 +110,23 @@ sub check_proxy ($self) {
     return;
 }
 
+# tool_present($command): a command with a slash is a path, any other is looked up on PATH
+sub tool_present ($cmd) {
+    return $cmd =~ m{/} ? (-x $cmd && !-d $cmd ? 1 : 0) : (defined HPS::Bootstrap::Image::find_tool($cmd) ? 1 : 0);
+}
+
+# check_tools(): every tool the sync runs, and the archive keyring, named at once when they are not there (exit 4, the
+# tool-missing status of the build verb); before any fetch
+sub check_tools ($self) {
+    my @m;
+    push @m, "gpgv is not installed on the boot server (Debian package gpgv)" unless tool_present($self->{gpgv});
+    push @m, "curl is not installed on the boot server (Debian package curl)" unless tool_present($self->{curl});
+    push @m, "xz is not installed on the boot server (Debian package xz-utils)" unless tool_present($self->{xz});
+    push @m, "the archive keyring $self->{keyring} is not there (Debian package debian-archive-keyring)" unless -r $self->{keyring};
+    return unless @m;
+    fail_with(4, @m == 1 ? $m[0] : scalar(@m) . " things the sync needs are missing on the boot server:\n  " . join("\n  ", @m));
+}
+
 # fetch($url, $dest): one file through the proxy (curl as hps-starter sync runs it); a refusal names the host
 sub fetch ($self, $url, $dest) {
     $self->{starter} //= HPS::Starter->new(resources => $self->{work}, proxy => $self->{proxy}, curl => $self->{curl}, logger => sub { });
@@ -142,6 +159,7 @@ sub release_of ($self, $s, $tag) {
     fail_with(4, "the archive keyring $self->{keyring} is not there (Debian package debian-archive-keyring)") unless -r $self->{keyring};
     unlink $txt;
     my $rc = system($self->{gpgv}, '--quiet', '--keyring', $self->{keyring}, '--output', $txt, $in);
+    fail_with(4, "gpgv is not installed on the boot server (Debian package gpgv)") if $rc == -1;
     my $ok = $rc == 0 && -s $txt;
     if (!$ok) {
         unlink $txt;
@@ -255,6 +273,7 @@ sub find_local ($self, $name, $dir) {
 # plan(): steps 1 to 4. Returns { suites, install => [...], missing, bytes, fetch => [...] }
 sub plan ($self) {
     $self->check_proxy;
+    $self->check_tools;
     my (@suites, %pkgs);
     my $n = 0;
     for my $s ($self->suites) {
