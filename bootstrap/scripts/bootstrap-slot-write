@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+#
+# bootstrap-slot-write - write a published bootstrap image into a slot of EVERY boot partition, and make grub.cfg.
+#
+# Run as root on the bootstrap layer (a ctrl-exec allowlisted node script, profile bootstrap) and by bootstrap-deploy.
+# Usage:
+#   bootstrap-slot-write --image-dir DIR --slot 1|2 --boot-partition DEV [--boot-partition DEV]
+#                        [--default | --oneshot] [--console ttyS0-3] [--ips A.B.C.D] [--mac aa:bb:..]
+#                        [--bridge br-NAME] [--conf FILE] [--dry-run]
+#   bootstrap-slot-write --set-default SLOT --boot-partition DEV [...]   (only the default entry: no copy)
+#   bootstrap-slot-write --grub-only --boot-partition DEV [...]          (only grub.cfg, from the slots there)
+#
+#   --image-dir   a published bootstrap/<version>/ (vmlinuz, initrd, rootfs.squashfs, manifest.json). Every one of
+#                 the three files is checked against manifest.json (size and sha256) BEFORE anything is written.
+#   --boot-partition  the hps-boot partition of a boot disk (label hps-boot, or hps-boot-b on the second disk of a
+#                 pair), by stable id: the boot_partitions of boot-disk-layout. Give EVERY boot disk's: a slot is
+#                 written on all of them, so that either disk alone starts the host.
+#   --default     the slot becomes the saved entry (the first deployment). --oneshot: saved_entry is not changed;
+#                 next_entry names the slot for the next boot only (an update): grub.cfg clears next_entry before it
+#                 boots, so a new image that never gets --set-default is not booted a second time and the next
+#                 power cycle starts the saved entry, the previous slot.
+#   The console, the boot server's address, the boot NIC's MAC and the bridge come from the options, else from
+#   bootstrap.conf (BOOT_CONSOLE, IPS_ADDRESS, BOOT_NIC_MAC, BOOT_BRIDGE). They go on the kernel line (hps.ips=,
+#   hps.mac=, hps.bridge=, console=) so that every node script finds them where a network boot puts them.
+#
+# On each partition: mount, write slots/<N>.new (kernel, initrd, squashfs, VERSION), flush, unmount, mount again and
+# check the sha256 of the three files from the disk, then swap the slot in (the old slot is kept until the new one
+# verified), write grub/grub.cfg for the slots present and the entry variables in grub/grubenv, unmount. A
+# partition that fails stops the run (exit 1) with the partitions already done named; a slot is never half-written
+# into place.
+#
+# Refused (3), before anything is written: a partition that is not a block device or does not carry the label
+# hps-boot or hps-boot-b; the same partition twice; a file that does not match the manifest; a bad option value;
+# --default with --oneshot; a --set-default for a slot that is not there.
+# Exit: 0 done, 1 failed, 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_SLOT_MNT (mount base, default /run/hps-slot), HPS_SLOT_ALLOW_FILES (accept a
+# regular file as a partition), HPS_SLOT_NO_ROOT_CHECK, HPS_PERSIST.
+
+set -euo pipefail
+umask 022
+
+MNT_BASE=${HPS_SLOT_MNT:-/run/hps-slot}
+PERSIST=${HPS_PERSIST:-/hps-persist}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-slot-write: hps-conf.sh not found" >&2; exit 4; }
+
+log() { printf '[bootstrap-slot-write] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '3,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+IMAGE_DIR="" SLOT="" DEFAULT=0 ONESHOT=0 SETDEF="" GRUB_ONLY=0 DRY=0
+CONSOLE="" IPS="" MAC="" BRIDGE="" CONF_FILE=""
+PARTS=()
+while (($# > 0)); do
+  case $1 in
+    --image-dir) [[ $# -ge 2 ]] || usage; IMAGE_DIR=$2; shift 2 ;;
+    --slot) [[ $# -ge 2 ]] || usage; SLOT=$2; shift 2 ;;
+    --boot-partition) [[ $# -ge 2 ]] || usage; PARTS+=("$2"); shift 2 ;;
+    --default) DEFAULT=1; shift ;;
+    --oneshot) ONESHOT=1; shift ;;
+    --set-default) [[ $# -ge 2 ]] || usage; SETDEF=$2; shift 2 ;;
+    --grub-only) GRUB_ONLY=1; shift ;;
+    --console) [[ $# -ge 2 ]] || usage; CONSOLE=$2; shift 2 ;;
+    --ips) [[ $# -ge 2 ]] || usage; IPS=$2; shift 2 ;;
+    --mac) [[ $# -ge 2 ]] || usage; MAC=$2; shift 2 ;;
+    --bridge) [[ $# -ge 2 ]] || usage; BRIDGE=$2; shift 2 ;;
+    --conf) [[ $# -ge 2 ]] || usage; CONF_FILE=$2; shift 2 ;;
+    --dry-run) DRY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown argument: $1"; usage ;;
+  esac
+done
+((${#PARTS[@]} >= 1)) || { log "at least one --boot-partition"; usage; }
+mode=write
+if ((GRUB_ONLY)); then mode=grub; fi
+if [[ -n $SETDEF ]]; then mode=setdef; fi
+if [[ $mode == write ]]; then
+  [[ -n $IMAGE_DIR && -n $SLOT ]] || { log "--image-dir and --slot are needed"; usage; }
+  ((DEFAULT + ONESHOT <= 1)) || refuse "--default and --oneshot do not go together"
+  ((DEFAULT + ONESHOT == 1)) || refuse "name what the slot becomes: --default (a first deployment) or --oneshot (an update)"
+fi
+for s in "$SLOT" "$SETDEF"; do
+  [[ -z $s || $s == 1 || $s == 2 ]] || refuse "a slot is 1 or 2: $s"
+done
+
+# ---- values: options, else bootstrap.conf --------------------------------------------------------------------------
+CONF_FILE=${CONF_FILE:-$PERSIST/bootstrap.conf}
+if [[ -f $CONF_FILE ]]; then
+  conf_load "$CONF_FILE" || refuse "$CONF_ERR"
+fi
+[[ -n $CONSOLE ]] || CONSOLE=$(conf_get BOOT_CONSOLE)
+[[ -n $IPS ]] || IPS=$(conf_get IPS_ADDRESS)
+[[ -n $MAC ]] || MAC=$(conf_get BOOT_NIC_MAC)
+[[ -n $BRIDGE ]] || BRIDGE=$(conf_get BOOT_BRIDGE br-prov)
+[[ -z $CONSOLE ]] || conf_check_value console "$CONSOLE" || refuse "the console is ttyS0 to ttyS3: $CONSOLE"
+[[ -z $IPS ]] || conf_check_value ipv4 "$IPS" || refuse "the boot server's address is not an IPv4 address: $IPS"
+[[ -z $MAC ]] || conf_check_value mac "$MAC" || refuse "the boot NIC's MAC is aa:bb:cc:dd:ee:ff in lower case: $MAC"
+conf_check_value bridge "$BRIDGE" || refuse "the bridge is br-NAME (1 to 12 of a-z 0-9 -): $BRIDGE"
+
+# ---- tools and root ------------------------------------------------------------------------------------------------
+need=(mount umount blkid sha256sum jq grub-editenv sync)
+missing=()
+for t in "${need[@]}"; do command -v "$t" > /dev/null 2>&1 || missing+=("$t"); done
+if ((${#missing[@]})); then
+  log "missing tools: ${missing[*]} (Debian packages mount, util-linux, coreutils, jq, grub2-common)"
+  exit 4
+fi
+if ((DRY == 0)) && [[ -z ${HPS_SLOT_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then
+  refuse "run as root (or --dry-run)"
+fi
+
+# ---- the partitions ------------------------------------------------------------------------------------------------
+declare -A SEEN=() LABEL=() UUID=()
+for p in "${PARTS[@]}"; do
+  if [[ -b $p ]] || { [[ -n ${HPS_SLOT_ALLOW_FILES:-} && -f $p ]]; }; then :; else refuse "$p is not a block device"; fi
+  real=$(readlink -f -- "$p")
+  [[ -z ${SEEN[$real]+x} ]] || refuse "$p is named twice"
+  SEEN[$real]=1
+  LABEL[$p]=$(blkid -s LABEL -o value -- "$p" 2> /dev/null || true)
+  [[ ${LABEL[$p]} == hps-boot || ${LABEL[$p]} == hps-boot-b ]] \
+    || refuse "$p carries the label '${LABEL[$p]}', not hps-boot or hps-boot-b: it is not a boot partition of this layer"
+  UUID[$p]=$(blkid -s UUID -o value -- "$p" 2> /dev/null || true)
+  [[ -n ${UUID[$p]} ]] || refuse "$p has no filesystem UUID (grub finds the partition by it)"
+done
+
+# ---- the image: checked before anything is written ----------------------------------------------------------------
+FILES=(vmlinuz initrd rootfs.squashfs)
+VERSION=""
+if [[ $mode == write ]]; then
+  [[ -d $IMAGE_DIR ]] || refuse "$IMAGE_DIR is not a directory"
+  [[ -f $IMAGE_DIR/manifest.json ]] || refuse "$IMAGE_DIR has no manifest.json"
+  VERSION=$(jq -r '.version // empty' "$IMAGE_DIR/manifest.json" 2> /dev/null || true)
+  [[ $VERSION =~ ^[0-9a-f]{12}$ ]] || refuse "manifest.json has no version of 12 hex digits"
+  verify_dir() { # dir what
+    local f want_sha want_size got_sha got_size
+    for f in "${FILES[@]}"; do
+      [[ -f $1/$f ]] || { log "$2: $1/$f is not there"; return 1; }
+      want_sha=$(jq -r --arg f "$f" '.files[$f].sha256 // empty' "$IMAGE_DIR/manifest.json")
+      want_size=$(jq -r --arg f "$f" '.files[$f].size // empty' "$IMAGE_DIR/manifest.json")
+      [[ $want_sha =~ ^[0-9a-f]{64}$ && $want_size =~ ^[0-9]+$ ]] || { log "$2: manifest.json has no size and sha256 of $f"; return 1; }
+      got_size=$(stat -c %s -- "$1/$f")
+      [[ $got_size == "$want_size" ]] || { log "$2: $1/$f is $got_size bytes, the manifest says $want_size"; return 1; }
+      got_sha=$(sha256sum -- "$1/$f" | cut -d' ' -f1)
+      [[ $got_sha == "$want_sha" ]] || { log "$2: $1/$f has sha256 $got_sha, the manifest says $want_sha"; return 1; }
+    done
+  }
+  verify_dir "$IMAGE_DIR" "the image" || refuse "the image does not match its manifest: nothing was written"
+  log "image $VERSION verified against its manifest (3 files)"
+fi
+
+# ---- grub.cfg ------------------------------------------------------------------------------------------------------
+# The selection block is the whole one-shot mechanism; a test runs it.
+write_grub_cfg() { # mnt part
+  local mnt=$1 part=$2 s ver unit cmd extra
+  {
+    printf '# written by bootstrap-slot-write; changes are replaced at the next write\n'
+    if [[ -n $CONSOLE ]]; then
+      unit=${CONSOLE#ttyS}
+      printf 'serial --unit=%s --speed=115200\nterminal_input serial console\nterminal_output serial console\n' "$unit"
+    fi
+    printf 'set timeout=5\n'
+    printf '# --- selection\n'
+    printf 'load_env\n'
+    printf 'if [ "${next_entry}" ]; then\n  set default="${next_entry}"\n  set next_entry=\n  save_env next_entry\nelse\n  set default="${saved_entry}"\nfi\n'
+    printf 'set fallback="${saved_entry}"\n'
+    printf '# --- end selection\n'
+    for s in 1 2; do
+      [[ -f $mnt/slots/$s/rootfs.squashfs ]] || continue
+      ver=$(cat "$mnt/slots/$s/VERSION" 2> /dev/null || echo unknown)
+      extra="hps.bridge=$BRIDGE"
+      [[ -z $IPS ]] || extra="hps.ips=$IPS $extra"
+      [[ -z $MAC ]] || extra="hps.mac=$MAC $extra"
+      cmd="boot=live live-media=/dev/disk/by-label/${LABEL[$part]} live-media-path=/slots/$s live-media-timeout=30 $extra"
+      if [[ -n $CONSOLE ]]; then cmd="$cmd console=tty0 console=$CONSOLE,115200n8"; fi
+      printf 'menuentry "HPS bootstrap %s (slot %s)" --id slot%s {\n' "$ver" "$s" "$s"
+      printf '  search --no-floppy --fs-uuid --set=root %s\n' "${UUID[$part]}"
+      printf '  linux /slots/%s/vmlinuz %s\n  initrd /slots/%s/initrd\n}\n' "$s" "$cmd" "$s"
+    done
+  } > "$mnt/grub/grub.cfg.new"
+  mv -f -- "$mnt/grub/grub.cfg.new" "$mnt/grub/grub.cfg"
+}
+
+# ---- one partition -------------------------------------------------------------------------------------------------
+DONE=()
+mounted=""
+cleanup() {
+  if [[ -n $mounted ]]; then umount "$mounted" > /dev/null 2>&1 || true; mounted=""; fi
+}
+trap cleanup EXIT
+fail() { log "FAILED on $1: $2; partitions done before it: ${DONE[*]:-none}"; exit 1; }
+
+mnt_of() { printf '%s/%s\n' "$MNT_BASE" "$1"; }
+
+do_part() { # index part
+  local i=$1 part=$2 mnt f dir
+  mnt=$(mnt_of "$i")
+  mkdir -p -- "$mnt"
+  mount "$part" "$mnt" || fail "$part" "mount"
+  mounted=$mnt
+  mkdir -p -- "$mnt/slots" "$mnt/grub"
+  case $mode in
+    write)
+      dir=$mnt/slots/$SLOT.new
+      rm -rf -- "$dir"
+      mkdir -p -- "$dir"
+      for f in "${FILES[@]}"; do
+        cp -- "$IMAGE_DIR/$f" "$dir/$f" || fail "$part" "copy of $f"
+      done
+      printf '%s\n' "$VERSION" > "$dir/VERSION"
+      sync
+      umount "$mnt" || fail "$part" "unmount after the write"
+      mounted=""
+      mount "$part" "$mnt" || fail "$part" "mount for the check"
+      mounted=$mnt
+      verify_dir "$mnt/slots/$SLOT.new" "$part" || fail "$part" "the written files do not match the manifest"
+      rm -rf -- "$mnt/slots/$SLOT.old"
+      [[ ! -d $mnt/slots/$SLOT ]] || mv -- "$mnt/slots/$SLOT" "$mnt/slots/$SLOT.old"
+      mv -- "$mnt/slots/$SLOT.new" "$mnt/slots/$SLOT"
+      rm -rf -- "$mnt/slots/$SLOT.old"
+      ;;
+    setdef)
+      [[ -f $mnt/slots/$SETDEF/rootfs.squashfs ]] || { log "$part has no slot $SETDEF"; fail "$part" "no such slot"; }
+      ;;
+  esac
+  write_grub_cfg "$mnt" "$part"
+  [[ -f $mnt/grub/grubenv ]] || grub-editenv "$mnt/grub/grubenv" create
+  if [[ $mode == write && $DEFAULT == 1 ]]; then
+    grub-editenv "$mnt/grub/grubenv" set "saved_entry=slot$SLOT" "next_entry="
+  elif [[ $mode == write && $ONESHOT == 1 ]]; then
+    grub-editenv "$mnt/grub/grubenv" set "next_entry=slot$SLOT"
+  elif [[ $mode == setdef ]]; then
+    grub-editenv "$mnt/grub/grubenv" set "saved_entry=slot$SETDEF" "next_entry="
+  fi
+  sync
+  umount "$mnt" || fail "$part" "unmount"
+  mounted=""
+  DONE+=("$part")
+}
+
+if ((DRY)); then
+  log "dry run: nothing is written. On each of ${#PARTS[@]} boot partition(s): ${PARTS[*]}"
+  case $mode in
+    write) log "  write slots/$SLOT of version $VERSION (3 files, checked before and after), grub.cfg, $([[ $DEFAULT == 1 ]] && echo "saved_entry=slot$SLOT" || echo "next_entry=slot$SLOT (one shot)")" ;;
+    setdef) log "  grub.cfg, saved_entry=slot$SETDEF" ;;
+    grub) log "  grub.cfg from the slots present" ;;
+  esac
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+
+i=0
+for part in "${PARTS[@]}"; do
+  i=$((i + 1))
+  do_part "$i" "$part"
+done
+echo "SLOT mode=$mode slot=${SLOT:-${SETDEF:--}} version=${VERSION:--} partitions=${#DONE[@]}"
