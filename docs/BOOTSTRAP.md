@@ -451,11 +451,15 @@ The scripts the IPS asks of a `BASE` host, traced from the call sites of the wor
   `vm-resources-set`, `vm-resume`, `vm-image-write`, `vm-seed-write`, `vm-confinement-report`, `vm-console-log`,
   `vm-compat`;
 - the networks and the host: `net-bridge-ensure`, `net-status`, `net-guest-replug`, `net-capture`, `host-resources`,
-  `host-reserve-apply`, `node-journal`, `node-poweroff`, `agent-cert-adopt`.
+  `host-reserve-apply`, `node-journal`, `node-poweroff`, `agent-cert-adopt`;
+- the controller: `storage-controller` (`hps-storage <host> controller`, `docs/STORAGE-CONTROLLER.md`), which a layer
+  host on an HPE machine is the one to need. It holds no pool; it fetches HPE's `ssacli` from the boot server, unpacks it
+  with `tar` and `xz` (`xz-utils` is in the package list for it) and runs it on the C++ runtime of the image (`libstdc++6`
+  and `libgcc-s1`, in the closure already).
 
 Each is the file of `node-manager/nixos-26/scripts/` (the node image's own), copied into `/usr/local/sbin` of the image
 and allowlisted in `bootstrap/allowlist` with the options of the node bundle's allowlist (`profile=node`, and
-`input=raw` for `vm-seed-write`). Not in the image: every `storage-*`, `mirror-*`, `iscsi-*`, `leg-*` and
+`input=raw` for `vm-seed-write`). Not in the image: every `storage-*` but `storage-controller`, `mirror-*`, `iscsi-*`, `leg-*` and
 `dataset-unlock` script and `image-fetch` (they need a pool, which a base never holds), `net-vlan-address` and
 `net-vxlan-*` (the transit and workload networks of compute hosts), `bundle-refresh` and the `cnh-*` scripts (the layer
 starts its boot server by a unit). `t/523-bootstrap-node-scripts.t` holds the three lists equal and every file present.

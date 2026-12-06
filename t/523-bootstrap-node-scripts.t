@@ -33,8 +33,10 @@ for my $n (@bootstrap_names) {
 is_deeply([ sort grep { $allow{$_} =~ /profile=node/ } keys %allow ], [ sort @nodes ], 'the allowlist holds exactly the node scripts of the image with the node profile');
 
 # no storage, pool, mirror or iSCSI script: the base holds no pool
-my @pool = grep { /^(?:storage|mirror|iscsi|leg|dataset|zfs)-/ || $_ eq 'image-fetch' } @nodes;
-is_deeply(\@pool, [], 'no pool, mirror or iSCSI script is in the image (a base holds none, WORKLOADS.md "The base")');
+# (storage-controller reads the HPE controller and holds no pool: it is the one storage script a layer host carries)
+my @pool = grep { (/^(?:storage|mirror|iscsi|leg|dataset|zfs)-/ && $_ ne 'storage-controller') || $_ eq 'image-fetch' } @nodes;
+ok($node{'storage-controller'}, 'storage-controller is in the image: a layer host on an HPE machine needs it');
+is_deeply(\@pool, [], 'no pool, mirror or iSCSI script is in the image (a base holds none, WORKLOADS.md "The base"); storage-controller holds none');
 
 # the layer's own scripts call these: they must be in the image
 my %image_files = map { $_->{dest} => 1 } HPS::Bootstrap::Image->new(tree => $tree, debs => [], out => '/nonexistent')->hps_files;

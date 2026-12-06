@@ -307,7 +307,8 @@ lib_dir_of() {
     printf '%s\n' "${f%/*}"
     return 0
   fi
-  for d in /run/current-system/sw/lib /run/opengl-driver/lib "$HPS_RUN_ROOT"/nix/store/*-gcc-*-lib/lib; do
+  # a NixOS node: the system profile and the gcc library outputs of the store; a Debian node (the bootstrap image): its multiarch directories
+  for d in /run/current-system/sw/lib /run/opengl-driver/lib "$HPS_RUN_ROOT"/nix/store/*-gcc-*-lib/lib "$HPS_RUN_ROOT/usr/lib/x86_64-linux-gnu" "$HPS_RUN_ROOT/lib/x86_64-linux-gnu"; do
     [[ -e "$d/$so" ]] && { printf '%s\n' "$d"; return 0; }
   done
   return 0

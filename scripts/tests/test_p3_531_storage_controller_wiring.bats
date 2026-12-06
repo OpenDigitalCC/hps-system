@@ -38,14 +38,15 @@ teardown() {
   grep -qE '^[[:space:]]+xz stdenv\.cc\.cc\.lib$' "$ROOT/nix/modules/hps-common.nix"
 }
 
-@test "the script offers show and release and no other action, and never names a mode-changing form" {
+@test "the script offers show, help and release and no other action, and never names a mode-changing form" {
   S="$ROOT/node-manager/nixos-26/scripts/storage-controller"
   run bash "$S" frobnicate
   [ "$status" -eq 2 ]
   run bash "$S" hbamode --slot 0
   [ "$status" -eq 2 ]
   # the script's executable lines never run a mode change, a clear of the configuration or a whole-controller delete
-  run grep -nE '^[^#]*\b(tool|run)\b[^#]*(hbamode|raidmode|portmode|clearconfig|modify)' "$S"
+  # (the usage line names the help topics, among them "modify": words of the tool's own help, never a command it runs)
+  run bash -c "grep -nE '^[^#]*\\b(tool|run)\\b[^#]*(hbamode|raidmode|portmode|clearconfig|modify)' \"\$1\" | grep -v -e --topic" _ "$S"
   [ "$status" -eq 1 ]
   run grep -nE 'plan_add "ctrl slot=\$SLOT (delete|array)' "$S"
   [ "$status" -eq 1 ]

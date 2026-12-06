@@ -68,6 +68,10 @@ jq
 openssl
 perl                # the full perl package: JSON::PP, Digest::SHA and the rest of the core modules hps-state needs
 
+# the HPE controller tool (storage-controller): its .deb is an ar archive with an xz data member; the C++ runtime
+# it runs on (libstdc++6, libgcc-s1) is in the closure already
+xz-utils
+
 # container runtime for the IPS container (host networking, privileged)
 podman
 crun

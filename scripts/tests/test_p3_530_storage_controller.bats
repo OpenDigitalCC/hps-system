@@ -714,3 +714,19 @@ HELP=(help --tool-url http://ips/vendor/hpe/x.deb --tool-sha256 aaaaaaaaaaaaaaaa
   [[ "$output" == *"help failed"* ]]
   [ "${lines[-1]}" = "CONTROLLER-HELP failed" ]
 }
+
+@test "loader: on a Debian node the C++ runtime is found in its multiarch directory (the bootstrap image)" {
+  local loader
+  loader=$(awk '$6 ~ /\/ld-linux-x86-64\.so\.2$/ { print $6; exit }' /proc/self/maps)
+  [ -n "$loader" ] || skip "no loader mapped"
+  mkdir -p "$TEST_DIR/root/usr/lib/x86_64-linux-gnu" "$TEST_DIR/proc/self"
+  : > "$TEST_DIR/root/usr/lib/x86_64-linux-gnu/libstdc++.so.6"
+  : > "$TEST_DIR/root/usr/lib/x86_64-linux-gnu/libgcc_s.so.1"
+  cp /proc/self/maps "$TEST_DIR/proc/self/maps"
+  export HPS_SSACLI_LOADER="$loader" HPS_PROC="$TEST_DIR/proc" HPS_RUN_ROOT="$TEST_DIR/root"
+  unset HPS_SSACLI_LIBPATH
+  export HPS_SSACLI_BIN=/usr/bin/echo
+  run bash "$S" show --tool-url http://10.1.1.1/vendor/hpe/x.deb --tool-sha256 "$(printf 'a%.0s' {1..64})"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "${lines[-1]}" = "CONTROLLER-SHOW ok" ]
+}
