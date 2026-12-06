@@ -93,8 +93,11 @@ Conventions:
 
 ## The gate
 
-The project's gate is the script `scripts/gate` of the `hps` project directory,
-which sits beside this repository and not in it. It runs the bats suite, `prove`
+The project's gate is `scripts/gate` of this repository. It runs from the tree it is in, a checkout or an unpacked
+archive with no `.git` (`scripts/gate-pack <repo> <ref> <out.tar.gz>` makes the archive and puts the shellcheck baseline in
+`.gate-base/`), so it can run on a machine other than the one the work is done on. Its bats jobs are `HPS_BATS_JOBS`, else
+the processors of the machine, or 2 when `HPS_GATE_HOST_IS_SHARED` is set (ai-dev); `HPS_PROVE_JOBS` sets the prove jobs,
+default the same. It runs the bats suite, `prove`
 over `t/`, `perl -c` over every Perl file, and the shellcheck ratchet, and exits
 non-zero on any failure. Run the tests of the area you changed while you work and
 the gate before you hand over. The Perl lint (`scripts/perl-lint`) is part of the

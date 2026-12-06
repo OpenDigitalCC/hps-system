@@ -235,7 +235,7 @@ chk() { run bash -c 'cd "$1" && "$2"' _ "$R" "$C"; }
 
 gate_repo() {
   command -v shellcheck > /dev/null || skip "no shellcheck"
-  [ -x /srv/projects/hps/scripts/gate ] || skip "scripts/gate is not on this host"
+  [ -x "$ROOT/scripts/gate" ] || skip "scripts/gate is not in this tree"
   G="$TEST_DIR/g"
   mkdir -p "$G"
   git -C "$G" init -q -b main
@@ -245,7 +245,7 @@ gate_repo() {
   printf '#!/bin/bash\necho ok\n' > "$G/b.sh"
   git -C "$G" add -A; git -C "$G" commit -q -m base
 }
-gate() { run env HPS_GATE_ROOT="$G" HPS_GATE_ONLY=shellcheck /srv/projects/hps/scripts/gate; }
+gate() { run env HPS_GATE_ROOT="$G" HPS_GATE_ONLY=shellcheck "$ROOT/scripts/gate"; }
 
 @test "gate: on a branch the shellcheck step compares against the merge base, so every commit of the branch is linted" {
   gate_repo
@@ -270,4 +270,45 @@ gate() { run env HPS_GATE_ROOT="$G" HPS_GATE_ONLY=shellcheck /srv/projects/hps/s
   printf '#!/bin/bash\necho changed\n' > "$G/b.sh"
   gate
   [[ "$output" == *"b.sh: 0 -> 0"* && "$output" != *"a.sh"* ]] || { echo "$output"; false; }
+}
+
+# --- the gate on an archive with no .git (gate-pack)
+
+@test "gate-pack: the archive has relative paths and the baseline, and the gate run from it judges the branch as a checkout does" {
+  gate_repo
+  git -C "$G" checkout -q -b work
+  printf '#!/bin/bash\nd=$1\nrm -rf "$d/"\n' > "$G/a.sh"
+  git -C "$G" commit -q -am first
+  printf '#!/bin/bash\necho fine\n' > "$G/b.sh"
+  git -C "$G" commit -q -am second
+  run bash "$ROOT/scripts/gate-pack" "$G" work "$TEST_DIR/p.tgz"
+  [ "$status" -eq 0 ]
+  [[ "${lines[-1]}" == "$(sha256sum "$TEST_DIR/p.tgz" | cut -d' ' -f1)  $TEST_DIR/p.tgz" ]]
+  run tar -tzf "$TEST_DIR/p.tgz"
+  [[ "$output" != *$'\n/'* && "$output" != *".."* ]]
+  mkdir -p "$TEST_DIR/u"
+  tar -xzf "$TEST_DIR/p.tgz" -C "$TEST_DIR/u"
+  [ ! -e "$TEST_DIR/u/.git" ]
+  [ "$(cat "$TEST_DIR/u/.gate-base/changed")" = $'a.sh\nb.sh' ]
+  [ -f "$TEST_DIR/u/.gate-base/old/a.sh" ]
+  mkdir -p "$TEST_DIR/u/scripts"
+  cp "$ROOT/scripts/gate" "$TEST_DIR/u/scripts/gate"
+  run env HPS_GATE_ONLY=shellcheck bash "$TEST_DIR/u/scripts/gate"
+  [[ "$output" == *"FAIL a.sh"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"ok   b.sh: 0 -> 0"* ]]
+  [ "$status" -eq 1 ]
+}
+
+@test "gate: an archive with neither .git nor a baseline fails, saying so; the jobs default follows HPS_GATE_HOST_IS_SHARED" {
+  command -v shellcheck > /dev/null || skip "no shellcheck"
+  mkdir -p "$TEST_DIR/n/scripts"
+  cp "$ROOT/scripts/gate" "$TEST_DIR/n/scripts/gate"
+  run env -u HPS_BATS_JOBS -u HPS_GATE_HOST_IS_SHARED HPS_GATE_ONLY=shellcheck bash "$TEST_DIR/n/scripts/gate"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the shellcheck baseline is missing"* ]]
+  [[ "$output" == *"== bats ($(nproc) jobs)"* ]]
+  run env -u HPS_BATS_JOBS HPS_GATE_ONLY=shellcheck HPS_GATE_HOST_IS_SHARED=1 bash "$TEST_DIR/n/scripts/gate"
+  [[ "$output" == *"== bats (2 jobs)"* ]]
+  run env HPS_GATE_ONLY=shellcheck HPS_GATE_HOST_IS_SHARED=1 HPS_BATS_JOBS=5 bash "$TEST_DIR/n/scripts/gate"
+  [[ "$output" == *"== bats (5 jobs)"* ]]
 }

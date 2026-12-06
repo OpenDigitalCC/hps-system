@@ -1,0 +1,150 @@
+#!/bin/bash
+# gate - the hps-system test gate.
+#   scripts/gate            bats suite, prove t/, perl -c, shellcheck "no new findings"
+#   scripts/gate --all-sh   also print the total shellcheck finding count over the .sh files
+#
+# It runs on the tree it is part of (HPS_GATE_ROOT names another), in a git checkout or in an unpacked archive with no .git.
+#
+# shellcheck policy: a changed file may not have MORE warning+ findings than its previous version (legacy files carry
+# hundreds; we ratchet, not purge). New files must be clean. The previous version is, in a checkout: HEAD for uncommitted
+# changes, the merge base with main when the tree is clean and the branch is not main (the branch's own commits), and
+# HEAD~1 on main (the last commit). In an archive with no .git it is the baseline the packer (scripts/gate-pack) put in
+# .gate-base/: the file `base` (the commit it names), the file `changed` (the changed .sh files, one per line) and
+# `old/<path>` (each changed file as it was at the base; a new file has none). The old findings are counted here, by the
+# same shellcheck as the new ones, so a tool version never makes a finding appear or vanish between the two.
+#
+# Environment:
+#   HPS_BATS_JOBS          bats jobs. Unset: the processors of this machine, or 2 when HPS_GATE_HOST_IS_SHARED is set
+#                          (a machine other people's work runs on: ai-dev).
+#   HPS_PROVE_JOBS         prove jobs, default the same number
+#   HPS_GATE_ONLY          "shellcheck" runs the shellcheck step alone (tests of the base choice)
+#   HPS_GATE_ROOT          the tree to test (default: the tree this script is in)
+set -u
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+S=${HPS_GATE_ROOT:-$(cd "$HERE/.." && pwd)}
+ONLY=${HPS_GATE_ONLY:-}
+status=0
+
+if [ -z "${HPS_BATS_JOBS:-}" ]; then
+  if [ -n "${HPS_GATE_HOST_IS_SHARED:-}" ]; then HPS_BATS_JOBS=2; else HPS_BATS_JOBS=$(nproc 2>/dev/null || echo 1); fi
+fi
+export HPS_BATS_JOBS
+PROVE_JOBS=${HPS_PROVE_JOBS:-$HPS_BATS_JOBS}
+
+HAVE_GIT=0
+[ -e "$S/.git" ] && git -C "$S" rev-parse --git-dir >/dev/null 2>&1 && HAVE_GIT=1
+BASEDIR=$S/.gate-base
+
+echo "== bats ($HPS_BATS_JOBS jobs)"
+if [ "$ONLY" = shellcheck ]; then
+  echo "(skipped)"
+elif command -v bats >/dev/null 2>&1; then
+  out=$(bash "$S/scripts/tests/run-bats.sh" 2>&1) || status=1
+  echo "$out" | grep -E '^1\.\.|^not ok' || true
+  echo "$out" | grep -c '^ok ' | sed 's/^/ok: /'
+else
+  echo "bats not installed (package: bats)"; status=1
+fi
+
+echo "== prove ($PROVE_JOBS jobs)"
+if [ "$ONLY" = shellcheck ]; then
+  echo "(skipped)"
+elif [ -d "$S/t" ]; then
+  out=$(prove -j"$PROVE_JOBS" -I"$S/lib/perl" "$S"/t/ 2>&1) || status=1
+  echo "$out" | grep -E '^Result|^Files=|not ok|Failed|Dubious|^#' || true
+else
+  echo "(no t/ yet)"
+fi
+
+echo "== perl -c"
+found=0
+[ "$ONLY" = shellcheck ] && echo "(skipped)"
+perl_files() {
+  if [ "$HAVE_GIT" = 1 ]; then
+    git -C "$S" ls-files -- 'lib/perl/*.pm' 'bin/*' 't/*.t' 2>/dev/null
+  else
+    (cd "$S" && find lib/perl -name '*.pm' -type f; find bin -maxdepth 1 -type f; find t -maxdepth 1 -name '*.t' -type f) 2>/dev/null | sort
+  fi
+}
+while IFS= read -r f; do
+  [ "$ONLY" = shellcheck ] && break
+  found=1
+  # bin/ also holds bash tools (bin/hps-ips-check): compile only Perl files
+  # (.pm, .t, or a first line naming perl).
+  case "$f" in
+    *.pm|*.t) ;;
+    *) head -1 "$S/$f" | grep -q perl || continue ;;
+  esac
+  perl -I"$S/lib/perl" -c "$S/$f" 2>&1 | grep -v 'syntax OK' && status=1
+done < <(perl_files)
+[ "$ONLY" = shellcheck ] || test $found = 1 || echo "(no perl files)"
+
+echo "== shellcheck (no new findings)"
+if ! command -v shellcheck >/dev/null 2>&1; then
+  echo "shellcheck not installed (package: shellcheck)"
+else
+  changed=""
+  base=""
+  if [ "$HAVE_GIT" = 1 ]; then
+    if git -C "$S" diff --quiet HEAD -- && git -C "$S" diff --quiet --cached HEAD --; then
+      base=HEAD~1
+      # a branch other than main: its commits, not only the last one
+      cur=$(git -C "$S" rev-parse --abbrev-ref HEAD 2>/dev/null)
+      if [ "$cur" != main ] && mb=$(git -C "$S" merge-base main HEAD 2>/dev/null) && [ -n "$mb" ] && [ "$mb" != "$(git -C "$S" rev-parse HEAD)" ]; then
+        base=$mb
+      fi
+    else
+      base=HEAD
+    fi
+    # .bats files are excluded: shellcheck does not understand @test blocks
+    # and the project has never linted them.
+    changed=$( { git -C "$S" diff --name-only "$base" -- '*.sh'; git -C "$S" ls-files --others --exclude-standard -- '*.sh'; } | sort -u)
+  elif [ -f "$BASEDIR/changed" ]; then
+    base="the baseline $(cat "$BASEDIR/base" 2>/dev/null)"
+    changed=$(sort -u "$BASEDIR/changed")
+  else
+    echo "no .git and no .gate-base/: the shellcheck baseline is missing"
+    status=1
+  fi
+  if [ -z "$changed" ] && [ -n "$base" ]; then
+    echo "(no changed shell files vs $base)"
+  fi
+  old_findings() {
+    # $1 = path. The findings (warning+) of the file as it was at the base; 0 for a new file.
+    if [ "$HAVE_GIT" = 1 ]; then
+      if git -C "$S" cat-file -e "$base:$1" 2>/dev/null; then
+        git -C "$S" show "$base:$1" | shellcheck -s bash -S warning -f gcc - 2>/dev/null | wc -l
+      else
+        echo 0
+      fi
+    elif [ -f "$BASEDIR/old/$1" ]; then
+      shellcheck -s bash -S warning -f gcc - < "$BASEDIR/old/$1" 2>/dev/null | wc -l
+    else
+      echo 0
+    fi
+  }
+  for f in $changed; do
+    [ -f "$S/$f" ] || continue
+    new=$(shellcheck -s bash -S warning -f gcc "$S/$f" 2>/dev/null | wc -l)
+    old=$(old_findings "$f")
+    if [ "$new" -gt "$old" ]; then
+      echo "FAIL $f: $old -> $new findings"
+      shellcheck -s bash -S warning -f gcc "$S/$f" 2>/dev/null | tail -n $((new - old))
+      status=1
+    else
+      echo "ok   $f: $old -> $new"
+    fi
+  done
+  if [ "${1:-}" = --all-sh ]; then
+    if [ "$HAVE_GIT" = 1 ]; then
+      list=$(git -C "$S" ls-files -- '*.sh')
+    else
+      list=$(cd "$S" && find . -name '*.sh' -type f -not -path './.gate-base/*' | sed 's|^\./||' | sort)
+    fi
+    n=$(printf '%s\n' "$list" | sed "s|^|$S/|" | xargs -r shellcheck -s bash -S warning -f gcc 2>/dev/null | wc -l)
+    echo "total findings (warning+) over the .sh files: $n"
+  fi
+fi
+
+echo "== gate: $status"
+exit $status

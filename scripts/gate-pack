@@ -1,0 +1,38 @@
+#!/bin/bash
+# gate-pack - pack a commit of a git checkout as the archive the gate runs from on a machine with no .git.
+#
+# Usage: scripts/gate-pack <repo> <ref> <out.tar.gz>
+#
+# The archive holds the tree of <ref> with relative paths (git archive), and .gate-base/ for the shellcheck step of
+# scripts/gate: `base` (the commit the changes are measured from), `changed` (the .sh files changed since it, one per
+# line) and `old/<path>` (each of them as it was at the base; a file new since has none). The base is the merge base of
+# <ref> with main, or <ref>~1 when <ref> is main or is the merge base itself: the same choice scripts/gate makes in a
+# checkout. The old findings are counted on the machine that runs the gate, with its own shellcheck.
+# Prints the archive's sha256 and its name on the last line: "<sha256>  <out.tar.gz>".
+set -eu
+
+[ $# -eq 3 ] || { echo "Usage: gate-pack <repo> <ref> <out.tar.gz>" >&2; exit 2; }
+repo=$1 ref=$2 out=$3
+git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" > /dev/null || { echo "gate-pack: no commit $ref in $repo" >&2; exit 4; }
+head=$(git -C "$repo" rev-parse "$ref^{commit}")
+base=$(git -C "$repo" merge-base main "$head" 2> /dev/null || true)
+if [ -z "$base" ] || [ "$base" = "$head" ]; then
+  base=$(git -C "$repo" rev-parse "$head~1")
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/gate-pack.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/tree"
+git -C "$repo" archive --format=tar "$head" | tar -x -C "$work/tree"
+mkdir -p "$work/tree/.gate-base/old"
+printf '%s\n' "$base" > "$work/tree/.gate-base/base"
+git -C "$repo" diff --name-only "$base" "$head" -- '*.sh' | sort -u > "$work/tree/.gate-base/changed"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if git -C "$repo" cat-file -e "$base:$f" 2> /dev/null; then
+    mkdir -p "$work/tree/.gate-base/old/$(dirname "$f")"
+    git -C "$repo" show "$base:$f" > "$work/tree/.gate-base/old/$f"
+  fi
+done < "$work/tree/.gate-base/changed"
+tar -czf "$out" -C "$work/tree" .
+printf '%s  %s\n' "$(sha256sum "$out" | cut -d' ' -f1)" "$out"
