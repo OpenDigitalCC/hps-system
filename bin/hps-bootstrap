@@ -21,7 +21,9 @@ Usage:
   hps-bootstrap deploy --host MAC|NAME --boot-disk ID [--boot-disk ID] [--data-disk ID ...] --host-address A.B.C.D/PFX
                        --boot-nic-mac MAC [--host-gateway A] [--host-name N] [--image VERSION] [--bridge br-N] [--console ttyS0]
                        [--ips-image-archive PATH --ips-image NAME --ips-image-sha256 HEX] [--no-nested]
-                       [--first-deployment] [--apply]
+                       [--key-server http://NAME.local ...] [--first-deployment] [--apply]
+  hps-bootstrap state-key HOST check|init|status
+  hps-bootstrap key-server HOST setup|status
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
 sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
@@ -33,6 +35,12 @@ ctrl-exec-common (bootstrap-image/local-packages) and the --extra sets (cluster 
 the resources, or NAME=vendor/VENDOR for a package kept by hps-vendor) are taken from sets the boot server holds, never from the network. --dry-run prints what would be fetched and
 the total size and writes nothing. Before any fetch (a dry run too) it checks gpgv, curl, xz and the keyring and names every one that is missing (exit 4). Defaults from the cluster keys bootstrap_debian_mirror, bootstrap_debian_security_mirror,
 bootstrap_debian_release. Last line: SYNCED <stamp> packages=N fetched=M bytes=B sets/<stamp>.
+state-key and key-server run the key steps of a deployed host (TYPE BSL) through ctrl-exec, each a fixed call and no argument of yours.
+key-server HOST setup makes the host a Tang key server (port 80, mDNS, keys on hps-persist) and prints its URL and thumbprints; status
+changes nothing. state-key HOST check says whether the key servers of its bootstrap.conf (deploy --key-server) answer and advertise;
+init makes the state key on the host in RAM, wraps it under those key servers, formats and closes the volume, and prints status only:
+the key is never an argument, a log line or a reply. It leaves the network-key slot and NO recovery key; its last line says so, and the
+recovery key is added at the console with state-key recovery-add. status says the same without changing anything.
 deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with
 the Debian OS), through ctrl-exec. DRY RUN unless --apply: the host checks everything, plans the disk layout and fetches the manifest,
 and changes nothing. Disks are named by stable id (/dev/disk/by-id); one --boot-disk, or two for the mirrored pair; every disk of the
@@ -106,9 +114,24 @@ sub deploy_verb ($argv) {
         'host-address=s' => \$o{host_address}, 'boot-nic-mac=s' => \$o{boot_nic_mac}, 'host-gateway=s' => \$o{gateway},
         'host-name=s' => \$o{host_name}, 'image=s' => \$o{image}, 'bridge=s' => \$o{bridge}, 'console=s' => \$o{console},
         'ips-image-archive=s' => \$o{ips_image_archive}, 'ips-image=s' => \$o{ips_image}, 'ips-image-sha256=s' => \$o{ips_image_sha256},
-        'no-nested' => \$o{no_nested}, 'first-deployment' => \$o{first_deployment}, 'apply' => \$o{apply}) or usage();
+        'key-server=s@' => \$o{key_servers}, 'no-nested' => \$o{no_nested}, 'first-deployment' => \$o{first_deployment}, 'apply' => \$o{apply}) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     my $r = eval { HPS::Bootstrap::Deploy->new->run(%o, boot_disks => \@boot, data_disks => \@data) };
+    if (!$r) {
+        my $e = $@;
+        if (ref $e eq 'HASH') { print STDERR "hps-bootstrap: $e->{msg}\n"; return $e->{code} }
+        print STDERR "hps-bootstrap: failed: $e";
+        return 1;
+    }
+    print $r->{stdout};
+    print STDERR $r->{stderr};
+    return $r->{rc};
+}
+
+sub remote_verb ($verb, $argv) {
+    my @argv = @$argv;
+    usage("$verb takes a host and one word") unless @argv == 2;
+    my $r = eval { HPS::Bootstrap::Deploy->new->remote($verb, @argv) };
     if (!$r) {
         my $e = $@;
         if (ref $e eq 'HASH') { print STDERR "hps-bootstrap: $e->{msg}\n"; return $e->{code} }
@@ -125,7 +148,8 @@ sub main (@argv) {
     usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
     return sync_verb(\@argv) if $verb eq 'sync';
     return deploy_verb(\@argv) if $verb eq 'deploy';
-    usage("'$verb' is not a verb of this version (sync, build and deploy)") unless $verb eq 'build';
+    return remote_verb($verb, \@argv) if $verb eq 'state-key' || $verb eq 'key-server';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key and key-server)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

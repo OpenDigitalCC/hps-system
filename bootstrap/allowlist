@@ -7,10 +7,15 @@
 # ips-state-receive takes one chunk of the copy of the IPS state as raw input; ips-state-status takes none and
 # changes nothing (docs/STATE.md). bootstrap-deploy is run from the RAM boot that deploys the host; bootstrap-slot-write
 # writes a new image into the slots of every boot partition (an update).
+# state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status) and of
+# key-server-setup (setup, status): state-key and key-server-setup themselves are not allowlisted, so the boot server
+# can send no other verb and no argument (docs/BOOTSTRAP.md, "The state volume").
 ips-state-receive profile=bootstrap input=raw
 ips-state-status profile=bootstrap
 bootstrap-deploy profile=bootstrap
 bootstrap-slot-write profile=bootstrap
+state-key-remote profile=bootstrap
+key-server-remote profile=bootstrap
 # the node scripts of bootstrap-image/node-scripts
 vm-define profile=node
 vm-start profile=node

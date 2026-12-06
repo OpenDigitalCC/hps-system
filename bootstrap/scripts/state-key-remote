@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#
+# state-key-remote - the state key steps the boot server may start over ctrl-exec: three fixed calls of state-key,
+# and nothing else. It is the script named in bootstrap/allowlist; state-key itself is not, so no other verb (open,
+# rotate, wrap, close, recovery-add) and no argument can be sent from the boot server.
+#
+# Usage: state-key-remote check | init | status
+#   check    state-key check:          the commands, the configuration, the device and every key server (GET /adv)
+#   init     state-key init --generate: the state key is made in RAM on this host, wrapped under the key servers, the
+#            volume is formatted and closed; only status is printed. The last line says the volume has no recovery key.
+#   status   state-key status:         the volume and the wrapped key, whether a recovery key exists, no secret
+#
+# Exit: that of state-key (0 done, 1 failed, 3 refused), 2 usage.
+#
+# Test hook (nothing else): HPS_STATE_KEY (the state-key to call).
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SK=${HPS_STATE_KEY:-$HERE/state-key}
+
+usage() {
+  echo "Usage: state-key-remote check | init | status" >&2
+  exit 2
+}
+
+[[ $# -eq 1 ]] || usage
+case $1 in
+  check) exec "$SK" check < /dev/null ;;
+  init) exec "$SK" init --generate < /dev/null ;;
+  status) exec "$SK" status < /dev/null ;;
+  *) usage ;;
+esac

@@ -58,8 +58,25 @@ sub cluster_value ($self, $key) {
     return $v;
 }
 
+# check_key_servers(\@urls, $host_name, $host_address): the URLs of Tang servers for KEY_SERVERS of bootstrap.conf, refused
+# unless each is http://name or http://a.b.c.d with an optional :port, plain characters only, none twice, none this host.
+sub check_key_servers ($self, $urls, $name, $addr) {
+    my (@ok, %seen);
+    my $own = defined $addr ? ($addr =~ s{/.*}{}r) : '';
+    for my $u (@{ $urls // [] }) {
+        fail_with(2, "--key-server is http://name.local or http://a.b.c.d[:port], the address of a Tang server: $u")
+            unless defined $u && $u =~ m{\Ahttp://([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::([0-9]{1,5}))?\z} && (!defined $2 || ($2 >= 1 && $2 <= 65535));
+        my $h = lc $1;
+        fail_with(2, "--key-server $u names this host: a host never lists itself")
+            if $h eq 'localhost' || $h =~ /\A127\./ || $h eq $own || (defined $name && length $name && ($h eq lc $name || $h eq lc "$name.local"));
+        fail_with(2, "--key-server $u is given twice") if $seen{$u}++;
+        push @ok, $u;
+    }
+    return @ok;
+}
+
 # run(%o): host, boot_disks[], data_disks[], host_address, boot_nic_mac, gateway, host_name, image, ips, console, bridge,
-# first_deployment, apply, no_nested, ips_image_archive, ips_image, ips_image_sha256. Returns { rc, stdout, stderr, args }.
+# first_deployment, apply, no_nested, key_servers[], ips_image_archive, ips_image, ips_image_sha256. Returns { rc, stdout, stderr, args }.
 sub run ($self, %o) {
     my $reg = $self->{registry};
     fail_with(2, '--host is required') unless defined $o{host} && length $o{host};
@@ -84,11 +101,32 @@ sub run ($self, %o) {
     if ($o{ips_image_archive}) {
         push @args, '--ips-image-archive', $o{ips_image_archive}, '--ips-image', $o{ips_image} // '', '--ips-image-sha256', $o{ips_image_sha256} // '';
     }
+    push @args, map { ('--key-server', $_) } $self->check_key_servers($o{key_servers}, $name, $o{host_address});
     my $layout = $self->cluster_value('network_layout');
     push @args, '--network-layout', '-' if defined $layout;
     push @args, '--apply' if $o{apply};
     my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-deploy', args => \@args, (defined $layout ? (input => $layout) : ()));
     return { %$r, args => \@args, mac => $mac, version => $ver };
+}
+
+# The fixed calls of the layer's key scripts, by the operator verbs state-key and key-server of hps-bootstrap: one script of
+# the allowlist and one word of its own, never an argument of the operator's.
+my %REMOTE = (
+    'state-key'  => { script => 'state-key-remote',  words => [qw(check init status)] },
+    'key-server' => { script => 'key-server-remote', words => [qw(setup status)] },
+);
+
+# remote($verb, $host, $word): call that script on a registered host of TYPE BSL. Returns { rc, stdout, stderr, mac }.
+sub remote ($self, $verb, $host, $word) {
+    my $r = $REMOTE{ $verb // '' } or fail_with(2, "no verb " . ($verb // ''));
+    fail_with(2, '--host is required') unless defined $host && length $host;
+    fail_with(2, "$verb takes one of: @{ $r->{words} }") unless defined $word && grep { $_ eq $word } @{ $r->{words} };
+    my $reg = $self->{registry};
+    my $mac = $self->host_mac($host);
+    my %type = map { $_ => 1 } split /,/, ($reg->host_get($mac, 'TYPE') // '');
+    fail_with(3, "host $host is not a bootstrap layer host (TYPE BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'") unless $type{BSL};
+    my $res = $self->{runner}->call(mac => $mac, script => $r->{script}, args => [$word]);
+    return { %$res, mac => $mac, script => $r->{script} };
 }
 
 1;

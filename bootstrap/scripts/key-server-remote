@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#
+# key-server-remote - make this host a Tang key server, or say what it is, when the boot server asks over ctrl-exec.
+# Two fixed calls of key-server-setup, and nothing else: no port, name or directory can be sent.
+#
+# Usage: key-server-remote setup | status
+#   setup    key-server-setup --key-dir <hps-persist>/tang: Tang on port 80, advertised by mDNS as http://<host>.local, its
+#            keys on hps-persist so that a host booted into RAM has the same keys. Prints the URL and the thumbprints.
+#   status   key-server-setup --status: the same facts, nothing changed
+#
+# Exit: that of key-server-setup (0 done, 1 failed, 3 refused), 2 usage.
+#
+# Test hooks (nothing else): HPS_KEY_SERVER_SETUP (the script to call), HPS_PERSIST.
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+KSS=${HPS_KEY_SERVER_SETUP:-$HERE/key-server-setup}
+PERSIST=${HPS_PERSIST:-/hps-persist}
+
+usage() {
+  echo "Usage: key-server-remote setup | status" >&2
+  exit 2
+}
+
+[[ $# -eq 1 ]] || usage
+case $1 in
+  setup) exec "$KSS" --key-dir "$PERSIST/tang" < /dev/null ;;
+  status) exec "$KSS" --status < /dev/null ;;
+  *) usage ;;
+esac

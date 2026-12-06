@@ -51,6 +51,10 @@ like("@{ $calls[1]{args} }", qr/--first-deployment --network-layout - --apply$/,
 like("@{ $calls[1]{args} }", qr/--host-gateway 192\.0\.2\.1 .*--console ttyS1/, 'gateway and console are passed');
 is_deeply(decode_json($calls[1]{input}), { prov => { bridge => "br-prov" } }, 'the cluster network_layout is the input of the node script');
 
+$r = $d->run(%base, key_servers => [ 'http://tang-a.local', 'http://192.0.2.7:7500' ]);
+like("@{ $calls[-1]{args} }", qr/--key-server http:\/\/tang-a\.local --key-server http:\/\/192\.0\.2\.7:7500/, 'each --key-server is passed on, in order');
+unlike("@{ $calls[0]{args} }", qr/--key-server/, 'none given: none passed');
+
 my $n = @calls;
 for my $case (
     [ { host => 'tch1' }, 3, qr/not a bootstrap layer host/ ],
@@ -60,6 +64,16 @@ for my $case (
     [ { image => 'xyz' }, 2, qr/12 hex digits/ ],
     [ { boot_disks => [] }, 2, qr/at least one --boot-disk/ ],
     [ { host_address => undef }, 2, qr/--host-address and --boot-nic-mac/ ],
+    [ { key_servers => [ 'https://tang-a.local' ] }, 2, qr/--key-server is http/ ],
+    [ { key_servers => [ 'tang-a.local' ] }, 2, qr/--key-server is http/ ],
+    [ { key_servers => [ 'http://tang-a.local/x' ] }, 2, qr/--key-server is http/ ],
+    [ { key_servers => [ 'http://a b.local' ] }, 2, qr/--key-server is http/ ],
+    [ { key_servers => [ 'http://tang-a.local:99999' ] }, 2, qr/--key-server is http/ ],
+    [ { key_servers => [ 'http://localhost' ] }, 2, qr/names this host/ ],
+    [ { key_servers => [ 'http://192.0.2.10' ] }, 2, qr/names this host/ ],
+    [ { key_servers => [ 'http://bsl1.local' ] }, 2, qr/names this host/ ],
+    [ { key_servers => [ 'http://BSL1' ] }, 2, qr/names this host/ ],
+    [ { key_servers => [ 'http://tang-a.local', 'http://tang-a.local' ] }, 2, qr/given twice/ ],
 ) {
     my $res = eval { $d->run(%base, %{ $case->[0] }) };
     ok(!$res && ref $@ eq 'HASH' && $@->{code} == $case->[1] && $@->{msg} =~ $case->[2], "refused ($case->[1]): $case->[2]") or diag(explain $@);
@@ -70,6 +84,31 @@ is(scalar @calls, $n, 'a refusal makes no call to the host');
     local $main::RC = 3;
     is($d->run(%base)->{rc}, 3, 'the exit of the node script is passed on');
 }
+
+# the key steps: fixed calls, one allowlisted wrapper and one word each
+$n = @calls;
+for my $c ([ 'state-key', 'check', 'state-key-remote' ], [ 'state-key', 'init', 'state-key-remote' ], [ 'state-key', 'status', 'state-key-remote' ],
+            [ 'key-server', 'setup', 'key-server-remote' ], [ 'key-server', 'status', 'key-server-remote' ]) {
+    $r = $d->remote($c->[0], 'bsl1', $c->[1]);
+    is($calls[-1]{script}, $c->[2], "$c->[0] $c->[1]: the wrapper of the allowlist is called");
+    is_deeply($calls[-1]{args}, [ $c->[1] ], "$c->[0] $c->[1]: its one word is the only argument");
+    ok(!defined $calls[-1]{input}, "$c->[0] $c->[1]: no input");
+}
+is(scalar @calls, $n + 5, 'five calls');
+$n = @calls;
+for my $case (
+    [ [ 'state-key', 'bsl1', 'open' ], 2, qr/state-key takes one of: check init status/ ],
+    [ [ 'state-key', 'bsl1', 'init --generate' ], 2, qr/takes one of/ ],
+    [ [ 'state-key', 'bsl1', undef ], 2, qr/takes one of/ ],
+    [ [ 'key-server', 'bsl1', 'rotate' ], 2, qr/key-server takes one of: setup status/ ],
+    [ [ 'bogus', 'bsl1', 'check' ], 2, qr/no verb/ ],
+    [ [ 'state-key', 'tch1', 'check' ], 3, qr/not a bootstrap layer host/ ],
+    [ [ 'state-key', 'nobody', 'check' ], 4, qr/no host named nobody/ ],
+) {
+    my $res = eval { $d->remote(@{ $case->[0] }) };
+    ok(!$res && ref $@ eq 'HASH' && $@->{code} == $case->[1] && $@->{msg} =~ $case->[2], "refused ($case->[1]): $case->[2]") or diag(explain $@);
+}
+is(scalar @calls, $n, 'a refusal makes no call to the host');
 
 # through the program, with a stub of hps-run.sh
 my $stub = "$root/hps-run.sh";
@@ -95,5 +134,21 @@ $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap deploy --host tch1 --bo
 is($? >> 8, 3, 'the verb refuses a host that is not BSL (3)');
 $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap deploy --bogus 2>&1`;
 is($? >> 8, 2, 'an unknown option is a usage error');
+
+unlink "$root/stub.log";
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 init 2>$root/err`;
+is($? >> 8, 0, 'state-key HOST init: the exit of the node script');
+open($lf, '<', "$root/stub.log") or die;
+like(scalar <$lf>, qr/^--json 525400aabb01 state-key-remote init$/, 'through hps-run.sh, the wrapper and its one word');
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap key-server bsl1 status 2>$root/err`;
+is($? >> 8, 0, 'key-server HOST status');
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 open 2>&1`;
+is($? >> 8, 2, 'state-key HOST open: no such word (2)');
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 2>&1`;
+is($? >> 8, 2, 'state-key HOST alone is a usage error');
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap deploy --host bsl1 --boot-disk ata-A --host-address 192.0.2.10/24 --boot-nic-mac aa:bb:cc:dd:ee:01 --key-server http://tang-a.local --key-server http://tang-b.local 2>$root/err`;
+open($lf, '<', "$root/stub.log") or die;
+my @l = <$lf>;
+like($l[-1], qr/--key-server http:\/\/tang-a\.local --key-server http:\/\/tang-b\.local/, 'deploy --key-server is repeatable through the program');
 
 done_testing;

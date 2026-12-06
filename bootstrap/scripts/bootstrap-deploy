@@ -11,13 +11,15 @@
 #                         --ips A.B.C.D --host-address A.B.C.D/PFX --boot-nic-mac aa:bb:cc:dd:ee:ff
 #                         [--host-gateway A.B.C.D] [--host-name NAME] [--bridge br-NAME] [--console ttyS0-3]
 #                         [--network-layout FILE|-] [--ips-image-archive PATH --ips-image NAME --ips-image-sha256 HEX]
-#                         [--state-name NAME] [--no-nested] [--first-deployment] [--apply]
+#                         [--state-name NAME] [--key-server URL ...] [--no-nested] [--first-deployment] [--apply]
 #
 #   --image-url   http://<boot server>/bootstrap/<version> : manifest.json, vmlinuz, initrd, rootfs.squashfs
 #   --boot-disk / --data-disk / --first-deployment   as boot-disk-layout: disks by stable id, a data disk never
 #                 touched, a disk that holds anything this tool did not write refused without --first-deployment
 #   --network-layout FILE|-   (- reads the standard input) the cluster key network_layout (the one JSON object net-bridge-ensure reads), kept on the
 #                 persist partition as network_layout so that the layer builds its bridges before any boot server runs
+#   --key-server URL   a Tang key server of the state key (http://name.local or http://a.b.c.d[:port]), repeatable: written as
+#                 KEY_SERVERS of bootstrap.conf, which state-key reads. Never this host itself (a host never lists itself).
 #   --apply       do it. Without it: every check runs, the layout is planned (boot-disk-layout --dry-run), the
 #                 manifest is fetched and what would be written is printed. Nothing is changed.
 #
@@ -61,7 +63,7 @@ step() { printf '+ %s\n' "$*"; }
 
 URL="" IPS="" ADDR="" MAC="" GW="" HNAME="" BRIDGE=br-prov CONSOLE="" NETLAYOUT="" NESTED=yes FIRST=0 APPLY=0 STATE_NAME=""
 IMG_ARCHIVE="" IMG_NAME="" IMG_SHA=""
-BOOT=() DATA=()
+BOOT=() DATA=() KEYSRV=()
 while (($#)); do
   case $1 in
     --image-url) URL=${2:-}; shift 2 ;;
@@ -79,6 +81,7 @@ while (($#)); do
     --ips-image) IMG_NAME=${2:-}; shift 2 ;;
     --ips-image-sha256) IMG_SHA=${2:-}; shift 2 ;;
     --state-name) STATE_NAME=${2:-}; shift 2 ;;
+    --key-server) KEYSRV+=("${2:-}"); shift 2 ;;
     --no-nested) NESTED=no; shift ;;
     --first-deployment) FIRST=1; shift ;;
     --apply) APPLY=1; shift ;;
@@ -108,6 +111,17 @@ if [[ -n $IMG_ARCHIVE$IMG_NAME$IMG_SHA ]]; then
   conf_check_value image "$IMG_NAME" || refuse "--ips-image is an image name: $IMG_NAME"
   conf_check_value sha256 "$IMG_SHA" || refuse "--ips-image-sha256 is 64 hex digits"
 fi
+own_addr=${ADDR%/*}
+seen=" "
+for ks in "${KEYSRV[@]}"; do
+  [[ $ks =~ ^http://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?$ ]] ||
+    refuse "--key-server is http://name.local or http://a.b.c.d[:port], the address of a Tang server: $ks"
+  ks_host=${BASH_REMATCH[1],,}
+  [[ $ks_host != localhost && $ks_host != 127.* && $ks_host != "$own_addr" && ( -z $HNAME || ( $ks_host != "$HNAME" && $ks_host != "$HNAME.local" ) ) ]] ||
+    refuse "--key-server names this host ($ks): a host never lists itself"
+  [[ $seen != *" $ks "* ]] || refuse "--key-server $ks is given twice"
+  seen+="$ks "
+done
 NL_TEXT=""
 if [[ -n $NETLAYOUT ]]; then
   command -v jq > /dev/null 2>&1 || { log "jq is needed to check --network-layout"; exit 4; }
@@ -160,6 +174,7 @@ if ((APPLY == 0)); then
   ((lrc == 0)) || { log "the disk layout was refused or failed (exit $lrc): see above"; exit "$lrc"; }
   step "fetch vmlinuz initrd rootfs.squashfs ($BYTES bytes) into RAM and check them against the manifest"
   step "write bootstrap.conf$([[ -n $NETLAYOUT ]] && echo ' and network_layout') on hps-persist"
+  if ((${#KEYSRV[@]} > 0)); then step "KEY_SERVERS of bootstrap.conf: ${KEYSRV[*]}"; else step "KEY_SERVERS of bootstrap.conf: none (state-key init refuses until key servers are given)"; fi
   step "bootstrap-slot-write --slot 1 --default on every boot partition"
   printf 'DEPLOY version=%s boot_disks=%d dry-run\n' "$VERSION" "${#BOOT[@]}"
   echo "DRY-RUN nothing was changed"
@@ -197,6 +212,7 @@ done
   [[ -z $HNAME ]] || printf 'HOST_NAME=%s\n' "$HNAME"
   [[ -z $CONSOLE ]] || printf 'BOOT_CONSOLE=%s\n' "$CONSOLE"
   printf 'KVM_NESTED=%s\n' "$NESTED"
+  ((${#KEYSRV[@]} == 0)) || printf 'KEY_SERVERS="%s"\n' "${KEYSRV[*]}"
   if [[ -n $IMG_ARCHIVE ]]; then printf 'IPS_IMAGE=%s\nIPS_IMAGE_ARCHIVE=%s\nIPS_IMAGE_SHA256=%s\n' "$IMG_NAME" "$IMG_ARCHIVE" "$IMG_SHA"; fi
 } > "$WORK/bootstrap.conf"
 conf_load "$WORK/bootstrap.conf" || { log "internal: the bootstrap.conf written does not parse: $CONF_ERR"; exit 1; }

@@ -7,7 +7,11 @@
 #
 # Usage: state-key <verb> [options]
 #   check                          commands, configuration, device and key servers; changes nothing
-#   init [--yes] [--key-file F]    make the LUKS2 state volume and wrap its key (refuses a used device)
+#   init [--yes] [--key-file F]    make the LUKS2 state volume and wrap its key (refuses a used device); the recovery key is
+#                                  shown once on the terminal
+#   init --generate                the same with no terminal: the key is made in RAM, wrapped under the key servers, and
+#                                  never shown; the volume has the network-key slot only and no recovery key
+#   recovery-add                   at the console: open with the network key, add a recovery key as a second slot, show it once
 #   wrap | rewrap [--recovery]     make state.jwe again (changed key server list); old one kept as .prev
 #   unwrap --check                 unwrap state.jwe and say only whether it gave 32 bytes
 #   open [--once] [--recovery]     the unlock sequence: unwrap, retry, recovery device, console key
@@ -56,6 +60,7 @@ STATE_MOUNT=/var/lib/hps-ips
 KEY_THRESHOLD=1
 RETRY_SECONDS=15
 RECOVERY_LABEL=hps-recovery
+RECOVERY_NOTE=$PERSIST/state.recovery   # kind=state-key|supplied|slot when a recovery key exists; absent when none
 
 log() {
   printf '[state-key] %s\n' "$*" >&2
@@ -74,7 +79,7 @@ fail() {
 usage() {
   cat >&2 <<'USAGE'
 Usage: state-key <verb> [options]
-  check | init [--yes] [--key-file F] | wrap | rewrap [--recovery] | unwrap --check
+  check | init [--yes] [--key-file F] | init --generate | recovery-add | wrap | rewrap [--recovery] | unwrap --check
   open [--once] [--recovery] | close | status [--json] | is-open
   rotate-add --key-file F [--recovery] | rotate-prove | rotate-finish [--recovery]
   rotate-abort [--key-file F] [--recovery] | rotate --local [--yes] [--recovery]
@@ -434,12 +439,12 @@ obtain_key() {
     read_console_key "$dest" || refuse "the recovery key read from standard input is not base64 of exactly 32 bytes"
     return 0
   fi
-  [[ -f $jwe ]] || refuse "no wrapped key $jwe (use --recovery with the recovery key)"
+  [[ -f $jwe ]] || refuse "no wrapped key $jwe (use --recovery with the recovery key; $(recovery_text))"
   unwrap_to "$jwe" "$dest" || rc=$?
   case $rc in
     0) ;;
     2) fail "$jwe unwrapped to something that is not 32 bytes" ;;
-    *) fail "$jwe did not unwrap (key servers below the threshold; use --recovery)" ;;
+    *) fail "$jwe did not unwrap (key servers below the threshold; use --recovery: $(recovery_text))" ;;
   esac
 }
 
@@ -517,6 +522,27 @@ try_recovery_device() {
   return 1
 }
 
+# ---------------------------------------------------------------- the recovery key record
+
+has_recovery() {
+  [[ -f $RECOVERY_NOTE ]]
+}
+
+# recovery_text: one plain sentence for a status line or a refusal.
+recovery_text() {
+  if has_recovery; then
+    printf 'a recovery key exists (it was shown once at the console)'
+  else
+    printf 'this volume has no recovery key (add one at the console with state-key recovery-add)'
+  fi
+}
+
+# note_recovery KIND: record that a recovery key exists.
+note_recovery() {
+  printf 'kind=%s\n' "$1" > "$RECOVERY_NOTE.tmp.$$"
+  mv -f -- "$RECOVERY_NOTE.tmp.$$" "$RECOVERY_NOTE"
+}
+
 # ---------------------------------------------------------------- verbs
 
 verb_check() {
@@ -556,10 +582,11 @@ verb_check() {
 }
 
 verb_init() {
-  local yes=0 keyfile=""
+  local yes=0 keyfile="" generate=0
   while (($#)); do
     case $1 in
       --yes) yes=1 ;;
+      --generate) generate=1 ;;
       --key-file)
         [[ $# -ge 2 ]] || usage_error "init: --key-file needs a path"
         keyfile=$2
@@ -569,10 +596,11 @@ verb_init() {
     esac
     shift
   done
+  ((generate && (yes || ${#keyfile} > 0))) && usage_error "init: --generate takes no other argument"
   need_root
   need_config
   need_servers
-  [[ -z $keyfile ]] && need_tty
+  [[ -n $keyfile ]] || ((generate)) || need_tty
   [[ ! -e $JWE ]] || refuse "$JWE exists: this host already has a wrapped key (use rewrap)"
   device_present || refuse "state device $STATE_DEVICE does not exist"
   if cryptsetup isLuks --type luks2 "$STATE_DEVICE" > /dev/null 2>&1; then
@@ -605,10 +633,18 @@ verb_init() {
   OPENED_BY_ME=0
   install_jwe "$JWE.tmp.$$" "$JWE"
   log "wrote $JWE"
-  if [[ -z $keyfile ]]; then
+  if ((generate)); then
+    :
+  elif [[ -z $keyfile ]]; then
     show_recovery "$PD/cur" "$yes"
+    note_recovery state-key
+  else
+    note_recovery supplied
   fi
   log "init done: $STATE_DEVICE is a LUKS2 volume with ext4 inside, wrapped in $JWE"
+  if ((generate)); then
+    printf 'recovery key: none; add one at the console with state-key recovery-add\n'
+  fi
 }
 
 verb_rewrap() {
@@ -673,7 +709,7 @@ verb_open() {
     read_console_key "$PD/cand" || refuse "the recovery key read from standard input is not base64 of exactly 32 bytes; not tried"
     if ! try_open "$PD/cand"; then
       rm -f -- "$PD/cand"
-      fail "the volume refused the recovery key"
+      fail "the volume refused the recovery key ($(recovery_text))"
     fi
     rm -f -- "$PD/cand"
     log "the recovery key opened the volume"
@@ -699,7 +735,7 @@ verb_open() {
     else
       log "no wrapped key $JWE: only the recovery fallbacks can open the volume"
     fi
-    log "waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery)"
+    log "waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery; $(recovery_text))"
     if try_recovery_device; then
       finish_open
       return 0
@@ -951,8 +987,35 @@ verb_rotate() {
   rm -f -- "$PD/new"
   rot_prove
   show_recovery "$PD/newin" "$yes"
+  has_recovery || note_recovery state-key
   rot_finish
   log "rotate --local done: the recovery key a person holds is the one just shown"
+}
+
+verb_recovery_add() {
+  [[ $# -eq 0 ]] || usage_error "recovery-add takes no arguments"
+  need_root
+  need_config
+  need_tty
+  has_recovery && refuse "this volume already has a recovery key"
+  [[ -f $JWE ]] || refuse "no wrapped key $JWE: the volume is opened with the network key here (is it initialised?)"
+  device_present || refuse "state device $STATE_DEVICE does not exist"
+  setup_keydir
+  RECOVERY=0
+  obtain_key "$PD/cur"
+  test_pass "$PD/cur" || refuse "the network key does not open the volume on $STATE_DEVICE; nothing was added"
+  head -c 32 /dev/urandom > "$PD/rec"
+  cryptsetup luksAddKey "${PBKDF[@]}" --batch-mode --key-file "$PD/cur" --new-keyfile "$PD/rec" "$STATE_DEVICE" || fail "luksAddKey failed"
+  if ! test_pass "$PD/rec"; then
+    cryptsetup luksRemoveKey --batch-mode --key-file "$PD/rec" "$STATE_DEVICE" > /dev/null 2>&1 || true
+    fail "the recovery key was added but does not open the volume; it was removed"
+  fi
+  if ! show_recovery "$PD/rec" 0; then
+    cryptsetup luksRemoveKey --batch-mode --key-file "$PD/rec" "$STATE_DEVICE" > /dev/null 2>&1 || true
+    fail "the recovery key could not be shown on the terminal; it was removed"
+  fi
+  note_recovery slot
+  log "recovery-add done: the recovery key is a second key slot; the network key slot is unchanged"
 }
 
 verb_status() {
@@ -1010,8 +1073,8 @@ verb_status() {
   if ((json)); then
     printf '{"device":"%s","device_present":"%s","luks2":"%s","key_slots":%d,"open":"%s","mounted":"%s",' \
       "$STATE_DEVICE" "$present" "$luks2" "$slots" "$open" "$mounted"
-    printf '"state_jwe":"%s","state_jwe_new":"%s","state_jwe_prev":"%s","policy_source":"%s","threshold":%d,"servers":[' \
-      "$jwe_s" "$new_s" "$prev_s" "$pol_src" "$pol_t"
+    printf '"state_jwe":"%s","state_jwe_new":"%s","state_jwe_prev":"%s","policy_source":"%s","threshold":%d,"recovery_key":"%s","servers":[' \
+      "$jwe_s" "$new_s" "$prev_s" "$pol_src" "$pol_t" "$(has_recovery && echo present || echo none)"
     s=""
     t=0
     for u in "${urls[@]}"; do
@@ -1034,6 +1097,11 @@ verb_status() {
     printf 'state.jwe.new: %s\n' "$new_s"
     printf 'state.jwe.prev: %s\n' "$prev_s"
     printf 'policy:        threshold %d of %d (from the %s)\n' "$pol_t" "${#urls[@]}" "$pol_src"
+    if has_recovery; then
+      printf 'recovery key:  present\n'
+    else
+      printf 'recovery key:  none; add one at the console with state-key recovery-add\n'
+    fi
     t=0
     for u in "${urls[@]}"; do
       printf 'key server:    %s %s\n' "$u" "${reach[$t]}"
@@ -1111,6 +1179,7 @@ main() {
     rotate-finish) verb_rotate_finish "$@" ;;
     rotate-abort) verb_rotate_abort "$@" ;;
     rotate) verb_rotate "$@" ;;
+    recovery-add) verb_recovery_add "$@" ;;
     status) verb_status "$@" ;;
     is-open) verb_is_open "$@" ;;
     -h | --help | help)

@@ -341,7 +341,7 @@ sub hps_files ($self) {
         fail_with(4, "$src is not there: the image cannot be made from this tree") unless -f $src;
         push @f, { src => $src, dest => $dest, mode => $mode };
     };
-    my @boot = qw(state-key key-server-setup ips-state-receive ips-state-status timesync-config boot-disk-layout bootstrap-slot-write
+    my @boot = qw(state-key state-key-remote key-server-setup key-server-remote ips-state-receive ips-state-status timesync-config boot-disk-layout bootstrap-slot-write
         bootstrap-deploy bootstrap-ips-prepare layer-init layer-network);
     $add->("$t/bootstrap/scripts/$_", "/usr/local/sbin/$_", 0755) for @boot;
     $add->("$t/bin/hps-state", '/usr/local/sbin/hps-state', 0755);

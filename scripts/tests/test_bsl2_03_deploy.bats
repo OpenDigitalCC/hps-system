@@ -171,3 +171,37 @@ teardown() { bsl2_teardown; }
   [ "$status" -eq 3 ]
   [[ "$output" == *"not one JSON object"* ]]
 }
+
+@test "--key-server (repeatable) is written as KEY_SERVERS, parses with state-key's own reader, and shows in the dry run" {
+  run bash "$D" "${ARGS[@]}" --key-server http://tang-a.local --key-server http://192.0.2.7:7500
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"KEY_SERVERS of bootstrap.conf: http://tang-a.local http://192.0.2.7:7500"* ]]
+  run bash "$D" "${ARGS[@]}"
+  [[ "$output" == *"KEY_SERVERS of bootstrap.conf: none"* ]]
+  run bash "$D" "${ARGS[@]}" --key-server http://tang-a.local --key-server http://192.0.2.7:7500 --apply
+  [ "$status" -eq 0 ]
+  c="$TEST_DIR/fs/persist/bootstrap.conf"
+  grep -qx 'KEY_SERVERS="http://tang-a.local http://192.0.2.7:7500"' "$c"
+  source "$ROOT/bootstrap/lib/hps-conf.sh"
+  conf_load "$c"
+  [ "$(conf_get KEY_SERVERS)" == "http://tang-a.local http://192.0.2.7:7500" ]
+  # no key server given: no KEY_SERVERS line at all
+  rm -rf "$TEST_DIR/fs/persist/bootstrap.conf" "$TEST_DIR/work/w"
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 0 ]
+  run grep -c KEY_SERVERS "$c"
+  [ "$output" = 0 ]
+}
+
+@test "a --key-server that is not an http Tang URL, names this host, or is given twice is refused (3) before anything runs" {
+  local bad
+  for bad in https://tang-a.local ftp://x.local tang-a.local 'http://tang a.local' 'http://tang;x.local' http://tang-a.local/x \
+    http://tang-a.local:99999x http://localhost http://127.0.0.1 http://192.0.2.10 http://bsl1.local http://BSL1 http://-bad.local; do
+    run bash "$D" "${ARGS[@]}" --key-server "$bad"
+    [ "$status" -eq 3 ] || { echo "$bad: $status $output"; return 1; }
+  done
+  run bash "$D" "${ARGS[@]}" --key-server http://tang-a.local --key-server http://tang-a.local
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"given twice"* ]]
+  [ ! -s "$TEST_DIR/calls" ]
+}
