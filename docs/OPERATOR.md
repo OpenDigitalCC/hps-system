@@ -627,7 +627,7 @@ hps-onboard show bsl-001            # Pairing window: OPEN, <n> s left
 `add` registers the host with `STATE=UNMANAGED`, `added_by`, `added_at`, and regenerates the DHCP
 reservation and the DNS name. It is refused for a MAC already in the registry, a name or an
 address another host, a DHCP reservation, a workload NIC or an unexpired lease holds, an address
-outside the provisioning network, and any type but `BSL`. The host is never offered a network
+outside the provisioning network, and any type but `BSL` or `BSL,BASE`. `BSL,BASE` (either order) is the bootstrap layer host that also carries the base's machines: its pairing queues the `workload-autostart` job that a plain `BSL` host does not get (`docs/BOOTSTRAP.md`). The host is never offered a network
 boot. `pair-open` is refused for every other state with the line that such a host pairs when it
 boots. The window is 60 to 600 seconds (default 300), belongs to that host and serves one pairing.
 

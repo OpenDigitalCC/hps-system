@@ -133,6 +133,11 @@ Held hosts and their assignment.
 : Removes an allowed host key (`boot_bridge`, `boot_console`; no `=VALUE`) from a host. A key
   that is not set is reported, not an error. Reboot the node for it to take effect.
 
+`hps-onboard deploy-boot <host> [--off]`
+: Boots a host registered by hand (`BSL`) from the network once, into the bootstrap image, so that `hps-bootstrap deploy` can lay
+  out its disks (`docs/BOOTSTRAP.md`): sets `RESCUE=true` and `os_id` `x86_64:debian:13`. `--off` removes `RESCUE`; the host boots
+  from its disk again. A host that is not `BSL` is refused.
+
 `hps-onboard reservations [--json]`
 : Read only: the DHCP reservations the boot server generated, per host: address, the reserved MAC,
   the other MACs (pool addresses), and whether the file agrees with the registry (`ok`, `differs`,

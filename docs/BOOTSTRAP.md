@@ -280,6 +280,181 @@ LAYOUT persist_device=<path> persist_label=hps-persist
 LAYOUT state_device=<path>                STATE_DEVICE of bootstrap.conf
 ```
 
+## The slots and the boot menu
+
+`bootstrap-slot-write` writes a published image (`bootstrap/<version>/`) into a slot of every boot partition, so that
+either disk of a pair starts the host alone. Each of the three big files is checked against `manifest.json` before
+anything is written, and again from the disk after it is written and the partition has been unmounted and mounted
+again. A slot is built as `slots/<N>.new`, and the old slot of that number is kept until the new one has verified.
+`grub/grub.cfg` is written for the slots present, with one entry per slot and a selection block that is the same on
+every partition:
+
+- `saved_entry` is the default. A first deployment sets it (`--default`).
+- An update names the new slot as `next_entry` for one boot (`--oneshot`). `grub.cfg` clears `next_entry` before it
+  boots and falls back to `saved_entry`, so an image that never reaches `--set-default` is not started a second time:
+  the next power cycle starts the previous slot.
+- The kernel line is `boot=live live-media=/dev/disk/by-label/<label> live-media-path=/slots/<N> hps.ips=
+  hps.mac= hps.bridge= console=`. The three `hps.` parameters are where every node script looks for them (they are
+  read from `/proc/cmdline`), so a layer started from disk answers the boot server as a node started from the
+  network does.
+
+## bootstrap.conf
+
+`bootstrap.conf` is on `hps-persist` (mounted at `/hps-persist`). It is parsed and never executed: each line is blank,
+a comment, or `NAME=value` with a plain value (letters, digits and `_ . / : @ % + , -` and spaces, optionally in
+double quotes); a name set twice and any other line are errors. `bootstrap-deploy` writes it; names a script does
+not use are ignored, because one file carries the settings of every script of the layer.
+
+Name | Used by | Meaning
+:--- | :--- | :---
+`STATE_DEVICE`, `STATE_NAME`, `STATE_MOUNT` | `state-key` | the state volume's device (part 5, or `/dev/md/hps-state`), its mapper name and its mount point (default `/var/lib/hps-ips`)
+`KEY_SERVERS`, `KEY_THRESHOLD`, `RETRY_SECONDS`, `RECOVERY_LABEL` | `state-key` | the Tang servers and the number needed, the retry time, the label of the recovery device
+`IPS_ADDRESS` | timesync, `bootstrap-ips-prepare` | the boot server's address: the layer's own boot server answers on it (and a layer that does not hold the boot server asks it)
+`HOST_ADDRESS` | `layer-network` | the layer's own address with its prefix, `a.b.c.d/p`, p from 8 to 30
+`HOST_GATEWAY` | `layer-network` | the default route (optional)
+`HOST_NAME` | `layer-network` | the host name (one label)
+`BOOT_NIC_MAC` | `layer-network` | the MAC of the boot NIC, lower case: the NIC is found by it and not by a name that can change
+`BOOT_BRIDGE` | `layer-network`, `bootstrap-slot-write` | the bridge on the boot NIC (default `br-prov`)
+`BOOT_CONSOLE` | `bootstrap-slot-write` | `ttyS0` to `ttyS3`, put on the kernel line
+`KVM_NESTED` | `layer-init` | `yes` (default) or `no`: nested virtualisation for the machines of the base, which run machines of their own
+`IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | `bootstrap-ips-prepare` | the boot server's container image, the archive of it on `hps-persist`, and the archive's sha256
+
+What persists besides `bootstrap.conf`: `network_layout` (the cluster key of that name, kept exactly as the cluster
+holds it, the one JSON object `net-bridge-ensure` reads and not a second format), the IPS image archive, the Tang
+keys and the wrapped state key (`docs/STATE-KEYS.md`). The boot server's own data is on the state volume. Everything
+else of the layer is the image and is replaced by an update.
+
+## Deployment
+
+A host is deployed once, from a RAM boot of the same image. The NixOS base lacks `sgdisk`, `mkfs.vfat` and
+`grub-install` (it has `mdadm`), so the honest way to lay out and write the boot disks is to run the Debian image
+that carries them from RAM. `ipxe_boot_debian` (`lib/functions.d/debian-boot-functions.sh`) is the smallest part of a
+Debian network booter that does this: it serves the stage 1 files of a published image to one named host and
+installs nothing. The IPS web server serves `<resources>/bootstrap/` at `/bootstrap/` and denies `debs/`, `sets/`
+and dot files.
+
+1. On the boot server: `hps-bootstrap sync`, then `hps-bootstrap build`. The image is published as
+   `bootstrap/<version>/`.
+2. Register the host: `hps-onboard add <mac> --type BSL,BASE --hostname <name> --ip <address>` (the one host that
+   carries the base's machines) or `--type BSL` (a layer that holds no machines). `hps-onboard deploy-boot <host>` makes the host's next network boot the bootstrap image: it sets the host key
+   `RESCUE=true` (the boot server answers a rescue host with the network boot of its OS whatever its state is) and
+   `os_id` `x86_64:debian:13`, which routes it to `ipxe_boot_debian` (`ipxe_network_boot` takes the boot function from
+   the OS name). The host key `bootstrap_version` names an image; without it the newest
+   published one is booted.
+3. Start the host from the network. It RAM-boots the image, the agent pairs, and the host answers
+   `hps-run.sh --ping`.
+4. Dry run: `hps-bootstrap deploy --host <name> --boot-disk <id> [--boot-disk <id>] [--data-disk <id> ...]
+   --host-address <a.b.c.d/p> --boot-nic-mac <mac>`. The disks are named by stable id (`/dev/disk/by-id/...`); a data
+   disk is every disk of the host that is not a boot disk, and is never touched. For a two-disk host with one data
+   disk:
+
+   ```
+   hps-bootstrap deploy --host bsl1 --boot-disk ata-DISK_A --boot-disk ata-DISK_B --data-disk ata-DISK_C \
+       --host-address 192.0.2.10/24 --boot-nic-mac aa:bb:cc:dd:ee:01 --first-deployment
+   + fetch http://192.0.2.5/bootstrap/0123456789ab/manifest.json
+   + boot-disk-layout --boot-disk ata-DISK_A --boot-disk ata-DISK_B --data-disk ata-DISK_C --first-deployment --dry-run
+   + <every command of the layout, as in "The boot disk">
+   LAYOUT mode=mirror firmware=efi boot_disks=...
+   DRY-RUN nothing was changed
+   + fetch vmlinuz initrd rootfs.squashfs (N bytes) into RAM and check them against the manifest
+   + write bootstrap.conf and network_layout on hps-persist
+   + bootstrap-slot-write --slot 1 --default on every boot partition
+   DEPLOY version=0123456789ab boot_disks=2 dry-run
+   DRY-RUN nothing was changed
+   ```
+
+   Every refusal of `boot-disk-layout` applies (a disk with anything this tool did not write is refused without
+   `--first-deployment`; a data disk is never a boot disk). The deploy script refuses a MAC no NIC of the host has, an
+   image URL that is not the boot server's `bootstrap/<version>`, a manifest that is not `hps-bootstrap/1` or names
+   another version than the URL, and less free RAM than twice the image.
+5. Run it: the same command with `--apply`. The order is the layout, the three files fetched into RAM and checked
+   against the manifest, `bootstrap.conf` and `network_layout` on `hps-persist`, and `bootstrap-slot-write --default`
+   on every boot partition. A failure names where it stopped and the disks it had begun; look at them, and run the command again with `--first-deployment`
+   (the layout lays a disk out once and takes a disk with a table it did not write only with that word). The last lines are `DEPLOY version=<v> mode=<single|mirror> boot_partitions=<n>`
+   and `DEPLOY done: restart this host from its disk`.
+6. Put the boot server's image archive on `hps-persist` (the file named by `IPS_IMAGE_ARCHIVE`, its sha256 in
+   `IPS_IMAGE_SHA256`); the `--ips-image-archive`, `--ips-image` and `--ips-image-sha256` options of the deploy write
+   those keys.
+7. Restart the host from its disk. `hps-onboard deploy-boot <host> --off` first, or the host RAM-boots again. The state volume is made with `state-key init` (`docs/STATE-KEYS.md`); the
+   layer's units then start in the order below.
+
+## The layer at run time
+
+| Unit | What it does |
+| :--- | :--- |
+| `hps-network.service` | `layer-network`: the boot NIC (found by `BOOT_NIC_MAC`) becomes a port of `BOOT_BRIDGE`, which keeps the NIC's MAC and carries `HOST_ADDRESS`, and the default route. It writes `/run/systemd/network` files that sort before the image's `20-hps-boot.network` (DHCP on any NIC, the RAM boot for a deployment) and sets the host name. Runs before `systemd-networkd`. |
+| `hps-layer-init.service` | `layer-init`, before libvirt: `/run/hps`, the kernel modules (`vhost_net`, `8021q`, `bridge` and the KVM module of the CPU, with `nested=` from `KVM_NESTED`), the OVMF links at the paths `vm-define` uses, the guests' log directory, and `host-reserve-apply`. |
+| `hps-bridges.service` | `net-bridge-ensure`: one bridge per network of the base. The layout comes from the boot server, and from the copy on `hps-persist` when the boot server does not answer (it is a container on this host and starts later). A failure is tried again every 20 s. |
+| `hps-ips.service` | the boot server container, after `hps-state.target` (`Requires=`). `ExecStartPre=bootstrap-ips-prepare`, `ExecStart=hps-ips-launch start` (the launcher of the container host: `podman run` with the host network, privileged, `/srv` and `/srv/hps-system` from the state volume), `ExecStop=hps-ips-launch stop` (30 s for the container), `Restart=on-failure`. |
+| `hps-reserve-refresh.timer` | `host-reserve-apply` again 3 minutes after boot and every 30 minutes, so that the cluster keys `host_reserve_cpus` and `host_reserve_mem_mib` apply once the boot server can say them. |
+
+`bootstrap-ips-prepare` is what refuses the start: it runs `hps-dhcp-guard probe` out of the bridge, and another DHCP
+server answering (another boot server) stops the unit, which tries again after 15 s. A probe that cannot run is said
+and does not stop the start, so a cold start on a network that cannot be probed still brings its boot server up. The
+archive is checked against `IPS_IMAGE_SHA256` before it is loaded. `ips.env` (`IMAGE`, `IFACE`, `ADDRESS`) is written
+at every start from `bootstrap.conf`.
+
+The layer's bridge and the container share the boot NIC like this. The NIC is a port of `BOOT_BRIDGE` and has no
+address of its own. The bridge carries two addresses: the layer's (`HOST_ADDRESS`, from `layer-network`) and the boot
+server's (`IPS_ADDRESS`, put on the bridge by `hps-ips-launch`). The container runs with `--network=host`, so the
+boot server listens on the bridge, and the machines of the base join the same bridge with a tap each. This replaces
+the macvlan that the lab runs today (`lab/ips`): a macvlan child cannot talk to its parent NIC, and a bridge with the
+host's address on it can. `network_dhcp_iface` of the cluster must name the bridge (`br-prov`), because the DHCP
+server and the guard use it.
+
+### What the layer does for itself
+
+The node bundle (`node-manager/bundle/role`, `init`) does these for a compute node and for the base. A layer started
+from its own disk has no bundle, so it does them itself:
+
+- `/run/hps`, the kernel modules and nested virtualisation, the OVMF links, the guests' log directory and the host
+  reserve (`layer-init`);
+- the bridges (`hps-bridges.service`);
+- the agent: its certificate is the layer host's own, and `agent-cert-adopt` is in the image for the pairing.
+
+It leaves out what needs a running boot server or a pool: pairing with the boot server (the host pairs like any other
+registered host, and the autostart job below follows), the log forward, the iSCSI initiator, the monitor's Nagios
+checks, `bundle-refresh`, and everything of the storage role. The base holds no pool.
+
+### The machines of the cluster
+
+The base's machines are started by the one mechanism that exists, the `workload-autostart` job (`HPS::Workload::Autostart`),
+which asks the host's node scripts for `vm-define`, `vm-start` and the rest. The pairing hook queues it for a host that
+pairs; a host registered by hand (`UNMANAGED`) is skipped unless its `TYPE` has `BASE`, which is why the layer host is
+`BSL,BASE`. The job needs `/run/hps/host-reserve` (`vm-start` refuses without it), which `layer-init` writes, and the
+bridges, which `hps-bridges.service` builds before the boot server is up. The job order is the definition's order key,
+and a failed machine opens its issue and the next is tried.
+
+### The node scripts of the base
+
+The scripts the IPS asks of a `BASE` host, traced from the call sites of the workload layer, are
+`bootstrap-image/node-scripts`:
+
+- the machines: `vm-define`, `vm-start`, `vm-stop`, `vm-status`, `vm-undefine`, `vm-disk-add`, `vm-nic-set`,
+  `vm-resources-set`, `vm-resume`, `vm-image-write`, `vm-seed-write`, `vm-confinement-report`, `vm-console-log`,
+  `vm-compat`;
+- the networks and the host: `net-bridge-ensure`, `net-status`, `net-guest-replug`, `net-capture`, `host-resources`,
+  `host-reserve-apply`, `node-journal`, `node-poweroff`, `agent-cert-adopt`.
+
+Each is the file of `node-manager/nixos-26/scripts/` (the node image's own), copied into `/usr/local/sbin` of the image
+and allowlisted in `bootstrap/allowlist` with the options of the node bundle's allowlist (`profile=node`, and
+`input=raw` for `vm-seed-write`). Not in the image: every `storage-*`, `mirror-*`, `iscsi-*`, `leg-*` and
+`dataset-unlock` script and `image-fetch` (they need a pool, which a base never holds), `net-vlan-address` and
+`net-vxlan-*` (the transit and workload networks of compute hosts), `bundle-refresh` and the `cnh-*` scripts (the layer
+starts its boot server by a unit). `t/523-bootstrap-node-scripts.t` holds the three lists equal and every file present.
+The layer's own scripts that the boot server runs are `bootstrap-deploy` and `bootstrap-slot-write`, with the
+`bootstrap` profile, next to the two `ips-state-*` scripts.
+
+### Cold start
+
+After a power loss the order is: firmware, the GRUB of either disk, the saved slot, `hps-network` (the bridge and its
+addresses), `hps-layer-init`, the md arrays and `hps-state-unlock` (the state volume opens from the Tang servers, or
+with the recovery key on the console for a one-machine trial, because the Tang server of a one-machine layer is on the
+machine that is not up: `state-key open --recovery`), `hps-state.target`, `hps-ips` (guard probe, image, container),
+and in parallel `hps-bridges`. The boot server comes up; the layer host's agent pairs; the autostart job starts the
+machines recorded as running, nodes and storage providers first. Nothing in this sequence needs the network beyond
+the layer's own bridge.
+
 ## What is not established
 
 - A build with the real `debootstrap` and `mksquashfs`: the tests use shims that read the repository the build
@@ -298,9 +473,19 @@ LAYOUT state_device=<path>                STATE_DEVICE of bootstrap.conf
   machines), which is step 19.
 - The size of `hps-boot` (8 GiB) against two real images, and of the state part against the replicated resources.
   Both are options of the layout script.
+- Everything of stage 2 on real hardware: the live-boot parameters of `bootstrap-slot-write` (`live-media=` and
+  `live-media-path=` by label), `fetch=` from the boot server in the RAM boot, the order of `hps-network` and
+  `systemd-networkd` with the bridge, the agent's pairing from the layer host, and `libvirtd.service` in the image.
+- Whether the IPS image archive fits on `hps-persist` (1 GiB by default; `boot-disk-layout --persist-size` makes it
+  larger) and how it gets there: the deploy writes the keys and the operator puts the file.
+- The DHCP guard cannot see a second boot server that answers from the same address as this one (a twin after a copy);
+  it sees another address.
+- The first boot of the real image in a VM, and then on the DL360, are the checks of stage 3.
 
 ## What the next part takes from this one
 
+- `bootstrap-deploy`, `bootstrap-slot-write` and the units of "The layer at run time": the update (`hps-bootstrap update`,
+  next part) writes a new slot with `bootstrap-slot-write --oneshot` and sets the default after the new image has run.
 - `bootstrap/<version>/` (the six files) and its `manifest.json`: `bootstrap-slot-write` verifies the sha256 of
   each file, and the version is the one in `/etc/hps-bootstrap-release` of a running layer.
 - The `LAYOUT` lines of `boot-disk-layout`, and the labels and names above.
