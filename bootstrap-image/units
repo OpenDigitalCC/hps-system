@@ -8,3 +8,9 @@ systemd-timesyncd.service
 hps-timesync.service
 hps-state-unlock.service
 hps-state.target
+hps-network.service
+hps-layer-init.service
+hps-bridges.service
+hps-ips.service
+hps-reserve-refresh.timer
+libvirtd.service

@@ -1,0 +1,19 @@
+[Unit]
+Description=Bridges of the cluster's networks for the base's machines (net-bridge-ensure)
+Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
+After=hps-network.service hps-layer-init.service systemd-networkd.service
+# A host that is only RAM-booted for its deployment has no bootstrap.conf and runs none of the layer's services.
+ConditionPathExists=/hps-persist/bootstrap.conf
+Wants=hps-network.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The layout comes from the boot server when it answers and from the copy kept on hps-persist when it does not (a cold
+# start: the boot server is a container on this host and starts later). A failure is tried again.
+ExecStart=/usr/local/sbin/net-bridge-ensure
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=multi-user.target

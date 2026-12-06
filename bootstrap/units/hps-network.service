@@ -1,0 +1,17 @@
+[Unit]
+Description=Network of the bootstrap layer from bootstrap.conf (the boot bridge with the layer's own address)
+Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target systemd-networkd.service
+Wants=network-pre.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/layer-network
+
+[Install]
+WantedBy=multi-user.target

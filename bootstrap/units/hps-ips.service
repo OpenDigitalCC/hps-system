@@ -1,0 +1,27 @@
+[Unit]
+Description=The boot server (the IPS container) of this cluster
+Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
+# The state volume (hps-state.target) holds the boot server's data; the bridge carries its address.
+Requires=hps-state.target
+After=hps-state.target hps-network.service network-online.target
+Wants=network-online.target
+# Nothing is run until the layer has been given a boot server image and an address (bootstrap.conf IPS_IMAGE).
+ConditionPathExists=/hps-persist/bootstrap.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Refuses (and the restart policy tries again) while another boot server answers on the network; loads the image from its
+# archive; writes ips.env (bootstrap-ips-prepare).
+ExecStartPre=/usr/local/sbin/bootstrap-ips-prepare
+ExecStart=/usr/local/sbin/hps-ips-launch start
+ExecStop=/usr/local/sbin/hps-ips-launch stop
+ExecStopPost=/usr/local/sbin/hps-ips-launch stop-post
+Restart=on-failure
+RestartSec=15
+# hps-ips-launch stop gives the container 30 s to stop; the rest is for the unit.
+TimeoutStopSec=60
+SyslogIdentifier=hps-ips
+
+[Install]
+WantedBy=multi-user.target

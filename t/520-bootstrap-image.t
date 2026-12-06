@@ -182,7 +182,7 @@ like($log, qr/^mksquashfs \S+\/tree \S+\/rootfs\.squashfs -noappend -comp xz -b 
 my $x = "$root/x";
 make_path($x);
 system('tar', '-xf', "$dir/rootfs.squashfs", '-C', $x) == 0 or die;
-for my $f (qw(state-key key-server-setup ips-state-receive ips-state-status hps-state timesync-config vm-define vm-start vm-stop vm-status net-bridge-ensure cnh-ips-bootstrap cnh-ips-status)) {
+for my $f (qw(state-key key-server-setup ips-state-receive ips-state-status hps-state timesync-config vm-define vm-start vm-stop vm-status net-bridge-ensure bootstrap-deploy bootstrap-slot-write layer-init layer-network bootstrap-ips-prepare vm-seed-write host-reserve-apply)) {
     ok(-x "$x/usr/local/sbin/$f", "/usr/local/sbin/$f is in the image");
 }
 ok(!-e "$x/usr/local/sbin/agent-setup", 'agent-setup (for a host HPS does not boot) is not in the image');
@@ -212,7 +212,7 @@ is_deeply([ glob("$x/boot/*") ], [], '/boot is empty (the kernel and initrd are 
 my $sc = slurp("$x/etc/ctrl-exec-agent/scripts.conf");
 like($sc, qr{^ips-state-receive = /usr/local/sbin/ips-state-receive profile=bootstrap input=raw$}m, 'scripts.conf: ips-state-receive');
 like($sc, qr{^ips-state-status = /usr/local/sbin/ips-state-status profile=bootstrap$}m, 'scripts.conf: ips-state-status');
-is(scalar(() = $sc =~ /^[a-z]/mg), 2, 'scripts.conf: the two scripts of the allowlist and no others');
+is(scalar(() = $sc =~ /^[a-z]/mg), 27, "scripts.conf: the scripts of the allowlist (4 of the layer, 23 node scripts) and no others");
 my $ac = slurp("$x/etc/ctrl-exec-agent/agent.conf");
 like($ac, qr{^script_path = /usr/local/sbin:}m, 'agent.conf: a script path with /usr/local/sbin');
 like($ac, qr/^\[profile bootstrap\]\nrun_as = root\nno_new_privileges = yes\ncaps = CAP_SYS_ADMIN/m, 'agent.conf: the bootstrap profile');

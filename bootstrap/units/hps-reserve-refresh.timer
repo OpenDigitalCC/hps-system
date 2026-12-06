@@ -1,0 +1,10 @@
+[Unit]
+Description=Host reserve refresh (after the boot server is up, then now and then)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+Unit=hps-reserve-refresh.service
+
+[Install]
+WantedBy=timers.target

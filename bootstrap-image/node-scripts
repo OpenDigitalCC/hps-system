@@ -1,10 +1,31 @@
 # Node scripts the image carries in /usr/local/sbin (the same files the node image uses, from
-# node-manager/nixos-26/scripts/), one per line. The cluster VM is defined and started with them (design C9):
-# vm-define vm-start vm-stop vm-status net-bridge-ensure; cnh-ips-bootstrap and cnh-ips-status serve the IPS container.
+# node-manager/nixos-26/scripts/), one per line. They are the scripts the IPS asks of a BASE host (the machines of the
+# cluster itself), traced from the call sites of the workload layer
+# (docs/BOOTSTRAP.md, "The node scripts of the base"). A test (t/523-bootstrap-node-scripts.t) holds this list, the
+# allowlist (bootstrap/allowlist) and the options of the node bundle's allowlist equal.
+#
+# the guests of the base
 vm-define
 vm-start
 vm-stop
 vm-status
+vm-undefine
+vm-disk-add
+vm-nic-set
+vm-resources-set
+vm-resume
+vm-image-write
+vm-seed-write
+vm-confinement-report
+vm-console-log
+vm-compat
+# the networks and the host
 net-bridge-ensure
-cnh-ips-bootstrap
-cnh-ips-status
+net-status
+net-guest-replug
+net-capture
+host-resources
+host-reserve-apply
+node-journal
+node-poweroff
+agent-cert-adopt

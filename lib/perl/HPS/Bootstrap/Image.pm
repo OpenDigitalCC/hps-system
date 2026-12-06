@@ -39,6 +39,12 @@ our $SUITE        = 'trixie';
 our $ARCH         = 'amd64';
 our $EPOCH        = 1767225600;     # 2026-01-01 00:00:00 UTC: every time stamp of the image
 our $NODE_CAPS    = 'CAP_SYS_ADMIN,CAP_SYSLOG,CAP_SYS_RAWIO,CAP_DAC_OVERRIDE,CAP_DAC_READ_SEARCH,CAP_FOWNER,CAP_CHOWN,CAP_FSETID,CAP_MKNOD,CAP_SYS_MODULE,CAP_NET_ADMIN,CAP_NET_RAW,CAP_NET_BIND_SERVICE,CAP_KILL,CAP_SETUID,CAP_SETGID,CAP_SYS_RESOURCE,CAP_SYS_NICE,CAP_IPC_LOCK,CAP_SYS_BOOT,CAP_SYS_PTRACE,CAP_LINUX_IMMUTABLE';
+# the Perl modules hps-dhcp-guard loads (hps-ips.service probes for another boot server before it starts)
+our @GUARD_MODULES = map { "HPS::$_" } qw(DhcpGuard Event Issues Registry Registry::Keys Generation ClusterConfig Log);
+# the units of the layer that are files of this tree (the others come from packages)
+our @UNITS = qw(hps-state.target hps-state-unlock.service hps-network.service hps-layer-init.service hps-bridges.service
+    hps-ips.service hps-reserve-refresh.service hps-reserve-refresh.timer);
+
 our $SCRIPT_PATH  = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
 # What the image must not hold (design: no sshd, no ZFS).
@@ -335,12 +341,18 @@ sub hps_files ($self) {
         fail_with(4, "$src is not there: the image cannot be made from this tree") unless -f $src;
         push @f, { src => $src, dest => $dest, mode => $mode };
     };
-    my @boot = qw(state-key key-server-setup ips-state-receive ips-state-status timesync-config);
+    my @boot = qw(state-key key-server-setup ips-state-receive ips-state-status timesync-config boot-disk-layout bootstrap-slot-write
+        bootstrap-deploy bootstrap-ips-prepare layer-init layer-network);
     $add->("$t/bootstrap/scripts/$_", "/usr/local/sbin/$_", 0755) for @boot;
     $add->("$t/bin/hps-state", '/usr/local/sbin/hps-state', 0755);
     $add->("$t/lib/perl/HPS/State/Receive.pm", '/usr/local/lib/perl/HPS/State/Receive.pm', 0644);
+    # the reader of bootstrap.conf, the container launcher of the boot server, and the DHCP guard with the modules it loads
+    $add->("$t/bootstrap/lib/hps-conf.sh", '/usr/local/lib/hps-bootstrap/hps-conf.sh', 0644);
+    $add->("$t/node-manager/nixos-26/boot/hps-ips-launch.sh", '/usr/local/sbin/hps-ips-launch', 0755);
+    $add->("$t/bin/hps-dhcp-guard", '/usr/local/sbin/hps-dhcp-guard', 0755);
+    $add->("$t/lib/perl/$_.pm" =~ s{::}{/}gr, "/usr/local/lib/perl/$_.pm" =~ s{::}{/}gr, 0644) for @GUARD_MODULES;
     $add->("$t/node-manager/nixos-26/scripts/$_", "/usr/local/sbin/$_", 0755) for list_file("$t/bootstrap-image/node-scripts");
-    for my $u (qw(hps-state.target hps-state-unlock.service)) {
+    for my $u (@UNITS) {
         $add->("$t/bootstrap/units/$u", "/etc/systemd/system/$u", 0644);
     }
     my $ov = "$t/bootstrap-image/overlay";

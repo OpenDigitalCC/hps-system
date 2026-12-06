@@ -1,8 +1,37 @@
 # The allowlist of the bootstrap layer of a disk host: the scripts its ctrl-exec agent may run for the
 # boot server, and nothing else. The format is that of node-manager/bundle/allowlist, one per line:
 #   name [key=value ...]     key=value is a scripts.conf option (profile, input)
-# name is a file under bootstrap/scripts/. ips-state-receive takes one chunk of the copy of the IPS
-# state as raw input; ips-state-status takes none and changes nothing (docs/STATE.md).
-# This list is not wired into any image yet: the bootstrap image comes with a later step.
+# name is a file in /usr/local/sbin of the image: a file under bootstrap/scripts/, or a node script named in
+# bootstrap-image/node-scripts (taken from node-manager/nixos-26/scripts/ with the options the node bundle's allowlist
+# gives it: profile=node, so the boot server calls it as it calls a node).
+# ips-state-receive takes one chunk of the copy of the IPS state as raw input; ips-state-status takes none and
+# changes nothing (docs/STATE.md). bootstrap-deploy is run from the RAM boot that deploys the host; bootstrap-slot-write
+# writes a new image into the slots of every boot partition (an update).
 ips-state-receive profile=bootstrap input=raw
 ips-state-status profile=bootstrap
+bootstrap-deploy profile=bootstrap
+bootstrap-slot-write profile=bootstrap
+# the node scripts of bootstrap-image/node-scripts
+vm-define profile=node
+vm-start profile=node
+vm-stop profile=node
+vm-status profile=node
+vm-undefine profile=node
+vm-disk-add profile=node
+vm-nic-set profile=node
+vm-resources-set profile=node
+vm-resume profile=node
+vm-image-write profile=node
+vm-seed-write profile=node input=raw
+vm-confinement-report profile=node
+vm-console-log profile=node
+vm-compat profile=node
+net-bridge-ensure profile=node
+net-status profile=node
+net-guest-replug profile=node
+net-capture profile=node
+host-resources profile=node
+host-reserve-apply profile=node
+node-journal profile=node
+node-poweroff profile=node
+agent-cert-adopt profile=node

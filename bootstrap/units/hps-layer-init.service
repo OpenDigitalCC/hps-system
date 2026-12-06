@@ -1,0 +1,16 @@
+[Unit]
+Description=What the node bundle's role steps do for the base, done by the bootstrap layer for itself
+Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
+After=local-fs.target hps-network.service
+# A host that is only RAM-booted for its deployment has no bootstrap.conf and runs none of the layer's services.
+ConditionPathExists=/hps-persist/bootstrap.conf
+Before=libvirtd.service virtqemud.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/default/hps-bootstrap
+ExecStart=/usr/local/sbin/layer-init
+
+[Install]
+WantedBy=multi-user.target
