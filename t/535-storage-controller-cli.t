@@ -49,7 +49,7 @@ sub reset_shim { unlink "$tmp/args", glob("$tmp/stdin.*") }
 
 my ($rc, $out) = cli($mac, 'controller');
 is($rc, 2, 'controller without an action: usage');
-like($out, qr/show or release/, 'says so');
+like($out, qr/show, help or release/, 'says so');
 ($rc, $out) = cli($mac, 'controller', 'wipe');
 is($rc, 2, 'an unknown action: usage');
 ($rc, $out) = cli($mac, 'controller-release', '--slot', 0);
@@ -99,6 +99,20 @@ is($rc, 3, 'a confirmation that is not the same two drives is refused');
 like($out, qr/does not name exactly/, 'says so');
 is(ncalls(), 0, '... and nothing is sent');
 
+# help: read only, a topic from the fixed words, and --topic belongs to help alone
+reset_shim();
+($rc, $out) = cli($mac, 'controller', 'help', '--topic', 'create');
+is($rc, 0, 'controller help --topic create runs') or diag($out);
+like(join('', calls()), qr/help --tool-url \S+ --tool-sha256 $sum --topic create/, '... and sends the help call with the topic');
+($rc, $out) = cli($mac, 'controller', 'help', '--topic', 'bogus');
+is($rc, 2, 'a topic outside the fixed words is refused');
+like($out, qr/--topic is one of create, delete, modify, show/, '... naming them');
+($rc, $out) = cli($mac, 'controller', 'show', '--topic', 'create');
+is($rc, 2, '--topic is only for controller help');
+($rc, $out) = cli($mac, 'controller', 'bogus');
+like($out, qr/show, help or release/, 'the usage names the three actions');
+
+reset_shim();
 unlink "$res/vendor/hpe/$name.sha256";
 ($rc, $out) = cli($mac, 'controller', 'show');
 is($rc, 3, 'no checksum file: refused');

@@ -123,4 +123,36 @@ open($fh, '>', "$res/vendor/hpe/$name.sha256") or die; print $fh "$sum  $name\n"
     is(scalar(grep { /APPLIED/ } @{ $f->{log} }), 0, '... and nothing is logged as applied');
 }
 
+# --- the failure carries what the node printed: its stdout and the whole of its stderr, not the last line
+{
+    my $f = StorageFixture::setup(ce => { rc => { 'storage-controller' => 3 },
+        out => { 'storage-controller' => "=== what the tool printed ===\nSmart Array in Slot 0\n" },
+        err => { 'storage-controller' => "[storage-controller] + ssacli ctrl all show config detail\n[storage-controller] refused: no controller in slot 5\n" } });
+    $f->{st} = $f->{mk}->(vendor => $vendor, ips_url => 'http://192.0.2.1');
+    my $e = err_of(sub { $f->{st}->run('controller-release', slot => 5, drives => '1I:1:1,1I:1:2', confirm => '1I:1:1,1I:1:2') });
+    like($e->message, qr/exited 3:\n--- node stdout ---\n=== what the tool printed ===\nSmart Array in Slot 0\n--- node stderr ---\n/, 'the refusal shows the node\'s stdout');
+    like($e->message, qr/ssacli ctrl all show config detail\n.*refused: no controller in slot 5/, '... and every line of its stderr, not only the last');
+    $f = StorageFixture::setup(ce => { rc => { 'storage-controller' => 1 }, out => { 'storage-controller' => "exit status: 1\n" }, err => { 'storage-controller' => "boom\n" } });
+    $f->{st} = $f->{mk}->(vendor => $vendor, ips_url => 'http://192.0.2.1');
+    $e = err_of(sub { $f->{st}->run('controller-show') });
+    is($e->kind, 'failed', 'a failing show is a failure');
+    like($e->message, qr/exited 1:\n--- node stdout ---\nexit status: 1\n--- node stderr ---\nboom\z/, '... with the node\'s words');
+}
+
+# --- help
+{
+    my $f = fresh();
+    my $p = $f->{st}->plan('controller-help');
+    is_deeply($p->[0]{args}, [ 'help', '--tool-url', "http://192.0.2.1/vendor/hpe/$name", '--tool-sha256', $sum ], 'help: no topic is all four, decided on the node');
+    $p = $f->{st}->plan('controller-help', topic => 'create');
+    is_deeply($p->[0]{args}, [ 'help', '--tool-url', "http://192.0.2.1/vendor/hpe/$name", '--tool-sha256', $sum, '--topic', 'create' ], 'a topic is passed');
+    for my $bad ('ctrl all show config detail', 'CREATE', 'create;ls', '') {
+        my $e = err_of(sub { $f->{st}->plan('controller-help', topic => $bad) });
+        is($e->kind, 'usage', "topic '$bad' is refused") or diag($e);
+    }
+    my $r = $f->{st}->run('controller-help', topic => 'show');
+    ok($r->{ok}, 'run ok');
+    is($f->{reg}->host_exists($mac, 'storage_last') ? 1 : 0, 0, 'a read leaves no storage_last record');
+}
+
 done_testing;

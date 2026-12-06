@@ -18,7 +18,7 @@ my %ZVOL_OPS = ('zvol-create' => 2, 'zvol-grow' => 2, 'zvol-destroy' => 1, 'zvol
 # one disk out of a mirrored pool and back: <pool> <disk>
 my %DISK_OPS = ('pool-detach' => 1, 'pool-attach' => 1);
 # the controller verbs: hps-storage <host> controller show|release; their ops in HPS::Storage are controller-show and controller-release
-my %CTRL_VERB = (show => 'controller-show', release => 'controller-release');
+my %CTRL_VERB = (show => 'controller-show', release => 'controller-release', help => 'controller-help');
 my %EXIT = (
     usage => 2, refused => 3, perms => 3,
     malformed => 3, notfound => 4, failed => 1,
@@ -47,6 +47,7 @@ Usage:
   hps-storage <host> zfs-set <pool>/enc[/[vm/]<name>] <prop>=<value>... [--dry-run] [--json]
   hps-storage <host> forget-key [--yes] [--dry-run] [--json]
   hps-storage <host> controller show [--dry-run] [--json]
+  hps-storage <host> controller help [--topic create|delete|modify|show] [--json]
   hps-storage <host> controller release --slot N --drives A,B --confirm-drives A,B [--apply] [--dry-run] [--json]
 <host> is a MAC (any format) or a registry HOSTNAME. The pool is named after
 the active cluster; any other name needs --allow-any-pool-name.
@@ -96,6 +97,8 @@ either drive is in a logical drive that holds another drive, when the node boote
 has a pool label or a mounted filesystem on it or on a drive, or when the drives are not both OK. Without
 --apply the node prints the exact ssacli commands and changes nothing; --apply runs them, rescans the SCSI
 host and lists the disks. No action changes the controller's mode or touches any drive that is not named.
+help prints the tool's own help for create, delete, modify and show (--topic names one of them): read only.
+A refusal or failure shows what the node printed: its stdout and the whole of its stderr.
 Exit: 0 ok, 2 usage, 3 refused, 4 not found, 1 failed.
 USAGE
     return 2;
@@ -182,23 +185,24 @@ sub storage_back {
 sub main {
     my @argv = @_;
     my ($json, $dry, $any, $yes, $wait, $iqn, $initiator, $portal, @disks, $wipe, $no_measure);
-    my ($slot, $ctrl_drives, $ctrl_confirm, $apply);
+    my ($slot, $ctrl_drives, $ctrl_confirm, $apply, $topic);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'allow-any-pool-name' => \$any,
         'yes' => \$yes, 'wait=i' => \$wait, 'iqn=s' => \$iqn, 'initiator=s' => \$initiator, 'portal=s' => \$portal,
         'disk=s' => \@disks, 'wipe' => \$wipe, 'no-measure' => \$no_measure,
-        'slot=s' => \$slot, 'drives=s' => \$ctrl_drives, 'confirm-drives=s' => \$ctrl_confirm, 'apply' => \$apply,
+        'slot=s' => \$slot, 'drives=s' => \$ctrl_drives, 'confirm-drives=s' => \$ctrl_confirm, 'apply' => \$apply, 'topic=s' => \$topic,
     ) or return usage();
     my $host = shift @argv // return usage('host required');
     my $op   = shift @argv // return usage('operation required');
     my $via_ctrl = 0;
     if ($op eq 'controller') {
-        my $verb = shift @argv // return usage('controller needs an action: show or release');
-        return usage("controller: unknown action '$verb' (show or release)") unless $CTRL_VERB{$verb};
+        my $verb = shift @argv // return usage('controller needs an action: show, help or release');
+        return usage("controller: unknown action '$verb' (show, help or release)") unless $CTRL_VERB{$verb};
         $op = $CTRL_VERB{$verb};
         $via_ctrl = 1;
     }
     return usage("unknown operation '$op'") if $op =~ /\Acontroller-/ && !$via_ctrl;
+    return usage('--topic is only for controller help') if defined $topic && $op ne 'controller-help';
     return usage('--slot, --drives, --confirm-drives and --apply are only for controller release') if $op ne 'controller-release' && (defined $slot || defined $ctrl_drives || defined $ctrl_confirm || $apply);
     my $js   = JSON::PP->new->canonical->pretty->allow_nonref;
     my $needs_pool = $op =~ /^(?:create|destroy)\z/;
@@ -247,6 +251,9 @@ sub main {
         $opt{measure} = $no_measure ? 0 : 1;
     }
     $opt{wipe} = $wipe ? 1 : 0 if $op eq 'pool-attach';
+    if ($op eq 'controller-help') {
+        $opt{topic} = $topic if defined $topic;
+    }
     if ($op eq 'controller-release') {
         return usage('controller release needs --slot, --drives and --confirm-drives') unless defined $slot && defined $ctrl_drives && defined $ctrl_confirm;
         @opt{qw(slot drives confirm)} = ($slot, $ctrl_drives, $ctrl_confirm);

@@ -54,7 +54,7 @@ my %OPS = (
     'zvol-list' => '_steps_zvol_list', 'export' => '_steps_export', 'unexport' => '_steps_unexport', 'revoke' => '_steps_revoke',
     'vdev-online' => '_steps_vdev_online', 'zfs-set' => '_steps_zfs_set', 'measure' => '_steps_measure',
     'pool-detach' => '_steps_pool_detach', 'pool-attach' => '_steps_pool_attach',
-    'controller-show' => '_steps_controller_show', 'controller-release' => '_steps_controller_release',
+    'controller-show' => '_steps_controller_show', 'controller-release' => '_steps_controller_release', 'controller-help' => '_steps_controller_help',
 );
 # The issue kind that stands while a pool that was a mirror runs on one disk (hps-issue-rules.conf).
 my $NOREDUNDANCY_KIND = 'pool-no-redundancy';
@@ -463,6 +463,17 @@ sub _steps_controller_show ($self, %a) {
     return _step('storage-controller', [ 'show', '--tool-url', $t->{url}, '--tool-sha256', $t->{sha256} ]);
 }
 
+# controller-help topic => create|delete|modify|show (none: all four): the tool's own help, read only. Fixed words
+# only; the node checks them again.
+my @CTRL_HELP_TOPICS = qw(create delete modify show);
+sub _steps_controller_help ($self, %a) {
+    my $topic = $a{topic};
+    _fail('usage', 'controller help --topic is one of ' . join(', ', @CTRL_HELP_TOPICS))
+        if defined $topic && !grep { $_ eq $topic } @CTRL_HELP_TOPICS;
+    my $t = $self->_controller_tool;
+    return _step('storage-controller', [ 'help', '--tool-url', $t->{url}, '--tool-sha256', $t->{sha256}, (defined $topic ? ('--topic', $topic) : ()) ]);
+}
+
 # controller-release slot => N, drives => 'A,B', confirm => 'A,B', apply => 0|1: one node call. The two
 # drives are named twice and must be the same two; without apply the node prints the commands and
 # changes nothing. Every other check (state of the drives, what holds them, what the node boots from)
@@ -781,9 +792,16 @@ sub _call ($self, $st, $retry) {
 
 # The registry's storage_last records what was changed: a read, and a release that was only planned, are not that.
 sub _records ($op, %a) {
-    return 0 if $op eq 'controller-show';
+    return 0 if $op eq 'controller-show' || $op eq 'controller-help';
     return $a{apply} ? 1 : 0 if $op eq 'controller-release';
     return 1;
+}
+
+# _node_words($op, $result): the node's stdout and the whole of its stderr, after the exit status, as lines of the error.
+sub _node_words ($op, $r) {
+    my ($out, $err) = map { my $x = $_ // ''; $x =~ s/\s+\z//; $x } @$r{qw(stdout stderr)};
+    return '' unless length $out || length $err;
+    return ":\n" . (length $out ? "--- node stdout ---\n$out\n" : '') . (length $err ? "--- node stderr ---\n$err" : '');
 }
 
 # run($op, %a): executes the plan; dies with HPS::Keysafe::Error on the first
@@ -816,6 +834,9 @@ sub run ($self, $op, %a) {
             $self->_record_trim(\@results) if $op eq 'trim-check';
             my $last = (grep { length } split /\n/, ($r->{stderr} // ''))[-1] // '';
             my $kind = $r->{rc} == 3 ? 'refused' : 'failed';
+            # a controller call fails with what the node printed, not its last line: the tool's own words are the evidence
+            # (the node filtered them: no serial number, WWID or identifier)
+            _fail($kind, "$op: step $n/" . scalar(@steps) . " $st->{script} exited $r->{rc}" . _node_words($op, $r)) if $op =~ /\Acontroller-/;
             _fail($kind, "$op: step $n/" . scalar(@steps) . " $st->{script} exited $r->{rc}" . (length $last ? ": $last" : ''));
         }
         $st->{after}->($results[-1]) if $st->{after};

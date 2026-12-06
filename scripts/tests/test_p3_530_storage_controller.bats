@@ -26,8 +26,17 @@ setup() {
 #!/bin/bash
 echo "$*" >> "$TEST_DIR/cmds"
 case "$*" in
-  "ctrl all show config detail") grep -v '^#' "$TEST_DIR/config" ;;
-  "ctrl all show status") cat "$TEST_DIR/status" ;;
+  "ctrl all show config detail")
+    if [[ -n "${FAKE_NOCTRL:-}" ]]; then echo "Error: No controllers detected" >&2; exit "${FAKE_NOCTRL}"; fi
+    if [[ -n "${FAKE_CONFIG_RC:-}" ]]; then echo "Serial Number: CFGFAILSN0011"; echo "config failed" >&2; echo "Serial Number: CFGERRSN0022" >&2; exit "$FAKE_CONFIG_RC"; fi
+    grep -v '^#' "$TEST_DIR/config" ;;
+  "ctrl all show status")
+    if [[ -n "${FAKE_STATUS_RC:-}" ]]; then echo "Serial Number: STATOUTSN33"; echo "partial status output"; echo "Serial Number: STATERRSN44" >&2; echo "status exploded" >&2; exit "$FAKE_STATUS_RC"; fi
+    cat "$TEST_DIR/status" ;;
+  help\ *)
+    echo "help text for ${*:2}"; echo "Serial Number: HELPSN55"
+    [[ -z "${FAKE_HELP_RC:-}" ]] || { echo "help failed" >&2; exit "$FAKE_HELP_RC"; }
+    exit 0 ;;
   *) [[ -n "${FAKE_FAIL:-}" && "$*" == *"$FAKE_FAIL"* ]] && { echo "Error: fake failure" >&2; exit 1; }; exit 0 ;;
 esac
 EOT
@@ -567,4 +576,141 @@ $(pd 1I:1:2 OK)"
   run bash "$S" show --tool-url https://10.1.1.1/vendor/hpe/x.deb --tool-sha256 "$(printf 'a%.0s' {1..64})"
   [ "$status" -eq 3 ]
   [[ "$output" == *"must be an http:// URL"* ]]
+}
+
+# --- show: what the tool printed is shown, whichever way it ended
+
+SHOW=(show --tool-url http://ips/vendor/hpe/x.deb --tool-sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+
+@test "show: a failing show status is a line, not a failure, when config detail was read; its words are shown, filtered" {
+  raid1
+  FAKE_STATUS_RC=1 run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "${lines[-1]}" = "CONTROLLER-SHOW ok" ]
+  [[ "$output" == *"=== ctrl all show config detail ==="* ]]
+  [[ "$output" == *"=== ctrl all show status ==="* ]]
+  [[ "$output" == *"exit status: 1"* ]]
+  [[ "$output" == *"partial status output"* ]]
+  [[ "$output" == *"status exploded"* ]]
+  [[ "$output" == *"ctrl all show status failed (exit 1); the configuration was read"* ]]
+  [[ "$output" != *STATOUTSN33* ]]
+  [[ "$output" != *STATERRSN44* ]]
+}
+
+@test "show: a failing config detail fails show (exit 1) with its exit status, stdout and stderr, filtered" {
+  raid1
+  FAKE_CONFIG_RC=2 run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"exit status: 2"* ]]
+  [[ "$output" == *"--- stdout ---"* ]]
+  [[ "$output" == *"config failed"* ]]
+  [[ "$output" == *"ssacli ctrl all show config detail failed (exit 2)"* ]]
+  [[ "$output" != *CFGFAILSN0011* ]]
+  [[ "$output" != *CFGERRSN0022* ]]
+  [[ "$output" != *"CONTROLLER-SHOW ok"* ]]
+}
+
+@test "show: No controllers detected is its own refusal (exit 3) naming what to check, and nothing is loaded" {
+  raid1
+  FAKE_NOCTRL=1 run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"refused: the tool printed \"No controllers detected\""* ]]
+  [[ "$output" == *"/dev/sg*"* ]]
+  [[ "$output" == *"the sg module"* ]]
+  [[ "$output" == *"hpsa or smartpqi"* ]]
+  [ "$(cat "$TEST_DIR/cmds")" = "ctrl all show config detail" ]
+  FAKE_NOCTRL=0 run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"No controllers detected"* ]]
+}
+
+# --- release: a refusal that comes from reading the controller says what the tool saw
+
+@test "release: no controller in the slot is followed by the tool's first 40 lines and what the parser found" {
+  {
+    printf 'Smart Array P440ar in Slot 0 (Embedded)\n   Controller Mode: RAID\n   Serial Number: SLOTSERIAL99\n'
+    for i in $(seq 1 60); do printf '   Filler Line %s: x\n' "$i"; done
+  } > "$TEST_DIR/config"
+  run bash "$S" release --slot 5 --drives 1I:1:1,1I:1:2 --confirm-drives 1I:1:1,1I:1:2
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"refused: no controller in slot 5"* ]]
+  [[ "$output" == *"=== what the tool printed"* ]]
+  [[ "$output" == *"Smart Array P440ar in Slot 0"* ]]
+  [[ "$output" == *"Filler Line 30: x"* ]]
+  [[ "$output" != *"Filler Line 45: x"* ]]
+  [[ "$output" == *"=== what the parser found ==="* ]]
+  [[ "$output" == *"controller: slot 0, mode RAID"* ]]
+  [[ "$output" != *SLOTSERIAL99* ]]
+  # the refusal line comes first, the diagnostics after it
+  [[ "$output" == *"refused: no controller in slot 5"*"what the tool printed"* ]]
+}
+
+@test "release: a drive that is not on the controller names the drives the parser found" {
+  raid1
+  rel 1I:1:1,1I:1:9 1I:1:9,1I:1:1
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"drive 1I:1:9 is not on the controller in slot 0"* ]]
+  [[ "$output" == *"controller: slot 0, mode RAID"* ]]
+  [[ "$output" == *"drive 1I:1:1 status OK"* ]]
+  [[ "$output" == *"drive 1I:1:2 status OK"* ]]
+  [[ "$output" != *PDNNF0ARH1X2Y3* ]]
+  [[ "$output" != *SN1I11* ]]
+}
+
+@test "release: a controller mode that cannot be read is followed by what the tool saw" {
+  unassigned2 -
+  rel
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"the mode of the controller in slot 0 cannot be read"* ]]
+  [[ "$output" == *"=== what the tool printed"* ]]
+  [[ "$output" == *"controller: slot 0, mode unknown"* ]]
+}
+
+@test "release: a failing config detail shows its exit status and words (exit 1), and No controllers detected is its own refusal" {
+  raid1
+  FAKE_CONFIG_RC=4 run bash "$S" release --slot 0 --drives 1I:1:1,1I:1:2 --confirm-drives 1I:1:1,1I:1:2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"exit status: 4"* ]]
+  [[ "$output" == *"config failed"* ]]
+  [[ "$output" != *CFGFAILSN0011* ]]
+  FAKE_NOCTRL=1 run bash "$S" release --slot 0 --drives 1I:1:1,1I:1:2 --confirm-drives 1I:1:1,1I:1:2
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"No controllers detected"* ]]
+  [[ "$output" == *"/dev/sg*"* ]]
+}
+
+# --- help
+
+HELP=(help --tool-url http://ips/vendor/hpe/x.deb --tool-sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+
+@test "help: the tool's own help for create, delete, modify and show, read only, filtered" {
+  run bash "$S" "${HELP[@]}"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "${lines[-1]}" = "CONTROLLER-HELP ok" ]
+  for w in create delete modify show; do [[ "$output" == *"help text for $w"* ]]; done
+  [[ "$output" != *HELPSN55* ]]
+  [ "$(cat "$TEST_DIR/cmds")" = $'help create\nhelp delete\nhelp modify\nhelp show' ]
+}
+
+@test "help: one topic, and only the fixed words" {
+  run bash "$S" "${HELP[@]}" --topic modify
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/cmds")" = "help modify" ]
+  : > "$TEST_DIR/cmds"
+  run bash "$S" "${HELP[@]}" --topic 'ctrl all show config detail'
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"--topic is one of create, delete, modify, show"* ]]
+  [ ! -s "$TEST_DIR/cmds" ]
+  run bash "$S" "${HELP[@]}" --slot 0
+  [ "$status" -eq 2 ]
+  run bash "$S" "${SHOW[@]}" --topic show
+  [ "$status" -eq 2 ]
+}
+
+@test "help: a topic the tool fails on is shown with its exit status, and help fails (exit 1)" {
+  FAKE_HELP_RC=3 run bash "$S" "${HELP[@]}" --topic create
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"exit status: 3"* ]]
+  [[ "$output" == *"help failed"* ]]
+  [ "${lines[-1]}" = "CONTROLLER-HELP failed" ]
 }

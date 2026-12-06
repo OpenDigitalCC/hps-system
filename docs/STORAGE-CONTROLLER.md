@@ -125,6 +125,32 @@ and replaces any run of 16 or more hex digits left anywhere else. The test that 
 the layout of the tool's documented output
 (`scripts/tests/data/storage-controller/config-detail-sample.txt`); it was not captured from a controller.
 
+What each command printed is shown, through the same filter. A command that worked shows its output (and its
+stderr, if it wrote any); one that failed shows its exit status, its stdout and its stderr. A failing
+`ctrl all show status` is a line, not a failure, when `config detail` was read; a failing `config detail` fails
+`show` (exit 1) after showing what it printed.
+
+The tool's own "No controllers detected" (in the output of either command) is its own refusal (exit 3). It
+means the tool found no controller to talk to, and it names what to check on the node: `ls -l /dev/sg*` (the
+tool reaches the controller through the SCSI generic devices), `lsmod | grep -w sg` (the `sg` module) and the
+driver the controller is bound to (`lspci -k`, `/sys/bus/pci/drivers/hpsa` or `smartpqi`). The script loads
+nothing itself.
+
+## `help`
+
+`hps-storage <host> controller help [--topic create|delete|modify|show] [--json]` runs the tool's own
+`help` for `create`, `delete`, `modify` and `show` (all four without `--topic`) and prints it, filtered as
+`show` is. Read only. The topics are fixed words, checked on the boot server and again on the node; there is
+no free argument. It is how the command forms marked "to confirm on the node" are confirmed.
+
+## Evidence on a refusal or a failure
+
+The operator verb prints the node's words in full: after the exit status, the node's stdout and the whole of
+its stderr (not only the last line). Every refusal of `release` that comes from reading the controller (no
+controller in the slot, a drive that is not on it, a mode that cannot be read) is followed by the first 40
+filtered lines of the tool's output and the controller and drive lines the parser found (address and status
+only), so one run answers "what did the tool see".
+
 ## `release`
 
 ```

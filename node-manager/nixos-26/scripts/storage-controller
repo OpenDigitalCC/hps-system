@@ -8,6 +8,7 @@
 #
 # Usage:
 #   storage-controller show    --tool-url URL --tool-sha256 HEX
+#   storage-controller help    --tool-url URL --tool-sha256 HEX [--topic create|delete|modify|show]
 #   storage-controller release --tool-url URL --tool-sha256 HEX --slot N
 #                              --drives A,B --confirm-drives A,B [--apply]
 #
@@ -26,6 +27,17 @@
 #
 # show      Read only. `ctrl all show config detail` and `ctrl all show status`,
 #           with serial numbers, WWIDs and unique identifiers replaced by "-".
+#           What each command printed is shown; for one that failed, its exit
+#           status, stdout and stderr. A failing `show status` is a line, not a
+#           failure, when `config detail` was read. "No controllers detected" is
+#           a refusal (exit 3) naming what to check on the node.
+# help      Read only. The tool's own help for create, delete, modify and show
+#           (--topic names one; fixed words only), filtered as show is.
+# A refusal of release that comes from reading the controller (no controller in
+# the slot, a drive not found, the mode not readable) is followed by the first 40
+# filtered lines of the tool's output and the controller and drive lines the
+# parser found, so one run answers "what did the tool see".
+#
 # release   The one change. The two drives named by --drives, which must be
 #           exactly the two named again by --confirm-drives, become available to
 #           the OS. Without --apply it prints the exact ssacli commands and
@@ -65,7 +77,7 @@
 # (a loader path, or "none" to run the binary directly), HPS_SSACLI_LIBPATH
 # (extra library directories, colon separated).
 #
-# Last line:  CONTROLLER-SHOW ok   |   RELEASE dry-run|applied slot=N drives=A,B start=<state>
+# Last line:  CONTROLLER-SHOW ok   |   CONTROLLER-HELP ok   |   RELEASE dry-run|applied slot=N drives=A,B start=<state>
 # Exit: 0 done, 2 usage, 3 refused (nothing changed), 1 a command failed.
 
 set -euo pipefail
@@ -81,6 +93,8 @@ MODE=""
 URL=""
 SUM=""
 SLOT=""
+TOPIC=""
+ERRF=""
 DRIVES=""
 CONFIRM=""
 APPLY=0
@@ -102,6 +116,7 @@ run() {
 usage() {
   cat >&2 <<'USAGE'
 Usage: storage-controller show --tool-url URL --tool-sha256 HEX
+       storage-controller help --tool-url URL --tool-sha256 HEX [--topic create|delete|modify|show]
        storage-controller release --tool-url URL --tool-sha256 HEX --slot N --drives A,B --confirm-drives A,B [--apply]
 Exit: 0 done, 2 usage, 3 refused, 1 failed.
 USAGE
@@ -117,7 +132,7 @@ parse_args() {
   MODE=$1
   shift
   case "$MODE" in
-    show | release) ;;
+    show | help | release) ;;
     *) usage; exit 2 ;;
   esac
   while [[ $# -gt 0 ]]; do
@@ -126,7 +141,7 @@ parse_args() {
         APPLY=1
         shift
         ;;
-      --tool-url | --tool-sha256 | --slot | --drives | --confirm-drives)
+      --tool-url | --tool-sha256 | --slot | --drives | --confirm-drives | --topic)
         [[ $# -ge 2 ]] || { usage; exit 2; }
         case "$1" in
           --tool-url) URL=$2 ;;
@@ -134,6 +149,7 @@ parse_args() {
           --slot) SLOT=$2 ;;
           --drives) DRIVES=$2 ;;
           --confirm-drives) CONFIRM=$2 ;;
+          --topic) TOPIC=$2 ;;
         esac
         shift 2
         ;;
@@ -141,8 +157,11 @@ parse_args() {
     esac
   done
   if [[ "$MODE" == show ]]; then
-    [[ -z "$SLOT$DRIVES$CONFIRM" && $APPLY -eq 0 ]] || { log "show takes no --slot, --drives, --confirm-drives or --apply"; usage; exit 2; }
+    [[ -z "$SLOT$DRIVES$CONFIRM$TOPIC" && $APPLY -eq 0 ]] || { log "show takes no --slot, --drives, --confirm-drives, --topic or --apply"; usage; exit 2; }
+  elif [[ "$MODE" == help ]]; then
+    [[ -z "$SLOT$DRIVES$CONFIRM" && $APPLY -eq 0 ]] || { log "help takes no --slot, --drives, --confirm-drives or --apply"; usage; exit 2; }
   else
+    [[ -z "$TOPIC" ]] || { log "release takes no --topic"; usage; exit 2; }
     [[ -n "$SLOT" && -n "$DRIVES" && -n "$CONFIRM" ]] || { usage; exit 2; }
   fi
   if [[ -z "$HPS_SSACLI_BIN" ]]; then
@@ -172,6 +191,12 @@ check_args() {
   if [[ -n "$URL" ]]; then
     [[ "$URL" == http://* ]] || refuse "--tool-url must be an http:// URL on the boot server"
     [[ "$URL" =~ ^http://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9/_.+-]+$ && "$URL" != *..* ]] || refuse "--tool-url is not http://<host>[:port]/<path> with a plain path"
+  fi
+  if [[ "$MODE" == help && -n "$TOPIC" ]]; then
+    case "$TOPIC" in
+      create | delete | modify | show) ;;
+      *) refuse "--topic is one of create, delete, modify, show" ;;
+    esac
   fi
   if [[ "$MODE" == release ]]; then
     [[ "$SLOT" =~ ^[0-9]{1,3}$ ]] || refuse "--slot '$SLOT' is not a controller slot number"
@@ -303,16 +328,30 @@ find_libpath() {
   LIBPATH=$path
 }
 
-# tool <ssacli arguments>: the tool through the loader. Its output is the stdout of
-# this function; the command is logged.
-tool() {
-  printf '+ ssacli %s\n' "$*" >&2
+# tool_quiet <ssacli arguments>: the tool through the loader, not logged.
+tool_quiet() {
   export SSACLI_BIN_INSTALLATION_DIR="${TOOL_BIN%/*}/"
   if [[ "$LOADER" == none ]]; then
     "$TOOL_BIN" "$@"
   else
     "$LOADER" --library-path "$LIBPATH" "$TOOL_BIN" "$@"
   fi
+}
+
+# tool <ssacli arguments>: the tool through the loader. Its output is the stdout of
+# this function; the command is logged.
+tool() {
+  printf '+ ssacli %s\n' "$*" >&2
+  tool_quiet "$@"
+}
+
+# run_tool <ssacli arguments>: the tool, with what it printed kept: TOOL_OUT (stdout),
+# TOOL_ERR (stderr) and TOOL_RC (exit status). The command is logged. Never fails.
+run_tool() {
+  printf '+ ssacli %s\n' "$*" >&2
+  TOOL_RC=0
+  TOOL_OUT=$(tool_quiet "$@" 2> "$ERRF") || TOOL_RC=$?
+  TOOL_ERR=$(cat -- "$ERRF" 2> /dev/null || true)
 }
 
 #--- the filter --------------------------------------------------------------------
@@ -414,15 +453,61 @@ resolve_uid() {
 
 #--- show ----------------------------------------------------------------------------
 
+# show_result <title>: what the last run_tool printed, filtered. A command that worked: its output (and its stderr, if
+# any). One that failed: its exit status, its stdout and its stderr.
+show_result() {
+  printf '=== %s ===\n' "$1"
+  if [[ $TOOL_RC -ne 0 ]]; then
+    printf 'exit status: %s\n--- stdout ---\n' "$TOOL_RC"
+  fi
+  printf '%s\n' "$TOOL_OUT" | filter
+  if [[ $TOOL_RC -ne 0 || -n "$TOOL_ERR" ]]; then
+    printf -- '--- stderr ---\n'
+    printf '%s\n' "$TOOL_ERR" | filter
+  fi
+}
+
+# no_controllers: true when the last run_tool said what the tool says when it sees no controller.
+no_controllers() {
+  printf '%s\n%s\n' "$TOOL_OUT" "$TOOL_ERR" | grep -qi 'no controllers detected'
+}
+
+# refuse_no_controllers: its own refusal. Nothing is loaded or changed here.
+refuse_no_controllers() {
+  refuse "the tool printed \"No controllers detected\": it found no Smart Array controller to talk to. Check on this node: ls -l /dev/sg* (the tool reaches the controller through the SCSI generic devices), lsmod | grep -w sg (the sg module: this script loads nothing), and the driver the controller is bound to (lspci -k, /sys/bus/pci/drivers/hpsa or smartpqi)"
+}
+
 do_show() {
-  local out
-  out=$(tool ctrl all show config detail) || { log "ssacli ctrl all show config detail failed"; exit 1; }
-  printf '=== ctrl all show config detail ===\n'
-  printf '%s\n' "$out" | filter
-  out=$(tool ctrl all show status) || { log "ssacli ctrl all show status failed"; exit 1; }
-  printf '=== ctrl all show status ===\n'
-  printf '%s\n' "$out" | filter
+  run_tool ctrl all show config detail
+  show_result "ctrl all show config detail"
+  if no_controllers; then refuse_no_controllers; fi
+  [[ $TOOL_RC -eq 0 ]] || { log "ssacli ctrl all show config detail failed (exit $TOOL_RC)"; exit 1; }
+  run_tool ctrl all show status
+  show_result "ctrl all show status"
+  if [[ $TOOL_RC -ne 0 ]]; then
+    printf 'ctrl all show status failed (exit %s); the configuration was read, so show goes on\n' "$TOOL_RC"
+    if no_controllers; then refuse_no_controllers; fi
+  fi
   printf 'CONTROLLER-SHOW ok\n'
+}
+
+#--- help ----------------------------------------------------------------------------
+
+do_help() {
+  local topic rc=0
+  local -a topics=(create delete modify show)
+  [[ -z "$TOPIC" ]] || topics=("$TOPIC")
+  for topic in "${topics[@]}"; do
+    run_tool help "$topic"
+    show_result "help $topic"
+    [[ $TOOL_RC -eq 0 ]] || rc=1
+  done
+  if [[ $rc -eq 0 ]]; then
+    printf 'CONTROLLER-HELP ok\n'
+  else
+    printf 'CONTROLLER-HELP failed\n'
+  fi
+  exit "$rc"
 }
 
 #--- release -------------------------------------------------------------------------
@@ -440,12 +525,41 @@ plan_add() {
   PLAN_NOTE+=("$2")
 }
 
+# refuse_read <reason>: a refusal that comes from reading the controller. After the refusal line, what the tool printed
+# (the first 40 filtered lines of its stdout, and of its stderr) and the controller and drive lines the parser found, so
+# one run answers "what did the tool see". Drive lines carry the address and status only.
+refuse_read() {
+  log "refused: $*"
+  printf '=== what the tool printed (ctrl all show config detail, first 40 lines, filtered; exit status %s) ===\n' "$TOOL_RC"
+  printf '%s\n' "$RAW" | filter | head -n 40
+  if [[ -n "$TOOL_ERR" ]]; then
+    printf -- '--- stderr (first 40 lines) ---\n'
+    printf '%s\n' "$TOOL_ERR" | filter | head -n 40
+  fi
+  printf '=== what the parser found ===\n'
+  printf '%s\n' "$RAW" | parse_config | awk -F'\t' '
+    $1 == "CTRL" { n++; printf "controller: slot %s, mode %s\n", $2, $3 }
+    $1 == "PD" { printf "  slot %s array %s drive %s status %s\n", $2, $3, $4, $5 }
+    END { if (!n) print "no controller line (nothing in the output reads as \"... in Slot N\")" }'
+  exit 3
+}
+
 do_release() {
   local rec kind f2 f3 f4 f5 f6 f7 f8 f9 mode="" seen_slot=0
   local d arr_a arr_b st_a st_b
   declare -A pd_arr=() pd_stat=() pd_disk=() arr_pds=() arr_lds=() ld_stat=() ld_disk=() ld_mount=() ld_boot=() ld_uid=()
   local -a named
-  RAW=$(tool ctrl all show config detail) || { log "ssacli ctrl all show config detail failed"; exit 1; }
+  run_tool ctrl all show config detail
+  RAW=$TOOL_OUT
+  if no_controllers; then
+    show_result "ctrl all show config detail"
+    refuse_no_controllers
+  fi
+  if [[ $TOOL_RC -ne 0 ]]; then
+    show_result "ctrl all show config detail"
+    log "ssacli ctrl all show config detail failed (exit $TOOL_RC)"
+    exit 1
+  fi
   while IFS=$'\t' read -r kind f2 f3 f4 f5 f6 f7 f8 f9; do
     [[ "$f2" == "$SLOT" ]] || continue
     case "$kind" in
@@ -466,11 +580,11 @@ do_release() {
         ;;
     esac
   done < <(printf '%s\n' "$RAW" | parse_config)
-  [[ $seen_slot -eq 1 ]] || refuse "no controller in slot $SLOT"
+  [[ $seen_slot -eq 1 ]] || refuse_read "no controller in slot $SLOT"
   mapfile -t named <<< "$NAMED"
 
   for d in "${named[@]}"; do
-    [[ -n "${pd_arr[$d]:-}" ]] || refuse "drive $d is not on the controller in slot $SLOT"
+    [[ -n "${pd_arr[$d]:-}" ]] || refuse_read "drive $d is not on the controller in slot $SLOT"
   done
   for d in "${named[@]}"; do
     st=${pd_stat[$d]}
@@ -523,7 +637,7 @@ exposes() {
   case "${1,,}" in
     hba | mixed) return 0 ;;
     raid) return 1 ;;
-    *) refuse "the mode of the controller in slot $SLOT cannot be read from the tool's output (Controller Mode / HBA Mode Enabled); what happens to an unassigned drive depends on it" ;;
+    *) refuse_read "the mode of the controller in slot $SLOT cannot be read from the tool's output (Controller Mode / HBA Mode Enabled); what happens to an unassigned drive depends on it" ;;
   esac
 }
 
@@ -615,6 +729,8 @@ list_os() {
 }
 
 main() {
+  ERRF="${TMPDIR:-/tmp}/storage-controller-$$.err"
+  trap 'rm -f -- "$ERRF"' EXIT
   parse_args "$@"
   check_args
   ensure_tool
@@ -622,6 +738,7 @@ main() {
   find_libpath
   case "$MODE" in
     show) do_show ;;
+    help) do_help ;;
     release) do_release ;;
   esac
 }
