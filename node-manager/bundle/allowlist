@@ -8,6 +8,7 @@
 hps-node profile=node
 storage-pool-inspect profile=node
 storage-disks profile=node
+storage-controller profile=node
 node-dmesg profile=node
 node-journal profile=node
 node-facts profile=node

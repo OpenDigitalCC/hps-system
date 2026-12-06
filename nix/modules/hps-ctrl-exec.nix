@@ -49,6 +49,9 @@ in
       storage-pool-inspect.options.profile = "node";
       storage-disks.source = mkScript "storage-disks" (scriptsDir + "/storage-disks");
       storage-disks.options.profile = "node";
+      # HPE Smart Array controllers: a read, and the one release of two named drives (ssacli from the boot server, run under /run; docs/STORAGE-CONTROLLER.md). curl and tar come with the common profile; xz is needed to unpack the package.
+      storage-controller.source = mkScript "storage-controller" (scriptsDir + "/storage-controller");
+      storage-controller.options.profile = "node";
       node-dmesg.source = mkScript "node-dmesg" (scriptsDir + "/node-dmesg");
       node-dmesg.options.profile = "node";
       node-journal.source = mkScript "node-journal" (scriptsDir + "/node-journal");

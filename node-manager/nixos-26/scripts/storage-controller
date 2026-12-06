@@ -1,0 +1,629 @@
+#!/usr/bin/env bash
+#
+# storage-controller - read an HPE Smart Array controller with HPE's ssacli, and
+# release two named drives of it to the operating system.
+#
+# ctrl-exec allowlisted node script. Who may run it is ctrl-exec's decision (the
+# agent's script allowlist and the dispatcher's auth hook; docs/adr/0007).
+#
+# Usage:
+#   storage-controller show    --tool-url URL --tool-sha256 HEX
+#   storage-controller release --tool-url URL --tool-sha256 HEX --slot N
+#                              --drives A,B --confirm-drives A,B [--apply]
+#
+# The tool is proprietary and is not part of the node image. It is HPE's
+# ssacli .deb, held on the boot server under hps-resources/vendor/hpe/ with its
+# .sha256 (docs/STORAGE-CONTROLLER.md). This script fetches it from the boot
+# server over plain http (no redirect: the transfer cannot leave that host),
+# checks the sha256 given with --tool-sha256 (a call without one is refused),
+# and unpacks it under /run/hps/vendor/hpe/ (RAM; a stateless node keeps nothing).
+# The binary is a dynamically linked x86-64 ELF with the interpreter
+# /lib64/ld-linux-x86-64.so.2, which a NixOS node does not have: it is run through
+# the loader of the running system (the one mapped into this process) with an
+# explicit --library-path made of that loader's directory and the directories
+# that hold libstdc++.so.6 and libgcc_s.so.1, found from the running system.
+# Nothing in the path is a fixed store path.
+#
+# show      Read only. `ctrl all show config detail` and `ctrl all show status`,
+#           with serial numbers, WWIDs and unique identifiers replaced by "-".
+# release   The one change. The two drives named by --drives, which must be
+#           exactly the two named again by --confirm-drives, become available to
+#           the OS. Without --apply it prints the exact ssacli commands and
+#           changes nothing (the controller is only read). Refused (exit 3,
+#           nothing changed) when:
+#             - a drive is not on the slot, or is not OK (failed, predictive
+#               failure, rebuilding, ...);
+#             - the two drives are not both in one array, or both unassigned;
+#             - the array holds a drive that is not named, or more than one
+#               logical drive;
+#             - the logical drive is a boot volume of the controller, or the
+#               node booted from it, or it, or a named drive, has a mounted
+#               filesystem, swap, a pool label (zfs_member) or an imported pool;
+#             - the controller mode cannot be read.
+#           Starting states:
+#             drives in a RAID logical drive: that logical drive is deleted
+#               (ctrl slot=N logicaldrive X delete forced); the array goes with
+#               its last logical drive.
+#             drives unassigned: nothing to delete. When the controller exposes
+#               unassigned drives to the OS (HBA or mixed mode) there is nothing
+#               to change. When it hides them the tool offers three things: HBA
+#               mode (the whole controller), port mode mixed or hba (every drive
+#               on the port) and one RAID 0 logical drive per drive. The last is
+#               the narrowest and the only one that touches only the named drives:
+#               it is what is run. The OS then sees a logical drive per drive
+#               (the controller's own volume, not the raw drive); a raw drive
+#               needs hbamode or portmode, which change the mode for drives that
+#               are not named, and this script never does.
+#             drives failed: refused.
+#           After --apply: every SCSI host of the hpsa, smartpqi and cciss
+#           drivers is rescanned and the disks the OS now sees are listed.
+#           Nothing here changes the mode of the controller or of a port, deletes
+#           another logical drive, or touches a drive that is not named.
+#
+# Overrides for tests: HPS_RUN_ROOT (prefix of /run), HPS_PROC (/proc), HPS_SYS
+# (/sys), HPS_SSACLI_BIN (an ssacli to run as it is, no fetch), HPS_SSACLI_LOADER
+# (a loader path, or "none" to run the binary directly), HPS_SSACLI_LIBPATH
+# (extra library directories, colon separated).
+#
+# Last line:  CONTROLLER-SHOW ok   |   RELEASE dry-run|applied slot=N drives=A,B start=<state>
+# Exit: 0 done, 2 usage, 3 refused (nothing changed), 1 a command failed.
+
+set -euo pipefail
+
+: "${HPS_RUN_ROOT:=}"
+: "${HPS_PROC:=/proc}"
+: "${HPS_SYS:=/sys}"
+: "${HPS_SSACLI_BIN:=}"
+: "${HPS_SSACLI_LOADER:=}"
+: "${HPS_SSACLI_LIBPATH:=}"
+
+MODE=""
+URL=""
+SUM=""
+SLOT=""
+DRIVES=""
+CONFIRM=""
+APPLY=0
+
+TOOL_BIN=""
+LOADER=""
+LIBPATH=""
+RAW=""
+
+log() {
+  printf '[storage-controller] %s\n' "$*" >&2
+}
+
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: storage-controller show --tool-url URL --tool-sha256 HEX
+       storage-controller release --tool-url URL --tool-sha256 HEX --slot N --drives A,B --confirm-drives A,B [--apply]
+Exit: 0 done, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+refuse() {
+  log "refused: $*"
+  exit 3
+}
+
+parse_args() {
+  [[ $# -ge 1 ]] || { usage; exit 2; }
+  MODE=$1
+  shift
+  case "$MODE" in
+    show | release) ;;
+    *) usage; exit 2 ;;
+  esac
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --apply)
+        APPLY=1
+        shift
+        ;;
+      --tool-url | --tool-sha256 | --slot | --drives | --confirm-drives)
+        [[ $# -ge 2 ]] || { usage; exit 2; }
+        case "$1" in
+          --tool-url) URL=$2 ;;
+          --tool-sha256) SUM=$2 ;;
+          --slot) SLOT=$2 ;;
+          --drives) DRIVES=$2 ;;
+          --confirm-drives) CONFIRM=$2 ;;
+        esac
+        shift 2
+        ;;
+      *) log "unknown argument: $1"; usage; exit 2 ;;
+    esac
+  done
+  if [[ "$MODE" == show ]]; then
+    [[ -z "$SLOT$DRIVES$CONFIRM" && $APPLY -eq 0 ]] || { log "show takes no --slot, --drives, --confirm-drives or --apply"; usage; exit 2; }
+  else
+    [[ -n "$SLOT" && -n "$DRIVES" && -n "$CONFIRM" ]] || { usage; exit 2; }
+  fi
+  if [[ -z "$HPS_SSACLI_BIN" ]]; then
+    [[ -n "$URL" && -n "$SUM" ]] || { usage; exit 2; }
+  fi
+}
+
+# One drive address as ssacli prints it: [port:]box:bay with an optional port
+# letter, e.g. 1I:1:1 or 2:1.
+DRIVE_RE='^[0-9]+[A-Za-z]?(:[0-9]+){1,2}$'
+
+# normalise_drives <list>: the two addresses, upper-cased, sorted, one per line.
+normalise_drives() {
+  local list=$1 IFS=, d
+  local -a parts
+  read -r -a parts <<< "$list"
+  [[ ${#parts[@]} -eq 2 ]] || refuse "exactly two drives are named (got ${#parts[@]})"
+  for d in "${parts[@]}"; do
+    [[ "$d" =~ $DRIVE_RE ]] || refuse "drive '$d' is not an address like 1I:1:1"
+  done
+  [[ "${parts[0]^^}" != "${parts[1]^^}" ]] || refuse "the two drives are the same drive"
+  printf '%s\n' "${parts[0]^^}" "${parts[1]^^}" | sort
+}
+
+check_args() {
+  [[ "$SUM" =~ ^[0-9a-f]{64}$ || -z "$SUM" ]] || refuse "--tool-sha256 is not 64 lowercase hex digits"
+  if [[ -n "$URL" ]]; then
+    [[ "$URL" == http://* ]] || refuse "--tool-url must be an http:// URL on the boot server"
+    [[ "$URL" =~ ^http://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9/_.+-]+$ && "$URL" != *..* ]] || refuse "--tool-url is not http://<host>[:port]/<path> with a plain path"
+  fi
+  if [[ "$MODE" == release ]]; then
+    [[ "$SLOT" =~ ^[0-9]{1,3}$ ]] || refuse "--slot '$SLOT' is not a controller slot number"
+    local a b
+    a=$(normalise_drives "$DRIVES")
+    b=$(normalise_drives "$CONFIRM")
+    [[ "$a" == "$b" ]] || refuse "--confirm-drives does not name exactly the drives of --drives"
+    NAMED=$a
+  fi
+}
+
+#--- the tool ----------------------------------------------------------------------
+
+# Unpack the data member of a .deb (an ar archive) to <dir>. bash and dd only: the
+# node need not carry ar or dpkg-deb. The archive is not trusted beyond its sha256
+# check: member names that are absolute or climb out are refused.
+unpack_deb() {
+  local deb=$1 dir=$2 size off hdr name len data="" part
+  size=$(stat -c %s -- "$deb")
+  [[ "$(head -c 8 -- "$deb")" == '!<arch>' ]] || refuse "the package is not an ar archive"
+  off=8
+  while ((off + 60 <= size)); do
+    hdr=$(dd if="$deb" bs=1 skip="$off" count=60 2> /dev/null)
+    name=${hdr:0:16}
+    name=${name%% *}
+    name=${name%/}
+    len=${hdr:48:10}
+    len=${len// /}
+    [[ "$len" =~ ^[0-9]+$ ]] || refuse "the package has a damaged ar header"
+    off=$((off + 60))
+    if [[ "$name" == data.tar* ]]; then
+      part="$dir/.data.tar"
+      dd if="$deb" of="$part" bs=1M iflag=skip_bytes,count_bytes skip="$off" count="$len" 2> /dev/null
+      data=$part
+      break
+    fi
+    off=$((off + len + (len % 2)))
+  done
+  [[ -n "$data" ]] || refuse "the package has no data.tar member"
+  if tar -tf "$data" | grep -E -q '(^/|(^|/)\.\.(/|$))'; then
+    refuse "the package lists a member with an absolute or climbing path"
+  fi
+  run tar -xf "$data" -C "$dir" --no-same-owner
+  rm -f -- "$data"
+}
+
+# ensure_tool: leaves TOOL_BIN set. A tool already unpacked under /run for this
+# sha256 is used as it is; otherwise it is fetched, verified and unpacked.
+ensure_tool() {
+  local base final tmp deb got
+  if [[ -n "$HPS_SSACLI_BIN" ]]; then
+    TOOL_BIN=$HPS_SSACLI_BIN
+    [[ -x "$TOOL_BIN" ]] || refuse "HPS_SSACLI_BIN '$TOOL_BIN' is not executable"
+    return 0
+  fi
+  base="$HPS_RUN_ROOT/run/hps/vendor/hpe"
+  final="$base/ssacli-${SUM:0:16}"
+  TOOL_BIN="$final/opt/smartstorageadmin/ssacli/bin/ssacli"
+  if [[ -f "$final/.verified" && -x "$TOOL_BIN" && "$(cat "$final/.verified")" == "$SUM" ]]; then
+    log "the tool is already unpacked at $final"
+    return 0
+  fi
+  run mkdir -p -m 0700 -- "$base"
+  tmp="$base/.ssacli-$SUM.part"
+  deb="$base/.ssacli-$SUM.deb"
+  rm -rf -- "$tmp" "$deb" "$final"
+  run curl --fail --silent --show-error --proto =http --max-redirs 0 --output "$deb" "$URL"
+  got=$(sha256sum -- "$deb")
+  got=${got%% *}
+  if [[ "$got" != "$SUM" ]]; then
+    rm -f -- "$deb"
+    refuse "sha256 mismatch: got $got, wanted $SUM"
+  fi
+  run mkdir -m 0700 -- "$tmp"
+  unpack_deb "$deb" "$tmp"
+  rm -f -- "$deb"
+  [[ -f "$tmp/opt/smartstorageadmin/ssacli/bin/ssacli" ]] || { rm -rf -- "$tmp"; refuse "the package has no opt/smartstorageadmin/ssacli/bin/ssacli"; }
+  printf '%s\n' "$SUM" > "$tmp/.verified"
+  mv -- "$tmp" "$final"
+}
+
+# find_loader: the glibc loader of the running system, from the maps of a
+# process that is running it. Sets LOADER to a path, or to "none".
+find_loader() {
+  local l
+  if [[ -n "$HPS_SSACLI_LOADER" ]]; then
+    LOADER=$HPS_SSACLI_LOADER
+    return 0
+  fi
+  l=$(awk '$6 ~ /\/ld-linux-x86-64\.so\.2$/ { print $6; exit }' "$HPS_PROC/self/maps")
+  [[ -n "$l" && -x "$l" ]] || { log "the glibc loader of this system was not found in $HPS_PROC/self/maps"; exit 1; }
+  LOADER=$l
+}
+
+# lib_dir_of <soname>: a directory that holds <soname>, found from the running
+# system: the libraries mapped by running processes first, then the system
+# profile, then the gcc library outputs of the store. Empty when none.
+lib_dir_of() {
+  local so=$1 d f
+  if [[ -n "$HPS_SSACLI_LIBPATH" ]]; then
+    local IFS=:
+    for d in $HPS_SSACLI_LIBPATH; do
+      [[ -e "$d/$so" ]] && { printf '%s\n' "$d"; return 0; }
+    done
+  fi
+  f=$(awk -v so="$so" '$6 ~ ("/" so "$") { print $6; exit }' "$HPS_PROC"/[0-9]*/maps 2> /dev/null || true)
+  if [[ -n "$f" ]]; then
+    printf '%s\n' "${f%/*}"
+    return 0
+  fi
+  for d in /run/current-system/sw/lib /run/opengl-driver/lib "$HPS_RUN_ROOT"/nix/store/*-gcc-*-lib/lib; do
+    [[ -e "$d/$so" ]] && { printf '%s\n' "$d"; return 0; }
+  done
+  return 0
+}
+
+# find_libpath: LIBPATH = the loader's directory (libc, libm, libdl, libpthread,
+# librt) and the directories of libstdc++.so.6 and libgcc_s.so.1.
+find_libpath() {
+  local cpp gcc path
+  [[ "$LOADER" != none ]] || return 0
+  path=${LOADER%/*}
+  cpp=$(lib_dir_of libstdc++.so.6)
+  gcc=$(lib_dir_of libgcc_s.so.1)
+  [[ -n "$cpp" ]] || { log "libstdc++.so.6 was not found on this system; ssacli needs it"; exit 1; }
+  [[ -n "$gcc" ]] || { log "libgcc_s.so.1 was not found on this system; ssacli needs it"; exit 1; }
+  path="$path:$cpp"
+  [[ "$gcc" == "$cpp" ]] || path="$path:$gcc"
+  LIBPATH=$path
+}
+
+# tool <ssacli arguments>: the tool through the loader. Its output is the stdout of
+# this function; the command is logged.
+tool() {
+  printf '+ ssacli %s\n' "$*" >&2
+  export SSACLI_BIN_INSTALLATION_DIR="${TOOL_BIN%/*}/"
+  if [[ "$LOADER" == none ]]; then
+    "$TOOL_BIN" "$@"
+  else
+    "$LOADER" --library-path "$LIBPATH" "$TOOL_BIN" "$@"
+  fi
+}
+
+#--- the filter --------------------------------------------------------------------
+
+# filter: serial numbers, WWIDs and unique identifiers become "-". The key decides;
+# a long hex run anywhere else is replaced too.
+filter() {
+  sed -E \
+    -e 's/^([[:space:]]*[^:]*([Ss]erial|WWID|[Uu]nique [Ii]dentifier|[Uu]nique ID|Drive Unique|SAS Address|World Wide)[^:]*:)[[:space:]]*.*$/\1 -/' \
+    -e 's/(^|[^0-9A-Za-z])[0-9A-Fa-f]{16,}([^0-9A-Za-z]|$)/\1-\2/g' \
+    -e 's/\r$//'
+}
+
+#--- reading the controller ----------------------------------------------------------
+
+# parse <raw show config detail text> on stdin: one record per line, tab separated.
+#   CTRL slot mode
+#   PD   slot array addr status diskname
+#   LD   slot array id status diskname mounts boot uid
+#   ARR  slot array
+# array is the array letter or "unassigned". uid is only used inside this script.
+parse_config() {
+  awk '
+    function flush_obj() { }
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    function emit_pd() { if (pd != "") printf "PD\t%s\t%s\t%s\t%s\t%s\n", slot, arr, pd, pdstat, pddisk; pd = "" }
+    function emit_ld() { if (ld != "") printf "LD\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", slot, arr, ld, ldstat, lddisk, ldmount, ldboot, lduid; ld = "" }
+    function emit_ctrl() { if (slot != "") printf "CTRL\t%s\t%s\n", slot, mode }
+    /^[^ \t].* in Slot [0-9]+/ {
+      emit_pd(); emit_ld(); emit_ctrl()
+      slot = $0; sub(/.* in Slot /, "", slot); sub(/[^0-9].*$/, "", slot)
+      mode = "unknown"; arr = ""; obj = "ctrl"; next
+    }
+    /^[ \t]+Array: / { emit_pd(); emit_ld(); arr = trim($0); sub(/^Array: */, "", arr); printf "ARR\t%s\t%s\n", slot, arr; obj = "arr"; next }
+    /^[ \t]+[Uu]nassigned[ \t]*$/ { emit_pd(); emit_ld(); arr = "unassigned"; printf "ARR\t%s\tunassigned\n", slot; obj = "arr"; next }
+    /^[ \t]+Logical Drive: [0-9]+/ { emit_pd(); emit_ld(); ld = trim($0); sub(/^Logical Drive: */, "", ld); ldstat = ""; lddisk = "-"; ldmount = "-"; ldboot = "no"; lduid = "-"; obj = "ld"; next }
+    /^[ \t]+physicaldrive / { emit_pd(); emit_ld(); pd = trim($0); sub(/^physicaldrive */, "", pd); pdstat = ""; pddisk = "-"; obj = "pd"; next }
+    /^[ \t]+[A-Za-z][^:]*:/ {
+      line = trim($0); key = line; sub(/:.*/, "", key); val = line; sub(/^[^:]*:[ \t]*/, "", val)
+      if (obj == "ctrl") {
+        if (key == "Controller Mode") mode = val
+        else if (key == "HBA Mode Enabled") mode = (tolower(val) == "true" || tolower(val) == "yes") ? "HBA" : "RAID"
+      }
+      else if (obj == "pd") {
+        if (key == "Status") pdstat = val
+        else if (key == "Disk Name") pddisk = val
+      }
+      else if (obj == "ld") {
+        if (key == "Status") ldstat = val
+        else if (key == "Disk Name") lddisk = val
+        else if (key == "Mount Points") ldmount = val
+        else if (key == "Unique Identifier") lduid = val
+        else if (key == "Boot Volume" && tolower(val) !~ /^(none|no|not|-)/) ldboot = "yes"
+      }
+    }
+    END { emit_pd(); emit_ld(); emit_ctrl() }
+  '
+}
+
+# os_uses <device> : print a reason when the OS uses the device, a partition of it,
+# or a pool on it. Nothing when it does not.
+os_uses() {
+  local dev=$1 line why=""
+  [[ "$dev" == /dev/* ]] || return 0
+  # mounted, as the kernel lists it (the device or a partition of it)
+  line=$(awk -v d="$dev" '$1 == d || (index($1, d) == 1 && substr($1, length(d) + 1) ~ /^p?[0-9]+$/) { print $2; exit }' "$HPS_PROC/mounts" 2> /dev/null || true)
+  [[ -z "$line" ]] || why="has a mounted filesystem ($line)"
+  if [[ -z "$why" && -r "$HPS_PROC/swaps" ]]; then
+    line=$(awk -v d="$dev" 'NR > 1 && ($1 == d || (index($1, d) == 1 && substr($1, length(d) + 1) ~ /^p?[0-9]+$/)) { print $1; exit }' "$HPS_PROC/swaps" || true)
+    [[ -z "$line" ]] || why="is in use as swap"
+  fi
+  if [[ -z "$why" ]] && command -v lsblk > /dev/null 2>&1; then
+    line=$(lsblk -nlo FSTYPE,MOUNTPOINTS "$dev" 2> /dev/null | awk '$1 == "zfs_member" { print "z"; exit } NF > 1 { print "m"; exit }' || true)
+    case "$line" in
+      z) why="carries a pool label (zfs_member)" ;;
+      m) why="has a mounted filesystem" ;;
+    esac
+  fi
+  if [[ -z "$why" ]] && command -v zpool > /dev/null 2>&1; then
+    line=$(zpool status -P 2> /dev/null | awk -v d="$dev" 'index($0, d) { r = substr($0, index($0, d) + length(d)); if (r ~ /^(p?[0-9]+)?([^A-Za-z0-9]|$)/) { print "y"; exit } }' || true)
+    [[ -z "$line" ]] || why="is a member of an imported pool"
+  fi
+  [[ -z "$why" ]] || printf '%s %s\n' "$dev" "$why"
+}
+
+# resolve_uid <unique identifier>: the OS device of a logical drive by its identifier, from
+# /dev/disk/by-id. Empty when it cannot be found. The identifier is never printed.
+resolve_uid() {
+  local u=${1,,} p
+  [[ "$u" =~ ^[0-9a-f]{16,}$ ]] || return 0
+  for p in "/dev/disk/by-id/wwn-0x$u" "/dev/disk/by-id/scsi-3$u"; do
+    if [[ -e "$p" ]]; then
+      readlink -f -- "$p"
+      return 0
+    fi
+  done
+  return 0
+}
+
+#--- show ----------------------------------------------------------------------------
+
+do_show() {
+  local out
+  out=$(tool ctrl all show config detail) || { log "ssacli ctrl all show config detail failed"; exit 1; }
+  printf '=== ctrl all show config detail ===\n'
+  printf '%s\n' "$out" | filter
+  out=$(tool ctrl all show status) || { log "ssacli ctrl all show status failed"; exit 1; }
+  printf '=== ctrl all show status ===\n'
+  printf '%s\n' "$out" | filter
+  printf 'CONTROLLER-SHOW ok\n'
+}
+
+#--- release -------------------------------------------------------------------------
+
+# Command forms. HELP marks a form whose every word is in the tool's own help text
+# (read from the binary); NOTE is for a form assembled from forms there.
+FORM_DELETE='the form `controller slot=1 logicaldrive 2 delete` and the `forced` parameter are in the help text; `forced` on a logical drive is to confirm on the node with `ssacli help ctrl slot=1 logicaldrive 1 delete`'
+FORM_CREATE='each parameter is in the help text of create; the combination raid=0 with arrayaccelerator=disable on one drive is to confirm on the node with `ssacli help ctrl slot=1 create`'
+
+PLAN=()
+PLAN_NOTE=()
+
+plan_add() {
+  PLAN+=("$1")
+  PLAN_NOTE+=("$2")
+}
+
+do_release() {
+  local rec kind f2 f3 f4 f5 f6 f7 f8 f9 mode="" seen_slot=0
+  local d arr_a arr_b st_a st_b
+  declare -A pd_arr=() pd_stat=() pd_disk=() arr_pds=() arr_lds=() ld_stat=() ld_disk=() ld_mount=() ld_boot=() ld_uid=()
+  local -a named
+  RAW=$(tool ctrl all show config detail) || { log "ssacli ctrl all show config detail failed"; exit 1; }
+  while IFS=$'\t' read -r kind f2 f3 f4 f5 f6 f7 f8 f9; do
+    [[ "$f2" == "$SLOT" ]] || continue
+    case "$kind" in
+      CTRL) seen_slot=1; mode=$f3 ;;
+      PD)
+        pd_arr[${f4^^}]=$f3
+        pd_stat[${f4^^}]=$f5
+        pd_disk[${f4^^}]=$f6
+        arr_pds[$f3]+="${f4^^} "
+        ;;
+      LD)
+        arr_lds[$f3]+="$f4 "
+        ld_stat[$f3/$f4]=$f5
+        ld_disk[$f3/$f4]=$f6
+        ld_mount[$f3/$f4]=$f7
+        ld_boot[$f3/$f4]=$f8
+        ld_uid[$f3/$f4]=$f9
+        ;;
+    esac
+  done < <(printf '%s\n' "$RAW" | parse_config)
+  [[ $seen_slot -eq 1 ]] || refuse "no controller in slot $SLOT"
+  mapfile -t named <<< "$NAMED"
+
+  for d in "${named[@]}"; do
+    [[ -n "${pd_arr[$d]:-}" ]] || refuse "drive $d is not on the controller in slot $SLOT"
+  done
+  for d in "${named[@]}"; do
+    st=${pd_stat[$d]}
+    [[ "${st,,}" == ok ]] || refuse "drive $d has status '${st:-unknown}', not OK: a drive that is not OK is not released"
+  done
+  arr_a=${pd_arr[${named[0]}]}
+  arr_b=${pd_arr[${named[1]}]}
+  [[ "$arr_a" == "$arr_b" ]] || refuse "the two drives are not in the same state (${named[0]} is in $arr_a, ${named[1]} is in $arr_b)"
+
+  local start explain
+  if [[ "$arr_a" == unassigned ]]; then
+    start=unassigned
+    plan_unassigned "$mode" "${named[@]}"
+  else
+    start=raid-ld
+    plan_array "$arr_a" "$mode" "${named[@]}"
+  fi
+
+  # The tool's own commands touch the named drives only: every command in the plan is
+  # built from a named address and nothing else (plan_* above).
+  printf '=== release slot %s drives %s ===\n' "$SLOT" "${named[0]},${named[1]}"
+  printf 'starting state: %s\n' "$start"
+  local i
+  for i in "${!PLAN[@]}"; do
+    printf 'COMMAND %s: ssacli %s\n' "$((i + 1))" "${PLAN[$i]}"
+    [[ -z "${PLAN_NOTE[$i]}" ]] || printf '  form: %s\n' "${PLAN_NOTE[$i]}"
+  done
+  if [[ ${#PLAN[@]} -eq 0 ]]; then
+    printf 'No command is needed: %s\n' "$EXPLAIN"
+  fi
+  if [[ $APPLY -ne 1 ]]; then
+    printf 'Dry run: nothing was changed. Add --apply to run the commands above.\n'
+    list_os
+    printf 'RELEASE dry-run slot=%s drives=%s,%s start=%s\n' "$SLOT" "${named[0]}" "${named[1]}" "$start"
+    return 0
+  fi
+  for i in "${!PLAN[@]}"; do
+    # shellcheck disable=SC2086
+    tool ${PLAN[$i]} || { log "ssacli ${PLAN[$i]} failed; later commands were not run"; exit 1; }
+  done
+  rescan_hosts
+  list_os
+  printf 'RELEASE applied slot=%s drives=%s,%s start=%s\n' "$SLOT" "${named[0]}" "${named[1]}" "$start"
+}
+
+EXPLAIN=""
+
+# exposes <mode>: 0 when the controller shows an unassigned drive to the OS.
+exposes() {
+  case "${1,,}" in
+    hba | mixed) return 0 ;;
+    raid) return 1 ;;
+    *) refuse "the mode of the controller in slot $SLOT cannot be read from the tool's output (Controller Mode / HBA Mode Enabled); what happens to an unassigned drive depends on it" ;;
+  esac
+}
+
+plan_unassigned() {
+  local mode=$1 a=$2 b=$3 d dev why
+  for d in "$a" "$b"; do
+    dev=${pd_disk[$d]:--}
+    if [[ "$dev" == /dev/* ]]; then
+      why=$(os_uses "$dev")
+      [[ -z "$why" ]] || refuse "drive $d: $why"
+    fi
+  done
+  if exposes "$mode"; then
+    EXPLAIN="the controller (mode $mode) already shows its unassigned drives to the OS as plain disks"
+    return 0
+  fi
+  EXPLAIN=""
+  plan_add "ctrl slot=$SLOT create type=ld drives=$a raid=0 arrayaccelerator=disable" "$FORM_CREATE"
+  plan_add "ctrl slot=$SLOT create type=ld drives=$b raid=0 arrayaccelerator=disable" "$FORM_CREATE"
+}
+
+plan_array() {
+  local arr=$1 mode=$2 a=$3 b=$4
+  local -a members lds
+  local d ld key dev why uid
+  read -r -a members <<< "${arr_pds[$arr]}"
+  if [[ ${#members[@]} -ne 2 ]]; then
+    refuse "array $arr holds ${#members[@]} drives; releasing would change ${#members[@]} drives, not the 2 named"
+  fi
+  read -r -a lds <<< "${arr_lds[$arr]:-}"
+  [[ ${#lds[@]} -ge 1 ]] || refuse "array $arr has no logical drive to delete"
+  [[ ${#lds[@]} -eq 1 ]] || refuse "array $arr holds ${#lds[@]} logical drives; deleting them would delete logical drives beyond the one the named drives belong to"
+  ld=${lds[0]}
+  key="$arr/$ld"
+  [[ "${ld_boot[$key]}" != yes ]] || refuse "logical drive $ld is a boot volume of the controller"
+  case "${ld_mount[$key],,}" in
+    - | none | "") ;;
+    *) refuse "logical drive $ld has mount points (${ld_mount[$key]})" ;;
+  esac
+  dev=${ld_disk[$key]}
+  if [[ "$dev" != /dev/* ]]; then
+    dev=$(resolve_uid "${ld_uid[$key]}")
+  fi
+  if [[ "$dev" == /dev/* ]]; then
+    why=$(os_uses "$dev")
+    [[ -z "$why" ]] || refuse "logical drive $ld: $why (the node booted from it or uses it)"
+  fi
+  for d in "$a" "$b"; do
+    dev=${pd_disk[$d]:--}
+    if [[ "$dev" == /dev/* ]]; then
+      why=$(os_uses "$dev")
+      [[ -z "$why" ]] || refuse "drive $d: $why"
+    fi
+  done
+  plan_add "ctrl slot=$SLOT logicaldrive $ld delete forced" "$FORM_DELETE"
+  # the array goes with its last logical drive; the drives are then unassigned
+  if ! exposes "$mode"; then
+    plan_add "ctrl slot=$SLOT create type=ld drives=$a raid=0 arrayaccelerator=disable" "$FORM_CREATE"
+    plan_add "ctrl slot=$SLOT create type=ld drives=$b raid=0 arrayaccelerator=disable" "$FORM_CREATE"
+  fi
+}
+
+# rescan_hosts: ask every SCSI host of a Smart Array driver to look again.
+rescan_hosts() {
+  local h name
+  for h in "$HPS_SYS"/class/scsi_host/host*; do
+    [[ -d "$h" ]] || continue
+    name=$(cat "$h/proc_name" 2> /dev/null || true)
+    case "$name" in
+      hpsa | smartpqi | cciss)
+        printf '+ rescan %s (%s)\n' "${h##*/}" "$name" >&2
+        printf '%s\n' '- - -' > "$h/scan" || log "rescan of ${h##*/} failed"
+        ;;
+    esac
+  done
+  if command -v udevadm > /dev/null 2>&1; then
+    run udevadm settle --timeout=20 || true
+  fi
+}
+
+# list_os: what the OS sees as disks; no serial numbers (lsblk -d prints none by default).
+list_os() {
+  printf '=== disks the OS sees ===\n'
+  if command -v lsblk > /dev/null 2>&1; then
+    lsblk -d -o NAME,SIZE,TYPE,MODEL || true
+  else
+    printf '(lsblk is not on this node)\n'
+  fi
+}
+
+main() {
+  parse_args "$@"
+  check_args
+  ensure_tool
+  find_loader
+  find_libpath
+  case "$MODE" in
+    show) do_show ;;
+    release) do_release ;;
+  esac
+}
+
+main "$@"

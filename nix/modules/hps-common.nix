@@ -96,6 +96,8 @@
     environment.systemPackages = with pkgs; [
       bash curl jq iproute2 gawk gnutar findutils util-linux
       pciutils usbutils smartmontools numactl
+      # storage-controller: ssacli is an unpacked .deb (data.tar.xz) that needs libstdc++.so.6 and libgcc_s.so.1, found under /run/current-system/sw/lib
+      xz stdenv.cc.cc.lib
       config.boot.zfs.package
     ];
 
