@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+#
+# layer-network - the network of the bootstrap layer from bootstrap.conf, before systemd-networkd starts.
+#
+# Run by hps-network.service. The boot NIC (the one with BOOT_NIC_MAC) becomes a port of the bridge BOOT_BRIDGE
+# (default br-prov), which keeps the NIC's MAC and carries the layer's own address HOST_ADDRESS (an IPv4 address
+# with its prefix) and, when HOST_GATEWAY is set, the default route. This is what hps-net does on a thin host with
+# the host key boot_bridge. The boot server's own address (IPS_ADDRESS) is put on the same bridge by
+# hps-ips.service when this host holds the boot server, and the tap of each guest that uses br-prov joins it.
+# The files go to /run/systemd/network (sorted before the image's 20-hps-boot.network, which asks DHCP of any
+# ethernet NIC and stays in force on a RAM boot for a deployment, when there is no bootstrap.conf). The name of the
+# host (HOST_NAME) is set too.
+# With no bootstrap.conf, or with no HOST_ADDRESS and BOOT_NIC_MAC: nothing is written, exit 0 (DHCP).
+# A value that is not valid: refused, exit 3, nothing written. Exit: 0 done or nothing to do, 3 refused.
+# Test hooks: HPS_PERSIST, HPS_NETWORK_DIR, HPS_HOSTNAME_FILE (default /etc/hostname; set empty to skip the
+# hostname).
+
+set -euo pipefail
+umask 022
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+NETDIR=${HPS_NETWORK_DIR:-/run/systemd/network}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  if [[ -r $lib ]]; then source "$lib"; break; fi
+done
+declare -F conf_load > /dev/null || { echo "layer-network: hps-conf.sh not found" >&2; exit 1; }
+
+log() { printf '[layer-network] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+
+if [[ ! -f $PERSIST/bootstrap.conf ]]; then
+  log "no bootstrap.conf: the boot NIC asks DHCP (a RAM boot for a deployment)"
+  exit 0
+fi
+conf_load "$PERSIST/bootstrap.conf" || refuse "$CONF_ERR"
+addr=$(conf_get HOST_ADDRESS)
+mac=$(conf_get BOOT_NIC_MAC)
+gw=$(conf_get HOST_GATEWAY)
+br=$(conf_get BOOT_BRIDGE br-prov)
+name=$(conf_get HOST_NAME)
+if [[ -z $addr && -z $mac ]]; then
+  log "bootstrap.conf has no HOST_ADDRESS and BOOT_NIC_MAC: the boot NIC asks DHCP"
+  exit 0
+fi
+[[ -n $addr && -n $mac ]] || refuse "HOST_ADDRESS and BOOT_NIC_MAC are set together or not at all"
+conf_check_value cidr "$addr" || refuse "HOST_ADDRESS is a.b.c.d/prefix (prefix 8 to 30): $addr"
+conf_check_value mac "$mac" || refuse "BOOT_NIC_MAC is aa:bb:cc:dd:ee:ff in lower case: $mac"
+conf_check_value bridge "$br" || refuse "BOOT_BRIDGE is br-NAME: $br"
+[[ -z $gw ]] || conf_check_value ipv4 "$gw" || refuse "HOST_GATEWAY is an IPv4 address: $gw"
+[[ -z $name ]] || conf_check_value name "$name" || refuse "HOST_NAME is one host label: $name"
+
+mkdir -p -- "$NETDIR"
+cat > "$NETDIR/05-hps-$br.netdev" << EOF
+# written by layer-network from bootstrap.conf
+[NetDev]
+Name=$br
+Kind=bridge
+MACAddress=$mac
+
+[Bridge]
+STP=no
+EOF
+cat > "$NETDIR/05-hps-nic.network" << EOF
+# written by layer-network: the boot NIC is a port of $br
+[Match]
+MACAddress=$mac
+Type=ether
+
+[Network]
+Bridge=$br
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+EOF
+{
+  printf '# written by layer-network: the bridge carries the layer'"'"'s own address\n[Match]\nName=%s\n\n[Network]\nAddress=%s\n' "$br" "$addr"
+  [[ -z $gw ]] || printf 'Gateway=%s\n' "$gw"
+  printf 'LinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\n'
+} > "$NETDIR/06-hps-$br.network"
+log "$br on the NIC $mac with $addr${gw:+, default route via $gw}"
+hn=${HPS_HOSTNAME_FILE-/etc/hostname}
+if [[ -n $name && -n $hn ]]; then
+  printf '%s\n' "$name" > "$hn"
+  hostname "$name" 2> /dev/null || true
+  log "host name $name"
+fi

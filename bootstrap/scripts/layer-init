@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+#
+# layer-init - what the node bundle's role steps for the base (BASE) do, done by the bootstrap layer for itself.
+#
+# Run once per boot by hps-layer-init.service, before libvirtd and before any guest is defined (docs/BOOTSTRAP.md,
+# "What the layer does for itself"). It is node-manager/bundle/role (role_compute, role_reserve) for a host whose
+# root is an image: the steps that need a running IPS (pairing, the log forward, the iSCSI initiator, the monitor's
+# nagios checks) are not here.
+#   1. /run/hps, the directory the node scripts keep their records in (HPS_RUN_DIR).
+#   2. The kernel modules the base loads (vhost_net, 8021q, bridge, the KVM module of the CPU's vendor), with
+#      nested virtualisation on unless KVM_NESTED=no in bootstrap.conf: the guests of the base run guests of their
+#      own (the compact one-machine cluster). The option is written to a modprobe file for this boot first.
+#   3. The OVMF firmware files at the paths vm-define uses by default (/run/libvirt/nix-ovmf), linked to the Debian
+#      files named in /etc/default/hps-bootstrap.
+#   4. The guests' log directory.
+#   5. host-reserve-apply, the node script itself, with the roles of the image (/etc/hps/roles). It sets the
+#      machine.slice limits (the host keeps 2 CPUs and 8192 MiB by default) and writes /run/hps/host-reserve,
+#      which vm-start refuses to start a guest without. The cluster keys host_reserve_cpus and
+#      host_reserve_mem_mib are read from the boot server when it answers (it is on this host and not up yet at
+#      cold start: the defaults apply, and the unit hps-reserve-refresh.service runs the script again once it is).
+# A step that fails is said and remembered; the others still run; the exit is 1 when any failed.
+# Exit: 0 all done, 1 a step failed.
+# Test hooks: HPS_RUN_DIR, HPS_OVMF_DIR, HPS_MODPROBE_DIR, HPS_CPUINFO, HPS_DEFAULTS, HPS_PERSIST, HPS_SBIN,
+# HPS_LIBVIRT_LOG_DIR.
+
+set -uo pipefail
+
+RUN_DIR=${HPS_RUN_DIR:-/run/hps}
+OVMF_DIR=${HPS_OVMF_DIR:-/run/libvirt/nix-ovmf}
+MODPROBE_DIR=${HPS_MODPROBE_DIR:-/run/modprobe.d}
+CPUINFO=${HPS_CPUINFO:-/proc/cpuinfo}
+DEFAULTS=${HPS_DEFAULTS:-/etc/default/hps-bootstrap}
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SBIN=${HPS_SBIN:-/usr/local/sbin}
+LOGDIR=${HPS_LIBVIRT_LOG_DIR:-/var/log/libvirt/qemu}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  if [[ -r $lib ]]; then source "$lib"; break; fi
+done
+declare -F conf_load > /dev/null || { echo "layer-init: hps-conf.sh not found" >&2; exit 1; }
+
+FAILED=()
+log() { printf '[layer-init] %s\n' "$*" >&2; }
+step() { # what function
+  local what=$1
+  shift
+  if "$@"; then log "done: $what"; else log "FAILED: $what"; FAILED+=("$what"); fi
+}
+
+NESTED=yes
+if [[ -f $PERSIST/bootstrap.conf ]] && conf_load "$PERSIST/bootstrap.conf"; then
+  NESTED=$(conf_get KVM_NESTED yes)
+  conf_check_value yesno "$NESTED" || { log "KVM_NESTED '$NESTED' is yes or no: yes used"; NESTED=yes; }
+fi
+
+s_rundir() { mkdir -p -- "$RUN_DIR" && chmod 0755 -- "$RUN_DIR"; }
+
+s_modules() {
+  local vendor mod="" opt="" rc=0 m
+  vendor=$(sed -n 's/^vendor_id[[:space:]]*:[[:space:]]*//p' "$CPUINFO" 2> /dev/null | head -n 1)
+  case $vendor in
+    GenuineIntel) mod=kvm_intel ;;
+    AuthenticAMD | HygonGenuine) mod=kvm_amd ;;
+    *) log "the CPU is neither Intel nor AMD: no KVM module loaded" ;;
+  esac
+  mkdir -p -- "$MODPROBE_DIR"
+  if [[ -n $mod ]]; then
+    [[ $NESTED == yes ]] && opt=1 || opt=0
+    printf '# written by layer-init for this boot (KVM_NESTED of bootstrap.conf)\noptions %s nested=%s\n' "$mod" "$opt" > "$MODPROBE_DIR/hps-kvm.conf"
+  fi
+  for m in vhost_net 8021q bridge $mod; do
+    modprobe "$m" > /dev/null 2>&1 || log "module $m not loaded (built in, or not in this kernel)"
+  done
+  [[ -z $mod ]] || modprobe "$mod" > /dev/null 2>&1 || rc=1
+  return $rc
+}
+
+s_ovmf() {
+  local code="" vars="" line
+  [[ -r $DEFAULTS ]] || { log "$DEFAULTS is not there"; return 1; }
+  while IFS= read -r line; do
+    case $line in
+      HPS_OVMF_CODE=/*) code=${line#HPS_OVMF_CODE=} ;;
+      HPS_OVMF_VARS=/*) vars=${line#HPS_OVMF_VARS=} ;;
+    esac
+  done < "$DEFAULTS"
+  [[ -n $code && -n $vars ]] || { log "$DEFAULTS names no HPS_OVMF_CODE and HPS_OVMF_VARS"; return 1; }
+  [[ -e $code ]] || { log "$code is not there (the ovmf package)"; return 1; }
+  [[ -e $vars ]] || { log "$vars is not there (the ovmf package)"; return 1; }
+  mkdir -p -- "$OVMF_DIR"
+  ln -sf -- "$code" "$OVMF_DIR/edk2-x86_64-code.fd"
+  ln -sf -- "$vars" "$OVMF_DIR/edk2-i386-vars.fd"
+}
+
+s_logdir() { mkdir -p -- "$LOGDIR" && chmod 0755 -- "$LOGDIR"; }
+
+s_reserve() {
+  [[ -x $SBIN/host-reserve-apply ]] || { log "$SBIN/host-reserve-apply is not there"; return 1; }
+  HPS_RUN_DIR=$RUN_DIR bash "$SBIN/host-reserve-apply" > /dev/null
+}
+
+step "the run directory $RUN_DIR" s_rundir
+step "kernel modules (nested virtualisation: $NESTED)" s_modules
+step "the OVMF firmware links in $OVMF_DIR" s_ovmf
+step "the guests' log directory" s_logdir
+step "host reserve (host-reserve-apply)" s_reserve
+if ((${#FAILED[@]})); then
+  log "failed steps: ${FAILED[*]}"
+  exit 1
+fi
