@@ -61,6 +61,20 @@ EOT
   export PATH="$TEST_DIR/bin:$PATH"
   export HPS_SSACLI_BIN="$TEST_DIR/ssacli" HPS_SSACLI_LOADER=none HPS_PROC="$TEST_DIR/proc" HPS_SYS="$TEST_DIR/sys"
   export HPS_RUN_ROOT="$TEST_DIR/root"
+  # the sg module is there, with a node, unless a test says otherwise; modprobe is a fake that records its calls
+  export HPS_DEV="$TEST_DIR/dev"
+  mkdir -p "$TEST_DIR/dev" "$TEST_DIR/sys/module/sg"
+  : > "$TEST_DIR/dev/sg0"
+  : > "$TEST_DIR/modprobes"
+  export HPS_SG_WAIT=0
+  cat > "$TEST_DIR/bin/modprobe" <<'EOT'
+#!/bin/bash
+echo "$*" >> "$TEST_DIR/modprobes"
+if [[ -n "${FAKE_MODPROBE_FAIL:-}" ]]; then echo "modprobe: FATAL: Module sg not found in directory /lib/modules/6.12.1" >&2; exit 1; fi
+mkdir -p "$HPS_SYS/module/sg"
+: > "$HPS_DEV/sg0"
+EOT
+  chmod +x "$TEST_DIR/bin/modprobe"
 }
 
 teardown() {
@@ -610,13 +624,13 @@ SHOW=(show --tool-url http://ips/vendor/hpe/x.deb --tool-sha256 aaaaaaaaaaaaaaaa
   [[ "$output" != *"CONTROLLER-SHOW ok"* ]]
 }
 
-@test "show: No controllers detected is its own refusal (exit 3) naming what to check, and nothing is loaded" {
+@test "show: No controllers detected is its own refusal (exit 3) naming what to check, and the script loads nothing but sg" {
   raid1
   FAKE_NOCTRL=1 run bash "$S" "${SHOW[@]}"
   [ "$status" -eq 3 ]
   [[ "$output" == *"refused: the tool printed \"No controllers detected\""* ]]
   [[ "$output" == *"/dev/sg*"* ]]
-  [[ "$output" == *"the sg module"* ]]
+  [[ "$output" == *"the sg module: this script loads it itself when it is absent, and loads nothing else"* ]]
   [[ "$output" == *"hpsa or smartpqi"* ]]
   [ "$(cat "$TEST_DIR/cmds")" = "ctrl all show config detail" ]
   FAKE_NOCTRL=0 run bash "$S" "${SHOW[@]}"
@@ -729,4 +743,78 @@ HELP=(help --tool-url http://ips/vendor/hpe/x.deb --tool-sha256 aaaaaaaaaaaaaaaa
   run bash "$S" show --tool-url http://10.1.1.1/vendor/hpe/x.deb --tool-sha256 "$(printf 'a%.0s' {1..64})"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "${lines[-1]}" = "CONTROLLER-SHOW ok" ]
+}
+
+# --- the sg module: the tool reaches the controller through /dev/sg*
+
+sgabsent() { rm -rf "$TEST_DIR/sys/module/sg" "$TEST_DIR/dev/sg0"; }
+
+@test "sg: present with a node: modprobe is not called and nothing is said about it" {
+  raid1
+  run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 0 ]
+  [ ! -s "$TEST_DIR/modprobes" ]
+  [[ "$output" != *"loaded kernel module"* ]]
+}
+
+@test "sg: absent: modprobe sg (only that) is run, said so, and show goes on" {
+  raid1
+  sgabsent
+  run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/modprobes")" = "sg" ]
+  [[ "$output" == *"loaded kernel module sg (SCSI generic), needed by the tool"* ]]
+  [[ "$output" == *"CONTROLLER-SHOW ok"* ]]
+}
+
+@test "sg: absent, release (a dry run) loads it too, and a second run finds it present" {
+  unassigned2 HBA
+  sgabsent
+  rel
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"loaded kernel module sg (SCSI generic)"* ]]
+  rel
+  [ "$(wc -l < "$TEST_DIR/modprobes")" -eq 1 ]
+}
+
+@test "sg: the module is there but no /dev/sg* node: modprobe runs, without claiming a load" {
+  raid1
+  rm -f "$TEST_DIR/dev/sg0"
+  run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/modprobes")" = "sg" ]
+  [[ "$output" != *"loaded kernel module"* ]]
+}
+
+@test "sg: the load fails: refused (exit 3) with modprobe's message and the kernel release, before the tool runs" {
+  raid1
+  sgabsent
+  FAKE_MODPROBE_FAIL=1 run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"refused: the kernel module sg (SCSI generic) is needed by the tool"* ]]
+  [[ "$output" == *"Module sg not found"* ]]
+  [[ "$output" == *"kernel $(uname -r)"* ]]
+  [ ! -s "$TEST_DIR/cmds" ]
+}
+
+@test "sg: help does not load anything" {
+  sgabsent
+  run bash "$S" help --tool-url http://ips/vendor/hpe/x.deb --tool-sha256 "$(printf 'a%.0s' {1..64})" --topic show
+  [ ! -s "$TEST_DIR/modprobes" ]
+}
+
+@test "sg: the tool's own Missing sg module text is its own refusal naming the cause, in show and in release" {
+  cat > "$TEST_DIR/ssacli" <<'EOT2'
+#!/bin/bash
+echo "$*" >> "$TEST_DIR/cmds"
+printf '\nSmart Array P440ar (Error: Missing sg module)\n   Driver Name: hpsa\n'
+EOT2
+  run bash "$S" "${SHOW[@]}"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"refused: the tool printed \"Missing sg module\""* ]]
+  [[ "$output" == *"kernel $(uname -r)"* ]]
+  [[ "$output" != *"CONTROLLER-SHOW ok"* ]]
+  rel
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"Missing sg module"* ]]
 }

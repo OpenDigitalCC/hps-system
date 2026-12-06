@@ -73,7 +73,7 @@
 #           another logical drive, or touches a drive that is not named.
 #
 # Overrides for tests: HPS_RUN_ROOT (prefix of /run), HPS_PROC (/proc), HPS_SYS
-# (/sys), HPS_SSACLI_BIN (an ssacli to run as it is, no fetch), HPS_SSACLI_LOADER
+# (/sys), HPS_DEV (/dev), HPS_SG_WAIT (seconds to wait for the /dev/sg nodes after the module load), HPS_SSACLI_BIN (an ssacli to run as it is, no fetch), HPS_SSACLI_LOADER
 # (a loader path, or "none" to run the binary directly), HPS_SSACLI_LIBPATH
 # (extra library directories, colon separated).
 #
@@ -85,6 +85,8 @@ set -euo pipefail
 : "${HPS_RUN_ROOT:=}"
 : "${HPS_PROC:=/proc}"
 : "${HPS_SYS:=/sys}"
+: "${HPS_DEV:=/dev}"
+: "${HPS_SG_WAIT:=5}"
 : "${HPS_SSACLI_BIN:=}"
 : "${HPS_SSACLI_LOADER:=}"
 : "${HPS_SSACLI_LIBPATH:=}"
@@ -355,6 +357,43 @@ run_tool() {
   TOOL_ERR=$(cat -- "$ERRF" 2> /dev/null || true)
 }
 
+#--- the sg module -----------------------------------------------------------------------
+
+# ensure_sg_module: the tool reaches the controller through the SCSI generic devices
+# (/dev/sg*), which the kernel module sg provides. When no /dev/sg* node exists or the
+# module is not there, `modprobe sg` is run and said so. The module name is fixed here;
+# nothing else is ever loaded. A load that fails is a refusal (exit 3) before the tool runs,
+# with modprobe's own message and the kernel release.
+ensure_sg_module() {
+  local had_module=0 err rc=0 i
+  [[ -d "$HPS_SYS/module/sg" ]] && had_module=1
+  if [[ $had_module -eq 1 ]] && compgen -G "$HPS_DEV/sg*" > /dev/null; then
+    return 0
+  fi
+  err=$(modprobe sg 2>&1) || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    refuse "the kernel module sg (SCSI generic) is needed by the tool and \`modprobe sg\` failed (exit $rc): ${err:-no message}; kernel $(uname -r)"
+  fi
+  # udev makes the nodes a moment after the module is in
+  for ((i = 0; i < HPS_SG_WAIT * 5; i++)); do
+    compgen -G "$HPS_DEV/sg*" > /dev/null && break
+    sleep 0.2
+  done
+  if [[ $had_module -eq 0 ]]; then
+    printf 'loaded kernel module sg (SCSI generic), needed by the tool\n'
+  fi
+}
+
+# missing_sg_module: true when the last run_tool said what the tool says without the module.
+missing_sg_module() {
+  printf '%s\n%s\n' "$TOOL_OUT" "$TOOL_ERR" | grep -qi 'missing sg module'
+}
+
+# refuse_missing_sg: its own refusal, naming the cause.
+refuse_missing_sg() {
+  refuse "the tool printed \"Missing sg module\": the kernel module sg (SCSI generic) is not available to this node (kernel $(uname -r)) although this script tried to load it. Check that this kernel's module set has sg (modinfo sg; find /run/booted-system/kernel-modules /lib/modules -name 'sg.ko*')"
+}
+
 #--- the filter --------------------------------------------------------------------
 
 # filter: serial numbers, WWIDs and unique identifiers become "-". The key decides;
@@ -475,12 +514,13 @@ no_controllers() {
 
 # refuse_no_controllers: its own refusal. Nothing is loaded or changed here.
 refuse_no_controllers() {
-  refuse "the tool printed \"No controllers detected\": it found no Smart Array controller to talk to. Check on this node: ls -l /dev/sg* (the tool reaches the controller through the SCSI generic devices), lsmod | grep -w sg (the sg module: this script loads nothing), and the driver the controller is bound to (lspci -k, /sys/bus/pci/drivers/hpsa or smartpqi)"
+  refuse "the tool printed \"No controllers detected\": it found no Smart Array controller to talk to. Check on this node: ls -l /dev/sg* (the tool reaches the controller through the SCSI generic devices), lsmod | grep -w sg (the sg module: this script loads it itself when it is absent, and loads nothing else), and the driver the controller is bound to (lspci -k, /sys/bus/pci/drivers/hpsa or smartpqi)"
 }
 
 do_show() {
   run_tool ctrl all show config detail
   show_result "ctrl all show config detail"
+  if missing_sg_module; then refuse_missing_sg; fi
   if no_controllers; then refuse_no_controllers; fi
   [[ $TOOL_RC -eq 0 ]] || { log "ssacli ctrl all show config detail failed (exit $TOOL_RC)"; exit 1; }
   run_tool ctrl all show status
@@ -552,6 +592,10 @@ do_release() {
   local -a named
   run_tool ctrl all show config detail
   RAW=$TOOL_OUT
+  if missing_sg_module; then
+    show_result "ctrl all show config detail"
+    refuse_missing_sg
+  fi
   if no_controllers; then
     show_result "ctrl all show config detail"
     refuse_no_controllers
@@ -737,6 +781,7 @@ main() {
   ensure_tool
   find_loader
   find_libpath
+  case "$MODE" in show|release) ensure_sg_module ;; esac
   case "$MODE" in
     show) do_show ;;
     help) do_help ;;

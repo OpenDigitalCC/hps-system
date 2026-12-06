@@ -106,7 +106,7 @@ opened when present), `/usr/share/hwdata/pci.ids`.
 
 What cannot be known until it runs on a node: whether the node's `libstdc++` is
 new enough in practice (its versions are older than any current one, so it should
-be); whether `/dev/sg*`, `/dev/bsg` and the `sg` driver are there for the DL360's
+be); whether `/dev/bsg` and the `sg` driver (which the script loads itself when it is absent) are there for the DL360's
 `hpsa` or `smartpqi` driver (the package's text file asks for the `sg` driver on
 RHEL 7.1); whether the tool needs `SSACLI_BIN_INSTALLATION_DIR` at all; and the real
 text of `ctrl all show config detail` on that controller, which the parser reads (below).
@@ -133,8 +133,15 @@ stderr, if it wrote any); one that failed shows its exit status, its stdout and 
 The tool's own "No controllers detected" (in the output of either command) is its own refusal (exit 3). It
 means the tool found no controller to talk to, and it names what to check on the node: `ls -l /dev/sg*` (the
 tool reaches the controller through the SCSI generic devices), `lsmod | grep -w sg` (the `sg` module) and the
-driver the controller is bound to (`lspci -k`, `/sys/bus/pci/drivers/hpsa` or `smartpqi`). The script loads
-nothing itself.
+driver the controller is bound to (`lspci -k`, `/sys/bus/pci/drivers/hpsa` or `smartpqi`).
+
+The tool needs the `sg` kernel module (SCSI generic) and prints `Smart Array ... (Error: Missing sg module)` without it
+(seen on the DL360 with a P440ar). `show` and `release` therefore check before the tool runs: when `/sys/module/sg` is
+absent or there is no `/dev/sg*` node, the script runs `modprobe sg` and says so in its output (`loaded kernel module sg
+(SCSI generic), needed by the tool`), waits a moment for the nodes, and goes on. If the load fails it refuses (exit 3) with
+modprobe's message and the kernel release, before the tool runs. The module name is fixed in the script: it loads `sg` and
+nothing else (`help` loads nothing). Should the tool still print `Missing sg module` (the node's kernel lacks the module
+file, say), that is its own refusal (exit 3) naming the cause and the kernel release; check `modinfo sg` on the node.
 
 ## `help`
 
@@ -233,3 +240,12 @@ show, the filter, release dry run and apply for each starting state, every refus
 ways, fetch/verify/unpack, the loader), `scripts/tests/test_p3_531_storage_controller_wiring.bats`
 (allowlists, nix module, operator API filter), `t/533-vendor.t` (the vendor directory),
 `t/534-storage-controller-ops.t` and `t/535-storage-controller-cli.t` (the IPS side).
+
+### The `sg` module in the images
+
+The Debian bootstrap image takes `linux-image-amd64` and `kmod`; the 6.12 `linux-image` package holds
+`kernel/drivers/scsi/sg.ko.xz` (checked with `dpkg -S` on a Debian 13 host with the same package), so `modprobe sg` finds it.
+The Nix node image takes the NixOS kernel as it is (`nix/modules` sets no kernel package); `sg` is a module or built in
+there by nixpkgs' kernel configuration, which cannot be read on a host without Nix: the first run on a node answers it
+(`modinfo sg`, and the refusal above prints the kernel release). If the node's kernel lacks it, the change is one option in
+`nix/modules/hps-common.nix`: `boot.kernelPatches = [ { name = "sg"; patch = null; structuredExtraConfig = with lib.kernel; { CHR_DEV_SG = module; }; } ];`.
