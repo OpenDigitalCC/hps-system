@@ -20,6 +20,9 @@
 #   HPS_GATE_ONLY          "shellcheck" runs the shellcheck step alone (tests of the base choice)
 #   HPS_GATE_ROOT          the tree to test (default: the tree this script is in)
 set -u
+# The caller's identity is not the tests': a gate started through ctrl-exec (the tenant machine) has ENVEXEC_CALLER_NAME and
+# the like in its environment, which the tools read as the acting user and the tests expect to set themselves.
+for v in $(compgen -e | grep '^ENVEXEC_'); do unset "$v"; done
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 S=${HPS_GATE_ROOT:-$(cd "$HERE/.." && pwd)}
 ONLY=${HPS_GATE_ONLY:-}
@@ -35,6 +38,8 @@ HAVE_GIT=0
 [ -e "$S/.git" ] && git -C "$S" rev-parse --git-dir >/dev/null 2>&1 && HAVE_GIT=1
 BASEDIR=$S/.gate-base
 
+T0=$(date +%s)
+sect() { echo "($1: $(($(date +%s) - T0)) s since the start)"; }
 echo "== bats ($HPS_BATS_JOBS jobs)"
 if [ "$ONLY" = shellcheck ]; then
   echo "(skipped)"
@@ -46,6 +51,7 @@ else
   echo "bats not installed (package: bats)"; status=1
 fi
 
+sect bats
 echo "== prove ($PROVE_JOBS jobs)"
 if [ "$ONLY" = shellcheck ]; then
   echo "(skipped)"
@@ -56,6 +62,7 @@ else
   echo "(no t/ yet)"
 fi
 
+sect prove
 echo "== perl -c"
 found=0
 [ "$ONLY" = shellcheck ] && echo "(skipped)"
