@@ -98,6 +98,13 @@
 #
 # Overrides for tests: HPS_CMDLINE (file), HPS_NETWORK_DIR, HPS_NM_CONF_DIR, HPS_ARPING (the ARP probe
 # command, default arping; one that is not installed makes the probe one HTTP request to the IPS).
+#
+# The bootstrap layer (docs/BOOTSTRAP.md) builds its bridges at a cold start, when the IPS that holds the layout is a
+# container on this very host and is not up yet: when the IPS does not answer (curl fails for any reason other than an
+# HTTP error status) and HPS_NETWORK_LAYOUT_FILE (default /hps-persist/network_layout, the cluster key network_layout as
+# bootstrap-deploy stored it) holds a JSON object, the layout comes from that file and the host's attached networks are
+# all its networks (the base carries every network of its machines; a vxlan network is listed and skipped as ever). An IPS that answers is always
+# preferred, and an HTTP error status (a key that is not set) is never answered from the file.
 
 set -euo pipefail
 
@@ -105,6 +112,7 @@ set -euo pipefail
 : "${HPS_NETWORK_DIR:=/run/systemd/network}"
 : "${HPS_NM_CONF_DIR:=/run/NetworkManager/conf.d}"
 : "${HPS_ARPING:=arping}"
+: "${HPS_NETWORK_LAYOUT_FILE:=/hps-persist/network_layout}"
 
 IPS=""
 BOOT_MAC=""
@@ -209,7 +217,21 @@ fetch_key() {
     return 4
   fi
   log "curl exited $rc reading $cmd $name from $IPS"
+  persist_fallback "$name" && return 0
   return 1
+}
+
+# persist_fallback <name>: the layout kept on hps-persist stands in for the IPS that does not answer (see the header).
+persist_fallback() {
+  local name="$1"
+  [[ -f "$HPS_NETWORK_LAYOUT_FILE" ]] || return 1
+  jq -e 'type == "object"' "$HPS_NETWORK_LAYOUT_FILE" > /dev/null 2>&1 || { log "$HPS_NETWORK_LAYOUT_FILE is not a JSON object: not used"; return 1; }
+  case "$name" in
+    network_layout) cat "$HPS_NETWORK_LAYOUT_FILE" ;;
+    nets) jq -r 'keys[]' "$HPS_NETWORK_LAYOUT_FILE" ;;
+    *) return 1 ;;
+  esac
+  log "the IPS did not answer: $name from $HPS_NETWORK_LAYOUT_FILE (the layout kept at deployment)"
 }
 
 # parse_names <text>: one network name per line from a JSON array or a

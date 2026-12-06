@@ -532,3 +532,51 @@ never() {
   fi
   return 0
 }
+
+# ---- the bootstrap layer: the layout kept on hps-persist stands in for an IPS that is not up yet
+
+@test "the IPS not answering and a layout kept on hps-persist: every network is built from the file (a vxlan one is skipped as ever)" {
+  cp "$T/layout" "$T/kept"
+  jq 'del(.bad) + {"vx": {"kind": "vxlan", "bridge": "br-vx", "purpose": "workload"}}' "$T/layout" > "$T/kept"
+  new_link br-prov aa:bb:cc:00:00:01 up
+  printf bridge > "$T/links/br-prov/kind"
+  rm "$T/layout"
+  FAKE_CURL_RC=7 HPS_NETWORK_LAYOUT_FILE="$T/kept" run "$SCRIPT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"the IPS did not answer: network_layout from $T/kept"* ]]
+  [ -d "$T/links/br-flat" ]
+  [ -d "$T/links/br-odoo" ]
+  [ ! -d "$T/links/br-vx" ]
+}
+
+@test "an IPS that answers is preferred to the kept layout" {
+  attach '["flat"]'
+  echo '{"other": {"bridge": "br-other", "vlan": null, "purpose": "workload", "cidr": "10.50.0.0/24"}}' > "$T/kept"
+  HPS_NETWORK_LAYOUT_FILE="$T/kept" run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ -d "$T/links/br-flat" ]
+  [ ! -d "$T/links/br-other" ]
+}
+
+@test "the IPS not answering and no kept layout: nothing is changed and the exit is 1" {
+  FAKE_CURL_RC=7 HPS_NETWORK_LAYOUT_FILE="$T/nokept" run "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [ -z "$(ip_changes)" ]
+}
+
+@test "a kept layout that is not a JSON object is not used" {
+  echo '[1,2]' > "$T/kept"
+  FAKE_CURL_RC=7 HPS_NETWORK_LAYOUT_FILE="$T/kept" run "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"is not a JSON object: not used"* ]]
+  [ -z "$(ip_changes)" ]
+}
+
+@test "an HTTP error status (the key is not set) is never answered from the kept layout" {
+  cp "$T/layout" "$T/kept"
+  rm -f "$T/nets"
+  HPS_NETWORK_LAYOUT_FILE="$T/kept" run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no networks attached to this host"* ]]
+  [ -z "$(ip_changes)" ]
+}
