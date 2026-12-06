@@ -311,5 +311,5 @@ mounted() {
   : > "$W/up"
   run timeout 30 bash "$SK" open --once
   [ "$status" -eq 1 ]
-  [[ "$output" == *"waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery)"* ]]
+  [[ "$output" == *"waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery; "*"recovery key"*")"* ]]
 }
