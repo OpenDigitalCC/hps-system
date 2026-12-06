@@ -263,7 +263,25 @@ sub plan ($self) {
     my $set = $self->load_set;
     my @roots = list_file("$tree/bootstrap-image/packages");
     fail_with(4, "$tree/bootstrap-image/packages names no package") unless @roots;
-    my %pkgs = %{ $set->{pkgs} };
+    # extras a sync recorded (cluster key bootstrap_extra_packages) are roots too
+    for my $dir (@{ $self->{debs} }) {
+        next unless -f "$dir/SYNC.json";
+        my $rec = eval { JSON::PP->new->decode(slurp("$dir/SYNC.json")) };
+        next unless ref $rec eq 'HASH' && ref $rec->{extra_roots} eq 'ARRAY';
+        for my $x (@{ $rec->{extra_roots} }) { push @roots, $x unless grep { $_ eq $x } @roots }
+    }
+    my $r = closure($set->{pkgs}, \@roots);
+    return { set => $set, roots => \@roots, %$r };
+}
+
+# closure(\%pkgs, \@roots): what a system installed from nothing needs, from an index of packages
+# { name => [ {name, version, control, ...} newest first ] }: the roots, every Essential and Priority: required
+# package, and the Pre-Depends and Depends of each (the first alternative that is held, else a provider of a
+# virtual name). hps-bootstrap sync uses it too, so that what it fetches is what the build asks for.
+# Returns { install => [records], needed_by, missing => [ {name, needed_by} ], forbidden => [names] }.
+sub closure ($pkgs_in, $roots) {
+    my @roots = @$roots;
+    my %pkgs = %$pkgs_in;
     my %prov;
     for my $name (sort keys %pkgs) {
         my $p = $pkgs{$name}[0];
@@ -303,7 +321,7 @@ sub plan ($self) {
     }
     my @install = map { $pkgs{$_}[0] } sort grep { $pkgs{$_} } keys %in;
     my @forbidden = grep { $_->{name} =~ $FORBIDDEN } @install;
-    return { set => $set, roots => \@roots, install => \@install, needed_by => \%needed_by,
+    return { install => \@install, needed_by => \%needed_by,
              missing => [ map { { name => $_, needed_by => $missing{$_} } } sort keys %missing ],
              forbidden => [ map { $_->{name} } @forbidden ] };
 }

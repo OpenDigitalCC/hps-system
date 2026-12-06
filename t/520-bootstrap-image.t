@@ -321,7 +321,7 @@ is($rc, 2, '--dry-run with --rebuild-check is a usage error');
 {
     my $t = `$^X $cli nonsense 2>&1`;
     is($? >> 8, 2, 'an unknown verb is a usage error');
-    like($t, qr/only build/, 'and says what there is');
+    like($t, qr/sync and build/, 'and says what there is');
 }
 
 done_testing;
