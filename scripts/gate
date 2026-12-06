@@ -86,6 +86,22 @@ while IFS= read -r f; do
 done < <(perl_files)
 [ "$ONLY" = shellcheck ] || test $found = 1 || echo "(no perl files)"
 
+# shell_files <root>: of the paths on stdin, those that are shell scripts: a .sh name, or a first line that is a bash or sh
+# shebang (the project's scripts have no extension: bootstrap/scripts/state-key, node-manager/*/scripts/*). .bats files
+# are excluded: shellcheck does not understand @test blocks and the project has never linted them. scripts/gate-pack has
+# the same test, over the commit it packs.
+shell_files() {
+  local p
+  while IFS= read -r p; do
+    [ -f "$1/$p" ] && [ ! -L "$1/$p" ] || continue
+    case $p in
+      *.bats) continue ;;
+      *.sh) echo "$p"; continue ;;
+    esac
+    head -n 1 "$1/$p" 2>/dev/null | LC_ALL=C grep -aEq '^#![[:space:]]*(/usr/bin/env[[:space:]]+(-S[[:space:]]+)?)?(/[^[:space:]]*/)?(ba)?sh([[:space:]]|$)' && echo "$p"
+  done
+}
+
 echo "== shellcheck (no new findings)"
 if ! command -v shellcheck >/dev/null 2>&1; then
   echo "shellcheck not installed (package: shellcheck)"
@@ -103,9 +119,7 @@ else
     else
       base=HEAD
     fi
-    # .bats files are excluded: shellcheck does not understand @test blocks
-    # and the project has never linted them.
-    changed=$( { git -C "$S" diff --name-only "$base" -- '*.sh'; git -C "$S" ls-files --others --exclude-standard -- '*.sh'; } | sort -u)
+    changed=$( { git -C "$S" diff --name-only "$base"; git -C "$S" ls-files --others --exclude-standard; } | sort -u | shell_files "$S")
   elif [ -f "$BASEDIR/changed" ]; then
     base="the baseline $(cat "$BASEDIR/base" 2>/dev/null)"
     changed=$(sort -u "$BASEDIR/changed")
@@ -144,12 +158,12 @@ else
   done
   if [ "${1:-}" = --all-sh ]; then
     if [ "$HAVE_GIT" = 1 ]; then
-      list=$(git -C "$S" ls-files -- '*.sh')
+      list=$(git -C "$S" ls-files | shell_files "$S")
     else
-      list=$(cd "$S" && find . -name '*.sh' -type f -not -path './.gate-base/*' | sed 's|^\./||' | sort)
+      list=$(cd "$S" && find . -type f -not -path './.gate-base/*' -not -path './.git/*' | sed 's|^\./||' | sort | shell_files "$S")
     fi
     n=$(printf '%s\n' "$list" | sed "s|^|$S/|" | xargs -r shellcheck -s bash -S warning -f gcc 2>/dev/null | wc -l)
-    echo "total findings (warning+) over the .sh files: $n"
+    echo "total findings (warning+) over the shell scripts (.sh and shebang): $n"
   fi
 fi
 

@@ -1,0 +1,1 @@
+- **Fixed** the gate's shellcheck step only linted files named `*.sh`, so the project's scripts without an extension (`bootstrap/scripts/state-key`, the node scripts, `ips-admin-exec`) escaped the "no new findings" ratchet. A changed file with a bash or sh shebang is linted too, in a checkout and from a `gate-pack` archive; `.bats` files are still left out.

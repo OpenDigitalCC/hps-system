@@ -312,3 +312,28 @@ gate() { run env HPS_GATE_ROOT="$G" HPS_GATE_ONLY=shellcheck "$ROOT/scripts/gate
   run env HPS_GATE_ONLY=shellcheck HPS_GATE_HOST_IS_SHARED=1 HPS_BATS_JOBS=5 bash "$TEST_DIR/n/scripts/gate"
   [[ "$output" == *"== bats (5 jobs)"* ]]
 }
+
+# --- scripts without an extension are shell scripts too, by their shebang
+
+@test "gate: a script with no extension and a bash or sh shebang is linted; .bats, perl and plain files are not" {
+  gate_repo
+  git -C "$G" checkout -q -b work
+  mkdir -p "$G/bin"
+  printf '#!/usr/bin/env bash\nd=$1\nrm -rf "$d/"\n' > "$G/bin/tool"        # new findings
+  printf '#!/bin/sh\necho fine\n' > "$G/bin/other"
+  printf '#!/usr/bin/env bats\n@test "x" {\n  rm -rf "$d/"\n}\n' > "$G/bin/t.bats"
+  printf '#!/usr/bin/perl\nprint "hi";\n' > "$G/bin/p"
+  printf 'rm -rf "$d/"\n' > "$G/bin/notes"
+  git -C "$G" add -A; git -C "$G" commit -q -m work
+  gate
+  [[ "$output" == *"FAIL bin/tool"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"ok   bin/other: 0 -> 0"* ]]
+  [[ "$output" != *"t.bats"* && "$output" != *"bin/p:"* && "$output" != *"notes"* ]]
+  [ "$status" -eq 1 ]
+  # and the archive carries it with its baseline
+  run bash "$ROOT/scripts/gate-pack" "$G" work "$TEST_DIR/p.tgz"
+  [ "$status" -eq 0 ]
+  mkdir -p "$TEST_DIR/u"
+  tar -xzf "$TEST_DIR/p.tgz" -C "$TEST_DIR/u"
+  [ "$(cat "$TEST_DIR/u/.gate-base/changed")" = $'bin/other\nbin/tool' ]
+}

@@ -4,7 +4,7 @@
 # Usage: scripts/gate-pack <repo> <ref> <out.tar.gz>
 #
 # The archive holds the tree of <ref> with relative paths (git archive), and .gate-base/ for the shellcheck step of
-# scripts/gate: `base` (the commit the changes are measured from), `changed` (the .sh files changed since it, one per
+# scripts/gate: `base` (the commit the changes are measured from), `changed` (the shell scripts, .sh or by shebang, changed since it, one per
 # line) and `old/<path>` (each of them as it was at the base; a file new since has none). The base is the merge base of
 # <ref> with main, or <ref>~1 when <ref> is main or is the merge base itself: the same choice scripts/gate makes in a
 # checkout. The old findings are counted on the machine that runs the gate, with its own shellcheck.
@@ -20,13 +20,27 @@ if [ -z "$base" ] || [ "$base" = "$head" ]; then
   base=$(git -C "$repo" rev-parse "$head~1")
 fi
 
+# shell_files <root>: the same test as scripts/gate (a .sh name, or a bash or sh shebang; never .bats), over the files of the
+# packed tree
+shell_files() {
+  local p
+  while IFS= read -r p; do
+    [ -f "$1/$p" ] && [ ! -L "$1/$p" ] || continue
+    case $p in
+      *.bats) continue ;;
+      *.sh) echo "$p"; continue ;;
+    esac
+    head -n 1 "$1/$p" 2> /dev/null | LC_ALL=C grep -aEq '^#![[:space:]]*(/usr/bin/env[[:space:]]+(-S[[:space:]]+)?)?(/[^[:space:]]*/)?(ba)?sh([[:space:]]|$)' && echo "$p"
+  done
+}
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/gate-pack.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/tree"
 git -C "$repo" archive --format=tar "$head" | tar -x -C "$work/tree"
 mkdir -p "$work/tree/.gate-base/old"
 printf '%s\n' "$base" > "$work/tree/.gate-base/base"
-git -C "$repo" diff --name-only "$base" "$head" -- '*.sh' | sort -u > "$work/tree/.gate-base/changed"
+git -C "$repo" diff --name-only "$base" "$head" | sort -u | shell_files "$work/tree" > "$work/tree/.gate-base/changed"
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   if git -C "$repo" cat-file -e "$base:$f" 2> /dev/null; then
