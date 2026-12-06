@@ -1,0 +1,1 @@
+- **Fixed** audit admission counted the asking host as waiting ahead of itself when the host's MAC reached the IPS in a delimited form and the CGI ran in the C locale, so the second audit of a pair was held ("1 running") although a slot was free. The host is now compared by its registry key, and the MAC-order tie-break is bytewise in every locale.

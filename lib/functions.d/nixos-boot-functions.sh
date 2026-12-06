@@ -600,11 +600,12 @@ ipxe_audit_admit() {
   local mac="$1"
   local lock="${HPS_AUDIT_LOCK:-/tmp/hps-audit-admission.lock}"
   (
-    local limit now timeout retry window h running=0 ahead=0 me_seen h_seen last
+    local limit now timeout retry window h running=0 ahead=0 me_seen h_seen last self
     limit="$(ipxe_audit_max_concurrent)"
     timeout="$(ipxe_audit_timeout_seconds)"
     retry="$(ipxe_hold_retry_seconds)"
     window=$(( 3 * retry + 30 ))
+    LC_COLLATE=C  # the MAC order below is bytewise, whatever locale the CGI runs in
     now="$(date +%s)"
     exec 9> "$lock" || { echo "admit"; exit 0; }
     flock -w 10 9 || { hps_log warn "[$mac] audit admission lock busy; admitting"; echo "admit"; exit 0; }
@@ -614,9 +615,12 @@ ipxe_audit_admit() {
       echo "admit"
       exit 0
     fi
+    # list_cluster_hosts gives registry keys (12 hex digits); $mac is what the
+    # host sent (iPXE delimits it), so compare keys, or the host counts itself
+    self="$(normalise_mac "$mac" 2> /dev/null)" || self="$mac"
     me_seen="$(ipxe_first_seen "$mac")"
     while IFS= read -r h; do
-      [[ -n "$h" && "$h" != "$mac" ]] || continue
+      [[ -n "$h" && "$h" != "$mac" && "$h" != "$self" ]] || continue
       if ipxe_host_auditing "$h" "$now" "$timeout"; then
         running=$(( running + 1 ))
         continue
@@ -627,7 +631,7 @@ ipxe_audit_admit() {
       [[ "$last" =~ ^[0-9]+$ ]] || continue
       (( now - 10#$last <= window )) || continue
       h_seen="$(ipxe_first_seen "$h")"
-      if (( h_seen < me_seen )) || { (( h_seen == me_seen )) && [[ "$h" < "$mac" ]]; }; then
+      if (( h_seen < me_seen )) || { (( h_seen == me_seen )) && [[ "$h" < "$self" ]]; }; then
         ahead=$(( ahead + 1 ))
       fi
     done < <(list_cluster_hosts 2>/dev/null)

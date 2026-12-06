@@ -13,6 +13,8 @@ setup() {
   export HPS_CONFIG_BASE="$TEST_DIR/cfg"
   export HPS_SYSTEM_REGISTRY="$TEST_DIR/cfg/system.db"
   export HPS_AUDIT_LOCK="$TEST_DIR/audit.lock"
+  # the CGI runs in the C locale; the test says so and does not take the host's
+  export LC_ALL=C
   HOSTS="$TEST_DIR/cfg/clusters/lab/hosts"
   export HOSTS
   mkdir -p "$HOSTS" "$TEST_DIR/cfg/ck" "$TEST_DIR/res/nixos/pin1/audit" "$TEST_DIR/res/nixos/pin1/node-base"
@@ -273,4 +275,29 @@ store_audit() {
   '
   [ "$status" -eq 0 ]
   [ "$output" = "epoch" ]
+}
+
+@test "the host does not count itself as waiting ahead: a held host asking with a delimited MAC is admitted when a slot is free, in any locale" {
+  printf '1' > "$TEST_DIR/cfg/ck/audit_max_concurrent"
+  # only one held host, in the key form the registry lists and the delimited
+  # form iPXE sends
+  rm -rf "$HOSTS"; mkdir -p "$HOSTS"
+  mk_held "$H1" $((NOW - 300))
+  for loc in C en_GB.UTF-8 POSIX; do
+    LC_ALL=$loc run ipxe_audit_admit "$H1"
+    [ "$status" -eq 0 ]
+    [ "$output" = admit ]
+    host_registry "$H1" delete audit_started_at
+  done
+}
+
+@test "two hosts first seen in the same second are admitted in MAC order" {
+  printf '1' > "$TEST_DIR/cfg/ck/audit_max_concurrent"
+  rm -rf "$HOSTS"; mkdir -p "$HOSTS"
+  mk_held "$H2" $((NOW - 100))
+  mk_held "$H1" $((NOW - 100))
+  run ipxe_audit_admit "$H2"
+  [ "$status" -eq 1 ]
+  run ipxe_audit_admit "$H1"
+  [ "$status" -eq 0 ]
 }

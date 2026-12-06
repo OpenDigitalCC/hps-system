@@ -28,6 +28,8 @@ setup() {
   export CTRL_EXEC_PERSIST_AGENT_STATE="$TEST_DIR/srv/ctrl-exec/agent-state"
   export CTRL_EXEC_DISPATCHER="$TEST_DIR/bin/ced"
   export CTRL_EXEC_AGENT="$TEST_DIR/bin/ctrl-exec-agent"
+  # the executor is looked up by this name: the test decides whether there is one, and not the PATH of the host it runs on
+  export CTRL_EXEC_EXECUTOR="$TEST_DIR/bin/ctrl-exec-executor"
   export HPS_SYSTEM_BASE="$TEST_DIR/sys"
   export CE_IPS_AGENT_PAIR_WAIT=2
   export FAKE_REQID=ab12cd34
@@ -315,4 +317,18 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   [ "$status" -eq 0 ]
   grep -q 'error ctrl-exec agent upgrade 0.14.7 -> 0.14.9: install --agent failed; carrying on with the installed 0.14.7' "$TEST_DIR/hps.log"
   grep -q 'ips.lab.hps ready' "$TEST_DIR/hps.log"
+}
+
+@test "agent.conf: with an executor installed it names the executor socket; without one it does not, whatever the host's PATH holds" {
+  run ce_ips_agent_bring_up
+  [ "$status" -eq 0 ]
+  c="$CTRL_EXEC_IPS_AGENT_ETC/agent.conf"
+  run grep -c '^executor_socket' "$c"
+  [ "$output" = 0 ]
+  printf '#!/bin/bash\nexit 0\n' > "$CTRL_EXEC_EXECUTOR"
+  chmod +x "$CTRL_EXEC_EXECUTOR"
+  rm -rf "$CTRL_EXEC_IPS_AGENT_ETC" "$CTRL_EXEC_PERSIST_AGENT_CONF"
+  run ce_ips_agent_bring_up
+  [ "$status" -eq 0 ]
+  grep -qx "executor_socket = ${CTRL_EXEC_EXECUTOR_SOCKET}" "$c"
 }
