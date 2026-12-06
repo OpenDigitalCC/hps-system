@@ -223,7 +223,9 @@ sch-001`. The rule above opens one issue per host and guest (`guest-nic-off-brid
 summary reads `guest-nic-off-bridge fix=net-replug guest=<guest> host=<host>`. It is repaired by
 `hps-node net-replug <host>` (`docs/OPERATOR.md`, "A guest cut off from its bridge"), not healed by the
 healer. The next tick that shows the guest on its bridge resolves it. A guest that is stopped has no label any
-more: its issue is resolved by hand.
+more: its issue is resolved by hand, except that `hps-workload destroy` (with or without `--forget`) resolves the
+unresolved `guest-nic-off-bridge`, `guest-paused` and `guest-not-running` issues of the guests it destroyed, with
+the text "guest <vm> of workload <name> was destroyed".
 
 ## A paused guest: guest-paused
 

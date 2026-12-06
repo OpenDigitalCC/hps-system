@@ -3345,6 +3345,7 @@ sub _post ($self, $op, $def, $out, %a) {
         else {
             push @{ $out->{notes} }, HPS::Workload::Net::note_for(sub { HPS::Workload::Net::refresh($self) });
         }
+        push @{ $out->{notes} }, $self->_resolve_guest_issues($name, $old);
         $self->_storage_gc($name);    # a renamed workload's claim on its volume names ends with its last volumes
     }
     elsif ($op eq 'drop-disk') {
@@ -3364,6 +3365,50 @@ sub _post ($self, $op, $def, $out, %a) {
         $self->_post_console($def, $out);
     }
     return;
+}
+
+# The kinds of issue that name one guest of a host (fields host and guest): with the guest destroyed, nothing can
+# put them right and nothing will resolve them (no label or state is read for a guest that is gone).
+my @GUEST_ISSUE_KINDS = qw(guest-nic-off-bridge guest-paused);
+
+# _resolve_guest_issues($name, $old_record): a completed destroy (with or without --forget) resolves the unresolved issues
+# of its guests: guest-nic-off-bridge and guest-paused by host and guest (the host compared as the healer compares it,
+# through the registry, else by short name), guest-not-running by workload and VM. The resolve text says the guest was
+# destroyed. A problem is a note, never a failure of the destroy (which is done). Returns the notes.
+sub _resolve_guest_issues ($self, $name, $old) {
+    my @notes;
+    my $r = eval {
+        my $is = $self->{issues} //= HPS::Issues->new(registry => $self->{registry}, logger => $self->{logger});
+        my $lg;
+        my $mac_of = sub ($h) { return unless defined $h && length $h; $lg //= do { require HPS::Log; HPS::Log->new(registry => $self->{registry}) }; return eval { $lg->find_host($h) } };
+        my @open = $is->list;
+        for my $vm (sort keys %{ $old->{vms} // {} }) {
+            my $v = $old->{vms}{$vm};
+            next unless ref $v eq 'HASH';
+            my $vhost = $v->{host} // '';
+            my $vmac = $mac_of->($vhost);
+            for my $rec (@open) {
+                next if $rec->{state} eq 'resolved';
+                my $f = $rec->{fields} // {};
+                my $hit = 0;
+                if (grep { $_ eq $rec->{kind} } @GUEST_ISSUE_KINDS) {
+                    next unless ($f->{guest} // '') eq $vm;
+                    my $imac = $mac_of->($f->{host});
+                    $hit = defined $vmac && defined $imac ? $vmac eq $imac : HPS::Registry::short_name($f->{host}) eq HPS::Registry::short_name($vhost);
+                }
+                elsif ($rec->{kind} eq 'guest-not-running') {
+                    $hit = ($f->{workload} // '') eq $name && ($f->{vm} // '') eq $vm;
+                }
+                next unless $hit;
+                my $why = "guest $vm of workload $name was destroyed";
+                $is->resolve($rec->{id}, $why, resolution => { by => 'operator', action => "hps-workload destroy $name", result => $why });
+                push @notes, "issue $rec->{id} ($rec->{kind}) resolved: $why";
+            }
+        }
+        1;
+    };
+    push @notes, 'the open issues of the destroyed guests were not checked: ' . (ref $@ && $@->can('message') ? $@->message : $@ =~ s/\s+\z//r) unless $r;
+    return @notes;
 }
 
 # _forget_vm_hosts($record, $out): destroy --forget. A VM that booted from the network onboarded itself as a
