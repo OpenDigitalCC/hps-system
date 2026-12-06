@@ -243,6 +243,23 @@ ok(unchanged(), 'the held set is as it was after the package refusals');
     ok(!$r2 && ref $e2 && $e2->{code} == 2, 'a proxy that is not http://host:port is a usage error');
 }
 
+# the verb itself (bin/hps-bootstrap sync): dispatch, the proxy rule, the exit codes
+{
+    my $cli = "$Bin/../bin/hps-bootstrap";
+    local $ENV{HPS_RESOURCES} = $res;
+    local $ENV{HPS_CONFIG_BASE} = "$root/nocfg";
+    local $ENV{HPS_SYSTEM_REGISTRY} = "$root/nocfg/system.db";
+    my $o = `$^X -I$Bin/../lib/perl $cli sync --out $root/outcli --mirror http://127.0.0.1:9/debian 2>&1`;
+    is($? >> 8, 3, 'the sync verb with an http archive and no proxy exits 3');
+    like($o, qr/no proxy: the sync fetches only through the cluster's proxy/, 'and says why');
+    $o = `$^X -I$Bin/../lib/perl $cli sync --out $root/outcli --mirror file://$root/mirror --security-mirror file://$root/security --keyring $root/keyring.gpg --dry-run 2>&1`;
+    is($? >> 8, 3, 'against the fake archive the verb runs as far as the closure of the real package list, which the fake lacks');
+    like($o, qr/the archive index lacks \d+ package/, 'and names them');
+    $o = `$^X -I$Bin/../lib/perl $cli sync --bogus 2>&1`;
+    is($? >> 8, 2, 'an unknown option is a usage error');
+    ok(!-e "$root/outcli/debs", 'the refusals wrote no set');
+}
+
 # what a published image names stays
 {
     my $old = names_in($debs) ? $debs : $debs;

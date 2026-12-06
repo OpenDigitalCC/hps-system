@@ -91,7 +91,7 @@ sub sync_verb ($argv) {
 sub main (@argv) {
     my $verb = shift @argv // '';
     usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
-    return sync_verb(@argv) if $verb eq 'sync';
+    return sync_verb(\@argv) if $verb eq 'sync';
     usage("'$verb' is not a verb of this version (sync and build)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
