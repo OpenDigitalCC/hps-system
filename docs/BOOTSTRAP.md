@@ -78,6 +78,76 @@ hps-bootstrap: the held package set lacks 2 package(s) the image needs; the buil
   tang (needed by the package list)
 ```
 
+### Filling the held set
+
+`hps-bootstrap sync` fills `<resources>/bootstrap/debs/` from the Debian archive, as `hps-starter sync` fills the
+starter: on the boot server, as root, through the cluster's proxy, and with every byte checked.
+
+```
+hps-bootstrap sync [--proxy http://HOST:PORT] [--mirror URL] [--security-mirror URL] [--release SUITE]
+                   [--extra NAME=DIR ...] [--keyring FILE] [--out DIR] [--resources DIR] [--dry-run]
+```
+
+Where it fetches from
+:   The suites `<release>` and `<release>-updates` on the mirror and `<release>-security` on the security mirror,
+    component `main`, architecture `amd64`. The defaults are `trixie`, `http://deb.debian.org/debian` and
+    `http://security.debian.org/debian-security`; the cluster keys `bootstrap_debian_release`,
+    `bootstrap_debian_mirror` and `bootstrap_debian_security_mirror` name others, and the options override the keys.
+    The only way out is the proxy: `--proxy`, else the cluster key `egress_proxy`. With none, and an address that is
+    not `file://`, the sync is refused (exit 3). A proxy that refuses is reported with its address and the host it
+    was asked for, exit 1. The hosts the proxy is asked for are the two mirrors.
+
+What is verified
+:   The signature of each `InRelease`, with `gpgv` against the archive keyring
+    (`/usr/share/keyrings/debian-archive-keyring.gpg`, the Debian package `debian-archive-keyring`); the Release it
+    yields must name the suite as its `Codename` and must not be past `Valid-Until`. Each `Packages.xz` is checked
+    for size and sha256 against that Release, each `.deb` for size and sha256 against the index. A failure of any
+    of these refuses the whole sync (exit 3) and the held set stays as it was; the work directory is removed. After
+    the files are fetched every `InRelease` is fetched again and must be the one the closure was worked out from: an
+    index that changes during a sync refuses it.
+
+What it fetches
+:   The newest version of each package, over the three suites, of the closure of an empty system: the packages of
+    `bootstrap-image/packages`, every `Essential` and `Priority: required` package, and their `Depends` and
+    `Pre-Depends`, by the same function the build uses (`HPS::Bootstrap::Image::closure`), so that what the sync
+    fetches is what the build asks for. The boot server's own installed set is not consulted: it holds what the boot
+    server needs and not what a machine installed from nothing needs, and it differs from one boot server to the
+    next. `debootstrap --download-only` would give the resolver's answer but needs root, a cache of its own and
+    leaves no record of the indexes it read; the sync's own resolution reads only the signed indexes and records
+    them. A package the indexes lack is named with what needs it, and nothing is fetched.
+
+What is not from the archive
+:   `ctrl-exec-agent` and `ctrl-exec-common` (named in `bootstrap-image/local-packages`, `NAME DIRECTORY`) and the
+    optional extras of the cluster key `bootstrap_extra_packages` (`NAME=DIRECTORY` entries, for example
+    `ssacli=packages/hpe`; not in the default list) come from sets the boot server holds under
+    `<resources>/DIRECTORY` (the directory itself or a version directory below it), the newest
+    `NAME_<version>_<arch>.deb` that the set's `SHA256SUMS`, or `<file>.sha256`, vouches for. A file with no checksum,
+    or one that does not match, refuses the sync. The network is never used for them. An extra is added to the roots
+    of the build through `SYNC.json` (`extra_roots`).
+
+What it writes
+:   A new set in `<out>/sets/<stamp>/`: the `.deb` files, `SHA256SUMS` and `SYNC.json` (the suites with the `Date`,
+    `Valid-Until` and sha256 of each verified Release, the roots, the extras, the counts, the time). A file that the
+    `manifest.json` of any published image names and that the new set no longer has (the archive moved on) is copied
+    from the set that is live, so a published image can still be built again from it; the build takes the newest
+    version of a package, so the older file is kept and not chosen. `<out>/debs` becomes a link to the new set by one
+    `rename` of a new link over the old name. When `debs` is still a plain directory it is moved aside once as
+    `sets/previous-<stamp>`. The live set and the two before it are kept. The last line is
+    `SYNCED <stamp> packages=N fetched=M bytes=B sets/<stamp> kept=K`.
+
+`--dry-run` does everything up to the fetch of the packages, names each package it would fetch with its size and
+prints `SYNC-PLAN packages=N fetch=M bytes=B`; it writes nothing outside a work directory that is removed.
+
+Admission and audit
+:   Like `hps-starter sync`, `sync` is run by an operator on the boot server and is not open to the operator API
+    (`ips-admin` allows `hps-starter list` and `verify` only, because a sync fetches). Its record is `SYNC.json` and
+    the output, which names the suites and their dates.
+
+What the boot server image gains
+:   `debootstrap` and `squashfs-tools` (the build), and `debian-archive-keyring` (the keyring the sync verifies
+    against). The rest it has already: `curl` and `gpg` (which brings `gpgv`) and `xz-utils` and `dpkg`
+    (`hps-container/Dockerfile`).
+
 ### The version and the bytes
 
 The version is the first 12 hex digits of the sha256 of the inputs: the name, version, architecture and sha256 of
