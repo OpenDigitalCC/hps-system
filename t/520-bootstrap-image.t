@@ -157,7 +157,7 @@ is($bfiles, 6, 'six files');
 my $dir = "$o/$bv";
 is_deeply([ sort grep { !/^\.\.?$/ } do { opendir(my $d, $dir); readdir $d } ], [ sort qw(initrd manifest.json packages.list rootfs.squashfs SHA256SUMS vmlinuz) ], 'the files published');
 is(slurp("$dir/vmlinuz"), 'kernel', 'the kernel is the package\'s');
-is(slurp("$dir/initrd"), 'initrd', 'the initrd is the package\'s');
+like(slurp("$dir/initrd"), qr/^initrdefivarfs-in-it$/, 'the initrd is the package\'s, made again in the tree because the overlay brings efivarfs for it');
 my @leftover = grep { !/^\.\.?$/ && $_ ne $bv } do { opendir(my $d, $o); readdir $d };
 is_deeply(\@leftover, [], 'nothing else is left in the output directory (the work directory is removed)');
 is(system("cd $dir && sha256sum --quiet -c SHA256SUMS"), 0, 'SHA256SUMS verifies every file');
@@ -177,6 +177,7 @@ my $log = slurp("$root/shim.log");
 like($log, qr/^debootstrap --variant=minbase --arch=amd64 --no-check-gpg --components=main --include=apt,.*tang.* trixie \S+\/tree file:\/\/\S+\/repo$/m, 'debootstrap: minbase, no gpg check, the package list, a file:// repository');
 unlike($log, qr{https?://|ftp://}, 'no network address is given to any tool');
 like($log, qr/^mksquashfs \S+\/tree \S+\/rootfs\.squashfs -noappend -comp xz -b 1M -all-root -all-time 1767225600 -mkfs-time 1767225600 -reproducible$/m, 'mksquashfs: fixed time, reproducible, all root');
+like($log, qr/^chroot \S+\/tree update-initramfs -c -k 6.12.0-hps$/m, 'the initrd is made again in the tree with the overlay\'s modules');
 
 # the contents of the image
 my $x = "$root/x";
@@ -185,12 +186,13 @@ system('tar', '-xf', "$dir/rootfs.squashfs", '-C', $x) == 0 or die;
 for my $f (qw(state-key state-key-remote key-server-setup key-server-remote ips-state-receive ips-state-status hps-state timesync-config vm-define vm-start vm-stop vm-status net-bridge-ensure bootstrap-deploy bootstrap-slot-write layer-init layer-network bootstrap-ips-prepare vm-seed-write host-reserve-apply)) {
     ok(-x "$x/usr/local/sbin/$f", "/usr/local/sbin/$f is in the image");
 }
-ok(!-e "$x/usr/local/sbin/agent-setup", 'agent-setup (for a host HPS does not boot) is not in the image');
+ok(-x "$x/usr/local/sbin/agent-setup" && -x "$x/usr/local/sbin/bootstrap-agent", 'agent-setup (its --pair-only is the pairing request of the image) and bootstrap-agent are in the image');
 ok(-f "$x/usr/local/lib/perl/HPS/State/Receive.pm", 'hps-state\'s receiver module is where hps-state looks');
 ok(-f "$x/etc/systemd/system/hps-state-unlock.service" && -f "$x/etc/systemd/system/hps-state.target", 'the state units are in /etc/systemd/system');
 ok(!-e "$x/usr/local/share/doc", 'no document is in the image: a change of text must not change the version');
 is(readlink("$x/etc/systemd/system/multi-user.target.wants/hps-state-unlock.service"), '/etc/systemd/system/hps-state-unlock.service', 'the unlock unit is enabled');
-is(readlink("$x/etc/systemd/system/multi-user.target.wants/hps-timesync.service"), '/etc/systemd/system/hps-timesync.service', 'the timesync unit is enabled');
+is(readlink("$x/etc/systemd/system/sysinit.target.wants/hps-timesync.service"), '/etc/systemd/system/hps-timesync.service', 'the timesync unit is enabled');
+is(readlink("$x/etc/systemd/system/multi-user.target.wants/hps-agent-pair.service"), '/etc/systemd/system/hps-agent-pair.service', 'the agent pairing unit is enabled');
 is(readlink("$x/etc/systemd/system/multi-user.target.wants/systemd-networkd.service"), '/usr/lib/systemd/system/systemd-networkd.service', 'networkd is enabled');
 is(readlink("$x/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service"), '/usr/lib/systemd/system/systemd-timesyncd.service', 'timesyncd is enabled by the WantedBy of its own unit');
 for my $u (qw(apt-daily.timer apt-daily.service apt-daily-upgrade.timer apt-daily-upgrade.service)) {

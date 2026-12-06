@@ -1,7 +1,12 @@
 [Unit]
 Description=Point systemd-timesyncd at the boot server (the IPS serves time)
+# Early boot, as systemd-timesyncd is: without DefaultDependencies it is not after basic.target. With them, this unit (after
+# basic.target, before timesyncd) and timesyncd (before sysinit.target, so before basic.target) made an ordering cycle that systemd
+# broke by dropping timesyncd.
+DefaultDependencies=no
 After=local-fs.target
-Before=systemd-timesyncd.service
+Before=systemd-timesyncd.service sysinit.target shutdown.target
+Conflicts=shutdown.target
 # The persistent partition is not required: a RAM boot for a deployment gives the address on the kernel line.
 Wants=local-fs.target
 
@@ -11,4 +16,4 @@ RemainAfterExit=yes
 ExecStart=/usr/local/sbin/timesync-config
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sysinit.target

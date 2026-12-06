@@ -1,0 +1,4 @@
+- **Fixed** the deployment RAM boot of the bootstrap image never paired: `hps-agent-pair.service` (`bootstrap-agent`) asks the boot server for the host's registered name, requests pairing under it with `agent-setup --pair-only`, and enables and starts the agent when the certificate arrives; a deployed host starts its agent with the certificate kept on `hps-persist`. The iPXE line carries `hps.domain=`, no secret.
+- **Fixed** `hps-timesync.service` no longer forms an ordering cycle with `systemd-timesyncd` (no default dependencies, wanted by `sysinit.target`).
+- **Fixed** the initrd of the bootstrap image holds `efivarfs` (no more "unknown filesystem type 'efivarfs'" at EFI boot).
+- **Fixed** `hps-workload console` prints a log that holds wide characters instead of dying with "Wide character in print".

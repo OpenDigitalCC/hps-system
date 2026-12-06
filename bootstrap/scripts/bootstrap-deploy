@@ -224,6 +224,14 @@ wrc=0
 {
   install -m 0644 "$WORK/bootstrap.conf" "$MNT/bootstrap.conf"
   [[ -z $NETLAYOUT ]] || install -m 0644 "$WORK/network_layout" "$MNT/network_layout"
+  # the certificate this host was paired with at the RAM boot for deployment (bootstrap-agent): the deployed host starts its agent
+  # with it and asks nobody. Never printed.
+  if [[ -s ${HPS_AGENT_ETC:-/etc/ctrl-exec-agent}/agent.crt ]]; then
+    install -d -m 0750 "$MNT/ctrl-exec-agent"
+    for f in agent.crt agent.key ca.crt; do
+      [[ -s ${HPS_AGENT_ETC:-/etc/ctrl-exec-agent}/$f ]] && install -m 0640 "${HPS_AGENT_ETC:-/etc/ctrl-exec-agent}/$f" "$MNT/ctrl-exec-agent/$f"
+    done
+  fi
   sync
 } || wrc=$?
 umount "$MNT" || wrc=1

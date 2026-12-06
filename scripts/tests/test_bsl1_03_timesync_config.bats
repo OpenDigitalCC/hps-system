@@ -98,6 +98,14 @@ teardown() {
 @test "the unit runs it before timesyncd and the image enables it" {
   U="$ROOT/bootstrap-image/overlay/etc/systemd/system/hps-timesync.service"
   grep -q '^ExecStart=/usr/local/sbin/timesync-config$' "$U"
-  grep -q '^Before=systemd-timesyncd.service$' "$U"
+  grep -q '^Before=systemd-timesyncd.service ' "$U"
   grep -qx 'hps-timesync.service' "$ROOT/bootstrap-image/units"
+}
+
+@test "the unit has no default dependencies and is wanted by sysinit.target: after basic.target it would form a cycle with timesyncd" {
+  U="$ROOT/bootstrap-image/overlay/etc/systemd/system/hps-timesync.service"
+  grep -qx 'DefaultDependencies=no' "$U"
+  grep -qx 'WantedBy=sysinit.target' "$U"
+  grep -q '^Before=.*sysinit.target' "$U"
+  ! grep -q '^After=.*basic.target' "$U"
 }

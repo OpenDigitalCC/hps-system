@@ -908,6 +908,8 @@ sub run_op {
         if ($json) { print $js->encode($r) }
         elsif ($op eq 'status') { print render_status($r) }
         elsif ($op eq 'console') {
+            # the log is decoded text: encode it, or a character above 255 is "Wide character in print"
+            binmode(STDOUT, ':encoding(UTF-8)');
             print render_console($r, defined $vm);
             print STDERR "hps-workload: console $name: $_->{vm} on " . ($_->{host} // '-') . ": $_->{error}\n"
                 for grep { $_->{rc} } @{ $r->{vms} };

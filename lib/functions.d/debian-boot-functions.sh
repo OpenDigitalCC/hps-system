@@ -56,6 +56,11 @@ ipxe_boot_debian() {
   }
   base="http://${ips}/bootstrap/${ver}"
   cmdline="boot=live fetch=${base}/rootfs.squashfs ip=dhcp console=ttyS0,115200n8 hps.ips=${ips} hps.mac=${mac}"
+  # the cluster DNS domain, so that the image can make the host's FQDN from the name the boot server registered (bootstrap-agent;
+  # not a secret)
+  local domain
+  domain="$(cluster_dns_domain 2> /dev/null)" || domain=""
+  [[ -z "$domain" ]] || cmdline+=" hps.domain=${domain}"
   hps_log info "[$mac] Debian network boot: bootstrap image ${ver}"
   ipxe_header
   echo "# Required to prevent corrupt initrd"

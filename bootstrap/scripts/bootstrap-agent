@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+#
+# bootstrap-agent - the ctrl-exec agent of the bootstrap image: paired at the RAM boot for deployment, and started on a
+# deployed host. Run by hps-agent-pair.service. ctrl-exec-agent.service is not enabled in the image (it has no
+# certificate before the host is paired); this is what enables and starts it once it has one.
+#
+# In order:
+#   1. no certificate in /etc/ctrl-exec-agent and a copy on hps-persist (/hps-persist/ctrl-exec-agent: agent.crt, agent.key,
+#      ca.crt, written by bootstrap-deploy from the deployment's own pairing): the copy is put back. A deployed host starts
+#      its agent with the certificate it was paired with, and asks nobody.
+#   2. a certificate: the agent unit is enabled and started. Done.
+#   3. no certificate and a RAM boot of the image for deployment (hps.ips= and hps.mac= on the kernel line, which
+#      ipxe_boot_debian writes): the host's registered name is asked of the boot server by its address (cmd=host_variable
+#      &name=HOSTNAME, as hps-node-init does, the boot server knows the caller by its DHCP lease) and made the FQDN with
+#      hps.domain= of the kernel line; without an answer the name is hps-<mac>.<domain>, as the stock starter's. Then
+#      `agent-setup --pair-only` makes the pairing request under that name, waits out the boot server's pairing window
+#      (hps-onboard pair-open <host>), and enables and starts the agent when the certificate arrives. A copy of the
+#      certificate goes to hps-persist when that is mounted.
+#   4. no certificate and no hps.ips/hps.mac: nothing is done and it says so (exit 0).
+# No secret is on the kernel line: the pairing is approved by the operator's window on the boot server, and a request is
+# honoured only for the registered name, from the host's registered address.
+#
+# Exit: 0 done (or nothing to do), 1 failed (the unit retries), 3 refused by the boot server (the unit does not retry).
+#
+# Test hooks: HPS_CMDLINE, HPS_AGENT_ETC, HPS_PERSIST_MNT, HPS_PERSIST_CERTS, HPS_AGENT_SETUP, HPS_CURL_ATTEMPTS,
+# HPS_CURL_WAIT.
+set -euo pipefail
+
+CMDLINE=${HPS_CMDLINE:-/proc/cmdline}
+AGENT_ETC=${HPS_AGENT_ETC:-/etc/ctrl-exec-agent}
+PERSIST_MNT=${HPS_PERSIST_MNT:-/hps-persist}
+PERSIST_CERTS=${HPS_PERSIST_CERTS:-$PERSIST_MNT/ctrl-exec-agent}
+AGENT_SETUP=${HPS_AGENT_SETUP:-/usr/local/sbin/agent-setup}
+UNIT=ctrl-exec-agent.service
+CERT_FILES=(agent.crt agent.key ca.crt)
+
+log() { printf '[bootstrap-agent] %s\n' "$*"; }
+
+cmdline_value() {
+  local w
+  for w in $(cat -- "$CMDLINE" 2> /dev/null || true); do
+    [[ "$w" == "$1="* ]] && { printf '%s\n' "${w#"$1"=}"; return 0; }
+  done
+  return 1
+}
+
+have_cert() { [[ -s $AGENT_ETC/agent.crt ]]; }
+
+persist_has_cert() {
+  local f
+  for f in "${CERT_FILES[@]}"; do [[ -s $PERSIST_CERTS/$f ]] || return 1; done
+}
+
+restore_cert() {
+  local f
+  install -d -m 0750 -- "$AGENT_ETC"
+  for f in "${CERT_FILES[@]}"; do
+    install -m "$([[ $f == agent.key ]] && echo 0640 || echo 0644)" -- "$PERSIST_CERTS/$f" "$AGENT_ETC/$f"
+  done
+  log "the certificate of this host is put back from $PERSIST_CERTS"
+}
+
+save_cert() {
+  local f
+  mountpoint -q -- "$PERSIST_MNT" 2> /dev/null || return 0
+  install -d -m 0750 -- "$PERSIST_CERTS"
+  for f in "${CERT_FILES[@]}"; do
+    [[ -s $AGENT_ETC/$f ]] || continue
+    install -m 0640 -- "$AGENT_ETC/$f" "$PERSIST_CERTS/$f"
+  done
+  log "a copy of the certificate is kept on $PERSIST_MNT"
+}
+
+start_agent() {
+  systemctl enable "$UNIT" > /dev/null 2>&1 || { log "cannot enable $UNIT"; return 1; }
+  systemctl restart "$UNIT" || { log "cannot start $UNIT (see: journalctl -u ctrl-exec-agent)"; return 1; }
+  log "$UNIT is enabled and started"
+}
+
+# the registered name of this host, from the boot server, as an FQDN
+registered_name() {
+  local ips=$1 mac=$2 domain=$3 label="" tries=${HPS_CURL_ATTEMPTS:-5} i
+  for ((i = 1; i <= tries; i++)); do
+    label=$(curl -fs --connect-timeout 10 --max-time 30 "http://${ips}/cgi-bin/boot_manager.sh?cmd=host_variable&name=HOSTNAME" 2> /dev/null) || label=""
+    label=${label%%.*}
+    label=${label,,}
+    [[ "$label" =~ ^[a-z0-9][a-z0-9-]*$ ]] && break
+    label=""
+    ((i == tries)) || sleep "${HPS_CURL_WAIT:-5}"
+  done
+  if [[ -z "$label" ]]; then
+    label="hps-${mac//[:-]/}"
+    label=${label,,}
+    log "the boot server gave no name for this host: $label" >&2
+  fi
+  if [[ -n "$domain" && "${domain,,}" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then
+    printf '%s.%s\n' "$label" "${domain,,}"
+  else
+    printf '%s\n' "$label"
+  fi
+}
+
+main() {
+  local ips mac domain name rc=0
+  if ! have_cert && persist_has_cert; then
+    restore_cert
+  fi
+  if have_cert; then
+    start_agent
+    save_cert
+    return 0
+  fi
+  ips=$(cmdline_value hps.ips) || ips=""
+  mac=$(cmdline_value hps.mac) || mac=""
+  domain=$(cmdline_value hps.domain) || domain=""
+  if [[ -z "$ips" || -z "$mac" ]]; then
+    log "no certificate, and no hps.ips= and hps.mac= on the kernel line: this is not the RAM boot for deployment; the agent is not started"
+    return 0
+  fi
+  name=$(registered_name "$ips" "$mac" "$domain")
+  log "no certificate: requesting pairing with $ips as $name (the operator opens the window with: hps-onboard pair-open ${name%%.*})"
+  "$AGENT_SETUP" --pair-only --ips "$ips" --mac "$mac" --name "$name" || rc=$?
+  if ((rc != 0)); then
+    log "agent-setup --pair-only ended with exit $rc"
+    return "$rc"
+  fi
+  save_cert
+}
+
+main "$@"

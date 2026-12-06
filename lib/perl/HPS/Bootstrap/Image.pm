@@ -43,7 +43,7 @@ our $NODE_CAPS    = 'CAP_SYS_ADMIN,CAP_SYSLOG,CAP_SYS_RAWIO,CAP_DAC_OVERRIDE,CAP
 our @GUARD_MODULES = map { "HPS::$_" } qw(DhcpGuard Event Issues Registry Registry::Keys Generation ClusterConfig Log);
 # the units of the layer that are files of this tree (the others come from packages)
 our @UNITS = qw(hps-state.target hps-state-unlock.service hps-network.service hps-layer-init.service hps-bridges.service
-    hps-ips.service hps-reserve-refresh.service hps-reserve-refresh.timer);
+    hps-ips.service hps-reserve-refresh.service hps-reserve-refresh.timer hps-agent-pair.service);
 
 our $SCRIPT_PATH  = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
@@ -342,7 +342,7 @@ sub hps_files ($self) {
         push @f, { src => $src, dest => $dest, mode => $mode };
     };
     my @boot = qw(state-key state-key-remote key-server-setup key-server-remote ips-state-receive ips-state-status timesync-config boot-disk-layout bootstrap-slot-write
-        bootstrap-deploy bootstrap-ips-prepare layer-init layer-network);
+        bootstrap-deploy bootstrap-ips-prepare layer-init layer-network agent-setup bootstrap-agent);
     $add->("$t/bootstrap/scripts/$_", "/usr/local/sbin/$_", 0755) for @boot;
     $add->("$t/bin/hps-state", '/usr/local/sbin/hps-state', 0755);
     $add->("$t/lib/perl/HPS/State/Receive.pm", '/usr/local/lib/perl/HPS/State/Receive.pm', 0644);
@@ -602,6 +602,7 @@ sub _build_in ($self, $work, $s, $pub, $o) {
 
     $self->apply_files($tree, $s->{files});
     $self->write_generated($tree, $s);
+    $self->rebuild_initrd($tree, $log);
     $self->check_tree($tree, $plan);
     my ($kernel, $vmlinuz, $initrd) = $self->take_kernel($tree, $work);
     $self->scrub_volatile($tree);
@@ -747,6 +748,25 @@ sub check_tree ($self, $tree, $plan) {
         next unless $l =~ m{^(HPS_OVMF_(?:CODE|VARS))=(/\S+)$};
         fail_with(3, "the image's ovmf package does not hold $2 (named by $1 in /etc/default/hps-bootstrap)") unless -e "$tree$2";
     }
+    return;
+}
+
+# rebuild_initrd: the initrd was made when the kernel package was configured, before the overlay was laid. When the overlay brings
+# modules for it (etc/initramfs-tools/modules), it is made again, in the tree, with the build's fixed time.
+sub rebuild_initrd ($self, $tree, $log) {
+    my $m = "$tree/etc/initramfs-tools/modules";
+    return unless -f $m;
+    open(my $fh, '<', $m) or fail_with(1, "cannot read $m: $!");
+    my @mods = grep { !/^\s*(?:#|$)/ } <$fh>;
+    close $fh;
+    return unless @mods;
+    my @k = sort glob("$tree/boot/vmlinuz-*");
+    return unless @k == 1;
+    (my $ver = basename($k[0])) =~ s/^vmlinuz-//;
+    my $rc = $self->run_logged($log, { SOURCE_DATE_EPOCH => $self->{epoch}, LC_ALL => 'C', TZ => 'UTC' },
+        'chroot', $tree, 'update-initramfs', '-c', '-k', $ver);
+    fail_with(1, "update-initramfs for $ver failed ($rc):\n" . tail_of($log)) if $rc;
+    $self->say_("initrd made again for $ver, with the modules of etc/initramfs-tools/modules");
     return;
 }
 

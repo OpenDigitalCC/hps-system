@@ -1,0 +1,4 @@
+# Modules the initramfs always holds. efivarfs is a module of the Debian kernel, not built in, and the initramfs mounts
+# /sys/firmware/efi/efivars at its start: without it the console shows "mount: /sys/firmware/efi/efivars: unknown filesystem
+# type 'efivarfs'" at every EFI boot. The initrd is rebuilt after the overlay is laid (hps-bootstrap build, rebuild_initrd).
+efivarfs

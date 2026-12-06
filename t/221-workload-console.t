@@ -122,6 +122,15 @@ ok(scalar(grep { $_ eq 'console' } HPS::Workload::ops()), 'console is an op');
     ($rc, $out) = $cli->('console', 't0', '--dry-run');
     is($rc, 0, 'cli: console --dry-run');
     like($out, qr/vm-console-log t0-app/, 'cli: dry run lists the calls');
+    # a console log with a character above 255 (a box-drawing or a dash of the boot menu) is printed, not "Wide character in print"
+    {
+        local $ENV{FAKE_CONSOLE_OUT} = "boot \xe2\x80\x94 ok \xe2\x96\x88";
+        my $err2;
+        ($rc, $out, $err2) = $cli->('console', 't0', '--vm', 't0-app');
+        is($rc, 0, 'cli: a console log with wide characters: exit 0');
+        unlike($err2 // '', qr/Wide character/, 'cli: no "Wide character in print"');
+        is($out, "boot \xe2\x80\x94 ok \xe2\x96\x88\n", 'cli: the bytes are the log\x27s UTF-8');
+    }
 }
 
 done_testing;

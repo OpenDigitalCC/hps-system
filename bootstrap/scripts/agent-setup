@@ -7,6 +7,7 @@
 # server's own HTTP, every file is checked against the set's manifest, and apt is not allowed a mirror.
 #
 # Usage: agent-setup --ips ADDRESS --mac MAC --name FQDN [--packages-url URL]
+#        agent-setup --pair-only --ips ADDRESS --mac MAC --name FQDN
 #        agent-setup --status
 #
 #   --ips ADDRESS        the boot server (IPS) address; the agent tarball, the pairing and the package set are
@@ -16,6 +17,9 @@
 #                        exactly as hps-onboard show prints it. The kernel hostname is not changed
 #   --packages-url URL   http://ADDRESS/packages/NAME/VERSION, the package set (hps-cnh-publish --index): its
 #                        manifest.json and the .deb files it lists, on the same address as --ips
+#   --pair-only          only steps 4: the pairing request and the agent unit, for a host whose image already holds the agent and its
+#                        configuration (the bootstrap image at its RAM boot for deployment: bootstrap-agent runs it); no package, no
+#                        agent install, no configuration is touched
 #   --status             report what is installed, the agent's name and whether it is paired; change nothing
 #
 # In order: (1) the package set (verified, then `apt-get install` of the local files with a check that apt
@@ -86,6 +90,7 @@ MAC=""
 NAME=""
 PKG_URL=""
 STATUS=0
+PAIR_ONLY=0
 CHANGED=0
 WORK=""
 SCRIPT_COUNT=0
@@ -170,6 +175,7 @@ fail() {
 usage() {
   cat >&2 <<'USAGE'
 Usage: agent-setup --ips ADDRESS --mac MAC --name FQDN [--packages-url http://ADDRESS/packages/NAME/VERSION]
+       agent-setup --pair-only --ips ADDRESS --mac MAC --name FQDN
        agent-setup --status
 Exit: 0 done, 1 failed, 2 usage, 3 refused.
 USAGE
@@ -911,12 +917,13 @@ main() {
       --name) NAME=${2:-}; shift 2 || { usage; exit 2; } ;;
       --packages-url) PKG_URL=${2:-}; shift 2 || { usage; exit 2; } ;;
       --status) STATUS=1; shift ;;
+      --pair-only) PAIR_ONLY=1; shift ;;
       -h | --help) usage; exit 0 ;;
       *) usage; log "unknown argument '$1'"; exit 2 ;;
     esac
   done
   if ((STATUS)); then
-    [[ -z "$IPS$MAC$NAME$PKG_URL" ]] || { usage; log "--status takes no other option"; exit 2; }
+    [[ -z "$IPS$MAC$NAME$PKG_URL" && $PAIR_ONLY -eq 0 ]] || { usage; log "--status takes no other option"; exit 2; }
     status
     exit 0
   fi
@@ -928,6 +935,14 @@ main() {
   fi
   mkdir -p -- "$(dirname "$LOG_FILE")" 2> /dev/null || true
   say "started for $NAME (boot server $IPS); everything printed is also appended to $LOG_FILE"
+  if ((PAIR_ONLY)); then
+    agent_installed || fail "the ctrl-exec agent is not installed here: --pair-only is for an image that carries it"
+    say "pairing only: the agent and its configuration are the image's own"
+    step_pair
+    step_serve
+    say "done: $NAME is paired; $SERVE_SUMMARY"
+    exit 0
+  fi
   say "step 1/4 package set: start"
   step_packages
   step_perl_check

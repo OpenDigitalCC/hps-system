@@ -194,6 +194,15 @@ if ($ENV{SHIM_RANDOM}) { open(my $r, '>', "$target/var/random") or die; print {$
 mkdir "$target/boot";
 exit 0;
 PERL
+    write_file("$dir/chroot", <<'PERL', 0755);
+#!/usr/bin/perl
+use strict; use warnings;
+open(my $log, '>>', $ENV{SHIM_LOG} || '/dev/null') or die;
+print {$log} "chroot @ARGV\n";
+my ($tree, $cmd, $c, $k, $ver) = @ARGV;
+open(my $o, '>>', "$tree/boot/initrd.img-$ver") or die; print {$o} "efivarfs-in-it\n"; close $o;
+exit 0;
+PERL
     write_file("$dir/mksquashfs", <<'PERL', 0755);
 #!/usr/bin/perl
 use strict; use warnings;

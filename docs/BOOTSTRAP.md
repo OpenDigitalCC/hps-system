@@ -31,7 +31,7 @@ What HPS puts into it
     `/usr/local/lib/perl`, where `hps-state` looks; the node scripts of `bootstrap-image/node-scripts`
     (`vm-define`, `vm-start`, `vm-stop`, `vm-status`, `net-bridge-ensure`, `cnh-ips-bootstrap`,
     `cnh-ips-status`) in `/usr/local/sbin`; the units `hps-state-unlock.service` and `hps-state.target` and the
-    unit `hps-timesync.service` in `/etc/systemd/system`. `agent-setup` is not in it: it is for a host HPS does not boot, and no document is in it, so that a change of text does not change the version.
+    unit `hps-timesync.service` in `/etc/systemd/system`. `agent-setup` is in it only for its `--pair-only` (the pairing request of `bootstrap-agent`; its package install is not used), and no document is in it, so that a change of text does not change the version.
 
 How it is wired
 :   The units named in `bootstrap-image/units` are enabled (a link in the `.wants` directory of each `WantedBy=`
@@ -42,7 +42,8 @@ How it is wired
     `agent-setup` writes), and `agent.conf` gets the `bootstrap` profile with the capabilities and the script path
     `agent-setup` uses (a test holds the two lists equal). The package of the agent must leave an
     `/etc/ctrl-exec-agent/agent.conf`; without it the build is refused. `ctrl-exec-agent.service` is not enabled:
-    it has no certificate before the host is paired. `systemd-networkd` takes the boot NIC by DHCP; `/etc/fstab`
+    it has no certificate before the host is paired; `hps-agent-pair.service` (`bootstrap-agent`) pairs it at the RAM boot and
+    starts it afterwards (see "The agent at the RAM boot"). `systemd-networkd` takes the boot NIC by DHCP; `/etc/fstab`
     mounts the label `hps-persist` on `/hps-persist` with `nofail`, and a drop-in makes the unlock wait for it;
     `hps-timesync.service` points timesyncd at the boot server (`IPS_ADDRESS` in `bootstrap.conf`, else
     `hps.ips=` on the kernel line) and sets an empty `FallbackNTP=`, so no public time server is asked;
@@ -361,7 +362,7 @@ and dot files.
    names the image; without it the newest published one (by the date of its `manifest.json`) is booted.
 3. Open the host's pairing window: `hps-onboard pair-open <host>` (60 to 600 seconds, `--seconds N`). A host registered by hand
    with `hps-onboard add` answers `no_window` to its agent's pairing until a window is open, and the deployment cannot
-   reach it. Then start the host from the network. It RAM-boots the image, the agent pairs, and the host answers
+   reach it. Then start the host from the network. It RAM-boots the image, `hps-agent-pair.service` requests the pairing (see "The agent at the RAM boot"), and the host answers
    `hps-run.sh --ping`. If the window ended first, open it again and repeat.
 4. Dry run: `hps-bootstrap deploy --host <name> --boot-disk <id> [--boot-disk <id>] [--data-disk <id> ...]
    --host-address <a.b.c.d/p> --boot-nic-mac <mac> [--key-server http://<name>.local ...]`. The disks are named by stable id (`/dev/disk/by-id/...`); a data
@@ -398,6 +399,38 @@ and dot files.
    those keys.
 7. Restart the host from its disk. `hps-onboard deploy-boot <host> --off` first, or the host RAM-boots again. The state volume is made next ("The state volume" below); the
    layer's units then start in the order below.
+
+### The agent at the RAM boot
+
+`hps-agent-pair.service` runs `bootstrap-agent` (installed with `agent-setup`, whose request step it reuses, not its
+package install). In order:
+
+1. No certificate in `/etc/ctrl-exec-agent` and a copy on `hps-persist` (`/hps-persist/ctrl-exec-agent`, written by
+   `bootstrap-deploy` from the certificate the host was paired with): the copy is put back, the agent is enabled and
+   started, and nobody is asked. A deployed host starts this way.
+2. A certificate: the agent is enabled and started.
+3. No certificate, and `hps.ips=` and `hps.mac=` on the kernel line (the RAM boot for deployment; `hps.domain=` is there
+   too): the host's registered name is asked of the boot server (`cmd=host_variable&name=HOSTNAME`, as the stock starter does;
+   `hps-<mac without colons>` when none is registered) and made the FQDN with `hps.domain`. `agent-setup --pair-only` then
+   requests pairing under that name, waits out the pairing window (`hps-onboard pair-open <host>`), and the agent is
+   enabled and started when the certificate arrives. A copy of the certificate goes to `hps-persist` when it is mounted.
+4. No certificate and no `hps.ips`/`hps.mac`: nothing is done, and the log says so.
+
+`--pair-only` skips the package set, the agent install and the configuration (the image carries them) and does the pairing
+and the agent unit. No secret is on the kernel line: the operator's window on the boot server approves, and the request
+counts only for the registered name. A refusal by the boot server (exit 3) is not retried by the unit; any other failure
+is, every 30 seconds. The tests are `scripts/tests/test_bsl3_03_agent_pair.bats`, with a fake `ctrl-exec-agent` through
+`agent-setup`'s own test file.
+
+### EFI variables
+
+The initramfs mounts `/sys/firmware/efi/efivars` at its start. `efivarfs` is a module of the Debian kernel, and the initrd
+the kernel package made held no copy of it, so the console said `mount: /sys/firmware/efi/efivars: unknown filesystem type
+'efivarfs'` at every EFI boot. `bootstrap-image/overlay/etc/initramfs-tools/modules` names it, and the build makes the initrd
+again in the tree after the overlay is laid (`update-initramfs -c`, with the build's fixed time). Nothing of the deployment
+needs the variables: `boot-disk-layout` installs GRUB with `--removable --no-nvram`, so no UEFI boot entry is written and
+the firmware finds `EFI/BOOT/BOOTX64.EFI` on the ESP; no script of the layer calls `efibootmgr` (it is in the image for an
+operator).
 
 ### The state volume
 

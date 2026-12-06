@@ -687,3 +687,26 @@ first_run() {
   [[ "$output" == *"agent unit: ctrl-exec-agent.service enabled=enabled active=active"* ]]
   [[ "$output" == *"agent listens on: 127.0.0.1 port 7443 (NOT on an address the boot server can reach)"* ]]
 }
+
+@test "--pair-only (the bootstrap image, which carries the agent): pairs and starts the agent, installs and configures nothing" {
+  cp "$TEST_DIR/agent.src" "$TEST_DIR/inst/ctrl-exec-agent"
+  mkdir -p "$HPS_SYSROOT/etc/ctrl-exec-agent"
+  printf 'port = 7443\n' > "$HPS_SYSROOT/etc/ctrl-exec-agent/agent.conf"
+  touch "$TEST_DIR/unit.disabled" "$TEST_DIR/unit.inactive"
+  run bash "$AS" --pair-only "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  grep -q "^ctrl-exec-agent request-pairing --background --timeout 10 --dispatcher 10.0.0.1 --name bsl-001.lab.hps" "$CALLS"
+  grep -q '^POST http://10.0.0.1/api/api.sh .*"reqid":"abc123def"' "$CALLS"
+  [ -s "$HPS_SYSROOT/etc/ctrl-exec-agent/agent.crt" ]
+  grep -q "^systemctl enable ctrl-exec-agent.service" "$CALLS"
+  grep -q "^systemctl restart ctrl-exec-agent.service" "$CALLS"
+  ! grep -q "^apt-get\|^install.sh\|^GET " "$CALLS"
+  [ ! -e "$HPS_SYSROOT/etc/ctrl-exec-agent/scripts.conf" ]
+  [[ "$output" != *CERT-SECRET-MARKER* ]]
+}
+
+@test "--pair-only without an installed agent is a plain failure that says so" {
+  run bash "$AS" --pair-only "${ARGS[@]}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not installed here"* ]]
+}

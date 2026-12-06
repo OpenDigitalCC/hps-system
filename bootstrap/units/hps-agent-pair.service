@@ -1,0 +1,18 @@
+[Unit]
+Description=The bootstrap image's ctrl-exec agent: paired at the RAM boot for deployment, started on a deployed host
+Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
+After=network-online.target systemd-networkd-wait-online.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/bootstrap-agent
+# the pairing waits for the operator's window on the boot server (hps-onboard pair-open); a refusal (exit 3) is not retried
+TimeoutStartSec=900
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=multi-user.target
