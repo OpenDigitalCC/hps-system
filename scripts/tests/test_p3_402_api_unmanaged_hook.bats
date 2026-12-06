@@ -91,3 +91,12 @@ kinds() {
   [ "$status" -eq 0 ]
   [ "$(kinds)" = "workload-autostart" ]
 }
+
+@test "a BSL,BASE host registered by hand (the layer that carries the base's machines) still gets its autostart" {
+  host STATE UNMANAGED
+  host TYPE BSL,BASE
+  run call_api
+  [ "$status" -eq 0 ]
+  [ "$(kinds)" = "workload-autostart" ]
+  ! grep -q "autostart hook: .* registered by hand (UNMANAGED)" "$TEST_DIR/hps.log"
+}

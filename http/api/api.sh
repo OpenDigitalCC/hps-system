@@ -321,7 +321,11 @@ api_workload_after_pair() {
   # its own state across a restart, so there is nothing to restart for it (ADR 0002,
   # amendment 2026-12-01). The other hooks already do nothing for it: no SCH/TCH type.
   wstate=$(host_registry "$mac" get STATE 2>/dev/null) || wstate=""
-  if [[ "$wstate" == UNMANAGED ]]; then
+  local wtype
+  wtype=$(host_registry "$mac" get TYPE 2>/dev/null) || wtype=""
+  # One exception: a bootstrap layer host that carries the base's machines (TYPE BSL,BASE) is not booted by HPS but its
+  # guests are shut off after a restart like any host's, and the autostart job is the one mechanism that starts them.
+  if [[ "$wstate" == UNMANAGED && ",$wtype," != *,BASE,* ]]; then
     hps_log info "$API_LOG_PREFIX autostart hook: $mac is registered by hand (UNMANAGED); HPS does not boot it, nothing to restart"
     return 0
   fi

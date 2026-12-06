@@ -64,6 +64,8 @@ my %cases = (
     'no type'                     => [ '5254000000b1', { %ok, type => undef }, 'usage', qr/type is required/ ],
     'BSL twice'                   => [ '5254000000b1', { %ok, type => 'BSL,BSL' }, 'usage', qr/given twice/ ],
     'BSL with another'            => [ '5254000000b1', { %ok, type => 'BSL,SCH' }, 'usage', qr/cannot be registered by hand/ ],
+    'BASE alone'                 => [ '5254000000b1', { %ok, type => 'BASE' }, 'usage', qr/BASE is registered by hand only together with BSL/ ],
+    'BASE with BSL and another'   => [ '5254000000b1', { %ok, type => 'BSL,BASE,TCH' }, 'usage', qr/cannot be registered by hand/ ],
     'a malformed MAC'             => [ 'not-a-mac', \%ok, 'usage', qr/Invalid MAC/ ],
     'a short MAC'                 => [ '52:54:00:00:00', \%ok, 'usage', qr/Invalid MAC/ ],
     'a multicast MAC'             => [ '01:00:5e:00:00:01', \%ok, 'usage', qr/multicast/ ],
@@ -198,5 +200,13 @@ ok(!$reg->host_exists($m), 'the host is gone');
 ok(!defined $reg->mac_index->{$m}, 'its MAC is free again');
 $r = $ob->add('5254000000b1', { %ok });
 is($r->{hostname}, 'bsl-001', 'the name and address can be registered again after a forget');
+
+# the layer host that also runs the base's machines: BSL,BASE, UNMANAGED, in either order
+for my $t ([ 'BSL,BASE', '5254000000c1', 'bsl-002', '10.9.0.51' ], [ 'BASE,BSL', '5254000000c2', 'bsl-004', '10.9.0.54' ]) {
+    my $rr = eval { $ob->add($t->[1], { type => $t->[0], hostname => $t->[2], ip => $t->[3] }) };
+    diag(ref($@) ? $@->message : $@) unless $rr;
+    is($reg->host_get($t->[1], 'TYPE'), $t->[0], "$t->[0] is registered");
+    is($reg->host_get($t->[1], 'STATE'), 'UNMANAGED', "and HPS does not boot it");
+}
 
 done_testing;

@@ -935,7 +935,8 @@ sub _boot_mode_steps ($self, $m) {
 # hook (hps-forget-hook.sh dns-dhcp). Only the roles in %ADD_TYPES may be given.
 # pair_open($host, seconds => N): the operator opens the host's pairing window; see below.
 
-my %ADD_TYPES = (BSL => 'a bootstrap layer host (a plain Debian machine HPS does not boot)');
+my %ADD_TYPES = (BSL => 'a bootstrap layer host (a plain Debian machine HPS does not boot)',
+                  BASE => 'only with BSL (--type BSL,BASE): the bootstrap layer host that also runs the machines of the cluster itself');
 our ($PAIR_MIN, $PAIR_MAX) = (60, 600);    # the job runner and the dispatcher stop at 600 s (HPS::Jobs)
 
 sub _ip_int ($ip) {
@@ -1034,6 +1035,8 @@ sub add ($self, $mac, $a) {
         _fail('usage', "type '$t' given twice") if $seen{$t}++;
         push @t, $t;
     }
+    _fail('usage', "type '$type': BASE is registered by hand only together with BSL (--type BSL,BASE), and takes no other role")
+        if $seen{BASE} && (!$seen{BSL} || @t != 2);
 
     my $name = $a->{hostname};
     _fail('usage', 'hostname is required (--hostname NAME)') unless defined $name && length $name;
