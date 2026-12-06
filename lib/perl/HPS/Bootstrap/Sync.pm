@@ -47,8 +47,8 @@ sub new ($class, %o) {
         out       => $o{out} // "$res/bootstrap",
         tree      => $o{tree},
         proxy     => $o{proxy},
-        mirror    => $o{mirror} // 'http://deb.debian.org/debian',
-        security  => $o{security} // 'http://security.debian.org/debian-security',
+        mirror    => $o{mirror} // 'https://deb.debian.org/debian',
+        security  => $o{security} // 'https://security.debian.org/debian-security',
         release   => $o{release} // 'trixie',
         keyring   => $o{keyring} // '/usr/share/keyrings/debian-archive-keyring.gpg',
         extras    => $o{extras} // '',
@@ -113,23 +113,24 @@ sub check_proxy ($self) {
 # fetch($url, $dest): one file through the proxy (curl as hps-starter sync runs it); a refusal names the host
 sub fetch ($self, $url, $dest) {
     $self->{starter} //= HPS::Starter->new(resources => $self->{work}, proxy => $self->{proxy}, curl => $self->{curl}, logger => sub { });
-    eval { $self->{starter}->_fetch([ [ $url, $dest ] ]); 1 } or do {
-        my $e = $@;
-        my $m = ref $e && $e->can('message') ? $e->message : "$e";
-        $m =~ s/\s+\z//;
-        fail_with(1, $m);
-    };
+    eval { $self->{starter}->_fetch([ [ $url, $dest ] ]); 1 } or $self->fetch_failed($@);
     return;
+}
+
+# fetch_failed($error): a refused fetch as exit 1. A 405 from the proxy for an http:// address says what it means:
+# the proxy takes CONNECT only (https) and does not relay plain http
+sub fetch_failed ($self, $e) {
+    my $m = ref $e && $e->can('message') ? $e->message : "$e";
+    $m =~ s/\s+\z//;
+    $m .= "\n  the proxy $self->{proxy} does not relay plain http (it answered 405): an https mirror is the answer"
+        . ' (cluster keys bootstrap_debian_mirror and bootstrap_debian_security_mirror, or --mirror and --security-mirror, as https://host/path)'
+        if defined $self->{proxy} && $m =~ /returned error: 405 \(http:\/\//;
+    fail_with(1, $m);
 }
 
 sub fetch_many ($self, $pairs) {
     $self->{starter} //= HPS::Starter->new(resources => $self->{work}, proxy => $self->{proxy}, curl => $self->{curl}, logger => sub { });
-    eval { $self->{starter}->_fetch($pairs); 1 } or do {
-        my $e = $@;
-        my $m = ref $e && $e->can('message') ? $e->message : "$e";
-        $m =~ s/\s+\z//;
-        fail_with(1, $m);
-    };
+    eval { $self->{starter}->_fetch($pairs); 1 } or $self->fetch_failed($@);
     return;
 }
 

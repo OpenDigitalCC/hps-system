@@ -239,6 +239,19 @@ ok(unchanged(), 'the held set is as it was after the package refusals');
     ($r2, $e2) = try_sync(mirror => 'http://127.0.0.1:9/debian', proxy => 'http://127.0.0.1:1');
     ok(!$r2 && ref $e2 && $e2->{code} == 1 && $e2->{msg} =~ /upstream refused or unreachable via proxy http:\/\/127\.0\.0\.1:1: host 127\.0\.0\.1/, 'a proxy that refuses is reported with the host and the proxy, exit 1');
     ok(unchanged(), 'the held set is as it was');
+    # a proxy that takes CONNECT only answers an http:// address with 405
+    my $deny = "$root/curl-405";
+    SyncFixture::spit($deny, "#!/bin/sh\necho 'curl: (22) The requested URL returned error: 405' >&2\nexit 22\n");
+    chmod 0755, $deny;
+    ($r2, $e2) = try_sync(mirror => 'http://deb.example.test/debian', proxy => 'http://127.0.0.1:1', curl => $deny);
+    ok(!$r2 && ref $e2 && $e2->{code} == 1 && $e2->{msg} =~ /does not relay plain http/ && $e2->{msg} =~ /an https mirror is the answer/,
+        'a 405 from the proxy for an http mirror says the proxy does not relay plain http and an https mirror is the answer');
+    ($r2, $e2) = try_sync(mirror => 'https://deb.example.test/debian', proxy => 'http://127.0.0.1:1', curl => $deny);
+    ok(!$r2 && ref $e2 && $e2->{code} == 1 && $e2->{msg} !~ /does not relay plain http/, 'the same 405 for an https mirror is not blamed on plain http');
+    my $dflt = HPS::Bootstrap::Sync->new(resources => $res);
+    is($dflt->{mirror}, 'https://deb.debian.org/debian', 'the default mirror is https');
+    is($dflt->{security}, 'https://security.debian.org/debian-security', 'the default security mirror is https');
+    is(HPS::Bootstrap::Sync->new(resources => $res, mirror => 'http://m.example.test/debian')->{mirror}, 'http://m.example.test/debian', 'an http mirror a site sets is kept');
     ($r2, $e2) = try_sync(proxy => 'ftp://x');
     ok(!$r2 && ref $e2 && $e2->{code} == 2, 'a proxy that is not http://host:port is a usage error');
 }

@@ -90,12 +90,15 @@ hps-bootstrap sync [--proxy http://HOST:PORT] [--mirror URL] [--security-mirror 
 
 Where it fetches from
 :   The suites `<release>` and `<release>-updates` on the mirror and `<release>-security` on the security mirror,
-    component `main`, architecture `amd64`. The defaults are `trixie`, `http://deb.debian.org/debian` and
-    `http://security.debian.org/debian-security`; the cluster keys `bootstrap_debian_release`,
+    component `main`, architecture `amd64`. The defaults are `trixie`, `https://deb.debian.org/debian` and
+    `https://security.debian.org/debian-security`; the cluster keys `bootstrap_debian_release`,
     `bootstrap_debian_mirror` and `bootstrap_debian_security_mirror` name others, and the options override the keys.
     The only way out is the proxy: `--proxy`, else the cluster key `egress_proxy`. With none, and an address that is
     not `file://`, the sync is refused (exit 3). A proxy that refuses is reported with its address and the host it
     was asked for, exit 1. The hosts the proxy is asked for are the two mirrors.
+    The defaults are `https://` because the cluster's egress proxy relays CONNECT only: a plain `http://` address
+    gets a 405 from it, and the error then says that the proxy does not relay plain http and that an https mirror
+    is the answer. An `http://` mirror a site sets is still accepted.
 
 What is verified
 :   The signature of each `InRelease`, with `gpgv` against the archive keyring

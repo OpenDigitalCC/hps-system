@@ -244,10 +244,10 @@ my @CATALOGUE = (
         rule => 'regex:http://[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5}', default => ''),
     # The held package set of the bootstrap image (docs/BOOTSTRAP.md "Filling the held set"): read by hps-bootstrap sync.
     _q(key => 'bootstrap_debian_mirror', group => 'operator', menu => 0,
-        prompt => 'The Debian archive hps-bootstrap sync reads (through egress_proxy), http(s)://host/path (empty: http://deb.debian.org/debian)',
+        prompt => 'The Debian archive hps-bootstrap sync reads (through egress_proxy), http(s)://host/path (empty: https://deb.debian.org/debian)',
         rule => 'regex:https?://[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?(/[A-Za-z0-9._/-]{0,200})?', default => ''),
     _q(key => 'bootstrap_debian_security_mirror', group => 'operator', menu => 0,
-        prompt => 'The Debian security archive hps-bootstrap sync reads, http(s)://host/path (empty: http://security.debian.org/debian-security)',
+        prompt => 'The Debian security archive hps-bootstrap sync reads, http(s)://host/path (empty: https://security.debian.org/debian-security)',
         rule => 'regex:https?://[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?(/[A-Za-z0-9._/-]{0,200})?', default => ''),
     _q(key => 'bootstrap_debian_release', group => 'operator', menu => 0,
         prompt => 'The Debian suite of the bootstrap image; its -updates and -security suites are read too (empty: trixie)',
