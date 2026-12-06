@@ -242,7 +242,7 @@ RSYSLOG_DERIVED_EVENTS=(
   'off|$msg contains "reboot: Power down" or $msg contains "Reached target System Power Off"|info|node|off'
   'down|$msg contains "Stopping HPS: stop guests"|info|node|down'
   'held|$msg contains " is HELD " or ($programname startswith "console-" and $msg contains "held for onboarding")|notice|pairing|held'
-  'bmc|$msg contains "hps-bmc: action=" and not ($msg contains "action=status") and not ($msg contains "action=sensors")|notice|power|done'
+  'bmc|$msg contains "hps-bmc: action=" and not ($msg contains "action=status") and not ($msg contains "action=sensors") and not ($msg contains "action=storage")|notice|power|done'
   'node-fault|$msg contains "hps-node:" and $msg contains "FAULT"|warning|node|error'
   'node|$msg contains "hps-node:"|notice|node|done'
   'storage|$msg contains "hps-storage:" and $msg contains " exit "|notice|storage|done'

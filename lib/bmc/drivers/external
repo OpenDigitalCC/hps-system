@@ -52,11 +52,11 @@ act_status() {
 main() {
   local action="${1:-}"
   case "$action" in
-    status | on | off | force-off | reset | pxe-once | identify | sensors | console) ;;
-    *) die 1 "usage: external status|on|off|force-off|reset|pxe-once|identify|sensors|console" ;;
+    status | on | off | force-off | reset | pxe-once | identify | sensors | storage | console) ;;
+    *) die 1 "usage: external status|on|off|force-off|reset|pxe-once|identify|sensors|storage|console" ;;
   esac
   case "$action" in
-    pxe-once | identify | sensors | console) die 5 "$action is not supported by a power device" ;;
+    pxe-once | identify | sensors | storage | console) die 5 "$action is not supported by a power device" ;;
   esac
   cred="$(cat || true)"
   case "$action" in

@@ -34,7 +34,7 @@ package HPS::BMC::Error {
 }
 
 my $LIBBMC = File::Spec->catdir(dirname(dirname(dirname(File::Spec->rel2abs(__FILE__)))), 'bmc');
-my %ACTIONS = map { $_ => 1 } qw(status on off force-off reset pxe-once identify sensors);
+my %ACTIONS = map { $_ => 1 } qw(status on off force-off reset pxe-once identify sensors storage);
 my $NAME_RE = qr/^[a-z0-9][a-z0-9_-]*$/;
 my $OPT_RE  = qr/^[a-z][a-z0-9_]*$/;
 
@@ -449,6 +449,15 @@ sub run ($self, $host, $action) {
     $self->_log($res->{rc} == 0 ? 'info' : 'warn',
         "action=$action host=$r->{mac} driver=$r->{driver} exit=$res->{rc} tries=$res->{tries}")
         unless $action eq 'sensors' && $res->{rc} == 0;
+    if ($action eq 'storage' && $res->{rc} == 0) {
+        my $s = eval { normalise_storage(JSON::PP::decode_json($res->{stdout})) };
+        if ($s) { $res->{storage} = $s }
+        else {
+            $res->{rc} = 1;
+            $res->{stderr} .= "Driver $r->{driver} printed no valid storage JSON\n";
+            $self->_log('warn', "action=storage host=$r->{mac} driver=$r->{driver} exit=1 tries=$res->{tries}");
+        }
+    }
     if ($action eq 'sensors' && $res->{rc} == 0) {
         my $s = eval { normalise_sensors(JSON::PP::decode_json($res->{stdout})) };
         if ($s) { $res->{sensors} = $s }
@@ -458,7 +467,7 @@ sub run ($self, $host, $action) {
             $self->_log('warn', "action=sensors host=$r->{mac} driver=$r->{driver} exit=1 tries=$res->{tries}");
         }
     }
-    return $res if $action eq 'sensors';    # read-only: bmc_last and the power keys are left as they are
+    return $res if $action eq 'sensors' || $action eq 'storage';    # read-only: bmc_last and the power keys are left as they are
     if ($action eq 'status' && $res->{rc} == 0) {
         my $st = eval { JSON::PP::decode_json($res->{stdout}) };
         if (ref $st eq 'HASH') {
@@ -511,6 +520,40 @@ sub normalise_sensors ($d) {
     my $w = $num->($p->{consumed_watts});
     $power{consumed_watts} = $w if defined $w;
     return { fans => \@fans, temperatures => \@temps, power => \%power };
+}
+
+# normalise_storage($doc): the driver's storage document reduced to the contract (docs/BMC.md "Storage") by a list of the
+# keys that are kept, so that a field a driver passed on that is not in it (a serial number, a WWID, a SMART figure, a
+# temperature, a drive's firmware) never reaches the output: {smartstorage => present|absent, http => n|undef, unreadable =>
+# [{path, http}], controllers => [{id, model, firmware, mode, cache_mib, backup_power, location, health, logical_drives =>
+# [{number, raid, size_mib, status, members => [location]}], physical_drives => [{location, interface, model, size_mib,
+# health, state, use, role, member_of => [number]}], unreadable => [{path, http}]}]}. Every figure absent is undef (printed
+# -). Dies when the document is not that shape.
+sub normalise_storage ($d) {
+    die "not an object\n" unless ref $d eq 'HASH';
+    my $str = sub ($v) { return (defined $v && !ref $v && length $v) ? "$v" : undef };
+    my $num = sub ($v) { return (defined $v && !ref $v && $v =~ /\A-?[0-9]+(?:\.[0-9]+)?\z/) ? $v + 0 : undef };
+    my $list = sub ($v, $what) { $v //= []; die "$what is not a list\n" unless ref $v eq 'ARRAY'; return grep { ref $_ eq 'HASH' } @$v };
+    my $unread = sub ($v) { return [ map { +{ path => $str->($_->{path}), http => $str->($_->{http}) } } $list->($v, 'unreadable') ] };
+    my @ctl;
+    for my $c ($list->($d->{controllers}, 'controllers')) {
+        my %o = map { $_ => $str->($c->{$_}) } qw(id model firmware mode backup_power location health);
+        $o{cache_mib} = $num->($c->{cache_mib});
+        $o{logical_drives} = [ map {
+            +{ number => $str->($_->{number}), raid => $str->($_->{raid}), size_mib => $num->($_->{size_mib}), status => $str->($_->{status}),
+               members => [ grep { defined } map { $str->($_) } (ref $_->{members} eq 'ARRAY' ? @{ $_->{members} } : ()) ] }
+        } $list->($c->{logical_drives}, 'logical_drives') ];
+        $o{physical_drives} = [ map {
+            +{ location => $str->($_->{location}), interface => $str->($_->{interface}), model => $str->($_->{model}),
+               size_mib => $num->($_->{size_mib}), health => $str->($_->{health}), state => $str->($_->{state}), use => $str->($_->{use}),
+               role => (($str->($_->{role}) // '') =~ /\A(?:member|spare|unassigned|failed)\z/ ? $_->{role} : 'unassigned'),
+               member_of => [ grep { defined } map { $str->($_) } (ref $_->{member_of} eq 'ARRAY' ? @{ $_->{member_of} } : ()) ] }
+        } $list->($c->{physical_drives}, 'physical_drives') ];
+        $o{unreadable} = $unread->($c->{unreadable});
+        push @ctl, \%o;
+    }
+    return { smartstorage => (($str->($d->{smartstorage}) // '') eq 'absent' ? 'absent' : 'present'), http => $num->($d->{http}),
+        unreadable => $unread->($d->{unreadable}), controllers => \@ctl };
 }
 
 # _settle_before_on($r, $cred): a driver answers "already on" from one read of the

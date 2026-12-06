@@ -753,6 +753,9 @@ Out-of-band power and console. `<host>` as above.
   `hps-workload start` does, and are refused (exit 3) while they do not answer;
   `--no-boot-wait` skips that.
 
+`hps-bmc storage <host> [--json]`
+: The array controllers, logical drives and physical drives of an HPE iLO (read-only; "Storage" in `docs/BMC.md`); no serial numbers, WWIDs or SMART figures.
+
 `hps-bmc sensors <host> [--json]`
 : Fans, temperatures and power as the BMC reports them (read-only; "Sensors" in
   `docs/BMC.md`). The boot server records them every monitor tick as the check `bmc`

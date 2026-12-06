@@ -7,6 +7,7 @@
 # the mode is sent only when the system lists it (later iLO generations).
 # The serial console is the iLO Virtual Serial Port over ssh (console-common.sh).
 # sensors reads /redfish/v1/Chassis/1/Thermal/ and Power/ (read-only).
+# storage reads /redfish/v1/Systems/1/SmartStorage/ArrayControllers/ (read-only; below).
 # See docs/BMC.md.
 set -euo pipefail
 export RF_NAME=hpe-ilo
@@ -19,4 +20,159 @@ export RF_CONSOLE=ssh-vsp
 here="$(dirname "$(readlink -f "$0")")"
 # shellcheck source=../redfish-common.sh
 . "$here/../redfish-common.sh"
+
+# The storage document (docs/BMC.md "Storage"): one jq program over
+# {controllers: [{path, doc, logical: [{path, doc, data: [member docs or ids]}], disks: [docs], unreadable: [{path, http}]}]}.
+# Only the fields below are kept: the model, firmware, mode, cache and backup power of the controller, the
+# number, RAID level, size, status and members of a logical drive, the location, interface, model, size, health
+# and use of a physical drive. No serial number, WWID or unique identifier, no SMART or wear figure, no temperature,
+# no firmware of a drive, no encryption or erase capability is read into the document (a persistent inventory and a
+# disk-capability probe are reserved work). An absent field is null.
+# shellcheck disable=SC2016  # jq program, not shell
+RF_STORAGE_JQ='
+def s: if . == null or (type == "object") or (type == "array") then null else tostring end;
+def mib($mi; $gb): if $mi != null and ($mi|type) == "number" then $mi
+  elif $gb != null and ($gb|type) == "number" then (($gb * 1000000000 / 1048576) | round) else null end;
+def lc: ascii_downcase;
+def mode($m): if $m == null then null elif ($m|lc) == "raid" then "RAID" elif ($m|lc) == "hba" then "HBA" elif ($m|lc) == "mixed" then "mixed" else $m end;
+def fw: (.FirmwareVersion // {}) | if type == "object" then ((.Current // {}).VersionString // .VersionString) else . end | s;
+def health: (.Status // {}) | .Health | s;
+def state: (.Status // {}) | .State | s;
+def lastseg: (. // "") | rtrimstr("/") | split("/") | last;
+. as $in
+| { controllers: [ $in.controllers[] | . as $c
+    | ($c.doc // {}) as $d
+    | ($c.logical | map(
+        ((.doc // {}) ) as $l
+        | { number: (($l.LogicalDriveNumber // ($c.path | lastseg)) | s),
+            raid: ($l.Raid | s),
+            size_mib: mib($l.CapacityMiB; $l.CapacityGB),
+            status: ($l | health),
+            members: [ (.data // [])[] | (if type == "object" then .Location else . end) | s | select(. != null) ] } )) as $lds
+    | { id: (($d.Id // ($c.path | lastseg)) | s),
+        model: ($d.Model | s),
+        firmware: ($d | fw),
+        mode: mode($d.CurrentOperatingMode | s),
+        cache_mib: (if ($d.CacheMemorySizeMiB|type) == "number" then $d.CacheMemorySizeMiB else null end),
+        backup_power: ($d.BackupPowerSourceStatus | s),
+        location: ($d.Location | s),
+        health: ($d | health),
+        logical_drives: $lds,
+        physical_drives: [ $c.disks[] | . as $p
+          | (($p.Location | s)) as $loc
+          | ([ $lds[] | select(.members | index($loc)) | .number ]) as $of
+          | ([ ($p.DiskDriveUse | s), ($p | state), (($p.DiskDriveStatusReasons // []) | if type == "array" then map(tostring) | join(",") else tostring end) ] | map(. // "") | join(" ") | lc) as $words
+          | ($p.DiskDriveUse | s) as $use
+          | { location: $loc, interface: ($p.InterfaceType | s), model: ($p.Model | s),
+              size_mib: mib($p.CapacityMiB; $p.CapacityGB), health: ($p | health), state: ($p | state), use: $use,
+              member_of: $of,
+              role: (if ($words | test("fail")) then "failed"
+                     elif ($of | length) > 0 then "member"
+                     elif (($use // "") | lc | test("spare")) then "spare"
+                     elif (($use // "") | lc | test("data|member|logical")) then "member"
+                     else "unassigned" end) } ],
+        unreadable: $c.unreadable } ],
+    unreadable: ($in.unreadable // []),
+    smartstorage: ($in.smartstorage // "present"),
+    http: ($in.http // null) }'
+
+# st_member_paths: the paths of the members of the collection in RF_BODY (Members, or the older links.Member), plain
+# /redfish/v1 paths only.
+st_member_paths() {
+  jq -r '((.Members // [])[]["@odata.id"]?), ((.links.Member // [])[].href?) | select(type == "string" and test("^/redfish/v1/[A-Za-z0-9/_.-]*$"))' <<< "$RF_BODY" | awk '!seen[$0]++'
+}
+
+# st_link <document json> <name> <default>: the path a document links to under Links or links, else the default.
+st_link() {
+  local p
+  p="$(jq -r --arg n "$2" '[(.Links // {})[$n], (.links // {})[$n]] | map(select(type == "object") | (.["@odata.id"] // .href)) | map(select(type == "string" and test("^/redfish/v1/[A-Za-z0-9/_.-]*$"))) | .[0] // empty' <<< "$1")"
+  printf '%s' "${p:-$3}"
+}
+
+# st_read <path>: GET it. 0 with the document in RF_BODY when it is readable; 1 when it is not (an HTTP status other than 2xx,
+# or a body that is not JSON), the status in ST_HTTP. A refused credential (401, 403) ends the action as everywhere (exit 3).
+st_read() {
+  ST_HTTP=""
+  rf_req GET "$1"
+  case "$RF_CODE" in
+    401 | 403) rf_check "read $1" ;;
+    2??) ;;
+    *) ST_HTTP="$RF_CODE"; return 1 ;;
+  esac
+  jq -e . <<< "$RF_BODY" > /dev/null 2>&1 || { ST_HTTP="$RF_CODE not JSON"; return 1; }
+}
+
+# st_note <array json> <path>: the array with {path, http: ST_HTTP} added.
+st_note() { jq -c --arg p "$2" --arg h "$ST_HTTP" '. + [{path: $p, http: $h}]' <<< "$1"; }
+
+# act_storage: the array controllers under SmartStorage, their logical drives and physical drives. GET only. stdout: one
+# JSON line. Exit 0 with what was read: a tree that is not there (404) or a part that cannot be read is said, never fatal;
+# a refused credential is exit 3 and an unreachable BMC exit 4 as everywhere.
+act_storage() {
+  local root cp cdoc lpath dpath dm ldoc ddoc data lp m ctrls='[]' unread='[]' logical disks cunread
+  local -a cpaths
+  local -a pmem lmem dmem
+  root="${RF_SYSTEM_DEFAULT%/}/SmartStorage/ArrayControllers/"
+  rf_req GET "$root"
+  case "$RF_CODE" in
+    401 | 403) rf_check "read $root" ;;
+    404 | 405 | 501)
+      printf '{"controllers":[],"unreadable":[],"smartstorage":"absent","http":%s}\n' "$RF_CODE" | jq -c "$RF_STORAGE_JQ"
+      return 0 ;;
+    2??) ;;
+    *) ST_HTTP="$RF_CODE"; unread="$(st_note "$unread" "$root")"; jq -cn --argjson u "$unread" '{controllers: [], unreadable: $u}' | jq -c "$RF_STORAGE_JQ"; return 0 ;;
+  esac
+  mapfile -t cpaths < <(st_member_paths)
+  for cp in "${cpaths[@]}"; do
+    cunread='[]'
+    logical='[]'
+    disks='[]'
+    if ! st_read "$cp"; then
+      unread="$(st_note "$unread" "$cp")"
+      continue
+    fi
+    cdoc="$RF_BODY"
+    lpath="$(st_link "$cdoc" LogicalDrives "${cp%/}/LogicalDrives/")"
+    dpath="$(st_link "$cdoc" PhysicalDrives "${cp%/}/DiskDrives/")"
+    # the disks first: a logical drive names its members by their documents' links
+    if st_read "$dpath"; then
+      mapfile -t pmem < <(st_member_paths)
+      for m in "${pmem[@]}"; do
+        if st_read "$m"; then disks="$(jq -c --argjson d "$RF_BODY" --arg p "$m" '. + [$d + {"@odata.id": $p}]' <<< "$disks")"
+        else cunread="$(st_note "$cunread" "$m")"; fi
+      done
+    else
+      cunread="$(st_note "$cunread" "$dpath")"
+    fi
+    if st_read "$lpath"; then
+      mapfile -t lmem < <(st_member_paths)
+      for lp in "${lmem[@]}"; do
+        if ! st_read "$lp"; then cunread="$(st_note "$cunread" "$lp")"; continue; fi
+        ldoc="$RF_BODY"
+        data='[]'
+        dm="$(st_link "$ldoc" DataDrives "${lp%/}/DataDrives/")"
+        if st_read "$dm"; then
+          mapfile -t dmem < <(st_member_paths)
+          for m in "${dmem[@]}"; do
+            # a member is a disk this controller has (its location is read from that document), else its own document is read
+            ddoc="$(jq -c --arg p "$m" '[.[] | select(."@odata.id" == $p)] | .[0] // empty' <<< "$disks")"
+            if [[ -z "$ddoc" ]]; then
+              if st_read "$m"; then ddoc="$RF_BODY"; else cunread="$(st_note "$cunread" "$m")"; continue; fi
+            fi
+            data="$(jq -c --argjson d "$ddoc" '. + [$d]' <<< "$data")"
+          done
+        else
+          cunread="$(st_note "$cunread" "$dm")"
+        fi
+        logical="$(jq -c --argjson d "$ldoc" --argjson data "$data" --arg p "$lp" '. + [{path: $p, doc: $d, data: $data}]' <<< "$logical")"
+      done
+    else
+      cunread="$(st_note "$cunread" "$lpath")"
+    fi
+    ctrls="$(jq -c --arg p "$cp" --argjson d "$cdoc" --argjson l "$logical" --argjson k "$disks" --argjson u "$cunread" \
+      '. + [{path: $p, doc: $d, logical: $l, disks: $k, unreadable: $u}]' <<< "$ctrls")"
+  done
+  jq -cn --argjson c "$ctrls" --argjson u "$unread" '{controllers: $c, unreadable: $u}' | jq -c "$RF_STORAGE_JQ"
+}
+
 rf_main "$@"

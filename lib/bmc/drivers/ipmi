@@ -148,9 +148,10 @@ current_power() {
 main() {
   local action="${1:-}"
   case "$action" in
-    status | on | off | force-off | reset | pxe-once | identify | sensors | console) ;;
-    *) die 1 "usage: ipmi status|on|off|force-off|reset|pxe-once|identify|sensors|console" ;;
+    status | on | off | force-off | reset | pxe-once | identify | sensors | storage | console) ;;
+    *) die 1 "usage: ipmi status|on|off|force-off|reset|pxe-once|identify|sensors|storage|console" ;;
   esac
+  [[ "$action" != storage ]] || die 5 "storage is not supported by this driver"
   if [[ "$action" == console ]]; then
     act_console
     return

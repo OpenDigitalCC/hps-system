@@ -25,6 +25,9 @@ Usage:
   hps-bmc status <host> --json      {"power":"on|off|unknown","model","serial","bmc_firmware"}
   hps-bmc sensors <host> [--json]
       fans, temperatures and power read from the BMC (read-only; docs/BMC.md "Sensors")
+  hps-bmc storage <host> [--json]
+      the array controllers, logical drives and physical drives the BMC reports (read-only; hpe-ilo only:
+      docs/BMC.md "Storage"); no serial number, WWID or SMART figure is read
   hps-bmc console <host> [--seconds N]
       serial console: stdin keystrokes in, console output out; ends after N seconds
       (1..3600, default 600) or when the far end closes, then detaches cleanly
@@ -95,6 +98,57 @@ sub cmd_sensors {
     if ($json) { print JSON::PP->new->canonical->encode($r->{sensors}), "\n"; return 0 }
     print render_sensors($r->{sensors});
     return 0;
+}
+
+sub cmd_storage {
+    my ($bmc, @args) = @_;
+    my $json;
+    GetOptionsFromArray(\@args, 'json' => \$json) or return usage();
+    return usage('storage needs one host') unless @args == 1;
+    my $r = $bmc->run($args[0], 'storage');
+    print STDERR $r->{stderr} if length $r->{stderr};
+    return $r->{rc} unless $r->{storage};
+    if ($json) { print JSON::PP->new->canonical->encode($r->{storage}), "\n"; return 0 }
+    print render_storage($r->{storage});
+    return 0;
+}
+
+# gib($mib): a size in MiB as GiB with one decimal, or - when absent.
+sub gib { my ($m) = @_; return defined $m ? sprintf('%.1f GiB', $m / 1024) : '-' }
+sub dash { my ($v) = @_; return defined $v && length $v ? $v : '-' }
+
+# render_storage(\%storage): the text form, a controller at a time.
+sub render_storage {
+    my ($s) = @_;
+    my $out = '';
+    if ($s->{smartstorage} eq 'absent') {
+        return "no SmartStorage tree on this BMC (HTTP " . dash($s->{http}) . "): no array controller is reported\n";
+    }
+    $out .= "unreadable: $_->{path} (HTTP " . dash($_->{http}) . ")\n" for @{ $s->{unreadable} };
+    $out .= "no array controller is reported\n" unless @{ $s->{controllers} } || @{ $s->{unreadable} };
+    for my $c (@{ $s->{controllers} }) {
+        $out .= sprintf("controller %s  %s  firmware %s  mode %s  health %s\n", map { dash($_) } @$c{qw(id model firmware mode health)});
+        $out .= sprintf("  location %s  cache %s  backup power %s\n", dash($c->{location}), defined $c->{cache_mib} ? "$c->{cache_mib} MiB" : '-', dash($c->{backup_power}));
+        if (@{ $c->{logical_drives} }) {
+            $out .= "  logical drives:\n";
+            $out .= sprintf("    %-3s %-5s %-11s %-9s %s\n", '#', 'RAID', 'size', 'status', 'members');
+            $out .= sprintf("    %-3s %-5s %-11s %-9s %s\n", dash($_->{number}), dash($_->{raid}), gib($_->{size_mib}), dash($_->{status}),
+                (@{ $_->{members} } ? join(', ', @{ $_->{members} }) : '-')) for @{ $c->{logical_drives} };
+        }
+        else { $out .= "  logical drives: none\n" }
+        if (@{ $c->{physical_drives} }) {
+            $out .= "  physical drives:\n";
+            $out .= sprintf("    %-10s %-9s %-22s %-11s %-9s %s\n", qw(location interface model size health role));
+            for my $p (@{ $c->{physical_drives} }) {
+                my $role = $p->{role} eq 'member' ? 'member of LD ' . (@{ $p->{member_of} } ? join(',', @{ $p->{member_of} }) : '-')
+                    : $p->{role} eq 'failed' ? 'failed' . (@{ $p->{member_of} } ? ' (member of LD ' . join(',', @{ $p->{member_of} }) . ')' : '') : $p->{role};
+                $out .= sprintf("    %-10s %-9s %-22s %-11s %-9s %s\n", dash($p->{location}), dash($p->{interface}), dash($p->{model}), gib($p->{size_mib}), dash($p->{health}), $role);
+            }
+        }
+        else { $out .= "  physical drives: none\n" }
+        $out .= "  unreadable: $_->{path} (HTTP " . dash($_->{http}) . ")\n" for @{ $c->{unreadable} };
+    }
+    return $out;
 }
 
 # render_sensors(\%sensors): the text form, one sensor a line.
@@ -213,6 +267,7 @@ sub main {
     my $bmc = HPS::BMC->new;
     return cmd_action($bmc, $cmd, @args) if $ACTION{$cmd};
     return cmd_sensors($bmc, @args)  if $cmd eq 'sensors';
+    return cmd_storage($bmc, @args)  if $cmd eq 'storage';
     return cmd_console($bmc, @args)  if $cmd eq 'console';
     return cmd_set($bmc, @args)        if $cmd eq 'set';
     return cmd_credential($bmc, @args) if $cmd eq 'credential';

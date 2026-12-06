@@ -21,6 +21,7 @@ never get an interface there).
 ```
 hps-bmc status|on|off|force-off|reset|pxe-once|identify <host> [--json]
 hps-bmc sensors <host> [--json]
+hps-bmc storage <host> [--json]
 hps-bmc console <host> [--seconds N]
 hps-bmc set <host> --driver NAME|auto [--addr A] [--option k=v]...
 hps-bmc credential <host|device:NAME> [--user U]
@@ -120,6 +121,60 @@ or `status`. The command prints `on` or `off` for `status`, reads the
 credential on stdin, and exits 0, or 3/4/5/1 as the contract says. `reset`
 cycles the outlet (`off`, `BMC_OPT_cycle_delay` seconds, default 5, `on`).
 A device still used by a host cannot be deleted.
+
+
+## Storage
+
+`hps-bmc storage <host> [--json]` reads the array controllers the BMC reports, their logical drives and their physical drives:
+what the controller holds and presents, which a node's own tools cannot say when the controller hides drives from the
+operating system (the lab's DL360 has two SAS disks its Smart Array holds and does not present, `masked ... Exp=0` in the
+kernel log). It is read-only, for the `hpe-ilo` driver only; every other driver answers `storage is not supported by this
+driver` (exit 5). Only GET requests are sent (a test asserts the method of every request); the credential is handled as for
+every action; the action is open to the operator API beside `sensors` and leaves the audit line `action=storage host=<mac>
+driver=hpe-ilo exit=<n>` (the `bmc` event rule of `docs/LOGGING.md` leaves it out, as a read).
+
+The driver walks `/redfish/v1/Systems/1/SmartStorage/ArrayControllers/` (iLO 4 schema of that tree): each member controller,
+its `LogicalDrives` collection (each logical drive and its `DataDrives`, the members) and its physical drives (the
+controller's `Links.PhysicalDrives`, else `DiskDrives`). Only paths of the `/redfish/v1/` tree are followed. A field the BMC
+does not give prints `-` (null in `--json`); a sub-tree that cannot be read is said as unreadable with its HTTP status, and
+the action still exits 0 with what it has; a BMC with no SmartStorage tree (404) is said as that, exit 0; a refused credential
+is exit 3 and an unreachable BMC exit 4 as for the other reads.
+
+What is kept, and nothing else (the driver's jq program and `HPS::BMC::normalise_storage` each hold the list):
+
+- controller: `id`, `model`, `firmware` (the version string), `mode` (`CurrentOperatingMode`: RAID, HBA, mixed, else the BMC's
+  own word), `cache_mib`, `backup_power` (`BackupPowerSourceStatus`), `location`, `health`;
+- logical drive: `number`, `raid` (level), `size_mib` (`CapacityMiB`, else `CapacityGB` converted), `status` (health), `members`
+  (the locations of its `DataDrives`);
+- physical drive: `location`, `interface`, `model`, `size_mib`, `health` and `state` (the BMC's own words), `use`
+  (`DiskDriveUse` as given), `member_of` (the logical drive numbers whose members hold its location) and `role`: `failed`
+  when the use, state or status reasons name a failure, else `member` (it is a member of a logical drive, or the BMC says its use
+  is data), `spare` (use says spare), else `unassigned`.
+
+Deliberately not read or printed: serial numbers, WWIDs and volume identifiers, SMART attributes, wear, temperatures of a
+drive, firmware of a drive, encryption and erase capability. A persistent inventory and a disk-capability probe are reserved
+work and are not started here. A test pins that neither the output nor `--json` carries any of them though the fake BMC's
+answer holds them all.
+
+The text form, for a RAID controller with one RAID 1 logical drive of two members and two unassigned drives:
+
+```
+controller 0  Smart Array P440ar Controller  firmware 4.02  mode RAID  health OK
+  location Embedded  cache 2048 MiB  backup power Present
+  logical drives:
+    #   RAID  size        status    members
+    1   1     279.4 GiB   OK        1I:1:1, 1I:1:2
+  physical drives:
+    location   interface model                  size        health    role
+    1I:1:1     SAS       EXAMPLE-MODEL-300      279.4 GiB   OK        member of LD 1
+    1I:1:2     SAS       EXAMPLE-MODEL-300      279.4 GiB   OK        member of LD 1
+    1I:1:3     SAS       EXAMPLE-MODEL-300      279.4 GiB   OK        unassigned
+    1I:1:4     SAS       EXAMPLE-MODEL-300      279.4 GiB   OK        unassigned
+```
+
+`--json` prints `{smartstorage: present|absent, http, unreadable: [{path, http}], controllers: [...]}` with the keys above.
+The field names are those the HPE iLO 4 schema of the tree names; the tool is tested against fixtures of that shape
+(`scripts/tests/data/bmc-storage`) and a first read of the real iLO is the proof.
 
 ## Sensors
 

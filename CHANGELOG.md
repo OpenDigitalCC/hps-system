@@ -12,6 +12,10 @@ grouped into thematic spans rather than version headings. Full detail always
 lives in the git log; follow a commit ref into the log for the specifics. New
 capabilities and removals are called out explicitly.
 
+## 2026-12-06
+
+- **Added** `hps-bmc storage <host> [--json]`: a read-only look, through the `hpe-ilo` driver, at the array controllers of an iLO (model, firmware, mode, cache and backup power), their logical drives (number, RAID level, size, status, members) and their physical drives (location, interface, model, size, health, and whether each is a member, a spare, unassigned or failed). GET only, open to the operator API beside `sensors`, audited; other drivers answer that it is not supported. No serial number, WWID, SMART attribute, wear, temperature, drive firmware or encryption capability is read (`docs/BMC.md` "Storage").
+
 ## 2026-12-05
 
 - **Fixed** `router-image/inside-build.sh` built as root in the work directory bound from the host, so every build left a root-owned tree there (247 MB after the last) that the user could not remove. It builds in the container's own temporary space and copies out only the outputs (`new.p2`, logs, audit files), each owned by the caller's uid and gid (`HOST_UID`, `HOST_GID`, passed in by `build-router.sh`, numeric, validated); a failed build still leaves its logs; nothing on the host is removed (`docs/ROUTER-IMAGE.md`).

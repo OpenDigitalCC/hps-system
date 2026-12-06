@@ -419,13 +419,18 @@ rf_main() {
   local action="${1:-}"
   case "$action" in
     console) rf_console; return ;;
-    status | on | off | force-off | reset | pxe-once | identify | sensors) ;;
-    *) die 1 "usage: <driver> status|on|off|force-off|reset|pxe-once|identify|sensors|console" ;;
+    status | on | off | force-off | reset | pxe-once | identify | sensors | storage) ;;
+    *) die 1 "usage: <driver> status|on|off|force-off|reset|pxe-once|identify|sensors|storage|console" ;;
   esac
+  # storage is the driver's own (a driver that defines act_storage, hpe-ilo): the others answer that it is not supported
+  if [[ "$action" == storage ]] && ! declare -F act_storage > /dev/null; then
+    die 5 "storage is not supported by this driver"
+  fi
   read_credential
   case "$action" in
     status) act_status ;;
     sensors) act_sensors ;;
+    storage) act_storage ;;
     pxe-once) act_pxe_once ;;
     identify) act_identify ;;
     *) act_power "$action" ;;

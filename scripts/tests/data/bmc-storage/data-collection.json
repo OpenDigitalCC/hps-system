@@ -1,0 +1,1 @@
+{"@odata.id":"/redfish/v1/Systems/1/SmartStorage/ArrayControllers/0/LogicalDrives/1/DataDrives/","Members":[{"@odata.id":"/redfish/v1/Systems/1/SmartStorage/ArrayControllers/0/DiskDrives/0/"},{"@odata.id":"/redfish/v1/Systems/1/SmartStorage/ArrayControllers/0/DiskDrives/1/"}]}
