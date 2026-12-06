@@ -1,0 +1,236 @@
+# CAPTURED from a real Smart Array P440ar in HBA mode (the lab DL360, ssacli 6.60), as the show verb printed it: serial numbers and WWIDs
+# were already replaced by "-" by the script. Both SAS drives are masked from the HBA for controller configuration data.
+# Lines starting with "#" are this file's own comments.
+
+Smart Array P440ar in Slot 0 (Embedded)
+   Bus Interface: PCI
+   Slot: 0
+   Serial Number: -
+   Cache Serial Number: -
+   Controller Status: OK
+   Hardware Revision: B
+   Firmware Version: 7.00
+   Firmware Supports Online Firmware Activation: False
+   Cache Board Present: False
+   Cache Backup Power Source: Batteries
+   Battery/Capacitor Count: 1
+   Controller Temperature (C): 46
+   Cache Module Temperature (C): 40
+   Number of Ports: 2 Internal only
+   SED Based Encryption Supported: False
+   Driver Name: hpsa
+   Driver Version: 3.4.20
+   WWN Port: -
+   HBA Mode Enabled: True
+   PCI Address (Domain:Bus:Device.Function): 0000:03:00.0
+   Negotiated PCIe Data Rate: PCIe 3.0 x8 (7880 MB/s)
+   Controller Mode: HBA
+   Pending Controller Mode: HBA
+   Controller Mode Reboot: Not Required
+   Port Max Phy Rate Limiting Supported: False
+   Current Power Mode: MaxPerformance
+   Survival Mode: Enabled
+   Sanitize Erase Supported: True
+   Primary Boot Volume: None
+   Secondary Boot Volume: None
+   SPDM Supports Get Slot Certificate Chain: no
+   SPDM Supports Get Controller Info       : no
+   SPDM Supports Get Slot Info             : no
+   SPDM Supports Set Import Certificate    : no
+   SPDM Supports Set Invalidate Slot       : no
+   Persistent Event Log Policy Change Supported: False
+   UEFI Health Reporting Mode Supported: False
+   Firmware Supports NVMe Log Pages: False
+   Firmware Supports NAND Field: False
+   Firmware Supports NOR Field: False
+   Port PCIe Rate Limit Supported: False
+
+
+
+   Port Name: 1I
+         Port ID: 0
+         Port Connection Number: 0
+         SAS Address: -
+         Port Location: Internal
+         Port Phy Count: 4
+
+   Port Name: 2I
+         Port ID: 1
+         Port Connection Number: 1
+         SAS Address: -
+         Port Location: Internal
+         Port Phy Count: 4
+
+
+
+   Internal Drive Cage at Port 1I, Box 1 (Index 0), OK
+
+      Drive Bays: 4
+      Port: 1I
+      Box: 1
+      Box Index: 0
+      Location: Internal
+
+   Physical Drives
+      physicaldrive 1I:1:1 (port 1I:box 1:bay 1, SAS HDD, 300 GB, OK)
+      physicaldrive 1I:1:2 (port 1I:box 1:bay 2, SATA SSD, 1 TB, OK)
+
+
+
+   Internal Drive Cage at Port 2I, Box 1 (Index 1), OK
+
+      Drive Bays: 4
+      Port: 2I
+      Box: 1
+      Box Index: 1
+      Location: Internal
+
+   Physical Drives
+      physicaldrive 2I:1:5 (port 2I:box 1:bay 5, SAS HDD, 300 GB, OK)
+      physicaldrive 2I:1:6 (port 2I:box 1:bay 6, SATA SSD, 1 TB, OK)
+
+
+
+
+
+   HBA Drives
+
+      physicaldrive 1I:1:1
+         Masked from HBA: The drive contains controller configuration data and has been disabled in order to protect the configuration data. Please run the "modify clearconfigdata" command on the drive to re-enable it.
+         Port: 1I
+         Box: 1
+         Bay: 1
+         Status: OK
+         Last Failure Reason: No failure
+         Drive Type: HBA Mode Drive
+         Interface Type: SAS
+         Size: 300 GB
+         Drive exposed to OS: False
+         Logical/Physical Block Size: 512/512
+         Rotational Speed: 10500
+         Firmware Revision: HPD9
+         Serial Number: -
+         WWID: -
+         Model: HP      EG0300FCVBF
+         Current Temperature (C): 31
+         Maximum Temperature (C): 49
+         PHY Count: 2
+         PHY Transfer Rate: 6.0Gbps, Unknown
+         PHY Physical Link Rate: Unknown, Unknown
+         PHY Maximum Link Rate: Unknown, Unknown
+         Drive Authentication Status: OK
+         Carrier Application Version: 11
+         Carrier Bootloader Version: 6
+         Sanitize Erase Supported: True
+         Unrestricted Sanitize Supported: False
+         Shingled Magnetic Recording Support: None
+         Multi-Actuator Drive: False
+         Write Cache Status: Disabled
+
+      physicaldrive 1I:1:2
+         Port: 1I
+         Box: 1
+         Bay: 2
+         Status: OK
+         Last Failure Reason: No failure
+         Drive Type: HBA Mode Drive
+         Interface Type: Solid State SATA
+         Size: 1 TB
+         Drive exposed to OS: True
+         Logical/Physical Block Size: 512/512
+         Firmware Revision: SVQ02B6Q
+         Serial Number: -
+         WWID: -
+         Model: ATA     Samsung SSD 870
+         SATA NCQ Capable: True
+         SATA NCQ Enabled: True
+         Current Temperature (C): 30
+         Maximum Temperature (C): 50
+         SSD Smart Trip Wearout: Not Supported
+         PHY Count: 1
+         PHY Transfer Rate: 6.0Gbps
+         PHY Physical Link Rate: Unknown
+         PHY Maximum Link Rate: Unknown
+         Drive Authentication Status: OK
+         Carrier Application Version: 11
+         Carrier Bootloader Version: 6
+         Disk Name: /dev/sda 
+         Mount Points: None
+         Sanitize Erase Supported: False
+         Shingled Magnetic Recording Support: None
+         Multi-Actuator Drive: False
+         Write Cache Status: Enabled
+
+      physicaldrive 2I:1:5
+         Masked from HBA: The drive contains controller configuration data and has been disabled in order to protect the configuration data. Please run the "modify clearconfigdata" command on the drive to re-enable it.
+         Port: 2I
+         Box: 1
+         Bay: 5
+         Status: OK
+         Last Failure Reason: No failure
+         Drive Type: HBA Mode Drive
+         Interface Type: SAS
+         Size: 300 GB
+         Drive exposed to OS: False
+         Logical/Physical Block Size: 512/512
+         Rotational Speed: 10500
+         Firmware Revision: HPD9
+         Serial Number: -
+         WWID: -
+         Model: HP      EG0300FCVBF
+         Current Temperature (C): 31
+         Maximum Temperature (C): 49
+         PHY Count: 2
+         PHY Transfer Rate: 6.0Gbps, Unknown
+         PHY Physical Link Rate: Unknown, Unknown
+         PHY Maximum Link Rate: Unknown, Unknown
+         Drive Authentication Status: OK
+         Carrier Application Version: 11
+         Carrier Bootloader Version: 6
+         Sanitize Erase Supported: True
+         Unrestricted Sanitize Supported: False
+         Shingled Magnetic Recording Support: None
+         Multi-Actuator Drive: False
+         Write Cache Status: Disabled
+
+      physicaldrive 2I:1:6
+         Port: 2I
+         Box: 1
+         Bay: 6
+         Status: OK
+         Last Failure Reason: No failure
+         Drive Type: HBA Mode Drive
+         Interface Type: Solid State SATA
+         Size: 1 TB
+         Drive exposed to OS: True
+         Logical/Physical Block Size: 512/512
+         Firmware Revision: SVQ02B6Q
+         Serial Number: -
+         WWID: -
+         Model: ATA     Samsung SSD 870
+         SATA NCQ Capable: True
+         SATA NCQ Enabled: True
+         Current Temperature (C): 31
+         Maximum Temperature (C): 50
+         SSD Smart Trip Wearout: Not Supported
+         PHY Count: 1
+         PHY Transfer Rate: 6.0Gbps
+         PHY Physical Link Rate: Unknown
+         PHY Maximum Link Rate: Unknown
+         Drive Authentication Status: OK
+         Carrier Application Version: 11
+         Carrier Bootloader Version: 6
+         Disk Name: /dev/sdb 
+         Mount Points: None
+         Sanitize Erase Supported: False
+         Shingled Magnetic Recording Support: None
+         Multi-Actuator Drive: False
+         Write Cache Status: Enabled
+
+
+   SEP (Vendor ID HP, Model P440ar) 379 
+      Device Number: 379
+      Firmware Version: 7.00
+      WWID: -
+      Vendor ID: HP
+      Model: P440ar

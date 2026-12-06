@@ -50,6 +50,11 @@ teardown() {
   [ "$status" -eq 1 ]
   run grep -nE 'plan_add "ctrl slot=\$SLOT (delete|array)' "$S"
   [ "$status" -eq 1 ]
+  # the one clear is the per-drive clearconfigdata of a named drive (plan_add "ctrl slot=$SLOT pd $d modify clearconfigdata"); no controller-wide modify is ever planned
+  run grep -nE 'plan_add "ctrl slot=\$SLOT modify' "$S"
+  [ "$status" -eq 1 ]
+  run grep -nE 'plan_add "ctrl slot=\$SLOT pd \$d modify clearconfigdata"' "$S"
+  [ "$status" -eq 0 ]
 }
 
 @test "the tool is unpacked under /run and never written anywhere that persists" {

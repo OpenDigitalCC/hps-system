@@ -400,15 +400,25 @@ $(pd 1I:1:2 OK)"
   [ -z "$(changes)" ]
 }
 
-@test "no run, dry or applied, ever sends a mode change, a clear of the configuration or a command naming another drive" {
+@test "no run, dry or applied, ever sends a mode change, a clear of the configuration (or of the controller's NVRAM) or a command naming another drive; the one new command is the clearconfigdata of a named, confirmed, masked drive" {
   raid1
   rel 1I:1:1,1I:1:2 1I:1:1,1I:1:2 --apply
   unassigned2 RAID
   rel 1I:1:1,1I:1:2 1I:1:1,1I:1:2 --apply
-  run grep -E 'hbamode|raidmode|portmode|clearconfig|ctrl slot=0 delete|array .* delete|modify' "$TEST_DIR/cmds"
+  run grep -E 'hbamode|raidmode|portmode|clearconfig|clearnvram|ctrl slot=0 delete|array .* delete|modify' "$TEST_DIR/cmds"
   [ "$status" -eq 1 ]
   run grep -E '1I:1:3' "$TEST_DIR/cmds"
   [ "$status" -eq 1 ]
+  # the masked case: the only modify is the per-drive clearconfigdata of the two named drives, never the controller-wide one
+  : > "$TEST_DIR/cmds"
+  hbamasked
+  rel 1I:1:1,2I:1:5 1I:1:1,2I:1:5 --apply
+  [ "$status" -eq 0 ]
+  run grep -c modify "$TEST_DIR/cmds"
+  [ "$output" -eq 2 ]
+  grep -qx 'ctrl slot=0 pd 1I:1:1 modify clearconfigdata' "$TEST_DIR/cmds"
+  grep -qx 'ctrl slot=0 pd 2I:1:5 modify clearconfigdata' "$TEST_DIR/cmds"
+  [ "$(grep -vc '^ctrl all show' "$TEST_DIR/cmds")" -eq 2 ]
 }
 
 # --- the tool: fetch, verify, unpack, loader
@@ -817,4 +827,100 @@ EOT2
   rel
   [ "$status" -eq 3 ]
   [[ "$output" == *"Missing sg module"* ]]
+}
+
+# --- a controller in HBA mode: the drives are recorded by their own address, and a drive masked for controller configuration data
+# is cleared by the one narrow command the tool names for it (real output of a P440ar: data/config-detail-p440ar-hba-masked.txt)
+
+hbamasked() { grep -v '^#' "$ROOT/scripts/tests/data/storage-controller/config-detail-p440ar-hba-masked.txt" > /dev/null; { cat "$ROOT/scripts/tests/data/storage-controller/config-detail-p440ar-hba-masked.txt"; } > "$TEST_DIR/config"; }
+
+@test "hba: the real P440ar output: the two masked SAS drives are found by address, the dry run prints the clear commands and what they destroy, and changes nothing" {
+  hbamasked
+  rel 1I:1:1,2I:1:5 1I:1:1,2I:1:5
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"starting state: masked-config-data"* ]]
+  [[ "$output" == *"Drives masked from the HBA because they hold controller configuration data: 1I:1:1 2I:1:5."* ]]
+  [[ "$output" == *"destroys the old array metadata on them: any data of the former array on these drives is no longer reachable through the controller."* ]]
+  [[ "$output" == *"No other drive is touched and no controller mode is changed."* ]]
+  [[ "$output" == *"COMMAND 1: ssacli ctrl slot=0 pd 1I:1:1 modify clearconfigdata"* ]]
+  [[ "$output" == *"COMMAND 2: ssacli ctrl slot=0 pd 2I:1:5 modify clearconfigdata"* ]]
+  [[ "$output" != *"COMMAND 3"* ]]
+  [[ "$output" == *"Dry run: nothing was changed."* ]]
+  [[ "$output" == *"RELEASE dry-run slot=0 drives=1I:1:1,2I:1:5 start=masked-config-data"* ]]
+  [ -z "$(changes)" ]
+}
+
+@test "hba: applied, the two clears are run, then the rescan and the listing of the disks" {
+  hbamasked
+  rel 1I:1:1,2I:1:5 1I:1:1,2I:1:5 --apply
+  [ "$status" -eq 0 ]
+  [ "$(changes)" = $'ctrl slot=0 pd 1I:1:1 modify clearconfigdata\nctrl slot=0 pd 2I:1:5 modify clearconfigdata' ]
+  [[ "$output" == *"=== disks the OS sees ==="* ]]
+  [[ "$output" == *"RELEASE applied slot=0 drives=1I:1:1,2I:1:5 start=masked-config-data"* ]]
+}
+
+@test "hba: a failing clear stops the run, exit 1" {
+  hbamasked
+  FAKE_FAIL="pd 1I:1:1" rel 1I:1:1,2I:1:5 1I:1:1,2I:1:5 --apply
+  [ "$status" -eq 1 ]
+  [ "$(changes)" = "ctrl slot=0 pd 1I:1:1 modify clearconfigdata" ]
+}
+
+@test "hba: the drives not confirmed as named are refused, with the masked drives as they are" {
+  hbamasked
+  rel 1I:1:1,2I:1:5 1I:1:1,2I:1:6
+  [ "$status" -ne 0 ]
+  [ -z "$(changes)" ]
+  rel 1I:1:1,2I:1:5 1I:1:1,2I:1:5
+  [ "$status" -eq 0 ]
+}
+
+@test "hba: a drive masked for another reason is refused with the reason quoted, and nothing is sent" {
+  hbamasked
+  sed -i '0,/Masked from HBA: The drive contains controller configuration data[^\n]*/s//Masked from HBA: The drive is a foreign member of a stranger array/' "$TEST_DIR/config"
+  rel 1I:1:1,2I:1:5 1I:1:1,2I:1:5 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"drive 1I:1:1 is masked from the HBA for a reason this script does not clear: The drive is a foreign member of a stranger array"* ]]
+  [ -z "$(changes)" ]
+}
+
+@test "hba: a masked drive that is not OK is refused" {
+  hbamasked
+  awk 'BEGIN{n=0} /physicaldrive 1I:1:1$/ {f=1} f && /Status: OK/ && !d { sub(/OK/, "Failed"); d=1 } {print}' "$TEST_DIR/config" > "$TEST_DIR/config2"; mv "$TEST_DIR/config2" "$TEST_DIR/config"
+  rel 1I:1:1,2I:1:5 1I:1:1,2I:1:5 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"drive 1I:1:1 has status 'Failed'"* ]]
+  [ -z "$(changes)" ]
+}
+
+@test "hba: two drives that the OS already sees need no command" {
+  hbamasked
+  rel 1I:1:2,2I:1:6 1I:1:2,2I:1:6
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"No command is needed"* ]]
+  [[ "$output" == *"start=unassigned"* ]]
+}
+
+@test "hba: a drive that is not on the controller is refused by name and the 40-line cut is no broken pipe (exit 3, not 141)" {
+  hbamasked
+  rel 1I:1:1,1I:1:9 1I:1:1,1I:1:9
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"drive 1I:1:9 is not on the controller in slot 0"* ]]
+  [[ "$output" == *"what the parser found"* ]]
+  [[ "$output" == *"drive 1I:1:1 status OK exposed false, masked"* ]]
+}
+
+@test "hba: only the named drives are cleared: naming one masked and one exposed drive clears that one, not the other masked drive of the controller" {
+  hbamasked
+  rel 1I:1:1,1I:1:2 1I:1:1,1I:1:2 --apply
+  [ "$status" -eq 0 ]
+  [ "$(changes)" = "ctrl slot=0 pd 1I:1:1 modify clearconfigdata" ]
+}
+
+@test "hba: a drive that is not exposed to the OS and has no mask reason is refused: not a state release changes" {
+  hbamasked
+  sed -i '/physicaldrive 1I:1:2$/,/Drive exposed to OS/ s/Drive exposed to OS: True/Drive exposed to OS: False/' "$TEST_DIR/config"
+  rel 1I:1:2,2I:1:6 1I:1:2,2I:1:6
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"drive 1I:1:2 is not exposed to the OS"* ]]
 }

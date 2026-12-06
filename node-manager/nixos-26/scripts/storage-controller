@@ -66,6 +66,11 @@
 #               (the controller's own volume, not the raw drive); a raw drive
 #               needs hbamode or portmode, which change the mode for drives that
 #               are not named, and this script never does.
+#             drives masked from the HBA because they hold controller configuration data (a controller in HBA mode, drives that
+#               carried an array; "Masked from HBA: The drive contains controller configuration data ..."): for each such named
+#               drive `ctrl slot=N pd ADDR modify clearconfigdata`, the narrowest change the tool offers (never the controller-wide
+#               form). The dry run says in plain words what it destroys: the old array metadata on those drives. A drive masked
+#               for any other reason is refused with the reason quoted.
 #             drives failed: refused.
 #           After --apply: every SCSI host of the hpsa, smartpqi and cciss
 #           drivers is rescanned and the disks the OS now sees are listed.
@@ -409,15 +414,19 @@ filter() {
 
 # parse <raw show config detail text> on stdin: one record per line, tab separated.
 #   CTRL slot mode
-#   PD   slot array addr status diskname
+#   PD   slot array addr status diskname exposed masked
 #   LD   slot array id status diskname mounts boot uid
 #   ARR  slot array
-# array is the array letter or "unassigned". uid is only used inside this script.
+# array is the array letter or "unassigned" (a drive in no array, which is every drive of a controller in HBA mode: that mode
+# prints no Array: line). A drive is recorded by its own address with its own fields, whatever the arrays: exposed is its
+# "Drive exposed to OS" (true, false or -), masked is its "Masked from HBA" reason or -. The summary lines of the drive cages
+# ("physicaldrive 1I:1:1 (port 1I:box 1:bay 1, SAS HDD, 300 GB, OK)") are not drives records and are skipped. uid is only used
+# inside this script.
 parse_config() {
   awk '
     function flush_obj() { }
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
-    function emit_pd() { if (pd != "") printf "PD\t%s\t%s\t%s\t%s\t%s\n", slot, arr, pd, pdstat, pddisk; pd = "" }
+    function emit_pd() { if (pd != "") printf "PD\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", slot, (arr == "" ? "unassigned" : arr), pd, (pdstat == "" ? "-" : pdstat), pddisk, pdexp, pdmask; pd = "" }
     function emit_ld() { if (ld != "") printf "LD\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", slot, arr, ld, ldstat, lddisk, ldmount, ldboot, lduid; ld = "" }
     function emit_ctrl() { if (slot != "") printf "CTRL\t%s\t%s\n", slot, mode }
     /^[^ \t].* in Slot [0-9]+/ {
@@ -428,7 +437,11 @@ parse_config() {
     /^[ \t]+Array: / { emit_pd(); emit_ld(); arr = trim($0); sub(/^Array: */, "", arr); printf "ARR\t%s\t%s\n", slot, arr; obj = "arr"; next }
     /^[ \t]+[Uu]nassigned[ \t]*$/ { emit_pd(); emit_ld(); arr = "unassigned"; printf "ARR\t%s\tunassigned\n", slot; obj = "arr"; next }
     /^[ \t]+Logical Drive: [0-9]+/ { emit_pd(); emit_ld(); ld = trim($0); sub(/^Logical Drive: */, "", ld); ldstat = ""; lddisk = "-"; ldmount = "-"; ldboot = "no"; lduid = "-"; obj = "ld"; next }
-    /^[ \t]+physicaldrive / { emit_pd(); emit_ld(); pd = trim($0); sub(/^physicaldrive */, "", pd); pdstat = ""; pddisk = "-"; obj = "pd"; next }
+    /^[ \t]+physicaldrive / {
+      emit_pd(); emit_ld(); pd = trim($0); sub(/^physicaldrive */, "", pd)
+      if (pd ~ /[ \t]\(/) { pd = ""; obj = "cage"; next }
+      sub(/[ \t].*$/, "", pd); pdstat = ""; pddisk = "-"; pdexp = "-"; pdmask = "-"; obj = "pd"; next
+    }
     /^[ \t]+[A-Za-z][^:]*:/ {
       line = trim($0); key = line; sub(/:.*/, "", key); val = line; sub(/^[^:]*:[ \t]*/, "", val)
       if (obj == "ctrl") {
@@ -438,6 +451,8 @@ parse_config() {
       else if (obj == "pd") {
         if (key == "Status") pdstat = val
         else if (key == "Disk Name") pddisk = val
+        else if (key == "Drive exposed to OS") pdexp = tolower(val)
+        else if (key == "Masked from HBA") { pdmask = val; gsub(/\t/, " ", pdmask) }
       }
       else if (obj == "ld") {
         if (key == "Status") ldstat = val
@@ -557,6 +572,7 @@ do_help() {
 # (read from the binary); NOTE is for a form assembled from forms there.
 FORM_DELETE='the form `controller slot=1 logicaldrive 2 delete` and the `forced` parameter are in the help text; `forced` on a logical drive is to confirm on the node with `ssacli help ctrl slot=1 logicaldrive 1 delete`'
 FORM_CREATE='each parameter is in the help text of create; the combination raid=0 with arrayaccelerator=disable on one drive is to confirm on the node with `ssacli help ctrl slot=1 create`'
+FORM_CLEAR='the grammar line of the help text of ssacli is `<target> modify [clearconfigdata]` and its example is `ctrl slot=1 pd 1E:1:1 modify clearconfigdata`; the command has no `forced` word'
 
 PLAN=()
 PLAN_NOTE=()
@@ -572,15 +588,15 @@ plan_add() {
 refuse_read() {
   log "refused: $*"
   printf '=== what the tool printed (ctrl all show config detail, first 40 lines, filtered; exit status %s) ===\n' "$TOOL_RC"
-  printf '%s\n' "$RAW" | filter | head -n 40
+  printf '%s\n' "$RAW" | filter | awk 'NR <= 40'
   if [[ -n "$TOOL_ERR" ]]; then
     printf -- '--- stderr (first 40 lines) ---\n'
-    printf '%s\n' "$TOOL_ERR" | filter | head -n 40
+    printf '%s\n' "$TOOL_ERR" | filter | awk 'NR <= 40'
   fi
   printf '=== what the parser found ===\n'
   printf '%s\n' "$RAW" | parse_config | awk -F'\t' '
     $1 == "CTRL" { n++; printf "controller: slot %s, mode %s\n", $2, $3 }
-    $1 == "PD" { printf "  slot %s array %s drive %s status %s\n", $2, $3, $4, $5 }
+    $1 == "PD" { printf "  slot %s array %s drive %s status %s exposed %s%s\n", $2, $3, $4, $5, $7, ($8 == "-" ? "" : ", masked") }
     END { if (!n) print "no controller line (nothing in the output reads as \"... in Slot N\")" }'
   exit 3
 }
@@ -588,7 +604,7 @@ refuse_read() {
 do_release() {
   local rec kind f2 f3 f4 f5 f6 f7 f8 f9 mode="" seen_slot=0
   local d arr_a arr_b st_a st_b
-  declare -A pd_arr=() pd_stat=() pd_disk=() arr_pds=() arr_lds=() ld_stat=() ld_disk=() ld_mount=() ld_boot=() ld_uid=()
+  declare -A pd_arr=() pd_exp=() pd_mask=() pd_stat=() pd_disk=() arr_pds=() arr_lds=() ld_stat=() ld_disk=() ld_mount=() ld_boot=() ld_uid=()
   local -a named
   run_tool ctrl all show config detail
   RAW=$TOOL_OUT
@@ -613,6 +629,8 @@ do_release() {
         pd_arr[${f4^^}]=$f3
         pd_stat[${f4^^}]=$f5
         pd_disk[${f4^^}]=$f6
+        pd_exp[${f4^^}]=$f7
+        pd_mask[${f4^^}]=$f8
         arr_pds[$f3]+="${f4^^} "
         ;;
       LD)
@@ -635,13 +653,35 @@ do_release() {
     st=${pd_stat[$d]}
     [[ "${st,,}" == ok ]] || refuse "drive $d has status '${st:-unknown}', not OK: a drive that is not OK is not released"
   done
+  # a drive the HBA mask holds back because it carries controller configuration data (the old array metadata): the tool says
+  # to run "modify clearconfigdata" on that drive. Any other reason for a mask is not ours to clear.
+  local -a clear=()
+  local m
+  for d in "${named[@]}"; do
+    m=${pd_mask[$d]:--}
+    [[ "$m" != - ]] || continue
+    if [[ "$m" == *"contains controller configuration data"* ]]; then
+      clear+=("$d")
+    else
+      refuse "drive $d is masked from the HBA for a reason this script does not clear: $m"
+    fi
+  done
   arr_a=${pd_arr[${named[0]}]}
   arr_b=${pd_arr[${named[1]}]}
   [[ "$arr_a" == "$arr_b" ]] || refuse "the two drives are not in the same state (${named[0]} is in $arr_a, ${named[1]} is in $arr_b)"
 
   local start explain
+  if [[ ${#clear[@]} -gt 0 && "$arr_a" != unassigned ]]; then
+    refuse "drive ${clear[0]} is masked from the HBA and is also in array $arr_a: not a state this script clears"
+  fi
   if [[ "$arr_a" == unassigned ]]; then
     start=unassigned
+    if [[ ${#clear[@]} -gt 0 ]]; then
+      start=masked-config-data
+      for d in "${clear[@]}"; do
+        plan_add "ctrl slot=$SLOT pd $d modify clearconfigdata" "$FORM_CLEAR"
+      done
+    fi
     plan_unassigned "$mode" "${named[@]}"
   else
     start=raid-ld
@@ -652,6 +692,11 @@ do_release() {
   # built from a named address and nothing else (plan_* above).
   printf '=== release slot %s drives %s ===\n' "$SLOT" "${named[0]},${named[1]}"
   printf 'starting state: %s\n' "$start"
+  if [[ ${#clear[@]} -gt 0 ]]; then
+    printf 'Drives masked from the HBA because they hold controller configuration data: %s.\n' "${clear[*]}"
+    printf 'Clearing that data (modify clearconfigdata, once for each of these drives) destroys the old array metadata on them: any data of the former array on these drives is no longer reachable through the controller.\n'
+    printf 'No other drive is touched and no controller mode is changed.\n'
+  fi
   local i
   for i in "${!PLAN[@]}"; do
     printf 'COMMAND %s: ssacli %s\n' "$((i + 1))" "${PLAN[$i]}"
@@ -693,6 +738,9 @@ plan_unassigned() {
     if [[ "$dev" == /dev/* ]]; then
       why=$(os_uses "$dev")
       [[ -z "$why" ]] || refuse "drive $d: $why"
+    fi
+    if [[ "${pd_exp[$d]:--}" == false && "${pd_mask[$d]:--}" == - ]]; then
+      refuse "drive $d is not exposed to the OS (Drive exposed to OS: False) and the controller gives no mask reason: not a state this script changes"
     fi
   done
   if exposes "$mode"; then

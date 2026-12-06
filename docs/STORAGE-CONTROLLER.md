@@ -195,6 +195,7 @@ not for a read or a plan.
   mount points for it;
 - the controller's mode cannot be read from the tool's output and a drive is unassigned
   (what happens to an unassigned drive depends on the mode).
+- a named drive is masked from the HBA for any reason other than controller configuration data (the reason is quoted).
 
 ### What `release` runs, by starting state
 
@@ -204,12 +205,19 @@ not for a read or a plan.
 | The same, controller hides unassigned drives (RAID mode) | the delete, then for each drive `ctrl slot=N create type=ld drives=A raid=0 arrayaccelerator=disable` | each parameter is in the help text of `create`; the combination is to confirm on the node with `help` |
 | Both drives unassigned, controller shows them (HBA or mixed mode) | none: the OS already sees them | - |
 | Both drives unassigned, controller hides them | `ctrl slot=N create type=ld drives=A raid=0 arrayaccelerator=disable` for each drive | as above |
+| Both drives unassigned, one or both masked from the HBA for controller configuration data (a controller in HBA mode, drives that carried an array) | `ctrl slot=N pd A modify clearconfigdata` for each masked named drive, then the rescan (the OS then sees the drive; nothing else is sent) | the help text of the tool: `<target> modify [clearconfigdata]`, example `ctrl slot=1 pd 1E:1:1 modify clearconfigdata`; the command has no `forced` word |
 | A drive failed | refused | - |
 
 The help text is the one inside the binary (the package carries a `.txt` that is release
 notes only and has no command forms; the forms are the strings the binary prints for
 `help`). The array goes with its last logical drive ("Deleting the last logical drive in an
 array will cause the array to be deleted as well").
+
+### A drive masked for controller configuration data
+
+On a real P440ar in HBA mode both SAS drives printed `Status: OK`, `Drive exposed to OS: False` and `Masked from HBA: The drive contains controller configuration data and has been disabled in order to protect the configuration data. Please run the "modify clearconfigdata" command on the drive to re-enable it.` (fixture `scripts/tests/data/storage-controller/config-detail-p440ar-hba-masked.txt`). The tool's help text gives the grammar `<target> modify [clearconfigdata]`: "In HBA mode, physical drives with RAID configuration data are masked from the operating system. The \"clearconfigdata\" command clears RAID configuration data and allows the drive to be exposed to the operating system. If a controller is specified as the target, all physical drives on the controller with RAID configuration data will be cleared. Individual physical drives can also be specified." Its example is `ctrl slot=1 pd 1E:1:1 modify clearconfigdata`, and no `forced` word belongs to it.
+
+For each named drive masked for that reason `release` runs `ctrl slot=N pd ADDR modify clearconfigdata`; the controller-wide form is never sent. The dry run prints those commands and, above them, in plain words: that clearing destroys the old array metadata on the named drives, so any data of the former array on them is no longer reachable through the controller, and that no other drive is touched and no controller mode is changed. A drive masked for any other reason is refused with the reason quoted; the refusals above (drives not confirmed, a drive in use, a drive not OK, a boot volume) stay.
 
 What the tool offers for an unassigned drive on a controller that hides it, and the
 choice: `ctrl slot=N modify hbamode=on` (the whole controller, a reboot, no RAID afterwards);
@@ -229,9 +237,8 @@ From the text of `ctrl all show config detail`: the line `... in Slot N`, `Contr
 Mode:` (or `HBA Mode Enabled: True|False`), `Array: X`, a line `unassigned`, `Logical
 Drive: N` with `Status:`, `Disk Name:`, `Mount Points:`, `Boot Volume:` and `Unique
 Identifier:` (used only to find the OS device in `/dev/disk/by-id`, never printed), and
-`physicaldrive A` with `Status:` and `Disk Name:`. The field names are the strings in the tool's
-binary and the layout is its documented one; none of it has been read from a live
-controller. A field that is not found makes the check that needs it refuse, not pass.
+`physicaldrive A` with `Status:`, `Disk Name:`, `Drive exposed to OS:` and `Masked from HBA:`. A drive is recorded by its own address, whatever the arrays: a controller in HBA mode prints no `Array:` line, and its drives are unassigned. The summary lines of the drive cages (`physicaldrive 1I:1:1 (port 1I:box 1:bay 1, SAS HDD, 300 GB, OK)`) are skipped. The field names are the strings in the tool's
+binary and the layout is its documented one; the HBA-mode layout is read from a live P440ar (the fixture above). A field that is not found makes the check that needs it refuse, not pass.
 
 ## Tests
 
