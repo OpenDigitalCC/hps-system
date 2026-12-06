@@ -148,6 +148,7 @@ local $/ = "\n\n";
 mkdir $target; mkdir "$target/var"; mkdir "$target/var/lib"; mkdir "$target/var/lib/dpkg";
 open(my $st, '>', "$target/var/lib/dpkg/status") or die;
 while (my $s = <$pk>) {
+    next unless $s =~ /\n\n\z/;    # as the real reader: a last stanza with no blank line after it is not seen
     my %f = $s =~ /^([A-Za-z0-9-]+):\s*(.*)$/mg;
     next unless $f{Package};
     my $file = "$repo/$f{Filename}";

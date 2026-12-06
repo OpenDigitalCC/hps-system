@@ -424,7 +424,8 @@ sub make_repo ($self, $dir, $install) {
         my $dest = "$dir/pool/main/$p->{file}";
         link($p->{path}, $dest) or copy($p->{path}, $dest) or fail_with(1, "cannot place $p->{path} in the repository view: $!");
     }
-    my $pk = join("\n", map { packages_stanza($_) } sort { $a->{name} cmp $b->{name} } @$install);
+    # every stanza, the last too, is followed by a blank line: debootstrap's reader does not see a last stanza without one
+    my $pk = join("\n", map { packages_stanza($_) } sort { $a->{name} cmp $b->{name} } @$install) . "\n";
     spit("$dir/$rel/Packages", $pk);
     my $gz = "$dir/$rel/Packages.gz";
     system('sh', '-c', 'gzip -9 -n -c "$1" > "$2"', 'gz', "$dir/$rel/Packages", $gz) == 0 or fail_with(1, 'cannot compress the Packages index');

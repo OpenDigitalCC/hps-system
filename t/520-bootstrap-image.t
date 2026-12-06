@@ -332,4 +332,17 @@ is($rc, 2, '--dry-run with --rebuild-check is a usage error');
     like($t, qr/sync, build and deploy/, 'and says what there is');
 }
 
+# --- the package index debootstrap reads: every stanza, the last too, is followed by a blank line
+{
+    my $img = HPS::Bootstrap::Image->new(debs => [$set], tree => "$Bin/..", out => "$root/out-index");
+    my $inst = $img->summary->{plan}{install};
+    my $repo = "$root/repo-index";
+    $img->make_repo($repo, $inst);
+    my $pk = slurp("$repo/dists/trixie/main/binary-amd64/Packages");
+    like($pk, qr/\n\n\z/, 'the generated Packages ends with a blank line (debootstrap does not see a last stanza without one)');
+    unlike($pk, qr/\n\n\n/, 'and has no other empty line');
+    is(scalar(() = $pk =~ /^Package: /mg), scalar(@$inst), 'its stanza count is the number of packages to install');
+    is(scalar(grep { length } split /\n\n/, $pk), scalar(@$inst), 'each stanza ends at a blank line');
+}
+
 done_testing;
