@@ -354,6 +354,12 @@ Pools, zvols and exports on a storage host. Every form is
   done to the disk; a later `create` or `pool-attach` on it needs `--wipe`
   (`docs/STORAGE-FAULTS.md`, "One disk out of a mirrored pool").
 
+`controller show [--dry-run] [--json]`
+: The HPE Smart Array controller of the host, read only, with serial numbers and WWIDs replaced by `-` (`docs/STORAGE-CONTROLLER.md`).
+
+`controller release --slot N --drives A,B --confirm-drives A,B [--apply] [--dry-run] [--json]`
+: Makes exactly those two drives available to the OS; without `--apply` the node prints the `ssacli` commands and changes nothing (`docs/STORAGE-CONTROLLER.md`).
+
 `pool-attach <pool> <disk-id> [--wipe] [--dry-run] [--json] [--allow-any-pool-name]`
 : The way back: gives a single-disk pool a second disk (whole, unused, at
   least as large). Waits for nothing; the resilver runs and `status` shows it.
