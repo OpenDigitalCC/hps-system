@@ -1,0 +1,4 @@
+# The bootstrap layer's root is the squashfs image (live-boot). The one partition it mounts by label is the
+# persistent one: bootstrap.conf, the Tang keys, the wrapped state key. nofail: a blank disk, or a RAM boot
+# for a deployment, has none, and the layer must still come up.
+LABEL=hps-persist /hps-persist ext4 noatime,nofail,x-systemd.device-timeout=30s 0 2

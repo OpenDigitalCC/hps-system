@@ -1,0 +1,10 @@
+# Node scripts the image carries in /usr/local/sbin (the same files the node image uses, from
+# node-manager/nixos-26/scripts/), one per line. The cluster VM is defined and started with them (design C9):
+# vm-define vm-start vm-stop vm-status net-bridge-ensure; cnh-ips-bootstrap and cnh-ips-status serve the IPS container.
+vm-define
+vm-start
+vm-stop
+vm-status
+net-bridge-ensure
+cnh-ips-bootstrap
+cnh-ips-status

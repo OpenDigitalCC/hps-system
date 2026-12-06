@@ -1,0 +1,89 @@
+# The packages the bootstrap image is made of (hps-bootstrap build): Debian 13 binary package names, one per line.
+# A line is a name, optionally followed by a comment after #. The build installs exactly these and what they
+# depend on from the held package set, with no network; a name the held set lacks refuses the build and is
+# named (docs/BOOTSTRAP.md). The list is the design's table "What the bootstrap OS contains"
+# (plans/steps-12-14-design.md, step 13) and the base a minimal Debian needs; additions beyond the table are
+# marked "added".
+
+# base of a minimal Debian (debootstrap --variant=minbase)
+apt
+base-files
+base-passwd
+bash
+bsdutils
+coreutils
+dash
+debconf
+debianutils
+diffutils
+dpkg
+e2fsprogs
+findutils
+grep
+gzip
+hostname
+init-system-helpers
+libc-bin
+login
+mawk
+mount
+ncurses-base
+ncurses-bin
+perl-base
+sed
+sysvinit-utils
+tar
+util-linux
+
+# kernel and boot: one squashfs image booted by live-boot, from the boot disk or into RAM
+linux-image-amd64
+initramfs-tools
+live-boot
+grub-efi-amd64-bin
+grub-pc-bin
+grub2-common        # added: grub-install, which the disk layout script runs
+efibootmgr
+kmod                # added: modprobe for the kernel modules the layer loads
+
+# network: networkd, the router check, mDNS names of the key servers
+systemd
+systemd-sysv        # added: the init
+udev                # added: stable device names (by-id, by-label) the layout and the key scripts use
+dbus                # added: systemd and libvirt
+iproute2
+iputils-arping
+avahi-daemon
+libnss-mdns
+
+# time: timesyncd, pointed at the boot server by hps-timesync.service
+systemd-timesyncd
+
+# key client and server, state volume
+cryptsetup
+clevis
+jose
+tang
+curl
+jq
+openssl
+perl                # the full perl package: JSON::PP, Digest::SHA and the rest of the core modules hps-state needs
+
+# container runtime for the IPS container (host networking, privileged)
+podman
+crun
+netavark
+
+# hypervisor for the cluster VM
+qemu-system-x86
+ovmf
+libvirt-daemon-system
+libvirt-clients
+
+# the ctrl-exec agent (the bootstrap allowlist is written into the image)
+ctrl-exec-agent
+ctrl-exec-common
+
+# the disk layout of the boot disk(s), one or a mirrored pair (bootstrap/scripts/boot-disk-layout); all added
+gdisk
+dosfstools
+mdadm

@@ -1,0 +1,14 @@
+[Unit]
+Description=Point systemd-timesyncd at the boot server (the IPS serves time)
+After=local-fs.target
+Before=systemd-timesyncd.service
+# The persistent partition is not required: a RAM boot for a deployment gives the address on the kernel line.
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/timesync-config
+
+[Install]
+WantedBy=multi-user.target

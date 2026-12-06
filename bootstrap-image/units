@@ -1,0 +1,10 @@
+# Units the image enables (a symlink in <target>.wants for each WantedBy of the unit's [Install]), one per line.
+# A unit is looked for in the image's /etc/systemd/system, then /usr/lib/systemd/system; one that is in neither
+# refuses the build, naming it. The apt timers are masked (bootstrap-image/masks). ctrl-exec-agent.service is not
+# enabled here: it has no certificate until the host is paired.
+systemd-networkd.service
+systemd-networkd-wait-online.service
+systemd-timesyncd.service
+hps-timesync.service
+hps-state-unlock.service
+hps-state.target

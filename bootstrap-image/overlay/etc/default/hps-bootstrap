@@ -1,0 +1,5 @@
+# Environment of the units that run the node scripts of the bootstrap layer (EnvironmentFile=). The paths of
+# the OVMF firmware that vm-define takes by default are the NixOS ones; these are the Debian ones. The build
+# refuses an image in which either file is not there.
+HPS_OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
+HPS_OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd

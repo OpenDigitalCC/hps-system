@@ -1,0 +1,16 @@
+# The boot NIC of the bootstrap layer takes an address by DHCP until net-bridge-ensure makes br-prov and
+# gives the layer its own address (the host's addresses are in /hps-persist/bootstrap.conf). Only physical
+# ethernet names match: the bridge, the VM's tap and the container's veth are not touched.
+# Not established: the first boot on real or virtual hardware shows whether the NIC name matches (docs/BOOTSTRAP.md).
+[Match]
+Name=en* eth*
+Type=ether
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+[DHCPv4]
+UseNTP=no
+UseHostname=no

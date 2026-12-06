@@ -1,0 +1,6 @@
+# Units masked in the image (a symlink to /dev/null in /etc/systemd/system), one per line. The layer makes no
+# outside contact: apt's timers would reach for a mirror. Packages are changed only by a new image.
+apt-daily.timer
+apt-daily.service
+apt-daily-upgrade.timer
+apt-daily-upgrade.service

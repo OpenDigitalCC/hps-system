@@ -1,0 +1,73 @@
+#!/usr/bin/env perl
+# hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
+# This version has one verb, build; publish, deploy, update and status come with the later parts of the step.
+use strict;
+use warnings;
+use feature qw(signatures);
+no warnings 'experimental::signatures';
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use HPS::Bootstrap::Image;
+
+sub usage ($msg = '') {
+    print STDERR "hps-bootstrap: $msg\n" if length $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
+                      [--dry-run] [--rebuild-check]
+Builds the bootstrap image from a HELD set of Debian 13 packages, with no network:
+  --debs DIR       a directory of .deb files with a SHA256SUMS or a manifest.json (repeat for more than one;
+                   default <resources>/bootstrap/debs). Every file is checked against its checksum first.
+  --out DIR        where <version>/ is published (default <resources>/bootstrap). Holds vmlinuz, initrd,
+                   rootfs.squashfs, packages.list (every package and version), manifest.json and SHA256SUMS.
+  --tree DIR       the hps-system tree whose scripts, units, allowlist and bootstrap-image/ go into the image
+                   (default the tree this program is in)
+  --work DIR       the work directory (default <out>/.work-<pid>, removed at the end; the build is as root
+                   and leaves nothing root-owned outside <out>/<version>/)
+  --dry-run        verify the held set, resolve what the image needs and print the version; build and write
+                   nothing. Lists every package the held set lacks. Needs neither debootstrap nor root.
+  --rebuild-check  build again and compare the bytes with the published version; publishes nothing
+<resources> is $HPS_RESOURCES, else ${HPS_BASE:-/srv}/hps-resources.
+The version is the first 12 hex digits of the sha256 of the inputs: the packages, the files and the build format.
+Prints  BOOTSTRAP <version> sha256=<rootfs.squashfs sha256> bootstrap/<version>/ files=<n>  last.
+Exit: 0 done, 1 failed, 2 usage, 3 refused (held set does not verify, a package is missing, a forbidden package,
+other bytes for a published version), 4 something named is not there.
+USAGE
+    exit 2;
+}
+
+sub main (@argv) {
+    my $verb = shift @argv // '';
+    usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
+    usage("'$verb' is not a verb of this version (only build)") unless $verb eq 'build';
+    my %o = (debs => []);
+    GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
+        'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();
+    usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
+    usage('--dry-run and --rebuild-check do not go together') if $o{dry_run} && $o{rebuild_check};
+    my $res = $ENV{HPS_RESOURCES} || (($ENV{HPS_BASE} || '/srv') . '/hps-resources');
+    $o{tree} //= "$RealBin/..";
+    $o{out} //= "$res/bootstrap";
+    $o{debs} = ["$res/bootstrap/debs"] unless @{ $o{debs} };
+    my $img = HPS::Bootstrap::Image->new(debs => $o{debs}, tree => $o{tree}, out => $o{out}, work => $o{work});
+    my $r = eval { $img->build(dry_run => $o{dry_run}, rebuild_check => $o{rebuild_check}) };
+    if (!$r) {
+        my $e = $@;
+        if (ref $e eq 'HASH') {
+            print STDERR "hps-bootstrap: $e->{msg}\n";
+            return $e->{code};
+        }
+        print STDERR "hps-bootstrap: failed: $e";
+        return 1;
+    }
+    if ($r->{dry_run}) {
+        printf "BOOTSTRAP-PLAN %s inputs=%s packages=%d\n", $r->{version}, $r->{inputs_sha256}, scalar @{ $r->{plan}{install} };
+        return 0;
+    }
+    if ($r->{rebuilt_same}) { return 0 }
+    printf "BOOTSTRAP %s sha256=%s bootstrap/%s/ files=6%s\n", $r->{version}, $r->{sha256}, $r->{version}, ($r->{unchanged} ? ' unchanged' : '');
+    return 0;
+}
+
+exit main(@ARGV);

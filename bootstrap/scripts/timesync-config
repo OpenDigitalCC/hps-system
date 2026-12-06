@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#
+# timesync-config - point systemd-timesyncd at the boot server (the IPS serves time).
+#
+# Runs as root on the bootstrap layer, from hps-timesync.service, before systemd-timesyncd. The address is
+# IPS_ADDRESS of /hps-persist/bootstrap.conf; when that is absent (a RAM boot for a deployment, a blank disk) it
+# is the hps.ips=ADDRESS of the kernel command line. It writes a drop-in under /run (nothing persists: the
+# layer is rebuilt from its image at every boot) with NTP= the address and an EMPTY FallbackNTP=, because
+# timesyncd's built-in fallback names are public pool hosts and the layer makes no outside contact. With no
+# address it writes no drop-in and says so; timesyncd then has no server, and the clock is what the hardware has.
+#
+# Usage: timesync-config
+# Exit: 0 done (a drop-in written, or none because there is no address), 1 failed, 2 usage,
+#       3 refused (an address that is not an IPv4 address).
+#
+# Test hooks (nothing else): HPS_PERSIST (default /hps-persist), HPS_CMDLINE (default /proc/cmdline),
+# HPS_TIMESYNC_DIR (default /run/systemd/timesyncd.conf.d), HPS_TIMESYNC_NO_RESTART=1 (no systemctl).
+set -euo pipefail
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+CMDLINE=${HPS_CMDLINE:-/proc/cmdline}
+DIR=${HPS_TIMESYNC_DIR:-/run/systemd/timesyncd.conf.d}
+DROPIN=$DIR/10-hps.conf
+
+log() { printf '[timesync-config] %s\n' "$*" >&2; }
+
+(($# == 0)) || { log "usage: timesync-config (no arguments)"; exit 2; }
+
+addr=""
+source_of=""
+if [[ -r "$PERSIST/bootstrap.conf" ]]; then
+  # parsed, never executed (the same rule as state-key): the one line IPS_ADDRESS=value
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^[[:space:]]*IPS_ADDRESS=\"?([0-9A-Za-z._:/@%+,\ -]*)\"?[[:space:]]*$ ]]; then
+      addr=${BASH_REMATCH[1]}
+      source_of="IPS_ADDRESS of $PERSIST/bootstrap.conf"
+    fi
+  done < "$PERSIST/bootstrap.conf"
+fi
+if [[ -z "$addr" && -r "$CMDLINE" ]]; then
+  for word in $(< "$CMDLINE"); do
+    if [[ "$word" == hps.ips=* ]]; then
+      addr=${word#hps.ips=}
+      source_of="hps.ips= of the kernel command line"
+    fi
+  done
+fi
+
+if [[ -z "$addr" ]]; then
+  log "no boot server address (IPS_ADDRESS in bootstrap.conf, or hps.ips= on the kernel line): timesyncd has no server"
+  rm -f -- "$DROPIN"
+  exit 0
+fi
+
+octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+if ! [[ "$addr" =~ ^$octet\.$octet\.$octet\.$octet$ ]]; then
+  log "refused: $source_of is '$addr', not an IPv4 address"
+  exit 3
+fi
+
+mkdir -p -- "$DIR"
+want=$(printf '[Time]\nNTP=%s\nFallbackNTP=\n' "$addr")
+if [[ -f "$DROPIN" && "$(< "$DROPIN")" == "$want" ]]; then
+  log "timesyncd already points at $addr"
+  exit 0
+fi
+printf '%s\n' "$want" > "$DROPIN.new"
+mv -f -- "$DROPIN.new" "$DROPIN"
+log "timesyncd points at $addr ($source_of)"
+if [[ -z "${HPS_TIMESYNC_NO_RESTART:-}" ]]; then
+  # timesyncd may not be running yet (this unit is ordered before it): a restart then is a start, which is wanted
+  systemctl try-restart systemd-timesyncd.service > /dev/null 2>&1 || true
+fi
