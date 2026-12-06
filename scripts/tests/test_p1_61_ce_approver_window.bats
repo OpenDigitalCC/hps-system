@@ -11,6 +11,10 @@ setup() {
   id() { if [[ "${1:-}" == -u ]]; then echo 0; else command id "$@"; fi; }
   export -f id
   TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p1-61.XXXXXX")"
+  # the caller can read the dispatcher key (root with its capabilities): the dispatcher is called directly
+  export CTRL_EXEC_DISPATCHER_CONF_DIR="$TEST_DIR/ced-conf"
+  mkdir -p "$CTRL_EXEC_DISPATCHER_CONF_DIR"
+  : > "$CTRL_EXEC_DISPATCHER_CONF_DIR/dispatcher.key"
   export CTRL_EXEC_PAIRING_DIR="$TEST_DIR/pairing"
   mkdir -p "$CTRL_EXEC_PAIRING_DIR"
   export CTRL_EXEC_PAIR_WINDOW=300

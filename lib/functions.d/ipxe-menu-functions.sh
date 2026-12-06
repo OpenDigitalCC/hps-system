@@ -453,15 +453,34 @@ ipxe_boot_installer () {
 
 
 # Network boot router - depending on O/S, depends on which network boot function provided
+#
+# The OS is the host's os_id when the OS registry has it (get_host_os_id), else the cluster default for its type. One
+# OS has no record there: the bootstrap image (debian-boot-functions.sh) is built by hps-bootstrap and published under
+# <resources>/bootstrap/<version>/, it is not an OS of the registry. hps-onboard deploy-boot marks a layer host for it
+# with os_id x86_64:debian:13 and RESCUE true, and that pair routes to ipxe_boot_debian here without a registry
+# record. An OS that cannot be named at all is a refusal that says which host and what is missing, never
+# "ipxe_boot_ invalid".
 ipxe_network_boot() {
-  local mac="$1"
-  local os_name=$(get_os_name $(get_host_os_id "$mac"))
+  local mac="$1" os_id os_name boot_func own_id rescue
+  own_id="$(host_registry "$mac" get os_id 2> /dev/null)" || own_id=""
+  rescue="$(host_registry "$mac" get RESCUE 2> /dev/null)" || rescue=""
+  if [[ "$rescue" == true && "$own_id" == "${HPS_BOOTSTRAP_OS_ID:-x86_64:debian:13}" ]]; then
+    os_id="$own_id"
+  else
+    os_id="$(get_host_os_id "$mac" 2> /dev/null)" || os_id=""
+  fi
+  if [[ -z "$os_id" ]]; then
+    hps_log error "[$mac] network boot: no OS to boot (os_id '${own_id}' is not in the OS registry and the cluster has no default for its type)"
+    ipxe_cgi_fail "Host ${mac} has no OS to network boot: its os_id '${own_id:-unset}' is not in the OS registry and the cluster names no default OS for its type. Add the OS to the OS registry, set the host's os_id (hps-onboard assign --os), or for a layer host's deployment boot run hps-onboard deploy-boot"
+    return 1
+  fi
+  os_name="$(get_os_name "$os_id")"
   hps_log debug "Net booting $os_name"
-  local boot_func="ipxe_boot_${os_name}"
-  if declare -f "$boot_func" >/dev/null; then 
+  boot_func="ipxe_boot_${os_name}"
+  if [[ -n "$os_name" ]] && declare -f "$boot_func" > /dev/null; then
     "$boot_func" "$mac"
   else
-    ipxe_cgi_fail "$os_name does not exist or $boot_func invalid"
+    ipxe_cgi_fail "Host ${mac}: the OS '${os_id}' has no network boot function (${boot_func} is not defined)"
   fi
 }
 

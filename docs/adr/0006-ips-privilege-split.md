@@ -55,6 +55,7 @@ The table shows the kinds of the first split; the full table is `%KINDS` in
 | kind | arguments | runs |
 |---|---|---|
 | `pairing-window-open` | `[seconds 1-600]` | `ctrl-exec-dispatcher pairing-mode start --timeout <n>` |
+| `pairing-window-ensure` | `[seconds 1-600]` | `scripts/hps-forget-hook.sh pair-window <n>` (the whole of `ce_pairing_window_ensure` as full root: start, restart or leave the listener; for the caller that cannot read `dispatcher.key`, as the ips-admin profile cannot) |
 | `pairing-window-close` | none | `ctrl-exec-dispatcher pairing-mode stop` |
 | `pairing-list` | none | `ctrl-exec-dispatcher list-requests` (read-only; the approver needs the pending request) |
 | `pairing-approve` | `<reqid hex> [--replace]` | `ctrl-exec-dispatcher approve <reqid> [--replace]` |

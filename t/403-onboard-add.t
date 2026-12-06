@@ -222,4 +222,15 @@ ok(!$reg->host_exists('525400000001', 'RESCUE'), 'and gets no RESCUE');
 $de = err_of(sub { $ob->deploy_boot('5254000000ee') });
 like($de && ref $de ? $de->message : '', qr/No such host/, 'an unknown host is refused');
 
+# deploy-boot --version names the image; a bad one is refused and changes nothing
+$db = $ob->deploy_boot('5254000000c1', version => 'aaaaaaaaaaaa');
+is($reg->host_get('5254000000c1', 'bootstrap_version'), 'aaaaaaaaaaaa', '--version is written as the host key bootstrap_version');
+is($db->{version}, 'aaaaaaaaaaaa', 'and reported');
+$ob->deploy_boot('5254000000c1', off => 1);
+$de = err_of(sub { $ob->deploy_boot('5254000000c1', version => '../x') });
+like($de && ref $de ? $de->message : '', qr/12 hex digits/, 'a version that is not 12 hex digits is refused');
+$de = err_of(sub { $ob->deploy_boot('5254000000c1', version => 'bbbbbbbbbbbb', off => 1) });
+like($de && ref $de ? $de->message : '', qr/do not go together/, '--version with --off is refused');
+is($reg->host_get('5254000000c1', 'bootstrap_version'), 'aaaaaaaaaaaa', 'and nothing changed');
+
 done_testing;

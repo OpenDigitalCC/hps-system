@@ -37,6 +37,7 @@ my $MAC_RE  = qr/^[0-9a-f]{12}\z/;
 # kind => [ argument checker (returns an error string or undef), timeout seconds ]
 my %KINDS = (
     'pairing-window-open'  => [ \&_args_seconds, 60 ],
+    'pairing-window-ensure' => [ \&_args_seconds, 90 ],
     'pairing-window-close' => [ \&_args_none,    60 ],
     'pairing-list'         => [ \&_args_none,    60 ],
     'pairing-approve'      => [ \&_args_approve, 60 ],
@@ -198,11 +199,13 @@ sub lanes { return qw(pairing work) }
 
 # command($kind, \@args, %env): the argv for the kind (never a shell string).
 # env: dispatcher (CLI name/path), storage (hps-storage path), workload (hps-workload path),
-# pins (hps-pins path), node (hps-node path), dhcp (hps-dhcp-follow path), state (hps-state path).
+# pins (hps-pins path), node (hps-node path), dhcp (hps-dhcp-follow path), state (hps-state path), hook (hps-forget-hook.sh path:
+# pairing-window-ensure runs its pair-window verb as full root, for the caller that cannot read the dispatcher key).
 sub command ($kind, $args, %env) {
     my $ced = $env{dispatcher} // 'ctrl-exec-dispatcher';
     my @a   = @$args;
     return ($ced, 'pairing-mode', 'start', '--timeout', ($a[0] // 300)) if $kind eq 'pairing-window-open';
+    return ($env{hook} // 'hps-forget-hook.sh', 'pair-window', ($a[0] // 300)) if $kind eq 'pairing-window-ensure';
     return ($ced, 'pairing-mode', 'stop')                              if $kind eq 'pairing-window-close';
     return ($ced, 'list-requests')                                     if $kind eq 'pairing-list';
     return ($ced, 'approve', @a)                                       if $kind eq 'pairing-approve';

@@ -51,7 +51,7 @@ hps_job_validate() {
   local kind="${1:-}"
   shift || true
   case "$kind" in
-    pairing-window-open)
+    pairing-window-open | pairing-window-ensure)
       (( $# <= 1 )) || { echo "$kind: takes at most one argument (seconds)" >&2; return 1; }
       if (( $# == 1 )); then
         [[ "$1" =~ ^[0-9]{1,3}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 600 )) \

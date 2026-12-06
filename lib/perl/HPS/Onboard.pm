@@ -363,7 +363,8 @@ sub set_key ($self, $mac, $specs) {
 # docs/BOOTSTRAP.md, "Deployment"). A host registered by hand is UNMANAGED and boots from its disk; the host key
 # RESCUE=true makes the boot server answer its next network boot with the boot function of its os_id, and os_id
 # x86_64:debian:13 routes that to ipxe_boot_debian, which serves the published bootstrap image. off removes RESCUE
-# (the host boots from its disk again) and leaves os_id. Returns {mac, state, on, os_id}.
+# (the host boots from its disk again) and leaves os_id. version => V (12 hex digits) names the image to serve (host key
+# bootstrap_version; otherwise the newest published one, debian_bootstrap_version). Returns {mac, state, on, os_id, version}.
 sub deploy_boot ($self, $mac, %opt) {
     my $reg = $self->{registry};
     my $m = $self->_host_key($mac);
@@ -371,13 +372,17 @@ sub deploy_boot ($self, $mac, %opt) {
     my %type = map { $_ => 1 } split /,/, ($reg->host_get($m, 'TYPE') // '');
     _fail('refused', "host $mac is not a bootstrap layer host (TYPE '" . ($reg->host_get($m, 'TYPE') // '') . "'): only BSL hosts are booted for a deployment")
         unless $type{BSL};
+    _fail('usage', "--version and --off do not go together") if $opt{off} && defined $opt{version};
+    _fail('usage', "--version '$opt{version}' is not a bootstrap image version (12 hex digits, the directory name under bootstrap/)")
+        if defined $opt{version} && $opt{version} !~ /^[0-9a-f]{12}$/;
     if ($opt{off}) {
         $reg->host_unset($m, 'RESCUE') if $reg->host_exists($m, 'RESCUE');
         return { mac => $m, state => $reg->host_get($m, 'STATE'), on => 0, os_id => $reg->host_get($m, 'os_id') };
     }
     $reg->host_set($m, 'os_id', 'x86_64:debian:13');
+    $reg->host_set($m, 'bootstrap_version', $opt{version}) if defined $opt{version};
     $reg->host_set($m, 'RESCUE', 'true');
-    return { mac => $m, state => $reg->host_get($m, 'STATE'), on => 1, os_id => 'x86_64:debian:13' };
+    return { mac => $m, state => $reg->host_get($m, 'STATE'), on => 1, os_id => 'x86_64:debian:13', version => $reg->host_get($m, 'bootstrap_version') // 'newest published' };
 }
 
 # unset_key($mac, \@names, dry_run => 0|1): remove allowlisted host keys (the same

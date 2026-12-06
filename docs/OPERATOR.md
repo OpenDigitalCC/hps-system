@@ -645,7 +645,10 @@ remaining window, after waiting up to 20 s (`CTRL_EXEC_PAIR_RESTART_WAIT`) for a
 handed over to its agent (a restart would lose it); if one is still being handed over it makes no
 restart, takes back this host's window and says so (exit 6 of the hook): run it again in a minute. A
 pairing leaves the listener on while another host's window is open and unused. Through the job runner
-(not root) the listener is only started, as before.
+(not root) the listener is only started, as before. The pairing listener reads `dispatcher.key`, which ctrl-exec keeps `0600`
+for its own user: a caller that cannot read it (the ips-admin profile of the IPS's agent is uid 0 with three capabilities and no
+`CAP_DAC_OVERRIDE`, which is what `hps-onboard` runs under) asks the job runner for the whole of it, the job `pairing-window-ensure`,
+which runs the hook's `pair-window` as full root. The key's mode is never changed.
 
 On the machine (as root, with the bootstrap kit unpacked, `docs/STATE.md` "The bootstrap kit"; the boot server writes it at every start with `bin/hps-bootstrap-kit`):
 

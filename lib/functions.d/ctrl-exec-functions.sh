@@ -554,6 +554,16 @@ _ce_job() {
   hps_job_wait "$id" "$wait"
 }
 
+# _ce_dispatcher_direct: true when this process may run the dispatcher CLI's pairing-mode itself: uid 0 AND able to read
+# dispatcher.key, which ctrl-exec keeps 0600 owned by its service user (ctrl-exec 0.12.0 on), so the listener cannot start
+# without it. uid 0 is not enough: the ips-admin profile of the IPS's own agent runs as root with three capabilities
+# (CAP_CHOWN, CAP_FOWNER, CAP_FSETID; no CAP_DAC_OVERRIDE), and there root is a stranger to that file. Such a caller asks the
+# job runner (hps-jobs, full root), as the CGI does. The window is opened or closed no other way, and the key's mode is
+# never changed.
+_ce_dispatcher_direct() {
+  _ce_is_root && [[ -r "$CTRL_EXEC_DISPATCHER_CONF_DIR/dispatcher.key" ]]
+}
+
 #===============================================================================
 # ce_pairing_window_open
 # ----------------------
@@ -575,7 +585,7 @@ ce_pairing_window_open() {
   fi
 
   hps_log info "Opening ctrl-exec pairing window for ${timeout}s"
-  if _ce_is_root; then
+  if _ce_dispatcher_direct; then
     "$CTRL_EXEC_DISPATCHER" pairing-mode start --timeout "$timeout" || {
       hps_log error "Failed to start ctrl-exec pairing mode"
       return 1
@@ -599,7 +609,7 @@ ce_pairing_window_open() {
 #===============================================================================
 ce_pairing_window_close() {
   hps_log info "Closing ctrl-exec pairing window"
-  if _ce_is_root; then
+  if _ce_dispatcher_direct; then
     "$CTRL_EXEC_DISPATCHER" pairing-mode stop || {
       hps_log error "Failed to stop ctrl-exec pairing mode"
       return 1
@@ -653,8 +663,14 @@ ce_pairing_window_ensure() {
     return 1
   fi
   secs=$((10#$secs))
-  if ! _ce_is_root; then
-    ce_pairing_window_open "$secs"
+  if ! _ce_dispatcher_direct; then
+    # not able to read the dispatcher key here (the CGI, or the ips-admin profile): the job runner does the whole of it,
+    # restart and extension included, by this same function run as full root
+    if _ce_is_root; then
+      _ce_job 90 pairing-window-ensure "$secs"
+    else
+      ce_pairing_window_open "$secs"
+    fi
     return
   fi
   now=$(date +%s)
