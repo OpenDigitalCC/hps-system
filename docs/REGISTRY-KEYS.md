@@ -36,6 +36,7 @@ A name in angle brackets is a pattern: `<n>` stands for a number, `<name>` for a
 | `HOST_PROFILE` | `string` | ipxe menu, hps-onboard | Profile chosen for the node. |
 | `PROFILE` | `string` | hps-onboard | Same profile name as HOST_PROFILE, written alongside it. |
 | `os_id` | `string` | ipxe menu, hps-onboard | Operating system id arch:name:version the node boots. |
+| `RESCUE` | `bool` | ipxe menu, hps-onboard | true: the boot server answers the next network boot of this host with the boot function of its os_id (a disk host with the bootstrap layer: the published bootstrap image) instead of booting from disk; hps-onboard deploy-boot sets and clears it. |
 | `FORCE_INSTALL` | `string` | ipxe menu | YES or NO: reinstall at next boot. Upper-case words, not a bool. |
 | `HOSTNAME` | `string` | host initialisation | Host name allocated to the node. |
 | `IP` | `ip` | host initialisation | Address allocated to the node. |

@@ -209,4 +209,17 @@ for my $t ([ 'BSL,BASE', '5254000000c1', 'bsl-002', '10.9.0.51' ], [ 'BASE,BSL',
     is($reg->host_get($t->[1], 'STATE'), 'UNMANAGED', "and HPS does not boot it");
 }
 
+# deploy-boot: the RAM boot of the bootstrap image for the deployment of a layer host
+my $db = $ob->deploy_boot('5254000000c1');
+is_deeply([ @{$db}{qw(on os_id state)} ], [ 1, 'x86_64:debian:13', 'UNMANAGED' ], 'deploy-boot sets the OS and leaves the state');
+is($reg->host_get('5254000000c1', 'RESCUE'), 'true', 'and RESCUE');
+$db = $ob->deploy_boot('5254000000c1', off => 1);
+ok(!$reg->host_exists('5254000000c1', 'RESCUE'), '--off removes RESCUE');
+is($reg->host_get('5254000000c1', 'os_id'), 'x86_64:debian:13', 'and leaves os_id');
+my $de = err_of(sub { $ob->deploy_boot('525400000001') });
+like($de && ref $de ? $de->message : '', qr/not a bootstrap layer host/, 'a host that is not BSL is refused');
+ok(!$reg->host_exists('525400000001', 'RESCUE'), 'and gets no RESCUE');
+$de = err_of(sub { $ob->deploy_boot('5254000000ee') });
+like($de && ref $de ? $de->message : '', qr/No such host/, 'an unknown host is refused');
+
 done_testing;

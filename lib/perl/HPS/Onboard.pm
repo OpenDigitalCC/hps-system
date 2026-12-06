@@ -359,6 +359,27 @@ sub set_key ($self, $mac, $specs) {
              notes => [ map { "$_: $HOST_KEYS{$_}[2]" } sort keys %$keys ] };
 }
 
+# deploy_boot($mac, off => 0|1): the RAM boot of the bootstrap image for the deployment of a layer host (BSL;
+# docs/BOOTSTRAP.md, "Deployment"). A host registered by hand is UNMANAGED and boots from its disk; the host key
+# RESCUE=true makes the boot server answer its next network boot with the boot function of its os_id, and os_id
+# x86_64:debian:13 routes that to ipxe_boot_debian, which serves the published bootstrap image. off removes RESCUE
+# (the host boots from its disk again) and leaves os_id. Returns {mac, state, on, os_id}.
+sub deploy_boot ($self, $mac, %opt) {
+    my $reg = $self->{registry};
+    my $m = $self->_host_key($mac);
+    _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
+    my %type = map { $_ => 1 } split /,/, ($reg->host_get($m, 'TYPE') // '');
+    _fail('refused', "host $mac is not a bootstrap layer host (TYPE '" . ($reg->host_get($m, 'TYPE') // '') . "'): only BSL hosts are booted for a deployment")
+        unless $type{BSL};
+    if ($opt{off}) {
+        $reg->host_unset($m, 'RESCUE') if $reg->host_exists($m, 'RESCUE');
+        return { mac => $m, state => $reg->host_get($m, 'STATE'), on => 0, os_id => $reg->host_get($m, 'os_id') };
+    }
+    $reg->host_set($m, 'os_id', 'x86_64:debian:13');
+    $reg->host_set($m, 'RESCUE', 'true');
+    return { mac => $m, state => $reg->host_get($m, 'STATE'), on => 1, os_id => 'x86_64:debian:13' };
+}
+
 # unset_key($mac, \@names, dry_run => 0|1): remove allowlisted host keys (the same
 # names set_key may set, and only those) from an existing host. A key the host does
 # not have is reported as not set, not an error. With dry_run nothing is written.
