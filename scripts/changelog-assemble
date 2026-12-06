@@ -1,0 +1,140 @@
+#!/usr/bin/env perl
+# changelog-assemble: fold the fragments of changelog.d/ into CHANGELOG.md (docs/DEVELOPER.md,
+# "The changelog"). Run at a release cut, by the person cutting it; CHANGELOG.md is written by
+# nothing else.
+#
+#   scripts/changelog-assemble [--check] [--root DIR]
+#
+# A fragment is changelog.d/<YYYY-MM-DD>-<slug>.md and holds entry lines exactly as they would
+# stand in CHANGELOG.md (the "- **Added** ..." bullets), no heading. Each is folded under its
+# "## <date>" heading: an existing heading for that date is reused and the entries are appended
+# after the ones there; a new date gets a heading in its place, newest date first. Fragments
+# of one date go in name order. The fragments are then removed with git rm and CHANGELOG.md is
+# staged. Run again it finds no fragment and changes nothing. --check prints what would be done
+# and changes nothing. A fragment with a malformed name, an impossible date, no entry line, or
+# a heading line inside is refused by name and nothing at all is changed.
+# Exit: 0 done (or nothing to do), 2 usage, 3 a fragment refused, 1 failed.
+use strict;
+use warnings;
+use Getopt::Long qw(GetOptionsFromArray);
+use File::Basename qw(basename);
+
+sub fail { my ($rc, $m) = @_; print STDERR "changelog-assemble: $m\n"; exit $rc }
+
+my ($check, $root) = (0, undef);
+GetOptionsFromArray(\@ARGV, 'check' => \$check, 'root=s' => \$root) or fail(2, 'usage: changelog-assemble [--check] [--root DIR]');
+fail(2, 'unexpected arguments: ' . join(' ', @ARGV)) if @ARGV;
+if (!defined $root) {
+    my $dir = $0; $dir =~ s{/[^/]*\z}{} or $dir = '.';
+    $root = "$dir/..";
+}
+my $cl   = "$root/CHANGELOG.md";
+my $dir  = "$root/changelog.d";
+fail(1, "$cl does not exist") unless -f $cl;
+
+my @frags;
+if (-d $dir) {
+    opendir(my $dh, $dir) or fail(1, "cannot read $dir: $!");
+    @frags = sort grep { $_ ne 'README.md' && !/\A\./ } readdir $dh;
+    closedir $dh;
+}
+
+sub valid_date {
+    my ($y, $m, $d) = @_;
+    return 0 if $m < 1 || $m > 12 || $d < 1;
+    my @len = (31, ($y % 4 == 0 && ($y % 100 != 0 || $y % 400 == 0)) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31);
+    return $d <= $len[$m - 1];
+}
+
+# read and validate every fragment before anything changes
+my (%by_date, @bad);
+for my $f (@frags) {
+    my $why;
+    my ($date) = $f =~ /\A(\d{4}-\d{2}-\d{2})-[a-z0-9][a-z0-9-]*\.md\z/;
+    if (!defined $date || !-f "$dir/$f") { $why = 'the name is not <YYYY-MM-DD>-<slug>.md (slug: lowercase letters, digits, hyphens)' }
+    elsif (!valid_date(split /-/, $date)) { $why = "$date is not a date" }
+    else {
+        open(my $fh, '<', "$dir/$f") or fail(1, "cannot read $dir/$f: $!");
+        my @l = <$fh>;
+        close $fh;
+        s/\r?\n\z// for @l;
+        pop @l while @l && $l[-1] =~ /\A\s*\z/;
+        shift @l while @l && $l[0] =~ /\A\s*\z/;
+        if (!@l) { $why = 'it holds no entry' }
+        elsif (my ($h) = grep { /\A\#{1,6}(?:\s|\z)/ } @l) { $why = "it has a heading line inside ($h): a fragment holds entries only, the date is its name" }
+        else { push @{ $by_date{$date} }, { name => $f, lines => \@l } }
+    }
+    push @bad, "$f: $why" if defined $why;
+}
+if (@bad) { print STDERR "changelog-assemble: refused, nothing was changed:\n"; print STDERR "  $_\n" for @bad; exit 3 }
+if (!%by_date) { print "changelog-assemble: no fragment in changelog.d/, nothing to do\n"; exit 0 }
+
+open(my $in, '<', $cl) or fail(1, "cannot read $cl: $!");
+my @doc = <$in>;
+close $in;
+s/\n\z// for @doc;
+
+# the date sections: heading index of "## YYYY-MM-DD" and the end of each section
+sub sections {
+    my @s;
+    for my $i (0 .. $#doc) {
+        push @s, { date => $1, start => $i } if $doc[$i] =~ /\A\#\# (\d{4}-\d{2}-\d{2})\z/;
+    }
+    for my $s (@s) {
+        my $e = $s->{start} + 1;
+        $e++ while $e <= $#doc && $doc[$e] !~ /\A\#\# /;
+        $s->{end} = $e;    # first line after the section
+    }
+    return @s;
+}
+
+my @report;
+for my $date (sort keys %by_date) {
+    my @entries = map { @{ $_->{lines} } } @{ $by_date{$date} };
+    push @report, map { "$date  $_->{name}  (" . scalar(@{ $_->{lines} }) . " line" . (@{ $_->{lines} } == 1 ? '' : 's') . ")" } @{ $by_date{$date} };
+    my @s = sections();
+    my ($hit) = grep { $_->{date} eq $date } @s;
+    if ($hit) {
+        my $e = $hit->{end};
+        $e-- while $e > $hit->{start} + 1 && $doc[$e - 1] =~ /\A\s*\z/;
+        splice @doc, $e, 0, @entries;
+        # a heading with no entries yet had its blank line after the heading; keep one before the next section
+        $e = $e + @entries;
+        splice @doc, $e, 0, '' if $e <= $#doc && $doc[$e] !~ /\A\s*\z/;
+        splice @doc, $hit->{start} + 1, 0, '' if $doc[$hit->{start} + 1] !~ /\A\s*\z/;
+    }
+    else {
+        my ($older) = grep { $_->{date} lt $date } @s;
+        my $at;
+        if ($older) { $at = $older->{start} }
+        elsif (@s) { $at = $s[-1]{end} }
+        else {
+            my ($first) = grep { $doc[$_] =~ /\A\#\# / } 0 .. $#doc;
+            $at = defined $first ? $first : scalar(@doc);
+        }
+        my @new = ("## $date", '', @entries, '');
+        unshift @new, '' if $at > 0 && $doc[$at - 1] !~ /\A\s*\z/;
+        splice @doc, $at, 0, @new;
+    }
+}
+
+if ($check) {
+    print "changelog-assemble --check: would fold " . scalar(@report) . " fragment" . (@report == 1 ? '' : 's') . " into CHANGELOG.md and git rm them; nothing was changed:\n";
+    print "  $_\n" for @report;
+    exit 0;
+}
+
+open(my $out, '>', "$cl.part.$$") or fail(1, "cannot write $cl.part.$$: $!");
+print {$out} map { "$_\n" } @doc;
+close $out or fail(1, "cannot write $cl.part.$$: $!");
+rename "$cl.part.$$", $cl or fail(1, "cannot replace $cl: $!");
+my @names = map { "changelog.d/$_->{name}" } map { @{ $by_date{$_} } } sort keys %by_date;
+for my $n (@names) {
+    my $t = system('git', '-C', $root, 'ls-files', '--error-unmatch', $n) == 0;
+    if ($t) { system('git', '-C', $root, 'rm', '-q', '-f', '--', $n) == 0 or fail(1, "git rm $n failed (CHANGELOG.md is already written)") }
+    else { unlink "$root/$n" or fail(1, "cannot remove $root/$n: $!") }
+}
+system('git', '-C', $root, 'add', '--', 'CHANGELOG.md');
+print "changelog-assemble: folded " . scalar(@report) . " fragment" . (@report == 1 ? '' : 's') . " into CHANGELOG.md and removed them:\n";
+print "  $_\n" for @report;
+exit 0;

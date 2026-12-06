@@ -100,6 +100,10 @@ non-zero on any failure. Run the tests of the area you changed while you work an
 the gate before you hand over. The Perl lint (`scripts/perl-lint`) is part of the
 bats suite (`test_p3_342_perl_lint.bats`), so the gate runs it.
 
+The shellcheck ratchet compares each changed `.sh` file with its version at the merge base with `main`
+when you are on another branch (so every commit of the branch is linted, not only the last), with
+`HEAD~1` on `main`, and with `HEAD` while the tree has uncommitted changes.
+
 Checks you can run on their own:
 
     scripts/perl-lint            perlcritic at severity 5 over lib/perl and the Perl tools in bin
@@ -155,6 +159,32 @@ is no silent retry. Tests: `t/322-file-hash.t` (the reader is replaced to give a
 | `sbom.json` | `scripts/sbom-generate > sbom.json`, from `flake.lock` and `lib/starter/*.packages` (scope in `docs/POLICY.md`) | `test_p3_341_sbom_drift.bats` |
 
 Edit the source, not the generated file, then regenerate it in the same commit.
+
+## The changelog
+
+`CHANGELOG.md` is written by one tool only. A change does not edit it; it adds one small file:
+
+    changelog.d/<YYYY-MM-DD>-<slug>.md
+
+holding its entry lines exactly as they would stand in `CHANGELOG.md` (`- **Added** ...`,
+`- **Fixed** ...`; no heading: the date is the file name). Branches therefore stop conflicting on
+the changelog. At a release cut the person cutting it runs
+
+    scripts/changelog-assemble --check     what it would fold; changes nothing
+    scripts/changelog-assemble             fold every fragment into CHANGELOG.md, git rm them, stage CHANGELOG.md
+
+which puts each fragment under its `## <date>` heading (an existing heading is reused and the
+entries are appended after the ones there; a new date gets a heading, newest first; fragments of one
+date go in name order). Run again it finds nothing to do. A fragment with a malformed name, an
+impossible date, no entry line or a heading line inside is refused by name and nothing is changed.
+
+`scripts/changelog-check` (run by `test_p3_540_changelog_fragments.bats`, so by the gate) fails a
+branch whose `CHANGELOG.md` differs from its merge base with `main` other than by an assembler run:
+a removed line, or an added line that is neither a `## <date>` heading nor a line of a fragment that
+has since been removed. What it cannot catch: a hand edit on `main` itself (there is no base to
+compare with), a hand edit made in the same commit series as a cut whose added text copies a line of
+a fragment, a hand edit of a line that the branch also removes in a fragment, and a fragment that is
+never folded. The check reads the branch as a whole, not commit by commit.
 
 ## Decisions
 

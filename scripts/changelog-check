@@ -1,0 +1,58 @@
+#!/usr/bin/env perl
+# changelog-check: a branch must not edit CHANGELOG.md by hand (docs/DEVELOPER.md, "The changelog").
+#
+#   scripts/changelog-check [BASE]      BASE defaults to the merge base of HEAD with main
+#
+# Compares the working tree and HEAD against BASE. CHANGELOG.md may differ from BASE only as the
+# assembler's own change: no line of it removed, and every line added is either a "## <date>"
+# heading or a line that a changelog.d/ fragment deleted in the same diff held. Anything else
+# fails, naming the lines. With no BASE (no main, or HEAD is the base) there is nothing to
+# compare and it passes.
+# Exit: 0 ok, 3 a hand edit, 1 failed.
+use strict;
+use warnings;
+
+my $base = shift @ARGV;
+my $top = `git rev-parse --show-toplevel`; chomp $top; chdir $top if length $top;
+sub git { my @c = ('git', @_); open(my $p, '-|', @c) or die "git: $!"; local $/; my $o = <$p>; close $p; return $o // '' }
+if (!defined $base) {
+    my $mb = `git merge-base HEAD main 2>/dev/null`;
+    chomp $mb;
+    if ($mb eq '') { print "changelog-check: no main to compare with; nothing to check\n"; exit 0 }
+    my $head = git('rev-parse', 'HEAD'); chomp $head;
+    if ($mb eq $head && !length git('diff', '--name-only', 'HEAD')) { print "changelog-check: HEAD is the merge base; nothing to check\n"; exit 0 }
+    $base = $mb;
+}
+my $diff = git('diff', '-U0', '--no-color', $base, '--', 'CHANGELOG.md');
+if ($diff eq '') { print "changelog-check: CHANGELOG.md is as at $base\n"; exit 0 }
+
+# the lines of every fragment that existed at BASE or in a commit since and is gone from the tree:
+# what an assembler run removed (a fragment added and folded within the branch counts too)
+my %gone;
+my %seen;    # path => last commit it was seen at
+for my $f (split /\n/, git('ls-tree', '-r', '--name-only', $base, '--', 'changelog.d')) { $seen{$f} = $base }
+for my $c (reverse split /\n/, git('rev-list', "$base..HEAD", '--', 'changelog.d')) {
+    for my $f (split /\n/, git('ls-tree', '-r', '--name-only', $c, '--', 'changelog.d')) { $seen{$f} = $c }
+}
+for my $f (sort keys %seen) {
+    next if $f =~ m{/README\.md\z} || -e $f;
+    for my $l (split /\n/, git('show', "$seen{$f}:$f")) { $gone{$l}++ }
+}
+my @bad;
+for my $l (split /\n/, $diff) {
+    next if $l =~ /\A(?:diff |index |--- |\+\+\+ |@@ )/;
+    if ($l =~ /\A-(.*)\z/) { push @bad, "removed: $1"; next }
+    next unless $l =~ /\A\+(.*)\z/;
+    my $t = $1;
+    next if $t =~ /\A\s*\z/ || $t =~ /\A\#\# \d{4}-\d{2}-\d{2}\z/ || $gone{$t};
+    push @bad, "added, not from a removed fragment: $t";
+}
+if (@bad) {
+    print STDERR "changelog-check: CHANGELOG.md differs from $base other than by scripts/changelog-assemble:\n";
+    print STDERR "  $_\n" for @bad[0 .. ($#bad > 9 ? 9 : $#bad)];
+    print STDERR "  (and " . (@bad - 10) . " more)\n" if @bad > 10;
+    print STDERR "A change adds changelog.d/<YYYY-MM-DD>-<slug>.md instead.\n";
+    exit 3;
+}
+print "changelog-check: CHANGELOG.md differs from $base only by an assembler run\n";
+exit 0;

@@ -201,6 +201,7 @@ Where to read more:
   2026-11-09 amendment covers NixOS nodes and the executor.
 - `docs/adr/0007-authorisation-is-ctrl-exec.md` – who may run a destructive
   action is ctrl-exec's decision; HPS's signed approvals are removed.
+- `changelog.d/` – the entries of changes not yet folded into `CHANGELOG.md`; add one file per change (`docs/DEVELOPER.md`, "The changelog").
 - `CHANGELOG.md` – the phase 1 span, and `.nonfunctional-report.md` for the
   state of the trial against the eight audit dimensions.
 

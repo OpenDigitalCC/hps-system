@@ -52,7 +52,7 @@ referenced here rather than duplicated:
   packages the NixOS modules take from nixpkgs (known only after a Nix build),
   and `hps-browser`.
 - **AI-use transparency statement** — `DOCUMENTATION/195-Governance/ai-use-statement.md`.
-- **Changelog** — `CHANGELOG.md`, keyed by commit reference.
+- **Changelog** — `CHANGELOG.md`, keyed by commit reference. A change adds one fragment `changelog.d/<YYYY-MM-DD>-<slug>.md`; `scripts/changelog-assemble` folds the fragments into `CHANGELOG.md` at a release cut (`docs/DEVELOPER.md`, "The changelog").
 - **Architectural Decision Records** — `docs/adr/`.
 
 ## Support and compatibility posture
