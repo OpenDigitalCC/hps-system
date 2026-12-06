@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build; deploy, update and status come with the later parts of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy; update and status come with the later parts of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -10,6 +10,7 @@ use lib "$RealBin/../lib/perl";
 use Getopt::Long qw(GetOptionsFromArray);
 use HPS::Bootstrap::Image;
 use HPS::Bootstrap::Sync;
+use HPS::Bootstrap::Deploy;
 
 sub usage ($msg = '') {
     print STDERR "hps-bootstrap: $msg\n" if length $msg;
@@ -17,6 +18,10 @@ sub usage ($msg = '') {
 Usage:
   hps-bootstrap sync [--proxy http://HOST:PORT] [--mirror URL] [--security-mirror URL] [--release SUITE]
                      [--extra NAME=DIR ...] [--keyring FILE] [--out DIR] [--resources DIR] [--dry-run]
+  hps-bootstrap deploy --host MAC|NAME --boot-disk ID [--boot-disk ID] [--data-disk ID ...] --host-address A.B.C.D/PFX
+                       --boot-nic-mac MAC [--host-gateway A] [--host-name N] [--image VERSION] [--bridge br-N] [--console ttyS0]
+                       [--ips-image-archive PATH --ips-image NAME --ips-image-sha256 HEX] [--no-nested]
+                       [--first-deployment] [--apply]
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
 sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
@@ -28,6 +33,12 @@ ctrl-exec-common (bootstrap-image/local-packages) and the --extra sets (cluster 
 the resources) are taken from sets the boot server holds, never from the network. --dry-run prints what would be fetched and
 the total size and writes nothing. Defaults from the cluster keys bootstrap_debian_mirror, bootstrap_debian_security_mirror,
 bootstrap_debian_release. Last line: SYNCED <stamp> packages=N fetched=M bytes=B sets/<stamp>.
+deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with
+the Debian OS), through ctrl-exec. DRY RUN unless --apply: the host checks everything, plans the disk layout and fetches the manifest,
+and changes nothing. Disks are named by stable id (/dev/disk/by-id); one --boot-disk, or two for the mirrored pair; every disk of the
+host that is not a boot disk is named with --data-disk and is never touched. --first-deployment is the word that disks holding
+anything this tool did not write may be wiped. The image is the newest published (or --image); the boot server address and the
+network_layout come from the cluster. Exit: that of the node script (3 refused, 1 failed), 4 host or image not found.
 Builds the bootstrap image from a HELD set of Debian 13 packages, with no network:
   --debs DIR       a directory of .deb files with a SHA256SUMS or a manifest.json (repeat for more than one;
                    default <resources>/bootstrap/debs). Every file is checked against its checksum first.
@@ -88,11 +99,33 @@ sub sync_verb ($argv) {
     return 0;
 }
 
+sub deploy_verb ($argv) {
+    my @argv = @$argv;
+    my (%o, @boot, @data);
+    GetOptionsFromArray(\@argv, 'host=s' => \$o{host}, 'boot-disk=s@' => \@boot, 'data-disk=s@' => \@data,
+        'host-address=s' => \$o{host_address}, 'boot-nic-mac=s' => \$o{boot_nic_mac}, 'host-gateway=s' => \$o{gateway},
+        'host-name=s' => \$o{host_name}, 'image=s' => \$o{image}, 'bridge=s' => \$o{bridge}, 'console=s' => \$o{console},
+        'ips-image-archive=s' => \$o{ips_image_archive}, 'ips-image=s' => \$o{ips_image}, 'ips-image-sha256=s' => \$o{ips_image_sha256},
+        'no-nested' => \$o{no_nested}, 'first-deployment' => \$o{first_deployment}, 'apply' => \$o{apply}) or usage();
+    usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
+    my $r = eval { HPS::Bootstrap::Deploy->new->run(%o, boot_disks => \@boot, data_disks => \@data) };
+    if (!$r) {
+        my $e = $@;
+        if (ref $e eq 'HASH') { print STDERR "hps-bootstrap: $e->{msg}\n"; return $e->{code} }
+        print STDERR "hps-bootstrap: failed: $e";
+        return 1;
+    }
+    print $r->{stdout};
+    print STDERR $r->{stderr};
+    return $r->{rc};
+}
+
 sub main (@argv) {
     my $verb = shift @argv // '';
     usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
     return sync_verb(\@argv) if $verb eq 'sync';
-    usage("'$verb' is not a verb of this version (sync and build)") unless $verb eq 'build';
+    return deploy_verb(\@argv) if $verb eq 'deploy';
+    usage("'$verb' is not a verb of this version (sync, build and deploy)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

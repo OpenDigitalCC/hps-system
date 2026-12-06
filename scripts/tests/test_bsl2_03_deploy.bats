@@ -163,3 +163,11 @@ teardown() { bsl2_teardown; }
   [[ "$output" == *"bootstrap-slot-write failed"* ]]
   [[ "$output" == *"bootstrap.conf is written"* ]]
 }
+
+@test "the network layout read from the standard input is kept on persist; one that is not a JSON object is refused" {
+  echo '{"prov":{"cidr":"192.0.2.0/24","bridge":"br-prov"}}' | bash "$D" "${ARGS[@]}" --network-layout - --apply > /dev/null
+  [ "$(jq -r .prov.bridge "$TEST_DIR/fs/persist/network_layout")" == br-prov ]
+  run bash -c "echo '[1]' | bash '$D' ${ARGS[*]} --network-layout - --apply"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"not one JSON object"* ]]
+}

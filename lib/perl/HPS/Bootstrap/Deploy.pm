@@ -1,0 +1,94 @@
+package HPS::Bootstrap::Deploy;
+# hps-bootstrap deploy: run bootstrap-deploy on a registered BSL host that is RAM-booted from the bootstrap image
+# (ipxe_boot_debian), through ctrl-exec, with what the registry and the cluster know (docs/BOOTSTRAP.md, "Deployment").
+# Dry run unless apply is given: the node script then runs its checks and prints the plan and changes nothing.
+use strict;
+use warnings;
+use feature qw(signatures);
+no warnings 'experimental::signatures';
+use JSON::PP ();
+use HPS::Registry;
+use HPS::Storage ();
+
+sub fail_with ($code, $msg) { die { code => $code, msg => $msg } }
+
+sub new ($class, %o) {
+    my $res = $o{resources} || $ENV{HPS_RESOURCES} || (($ENV{HPS_BASE} || '/srv') . '/hps-resources');
+    return bless {
+        resources => $res,
+        registry  => $o{registry} // HPS::Registry->new,
+        runner    => $o{runner} // HPS::Storage::Runner::HpsRun->new,
+    }, $class;
+}
+
+# host_mac($ref): the host key of a MAC or of a host name
+sub host_mac ($self, $ref) {
+    my $reg = $self->{registry};
+    if ($ref =~ /^[0-9a-fA-F]{2}([:.-]?[0-9a-fA-F]{2}){5}$/) {
+        my $m = $reg->resolve_mac($ref);
+        return $m if $reg->host_exists($m);
+        fail_with(4, "no host $ref in the registry (hps-onboard add --type BSL)");
+    }
+    my @hit = grep { (($reg->host_get($_, 'HOSTNAME') // '') eq $ref) } $reg->host_list_all;
+    fail_with(4, "no host named $ref in the registry") unless @hit;
+    fail_with(3, "more than one host is named $ref") if @hit > 1;
+    return $hit[0];
+}
+
+sub published ($self, $want) {
+    my $root = "$self->{resources}/bootstrap";
+    my @all;
+    if (opendir(my $dh, $root)) { @all = readdir $dh; closedir $dh }
+    my @v = grep { /^[0-9a-f]{12}$/ && -f "$root/$_/manifest.json" } @all;
+    if (defined $want) {
+        fail_with(2, "--image is 12 hex digits: $want") unless $want =~ /^[0-9a-f]{12}$/;
+        fail_with(4, "bootstrap/$want is not published (hps-bootstrap build)") unless grep { $_ eq $want } @v;
+        return $want;
+    }
+    fail_with(4, 'no bootstrap image is published (hps-bootstrap build)') unless @v;
+    my ($newest) = sort { (stat "$root/$b/manifest.json")[9] <=> (stat "$root/$a/manifest.json")[9] || $b cmp $a } @v;
+    return $newest;
+}
+
+sub cluster_value ($self, $key) {
+    my $reg = $self->{registry};
+    my $v = eval { $reg->cluster_get($reg->active_cluster, $key) };
+    return unless defined $v && length $v;
+    $v =~ s/\A\s+|\s+\z//g;
+    return $v;
+}
+
+# run(%o): host, boot_disks[], data_disks[], host_address, boot_nic_mac, gateway, host_name, image, ips, console, bridge,
+# first_deployment, apply, no_nested, ips_image_archive, ips_image, ips_image_sha256. Returns { rc, stdout, stderr, args }.
+sub run ($self, %o) {
+    my $reg = $self->{registry};
+    fail_with(2, '--host is required') unless defined $o{host} && length $o{host};
+    fail_with(2, 'at least one --boot-disk is required') unless @{ $o{boot_disks} // [] };
+    fail_with(2, '--host-address and --boot-nic-mac are required') unless $o{host_address} && $o{boot_nic_mac};
+    my $mac = $self->host_mac($o{host});
+    my %type = map { $_ => 1 } split /,/, ($reg->host_get($mac, 'TYPE') // '');
+    fail_with(3, "host $o{host} is not a bootstrap layer host (TYPE BSL; hps-onboard add --type BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'")
+        unless $type{BSL};
+    my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip') // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
+    my $ver = $self->published($o{image});
+    my @args = ('--image-url', "http://$ips/bootstrap/$ver", '--ips', $ips, '--host-address', $o{host_address}, '--boot-nic-mac', lc $o{boot_nic_mac});
+    push @args, map { ('--boot-disk', $_) } @{ $o{boot_disks} };
+    push @args, map { ('--data-disk', $_) } @{ $o{data_disks} // [] };
+    my $name = $o{host_name} // $reg->host_get($mac, 'HOSTNAME');
+    push @args, '--host-name', $name if defined $name && length $name;
+    push @args, '--host-gateway', $o{gateway} if $o{gateway};
+    push @args, '--bridge', $o{bridge} if $o{bridge};
+    push @args, '--console', $o{console} if $o{console};
+    push @args, '--no-nested' if $o{no_nested};
+    push @args, '--first-deployment' if $o{first_deployment};
+    if ($o{ips_image_archive}) {
+        push @args, '--ips-image-archive', $o{ips_image_archive}, '--ips-image', $o{ips_image} // '', '--ips-image-sha256', $o{ips_image_sha256} // '';
+    }
+    my $layout = $self->cluster_value('network_layout');
+    push @args, '--network-layout', '-' if defined $layout;
+    push @args, '--apply' if $o{apply};
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-deploy', args => \@args, (defined $layout ? (input => $layout) : ()));
+    return { %$r, args => \@args, mac => $mac, version => $ver };
+}
+
+1;

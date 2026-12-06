@@ -10,13 +10,13 @@
 # Usage: bootstrap-deploy --image-url URL --boot-disk ID [--boot-disk ID] [--data-disk ID ...]
 #                         --ips A.B.C.D --host-address A.B.C.D/PFX --boot-nic-mac aa:bb:cc:dd:ee:ff
 #                         [--host-gateway A.B.C.D] [--host-name NAME] [--bridge br-NAME] [--console ttyS0-3]
-#                         [--network-layout FILE] [--ips-image-archive PATH --ips-image NAME --ips-image-sha256 HEX]
+#                         [--network-layout FILE|-] [--ips-image-archive PATH --ips-image NAME --ips-image-sha256 HEX]
 #                         [--state-name NAME] [--no-nested] [--first-deployment] [--apply]
 #
 #   --image-url   http://<boot server>/bootstrap/<version> : manifest.json, vmlinuz, initrd, rootfs.squashfs
 #   --boot-disk / --data-disk / --first-deployment   as boot-disk-layout: disks by stable id, a data disk never
 #                 touched, a disk that holds anything this tool did not write refused without --first-deployment
-#   --network-layout FILE   the cluster key network_layout (the one JSON object net-bridge-ensure reads), kept on the
+#   --network-layout FILE|-   (- reads the standard input) the cluster key network_layout (the one JSON object net-bridge-ensure reads), kept on the
 #                 persist partition as network_layout so that the layer builds its bridges before any boot server runs
 #   --apply       do it. Without it: every check runs, the layout is planned (boot-disk-layout --dry-run), the
 #                 manifest is fetched and what would be written is printed. Nothing is changed.
@@ -108,10 +108,16 @@ if [[ -n $IMG_ARCHIVE$IMG_NAME$IMG_SHA ]]; then
   conf_check_value image "$IMG_NAME" || refuse "--ips-image is an image name: $IMG_NAME"
   conf_check_value sha256 "$IMG_SHA" || refuse "--ips-image-sha256 is 64 hex digits"
 fi
+NL_TEXT=""
 if [[ -n $NETLAYOUT ]]; then
-  [[ -f $NETLAYOUT ]] || refuse "--network-layout $NETLAYOUT is not a file"
   command -v jq > /dev/null 2>&1 || { log "jq is needed to check --network-layout"; exit 4; }
-  jq -e 'type == "object"' "$NETLAYOUT" > /dev/null 2>&1 || refuse "--network-layout is not one JSON object"
+  if [[ $NETLAYOUT == - ]]; then
+    NL_TEXT=$(cat)    # the operator verb sends the cluster's network_layout as the input of the node script
+  else
+    [[ -f $NETLAYOUT ]] || refuse "--network-layout $NETLAYOUT is not a file"
+    NL_TEXT=$(< "$NETLAYOUT")
+  fi
+  printf '%s' "$NL_TEXT" | jq -e 'type == "object"' > /dev/null 2>&1 || refuse "--network-layout is not one JSON object"
 fi
 for t in curl sha256sum; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done
 if [[ $APPLY -eq 1 && -z ${HPS_DEPLOY_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "--apply runs as root"; fi
@@ -180,6 +186,7 @@ for f in vmlinuz initrd rootfs.squashfs; do
   [[ $got == "$want" ]] || { log "$f has sha256 $got, the manifest says $want: refused; the disks are laid out and hold no image (run again)"; exit 3; }
 done
 
+[[ -z $NETLAYOUT ]] || printf '%s\n' "$NL_TEXT" > "$WORK/network_layout"
 # bootstrap.conf: the settings of the layer. No secret in it.
 {
   printf '# written by bootstrap-deploy for image %s\n' "$VERSION"
@@ -200,7 +207,7 @@ mount "$PERSIST_DEV" "$MNT" || { log "cannot mount $PERSIST_DEV"; exit 1; }
 wrc=0
 {
   install -m 0644 "$WORK/bootstrap.conf" "$MNT/bootstrap.conf"
-  [[ -z $NETLAYOUT ]] || install -m 0644 "$NETLAYOUT" "$MNT/network_layout"
+  [[ -z $NETLAYOUT ]] || install -m 0644 "$WORK/network_layout" "$MNT/network_layout"
   sync
 } || wrc=$?
 umount "$MNT" || wrc=1
