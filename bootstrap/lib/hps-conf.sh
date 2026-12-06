@@ -35,6 +35,7 @@ conf_load() {
       fi
       CONF[$name]=$val
     else
+      # shellcheck disable=SC2034  # CONF_ERR is read by the script that sourced this file
       CONF_ERR="$file line $n is not NAME=value with a plain value"
       return 1
     fi
