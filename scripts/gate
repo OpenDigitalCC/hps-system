@@ -100,6 +100,8 @@ shell_files() {
     esac
     head -n 1 "$1/$p" 2>/dev/null | LC_ALL=C grep -aEq '^#![[:space:]]*(/usr/bin/env[[:space:]]+(-S[[:space:]]+)?)?(/[^[:space:]]*/)?(ba)?sh([[:space:]]|$)' && echo "$p"
   done
+  # the loop's status is that of its last test: a last file that is not a shell script is not a failure
+  return 0
 }
 
 echo "== shellcheck (no new findings)"
