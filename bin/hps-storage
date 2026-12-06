@@ -17,6 +17,8 @@ use HPS::IssueHeal;
 my %ZVOL_OPS = ('zvol-create' => 2, 'zvol-grow' => 2, 'zvol-destroy' => 1, 'zvol-list' => 0, 'export' => 1, 'unexport' => 1, 'revoke' => 1, 'vdev-online' => 2);
 # one disk out of a mirrored pool and back: <pool> <disk>
 my %DISK_OPS = ('pool-detach' => 1, 'pool-attach' => 1);
+# the controller verbs: hps-storage <host> controller show|release; their ops in HPS::Storage are controller-show and controller-release
+my %CTRL_VERB = (show => 'controller-show', release => 'controller-release');
 my %EXIT = (
     usage => 2, refused => 3, perms => 3,
     malformed => 3, notfound => 4, failed => 1,
@@ -44,6 +46,8 @@ Usage:
   hps-storage <host> vdev-online <pool> <vdev> [--dry-run] [--json]
   hps-storage <host> zfs-set <pool>/enc[/[vm/]<name>] <prop>=<value>... [--dry-run] [--json]
   hps-storage <host> forget-key [--yes] [--dry-run] [--json]
+  hps-storage <host> controller show [--dry-run] [--json]
+  hps-storage <host> controller release --slot N --drives A,B --confirm-drives A,B [--apply] [--dry-run] [--json]
 <host> is a MAC (any format) or a registry HOSTNAME. The pool is named after
 the active cluster; any other name needs --allow-any-pool-name.
 create takes 1 to 4 disks (by-id names, with or without /dev/disk/by-id/) on
@@ -84,6 +88,14 @@ pool a second disk (whole, unused, at least as large; --wipe for one that carrie
 signature or a label) and waits for nothing: the resilver runs on, status shows it.
 Both act on the pool HPS made on that host (the host records it) and name the disk.
 --dry-run prints the node calls and redacted inputs and changes nothing.
+controller reads or changes the HPE Smart Array controller of the host with HPE's ssacli, which the node
+fetches from this boot server (hps-vendor, docs/STORAGE-CONTROLLER.md). show is read only: the controller
+configuration and status with serial numbers and WWIDs replaced by "-". release makes the two named drives
+available to the OS: --drives names them, --confirm-drives names the same two again, and it is refused when
+either drive is in a logical drive that holds another drive, when the node booted from the logical drive or
+has a pool label or a mounted filesystem on it or on a drive, or when the drives are not both OK. Without
+--apply the node prints the exact ssacli commands and changes nothing; --apply runs them, rescans the SCSI
+host and lists the disks. No action changes the controller's mode or touches any drive that is not named.
 Exit: 0 ok, 2 usage, 3 refused, 4 not found, 1 failed.
 USAGE
     return 2;
@@ -145,6 +157,7 @@ sub render_run {
     if ($r->{run_io}) { $out .= render_run_io($r->{run_io}, $r->{io}) }
     elsif ($r->{io}) { $out .= render_io($r->{io}) }
     $out .= render_redundancy($r->{redundancy});
+    return $out . "$r->{op} ok: host $r->{mac}\n" if $r->{op} =~ /\Acontroller-/;
     return $out . "$r->{op} ok: host $r->{mac}, pool $r->{pool}\n";
 }
 
@@ -169,13 +182,24 @@ sub storage_back {
 sub main {
     my @argv = @_;
     my ($json, $dry, $any, $yes, $wait, $iqn, $initiator, $portal, @disks, $wipe, $no_measure);
+    my ($slot, $ctrl_drives, $ctrl_confirm, $apply);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'allow-any-pool-name' => \$any,
         'yes' => \$yes, 'wait=i' => \$wait, 'iqn=s' => \$iqn, 'initiator=s' => \$initiator, 'portal=s' => \$portal,
         'disk=s' => \@disks, 'wipe' => \$wipe, 'no-measure' => \$no_measure,
+        'slot=s' => \$slot, 'drives=s' => \$ctrl_drives, 'confirm-drives=s' => \$ctrl_confirm, 'apply' => \$apply,
     ) or return usage();
     my $host = shift @argv // return usage('host required');
     my $op   = shift @argv // return usage('operation required');
+    my $via_ctrl = 0;
+    if ($op eq 'controller') {
+        my $verb = shift @argv // return usage('controller needs an action: show or release');
+        return usage("controller: unknown action '$verb' (show or release)") unless $CTRL_VERB{$verb};
+        $op = $CTRL_VERB{$verb};
+        $via_ctrl = 1;
+    }
+    return usage("unknown operation '$op'") if $op =~ /\Acontroller-/ && !$via_ctrl;
+    return usage('--slot, --drives, --confirm-drives and --apply are only for controller release') if $op ne 'controller-release' && (defined $slot || defined $ctrl_drives || defined $ctrl_confirm || $apply);
     my $js   = JSON::PP->new->canonical->pretty->allow_nonref;
     my $needs_pool = $op =~ /^(?:create|destroy)\z/;
     return usage("unknown operation '$op'") unless $needs_pool || $ZVOL_OPS{$op} || $DISK_OPS{$op} || $op eq 'forget-key' || grep { $_ eq $op } HPS::Storage::ops();
@@ -223,6 +247,11 @@ sub main {
         $opt{measure} = $no_measure ? 0 : 1;
     }
     $opt{wipe} = $wipe ? 1 : 0 if $op eq 'pool-attach';
+    if ($op eq 'controller-release') {
+        return usage('controller release needs --slot, --drives and --confirm-drives') unless defined $slot && defined $ctrl_drives && defined $ctrl_confirm;
+        @opt{qw(slot drives confirm)} = ($slot, $ctrl_drives, $ctrl_confirm);
+        $opt{apply} = $apply ? 1 : 0;
+    }
     return usage('--yes is only for forget-key') if $yes && $op ne 'forget-key';
     return usage('--wait must be 0 or more seconds') if defined $wait && $wait < 0;
 
@@ -241,7 +270,7 @@ sub main {
                 print $js->encode({ dry_run => 1, op => $op, mac => $st->mac, pool => $st->pool, plan => $plan });
             }
             else {
-                print "Dry run: $op on host " . $st->mac . ", pool " . $st->pool . "; nothing is sent or changed.\n";
+                print "Dry run: $op on host " . $st->mac . ($op =~ /\Acontroller-/ ? '' : ', pool ' . $st->pool) . "; nothing is sent or changed.\n";
                 print "Node calls:\n" . (@$plan ? render_plan($plan) : "  (none)\n");
                 print "On the node: read 256 MiB from each disk of the pool; create the zvol " . $st->pool . "/enc/hps-measure (1 GiB), write 256 MiB and 20 x 4 KiB synchronous writes to it, destroy it.\n"
                     if $op eq 'measure';

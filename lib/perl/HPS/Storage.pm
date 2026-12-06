@@ -54,6 +54,7 @@ my %OPS = (
     'zvol-list' => '_steps_zvol_list', 'export' => '_steps_export', 'unexport' => '_steps_unexport', 'revoke' => '_steps_revoke',
     'vdev-online' => '_steps_vdev_online', 'zfs-set' => '_steps_zfs_set', 'measure' => '_steps_measure',
     'pool-detach' => '_steps_pool_detach', 'pool-attach' => '_steps_pool_attach',
+    'controller-show' => '_steps_controller_show', 'controller-release' => '_steps_controller_release',
 );
 # The issue kind that stands while a pool that was a mirror runs on one disk (hps-issue-rules.conf).
 my $NOREDUNDANCY_KIND = 'pool-no-redundancy';
@@ -77,6 +78,8 @@ sub new ($class, %opt) {
         wait     => $opt{wait} // 0,
         pool_arg => $opt{pool},
         any_pool => $opt{allow_any_pool_name} ? 1 : 0,
+        vendor   => $opt{vendor},
+        ips_url  => $opt{ips_url},
     }, $class;
     $self->{mac} = $self->_resolve_host($opt{host});
     return $self;
@@ -426,6 +429,64 @@ sub _resolve_redundancy ($self, $pool, $why, $action) {
     return;
 }
 
+#--- HPE Smart Array controller (docs/STORAGE-CONTROLLER.md) ------------------------------
+
+# One drive address as ssacli names it ([port:]box:bay, optional port letter); the node checks the
+# same shape again.
+my $CTRL_DRIVE_RE = qr/\A[0-9]+[A-Za-z]?(?::[0-9]+){1,2}\z/;
+
+# The boot server's copy of HPE's ssacli: {name, url, sha256} from <resources>/vendor/hpe/. A file
+# without a .sha256, or whose bytes do not match it, is refused here, before any node is called.
+sub _controller_tool ($self) {
+    my $vendor = $self->{vendor} // do { require HPS::Vendor; HPS::Vendor->new };
+    my $f = eval { $vendor->find('hpe', qr/\Assacli-[0-9][0-9.-]*_amd64\.deb\z/) };
+    if (!$f) {
+        my $e = $@;
+        _fail('refused', ref $e ? $e->message : $e =~ s/\s+\z//r);
+    }
+    return { name => $f->{name}, sha256 => $f->{sha256}, url => $self->_ips_url . "/vendor/hpe/$f->{name}" };
+}
+
+# The boot server's address as the nodes reach it (the cluster key network_dhcp_ip), as a Workload does.
+sub _ips_url ($self) {
+    return $self->{ips_url} if defined $self->{ips_url};
+    my $reg = $self->{registry};
+    my $cl = eval { $reg->active_cluster };
+    _fail('refused', 'the cluster has no network_dhcp_ip: the boot server address for the vendor tool is unknown')
+        unless defined $cl && $reg->cluster_exists($cl, 'network_dhcp_ip');
+    return 'http://' . $reg->cluster_get($cl, 'network_dhcp_ip');
+}
+
+# controller-show: one node call; ssacli's two reads with serial numbers and WWIDs replaced by "-".
+sub _steps_controller_show ($self, %a) {
+    my $t = $self->_controller_tool;
+    return _step('storage-controller', [ 'show', '--tool-url', $t->{url}, '--tool-sha256', $t->{sha256} ]);
+}
+
+# controller-release slot => N, drives => 'A,B', confirm => 'A,B', apply => 0|1: one node call. The two
+# drives are named twice and must be the same two; without apply the node prints the commands and
+# changes nothing. Every other check (state of the drives, what holds them, what the node boots from)
+# is the node's, from what it reads off the controller.
+sub _steps_controller_release ($self, %a) {
+    my $slot = $a{slot};
+    _fail('usage', 'controller release needs --slot N (the controller slot number)') unless defined $slot && $slot =~ /\A[0-9]{1,3}\z/;
+    my ($d, $c) = map { $a{$_} } qw(drives confirm);
+    _fail('usage', 'controller release needs --drives A,B and --confirm-drives A,B') unless defined $d && defined $c;
+    my @d = split /,/, $d, -1;
+    my @c = split /,/, $c, -1;
+    _fail('refused', 'exactly two drives are named, as --drives A,B') unless @d == 2;
+    for my $x (@d, @c) { _fail('refused', "drive '$x' is not an address like 1I:1:1") unless $x =~ $CTRL_DRIVE_RE }
+    _fail('refused', 'the two drives are the same drive') if uc $d[0] eq uc $d[1];
+    _fail('refused', '--confirm-drives does not name exactly the two drives of --drives')
+        unless @c == 2 && join(',', sort map { uc } @d) eq join(',', sort map { uc } @c);
+    my $t = $self->_controller_tool;
+    $self->_check_assigned;
+    my @named = map { uc } @d;
+    return _step('storage-controller', [ 'release', '--tool-url', $t->{url}, '--tool-sha256', $t->{sha256},
+        '--slot', $slot, '--drives', join(',', @named), '--confirm-drives', join(',', @named), ($a{apply} ? ('--apply') : ()) ],
+        after => $a{apply} ? sub ($res) { $self->_log('notice', "controller-release APPLIED on $self->{mac} by " . HPS::Event::acting_user('operator') . ": slot $slot, drives " . join(',', @named)) } : undef);
+}
+
 sub _steps_trim ($self, %a) { return _step('storage-trim-check', [ $self->pool(%a) ]) }
 
 # Read-only: pool status, keystatus, zvols, exports. Imports nothing.
@@ -718,6 +779,13 @@ sub _call ($self, $st, $retry) {
     return $r;
 }
 
+# The registry's storage_last records what was changed: a read, and a release that was only planned, are not that.
+sub _records ($op, %a) {
+    return 0 if $op eq 'controller-show';
+    return $a{apply} ? 1 : 0 if $op eq 'controller-release';
+    return 1;
+}
+
 # run($op, %a): executes the plan; dies with HPS::Keysafe::Error on the first
 # failing call. Returns {op, mac, pool, ok, steps => [{n, script, args, rc,
 # stdout, stderr}]}. With dry_run => 1 it only returns {dry_run => 1, plan}.
@@ -744,7 +812,7 @@ sub run ($self, $op, %a) {
                 $self->_log('warning', "$op: $st->{script} exited $r->{rc} (not fatal): " . ((grep { length } split /\n/, ($r->{stderr} // ''))[-1] // ''));
                 next;
             }
-            $self->_record($op, 0, $st->{script}, $r->{rc});
+            $self->_record($op, 0, $st->{script}, $r->{rc}) if _records($op, %a);
             $self->_record_trim(\@results) if $op eq 'trim-check';
             my $last = (grep { length } split /\n/, ($r->{stderr} // ''))[-1] // '';
             my $kind = $r->{rc} == 3 ? 'refused' : 'failed';
@@ -753,7 +821,7 @@ sub run ($self, $op, %a) {
         $st->{after}->($results[-1]) if $st->{after};
     }
     $self->_post($op, $pool, \@results);
-    $self->_record($op, 1, undef, 0);
+    $self->_record($op, 1, undef, 0) if _records($op, %a);
     return { op => $op, mac => $self->{mac}, pool => $pool, ok => 1, steps => \@results,
         ($op eq 'status' || $op eq 'measure' ? (io => $self->io_budget($self->{registry}, $self->{mac})) : ()),
         (($op eq 'status' || $op eq 'pool-detach') && $self->redundancy ? (redundancy => $self->redundancy) : ()),
