@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+#
+# boot-disk-layout - lay out the boot disk of a disk host, or the mirrored pair of boot disks, and install
+# the boot loader on each. The deploy step of the IPS runs it (docs/BOOTSTRAP.md, "The boot disk").
+#
+# Runs as root on the host, while it runs from the RAM image (the boot disks are idle). Bash only.
+#
+# Usage: boot-disk-layout --boot-disk ID [--boot-disk ID] [--data-disk ID ...] [--first-deployment]
+#                         [--firmware efi|bios|auto] [--esp-size 512M] [--boot-size 8G] [--persist-size 1G]
+#                         [--min-state 16G] [--dry-run]
+#
+#   --boot-disk ID    a boot disk by its stable id: the name under /dev/disk/by-id/, or that path. One for a host
+#                     with one boot disk, two for the mirrored pair (the 1 December 2026 amendment). Nothing
+#                     else is ever written: a name that is not a whole disk of by-id is refused, and so is a
+#                     disk that is also a --data-disk.
+#   --data-disk ID    a data disk of this host (the cluster VM's disks). Never touched; a boot disk that is
+#                     one of them, or the same device under another id, is refused. Give them all.
+#   --first-deployment  the operator's word that these disks may lose what they hold: a partition table or a
+#                     filesystem or RAID or LUKS signature that this script did not write is then wiped. Without
+#                     it any such disk is refused. A pool label (zfs_member) is refused with it too.
+#   --firmware        efi, bios or auto (the default: efi when /sys/firmware/efi is there). Both an EFI system
+#                     partition and a BIOS boot partition are always made, so a disk boots under either firmware
+#                     later; the loader for the firmware named is installed.
+#   --dry-run         run every check, print every command that would run, change nothing.
+#
+# The layout of a disk (GPT; the same on both disks of a pair; sizes in MiB, the last part takes the rest):
+#   1 hps-bios      1 MiB    BIOS boot area (grub core for BIOS firmware)
+#   2 hps-esp       512 MiB  EFI system partition, FAT32 (GRUB, removable path EFI/BOOT/BOOTX64.EFI)
+#   3 hps-boot      8 GiB    ext4: two image slots and the GRUB entries (deployment and update write them)
+#   4 hps-persist   1 GiB    ext4, label hps-persist: bootstrap.conf, Tang keys, the wrapped state key
+#   5 hps-state     the rest the LUKS2 state volume goes on (state-key init makes it; left with no signature)
+# One disk: the partitions are used as they are. A pair: parts 4 and 5 are RAID1 (mdadm, metadata 1.2, internal
+# bitmap) as /dev/md/hps-persist and /dev/md/hps-state; parts 1 to 3 are NOT mirrored but identical copies, one
+# set on each disk, and GRUB is installed on both disks. That is what lets either disk start the host alone:
+# each disk's firmware entry finds its own ESP, its GRUB finds its own hps-boot by UUID, and hps-persist and
+# hps-state assemble degraded from the one member. The second disk's FAT label is HPS-ESP-B and its boot label
+# hps-boot-b, so a label names one disk only.
+#
+# Output (stdout): one line per command as "+ <command>", then
+#   LAYOUT mode=single|mirror firmware=efi|bios boot_disks=<ids>
+#   LAYOUT boot_partitions=<by-id paths of the hps-boot parts, comma separated>   (the image slots are written to each)
+#   LAYOUT esp_partitions=<paths>
+#   LAYOUT persist_device=<path> persist_label=hps-persist
+#   LAYOUT state_device=<path>      (STATE_DEVICE of bootstrap.conf)
+# A dry run prints "DRY-RUN nothing was changed" after the plan.
+#
+# Exit: 0 done, 1 failed (a command failed: which, and the disks it had begun, are named), 2 usage,
+#       3 refused (a check), 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_DEV_ROOT (prefix of /dev), HPS_LAYOUT_ALLOW_FILES (a path need not be a block
+# device), HPS_LAYOUT_NO_ROOT_CHECK, HPS_LAYOUT_MNT (the mount point root, default /run/hps-boot-layout),
+# HPS_LAYOUT_FIRMWARE_DIR (default /sys/firmware/efi).
+set -euo pipefail
+umask 022
+
+DEVROOT=${HPS_DEV_ROOT:-}
+BYID=$DEVROOT/dev/disk/by-id
+MNT=${HPS_LAYOUT_MNT:-/run/hps-boot-layout}
+EFI_DIR=${HPS_LAYOUT_FIRMWARE_DIR:-/sys/firmware/efi}
+
+BOOT_IDS=()
+DATA_IDS=()
+FIRST=0
+DRY=0
+FIRMWARE=auto
+ESP_MIB=512
+BOOT_MIB=8192
+PERSIST_MIB=1024
+MIN_STATE_MIB=16384
+BIOS_MIB=1
+PLAN=()
+STEP_NO=0
+
+log() { printf '[boot-disk-layout] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+fail() { log "failed: $*"; exit 1; }
+usage() {
+  sed -n '/^# Usage:/,/^#   --dry-run/p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+# size_mib <text>: 512M, 8G, 1024 (MiB) -> a number of MiB
+size_mib() {
+  local v=$1
+  case $v in
+    *[Gg]) v=$(( ${v%[Gg]} * 1024 )) ;;
+    *[Mm]) v=${v%[Mm]} ;;
+  esac
+  [[ "$v" =~ ^[1-9][0-9]*$ ]] || usage
+  printf '%s' "$v"
+}
+
+while (($# > 0)); do
+  case "$1" in
+    --boot-disk) [[ $# -ge 2 ]] || usage; BOOT_IDS+=("$2"); shift 2 ;;
+    --data-disk) [[ $# -ge 2 ]] || usage; DATA_IDS+=("$2"); shift 2 ;;
+    --first-deployment) FIRST=1; shift ;;
+    --dry-run) DRY=1; shift ;;
+    --firmware) [[ $# -ge 2 && "$2" =~ ^(efi|bios|auto)$ ]] || usage; FIRMWARE=$2; shift 2 ;;
+    --esp-size) [[ $# -ge 2 ]] || usage; ESP_MIB=$(size_mib "$2"); shift 2 ;;
+    --boot-size) [[ $# -ge 2 ]] || usage; BOOT_MIB=$(size_mib "$2"); shift 2 ;;
+    --persist-size) [[ $# -ge 2 ]] || usage; PERSIST_MIB=$(size_mib "$2"); shift 2 ;;
+    --min-state) [[ $# -ge 2 ]] || usage; MIN_STATE_MIB=$(size_mib "$2"); shift 2 ;;
+    -h | --help) usage ;;
+    *) log "unknown argument: $1"; usage ;;
+  esac
+done
+((${#BOOT_IDS[@]} == 1 || ${#BOOT_IDS[@]} == 2)) || { log "one --boot-disk, or two for the mirrored pair"; usage; }
+
+# ---- tools ---------------------------------------------------------------------------------------------------
+need=(sgdisk wipefs lsblk blockdev udevadm mkfs.vfat mkfs.ext4 mount umount grub-install readlink)
+((${#BOOT_IDS[@]} == 2)) && need+=(mdadm)
+missing=()
+for t in "${need[@]}"; do
+  command -v "$t" > /dev/null 2>&1 || missing+=("$t")
+done
+if ((${#missing[@]} > 0)); then
+  log "missing tools: ${missing[*]} (Debian packages gdisk, util-linux, dosfstools, e2fsprogs, grub2-common, mdadm)"
+  exit 4
+fi
+if ((DRY == 0)) && [[ -z "${HPS_LAYOUT_NO_ROOT_CHECK:-}" && $EUID -ne 0 ]]; then
+  refuse "this changes disks and runs as root (use --dry-run to see the plan)"
+fi
+
+# ---- the named disks -----------------------------------------------------------------------------------------
+# id_ok <id>: a name under by-id, no partition, no path out of by-id
+norm_id() {
+  local id=$1
+  id=${id#"$BYID"/}
+  id=${id#/dev/disk/by-id/}
+  [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._:+-]*$ ]] || refuse "'$1' is not a stable disk id (a name under /dev/disk/by-id/)"
+  [[ "$id" =~ -part[0-9]+$ ]] && refuse "'$1' is a partition, not a whole disk"
+  printf '%s' "$id"
+}
+
+declare -A DEV=()      # id -> resolved device
+declare -A SIZE_B=()   # id -> bytes
+BOOT=()
+for raw in "${BOOT_IDS[@]}"; do
+  BOOT+=("$(norm_id "$raw")")
+done
+DATA=()
+for raw in "${DATA_IDS[@]}"; do
+  DATA+=("$(norm_id "$raw")")
+done
+
+resolve_disk() {
+  local id=$1 link="$BYID/$1" dev
+  [[ -e "$link" ]] || refuse "$id is not a disk of this host ($link is not there)"
+  dev=$(readlink -f -- "$link")
+  if [[ -z "${HPS_LAYOUT_ALLOW_FILES:-}" && ! -b "$dev" ]]; then
+    refuse "$id resolves to $dev, which is not a block device"
+  fi
+  printf '%s' "$dev"
+}
+
+for id in "${BOOT[@]}"; do
+  DEV[$id]=$(resolve_disk "$id")
+done
+declare -A DATA_DEV=()
+for id in "${DATA[@]}"; do
+  DATA_DEV[$id]=$(resolve_disk "$id")
+done
+
+# ---- the checks, for every disk, before anything is run -------------------------------------------------------
+i=0
+for id in "${BOOT[@]}"; do
+  for j in "${!BOOT[@]}"; do
+    ((j > i)) || continue
+    other=${BOOT[$j]}
+    [[ "$id" != "$other" && "${DEV[$id]}" != "${DEV[$other]}" ]] || refuse "the two boot disks are one disk ($id and $other)"
+  done
+  i=$((i + 1))
+done
+for id in "${BOOT[@]}"; do
+  for d in "${DATA[@]}"; do
+    [[ "$id" != "$d" && "${DEV[$id]}" != "${DATA_DEV[$d]}" ]] || refuse "$id is also named as a data disk ($d): a data disk is never touched"
+  done
+done
+
+min_b=0
+for id in "${BOOT[@]}"; do
+  dev=${DEV[$id]}
+  row=$(lsblk -dnbo TYPE,SIZE,RO -- "$dev") || fail "lsblk cannot read $dev"
+  read -r typ size ro <<< "$row"
+  [[ "$typ" == disk ]] || refuse "$id is a '$typ', not a whole disk"
+  [[ "$ro" == 0 ]] || refuse "$id is read-only"
+  [[ "$size" =~ ^[0-9]+$ ]] || fail "lsblk gave no size for $dev"
+  SIZE_B[$id]=$size
+  if ((min_b == 0 || size < min_b)); then min_b=$size; fi
+  # in use: any mount point, or swap, of the disk or of what is on it
+  mounts=$(lsblk -nr -o MOUNTPOINTS -- "$dev" | sed '/^$/d' | tr '\n' ' ')
+  [[ -z "$mounts" ]] || refuse "$id is in use (mounted or swap: $mounts)"
+  fstypes=$(lsblk -nr -o FSTYPE -- "$dev" | sed '/^$/d' | sort -u | tr '\n' ' ')
+  if [[ " $fstypes" == *" zfs_member "* ]]; then
+    refuse "$id holds a pool label (zfs_member): it is a data disk or was one; --first-deployment does not override this, wipe it by hand if it is to be a boot disk"
+  fi
+  pttype=$(lsblk -dnr -o PTTYPE -- "$dev" | sed '/^$/d' | head -n 1 || true)
+  if [[ -n "$pttype" || -n "$fstypes" ]]; then
+    if ((FIRST == 0)); then
+      refuse "$id holds ${pttype:+a $pttype partition table }${fstypes:+and signatures ($fstypes) }that this script did not write: a boot disk is laid out once, with --first-deployment"
+    fi
+  fi
+done
+
+# the state part: what is left after the others, from the smaller disk, the same on both
+fixed_mib=$((BIOS_MIB + ESP_MIB + BOOT_MIB + PERSIST_MIB + 2))   # 1 MiB at the front, 1 MiB for the backup table
+state_mib=$(( min_b / 1048576 - fixed_mib ))
+if ((state_mib < MIN_STATE_MIB)); then
+  refuse "the smallest boot disk leaves ${state_mib} MiB for the state volume, less than the ${MIN_STATE_MIB} MiB it needs (--min-state)"
+fi
+
+# ---- firmware ------------------------------------------------------------------------------------------------------
+if [[ "$FIRMWARE" == auto ]]; then
+  if [[ -d "$EFI_DIR" ]]; then FIRMWARE=efi; else FIRMWARE=bios; fi
+fi
+
+# ---- the plan ------------------------------------------------------------------------------------------------------
+# step <command...>: add a command to the plan
+step() {
+  local c="" w
+  for w in "$@"; do c+="$(printf '%q' "$w") "; done
+  PLAN+=("${c% }")
+}
+
+part() { printf '%s/%s-part%s' "/dev/disk/by-id" "$1" "$2"; }
+P=$DEVROOT
+
+MODE=single
+PTYPE=8300      # the partition type of parts 4 and 5: Linux filesystem, or Linux RAID for a pair
+if ((${#BOOT[@]} == 2)); then
+  MODE=mirror
+  PTYPE=fd00
+fi
+n=0
+for id in "${BOOT[@]}"; do
+  dev="/dev/disk/by-id/$id"
+  sfx=""
+  ((n > 0)) && sfx="-b"
+  # a disk that holds something (--first-deployment): every signature of its parts, then of the disk, then the table
+  for child in $(lsblk -nr -o PATH,TYPE -- "${DEV[$id]}" | awk '$2 != "disk" {print $1}'); do
+    step wipefs --all --force "$child"
+  done
+  step wipefs --all --force "$dev"
+  step sgdisk --zap-all "$dev"
+  step sgdisk -a 2048 \
+    -n "1:2048:+${BIOS_MIB}M" -t 1:ef02 -c 1:hps-bios \
+    -n "2:0:+${ESP_MIB}M" -t 2:ef00 -c 2:hps-esp \
+    -n "3:0:+${BOOT_MIB}M" -t 3:8300 -c 3:hps-boot \
+    -n "4:0:+${PERSIST_MIB}M" -t "4:$PTYPE" -c 4:hps-persist \
+    -n "5:0:+${state_mib}M" -t "5:$PTYPE" -c 5:hps-state \
+    "$dev"
+  step blockdev --rereadpt "$dev"
+  step udevadm settle
+  step mkfs.vfat -F 32 -n "HPS-ESP${sfx^^}" "$(part "$id" 2)"
+  step mkfs.ext4 -F -q -L "hps-boot$sfx" "$(part "$id" 3)"
+  n=$((n + 1))
+done
+# a pair is RAID1 on parts 4 and 5; a single disk uses them as they are
+if [[ "$MODE" == mirror ]]; then
+  a=${BOOT[0]}
+  b=${BOOT[1]}
+  step mdadm --create /dev/md/hps-persist --run --level=1 --raid-devices=2 --metadata=1.2 --name=hps-persist --bitmap=internal "$(part "$a" 4)" "$(part "$b" 4)"
+  step mdadm --create /dev/md/hps-state --run --level=1 --raid-devices=2 --metadata=1.2 --name=hps-state --bitmap=internal "$(part "$a" 5)" "$(part "$b" 5)"
+  PERSIST_DEV=/dev/md/hps-persist
+  STATE_DEV=/dev/md/hps-state
+else
+  PERSIST_DEV=$(part "${BOOT[0]}" 4)
+  STATE_DEV=$(part "${BOOT[0]}" 5)
+fi
+step mkfs.ext4 -F -q -L hps-persist "$PERSIST_DEV"
+# the boot loader on each disk, from its own hps-boot and its own ESP
+n=0
+for id in "${BOOT[@]}"; do
+  dev="/dev/disk/by-id/$id"
+  m="$MNT/$((n + 1))"
+  step mkdir -p "$m/boot" "$m/esp"
+  step mount "$(part "$id" 3)" "$m/boot"
+  if [[ "$FIRMWARE" == efi ]]; then
+    step mount "$(part "$id" 2)" "$m/esp"
+    step grub-install --target=x86_64-efi --efi-directory="$m/esp" --boot-directory="$m/boot" --removable --no-nvram "$dev"
+    step umount "$m/esp"
+  else
+    step grub-install --target=i386-pc --boot-directory="$m/boot" "$dev"
+  fi
+  step umount "$m/boot"
+  n=$((n + 1))
+done
+step udevadm settle
+
+# ---- print or run --------------------------------------------------------------------------------------------------
+boot_parts=""
+esp_parts=""
+for id in "${BOOT[@]}"; do
+  boot_parts+="${boot_parts:+,}$(part "$id" 3)"
+  esp_parts+="${esp_parts:+,}$(part "$id" 2)"
+done
+summary() {
+  printf 'LAYOUT mode=%s firmware=%s boot_disks=%s\n' "$MODE" "$FIRMWARE" "$(IFS=,; echo "${BOOT[*]}")"
+  printf 'LAYOUT boot_partitions=%s\n' "$boot_parts"
+  printf 'LAYOUT esp_partitions=%s\n' "$esp_parts"
+  printf 'LAYOUT persist_device=%s persist_label=hps-persist\n' "$PERSIST_DEV"
+  printf 'LAYOUT state_device=%s\n' "$STATE_DEV"
+}
+
+if ((DRY)); then
+  for c in "${PLAN[@]}"; do printf '+ %s\n' "$c"; done
+  summary
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+
+cleanup() {
+  local m
+  for m in "$MNT"/*/esp "$MNT"/*/boot; do
+    mountpoint -q "$m" 2> /dev/null && umount "$m" 2> /dev/null || true
+  done
+}
+trap cleanup EXIT
+for c in "${PLAN[@]}"; do
+  STEP_NO=$((STEP_NO + 1))
+  printf '+ %s\n' "$c"
+  # the plan holds quoted words, so it is run as one shell word list
+  if ! eval "$c"; then
+    fail "step $STEP_NO of ${#PLAN[@]} failed: $c; the disks (${BOOT[*]}) may be partly laid out: run again with --first-deployment after looking"
+  fi
+done
+summary
