@@ -68,9 +68,10 @@ Usage:
       from, else its host key MAC), its other recorded MACs (answered from the pool), and
       whether the file agrees with the registry: ok, differs, missing, no-file or no-address.
       Nothing is regenerated or reloaded. Exit 0 all agree, 1 at least one differs or is missing.
-  hps-onboard deploy-boot <host> [--off]
+  hps-onboard deploy-boot <host> [--version V | --off]
       Boot a host registered by hand (BSL) from the network once, into the bootstrap image, so that hps-bootstrap deploy can
-      lay out its disks (docs/BOOTSTRAP.md): sets RESCUE=true and os_id x86_64:debian:13. --off removes RESCUE.
+      lay out its disks (docs/BOOTSTRAP.md): sets RESCUE=true and os_id x86_64:debian:13. --version V (12 hex digits, as published under bootstrap/) boots that image, written as the host key bootstrap_version;
+      without it the host is served the newest published image. --off removes RESCUE.
   hps-onboard unset-key <host> --host-key NAME [--host-key ...] [--dry-run]
       Remove an allowed host key (the same two names set-key may set; no =VALUE) from a host,
       so the key is unset again. A key the host does not have is reported as not set. --dry-run
@@ -304,7 +305,7 @@ my %VERB_OPTS = (
     'set-key'      => [qw(host-key)],
     reservations   => [],
     'unset-key'    => [qw(host-key dry-run)],
-    'deploy-boot'  => [qw(off)],
+    'deploy-boot'  => [qw(off version)],
     nets           => [qw(attach)],
     'label-add'    => [],
     'label-remove' => [],
@@ -322,7 +323,7 @@ sub unsupported_option {
     my ($cmd, $given) = @_;
     my $ok = $VERB_OPTS{$cmd} or return;
     my %ok = map { $_ => 1 } @$ok;
-    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key hostname ip seconds)) {
+    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key hostname ip seconds version)) {
         return $o if $given->{$o} && !$ok{$o};
     }
     return;
@@ -331,17 +332,17 @@ sub unsupported_option {
 sub main {
     my @argv = @_;
     my @host_keys;
-    my ($json, $type, $profile, $os, $pin, $storage, $to_latest, $attach, $all, $dry, $force, $starter, $pinned, $hostname, $ip, $seconds, $off);
+    my ($json, $type, $profile, $os, $pin, $storage, $to_latest, $attach, $all, $dry, $force, $starter, $pinned, $hostname, $ip, $seconds, $off, $bversion);
     my $cmd = shift @argv // return usage('command required');
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'type=s' => \$type, 'profile=s' => \$profile,
-        'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'off' => \$off, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned, 'hostname=s' => \$hostname, 'ip=s' => \$ip, 'seconds=s' => \$seconds,
+        'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'off' => \$off, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned, 'hostname=s' => \$hostname, 'ip=s' => \$ip, 'seconds=s' => \$seconds, 'version=s' => \$bversion,
     ) or return usage();
     if (my $bad = unsupported_option($cmd, {
             'dry-run' => $dry, force => $force, attach => defined $attach, 'to-latest' => $to_latest,
             starter => $starter, pinned => $pinned, type => defined $type, profile => defined $profile,
             os => defined $os, pin => defined $pin, storage => defined $storage, 'host-key' => scalar(@host_keys),
-            hostname => defined $hostname, ip => defined $ip, seconds => defined $seconds, off => $off })) {
+            hostname => defined $hostname, ip => defined $ip, seconds => defined $seconds, off => $off, version => defined $bversion })) {
         print STDERR "hps-onboard $cmd: --$bad is not supported by this verb; nothing was changed\n";
         return $EXIT{usage};
     }
@@ -372,7 +373,7 @@ sub main {
                 print "Added host $r->{mac}: $r->{fqdn} $r->{ip}, type $r->{type}, state $r->{state}\n";
                 print "  $_\n" for @{ $r->{steps} };
                 print "  note: $_\n" for @{ $r->{notes} };
-                print "  Next: hps-onboard pair-open $r->{hostname}, then run agent-setup on the machine (docs/OPERATOR.md)\n";
+                print "  Next: hps-onboard deploy-boot $r->{hostname} (its next network boot is the bootstrap image), then hps-onboard pair-open $r->{hostname}, then start the machine from the network (docs/BOOTSTRAP.md, Deployment)\n";
             }
         }
         elsif ($cmd eq 'pair-open') {
@@ -398,9 +399,9 @@ sub main {
         }
         elsif ($cmd eq 'deploy-boot') {
             return usage('deploy-boot needs one host (a MAC or a host name)') unless @argv == 1;
-            my $r = $ob->deploy_boot($argv[0], off => $off);
+            my $r = $ob->deploy_boot($argv[0], off => $off, version => $bversion);
             print $js->encode($r) if $json;
-            print $r->{on} ? "$r->{mac}: its next network boot is the bootstrap image (os_id $r->{os_id}, RESCUE true); hps-onboard deploy-boot --off when the deployment is done\n"
+            print $r->{on} ? "$r->{mac}: its next network boot is the bootstrap image (os_id $r->{os_id}, RESCUE true, image $r->{version}); hps-onboard deploy-boot --off when the deployment is done\n"
                 : "$r->{mac}: RESCUE removed, it boots from its disk again\n" unless $json;
         }
         elsif ($cmd eq 'unset-key') {

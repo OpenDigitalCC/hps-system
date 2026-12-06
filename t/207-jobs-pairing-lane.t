@@ -17,7 +17,7 @@ sub slurp { open(my $fh, '<:raw', $_[0]) or return ''; local $/; my $t = <$fh>; 
 
 # --- lane_of
 is(HPS::Jobs::lane_of($_), 'pairing', "$_ runs in the pairing lane")
-    for qw(pairing-list pairing-approve pairing-window-open pairing-window-close);
+    for qw(pairing-list pairing-approve pairing-window-open pairing-window-ensure pairing-window-close);
 is(HPS::Jobs::lane_of($_), 'work', "$_ runs in the work lane")
     for qw(storage-up net-up workload-start pins-prune state-push);
 is(HPS::Jobs::lane_of('pairing-bogus'), 'work', 'an unknown pairing- name is not a pairing kind');
@@ -95,5 +95,11 @@ $j->ensure_dirs;
     like($log, qr/start lane=work kind=storage-up/, 'and of a work job');
     like($log, qr/stopped/, 'it stops on TERM');
 }
+
+# pairing-window-ensure: the hook's pair-window verb, as the job runner (full root) runs it
+is_deeply([ HPS::Jobs::command('pairing-window-ensure', [120], hook => '/x/hook') ], [ '/x/hook', 'pair-window', 120 ], 'command: pairing-window-ensure');
+is_deeply([ HPS::Jobs::command('pairing-window-ensure', [], hook => '/x/hook') ], [ '/x/hook', 'pair-window', 300 ], 'and 300 s without an argument');
+ok(defined HPS::Jobs::validate('pairing-window-ensure', 601), 'a window over 600 s is refused');
+ok(!defined HPS::Jobs::validate('pairing-window-ensure', 90), 'and 90 s is allowed');
 
 done_testing;

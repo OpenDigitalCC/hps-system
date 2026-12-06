@@ -10,6 +10,10 @@ bats_require_minimum_version 1.5.0
 
 setup() {
   TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p2-61.XXXXXX")"
+  # the caller can read the dispatcher key (root with its capabilities): the dispatcher is called directly
+  export CTRL_EXEC_DISPATCHER_CONF_DIR="$TEST_DIR/ced-conf"
+  mkdir -p "$CTRL_EXEC_DISPATCHER_CONF_DIR"
+  : > "$CTRL_EXEC_DISPATCHER_CONF_DIR/dispatcher.key"
   export TEST_DIR
   ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   export HPS_JOBS_DIR="$TEST_DIR/jobs"
@@ -48,7 +52,10 @@ EOT
   chmod +x "$TEST_DIR/bin/id"
   export PATH="$TEST_DIR/bin:$PATH"
 
-  CTRL_EXEC_DISPATCHER="$TEST_DIR/fake-ced" HPS_STORAGE_CMD="$TEST_DIR/fake-storage" \
+  # the hook the pairing-window-ensure job runs (as full root, in life): it records its call
+  printf '#!/usr/bin/env bash\necho "hook $*" >> "$CE_LOG"\n' > "$TEST_DIR/fake-hook"
+  chmod +x "$TEST_DIR/fake-hook"
+  HPS_FORGET_HOOK_CMD="$TEST_DIR/fake-hook"   CTRL_EXEC_DISPATCHER="$TEST_DIR/fake-ced" HPS_STORAGE_CMD="$TEST_DIR/fake-storage" \
     perl "$ROOT/bin/hps-jobs" --interval 0.1 > "$TEST_DIR/runner.log" 2>&1 3>&- &
   RUNNER_PID=$!
 
@@ -192,4 +199,38 @@ EOT
   grep -qx 'approve ab12cd34 --replace' "$CE_LOG"
   [ -z "$(ls -A "$HPS_JOBS_DIR/done")" ]
   [ -z "$(ls -A "$HPS_JOBS_DIR/failed")" ]
+}
+
+# root without the right to read dispatcher.key (the ips-admin profile: uid 0, no CAP_DAC_OVERRIDE) is not able to run
+# pairing-mode itself, whatever its uid says; it asks the job runner, which is full root
+
+@test "root that cannot read dispatcher.key opens the window through the job runner, and does not call the dispatcher itself" {
+  export FAKE_UID=0
+  export CTRL_EXEC_DISPATCHER="$TEST_DIR/fake-ced-not-called"
+  chmod 000 "$CTRL_EXEC_DISPATCHER_CONF_DIR/dispatcher.key"
+  run ce_pairing_window_open 120
+  [ "$status" -eq 0 ]
+  grep -qx 'pairing-mode start --timeout 120' "$CE_LOG"
+  [ ! -e "$TEST_DIR/fake-ced-not-called" ]
+}
+
+@test "root that cannot read dispatcher.key: ensure is the job pairing-window-ensure (the hook's pair-window as full root), exit passed back" {
+  export FAKE_UID=0
+  chmod 000 "$CTRL_EXEC_DISPATCHER_CONF_DIR/dispatcher.key"
+  run ce_pairing_window_ensure 90
+  [ "$status" -eq 0 ]
+  grep -qx 'hook pair-window 90' "$CE_LOG"
+  ! grep -q '^pairing-mode' "$CE_LOG"
+  printf '#!/usr/bin/env bash\necho "the listener could not be stopped" >&2\nexit 6\n' > "$TEST_DIR/fake-hook"
+  run ce_pairing_window_ensure 90
+  [ "$status" -eq 6 ]
+}
+
+@test "root that can read dispatcher.key calls the dispatcher itself, and no job is queued" {
+  export FAKE_UID=0
+  export CTRL_EXEC_DISPATCHER="$TEST_DIR/fake-ced"
+  run ce_pairing_window_open 120
+  [ "$status" -eq 0 ]
+  grep -qx 'pairing-mode start --timeout 120' "$CE_LOG"
+  [ -z "$(ls "$HPS_JOBS_DIR/done" 2> /dev/null)" ]
 }

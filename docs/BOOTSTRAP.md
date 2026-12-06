@@ -355,9 +355,10 @@ and dot files.
 2. Register the host: `hps-onboard add <mac> --type BSL,BASE --hostname <name> --ip <address>` (the one host that
    carries the base's machines) or `--type BSL` (a layer that holds no machines). `hps-onboard deploy-boot <host>` makes the host's next network boot the bootstrap image: it sets the host key
    `RESCUE=true` (the boot server answers a rescue host with the network boot of its OS whatever its state is) and
-   `os_id` `x86_64:debian:13`, which routes it to `ipxe_boot_debian` (`ipxe_network_boot` takes the boot function from
-   the OS name). The host key `bootstrap_version` names an image; without it the newest
-   published one is booted.
+   `os_id` `x86_64:debian:13`, which `ipxe_network_boot` routes to `ipxe_boot_debian` without an OS record: the image is
+   published under `bootstrap/<version>/`, it is not an OS of the OS registry, so a host with RESCUE and exactly that
+   `os_id` is the deployment boot, and any other host with no OS to boot is refused with a message naming it. `deploy-boot <host> --version <12 hex digits>` (the host key `bootstrap_version`)
+   names the image; without it the newest published one (by the date of its `manifest.json`) is booted.
 3. Open the host's pairing window: `hps-onboard pair-open <host>` (60 to 600 seconds, `--seconds N`). A host registered by hand
    with `hps-onboard add` answers `no_window` to its agent's pairing until a window is open, and the deployment cannot
    reach it. Then start the host from the network. It RAM-boots the image, the agent pairs, and the host answers
