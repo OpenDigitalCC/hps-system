@@ -5,7 +5,7 @@
 #
 # It runs on the tree it is part of (HPS_GATE_ROOT names another), in a git checkout or in an unpacked archive with no .git.
 #
-# shellcheck policy: a changed file may not have MORE warning+ findings than its previous version (legacy files carry
+# Policy of the shellcheck step: a changed file may not have MORE warning+ findings than its previous version (legacy files carry
 # hundreds; we ratchet, not purge). New files must be clean. The previous version is, in a checkout: HEAD for uncommitted
 # changes, the merge base with main when the tree is clean and the branch is not main (the branch's own commits), and
 # HEAD~1 on main (the last commit). In an archive with no .git it is the baseline the packer (scripts/gate-pack) put in

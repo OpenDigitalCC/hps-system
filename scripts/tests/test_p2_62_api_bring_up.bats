@@ -130,6 +130,8 @@ teardown() {
   export CTRL_EXEC_DISPATCHER_CONF_DIR="$TEST_DIR/etc2/ctrl-exec-dispatcher"
   export CTRL_EXEC_DISPATCHER_STATE_DIR="$TEST_DIR/var/lib/ctrl-exec"
   export CTRL_EXEC_DISPATCHER="$TEST_DIR/bin/ctrl-exec-dispatcher"
+  # the API server is on the test's own PATH, not the host's
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_DIR/bin/ctrl-exec-api"; chmod +x "$TEST_DIR/bin/ctrl-exec-api"
   printf '#!/usr/bin/env bash\ntouch "$CTRL_EXEC_DISPATCHER_CONF_DIR/ca.crt"\n' > "$CTRL_EXEC_DISPATCHER"
   chmod +x "$CTRL_EXEC_DISPATCHER"
   ce_api_bring_up() { echo "api-bring-up-called" >> "$CALLS"; }
