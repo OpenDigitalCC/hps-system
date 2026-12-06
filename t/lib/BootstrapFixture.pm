@@ -126,7 +126,15 @@ sub shims {
 use strict; use warnings; use Digest::SHA qw(sha256_hex);
 open(my $log, '>>', $ENV{SHIM_LOG} || '/dev/null') or die;
 print {$log} "debootstrap @ARGV\n";
-exit 7 if $ENV{SHIM_FAIL};
+if ($ENV{SHIM_FAIL}) {
+    # what the real debootstrap leaves: its log in the target, which is the only record of the cause
+    my @p = grep { !/^--/ } @ARGV;
+    mkdir $p[1]; mkdir "$p[1]/debootstrap";
+    open(my $dl, '>', "$p[1]/debootstrap/debootstrap.log") or die;
+    print {$dl} "E: shim: the cause of the failure is in this log\n";
+    close $dl;
+    exit 7;
+}
 my @pos = grep { !/^--/ } @ARGV;
 my ($suite, $target, $url) = @pos;
 die "no file:// url: $url" unless $url =~ m{^file://(/.*)$};

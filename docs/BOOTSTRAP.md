@@ -218,6 +218,8 @@ message when a mount is still under it (never removed through a mount). The publ
 `--out` directory, so nothing root-owned is left outside `<out>/<version>/` and what is there is owned by the
 caller's account. Exit: 0 done, 1 failed, 2 usage, 3 refused, 4 something named is not there (the held directory,
 a tool).
+When debootstrap fails, its own log (`debootstrap/debootstrap.log` of the failed tree) is copied to
+`<out>/failed-<stamp>.log` before the work directory is removed, and the error names the path.
 
 ## The boot disk
 

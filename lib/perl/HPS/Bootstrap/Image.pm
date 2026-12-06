@@ -453,6 +453,15 @@ sub check_build_tools ($self) {
     fail_with(4, join("\n", @m) . "\nthe image is built where they are, as root");
 }
 
+# keep_failure_log($debootstrap_log, $fallback): the log copied to <out>/failed-<stamp>.log (the fallback, the
+# runner's own output, when debootstrap wrote none); the path, or undef when it could not be kept
+sub keep_failure_log ($self, $src, $fallback) {
+    $src = $fallback unless -s $src;
+    return unless -s $src && defined $self->{out} && -d $self->{out};
+    my $dest = "$self->{out}/failed-" . strftime('%Y%m%dT%H%M%SZ', gmtime) . "-$$.log";
+    return copy($src, $dest) ? $dest : undef;
+}
+
 sub run_logged ($self, $log, $env, @cmd) {
     my $pid = fork();
     fail_with(1, "cannot fork: $!") unless defined $pid;
@@ -565,7 +574,11 @@ sub _build_in ($self, $work, $s, $pub, $o) {
     my $rc = $self->run_logged($log, { SOURCE_DATE_EPOCH => $self->{epoch}, LC_ALL => 'C', TZ => 'UTC', DEBIAN_FRONTEND => 'noninteractive' },
         'debootstrap', '--variant=minbase', "--arch=$ARCH", '--no-check-gpg', '--components=main', "--include=$include",
         $SUITE, $tree, "file://$repo");
-    fail_with(1, "debootstrap failed ($rc):\n" . tail_of($log)) if $rc;
+    if ($rc) {
+        # the work directory goes with the error, and the cause is in debootstrap's own log inside it: keep it
+        my $kept = $self->keep_failure_log("$tree/debootstrap/debootstrap.log", $log);
+        fail_with(1, "debootstrap failed ($rc):\n" . tail_of($log) . (defined $kept ? "\nthe log of debootstrap is kept in $kept" : ''));
+    }
     fail_with(1, 'debootstrap left no tree') unless -d $tree;
     $self->say_('base system installed');
 

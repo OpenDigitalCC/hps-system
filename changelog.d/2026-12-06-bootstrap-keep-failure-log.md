@@ -1,0 +1,1 @@
+- **Fixed** When debootstrap fails, `hps-bootstrap build` keeps its own log: `debootstrap/debootstrap.log` of the failed tree is copied to `<out>/failed-<stamp>.log` before the work directory is removed, and the error names the path. Before, the work directory went with the cause (found on the first real build on the lab).
