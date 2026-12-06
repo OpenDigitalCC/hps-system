@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+#
+# bootstrap-deploy - the first deployment of the bootstrap layer on a host: lay out the boot disk(s), fetch the
+# published bootstrap image from the boot server, write bootstrap.conf, write the image into slot 1 of every boot
+# partition and make it the default. Dry run unless --apply.
+#
+# Runs as root on the target host while it runs from the RAM image (the same image: the boot server serves its stage 1
+# files to one named host, docs/BOOTSTRAP.md "Deployment"). Started by `hps-bootstrap deploy` over ctrl-exec.
+#
+# Usage: bootstrap-deploy --image-url URL --boot-disk ID [--boot-disk ID] [--data-disk ID ...]
+#                         --ips A.B.C.D --host-address A.B.C.D/PFX --boot-nic-mac aa:bb:cc:dd:ee:ff
+#                         [--host-gateway A.B.C.D] [--host-name NAME] [--bridge br-NAME] [--console ttyS0-3]
+#                         [--network-layout FILE] [--ips-image-archive PATH --ips-image NAME --ips-image-sha256 HEX]
+#                         [--state-name NAME] [--no-nested] [--first-deployment] [--apply]
+#
+#   --image-url   http://<boot server>/bootstrap/<version> : manifest.json, vmlinuz, initrd, rootfs.squashfs
+#   --boot-disk / --data-disk / --first-deployment   as boot-disk-layout: disks by stable id, a data disk never
+#                 touched, a disk that holds anything this tool did not write refused without --first-deployment
+#   --network-layout FILE   the cluster key network_layout (the one JSON object net-bridge-ensure reads), kept on the
+#                 persist partition as network_layout so that the layer builds its bridges before any boot server runs
+#   --apply       do it. Without it: every check runs, the layout is planned (boot-disk-layout --dry-run), the
+#                 manifest is fetched and what would be written is printed. Nothing is changed.
+#
+# Order: checks (arguments, the NIC exists, the disks are not data disks, memory for the image) -> manifest fetched ->
+# boot-disk-layout -> the three files fetched into RAM and checked against the manifest -> bootstrap.conf and the
+# network layout written on hps-persist -> bootstrap-slot-write --default on every boot partition. The host is not
+# restarted: the operator restarts it from the disk once DEPLOY done is printed.
+# Output: "+ <step>" lines, the layout's own lines, then
+#   DEPLOY version=<v> mode=single|mirror boot_partitions=<n> conf=<path on persist>   and   DEPLOY done|DRY-RUN
+# Exit: 0 done (or dry run), 1 failed (a step failed: which, the disks already begun are named), 2 usage,
+#       3 refused, 4 a tool is missing.
+#
+# Test hooks: HPS_DEPLOY_LAYOUT, HPS_DEPLOY_SLOT_WRITE (paths of the two scripts), HPS_DEPLOY_WORK (the RAM work
+# directory, default /run/hps-deploy), HPS_DEPLOY_NO_ROOT_CHECK, HPS_DEPLOY_MEMINFO, HPS_DEPLOY_NET (default
+# /sys/class/net), HPS_DEPLOY_MNT (default /run/hps-deploy-persist), HPS_DEPLOY_ALLOW_FILE_URL.
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-deploy: hps-conf.sh not found" >&2; exit 4; }
+
+LAYOUT_SH=${HPS_DEPLOY_LAYOUT:-$HERE/boot-disk-layout}
+SLOT_SH=${HPS_DEPLOY_SLOT_WRITE:-$HERE/bootstrap-slot-write}
+WORK=${HPS_DEPLOY_WORK:-/run/hps-deploy}
+MEMINFO=${HPS_DEPLOY_MEMINFO:-/proc/meminfo}
+NETDIR=${HPS_DEPLOY_NET:-/sys/class/net}
+MNT=${HPS_DEPLOY_MNT:-/run/hps-deploy-persist}
+
+log() { printf '[bootstrap-deploy] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '9,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+
+URL="" IPS="" ADDR="" MAC="" GW="" HNAME="" BRIDGE=br-prov CONSOLE="" NETLAYOUT="" NESTED=yes FIRST=0 APPLY=0 STATE_NAME=""
+IMG_ARCHIVE="" IMG_NAME="" IMG_SHA=""
+BOOT=() DATA=()
+while (($#)); do
+  case $1 in
+    --image-url) URL=${2:-}; shift 2 ;;
+    --boot-disk) BOOT+=("${2:-}"); shift 2 ;;
+    --data-disk) DATA+=("${2:-}"); shift 2 ;;
+    --ips) IPS=${2:-}; shift 2 ;;
+    --host-address) ADDR=${2:-}; shift 2 ;;
+    --boot-nic-mac) MAC=${2:-}; shift 2 ;;
+    --host-gateway) GW=${2:-}; shift 2 ;;
+    --host-name) HNAME=${2:-}; shift 2 ;;
+    --bridge) BRIDGE=${2:-}; shift 2 ;;
+    --console) CONSOLE=${2:-}; shift 2 ;;
+    --network-layout) NETLAYOUT=${2:-}; shift 2 ;;
+    --ips-image-archive) IMG_ARCHIVE=${2:-}; shift 2 ;;
+    --ips-image) IMG_NAME=${2:-}; shift 2 ;;
+    --ips-image-sha256) IMG_SHA=${2:-}; shift 2 ;;
+    --state-name) STATE_NAME=${2:-}; shift 2 ;;
+    --no-nested) NESTED=no; shift ;;
+    --first-deployment) FIRST=1; shift ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+
+# ---- checks (nothing is changed by any of them)
+[[ -n $URL && ${#BOOT[@]} -ge 1 && -n $IPS && -n $ADDR && -n $MAC ]] || { log "--image-url, --boot-disk, --ips, --host-address and --boot-nic-mac are required"; usage; }
+((${#BOOT[@]} <= 2)) || refuse "at most two boot disks"
+if [[ $URL =~ ^http://[A-Za-z0-9.:-]+/bootstrap/[0-9a-f]{12}/?$ ]] || { [[ -n ${HPS_DEPLOY_ALLOW_FILE_URL:-} && $URL == file://* ]]; }; then :; else
+  refuse "--image-url is http://<boot server>/bootstrap/<12 hex digits>: $URL"
+fi
+URL=${URL%/}
+conf_check_value ipv4 "$IPS" || refuse "--ips is an IPv4 address: $IPS"
+conf_check_value cidr "$ADDR" || refuse "--host-address is a.b.c.d/prefix (prefix 8 to 30): $ADDR"
+conf_check_value mac "$MAC" || refuse "--boot-nic-mac is aa:bb:cc:dd:ee:ff in lower case: $MAC"
+conf_check_value bridge "$BRIDGE" || refuse "--bridge is br-NAME: $BRIDGE"
+[[ -z $GW ]] || conf_check_value ipv4 "$GW" || refuse "--host-gateway is an IPv4 address: $GW"
+[[ -z $HNAME ]] || conf_check_value name "$HNAME" || refuse "--host-name is one host label: $HNAME"
+[[ -z $CONSOLE ]] || conf_check_value console "$CONSOLE" || refuse "--console is ttyS0 to ttyS3: $CONSOLE"
+[[ -z $STATE_NAME ]] || conf_check_value name "$STATE_NAME" || refuse "--state-name is one name: $STATE_NAME"
+if [[ -n $IMG_ARCHIVE$IMG_NAME$IMG_SHA ]]; then
+  [[ -n $IMG_ARCHIVE && -n $IMG_NAME && -n $IMG_SHA ]] || refuse "--ips-image-archive, --ips-image and --ips-image-sha256 go together"
+  [[ $IMG_ARCHIVE =~ ^/[A-Za-z0-9_./-]+$ && $IMG_ARCHIVE != *..* ]] || refuse "--ips-image-archive is an absolute path: $IMG_ARCHIVE"
+  conf_check_value image "$IMG_NAME" || refuse "--ips-image is an image name: $IMG_NAME"
+  conf_check_value sha256 "$IMG_SHA" || refuse "--ips-image-sha256 is 64 hex digits"
+fi
+if [[ -n $NETLAYOUT ]]; then
+  [[ -f $NETLAYOUT ]] || refuse "--network-layout $NETLAYOUT is not a file"
+  command -v jq > /dev/null 2>&1 || { log "jq is needed to check --network-layout"; exit 4; }
+  jq -e 'type == "object"' "$NETLAYOUT" > /dev/null 2>&1 || refuse "--network-layout is not one JSON object"
+fi
+for t in curl sha256sum; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done
+if [[ $APPLY -eq 1 && -z ${HPS_DEPLOY_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "--apply runs as root"; fi
+# the boot NIC is one of this host's NICs: a MAC that is not here would leave the layer with no network
+found=0
+for f in "$NETDIR"/*/address; do
+  [[ -r $f ]] || continue
+  [[ $(< "$f") == "$MAC" ]] && found=1
+done
+((found)) || refuse "no NIC of this host has the MAC $MAC (the boot NIC is the one the boot server saw)"
+
+# ---- the manifest, then the plan
+mkdir -p -- "$WORK"
+chmod 0700 -- "$WORK"
+cleanup() { rm -rf -- "$WORK"; }
+trap cleanup EXIT
+step "fetch $URL/manifest.json"
+curl -fsS --max-time 60 -o "$WORK/manifest.json" "$URL/manifest.json" || { log "cannot fetch $URL/manifest.json"; exit 1; }
+command -v jq > /dev/null 2>&1 || { log "jq is needed to read manifest.json"; exit 4; }
+jq -e '.schema == "hps-bootstrap/1" and (.version | test("^[0-9a-f]{12}$")) and (.files | has("vmlinuz") and has("initrd") and has("rootfs.squashfs"))' \
+  "$WORK/manifest.json" > /dev/null 2>&1 || refuse "manifest.json is not a bootstrap manifest of schema hps-bootstrap/1"
+VERSION=$(jq -r .version "$WORK/manifest.json")
+[[ $URL == */"$VERSION" ]] || refuse "the manifest is version $VERSION, the URL names another"
+BYTES=$(jq -r '[.files.vmlinuz.size, .files.initrd.size, .files["rootfs.squashfs"].size] | add' "$WORK/manifest.json")
+avail_kib=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]*\) kB.*/\1/p' "$MEMINFO" | head -n 1)
+[[ -n $avail_kib ]] || refuse "cannot read MemAvailable from $MEMINFO"
+# the image is held in RAM while it is written to every boot partition; twice the size is the room asked for
+((BYTES * 2 / 1024 <= avail_kib)) || refuse "the image is $BYTES bytes and $((avail_kib / 1024)) MiB of RAM is free: twice the image is needed"
+
+layout_args=()
+for d in "${BOOT[@]}"; do layout_args+=(--boot-disk "$d"); done
+for d in "${DATA[@]}"; do layout_args+=(--data-disk "$d"); done
+((FIRST)) && layout_args+=(--first-deployment)
+
+step "boot-disk-layout ${layout_args[*]}$([[ $APPLY -eq 1 ]] || echo ' --dry-run')"
+if ((APPLY == 0)); then
+  # the layout's own checks refuse a data disk, a disk that is not whole, a disk with signatures
+  lrc=0
+  bash "$LAYOUT_SH" "${layout_args[@]}" --dry-run || lrc=$?
+  ((lrc == 0)) || { log "the disk layout was refused or failed (exit $lrc): see above"; exit "$lrc"; }
+  step "fetch vmlinuz initrd rootfs.squashfs ($BYTES bytes) into RAM and check them against the manifest"
+  step "write bootstrap.conf$([[ -n $NETLAYOUT ]] && echo ' and network_layout') on hps-persist"
+  step "bootstrap-slot-write --slot 1 --default on every boot partition"
+  printf 'DEPLOY version=%s boot_disks=%d dry-run\n' "$VERSION" "${#BOOT[@]}"
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+
+LAYOUT_OUT="$WORK/layout.out"
+lrc=0
+bash "$LAYOUT_SH" "${layout_args[@]}" | tee "$LAYOUT_OUT" || lrc=${PIPESTATUS[0]}
+((lrc == 0)) || { log "boot-disk-layout failed (exit $lrc): the disks it had begun are named above; nothing else was done"; exit "$lrc"; }
+lval() { sed -n "s/^LAYOUT $1=\([^ ]*\).*/\1/p" "$LAYOUT_OUT" | head -n 1; }
+MODE=""
+[[ -n $MODE ]] || MODE=$(sed -n 's/^LAYOUT mode=\([a-z]*\).*/\1/p' "$LAYOUT_OUT" | head -n 1)
+BOOT_PARTS=$(lval boot_partitions)
+PERSIST_DEV=$(lval persist_device)
+STATE_DEV=$(lval state_device)
+[[ -n $BOOT_PARTS && -n $PERSIST_DEV && -n $STATE_DEV ]] || { log "boot-disk-layout printed no boot_partitions, persist_device and state_device"; exit 1; }
+
+for f in vmlinuz initrd rootfs.squashfs; do
+  step "fetch $f"
+  curl -fsS --max-time 3600 -o "$WORK/$f" "$URL/$f" || { log "cannot fetch $URL/$f; the disks are laid out and hold no image (run again)"; exit 1; }
+  want=$(jq -r --arg f "$f" '.files[$f].sha256' "$WORK/manifest.json")
+  got=$(sha256sum "$WORK/$f" | cut -d' ' -f1)
+  [[ $got == "$want" ]] || { log "$f has sha256 $got, the manifest says $want: refused; the disks are laid out and hold no image (run again)"; exit 3; }
+done
+
+# bootstrap.conf: the settings of the layer. No secret in it.
+{
+  printf '# written by bootstrap-deploy for image %s\n' "$VERSION"
+  printf 'STATE_DEVICE=%s\n' "$STATE_DEV"
+  [[ -z $STATE_NAME ]] || printf 'STATE_NAME=%s\n' "$STATE_NAME"
+  printf 'IPS_ADDRESS=%s\nHOST_ADDRESS=%s\nBOOT_NIC_MAC=%s\nBOOT_BRIDGE=%s\n' "$IPS" "$ADDR" "$MAC" "$BRIDGE"
+  [[ -z $GW ]] || printf 'HOST_GATEWAY=%s\n' "$GW"
+  [[ -z $HNAME ]] || printf 'HOST_NAME=%s\n' "$HNAME"
+  [[ -z $CONSOLE ]] || printf 'BOOT_CONSOLE=%s\n' "$CONSOLE"
+  printf 'KVM_NESTED=%s\n' "$NESTED"
+  if [[ -n $IMG_ARCHIVE ]]; then printf 'IPS_IMAGE=%s\nIPS_IMAGE_ARCHIVE=%s\nIPS_IMAGE_SHA256=%s\n' "$IMG_NAME" "$IMG_ARCHIVE" "$IMG_SHA"; fi
+} > "$WORK/bootstrap.conf"
+conf_load "$WORK/bootstrap.conf" || { log "internal: the bootstrap.conf written does not parse: $CONF_ERR"; exit 1; }
+
+step "write bootstrap.conf on $PERSIST_DEV"
+mkdir -p -- "$MNT"
+mount "$PERSIST_DEV" "$MNT" || { log "cannot mount $PERSIST_DEV"; exit 1; }
+wrc=0
+{
+  install -m 0644 "$WORK/bootstrap.conf" "$MNT/bootstrap.conf"
+  [[ -z $NETLAYOUT ]] || install -m 0644 "$NETLAYOUT" "$MNT/network_layout"
+  sync
+} || wrc=$?
+umount "$MNT" || wrc=1
+((wrc == 0)) || { log "cannot write on $PERSIST_DEV"; exit 1; }
+
+slot_args=(--image-dir "$WORK" --slot 1 --default --ips "$IPS" --mac "$MAC" --bridge "$BRIDGE" --conf "$WORK/bootstrap.conf")
+[[ -z $CONSOLE ]] || slot_args+=(--console "$CONSOLE")
+IFS=, read -r -a parts <<< "$BOOT_PARTS"
+for p in "${parts[@]}"; do slot_args+=(--boot-partition "$p"); done
+step "bootstrap-slot-write ${slot_args[*]}"
+src=0
+bash "$SLOT_SH" "${slot_args[@]}" || src=$?
+((src == 0)) || { log "bootstrap-slot-write failed (exit $src): the disks are laid out and bootstrap.conf is written; run again to write the image"; exit "$src"; }
+printf 'DEPLOY version=%s mode=%s boot_partitions=%d conf=bootstrap.conf\n' "$VERSION" "$MODE" "${#parts[@]}"
+echo "DEPLOY done: restart this host from its disk"

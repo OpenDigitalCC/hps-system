@@ -1,0 +1,165 @@
+#!/usr/bin/env bats
+#
+# Step 13 (the bootstrap layer), stage 2: bootstrap/scripts/bootstrap-deploy. Dry run by default; the refusals; the
+# order of an applied deployment (layout, fetch and check, bootstrap.conf, slots); a failure at each step.
+
+load bsl2_helpers
+
+setup() {
+  bsl2_setup
+  D="$ROOT/bootstrap/scripts/bootstrap-deploy"
+  bsl2_part p1 hps-boot 1111-aaaa
+  bsl2_part p2 hps-boot-b 2222-bbbb
+  bsl2_part persist hps-persist 3333-cccc
+  bsl2_image "$TEST_DIR/pub/0123456789ab"
+  mkdir -p "$TEST_DIR/net/eth0" "$TEST_DIR/work"
+  echo aa:bb:cc:dd:ee:01 > "$TEST_DIR/net/eth0/address"
+  printf 'MemAvailable:    4000000 kB\n' > "$TEST_DIR/meminfo"
+  cat > "$TEST_DIR/layout" << 'EOF'
+#!/bin/bash
+echo "layout $*" >> "$TEST_DIR/calls"
+[[ -n ${SHIM_LAYOUT_RC:-} ]] && exit "$SHIM_LAYOUT_RC"
+echo "+ sgdisk fake"
+echo "LAYOUT mode=mirror firmware=efi boot_disks=a,b"
+echo "LAYOUT boot_partitions=$TEST_DIR/dev/p1,$TEST_DIR/dev/p2"
+echo "LAYOUT persist_device=$TEST_DIR/dev/persist persist_label=hps-persist"
+echo "LAYOUT state_device=/dev/md/hps-state"
+[[ " $* " == *" --dry-run "* ]] && echo "DRY-RUN nothing was changed"
+exit 0
+EOF
+  chmod +x "$TEST_DIR/layout"
+  export HPS_DEPLOY_LAYOUT="$TEST_DIR/layout" HPS_DEPLOY_WORK="$TEST_DIR/work/w" HPS_DEPLOY_NO_ROOT_CHECK=1 \
+    HPS_DEPLOY_MEMINFO="$TEST_DIR/meminfo" HPS_DEPLOY_NET="$TEST_DIR/net" HPS_DEPLOY_MNT="$TEST_DIR/pmnt" HPS_DEPLOY_ALLOW_FILE_URL=1
+  export HPS_DEPLOY_SLOT_WRITE="$ROOT/bootstrap/scripts/bootstrap-slot-write"
+  ARGS=(--image-url "file://$TEST_DIR/pub/0123456789ab" --boot-disk disk-a --boot-disk disk-b --data-disk disk-c
+    --ips 192.0.2.5 --host-address 192.0.2.10/24 --host-gateway 192.0.2.1 --boot-nic-mac aa:bb:cc:dd:ee:01 --host-name bsl1)
+}
+
+teardown() { bsl2_teardown; }
+
+@test "a dry run checks, plans the layout and fetches only the manifest, and changes nothing" {
+  run bash "$D" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"layout --boot-disk disk-a --boot-disk disk-b --data-disk disk-c --dry-run"* ]]
+  [[ "$output" == *"DEPLOY version=0123456789ab boot_disks=2 dry-run"* ]]
+  [[ "$output" == *"DRY-RUN nothing was changed"* ]]
+  ! grep -q "^mount" "$TEST_DIR/calls"
+  [ ! -e "$TEST_DIR/work/w" ]
+}
+
+@test "an applied deployment lays out, writes bootstrap.conf and the network layout, and writes slot 1 on both partitions" {
+  echo '{"prov":{"cidr":"192.0.2.0/24","bridge":"br-prov","purpose":"provisioning","uplink":"boot"}}' > "$TEST_DIR/nl.json"
+  run bash "$D" "${ARGS[@]}" --network-layout "$TEST_DIR/nl.json" --first-deployment --console ttyS1 --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"DEPLOY version=0123456789ab mode=mirror boot_partitions=2"* ]]
+  [[ "$output" == *"DEPLOY done: restart this host from its disk"* ]]
+  grep -q "layout --boot-disk disk-a --boot-disk disk-b --data-disk disk-c --first-deployment$" "$TEST_DIR/calls"
+  c="$TEST_DIR/fs/persist/bootstrap.conf"
+  grep -qx 'STATE_DEVICE=/dev/md/hps-state' "$c"
+  grep -qx 'IPS_ADDRESS=192.0.2.5' "$c"
+  grep -qx 'HOST_ADDRESS=192.0.2.10/24' "$c"
+  grep -qx 'BOOT_NIC_MAC=aa:bb:cc:dd:ee:01' "$c"
+  grep -qx 'BOOT_CONSOLE=ttyS1' "$c"
+  grep -qx 'KVM_NESTED=yes' "$c"
+  cmp "$TEST_DIR/nl.json" "$TEST_DIR/fs/persist/network_layout"
+  for p in p1 p2; do
+    [ "$(cat "$TEST_DIR/fs/$p/slots/1/VERSION")" == 0123456789ab ]
+    grep -q 'hps.ips=192.0.2.5' "$TEST_DIR/fs/$p/grub/grub.cfg"
+    grep -qx "saved_entry=slot1" "$TEST_DIR/fs/$p/grub/grubenv"
+  done
+  [ ! -e "$TEST_DIR/work/w" ]
+}
+
+@test "the conf written parses with the layer's own reader and names the image archive when given" {
+  run bash "$D" "${ARGS[@]}" --ips-image-archive /hps-persist/ips-image.tar --ips-image hps-ips:1 --ips-image-sha256 "$(printf 'a%.0s' {1..64})" --no-nested --apply
+  [ "$status" -eq 0 ]
+  c="$TEST_DIR/fs/persist/bootstrap.conf"
+  grep -qx 'IPS_IMAGE=hps-ips:1' "$c"
+  grep -qx 'IPS_IMAGE_ARCHIVE=/hps-persist/ips-image.tar' "$c"
+  grep -qx 'KVM_NESTED=no' "$c"
+  source "$ROOT/bootstrap/lib/hps-conf.sh"
+  conf_load "$c"
+  [ "$(conf_get HOST_NAME)" == bsl1 ]
+}
+
+@test "bad arguments are refused (3) before anything runs; missing ones are usage (2)" {
+  local bad
+  run bash "$D" --boot-disk x
+  [ "$status" -eq 2 ]
+  for bad in '--ips 192.0.2' '--host-address 192.0.2.10/31' '--boot-nic-mac AA:BB:CC:DD:EE:01' '--bridge eth0' '--host-gateway x' \
+    '--host-name Bad_Name' '--console ttyS9' '--ips-image-archive /x/y' '--network-layout /nonexistent'; do
+    run bash "$D" "${ARGS[@]}" $bad --apply
+    [ "$status" -eq 3 ] || { echo "$bad: $status $output"; return 1; }
+  done
+  [ ! -f "$TEST_DIR/calls" ] || ! grep -q '^layout' "$TEST_DIR/calls"
+}
+
+@test "an image URL that is not the boot server's bootstrap/<version> is refused" {
+  unset HPS_DEPLOY_ALLOW_FILE_URL
+  run bash "$D" "${ARGS[@]}"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"--image-url is http://"* ]]
+  run bash "$D" "${ARGS[@]/file:\/\/$TEST_DIR\/pub\/0123456789ab/http://192.0.2.5/other/x}"
+  [ "$status" -eq 3 ]
+}
+
+@test "a MAC that no NIC of this host has is refused" {
+  echo aa:bb:cc:dd:ee:99 > "$TEST_DIR/net/eth0/address"
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"no NIC of this host has the MAC"* ]]
+}
+
+@test "not enough RAM for twice the image is refused" {
+  printf 'MemAvailable:    1 kB\n' > "$TEST_DIR/meminfo"
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"twice the image is needed"* ]]
+}
+
+@test "a manifest that is not a bootstrap manifest, or another version than the URL, is refused" {
+  echo '{"schema":"other"}' > "$TEST_DIR/pub/0123456789ab/manifest.json"
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"is not a bootstrap manifest"* ]]
+  bsl2_image "$TEST_DIR/pub/0123456789ab" ffffffffffff
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"names another"* ]]
+}
+
+@test "a layout refusal stops the deployment: nothing is fetched or written (exit passed on)" {
+  SHIM_LAYOUT_RC=3 run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"boot-disk-layout failed (exit 3)"* ]]
+  [ ! -e "$TEST_DIR/fs/persist/bootstrap.conf" ]
+  [ ! -e "$TEST_DIR/fs/p1/slots" ]
+}
+
+@test "a dry run passes the layout's refusal on" {
+  SHIM_LAYOUT_RC=3 run bash "$D" "${ARGS[@]}"
+  [ "$status" -eq 3 ]
+}
+
+@test "a file that does not match the manifest is refused after the layout, nothing is written to a boot partition" {
+  printf 'X' >> "$TEST_DIR/pub/0123456789ab/rootfs.squashfs"
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"rootfs.squashfs has sha256"* ]]
+  [ ! -e "$TEST_DIR/fs/p1/slots" ]
+  [ ! -e "$TEST_DIR/fs/persist/bootstrap.conf" ]
+}
+
+@test "a file that cannot be fetched fails (1)" {
+  rm "$TEST_DIR/pub/0123456789ab/initrd"
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot fetch"*"initrd"* ]]
+}
+
+@test "a failure of the slot write is reported with what was done, and passed on" {
+  SHIM_MOUNT_FAIL=p2 run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"bootstrap-slot-write failed"* ]]
+  [[ "$output" == *"bootstrap.conf is written"* ]]
+}
