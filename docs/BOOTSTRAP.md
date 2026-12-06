@@ -66,8 +66,11 @@ The closure of the image is worked out from the control data of the files, with 
 `bootstrap-image/packages`, every package that is `Essential` or of priority `required`, and the `Depends` and
 `Pre-Depends` of each, taking the first held package of an alternative (`a | b`) and a provider for a virtual
 name. Version constraints are not evaluated and `Recommends` are not followed. This is a check made before
-debootstrap, so that every missing package is named at once; debootstrap's own resolver decides what it installs,
-and it fetches nothing but the `file://` repository the build gives it.
+debootstrap, so that every missing package is named at once. debootstrap is then given every package of the closure in
+`--include` (about 310 names, 7 kB), because its own resolver does not follow `Provides` and would leave out the provider
+of a virtual name (`perl-openssl-abi-3`, `default-logind`); it fetches nothing but the `file://` repository the build
+gives it. After it, the packages installed in the tree (its `var/lib/dpkg/status`) must be exactly the closure, by
+name: a difference is refused (exit 3) and named, and nothing is published.
 
 When the held set lacks a package the image needs, the build refuses (exit 3) and names each package with what
 needed it:

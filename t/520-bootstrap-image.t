@@ -345,4 +345,24 @@ is($rc, 2, '--dry-run with --rebuild-check is a usage error');
     is(scalar(grep { length } split /\n\n/, $pk), scalar(@$inst), 'each stanza ends at a blank line');
 }
 
+# --- debootstrap is told the whole closure: it does not follow Provides, and the tree is checked against the closure
+{
+    # bash depends on a virtual name a package outside the roots provides: only the closure puts the provider in the tree
+    my $virt = "$root/debs-virtual";
+    BootstrapFixture::make_set($virt, extra => { 'abi-provider' => '' }, provides => { 'abi-provider' => 'abi-virtual' },
+        deps => { bash => 'libfake, abi-virtual' });
+    my ($vrc, $vout) = run(["--debs $virt", "--out $root/out-virtual"]);
+    is($vrc, 0, 'a package that depends on a virtual name builds: its provider is in the closure and so in the tree') or diag($vout);
+    my $log = slurp("$root/shim.log");
+    like(($log =~ /^(debootstrap .*)$/mg)[-1], qr/--include=\S*abi-provider/, 'the provider is named to debootstrap');
+    my $inc = ($log =~ /^debootstrap .*--include=(\S+)/mg)[-1];
+    my $img = HPS::Bootstrap::Image->new(debs => [$virt], tree => "$Bin/..", out => "$root/out-virtual2");
+    is_deeply([ sort split /,/, $inc ], [ map { $_->{name} } @{ $img->summary->{plan}{install} } ],
+        'every package of the closure is in --include, and nothing else');
+    my ($drc, $dout) = run(["--debs $virt", "--out $root/out-dropped"], SHIM_DROP => 'abi-provider');
+    is($drc, 3, 'a tree that lacks a package of the closure is refused');
+    like($dout, qr/not the closure the build worked out:\n  not installed: abi-provider\b/, 'naming the package');
+    ok(!-d "$root/out-dropped/" || !grep({ /^[0-9a-f]{12}$/ } do { opendir(my $d, "$root/out-dropped"); readdir $d }), 'and publishes nothing');
+}
+
 done_testing;

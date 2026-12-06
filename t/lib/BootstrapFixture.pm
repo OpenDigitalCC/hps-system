@@ -70,7 +70,7 @@ sub content_of {
 }
 
 # make_set($dir, %o): the held set in $dir. Options: omit => [names], extra => { name => depends-text },
-# version => { name => v }, deps => { name => 'a, b' }, sums => 'SHA256SUMS'|'manifest.json', plus content flags.
+# version => { name => v }, deps => { name => 'a, b' }, provides => { name => 'virtual' }, sums => 'SHA256SUMS'|'manifest.json', plus content flags.
 sub make_set {
     my ($dir, %o) = @_;
     make_path($dir);
@@ -90,6 +90,7 @@ sub make_set {
         $ctl .= "Depends: $dep\n" if defined $dep && length $dep;
         $ctl .= "Essential: yes\nPriority: required\n" if $n eq 'bash' && !$o{no_essential};
         $ctl .= "Provides: fake-virtual\n" if $n eq 'dash';
+        $ctl .= "Provides: $o{provides}{$n}\n" if $o{provides} && $o{provides}{$n};
         my $file = "${n}_${v}_$arch.deb";
         my $key = sha256_hex(join("\0", $ctl, map { ($_, $c{$_}) } sort keys %c));
         my $cached = "$CACHE/$key.deb";
@@ -147,10 +148,34 @@ open(my $pk, '<', $idx) or die "no Packages";
 local $/ = "\n\n";
 mkdir $target; mkdir "$target/var"; mkdir "$target/var/lib"; mkdir "$target/var/lib/dpkg";
 open(my $st, '>', "$target/var/lib/dpkg/status") or die;
+# What the real tool installs: the --include roots, every Essential and Priority: required package, and the real
+# packages their Depends and Pre-Depends name (the first alternative that exists; a version or :arch is ignored).
+# It does not follow Provides: a virtual name resolves to nothing. SHIM_DROP=name leaves one package out (a tool
+# that installed less than asked).
+my (%by, @order);
 while (my $s = <$pk>) {
     next unless $s =~ /\n\n\z/;    # as the real reader: a last stanza with no blank line after it is not seen
     my %f = $s =~ /^([A-Za-z0-9-]+):\s*(.*)$/mg;
     next unless $f{Package};
+    $by{ $f{Package} } = \%f;
+    push @order, $f{Package};
+}
+my %want;
+my @q = ((map { split /,/ } map { s/^--include=//r } grep { /^--include=/ } @ARGV), grep { ($by{$_}{Essential} // '') eq 'yes' || ($by{$_}{Priority} // '') eq 'required' } @order);
+while (defined(my $n = shift @q)) {
+    next if $want{$n} || !$by{$n};
+    $want{$n} = 1;
+    for my $g (split /\s*,\s*/, join(', ', grep { defined } @{ $by{$n} }{qw(Pre-Depends Depends)})) {
+        for my $alt (split /\s*\|\s*/, $g) {
+            $alt =~ s/\s*\(.*//; $alt =~ s/:\w+$//; $alt =~ s/^\s+|\s+$//g;
+            if ($by{$alt}) { push @q, $alt; last }
+        }
+    }
+}
+delete $want{ $ENV{SHIM_DROP} } if $ENV{SHIM_DROP};
+for my $name (@order) {
+    next unless $want{$name};
+    my %f = %{ $by{$name} };
     my $file = "$repo/$f{Filename}";
     open(my $fh, '<:raw', $file) or die "no $file"; my $data = do { local $/; <$fh> }; close $fh;
     die "bad SHA256 of $file" unless sha256_hex($data) eq $f{SHA256};

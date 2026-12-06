@@ -454,6 +454,19 @@ sub check_build_tools ($self) {
     fail_with(4, join("\n", @m) . "\nthe image is built where they are, as root");
 }
 
+# check_installed($tree, $plan): the packages installed in the tree (its dpkg status) are exactly the closure the build
+# worked out, by name. The build does not trust debootstrap's own resolution; a difference is refused, naming it.
+sub check_installed ($self, $tree, $plan) {
+    my %have = map { $_->[0] => 1 } $self->installed_list($tree);
+    my %want = map { $_->{name} => 1 } @{ $plan->{install} };
+    my @missing = sort grep { !$have{$_} } keys %want;
+    my @extra = sort grep { !$want{$_} } keys %have;
+    return unless @missing || @extra;
+    fail_with(3, 'the packages installed in the tree are not the closure the build worked out:'
+        . (@missing ? "\n  not installed: " . join(' ', @missing) : '')
+        . (@extra ? "\n  installed but not in the closure: " . join(' ', @extra) : ''));
+}
+
 # keep_failure_log($debootstrap_log, $fallback): the log copied to <out>/failed-<stamp>.log (the fallback, the
 # runner's own output, when debootstrap wrote none); the path, or undef when it could not be kept
 sub keep_failure_log ($self, $src, $fallback) {
@@ -571,7 +584,10 @@ sub _build_in ($self, $work, $s, $pub, $o) {
     my $log = "$work/build.log";
     $self->make_repo($repo, $plan->{install});
     $self->say_('repository view written; debootstrap from it (no network: file:// only)');
-    my $include = join(',', @{ $plan->{roots} });
+    # debootstrap resolves dependencies itself from its --include roots and does not follow Provides (a package that
+    # depends on a virtual name is left without it), so it is told the whole closure the build worked out: every
+    # package of it is a root, and what it resolves is a subset of what it was given. About 310 names, 7 kB
+    my $include = join(',', map { $_->{name} } @{ $plan->{install} });
     my $rc = $self->run_logged($log, { SOURCE_DATE_EPOCH => $self->{epoch}, LC_ALL => 'C', TZ => 'UTC', DEBIAN_FRONTEND => 'noninteractive' },
         'debootstrap', '--variant=minbase', "--arch=$ARCH", '--no-check-gpg', '--components=main', "--include=$include",
         $SUITE, $tree, "file://$repo");
@@ -581,6 +597,7 @@ sub _build_in ($self, $work, $s, $pub, $o) {
         fail_with(1, "debootstrap failed ($rc):\n" . tail_of($log) . (defined $kept ? "\nthe log of debootstrap is kept in $kept" : ''));
     }
     fail_with(1, 'debootstrap left no tree') unless -d $tree;
+    $self->check_installed($tree, $plan);
     $self->say_('base system installed');
 
     $self->apply_files($tree, $s->{files});
