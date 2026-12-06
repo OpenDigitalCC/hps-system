@@ -121,11 +121,15 @@ What it fetches
 
 What is not from the archive
 :   `ctrl-exec-agent` and `ctrl-exec-common` (named in `bootstrap-image/local-packages`, `NAME DIRECTORY`) and the
-    optional extras of the cluster key `bootstrap_extra_packages` (`NAME=DIRECTORY` entries, for example
-    `ssacli=packages/hpe`; not in the default list) come from sets the boot server holds under
-    `<resources>/DIRECTORY` (the directory itself or a version directory below it), the newest
-    `NAME_<version>_<arch>.deb` that the set's `SHA256SUMS`, or `<file>.sha256`, vouches for. A file with no checksum,
-    or one that does not match, refuses the sync. The network is never used for them. An extra is added to the roots
+    optional extras of the cluster key `bootstrap_extra_packages` (`NAME=DIRECTORY` entries; not in the default list)
+    come from sets the boot server holds under `<resources>/DIRECTORY` (the directory itself or a version directory
+    below it), the newest `NAME_<version>_<arch>.deb` that the set's `SHA256SUMS`, or `<file>.sha256`, vouches for.
+    A vendor's package is not kept in a directory of its own for this: it lives once, under `vendor/<vendor>/` with
+    its `.sha256` (`hps-vendor add`, `docs/STORAGE-CONTROLLER.md`), and an extra names it as `NAME=vendor/VENDOR`, for
+    example `ssacli=vendor/hpe`. That reference is resolved by the same code as the node's fetch (`HPS::Vendor->find`),
+    so the same rules apply: exactly one file matches `NAME-<version>_<arch>.deb` (or `NAME_...`), it has its
+    `.sha256`, and its bytes match it. A file with no checksum, or one that does not match, refuses the sync. The
+    network is never used for them. An extra is added to the roots
     of the build through `SYNC.json` (`extra_roots`).
 
 What it writes

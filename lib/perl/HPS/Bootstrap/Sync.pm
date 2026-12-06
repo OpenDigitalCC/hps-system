@@ -35,6 +35,7 @@ use Time::Local qw(timegm);
 use HPS::FileHash;
 use HPS::Starter ();
 use HPS::Bootstrap::Image ();
+use HPS::Vendor ();
 
 our $ARCH = 'amd64';
 
@@ -228,13 +229,32 @@ sub local_wanted ($self) {
     my @extra;
     for my $e (grep { length } split /[\s,]+/, $self->{extras}) {
         $e =~ m{\A([a-z0-9][a-z0-9.+-]{0,63})=([A-Za-z0-9_][A-Za-z0-9_./-]{0,200})\z} or fail_with(2, "bootstrap_extra_packages entry '$e' is NAME=DIRECTORY (a directory under the resources)");
-        fail_with(2, "bootstrap_extra_packages entry '$e': the directory has '..'") if $2 =~ /\.\./;
-        push @extra, [ $1, $2 ];
+        my ($name, $dir) = ($1, $2);
+        fail_with(2, "bootstrap_extra_packages entry '$e': the directory has '..'") if $dir =~ /\.\./;
+        fail_with(2, "bootstrap_extra_packages entry '$e': a vendor package is NAME=vendor/VENDOR (the vendor directory, hps-vendor add)")
+            if $dir =~ m{\Avendor(?:/|\z)} && $dir !~ m{\Avendor/[a-z][a-z0-9-]{0,31}\z};
+        push @extra, [ $name, $dir ];
     }
     return (\@w, \@extra);
 }
 
+# find_vendor($name, $vendor): the package of a vendor directory (<resources>/vendor/<vendor>, hps-vendor add), through
+# HPS::Vendor->find: the one verified file, with its .sha256, whose bytes match it. No file, two files, no checksum or
+# other bytes refuse the sync, as they refuse the node's fetch of it.
+sub find_vendor ($self, $name, $vendor) {
+    my $f = eval { HPS::Vendor->new(resources => $self->{resources})->find($vendor, qr/\A\Q$name\E[_-][0-9].*_(?:amd64|all)\.deb\z/) };
+    if (!$f) {
+        my $e = $@;
+        fail_with(3, "$name=vendor/$vendor: " . (ref $e && $e->can('message') ? $e->message : "$e" =~ s/\s+\z//r));
+    }
+    my $ctl = HPS::Bootstrap::Image::control_of($f->{path});
+    fail_with(3, "$f->{path} is for architecture " . ($ctl->{Architecture} // '?') . ", not $ARCH or all") unless ($ctl->{Architecture} // '') =~ /^(?:$ARCH|all)$/;
+    return { name => $ctl->{Package}, version => $ctl->{Version}, arch => $ctl->{Architecture}, local => $f->{path},
+             filename => $f->{name}, sha256 => $f->{sha256}, size => -s $f->{path}, control => $ctl, suite => 'local' };
+}
+
 sub find_local ($self, $name, $dir) {
+    return $self->find_vendor($name, $1) if $dir =~ m{\Avendor/([a-z][a-z0-9-]{0,31})\z};
     my $base = "$self->{resources}/$dir";
     fail_with(3, "the set for $name is not there: $base") unless -d $base;
     my @cands;

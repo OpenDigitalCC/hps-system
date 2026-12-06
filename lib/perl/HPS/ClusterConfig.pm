@@ -253,7 +253,7 @@ my @CATALOGUE = (
         prompt => 'The Debian suite of the bootstrap image; its -updates and -security suites are read too (empty: trixie)',
         rule => 'regex:[a-z][a-z0-9-]{1,30}', default => ''),
     _q(key => 'bootstrap_extra_packages', group => 'operator', menu => 0,
-        prompt => 'Optional extras for the bootstrap image that are not Debian\'s, NAME=DIRECTORY entries (a directory under the resources) separated by commas or spaces, e.g. ssacli=packages/hpe (empty: none)',
+        prompt => 'Optional extras for the bootstrap image that are not Debian\'s, NAME=DIRECTORY entries (a directory under the resources; a vendor package is NAME=vendor/VENDOR) separated by commas or spaces, e.g. ssacli=vendor/hpe (empty: none)',
         rule => 'regex:[a-z0-9][a-z0-9.+-]{0,63}=[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}([ ,]+[a-z0-9][a-z0-9.+-]{0,63}=[A-Za-z0-9_][A-Za-z0-9_./-]{0,200})*', default => ''),
     # The site repository (docs/REPOSITORY.md): hps-repo drives it.
     _q(key => 'repo_host', group => 'operator', menu => 0,

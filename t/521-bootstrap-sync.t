@@ -35,14 +35,19 @@ $fx->build;
 
 # the sets the boot server holds: ctrl-exec (two files, SHA256SUMS) and the optional vendor tool
 my $res = "$root/res";
-make_path("$res/packages/ctrl-exec/0.14.24", "$res/packages/hpe");
+make_path("$res/packages/ctrl-exec/0.14.24", "$res/vendor/hpe");
 for my $p ([ 'ctrl-exec-agent', '0.14.24', 'libc6, ctrl-exec-common', 'amd64', 'packages/ctrl-exec/0.14.24' ],
            [ 'ctrl-exec-common', '0.14.24', undef, 'all', 'packages/ctrl-exec/0.14.24' ],
-           [ 'ssacli', '6.60-8.0', undef, 'amd64', 'packages/hpe' ]) {
+           [ 'ssacli', '6.60-8.0', undef, 'amd64', 'vendor/hpe' ]) {
     my ($rel) = $fx->deb('localsrc', { name => $p->[0], version => $p->[1], depends => $p->[2], arch => $p->[3] });
-    my $dst = "$res/$p->[4]/" . ($rel =~ s{.*/}{}r);
+    # HPE names its file NAME-VERSION_ARCH.deb
+    my $base = $rel =~ s{.*/}{}r;
+    $base =~ s/^ssacli_/ssacli-/ if $p->[4] =~ m{^vendor/};
+    my $dst = "$res/$p->[4]/$base";
     system('cp', $fx->base_dir('localsrc') . "/$rel", $dst) == 0 or die;
-    open(my $s, '>>', "$res/$p->[4]/SHA256SUMS") or die;
+    # a vendor package carries its checksum beside it (hps-vendor add), any other set a SHA256SUMS
+    my $sumfile = $p->[4] =~ m{^vendor/} ? "$dst.sha256" : "$res/$p->[4]/SHA256SUMS";
+    open(my $s, '>>', $sumfile) or die;
     printf {$s} "%s  %s\n", sha256_hex(SyncFixture::slurp($dst)), ($dst =~ s{.*/}{}r);
     close $s;
 }
@@ -104,14 +109,41 @@ my $held = HPS::Bootstrap::Image->new(debs => [$debs], tree => $tree)->plan;
 is_deeply($held->{missing}, [], 'the build accepts the set: its closure is complete') or diag(explain $held->{missing});
 
 # --- the extra named by the cluster key joins the roots
-($r, $e) = try_sync(extras => 'ssacli=packages/hpe');
-ok($r, 'a sync with an extra succeeds') or diag(ref $e ? $e->{msg} : $e);
-ok(-f "$debs/ssacli_6.60-8.0_amd64.deb", 'the extra is in the set, from the local directory');
+($r, $e) = try_sync(extras => 'ssacli=vendor/hpe');
+ok($r, 'a sync with an extra from the vendor directory succeeds') or diag(ref $e ? $e->{msg} : $e);
+ok(-f "$debs/ssacli-6.60-8.0_amd64.deb", 'the extra is in the set, from vendor/hpe');
 is_deeply(decode_json(SyncFixture::slurp("$debs/SYNC.json"))->{extra_roots}, ['ssacli'], 'and recorded as an extra root');
 $held = HPS::Bootstrap::Image->new(debs => [$debs], tree => $tree)->plan;
 ok((grep { $_->{name} eq 'ssacli' } @{ $held->{install} }), 'the build then installs it');
 my ($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=packages/nowhere');
 ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 3 && $bad_extra_e->{msg} =~ /not there/, 'an extra whose directory is not there is refused');
+# the vendor reference follows the vendor rules: exactly one verified file, with its .sha256
+{
+    my $d = "$res/vendor/hpe";
+    my $f = "$d/ssacli-6.60-8.0_amd64.deb";
+    my $keep = SyncFixture::slurp($f);
+    my $sum = SyncFixture::slurp("$f.sha256");
+    SyncFixture::spit($f, $keep . "\0");
+    ($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=vendor/hpe');
+    ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 3 && $bad_extra_e->{msg} =~ /vendor\/hpe: ssacli-6\.60-8\.0_amd64\.deb: sha256 differs/,
+        'a vendor package whose bytes do not match its .sha256 is refused') or diag(ref $bad_extra_e ? $bad_extra_e->{msg} : $bad_extra_e);
+    SyncFixture::spit($f, $keep);
+    unlink "$f.sha256";
+    ($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=vendor/hpe');
+    ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 3 && $bad_extra_e->{msg} =~ /no checksum file/, 'a vendor package with no .sha256 is refused');
+    SyncFixture::spit("$f.sha256", $sum);
+    SyncFixture::spit("$d/ssacli-6.70-1.0_amd64.deb", $keep);
+    SyncFixture::spit("$d/ssacli-6.70-1.0_amd64.deb.sha256", $sum);
+    ($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=vendor/hpe');
+    ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 3 && $bad_extra_e->{msg} =~ /more than one file matches/, 'two versions in the vendor directory are refused (exactly one)');
+    unlink "$d/ssacli-6.70-1.0_amd64.deb", "$d/ssacli-6.70-1.0_amd64.deb.sha256";
+    ($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=vendor/nowhere');
+    ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 3 && $bad_extra_e->{msg} =~ /vendor\/nowhere/, 'a vendor directory that is not there is refused');
+    ($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=vendor/hpe/sub');
+    ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 2, 'a vendor reference is vendor/VENDOR and nothing deeper');
+    ($r, $e) = try_sync(extras => 'ssacli=vendor/hpe');
+    ok($r, 'with the vendor directory whole again the sync succeeds') or diag(ref $e ? $e->{msg} : $e);
+}
 ($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=../x');
 ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 2, 'an extra directory with .. is refused');
 

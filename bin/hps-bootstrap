@@ -30,7 +30,7 @@ against its index. It fetches only through the proxy (--proxy, else the cluster 
 <release>, <release>-updates (mirror) and <release>-security (security mirror), main, amd64, newest version of each, the closure
 of an empty system (bootstrap-image/packages, Essential, Priority: required, and their dependencies). ctrl-exec-agent and
 ctrl-exec-common (bootstrap-image/local-packages) and the --extra sets (cluster key bootstrap_extra_packages, NAME=DIR under
-the resources) are taken from sets the boot server holds, never from the network. --dry-run prints what would be fetched and
+the resources, or NAME=vendor/VENDOR for a package kept by hps-vendor) are taken from sets the boot server holds, never from the network. --dry-run prints what would be fetched and
 the total size and writes nothing. Before any fetch (a dry run too) it checks gpgv, curl, xz and the keyring and names every one that is missing (exit 4). Defaults from the cluster keys bootstrap_debian_mirror, bootstrap_debian_security_mirror,
 bootstrap_debian_release. Last line: SYNCED <stamp> packages=N fetched=M bytes=B sets/<stamp>.
 deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with

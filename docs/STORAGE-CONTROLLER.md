@@ -47,6 +47,11 @@ bytes were fetched, from where and what was and was not checked of them is in
 `PROVENANCE.md` beside the package in the held seed; HPE's release signature was
 fetched and is not verified, the checksum chain to the vendor's index is.
 
+The package has this one home. The bootstrap image takes the same file when the cluster key
+`bootstrap_extra_packages` names it as `ssacli=vendor/hpe`: `hps-bootstrap sync` resolves the reference with
+`HPS::Vendor->find`, so the checksum rule and the rule that exactly one file matches are the ones above
+(`docs/BOOTSTRAP.md`).
+
 The boot server's web server serves the directory at `/vendor/` (no listing). A
 boot server running before this change needs its web server configuration
 generated again.
