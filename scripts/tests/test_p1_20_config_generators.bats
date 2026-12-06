@@ -149,6 +149,15 @@ teardown() {
   [ "$output" = "ok" ]
 }
 
+@test "lighttpd serves /vendor/ from hps-resources/vendor and lists it never" {
+  run create_config_lighttpd
+  [ "$status" -eq 0 ]
+  conf="$TEST_DIR/services/lighttpd.conf"
+  grep -qE '"/vendor/" +=> "[^"]*/vendor/"' "$conf"
+  run awk '/=~ "\^\/vendor\/" \{/{f=1;next} f&&/dir-listing.activate = "disable"/{print "ok";exit} /^\}/{f=0}' "$conf"
+  [ "$output" = "ok" ]
+}
+
 @test "lighttpd assigns .sh under /cgi-bin/ and /api/ to bash" {
   run create_config_lighttpd
   [ "$status" -eq 0 ]

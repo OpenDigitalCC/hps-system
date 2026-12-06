@@ -1,0 +1,72 @@
+#!/usr/bin/env perl
+# hps-vendor: the vendor tools the boot server carries for its nodes (HPS::Vendor,
+# docs/STORAGE-CONTROLLER.md). IPS tool.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use HPS::Vendor;
+
+my %EXIT = (usage => 2, refused => 3, notfound => 4, failed => 1);
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-vendor: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-vendor add <vendor> <file> --sha256 HEX [--resources DIR]
+  hps-vendor check <vendor> [--resources DIR]
+A vendor tool is a proprietary program kept under <resources>/vendor/<vendor>/ with
+<file>.sha256 beside it; the boot server serves it at /vendor/<vendor>/<file> and a node
+fetches it from there and checks it. It is never committed to git.
+  add     copies <file> in and writes <file>.sha256, only when the file's bytes give HEX (the
+          checksum the vendor publishes). Another file of that name with other bytes is refused.
+  check   every file has a .sha256 and its bytes match; a file without one is reported and
+          the exit is 3
+Last line:  VENDOR-ADDED <vendor> <name> <sha256>   or   VENDOR-CHECK <vendor> files=<n> bad=<n>
+Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
+USAGE
+    return 2;
+}
+
+sub main {
+    my @argv = @_;
+    my ($sum, $resources);
+    GetOptionsFromArray(\@argv, 'sha256=s' => \$sum, 'resources=s' => \$resources) or return usage();
+    my $verb = shift @argv // return usage('a verb is needed: add or check');
+    my $vendor = shift @argv // return usage("$verb needs a vendor name");
+    my $v = HPS::Vendor->new(defined $resources ? (resources => $resources) : ());
+    my $rc = eval {
+        if ($verb eq 'add') {
+            my $file = shift @argv // return usage('add needs a file');
+            return usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
+            my $r = $v->add($vendor, $file, sha256 => $sum);
+            print "VENDOR-ADDED $vendor $r->{name} $r->{sha256}\n";
+            return 0;
+        }
+        if ($verb eq 'check') {
+            return usage('unexpected arguments: ' . join(' ', @argv)) if @argv || defined $sum;
+            my $rows = $v->check($vendor);
+            my $bad = 0;
+            for my $r (@$rows) {
+                $bad++ unless $r->{ok};
+                printf "%s %s%s\n", $r->{ok} ? 'ok ' : 'BAD', $r->{name}, $r->{ok} ? " $r->{sha256}" : " ($r->{problem})";
+            }
+            printf "VENDOR-CHECK %s files=%d bad=%d\n", $vendor, scalar(@$rows), $bad;
+            return $bad ? 3 : 0;
+        }
+        return usage("unknown verb '$verb'");
+    };
+    return $rc if defined $rc;
+    my $err = $@;
+    if (ref $err && $err->can('kind')) {
+        print STDERR 'hps-vendor: ' . $err->message . "\n";
+        return $EXIT{ $err->kind } // 1;
+    }
+    $err =~ s/\s+\z//;
+    print STDERR "hps-vendor: $err\n";
+    return 1;
+}
+
+exit main(@ARGV);

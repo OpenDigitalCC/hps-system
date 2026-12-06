@@ -49,6 +49,7 @@ create_config_lighttpd() {
   local bootstrap_dir="${resources}/bootstrap"
   local nix_cache_dir="${resources}/nix-cache"
   local images_dir="${resources}/images"
+  local vendor_dir="${resources}/vendor"
   local upload_dir="${cluster_services}/lighttpd-upload"
 
   local lighttpd_conf="${cluster_services}/lighttpd.conf"
@@ -121,7 +122,8 @@ alias.url = (
   "/starter/"   => "${starter_dir}/",
   "/bootstrap/"  => "${bootstrap_dir}/",
   "/nix-cache/" => "${nix_cache_dir}/",
-  "/images/"    => "${images_dir}/"
+  "/images/"    => "${images_dir}/",
+  "/vendor/"    => "${vendor_dir}/"
 )
 
 # The bootstrap image (hps-bootstrap build) is served to the host being deployed; the held package set and its
@@ -132,6 +134,11 @@ alias.url = (
 
 # Base images for guests (image-fetch on the nodes): no listing
 \$HTTP["url"] =~ "^/images/" {
+  dir-listing.activate = "disable"
+}
+
+# Vendor tools (hps-vendor; a node fetches one with storage-controller): no listing
+\$HTTP["url"] =~ "^/vendor/" {
   dir-listing.activate = "disable"
 }
 
