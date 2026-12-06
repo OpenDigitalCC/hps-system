@@ -29,6 +29,7 @@ Usage:
   hps-node journal <host> <unit> [--lines N] [--json]
   hps-node confinement <host> [--json]
   hps-node bundle-refresh <host> [--wait SECONDS] [--json]
+  hps-node agent-restart <host> [--wait SECONDS] [--within SECONDS]
   hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]
   hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS]
                            [--package NAME:VERSION ...] [--image REF --iface NAME [--address A.B.C.D/N]]
@@ -135,6 +136,10 @@ may carry a secret is shown as [redacted] by the rule hps-log uses, applied on t
 (also an interface, seconds or filter the node would refuse), 4 not found, 1 and a message when the
 host does not answer or its image has no net-capture script.
 
+agent-restart restarts the host's ctrl-exec agent after a package refresh brought a new version (the node script agent-restart).
+The call answers first and the agent restarts a few seconds later; scripts it is running finish (KillMode=process). The verb then waits,
+up to --within seconds (default 120), for the agent to answer as a new process, and prints the version that ran and the one that runs:
+AGENT-RESTART ok <host> old=<X.Y.Z> new=<X.Y.Z>. Exit: 0 restarted, 1 failed (the node call, or no new agent within the time), 2 usage, 4 not found.
 bundle-refresh brings the host's bundle (node scripts, allowlist, agent) up to what this IPS serves, with no
 reboot: the node script bundle-refresh (no arguments) runs the node's own bootstrap with "refresh", fetching
 from the address on the node's kernel line, and relays its output and exit status. It is what
@@ -435,6 +440,24 @@ sub main {
         print $r->{stdout};
         print STDERR $r->{stderr} if $r->{rc} && length $r->{stderr};
         return $r->{rc};
+    }
+    if ($op eq 'agent-restart') {
+        shift @argv;
+        my ($wait, $within);
+        GetOptionsFromArray(\@argv, 'wait=i' => \$wait, 'within=i' => \$within) or return usage();
+        my $host = shift @argv // return usage('host required');
+        return usage('agent-restart takes one host') if @argv;
+        return usage('--wait must be 0 to 900 seconds') if defined $wait && ($wait < 0 || $wait > 900);
+        return usage('--within must be 5 to 900 seconds') if defined $within && ($within < 5 || $within > 900);
+        my $r = eval { my $n = HPS::Node->new(host => $host); $n->agent_restart(wait => $wait // 0, within => $within // 120) };
+        return fail_from($@) unless $r;
+        print STDERR $r->{stderr} if !$r->{ok} && length($r->{stderr} // '');
+        if ($r->{ok}) {
+            print "AGENT-RESTART ok $host old=$r->{old} new=$r->{new} installed=$r->{installed}\n";
+            return 0;
+        }
+        print "AGENT-RESTART failed $host: $r->{reason}\n";
+        return 1;
     }
     if ($op eq 'bundle-refresh') {
         shift @argv;

@@ -29,6 +29,7 @@ host-reserve-apply
 node-journal
 node-poweroff
 agent-cert-adopt
+agent-restart
 # the HPE Smart Array tool (hps-storage <host> controller): a layer host on an HPE machine is the one that needs it. It
 # fetches HPE's ssacli from the boot server and unpacks it; it touches no pool
 storage-controller

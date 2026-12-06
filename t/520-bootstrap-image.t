@@ -212,7 +212,7 @@ is_deeply([ glob("$x/boot/*") ], [], '/boot is empty (the kernel and initrd are 
 my $sc = slurp("$x/etc/ctrl-exec-agent/scripts.conf");
 like($sc, qr{^ips-state-receive = /usr/local/sbin/ips-state-receive profile=bootstrap input=raw$}m, 'scripts.conf: ips-state-receive');
 like($sc, qr{^ips-state-status = /usr/local/sbin/ips-state-status profile=bootstrap$}m, 'scripts.conf: ips-state-status');
-is(scalar(() = $sc =~ /^[a-z]/mg), 30, "scripts.conf: the scripts of the allowlist (6 of the layer, 24 node scripts) and no others");
+is(scalar(() = $sc =~ /^[a-z]/mg), 31, "scripts.conf: the scripts of the allowlist (6 of the layer, 25 node scripts) and no others");
 my $ac = slurp("$x/etc/ctrl-exec-agent/agent.conf");
 like($ac, qr{^script_path = /usr/local/sbin:}m, 'agent.conf: a script path with /usr/local/sbin');
 like($ac, qr/^\[profile bootstrap\]\nrun_as = root\nno_new_privileges = yes\ncaps = CAP_SYS_ADMIN/m, 'agent.conf: the bootstrap profile');

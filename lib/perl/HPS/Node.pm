@@ -706,6 +706,67 @@ sub bundle_refresh ($self, %a) {
         summary => $summary };
 }
 
+# agent_restart(wait => SECONDS, within => SECONDS): restart the host's ctrl-exec agent after a package refresh brought a new
+# version. The node script agent-restart answers first with the agent that runs now (its main pid and version) and the version
+# installed, and restarts the agent a few seconds later (the agent cannot restart itself while it serves this call). The call
+# then waits, up to within seconds (default 120, 5 to 900), for the agent to answer as another process (a new main pid) and
+# reads its version with the node script's status word. Writes no registry key. One event line records the act. Returns
+# {rc, ok, old, installed, new, pid_old, pid_new, stdout, stderr, absent, reason, by}: old and new are versions ("unknown" when
+# the node cannot tell); ok is true only when the agent answered from a new process.
+sub agent_restart ($self, %a) {
+    my $host = $self->{host};
+    my $by   = HPS::Event::acting_user('operator');
+    my $within = $a{within} // 120;
+    $self->_await_agent($a{wait} // 0);
+    my $r   = $self->{runner}->call(mac => $self->{mac}, script => 'agent-restart', args => [], input => undef);
+    my $err = $r->{stderr} // '';
+    my $out = $r->{stdout} // '';
+    my $rc  = $r->{rc} // 1;
+    my $absent = ($rc && (join("\n", $out, $err) =~ /script not permitted|not in scripts\.conf/i
+        || (!length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i))) ? 1 : 0;
+    my %res = (rc => $rc, ok => 0, old => 'unknown', installed => 'unknown', new => 'unknown', pid_old => 'none', pid_new => 'none',
+        absent => $absent, by => $by, reason => '');
+    my $hidden = 0;
+    $res{stdout} = _redact_lines($out, \$hidden);
+    $res{stderr} = _redact_lines($err, \$hidden);
+    my $s = HPS::Event::subject_token($host);
+    my $fail = sub ($why) {
+        $res{reason} = $why;
+        $res{rc} ||= 1;
+        HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'warning', kind => 'node', subject => $s, state => 'failed',
+            text => "agent-restart by $by: $why");
+        return \%res;
+    };
+    return $fail->('the node bundle has no agent-restart action') if $absent;
+    return $fail->("the node call exited $rc" . (do { my $l = length $err ? HPS::NodeAnswer::reason($err) : undef; defined $l ? ": $l" : '' })) if $rc;
+    my ($pid, $run, $inst) = _agent_line($out);
+    return $fail->('the node did not say what its agent runs') unless defined $pid;
+    @res{qw(pid_old old installed)} = ($pid, $run, $inst);
+    my $deadline = $self->{now}->() + $within;
+    while (1) {
+        $self->{sleep}->(3);
+        my $q = $self->{runner}->call(mac => $self->{mac}, script => 'agent-restart', args => ['status'], input => undef);
+        if (!$q->{rc}) {
+            my ($p2, $r2, $i2) = _agent_line($q->{stdout} // '');
+            if (defined $p2 && $p2 ne 'none' && $p2 ne $pid) {
+                @res{qw(pid_new new installed)} = ($p2, $r2, $i2);
+                $res{ok} = 1;
+                last;
+            }
+        }
+        return $fail->("the agent did not answer from a new process within ${within}s (it was pid $pid, version $run)") if $self->{now}->() >= $deadline;
+    }
+    HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'notice', kind => 'node', subject => $s, state => 'done',
+        text => "agent-restart requested by $by: $res{old} to $res{new}");
+    return \%res;
+}
+
+# _agent_line($stdout): (pid, running, installed) from the node script's AGENT line, or () when it has none.
+sub _agent_line ($out) {
+    return unless defined $out && $out =~ /^AGENT pid=(none|[1-9][0-9]*) running=(unknown|[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}) installed=(unknown|[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\s*$/m;
+    return ($1, $2, $3);
+}
+
 # _refresh_summary($stdout, $stderr): the package summary the node's init prints at the end of a refresh, from the two marked lines
 # `HPS-INIT-SUMMARY kept=<n> installed=<n>` and `HPS-INIT-PACKAGES kept=<a,b> installed=<c,d>` (read from the already redacted text, so
 # a line that was withheld is simply absent). Returns {kept, installed, kept_names => [], installed_names => []} or undef when the node

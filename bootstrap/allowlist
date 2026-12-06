@@ -40,4 +40,5 @@ host-reserve-apply profile=node
 node-journal profile=node
 node-poweroff profile=node
 agent-cert-adopt profile=node
+agent-restart profile=node
 storage-controller profile=node

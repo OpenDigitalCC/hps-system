@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+#
+# agent-restart - restart this node's ctrl-exec agent so that it runs the version now installed, and say which
+# version ran and which is installed.
+#
+# ctrl-exec allowlisted node script (docs/BUNDLE.md, docs/BOOTSTRAP.md). After a package refresh brought a new agent
+# version the old process keeps running until it is restarted. An agent cannot restart itself while it serves the
+# request that asks for it, so the call answers first and the restart follows a few seconds later, from a transient
+# systemd timer (systemctl try-restart ctrl-exec-agent.service); on a node without systemd the node's
+# hps-refresh-watch service takes the request file $HPS_RUN_DIR/agent-restart.request, as for agent-cert-adopt.
+# Scripts the agent is running are left to finish (KillMode=process).
+#
+# Usage: agent-restart            schedule the restart; first line says what runs now
+#        agent-restart status     say what runs now and what is installed; change nothing
+# Output: AGENT pid=<main pid|none> running=<X.Y.Z|unknown> installed=<X.Y.Z|unknown>
+#         and, when the restart was scheduled, the last line "restart scheduled".
+# The pid tells a caller that the restart has happened (the main pid is another one).
+# Exit: 0 done, 1 the restart could not be scheduled, 2 usage.
+#
+# Test hooks (nothing else): HPS_RUN_DIR, HPS_SYSTEMD_RUN, HPS_CTRL_EXEC_AGENT, HPS_AGENT_RESTART_WAIT, HPS_PROC
+# (the /proc to read the running agent from), HPS_AGENT_PID (the main pid, when systemctl does not give it).
+
+set -euo pipefail
+
+SCHEDULE=1
+case $# in
+  0) ;;
+  1) if [[ $1 == status ]]; then SCHEDULE=0; else echo "Usage: agent-restart [status]" >&2; exit 2; fi ;;
+  *) echo "Usage: agent-restart [status]" >&2; exit 2 ;;
+esac
+
+: "${HPS_RUN_DIR:=/run/hps}"
+: "${HPS_SYSTEMD_RUN:=systemd-run}"
+: "${HPS_AGENT_RESTART_WAIT:=15}"
+: "${HPS_PROC:=/proc}"
+
+AGENT="${HPS_CTRL_EXEC_AGENT:-}"
+if [[ -z "$AGENT" ]]; then
+  if [[ -x "$HPS_RUN_DIR/bin/ctrl-exec-agent" ]]; then
+    AGENT="$HPS_RUN_DIR/bin/ctrl-exec-agent"
+  else
+    AGENT=ctrl-exec-agent
+  fi
+fi
+
+# version_of COMMAND: the X.Y.Z that `COMMAND --version` prints, or "unknown".
+version_of() {
+  local out v
+  out=$("$1" --version 2> /dev/null || true)
+  v=$(printf '%s\n' "$out" | sed -n 's/.*[^0-9.]\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p; s/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | head -n 1)
+  printf '%s' "${v:-unknown}"
+}
+
+main_pid() {
+  local p=""
+  if [[ -n ${HPS_AGENT_PID:-} ]]; then
+    p=$HPS_AGENT_PID
+  elif command -v systemctl > /dev/null 2>&1; then
+    p=$(systemctl show -p MainPID --value ctrl-exec-agent.service 2> /dev/null || true)
+  elif command -v pidof > /dev/null 2>&1; then
+    p=$(pidof -s ctrl-exec-agent 2> /dev/null || true)
+  fi
+  [[ $p =~ ^[1-9][0-9]*$ ]] && printf '%s' "$p" || printf 'none'
+}
+
+status_line() {
+  local pid running installed
+  pid=$(main_pid)
+  running=unknown
+  if [[ $pid != none && -x "$HPS_PROC/$pid/exe" ]]; then
+    running=$(version_of "$HPS_PROC/$pid/exe")
+  fi
+  installed=$(version_of "$AGENT")
+  printf 'AGENT pid=%s running=%s installed=%s\n' "$pid" "$running" "$installed"
+}
+
+status_line
+((SCHEDULE)) || exit 0
+
+if command -v "$HPS_SYSTEMD_RUN" > /dev/null 2>&1; then
+  printf '+ %s --on-active=5 systemctl try-restart ctrl-exec-agent.service\n' "$HPS_SYSTEMD_RUN" >&2
+  if ! "$HPS_SYSTEMD_RUN" --quiet --no-block --collect --on-active=5 --unit "hps-restart-agent-$$" \
+    systemctl try-restart ctrl-exec-agent.service; then
+    echo "agent-restart: systemd-run could not schedule the restart" >&2
+    exit 1
+  fi
+  echo "restart scheduled"
+  exit 0
+fi
+
+req="$HPS_RUN_DIR/agent-restart.request"
+: > "$req"
+printf '+ restart requested of hps-refresh-watch (%s)\n' "$req" >&2
+waited=0
+while [[ -e "$req" ]]; do
+  if ((waited >= HPS_AGENT_RESTART_WAIT)); then
+    rm -f "$req"
+    echo "agent-restart: hps-refresh-watch did not take the request in ${HPS_AGENT_RESTART_WAIT} s (a node booted before this action existed runs the older watcher: it needs a reboot; is the service running: rc-service hps-refresh-watch status)" >&2
+    exit 1
+  fi
+  sleep 1
+  waited=$((waited + 1))
+done
+echo "restart scheduled"

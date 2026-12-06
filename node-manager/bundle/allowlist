@@ -77,5 +77,6 @@ net-vxlan-remove profile=node
 host-reserve-apply profile=node
 host-resources profile=node
 agent-cert-adopt profile=node
+agent-restart profile=node
 nagios-check profile=node
 bundle-refresh profile=node

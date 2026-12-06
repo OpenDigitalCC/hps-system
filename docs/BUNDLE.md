@@ -294,6 +294,17 @@ for a refresh and cannot change what is fetched. The agent's configuration is
 read-only to every action, so the action does the work in a transient systemd
 unit (`systemd-run --wait --pipe`), outside the executor, and relays its output.
 
+`agent-restart` is an allowlisted action (`node-manager/nixos-26/scripts/agent-restart`, profile `node`, in the node bundle,
+the pinned images' module and the bootstrap layer's allowlist) for the other case: a package refresh installed a newer agent
+and the running one is the old version. With no argument it prints `AGENT pid=<main pid> running=<X.Y.Z> installed=<X.Y.Z>`
+(the running version is read from the main process's own executable, so it is the version that runs, not the one on disk),
+schedules the restart as `agent-cert-adopt` does (a transient timer a few seconds later, after the call has answered; the node's
+watch service on a node without systemd) and ends with `restart scheduled`. Scripts the agent is running finish
+(`KillMode=process`). With `status` it prints the same first line and changes nothing. `hps-node agent-restart <host>
+[--wait SECONDS] [--within SECONDS]` calls it, asks `status` every three seconds until the agent answers as a new process (another
+main pid), and prints `AGENT-RESTART ok <host> old=<X.Y.Z> new=<X.Y.Z> installed=<X.Y.Z>`; no new process within `--within`
+seconds (default 120) is exit 1 with what was waited for, and the old version is never reported as the new one.
+
 `agent-cert-adopt` is an allowlisted action with no arguments (`node-manager/nixos-26/scripts/agent-cert-adopt`,
 profile `node`, in the pinned images' module as well). A renewed agent certificate is staged on the node and adopted
 when the agent next starts (`promote-cert` runs before start). The nodes have no timer and no unit that restarts the

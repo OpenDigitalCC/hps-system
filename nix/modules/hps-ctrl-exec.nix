@@ -206,6 +206,9 @@ in
       # A renewed agent certificate is staged; the boot server asks this action to restart the agent so it adopts it (bin/hps-ctrl-exec-maintain). The image's own daily timer does the same.
       agent-cert-adopt.source = mkScript "agent-cert-adopt" (scriptsDir + "/agent-cert-adopt");
       agent-cert-adopt.options.profile = "node";
+      # Restarts the agent so that it runs the version a package refresh installed; the operator verb hps-node agent-restart.
+      agent-restart.source = mkScript "agent-restart" (scriptsDir + "/agent-restart");
+      agent-restart.options.profile = "node";
     };
     # The executor runs on NixOS nodes (ctrl-exec-executor.service, root, plus
     # executor_socket in agent.conf). Without it the agent runs scripts itself
