@@ -1,0 +1,5 @@
+# Packages that are not Debian's: NAME DIRECTORY, one per line. hps-bootstrap sync takes the newest NAME_<version>_<arch>.deb
+# found in <resources>/DIRECTORY (or in a version directory below it) that its SHA256SUMS or NAME.deb.sha256 vouches for, and never
+# fetches it from the network. Optional extras (ssacli) are named by the cluster key bootstrap_extra_packages, not here.
+ctrl-exec-agent packages/ctrl-exec
+ctrl-exec-common packages/ctrl-exec

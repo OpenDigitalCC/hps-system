@@ -1,0 +1,283 @@
+#!/usr/bin/env perl
+# hps-bootstrap sync (HPS::Bootstrap::Sync) against a fake signed Debian archive served from files: good and bad
+# signatures, a tampered index and package, a missing dependency, an index that changes mid-sync, a proxy that refuses,
+# the carry-over of a published image's packages, the swap, and a dry run that writes nothing.
+use strict;
+use warnings;
+use Test::More;
+use FindBin qw($Bin);
+use lib "$Bin/../lib/perl", "$Bin/lib";
+use File::Temp qw(tempdir);
+use File::Path qw(make_path);
+use Digest::SHA qw(sha256_hex);
+use JSON::PP;
+use HPS::Bootstrap::Sync;
+use HPS::Bootstrap::Image;
+use SyncFixture;
+
+for my $t (qw(gpg gpgv xz dpkg-deb)) {
+    plan skip_all => "$t is not installed" unless grep { -x "$_/$t" } split /:/, $ENV{PATH};
+}
+my $root = tempdir('bsync.XXXXXX', DIR => $ENV{TMPDIR} // '/tmp', CLEANUP => 1);
+my $fx = SyncFixture->new($root);
+$fx->add(mirror => trixie =>
+    { name => 'bash', version => '5.2-1', priority => 'required', depends => 'libc6' },
+    { name => 'libc6', version => '2.41-1' },
+    { name => 'tang', version => '11-1', depends => 'jose, libc6' },
+    { name => 'jose', version => '1.0-1', depends => 'libc6' },
+    { name => 'podman', version => '5.4-1', depends => 'crun | runc, libc6' },
+    { name => 'crun', version => '1.20-1', depends => 'libc6' },
+    { name => 'unwanted', version => '1-1' },
+);
+$fx->add(mirror => 'trixie-updates' => { name => 'libc6', version => '2.41-2' });
+$fx->add(security => 'trixie-security' => { name => 'jose', version => '1.0-1+deb13u1', depends => 'libc6' });
+$fx->build;
+
+# the sets the boot server holds: ctrl-exec (two files, SHA256SUMS) and the optional vendor tool
+my $res = "$root/res";
+make_path("$res/packages/ctrl-exec/0.14.24", "$res/packages/hpe");
+for my $p ([ 'ctrl-exec-agent', '0.14.24', 'libc6, ctrl-exec-common', 'amd64', 'packages/ctrl-exec/0.14.24' ],
+           [ 'ctrl-exec-common', '0.14.24', undef, 'all', 'packages/ctrl-exec/0.14.24' ],
+           [ 'ssacli', '6.60-8.0', undef, 'amd64', 'packages/hpe' ]) {
+    my ($rel) = $fx->deb('localsrc', { name => $p->[0], version => $p->[1], depends => $p->[2], arch => $p->[3] });
+    my $dst = "$res/$p->[4]/" . ($rel =~ s{.*/}{}r);
+    system('cp', $fx->base_dir('localsrc') . "/$rel", $dst) == 0 or die;
+    open(my $s, '>>', "$res/$p->[4]/SHA256SUMS") or die;
+    printf {$s} "%s  %s\n", sha256_hex(SyncFixture::slurp($dst)), ($dst =~ s{.*/}{}r);
+    close $s;
+}
+my $tree = "$root/tree";
+make_path("$tree/bootstrap-image");
+open(my $pf, '>', "$tree/bootstrap-image/packages") or die;
+print {$pf} "tang\npodman\nctrl-exec-agent\nctrl-exec-common\n";
+close $pf;
+open(my $lf, '>', "$tree/bootstrap-image/local-packages") or die;
+print {$lf} "ctrl-exec-agent packages/ctrl-exec\nctrl-exec-common packages/ctrl-exec\n";
+close $lf;
+
+my @said;
+our $tick = 0;
+sub sync_args {
+    my (%o) = @_;
+    return (resources => $res, out => "$root/out", tree => $tree, mirror => $fx->url('mirror'), security => $fx->url('security'),
+        release => 'trixie', keyring => "$root/keyring.gpg", say => sub { push @said, $_[0] }, now => sub { 1796558400 + 60 * ++$main::tick }, %o);
+}
+sub try_sync {
+    my (%o) = @_;
+    my $run = delete $o{run} // {};
+    @said = ();
+    my $r = eval { HPS::Bootstrap::Sync->new(sync_args(%o))->run(%$run) };
+    return ($r, $@);
+}
+sub names_in { my ($d) = @_; opendir(my $dh, $d) or return (); my @n = sort grep { /\.deb$/ } readdir $dh; closedir $dh; return @n }
+sub out_untouched { return !-e "$root/out/debs" && !-d "$root/out/sets" ? 1 : (!-d "$root/out/sets" || !grep { /partial|^\.sync/ } do { opendir(my $d, "$root/out/sets"); readdir $d }) }
+
+# --- a dry run: what would be fetched and the total, nothing written
+my ($r, $e) = try_sync(run => { dry_run => 1 });
+ok($r && $r->{dry_run}, 'a dry run succeeds') or diag(ref $e ? $e->{msg} : $e);
+is($r->{fetch}, 6, 'it would fetch the six Debian packages the closure needs (not the ones from local sets, not the unwanted one)');
+ok($r->{bytes} > 0, 'and says the total size');
+ok(!-e "$root/out/debs" && !-e "$root/out/sets", 'nothing is written: no set, no link');
+ok(!-e "$root/out/.sync-$$", 'and no work directory is left');
+ok((grep { /fetch libc6 2\.41-2 / } @said) && (grep { /fetch jose 1\.0-1\+deb13u1 / } @said), 'the newest version of each is the one named: libc6 from -updates, jose from -security');
+ok(!(grep { /unwanted|ssacli/ } @said), 'a package nobody needs is not named, and the extra is not wanted unless a key names it');
+
+# --- a real sync
+($r, $e) = try_sync();
+ok($r && $r->{stamp}, 'a real sync succeeds') or diag(ref $e ? $e->{msg} : $e);
+my $debs = "$root/out/debs";
+ok(-l $debs, 'debs is a link to the new set');
+my @n = names_in($debs);
+is_deeply([ grep { !/^(?:ctrl-exec)/ } @n ], [ qw(bash_5.2-1_amd64.deb crun_1.20-1_amd64.deb jose_1.0-1+deb13u1_amd64.deb libc6_2.41-2_amd64.deb podman_5.4-1_amd64.deb tang_11-1_amd64.deb) ],
+    'the set holds the newest version of every package of the closure and nothing else of the archive');
+ok((grep { /^ctrl-exec-agent_0\.14\.24/ } @n) && (grep { /^ctrl-exec-common_0\.14\.24/ } @n), 'ctrl-exec-agent and ctrl-exec-common come from the local set');
+ok(!(grep { /ssacli/ } @n), 'the optional extra is not in the default set');
+my $sums = SyncFixture::slurp("$debs/SHA256SUMS");
+my $ok = 1;
+for my $l (split /\n/, $sums) { my ($h, $f) = split /\s+/, $l; $ok = 0 unless sha256_hex(SyncFixture::slurp("$debs/$f")) eq $h }
+ok($ok && scalar(split /\n/, $sums) == scalar @n, 'SHA256SUMS lists every file with its sha256');
+my $rec = decode_json(SyncFixture::slurp("$debs/SYNC.json"));
+is(scalar @{ $rec->{suites} }, 3, 'SYNC.json records the three suites');
+like($rec->{suites}[0]{date}, qr/^Sun, 06 Dec 2026/, 'with the date of each Release');
+like($rec->{suites}[0]{release_sha256}, qr/^[0-9a-f]{64}$/, 'and the sha256 of each verified Release');
+my $held = HPS::Bootstrap::Image->new(debs => [$debs], tree => $tree)->plan;
+is_deeply($held->{missing}, [], 'the build accepts the set: its closure is complete') or diag(explain $held->{missing});
+
+# --- the extra named by the cluster key joins the roots
+($r, $e) = try_sync(extras => 'ssacli=packages/hpe');
+ok($r, 'a sync with an extra succeeds') or diag(ref $e ? $e->{msg} : $e);
+ok(-f "$debs/ssacli_6.60-8.0_amd64.deb", 'the extra is in the set, from the local directory');
+is_deeply(decode_json(SyncFixture::slurp("$debs/SYNC.json"))->{extra_roots}, ['ssacli'], 'and recorded as an extra root');
+$held = HPS::Bootstrap::Image->new(debs => [$debs], tree => $tree)->plan;
+ok((grep { $_->{name} eq 'ssacli' } @{ $held->{install} }), 'the build then installs it');
+my ($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=packages/nowhere');
+ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 3 && $bad_extra_e->{msg} =~ /not there/, 'an extra whose directory is not there is refused');
+($bad_extra_r, $bad_extra_e) = try_sync(extras => 'ssacli=../x');
+ok(!$bad_extra_r && ref $bad_extra_e && $bad_extra_e->{code} == 2, 'an extra directory with .. is refused');
+
+# a local set whose file does not match its checksum, or has none
+{
+    my $d = "$res/packages/ctrl-exec/0.14.24";
+    my $f = "$d/ctrl-exec-common_0.14.24_all.deb";
+    my $keep = SyncFixture::slurp($f);
+    SyncFixture::spit($f, $keep . "\0");
+    my ($r2, $e2) = try_sync();
+    ok(!$r2 && ref $e2 && $e2->{code} == 3 && $e2->{msg} =~ /ctrl-exec-common.*has sha256 .* says/, 'a package of a local set that does not match its SHA256SUMS is refused');
+    SyncFixture::spit($f, $keep);
+    my $sums = SyncFixture::slurp("$d/SHA256SUMS");
+    (my $without = $sums) =~ s/^.*ctrl-exec-common.*\n//m;
+    SyncFixture::spit("$d/SHA256SUMS", $without);
+    ($r2, $e2) = try_sync();
+    ok(!$r2 && ref $e2 && $e2->{code} == 3 && $e2->{msg} =~ /ctrl-exec-common.* has no checksum/, 'a package of a local set with no checksum is refused: not Debian\'s, so only on a checksum');
+    SyncFixture::spit("$d/SHA256SUMS", $sums);
+}
+
+# --- the held set is as it was after a failure
+my $live = readlink $debs;
+sub unchanged { return readlink($debs) eq $live && !grep { /partial/ } do { opendir(my $d, "$root/out/sets"); readdir $d } }
+
+# a signature by another key
+$fx->release('trixie', key => 'bad');
+($r, $e) = try_sync();
+ok(!$r && ref $e && $e->{code} == 3 && $e->{msg} =~ /signature .* does not verify/, 'a signature that does not verify is refused (exit 3)');
+ok(unchanged(), 'the held set is as it was');
+$fx->release('trixie');
+
+# a Release altered after signing
+{
+    my $f = $fx->base_dir('mirror') . '/dists/trixie/InRelease';
+    my $t = SyncFixture::slurp($f);
+    (my $x = $t) =~ s/Codename: trixie/Codename: trixiX/;
+    SyncFixture::spit($f, $x);
+    ($r, $e) = try_sync();
+    ok(!$r && ref $e && $e->{code} == 3, 'an InRelease changed after signing is refused');
+    SyncFixture::spit($f, $t);
+}
+
+# a signed Release of another suite
+$fx->release('trixie', codename => { trixie => 'bookworm' });
+($r, $e) = try_sync();
+ok(!$r && ref $e && $e->{msg} =~ /names the Codename 'bookworm', not trixie/, 'a signed Release that names another suite is refused');
+$fx->release('trixie');
+
+# expired
+$fx->release('trixie-updates', valid_until => 'Sun, 01 Nov 2026 12:00:00 UTC');
+($r, $e) = try_sync();
+ok(!$r && ref $e && $e->{msg} =~ /past Valid-Until/, 'a Release past Valid-Until is refused');
+$fx->release('trixie-updates');
+
+# a Packages.xz that is not what the Release says
+{
+    my $f = $fx->base_dir('mirror') . '/dists/trixie/main/binary-amd64/Packages.xz';
+    my $t = SyncFixture::slurp($f);
+    SyncFixture::spit($f, $t . 'x');
+    ($r, $e) = try_sync();
+    ok(!$r && ref $e && $e->{code} == 3 && $e->{msg} =~ /Packages\.xz is \d+ bytes, its signed Release says/, 'an index of another size than its signed Release is refused');
+    SyncFixture::spit($f, substr($t, 0, -1) . (substr($t, -1) eq 'a' ? 'b' : 'a'));
+    ($r, $e) = try_sync();
+    ok(!$r && ref $e && $e->{msg} =~ /has sha256 .* its signed Release says/, 'an index of the same size and other bytes is refused');
+    SyncFixture::spit($f, $t);
+}
+ok(unchanged(), 'the held set is as it was after the index refusals');
+
+# a .deb that is not what the index says
+{
+    my $f = $fx->base_dir('mirror') . '/pool/main/t/tang/tang_11-1_amd64.deb';
+    my $t = SyncFixture::slurp($f);
+    SyncFixture::spit($f, $t . "\0");
+    ($r, $e) = try_sync();
+    ok(!$r && ref $e && $e->{code} == 3 && $e->{msg} =~ /tang 11-1: the file is \d+ bytes/, 'a package of another size than its index is refused, named');
+    my $u = $t;
+    substr($u, 100, 1) = substr($u, 100, 1) eq 'A' ? 'B' : 'A';
+    SyncFixture::spit($f, $u);
+    ($r, $e) = try_sync();
+    ok(!$r && ref $e && $e->{msg} =~ /tang 11-1: the file has sha256/, 'a package of the same size and other bytes is refused');
+    SyncFixture::spit($f, $t);
+}
+ok(unchanged(), 'the held set is as it was after the package refusals');
+
+# a missing dependency
+{
+    my $f = $fx->base_dir('mirror') . '/dists/trixie/main/binary-amd64/Packages';
+    my $t = SyncFixture::slurp($f);
+    my $fx2 = SyncFixture->can('release');
+    (my $x = $t) =~ s/Depends: jose, libc6/Depends: jose, libnothere, libc6/;
+    SyncFixture::spit($f, $x);
+    system('sh', '-c', "xz -9 -c $f > $f.xz") == 0 or die;
+    $fx->release('trixie');
+    ($r, $e) = try_sync();
+    ok(!$r && ref $e && $e->{code} == 3 && $e->{msg} =~ /lacks 1 package.*\n  libnothere \(needed by tang\)/s, 'a dependency the index lacks is named with what needs it');
+    ok(unchanged(), 'nothing was fetched and the held set is as it was');
+    ok((!-d "$root/out/sets" || !grep { /partial/ } do { opendir(my $d, "$root/out/sets"); readdir $d }), 'no partial set is left');
+    SyncFixture::spit($f, $t);
+    system('sh', '-c', "xz -9 -c $f > $f.xz") == 0 or die;
+    $fx->release('trixie');
+}
+
+# an index that changes while the packages are fetched
+{
+    my $hook = "$root/hook.sh";
+    my $flag = "$root/hook.flag";
+    my $inr = $fx->base_dir('mirror') . '/dists/trixie/InRelease';
+    my $newer = "$root/InRelease.newer";
+    $fx->release('trixie', date => 'Sun, 06 Dec 2026 13:00:00 UTC');
+    system('cp', $inr, $newer) == 0 or die;
+    $fx->release('trixie');
+    SyncFixture::spit($hook, "#!/bin/sh\nfor a in \"\$@\"; do case \"\$a\" in *.deb) if [ ! -e $flag ]; then touch $flag; cp $newer $inr; fi ;; esac; done\nexec curl \"\$@\"\n");
+    chmod 0755, $hook;
+    unlink $flag;
+    ($r, $e) = try_sync(curl => $hook);
+    ok(!$r && ref $e && $e->{code} == 3 && $e->{msg} =~ /index of trixie changed during the sync/, 'an index that changes during the sync is refused');
+    ok(unchanged(), 'the held set is as it was');
+    $fx->release('trixie');
+}
+
+# the proxy
+{
+    my ($r2, $e2) = try_sync(mirror => 'http://127.0.0.1:9/debian');
+    ok(!$r2 && ref $e2 && $e2->{code} == 3 && $e2->{msg} =~ /no proxy: the sync fetches only through the cluster's proxy/, 'an http archive with no proxy is refused: only the proxy is a way out');
+    ($r2, $e2) = try_sync(mirror => 'http://127.0.0.1:9/debian', proxy => 'http://127.0.0.1:1');
+    ok(!$r2 && ref $e2 && $e2->{code} == 1 && $e2->{msg} =~ /upstream refused or unreachable via proxy http:\/\/127\.0\.0\.1:1: host 127\.0\.0\.1/, 'a proxy that refuses is reported with the host and the proxy, exit 1');
+    ok(unchanged(), 'the held set is as it was');
+    ($r2, $e2) = try_sync(proxy => 'ftp://x');
+    ok(!$r2 && ref $e2 && $e2->{code} == 2, 'a proxy that is not http://host:port is a usage error');
+}
+
+# what a published image names stays
+{
+    my $old = names_in($debs) ? $debs : $debs;
+    my $oldlive = readlink $debs;
+    make_path("$root/out/aaaaaaaaaaaa");
+    my $libc = "$debs/libc6_2.41-2_amd64.deb";
+    my $oldsha = sha256_hex(SyncFixture::slurp($libc));
+    SyncFixture::spit("$root/out/aaaaaaaaaaaa/manifest.json", encode_json({ version => 'aaaaaaaaaaaa',
+        packages => [ { name => 'libc6', version => '2.41-2', arch => 'amd64', sha256 => $oldsha } ] }));
+    # the archive moves on: libc6 3.0 in updates, and 2.41-2 is no longer indexed
+    my $fxu = $fx->{suites}{'trixie-updates'};
+    $fxu->{pk} = [ { name => 'libc6', version => '3.0-1' } ];
+    $fx->{suites}{trixie}{pk} = [ grep { $_->{name} ne 'libc6' } @{ $fx->{suites}{trixie}{pk} } ];
+    $fx->build;
+    ($r, $e) = try_sync();
+    ok($r, 'a sync after the archive moved on succeeds') or diag(ref $e ? $e->{msg} : $e);
+    ok(-f "$debs/libc6_3.0-1_amd64.deb" && -f "$debs/libc6_2.41-2_amd64.deb", 'the new libc6 and the one the published image names are both in the set');
+    is($r->{kept}, 1, 'one file was kept');
+    ok(readlink($debs) ne $oldlive, 'debs points at the new set');
+    ok(-d "$root/out/$oldlive" || -d "$root/out/sets/" . ($oldlive =~ s{^sets/}{}r), 'and the old set is still there');
+}
+
+# the swap: a plain directory where the link goes is moved aside once
+{
+    my $out2 = "$root/out2";
+    make_path("$out2/debs");
+    SyncFixture::spit("$out2/debs/marker", "old\n");
+    my ($r2, $e2) = try_sync(out => $out2);
+    ok($r2, 'a sync over a plain debs directory succeeds') or diag(ref $e2 ? $e2->{msg} : $e2);
+    ok(-l "$out2/debs" && (grep { /^previous-/ } do { opendir(my $d, "$out2/sets"); readdir $d }), 'the old directory is kept as previous-<stamp> and debs is a link');
+    # many syncs keep three sets
+    for my $i (1 .. 4) { try_sync(out => $out2) }
+    opendir(my $d, "$out2/sets");
+    my @sets = grep { !/^\./ } readdir $d;
+    ok(@sets <= 4, 'older sets are pruned (' . scalar(@sets) . ' left)');
+}
+
+done_testing;

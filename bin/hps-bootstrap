@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# This version has one verb, build; publish, deploy, update and status come with the later parts of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build; deploy, update and status come with the later parts of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -9,13 +9,25 @@ use FindBin qw($RealBin);
 use lib "$RealBin/../lib/perl";
 use Getopt::Long qw(GetOptionsFromArray);
 use HPS::Bootstrap::Image;
+use HPS::Bootstrap::Sync;
 
 sub usage ($msg = '') {
     print STDERR "hps-bootstrap: $msg\n" if length $msg;
     print STDERR <<'USAGE';
 Usage:
+  hps-bootstrap sync [--proxy http://HOST:PORT] [--mirror URL] [--security-mirror URL] [--release SUITE]
+                     [--extra NAME=DIR ...] [--keyring FILE] [--out DIR] [--resources DIR] [--dry-run]
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
+sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
+unsigned byte: InRelease is verified with gpgv against the archive keyring, each Packages.xz against that Release, each .deb
+against its index. It fetches only through the proxy (--proxy, else the cluster key egress_proxy; none: refused) the suites
+<release>, <release>-updates (mirror) and <release>-security (security mirror), main, amd64, newest version of each, the closure
+of an empty system (bootstrap-image/packages, Essential, Priority: required, and their dependencies). ctrl-exec-agent and
+ctrl-exec-common (bootstrap-image/local-packages) and the --extra sets (cluster key bootstrap_extra_packages, NAME=DIR under
+the resources) are taken from sets the boot server holds, never from the network. --dry-run prints what would be fetched and
+the total size and writes nothing. Defaults from the cluster keys bootstrap_debian_mirror, bootstrap_debian_security_mirror,
+bootstrap_debian_release. Last line: SYNCED <stamp> packages=N fetched=M bytes=B sets/<stamp>.
 Builds the bootstrap image from a HELD set of Debian 13 packages, with no network:
   --debs DIR       a directory of .deb files with a SHA256SUMS or a manifest.json (repeat for more than one;
                    default <resources>/bootstrap/debs). Every file is checked against its checksum first.
@@ -37,10 +49,50 @@ USAGE
     exit 2;
 }
 
+sub cluster_key ($key) {
+    my $v = eval {
+        require HPS::Registry;
+        my $r = HPS::Registry->new;
+        $r->cluster_get($r->active_cluster, $key);
+    };
+    return unless defined $v;
+    $v =~ s/\A\s*"|"\s*\z//g;
+    return length $v ? $v : undef;
+}
+
+sub sync_verb ($argv) {
+    my @argv = @$argv;
+    my (%o, @extra);
+    GetOptionsFromArray(\@argv, 'proxy=s' => \$o{proxy}, 'mirror=s' => \$o{mirror}, 'security-mirror=s' => \$o{security},
+        'release=s' => \$o{release}, 'extra=s@' => \@extra, 'keyring=s' => \$o{keyring}, 'out=s' => \$o{out},
+        'resources=s' => \$o{resources}, 'dry-run' => \$o{dry_run}) or usage();
+    usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
+    $o{proxy}    //= cluster_key('egress_proxy');
+    $o{mirror}   //= cluster_key('bootstrap_debian_mirror');
+    $o{security} //= cluster_key('bootstrap_debian_security_mirror');
+    $o{release}  //= cluster_key('bootstrap_debian_release');
+    my $extras = join(' ', @extra, grep { defined } cluster_key('bootstrap_extra_packages'));
+    my $s = eval {
+        HPS::Bootstrap::Sync->new(resources => $o{resources}, out => $o{out}, tree => "$RealBin/..", proxy => $o{proxy}, mirror => $o{mirror},
+            security => $o{security}, release => $o{release}, keyring => $o{keyring}, extras => $extras);
+    };
+    my $r = $s && eval { $s->run(dry_run => $o{dry_run}) };
+    if (!$r) {
+        my $e = $s ? $@ : $@;
+        if (ref $e eq 'HASH') { print STDERR "hps-bootstrap: $e->{msg}\n"; return $e->{code} }
+        print STDERR "hps-bootstrap: failed: $e";
+        return 1;
+    }
+    if ($r->{dry_run}) { printf "SYNC-PLAN packages=%d fetch=%d bytes=%d\n", @{$r}{qw(packages fetch bytes)}; return 0 }
+    printf "SYNCED %s packages=%d fetched=%d bytes=%d sets/%s kept=%d\n", @{$r}{qw(stamp packages fetched bytes stamp kept)};
+    return 0;
+}
+
 sub main (@argv) {
     my $verb = shift @argv // '';
     usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
-    usage("'$verb' is not a verb of this version (only build)") unless $verb eq 'build';
+    return sync_verb(@argv) if $verb eq 'sync';
+    usage("'$verb' is not a verb of this version (sync and build)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();
