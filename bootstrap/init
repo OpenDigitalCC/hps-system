@@ -119,6 +119,14 @@ layer_try() {
 }
 
 have_conf() { [[ -f "$HPS_PERSIST/bootstrap.conf" ]]; }
+# layer_host: this host runs the layer now: it holds a deployment (bootstrap.conf) AND it started from its own disks
+# (hps.bundle=kept, which bootstrap-slot-write puts on the disk's kernel line). A deployed host that is RAM-booted from the
+# boot server is there to be deployed again or looked at: its hps-persist is mounted by the image's fstab, and the layer's
+# own services stay down, so that its state volume is not opened and no boot server container is started from a RAM boot
+# (bsltest-1, 7 December 2026: such a RAM boot opened the state volume, and the redeployment was refused as in use).
+layer_host() { have_conf && [[ "$(cmdline_value hps.bundle || true)" == kept ]]; }
+# conf_has_image: bootstrap.conf names a boot server image (IPS_IMAGE, written by bootstrap-deploy --ips-image-archive)
+conf_has_image() { grep -q '^IPS_IMAGE="\{0,1\}[^"[:space:]]' "$HPS_PERSIST/bootstrap.conf" 2> /dev/null; }
 
 #-------------------------------------------------------------------------------
 # links: where the layer's scripts look for each other
@@ -203,7 +211,7 @@ step_network() {
   fi
   # layer-network writes the bridge and the address from bootstrap.conf, once per boot: hps-network.service is a oneshot that
   # stays active, so a refresh does not run it again and the bridge the host is reached through is not touched
-  if have_conf; then
+  if layer_host; then
     run systemctl start hps-network.service
   fi
   after="$(net_sum)"
@@ -290,9 +298,21 @@ step_layer_init() {
 step_services() {
   # one transaction: the units order themselves (the state volume before the boot server, the network before the bridges). A
   # unit that runs already is not touched by start.
-  if have_conf; then
+  local units=()
+  if layer_host; then
     step_layer_init
-    run systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service
+    units=(hps-state.target hps-bridges.service)
+    # the boot server's unit only where the layer was given a boot server image: without one its prepare step refuses and
+    # the unit failed and was started again every 15 seconds for ever (bsltest-1, 7 December 2026)
+    if conf_has_image; then
+      units+=(hps-ips.service)
+    else
+      log "bootstrap.conf names no boot server image (IPS_IMAGE): hps-ips.service is not started on this host"
+    fi
+    units+=(hps-reserve-refresh.timer libvirtd.service)
+    run systemctl start --no-block "${units[@]}"
+  elif have_conf; then
+    log "this host holds a deployment and is RAM-booted from the boot server: the layer's own services are not started, its state volume stays closed (they start on a boot from its disks)"
   else
     log "no bootstrap.conf on $HPS_PERSIST: this host is RAM-booted for its deployment; the layer's own services are not started"
   fi
