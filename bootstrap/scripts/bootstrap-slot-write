@@ -100,6 +100,9 @@ if [[ -f $CONF_FILE ]]; then
   conf_load "$CONF_FILE" || refuse "$CONF_ERR"
 fi
 [[ -n $CONSOLE ]] || CONSOLE=$(conf_get BOOT_CONSOLE)
+# none asked for: ttyS0, as the RAM boot of the same image has it (ipxe_boot_debian). A kernel line with no console= word shows
+# nothing on a serial port, and a deployed host then looked dead on the serial console (lab job 41).
+[[ -n $CONSOLE ]] || CONSOLE=ttyS0
 [[ -n $IPS ]] || IPS=$(conf_get IPS_ADDRESS)
 [[ -n $MAC ]] || MAC=$(conf_get BOOT_NIC_MAC)
 [[ -n $BRIDGE ]] || BRIDGE=$(conf_get BOOT_BRIDGE br-prov)
@@ -170,10 +173,8 @@ write_grub_cfg() { # mnt part
   local mnt=$1 part=$2 s ver unit cmd extra
   {
     printf '# written by bootstrap-slot-write; changes are replaced at the next write\n'
-    if [[ -n $CONSOLE ]]; then
-      unit=${CONSOLE#ttyS}
-      printf 'serial --unit=%s --speed=115200\nterminal_input serial console\nterminal_output serial console\n' "$unit"
-    fi
+    unit=${CONSOLE#ttyS}
+    printf 'serial --unit=%s --speed=115200\nterminal_input serial console\nterminal_output serial console\n' "$unit"
     printf 'set timeout=5\n'
     printf '# --- selection\n'
     printf 'load_env\n'
@@ -187,7 +188,7 @@ write_grub_cfg() { # mnt part
       [[ -z $IPS ]] || extra="hps.ips=$IPS $extra"
       [[ -z $MAC ]] || extra="hps.mac=$MAC $extra"
       cmd="boot=live live-media=/dev/disk/by-label/${LABEL[$part]} live-media-path=/slots/$s live-media-timeout=30 $extra"
-      if [[ -n $CONSOLE ]]; then cmd="$cmd console=tty0 console=$CONSOLE,115200n8"; fi
+      cmd="$cmd console=tty0 console=$CONSOLE,115200n8"
       printf 'menuentry "HPS bootstrap %s (slot %s)" --id slot%s {\n' "$ver" "$s" "$s"
       printf '  search --no-floppy --fs-uuid --set=root %s\n' "${UUID[$part]}"
       printf '  linux /slots/%s/vmlinuz %s\n  initrd /slots/%s/initrd\n}\n' "$s" "$cmd" "$s"

@@ -84,3 +84,19 @@ teardown() { rm -rf "$TEST_DIR"; }
   grep -q 'url.access-deny' "$ROOT/lib/functions.d/create-config-lighttpd.sh"
   grep -q '"mod_access"' "$ROOT/lib/functions.d/create-config-lighttpd.sh"
 }
+
+@test "the RAM boot's kernel line has the screen and one serial console: ttyS0 unless the host key boot_console says another" {
+  run ipxe_boot_debian "$MAC"
+  [[ "$output" == *" ip=dhcp console=tty0 console=ttyS0,115200n8 hps.ips=10.0.0.1"* ]]
+  p1_50_host "$MAC" boot_console ttyS2
+  run ipxe_boot_debian "$MAC"
+  [[ "$output" == *" console=tty0 console=ttyS2,115200n8 "* ]]
+  p1_50_host "$MAC" boot_console 'ttyS9;x'
+  run ipxe_boot_debian "$MAC"
+  [[ "$output" == *" console=tty0 console=ttyS0,115200n8 "* ]]
+}
+
+@test "the disk boot's kernel line carries the same console words as the RAM boot (bootstrap-slot-write, lab job 41)" {
+  grep -q 'console=tty0 console=\$CONSOLE,115200n8' "$ROOT/bootstrap/scripts/bootstrap-slot-write"
+  grep -q 'CONSOLE=ttyS0' "$ROOT/bootstrap/scripts/bootstrap-slot-write"
+}

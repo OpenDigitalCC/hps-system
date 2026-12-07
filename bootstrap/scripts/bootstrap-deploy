@@ -240,6 +240,9 @@ wrc=0
     for f in agent.crt agent.key ca.crt; do
       [[ -s ${HPS_AGENT_ETC:-/etc/ctrl-exec-agent}/$f ]] && install -m 0640 "${HPS_AGENT_ETC:-/etc/ctrl-exec-agent}/$f" "$MNT/ctrl-exec-agent/$f"
     done
+    # and the trusted-dispatcher map the pairing wrote (serials, no secret): without it the agent trusts no dispatcher and answers every
+    # call "serial mismatch" (bootstrap-agent keeps and restores it with the certificate)
+    [[ -s ${HPS_AGENT_DISPATCHERS:-/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers} ]] && install -m 0644 "${HPS_AGENT_DISPATCHERS:-/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers}" "$MNT/ctrl-exec-agent/ctrl-exec-dispatchers"
   fi
   # the kept copy of the layer bundle: the one writer is bootstrap.sh keep (atomic, the id written last). The directory
   # is what tells a refresh that this host keeps a copy.

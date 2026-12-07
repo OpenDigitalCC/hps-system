@@ -72,7 +72,12 @@ ipxe_boot_debian() {
     return 1
   }
   base="http://${ips}/bootstrap/${ver}"
-  cmdline="boot=live fetch=${base}/rootfs.squashfs ip=dhcp console=ttyS0,115200n8 hps.ips=${ips} hps.mac=${mac}"
+  # the console of the host (host key boot_console, ttyS0 to ttyS3; ttyS0 when unset): the screen and one serial port, the same words
+  # the disk boot gets from bootstrap-slot-write, so a RAM boot and a deployed host show their boot on the same consoles
+  local console_port
+  console_port="$(nixos_boot_console "$mac")"
+  console_port="${console_port:-ttyS0}"
+  cmdline="boot=live fetch=${base}/rootfs.squashfs ip=dhcp console=tty0 console=${console_port},115200n8 hps.ips=${ips} hps.mac=${mac}"
   # the cluster DNS domain, so that the image can make the host's FQDN from the name the boot server registered (bootstrap-agent;
   # not a secret)
   local domain

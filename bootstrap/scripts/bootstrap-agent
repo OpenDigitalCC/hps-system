@@ -34,6 +34,12 @@ AGENT_SETUP=${HPS_AGENT_SETUP:-/usr/local/sbin/agent-setup}
 UNIT=ctrl-exec-agent.service
 CERT_FILES=(agent.crt agent.key ca.crt)
 AGENT_GROUP=${HPS_AGENT_GROUP:-ctrl-exec-agent}
+# The agent trusts a dispatcher only by the serial of the dispatcher's certificate, which pairing writes to this map (the agent's
+# default trusted_dispatchers_path). It is NOT under /etc/ctrl-exec-agent, so a certificate put back without it leaves an agent that
+# trusts no dispatcher and answers every call "forbidden: serial mismatch" (ctrl-exec Pairing.pm says so in its warning). It holds
+# serials, no secret. It is kept and put back with the certificate.
+DISP_MAP=${HPS_AGENT_DISPATCHERS:-/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers}
+DISP_KEPT=ctrl-exec-dispatchers
 
 log() { printf '[bootstrap-agent] %s\n' "$*"; }
 
@@ -61,6 +67,13 @@ restore_cert() {
     # one the agent cannot read, and it does not start)
     if getent group "$AGENT_GROUP" > /dev/null 2>&1; then chgrp "$AGENT_GROUP" -- "$AGENT_ETC/$f"; fi
   done
+  if [[ -s $PERSIST_CERTS/$DISP_KEPT ]]; then
+    install -d -m 0755 -- "$(dirname -- "$DISP_MAP")"
+    install -m 0644 -- "$PERSIST_CERTS/$DISP_KEPT" "$DISP_MAP"
+    log "the trusted-dispatcher map is put back from $PERSIST_CERTS"
+  else
+    log "warning: no trusted-dispatcher map is kept with the certificate (a copy made before it was kept): the agent will answer every call 'serial mismatch'; re-pair this host: hps-onboard deploy-boot, pair-open, restart (docs/BOOTSTRAP.md)"
+  fi
   log "the certificate of this host is put back from $PERSIST_CERTS"
 }
 
@@ -72,6 +85,9 @@ save_cert() {
     [[ -s $AGENT_ETC/$f ]] || continue
     install -m 0640 -- "$AGENT_ETC/$f" "$PERSIST_CERTS/$f"
   done
+  if [[ -s $DISP_MAP ]]; then
+    install -m 0644 -- "$DISP_MAP" "$PERSIST_CERTS/$DISP_KEPT"
+  fi
   log "a copy of the certificate is kept on $PERSIST_MNT"
 }
 

@@ -95,7 +95,10 @@ sub run ($self, %o) {
     push @args, '--host-name', $name if defined $name && length $name;
     push @args, '--host-gateway', $o{gateway} if $o{gateway};
     push @args, '--bridge', $o{bridge} if $o{bridge};
-    push @args, '--console', $o{console} if $o{console};
+    # the console: the one asked for, else the host's registered boot_console (the key the RAM boot's kernel line uses), else the
+    # script's default (ttyS0)
+    my $console = $o{console} || $reg->host_get($mac, 'boot_console');
+    push @args, '--console', $console if defined $console && $console =~ /\AttyS[0-3]\z/;
     push @args, '--no-nested' if $o{no_nested};
     push @args, '--first-deployment' if $o{first_deployment};
     if ($o{ips_image_archive}) {

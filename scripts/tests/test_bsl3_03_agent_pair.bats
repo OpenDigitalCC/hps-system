@@ -18,6 +18,7 @@ setup() {
   export HPS_CMDLINE="$TEST_DIR/cmdline"
   export HPS_PERSIST_MNT="$TEST_DIR/persist"
   export HPS_AGENT_SETUP="$TEST_DIR/fakebin/agent-setup"
+  export HPS_AGENT_DISPATCHERS="$TEST_DIR/var/ctrl-exec-dispatchers"
   export HPS_CURL_ATTEMPTS=2 HPS_CURL_WAIT=0
   cat > "$TEST_DIR/fakebin/systemctl" <<'F'
 #!/usr/bin/env bash
@@ -40,6 +41,7 @@ echo "agent-setup $*" >> "$CALLS"
 [[ "${FAKE_SETUP_RC:-0}" == 0 ]] || exit "$FAKE_SETUP_RC"
 mkdir -p "$HPS_AGENT_ETC"
 echo CERT > "$HPS_AGENT_ETC/agent.crt"; echo KEY > "$HPS_AGENT_ETC/agent.key"; echo CA > "$HPS_AGENT_ETC/ca.crt"
+mkdir -p "$(dirname "$HPS_AGENT_DISPATCHERS")"; echo SERIALS > "$HPS_AGENT_DISPATCHERS"
 F
   chmod +x "$TEST_DIR"/fakebin/*
   export PATH="$TEST_DIR/fakebin:$PATH"
@@ -194,4 +196,31 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"disk boot: no certificate"* && "$output" == *"hps-onboard deploy-boot"* ]]
   ! grep -q 'systemctl\|agent-setup' "$CALLS"
+}
+
+@test "the trusted-dispatcher map is kept with the certificate and put back with it: without it the agent answers every call 'serial mismatch'" {
+  FAKE_PERSIST_MOUNTED=1 FAKE_NAME=bsl-001 run bash "$S"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/persist/ctrl-exec-agent/ctrl-exec-dispatchers")" = SERIALS ]
+  # a disk boot: the root is fresh, the map is gone; certificate and map come back from hps-persist
+  rm -f "$HPS_AGENT_ETC"/agent.* "$HPS_AGENT_ETC"/ca.crt "$HPS_AGENT_DISPATCHERS"
+  printf '#!/usr/bin/env bash\nexit 2\n' > "$TEST_DIR/fakebin/getent"
+  chmod +x "$TEST_DIR/fakebin/getent"
+  printf 'BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:91\n' > "$HPS_CMDLINE"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HPS_AGENT_DISPATCHERS")" = SERIALS ]
+  [[ "$output" == *"trusted-dispatcher map is put back"* ]]
+}
+
+@test "a kept certificate with no kept map says so and names the way to re-pair" {
+  mkdir -p "$TEST_DIR/persist/ctrl-exec-agent"
+  echo CERT > "$TEST_DIR/persist/ctrl-exec-agent/agent.crt"; echo KEY > "$TEST_DIR/persist/ctrl-exec-agent/agent.key"; echo CA > "$TEST_DIR/persist/ctrl-exec-agent/ca.crt"
+  printf '#!/usr/bin/env bash\nexit 2\n' > "$TEST_DIR/fakebin/getent"
+  chmod +x "$TEST_DIR/fakebin/getent"
+  printf 'BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept\n' > "$HPS_CMDLINE"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no trusted-dispatcher map is kept"* && "$output" == *"hps-onboard deploy-boot"* ]]
+  [ ! -e "$HPS_AGENT_DISPATCHERS" ]
 }

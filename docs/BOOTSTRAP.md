@@ -329,7 +329,11 @@ every partition:
   the next power cycle starts the previous slot.
 - The kernel line is `boot=live live-media=/dev/disk/by-label/<label> live-media-path=/slots/<N> hps.mac= hps.ips=
   hps.bridge= hps.bundle=kept systemd.run=/hps-persist/hps/bootstrap.sh systemd.run_success_action=none
-  systemd.run_failure_action=none systemd.wants=kernel-command-line.service console=`. The `hps.` parameters are where every
+  systemd.run_failure_action=none systemd.wants=kernel-command-line.service console=tty0 console=<port>,115200n8`. The console
+  words are the RAM boot's: the screen and one serial port, `ttyS0` unless the deployment names another (`--console`, else the host key
+  `boot_console`, written as `BOOT_CONSOLE` of `bootstrap.conf`), and GRUB's own menu is on the same serial port. Until 7 December 2026 the
+  line had no `console=` word when none was asked for, and a deployed host showed nothing on the serial console after `EFI stub: Loaded
+  initrd` (lab job 41). The `hps.` parameters are where every
   node script looks for them (they are read from `/proc/cmdline`). The last four words before `console=` are the disk
   boot's hook ("The disk boot"): they hold no space and no quote, so GRUB needs no quoting for them.
 
@@ -433,20 +437,35 @@ A RAM boot from the boot server (`hps.ips=` and `hps.mac=` on the kernel line, n
 
 A boot from the host's own disk (`hps.bundle=kept`)
 :   The certificate the host was paired with is put back from `hps-persist` (`/hps-persist/ctrl-exec-agent`: `agent.crt`, `agent.key`,
-    `ca.crt`, written by `bootstrap-deploy` and by every RAM-boot pairing), the agent is enabled and started, and nobody is asked:
+    `ca.crt`, and `ctrl-exec-dispatchers`, the map of trusted dispatchers; written by `bootstrap-deploy` and by every RAM-boot pairing), the agent is enabled and started, and nobody is asked:
     `disk boot: certificate put back from /hps-persist`. With none anywhere, the console says
     `disk boot: no certificate ...` and names the way out, and the agent is not started.
 
-Why a RAM boot never uses the kept certificate. `ipxe_boot_debian` ends in `nixos_open_pairing_window`
+Why a RAM boot never uses the kept certificate, and what `serial mismatch` is. `ipxe_boot_debian` ends in `nixos_open_pairing_window`
 (`lib/functions.d/nixos-boot-functions.sh`, called at `lib/functions.d/debian-boot-functions.sh:91`): every network boot of a Debian
-host deletes `ctrl_exec_paired` and `ctrl_exec_paired_at` of the host's record and opens the dispatcher's pairing window, as
-`docs/BUNDLE.md` "On the IPS: what makes a starter host pair" describes. So a certificate from an earlier pairing is stale by design for a host that is
-booted from the network again, and the old unit, which put the kept certificate back whenever one was there, requested no pairing:
-the agent listened, a window stood open, and every call answered `forbidden: serial mismatch` (lab job 41, 7 December 2026; the
-cause is read from the code, the dispatcher's own record of the serial was not read). `ipxe_boot_from_disk` (`lib/functions.d/ipxe-menu-functions.sh:42`) only
-emits `exit`: it touches no record, so a deployed host that passes through PXE on its way to its disk keeps its pairing and its kept
-certificate (a host in state `INSTALLED`, `DISK_BOOT` or `UNMANAGED` is sent there; a host with `RESCUE=true` is not, it is
-network booted and re-paired).
+host deletes `ctrl_exec_paired` and `ctrl_exec_paired_at` of the host's record in the boot server's registry and opens the dispatcher's
+pairing window (`docs/BUNDLE.md` "On the IPS: what makes a starter host pair"). That clears HPS's own marker, not what the agent and the
+dispatcher hold, so by itself it does not make a kept certificate stale; but the boot server then expects a pairing from the host, so a RAM
+boot always requests one (the rule above), whatever is kept.
+
+What changes the pairing, from the code. Only an approved pairing (`Exec::Pairing`, ctrl-exec) writes a new certificate for the agent and the
+dispatcher's certificate serial to the agent's map of trusted dispatchers, and a rotation of the dispatcher's certificate adds a serial
+there. `hps-onboard pair-open` opens a window and changes nothing; `hps-onboard deploy-boot` sets `RESCUE` and `os_id` and changes nothing
+of the pairing; a network boot through `ipxe_boot_debian` clears the registry marker and opens a window; the pass through
+`ipxe_boot_from_disk` (`lib/functions.d/ipxe-menu-functions.sh:42`) only emits `exit` and touches no record, so a deployed host that goes
+through PXE on its way to its disk changes nothing about its pairing.
+
+The cause of `forbidden: serial mismatch` (lab jobs 40 and 41, read from the code; not reproduced on a host). `serial mismatch` is the
+AGENT refusing the dispatcher: the agent accepts a request only from a dispatcher whose certificate serial is in its map of trusted
+dispatchers, `/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers` (the agent's default `trusted_dispatchers_path`; ctrl-exec `Pairing.pm`
+names exactly this: an agent that trusts no serial "rejects every request as a serial mismatch"). Pairing writes that map. The kept copy
+held only `agent.crt`, `agent.key` and `ca.crt`, so a certificate put back on a fresh root (a RAM boot or a disk boot: the image's root is
+new every boot) came with an agent that trusted no dispatcher: it listened, a window stood open, and every call was refused. The map is
+now kept and put back with the certificate (`bootstrap-agent` `save_cert` and `restore_cert`, and `bootstrap-deploy` copies it to
+`hps-persist` with the certificate); it holds serials, no secret. A host deployed before this change has a kept certificate and no map:
+the console says so and names the way out below. That the missing map is the whole cause is not verified on the lab host (its map was
+not read); a rotation of the lab dispatcher's certificate between the pairing and the boot would give the same refusal, and only a new
+pairing cures that.
 
 How an operator re-pairs a deployed host
 :   If on a disk boot the dispatcher refuses the kept certificate, the host cannot know it, and nothing probes for it. The operator

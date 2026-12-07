@@ -55,6 +55,17 @@ $r = $d->run(%base, key_servers => [ 'http://tang-a.local', 'http://192.0.2.7:75
 like("@{ $calls[-1]{args} }", qr/--key-server http:\/\/tang-a\.local --key-server http:\/\/192\.0\.2\.7:7500/, 'each --key-server is passed on, in order');
 unlike("@{ $calls[0]{args} }", qr/--key-server/, 'none given: none passed');
 
+# the console: none given, the host's registered boot_console; one that is not ttyS0 to ttyS3 is not passed
+$reg->host_set('525400aabb01', boot_console => 'ttyS2');
+$r = $d->run(%base);
+like("@{ $calls[-1]{args} }", qr/--console ttyS2/, 'no --console: the host\x27s boot_console key is passed');
+$r = $d->run(%base, console => 'ttyS1');
+like("@{ $calls[-1]{args} }", qr/--console ttyS1/, 'and --console wins');
+$reg->host_set('525400aabb01', boot_console => 'tty9;x');
+$r = $d->run(%base);
+unlike("@{ $calls[-1]{args} }", qr/--console/, 'a boot_console that is not ttyS0 to ttyS3 is not passed');
+$reg->host_set('525400aabb01', boot_console => '');
+
 my $n = @calls;
 for my $case (
     [ { host => 'tch1' }, 3, qr/not a bootstrap layer host/ ],

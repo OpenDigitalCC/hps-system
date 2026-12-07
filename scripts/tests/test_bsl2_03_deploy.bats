@@ -39,6 +39,10 @@ EOF
   mkdir -p "$TEST_DIR/brun/b/$BID"
   cp "$ROOT/node-manager/bundle/bootstrap.sh" "$TEST_DIR/brun/b/$BID/bootstrap.sh"
   ln -s "b/$BID" "$TEST_DIR/brun/bundle"
+  # the certificate this host was paired with, and the map of trusted dispatchers
+  export HPS_AGENT_ETC="$TEST_DIR/agent" HPS_AGENT_DISPATCHERS="$TEST_DIR/agentvar/ctrl-exec-dispatchers"
+  mkdir -p "$HPS_AGENT_ETC" "$TEST_DIR/agentvar"
+  echo CERT > "$HPS_AGENT_ETC/agent.crt"; echo KEY > "$HPS_AGENT_ETC/agent.key"; echo CA > "$HPS_AGENT_ETC/ca.crt"; echo SERIALS > "$HPS_AGENT_DISPATCHERS"
   ARGS=(--image-url "file://$TEST_DIR/pub/0123456789ab" --boot-disk disk-a --boot-disk disk-b --data-disk disk-c
     --ips 192.0.2.5 --host-address 192.0.2.10/24 --host-gateway 192.0.2.1 --boot-nic-mac aa:bb:cc:dd:ee:01 --host-name bsl1)
 }
@@ -73,6 +77,8 @@ teardown() { bsl2_teardown; }
   cmp "$TEST_DIR/nl.json" "$TEST_DIR/fs/persist/network_layout"
   # the kept copy of the layer bundle: the archive, its bootstrap.sh and its id, written by bootstrap.sh keep
   k="$TEST_DIR/fs/persist/hps"
+  # the certificate's trusted-dispatcher map goes with it
+  [ "$(cat "$TEST_DIR/fs/persist/ctrl-exec-agent/ctrl-exec-dispatchers")" == SERIALS ]
   [ "$(cat "$k/current")" == "$BID" ]
   cmp "$TEST_DIR/brun/bundle.tar.gz" "$k/bundle-$BID.tar.gz"
   cmp "$ROOT/node-manager/bundle/bootstrap.sh" "$k/bootstrap.sh"

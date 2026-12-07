@@ -43,7 +43,7 @@ teardown() { bsl2_teardown; }
   grep -q 'hps.mac=aa:bb:cc:dd:ee:01' "$TEST_DIR/fs/p1/grub/grub.cfg"
 }
 
-@test "the console is the one asked for, not a fixed one; none given, none set" {
+@test "the console is the one asked for; none given, ttyS0 and the screen as the RAM boot has them" {
   run bash "$S" --image-dir "$TEST_DIR/img" --slot 1 --default --boot-partition "$P1" --console ttyS1
   [ "$status" -eq 0 ]
   grep -q 'console=tty0 console=ttyS1,115200n8' "$TEST_DIR/fs/p1/grub/grub.cfg"
@@ -52,8 +52,9 @@ teardown() { bsl2_teardown; }
   grep -q 'console=ttyS3,115200n8' "$TEST_DIR/fs/p1/grub/grub.cfg"
   grep -q '^serial --unit=3' "$TEST_DIR/fs/p1/grub/grub.cfg"
   run bash "$S" --image-dir "$TEST_DIR/img" --slot 1 --default --boot-partition "$P1"
-  ! grep -q 'console=' "$TEST_DIR/fs/p1/grub/grub.cfg"
-  ! grep -q '^serial' "$TEST_DIR/fs/p1/grub/grub.cfg"
+  # none given: ttyS0 and the screen, the words the RAM boot of the same image has (a line with no console= is silent on serial)
+  grep -q 'console=tty0 console=ttyS0,115200n8' "$TEST_DIR/fs/p1/grub/grub.cfg"
+  grep -q '^serial --unit=0' "$TEST_DIR/fs/p1/grub/grub.cfg"
   run bash "$S" --image-dir "$TEST_DIR/img" --slot 1 --default --boot-partition "$P1" --console ttyS4
   [ "$status" -eq 3 ]
   [[ "$output" == *"ttyS0 to ttyS3"* ]]
