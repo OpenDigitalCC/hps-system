@@ -24,7 +24,7 @@ Usage:
 Runs the ips-admin script <tool> (hps-onboard, hps-cluster-config,
 hps-cluster-config-apply, hps-bmc, hps-bmc-credential, hps-node, hps-storage,
 hps-workload, hps-workload-define, hps-pins, hps-ips-check, hps-segment, hps-dns-upstream, hps-monitor, ips-syslog-forward,
-hps-repo, hps-log, hps-metrics, hps-issues, hps-issues-input, hps-starter, hps-tenant, hps-tenant-define,
+hps-repo, hps-log, hps-metrics, hps-key-servers, hps-issues, hps-issues-input, hps-starter, hps-tenant, hps-tenant-define,
 hps-tenant-admin, hps-tenant-login-issue)
 on the IPS's own agent, with <args> passed through, and prints its stdout and
 stderr; the exit status is the tool's.
