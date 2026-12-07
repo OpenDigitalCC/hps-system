@@ -1,0 +1,12 @@
+# The Perl modules the layer bundle carries in lib/perl (the layer's scripts find them at /usr/local/lib/perl, which init links to
+# the bundle): the receiver of hps-state, and the modules hps-dhcp-guard loads (hps-ips.service probes for another boot server
+# before it starts the container). A test holds this list to what the guard loads.
+HPS::State::Receive
+HPS::DhcpGuard
+HPS::Event
+HPS::Issues
+HPS::Registry
+HPS::Registry::Keys
+HPS::Generation
+HPS::ClusterConfig
+HPS::Log

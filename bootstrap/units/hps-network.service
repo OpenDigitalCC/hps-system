@@ -3,15 +3,13 @@ Description=Network of the bootstrap layer from bootstrap.conf (the boot bridge 
 Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
 DefaultDependencies=no
 After=local-fs.target
-Before=network-pre.target systemd-networkd.service
-Wants=network-pre.target
 Conflicts=shutdown.target
 Before=shutdown.target
 
+# The layer's init starts this unit (the unit is written at run time, after systemd-networkd is running) and then tells
+# networkd to read the files it wrote (networkctl reload). It is a oneshot that stays active: a refresh does not run it again,
+# so the bridge the host is reached through is not touched.
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/layer-network
-
-[Install]
-WantedBy=multi-user.target

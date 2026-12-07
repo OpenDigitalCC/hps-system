@@ -7,7 +7,7 @@
 # with its prefix) and, when HOST_GATEWAY is set, the default route. This is what hps-net does on a thin host with
 # the host key boot_bridge. The boot server's own address (IPS_ADDRESS) is put on the same bridge by
 # hps-ips.service when this host holds the boot server, and the tap of each guest that uses br-prov joins it.
-# The files go to /run/systemd/network (sorted before the image's 20-hps-boot.network, which asks DHCP of any
+# The files go to /run/systemd/network (sorted before the bundle's 20-hps-boot.network, which asks DHCP of any
 # ethernet NIC and stays in force on a RAM boot for a deployment, when there is no bootstrap.conf). The name of the
 # host (HOST_NAME) is set too.
 # With no bootstrap.conf, or with no HOST_ADDRESS and BOOT_NIC_MAC: nothing is written, exit 0 (DHCP).

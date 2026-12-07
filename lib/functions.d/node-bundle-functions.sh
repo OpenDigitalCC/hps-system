@@ -26,8 +26,10 @@ _node_tree_base() {
   printf '%s\n' "$base"
 }
 
-# node_bundle_tar [base]
-# The node bundle, a gzip-compressed tar, on stdout.
+# node_bundle_tar [base] [variant]
+# The node bundle, a gzip-compressed tar, on stdout. The variant is node (the default) or layer, the bundle of the
+# bootstrap layer (node_bundle_variant says which a host gets; _layer_bundle_tar builds it, docs/BOOTSTRAP.md "The
+# layer's bundle"). What follows is the node variant.
 #   bundle/*                       as they are (init, role, adapter/, allowlist, bootstrap.sh, actions/)
 #   nixos-26/scripts/*             as actions/*       (the node actions, not forked)
 #   nixos-26/plugins/*             as plugins/*       (the monitoring checks, as they are)
@@ -42,8 +44,19 @@ _node_tree_base() {
 node_bundle_tar() {
   local base nm
   base="$(_node_tree_base "${1:-}")" || return 1
+  case "${2:-node}" in
+    node) ;;
+    layer)
+      _layer_bundle_tar "$base"
+      return
+      ;;
+    *)
+      hps_log error "node_bundle_tar: no bundle variant '${2}'"
+      return 1
+      ;;
+  esac
   nm="${base}/node-manager"
-  if [[ ! -x "${nm}/bundle/init" || ! -f "${nm}/bundle/allowlist" ]]; then
+  if [[ ! -x "${nm}/bundle/init"|| ! -f "${nm}/bundle/allowlist" ]]; then
     hps_log error "node_bundle_tar: ${nm}/bundle has no init or allowlist"
     return 1
   fi
@@ -57,6 +70,85 @@ node_bundle_tar() {
     -C "${nm}/nixos-26/boot" hps-pair.sh hps-time.sh hps-iscsi-name.sh hps-md-event.sh hps-shutdown-storage.sh \
     -C "${nm}/plugins/hps-node" hps-node.sh \
     | gzip -n
+}
+
+# node_bundle_variant <type> <os_id>: the variant of the bundle a host gets, node or layer. A host whose registered TYPE has
+# the word BSL (the bootstrap layer of a disk host) gets the layer's bundle, and so does one registered with the Debian OS
+# (the deployment boot, os_id x86_64:debian:13): both run the layer.
+node_bundle_variant() {
+  local type="${1:-}" os_id="${2:-}"
+  if [[ ",${type}," == *,BSL,* || "$os_id" == *:debian:* ]]; then
+    printf 'layer\n'
+  else
+    printf 'node\n'
+  fi
+}
+
+# _bundle_list <file>: the names in a list file, one a line (blank lines and # comments skipped)
+_bundle_list() {
+  sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$1"
+}
+
+# _layer_bundle_tar <base>
+# The bundle of the bootstrap layer, a gzip-compressed tar, on stdout. The same machinery as the node bundle (one tar built
+# from the tree on each request, sorted, fixed time and owner), with the content a Debian layer host needs:
+#   init, allowlist, defaults, rollback-on-failure, units/*, network/*, lib/hps-conf.sh   from bootstrap/
+#   actions/<name>              bootstrap/scripts/*, the node scripts named in bootstrap/node-scripts (from
+#                               node-manager/nixos-26/scripts), hps-state, hps-dhcp-guard, hps-ips-launch and bundle-refresh
+#   lib/perl/HPS/...            the modules named in bootstrap/perl-modules
+#   bootstrap.sh, adapter/debian.sh, lib/init-common   from node-manager/bundle/ (the node bundle's own)
+# Returns 1 with a log line when the tree lacks any of it.
+_layer_bundle_tar() {
+  local base="$1" nm="$1/node-manager" b="$1/bootstrap" st rc=0 f
+  for f in "$b/init" "$b/allowlist" "$b/defaults" "$b/rollback-on-failure" "$b/lib/hps-conf.sh" "$b/node-scripts" "$b/perl-modules" \
+    "$nm/bundle/bootstrap.sh" "$nm/bundle/adapter/debian.sh" "$nm/bundle/lib/init-common" "$nm/bundle/actions/bundle-refresh"; do
+    if [[ ! -f "$f" ]]; then
+      hps_log error "layer bundle: ${f} is missing"
+      return 1
+    fi
+  done
+  st="$(mktemp -d /tmp/layer-bundle.XXXXXX)" || return 1
+  (
+    umask 022
+    set -e
+    local n m
+    chmod 0755 "$st"
+    mkdir -p "$st/actions" "$st/adapter" "$st/lib/perl/HPS" "$st/units" "$st/network"
+    cp -p "$b/init" "$b/allowlist" "$b/defaults" "$b/rollback-on-failure" "$st/"
+    cp -p "$nm/bundle/bootstrap.sh" "$st/bootstrap.sh"
+    cp -p "$nm/bundle/adapter/debian.sh" "$st/adapter/debian.sh"
+    cp -p "$nm/bundle/lib/init-common" "$b/lib/hps-conf.sh" "$st/lib/"
+    cp -p "$nm/bundle/actions/bundle-refresh" "$st/actions/bundle-refresh"
+    for f in "$b"/scripts/*; do
+      if [[ -f "$f" ]]; then cp -p "$f" "$st/actions/${f##*/}"; fi
+    done
+    while IFS= read -r n; do
+      [[ -f "$nm/nixos-26/scripts/$n" ]] || { echo "layer bundle: node script $n is not in nixos-26/scripts" >&2; exit 1; }
+      cp -p "$nm/nixos-26/scripts/$n" "$st/actions/$n"
+    done < <(_bundle_list "$b/node-scripts")
+    cp -p "$base/bin/hps-state" "$st/actions/hps-state"
+    cp -p "$base/bin/hps-dhcp-guard" "$st/actions/hps-dhcp-guard"
+    cp -p "$nm/nixos-26/boot/hps-ips-launch.sh" "$st/actions/hps-ips-launch"
+    while IFS= read -r m; do
+      f="$base/lib/perl/${m//::/\/}.pm"
+      [[ -f "$f" ]] || { echo "layer bundle: module $m is not in lib/perl" >&2; exit 1; }
+      mkdir -p "$st/lib/perl/$(dirname "${m//::/\/}")"
+      cp -p "$f" "$st/lib/perl/${m//::/\/}.pm"
+    done < <(_bundle_list "$b/perl-modules")
+    for f in "$b"/units/*; do
+      if [[ -f "$f" ]]; then cp -p "$f" "$st/units/${f##*/}"; fi
+    done
+    for f in "$b"/network/*; do
+      if [[ -f "$f" ]]; then cp -p "$f" "$st/network/${f##*/}"; fi
+    done
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='go-w,a-s' -cf - -C "$st" . | gzip -n
+  ) || rc=$?
+  rm -rf "$st"
+  if ((rc != 0)); then
+    hps_log error "layer bundle: the build failed (exit $rc)"
+    return 1
+  fi
+  return 0
 }
 
 # node_apkovl_tar [base]

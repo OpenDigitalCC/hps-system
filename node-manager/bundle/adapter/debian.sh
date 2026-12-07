@@ -1,0 +1,92 @@
+# shellcheck shell=bash
+# adapter/debian.sh - the Debian part of the bundle: the bootstrap layer's (docs/BOOTSTRAP.md "The layer's bundle"). Sourced
+# by the layer's init; nothing runs when it is sourced.
+#
+# The per-OS part of HPS is three things (STRATEGY.md): how to boot the OS, how to add a package, how to start a service.
+# For the layer on Debian 13:
+#
+#   boot arguments  not here: the IPS issues the kernel line for a RAM boot (lib/functions.d/debian-boot-functions.sh,
+#                   debian_boot_hook) and bootstrap-slot-write writes the one for a disk boot
+#   pkg_add         there is none: the packages of the layer are the packages of its image (hps-bootstrap build); a
+#                   package never arrives over the wire, so the adapter has no pkg_add and a bundle that asks for one fails
+#   svc_start       a unit of the bundle, written to /run/systemd/system by unit_install, started by systemctl
+#   svc_reload      re-read the configuration of a service the image already runs (the agent's scripts.conf)
+#   svc_restart_later  restart services from a timer, after the caller has answered
+#   svc_mask        keep a unit the OS ships from starting
+#
+# and the few things the layer's init asks, with the names the other adapters use: os_compat, hostname_apply. Besides
+# those, the Debian adapter has what the layer needs: unit_install, units_reload and net_reload.
+#
+# Variables set by adapter_init: SYSTEMD_RUN_DIR (where run-time units go), NETWORK_RUN_DIR, SYS_BIN, SUDO_GROUP,
+# UNITS_CHANGED (the units unit_install replaced since the last units_reload).
+
+# adapter_init <ips> <os version>
+adapter_init() {
+  SYSTEMD_RUN_DIR="${HPS_SYSTEMD_DIR:-${HPS_ROOT:-}/run/systemd/system}"
+  NETWORK_RUN_DIR="${HPS_NETWORK_DIR:-${HPS_ROOT:-}/run/systemd/network}"
+  SYS_BIN="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  SUDO_GROUP=sudo
+  UNITS_CHANGED=""
+  : "${1:-}" "${2:-}"
+}
+
+# unit_install <file>: a unit of the bundle, into /run/systemd/system, replaced only when it differs. The name is
+# remembered in UNITS_CHANGED, which units_reload reads.
+unit_install() {
+  local src="$1" name dest
+  name="$(basename "$src")"
+  dest="$SYSTEMD_RUN_DIR/$name"
+  mkdir -p "$SYSTEMD_RUN_DIR"
+  if cmp -s "$src" "$dest" 2> /dev/null; then
+    return 0
+  fi
+  cp "$src" "$dest.new"
+  chmod 0644 "$dest.new"
+  mv -f "$dest.new" "$dest"
+  UNITS_CHANGED="${UNITS_CHANGED:+$UNITS_CHANGED }$name"
+  log "unit $name written to $SYSTEMD_RUN_DIR"
+}
+
+# units_reload: systemd reads the units again, when unit_install changed any
+units_reload() {
+  [[ -n "$UNITS_CHANGED" ]] || return 0
+  run systemctl daemon-reload
+}
+
+# svc_reload <name>: re-read the configuration of a service the image already runs (a no-op when it is not running)
+svc_reload() {
+  if systemctl is-active --quiet "${1}.service" 2> /dev/null; then
+    run systemctl reload "${1}.service"
+  else
+    log "${1} is not running: it reads its configuration when it starts"
+  fi
+}
+
+# svc_restart_later <name>...: restart services from a timer a few seconds from now
+svc_restart_later() {
+  run systemd-run --quiet --no-block --collect --on-active=5 --unit "hps-restart-$$" \
+    systemctl try-restart "${@/%/.service}"
+}
+
+# svc_mask <unit>...: a unit the OS ships is made to do nothing for this boot, by a run-time link to /dev/null
+svc_mask() {
+  local u
+  mkdir -p "$SYSTEMD_RUN_DIR"
+  for u in "$@"; do
+    [[ "$(readlink "$SYSTEMD_RUN_DIR/$u" 2> /dev/null)" == /dev/null ]] || run ln -sf /dev/null "$SYSTEMD_RUN_DIR/$u"
+  done
+  run systemctl daemon-reload
+}
+
+# net_reload: systemd-networkd reads its files again (a new bridge or address; never called when nothing changed)
+net_reload() {
+  run networkctl reload
+}
+
+hostname_apply() {
+  return 0
+}
+
+os_compat() {
+  return 0
+}

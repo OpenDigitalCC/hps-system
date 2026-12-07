@@ -43,6 +43,23 @@ debian_bootstrap_version() {
   printf '%s\n' "$ver"
 }
 
+# debian_boot_hook <ips>
+# The hook of the layer's RAM boot: the same kind of kernel words as nixos_starter_hook (systemd.run= and its companions),
+# with the absolute paths of Debian. The stock image holds nothing of HPS, so the IPS's kernel line makes systemd run one
+# command as root at boot: fetch the bootstrap script (cmd=node_bootstrap) and give it to sh. That script fetches the layer's
+# bundle (cmd=node_bundle, which the IPS answers with the layer variant for a host of TYPE BSL), unpacks it under /run/hps and
+# runs its init (docs/BOOTSTRAP.md "The layer's bundle").
+#
+# iPXE has operators of its own (docs/BUNDLE.md "The hook"): no &&, ||, ;, $, backslash or backtick, and one pipe. The double
+# quotes and the single quotes reach the kernel as characters. test_p3_263 and test_bsl4_01 check the line for all of this.
+# The network is not up when the unit starts (the line has ip=dhcp, and systemd-network-generator turns it into a networkd
+# profile): curl --retry-all-errors waits for it, up to two minutes, then the unit fails and says why on the console.
+debian_boot_hook() {
+  local ips="$1"
+  printf 'systemd.run="/bin/sh -c '\''/usr/bin/curl -fsS --connect-timeout 10 --max-time 60 --retry 60 --retry-delay 2 --retry-all-errors http://%s/cgi-bin/boot_manager.sh?cmd=node_bootstrap | /bin/sh'\''"' "$ips"
+  printf ' systemd.run_success_action=none systemd.run_failure_action=none systemd.wants=kernel-command-line.service'
+}
+
 # ipxe_boot_debian <mac>
 ipxe_boot_debian() {
   local mac="${1:-${mac:-}}" ver ips base cmdline
@@ -61,6 +78,8 @@ ipxe_boot_debian() {
   local domain
   domain="$(cluster_dns_domain 2> /dev/null)" || domain=""
   [[ -z "$domain" ]] || cmdline+=" hps.domain=${domain}"
+  # the hook: the image holds none of HPS, so the line fetches the layer's bundle at boot
+  cmdline+=" $(debian_boot_hook "$ips")"
   hps_log info "[$mac] Debian network boot: bootstrap image ${ver}"
   ipxe_header
   echo "# Required to prevent corrupt initrd"

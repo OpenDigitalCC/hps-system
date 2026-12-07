@@ -6,6 +6,9 @@ Documentation=file:///usr/local/share/doc/hps-bootstrap/STATE-KEYS.md
 Wants=network-online.target tangd.socket avahi-daemon.service
 After=network-online.target tangd.socket avahi-daemon.service
 Before=hps-state.target
+# The unlock reads bootstrap.conf and state.jwe from /hps-persist: it starts when that is mounted, and not at all when it is not
+# (the unit is then failed, with the mount's reason in the journal).
+RequiresMountsFor=/hps-persist
 
 [Service]
 Type=oneshot

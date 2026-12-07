@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+#
+# init - the bootstrap layer's boot sequence, from the layer bundle (docs/BOOTSTRAP.md "The layer's bundle").
+#
+# The image holds the operating system and its packages and nothing of HPS. Everything the layer does for itself starts here:
+# bootstrap.sh unpacks the bundle (fetched from the boot server on a RAM boot, kept on hps-persist for a disk boot) and runs
+# this file. It is what the image used to have baked in, done at run time:
+#
+#   links      the bundle's actions under /usr/local/sbin, the reader of bootstrap.conf and the Perl modules where the layer's scripts look
+#   defaults   /etc/default/hps-bootstrap (the firmware paths vm-define and layer-init read)
+#   units      the layer's units into /run/systemd/system, systemd told once if any changed
+#   timesync   timesyncd names the boot server alone (timesync-config)
+#   network    hps-network.service (layer-network: the boot NIC under the bridge, the layer's address), then networkd reads its files
+#              again when they changed; the DHCP profile of the boot NIC for a host that has no bootstrap.conf yet
+#   agent      scripts.conf from the allowlist (each action at <bundle link>/actions/<name>), the profiles in agent.conf
+#   services   in the order the layer needs: layer-init, the state volume, the boot server container, the bridges, the reserve timer,
+#              and the pairing or the certificate put back (hps-agent-pair)
+#
+# Every step is idempotent, so a refresh is the same sequence over a host that is up: it writes only what differs, restarts
+# nothing that did not change, and never touches a running guest, the bridge the host is reached through, an open state volume
+# or the boot server container. A changed unit is installed and systemd is told; it is in force at the unit's next start.
+# layer-init is run again by a refresh when it, its unit or the defaults changed.
+#
+# Usage: init [boot|refresh|local]
+#   boot     a RAM boot: the bundle was fetched; the host reports its progress and result to the boot server (as the node bundle does)
+#   refresh  bundle-refresh: the same, no report
+#   local    a disk boot from the kept copy: no network is waited for and nothing is reported (the boot server may be on this
+#            very host and not up yet)
+# Overrides for tests: HPS_RUN_DIR, HPS_CMDLINE, HPS_ROOT (prefix of /etc, /usr and /run/systemd), HPS_PERSIST, HPS_PATH_EXTRA,
+# HPS_SYSTEMD_DIR, HPS_NETWORK_DIR.
+
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+: "${HPS_RUN_DIR:=/run/hps}"
+: "${HPS_CMDLINE:=/proc/cmdline}"
+: "${HPS_ROOT:=}"
+: "${HPS_PERSIST:=/hps-persist}"
+MODE="${1:-boot}"
+LAYER_FAILED=""
+
+export HPS_PERSIST
+export PATH="${HPS_PATH_EXTRA:+$HPS_PATH_EXTRA:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+AGENT_ETC="${HPS_ROOT}/etc/ctrl-exec-agent"
+SBIN="${HPS_ROOT}/usr/local/sbin"
+LIVE="$HPS_RUN_DIR/bundle"
+# The capability set of the profiles of the bootstrap layer's actions, and the agent's script path (agent-setup writes the same:
+# a test holds them equal)
+NODE_CAPS="CAP_SYS_ADMIN,CAP_SYSLOG,CAP_SYS_RAWIO,CAP_DAC_OVERRIDE,CAP_DAC_READ_SEARCH,CAP_FOWNER,CAP_CHOWN,CAP_FSETID,CAP_MKNOD,CAP_SYS_MODULE,CAP_NET_ADMIN,CAP_NET_RAW,CAP_NET_BIND_SERVICE,CAP_KILL,CAP_SETUID,CAP_SETGID,CAP_SYS_RESOURCE,CAP_SYS_NICE,CAP_IPC_LOCK,CAP_SYS_BOOT,CAP_SYS_PTRACE,CAP_LINUX_IMMUTABLE"
+SCRIPT_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# the logging, the IPS calls, the progress reports and the init result: shared with the node bundle's init
+# shellcheck source=../node-manager/bundle/lib/init-common
+source "$HERE/lib/init-common"
+# shellcheck source=../node-manager/bundle/adapter/debian.sh
+source "$HERE/adapter/debian.sh"
+
+case "$MODE" in
+  boot | refresh | local) ;;
+  *) printf 'usage: init [boot|refresh|local]\n' >&2; exit 2 ;;
+esac
+
+# bootstrap_conf_ips: IPS_ADDRESS of bootstrap.conf (parsed, never executed), or nothing
+bootstrap_conf_ips() {
+  local f="$HPS_PERSIST/bootstrap.conf"
+  [[ -r "$f" ]] || return 0
+  sed -n 's/^IPS_ADDRESS="\{0,1\}\([0-9A-Za-z.:-]*\)"\{0,1\}[[:space:]]*$/\1/p' "$f" | head -n 1
+}
+
+# The boot server: hps.ips= on the kernel line (a RAM boot), IPS_ADDRESS of bootstrap.conf on a disk boot (hps.bundle=kept) or
+# when the line has none. A local start has none: it waits for no network and says nothing to anyone.
+IPS="$(cmdline_value hps.ips || true)"
+if [[ "$(cmdline_value hps.bundle || true)" == kept || -z "$IPS" ]]; then
+  conf_ips="$(bootstrap_conf_ips)"
+  [[ -z "$conf_ips" ]] || IPS="$conf_ips"
+fi
+[[ "$MODE" != local ]] || IPS=""
+[[ -n "$IPS" || "$MODE" == local ]] || die "no hps.ips= on the kernel command line and no IPS_ADDRESS in bootstrap.conf"
+
+OS_NAME=debian
+OS_VERSION="$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "${HPS_ROOT}/etc/os-release" 2> /dev/null | head -n 1 || true)"
+OS_VERSION="${OS_VERSION:-13}"
+OS_ID="x86_64:debian:$OS_VERSION"
+adapter_init "$IPS" "$OS_VERSION"
+
+mkdir -p "$HPS_RUN_DIR"
+exec 9> "$HPS_RUN_DIR/init.lock"
+flock -n 9 || die "another init is running"
+
+trap init_report EXIT
+prog_init
+log "bundle ${HERE##*/}, mode $MODE, ips ${IPS:-none}, os $OS_ID"
+ips_log "bundle ${HERE##*/} $MODE: init starts"
+prog_network
+
+# layer_try <what> <function>: a step that may fail without stopping the others (a subshell with -e on); it is said, remembered,
+# and init ends with exit 1 naming it. The record and the progress reports are the node bundle's.
+layer_try() {
+  local what="$1" rc=0
+  shift
+  if declare -F prog_step_start > /dev/null; then prog_step_start "$what"; fi
+  set +e
+  (
+    set -e
+    "$@"
+  )
+  rc=$?
+  set -e
+  init_note "$what" "$rc"
+  if declare -F prog_step_end > /dev/null; then prog_step_end "$what" "$rc"; fi
+  if ((rc != 0)); then
+    log "step failed ($rc): $what"
+    ips_log "error: step failed: $what"
+    LAYER_FAILED="${LAYER_FAILED:+$LAYER_FAILED, }$what"
+  fi
+  return 0
+}
+
+have_conf() { [[ -f "$HPS_PERSIST/bootstrap.conf" ]]; }
+
+#-------------------------------------------------------------------------------
+# links: where the layer's scripts look for each other
+#-------------------------------------------------------------------------------
+step_links() {
+  local f n target
+  mkdir -p "$SBIN" "${HPS_ROOT}/usr/local/lib/hps-bootstrap" "${HPS_ROOT}/usr/local/lib"
+  for f in "$HERE"/actions/*; do
+    [[ -f "$f" ]] || continue
+    n="${f##*/}"
+    target="$LIVE/actions/$n"
+    if [[ "$(readlink "$SBIN/$n" 2> /dev/null || true)" != "$target" ]]; then
+      run ln -sfn "$target" "$SBIN/$n"
+    fi
+  done
+  # a link of an earlier bundle whose action is gone
+  for f in "$SBIN"/*; do
+    [[ -L "$f" ]] || continue
+    case "$(readlink "$f")" in
+      "$LIVE/actions/"*)
+        if [[ ! -e "$HERE/actions/${f##*/}" ]]; then run rm -f "$f"; fi
+        ;;
+    esac
+  done
+  if [[ -f "$HERE/lib/hps-conf.sh" ]]; then
+    ln -sfn "$LIVE/lib/hps-conf.sh" "${HPS_ROOT}/usr/local/lib/hps-bootstrap/hps-conf.sh"
+  fi
+  if [[ -d "$HERE/lib/perl" ]]; then
+    ln -sfn "$LIVE/lib/perl" "${HPS_ROOT}/usr/local/lib/perl"
+  fi
+}
+
+#-------------------------------------------------------------------------------
+# defaults: the firmware paths of the Debian packages
+#-------------------------------------------------------------------------------
+step_defaults() {
+  mkdir -p "${HPS_ROOT}/etc/default"
+  write_if_changed "${HPS_ROOT}/etc/default/hps-bootstrap" 0644 < "$HERE/defaults"
+}
+
+#-------------------------------------------------------------------------------
+# units: the layer's, into /run/systemd/system
+#-------------------------------------------------------------------------------
+step_units() {
+  local u
+  for u in "$HERE"/units/*; do
+    [[ -f "$u" ]] || continue
+    unit_install "$u"
+  done
+  units_reload
+  if [[ -n "$UNITS_CHANGED" && "$MODE" != boot ]]; then
+    log "units changed: ${UNITS_CHANGED}; each is in force at its next start (nothing is restarted for it)"
+  fi
+}
+
+#-------------------------------------------------------------------------------
+# timesync: the boot server serves time
+#-------------------------------------------------------------------------------
+step_timesync() {
+  run bash "$HERE/actions/timesync-config"
+}
+
+#-------------------------------------------------------------------------------
+# network: the boot NIC under the bridge with the layer's address
+#-------------------------------------------------------------------------------
+net_sum() {
+  local f
+  for f in "$NETWORK_RUN_DIR"/*; do
+    [[ -f "$f" ]] || continue
+    printf '%s ' "${f##*/}"
+    sha256sum < "$f"
+  done
+}
+
+step_network() {
+  local before after
+  mkdir -p "$NETWORK_RUN_DIR"
+  before="$(net_sum)"
+  # the boot NIC asks DHCP until the layer has its own address: the profile the image used to carry
+  if [[ -f "$HERE/network/20-hps-boot.network" ]]; then
+    write_if_changed "$NETWORK_RUN_DIR/20-hps-boot.network" 0644 < "$HERE/network/20-hps-boot.network"
+  fi
+  # layer-network writes the bridge and the address from bootstrap.conf, once per boot: hps-network.service is a oneshot that
+  # stays active, so a refresh does not run it again and the bridge the host is reached through is not touched
+  if have_conf; then
+    run systemctl start hps-network.service
+  fi
+  after="$(net_sum)"
+  if [[ "$before" != "$after" ]]; then
+    net_reload
+  else
+    log "the network files are as they were: networkd is not told"
+  fi
+}
+
+#-------------------------------------------------------------------------------
+# agent: the allowlist and the profiles
+#-------------------------------------------------------------------------------
+step_agent() {
+  local conf="$AGENT_ETC/agent.conf" sc="$AGENT_ETC/scripts.conf" name opts o p text top="" rest="" group=""
+  local -A profiles=()
+  [[ -f "$conf" ]] || die "the ctrl-exec agent package left no $conf: the allowlist cannot be wired in"
+  if getent group ctrl-exec-agent > /dev/null 2>&1; then group=ctrl-exec-agent; fi
+  {
+    printf '# written by the HPS layer bundle from its allowlist (docs/BOOTSTRAP.md); changes are replaced at the next refresh\n'
+    while read -r name opts; do
+      [[ -z "$name" || "$name" == \#* ]] && continue
+      if [[ ! -f "$HERE/actions/$name" ]]; then
+        log "warning: the allowlist names $name but the bundle has no actions/$name: left out"
+        continue
+      fi
+      printf '%s = %s/actions/%s%s\n' "$name" "$LIVE" "$name" "${opts:+ $opts}"
+    done < "$HERE/allowlist"
+  } > "$HPS_RUN_DIR/scripts.conf.new"
+  while read -r name opts; do
+    [[ -z "$name" || "$name" == \#* ]] && continue
+    for o in $opts; do
+      if [[ "$o" == profile=* ]]; then profiles[${o#profile=}]=1; fi
+    done
+  done < "$HERE/allowlist"
+  if cmp -s "$HPS_RUN_DIR/scripts.conf.new" "$sc" 2> /dev/null; then
+    log "allowlist: $(grep -vc '^#' "$sc") actions, as they were"
+    rm -f "$HPS_RUN_DIR/scripts.conf.new"
+  else
+    write_if_changed "$sc" 0640 "$group" < "$HPS_RUN_DIR/scripts.conf.new"
+    rm -f "$HPS_RUN_DIR/scripts.conf.new"
+    log "allowlist: $(grep -vc '^#' "$sc") actions"
+    svc_reload ctrl-exec-agent
+  fi
+  # agent.conf: the package's own file, plus the script path and the profiles the allowlist names when it lacks them
+  text="$(< "$conf")"
+  if ! grep -q '^[[:space:]]*script_path[[:space:]]*=' <<< "$text"; then top="script_path = $SCRIPT_PATH"; fi
+  for p in $(printf '%s\n' "${!profiles[@]}" | sort); do
+    if ! grep -q "^\[profile $p\]" <<< "$text"; then
+      rest+=$'\n'"[profile $p]"$'\n'"run_as = root"$'\n'"no_new_privileges = yes"$'\n'"caps = $NODE_CAPS"$'\n'
+    fi
+  done
+  if [[ -n "$top" || -n "$rest" ]]; then
+    {
+      if [[ -n "$top" ]]; then
+        # a top-level key goes before the first section
+        awk -v top="$top" 'BEGIN { done = 0 } /^\[/ && !done { print top; print ""; done = 1 } { print } END { if (!done) print top }' <<< "$text"
+      else
+        printf '%s\n' "$text"
+      fi
+      printf '%s' "$rest"
+    } | write_if_changed "$conf" 0640 "$group"
+    log "agent.conf: the script path and the profiles of the allowlist are in it"
+  fi
+}
+
+#-------------------------------------------------------------------------------
+# services: in the order the layer needs
+#-------------------------------------------------------------------------------
+# layer-init is run again on a refresh when it, its unit or the defaults changed, and only then
+step_layer_init() {
+  local stamp="$HPS_RUN_DIR/layer-init.stamp" new
+  new="$(cat "$HERE/actions/layer-init" "$HERE/units/hps-layer-init.service" "$HERE/defaults" | sha256sum | cut -c1-16)"
+  if ! systemctl is-active --quiet hps-layer-init.service 2> /dev/null; then
+    run systemctl start --no-block hps-layer-init.service
+  elif [[ "$(cat "$stamp" 2> /dev/null || true)" != "$new" ]]; then
+    run systemctl restart --no-block hps-layer-init.service
+  else
+    log "hps-layer-init: unchanged and running"
+  fi
+  printf '%s\n' "$new" > "$stamp"
+}
+
+step_services() {
+  # one transaction: the units order themselves (the state volume before the boot server, the network before the bridges). A
+  # unit that runs already is not touched by start.
+  if have_conf; then
+    step_layer_init
+    run systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service
+  else
+    log "no bootstrap.conf on $HPS_PERSIST: this host is RAM-booted for its deployment; the layer's own services are not started"
+  fi
+  run systemctl start --no-block hps-agent-pair.service
+}
+
+layer_try "links" step_links
+layer_try "defaults" step_defaults
+layer_try "units" step_units
+layer_try "timesync" step_timesync
+layer_try "network" step_network
+layer_try "agent" step_agent
+layer_try "services" step_services
+
+if [[ -n "$LAYER_FAILED" ]]; then
+  die "bundle ${HERE##*/}: a step failed: $LAYER_FAILED"
+fi
+log "done: bundle ${HERE##*/}"

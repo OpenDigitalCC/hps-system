@@ -450,11 +450,14 @@ fi
 if [[ "$cmd" == "node_bundle" ]]; then
   bundle_tmp="$(mktemp /tmp/node-bundle.XXXXXX)"
   trap 'rm -f "$bundle_tmp"' EXIT
-  if ! node_bundle_tar > "$bundle_tmp"; then
+  # which bundle: a host of TYPE BSL (or registered with the Debian OS) runs the bootstrap layer and gets the layer's
+  # bundle; every other host gets the node bundle (docs/BOOTSTRAP.md "The layer's bundle")
+  bundle_variant="$(node_bundle_variant "$(host_registry "$mac" get TYPE 2>/dev/null || true)" "$(host_registry "$mac" get os_id 2>/dev/null || true)")"
+  if ! node_bundle_tar "" "$bundle_variant" > "$bundle_tmp"; then
     cgi_auto_fail "$cmd: the bundle cannot be built on this IPS" 500 "Internal Server Error"
     exit 1
   fi
-  hps_log info "[$mac] node bundle served: $(sha256sum < "$bundle_tmp" | cut -c1-16), $(stat -c %s "$bundle_tmp") bytes"
+  hps_log info "[$mac] node bundle served: $(sha256sum < "$bundle_tmp" | cut -c1-16), $(stat -c %s "$bundle_tmp") bytes$([[ "$bundle_variant" == node ]] || printf ' (%s)' "$bundle_variant")"
   printf 'Content-Type: application/gzip\nContent-Length: %s\n\n' "$(stat -c %s "$bundle_tmp")"
   cat "$bundle_tmp"
   exit 0
