@@ -1,1 +1,1 @@
-- **Changed** the flake's `ctrl-exec` input: locked at the core 0.14.27 release commit (`4b69fb6`, was `3d307e6` of 11 November 2026). `nixpkgs` is not moved. The `ctrl-exec-plugins` input stays at `v0.3.11`: the tag `v0.3.29` is not published yet.
+- **Changed** the flake's `ctrl-exec` input: locked at the core 0.14.28 release commit (`d99c66b`, was `3d307e6` of 11 November 2026), and `sbom.json` regenerated. `nixpkgs` is not moved. The `ctrl-exec-plugins` input stays at `v0.3.11`: the tag `v0.3.29` is not published yet.
