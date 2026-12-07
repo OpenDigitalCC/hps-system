@@ -73,7 +73,7 @@ is(HPS::KeyServers::norm_url('http://Tang.Local/'), 'http://tang.local', 'norm_u
 is(HPS::KeyServers::norm_url('https://x'), undef, 'norm_url: https is not a Tang URL here');
 
 #--- list: one running server, one recovery server not running ----------------------------------
-$reg->cluster_set('c1', key_server_recovery => $REC);
+$reg->cluster_set('c1', keyserver_recovery => $REC);
 $reply{$A} = { rc => 0, stdout => status_text(open => 1, t => 1, servers => [ [ $RUN, 'reachable' ], [ $REC, 'unreachable' ] ]), stderr => '' };
 $reply{$B} = { rc => 0, stdout => status_text(open => 1, t => 1, servers => [ [ $RUN, 'reachable' ], [ $REC, 'unreachable' ] ]), stderr => '' };
 my $doc = $mk->()->list;
@@ -87,7 +87,7 @@ ok($run->{available}, 'running server: available');
 is($run->{http}, 200, 'running server: HTTP 200');
 is($run->{role}, 'normal', 'running server: role normal');
 ok(!$rec->{available}, 'recovery server: not available');
-is($rec->{role}, 'recovery', 'recovery server: role recovery (cluster key key_server_recovery)');
+is($rec->{role}, 'recovery', 'recovery server: role recovery (cluster key keyserver_recovery)');
 is($rec->{checked_at}, $now, 'recovery server: checked at');
 is_deeply([ map { $_->{host} } @{ $run->{volumes} } ], [ 'bsl-001', 'bsl-002' ], 'the hosts whose volume is wrapped for the server');
 is(scalar @probed, 2, 'each URL is probed once');
@@ -145,16 +145,16 @@ is($hb->{answering_from_host}, 1, 'threshold 2: one answers for the host');
 ok(!$hb->{opens_at_next_start}, 'threshold 2: one answering is not enough');
 
 # a recovery key server no host lists yet
-$reg->cluster_set('c1', key_server_recovery => "$REC http://10.100.1.9:7501, bogus");
+$reg->cluster_set('c1', keyserver_recovery => "$REC http://10.100.1.9:7501, bogus");
 $doc = $mk->()->list;
 my ($lone) = grep { $_->{url} eq 'http://10.100.1.9:7501' } @{ $doc->{servers} };
 ok($lone && $lone->{role} eq 'recovery' && !@{ $lone->{volumes} }, 'a recovery server no host lists is shown with no volumes; a value that is not a URL is ignored');
 
 # without the mark: plain availability, role normal
-$reg->cluster_set('c1', key_server_recovery => '');
+$reg->cluster_set('c1', keyserver_recovery => '');
 $doc = $mk->()->list;
 ($rec) = grep { $_->{url} eq $REC } @{ $doc->{servers} };
-is($rec->{role}, 'normal', 'no key_server_recovery: the server is role normal');
+is($rec->{role}, 'normal', 'no keyserver_recovery: the server is role normal');
 
 # served_by
 hs($A, HOSTNAME => 'bsl-001', IP => '10.100.1.2');
@@ -171,7 +171,7 @@ unlike(encode_json($doc), qr/state\.jwe"|BEGIN|private|\.jwk/i, 'the document ca
 my $bin = "$root/bin";
 make_path($bin);
 hs($A, HOSTNAME => 'bsl-001', IP => '10.100.1.11');
-$reg->cluster_set('c1', key_server_recovery => $REC);
+$reg->cluster_set('c1', keyserver_recovery => $REC);
 my $stdout = status_text(open => 1, t => 1, servers => [ [ $RUN, 'reachable' ], [ $REC, 'unreachable' ] ]);
 {
     open(my $fh, '>', "$root/status.txt") or die; print {$fh} $stdout; close $fh;

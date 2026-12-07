@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 #
 # Wiring of hps-key-servers (docs/OPERATOR.md): an ips-admin tool, open in the gate for its one read verb, named by hps-op and
-# OPERATOR.md; the cluster key key_server_recovery is declared and documented. The reading itself is t/567-key-servers.t.
+# OPERATOR.md; the cluster key keyserver_recovery is declared and documented. The reading itself is t/567-key-servers.t.
 
 bats_require_minimum_version 1.5.0
 
@@ -57,10 +57,10 @@ gate() {
 }
 
 @test "the recovery mark is a cluster key: declared, in the catalogue and in the docs" {
-  grep -q "key => 'key_server_recovery'" "$ROOT/lib/perl/HPS/ClusterConfig.pm"
-  grep -q "'key_server_recovery', 'cluster'" "$ROOT/lib/perl/HPS/Registry/Keys.pm"
-  grep -q '^| `key_server_recovery` |' "$ROOT/docs/REGISTRY-KEYS.md"
-  grep -q '^| `key_server_recovery` |' "$ROOT/docs/CLUSTER-CONFIG.md"
+  grep -q "key => 'keyserver_recovery'" "$ROOT/lib/perl/HPS/ClusterConfig.pm"
+  grep -q "'keyserver_recovery', 'cluster'" "$ROOT/lib/perl/HPS/Registry/Keys.pm"
+  grep -q '^| `keyserver_recovery` |' "$ROOT/docs/REGISTRY-KEYS.md"
+  grep -q '^| `keyserver_recovery` |' "$ROOT/docs/CLUSTER-CONFIG.md"
 }
 
 @test "hps-key-servers writes nothing: no registry or host write call in its tool or module" {

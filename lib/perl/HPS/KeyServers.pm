@@ -8,7 +8,7 @@ package HPS::KeyServers;
 #     `state-key status`, asked through the one fixed call `state-key-remote status` of the layer's allowlist (the call
 #     `hps-bootstrap state-key HOST status` makes); a host that is not paired, or does not answer, is named as such;
 #   - whether a server answers now, from the boot server: GET <url>/adv, available only for HTTP 200, a short timeout;
-#   - the recovery key server: the cluster key key_server_recovery (URLs), set with hps-cluster-config. A recovery key server
+#   - the recovery key server: the cluster key keyserver_recovery (URLs), set with hps-cluster-config. A recovery key server
 #     is normally not running, so its not answering is expected.
 # No key file and no state.jwe content is read or shown: URLs, counts and states only.
 use strict;
@@ -20,7 +20,7 @@ use JSON::PP ();
 use HPS::Registry;
 
 our $PROBE_TIMEOUT = 3;
-our $RECOVERY_KEY  = 'key_server_recovery';
+our $RECOVERY_KEY  = 'keyserver_recovery';
 
 # a Tang URL as hps-bootstrap deploy accepts it for KEY_SERVERS: http://name or http://a.b.c.d, an optional port
 my $URL_RE = qr{\Ahttp://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\z};

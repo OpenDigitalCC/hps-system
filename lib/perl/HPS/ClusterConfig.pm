@@ -256,7 +256,7 @@ my @CATALOGUE = (
         prompt => 'Optional extras for the bootstrap image that are not Debian\'s, NAME=DIRECTORY entries (a directory under the resources; a vendor package is NAME=vendor/VENDOR) separated by commas or spaces, e.g. ssacli=vendor/hpe (empty: none)',
         rule => 'regex:[a-z0-9][a-z0-9.+-]{0,63}=[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}([ ,]+[a-z0-9][a-z0-9.+-]{0,63}=[A-Za-z0-9_][A-Za-z0-9_./-]{0,200})*', default => ''),
     # The recovery key server (docs/STATE-KEYS.md "Recovery is a key server"): read by hps-key-servers, shown by the browser.
-    _q(key => 'key_server_recovery', group => 'operator', menu => 0,
+    _q(key => 'keyserver_recovery', group => 'operator', menu => 0,
         prompt => 'The Tang key servers that are recovery key servers, http://name or http://a.b.c.d[:port] separated by spaces or commas; normally not running, so one that does not answer is shown as expected, not as a fault (empty: none)',
         rule => 'regex:http://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?(?::[0-9]{1,5})?(?:[ ,]+http://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?(?::[0-9]{1,5})?)*', default => ''),
     # The site repository (docs/REPOSITORY.md): hps-repo drives it.

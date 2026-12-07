@@ -20,7 +20,7 @@ list: every key server the disk hosts (TYPE BSL) are wrapped for, whether it ans
   threshold of its policy, how many servers answer for it (as the host sees them, which is how it opens its volume, and from the
   boot server) and whether its volume opens at its next start. A host's own view is read with the one fixed call
   state-key-remote status over ctrl-exec; a host that is not paired or does not answer is named, with no guess.
-  A server named in the cluster key key_server_recovery (URLs separated by spaces or commas, hps-cluster-config set) is the
+  A server named in the cluster key keyserver_recovery (URLs separated by spaces or commas, hps-cluster-config set) is the
   recovery key server: normally not running, so its not answering is expected.
   No key, no state.jwe and no key file is read or printed.
 Exit: 0 ok, 1 failed, 2 usage.
