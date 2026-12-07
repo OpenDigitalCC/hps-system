@@ -671,8 +671,13 @@ the image holds no file of HPS, and every path that a script or a unit used befo
    and the `bootstrap` and `node` profiles ensured in `agent.conf` (the capabilities and the path are `agent-setup`'s; a test holds them
    equal), the agent reloaded;
 6. the services, started with `systemctl start --no-block` in the order of "Cold start": `hps-state.target`, `hps-bridges.service`,
-   `hps-ips.service`, `hps-reserve-refresh.timer`, `libvirtd.service` (only on a host with `bootstrap.conf`, that is a deployed host) and
-   `hps-agent-pair.service` (always). `hps-layer-init.service` runs again only when the stamp of its script, unit and defaults changed.
+   `hps-ips.service`, `hps-reserve-refresh.timer`, `libvirtd.service` and `hps-agent-pair.service` (always), with
+   `ctrl-exec-executor.service` and `systemd-logind.service` made sure of first. The layer's own services (all but the pairing), and
+   `hps-network.service` of step 4, are started only on a host that holds a deployment (`bootstrap.conf`) AND started from its own disks
+   (`hps.bundle=kept` on the kernel line). A deployed host that is RAM-booted from the boot server gets none of them: its state volume stays
+   closed and no boot server container is started, so that it can be looked at or deployed again. `hps-ips.service` is started only when
+   `bootstrap.conf` names a boot server image (`IPS_IMAGE`). `hps-layer-init.service` runs again only when the stamp of its script, unit and
+   defaults changed.
 
 It is idempotent. A second run (a refresh) writes nothing that is unchanged, starts a unit that is running without restarting it, and does
 not touch a running guest, the bridge (`hps-network.service` is not restarted), an open state volume or the boot server container. A changed

@@ -151,9 +151,44 @@ unpack_layer() {
   ln -sfn b/x "$HPS_RUN_DIR/bundle"
 }
 
+# a host that holds a deployment and started from its own disks: bootstrap.conf on hps-persist, hps.bundle=kept on the line
+disk_host() {
+  printf 'IPS_ADDRESS=10.9.9.9\n%s' "${1:-}" > "$HPS_PERSIST/bootstrap.conf"
+  echo "BOOT_IMAGE=/slots/1/vmlinuz boot=live hps.ips=10.9.9.9 hps.mac=aa:bb:cc:dd:ee:ff hps.bundle=kept" > "$HPS_CMDLINE"
+}
+
+@test "a deployed host that is RAM-booted starts none of the layer's services: no state volume, no network unit, no boot server" {
+  unpack_layer
+  printf 'IPS_ADDRESS=10.9.9.9\nIPS_IMAGE=hps-ips:1\n' > "$HPS_PERSIST/bootstrap.conf"
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"holds a deployment and is RAM-booted"* ]]
+  ! grep -q 'hps-state.target' "$CALLS"
+  ! grep -q 'hps-ips.service' "$CALLS"
+  ! grep -q 'start hps-network.service' "$CALLS"
+  ! grep -q 'hps-layer-init.service' "$CALLS"
+  grep -q '^systemctl start --no-block hps-agent-pair.service' "$CALLS"
+}
+
+@test "the boot server's unit is started only where bootstrap.conf names a boot server image" {
+  unpack_layer
+  disk_host
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-reserve-refresh.timer libvirtd.service' "$CALLS"
+  ! grep -q 'hps-ips.service' "$CALLS"
+  [[ "$output" == *"names no boot server image (IPS_IMAGE): hps-ips.service is not started"* ]]
+  : > "$CALLS"
+  disk_host 'IPS_IMAGE=hps-ips:1
+'
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service' "$CALLS"
+}
+
 @test "init writes the units and scripts.conf under the fake root, and links the actions where the scripts look" {
   unpack_layer
-  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  disk_host
   run bash "$HPS_RUN_DIR/bundle/init" boot
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   for u in hps-ips.service hps-network.service hps-bridges.service hps-state.target hps-layer-init.service hps-agent-pair.service; do
@@ -176,7 +211,7 @@ unpack_layer() {
 
 @test "init is idempotent: a second run writes nothing that is unchanged, and restarts nothing" {
   unpack_layer
-  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  disk_host
   run bash "$HPS_RUN_DIR/bundle/init" boot
   [ "$status" -eq 0 ]
   find "$HPS_ROOT" -type f -printf '%p %T@\n' | sort > "$TEST_DIR/before"
@@ -199,7 +234,7 @@ unpack_layer() {
 
 @test "a refresh with a changed unit installs it and tells systemd once; a running service is not restarted for it" {
   unpack_layer
-  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  disk_host
   bash "$HPS_RUN_DIR/bundle/init" boot > /dev/null
   : > "$CALLS"
   printf '# changed\n' >> "$HPS_RUN_DIR/b/x/units/hps-bridges.service"
