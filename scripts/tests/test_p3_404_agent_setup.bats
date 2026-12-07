@@ -90,11 +90,17 @@ pkg=${@: -1}
 [[ -f "$TEST_DIR/installed/$pkg" ]] || exit 1
 printf 'ii \t%s\n' "$(cat "$TEST_DIR/installed/$pkg")"
 F
+  cat > "$TEST_DIR/fakebin/journalctl" <<'F'
+#!/usr/bin/env bash
+echo "journalctl $*" >> "$CALLS"
+for i in $(seq 1 ${FAKE_JOURNAL_LINES:-3}); do echo "Dec 07 02:10:$i bsl ctrl-exec-agent[1]: journal line $i"; done
+F
   cat > "$TEST_DIR/fakebin/systemctl" <<'F'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$CALLS"
 # a unit with a state: files in TEST_DIR say it is disabled / inactive; restart and enable change them, and a restart
 # opens the port in the fake /proc/net/tcp unless FAKE_NO_LISTEN is set (FAKE_LISTEN_HEX: the local address)
+[[ "$1" != status ]] || { echo "ctrl-exec-agent.service - fake status"; echo "     Active: failed (Result: exit-code)"; exit 3; }
 case "$1" in
   is-enabled) if [[ -e "$TEST_DIR/unit.disabled" ]]; then echo disabled; exit 1; fi; echo enabled ;;
   is-active) if [[ -e "$TEST_DIR/unit.inactive" ]]; then echo inactive; exit 3; fi; echo active ;;
@@ -102,6 +108,7 @@ case "$1" in
   restart | start)
     if [[ "$2" == ctrl-exec-agent.service ]]; then
       [[ -z "${FAKE_RESTART_FAIL:-}" ]] || exit 1
+      if [[ -s "$HPS_SYSROOT/etc/ctrl-exec-agent/agent.key" && -s "$HPS_SYSROOT/etc/ctrl-exec-agent/ca.crt" ]]; then echo "restart: key and ca stored" >> "$CALLS"; else echo "restart: key or ca missing" >> "$CALLS"; fi
       rm -f "$TEST_DIR/unit.inactive"
       mkdir -p "$HPS_PROC_NET"
       if [[ -z "${FAKE_NO_LISTEN:-}" ]]; then
@@ -127,6 +134,8 @@ case "$1" in
       if [[ -f "$TEST_DIR/approved" ]]; then
         mkdir -p "$HPS_SYSROOT/etc/ctrl-exec-agent"
         echo "CERT-SECRET-MARKER" > "$HPS_SYSROOT/etc/ctrl-exec-agent/agent.crt"
+        echo "KEY-SECRET-MARKER" > "$HPS_SYSROOT/etc/ctrl-exec-agent/agent.key"
+        echo "CA-MARKER" > "$HPS_SYSROOT/etc/ctrl-exec-agent/ca.crt"
         exit 0
       fi
       sleep 1
@@ -618,6 +627,44 @@ first_run() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"the ctrl-exec agent is not listening on port 7443 on an address the boot server can reach after 2s"* ]]
   [[ "$output" == *"listening on: nothing"* ]]
+}
+
+@test "an agent that does not listen: the last 40 lines of its journal and its unit status are printed before the failure line" {
+  FAKE_JOURNAL_LINES=60 FAKE_NO_LISTEN=1 run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 1 ]
+  grep -qx 'journalctl -u ctrl-exec-agent --no-pager' "$CALLS"
+  grep -qx 'systemctl status ctrl-exec-agent --no-pager -l' "$CALLS"
+  [[ "$output" == *"journal line 60"* ]]
+  [[ "$output" == *"journal line 21"* ]]
+  [[ "$output" != *"journal line 20"$'\n'* ]]
+  [[ "$output" == *"Active: failed (Result: exit-code)"* ]]
+  local diag fail
+  diag=$(printf '%s\n' "$output" | grep -n 'journal line 60' | head -n 1 | cut -d: -f1)
+  fail=$(printf '%s\n' "$output" | grep -n 'failed: the ctrl-exec agent is not listening' | head -n 1 | cut -d: -f1)
+  [ -n "$diag" ] && [ -n "$fail" ] && [ "$diag" -lt "$fail" ]
+}
+
+@test "the diagnostics name the owner and mode of the agent's directory and print no file of it" {
+  FAKE_NO_LISTEN=1 run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"owner and mode of "*"/etc/ctrl-exec-agent"* ]]
+  [[ "$output" == *"agent.key"* ]]
+  [[ "$output" != *"SECRET-MARKER"* ]]
+}
+
+@test "a listening agent prints no diagnostics" {
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"diagnostics:"* ]]
+}
+
+@test "the agent is restarted only when the key and the CA are stored with the certificate (request-pairing stores them one after the other)" {
+  # the certificate alone is not a pairing: the fake stores the key and the CA two seconds later
+  sed -i 's|^        echo "KEY-SECRET-MARKER"|        sleep 2; echo "KEY-SECRET-MARKER"|' "$TEST_DIR/agent.src"
+  run bash "$AS" "${ARGS[@]}" --packages-url "$URL"
+  [ "$status" -eq 0 ]
+  grep -qx 'restart: key and ca stored' "$CALLS"
+  ! grep -q 'restart: key or ca missing' "$CALLS"
 }
 
 @test "an agent that listens on loopback only is not serving: the run fails (1)" {

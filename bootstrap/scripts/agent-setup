@@ -606,14 +606,24 @@ report_pair_request() {
   rm -f -- "$reply"
 }
 
+# cert_complete: the certificate, the key and the CA are all there. request-pairing --background stores them one after the other
+# in a child that outlives the process this script started, and the certificate comes first: the agent is not restarted
+# until the last is in place (a start between them finds no key and exits 78, which the unit does not retry).
+cert_complete() {
+  local f
+  for f in agent.crt agent.key ca.crt; do
+    [[ -s "$AGENT_ETC/$f" ]] || return 1
+  done
+}
+
 wait_for_cert() {
   local waited=0
   while [[ $waited -lt $HPS_PAIR_TIMEOUT ]]; do
-    have_cert && return 0
+    cert_complete && return 0
     sleep "$HPS_PAIR_POLL"
     waited=$((waited + HPS_PAIR_POLL))
   done
-  have_cert
+  cert_complete
 }
 
 finish_paired() {
@@ -796,6 +806,25 @@ unit_state() {
   printf 'enabled=%s active=%s\n' "${en:-unknown}" "${act:-unknown}"
 }
 
+# agent_diagnostics: what the agent's unit says, to stdout (the console of the unit) and the log, so that a failed start can be read
+# without a login: the last 40 lines of its journal, its unit status, and who owns what in its directory (names, owners and modes
+# only; no file of /etc/ctrl-exec-agent is read). The agent logs no key.
+agent_diagnostics() {
+  local text line f
+  say "diagnostics: journalctl -u ctrl-exec-agent --no-pager (last 40 lines)"
+  text=$(timeout 20 journalctl -u ctrl-exec-agent --no-pager < /dev/null 2>&1 | tail -n 40) || true
+  while IFS= read -r line; do say "  $line"; done <<< "${text:-(no output)}"
+  say "diagnostics: systemctl status ctrl-exec-agent --no-pager -l"
+  text=$(timeout 20 systemctl status ctrl-exec-agent --no-pager -l < /dev/null 2>&1) || true
+  while IFS= read -r line; do say "  $line"; done <<< "${text:-(no output)}"
+  say "diagnostics: owner and mode of $AGENT_ETC (names only)"
+  for f in "$AGENT_ETC" "$AGENT_ETC"/*; do
+    [[ -e "$f" ]] || continue
+    text=$(stat -c '%A %U:%G %n' -- "$f" 2> /dev/null) || continue
+    say "  $text"
+  done
+}
+
 SERVE_SUMMARY=""
 
 # step_serve: the unit enabled, running with the paired certificate and the configuration, listening on a reachable address
@@ -824,7 +853,7 @@ step_serve() {
   fi
   if [[ -n "$reason" ]]; then
     say "$AGENT_UNIT: $reason"
-    sctl restart "$AGENT_UNIT" > /dev/null 2>&1 || fail "cannot restart $AGENT_UNIT (see: journalctl -u ctrl-exec-agent)"
+    sctl restart "$AGENT_UNIT" > /dev/null 2>&1 || { agent_diagnostics; fail "cannot restart $AGENT_UNIT (see: journalctl -u ctrl-exec-agent)"; }
   fi
   say "waiting up to ${HPS_SERVE_WAIT}s for the agent to listen on port $port on an address the boot server can reach"
   while true; do
@@ -837,6 +866,7 @@ step_serve() {
     waited=$((waited + 1))
   done
   if ! printf '%s\n' "$addrs" | reachable_addr; then
+    agent_diagnostics
     fail "the ctrl-exec agent is not listening on port $port on an address the boot server can reach after ${HPS_SERVE_WAIT}s (unit $(unit_state); listening on: ${addrs:-nothing}); see: journalctl -u ctrl-exec-agent"
   fi
   local alist

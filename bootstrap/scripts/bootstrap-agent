@@ -33,6 +33,7 @@ PERSIST_CERTS=${HPS_PERSIST_CERTS:-$PERSIST_MNT/ctrl-exec-agent}
 AGENT_SETUP=${HPS_AGENT_SETUP:-/usr/local/sbin/agent-setup}
 UNIT=ctrl-exec-agent.service
 CERT_FILES=(agent.crt agent.key ca.crt)
+AGENT_GROUP=${HPS_AGENT_GROUP:-ctrl-exec-agent}
 
 log() { printf '[bootstrap-agent] %s\n' "$*"; }
 
@@ -56,6 +57,9 @@ restore_cert() {
   install -d -m 0750 -- "$AGENT_ETC"
   for f in "${CERT_FILES[@]}"; do
     install -m "$([[ $f == agent.key ]] && echo 0640 || echo 0644)" -- "$PERSIST_CERTS/$f" "$AGENT_ETC/$f"
+    # the agent runs as its own user: the group of the file is the agent's, as request-pairing sets it (a file of root:root is
+    # one the agent cannot read, and it does not start)
+    if getent group "$AGENT_GROUP" > /dev/null 2>&1; then chgrp "$AGENT_GROUP" -- "$AGENT_ETC/$f"; fi
   done
   log "the certificate of this host is put back from $PERSIST_CERTS"
 }

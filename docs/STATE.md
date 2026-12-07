@@ -287,7 +287,7 @@ renewal timer is enabled and started: that is all that was seen running on the r
 and on every run, `agent-setup` enables the unit, restarts it when it was just paired (so it serves with the certificate and the
 allowlist) and waits up to 30 s for port 7443 (the `port` of `agent.conf`) to listen on an address the boot server can reach, read from
 `/proc/net/tcp` and `tcp6`: not only on 127.0.0.1. The agent listens on every address when `agent.conf` has no `bind` (as a node's agent
-does); a `bind` to loopback is commented out. When it is still not listening the run fails (1) with a plain line. A host that is paired
+does); a `bind` to loopback is commented out. When it is still not listening the run prints the last 40 lines of the agent's journal, its unit status and the owners and modes of `/etc/ctrl-exec-agent`, and then fails (1) with a plain line. A host that is paired
 already whose agent is not running, or listens on loopback only, is repaired by the next run, which says so. `agent-setup --status` shows
 the unit's state and what it listens on, with a warning when that is loopback only.
 

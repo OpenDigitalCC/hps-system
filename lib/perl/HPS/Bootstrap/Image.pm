@@ -34,7 +34,7 @@ use JSON::PP ();
 use POSIX qw(strftime);
 use HPS::FileHash;
 
-our $BUILD_FORMAT = 1;      # raise it when a change of the build steps changes what an image holds
+our $BUILD_FORMAT = 2;      # raise it when a change of the build steps changes what an image holds
 our $SUITE        = 'trixie';
 our $ARCH         = 'amd64';
 our $EPOCH        = 1767225600;     # 2026-01-01 00:00:00 UTC: every time stamp of the image
@@ -607,8 +607,12 @@ sub _build_in ($self, $work, $s, $pub, $o) {
     my ($kernel, $vmlinuz, $initrd) = $self->take_kernel($tree, $work);
     $self->scrub_volatile($tree);
 
+    # No -all-root: the owners the packages gave are kept. ctrl-exec-agent.service runs as the user ctrl-exec-agent and reads
+    # /etc/ctrl-exec-agent (root:ctrl-exec-agent 0750, agent.conf and scripts.conf 0640); all root made them root:root and the
+    # agent exited 78 "cannot read ... (Permission denied)" at every start. The build runs as root, so no file is owned by
+    # the account of the builder.
     my $sq = "$work/rootfs.squashfs";
-    $rc = $self->run_logged($log, {}, 'mksquashfs', $tree, $sq, '-noappend', '-comp', 'xz', '-b', '1M', '-all-root',
+    $rc =$self->run_logged($log, {}, 'mksquashfs', $tree, $sq, '-noappend', '-comp', 'xz', '-b', '1M',
         '-all-time', $self->{epoch}, '-mkfs-time', $self->{epoch}, '-reproducible');
     fail_with(1, "mksquashfs failed ($rc):\n" . tail_of($log)) unless !$rc && -s $sq;
     my $sq_sha = file_sha($sq);

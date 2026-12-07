@@ -176,7 +176,8 @@ ok((grep { $_ eq "tang\t1.0-1\tall" } @pl), 'packages.list: name, version, archi
 my $log = slurp("$root/shim.log");
 like($log, qr/^debootstrap --variant=minbase --arch=amd64 --no-check-gpg --components=main --include=apt,.*tang.* trixie \S+\/tree file:\/\/\S+\/repo$/m, 'debootstrap: minbase, no gpg check, the package list, a file:// repository');
 unlike($log, qr{https?://|ftp://}, 'no network address is given to any tool');
-like($log, qr/^mksquashfs \S+\/tree \S+\/rootfs\.squashfs -noappend -comp xz -b 1M -all-root -all-time 1767225600 -mkfs-time 1767225600 -reproducible$/m, 'mksquashfs: fixed time, reproducible, all root');
+like($log, qr/^mksquashfs \S+\/tree \S+\/rootfs\.squashfs -noappend -comp xz -b 1M -all-time 1767225600 -mkfs-time 1767225600 -reproducible$/m, 'mksquashfs: fixed time, reproducible');
+unlike($log, qr/^mksquashfs .*-all-root/m, 'mksquashfs: no -all-root (the agent user must keep its group on /etc/ctrl-exec-agent)');
 like($log, qr/^chroot \S+\/tree update-initramfs -c -k 6.12.0-hps$/m, 'the initrd is made again in the tree with the overlay\'s modules');
 
 # the contents of the image

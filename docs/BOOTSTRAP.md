@@ -177,7 +177,7 @@ The bytes are made the same by these steps: every file time in the image is `176
 for debootstrap and the initramfs, `-all-time` and `-mkfs-time` for `mksquashfs`, `-reproducible`); the build
 runs with `umask 022`, `LC_ALL=C` and `TZ=UTC`; the files a package install leaves with a time or a random value
 are removed from the tree (the ldconfig cache, the systemd random seed, logs, the apt lists and caches, the
-`*-old` files of dpkg and debconf, `/tmp`, `/run`), and `/etc/machine-id` is empty. What the build cannot
+`*-old` files of dpkg and debconf, `/tmp`, `/run`), and `/etc/machine-id` is empty. The owners the packages gave are kept (`mksquashfs` is not given `-all-root`): `ctrl-exec-agent.service` runs as the user `ctrl-exec-agent`, which reads `/etc/ctrl-exec-agent` by the group the package gave it (`root:ctrl-exec-agent`, `0750`); an image with every file owned by root made the agent exit 78 (`cannot read ... (Permission denied)`) at every start. What the build cannot
 control is the packages' own maintainer scripts and the initramfs: a script that writes a time or a random value
 in a place not listed gives other bytes for the same version. The build does not hide this:
 
@@ -418,7 +418,7 @@ package install). In order:
 
 `--pair-only` skips the package set, the agent install and the configuration (the image carries them) and does the pairing
 and the agent unit. No secret is on the kernel line: the operator's window on the boot server approves, and the request
-counts only for the registered name. A refusal by the boot server (exit 3) is not retried by the unit; any other failure
+counts only for the registered name. `agent-setup` restarts the agent only when the certificate, the key and the CA are all stored (`request-pairing --background` stores them one after the other in a child it leaves running). A certificate put back from `hps-persist` is given the group `ctrl-exec-agent`, as `request-pairing` gives it. When the agent is not listening within 30 s, `agent-setup` prints to the console (stdout of the unit) the last 40 lines of `journalctl -u ctrl-exec-agent --no-pager`, `systemctl status ctrl-exec-agent --no-pager -l` and the owner and mode (names only; no file is read) of `/etc/ctrl-exec-agent`, before its failure line, so that a failed start can be read without a login. A refusal by the boot server (exit 3) is not retried by the unit; any other failure
 is, every 30 seconds. The tests are `scripts/tests/test_bsl3_03_agent_pair.bats`, with a fake `ctrl-exec-agent` through
 `agent-setup`'s own test file.
 

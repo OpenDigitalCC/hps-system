@@ -101,6 +101,33 @@ teardown() { rm -rf "$TEST_DIR"; }
   ! grep -q 'agent-setup\|^curl' "$CALLS"
 }
 
+@test "a certificate put back from hps-persist is given to the agent's group (the agent runs as its own user and cannot read root:root files)" {
+  mkdir -p "$TEST_DIR/persist/ctrl-exec-agent"
+  echo CERT > "$TEST_DIR/persist/ctrl-exec-agent/agent.crt"; echo KEY > "$TEST_DIR/persist/ctrl-exec-agent/agent.key"; echo CA > "$TEST_DIR/persist/ctrl-exec-agent/ca.crt"
+  printf '#!/usr/bin/env bash\n[[ "$1 $2" == "group ctrl-exec-agent" ]]\n' > "$TEST_DIR/fakebin/getent"
+  printf '#!/usr/bin/env bash\necho "chgrp $*" >> "$CALLS"\n' > "$TEST_DIR/fakebin/chgrp"
+  chmod +x "$TEST_DIR/fakebin/getent" "$TEST_DIR/fakebin/chgrp"
+  printf 'BOOT_IMAGE=/vmlinuz root=live:LABEL=x\n' > "$HPS_CMDLINE"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  grep -qx "chgrp ctrl-exec-agent -- $HPS_AGENT_ETC/agent.key" "$CALLS"
+  grep -qx "chgrp ctrl-exec-agent -- $HPS_AGENT_ETC/agent.crt" "$CALLS"
+  grep -qx "chgrp ctrl-exec-agent -- $HPS_AGENT_ETC/ca.crt" "$CALLS"
+  [ "$(stat -c %a "$HPS_AGENT_ETC/agent.key")" = 640 ]
+}
+
+@test "a host without the agent's group (the agent is not installed as a package) puts the certificate back with no chgrp" {
+  mkdir -p "$TEST_DIR/persist/ctrl-exec-agent"
+  echo CERT > "$TEST_DIR/persist/ctrl-exec-agent/agent.crt"; echo KEY > "$TEST_DIR/persist/ctrl-exec-agent/agent.key"; echo CA > "$TEST_DIR/persist/ctrl-exec-agent/ca.crt"
+  printf '#!/usr/bin/env bash\nexit 2\n' > "$TEST_DIR/fakebin/getent"
+  printf '#!/usr/bin/env bash\necho "chgrp $*" >> "$CALLS"\n' > "$TEST_DIR/fakebin/chgrp"
+  chmod +x "$TEST_DIR/fakebin/getent" "$TEST_DIR/fakebin/chgrp"
+  printf 'BOOT_IMAGE=/vmlinuz root=live:LABEL=x\n' > "$HPS_CMDLINE"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  ! grep -q '^chgrp' "$CALLS"
+}
+
 @test "no certificate and no hps.ips and hps.mac on the kernel line: nothing is done, and it says so" {
   printf 'BOOT_IMAGE=/vmlinuz root=live:LABEL=x\n' > "$HPS_CMDLINE"
   run bash "$S"
