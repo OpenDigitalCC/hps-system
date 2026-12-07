@@ -85,6 +85,26 @@ id_of() {
   sha256sum "$1" | cut -c1-16
 }
 
+# run_dir: make $RUN, on a filesystem that runs programs. Debian mounts /run noexec (its initramfs does, and systemd
+# keeps it), so the bundle's init and its actions under /run/hps would not be executable there: the first layer boot
+# fetched the bundle and refused it with "the bundle has no init" (bsltest-1, 7 December 2026). When a file made in
+# $RUN cannot be executable, a tmpfs of its own is mounted on $RUN (RAM, as before; nosuid, nodev). NixOS and Alpine
+# mount /run with exec and nothing is done there. A second run finds $RUN executable and mounts nothing.
+run_dir() {
+  mkdir -p "$RUN"
+  _probe="$RUN/.exec-probe.$$"
+  printf '#!/bin/sh\n' > "$_probe"
+  chmod 0755 "$_probe"
+  if [ -x "$_probe" ]; then
+    rm -f "$_probe"
+  else
+    rm -f "$_probe"
+    log "$RUN is on a filesystem mounted noexec: mounting a tmpfs of its own on it"
+    mount -t tmpfs -o mode=0755,nosuid,nodev,exec hps-run "$RUN" || die "cannot mount a tmpfs on $RUN, and programs cannot run from it"
+  fi
+  mkdir -p "$RUN/b"
+}
+
 # unpack_archive <archive> <id>: into $RUN/b/<id> once per content; it must hold an init
 unpack_archive() {
   _dir="$RUN/b/$2"
@@ -205,7 +225,7 @@ fi
 
 # ---- local: the kept copy, no network
 if [ "$MODE" = local ]; then
-  mkdir -p "$RUN/b"
+  run_dir
   [ -d "$KEEP" ] || die_console "no kept bundle: $KEEP is not there (is hps-persist mounted? was this host deployed by hps-bootstrap deploy?); RAM-boot it from its boot server and deploy it again"
   chosen=""
   for which in current previous; do
@@ -244,7 +264,7 @@ esac
 retry="${HPS_FETCH_RETRY:-60}"
 url="http://${ips}/cgi-bin/boot_manager.sh?cmd=node_bundle"
 
-mkdir -p "$RUN/b"
+run_dir
 tmp="$RUN/bundle.fetch"
 log "+ curl $url -> $tmp"
 curl -fsS --retry "$retry" --retry-delay 2 --retry-all-errors --max-time 120 -o "$tmp" "$url" \

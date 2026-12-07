@@ -252,6 +252,52 @@ keep_two() {
   [ "$(cat "$HPS_KEEP_DIR/current")" = "$B" ]
 }
 
+# Debian mounts /run noexec: a file made under /run/hps cannot be executable there, and the first layer boot refused its
+# bundle with "the bundle has no init". The probe file stays non-executable here because chmod is a shim that leaves it alone.
+noexec_run() {
+  cat > "$TEST_DIR/bin/chmod" <<'F'
+#!/bin/bash
+case "$*" in *.exec-probe.*) exit 0 ;; esac
+exec /bin/chmod "$@"
+F
+  printf '#!/bin/bash\necho "mount $*" >> "$CALLS"\nexit ${FAIL_MOUNT:-0}\n' > "$TEST_DIR/bin/mount"
+  /bin/chmod +x "$TEST_DIR/bin/chmod" "$TEST_DIR/bin/mount"
+}
+
+@test "a run directory that cannot hold programs (Debian's noexec /run) gets a tmpfs of its own before the bundle is unpacked" {
+  noexec_run
+  keep_two
+  echo "BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept" > "$HPS_CMDLINE"
+  run BS
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx "mount -t tmpfs -o mode=0755,nosuid,nodev,exec hps-run $HPS_RUN_DIR" "$CALLS"
+  [[ "$output" == *"mounted noexec"* ]]
+  # the mount comes before the init of the bundle
+  [ "$(grep -n '^mount ' "$CALLS" | head -n 1 | cut -d: -f1)" -lt "$(grep -n '^init:b' "$CALLS" | head -n 1 | cut -d: -f1)" ]
+  [ ! -e "$HPS_RUN_DIR"/.exec-probe.* ]
+}
+
+@test "a run directory that holds programs is left as it is: no mount, on a fetch as on a disk start" {
+  printf '#!/bin/bash\necho "mount $*" >> "$CALLS"\n' > "$TEST_DIR/bin/mount"
+  chmod +x "$TEST_DIR/bin/mount"
+  mini_bundle a 0 > /dev/null
+  cp "$TEST_DIR/serve/a.tgz" "$TEST_DIR/serve/bundle.tgz"
+  run BS
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ! grep -q '^mount' "$CALLS"
+  grep -q '^init:a' "$CALLS"
+}
+
+@test "when the tmpfs cannot be mounted the start fails and says that programs cannot run from the directory" {
+  noexec_run
+  keep_two
+  echo "BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept" > "$HPS_CMDLINE"
+  FAIL_MOUNT=32 run BS
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot mount a tmpfs on $HPS_RUN_DIR"* ]]
+  ! grep -q '^init:' "$CALLS"
+}
+
 @test "disk start: a damaged current copy starts the previous one and says so" {
   keep_two
   printf 'damage' >> "$HPS_KEEP_DIR/bundle-$B.tar.gz"
