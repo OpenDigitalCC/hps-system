@@ -23,6 +23,7 @@ Usage:
                        [--ips-image-archive PATH --ips-image NAME --ips-image-sha256 HEX] [--no-nested]
                        [--key-server http://NAME.local ...] [--first-deployment] [--apply]
   hps-bootstrap state-key HOST check|init|status
+  hps-bootstrap state-key HOST servers URL [URL...]
   hps-bootstrap key-server HOST setup|status
   hps-bootstrap disk-show HOST
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
@@ -36,12 +37,18 @@ ctrl-exec-common (bootstrap-image/local-packages) and the --extra sets (cluster 
 the resources, or NAME=vendor/VENDOR for a package kept by hps-vendor) are taken from sets the boot server holds, never from the network. --dry-run prints what would be fetched and
 the total size and writes nothing. Before any fetch (a dry run too) it checks gpgv, curl, xz and the keyring and names every one that is missing (exit 4). Defaults from the cluster keys bootstrap_debian_mirror, bootstrap_debian_security_mirror,
 bootstrap_debian_release. Last line: SYNCED <stamp> packages=N fetched=M bytes=B sets/<stamp>.
-state-key and key-server run the key steps of a deployed host (TYPE BSL) through ctrl-exec, each a fixed call and no argument of yours.
+state-key and key-server run the key steps of a deployed host (TYPE BSL) through ctrl-exec, each a fixed call and no argument of yours
+(state-key HOST servers takes the key server URLs, below).
 key-server HOST setup makes the host a Tang key server (port 80, mDNS, keys on hps-persist) and prints its URL and thumbprints; status
 changes nothing. state-key HOST check says whether the key servers of its bootstrap.conf (deploy --key-server) answer and advertise;
 init makes the state key on the host in RAM, wraps it under those key servers, formats and closes the volume, and prints status only:
-the key is never an argument, a log line or a reply. It leaves the network-key slot and NO recovery key; its last line says so, and the
-recovery key is added at the console with state-key recovery-add. status says the same without changing anything.
+the key is never an argument, a log line or a reply. It leaves the network-key slot and NO recovery key; its last line says what opens the
+volume when a key server is down (with two or more key servers and a threshold below their count: any of the threshold; with one: no
+fallback, and the way, a second key server). status says the same without changing anything.
+state-key HOST servers URL [URL...] changes the key servers of a deployed host without a redeploy and without touching the state volume:
+each URL is http://name.local or http://a.b.c.d[:port], none the host itself, none twice, at most 8; the host checks that its present key
+unwraps, that every server answers, writes KEY_SERVERS of bootstrap.conf (the old file kept as bootstrap.conf.prev), and rewraps the key
+(the old wrap kept as state.jwe.prev). When anything fails after the conf was written the old conf is put back. KEY_THRESHOLD is not changed.
 disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or started from its disks, and changes nothing: lsblk with
 size, type, filesystem, labels, partition type and serial; the md arrays; for each EFI system partition (mounted read only for the read)
 the files under EFI/ with their sizes and every grub.cfg; each boot partition's slots, grubenv and menu lines; efibootmgr -v under UEFI.
@@ -136,7 +143,8 @@ sub deploy_verb ($argv) {
 
 sub remote_verb ($verb, $argv) {
     my @argv = @$argv;
-    usage("$verb takes a host and one word") unless @argv == 2;
+    my $servers = $verb eq 'state-key' && @argv >= 2 && $argv[1] eq 'servers';
+    usage($servers ? 'state-key HOST servers takes 1 to 8 URLs' : "$verb takes a host and one word") unless $servers ? (@argv >= 3 && @argv <= 10) : @argv == 2;
     my $r = eval { HPS::Bootstrap::Deploy->new->remote($verb, @argv) };
     if (!$r) {
         my $e = $@;

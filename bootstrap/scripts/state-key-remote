@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 #
-# state-key-remote - the state key steps the boot server may start over ctrl-exec: three fixed calls of state-key,
+# state-key-remote - the state key steps the boot server may start over ctrl-exec: four fixed calls of state-key,
 # and nothing else. It is the script named in bootstrap/allowlist; state-key itself is not, so no other verb (open,
-# rotate, wrap, close, recovery-add) and no argument can be sent from the boot server.
+# rotate, wrap, close, recovery-add) and no other argument can be sent from the boot server.
 #
-# Usage: state-key-remote check | init | status
+# Usage: state-key-remote check | init | status | servers URL [URL...]
 #   check    state-key check:          the commands, the configuration, the device and every key server (GET /adv)
 #   init     state-key init --generate: the state key is made in RAM on this host, wrapped under the key servers, the
-#            volume is formatted and closed; only status is printed. The last line says the volume has no recovery key.
-#   status   state-key status:         the volume and the wrapped key, whether a recovery key exists, no secret
+#            volume is formatted and closed; only status is printed. The last line says what opens the volume when a key
+#            server is down (a fallback, or none).
+#   status   state-key status:         the volume and the wrapped key, the fallback, no secret
+#   servers  state-key servers URL...: the key server list of bootstrap.conf is changed and the key rewrapped. Each
+#            argument must be a URL of the form http://name or http://address with an optional :port; at most 8; any
+#            other argument is refused (3) before state-key runs. state-key checks the rest (this host, duplicates).
 #
 # Exit: that of state-key (0 done, 1 failed, 3 refused), 2 usage.
 #
@@ -18,16 +22,39 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SK=${HPS_STATE_KEY:-$HERE/state-key}
+URL_RE='^http://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$'
+MAX_SERVERS=8
 
 usage() {
-  echo "Usage: state-key-remote check | init | status" >&2
+  echo "Usage: state-key-remote check | init | status | servers URL [URL...]" >&2
   exit 2
 }
 
-[[ $# -eq 1 ]] || usage
-case $1 in
-  check) exec "$SK" check < /dev/null ;;
-  init) exec "$SK" init --generate < /dev/null ;;
-  status) exec "$SK" status < /dev/null ;;
+[[ $# -ge 1 ]] || usage
+verb=$1
+shift
+case $verb in
+  check | init | status)
+    [[ $# -eq 0 ]] || usage
+    case $verb in
+      check) exec "$SK" check < /dev/null ;;
+      init) exec "$SK" init --generate < /dev/null ;;
+      status) exec "$SK" status < /dev/null ;;
+    esac
+    ;;
+  servers)
+    [[ $# -ge 1 ]] || usage
+    if [[ $# -gt $MAX_SERVERS ]]; then
+      echo "state-key-remote: refused: at most $MAX_SERVERS key server URLs" >&2
+      exit 3
+    fi
+    for u in "$@"; do
+      if [[ ! $u =~ $URL_RE ]]; then
+        echo "state-key-remote: refused: not a key server URL (http://name.local or http://address[:port]): $u" >&2
+        exit 3
+      fi
+    done
+    exec "$SK" servers "$@" < /dev/null
+    ;;
   *) usage ;;
 esac

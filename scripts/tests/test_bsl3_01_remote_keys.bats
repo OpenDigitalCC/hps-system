@@ -17,7 +17,8 @@ teardown() {
   state2_teardown
 }
 
-LAST='recovery key: none; add one at the console with state-key recovery-add'
+LAST='fallback: 2 key servers, threshold 1: any 1 opens the volume; start the recovery key server to open it when the others are down'
+LAST_ONE='fallback: none; the volume has no fallback; the way is a second key server with state-key servers URL... (operator: hps-bootstrap state-key HOST servers URL...); the other way is a recovery key at the console (state-key recovery-add)'
 
 @test "init --generate: no terminal, volume made and closed, state.jwe written, last line says there is no recovery key" {
   run setsid -w bash "$SK" init --generate < /dev/null
@@ -87,12 +88,49 @@ LAST='recovery key: none; add one at the console with state-key recovery-add'
   [ ! -e "$W/hdr.fake-state" ]
 }
 
+@test "init --generate with one key server: the last line says there is no fallback and names the second key server" {
+  state2_conf "KEY_SERVERS=http://tang-a.local"
+  run setsid -w bash "$SK" init --generate < /dev/null
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | tail -n 1)" = "$LAST_ONE" ]
+}
+
+@test "status with two key servers says the fallback and does not tell the reader to add a recovery key" {
+  run setsid -w bash "$SK" init --generate < /dev/null
+  [ "$status" -eq 0 ]
+  run bash "$SK" status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"recovery key:  none"* ]]
+  [[ "$output" == *"$LAST"* ]]
+  [[ "$output" != *"add one at the console"* ]]
+}
+
+@test "status with one key server and no recovery key: no fallback, the second key server is the way" {
+  state2_conf "KEY_SERVERS=http://tang-a.local"
+  run setsid -w bash "$SK" init --generate < /dev/null
+  [ "$status" -eq 0 ]
+  run bash "$SK" status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"$LAST_ONE"* ]]
+  [[ "$output" == *"policy:        threshold 1 of 1"* ]]
+}
+
+@test "status with one key server and a recovery key says the recovery key is the fallback" {
+  state2_conf "KEY_SERVERS=http://tang-a.local"
+  run setsid -w bash "$SK" init --generate < /dev/null
+  [ "$status" -eq 0 ]
+  printf 'kind=slot\n' > "$HPS_PERSIST/state.recovery"
+  run bash "$SK" status
+  [[ "$output" == *"fallback: a recovery key exists (log in on the console and run: state-key open --recovery)"* ]]
+  [[ "$output" != *"fallback: none"* ]]
+}
+
 @test "status says plainly when the volume has no recovery key, in text and in json" {
   run setsid -w bash "$SK" init --generate < /dev/null
   [ "$status" -eq 0 ]
   run bash "$SK" status
   [ "$status" -eq 0 ]
-  [[ "$output" == *"recovery key:  none; add one at the console with state-key recovery-add"* ]]
+  [[ "$output" == *"recovery key:  none"* ]]
   run bash "$SK" status --json
   [[ "$output" == *'"recovery_key":"none"'* ]]
 }
@@ -106,7 +144,7 @@ LAST='recovery key: none; add one at the console with state-key recovery-add'
   [[ "$output" == *"this volume has no recovery key"* ]]
   run timeout 30 bash "$SK" open --once
   [ "$status" -ne 0 ]
-  [[ "$output" == *"this volume has no recovery key"* ]]
+  [[ "$output" == *"waiting for key servers (fallback: 2 key servers, threshold 1"* ]]
 }
 
 @test "recovery-add without a terminal: refused (3), nothing changed" {

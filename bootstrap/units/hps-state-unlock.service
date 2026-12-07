@@ -14,8 +14,8 @@ RequiresMountsFor=/hps-persist
 Type=oneshot
 RemainAfterExit=yes
 # state-key open retries without end ("waiting for key servers"), so the start never times out.
-# While it waits it prints, every time, how to enter the recovery key: log in on the console and run
-# "state-key open --recovery". No console prompt unit exists (see docs/STATE-KEYS.md).
+# While it waits it prints, every time, what opens the volume (the recovery key server, or the recovery key: log in on the
+# console and run "state-key open --recovery" when one exists). No console prompt unit exists (see docs/STATE-KEYS.md).
 TimeoutStartSec=infinity
 ExecStart=/usr/local/sbin/state-key open
 StandardOutput=journal+console
