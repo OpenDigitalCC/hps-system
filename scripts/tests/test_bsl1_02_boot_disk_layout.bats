@@ -330,6 +330,48 @@ disk() {
   [ "$status" -eq 3 ]
 }
 
+# a host deployed before and RAM-booted again: both disks hold the layout, the arrays are assembled, hps-persist is mounted
+deployed_pair() {
+  local d
+  for d in sda sdb; do
+    printf 'gpt' > "$TEST_DIR/disks/$d/pttype"
+    printf 'vfat\next4\nlinux_raid_member\n' > "$TEST_DIR/disks/$d/fstypes"
+    printf '/dev/%s1 part\n/dev/%s4 part\n/dev/md127 raid1\n/dev/%s5 part\n/dev/md126 raid1\n' "$d" "$d" "$d" > "$TEST_DIR/disks/$d/children"
+    printf '/hps-persist\n' > "$TEST_DIR/disks/$d/mounts"
+  done
+}
+
+@test "a deployed host is laid out again with --first-deployment: hps-persist is unmounted, each array wiped and stopped once, then the parts" {
+  deployed_pair
+  run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --boot-disk ata-HPS_SAS_B_0002 --dry-run --first-deployment
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(grep -c '^+ umount /hps-persist$' <<< "$output")" -eq 1 ]
+  [ "$(grep -c '^+ mdadm --stop /dev/md127$' <<< "$output")" -eq 1 ]
+  [ "$(grep -c '^+ mdadm --stop /dev/md126$' <<< "$output")" -eq 1 ]
+  [ "$(grep -c '^+ wipefs --all --force /dev/md127$' <<< "$output")" -eq 1 ]
+  ln() { grep -n -- "$1" <<< "$output" | head -n 1 | cut -d: -f1; }
+  [ "$(ln '^+ umount /hps-persist$')" -lt "$(ln '^+ wipefs --all --force /dev/md127$')" ]
+  [ "$(ln '^+ wipefs --all --force /dev/md127$')" -lt "$(ln '^+ mdadm --stop /dev/md127$')" ]
+  [ "$(ln '^+ mdadm --stop /dev/md126$')" -lt "$(ln '^+ wipefs --all --force /dev/sda1$')" ]
+  [ "$(ln '^+ mdadm --stop /dev/md126$')" -lt "$(ln '^+ sgdisk --zap-all')" ]
+}
+
+@test "a deployed host without --first-deployment is refused, and the refusal names the flag" {
+  deployed_pair
+  run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --boot-disk ata-HPS_SAS_B_0002 --dry-run
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"hps-persist of an earlier deployment"* && "$output" == *"--first-deployment releases it"* ]]
+  [[ "$output" != *"+ umount"* ]]
+}
+
+@test "hps-persist beside another mount is still refused, with the flag" {
+  deployed_pair
+  printf '/hps-persist\n/mnt/data\n' > "$TEST_DIR/disks/sda/mounts"
+  run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --boot-disk ata-HPS_SAS_B_0002 --dry-run --first-deployment
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"is in use (mounted or swap"* ]]
+}
+
 @test "a read-only disk, something that is not a whole disk, and a disk too small are refused" {
   printf '1' > "$TEST_DIR/disks/sda/ro"
   run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --dry-run

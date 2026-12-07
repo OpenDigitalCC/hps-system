@@ -84,14 +84,19 @@ svc_mask() {
 # rest of the boot, and the bus may not be up yet: the first layer boot failed its network step with "Failed to connect to
 # system bus" (bsltest-1, 7 December 2026). So the bus is asked for first (systemctl needs no bus), and the reload is
 # tried a bounded number of times with a pause.
+#
+# A networkd that started before the bus is not on it: the reload then fails with "Unit dbus-org.freedesktop.network1.service
+# not found" for as long as it is tried (bsltest-1, 7 December 2026, ten tries). So after the tries networkd is restarted,
+# which needs no bus and reads the files as it starts; the step fails only when that fails too.
 net_reload() {
-  local n=0 tries="${HPS_NET_RELOAD_TRIES:-10}" pause="${HPS_NET_RELOAD_PAUSE:-1}"
+  local n=0 tries="${HPS_NET_RELOAD_TRIES:-3}" pause="${HPS_NET_RELOAD_PAUSE:-1}"
   systemctl start dbus.service > /dev/null 2>&1 || log "dbus.service could not be started; networkctl is tried all the same"
   until run networkctl reload; do
     n=$((n + 1))
     if [[ "$n" -ge "$tries" ]]; then
-      log "networkctl reload failed $n times: networkd was not told of the changed network files"
-      return 1
+      log "networkctl reload failed $n times: networkd is restarted instead, and reads the network files as it starts"
+      run systemctl restart systemd-networkd.service
+      return
     fi
     sleep "$pause"
   done

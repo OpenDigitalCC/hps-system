@@ -255,13 +255,28 @@ F
   [[ "$output" != *"step failed"* ]]
 }
 
-@test "a reload that never works is tried a bounded number of times, then the network step fails and says so" {
+@test "a reload that never works (networkd is not on the bus) is tried a bounded number of times, then networkd is restarted" {
   unpack_layer
   flaky_networkctl
-  NCTL_FAILS=99 HPS_NET_RELOAD_TRIES=3 HPS_NET_RELOAD_PAUSE=0 run bash "$HPS_RUN_DIR/bundle/init" boot
-  [ "$status" -ne 0 ]
+  NCTL_FAILS=99 HPS_NET_RELOAD_PAUSE=0 run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(grep -c '^networkctl reload' "$CALLS")" -eq 3 ]
-  [[ "$output" == *"networkctl reload failed 3 times"* && "$output" == *"step failed"*"network"* ]]
+  grep -qx 'systemctl restart systemd-networkd.service' "$CALLS"
+  [[ "$output" == *"networkctl reload failed 3 times"* && "$output" != *"step failed"* ]]
+}
+
+@test "when the restart of networkd fails too, the network step fails and says so" {
+  unpack_layer
+  flaky_networkctl
+  cat > "$TEST_DIR/bin/systemctl.real" < "$TEST_DIR/bin/systemctl"
+  cat > "$TEST_DIR/bin/systemctl" <<'F'
+#!/bin/bash
+case "$*" in "restart systemd-networkd.service") echo "systemctl $*" >> "$CALLS"; exit 1 ;; esac
+exec bash "$TEST_DIR/bin/systemctl.real" "$@"
+F
+  NCTL_FAILS=99 HPS_NET_RELOAD_PAUSE=0 run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"step failed"*"network"* ]]
 }
 
 @test "init in local mode (the disk start) contacts nobody: no curl, no report" {

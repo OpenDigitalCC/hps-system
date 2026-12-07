@@ -290,6 +290,15 @@ What it refuses (exit 3), before any command runs, for every disk
     word that these disks may lose what they hold, is what permits the wipe. With the flag the plan wipes the
     signatures of each part, then of the disk, then the table, in that order. A missing tool is exit 4.
 
+A host that is deployed again
+:   A RAM boot of a deployed host assembles its arrays and mounts its `hps-persist` at `/hps-persist` (the image's
+    `fstab`), so its boot disks are in use. That one mount is the layout's own: with `--first-deployment` the plan
+    begins with `umount /hps-persist`, then wipes the signatures of each array on the boot disks and stops it
+    (`mdadm --stop`), each array once, and goes on as for any disk that holds something. Without the flag the
+    refusal names it. Any other mount, or swap, is refused whatever the flags. The certificate and the
+    trusted-dispatcher map are not lost: the deployment writes them to the new `hps-persist` from
+    `/etc/ctrl-exec-agent`, where the RAM boot's pairing put them.
+
 What it never does
 :   Touch a disk that is not named by `--boot-disk`: every device in the plan is a boot disk, one of its
     partitions or one of the two array names (a test reads the plan and fails on any other path).

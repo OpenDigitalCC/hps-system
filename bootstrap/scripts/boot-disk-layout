@@ -61,6 +61,9 @@ umask 022
 DEVROOT=${HPS_DEV_ROOT:-}
 BYID=$DEVROOT/dev/disk/by-id
 MNT=${HPS_LAYOUT_MNT:-/run/hps-boot-layout}
+# where a RAM boot mounts the hps-persist of an earlier deployment (the image's fstab); released with --first-deployment
+PERSIST_MNT=${HPS_LAYOUT_PERSIST_MNT:-/hps-persist}
+RELEASE=0
 EFI_DIR=${HPS_LAYOUT_FIRMWARE_DIR:-/sys/firmware/efi}
 
 BOOT_IDS=()
@@ -195,7 +198,19 @@ for id in "${BOOT[@]}"; do
   if ((min_b == 0 || size < min_b)); then min_b=$size; fi
   # in use: any mount point, or swap, of the disk or of what is on it
   mounts=$(lsblk -nr -o MOUNTPOINTS -- "$dev" | sed '/^$/d' | tr '\n' ' ')
-  [[ -z "$mounts" ]] || refuse "$id is in use (mounted or swap: $mounts)"
+  # One mount is this tool's own: the hps-persist of an earlier deployment, which a RAM boot of a deployed host mounts
+  # at $PERSIST_MNT. A host that is deployed again holds it, so with --first-deployment it is released (unmounted, its
+  # arrays stopped) as the first steps of the plan. Any other mount, or swap, is refused whatever the flags.
+  other=""
+  for m in $mounts; do
+    [[ "$m" == "$PERSIST_MNT" ]] || other+="$m "
+  done
+  if [[ -n "$other" ]]; then
+    refuse "$id is in use (mounted or swap: $mounts)"
+  elif [[ -n "$mounts" ]]; then
+    ((FIRST)) || refuse "$id is in use: it holds the hps-persist of an earlier deployment, mounted at $PERSIST_MNT; --first-deployment releases it and lays the disk out again"
+    RELEASE=1
+  fi
   fstypes=$(lsblk -nr -o FSTYPE -- "$dev" | sed '/^$/d' | sort -u | tr '\n' ' ')
   if [[ " $fstypes" == *" zfs_member "* ]]; then
     refuse "$id holds a pool label (zfs_member): it is a data disk or was one; --first-deployment does not override this, wipe it by hand if it is to be a boot disk"
@@ -237,13 +252,29 @@ if ((${#BOOT[@]} == 2)); then
   MODE=mirror
   PTYPE=fd00
 fi
+# an earlier deployment (--first-deployment): its hps-persist is unmounted, then every array on the boot disks has its
+# signatures wiped (a new array of the same shape would show the old filesystem or the old encrypted volume again) and is
+# stopped, so that its parts are free to be wiped. An array of a pair is under both disks: it is named once.
+if ((RELEASE)); then
+  step umount "$PERSIST_MNT"
+fi
+arrays=""
+for id in "${BOOT[@]}"; do
+  for child in $(lsblk -nr -o PATH,TYPE -- "${DEV[$id]}" | awk '$2 ~ /^(raid|md)/ {print $1}'); do
+    [[ " $arrays " == *" $child "* ]] || arrays+="${arrays:+ }$child"
+  done
+done
+for child in $arrays; do
+  step wipefs --all --force "$child"
+  step mdadm --stop "$child"
+done
 n=0
 for id in "${BOOT[@]}"; do
   dev="/dev/disk/by-id/$id"
   sfx=""
   ((n > 0)) && sfx="-b"
   # a disk that holds something (--first-deployment): every signature of its parts, then of the disk, then the table
-  for child in $(lsblk -nr -o PATH,TYPE -- "${DEV[$id]}" | awk '$2 != "disk" {print $1}'); do
+  for child in $(lsblk -nr -o PATH,TYPE -- "${DEV[$id]}" | awk '$2 != "disk" && $2 !~ /^(raid|md)/ {print $1}'); do
     step wipefs --all --force "$child"
   done
   step wipefs --all --force "$dev"
