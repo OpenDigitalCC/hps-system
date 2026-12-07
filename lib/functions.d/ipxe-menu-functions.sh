@@ -40,10 +40,15 @@ ipxe_cgi_fail () {
 }
 
 ipxe_boot_from_disk () {
-  # Boot from local disk via bios by exiting the iPXE stack
+  # Boot from local disk by leaving iPXE, so that the firmware goes on to its next boot entry.
+  # UEFI: a boot entry that returns success ends the boot: the firmware tries no further entry and
+  # shows its own menu (bsltest-1, 7 December 2026: iPXE "exit", then BdsDxe loads UiApp and no disk is
+  # tried). So under UEFI iPXE leaves with a failure status, which is what makes the firmware try the
+  # next entry of its boot order. A BIOS firmware goes on to the next device on a plain exit.
   ipxe_header
-  echo "echo Handing back to BIOS to boot"
+  echo "echo Handing back to the firmware to boot from disk"
   echo "sleep 5"
+  echo "iseq \${platform} efi && exit 1 ||"
   echo "exit"
 }
 
