@@ -1,0 +1,52 @@
+#!/usr/bin/env perl
+# hps-key-servers: the key servers (Tang) of the cluster and whether each answers, with the volumes that depend on them
+# (docs/STATE-KEYS.md, docs/OPERATOR.md). Read-only: it writes nothing and reads no key. An ips-admin tool, so it works through hps-op.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use JSON::PP;
+use HPS::KeyServers;
+use HPS::Storage;
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-key-servers: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-key-servers list [--json]
+list: every key server the disk hosts (TYPE BSL) are wrapped for, whether it answers now (GET <url>/adv gives HTTP 200, a
+  3 second timeout, asked from the boot server), when that was checked, and for each disk host: its volume (open or closed), the
+  threshold of its policy, how many servers answer for it (as the host sees them, which is how it opens its volume, and from the
+  boot server) and whether its volume opens at its next start. A host's own view is read with the one fixed call
+  state-key-remote status over ctrl-exec; a host that is not paired or does not answer is named, with no guess.
+  A server named in the cluster key key_server_recovery (URLs separated by spaces or commas, hps-cluster-config set) is the
+  recovery key server: normally not running, so its not answering is expected.
+  No key, no state.jwe and no key file is read or printed.
+Exit: 0 ok, 1 failed, 2 usage.
+USAGE
+    return 2;
+}
+
+sub main {
+    my @argv = @_;
+    my $cmd = shift @argv // return usage();
+    return usage() if $cmd eq '--help' || $cmd eq '-h';
+    return usage("unknown command '$cmd'") unless $cmd eq 'list';
+    my $json = 0;
+    for my $a (@argv) {
+        return usage("unknown argument '$a'") unless $a eq '--json';
+        $json = 1;
+    }
+    my $doc = eval { HPS::KeyServers->new(runner => HPS::Storage::Runner::HpsRun->new)->list };
+    if (!$doc) {
+        my $e = $@ || 'no answer';
+        $e =~ s/\s+\z//;
+        print STDERR "hps-key-servers: $e\n";
+        return 1;
+    }
+    print $json ? JSON::PP->new->canonical->encode($doc) . "\n" : HPS::KeyServers::render($doc);
+    return 0;
+}
+
+exit main(@ARGV);

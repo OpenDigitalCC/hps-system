@@ -232,6 +232,9 @@ case "$TOOL" in
       last | series) ;;
       *) refuse "hps-metrics: only last and series are open to ips-admin" ;;
     esac ;;
+  hps-key-servers)
+    BIN=hps-key-servers
+    [[ "${1:-}" == list ]] || refuse "hps-key-servers: only list is open to ips-admin" ;;
   hps-issues)
     BIN=hps-issues
     HINT=" (a sentence cannot go in an argument here: use the tool hps-issues-input, with the text on standard input and '-' in its place: printf '%s\\n' 'the sentence' | hps-op --cred FILE --input hps-issues-input resolve ID --by -)"
