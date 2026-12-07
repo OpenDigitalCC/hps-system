@@ -301,6 +301,11 @@ step_services() {
   # a boot that unit starts before the bundle has written scripts.conf. Without it the agent answers every call with
   # "ctrl-exec-executor is not available" (bsltest-1, 7 December 2026).
   svc_ensure ctrl-exec-executor
+  # the login manager: it is what acts on the ACPI power button, so without it an ordinary stop of the host from outside
+  # (hps-workload stop, a BMC's soft power-off) does nothing. On the generic image nothing started it (bsltest-1, 7 December
+  # 2026: no systemd-logind line on the console, an ordinary stop timed out on a RAM boot and on a disk boot). A failure
+  # here is said and does not stop the layer.
+  svc_ensure systemd-logind || log "warning: systemd-logind could not be started: an ordinary stop of this host from outside may do nothing"
   run systemctl start --no-block hps-agent-pair.service
 }
 

@@ -246,6 +246,56 @@ teardown() {
   [ -x "$S" ]
 }
 
+# a mounted hps-persist with a deployment's files and two kept bundles
+persist_fixture() {
+  P="$TEST_DIR/persist"
+  mkdir -p "$P/hps" "$P/ctrl-exec-agent" "$TEST_DIR/run/b/1111111111111111"
+  printf 'IPS_ADDRESS=10.9.9.9\n' > "$P/bootstrap.conf"
+  printf 'WRAPPED-KEY-MUST-NOT-APPEAR' > "$P/state.jwe"
+  printf 'AGENT-KEY-MUST-NOT-APPEAR' > "$P/ctrl-exec-agent/agent.key"
+  printf 'cert' > "$P/ctrl-exec-agent/agent.crt"
+  printf '1111111111111111\n' > "$P/hps/current"
+  printf '2222222222222222\n' > "$P/hps/previous"
+  printf 'aaaa' > "$P/hps/bundle-1111111111111111.tar.gz"
+  printf 'bb' > "$P/hps/bundle-2222222222222222.tar.gz"
+  ln -s b/1111111111111111 "$TEST_DIR/run/bundle"
+  printf '#!/bin/bash\n[[ "${@: -1}" == "$HPS_DISKSHOW_PERSIST" ]]\n' > "$BIN/mountpoint"
+  chmod +x "$BIN/mountpoint"
+  export HPS_DISKSHOW_PERSIST="$P" HPS_DISKSHOW_RUN_BUNDLE="$TEST_DIR/run/bundle"
+}
+
+@test "persist: the kept bundle's current and previous ids, its archives and the live bundle are shown" {
+  persist_fixture
+  run bash "$S"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"== persist =="*"bootstrap.conf: present, 21 bytes"* ]]
+  [[ "$output" == *"network_layout: none"* ]]
+  [[ "$output" == *"kept bundle current: 1111111111111111"*"kept bundle previous: 2222222222222222"* ]]
+  [[ "$output" == *"bundle-1111111111111111.tar.gz 4 bytes"*"bundle-2222222222222222.tar.gz 2 bytes"* ]]
+  [[ "$output" == *"live bundle: 1111111111111111"* ]]
+}
+
+@test "persist: names and sizes only; the wrapped key and the agent's key are never printed" {
+  persist_fixture
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"state.jwe: present, 27 bytes"* ]]
+  [[ "$output" == *"ctrl-exec-agent: agent.crt agent.key"* ]]
+  [[ "$output" != *MUST-NOT-APPEAR* ]]
+  [[ "$output" != *"IPS_ADDRESS"* ]]
+}
+
+@test "persist: not mounted, or no kept copy, is said in one line each" {
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"== persist =="*"is not mounted"* ]]
+  persist_fixture
+  rm -rf "$P/hps" "$P/ctrl-exec-agent"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"kept bundle: none"* && "$output" == *"ctrl-exec-agent: none"* ]]
+}
+
 @test "the script names no address and no site: it is generic" {
   never -nE '\b10\.125\.|192\.168\.(62|125)\.' "$S"
 }

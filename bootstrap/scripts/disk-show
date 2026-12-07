@@ -16,13 +16,17 @@
 #               it is mounted and left mounted.
 #   boot DEV    for each boot partition (label hps-boot or hps-boot-b): the slots with their VERSION, the variables of
 #               grub/grubenv (saved_entry, next_entry) and the menuentry and linux lines of grub/grub.cfg
+#   persist     what /hps-persist holds for the disk boot, by name and size only: bootstrap.conf, network_layout, state.jwe,
+#               the names of the kept agent files, and the kept layer bundle (the ids in hps/current and hps/previous, the
+#               archives there, and the bundle that is live). No file of it is printed.
 #   efibootmgr  efibootmgr -v, when the host started under UEFI
 #
 # Exit: 0 read (what could not be read is said in its section), 2 usage, 3 refused (not root), 4 lsblk is missing.
 #
 # Test hooks (nothing else): HPS_DISKSHOW_NO_ROOT_CHECK, HPS_DISKSHOW_MNT (mount point base, default /run/hps-disk-show),
 # HPS_DISKSHOW_EFI_DIR (default /sys/firmware/efi), HPS_DISKSHOW_MDSTAT (default /proc/mdstat),
-# HPS_DISKSHOW_CMDLINE (default /proc/cmdline).
+# HPS_DISKSHOW_CMDLINE (default /proc/cmdline), HPS_DISKSHOW_PERSIST (default /hps-persist), HPS_DISKSHOW_RUN_BUNDLE
+# (default /run/hps/bundle).
 set -euo pipefail
 umask 077
 
@@ -30,6 +34,8 @@ MNT_BASE=${HPS_DISKSHOW_MNT:-/run/hps-disk-show}
 EFI_DIR=${HPS_DISKSHOW_EFI_DIR:-/sys/firmware/efi}
 MDSTAT=${HPS_DISKSHOW_MDSTAT:-/proc/mdstat}
 CMDLINE=${HPS_DISKSHOW_CMDLINE:-/proc/cmdline}
+PERSIST=${HPS_DISKSHOW_PERSIST:-/hps-persist}
+RUN_BUNDLE=${HPS_DISKSHOW_RUN_BUNDLE:-/run/hps/bundle}
 ESP_GUID=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
 
 log() { printf '[disk-show] %s\n' "$*" >&2; }
@@ -195,6 +201,35 @@ for dev in "${BOOTS[@]}"; do
     echo "-- no grub/grub.cfg"
   fi
 done
+
+# ---- hps-persist: what the layer keeps for its disk boot ------------------------------------------------------------
+# Names and sizes only, and the ids of the kept bundle. No file of it is printed: bootstrap.conf has no secret but is not
+# this section's business, and the wrapped key and the agent's key are never read.
+section persist
+if ! mountpoint -q "$PERSIST" 2> /dev/null; then
+  echo "$PERSIST is not mounted (a RAM boot of a host that holds no deployment, or one whose hps-persist cannot be read)"
+else
+  for f in bootstrap.conf network_layout state.jwe; do
+    if [[ -e "$PERSIST/$f" ]]; then echo "$f: present, $(stat -c %s "$PERSIST/$f" 2> /dev/null || echo '?') bytes"; else echo "$f: none"; fi
+  done
+  if [[ -d "$PERSIST/ctrl-exec-agent" ]]; then
+    echo "ctrl-exec-agent: $(find "$PERSIST/ctrl-exec-agent" -maxdepth 1 -type f -printf '%f\n' 2> /dev/null | LC_ALL=C sort | tr '\n' ' ')"
+  else
+    echo "ctrl-exec-agent: none (no certificate is kept)"
+  fi
+  if [[ -d "$PERSIST/hps" ]]; then
+    for f in current previous; do
+      id=""
+      [[ -f "$PERSIST/hps/$f" ]] && id=$(head -n 1 "$PERSIST/hps/$f" 2> /dev/null | tr -cd 'a-f0-9' | cut -c1-16)
+      echo "kept bundle $f: ${id:-none}"
+    done
+    find "$PERSIST/hps" -maxdepth 1 -type f -name 'bundle-*.tar.gz' -printf '%f %s bytes\n' 2> /dev/null | LC_ALL=C sort
+    live=$(readlink "$RUN_BUNDLE" 2> /dev/null || true)
+    echo "live bundle: ${live##*/}"
+  else
+    echo "kept bundle: none (no hps directory: this host keeps no copy of the layer bundle)"
+  fi
+fi
 
 # ---- the boot entries of the firmware -------------------------------------------------------------------------------
 section efibootmgr

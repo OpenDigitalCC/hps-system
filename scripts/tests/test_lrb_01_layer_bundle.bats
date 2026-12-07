@@ -225,10 +225,27 @@ unpack_layer() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   grep -qx 'systemctl start ctrl-exec-executor.service' "$CALLS"
   [ "$(grep -n '^systemctl start ctrl-exec-executor.service' "$CALLS" | cut -d: -f1)" -lt "$(grep -n '^systemctl start --no-block hps-agent-pair.service' "$CALLS" | cut -d: -f1)" ]
+  # and the login manager, which acts on the power button
+  grep -qx 'systemctl start systemd-logind.service' "$CALLS"
   : > "$CALLS"
   run bash "$HPS_RUN_DIR/bundle/init" refresh
   [ "$status" -eq 0 ]
   ! grep -q 'start ctrl-exec-executor.service' "$CALLS"
+  ! grep -q 'start systemd-logind.service' "$CALLS"
+}
+
+@test "a login manager that cannot be started is a warning: the pairing is still started and init does not fail" {
+  unpack_layer
+  cat > "$TEST_DIR/bin/systemctl.real" < "$TEST_DIR/bin/systemctl"
+  cat > "$TEST_DIR/bin/systemctl" <<'F'
+#!/bin/bash
+case "$*" in "start systemd-logind.service") echo "systemctl $*" >> "$CALLS"; exit 5 ;; esac
+exec bash "$TEST_DIR/bin/systemctl.real" "$@"
+F
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"warning: systemd-logind could not be started"* ]]
+  grep -q '^systemctl start --no-block hps-agent-pair.service' "$CALLS"
 }
 
 # networkctl needs the system bus, which may not be up when the hook runs at a boot
