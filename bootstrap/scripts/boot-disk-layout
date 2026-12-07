@@ -266,7 +266,7 @@ for id in "${BOOT[@]}"; do
 done
 for child in $arrays; do
   step wipefs --all --force "$child"
-  step mdadm --stop "$child"
+  step md_stop "$child"
 done
 n=0
 for id in "${BOOT[@]}"; do
@@ -365,6 +365,28 @@ rereadpt() {
     fi
   done
   log "the kernel still refuses to re-read the partition table of $disk after $tries attempts: something holds the disk open (see: fuser or lsof on the device, udevadm info)"
+  return 1
+}
+
+# md_stop <array>: stop an array of an earlier deployment. The wipe just before it makes udev open the array again to
+# read it, and mdadm then says "Cannot get exclusive access" (bsltest-1, 7 December 2026: the first stop after a wipe
+# failed at once). So udev is settled first and the stop is tried a bounded number of times with a pause; when it still
+# fails, what holds the array is for the operator to find, and the step fails.
+# Test hooks: HPS_LAYOUT_MDSTOP_TRIES (default 10), HPS_LAYOUT_MDSTOP_PAUSE (seconds, default 1).
+md_stop() {
+  local md=$1 tries=${HPS_LAYOUT_MDSTOP_TRIES:-10} pause=${HPS_LAYOUT_MDSTOP_PAUSE:-1} i=0
+  while ((i < tries)); do
+    i=$((i + 1))
+    udevadm settle || true
+    if mdadm --stop "$md"; then
+      return 0
+    fi
+    log "the array $md could not be stopped (attempt $i of $tries); waiting ${pause}s for what holds it to let go"
+    if ((i < tries)); then
+      sleep "$pause"
+    fi
+  done
+  log "the array $md still cannot be stopped after $tries attempts: something holds it open (a mount, a process, a volume opened on it; see: lsblk, fuser on the device)"
   return 1
 }
 

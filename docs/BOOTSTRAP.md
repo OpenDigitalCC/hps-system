@@ -294,7 +294,8 @@ A host that is deployed again
 :   A RAM boot of a deployed host assembles its arrays and mounts its `hps-persist` at `/hps-persist` (the image's
     `fstab`), so its boot disks are in use. That one mount is the layout's own: with `--first-deployment` the plan
     begins with `umount /hps-persist`, then wipes the signatures of each array on the boot disks and stops it
-    (`mdadm --stop`), each array once, and goes on as for any disk that holds something. Without the flag the
+    (`md_stop`: `mdadm --stop` after `udevadm settle`, tried up to ten times a second apart, because udev opens an
+    array again just after its wipe), each array once, and goes on as for any disk that holds something. Without the flag the
     refusal names it. Any other mount, or swap, is refused whatever the flags. The certificate and the
     trusted-dispatcher map are not lost: the deployment writes them to the new `hps-persist` from
     `/etc/ctrl-exec-agent`, where the RAM boot's pairing put them.

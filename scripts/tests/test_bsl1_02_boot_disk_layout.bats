@@ -346,14 +346,60 @@ deployed_pair() {
   run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --boot-disk ata-HPS_SAS_B_0002 --dry-run --first-deployment
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(grep -c '^+ umount /hps-persist$' <<< "$output")" -eq 1 ]
-  [ "$(grep -c '^+ mdadm --stop /dev/md127$' <<< "$output")" -eq 1 ]
-  [ "$(grep -c '^+ mdadm --stop /dev/md126$' <<< "$output")" -eq 1 ]
+  [ "$(grep -c '^+ md_stop /dev/md127$' <<< "$output")" -eq 1 ]
+  [ "$(grep -c '^+ md_stop /dev/md126$' <<< "$output")" -eq 1 ]
   [ "$(grep -c '^+ wipefs --all --force /dev/md127$' <<< "$output")" -eq 1 ]
   ln() { grep -n -- "$1" <<< "$output" | head -n 1 | cut -d: -f1; }
   [ "$(ln '^+ umount /hps-persist$')" -lt "$(ln '^+ wipefs --all --force /dev/md127$')" ]
-  [ "$(ln '^+ wipefs --all --force /dev/md127$')" -lt "$(ln '^+ mdadm --stop /dev/md127$')" ]
-  [ "$(ln '^+ mdadm --stop /dev/md126$')" -lt "$(ln '^+ wipefs --all --force /dev/sda1$')" ]
-  [ "$(ln '^+ mdadm --stop /dev/md126$')" -lt "$(ln '^+ sgdisk --zap-all')" ]
+  [ "$(ln '^+ wipefs --all --force /dev/md127$')" -lt "$(ln '^+ md_stop /dev/md127$')" ]
+  [ "$(ln '^+ md_stop /dev/md126$')" -lt "$(ln '^+ wipefs --all --force /dev/sda1$')" ]
+  [ "$(ln '^+ md_stop /dev/md126$')" -lt "$(ln '^+ sgdisk --zap-all')" ]
+}
+
+# mdadm that refuses --stop (the array is held open) as many times as $TEST_DIR/mdbusy says
+busy_mdadm() {
+  rm -f "$BIN/mdadm"
+  cat > "$BIN/mdadm" << 'EOF'
+#!/bin/bash
+printf 'mdadm' >> "$SHIM_LOG"
+for a in "$@"; do printf ' %s' "$a" >> "$SHIM_LOG"; done
+printf '\n' >> "$SHIM_LOG"
+if [[ "$1" == --stop ]]; then
+  n=$(cat "$TEST_DIR/mdbusy" 2> /dev/null || echo 0)
+  if ((n > 0)); then
+    echo $((n - 1)) > "$TEST_DIR/mdbusy"
+    echo "mdadm: Cannot get exclusive access to $2:Perhaps a running process, mounted filesystem or active volume group?" >&2
+    exit 1
+  fi
+fi
+exit 0
+EOF
+  chmod +x "$BIN/mdadm"
+}
+
+@test "an array held open just after its wipe is stopped at a later try, each try after a settle" {
+  deployed_pair
+  busy_mdadm
+  printf '2' > "$TEST_DIR/mdbusy"
+  run env HPS_LAYOUT_MDSTOP_PAUSE=0 bash "$L" --boot-disk ata-HPS_SAS_A_0001 --boot-disk ata-HPS_SAS_B_0002 --firmware efi --first-deployment
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  # two refusals and a third try for the first array, one try for the second
+  [ "$(grep -c '^mdadm --stop /dev/md127$' "$SHIM_LOG")" -eq 3 ]
+  [ "$(grep -c '^mdadm --stop /dev/md126$' "$SHIM_LOG")" -eq 1 ]
+  [[ "$output" == *"could not be stopped (attempt 2 of 10)"* ]]
+  [ "$(sed -n '1,/^mdadm --stop/p' "$SHIM_LOG" | grep -c '^udevadm settle')" -ge 1 ]
+  grep -q '^umount /hps-persist$' "$SHIM_LOG"
+}
+
+@test "an array that is never let go fails the step after a bounded number of tries, and nothing is wiped after it" {
+  deployed_pair
+  busy_mdadm
+  printf '1000' > "$TEST_DIR/mdbusy"
+  run env HPS_LAYOUT_MDSTOP_PAUSE=0 HPS_LAYOUT_MDSTOP_TRIES=3 bash "$L" --boot-disk ata-HPS_SAS_A_0001 --boot-disk ata-HPS_SAS_B_0002 --firmware efi --first-deployment
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '^mdadm --stop' "$SHIM_LOG")" -eq 3 ]
+  [[ "$output" == *"still cannot be stopped after 3 attempts"* && "$output" == *"failed: step "*"md_stop"* ]]
+  ! grep -q '^sgdisk' "$SHIM_LOG"
 }
 
 @test "a deployed host without --first-deployment is refused, and the refusal names the flag" {

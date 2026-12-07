@@ -1,0 +1,1 @@
+- **Fixed** the stop of an old array when a host is deployed again. `mdadm --stop` ran straight after the wipe of the array and failed with `Cannot get exclusive access`. The layout now settles udev first and tries the stop up to ten times, one second apart, and says plainly when the array is still held.
