@@ -109,12 +109,15 @@ teardown() {
 }
 
 @test "vm-console-log --qemu: tails the QEMU process log, not the serial log" {
-  seq 1 10 > "$HPS_LIBVIRT_LOGDIR/vm1-serial.log"
+  # the serial log holds a marker no other output can hold by chance. It was the numbers 1 to 10 with a check for "10",
+  # and the test failed once on the gate machine (7 December 2026) with nothing in it changed; the output of that run was
+  # not kept, so the chance match (a "10" in a random temporary path) is the likely cause, not a shown one.
+  printf 'serial-only-marker-line\n' > "$HPS_LIBVIRT_LOGDIR/vm1-serial.log"
   printf 'qemu-system-x86_64: -blockdev x: Permission denied\n' > "$HPS_LIBVIRT_LOGDIR/vm1.log"
   run bash "$S/vm-console-log" vm1 --qemu
   [ "$status" -eq 0 ]
   [[ "$output" == *"Permission denied"* ]]
-  [[ "$output" != *"10"* ]]
+  [[ "$output" != *"serial-only-marker-line"* ]]
   rm "$HPS_LIBVIRT_LOGDIR/vm1.log"
   run bash "$S/vm-console-log" vm1 --qemu
   [ "$status" -eq 4 ]
