@@ -78,6 +78,7 @@ fi
 [[ "$MODE" != local ]] || IPS=""
 [[ -n "$IPS" || "$MODE" == local ]] || die "no hps.ips= on the kernel command line and no IPS_ADDRESS in bootstrap.conf"
 
+# shellcheck disable=SC2034  # read by the sourced init-common
 OS_NAME=debian
 OS_VERSION="$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "${HPS_ROOT}/etc/os-release" 2> /dev/null | head -n 1 || true)"
 OS_VERSION="${OS_VERSION:-13}"

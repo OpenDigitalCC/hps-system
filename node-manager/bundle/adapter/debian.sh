@@ -21,6 +21,7 @@
 # UNITS_CHANGED (the units unit_install replaced since the last units_reload).
 
 # adapter_init <ips> <os version>
+# shellcheck disable=SC2034  # read by the files that source this adapter
 adapter_init() {
   SYSTEMD_RUN_DIR="${HPS_SYSTEMD_DIR:-${HPS_ROOT:-}/run/systemd/system}"
   NETWORK_RUN_DIR="${HPS_NETWORK_DIR:-${HPS_ROOT:-}/run/systemd/network}"

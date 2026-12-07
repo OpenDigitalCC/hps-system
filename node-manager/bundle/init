@@ -183,6 +183,7 @@ step_packages() {
   [[ -z "$NAGIOS_CHECK_PKG" ]] || NAGIOS_CHECK="$(pkg_nagios_check "$NAGIOS_CHECK_PKG")"
   [[ -z "$NAGIOS_PLUGINS_PKG" ]] || NAGIOS_PLUGINS="$(pkg_nagios_plugins "$NAGIOS_PLUGINS_PKG")"
   if ((${#rest[@]} > 0)); then
+    # shellcheck disable=SC2034  # read by init-common (the result line)
     pkg_add "${rest[@]}" || { INIT_FAIL_MARK="packages ${PKG_FAIL_REASON:-the package step failed}"; die "adding the packages failed"; }
     [[ "${PKG_KEPT:-0}" -eq 0 ]] || log "$PKG_KEPT package(s) kept at the release this node booted on (${PKG_KEPT_NAMES}); the new release is taken at the next boot"
     # the answer of a refresh: two marked lines, the counts alone on the first (always readable) and the names on the second (a name
