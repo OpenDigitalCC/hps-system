@@ -103,7 +103,7 @@ stops() {
 # The guests of one group (same priority, same storage role) stop at the same time, the groups one
 # after the other (lab 2026-12-02: five machines one by one outlasted the IPS wait of 120 s).
 # The fake vm-stop logs "begin <vm>", waits until the peers named in $TEST_DIR/peers/<vm> have
-# logged their own begin (no sleep: the wait is a bounded spin on the log), then logs "end <vm>".
+# logged their own begin (the wait is bounded: at most 300 checks of the log, 10 ms apart), then logs "end <vm>".
 # A vm-stop that runs one guest at a time never sees its peer begin, so it is cut off by the
 # budget and the order below does not come out.
 group_rig() {
@@ -120,7 +120,8 @@ if [[ -r "$TEST_DIR/peers/$vm" ]]; then
     n=0
     until grep -q "^begin $peer\$" "$SHIM_LOG"; do
       n=$((n + 1))
-      [[ "$n" -lt 3000 ]] || break
+      [[ "$n" -lt 300 ]] || break
+      sleep 0.01
     done
   done
 fi
