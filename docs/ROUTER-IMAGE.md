@@ -143,8 +143,14 @@ the `.sha256` beside it before anything is copied; a mismatch, a file with no
 checksum, a version the source does not hold (the router's package must be
 there) or a seed file of that name that differs refuses the whole add. The seed
 gets a `SHA256SUMS` for the version. `--dry-run` prints what would be copied.
-It makes no network call. Example: `ce-seed-add.sh plugin 0.3.24 <release dir>
-<seed>`; then set `PLUGIN_VERSION=0.3.24` in the router's parameters.
+It makes no network call. Example: `ce-seed-add.sh plugin 0.3.29 <release dir>
+<seed>`; then set `PLUGIN_VERSION=0.3.29` in the router's parameters. The agent is added the
+same way (`ce-seed-add.sh agent 0.14.26 <core dist> <seed>`, then `AGENT_VERSION=0.14.26`).
+
+From plugins 0.3.29, `openwrt-dns-host-change` (`add` and `remove`) rolls back on its own
+unless `openwrt-network-confirm confirm dns_host` follows within the window (60 s by default).
+Nothing in this repository calls `openwrt-dns-host-change`; a script or runbook outside it that
+does needs the confirm line before the router takes 0.3.29.
 
 ## What the next build needs from an operator
 
