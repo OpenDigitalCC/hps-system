@@ -49,7 +49,12 @@
 #
 # Test hooks (nothing else): HPS_DEV_ROOT (prefix of /dev), HPS_LAYOUT_ALLOW_FILES (a path need not be a block
 # device), HPS_LAYOUT_NO_ROOT_CHECK, HPS_LAYOUT_MNT (the mount point root, default /run/hps-boot-layout),
-# HPS_LAYOUT_FIRMWARE_DIR (default /sys/firmware/efi).
+# HPS_LAYOUT_FIRMWARE_DIR (default /sys/firmware/efi), HPS_LAYOUT_REREAD_TRIES and HPS_LAYOUT_REREAD_PAUSE (the
+# bounded retry of the partition table re-read: 10 tries, 1 s apart).
+#
+# Two steps of the plan are functions of this script, not tools: "rereadpt DISK" (udev settled, then blockdev
+# --rereadpt, retried while the kernel says busy, then failed with a plain message) and "check_esp_loader MOUNT"
+# (after grub-install --removable: EFI/BOOT/BOOTX64.EFI must be on the ESP, else the step fails).
 set -euo pipefail
 umask 022
 
@@ -250,7 +255,7 @@ for id in "${BOOT[@]}"; do
     -n "4:0:+${PERSIST_MIB}M" -t "4:$PTYPE" -c 4:hps-persist \
     -n "5:0:+${state_mib}M" -t "5:$PTYPE" -c 5:hps-state \
     "$dev"
-  step blockdev --rereadpt "$dev"
+  step rereadpt "$dev"
   step udevadm settle
   step mkfs.vfat -F 32 -n "HPS-ESP${sfx^^}" "$(part "$id" 2)"
   step mkfs.ext4 -F -q -L "hps-boot$sfx" "$(part "$id" 3)"
@@ -279,6 +284,7 @@ for id in "${BOOT[@]}"; do
   if [[ "$FIRMWARE" == efi ]]; then
     step mount "$(part "$id" 2)" "$m/esp"
     step grub-install --target=x86_64-efi --efi-directory="$m/esp" --boot-directory="$m/boot" --removable --no-nvram "$dev"
+    step check_esp_loader "$m/esp"
     step umount "$m/esp"
   else
     step grub-install --target=i386-pc --boot-directory="$m/boot" "$dev"
@@ -309,6 +315,39 @@ if ((DRY)); then
   echo "DRY-RUN nothing was changed"
   exit 0
 fi
+
+# rereadpt <disk>: make the kernel read the new partition table. The kernel refuses (EBUSY) while udev still holds
+# the disk open after the wipe and the new table, so udev is settled first and the call is retried a bounded number
+# of times with a pause; when it still refuses, that is said plainly and the step fails.
+# Test hooks: HPS_LAYOUT_REREAD_TRIES (default 10), HPS_LAYOUT_REREAD_PAUSE (seconds, default 1).
+rereadpt() {
+  local disk=$1 tries=${HPS_LAYOUT_REREAD_TRIES:-10} pause=${HPS_LAYOUT_REREAD_PAUSE:-1} i=0
+  while ((i < tries)); do
+    i=$((i + 1))
+    udevadm settle || true
+    if blockdev --rereadpt "$disk"; then
+      return 0
+    fi
+    log "the kernel could not re-read the partition table of $disk (attempt $i of $tries); waiting ${pause}s for udev to let go"
+    if ((i < tries)); then
+      sleep "$pause"
+    fi
+  done
+  log "the kernel still refuses to re-read the partition table of $disk after $tries attempts: something holds the disk open (see: fuser or lsof on the device, udevadm info)"
+  return 1
+}
+
+# check_esp_loader <mounted esp>: grub-install --removable must have left the fallback loader the firmware looks
+# for; say so, or fail, before the ESP is unmounted.
+check_esp_loader() {
+  local esp=$1 f
+  f="$esp/EFI/BOOT/BOOTX64.EFI"
+  if [[ ! -s "$f" ]]; then
+    log "grub-install reported no error but $f is not there (or is empty): the firmware has no loader to start on this disk"
+    return 1
+  fi
+  log "loader present: EFI/BOOT/BOOTX64.EFI $(wc -c < "$f") bytes on $esp"
+}
 
 cleanup() {
   local m

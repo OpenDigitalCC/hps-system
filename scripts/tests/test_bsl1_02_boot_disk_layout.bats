@@ -26,9 +26,43 @@ printf '\n' >> "$SHIM_LOG"
 exit 0
 EOF
   chmod +x "$BIN/shim"
-  for t in sgdisk wipefs blockdev udevadm mkfs.vfat mkfs.ext4 mount umount grub-install mdadm; do
+  for t in sgdisk wipefs udevadm mkfs.vfat mkfs.ext4 mount umount mdadm; do
     ln -s shim "$BIN/$t"
   done
+  # grub-install leaves the removable loader on the ESP it is given, as the real one does
+  cat > "$BIN/grub-install" << 'EOF2'
+#!/bin/bash
+printf 'grub-install' >> "$SHIM_LOG"
+for a in "$@"; do printf ' %s' "$a" >> "$SHIM_LOG"; done
+printf '\n' >> "$SHIM_LOG"
+[[ "${SHIM_FAIL_ON:-}" == grub-install ]] && exit 5
+for a in "$@"; do
+  case "$a" in
+    --efi-directory=*)
+      mkdir -p "${a#--efi-directory=}/EFI/BOOT"
+      [[ -n "${SHIM_NO_LOADER:-}" ]] || printf 'loader' > "${a#--efi-directory=}/EFI/BOOT/BOOTX64.EFI"
+      ;;
+  esac
+done
+exit 0
+EOF2
+  chmod +x "$BIN/grub-install"
+  # blockdev: refuses (busy) as many times as $TEST_DIR/busy says, then answers
+  cat > "$BIN/blockdev" << 'EOF2'
+#!/bin/bash
+printf 'blockdev' >> "$SHIM_LOG"
+for a in "$@"; do printf ' %s' "$a" >> "$SHIM_LOG"; done
+printf '\n' >> "$SHIM_LOG"
+n=$(cat "$TEST_DIR/busy" 2> /dev/null || echo 0)
+if ((n > 0)); then
+  echo $((n - 1)) > "$TEST_DIR/busy"
+  echo "blockdev: ioctl error on BLKRRPART: Device or resource busy" >&2
+  exit 1
+fi
+exit 0
+EOF2
+  chmod +x "$BIN/blockdev"
+  export HPS_LAYOUT_REREAD_PAUSE=0
   printf '#!/bin/bash\nexit 1\n' > "$BIN/mountpoint"     # nothing is left mounted: the cleanup at the end finds nothing to unmount
   chmod +x "$BIN/mountpoint"
   # lsblk: answers from $SHIM_DISKS/<device basename>/{type,size,ro,mounts,fstypes,pttype,children}
@@ -344,11 +378,64 @@ disk() {
   [[ "$output" != *DRY-RUN* ]]
   [ "$(grep '^+ ' <<< "$output" | sed 's/^+ //')" == "$plan" ]
   # the shims recorded the commands in the plan's order (the plan words are quoted, the log's are not: compare names)
-  [ "$(awk '{print $1}' "$SHIM_LOG" | tr '\n' ' ')" == "$(awk '$1 != "mkdir" {print $1}' <<< "$plan" | tr '\n' ' ')" ]
+  [ "$(awk '{print $1}' "$SHIM_LOG" | tr '\n' ' ')" == "$(awk '$1 != "mkdir" && $1 != "check_esp_loader" {if ($1 == "rereadpt") print "udevadm blockdev"; else print $1}' <<< "$plan" | tr '\n' ' ')" ]
   # sgdisk runs before any mkfs of the same disk, mdadm after the tables, grub-install last
   [ "$(awk '{print $1}' "$SHIM_LOG" | grep -n '^sgdisk' | head -n 1 | cut -d: -f1)" -lt "$(awk '{print $1}' "$SHIM_LOG" | grep -n '^mkfs' | head -n 1 | cut -d: -f1)" ]
   [ "$(awk '{print $1}' "$SHIM_LOG" | grep -n '^mdadm' | head -n 1 | cut -d: -f1)" -gt "$(awk '{print $1}' "$SHIM_LOG" | grep -n '^sgdisk' | tail -n 1 | cut -d: -f1)" ]
   [ "$(awk '{print $1}' "$SHIM_LOG" | grep -n '^grub-install' | head -n 1 | cut -d: -f1)" -gt "$(awk '{print $1}' "$SHIM_LOG" | grep -n '^mdadm' | tail -n 1 | cut -d: -f1)" ]
+}
+
+@test "the partition table re-read waits for udev and is retried while the kernel says busy" {
+  printf '3' > "$TEST_DIR/busy"
+  run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --firmware efi
+  [ "$status" -eq 0 ]
+  # three refusals and a fourth try that passes: four blockdev calls for the one disk, each after a settle
+  [ "$(grep -c '^blockdev --rereadpt' "$SHIM_LOG")" -eq 4 ]
+  [[ "$output" == *"attempt 3 of 10"* ]]
+  [ "$(awk '{print $1}' "$SHIM_LOG" | sed -n '1,/^blockdev/p' | grep -c '^udevadm')" -ge 1 ]
+}
+
+@test "the partition table re-read is bounded: a kernel that never lets go fails the step, says why, and runs nothing after" {
+  printf '1000' > "$TEST_DIR/busy"
+  run env HPS_LAYOUT_REREAD_TRIES=4 bash "$L" --boot-disk ata-HPS_SAS_A_0001 --firmware efi
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '^blockdev --rereadpt' "$SHIM_LOG")" -eq 4 ]
+  [[ "$output" == *"still refuses to re-read the partition table"*"after 4 attempts"* ]]
+  [[ "$output" == *"failed: step "*"rereadpt"* ]]
+  ! grep -q '^mkfs' "$SHIM_LOG"
+}
+
+@test "the plan shows the re-read as one step, ahead of the filesystems" {
+  run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --firmware efi --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"+ rereadpt /dev/disk/by-id/ata-HPS_SAS_A_0001"* ]]
+  r=$(grep -n '^+ rereadpt' <<< "$output" | cut -d: -f1)
+  m=$(grep -n '^+ mkfs.vfat' <<< "$output" | cut -d: -f1)
+  [ "$r" -lt "$m" ]
+}
+
+@test "the loader is checked on each ESP before it is unmounted: BOOTX64.EFI is there, or the run fails" {
+  run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --boot-disk ata-HPS_SAS_B_0002 --firmware efi --dry-run
+  [ "$(grep -c '^+ check_esp_loader' <<< "$output")" -eq 2 ]
+  g=$(grep -n '^+ grub-install' <<< "$output" | head -n 1 | cut -d: -f1)
+  c=$(grep -n '^+ check_esp_loader' <<< "$output" | head -n 1 | cut -d: -f1)
+  u=$(grep -n '^+ umount .*/esp' <<< "$output" | head -n 1 | cut -d: -f1)
+  [ "$g" -lt "$c" ]
+  [ "$c" -lt "$u" ]
+  run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --boot-disk ata-HPS_SAS_B_0002 --firmware efi
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"loader present: EFI/BOOT/BOOTX64.EFI"* ]]
+  rm -rf "$TEST_DIR/mnt"
+  run env SHIM_NO_LOADER=1 bash "$L" --boot-disk ata-HPS_SAS_A_0001 --firmware efi
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"BOOTX64.EFI is not there"* ]]
+  [[ "$output" == *"failed: step "*"check_esp_loader"* ]]
+}
+
+@test "BIOS firmware: no loader file is looked for on an ESP" {
+  run bash "$L" --boot-disk ata-HPS_SAS_A_0001 --firmware bios --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" != *check_esp_loader* ]]
 }
 
 @test "a command that fails stops the run, says which step and which disks, and runs nothing after" {
