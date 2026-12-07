@@ -92,6 +92,9 @@ teardown() { rm -rf "$TEST_DIR"; }
 @test "a deployed host: no certificate in /etc, one on hps-persist: it is put back and the agent started, no pairing" {
   mkdir -p "$TEST_DIR/persist/ctrl-exec-agent"
   echo CERT > "$TEST_DIR/persist/ctrl-exec-agent/agent.crt"; echo KEY > "$TEST_DIR/persist/ctrl-exec-agent/agent.key"; echo CA > "$TEST_DIR/persist/ctrl-exec-agent/ca.crt"
+  # the test machine's own groups are not the test's: a machine that has the agent installed has the group, and a test user cannot chgrp to it
+  printf '#!/usr/bin/env bash\nexit 2\n' > "$TEST_DIR/fakebin/getent"
+  chmod +x "$TEST_DIR/fakebin/getent"
   printf 'BOOT_IMAGE=/vmlinuz root=live:LABEL=x\n' > "$HPS_CMDLINE"
   run bash "$S"
   [ "$status" -eq 0 ]
