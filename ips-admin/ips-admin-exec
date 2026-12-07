@@ -13,7 +13,9 @@
 #      A-Z a-z 0-9 _ . , : = @ + -, no "..", and a "/" only inside an IPv4
 #      CIDR (10.0.0.1/24) or, for hps-storage only, in exactly the dataset
 #      forms hps-storage itself accepts (<pool>/enc, <pool>/enc/<name>,
-#      <pool>/enc/vm/<name>; HPS::Storage $DS_RE); no shell metacharacter,
+#      <pool>/enc/vm/<name>; HPS::Storage $DS_RE), or as the value of
+#      hps-cluster-config set keyserver_recovery, key server URLs
+#      (http://host[:port], a comma between two); no shell metacharacter,
 #      space, quote or newline ever passes, and no argument can name a file. At
 #      most 64 arguments;
 #   3. a few tools are narrowed to their open subcommands (hps-bmc: status, sensors, storage,
@@ -263,12 +265,20 @@ DATASET_RE='^[a-z][a-z0-9_.-]*/enc(/(vm/)?[A-Za-z0-9_-]+)?$'
 # hps-node carry-in --image <ref>: the one value that is not a token, a podman image reference
 # (docker.io/library/ips-hps:latest), checked here as cnh-ips-run checks it.
 IMAGE_RE='^[a-z0-9][a-z0-9._/:@-]{0,254}$'
+# hps-cluster-config set keyserver_recovery <urls>: the one cluster key whose value is a URL. Key server URLs and
+# nothing broader: http://host[:port], a comma between two, no path, no query, no user part. The tool's own rule for
+# the key (HPS::ClusterConfig) is the final check.
+KEYSRV_ONE='http://[A-Za-z0-9]([A-Za-z0-9.-]{0,62}[A-Za-z0-9])?(:[0-9]{1,5})?'
+KEYSRV_RE="^${KEYSRV_ONE}(,${KEYSRV_ONE})*\$"
 n=0
 prev=""
 for a in "$@"; do
   n=$((n + 1))
   if [[ "$a" == */* && "$TOOL" == hps-node && "$prev" == --image ]]; then
     [[ "$a" =~ $IMAGE_RE ]] || refuse "argument $n: --image takes a plain image reference"
+  elif [[ "$a" == */* && "$TOOL" == hps-cluster-config && "$prev" == keyserver_recovery ]]; then
+    [[ ${#a} -le 256 && "$a" =~ $KEYSRV_RE ]] ||
+      refuse "argument $n: keyserver_recovery takes key server URLs, http://host[:port], a comma between two"
   elif [[ "$a" == */* ]]; then
     if [[ "$TOOL" == hps-storage ]]; then
       [[ ${#a} -le 256 && ( "$a" =~ $CIDR_RE || "$a" =~ $DATASET_RE ) ]] ||

@@ -21,7 +21,7 @@ setup() {
   mkdir -p "$TEST_DIR/sys/bin" "$TEST_DIR/bin" "$TEST_DIR/conf" "$TEST_DIR/launch"
   export HPS_BASE="$TEST_DIR"
   printf 'HPS_SYSTEM_BASE=%s\nHPS_CONFIG_BASE=%s/config\n' "$TEST_DIR/sys" "$TEST_DIR" > "$TEST_DIR/hps.conf"
-  for t in hps-tenant hps-node hps-onboard hps-state hps-state-push-queued; do
+  for t in hps-tenant hps-node hps-onboard hps-state hps-state-push-queued hps-cluster-config; do
     cat > "$TEST_DIR/sys/bin/$t" <<'EOT'
 #!/bin/bash
 echo "tool=${0##*/} args=$*"
@@ -200,4 +200,25 @@ treq() {
   [ "$status" -eq 3 ]
   run treq "$TENT" hps-state '["status"]'
   [ "$status" -eq 3 ]
+}
+
+@test "hps-cluster-config set keyserver_recovery takes key server URLs, and a '/' nowhere else" {
+  run "$W/hps-cluster-config" set keyserver_recovery http://10.100.1.2:7501
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"tool=hps-cluster-config args=set keyserver_recovery http://10.100.1.2:7501"* ]]
+  run "$W/hps-cluster-config" set keyserver_recovery http://keys.local,http://10.100.1.2:7501
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local bad
+  for bad in http://10.100.1.2:7501/adv http://a@10.100.1.2 https://10.100.1.2 http://10.100.1.2:7501?x=1 \
+    http:///etc http://-x http://a..b http://10.100.1.2:7501, /etc/passwd http://10.100.1.2/../x; do
+    run "$W/hps-cluster-config" set keyserver_recovery "$bad"
+    [ "$status" -eq 2 ] || { echo "admitted: $bad"; echo "$output"; false; }
+    [[ "$output" != *"tool="* ]]
+  done
+  # the admission is for this key only: the same URL as the value of another key is refused as before
+  run "$W/hps-cluster-config" set dns_domain http://10.100.1.2:7501
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"a '/' is accepted only in an IPv4 CIDR"* ]]
+  run "$W/hps-node" resources http://10.100.1.2:7501
+  [ "$status" -eq 2 ]
 }
