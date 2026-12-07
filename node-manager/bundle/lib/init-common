@@ -1,0 +1,281 @@
+# shellcheck shell=bash
+# init-common - what the node bundle's init and the layer bundle's init share (docs/BUNDLE.md, "The init result" and "Boot progress"):
+# the logging, the IPS calls, the progress reports and the init result. Sourced by init, never run.
+#
+# The caller sets, before it sources this file: HERE (the bundle directory), HPS_RUN_DIR, HPS_CMDLINE and MODE
+# (boot, refresh or, for the layer, local). It sets IPS, OS_NAME and OS_VERSION when it knows them and, after sourcing,
+# calls `trap init_report EXIT`, prog_init, and prog_network where it wants them. Nothing here runs by itself.
+
+
+log() {
+  printf '[hps-init] %s\n' "$*" >&2
+}
+
+# run <command...>: log then execute; the caller decides what a failure means.
+# run <command...>: log then execute; the caller decides what a failure means. The log line has the command's words but never the value of
+# an --option (a cache key, a substituter): the lines the operator reads (hps-log host, hps-node journal) are withheld whole when a word on
+# them looks like a secret, and a result must not share a line with one.
+run() {
+  local -a shown=()
+  local w skip=0
+  for w in "$@"; do
+    if ((skip == 2)); then shown+=("$w"); skip=1; continue; fi       # the option's name
+    if ((skip == 1)); then shown+=("<value>"); skip=0; continue; fi  # its value is not shown
+    shown+=("$w")
+    [[ "$w" == --option ]] && skip=2
+  done
+  log "+ ${shown[*]}"
+  "$@"
+}
+
+cmdline_value() {
+  local key="$1" word
+  for word in $(cat "$HPS_CMDLINE"); do
+    if [[ "$word" == "$key="* ]]; then
+      printf '%s\n' "${word#"$key"=}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ips_url() {
+  printf 'http://%s/cgi-bin/boot_manager.sh?cmd=%s' "$IPS" "$1"
+}
+
+# fetch_text <cmd>: the IPS's answer to boot_manager.sh?cmd=<cmd>.
+fetch_text() {
+  run curl -fsS --max-time 60 "$(ips_url "$1")"
+}
+
+# ips_log <message>: one line in the IPS log, best effort.
+ips_log() {
+  [[ -n "${IPS:-}" ]] || return 0
+  curl -fs --max-time 5 -G --data-urlencode "message=$*" --data-urlencode "function=node-bundle" \
+    "$(ips_url log_message)" > /dev/null 2>&1 || true
+}
+
+die() {
+  INIT_LAST_ERR="$*"
+  log "error: $*"
+  ips_log "error: $*"
+  # the last line, marked, for whoever reads the end of the output (hps-node bundle-refresh shows it as the reason); a boot
+  # prints it from the exit trap, after the report
+  [[ -z "${INIT_FAIL_MARK:-}" || "$MODE" == boot ]] || printf 'HPS-INIT-FAILED %s\n' "$INIT_FAIL_MARK" >&2
+  exit 1
+}
+
+#-------------------------------------------------------------------------------
+# The init result, reported to the IPS as the pinned images report it
+#-------------------------------------------------------------------------------
+# The pinned images (node-manager/base/n_init-functions.sh, n_init_report) POST
+# {boot_id, pin, started_at, finished_at, steps[{name, rc, seconds, message}]} to
+# boot_manager.sh?cmd=host_init_result at the end of their init; the IPS keeps it as the
+# host's init_result and init_ok, which "hps-onboard list --all" (INIT, LAST INIT) and
+# "hps-onboard show" (Last boot) read. A starter boot reports the same record, with
+# the bundle, the OS and its release besides, at the end of every boot: ok, or the
+# steps that failed. The report is made from an EXIT trap, so an init that stops at a
+# failed step (die, set -e) reports as well; it never changes init's exit status and
+# never blocks the boot (10 s).
+INIT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+INIT_STEPS=""
+INIT_CUR=""
+INIT_CUR_AT=0
+INIT_LAST_ERR=""
+INIT_REPORTED=0
+
+# json_str <text>: the text as the inside of a JSON string.
+json_str() {
+  printf '%s' "$1" | tr '\n' ' ' | tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# init_note <name> <rc> [seconds] [message]: one step of the record.
+init_note() {
+  local sep=""
+  [[ -z "$INIT_STEPS" ]] || sep=","
+  INIT_STEPS="${INIT_STEPS}${sep}{\"name\":\"$(json_str "$1")\",\"rc\":$2,\"seconds\":${3:-0},\"message\":\"$(json_str "${4:-}")\"}"
+}
+
+#-------------------------------------------------------------------------------
+# Boot progress, to the IPS, as it happens
+#-------------------------------------------------------------------------------
+# The init result above is sent at the end, so a boot that stalls reports nothing, and the
+# forwarded log (role_logs) starts only after the packages step. So each step of the
+# sequence says to the IPS when it starts and when it ends (cmd=host_init_progress,
+# docs/BUNDLE.md "Boot progress"): its name, rc, seconds and, when it failed, the last
+# lines it wrote. The IPS puts them in its log: hps-log ips --grep <mac>. Once, before the
+# first step, the node's network: each NIC with its MAC, state and IPv4 address.
+#
+# It is best effort and never changes the boot: one request of at most PROG_TIMEOUT
+# seconds (curl -m, and timeout around it in case curl itself hangs), no retry. A report
+# that does not get through is not silent: one line on the console and in the journal says
+# so, and after PROG_GIVE_UP failures in a row another says reporting is given up, which
+# stops the tries except one every PROG_RETRY_EVERY seconds (so an IPS that is not answering
+# costs a few seconds in all). The first report that gets through afterwards is followed by
+# one "reports resumed, N lost" note. The counters live in a file in RAM, because the steps
+# that report run in subshells. Only a boot reports (not bundle-refresh). What is sent is
+# the lines init itself wrote (a copy of its stderr, PROG_LOG, in RAM), the last five of
+# a failed step cut to 200 characters each and 800 in all, with any line that mentions a
+# password, secret, token, credential or private key withheld.
+PROG_TIMEOUT="${HPS_PROGRESS_TIMEOUT:-4}"
+PROG_LOG="$HPS_RUN_DIR/init.log"
+PROG_GIVE_UP=2
+PROG_RETRY_EVERY="${HPS_PROGRESS_RETRY_EVERY:-30}"
+PROG_STATE="$HPS_RUN_DIR/progress.state"    # "<failures in a row> <reports lost> <next try, SECONDS>"
+PROG_MARK=0
+PROG_T0=0
+PROG_ON=0
+
+# prog_init: on for a boot with an IPS to tell; init's stderr is copied to PROG_LOG as well
+# as to where it went.
+prog_init() {
+  [[ "$MODE" == boot && "${HPS_PROGRESS:-1}" != 0 ]] || return 0
+  : > "$PROG_LOG" 2> /dev/null || return 0
+  printf '0 0 0\n' > "$PROG_STATE" 2> /dev/null || return 0
+  PROG_ON=1
+  exec 2> >(tee -a "$PROG_LOG" >&2)
+}
+
+# prog_post <phase> <step> <rc> <seconds> <tail> [<nics json>]: one request; 0 when the IPS took it (2xx).
+prog_post() {
+  local body code
+  body="{\"bundle\":\"$(json_str "${HERE##*/}")\",\"phase\":\"$1\",\"step\":\"$(json_str "$2")\",\"rc\":$3,\"seconds\":$4,\"tail\":\"$(json_str "$5")\",\"nics\":[${6:-}]}"
+  code="$(timeout -k 1 "$((PROG_TIMEOUT + 1))" curl -s -m "$PROG_TIMEOUT" --connect-timeout 2 -o /dev/null -w '%{http_code}' \
+    -X POST -H 'Content-Type: application/json' --data-binary "$body" "$(ips_url host_init_progress)" 2> /dev/null)" || code=""
+  [[ "$code" =~ ^2[0-9][0-9]$ ]]
+}
+
+# prog_send <phase> <step> <rc> <seconds> <tail> [<nics json>]
+prog_send() {
+  local fails=0 lost=0 next=0
+  ((PROG_ON == 1)) || return 0
+  read -r fails lost next < "$PROG_STATE" 2> /dev/null || true
+  fails="${fails:-0}" lost="${lost:-0}" next="${next:-0}"
+  if ((fails >= PROG_GIVE_UP && SECONDS < next)); then
+    lost=$((lost + 1))
+    printf '%s %s %s\n' "$fails" "$lost" "$next" > "$PROG_STATE" 2> /dev/null || true
+    return 0
+  fi
+  if prog_post "$@"; then
+    if ((lost > 0)); then
+      log "boot progress: the IPS answers again; $lost report(s) were lost"
+      # the note is a report like the others: if it does not get through the count stays
+      if prog_post note reports 0 0 "resumed, $lost lost"; then lost=0; fi
+    fi
+    printf '0 %s 0\n' "$lost" > "$PROG_STATE" 2> /dev/null || true
+    return 0
+  fi
+  fails=$((fails + 1))
+  lost=$((lost + 1))
+  log "boot progress: the report '$1 $2' did not reach the IPS (${lost} lost so far)"
+  if ((fails == PROG_GIVE_UP)); then
+    log "boot progress: reporting given up after ${fails} failures in a row; one try every ${PROG_RETRY_EVERY}s"
+  fi
+  if ((fails >= PROG_GIVE_UP)); then next=$((SECONDS + PROG_RETRY_EVERY)); fi
+  printf '%s %s %s\n' "$fails" "$lost" "$next" > "$PROG_STATE" 2> /dev/null || true
+  return 0
+}
+
+# prog_note <step> <text>: one fact of a step, for the IPS log ("boot note: <step>: <text>").
+prog_note() {
+  ((PROG_ON == 1)) || return 0
+  prog_send note "$1" 0 0 "$2"
+}
+
+# prog_tail: the last lines init wrote since the step began (five, 200 characters each, 800 in all).
+prog_tail() {
+  [[ -r "$PROG_LOG" ]] || return 0
+  { tail -n +"$((PROG_MARK + 1))" "$PROG_LOG" | tail -n 5 | cut -c1-200 \
+    | sed -E '/(pass(word|wd)?|secret|token|credential|private)/I s/.*/[line withheld]/' | head -c 800; } 2> /dev/null || true
+}
+
+# prog_step_start <name>
+prog_step_start() {
+  ((PROG_ON == 1)) || return 0
+  PROG_MARK=$(wc -l < "$PROG_LOG" 2> /dev/null || echo 0)
+  PROG_T0=$SECONDS
+  prog_send start "$1" 0 0 ""
+}
+
+# prog_step_end <name> <rc> [<detail>]: the last lines of a failed step follow its detail.
+prog_step_end() {
+  local tail=""
+  ((PROG_ON == 1)) || return 0
+  if (($2 != 0)); then
+    sleep 0.3
+    tail="$(prog_tail)"
+    [[ -z "${3:-}" ]] || tail="${3}"$'\n'"${tail}"
+  fi
+  prog_send end "$1" "$2" $((SECONDS - PROG_T0)) "$tail"
+}
+
+# prog_network: one line per NIC (not lo): name, MAC, state, IPv4 addresses; sixteen at most.
+prog_network() {
+  local link addr line name mac state dev fam cidr n=0 nics="" sep=""
+  local -A ADDR=()
+  ((PROG_ON == 1)) || return 0
+  link="$(ip -o link show 2> /dev/null || true)"
+  addr="$(ip -o -4 addr show 2> /dev/null || true)"
+  while read -r _ dev fam cidr _; do
+    if [[ "$fam" == inet ]]; then
+      ADDR[$dev]="${ADDR[$dev]:+${ADDR[$dev]},}$cidr"
+    fi
+  done <<< "$addr"
+  while read -r name mac state; do
+    [[ -n "$name" ]] || continue
+    n=$((n + 1))
+    ((n <= 16)) || break
+    line="${name} ${mac} ${state} ${ADDR[$name]:-no-ipv4}"
+    nics="${nics}${sep}\"$(json_str "${line:0:120}")\""
+    sep=","
+  done < <(printf '%s\n' "$link" | awk '{ n = $2; sub(/:$/, "", n); sub(/@.*/, "", n); st = "?"; m = "-"
+      for (i = 1; i <= NF; i++) { if ($i == "state") st = $(i + 1); if ($i == "link/ether") m = $(i + 1) }
+      if (n != "" && n != "lo") print n, m, st }')
+  prog_send net "network" 0 0 "" "$nics"
+}
+
+# init_run <name> <command...>: a step of the sequence. A step that stops init (set -e,
+# die) is the one the EXIT trap records as failed.
+init_run() {
+  local name="$1" t0=$SECONDS
+  shift
+  INIT_CUR="$name"
+  INIT_CUR_AT=$t0
+  prog_step_start "$name"
+  "$@"
+  init_note "$name" 0 $((SECONDS - t0))
+  prog_step_end "$name" 0
+  INIT_CUR=""
+}
+
+init_report() {
+  local rc=$? body boot_id="" code
+  [[ "$MODE" == boot && "$INIT_REPORTED" -eq 0 ]] || return 0
+  INIT_REPORTED=1
+  [[ -z "$INIT_CUR" ]] || init_note "$INIT_CUR" "$((rc == 0 ? 1 : rc))" $((SECONDS - INIT_CUR_AT)) "${INIT_LAST_ERR:-stopped}"
+  [[ -z "$INIT_CUR" ]] || prog_step_end "$INIT_CUR" "$((rc == 0 ? 1 : rc))" "${INIT_LAST_ERR:-stopped}"
+  [[ ! -r /proc/sys/kernel/random/boot_id ]] || boot_id="$(cat /proc/sys/kernel/random/boot_id 2> /dev/null || true)"
+  body="{\"boot_id\":\"$(json_str "$boot_id")\",\"pin\":\"\",\"bundle\":\"$(json_str "${HERE##*/}")\",\"os\":\"$(json_str "$OS_NAME")\",\"release\":\"$(json_str "$OS_VERSION")\",\"started_at\":\"$INIT_STARTED\",\"finished_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"steps\":[${INIT_STEPS}]}"
+  code="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary "$body" "$(ips_url host_init_result)" 2>&1)" || code="curl-failed:${code}"
+  if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
+    log "init result reported to the IPS (HTTP $code)"
+  else
+    log "warning: init result not reported: $code"
+  fi
+  [[ -z "${INIT_FAIL_MARK:-}" ]] || printf 'HPS-INIT-FAILED %s\n' "$INIT_FAIL_MARK" >&2
+  return 0
+}
+
+# write_if_changed <file> <mode> [group]: stdin to the file, replaced only when
+# it differs (the agent reloads its configuration whenever a file changes).
+write_if_changed() {
+  local file="$1" mode="$2" group="${3:-}"
+  cat > "$file.new"
+  if cmp -s "$file.new" "$file" 2> /dev/null; then
+    rm -f "$file.new"
+  else
+    chmod "$mode" "$file.new"
+    [[ -z "$group" ]] || chgrp "$group" "$file.new"
+    mv -f "$file.new" "$file"
+  fi
+}

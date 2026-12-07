@@ -769,7 +769,7 @@ H4=/nix/store/dddddddddddddddddddddddddddddddd
 }
 
 @test "run: logs the command with the value of every --option replaced, and still runs it whole" {
-  run bash -c "source '$ROOT/node-manager/bundle/adapter/nixos.sh' 2>/dev/null; $(sed -n '/^log() {/,/^}/p; /^run() {/,/^}/p' "$ROOT/node-manager/bundle/init"); run echo a --option trusted-public-keys SECRETVALUE --option x y b"
+  run bash -c "source '$ROOT/node-manager/bundle/adapter/nixos.sh' 2>/dev/null; $(sed -n '/^log() {/,/^}/p; /^run() {/,/^}/p' "$ROOT/node-manager/bundle/lib/init-common"); run echo a --option trusted-public-keys SECRETVALUE --option x y b"
   [ "$status" -eq 0 ]
   [[ "$output" == *"+ echo a --option trusted-public-keys <value> --option x <value> b"* ]]
   [[ "$output" == *"a --option trusted-public-keys SECRETVALUE --option x y b"* ]]
