@@ -2,8 +2,9 @@
 
 The IPS state of a disk host lives on an encrypted volume on the host's boot disk. The volume is opened at
 boot by a key that is wrapped with Clevis against Tang servers on other hosts, so a disk taken out of the
-building cannot open it, and a host in the building opens it by itself. Two fallbacks exist for a cold
-start that no key server can answer: a recovery key typed by a person logged in on the console, and a recovery device plugged in.
+building cannot open it, and a host in the building opens it by itself. The fallback of a volume is a second key server, the
+recovery key server ("The recovery key server" below). Two further fallbacks stay in the product for a cold start that no key server can
+answer: a recovery key typed by a person logged in on the console, and a recovery device plugged in.
 
 This document describes the host-side scripts of the second batch of step 12 (`bootstrap/`). The design is
 `plans/steps-12-14-design.md` (choices C1 and C2, "The network-key scheme", "The unlock sequence at a cold
@@ -25,7 +26,10 @@ run on Debian".
   pairs only and knows nothing of the state key.
 - At boot the unlock unit unwraps the key (`clevis decrypt`) and opens the volume with it. When no key server
   answers it prints `waiting for key servers`, looks for a recovery device, sleeps 15 seconds and tries again,
-  for ever. A person logged in on the console may type the recovery key at any time (`state-key open --recovery`); every waiting line says so.
+  for ever. The waiting line says what opens the volume: with two or more key servers and a threshold below their count, any
+  threshold's worth of them, and the recovery key server is the one to start; with one key server and no recovery key, that the volume
+  has no fallback and that a second key server is the way (`state-key servers`). A person logged in on the console may type the recovery
+  key at any time (`state-key open --recovery`) when one exists.
 - A key in the clear exists only in a file under `/run/hps-state-key/<pid>/` (a tmpfs, mode 0700, files 0600)
   and is removed when the command ends, by success, failure or signal. It is never an argument, an
   environment variable, a log line, standard output or a file elsewhere. `init` and `rotate` show the recovery
@@ -85,6 +89,23 @@ All verbs but `check` must run as root.
   waits for Enter unless `--yes`. With `--key-file F` (32 bytes, on a tmpfs) it uses that key and prints no
   recovery key: this is how the second host of a cluster gets the same key (C2).
 
+`servers URL [URL...]`
+: Changes the key server list of a deployed host without a redeploy and without touching the state volume. Each
+  URL is checked as `KEY_SERVERS` is checked on every read of the configuration (the same code): `http://name.local`
+  or `http://address:port`, not this host, none twice. A URL that fails is refused (3) and nothing is changed; so is
+  a list shorter than `KEY_THRESHOLD` when the configuration sets one. Then, before the configuration is touched,
+  the present key must unwrap from `state.jwe` and open the volume, and every server of the new list must answer
+  `GET <url>/adv` (a failure here is exit 1 or 3, nothing changed). Only then is `KEY_SERVERS="..."` written to
+  `bootstrap.conf` by an atomic rename (every other line unchanged, the mode kept) and the key rewrapped by the path
+  of `rewrap`: the old `state.jwe` is kept as `state.jwe.prev` and the new one is proved by unwrapping. When the
+  rewrap fails after the configuration was written, the old configuration is put back and the output says what was
+  restored, so that `bootstrap.conf` and `state.jwe` never disagree; on success the old configuration is kept as
+  `bootstrap.conf.prev`. `KEY_THRESHOLD` is not written by this verb: a line that sets it stays as it is, and with no
+  such line the default for the new count applies (1 with one or two servers, 2 with three or more), as it does for
+  `rewrap`. From the boot server the verb is `hps-bootstrap state-key HOST servers URL [URL...]`, through
+  `state-key-remote servers`, which passes on at most 8 arguments, each a URL of that form, and refuses (3) anything else
+  before `state-key` runs. No key is on any command line, log line or output.
+
 `wrap` and `rewrap [--recovery]`
 : The same verb. Makes `state.jwe` again from the key, for a changed key server list. The key comes from
   unwrapping the present `state.jwe` (the threshold must be met) or from `--recovery`. The key must open the
@@ -119,7 +140,8 @@ All verbs but `check` must run as root.
 
 `status [--json]`
 : Device, whether it is LUKS2, key slots in use, open or closed, mounted or not, which of `state.jwe`,
-  `.new` and `.prev` exist, the policy's servers and threshold, each server reachable or not. The policy is
+  `.new` and `.prev` exist, the policy's servers and threshold, whether a recovery key exists, the fallback line
+  (below), each server reachable or not. The policy is
   read from the JWE header, which is not secret; when that is not possible, from the configuration (the
   output says which). No secret in the output.
 
@@ -187,12 +209,37 @@ namespace, and the mount of the state volume made inside it would not be seen by
 `state-key` does the mounting. Units that need the state say `Requires=hps-state.target` and
 `After=hps-state.target`.
 
-There is no console prompt unit. A first version had one (`hps-state-console.service` running `systemd-ask-password`, wanted by the unlock unit), and on the trial VMs it stayed `inactive` while the unlock unit was waiting, so nothing prompted. The cause was not found, and whether `systemd-ask-password` can prompt reliably on a console that a getty shares is not established, so the unit and its script were removed. The documented way to enter the key is below: a person logs in on the console and runs `state-key open --recovery`, and every `waiting for key servers` line of the unlock unit says exactly that. No unit logs the key; `state-key` never writes it to a log.
+There is no console prompt unit. A first version had one (`hps-state-console.service` running `systemd-ask-password`, wanted by the unlock unit), and on the trial VMs it stayed `inactive` while the unlock unit was waiting, so nothing prompted. The cause was not found, and whether `systemd-ask-password` can prompt reliably on a console that a getty shares is not established, so the unit and its script were removed. The documented way to enter the key is below: a person logs in on the console and runs `state-key open --recovery`, and the `waiting for key servers` line of the unlock unit names that command when a recovery key exists. No unit logs the key; `state-key` never writes it to a log.
+
+## The recovery key server
+
+The fallback of a state volume is a second key server, the recovery key server. It is a container and its key volume,
+kept safe, and normally it is not running. A volume is wrapped for threshold 1 of {the LAN key server, the recovery key
+server}, so either one opens it.
+
+- The recovery key server must run when a key is wrapped (`init`, `rewrap`, `servers`, `rotate`), because clevis
+  contacts every server of the policy at that time. Each of those verbs checks that every server answers and stops
+  when one does not.
+- A host finds the recovery key server at the URL written at wrap time. The container must answer at that address
+  and port, or at the name when a name (`http://name.local`) was given.
+- Either server opens the volume. The host unwraps with the LAN key server in normal running; to recover, the recovery
+  key server is started where the host reaches it and the host opens by itself at its next retry.
+- A host gets the recovery key server by `state-key servers URL [URL...]` with the LAN key server and the recovery key
+  server in the list, run on the host (`hps-bootstrap state-key HOST servers URL [URL...]` from the boot server). The volume
+  is not formatted again.
+- Losing both key directories (the keys of the LAN key server and the keys of the recovery key server) loses the volume,
+  unless a recovery key or a recovery device exists as well.
+- The status of a host says which of these applies: `fallback: 2 key servers, threshold 1: any 1 opens the volume; start the
+  recovery key server to open it when the others are down`, or, with one key server and no recovery key, `fallback: none` and
+  the way: a second key server with `state-key servers`.
+
+The recovery key at the console and the recovery device are unchanged and stay in the product. The product does not name them
+first; the recovery key server is the way.
 
 ## How a person uses each fallback
 
 Recovery key at the console
-: At a cold start no key server can answer, the console (and the journal) shows, every 15 to 18 seconds, `waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery)`. Log in as root on the console (on a serial console, on the getty of that line), run `state-key open --recovery`, type the base64 recovery key (it is not echoed) and press Enter. A wrong key is refused (exit 1), one that is not base64 of 32 bytes is refused untried (3); run the command again. When the volume opens it is mounted and the waiting unit finishes by itself. Use `rewrap --recovery` afterwards if the key servers changed.
+: At a cold start no key server can answer, the console (and the journal) shows, every 15 to 18 seconds, a `waiting for key servers (...)` line; when a recovery key exists it names `state-key open --recovery`. Log in as root on the console (on a serial console, on the getty of that line), run `state-key open --recovery`, type the base64 recovery key (it is not echoed) and press Enter. A wrong key is refused (exit 1), one that is not base64 of 32 bytes is refused untried (3); run the command again. When the volume opens it is mounted and the waiting unit finishes by itself. Use `rewrap --recovery` afterwards if the key servers changed.
 
 Recovery device
 : Plug in a removable device with a filesystem labelled `hps-recovery` (or the `RECOVERY_LABEL` of the host)
@@ -202,7 +249,7 @@ Recovery device
   needed again once the volume has opened. How the installer secures the device so that it does not leave
   with stolen hardware is not part of this step.
 
-A host with neither a key server answering, nor a console, nor a recovery device waits for ever, by design.
+A host with no key server answering, no recovery key server started, no console and no recovery device waits for ever, by design.
 Entering the key over the network is not designed.
 
 ## The cold-start cases

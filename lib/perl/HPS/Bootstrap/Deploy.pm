@@ -113,22 +113,36 @@ sub run ($self, %o) {
 }
 
 # The fixed calls of the layer's key scripts, by the operator verbs state-key and key-server of hps-bootstrap: one script of
-# the allowlist and one word of its own, never an argument of the operator's.
+# the allowlist and one word of its own, never an argument of the operator's. The one exception is state-key servers: its
+# arguments are 1 to 8 key server URLs, each of the form check_key_servers accepts, none twice, and nothing else.
 my %REMOTE = (
-    'state-key'  => { script => 'state-key-remote',  words => [qw(check init status)] },
+    'state-key'  => { script => 'state-key-remote',  words => [qw(check init status servers)] },
     'key-server' => { script => 'key-server-remote', words => [qw(setup status)] },
 );
 
-# remote($verb, $host, $word): call that script on a registered host of TYPE BSL. Returns { rc, stdout, stderr, mac }.
-sub remote ($self, $verb, $host, $word) {
+# remote($verb, $host, $word, @urls): call that script on a registered host of TYPE BSL. @urls only with state-key servers.
+# Returns { rc, stdout, stderr, mac }.
+sub remote ($self, $verb, $host, $word, @urls) {
     my $r = $REMOTE{ $verb // '' } or fail_with(2, "no verb " . ($verb // ''));
     fail_with(2, '--host is required') unless defined $host && length $host;
     fail_with(2, "$verb takes one of: @{ $r->{words} }") unless defined $word && grep { $_ eq $word } @{ $r->{words} };
+    if ($verb eq 'state-key' && $word eq 'servers') {
+        fail_with(2, 'state-key servers takes 1 to 8 key server URLs') unless @urls >= 1 && @urls <= 8;
+        my %seen;
+        for my $u (@urls) {
+            fail_with(2, "state-key servers: a key server is http://name.local or http://a.b.c.d[:port], the address of a Tang server: " . ($u // ''))
+                unless defined $u && $u =~ m{\Ahttp://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::([0-9]{1,5}))?\z} && (!defined $1 || ($1 >= 1 && $1 <= 65535));
+            fail_with(2, "state-key servers: $u is given twice") if $seen{$u}++;
+        }
+    }
+    else {
+        fail_with(2, "$verb $word takes no argument") if @urls;
+    }
     my $reg = $self->{registry};
     my $mac = $self->host_mac($host);
     my %type = map { $_ => 1 } split /,/, ($reg->host_get($mac, 'TYPE') // '');
     fail_with(3, "host $host is not a bootstrap layer host (TYPE BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'") unless $type{BSL};
-    my $res = $self->{runner}->call(mac => $mac, script => $r->{script}, args => [$word]);
+    my $res = $self->{runner}->call(mac => $mac, script => $r->{script}, args => [ $word, @urls ]);
     return { %$res, mac => $mac, script => $r->{script} };
 }
 

@@ -13,6 +13,8 @@
 #                                  never shown; the volume has the network-key slot only and no recovery key
 #   recovery-add                   at the console: open with the network key, add a recovery key as a second slot, show it once
 #   wrap | rewrap [--recovery]     make state.jwe again (changed key server list); old one kept as .prev
+#   servers URL [URL...]           make KEY_SERVERS of bootstrap.conf these URLs and rewrap, on a deployed host: conf and
+#                                  state.jwe change together or not at all; the old conf is kept as bootstrap.conf.prev
 #   unwrap --check                 unwrap state.jwe and say only whether it gave 32 bytes
 #   open [--once] [--recovery]     the unlock sequence: unwrap, retry, recovery device, console key
 #   close                          unmount and close the volume (refused while busy)
@@ -52,6 +54,7 @@ PD=""             # this process's private directory under KEYROOT
 RECMNT=""         # the recovery device mount point while it is mounted
 OPENED_BY_ME=0    # init: the volume is open and must be closed on exit
 TMPFILES=()       # temporary wrapped keys to remove on exit
+CONF_UNDO=""      # servers: the copy of the old bootstrap.conf to put back when the verb fails after writing the new one
 CONFIG_ERR=""
 SERVERS=()
 STATE_DEVICE=""
@@ -80,6 +83,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: state-key <verb> [options]
   check | init [--yes] [--key-file F] | init --generate | recovery-add | wrap | rewrap [--recovery] | unwrap --check
+  servers URL [URL...]
   open [--once] [--recovery] | close | status [--json] | is-open
   rotate-add --key-file F [--recovery] | rotate-prove | rotate-finish [--recovery]
   rotate-abort [--key-file F] [--recovery] | rotate --local [--yes] [--recovery]
@@ -93,6 +97,17 @@ usage_error() {
   exit 2
 }
 
+# restore_conf: servers wrote the new bootstrap.conf and then failed: put the old one back and say what was restored.
+restore_conf() {
+  local undo=$CONF_UNDO
+  CONF_UNDO=""
+  if mv -f -- "$undo" "$CONF"; then
+    log "restored: $CONF is the old file again; state.jwe was not replaced, so conf and state.jwe agree"
+  else
+    log "NOT restored: $undo could not be put back as $CONF; the old file is $undo, put it back by hand (state.jwe was not replaced)"
+  fi
+}
+
 cleanup() {
   local rc=$? f
   trap - EXIT
@@ -102,6 +117,9 @@ cleanup() {
   fi
   if ((OPENED_BY_ME)); then
     cryptsetup close "$STATE_NAME" >/dev/null 2>&1 || true
+  fi
+  if [[ -n $CONF_UNDO ]]; then
+    restore_conf
   fi
   for f in "${TMPFILES[@]}"; do
     rm -f -- "$f"
@@ -125,9 +143,49 @@ need_root() {
 
 # ---------------------------------------------------------------- configuration
 
+# check_server_urls URL...: the one rule for a key server list, used by load_config (KEY_SERVERS) and by the servers verb:
+# each is http://name.local or http://address:port, none is this host, none twice. Fills SERVERS; on a problem sets
+# CONFIG_ERR, leaves SERVERS empty and returns 1.
+check_server_urls() {
+  local s host h own addr seen=" "
+  SERVERS=()
+  own=$(hostname -s 2>/dev/null || true)
+  addr=$(hostname -I 2>/dev/null || true)
+  for s in "$@"; do
+    if [[ ! $s =~ ^http://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$ ]]; then
+      CONFIG_ERR="KEY_SERVERS entry is not http://name.local or http://address:port: $s"
+      SERVERS=()
+      return 1
+    fi
+    host=${s#http://}
+    host=${host%%:*}
+    host=${host,,}
+    if [[ $host == localhost || $host == 127.* || ( -n $own && ( $host == "${own,,}" || $host == "${own,,}.local" ) ) ]]; then
+      CONFIG_ERR="KEY_SERVERS names this host ($s): a host never lists itself"
+      SERVERS=()
+      return 1
+    fi
+    for h in $addr; do
+      if [[ $host == "$h" ]]; then
+        CONFIG_ERR="KEY_SERVERS names an address of this host ($s): a host never lists itself"
+        SERVERS=()
+        return 1
+      fi
+    done
+    if [[ $seen == *" $s "* ]]; then
+      CONFIG_ERR="KEY_SERVERS lists $s twice"
+      SERVERS=()
+      return 1
+    fi
+    seen+="$s "
+    SERVERS+=("$s")
+  done
+  return 0
+}
+
 # load_config: parse bootstrap.conf; on a problem set CONFIG_ERR and return 1.
 load_config() {
-  local line n=0 name val re_q re_p own addr h
+  local line n=0 name val re_q re_p
   local -A cfg=()
   re_q='^([A-Z][A-Z0-9_]*)="([A-Za-z0-9_./:@%+, -]*)"$'
   re_p='^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:@%+, -]*)$'
@@ -183,37 +241,9 @@ load_config() {
     return 1
   fi
 
-  SERVERS=()
   local -a list=()
   read -ra list <<< "${cfg[KEY_SERVERS]:-}"
-  own=$(hostname -s 2>/dev/null || true)
-  addr=$(hostname -I 2>/dev/null || true)
-  local s host seen=" "
-  for s in "${list[@]}"; do
-    if [[ ! $s =~ ^http://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$ ]]; then
-      CONFIG_ERR="KEY_SERVERS entry is not http://name.local or http://address:port: $s"
-      return 1
-    fi
-    host=${s#http://}
-    host=${host%%:*}
-    host=${host,,}
-    if [[ $host == localhost || $host == 127.* || ( -n $own && ( $host == "${own,,}" || $host == "${own,,}.local" ) ) ]]; then
-      CONFIG_ERR="KEY_SERVERS names this host ($s): a host never lists itself"
-      return 1
-    fi
-    for h in $addr; do
-      if [[ $host == "$h" ]]; then
-        CONFIG_ERR="KEY_SERVERS names an address of this host ($s): a host never lists itself"
-        return 1
-      fi
-    done
-    if [[ $seen == *" $s "* ]]; then
-      CONFIG_ERR="KEY_SERVERS lists $s twice"
-      return 1
-    fi
-    seen+="$s "
-    SERVERS+=("$s")
-  done
+  check_server_urls "${list[@]}" || return 1
 
   local n_srv=${#SERVERS[@]}
   if [[ -n ${cfg[KEY_THRESHOLD]+x} ]]; then
@@ -528,12 +558,30 @@ has_recovery() {
   [[ -f $RECOVERY_NOTE ]]
 }
 
-# recovery_text: one plain sentence for a status line or a refusal.
+# recovery_text: one plain sentence for a refusal.
 recovery_text() {
   if has_recovery; then
     printf 'a recovery key exists (it was shown once at the console)'
   else
-    printf 'this volume has no recovery key (add one at the console with state-key recovery-add)'
+    printf 'this volume has no recovery key; a second key server is the fallback: state-key servers URL...'
+  fi
+}
+
+# fallback_text N T: what opens the volume when a key server is down, for a policy of N key servers and threshold T.
+# One sentence for a status line or a waiting line; no secret.
+fallback_text() {
+  local n=$1 t=$2
+  if ((n >= 2 && t < n)); then
+    printf 'fallback: %d key servers, threshold %d: any %d opens the volume; start the recovery key server to open it when the others are down' "$n" "$t" "$t"
+    if has_recovery; then
+      printf '; a recovery key also exists (state-key open --recovery at the console)'
+    fi
+  elif has_recovery; then
+    printf 'fallback: a recovery key exists (log in on the console and run: state-key open --recovery)'
+  elif ((n >= 2)); then
+    printf 'fallback: none; the threshold %d equals the number of key servers (%d), so every one must answer; the other way is a recovery key at the console (state-key recovery-add)' "$t" "$n"
+  else
+    printf 'fallback: none; the volume has no fallback; the way is a second key server with state-key servers URL... (operator: hps-bootstrap state-key HOST servers URL...); the other way is a recovery key at the console (state-key recovery-add)'
   fi
 }
 
@@ -643,7 +691,7 @@ verb_init() {
   fi
   log "init done: $STATE_DEVICE is a LUKS2 volume with ext4 inside, wrapped in $JWE"
   if ((generate)); then
-    printf 'recovery key: none; add one at the console with state-key recovery-add\n'
+    printf '%s\n' "$(fallback_text "${#SERVERS[@]}" "$KEY_THRESHOLD")"
   fi
 }
 
@@ -663,9 +711,88 @@ verb_rewrap() {
   setup_keydir
   obtain_key "$PD/cur"
   test_pass "$PD/cur" || refuse "the key does not open the volume on $STATE_DEVICE; nothing was wrapped"
-  wrap_prove "$PD/cur" "$JWE.tmp.$$"
+  rewrap_installed "$PD/cur"
+}
+
+# rewrap_installed KEYFILE: wrap the key under the servers and threshold now loaded, prove the wrap, keep the old one as .prev.
+rewrap_installed() {
+  wrap_prove "$1" "$JWE.tmp.$$"
   install_jwe "$JWE.tmp.$$" "$JWE"
   log "rewrapped: $JWE replaced, the old one is $JWE_PREV"
+}
+
+# conf_with_servers URL...: bootstrap.conf as it is, with the KEY_SERVERS line made these URLs (as bootstrap-deploy writes it,
+# quoted); every other line is copied byte for byte. KEY_SERVERS is added at the end when the file has none. Writes to stdout.
+conf_with_servers() {
+  local line last=0 replaced=0 val="$*"
+  while :; do
+    if IFS= read -r line; then
+      last=0
+    elif [[ -n $line ]]; then
+      last=1
+    else
+      break
+    fi
+    if [[ $line =~ ^KEY_SERVERS= ]]; then
+      line="KEY_SERVERS=\"$val\""
+      replaced=1
+    fi
+    if ((last)); then
+      printf '%s' "$line"
+    else
+      printf '%s\n' "$line"
+    fi
+  done < "$CONF"
+  if ((!replaced)); then
+    ((!last)) || printf '\n'
+    printf 'KEY_SERVERS="%s"\n' "$val"
+  fi
+}
+
+# servers URL...: the key server list of a deployed host changes without a redeploy. Everything that can be refused or
+# can fail is tried before bootstrap.conf is touched; after it is written, a failure puts the old file back.
+verb_servers() {
+  local -a want=("$@")
+  local old_n new_t u
+  ((${#want[@]} >= 1)) || usage_error "servers needs at least one URL"
+  RECOVERY=0
+  need_root
+  need_config
+  old_n=${#SERVERS[@]}
+  check_server_urls "${want[@]}" || refuse "$CONFIG_ERR (nothing was changed)"
+  want=("${SERVERS[@]}")
+  # the threshold is not changed by this verb: KEY_THRESHOLD stays as written; no such line means the default for the count
+  if [[ -n $(grep -E '^KEY_THRESHOLD=' "$CONF" || true) ]]; then
+    new_t=$KEY_THRESHOLD
+    ((${#want[@]} >= new_t)) || refuse "KEY_THRESHOLD is $new_t and ${#want[@]} key server(s) were given: the list is shorter than the threshold (nothing was changed)"
+  fi
+  device_present || refuse "state device $STATE_DEVICE does not exist"
+  [[ -f $JWE ]] || refuse "no wrapped key $JWE: this host has no wrapped key to change (servers is for a host whose volume was made with init)"
+  setup_keydir
+  obtain_key "$PD/cur"
+  test_pass "$PD/cur" || refuse "the key does not open the volume on $STATE_DEVICE; nothing was changed"
+  for u in "${want[@]}"; do
+    if curl -fsS --max-time 5 "$u/adv" > /dev/null 2>&1; then
+      log "key server $u answers"
+    else
+      fail "key server $u does not answer GET /adv; every key server must answer when the key is wrapped; nothing was changed"
+    fi
+  done
+  TMPFILES+=("$CONF.new.$$")
+  conf_with_servers "${want[@]}" > "$CONF.new.$$" || fail "could not write $CONF.new.$$; nothing was changed"
+  chmod --reference="$CONF" -- "$CONF.new.$$" || fail "could not set the mode of $CONF.new.$$; nothing was changed"
+  cp -p -- "$CONF" "$CONF.undo.$$" || fail "could not copy $CONF; nothing was changed"
+  TMPFILES+=("$CONF.undo.$$")
+  # after this line a failure puts the old bootstrap.conf back
+  mv -f -- "$CONF.new.$$" "$CONF" || fail "could not replace $CONF; nothing was changed"
+  CONF_UNDO=$CONF.undo.$$
+  log "KEY_SERVERS of $CONF is now: ${want[*]}"
+  load_config || fail "the new configuration is refused: $CONFIG_ERR"
+  log "threshold $KEY_THRESHOLD of ${#SERVERS[@]} key server(s) (was $old_n server(s))"
+  rewrap_installed "$PD/cur"
+  mv -f -- "$CONF.undo.$$" "$CONF.prev"
+  CONF_UNDO=""
+  log "servers done: $CONF lists ${#SERVERS[@]} key server(s) and $JWE wraps the key for them; the old files are $CONF.prev and $JWE_PREV"
 }
 
 verb_unwrap() {
@@ -735,7 +862,7 @@ verb_open() {
     else
       log "no wrapped key $JWE: only the recovery fallbacks can open the volume"
     fi
-    log "waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery; $(recovery_text))"
+    log "waiting for key servers ($(fallback_text "${#SERVERS[@]}" "$KEY_THRESHOLD"))"
     if try_recovery_device; then
       finish_open
       return 0
@@ -1100,8 +1227,9 @@ verb_status() {
     if has_recovery; then
       printf 'recovery key:  present\n'
     else
-      printf 'recovery key:  none; add one at the console with state-key recovery-add\n'
+      printf 'recovery key:  none\n'
     fi
+    printf '%s\n' "$(fallback_text "${#urls[@]}" "$pol_t")"
     t=0
     for u in "${urls[@]}"; do
       printf 'key server:    %s %s\n' "$u" "${reach[$t]}"
@@ -1171,6 +1299,7 @@ main() {
     check) verb_check "$@" ;;
     init) verb_init "$@" ;;
     wrap | rewrap) verb_rewrap "$@" ;;
+    servers) verb_servers "$@" ;;
     unwrap) verb_unwrap "$@" ;;
     open) verb_open "$@" ;;
     close) verb_close "$@" ;;

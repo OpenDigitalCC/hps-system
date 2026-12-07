@@ -528,10 +528,11 @@ all of the firmware's entries needs `efivarfs`, which the image mounts, and is n
 ### The state volume
 
 The layer's state volume (LUKS2 on part 5, `docs/STATE-KEYS.md`) is made from the boot server with no terminal on the host.
-The key is wrapped by key servers first; the recovery key is the fallback and is added at the console afterwards. Every call
-below goes through ctrl-exec to two wrappers of the layer's allowlist, `state-key-remote` and `key-server-remote`. Each is
-a few fixed calls and takes no argument: `state-key` and `key-server-setup` are not on the allowlist, so the boot server cannot
-open, rotate or close a volume, and the key is never an argument, a log line or a reply.
+The key is wrapped by key servers; the fallback is a second key server, the recovery key server (`docs/STATE-KEYS.md`, "The
+recovery key server"). Every call below goes through ctrl-exec to two wrappers of the layer's allowlist, `state-key-remote` and
+`key-server-remote`. Each is a few fixed calls and takes no argument, except `state-key-remote servers`, which takes 1 to 8 key
+server URLs and refuses (3) any other argument: `state-key` and `key-server-setup` are not on the allowlist, so the boot server
+cannot open, rotate or close a volume, and the key is never an argument, a log line or a reply.
 
 1. Give the host its key servers when it is deployed (step 4 above): `--key-server http://<name>.local`, once for each, an http
    URL of a Tang server (a name or an address, an optional port, plain characters). They become `KEY_SERVERS` of
@@ -548,13 +549,22 @@ open, rotate or close a volume, and the key is never an argument, a log line or 
    `/dev/urandom`), wraps it under the key servers and proves the wrap by unwrapping it, formats the volume and closes it.
    It is refused, with nothing written, when the device already holds a LUKS header or a signature, when `state.jwe` is
    there, or when a key server does not answer. The last line is
-   `recovery key: none; add one at the console with state-key recovery-add`: the volume has the network-key slot only.
+   `fallback: ...`: with two or more key servers and a threshold below their count it says so (`fallback: 2 key servers,
+   threshold 1: any 1 opens the volume; start the recovery key server to open it when the others are down`); with one key
+   server it says the volume has no fallback and names the way, a second key server with `state-key servers`. The volume has
+   the network-key slot only.
 5. `hps-bootstrap state-key <host> status` reports the volume, the wrapped key, the key servers and
-   `recovery key:  none` or `present`. Every refusal that would have used the recovery key says plainly when the volume
-   has none.
-6. At the console of the host, when a person is there: `state-key recovery-add` opens the volume with the network key,
-   adds a recovery key as a second slot and shows it once on the terminal (it needs one). Store it offline. Until then a
-   cold start with no key server answering waits for ever.
+   `recovery key:  none` or `present`, and the `fallback:` line. Every refusal that would have used the recovery key says
+   plainly when the volume has none.
+6. Give the volume its fallback, a second key server: make the recovery key server a Tang server (`key-server-setup`, in a
+   container with its key volume kept safe, normally not running), start it at an address the host reaches, and run
+   `hps-bootstrap state-key <host> servers <LAN key server URL> <recovery key server URL>`. The host checks that its present
+   key unwraps and that every server answers (the recovery key server must be running for this), writes `KEY_SERVERS` of
+   `bootstrap.conf` (the old file kept as `bootstrap.conf.prev`) and rewraps the key (the old wrap kept as `state.jwe.prev`).
+   When anything fails after the configuration was written the old configuration is put back and the verb says so. The
+   volume is not formatted again, and `KEY_THRESHOLD` is not changed by the verb. Then stop the recovery key server.
+   The key typed at the console (`state-key recovery-add`) and the recovery device remain as further ways, and are not the
+   first one. Until a second key server or a recovery key exists, a cold start with no key server answering waits for ever.
 
 
 

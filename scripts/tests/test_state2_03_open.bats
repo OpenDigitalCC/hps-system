@@ -307,9 +307,29 @@ mounted() {
   state2_keydir_gone
 }
 
-@test "open: every waiting line says how to enter the recovery key" {
+@test "open: with two key servers the waiting line says any 1 opens the volume and names the recovery key server" {
+  rm -f "$HPS_PERSIST/state.recovery"
   : > "$W/up"
   run timeout 30 bash "$SK" open --once
   [ "$status" -eq 1 ]
-  [[ "$output" == *"waiting for key servers (to enter the recovery key: log in on the console and run: state-key open --recovery; "*"recovery key"*")"* ]]
+  [[ "$output" == *"waiting for key servers (fallback: 2 key servers, threshold 1: any 1 opens the volume; start the recovery key server to open it when the others are down)"* ]]
+  [[ "$output" != *"add one at the console"* ]]
+}
+
+@test "open: with one key server and no recovery key the waiting line says there is no fallback and names state-key servers" {
+  rm -f "$HPS_PERSIST/state.recovery"
+  state2_conf "KEY_SERVERS=http://tang-a.local"
+  : > "$W/up"
+  run timeout 30 bash "$SK" open --once
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"waiting for key servers (fallback: none; the volume has no fallback; the way is a second key server with state-key servers URL..."* ]]
+}
+
+@test "open: with one key server and a recovery key the waiting line says how to enter it" {
+  state2_conf "KEY_SERVERS=http://tang-a.local"
+  printf 'kind=slot\n' > "$HPS_PERSIST/state.recovery"
+  : > "$W/up"
+  run timeout 30 bash "$SK" open --once
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"waiting for key servers (fallback: a recovery key exists (log in on the console and run: state-key open --recovery))"* ]]
 }
