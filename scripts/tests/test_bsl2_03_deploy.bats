@@ -31,6 +31,14 @@ EOF
   export HPS_DEPLOY_LAYOUT="$TEST_DIR/layout" HPS_DEPLOY_WORK="$TEST_DIR/work/w" HPS_DEPLOY_NO_ROOT_CHECK=1 \
     HPS_DEPLOY_MEMINFO="$TEST_DIR/meminfo" HPS_DEPLOY_NET="$TEST_DIR/net" HPS_DEPLOY_MNT="$TEST_DIR/pmnt" HPS_DEPLOY_ALLOW_FILE_URL=1
   export HPS_DEPLOY_SLOT_WRITE="$ROOT/bootstrap/scripts/bootstrap-slot-write"
+  # the layer bundle this host runs (its archive, its bootstrap.sh, the link): what the deployment keeps for the disk boot
+  export HPS_DEPLOY_BUNDLE_RUN="$TEST_DIR/brun"
+  mkdir -p "$TEST_DIR/brun/b"
+  printf 'the bytes of the bundle archive' > "$TEST_DIR/brun/bundle.tar.gz"
+  BID="$(sha256sum "$TEST_DIR/brun/bundle.tar.gz" | cut -c1-16)"
+  mkdir -p "$TEST_DIR/brun/b/$BID"
+  cp "$ROOT/node-manager/bundle/bootstrap.sh" "$TEST_DIR/brun/b/$BID/bootstrap.sh"
+  ln -s "b/$BID" "$TEST_DIR/brun/bundle"
   ARGS=(--image-url "file://$TEST_DIR/pub/0123456789ab" --boot-disk disk-a --boot-disk disk-b --data-disk disk-c
     --ips 192.0.2.5 --host-address 192.0.2.10/24 --host-gateway 192.0.2.1 --boot-nic-mac aa:bb:cc:dd:ee:01 --host-name bsl1)
 }
@@ -42,6 +50,7 @@ teardown() { bsl2_teardown; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"layout --boot-disk disk-a --boot-disk disk-b --data-disk disk-c --dry-run"* ]]
   [[ "$output" == *"DEPLOY version=0123456789ab boot_disks=2 dry-run"* ]]
+  [[ "$output" == *"keep the layer bundle on hps-persist"* ]]
   [[ "$output" == *"DRY-RUN nothing was changed"* ]]
   ! grep -q "^mount" "$TEST_DIR/calls"
   [ ! -e "$TEST_DIR/work/w" ]
@@ -62,6 +71,13 @@ teardown() { bsl2_teardown; }
   grep -qx 'BOOT_CONSOLE=ttyS1' "$c"
   grep -qx 'KVM_NESTED=yes' "$c"
   cmp "$TEST_DIR/nl.json" "$TEST_DIR/fs/persist/network_layout"
+  # the kept copy of the layer bundle: the archive, its bootstrap.sh and its id, written by bootstrap.sh keep
+  k="$TEST_DIR/fs/persist/hps"
+  [ "$(cat "$k/current")" == "$BID" ]
+  cmp "$TEST_DIR/brun/bundle.tar.gz" "$k/bundle-$BID.tar.gz"
+  cmp "$ROOT/node-manager/bundle/bootstrap.sh" "$k/bootstrap.sh"
+  [ -x "$k/bootstrap.sh" ]
+  [ ! -e "$k/previous" ]
   for p in p1 p2; do
     [ "$(cat "$TEST_DIR/fs/$p/slots/1/VERSION")" == 0123456789ab ]
     grep -q 'hps.ips=192.0.2.5' "$TEST_DIR/fs/$p/grub/grub.cfg"
@@ -204,4 +220,20 @@ teardown() { bsl2_teardown; }
   [ "$status" -eq 3 ]
   [[ "$output" == *"given twice"* ]]
   [ ! -s "$TEST_DIR/calls" ]
+}
+
+@test "a host that did not start from the layer bundle is refused (3) in the dry run too: there would be nothing for its disk boot" {
+  rm -f "$TEST_DIR/brun/bundle"
+  run bash "$D" "${ARGS[@]}"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"no live bundle with its archive"* ]]
+  ! grep -q '^layout' "$TEST_DIR/calls" 2> /dev/null
+}
+
+@test "a bundle archive that is not the live bundle is not kept: the deployment fails after the conf and says so" {
+  printf 'another archive' > "$TEST_DIR/brun/bundle.tar.gz"
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot keep the layer bundle"* ]]
+  [ ! -e "$TEST_DIR/fs/persist/hps/current" ]
 }

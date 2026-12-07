@@ -63,7 +63,7 @@ teardown() { bsl2_teardown; }
   printf 'BOOT_CONSOLE=ttyS1\nIPS_ADDRESS=192.0.2.9\nBOOT_NIC_MAC=aa:bb:cc:dd:ee:09\nBOOT_BRIDGE=br-lab\n' > "$HPS_PERSIST/bootstrap.conf"
   run bash "$S" --image-dir "$TEST_DIR/img" --slot 1 --default --boot-partition "$P1"
   [ "$status" -eq 0 ]
-  grep -q 'hps.mac=aa:bb:cc:dd:ee:09 hps.ips=192.0.2.9 hps.bridge=br-lab console=tty0 console=ttyS1,115200n8' "$TEST_DIR/fs/p1/grub/grub.cfg"
+  grep -q 'hps.mac=aa:bb:cc:dd:ee:09 hps.ips=192.0.2.9 hps.bridge=br-lab hps.bundle=kept systemd.run=/hps-persist/hps/bootstrap.sh systemd.run_success_action=none systemd.run_failure_action=none systemd.wants=kernel-command-line.service console=tty0 console=ttyS1,115200n8' "$TEST_DIR/fs/p1/grub/grub.cfg"
 }
 
 @test "an image file that differs from its manifest refuses the write before anything is written" {

@@ -89,13 +89,13 @@ teardown() { rm -rf "$TEST_DIR"; }
   ! grep -q 'agent-setup\|^curl' "$CALLS"
 }
 
-@test "a deployed host: no certificate in /etc, one on hps-persist: it is put back and the agent started, no pairing" {
+@test "a disk boot: no certificate in /etc, one on hps-persist: it is put back and the agent started, no pairing, one console line says so" {
   mkdir -p "$TEST_DIR/persist/ctrl-exec-agent"
   echo CERT > "$TEST_DIR/persist/ctrl-exec-agent/agent.crt"; echo KEY > "$TEST_DIR/persist/ctrl-exec-agent/agent.key"; echo CA > "$TEST_DIR/persist/ctrl-exec-agent/ca.crt"
   # the test machine's own groups are not the test's: a machine that has the agent installed has the group, and a test user cannot chgrp to it
   printf '#!/usr/bin/env bash\nexit 2\n' > "$TEST_DIR/fakebin/getent"
   chmod +x "$TEST_DIR/fakebin/getent"
-  printf 'BOOT_IMAGE=/vmlinuz root=live:LABEL=x\n' > "$HPS_CMDLINE"
+  printf 'BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:91\n' > "$HPS_CMDLINE"
   run bash "$S"
   [ "$status" -eq 0 ]
   [ "$(cat "$HPS_AGENT_ETC/agent.crt")" = CERT ]
@@ -110,7 +110,7 @@ teardown() { rm -rf "$TEST_DIR"; }
   printf '#!/usr/bin/env bash\n[[ "$1 $2" == "group ctrl-exec-agent" ]]\n' > "$TEST_DIR/fakebin/getent"
   printf '#!/usr/bin/env bash\necho "chgrp $*" >> "$CALLS"\n' > "$TEST_DIR/fakebin/chgrp"
   chmod +x "$TEST_DIR/fakebin/getent" "$TEST_DIR/fakebin/chgrp"
-  printf 'BOOT_IMAGE=/vmlinuz root=live:LABEL=x\n' > "$HPS_CMDLINE"
+  printf 'BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:91\n' > "$HPS_CMDLINE"
   run bash "$S"
   [ "$status" -eq 0 ]
   grep -qx "chgrp ctrl-exec-agent -- $HPS_AGENT_ETC/agent.key" "$CALLS"
@@ -125,7 +125,7 @@ teardown() { rm -rf "$TEST_DIR"; }
   printf '#!/usr/bin/env bash\nexit 2\n' > "$TEST_DIR/fakebin/getent"
   printf '#!/usr/bin/env bash\necho "chgrp $*" >> "$CALLS"\n' > "$TEST_DIR/fakebin/chgrp"
   chmod +x "$TEST_DIR/fakebin/getent" "$TEST_DIR/fakebin/chgrp"
-  printf 'BOOT_IMAGE=/vmlinuz root=live:LABEL=x\n' > "$HPS_CMDLINE"
+  printf 'BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:91\n' > "$HPS_CMDLINE"
   run bash "$S"
   [ "$status" -eq 0 ]
   ! grep -q '^chgrp' "$CALLS"
@@ -135,7 +135,7 @@ teardown() { rm -rf "$TEST_DIR"; }
   printf 'BOOT_IMAGE=/vmlinuz root=live:LABEL=x\n' > "$HPS_CMDLINE"
   run bash "$S"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"not the RAM boot for deployment"* ]]
+  [[ "$output" == *"neither the RAM boot from the boot server nor a disk boot"* ]]
   [ ! -s "$CALLS" ]
 }
 
@@ -144,15 +144,54 @@ teardown() { rm -rf "$TEST_DIR"; }
   [[ "$output" != *KEY* && "$output" != *CERT* ]]
 }
 
-@test "the wiring: the unit runs bootstrap-agent, is enabled by the image, the scripts are carried, deploy copies the certificate, the boot line has the domain" {
+@test "the wiring: the unit runs bootstrap-agent, is started by the bundle's init, the scripts are carried, deploy copies the certificate, the boot line has the domain" {
   U="$ROOT/bootstrap/units/hps-agent-pair.service"
   grep -qx 'ExecStart=/usr/local/sbin/bootstrap-agent' "$U"
   grep -qx 'WantedBy=multi-user.target' "$U"
   grep -qx 'RestartPreventExitStatus=3' "$U"
-  grep -qx 'hps-agent-pair.service' "$ROOT/bootstrap-image/units"
-  grep -q 'hps-agent-pair.service' "$ROOT/lib/perl/HPS/Bootstrap/Image.pm"
-  grep -q 'layer-network agent-setup bootstrap-agent' "$ROOT/lib/perl/HPS/Bootstrap/Image.pm"
+  ! grep -q 'hps-agent-pair' "$ROOT/bootstrap-image/units"
+  grep -q 'systemctl start --no-block hps-agent-pair.service' "$ROOT/bootstrap/init"
+  [ -f "$ROOT/bootstrap/scripts/bootstrap-agent" ] && [ -f "$ROOT/bootstrap/scripts/agent-setup" ]
   grep -q 'hps.domain' "$ROOT/lib/functions.d/debian-boot-functions.sh"
   grep -q 'MNT/ctrl-exec-agent' "$ROOT/bootstrap/scripts/bootstrap-deploy"
   grep -q -- '--pair-only' "$ROOT/bootstrap/scripts/agent-setup"
+}
+
+@test "a RAM boot from the boot server with a certificate kept on hps-persist: a fresh pairing is requested, the kept certificate is not put back, the kept copy is replaced" {
+  mkdir -p "$TEST_DIR/persist/ctrl-exec-agent"
+  echo OLDCERT > "$TEST_DIR/persist/ctrl-exec-agent/agent.crt"; echo OLDKEY > "$TEST_DIR/persist/ctrl-exec-agent/agent.key"; echo OLDCA > "$TEST_DIR/persist/ctrl-exec-agent/ca.crt"
+  FAKE_PERSIST_MOUNTED=1 FAKE_NAME=bsl-001 run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"RAM boot from the boot server: requesting pairing"* ]]
+  [[ "$output" != *"certificate put back"* ]]
+  grep -qx 'agent-setup --pair-only --ips 10.0.0.1 --mac 52:54:00:aa:bb:91 --name bsl-001.lab.hps' "$CALLS"
+  [ "$(cat "$HPS_AGENT_ETC/agent.crt")" = CERT ]
+  [ "$(cat "$TEST_DIR/persist/ctrl-exec-agent/agent.crt")" = CERT ]
+  [ "$(cat "$TEST_DIR/persist/ctrl-exec-agent/agent.key")" = KEY ]
+}
+
+@test "a RAM boot: the unit run again after this boot paired does not pair a second time" {
+  echo CERT > "$HPS_AGENT_ETC/agent.crt"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"RAM boot from the boot server: this boot has paired already"* ]]
+  ! grep -q 'agent-setup' "$CALLS"
+}
+
+@test "a disk boot with a kept certificate asks nobody and says so; with none anywhere it starts nothing and names the way to re-pair" {
+  mkdir -p "$TEST_DIR/persist/ctrl-exec-agent"
+  echo CERT > "$TEST_DIR/persist/ctrl-exec-agent/agent.crt"; echo KEY > "$TEST_DIR/persist/ctrl-exec-agent/agent.key"; echo CA > "$TEST_DIR/persist/ctrl-exec-agent/ca.crt"
+  printf '#!/usr/bin/env bash\nexit 2\n' > "$TEST_DIR/fakebin/getent"
+  chmod +x "$TEST_DIR/fakebin/getent"
+  printf 'BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept hps.ips=10.0.0.1 hps.mac=52:54:00:aa:bb:91\n' > "$HPS_CMDLINE"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"disk boot: certificate put back from $TEST_DIR/persist"* ]]
+  ! grep -q 'agent-setup\|^curl' "$CALLS"
+  rm -f "$HPS_AGENT_ETC"/agent.* "$HPS_AGENT_ETC"/ca.crt "$TEST_DIR"/persist/ctrl-exec-agent/*
+  : > "$CALLS"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"disk boot: no certificate"* && "$output" == *"hps-onboard deploy-boot"* ]]
+  ! grep -q 'systemctl\|agent-setup' "$CALLS"
 }

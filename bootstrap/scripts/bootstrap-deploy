@@ -32,8 +32,12 @@
 # Exit: 0 done (or dry run), 1 failed (a step failed: which, the disks already begun are named), 2 usage,
 #       3 refused, 4 a tool is missing.
 #
+# The scripts that run here come from the layer bundle this host fetched at its RAM boot (/run/hps/bundle, docs/BOOTSTRAP.md "The
+# layer's bundle"); the slot written to the disks is the generic image, and what the disk boot starts from, the bundle's archive
+# and its bootstrap.sh, is kept on hps-persist (hps/, by `bootstrap.sh keep`, the one writer of the kept copy).
+#
 # Test hooks: HPS_DEPLOY_LAYOUT, HPS_DEPLOY_SLOT_WRITE (paths of the two scripts), HPS_DEPLOY_WORK (the RAM work
-# directory, default /run/hps-deploy), HPS_DEPLOY_NO_ROOT_CHECK, HPS_DEPLOY_MEMINFO, HPS_DEPLOY_NET (default
+# directory, default /run/hps-deploy), HPS_DEPLOY_BUNDLE_RUN (where the live bundle is, default /run/hps), HPS_DEPLOY_NO_ROOT_CHECK, HPS_DEPLOY_MEMINFO, HPS_DEPLOY_NET (default
 # /sys/class/net), HPS_DEPLOY_MNT (default /run/hps-deploy-persist), HPS_DEPLOY_ALLOW_FILE_URL.
 
 set -euo pipefail
@@ -52,6 +56,7 @@ WORK=${HPS_DEPLOY_WORK:-/run/hps-deploy}
 MEMINFO=${HPS_DEPLOY_MEMINFO:-/proc/meminfo}
 NETDIR=${HPS_DEPLOY_NET:-/sys/class/net}
 MNT=${HPS_DEPLOY_MNT:-/run/hps-deploy-persist}
+BUNDLE_RUN=${HPS_DEPLOY_BUNDLE_RUN:-/run/hps}
 
 log() { printf '[bootstrap-deploy] %s\n' "$*" >&2; }
 refuse() { log "refused: $*"; exit 3; }
@@ -134,6 +139,9 @@ if [[ -n $NETLAYOUT ]]; then
   printf '%s' "$NL_TEXT" | jq -e 'type == "object"' > /dev/null 2>&1 || refuse "--network-layout is not one JSON object"
 fi
 for t in curl sha256sum; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done
+# the bundle this host runs is what is kept for its disk boot: it must be there, with its archive and its bootstrap.sh
+[[ -L $BUNDLE_RUN/bundle && -f $BUNDLE_RUN/bundle/bootstrap.sh && -f $BUNDLE_RUN/bundle.tar.gz ]] \
+  || refuse "no live bundle with its archive in $BUNDLE_RUN: this host was not started from the boot server's layer bundle, so there is nothing to keep for its disk boot (RAM-boot it with hps-onboard deploy-boot)"
 if [[ $APPLY -eq 1 && -z ${HPS_DEPLOY_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "--apply runs as root"; fi
 # the boot NIC is one of this host's NICs: a MAC that is not here would leave the layer with no network
 found=0
@@ -174,6 +182,7 @@ if ((APPLY == 0)); then
   ((lrc == 0)) || { log "the disk layout was refused or failed (exit $lrc): see above"; exit "$lrc"; }
   step "fetch vmlinuz initrd rootfs.squashfs ($BYTES bytes) into RAM and check them against the manifest"
   step "write bootstrap.conf$([[ -n $NETLAYOUT ]] && echo ' and network_layout') on hps-persist"
+  step "keep the layer bundle on hps-persist (hps/: its archive, bootstrap.sh and id): the disk boot starts from it"
   if ((${#KEYSRV[@]} > 0)); then step "KEY_SERVERS of bootstrap.conf: ${KEYSRV[*]}"; else step "KEY_SERVERS of bootstrap.conf: none (state-key init refuses until key servers are given)"; fi
   step "bootstrap-slot-write --slot 1 --default on every boot partition"
   printf 'DEPLOY version=%s boot_disks=%d dry-run\n' "$VERSION" "${#BOOT[@]}"
@@ -232,6 +241,10 @@ wrc=0
       [[ -s ${HPS_AGENT_ETC:-/etc/ctrl-exec-agent}/$f ]] && install -m 0640 "${HPS_AGENT_ETC:-/etc/ctrl-exec-agent}/$f" "$MNT/ctrl-exec-agent/$f"
     done
   fi
+  # the kept copy of the layer bundle: the one writer is bootstrap.sh keep (atomic, the id written last). The directory
+  # is what tells a refresh that this host keeps a copy.
+  install -d -m 0755 "$MNT/hps"
+  HPS_KEEP_DIR="$MNT/hps" HPS_RUN_DIR="$BUNDLE_RUN" sh "$BUNDLE_RUN/bundle/bootstrap.sh" keep || { log "cannot keep the layer bundle on $PERSIST_DEV"; wrc=1; }
   sync
 } || wrc=$?
 umount "$MNT" || wrc=1

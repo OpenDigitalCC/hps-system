@@ -4,19 +4,19 @@
 # deployed host. Run by hps-agent-pair.service. ctrl-exec-agent.service is not enabled in the image (it has no
 # certificate before the host is paired); this is what enables and starts it once it has one.
 #
-# In order:
-#   1. no certificate in /etc/ctrl-exec-agent and a copy on hps-persist (/hps-persist/ctrl-exec-agent: agent.crt, agent.key,
-#      ca.crt, written by bootstrap-deploy from the deployment's own pairing): the copy is put back. A deployed host starts
-#      its agent with the certificate it was paired with, and asks nobody.
-#   2. a certificate: the agent unit is enabled and started. Done.
-#   3. no certificate and a RAM boot of the image for deployment (hps.ips= and hps.mac= on the kernel line, which
-#      ipxe_boot_debian writes): the host's registered name is asked of the boot server by its address (cmd=host_variable
-#      &name=HOSTNAME, as hps-node-init does, the boot server knows the caller by its DHCP lease) and made the FQDN with
-#      hps.domain= of the kernel line; without an answer the name is hps-<mac>.<domain>, as the stock starter's. Then
-#      `agent-setup --pair-only` makes the pairing request under that name, waits out the boot server's pairing window
-#      (hps-onboard pair-open <host>), and enables and starts the agent when the certificate arrives. A copy of the
-#      certificate goes to hps-persist when that is mounted.
-#   4. no certificate and no hps.ips/hps.mac: nothing is done and it says so (exit 0).
+# Two cases, told apart by the kernel line, and one console line says which was taken:
+#   a disk boot (hps.bundle=kept, which bootstrap-slot-write writes): the certificate of this host is put back from hps-persist
+#      (/hps-persist/ctrl-exec-agent: agent.crt, agent.key, ca.crt, written by bootstrap-deploy and by the pairing below), the
+#      agent is enabled and started, and nobody is asked: "disk boot: certificate put back from /hps-persist". With no certificate
+#      anywhere it says so and starts nothing.
+#   a RAM boot from the boot server (hps.ips= and hps.mac=, no hps.bundle=kept; ipxe_boot_debian): a fresh pairing is always
+#      requested, whatever hps-persist holds. The boot server opens a pairing window and clears the host's pairing record at
+#      every network boot, so a kept certificate is not the one it will accept. The host's registered name is asked of the boot
+#      server (cmd=host_variable&name=HOSTNAME) and made the FQDN with hps.domain=; without an answer it is hps-<mac>.<domain>.
+#      `agent-setup --pair-only` requests pairing under that name, waits out the window (hps-onboard pair-open <host>), and
+#      enables and starts the agent when the certificate arrives; the copy on hps-persist, when it is mounted, is then replaced:
+#      "RAM boot from the boot server: requesting pairing". A certificate already in /etc/ctrl-exec-agent on a RAM boot was made
+#      by this boot (the unit ran before): it is kept, and no second pairing is requested.
 # No secret is on the kernel line: the pairing is approved by the operator's window on the boot server, and a request is
 # honoured only for the registered name, from the host's registered address.
 #
@@ -105,29 +105,48 @@ registered_name() {
 }
 
 main() {
-  local ips mac domain name rc=0
-  if ! have_cert && persist_has_cert; then
-    restore_cert
+  local ips mac domain name rc=0 bundle
+  ips=$(cmdline_value hps.ips) || ips=""
+  mac=$(cmdline_value hps.mac) || mac=""
+  domain=$(cmdline_value hps.domain) || domain=""
+  bundle=$(cmdline_value hps.bundle) || bundle=""
+  if [[ "$bundle" == kept ]]; then
+    # a boot from the host's own disk (the kernel line bootstrap-slot-write wrote): the certificate it was paired with is put
+    # back, nothing is requested
+    if have_cert; then
+      log "disk boot: the certificate is in place already"
+    elif persist_has_cert; then
+      restore_cert
+      log "disk boot: certificate put back from $PERSIST_MNT"
+    else
+      log "disk boot: no certificate in $AGENT_ETC and none kept on $PERSIST_MNT; the agent is not started (RAM-boot the host with hps-onboard deploy-boot and deploy it again)"
+      return 0
+    fi
+    start_agent
+    return 0
   fi
+  if [[ -z "$ips" || -z "$mac" ]]; then
+    log "no hps.ips= and hps.mac= on the kernel line: this is neither the RAM boot from the boot server nor a disk boot of the layer; the agent is not started unless it has a certificate"
+    if have_cert; then start_agent; fi
+    return 0
+  fi
+  # a RAM boot from the boot server: the kept certificate is never used. The boot server has opened a pairing window for this host and
+  # cleared its pairing record, so a certificate from an earlier pairing is not the one it will accept: a fresh pairing is requested
+  # whatever hps-persist holds. A certificate in /etc already was made by this boot (the unit ran before): it is kept.
   if have_cert; then
+    log "RAM boot from the boot server: this boot has paired already; the agent is started"
     start_agent
     save_cert
     return 0
   fi
-  ips=$(cmdline_value hps.ips) || ips=""
-  mac=$(cmdline_value hps.mac) || mac=""
-  domain=$(cmdline_value hps.domain) || domain=""
-  if [[ -z "$ips" || -z "$mac" ]]; then
-    log "no certificate, and no hps.ips= and hps.mac= on the kernel line: this is not the RAM boot for deployment; the agent is not started"
-    return 0
-  fi
   name=$(registered_name "$ips" "$mac" "$domain")
-  log "no certificate: requesting pairing with $ips as $name (the operator opens the window with: hps-onboard pair-open ${name%%.*})"
+  log "RAM boot from the boot server: requesting pairing with $ips as $name (the operator opens the window with: hps-onboard pair-open ${name%%.*}); a certificate kept on $PERSIST_MNT is not used"
   "$AGENT_SETUP" --pair-only --ips "$ips" --mac "$mac" --name "$name" || rc=$?
   if ((rc != 0)); then
     log "agent-setup --pair-only ended with exit $rc"
     return "$rc"
   fi
+  # the kept copy of a deployed host is replaced by the certificate just issued (when hps-persist is mounted)
   save_cert
 }
 

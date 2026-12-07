@@ -22,6 +22,9 @@
 #   The console, the boot server's address, the boot NIC's MAC and the bridge come from the options, else from
 #   bootstrap.conf (BOOT_CONSOLE, IPS_ADDRESS, BOOT_NIC_MAC, BOOT_BRIDGE). They go on the kernel line (hps.ips=,
 #   hps.mac=, hps.bridge=, console=) so that every node script finds them where a network boot puts them.
+#   The kernel line also carries the disk hook (DISK_HOOK below): hps.bundle=kept, and the systemd.run= words that start the kept
+#   bootstrap.sh of hps-persist (/hps-persist/hps/bootstrap.sh, written by the deployment), which unpacks the kept bundle and runs its
+#   init with no network and no fetch (docs/BOOTSTRAP.md "The disk boot"). The image holds none of the layer.
 #
 # On each partition: mount, write slots/<N>.new (kernel, initrd, squashfs, VERSION), flush, unmount, mount again and
 # check the sha256 of the three files from the disk, then swap the slot in (the old slot is kept until the new one
@@ -157,6 +160,11 @@ if [[ $mode == write ]]; then
 fi
 
 # ---- grub.cfg ------------------------------------------------------------------------------------------------------
+# The disk hook: hps.bundle=kept tells bootstrap.sh and init that this is a start from the kept copy; systemd.run= runs the kept
+# start script as root once the partition is mounted (fstab mounts the label hps-persist, and local-fs.target is before the
+# boot's basic.target). No space, quote, dollar or semicolon is in it, so the grub.cfg line needs no quoting. The two actions
+# keep the host up whatever the script does, and the wants starts the unit with the normal boot (docs/BUNDLE.md "The hook").
+DISK_HOOK="hps.bundle=kept systemd.run=/hps-persist/hps/bootstrap.sh systemd.run_success_action=none systemd.run_failure_action=none systemd.wants=kernel-command-line.service"
 # The selection block is the whole one-shot mechanism; a test runs it.
 write_grub_cfg() { # mnt part
   local mnt=$1 part=$2 s ver unit cmd extra
@@ -175,7 +183,7 @@ write_grub_cfg() { # mnt part
     for s in 1 2; do
       [[ -f $mnt/slots/$s/rootfs.squashfs ]] || continue
       ver=$(cat "$mnt/slots/$s/VERSION" 2> /dev/null || echo unknown)
-      extra="hps.bridge=$BRIDGE"
+      extra="hps.bridge=$BRIDGE $DISK_HOOK"
       [[ -z $IPS ]] || extra="hps.ips=$IPS $extra"
       [[ -z $MAC ]] || extra="hps.mac=$MAC $extra"
       cmd="boot=live live-media=/dev/disk/by-label/${LABEL[$part]} live-media-path=/slots/$s live-media-timeout=30 $extra"
