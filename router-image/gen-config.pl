@@ -219,14 +219,30 @@ config wireguard_wg_hps
 EOF
 
 # ---- dhcp
+# The one dnsmasq instance answers on wan too, for the one source DNS_ALLOW_FROM names, in the state ctrl-exec's
+# openwrt-dns-serve-change (plugins 0.3.26) leaves for `allow --zone wan --src-ip <source>/32`: the zone's network out of
+# notinterface (recorded in ce_serve_cut_wan and ce_serve_nif_wan), into interface when that list is set (ce_serve_add_wan),
+# ce_serve_src_wan the source, localservice untouched because the source lies inside the wan network (a static address and
+# netmask), and the firewall rule ceserve_wan. One serve per zone: DNS_ALLOW_FROM names at most one source here.
+die "$pf: DNS_ALLOW_FROM names more than one source; the one dnsmasq instance serves wan for one source (ctrl-exec allows one serve per zone)\n" if @dns_allow > 1;
+my ($serve_src, $serve_text, $iface_opts) = (undef, '', '');
+if (@dns_allow) {
+    ($serve_src = $dns_allow[0]{src}) =~ s{\A([0-9.]+)\z}{$1/32};
+    $serve_text = "It answers on the tunnel interface wg_hps for $p{TUNNEL_PEER_IP} only (the mgmt rule Mgmt-dns-from-manager). It answers on wan as well, for $serve_src only (the firewall rule ceserve_wan; ce_serve_* below are the state of openwrt-dns-serve-change allow --zone wan --src-ip $serve_src).";
+    $iface_opts = "\tlist interface 'lan'\n\tlist interface 'wan'\n\tlist interface 'wg_hps'\n\toption ce_serve_src_wan '$serve_src'\n\tlist ce_serve_cut_wan 'wan'\n\tlist ce_serve_nif_wan 'wan'\n\tlist ce_serve_add_wan 'wan'\n";
+} else {
+    $serve_text = "It answers on the tunnel interface wg_hps for $p{TUNNEL_PEER_IP} only (the mgmt rule Mgmt-dns-from-manager). It does not answer on wan.";
+    $iface_opts = "\tlist interface 'lan'\n\tlist interface 'wg_hps'\n\tlist notinterface 'wan'\n";
+}
+
 my $dhcp;
 if (defined $p{DOMAIN}) {
     my $D = $p{DOMAIN};
     $dhcp = <<"EOF";
-# $p{NAME} edge router: DHCP and DNS. Two dnsmasq instances.
+# $p{NAME} edge router: DHCP and DNS. One dnsmasq instance, dns_lan.
 #   dns_lan: DHCP and DNS on lan (pool start $p{POOL_START} limit $p{POOL_LIMIT}); names of the machines come from their DHCP leases
 #            (domain and local below, expandhosts); other names go to $up_text
-#   dns_wan: DNS on wan only, for $D only; no upstream, so any other name is refused
+#            $serve_text
 # domain $D = <LAN_NAME>.<cluster key network_dns_domain>, read from the cluster key at build ($cd)
 # ce_dns_domain is the marker of the openwrt plugin (openwrt-dns-domain-change): with domain and local equal to it
 # the plugin sees the domain as its own and can change or clear it; without it the plugin refuses (IPS-62 R5)
@@ -244,23 +260,7 @@ config dnsmasq 'dns_lan'
 	option local '/$D/'
 	option ce_dns_domain '$D'
 	option expandhosts '1'
-	list interface 'lan'
-	list notinterface 'wan'
-
-config dnsmasq 'dns_wan'
-	option domainneeded '1'
-	option boguspriv '1'
-	option noresolv '1'
-	option nonwildcard '1'
-	option localservice '0'
-	option leasefile '/tmp/dhcp.leases.wan'
-	option domain '$D'
-	option local '/$D/'
-	option expandhosts '1'
-	list interface 'wan'
-	list notinterface 'lan'
-	list notinterface 'loopback'
-
+$iface_opts
 config dhcp 'lan'
 	option interface 'lan'
 	option instance 'dns_lan'
@@ -393,16 +393,16 @@ config redirect
 	option target 'DNAT'
 EOF
 }
-for my $a (@dns_allow) {
+if (defined $serve_src) {
     $fw .= <<"EOF";
 
-config rule
-	option name '$a->{rule}'
+config rule 'ceserve_wan'
+	option name 'ceserve_wan'
+	option ce_managed 'openwrt-dns-serve'
 	option src 'wan'
-	list proto 'tcp'
-	list proto 'udp'
+	list src_ip '$serve_src'
+	option proto 'tcp udp'
 	option dest_port '53'
-	option src_ip '$a->{src}'
 	option family 'ipv4'
 	option target 'ACCEPT'
 EOF
@@ -480,6 +480,16 @@ config rule
 	list dest_ip '$tip'
 	option proto 'icmp'
 	option icmp_type 'echo-request'
+	option family 'ipv4'
+	option target 'ACCEPT'
+
+config rule
+	option name 'Mgmt-dns-from-manager'
+	option src 'mgmt'
+	list src_ip '$p{TUNNEL_PEER_IP}'
+	list dest_ip '$tip'
+	option proto 'tcp udp'
+	option dest_port '53'
 	option family 'ipv4'
 	option target 'ACCEPT'
 

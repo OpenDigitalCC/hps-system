@@ -79,20 +79,31 @@ DHCP reservations
     name reservation), which is not observed here: a reservation by MAC carries
     no name and publishes none.
 
-The outside instance
-:   `dns_wan` answers the router's own domain on the outside leg and has no
-    upstream, so any other name is refused there.
+One dnsmasq instance
+:   The router runs one instance, `dns_lan`. It answers on the lan and on the
+    tunnel interface `wg_hps` (the firewall rule `Mgmt-dns-from-manager` admits
+    DNS there from `TUNNEL_PEER_IP` only). It answers on the outside leg only
+    when `DNS_ALLOW_FROM` names a source (see Firewall); otherwise it lists
+    `wan` in `notinterface`. There is no second instance for the outside leg.
 
 ## Firewall
 
 The rule `dns_from_cluster_resolver` admits TCP and UDP 53 on the outside zone
 from the address of the cluster's resolver (cluster mode only).
-`DNS_ALLOW_FROM` is a comma list of further sources admitted for DNS on the
-outside zone: IPv4 addresses or networks (`a.b.c.d` or `a.b.c.d/n`). Each gets one
-rule, for TCP and UDP 53, named from its value (`dns_from_198_51_100_1`,
-`dns_from_198_51_100_64_26`), with the source address in `src_ip`. Never
-everyone: `0.0.0.0`, broadcast, a prefix shorter than `/8`, host bits set in a
-network, an octet above 255 and a repeat are refused, each naming the entry.
+`DNS_ALLOW_FROM` names the one further source admitted for DNS on the outside
+zone: an IPv4 address or network (`a.b.c.d` or `a.b.c.d/n`; an address is taken as
+`/32`). More than one source is refused, because ctrl-exec's
+`openwrt-dns-serve-change` allows one serve per zone and the router has one
+instance. The source gets the rule `ceserve_wan` (TCP and UDP 53, the source in
+`src_ip`, marked `ce_managed openwrt-dns-serve`), and the instance `dns_lan`
+then lists `lan`, `wan` and `wg_hps` as interfaces and carries the state that
+`openwrt-dns-serve-change allow --zone wan --src-ip <source>` leaves
+(`ce_serve_src_wan`, `ce_serve_cut_wan`, `ce_serve_nif_wan`,
+`ce_serve_add_wan`), so the plugin sees the serve as its own. `localservice`
+stays on, because the source lies inside the outside network (a static address
+and netmask). Never everyone: `0.0.0.0`, broadcast, a prefix shorter than `/8`,
+host bits set in a network, an octet above 255 and a repeat are refused, each
+naming the entry.
 The management network is `WEB_FROM`: it is admitted for DNS (`dns_from_lan125`)
 and for TCP 80 and 443 to the segment (`web_to_segment`), and the tunnel from
 `MGMT_SRC_IP` (`Wan-wg-hps-from-manager-host`) is as it always was.
@@ -179,6 +190,8 @@ and from a machine behind it resolve an outside name and a name of another
 segment; then run `openwrt-dns-domain-change.sh set --preview` through the
 agent and read that it is not refused.
 
-Not changed: the second dnsmasq instance on the outside leg is not in the form
-that `openwrt-dns-serve-change` makes (an instance named `ceserve_<zone>`), and
-the plugin holds that script until it is proved on a router of this kind.
+The outside leg is served by the one instance `dns_lan`, in the state that
+`openwrt-dns-serve-change allow --zone wan --src-ip <source>` (plugins 0.3.26)
+leaves. The tests read the generated files only: that the plugin reads this
+state back, and that a running router answers the allowed source on wan and the
+manager through the tunnel, is not shown by them.

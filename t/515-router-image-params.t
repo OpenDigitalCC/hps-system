@@ -2,7 +2,7 @@
 # The parameters a router image needs beyond the cluster-resolver case (router-image/gen-config.pl):
 #   WAN_PROTO         how the outside leg gets its address (static or dhcp), apart from the DNS upstream
 #   DNS_UPSTREAM      dhcp (the lease's DNS) or gateway (the outside gateway answers); never a default
-#   DNS_ALLOW_FROM    extra sources admitted for DNS on the outside zone, one rule each, named from the value
+#   DNS_ALLOW_FROM    the one source admitted for DNS on the outside zone (the one dnsmasq instance serves wan for it)
 #   DHCP_RESERVE      addresses kept by MAC or by host name; not a name record (HOSTS stays refused)
 #   PLUGIN_REQUIRE_SCRIPTS  allowlist entries the image must hold (checked by check-allowlist.sh)
 # Documentation addresses only (RFC 5737).
@@ -75,15 +75,29 @@ like($out, qr/not a mode \(static or dhcp\)/, 'naming the modes');
 like($out, qr/not a mode \(dhcp or gateway\)/, 'an upstream that is not a mode is refused naming the modes');
 
 # --- DNS_ALLOW_FROM
-($rc, $out, $o) = run_gen(DNS_ALLOW_FROM => '198.51.100.1,198.51.100.64/26');
+# One dnsmasq instance answers on wan for the one source named, in the state openwrt-dns-serve-change leaves
+($rc, $out, $o) = run_gen(DNS_ALLOW_FROM => '198.51.100.64/26');
 is($rc, 0, 'DNS_ALLOW_FROM builds') or diag($out);
 my $fw = read_file("$o/firewall");
-like($fw, qr/option name 'dns_from_198_51_100_1'\n\toption src 'wan'\n\tlist proto 'tcp'\n\tlist proto 'udp'\n\toption dest_port '53'\n\toption src_ip '198\.51\.100\.1'\n\toption family 'ipv4'\n\toption target 'ACCEPT'/, 'one rule for an address: UDP and TCP 53 on wan from it, named from the value');
-like($fw, qr/option name 'dns_from_198_51_100_64_26'\n.*?option src_ip '198\.51\.100\.64\/26'/s, 'and one for a network');
-is(scalar(() = $fw =~ /option dest_port '53'/g), 2, 'two rules and no other for DNS');
-like(read_file("$o/hps-router.params"), qr/^HPS_DNS_ALLOW_FROM='198\.51\.100\.1,198\.51\.100\.64\/26'$/m, 'recorded in the image');
+like($fw, qr/config rule 'ceserve_wan'\n\toption name 'ceserve_wan'\n\toption ce_managed 'openwrt-dns-serve'\n\toption src 'wan'\n\tlist src_ip '198\.51\.100\.64\/26'\n\toption proto 'tcp udp'\n\toption dest_port '53'\n\toption family 'ipv4'\n\toption target 'ACCEPT'/, 'one rule for the source: UDP and TCP 53 on wan from it, named as the serve plugin names it');
+is(scalar(() = $fw =~ /option name 'ceserve_wan'/g), 1, 'exactly one such rule');
+unlike($fw, qr/dns_from_\d/, 'and no rule named from the value');
+my $dhcp = read_file("$o/dhcp");
+is(scalar(() = $dhcp =~ /^config dnsmasq\b/mg), 1, 'one dnsmasq instance with the source allowed');
+unlike($dhcp, qr/dns_wan/, 'no second instance');
+like($dhcp, qr/\tlist interface 'lan'\n\tlist interface 'wan'\n\tlist interface 'wg_hps'\n\toption ce_serve_src_wan '198\.51\.100\.64\/26'\n\tlist ce_serve_cut_wan 'wan'\n\tlist ce_serve_nif_wan 'wan'\n\tlist ce_serve_add_wan 'wan'\n/, 'it listens on lan, wan and the tunnel interface, with the serve state for the source');
+unlike($dhcp, qr/notinterface/, 'and excludes no interface');
+like(read_file("$o/hps-router.params"), qr/^HPS_DNS_ALLOW_FROM='198\.51\.100\.64\/26'$/m, 'recorded in the image');
+($rc, $out, $o) = run_gen(DNS_ALLOW_FROM => '198.51.100.1');
+is($rc, 0, 'a single address builds');
+like(read_file("$o/firewall"), qr/list src_ip '198\.51\.100\.1\/32'\n\toption proto 'tcp udp'/, 'an address is allowed as a /32');
+like(read_file("$o/dhcp"), qr/option ce_serve_src_wan '198\.51\.100\.1\/32'/, 'and so recorded');
+($rc, $out) = run_gen(DNS_ALLOW_FROM => '198.51.100.1,198.51.100.64/26');
+isnt($rc, 0, 'two sources are refused: one dnsmasq instance serves wan for one source');
+like($out, qr/DNS_ALLOW_FROM names more than one source/, '  naming the entry and why');
 ($rc, $out, $o) = run_gen();
-unlike(read_file("$o/firewall"), qr/dns_from_\d/, 'no DNS_ALLOW_FROM, no extra rule');
+unlike(read_file("$o/firewall"), qr/ceserve_wan|dns_from_\d/, 'no DNS_ALLOW_FROM, no extra rule');
+unlike(read_file("$o/dhcp"), qr/ce_serve_|dns_wan/, 'and no serve state');
 for my $bad (
     [ '0.0.0.0/0'          => qr/0\.0\.0\.0 or broadcast/ ],
     [ '10.0.0.0/7'         => qr/shorter than \/8/ ],
@@ -111,7 +125,7 @@ like($fw, qr/option name 'Wan-wg-hps-from-manager-host'\n.*?list src_ip '198\.51
 # --- DHCP_RESERVE: addresses kept, names still from the leases
 ($rc, $out, $o) = run_gen(DHCP_RESERVE => 'aa:bb:cc:dd:ee:01=192.0.2.10,Host-One=192.0.2.11,AA:BB:CC:DD:EE:02=192.0.2.12');
 is($rc, 0, 'DHCP_RESERVE builds') or diag($out);
-my $dhcp = read_file("$o/dhcp");
+$dhcp = read_file("$o/dhcp");
 like($dhcp, qr/config host\n\toption mac 'aa:bb:cc:dd:ee:01'\n\toption ip '192\.0\.2\.10'\n/, 'a reservation by MAC');
 like($dhcp, qr/config host\n\toption name 'Host-One'\n\toption ip '192\.0\.2\.11'\n/, 'and one by the host name the machine sends');
 like($dhcp, qr/option mac 'aa:bb:cc:dd:ee:02'/, 'a MAC is written in lower case');

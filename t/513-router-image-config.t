@@ -67,7 +67,14 @@ my $dhcp = read_file("$o/dhcp");
 like($dhcp, qr/\toption domain 'ten-lan\.lab\.example'\n\toption local '\/ten-lan\.lab\.example\/'\n\toption ce_dns_domain 'ten-lan\.lab\.example'\n\toption expandhosts '1'/,
     'dnsmasq domain and local for the segment\'s domain, with the plugin\'s marker');
 unlike($dhcp, qr/^config (?:host|domain)\b/m, 'no per-machine record: no host entry and no domain entry');
-like($dhcp, qr/config dnsmasq 'dns_wan'.*?\toption noresolv '1'/s, 'the outside instance has no upstream');
+is(scalar(() = $dhcp =~ /^config dnsmasq\b/mg), 1, 'one dnsmasq instance');
+like($dhcp, qr/^config dnsmasq 'dns_lan'$/m, 'and it is dns_lan');
+unlike($dhcp, qr/dns_wan/, 'there is no second instance for the outside leg');
+like($dhcp, qr/\tlist interface 'lan'\n\tlist interface 'wg_hps'\n\tlist notinterface 'wan'\n/, 'with no DNS_ALLOW_FROM it answers on lan and on the tunnel interface and not on wan');
+unlike($dhcp, qr/ce_serve_/, 'and carries no serve state');
+like($fw, qr/config rule\n\toption name 'Mgmt-dns-from-manager'\n\toption src 'mgmt'\n\tlist src_ip '172\.31\.0\.1'\n\tlist dest_ip '[0-9.]+'\n\toption proto 'tcp udp'\n\toption dest_port '53'\n\toption family 'ipv4'\n\toption target 'ACCEPT'\n/,
+    'the management zone admits DNS from the tunnel peer (TUNNEL_PEER_IP)');
+unlike($fw, qr/ceserve_wan/, 'with no DNS_ALLOW_FROM there is no serve rule on wan');
 my ($rcH, $outH) = run_gen(_resolver_key => "\"203.0.113.5\"\n", HOSTS => 'a:192.0.2.10');
 isnt($rcH, 0, 'HOSTS (a fixed record per machine) is refused');
 like($outH, qr/per-machine fixed records; names follow the DHCP leases/, 'and the refusal says why');
