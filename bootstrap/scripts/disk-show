@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+#
+# disk-show - say what the boot disks of this bootstrap layer host hold, so that a deployed host that does not start
+# from its disks can be read without a login. Read only: nothing is written, no key file and no state volume is read.
+# The boot server asks for it over ctrl-exec (hps-bootstrap disk-show HOST); the script takes no argument.
+#
+# Works on a RAM-booted host (before or during a deployment) and on a host started from its own disks.
+#
+# Prints, in sections "== name ==" (a section that cannot be read says why on one line and the next one follows):
+#   host        the firmware kind (efi or bios) and the kernel parameters of the layer (boot=, live-media*, hps.*, console=)
+#   lsblk       every device: size, type, filesystem, label, partition label, partition type GUID, serial, mount points
+#   md          mdadm --detail --scan and /proc/mdstat
+#   esp DEV     for each EFI system partition (partition type GUID c12a7328-f81f-11d2-ba4b-00a0c93ec93b, or the label
+#               hps-esp): the files under EFI/ with their sizes, and the text of every grub.cfg there. The partition is
+#               mounted read-only on a temporary mount point and unmounted again; one that is mounted already is read where
+#               it is mounted and left mounted.
+#   boot DEV    for each boot partition (label hps-boot or hps-boot-b): the slots with their VERSION, the variables of
+#               grub/grubenv (saved_entry, next_entry) and the menuentry and linux lines of grub/grub.cfg
+#   efibootmgr  efibootmgr -v, when the host started under UEFI
+#
+# Exit: 0 read (what could not be read is said in its section), 2 usage, 3 refused (not root), 4 lsblk is missing.
+#
+# Test hooks (nothing else): HPS_DISKSHOW_NO_ROOT_CHECK, HPS_DISKSHOW_MNT (mount point base, default /run/hps-disk-show),
+# HPS_DISKSHOW_EFI_DIR (default /sys/firmware/efi), HPS_DISKSHOW_MDSTAT (default /proc/mdstat),
+# HPS_DISKSHOW_CMDLINE (default /proc/cmdline).
+set -euo pipefail
+umask 077
+
+MNT_BASE=${HPS_DISKSHOW_MNT:-/run/hps-disk-show}
+EFI_DIR=${HPS_DISKSHOW_EFI_DIR:-/sys/firmware/efi}
+MDSTAT=${HPS_DISKSHOW_MDSTAT:-/proc/mdstat}
+CMDLINE=${HPS_DISKSHOW_CMDLINE:-/proc/cmdline}
+ESP_GUID=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+log() { printf '[disk-show] %s\n' "$*" >&2; }
+section() { printf '\n== %s ==\n' "$*"; }
+
+if (($# > 0)); then
+  echo "Usage: disk-show   (no argument)" >&2
+  exit 2
+fi
+if [[ -z "${HPS_DISKSHOW_NO_ROOT_CHECK:-}" && $EUID -ne 0 ]]; then
+  log "refused: reading the boot partitions needs root"
+  exit 3
+fi
+command -v lsblk > /dev/null 2>&1 || { log "missing tool: lsblk (Debian package util-linux)"; exit 4; }
+
+MOUNTED=()   # the mount points this script made
+cleanup() {
+  local m
+  for m in "${MOUNTED[@]}"; do
+    umount "$m" > /dev/null 2>&1 || true
+    rmdir "$m" > /dev/null 2>&1 || true
+  done
+  rmdir "$MNT_BASE" > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# mount_ro <device> <fstype> <n>: print the directory the partition can be read in, mounting it read-only when it is
+# not mounted; print nothing and return 1 when it cannot be.
+READ_DIR=""
+mount_ro() {
+  local dev=$1 fs=$2 n=$3 where opts
+  READ_DIR=""
+  where=$(findmnt -rn -S "$dev" -o TARGET 2> /dev/null | head -n 1 || true)
+  if [[ -n "$where" ]]; then
+    READ_DIR=$where
+    return 0
+  fi
+  opts=ro,nodev,nosuid,noexec
+  [[ "$fs" == ext4 ]] && opts+=,noload
+  mkdir -p "$MNT_BASE/$n"
+  if mount -o "$opts" "$dev" "$MNT_BASE/$n" 2> "$MNT_BASE/$n.err"; then
+    MOUNTED+=("$MNT_BASE/$n")
+    READ_DIR=$MNT_BASE/$n
+    rm -f "$MNT_BASE/$n.err"
+    return 0
+  fi
+  echo "cannot mount $dev read-only: $(head -n 1 "$MNT_BASE/$n.err" 2> /dev/null || true)"
+  rm -f "$MNT_BASE/$n.err"
+  rmdir "$MNT_BASE/$n" > /dev/null 2>&1 || true
+  return 1
+}
+
+# ---- host ------------------------------------------------------------------------------------------------------
+UEFI=0
+section host
+if [[ -d "$EFI_DIR" ]]; then
+  UEFI=1
+  echo "firmware: efi"
+else
+  echo "firmware: bios"
+fi
+if [[ -r "$CMDLINE" ]]; then
+  params=""
+  words=()
+  read -r -a words < "$CMDLINE" || true
+  for w in "${words[@]}"; do
+    case $w in
+      boot=* | live-media* | hps.* | console=*) params+="${params:+ }$w" ;;
+    esac
+  done
+  echo "kernel parameters: ${params:-none of the layer}"
+else
+  echo "kernel parameters: cannot read $CMDLINE"
+fi
+
+# ---- devices ---------------------------------------------------------------------------------------------------
+section lsblk
+lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,SERIAL,MOUNTPOINTS 2>&1 || echo "lsblk failed"
+
+section md
+if command -v mdadm > /dev/null 2>&1; then
+  mdadm --detail --scan 2>&1 || echo "mdadm --detail --scan failed"
+else
+  echo "mdadm is not installed"
+fi
+echo "-- $MDSTAT"
+cat "$MDSTAT" 2>&1 || echo "cannot read $MDSTAT"
+
+# ---- the partitions --------------------------------------------------------------------------------------------
+# lsblk -P: KEY="value" pairs, a quote inside a value is escaped (\x22), so the line is matched and never evaluated
+rx='^PATH="([^"]*)" TYPE="([^"]*)" FSTYPE="([^"]*)" LABEL="([^"]*)" PARTLABEL="([^"]*)" PARTTYPE="([^"]*)"$'
+ESPS=() BOOTS=() BOOT_FS=()
+while IFS= read -r line; do
+  [[ "$line" =~ $rx ]] || continue
+  path=${BASH_REMATCH[1]} typ=${BASH_REMATCH[2]} fs=${BASH_REMATCH[3]}
+  label=${BASH_REMATCH[4]} plabel=${BASH_REMATCH[5]} ptype=${BASH_REMATCH[6],,}
+  [[ "$typ" == part ]] || continue
+  if [[ "$ptype" == "$ESP_GUID" || "$plabel" == hps-esp ]]; then
+    ESPS+=("$path")
+  fi
+  if [[ "$label" == hps-boot || "$label" == hps-boot-b ]]; then
+    BOOTS+=("$path")
+    BOOT_FS+=("$fs")
+  fi
+done < <(lsblk -P -o PATH,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE 2> /dev/null || true)
+
+if ((${#ESPS[@]} == 0)); then
+  section esp
+  echo "no EFI system partition found"
+fi
+n=0
+for dev in "${ESPS[@]}"; do
+  n=$((n + 1))
+  section "esp $dev"
+  if ! mount_ro "$dev" vfat "esp$n"; then
+    continue
+  fi
+  if [[ ! -d "$READ_DIR/EFI" ]]; then
+    echo "no EFI directory on this partition"
+    continue
+  fi
+  echo "-- files under EFI/ (bytes, path)"
+  find "$READ_DIR/EFI" -type f -printf '%s %P\n' 2> /dev/null | sort -k2 || true
+  found=0
+  while IFS= read -r cfg; do
+    found=1
+    echo "-- EFI/${cfg#"$READ_DIR/EFI/"} (first 100 lines)"
+    head -n 100 -- "$cfg" || true
+  done < <(find "$READ_DIR/EFI" -type f -name grub.cfg 2> /dev/null | sort || true)
+  ((found == 1)) || echo "-- no grub.cfg under EFI/"
+done
+
+i=0
+for dev in "${BOOTS[@]}"; do
+  section "boot $dev"
+  if ! mount_ro "$dev" "${BOOT_FS[$i]}" "boot$((i + 1))"; then
+    i=$((i + 1))
+    continue
+  fi
+  i=$((i + 1))
+  slots=0
+  for s in "$READ_DIR"/slots/*/; do
+    [[ -d "$s" ]] || continue
+    slots=1
+    v=$(head -n 1 "$s/VERSION" 2> /dev/null || echo unknown)
+    echo "slot $(basename "$s"): version $v"
+  done
+  ((slots == 1)) || echo "no slots"
+  if [[ -f "$READ_DIR/grub/grubenv" ]]; then
+    echo "-- grub/grubenv"
+    if command -v grub-editenv > /dev/null 2>&1; then
+      grub-editenv "$READ_DIR/grub/grubenv" list 2>&1 || echo "grub-editenv failed"
+    else
+      grep -a -E '^[A-Za-z_]+=' "$READ_DIR/grub/grubenv" || true
+    fi
+  else
+    echo "-- no grub/grubenv"
+  fi
+  if [[ -f "$READ_DIR/grub/grub.cfg" ]]; then
+    echo "-- grub/grub.cfg (menuentry and linux lines)"
+    grep -E '^[[:space:]]*(menuentry|linux)[[:space:]]' "$READ_DIR/grub/grub.cfg" || true
+  else
+    echo "-- no grub/grub.cfg"
+  fi
+done
+
+# ---- the boot entries of the firmware -------------------------------------------------------------------------------
+section efibootmgr
+if ((UEFI == 0)); then
+  echo "not started under UEFI: no entries"
+elif command -v efibootmgr > /dev/null 2>&1; then
+  efibootmgr -v 2>&1 || echo "efibootmgr failed (is efivarfs mounted?)"
+else
+  echo "efibootmgr is not installed"
+fi
+exit 0

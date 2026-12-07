@@ -110,6 +110,23 @@ for my $case (
 }
 is(scalar @calls, $n, 'a refusal makes no call to the host');
 
+# disk-show: one allowlisted script, no argument, a registered BSL host only
+$n = @calls;
+$r = $d->disk_show('bsl1');
+is($calls[-1]{script}, 'disk-show', 'disk-show: the script of the allowlist is called');
+is_deeply($calls[-1]{args}, [], 'disk-show: no argument');
+ok(!defined $calls[-1]{input}, 'disk-show: no input');
+is($r->{mac}, '525400aabb01', 'disk-show: the host is found by its name');
+for my $case (
+    [ [ 'tch1' ], 3, qr/not a bootstrap layer host/ ],
+    [ [ 'nobody' ], 4, qr/no host named nobody/ ],
+    [ [ undef ], 2, qr/--host is required/ ],
+) {
+    my $res = eval { $d->disk_show(@{ $case->[0] }) };
+    ok(!$res && ref $@ eq 'HASH' && $@->{code} == $case->[1] && $@->{msg} =~ $case->[2], "disk-show refused ($case->[1]): $case->[2]") or diag(explain $@);
+}
+is(scalar @calls, $n + 1, 'disk-show: one call, none for a refusal');
+
 # through the program, with a stub of hps-run.sh
 my $stub = "$root/hps-run.sh";
 open(my $sf, '>', $stub) or die;
@@ -150,5 +167,17 @@ $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap deploy --host bsl1 --bo
 open($lf, '<', "$root/stub.log") or die;
 my @l = <$lf>;
 like($l[-1], qr/--key-server http:\/\/tang-a\.local --key-server http:\/\/tang-b\.local/, 'deploy --key-server is repeatable through the program');
+
+unlink "$root/stub.log";
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap disk-show bsl1 2>$root/err`;
+is($? >> 8, 0, 'disk-show HOST: the exit of the node script');
+open($lf, '<', "$root/stub.log") or die;
+like(scalar <$lf>, qr/^--json 525400aabb01 disk-show$/, 'through hps-run.sh and the script, with no argument');
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap disk-show bsl1 more 2>&1`;
+is($? >> 8, 2, 'disk-show HOST with another word is a usage error');
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap disk-show 2>&1`;
+is($? >> 8, 2, 'disk-show alone is a usage error');
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap disk-show tch1 2>&1`;
+is($? >> 8, 3, 'disk-show of a host that is not BSL is refused (3)');
 
 done_testing;

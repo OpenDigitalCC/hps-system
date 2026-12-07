@@ -24,6 +24,7 @@ Usage:
                        [--key-server http://NAME.local ...] [--first-deployment] [--apply]
   hps-bootstrap state-key HOST check|init|status
   hps-bootstrap key-server HOST setup|status
+  hps-bootstrap disk-show HOST
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
 sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
@@ -41,6 +42,10 @@ changes nothing. state-key HOST check says whether the key servers of its bootst
 init makes the state key on the host in RAM, wraps it under those key servers, formats and closes the volume, and prints status only:
 the key is never an argument, a log line or a reply. It leaves the network-key slot and NO recovery key; its last line says so, and the
 recovery key is added at the console with state-key recovery-add. status says the same without changing anything.
+disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or started from its disks, and changes nothing: lsblk with
+size, type, filesystem, labels, partition type and serial; the md arrays; for each EFI system partition (mounted read only for the read)
+the files under EFI/ with their sizes and every grub.cfg; each boot partition's slots, grubenv and menu lines; efibootmgr -v under UEFI.
+It reads no key and no state volume. Use it when a deployed host does not start from its disks.
 deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with
 the Debian OS), through ctrl-exec. DRY RUN unless --apply: the host checks everything, plans the disk layout and fetches the manifest,
 and changes nothing. Disks are named by stable id (/dev/disk/by-id); one --boot-disk, or two for the mirrored pair; every disk of the
@@ -143,13 +148,29 @@ sub remote_verb ($verb, $argv) {
     return $r->{rc};
 }
 
+sub disk_show_verb ($argv) {
+    my @argv = @$argv;
+    usage('disk-show takes a host and nothing else') unless @argv == 1;
+    my $r = eval { HPS::Bootstrap::Deploy->new->disk_show($argv[0]) };
+    if (!$r) {
+        my $e = $@;
+        if (ref $e eq 'HASH') { print STDERR "hps-bootstrap: $e->{msg}\n"; return $e->{code} }
+        print STDERR "hps-bootstrap: failed: $e";
+        return 1;
+    }
+    print $r->{stdout};
+    print STDERR $r->{stderr};
+    return $r->{rc};
+}
+
 sub main (@argv) {
     my $verb = shift @argv // '';
     usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
     return sync_verb(\@argv) if $verb eq 'sync';
     return deploy_verb(\@argv) if $verb eq 'deploy';
     return remote_verb($verb, \@argv) if $verb eq 'state-key' || $verb eq 'key-server';
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key and key-server)") unless $verb eq 'build';
+    return disk_show_verb(\@argv) if $verb eq 'disk-show';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server and disk-show)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

@@ -184,7 +184,7 @@ like($log, qr/^chroot \S+\/tree update-initramfs -c -k 6.12.0-hps$/m, 'the initr
 my $x = "$root/x";
 make_path($x);
 system('tar', '-xf', "$dir/rootfs.squashfs", '-C', $x) == 0 or die;
-for my $f (qw(state-key state-key-remote key-server-setup key-server-remote ips-state-receive ips-state-status hps-state timesync-config vm-define vm-start vm-stop vm-status net-bridge-ensure bootstrap-deploy bootstrap-slot-write layer-init layer-network bootstrap-ips-prepare vm-seed-write host-reserve-apply)) {
+for my $f (qw(state-key state-key-remote key-server-setup key-server-remote ips-state-receive ips-state-status disk-show hps-state timesync-config vm-define vm-start vm-stop vm-status net-bridge-ensure bootstrap-deploy bootstrap-slot-write layer-init layer-network bootstrap-ips-prepare vm-seed-write host-reserve-apply)) {
     ok(-x "$x/usr/local/sbin/$f", "/usr/local/sbin/$f is in the image");
 }
 ok(-x "$x/usr/local/sbin/agent-setup" && -x "$x/usr/local/sbin/bootstrap-agent", 'agent-setup (its --pair-only is the pairing request of the image) and bootstrap-agent are in the image');
@@ -215,7 +215,8 @@ is_deeply([ glob("$x/boot/*") ], [], '/boot is empty (the kernel and initrd are 
 my $sc = slurp("$x/etc/ctrl-exec-agent/scripts.conf");
 like($sc, qr{^ips-state-receive = /usr/local/sbin/ips-state-receive profile=bootstrap input=raw$}m, 'scripts.conf: ips-state-receive');
 like($sc, qr{^ips-state-status = /usr/local/sbin/ips-state-status profile=bootstrap$}m, 'scripts.conf: ips-state-status');
-is(scalar(() = $sc =~ /^[a-z]/mg), 31, "scripts.conf: the scripts of the allowlist (6 of the layer, 25 node scripts) and no others");
+like($sc, qr{^disk-show = /usr/local/sbin/disk-show profile=bootstrap$}m, 'scripts.conf: disk-show');
+is(scalar(() = $sc =~ /^[a-z]/mg), 32, "scripts.conf: the scripts of the allowlist (7 of the layer, 25 node scripts) and no others");
 my $ac = slurp("$x/etc/ctrl-exec-agent/agent.conf");
 like($ac, qr{^script_path = /usr/local/sbin:}m, 'agent.conf: a script path with /usr/local/sbin');
 like($ac, qr/^\[profile bootstrap\]\nrun_as = root\nno_new_privileges = yes\ncaps = CAP_SYS_ADMIN/m, 'agent.conf: the bootstrap profile');
@@ -332,7 +333,7 @@ is($rc, 2, '--dry-run with --rebuild-check is a usage error');
 {
     my $t = `$^X $cli nonsense 2>&1`;
     is($? >> 8, 2, 'an unknown verb is a usage error');
-    like($t, qr/sync, build, deploy, state-key and key-server/, 'and says what there is');
+    like($t, qr/sync, build, deploy, state-key, key-server and disk-show/, 'and says what there is');
 }
 
 # --- the package index debootstrap reads: every stanza, the last too, is followed by a blank line

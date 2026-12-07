@@ -40,7 +40,7 @@ is_deeply(\@pool, [], 'no pool, mirror or iSCSI script is in the image (a base h
 
 # the layer's own scripts call these: they must be in the image
 my %image_files = map { $_->{dest} => 1 } HPS::Bootstrap::Image->new(tree => $tree, debs => [], out => '/nonexistent')->hps_files;
-for my $s (qw(layer-init layer-network boot-disk-layout bootstrap-slot-write bootstrap-deploy bootstrap-ips-prepare hps-ips-launch hps-dhcp-guard host-reserve-apply net-bridge-ensure)) {
+for my $s (qw(layer-init layer-network boot-disk-layout disk-show bootstrap-slot-write bootstrap-deploy bootstrap-ips-prepare hps-ips-launch hps-dhcp-guard host-reserve-apply net-bridge-ensure)) {
     ok($image_files{"/usr/local/sbin/$s"}, "$s is in the image");
 }
 ok($image_files{'/usr/local/lib/hps-bootstrap/hps-conf.sh'}, 'the reader of bootstrap.conf is in the image where the scripts look for it');

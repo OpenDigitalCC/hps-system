@@ -129,4 +129,16 @@ sub remote ($self, $verb, $host, $word) {
     return { %$res, mac => $mac, script => $r->{script} };
 }
 
+# disk_show($host): the read-only disk-show script of the allowlist on a registered host of TYPE BSL, no argument.
+# Returns { rc, stdout, stderr, mac, script }.
+sub disk_show ($self, $host) {
+    fail_with(2, '--host is required') unless defined $host && length $host;
+    my $reg = $self->{registry};
+    my $mac = $self->host_mac($host);
+    my %type = map { $_ => 1 } split /,/, ($reg->host_get($mac, 'TYPE') // '');
+    fail_with(3, "host $host is not a bootstrap layer host (TYPE BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'") unless $type{BSL};
+    my $res = $self->{runner}->call(mac => $mac, script => 'disk-show', args => []);
+    return { %$res, mac => $mac, script => 'disk-show' };
+}
+
 1;

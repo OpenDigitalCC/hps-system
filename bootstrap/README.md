@@ -12,6 +12,9 @@ that host, never on the boot server. Bash only.
   refuse unless the state volume is mounted at `STATE_MOUNT` of `bootstrap.conf`. They look for `hps-state` beside
   themselves and then in `/usr/local/sbin`; it loads `HPS/State/Receive.pm` from `../lib/perl` of its directory
   (for `/usr/local/sbin`, `/usr/local/lib/perl`). Core Perl modules only.
+- `scripts/disk-show`: reads the boot disks (partition table, arrays, each ESP and boot partition mounted read only, the
+  firmware's boot entries) and changes nothing; `hps-bootstrap disk-show HOST` runs it through ctrl-exec (`docs/BOOTSTRAP.md`,
+  "Reading the boot disks").
 - `allowlist`: the two scripts for the agent's allowlist, in the format of `node-manager/bundle/allowlist`
   (profile `bootstrap`; `ips-state-receive` takes raw input). `hps-bootstrap build` writes it into the image's
   `scripts.conf` (`docs/BOOTSTRAP.md`).

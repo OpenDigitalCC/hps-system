@@ -342,7 +342,7 @@ sub hps_files ($self) {
         push @f, { src => $src, dest => $dest, mode => $mode };
     };
     my @boot = qw(state-key state-key-remote key-server-setup key-server-remote ips-state-receive ips-state-status timesync-config boot-disk-layout bootstrap-slot-write
-        bootstrap-deploy bootstrap-ips-prepare layer-init layer-network agent-setup bootstrap-agent);
+        disk-show bootstrap-deploy bootstrap-ips-prepare layer-init layer-network agent-setup bootstrap-agent);
     $add->("$t/bootstrap/scripts/$_", "/usr/local/sbin/$_", 0755) for @boot;
     $add->("$t/bin/hps-state", '/usr/local/sbin/hps-state', 0755);
     $add->("$t/lib/perl/HPS/State/Receive.pm", '/usr/local/lib/perl/HPS/State/Receive.pm', 0644);

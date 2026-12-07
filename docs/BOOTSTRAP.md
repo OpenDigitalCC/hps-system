@@ -285,6 +285,13 @@ What it never does
 :   Touch a disk that is not named by `--boot-disk`: every device in the plan is a boot disk, one of its
     partitions or one of the two array names (a test reads the plan and fails on any other path).
 
+Two steps of the plan are functions of the script and not tools. `rereadpt <disk>` makes the kernel read the new table: it settles udev,
+calls `blockdev --rereadpt`, and while the kernel answers busy (udev still holds the disk after the wipe and the new table; the
+first deployment on the lab failed there with `BLKRRPART: Device or resource busy`) it waits 1 s and tries again, ten times at most
+(`HPS_LAYOUT_REREAD_TRIES`, `HPS_LAYOUT_REREAD_PAUSE`), then fails the step and says that something holds the disk open.
+`check_esp_loader <mount>` runs after `grub-install` and before the ESP is unmounted: `EFI/BOOT/BOOTX64.EFI` must be there and not empty,
+or the step fails, so a deployment that left no loader on an ESP stops there and does not report done.
+
 `--dry-run` runs every check, prints every command as `+ <command>`, then the summary lines, then
 `DRY-RUN nothing was changed`, and changes nothing. A run without it prints the same lines and runs each command in
 order, stopping at the first that fails (exit 1) with its step number and the disks it may have begun. The summary
@@ -430,7 +437,33 @@ the kernel package made held no copy of it, so the console said `mount: /sys/fir
 again in the tree after the overlay is laid (`update-initramfs -c`, with the build's fixed time). Nothing of the deployment
 needs the variables: `boot-disk-layout` installs GRUB with `--removable --no-nvram`, so no UEFI boot entry is written and
 the firmware finds `EFI/BOOT/BOOTX64.EFI` on the ESP; no script of the layer calls `efibootmgr` (it is in the image for an
-operator).
+operator). `disk-show` (below) calls it, read only, to say which entries the firmware holds.
+
+### Reading the boot disks
+
+`hps-bootstrap disk-show <host>` runs the allowlisted script `disk-show` on a registered host of TYPE BSL. The script takes no
+argument and changes nothing; it works on a host RAM-booted for deployment and on a host started from its own disks, and needs
+root (the agent's bootstrap profile is). It prints these sections, each with `== name ==`:
+
+- `host`: `firmware: efi` or `bios` (whether `/sys/firmware/efi` is there) and the layer's kernel parameters (`boot=`, `live-media*`,
+  `hps.*`, `console=`; no other word of the kernel line), which say whether the host runs from RAM or from a slot.
+- `lsblk`: size, type, filesystem, label, partition label, partition type GUID, serial and mount points of every device.
+- `md`: `mdadm --detail --scan` and `/proc/mdstat`.
+- `esp <device>`, for each partition with the EFI system partition type GUID (`c12a7328-f81f-11d2-ba4b-00a0c93ec93b`) or the
+  partition label `hps-esp`: the files under `EFI/` with their sizes, and the text of every `grub.cfg` there (the first 100 lines).
+  The partition is mounted read only (`ro,nodev,nosuid,noexec`) on a temporary mount point under `/run/hps-disk-show` and unmounted
+  again; one that is mounted already is read where it is and left as it is.
+- `boot <device>`, for each partition labelled `hps-boot` or `hps-boot-b` (mounted read only, without the journal replay): each
+  slot's `VERSION`, the variables of `grub/grubenv` (`saved_entry`, `next_entry`) and the `menuentry` and `linux` lines of `grub/grub.cfg`.
+- `efibootmgr`: `efibootmgr -v` when the host started under UEFI.
+
+It reads no key file, mounts no state volume and no persist partition, and prints nothing from them. A section that cannot be read
+says why on one line (for example `cannot mount /dev/vda2 read-only: ...`) and the next section follows; the exit is 0 whenever the
+script ran. Exit 3 is a caller that is not root, 4 a missing `lsblk`. The test is `scripts/tests/test_bsl3_04_disk_show.bats`.
+
+What to read for a deployed host that the firmware does not start from its disk: under `esp`, that `BOOT/BOOTX64.EFI` is there and not empty, and what the `grub.cfg` of `EFI/BOOT` (the stub that finds `hps-boot` by its UUID) says; under
+`boot`, that the slot and its `grub.cfg` are there; under `efibootmgr`, which entries the firmware holds (the host is read from a RAM boot: `hps-onboard deploy-boot <host>`, restart; that `efibootmgr -v` shows
+all of the firmware's entries needs `efivarfs`, which the image mounts, and is not verified on a real machine).
 
 ### The state volume
 
@@ -560,6 +593,16 @@ the layer's own bridge.
   image without them.
 - That the mdadm arrays assemble on the image with the host name ignored, as described above, and that a pair
   assembled from one member comes up degraded with the persist and state paths the scripts use.
+- Why the OVMF guest `bsltest-1` did not start from its disks after a completed deployment (job 40, 7 December 2026: iPXE
+  `exit` under OVMF, then the firmware setup menu; the boot entries were `UEFI PXEv4` and `UiApp`, none for a disk). What the code
+  and the evidence settle: `grub-install --removable` ran on both disks without error against a mounted ESP of type `ef00`
+  (FAT32 made by `mkfs.vfat -F 32` on that partition; the two ESPs are not in an array; the image carries `grub-efi-amd64-bin`),
+  and the firmware never tried a disk (no `BdsDxe: loading` line for one), so nothing on the disk was read and neither the loader
+  nor its `grub.cfg` can have failed. What the guest's definition lacks: `vm-define --boot network` without `--boot-nic` writes the OS-level
+  `<boot dev='network'/><boot dev='hd'/>` and no per-device boot order on any disk; whether OVMF then builds an entry for a disk
+  with a fallback loader is not verified here. `disk-show` from a RAM boot of the guest settles it (see "Reading the boot disks"):
+  `efibootmgr -v` lists the entries OVMF built, and the `esp` sections show the loader. A real server (DL360 Gen9) is not the
+  same case: its UEFI boot order is its own; the same reads are what to take from it.
 - The firmware behaviour of real hardware (the order of the boot entries, the time the network try takes, BIOS
   machines), which is step 19.
 - The size of `hps-boot` (8 GiB) against two real images, and of the state part against the replicated resources.
