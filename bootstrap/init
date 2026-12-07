@@ -296,6 +296,11 @@ step_services() {
   else
     log "no bootstrap.conf on $HPS_PERSIST: this host is RAM-booted for its deployment; the layer's own services are not started"
   fi
+  # the agent's executor: the agent runs every action through it (executor_socket in agent.conf), and it reads the
+  # scripts.conf that the agent step has just written. Nothing else starts it reliably: the package enables its unit, and at
+  # a boot that unit starts before the bundle has written scripts.conf. Without it the agent answers every call with
+  # "ctrl-exec-executor is not available" (bsltest-1, 7 December 2026).
+  svc_ensure ctrl-exec-executor
   run systemctl start --no-block hps-agent-pair.service
 }
 

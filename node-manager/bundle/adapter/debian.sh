@@ -80,8 +80,31 @@ svc_mask() {
 }
 
 # net_reload: systemd-networkd reads its files again (a new bridge or address; never called when nothing changed)
+# networkctl speaks to networkd over the system bus. At a boot the bundle's init runs from the kernel-line hook, beside the
+# rest of the boot, and the bus may not be up yet: the first layer boot failed its network step with "Failed to connect to
+# system bus" (bsltest-1, 7 December 2026). So the bus is asked for first (systemctl needs no bus), and the reload is
+# tried a bounded number of times with a pause.
 net_reload() {
-  run networkctl reload
+  local n=0 tries="${HPS_NET_RELOAD_TRIES:-10}" pause="${HPS_NET_RELOAD_PAUSE:-1}"
+  systemctl start dbus.service > /dev/null 2>&1 || log "dbus.service could not be started; networkctl is tried all the same"
+  until run networkctl reload; do
+    n=$((n + 1))
+    if [[ "$n" -ge "$tries" ]]; then
+      log "networkctl reload failed $n times: networkd was not told of the changed network files"
+      return 1
+    fi
+    sleep "$pause"
+  done
+}
+
+# svc_ensure <name>: a service the image's packages ship is running; started when it is not, and a failed state cleared
+# first so that a start limit met earlier in the boot does not refuse it. Nothing is done to a service that runs.
+svc_ensure() {
+  if systemctl is-active --quiet "${1}.service" 2> /dev/null; then
+    return 0
+  fi
+  systemctl reset-failed "${1}.service" > /dev/null 2>&1 || true
+  run systemctl start "${1}.service"
 }
 
 hostname_apply() {

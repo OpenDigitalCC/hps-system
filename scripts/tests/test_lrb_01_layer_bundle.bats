@@ -219,6 +219,51 @@ unpack_layer() {
   ! grep -q 'hps-network.service' "$CALLS"
 }
 
+@test "init starts the agent's executor before the pairing, and leaves a running one alone" {
+  unpack_layer
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start ctrl-exec-executor.service' "$CALLS"
+  [ "$(grep -n '^systemctl start ctrl-exec-executor.service' "$CALLS" | cut -d: -f1)" -lt "$(grep -n '^systemctl start --no-block hps-agent-pair.service' "$CALLS" | cut -d: -f1)" ]
+  : > "$CALLS"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  ! grep -q 'start ctrl-exec-executor.service' "$CALLS"
+}
+
+# networkctl needs the system bus, which may not be up when the hook runs at a boot
+flaky_networkctl() {
+  cat > "$TEST_DIR/bin/networkctl" <<'F'
+#!/bin/bash
+echo "networkctl $*" >> "$CALLS"
+n=$(cat "$TEST_DIR/nctl.count" 2> /dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$TEST_DIR/nctl.count"
+if [ "$n" -le "${NCTL_FAILS:-0}" ]; then echo "Failed to connect to system bus: No such file or directory" >&2; exit 1; fi
+exit 0
+F
+  chmod +x "$TEST_DIR/bin/networkctl"
+}
+
+@test "the network step asks for the system bus and tries the reload again while the bus is not there" {
+  unpack_layer
+  flaky_networkctl
+  NCTL_FAILS=2 HPS_NET_RELOAD_PAUSE=0 run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start dbus.service' "$CALLS"
+  [ "$(grep -c '^networkctl reload' "$CALLS")" -eq 3 ]
+  [[ "$output" != *"step failed"* ]]
+}
+
+@test "a reload that never works is tried a bounded number of times, then the network step fails and says so" {
+  unpack_layer
+  flaky_networkctl
+  NCTL_FAILS=99 HPS_NET_RELOAD_TRIES=3 HPS_NET_RELOAD_PAUSE=0 run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -ne 0 ]
+  [ "$(grep -c '^networkctl reload' "$CALLS")" -eq 3 ]
+  [[ "$output" == *"networkctl reload failed 3 times"* && "$output" == *"step failed"*"network"* ]]
+}
+
 @test "init in local mode (the disk start) contacts nobody: no curl, no report" {
   unpack_layer
   printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
