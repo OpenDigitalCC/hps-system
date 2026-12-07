@@ -84,7 +84,7 @@ teardown() {
 @test "the node bundle, the bootstrap layer, the image list and the nix module all carry it with the node profile" {
   grep -qx 'agent-restart profile=node' "$ROOT/node-manager/bundle/allowlist"
   grep -qx 'agent-restart profile=node' "$ROOT/bootstrap/allowlist"
-  grep -qx 'agent-restart' "$ROOT/bootstrap-image/node-scripts"
+  grep -qx 'agent-restart' "$ROOT/bootstrap/node-scripts"
   grep -q 'agent-restart.options.profile = "node"' "$ROOT/nix/modules/hps-ctrl-exec.nix"
   [ -x "$S" ]
 }

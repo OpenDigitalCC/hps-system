@@ -240,9 +240,9 @@ teardown() {
   [ ! -s "$CALLS" ]
 }
 
-@test "it is allowlisted for the boot server, with the bootstrap profile and no input, and is in the image" {
+@test "it is allowlisted for the boot server, with the bootstrap profile and no input, and is carried by the layer bundle" {
   grep -qx 'disk-show profile=bootstrap' "$ROOT/bootstrap/allowlist"
-  grep -q 'disk-show' "$ROOT/lib/perl/HPS/Bootstrap/Image.pm"
+  grep -q 'actions/disk-show\|actions/\*\|bootstrap/scripts' "$ROOT/lib/functions.d/node-bundle-functions.sh"
   [ -x "$S" ]
 }
 

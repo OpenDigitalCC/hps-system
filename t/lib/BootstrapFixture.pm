@@ -55,6 +55,7 @@ sub content_of {
     elsif ($name eq 'systemd') {
         %c = map { ("usr/lib/systemd/system/$_" => "[Unit]\nDescription=x\n\n[Install]\nWantedBy=multi-user.target\n") } qw(systemd-networkd.service);
         $c{'usr/lib/systemd/system/systemd-networkd-wait-online.service'} = "[Install]\nWantedBy=network-online.target\n";
+        $c{'usr/lib/systemd/system/systemd-network-generator.service'} = "[Install]\nWantedBy=sysinit.target\n";
     }
     elsif ($name eq 'systemd-timesyncd') {
         %c = ('usr/lib/systemd/system/systemd-timesyncd.service' => "[Install]\nWantedBy=sysinit.target\nAlias=dbus-org.freedesktop.timesync1.service\n") unless $o{no_timesyncd_unit};

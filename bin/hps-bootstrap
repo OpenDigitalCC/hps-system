@@ -57,7 +57,8 @@ Builds the bootstrap image from a HELD set of Debian 13 packages, with no networ
                    default <resources>/bootstrap/debs). Every file is checked against its checksum first.
   --out DIR        where <version>/ is published (default <resources>/bootstrap). Holds vmlinuz, initrd,
                    rootfs.squashfs, packages.list (every package and version), manifest.json and SHA256SUMS.
-  --tree DIR       the hps-system tree whose scripts, units, allowlist and bootstrap-image/ go into the image
+  --tree DIR       the hps-system tree whose bootstrap-image/ (package list, enabled and masked OS units, overlay) makes the image;
+                   its scripts, units and allowlist are not in the image but in the layer bundle
                    (default the tree this program is in)
   --work DIR       the work directory (default <out>/.work-<pid>, removed at the end; the build is as root
                    and leaves nothing root-owned outside <out>/<version>/)

@@ -2,6 +2,13 @@ package HPS::Bootstrap::Image;
 # The bootstrap image of a disk host (plans/steps-12-14-design.md, step 13): one squashfs root image with the
 # kernel and initrd beside it, built from a HELD set of Debian 13 packages with no network.
 #
+# The image is generic: the operating system and its packages (the ctrl-exec agent among them) and nothing of HPS. No HPS
+# script, unit or allowlist is copied into it. What the layer does, it does from the layer bundle, which the boot server serves at
+# run time and the disk keeps for a cold start (docs/BOOTSTRAP.md "The layer's bundle"), so a one-line fix of a script is not an
+# image and not a reboot. The files the image does carry are the operating system's own configuration (bootstrap-image/overlay:
+# the fstab line that mounts the partition the kept bundle is on, the mdadm.conf that assembles the pair, the modules of the
+# initramfs, apt's periodic jobs off, timesyncd's fallback list empty), without which the kept bundle could not be reached.
+#
 #   HPS::Bootstrap::Image->new(debs => [DIR...], tree => HPS_SYSTEM_TREE, out => DIR, ...)
 #     ->plan     the held set verified, the closure of the image's package list, the version
 #     ->build    plan, then debootstrap from the held files, the overlay, the squashfs, the publish
@@ -11,8 +18,9 @@ package HPS::Bootstrap::Image;
 # debootstrap needs is written from the files themselves, in a view under the work directory.
 #
 # The version is the first 12 hex digits of the sha256 of the INPUTS: the packages the image holds (name,
-# version, architecture, sha256), every HPS file that goes into it (path, content, mode) and the build
-# format below. The same inputs give the same version; a changed package or file gives a changed version.
+# version, architecture, sha256), the files of the overlay (path, content, mode), the lists of bootstrap-image/ and the build
+# format below. The same inputs give the same version; a changed package or overlay file gives a changed version, and a changed
+# script of the layer does not (it is not in the image).
 # The bytes are made the same by a fixed time stamp (SOURCE_DATE_EPOCH, mksquashfs -all-time), a fixed sort
 # order and the removal of the files a package install writes with a time or a random value (the list in
 # volatile_paths); what the build cannot control is named in docs/BOOTSTRAP.md, and a rebuild that gives other
@@ -38,15 +46,6 @@ our $BUILD_FORMAT = 2;      # raise it when a change of the build steps changes 
 our $SUITE        = 'trixie';
 our $ARCH         = 'amd64';
 our $EPOCH        = 1767225600;     # 2026-01-01 00:00:00 UTC: every time stamp of the image
-our $NODE_CAPS    = 'CAP_SYS_ADMIN,CAP_SYSLOG,CAP_SYS_RAWIO,CAP_DAC_OVERRIDE,CAP_DAC_READ_SEARCH,CAP_FOWNER,CAP_CHOWN,CAP_FSETID,CAP_MKNOD,CAP_SYS_MODULE,CAP_NET_ADMIN,CAP_NET_RAW,CAP_NET_BIND_SERVICE,CAP_KILL,CAP_SETUID,CAP_SETGID,CAP_SYS_RESOURCE,CAP_SYS_NICE,CAP_IPC_LOCK,CAP_SYS_BOOT,CAP_SYS_PTRACE,CAP_LINUX_IMMUTABLE';
-# the Perl modules hps-dhcp-guard loads (hps-ips.service probes for another boot server before it starts)
-our @GUARD_MODULES = map { "HPS::$_" } qw(DhcpGuard Event Issues Registry Registry::Keys Generation ClusterConfig Log);
-# the units of the layer that are files of this tree (the others come from packages)
-our @UNITS = qw(hps-state.target hps-state-unlock.service hps-network.service hps-layer-init.service hps-bridges.service
-    hps-ips.service hps-reserve-refresh.service hps-reserve-refresh.timer hps-agent-pair.service);
-
-our $SCRIPT_PATH  = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
-
 # What the image must not hold (design: no sshd, no ZFS).
 our $FORBIDDEN = qr/^(?:openssh-server|zfs[a-z0-9-]*|libzfs[0-9a-z]*|libzpool[0-9a-z]*|libnvpair[0-9a-z]*|libuutil[0-9a-z]*|spl(?:-[a-z0-9-]+)?)$/;
 
@@ -332,29 +331,12 @@ sub closure ($pkgs_in, $roots) {
              forbidden => [ map { $_->{name} } @forbidden ] };
 }
 
-# ---- the files HPS puts into the image ------------------------------------------------------------------------
-# hps_files(): [ { src, dest (absolute in the image), mode } ] in a fixed order.
+# ---- the files the image carries beyond its packages ---------------------------------------------------------
+# hps_files(): [ { src, dest (absolute in the image), mode } ] in a fixed order: the operating system's configuration of
+# bootstrap-image/overlay, and nothing else. No script, unit or allowlist of the layer (those are the bundle's).
 sub hps_files ($self) {
     my $t = $self->{tree};
     my @f;
-    my $add = sub ($src, $dest, $mode) {
-        fail_with(4, "$src is not there: the image cannot be made from this tree") unless -f $src;
-        push @f, { src => $src, dest => $dest, mode => $mode };
-    };
-    my @boot = qw(state-key state-key-remote key-server-setup key-server-remote ips-state-receive ips-state-status timesync-config boot-disk-layout bootstrap-slot-write
-        disk-show bootstrap-deploy bootstrap-ips-prepare layer-init layer-network agent-setup bootstrap-agent);
-    $add->("$t/bootstrap/scripts/$_", "/usr/local/sbin/$_", 0755) for @boot;
-    $add->("$t/bin/hps-state", '/usr/local/sbin/hps-state', 0755);
-    $add->("$t/lib/perl/HPS/State/Receive.pm", '/usr/local/lib/perl/HPS/State/Receive.pm', 0644);
-    # the reader of bootstrap.conf, the container launcher of the boot server, and the DHCP guard with the modules it loads
-    $add->("$t/bootstrap/lib/hps-conf.sh", '/usr/local/lib/hps-bootstrap/hps-conf.sh', 0644);
-    $add->("$t/node-manager/nixos-26/boot/hps-ips-launch.sh", '/usr/local/sbin/hps-ips-launch', 0755);
-    $add->("$t/bin/hps-dhcp-guard", '/usr/local/sbin/hps-dhcp-guard', 0755);
-    $add->("$t/lib/perl/$_.pm" =~ s{::}{/}gr, "/usr/local/lib/perl/$_.pm" =~ s{::}{/}gr, 0644) for @GUARD_MODULES;
-    $add->("$t/node-manager/nixos-26/scripts/$_", "/usr/local/sbin/$_", 0755) for list_file("$t/bootstrap-image/node-scripts");
-    for my $u (@UNITS) {
-        $add->("$t/bootstrap/units/$u", "/etc/systemd/system/$u", 0644);
-    }
     my $ov = "$t/bootstrap-image/overlay";
     my @ov;
     if (-d $ov) {
@@ -362,7 +344,8 @@ sub hps_files ($self) {
     }
     for my $p (sort @ov) {
         (my $rel = $p) =~ s/^\Q$ov\E//;
-        $add->($p, $rel, ((stat $p)[2] & 0111) ? 0755 : 0644);
+        fail_with(4, "$p is not there: the image cannot be made from this tree") unless -f $p;
+        push @f, { src => $p, dest => $rel, mode => ((stat $p)[2] & 0111) ? 0755 : 0644 };
     }
     return @f;
 }
@@ -372,10 +355,7 @@ sub inputs_text ($self, $plan, $files) {
     my @l = ("hps-bootstrap-image/$BUILD_FORMAT", "suite=$SUITE arch=$ARCH epoch=$self->{epoch}");
     push @l, map { join(' ', 'package', @{$_}{qw(name version arch sha256)}) } @{ $plan->{install} };
     push @l, map { sprintf('file %s %s %04o', $_->{dest}, file_sha($_->{src}), $_->{mode}) } @$files;
-    for my $f (qw(allowlist)) {
-        push @l, sprintf('file bootstrap/%s %s', $f, file_sha("$self->{tree}/bootstrap/$f"));
-    }
-    for my $f (qw(packages units masks node-scripts)) {
+    for my $f (qw(packages units masks)) {
         push @l, sprintf('file bootstrap-image/%s %s', $f, file_sha("$self->{tree}/bootstrap-image/$f"));
     }
     return join("\n", @l) . "\n";
@@ -714,31 +694,9 @@ sub write_generated ($self, $tree, $s) {
     unlink "$tree/etc/resolv.conf";
     spit("$tree/etc/resolv.conf", "# none: the bootstrap layer uses addresses and mDNS\n");
     spit("$tree/etc/hostname", "hps-bootstrap\n");
-    # the agent: scripts.conf from the allowlist, the profile in agent.conf
-    my $conf = "$tree/etc/ctrl-exec-agent/agent.conf";
-    fail_with(3, 'the ctrl-exec-agent package left no /etc/ctrl-exec-agent/agent.conf in the image: the allowlist cannot be wired in') unless -f $conf;
-    my (@lines, %profiles);
-    for my $l (list_file("$t/bootstrap/allowlist")) {
-        my ($name, @opts) = split ' ', $l;
-        fail_with(3, "allowlist: '$name' is not a script name") unless $name =~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-        fail_with(3, "the allowlist names $name but the image has no /usr/local/sbin/$name") unless -x "$tree/usr/local/sbin/$name";
-        push @lines, "$name = /usr/local/sbin/$name" . (@opts ? ' ' . join(' ', @opts) : '');
-        for my $o (@opts) { $profiles{$1} = 1 if $o =~ /^profile=(.+)$/ }
-    }
-    spit("$tree/etc/ctrl-exec-agent/scripts.conf", "# written by hps-bootstrap build from bootstrap/allowlist; changes are replaced at the next image\n" . join('', map { "$_\n" } @lines));
-    chmod 0640, "$tree/etc/ctrl-exec-agent/scripts.conf";
-    my $text = slurp($conf);
-    my ($top, $rest) = ('', '');
-    unless ($text =~ /^\s*script_path\s*=/m) { $top = "script_path = $SCRIPT_PATH\n" }
-    for my $p (sort keys %profiles) {
-        next if $text =~ /^\[profile \Q$p\E\]/m;
-        $rest .= "\n[profile $p]\nrun_as = root\nno_new_privileges = yes\ncaps = $NODE_CAPS\n";
-    }
-    if (length $top || length $rest) {
-        if ($text =~ /^(.*?)(^\[.*)\z/ms) { $text = $1 . $top . $2 } else { $text .= $top }
-        $text .= $rest;
-        spit($conf, $text);
-    }
+    # the package of the agent must leave its configuration: the layer's init adds the allowlist and the profiles to it at run time
+    fail_with(3, 'the ctrl-exec-agent package left no /etc/ctrl-exec-agent/agent.conf in the image: the layer\'s init has nothing to add the allowlist to')
+        unless -f "$tree/etc/ctrl-exec-agent/agent.conf";
     return;
 }
 
@@ -746,11 +704,13 @@ sub check_tree ($self, $tree, $plan) {
     fail_with(3, 'the image has an sshd (usr/sbin/sshd): the design has none') if -e "$tree/usr/sbin/sshd";
     my @zfs = glob("$tree/usr/lib/modules/*/*/zfs.ko* $tree/lib/modules/*/*/zfs.ko*");
     fail_with(3, 'the image holds a ZFS kernel module: the design has none') if @zfs;
-    my $env = "$tree/etc/default/hps-bootstrap";
-    fail_with(3, 'the image has no /etc/default/hps-bootstrap') unless -f $env;
+    # the firmware paths the layer's init writes to /etc/default/hps-bootstrap (bootstrap/defaults of the tree, which is the
+    # bundle's): the OVMF package of the image must hold them. The file is read, not copied.
+    my $env = "$self->{tree}/bootstrap/defaults";
+    fail_with(4, "$env is not there: the image cannot be checked against the layer's firmware paths") unless -f $env;
     for my $l (split /\n/, slurp($env)) {
         next unless $l =~ m{^(HPS_OVMF_(?:CODE|VARS))=(/\S+)$};
-        fail_with(3, "the image's ovmf package does not hold $2 (named by $1 in /etc/default/hps-bootstrap)") unless -e "$tree$2";
+        fail_with(3, "the image's ovmf package does not hold $2 (named by $1 in bootstrap/defaults)") unless -e "$tree$2";
     }
     return;
 }

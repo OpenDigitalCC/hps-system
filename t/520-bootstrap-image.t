@@ -66,12 +66,25 @@ open(my $fh, '>>', "$tree/bootstrap/scripts/state-key") or die;
 print {$fh} "# changed\n";
 close $fh;
 my ($v5) = (run(["--debs $set", "--out $root/o1", "--tree $tree", '--dry-run']))[1] =~ /^BOOTSTRAP-PLAN (\w{12})/m;
-ok($v5 && $v5 ne $v1, 'a changed script of the image gives another version');
+is($v5, $v1, 'a changed script of the layer gives the SAME version: the image holds no HPS script, the bundle does');
+open($fh, '>>', "$tree/bootstrap/units/hps-bridges.service") or die;
+print {$fh} "# changed\n";
+close $fh;
+open($fh, '>>', "$tree/bootstrap/allowlist") or die;
+print {$fh} "# changed\n";
+close $fh;
+my ($v5b) = (run(["--debs $set", "--out $root/o1", "--tree $tree", '--dry-run']))[1] =~ /^BOOTSTRAP-PLAN (\w{12})/m;
+is($v5b, $v1, 'and so does a changed unit or allowlist of the layer');
 open($fh, '>>', "$tree/bootstrap-image/overlay/etc/fstab") or die;
 print {$fh} "# changed\n";
 close $fh;
 my ($v6) = (run(["--debs $set", "--out $root/o1", "--tree $tree", '--dry-run']))[1] =~ /^BOOTSTRAP-PLAN (\w{12})/m;
 ok($v6 && $v6 ne $v5, 'a changed overlay file gives another version');
+open($fh, '>>', "$tree/bootstrap-image/packages") or die;
+print {$fh} "# comment only\n";
+close $fh;
+my ($v7) = (run(["--debs $set", "--out $root/o1", "--tree $tree", '--dry-run']))[1] =~ /^BOOTSTRAP-PLAN (\w{12})/m;
+ok($v7 && $v7 ne $v6, 'a changed package list gives another version');
 system('rm', '-rf', $tree);
 
 # --- the held set is verified, and what it lacks is named
@@ -184,18 +197,20 @@ like($log, qr/^chroot \S+\/tree update-initramfs -c -k 6.12.0-hps$/m, 'the initr
 my $x = "$root/x";
 make_path($x);
 system('tar', '-xf', "$dir/rootfs.squashfs", '-C', $x) == 0 or die;
-for my $f (qw(state-key state-key-remote key-server-setup key-server-remote ips-state-receive ips-state-status disk-show hps-state timesync-config vm-define vm-start vm-stop vm-status net-bridge-ensure bootstrap-deploy bootstrap-slot-write layer-init layer-network bootstrap-ips-prepare vm-seed-write host-reserve-apply)) {
-    ok(-x "$x/usr/local/sbin/$f", "/usr/local/sbin/$f is in the image");
-}
-ok(-x "$x/usr/local/sbin/agent-setup" && -x "$x/usr/local/sbin/bootstrap-agent", 'agent-setup (its --pair-only is the pairing request of the image) and bootstrap-agent are in the image');
-ok(-f "$x/usr/local/lib/perl/HPS/State/Receive.pm", 'hps-state\'s receiver module is where hps-state looks');
-ok(-f "$x/etc/systemd/system/hps-state-unlock.service" && -f "$x/etc/systemd/system/hps-state.target", 'the state units are in /etc/systemd/system');
+# the image holds no HPS script, unit, perl module, default or allowlist: the layer bundle does (docs/BOOTSTRAP.md "The image")
+ok(!-e "$x/usr/local/sbin/$_", "/usr/local/sbin/$_ is not in the image") for qw(state-key hps-state layer-init bootstrap-deploy bootstrap-slot-write agent-setup bootstrap-agent timesync-config vm-start disk-show);
+ok(!-e "$x/usr/local/lib/perl" && !-e "$x/usr/local/lib/hps-bootstrap", 'no HPS perl module and no reader of bootstrap.conf is in the image');
+ok(!-e "$x/etc/default/hps-bootstrap", 'no defaults file of HPS is in the image');
+my @hps_units = grep { m{/hps-[^/]*$} } glob("$x/etc/systemd/system/*"), glob("$x/etc/systemd/system/*/*");
+is_deeply(\@hps_units, [], 'no unit of HPS is in /etc/systemd/system, enabled or not');
+ok(!-e "$x/etc/ctrl-exec-agent/scripts.conf", 'the agent has no scripts.conf: the bundle\'s init writes it from the allowlist');
+my @hps_files = grep { -f $_ && slurp($_) =~ m{/usr/local/sbin/(?:hps-|bootstrap-|layer-)} } glob("$x/etc/systemd/system/*"), glob("$x/etc/ctrl-exec-agent/*");
+is_deeply(\@hps_files, [], 'and no file of the image names a script of the layer');
 ok(!-e "$x/usr/local/share/doc", 'no document is in the image: a change of text must not change the version');
-is(readlink("$x/etc/systemd/system/multi-user.target.wants/hps-state-unlock.service"), '/etc/systemd/system/hps-state-unlock.service', 'the unlock unit is enabled');
-is(readlink("$x/etc/systemd/system/sysinit.target.wants/hps-timesync.service"), '/etc/systemd/system/hps-timesync.service', 'the timesync unit is enabled');
-is(readlink("$x/etc/systemd/system/multi-user.target.wants/hps-agent-pair.service"), '/etc/systemd/system/hps-agent-pair.service', 'the agent pairing unit is enabled');
 is(readlink("$x/etc/systemd/system/multi-user.target.wants/systemd-networkd.service"), '/usr/lib/systemd/system/systemd-networkd.service', 'networkd is enabled');
+is(readlink("$x/etc/systemd/system/sysinit.target.wants/systemd-network-generator.service"), '/usr/lib/systemd/system/systemd-network-generator.service', 'the network generator is enabled: the RAM boot\'s ip=dhcp becomes a profile');
 is(readlink("$x/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service"), '/usr/lib/systemd/system/systemd-timesyncd.service', 'timesyncd is enabled by the WantedBy of its own unit');
+like(slurp("$x/etc/systemd/timesyncd.conf.d/10-no-fallback.conf"), qr/^FallbackNTP=$/m, 'timesyncd\'s fallback list is empty (no public pool before init names the boot server)');
 for my $u (qw(apt-daily.timer apt-daily.service apt-daily-upgrade.timer apt-daily-upgrade.service)) {
     is(readlink("$x/etc/systemd/system/$u"), '/dev/null', "$u is masked");
 }
@@ -203,7 +218,6 @@ ok(!-e "$x/etc/systemd/system/multi-user.target.wants/ssh.service" && !-e "$x/us
 like(slurp("$x/etc/apt/apt.conf.d/99hps-no-periodic"), qr/APT::Periodic::Enable "0"/, 'apt\'s periodic jobs are off');
 like(slurp("$x/etc/fstab"), qr{^LABEL=hps-persist /hps-persist ext4 .*nofail}m, 'fstab mounts the persistent partition by label, nofail');
 ok(-d "$x/hps-persist", '/hps-persist exists');
-like(slurp("$x/etc/systemd/system/hps-state-unlock.service.d/10-persist.conf"), qr/RequiresMountsFor=\/hps-persist/, 'the unlock waits for the persistent partition');
 like(slurp("$x/etc/apt/sources.list"), qr/^# none/, 'apt has no package source (not the build repository)');
 unlike(slurp("$x/etc/apt/sources.list"), qr/file:/, 'and no file:// address');
 unlike(slurp("$x/etc/resolv.conf"), qr/nameserver/, 'the build host\x27s resolver is not in the image');
@@ -212,24 +226,9 @@ is(slurp("$x/etc/hps-bootstrap-release"), "HPS_BOOTSTRAP_VERSION=$bv\nHPS_BOOTST
 is(-s "$x/etc/machine-id", 0, 'machine-id is empty');
 ok(!-e "$x/tmp/leftover", '/tmp is emptied');
 is_deeply([ glob("$x/boot/*") ], [], '/boot is empty (the kernel and initrd are beside the image)');
-my $sc = slurp("$x/etc/ctrl-exec-agent/scripts.conf");
-like($sc, qr{^ips-state-receive = /usr/local/sbin/ips-state-receive profile=bootstrap input=raw$}m, 'scripts.conf: ips-state-receive');
-like($sc, qr{^ips-state-status = /usr/local/sbin/ips-state-status profile=bootstrap$}m, 'scripts.conf: ips-state-status');
-like($sc, qr{^disk-show = /usr/local/sbin/disk-show profile=bootstrap$}m, 'scripts.conf: disk-show');
-is(scalar(() = $sc =~ /^[a-z]/mg), 32, "scripts.conf: the scripts of the allowlist (7 of the layer, 25 node scripts) and no others");
 my $ac = slurp("$x/etc/ctrl-exec-agent/agent.conf");
-like($ac, qr{^script_path = /usr/local/sbin:}m, 'agent.conf: a script path with /usr/local/sbin');
-like($ac, qr/^\[profile bootstrap\]\nrun_as = root\nno_new_privileges = yes\ncaps = CAP_SYS_ADMIN/m, 'agent.conf: the bootstrap profile');
-like($ac, qr/\[profile default\]\nrun_as = nobody/, 'agent.conf: the profile that was there stays');
-my ($before_profile) = $ac =~ /^(.*?)\[profile default\]/s;
-like($before_profile, qr/script_path/, 'agent.conf: script_path is a top-level key (before the first profile)');
-
-# the caps and the path are the ones agent-setup uses
-my $as = slurp("$Bin/../bootstrap/scripts/agent-setup");
-my ($caps) = $as =~ /^NODE_CAPS="([^"]+)"/m;
-is($HPS::Bootstrap::Image::NODE_CAPS, $caps, 'the capabilities of the bootstrap profile are agent-setup\'s');
-my ($spath) = $as =~ /^SCRIPT_PATH="([^"]+)"/m;
-is($HPS::Bootstrap::Image::SCRIPT_PATH, $spath, 'and the script path');
+like($ac, qr/\[profile default\]\nrun_as = nobody/, 'agent.conf: the package\'s own file is as it was (the bundle\'s init adds the profiles at run time)');
+unlike($ac, qr/profile bootstrap|script_path/, 'agent.conf: no profile of HPS and no script path in the image');
 
 # --- repeatable
 ($rc, $out) = run(["--debs $set", "--out $o"]);

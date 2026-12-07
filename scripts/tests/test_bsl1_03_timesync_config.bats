@@ -95,17 +95,14 @@ teardown() {
   [ "$(cat "$TEST_DIR/calls")" == "systemctl try-restart systemd-timesyncd.service" ]
 }
 
-@test "the unit runs it before timesyncd and the image enables it" {
-  U="$ROOT/bootstrap-image/overlay/etc/systemd/system/hps-timesync.service"
-  grep -q '^ExecStart=/usr/local/sbin/timesync-config$' "$U"
-  grep -q '^Before=systemd-timesyncd.service ' "$U"
-  grep -qx 'hps-timesync.service' "$ROOT/bootstrap-image/units"
+@test "the layer bundle's init runs it, and the image holds no unit of it: only timesyncd's own fallback list, emptied" {
+  grep -q 'run bash "$HERE/actions/timesync-config"' "$ROOT/bootstrap/init"
+  [ ! -e "$ROOT/bootstrap-image/overlay/etc/systemd/system/hps-timesync.service" ]
+  ! grep -q 'hps-timesync' "$ROOT/bootstrap-image/units"
+  grep -qx 'FallbackNTP=' "$ROOT/bootstrap-image/overlay/etc/systemd/timesyncd.conf.d/10-no-fallback.conf"
 }
 
-@test "the unit has no default dependencies and is wanted by sysinit.target: after basic.target it would form a cycle with timesyncd" {
-  U="$ROOT/bootstrap-image/overlay/etc/systemd/system/hps-timesync.service"
-  grep -qx 'DefaultDependencies=no' "$U"
-  grep -qx 'WantedBy=sysinit.target' "$U"
-  grep -q '^Before=.*sysinit.target' "$U"
-  ! grep -q '^After=.*basic.target' "$U"
+@test "timesyncd runs from the image with an empty fallback list from the start, so no public pool is asked before init names the boot server" {
+  grep -qx 'systemd-timesyncd.service' "$ROOT/bootstrap-image/units"
+  grep -q '^\[Time\]$' "$ROOT/bootstrap-image/overlay/etc/systemd/timesyncd.conf.d/10-no-fallback.conf"
 }

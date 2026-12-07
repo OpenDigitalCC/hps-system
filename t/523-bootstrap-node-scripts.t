@@ -1,19 +1,20 @@
 #!/usr/bin/env perl
-# The node scripts of the bootstrap layer: the image's list (bootstrap-image/node-scripts), the allowlist of its agent
-# (bootstrap/allowlist) and the node bundle's allowlist (node-manager/bundle/allowlist) say the same, every file is
-# there, and every script the layer itself calls is in the image.
+# The scripts of the bootstrap layer: the node-scripts list (bootstrap/node-scripts), the allowlist of its agent
+# (bootstrap/allowlist), the node bundle's allowlist (node-manager/bundle/allowlist), the content of the LAYER BUNDLE that
+# node_bundle_tar builds, the units the layer's init starts and the list in docs/BOOTSTRAP.md say the same. Nothing of
+# the layer is in the image (t/520).
 use strict;
 use warnings;
 use Test::More;
+use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use lib "$Bin/../lib/perl";
-use HPS::Bootstrap::Image;
 
 my $tree = "$Bin/..";
 sub lines { my ($f) = @_; open(my $h, '<', $f) or die "$f: $!"; my @l = grep { /\S/ && !/^\s*#/ } map { s/\s+\z//r } <$h>; close $h; return @l }
 sub slurp { my ($f) = @_; open(my $h, '<', $f) or die "$f: $!"; local $/; my $t = <$h>; close $h; return $t }
 
-my @nodes = lines("$tree/bootstrap-image/node-scripts");
+my @nodes = lines("$tree/bootstrap/node-scripts");
 my %node = map { $_ => 1 } @nodes;
 is(scalar(keys %node), scalar @nodes, 'no node script is named twice');
 my %bundle = map { my ($n, @o) = split ' '; ($n => join(' ', @o)) } lines("$tree/node-manager/bundle/allowlist");
@@ -25,28 +26,44 @@ for my $n (@nodes) {
     ok(exists $allow{$n}, "$n: the agent's allowlist names it");
     is($allow{$n} // '', $bundle{$n} // '(not in the node bundle)', "$n: with the options the node bundle's allowlist gives it");
 }
-my @bootstrap_names = grep { !$node{$_} } sort keys %allow;
+# bundle-refresh is the layer's own: its script is the node bundle's, the profile is node
+ok(exists $allow{'bundle-refresh'} && $allow{'bundle-refresh'} =~ /profile=node/, 'bundle-refresh is in the layer allowlist with the node profile');
+ok(-f "$tree/node-manager/bundle/actions/bundle-refresh", 'and its script is the node bundle\'s');
+my @bootstrap_names = grep { !$node{$_} && $_ ne 'bundle-refresh' } sort keys %allow;
 for my $n (@bootstrap_names) {
     ok(-f "$tree/bootstrap/scripts/$n", "$n: an allowlisted script of the layer is a file under bootstrap/scripts");
     like($allow{$n}, qr/^profile=bootstrap\b/, "$n: with the bootstrap profile");
 }
-is_deeply([ sort grep { $allow{$_} =~ /profile=node/ } keys %allow ], [ sort @nodes ], 'the allowlist holds exactly the node scripts of the image with the node profile');
+is_deeply([ sort grep { $allow{$_} =~ /profile=node/ } keys %allow ], [ sort(@nodes, 'bundle-refresh') ], 'the allowlist holds exactly the node scripts of the layer, and bundle-refresh, with the node profile');
 
 # no storage, pool, mirror or iSCSI script: the base holds no pool
-# (storage-controller reads the HPE controller and holds no pool: it is the one storage script a layer host carries)
 my @pool = grep { (/^(?:storage|mirror|iscsi|leg|dataset|zfs)-/ && $_ ne 'storage-controller') || $_ eq 'image-fetch' } @nodes;
-ok($node{'storage-controller'}, 'storage-controller is in the image: a layer host on an HPE machine needs it');
-is_deeply(\@pool, [], 'no pool, mirror or iSCSI script is in the image (a base holds none, WORKLOADS.md "The base"); storage-controller holds none');
+ok($node{'storage-controller'}, 'storage-controller is in the layer: a layer host on an HPE machine needs it');
+is_deeply(\@pool, [], 'no pool, mirror or iSCSI script is in the layer (a base holds none, WORKLOADS.md "The base"); storage-controller holds none');
 
-# the layer's own scripts call these: they must be in the image
-my %image_files = map { $_->{dest} => 1 } HPS::Bootstrap::Image->new(tree => $tree, debs => [], out => '/nonexistent')->hps_files;
-for my $s (qw(layer-init layer-network boot-disk-layout disk-show bootstrap-slot-write bootstrap-deploy bootstrap-ips-prepare hps-ips-launch hps-dhcp-guard host-reserve-apply net-bridge-ensure)) {
-    ok($image_files{"/usr/local/sbin/$s"}, "$s is in the image");
+# ---- the bundle: built twice, the same bytes; unpacked, it holds what the allowlist names and the init starts
+my $w = tempdir(CLEANUP => 1);
+sub build {
+    my ($out, $t) = @_;
+    my $rc = system('bash', '-c', 'source "$1/lib/functions.d/node-bundle-functions.sh"; hps_log() { :; }; node_bundle_tar "$1" layer > "$2"', 'x', $t, $out);
+    return $rc == 0;
 }
-ok($image_files{'/usr/local/lib/hps-bootstrap/hps-conf.sh'}, 'the reader of bootstrap.conf is in the image where the scripts look for it');
-ok($image_files{"/usr/local/lib/perl/HPS/$_.pm"}, "the guard's module HPS::$_ is in the image") for qw(DhcpGuard Event Issues Registry Generation);
-
-# the modules hps-dhcp-guard loads are all shipped
+ok(build("$w/a.tgz", $tree) && build("$w/b.tgz", $tree), 'the layer bundle is built');
+is(slurp("$w/a.tgz"), slurp("$w/b.tgz"), 'twice, the same bytes (deterministic)');
+mkdir "$w/x";
+is(system('tar', '-xzf', "$w/a.tgz", '-C', "$w/x"), 0, 'it unpacks');
+for my $n (sort keys %allow) {
+    ok(-f "$w/x/actions/$n", "$n: the bundle holds the script the allowlist names") or next;
+    ok(-x "$w/x/actions/$n", "$n: and it is executable");
+}
+for my $f (qw(init allowlist defaults bootstrap.sh rollback-on-failure adapter/debian.sh lib/init-common lib/hps-conf.sh)) { ok(-f "$w/x/$f", "$f is in the bundle") }
+is(slurp("$w/x/allowlist"), slurp("$tree/bootstrap/allowlist"), 'the bundle\'s allowlist is the tree\'s');
+# every unit the init starts or names is in the bundle
+my $init = slurp("$tree/bootstrap/init");
+my %started = map { $_ => 1 } $init =~ /\b(hps-[a-z-]+\.(?:service|target|timer))\b/g;
+for my $u (sort keys %started) { ok(-f "$w/x/units/$u", "$u (named by init) is a unit in the bundle") }
+for my $u (map { s{^.*/}{}r } glob("$w/x/units/*")) { ok($started{$u} || $u =~ m{^hps-(?:reserve-refresh.service|state-unlock.service)$}, "$u (in the bundle) is started by init or by a unit init starts") }
+# every module the guard loads is in the bundle
 my %need;
 my @q = ('HPS::DhcpGuard', 'HPS::Event');
 while (my $m = shift @q) {
@@ -56,18 +73,25 @@ while (my $m = shift @q) {
     push @q, slurp($f) =~ /^\s*(?:use|require)\s+(HPS::[A-Za-z:]+)/mg;
 }
 for my $m (sort keys %need) {
-    (my $p = "/usr/local/lib/perl/$m.pm") =~ s{::}{/}g;
-    ok($image_files{$p}, "$m (needed by the guard) is in the image");
+    (my $p = "$w/x/lib/perl/$m.pm") =~ s{::}{/}g;
+    ok(-f $p, "$m (needed by the guard) is in the bundle");
 }
+# no secret in the bundle
+my @sec = grep { /(?:\.key|\.pem|secret|token|password)/i } map { s{^\./}{}r } split /\n/, `tar -tzf $w/a.tgz`;
+is_deeply(\@sec, [], 'no file of the bundle is named like a key, a token or a secret');
 
-# every unit of the layer is a file, has an [Install] and is enabled
-my %unit = map { $_ => 1 } @HPS::Bootstrap::Image::UNITS;
-for my $u (sort keys %unit) { ok(-f "$tree/bootstrap/units/$u", "$u is a file under bootstrap/units") }
-my %enabled = map { $_ => 1 } lines("$tree/bootstrap-image/units");
-for my $u (grep { /^hps-(?:network|layer-init|bridges|ips|reserve-refresh)\./ } sort keys %unit) {
-    next if $u eq 'hps-reserve-refresh.service';    # started by its timer
-    ok($enabled{$u} || $enabled{ $u =~ s/\.service\z/.timer/r }, "$u is enabled (itself or its timer)");
-}
-ok($enabled{'hps-reserve-refresh.timer'}, 'the reserve refresh timer is enabled');
+# ---- the documented list: docs/BOOTSTRAP.md, the fenced block "layer-bundle", one path per line
+my $doc = slurp("$tree/docs/BOOTSTRAP.md");
+my ($block) = $doc =~ /^```layer-bundle\n(.*?)^```$/ms;
+ok(defined $block, 'docs/BOOTSTRAP.md has the layer-bundle list');
+my @doc = grep { length } map { s/\s+.*//r } split /\n/, ($block // '');
+my @real = sort map { s{^\./}{}r } grep { !m{/$} } split /\n/, `tar -tzf $w/a.tgz`;
+# the Perl modules and the actions are listed by group in the doc, so the comparison is on the expanded paths
+my %docset = map { $_ => 1 } @doc;
+my @missing_in_doc = grep { !$docset{$_} } @real;
+my %realset = map { $_ => 1 } @real;
+my @missing_in_bundle = grep { !$realset{$_} } @doc;
+is_deeply(\@missing_in_doc, [], 'every file of the bundle is in the docs\' list') or diag("@missing_in_doc");
+is_deeply(\@missing_in_bundle, [], 'every path of the docs\' list is in the bundle') or diag("@missing_in_bundle");
 
 done_testing;

@@ -1,18 +1,15 @@
-# Units the image enables (a symlink in <target>.wants for each WantedBy of the unit's [Install]), one per line.
-# A unit is looked for in the image's /etc/systemd/system, then /usr/lib/systemd/system; one that is in neither
-# refuses the build, naming it. The apt timers are masked (bootstrap-image/masks). ctrl-exec-agent.service is not
-# enabled here: it has no certificate until the host is paired; hps-agent-pair.service (bootstrap-agent) pairs it at the RAM
-# boot for deployment, then enables and starts it, and starts it on a deployed host that has its certificate.
+# Units the image enables (a symlink in <target>.wants for each WantedBy of the unit's [Install]), one per line. A unit is looked
+# for in the image's /etc/systemd/system, then /usr/lib/systemd/system; one that is in neither refuses the build, naming it. These
+# are the operating system's own: the image holds no unit of HPS. The layer's units (hps-*.service, the target and the timer) are
+# in the layer bundle; its init writes them to /run/systemd/system and starts them (docs/BOOTSTRAP.md "The layer's bundle").
+# The apt timers are masked (bootstrap-image/masks). ctrl-exec-agent.service is not enabled here: it has no certificate until the
+# host is paired; the bundle's hps-agent-pair.service (bootstrap-agent) pairs it at the RAM boot for deployment, then enables and
+# starts it, and starts it on a deployed host that has its certificate. libvirtd.service is not enabled either: the bundle starts
+# it after hps-layer-init has loaded the KVM modules and linked the firmware (hps-layer-init.service is Before= it).
+#
+# systemd-network-generator turns ip=dhcp of the RAM boot's kernel line into a networkd profile, so that the boot hook can
+# reach the boot server before the bundle is there; systemd-networkd then configures the NIC.
+systemd-network-generator.service
 systemd-networkd.service
 systemd-networkd-wait-online.service
 systemd-timesyncd.service
-hps-timesync.service
-hps-state-unlock.service
-hps-state.target
-hps-network.service
-hps-layer-init.service
-hps-bridges.service
-hps-ips.service
-hps-agent-pair.service
-hps-reserve-refresh.timer
-libvirtd.service
