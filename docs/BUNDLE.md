@@ -9,6 +9,17 @@ pair and run the same actions as before. The converged and base images are no
 longer built; a host whose record still names `CONVERGED` or `DEFAULT` boots the
 pin it holds, which was built with them.
 
+## The layer variant
+
+A host whose registry `TYPE` has the word `BSL` (the bootstrap layer of a disk host), or whose `os_id` is `*:debian:*`, is served a
+different bundle by the same two routes: the **layer bundle** (`node_bundle_tar <tree> layer`). It is built by the same deterministic
+builder, fetched by the same `bootstrap.sh`, unpacked to `/run/hps/b/<id>/`, linked atomically at `/run/hps/bundle`, and its `init` is
+the layer's (`bootstrap/init`) with `adapter/debian.sh`. The RAM boot gets there by the kernel-line hook of `debian_boot_hook`, the
+Debian twin of the hook below. The bundle is also kept on the host's `hps-persist` and started from there on a disk boot with no
+network; `hps-node bundle-refresh <host>` refreshes it like any other (host-type agnostic). What it holds, how it starts and how a fix
+reaches a layer host are in `docs/BOOTSTRAP.md` ("The layer's bundle", "The disk boot", "How a script fix reaches a layer host").
+Everything else on this page is the node bundle.
+
 ## In four lines
 
 - The **bundle** is one archive the IPS builds from the tree's node scripts and

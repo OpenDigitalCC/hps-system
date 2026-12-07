@@ -1,0 +1,375 @@
+#!/usr/bin/env bats
+#
+# The bootstrap layer as a bundle (docs/BOOTSTRAP.md "The layer's bundle"): the variant the boot server serves, the RAM-boot hook,
+# the layer's init under a fake root, the disk start from the kept copy (no network), and a refresh that keeps or leaves alone the
+# kept copy. No network, no root, no systemd: curl, systemctl and the rest are shims that log to $CALLS.
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/lrb-01.XXXXXX")"
+  ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  export TEST_DIR ROOT
+  export CALLS="$TEST_DIR/calls.log"
+  : > "$CALLS"
+  export HPS_RUN_DIR="$TEST_DIR/run"
+  export HPS_ROOT="$TEST_DIR/root"
+  export HPS_CMDLINE="$TEST_DIR/cmdline"
+  export HPS_PERSIST="$TEST_DIR/persist"
+  export HPS_KEEP_DIR="$TEST_DIR/persist/hps"
+  export HPS_BOOTSTRAP_CONF="$TEST_DIR/persist/bootstrap.conf"
+  export HPS_CONSOLE="$TEST_DIR/console"
+  export HPS_PATH_EXTRA="$TEST_DIR/bin"
+  export HPS_FETCH_RETRY=0
+  export HPS_TIMESYNC_DIR="$TEST_DIR/timesyncd.d" HPS_TIMESYNC_NO_RESTART=1
+  mkdir -p "$TEST_DIR/bin" "$TEST_DIR/serve" "$TEST_DIR/persist" "$HPS_ROOT/etc/ctrl-exec-agent" "$TEST_DIR/active"
+  printf '# agent\nport = 7443\n\n[profile default]\nrun_as = nobody\n' > "$HPS_ROOT/etc/ctrl-exec-agent/agent.conf"
+  echo "BOOT_IMAGE=/vmlinuz boot=live ip=dhcp hps.ips=10.9.9.9 hps.mac=aa:bb:cc:dd:ee:ff hps.domain=lab.test" > "$HPS_CMDLINE"
+  shims
+}
+
+teardown() { rm -rf "$TEST_DIR"; }
+
+shims() {
+  local b="$TEST_DIR/bin"
+  cat > "$b/curl" <<'F'
+#!/bin/bash
+echo "curl $*" >> "$CALLS"
+out=""; url=""; prev=""
+for a in "$@"; do
+  [[ "$prev" == -o ]] && out="$a"
+  prev="$a"
+  case "$a" in http://*) url="$a" ;; esac
+done
+emit() { if [[ -n "$out" ]]; then cp "$1" "$out"; else cat "$1"; fi; }
+case "$url" in
+  *cmd=node_bundle) [[ -f "$TEST_DIR/serve/bundle.tgz" && -z "${FAIL_BUNDLE:-}" ]] || exit 22; emit "$TEST_DIR/serve/bundle.tgz" ;;
+  *cmd=log_message*) exit 0 ;;
+  *cmd=host_init_progress*) printf 200; exit 0 ;;
+  *cmd=host_init_result*) printf 200; exit 0 ;;
+  *) exit 22 ;;
+esac
+F
+  cat > "$b/systemctl" <<'F'
+#!/bin/bash
+echo "systemctl $*" >> "$CALLS"
+verb=""
+for a in "$@"; do
+  case "$a" in -*) ;; *) verb="$a"; break ;; esac
+done
+case "$verb" in
+  is-active) u="${@: -1}"; [[ -e "$TEST_DIR/active/$u" ]] ;;
+  start | restart) for a in "$@"; do case "$a" in *.service | *.target | *.timer) touch "$TEST_DIR/active/$a" ;; esac; done ;;
+  *) exit 0 ;;
+esac
+F
+  for s in networkctl systemd-run chown chgrp; do
+    printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\nexit 0\n' "$s" > "$b/$s"
+  done
+  chmod +x "$b"/*
+}
+
+# the layer bundle the boot server builds from this tree
+build_bundle() {
+  source "$ROOT/lib/functions.d/node-bundle-functions.sh"
+  hps_log() { :; }
+  node_bundle_tar "$ROOT" layer > "$TEST_DIR/serve/bundle.tgz"
+}
+
+# a small bundle with a recording init, for the tests of bootstrap.sh itself. $1: a name, $2: the exit of its init
+mini_bundle() {
+  local d="$TEST_DIR/mini-$1"
+  mkdir -p "$d"
+  printf '#!/bin/sh\necho "init:%s $*" >> "$CALLS"\nexit %s\n' "$1" "${2:-0}" > "$d/init"
+  chmod +x "$d/init"
+  printf 'rollback\n' > "$d/rollback-on-failure"
+  cp "$ROOT/node-manager/bundle/bootstrap.sh" "$d/bootstrap.sh"
+  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$d" -czf "$TEST_DIR/serve/$1.tgz" .
+  sha256sum "$TEST_DIR/serve/$1.tgz" | cut -c1-16
+}
+
+BS() { sh "$ROOT/node-manager/bundle/bootstrap.sh" "$@"; }
+
+# ---- what the boot server serves ------------------------------------------------------------------------------------------
+
+@test "the variant: a BSL host or a Debian os_id is served the layer bundle, every other host the node bundle" {
+  source "$ROOT/lib/functions.d/node-bundle-functions.sh"
+  [ "$(node_bundle_variant BSL,BASE x86_64:debian:13)" = layer ]
+  [ "$(node_bundle_variant BSL '')" = layer ]
+  [ "$(node_bundle_variant CNH x86_64:debian:13)" = layer ]
+  [ "$(node_bundle_variant CNH x86_64:nixos:26.05)" = node ]
+  [ "$(node_bundle_variant '' '')" = node ]
+}
+
+@test "the layer bundle is not the node bundle, and the node bundle is as it was" {
+  source "$ROOT/lib/functions.d/node-bundle-functions.sh"
+  hps_log() { :; }
+  node_bundle_tar "$ROOT" > "$TEST_DIR/n1"
+  node_bundle_tar "$ROOT" node > "$TEST_DIR/n2"
+  cmp "$TEST_DIR/n1" "$TEST_DIR/n2"
+  node_bundle_tar "$ROOT" layer > "$TEST_DIR/l1"
+  ! cmp -s "$TEST_DIR/n1" "$TEST_DIR/l1"
+  tar -tzf "$TEST_DIR/l1" | grep -q 'actions/bundle-refresh'
+  tar -tzf "$TEST_DIR/n1" | grep -q 'actions/bundle-refresh'
+  ! tar -tzf "$TEST_DIR/n1" | grep -q 'units/hps-ips.service'
+}
+
+@test "the boot server's CGI picks the variant from the host's record and logs it" {
+  grep -q 'node_bundle_variant' "$ROOT/http/cgi-bin/boot_manager.sh"
+  grep -q 'node_bundle_tar "" "\$bundle_variant"' "$ROOT/http/cgi-bin/boot_manager.sh"
+  grep -q 'node bundle served' "$ROOT/http/cgi-bin/boot_manager.sh"
+}
+
+# ---- the RAM-boot hook ----------------------------------------------------------------------------------------------------
+
+@test "the Debian hook: one pipe, Debian's paths, none of the characters iPXE or the kernel line mangle, this boot server only" {
+  source "$ROOT/lib/functions.d/debian-boot-functions.sh"
+  run debian_boot_hook 10.0.0.1
+  [ "$status" -eq 0 ]
+  [[ "$output" == 'systemd.run="/bin/sh -c '\''/usr/bin/curl '* ]]
+  [[ "$output" == *"http://10.0.0.1/cgi-bin/boot_manager.sh?cmd=node_bootstrap | /bin/sh'\""* ]]
+  [[ "$output" == *" systemd.run_success_action=none"* && "$output" == *" systemd.run_failure_action=none"* ]]
+  [[ "$output" == *" systemd.wants=kernel-command-line.service" ]]
+  [[ "$output" != *"&"* && "$output" != *"||"* && "$output" != *";"* ]]
+  [[ "$output" != *'$'* && "$output" != *'\'* && "$output" != *'`'* && "$output" != *'#'* ]]
+  [ "$(printf '%s' "$output" | tr -cd '"' | wc -c)" -eq 2 ]
+  [ "$(printf '%s' "$output" | tr -cd '|' | wc -c)" -eq 1 ]
+  [ "$(printf '%s\n' "$output" | grep -o 'http://[^/ ]*' | sort -u)" = "http://10.0.0.1" ]
+  [[ "$output" != *"key"* && "$output" != *"token"* && "$output" != *"secret"* && "$output" != *"password"* ]]
+}
+
+@test "ipxe_boot_debian puts the hook on the kernel line, after hps.domain" {
+  grep -q 'debian_boot_hook "\$ips"' "$ROOT/lib/functions.d/debian-boot-functions.sh"
+}
+
+# ---- init under a fake root -----------------------------------------------------------------------------------------------
+
+unpack_layer() {
+  build_bundle
+  mkdir -p "$HPS_RUN_DIR/b/x"
+  tar -xzf "$TEST_DIR/serve/bundle.tgz" -C "$HPS_RUN_DIR/b/x"
+  ln -sfn b/x "$HPS_RUN_DIR/bundle"
+}
+
+@test "init writes the units and scripts.conf under the fake root, and links the actions where the scripts look" {
+  unpack_layer
+  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  for u in hps-ips.service hps-network.service hps-bridges.service hps-state.target hps-layer-init.service hps-agent-pair.service; do
+    [ -f "$HPS_ROOT/run/systemd/system/$u" ]
+  done
+  sc="$HPS_ROOT/etc/ctrl-exec-agent/scripts.conf"
+  grep -qx "bundle-refresh = $HPS_RUN_DIR/bundle/actions/bundle-refresh profile=node" "$sc"
+  grep -qx "bootstrap-deploy = $HPS_RUN_DIR/bundle/actions/bootstrap-deploy profile=bootstrap" "$sc"
+  [ "$(grep -c '^[a-z]' "$sc")" -eq "$(grep -c '^[a-z]' "$ROOT/bootstrap/allowlist")" ]
+  [ "$(readlink "$HPS_ROOT/usr/local/sbin/state-key")" = "$HPS_RUN_DIR/bundle/actions/state-key" ]
+  [ "$(readlink "$HPS_ROOT/usr/local/lib/perl")" = "$HPS_RUN_DIR/bundle/lib/perl" ]
+  grep -q '^script_path = ' "$HPS_ROOT/etc/ctrl-exec-agent/agent.conf"
+  grep -q '^\[profile bootstrap\]' "$HPS_ROOT/etc/ctrl-exec-agent/agent.conf"
+  grep -q '^\[profile node\]' "$HPS_ROOT/etc/ctrl-exec-agent/agent.conf"
+  grep -q '\[profile default\]' "$HPS_ROOT/etc/ctrl-exec-agent/agent.conf"
+  cmp "$ROOT/bootstrap/defaults" "$HPS_ROOT/etc/default/hps-bootstrap"
+  grep -q '^systemctl start --no-block hps-state.target hps-bridges.service' "$CALLS"
+  grep -q '^systemctl start --no-block hps-agent-pair.service' "$CALLS"
+}
+
+@test "init is idempotent: a second run writes nothing that is unchanged, and restarts nothing" {
+  unpack_layer
+  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  find "$HPS_ROOT" -type f -printf '%p %T@\n' | sort > "$TEST_DIR/before"
+  find "$HPS_ROOT" -type l -printf '%p %l\n' | sort > "$TEST_DIR/links-before"
+  : > "$CALLS"
+  sleep 1
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  find "$HPS_ROOT" -type f -printf '%p %T@\n' | sort > "$TEST_DIR/after"
+  find "$HPS_ROOT" -type l -printf '%p %l\n' | sort > "$TEST_DIR/links-after"
+  cmp "$TEST_DIR/before" "$TEST_DIR/after"
+  cmp "$TEST_DIR/links-before" "$TEST_DIR/links-after"
+  ! grep -q '^systemctl restart' "$CALLS"
+  ! grep -q '^systemctl daemon-reload' "$CALLS"
+  ! grep -q '^networkctl' "$CALLS"
+  ! grep -q '^systemctl reload' "$CALLS"
+  [[ "$output" == *"the network files are as they were"* ]]
+  [[ "$output" == *"hps-layer-init: unchanged and running"* ]]
+}
+
+@test "a refresh with a changed unit installs it and tells systemd once; a running service is not restarted for it" {
+  unpack_layer
+  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  bash "$HPS_RUN_DIR/bundle/init" boot > /dev/null
+  : > "$CALLS"
+  printf '# changed\n' >> "$HPS_RUN_DIR/b/x/units/hps-bridges.service"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  grep -q '# changed' "$HPS_ROOT/run/systemd/system/hps-bridges.service"
+  [ "$(grep -c '^systemctl daemon-reload' "$CALLS")" -eq 1 ]
+  ! grep -q '^systemctl restart' "$CALLS"
+}
+
+@test "a host with no bootstrap.conf (the RAM boot for deployment) starts only the pairing, not the layer's services" {
+  unpack_layer
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ]
+  grep -q '^systemctl start --no-block hps-agent-pair.service' "$CALLS"
+  ! grep -q 'hps-ips.service' "$CALLS"
+  ! grep -q 'hps-network.service' "$CALLS"
+}
+
+@test "init in local mode (the disk start) contacts nobody: no curl, no report" {
+  unpack_layer
+  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  echo "BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept hps.mac=aa:bb:cc:dd:ee:ff" > "$HPS_CMDLINE"
+  run bash "$HPS_RUN_DIR/bundle/init" local
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ! grep -q '^curl' "$CALLS"
+}
+
+# ---- the disk start: bootstrap.sh from the kept copy ----------------------------------------------------------------------
+
+keep_two() {
+  # two kept bundles: A previous, B current, as two refreshes leave them
+  A=$(mini_bundle a 0)
+  B=$(mini_bundle b 0)
+  mkdir -p "$HPS_KEEP_DIR"
+  cp "$TEST_DIR/serve/a.tgz" "$HPS_KEEP_DIR/bundle-$A.tar.gz"
+  cp "$TEST_DIR/serve/b.tgz" "$HPS_KEEP_DIR/bundle-$B.tar.gz"
+  printf '%s\n' "$B" > "$HPS_KEEP_DIR/current"
+  printf '%s\n' "$A" > "$HPS_KEEP_DIR/previous"
+}
+
+@test "disk start: a kept bundle and no network unpacks, links and runs init, and attempts no fetch" {
+  keep_two
+  echo "BOOT_IMAGE=/vmlinuz boot=live hps.bundle=kept hps.ips=10.9.9.9" > "$HPS_CMDLINE"
+  run BS
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -q '^init:b local' "$CALLS"
+  ! grep -q '^curl' "$CALLS"
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$B" ]
+  [ "$(cat "$HPS_KEEP_DIR/current")" = "$B" ]
+}
+
+@test "disk start: a damaged current copy starts the previous one and says so" {
+  keep_two
+  printf 'damage' >> "$HPS_KEEP_DIR/bundle-$B.tar.gz"
+  echo "BOOT_IMAGE=/vmlinuz hps.bundle=kept" > "$HPS_CMDLINE"
+  run BS
+  [ "$status" -eq 0 ]
+  grep -q '^init:a local' "$CALLS"
+  [[ "$output" == *"does not match its id"* && "$output" == *"starting from the previous one"* ]]
+}
+
+@test "disk start: nothing kept fails with a clear line on the console, and starts nothing" {
+  echo "BOOT_IMAGE=/vmlinuz hps.bundle=kept" > "$HPS_CMDLINE"
+  run BS
+  [ "$status" -ne 0 ]
+  grep -q 'no kept bundle' "$HPS_CONSOLE"
+  grep -q 'RAM-boot it from its boot server and deploy it again' "$HPS_CONSOLE"
+  ! grep -q '^init:' "$CALLS"
+  ! grep -q '^curl' "$CALLS"
+  mkdir -p "$HPS_KEEP_DIR"
+  : > "$HPS_CONSOLE"
+  run BS
+  [ "$status" -ne 0 ]
+  grep -q 'no usable kept bundle' "$HPS_CONSOLE"
+}
+
+# ---- refresh and the kept copy --------------------------------------------------------------------------------------------
+
+@test "keep: the live bundle's archive, its bootstrap.sh and its id go to the kept directory; current becomes previous" {
+  A=$(mini_bundle a 0)
+  mkdir -p "$HPS_KEEP_DIR"
+  cp "$TEST_DIR/serve/a.tgz" "$TEST_DIR/serve/bundle.tgz"
+  run BS
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(cat "$HPS_KEEP_DIR/current")" = "$A" ]
+  cmp "$HPS_RUN_DIR/bundle.tar.gz" "$HPS_KEEP_DIR/bundle-$A.tar.gz"
+  [ -x "$HPS_KEEP_DIR/bootstrap.sh" ]
+  [ ! -e "$HPS_KEEP_DIR/previous" ]
+  B=$(mini_bundle b 0)
+  cp "$TEST_DIR/serve/b.tgz" "$TEST_DIR/serve/bundle.tgz"
+  run BS refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(cat "$HPS_KEEP_DIR/current")" = "$B" ]
+  [ "$(cat "$HPS_KEEP_DIR/previous")" = "$A" ]
+  [ -f "$HPS_KEEP_DIR/bundle-$A.tar.gz" ] && [ -f "$HPS_KEEP_DIR/bundle-$B.tar.gz" ]
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$B" ]
+  C=$(mini_bundle c 0)
+  cp "$TEST_DIR/serve/c.tgz" "$TEST_DIR/serve/bundle.tgz"
+  run BS refresh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HPS_KEEP_DIR/previous")" = "$B" ]
+  [ ! -e "$HPS_KEEP_DIR/bundle-$A.tar.gz" ]
+}
+
+@test "refresh: a failed fetch changes nothing, the link, the kept copy and the running bundle, and says why" {
+  A=$(mini_bundle a 0)
+  mkdir -p "$HPS_KEEP_DIR"
+  cp "$TEST_DIR/serve/a.tgz" "$TEST_DIR/serve/bundle.tgz"
+  BS > /dev/null
+  : > "$CALLS"
+  FAIL_BUNDLE=1 run BS refresh
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot fetch the bundle"* ]]
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$A" ]
+  [ "$(cat "$HPS_KEEP_DIR/current")" = "$A" ]
+  ! grep -q '^init:' "$CALLS"
+}
+
+@test "refresh: an archive that does not unpack, or has no init, changes nothing" {
+  A=$(mini_bundle a 0)
+  mkdir -p "$HPS_KEEP_DIR"
+  cp "$TEST_DIR/serve/a.tgz" "$TEST_DIR/serve/bundle.tgz"
+  BS > /dev/null
+  : > "$CALLS"
+  printf 'not an archive' > "$TEST_DIR/serve/bundle.tgz"
+  run BS refresh
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"does not unpack"* ]]
+  mkdir -p "$TEST_DIR/noinit"
+  echo x > "$TEST_DIR/noinit/file"
+  tar -czf "$TEST_DIR/serve/bundle.tgz" -C "$TEST_DIR/noinit" .
+  run BS refresh
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no init"* ]]
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$A" ]
+  [ "$(cat "$HPS_KEEP_DIR/current")" = "$A" ]
+  [ ! -e "$HPS_KEEP_DIR/previous" ]
+  ! grep -q '^init:' "$CALLS"
+}
+
+@test "refresh: an init that fails puts the old bundle back and leaves the kept copy as it was" {
+  A=$(mini_bundle a 0)
+  mkdir -p "$HPS_KEEP_DIR"
+  cp "$TEST_DIR/serve/a.tgz" "$TEST_DIR/serve/bundle.tgz"
+  BS > /dev/null
+  F=$(mini_bundle f 1)
+  cp "$TEST_DIR/serve/f.tgz" "$TEST_DIR/serve/bundle.tgz"
+  run BS refresh
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"init of bundle $F failed"* && "$output" == *"is b/$A again"* ]]
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$A" ]
+  [ "$(cat "$HPS_KEEP_DIR/current")" = "$A" ]
+  [ ! -e "$HPS_KEEP_DIR/bundle-$F.tar.gz" ]
+}
+
+@test "refresh on a disk boot fetches from IPS_ADDRESS of bootstrap.conf, never from the dispatcher" {
+  A=$(mini_bundle a 0)
+  mkdir -p "$HPS_KEEP_DIR"
+  cp "$TEST_DIR/serve/a.tgz" "$TEST_DIR/serve/bundle.tgz"
+  printf 'IPS_ADDRESS=10.8.8.8\n' > "$HPS_BOOTSTRAP_CONF"
+  echo "BOOT_IMAGE=/vmlinuz hps.bundle=kept" > "$HPS_CMDLINE"
+  run BS refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -q '^curl .*http://10.8.8.8/cgi-bin/boot_manager.sh?cmd=node_bundle' "$CALLS"
+  ! grep -q '10.9.9.9' "$CALLS"
+  grep -q 'IPS_ADDRESS\|hps.ips' "$ROOT/node-manager/bundle/actions/bundle-refresh"
+}
+
+@test "the layer's bundle-refresh needs no argument and takes none from the dispatcher" {
+  run bash "$ROOT/node-manager/bundle/actions/bundle-refresh" some-address
+  [ "$status" -eq 2 ]
+}

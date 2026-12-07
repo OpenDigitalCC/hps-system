@@ -15,21 +15,30 @@ that host, never on the boot server. Bash only.
 - `scripts/disk-show`: reads the boot disks (partition table, arrays, each ESP and boot partition mounted read only, the
   firmware's boot entries) and changes nothing; `hps-bootstrap disk-show HOST` runs it through ctrl-exec (`docs/BOOTSTRAP.md`,
   "Reading the boot disks").
-- `allowlist`: the two scripts for the agent's allowlist, in the format of `node-manager/bundle/allowlist`
-  (profile `bootstrap`; `ips-state-receive` takes raw input). `hps-bootstrap build` writes it into the image's
-  `scripts.conf` (`docs/BOOTSTRAP.md`).
+- `allowlist`: the agent's allowlist, in the format of `node-manager/bundle/allowlist` (profile `bootstrap` for the layer's
+  own scripts, `node` for the node scripts of `node-scripts` and `bundle-refresh`; `ips-state-receive` takes raw input). It is in
+  the LAYER BUNDLE, and the bundle's `init` writes the agent's `scripts.conf` from it at run time, each action at
+  `/run/hps/bundle/actions/<name>`. The image holds none of it (`docs/BOOTSTRAP.md`, "The layer's bundle").
 - `scripts/agent-setup`: installs the package set (offline, from the boot server's HTTP), the ctrl-exec agent and its
   allowlist on a host HPS does not boot, and pairs it (`agent-setup --status` reports). `bin/hps-bootstrap-kit` packs this
   directory with `hps-state` for the boot server to serve (`docs/STATE.md` "The bootstrap kit").
-- `units/`: `hps-state-unlock.service`, `hps-state.target`.
+- `units/`: the layer's units (`hps-network`, `hps-layer-init`, `hps-bridges`, `hps-ips`, `hps-reserve-refresh`, `hps-state-unlock`,
+  `hps-state.target`, `hps-agent-pair`). They are in the layer bundle; `init` writes them to `/run/systemd/system`.
+- `init`, `defaults`, `node-scripts`, `perl-modules`, `network/`, `rollback-on-failure`: what the layer bundle is made of besides the
+  scripts, units and allowlist: the boot sequence (`init`, run by `node-manager/bundle/bootstrap.sh`), the firmware paths, the
+  list of node scripts it carries, the Perl modules the guard loads, the DHCP profile of the boot NIC, and the marker that makes a
+  failed refresh put the old bundle back.
 - `scripts/boot-disk-layout`: lays out the boot disk, or the mirrored pair of boot disks (GPT, BIOS and EFI boot parts,
   `hps-boot`, `hps-persist`, `hps-state`; RAID1 for a pair), and installs the boot loader on each disk. `--dry-run`
   prints the plan and changes nothing. It never touches a disk it is not named (`docs/BOOTSTRAP.md`, "The boot disk").
 - `scripts/timesync-config`: points systemd-timesyncd at the boot server (`IPS_ADDRESS` of `bootstrap.conf`, else `hps.ips=`
-  of the kernel line); run by `hps-timesync.service` of the image.
-- The image itself is built by `bin/hps-bootstrap build` from `../bootstrap-image/` (the package list, the units, the
-  masks and the overlay files) and these scripts; `docs/BOOTSTRAP.md`.
+  of the kernel line); run by `init`.
+- The image is built by `bin/hps-bootstrap build` from `../bootstrap-image/` (the package list, the enabled and masked OS units
+  and the overlay files) and holds none of these files; `docs/BOOTSTRAP.md`. These files go into the layer bundle
+  (`node_bundle_tar <tree> layer`, `lib/functions.d/node-bundle-functions.sh`), which the boot server serves to a `BSL` host and
+  the host keeps on `hps-persist`.
 
-Install the scripts in `/usr/local/sbin/` and the units in `/etc/systemd/system/`. The configuration is
+Nothing is installed by hand: the bundle's `init` links the scripts at `/usr/local/sbin/` and writes the units to
+`/run/systemd/system` in RAM at every start. The configuration is
 `/hps-persist/bootstrap.conf`. The scheme, each verb and the assumptions still to be checked on Debian are
 in `docs/STATE-KEYS.md`; the tests are `scripts/tests/test_state2_*.bats`.

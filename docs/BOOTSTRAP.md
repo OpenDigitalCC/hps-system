@@ -7,6 +7,11 @@ image of that small system, and the layout of the disk it lives on. The tools ar
 slots, the unit that starts the boot server container, the cluster VM and the update are later parts of the step
 and are not here.
 
+The image is generic and small: the operating system and its packages, and nothing of HPS. What the layer does it does
+from the layer bundle, which the boot server serves at run time and the disk keeps for a cold start ("The layer's
+bundle" below). A fix of a layer script is an edit on the boot server and one `hps-node bundle-refresh <host>`, not an
+image and not a reboot ("How a script fix reaches a layer host").
+
 Both tools make no network call. They run as root, the build on the boot server and the layout on the disk host.
 
 ## The image
@@ -26,29 +31,32 @@ What it holds
     in the set the image would need refuses the build.
 
 What HPS puts into it
-:   The scripts of `bootstrap/scripts` (`state-key`, `key-server-setup`, `ips-state-receive`, `ips-state-status`,
-    `timesync-config`) and `hps-state` in `/usr/local/sbin`, with `HPS/State/Receive.pm` in
-    `/usr/local/lib/perl`, where `hps-state` looks; the node scripts of `bootstrap-image/node-scripts`
-    (`vm-define`, `vm-start`, `vm-stop`, `vm-status`, `net-bridge-ensure`, `cnh-ips-bootstrap`,
-    `cnh-ips-status`) in `/usr/local/sbin`; the units `hps-state-unlock.service` and `hps-state.target` and the
-    unit `hps-timesync.service` in `/etc/systemd/system`. `agent-setup` is in it only for its `--pair-only` (the pairing request of `bootstrap-agent`; its package install is not used), and no document is in it, so that a change of text does not change the version.
+:   Nothing of its own: no script, no unit, no allowlist, no perl module, no `hps-conf.sh`, no defaults file.
+    `HPS::Bootstrap::Image` copies only the files of `bootstrap-image/overlay`, which are the operating system's
+    own configuration: `/etc/fstab` (the mount of the partition the kept bundle is on), `/etc/mdadm/mdadm.conf`
+    (assembles the boot pair), the initramfs `modules` (efivarfs), apt's periodic jobs off, and
+    `/etc/systemd/timesyncd.conf.d/10-no-fallback.conf` (an empty `FallbackNTP=`, so no public time server is
+    asked before `init` names the boot server). These are in the image because the kept bundle lives on a
+    partition that the operating system must assemble and mount before any script of the bundle can run. A test
+    (`t/520-bootstrap-image.t`) lists the image's files and finds no HPS script, unit or allowlist in it.
 
 How it is wired
 :   The units named in `bootstrap-image/units` are enabled (a link in the `.wants` directory of each `WantedBy=`
-    of the unit's own `[Install]`; a unit that no package or file of the image provides refuses the build). The
-    units of `bootstrap-image/masks` (apt's four timer and service units) are masked, and
-    `etc/apt/apt.conf.d/99hps-no-periodic` turns apt's periodic jobs off: the layer makes no outside contact. The
-    agent's `scripts.conf` is written from `bootstrap/allowlist` (the same format and the same entries as
-    `agent-setup` writes), and `agent.conf` gets the `bootstrap` profile with the capabilities and the script path
-    `agent-setup` uses (a test holds the two lists equal). The package of the agent must leave an
-    `/etc/ctrl-exec-agent/agent.conf`; without it the build is refused. `ctrl-exec-agent.service` is not enabled:
-    it has no certificate before the host is paired; `hps-agent-pair.service` (`bootstrap-agent`) pairs it at the RAM boot and
-    starts it afterwards (see "The agent at the RAM boot"). `systemd-networkd` takes the boot NIC by DHCP; `/etc/fstab`
-    mounts the label `hps-persist` on `/hps-persist` with `nofail`, and a drop-in makes the unlock wait for it;
-    `hps-timesync.service` points timesyncd at the boot server (`IPS_ADDRESS` in `bootstrap.conf`, else
-    `hps.ips=` on the kernel line) and sets an empty `FallbackNTP=`, so no public time server is asked;
-    `/etc/default/hps-bootstrap` holds the Debian paths of the OVMF firmware for `vm-define`, and the build
-    refuses an image in which they are not there.
+    of the unit's own `[Install]`; a unit that no package or file of the image provides refuses the build): the
+    operating system's own `systemd-network-generator`, `systemd-networkd`, `systemd-networkd-wait-online` and
+    `systemd-timesyncd`. The units of `bootstrap-image/masks` (apt's four timer and service units) are masked.
+    The package of the agent must leave an `/etc/ctrl-exec-agent/agent.conf`; without it the build is refused (the
+    bundle's `init` adds the allowlist and the profile to it at run time). `ctrl-exec-agent.service` is not
+    enabled: it has no certificate before the host is paired. The RAM boot's kernel line carries `ip=dhcp`, and
+    `systemd-network-generator` turns it into a networkd profile (not verified on a real boot, see "What is not
+    established"), so that the boot hook reaches the boot server before the bundle is there. The OVMF paths of
+    the bundle's `defaults` are checked against the packages of the image at build time (the file is read from the
+    tree, not copied into the image).
+
+Size
+:   The same packages as before and fewer files: the image is what the package set makes it. The HPS files were a
+    few hundred kilobytes of text before compression; the layer bundle that replaced them is about 240 KB
+    (gzip) and travels over the wire. The image's size has not been measured on a real build (not verified).
 
 ### The held package set
 
@@ -167,10 +175,11 @@ What the boot server image gains
 ### The version and the bytes
 
 The version is the first 12 hex digits of the sha256 of the inputs: the name, version, architecture and sha256 of
-every package the image holds; the path, content and mode of every file HPS puts in; the lists of
-`bootstrap-image/`; the `bootstrap/allowlist`; and the build format (`$HPS::Bootstrap::Image::BUILD_FORMAT`,
+every package the image holds; the path, content and mode of every file of `bootstrap-image/overlay`; the lists of
+`bootstrap-image/`; and the build format (`$HPS::Bootstrap::Image::BUILD_FORMAT`,
 raised when a change of the build steps changes what an image holds). The same inputs give the same version, in
-any directory, and a changed package, script, unit or overlay file gives another version. Nothing that depends on
+any directory, and a changed package, overlay file or list gives another version. A changed script, unit or allowlist of the layer does
+not: they are not in the image (`t/520-bootstrap-image.t` holds this). Nothing that depends on
 the clock is an input. The version is written into the image as `/etc/hps-bootstrap-release`.
 
 The bytes are made the same by these steps: every file time in the image is `1767225600` (`SOURCE_DATE_EPOCH`
@@ -318,10 +327,11 @@ every partition:
 - An update names the new slot as `next_entry` for one boot (`--oneshot`). `grub.cfg` clears `next_entry` before it
   boots and falls back to `saved_entry`, so an image that never reaches `--set-default` is not started a second time:
   the next power cycle starts the previous slot.
-- The kernel line is `boot=live live-media=/dev/disk/by-label/<label> live-media-path=/slots/<N> hps.ips=
-  hps.mac= hps.bridge= console=`. The three `hps.` parameters are where every node script looks for them (they are
-  read from `/proc/cmdline`), so a layer started from disk answers the boot server as a node started from the
-  network does.
+- The kernel line is `boot=live live-media=/dev/disk/by-label/<label> live-media-path=/slots/<N> hps.mac= hps.ips=
+  hps.bridge= hps.bundle=kept systemd.run=/hps-persist/hps/bootstrap.sh systemd.run_success_action=none
+  systemd.run_failure_action=none systemd.wants=kernel-command-line.service console=`. The `hps.` parameters are where every
+  node script looks for them (they are read from `/proc/cmdline`). The last four words before `console=` are the disk
+  boot's hook ("The disk boot"): they hold no space and no quote, so GRUB needs no quoting for them.
 
 ## bootstrap.conf
 
@@ -409,25 +419,46 @@ and dot files.
 
 ### The agent at the RAM boot
 
-`hps-agent-pair.service` runs `bootstrap-agent` (installed with `agent-setup`, whose request step it reuses, not its
-package install). In order:
+`hps-agent-pair.service` (the bundle's unit, started by `init`) runs `bootstrap-agent` (in the bundle with `agent-setup`, whose
+request step it reuses, not its package install). Two cases, told apart by the kernel line, and one console line says which was taken:
 
-1. No certificate in `/etc/ctrl-exec-agent` and a copy on `hps-persist` (`/hps-persist/ctrl-exec-agent`, written by
-   `bootstrap-deploy` from the certificate the host was paired with): the copy is put back, the agent is enabled and
-   started, and nobody is asked. A deployed host starts this way.
-2. A certificate: the agent is enabled and started.
-3. No certificate, and `hps.ips=` and `hps.mac=` on the kernel line (the RAM boot for deployment; `hps.domain=` is there
-   too): the host's registered name is asked of the boot server (`cmd=host_variable&name=HOSTNAME`, as the stock starter does;
-   `hps-<mac without colons>` when none is registered) and made the FQDN with `hps.domain`. `agent-setup --pair-only` then
-   requests pairing under that name, waits out the pairing window (`hps-onboard pair-open <host>`), and the agent is
-   enabled and started when the certificate arrives. A copy of the certificate goes to `hps-persist` when it is mounted.
-4. No certificate and no `hps.ips`/`hps.mac`: nothing is done, and the log says so.
+A RAM boot from the boot server (`hps.ips=` and `hps.mac=` on the kernel line, no `hps.bundle=kept`; `hps.domain=` is there too)
+:   A fresh pairing is always requested, whatever `hps-persist` holds. The console says `RAM boot from the boot server: requesting
+    pairing with <ips> as <name>`. The host's registered name is asked of the boot server (`cmd=host_variable&name=HOSTNAME`, as the stock
+    starter does; `hps-<mac without colons>` when none is registered) and made the FQDN with `hps.domain`. `agent-setup --pair-only`
+    then requests pairing under that name, waits out the pairing window (`hps-onboard pair-open <host>`), and the agent is enabled and
+    started when the certificate arrives. The copy on `hps-persist`, when it is mounted, is then REPLACED by the new certificate. A
+    certificate that is in `/etc/ctrl-exec-agent` on a RAM boot was made by this boot (the unit ran before): it is kept, no second pairing
+    is requested, and the console says `this boot has paired already`.
+
+A boot from the host's own disk (`hps.bundle=kept`)
+:   The certificate the host was paired with is put back from `hps-persist` (`/hps-persist/ctrl-exec-agent`: `agent.crt`, `agent.key`,
+    `ca.crt`, written by `bootstrap-deploy` and by every RAM-boot pairing), the agent is enabled and started, and nobody is asked:
+    `disk boot: certificate put back from /hps-persist`. With none anywhere, the console says
+    `disk boot: no certificate ...` and names the way out, and the agent is not started.
+
+Why a RAM boot never uses the kept certificate. `ipxe_boot_debian` ends in `nixos_open_pairing_window`
+(`lib/functions.d/nixos-boot-functions.sh`, called at `lib/functions.d/debian-boot-functions.sh:91`): every network boot of a Debian
+host deletes `ctrl_exec_paired` and `ctrl_exec_paired_at` of the host's record and opens the dispatcher's pairing window, as
+`docs/BUNDLE.md` "On the IPS: what makes a starter host pair" describes. So a certificate from an earlier pairing is stale by design for a host that is
+booted from the network again, and the old unit, which put the kept certificate back whenever one was there, requested no pairing:
+the agent listened, a window stood open, and every call answered `forbidden: serial mismatch` (lab job 41, 7 December 2026; the
+cause is read from the code, the dispatcher's own record of the serial was not read). `ipxe_boot_from_disk` (`lib/functions.d/ipxe-menu-functions.sh:42`) only
+emits `exit`: it touches no record, so a deployed host that passes through PXE on its way to its disk keeps its pairing and its kept
+certificate (a host in state `INSTALLED`, `DISK_BOOT` or `UNMANAGED` is sent there; a host with `RESCUE=true` is not, it is
+network booted and re-paired).
+
+How an operator re-pairs a deployed host
+:   If on a disk boot the dispatcher refuses the kept certificate, the host cannot know it, and nothing probes for it. The operator
+    does what a deployment starts with: `hps-onboard deploy-boot <host>`, `hps-onboard pair-open <host>`, restart the host. It RAM-boots
+    the image, pairs anew and replaces the kept copy on `hps-persist` (the persist partition is mounted by the image's `fstab`); then
+    `hps-onboard deploy-boot <host> --off` and restart it again from its disk. No redeployment and no disk write besides the kept
+    certificate. A test of each case is `scripts/tests/test_bsl3_03_agent_pair.bats`.
 
 `--pair-only` skips the package set, the agent install and the configuration (the image carries them) and does the pairing
 and the agent unit. No secret is on the kernel line: the operator's window on the boot server approves, and the request
 counts only for the registered name. `agent-setup` restarts the agent only when the certificate, the key and the CA are all stored (`request-pairing --background` stores them one after the other in a child it leaves running). A certificate put back from `hps-persist` is given the group `ctrl-exec-agent`, as `request-pairing` gives it. When the agent is not listening within 30 s, `agent-setup` prints to the console (stdout of the unit) the last 40 lines of `journalctl -u ctrl-exec-agent --no-pager`, `systemctl status ctrl-exec-agent --no-pager -l` and the owner and mode (names only; no file is read) of `/etc/ctrl-exec-agent`, before its failure line, so that a failed start can be read without a login. A refusal by the boot server (exit 3) is not retried by the unit; any other failure
-is, every 30 seconds. The tests are `scripts/tests/test_bsl3_03_agent_pair.bats`, with a fake `ctrl-exec-agent` through
-`agent-setup`'s own test file.
+is, every 30 seconds.
 
 ### EFI variables
 
@@ -498,11 +529,174 @@ open, rotate or close a volume, and the key is never an argument, a log line or 
 
 
 
+## The layer's bundle
+
+The layer's scripts, units and allowlist are not in the image. They are one bundle, built by the same deterministic builder as the node
+bundle (`node_bundle_tar` in `lib/functions.d/node-bundle-functions.sh`: sorted names, mtime 0, owner 0, `gzip -n`; the id is the first 16
+hex digits of its sha256) and served by the same two routes of `boot_manager.sh` (`cmd=node_bootstrap`, `cmd=node_bundle`). The variant is
+chosen by the host's registry record: a host whose `TYPE` has the word `BSL`, or whose `os_id` is `*:debian:*`, is served the layer
+bundle; every other host is served the node bundle, as before. The boot server logs `node bundle served: <id>, N bytes (layer)`.
+
+It is the same machinery as the node bundle: `bootstrap.sh` (POSIX sh) fetches it, unpacks it to `/run/hps/b/<id>/`, links `/run/hps/bundle`
+atomically and runs `init`; `adapter/debian.sh` is the OS adapter (units go to `/run/systemd/system`); the id rule, the log line, the
+progress reports and the init-result report are the node bundle's (`lib/init-common`, one file for both). What differs: the layer's `init`
+(`bootstrap/init`) and its adapter, and the marker `rollback-on-failure`.
+
+What it holds is exactly this list (`t/523-bootstrap-node-scripts.t` builds the bundle and holds this list, the allowlist, the files of
+the bundle and the units `init` starts equal):
+
+```layer-bundle
+init
+bootstrap.sh
+allowlist
+defaults
+rollback-on-failure
+adapter/debian.sh
+lib/init-common
+lib/hps-conf.sh
+lib/perl/HPS/ClusterConfig.pm
+lib/perl/HPS/DhcpGuard.pm
+lib/perl/HPS/Event.pm
+lib/perl/HPS/Generation.pm
+lib/perl/HPS/Issues.pm
+lib/perl/HPS/Log.pm
+lib/perl/HPS/Registry.pm
+lib/perl/HPS/Registry/Keys.pm
+lib/perl/HPS/State/Receive.pm
+network/20-hps-boot.network
+units/hps-agent-pair.service
+units/hps-bridges.service
+units/hps-ips.service
+units/hps-layer-init.service
+units/hps-network.service
+units/hps-reserve-refresh.service
+units/hps-reserve-refresh.timer
+units/hps-state-unlock.service
+units/hps-state.target
+actions/agent-cert-adopt
+actions/agent-restart
+actions/agent-setup
+actions/boot-disk-layout
+actions/bootstrap-agent
+actions/bootstrap-deploy
+actions/bootstrap-ips-prepare
+actions/bootstrap-slot-write
+actions/bundle-refresh
+actions/disk-show
+actions/host-reserve-apply
+actions/host-resources
+actions/hps-dhcp-guard
+actions/hps-ips-launch
+actions/hps-state
+actions/ips-state-receive
+actions/ips-state-status
+actions/key-server-remote
+actions/key-server-setup
+actions/layer-init
+actions/layer-network
+actions/net-bridge-ensure
+actions/net-capture
+actions/net-guest-replug
+actions/net-status
+actions/node-journal
+actions/node-poweroff
+actions/state-key
+actions/state-key-remote
+actions/storage-controller
+actions/timesync-config
+actions/vm-compat
+actions/vm-confinement-report
+actions/vm-console-log
+actions/vm-define
+actions/vm-disk-add
+actions/vm-image-write
+actions/vm-nic-set
+actions/vm-resources-set
+actions/vm-resume
+actions/vm-seed-write
+actions/vm-start
+actions/vm-status
+actions/vm-stop
+actions/vm-undefine
+```
+
+Its source stays where it was (`bootstrap/scripts`, `bootstrap/units`, `bootstrap/allowlist`, `bootstrap/lib`, `bootstrap/node-scripts`,
+`bootstrap/perl-modules`, `bootstrap/defaults`, `bootstrap/network`). The bundle is a few hundred kilobytes (about 240 KB gzip) and is not
+in the image's inputs. There is nothing secret in it, in the kernel line or in the kept copy: no key, token or certificate (a test lists the
+file names; `bootstrap.conf` and the certificate stay on `hps-persist` and are read by the scripts at run time).
+
+`init` makes the layer's own paths from the bundle: `/usr/local/sbin/<name>` is a link to `/run/hps/bundle/actions/<name>`,
+`/usr/local/lib/hps-bootstrap/hps-conf.sh` and `/usr/local/lib/perl` are links into the bundle. They are made in RAM at every start, so
+the image holds no file of HPS, and every path that a script or a unit used before (`/usr/local/sbin/...`) is the same.
+
+### The layer's init
+
+`bootstrap/init` does what the image had baked in, in this order, and a step that fails is reported and does not stop the next:
+
+1. the links above; `/etc/default/hps-bootstrap` from `defaults`;
+2. the units to `/run/systemd/system` (only a unit whose content changed is written), then `systemctl daemon-reload` when one did;
+3. `timesync-config` (timesyncd points at the boot server, no public pool);
+4. the network files of `network/` to `/run/systemd/network`, and `hps-network.service` (the bridge) started; `networkctl reload` only when
+   the network files changed;
+5. the agent: `/etc/ctrl-exec-agent/scripts.conf` written from `allowlist`, each action at `/run/hps/bundle/actions/<name>`, the `script_path`
+   and the `bootstrap` and `node` profiles ensured in `agent.conf` (the capabilities and the path are `agent-setup`'s; a test holds them
+   equal), the agent reloaded;
+6. the services, started with `systemctl start --no-block` in the order of "Cold start": `hps-state.target`, `hps-bridges.service`,
+   `hps-ips.service`, `hps-reserve-refresh.timer`, `libvirtd.service` (only on a host with `bootstrap.conf`, that is a deployed host) and
+   `hps-agent-pair.service` (always). `hps-layer-init.service` runs again only when the stamp of its script, unit and defaults changed.
+
+It is idempotent. A second run (a refresh) writes nothing that is unchanged, starts a unit that is running without restarting it, and does
+not touch a running guest, the bridge (`hps-network.service` is not restarted), an open state volume or the boot server container. A changed
+unit is installed and `daemon-reload`ed and takes effect at its next start; a restart of a running service is a decision of the operator.
+`t/` has a test that runs `init` under a fake root and counts the calls of the second run.
+
+## The RAM boot
+
+`ipxe_boot_debian` puts the hook of `debian_boot_hook` (`lib/functions.d/debian-boot-functions.sh`) on the kernel line after
+`hps.domain=`, the shape of the NixOS starter's `nixos_starter_hook`: `systemd.run="/bin/sh -c '/usr/bin/curl ...?cmd=node_bootstrap |
+/bin/sh'"` with `systemd.run_success_action=none systemd.run_failure_action=none systemd.wants=kernel-command-line.service`. The paths are
+Debian's (`/usr/bin/curl`, `/bin/sh`), and the line passes the iPXE character rules `scripts/tests/test_p3_263_starter_boot.bats` checks (no
+`&&`, `||`, `;`, `$`, backslash or backtick; one pipe). The script it fetches is `bootstrap.sh`, which fetches the bundle and so on as above. The network
+for the fetch comes from `ip=dhcp` on the same line, via `systemd-network-generator` and `systemd-networkd` of the image.
+
+Why a hook in the kernel line and not one small fetch hook in the image: the node bundle's model has no HPS file in the image, and the kernel
+line is already per boot and per host (it carries `hps.ips=`, `hps.mac=`, `hps.domain=`), so a hook there costs nothing in the image's
+version, and a change of the hook is a change of `ipxe_boot_debian`, which the boot server serves at once. The image needs no copy of it.
+
+## The disk boot
+
+At deployment (`bootstrap-deploy`, from the bundle on the RAM-booted host) and at every successful refresh, the bundle archive is kept on
+`hps-persist` in `/hps-persist/hps/`: `bundle-<id>.tar.gz`, `bootstrap.sh` (the bundle's own), and the files `current` and `previous` (the ids).
+`bootstrap.sh keep` is the one writer: the archive is written under a temporary name and renamed, `current` becomes `previous`, the id is
+recorded last, and an archive that no record names any more is removed. The kept copy is replaced only after the bundle's `init` has
+succeeded, and only by a refresh (or the deployment).
+
+GRUB's kernel line (written by `bootstrap-slot-write`, above) starts `/hps-persist/hps/bootstrap.sh` through `systemd.run=` with
+`hps.bundle=kept`. In that mode `bootstrap.sh` takes no network wait and makes no fetch: it unpacks the kept `current` (the previous when
+`current` does not verify against its id) to `/run/hps/b/<id>/`, links `/run/hps/bundle` and runs `init`, which with no address of the boot server makes
+no report. The boot server's address for a later refresh is `IPS_ADDRESS` of `bootstrap.conf`. With nothing kept the console says so on one
+line (`no kept bundle: /hps-persist/hps is not there ...` or `no usable kept bundle in /hps-persist/hps (current, previous) ...`, each ending `RAM-boot it from its boot server and deploy it again`) and the host does not start the layer.
+
+## How a script fix reaches a layer host
+
+1. Edit the script (or unit, or allowlist) in the tree on the boot server. The bundle id changes with the content.
+2. `hps-node bundle-refresh <host>` (host-type agnostic: it works for a `BSL` host). It runs the host's `bundle-refresh` action, which is
+   in the layer allowlist and runs `bootstrap.sh refresh` as a transient unit.
+3. The host fetches the bundle from the boot server address it already holds (`hps.ips=` on a RAM boot, `IPS_ADDRESS` of `bootstrap.conf` on a
+   disk boot; never an address the dispatcher sends), checks that the archive unpacks and has `init`, links it, runs `init`, and on a deployed
+   host replaces the kept copy (the old one becomes `previous`).
+
+No image is built and no host is rebooted. A refresh that fails (the fetch, a bad archive, a failed `init`) leaves the running bundle and the
+kept copy as they were and says why: the new link is switched back and the kept copy is not written. `hps-node bundle-refresh <host>` prints the
+action's output, so the reason is on the operator's terminal. Guests, the bridge, the state volume and the container are not stopped by a refresh.
+A script that is already running keeps running the old file until it ends.
+
+
 ## The layer at run time
 
 | Unit | What it does |
 | :--- | :--- |
-| `hps-network.service` | `layer-network`: the boot NIC (found by `BOOT_NIC_MAC`) becomes a port of `BOOT_BRIDGE`, which keeps the NIC's MAC and carries `HOST_ADDRESS`, and the default route. It writes `/run/systemd/network` files that sort before the image's `20-hps-boot.network` (DHCP on any NIC, the RAM boot for a deployment) and sets the host name. Runs before `systemd-networkd`. |
+| `hps-network.service` | `layer-network`: the boot NIC (found by `BOOT_NIC_MAC`) becomes a port of `BOOT_BRIDGE`, which keeps the NIC's MAC and carries `HOST_ADDRESS`, and the default route. It writes `/run/systemd/network` files that sort before the bundle's `20-hps-boot.network` (DHCP on any NIC, the RAM boot for a deployment) and sets the host name. Started by `init`, which then runs `networkctl reload`. |
 | `hps-layer-init.service` | `layer-init`, before libvirt: `/run/hps`, the kernel modules (`vhost_net`, `8021q`, `bridge` and the KVM module of the CPU, with `nested=` from `KVM_NESTED`), the OVMF links at the paths `vm-define` uses, the guests' log directory, and `host-reserve-apply`. |
 | `hps-bridges.service` | `net-bridge-ensure`: one bridge per network of the base. The layout comes from the boot server, and from the copy on `hps-persist` when the boot server does not answer (it is a container on this host and starts later). A failure is tried again every 20 s. |
 | `hps-ips.service` | the boot server container, after `hps-state.target` (`Requires=`). `ExecStartPre=bootstrap-ips-prepare`, `ExecStart=hps-ips-launch start` (the launcher of the container host: `podman run` with the host network, privileged, `/srv` and `/srv/hps-system` from the state volume), `ExecStop=hps-ips-launch stop` (30 s for the container), `Restart=on-failure`. |
@@ -524,17 +718,16 @@ server and the guard use it.
 
 ### What the layer does for itself
 
-The node bundle (`node-manager/bundle/role`, `init`) does these for a compute node and for the base. A layer started
-from its own disk has no bundle, so it does them itself:
+The layer's `init` ("The layer's init") does these, from the bundle of a RAM boot or the kept bundle of a disk boot:
 
 - `/run/hps`, the kernel modules and nested virtualisation, the OVMF links, the guests' log directory and the host
   reserve (`layer-init`);
 - the bridges (`hps-bridges.service`);
-- the agent: its certificate is the layer host's own, and `agent-cert-adopt` is in the image for the pairing.
+- the agent: its certificate is the layer host's own, and `agent-cert-adopt` is in the bundle for the pairing.
 
 It leaves out what needs a running boot server or a pool: pairing with the boot server (the host pairs like any other
 registered host, and the autostart job below follows), the log forward, the iSCSI initiator, the monitor's Nagios
-checks, `bundle-refresh`, and everything of the storage role. The base holds no pool.
+checks, and everything of the storage role. `bundle-refresh` is in the layer's allowlist: it is how a fix arrives. The base holds no pool.
 
 ### The machines of the cluster
 
@@ -548,7 +741,7 @@ and a failed machine opens its issue and the next is tried.
 ### The node scripts of the base
 
 The scripts the IPS asks of a `BASE` host, traced from the call sites of the workload layer, are
-`bootstrap-image/node-scripts`:
+`bootstrap/node-scripts`:
 
 - the machines: `vm-define`, `vm-start`, `vm-stop`, `vm-status`, `vm-undefine`, `vm-disk-add`, `vm-nic-set`,
   `vm-resources-set`, `vm-resume`, `vm-image-write`, `vm-seed-write`, `vm-confinement-report`, `vm-console-log`,
@@ -560,18 +753,18 @@ The scripts the IPS asks of a `BASE` host, traced from the call sites of the wor
   with `tar` and `xz` (`xz-utils` is in the package list for it) and runs it on the C++ runtime of the image (`libstdc++6`
   and `libgcc-s1`, in the closure already).
 
-Each is the file of `node-manager/nixos-26/scripts/` (the node image's own), copied into `/usr/local/sbin` of the image
+Each is the file of `node-manager/nixos-26/scripts/` (the node image's own), carried in the layer bundle as `actions/<name>`
 and allowlisted in `bootstrap/allowlist` with the options of the node bundle's allowlist (`profile=node`, and
 `input=raw` for `vm-seed-write`). Not in the image: every `storage-*` but `storage-controller`, `mirror-*`, `iscsi-*`, `leg-*` and
 `dataset-unlock` script and `image-fetch` (they need a pool, which a base never holds), `net-vlan-address` and
-`net-vxlan-*` (the transit and workload networks of compute hosts), `bundle-refresh` and the `cnh-*` scripts (the layer
+`net-vxlan-*` (the transit and workload networks of compute hosts) and the `cnh-*` scripts (the layer
 starts its boot server by a unit). `t/523-bootstrap-node-scripts.t` holds the three lists equal and every file present.
 The layer's own scripts that the boot server runs are `bootstrap-deploy` and `bootstrap-slot-write`, with the
 `bootstrap` profile, next to the two `ips-state-*` scripts.
 
 ### Cold start
 
-After a power loss the order is: firmware, the GRUB of either disk, the saved slot, `hps-network` (the bridge and its
+After a power loss the order is: firmware, the GRUB of either disk, the saved slot, the kept bundle's start (`bootstrap.sh`, from `hps-persist`, no network wait; it runs `init`, which starts what follows), `hps-network` (the bridge and its
 addresses), `hps-layer-init`, the md arrays and `hps-state-unlock` (the state volume opens from the Tang servers, or
 with the recovery key on the console for a one-machine trial, because the Tang server of a one-machine layer is on the
 machine that is not up: `state-key open --recovery`), `hps-state.target`, `hps-ips` (guard probe, image, container),
@@ -587,6 +780,18 @@ the layer's own bridge.
   list, the closure the real resolver installs, and the bytes of two real builds are shown by the first build.
 - That the initramfs made at package install holds live-boot's hooks and that `SOURCE_DATE_EPOCH` makes it
   reproducible.
+- The whole of the layer-bundle model on real hardware (nothing of it has booted): that `systemd-network-generator` turns `ip=dhcp` of the
+  RAM boot into a profile that brings the NIC up before the hook runs (the generator and its unit exist on this host's systemd 257.13;
+  how the live-boot initramfs leaves the address `ip=dhcp` configured was not verified); that `kernel-command-line.service` of `systemd.run=`
+  runs after `hps-persist` is mounted on a disk boot (it depends on `local-fs.target` being before `basic.target`, not verified; with the
+  partition missing the hook says so on the console); that the agent reloads `scripts.conf` on SIGHUP (the unit has
+  `ExecReload=/bin/kill -HUP $MAINPID`; the effect was not observed); that `systemd-run --wait --pipe` works under the Debian agent's
+  executor as `bundle-refresh` uses it (the node bundle's own use of it is on NixOS); the image's real size without the HPS files; and a
+  build of the generic image with the real tools. The lab steps are: RAM boot `bsltest-1` and see `node bundle served ... (layer)` and the
+  layer's units; deploy it again; boot it from its disk and read the console line of the kept bundle; change a script and run
+  `hps-node bundle-refresh bsltest-1`, and see the change live with no rebuild.
+- Whether the dispatcher accepts a new pairing for a name that already has a registration (the RAM-boot case of "The agent at the RAM boot"
+  relies on the pairing window and the cleared record; the dispatcher's own record of the serial was not read).
 - That the NIC name patterns of `20-hps-boot.network` match the hardware, and how `net-bridge-ensure` and
   networkd share the NIC; the first boot shows it.
 - The names of the OVMF files of the Debian package (`OVMF_CODE_4M.fd`, `OVMF_VARS_4M.fd`); the build refuses an

@@ -527,8 +527,9 @@ never created on a key that one disk host holds.
 
 - The image of a bootstrap host and its deployment (step 13). Registering and pairing one by
   hand is built: "A host HPS does not boot" and "The bootstrap kit" in this document.
-- The wiring of `bootstrap/allowlist` into an image, and of the two scripts onto a
-  disk host; the encrypted state volume that `ips-state-receive` refuses without.
+- The wiring of `bootstrap/allowlist` and the two scripts onto a disk host is the layer bundle's (`docs/BOOTSTRAP.md`, "The layer's
+  bundle": the image holds none of them, the boot server serves them and `hps-node bundle-refresh <host>` brings a fix to a running host
+  with no rebuild and no reboot); the encrypted state volume that `ips-state-receive` refuses without is not yet checked on a real host.
 - What happens after a split: the report of what differs, `hps-state resync`, the
   holder test that replaces `live/.holder` (step 14). A copy never replaces the live
   state of a host that holds the IPS, and a push to such a host is refused by the
