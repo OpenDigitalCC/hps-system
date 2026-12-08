@@ -35,6 +35,10 @@ sub call {
     push @{ $self->{calls} }, { mac => $c{mac}, script => $c{script}, args => [ @{ $c{args} // [] } ],
         input_len => defined $c{input} ? length $c{input} : undef };
     my $input = $c{input};
+    # As ctrl-exec does for a script declared input=raw: a run with no input field is refused.
+    return { rc => 1, stdout => '',
+        stderr => "invalid input: script takes input=raw: exactly one input field is required, got 0\n" }
+        if $c{script} eq 'ips-state-receive' && !(defined $input && length $input);
     if (defined $input) {
         $self->{largest} = length $input if length $input > $self->{largest};
         return { rc => 1, stdout => '', stderr => "the run was refused: input is over $CE_LIMIT bytes\n" } if length $input > $CE_LIMIT;

@@ -137,7 +137,7 @@ is(HPS::State::Receive::status($nodes->root_of($B))->{current}{generation}, $g1,
     my $g2 = gen();
     my $first = HPS::State::push(root => $src, sender => 'ips-test', tmpdir => $TMP, send => sub {
         my ($action, $args, $input) = @_;
-        my $r = $other->call(mac => $A, script => 'ips-state-receive', args => [ $action, @$args ], input => length $input ? $input : undef);
+        my $r = $other->call(mac => $A, script => 'ips-state-receive', args => [ $action, @$args ], input => length $input ? $input : '.');
         return { ok => $r->{rc} == 0, text => $r->{stdout} =~ s/\s+\z//r };
     });
     ok($first->{ok}, 'set up: target A is given generation ' . $g2 . ' by another sender') or diag explain $first;
