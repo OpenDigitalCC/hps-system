@@ -1,0 +1,1 @@
+- **Changed** the flake's `ctrl-exec` input: locked at the core 0.14.32 release commit (`d583347`, was `a71cd84`, 0.14.31), and `sbom.json` regenerated. `nixpkgs` and the `ctrl-exec-plugins` input (`v0.3.11`) are not moved.

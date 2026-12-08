@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796728628,
-        "narHash": "sha256-4m124YPecC+vDZ9o5XF65FSwt/Mu4A29Y2ToBGdpXqo=",
+        "lastModified": 1796740213,
+        "narHash": "sha256-OdmmwyvAoXeFN1NtnnsfLlxG6ry4o3i24G6o4av/slg=",
         "owner": "OpenDigitalCC",
         "repo": "ctrl-exec",
-        "rev": "a71cd844c5b7c5c2d6a9b905b7a3da5d0ace6ce8",
+        "rev": "d583347753aba608ad546de6849f4ada8f15d139",
         "type": "github"
       },
       "original": {
