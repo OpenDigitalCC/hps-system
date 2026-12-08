@@ -10,6 +10,7 @@ use JSON::PP ();
 use HPS::Registry;
 use HPS::Storage ();
 use HPS::Generation ();
+use HPS::Bootstrap::Resources ();
 
 sub fail_with ($code, $msg) { die { code => $code, msg => $msg } }
 
@@ -426,6 +427,38 @@ sub ips_seed ($self, %o) {
     push @args, '--apply' if $o{apply};
     my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-seed', args => \@args);
     return { %$r, args => \@args, mac => $mac, generation => $gen, (defined $why ? (system_note => $why) : ()) };
+}
+
+# ips_resources(%o): host, sets[] (names), all, prune, recheck, apply. The sets of hps-resources (lib/ips-resource-sets.conf) the container of
+# the host needs, delivered by bootstrap-ips-resources over the boot server's own HTTP, driven by a manifest this call makes now: the
+# manifest is written under packages/ips-resources/ (named by its sha256, served at /packages/ips-resources/) and the call carries its
+# URL, sha256 and size. The call carries no file content (docs/BOOTSTRAP.md, "Resources").
+sub ips_resources ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    fail_with(2, '--dry-run and --apply do not go together') if $o{apply} && $o{dry_run};
+    my $rs = HPS::Bootstrap::Resources->new(resources => $self->{resources}, registry => $self->{registry}, %{ $self->{resources_opts} // {} });
+    my @names = $rs->set_names;
+    my @given = @{ $o{sets} // [] };
+    fail_with(2, '--all and --set do not go together') if $o{all} && @given;
+    fail_with(2, 'name a set with --set NAME (repeat it for more) or take every set with --all: ' . join(', ', @names)) unless $o{all} || @given;
+    for my $g (@given) { fail_with(2, "--set '$g' is not a set (" . join(', ', @names) . ')') unless grep { $_ eq $g } @names }
+    my %want = map { $_ => 1 } ($o{all} ? @names : @given);
+    my @sets = grep { $want{$_} } @names;
+    my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip') // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
+    my $m   = $rs->manifest(sets => \@sets);
+    my $rel = $rs->publish($m);
+    my @args = ('--base-url', "http://$ips", '--manifest-url', "http://$ips/$rel", '--manifest-sha256', $m->{sha256}, '--manifest-size', $m->{size});
+    push @args, map { ('--set', $_) } @sets;
+    push @args, '--prune' if $o{prune};
+    push @args, '--recheck' if $o{recheck};
+    push @args, '--apply' if $o{apply};
+    my ($files, $bytes) = (0, 0);
+    for my $e (grep { $_->{kind} eq 'F' } @{ $m->{entries} }) { $files++; $bytes += $e->{size} }
+    my @notes = map { "hps-bootstrap: $_" } @{ $m->{notes} };
+    push @notes, sprintf('hps-bootstrap: manifest %s: %d set(s), %d file(s), %d bytes; checksums: %d recorded, %d cached, %d hashed',
+        substr($m->{sha256}, 0, 16), scalar @sets, $files, $bytes, @{ $m->{stats} }{qw(recorded cached hashed)});
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-resources', args => \@args);
+    return { %$r, args => \@args, mac => $mac, sets => \@sets, notes => \@notes, manifest => $rel };
 }
 
 1;

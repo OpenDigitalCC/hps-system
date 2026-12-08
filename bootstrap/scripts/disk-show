@@ -29,7 +29,9 @@
 #               the defaults they stand for), and, when the state volume is mounted, whether srv/ and hps-system/ exist on it, their
 #               .prev copies, and the generation srv was seeded from (ips-seed.meta), or the name of the new cluster it was made as; and
 #               the container store (containers/storage: present, its size in MiB, and whether the image of IPS_IMAGE is among the names
-#               of its images.json: yes or no). Names, sizes and that one record: no key and no other file of the volume is read.
+#               of its images.json: yes or no), and the resources the container serves (srv/hps-resources): each set of
+#               hps-bootstrap ips-resources complete, partial or absent with its size, from the record that script keeps (.ips-resources/<set>.want);
+#               sizes are read with stat and nothing is hashed. Names, sizes and those records: no key and no other file of the volume is read.
 #   efibootmgr  efibootmgr -v, when the host started under UEFI
 #
 # Exit: 0 read (what could not be read is said in its section), 2 usage, 3 refused (not root), 4 lsblk is missing.
@@ -352,6 +354,40 @@ ips_section() {
   else
     echo "container store: none (bootstrap-ips-prepare makes it at the first start of hps-ips.service)"
   fi
+  resources_report "$state"
+}
+
+# resources_report STATE: the sets of hps-resources hps-bootstrap ips-resources put in <state>/srv/hps-resources, each complete, partial or
+# absent, with its size, from the record the script keeps (.ips-resources/<set>.want: the paths and sizes the last run wanted). A file counts
+# when it is there with the recorded size; nothing is hashed. The names of the declared sets are the list below (the same as lib/ips-resource-sets.conf;
+# a test holds the two together).
+resources_report() {
+  local res=$1/srv/hps-resources s w n have
+  local -a names=(core starter bootstrap nixos-pins images nix-cache)
+  if [[ ! -d $res ]]; then
+    echo "resources: none (no srv/hps-resources on the state volume)"
+    return 0
+  fi
+  for w in "$res"/.ips-resources/*.want; do
+    [[ -e $w ]] || continue
+    n=${w##*/}
+    n=${n%.want}
+    [[ " ${names[*]} " == *" $n "* ]] || names+=("$n")
+  done
+  for s in "${names[@]}"; do
+    w=$res/.ips-resources/$s.want
+    if [[ ! -f $w ]]; then echo "resources $s: absent"; continue; fi
+    have=$(awk -F'\t' -v r="$res" '$1 == "F" { print r "/" $2 }' "$w" | xargs -r -d '\n' stat -c $'%s\t%n' 2> /dev/null || true)
+    awk -F'\t' -v r="$res" -v s="$s" '
+      FNR == NR { got[$2] = $1; next }
+      $1 == "F" { t++; wb += $3; if ((r "/" $2) in got && got[r "/" $2] == $3) { o++; ob += $3 } }
+      END {
+        if (t == 0) { print "resources " s ": complete, no file"; exit }
+        if (o == t) printf "resources %s: complete, %d files, %d MiB\n", s, t, ob / 1048576
+        else if (o == 0) printf "resources %s: absent (%d files, %d MiB wanted)\n", s, t, wb / 1048576
+        else printf "resources %s: partial, %d of %d files, %d of %d MiB\n", s, o, t, ob / 1048576, wb / 1048576
+      }' <(printf '%s\n' "$have") "$w"
+  done
 }
 ips_section
 

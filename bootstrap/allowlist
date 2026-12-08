@@ -15,6 +15,9 @@
 # unless --apply, refuses while hps-ips.service runs (net, seed), and takes only the arguments the verb builds (bootstrap-ips-image --remove
 # takes the container away again). ips-status takes no argument and changes nothing: the unit, the container, the listening sockets and
 # the connections of the boot server container (hps-bootstrap ips-status).
+# bootstrap-ips-resources fetches named sets of the boot server's hps-resources, over the boot server's HTTP and driven by a manifest the
+# boot server made at the call, into srv/hps-resources of the state volume (hps-bootstrap ips-resources; docs/BOOTSTRAP.md, "Resources"). A dry
+# run unless --apply; it may run while the container runs.
 # bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
 # with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup,
@@ -30,6 +33,7 @@ bootstrap-update profile=bootstrap
 bootstrap-ips-net profile=bootstrap
 bootstrap-ips-image profile=bootstrap
 bootstrap-ips-seed profile=bootstrap
+bootstrap-ips-resources profile=bootstrap
 state-key-remote profile=bootstrap
 key-server-remote profile=bootstrap
 disk-show profile=bootstrap

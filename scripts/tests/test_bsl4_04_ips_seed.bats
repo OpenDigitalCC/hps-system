@@ -203,6 +203,38 @@ refused() { # expected-text args...
   [ ! -e "$STATE/srv.prev" ]
 }
 
+@test "a second seed keeps srv/hps-resources: moved into the new srv, never copied; srv.prev has none" {
+  seedsys --apply > /dev/null
+  mkdir -p "$STATE/srv/hps-resources/packages/ctrl-exec"
+  printf 'tarball\n' > "$STATE/srv/hps-resources/packages/ctrl-exec/ctrl-exec-0.14.9.tar.gz"
+  ln -s ctrl-exec-0.14.9.tar.gz "$STATE/srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz"
+  mkdir -p "$STATE/srv/hps-resources/.ips-resources"
+  printf 'F\tpackages/ctrl-exec/ctrl-exec-0.14.9.tar.gz\t8\n' > "$STATE/srv/hps-resources/.ips-resources/core.want"
+  ino=$(stat -c %i "$STATE/srv/hps-resources/packages/ctrl-exec/ctrl-exec-0.14.9.tar.gz")
+  mkdir -p "$STATE/replica/gen-41/hps-config/clusters/c1" "$STATE/replica/gen-41/ctrl-exec"
+  printf '41\n' > "$STATE/replica/gen-41/hps-config/GENERATION"
+  ln -sfn gen-41 "$STATE/replica/current"
+  GEN=41 run seedsys
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"srv/hps-resources there is moved into the new srv (renamed, never copied): srv.prev then has none"* ]]
+  [ -d "$STATE/srv/hps-resources" ] && [ "$(stat -c %i "$STATE/srv/hps-resources/packages/ctrl-exec/ctrl-exec-0.14.9.tar.gz")" == "$ino" ]
+  GEN=41 run seedsys --apply
+  [ "$status" -eq 0 ]
+  [ "$(cat "$STATE/srv/hps-config/GENERATION")" == 41 ]
+  [ "$(cat "$STATE/srv/hps-resources/packages/ctrl-exec/ctrl-exec-0.14.9.tar.gz")" == tarball ]
+  [ "$(stat -c %i "$STATE/srv/hps-resources/packages/ctrl-exec/ctrl-exec-0.14.9.tar.gz")" == "$ino" ]
+  [ "$(readlink "$STATE/srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz")" == ctrl-exec-0.14.9.tar.gz ]
+  [ -f "$STATE/srv/hps-resources/.ips-resources/core.want" ]
+  [ ! -e "$STATE/srv.prev/hps-resources" ]
+  [ "$(cat "$STATE/srv.prev/hps-config/GENERATION")" == 40 ]
+  [ "$(find "$STATE" -name 'ctrl-exec-0.14.9.tar.gz' | wc -l)" -eq 1 ]
+  # a srv with no resources is replaced as before
+  rm -rf "$STATE/srv/hps-resources"
+  GEN=41 run seedsys --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$STATE/srv/hps-resources" ] && [ ! -e "$STATE/srv.prev/hps-resources" ]
+}
+
 @test "usage: --from-replica and --ips-generation are needed" {
   run bash "$S" --ips-generation 40
   [ "$status" -eq 2 ]

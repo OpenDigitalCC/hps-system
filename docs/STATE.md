@@ -36,8 +36,13 @@ such a link. Hard links are carried as separate files.
 
 The jobs, the generated `services` tree, the logs, the issue lock and the
 resources are not state that a copy carries: jobs and services are rebuilt, logs
-are forwarded by syslog and resources are copied by manifest
-(`hps-cnh-publish`). Issues (`clusters/<name>/issues/`) are carried and every write
+are forwarded by syslog and resources are delivered separately, by a manifest
+made at the call. Two tools do it. `hps-cnh-publish` makes a manifest of the
+files an inner boot server on a container host needs (its files are carried as
+regular files, `latest` links included). `hps-bootstrap ips-resources` delivers
+named sets to the state volume of a disk host of the bootstrap layer, with
+links kept as links and only what is current or referenced (docs/BOOTSTRAP.md,
+"Resources"). Neither is part of `hps-state`. Issues (`clusters/<name>/issues/`) are carried and every write
 of one moves the counter.
 
 Two kinds of file are the sender's own record of its copying and are left out of the
@@ -252,7 +257,7 @@ made by `hps-bootstrap ips-seed HOST --from-replica` (`bootstrap-ips-seed`, docs
 nothing else: `srv/hps-config` and `srv/ctrl-exec` are copies of the same two directories of `replica/current` (the MANIFEST is not copied),
 after `hps-state verify` has checked the replica whole. The verb refuses a replica more than `--max-behind` generations (default 5) older
 than the boot server's `hps-config/GENERATION` read at the time of the call, and a running container. The old `srv` stays as `srv.prev`, one
-generation. `ips-seed.meta` beside `srv/` records the generation seeded from. `hps-resources` is not part of the state set and is not seeded.
+generation. `ips-seed.meta` beside `srv/` records the generation seeded from. `hps-resources` is not part of the state set and is not seeded; `srv/hps-resources`, when the replaced `srv` has one (delivered by `hps-bootstrap ips-resources`), is moved into the new `srv`, never copied.
 
 ## The bootstrap kit
 

@@ -155,6 +155,28 @@ refused() { # expected-text args...
   [ -z "$(grep -rIlF calling-boot-server-fixture "$STATE/srv" || true)" ]
 }
 
+@test "--replace keeps srv/hps-resources: moved into the new srv, never copied, and srv.prev has none" {
+  run newc --apply
+  [ "$status" -eq 0 ]
+  mkdir -p "$STATE/srv/hps-resources/nixos/p1"
+  printf 'big\n' > "$STATE/srv/hps-resources/nixos/p1/bzImage"
+  ln -s p1 "$STATE/srv/hps-resources/nixos/cur"
+  ino=$(stat -c %i "$STATE/srv/hps-resources/nixos/p1/bzImage")
+  run newc --replace
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"srv/hps-resources there is moved into the new srv (renamed, never copied): srv.prev then has none"* ]]
+  [ -f "$STATE/srv/hps-resources/nixos/p1/bzImage" ]
+  run newc --replace --apply
+  [ "$status" -eq 0 ]
+  [ "$(cat "$STATE/srv/hps-resources/nixos/p1/bzImage")" == big ]
+  [ "$(stat -c %i "$STATE/srv/hps-resources/nixos/p1/bzImage")" == "$ino" ]
+  [ -L "$STATE/srv/hps-resources/nixos/cur" ] && [ "$(readlink "$STATE/srv/hps-resources/nixos/cur")" == p1 ]
+  [ ! -e "$STATE/srv.prev/hps-resources" ]
+  [ -d "$STATE/srv.prev/hps-config" ]
+  [ "$(find "$STATE" -name bzImage | wc -l)" -eq 1 ]
+  [ "$(jq -r . "$STATE/srv/hps-config/system.db/ACTIVE_CLUSTER.json")" == bsltest ]
+}
+
 @test "refused: the container is running; the state volume is not mounted; too little room" {
   touch "$TEST_DIR/running"
   refused "hps-ips.service is running" newc --apply

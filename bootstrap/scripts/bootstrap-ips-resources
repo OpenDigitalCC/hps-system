@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-resources - bring sets of the boot server's hps-resources to the state volume of a deployed disk host, into
+# <state volume>/srv/hps-resources, which the boot server container mounts as /srv/hps-resources. Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap ips-resources` over ctrl-exec, which gives the boot server's base URL and a
+# MANIFEST it made at the call: one line per directory (D), link (L) and file (F) of the sets asked for, a file with its size, sha256
+# and mode (docs/BOOTSTRAP.md, "Resources"). The manifest is fetched from the boot server's HTTP (packages/ips-resources/manifest-<sha256>.tsv)
+# and checked against the sha256 and size of the call. Every file is fetched from the same HTTP a node uses (<base url>/<path>) with curl.
+# No file content travels through ctrl-exec.
+#
+# For each file: one already there with the right size and sha256 is not fetched again (the sha256 of a file this script wrote is
+# kept in .ips-resources/verified.tsv with its size and mtime and is trusted while both stay; a file the record does not know is hashed at
+# the lowest priority; --recheck hashes every file). A file is fetched to a hidden .<name>.ips-part beside its place (a part file of an earlier
+# run is continued), checked for size and sha256, given its mode and renamed into place. A link is made as a link by rename. Nothing
+# outside <state volume>/srv/hps-resources is written, and srv is never made here (ips-seed makes it).
+#
+# The files of a set that are no longer in its manifest are those an earlier run of the set recorded (.ips-resources/<set>.want) and the
+# manifest no longer lists, and no other set records: they are listed, and removed only with --prune. Room is checked before the first
+# byte: the bytes to fetch and a margin against the state volume's free space; the refusal names both.
+#
+# Usage: bootstrap-ips-resources --base-url URL --manifest-url URL --manifest-sha256 HEX --manifest-size BYTES --set NAME [--set NAME ...]
+#                                [--prune] [--recheck] [--max-seconds N] [--apply]
+#
+# --max-seconds N stops the run between files once N seconds have passed (the default is 840, under the 900 seconds a dispatcher waits
+# for an agent's reply); the line then says state=partial and the same call continues where it stopped.
+#
+# The refusals, each one line and each before anything is written (exit 3):
+#   a URL, sha256, size or set name that is not one; the state volume not mounted or without srv (hps-bootstrap ips-seed makes it); a
+#   manifest whose sha256 or size is not the one given, or with a line that is not valid or a set that was not asked for; a link that
+#   leaves hps-resources; not enough room (the line names the free space and the need).
+# Output: "+ <step>" lines, then
+#   IPS-RESOURCES sets=<a,b> files=<n> bytes=<n> present=<n> fetch=<n> fetch_bytes=<n> links=<n> stale=<n> dry-run
+#   IPS-RESOURCES sets=<a,b> files=<n> fetched=<n> bytes=<n> present=<n> links=<n> pruned=<n> state=complete|partial
+# Exit: 0 done (or dry run), 1 failed (a fetch or a checksum; run it again), 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_ALLOW_FILE_URL, HPS_IPSCMD_STATE_MOUNTED (1 or 0 in place
+# of the mount test), HPS_IPS_DIR (the state volume's mount point, as bootstrap-ips-prepare reads it).
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-resources: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+MARGIN=$((64 * 1024 * 1024))
+
+log() { printf '[bootstrap-ips-resources] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '22,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+mib() { echo $(($1 / 1048576)); }
+
+BASE="" MURL="" MSHA="" MSIZE="" PRUNE=0 RECHECK=0 APPLY=0 MAXSEC=840
+SETS=()
+while (($#)); do
+  case $1 in
+    --base-url) [[ $# -ge 2 ]] || usage; BASE=$2; shift 2 ;;
+    --manifest-url) [[ $# -ge 2 ]] || usage; MURL=$2; shift 2 ;;
+    --manifest-sha256) [[ $# -ge 2 ]] || usage; MSHA=$2; shift 2 ;;
+    --manifest-size) [[ $# -ge 2 ]] || usage; MSIZE=$2; shift 2 ;;
+    --set) [[ $# -ge 2 ]] || usage; SETS+=("$2"); shift 2 ;;
+    --max-seconds) [[ $# -ge 2 ]] || usage; MAXSEC=$2; shift 2 ;;
+    --prune) PRUNE=1; shift ;;
+    --recheck) RECHECK=1; shift ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+[[ -n $BASE && -n $MURL && -n $MSHA && -n $MSIZE && ${#SETS[@]} -gt 0 ]] || { log "--base-url, --manifest-url, --manifest-sha256, --manifest-size and a --set are all needed"; usage; }
+[[ $MAXSEC =~ ^[0-9]+$ ]] || { log "--max-seconds is a number"; usage; }
+
+for t in curl sha256sum df stat; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done
+if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "writing the state volume needs root"; fi
+
+if [[ $BASE =~ ^http://[A-Za-z0-9.:-]+$ ]] || { [[ -n ${HPS_IPSCMD_ALLOW_FILE_URL:-} && $BASE =~ ^file:///[A-Za-z0-9_./-]+$ ]]; }; then :; else
+  refuse "--base-url is http://<boot server>: $BASE"
+fi
+[[ $MSHA =~ ^[0-9a-f]{64}$ ]] || refuse "--manifest-sha256 is 64 hex digits: $MSHA"
+[[ $MSIZE =~ ^[1-9][0-9]{0,10}$ ]] || refuse "--manifest-size is the manifest's size in bytes: $MSIZE"
+[[ $MURL == "$BASE/packages/ips-resources/manifest-$MSHA.tsv" ]] || refuse "--manifest-url is <base url>/packages/ips-resources/manifest-<its sha256>.tsv: $MURL"
+declare -A WANTSET=()
+for s in "${SETS[@]}"; do
+  [[ $s =~ ^[a-z][a-z0-9-]{0,31}$ ]] || refuse "a set name is lower case letters, digits and -: $s"
+  WANTSET[$s]=1
+done
+
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+STATE=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+[[ $STATE =~ ^/[A-Za-z0-9_./-]+$ && $STATE != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$STATE'"
+if [[ -n ${HPS_IPSCMD_STATE_MOUNTED:-} ]]; then
+  [[ $HPS_IPSCMD_STATE_MOUNTED == 1 ]] || refuse "the state volume is not mounted at $STATE (hps-state.target)"
+else
+  findmnt -n --mountpoint "$STATE" > /dev/null 2>&1 || refuse "the state volume is not mounted at $STATE (hps-state.target)"
+fi
+[[ -d $STATE/srv ]] || refuse "$STATE/srv does not exist: hps-bootstrap ips-seed makes it, and this script does not (an srv made here would be refused as an existing srv)"
+RES=$STATE/srv/hps-resources
+REC=$RES/.ips-resources
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/ips-resources.XXXXXX")
+trap 'rm -rf -- "$WORK"' EXIT
+
+# ---- the manifest -------------------------------------------------------------------------------------------------------------
+curl -fsS --max-time 300 -o "$WORK/manifest" "$MURL" || { log "cannot fetch $MURL"; exit 1; }
+got=$(stat -c %s -- "$WORK/manifest")
+[[ $got == "$MSIZE" ]] || refuse "the manifest is $got bytes and the call says $MSIZE: nothing was changed"
+got=$(sha256sum -- "$WORK/manifest")
+got=${got%% *}
+[[ $got == "$MSHA" ]] || refuse "the manifest has sha256 $got and the call says $MSHA: nothing was changed"
+
+PATH_RE='^[A-Za-z0-9_][A-Za-z0-9_.+@=,-]*(/[A-Za-z0-9_][A-Za-z0-9_.+@=,-]*)*$'
+declare -A SEEN=() SETHEAD=() SETFILES=() SETBYTES=() SETFETCH=() NEWPATH=()
+TOTFILES=0 TOTBYTES=0 PRESENT=0 FETCHN=0 FETCHB=0 LINKS=0
+: > "$WORK/todo"
+for s in "${SETS[@]}"; do : > "$WORK/want.$s"; SETFILES[$s]=0; SETBYTES[$s]=0; SETFETCH[$s]=0; done
+
+# the host's record of the sha256 of files it verified: path, size, mtime, sha256
+declare -A VER=()
+if [[ -f $REC/verified.tsv ]]; then
+  while IFS=$'\t' read -r p sz mt sh; do
+    [[ -n ${sh:-} ]] && VER[$p]="$sz $mt $sh"
+  done < "$REC/verified.tsv"
+fi
+
+# climbs: a link target that leaves hps-resources from the directory of its path
+link_ok() { # path target
+  local dir=${1%/*} t=$2 depth c
+  [[ $1 == */* ]] || dir=""
+  depth=0
+  if [[ -n $dir ]]; then
+    local IFS=/
+    # shellcheck disable=SC2206
+    local parts=($dir)
+    depth=${#parts[@]}
+  fi
+  [[ $t =~ ^[A-Za-z0-9_.+@=,/-]+$ && $t != /* ]] || return 1
+  local IFS=/
+  for c in $t; do
+    case $c in
+      '' | .) ;;
+      ..) depth=$((depth - 1)); ((depth >= 0)) || return 1 ;;
+      *) depth=$((depth + 1)) ;;
+    esac
+  done
+  return 0
+}
+
+hash_of() { # file
+  local h
+  h=$(nice -n 19 sha256sum -- "$1")
+  echo "${h%% *}"
+}
+
+lineno=0
+while IFS=$'\t' read -r kind set path a b c; do
+  lineno=$((lineno + 1))
+  [[ -n $kind ]] || continue
+  if [[ ${kind:0:1} == '#' ]]; then
+    read -r _ w nm _ <<< "$kind"
+    if [[ ${w:-} == set && -n ${nm:-} ]]; then SETHEAD[$nm]=1; fi
+    continue
+  fi
+  [[ -n ${WANTSET[$set]:-} ]] || refuse "the manifest has a line of set '$set', which was not asked for (line $lineno)"
+  [[ $path =~ $PATH_RE ]] || refuse "the manifest has a path that is not plain names (line $lineno)"
+  case $kind in
+    D)
+      printf 'D\t%s\n' "$path" >> "$WORK/want.$set"
+      if [[ -z ${SEEN[D:$path]:-} ]]; then SEEN[D:$path]=1; printf 'D\t%s\n' "$path" >> "$WORK/todo"; fi
+      ;;
+    L)
+      link_ok "$path" "$a" || refuse "the manifest has a link ($path) whose target leaves hps-resources or is not plain names (line $lineno)"
+      printf 'L\t%s\n' "$path" >> "$WORK/want.$set"
+      NEWPATH[$path]=1
+      if [[ -z ${SEEN[L:$path]:-} ]]; then SEEN[L:$path]=1; LINKS=$((LINKS + 1)); printf 'L\t%s\t%s\n' "$path" "$a" >> "$WORK/todo"; fi
+      ;;
+    F)
+      [[ $a =~ ^[0-9]{1,13}$ && $b =~ ^[0-9a-f]{64}$ && $c =~ ^0(644|755)$ ]] || refuse "the manifest has a file line with a size, sha256 or mode that is not one (line $lineno)"
+      printf 'F\t%s\t%s\n' "$path" "$a" >> "$WORK/want.$set"
+      NEWPATH[$path]=1
+      SETFILES[$set]=$((SETFILES[$set] + 1))
+      SETBYTES[$set]=$((SETBYTES[$set] + a))
+      [[ -z ${SEEN[F:$path]:-} ]] || continue
+      SEEN[F:$path]=1
+      TOTFILES=$((TOTFILES + 1))
+      TOTBYTES=$((TOTBYTES + a))
+      f=$RES/$path
+      st=ok
+      if [[ -f $f && ! -L $f ]]; then
+        read -r sz mt < <(stat -c '%s %.9Y' -- "$f")
+        if [[ $sz != "$a" ]]; then
+          st=fetch
+        elif ((RECHECK == 0)) && [[ ${VER[$path]:-} == "$sz $mt $b" ]]; then
+          st=ok
+        elif [[ $(hash_of "$f") == "$b" ]]; then
+          st=ok
+          VER[$path]="$sz $mt $b"
+        else
+          st=fetch
+        fi
+      else
+        st=fetch
+      fi
+      if [[ $st == ok ]]; then
+        PRESENT=$((PRESENT + 1))
+      else
+        FETCHN=$((FETCHN + 1))
+        FETCHB=$((FETCHB + a))
+        SETFETCH[$set]=$((SETFETCH[$set] + a))
+        printf 'F\t%s\t%s\t%s\t%s\n' "$path" "$a" "$b" "$c" >> "$WORK/todo"
+      fi
+      ;;
+    *) refuse "the manifest has a line of kind '$kind' (line $lineno)" ;;
+  esac
+done < "$WORK/manifest"
+for s in "${SETS[@]}"; do
+  [[ -n ${SETHEAD[$s]:-} ]] || refuse "the manifest holds no set '$s'"
+done
+
+# ---- what an earlier run recorded and the manifest no longer lists ---------------------------------------------------------------
+declare -A OTHER=()
+if [[ -d $REC ]]; then
+  for wf in "$REC"/*.want; do
+    [[ -e $wf ]] || continue
+    n=${wf##*/}
+    n=${n%.want}
+    [[ -n ${WANTSET[$n]:-} ]] && continue
+    while IFS=$'\t' read -r k p _; do OTHER[$p]=1; done < "$wf"
+  done
+fi
+STALE=() STALE_REC=()
+for s in "${SETS[@]}"; do
+  [[ -f $REC/$s.want ]] || continue
+  while IFS=$'\t' read -r k p _; do
+    [[ $k == D ]] && continue
+    [[ $p =~ $PATH_RE ]] || continue
+    [[ -z ${NEWPATH[$p]:-} && -z ${OTHER[$p]:-} ]] || continue
+    [[ -e $RES/$p || -L $RES/$p ]] || continue
+    STALE+=("$p")
+    STALE_REC+=("$s"$'\t'"$p")
+  done < "$REC/$s.want"
+done
+if ((${#STALE[@]} > 0)); then
+  mapfile -t STALE < <(printf '%s\n' "${STALE[@]}" | sort -u)
+fi
+
+# ---- room ---------------------------------------------------------------------------------------------------------------------------
+avail=$(df -B1 --output=avail -- "$STATE" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
+[[ $avail =~ ^[0-9]+$ ]] || refuse "the free space of $STATE cannot be read"
+if ((FETCHB > 0)); then
+  need=$((FETCHB + MARGIN))
+  if ((avail < need)); then
+    per=""
+    for s in "${SETS[@]}"; do per+="$s $(mib "${SETFETCH[$s]}") MiB, "; done
+    refuse "the state volume has $(mib "$avail") MiB free and the sets need $(mib "$need") MiB (${per}and a margin of $(mib "$MARGIN") MiB): nothing was fetched"
+  fi
+fi
+
+SETLIST=$(IFS=,; echo "${SETS[*]}")
+for s in "${SETS[@]}"; do
+  step "set $s: ${SETFILES[$s]} file(s), $(mib "${SETBYTES[$s]}") MiB in the manifest, $(mib "${SETFETCH[$s]}") MiB to fetch"
+done
+step "$PRESENT file(s) are there already with the right size and sha256 and are not fetched again"
+step "fetch $FETCHN file(s), $(mib "$FETCHB") MiB, from $BASE ($(mib "$avail") MiB free on the state volume)"
+for p in "${STALE[@]}"; do
+  if ((PRUNE)); then step "prune: $p (no longer in its set)"; else step "stale: $p (no longer in its set; kept, --prune removes it)"; fi
+done
+if ((APPLY == 0)); then
+  printf 'IPS-RESOURCES sets=%s files=%s bytes=%s present=%s fetch=%s fetch_bytes=%s links=%s stale=%s dry-run\n' \
+    "$SETLIST" "$TOTFILES" "$TOTBYTES" "$PRESENT" "$FETCHN" "$FETCHB" "$LINKS" "${#STALE[@]}"
+  echo "DRY-RUN nothing was changed (the files are fetched and checked with --apply)"
+  exit 0
+fi
+
+# ---- apply -------------------------------------------------------------------------------------------------------------------------
+mkdir -p -- "$REC"
+# shellcheck disable=SC2317  # run by the EXIT trap
+save_verified() {
+  local p tmp=$REC/verified.tsv.$$.tmp
+  : > "$tmp"
+  for p in "${!VER[@]}"; do
+    [[ -f $RES/$p ]] || continue
+    read -r sz mt sh <<< "${VER[$p]}"
+    printf '%s\t%s\t%s\t%s\n' "$p" "$sz" "$mt" "$sh" >> "$tmp"
+  done
+  mv -f -- "$tmp" "$REC/verified.tsv"
+}
+# shellcheck disable=SC2317  # run by the EXIT trap
+on_exit() { save_verified; rm -rf -- "$WORK"; }
+trap on_exit EXIT
+
+PRUNED=0
+if ((PRUNE)); then
+  for p in "${STALE[@]}"; do
+    rm -f -- "$RES/$p"
+    PRUNED=$((PRUNED + 1))
+    unset "VER[$p]"
+    d=$p
+    while [[ $d == */* ]]; do
+      d=${d%/*}
+      rmdir -- "$RES/$d" 2> /dev/null || break
+    done
+  done
+fi
+for s in "${SETS[@]}"; do
+  {
+    cat -- "$WORK/want.$s"
+    if ((PRUNE == 0)); then
+      for e in "${STALE_REC[@]}"; do
+        if [[ ${e%%$'\t'*} == "$s" ]]; then printf 'X\t%s\n' "${e#*$'\t'}"; fi
+      done
+    fi
+  } > "$REC/$s.want.tmp"
+  mv -f -- "$REC/$s.want.tmp" "$REC/$s.want"
+done
+
+fetch_file() { # path size sha mode
+  local path=$1 size=$2 sha=$3 mode=$4 f d part ps got
+  f=$RES/$path
+  d=${f%/*}
+  part=$d/.${f##*/}.ips-part
+  [[ ! -d $f ]] || { log "$path is a directory here and the manifest wants a file: not touched"; return 1; }
+  mkdir -p -- "$d"
+  if [[ -f $part ]]; then
+    ps=$(stat -c %s -- "$part")
+    if ((ps > size)); then rm -f -- "$part"; fi
+  fi
+  ps=0
+  [[ ! -f $part ]] || ps=$(stat -c %s -- "$part")
+  if ((ps < size)); then
+    curl -fsS --max-time 3600 -C - -o "$part" "$BASE/$path" || { log "cannot fetch $BASE/$path (the part file is kept; run the same call again)"; return 1; }
+  fi
+  got=$(stat -c %s -- "$part")
+  if [[ $got != "$size" ]]; then
+    rm -f -- "$part"
+    log "$path is $got bytes from the boot server and the manifest says $size: nothing was kept"
+    return 1
+  fi
+  got=$(hash_of "$part")
+  if [[ $got != "$sha" ]]; then
+    rm -f -- "$part"
+    log "$path has sha256 $got and the manifest says $sha: nothing was kept"
+    return 1
+  fi
+  chmod "$mode" -- "$part"
+  mv -f -- "$part" "$f"
+  read -r sz mt < <(stat -c '%s %.9Y' -- "$f")
+  VER[$path]="$sz $mt $sha"
+  return 0
+}
+
+FETCHED=0 FETCHED_B=0 FAILED=0 STATE_TXT=complete
+start=$SECONDS
+while IFS=$'\t' read -r kind path a b c; do
+  case $kind in
+    D) mkdir -p -- "$RES/$path" ;;
+    L)
+      d=${RES}/${path%/*}
+      [[ $path == */* ]] || d=$RES
+      mkdir -p -- "$d"
+      tmp=$d/.${path##*/}.ips-link
+      rm -f -- "$tmp"
+      ln -s -- "$a" "$tmp"
+      mv -T -- "$tmp" "$RES/$path" || { log "cannot put the link $path in place"; FAILED=$((FAILED + 1)); }
+      ;;
+    F)
+      if ((SECONDS - start >= MAXSEC)); then STATE_TXT=partial; break; fi
+      if fetch_file "$path" "$a" "$b" "$c"; then
+        FETCHED=$((FETCHED + 1))
+        FETCHED_B=$((FETCHED_B + a))
+      else
+        FAILED=$((FAILED + 1))
+        STATE_TXT=failed
+        break
+      fi
+      ;;
+  esac
+done < "$WORK/todo"
+
+printf 'IPS-RESOURCES sets=%s files=%s fetched=%s bytes=%s present=%s links=%s pruned=%s state=%s\n' \
+  "$SETLIST" "$TOTFILES" "$FETCHED" "$FETCHED_B" "$PRESENT" "$LINKS" "$PRUNED" "$STATE_TXT"
+if ((FAILED > 0)); then
+  echo "IPS-RESOURCES failed: $FAILED step(s) did not complete; the same call continues from there (files already right are not fetched again)"
+  exit 1
+fi
+if [[ $STATE_TXT == partial ]]; then
+  echo "IPS-RESOURCES partial: the time given (--max-seconds $MAXSEC) ran out between files; the same call continues from there"
+else
+  echo "IPS-RESOURCES done: the sets are in $RES"
+fi
+exit 0

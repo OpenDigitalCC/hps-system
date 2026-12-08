@@ -17,6 +17,8 @@
 # container host's bootstrap does. Without --system-url hps-system/ is not touched and the line says so. The new directories are built
 # beside the old (srv.new, hps-system.new) and put in place by rename; the old ones are kept as srv.prev and hps-system.prev (one
 # generation: an older .prev is removed). <state>/ips-seed.meta records what was seeded from (generation, tarball sha256, time).
+# srv/hps-resources, when the srv being replaced has one (hps-bootstrap ips-resources fills it), is MOVED into the new srv (a rename,
+# never a copy: the resources are gigabytes), so the new srv has it and srv.prev has none.
 #
 # The refusals, each one line and each before anything is written (exit 3):
 #   the state volume is not mounted; hps-ips.service is running (stop the container first); no replica (<state>/replica/current), or one
@@ -159,6 +161,30 @@ fetch_tree() {
   printf '%s\n' "$SHA" > "$STATE/hps-system.new/.hps-cnh-tarball-sha256"
 }
 
+# srv/hps-resources is the resources hps-bootstrap ips-resources delivered (gigabytes, not state): a replaced srv keeps it. The old srv is
+# renamed to srv.prev first, then its hps-resources is renamed (never copied) into srv.new, then srv.new takes the name srv; a failure
+# between the steps loses nothing, and srv.prev then has no hps-resources.
+has_resources() { [[ -d $STATE/srv/hps-resources && ! -L $STATE/srv/hps-resources ]]; }
+swap_srv() {
+  local keep=0
+  if has_resources; then
+    keep=1
+    # the new srv may hold an empty hps-resources of its own (made by cluster-bootstrap.sh); one with files is not replaced
+    rmdir -- "$STATE/srv.new/hps-resources" 2> /dev/null || true
+    [[ ! -e $STATE/srv.new/hps-resources ]] || { log "$STATE/srv.new/hps-resources holds files; nothing was changed"; exit 1; }
+  fi
+  if [[ -d $STATE/srv ]]; then
+    rm -rf -- "$STATE/srv.prev"
+    mv -- "$STATE/srv" "$STATE/srv.prev"
+  fi
+  if ((keep)); then
+    mv -- "$STATE/srv.prev/hps-resources" "$STATE/srv.new/hps-resources" \
+      || { log "cannot move hps-resources into the new srv; the old srv is put back"; mv -- "$STATE/srv.prev" "$STATE/srv"; exit 1; }
+  fi
+  mv -- "$STATE/srv.new" "$STATE/srv" \
+    || { log "cannot put the new srv in place; the old srv is put back"; if ((keep)); then mv -- "$STATE/srv.new/hps-resources" "$STATE/srv.prev/hps-resources"; fi; mv -- "$STATE/srv.prev" "$STATE/srv"; exit 1; }
+}
+
 # ---- a new cluster (--new-cluster) ---------------------------------------------------------------------------------------------
 new_cluster() {
   local t bootbr ibr eff_br separate=0 cfg_addr ips host ip prefix mask net bc ipi rs re rsi rei netcidr s e c hit missing=() txt
@@ -256,6 +282,7 @@ new_cluster() {
   step "hps-system from $URL (sha256 $SHA, $((SIZE / 1048576)) MiB), checked, unpacked into hps-system.new"
   step "srv.new made by scripts/cluster-bootstrap.sh of that tree (HPS_BASE=srv.new; the host's /etc/resolv.conf is not touched)"
   if [[ $SRV_MODE == replaced ]]; then step "the srv there is kept as srv.prev (an older srv.prev is removed)"; fi
+  if has_resources; then step "srv/hps-resources there is moved into the new srv (renamed, never copied): srv.prev then has none"; fi
   if [[ -d $STATE/hps-system ]]; then step "the hps-system there is kept as hps-system.prev"; fi
   step "the dispatcher's CA and key and the keysafe are made by the container at its first start, and then exist on this state volume only"
   if ((APPLY == 0)); then
@@ -293,11 +320,7 @@ new_cluster() {
     exit 1
   fi
 
-  if [[ -d $STATE/srv ]]; then
-    rm -rf -- "$STATE/srv.prev"
-    mv -- "$STATE/srv" "$STATE/srv.prev"
-  fi
-  mv -- "$STATE/srv.new" "$STATE/srv"
+  swap_srv
   if [[ -d $STATE/hps-system ]]; then
     rm -rf -- "$STATE/hps-system.prev"
     mv -- "$STATE/hps-system" "$STATE/hps-system.prev"
@@ -342,6 +365,7 @@ SRV_MODE=new
 [[ ! -d $STATE/srv ]] || SRV_MODE=replaced
 step "srv/hps-config and srv/ctrl-exec from $CUR (generation $RGEN, the boot server is at $GEN, $BEHIND behind; $((rbytes / 1048576)) MiB)"
 if [[ $SRV_MODE == replaced ]]; then step "the srv there is kept as srv.prev (an older srv.prev is removed)"; fi
+if has_resources; then step "srv/hps-resources there is moved into the new srv (renamed, never copied): srv.prev then has none"; fi
 if [[ -n $URL ]]; then
   step "hps-system from $URL (sha256 $SHA, $((SIZE / 1048576)) MiB), checked, unpacked into hps-system.new"
   if [[ -d $STATE/hps-system ]]; then step "the hps-system there is kept as hps-system.prev"; fi
@@ -369,11 +393,7 @@ fi
 cp -a -- "$CUR/hps-config" "$STATE/srv.new/hps-config" || { log "cannot copy hps-config; nothing was changed"; exit 1; }
 cp -a -- "$CUR/ctrl-exec" "$STATE/srv.new/ctrl-exec" || { log "cannot copy ctrl-exec; nothing was changed"; exit 1; }
 
-if [[ -d $STATE/srv ]]; then
-  rm -rf -- "$STATE/srv.prev"
-  mv -- "$STATE/srv" "$STATE/srv.prev"
-fi
-mv -- "$STATE/srv.new" "$STATE/srv"
+swap_srv
 if [[ -n $URL ]]; then
   if [[ -d $STATE/hps-system ]]; then
     rm -rf -- "$STATE/hps-system.prev"

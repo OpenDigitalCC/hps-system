@@ -674,13 +674,16 @@ Verb | Node script | Makes | Refuses
 `hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A-B [--iface BRIDGE] [--address A.B.C.D/P] [--domain D] [--static-range A-B] [--replace] [--apply]` | `bootstrap-ips-seed` | `srv/` of a cluster of its own (made by `scripts/cluster-bootstrap.sh`) and `hps-system/`, `srv.prev` with `--replace`, and `ips-seed.meta` | the container running; an existing `srv` without `--replace`; a name equal to the calling boot server's cluster; an address or range inside a network of that cluster unless the host has a bridge of its own; a missing setting (each is named); see "A new cluster"
 `hps-bootstrap ips-image HOST --remove [--apply]` | `bootstrap-ips-image` | nothing new: it stops `hps-ips.service` if it runs or loops, removes `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE` and `IPS_IMAGE_SHA256` from `bootstrap.conf` (by rename, the old file kept as `bootstrap.conf.prev`) and leaves the archive, `srv`, `hps-system`, the container store and `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` where they are | `--archive` or `--image` with it; a host with no `bootstrap.conf`; a unit that cannot be stopped (`bootstrap.conf` is then as it was)
 `hps-bootstrap ips-status HOST` | `ips-status` | nothing: it reads (see "Reading the isolation of the container") | a host that is not of TYPE BSL
+`hps-bootstrap ips-resources HOST (--set NAME ... \| --all) [--prune] [--recheck] [--apply]` | `bootstrap-ips-resources` | the files of the named sets in `srv/hps-resources` of the state volume, and the host's record of them (`.ips-resources/`); see "Resources" | a manifest that does not match the call; no `srv` (`ips-seed` first); the state volume not mounted; too little room (the line names the free space and the need)
 
 `hps-bootstrap disk-show HOST` reports all of it in its section `ips`: the three image keys, whether the archive is on `hps-persist` and its
 size, `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` with the defaults they stand for, and, when the state volume is mounted, whether `srv` and
 `hps-system` exist (and their `.prev`), and the generation `srv` was seeded from, or `seed: new cluster NAME` for a `srv` made by `--new-cluster`,
 and the container store: `container store: present at <state>/containers/storage, N MiB` or `none`, and `image in the store: yes`, `no` or
 `not known`. The image is looked for among the names of the store's `overlay-images/images.json` (a name that ends with `IPS_IMAGE`, as podman
-stores `localhost/<name>`); podman is not run and nothing else of the store is read.
+stores `localhost/<name>`); podman is not run and nothing else of the store is read. It also reports the resources, one line per set:
+`resources core: complete, 3 files, 12 MiB`, `resources starter: partial, 40 of 52 files, 300 of 410 MiB`, `resources images: absent`. A file counts when it
+is there with the size the last `ips-resources` run recorded (`.ips-resources/<set>.want`); nothing is hashed.
 
 ### The container store
 
@@ -833,15 +836,21 @@ port that the layer makes, and the address is outside every network of the real 
    `network_dhcp_iface`: they are the real cluster's values and the new cluster takes its own, so the notes are expected.
 2. `hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A.B.C.D-A.B.C.D`: the dry run names the interface, the address, the range and
    the tarball. Then `--apply`.
-3. Restart the layer's network so the bridge exists (a reboot of the host; `hps-network.service` is not allowlisted).
-4. `hps-bootstrap ips-image HOST --apply`. The dry run says the archive, its size and the room.
-5. `hps-node bundle-refresh HOST`: its `init` starts `hps-ips.service` (or the host's next boot does).
-6. `hps-bootstrap disk-show HOST` shows the `ips` section whole, with `seed: new cluster NAME`, the container store and `image in the store: yes`
-   once the unit has started; the journal of `hps-ips` shows the guard line, `ips.env` and the container.
-7. `hps-bootstrap ips-status HOST` is the isolation read, taken before anything else is done on the host: the container's bridge and address, the
+3. `hps-bootstrap ips-resources HOST --set core` (dry run: the files, the bytes to fetch, the free space), then `--apply`. `core` is what the
+   container needs to start ("Resources"); further sets (`starter`, `bootstrap`, `nixos-pins`, `images`, `nix-cache`) follow the same way. It
+   comes after the seed because `srv` has to exist, and before the container starts because the container installs its dispatcher from
+   `packages/ctrl-exec` at its first start. It may also be run while the container runs.
+4. Restart the layer's network so the bridge exists (a reboot of the host; `hps-network.service` is not allowlisted).
+5. `hps-bootstrap ips-image HOST --apply`. The dry run says the archive, its size and the room.
+6. `hps-node bundle-refresh HOST`: its `init` starts `hps-ips.service` (or the host's next boot does).
+7. `hps-bootstrap disk-show HOST` shows the `ips` section whole, with `seed: new cluster NAME`, the container store, `image in the store: yes`
+   once the unit has started, and one `resources <set>:` line per set; the journal of `hps-ips` shows the guard line, `ips.env` and the container.
+   Inside the container `supervisorctl status` shows `ctrl-exec-agent`, `ctrl-exec-api` and `lighttpd` running, and `hps-ips-check` exits 0 (it
+   waits up to 60 seconds for the HTTP port and the dispatcher's API socket).
+8. `hps-bootstrap ips-status HOST` is the isolation read, taken before anything else is done on the host: the container's bridge and address, the
    bridge's ports, and every listening socket. A line that starts with `WILDCARD` and has the scope `container` is a service reachable on every
    address of the host, which is not the isolation a test host is built for; the `remote` lines name the networks the host talks to.
-8. `hps-bootstrap ips-image HOST --remove --apply` ends the test: the unit is stopped and is not started again at a boot or a refresh; the store,
+9. `hps-bootstrap ips-image HOST --remove --apply` ends the test: the unit is stopped and is not started again at a boot or a refresh; the store,
    the archive and `srv` stay for the next run (`ips-image HOST --apply` brings the container back with no archive fetched and no image loaded).
 
 `hps-bootstrap ips-seed HOST --from-replica` is for a host that takes over a real boot server (the cutover below), not for a test.
@@ -857,6 +866,10 @@ guard is what keeps the two from running together.
 2. `hps-bootstrap ips-net HOST --bridge <boot bridge> --address <network_dhcp_ip>/<prefix> --service-address --apply`. Without
    `--service-address` the verb refuses the cluster's own boot server address on the boot bridge, and says this is the cutover form.
 3. `hps-bootstrap ips-image HOST --apply`.
+3a. `hps-bootstrap ips-resources HOST --all --apply` (or the sets the site needs; the room is checked first). The host fetches over this boot
+   server's HTTP, so it is done before step 4, and it can be repeated: what is there is not fetched again. A resource set of a real site is gigabytes
+   ("Resources"); the container starts at step 5 with what is on the volume, and a 404 for `/nixos/` or `/bootstrap/` after the cutover is a set that was
+   not delivered. A later `ips-seed --from-replica` keeps what is there.
 4. Stop the old boot server (the verbs are not available after this point).
 5. Start `hps-ips.service` on the host (its console, or a reboot). `bootstrap-ips-prepare` probes the segment first: while the old boot server
    still answers, the start is refused (exit 3) and tried again every 15 seconds, so an overlap cannot happen. A probe that could not
@@ -867,8 +880,8 @@ check at the time of the call, and nothing stops a write after it.
 
 ### What a container seeded this way can and cannot serve
 
-`hps-resources` (boot images, packages; gigabytes) is NOT seeded by these verbs, and the container makes an empty `/srv/hps-resources`. From
-the code that reads `/srv`:
+`hps-resources` (boot images, packages; gigabytes) is NOT seeded by `ips-seed`: it is delivered by `ips-resources` ("Resources"), and until a
+set is delivered the container's `/srv/hps-resources` is empty (the container makes the directory). From the code that reads `/srv`:
 
 - Served from what is seeded: the DHCP and TFTP answers (dnsmasq, the loaders copied from the image), the boot manager of iPXE
   (`hps-system/http`), the registry and the keys of the cluster, the ctrl-exec dispatcher with its CA and agents, DNS, time and syslog; the
@@ -877,8 +890,94 @@ the code that reads `/srv`:
   (the bootstrap image: no RAM boot of a layer host, no `hps-bootstrap deploy`, no `hps-bootstrap update`), `/distros/`, `/starter/`,
   `/images/` (guest base images), `/packages/` (the ctrl-exec tarball, the container archives, the `hps-cnh-publish` trees), `/nix-cache/`,
   `/vendor/`.
-- So a booted node reaches the boot manager and then fails to fetch its kernel. The host that serves the real resources has to be the way
-  they reach the new boot server, and that way is not in this change.
+- So a booted node reaches the boot manager and then fails to fetch its kernel until the sets it boots from are delivered.
+- Not served at all, with or without resources: `/bootstrap/debs`, `/bootstrap/sets` and any dot name under `/bootstrap/` (denied by the web
+  server's configuration), and `hps-resources/local`, which has no alias.
+
+### Resources
+
+`hps-bootstrap ips-resources HOST (--set NAME ... | --all) [--prune] [--recheck] [--apply]` delivers named sets of the boot server's
+`hps-resources` to `<state volume>/srv/hps-resources` of the host, which the container mounts as `/srv/hps-resources`. Dry run unless `--apply`.
+`ips-seed` keeps what is there ("What a container seeded this way can and cannot serve" above, and below).
+
+What the container needs, by purpose (from the code, not from a run)
+:   (a) The dispatcher and the container's own agent: `ce_dispatcher_bring_up` installs the dispatcher from
+    `packages/ctrl-exec/ctrl-exec-latest.tar.gz` (`CTRL_EXEC_DISPATCHER_TARBALL`) and the agent from the same tarball (`ce_ips_agent_bring_up`),
+    and the API client from `ctrl-exec-api-plugins-latest.deb`. Both names are links to the release; with no tarball `_ce_tarball_install`
+    logs `ctrl-exec tarball missing` and returns, `ctrl-exec-agent` and `ctrl-exec-api` are not on the PATH, and supervisord's start of them
+    exits 127. That is the fault of lab job 50. (b) `lighttpd`: its configuration (`create_config_lighttpd`) aliases eight trees under
+    `hps-resources` and checks none of them at start, so no file is needed to start; the empty trees are made by `core` so that a missing
+    alias target is not a cause. The cause of exit 255 in job 50 is not established from the code ("What is not established"). (c) `pre-start-checks.sh`
+    needs the `resources` path to exist and nothing in it; `hps-ips-check` warns when `nixos/latest` is absent and fails when `latest` names
+    a pin that has no profile with a `boot.json`, and fails its web and ctrl-exec checks when (a) and (b) are down. (d) RAM boot of a node: a NixOS starter needs
+    `starter/nixos/<release>/{bzImage,initrd,manifest.json}` and `packages/nixos/<release>/` (the repository the starter installs from); an
+    Alpine starter `starter/alpine/<release>/{vmlinuz-lts,initramfs-lts,manifest.json}` and `packages/alpine/<release>/`; a pinned NixOS node
+    `nixos/<pin>/<profile>/{bzImage,initrd,boot.json}`, `nixos/<pin>/ipxe/` and the firmware layers its `boot.json` names; a host of the layer
+    `bootstrap/<version>/{vmlinuz,initrd,rootfs.squashfs,manifest.json}`; every node also fetches `packages/ctrl-exec/ctrl-exec-latest.tar.gz`.
+    (e) A workload from an image: `images/<name>.qcow2` and `images/<name>.sha256` (`workload create` checks both; `image-fetch` on the node
+    checks the sum).
+
+The sets (`lib/ips-resource-sets.conf`, one file, name, selector, paths, directories, purpose)
+:   Each selector is the "current" rule of its set. It reads what the boot server already knows and never takes every historical copy.
+
+Set | Takes | "Current" is | Lab size, estimated
+:--- | :--- | :--- | :---
+`core` | `packages/ctrl-exec/ctrl-exec-latest.tar.gz` and `ctrl-exec-api-plugins-latest.deb`, as links, with the release files they name and a `.sha256` beside a link; the eight served trees, empty | the release the `latest` links name now | a few MB, in the 1.3 GB of `packages`
+`starter` | `starter/<os>/<ver>` and `packages/<os>/<ver>`: the files each `manifest.json` records, and the manifest | per OS, the newest starter and every version a registered host names in `os_id` | the 0.6 GB of `starter` and the repositories, a part of `packages`; under 1.6 GB for one NixOS and one Alpine
+`bootstrap` | `bootstrap/<version>/`: kernel, initrd, root image, `packages.list`, `manifest.json`, `SHA256SUMS` | the newest published (the rule of `hps-bootstrap deploy`); the held debs are not carried | the newest image only, a fraction of the 5.8 GB (the rest is debs, sets and older images); not measured
+`nixos-pins` | `nixos/<pin>/` (profiles, `ipxe/`, `SHA256SUMS`), the firmware layers their `boot.json` names, `nixos/latest` | the pins `HPS::Pins` says are referenced: `latest`, the cluster's `nixos_default_pin`, a host's `system_pin` and `system_pin_previous`, a booting host's pin | 1 to 3 GB of the 5.4 GB (each layer is about 800 MB and shared)
+`images` | each `images/<name>.qcow2` that has `<name>.sha256` | the catalogue: image names carry no versions, and an image with no checksum file is left out as `workload create` refuses it | 6.4 GB
+`nix-cache` | `nix-cache-info`, each narinfo and the nar it names | the cache as it is: a flat store with no versions; a narinfo whose nar is missing is left out | 2.0 GB
+
+`--all` is every set: an estimate of up to about 13 GB, which a 22.4 GB state volume with other things on it holds with little to spare.
+The sets a RAM boot needs are `core`, `starter`, `bootstrap` and `nixos-pins`, an estimate of 2.5 to 5.5 GB; `images` and `nix-cache` are the first to leave out.
+Held debs: `bootstrap/debs` and `bootstrap/sets` are denied by the web server (`create-config-lighttpd.sh`), so a host cannot fetch them over the
+path every other file takes, and they are in no set. A layer image cannot be built on a test host from what `ips-resources` delivers; it is built on the boot
+server that holds the debs. The answer is a refusal, not a second path: no chunked pull through the agent is made for gigabytes. Also in no set: `local`
+(not served), `vendor` and `distros` (served; small, not needed by (a) to (e)).
+
+The manifest
+:   Made on the boot server at the call from the resources as they are: one line each for a directory (`D`), a symlink (`L`, path and relative target)
+    and a file (`F`, path, size, sha256, mode 0644 or 0755), and a `# set` line per set. A link is carried as a link: `ctrl-exec-latest.tar.gz`
+    on the host is a link to the release file, which is carried too. The call refuses a path the web server would not serve, a name outside `a-z A-Z
+    0-9 _ . + @ = , -` and `/`, a link that is absolute or leaves `hps-resources`, a file that is not the size its record says, and a set
+    with nothing to carry (`hps-starter sync`, `hps-pin-fetch` or `hps-bootstrap build` first). The manifest is written to
+    `packages/ips-resources/manifest-<sha256>.tsv` (served at `/packages/ips-resources/`; one written more than a day ago and not current is removed at the next
+    call), and the call to the host carries its URL, sha256 and size. The dry run writes this one file on the boot server.
+How the sha256 is found
+:   Never by reading a file that already carries it. In order: the checksum the resource records, when the file that records it is not older than
+    the file it describes and the recorded size is the size on disk (`SHA256SUMS` of a pin or an image, `manifest.json` of a starter or repository,
+    `FileHash` of a narinfo read from Nix base 32, the `sha256` of a firmware layer in `boot.json`; `images/<name>.sha256` and the narinfo are the
+    authority and are used as they stand); then a cache keyed by path, size and mtime (`.ips-resources/sha-cache.tsv` under `hps-resources`);
+    and only what neither has is hashed. The process runs at `nice -n 19` (`setpriority`) for the whole call, so the one hash that cannot be avoided,
+    a large file with no record, is the lowest-priority load on the boot server and is made once. The verb's notes say how many sums were recorded, cached and
+    hashed.
+How the host fetches
+:   `bootstrap-ips-resources` fetches the manifest from the boot server's HTTP and checks it against the call, then fetches each file from
+    `http://<boot server>/<path>`, with curl, as `bootstrap-update` and `bootstrap-ips-image` fetch. A file already there with its size and sha256 is not
+    fetched again: the host keeps `.ips-resources/verified.tsv` (path, size, mtime to the nanosecond, sha256) for files it wrote or hashed, and trusts a
+    file while size and mtime match; a file the record does not know is hashed at `nice -n 19`; `--recheck` hashes every file. A file is fetched to
+    `.<name>.ips-part` beside its place (a part file of an earlier call is continued with `curl -C -`, and a longer one is dropped), checked for
+    size and sha256, given its mode and renamed into place; a link is made by rename. A second call of the same sets fetches nothing. A call that
+    fails or runs past `--max-seconds` (default 840, under the 900 seconds the dispatcher waits for an agent's reply) says so, and the same call
+    continues.
+Room
+:   Checked before the first byte: the bytes to fetch (per set) and a margin of 64 MiB against the free space of the state volume. The refusal
+    names the free space and the need. Nothing to fetch needs no room.
+Prune
+:   `.ips-resources/<set>.want` records what the last call wanted of each set. Files that record names and the new manifest does not, and that no other
+    set's record names, are the files that left the set. The dry run lists them (`stale:`, or `prune:` with `--prune`); `--apply` keeps them, as
+    `X` lines of the record, and `--apply --prune` removes them and the directories they leave empty. Only files a call recorded are ever removed.
+While the container runs
+:   Allowed. A search of `lib`, `bin` and `scripts` finds no supervised program, job or check that opens a file of `hps-resources` for writing:
+    the writers are `hps-starter`, `hps-pin-fetch`, `hps-pins prune`, `hps-cnh-publish` and `hps-bootstrap build`, which an operator runs. A file is replaced by
+    rename, so a reader keeps the file it has open. No set is refused for a running unit; a call of an operator tool on the same volume while a set is delivered is
+    not guarded against.
+`ips-seed` and `disk-show`
+:   `ips-seed` moves `srv/hps-resources` of the `srv` it replaces into the new `srv` (renames, never copies; gigabytes). The old `srv` is renamed to
+    `srv.prev` first, then its `hps-resources` into `srv.new`, then `srv.new` takes the name `srv`, so a failure in between loses nothing; `srv.prev`
+    then has no `hps-resources` and there are never two copies. `disk-show` reports each set complete, partial or absent with its size ("The boot
+    server on a disk host").
 
 ### Not made here
 
@@ -948,6 +1047,7 @@ actions/bootstrap-deploy
 actions/bootstrap-ips-image
 actions/bootstrap-ips-net
 actions/bootstrap-ips-prepare
+actions/bootstrap-ips-resources
 actions/bootstrap-ips-seed
 actions/bootstrap-slot-write
 actions/bootstrap-trial-confirm
@@ -1176,7 +1276,7 @@ and allowlisted in `bootstrap/allowlist` with the options of the node bundle's a
 `dataset-unlock` script and `image-fetch` (they need a pool, which a base never holds), `net-vlan-address` and
 `net-vxlan-*` (the transit and workload networks of compute hosts) and the `cnh-*` scripts (the layer
 starts its boot server by a unit). `t/523-bootstrap-node-scripts.t` holds the three lists equal and every file present.
-The layer's own scripts that the boot server runs are `bootstrap-deploy`, `bootstrap-slot-write`, `bootstrap-update` and the three of "The boot server on a disk host" (`bootstrap-ips-net`, `bootstrap-ips-image`, `bootstrap-ips-seed`), with the
+The layer's own scripts that the boot server runs are `bootstrap-deploy`, `bootstrap-slot-write`, `bootstrap-update` and the four of "The boot server on a disk host" (`bootstrap-ips-net`, `bootstrap-ips-image`, `bootstrap-ips-seed`, `bootstrap-ips-resources`), with the
 `bootstrap` profile (`bootstrap-trial-confirm` is the layer's own, run by `init`, and is not allowlisted), next to the two `ips-state-*` scripts.
 
 ### Cold start
@@ -1283,8 +1383,19 @@ the layer's own bridge.
 - The cutover order has the old boot server stopped after the host is prepared, because the verbs go through it. Changes of the
   registry between the seed and the stop are lost, and nothing refuses them. The start of `hps-ips.service` after the stop is the
   operator's (the host's console or a reboot): no allowlisted script starts a unit.
-- `hps-resources` is not delivered to the host. A container seeded as described has none of the boot images, the bootstrap image, the
-  distributions or the packages (see "What a container seeded this way can and cannot serve").
+- `ips-resources` is written from the code and tested on fixtures (a fixture resource tree and a file:// root), never against a real
+  `hps-resources` or a host. Not shown: the real size of each set (the estimates are from the folder sizes of the lab boot server, not from a manifest); that
+  curl continues a part file over HTTP from the web server as it does from a file (`-C -` needs the server's byte ranges, which `server.range-requests`
+  enables); that one call of a gigabyte set stays inside the 900 seconds the dispatcher waits for a reply (`--max-seconds` stops it between
+  files and the call is repeated, but a single file that takes longer than the wait is not covered); that the layer's ctrl-exec passes the long argument list
+  of `--all` (a manifest URL and seven options); and that `nice -n 19` hashing on a host with a slow disk leaves its other work alone.
+- The cause of the exit 255 of `lighttpd` in lab job 50 is not established. The configuration needs no resource file to start and binds to
+  `network_dhcp_ip`; a start with the address not yet on the bridge, or an error in a generated file, would end the same way. The log of the
+  container (`ips/lighttpd/` under the log tree, through rsyslog) names it. `core` makes the eight trees so that a missing alias target is not the cause.
+- The held debs of the layer image (`bootstrap/debs`, `bootstrap/sets`) are not delivered, because the web server does not serve them. A host
+  with no debs cannot run `hps-bootstrap build`. `vendor` and `distros` are not in a set.
+- A starter or a pin that a host names but this boot server does not hold is a note of the manifest call, not a refusal; the set is then without it.
+  A host of the layer that is pinned to an older `bootstrap_version` than the newest is not served that image by `bootstrap`.
 - The name of the image in the archive is read from `manifest.json` of a docker-format archive (`podman save --format docker-archive`). An
   OCI archive names no `RepoTags`, and `--image NAME` is then required.
 - `hps-state promote` and `live/` are not used: the seed copies `replica/current`, not `live/`, and nothing maps `live/` to `srv/`.
@@ -1296,10 +1407,11 @@ the layer's own bridge.
   `scripts/cluster-bootstrap.sh` runs on the layer's image (it sources `lib/functions.sh` and runs `bin/hps-cluster-config`, which need `jq` and
   `perl` with the modules of `lib/perl`; the node script names a missing `jq` or `perl` and exit 4, and nothing else is checked before the
   run); that the files made by root on the host with no group `hps` are brought to the group the container uses by its start
-  (`supervisor_fix_state_permissions`); that the container started on that `srv` makes its dispatcher CA, key and agent with an empty
-  `hps-resources` (`ce_dispatcher_bring_up` installs the dispatcher from the tarball under `hps-resources/packages/ctrl-exec` when the image
-  does not carry it, and that directory is empty); that `pre-start-checks.sh` and the services pass on it; and which sockets the container's
-  services open beyond `network_dhcp_ip` (the container is on the host's network).
+  (`supervisor_fix_state_permissions`); that the container started on that `srv` makes its dispatcher CA, key and agent. With an empty `hps-resources` it did not (lab job 50:
+  `ctrl-exec-agent` and `ctrl-exec-api` exited 127, `lighttpd` 255, `hps-ips-check` 1): `ce_dispatcher_bring_up` installs the dispatcher from the tarball under
+  `hps-resources/packages/ctrl-exec` and that directory was empty. With `core` delivered ("Resources") the dispatcher, the agent, the API, `lighttpd`
+  and `hps-ips-check` are expected to come up; that is not yet shown on a host. Also not shown: that `pre-start-checks.sh` passes on it, and which sockets the
+  container's services open beyond `network_dhcp_ip` (the container is on the host's network; `ips-status` reads them).
 - A new cluster's secrets exist only on the state volume of the host that made them. Nothing copies them off until `hps-state` pushes a boot
   server that holds them, and the layer has none to push from: the volume is a single copy.
 - The refusal of an address inside a network of the calling boot server's cluster covers the provisioning network (`network_cidr`) and
