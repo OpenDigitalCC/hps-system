@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-net - set the bridge and the address the boot server container (hps-ips.service) runs on, on a deployed disk
+# host: IPS_BRIDGE and IPS_CONTAINER_ADDRESS of bootstrap.conf. Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap ips-net` over ctrl-exec. It writes bootstrap.conf (the old file kept as
+# bootstrap.conf.prev, the new one put in place by rename) and nothing else: no bridge is made here (layer-network makes the
+# bridge named by IPS_BRIDGE, with no port, at the next start of hps-network.service), no unit is touched, and IPS_ADDRESS (the
+# address the layer reaches its boot server at, for its bundle and its time) is never changed.
+#
+# Usage: bootstrap-ips-net --bridge br-NAME --address A.B.C.D/PFX [--dhcp-ip A.B.C.D] [--dhcp-iface NAME] [--service-address] [--apply]
+#        bootstrap-ips-net --default [--apply]       the container goes back to the boot bridge and the address of IPS_ADDRESS
+#
+# --dhcp-ip and --dhcp-iface are the cluster's network_dhcp_ip and network_dhcp_iface, as the boot server knows them.
+#
+# The refusals, each one line and each before anything is written (exit 3):
+#   no bootstrap.conf, or one that cannot be read; hps-ips.service is running (the container is stopped first); a bridge that is not
+#   br-NAME, an address that is not a.b.c.d/prefix (8 to 30), or the layer's own address (HOST_ADDRESS); on the boot bridge, an
+#   address of another prefix than HOST_ADDRESS has; on the boot bridge, the cluster's network_dhcp_ip as the address unless
+#   --service-address is given (that is the CUTOVER form: the container takes over the old boot server's address on the shared
+#   segment, which is for the single host that replaces it, with the old boot server stopped; the DHCP guard refuses the start
+#   while the old one answers); --service-address on a bridge that is not the boot bridge.
+# Output: "+ <step>" lines, "NOTE" lines for what the container will do with the values, then
+#   IPS-NET bridge=<b> address=<a> was-bridge=<b> was-address=<a> dry-run|done   and  DRY-RUN nothing was changed.
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_SYSTEMCTL (the systemctl command), HPS_IPSCMD_NO_ROOT_CHECK.
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-net: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SYSTEMCTL=${HPS_IPSCMD_SYSTEMCTL:-systemctl}
+
+log() { printf '[bootstrap-ips-net] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '11,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+note() { printf 'NOTE %s\n' "$*"; }
+
+BRIDGE="" ADDR="" DHCP_IP="" DHCP_IFACE="" SERVICE=0 DEFAULT=0 APPLY=0
+while (($#)); do
+  case $1 in
+    --bridge) [[ $# -ge 2 ]] || usage; BRIDGE=$2; shift 2 ;;
+    --address) [[ $# -ge 2 ]] || usage; ADDR=$2; shift 2 ;;
+    --dhcp-ip) [[ $# -ge 2 ]] || usage; DHCP_IP=$2; shift 2 ;;
+    --dhcp-iface) [[ $# -ge 2 ]] || usage; DHCP_IFACE=$2; shift 2 ;;
+    --service-address) SERVICE=1; shift ;;
+    --default) DEFAULT=1; shift ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+if ((DEFAULT)); then
+  [[ -z $BRIDGE$ADDR$DHCP_IP$DHCP_IFACE && $SERVICE == 0 ]] || { log "--default takes no other option but --apply"; usage; }
+else
+  [[ -n $BRIDGE && -n $ADDR ]] || { log "--bridge and --address are needed (or --default)"; usage; }
+fi
+
+if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "changing bootstrap.conf needs root"; fi
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+host=$(conf_get HOST_ADDRESS)
+boot=$(conf_get BOOT_BRIDGE br-prov)
+was_br=$(conf_get IPS_BRIDGE "$boot")
+was_addr=$(conf_get IPS_CONTAINER_ADDRESS)
+[[ -n $was_addr ]] || was_addr="$(conf_get IPS_ADDRESS)/${host#*/} (IPS_ADDRESS)"
+
+if $SYSTEMCTL is-active --quiet hps-ips.service 2> /dev/null; then
+  refuse "hps-ips.service is running: stop the boot server container first (the bridge and the address are read at its start)"
+fi
+
+if ((DEFAULT)); then
+  step "bootstrap.conf: IPS_BRIDGE and IPS_CONTAINER_ADDRESS removed (the container on $boot at the address of IPS_ADDRESS)"
+  if ((APPLY == 0)); then
+    printf 'IPS-NET default bridge=%s was-bridge=%s was-address=%s dry-run\n' "$boot" "$was_br" "$was_addr"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  conf_set "$PERSIST/bootstrap.conf" IPS_BRIDGE= IPS_CONTAINER_ADDRESS= || { log "cannot write bootstrap.conf: $CONF_ERR"; exit 1; }
+  printf 'IPS-NET default bridge=%s was-bridge=%s was-address=%s\n' "$boot" "$was_br" "$was_addr"
+  echo "IPS-NET done: the next start of hps-ips.service uses the boot bridge and the address of IPS_ADDRESS"
+  exit 0
+fi
+
+conf_check_value bridge "$BRIDGE" || refuse "--bridge is br-NAME (letters, digits and - , at most 15 characters): $BRIDGE"
+conf_check_value cidr "$ADDR" || refuse "--address is a.b.c.d/prefix (prefix 8 to 30): $ADDR"
+[[ -z $DHCP_IP ]] || conf_check_value ipv4 "$DHCP_IP" || refuse "--dhcp-ip is an IPv4 address: $DHCP_IP"
+aip=${ADDR%/*}
+apfx=${ADDR#*/}
+[[ $aip != "${host%/*}" ]] || refuse "$aip is the layer's own address (HOST_ADDRESS): the container needs one of its own"
+if [[ $BRIDGE == "$boot" ]]; then
+  [[ $apfx == "${host#*/}" ]] || refuse "on the boot bridge $boot the prefix is that of HOST_ADDRESS (/${host#*/}), not /$apfx"
+  if [[ -n $DHCP_IP && $aip == "$DHCP_IP" && $SERVICE == 0 ]]; then
+    refuse "$aip is the cluster's network_dhcp_ip, the address of the running boot server, and $boot is the segment it is on: this is the CUTOVER form and takes --service-address (stop the old boot server first; seed from a level replica)"
+  fi
+else
+  ((SERVICE == 0)) || refuse "--service-address is for the boot bridge $boot, the segment the old boot server is on: $BRIDGE is a bridge of its own"
+fi
+
+step "bootstrap.conf: IPS_BRIDGE=$BRIDGE IPS_CONTAINER_ADDRESS=$ADDR (the old file kept as bootstrap.conf.prev)"
+if [[ $BRIDGE != "$boot" ]]; then
+  step "the bridge $BRIDGE is made, with no port, by hps-network.service at the next start of the layer (reboot or systemctl restart hps-network.service)"
+fi
+if [[ -n $DHCP_IP && $aip != "$DHCP_IP" ]]; then
+  note "the container's services bind to network_dhcp_ip of its registry ($DHCP_IP), not to $aip: they listen where the cluster registry says"
+fi
+if [[ -n $DHCP_IFACE && $DHCP_IFACE != "$BRIDGE" ]]; then
+  note "the container's DHCP and TFTP bind to network_dhcp_iface of its registry ($DHCP_IFACE), not to $BRIDGE"
+fi
+
+if ((APPLY == 0)); then
+  printf 'IPS-NET bridge=%s address=%s was-bridge=%s was-address=%s dry-run\n' "$BRIDGE" "$ADDR" "$was_br" "$was_addr"
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+newbr=$BRIDGE
+[[ $BRIDGE != "$boot" ]] || newbr=""
+conf_set "$PERSIST/bootstrap.conf" "IPS_BRIDGE=$newbr" "IPS_CONTAINER_ADDRESS=$ADDR" || { log "cannot write bootstrap.conf: $CONF_ERR"; exit 1; }
+conf_load "$PERSIST/bootstrap.conf" || { log "the bootstrap.conf written does not parse: $CONF_ERR"; exit 1; }
+printf 'IPS-NET bridge=%s address=%s was-bridge=%s was-address=%s\n' "$BRIDGE" "$ADDR" "$was_br" "$was_addr"
+echo "IPS-NET done: the next start of hps-ips.service runs the container on $BRIDGE as $ADDR"

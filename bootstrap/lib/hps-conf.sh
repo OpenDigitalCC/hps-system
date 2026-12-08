@@ -51,6 +51,54 @@ conf_get() {
   fi
 }
 
+# conf_set FILE NAME=value...   FILE with each NAME set to its value (the line replaced where it is, else added at the end; an
+# empty value removes the line); every other line is copied byte for byte. The old file is kept as FILE.prev, and the new one
+# takes its place by rename (never half written). The values are plain: the caller has checked them. Returns 1 with CONF_ERR set
+# when nothing could be written; the file is then as it was.
+# shellcheck disable=SC2034  # CONF_ERR is read by the script that sourced this file
+conf_set() {
+  local file=$1 line last=0 kv name val tmp prev
+  shift
+  local -A want=() placed=()
+  local -a order=()
+  for kv in "$@"; do
+    name=${kv%%=*}
+    val=${kv#*=}
+    [[ $name =~ ^[A-Z][A-Z0-9_]*$ && $val =~ ^[A-Za-z0-9_./:@%+,-]*$ ]] || { CONF_ERR="conf_set: not a plain NAME=value: $kv"; return 1; }
+    want[$name]=$val
+    order+=("$name")
+  done
+  tmp=$file.new.$$
+  prev=$file.prev.new.$$
+  {
+    while :; do
+      if IFS= read -r line; then
+        last=0
+      elif [[ -n $line ]]; then
+        last=1
+      else
+        break
+      fi
+      if [[ $line =~ ^([A-Z][A-Z0-9_]*)= && -n ${want[${BASH_REMATCH[1]}]+x} ]]; then
+        name=${BASH_REMATCH[1]}
+        if [[ -n ${want[$name]} ]]; then printf '%s=%s\n' "$name" "${want[$name]}"; fi
+        placed[$name]=1
+        continue
+      fi
+      if ((last)); then printf '%s' "$line"; else printf '%s\n' "$line"; fi
+    done < "$file"
+    ((!last)) || printf '\n'
+    for name in "${order[@]}"; do
+      if [[ -z ${placed[$name]+x} && -n ${want[$name]} ]]; then printf '%s=%s\n' "$name" "${want[$name]}"; fi
+    done
+  } > "$tmp" 2> /dev/null || { rm -f -- "$tmp"; CONF_ERR="cannot write $tmp"; return 1; }
+  chmod --reference="$file" -- "$tmp" 2> /dev/null || true
+  cp -p -- "$file" "$prev" 2> /dev/null || { rm -f -- "$tmp" "$prev"; CONF_ERR="cannot copy $file"; return 1; }
+  if ! mv -f -- "$prev" "$file.prev"; then rm -f -- "$tmp" "$prev"; CONF_ERR="cannot keep $file.prev"; return 1; fi
+  if ! mv -f -- "$tmp" "$file"; then rm -f -- "$tmp"; CONF_ERR="cannot replace $file"; return 1; fi
+  return 0
+}
+
 conf_check_value() {
   local kind=$1 v=$2 o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' p
   case $kind in

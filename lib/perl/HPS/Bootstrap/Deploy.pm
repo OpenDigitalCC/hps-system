@@ -9,6 +9,7 @@ no warnings 'experimental::signatures';
 use JSON::PP ();
 use HPS::Registry;
 use HPS::Storage ();
+use HPS::Generation ();
 
 sub fail_with ($code, $msg) { die { code => $code, msg => $msg } }
 
@@ -191,6 +192,171 @@ sub disk_show ($self, $host) {
     fail_with(3, "host $host is not a bootstrap layer host (TYPE BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'") unless $type{BSL};
     my $res = $self->{runner}->call(mac => $mac, script => 'disk-show', args => []);
     return { %$res, mac => $mac, script => 'disk-show' };
+}
+
+# bsl_mac($host): the host key of a registered host of TYPE BSL, else the refusal
+sub bsl_mac ($self, $host) {
+    fail_with(2, '--host is required') unless defined $host && length $host;
+    my $reg = $self->{registry};
+    my $mac = $self->host_mac($host);
+    my %type = map { $_ => 1 } split /,/, ($reg->host_get($mac, 'TYPE') // '');
+    fail_with(3, "host $host is not a bootstrap layer host (TYPE BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'") unless $type{BSL};
+    return $mac;
+}
+
+# The boot server container of a disk host (docs/BOOTSTRAP.md, "The boot server on a disk host"): three fixed calls of node scripts of
+# the allowlist, each a dry run unless apply, each with arguments this module builds and none of the operator's own.
+
+# ips_net(%o): host, bridge, address (a.b.c.d/prefix), service_address, default, apply. The bridge and the address of the container
+# in bootstrap.conf of the host. The cluster's network_dhcp_ip and network_dhcp_iface go with the call, so that the node script can say
+# what the container's services will bind to and refuse the cutover form without --service-address.
+sub ips_net ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    my @args;
+    if ($o{default}) {
+        fail_with(2, '--default takes no --bridge, --address or --service-address') if defined $o{bridge} || defined $o{address} || $o{service_address};
+        @args = ('--default');
+    }
+    else {
+        fail_with(2, '--bridge and --address are required (or --default)') unless defined $o{bridge} && defined $o{address};
+        fail_with(2, "--bridge is br-NAME (letters, digits and -, at most 15 characters): $o{bridge}") unless $o{bridge} =~ /\Abr-[a-z0-9-]{1,12}\z/;
+        my $oct = qr/(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/;
+        fail_with(2, "--address is a.b.c.d/prefix (prefix 8 to 30): $o{address}")
+            unless $o{address} =~ m{\A$oct\.$oct\.$oct\.$oct/([0-9]{1,2})\z} && $1 >= 8 && $1 <= 30;
+        my $layout = $self->cluster_value('network_layout');
+        if (defined $layout) {
+            my $l = eval { JSON::PP->new->decode($layout) };
+            if (ref $l eq 'HASH') {
+                for my $n (sort keys %$l) {
+                    my $b = ref $l->{$n} eq 'HASH' ? $l->{$n}{bridge} : undef;
+                    fail_with(3, "--bridge $o{bridge} is the bridge of the cluster network '$n' (network_layout): the container needs a bridge of its own")
+                        if defined $b && $b eq $o{bridge};
+                }
+            }
+        }
+        @args = ('--bridge', $o{bridge}, '--address', $o{address});
+        my $ip = $self->cluster_value('network_dhcp_ip');
+        push @args, '--dhcp-ip', $ip if defined $ip && $ip =~ /\A[0-9.]+\z/;
+        my $if = $self->cluster_value('network_dhcp_iface');
+        push @args, '--dhcp-iface', $if if defined $if && $if =~ /\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}\z/;
+        push @args, '--service-address' if $o{service_address};
+    }
+    push @args, '--apply' if $o{apply};
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-net', args => \@args);
+    return { %$r, args => \@args, mac => $mac };
+}
+
+# archives($dir): the container image archives the boot server publishes, newest first: [ id, path, sha256 ]. An archive with no
+# readable .sha256 is not published.
+sub archives ($self) {
+    my $dir = "$self->{resources}/packages/cnh";
+    my @all;
+    if (opendir(my $dh, $dir)) { @all = readdir $dh; closedir $dh }
+    my @a;
+    for my $n (grep { /\Ahps-container-[0-9a-f]+\.tar\z/ } @all) {
+        my ($id) = $n =~ /\Ahps-container-([0-9a-f]+)\.tar\z/;
+        next unless -f "$dir/$n" && -f "$dir/$n.sha256";
+        open(my $fh, '<', "$dir/$n.sha256") or next;
+        my $txt = <$fh> // '';
+        close $fh;
+        my ($sha) = $txt =~ /\b([0-9a-f]{64})\b/;
+        next unless defined $sha;
+        push @a, [ $id, "$dir/$n", $sha, (stat "$dir/$n")[9] ];
+    }
+    return sort { $b->[3] <=> $a->[3] || $b->[0] cmp $a->[0] } @a;
+}
+
+# archive_image($path): the image name a docker-format archive holds (RepoTags of its manifest.json), read without loading it; undef
+# when the archive is not of that format or does not name exactly one image.
+sub archive_image ($self, $path) {
+    my $pid = open(my $fh, '-|') // return;
+    if (!$pid) {
+        open(STDERR, '>', '/dev/null');
+        exec('tar', '-xOf', $path, 'manifest.json') or exit 127;
+    }
+    my $json = do { local $/; <$fh> };
+    close $fh;
+    return unless defined $json && length $json;
+    my $m = eval { JSON::PP->new->decode($json) };
+    return unless ref $m eq 'ARRAY';
+    my %tags = map { ($_ => 1) } map { ref $_ eq 'HASH' && ref $_->{RepoTags} eq 'ARRAY' ? @{ $_->{RepoTags} } : () } @$m;
+    return unless keys %tags == 1;
+    my ($name) = keys %tags;
+    return $name =~ /\A[a-z0-9][a-z0-9._\/:@-]{0,254}\z/ && $name !~ /\.\./ ? $name : undef;
+}
+
+# ips_image(%o): host, archive (the id of hps-container-<id>.tar, default the newest published), image (default: read from the
+# archive), apply. The archive and its sha256 are the boot server's own files under packages/cnh.
+sub ips_image ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    fail_with(2, "--archive is the hex id of hps-container-<id>.tar: $o{archive}") if defined $o{archive} && $o{archive} !~ /\A[0-9a-f]+\z/;
+    my @pub = $self->archives;
+    fail_with(4, 'no container image archive is published: packages/cnh holds no hps-container-<id>.tar with a .sha256') unless @pub;
+    my ($pick) = defined $o{archive} ? (grep { $_->[0] eq $o{archive} } @pub) : ($pub[0]);
+    fail_with(4, "hps-container-$o{archive}.tar is not published (with a .sha256) in packages/cnh") unless $pick;
+    my ($id, $path, $sha) = @$pick;
+    my $image = $o{image};
+    if (defined $image) {
+        fail_with(2, "--image is an image reference (lower case): $image") unless $image =~ /\A[a-z0-9][a-z0-9._\/:@-]{0,254}\z/ && $image !~ /\.\./;
+    }
+    else {
+        $image = $self->archive_image($path)
+            // fail_with(2, "the image name of hps-container-$id.tar cannot be read from the archive without loading it (it is not a docker-format archive with one image): give --image NAME");
+    }
+    my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip') // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
+    my @args = ('--archive-url', "http://$ips/packages/cnh/hps-container-$id.tar", '--sha256', $sha, '--size', -s $path, '--image', $image);
+    push @args, '--apply' if $o{apply};
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-image', args => \@args);
+    return { %$r, args => \@args, mac => $mac, archive => $id, image => $image, sha256 => $sha };
+}
+
+# system_tarball(): the hps-system tarball of the newest manifest hps-cnh-publish wrote (packages/cnh/latest names it): { url, sha256,
+# size } of the entry hps-system.tar.gz, or undef and the reason when none is published with a checksum and the file is there.
+sub system_tarball ($self) {
+    my $dir = "$self->{resources}/packages/cnh";
+    open(my $lf, '<', "$dir/latest") or return (undef, 'packages/cnh/latest does not exist: nothing was published with hps-cnh-publish');
+    my $latest = <$lf> // '';
+    close $lf;
+    my ($ms) = $latest =~ /\A\s*([0-9a-f]{64})\s*\z/;
+    return (undef, 'packages/cnh/latest does not hold a manifest sha256') unless defined $ms;
+    open(my $mf, '<', "$dir/manifest-$ms.json") or return (undef, "the manifest $ms that latest names is not there");
+    my $json = do { local $/; <$mf> };
+    close $mf;
+    my $m = eval { JSON::PP->new->decode($json) };
+    return (undef, "the manifest $ms cannot be read") unless ref $m eq 'HASH' && ref $m->{files} eq 'ARRAY';
+    my ($e) = grep { ref $_ eq 'HASH' && ($_->{path} // '') eq 'hps-system.tar.gz' } @{ $m->{files} };
+    return (undef, "the manifest $ms lists no hps-system.tar.gz") unless $e;
+    return (undef, "the manifest $ms gives hps-system.tar.gz no sha256 or size")
+        unless ($e->{sha256} // '') =~ /\A[0-9a-f]{64}\z/ && ($e->{size} // '') =~ /\A[1-9][0-9]*\z/;
+    return (undef, "the manifest $ms names a tarball that is not packages/cnh/hps-system-<16 hex>.tar.gz") unless ($e->{url} // '') =~ m{\Apackages/cnh/(hps-system-[0-9a-f]{16}\.tar\.gz)\z};
+    my $file = "$dir/$1";
+    return (undef, "the tarball $1 of the manifest $ms is not in packages/cnh (pruned?)") unless -f $file && -s $file == $e->{size};
+    return ({ url => $e->{url}, sha256 => $e->{sha256}, size => $e->{size} }, undef);
+}
+
+# ips_seed(%o): host, from_replica, empty, max_behind (default 5), apply. srv and hps-system of the container on the state volume of
+# the host, from the replica the host holds and the tarball this boot server publishes. The boot server's generation is read here,
+# at the time of the call, and goes with it. --empty is refused: the container makes an empty /srv at its start but starts no
+# service without a configured cluster, and nothing here makes one (docs/BOOTSTRAP.md).
+sub ips_seed ($self, %o) {
+    fail_with(2, '--from-replica is required') unless $o{from_replica} || $o{empty};
+    fail_with(2, '--from-replica and --empty do not go together') if $o{from_replica} && $o{empty};
+    my $mac = $self->bsl_mac($o{host});
+    fail_with(3, 'an empty start is not made by this verb: the container makes its /srv at the first start but starts no service until a cluster is configured (scripts/cluster-bootstrap.sh, run once in the image with srv mounted; cnh-ips-cluster-bootstrap does it on a container host), and nothing here runs that. Seed from a replica')
+        if $o{empty};
+    my $behind = $o{max_behind} // 5;
+    fail_with(2, "--max-behind is a number: $behind") unless $behind =~ /\A[0-9]+\z/;
+    my $gen = eval { HPS::Generation::current() };
+    fail_with(4, 'the boot server\'s generation cannot be read (hps-config/GENERATION)') unless defined $gen && $gen =~ /\A[0-9]+\z/;
+    my @args = ('--from-replica', '--ips-generation', $gen, '--max-behind', $behind);
+    my ($sys, $why) = $self->system_tarball;
+    if ($sys) {
+        my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip') // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
+        push @args, '--system-url', "http://$ips/$sys->{url}", '--system-sha256', $sys->{sha256}, '--system-size', $sys->{size};
+    }
+    push @args, '--apply' if $o{apply};
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-seed', args => \@args);
+    return { %$r, args => \@args, mac => $mac, generation => $gen, (defined $why ? (system_note => $why) : ()) };
 }
 
 1;

@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-image - bring the boot server container's image archive to hps-persist of a deployed disk host and name it in
+# bootstrap.conf (IPS_IMAGE, IPS_IMAGE_ARCHIVE, IPS_IMAGE_SHA256), which is what bootstrap-ips-prepare loads at the start of
+# hps-ips.service. Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap ips-image` over ctrl-exec, which gives the archive URL on the boot server
+# (http://<boot server>/packages/cnh/hps-container-<id>.tar), the sha256 and the size the boot server publishes for it
+# (hps-container-<id>.tar.sha256 and the file itself) and the image name. The archive is fetched to hps-persist
+# (<hps-persist>/ips-image/hps-container-<id>.tar.part, the one file the script writes there), checked against the sha256, and only
+# then put in place by rename; bootstrap.conf follows (the old file kept as bootstrap.conf.prev). Nothing is loaded into the
+# container store here: bootstrap-ips-prepare does that at the next start. An archive already there with the right sha256 is not
+# fetched again. The archive the old IPS_IMAGE_ARCHIVE named (in the same directory) is removed after bootstrap.conf names the new
+# one.
+#
+# Usage: bootstrap-ips-image --archive-url URL --sha256 HEX --size BYTES --image NAME [--apply]
+#
+# The refusals, each one line and each before anything is written (exit 3):
+#   no bootstrap.conf or one that cannot be read; a URL that is not .../packages/cnh/hps-container-<hex>.tar; a sha256, size or
+#   image name that is not one; hps-persist with less free space than the archive needs (the line names the free space and the
+#   need); an archive whose sha256 is not the published one (the part file is removed and bootstrap.conf is not touched); an
+#   archive in docker format that holds no image of the name given.
+# Output: "+ <step>" lines, then  IPS-IMAGE image=<name> archive=<path> sha256=<hex> bytes=<n> mode=fetch|present dry-run|done.
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_ALLOW_FILE_URL.
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-image: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+MARGIN=$((16 * 1024 * 1024))   # the filesystem's own use and the next archive's name, over the archive
+
+log() { printf '[bootstrap-ips-image] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+
+URL="" SHA="" SIZE="" IMAGE="" APPLY=0
+while (($#)); do
+  case $1 in
+    --archive-url) [[ $# -ge 2 ]] || usage; URL=$2; shift 2 ;;
+    --sha256) [[ $# -ge 2 ]] || usage; SHA=$2; shift 2 ;;
+    --size) [[ $# -ge 2 ]] || usage; SIZE=$2; shift 2 ;;
+    --image) [[ $# -ge 2 ]] || usage; IMAGE=$2; shift 2 ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+[[ -n $URL && -n $SHA && -n $SIZE && -n $IMAGE ]] || { log "--archive-url, --sha256, --size and --image are all needed"; usage; }
+
+for t in sha256sum df; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done
+command -v curl > /dev/null 2>&1 || { log "curl is not installed"; exit 4; }
+if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "writing hps-persist needs root"; fi
+
+if [[ $URL =~ ^http://[A-Za-z0-9.:-]+/packages/cnh/(hps-container-[0-9a-f]+\.tar)$ ]] \
+  || { [[ -n ${HPS_IPSCMD_ALLOW_FILE_URL:-} && $URL =~ ^file://.*/(hps-container-[0-9a-f]+\.tar)$ ]]; }; then
+  NAME=${BASH_REMATCH[1]}
+else
+  refuse "--archive-url is http://<boot server>/packages/cnh/hps-container-<hex>.tar: $URL"
+fi
+conf_check_value sha256 "$SHA" || refuse "--sha256 is 64 hex digits: $SHA"
+[[ $SIZE =~ ^[1-9][0-9]{0,12}$ ]] || refuse "--size is the archive's size in bytes: $SIZE"
+conf_check_value image "$IMAGE" || refuse "--image is an image reference (lower case): $IMAGE"
+
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+old_archive=$(conf_get IPS_IMAGE_ARCHIVE)
+DIR=$PERSIST/ips-image
+FINAL=$DIR/$NAME
+CONF_PATH=/hps-persist/ips-image/$NAME
+
+# the archive is there already and right: nothing to fetch
+MODE=fetch
+if [[ -f $FINAL ]]; then
+  have=$(sha256sum -- "$FINAL" | cut -d' ' -f1)
+  [[ $have != "$SHA" ]] || MODE=present
+fi
+
+avail=$(df -B1 --output=avail -- "$PERSIST" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
+[[ $avail =~ ^[0-9]+$ ]] || refuse "the free space of $PERSIST cannot be read"
+if [[ $MODE == fetch ]]; then
+  (("$avail" >= SIZE + MARGIN)) \
+    || refuse "hps-persist has $((avail / 1048576)) MiB free and the archive needs $(((SIZE + MARGIN) / 1048576)) MiB ($((SIZE / 1048576)) MiB and the margin): not enough room"
+fi
+
+if [[ $MODE == present ]]; then
+  step "$CONF_PATH is on hps-persist with the published sha256: nothing is fetched"
+else
+  step "fetch $URL to $CONF_PATH.part ($((SIZE / 1048576)) MiB; $((avail / 1048576)) MiB free on hps-persist)"
+  step "check the sha256 against the published $SHA, then rename into place"
+fi
+step "bootstrap.conf: IPS_IMAGE=$IMAGE IPS_IMAGE_ARCHIVE=$CONF_PATH IPS_IMAGE_SHA256=$SHA (the old file kept as bootstrap.conf.prev)"
+if ((APPLY == 0)); then
+  printf 'IPS-IMAGE image=%s archive=%s sha256=%s bytes=%s mode=%s dry-run\n' "$IMAGE" "$CONF_PATH" "$SHA" "$SIZE" "$MODE"
+  echo "DRY-RUN nothing was changed (the archive is fetched and checked with --apply)"
+  exit 0
+fi
+
+mkdir -p -- "$DIR"
+if [[ $MODE == fetch ]]; then
+  part=$FINAL.part
+  rm -f -- "$part"
+  curl -fsS --max-time 3600 -o "$part" "$URL" || { rm -f -- "$part"; log "cannot fetch $URL; nothing was kept"; exit 1; }
+  got=$(sha256sum -- "$part" | cut -d' ' -f1)
+  if [[ $got != "$SHA" ]]; then
+    rm -f -- "$part"
+    refuse "the archive has sha256 $got, the boot server publishes $SHA: nothing was kept and bootstrap.conf is untouched"
+  fi
+  # an archive in docker format names its images; one that does not hold the one asked for is not the archive meant
+  if command -v jq > /dev/null 2>&1 && tags=$(tar -xOf "$part" manifest.json 2> /dev/null | jq -r '.[].RepoTags[]?' 2> /dev/null) && [[ -n $tags ]]; then
+    if ! grep -qxF -- "$IMAGE" <<< "$tags"; then
+      rm -f -- "$part"
+      refuse "the archive holds the image(s) $(tr '\n' ' ' <<< "$tags")and not $IMAGE: nothing was kept"
+    fi
+  fi
+  mv -f -- "$part" "$FINAL"
+fi
+conf_set "$PERSIST/bootstrap.conf" "IPS_IMAGE=$IMAGE" "IPS_IMAGE_ARCHIVE=$CONF_PATH" "IPS_IMAGE_SHA256=$SHA" \
+  || { log "cannot write bootstrap.conf: $CONF_ERR (the archive stays on hps-persist)"; exit 1; }
+conf_load "$PERSIST/bootstrap.conf" || { log "the bootstrap.conf written does not parse: $CONF_ERR"; exit 1; }
+if [[ -n $old_archive && $old_archive != "$CONF_PATH" && $old_archive == /hps-persist/ips-image/hps-container-*.tar && $old_archive != *..* ]]; then
+  rm -f -- "$PERSIST/ips-image/${old_archive##*/}"
+  step "removed the superseded archive ${old_archive##*/}"
+fi
+printf 'IPS-IMAGE image=%s archive=%s sha256=%s bytes=%s mode=%s\n' "$IMAGE" "$CONF_PATH" "$SHA" "$SIZE" "$MODE"
+echo "IPS-IMAGE done: hps-ips.service loads $IMAGE from the archive at its next start"

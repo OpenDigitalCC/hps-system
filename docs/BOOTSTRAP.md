@@ -444,7 +444,9 @@ Name | Used by | Meaning
 :--- | :--- | :---
 `STATE_DEVICE`, `STATE_NAME`, `STATE_MOUNT` | `state-key` | the state volume's device (part 5, or `/dev/md/hps-state`), its mapper name and its mount point (default `/var/lib/hps-ips`)
 `KEY_SERVERS`, `KEY_THRESHOLD`, `RETRY_SECONDS`, `RECOVERY_LABEL` | `state-key` | the Tang servers (`hps-bootstrap deploy --key-server`) and the number needed, the retry time, the label of the recovery device
-`IPS_ADDRESS` | timesync, `bootstrap-ips-prepare` | the boot server's address: the layer's own boot server answers on it (and a layer that does not hold the boot server asks it)
+`IPS_ADDRESS` | timesync, `bootstrap-ips-prepare` | the boot server's address: the layer's own boot server answers on it (and a layer that does not hold the boot server asks it). It is where the layer reaches its boot server and is not changed by `ips-net`
+`IPS_BRIDGE` | `layer-network`, `bootstrap-ips-prepare` | the bridge the container's address is put on and the DHCP guard probes (default `BOOT_BRIDGE`); another name is made with no port. Set by `hps-bootstrap ips-net`
+`IPS_CONTAINER_ADDRESS` | `bootstrap-ips-prepare` | the container's address, `a.b.c.d/p` (default `IPS_ADDRESS` with the prefix of `HOST_ADDRESS`). Set by `hps-bootstrap ips-net`
 `HOST_ADDRESS` | `layer-network` | the layer's own address with its prefix, `a.b.c.d/p`, p from 8 to 30
 `HOST_GATEWAY` | `layer-network` | the default route (optional)
 `HOST_NAME` | `layer-network` | the host name (one label)
@@ -452,7 +454,7 @@ Name | Used by | Meaning
 `BOOT_BRIDGE` | `layer-network`, `bootstrap-slot-write` | the bridge on the boot NIC (default `br-prov`)
 `BOOT_CONSOLE` | `bootstrap-slot-write` | `ttyS0` to `ttyS3`, put on the kernel line
 `KVM_NESTED` | `layer-init` | `yes` (default) or `no`: nested virtualisation for the machines of the base, which run machines of their own
-`IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | `bootstrap-ips-prepare` | the boot server's container image, the archive of it on `hps-persist`, and the archive's sha256
+`IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | `bootstrap-ips-prepare` | the boot server's container image, the archive of it on `hps-persist`, and the archive's sha256. Written by `bootstrap-deploy --ips-image-archive` or by `hps-bootstrap ips-image`; `init` starts `hps-ips.service` only when `IPS_IMAGE` is set
 
 What persists besides `bootstrap.conf`: `network_layout` (the cluster key of that name, kept exactly as the cluster
 holds it, the one JSON object `net-bridge-ensure` reads and not a second format), the IPS image archive, the Tang
@@ -657,6 +659,103 @@ cannot open, rotate or close a volume, and the key is never an argument, a log l
 
 
 
+## The boot server on a disk host
+
+A disk host of the layer runs the boot server as the container `hps-ips.service` starts, for ONE host that starts itself: no standby,
+no holder rule, no OpenSVC. Three verbs of `hps-bootstrap` bring one up on a deployed host (TYPE BSL), each through ctrl-exec, each a
+dry run unless `--apply`, each refusal one line before any write (exit 3), each write atomic. The node scripts are in the layer's
+allowlist with the `bootstrap` profile and take only the arguments the verb builds.
+
+Verb | Node script | Makes | Refuses
+:--- | :--- | :--- | :---
+`hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/P [--service-address] [--apply]` | `bootstrap-ips-net` | `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` in `bootstrap.conf` (the old file kept as `bootstrap.conf.prev`). `--default` removes both | `hps-ips.service` running; a bridge that is not `br-NAME` or is the bridge of a cluster network; the layer's own address; on the boot bridge, the cluster's `network_dhcp_ip` without `--service-address`
+`hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]` | `bootstrap-ips-image` | the archive `hps-persist/ips-image/hps-container-<id>.tar` and `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | a sha256 that is not the published one; too little room on `hps-persist` (the line names the free space and the need); an archive that holds another image than the one named
+`hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]` | `bootstrap-ips-seed` | `srv/` and `hps-system/` on the state volume, `srv.prev` and `hps-system.prev`, and `ips-seed.meta` | the container running; no replica, or one that does not verify; a replica more than N generations (default 5) behind this boot server's generation at the time of the call; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
+
+`hps-bootstrap disk-show HOST` reports all of it in its section `ips`: the three image keys, whether the archive is on `hps-persist` and its
+size, `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` with the defaults they stand for, and, when the state volume is mounted, whether `srv` and
+`hps-system` exist (and their `.prev`), and the generation `srv` was seeded from.
+
+### The bridge and the address of the container
+
+`IPS_ADDRESS` stays what it was: the address the layer reaches its boot server at (its bundle, its time). It is not the container's address on a
+test host. The container's own values are new keys, and both default to today's behaviour:
+
+- `IPS_BRIDGE`: the bridge the container's address is put on and the DHCP guard probes. Default `BOOT_BRIDGE`. When it names another
+  bridge, `layer-network` makes it at every start of `hps-network.service` as a `systemd-networkd` bridge with no port and no address
+  (`05-hps-<name>.netdev`, `06-hps-<name>.network`): a segment of its own that nothing else is on. `bootstrap-ips-prepare` refuses to start
+  while that bridge does not exist, and says which unit makes it.
+- `IPS_CONTAINER_ADDRESS`: `a.b.c.d/prefix`. Default `IPS_ADDRESS` with the prefix of `HOST_ADDRESS`.
+
+`bootstrap-ips-prepare` probes the guard out of `IPS_BRIDGE`, so a boot server answering on that segment stops the start, and writes `ips.env`
+with that bridge and address. `hps-ips-launch` puts the address on the bridge with `ip addr replace`.
+
+The container's services do not bind to `IPS_CONTAINER_ADDRESS`. dnsmasq and lighttpd read the cluster keys of the registry the container is
+started on: lighttpd binds to `network_dhcp_ip`, dnsmasq to `network_dhcp_ip` on the interface `network_dhcp_iface`
+(`create_config_lighttpd`, `create_config_dnsmasq`). A container seeded from a replica therefore serves only when `IPS_CONTAINER_ADDRESS` is
+that `network_dhcp_ip` and `IPS_BRIDGE` is that `network_dhcp_iface`. `ips-net` prints a `NOTE` line for each of the two that differs. On an
+isolated bridge the address of the real boot server is harmless, which is how a test host is built: its bridge is named as the cluster's
+`network_dhcp_iface`, so its boot bridge (`deploy --bridge`) has another name.
+
+### A test host on a bridge of its own
+
+The host is deployed (`hps-bootstrap deploy`, `docs/BOOTSTRAP.md` "Deployment") with `--bridge` a name other than the cluster's
+`network_dhcp_iface`, and its state volume is open. `$IFACE` is `network_dhcp_iface`, `$IP` is `network_dhcp_ip` and `$P` its prefix, as
+the cluster key `network_dhcp_ip` and the network's CIDR give them. The container's image archive is put last because `init` starts
+`hps-ips.service` on a host whose `bootstrap.conf` names an image (and `hps-ips-launch` refuses a start with no `srv`, `hps-system`; the unit
+would then be tried again every 15 seconds).
+
+1. `hps-state push --target HOST` (or the timer's own push), then `hps-bootstrap ips-seed HOST --from-replica`: the dry run names the replica
+   generation, this boot server's generation and the tarball. Then `--apply`. The replica of the test is a copy of the real state, which holds
+   the dispatcher's key material: the test host is as trusted as the boot server.
+2. `hps-bootstrap ips-net HOST --bridge $IFACE --address $IP/$P --apply`. Its dry run prints no `NOTE`.
+3. Restart the layer's network so the bridge exists (a reboot of the host; `hps-network.service` is not allowlisted).
+4. `hps-bootstrap ips-image HOST --apply`. The dry run says the archive, its size and the room.
+5. `hps-node bundle-refresh HOST`: its `init` starts `hps-ips.service` (or the host's next boot does).
+6. `hps-bootstrap disk-show HOST` shows the `ips` section whole; the journal of `hps-ips` shows the guard line, `ips.env` and the container.
+
+### The single-host cutover
+
+The verbs run on the boot server that is running now and reach the host through its ctrl-exec, so the old boot server has to be up while
+the host is prepared and is stopped only after. The container takes over the old boot server's address on the shared segment, and the
+guard is what keeps the two from running together.
+
+1. Stop changes to the cluster (nothing writes the registry), push the state, and confirm the replica is level:
+   `hps-bootstrap ips-seed HOST --from-replica --max-behind 0` (dry run: `behind=0`), then `--apply`.
+2. `hps-bootstrap ips-net HOST --bridge <boot bridge> --address <network_dhcp_ip>/<prefix> --service-address --apply`. Without
+   `--service-address` the verb refuses the cluster's own boot server address on the boot bridge, and says this is the cutover form.
+3. `hps-bootstrap ips-image HOST --apply`.
+4. Stop the old boot server (the verbs are not available after this point).
+5. Start `hps-ips.service` on the host (its console, or a reboot). `bootstrap-ips-prepare` probes the segment first: while the old boot server
+   still answers, the start is refused (exit 3) and tried again every 15 seconds, so an overlap cannot happen. A probe that could not
+   run does not stop the start (a cold start on a network that cannot be probed).
+
+Between 1 and 4 any change of the registry is lost. The replica is kept at the generation of step 1: the verb's `--max-behind` is the
+check at the time of the call, and nothing stops a write after it.
+
+### What a container seeded this way can and cannot serve
+
+`hps-resources` (boot images, packages; gigabytes) is NOT seeded by these verbs, and the container makes an empty `/srv/hps-resources`. From
+the code that reads `/srv`:
+
+- Served from what is seeded: the DHCP and TFTP answers (dnsmasq, the loaders copied from the image), the boot manager of iPXE
+  (`hps-system/http`), the registry and the keys of the cluster, the ctrl-exec dispatcher with its CA and agents, DNS, time and syslog; the
+  node and layer bundles are built from the `hps-system` tree.
+- Served from `hps-resources`, and so answered with 404 until it is filled: `/nixos/` (kernel, initrd and root of every node pin), `/bootstrap/`
+  (the bootstrap image: no RAM boot of a layer host, no `hps-bootstrap deploy`, no `hps-bootstrap update`), `/distros/`, `/starter/`,
+  `/images/` (guest base images), `/packages/` (the ctrl-exec tarball, the container archives, the `hps-cnh-publish` trees), `/nix-cache/`,
+  `/vendor/`.
+- So a booted node reaches the boot manager and then fails to fetch its kernel. The host that serves the real resources has to be the way
+  they reach the new boot server, and that way is not in this change.
+
+### Not made here
+
+`--empty` is refused. The container makes an empty `/srv` itself at its start (`hps_system_initialize`: `hps.conf`, the four base directories
+and the system registry), but with no active cluster `run-hps.sh` says "No cluster configured - services will not be started". A cluster is
+made by `scripts/cluster-bootstrap.sh` (or `cli/cluster-configure.sh`), run once in the image with `srv` mounted; that is what
+`cnh-ips-cluster-bootstrap` does on a container host. No verb of the layer runs it, so an empty start would need that and its arguments
+(name, DHCP interface, network, boot server address, DHCP range, DNS domain).
+
 ## The layer's bundle
 
 The layer's scripts, units and allowlist are not in the image. They are one bundle, built by the same deterministic builder as the node
@@ -715,7 +814,10 @@ actions/agent-setup
 actions/boot-disk-layout
 actions/bootstrap-agent
 actions/bootstrap-deploy
+actions/bootstrap-ips-image
+actions/bootstrap-ips-net
 actions/bootstrap-ips-prepare
+actions/bootstrap-ips-seed
 actions/bootstrap-slot-write
 actions/bootstrap-trial-confirm
 actions/bootstrap-update
@@ -939,7 +1041,7 @@ and allowlisted in `bootstrap/allowlist` with the options of the node bundle's a
 `dataset-unlock` script and `image-fetch` (they need a pool, which a base never holds), `net-vlan-address` and
 `net-vxlan-*` (the transit and workload networks of compute hosts) and the `cnh-*` scripts (the layer
 starts its boot server by a unit). `t/523-bootstrap-node-scripts.t` holds the three lists equal and every file present.
-The layer's own scripts that the boot server runs are `bootstrap-deploy`, `bootstrap-slot-write` and `bootstrap-update`, with the
+The layer's own scripts that the boot server runs are `bootstrap-deploy`, `bootstrap-slot-write`, `bootstrap-update` and the three of "The boot server on a disk host" (`bootstrap-ips-net`, `bootstrap-ips-image`, `bootstrap-ips-seed`), with the
 `bootstrap` profile (`bootstrap-trial-confirm` is the layer's own, run by `init`, and is not allowlisted), next to the two `ips-state-*` scripts.
 
 ### Cold start
@@ -996,7 +1098,8 @@ the layer's own bridge.
   `live-media-path=` by label), `fetch=` from the boot server in the RAM boot, the order of `hps-network` and
   `systemd-networkd` with the bridge, the agent's pairing from the layer host, and `libvirtd.service` in the image.
 - Whether the IPS image archive fits on `hps-persist` (1 GiB by default; `boot-disk-layout --persist-size` makes it
-  larger) and how it gets there: the deploy writes the keys and the operator puts the file.
+  larger): `hps-bootstrap ips-image` refuses without the room and names the free space, and a host that has the room has not been
+  tried with the real archive (about 218 MB).
 - The DHCP guard cannot see a second boot server that answers from the same address as this one (a twin after a copy);
   it sees another address.
 - The first boot of the real image in a VM, and then on the DL360, are the checks of stage 3.
@@ -1014,6 +1117,27 @@ the layer's own bridge.
   old slot until the next update writes both; the mirror of `hps-persist` and `hps-state` is not consulted.
 - The rule that an update refuses to name the holder of the boot server is NOT enforced: the holder and standby state is not built, and
   `refuse_holder` is a hook that refuses nothing. The standby-first order is the operator's.
+- The boot server on a disk host ("The boot server on a disk host") is tested on fixtures only (a fixture replica, a file:// published
+  directory, shims for `systemctl`, `df`, `podman` and the guard), never on a booted host and never with the real container. Not shown:
+  that the portless bridge `layer-network` makes comes up with `ConfigureWithoutCarrier` and takes the address `hps-ips-launch` puts on
+  it; that the DHCP probe works out of a bridge with no port and no carrier (a probe that cannot run does not stop the start, so a failure
+  here would show as the line "could not run", not as a refusal); that `podman image exists` finds an image by the name the archive's
+  `RepoTags` gives when podman prints it with `localhost/`; that the container, started on the seeded `srv` and `hps-system`, reaches
+  a configured cluster, binds dnsmasq and lighttpd to the registry's address and interface and passes `pre-start-checks.sh` with an
+  empty `hps-resources`; that a copy of the replica made as root keeps the owners and modes the container's user needs (the verb copies
+  with `cp -a`; `hps-state verify` is the check of the replica, not of the copy); and the time of the unpack and of the copy.
+- The container's address is not the address its services bind to: the registry decides that (see "The bridge and the address of the
+  container"). A test host that is to serve on a bridge of its own needs `IPS_BRIDGE` named as the cluster's `network_dhcp_iface`, and its
+  boot bridge another name; no verb changes the registry of the seeded copy.
+- The cutover order has the old boot server stopped after the host is prepared, because the verbs go through it. Changes of the
+  registry between the seed and the stop are lost, and nothing refuses them. The start of `hps-ips.service` after the stop is the
+  operator's (the host's console or a reboot): no allowlisted script starts a unit.
+- `hps-resources` is not delivered to the host. A container seeded as described has none of the boot images, the bootstrap image, the
+  distributions or the packages (see "What a container seeded this way can and cannot serve").
+- The name of the image in the archive is read from `manifest.json` of a docker-format archive (`podman save --format docker-archive`). An
+  OCI archive names no `RepoTags`, and `--image NAME` is then required.
+- `hps-state promote` and `live/` are not used: the seed copies `replica/current`, not `live/`, and nothing maps `live/` to `srv/`.
+  The holder test that would make `live/` the state of a running boot server is not built (docs/STATE.md).
 - A first deployment after an update (the `--first-deployment` wipe) is unchanged and loses the state volume as before; the update is the
   way that does not.
 

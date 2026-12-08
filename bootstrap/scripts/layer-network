@@ -5,8 +5,10 @@
 # Run by hps-network.service. The boot NIC (the one with BOOT_NIC_MAC) becomes a port of the bridge BOOT_BRIDGE
 # (default br-prov), which keeps the NIC's MAC and carries the layer's own address HOST_ADDRESS (an IPv4 address
 # with its prefix) and, when HOST_GATEWAY is set, the default route. This is what hps-net does on a thin host with
-# the host key boot_bridge. The boot server's own address (IPS_ADDRESS) is put on the same bridge by
-# hps-ips.service when this host holds the boot server, and the tap of each guest that uses br-prov joins it.
+# the host key boot_bridge. The boot server container's address (IPS_CONTAINER_ADDRESS, else IPS_ADDRESS) is put on the same
+# bridge by hps-ips.service when this host holds the boot server, and the tap of each guest that uses br-prov joins it.
+# When IPS_BRIDGE names another bridge, that one is made too, with no port and no address: a segment of its own for the
+# container (a test host that must not share a segment with another boot server). The address is put on it by hps-ips.service.
 # The files go to /run/systemd/network (sorted before the bundle's 20-hps-boot.network, which asks DHCP of any
 # ethernet NIC and stays in force on a RAM boot for a deployment, when there is no bootstrap.conf). The name of the
 # host (HOST_NAME) is set too.
@@ -48,6 +50,8 @@ fi
 conf_check_value cidr "$addr" || refuse "HOST_ADDRESS is a.b.c.d/prefix (prefix 8 to 30): $addr"
 conf_check_value mac "$mac" || refuse "BOOT_NIC_MAC is aa:bb:cc:dd:ee:ff in lower case: $mac"
 conf_check_value bridge "$br" || refuse "BOOT_BRIDGE is br-NAME: $br"
+ibr=$(conf_get IPS_BRIDGE "$br")
+conf_check_value bridge "$ibr" || refuse "IPS_BRIDGE is br-NAME: $ibr"
 [[ -z $gw ]] || conf_check_value ipv4 "$gw" || refuse "HOST_GATEWAY is an IPv4 address: $gw"
 [[ -z $name ]] || conf_check_value name "$name" || refuse "HOST_NAME is one host label: $name"
 
@@ -79,6 +83,28 @@ EOF
   printf 'LinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\n'
 } > "$NETDIR/06-hps-$br.network"
 log "$br on the NIC $mac with $addr${gw:+, default route via $gw}"
+if [[ $ibr != "$br" ]]; then
+  cat > "$NETDIR/05-hps-$ibr.netdev" << EOF
+# written by layer-network from bootstrap.conf: the container's bridge, with no port
+[NetDev]
+Name=$ibr
+Kind=bridge
+
+[Bridge]
+STP=no
+EOF
+  cat > "$NETDIR/06-hps-$ibr.network" << EOF
+# written by layer-network: the container's bridge carries no address here (hps-ips.service puts the container's on it)
+[Match]
+Name=$ibr
+
+[Network]
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+ConfigureWithoutCarrier=yes
+EOF
+  log "$ibr with no port, for the boot server container"
+fi
 hn=${HPS_HOSTNAME_FILE-/etc/hostname}
 if [[ -n $name && -n $hn ]]; then
   printf '%s\n' "$name" > "$hn"

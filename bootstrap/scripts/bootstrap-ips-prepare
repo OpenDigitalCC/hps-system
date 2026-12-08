@@ -10,10 +10,14 @@
 #      offers.
 #   2. The boot server image is there: already in the container store, or loaded from IPS_IMAGE_ARCHIVE (on hps-persist),
 #      whose sha256 must be IPS_IMAGE_SHA256 before it is loaded.
-#   3. <STATE_MOUNT>/ips.env (IMAGE, IFACE, ADDRESS) is written from bootstrap.conf, the file hps-ips-launch reads: the boot
-#      server's address IPS_ADDRESS, with the prefix of HOST_ADDRESS, on the bridge BOOT_BRIDGE. The bridge is the boot
-#      NIC's (layer-network): the layer's address and the boot server's both sit on it, the container runs with the host
-#      network, and no macvlan is used.
+#   3. <STATE_MOUNT>/ips.env (IMAGE, IFACE, ADDRESS) is written from bootstrap.conf, the file hps-ips-launch reads. The
+#      container's address is IPS_CONTAINER_ADDRESS (a.b.c.d/prefix) when it is set, else IPS_ADDRESS with the prefix of
+#      HOST_ADDRESS; its bridge is IPS_BRIDGE when it is set, else BOOT_BRIDGE. The boot bridge is the boot NIC's
+#      (layer-network): the layer's address and the container's both sit on it. An IPS_BRIDGE of another name is a bridge
+#      with no port that layer-network makes (a segment of its own: nothing else on it); the container runs with the host
+#      network, and no macvlan is used. The DHCP probe goes out of the container's bridge.
+#      IPS_ADDRESS stays the address the layer reaches its boot server at (bundle, time): it is never the container's
+#      address of a test host.
 # Exit: 0 ready, 3 refused (a key missing or malformed, another boot server answers, the archive does not match), 1 a command
 # failed. Test hooks: HPS_PERSIST, HPS_GUARD (the hps-dhcp-guard command), HPS_IPS_DIR (the state mount).
 
@@ -36,6 +40,8 @@ conf_load "$PERSIST/bootstrap.conf" || refuse "$CONF_ERR"
 ips=$(conf_get IPS_ADDRESS)
 host=$(conf_get HOST_ADDRESS)
 br=$(conf_get BOOT_BRIDGE br-prov)
+ibr=$(conf_get IPS_BRIDGE "$br")
+caddr=$(conf_get IPS_CONTAINER_ADDRESS)
 img=$(conf_get IPS_IMAGE)
 archive=$(conf_get IPS_IMAGE_ARCHIVE)
 want=$(conf_get IPS_IMAGE_SHA256)
@@ -43,17 +49,27 @@ dir=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
 conf_check_value ipv4 "$ips" || refuse "IPS_ADDRESS is an IPv4 address: '$ips'"
 conf_check_value cidr "$host" || refuse "HOST_ADDRESS is a.b.c.d/prefix: '$host'"
 conf_check_value bridge "$br" || refuse "BOOT_BRIDGE is br-NAME: '$br'"
+conf_check_value bridge "$ibr" || refuse "IPS_BRIDGE is br-NAME: '$ibr'"
 conf_check_value image "$img" || refuse "IPS_IMAGE is an image reference: '$img'"
 [[ $dir =~ ^/[A-Za-z0-9_./-]+$ && $dir != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$dir'"
 prefix=${host#*/}
 own=${host%/*}
+cip=$ips
+if [[ -n $caddr ]]; then
+  conf_check_value cidr "$caddr" || refuse "IPS_CONTAINER_ADDRESS is a.b.c.d/prefix: '$caddr'"
+  cip=${caddr%/*}
+  prefix=${caddr#*/}
+fi
+if [[ $ibr != "$br" ]]; then
+  [[ -d ${HPS_NET_DIR:-/sys/class/net}/$ibr ]] || refuse "the bridge $ibr (IPS_BRIDGE) does not exist: hps-network.service makes it at the start of the layer (reboot, or systemctl restart hps-network.service)"
+fi
 
 # 1. no other boot server
 grc=0
-gout=$("$GUARD" probe --iface "$br" --own-ip "$own" 2>&1) || grc=$?
+gout=$("$GUARD" probe --iface "$ibr" --own-ip "$own" 2>&1) || grc=$?
 case $grc in
-  0) log "no other DHCP server answered on $br" ;;
-  1) refuse "another DHCP server answers on $br (another boot server is running): $gout" ;;
+  0) log "no other DHCP server answered on $ibr" ;;
+  1) refuse "another DHCP server answers on $ibr (another boot server is running): $gout" ;;
   *) log "the DHCP probe could not run (exit $grc): $gout; starting anyway" ;;
 esac
 
@@ -76,6 +92,6 @@ fi
 
 # 3. ips.env
 mkdir -p -- "$dir"
-printf '# written by bootstrap-ips-prepare from bootstrap.conf at every start\nIMAGE=%s\nIFACE=%s\nADDRESS=%s/%s\n' "$img" "$br" "$ips" "$prefix" > "$dir/ips.env.new"
+printf '# written by bootstrap-ips-prepare from bootstrap.conf at every start\nIMAGE=%s\nIFACE=%s\nADDRESS=%s/%s\n' "$img" "$ibr" "$cip" "$prefix" > "$dir/ips.env.new"
 mv -f -- "$dir/ips.env.new" "$dir/ips.env"
-log "ips.env: $img on $br as $ips/$prefix"
+log "ips.env: $img on $ibr as $cip/$prefix"

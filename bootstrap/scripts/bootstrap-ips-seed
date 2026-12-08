@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-seed - make the directories the boot server container is started on, on the state volume of a deployed disk host:
+# <state>/srv (the container's /srv: hps-config and ctrl-exec) from the replica of the boot server's state, and
+# <state>/hps-system (the container's /srv/hps-system) from the hps-system tarball the boot server publishes. These are the two
+# directories hps-ips-launch refuses to start without. Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap ips-seed` over ctrl-exec, which gives the generation the boot server is at
+# now and the published tarball with its sha256. <state> is STATE_MOUNT of bootstrap.conf (default /var/lib/hps-ips).
+#
+# Usage: bootstrap-ips-seed --from-replica --ips-generation N [--max-behind N] [--system-url URL --system-sha256 HEX --system-size BYTES] [--apply]
+#
+# What is made, from the replica <state>/replica/current (docs/STATE.md): srv/hps-config and srv/ctrl-exec, copied with their owners
+# and modes; nothing else of the replica (not MANIFEST). The container itself makes the rest of /srv at its start (hps.conf, hps-log,
+# hps-resources, jobs, services). hps-system/ is the published tarball unpacked, with .hps-cnh-tarball-sha256 written as the
+# container host's bootstrap does. Without --system-url hps-system/ is not touched and the line says so. The new directories are built
+# beside the old (srv.new, hps-system.new) and put in place by rename; the old ones are kept as srv.prev and hps-system.prev (one
+# generation: an older .prev is removed). <state>/ips-seed.meta records what was seeded from (generation, tarball sha256, time).
+#
+# The refusals, each one line and each before anything is written (exit 3):
+#   the state volume is not mounted; hps-ips.service is running (stop the container first); no replica (<state>/replica/current), or one
+#   that does not verify against its MANIFEST (hps-state verify); a replica older than --max-behind generations (default 5) against
+#   --ips-generation, the boot server's generation at the time of the call (the line names both and says how far behind); too little
+#   free space on the state volume; a tarball whose sha256 is not the published one, that holds a path outside the tree, or that has no
+#   executable scripts/run-hps.sh.
+# Output: "+ <step>" lines, then  IPS-SEED replica=<n> boot-server=<n> behind=<n> srv=<new|replaced> system=<sha16|kept> dry-run|done.
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_ALLOW_FILE_URL, HPS_IPSCMD_SYSTEMCTL (the systemctl
+# command), HPS_IPSCMD_STATE (the hps-state command), HPS_IPSCMD_STATE_MOUNTED (1 or 0 in place of the mount test), HPS_IPS_DIR (the
+# state volume's mount point, as bootstrap-ips-prepare reads it).
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-seed: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SYSTEMCTL=${HPS_IPSCMD_SYSTEMCTL:-systemctl}
+HPS_STATE_CMD=${HPS_IPSCMD_STATE:-$HERE/hps-state}
+MARGIN=$((64 * 1024 * 1024))
+
+log() { printf '[bootstrap-ips-seed] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+
+REPLICA=0 GEN="" BEHIND_MAX=5 URL="" SHA="" SIZE="" APPLY=0
+while (($#)); do
+  case $1 in
+    --from-replica) REPLICA=1; shift ;;
+    --ips-generation) [[ $# -ge 2 ]] || usage; GEN=$2; shift 2 ;;
+    --max-behind) [[ $# -ge 2 ]] || usage; BEHIND_MAX=$2; shift 2 ;;
+    --system-url) [[ $# -ge 2 ]] || usage; URL=$2; shift 2 ;;
+    --system-sha256) [[ $# -ge 2 ]] || usage; SHA=$2; shift 2 ;;
+    --system-size) [[ $# -ge 2 ]] || usage; SIZE=$2; shift 2 ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+((REPLICA)) || { log "--from-replica is needed (an empty start is not made by this script: docs/BOOTSTRAP.md, The boot server on a disk host)"; usage; }
+[[ $GEN =~ ^[0-9]+$ ]] || { log "--ips-generation is the boot server's generation, a number"; usage; }
+[[ $BEHIND_MAX =~ ^[0-9]+$ ]] || { log "--max-behind is a number"; usage; }
+if [[ -n $URL$SHA$SIZE ]]; then
+  [[ -n $URL && -n $SHA && -n $SIZE ]] || { log "--system-url, --system-sha256 and --system-size go together"; usage; }
+fi
+
+for t in df du cp; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done
+if [[ -n $URL ]]; then
+  for t in curl sha256sum tar; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done
+  if [[ $URL =~ ^http://[A-Za-z0-9.:-]+/packages/cnh/hps-system-[0-9a-f]{16}\.tar\.gz$ ]] \
+    || { [[ -n ${HPS_IPSCMD_ALLOW_FILE_URL:-} && $URL == file://*/hps-system-*.tar.gz ]]; }; then :; else
+    refuse "--system-url is http://<boot server>/packages/cnh/hps-system-<16 hex>.tar.gz: $URL"
+  fi
+  conf_check_value sha256 "$SHA" || refuse "--system-sha256 is 64 hex digits: $SHA"
+  [[ $SIZE =~ ^[1-9][0-9]{0,12}$ ]] || refuse "--system-size is the tarball's size in bytes: $SIZE"
+fi
+if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "writing the state volume needs root"; fi
+
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+STATE=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+[[ $STATE =~ ^/[A-Za-z0-9_./-]+$ && $STATE != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$STATE'"
+
+if [[ -n ${HPS_IPSCMD_STATE_MOUNTED:-} ]]; then
+  [[ $HPS_IPSCMD_STATE_MOUNTED == 1 ]] || refuse "the state volume is not mounted at $STATE (hps-state.target)"
+else
+  findmnt -n --mountpoint "$STATE" > /dev/null 2>&1 || refuse "the state volume is not mounted at $STATE (hps-state.target)"
+fi
+if $SYSTEMCTL is-active --quiet hps-ips.service 2> /dev/null; then
+  refuse "hps-ips.service is running: stop the boot server container first (srv and hps-system are its volumes)"
+fi
+
+# ---- the replica ---------------------------------------------------------------------------------------------------------------
+CUR=$STATE/replica/current
+[[ -d $CUR && -f $CUR/hps-config/GENERATION ]] || refuse "no replica on this host ($CUR): the boot server has not copied its state here (hps-state push)"
+[[ -d $CUR/hps-config && -d $CUR/ctrl-exec ]] || refuse "the replica $CUR holds no hps-config and ctrl-exec"
+RGEN=$(tr -cd '0-9' < "$CUR/hps-config/GENERATION")
+[[ -n $RGEN ]] || refuse "the replica's hps-config/GENERATION is not a number"
+RGEN=$((10#$RGEN))
+GEN=$((10#$GEN))
+BEHIND=0
+if ((GEN > RGEN)); then BEHIND=$((GEN - RGEN)); fi
+if ((BEHIND > BEHIND_MAX)); then
+  refuse "the replica is generation $RGEN and the boot server is at $GEN: $BEHIND generations behind, more than --max-behind $BEHIND_MAX (copy the state again: hps-state push)"
+fi
+vrc=0
+vout=$("$HPS_STATE_CMD" verify --root "$STATE" replica/current 2>&1) || vrc=$?
+((vrc == 0)) || refuse "the replica does not verify against its MANIFEST: ${vout//$'\n'/ }"
+
+# ---- room ----------------------------------------------------------------------------------------------------------------------
+rbytes=$(du -sb -- "$CUR/" 2> /dev/null | cut -f1 || true)
+[[ $rbytes =~ ^[0-9]+$ ]] || refuse "the size of the replica cannot be read"
+need=$((rbytes + MARGIN))
+if [[ -n $URL ]]; then need=$((need + SIZE * 5)); fi
+avail=$(df -B1 --output=avail -- "$STATE" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
+[[ $avail =~ ^[0-9]+$ ]] || refuse "the free space of $STATE cannot be read"
+(("$avail" >= need)) || refuse "the state volume has $((avail / 1048576)) MiB free and the seed needs $((need / 1048576)) MiB (the replica, and the tarball with its unpacked tree)"
+
+SRV_MODE=new
+[[ ! -d $STATE/srv ]] || SRV_MODE=replaced
+step "srv/hps-config and srv/ctrl-exec from $CUR (generation $RGEN, the boot server is at $GEN, $BEHIND behind; $((rbytes / 1048576)) MiB)"
+if [[ $SRV_MODE == replaced ]]; then step "the srv there is kept as srv.prev (an older srv.prev is removed)"; fi
+if [[ -n $URL ]]; then
+  step "hps-system from $URL (sha256 $SHA, $((SIZE / 1048576)) MiB), checked, unpacked into hps-system.new"
+  if [[ -d $STATE/hps-system ]]; then step "the hps-system there is kept as hps-system.prev"; fi
+else
+  step "hps-system is not seeded: no tarball with a sha256 was given (the boot server publishes none: hps-cnh-publish --code-only); hps-ips-launch refuses to start without $STATE/hps-system"
+fi
+SYS_TXT=kept
+[[ -z $URL ]] || SYS_TXT=${SHA:0:16}
+if ((APPLY == 0)); then
+  printf 'IPS-SEED replica=%s boot-server=%s behind=%s srv=%s system=%s dry-run\n' "$RGEN" "$GEN" "$BEHIND" "$SRV_MODE" "$SYS_TXT"
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+
+# ---- build beside, then rename -------------------------------------------------------------------------------------------------
+WORK=$STATE/.ips-seed
+cleanup() { rm -rf -- "$WORK" "$STATE/srv.new" "$STATE/hps-system.new"; }
+trap cleanup EXIT
+rm -rf -- "$WORK" "$STATE/srv.new" "$STATE/hps-system.new"
+mkdir -p -- "$WORK" "$STATE/srv.new"
+
+if [[ -n $URL ]]; then
+  curl -fsS --max-time 3600 -o "$WORK/hps-system.tar.gz" "$URL" || { log "cannot fetch $URL; nothing was changed"; exit 1; }
+  got=$(sha256sum -- "$WORK/hps-system.tar.gz" | cut -d' ' -f1)
+  [[ $got == "$SHA" ]] || refuse "the tarball has sha256 $got, the boot server publishes $SHA: nothing was changed"
+  tar -tzf "$WORK/hps-system.tar.gz" > "$WORK/list" 2> /dev/null || refuse "the tarball cannot be listed: nothing was changed"
+  if grep -qE '(^/|(^|/)\.\.(/|$))' "$WORK/list"; then refuse "the tarball holds a path that is absolute or climbs out of the tree: nothing was changed"; fi
+  mkdir -p -- "$STATE/hps-system.new"
+  tar -xzf "$WORK/hps-system.tar.gz" -C "$STATE/hps-system.new" --no-same-owner 2> /dev/null || { log "cannot unpack the tarball; nothing was changed"; exit 1; }
+  [[ -x $STATE/hps-system.new/scripts/run-hps.sh ]] || refuse "the tarball holds no executable scripts/run-hps.sh (the container's entrypoint needs it): nothing was changed"
+  printf '%s\n' "$SHA" > "$STATE/hps-system.new/.hps-cnh-tarball-sha256"
+fi
+cp -a -- "$CUR/hps-config" "$STATE/srv.new/hps-config" || { log "cannot copy hps-config; nothing was changed"; exit 1; }
+cp -a -- "$CUR/ctrl-exec" "$STATE/srv.new/ctrl-exec" || { log "cannot copy ctrl-exec; nothing was changed"; exit 1; }
+
+if [[ -d $STATE/srv ]]; then
+  rm -rf -- "$STATE/srv.prev"
+  mv -- "$STATE/srv" "$STATE/srv.prev"
+fi
+mv -- "$STATE/srv.new" "$STATE/srv"
+if [[ -n $URL ]]; then
+  if [[ -d $STATE/hps-system ]]; then
+    rm -rf -- "$STATE/hps-system.prev"
+    mv -- "$STATE/hps-system" "$STATE/hps-system.prev"
+  fi
+  mv -- "$STATE/hps-system.new" "$STATE/hps-system"
+fi
+{
+  printf 'generation=%s\nboot_server_generation=%s\n' "$RGEN" "$GEN"
+  if [[ -n $URL ]]; then printf 'hps_system_sha256=%s\n' "$SHA"; elif [[ -f $STATE/ips-seed.meta ]]; then sed -n 's/^hps_system_sha256=/hps_system_sha256=/p' "$STATE/ips-seed.meta"; fi
+  printf 'seeded=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$STATE/ips-seed.meta.new"
+mv -f -- "$STATE/ips-seed.meta.new" "$STATE/ips-seed.meta"
+printf 'IPS-SEED replica=%s boot-server=%s behind=%s srv=%s system=%s\n' "$RGEN" "$GEN" "$BEHIND" "$SRV_MODE" "$SYS_TXT"
+echo "IPS-SEED done: $STATE/srv holds generation $RGEN; start hps-ips.service when the old boot server is not running"

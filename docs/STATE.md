@@ -243,6 +243,17 @@ package and run
 
 (`hps-state` itself loads the sender module only for `manifest`, `push`, `status` without `--root` and `targets`).
 
+### From the replica to the container's directories
+
+`promote` is not what starts a boot server on a disk host, and nothing maps `live/` to `srv/`: `promote` is not in the layer's allowlist, and
+`live/` is the state of a boot server that is running (the holder test that decides it is not built). The container's `/srv` is the
+directory `srv/` on the same state volume (`hps-ips-launch` binds `<state>/srv` as `/srv` and `<state>/hps-system` as `/srv/hps-system`). It is
+made by `hps-bootstrap ips-seed HOST --from-replica` (`bootstrap-ips-seed`, docs/BOOTSTRAP.md "The boot server on a disk host") and
+nothing else: `srv/hps-config` and `srv/ctrl-exec` are copies of the same two directories of `replica/current` (the MANIFEST is not copied),
+after `hps-state verify` has checked the replica whole. The verb refuses a replica more than `--max-behind` generations (default 5) older
+than the boot server's `hps-config/GENERATION` read at the time of the call, and a running container. The old `srv` stays as `srv.prev`, one
+generation. `ips-seed.meta` beside `srv/` records the generation seeded from. `hps-resources` is not part of the state set and is not seeded.
+
 ## The bootstrap kit
 
 A host HPS does not boot (role `BSL`, registered with `hps-onboard add`) has no hps-system tree. What it needs

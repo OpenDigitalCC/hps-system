@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # disk-show - say what the boot disks of this bootstrap layer host hold, so that a deployed host that does not start
-# from its disks can be read without a login. Read only: nothing is written, no key file and no state volume is read.
+# from its disks can be read without a login. Read only: nothing is written, no key file is read, and the state volume is read
+# only for the names of the boot server container's directories and its seed record (section ips), when it is mounted.
 # The boot server asks for it over ctrl-exec (hps-bootstrap disk-show HOST); the script takes no argument.
 #
 # Works on a RAM-booted host (before or during a deployment) and on a host started from its own disks.
@@ -23,6 +24,11 @@
 #   persist     what /hps-persist holds for the disk boot, by name and size only: bootstrap.conf, network_layout, state.jwe,
 #               the names of the kept agent files, and the kept layer bundle (the ids in hps/current and hps/previous, the
 #               archives there, and the bundle that is live). No file of it is printed.
+#   ips         the boot server container of this host (docs/BOOTSTRAP.md, "The boot server on a disk host"): the three image keys of
+#               bootstrap.conf and whether the archive is on hps-persist (with its size), IPS_BRIDGE and IPS_CONTAINER_ADDRESS (with
+#               the defaults they stand for), and, when the state volume is mounted, whether srv/ and hps-system/ exist on it, their
+#               .prev copies, and the generation srv was seeded from (ips-seed.meta). Names, sizes and that one record: no key and no
+#               file of the volume is read.
 #   efibootmgr  efibootmgr -v, when the host started under UEFI
 #
 # Exit: 0 read (what could not be read is said in its section), 2 usage, 3 refused (not root), 4 lsblk is missing.
@@ -30,7 +36,8 @@
 # Test hooks (nothing else): HPS_DISKSHOW_NO_ROOT_CHECK, HPS_DISKSHOW_MNT (mount point base, default /run/hps-disk-show),
 # HPS_DISKSHOW_EFI_DIR (default /sys/firmware/efi), HPS_DISKSHOW_MDSTAT (default /proc/mdstat),
 # HPS_DISKSHOW_CMDLINE (default /proc/cmdline), HPS_DISKSHOW_PERSIST (default /hps-persist), HPS_DISKSHOW_RUN_BUNDLE
-# (default /run/hps/bundle).
+# (default /run/hps/bundle), HPS_DISKSHOW_STATE (the state volume's mount point, default STATE_MOUNT of bootstrap.conf, else
+# /var/lib/hps-ips).
 set -euo pipefail
 umask 077
 
@@ -272,6 +279,57 @@ else
     echo "kept bundle: none (no hps directory: this host keeps no copy of the layer bundle)"
   fi
 fi
+
+# ---- the boot server container ---------------------------------------------------------------------------------------------
+section ips
+ips_section() {
+  local lib k v state size
+  for lib in "$(dirname "${BASH_SOURCE[0]}")/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+    # shellcheck source=/dev/null
+    if [[ -r $lib ]]; then source "$lib"; break; fi
+  done
+  if ! declare -F conf_load > /dev/null 2>&1; then echo "hps-conf.sh is not there: the settings cannot be read"; return 0; fi
+  if [[ ! -f $PERSIST/bootstrap.conf ]]; then echo "no bootstrap.conf: this host holds no deployment"; return 0; fi
+  if ! conf_load "$PERSIST/bootstrap.conf"; then echo "bootstrap.conf cannot be read: $CONF_ERR"; return 0; fi
+  for k in IPS_IMAGE IPS_IMAGE_ARCHIVE IPS_IMAGE_SHA256; do
+    v=$(conf_get "$k")
+    echo "$k: ${v:-none}"
+  done
+  v=$(conf_get IPS_IMAGE_ARCHIVE)
+  if [[ -z $v ]]; then
+    echo "archive: none named"
+  elif [[ $v == /hps-persist/* && -f $PERSIST${v#/hps-persist} ]]; then
+    echo "archive: on hps-persist, $(stat -c %s "$PERSIST${v#/hps-persist}" 2> /dev/null || echo '?') bytes"
+  elif [[ -f $v ]]; then
+    echo "archive: present at $v, $(stat -c %s "$v" 2> /dev/null || echo '?') bytes"
+  else
+    echo "archive: NOT on hps-persist ($v)"
+  fi
+  echo "IPS_BRIDGE: $(conf_get IPS_BRIDGE "$(conf_get BOOT_BRIDGE br-prov) (the boot bridge, the default)")"
+  v=$(conf_get IPS_CONTAINER_ADDRESS)
+  echo "IPS_CONTAINER_ADDRESS: ${v:-none (the address of the boot server the layer holds, with the prefix of HOST_ADDRESS, the default)}"
+  state=${HPS_DISKSHOW_STATE:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+  if ! mountpoint -q "$state" 2> /dev/null; then
+    echo "state volume: not mounted at $state (srv and hps-system cannot be read)"
+    return 0
+  fi
+  echo "state volume: mounted at $state"
+  for k in srv hps-system; do
+    if [[ -d $state/$k ]]; then echo "$k: present"; else echo "$k: none"; fi
+    if [[ -d $state/$k.prev ]]; then echo "previous $k: present"; fi
+  done
+  if [[ -f $state/ips-seed.meta ]]; then
+    for k in generation boot_server_generation hps_system_sha256 seeded; do
+      v=$(sed -n "s/^$k=\\([A-Za-z0-9:_.-]*\\)\$/\\1/p" "$state/ips-seed.meta" | head -n 1 || true)
+      echo "seed $k: ${v:-none}"
+    done
+  else
+    echo "seed: no record (srv was not made by hps-bootstrap ips-seed)"
+  fi
+  size=$(stat -c %s "$state/ips.env" 2> /dev/null || true)
+  if [[ -n $size ]]; then echo "ips.env: present, $size bytes"; else echo "ips.env: none (written by bootstrap-ips-prepare at each start)"; fi
+}
+ips_section
 
 # ---- the boot entries of the firmware -------------------------------------------------------------------------------
 section efibootmgr
