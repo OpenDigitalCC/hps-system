@@ -360,6 +360,11 @@ Pools, zvols and exports on a storage host. Every form is
 `controller release --slot N --drives A,B --confirm-drives A,B [--apply] [--dry-run] [--json]`
 : Makes exactly those two drives available to the OS; without `--apply` the node prints the `ssacli` commands and changes nothing (`docs/STORAGE-CONTROLLER.md`).
 
+`adopt-pool --from <from-host> [--apply] [--json]` (run as `hps-storage <to-host> adopt-pool ...`)
+: The cluster VM of a disk host takes over the pool of the bare machine it replaced. A dry run unless `--apply`: it prints the
+  checks, the node calls, the key copy, the registry writes and every workload leg and export that names the old host and goes
+  stale, and changes nothing. Each refusal is named and exits 3 before any write (`docs/BOOTSTRAP.md`, "Taking over the host's pool").
+
 `pool-attach <pool> <disk-id> [--wipe] [--dry-run] [--json] [--allow-any-pool-name]`
 : The way back: gives a single-disk pool a second disk (whole, unused, at
   least as large). Waits for nothing; the resilver runs and `status` shows it.

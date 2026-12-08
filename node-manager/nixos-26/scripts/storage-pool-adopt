@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+#
+# storage-pool-adopt - import a pool that another host id left active.
+#
+# ctrl-exec allowlisted node script (nix/modules/hps-ctrl-exec.nix). One action, a straight
+# sequence of standard commands, every command logged to stderr as "+ <command>" before it
+# runs, no library sourcing. It serves hps-storage <to-host> adopt-pool (docs/BOOTSTRAP.md
+# "Taking over the host's pool"): the disks of a pool made by a bare machine are now whole
+# disks of its cluster VM, whose ZFS host id (from its own MAC) is not the one that last had the
+# pool, so ZFS asks for force.
+#
+# Usage: storage-pool-adopt <pool> [--force-foreign]
+#
+#   <pool>           ^[a-z][a-z0-9_.-]*$
+#   --force-foreign  when the plain import is refused because the pool was last used by another
+#                    host id, import it with -f
+#
+# The one place in the product's node scripts that forces an import. storage-pool-import never
+# does, and no other script gains it. Order:
+#   1. a pool already imported here is a refusal (it is reported on stdout, exit 3);
+#   2. zpool import -d /dev/disk/by-id lists the importable pools: the pool must be there, ONLINE,
+#      with every device present and no leaf missing, unavailable, faulted, offline or removed;
+#      anything else is a refusal that imports nothing;
+#   3. the plain import (zpool import -N -d /dev/disk/by-id <pool>, no -f). It works for a pool that
+#      was exported or was last used by this host id;
+#   4. when ZFS refuses it as in use by another system: without --force-foreign that is reported
+#      ("force-needed", exit 3) and nothing is imported; with it, zpool import -f -N is run.
+# The pool is never mounted (-N), a missing log is never discarded (-m is not used), nothing is
+# created or wiped.
+#
+# stdout, for the caller: POOL-ADOPT <pool> <word> ... lines (listed, imported, force-needed,
+# already-imported-here). The listing and every command are on stderr.
+#
+# Exit: 0 imported, 2 usage, 3 refused (bad name, imported here already, not importable, a device
+# missing or faulted, force needed and not given), 1 a command failed.
+
+set -euo pipefail
+
+POOL=""
+FORCE=0
+LISTING=""
+BLOCK=""
+LAST_NAME="unknown"
+LAST_ID="unknown"
+
+log() {
+  printf '[storage-pool-adopt] %s\n' "$*" >&2
+}
+
+# run <command...>: log then execute.
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+say() {
+  printf 'POOL-ADOPT %s %s\n' "$POOL" "$*"
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: storage-pool-adopt <pool> [--force-foreign]
+Exit: 0 imported, 2 usage, 3 refused, 1 failed.
+USAGE
+}
+
+parse_args() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --force-foreign) FORCE=1 ;;
+      -*) log "unknown option: $arg"; usage; exit 2 ;;
+      *)
+        if [[ -n "$POOL" ]]; then
+          log "only one pool name is accepted"
+          usage
+          exit 2
+        fi
+        POOL="$arg"
+        ;;
+    esac
+  done
+  if [[ -z "$POOL" ]]; then
+    usage
+    exit 2
+  fi
+  if [[ ! "$POOL" =~ ^[a-z][a-z0-9_.-]*$ ]]; then
+    log "refused: pool name '$POOL' does not match ^[a-z][a-z0-9_.-]*\$"
+    exit 3
+  fi
+}
+
+pool_is_imported() {
+  zpool list -H -o name "$POOL" > /dev/null 2>&1
+}
+
+# The block of the listing that belongs to the pool: from its "pool:" line to the next one.
+pool_block() {
+  printf '%s\n' "$LISTING" | awk -v p="$POOL" '
+    $1 == "pool:" { inblock = ($2 == p) }
+    inblock { print }
+  '
+}
+
+# The host that last had the pool, from text that may show it ("Last accessed by NAME (hostid=ID)"
+# in ZFS's refusal; hostid= or hostname= words in a listing). unknown when nothing shows it.
+note_last_host() {
+  local text=$1 name id
+  name=$(printf '%s\n' "$text" | sed -n 's/.*[Ll]ast accessed by \([^ ]*\) (hostid=\([0-9a-fA-Fx]*\)).*/\1/p' | head -n 1)
+  id=$(printf '%s\n' "$text" | sed -n 's/.*hostid=\([0-9a-fA-Fx]*\).*/\1/p' | head -n 1)
+  if [[ -z "$name" ]]; then
+    name=$(printf '%s\n' "$text" | sed -n 's/.*hostname=\([^ ]*\).*/\1/p' | head -n 1)
+  fi
+  [[ -n "$name" ]] && LAST_NAME=$name
+  [[ -n "$id" ]] && LAST_ID=$id
+  return 0
+}
+
+# Step 2: the pool is listed, ONLINE, and every device is there.
+require_complete() {
+  local state
+  printf '+ zpool import -d /dev/disk/by-id\n' >&2
+  LISTING=$(zpool import -d /dev/disk/by-id 2>&1) || true
+  if ! printf '%s\n' "$LISTING" | grep -Eq "^[[:space:]]*pool: ${POOL}\$"; then
+    log "refused: pool '$POOL' is not importable; zpool import lists:"
+    printf '%s\n' "$LISTING" >&2
+    exit 3
+  fi
+  BLOCK=$(pool_block)
+  state=$(printf '%s\n' "$BLOCK" | sed -n 's/^[[:space:]]*state:[[:space:]]*\([A-Z]*\).*/\1/p' | head -n 1)
+  note_last_host "$BLOCK"
+  if [[ "$state" != "ONLINE" ]]; then
+    log "refused: pool '$POOL' is listed as '${state:-no state}', not ONLINE; the listing of the pool:"
+    printf '%s\n' "$BLOCK" >&2
+    exit 3
+  fi
+  if printf '%s\n' "$BLOCK" | grep -Eiq 'missing|[[:space:]](UNAVAIL|MISSING|FAULTED|OFFLINE|REMOVED|DEGRADED)([[:space:]]|$)'; then
+    log "refused: a device of pool '$POOL' is missing or faulted; the listing of the pool:"
+    printf '%s\n' "$BLOCK" >&2
+    exit 3
+  fi
+  say "listed state=$state last-host-name=$LAST_NAME last-host-id=$LAST_ID"
+}
+
+report() {
+  run zpool status "$POOL"
+  run zpool get -H health,size,allocated "$POOL"
+}
+
+# True when ZFS's refusal asks for -f (the pool was in use by another system).
+asked_for_force() {
+  printf '%s\n' "$1" | grep -Eiq "another system|zpool import -f|use '-f'|-f flag"
+}
+
+main() {
+  local err
+  parse_args "$@"
+  if pool_is_imported; then
+    log "refused: pool '$POOL' is already imported here"
+    say "already-imported-here"
+    exit 3
+  fi
+  require_complete
+  printf '+ zpool import -N -d /dev/disk/by-id %s\n' "$POOL" >&2
+  if err=$(zpool import -N -d /dev/disk/by-id "$POOL" 2>&1); then
+    say "imported plain zfs-asked-force=no"
+    report
+    exit 0
+  fi
+  printf '%s\n' "$err" >&2
+  if ! asked_for_force "$err"; then
+    log "the plain import failed and ZFS did not ask for force"
+    say "failed zfs-asked-force=no"
+    exit 1
+  fi
+  note_last_host "$err"
+  if [[ "$FORCE" -ne 1 ]]; then
+    log "refused: ZFS asks for force (the pool was last used by another host id); give --force-foreign to import it"
+    say "force-needed zfs-asked-force=yes last-host-name=$LAST_NAME last-host-id=$LAST_ID"
+    exit 3
+  fi
+  run zpool import -f -N -d /dev/disk/by-id "$POOL"
+  say "imported forced zfs-asked-force=yes last-host-name=$LAST_NAME last-host-id=$LAST_ID"
+  report
+}
+
+main "$@"

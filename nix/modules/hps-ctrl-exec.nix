@@ -60,6 +60,8 @@ in
       node-facts.options.profile = "node";
       storage-pool-import.source = mkScript "storage-pool-import" (scriptsDir + "/storage-pool-import");
       storage-pool-import.options.profile = "node";
+      storage-pool-adopt.source = mkScript "storage-pool-adopt" (scriptsDir + "/storage-pool-adopt");
+      storage-pool-adopt.options.profile = "node";
       storage-pool-create.source = mkScript "storage-pool-create" (scriptsDir + "/storage-pool-create");
       storage-pool-create.options.profile = "node";
       storage-pool-create.options.input = "raw";

@@ -266,21 +266,32 @@ sub storage_portals ($wl, $alloc) {
         return (undef, "host '$h' is not a host in the registry") unless defined $mac;
         next if defined $cmac && $mac eq $cmac;    # a local leg: no portal
         my $v = $vl[ $i % @vl ];
-        my $subnet = $reg->cluster_get($c, "network_storage_vlan${v}_subnet");
-        my $gw = $reg->cluster_exists($c, "network_storage_vlan${v}_gateway") ? $reg->cluster_get($c, "network_storage_vlan${v}_gateway") : undef;
         for my $pair ([ $h, $mac, 'disk host' ], map { [ $_->[0], $_->[1], 'compute host' ] } @compute) {
             my ($name, $m, $what) = @$pair;
-            my %type = map { $_ => 1 } split /,/, ($reg->host_exists($m, 'TYPE') ? $reg->host_get($m, 'TYPE') : '');
-            return (undef, "the $what '$name' is not an SCH or TCH host, so it has no address on the storage network (VLAN $v)") unless $type{SCH} || $type{TCH};
-            my ($ip, $prefix) = HPS::Vxlan::provisioning($reg, $c, $m);
-            return (undef, "the $what '$name' has no provisioning address, so no address on the storage network (VLAN $v)") unless defined $ip;
-            return (undef, "the $what '$name' has no provisioning prefix (host key NETMASK or cluster key network_cidr), so no address on the storage network (VLAN $v)") unless defined $prefix;
-            my ($addr, $why) = HPS::ClusterConfig::vlan_host_address($ip, $prefix, $subnet, gateway => $gw);
-            return (undef, "the $what '$name' has no address on the storage network (VLAN $v, $subnet): $why") unless defined $addr;
+            my ($addr, $why) = host_storage_address($reg, $c, $name, $m, $what, $v);
+            return (undef, $why) unless defined $addr;
             $out{$name} = $addr if $what eq 'disk host';
         }
     }
     return (\%out, undef);
+}
+
+# host_storage_address($reg, $cluster, $name, $mac, $what, $vlan): ($address, undef) of the host on storage network
+# VLAN $vlan, or (undef, $why). The one computation of a host's storage address: storage_portals uses it for the legs
+# of a new disk, and hps-storage adopt-pool (HPS::Storage::Adopt) for the exports it moves to another host. $name and
+# $what ('disk host', 'compute host') only word the reason.
+sub host_storage_address ($reg, $c, $name, $m, $what, $v) {
+    my $subnet = $reg->cluster_exists($c, "network_storage_vlan${v}_subnet") ? $reg->cluster_get($c, "network_storage_vlan${v}_subnet") : undef;
+    return (undef, "the cluster has no storage network VLAN $v") unless defined $subnet;
+    my $gw = $reg->cluster_exists($c, "network_storage_vlan${v}_gateway") ? $reg->cluster_get($c, "network_storage_vlan${v}_gateway") : undef;
+    my %type = map { $_ => 1 } split /,/, ($reg->host_exists($m, 'TYPE') ? $reg->host_get($m, 'TYPE') : '');
+    return (undef, "the $what '$name' is not an SCH or TCH host, so it has no address on the storage network (VLAN $v)") unless $type{SCH} || $type{TCH};
+    my ($ip, $prefix) = HPS::Vxlan::provisioning($reg, $c, $m);
+    return (undef, "the $what '$name' has no provisioning address, so no address on the storage network (VLAN $v)") unless defined $ip;
+    return (undef, "the $what '$name' has no provisioning prefix (host key NETMASK or cluster key network_cidr), so no address on the storage network (VLAN $v)") unless defined $prefix;
+    my ($addr, $why) = HPS::ClusterConfig::vlan_host_address($ip, $prefix, $subnet, gateway => $gw);
+    return (undef, "the $what '$name' has no address on the storage network (VLAN $v, $subnet): $why") unless defined $addr;
+    return ($addr, undef);
 }
 
 # copy_addresses($wl, $alloc): for the operator's view, [{host, via}] per disk host: how the copy is reached

@@ -9,6 +9,7 @@ use JSON::PP;
 use HPS::Registry;
 use HPS::Keysafe;
 use HPS::Storage;
+use HPS::Storage::Adopt;
 use HPS::Issues;
 use HPS::IssueHeal;
 
@@ -49,6 +50,7 @@ Usage:
   hps-storage <host> controller show [--dry-run] [--json]
   hps-storage <host> controller help [--topic create|delete|modify|show] [--json]
   hps-storage <host> controller release --slot N --drives A,B --confirm-drives A,B [--apply] [--dry-run] [--json]
+  hps-storage <to-host> adopt-pool --from <from-host> [--apply] [--json]
 <host> is a MAC (any format) or a registry HOSTNAME. The pool is named after
 the active cluster; any other name needs --allow-any-pool-name.
 create takes 1 to 4 disks (by-id names, with or without /dev/disk/by-id/) on
@@ -98,6 +100,14 @@ has a pool label or a mounted filesystem on it or on a drive, or when the drives
 --apply the node prints the exact ssacli commands and changes nothing; --apply runs them, rescans the SCSI
 host and lists the disks. No action changes the controller's mode or touches any drive that is not named.
 help prints the tool's own help for create, delete, modify and show (--topic names one of them): read only.
+adopt-pool is for the cluster VM of a disk host (docs/BOOTSTRAP.md "Taking over the host's pool"): <to-host> takes over the
+pool the bare machine <from-host> made, once the disks are the VM's. A DRY RUN unless --apply: it prints the checks, the node calls, the
+keysafe copy, the registry writes and every workload leg and export that names <from-host> and would go stale, and changes nothing.
+Every refusal is named ("adopt-pool refused (NAME)"), exit 3, before any write or node call. With --apply the node script
+storage-pool-adopt imports the pool with the forced import of the product (--force-foreign, only after the checks), the pool key is
+copied to <to-host> inside the keysafe (never shown), the host record takes the pool, its exports (portals of the new host) and
+redundancy note, both records are marked (storage_adopted_by, storage_adopted_from), one HPS-EVENT line is written and then up
+runs on <to-host>. Hosts are not renamed, workload legs and IQNs are not rewritten, mirror legs of other hosts are not re-pointed.
 A refusal or failure shows what the node printed: its stdout and the whole of its stderr.
 Exit: 0 ok, 2 usage, 3 refused, 4 not found, 1 failed.
 USAGE
@@ -182,15 +192,65 @@ sub storage_back {
     return 0;
 }
 
+sub render_adopt {
+    my ($r) = @_;
+    my $out = ($r->{dry_run} ? 'Dry run: ' : '') . "adopt-pool: pool $r->{pool} of $r->{from_name} ($r->{from}) to $r->{to_name} ($r->{to}); $r->{direction}, mode $r->{mode}.\n";
+    $out .= $r->{dry_run} ? "Nothing is sent or changed; add --apply to carry it out.\n" : "Carried out.\n";
+    $out .= "Checks (each a named refusal, exit 3, before any write):\n" . join('', map {"  - $_\n"} @{ $r->{checks} });
+    $out .= "The plan, in order:\n";
+    my $n = 0;
+    $out .= join('', map { '  ' . ++$n . ". $_\n" } @{ $r->{steps} });
+    my $a = $r->{affected};
+    $out .= "Exports of $r->{from_name} that move to $r->{to_name} (initiator, portal as stored and as it will be):\n";
+    $out .= @{ $a->{exports} } ? join('', map { "  $_->{zvol}  iqn $_->{iqn}  initiator $_->{initiator}  portal $_->{portal_was} -> $_->{portal_now}" . (@{ $_->{stale} } ? '  STALE: ' . join(', ', @{ $_->{stale} }) : '') . "\n" } @{ $a->{exports} }) : "  (none)\n";
+    $out .= "Workload records, kept disks and definitions that name $r->{from_name} (as stored; STALE says what no longer holds):\n";
+    $out .= @{ $a->{legs} } ? join('', map {
+        my $l = $_;
+        "  $l->{record} $l->{path}: " . join(' ', map { "$_=$l->{$_}" } grep { defined $l->{$_} } qw(host compute_host pool dataset iqn portal))
+            . (@{ $l->{stale} } ? '  STALE: ' . join(', ', @{ $l->{stale} }) : '') . "\n"
+    } @{ $a->{legs} }) : "  (none)\n";
+    $out .= "$a->{note}\n";
+    return $out;
+}
+
+sub adopt_pool {
+    my ($to, $from, $apply, $json) = @_;
+    my $js = JSON::PP->new->canonical->pretty->allow_nonref;
+    my $rc = eval {
+        my $ad = HPS::Storage::Adopt->new(logger => sub { print STDERR "hps-storage: $_[1]\n"; return if $ENV{HPS_STORAGE_NO_SYSLOG};
+            eval { local $SIG{__WARN__} = sub { }; system('logger', '-t', 'hps', '-p', "local0.$_[0]", "hps-storage: $_[1]") }; return });
+        my $r = $ad->adopt(from => $from, to => $to, apply => $apply);
+        if ($json) { print $js->encode($r) }
+        else {
+            print render_adopt($r);
+            print render_run($r->{up}) if $r->{up};
+        }
+        if ($r->{up}) {
+            my $st = HPS::Storage->new(host => $to);
+            storage_back($st);
+        }
+        return 0;
+    };
+    return $rc if defined $rc;
+    my $err = $@;
+    if (ref $err && $err->isa('HPS::Keysafe::Error')) {
+        print STDERR 'hps-storage: ' . $err->message . "\n";
+        return $EXIT{ $err->kind } // 1;
+    }
+    $err =~ s/\s+\z//;
+    print STDERR "hps-storage: $err\n";
+    return 1;
+}
+
 sub main {
     my @argv = @_;
     my ($json, $dry, $any, $yes, $wait, $iqn, $initiator, $portal, @disks, $wipe, $no_measure);
-    my ($slot, $ctrl_drives, $ctrl_confirm, $apply, $topic);
+    my ($slot, $ctrl_drives, $ctrl_confirm, $apply, $topic, $from);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'allow-any-pool-name' => \$any,
         'yes' => \$yes, 'wait=i' => \$wait, 'iqn=s' => \$iqn, 'initiator=s' => \$initiator, 'portal=s' => \$portal,
         'disk=s' => \@disks, 'wipe' => \$wipe, 'no-measure' => \$no_measure,
-        'slot=s' => \$slot, 'drives=s' => \$ctrl_drives, 'confirm-drives=s' => \$ctrl_confirm, 'apply' => \$apply, 'topic=s' => \$topic,
+        'slot=s' => \$slot, 'drives=s' => \$ctrl_drives, 'confirm-drives=s' => \$ctrl_confirm, 'apply' => \$apply, 'topic=s' => \$topic, 'from=s' => \$from,
     ) or return usage();
     my $host = shift @argv // return usage('host required');
     my $op   = shift @argv // return usage('operation required');
@@ -201,9 +261,18 @@ sub main {
         $op = $CTRL_VERB{$verb};
         $via_ctrl = 1;
     }
+    if ($op eq 'adopt-pool') {
+        return usage('adopt-pool takes no argument but --from <from-host>') if @argv;
+        return usage('adopt-pool needs --from <from-host>') unless defined $from && length $from;
+        return usage('--dry-run and --apply do not go together: adopt-pool is a dry run unless --apply') if $dry && $apply;
+        return usage('--disk, --wipe, --yes, --wait and the other options of the verbs are not for adopt-pool') if @disks || $wipe || $yes || $no_measure || $any || defined $wait || defined $iqn || defined $initiator || defined $portal
+            || defined $topic || defined $slot || defined $ctrl_drives || defined $ctrl_confirm;
+        return adopt_pool($host, $from, $apply ? 1 : 0, $json);
+    }
+    return usage('--from is only for adopt-pool') if defined $from;
     return usage("unknown operation '$op'") if $op =~ /\Acontroller-/ && !$via_ctrl;
     return usage('--topic is only for controller help') if defined $topic && $op ne 'controller-help';
-    return usage('--slot, --drives, --confirm-drives and --apply are only for controller release') if $op ne 'controller-release' && (defined $slot || defined $ctrl_drives || defined $ctrl_confirm || $apply);
+    return usage('--slot, --drives, --confirm-drives and --apply are only for controller release (--apply also for adopt-pool)') if $op ne 'controller-release' && (defined $slot || defined $ctrl_drives || defined $ctrl_confirm || $apply);
     my $js   = JSON::PP->new->canonical->pretty->allow_nonref;
     my $needs_pool = $op =~ /^(?:create|destroy)\z/;
     return usage("unknown operation '$op'") unless $needs_pool || $ZVOL_OPS{$op} || $DISK_OPS{$op} || $op eq 'forget-key' || grep { $_ eq $op } HPS::Storage::ops();

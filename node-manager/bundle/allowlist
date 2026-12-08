@@ -13,6 +13,7 @@ node-dmesg profile=node
 node-journal profile=node
 node-facts profile=node
 storage-pool-import profile=node
+storage-pool-adopt profile=node
 storage-pool-create profile=node input=raw
 storage-pool-destroy profile=node
 storage-pool-detach profile=node

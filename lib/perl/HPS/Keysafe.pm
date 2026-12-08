@@ -163,11 +163,12 @@ sub _read_key ($path, $len = $KEY_BYTES) {
 # Write 32 fresh random bytes to a temp file, then link() it into place: the
 # name appears complete or not at all, and a racing creator loses cleanly.
 # Returns the bytes that are now stored under $path (ours or the winner's).
-sub _create_key ($path, $len = $KEY_BYTES) {
+# $given: the bytes to store (a copy of another host's key); absent: fresh random bytes.
+sub _create_key ($path, $len = $KEY_BYTES, $given = undef) {
     my $dir = $path =~ s{/[^/]+\z}{}r;
     my $tmp = sprintf('%s/.tmp.%d.%s', $dir, $$, unpack('H*', _random(6)));
     my $old = umask(077);
-    my $key = _random($len);
+    my $key = defined $given ? $given : _random($len);
     my $ok  = sysopen(my $fh, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     my $err = "$!";
     umask($old);
@@ -253,6 +254,45 @@ sub has_key ($self, $mac, $name) {
     _check_name('key', $name);
     my $dir = $self->_existing($mac) // return 0;
     return -f "$dir/$name.key" ? 1 : 0;
+}
+
+# copy_key($from_mac, $to_mac, $name): the key $name of one host is stored as the key of another
+# (hps-storage adopt-pool: the VM that takes over a pool holds the pool's key under its own MAC).
+# The bytes go from file to file inside this module: nothing returns them and no message names
+# them. Same permission checks as the other writes (the host directory is made 0700 and checked, the
+# file is 0600, linked into place complete or not at all), and the copy is confirmed to the other disk
+# hosts as a new key is. Returns 'copied', or 'same' when the target already holds this very key
+# (a rerun). A target that holds a different key is refused (kind 'refused'); the source must hold one
+# (kind 'notfound'). The source is never changed.
+sub copy_key ($self, $from_mac, $to_mac, $name) {
+    _check_name('key', $name);
+    _fail('usage', 'copy_key: the two hosts are one') if _mac($from_mac) eq _mac($to_mac);
+    my $sdir = $self->_existing($from_mac);
+    _fail('notfound', "No '$name' key is held for host " . _mac($from_mac)) unless defined $sdir && (-e "$sdir/$name.key" || -l "$sdir/$name.key");
+    my $key = _read_key("$sdir/$name.key");
+    my $tdir = $self->_ensure($to_mac);
+    my $path = "$tdir/$name.key";
+    if (-e $path || -l $path) {
+        $self->_confirm_pending($path);
+        _fail('refused', 'host ' . _mac($to_mac) . " already holds a different '$name' key") unless _read_key($path) eq $key;
+        return 'same';
+    }
+    my ($stored, $created) = _create_key($path, $KEY_BYTES, $key);
+    _fail('refused', 'host ' . _mac($to_mac) . " already holds a different '$name' key") unless $stored eq $key;
+    return 'same' unless $created;
+    my $gen = $self->_bump;
+    $self->_copied($gen, $path) if defined $gen;
+    return 'copied';
+}
+
+# same_key($mac_a, $mac_b, $name): 1 when both hosts hold the key and the two are equal, else 0. The
+# answer is all that leaves; a file that fails the permission checks dies as every read does.
+sub same_key ($self, $a, $b, $name) {
+    _check_name('key', $name);
+    my $da = $self->_existing($a);
+    my $db = $self->_existing($b);
+    return 0 unless defined $da && defined $db && -f "$da/$name.key" && -f "$db/$name.key";
+    return _read_key("$da/$name.key") eq _read_key("$db/$name.key") ? 1 : 0;
 }
 
 # Only ever called explicitly by the operator. Returns 1 if a key was removed.

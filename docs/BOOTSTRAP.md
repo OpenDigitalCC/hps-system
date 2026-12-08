@@ -1201,6 +1201,95 @@ present under `/dev/disk/by-id` (`disk 1: <id> present=yes`), the state of `hps-
 last line `CLUSTER-VM-STATUS record=yes unit=active vm=running disks=2/2`. `hps-bootstrap disk-show HOST` prints the same report in its section
 `cluster-vm`.
 
+### Taking over the host's pool
+
+A disk host that was a bare storage host (a record with `storage_pool`, `storage_state`, `storage_exports` and a key `enc` in the keysafe
+under its MAC) and becomes the two layers has its pool on the very disks the cluster VM is given. The VM is a host record of its own with its
+own MAC. Without help it cannot take the pool over: ZFS refuses to import by name a pool that was left active under another host id
+(`storage-pool-import` never forces; the host id is derived from the host key MAC and cannot be set), the keysafe holds the pool's key under
+the old MAC only (`up` refuses with `notfound` for a record with no key, and `create` would make a new one), and the pool, its exports and the
+redundancy note are keys of the old record.
+
+`hps-storage <to-host> adopt-pool --from <from-host> [--apply]` moves the pool from the record that made it to the record of the VM, and
+back. It is a dry run unless `--apply` (as `hps-bootstrap ips-seed`; `--dry-run` is accepted and does not go with `--apply`). The dry run prints
+the checks, every node call, the key copy, every registry write and the list of what the adopt leaves stale, and changes nothing: no registry
+key, no keysafe file, no node script (the two pings that ask whether an agent answers are the only calls).
+
+Order of work, before the disks are handed over:
+
+1. On the bare host, `hps-storage <from-host> down` and then stop its use of the disks (the host is replaced by the layer). Its agent stops
+   answering when the layer runs.
+2. `hps-bootstrap cluster-vm` with the disks, the VM boots, is assigned and pairs ("The VM in the registry"), and `bootstrap_host` links it.
+3. `hps-storage <vm> adopt-pool --from <old-host>`: the dry run, then the same with `--apply`.
+
+The checks, each a named refusal (`adopt-pool refused (NAME)`, exit 3) that writes and calls nothing:
+
+Name | Refused when
+:--- | :---
+`same-host` | the two hosts are one
+`from-no-pool`, `from-no-state`, `from-no-key` | the old record lacks `storage_pool`, `storage_state`, or a keysafe `enc` key
+`to-has-pool`, `to-has-key` | the new record has a pool of its own, or a key that is not the old record's (the VM was given a pool or a key by another route)
+`already-adopted` | the old record has `storage_adopted_by` or `storage_adopted_from` already, or the new record carries a marker of another move
+`not-same-machine` | the registry does not show the two records to be the two layers of one machine (below)
+`to-not-paired`, `to-agent-silent` | the new record has no `ctrl_exec_paired_at`, or its agent does not answer
+`from-pool-active` | the old record's `storage_state` is not `down` and its agent still answers: its pool may be imported there
+`to-no-address`, `to-no-storage-address` | an export portal cannot be given an address on the new host (no `IP`; or the cluster has storage networks and the new host is not an SCH or TCH with an address on the network of the old portal)
+`to-pool-imported` | the node says the pool is imported on the new host and no adopt of this pool began (nothing is changed)
+
+How "the same machine" is established. The deployment does not turn a bare-metal record into the bootstrap host's record: `hps-onboard add --type
+BSL` refuses a MAC the registry holds (as a host key or among the NICs of a host), and `hps-bootstrap deploy` writes no `TYPE`. The bootstrap host
+is therefore a record of its own, and the registry holds one link only, the one the verb checks first: the VM's `bootstrap_host` names a record of
+TYPE BSL whose `cluster_vm.registry_mac` is the VM (both directions). The second link is that the bootstrap host and the old record are one machine
+by the registry's own definition of a machine: they are the same record, or the NIC list (`macs`, which the MAC index gives to one host) of one
+holds the key of the other. Both are required, in the direction of the work (the VM is the new record) or, for the way back, in the other (the VM is
+the old record). When either is missing the verb refuses with `not-same-machine` and says which link it looked for. The verb guesses nothing
+from names, addresses, disk lists or pool names.
+
+With `--apply`, in this order, each step idempotent:
+
+1. A note in the new record's `storage_last` (`op adopt-pool`, `ok 0`, `from`), so that a rerun after a failure is recognised.
+2. `storage-pool-adopt <pool> --force-foreign` on the new host (a node script; below).
+3. The pool key is copied from the old MAC to the new MAC inside `HPS::Keysafe` (`copy_key`: the same permission checks as its other writes, the
+   copy confirmed to the other disk hosts as a new key is). The key is in no argument, no log line and no plan.
+4. On the new record: `storage_pool`, `storage_redundancy` (as the old record has it, or none), `storage_exports` with the portals rewritten to the
+   new host's address on the same storage network by the function that gives a new disk's export its portal
+   (`HPS::Workload::Tenant::host_storage_address`; an old portal outside the storage networks becomes the new host's `IP`), and `storage_state`
+   `down`.
+5. `storage_adopted_by` (the new MAC) on the old record and `storage_adopted_from` (the old MAC) on the new one. Every other key of the old
+   record stays, and so does its keysafe key.
+6. One `HPS-EVENT` line (`kind=storage state=done`).
+7. The ordinary `up` of the new host: `storage-pool-import`, `dataset-unlock` with the copied key (as for any storage host) and every export.
+
+A rerun after a failure between any two of these completes the work: the journal note (step 1) and the markers (step 5) say how far it went, and
+a key or a pool that the new record already holds must be the old record's, else the rerun is refused. A failure inside step 7 leaves both markers; a second adopt is refused with
+`already-adopted`, and `hps-storage <to-host> up` finishes it.
+
+`storage-pool-adopt <pool> [--force-foreign]` is the node side and the one forced read-write import of the product (`storage-pool-destroy` and
+`storage-pool-inspect` already force theirs, for their own work; `storage-pool-import` never does). It lists `zpool import -d /dev/disk/by-id`;
+refuses unless the pool is there, ONLINE, with every device present and no leaf missing, unavailable, faulted, offline or removed; refuses a pool
+imported on the host already; reports the state and the last host id and name where the listing or ZFS's refusal shows them; tries the plain
+import (`-N`, no mount); and only when ZFS asks for force and `--force-foreign` is given runs `zpool import -f -N`. Without the flag it reports
+whether ZFS asked for force (`force-needed`, exit 3). The verb passes the flag after the checks above, in `--apply` only.
+
+The way back (the VM is removed again, and the bare machine runs the pool): with the VM stopped and its agent silent, `hps-storage <old-host>
+adopt-pool --from <vm>`. The marker rule lets exactly this pair through: the VM has `storage_adopted_from` naming the target, the target has
+`storage_adopted_by` naming the VM, the keys are equal and the pools are the same. The key is already held (nothing is copied), the exports get the
+old host's portals again, and both records are marked the other way. After that both hosts carry both markers and a further adopt in either direction
+is refused with `already-adopted`; the registry holds no verb that clears the markers.
+
+What the verb does not do:
+
+- It renames no host. Workload legs name the old host (by name or MAC), and a leg's `iqn` embeds the host name
+  (`iqn.2026-11.hps.<cluster>:<host>:<workload>-<vm>-<disk>`); they are not rewritten.
+- It re-points no mirror leg on other hosts: a remote leg's `portal` as stored is the old export's address and goes stale (the iSCSI target
+  itself keeps its IQN, and the new host exports it).
+- It does not touch the open `pool-no-redundancy` issue (keyed by the old host's name), the I/O figures, or the old record's exports and
+  `storage_state`.
+
+The dry run lists, for the next piece of work, every workload record, kept-disk record and stored definition whose legs name the old host
+(host, pool, dataset, iqn and portal as stored), every export with its initiator, and what would go stale in each: `host`, `portal`, a name inside
+the `iqn` or the initiator.
+
 ## The layer's bundle
 
 The layer's scripts, units and allowlist are not in the image. They are one bundle, built by the same deterministic builder as the node
@@ -1670,7 +1759,20 @@ the layer's own bridge.
 - Whole disks that already carry a pool. The VM sees each disk as a virtio disk with the serial `cluster-vm-d<N>` (the order of the record) and derives its ZFS host
   id from its MAC; a pool made in an earlier life of the disks under other serials or another MAC is found by the VM by its labels, and whether it imports
   with the host id of the new MAC is not shown (a pool last imported by another host id is refused by a plain `zpool import`). The record keeps the order and the MAC
-  fixed (a change is refused) for this reason; nothing here reads or checks a pool.
+  fixed (a change is refused) for this reason; `hps-bootstrap cluster-vm` itself reads and checks no pool. The pool is taken over by `hps-storage <vm> adopt-pool`
+  ("Taking over the host's pool"), which has been run against shims only (below).
+- `hps-storage adopt-pool`:
+  - On a real ZFS: that a pool left active by a stopped bare machine (clean `hps-storage down`, which does not export the pool, and after a power loss) lists as
+    ONLINE under the VM's virtio disks and imports with `-f` there; that `zpool import` or its refusal names the last host and its id in the words the script reads
+    (`Last accessed by NAME (hostid=ID)`; where none shows, the report says `unknown`); that `by-id` names of the virtio disks (`cluster-vm-d<N>` serials) find a
+    pool labelled with the paths of the bare machine's disks. Only shims of `zpool` were run.
+  - That the registry can say two records are one machine: no tool writes the link today. `hps-onboard add` refuses a MAC that a host holds, and the NIC list `macs`
+    of a BSL host is not written by the deployment, so a bootstrap host and the earlier record of the same machine are tied only when something puts one's key in the
+    other's NIC list. Until that is written the verb refuses with `not-same-machine` for the realistic flow, and tests build the link by hand in fixtures.
+  - The markers cannot be cleared: after the way back both records carry both markers and a further adopt is refused. A VM that is removed and made again for the
+    same disks needs a decision on how the markers are cleared.
+  - The time `up` takes on the VM after the import (unlock, exports) and the healer's pass (`storage_back`) after it were not measured.
+  - Workload legs, IQNs and remote portals are listed stale and left; the next piece of work rewrites them.
 - More than eight data disks (`vm-define` takes eight), a data disk whose `/dev/disk/by-id` name changes with the controller or the firmware, and the network
   port or the disk controller handed to the VM itself (PCI passthrough: needs the IOMMU on, the device's group bound to `vfio-pci` before the unit, the
   layer's own boot disk and boot NIC kept out of it, and a record of the device by PCI address beside the disks; not built).
