@@ -31,7 +31,7 @@ setup() {
 case "$*" in
   "-H -lntup")
     cat << 'OUT'
-tcp   LISTEN 0 4096 10.9.0.5:80 0.0.0.0:* users:(("nginx",pid=100,fd=6))
+tcp   LISTEN 0 4096 10.9.0.5:80 0.0.0.0:* users:(("lighttpd",pid=100,fd=6))
 udp   UNCONN 0 0 0.0.0.0:67 0.0.0.0:* users:(("dnsmasq",pid=101,fd=4))
 tcp   LISTEN 0 128 127.0.0.1:631 0.0.0.0:* users:(("cupsd",pid=500,fd=7))
 tcp   LISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=600,fd=3))
@@ -89,7 +89,7 @@ teardown() { bsl2_teardown; }
   run bash "$S"
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" > "$TEST_DIR/out"
-  grep -qx 'CONTAINER-ADDRESS tcp 10.9.0.5 80 nginx container' "$TEST_DIR/out"
+  grep -qx 'CONTAINER-ADDRESS tcp 10.9.0.5 80 lighttpd container' "$TEST_DIR/out"
   grep -qx 'WILDCARD udp 0.0.0.0 67 dnsmasq container' "$TEST_DIR/out"
   grep -qx 'LOOPBACK tcp 127.0.0.1 631 cupsd host' "$TEST_DIR/out"
   grep -qx 'WILDCARD tcp \[::\] 22 sshd host' "$TEST_DIR/out"
@@ -129,7 +129,7 @@ teardown() { bsl2_teardown; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"container: none"* ]]
   # the container's sockets are then the host's
-  [[ "$output" == *"nginx host"* ]]
+  [[ "$output" == *"lighttpd host"* ]]
   rm -f "$TEST_DIR/storage.conf"
   : > "$TEST_DIR/calls"
   run bash "$S"
