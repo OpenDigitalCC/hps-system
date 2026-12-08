@@ -85,7 +85,7 @@ sub _event_every ($self, $key, $every, @event) {
 sub samples ($r) {
     my %out;
     for my $h (@{ $r->{hosts} // [] }) {
-        next if $h->{unreachable} || $h->{stopped} || !defined $h->{mac};
+        next if $h->{unreachable} || $h->{stopped} || $h->{not_monitored} || !defined $h->{mac};
         my ($c) = grep { $_->{check} eq 'vms' } @{ $h->{checks} // [] };
         next unless $c && !$c->{truncated};
         my $g = HPS::Metrics::guest_perf($c->{perf});

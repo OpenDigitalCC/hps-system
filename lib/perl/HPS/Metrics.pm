@@ -108,7 +108,7 @@ sub parse_perf ($text) {
 # parse_message($msg): the hps-monitor line as a record, or undef:
 #   {kind => check,  host, check, state, text, perf}
 #   {kind => summary, host, checks, worst}
-#   {kind => unreachable | pair_failed | reachable | stopped, host, text}
+#   {kind => unreachable | pair_failed | reachable | stopped | not_monitored, host, text}
 sub parse_message ($msg) {
     return unless defined $msg;
     $msg =~ s/\AHPS-(?:EVENT|ALERT) pri=\S+ kind=\S+ subject=\S+ state=\S+ //;    # a marked host-state line (HPS::Monitor::mark): the line after the marker
@@ -121,7 +121,7 @@ sub parse_message ($msg) {
     if (my ($n, $worst) = $rest =~ /\Achecks=([0-9]+) worst=([A-Z_]+)/) {
         return { kind => 'summary', host => $host, checks => $n + 0, worst => $worst };
     }
-    if (my ($st, $text) = $rest =~ /\Astate=(UNREACHABLE|PAIR_FAILED|REACHABLE|STOPPED) ?(.*)\z/s) {
+    if (my ($st, $text) = $rest =~ /\Astate=(UNREACHABLE|PAIR_FAILED|REACHABLE|STOPPED|NOT_MONITORED) ?(.*)\z/s) {
         return { kind => lc $st, host => $host, text => $text };
     }
     return;
@@ -349,7 +349,8 @@ sub _iso ($e) { return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $e) }
 
 # latest($name): {target, source, now, window, hosts => [{host, name, mac, ips?,
 # time, epoch, worst, checks => [{check, state, text, epoch, perf}], util,
-# compound, level, unreachable?, unreachable_at?, stopped?, stopped_at?}], in_compound,
+# compound, level, unreachable?, unreachable_at?, stopped?, stopped_at?, not_monitored?,
+# not_monitored_at?}], in_compound,
 # truncated}. A host's checks
 # are those of its newest complete run (the lines before its newest summary
 # line); a newer UNREACHABLE or PAIR_FAILED line is given as unreachable. A
@@ -382,10 +383,13 @@ sub latest ($self, $name) {
         }
         elsif ($m->{kind} eq 'unreachable' || $m->{kind} eq 'pair_failed') {
             $s->{unreachable} //= { text => ($m->{kind} eq 'pair_failed' ? 'PAIR_FAILED ' : '') . $m->{text}, epoch => $e }
-                unless $s->{run} || $s->{stopped};
+                unless $s->{run} || $s->{stopped} || $s->{not_monitored};
         }
         elsif ($m->{kind} eq 'stopped') {
-            $s->{stopped} //= { text => $m->{text}, epoch => $e } unless $s->{run} || $s->{unreachable};
+            $s->{stopped} //= { text => $m->{text}, epoch => $e } unless $s->{run} || $s->{unreachable} || $s->{not_monitored};
+        }
+        elsif ($m->{kind} eq 'not_monitored') {
+            $s->{not_monitored} //= { text => $m->{text}, epoch => $e } unless $s->{run} || $s->{unreachable} || $s->{stopped};
         }
         return 1;
     });
@@ -398,13 +402,14 @@ sub latest ($self, $name) {
             $u{$_} = _max($u{$_}, $cu->{$_}) for keys %$cu;
             $raw{$_} = $cr->{$_} for keys %$cr;
         }
-        my $epoch = _max($s->{epoch}, $s->{unreachable} ? $s->{unreachable}{epoch} : undef, $s->{stopped} ? $s->{stopped}{epoch} : undef);
+        my $epoch = _max($s->{epoch}, $s->{unreachable} ? $s->{unreachable}{epoch} : undef, $s->{stopped} ? $s->{stopped}{epoch} : undef,
+            $s->{not_monitored} ? $s->{not_monitored}{epoch} : undef);
         my $cmp = compound(\%u);
         push @hosts, {
             %{ $self->_who($fqdn) },
             epoch    => $epoch,
             time     => _iso($epoch),
-            worst    => $s->{unreachable} ? 'UNREACHABLE' : $s->{stopped} ? 'STOPPED' : $s->{worst} // 'UNKNOWN',
+            worst    => $s->{unreachable} ? 'UNREACHABLE' : $s->{stopped} ? 'STOPPED' : $s->{not_monitored} ? 'NOT_MONITORED' : $s->{worst} // 'UNKNOWN',
             checks   => $s->{checks},
             util     => \%u,
             raw      => \%raw,
@@ -412,6 +417,7 @@ sub latest ($self, $name) {
             level    => scalar level($cmp),
             ($s->{unreachable} ? (unreachable => $s->{unreachable}{text}, unreachable_at => _iso($s->{unreachable}{epoch})) : ()),
             ($s->{stopped} ? (stopped => $s->{stopped}{text}, stopped_at => _iso($s->{stopped}{epoch})) : ()),
+            ($s->{not_monitored} ? (not_monitored => $s->{not_monitored}{text}, not_monitored_at => _iso($s->{not_monitored}{epoch})) : ()),
         };
     }
     _fail(notfound => "no hps-monitor result for $t->{fqdn} in the newest ${window}s") if $t && !@hosts;
@@ -486,6 +492,7 @@ sub series ($self, $name, %raw) {
         elsif ($m->{kind} eq 'summary') { ($state{_host} //= [])->[$b] //= $m->{worst} }
         elsif ($m->{kind} eq 'unreachable') { ($state{_host} //= [])->[$b] //= 'UNREACHABLE' }
         elsif ($m->{kind} eq 'stopped') { ($state{_host} //= [])->[$b] //= 'STOPPED' }
+        elsif ($m->{kind} eq 'not_monitored') { ($state{_host} //= [])->[$b] //= 'NOT_MONITORED' }
         return 1;
     });
     my $pad = sub ($a) { $#$a = $n - 1; return $a };

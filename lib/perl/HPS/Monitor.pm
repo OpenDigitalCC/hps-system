@@ -19,7 +19,7 @@ use constant MIN_INTERVAL     => 10;
 use constant MAX_INTERVAL     => 86400;
 
 my %RANK = (OK => 0, UNKNOWN => 1, WARNING => 2, CRITICAL => 3);
-my %PRIO = (OK => 'info', WARNING => 'warning', CRITICAL => 'err', UNKNOWN => 'err', UNREACHABLE => 'err');
+my %PRIO = (OK => 'info', WARNING => 'warning', CRITICAL => 'err', UNKNOWN => 'err', UNREACHABLE => 'err', NOT_MONITORED => 'info');
 
 sub priority ($state) { return $PRIO{$state} // 'err' }
 
@@ -71,9 +71,31 @@ our %RETIRED_CHECKS = (osvc_hb => 1);
 # parse_reply($rc, $text): the answer of `hps-run.sh --json <host> nagios-check
 # --all` (ctrl-exec-cli JSON: {ok, results:[{exit, stdout, stderr, error}]}, the
 # stdout being the nagios-check document). Returns { checks => [...] } or
-# { unreachable => reason }.
+# { unreachable => reason } or { not_monitored => reason }.
+#
+# A host whose agent answers that it does not have the check is reachable: the reply
+# is { not_monitored => reason }, never unreachable (lab 2026-12-08: a bootstrap-layer
+# host answered "script not permitted: not in scripts.conf" and was reported down).
+# not_monitored_reason($text) reads the wordings: the dispatcher's own ("script not
+# permitted", "not in scripts.conf"), the other runners' (HPS::NodeAnswer: "not allowed",
+# "not allowlisted", "unknown script", "no such script", "script ... not found") and the
+# bundle action's own ("nagios-check: <path> is not there", "nagios-check: ... not found").
+# A bare "not found" is not read (a host name that does not resolve says that).
+use constant NOT_PERMITTED => 'nagios-check is not permitted on this host';
+use constant NOT_INSTALLED => 'nagios-check is not installed on this host';
+
+sub not_monitored_reason ($m) {
+    return unless defined $m && length $m;
+    return NOT_INSTALLED if $m =~ /nagios-check\S*:\s.*\bis not there\b|nagios-check\S*:\s.*(?:not found|no such file or directory)/i;
+    return NOT_PERMITTED if $m =~ /script not permitted|not in scripts\.conf|not allowlisted|unknown script|no such script|script .*(?:not found|is not allowed)|\bnot allowed\b/i;
+    return;
+}
+
 sub parse_reply ($rc, $text, $err = '') {
-    my $why = sub ($m) { return { unreachable => _one_line($m) } };
+    my $why = sub ($m) {
+        my $n = not_monitored_reason($m);
+        return defined $n ? { not_monitored => $n } : { unreachable => _one_line($m) };
+    };
     if ($rc != 0) {
         my $e = _one_line($err);
         return $why->($rc == 124 ? 'timed out' : length $e ? "hps-run exit $rc: $e" : "hps-run exit $rc");
@@ -223,13 +245,14 @@ my %MARK = (
     REACHABLE   => [ 'notice',  'reachable' ],
     PAIR_FAILED => [ 'urgent',  'pair-failed' ],
     STOPPED     => [ 'info',    'stopped' ],
+    NOT_MONITORED => [ 'info',  'not-monitored' ],
 );
 
 # mark([level, line]): the pair with the marker in front of a host-state line,
 # at the syslog level of its priority; any other pair unchanged.
 sub mark ($pair) {
     my ($level, $line) = @$pair;
-    my ($host, $st) = $line =~ /\Ahps-monitor: host=(\S+) state=(UNREACHABLE|REACHABLE|PAIR_FAILED|STOPPED)\b/ or return $pair;
+    my ($host, $st) = $line =~ /\Ahps-monitor: host=(\S+) state=(UNREACHABLE|REACHABLE|PAIR_FAILED|STOPPED|NOT_MONITORED)\b/ or return $pair;
     my ($pri, $state) = @{ $MARK{$st} };
     return [ HPS::Event::syslog_level($pri),
         HPS::Event::line(pri => $pri, kind => 'monitor', subject => $host, state => $state, text => $line) ];
@@ -312,6 +335,9 @@ sub host_lines ($host, $parsed, $duration) {
     if (defined $parsed->{unreachable}) {
         return ([ priority('UNREACHABLE'), "hps-monitor: host=$host state=UNREACHABLE $parsed->{unreachable}" ]);
     }
+    if (defined $parsed->{not_monitored}) {
+        return ([ priority('NOT_MONITORED'), "hps-monitor: host=$host state=NOT_MONITORED $parsed->{not_monitored}" ]);
+    }
     my @out;
     my $worst = 'OK';
     for my $c (@{ $parsed->{checks} }) {
@@ -328,11 +354,29 @@ sub host_lines ($host, $parsed, $duration) {
 # that the loop logs. An unreachable host (a node powered off or booting) is
 # logged when it becomes unreachable and then once every $every seconds (600
 # by default), not on every tick; the first result after that logs
-# "state=REACHABLE after <n>s" before its check lines. $memo is the loop's
+# "state=REACHABLE after <n>s" before its check lines. A host that answers that it has
+# no nagios-check (state=NOT_MONITORED) is not unreachable: it is logged the same way
+# (once, then every $every seconds; memo key notmon:<host>). $memo is the loop's
 # hash, kept across ticks. Other results pass through unchanged.
 sub throttle ($memo, $host, $lines, $now, $every = 600) {
     my $unreach = @$lines == 1 && $lines->[0][1] =~ /\shost=\S+ state=UNREACHABLE /;
+    my $notmon  = @$lines == 1 && $lines->[0][1] =~ /\shost=\S+ state=NOT_MONITORED /;
     my $m = $memo->{$host};
+    if ($notmon) {
+        # Reachable, but the node has no nagios-check: a steady state, logged when it begins and
+        # then once every $every seconds. What the memo held of the host as unreachable is dropped
+        # (with its REACHABLE line first, so an open unreachable issue and event are cleared).
+        my $at = $memo->{"notmon:$host"};
+        my @pre;
+        if ($m && $m->{since}) {
+            push @pre, [ 'info', sprintf('hps-monitor: host=%s state=REACHABLE after %ds unreachable', $host, $now - $m->{since}) ];
+        }
+        delete $memo->{$host};
+        return @pre if defined $at && $now - $at < $every;
+        $memo->{"notmon:$host"} = $now;
+        return (@pre, @$lines);
+    }
+    delete $memo->{"notmon:$host"};
     if ($unreach) {
         if ($m && $m->{since} && $now - ($m->{logged} // 0) < $every) { return () }
         $memo->{$host} = { since => ($m && $m->{since}) ? $m->{since} : $now, logged => $now, tried => (($m && $m->{tried}) // $now) };
@@ -477,6 +521,7 @@ sub stopped_lines ($stopped, $hosts, $now, $memo = undef, $every = 600) {
         next if $is{$host}++;
         if ($memo) {
             delete $memo->{$host};
+            delete $memo->{"notmon:$host"};
             my $m = $memo->{"stopped:$host"};
             next if defined $m && $now - $m < $every;
             $memo->{"stopped:$host"} = $now;

@@ -23,7 +23,8 @@ Usage:
   hps-metrics series <mac|hostname> --guest <vm> [--hours N] [--step S] [--json]
 last: each host's latest hps-monitor result: the state, text and perfdata of
   every check of its newest run, its utilisation and compound, and "unreachable"
-  when a newer line says it did not answer. Hosts with no line in the newest
+  when a newer line says it did not answer, and "NOT MONITORED: <reason>" (worst NOT_MONITORED) when the host
+  answered that it has no nagios-check (reachable, not checked). Hosts with no line in the newest
   15 minutes (or 3 monitor intervals, if longer) are left out. A host whose worst state
   is WARNING, CRITICAL or UNKNOWN has the checks in that state named in square brackets
   on its first line (UNKNOWN [cpu]).
@@ -71,6 +72,7 @@ sub render_last {
         $out .= join('', map { defined $h->{util}{$_} ? ' ' . label($_) . " $h->{util}{$_}%" : '' } @HPS::Metrics::RESOURCES) . "\n";
         $out .= "  unreachable $h->{unreachable_at}: $h->{unreachable}\n" if $h->{unreachable};
         $out .= "  stopped $h->{stopped_at}: $h->{stopped}\n" if $h->{stopped};
+        $out .= "  NOT MONITORED: $h->{not_monitored}\n" if $h->{not_monitored};
         for my $c (@{ $h->{checks} }) {
             $out .= sprintf("  %-15s %-8s %s\n", $c->{check}, $c->{state}, $c->{text});
             $out .= "  # TRUNCATED: the record of $c->{check} was cut by hps-monitor, $c->{truncated} bytes of perfdata are not stored\n" if $c->{truncated};

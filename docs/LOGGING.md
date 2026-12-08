@@ -132,7 +132,7 @@ widths: 3cm | X
 bold: 1
 ---
 issue | The issue register (`hps-issues`): open, escalated, needs-human, resolved.
-monitor | hps-monitor: a host unreachable, reachable again, pair failed, stopped; a check that is warning, critical, unknown or ok again. The subject is the host, or host/check.
+monitor | hps-monitor: a host unreachable, reachable again, pair failed, stopped, not monitored (it answered that it has no nagios-check); a check that is warning, critical, unknown or ok again. The subject is the host, or host/check.
 workload | A `hps-workload` operation: the subject is the workload name. A guest paused by a disk I/O error (the healer, `HPS::GuestHeal`): the subject is `<workload>/<vm>`, or `<host>/<vm>` when no workload has the guest.
 job | A privileged job of `hps-jobs`: the subject is the job kind and its first argument.
 pairing | A node's pairing: approved, refused, held. The subject is the host key (MAC).
@@ -155,7 +155,7 @@ widths: 2.5cm | 7cm | X
 bold: 1
 ---
 standing | open, escalated, needs-human, warning, critical, unknown, unreachable, pair-failed, boot-stalled, gave-up, unreadable, reset-failed, tripped, paused | The problem holds until a clearing line of the same kind and subject. The emitter repeats it every 50 minutes.
-clearing | resolved, ok, reachable, stopped, booted, cleared, resumed | The subject is well again, or stopped on purpose.
+clearing | resolved, ok, reachable, stopped, not-monitored, booted, cleared, resumed | The subject is well again, stopped on purpose, or reachable and not checked.
 point | started, ended, done, failed, refused, error, requested, defined, created, destroyed, on, off, up, down, paired, held, rotated, reset, bad-setting | Something that happened once. At warning or urgent it stays a problem until a later line of the same kind and subject that does not need attention.
 ```
 

@@ -228,6 +228,25 @@ the cuts that matter to a guest. The OpenSVC heartbeat, which saw node-to-node r
 15 seconds, left the design (`docs/adr/0012-opensvc-leaves-the-design.md`); an `osvc_hb` result from a
 node that still runs an older image is dropped.
 
+### A host without nagios-check
+
+A host whose agent answers that it does not have the check is reachable and **not monitored**, which is a state of its
+own and not `UNREACHABLE`. The answers read this way are the agent's `script not permitted: not in scripts.conf` (and the
+other runners' `not allowed`, `not allowlisted`, `unknown script`, `no such script`, `script ... not found`), reason
+`nagios-check is not permitted on this host`; and the bundle action's own `nagios-check: <path> is not there` or a
+`nagios-check: ... not found` / `no such file or directory`, reason `nagios-check is not installed on this host`. A
+bare `not found` is not read this way (a host name that does not resolve says that, and stays `UNREACHABLE`).
+
+The bootstrap layer of a disk host is the case seen on the lab (2026-12-08, `bsltest-1`): its image holds the ctrl-exec
+agent and no `nagios-check`, and its allowlist (`bootstrap/allowlist`) does not name the action, so the host answers
+every `nagios-check` call with the refusal above. The monitor line is `state=NOT_MONITORED`, logged with an `info`
+event (`state=not-monitored`); it opens no `unreachable` issue, resolves one an older monitor left open, and clears the
+unreachable memo of the host (a `REACHABLE after <n>s unreachable` line comes first when the host had been held as
+unreachable). It is logged when it begins and then every 10 minutes, like the other steady states; the host is called at
+every tick, so the first answer with checks ends it with no line of its own. The node needs the plugin in its image
+(`nagios-check` and the monitoring plugins as packages, from the next image rebuild), and the action and its
+configuration from its bundle, before it is checked.
+
 ## The BMC check
 
 The IPS asks the BMC of each host that has one for its fans, temperatures and power, and logs the answer like any other
@@ -291,7 +310,7 @@ The lines that matter to an operator are also **event lines**, written to
 `events.log` and read by `hps-log events` and `hps-log attention`
 (`docs/LOGGING.md`): the host-state lines below start with the marker
 `HPS-ALERT pri=<priority> kind=monitor subject=<fqdn> state=<state>` (UNREACHABLE
-is a `warning`, PAIR_FAILED `urgent`, REACHABLE a `notice`, STOPPED `info`) and
+is a `warning`, PAIR_FAILED `urgent`, REACHABLE a `notice`, STOPPED and NOT_MONITORED `info`) and
 keep their text after it. A check that is not OK also gets one event line when
 its state changes (`subject=<fqdn>/<check>`, `warning` for WARNING and UNKNOWN,
 `urgent` for CRITICAL) and again every 50 minutes while it holds; OK after a bad
@@ -311,6 +330,10 @@ hps-monitor: tick hosts=3 duration=1.9
 - `host=<fqdn> checks=<n> worst=<state> duration=<s>`: one per host.
 - `host=<fqdn> state=UNREACHABLE <reason>`: the node could not be asked (not
   registered, call failed or timed out after 70 s, unreadable reply).
+- `host=<fqdn> state=NOT_MONITORED <reason>` (`info`): the host answered, and said it has no `nagios-check`: reason
+  `nagios-check is not permitted on this host` or `nagios-check is not installed on this host` ("A host without
+  nagios-check" above). It is not `UNREACHABLE`: no issue, no `REACHABLE` line when it ends. Logged when first seen and
+  then every 10 minutes.
 - `host=<fqdn> state=PAIR_FAILED since=<UTC time> reboots=<n> ...` (`err`):
   the IPS gave up pairing the host (registry `pair_failed_at`, ADR 0002
   amendment 2026-11-12). It is not paired, so it is not checked; the loop logs
@@ -359,15 +382,18 @@ health badge's monitor row call it.
   perfdata values, its utilisation and compound, and `unreachable` when a newer
   `UNREACHABLE` or `PAIR_FAILED` line says it was not answered, or `stopped`
   and `stopped_at` (worst `STOPPED`) when a newer `STOPPED` line says it is a
-  VM of a stopped workload. When the host's worst state is WARNING, CRITICAL or
+  VM of a stopped workload, or `not_monitored` and `not_monitored_at` (worst `NOT_MONITORED`) when a newer
+  `NOT_MONITORED` line says the host has no nagios-check; the text output prints
+  `NOT MONITORED: nagios-check is not permitted on this host` under the host and a host in that state has no `unreachable`
+  key, so a reader of `unreachable` reads it as answering. When the host's worst state is WARNING, CRITICAL or
   UNKNOWN, the text output's first line for the host names the checks in that state in
   square brackets (`UNKNOWN [mem]`). Hosts with no
   line in the newest 15 minutes (or 3 intervals, when longer) are left out.
 - `series`: the host's utilisation per bucket of `--step` seconds (30 to 86400,
   default 300) over the last `--hours` (1 to 168, default 24), at most 10080
   buckets: the max of each utilisation and raw value within a bucket, the last
-  state of each check, and `_host` (the host's worst, `UNREACHABLE` or
-  `STOPPED`).
+  state of each check, and `_host` (the host's worst, `UNREACHABLE`,
+  `STOPPED` or `NOT_MONITORED`).
   Empty buckets are `null`. `series all` gives every host's compound only, for
   an overview in one call.
 - `ips` is the IPS itself (`ips.<domain>`, its `disk_resources` and `disk_log`
