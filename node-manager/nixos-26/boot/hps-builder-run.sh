@@ -505,11 +505,32 @@ inner() {
   return "$rc"
 }
 
+# packages_only: true when every name in $PROFILES is a package (pkg-<attr> or
+# out-<attr>) and there is at least one. nix/build.sh's package_mode makes the
+# same test (the same two patterns) to decide that no pin is made and `latest`
+# is left alone; a mixture fails there (exit 2) and so never reaches this.
+packages_only() {
+  local p n=0
+  for p in $PROFILES; do
+    case "$p" in
+      pkg-?* | out-?*) n=$((n + 1)) ;;
+      *) return 1 ;;
+    esac
+  done
+  [[ $n -gt 0 ]]
+}
+
 outer() {
-  local rc pin="" log_file
+  local rc pin="" log_file started
   T0=$(date -u +%s)
   log_file="$STATE_DIR/build-$ID.log"
   run mkdir -p -- "$STATE_DIR"
+  # The job's start, as a file's mtime: an image build is ok only with a
+  # `latest` written after it (build.sh writes it last, by mv of a new file, so
+  # every image build gives it a new mtime). The pin's name cannot tell: a
+  # rebuild of the same sources on the same day makes the same name.
+  started="$STATE_DIR/$ID.started"
+  : > "$started"
   exec >> "$log_file" 2>&1
   log "job $ID: mode $MODE src ${SRC:--} profiles '${PROFILES:--}'${FROM:+ from $FROM}"
   record running
@@ -536,17 +557,28 @@ outer() {
   set -e
   [[ ! -f "$STATE_DIR/$ID.detail" ]] || DETAIL=$(cat "$STATE_DIR/$ID.detail")
   rm -f -- "$STATE_DIR/$ID.detail"
-  if [[ $rc -eq 0 && "$MODE" == build && -f "$MNT/out/latest" ]]; then
-    pin=$(cat "$MNT/out/latest")
-    record ok 0 "$pin"
-    log "job $ID ($MODE) ok: pin $pin ($(( $(date -u +%s) - T0 )) s)"
-  elif [[ $rc -eq 0 && "$MODE" != build ]]; then
+  if [[ $rc -eq 0 && "$MODE" == build ]] && packages_only; then
+    # packages make no pin and leave `latest` alone: whatever it holds is not this job's
+    record ok 0
+    log "job $ID ($MODE) ok: packages, no pin ($(( $(date -u +%s) - T0 )) s)"
+  elif [[ $rc -eq 0 && "$MODE" == build ]]; then
+    if [[ -f "$MNT/out/latest" && ! "$started" -nt "$MNT/out/latest" ]]; then
+      pin=$(cat "$MNT/out/latest")
+      record ok 0 "$pin"
+      log "job $ID ($MODE) ok: pin $pin ($(( $(date -u +%s) - T0 )) s)"
+    else
+      rc=1
+      record failed "$rc"
+      log "job $ID ($MODE) FAILED: the build exited 0 and wrote no pin ($(( $(date -u +%s) - T0 )) s)"
+    fi
+  elif [[ $rc -eq 0 ]]; then
     record ok 0
     log "job $ID ($MODE) ok ($(( $(date -u +%s) - T0 )) s)"
   else
     record failed "$rc"
     log "job $ID ($MODE) FAILED: exit $rc ($(( $(date -u +%s) - T0 )) s)"
   fi
+  rm -f -- "$started"
   return "$rc"
 }
 
