@@ -272,4 +272,53 @@ local $main::RC = 3;
 $r = $d->ips_net(host => 'bsl1', bridge => 'br-ips', address => '10.9.0.5/24');
 is($r->{rc}, 3, 'the exit code of the node script is returned');
 
+# ---- ips-op and ips-net --allow-op / --deny-op
+{
+    local $main::RC = 0;
+    my $n0 = @calls;
+    my $x = $d->ips_op(host => 'bsl1', verb => 'hps-onboard', args => [ 'list', '--json' ]);
+    is($calls[$n0]{script}, 'ips-op', 'ips-op runs the node script ips-op');
+    is("@{ $calls[$n0]{args} }", 'hps-onboard list --json', 'with the verb first, then its arguments, unchanged');
+    is($x->{rc}, 0, 'the exit code of the script is returned');
+    $n0 = @calls;
+    $d->ips_op(host => 'bsl1', verb => 'hps-node', args => [ 'show', 'aa:bb_cc.dd,ee=ff@gg+hh-ii' ]);
+    is($calls[$n0]{args}[2], 'aa:bb_cc.dd,ee=ff@gg+hh-ii', 'every character of the token rule passes');
+    $d->ips_op(host => 'bsl1', verb => 'hps-log');
+    is("@{ $calls[-1]{args} }", 'hps-log', 'a verb with no argument');
+}
+refused(3, qr/not a bootstrap layer host/, 'ips-op on a TCH host', sub { $d->ips_op(host => 'tch1', verb => 'hps-onboard', args => ['list']) });
+refused(4, qr/no host named nobody/, 'ips-op on no host', sub { $d->ips_op(host => 'nobody', verb => 'hps-onboard', args => ['list']) });
+refused(2, qr/takes a verb/, 'ips-op with no verb', sub { $d->ips_op(host => 'bsl1') });
+for my $v ('hps-onboard;ls', '../hps-onboard', '/bin/sh', 'HPS-ONBOARD', 'hps onboard', '-x', '$(id)') {
+    refused(2, qr/tool name of the operator API/, "ips-op with the verb '$v'", sub { $d->ips_op(host => 'bsl1', verb => $v, args => ['list']) });
+}
+for my $a ('a;b', 'a b', '$(id)', '`id`', '/etc/passwd', 'a/b', '../x', 'a..b', 'a|b', "a'b", 'a"b', '', "a\nb", ('x' x 257)) {
+    (my $label = $a) =~ s/\n/\\n/g;
+    $label = substr($label, 0, 20);
+    refused(2, qr/argument 2 (?:is not a plain token|contains)/, "ips-op with the argument '$label'", sub { $d->ips_op(host => 'bsl1', verb => 'hps-onboard', args => [ 'list', $a ]) });
+}
+refused(2, qr/at most 64 arguments/, 'ips-op with 65 arguments', sub { $d->ips_op(host => 'bsl1', verb => 'hps-onboard', args => [ (1) x 65 ]) });
+for my $v (@HPS::Bootstrap::Deploy::OP_NO_INPUT) {
+    refused(2, qr/confidential/, "ips-op with $v, which takes a confidential input or prints a confidential result", sub { $d->ips_op(host => 'bsl1', verb => $v, args => ['x']) });
+}
+{
+    # the list is the one the gate holds: the input=raw and output=confidential scripts of ips-admin-functions.sh
+    my $fn = slurp("$Bin/../lib/functions.d/ips-admin-functions.sh");
+    my @gate;
+    for my $arr (qw(IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS)) { push @gate, split ' ', ($fn =~ /^$arr=\((.*?)\)$/m)[0] // '' }
+    is_deeply([ sort @HPS::Bootstrap::Deploy::OP_NO_INPUT ], [ sort @gate ], 'the verbs refused are those of the gate that take an input or print a confidential result');
+}
+{
+    my $n0 = @calls;
+    $d->ips_net(host => 'bsl1', allow_op => 1);
+    is($calls[$n0]{script}, 'bootstrap-ips-net', '--allow-op runs bootstrap-ips-net');
+    is("@{ $calls[$n0]{args} }", '--allow-op', 'with --allow-op alone: no bridge, no address');
+    $d->ips_net(host => 'bsl1', deny_op => 1, apply => 1);
+    is("@{ $calls[-1]{args} }", '--deny-op --apply', '--deny-op with --apply');
+}
+refused(2, qr/do not go together/, '--allow-op with --deny-op', sub { $d->ips_net(host => 'bsl1', allow_op => 1, deny_op => 1) });
+refused(2, qr/take no --bridge/, '--allow-op with --bridge', sub { $d->ips_net(host => 'bsl1', allow_op => 1, bridge => 'br-ips', address => '10.9.0.5/24') });
+refused(2, qr/take no --bridge/, '--deny-op with --default', sub { $d->ips_net(host => 'bsl1', deny_op => 1, default => 1) });
+refused(3, qr/not a bootstrap layer host/, '--allow-op on a TCH host', sub { $d->ips_net(host => 'tch1', allow_op => 1) });
+
 done_testing;

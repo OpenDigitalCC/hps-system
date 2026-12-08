@@ -198,5 +198,70 @@ cluster_vm_report() {
     vm="unknown (no virsh)"
   fi
   echo "VM $CVM_NAME: $vm"
+  cluster_vm_virtualisation "$vs" "$vm"
   echo "CLUSTER-VM-STATUS record=$([[ -n $nic ]] && echo yes || echo no) unit=${unit// /_} vm=${vm// /_} disks=$have/$n"
+}
+
+# ---- operator verbs in the container (docs/BOOTSTRAP.md, "Operator verbs in the container") -------------------------------------------
+# ips_op_policy DIR: whether `hps-bootstrap ips-op` may run in the container of this host, from the CONF that conf_load filled and the
+# seed record DIR/ips-seed.meta of the state volume. Returns 0 (allowed) or 1 (not); IPS_OP_WHY holds the reason in one line.
+# IPS_OP=no in bootstrap.conf refuses in every case; IPS_OP=yes allows; with no IPS_OP the cluster must have been made by
+# `ips-seed --new-cluster` (the record has a new_cluster= line; a seed from a replica does not keep it).
+# shellcheck disable=SC2034  # IPS_OP_WHY is read by the script that sourced this file
+ips_op_policy() {
+  local dir=$1 op nc=""
+  op=$(conf_get IPS_OP)
+  case $op in
+    no) IPS_OP_WHY="IPS_OP=no in bootstrap.conf"; return 1 ;;
+    yes) IPS_OP_WHY="IPS_OP=yes in bootstrap.conf"; return 0 ;;
+    "") ;;
+    *) IPS_OP_WHY="IPS_OP in bootstrap.conf is yes or no: '$op'"; return 1 ;;
+  esac
+  if [[ -f $dir/ips-seed.meta ]]; then
+    nc=$(sed -n 's/^new_cluster=\([a-z0-9-]\{1,63\}\)$/\1/p' "$dir/ips-seed.meta" | head -n 1 || true)
+  fi
+  if [[ -n $nc ]]; then
+    IPS_OP_WHY="the cluster $nc was made by ips-seed --new-cluster"
+    return 0
+  fi
+  IPS_OP_WHY="the cluster of the container was not made by ips-seed --new-cluster (no new_cluster in ips-seed.meta) and IPS_OP is not yes (hps-bootstrap ips-net HOST --allow-op)"
+  return 1
+}
+
+# cluster_vm_virtualisation VIRSH VMSTATE: one line, `virtualisation: ...`, whether the cluster VM runs with hardware virtualisation. The
+# libvirt domain says what it asks for (the type attribute of <domain> in `virsh dumpxml`: kvm or qemu), /dev/kvm says whether the layer can
+# give it, and the nested setting the layer applied (KVM_NESTED, written by layer-init) is read back from /sys/module/kvm_*/parameters/nested.
+#   virtualisation: kvm (nested Y on this host)         domain type kvm, /dev/kvm exists
+#   virtualisation: emulated (no /dev/kvm)              domain type qemu, no /dev/kvm
+#   virtualisation: emulated (domain type qemu; /dev/kvm exists)
+#   virtualisation: kvm asked for, no /dev/kvm (the VM cannot start)   vm-define always writes type kvm and does not look for /dev/kvm
+#   virtualisation: not known (...)                     no virsh, or the VM is not defined (its /dev/kvm and nested setting are still said)
+# Test hooks: HPS_CVM_DEV_KVM (default /dev/kvm), HPS_CVM_SYS_MODULE (default /sys/module).
+cluster_vm_virtualisation() {
+  local vs=$1 vm=$2 devkvm=${HPS_CVM_DEV_KVM:-/dev/kvm} sysmod=${HPS_CVM_SYS_MODULE:-/sys/module} dt="" p v nested="unknown" have=no
+  [[ -e $devkvm ]] && have=yes
+  for p in "$sysmod"/kvm_*/parameters/nested; do
+    [[ -r $p ]] || continue
+    v=$(head -n 1 "$p" 2> /dev/null || true)
+    case $v in
+      Y | y | 1) nested=Y ;;
+      N | n | 0) nested=N ;;
+    esac
+    break
+  done
+  if command -v "$vs" > /dev/null 2>&1 && [[ $vm != "not defined" && $vm != unknown* ]]; then
+    dt=$("$vs" dumpxml "$CVM_NAME" 2> /dev/null | sed -n "s/^[[:space:]]*<domain[[:space:]].*type=['\"]\([a-z]*\)['\"].*/\1/p" | head -n 1 || true)
+  fi
+  case $dt in
+    kvm)
+      if [[ $have == yes ]]; then echo "virtualisation: kvm (nested $nested on this host)"
+      else echo "virtualisation: kvm asked for, no /dev/kvm (the VM cannot start)"; fi
+      ;;
+    qemu)
+      if [[ $have == yes ]]; then echo "virtualisation: emulated (domain type qemu; /dev/kvm exists)"
+      else echo "virtualisation: emulated (no /dev/kvm)"; fi
+      ;;
+    "") echo "virtualisation: not known (the VM is not defined, or virsh is not there; /dev/kvm $([[ $have == yes ]] && echo exists || echo missing), nested $nested on this host)" ;;
+    *) echo "virtualisation: not known (domain type '$dt'; /dev/kvm $([[ $have == yes ]] && echo exists || echo missing))" ;;
+  esac
 }

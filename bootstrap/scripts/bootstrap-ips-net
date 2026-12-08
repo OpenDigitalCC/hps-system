@@ -13,6 +13,11 @@
 #
 # --dhcp-ip and --dhcp-iface are the cluster's network_dhcp_ip and network_dhcp_iface, as the boot server knows them.
 #
+#        bootstrap-ips-net --allow-op | --deny-op [--apply]
+# sets IPS_OP=yes (--allow-op) or IPS_OP=no (--deny-op) in bootstrap.conf: whether `hps-bootstrap ips-op` may run an operator verb in
+# the container (docs/BOOTSTRAP.md, "Operator verbs in the container"). Without IPS_OP the verb is allowed only for a cluster made by
+# ips-seed --new-cluster. Nothing else is written, and the container may run: ips-op reads the value at each call.
+#
 # The refusals, each one line and each before anything is written (exit 3):
 #   no bootstrap.conf, or one that cannot be read; hps-ips.service is running (the container is stopped first); a bridge that is not
 #   br-NAME, an address that is not a.b.c.d/prefix (8 to 30), or the layer's own address (HOST_ADDRESS); on the boot bridge, an
@@ -48,7 +53,7 @@ usage() {
 step() { printf '+ %s\n' "$*"; }
 note() { printf 'NOTE %s\n' "$*"; }
 
-BRIDGE="" ADDR="" DHCP_IP="" DHCP_IFACE="" SERVICE=0 DEFAULT=0 APPLY=0
+BRIDGE="" ADDR="" DHCP_IP="" DHCP_IFACE="" SERVICE=0 DEFAULT=0 APPLY=0 OPMODE=""
 while (($#)); do
   case $1 in
     --bridge) [[ $# -ge 2 ]] || usage; BRIDGE=$2; shift 2 ;;
@@ -57,12 +62,16 @@ while (($#)); do
     --dhcp-iface) [[ $# -ge 2 ]] || usage; DHCP_IFACE=$2; shift 2 ;;
     --service-address) SERVICE=1; shift ;;
     --default) DEFAULT=1; shift ;;
+    --allow-op) [[ -z $OPMODE || $OPMODE == yes ]] || { log "--allow-op and --deny-op do not go together"; usage; }; OPMODE=yes; shift ;;
+    --deny-op) [[ -z $OPMODE || $OPMODE == no ]] || { log "--allow-op and --deny-op do not go together"; usage; }; OPMODE=no; shift ;;
     --apply) APPLY=1; shift ;;
     -h | --help) usage ;;
     *) log "unknown option $1"; usage ;;
   esac
 done
-if ((DEFAULT)); then
+if [[ -n $OPMODE ]]; then
+  [[ -z $BRIDGE$ADDR$DHCP_IP$DHCP_IFACE && $SERVICE == 0 && $DEFAULT == 0 ]] || { log "--allow-op and --deny-op take no other option but --apply"; usage; }
+elif ((DEFAULT)); then
   [[ -z $BRIDGE$ADDR$DHCP_IP$DHCP_IFACE && $SERVICE == 0 ]] || { log "--default takes no other option but --apply"; usage; }
 else
   [[ -n $BRIDGE && -n $ADDR ]] || { log "--bridge and --address are needed (or --default)"; usage; }
@@ -71,6 +80,19 @@ fi
 if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "changing bootstrap.conf needs root"; fi
 [[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
 conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+if [[ -n $OPMODE ]]; then
+  was_op=$(conf_get IPS_OP "(not set)")
+  step "bootstrap.conf: IPS_OP=$OPMODE (the old file kept as bootstrap.conf.prev)"
+  if ((APPLY == 0)); then
+    printf 'IPS-NET op=%s was-op=%s dry-run\n' "$OPMODE" "$was_op"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  conf_set "$PERSIST/bootstrap.conf" "IPS_OP=$OPMODE" || { log "cannot write bootstrap.conf: $CONF_ERR"; exit 1; }
+  printf 'IPS-NET op=%s was-op=%s\n' "$OPMODE" "$was_op"
+  echo "IPS-NET done: hps-bootstrap ips-op is $([[ $OPMODE == yes ]] && echo allowed || echo refused) for this host"
+  exit 0
+fi
 host=$(conf_get HOST_ADDRESS)
 boot=$(conf_get BOOT_BRIDGE br-prov)
 was_br=$(conf_get IPS_BRIDGE "$boot")

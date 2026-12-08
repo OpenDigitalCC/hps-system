@@ -15,6 +15,8 @@
 #   code: <id> since <time> | not known (...)    the hps-system the container runs: the id (the first 16 hex digits of its tarball's sha256,
 #                                                as in hps-system-<id>.tar.gz) and the time it was seeded, from ips-seed.meta (only when
 #                                                the state volume is mounted); the verb adds whether the boot server's own is newer
+#   operator verbs: allowed (<why>) | not allowed (<why>)   whether `hps-bootstrap ips-op` may run an operator verb in the container
+#                                                (IPS_OP of bootstrap.conf, else the cluster was made by ips-seed --new-cluster)
 #   bridge: <IFACE of ips.env>   address: <ADDRESS of ips.env>
 #   bridge ports: <names> | none | the bridge does not exist
 #   <CLASS> <proto> <address> <port> <process name> <scope>     one line per listening socket (ss -H -lntup) of the container and
@@ -116,6 +118,8 @@ if ips_state_mounted "$dir"; then
 else
   echo "state volume: not mounted at $dir"
 fi
+# whether hps-bootstrap ips-op may run an operator verb in the container (ips_op_policy of hps-conf.sh)
+if ips_op_policy "$dir"; then echo "operator verbs: allowed ($IPS_OP_WHY)"; else echo "operator verbs: not allowed ($IPS_OP_WHY)"; fi
 [[ $iface =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]] || iface=""
 [[ $addr =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || addr=""
 echo "bridge: ${iface:-none}   address: ${addr:-none}"

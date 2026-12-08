@@ -232,6 +232,34 @@ sub ips_log ($self, %o) {
     return { %$res, mac => $mac, script => 'ips-log', args => \@args };
 }
 
+# ips_op(%o): host, verb, args: the node script ips-op of the allowlist on a registered host of TYPE BSL, which runs one operator verb in
+# the boot server container of that host through the gate of the operator API (ips-admin/ips-admin-exec of the container) and returns
+# its output and exit code (docs/BOOTSTRAP.md, "Operator verbs in the container"). The verb and every argument are checked here and
+# again by the script: a token of 1 to 256 characters of A-Z a-z 0-9 _ . , : = @ + -, no "..", at most 64; no "/" and nothing else.
+# A verb that takes confidential input or prints a confidential result is refused here and by the script. Returns
+# { rc, stdout, stderr, mac, script, args }.
+our @OP_NO_INPUT = qw(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue);
+sub ips_op ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    my $verb = $o{verb};
+    my @a = @{ $o{args} // [] };
+    fail_with(2, 'ips-op takes a verb after the host (hps-onboard, hps-issues, hps-node, ...)') unless defined $verb && length $verb;
+    fail_with(2, "the verb is a tool name of the operator API (lower case letters, digits and -): $verb") unless $verb =~ /\A[a-z][a-z0-9-]{0,39}\z/;
+    fail_with(2, "$verb takes a confidential input or prints a confidential result: it is not open through ips-op")
+        if grep { $_ eq $verb } @OP_NO_INPUT;
+    fail_with(2, 'at most 64 arguments') if @a > 64;
+    my $n = 0;
+    for my $x (@a) {
+        $n++;
+        fail_with(2, "argument $n is not a plain token (letters, digits and _ . , : = @ + - only, 1 to 256 characters; no / and no space)")
+            unless $x =~ /\A[A-Za-z0-9_.,:=@+-]{1,256}\z/;
+        fail_with(2, "argument $n contains '..'") if $x =~ /\.\./;
+    }
+    my @args = ($verb, @a);
+    my $res = $self->{runner}->call(mac => $mac, script => 'ips-op', args => \@args);
+    return { %$res, mac => $mac, script => 'ips-op', args => \@args };
+}
+
 # bsl_mac($host): the host key of a registered host of TYPE BSL, else the refusal
 sub bsl_mac ($self, $host) {
     fail_with(2, '--host is required') unless defined $host && length $host;
@@ -251,7 +279,13 @@ sub bsl_mac ($self, $host) {
 sub ips_net ($self, %o) {
     my $mac = $self->bsl_mac($o{host});
     my @args;
-    if ($o{default}) {
+    if ($o{allow_op} || $o{deny_op}) {
+        fail_with(2, '--allow-op and --deny-op do not go together') if $o{allow_op} && $o{deny_op};
+        fail_with(2, '--allow-op and --deny-op take no --bridge, --address, --service-address or --default')
+            if defined $o{bridge} || defined $o{address} || $o{service_address} || $o{default};
+        @args = ($o{allow_op} ? '--allow-op' : '--deny-op');
+    }
+    elsif ($o{default}) {
         fail_with(2, '--default takes no --bridge, --address or --service-address') if defined $o{bridge} || defined $o{address} || $o{service_address};
         @args = ('--default');
     }

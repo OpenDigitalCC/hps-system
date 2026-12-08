@@ -1,0 +1,271 @@
+#!/usr/bin/env bats
+#
+# Step 13 (the bootstrap layer): bootstrap/scripts/ips-op, the node script behind `hps-bootstrap ips-op HOST VERB [ARG ...]`. It runs one
+# operator verb in the boot server container through `podman exec` of the gate of the operator API (ips-admin/ips-admin-exec), as the fixed
+# caller `layer-host`, and returns the output and the exit code. Also the policy it applies (IPS_OP of bootstrap.conf, the new_cluster
+# line of ips-seed.meta), the line ips-status prints about it, and `bootstrap-ips-net --allow-op | --deny-op`. podman and systemctl are
+# shims that record their argv; each refusal is shown to have run nothing.
+
+load bsl2_helpers
+
+setup() {
+  bsl2_setup
+  S="$ROOT/bootstrap/scripts/ips-op"
+  STATE="$TEST_DIR/state"
+  mkdir -p "$STATE"
+  printf '%s\n' 'STATE_MOUNT=/var/lib/hps-ips' 'IPS_ADDRESS=192.0.2.5' > "$TEST_DIR/persist/bootstrap.conf"
+  printf 'new_cluster=lab2\nseeded=2026-12-09T08:00:00Z\n' > "$STATE/ips-seed.meta"
+  : > "$TEST_DIR/storage.conf"
+  echo running > "$TEST_DIR/cstate"
+  printf 'one\ntwo\n' > "$TEST_DIR/exec.out"
+  : > "$TEST_DIR/exec.err"
+  echo 0 > "$TEST_DIR/exec.rc"
+  cat > "$TEST_DIR/bin/podman" << 'EOF'
+#!/bin/bash
+# a shim: every call is recorded one argument per field, joined by |, with the storage configuration it was given
+{ printf '%s' "podman"; for a in "$@"; do printf '|%s' "$a"; done; printf ' CSC=%s\n' "${CONTAINERS_STORAGE_CONF:-unset}"; } >> "$TEST_DIR/calls"
+case $1 in
+  inspect) cat "$TEST_DIR/cstate"; [[ $(cat "$TEST_DIR/cstate") != none ]] || exit 125 ;;
+  exec)
+    if [[ -n ${SHIM_EXEC_SLEEP:-} ]]; then exec sleep "$SHIM_EXEC_SLEEP"; fi
+    if [[ -n ${SHIM_EXEC_BIG:-} ]]; then
+      if [[ $SHIM_EXEC_BIG == lines ]]; then seq 1 3000; else for i in $(seq 1 700); do printf '%01000d\n' "$i"; done; fi
+    else
+      cat "$TEST_DIR/exec.out"
+    fi
+    cat "$TEST_DIR/exec.err" >&2
+    exit "$(cat "$TEST_DIR/exec.rc")"
+    ;;
+esac
+exit 0
+EOF
+  chmod +x "$TEST_DIR/bin/podman"
+  export HPS_IPS_DIR="$STATE" HPS_IPSCMD_STATE_MOUNTED=1 HPS_IPS_STORAGE_CONF="$TEST_DIR/storage.conf" HPS_IPSOP_PODMAN="$TEST_DIR/bin/podman"
+  export HPS_IPSOP_TMP="$TEST_DIR"
+  : > "$TEST_DIR/calls"
+}
+
+teardown() { bsl2_teardown; }
+
+# nothing was run: no podman call at all
+nothing_run() { [ ! -s "$TEST_DIR/calls" ]; }
+# no verb reached the container: no exec call
+never() { if grep -q "$@"; then return 1; fi; }
+no_exec() { never '^podman|exec|' "$TEST_DIR/calls"; }
+
+@test "an operator verb runs as podman exec of the gate, as the caller layer-host, and nothing else is run in the container" {
+  run bash "$S" hps-onboard list --json
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"one"* && "$output" == *"two"* ]]
+  # the exact program: the gate of the operator API, the fixed identity, the verb and its arguments, through the unit's storage setting
+  grep -qxF "podman|inspect|--format|{{.State.Status}}|hps-ips CSC=$TEST_DIR/storage.conf" "$TEST_DIR/calls"
+  grep -qxF "podman|exec|--user|root|--env|ENVEXEC_CALLER_NAME=layer-host|--|hps-ips|/srv/hps-system/ips-admin/ips-admin-exec|hps-onboard|list|--json CSC=$TEST_DIR/storage.conf" "$TEST_DIR/calls"
+  [ "$(wc -l < "$TEST_DIR/calls")" -eq 2 ]
+}
+
+@test "the exit code of the verb is passed through, with its stderr: the gate's own refusal is exit 2 and its text" {
+  echo 2 > "$TEST_DIR/exec.rc"
+  echo "ips-admin: unknown tool 'hps-nothing'" > "$TEST_DIR/exec.err"
+  : > "$TEST_DIR/exec.out"
+  run bash "$S" hps-nothing list
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"ips-admin: unknown tool 'hps-nothing'"* ]]
+  grep -q '^podman|exec|.*|hps-nothing|list ' "$TEST_DIR/calls"
+  echo 7 > "$TEST_DIR/exec.rc"
+  run bash "$S" hps-node show aa
+  [ "$status" -eq 7 ]
+}
+
+@test "the policy: a cluster made by --new-cluster is allowed; with no record, a seed from a replica, IPS_OP=no or a bad IPS_OP it is refused, and nothing is run" {
+  rm -f "$STATE/ips-seed.meta"
+  run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"operator verbs are not allowed on this host"* && "$output" == *"--new-cluster"* ]]
+  nothing_run
+  printf 'generation=7\nboot_server_generation=7\nseeded=2026-12-09T08:00:00Z\n' > "$STATE/ips-seed.meta"
+  run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  nothing_run
+  # IPS_OP=yes allows a cluster seeded from a replica
+  printf 'IPS_OP=yes\n' >> "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$S" hps-onboard list
+  [ "$status" -eq 0 ]
+  grep -q '^podman|exec|' "$TEST_DIR/calls"
+  : > "$TEST_DIR/calls"
+  # IPS_OP=no refuses a cluster made by --new-cluster
+  printf 'new_cluster=lab2\n' > "$STATE/ips-seed.meta"
+  printf '%s\n' 'STATE_MOUNT=/var/lib/hps-ips' 'IPS_OP=no' > "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"IPS_OP=no"* ]]
+  nothing_run
+  printf '%s\n' 'STATE_MOUNT=/var/lib/hps-ips' 'IPS_OP=perhaps' > "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  nothing_run
+}
+
+@test "a state volume that is not mounted, no storage configuration, and a container that is not running are refused" {
+  HPS_IPSCMD_STATE_MOUNTED=0 run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"not mounted"* ]]
+  nothing_run
+  HPS_IPS_STORAGE_CONF="$TEST_DIR/none.conf" run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"no storage configuration"* ]]
+  nothing_run
+  echo exited > "$TEST_DIR/cstate"
+  run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"not running (container: exited)"* ]]
+  no_exec
+  echo none > "$TEST_DIR/cstate"
+  : > "$TEST_DIR/calls"
+  run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"container: none"* ]]
+  no_exec
+}
+
+@test "the verbs that take a confidential input or print a confidential result are refused, one line each, and nothing is run" {
+  local v
+  for v in hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue; do
+    run bash "$S" "$v" x
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"refused: $v takes a confidential input or prints a confidential result"* ]]
+    [ "$(echo "$output" | wc -l)" -eq 1 ]
+    nothing_run
+  done
+}
+
+@test "the verbs refused here are those the gate takes as input=raw or output=confidential" {
+  local l v list
+  list=""
+  for l in IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS; do
+    list="$list $(sed -n "s/^$l=(\(.*\))\$/\1/p" "$ROOT/lib/functions.d/ips-admin-functions.sh")"
+  done
+  [ -n "$(echo $list)" ]
+  for v in $list; do
+    run bash "$S" "$v"
+    [ "$status" -eq 3 ] || { echo "$v: $output"; return 1; }
+    nothing_run
+  done
+}
+
+@test "a hostile verb or argument is refused with exit 2 and nothing is run" {
+  local a
+  for a in 'a;b' 'a b' '$(id)' '`id`' '/etc/passwd' 'a/b' '../x' 'a..b' 'a|b' 'a&b' "a'b" 'a"b' 'a>b' '' "$(printf 'a\nb')" "$(printf '%0300d' 1)"; do
+    run bash "$S" hps-onboard list "$a"
+    [ "$status" -eq 2 ] || { echo "[$a] -> $status: $output"; return 1; }
+    nothing_run
+  done
+  for a in 'hps-onboard;ls' '../hps-onboard' '/bin/sh' 'HPS-ONBOARD' 'hps onboard' '-x' '$(id)' ''; do
+    run bash "$S" "$a" list
+    [ "$status" -eq 2 ] || { echo "verb [$a] -> $status: $output"; return 1; }
+    nothing_run
+  done
+  run bash "$S"
+  [ "$status" -eq 2 ]
+  nothing_run
+  # 65 arguments
+  run bash "$S" hps-onboard $(seq 1 65)
+  [ "$status" -eq 2 ]
+  nothing_run
+  # a token with every character of the rule passes
+  run bash "$S" hps-node show aa:bb_cc.dd,ee=ff@gg+hh-ii
+  [ "$status" -eq 0 ]
+  grep -q '|hps-node|show|aa:bb_cc.dd,ee=ff@gg+hh-ii ' "$TEST_DIR/calls"
+}
+
+@test "the output is bounded in lines and in bytes, and a cut is said" {
+  SHIM_EXEC_BIG=lines run bash "$S" hps-log events
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | grep -c '^[0-9]')" -eq 2000 ]
+  [[ "$output" == *"[ips-op: output cut at 2000 lines or 512 KiB; it was 3000 lines"* ]]
+  SHIM_EXEC_BIG=bytes run bash "$S" hps-log events
+  [ "$status" -eq 0 ]
+  [ "${#output}" -le 530000 ]
+  [[ "$output" == *"[ips-op: output cut at"* ]]
+}
+
+@test "a character that is not printable ASCII is printed as ?" {
+  printf 'ok \001\033[31m \303\251\n' > "$TEST_DIR/exec.out"
+  run bash "$S" hps-log events
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ok ??[31m ??" ]]
+}
+
+@test "a call that does not end is stopped after the limit: exit 124 and a line that says the verb may still run" {
+  SHIM_EXEC_SLEEP=20 HPS_IPSOP_TIMEOUT=1 run bash "$S" hps-onboard list
+  [ "$status" -eq 124 ]
+  [[ "$output" == *"no end after 1s"* && "$output" == *"may still be running"* ]]
+}
+
+@test "ips-op is allowlisted with the bootstrap profile and no input, and is the one script besides prepare, status and log that runs podman" {
+  grep -qx 'ips-op profile=bootstrap' "$ROOT/bootstrap/allowlist"
+  [ -x "$S" ]
+  # one podman exec in the script, with the fixed gate and no shell
+  [ "$(grep -c 'exec --user root' "$S")" -eq 1 ]
+  grep -q '^GATE=/srv/hps-system/ips-admin/ips-admin-exec$' "$S"
+  grep -q '^CALLER=layer-host$' "$S"
+}
+
+# ---- ips-status and ips-net ------------------------------------------------------------------------------------------------------
+
+status_line() {
+  printf '#!/bin/bash\nexit 0\n' > "$TEST_DIR/bin/ss"
+  printf '#!/bin/bash\necho active\n' > "$TEST_DIR/bin/systemctl"
+  chmod +x "$TEST_DIR/bin/ss" "$TEST_DIR/bin/systemctl"
+  HPS_IPSSTATUS_SS="$TEST_DIR/bin/ss" HPS_IPSSTATUS_PODMAN="$TEST_DIR/bin/podman" HPS_IPSSTATUS_SYSTEMCTL="$TEST_DIR/bin/systemctl" \
+    HPS_IPSSTATUS_CGROUP="$TEST_DIR/cg" HPS_IPSSTATUS_NET="$TEST_DIR/net" bash "$ROOT/bootstrap/scripts/ips-status" | grep '^operator verbs:'
+}
+
+@test "ips-status says whether operator verbs are allowed, and why" {
+  run status_line
+  [ "$status" -eq 0 ]
+  [ "$output" = "operator verbs: allowed (the cluster lab2 was made by ips-seed --new-cluster)" ]
+  rm -f "$STATE/ips-seed.meta"
+  run status_line
+  [[ "$output" == "operator verbs: not allowed (the cluster of the container was not made by ips-seed --new-cluster"* ]]
+  printf 'IPS_OP=yes\n' >> "$TEST_DIR/persist/bootstrap.conf"
+  run status_line
+  [ "$output" = "operator verbs: allowed (IPS_OP=yes in bootstrap.conf)" ]
+}
+
+net() {
+  HPS_IPSCMD_SYSTEMCTL="$TEST_DIR/bin/systemctl" HPS_IPSCMD_NO_ROOT_CHECK=1 bash "$ROOT/bootstrap/scripts/bootstrap-ips-net" "$@"
+}
+
+@test "ips-net --allow-op and --deny-op: a dry run changes nothing, --apply sets IPS_OP, and the container may run" {
+  printf '#!/bin/bash\necho "systemctl $*" >> "$TEST_DIR/calls"\n[[ $1 == is-active ]] && exit 0\nexit 0\n' > "$TEST_DIR/bin/systemctl"
+  chmod +x "$TEST_DIR/bin/systemctl"
+  before=$(sha256sum "$TEST_DIR/persist/bootstrap.conf")
+  run net --allow-op
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-NET op=yes was-op=(not set) dry-run"* ]]
+  [ "$before" = "$(sha256sum "$TEST_DIR/persist/bootstrap.conf")" ]
+  run net --allow-op --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-NET op=yes was-op=(not set)"* ]]
+  grep -qx 'IPS_OP=yes' "$TEST_DIR/persist/bootstrap.conf"
+  [ -f "$TEST_DIR/persist/bootstrap.conf.prev" ]
+  grep -qx 'IPS_ADDRESS=192.0.2.5' "$TEST_DIR/persist/bootstrap.conf"
+  run net --deny-op --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"was-op=yes"* ]]
+  grep -qx 'IPS_OP=no' "$TEST_DIR/persist/bootstrap.conf"
+  # the unit is not touched
+  never -E 'stop|start'"$TEST_DIR/calls"
+}
+
+@test "ips-net --allow-op takes no other option, and --allow-op with --deny-op is a usage error" {
+  run net --allow-op --deny-op
+  [ "$status" -eq 2 ]
+  run net --allow-op --bridge br-x --address 10.9.0.5/24
+  [ "$status" -eq 2 ]
+  run net --allow-op --default
+  [ "$status" -eq 2 ]
+  run net --deny-op --service-address
+  [ "$status" -eq 2 ]
+  never IPS_OP "$TEST_DIR/persist/bootstrap.conf"
+}

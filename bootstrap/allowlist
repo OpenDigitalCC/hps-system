@@ -16,7 +16,10 @@
 # takes the container away again). ips-status takes no argument and changes nothing: the unit, the container, the listening sockets and
 # the connections of the boot server container (hps-bootstrap ips-status). ips-log takes at most --lines N, --program NAME and --grep WORD,
 # each checked by the script, changes nothing, and prints the newest lines of the container's log tree on the state volume, redacted
-# (hps-bootstrap ips-log).
+# (hps-bootstrap ips-log). ips-op takes a verb of the operator API and its arguments (each a plain token, checked by the verb and again by the
+# script), runs that one verb in the boot server container through the gate of the container's operator API, and prints its output; it refuses
+# unless the container's cluster was made by ips-seed --new-cluster or bootstrap.conf has IPS_OP=yes (hps-bootstrap ips-op; docs/BOOTSTRAP.md,
+# "Operator verbs in the container"). bootstrap-ips-net also takes --allow-op and --deny-op, which set IPS_OP.
 # bootstrap-ips-resources fetches named sets of the boot server's hps-resources, over the boot server's HTTP and driven by a manifest the
 # boot server made at the call, into srv/hps-resources of the state volume (hps-bootstrap ips-resources; docs/BOOTSTRAP.md, "Resources"). A dry
 # run unless --apply; it may run while the container runs.
@@ -44,6 +47,7 @@ key-server-remote profile=bootstrap
 disk-show profile=bootstrap
 ips-status profile=bootstrap
 ips-log profile=bootstrap
+ips-op profile=bootstrap
 bootstrap-cluster-vm profile=bootstrap
 cluster-vm-status profile=bootstrap
 # the node scripts of bootstrap-image/node-scripts
