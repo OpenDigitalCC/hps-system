@@ -8,7 +8,8 @@
 # Runs as root on the host, started by `hps-bootstrap ips-seed` over ctrl-exec, which gives the generation the boot server is at
 # now and the published tarball with its sha256. <state> is STATE_MOUNT of bootstrap.conf (default /var/lib/hps-ips).
 #
-# Usage: bootstrap-ips-seed --from-replica --ips-generation N [--max-behind N] [--system-url URL --system-sha256 HEX --system-size BYTES] [--apply]
+# Usage: bootstrap-ips-seed --code --system-url URL --system-sha256 HEX --system-size BYTES [--apply]
+#        bootstrap-ips-seed --from-replica --ips-generation N [--max-behind N] [--system-url URL --system-sha256 HEX --system-size BYTES] [--apply]
 #        bootstrap-ips-seed --new-cluster NAME [--iface BRIDGE] [--address A.B.C.D/P] --dhcp-range A-B [--domain D] [--static-range A-B] [--replace] --system-url URL --system-sha256 HEX --system-size BYTES [--own-cluster NAME] [--avoid CIDR]... [--apply]
 #
 # What is made, from the replica <state>/replica/current (docs/STATE.md): srv/hps-config and srv/ctrl-exec, copied with their owners
@@ -19,6 +20,12 @@
 # generation: an older .prev is removed). <state>/ips-seed.meta records what was seeded from (generation, tarball sha256, time).
 # srv/hps-resources, when the srv being replaced has one (hps-bootstrap ips-resources fills it), is MOVED into the new srv (a rename,
 # never a copy: the resources are gigabytes), so the new srv has it and srv.prev has none.
+#
+# --code: hps-system/ alone. The directory is replaced with the tarball unpacked (the code the calling boot server runs, which the verb made
+# at the call); srv, hps-resources and the container store are not touched, and the old hps-system is kept as hps-system.prev. It refuses
+# a state volume with no srv (a seed first) and, like the other forms, a running container. ips-seed.meta keeps every line it had and gets
+# hps_system_sha256, code_sha256 and code_at (the time the code was put there) in place: generation and seeded are the seed's own and stay.
+# A seed that gives a tarball (both forms) records the same three lines.
 #
 # The refusals, each one line and each before anything is written (exit 3):
 #   the state volume is not mounted; hps-ips.service is running (stop the container first); no replica (<state>/replica/current), or one
@@ -56,6 +63,7 @@ for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; 
 done
 declare -F conf_load > /dev/null || { echo "bootstrap-ips-seed: hps-conf.sh not found" >&2; exit 4; }
 
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 PERSIST=${HPS_PERSIST:-/hps-persist}
 SYSTEMCTL=${HPS_IPSCMD_SYSTEMCTL:-systemctl}
 HPS_STATE_CMD=${HPS_IPSCMD_STATE:-$HERE/hps-state}
@@ -64,16 +72,17 @@ MARGIN=$((64 * 1024 * 1024))
 log() { printf '[bootstrap-ips-seed] %s\n' "$*" >&2; }
 refuse() { log "refused: $*"; exit 3; }
 usage() {
-  sed -n '11,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '11,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 step() { printf '+ %s\n' "$*"; }
 
-REPLICA=0 GEN="" BEHIND_MAX=5 URL="" SHA="" SIZE="" APPLY=0
+CODE=0 REPLICA=0 GEN="" BEHIND_MAX=5 URL="" SHA="" SIZE="" APPLY=0
 NEWC="" OWN="" IFACE="" ADDR="" RANGE="" DOMAIN="" STATIC="" REPLACE=0
 AVOID=()
 while (($#)); do
   case $1 in
+    --code) CODE=1; shift ;;
     --from-replica) REPLICA=1; shift ;;
     --ips-generation) [[ $# -ge 2 ]] || usage; GEN=$2; shift 2 ;;
     --max-behind) [[ $# -ge 2 ]] || usage; BEHIND_MAX=$2; shift 2 ;;
@@ -94,9 +103,13 @@ while (($#)); do
     *) log "unknown option $1"; usage ;;
   esac
 done
+if ((CODE)) && { ((REPLICA)) || [[ -n $NEWC ]]; }; then log "--code goes with no --from-replica or --new-cluster"; usage; fi
 if ((REPLICA)) && [[ -n $NEWC ]]; then log "--from-replica and --new-cluster do not go together"; usage; fi
-((REPLICA)) || [[ -n $NEWC ]] || { log "--from-replica or --new-cluster NAME is needed"; usage; }
-if [[ -z $NEWC ]]; then
+((CODE)) || ((REPLICA)) || [[ -n $NEWC ]] || { log "--from-replica, --new-cluster NAME or --code is needed"; usage; }
+if ((CODE)); then
+  [[ -z $OWN$IFACE$ADDR$RANGE$DOMAIN$STATIC && ${#AVOID[@]} -eq 0 && $REPLACE -eq 0 && -z $GEN ]] || { log "--code takes only --system-url, --system-sha256, --system-size and --apply"; usage; }
+  [[ -n $URL ]] || { log "--code needs --system-url, --system-sha256 and --system-size"; usage; }
+elif [[ -z $NEWC ]]; then
   [[ -z $OWN$IFACE$ADDR$RANGE$DOMAIN$STATIC && ${#AVOID[@]} -eq 0 && $REPLACE -eq 0 ]] || { log "--own-cluster, --iface, --address, --dhcp-range, --domain, --static-range, --avoid and --replace go with --new-cluster"; usage; }
   [[ $GEN =~ ^[0-9]+$ ]] || { log "--ips-generation is the boot server's generation, a number"; usage; }
 fi
@@ -183,6 +196,47 @@ swap_srv() {
   fi
   mv -- "$STATE/srv.new" "$STATE/srv" \
     || { log "cannot put the new srv in place; the old srv is put back"; if ((keep)); then mv -- "$STATE/srv.new/hps-resources" "$STATE/srv.prev/hps-resources"; fi; mv -- "$STATE/srv.prev" "$STATE/srv"; exit 1; }
+}
+
+# code_lines: the three lines of ips-seed.meta that name the code put on the volume by this call (SHA, the time NOW)
+code_lines() { printf 'hps_system_sha256=%s\ncode_sha256=%s\ncode_at=%s\n' "$SHA" "$SHA" "$NOW"; }
+
+# ---- the code alone (--code) ---------------------------------------------------------------------------------------------------
+code_only() {
+  local avail need
+  [[ -d $STATE/srv ]] || refuse "$STATE/srv does not exist: this host is not seeded (hps-bootstrap ips-seed --from-replica or --new-cluster first); --code replaces hps-system and nothing else"
+  avail=$(df -B1 --output=avail -- "$STATE" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
+  [[ $avail =~ ^[0-9]+$ ]] || refuse "the free space of $STATE cannot be read"
+  need=$((MARGIN + SIZE * 5))
+  ((avail >= need)) || refuse "the state volume has $((avail / 1048576)) MiB free and the code needs $((need / 1048576)) MiB (the tarball with its unpacked tree)"
+  step "hps-system from $URL (sha256 $SHA, $((SIZE / 1048576)) MiB), checked, unpacked into hps-system.new"
+  if [[ -d $STATE/hps-system ]]; then step "the hps-system there is kept as hps-system.prev (an older hps-system.prev is removed)"; fi
+  step "srv, srv/hps-resources and the container store are not touched; ips-seed.meta records the code id and time"
+  if ((APPLY == 0)); then
+    printf 'IPS-SEED code=%s hps-system=%s dry-run\n' "${SHA:0:16}" "$([[ -d $STATE/hps-system ]] && echo replaced || echo new)"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  WORK=$STATE/.ips-seed
+  # shellcheck disable=SC2317  # run by the trap
+  cleanup() { rm -rf -- "$WORK" "$STATE/hps-system.new"; }
+  trap cleanup EXIT
+  rm -rf -- "$WORK" "$STATE/hps-system.new"
+  mkdir -p -- "$WORK"
+  fetch_tree
+  if [[ -d $STATE/hps-system ]]; then
+    rm -rf -- "$STATE/hps-system.prev"
+    mv -- "$STATE/hps-system" "$STATE/hps-system.prev"
+  fi
+  mv -- "$STATE/hps-system.new" "$STATE/hps-system"
+  {
+    if [[ -f $STATE/ips-seed.meta ]]; then grep -vE '^(hps_system_sha256|code_sha256|code_at)=' "$STATE/ips-seed.meta" || true; fi
+    code_lines
+  } > "$STATE/ips-seed.meta.new"
+  mv -f -- "$STATE/ips-seed.meta.new" "$STATE/ips-seed.meta"
+  printf 'IPS-SEED code=%s hps-system=replaced\n' "${SHA:0:16}"
+  echo "IPS-SEED done: $STATE/hps-system holds the code of the boot server (id ${SHA:0:16}); srv is as it was"
+  exit 0
 }
 
 # ---- a new cluster (--new-cluster) ---------------------------------------------------------------------------------------------
@@ -326,13 +380,14 @@ new_cluster() {
     mv -- "$STATE/hps-system" "$STATE/hps-system.prev"
   fi
   mv -- "$STATE/hps-system.new" "$STATE/hps-system"
-  printf 'new_cluster=%s\nhps_system_sha256=%s\nseeded=%s\n' "$NEWC" "$SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATE/ips-seed.meta.new"
+  { printf 'new_cluster=%s\nseeded=%s\n' "$NEWC" "$NOW"; code_lines; } > "$STATE/ips-seed.meta.new"
   mv -f -- "$STATE/ips-seed.meta.new" "$STATE/ips-seed.meta"
   printf 'IPS-SEED new-cluster=%s iface=%s address=%s range=%s srv=%s system=%s\n' "$NEWC" "$IFACE" "$ADDR" "$RANGE" "$SRV_MODE" "${SHA:0:16}"
   echo "IPS-SEED done: $STATE/srv holds the new cluster $NEWC and no key; its keys are made at the first start of hps-ips.service and exist on this state volume only"
   exit 0
 }
 
+if ((CODE)); then code_only; fi
 if [[ -n $NEWC ]]; then new_cluster; fi
 
 # ---- the replica ---------------------------------------------------------------------------------------------------------------
@@ -403,8 +458,8 @@ if [[ -n $URL ]]; then
 fi
 {
   printf 'generation=%s\nboot_server_generation=%s\n' "$RGEN" "$GEN"
-  if [[ -n $URL ]]; then printf 'hps_system_sha256=%s\n' "$SHA"; elif [[ -f $STATE/ips-seed.meta ]]; then sed -n 's/^hps_system_sha256=/hps_system_sha256=/p' "$STATE/ips-seed.meta"; fi
-  printf 'seeded=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ -n $URL ]]; then code_lines; elif [[ -f $STATE/ips-seed.meta ]]; then grep -E '^(hps_system_sha256|code_sha256|code_at)=' "$STATE/ips-seed.meta" || true; fi
+  printf 'seeded=%s\n' "$NOW"
 } > "$STATE/ips-seed.meta.new"
 mv -f -- "$STATE/ips-seed.meta.new" "$STATE/ips-seed.meta"
 printf 'IPS-SEED replica=%s boot-server=%s behind=%s srv=%s system=%s\n' "$RGEN" "$GEN" "$BEHIND" "$SRV_MODE" "$SYS_TXT"

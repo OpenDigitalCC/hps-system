@@ -335,6 +335,18 @@ ips_section() {
   else
     echo "seed: no record (srv was not made by hps-bootstrap ips-seed)"
   fi
+  # the code of hps-system/: the id (first 16 hex digits of the tarball's sha256, as in hps-system-<id>.tar.gz) and the time it was put
+  # there; a record from before `ips-seed --code` has the seed's own tarball and time
+  local csha="" cat_=""
+  if [[ -f $state/ips-seed.meta ]]; then
+    csha=$(sed -n 's/^code_sha256=\([0-9a-f]\{64\}\)$/\1/p' "$state/ips-seed.meta" | head -n 1 || true)
+    cat_=$(sed -n 's/^code_at=\([A-Za-z0-9:_.-]*\)$/\1/p' "$state/ips-seed.meta" | head -n 1 || true)
+    if [[ -z $csha ]]; then
+      csha=$(sed -n 's/^hps_system_sha256=\([0-9a-f]\{64\}\)$/\1/p' "$state/ips-seed.meta" | head -n 1 || true)
+      cat_=$(sed -n 's/^seeded=\([A-Za-z0-9:_.-]*\)$/\1/p' "$state/ips-seed.meta" | head -n 1 || true)
+    fi
+  fi
+  if [[ -n $csha ]]; then echo "code: ${csha:0:16} since ${cat_:-unknown}"; else echo "code: not known (no seed record naming an hps-system tarball)"; fi
   size=$(stat -c %s "$state/ips.env" 2> /dev/null || true)
   if [[ -n $size ]]; then echo "ips.env: present, $size bytes"; else echo "ips.env: none (written by bootstrap-ips-prepare at each start)"; fi
   # the container store (graph root of the layer's storage.conf): present or not, its size, and whether the image is in it (the

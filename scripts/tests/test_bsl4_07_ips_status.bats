@@ -39,6 +39,7 @@ tcp   LISTEN 0 128 192.0.2.10:9100 0.0.0.0:* users:(("node_exporter",pid=700,fd=
 udp   UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=800,fd=13))
 tcp   LISTEN 0 128 *:8080 *:* users:(("java",pid=102,fd=9))
 tcp   LISTEN 0 128 [::1]:25 [::]:*
+udp   UNCONN 0 0 0.0.0.0%br-test:67 0.0.0.0:* users:(("dnsmasq",pid=101,fd=5))
 OUT
     ;;
   "-H -tn state established")
@@ -101,6 +102,30 @@ teardown() { bsl2_teardown; }
   # a job greps for the word at the line start: exactly the three wildcard listeners (IPv4, IPv6 and the star form)
   [ "$(grep -c '^WILDCARD' "$TEST_DIR/out")" -eq 3 ]
   [ "$(grep -c 'WILDCARD' "$TEST_DIR/out")" -eq 3 ]
+}
+
+@test "a wildcard socket bound to a device is DEVICE-BOUND, not WILDCARD" {
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" > "$TEST_DIR/out"
+  grep -qx 'DEVICE-BOUND udp 0.0.0.0%br-test 67 dnsmasq container' "$TEST_DIR/out"
+  ! grep -q '^WILDCARD udp 0.0.0.0%br-test' "$TEST_DIR/out"
+  # the same socket with no device stays WILDCARD
+  grep -qx 'WILDCARD udp 0.0.0.0 67 dnsmasq container' "$TEST_DIR/out"
+  [ "$(grep -c '^DEVICE-BOUND' "$TEST_DIR/out")" -eq 1 ]
+}
+
+@test "the code the container runs is printed from the seed record, and said when there is none" {
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"code: not known (no ips-seed.meta"* ]]
+  printf 'hps_system_sha256=%s\nseeded=2026-12-04T10:00:00Z\n' "$(printf 'a%.0s' {1..64})" > "$STATE/ips-seed.meta"
+  run bash "$S"
+  [[ "$output" == *"code: aaaaaaaaaaaaaaaa since 2026-12-04T10:00:00Z"* ]]
+  printf 'hps_system_sha256=%s\nseeded=2026-12-04T10:00:00Z\ncode_sha256=%s\ncode_at=2026-12-08T09:00:00Z\n' "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" > "$STATE/ips-seed.meta"
+  run bash "$S"
+  [[ "$output" == *"code: bbbbbbbbbbbbbbbb since 2026-12-08T09:00:00Z"* ]]
+  [[ "$output" != *"aaaaaaaa"* ]]
 }
 
 @test "established connections are counted by the /24 of the peer: no peer port, no local address, no payload" {

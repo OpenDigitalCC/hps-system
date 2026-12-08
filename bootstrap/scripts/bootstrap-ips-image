@@ -162,7 +162,11 @@ fi
 step "bootstrap.conf: IPS_IMAGE=$IMAGE IPS_IMAGE_ARCHIVE=$CONF_PATH IPS_IMAGE_SHA256=$SHA (the old file kept as bootstrap.conf.prev)"
 if ((APPLY == 0)); then
   printf 'IPS-IMAGE image=%s archive=%s sha256=%s bytes=%s mode=%s dry-run\n' "$IMAGE" "$CONF_PATH" "$SHA" "$SIZE" "$MODE"
-  echo "DRY-RUN nothing was changed (the archive is fetched and checked with --apply)"
+  if [[ $MODE == present ]]; then
+    echo "DRY-RUN nothing was changed (the archive on hps-persist has the published sha256 and is not fetched; bootstrap.conf is written with --apply)"
+  else
+    echo "DRY-RUN nothing was changed (the archive is fetched and checked with --apply)"
+  fi
   exit 0
 fi
 

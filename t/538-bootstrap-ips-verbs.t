@@ -20,6 +20,7 @@ $ENV{HPS_RESOURCES} = "$root/res";
 my $cnh = "$root/res/packages/cnh";
 make_path("$root/cfg/clusters/c1/cluster.db", "$root/cfg/clusters/c1/hosts", $cnh);
 sub spew { my ($f, $t) = @_; open(my $h, '>', $f) or die "$f: $!"; print {$h} $t; close $h }
+sub slurp { open(my $h, '<', $_[0]) or die "$_[0]: $!"; local $/; my $x = <$h>; close $h; return $x }
 my $reg = HPS::Registry->new;
 $reg->system_set('ACTIVE_CLUSTER', 'c1');
 $reg->cluster_set('c1', 'network_dhcp_ip', '192.0.2.5');
@@ -52,7 +53,7 @@ my @calls;
 {
     package FakeRunner;
     sub new { bless {}, shift }
-    sub call { my ($s, %c) = @_; push @calls, \%c; return { rc => ($main::RC // 0), stdout => "IPS dry\n", stderr => '' } }
+    sub call { my ($s, %c) = @_; push @calls, \%c; return { rc => ($main::RC // 0), stdout => ($main::OUT // "IPS dry\n"), stderr => '' } }
 }
 my $d = HPS::Bootstrap::Deploy->new(resources => "$root/res", registry => $reg, runner => FakeRunner->new);
 sub refused {
@@ -101,73 +102,154 @@ refused(2, qr/hex id/, 'an archive id that is not hex', sub { $d->ips_image(host
 refused(2, qr/--image is an image reference/, 'an image name in capitals', sub { $d->ips_image(host => 'bsl1', image => 'Hps') });
 refused(3, qr/not a bootstrap layer host/, 'ips-image on a TCH host', sub { $d->ips_image(host => 'tch1') });
 
-# ---- ips-seed
-$n = @calls;
-$r = $d->ips_seed(host => 'bsl1', from_replica => 1);
-is($calls[$n]{script}, 'bootstrap-ips-seed', 'ips-seed runs bootstrap-ips-seed');
-is("@{ $calls[$n]{args} }", '--from-replica --ips-generation 42 --max-behind 5', 'the boot server\'s generation at the time of the call goes with it; no tarball is published');
-like($r->{system_note}, qr/packages\/cnh\/latest does not exist/, 'and the missing tarball is said');
-# publish a tree: latest -> manifest -> hps-system.tar.gz
-my $tb = "hps-system-0123456789abcdef.tar.gz";
-spew("$cnh/$tb", "tree bytes\n");
-my $tsha = sha256_hex("tree bytes\n");
-my $man = qq({"schema":"hps-cnh-manifest/1","files":[{"path":"hps-system.tar.gz","url":"packages/cnh/$tb","sha256":"$tsha","size":11}]});
+# ---- ips-seed: the code is the tarball of this boot server's own tree, made at the call; packages/cnh/latest is not consulted
+make_path("$root/sys/scripts");
+spew("$root/sys/scripts/run-hps.sh", "#!/bin/sh\n");
+chmod 0755, "$root/sys/scripts/run-hps.sh";
+spew("$root/sys/VERSION", "tree one\n");
+make_path("$root/scratch");
+my $ds = HPS::Bootstrap::Deploy->new(resources => "$root/res", registry => $reg, runner => FakeRunner->new, system => "$root/sys", scratch => "$root/scratch");
+sub cnh_files { opendir(my $dh, $cnh) or die; my @f = sort grep { !/\A\.\.?\z/ } readdir $dh; closedir $dh; return "@f" }
+sub made_id { my @t = glob("$cnh/hps-system-*.tar.gz"); return \@t }
+# a stale manifest that latest names: it must not be used
+my $stale = "hps-system-0123456789abcdef.tar.gz";
+spew("$cnh/$stale", "stale tree\n");
+my $ssha = sha256_hex("stale tree\n");
+my $man = qq({"schema":"hps-cnh-manifest/1","files":[{"path":"hps-system.tar.gz","url":"packages/cnh/$stale","sha256":"$ssha","size":11}]});
 my $msha = sha256_hex($man);
 spew("$cnh/manifest-$msha.json", $man);
 spew("$cnh/latest", "$msha\n");
+my $before = cnh_files();
+$n = @calls;
+$r = $ds->ips_seed(host => 'bsl1', from_replica => 1);
+is($calls[$n]{script}, 'bootstrap-ips-seed', 'ips-seed runs bootstrap-ips-seed');
+my ($url) = "@{ $calls[$n]{args} }" =~ m{--system-url http://192\.0\.2\.5/(packages/cnh/hps-system-[0-9a-f]{16}\.tar\.gz) };
+ok($url, 'the dry run carries the URL of a tarball of the boot server\'s own tree');
+unlike("@{ $calls[$n]{args} }", qr/\Q$stale\E|\Q$ssha\E/, 'and not the tarball latest names');
+like("@{ $calls[$n]{args} }", qr/\A--from-replica --ips-generation 42 --max-behind 5 --system-url \S+ --system-sha256 [0-9a-f]{64} --system-size [1-9][0-9]*\z/, 'the form of the call, no --apply');
+is(cnh_files(), $before, 'a dry run writes no tarball into packages/cnh');
+is(scalar(@{ made_id() }), 1, '(only the stale one is there)');
+like(join("\n", @{ $r->{notes} }), qr/code: hps-system-[0-9a-f]{16} of this boot server's own tree \Q$root\E\/sys .*a dry run writes no tarball/, 'and says what it would make');
+my ($sha) = "@{ $calls[$n]{args} }" =~ /--system-sha256 ([0-9a-f]{64})/;
+is($r->{code}, substr($sha, 0, 16), 'the result names the code id');
 spew("$root/cfg/GENERATION", "44\n");
-$r = $d->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 0, apply => 1);
-is("@{ $calls[-1]{args} }", "--from-replica --ips-generation 44 --max-behind 0 --system-url http://192.0.2.5/packages/cnh/$tb --system-sha256 $tsha --system-size 11 --apply", 'the published tarball, its sha256 and size; --max-behind and --apply are passed');
-ok(!exists $r->{system_note}, 'and nothing is said');
-# a manifest with no checksum, a tarball that is gone
-spew("$cnh/manifest-$msha.json", $man =~ s/"sha256":"[0-9a-f]+",//r);
-$r = $d->ips_seed(host => 'bsl1', from_replica => 1);
-unlike("@{ $calls[-1]{args} }", qr/--system-url/, 'a manifest that gives the tarball no sha256 seeds no hps-system');
-like($r->{system_note}, qr/no sha256 or size/, 'and says why');
-spew("$cnh/manifest-$msha.json", $man);
-unlink "$cnh/$tb";
-$r = $d->ips_seed(host => 'bsl1', from_replica => 1);
-like($r->{system_note}, qr/is not in packages\/cnh/, 'a tarball that is gone (pruned) is said');
-refused(3, qr/an empty start is not made by this verb.*--new-cluster NAME/, 'ips-seed --empty', sub { $d->ips_seed(host => 'bsl1', empty => 1) });
-refused(2, qr/--from-replica or --new-cluster is required/, 'no source', sub { $d->ips_seed(host => 'bsl1') });
-refused(2, qr/--max-behind is a number/, 'a max-behind that is not a number', sub { $d->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 'x') });
-refused(3, qr/not a bootstrap layer host/, 'ips-seed on a TCH host', sub { $d->ips_seed(host => 'tch1', from_replica => 1) });
+$r = $ds->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 0, apply => 1);
+my ($url2) = "@{ $calls[-1]{args} }" =~ m{--system-url http://192\.0\.2\.5/(packages/cnh/hps-system-[0-9a-f]{16}\.tar\.gz) --system-sha256 ([0-9a-f]{64}) --system-size ([1-9][0-9]*) --apply\z};
+is($url2, $url, 'the apply names the same tarball the dry run named (the same tree)');
+ok(-f "$root/res/$url2", 'and writes it into packages/cnh');
+is(sha256_hex(do { open(my $in, '<', "$root/res/$url2") or die; binmode $in; local $/; <$in> }), $sha, 'its sha256 is the one sent');
+like("@{ $calls[-1]{args} }", qr/--from-replica --ips-generation 44 --max-behind 0 /, '--max-behind and the generation go with it');
+like(join("\n", @{ $r->{notes} }), qr/and written to packages\/cnh \(hps-cnh-publish --source-only; packages\/cnh\/latest is not used\)/, 'the apply says where it was written');
+is(slurp("$cnh/latest"), "$msha\n", 'packages/cnh/latest is left as it was');
+# the tree moves on: a new id
+spew("$root/sys/VERSION", "tree two\n");
+$r = $ds->ips_seed(host => 'bsl1', from_replica => 1);
+my ($sha_b) = "@{ $calls[-1]{args} }" =~ /--system-sha256 ([0-9a-f]{64})/;
+isnt($sha_b, $sha, 'a changed tree gives another id: the code is the tree as it is at the call');
+# a tree that is not an hps-system tree
+{
+    my $bad = HPS::Bootstrap::Deploy->new(resources => "$root/res", registry => $reg, runner => FakeRunner->new, system => "$root/nosys", scratch => "$root/scratch");
+    my $m = @calls;
+    my $l0 = cnh_files();
+    my $ok = eval { $bad->ips_seed(host => 'bsl1', from_replica => 1, apply => 1); 1 };
+    ok(!$ok && ref $@ eq 'HASH' && $@->{code} == 4 && $@->{msg} =~ /cannot be made.*no scripts\/run-hps\.sh/, 'refused (4): the boot server\'s own tree has no scripts/run-hps.sh');
+    is(scalar @calls, $m, 'no call reached the host');
+    is(cnh_files(), $l0, 'nothing written');
+}
+# --code
+$n = @calls;
+$r = $ds->ips_seed(host => 'bsl1', code => 1);
+like("@{ $calls[$n]{args} }", qr{\A--code --system-url http://192\.0\.2\.5/packages/cnh/hps-system-[0-9a-f]{16}\.tar\.gz --system-sha256 $sha_b --system-size [1-9][0-9]*\z}, '--code: the dry run carries the tarball of the tree as it is, no generation, no --apply');
+$r = $ds->ips_seed(host => 'bsl1', code => 1, apply => 1);
+like("@{ $calls[-1]{args} }", qr{\A--code --system-url \S+ --system-sha256 $sha_b --system-size [1-9][0-9]* --apply\z}, '--code --apply');
+refused(2, qr/--code goes with no/, '--code with --from-replica', sub { $ds->ips_seed(host => 'bsl1', code => 1, from_replica => 1) });
+refused(2, qr/--code goes with no/, '--code with --new-cluster', sub { $ds->ips_seed(host => 'bsl1', code => 1, new_cluster => 'x1') });
+refused(2, qr/--code goes with no/, '--code with --max-behind', sub { $ds->ips_seed(host => 'bsl1', code => 1, max_behind => 3) });
+refused(2, qr/--code goes with no/, '--code with --replace', sub { $ds->ips_seed(host => 'bsl1', code => 1, replace => 1) });
+refused(3, qr/not a bootstrap layer host/, '--code on a TCH host', sub { $ds->ips_seed(host => 'tch1', code => 1) });
+refused(2, qr/--from-replica, --new-cluster or --code is required/, 'no source', sub { $ds->ips_seed(host => 'bsl1') });
+refused(3, qr/an empty start is not made by this verb.*--new-cluster NAME/, 'ips-seed --empty', sub { $ds->ips_seed(host => 'bsl1', empty => 1) });
+refused(2, qr/--max-behind is a number/, 'a max-behind that is not a number', sub { $ds->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 'x') });
+refused(3, qr/not a bootstrap layer host/, 'ips-seed on a TCH host', sub { $ds->ips_seed(host => 'tch1', from_replica => 1) });
 spew("$root/cfg/GENERATION", "forty-four\n");
-refused(4, qr/generation cannot be read/, 'a boot server whose generation cannot be read', sub { $d->ips_seed(host => 'bsl1', from_replica => 1) });
+refused(4, qr/generation cannot be read/, 'a boot server whose generation cannot be read', sub { $ds->ips_seed(host => 'bsl1', from_replica => 1) });
+{
+    my $m = @calls;
+    my $listing = cnh_files();
+    my $ok = eval { $ds->ips_seed(host => 'bsl1', from_replica => 1, apply => 1); 1 };
+    ok(!$ok && $@->{code} == 4, 'an unreadable generation refuses an apply too');
+    is(cnh_files(), $listing, 'and wrote no tarball: every refusal comes before the tarball is made');
+}
 
 # ---- ips-seed --new-cluster: nothing of this boot server but its cluster's name and the subnets of its networks
-spew("$cnh/$tb", "tree bytes\n");
-spew("$cnh/manifest-$msha.json", $man);
 spew("$root/cfg/GENERATION", "44\n");
 $n = @calls;
-$r = $d->ips_seed(host => 'bsl1', new_cluster => 'bsltest', dhcp_range => '10.77.0.100-10.77.0.199');
+$r = $ds->ips_seed(host => 'bsl1', new_cluster => 'bsltest', dhcp_range => '10.77.0.100-10.77.0.199');
 is($calls[$n]{script}, 'bootstrap-ips-seed', 'a new cluster runs bootstrap-ips-seed');
-is("@{ $calls[$n]{args} }",
-    "--new-cluster bsltest --own-cluster c1 --dhcp-range 10.77.0.100-10.77.0.199 --avoid 192.0.2.0/24 --avoid 198.51.100.0/24 --system-url http://192.0.2.5/packages/cnh/$tb --system-sha256 $tsha --system-size 11",
-    'a dry run: the name, the name of this cluster, the given settings, the subnets of the provisioning network and of network_layout, the tarball; no generation, no --apply');
+like("@{ $calls[$n]{args} }",
+    qr{\A--new-cluster bsltest --own-cluster c1 --dhcp-range 10\.77\.0\.100-10\.77\.0\.199 --avoid 192\.0\.2\.0/24 --avoid 198\.51\.100\.0/24 --system-url http://192\.0\.2\.5/packages/cnh/hps-system-[0-9a-f]{16}\.tar\.gz --system-sha256 $sha_b --system-size [1-9][0-9]*\z},
+    'a dry run: the name, the name of this cluster, the given settings, the subnets of the provisioning network and of network_layout, the tarball of this tree; no generation, no --apply');
 is($r->{new_cluster}, 'bsltest', 'the result names the cluster');
-$r = $d->ips_seed(host => 'bsl1', new_cluster => 'bsltest', iface => 'br-ips', address => '10.77.0.1/24', dhcp_range => '10.77.0.100-10.77.0.199',
+like(join("\n", @{ $r->{notes} }), qr/code: hps-system-[0-9a-f]{16}/, 'and the code');
+$r = $ds->ips_seed(host => 'bsl1', new_cluster => 'bsltest', iface => 'br-ips', address => '10.77.0.1/24', dhcp_range => '10.77.0.100-10.77.0.199',
     domain => 'bsltest.hps', static_range => '10.77.0.10-10.77.0.50', replace => 1, apply => 1);
-is("@{ $calls[-1]{args} }",
-    "--new-cluster bsltest --own-cluster c1 --iface br-ips --address 10.77.0.1/24 --dhcp-range 10.77.0.100-10.77.0.199 --domain bsltest.hps --static-range 10.77.0.10-10.77.0.50 --replace --avoid 192.0.2.0/24 --avoid 198.51.100.0/24 --system-url http://192.0.2.5/packages/cnh/$tb --system-sha256 $tsha --system-size 11 --apply",
+like("@{ $calls[-1]{args} }",
+    qr{\A--new-cluster bsltest --own-cluster c1 --iface br-ips --address 10\.77\.0\.1/24 --dhcp-range 10\.77\.0\.100-10\.77\.0\.199 --domain bsltest\.hps --static-range 10\.77\.0\.10-10\.77\.0\.50 --replace --avoid 192\.0\.2\.0/24 --avoid 198\.51\.100\.0/24 --system-url \S+ --system-sha256 $sha_b --system-size [1-9][0-9]* --apply\z},
     'every setting, --replace and --apply are passed');
 unlike("@{ $calls[-1]{args} }", qr/ips-generation|from-replica/, 'no generation of this boot server goes with it');
 $n = @calls;
-refused(3, qr/the name of the cluster of this boot server: a new cluster is never a twin/, 'a name equal to this cluster', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'c1') });
-refused(3, qr/never a twin/, 'a name equal to this cluster in capitals', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'C1') });
-refused(2, qr/--new-cluster is a DNS label/, 'a name that is no DNS label', sub { $d->ips_seed(host => 'bsl1', new_cluster => '1x') });
-refused(2, qr/--new-cluster is a DNS label/, 'a name with two hyphens', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'a--b') });
-refused(2, qr/--address is a\.b\.c\.d\/prefix/, 'an address with no prefix', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', address => '10.77.0.1') });
-refused(2, qr/--dhcp-range is <first>-<last>/, 'a range that is not two addresses', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', dhcp_range => '10.77.0.1') });
-refused(2, qr/--static-range is <first>-<last>/, 'a static range that is not two addresses', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', static_range => 'a-b') });
-refused(2, qr/--iface is an interface name/, 'an interface with a space', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', iface => 'br 1') });
-refused(2, qr/--domain is a DNS domain/, 'a domain with a space', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', domain => 'a b') });
-refused(2, qr/do not go together/, '--from-replica with --new-cluster', sub { $d->ips_seed(host => 'bsl1', from_replica => 1, new_cluster => 'x1') });
-refused(2, qr/go with --new-cluster/, 'a new-cluster setting without --new-cluster', sub { $d->ips_seed(host => 'bsl1', from_replica => 1, iface => 'br-ips') });
-refused(2, qr/go with --new-cluster/, '--replace without --new-cluster', sub { $d->ips_seed(host => 'bsl1', from_replica => 1, replace => 1) });
-refused(3, qr/not a bootstrap layer host/, 'a new cluster on a TCH host', sub { $d->ips_seed(host => 'tch1', new_cluster => 'x1') });
-unlink "$cnh/$tb";
-refused(4, qr/none is published: the tarball .* is not in packages\/cnh/, 'no published tarball', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1') });
+my $listing = cnh_files();
+refused(3, qr/the name of the cluster of this boot server: a new cluster is never a twin/, 'a name equal to this cluster', sub { $ds->ips_seed(host => 'bsl1', new_cluster => 'c1', apply => 1) });
+refused(3, qr/never a twin/, 'a name equal to this cluster in capitals', sub { $ds->ips_seed(host => 'bsl1', new_cluster => 'C1') });
+refused(2, qr/--new-cluster is a DNS label/, 'a name that is no DNS label', sub { $ds->ips_seed(host => 'bsl1', new_cluster => '1x') });
+refused(2, qr/--new-cluster is a DNS label/, 'a name with two hyphens', sub { $ds->ips_seed(host => 'bsl1', new_cluster => 'a--b') });
+refused(2, qr/--address is a\.b\.c\.d\/prefix/, 'an address with no prefix', sub { $ds->ips_seed(host => 'bsl1', new_cluster => 'x1', address => '10.77.0.1', apply => 1) });
+refused(2, qr/--dhcp-range is <first>-<last>/, 'a range that is not two addresses', sub { $ds->ips_seed(host => 'bsl1', new_cluster => 'x1', dhcp_range => '10.77.0.1') });
+refused(2, qr/--static-range is <first>-<last>/, 'a static range that is not two addresses', sub { $ds->ips_seed(host => 'bsl1', new_cluster => 'x1', static_range => 'a-b') });
+refused(2, qr/--iface is an interface name/, 'an interface with a space', sub { $ds->ips_seed(host => 'bsl1', new_cluster => 'x1', iface => 'br 1') });
+refused(2, qr/--domain is a DNS domain/, 'a domain with a space', sub { $ds->ips_seed(host => 'bsl1', new_cluster => 'x1', domain => 'a b') });
+refused(2, qr/do not go together/, '--from-replica with --new-cluster', sub { $ds->ips_seed(host => 'bsl1', from_replica => 1, new_cluster => 'x1') });
+refused(2, qr/go with --new-cluster/, 'a new-cluster setting without --new-cluster', sub { $ds->ips_seed(host => 'bsl1', from_replica => 1, iface => 'br-ips') });
+refused(2, qr/go with --new-cluster/, '--replace without --new-cluster', sub { $ds->ips_seed(host => 'bsl1', from_replica => 1, replace => 1) });
+refused(3, qr/not a bootstrap layer host/, 'a new cluster on a TCH host', sub { $ds->ips_seed(host => 'tch1', new_cluster => 'x1') });
+is(cnh_files(), $listing, 'none of these refusals wrote a tarball');
+
+# ---- the code comparison of disk-show and ips-status, and ips-log
+{
+    my $own = $ds->code_tarball(publish => 0);
+    my $cnt = @calls;
+    $main::OUT = "== ips ==\ncode: $own->{id} since 2026-12-08T09:00:00Z\n";
+    $r = $ds->disk_show('bsl1');
+    is_deeply($r->{lines}, ["code: the same as the boot server's ($own->{id})"], 'disk-show: the host has the boot server\'s code');
+    $main::OUT = "== ips ==\ncode: aaaaaaaaaaaaaaaa since 2026-12-04T10:00:00Z\n";
+    $r = $ds->disk_show('bsl1');
+    like($r->{lines}[0], qr/\Acode: older than the boot server's \(host aaaaaaaaaaaaaaaa, boot server \Q$own->{id}\E;/, 'disk-show: the host has older code');
+    $main::OUT = "unit: hps-ips.service active\ncode: aaaaaaaaaaaaaaaa since 2026-12-04T10:00:00Z\nbridge: br-ips\n";
+    $r = $ds->ips_status(host => 'bsl1');
+    like($r->{lines}[0], qr/\Acode: older than the boot server's/, 'ips-status says it too');
+    $main::OUT = "code: not known (no ips-seed.meta)\n";
+    $r = $ds->ips_status(host => 'bsl1');
+    like($r->{lines}[0], qr/\Acode: not known on the host; the boot server's is \Q$own->{id}\E/, 'a host with no record is said');
+    $main::OUT = "== host ==\n";
+    $r = $ds->disk_show('bsl1');
+    is_deeply($r->{lines}, [], 'no code line, nothing added');
+    undef $main::OUT;
+    $n = @calls;
+    $r = $ds->ips_log(host => 'bsl1');
+    is($calls[$n]{script}, 'ips-log', 'ips-log runs the node script ips-log');
+    is(scalar @{ $calls[$n]{args} }, 0, 'with no argument when none is given');
+    $r = $ds->ips_log(host => 'bsl1', program => 'lighttpd', lines => 200, grep => 'exited');
+    is("@{ $calls[-1]{args} }", '--lines 200 --program lighttpd --grep exited', 'the three options');
+    refused(2, qr/--lines is a number from 1 to 500/, '--lines 0', sub { $ds->ips_log(host => 'bsl1', lines => 0) });
+    refused(2, qr/--lines is a number from 1 to 500/, '--lines 501', sub { $ds->ips_log(host => 'bsl1', lines => 501) });
+    refused(2, qr/--lines is a number from 1 to 500/, '--lines x', sub { $ds->ips_log(host => 'bsl1', lines => 'x') });
+    refused(2, qr/--program is a program name/, '--program ../x', sub { $ds->ips_log(host => 'bsl1', program => '../x') });
+    refused(2, qr/--program is a program name/, '--program with a space', sub { $ds->ips_log(host => 'bsl1', program => 'a b') });
+    refused(2, qr/--grep is one word/, '--grep with a space', sub { $ds->ips_log(host => 'bsl1', grep => 'a b') });
+    refused(2, qr/--grep is one word/, '--grep with a shell character', sub { $ds->ips_log(host => 'bsl1', grep => 'a;b') });
+    refused(3, qr/not a bootstrap layer host/, 'ips-log on a TCH host', sub { $ds->ips_log(host => 'tch1') });
+    refused(4, qr/no host named nobody/, 'ips-log on no host', sub { $ds->ips_log(host => 'nobody') });
+}
 
 # ---- ips-image --remove and ips-status
 $n = @calls;

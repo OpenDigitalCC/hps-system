@@ -142,14 +142,15 @@ launch_setup() {
   ! grep -rq 'CONTAINERS_STORAGE_CONF' "$ROOT/node-manager/nixos-26/scripts"
 }
 
-@test "no script of the layer but prepare and ips-status runs podman" {
+@test "no script of the layer but prepare, ips-status and ips-log runs podman" {
   local f
   for f in "$ROOT"/bootstrap/scripts/* "$ROOT/bootstrap/init" "$ROOT/bootstrap/lib/hps-conf.sh"; do
-    case $f in */bootstrap-ips-prepare | */ips-status) continue ;; esac
+    case $f in */bootstrap-ips-prepare | */ips-status | */ips-log) continue ;; esac
     if grep -Eq '^[[:space:]]*[^#[:space:]][^#]*(podman |podman$)' "$f"; then echo "podman is run in $f"; return 1; fi
   done
   grep -q 'ips_storage_use' "$P"
   grep -q 'CONTAINERS_STORAGE_CONF' "$ROOT/bootstrap/scripts/ips-status"
+  grep -q 'CONTAINERS_STORAGE_CONF' "$ROOT/bootstrap/scripts/ips-log"
 }
 
 # ---- hps-bootstrap ips-image --remove ------------------------------------------------------------------------------------------------

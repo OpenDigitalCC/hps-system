@@ -671,16 +671,22 @@ Verb | Node script | Makes | Refuses
 `hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/P [--service-address] [--apply]` | `bootstrap-ips-net` | `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` in `bootstrap.conf` (the old file kept as `bootstrap.conf.prev`). `--default` removes both | `hps-ips.service` running; a bridge that is not `br-NAME` or is the bridge of a cluster network; the layer's own address; on the boot bridge, the cluster's `network_dhcp_ip` without `--service-address`
 `hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]` | `bootstrap-ips-image` | the archive `hps-persist/ips-image/hps-container-<id>.tar` and `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | a sha256 that is not the published one; too little room on `hps-persist` (the line names the free space and the need); an archive that holds another image than the one named
 `hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]` | `bootstrap-ips-seed` | `srv/` and `hps-system/` on the state volume, `srv.prev` and `hps-system.prev`, and `ips-seed.meta` | the container running; no replica, or one that does not verify; a replica more than N generations (default 5) behind this boot server's generation at the time of the call; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
+`hps-bootstrap ips-seed HOST --code [--apply]` | `bootstrap-ips-seed` | `hps-system/` alone, with the code this boot server runs now ("The code of the container"), `hps-system.prev`, and the code lines of `ips-seed.meta`; `srv`, `srv/hps-resources` and the container store are not touched | the container running; a state volume with no `srv`; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
 `hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A-B [--iface BRIDGE] [--address A.B.C.D/P] [--domain D] [--static-range A-B] [--replace] [--apply]` | `bootstrap-ips-seed` | `srv/` of a cluster of its own (made by `scripts/cluster-bootstrap.sh`) and `hps-system/`, `srv.prev` with `--replace`, and `ips-seed.meta` | the container running; an existing `srv` without `--replace`; a name equal to the calling boot server's cluster; an address or range inside a network of that cluster unless the host has a bridge of its own; a missing setting (each is named); see "A new cluster"
 `hps-bootstrap ips-image HOST --remove [--apply]` | `bootstrap-ips-image` | nothing new: it stops `hps-ips.service` if it runs or loops, removes `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE` and `IPS_IMAGE_SHA256` from `bootstrap.conf` (by rename, the old file kept as `bootstrap.conf.prev`) and leaves the archive, `srv`, `hps-system`, the container store and `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` where they are | `--archive` or `--image` with it; a host with no `bootstrap.conf`; a unit that cannot be stopped (`bootstrap.conf` is then as it was)
 `hps-bootstrap ips-status HOST` | `ips-status` | nothing: it reads (see "Reading the isolation of the container") | a host that is not of TYPE BSL
+`hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]` | `ips-log` | nothing: it reads the newest lines of the container's log tree (see "Reading the log of the container") | a host that is not of TYPE BSL; a state volume that is not mounted; a `--lines` outside 1 to 500; a name or word with a character outside the set
 `hps-bootstrap ips-resources HOST (--set NAME ... \| --all) [--prune] [--recheck] [--apply]` | `bootstrap-ips-resources` | the files of the named sets in `srv/hps-resources` of the state volume, and the host's record of them (`.ips-resources/`); see "Resources" | a manifest that does not match the call; no `srv` (`ips-seed` first); the state volume not mounted; too little room (the line names the free space and the need)
 
 `hps-bootstrap disk-show HOST` reports all of it in its section `ips`: the three image keys, whether the archive is on `hps-persist` and its
 size, `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` with the defaults they stand for, and, when the state volume is mounted, whether `srv` and
 `hps-system` exist (and their `.prev`), and the generation `srv` was seeded from, or `seed: new cluster NAME` for a `srv` made by `--new-cluster`,
 and the container store: `container store: present at <state>/containers/storage, N MiB` or `none`, and `image in the store: yes`, `no` or
-`not known`. The image is looked for among the names of the store's `overlay-images/images.json` (a name that ends with `IPS_IMAGE`, as podman
+`not known`. It also prints `code: <id> since <time>`: the id of the `hps-system` the container runs (the first 16 hex digits of the tarball's sha256, the
+`<id>` of `hps-system-<id>.tar.gz`) and when it was put there, from `ips-seed.meta`; a record from before `ips-seed --code` gives the seed's own tarball and
+time, and no record gives `code: not known`. The verb adds a last line comparing it with this boot server's own code, made at the call: `code: the same
+as the boot server's (<id>)`, or `code: older than the boot server's (host <id>, boot server <id>; compared by id; ...)`. The comparison is by id: it says the
+code differs and, as the host was seeded earlier, that it is older; a boot server that went back to older code would show the same words. The image is looked for among the names of the store's `overlay-images/images.json` (a name that ends with `IPS_IMAGE`, as podman
 stores `localhost/<name>`); podman is not run and nothing else of the store is read. It also reports the resources, one line per set:
 `resources core: complete, 3 files, 12 MiB`, `resources starter: partial, 40 of 52 files, 300 of 410 MiB`, `resources images: absent`. A file counts when it
 is there with the size the last `ips-resources` run recorded (`.ips-resources/<set>.want`); nothing is hashed.
@@ -724,6 +730,53 @@ image keys from `bootstrap.conf`, by rename with the old file kept as `bootstrap
 retrying and resets a failed one ("The layer's init"). `hps-bootstrap ips-image HOST --apply` puts the container back: the archive is there
 already (it is not fetched again), the three keys return and the store still holds the image, so the next start loads nothing.
 
+### The code of the container
+
+`hps-system/` on the state volume is the code the container runs: it is mounted as the container's `/srv/hps-system`. Every form of `ips-seed` gives the
+host the code THIS boot server runs, never the one `packages/cnh/latest` names. At the call the verb makes the tarball of the boot server's own tree
+(`/srv/hps-system`, else `HPS_SYSTEM_BASE`) with the function behind `hps-cnh-publish --source-only` (`HPS::CnhPublish::system_tarball`: the tarball
+`hps-system-<id>.tar.gz` alone, no manifest, `latest` neither read nor moved), sends its name and sha256 to `bootstrap-ips-seed`, and the host fetches it
+from `http://<boot server>/packages/cnh/` and checks the sha256. `latest` moves only at a full `hps-cnh-publish --pin`; the seed of lab job 51 gave the host the code
+of 4 December that way, and the container ran without the fixes of the day. The same tree gives the same tarball, so a repeat call writes no new file.
+
+A dry run writes no tarball: it builds the tarball in a scratch directory, removes it, and prints a note with the id, the tree, the sha256 and the size it
+would write; `--apply` writes it to `packages/cnh` (where `hps-cnh-publish --prune` keeps it for the days its rule gives a young file). A boot server whose own tree
+has no `scripts/run-hps.sh` refuses (exit 4) before any call reaches the host.
+
+`hps-bootstrap ips-seed HOST --code [--apply]` replaces `hps-system/` and nothing else: the tarball is unpacked beside (`hps-system.new`), the old directory is kept as
+`hps-system.prev` (an older one is removed) and the new one is put in place by rename. `srv`, `srv/hps-resources`, the replica, the container store and every other file
+of the volume are not touched, and a refusal writes nothing. It is refused while `hps-ips.service` runs, as the other forms, and on a volume with no `srv`.
+`ips-seed.meta` keeps the lines it had and gets `hps_system_sha256`, `code_sha256` and `code_at` (the time the code was put there). `generation` and `seeded` are the
+seed's own and `--code` leaves them. A seed that gives a tarball (both forms) writes the same three lines, with `code_at` equal to `seeded`. The record of a
+`--new-cluster` seed keeps `new_cluster=NAME`.
+
+`ips-image` takes its default archive from the files of `packages/cnh`, not from `latest`: the newest `hps-container-<id>.tar` (by modification time) that has a
+`.sha256` beside it, or the one `--archive ID` names. The container image does not carry the product code (`hps-system/` is mounted over it), so the newest archive is
+the image an operator built last and the same stale-manifest fault does not apply. A newer image that was built and not published to `packages/cnh` is not seen,
+and `--archive` names an older one.
+
+### Reading the log of the container
+
+`hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]` runs the allowlisted script `ips-log` (profile `bootstrap`, no input) and changes nothing.
+The container's `/srv` is `<state>/srv` on the state volume, so its log tree `/srv/hps-log` is `<state>/srv/hps-log` and can be read from the host with the
+container stopped or crashed. What is there: `supervisord.log` (supervisord's own: a program spawned, `exited: lighttpd (exit status 255; not expected)`, `gave up:
+lighttpd entered FATAL state`); every program's stdout and stderr, which supervisord sends to syslog (`stdout_logfile=stderr_logfile=syslog`, tagged with the
+program name) and rsyslog files under `ips/<program>/<date>.log`, the lines of a program with no file of its own in `ips/<date>.log`; and the audit, event and
+metric logs of `docs/LOGGING.md`. The script reads the first two groups.
+
+Without `--program` it prints, each section with `--lines N` lines (1 to 500, default 50): `supervisord.log`, the newest `ips/<date>.log`, the programs that
+have a file under `ips/` (name, newest file, size) and the container's own output (`podman logs --tail`, through the same storage setting as `ips-status`, so
+that a container whose rsyslogd never ran can still be read). With `--program NAME` it prints the lines of `supervisord.log` that name the program and the newest
+lines of `ips/NAME/` (the newest day file, then older ones until N lines are found, at most 7 files). `--grep WORD` keeps the lines that contain the word,
+case-insensitively and after redaction.
+
+Bounded and safe: at most 500 lines a section; a line is cut at 500 characters and a character that is not printable ASCII prints as `?`; a file is read from its end,
+at most 256 KiB of it, and the line the cut falls in is dropped; at most 512 KiB are printed; compressed (rotated) files are not read. A symbolic link of the tree is never
+followed. A line that names a secret (a word of letters, digits and `_` that contains `secret`, `passw`, `token`, `credential`, `psk` or `private`, or is `key` or has
+`key` between underscores), or holds a PEM marker, an operator token (`hpsop_`) or 64 hex digits, prints as `[redacted]`: the rule of `bin/hps-log`
+(`HPS::Log::is_secret`). The script mirrors it in bash and `t/540-ips-log-redaction.t` holds the two together on a fixture of lines. An argument outside its form is a
+usage refusal (exit 2) in the verb and again in the script; the unit's state volume not mounted is a refusal (exit 3).
+
 ### Reading the isolation of the container
 
 `hps-bootstrap ips-status HOST` runs the allowlisted script `ips-status` (profile `bootstrap`, no input) and changes nothing. It answers, with no
@@ -746,8 +799,13 @@ remote 10.9.0.0/24 2
 - `IFACE` and `ADDRESS` of `ips.env` (no other key: not the image) and the ports of that bridge (`/sys/class/net/<bridge>/brif`).
 - Every listening socket of `ss -H -lntup`, of the container and of the host: the class, the protocol, the local address, the port, the name of the
   process and the scope (`container` when a process of the socket is in the cgroup of the container's `libpod-<id>.scope`, else `host`). The class
-  is `CONTAINER-ADDRESS` (bound to the address of `ips.env`), `LOOPBACK`, `WILDCARD` (`0.0.0.0`, `::`, `*`) or `OTHER-ADDRESS`. A
-  wildcard line starts with the word `WILDCARD`, so a job greps `^WILDCARD`: a test container that is isolated has none of scope `container`.
+  is `CONTAINER-ADDRESS` (bound to the address of `ips.env`), `LOOPBACK`, `WILDCARD` (`0.0.0.0`, `::`, `*`, with no device), `DEVICE-BOUND` or
+  `OTHER-ADDRESS`. A wildcard line starts with the word `WILDCARD`, so a job greps `^WILDCARD`: a test container that is isolated has none of scope
+  `container`. A wildcard address that `ss` prints with a device, `udp 0.0.0.0%br-test 67 dnsmasq`, is bound to that interface and answers on no other:
+  it is `DEVICE-BOUND udp 0.0.0.0%br-test 67 dnsmasq container` (the address is kept as `<addr>%<dev>`) and not `WILDCARD`. A job that wants every
+  socket that is not on the container's own address greps both words. A loopback or other address with a device keeps the class of its address.
+- `code: <id> since <time>`, as `disk-show` prints it (from `ips-seed.meta`; only when the state volume is mounted), and the verb's last line comparing the id with
+  this boot server's own code.
 - Each established TCP connection of the host counted under the /24 of its peer (`remote 192.0.2.0/24 3`; IPv6 peers counted as `remote ipv6 N`).
   The peer's port, the local port and addresses, and the payload are not printed.
 - It prints no key material, no environment, no command line and no process id.
@@ -819,7 +877,7 @@ Secrets
     its CA: every host paired to it must be paired again. They are not in any replica until the container has made them and `hps-state` has
     pushed them, and nothing of the layer pushes a state volume that no boot server holds.
 The record
-:   `ips-seed.meta` holds `new_cluster=NAME`, the tarball's sha256 and the time, and no generation. `hps-bootstrap disk-show` says
+:   `ips-seed.meta` holds `new_cluster=NAME`, the tarball's sha256 (`hps_system_sha256` and `code_sha256`), `seeded` and `code_at`, and no generation. `hps-bootstrap disk-show` says
     `seed: new cluster NAME` for it, and `seed generation: N` for a `--from-replica` seed.
 
 ### A test host on a bridge of its own
@@ -849,7 +907,9 @@ port that the layer makes, and the address is outside every network of the real 
    waits up to 60 seconds for the HTTP port and the dispatcher's API socket).
 8. `hps-bootstrap ips-status HOST` is the isolation read, taken before anything else is done on the host: the container's bridge and address, the
    bridge's ports, and every listening socket. A line that starts with `WILDCARD` and has the scope `container` is a service reachable on every
-   address of the host, which is not the isolation a test host is built for; the `remote` lines name the networks the host talks to.
+   address of the host, which is not the isolation a test host is built for; a `DEVICE-BOUND` line answers on its device only; the `remote` lines name
+   the networks the host talks to. When a program of the container is not running, `hps-bootstrap ips-log HOST --program NAME` says why
+   ("Reading the log of the container").
 9. `hps-bootstrap ips-image HOST --remove --apply` ends the test: the unit is stopped and is not started again at a boot or a refresh; the store,
    the archive and `srv` stay for the next run (`ips-image HOST --apply` brings the container back with no archive fetched and no image loaded).
 
@@ -1398,9 +1458,20 @@ the layer's own bridge.
   enables); that one call of a gigabyte set stays inside the 900 seconds the dispatcher waits for a reply (`--max-seconds` stops it between
   files and the call is repeated, but a single file that takes longer than the wait is not covered); that the layer's ctrl-exec passes the long argument list
   of `--all` (a manifest URL and seven options); and that `nice -n 19` hashing on a host with a slow disk leaves its other work alone.
-- The cause of the exit 255 of `lighttpd` in lab job 50 is not established. The configuration needs no resource file to start and binds to
-  `network_dhcp_ip`; a start with the address not yet on the bridge, or an error in a generated file, would end the same way. The log of the
-  container (`ips/lighttpd/` under the log tree, through rsyslog) names it. `core` makes the eight trees so that a missing alias target is not the cause.
+- The cause of the exit 255 of `lighttpd` in lab jobs 50 and 51 is not established. Both ran the code of 4 December, not the boot server's own
+  ("The code of the container"; fixed). From the generator (`lib/functions.d/create-config-lighttpd.sh`) lighttpd needs, to start: its `lighttpd.conf` (made by
+  the container's start, which does not check that the generator succeeded); `lighttpd-upload` beside it (made by the generator); `<hps-system>/http` (made by the
+  seed); the user `www-data` and the modules `mod_alias`, `mod_access`, `mod_cgi`, `mod_dirlisting` and `mod_accesslog` (the image's; no HPS code makes them);
+  and port 80 on `network_dhcp_ip` free. The alias trees are not looked at until a request (`core` makes them). The container is on the host's network, so
+  port 80 is the host's: a host that is also a key server (`key-server setup`, `tangd.socket`, `ListenStream` 80 by default) holds `[::]:80`, and a bind to one address on that port
+  is refused with `Address already in use`, which lighttpd answers with exit 255. That is the best-supported reading and is not shown: `hps-bootstrap ips-log HOST
+  --program lighttpd` and `ips-status` (a `WILDCARD tcp ... 80 ... host` line) decide it. `hps-ips-check` fails at its first check, `boot_manager POST log_message`
+  (`no HTTP answer` or an HTTP status that is not 200 from `http://<network_dhcp_ip>/cgi-bin/boot_manager.sh`), whenever lighttpd does not answer.
+- `ips-log` is tested on a fixture tree and a shim for podman: that the tree on a real state volume has the files and names the fixture has (`supervisord.log`,
+  `ips/<program>/<date>.log` written by the container's rsyslog under the real `HPS_LOG`), that supervisord's syslog output reaches rsyslog on a host, and that
+  the container's `podman logs` shows what supervisord prints on its own stdout, are read from `configure-supervisor.sh` and `create-config-rsyslog.sh` and not
+  seen on a host. The code comparison of `disk-show` and `ips-status` is by id; it does not say how far behind the host is. `ips-seed` writes the tarball of the
+  boot server's tree to `packages/cnh` at each `--apply`; nothing prunes it but `hps-cnh-publish --prune`.
 - The held debs of the layer image (`bootstrap/debs`, `bootstrap/sets`) are not delivered, because the web server does not serve them. A host
   with no debs cannot run `hps-bootstrap build`. `vendor` and `distros` are not in a set.
 - A starter or a pin that a host names but this boot server does not hold is a note of the manifest call, not a refusal; the set is then without it.
@@ -1419,7 +1490,7 @@ the layer's own bridge.
   (`supervisor_fix_state_permissions`); that the container started on that `srv` makes its dispatcher CA, key and agent. With an empty `hps-resources` it did not (lab job 50:
   `ctrl-exec-agent` and `ctrl-exec-api` exited 127, `lighttpd` 255, `hps-ips-check` 1): `ce_dispatcher_bring_up` installs the dispatcher from the tarball under
   `hps-resources/packages/ctrl-exec` and that directory was empty. With `core` delivered ("Resources") the dispatcher, the agent, the API, `lighttpd`
-  and `hps-ips-check` are expected to come up; that is not yet shown on a host. Also not shown: that `pre-start-checks.sh` passes on it, and which sockets the
+  and `hps-ips-check` are expected to come up; that is not yet shown on a host, and lighttpd is the exception named above. Also not shown: that `pre-start-checks.sh` passes on it, and which sockets the
   container's services open beyond `network_dhcp_ip` (the container is on the host's network; `ips-status` reads them).
 - A new cluster's secrets exist only on the state volume of the host that made them. Nothing copies them off until `hps-state` pushes a boot
   server that holds them, and the layer has none to push from: the volume is a single copy.

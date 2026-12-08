@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+#
+# ips-log - read the newest lines of the log of the boot server container of this disk host. Reads, changes nothing.
+#
+# A ctrl-exec node script of the bootstrap layer (profile bootstrap, no input), run as root by the agent through
+# `hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]`. It answers "why did a program of the container exit" without
+# a shell on the host (docs/BOOTSTRAP.md, "The boot server on a disk host").
+#
+# Usage: ips-log [--program NAME] [--lines N] [--grep WORD]
+#
+# Where the container writes: the container's /srv is <state>/srv on the state volume, and its log tree is <state>/srv/hps-log
+# (HPS_LOG). Every program of the container runs under supervisord with stdout_logfile=stderr_logfile=syslog (lib/functions.d/
+# configure-supervisor.sh), tagged with the program name, and its rsyslog files the lines under hps-log/ips/<program>/<date>.log; the
+# lines of a program with no file of its own are in hps-log/ips/<date>.log. supervisord's own log (a program started, exited, FATAL, with
+# its exit status) is hps-log/supervisord.log. All of it is a file on the mounted tree: this script reads those files and never
+# enters the container. Only when rsyslogd itself is down the program lines are not filed; the container's own output is then read with
+# `podman logs --tail` through the storage setting the unit made (the same one ips-status uses).
+#
+# Without --program: the newest lines (N, default 50) of supervisord.log, of the newest ips/<date>.log, the list of the programs that
+# have a file under ips/, and the container's own output (podman logs). With --program NAME: the newest lines of ips/NAME/ (the newest
+# day file first, then older ones until N lines are found, at most 7 files) and the lines of supervisord.log that name NAME.
+#   --lines N    1 to 500 (default 50)
+#   --grep WORD  only lines that contain WORD (case-insensitive; one word of A-Z a-z 0-9 _ . , : = @ + -), matched after redaction
+#
+# Bounds: at most 500 lines a section; a line is cut at 500 characters; each file is read from its end, at most 256 KiB of it (a
+# line cut by that is dropped); at most 512 KiB are printed in all. Compressed (rotated) files are not read. A symbolic link is never
+# followed: a file or directory of the tree that is a link, or resolves outside the tree, is skipped.
+#
+# Redaction (the rule of bin/hps-log, HPS::Log::is_secret; t/540 holds the two together): a line that names a secret (a word of
+# A-Z a-z 0-9 _ that contains secret, passw, token, credential, psk or private, or is key or has key between underscores), or holds a
+# PEM marker (-----BEGIN ...-----), an operator token (hpsop_ and a letter or digit) or 64 hex digits, is printed as [redacted]. A
+# character that is not printable ASCII is printed as ?.
+#
+# Exit: 0 read (what could not be read is said in its line), 2 usage, 3 refused (state volume not mounted, a bad setting).
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPS_DIR (the state mount), HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_STORAGE_CONF,
+# HPS_IPSLOG_PODMAN (the command), HPS_IPSLOG_BYTES (the read limit of a file).
+
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+PODMAN=${HPS_IPSLOG_PODMAN:-podman}
+BYTES=${HPS_IPSLOG_BYTES:-262144}
+OUT_MAX=524288
+LINE_MAX=500
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "ips-log: hps-conf.sh not found" >&2; exit 4; }
+
+log() { printf '[ips-log] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+N=50 PROGRAM="" GREP=""
+while (($#)); do
+  case $1 in
+    --lines) [[ $# -ge 2 ]] || usage; N=$2; shift 2 ;;
+    --program) [[ $# -ge 2 ]] || usage; PROGRAM=$2; shift 2 ;;
+    --grep) [[ $# -ge 2 ]] || usage; GREP=$2; shift 2 ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+{ [[ $N =~ ^[1-9][0-9]{0,2}$ ]] && ((N <= 500)); } || { log "--lines is a number from 1 to 500: $N"; usage; }
+[[ -z $PROGRAM || $PROGRAM =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$ && $PROGRAM != *..* ]] || { log "--program is a program name (letters, digits, _ . -): $PROGRAM"; usage; }
+[[ -z $GREP || $GREP =~ ^[A-Za-z0-9_.,:=@+-]{1,64}$ ]] || { log "--grep is one word of A-Z a-z 0-9 _ . , : = @ + -, at most 64 characters: $GREP"; usage; }
+[[ $BYTES =~ ^[1-9][0-9]{0,8}$ ]] || BYTES=262144
+
+dir=/var/lib/hps-ips
+if [[ -f $PERSIST/bootstrap.conf ]]; then
+  conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+  dir=$(conf_get STATE_MOUNT /var/lib/hps-ips)
+fi
+dir=${HPS_IPS_DIR:-$dir}
+[[ $dir =~ ^/[A-Za-z0-9_./-]+$ && $dir != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$dir'"
+ips_state_mounted "$dir" || refuse "the state volume is not mounted at $dir (hps-state.target): the container's log tree is on it"
+ROOT=$dir/srv/hps-log
+[[ -d $ROOT && ! -L $ROOT ]] || { echo "ips-log: no log tree at $ROOT (the container has not started on this state volume)"; exit 0; }
+ROOT_REAL=$(readlink -f -- "$ROOT")
+
+# ---- the redaction: the rule of HPS::Log::is_secret ------------------------------------------------------------------------------
+PEM_RE='-----BEGIN [A-Z0-9 ]+-----'
+HEX_RE='[0-9A-Fa-f]{64}'
+NAME_RE='(secret|passw|token|credential|psk|private|(^|_)key($|_))'
+is_secret() {
+  local t=$1 w
+  local -a words
+  [[ -n $t ]] || return 1
+  [[ $t =~ $PEM_RE ]] && return 0
+  [[ $t =~ hpsop_[0-9A-Za-z] ]] && return 0
+  [[ $t =~ $HEX_RE ]] && return 0
+  read -ra words <<< "${t//[^A-Za-z0-9_]/ }"
+  for w in "${words[@]}"; do
+    [[ ${w,,} =~ $NAME_RE ]] && return 0
+  done
+  return 1
+}
+
+# ---- reading ---------------------------------------------------------------------------------------------------------------------
+BUF=()
+OUTBYTES=0
+
+# safe_file FILE: a regular file of the tree that is no link and resolves inside it
+safe_file() {
+  local f=$1 real
+  [[ -f $f && ! -L $f ]] || return 1
+  real=$(readlink -f -- "$f" 2> /dev/null || true)
+  [[ $real == "$ROOT_REAL"/* ]]
+}
+
+# take_line LINE: redacted, matched against --grep, appended to BUF
+take_line() {
+  local line=${1:0:$LINE_MAX}
+  if is_secret "$line"; then line='[redacted]'; fi
+  if [[ -n $GREP ]]; then [[ ${line,,} == *"${GREP,,}"* ]] || return 0; fi
+  BUF+=("$line")
+}
+
+# read_file FILE [WORD]: the lines of the end of FILE into BUF (WORD: only the lines that contain it)
+read_file() {
+  local f=$1 word=${2:-} size skip=0 line
+  safe_file "$f" || return 0
+  size=$(stat -c %s -- "$f" 2> /dev/null || echo 0)
+  if ((size > BYTES)); then skip=1; fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    if ((skip)); then skip=0; continue; fi
+    if [[ -n $word && $line != *"$word"* ]]; then continue; fi
+    take_line "$line"
+  done < <(tail -c "$BYTES" -- "$f" 2> /dev/null | tr -c '[:print:]\n\t' '?')
+}
+
+# emit: the newest N lines of BUF, within the output limit; BUF is emptied
+emit() {
+  local start=0 i l
+  if ((${#BUF[@]} > N)); then start=$((${#BUF[@]} - N)); fi
+  if ((${#BUF[@]} == 0)); then echo "(no line${GREP:+ with $GREP})"; fi
+  for ((i = start; i < ${#BUF[@]}; i++)); do
+    l=${BUF[$i]}
+    OUTBYTES=$((OUTBYTES + ${#l} + 1))
+    if ((OUTBYTES > OUT_MAX)); then
+      echo "[output limit of $((OUT_MAX / 1024)) KiB reached: older lines of this section and later sections are not shown]"
+      break
+    fi
+    printf '%s\n' "$l"
+  done
+  BUF=()
+}
+
+section() { printf '== %s ==\n' "$*"; }
+
+# day_files DIR: the day files (YYYY-MM-DD.log) of DIR, newest first
+day_files() {
+  local d=$1 f
+  [[ -d $d && ! -L $d ]] || return 0
+  for f in "$d"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log; do
+    [[ -e $f ]] && printf '%s\n' "$f"
+  done | sort -r
+}
+
+programs_listing() {
+  local d name newest size any=0
+  for d in "$ROOT"/ips/*/; do
+    [[ -d $d && ! -L ${d%/} ]] || continue
+    name=$(basename -- "$d")
+    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$ ]] || continue
+    newest=$(day_files "${d%/}" | head -n 1 || true)
+    if [[ -n $newest ]] && safe_file "$newest"; then
+      size=$(stat -c %s -- "$newest" 2> /dev/null || echo 0)
+      echo "$name ${newest##*/} $size bytes"
+      any=1
+    fi
+  done
+  if ((any == 0)); then echo "(no program has a file under ips/)"; fi
+}
+
+echo "ips-log: $ROOT lines=$N program=${PROGRAM:--} grep=${GREP:--}"
+
+if [[ -n $PROGRAM ]]; then
+  section "supervisord.log: lines that name $PROGRAM"
+  read_file "$ROOT/supervisord.log" "$PROGRAM"
+  emit
+  section "ips/$PROGRAM (the output of $PROGRAM that supervisord sent to syslog)"
+  if [[ ! -d $ROOT/ips/$PROGRAM || -L $ROOT/ips/$PROGRAM ]]; then
+    echo "no log of $PROGRAM under ips/; programs that have one:"
+    programs_listing
+    exit 0
+  fi
+  seen=0
+  while IFS= read -r f; do
+    [[ -n $f ]] || continue
+    ((seen < 7)) || break
+    seen=$((seen + 1))
+    cur=("${BUF[@]}")
+    BUF=()
+    read_file "$f"
+    BUF=("${BUF[@]}" "${cur[@]}")
+    ((${#BUF[@]} >= N)) && break
+  done < <(day_files "$ROOT/ips/$PROGRAM")
+  if ((seen == 0)); then echo "ips/$PROGRAM holds no day file (YYYY-MM-DD.log)"; else echo "(from the newest of $seen day file(s) back)"; fi
+  emit
+  exit 0
+fi
+
+section "supervisord.log"
+read_file "$ROOT/supervisord.log"
+emit
+newest=$(day_files "$ROOT/ips" | head -n 1 || true)
+if [[ -n $newest ]]; then
+  section "ips/${newest##*/}"
+  read_file "$newest"
+  emit
+else
+  section "ips/<date>.log"
+  echo "(no day file directly under ips/)"
+fi
+section "programs with a file under ips/ (--program NAME reads one)"
+programs_listing
+conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf}
+section "container output (podman logs --tail, the container's own stdout and stderr)"
+if [[ -r $conf ]]; then
+  export CONTAINERS_STORAGE_CONF=$conf
+  while IFS= read -r line || [[ -n $line ]]; do
+    take_line "$line"
+  done < <($PODMAN logs --tail 2000 hps-ips 2>&1 | tail -c "$BYTES" | tr -c '[:print:]\n\t' '?' || true)
+  emit
+else
+  echo "not read (no storage configuration $conf: hps-ips.service has not started since the boot)"
+fi
+exit 0

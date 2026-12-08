@@ -12,13 +12,17 @@
 #   unit: hps-ips.service <state> [restarts <n>]
 #   container: <podman state> | none | not known (...)
 #   state volume: mounted at <dir> | not mounted at <dir>
+#   code: <id> since <time> | not known (...)    the hps-system the container runs: the id (the first 16 hex digits of its tarball's sha256,
+#                                                as in hps-system-<id>.tar.gz) and the time it was seeded, from ips-seed.meta (only when
+#                                                the state volume is mounted); the verb adds whether the boot server's own is newer
 #   bridge: <IFACE of ips.env>   address: <ADDRESS of ips.env>
 #   bridge ports: <names> | none | the bridge does not exist
 #   <CLASS> <proto> <address> <port> <process name> <scope>     one line per listening socket (ss -H -lntup) of the container and
 #                                                               of the host
-#       CLASS is WILDCARD (0.0.0.0, ::, *: any address, and a line that starts with this word is the one to grep for),
-#       CONTAINER-ADDRESS (the address of ips.env), LOOPBACK, or OTHER-ADDRESS; scope is container (a process of the container's
-#       cgroup) or host
+#       CLASS is WILDCARD (0.0.0.0, ::, *: any address, with no device, and a line that starts with this word is the one to grep for),
+#       DEVICE-BOUND (a wildcard address bound to a device, for example 0.0.0.0%br-test: answered on that interface only, not on the
+#       others; the address is printed as <addr>%<dev>), CONTAINER-ADDRESS (the address of ips.env), LOOPBACK, or OTHER-ADDRESS; scope
+#       is container (a process of the container's cgroup) or host
 #   remote <a.b.c.0/24> <count>                                 established TCP connections by the /24 of the peer (IPv4; IPv6
 #                                                               peers are counted as "remote ipv6 <count>")
 # Nothing else is printed: no key, no environment, no command line, no port of a peer, no payload. The process name is the command's
@@ -80,9 +84,27 @@ else
 fi
 
 # ---- ips.env ---------------------------------------------------------------------------------------------------------------------
+# meta_code FILE: the code id of hps-system/ on the state volume, from the seed record: the first 16 hex digits of the tarball's sha256
+# (the name hps-system-<id>.tar.gz the boot server made it under) and the time it was put there
+meta_code() {
+  local f=$1 sha at
+  if [[ ! -f $f ]]; then
+    echo "code: not known (no ips-seed.meta: srv was not made by hps-bootstrap ips-seed)"
+    return 0
+  fi
+  sha=$(sed -n 's/^code_sha256=\([0-9a-f]\{64\}\)$/\1/p' "$f" | head -n 1 || true)
+  at=$(sed -n 's/^code_at=\([A-Za-z0-9:_.-]*\)$/\1/p' "$f" | head -n 1 || true)
+  if [[ -z $sha ]]; then
+    sha=$(sed -n 's/^hps_system_sha256=\([0-9a-f]\{64\}\)$/\1/p' "$f" | head -n 1 || true)
+    at=$(sed -n 's/^seeded=\([A-Za-z0-9:_.-]*\)$/\1/p' "$f" | head -n 1 || true)
+  fi
+  if [[ -n $sha ]]; then echo "code: ${sha:0:16} since ${at:-unknown}"; else echo "code: not known (the seed record names no hps-system tarball)"; fi
+}
+
 iface="" addr=""
 if ips_state_mounted "$dir"; then
   echo "state volume: mounted at $dir"
+  meta_code "$dir/ips-seed.meta"
   if [[ -f $dir/ips.env ]]; then
     while IFS= read -r line || [[ -n $line ]]; do
       case $line in
@@ -121,14 +143,16 @@ if [[ -n $cid ]]; then
 fi
 
 # ---- listening sockets -----------------------------------------------------------------------------------------------------------
-# class_of ADDR: WILDCARD, CONTAINER-ADDRESS, LOOPBACK or OTHER-ADDRESS
+# class_of ADDR: DEVICE-BOUND (a wildcard address with a device, 0.0.0.0%br-test: reachable on that device only), WILDCARD (no device),
+# CONTAINER-ADDRESS, LOOPBACK or OTHER-ADDRESS
 class_of() {
-  local a=$1
+  local a=$1 dev=""
   a=${a#[}
   a=${a%]}
+  if [[ $a == *%* ]]; then dev=${a#*%}; fi
   a=${a%%%*}
   case $a in
-    '*' | 0.0.0.0 | :: | 0:0:0:0:0:0:0:0) echo WILDCARD ;;
+    '*' | 0.0.0.0 | :: | 0:0:0:0:0:0:0:0) if [[ -n $dev ]]; then echo DEVICE-BOUND; else echo WILDCARD; fi ;;
     127.* | ::1) echo LOOPBACK ;;
     *) if [[ -n $cip && $a == "$cip" ]]; then echo CONTAINER-ADDRESS; else echo OTHER-ADDRESS; fi ;;
   esac

@@ -11,6 +11,9 @@ use HPS::Registry;
 use HPS::Storage ();
 use HPS::Generation ();
 use HPS::Bootstrap::Resources ();
+use File::Spec ();
+use File::Temp ();
+use Scalar::Util ();
 
 sub fail_with ($code, $msg) { die { code => $code, msg => $msg } }
 
@@ -20,6 +23,8 @@ sub new ($class, %o) {
         resources => $res,
         registry  => $o{registry} // HPS::Registry->new,
         runner    => $o{runner} // HPS::Storage::Runner::HpsRun->new,
+        system    => $o{system},
+        scratch   => $o{scratch},
     }, $class;
 }
 
@@ -192,7 +197,7 @@ sub disk_show ($self, $host) {
     my %type = map { $_ => 1 } split /,/, ($reg->host_get($mac, 'TYPE') // '');
     fail_with(3, "host $host is not a bootstrap layer host (TYPE BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'") unless $type{BSL};
     my $res = $self->{runner}->call(mac => $mac, script => 'disk-show', args => []);
-    return { %$res, mac => $mac, script => 'disk-show' };
+    return { %$res, mac => $mac, script => 'disk-show', lines => [ $self->code_compare($res->{stdout}) ] };
 }
 
 # ips_status(host => $host): the read-only ips-status script of the allowlist on a registered host of TYPE BSL, no argument: the unit,
@@ -201,7 +206,30 @@ sub disk_show ($self, $host) {
 sub ips_status ($self, %o) {
     my $mac = $self->bsl_mac($o{host});
     my $res = $self->{runner}->call(mac => $mac, script => 'ips-status', args => []);
-    return { %$res, mac => $mac, script => 'ips-status', args => [] };
+    return { %$res, mac => $mac, script => 'ips-status', args => [], lines => [ $self->code_compare($res->{stdout}) ] };
+}
+
+# ips_log(%o): host, lines (1 to 500), program, grep: the read-only ips-log script of the allowlist on a registered host of TYPE BSL, the
+# newest lines of the container's log tree on the state volume, redacted on the host. The arguments are checked here and again by the
+# script. Returns { rc, stdout, stderr, mac, script, args }.
+sub ips_log ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    my @args;
+    if (defined $o{lines}) {
+        fail_with(2, "--lines is a number from 1 to 500: $o{lines}") unless $o{lines} =~ /\A[1-9][0-9]{0,2}\z/ && $o{lines} <= 500;
+        push @args, '--lines', $o{lines};
+    }
+    if (defined $o{program}) {
+        fail_with(2, "--program is a program name (letters, digits, _ . -, at most 40 characters): $o{program}")
+            unless $o{program} =~ /\A[A-Za-z0-9][A-Za-z0-9_.-]{0,39}\z/ && $o{program} !~ /\.\./;
+        push @args, '--program', $o{program};
+    }
+    if (defined $o{grep}) {
+        fail_with(2, "--grep is one word of A-Z a-z 0-9 _ . , : = @ + -, at most 64 characters: $o{grep}") unless $o{grep} =~ /\A[A-Za-z0-9_.,:=@+-]{1,64}\z/;
+        push @args, '--grep', $o{grep};
+    }
+    my $res = $self->{runner}->call(mac => $mac, script => 'ips-log', args => \@args);
+    return { %$res, mac => $mac, script => 'ips-log', args => \@args };
 }
 
 # bsl_mac($host): the host key of a registered host of TYPE BSL, else the refusal
@@ -327,39 +355,65 @@ sub ips_image ($self, %o) {
     return { %$r, args => \@args, mac => $mac, archive => $id, image => $image, sha256 => $sha };
 }
 
-# system_tarball(): the hps-system tarball of the newest manifest hps-cnh-publish wrote (packages/cnh/latest names it): { url, sha256,
-# size } of the entry hps-system.tar.gz, or undef and the reason when none is published with a checksum and the file is there.
-sub system_tarball ($self) {
-    my $dir = "$self->{resources}/packages/cnh";
-    open(my $lf, '<', "$dir/latest") or return (undef, 'packages/cnh/latest does not exist: nothing was published with hps-cnh-publish');
-    my $latest = <$lf> // '';
-    close $lf;
-    my ($ms) = $latest =~ /\A\s*([0-9a-f]{64})\s*\z/;
-    return (undef, 'packages/cnh/latest does not hold a manifest sha256') unless defined $ms;
-    open(my $mf, '<', "$dir/manifest-$ms.json") or return (undef, "the manifest $ms that latest names is not there");
-    my $json = do { local $/; <$mf> };
-    close $mf;
-    my $m = eval { JSON::PP->new->decode($json) };
-    return (undef, "the manifest $ms cannot be read") unless ref $m eq 'HASH' && ref $m->{files} eq 'ARRAY';
-    my ($e) = grep { ref $_ eq 'HASH' && ($_->{path} // '') eq 'hps-system.tar.gz' } @{ $m->{files} };
-    return (undef, "the manifest $ms lists no hps-system.tar.gz") unless $e;
-    return (undef, "the manifest $ms gives hps-system.tar.gz no sha256 or size")
-        unless ($e->{sha256} // '') =~ /\A[0-9a-f]{64}\z/ && ($e->{size} // '') =~ /\A[1-9][0-9]*\z/;
-    return (undef, "the manifest $ms names a tarball that is not packages/cnh/hps-system-<16 hex>.tar.gz") unless ($e->{url} // '') =~ m{\Apackages/cnh/(hps-system-[0-9a-f]{16}\.tar\.gz)\z};
-    my $file = "$dir/$1";
-    return (undef, "the tarball $1 of the manifest $ms is not in packages/cnh (pruned?)") unless -f $file && -s $file == $e->{size};
-    return ({ url => $e->{url}, sha256 => $e->{sha256}, size => $e->{size} }, undef);
+# code_tarball(publish => 0|1): the hps-system tarball of this boot server's own tree (/srv/hps-system, else HPS_SYSTEM_BASE), made now by
+# HPS::CnhPublish::system_tarball, the function behind `hps-cnh-publish --source-only`: the tarball alone, no manifest, packages/cnh/latest
+# not touched and not read. With publish the file is written under packages/cnh (the host fetches it from there); without, it is built in a
+# scratch directory that is removed again and nothing is written under the served directory (the name and the sha256 are the same).
+# Returns { url, sha256, size, id (the first 16 hex digits of the sha256, as in hps-system-<id>.tar.gz), tree }.
+sub code_tarball ($self, %o) {
+    require HPS::CnhPublish;
+    my $cp = HPS::CnhPublish->new(resources => $self->{resources}, (defined $self->{system} ? (system => $self->{system}) : ()));
+    my $e = eval {
+        if ($o{publish}) { $cp->system_tarball }
+        else {
+            my $tmp = File::Temp->newdir('hps-code.XXXXXX', DIR => $self->{scratch} // File::Spec->tmpdir);
+            $cp->system_tarball(out => "$tmp");
+        }
+    };
+    if (!$e) {
+        my $err = $@;
+        if (Scalar::Util::blessed($err) && $err->can('message') && $err->can('kind')) {
+            my %code = (usage => 2, refused => 3, notfound => 4, failed => 1);
+            fail_with($code{ $err->kind } // 1, "the code of this boot server cannot be made (the function of hps-cnh-publish --source-only): " . $err->message);
+        }
+        die $err;
+    }
+    return { %$e, id => substr($e->{sha256}, 0, 16), tree => $cp->{system} };
 }
 
-# ips_seed(%o): host, from_replica or new_cluster or empty, max_behind (default 5), apply. srv and hps-system of the container on the
-# state volume of the host, from the replica the host holds and the tarball this boot server publishes (from_replica), or a new cluster
-# made by scripts/cluster-bootstrap.sh of that tarball (new_cluster NAME with iface, address, dhcp_range, domain, static_range, replace).
-# The boot server's generation is read here, at the time of the call, and goes with a replica seed. A new cluster takes nothing of this
+# code_note($code, $apply): the line that says which code goes to the host and from where
+sub code_note ($self, $c, $apply) {
+    return "hps-bootstrap: code: hps-system-$c->{id} of this boot server's own tree $c->{tree} (sha256 $c->{sha256}, $c->{size} bytes), made now"
+        . ($apply ? " and written to packages/cnh (hps-cnh-publish --source-only; packages/cnh/latest is not used)"
+                  : '; a dry run writes no tarball: it was built in a scratch directory and removed, and --apply writes it to packages/cnh');
+}
+
+# code_compare($stdout): the lines the verb adds to what disk-show or ips-status printed: the host's code id (its `code:` line) against the
+# id of this boot server's own tree, made now. The id is a hash: it says the code is not the boot server's, and the host's is older unless
+# the boot server went back to older code. None when the host's output has no code line.
+sub code_compare ($self, $stdout) {
+    my ($line) = ($stdout // '') =~ /^code: (.*)$/m;
+    return unless defined $line;
+    my ($host) = $line =~ /\A([0-9a-f]{16}) since /;
+    my $c = eval { $self->code_tarball(publish => 0) };
+    return "code: not compared with the boot server's: " . (ref $@ eq 'HASH' ? $@->{msg} : 'the boot server\'s own code cannot be made') unless $c;
+    return "code: not known on the host; the boot server's is $c->{id}" unless defined $host;
+    return "code: the same as the boot server's ($c->{id})" if $host eq $c->{id};
+    return "code: older than the boot server's (host $host, boot server $c->{id}; compared by id; hps-bootstrap ips-seed HOST --code puts the boot server's on it)";
+}
+
+# ips_seed(%o): host, from_replica or new_cluster or code or empty, max_behind (default 5), apply. srv and hps-system of the container on
+# the state volume of the host, from the replica the host holds and the code of this boot server (from_replica), or a new cluster made by
+# scripts/cluster-bootstrap.sh of that code (new_cluster NAME with iface, address, dhcp_range, domain, static_range, replace), or the code
+# alone (code: hps-system/ replaced, srv untouched). The code is the tarball of the boot server's own tree made at the call (code_tarball),
+# never the one packages/cnh/latest names. The boot server's generation is read here, at the time of the call, and goes with a replica seed. A new cluster takes nothing of this
 # boot server but the name of its cluster and the subnets of its networks, which the host must not be put on (docs/BOOTSTRAP.md, "A new
 # cluster"). --empty is refused and names --new-cluster.
 sub ips_seed ($self, %o) {
     my $oct = qr/(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/;
-    fail_with(2, '--from-replica or --new-cluster is required') unless $o{from_replica} || $o{empty} || defined $o{new_cluster};
+    fail_with(2, '--from-replica, --new-cluster or --code is required') unless $o{from_replica} || $o{empty} || defined $o{new_cluster} || $o{code};
+    fail_with(2, '--code goes with no --from-replica, --new-cluster, --max-behind or setting of --new-cluster: it replaces hps-system and nothing else')
+        if $o{code} && ($o{from_replica} || $o{empty} || defined $o{new_cluster} || defined $o{max_behind} || $o{replace} || grep { defined $o{$_} } qw(iface address dhcp_range domain static_range));
     fail_with(2, '--from-replica and --empty do not go together') if $o{from_replica} && $o{empty};
     fail_with(2, '--from-replica and --new-cluster do not go together') if $o{from_replica} && defined $o{new_cluster};
     my @nc = grep { defined $o{$_} } qw(iface address dhcp_range domain static_range);
@@ -369,8 +423,17 @@ sub ips_seed ($self, %o) {
     fail_with(3, 'an empty start is not made by this verb: the container makes its /srv at the first start but starts no service until a cluster is configured. Use --new-cluster NAME (docs/BOOTSTRAP.md, "A new cluster"), or seed from a replica')
         if $o{empty};
     my @args;
-    my ($sys, $why) = $self->system_tarball;
     my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip');
+    my @notes;
+    if ($o{code}) {
+        fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)') unless defined $ips;
+        my $sys = $self->code_tarball(publish => $o{apply} ? 1 : 0);
+        push @notes, $self->code_note($sys, $o{apply});
+        @args = ('--code', '--system-url', "http://$ips/$sys->{url}", '--system-sha256', $sys->{sha256}, '--system-size', $sys->{size});
+        push @args, '--apply' if $o{apply};
+        my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-seed', args => \@args);
+        return { %$r, args => \@args, mac => $mac, code => $sys->{id}, notes => \@notes };
+    }
     if (defined $o{new_cluster}) {
         my $name = $o{new_cluster};
         fail_with(2, "--new-cluster is a DNS label (a letter first, letters, digits and single hyphens, at most 63 characters): $name")
@@ -388,7 +451,6 @@ sub ips_seed ($self, %o) {
             if defined $o{static_range} && $o{static_range} !~ /\A$oct\.$oct\.$oct\.$oct-$oct\.$oct\.$oct\.$oct\z/;
         fail_with(2, "--domain is a DNS domain: $o{domain}")
             if defined $o{domain} && ($o{domain} !~ /\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\z/ || length $o{domain} > 253);
-        fail_with(4, "a new cluster is made by scripts/cluster-bootstrap.sh of the published hps-system tarball, and none is published: $why") unless $sys;
         fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)') unless defined $ips;
         @args = ('--new-cluster', $name);
         push @args, '--own-cluster', $own if defined $own && length $own;
@@ -410,23 +472,25 @@ sub ips_seed ($self, %o) {
             }
         }
         push @args, map { ('--avoid', $_) } grep { m{\A[0-9.]+/[0-9]{1,2}\z} && !$seen{$_}++ } @avoid;
+        my $sys = $self->code_tarball(publish => $o{apply} ? 1 : 0);
+        push @notes, $self->code_note($sys, $o{apply});
         push @args, '--system-url', "http://$ips/$sys->{url}", '--system-sha256', $sys->{sha256}, '--system-size', $sys->{size};
         push @args, '--apply' if $o{apply};
         my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-seed', args => \@args);
-        return { %$r, args => \@args, mac => $mac, new_cluster => $name };
+        return { %$r, args => \@args, mac => $mac, new_cluster => $name, code => $sys->{id}, notes => \@notes };
     }
     my $behind = $o{max_behind} // 5;
     fail_with(2, "--max-behind is a number: $behind") unless $behind =~ /\A[0-9]+\z/;
     my $gen = eval { HPS::Generation::current() };
     fail_with(4, 'the boot server\'s generation cannot be read (hps-config/GENERATION)') unless defined $gen && $gen =~ /\A[0-9]+\z/;
+    $ips // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
     @args = ('--from-replica', '--ips-generation', $gen, '--max-behind', $behind);
-    if ($sys) {
-        $ips // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
-        push @args, '--system-url', "http://$ips/$sys->{url}", '--system-sha256', $sys->{sha256}, '--system-size', $sys->{size};
-    }
+    my $sys = $self->code_tarball(publish => $o{apply} ? 1 : 0);
+    push @notes, $self->code_note($sys, $o{apply});
+    push @args, '--system-url', "http://$ips/$sys->{url}", '--system-sha256', $sys->{sha256}, '--system-size', $sys->{size};
     push @args, '--apply' if $o{apply};
     my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-seed', args => \@args);
-    return { %$r, args => \@args, mac => $mac, generation => $gen, (defined $why ? (system_note => $why) : ()) };
+    return { %$r, args => \@args, mac => $mac, generation => $gen, code => $sys->{id}, notes => \@notes };
 }
 
 # ips_resources(%o): host, sets[] (names), all, prune, recheck, apply. The sets of hps-resources (lib/ips-resource-sets.conf) the container of

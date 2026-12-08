@@ -332,3 +332,109 @@ refused() { # expected-text args...
   [[ "$output" != *"abc"* ]]
   [ ! -s "$TEST_DIR/calls" ] || ! grep -q '^podman' "$TEST_DIR/calls"
 }
+
+# ---- --code: hps-system alone, with the code the calling boot server runs
+
+# a second tarball: the same tree with one more file, the code of a boot server that has moved on
+newcode() {
+  mkdir -p "$TEST_DIR/tree2/scripts"
+  cp -p "$TEST_DIR/tree/scripts/run-hps.sh" "$TEST_DIR/tree2/scripts/run-hps.sh"
+  printf 'lib\n' > "$TEST_DIR/tree2/README"
+  printf 'a fix of today\n' > "$TEST_DIR/tree2/FIX"
+  tar -czf "$PUB/hps-system-fedcba9876543210.tar.gz" -C "$TEST_DIR/tree2" .
+  SHA2=$(sha256sum "$PUB/hps-system-fedcba9876543210.tar.gz" | cut -d' ' -f1)
+  SIZE2=$(stat -c %s "$PUB/hps-system-fedcba9876543210.tar.gz")
+  URL2="file://$PUB/hps-system-fedcba9876543210.tar.gz"
+}
+codeonly() { bash "$S" --code --system-url "$URL2" --system-sha256 "$SHA2" --system-size "$SIZE2" "$@"; }
+
+@test "a seed with a tarball records the code id and time beside the seed's own" {
+  seedsys --apply > /dev/null
+  [ "$(sed -n 's/^code_sha256=//p' "$STATE/ips-seed.meta")" == "$SHA" ]
+  [[ "$(sed -n 's/^code_at=//p' "$STATE/ips-seed.meta")" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]]
+  [ "$(sed -n 's/^hps_system_sha256=//p' "$STATE/ips-seed.meta")" == "$SHA" ]
+  [ "$(sed -n 's/^generation=//p' "$STATE/ips-seed.meta")" == 40 ]
+}
+
+@test "--code: a dry run writes nothing and names the code id" {
+  seedsys --apply > /dev/null
+  newcode
+  before=$(snap)
+  run codeonly
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-SEED code=${SHA2:0:16} hps-system=replaced dry-run"* ]]
+  [[ "$output" == *"DRY-RUN nothing was changed"* ]]
+  [ "$before" == "$(snap)" ]
+}
+
+@test "--code --apply replaces hps-system and nothing else; hps-system.prev is kept; the meta keeps the seed's lines" {
+  seedsys --apply > /dev/null
+  mkdir -p "$STATE/srv/hps-resources/packages"
+  printf 'big\n' > "$STATE/srv/hps-resources/packages/f"
+  mkdir -p "$STATE/containers/storage"
+  printf 's\n' > "$STATE/containers/storage/x"
+  srv_before=$(cd "$STATE" && find srv containers replica -not -type d -exec sha256sum {} + | sort -k2)
+  seeded=$(sed -n 's/^seeded=//p' "$STATE/ips-seed.meta")
+  newcode
+  run codeonly --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-SEED done"* ]]
+  [ "$(cat "$STATE/hps-system/FIX")" == "a fix of today" ]
+  [ "$(cat "$STATE/hps-system/.hps-cnh-tarball-sha256")" == "$SHA2" ]
+  [ -x "$STATE/hps-system/scripts/run-hps.sh" ]
+  [ -x "$STATE/hps-system.prev/scripts/run-hps.sh" ]
+  [ ! -e "$STATE/hps-system.prev/FIX" ]
+  [ "$srv_before" == "$(cd "$STATE" && find srv containers replica -not -type d -exec sha256sum {} + | sort -k2)" ]
+  [ ! -e "$STATE/srv.prev" ]
+  [ "$(sed -n 's/^code_sha256=//p' "$STATE/ips-seed.meta")" == "$SHA2" ]
+  [ "$(sed -n 's/^hps_system_sha256=//p' "$STATE/ips-seed.meta")" == "$SHA2" ]
+  [ "$(sed -n 's/^generation=//p' "$STATE/ips-seed.meta")" == 40 ]
+  [ "$(sed -n 's/^seeded=//p' "$STATE/ips-seed.meta")" == "$seeded" ]
+  [ "$(grep -c '^code_at=' "$STATE/ips-seed.meta")" -eq 1 ]
+  [ ! -e "$STATE/hps-system.new" ] && [ ! -e "$STATE/.ips-seed" ]
+}
+
+@test "--code refusals write nothing: running container, no srv, a wrong sha256, no room" {
+  newcode
+  refused "$STATE/srv does not exist" codeonly --apply
+  seedsys --apply > /dev/null
+  touch "$TEST_DIR/running"
+  refused "hps-ips.service is running" codeonly --apply
+  rm -f "$TEST_DIR/running"
+  refused "has sha256" bash "$S" --code --system-url "$URL2" --system-sha256 "$SHA" --system-size "$SIZE2" --apply
+  echo 1000000 > "$TEST_DIR/avail"
+  refused "the state volume has" codeonly --apply
+}
+
+@test "--code goes with no other form and needs its tarball (usage, exit 2)" {
+  newcode
+  run bash "$S" --code --from-replica --ips-generation 40 --system-url "$URL2" --system-sha256 "$SHA2" --system-size "$SIZE2"
+  [ "$status" -eq 2 ]
+  run bash "$S" --code
+  [ "$status" -eq 2 ]
+  run bash "$S" --code --new-cluster x1 --system-url "$URL2" --system-sha256 "$SHA2" --system-size "$SIZE2"
+  [ "$status" -eq 2 ]
+}
+
+@test "disk-show prints the code id and time from the seed record, and the seed's tarball for a record from before --code" {
+  export HPS_DISKSHOW_NO_ROOT_CHECK=1 HPS_DISKSHOW_PERSIST="$TEST_DIR/persist" HPS_DISKSHOW_STATE="$STATE" HPS_DISKSHOW_MNT="$TEST_DIR/dsmnt"
+  export HPS_DISKSHOW_CMDLINE="$TEST_DIR/cmdline" HPS_DISKSHOW_EFI_DIR="$TEST_DIR/noefi" HPS_DISKSHOW_MDSTAT="$TEST_DIR/mdstat"
+  : > "$TEST_DIR/cmdline"
+  : > "$TEST_DIR/mdstat"
+  printf '#!/bin/bash\ncase $1 in -q) [[ $2 == "%s" || $2 == "%s" ]] ;; *) exit 1 ;; esac\n' "$TEST_DIR/persist" "$STATE" > "$TEST_DIR/bin/mountpoint"
+  printf '#!/bin/bash\nexit 0\n' > "$TEST_DIR/bin/lsblk"
+  chmod +x "$TEST_DIR/bin/mountpoint" "$TEST_DIR/bin/lsblk"
+  seedsys --apply > /dev/null
+  run bash "$DS"
+  [[ "$output" == *"code: ${SHA:0:16} since 20"* ]]
+  newcode
+  codeonly --apply > /dev/null
+  run bash "$DS"
+  [[ "$output" == *"code: ${SHA2:0:16} since 20"* ]]
+  printf 'generation=40\nhps_system_sha256=%s\nseeded=2026-12-04T10:00:00Z\n' "$SHA" > "$STATE/ips-seed.meta"
+  run bash "$DS"
+  [[ "$output" == *"code: ${SHA:0:16} since 2026-12-04T10:00:00Z"* ]]
+  rm -f "$STATE/ips-seed.meta"
+  run bash "$DS"
+  [[ "$output" == *"code: not known"* ]]
+}

@@ -58,6 +58,20 @@ refused() { # expected-text args...
   [ ! -e "$TEST_DIR/persist/ips-image" ]
 }
 
+@test "a dry run closes with the line of its mode: fetched with --apply, or nothing fetched when the archive is there" {
+  run img
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"DRY-RUN nothing was changed (the archive is fetched and checked with --apply)"* ]]
+  run img --apply
+  [ "$status" -eq 0 ]
+  run img
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"mode=present dry-run"* ]]
+  [[ "$output" == *"nothing is fetched"* ]]
+  [[ "$output" == *"DRY-RUN nothing was changed (the archive on hps-persist has the published sha256 and is not fetched; bootstrap.conf is written with --apply)"* ]]
+  [[ "$output" != *"is fetched and checked with --apply"* ]]
+}
+
 @test "--apply writes the archive to hps-persist, checked, and names the three keys; the old conf is kept as .prev" {
   run img --apply
   [ "$status" -eq 0 ]

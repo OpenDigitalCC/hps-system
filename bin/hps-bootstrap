@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, state-key, key-server, disk-show; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-log, state-key, key-server, disk-show; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -33,8 +33,10 @@ Usage:
   hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]
   hps-bootstrap ips-image HOST --remove [--apply]
   hps-bootstrap ips-status HOST
+  hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]
   hps-bootstrap ips-resources HOST (--set NAME ... | --all) [--prune] [--recheck] [--dry-run | --apply]
   hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]
+  hps-bootstrap ips-seed HOST --code [--apply]
   hps-bootstrap ips-seed HOST --new-cluster NAME [--iface BRIDGE] [--address A.B.C.D/PFX] --dhcp-range A.B.C.D-A.B.C.D
                               [--domain D] [--static-range A.B.C.D-A.B.C.D] [--replace] [--apply]
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
@@ -87,8 +89,12 @@ puts the container's image archive (the newest published hps-container-<id>.tar 
 host through its boot server, checks it against the published .sha256, refuses without room on hps-persist, and names IPS_IMAGE,
 IPS_IMAGE_ARCHIVE and IPS_IMAGE_SHA256 in bootstrap.conf. The image name is read from a docker-format archive; --image NAME is
 required for any other. ips-seed makes srv (hps-config, ctrl-exec) of the container on the state volume from the replica the host holds
-(replica/current) and hps-system from the tarball the newest manifest of packages/cnh lists, checked against its sha256 (without
-one, hps-system is left and the line says so). Refused: while the container runs, with no replica or one that does not verify, with
+(replica/current) and hps-system from the code of THIS boot server: the verb makes the tarball of the boot server's own tree at the call
+(the function of hps-cnh-publish --source-only: the tarball alone, packages/cnh/latest neither moved nor read), sends its name and sha256, and
+the host checks it. A dry run writes no tarball (it is built in a scratch directory and removed) and says which id it would make. ips-seed
+HOST --code replaces hps-system on the state volume with that code and nothing else (srv, hps-resources and the store are not touched; the old
+one stays as hps-system.prev); refused while the container runs. ips-seed.meta records the code id and time apart from the seed's. disk-show
+and ips-status print the code id on the host and the verb adds a line saying whether it is the boot server's. Refused: while the container runs, with no replica or one that does not verify, with
 one more than --max-behind (default 5) generations behind this boot server's generation read at the time of the call. The old srv and
 hps-system stay as srv.prev and hps-system.prev. --empty is refused and names --new-cluster. hps-resources is not seeded: srv/hps-resources is kept when ips-seed replaces srv (moved, never copied), and ips-resources fills it.
 ips-resources HOST delivers named sets of hps-resources (core, starter, bootstrap, nixos-pins, images, nix-cache; lib/ips-resource-sets.conf) to <state volume>/srv/hps-resources over this boot server's HTTP, driven by a manifest made at the call (path, size, sha256, mode; links as links; only what is current or referenced). Every file is checked; a file already right is not fetched again; files of a set that left its manifest are removed only with --prune; --recheck hashes the files already there instead of trusting the host's record of them. Dry run unless --apply. The container may run. Room on the state volume is checked before the first byte.
@@ -97,7 +103,12 @@ away again: it stops hps-ips.service if it runs, removes IPS_IMAGE, IPS_IMAGE_AR
 as bootstrap.conf.prev), and leaves the archive, srv, the store and the bridge keys; the unit is then started neither at a boot nor at a refresh.
 Dry run unless --apply. ips-status HOST reads, and changes nothing: the unit and container state, the container's bridge and address, every
 listening socket of the container and of the host marked as bound to the container address, loopback, a wildcard (WILDCARD at the line start)
-or another address, the established connections' remote /24 networks as counts, and the bridge's ports. No key, environment or command line.
+(DEVICE-BOUND for a wildcard address bound to a device, 0.0.0.0%br-test), loopback or another address, the code id of hps-system, the
+established connections' remote /24 networks as counts, and the bridge's ports. No key, environment or command line.
+ips-log HOST reads, and changes nothing: the newest lines (--lines N, 1 to 500, default 50) of the container's log tree on the state volume
+(srv/hps-log: supervisord.log, ips/<date>.log, the list of programs with a file under ips/, and the container's own output), or with
+--program NAME the lines of ips/NAME/ (what supervisord sent to syslog for that program) and the lines of supervisord.log that name it;
+--grep WORD keeps the lines that contain it. A line that names a secret, or holds a PEM marker, an operator token or 64 hex digits, is [redacted].
 ips-seed HOST --new-cluster NAME is the first start of a NEW site, and the form a test host takes: no replica and no key or secret of this boot server travels. scripts/cluster-bootstrap.sh of the published tarball makes the cluster (the cluster keys, ACTIVE_CLUSTER) on the host's state volume; the container makes its own CA, dispatcher key and keysafe at its first start. --iface and --address default to IPS_BRIDGE and IPS_CONTAINER_ADDRESS of the host (ips-net sets them); --dhcp-range is required; --domain, --static-range as cluster-bootstrap.sh takes them. Refused: the container running; an existing srv unless --replace (kept as srv.prev); NAME the name of this boot server's cluster; an address or DHCP range inside a network of this boot server's cluster (its provisioning network and network_layout) unless the host's IPS_BRIDGE is a bridge other than its boot bridge; a setting missing (each is named).
 deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with
 the Debian OS), through ctrl-exec. DRY RUN unless --apply: the host checks everything, plans the disk layout and fetches the manifest,
@@ -214,6 +225,7 @@ sub disk_show_verb ($argv) {
         return 1;
     }
     print $r->{stdout};
+    print "hps-bootstrap: $_\n" for @{ $r->{lines} // [] };
     print STDERR $r->{stderr};
     return $r->{rc};
 }
@@ -240,8 +252,8 @@ sub update_verb ($argv) {
 # ips_report($result): print what a node script said and the notes of the verb; the exit code of the script
 sub ips_report ($r) {
     print $r->{stdout};
+    print "hps-bootstrap: $_\n" for @{ $r->{lines} // [] };
     print STDERR $r->{stderr};
-    print STDERR "hps-bootstrap: hps-system is not seeded: $r->{system_note}\n" if defined $r->{system_note};
     print STDERR "$_\n" for @{ $r->{notes} // [] };
     return $r->{rc};
 }
@@ -255,12 +267,13 @@ sub ips_verb ($verb, $argv) {
         'ips-net'   => [ 'bridge=s' => \$o{bridge}, 'address=s' => \$o{address}, 'service-address' => \$o{service_address}, 'default' => \$o{default} ],
         'ips-image' => [ 'archive=s' => \$o{archive}, 'image=s' => \$o{image}, 'remove' => \$o{remove} ],
         'ips-status' => [],
+        'ips-log'   => [ 'program=s' => \$o{program}, 'lines=s' => \$o{lines}, 'grep=s' => \$o{grep} ],
         'ips-resources' => [ 'set=s@' => \$o{sets}, 'all' => \$o{all}, 'prune' => \$o{prune}, 'recheck' => \$o{recheck}, 'dry-run' => \$o{dry_run} ],
-        'ips-seed'  => [ 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'new-cluster=s' => \$o{new_cluster},
+        'ips-seed'  => [ 'code' => \$o{code}, 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'new-cluster=s' => \$o{new_cluster},
                     'iface=s' => \$o{iface}, 'address=s' => \$o{address}, 'dhcp-range=s' => \$o{dhcp_range}, 'domain=s' => \$o{domain},
                     'static-range=s' => \$o{static_range}, 'replace' => \$o{replace} ],
     }->{$verb};
-    GetOptionsFromArray(\@argv, @$spec, ($verb eq 'ips-status' ? () : ('apply' => \$o{apply}))) or usage();
+    GetOptionsFromArray(\@argv, @$spec, ($verb =~ /\Aips-(?:status|log)\z/ ? () : ('apply' => \$o{apply}))) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     $o{empty} = 1 if defined $o{empty};
     my $method = $verb =~ s/-/_/gr;
@@ -282,8 +295,8 @@ sub main (@argv) {
     return remote_verb($verb, \@argv) if $verb eq 'state-key' || $verb eq 'key-server';
     return disk_show_verb(\@argv) if $verb eq 'disk-show';
     return update_verb(\@argv) if $verb eq 'update';
-    return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|status|resources)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image, ips-seed, ips-status and ips-resources)") unless $verb eq 'build';
+    return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|status|log|resources)\z/;
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image, ips-seed, ips-status, ips-log and ips-resources)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

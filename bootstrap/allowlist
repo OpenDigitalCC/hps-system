@@ -14,7 +14,9 @@
 # address in bootstrap.conf, its image archive on hps-persist, its srv and hps-system directories on the state volume. Each is a dry run
 # unless --apply, refuses while hps-ips.service runs (net, seed), and takes only the arguments the verb builds (bootstrap-ips-image --remove
 # takes the container away again). ips-status takes no argument and changes nothing: the unit, the container, the listening sockets and
-# the connections of the boot server container (hps-bootstrap ips-status).
+# the connections of the boot server container (hps-bootstrap ips-status). ips-log takes at most --lines N, --program NAME and --grep WORD,
+# each checked by the script, changes nothing, and prints the newest lines of the container's log tree on the state volume, redacted
+# (hps-bootstrap ips-log).
 # bootstrap-ips-resources fetches named sets of the boot server's hps-resources, over the boot server's HTTP and driven by a manifest the
 # boot server made at the call, into srv/hps-resources of the state volume (hps-bootstrap ips-resources; docs/BOOTSTRAP.md, "Resources"). A dry
 # run unless --apply; it may run while the container runs.
@@ -38,6 +40,7 @@ state-key-remote profile=bootstrap
 key-server-remote profile=bootstrap
 disk-show profile=bootstrap
 ips-status profile=bootstrap
+ips-log profile=bootstrap
 # the node scripts of bootstrap-image/node-scripts
 vm-define profile=node
 vm-start profile=node
