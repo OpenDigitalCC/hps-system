@@ -27,7 +27,7 @@
 #   ips         the boot server container of this host (docs/BOOTSTRAP.md, "The boot server on a disk host"): the three image keys of
 #               bootstrap.conf and whether the archive is on hps-persist (with its size), IPS_BRIDGE and IPS_CONTAINER_ADDRESS (with
 #               the defaults they stand for), and, when the state volume is mounted, whether srv/ and hps-system/ exist on it, their
-#               .prev copies, and the generation srv was seeded from (ips-seed.meta). Names, sizes and that one record: no key and no
+#               .prev copies, and the generation srv was seeded from (ips-seed.meta), or the name of the new cluster it was made as. Names, sizes and that one record: no key and no
 #               file of the volume is read.
 #   efibootmgr  efibootmgr -v, when the host started under UEFI
 #
@@ -318,7 +318,13 @@ ips_section() {
     if [[ -d $state/$k ]]; then echo "$k: present"; else echo "$k: none"; fi
     if [[ -d $state/$k.prev ]]; then echo "previous $k: present"; fi
   done
-  if [[ -f $state/ips-seed.meta ]]; then
+  if [[ -f $state/ips-seed.meta ]] && v=$(sed -n 's/^new_cluster=\([A-Za-z0-9-]*\)$/\1/p' "$state/ips-seed.meta" | head -n 1 || true) && [[ -n $v ]]; then
+    echo "seed: new cluster $v"
+    for k in hps_system_sha256 seeded; do
+      v=$(sed -n "s/^$k=\([A-Za-z0-9:_.-]*\)\$/\1/p" "$state/ips-seed.meta" | head -n 1 || true)
+      echo "seed $k: ${v:-none}"
+    done
+  elif [[ -f $state/ips-seed.meta ]]; then
     for k in generation boot_server_generation hps_system_sha256 seeded; do
       v=$(sed -n "s/^$k=\\([A-Za-z0-9:_.-]*\\)\$/\\1/p" "$state/ips-seed.meta" | head -n 1 || true)
       echo "seed $k: ${v:-none}"

@@ -334,24 +334,77 @@ sub system_tarball ($self) {
     return ({ url => $e->{url}, sha256 => $e->{sha256}, size => $e->{size} }, undef);
 }
 
-# ips_seed(%o): host, from_replica, empty, max_behind (default 5), apply. srv and hps-system of the container on the state volume of
-# the host, from the replica the host holds and the tarball this boot server publishes. The boot server's generation is read here,
-# at the time of the call, and goes with it. --empty is refused: the container makes an empty /srv at its start but starts no
-# service without a configured cluster, and nothing here makes one (docs/BOOTSTRAP.md).
+# ips_seed(%o): host, from_replica or new_cluster or empty, max_behind (default 5), apply. srv and hps-system of the container on the
+# state volume of the host, from the replica the host holds and the tarball this boot server publishes (from_replica), or a new cluster
+# made by scripts/cluster-bootstrap.sh of that tarball (new_cluster NAME with iface, address, dhcp_range, domain, static_range, replace).
+# The boot server's generation is read here, at the time of the call, and goes with a replica seed. A new cluster takes nothing of this
+# boot server but the name of its cluster and the subnets of its networks, which the host must not be put on (docs/BOOTSTRAP.md, "A new
+# cluster"). --empty is refused and names --new-cluster.
 sub ips_seed ($self, %o) {
-    fail_with(2, '--from-replica is required') unless $o{from_replica} || $o{empty};
+    my $oct = qr/(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/;
+    fail_with(2, '--from-replica or --new-cluster is required') unless $o{from_replica} || $o{empty} || defined $o{new_cluster};
     fail_with(2, '--from-replica and --empty do not go together') if $o{from_replica} && $o{empty};
+    fail_with(2, '--from-replica and --new-cluster do not go together') if $o{from_replica} && defined $o{new_cluster};
+    my @nc = grep { defined $o{$_} } qw(iface address dhcp_range domain static_range);
+    fail_with(2, '--iface, --address, --dhcp-range, --domain, --static-range and --replace go with --new-cluster')
+        if !defined $o{new_cluster} && (@nc || $o{replace});
     my $mac = $self->bsl_mac($o{host});
-    fail_with(3, 'an empty start is not made by this verb: the container makes its /srv at the first start but starts no service until a cluster is configured (scripts/cluster-bootstrap.sh, run once in the image with srv mounted; cnh-ips-cluster-bootstrap does it on a container host), and nothing here runs that. Seed from a replica')
+    fail_with(3, 'an empty start is not made by this verb: the container makes its /srv at the first start but starts no service until a cluster is configured. Use --new-cluster NAME (docs/BOOTSTRAP.md, "A new cluster"), or seed from a replica')
         if $o{empty};
+    my @args;
+    my ($sys, $why) = $self->system_tarball;
+    my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip');
+    if (defined $o{new_cluster}) {
+        my $name = $o{new_cluster};
+        fail_with(2, "--new-cluster is a DNS label (a letter first, letters, digits and single hyphens, at most 63 characters): $name")
+            unless $name =~ /\A[A-Za-z]([A-Za-z0-9-]?[A-Za-z0-9])*\z/ && length $name <= 63 && $name !~ /--/;
+        my $own = eval { $self->{registry}->active_cluster };
+        fail_with(3, "the new cluster is named $name, the name of the cluster of this boot server: a new cluster is never a twin of the one that made it")
+            if defined $own && lc $own eq lc $name;
+        fail_with(2, "--iface is an interface name (1 to 15 characters: letters, digits, _ . : @ -): $o{iface}")
+            if defined $o{iface} && $o{iface} !~ /\A[A-Za-z0-9][A-Za-z0-9_.:@-]{0,14}\z/;
+        fail_with(2, "--address is a.b.c.d/prefix (prefix 8 to 30): $o{address}")
+            if defined $o{address} && !($o{address} =~ m{\A$oct\.$oct\.$oct\.$oct/([0-9]{1,2})\z} && $1 >= 8 && $1 <= 30);
+        fail_with(2, "--dhcp-range is <first>-<last>, two IPv4 addresses: $o{dhcp_range}")
+            if defined $o{dhcp_range} && $o{dhcp_range} !~ /\A$oct\.$oct\.$oct\.$oct-$oct\.$oct\.$oct\.$oct\z/;
+        fail_with(2, "--static-range is <first>-<last>, two IPv4 addresses: $o{static_range}")
+            if defined $o{static_range} && $o{static_range} !~ /\A$oct\.$oct\.$oct\.$oct-$oct\.$oct\.$oct\.$oct\z/;
+        fail_with(2, "--domain is a DNS domain: $o{domain}")
+            if defined $o{domain} && ($o{domain} !~ /\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\z/ || length $o{domain} > 253);
+        fail_with(4, "a new cluster is made by scripts/cluster-bootstrap.sh of the published hps-system tarball, and none is published: $why") unless $sys;
+        fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)') unless defined $ips;
+        @args = ('--new-cluster', $name);
+        push @args, '--own-cluster', $own if defined $own && length $own;
+        push @args, '--iface', $o{iface} if defined $o{iface};
+        push @args, '--address', $o{address} if defined $o{address};
+        push @args, '--dhcp-range', $o{dhcp_range} if defined $o{dhcp_range};
+        push @args, '--domain', $o{domain} if defined $o{domain};
+        push @args, '--static-range', $o{static_range} if defined $o{static_range};
+        push @args, '--replace' if $o{replace};
+        # the subnets of this boot server's cluster: its provisioning network and every network of network_layout
+        my (@avoid, %seen);
+        my $cidr = $self->cluster_value('network_cidr');
+        push @avoid, $cidr if defined $cidr;
+        my $layout = $self->cluster_value('network_layout');
+        if (defined $layout) {
+            my $l = eval { JSON::PP->new->decode($layout) };
+            if (ref $l eq 'HASH') {
+                push @avoid, map { ref $l->{$_} eq 'HASH' && defined $l->{$_}{cidr} ? $l->{$_}{cidr} : () } sort keys %$l;
+            }
+        }
+        push @args, map { ('--avoid', $_) } grep { m{\A[0-9.]+/[0-9]{1,2}\z} && !$seen{$_}++ } @avoid;
+        push @args, '--system-url', "http://$ips/$sys->{url}", '--system-sha256', $sys->{sha256}, '--system-size', $sys->{size};
+        push @args, '--apply' if $o{apply};
+        my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-seed', args => \@args);
+        return { %$r, args => \@args, mac => $mac, new_cluster => $name };
+    }
     my $behind = $o{max_behind} // 5;
     fail_with(2, "--max-behind is a number: $behind") unless $behind =~ /\A[0-9]+\z/;
     my $gen = eval { HPS::Generation::current() };
     fail_with(4, 'the boot server\'s generation cannot be read (hps-config/GENERATION)') unless defined $gen && $gen =~ /\A[0-9]+\z/;
-    my @args = ('--from-replica', '--ips-generation', $gen, '--max-behind', $behind);
-    my ($sys, $why) = $self->system_tarball;
+    @args = ('--from-replica', '--ips-generation', $gen, '--max-behind', $behind);
     if ($sys) {
-        my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip') // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
+        $ips // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
         push @args, '--system-url', "http://$ips/$sys->{url}", '--system-sha256', $sys->{sha256}, '--system-size', $sys->{size};
     }
     push @args, '--apply' if $o{apply};

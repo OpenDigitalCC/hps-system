@@ -24,6 +24,7 @@ my $reg = HPS::Registry->new;
 $reg->system_set('ACTIVE_CLUSTER', 'c1');
 $reg->cluster_set('c1', 'network_dhcp_ip', '192.0.2.5');
 $reg->cluster_set('c1', 'network_dhcp_iface', 'br-prov');
+$reg->cluster_set('c1', 'network_cidr', '192.0.2.0/24');
 $reg->cluster_set('c1', 'network_layout', '{"wl":{"cidr":"198.51.100.0/24","bridge":"br-wl","vlan":null,"purpose":"workload"}}');
 $reg->host_set('525400aabb01', $_->[0], $_->[1]) for ([ TYPE => 'BSL' ], [ HOSTNAME => 'bsl1' ]);
 $reg->host_set('525400aabb02', $_->[0], $_->[1]) for ([ TYPE => 'TCH' ], [ HOSTNAME => 'tch1' ]);
@@ -127,12 +128,46 @@ spew("$cnh/manifest-$msha.json", $man);
 unlink "$cnh/$tb";
 $r = $d->ips_seed(host => 'bsl1', from_replica => 1);
 like($r->{system_note}, qr/is not in packages\/cnh/, 'a tarball that is gone (pruned) is said');
-refused(3, qr/an empty start is not made by this verb/, 'ips-seed --empty', sub { $d->ips_seed(host => 'bsl1', empty => 1) });
-refused(2, qr/--from-replica is required/, 'no source', sub { $d->ips_seed(host => 'bsl1') });
+refused(3, qr/an empty start is not made by this verb.*--new-cluster NAME/, 'ips-seed --empty', sub { $d->ips_seed(host => 'bsl1', empty => 1) });
+refused(2, qr/--from-replica or --new-cluster is required/, 'no source', sub { $d->ips_seed(host => 'bsl1') });
 refused(2, qr/--max-behind is a number/, 'a max-behind that is not a number', sub { $d->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 'x') });
 refused(3, qr/not a bootstrap layer host/, 'ips-seed on a TCH host', sub { $d->ips_seed(host => 'tch1', from_replica => 1) });
 spew("$root/cfg/GENERATION", "forty-four\n");
 refused(4, qr/generation cannot be read/, 'a boot server whose generation cannot be read', sub { $d->ips_seed(host => 'bsl1', from_replica => 1) });
+
+# ---- ips-seed --new-cluster: nothing of this boot server but its cluster's name and the subnets of its networks
+spew("$cnh/$tb", "tree bytes\n");
+spew("$cnh/manifest-$msha.json", $man);
+spew("$root/cfg/GENERATION", "44\n");
+$n = @calls;
+$r = $d->ips_seed(host => 'bsl1', new_cluster => 'bsltest', dhcp_range => '10.77.0.100-10.77.0.199');
+is($calls[$n]{script}, 'bootstrap-ips-seed', 'a new cluster runs bootstrap-ips-seed');
+is("@{ $calls[$n]{args} }",
+    "--new-cluster bsltest --own-cluster c1 --dhcp-range 10.77.0.100-10.77.0.199 --avoid 192.0.2.0/24 --avoid 198.51.100.0/24 --system-url http://192.0.2.5/packages/cnh/$tb --system-sha256 $tsha --system-size 11",
+    'a dry run: the name, the name of this cluster, the given settings, the subnets of the provisioning network and of network_layout, the tarball; no generation, no --apply');
+is($r->{new_cluster}, 'bsltest', 'the result names the cluster');
+$r = $d->ips_seed(host => 'bsl1', new_cluster => 'bsltest', iface => 'br-ips', address => '10.77.0.1/24', dhcp_range => '10.77.0.100-10.77.0.199',
+    domain => 'bsltest.hps', static_range => '10.77.0.10-10.77.0.50', replace => 1, apply => 1);
+is("@{ $calls[-1]{args} }",
+    "--new-cluster bsltest --own-cluster c1 --iface br-ips --address 10.77.0.1/24 --dhcp-range 10.77.0.100-10.77.0.199 --domain bsltest.hps --static-range 10.77.0.10-10.77.0.50 --replace --avoid 192.0.2.0/24 --avoid 198.51.100.0/24 --system-url http://192.0.2.5/packages/cnh/$tb --system-sha256 $tsha --system-size 11 --apply",
+    'every setting, --replace and --apply are passed');
+unlike("@{ $calls[-1]{args} }", qr/ips-generation|from-replica/, 'no generation of this boot server goes with it');
+$n = @calls;
+refused(3, qr/the name of the cluster of this boot server: a new cluster is never a twin/, 'a name equal to this cluster', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'c1') });
+refused(3, qr/never a twin/, 'a name equal to this cluster in capitals', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'C1') });
+refused(2, qr/--new-cluster is a DNS label/, 'a name that is no DNS label', sub { $d->ips_seed(host => 'bsl1', new_cluster => '1x') });
+refused(2, qr/--new-cluster is a DNS label/, 'a name with two hyphens', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'a--b') });
+refused(2, qr/--address is a\.b\.c\.d\/prefix/, 'an address with no prefix', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', address => '10.77.0.1') });
+refused(2, qr/--dhcp-range is <first>-<last>/, 'a range that is not two addresses', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', dhcp_range => '10.77.0.1') });
+refused(2, qr/--static-range is <first>-<last>/, 'a static range that is not two addresses', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', static_range => 'a-b') });
+refused(2, qr/--iface is an interface name/, 'an interface with a space', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', iface => 'br 1') });
+refused(2, qr/--domain is a DNS domain/, 'a domain with a space', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1', domain => 'a b') });
+refused(2, qr/do not go together/, '--from-replica with --new-cluster', sub { $d->ips_seed(host => 'bsl1', from_replica => 1, new_cluster => 'x1') });
+refused(2, qr/go with --new-cluster/, 'a new-cluster setting without --new-cluster', sub { $d->ips_seed(host => 'bsl1', from_replica => 1, iface => 'br-ips') });
+refused(2, qr/go with --new-cluster/, '--replace without --new-cluster', sub { $d->ips_seed(host => 'bsl1', from_replica => 1, replace => 1) });
+refused(3, qr/not a bootstrap layer host/, 'a new cluster on a TCH host', sub { $d->ips_seed(host => 'tch1', new_cluster => 'x1') });
+unlink "$cnh/$tb";
+refused(4, qr/none is published: the tarball .* is not in packages\/cnh/, 'no published tarball', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1') });
 
 local $main::RC = 3;
 $r = $d->ips_net(host => 'bsl1', bridge => 'br-ips', address => '10.9.0.5/24');

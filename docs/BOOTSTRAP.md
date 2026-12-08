@@ -671,10 +671,11 @@ Verb | Node script | Makes | Refuses
 `hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/P [--service-address] [--apply]` | `bootstrap-ips-net` | `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` in `bootstrap.conf` (the old file kept as `bootstrap.conf.prev`). `--default` removes both | `hps-ips.service` running; a bridge that is not `br-NAME` or is the bridge of a cluster network; the layer's own address; on the boot bridge, the cluster's `network_dhcp_ip` without `--service-address`
 `hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]` | `bootstrap-ips-image` | the archive `hps-persist/ips-image/hps-container-<id>.tar` and `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | a sha256 that is not the published one; too little room on `hps-persist` (the line names the free space and the need); an archive that holds another image than the one named
 `hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]` | `bootstrap-ips-seed` | `srv/` and `hps-system/` on the state volume, `srv.prev` and `hps-system.prev`, and `ips-seed.meta` | the container running; no replica, or one that does not verify; a replica more than N generations (default 5) behind this boot server's generation at the time of the call; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
+`hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A-B [--iface BRIDGE] [--address A.B.C.D/P] [--domain D] [--static-range A-B] [--replace] [--apply]` | `bootstrap-ips-seed` | `srv/` of a cluster of its own (made by `scripts/cluster-bootstrap.sh`) and `hps-system/`, `srv.prev` with `--replace`, and `ips-seed.meta` | the container running; an existing `srv` without `--replace`; a name equal to the calling boot server's cluster; an address or range inside a network of that cluster unless the host has a bridge of its own; a missing setting (each is named); see "A new cluster"
 
 `hps-bootstrap disk-show HOST` reports all of it in its section `ips`: the three image keys, whether the archive is on `hps-persist` and its
 size, `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` with the defaults they stand for, and, when the state volume is mounted, whether `srv` and
-`hps-system` exist (and their `.prev`), and the generation `srv` was seeded from.
+`hps-system` exist (and their `.prev`), and the generation `srv` was seeded from, or `seed: new cluster NAME` for a `srv` made by `--new-cluster`.
 
 ### The bridge and the address of the container
 
@@ -697,22 +698,76 @@ that `network_dhcp_ip` and `IPS_BRIDGE` is that `network_dhcp_iface`. `ips-net` 
 isolated bridge the address of the real boot server is harmless, which is how a test host is built: its bridge is named as the cluster's
 `network_dhcp_iface`, so its boot bridge (`deploy --bridge`) has another name.
 
+### A new cluster
+
+`hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A.B.C.D-A.B.C.D [--iface BRIDGE] [--address A.B.C.D/P] [--domain D] [--static-range A-B] [--replace] [--apply]`
+makes `srv/` and `hps-system/` on the state volume for a cluster that has never existed, with no replica. It is the first start of a new site,
+whose first boot server has nothing to seed from, and it is the form a test of the container takes: a container seeded from the replica of the
+real boot server shares the host's network and would run a second copy of that boot server's dispatcher, jobs, healer and workload autostart
+with its keys. A new cluster has no host, no workload definition and none of those keys.
+
+How it is made
+:   `hps-system/` is the published tarball, checked and unpacked exactly as `--from-replica` does it. `srv/` is made by `scripts/cluster-bootstrap.sh`
+    of that unpacked tree (it is non-interactive, takes its arguments on the command line and works against any `HPS_BASE`;
+    `cnh-ips-cluster-bootstrap` runs it inside the image on a container host). `bootstrap-ips-seed` runs it on the host as root with `HPS_BASE` the
+    staging directory `srv.new`, `HPS_SYSTEM_PATH` the unpacked `hps-system.new` and `HPS_RESOLV_CONF` a file of the work directory, so that the
+    host's `/etc/resolv.conf` is never written. The script's own code makes the registry: `initialise_cluster`, the cluster keys (the
+    `network_dhcp_*` keys, `network_cidr`, the static pool, `network_syslog_server`, `network_name_server`, `network_time_server`),
+    `commit_changes` and `ACTIVE_CLUSTER` in the system registry, then its pre-start checks. Nothing of it is written by hand. A first-start
+    request file for `run-hps.sh` is not needed and is not made: the container is not asked to do anything at its start that a start with a
+    configured `srv` does not already do.
+What is removed from the staging directory
+:   `hps.conf` and `hps-log/`. `hps.conf` holds absolute paths, and those of the staging directory are not the container's; the container
+    writes its own at its start (`hps_ensure_config`). The script then looks in the new `srv` for the staging path; one found is a failure and nothing is changed.
+The settings
+:   `--dhcp-range` is required; `--iface` and `--address` are required and default to `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` of the host's
+    `bootstrap.conf` (`hps-bootstrap ips-net` sets them), so the usual call gives only the name and the range. `--iface` must be the bridge the container
+    is put on and `--address` the container's address, because the services bind to the cluster's `network_dhcp_iface` and `network_dhcp_ip`
+    ("The bridge and the address of the container"); a value that differs is refused and names the bridge or address. The cluster network is the
+    network of `--address` (prefix 8 to 30), the DHCP range lies inside it and does not contain the address, and the static pool defaults as
+    `cluster-bootstrap.sh` defaults it (the address + 9 up to the range start - 1; `--static-range` when that is empty). `--domain` defaults to
+    `cluster.local`, the script's own default. Each missing setting is named in one refusal.
+What is refused
+:   Before anything is written (exit 3, the old `srv` and `hps-system` untouched): the container running; an existing `srv` unless `--replace`,
+    which keeps it as `srv.prev` (one generation) and `hps-system` as `hps-system.prev`; a name equal to the name of the cluster of the boot server
+    that makes the call, in any case (a new cluster is never a twin of the one that made it; the verb checks it and the node script checks it
+    again); an address, or a DHCP range, inside the provisioning network or a `network_layout` subnet of that cluster (the verb sends the
+    subnets as `--avoid`), unless the host's `IPS_BRIDGE` is a bridge other than its `BOOT_BRIDGE`, which the layer makes with no port, so that
+    nothing else is on it; no published tarball (the verb says why); the state volume not mounted or without room. A failure of
+    `cluster-bootstrap.sh` itself (for example a static range that overlaps the DHCP range) is exit 1 with the end of its log, and the staging
+    directories are removed. The verb takes nothing of the calling boot server but that name and those subnets.
+Secrets
+:   None travels. `cluster-bootstrap.sh` generates none; the new `srv` holds no `ctrl-exec/` and no keysafe. At its first start the container
+    runs `ce_dispatcher_bring_up` (the dispatcher's own CA, certificate and key under `srv/ctrl-exec/conf` and `srv/ctrl-exec/state`),
+    `ce_ips_agent_bring_up` (the agent of `ips-admin`), and each key of the cluster's keysafe (`clusters/NAME/keysafe`, root only) when
+    first asked for, for a host or a cluster secret. These exist only on that host's state volume. Losing the volume loses the cluster and
+    its CA: every host paired to it must be paired again. They are not in any replica until the container has made them and `hps-state` has
+    pushed them, and nothing of the layer pushes a state volume that no boot server holds.
+The record
+:   `ips-seed.meta` holds `new_cluster=NAME`, the tarball's sha256 and the time, and no generation. `hps-bootstrap disk-show` says
+    `seed: new cluster NAME` for it, and `seed generation: N` for a `--from-replica` seed.
+
 ### A test host on a bridge of its own
 
-The host is deployed (`hps-bootstrap deploy`, `docs/BOOTSTRAP.md` "Deployment") with `--bridge` a name other than the cluster's
-`network_dhcp_iface`, and its state volume is open. `$IFACE` is `network_dhcp_iface`, `$IP` is `network_dhcp_ip` and `$P` its prefix, as
-the cluster key `network_dhcp_ip` and the network's CIDR give them. The container's image archive is put last because `init` starts
-`hps-ips.service` on a host whose `bootstrap.conf` names an image (and `hps-ips-launch` refuses a start with no `srv`, `hps-system`; the unit
-would then be tried again every 15 seconds).
+The host is deployed (`hps-bootstrap deploy`, `docs/BOOTSTRAP.md` "Deployment"), its state volume is open, and the container is tested on a
+new cluster ("A new cluster"), never on a replica of the real boot server: the container shares the host's network and a copy of that boot
+server's state would run its dispatcher, healer and workload autostart with its keys. The container's bridge is `IPS_BRIDGE`, a bridge with no
+port that the layer makes, and the address is outside every network of the real cluster. The container's image archive is put last because
+`init` starts `hps-ips.service` on a host whose `bootstrap.conf` names an image (and `hps-ips-launch` refuses a start with no `srv`,
+`hps-system`; the unit would then be tried again every 15 seconds).
 
-1. `hps-state push --target HOST` (or the timer's own push), then `hps-bootstrap ips-seed HOST --from-replica`: the dry run names the replica
-   generation, this boot server's generation and the tarball. Then `--apply`. The replica of the test is a copy of the real state, which holds
-   the dispatcher's key material: the test host is as trusted as the boot server.
-2. `hps-bootstrap ips-net HOST --bridge $IFACE --address $IP/$P --apply`. Its dry run prints no `NOTE`.
+1. `hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/P --apply`. The bridge is a name that no network of the cluster uses and
+   the address is in a network that none of its subnets contains. Its dry run prints `NOTE` lines for the cluster's `network_dhcp_ip` and
+   `network_dhcp_iface`: they are the real cluster's values and the new cluster takes its own, so the notes are expected.
+2. `hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A.B.C.D-A.B.C.D`: the dry run names the interface, the address, the range and
+   the tarball. Then `--apply`.
 3. Restart the layer's network so the bridge exists (a reboot of the host; `hps-network.service` is not allowlisted).
 4. `hps-bootstrap ips-image HOST --apply`. The dry run says the archive, its size and the room.
 5. `hps-node bundle-refresh HOST`: its `init` starts `hps-ips.service` (or the host's next boot does).
-6. `hps-bootstrap disk-show HOST` shows the `ips` section whole; the journal of `hps-ips` shows the guard line, `ips.env` and the container.
+6. `hps-bootstrap disk-show HOST` shows the `ips` section whole, with `seed: new cluster NAME`; the journal of `hps-ips` shows the guard line,
+   `ips.env` and the container.
+
+`hps-bootstrap ips-seed HOST --from-replica` is for a host that takes over a real boot server (the cutover below), not for a test.
 
 ### The single-host cutover
 
@@ -750,11 +805,10 @@ the code that reads `/srv`:
 
 ### Not made here
 
-`--empty` is refused. The container makes an empty `/srv` itself at its start (`hps_system_initialize`: `hps.conf`, the four base directories
-and the system registry), but with no active cluster `run-hps.sh` says "No cluster configured - services will not be started". A cluster is
-made by `scripts/cluster-bootstrap.sh` (or `cli/cluster-configure.sh`), run once in the image with `srv` mounted; that is what
-`cnh-ips-cluster-bootstrap` does on a container host. No verb of the layer runs it, so an empty start would need that and its arguments
-(name, DHCP interface, network, boot server address, DHCP range, DNS domain).
+`--empty` is refused and names `--new-cluster`. The container makes an empty `/srv` itself at its start (`hps_system_initialize`: `hps.conf`,
+the four base directories and the system registry), but with no active cluster `run-hps.sh` says "No cluster configured - services will not
+be started", and only `scripts/cluster-bootstrap.sh` makes a cluster. `--new-cluster` runs that script; nothing makes a cluster inside the
+running container.
 
 ## The layer's bundle
 
@@ -1140,6 +1194,23 @@ the layer's own bridge.
   The holder test that would make `live/` the state of a running boot server is not built (docs/STATE.md).
 - A first deployment after an update (the `--first-deployment` wipe) is unchanged and loses the state volume as before; the update is the
   way that does not.
+- A new cluster ("A new cluster") is tested on fixtures only: the real `scripts/cluster-bootstrap.sh`, registry and pre-start checks run against a
+  tarball of this tree on the development host, never on the layer's own userland and never with the real container. Not shown: that
+  `scripts/cluster-bootstrap.sh` runs on the layer's image (it sources `lib/functions.sh` and runs `bin/hps-cluster-config`, which need `jq` and
+  `perl` with the modules of `lib/perl`; the node script names a missing `jq` or `perl` and exit 4, and nothing else is checked before the
+  run); that the files made by root on the host with no group `hps` are brought to the group the container uses by its start
+  (`supervisor_fix_state_permissions`); that the container started on that `srv` makes its dispatcher CA, key and agent with an empty
+  `hps-resources` (`ce_dispatcher_bring_up` installs the dispatcher from the tarball under `hps-resources/packages/ctrl-exec` when the image
+  does not carry it, and that directory is empty); that `pre-start-checks.sh` and the services pass on it; and which sockets the container's
+  services open beyond `network_dhcp_ip` (the container is on the host's network).
+- A new cluster's secrets exist only on the state volume of the host that made them. Nothing copies them off until `hps-state` pushes a boot
+  server that holds them, and the layer has none to push from: the volume is a single copy.
+- The refusal of an address inside a network of the calling boot server's cluster covers the provisioning network (`network_cidr`) and
+  `network_layout`. Other networks of that cluster (the storage subnets) and networks the real site reaches by routing are not known to the
+  verb. With a bridge of its own the refusal is lifted, and the address is then only as safe as that bridge is empty.
+- The addresses of the container are decided on the host (`bootstrap.conf`); the verb cannot read the host's file, so the name of the bridge and the
+  container's address are checked by the node script, and the verb's subnets by the verb on this boot server's registry at the time of the call.
+
 
 ## What the next part takes from this one
 

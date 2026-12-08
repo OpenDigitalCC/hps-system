@@ -32,6 +32,8 @@ Usage:
   hps-bootstrap ips-net HOST --default [--apply]
   hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]
   hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]
+  hps-bootstrap ips-seed HOST --new-cluster NAME [--iface BRIDGE] [--address A.B.C.D/PFX] --dhcp-range A.B.C.D-A.B.C.D
+                              [--domain D] [--static-range A.B.C.D-A.B.C.D] [--replace] [--apply]
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
 sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
@@ -85,7 +87,8 @@ required for any other. ips-seed makes srv (hps-config, ctrl-exec) of the contai
 (replica/current) and hps-system from the tarball the newest manifest of packages/cnh lists, checked against its sha256 (without
 one, hps-system is left and the line says so). Refused: while the container runs, with no replica or one that does not verify, with
 one more than --max-behind (default 5) generations behind this boot server's generation read at the time of the call. The old srv and
-hps-system stay as srv.prev and hps-system.prev. --empty is refused: nothing here starts a cluster. hps-resources is not seeded.
+hps-system stay as srv.prev and hps-system.prev. --empty is refused and names --new-cluster. hps-resources is not seeded.
+ips-seed HOST --new-cluster NAME is the first start of a NEW site, and the form a test host takes: no replica and no key or secret of this boot server travels. scripts/cluster-bootstrap.sh of the published tarball makes the cluster (the cluster keys, ACTIVE_CLUSTER) on the host's state volume; the container makes its own CA, dispatcher key and keysafe at its first start. --iface and --address default to IPS_BRIDGE and IPS_CONTAINER_ADDRESS of the host (ips-net sets them); --dhcp-range is required; --domain, --static-range as cluster-bootstrap.sh takes them. Refused: the container running; an existing srv unless --replace (kept as srv.prev); NAME the name of this boot server's cluster; an address or DHCP range inside a network of this boot server's cluster (its provisioning network and network_layout) unless the host's IPS_BRIDGE is a bridge other than its boot bridge; a setting missing (each is named).
 deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with
 the Debian OS), through ctrl-exec. DRY RUN unless --apply: the host checks everything, plans the disk layout and fetches the manifest,
 and changes nothing. Disks are named by stable id (/dev/disk/by-id); one --boot-disk, or two for the mirrored pair; every disk of the
@@ -240,7 +243,9 @@ sub ips_verb ($verb, $argv) {
     my $spec = {
         'ips-net'   => [ 'bridge=s' => \$o{bridge}, 'address=s' => \$o{address}, 'service-address' => \$o{service_address}, 'default' => \$o{default} ],
         'ips-image' => [ 'archive=s' => \$o{archive}, 'image=s' => \$o{image} ],
-        'ips-seed'  => [ 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind} ],
+        'ips-seed'  => [ 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'new-cluster=s' => \$o{new_cluster},
+                    'iface=s' => \$o{iface}, 'address=s' => \$o{address}, 'dhcp-range=s' => \$o{dhcp_range}, 'domain=s' => \$o{domain},
+                    'static-range=s' => \$o{static_range}, 'replace' => \$o{replace} ],
     }->{$verb};
     GetOptionsFromArray(\@argv, @$spec, 'apply' => \$o{apply}) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
