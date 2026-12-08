@@ -3,7 +3,7 @@ Description=Open the HPS state volume (network-bound key, with a recovery-device
 Documentation=file:///usr/local/share/doc/hps-bootstrap/STATE-KEYS.md
 # The Tang server of this host and the network come up from hps-persist alone, so two hosts that start
 # together do not wait on each other. The key servers are on other hosts: the retry is inside state-key.
-Wants=network-online.target tangd.socket avahi-daemon.service
+Wants=network-online.target avahi-daemon.service
 After=network-online.target tangd.socket avahi-daemon.service
 Before=hps-state.target
 # The unlock reads bootstrap.conf and state.jwe from /hps-persist: it starts when that is mounted, and not at all when it is not

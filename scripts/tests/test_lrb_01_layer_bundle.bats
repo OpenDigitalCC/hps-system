@@ -658,3 +658,10 @@ F
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   ! grep -q 'disable' "$CALLS"
 }
+
+@test "the unlock unit orders itself after tangd.socket and never pulls it in" {
+  # a Wants= started the listener again at every boot, after init's tang step had stopped it on a host that is no key server
+  run grep -E '^Wants=.*tangd' "$ROOT/bootstrap/units/hps-state-unlock.service"
+  [ "$status" -eq 1 ]
+  grep -qE '^After=.*tangd\.socket' "$ROOT/bootstrap/units/hps-state-unlock.service"
+}

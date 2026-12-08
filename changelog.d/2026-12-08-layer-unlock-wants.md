@@ -1,0 +1,1 @@
+- The state unlock unit of the bootstrap layer no longer pulls in `tangd.socket`. Its `Wants=` started the Tang listener on port 80 again at every boot, after init had stopped it on a host that is not a key server, and the boot server container then refused to start. The unit keeps its ordering after the socket, so a host that `key-server-setup` made a key server is unchanged.
