@@ -283,6 +283,19 @@ persist_fixture() {
   [[ "$output" == *"ctrl-exec-agent: agent.crt agent.key"* ]]
   [[ "$output" != *MUST-NOT-APPEAR* ]]
   [[ "$output" != *"IPS_ADDRESS"* ]]
+  [[ "$output" != *".prev"* ]]
+}
+
+@test "persist: the files state-key keeps of the last change are named with their size when they are there" {
+  persist_fixture
+  printf 'OLD-WRAPPED-KEY-MUST-NOT-APPEAR' > "$P/state.jwe.prev"
+  printf 'IPS_ADDRESS=10.9.9.8\n' > "$P/bootstrap.conf.prev"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"bootstrap.conf.prev: present, 21 bytes"* ]]
+  [[ "$output" == *"state.jwe.prev: present, 31 bytes"* ]]
+  [[ "$output" != *MUST-NOT-APPEAR* ]]
+  [[ "$output" != *"IPS_ADDRESS"* ]]
 }
 
 @test "persist: not mounted, or no kept copy, is said in one line each" {

@@ -1,0 +1,1 @@
+- **Added** to the `persist` section of `disk-show`: `bootstrap.conf.prev` and `state.jwe.prev`, the files `state-key` keeps of the last change of the key servers or of the wrap, by name and size when they are there. Their content is never printed.

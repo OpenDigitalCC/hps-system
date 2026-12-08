@@ -212,6 +212,10 @@ else
   for f in bootstrap.conf network_layout state.jwe; do
     if [[ -e "$PERSIST/$f" ]]; then echo "$f: present, $(stat -c %s "$PERSIST/$f" 2> /dev/null || echo '?') bytes"; else echo "$f: none"; fi
   done
+  # what state-key keeps of the last change of the key servers or of the wrap: said only when it is there
+  for f in bootstrap.conf.prev state.jwe.prev; do
+    if [[ -e "$PERSIST/$f" ]]; then echo "$f: present, $(stat -c %s "$PERSIST/$f" 2> /dev/null || echo '?') bytes"; fi
+  done
   if [[ -d "$PERSIST/ctrl-exec-agent" ]]; then
     echo "ctrl-exec-agent: $(find "$PERSIST/ctrl-exec-agent" -maxdepth 1 -type f -printf '%f\n' 2> /dev/null | LC_ALL=C sort | tr '\n' ' ')"
   else
