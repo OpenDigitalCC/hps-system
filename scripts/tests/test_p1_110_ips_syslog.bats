@@ -138,3 +138,42 @@ teardown() {
   run grep -rIE '\.(out|err)\.log' "$ROOT/lib" "$ROOT/scripts" "$ROOT/http"
   [ "$status" -eq 1 ]
 }
+
+@test "rsyslog listens on UDP and TCP 514 on network_dhcp_ip only, never on a wildcard" {
+  run create_config_rsyslog
+  [ "$status" -eq 0 ]
+  conf="$TEST_DIR/services/rsyslog.conf"
+  grep -q '^input(type="imudp" port="514" address="192.0.2.1")' "$conf"
+  grep -q '^input(type="imtcp" port="514" address="192.0.2.1")' "$conf"
+  run grep -E '^input\(type="im(udp|tcp)"' "$conf"
+  [ "${#lines[@]}" -eq 2 ]
+  run grep -E '^input\(type="im(udp|tcp)"(.*)\)' "$conf"
+  [[ "$output" != *'address="0.0.0.0"'* ]]
+  [[ "$output" == *'address='* ]]
+}
+
+@test "rsyslog with no network_dhcp_ip listens on loopback only and logs an error" {
+  cluster_registry() { return 1; }
+  export -f cluster_registry
+  hps_log() { echo "$*" >> "$TEST_DIR/hps.log"; }
+  export -f hps_log
+  run create_config_rsyslog
+  [ "$status" -eq 0 ]
+  conf="$TEST_DIR/services/rsyslog.conf"
+  grep -q '^input(type="imudp" port="514" address="127.0.0.1")' "$conf"
+  grep -q '^input(type="imtcp" port="514" address="127.0.0.1")' "$conf"
+  grep -q 'error create_config_rsyslog: network_dhcp_ip' "$TEST_DIR/hps.log"
+}
+
+@test "rsyslog takes a quoted registry value and refuses a value that is not an IPv4 address" {
+  cluster_registry() { echo '"192.0.2.77"'; }
+  export -f cluster_registry
+  run create_config_rsyslog
+  [ "$status" -eq 0 ]
+  grep -q 'imtcp" port="514" address="192.0.2.77"' "$TEST_DIR/services/rsyslog.conf"
+  cluster_registry() { echo 'not-an-ip'; }
+  export -f cluster_registry
+  run create_config_rsyslog
+  [ "$status" -eq 0 ]
+  grep -q 'imtcp" port="514" address="127.0.0.1"' "$TEST_DIR/services/rsyslog.conf"
+}

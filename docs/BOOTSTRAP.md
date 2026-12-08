@@ -894,6 +894,15 @@ set is delivered the container's `/srv/hps-resources` is empty (the container ma
 - Not served at all, with or without resources: `/bootstrap/debs`, `/bootstrap/sets` and any dot name under `/bootstrap/` (denied by the web
   server's configuration), and `hps-resources/local`, which has no alias.
 
+### The syslog listener
+
+The container's rsyslog takes UDP and TCP 514 on `network_dhcp_ip` of the cluster registry only (`create_config_rsyslog`), as `lighttpd` binds to
+it. It used to listen on every address (`0.0.0.0:514` and `[::]:514`), and the container is on the host's network, so it was a listener on every
+address of the disk host. On the docker-run lab boot server the address is the container's own. Local services log through `/dev/log` and the
+senders over the network are the nodes, which send to the boot server's address (`hps.ips=` of the kernel line, else the default gateway), so there is
+no loopback listener. With no usable `network_dhcp_ip` (unset, or not an IPv4 address) the listener falls back to `127.0.0.1` and an error is logged; it is
+never a wildcard. `ips-status` lists the sockets and classes them. Tests: `scripts/tests/test_p1_110_ips_syslog.bats`.
+
 ### Resources
 
 `hps-bootstrap ips-resources HOST (--set NAME ... | --all) [--prune] [--recheck] [--apply]` delivers named sets of the boot server's

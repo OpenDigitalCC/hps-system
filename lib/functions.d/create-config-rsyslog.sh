@@ -313,7 +313,24 @@ RSYSLOG_LOG_DIR=$(hps_get_config log) || {
 
 mkdir -p ${RSYSLOG_LOG_DIR}
 
-hps_log info "Configuring rsyslog"
+# The network listeners (UDP and TCP 514) bind to the cluster's boot server address, network_dhcp_ip, as lighttpd does
+# (create_config_lighttpd). The container is host-networked, so a wildcard listener is a listener on every address of the
+# host. Nodes send to that address (hps.ips= on the kernel line, else their default gateway: hps-log-target.sh, the Alpine
+# adapter). On the docker-run lab boot server the address is the container's own. Local services log through /dev/log
+# (imuxsock). With no usable address the listener falls back to loopback only (never a wildcard) and an error is logged:
+# the IPS keeps its own logging, and no node's lines are taken until the address is set.
+local RSYSLOG_CLUSTER RSYSLOG_LISTEN_IP=""
+RSYSLOG_CLUSTER=$(hps_get_config active_cluster 2>/dev/null) || RSYSLOG_CLUSTER=""
+if [[ -n "$RSYSLOG_CLUSTER" ]]; then
+  RSYSLOG_LISTEN_IP=$(cluster_registry "$RSYSLOG_CLUSTER" get network_dhcp_ip 2>/dev/null) || RSYSLOG_LISTEN_IP=""
+  RSYSLOG_LISTEN_IP=${RSYSLOG_LISTEN_IP//\"/}
+fi
+if [[ ! "$RSYSLOG_LISTEN_IP" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$ ]]; then
+  hps_log error "create_config_rsyslog: network_dhcp_ip is not set in the cluster registry or is not an IPv4 address ('${RSYSLOG_LISTEN_IP}'): the syslog listeners are on 127.0.0.1 only"
+  RSYSLOG_LISTEN_IP="127.0.0.1"
+fi
+
+hps_log info "Configuring rsyslog (listening on ${RSYSLOG_LISTEN_IP}:514)"
 
 # Before the routing rules, which stop each message.
 local FORWARD_BLOCK
@@ -347,11 +364,10 @@ module(load="imtcp")    # TCP syslog reception
 module(load="imuxsock" SysSock.Name="/dev/log") # Local system logging (services, hps_log)
 # imklog is not loaded: a container has no kernel log of its own
 
-# Provide UDP syslog reception
-input(type="imudp" port="514")
+# Provide UDP and TCP syslog reception on the boot server address only (the container shares the host's network)
+input(type="imudp" port="514" address="${RSYSLOG_LISTEN_IP}")
 
-# Provide TCP syslog reception
-input(type="imtcp" port="514")
+input(type="imtcp" port="514" address="${RSYSLOG_LISTEN_IP}")
 
 
 ## # Template for log format
