@@ -606,6 +606,8 @@ root (the agent's bootstrap profile is). It prints these sections, each with `==
 - `slots`: which slot runs (the `live-media-path` of the kernel line; none on a RAM boot) and, for each boot partition read, which slot
   is the default (`saved_entry`), which is on trial (`trial`), the one-shot entry still waiting (`next_entry`), the previous slot, and the
   image id (`VERSION`) of each slot, each slot marked `running`, `default` or `on trial`.
+- `keyserver`: `key server: yes, port N` when the drop-in of `key-server-setup` for `tangd.socket` is there, else `key server: no`, and the
+  state of `tangd.socket` (enabled and active, as `systemctl` says).
 - `efibootmgr`: `efibootmgr -v` when the host started under UEFI.
 
 It reads no key file, mounts no state volume and no persist partition, and prints nothing from them. A section that cannot be read
@@ -632,7 +634,7 @@ cannot open, rotate or close a volume, and the key is never an argument, a log l
    With no key server `init` refuses.
 2. Make a host a key server: `hps-bootstrap key-server <host> setup`. It runs `key-server-setup` with Tang on port 80,
    advertised by mDNS as `http://<host>.local`, and its keys under `/hps-persist/tang`; the last lines are the URL and the key
-   thumbprints. `hps-bootstrap key-server <host> status` says the same and changes nothing. Do this on the other host (or the
+   thumbprints. `hps-bootstrap key-server <host> status` says the same and changes nothing. A host is a key server only when `key-server-setup` made it one: the package `tang` starts `tangd.socket` on port 80 when it is installed, and the image build leaves the socket disabled (`bootstrap-image/disables`), so a layer host listens for Tang on no port until `key-server-setup` has run. `init` stops and disables `tangd.socket` at every start (boot, refresh and disk start) on a host that has no `/etc/systemd/system/tangd.socket.d/10-hps.conf`, the drop-in `key-server-setup` writes, and leaves it alone where the drop-in is there; this covers an image built before the disable. A host whose `bootstrap.conf` has `IPS_IMAGE` runs the boot server, whose web server binds port 80 of the host's network: `key-server-setup` refuses port 80 there (exit 3, one line naming `--port`), and the lab's key servers use `--port 7500` (a URL `http://<host>.local:7500`). `hps-bootstrap disk-show <host>` says in its section `keyserver` whether the host is a key server and on which port. `key-server-remote setup` sends no port, so it is refused on a host that has `IPS_IMAGE`; run `key-server-setup --port N` there. Whether the drop-in survives a restart of a live-boot host (its `/etc` is in RAM) is not established; the layer has no key in `bootstrap.conf` that records a key server, and none was added. Do this on the other host (or the
    key device) before the host that lists it makes its volume.
 3. Check the way: `hps-bootstrap state-key <host> check`. It lists the commands, the configuration, the device, and each key
    server (`GET /adv`: does it answer and advertise). It changes nothing.
@@ -690,6 +692,19 @@ code differs and, as the host was seeded earlier, that it is older; a boot serve
 stores `localhost/<name>`); podman is not run and nothing else of the store is read. It also reports the resources, one line per set:
 `resources core: complete, 3 files, 12 MiB`, `resources starter: partial, 40 of 52 files, 300 of 410 MiB`, `resources images: absent`. A file counts when it
 is there with the size the last `ips-resources` run recorded (`.ips-resources/<set>.want`); nothing is hashed.
+
+### Port 80
+
+The container runs on the host's network and its web server binds `<boot server address>:80`. A listener on port 80 on a wildcard
+address (`*`, `0.0.0.0`, `[::]`) or on that address makes the bind fail, and the web server exits 255 inside a running container.
+`bootstrap-ips-prepare` (the `ExecStartPre` of `hps-ips.service`) therefore reads `ss -H -ltn` before it touches the container store and
+refuses the start (exit 3, as its other refusals, so the unit retries every 15 seconds) with one line that names the listener, for
+example `refused: port 80 is already listened on at *:80, and the boot server's web server binds 192.0.2.5:80: stop that listener first`.
+The address checked is `IPS_CONTAINER_ADDRESS` when it is set, else `IPS_ADDRESS`. A host with no `ss` says so and goes on. The usual
+listener is `tangd.socket` of the package `tang`: the image leaves it disabled and `init` stops it where `key-server-setup` has not made the
+host a key server. A host that is a key server and runs the boot server has Tang on another port, `key-server-setup --port 7500`
+(which refuses port 80 where `bootstrap.conf` has `IPS_IMAGE`). `hps-bootstrap disk-show HOST`, section `keyserver`, says whether the host is a
+key server and on which port.
 
 ### The container store
 
@@ -1128,6 +1143,7 @@ actions/host-resources
 actions/hps-dhcp-guard
 actions/hps-ips-launch
 actions/hps-state
+actions/ips-log
 actions/ips-state-receive
 actions/ips-state-status
 actions/ips-status
@@ -1178,6 +1194,7 @@ the image holds no file of HPS, and every path that a script or a unit used befo
 
 1. the links above; `/etc/default/hps-bootstrap` from `defaults`;
 2. the units to `/run/systemd/system` (only a unit whose content changed is written), then `systemctl daemon-reload` when one did;
+   `tangd.socket` stopped and disabled when the host has no `10-hps.conf` drop-in of `key-server-setup` for it ("The state volume", step 2), and left alone when it has;
 3. `timesync-config` (timesyncd points at the boot server, no public pool);
 4. the network files of `network/` to `/run/systemd/network`, and `hps-network.service` (the bridge) started; `networkctl reload` only when
    the network files changed;
@@ -1463,7 +1480,7 @@ the layer's own bridge.
   the container's start, which does not check that the generator succeeded); `lighttpd-upload` beside it (made by the generator); `<hps-system>/http` (made by the
   seed); the user `www-data` and the modules `mod_alias`, `mod_access`, `mod_cgi`, `mod_dirlisting` and `mod_accesslog` (the image's; no HPS code makes them);
   and port 80 on `network_dhcp_ip` free. The alias trees are not looked at until a request (`core` makes them). The container is on the host's network, so
-  port 80 is the host's: a host that is also a key server (`key-server setup`, `tangd.socket`, `ListenStream` 80 by default) holds `[::]:80`, and a bind to one address on that port
+  port 80 is the host's: a host with `tangd.socket` on its default port 80 holds `[::]:80` (the package enables it, so every host of an image built before `bootstrap-image/disables` did; `init` now stops it where `key-server-setup` has not run, `key-server-setup` refuses port 80 where `IPS_IMAGE` is set, and `bootstrap-ips-prepare` refuses to start the container while anything listens on port 80 on a wildcard address or on the container's address), and a bind to one address on that port
   is refused with `Address already in use`, which lighttpd answers with exit 255. That is the best-supported reading and is not shown: `hps-bootstrap ips-log HOST
   --program lighttpd` and `ips-status` (a `WILDCARD tcp ... 80 ... host` line) decide it. `hps-ips-check` fails at its first check, `boot_manager POST log_message`
   (`no HTTP answer` or an HTTP status that is not 200 from `http://<network_dhcp_ip>/cgi-bin/boot_manager.sh`), whenever lighttpd does not answer.

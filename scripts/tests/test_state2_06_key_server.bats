@@ -238,3 +238,33 @@ teardown() {
   [[ "${lines[-1]}" == "FAKETHUMBPRINT-EXC-2" ]]
   [ -z "$(bash "$KSS" --status | tail -c 1 | tr -d '\n')" ]
 }
+
+# ---- a host that runs the boot server: port 80 is the web server's ---------------------------------------------------------
+
+@test "IPS_IMAGE in bootstrap.conf: the default port 80 is refused (3) with one line naming --port, and nothing is changed" {
+  mkdir -p "$TEST_DIR/persist"
+  printf 'IPS_ADDRESS=192.0.2.5\nIPS_IMAGE=hps-ips:1\n' > "$TEST_DIR/persist/bootstrap.conf"
+  export HPS_PERSIST="$TEST_DIR/persist"
+  run bash "$KSS" --name tang-x
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"refused: "*"IPS_IMAGE"*"--port N"*"7500"* ]]
+  [ ! -e "$SOCKD" ]
+  run bash "$KSS" --name tang-x --port 80
+  [ "$status" -eq 3 ]
+  [ ! -e "$SOCKD" ]
+  run bash "$KSS" --name tang-x --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'ListenStream=7500' "$SOCKD"
+  # --status is read only and is not refused
+  run bash "$KSS" --status
+  [ "$status" -eq 0 ]
+}
+
+@test "no IPS_IMAGE (a key device, a host with no boot server): port 80 stays the default" {
+  mkdir -p "$TEST_DIR/persist"
+  printf 'IPS_ADDRESS=192.0.2.5\n' > "$TEST_DIR/persist/bootstrap.conf"
+  export HPS_PERSIST="$TEST_DIR/persist"
+  run bash "$KSS" --name tang-x
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'ListenStream=80' "$SOCKD"
+}

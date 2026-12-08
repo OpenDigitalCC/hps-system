@@ -9,6 +9,7 @@
 #   links      the bundle's actions under /usr/local/sbin, the reader of bootstrap.conf and the Perl modules where the layer's scripts look
 #   defaults   /etc/default/hps-bootstrap (the firmware paths vm-define and layer-init read)
 #   units      the layer's units into /run/systemd/system, systemd told once if any changed
+#   tang       tangd.socket stopped and disabled unless key-server-setup made this host a key server (its drop-in is there)
 #   timesync   timesyncd names the boot server alone (timesync-config)
 #   network    hps-network.service (layer-network: the boot NIC under the bridge, the layer's address), then networkd reads its files
 #              again when they changed; the DHCP profile of the boot NIC for a host that has no bootstrap.conf yet
@@ -181,6 +182,31 @@ step_units() {
   units_reload
   if [[ -n "$UNITS_CHANGED" && "$MODE" != boot ]]; then
     log "units changed: ${UNITS_CHANGED}; each is in force at its next start (nothing is restarted for it)"
+  fi
+}
+
+#-------------------------------------------------------------------------------
+# tang: a layer host is a Tang key server only when key-server-setup made it one
+#-------------------------------------------------------------------------------
+# The package tang starts tangd.socket on port 80 when it is installed, and images built before the image build disabled it
+# (bootstrap-image/disables) still carry it enabled: every such host listened on a wildcard port 80 with keys nobody recorded, and
+# the boot server's web server, bound to <address>:80, failed at its bind. The mark of a key server is the drop-in that
+# key-server-setup writes for the socket (its port): with it the socket is left alone; without it the socket is stopped and
+# disabled, and said.
+step_tang() {
+  local dropin="${HPS_ROOT}/etc/systemd/system/tangd.socket.d/10-hps.conf" d
+  local have=0
+  for d in usr/lib/systemd/system lib/systemd/system etc/systemd/system; do
+    if [[ -e "${HPS_ROOT}/$d/tangd.socket" ]]; then have=1; fi
+  done
+  ((have)) || return 0
+  if [[ -f "$dropin" ]]; then
+    log "tangd.socket: this host is a key server (key-server-setup made $dropin): left as it is"
+    return 0
+  fi
+  if systemctl is-enabled --quiet tangd.socket 2> /dev/null || systemctl is-active --quiet tangd.socket 2> /dev/null; then
+    log "tangd.socket is enabled or running on a host that key-server-setup did not make a key server: stopped and disabled"
+    run systemctl disable --now tangd.socket
   fi
 }
 
@@ -370,6 +396,7 @@ step_services() {
 layer_try "links" step_links
 layer_try "defaults" step_defaults
 layer_try "units" step_units
+layer_try "tang" step_tang
 layer_try "timesync" step_timesync
 layer_try "network" step_network
 layer_try "monitoring" step_monitoring

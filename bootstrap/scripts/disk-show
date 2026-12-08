@@ -32,6 +32,8 @@
 #               of its images.json: yes or no), and the resources the container serves (srv/hps-resources): each set of
 #               hps-bootstrap ips-resources complete, partial or absent with its size, from the record that script keeps (.ips-resources/<set>.want);
 #               sizes are read with stat and nothing is hashed. Names, sizes and those records: no key and no other file of the volume is read.
+#   keyserver   whether this host is a Tang key server (the drop-in key-server-setup writes for tangd.socket) and its port, and the
+#               state of tangd.socket
 #   efibootmgr  efibootmgr -v, when the host started under UEFI
 #
 # Exit: 0 read (what could not be read is said in its section), 2 usage, 3 refused (not root), 4 lsblk is missing.
@@ -39,7 +41,7 @@
 # Test hooks (nothing else): HPS_DISKSHOW_NO_ROOT_CHECK, HPS_DISKSHOW_MNT (mount point base, default /run/hps-disk-show),
 # HPS_DISKSHOW_EFI_DIR (default /sys/firmware/efi), HPS_DISKSHOW_MDSTAT (default /proc/mdstat),
 # HPS_DISKSHOW_CMDLINE (default /proc/cmdline), HPS_DISKSHOW_PERSIST (default /hps-persist), HPS_DISKSHOW_RUN_BUNDLE
-# (default /run/hps/bundle), HPS_DISKSHOW_STATE (the state volume's mount point, default STATE_MOUNT of bootstrap.conf, else
+# (default /run/hps/bundle), HPS_DISKSHOW_SYSROOT (prefix of /etc), HPS_DISKSHOW_SYSTEMCTL, HPS_DISKSHOW_STATE (the state volume's mount point, default STATE_MOUNT of bootstrap.conf, else
 # /var/lib/hps-ips).
 set -euo pipefail
 umask 077
@@ -402,6 +404,28 @@ resources_report() {
   done
 }
 ips_section
+
+# ---- the key server ---------------------------------------------------------------------------------------------------------
+# A host is a Tang key server only when key-server-setup made it one: the drop-in 10-hps.conf of tangd.socket is there and carries
+# the port. Read only; the drop-in is the whole fact (init stops and disables tangd.socket on a host without it).
+keyserver_section() {
+  local sock="${HPS_DISKSHOW_SYSROOT:-}/etc/systemd/system/tangd.socket.d/10-hps.conf" p=80 l en ac sc="${HPS_DISKSHOW_SYSTEMCTL:-systemctl}"
+  section keyserver
+  if [[ -f $sock ]]; then
+    while IFS= read -r l; do
+      [[ $l == ListenStream=?* ]] && p=${l#ListenStream=}
+    done < "$sock"
+    echo "key server: yes, port ${p##*:} (key-server-setup wrote $sock)"
+  else
+    echo "key server: no (key-server-setup has not made this host one: no $sock)"
+  fi
+  if command -v "$sc" > /dev/null 2>&1; then
+    en=$("$sc" is-enabled tangd.socket 2> /dev/null || true)
+    ac=$("$sc" is-active tangd.socket 2> /dev/null || true)
+    echo "tangd.socket: ${en:-not installed}, ${ac:-inactive}"
+  fi
+}
+keyserver_section
 
 # ---- the boot entries of the firmware -------------------------------------------------------------------------------
 section efibootmgr

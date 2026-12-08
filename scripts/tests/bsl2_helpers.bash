@@ -55,6 +55,9 @@ case $verb in
   list) cat "$f" ;;
 esac
 EOF
+  # ss (bootstrap-ips-prepare looks for a listener on port 80): the machine that runs the test is not the host under test, so
+  # nothing listens unless a test replaces this shim
+  printf '#!/bin/bash\nexit 0\n' > "$TEST_DIR/bin/ss"
   chmod +x "$TEST_DIR"/bin/*
 }
 

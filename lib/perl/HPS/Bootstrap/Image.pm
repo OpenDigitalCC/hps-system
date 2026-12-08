@@ -355,7 +355,7 @@ sub inputs_text ($self, $plan, $files) {
     my @l = ("hps-bootstrap-image/$BUILD_FORMAT", "suite=$SUITE arch=$ARCH epoch=$self->{epoch}");
     push @l, map { join(' ', 'package', @{$_}{qw(name version arch sha256)}) } @{ $plan->{install} };
     push @l, map { sprintf('file %s %s %04o', $_->{dest}, file_sha($_->{src}), $_->{mode}) } @$files;
-    for my $f (qw(packages units masks)) {
+    for my $f (qw(packages units masks disables)) {
         push @l, sprintf('file bootstrap-image/%s %s', $f, file_sha("$self->{tree}/bootstrap-image/$f"));
     }
     return join("\n", @l) . "\n";
@@ -682,6 +682,11 @@ sub write_generated ($self, $tree, $s) {
         my $link = "$tree/etc/systemd/system/$u";
         unlink $link;
         symlink('/dev/null', $link) or fail_with(1, "cannot mask $u: $!");
+    }
+    # units a package enabled at install and the image leaves disabled: their links in the .wants directories go (a unit that
+    # no package enabled has none, and is not an error)
+    for my $u (list_file("$t/bootstrap-image/disables")) {
+        unlink glob("$tree/etc/systemd/system/*.wants/$u");
     }
     # what debootstrap takes from the build host or points at the build repository is replaced by constants: the
     # layer has no package source (apt is never to reach for one) and no resolver of its own (it uses addresses and

@@ -1,0 +1,5 @@
+# Units installed by a package that enables them at install, and left disabled in the image (the link in each .wants directory of
+# /etc/systemd/system is removed; the unit file stays, so that a script can still enable it), one per line.
+# tangd.socket: the package tang starts it on port 80, which makes every host a Tang key server with keys nobody recorded and
+# makes the boot server's web server fail to bind <address>:80. key-server-setup makes a host a key server on purpose.
+tangd.socket

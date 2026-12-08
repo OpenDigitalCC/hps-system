@@ -108,3 +108,60 @@ teardown() { bsl2_teardown; }
   run bash "$P"
   [ "$status" -eq 3 ]
 }
+
+# ---- port 80 ----------------------------------------------------------------------------------------------------------------
+
+# ss_shim LINE...: ss -H -ltn prints these lines
+ss_shim() {
+  { printf '#!/bin/bash\necho "ss $*" >> "$TEST_DIR/calls"\n'; printf 'echo "%s"\n' "$@"; } > "$TEST_DIR/bin/ss"
+  chmod +x "$TEST_DIR/bin/ss"
+  export HPS_SS="$TEST_DIR/bin/ss"
+}
+
+@test "port 80: a wildcard listener (tangd.socket) refuses the start (3) with one line naming it, before the image is loaded" {
+  ss_shim 'LISTEN 0 4096 *:80 *:*' 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:*'
+  run bash "$P"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"refused: port 80 is already listened on at *:80"*"192.0.2.5:80"* ]]
+  [ "$(grep -c 'port 80' <<< "$output")" -eq 1 ]
+  grep -q '^ss -H -ltn' "$TEST_DIR/calls"
+  [ ! -e "$HPS_IPS_DIR/ips.env" ]
+  ! grep -q "podman load" "$TEST_DIR/calls"
+}
+
+@test "port 80: 0.0.0.0, [::] and the container's own address on port 80 each refuse the start" {
+  local l
+  for l in '0.0.0.0:80' '[::]:80' '192.0.2.5:80'; do
+    ss_shim "LISTEN 0 4096 $l *:*"
+    run bash "$P"
+    [ "$status" -eq 3 ] || { echo "$l: $output"; return 1; }
+    [[ "$output" == *"listened on at $l"* ]]
+  done
+}
+
+@test "port 80: another port, another address, or no listener at all leaves the start as it was" {
+  ss_shim 'LISTEN 0 4096 *:7500 *:*' 'LISTEN 0 128 192.0.2.10:80 0.0.0.0:*' 'LISTEN 0 128 *:8080 *:*' 'LISTEN 0 128 127.0.0.1:80 *:*'
+  run bash "$P"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$HPS_IPS_DIR/ips.env" ]
+  ss_shim
+  run bash "$P"
+  [ "$status" -eq 0 ]
+}
+
+@test "port 80: an IPS_CONTAINER_ADDRESS is the container's address that is checked" {
+  printf 'IPS_CONTAINER_ADDRESS=192.0.2.77/24\n' >> "$TEST_DIR/persist/bootstrap.conf"
+  ss_shim 'LISTEN 0 128 192.0.2.5:80 *:*'
+  run bash "$P"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ss_shim 'LISTEN 0 128 192.0.2.77:80 *:*'
+  run bash "$P"
+  [ "$status" -eq 3 ]
+}
+
+@test "port 80: a host without ss says so and goes on" {
+  export HPS_SS="$TEST_DIR/bin/no-such-ss"
+  run bash "$P"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ss is not installed: port 80 is not checked"* ]]
+}

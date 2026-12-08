@@ -8,7 +8,9 @@
 # Usage: key-server-setup [--port N] [--name NAME] [--key-dir DIR] [--no-mdns]
 #        key-server-setup --status
 #
-#   --port N      the TCP port of tangd.socket (default 80), by a drop-in of the socket unit
+#   --port N      the TCP port of tangd.socket (default 80), by a drop-in of the socket unit. A host whose bootstrap.conf has
+#                 IPS_IMAGE runs the boot server on its network, whose web server binds port 80: port 80 is refused (3) there,
+#                 and the lab's key servers use 7500
 #   --name NAME   the mDNS host name advertised (default: hostname -s); the URL is http://NAME.local
 #   --key-dir DIR keep Tang's keys in DIR (the design wants it on hps-persist), by a drop-in of tangd@.service
 #   --no-mdns     write no avahi service file and leave avahi alone
@@ -18,7 +20,8 @@
 # Prints the URL and the key thumbprints at the end.
 # Exit: 0 done, 1 failed, 2 usage, 3 refused (a package is missing: it is named, nothing is installed).
 #
-# Test hooks (nothing else): HPS_SYSROOT (prefix of /etc), HPS_KEY_SERVER_SETUP_NO_ROOT_CHECK.
+# Test hooks (nothing else): HPS_SYSROOT (prefix of /etc), HPS_KEY_SERVER_SETUP_NO_ROOT_CHECK, HPS_PERSIST (where
+# bootstrap.conf is, default /hps-persist).
 
 set -euo pipefail
 umask 022
@@ -62,6 +65,11 @@ usage_error() {
   log "usage: $*"
   usage
   exit 2
+}
+
+# conf_has_image: bootstrap.conf names a boot server image (the same test as the layer's init); the file is parsed, never run.
+conf_has_image() {
+  grep -q '^IPS_IMAGE="\{0,1\}[^"[:space:]]' "${HPS_PERSIST:-/hps-persist}/bootstrap.conf" 2> /dev/null
 }
 
 # write_if_changed PATH TEXT: set CHANGED=1 when the file was written because its content differed.
@@ -373,6 +381,9 @@ main() {
     return 0
   fi
   [[ -n ${HPS_KEY_SERVER_SETUP_NO_ROOT_CHECK:-} || $EUID -eq 0 ]] || refuse "key-server-setup must run as root"
+  if [[ $PORT == 80 ]] && conf_has_image; then
+    refuse "this host has IPS_IMAGE in bootstrap.conf and runs the boot server, whose web server binds port 80: give --port N (the lab's key servers use 7500)"
+  fi
   [[ -n $NAME ]] || NAME=$(hostname -s)
   [[ $NAME =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || usage_error "--name must be a host name label: $NAME"
   do_setup

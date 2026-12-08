@@ -335,3 +335,21 @@ persist_fixture() {
   [[ "$output" == *"/dev/vda3: default slot1; on trial none; one-shot entry waiting none; previous none"* ]]
   [[ "$output" == *"  slot 1: image abcdef012345 (default)"* ]]
 }
+
+# ---- the key server section -----------------------------------------------------------------------------------------------
+
+@test "keyserver: a host that key-server-setup made one says yes and its port; a host without the drop-in says no" {
+  printf '#!/bin/bash\ncase $1 in is-enabled) echo disabled; exit 1 ;; is-active) echo inactive; exit 3 ;; esac\n' > "$BIN/systemctl-fake"
+  chmod +x "$BIN/systemctl-fake"
+  export HPS_DISKSHOW_SYSROOT="$TEST_DIR/sysroot" HPS_DISKSHOW_SYSTEMCTL="$BIN/systemctl-fake"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"== keyserver =="*"key server: no (key-server-setup has not made this host one"* ]]
+  [[ "$output" == *"tangd.socket: disabled, inactive"* ]]
+  mkdir -p "$TEST_DIR/sysroot/etc/systemd/system/tangd.socket.d"
+  printf '[Socket]\nListenStream=\nListenStream=7500\n' > "$TEST_DIR/sysroot/etc/systemd/system/tangd.socket.d/10-hps.conf"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"== keyserver =="*"key server: yes, port 7500"* ]]
+  [[ "$output" == *"== efibootmgr =="* ]]
+}

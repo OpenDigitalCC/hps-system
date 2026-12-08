@@ -21,8 +21,11 @@
 #      network, and no macvlan is used. The DHCP probe goes out of the container's bridge.
 #      IPS_ADDRESS stays the address the layer reaches its boot server at (bundle, time): it is never the container's
 #      address of a test host.
-# Exit: 0 ready, 3 refused (a key missing or malformed, another boot server answers, the archive does not match), 1 a command
-# failed. Test hooks: HPS_PERSIST, HPS_GUARD (the hps-dhcp-guard command), HPS_IPS_DIR (the state mount), HPS_IPSCMD_STATE_MOUNTED,
+#   Port 80: something that already listens on it, on a wildcard address or on the container's address (ss -H -ltn), refuses
+#      the start (3) with one line naming that listener, before the container exists: the web server would exit 255 at its
+#      bind inside a running container.
+# Exit: 0 ready, 3 refused (a key missing or malformed, another boot server answers, port 80 is taken, the archive does not
+# match), 1 a command failed. Test hooks: HPS_PERSIST, HPS_GUARD (the hps-dhcp-guard command), HPS_SS (the ss command), HPS_IPS_DIR (the state mount), HPS_IPSCMD_STATE_MOUNTED,
 # HPS_IPS_STORAGE_CONF, HPS_IPS_RUNROOT (hps-conf.sh).
 
 set -euo pipefail
@@ -30,6 +33,7 @@ umask 022
 
 PERSIST=${HPS_PERSIST:-/hps-persist}
 GUARD=${HPS_GUARD:-/usr/local/sbin/hps-dhcp-guard}
+SS=${HPS_SS:-ss}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
   # shellcheck source=/dev/null
@@ -66,6 +70,21 @@ if [[ -n $caddr ]]; then
 fi
 if [[ $ibr != "$br" ]]; then
   [[ -d ${HPS_NET_DIR:-/sys/class/net}/$ibr ]] || refuse "the bridge $ibr (IPS_BRIDGE) does not exist: hps-network.service makes it at the start of the layer (reboot, or systemctl restart hps-network.service)"
+fi
+
+# the web server of the boot server container binds <container address>:80 on the host's network: a listener on port 80 on a
+# wildcard address (a Tang socket, another web server) or on that address makes the bind fail and the web server exit inside a
+# running container. ss -H -ltn: State Recv-Q Send-Q Local:Port Peer:Port.
+if command -v "$SS" > /dev/null 2>&1; then
+  while read -r _ _ _ laddr _; do
+    case $laddr in
+      '*:80' | '0.0.0.0:80' | '[::]:80' | ':::80' | "$cip:80")
+        refuse "port 80 is already listened on at $laddr, and the boot server's web server binds $cip:80: stop that listener first (ss -ltnp names it; a Tang key server is moved with key-server-setup --port N)"
+        ;;
+    esac
+  done < <("$SS" -H -ltn 2> /dev/null || true)
+else
+  log "ss is not installed: port 80 is not checked"
 fi
 
 # the container store is on the state volume: refused while it is not mounted (the RAM root cannot hold it); every podman call

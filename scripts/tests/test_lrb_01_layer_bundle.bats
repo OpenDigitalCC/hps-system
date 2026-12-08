@@ -596,3 +596,65 @@ F
   run bash "$ROOT/node-manager/bundle/actions/bundle-refresh" some-address
   [ "$status" -eq 2 ]
 }
+
+# ---- tangd.socket: a key server only where key-server-setup made one --------------------------------------------------------
+
+# the package's unit file in the fake root, and a systemctl that says tangd.socket is enabled and running
+tang_package() {
+  mkdir -p "$HPS_ROOT/usr/lib/systemd/system" "$TEST_DIR/state"
+  : > "$HPS_ROOT/usr/lib/systemd/system/tangd.socket"
+  printf 'active\n' > "$TEST_DIR/state/tangd.socket"
+}
+
+@test "tang: a host that key-server-setup did not make a key server has tangd.socket stopped and disabled by init" {
+  unpack_layer
+  disk_host
+  tang_package
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl disable --now tangd.socket' "$CALLS"
+  [[ "$output" == *"tangd.socket is enabled or running on a host that key-server-setup did not make a key server: stopped and disabled"* ]]
+}
+
+@test "tang: a host with the drop-in of key-server-setup is a key server and tangd.socket is not touched" {
+  unpack_layer
+  disk_host
+  tang_package
+  mkdir -p "$HPS_ROOT/etc/systemd/system/tangd.socket.d"
+  printf '[Socket]\nListenStream=\nListenStream=7500\n' > "$HPS_ROOT/etc/systemd/system/tangd.socket.d/10-hps.conf"
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ! grep -q 'tangd.socket' "$CALLS"
+  [[ "$output" == *"tangd.socket: this host is a key server"* ]]
+}
+
+@test "tang: a RAM-booted host and a host with no tang package are handled the same way and the rest of init is as it was" {
+  unpack_layer
+  tang_package
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl disable --now tangd.socket' "$CALLS"
+  grep -q '^systemctl start --no-block hps-agent-pair.service' "$CALLS"
+  rm -f "$HPS_ROOT/usr/lib/systemd/system/tangd.socket"
+  : > "$CALLS"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  ! grep -q 'tangd.socket' "$CALLS"
+}
+
+@test "tang: a socket that is already disabled and stopped is left alone (a second init changes nothing)" {
+  unpack_layer
+  disk_host
+  tang_package
+  cat > "$TEST_DIR/bin/systemctl" <<'F'
+#!/bin/bash
+echo "systemctl $*" >> "$CALLS"
+case "$*" in
+  *is-enabled*tangd.socket* | *is-active*tangd.socket*) exit 1 ;;
+esac
+exit 0
+F
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ! grep -q 'disable' "$CALLS"
+}
