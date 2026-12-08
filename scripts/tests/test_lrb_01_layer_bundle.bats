@@ -21,6 +21,8 @@ setup() {
   export HPS_CONSOLE="$TEST_DIR/console"
   export HPS_PATH_EXTRA="$TEST_DIR/bin"
   export HPS_FETCH_RETRY=0
+  # the image's monitoring programs are not on the machine that runs the test (test_lrb_02 covers them)
+  export HPS_NAGIOS_CHECK="$TEST_DIR/none/nagios-check.pl" HPS_STD_PLUGINS="$TEST_DIR/none/plugins"
   export HPS_TIMESYNC_DIR="$TEST_DIR/timesyncd.d" HPS_TIMESYNC_NO_RESTART=1
   mkdir -p "$TEST_DIR/bin" "$TEST_DIR/serve" "$TEST_DIR/persist" "$HPS_ROOT/etc/ctrl-exec-agent" "$TEST_DIR/active"
   printf '# agent\nport = 7443\n\n[profile default]\nrun_as = nobody\n' > "$HPS_ROOT/etc/ctrl-exec-agent/agent.conf"

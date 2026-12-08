@@ -19,6 +19,13 @@ that host, never on the boot server. Bash only.
   own scripts, `node` for the node scripts of `node-scripts` and `bundle-refresh`; `ips-state-receive` takes raw input). It is in
   the LAYER BUNDLE, and the bundle's `init` writes the agent's `scripts.conf` from it at run time, each action at
   `/run/hps/bundle/actions/<name>`. The image holds none of it (`docs/BOOTSTRAP.md`, "The layer's bundle").
+- `monitor-allowlist`, `scripts/layer-monitor`: the monitoring of a disk host (`docs/BOOTSTRAP.md`, "Monitoring"). `layer-monitor` is run by
+  `init` before the agent step: when the image holds `nagios-check` (`ctrl-exec-agent-plugins`) and the standard checks
+  (`monitoring-plugins-basic`) it builds `/run/hps/nagios-plugins/`, links `/run/hps/nagios-check`, writes
+  `/etc/nagios-checks/checks.conf` (the checks of a base node, no pool checks) and leaves a marker, and `init` then adds the
+  `nagios-check profile=node` line of `monitor-allowlist` to `scripts.conf`. When the image lacks them it writes nothing, logs one
+  line and exits 0, and the host stays `NOT_MONITORED`. The action is the node bundle's `actions/nagios-check`, the checks in
+  `plugins/` are those of `node-manager/nixos-26/plugins`.
 - `scripts/agent-setup`: installs the package set (offline, from the boot server's HTTP), the ctrl-exec agent and its
   allowlist on a host HPS does not boot, and pairs it (`agent-setup --status` reports). `bin/hps-bootstrap-kit` packs this
   directory with `hps-state` for the boot server to serve (`docs/STATE.md` "The bootstrap kit").

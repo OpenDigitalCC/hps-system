@@ -4,8 +4,9 @@
 #
 # Run once per boot by hps-layer-init.service, before libvirtd and before any guest is defined (docs/BOOTSTRAP.md,
 # "What the layer does for itself"). It is node-manager/bundle/role (role_compute, role_reserve) for a host whose
-# root is an image: the steps that need a running IPS (pairing, the log forward, the iSCSI initiator, the monitor's
-# nagios checks) are not here.
+# root is an image: the steps that need a running IPS (pairing, the log forward, the iSCSI initiator) are not here. The
+# monitor's nagios checks are not here either: they are set up by layer-monitor, which init runs before the agent step (docs/BOOTSTRAP.md
+# "Monitoring").
 #   1. /run/hps, the directory the node scripts keep their records in (HPS_RUN_DIR).
 #   2. The kernel modules the base loads (vhost_net, 8021q, bridge, the KVM module of the CPU's vendor), with
 #      nested virtualisation on unless KVM_NESTED=no in bootstrap.conf: the guests of the base run guests of their

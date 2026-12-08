@@ -3,3 +3,4 @@
 # fetches it from the network. Optional extras (ssacli) are named by the cluster key bootstrap_extra_packages, not here.
 ctrl-exec-agent packages/ctrl-exec
 ctrl-exec-common packages/ctrl-exec
+ctrl-exec-agent-plugins packages/ctrl-exec

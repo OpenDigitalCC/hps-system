@@ -1,0 +1,6 @@
+# The allowlist entry of the monitoring checks of a disk host, in the format of bootstrap/allowlist. init adds it to the agent's
+# scripts.conf only when layer-monitor found the monitoring packages in the image and set up the checks (the marker
+# /run/hps/monitor-enabled): an image built before the packages were added has no entry and the host is NOT_MONITORED
+# (docs/BOOTSTRAP.md "Monitoring"). The entry is the node's own (node-manager/bundle/allowlist): profile=node, no input;
+# the action is the node bundle's actions/nagios-check, which runs the plugin with the check names it is given.
+nagios-check profile=node

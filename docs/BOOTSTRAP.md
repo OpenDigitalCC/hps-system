@@ -26,7 +26,7 @@ What it holds
 :   The packages of `bootstrap-image/packages` and what they depend on: the kernel, the initramfs tools and
     live-boot; GRUB for EFI and for BIOS and `efibootmgr`; systemd with networkd and timesyncd, `iproute2`,
     `iputils-arping`, avahi and `libnss-mdns`; `cryptsetup`, clevis, jose, tang, curl, jq, openssl and the full
-    perl; podman with crun and netavark; qemu, OVMF, libvirt; the ctrl-exec agent and its common package; and the
+    perl; podman with crun and netavark; qemu, OVMF, libvirt; the ctrl-exec agent and its common package; the monitoring programs (`ctrl-exec-agent-plugins`, which holds `nagios-check`, and `monitoring-plugins-basic`); and the
     tools of the disk layout (`gdisk`, `dosfstools`, `mdadm`). It holds no sshd and no ZFS: a package of either
     in the set the image would need refuses the build.
 
@@ -132,7 +132,7 @@ What it fetches
     them. A package the indexes lack is named with what needs it, and nothing is fetched.
 
 What is not from the archive
-:   `ctrl-exec-agent` and `ctrl-exec-common` (named in `bootstrap-image/local-packages`, `NAME DIRECTORY`) and the
+:   `ctrl-exec-agent`, `ctrl-exec-common` and `ctrl-exec-agent-plugins` (named in `bootstrap-image/local-packages`, `NAME DIRECTORY`) and the
     optional extras of the cluster key `bootstrap_extra_packages` (`NAME=DIRECTORY` entries; not in the default list)
     come from sets the boot server holds under `<resources>/DIRECTORY` (the directory itself or a version directory
     below it), the newest `NAME_<version>_<arch>.deb` that the set's `SHA256SUMS`, or `<file>.sha256`, vouches for.
@@ -588,6 +588,7 @@ the bundle and the units `init` starts equal):
 init
 bootstrap.sh
 allowlist
+monitor-allowlist
 defaults
 rollback-on-failure
 adapter/debian.sh
@@ -603,6 +604,13 @@ lib/perl/HPS/Registry.pm
 lib/perl/HPS/Registry/Keys.pm
 lib/perl/HPS/State/Receive.pm
 network/20-hps-boot.network
+plugins/check_cpu
+plugins/check_diskio
+plugins/check_fs
+plugins/check_guest_nics
+plugins/check_net
+plugins/check_swap_use
+plugins/check_vms
 units/hps-agent-pair.service
 units/hps-bridges.service
 units/hps-ips.service
@@ -632,11 +640,13 @@ actions/ips-state-status
 actions/key-server-remote
 actions/key-server-setup
 actions/layer-init
+actions/layer-monitor
 actions/layer-network
 actions/net-bridge-ensure
 actions/net-capture
 actions/net-guest-replug
 actions/net-status
+actions/nagios-check
 actions/node-journal
 actions/node-poweroff
 actions/state-key
@@ -677,10 +687,11 @@ the image holds no file of HPS, and every path that a script or a unit used befo
 3. `timesync-config` (timesyncd points at the boot server, no public pool);
 4. the network files of `network/` to `/run/systemd/network`, and `hps-network.service` (the bridge) started; `networkctl reload` only when
    the network files changed;
-5. the agent: `/etc/ctrl-exec-agent/scripts.conf` written from `allowlist`, each action at `/run/hps/bundle/actions/<name>`, the `script_path`
+5. the monitoring checks (`layer-monitor`, "Monitoring" below), before the agent step;
+6. the agent: `/etc/ctrl-exec-agent/scripts.conf` written from `allowlist` (and `monitor-allowlist` when step 5 set the checks up), each action at `/run/hps/bundle/actions/<name>`, the `script_path`
    and the `bootstrap` and `node` profiles ensured in `agent.conf` (the capabilities and the path are `agent-setup`'s; a test holds them
    equal), the agent reloaded;
-6. the services, started with `systemctl start --no-block` in the order of "Cold start": `hps-state.target`, `hps-bridges.service`,
+7. the services, started with `systemctl start --no-block` in the order of "Cold start": `hps-state.target`, `hps-bridges.service`,
    `hps-ips.service`, `hps-reserve-refresh.timer`, `libvirtd.service` and `hps-agent-pair.service` (always), with
    `ctrl-exec-executor.service` and `systemd-logind.service` made sure of first. The layer's own services (all but the pairing), and
    `hps-network.service` of step 4, are started only on a host that holds a deployment (`bootstrap.conf`) AND started from its own disks
@@ -770,8 +781,42 @@ The layer's `init` ("The layer's init") does these, from the bundle of a RAM boo
 - the agent: its certificate is the layer host's own, and `agent-cert-adopt` is in the bundle for the pairing.
 
 It leaves out what needs a running boot server or a pool: pairing with the boot server (the host pairs like any other
-registered host, and the autostart job below follows), the log forward, the iSCSI initiator, the monitor's Nagios
-checks, and everything of the storage role. `bundle-refresh` is in the layer's allowlist: it is how a fix arrives. The base holds no pool.
+registered host, and the autostart job below follows), the log forward, the iSCSI initiator, and everything of the storage role. The monitor's Nagios checks are set up by `layer-monitor` once the image holds the packages ("Monitoring"). `bundle-refresh` is in the layer's allowlist: it is how a fix arrives. The base holds no pool.
+
+### Monitoring
+
+A disk host is monitored like any node: the boot server's monitor asks it `nagios-check --all` and grades the answer
+(`docs/MONITORING.md`). The image holds the programs and the bundle holds everything else.
+
+The image
+:   `monitoring-plugins-basic` (Debian: `check_disk`, `check_load`, `check_procs` in `/usr/lib/nagios/plugins`) from the
+    archive, and `ctrl-exec-agent-plugins` (a held `.deb` from the ctrl-exec plugins set, named in
+    `bootstrap-image/local-packages`), which carries the ctrl-exec plugin at
+    `/usr/share/ctrl-exec/plugins/ce-agent-plugins/nagios-check/nagios-check.pl` and `check_mem` beside it. The set the
+    sync holds must have the `.deb` in `<resources>/packages/ctrl-exec` with its checksum; the build names it when it does not.
+
+The bundle
+:   `actions/layer-monitor` (run by `init` before the agent step, at every boot and at every refresh), the usage checks
+    in `plugins/`, `monitor-allowlist` and `actions/nagios-check` (the node bundle's action: it runs
+    `/run/hps/nagios-check` with the check names it is given, and nothing else). `layer-monitor` makes
+    `/run/hps/nagios-plugins/` (one directory of real files, as `nagios-check` requires), links `/run/hps/nagios-check` to the
+    plugin, writes `/etc/nagios-checks/checks.conf` and leaves the marker `/run/hps/monitor-enabled`; `init` then adds
+    `nagios-check profile=node` (the node's own entry: same profile, no input) to the agent's `scripts.conf`. Each file is
+    written only when it differs, so a refresh with nothing new changes nothing.
+
+An image without the packages
+:   Every disk host deployed before the rebuild that added them. `layer-monitor` finds the plugin or a standard check
+    missing, writes nothing, removes the marker, logs one line naming what is missing and exits 0: there is no allowlist
+    entry, the boot does not fail, and the monitor records the host as `NOT_MONITORED` ("A host without nagios-check",
+    `docs/MONITORING.md`). A refresh after the image has the packages (a host redeployed from the new image) turns the
+    monitoring on with no reboot of its own.
+
+The checks
+:   The set of a `BASE` node (`role_monitor`): `disk_root`, `load`, `mem`, `swap`, `procs`, `cpu`, `net`, `diskio`,
+    `disk_other` (every persistent local filesystem, which here is `hps-persist` and the state volume), `vms` and
+    `guest_nics`: the host runs the cluster's own machines. No `zpool` checks: it holds no pool. The monitor sends no profile
+    name; it asks every host the same, and the host answers with the checks its `checks.conf` names. `profile=node` in the
+    allowlist is the ctrl-exec profile the action runs under, not a set of checks.
 
 ### The machines of the cluster
 

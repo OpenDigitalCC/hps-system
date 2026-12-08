@@ -180,10 +180,10 @@ is($mf->{version}, $bv, 'manifest: the version');
 is($mf->{schema}, 'hps-bootstrap/1', 'manifest: the schema');
 is($mf->{kernel}, '6.12.0-hps', 'manifest: the kernel version');
 is($mf->{files}{'rootfs.squashfs'}{sha256}, $bsha, 'manifest: the sha256 of the image');
-is(scalar @{ $mf->{packages} }, 67, 'manifest: every package');
+is(scalar @{ $mf->{packages} }, 69, 'manifest: every package');
 ok((grep { $_->{name} eq 'tang' && $_->{version} eq '1.0-1' && $_->{sha256} =~ /^[0-9a-f]{64}$/ } @{ $mf->{packages} }), 'manifest: a package with its version and its file\'s sha256');
 my @pl = split /\n/, slurp("$dir/packages.list");
-is(scalar @pl, 67, 'packages.list: one line per package');
+is(scalar @pl, 69, 'packages.list: one line per package');
 ok((grep { $_ eq "tang\t1.0-1\tall" } @pl), 'packages.list: name, version, architecture');
 
 my $log = slurp("$root/shim.log");

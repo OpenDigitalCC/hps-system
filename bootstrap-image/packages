@@ -86,6 +86,10 @@ libvirt-clients
 # the ctrl-exec agent (the bootstrap allowlist is written into the image)
 ctrl-exec-agent
 ctrl-exec-common
+ctrl-exec-agent-plugins   # added: nagios-check (a held .deb of the ctrl-exec plugins), for the monitor (docs/BOOTSTRAP.md "Monitoring")
+
+# the monitor's standard checks (check_disk, check_load, check_procs); the layer bundle holds the rest
+monitoring-plugins-basic
 
 # the disk layout of the boot disk(s), one or a mirrored pair (bootstrap/scripts/boot-disk-layout); all added
 gdisk

@@ -7,8 +7,8 @@ beyond the log.
 
 ## What runs where
 
-- On each node (a node-cnh or node-builder image, or the node bundle of a starter
-  node; not the audit image): the ctrl-exec
+- On each node (a node-cnh or node-builder image, the node bundle of a starter
+  node, or the layer bundle of a disk host; not the audit image): the ctrl-exec
   `nagios-check` agent script from the pinned `ctrl-exec-plugins` input
   (release tag in `flake.nix`), allowlisted as the node script `nagios-check`
   under profile `node`. It reads no input; its arguments are check names.
@@ -244,8 +244,13 @@ event (`state=not-monitored`); it opens no `unreachable` issue, resolves one an 
 unreachable memo of the host (a `REACHABLE after <n>s unreachable` line comes first when the host had been held as
 unreachable). It is logged when it begins and then every 10 minutes, like the other steady states; the host is called at
 every tick, so the first answer with checks ends it with no line of its own. The node needs the plugin in its image
-(`nagios-check` and the monitoring plugins as packages, from the next image rebuild), and the action and its
-configuration from its bundle, before it is checked.
+(`nagios-check` from `ctrl-exec-agent-plugins` and `monitoring-plugins-basic`, from the next image rebuild), and the
+action, the allowlist entry and the configuration from its layer bundle (`layer-monitor`, `docs/BOOTSTRAP.md`
+"Monitoring"), before it is checked. A layer host whose image has the packages is monitored like any node: the monitor
+asks it `nagios-check --all`, the same call as for every node, and it answers the checks of its `checks.conf` (the set of a
+base node: `disk_root`, `load`, `mem`, `swap`, `procs`, `cpu`, `net`, `diskio`, `disk_other`, `vms`, `guest_nics`; no `zpool`
+checks). A layer host whose image lacks them stays `NOT_MONITORED`: the layer bundle adds no allowlist entry, logs one line
+and the boot goes on.
 
 ## The BMC check
 

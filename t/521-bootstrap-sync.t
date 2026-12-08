@@ -38,6 +38,7 @@ my $res = "$root/res";
 make_path("$res/packages/ctrl-exec/0.14.24", "$res/vendor/hpe");
 for my $p ([ 'ctrl-exec-agent', '0.14.24', 'libc6, ctrl-exec-common', 'amd64', 'packages/ctrl-exec/0.14.24' ],
            [ 'ctrl-exec-common', '0.14.24', undef, 'all', 'packages/ctrl-exec/0.14.24' ],
+           [ 'ctrl-exec-agent-plugins', '0.3.30', undef, 'all', 'packages/ctrl-exec/0.14.24' ],
            [ 'ssacli', '6.60-8.0', undef, 'amd64', 'vendor/hpe' ]) {
     my ($rel) = $fx->deb('localsrc', { name => $p->[0], version => $p->[1], depends => $p->[2], arch => $p->[3] });
     # HPE names its file NAME-VERSION_ARCH.deb

@@ -12,7 +12,9 @@
 #   timesync   timesyncd names the boot server alone (timesync-config)
 #   network    hps-network.service (layer-network: the boot NIC under the bridge, the layer's address), then networkd reads its files
 #              again when they changed; the DHCP profile of the boot NIC for a host that has no bootstrap.conf yet
-#   agent      scripts.conf from the allowlist (each action at <bundle link>/actions/<name>), the profiles in agent.conf
+#   monitoring the checks of the monitor (layer-monitor), when the image has the nagios-check and monitoring-plugins packages
+#   agent      scripts.conf from the allowlist (each action at <bundle link>/actions/<name>) and, when monitoring set the checks
+#              up, monitor-allowlist (nagios-check); the profiles in agent.conf
 #   services   in the order the layer needs: layer-init, the state volume, the boot server container, the bridges, the reserve timer,
 #              and the pairing or the certificate put back (hps-agent-pair)
 #
@@ -223,12 +225,24 @@ step_network() {
 }
 
 #-------------------------------------------------------------------------------
+# monitoring: the checks, when the image has the packages
+#-------------------------------------------------------------------------------
+# layer-monitor says in one line when the image lacks the packages and then exits 0: the host is monitored only once its image has
+# them, and a boot never fails for that. It runs before the agent step, which reads the marker it leaves.
+step_monitoring() {
+  bash "$HERE/actions/layer-monitor"
+}
+
+#-------------------------------------------------------------------------------
 # agent: the allowlist and the profiles
 #-------------------------------------------------------------------------------
 step_agent() {
   local conf="$AGENT_ETC/agent.conf" sc="$AGENT_ETC/scripts.conf" name opts o p text top="" rest="" group=""
   local -A profiles=()
+  local -a lists=("$HERE/allowlist")
   [[ -f "$conf" ]] || die "the ctrl-exec agent package left no $conf: the allowlist cannot be wired in"
+  # the monitoring entry only where step_monitor set the checks up (the packages are in the image)
+  if [[ -f "$HPS_RUN_DIR/monitor-enabled" ]]; then lists+=("$HERE/monitor-allowlist"); fi
   if getent group ctrl-exec-agent > /dev/null 2>&1; then group=ctrl-exec-agent; fi
   {
     printf '# written by the HPS layer bundle from its allowlist (docs/BOOTSTRAP.md); changes are replaced at the next refresh\n'
@@ -239,14 +253,14 @@ step_agent() {
         continue
       fi
       printf '%s = %s/actions/%s%s\n' "$name" "$LIVE" "$name" "${opts:+ $opts}"
-    done < "$HERE/allowlist"
+    done < <(cat "${lists[@]}")
   } > "$HPS_RUN_DIR/scripts.conf.new"
   while read -r name opts; do
     [[ -z "$name" || "$name" == \#* ]] && continue
     for o in $opts; do
       if [[ "$o" == profile=* ]]; then profiles[${o#profile=}]=1; fi
     done
-  done < "$HERE/allowlist"
+  done < <(cat "${lists[@]}")
   if cmp -s "$HPS_RUN_DIR/scripts.conf.new" "$sc" 2> /dev/null; then
     log "allowlist: $(grep -vc '^#' "$sc") actions, as they were"
     rm -f "$HPS_RUN_DIR/scripts.conf.new"
@@ -334,6 +348,7 @@ layer_try "defaults" step_defaults
 layer_try "units" step_units
 layer_try "timesync" step_timesync
 layer_try "network" step_network
+layer_try "monitoring" step_monitoring
 layer_try "agent" step_agent
 layer_try "services" step_services
 

@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+#
+# layer-monitor - the monitoring checks of a disk host: what the node bundle's role_monitor does for a starter node
+# (node-manager/bundle/role, docs/BUNDLE.md "Monitoring"), done by the bootstrap layer for itself. Run by init
+# (bootstrap/init, step "monitoring") before the agent step, at every boot and at every bundle refresh.
+#
+# The image holds the programs (docs/BOOTSTRAP.md, "Monitoring"): the ctrl-exec plugin nagios-check (package
+# ctrl-exec-agent-plugins) and the standard checks (package monitoring-plugins-basic). The bundle holds the rest: this
+# script, the layer's usage checks (plugins/), the allowlist entry (monitor-allowlist) and the action (actions/nagios-check).
+#   present   one directory of real files in /run/hps/nagios-plugins (nagios-check refuses a plugin that resolves outside its
+#             directory): check_disk, check_load, check_procs from the standard plugins, check_mem from the ctrl-exec package,
+#             and the bundle's usage checks with the PATH line they carry filled in; the link /run/hps/nagios-check to the plugin;
+#             /etc/nagios-checks/checks.conf; and the marker /run/hps/monitor-enabled, which tells init to put monitor-allowlist
+#             in scripts.conf. Every file is written only when it differs, so a refresh changes nothing.
+#   absent    an image built before the packages were added (every disk host deployed before the rebuild): nothing is written,
+#             the marker is removed, one line says so, and the exit is 0. scripts.conf then has no nagios-check entry and
+#             the boot server's monitor records the host as NOT_MONITORED (docs/MONITORING.md).
+# The check set is that of a BASE node (role_monitor): a layer host runs the cluster's own guests, so it has vms and
+# guest_nics, and no zpool checks (it holds no pool). The monitor asks every host the same (nagios-check --all); what a host
+# answers is what its checks.conf names.
+# Exit: 0 done, or the packages are not there; 1 the bundle lacks a check or a file could not be written.
+# Test hooks: HPS_RUN_DIR, HPS_ROOT, HPS_NAGIOS_CHECK, HPS_STD_PLUGINS.
+
+set -uo pipefail
+
+RUN_DIR=${HPS_RUN_DIR:-/run/hps}
+ROOT=${HPS_ROOT:-}
+NAGIOS_CHECK=${HPS_NAGIOS_CHECK:-/usr/share/ctrl-exec/plugins/ce-agent-plugins/nagios-check/nagios-check.pl}
+STD_PLUGINS=${HPS_STD_PLUGINS:-/usr/lib/nagios/plugins}
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)
+BUNDLE=${HERE%/actions}
+PLUGDIR="$RUN_DIR/nagios-plugins"
+CONFDIR="$ROOT/etc/nagios-checks"
+MARKER="$RUN_DIR/monitor-enabled"
+# shellcheck disable=SC2016  # the line is written into the checks as it is: $PATH expands when a check runs
+PATH_LINE='export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"$PATH"'
+USAGE_PLUGINS="check_cpu check_net check_diskio check_fs check_swap_use check_vms check_guest_nics"
+
+log() { printf '[layer-monitor] %s\n' "$*" >&2; }
+
+# put <source file> <destination> <mode>: copy when the destination differs or is not there
+put() {
+  if cmp -s -- "$1" "$2" 2> /dev/null && [[ "$(stat -c %a -- "$2")" == "${3#0}" ]]; then
+    return 0
+  fi
+  install -m "$3" -- "$1" "$2.new" && mv -f -- "$2.new" "$2"
+}
+
+PLUGIN_MEM="${NAGIOS_CHECK%/*}/plugins/check_mem"
+missing=""
+[[ -x $NAGIOS_CHECK ]] || missing="$missing $NAGIOS_CHECK"
+[[ -f $PLUGIN_MEM ]] || missing="$missing $PLUGIN_MEM"
+for p in check_disk check_load check_procs; do
+  [[ -f $STD_PLUGINS/$p ]] || missing="$missing $STD_PLUGINS/$p"
+done
+if [[ -n $missing ]]; then
+  rm -f -- "$MARKER"
+  log "the image lacks the monitoring packages (ctrl-exec-agent-plugins, monitoring-plugins-basic; not there:${missing}): nagios-check is not allowlisted and the host stays NOT_MONITORED until the image is rebuilt"
+  exit 0
+fi
+
+tmp="${TMPDIR:-/tmp}/layer-monitor-$$"
+mkdir -p -- "$tmp" || { log "no temporary directory $tmp"; exit 1; }
+trap 'rm -rf -- "$tmp"' EXIT
+
+fail=0
+mkdir -p -- "$PLUGDIR" "$CONFDIR" || { log "cannot make $PLUGDIR and $CONFDIR"; exit 1; }
+for p in check_disk check_load check_procs; do
+  put "$STD_PLUGINS/$p" "$PLUGDIR/$p" 0755 || { log "cannot write $PLUGDIR/$p"; fail=1; }
+done
+put "$PLUGIN_MEM" "$PLUGDIR/check_mem" 0755 || { log "cannot write $PLUGDIR/check_mem"; fail=1; }
+for p in $USAGE_PLUGINS; do
+  if [[ ! -f $BUNDLE/plugins/$p ]]; then
+    log "the bundle has no plugins/$p"
+    fail=1
+    continue
+  fi
+  content="$(
+    cat -- "$BUNDLE/plugins/$p"
+    printf x
+  )"
+  content="${content%x}"
+  printf '%s' "${content//'# @HPS_PATH@'/$PATH_LINE}" > "$tmp/$p"
+  put "$tmp/$p" "$PLUGDIR/$p" 0755 || { log "cannot write $PLUGDIR/$p"; fail=1; }
+done
+
+if [[ "$(readlink -- "$RUN_DIR/nagios-check" 2> /dev/null || true)" != "$NAGIOS_CHECK" ]]; then
+  ln -sfn -- "$NAGIOS_CHECK" "$RUN_DIR/nagios-check" || { log "cannot link $RUN_DIR/nagios-check"; fail=1; }
+fi
+
+{
+  printf '# Written by the HPS layer bundle (layer-monitor); the IPS (hps-monitor) names the checks, this file says how.\n'
+  printf 'plugin_dir = %s\ntimeout = 10\nbudget = 50\n' "$PLUGDIR"
+  printf 'disk_root = check_disk -w 20%% -c 10%% -p /\n'
+  printf 'load = check_load -r -w 1.5,1.2,1 -c 3,2.5,2\n'
+  printf 'mem = check_mem -w 10 -c 5\n'
+  printf 'swap = check_swap_use -w 50 -c 80\n'
+  printf 'procs = check_procs -k -w 1000 -c 2000\n'
+  printf 'cpu = check_cpu\nnet = check_net\ndiskio = check_diskio\n'
+  printf 'disk_other = check_fs -a -w 80 -c 90\n'
+  printf 'vms = check_vms\nguest_nics = check_guest_nics\n'
+} > "$tmp/checks.conf"
+put "$tmp/checks.conf" "$CONFDIR/checks.conf" 0644 || { log "cannot write $CONFDIR/checks.conf"; fail=1; }
+
+if ((fail)); then
+  rm -f -- "$MARKER"
+  exit 1
+fi
+: > "$MARKER"
+log "monitoring checks in place: $(grep -vc '^#\|^plugin_dir\|^timeout\|^budget' "$CONFDIR/checks.conf") checks, nagios-check is allowlisted"
