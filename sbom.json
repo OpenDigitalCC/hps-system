@@ -924,16 +924,16 @@
         },
         {
           "name" : "hps:store-name",
-          "value" : "ctrl-exec-agent-0.14.7"
+          "value" : "ctrl-exec-agent-0.14.31"
         },
         {
           "name" : "hps:ecosystem",
           "value" : "nixos-starter"
         }
       ],
-      "purl" : "pkg:generic/ctrl-exec-agent@0.14.7?repository=nixos-starter",
+      "purl" : "pkg:generic/ctrl-exec-agent@0.14.31?repository=nixos-starter",
       "type" : "library",
-      "version" : "0.14.7"
+      "version" : "0.14.31"
     },
     {
       "name" : "e2fsprogs",

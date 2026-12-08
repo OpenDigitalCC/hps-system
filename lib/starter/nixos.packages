@@ -19,7 +19,7 @@ targetcli-fb
 # here. A new version is a new line: add-local, change the path, sync, and a node
 # takes it at its next bundle-refresh. Its closure holds the Perl modules (JSON is
 # the starter's own path) and openssl the agent needs, so none is listed.
-ctrl-exec-agent /nix/store/s9s4irf45ylxa3s6cmvl3c6iq9prbq9b-ctrl-exec-agent-0.14.7
+ctrl-exec-agent /nix/store/636rcdwkqyg3m40dmgsfaw55xc4b3vr3-ctrl-exec-agent-0.14.31
 # What the storage and compute scripts call and the starter does not have (step 3,
 # docs/BUNDLE.md "Storage and compute"). Each is the x86_64 store path the pinned
 # images use (upstream, signed by cache.nixos.org), named as it stands so that no

@@ -1,0 +1,1 @@
+- **Changed** the NixOS node agent: `lib/starter/nixos.packages` names `ctrl-exec-agent-0.14.31` (`636rcdwkqyg3m40dmgsfaw55xc4b3vr3`, was 0.14.7), built by name on the lab builder from the core 0.14.31 release and added to the lab IPS's local set; `sbom.json` regenerated. A node takes it at its next boot or bundle refresh. The Alpine agent apk is not rebuilt yet.
