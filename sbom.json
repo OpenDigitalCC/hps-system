@@ -1278,12 +1278,12 @@
         },
         {
           "name" : "hps:rev",
-          "value" : "382968384d7ea8fc9a3e15e1faf465a8454d7757"
+          "value" : "a71cd844c5b7c5c2d6a9b905b7a3da5d0ace6ce8"
         }
       ],
-      "purl" : "pkg:github/OpenDigitalCC/ctrl-exec@382968384d7ea8fc9a3e15e1faf465a8454d7757",
+      "purl" : "pkg:github/OpenDigitalCC/ctrl-exec@a71cd844c5b7c5c2d6a9b905b7a3da5d0ace6ce8",
       "type" : "library",
-      "version" : "382968384d7e"
+      "version" : "a71cd844c5b7"
     }
   ],
   "metadata" : {
