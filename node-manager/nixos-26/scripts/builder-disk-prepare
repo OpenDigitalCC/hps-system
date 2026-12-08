@@ -21,9 +21,27 @@
 # made (root: the build store, out: published pins, cache: the file binary
 # cache, src and inputs: fetched sources, state: build records and logs, tmp:
 # build directories) and hps-builder-http (the read-only server of out/) is
-# started. After a reboot the boot unit hps-builder-mount mounts the same disk
-# by its label; it never formats.
+# started.
 #
+# The mount is made by the boot unit hps-builder-mount (systemctl restart: the
+# unit is a oneshot that stays active, so a plain start would do nothing), NOT
+# by a mount in this script. A node script runs in a mount namespace of its
+# own, and a mount made there ends with the script: the host would have no
+# disk. The unit is run by systemd, in the host's namespace, and mounts the
+# disk by its label, as at every boot; it never formats. Afterwards:
+#
+#   mount visible here    (findmnt in this namespace) the directories are made
+#                         here, as before
+#   mount not visible     whether a mount made by systemd shows in this
+#                         namespace depends on mount propagation; the mount is
+#                         then confirmed on the host (systemd-run findmnt), and
+#                         the directories and the chmod are made there
+#                         (systemd-run mkdir, chmod), then confirmed again
+#   mount nowhere         exit 1, nothing is printed as BUILDER-DISK
+#
+# BUILDER-DISK is printed only for a disk mounted on the host, from the device
+# asked for.
+##
 # Idempotent: run again on a prepared and mounted disk, it changes nothing. A
 # mount point that already holds files, or another device, is refused.
 #
@@ -39,6 +57,7 @@ set -euo pipefail
 : "${HPS_BUILDER_ROOT:=}"
 
 LABEL=hps-builder
+MOUNT_UNIT=hps-builder-mount.service
 DEV=""
 MNT="$HPS_BUILDER_ROOT/var/lib/hps-builder"
 DIRS="root out cache src inputs state tmp"
@@ -164,19 +183,69 @@ precheck_mount() {
   fi
 }
 
-mount_disk() {
-  local src d
-  src=$(mounted_source "$MNT")
-  if [[ -n "$src" ]]; then
-    log "$MNT is already mounted from $DEV"
-  else
-    run mkdir -p -- "$MNT"
-    run mount -t ext4 -o noatime -- "$DEV" "$MNT"
-  fi
+# host_run <command...>: run in the host's namespace, as a transient unit of
+# systemd (full root, outside this script's mount namespace), and wait for it.
+# --pipe hands its output back. PATH: the unit would get systemd's default.
+host_run() {
+  run systemd-run --wait --collect --quiet --pipe --setenv "PATH=$PATH" -- "$@" < /dev/null
+}
+
+# host_source: the device mounted at the mount point on the host, or nothing.
+host_source() {
+  local src
+  src=$(host_run findmnt -n -o SOURCE --mountpoint "$MNT" || true)
+  printf '%s' "$src"
+}
+
+unmounted() {
+  log "$*"
+  exit 1
+}
+
+make_dirs_here() {
+  local d
   for d in $DIRS; do
     run mkdir -p -- "$MNT/$d"
   done
   run chmod 0755 -- "$MNT" "$MNT/out"
+}
+
+make_dirs_on_host() {
+  local d paths=()
+  for d in $DIRS; do
+    paths+=("$MNT/$d")
+  done
+  host_run mkdir -p -- "${paths[@]}"
+  host_run chmod 0755 -- "$MNT" "$MNT/out"
+}
+
+mount_disk() {
+  local src hsrc
+  src=$(mounted_source "$MNT")
+  if [[ -n "$src" ]]; then
+    log "$MNT is already mounted from $src"
+    make_dirs_here
+    return 0
+  fi
+  if ! run systemctl restart "$MOUNT_UNIT"; then
+    unmounted "systemctl restart $MOUNT_UNIT failed: $DEV is not mounted (systemctl status $MOUNT_UNIT)"
+  fi
+  src=$(mounted_source "$MNT")
+  if [[ -n "$src" ]]; then
+    same_device "$src" "$DEV" || unmounted "$MNT is mounted from $src after $MOUNT_UNIT, not $DEV"
+    log "$MOUNT_UNIT mounted $src at $MNT (visible here)"
+    make_dirs_here
+    return 0
+  fi
+  log "$MNT is not a mount in this namespace after $MOUNT_UNIT: asking the host"
+  hsrc=$(host_source)
+  [[ -n "$hsrc" ]] || unmounted "$MNT is not mounted on the host after $MOUNT_UNIT: $DEV is not mounted (journalctl -u $MOUNT_UNIT)"
+  same_device "$hsrc" "$DEV" || unmounted "$MNT is mounted on the host from $hsrc after $MOUNT_UNIT, not $DEV"
+  make_dirs_on_host
+  hsrc=$(host_source)
+  [[ -n "$hsrc" ]] || unmounted "$MNT is no longer a mount on the host after making its directories"
+  same_device "$hsrc" "$DEV" || unmounted "$MNT is mounted on the host from $hsrc, not $DEV"
+  log "$MNT is mounted from $DEV on the host, not visible here: directories made on the host"
 }
 
 main() {

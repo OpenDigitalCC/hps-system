@@ -25,22 +25,26 @@ teardown() {
 
 @test "disk-prepare: a blank device is formatted ext4 labelled hps-builder, mounted, its directories made, the server started" {
   p3_202_blank vdb
+  p3_202_unit_mounts "$HPS_DEV/vdb"
   run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "BUILDER-DISK $HPS_DEV/vdb formatted=yes mount=$MNT" ]
+  # every command is logged on stderr
+  [[ "$output" == *"+ mkfs.ext4 -q -L hps-builder"* ]]
   grep -qxF "mkfs.ext4 -q -L hps-builder -m 0 -- $HPS_DEV/vdb" "$SHIM_LOG"
-  grep -qxF "mount -t ext4 -o noatime -- $HPS_DEV/vdb $MNT" "$SHIM_LOG"
+  # the mount is the boot unit's, made by systemd; the script runs no mount of its own
+  grep -qxF "systemctl restart hps-builder-mount.service" "$SHIM_LOG"
+  run ! grep -q '^mount ' "$SHIM_LOG"
   for d in root out cache src inputs state tmp; do
     [ -d "$MNT/$d" ]
   done
   grep -qxF "systemctl start hps-builder-http.service" "$SHIM_LOG"
-  # every command is logged on stderr
-  [[ "$output" == *"+ mkfs.ext4 -q -L hps-builder"* ]]
 }
 
 @test "disk-prepare: a prepared disk is mounted and never formatted again; a second run changes nothing" {
   p3_202_blank vdb
   printf 'DEVNAME=%s\nLABEL=hps-builder\nTYPE=ext4\n' "$HPS_DEV/vdb" > "$STATE/sig.vdb"
+  p3_202_unit_mounts "$HPS_DEV/vdb"
   run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "BUILDER-DISK $HPS_DEV/vdb formatted=no mount=$MNT" ]
@@ -49,7 +53,7 @@ teardown() {
   run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "BUILDER-DISK $HPS_DEV/vdb formatted=no mount=$MNT" ]
-  run ! grep -qE '^(mkfs|mount )' "$SHIM_LOG"
+  run ! grep -qE '^(mkfs|mount |systemctl restart)' "$SHIM_LOG"
 }
 
 @test "disk-prepare: a device with any other signature is refused and nothing is written" {
@@ -71,6 +75,7 @@ teardown() {
 
 @test "disk-prepare: a by-id path is taken; other device names and options are refused or usage" {
   p3_202_blank disk/by-id/virtio-builder0
+  p3_202_unit_mounts "$HPS_DEV/disk/by-id/virtio-builder0"
   run bash "$S/builder-disk-prepare" "$HPS_DEV/disk/by-id/virtio-builder0"
   [ "$status" -eq 0 ]
   local d
@@ -99,6 +104,88 @@ teardown() {
   [ "$status" -eq 3 ]
   [[ "$output" == *"already holds files"* ]]
   run ! grep -q mkfs "$SHIM_LOG"
+}
+
+@test "disk-prepare: the mount is made by hps-builder-mount.service (restart, a oneshot that already ran), never by the script's own mount" {
+  p3_202_blank vdb
+  p3_202_unit_mounts "$HPS_DEV/vdb"
+  run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "BUILDER-DISK $HPS_DEV/vdb formatted=yes mount=$MNT" ]
+  grep -qxF "systemctl restart hps-builder-mount.service" "$SHIM_LOG"
+  run ! grep -qE '^mount |^systemctl start hps-builder-mount' "$SHIM_LOG"
+  # visible here: the directories are made in the script's own namespace
+  run ! grep -q '^systemd-run' "$SHIM_LOG"
+  [ -d "$MNT/out" ]
+  # the unit runs before the server
+  [ "$(grep -n -m1 '^systemctl restart hps-builder-mount' "$SHIM_LOG" | cut -d: -f1)" -lt "$(grep -n -m1 '^systemctl start hps-builder-http' "$SHIM_LOG" | cut -d: -f1)" ]
+}
+
+@test "disk-prepare: a mount the script does not see is confirmed on the host and its directories and chmod made there" {
+  p3_202_blank vdb
+  p3_202_unit_mounts "$HPS_DEV/vdb"
+  touch "$STATE/invisible"
+  run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "BUILDER-DISK $HPS_DEV/vdb formatted=yes mount=$MNT" ]
+  [[ "$output" == *"not a mount in this namespace"* ]]
+  run ! grep -q '^mount ' "$SHIM_LOG"
+  # the host is asked with findmnt, before and after the directories
+  [ "$(grep -c '^systemd-run --wait --collect --quiet --pipe --setenv PATH=.* -- findmnt -n -o SOURCE --mountpoint ' "$SHIM_LOG")" -eq 2 ]
+  grep -q '^systemd-run --wait --collect --quiet --pipe --setenv PATH=.* -- mkdir -p -- '"$MNT"'/root '"$MNT"'/out ' "$SHIM_LOG"
+  grep -q '^systemd-run --wait --collect --quiet --pipe --setenv PATH=.* -- chmod 0755 -- '"$MNT $MNT"'/out$' "$SHIM_LOG"
+  [ -d "$MNT/tmp" ]
+  grep -qxF "systemctl start hps-builder-http.service" "$SHIM_LOG"
+}
+
+@test "disk-prepare: a mount the script does not see is idempotent: a second run restarts the unit and changes nothing else" {
+  p3_202_blank vdb
+  p3_202_unit_mounts "$HPS_DEV/vdb"
+  touch "$STATE/invisible"
+  run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
+  [ "$status" -eq 0 ]
+  : > "$SHIM_LOG"
+  run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "BUILDER-DISK $HPS_DEV/vdb formatted=no mount=$MNT" ]
+  run ! grep -qE '^(mkfs|mount )' "$SHIM_LOG"
+}
+
+@test "disk-prepare: no mount anywhere after the unit exits 1 and never prints BUILDER-DISK" {
+  p3_202_blank vdb
+  # the unit ran and found no disk: nothing is mounted here or on the host
+  run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"is not mounted on the host after hps-builder-mount.service"* ]]
+  run ! grep -q 'BUILDER-DISK' <<< "$output"
+  run ! grep -q '^systemctl start hps-builder-http' "$SHIM_LOG"
+  # the directories are not made on a host that has no mount
+  run ! grep -qE '^systemd-run .* -- (mkdir|chmod) ' "$SHIM_LOG"
+  [ ! -d "$MNT/out" ]
+}
+
+@test "disk-prepare: a failing unit exits 1, no BUILDER-DISK, no server; a unit that mounts another device is refused" {
+  p3_202_blank vdb
+  p3_202_blank vdc
+  echo 1 > "$STATE/unit-rc"
+  run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl restart hps-builder-mount.service failed"* ]]
+  run ! grep -q 'BUILDER-DISK' <<< "$output"
+  rm -f "$STATE/unit-rc"
+  p3_202_unit_mounts "$HPS_DEV/vdc"
+  run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not $HPS_DEV/vdb"* ]]
+  run ! grep -q 'BUILDER-DISK' <<< "$output"
+  run ! grep -q '^systemctl start hps-builder-http' "$SHIM_LOG"
+  # the same for a mount seen only on the host
+  rm -f "$STATE/mounts" "$STATE/hostmounts"
+  touch "$STATE/invisible"
+  run bash "$S/builder-disk-prepare" "$HPS_DEV/vdb"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"on the host from $HPS_DEV/vdc after hps-builder-mount.service, not $HPS_DEV/vdb"* ]]
+  run ! grep -qE '^systemd-run .* -- (mkdir|chmod) ' "$SHIM_LOG"
 }
 
 # --- hps-builder-mount ------------------------------------------------------------

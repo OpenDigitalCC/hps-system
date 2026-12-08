@@ -4,6 +4,11 @@
 # files, with blkid, mkfs.ext4 and systemctl replaced for the builder:
 #   labelled          devices blkid -t LABEL=hps-builder lists, one per line
 #   unit-state        what systemctl show -p ActiveState reports (default inactive)
+#   unit-mounts       the device systemctl restart hps-builder-mount.service mounts
+#                     at $MNT (absent: the unit finds no disk and mounts nothing)
+#   unit-rc           exit status of that systemctl call (absent: 0)
+#   invisible         the unit's mount is made on the host only (hostmounts), not in
+#                     the script's own namespace (mounts); systemd-run commands see both
 
 p3_202_setup() {
   p3_171_setup
@@ -40,7 +45,34 @@ echo "systemctl $*" >> "$SHIM_LOG"
 if [[ "$1" == show ]]; then
   cat "$STATE/unit-state" 2> /dev/null || echo inactive
 fi
+if [[ "$1" == restart || "$1" == start ]] && [[ "${2:-}" == hps-builder-mount.service ]]; then
+  [[ -f "$STATE/unit-rc" ]] && exit "$(cat "$STATE/unit-rc")"
+  if [[ -s "$STATE/unit-mounts" ]]; then
+    mkdir -p "$MNT"
+    echo "$MNT $(cat "$STATE/unit-mounts")" >> "$STATE/hostmounts"
+    [[ -e "$STATE/invisible" ]] || echo "$MNT $(cat "$STATE/unit-mounts")" >> "$STATE/mounts"
+  fi
+fi
 exit 0
+SHIM
+  # findmnt in the host's namespace (HOST_NS=1, set by the systemd-run shim)
+  # also sees what the unit mounted outside the script's namespace.
+  cat > "$TEST_DIR/bin/findmnt" <<'SHIM'
+#!/usr/bin/env bash
+echo "findmnt $*" >> "$SHIM_LOG"
+dir="${@: -1}"
+tables=("$STATE/mounts")
+[[ "${HOST_NS:-0}" == 1 ]] && tables+=("$STATE/hostmounts")
+src=$(cat "${tables[@]}" 2> /dev/null | awk -v d="$dir" '$1 == d {print $2; exit}')
+[[ -n "$src" ]] || exit 1
+echo "$src"
+SHIM
+  cat > "$TEST_DIR/bin/systemd-run" <<'SHIM'
+#!/usr/bin/env bash
+echo "systemd-run $*" >> "$SHIM_LOG"
+while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done
+shift
+HOST_NS=1 exec "$@"
 SHIM
   chmod +x "$TEST_DIR"/bin/*
 }
@@ -79,4 +111,9 @@ p3_202_input() {
   mkdir -p "$STATE/www/packages/builder"
   cp "$tar" "$STATE/www/packages/builder/$name-${sum:0:16}.tar.gz"
   printf '%s\n' "$sum"
+}
+
+# p3_202_unit_mounts <device>: hps-builder-mount.service will mount <device>.
+p3_202_unit_mounts() {
+  printf '%s\n' "$1" > "$STATE/unit-mounts"
 }

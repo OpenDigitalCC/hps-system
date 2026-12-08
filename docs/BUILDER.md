@@ -38,6 +38,29 @@ never formats:
 /var/lib/hps-builder/tmp        build directories, nix's fetch cache
 ```
 
+**Who mounts the disk.** A node script runs through the agent's executor in a
+mount namespace of its own, and a mount made there ends with the script: the
+host would have no disk. `builder-disk-prepare` therefore never runs `mount`.
+After the format it runs `systemctl restart hps-builder-mount.service` (a
+oneshot that stays active, so `start` would do nothing), and systemd mounts the
+disk by its label in the host's namespace, as at every boot. The script then
+asks `findmnt` in its own namespace:
+
+- Visible: it makes the directories and the `chmod` itself.
+- Not visible (mount propagation does not carry the new mount into the
+  script's namespace): it confirms the mount on the host with
+  `systemd-run --wait --collect --quiet --pipe -- findmnt -n -o SOURCE --mountpoint /var/lib/hps-builder`,
+  makes the directories and the `chmod` through `systemd-run ... mkdir -p` and
+  `chmod`, and confirms the mount again the same way.
+- Not mounted at all, or mounted from another device: exit 1 with a line that
+  says so, no `BUILDER-DISK` line, the server is not started.
+
+`BUILDER-DISK` is printed only for a disk mounted on the host. Refusals (a
+device with a signature, a mount point that holds files or another device) and
+the rule that only a blank device is formatted are unchanged. `builder-status`
+and the other builder scripts read the mount at the start of each call, so
+they see a mount that systemd made before the call.
+
 The netboot image's own store is a squashfs with a RAM upper layer whose
 database is registered anew at every boot; a build cache there would be lost
 at each reboot and fill RAM. The build store is a second Nix store on the
