@@ -12,7 +12,9 @@
 # bootstrap-ips-net, bootstrap-ips-image and bootstrap-ips-seed are the three steps that make a disk host able to start the boot server
 # container (hps-bootstrap ips-net, ips-image, ips-seed; docs/BOOTSTRAP.md, "The boot server on a disk host"): the container's bridge and
 # address in bootstrap.conf, its image archive on hps-persist, its srv and hps-system directories on the state volume. Each is a dry run
-# unless --apply, refuses while hps-ips.service runs (net, seed), and takes only the arguments the verb builds.
+# unless --apply, refuses while hps-ips.service runs (net, seed), and takes only the arguments the verb builds (bootstrap-ips-image --remove
+# takes the container away again). ips-status takes no argument and changes nothing: the unit, the container, the listening sockets and
+# the connections of the boot server container (hps-bootstrap ips-status).
 # bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
 # with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup,
@@ -31,6 +33,7 @@ bootstrap-ips-seed profile=bootstrap
 state-key-remote profile=bootstrap
 key-server-remote profile=bootstrap
 disk-show profile=bootstrap
+ips-status profile=bootstrap
 # the node scripts of bootstrap-image/node-scripts
 vm-define profile=node
 vm-start profile=node

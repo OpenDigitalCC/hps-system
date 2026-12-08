@@ -112,6 +112,11 @@ firewall_close() {
 start() {
   [[ -d "$IPSDIR/srv" ]] || refuse "no $IPSDIR/srv (cnh-ips-bootstrap fills it)"
   [[ -d "$IPSDIR/hps-system" ]] || refuse "no $IPSDIR/hps-system (cnh-ips-bootstrap fills it)"
+  # The bootstrap layer's unit names its storage.conf in CONTAINERS_STORAGE_CONF (bootstrap-ips-prepare writes it); podman then keeps
+  # its store on the state volume. A container host sets nothing, and nothing here changes for it.
+  if [[ -n "${CONTAINERS_STORAGE_CONF:-}" ]]; then
+    [[ -r "$CONTAINERS_STORAGE_CONF" ]] || refuse "CONTAINERS_STORAGE_CONF names $CONTAINERS_STORAGE_CONF, which is not there (bootstrap-ips-prepare writes it; the container store is on the state volume)"
+  fi
   run ip link set dev "$IFACE" up
   run ip addr replace "$ADDRESS" dev "$IFACE"
   firewall_open

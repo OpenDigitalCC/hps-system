@@ -60,7 +60,7 @@ for a in "$@"; do
   case "$a" in -*) ;; *) verb="$a"; break ;; esac
 done
 case "$verb" in
-  is-active) u="${@: -1}"; [[ -e "$TEST_DIR/active/$u" ]] ;;
+  is-active) u="${@: -1}"; if [[ -f "$TEST_DIR/state/$u" ]]; then cat "$TEST_DIR/state/$u"; [[ "$(cat "$TEST_DIR/state/$u")" == active ]]; else [[ -e "$TEST_DIR/active/$u" ]]; fi ;;
   start | restart) for a in "$@"; do case "$a" in *.service | *.target | *.timer) touch "$TEST_DIR/active/$a" ;; esac; done ;;
   *) exit 0 ;;
 esac
@@ -178,13 +178,50 @@ disk_host() {
   run bash "$HPS_RUN_DIR/bundle/init" boot
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-reserve-refresh.timer libvirtd.service' "$CALLS"
-  ! grep -q 'hps-ips.service' "$CALLS"
+  ! grep -q 'start.*hps-ips.service' "$CALLS"
   [[ "$output" == *"names no boot server image (IPS_IMAGE): hps-ips.service is not started"* ]]
   : > "$CALLS"
   disk_host 'IPS_IMAGE=hps-ips:1
 '
   run bash "$HPS_RUN_DIR/bundle/init" refresh
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service' "$CALLS"
+}
+
+@test "a refresh of a host whose image keys were removed stops a looping hps-ips.service and resets it; a failed one is reset; a running one is left" {
+  unpack_layer
+  mkdir -p "$TEST_DIR/state"
+  disk_host
+  # the unit retries every 15 s (prepare refuses without IPS_IMAGE): is-active says "activating"
+  printf 'activating\n' > "$TEST_DIR/state/hps-ips.service"
+  : > "$CALLS"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl stop hps-ips.service' "$CALLS"
+  grep -qx 'systemctl reset-failed hps-ips.service' "$CALLS"
+  ! grep -q 'start.*hps-ips.service' "$CALLS"
+  [[ "$output" == *"hps-ips.service is retrying with no boot server image named: stopped"* ]]
+  printf 'failed\n' > "$TEST_DIR/state/hps-ips.service"
+  : > "$CALLS"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  ! grep -q 'systemctl stop hps-ips.service' "$CALLS"
+  grep -qx 'systemctl reset-failed hps-ips.service' "$CALLS"
+  printf 'active\n' > "$TEST_DIR/state/hps-ips.service"
+  : > "$CALLS"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  ! grep -q 'systemctl stop hps-ips.service' "$CALLS"
+  ! grep -q 'reset-failed hps-ips.service' "$CALLS"
+  [[ "$output" == *"runs although bootstrap.conf names no boot server image: left running"* ]]
+  # the same host with its image keys back: started, not stopped
+  printf 'activating\n' > "$TEST_DIR/state/hps-ips.service"
+  disk_host 'IPS_IMAGE=hps-ips:1
+'
+  : > "$CALLS"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  ! grep -q 'systemctl stop hps-ips.service' "$CALLS"
   grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service' "$CALLS"
 }
 

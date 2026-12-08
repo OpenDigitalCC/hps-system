@@ -99,6 +99,41 @@ conf_set() {
   return 0
 }
 
+# ---- the container store of the boot server (docs/BOOTSTRAP.md, "The boot server on a disk host") ------------------------------------
+# The layer runs from a live-boot root that is an overlayfs, which podman's overlay driver cannot sit on. The store of the boot server
+# container is on the state volume instead: one storage.conf, named through CONTAINERS_STORAGE_CONF (the unit sets it too), puts the
+# graph root at <state>/containers/storage and the run root under /run. Every podman call of the layer's scripts runs after
+# ips_storage_use. Test hooks: HPS_IPSCMD_STATE_MOUNTED (1 or 0 in place of the mount test), HPS_IPS_STORAGE_CONF, HPS_IPS_RUNROOT.
+
+# ips_state_mounted DIR: the state volume is mounted at DIR
+ips_state_mounted() {
+  if [[ -n ${HPS_IPSCMD_STATE_MOUNTED:-} ]]; then
+    [[ $HPS_IPSCMD_STATE_MOUNTED == 1 ]]
+    return
+  fi
+  findmnt -n --mountpoint "$1" > /dev/null 2>&1
+}
+
+# ips_storage_use STATE: refuses (returns 1, CONF_ERR set) while the state volume is not mounted at STATE, so that the store is never
+# made on the RAM root; else writes the storage.conf (by rename) and exports CONTAINERS_STORAGE_CONF.
+# shellcheck disable=SC2034  # CONF_ERR is read by the script that sourced this file
+ips_storage_use() {
+  local state=$1 conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf} run=${HPS_IPS_RUNROOT:-/run/hps-ips/containers}
+  if ! ips_state_mounted "$state"; then
+    CONF_ERR="the state volume is not mounted at $state (hps-state.target): the container store lives on it and is never put on the RAM root"
+    return 1
+  fi
+  if ! { mkdir -p -- "${conf%/*}" "$run" "$state/containers/storage" \
+    && printf '# written by the HPS layer bundle at every start of hps-ips.service\n[storage]\ndriver = "overlay"\nrunroot = "%s"\ngraphroot = "%s/containers/storage"\n' \
+      "$run" "$state" > "$conf.new.$$" \
+    && mv -f -- "$conf.new.$$" "$conf"; } 2> /dev/null; then
+    rm -f -- "$conf.new.$$" 2> /dev/null || true
+    CONF_ERR="cannot write the storage configuration $conf or make $state/containers/storage"
+    return 1
+  fi
+  export CONTAINERS_STORAGE_CONF=$conf
+}
+
 conf_check_value() {
   local kind=$1 v=$2 o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' p
   case $kind in

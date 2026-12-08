@@ -27,8 +27,9 @@
 #   ips         the boot server container of this host (docs/BOOTSTRAP.md, "The boot server on a disk host"): the three image keys of
 #               bootstrap.conf and whether the archive is on hps-persist (with its size), IPS_BRIDGE and IPS_CONTAINER_ADDRESS (with
 #               the defaults they stand for), and, when the state volume is mounted, whether srv/ and hps-system/ exist on it, their
-#               .prev copies, and the generation srv was seeded from (ips-seed.meta), or the name of the new cluster it was made as. Names, sizes and that one record: no key and no
-#               file of the volume is read.
+#               .prev copies, and the generation srv was seeded from (ips-seed.meta), or the name of the new cluster it was made as; and
+#               the container store (containers/storage: present, its size in MiB, and whether the image of IPS_IMAGE is among the names
+#               of its images.json: yes or no). Names, sizes and that one record: no key and no other file of the volume is read.
 #   efibootmgr  efibootmgr -v, when the host started under UEFI
 #
 # Exit: 0 read (what could not be read is said in its section), 2 usage, 3 refused (not root), 4 lsblk is missing.
@@ -334,6 +335,23 @@ ips_section() {
   fi
   size=$(stat -c %s "$state/ips.env" 2> /dev/null || true)
   if [[ -n $size ]]; then echo "ips.env: present, $size bytes"; else echo "ips.env: none (written by bootstrap-ips-prepare at each start)"; fi
+  # the container store (graph root of the layer's storage.conf): present or not, its size, and whether the image is in it (the
+  # names of images.json are looked for; podman is not run and nothing else of the store is read)
+  local store=$state/containers/storage img
+  if [[ -d $store ]]; then
+    size=$(du -sk -- "$store" 2> /dev/null | cut -f1 || true)
+    echo "container store: present at $store${size:+, $((size / 1024)) MiB}"
+    img=$(conf_get IPS_IMAGE)
+    if [[ -z $img ]]; then
+      echo "image in the store: not known (IPS_IMAGE is not set)"
+    elif [[ -f $store/overlay-images/images.json ]] && grep -qF -- "$img\"" "$store/overlay-images/images.json" 2> /dev/null; then
+      echo "image in the store: yes"
+    else
+      echo "image in the store: no"
+    fi
+  else
+    echo "container store: none (bootstrap-ips-prepare makes it at the first start of hps-ips.service)"
+  fi
 }
 ips_section
 

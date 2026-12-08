@@ -11,6 +11,11 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+# The container store is on the state volume (<state>/containers/storage), never on the RAM root: the live-boot root is an overlayfs
+# and podman's overlay driver refuses to run over it (job 49). bootstrap-ips-prepare writes this file from STATE_MOUNT at every start,
+# before it first runs podman; every podman call of the unit (prepare, hps-ips-launch start and stop) reads it through this variable.
+# The container host's unit does not set it, so hps-ips-launch is unchanged there.
+Environment=CONTAINERS_STORAGE_CONF=/run/hps/ips-containers-storage.conf
 # Refuses (and the restart policy tries again) while another boot server answers on the network; loads the image from its
 # archive; writes ips.env (bootstrap-ips-prepare).
 ExecStartPre=/usr/local/sbin/bootstrap-ips-prepare

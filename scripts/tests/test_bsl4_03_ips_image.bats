@@ -146,7 +146,7 @@ esac
 EOF
   chmod +x "$TEST_DIR/bin/guard" "$TEST_DIR/bin/podman"
   img --apply > /dev/null
-  HPS_IPS_DIR="$TEST_DIR/ipsdir" HPS_GUARD="$TEST_DIR/bin/guard" run bash "$P"
+  HPS_IPS_DIR="$TEST_DIR/ipsdir" HPS_GUARD="$TEST_DIR/bin/guard" HPS_IPSCMD_STATE_MOUNTED=1 HPS_IPS_STORAGE_CONF="$TEST_DIR/ips-storage.conf" HPS_IPS_RUNROOT="$TEST_DIR/ips-run" run bash "$P"
   [ "$status" -eq 0 ]
   grep -q "podman load -i $TEST_DIR/persist/ips-image/hps-container-abc123.tar" "$TEST_DIR/calls"
   grep -qx "IMAGE=$IMG" "$TEST_DIR/ipsdir/ips.env"

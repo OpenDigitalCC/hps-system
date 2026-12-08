@@ -8,8 +8,11 @@
 #      that could not run (exit 2 of the guard) is said and does not stop the start: a cold start on a network that
 #      cannot be probed must still bring its boot server up. The layer's own address is the guard's own-ip, which never
 #      offers.
-#   2. The boot server image is there: already in the container store, or loaded from IPS_IMAGE_ARCHIVE (on hps-persist),
-#      whose sha256 must be IPS_IMAGE_SHA256 before it is loaded.
+#   0. (first) The container store: on the state volume, <STATE_MOUNT>/containers/storage, through a storage.conf that this
+#      writes (ips_storage_use of hps-conf.sh) and names in CONTAINERS_STORAGE_CONF for every podman call. The root of a disk
+#      boot is an overlayfs, which podman's overlay driver cannot sit on. The volume not mounted is refused (3).
+#   2. The boot server image is there: already in the container store (it stays there across boots), or loaded from
+#      IPS_IMAGE_ARCHIVE (on hps-persist), whose sha256 must be IPS_IMAGE_SHA256 before it is loaded.
 #   3. <STATE_MOUNT>/ips.env (IMAGE, IFACE, ADDRESS) is written from bootstrap.conf, the file hps-ips-launch reads. The
 #      container's address is IPS_CONTAINER_ADDRESS (a.b.c.d/prefix) when it is set, else IPS_ADDRESS with the prefix of
 #      HOST_ADDRESS; its bridge is IPS_BRIDGE when it is set, else BOOT_BRIDGE. The boot bridge is the boot NIC's
@@ -19,7 +22,8 @@
 #      IPS_ADDRESS stays the address the layer reaches its boot server at (bundle, time): it is never the container's
 #      address of a test host.
 # Exit: 0 ready, 3 refused (a key missing or malformed, another boot server answers, the archive does not match), 1 a command
-# failed. Test hooks: HPS_PERSIST, HPS_GUARD (the hps-dhcp-guard command), HPS_IPS_DIR (the state mount).
+# failed. Test hooks: HPS_PERSIST, HPS_GUARD (the hps-dhcp-guard command), HPS_IPS_DIR (the state mount), HPS_IPSCMD_STATE_MOUNTED,
+# HPS_IPS_STORAGE_CONF, HPS_IPS_RUNROOT (hps-conf.sh).
 
 set -euo pipefail
 umask 022
@@ -63,6 +67,10 @@ fi
 if [[ $ibr != "$br" ]]; then
   [[ -d ${HPS_NET_DIR:-/sys/class/net}/$ibr ]] || refuse "the bridge $ibr (IPS_BRIDGE) does not exist: hps-network.service makes it at the start of the layer (reboot, or systemctl restart hps-network.service)"
 fi
+
+# the container store is on the state volume: refused while it is not mounted (the RAM root cannot hold it); every podman call
+# below uses the storage.conf this writes
+ips_storage_use "$dir" || refuse "$CONF_ERR"
 
 # 1. no other boot server
 grc=0

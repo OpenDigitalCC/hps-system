@@ -672,10 +672,82 @@ Verb | Node script | Makes | Refuses
 `hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]` | `bootstrap-ips-image` | the archive `hps-persist/ips-image/hps-container-<id>.tar` and `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | a sha256 that is not the published one; too little room on `hps-persist` (the line names the free space and the need); an archive that holds another image than the one named
 `hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]` | `bootstrap-ips-seed` | `srv/` and `hps-system/` on the state volume, `srv.prev` and `hps-system.prev`, and `ips-seed.meta` | the container running; no replica, or one that does not verify; a replica more than N generations (default 5) behind this boot server's generation at the time of the call; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
 `hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A-B [--iface BRIDGE] [--address A.B.C.D/P] [--domain D] [--static-range A-B] [--replace] [--apply]` | `bootstrap-ips-seed` | `srv/` of a cluster of its own (made by `scripts/cluster-bootstrap.sh`) and `hps-system/`, `srv.prev` with `--replace`, and `ips-seed.meta` | the container running; an existing `srv` without `--replace`; a name equal to the calling boot server's cluster; an address or range inside a network of that cluster unless the host has a bridge of its own; a missing setting (each is named); see "A new cluster"
+`hps-bootstrap ips-image HOST --remove [--apply]` | `bootstrap-ips-image` | nothing new: it stops `hps-ips.service` if it runs or loops, removes `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE` and `IPS_IMAGE_SHA256` from `bootstrap.conf` (by rename, the old file kept as `bootstrap.conf.prev`) and leaves the archive, `srv`, `hps-system`, the container store and `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` where they are | `--archive` or `--image` with it; a host with no `bootstrap.conf`; a unit that cannot be stopped (`bootstrap.conf` is then as it was)
+`hps-bootstrap ips-status HOST` | `ips-status` | nothing: it reads (see "Reading the isolation of the container") | a host that is not of TYPE BSL
 
 `hps-bootstrap disk-show HOST` reports all of it in its section `ips`: the three image keys, whether the archive is on `hps-persist` and its
 size, `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` with the defaults they stand for, and, when the state volume is mounted, whether `srv` and
-`hps-system` exist (and their `.prev`), and the generation `srv` was seeded from, or `seed: new cluster NAME` for a `srv` made by `--new-cluster`.
+`hps-system` exist (and their `.prev`), and the generation `srv` was seeded from, or `seed: new cluster NAME` for a `srv` made by `--new-cluster`,
+and the container store: `container store: present at <state>/containers/storage, N MiB` or `none`, and `image in the store: yes`, `no` or
+`not known`. The image is looked for among the names of the store's `overlay-images/images.json` (a name that ends with `IPS_IMAGE`, as podman
+stores `localhost/<name>`); podman is not run and nothing else of the store is read.
+
+### The container store
+
+The layer runs from a live-boot root, which is an overlayfs. podman's default storage (`/var/lib/containers`) is on that root, and its
+`overlay` driver refuses to run on an overlayfs: `Error: configure storage: 'overlay' is not supported over overlayfs, a mount_program is
+required` (lab job 49, the first `podman load` of `bootstrap-ips-prepare`). The unit then failed and was tried again every 15 seconds.
+
+The store of the boot server container is on the state volume (ext4 on LUKS, where `overlay` runs): the graph root is
+`<STATE_MOUNT>/containers/storage` (`/var/lib/hps-ips/containers/storage`) and the run root is `/run/hps-ips/containers` (tmpfs). The
+mechanism is one `storage.conf`, which `bootstrap-ips-prepare` writes to `/run/hps/ips-containers-storage.conf` at every start (by rename, after
+it has seen that the state volume is mounted), and which is named through `CONTAINERS_STORAGE_CONF`:
+
+- in the unit (`Environment=` of `hps-ips.service`), so that every command of the unit reads it: `bootstrap-ips-prepare` (`podman image
+  exists`, `podman load`), `hps-ips-launch start` (`podman run`) and `hps-ips-launch stop` (`podman stop`);
+- in the scripts' common library (`ips_storage_use` of `hps-conf.sh`, which `bootstrap-ips-prepare` calls before its first podman command and
+  which exports the variable for its children), and in `ips-status`, which reads the container through the same file.
+
+An environment variable and a file were chosen over `--root` and `--runroot` on each command because a command that one of the callers forgot to
+give them would use the RAM root again, and because `podman stop` and `podman run` are run by `hps-ips-launch`, which the container host shares:
+the launcher then has no argument of the layer in it. `hps-ips-launch` is changed in one place only: when `CONTAINERS_STORAGE_CONF` is set and
+names no file, `start` refuses (exit 3) in one line. When the variable is not set, which is the container host's case (its unit never sets it),
+the launcher runs the same commands with the same arguments as before; a test holds that.
+
+The state volume not mounted is refused by `bootstrap-ips-prepare` (exit 3, one line: the container store lives on the state volume and is never put
+on the RAM root); nothing is written, no podman command runs. The store keeps the image across boots: `bootstrap-ips-prepare` loads the archive only
+when `podman image exists` says the store lacks the image, so a reboot loads the 218 MB archive no more. `ips-seed` makes and replaces `srv/` and
+`hps-system/` only and does not touch `containers/`. The volume holds `replica/`, `srv/`, `hps-system/` and `containers/` (and the seed's
+`.prev` copies and `ips-seed.meta`). No other script of the layer runs podman: `ips-seed`, `ips-net` and `ips-image` ask systemd whether the unit
+runs, and `disk-show` reads one file of the store.
+
+### Taking the container away
+
+`hps-bootstrap ips-image HOST --remove [--apply]` is the way back from `ips-image`. The dry run says what it would stop and remove. With
+`--apply` the node script stops `hps-ips.service` (the launcher gives the container 30 seconds), resets its failed state, and removes the three
+image keys from `bootstrap.conf`, by rename with the old file kept as `bootstrap.conf.prev`. The archive on `hps-persist`, `srv/`,
+`hps-system/`, the container store and the keys `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` stay. `init` starts `hps-ips.service` only where
+`IPS_IMAGE` is set, so the unit is not started again at a boot or a refresh; and a refresh on a host that names no image stops a unit that is still
+retrying and resets a failed one ("The layer's init"). `hps-bootstrap ips-image HOST --apply` puts the container back: the archive is there
+already (it is not fetched again), the three keys return and the store still holds the image, so the next start loads nothing.
+
+### Reading the isolation of the container
+
+`hps-bootstrap ips-status HOST` runs the allowlisted script `ips-status` (profile `bootstrap`, no input) and changes nothing. It answers, with no
+shell on the host, whether a test container is isolated. The container shares the host's network, so what matters is what listens and where:
+
+```
+unit: hps-ips.service active restarts 0
+container: running
+state volume: mounted at /var/lib/hps-ips
+bridge: br-ips   address: 10.9.0.5/24
+bridge ports: none
+CONTAINER-ADDRESS tcp 10.9.0.5 80 lighttpd container
+WILDCARD udp 0.0.0.0 67 dnsmasq container
+LOOPBACK tcp 127.0.0.1 631 cupsd host
+remote 10.9.0.0/24 2
+```
+
+- The unit state, the restart count, and the container's state from podman (through the layer's `storage.conf`; `none`, or `not known` while the
+  unit has not started since the boot and the file is not there).
+- `IFACE` and `ADDRESS` of `ips.env` (no other key: not the image) and the ports of that bridge (`/sys/class/net/<bridge>/brif`).
+- Every listening socket of `ss -H -lntup`, of the container and of the host: the class, the protocol, the local address, the port, the name of the
+  process and the scope (`container` when a process of the socket is in the cgroup of the container's `libpod-<id>.scope`, else `host`). The class
+  is `CONTAINER-ADDRESS` (bound to the address of `ips.env`), `LOOPBACK`, `WILDCARD` (`0.0.0.0`, `::`, `*`) or `OTHER-ADDRESS`. A
+  wildcard line starts with the word `WILDCARD`, so a job greps `^WILDCARD`: a test container that is isolated has none of scope `container`.
+- Each established TCP connection of the host counted under the /24 of its peer (`remote 192.0.2.0/24 3`; IPv6 peers counted as `remote ipv6 N`).
+  The peer's port, the local port and addresses, and the payload are not printed.
+- It prints no key material, no environment, no command line and no process id.
 
 ### The bridge and the address of the container
 
@@ -764,8 +836,13 @@ port that the layer makes, and the address is outside every network of the real 
 3. Restart the layer's network so the bridge exists (a reboot of the host; `hps-network.service` is not allowlisted).
 4. `hps-bootstrap ips-image HOST --apply`. The dry run says the archive, its size and the room.
 5. `hps-node bundle-refresh HOST`: its `init` starts `hps-ips.service` (or the host's next boot does).
-6. `hps-bootstrap disk-show HOST` shows the `ips` section whole, with `seed: new cluster NAME`; the journal of `hps-ips` shows the guard line,
-   `ips.env` and the container.
+6. `hps-bootstrap disk-show HOST` shows the `ips` section whole, with `seed: new cluster NAME`, the container store and `image in the store: yes`
+   once the unit has started; the journal of `hps-ips` shows the guard line, `ips.env` and the container.
+7. `hps-bootstrap ips-status HOST` is the isolation read, taken before anything else is done on the host: the container's bridge and address, the
+   bridge's ports, and every listening socket. A line that starts with `WILDCARD` and has the scope `container` is a service reachable on every
+   address of the host, which is not the isolation a test host is built for; the `remote` lines name the networks the host talks to.
+8. `hps-bootstrap ips-image HOST --remove --apply` ends the test: the unit is stopped and is not started again at a boot or a refresh; the store,
+   the archive and `srv` stay for the next run (`ips-image HOST --apply` brings the container back with no archive fetched and no image loaded).
 
 `hps-bootstrap ips-seed HOST --from-replica` is for a host that takes over a real boot server (the cutover below), not for a test.
 
@@ -884,6 +961,7 @@ actions/hps-ips-launch
 actions/hps-state
 actions/ips-state-receive
 actions/ips-state-status
+actions/ips-status
 actions/key-server-remote
 actions/key-server-setup
 actions/layer-init
@@ -944,7 +1022,9 @@ the image holds no file of HPS, and every path that a script or a unit used befo
    `hps-network.service` of step 4, are started only on a host that holds a deployment (`bootstrap.conf`) AND started from its own disks
    (`hps.bundle=kept` on the kernel line). A deployed host that is RAM-booted from the boot server gets none of them: its state volume stays
    closed and no boot server container is started, so that it can be looked at or deployed again. `hps-ips.service` is started only when
-   `bootstrap.conf` names a boot server image (`IPS_IMAGE`). `hps-layer-init.service` runs again only when the stamp of its script, unit and
+   `bootstrap.conf` names a boot server image (`IPS_IMAGE`); on a host that names none, a unit that is retrying (`activating`) is stopped
+   and a failed one is reset at every refresh (a host whose keys `hps-bootstrap ips-image --remove` took away stops looping at the next
+   refresh at the latest), and a unit that runs is left running. `hps-layer-init.service` runs again only when the stamp of its script, unit and
    defaults changed.
 
 It is idempotent. A second run (a refresh) writes nothing that is unchanged, starts a unit that is running without restarting it, and does
@@ -1008,7 +1088,8 @@ A script that is already running keeps running the old file until it ends.
 server answering (another boot server) stops the unit, which tries again after 15 s. A probe that cannot run is said
 and does not stop the start, so a cold start on a network that cannot be probed still brings its boot server up. The
 archive is checked against `IPS_IMAGE_SHA256` before it is loaded. `ips.env` (`IMAGE`, `IFACE`, `ADDRESS`) is written
-at every start from `bootstrap.conf`.
+at every start from `bootstrap.conf`. The container store is on the state volume ("The container store" under "The boot server on a disk
+host"); the unit sets `CONTAINERS_STORAGE_CONF=/run/hps/ips-containers-storage.conf` for every command it runs.
 
 The layer's bridge and the container share the boot NIC like this. The NIC is a port of `BOOT_BRIDGE` and has no
 address of its own. The bridge carries two addresses: the layer's (`HOST_ADDRESS`, from `layer-network`) and the boot
@@ -1171,6 +1252,22 @@ the layer's own bridge.
   old slot until the next update writes both; the mirror of `hps-persist` and `hps-state` is not consulted.
 - The rule that an update refuses to name the holder of the boot server is NOT enforced: the holder and standby state is not built, and
   `refuse_holder` is a hook that refuses nothing. The standby-first order is the operator's.
+- The overlay fault of the container store is established and fixed in code, and unproven on a host. Established: lab job 49 (a real disk
+  host of the layer, 8 December 2026) failed `podman load` in `bootstrap-ips-prepare` with `'overlay' is not supported over overlayfs, a
+  mount_program is required`, because the live-boot root is an overlayfs and podman's default storage is on it; the unit then looped every
+  15 seconds. The fix puts the graph root on the state volume ("The container store"); it is tested with shims that record the arguments
+  and the variable of every podman call, never with a real podman on a booted host. Not shown: that the `overlay` driver runs on the ext4
+  of the unlocked state volume (a rootful store needs a kernel with overlayfs, which live-boot itself uses, on a filesystem with `d_type`, which
+  ext4 has; `fuse-overlayfs` and a `mount_program` are for a kernel or filesystem that cannot do it. The Debian podman package's `Depends`
+  line (`conmon`, `crun | runc`, `golang-github-containers-common`, `netavark`) is read from the archive index on the development host, and
+  its `containers-storage.conf(5)` page is not installed there, so the requirement is not read from the documentation; the layer's package
+  list holds `podman`, `crun` and `netavark`, no `fuse-overlayfs`, and `containers-storage` is only a recommendation that the layer's own
+  `storage.conf` makes unnecessary); that podman honours a
+  `storage.conf` named only by `CONTAINERS_STORAGE_CONF` for `run`, `stop` and `inspect` as for `load`; that the 218 MB image stays in the
+  store across a reboot; and that `images.json` names the image as `disk-show` looks for it (a name that ends with `IPS_IMAGE`). `ips-status` is
+  tested on fixture `ss`, podman and cgroup output: the real `ss -H -lntup` columns, the place of the container's `libpod-<id>.scope` cgroup
+  (found by name under `/sys/fs/cgroup`) and `podman inspect --format` of the layer's podman are not shown, and a socket whose process the
+  agent's profile cannot see has no process name and is printed with `-` and the scope `host`.
 - The boot server on a disk host ("The boot server on a disk host") is tested on fixtures only (a fixture replica, a file:// published
   directory, shims for `systemctl`, `df`, `podman` and the guard), never on a booted host and never with the real container. Not shown:
   that the portless bridge `layer-network` makes comes up with `ConfigureWithoutCarrier` and takes the address `hps-ips-launch` puts on

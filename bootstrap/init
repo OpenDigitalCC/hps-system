@@ -309,6 +309,29 @@ step_layer_init() {
   printf '%s\n' "$new" > "$stamp"
 }
 
+# stop_looping_ips: a host whose image keys were removed (hps-bootstrap ips-image --remove, or by hand) has no business with
+# hps-ips.service. A unit that is retrying (its prepare step refuses without IPS_IMAGE, and Restart=on-failure starts it again every 15
+# seconds) is stopped and its failed state reset. A unit that runs (active) is a started boot server: it is left to the verb that
+# stops it on purpose, and said.
+stop_looping_ips() {
+  local st
+  st="$(systemctl is-active hps-ips.service 2> /dev/null || true)"
+  case "$st" in
+    activating | deactivating | reloading)
+      log "hps-ips.service is retrying with no boot server image named: stopped"
+      run systemctl stop hps-ips.service
+      run systemctl reset-failed hps-ips.service
+      ;;
+    failed)
+      log "hps-ips.service failed and no boot server image is named: its failed state is reset"
+      run systemctl reset-failed hps-ips.service
+      ;;
+    active)
+      log "hps-ips.service runs although bootstrap.conf names no boot server image: left running (hps-bootstrap ips-image HOST --remove stops it)"
+      ;;
+  esac
+}
+
 step_services() {
   # one transaction: the units order themselves (the state volume before the boot server, the network before the bridges). A
   # unit that runs already is not touched by start.
@@ -322,6 +345,7 @@ step_services() {
       units+=(hps-ips.service)
     else
       log "bootstrap.conf names no boot server image (IPS_IMAGE): hps-ips.service is not started on this host"
+      stop_looping_ips
     fi
     units+=(hps-reserve-refresh.timer libvirtd.service)
     run systemctl start --no-block "${units[@]}"

@@ -194,6 +194,15 @@ sub disk_show ($self, $host) {
     return { %$res, mac => $mac, script => 'disk-show' };
 }
 
+# ips_status(host => $host): the read-only ips-status script of the allowlist on a registered host of TYPE BSL, no argument: the unit,
+# the container, the listening sockets and the connections of the boot server container (docs/BOOTSTRAP.md, "The boot server on a disk
+# host"). Returns { rc, stdout, stderr, mac, script }.
+sub ips_status ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    my $res = $self->{runner}->call(mac => $mac, script => 'ips-status', args => []);
+    return { %$res, mac => $mac, script => 'ips-status', args => [] };
+}
+
 # bsl_mac($host): the host key of a registered host of TYPE BSL, else the refusal
 sub bsl_mac ($self, $host) {
     fail_with(2, '--host is required') unless defined $host && length $host;
@@ -289,6 +298,13 @@ sub archive_image ($self, $path) {
 # archive), apply. The archive and its sha256 are the boot server's own files under packages/cnh.
 sub ips_image ($self, %o) {
     my $mac = $self->bsl_mac($o{host});
+    if ($o{remove}) {
+        fail_with(2, '--remove goes with no --archive or --image') if defined $o{archive} || defined $o{image};
+        my @args = ('--remove');
+        push @args, '--apply' if $o{apply};
+        my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-image', args => \@args);
+        return { %$r, args => \@args, mac => $mac };
+    }
     fail_with(2, "--archive is the hex id of hps-container-<id>.tar: $o{archive}") if defined $o{archive} && $o{archive} !~ /\A[0-9a-f]+\z/;
     my @pub = $self->archives;
     fail_with(4, 'no container image archive is published: packages/cnh holds no hps-container-<id>.tar with a .sha256') unless @pub;

@@ -264,3 +264,39 @@ refused() { # expected-text args...
   [[ "$output" == *"IPS_CONTAINER_ADDRESS: none (the address of the boot server the layer holds, with the prefix of HOST_ADDRESS, the default)"* ]]
   [[ "$output" == *"state volume: not mounted at $STATE"* ]]
 }
+
+@test "a seed leaves the container store (containers/) as it was, new srv or replaced" {
+  mkdir -p "$STATE/containers/storage/overlay-images"
+  printf 'blob\n' > "$STATE/containers/storage/blob"
+  printf '[]\n' > "$STATE/containers/storage/overlay-images/images.json"
+  before=$(cd "$STATE" && find containers -exec stat -c '%n %s %Y %F' {} + | sort; sha256sum containers/storage/blob)
+  seedsys --apply > /dev/null
+  seedsys --apply > /dev/null
+  [ "$before" == "$(cd "$STATE" && find containers -exec stat -c '%n %s %Y %F' {} + | sort; sha256sum containers/storage/blob)" ]
+  [ ! -e "$STATE/containers.prev" ] && [ ! -e "$STATE/containers.new" ]
+}
+
+@test "disk-show reports the container store: present, its size, and whether the image is in it; no podman is run" {
+  export HPS_DISKSHOW_NO_ROOT_CHECK=1 HPS_DISKSHOW_PERSIST="$TEST_DIR/persist" HPS_DISKSHOW_STATE="$STATE" HPS_DISKSHOW_MNT="$TEST_DIR/dsmnt"
+  export HPS_DISKSHOW_CMDLINE="$TEST_DIR/cmdline" HPS_DISKSHOW_EFI_DIR="$TEST_DIR/noefi" HPS_DISKSHOW_MDSTAT="$TEST_DIR/mdstat"
+  : > "$TEST_DIR/cmdline"
+  : > "$TEST_DIR/mdstat"
+  printf '#!/bin/bash\ncase $1 in -q) [[ $2 == "%s" || $2 == "%s" ]] ;; *) exit 1 ;; esac\n' "$TEST_DIR/persist" "$STATE" > "$TEST_DIR/bin/mountpoint"
+  printf '#!/bin/bash\nexit 0\n' > "$TEST_DIR/bin/lsblk"
+  printf '#!/bin/bash\necho "podman $*" >> "$TEST_DIR/calls"\n' > "$TEST_DIR/bin/podman"
+  chmod +x "$TEST_DIR/bin/mountpoint" "$TEST_DIR/bin/lsblk" "$TEST_DIR/bin/podman"
+  run bash "$DS"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"container store: none"* ]]
+  mkdir -p "$STATE/containers/storage/overlay-images"
+  head -c 3145728 /dev/zero > "$STATE/containers/storage/layer"
+  printf '[{"id":"abc","names":["localhost/other:2"]}]\n' > "$STATE/containers/storage/overlay-images/images.json"
+  run bash "$DS"
+  [[ "$output" == *"container store: present at $STATE/containers/storage, 3 MiB"* ]]
+  [[ "$output" == *"image in the store: no"* ]]
+  printf '[{"id":"abc","names":["localhost/hps-ips:1"]}]\n' > "$STATE/containers/storage/overlay-images/images.json"
+  run bash "$DS"
+  [[ "$output" == *"image in the store: yes"* ]]
+  [[ "$output" != *"abc"* ]]
+  [ ! -s "$TEST_DIR/calls" ] || ! grep -q '^podman' "$TEST_DIR/calls"
+}

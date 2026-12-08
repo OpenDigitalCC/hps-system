@@ -14,6 +14,13 @@
 # one.
 #
 # Usage: bootstrap-ips-image --archive-url URL --sha256 HEX --size BYTES --image NAME [--apply]
+#        bootstrap-ips-image --remove [--apply]
+#
+# --remove takes the container away again: hps-ips.service is stopped when it runs or loops (and its failed state reset), and the three
+# IPS_IMAGE keys leave bootstrap.conf (by rename, the old file kept as bootstrap.conf.prev), so that init starts the unit neither at a
+# boot nor at a refresh (and a refresh stops a unit still looping). The archive on hps-persist, srv and hps-system and the container
+# store on the state volume, and IPS_BRIDGE and IPS_CONTAINER_ADDRESS, are left. Output: IPS-IMAGE remove image=<name> dry-run|done.
+# Test hook: HPS_IPSCMD_SYSTEMCTL.
 #
 # The refusals, each one line and each before anything is written (exit 3):
 #   no bootstrap.conf or one that cannot be read; a URL that is not .../packages/cnh/hps-container-<hex>.tar; a sha256, size or
@@ -46,9 +53,56 @@ usage() {
 }
 step() { printf '+ %s\n' "$*"; }
 
-URL="" SHA="" SIZE="" IMAGE="" APPLY=0
+# remove_image: take the container away again. hps-ips.service is stopped when it runs (or loops), and the three IPS_IMAGE keys are
+# removed from bootstrap.conf (by conf_set: by rename, the old file kept as bootstrap.conf.prev), so that init starts the unit neither
+# at a boot nor at a refresh. The archive on hps-persist, srv and hps-system, the container store and IPS_BRIDGE and
+# IPS_CONTAINER_ADDRESS stay where they are. Exits.
+remove_image() {
+  local sc=${HPS_IPSCMD_SYSTEMCTL:-systemctl} st k have=0 img
+  if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "writing hps-persist needs root"; fi
+  [[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+  conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+  for k in IPS_IMAGE IPS_IMAGE_ARCHIVE IPS_IMAGE_SHA256; do
+    [[ -z $(conf_get "$k") ]] || have=1
+  done
+  img=$(conf_get IPS_IMAGE)
+  st=$($sc is-active hps-ips.service 2> /dev/null || true)
+  case $st in
+    active | activating | deactivating | reloading) step "stop hps-ips.service (it is $st)" ;;
+    failed) step "reset the failed state of hps-ips.service" ;;
+    *) step "hps-ips.service is not running" ;;
+  esac
+  if ((have)); then
+    step "bootstrap.conf: IPS_IMAGE, IPS_IMAGE_ARCHIVE and IPS_IMAGE_SHA256 removed (the old file kept as bootstrap.conf.prev); init starts hps-ips.service no more"
+  else
+    step "bootstrap.conf names no boot server image: nothing to remove there"
+  fi
+  step "left in place: the archive on hps-persist, srv and hps-system and the container store on the state volume, IPS_BRIDGE and IPS_CONTAINER_ADDRESS"
+  if ((APPLY == 0)); then
+    printf 'IPS-IMAGE remove image=%s dry-run\n' "${img:-none}"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  case $st in
+    active | activating | deactivating | reloading)
+      $sc stop hps-ips.service || { log "hps-ips.service could not be stopped; bootstrap.conf is untouched"; exit 1; }
+      ;;
+  esac
+  $sc reset-failed hps-ips.service 2> /dev/null || true
+  if ((have)); then
+    conf_set "$PERSIST/bootstrap.conf" "IPS_IMAGE=" "IPS_IMAGE_ARCHIVE=" "IPS_IMAGE_SHA256=" \
+      || { log "cannot write bootstrap.conf: $CONF_ERR (hps-ips.service is stopped)"; exit 1; }
+    conf_load "$PERSIST/bootstrap.conf" || { log "the bootstrap.conf written does not parse: $CONF_ERR"; exit 1; }
+  fi
+  printf 'IPS-IMAGE remove image=%s done\n' "${img:-none}"
+  echo "IPS-IMAGE removed: hps-ips.service is stopped and is not started at a boot or a refresh; the archive, srv, the container store and the bridge keys are as they were"
+  exit 0
+}
+
+URL="" SHA="" SIZE="" IMAGE="" APPLY=0 REMOVE=0
 while (($#)); do
   case $1 in
+    --remove) REMOVE=1; shift ;;
     --archive-url) [[ $# -ge 2 ]] || usage; URL=$2; shift 2 ;;
     --sha256) [[ $# -ge 2 ]] || usage; SHA=$2; shift 2 ;;
     --size) [[ $# -ge 2 ]] || usage; SIZE=$2; shift 2 ;;
@@ -58,6 +112,10 @@ while (($#)); do
     *) log "unknown option $1"; usage ;;
   esac
 done
+if ((REMOVE)); then
+  [[ -z $URL$SHA$SIZE$IMAGE ]] || { log "--remove goes with no other option but --apply"; usage; }
+  remove_image
+fi
 [[ -n $URL && -n $SHA && -n $SIZE && -n $IMAGE ]] || { log "--archive-url, --sha256, --size and --image are all needed"; usage; }
 
 for t in sha256sum df; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done

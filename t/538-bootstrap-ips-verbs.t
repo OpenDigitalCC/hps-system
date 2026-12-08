@@ -169,6 +169,23 @@ refused(3, qr/not a bootstrap layer host/, 'a new cluster on a TCH host', sub { 
 unlink "$cnh/$tb";
 refused(4, qr/none is published: the tarball .* is not in packages\/cnh/, 'no published tarball', sub { $d->ips_seed(host => 'bsl1', new_cluster => 'x1') });
 
+# ---- ips-image --remove and ips-status
+$n = @calls;
+$r = $d->ips_image(host => 'bsl1', remove => 1);
+is($calls[$n]{script}, 'bootstrap-ips-image', '--remove runs bootstrap-ips-image');
+is("@{ $calls[$n]{args} }", '--remove', 'a dry run: --remove and nothing of the archive');
+$r = $d->ips_image(host => 'bsl1', remove => 1, apply => 1);
+is("@{ $calls[-1]{args} }", '--remove --apply', '--apply is passed');
+refused(2, qr/--remove goes with no --archive or --image/, '--remove with --archive', sub { $d->ips_image(host => 'bsl1', remove => 1, archive => 'abc123') });
+refused(2, qr/--remove goes with no --archive or --image/, '--remove with --image', sub { $d->ips_image(host => 'bsl1', remove => 1, image => 'x:1') });
+refused(3, qr/not a bootstrap layer host/, '--remove on a TCH host', sub { $d->ips_image(host => 'tch1', remove => 1) });
+$n = @calls;
+$r = $d->ips_status(host => 'bsl1');
+is($calls[$n]{script}, 'ips-status', 'ips-status runs the node script ips-status');
+is(scalar @{ $calls[$n]{args} }, 0, 'with no argument');
+refused(3, qr/not a bootstrap layer host/, 'ips-status on a TCH host', sub { $d->ips_status(host => 'tch1') });
+refused(4, qr/no host named nobody/, 'ips-status on no host', sub { $d->ips_status(host => 'nobody') });
+
 local $main::RC = 3;
 $r = $d->ips_net(host => 'bsl1', bridge => 'br-ips', address => '10.9.0.5/24');
 is($r->{rc}, 3, 'the exit code of the node script is returned');

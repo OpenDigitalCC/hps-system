@@ -33,7 +33,7 @@ exit 0
 EOF
   chmod +x "$TEST_DIR/bin/systemctl" "$TEST_DIR/bin/guard" "$TEST_DIR/bin/podman"
   export HPS_IPSCMD_NO_ROOT_CHECK=1 HPS_IPSCMD_SYSTEMCTL="$TEST_DIR/bin/systemctl"
-  export HPS_IPS_DIR="$TEST_DIR/ipsdir" HPS_GUARD="$TEST_DIR/bin/guard" HPS_NET_DIR="$TEST_DIR/sysnet"
+  export HPS_IPS_DIR="$TEST_DIR/ipsdir" HPS_GUARD="$TEST_DIR/bin/guard" HPS_NET_DIR="$TEST_DIR/sysnet" HPS_IPSCMD_STATE_MOUNTED=1 HPS_IPS_STORAGE_CONF="$TEST_DIR/ips-storage.conf" HPS_IPS_RUNROOT="$TEST_DIR/ips-run"
   mkdir -p "$TEST_DIR/sysnet"
   : > "$TEST_DIR/calls"
   cp -p "$TEST_DIR/persist/bootstrap.conf" "$TEST_DIR/conf.orig"

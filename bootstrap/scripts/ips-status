@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+#
+# ips-status - what the boot server container of this disk host is, and what it listens on and talks to. Reads, changes nothing.
+#
+# A ctrl-exec node script of the bootstrap layer (profile bootstrap, no input), run as root by the agent through
+# `hps-bootstrap ips-status HOST`. It answers the question "is the test container isolated?" without a shell on the host
+# (docs/BOOTSTRAP.md, "The boot server on a disk host").
+#
+# Usage: ips-status
+#
+# Output, one fact per line:
+#   unit: hps-ips.service <state> [restarts <n>]
+#   container: <podman state> | none | not known (...)
+#   state volume: mounted at <dir> | not mounted at <dir>
+#   bridge: <IFACE of ips.env>   address: <ADDRESS of ips.env>
+#   bridge ports: <names> | none | the bridge does not exist
+#   <CLASS> <proto> <address> <port> <process name> <scope>     one line per listening socket (ss -H -lntup) of the container and
+#                                                               of the host
+#       CLASS is WILDCARD (0.0.0.0, ::, *: any address, and a line that starts with this word is the one to grep for),
+#       CONTAINER-ADDRESS (the address of ips.env), LOOPBACK, or OTHER-ADDRESS; scope is container (a process of the container's
+#       cgroup) or host
+#   remote <a.b.c.0/24> <count>                                 established TCP connections by the /24 of the peer (IPv4; IPv6
+#                                                               peers are counted as "remote ipv6 <count>")
+# Nothing else is printed: no key, no environment, no command line, no port of a peer, no payload. The process name is the command's
+# name as ss gives it, never its arguments.
+#
+# Exit: 0 answered (what could not be read is said in its line), 3 refused (a bad setting in bootstrap.conf).
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPS_DIR (the state mount), HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_STORAGE_CONF,
+# HPS_IPSSTATUS_SS, HPS_IPSSTATUS_PODMAN, HPS_IPSSTATUS_SYSTEMCTL (the commands), HPS_IPSSTATUS_CGROUP (default /sys/fs/cgroup),
+# HPS_IPSSTATUS_NET (default /sys/class/net).
+
+set -euo pipefail
+umask 077
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SS=${HPS_IPSSTATUS_SS:-ss}
+PODMAN=${HPS_IPSSTATUS_PODMAN:-podman}
+SYSTEMCTL=${HPS_IPSSTATUS_SYSTEMCTL:-systemctl}
+CGROOT=${HPS_IPSSTATUS_CGROUP:-/sys/fs/cgroup}
+NETDIR=${HPS_IPSSTATUS_NET:-/sys/class/net}
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "ips-status: hps-conf.sh not found" >&2; exit 4; }
+
+log() { printf '[ips-status] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+
+dir=/var/lib/hps-ips
+if [[ -f $PERSIST/bootstrap.conf ]]; then
+  conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+  dir=$(conf_get STATE_MOUNT /var/lib/hps-ips)
+fi
+dir=${HPS_IPS_DIR:-$dir}
+[[ $dir =~ ^/[A-Za-z0-9_./-]+$ && $dir != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$dir'"
+
+# ---- the unit and the container -------------------------------------------------------------------------------------------------
+ust=$($SYSTEMCTL is-active hps-ips.service 2> /dev/null || true)
+nr=$($SYSTEMCTL show -p NRestarts --value hps-ips.service 2> /dev/null || true)
+echo "unit: hps-ips.service ${ust:-unknown}${nr:+ restarts $nr}"
+
+# the container's store is named as the unit names it (the same storage.conf); without it podman is not asked
+conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf}
+cid=""
+if [[ -r $conf ]]; then
+  export CONTAINERS_STORAGE_CONF=$conf
+  cinfo=$($PODMAN inspect --format '{{.State.Status}} {{.Id}}' hps-ips 2> /dev/null || true)
+  if [[ $cinfo =~ ^([a-z]+)\ ([0-9a-f]{12,64})$ ]]; then
+    echo "container: ${BASH_REMATCH[1]}"
+    cid=${BASH_REMATCH[2]}
+  else
+    echo "container: none"
+  fi
+else
+  echo "container: not known (no storage configuration $conf: hps-ips.service has not started since the boot)"
+fi
+
+# ---- ips.env ---------------------------------------------------------------------------------------------------------------------
+iface="" addr=""
+if ips_state_mounted "$dir"; then
+  echo "state volume: mounted at $dir"
+  if [[ -f $dir/ips.env ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      case $line in
+        IFACE=*) iface=${line#IFACE=} ;;
+        ADDRESS=*) addr=${line#ADDRESS=} ;;
+      esac
+    done < "$dir/ips.env"
+  fi
+else
+  echo "state volume: not mounted at $dir"
+fi
+[[ $iface =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]] || iface=""
+[[ $addr =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || addr=""
+echo "bridge: ${iface:-none}   address: ${addr:-none}"
+cip=${addr%/*}
+if [[ -z $iface ]]; then
+  echo "bridge ports: not known (no ips.env)"
+elif [[ -d $NETDIR/$iface/brif ]]; then
+  ports=""
+  for p in "$NETDIR/$iface"/brif/*; do
+    [[ -e $p ]] && ports+="${ports:+ }${p##*/}"
+  done
+  echo "bridge ports: ${ports:-none}"
+else
+  echo "bridge ports: the bridge $iface does not exist or is not a bridge"
+fi
+
+# ---- the processes of the container ----------------------------------------------------------------------------------------------
+declare -A incont=()
+if [[ -n $cid ]]; then
+  while IFS= read -r procs; do
+    while IFS= read -r pid; do
+      [[ $pid =~ ^[0-9]+$ ]] && incont[$pid]=1
+    done < "$procs"
+  done < <(find "$CGROOT" -maxdepth 10 -path "*libpod-$cid*" -name cgroup.procs 2> /dev/null)
+fi
+
+# ---- listening sockets -----------------------------------------------------------------------------------------------------------
+# class_of ADDR: WILDCARD, CONTAINER-ADDRESS, LOOPBACK or OTHER-ADDRESS
+class_of() {
+  local a=$1
+  a=${a#[}
+  a=${a%]}
+  a=${a%%%*}
+  case $a in
+    '*' | 0.0.0.0 | :: | 0:0:0:0:0:0:0:0) echo WILDCARD ;;
+    127.* | ::1) echo LOOPBACK ;;
+    *) if [[ -n $cip && $a == "$cip" ]]; then echo CONTAINER-ADDRESS; else echo OTHER-ADDRESS; fi ;;
+  esac
+}
+
+sockout=$($SS -H -lntup 2> /dev/null || true)
+while read -r netid _ _ _ lsock _ rest; do
+  [[ -n ${netid:-} ]] || continue
+  [[ $netid == tcp || $netid == udp ]] || continue
+  [[ -n ${lsock:-} && $lsock == *:* ]] || continue
+  la=${lsock%:*}
+  lp=${lsock##*:}
+  [[ $lp =~ ^[0-9]+$ || $lp == '*' ]] || continue
+  name="-"
+  scope=host
+  r=${rest:-}
+  first=1
+  while [[ $r =~ \(\"([^\"]*)\",pid=([0-9]+) ]]; do
+    if ((first)); then
+      name=${BASH_REMATCH[1]}
+      first=0
+    fi
+    if [[ -n ${incont[${BASH_REMATCH[2]}]:-} ]]; then scope=container; fi
+    r=${r#*"${BASH_REMATCH[0]}"}
+  done
+  [[ $name =~ ^[A-Za-z0-9_.:+@-]{1,40}$ ]] || name="-"
+  printf '%s %s %s %s %s %s\n' "$(class_of "$la")" "$netid" "$la" "$lp" "$name" "$scope"
+done <<< "$sockout"
+
+# ---- established connections, by the /24 of the peer ----------------------------------------------------------------------------
+declare -A nets=()
+v6=0
+conns=$($SS -H -tn state established 2> /dev/null || true)
+while read -r _ _ _ peer _; do
+  [[ -n ${peer:-} ]] || continue
+  pa=${peer%:*}
+  pa=${pa#[}
+  pa=${pa%]}
+  pa=${pa%%%*}
+  pa=${pa#::ffff:}
+  if [[ $pa =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.[0-9]{1,3}$ ]]; then
+    k="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.0/24"
+    nets[$k]=$((${nets[$k]:-0} + 1))
+  else
+    v6=$((v6 + 1))
+  fi
+done <<< "$conns"
+while read -r k; do
+  [[ -n $k ]] && printf 'remote %s %s\n' "$k" "${nets[$k]}"
+done < <(printf '%s\n' "${!nets[@]}" | sort -V)
+if ((v6 > 0)); then printf 'remote ipv6 %s\n' "$v6"; fi
+exit 0

@@ -8,7 +8,7 @@ load bsl2_helpers
 setup() {
   bsl2_setup
   P="$ROOT/bootstrap/scripts/bootstrap-ips-prepare"
-  export HPS_IPS_DIR="$TEST_DIR/ipsdir" HPS_GUARD="$TEST_DIR/bin/guard"
+  export HPS_IPS_DIR="$TEST_DIR/ipsdir" HPS_GUARD="$TEST_DIR/bin/guard" HPS_IPSCMD_STATE_MOUNTED=1 HPS_IPS_STORAGE_CONF="$TEST_DIR/ips-storage.conf" HPS_IPS_RUNROOT="$TEST_DIR/ips-run"
   printf 'image-archive-bytes\n' > "$TEST_DIR/persist/ips-image.tar"
   SHA=$(sha256sum "$TEST_DIR/persist/ips-image.tar" | cut -d' ' -f1)
   printf '%s\n' 'IPS_ADDRESS=192.0.2.5' 'HOST_ADDRESS=192.0.2.10/24' 'BOOT_BRIDGE=br-prov' 'IPS_IMAGE=hps-ips:1' \

@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, state-key, key-server, disk-show; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, state-key, key-server, disk-show; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -31,6 +31,8 @@ Usage:
   hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/PFX [--service-address] [--apply]
   hps-bootstrap ips-net HOST --default [--apply]
   hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]
+  hps-bootstrap ips-image HOST --remove [--apply]
+  hps-bootstrap ips-status HOST
   hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]
   hps-bootstrap ips-seed HOST --new-cluster NAME [--iface BRIDGE] [--address A.B.C.D/PFX] --dhcp-range A.B.C.D-A.B.C.D
                               [--domain D] [--static-range A.B.C.D-A.B.C.D] [--replace] [--apply]
@@ -88,6 +90,12 @@ required for any other. ips-seed makes srv (hps-config, ctrl-exec) of the contai
 one, hps-system is left and the line says so). Refused: while the container runs, with no replica or one that does not verify, with
 one more than --max-behind (default 5) generations behind this boot server's generation read at the time of the call. The old srv and
 hps-system stay as srv.prev and hps-system.prev. --empty is refused and names --new-cluster. hps-resources is not seeded.
+The container's image store is on the state volume (containers/storage), not on the RAM root. ips-image HOST --remove takes the container
+away again: it stops hps-ips.service if it runs, removes IPS_IMAGE, IPS_IMAGE_ARCHIVE and IPS_IMAGE_SHA256 from bootstrap.conf (the old file kept
+as bootstrap.conf.prev), and leaves the archive, srv, the store and the bridge keys; the unit is then started neither at a boot nor at a refresh.
+Dry run unless --apply. ips-status HOST reads, and changes nothing: the unit and container state, the container's bridge and address, every
+listening socket of the container and of the host marked as bound to the container address, loopback, a wildcard (WILDCARD at the line start)
+or another address, the established connections' remote /24 networks as counts, and the bridge's ports. No key, environment or command line.
 ips-seed HOST --new-cluster NAME is the first start of a NEW site, and the form a test host takes: no replica and no key or secret of this boot server travels. scripts/cluster-bootstrap.sh of the published tarball makes the cluster (the cluster keys, ACTIVE_CLUSTER) on the host's state volume; the container makes its own CA, dispatcher key and keysafe at its first start. --iface and --address default to IPS_BRIDGE and IPS_CONTAINER_ADDRESS of the host (ips-net sets them); --dhcp-range is required; --domain, --static-range as cluster-bootstrap.sh takes them. Refused: the container running; an existing srv unless --replace (kept as srv.prev); NAME the name of this boot server's cluster; an address or DHCP range inside a network of this boot server's cluster (its provisioning network and network_layout) unless the host's IPS_BRIDGE is a bridge other than its boot bridge; a setting missing (each is named).
 deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with
 the Debian OS), through ctrl-exec. DRY RUN unless --apply: the host checks everything, plans the disk layout and fetches the manifest,
@@ -242,12 +250,13 @@ sub ips_verb ($verb, $argv) {
     my %o;
     my $spec = {
         'ips-net'   => [ 'bridge=s' => \$o{bridge}, 'address=s' => \$o{address}, 'service-address' => \$o{service_address}, 'default' => \$o{default} ],
-        'ips-image' => [ 'archive=s' => \$o{archive}, 'image=s' => \$o{image} ],
+        'ips-image' => [ 'archive=s' => \$o{archive}, 'image=s' => \$o{image}, 'remove' => \$o{remove} ],
+        'ips-status' => [],
         'ips-seed'  => [ 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'new-cluster=s' => \$o{new_cluster},
                     'iface=s' => \$o{iface}, 'address=s' => \$o{address}, 'dhcp-range=s' => \$o{dhcp_range}, 'domain=s' => \$o{domain},
                     'static-range=s' => \$o{static_range}, 'replace' => \$o{replace} ],
     }->{$verb};
-    GetOptionsFromArray(\@argv, @$spec, 'apply' => \$o{apply}) or usage();
+    GetOptionsFromArray(\@argv, @$spec, ($verb eq 'ips-status' ? () : ('apply' => \$o{apply}))) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     $o{empty} = 1 if defined $o{empty};
     my $method = $verb =~ s/-/_/gr;
@@ -269,8 +278,8 @@ sub main (@argv) {
     return remote_verb($verb, \@argv) if $verb eq 'state-key' || $verb eq 'key-server';
     return disk_show_verb(\@argv) if $verb eq 'disk-show';
     return update_verb(\@argv) if $verb eq 'update';
-    return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image and ips-seed)") unless $verb eq 'build';
+    return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|status)\z/;
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image, ips-seed and ips-status)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();
