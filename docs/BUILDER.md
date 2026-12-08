@@ -172,7 +172,7 @@ bash lab/builder/ips-add-local.sh alpine <apk-dir>   # add-local, sync alpine, v
 ```
 
 **NixOS.** `ctrl-exec-agent` built by name gives the store path the package
-list already names (`s9s4irf4...-ctrl-exec-agent-0.14.7`),
+list already names (`636rcdwk...-ctrl-exec-agent-0.14.31`),
 so no list line changes, for the same inputs. A new `lab/builder/ctrl-exec-src` is a new
 input hash, so the agent's store path changes: the build prints it, and the one
 `ctrl-exec-agent` line of `lib/starter/nixos.packages` takes it.
