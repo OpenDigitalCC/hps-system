@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-log, state-key, key-server, disk-show; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-log, ips-resources, cluster-vm, state-key, key-server, disk-show; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -39,8 +39,21 @@ Usage:
   hps-bootstrap ips-seed HOST --code [--apply]
   hps-bootstrap ips-seed HOST --new-cluster NAME [--iface BRIDGE] [--address A.B.C.D/PFX] --dhcp-range A.B.C.D-A.B.C.D
                               [--domain D] [--static-range A.B.C.D-A.B.C.D] [--replace] [--apply]
+  hps-bootstrap cluster-vm HOST --mac MAC --disk ID [--disk ID ...] [--memory MIB | --reserve MIB] [--vcpus N] [--bridge br-NAME] [--apply]
+  hps-bootstrap cluster-vm HOST --remove [--apply]
+  hps-bootstrap cluster-vm HOST --status
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
+cluster-vm records the cluster VM a deployed disk host (TYPE BSL) runs (docs/BOOTSTRAP.md, "The cluster VM"): the machine that network-boots
+the stock starter and is onboarded like a thin host. DRY RUN unless --apply. --mac is the VM's MAC (its registry MAC and its NIC's); each --disk is
+a WHOLE disk of the host by its name under /dev/disk/by-id, in the order the VM sees them (its serials cluster-vm-d1, d2, ...). Memory: --memory
+MIB, else the host's RAM less --reserve MIB (default: the cluster key bootstrap_reserve_mem_mib, else 8192, a working default that is not
+established); vcpus: every CPU of the host; bridge: the boot bridge. It writes cluster_vm on the record of the host, bootstrap_host on the record
+of the VM when that record exists (the boot server holds the VM when it first network-boots: run the verb again then), and CLUSTER_VM_* in
+bootstrap.conf of the host, so that the layer starts the VM (hps-cluster-vm.service) with no boot server. Refused, before any write (exit 3): a disk
+of the layer's own (boot, state, persist, recovery), a disk that is not on the host or not a whole disk, a MAC another host record holds, a change
+of a VM that runs, memory above the host's, a changed MAC or reordered disks of an existing record. --remove stops the unit, removes the keys and
+the registry keys, touches no disk. --status reads the record, the unit, the VM and the disks (cluster-vm-status), and changes nothing.
 sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
 unsigned byte: InRelease is verified with gpgv against the archive keyring, each Packages.xz against that Release, each .deb
 against its index. It fetches only through the proxy (--proxy, else the cluster key egress_proxy; none: refused) the suites
@@ -287,6 +300,24 @@ sub ips_verb ($verb, $argv) {
     return ips_report($r);
 }
 
+sub cluster_vm_verb ($argv) {
+    my @argv = @$argv;
+    my $host = shift @argv;
+    usage('cluster-vm takes a host first') unless defined $host && $host !~ /^-/;
+    my (%o, @disks);
+    GetOptionsFromArray(\@argv, 'mac=s' => \$o{mac}, 'disk=s@' => \@disks, 'memory=s' => \$o{memory}, 'reserve=s' => \$o{reserve},
+        'vcpus=s' => \$o{vcpus}, 'bridge=s' => \$o{bridge}, 'remove' => \$o{remove}, 'status' => \$o{status}, 'apply' => \$o{apply}) or usage();
+    usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
+    my $r = eval { HPS::Bootstrap::Deploy->new->cluster_vm(%o, host => $host, disks => \@disks) };
+    if (!$r) {
+        my $e = $@;
+        if (ref $e eq 'HASH') { print STDERR "hps-bootstrap: $e->{msg}\n"; return $e->{code} }
+        print STDERR "hps-bootstrap: failed: $e";
+        return 1;
+    }
+    return ips_report($r);
+}
+
 sub main (@argv) {
     my $verb = shift @argv // '';
     usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
@@ -296,7 +327,8 @@ sub main (@argv) {
     return disk_show_verb(\@argv) if $verb eq 'disk-show';
     return update_verb(\@argv) if $verb eq 'update';
     return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|status|log|resources)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image, ips-seed, ips-status, ips-log and ips-resources)") unless $verb eq 'build';
+    return cluster_vm_verb(\@argv) if $verb eq 'cluster-vm';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image, ips-seed, ips-status, ips-log, ips-resources and cluster-vm)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

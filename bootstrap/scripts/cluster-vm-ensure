@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+#
+# cluster-vm-ensure - define and start, or stop, the cluster VM of this disk host from the record in bootstrap.conf. It is what
+# hps-cluster-vm.service runs (ExecStart=cluster-vm-ensure start, ExecStop=cluster-vm-ensure stop). It needs no boot server: the record
+# is on hps-persist, and the VM is defined and started with the node scripts every guest is defined and started with.
+#
+# Usage: cluster-vm-ensure start|stop
+#
+# start   with no CLUSTER_VM_NIC_MAC in bootstrap.conf: says so and exits 0 (nothing to start). Otherwise waits, bounded, until every
+#         recorded disk is under /dev/disk/by-id and the bridge exists, then, unless the VM runs already:
+#           vm-define cluster-vm --boot network --memory M --vcpus N --net BRIDGE --mac MAC --host-disk ID [--host-disk ID ...]
+#           vm-start cluster-vm
+#         The disks are whole disks of this host in the order of the record (the guest names them cluster-vm-d1, cluster-vm-d2, ...
+#         by position); the NIC boots first (OVMF netboot, the stock starter from whichever boot server answers), then the disks;
+#         the CPU is host-passthrough (vm-define writes it). A definition that differs from the VM already defined (a changed
+#         record) is redefined with --replace, which vm-define does only while the VM is shut off. The firmware paths are those of
+#         the unit's environment (/etc/default/hps-bootstrap: HPS_OVMF_CODE, HPS_OVMF_VARS).
+# stop    vm-stop cluster-vm --timeout N --force: an ordered shutdown (ACPI), and a power off only when the VM has not stopped in N
+#         seconds (default 180, which is longer than the export of a pool with eleven guests took, 103 seconds). A VM that is not
+#         defined or is shut off is a success.
+# Exit: 0 done, 1 failed (a disk or the bridge never came, a node script failed), 2 usage, 3 the record is bad.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_DISK_BY_ID, HPS_SYS_NET, HPS_CLUSTER_VM_WAIT (seconds to wait for disks and bridge, default
+# 90), HPS_CLUSTER_VM_STEP (seconds between looks, default 2), HPS_CLUSTER_VM_STOP_TIMEOUT (default 180).
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "cluster-vm-ensure: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+BYID=${HPS_DISK_BY_ID:-/dev/disk/by-id}
+SYSNET=${HPS_SYS_NET:-/sys/class/net}
+WAIT=${HPS_CLUSTER_VM_WAIT:-90}
+STEP=${HPS_CLUSTER_VM_STEP:-2}
+STOP_TIMEOUT=${HPS_CLUSTER_VM_STOP_TIMEOUT:-180}
+
+log() { printf '[cluster-vm-ensure] %s\n' "$*" >&2; }
+run() { printf '+ %s\n' "$*" >&2; "$@"; }
+
+case ${1:-} in
+  start | stop) mode=$1 ;;
+  *) echo "Usage: cluster-vm-ensure start|stop" >&2; exit 2 ;;
+esac
+[[ $# -eq 1 ]] || { echo "Usage: cluster-vm-ensure start|stop" >&2; exit 2; }
+
+if [[ $mode == stop ]]; then
+  rc=0
+  run vm-stop "$CVM_NAME" --timeout "$STOP_TIMEOUT" --force || rc=$?
+  # 4: the VM is not defined, nothing runs
+  if ((rc != 0 && rc != 4)); then log "vm-stop failed (exit $rc)"; exit 1; fi
+  exit 0
+fi
+
+conf_load "$PERSIST/bootstrap.conf" || { log "$CONF_ERR"; exit 3; }
+nic=$(conf_get CLUSTER_VM_NIC_MAC)
+if [[ -z $nic ]]; then
+  log "bootstrap.conf holds no cluster VM record (hps-bootstrap cluster-vm): nothing to start"
+  exit 0
+fi
+mem=$(conf_get CLUSTER_VM_MEMORY_MIB)
+cpus=$(conf_get CLUSTER_VM_VCPUS)
+bridge=$(conf_get CLUSTER_VM_BRIDGE "$(conf_get BOOT_BRIDGE br-prov)")
+IFS=, read -r -a disks <<< "$(conf_get CLUSTER_VM_DISKS)"
+conf_check_value mac "$nic" || { log "the record's NIC MAC is not a MAC: $nic"; exit 3; }
+conf_check_value bridge "$bridge" || { log "the record's bridge is not br-NAME: $bridge"; exit 3; }
+[[ $mem =~ ^[1-9][0-9]*$ && $cpus =~ ^[1-9][0-9]*$ ]] || { log "the record's memory ($mem) or vcpus ($cpus) is not a number"; exit 3; }
+((${#disks[@]} >= 1 && ${#disks[@]} <= 8)) || { log "the record names ${#disks[@]} disks: 1 to 8 are handed over"; exit 3; }
+
+st=$(vm-status "$CVM_NAME" 2> /dev/null | tail -n 1 || true)
+if [[ $st == "VM $CVM_NAME running" ]]; then
+  log "$CVM_NAME runs already: left as it is"
+  exit 0
+fi
+
+# the disks and the bridge may still be coming up at a boot (udev, hps-bridges.service): bounded wait, then one line naming what is missing
+waited=0
+while :; do
+  missing=()
+  for id in "${disks[@]}"; do
+    [[ -e $BYID/$id ]] || missing+=("disk $id")
+  done
+  [[ -e $SYSNET/$bridge ]] || missing+=("bridge $bridge")
+  ((${#missing[@]} == 0)) && break
+  if ((waited >= WAIT)); then
+    log "the cluster VM stays down: not there after ${waited}s: ${missing[*]}"
+    exit 1
+  fi
+  sleep "$STEP"
+  waited=$((waited + STEP))
+done
+
+args=("$CVM_NAME" --boot network --memory "$mem" --vcpus "$cpus" --net "$bridge" --mac "$nic")
+for id in "${disks[@]}"; do args+=(--host-disk "$id"); done
+rc=0
+out=$(run vm-define "${args[@]}" 2>&1) || rc=$?
+printf '%s\n' "$out" >&2
+if ((rc == 3)) && [[ $out == *"defined differently"* ]]; then
+  log "$CVM_NAME is defined differently from the record: defined again"
+  rc=0
+  run vm-define "${args[@]}" --replace || rc=$?
+fi
+((rc == 0)) || { log "vm-define failed (exit $rc)"; exit 1; }
+run vm-start "$CVM_NAME" || { log "vm-start failed"; exit 1; }
+log "$CVM_NAME started: it network-boots with the MAC $nic and ${#disks[@]} whole disk(s)"

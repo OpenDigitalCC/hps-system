@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#
+# cluster-vm-status - say what the cluster VM of this disk host is: the record in bootstrap.conf, the state of hps-cluster-vm.service,
+# the state of the VM (virsh domstate) and whether each recorded disk is present under /dev/disk/by-id. Read only: nothing is
+# written, started or stopped, and no key or state volume is read. The boot server asks for it over ctrl-exec
+# (hps-bootstrap cluster-vm HOST --status); the script takes no argument.
+#
+# Last line: CLUSTER-VM-STATUS record=yes|no unit=<state> vm=<state> disks=<present>/<recorded>
+# Exit: 0 read, 2 usage, 3 refused (no bootstrap.conf: the host holds no deployment).
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_CVM_SYSTEMCTL, HPS_CVM_VIRSH, HPS_DISK_BY_ID.
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "cluster-vm-status: hps-conf.sh not found" >&2; exit 4; }
+
+if (($# > 0)); then
+  echo "Usage: cluster-vm-status   (no argument)" >&2
+  exit 2
+fi
+PERSIST=${HPS_PERSIST:-/hps-persist}
+if ! conf_load "$PERSIST/bootstrap.conf"; then
+  echo "[cluster-vm-status] refused: $CONF_ERR" >&2
+  exit 3
+fi
+cluster_vm_report

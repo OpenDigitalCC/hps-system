@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+#
+# bootstrap-cluster-vm - the record of the cluster VM of this disk host in bootstrap.conf, so that the layer starts the VM with no boot
+# server (hps-cluster-vm.service, cluster-vm-ensure). Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap cluster-vm` over ctrl-exec. It writes bootstrap.conf (the old file kept as
+# bootstrap.conf.prev, the new one put in place by rename) and nothing else: no disk is opened, written or labelled, no VM is
+# defined here (cluster-vm-ensure does that at the start of the unit), and the registry is the verb's.
+#
+# Usage: bootstrap-cluster-vm --mac aa:bb:cc:dd:ee:ff --disk ID [--disk ID ...] [--memory MIB | --reserve MIB] [--vcpus N]
+#                             [--bridge br-NAME] [--apply]
+#        bootstrap-cluster-vm --remove [--apply]
+#
+# --mac     the MAC of the VM's NIC and the registry MAC of the VM (one machine, one MAC), lower case, unicast.
+# --disk    a whole disk of this host by its stable name under /dev/disk/by-id, 1 to 8, each once; their order is the order of the
+#           VM's disks and of their serials (<vm>-d1, <vm>-d2, ...).
+# --memory  MiB for the VM; --reserve MiB the layer keeps (the VM gets the host's RAM less that). Without either: --reserve 8192 (what host-reserve-apply keeps on a base host).
+# --vcpus   default: every CPU of the host. --bridge default: BOOT_BRIDGE of bootstrap.conf (br-prov).
+# --remove  stops hps-cluster-vm.service if it runs (the VM is asked to shut down and is powered off after a bound) and removes the
+#           CLUSTER_VM_* keys. No disk is touched and the VM's definition is left in libvirt.
+# With --apply the unit is started (not waited for) unless it runs.
+#
+# The refusals, each one line and each before anything is written (exit 3): no bootstrap.conf; a MAC that is not lower-case unicast or
+# is the boot NIC's; a disk id that is not a name under /dev/disk/by-id, is not there, is not a whole disk, or is a disk of the layer
+# itself (boot, state, persist, recovery: the whole disks under the partitions labelled hps-boot, hps-boot-b, hps-persist, hps-esp,
+# hps-bios, hps-state or RECOVERY_LABEL, under STATE_DEVICE and under the mount of hps-persist, read as disk-show reads them);
+# memory above the host's RAM or above the memory budget of its guests (guest_mem_max_mib of /run/hps/host-reserve, when host-reserve-apply has written it), or under 1024 MiB; vcpus above the host's; a change of a VM that is running (the unit is active or
+# virsh says the VM is not shut off); the layer's own disks that cannot be told.
+# Output: "+ <step>" lines, then
+#   CLUSTER-VM mac=<mac> memory=<MiB> vcpus=<n> bridge=<br> disks=<id,id> new|changed|unchanged [dry-run]   and  DRY-RUN nothing was changed.
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_CVM_SYSTEMCTL, HPS_CVM_VIRSH, HPS_CVM_NO_ROOT_CHECK, HPS_CVM_MEMINFO, HPS_CVM_NCPU,
+# HPS_CVM_RUN_DIR, HPS_DISK_BY_ID.
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-cluster-vm: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SYSTEMCTL=${HPS_CVM_SYSTEMCTL:-systemctl}
+VIRSH=${HPS_CVM_VIRSH:-virsh}
+BYID=${HPS_DISK_BY_ID:-/dev/disk/by-id}
+MEMINFO=${HPS_CVM_MEMINFO:-/proc/meminfo}
+DEFAULT_RESERVE=8192
+MIN_MEMORY=1024
+RUN_DIR=${HPS_CVM_RUN_DIR:-/run/hps}
+KEYS=(CLUSTER_VM_REGISTRY_MAC CLUSTER_VM_NIC_MAC CLUSTER_VM_MEMORY_MIB CLUSTER_VM_VCPUS CLUSTER_VM_BRIDGE CLUSTER_VM_DISKS)
+
+log() { printf '[bootstrap-cluster-vm] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '10,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+
+MAC="" MEMORY="" RESERVE="" VCPUS="" BRIDGE="" REMOVE=0 APPLY=0
+DISKS=()
+while (($#)); do
+  case $1 in
+    --mac) [[ $# -ge 2 ]] || usage; MAC=$2; shift 2 ;;
+    --disk) [[ $# -ge 2 ]] || usage; DISKS+=("$2"); shift 2 ;;
+    --memory) [[ $# -ge 2 ]] || usage; MEMORY=$2; shift 2 ;;
+    --reserve) [[ $# -ge 2 ]] || usage; RESERVE=$2; shift 2 ;;
+    --vcpus) [[ $# -ge 2 ]] || usage; VCPUS=$2; shift 2 ;;
+    --bridge) [[ $# -ge 2 ]] || usage; BRIDGE=$2; shift 2 ;;
+    --remove) REMOVE=1; shift ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+if ((REMOVE)); then
+  [[ -z $MAC$MEMORY$RESERVE$VCPUS$BRIDGE && ${#DISKS[@]} -eq 0 ]] || { log "--remove takes no other option but --apply"; usage; }
+else
+  [[ -n $MAC && ${#DISKS[@]} -gt 0 ]] || { log "--mac and at least one --disk are needed (or --remove)"; usage; }
+  [[ -z $MEMORY || -z $RESERVE ]] || { log "--memory and --reserve do not go together"; usage; }
+fi
+
+if [[ -z ${HPS_CVM_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "changing bootstrap.conf needs root"; fi
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+
+# vm_running: the unit is active or the VM is in any state but shut off
+vm_running() {
+  local st
+  if $SYSTEMCTL is-active --quiet "$CVM_UNIT" 2> /dev/null; then return 0; fi
+  if command -v "$VIRSH" > /dev/null 2>&1; then
+    st=$("$VIRSH" domstate "$CVM_NAME" 2> /dev/null | head -n 1 || true)
+    [[ -n $st && $st != "shut off" ]] && return 0
+  fi
+  return 1
+}
+
+if ((REMOVE)); then
+  if [[ -z $(conf_get CLUSTER_VM_NIC_MAC) ]]; then
+    echo "CLUSTER-VM remove: bootstrap.conf holds no cluster VM record, nothing to remove"
+    exit 0
+  fi
+  if $SYSTEMCTL is-active --quiet "$CVM_UNIT" 2> /dev/null; then
+    step "stop $CVM_UNIT (the VM is asked to shut down, and powered off after the bound of the unit)"
+  fi
+  step "bootstrap.conf: the CLUSTER_VM_* keys removed (the old file kept as bootstrap.conf.prev); no disk is touched"
+  if ((APPLY == 0)); then
+    printf 'CLUSTER-VM remove mac=%s dry-run\n' "$(conf_get CLUSTER_VM_NIC_MAC)"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  if $SYSTEMCTL is-active --quiet "$CVM_UNIT" 2> /dev/null; then
+    $SYSTEMCTL stop "$CVM_UNIT" || { log "$CVM_UNIT did not stop: bootstrap.conf is as it was"; exit 1; }
+  fi
+  $SYSTEMCTL reset-failed "$CVM_UNIT" 2> /dev/null || true
+  args=()
+  for k in "${KEYS[@]}"; do args+=("$k="); done
+  conf_set "$PERSIST/bootstrap.conf" "${args[@]}" || { log "cannot write bootstrap.conf: $CONF_ERR"; exit 1; }
+  printf 'CLUSTER-VM remove mac=%s\n' "$(conf_get CLUSTER_VM_NIC_MAC)"
+  echo "CLUSTER-VM removed: no disk was touched; the definition of $CVM_NAME is left in libvirt"
+  exit 0
+fi
+
+# ---- the values --------------------------------------------------------------------------------------------------------------
+conf_check_value mac "$MAC" || refuse "--mac is a lower-case MAC aa:bb:cc:dd:ee:ff: $MAC"
+((16#${MAC:0:2} % 2 == 0)) || refuse "--mac $MAC is a group (multicast) address: a machine's NIC has a unicast one"
+[[ $MAC != 00:00:00:00:00:00 ]] || refuse "--mac is the all-zero address"
+[[ $MAC != "$(conf_get BOOT_NIC_MAC)" ]] || refuse "--mac $MAC is the MAC of this host's own boot NIC (BOOT_NIC_MAC): the VM needs one of its own"
+((${#DISKS[@]} <= 8)) || refuse "at most 8 disks go to the cluster VM (vm-define takes no more): ${#DISKS[@]} given"
+seen=" "
+for id in "${DISKS[@]}"; do
+  [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$ && $id != *..* ]] || refuse "--disk is a name under /dev/disk/by-id (letters, digits and . _ : @ + -): $id"
+  [[ $seen != *" $id "* ]] || refuse "--disk $id is given twice"
+  seen+="$id "
+done
+num_re='^[1-9][0-9]{0,8}$'
+for v in MEMORY RESERVE VCPUS; do
+  [[ -z ${!v} || ${!v} =~ $num_re || ( $v == RESERVE && ${!v} == 0 ) ]] || refuse "--${v,,} is a whole number: ${!v}"
+done
+[[ -n $BRIDGE ]] || BRIDGE=$(conf_get BOOT_BRIDGE br-prov)
+conf_check_value bridge "$BRIDGE" || refuse "--bridge is br-NAME (letters, digits and -, at most 15 characters): $BRIDGE"
+
+host_mib=$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' "$MEMINFO" 2> /dev/null || true)
+[[ $host_mib =~ ^[0-9]+$ && $host_mib -gt 0 ]] || refuse "the host's RAM cannot be read from $MEMINFO"
+host_cpus=${HPS_CVM_NCPU:-$(nproc --all 2> /dev/null || true)}
+[[ $host_cpus =~ ^[1-9][0-9]*$ ]] || refuse "the host's CPU count cannot be read"
+if [[ -z $MEMORY ]]; then
+  MEMORY=$((host_mib - ${RESERVE:-$DEFAULT_RESERVE}))
+  ((MEMORY >= MIN_MEMORY)) || refuse "the host has $host_mib MiB and the layer keeps ${RESERVE:-$DEFAULT_RESERVE} MiB: the VM would get $MEMORY MiB, under the $MIN_MEMORY MiB it needs"
+fi
+((MEMORY <= host_mib)) || refuse "--memory $MEMORY MiB is above the host's RAM ($host_mib MiB)"
+((MEMORY >= MIN_MEMORY)) || refuse "--memory $MEMORY MiB is under $MIN_MEMORY MiB"
+# the guests' memory budget of this host (machine.slice MemoryMax, which host-reserve-apply sets from the cluster key host_reserve_mem_mib and
+# writes to $RUN_DIR/host-reserve): vm-start refuses a guest above it, so the record that would only fail at the start is refused here
+budget=$(sed -n -E 's/.*\bguest_mem_max_mib=([0-9]+).*/\1/p' "$RUN_DIR/host-reserve" 2> /dev/null | head -n 1 || true)
+if [[ $budget =~ ^[0-9]+$ ]] && ((MEMORY > budget)); then
+  refuse "--memory $MEMORY MiB is above the memory budget of this host's guests ($budget MiB: its RAM less host_reserve_mem_mib, set by host-reserve-apply): vm-start would refuse it; give --memory $budget or less, or lower the cluster key host_reserve_mem_mib"
+fi
+[[ -n $VCPUS ]] || VCPUS=$host_cpus
+((VCPUS <= host_cpus)) || refuse "--vcpus $VCPUS is above the host's CPUs ($host_cpus)"
+
+# ---- the disks: present, whole, and none of the layer's own -----------------------------------------------------------------
+command -v lsblk > /dev/null 2>&1 || { log "missing tool: lsblk (Debian package util-linux)"; exit 4; }
+
+# own_disks: the real paths of the whole disks the layer itself holds, one per line, from the facts disk-show reports (lsblk): the
+# partitions and arrays with the layer's labels, STATE_DEVICE and what hps-persist is mounted from, each followed down to its disks
+own_disks() {
+  local line seed rx typ label plabel rl s
+  local -a seeds=()
+  rl=$(conf_get RECOVERY_LABEL)
+  rx='^PATH="([^"]*)" TYPE="([^"]*)" LABEL="([^"]*)" PARTLABEL="([^"]*)"$'
+  while IFS= read -r line; do
+    [[ $line =~ $rx ]] || continue
+    label=${BASH_REMATCH[3]} plabel=${BASH_REMATCH[4]}
+    case $label in hps-boot | hps-boot-b | hps-persist) seeds+=("${BASH_REMATCH[1]}") ;; esac
+    case $plabel in hps-bios | hps-esp | hps-boot | hps-persist | hps-state) seeds+=("${BASH_REMATCH[1]}") ;; esac
+    if [[ -n $rl && $label == "$rl" ]]; then seeds+=("${BASH_REMATCH[1]}"); fi
+  done < <(lsblk -P -o PATH,TYPE,LABEL,PARTLABEL 2> /dev/null || true)
+  s=$(conf_get STATE_DEVICE)
+  [[ -z $s ]] || seeds+=("$s")
+  s=$(findmnt -n -o SOURCE --target "$PERSIST" 2> /dev/null | head -n 1 || true)
+  [[ -z $s || $s != /dev/* ]] || seeds+=("$s")
+  for seed in "${seeds[@]}"; do
+    [[ -e $seed ]] || continue
+    while IFS= read -r line; do
+      [[ $line =~ ^([^[:space:]]+)[[:space:]]+disk$ ]] && readlink -f -- "${BASH_REMATCH[1]}"
+    done < <(lsblk -s -n -l -o PATH,TYPE -- "$seed" 2> /dev/null || true)
+  done | sort -u
+}
+own=$(own_disks)
+[[ -n $own ]] || refuse "the layer's own boot and state disks cannot be told (no partition labelled hps-persist or hps-boot, no STATE_DEVICE): no disk is handed over until they can"
+
+for id in "${DISKS[@]}"; do
+  [[ -e $BYID/$id ]] || refuse "disk $id does not exist on this host (no $BYID/$id)"
+  dev=$(readlink -f -- "$BYID/$id")
+  typ=$(lsblk -n -d -o TYPE -- "$dev" 2> /dev/null | head -n 1 || true)
+  [[ $typ == disk ]] || refuse "disk $id is not a whole disk (it is '${typ:-unknown}'): a partition, an array or a mapped device is never handed over"
+  if grep -qxF -- "$dev" <<< "$own"; then
+    refuse "disk $id ($dev) is a disk of the layer itself (it holds the boot, state or persist partitions or the recovery device): it is never handed to the VM"
+  fi
+done
+
+# ---- new, changed or the same; a change of a running VM is refused ---------------------------------------------------------------
+disks_csv=$(IFS=,; printf '%s' "${DISKS[*]}")
+reg_mac=${MAC//:/}
+kind=new
+if [[ -n $(conf_get CLUSTER_VM_NIC_MAC) ]]; then
+  if [[ $(conf_get CLUSTER_VM_NIC_MAC) == "$MAC" && $(conf_get CLUSTER_VM_REGISTRY_MAC) == "$reg_mac" && $(conf_get CLUSTER_VM_MEMORY_MIB) == "$MEMORY" \
+    && $(conf_get CLUSTER_VM_VCPUS) == "$VCPUS" && $(conf_get CLUSTER_VM_BRIDGE) == "$BRIDGE" && $(conf_get CLUSTER_VM_DISKS) == "$disks_csv" ]]; then
+    kind=unchanged
+  else
+    kind=changed
+  fi
+fi
+if [[ $kind == changed ]] && vm_running; then
+  refuse "the cluster VM is running: a change takes effect at a start (hps-bootstrap cluster-vm HOST --remove, then add it again)"
+fi
+
+step "bootstrap.conf: CLUSTER_VM_NIC_MAC=$MAC CLUSTER_VM_MEMORY_MIB=$MEMORY CLUSTER_VM_VCPUS=$VCPUS CLUSTER_VM_BRIDGE=$BRIDGE CLUSTER_VM_DISKS=$disks_csv (the old file kept as bootstrap.conf.prev)"
+((APPLY == 0)) || [[ $kind == unchanged ]] || step "start $CVM_UNIT (not waited for)"
+summary="mac=$MAC memory=$MEMORY vcpus=$VCPUS bridge=$BRIDGE disks=$disks_csv $kind"
+if ((APPLY == 0)); then
+  printf 'CLUSTER-VM %s dry-run\n' "$summary"
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+if [[ $kind != unchanged ]]; then
+  conf_set "$PERSIST/bootstrap.conf" "CLUSTER_VM_REGISTRY_MAC=$reg_mac" "CLUSTER_VM_NIC_MAC=$MAC" "CLUSTER_VM_MEMORY_MIB=$MEMORY" \
+    "CLUSTER_VM_VCPUS=$VCPUS" "CLUSTER_VM_BRIDGE=$BRIDGE" "CLUSTER_VM_DISKS=$disks_csv" || { log "cannot write bootstrap.conf: $CONF_ERR"; exit 1; }
+  conf_load "$PERSIST/bootstrap.conf" || { log "the bootstrap.conf written does not parse: $CONF_ERR"; exit 1; }
+fi
+printf 'CLUSTER-VM %s\n' "$summary"
+if $SYSTEMCTL is-active --quiet "$CVM_UNIT" 2> /dev/null; then
+  echo "CLUSTER-VM done: $CVM_UNIT runs already"
+else
+  $SYSTEMCTL start --no-block "$CVM_UNIT" 2> /dev/null || log "warning: $CVM_UNIT could not be started now; the layer starts it at its next start"
+  echo "CLUSTER-VM done: $CVM_UNIT is started (the VM network-boots; its state: hps-bootstrap cluster-vm HOST --status)"
+fi

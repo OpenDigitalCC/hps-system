@@ -1,0 +1,32 @@
+[Unit]
+Description=The cluster VM of this disk host (vm-define and vm-start from the record in bootstrap.conf)
+Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
+# The record is on hps-persist; nothing here needs the boot server or the state volume. The bridge carries the VM's NIC and libvirt
+# runs it. A stop of the host stops this unit first (the order is reversed), so the VM is asked to shut down before libvirt and the
+# bridge go, and the host waits for it for up to TimeoutStopSec.
+Wants=hps-bridges.service libvirtd.service
+After=hps-layer-init.service hps-network.service hps-bridges.service libvirtd.service
+# The boot server container (hps-ips.service) is started by init where bootstrap.conf names its image. When it is, the VM starts after
+# it: ordering only, with no Requires= or Wants=, so a host with no container, or one whose container fails, still starts the VM, which
+# then network-boots from whichever boot server answers (the twin's, or none yet).
+After=hps-ips.service
+ConditionPathExists=/hps-persist/bootstrap.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# the firmware paths of this image's OVMF (vm-define reads HPS_OVMF_CODE and HPS_OVMF_VARS); layer-init writes the file
+EnvironmentFile=-/etc/default/hps-bootstrap
+ExecStart=/usr/local/sbin/cluster-vm-ensure start
+# an ordered shutdown of the VM and its pool, then a power off after 180 s (cluster-vm-ensure stop); the unit's bound is above that
+ExecStop=/usr/local/sbin/cluster-vm-ensure stop
+TimeoutStartSec=300
+TimeoutStopSec=270
+# a disk or the bridge that did not come, or a node script that failed, is tried again
+Restart=on-failure
+RestartSec=30
+SyslogIdentifier=hps-cluster-vm
+
+[Install]
+WantedBy=multi-user.target

@@ -63,6 +63,14 @@ EOF
 
 bsl2_teardown() { rm -rf "$TEST_DIR"; }
 
+# never <grep args>: fails the test when the pattern is found (a mid-test "! cmd" does not fail it)
+never() {
+  if grep "$@"; then
+    echo "unexpected match: $*" >&2
+    return 1
+  fi
+}
+
 # bsl2_part NAME LABEL UUID: a fake partition "device" (a file) with its label and uuid
 bsl2_part() {
   : > "$TEST_DIR/dev/$1"

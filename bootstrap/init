@@ -16,7 +16,7 @@
 #   monitoring the checks of the monitor (layer-monitor), when the image has the nagios-check and monitoring-plugins packages
 #   agent      scripts.conf from the allowlist (each action at <bundle link>/actions/<name>) and, when monitoring set the checks
 #              up, monitor-allowlist (nagios-check); the profiles in agent.conf
-#   services   in the order the layer needs: layer-init, the state volume, the boot server container, the bridges, the reserve timer,
+#   services   in the order the layer needs: layer-init, the state volume, the boot server container, the bridges, the reserve timer, the cluster VM (when bootstrap.conf holds its record),
 #              and the pairing or the certificate put back (hps-agent-pair)
 #
 # Every step is idempotent, so a refresh is the same sequence over a host that is up: it writes only what differs, restarts
@@ -130,6 +130,8 @@ have_conf() { [[ -f "$HPS_PERSIST/bootstrap.conf" ]]; }
 layer_host() { have_conf && [[ "$(cmdline_value hps.bundle || true)" == kept ]]; }
 # conf_has_image: bootstrap.conf names a boot server image (IPS_IMAGE, written by bootstrap-deploy --ips-image-archive)
 conf_has_image() { grep -q '^IPS_IMAGE="\{0,1\}[^"[:space:]]' "$HPS_PERSIST/bootstrap.conf" 2> /dev/null; }
+# conf_has_cluster_vm: bootstrap.conf holds the record of the cluster VM (CLUSTER_VM_NIC_MAC, written by hps-bootstrap cluster-vm)
+conf_has_cluster_vm() { grep -q '^CLUSTER_VM_NIC_MAC="\{0,1\}[^"[:space:]]' "$HPS_PERSIST/bootstrap.conf" 2> /dev/null; }
 
 #-------------------------------------------------------------------------------
 # links: where the layer's scripts look for each other
@@ -374,6 +376,13 @@ step_services() {
       stop_looping_ips
     fi
     units+=(hps-reserve-refresh.timer libvirtd.service)
+    # the cluster VM only where bootstrap.conf holds its record; it starts after the boot server's unit when that is started here
+    # (After= in the unit) and needs no boot server to start
+    if conf_has_cluster_vm; then
+      units+=(hps-cluster-vm.service)
+    else
+      log "bootstrap.conf holds no cluster VM record: hps-cluster-vm.service is not started on this host"
+    fi
     run systemctl start --no-block "${units[@]}"
   elif have_conf; then
     log "this host holds a deployment and is RAM-booted from the boot server: the layer's own services are not started, its state volume stays closed (they start on a boot from its disks)"

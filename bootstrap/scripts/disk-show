@@ -32,6 +32,9 @@
 #               of its images.json: yes or no), and the resources the container serves (srv/hps-resources): each set of
 #               hps-bootstrap ips-resources complete, partial or absent with its size, from the record that script keeps (.ips-resources/<set>.want);
 #               sizes are read with stat and nothing is hashed. Names, sizes and those records: no key and no other file of the volume is read.
+#   cluster-vm  the cluster VM of this host (docs/BOOTSTRAP.md, "The cluster VM"): the record of bootstrap.conf (its MACs, memory, vcpus,
+#               bridge and disks), whether each recorded disk is present under /dev/disk/by-id (yes or no), the state of
+#               hps-cluster-vm.service and the state of the VM (virsh domstate). The same report as cluster-vm-status.
 #   keyserver   whether this host is a Tang key server (the drop-in key-server-setup writes for tangd.socket) and its port, and the
 #               state of tangd.socket
 #   efibootmgr  efibootmgr -v, when the host started under UEFI
@@ -404,6 +407,18 @@ resources_report() {
   done
 }
 ips_section
+
+# ---- the cluster VM ------------------------------------------------------------------------------------------------------------
+# The record of bootstrap.conf, the state of hps-cluster-vm.service and of the VM, and whether each recorded disk is present: the same
+# report as cluster-vm-status (cluster_vm_report of hps-conf.sh). Read only; no disk is opened.
+cluster_vm_section() {
+  section cluster-vm
+  if ! declare -F cluster_vm_report > /dev/null 2>&1; then echo "hps-conf.sh is not there: the record cannot be read"; return 0; fi
+  if [[ ! -f $PERSIST/bootstrap.conf ]]; then echo "no bootstrap.conf: this host holds no deployment"; return 0; fi
+  if ! conf_load "$PERSIST/bootstrap.conf"; then echo "bootstrap.conf cannot be read: $CONF_ERR"; return 0; fi
+  HPS_CVM_SYSTEMCTL=${HPS_CVM_SYSTEMCTL:-${HPS_DISKSHOW_SYSTEMCTL:-systemctl}} cluster_vm_report
+}
+cluster_vm_section
 
 # ---- the key server ---------------------------------------------------------------------------------------------------------
 # A host is a Tang key server only when key-server-setup made it one: the drop-in 10-hps.conf of tangd.socket is there and carries

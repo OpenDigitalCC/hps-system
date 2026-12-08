@@ -20,6 +20,9 @@
 # bootstrap-ips-resources fetches named sets of the boot server's hps-resources, over the boot server's HTTP and driven by a manifest the
 # boot server made at the call, into srv/hps-resources of the state volume (hps-bootstrap ips-resources; docs/BOOTSTRAP.md, "Resources"). A dry
 # run unless --apply; it may run while the container runs.
+# bootstrap-cluster-vm writes the record of the cluster VM into bootstrap.conf, or takes it away (hps-bootstrap cluster-vm; docs/BOOTSTRAP.md,
+# "The cluster VM"): a dry run unless --apply, no disk touched. cluster-vm-status takes no argument and changes nothing. cluster-vm-ensure,
+# which hps-cluster-vm.service runs, is not here: nothing can ask the host to define or start the VM except through the record.
 # bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
 # with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup,
@@ -41,6 +44,8 @@ key-server-remote profile=bootstrap
 disk-show profile=bootstrap
 ips-status profile=bootstrap
 ips-log profile=bootstrap
+bootstrap-cluster-vm profile=bootstrap
+cluster-vm-status profile=bootstrap
 # the node scripts of bootstrap-image/node-scripts
 vm-define profile=node
 vm-start profile=node

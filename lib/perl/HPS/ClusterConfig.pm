@@ -255,6 +255,10 @@ my @CATALOGUE = (
     _q(key => 'bootstrap_extra_packages', group => 'operator', menu => 0,
         prompt => 'Optional extras for the bootstrap image that are not Debian\'s, NAME=DIRECTORY entries (a directory under the resources; a vendor package is NAME=vendor/VENDOR) separated by commas or spaces, e.g. ssacli=vendor/hpe (empty: none)',
         rule => 'regex:[a-z0-9][a-z0-9.+-]{0,63}=[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}([ ,]+[a-z0-9][a-z0-9.+-]{0,63}=[A-Za-z0-9_][A-Za-z0-9_./-]{0,200})*', default => ''),
+    # The cluster VM of a disk host (docs/BOOTSTRAP.md "The cluster VM"): read by hps-bootstrap cluster-vm when it works out the VM's memory.
+    _q(key => 'bootstrap_reserve_mem_mib', group => 'resources', menu => 0,
+        prompt => 'MiB of RAM the bootstrap layer of a disk host keeps from its cluster VM (1024-16777216; empty: 8192, the figure host-reserve-apply keeps on a base host, a working default that is not established)',
+        rule => 'int:1024..16777216', default => ''),
     # The recovery key server (docs/STATE-KEYS.md "Recovery is a key server"): read by hps-key-servers, shown by the browser.
     _q(key => 'keyserver_recovery', group => 'operator', menu => 0,
         prompt => 'The Tang key servers that are recovery key servers, http://name or http://a.b.c.d[:port] separated by spaces or commas; normally not running, so one that does not answer is shown as expected, not as a fault (empty: none)',

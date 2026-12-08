@@ -353,3 +353,31 @@ persist_fixture() {
   [[ "$output" == *"== keyserver =="*"key server: yes, port 7500"* ]]
   [[ "$output" == *"== efibootmgr =="* ]]
 }
+
+@test "cluster-vm: the record, each disk present or not, the unit and the VM; changes nothing and calls no tool that changes a disk" {
+  mkdir -p "$TEST_DIR/persist" "$TEST_DIR/byid"
+  : > "$TEST_DIR/dev1"
+  ln -s "$TEST_DIR/dev1" "$TEST_DIR/byid/ata-DATA1"
+  printf '%s\n' 'IPS_ADDRESS=10.100.1.1' 'BOOT_BRIDGE=br-prov' 'CLUSTER_VM_REGISTRY_MAC=525400aabb03' 'CLUSTER_VM_NIC_MAC=52:54:00:aa:bb:03' \
+    'CLUSTER_VM_MEMORY_MIB=12288' 'CLUSTER_VM_VCPUS=8' 'CLUSTER_VM_BRIDGE=br-prov' 'CLUSTER_VM_DISKS=ata-DATA1,ata-DATA2' > "$TEST_DIR/persist/bootstrap.conf"
+  printf '#!/bin/bash\ncase $1 in is-active) echo active; exit 0 ;; is-enabled) echo disabled; exit 1 ;; esac\n' > "$BIN/systemctl-fake"
+  printf '#!/bin/bash\n[[ $1 == domstate ]] && echo running\n' > "$BIN/virsh"
+  chmod +x "$BIN/systemctl-fake" "$BIN/virsh"
+  export HPS_DISKSHOW_PERSIST="$TEST_DIR/persist" HPS_DISKSHOW_SYSTEMCTL="$BIN/systemctl-fake" HPS_DISK_BY_ID="$TEST_DIR/byid"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"== cluster-vm =="*"record: yes"*"NIC MAC: 52:54:00:aa:bb:03"*"disk 1: ata-DATA1 present=yes"*"disk 2: ata-DATA2 present=no"*"unit hps-cluster-vm.service: active"*"VM cluster-vm: running"* ]]
+  [[ "$output" == *"CLUSTER-VM-STATUS record=yes unit=active vm=running disks=1/2"* ]]
+  never -E '^(sgdisk|wipefs|mkfs|grub-install|cryptsetup|blockdev)' "$CALLS"
+}
+
+@test "cluster-vm: a host with no record says so in its section, and the sections after it are still printed" {
+  mkdir -p "$TEST_DIR/persist"
+  printf 'IPS_ADDRESS=10.100.1.1\n' > "$TEST_DIR/persist/bootstrap.conf"
+  printf '#!/bin/bash\ncase $1 in is-active) echo inactive; exit 3 ;; is-enabled) echo disabled; exit 1 ;; esac\n' > "$BIN/systemctl-fake"
+  chmod +x "$BIN/systemctl-fake"
+  export HPS_DISKSHOW_PERSIST="$TEST_DIR/persist" HPS_DISKSHOW_SYSTEMCTL="$BIN/systemctl-fake"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"== cluster-vm =="*"record: none in bootstrap.conf"*"== keyserver =="*"== efibootmgr =="* ]]
+}

@@ -153,3 +153,50 @@ conf_check_value() {
     *) return 1 ;;
   esac
 }
+
+# ---- the cluster VM of a disk host (docs/BOOTSTRAP.md, "The cluster VM") ----------------------------------------------------------------
+# The record is in bootstrap.conf: CLUSTER_VM_REGISTRY_MAC, CLUSTER_VM_NIC_MAC, CLUSTER_VM_MEMORY_MIB, CLUSTER_VM_VCPUS, CLUSTER_VM_BRIDGE and
+# CLUSTER_VM_DISKS (the whole disks by stable id, comma separated, in the order of the registry record). The VM has one name, because the
+# names its disks have inside it (<vm>-d<N>) come from it. Test hooks: HPS_CVM_SYSTEMCTL, HPS_CVM_VIRSH, HPS_DISK_BY_ID.
+CVM_NAME=cluster-vm
+CVM_UNIT=hps-cluster-vm.service
+
+# cluster_vm_report: what cluster-vm-status and the cluster-vm section of disk-show say, from the CONF that conf_load filled. Read only.
+cluster_vm_report() {
+  local nic id n=0 have=0 unit vm st present sc=${HPS_CVM_SYSTEMCTL:-systemctl} vs=${HPS_CVM_VIRSH:-virsh} byid=${HPS_DISK_BY_ID:-/dev/disk/by-id}
+  local -a ids=()
+  nic=$(conf_get CLUSTER_VM_NIC_MAC)
+  if [[ -z $nic ]]; then
+    echo "record: none in bootstrap.conf (hps-bootstrap cluster-vm HOST --mac MAC --disk ID ...)"
+  else
+    echo "record: yes"
+    echo "name: $CVM_NAME"
+    echo "registry MAC: $(conf_get CLUSTER_VM_REGISTRY_MAC)"
+    echo "NIC MAC: $nic"
+    echo "memory: $(conf_get CLUSTER_VM_MEMORY_MIB) MiB"
+    echo "vcpus: $(conf_get CLUSTER_VM_VCPUS)"
+    echo "bridge: $(conf_get CLUSTER_VM_BRIDGE "$(conf_get BOOT_BRIDGE br-prov) (the boot bridge)")"
+    IFS=, read -r -a ids <<< "$(conf_get CLUSTER_VM_DISKS)"
+    for id in "${ids[@]}"; do
+      [[ -n $id ]] || continue
+      n=$((n + 1))
+      if [[ -e $byid/$id ]]; then present=yes; have=$((have + 1)); else present=no; fi
+      echo "disk $n: $id present=$present"
+    done
+  fi
+  if command -v "$sc" > /dev/null 2>&1; then
+    unit=$("$sc" is-active "$CVM_UNIT" 2> /dev/null || true)
+    unit=${unit:-inactive}
+  else
+    unit="unknown (no systemctl)"
+  fi
+  echo "unit $CVM_UNIT: $unit"
+  if command -v "$vs" > /dev/null 2>&1; then
+    st=$("$vs" domstate "$CVM_NAME" 2> /dev/null | head -n 1 || true)
+    vm=${st:-not defined}
+  else
+    vm="unknown (no virsh)"
+  fi
+  echo "VM $CVM_NAME: $vm"
+  echo "CLUSTER-VM-STATUS record=$([[ -n $nic ]] && echo yes || echo no) unit=${unit// /_} vm=${vm// /_} disks=$have/$n"
+}

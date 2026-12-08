@@ -665,3 +665,48 @@ F
   [ "$status" -eq 1 ]
   grep -qE '^After=.*tangd\.socket' "$ROOT/bootstrap/units/hps-state-unlock.service"
 }
+
+# never <grep args>: fails the test when the pattern is found (a mid-test "! cmd" does not fail it)
+never() {
+  if grep "$@"; then
+    echo "unexpected match: $*" >&2
+    return 1
+  fi
+}
+
+@test "the cluster VM's unit is started by init only where bootstrap.conf holds the record, in the same start as the boot server's unit, and with no boot server image too" {
+  unpack_layer
+  disk_host
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  never -q 'hps-cluster-vm.service' "$CALLS"
+  [[ "$output" == *"holds no cluster VM record: hps-cluster-vm.service is not started"* ]]
+  # a record and no boot server image: the VM starts with no boot server
+  : > "$CALLS"
+  disk_host 'CLUSTER_VM_NIC_MAC=52:54:00:aa:bb:03
+CLUSTER_VM_DISKS=ata-D1
+'
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-reserve-refresh.timer libvirtd.service hps-cluster-vm.service' "$CALLS"
+  never -q 'start.*hps-ips.service' "$CALLS"
+  # a record and a boot server image: one transaction, the unit after the container's
+  : > "$CALLS"
+  disk_host 'IPS_IMAGE=hps-ips:1
+CLUSTER_VM_NIC_MAC=52:54:00:aa:bb:03
+CLUSTER_VM_DISKS=ata-D1
+'
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service hps-cluster-vm.service' "$CALLS"
+  # the unit is installed from the bundle with the rest
+  [ -f "$HPS_ROOT/run/systemd/system/hps-cluster-vm.service" ]
+}
+
+@test "a RAM-booted deployed host does not start the cluster VM either" {
+  unpack_layer
+  printf 'IPS_ADDRESS=10.9.9.9\nCLUSTER_VM_NIC_MAC=52:54:00:aa:bb:03\nCLUSTER_VM_DISKS=ata-D1\n' > "$HPS_PERSIST/bootstrap.conf"
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  never -q 'hps-cluster-vm.service' "$CALLS"
+}
