@@ -84,7 +84,7 @@ no_import() {
   [ "$(grep -c '^  run zpool import -f' "$TEST_DIR/code-only")" -eq 1 ]
   [ "$(grep -c 'zpool import .*-f' "$TEST_DIR/code-only")" -eq 2 ]    # the run and the test of ZFS's own words
   run ! grep -E 'zpool import .*-m|zpool import .* -N .*-f' "$TEST_DIR/code-only"
-  run grep -rlE 'zpool import (-[A-Za-z]+ )*-f|import -f' "$S"
+  run bash -c 'grep -rlE "zpool import (-[A-Za-z]+ )*-f|import -f" "$1" | LC_ALL=C sort' _ "$S"
   [ "$status" -eq 0 ]
   [ "$output" = "$S/storage-pool-adopt
 $S/storage-pool-destroy
