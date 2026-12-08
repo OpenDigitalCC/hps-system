@@ -445,7 +445,11 @@ sub _sender ($runner, $mac) {
     return sub ($action, $args, $input) {
         my $r = eval {
             $runner->call(mac => $mac, script => 'ips-state-receive', args => [ $action, @$args ],
-                input => (defined $input && length $input ? $input : undef));
+                # The receiver is declared input=raw, and ctrl-exec refuses a run of such a script that
+                # carries no input field ("exactly one input field is required, got 0"). begin and commit
+                # have nothing to send, so they carry one filler byte; the receiver reads its input for
+                # chunk only.
+                input => (defined $input && length $input ? $input : '.'));
         };
         return { ok => 0, text => 'the node call failed: ' . ($@ =~ s/\s+\z//r) } unless $r;
         my $text = _last_line($r->{stdout}) // _last_line($r->{stderr}) // "exit $r->{rc}";
