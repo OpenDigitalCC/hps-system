@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#
+# bootstrap-trial-confirm - the mark of a good boot. Run by the layer's init at the end of a boot from the host's own disks, when
+# every step of init has succeeded: if the slot that runs now is the one on trial (grubenv trial=slot<N>, set by an update), it
+# becomes the default (saved_entry) on every boot partition and the trial ends. A host that runs the slot that is the default
+# already, or runs from RAM, is left as it is. Not in the allowlist: the boot server cannot call it.
+#
+# Usage: bootstrap-trial-confirm
+# Prints one line: TRIAL confirmed slot=N, or TRIAL none (and why). Exit: 0 (also when there is nothing to confirm), 1 the write failed.
+# Test hooks (nothing else): HPS_UPDATE_CMDLINE, HPS_UPDATE_BOOT_PARTS (as bootstrap-update), HPS_UPDATE_SLOT_WRITE.
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+CMDLINE=${HPS_UPDATE_CMDLINE:-/proc/cmdline}
+SLOT_SH=${HPS_UPDATE_SLOT_WRITE:-$HERE/bootstrap-slot-write}
+
+cmdline=""
+[[ -r $CMDLINE ]] && cmdline=$(< "$CMDLINE")
+if [[ " $cmdline " != *" hps.bundle=kept "* ]]; then echo "TRIAL none: this boot is not from the host's own disks"; exit 0; fi
+if [[ ! $cmdline =~ (^|[[:space:]])live-media-path=/slots/([12])([[:space:]]|$) ]]; then echo "TRIAL none: no live-media-path=/slots/N on the kernel line"; exit 0; fi
+running=${BASH_REMATCH[2]}
+parts=()
+if [[ -n ${HPS_UPDATE_BOOT_PARTS:-} ]]; then
+  IFS=, read -r -a parts <<< "$HPS_UPDATE_BOOT_PARTS"
+else
+  for l in hps-boot hps-boot-b; do [[ -e /dev/disk/by-label/$l ]] && parts+=("/dev/disk/by-label/$l"); done
+fi
+if ((${#parts[@]} == 0)); then echo "TRIAL none: no boot partition"; exit 0; fi
+args=()
+for p in "${parts[@]}"; do args+=(--boot-partition "$p"); done
+out=$(bash "$SLOT_SH" --confirm "$running" "${args[@]}") || { echo "TRIAL failed: bootstrap-slot-write --confirm $running did not finish" >&2; exit 1; }
+if [[ $out =~ confirmed=([0-9]+) && ${BASH_REMATCH[1]} -gt 0 ]]; then
+  echo "TRIAL confirmed slot=$running: it is the default now"
+else
+  echo "TRIAL none: slot $running is not on trial"
+fi

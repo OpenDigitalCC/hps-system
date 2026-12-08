@@ -7,7 +7,9 @@
 # init writes the agent's scripts.conf from this file, each action at /run/hps/bundle/actions/<name>.
 # ips-state-receive takes one chunk of the copy of the IPS state as raw input; ips-state-status takes none and
 # changes nothing (docs/STATE.md). bootstrap-deploy is run from the RAM boot that deploys the host; bootstrap-slot-write
-# writes a new image into the slots of every boot partition (an update).
+# writes a new image into the slots of every boot partition; bootstrap-update is the update of a host that runs from its disks
+# (it fetches the image, checks it and calls bootstrap-slot-write; --rollback names the previous slot as the default again).
+# bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
 # with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup,
 # status): state-key and key-server-setup themselves are not allowlisted, so the boot server can send no other verb and
@@ -18,6 +20,7 @@ ips-state-receive profile=bootstrap input=raw
 ips-state-status profile=bootstrap
 bootstrap-deploy profile=bootstrap
 bootstrap-slot-write profile=bootstrap
+bootstrap-update profile=bootstrap
 state-key-remote profile=bootstrap
 key-server-remote profile=bootstrap
 disk-show profile=bootstrap

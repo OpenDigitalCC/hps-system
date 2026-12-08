@@ -9,6 +9,8 @@
 #                        [--bridge br-NAME] [--conf FILE] [--dry-run]
 #   bootstrap-slot-write --set-default SLOT --boot-partition DEV [...]   (only the default entry: no copy)
 #   bootstrap-slot-write --grub-only --boot-partition DEV [...]          (only grub.cfg, from the slots there)
+#   bootstrap-slot-write --arm SLOT --boot-partition DEV [...]           (the slot is there already: next_entry and the trial again)
+#   bootstrap-slot-write --confirm SLOT --boot-partition DEV [...]       (the slot that runs now: default if it is the one on trial)
 #
 #   --image-dir   a published bootstrap/<version>/ (vmlinuz, initrd, rootfs.squashfs, manifest.json). Every one of
 #                 the three files is checked against manifest.json (size and sha256) BEFORE anything is written.
@@ -19,6 +21,13 @@
 #                 next_entry names the slot for the next boot only (an update): grub.cfg clears next_entry before it
 #                 boots, so a new image that never gets --set-default is not booted a second time and the next
 #                 power cycle starts the saved entry, the previous slot.
+#   The trial and the previous slot (docs/BOOTSTRAP.md "Updating the image"): grub/grubenv holds, besides saved_entry and next_entry,
+#   `trial` (the slot an update started once and that has not yet been confirmed) and `previous` (the slot that was the default
+#   before). --oneshot and --arm set next_entry, trial and previous; --default clears trial and previous; --set-default sets the
+#   default, clears next_entry and trial and records the slot it replaced as previous (a rollback is --set-default of `previous`);
+#   --confirm SLOT does the same as --set-default SLOT on a partition whose trial is that slot, and changes nothing on one whose is not.
+#   A partition that the running host holds mounted read-only (live-boot's medium) is remounted read-write for the write and read-only
+#   after it: the kernel refuses a second read-write mount of a device that is mounted read-only.
 #   The console, the boot server's address, the boot NIC's MAC and the bridge come from the options, else from
 #   bootstrap.conf (BOOT_CONSOLE, IPS_ADDRESS, BOOT_NIC_MAC, BOOT_BRIDGE). They go on the kernel line (hps.ips=,
 #   hps.mac=, hps.bridge=, console=) so that every node script finds them where a network boot puts them.
@@ -59,7 +68,7 @@ usage() {
   exit 2
 }
 
-IMAGE_DIR="" SLOT="" DEFAULT=0 ONESHOT=0 SETDEF="" GRUB_ONLY=0 DRY=0
+IMAGE_DIR="" SLOT="" DEFAULT=0 ONESHOT=0 SETDEF="" GRUB_ONLY=0 DRY=0 ARM="" CONFIRM=""
 CONSOLE="" IPS="" MAC="" BRIDGE="" CONF_FILE=""
 PARTS=()
 while (($# > 0)); do
@@ -71,6 +80,8 @@ while (($# > 0)); do
     --oneshot) ONESHOT=1; shift ;;
     --set-default) [[ $# -ge 2 ]] || usage; SETDEF=$2; shift 2 ;;
     --grub-only) GRUB_ONLY=1; shift ;;
+    --arm) [[ $# -ge 2 ]] || usage; ARM=$2; shift 2 ;;
+    --confirm) [[ $# -ge 2 ]] || usage; CONFIRM=$2; shift 2 ;;
     --console) [[ $# -ge 2 ]] || usage; CONSOLE=$2; shift 2 ;;
     --ips) [[ $# -ge 2 ]] || usage; IPS=$2; shift 2 ;;
     --mac) [[ $# -ge 2 ]] || usage; MAC=$2; shift 2 ;;
@@ -85,12 +96,14 @@ done
 mode=write
 if ((GRUB_ONLY)); then mode=grub; fi
 if [[ -n $SETDEF ]]; then mode=setdef; fi
+if [[ -n $ARM ]]; then mode=arm; fi
+if [[ -n $CONFIRM ]]; then mode=confirm; fi
 if [[ $mode == write ]]; then
   [[ -n $IMAGE_DIR && -n $SLOT ]] || { log "--image-dir and --slot are needed"; usage; }
   ((DEFAULT + ONESHOT <= 1)) || refuse "--default and --oneshot do not go together"
   ((DEFAULT + ONESHOT == 1)) || refuse "name what the slot becomes: --default (a first deployment) or --oneshot (an update)"
 fi
-for s in "$SLOT" "$SETDEF"; do
+for s in "$SLOT" "$SETDEF" "$ARM" "$CONFIRM"; do
   [[ -z $s || $s == 1 || $s == 2 ]] || refuse "a slot is 1 or 2: $s"
 done
 
@@ -199,19 +212,38 @@ write_grub_cfg() { # mnt part
 
 # ---- one partition -------------------------------------------------------------------------------------------------
 DONE=()
+CONFIRMED=0
 mounted=""
+REMOUNTED=()
 cleanup() {
+  local t
   if [[ -n $mounted ]]; then umount "$mounted" > /dev/null 2>&1 || true; mounted=""; fi
+  for t in "${REMOUNTED[@]}"; do mount -o remount,ro "$t" > /dev/null 2>&1 || log "warning: $t could not be remounted read-only"; done
 }
 trap cleanup EXIT
 fail() { log "FAILED on $1: $2; partitions done before it: ${DONE[*]:-none}"; exit 1; }
 
 mnt_of() { printf '%s/%s\n' "$MNT_BASE" "$1"; }
 
+# hold_rw PART: where the running host holds the partition mounted read-only (the live medium of a disk boot), remount that mount
+# read-write until this script ends
+hold_rw() {
+  local t o
+  command -v findmnt > /dev/null 2>&1 || return 0
+  read -r t o < <(findmnt -rn -S "$(readlink -f -- "$1")" -o TARGET,OPTIONS 2> /dev/null | head -n 1) || true
+  [[ -n ${t:-} && ,${o:-}, == *,ro,* ]] || return 0
+  mount -o remount,rw "$t" || fail "$1" "remount of $t read-write"
+  REMOUNTED+=("$t")
+}
+
+# env_get KEY: a variable of the grubenv of the mounted partition ($mnt of do_part)
+env_get() { grub-editenv "$mnt/grub/grubenv" list 2> /dev/null | sed -n "s/^$1=//p" | head -n 1 || true; }
+
 do_part() { # index part
-  local i=$1 part=$2 mnt f dir
+  local i=$1 part=$2 f dir old trial
   mnt=$(mnt_of "$i")
   mkdir -p -- "$mnt"
+  hold_rw "$part"
   mount "$part" "$mnt" || fail "$part" "mount"
   mounted=$mnt
   mkdir -p -- "$mnt/slots" "$mnt/grub"
@@ -238,15 +270,33 @@ do_part() { # index part
     setdef)
       [[ -f $mnt/slots/$SETDEF/rootfs.squashfs ]] || { log "$part has no slot $SETDEF"; fail "$part" "no such slot"; }
       ;;
+    arm)
+      [[ -f $mnt/slots/$ARM/rootfs.squashfs ]] || { log "$part has no slot $ARM"; fail "$part" "no such slot"; }
+      ;;
+    confirm)
+      # a partition whose trial is not this slot is left exactly as it is: no grub.cfg written, no variable set
+      if [[ $(env_get trial) != "slot$CONFIRM" ]]; then
+        umount "$mnt" || fail "$part" "unmount"
+        mounted=""
+        DONE+=("$part")
+        return 0
+      fi
+      CONFIRMED=$((CONFIRMED + 1))
+      ;;
   esac
   write_grub_cfg "$mnt" "$part"
   [[ -f $mnt/grub/grubenv ]] || grub-editenv "$mnt/grub/grubenv" create
+  old=$(env_get saved_entry)
   if [[ $mode == write && $DEFAULT == 1 ]]; then
-    grub-editenv "$mnt/grub/grubenv" set "saved_entry=slot$SLOT" "next_entry="
+    grub-editenv "$mnt/grub/grubenv" set "saved_entry=slot$SLOT" "next_entry=" "trial=" "previous="
   elif [[ $mode == write && $ONESHOT == 1 ]]; then
-    grub-editenv "$mnt/grub/grubenv" set "next_entry=slot$SLOT"
-  elif [[ $mode == setdef ]]; then
-    grub-editenv "$mnt/grub/grubenv" set "saved_entry=slot$SETDEF" "next_entry="
+    grub-editenv "$mnt/grub/grubenv" set "next_entry=slot$SLOT" "trial=slot$SLOT" "previous=$old"
+  elif [[ $mode == arm ]]; then
+    grub-editenv "$mnt/grub/grubenv" set "next_entry=slot$ARM" "trial=slot$ARM" "previous=$old"
+  elif [[ $mode == setdef || $mode == confirm ]]; then
+    trial=${SETDEF:-$CONFIRM}
+    [[ $old == "slot$trial" ]] || grub-editenv "$mnt/grub/grubenv" set "previous=$old"
+    grub-editenv "$mnt/grub/grubenv" set "saved_entry=slot$trial" "next_entry=" "trial="
   fi
   sync
   umount "$mnt" || fail "$part" "unmount"
@@ -259,6 +309,8 @@ if ((DRY)); then
   case $mode in
     write) log "  write slots/$SLOT of version $VERSION (3 files, checked before and after), grub.cfg, $([[ $DEFAULT == 1 ]] && echo "saved_entry=slot$SLOT" || echo "next_entry=slot$SLOT (one shot)")" ;;
     setdef) log "  grub.cfg, saved_entry=slot$SETDEF" ;;
+    arm) log "  grub.cfg, next_entry=slot$ARM (one shot), trial=slot$ARM" ;;
+    confirm) log "  where the trial is slot$CONFIRM: saved_entry=slot$CONFIRM, trial cleared" ;;
     grub) log "  grub.cfg from the slots present" ;;
   esac
   echo "DRY-RUN nothing was changed"
@@ -270,4 +322,4 @@ for part in "${PARTS[@]}"; do
   i=$((i + 1))
   do_part "$i" "$part"
 done
-echo "SLOT mode=$mode slot=${SLOT:-${SETDEF:--}} version=${VERSION:--} partitions=${#DONE[@]}"
+echo "SLOT mode=$mode slot=${SLOT:-${SETDEF:-${ARM:-${CONFIRM:--}}}} version=${VERSION:--} partitions=${#DONE[@]}$([[ $mode == confirm ]] && echo " confirmed=$CONFIRMED")"

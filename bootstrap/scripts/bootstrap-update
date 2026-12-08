@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+#
+# bootstrap-update - give a deployed disk host a new image without a first deployment: write the published image into the slot
+# that is NOT running, on every boot partition, and make the boot menu try it once. Dry run unless --apply.
+#
+# Runs as root on the host while it runs from its own disks (kernel line hps.bundle=kept), started by `hps-bootstrap update` over
+# ctrl-exec. It changes only the slot that is not running, grub.cfg and grub/grubenv of each hps-boot partition: not the partition
+# table, not hps-state, not the wrapped key, not hps-persist, not the running slot. No reboot: the operator restarts the host.
+#
+# Usage: bootstrap-update --image-url URL [--apply]     URL is http://<boot server>/bootstrap/<12 hex digits>
+#        bootstrap-update --rollback [--apply]
+#
+# The refusals, each one line and each before anything is written (exit 3):
+#   the host runs from RAM and not from its disks; the host holds no deployment (no bootstrap.conf, no boot partition);
+#   the kept bundle or bootstrap.conf cannot be read, or a boot partition's grub/grubenv or slots cannot be read, or two partitions
+#   disagree about the default; the image is the running one; the running slot is not the default (it is on trial, or the host was
+#   started from the other entry: the other slot is then the only slot to fall back to and is not overwritten); a boot partition
+#   with less free space than the image needs; a file of the image that does not match the manifest.
+#
+# Order: checks that read only -> manifest -> (the target slot already holds this image on every partition: only the menu is armed
+# again) or (the three files fetched into RAM and checked against the manifest) -> bootstrap-slot-write --slot T --oneshot on every
+# boot partition. The menu then starts slot T once (next_entry); trial=slotT stays until the layer's init has finished a boot on it
+# (bootstrap-trial-confirm makes it the default then); a power cycle before that starts the saved entry, the slot that ran before.
+# --rollback: the previous slot (grubenv `previous`) becomes the default again, with nothing to fetch.
+# Output: "+ <step>" lines, then  UPDATE version=<v> slot=<T> running=<R> mode=write|arm partitions=<n> ...  and  UPDATE done|DRY-RUN.
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_UPDATE_CMDLINE (default /proc/cmdline), HPS_PERSIST, HPS_UPDATE_BOOT_PARTS (comma list instead of the
+# labels hps-boot and hps-boot-b), HPS_UPDATE_SLOT_WRITE, HPS_UPDATE_WORK (default /run/hps-update), HPS_UPDATE_MNT (default
+# /run/hps-update-mnt), HPS_UPDATE_MEMINFO, HPS_UPDATE_NO_ROOT_CHECK, HPS_UPDATE_ALLOW_FILE_URL.
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-update: hps-conf.sh not found" >&2; exit 4; }
+
+CMDLINE=${HPS_UPDATE_CMDLINE:-/proc/cmdline}
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SLOT_SH=${HPS_UPDATE_SLOT_WRITE:-$HERE/bootstrap-slot-write}
+WORK=${HPS_UPDATE_WORK:-/run/hps-update}
+MNT_BASE=${HPS_UPDATE_MNT:-/run/hps-update-mnt}
+MEMINFO=${HPS_UPDATE_MEMINFO:-/proc/meminfo}
+FILES=(vmlinuz initrd rootfs.squashfs)
+MARGIN=$((8 * 1024 * 1024))   # grub.cfg, VERSION and the filesystem's own use, over the three files
+
+log() { printf '[bootstrap-update] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '10,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+
+URL="" APPLY=0 DRY=0 ROLLBACK=0
+while (($#)); do
+  case $1 in
+    --image-url) [[ $# -ge 2 ]] || usage; URL=$2; shift 2 ;;
+    --rollback) ROLLBACK=1; shift ;;
+    --apply) APPLY=1; shift ;;
+    --dry-run) DRY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+((APPLY + DRY <= 1)) || { log "--apply and --dry-run do not go together"; usage; }
+if ((ROLLBACK)); then
+  [[ -z $URL ]] || { log "--rollback takes no --image-url"; usage; }
+else
+  [[ -n $URL ]] || { log "--image-url or --rollback is needed"; usage; }
+  if [[ $URL =~ ^http://[A-Za-z0-9.:-]+/bootstrap/[0-9a-f]{12}/?$ ]] || { [[ -n ${HPS_UPDATE_ALLOW_FILE_URL:-} && $URL == file://* ]]; }; then :; else
+    refuse "--image-url is http://<boot server>/bootstrap/<12 hex digits>: $URL"
+  fi
+  URL=${URL%/}
+fi
+
+for t in mount umount grub-editenv sha256sum jq df; do
+  command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }
+done
+if ((ROLLBACK == 0)); then command -v curl > /dev/null 2>&1 || { log "curl is not installed"; exit 4; }; fi
+if [[ -z ${HPS_UPDATE_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "reading the boot partitions needs root"; fi
+
+# ---- where the host runs from -----------------------------------------------------------------------------------------------
+cmdline=""
+[[ -r $CMDLINE ]] && cmdline=$(< "$CMDLINE")
+[[ " $cmdline " == *" hps.bundle=kept "* ]] \
+  || refuse "this host runs from RAM (a RAM boot of the image), not from its own disks: an update changes the slots of a host that runs from them"
+RUNNING=""
+if [[ $cmdline =~ (^|[[:space:]])live-media-path=/slots/([12])([[:space:]]|$) ]]; then RUNNING=${BASH_REMATCH[2]}; fi
+[[ -n $RUNNING ]] || refuse "the kernel line has no live-media-path=/slots/1 or /slots/2: the running slot cannot be told"
+
+# ---- the deployment ---------------------------------------------------------------------------------------------------------
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+PARTS=()
+if [[ -n ${HPS_UPDATE_BOOT_PARTS:-} ]]; then
+  IFS=, read -r -a PARTS <<< "$HPS_UPDATE_BOOT_PARTS"
+else
+  for l in hps-boot hps-boot-b; do [[ -e /dev/disk/by-label/$l ]] && PARTS+=("/dev/disk/by-label/$l"); done
+fi
+((${#PARTS[@]} >= 1)) || refuse "this host holds no deployment: no partition labelled hps-boot (hps-bootstrap deploy)"
+
+# ---- the held records: all read, nothing written -----------------------------------------------------------------------------
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+kept_id=""
+[[ -r $PERSIST/hps/bootstrap.sh && -r $PERSIST/hps/current ]] && kept_id=$(head -n 1 "$PERSIST/hps/current" 2> /dev/null | tr -cd 'a-f0-9' || true)
+[[ -n $kept_id ]] || refuse "the kept layer bundle cannot be read: $PERSIST/hps has no readable bootstrap.sh and current (the disk boot starts from it)"
+compgen -G "$PERSIST/hps/bundle-$kept_id*.tar.gz" > /dev/null || refuse "the kept layer bundle cannot be read: $PERSIST/hps has no archive of $kept_id"
+
+mkdir -p -- "$MNT_BASE"
+OPEN_MNT=""
+close_part() {
+  if [[ -n $OPEN_MNT ]]; then umount "$OPEN_MNT" > /dev/null 2>&1 || true; rmdir "$OPEN_MNT" > /dev/null 2>&1 || true; OPEN_MNT=""; fi
+}
+cleanup() { close_part; rmdir "$MNT_BASE" > /dev/null 2>&1 || true; rm -rf -- "$WORK"; }
+trap cleanup EXIT
+
+# open_part PART N: READ_DIR is where the partition can be read; a partition the host holds mounted already is read where it is
+READ_DIR=""
+open_part() {
+  local where
+  close_part
+  READ_DIR=""
+  where=""
+  if command -v findmnt > /dev/null 2>&1; then where=$(findmnt -rn -S "$(readlink -f -- "$1")" -o TARGET 2> /dev/null | head -n 1 || true); fi
+  if [[ -n $where ]]; then READ_DIR=$where; return 0; fi
+  mkdir -p -- "$MNT_BASE/$2"
+  mount -o ro,nodev,nosuid,noexec,noload "$1" "$MNT_BASE/$2" 2> /dev/null || { rmdir "$MNT_BASE/$2" > /dev/null 2>&1 || true; return 1; }
+  OPEN_MNT=$MNT_BASE/$2
+  READ_DIR=$OPEN_MNT
+}
+
+env_of() { grub-editenv "$READ_DIR/grub/grubenv" list 2> /dev/null | sed -n "s/^$1=//p" | head -n 1 || true; }
+
+declare -A SAVED=() PREV=() AVAIL=() VER1=() VER2=()
+i=0
+for p in "${PARTS[@]}"; do
+  i=$((i + 1))
+  open_part "$p" "$i" || refuse "the boot record of $p cannot be read: it does not mount read-only"
+  [[ -f $READ_DIR/grub/grubenv ]] || refuse "the boot record of $p cannot be read: no grub/grubenv"
+  SAVED[$p]=$(env_of saved_entry)
+  [[ ${SAVED[$p]} == slot1 || ${SAVED[$p]} == slot2 ]] || refuse "the boot record of $p cannot be read: saved_entry is '${SAVED[$p]}', not slot1 or slot2"
+  PREV[$p]=$(env_of previous)
+  VER1[$p]=$(head -n 1 "$READ_DIR/slots/1/VERSION" 2> /dev/null || true)
+  VER2[$p]=$(head -n 1 "$READ_DIR/slots/2/VERSION" 2> /dev/null || true)
+  AVAIL[$p]=$(df -B1 --output=avail -- "$READ_DIR" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
+  [[ ${AVAIL[$p]} =~ ^[0-9]+$ ]] || refuse "the free space of $p cannot be read"
+  [[ -f $READ_DIR/slots/$RUNNING/rootfs.squashfs ]] || refuse "the boot record of $p cannot be read: the running slot $RUNNING is not on it"
+  if [[ ${SAVED[$p]} != "${SAVED[${PARTS[0]}]}" ]]; then
+    refuse "the boot partitions disagree about the default: ${PARTS[0]} says ${SAVED[${PARTS[0]}]}, $p says ${SAVED[$p]}"
+  fi
+done
+close_part
+DEFAULT=${SAVED[${PARTS[0]}]}
+if [[ $RUNNING == 1 ]]; then RUNVER=${VER1[${PARTS[0]}]}; else RUNVER=${VER2[${PARTS[0]}]}; fi
+
+part_args=()
+for p in "${PARTS[@]}"; do part_args+=(--boot-partition "$p"); done
+
+# ---- a rollback -------------------------------------------------------------------------------------------------------------
+if ((ROLLBACK)); then
+  PREVIOUS=${PREV[${PARTS[0]}]}
+  [[ $PREVIOUS == slot1 || $PREVIOUS == slot2 ]] || refuse "no previous slot is recorded: nothing to roll back to"
+  [[ $PREVIOUS != "$DEFAULT" ]] || refuse "the previous slot ($PREVIOUS) is the default already: nothing to roll back to"
+  for p in "${PARTS[@]}"; do
+    [[ ${PREV[$p]} == "$PREVIOUS" ]] || refuse "the boot partitions disagree about the previous slot"
+    if [[ $PREVIOUS == slot1 ]]; then v=${VER1[$p]}; else v=${VER2[$p]}; fi
+    [[ -n $v ]] || refuse "the previous slot ($PREVIOUS) is not on $p: it was overwritten"
+  done
+  step "bootstrap-slot-write --set-default ${PREVIOUS#slot} on every boot partition (the default now: $DEFAULT)"
+  if ((APPLY == 0)); then
+    printf 'UPDATE rollback default=%s now=%s running=%s dry-run\n' "$PREVIOUS" "$DEFAULT" "$RUNNING"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  src=0
+  bash "$SLOT_SH" --set-default "${PREVIOUS#slot}" "${part_args[@]}" || src=$?
+  ((src == 0)) || { log "bootstrap-slot-write failed (exit $src): see above; the boot partitions may differ, run it again"; exit "$src"; }
+  printf 'UPDATE rollback default=%s was=%s running=%s partitions=%d\n' "$PREVIOUS" "$DEFAULT" "$RUNNING" "${#PARTS[@]}"
+  echo "UPDATE done: the next start of this host runs $PREVIOUS (the running slot is not changed)"
+  exit 0
+fi
+
+# ---- the image and the slot --------------------------------------------------------------------------------------------------
+WANT=${URL##*/}
+[[ $WANT != "$RUNVER" ]] || refuse "image $WANT is the running one (slot $RUNNING): nothing to update"
+[[ $DEFAULT == "slot$RUNNING" ]] \
+  || refuse "the running slot $RUNNING is not the default ($DEFAULT is): it runs on trial or by choice, and the other slot is the one to fall back to, so it is not overwritten (--rollback, or let the trial finish)"
+TARGET=$((3 - RUNNING))
+
+mkdir -p -- "$WORK"
+chmod 0700 -- "$WORK"
+step "fetch $URL/manifest.json"
+curl -fsS --max-time 60 -o "$WORK/manifest.json" "$URL/manifest.json" || { log "cannot fetch $URL/manifest.json"; exit 1; }
+jq -e '.schema == "hps-bootstrap/1" and (.version | test("^[0-9a-f]{12}$")) and (.files | has("vmlinuz") and has("initrd") and has("rootfs.squashfs"))' \
+  "$WORK/manifest.json" > /dev/null 2>&1 || refuse "manifest.json is not a bootstrap manifest of schema hps-bootstrap/1"
+VERSION=$(jq -r .version "$WORK/manifest.json")
+[[ $VERSION == "$WANT" ]] || refuse "the manifest is version $VERSION, the URL names $WANT"
+BYTES=$(jq -r '[.files.vmlinuz.size, .files.initrd.size, .files["rootfs.squashfs"].size] | add' "$WORK/manifest.json")
+for p in "${PARTS[@]}"; do
+  (("${AVAIL[$p]}" >= BYTES + MARGIN)) \
+    || refuse "the slot partition $p has $((${AVAIL[$p]} / 1048576)) MiB free and the image needs $(((BYTES + MARGIN) / 1048576)) MiB: too small"
+done
+
+# the target slot holds this image on every partition, and its bytes are right: only the menu is armed again
+have=1
+i=0
+for p in "${PARTS[@]}"; do
+  i=$((i + 1))
+  if [[ $TARGET == 1 ]]; then v=${VER1[$p]}; else v=${VER2[$p]}; fi
+  [[ $v == "$VERSION" ]] || { have=0; break; }
+  open_part "$p" "$i" || { have=0; break; }
+  for f in "${FILES[@]}"; do
+    want=$(jq -r --arg f "$f" '.files[$f].sha256' "$WORK/manifest.json")
+    got=$(sha256sum -- "$READ_DIR/slots/$TARGET/$f" 2> /dev/null | cut -d' ' -f1 || true)
+    [[ $got == "$want" ]] || { have=0; break 2; }
+  done
+done
+close_part
+
+if ((have)); then
+  MODE=arm
+  step "slot $TARGET holds $VERSION on every boot partition and verifies: nothing is written but the menu"
+  step "bootstrap-slot-write --arm $TARGET on every boot partition"
+else
+  MODE="write"
+  avail_kib=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]*\) kB.*/\1/p' "$MEMINFO" | head -n 1)
+  [[ -n $avail_kib ]] || refuse "cannot read MemAvailable from $MEMINFO"
+  ((BYTES * 2 / 1024 <= avail_kib)) || refuse "the image is $BYTES bytes and $((avail_kib / 1024)) MiB of RAM is free: twice the image is needed"
+  for f in "${FILES[@]}"; do
+    step "fetch $f"
+    curl -fsS --max-time 3600 -o "$WORK/$f" "$URL/$f" || { log "cannot fetch $URL/$f; nothing was written"; exit 1; }
+    want=$(jq -r --arg f "$f" '.files[$f].sha256' "$WORK/manifest.json")
+    got=$(sha256sum -- "$WORK/$f" | cut -d' ' -f1)
+    [[ $got == "$want" ]] || refuse "$f has sha256 $got, the manifest says $want: nothing was written"
+  done
+  step "bootstrap-slot-write --slot $TARGET --oneshot on every boot partition (checked before and after the write)"
+fi
+
+if ((APPLY == 0)); then
+  printf 'UPDATE version=%s slot=%s running=%s default=%s mode=%s partitions=%d dry-run\n' "$VERSION" "$TARGET" "$RUNNING" "$DEFAULT" "$MODE" "${#PARTS[@]}"
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+
+src=0
+if [[ $MODE == arm ]]; then
+  bash "$SLOT_SH" --arm "$TARGET" "${part_args[@]}" || src=$?
+else
+  bash "$SLOT_SH" --image-dir "$WORK" --slot "$TARGET" --oneshot "${part_args[@]}" || src=$?
+fi
+((src == 0)) || { log "bootstrap-slot-write failed (exit $src): the running slot $RUNNING and the default are untouched; see above and run the update again"; exit "$src"; }
+printf 'UPDATE version=%s slot=%s running=%s default=%s trial=slot%s mode=%s partitions=%d\n' "$VERSION" "$TARGET" "$RUNNING" "$DEFAULT" "$TARGET" "$MODE" "${#PARTS[@]}"
+echo "UPDATE done: restart this host from its disk to try slot $TARGET once"

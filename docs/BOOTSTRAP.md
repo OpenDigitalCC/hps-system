@@ -3,9 +3,9 @@
 A disk host (a storage host or the DRH) has two layers: a small Debian system on its boot disk or disks, and the
 cluster VM above it (`plans/steps-12-14-design.md`, step 13). This document covers the first part of step 13: the
 image of that small system, and the layout of the disk it lives on. The tools are `bin/hps-bootstrap build`,
-`bootstrap/scripts/boot-disk-layout`, and the inputs in `bootstrap-image/`. Writing the image to a disk, the
-slots, the unit that starts the boot server container, the cluster VM and the update are later parts of the step
-and are not here.
+`bootstrap/scripts/boot-disk-layout`, and the inputs in `bootstrap-image/`. Writing the image to a disk and the
+slots are "Deployment" and "The slots and the boot menu" below, the units of the layer are "The layer at run time", and
+the update of a deployed host is "Updating the image". The cluster VM is a later part of the step.
 
 The image is generic and small: the operating system and its packages, and nothing of HPS. What the layer does it does
 from the layer bundle, which the boot server serves at run time and the disk keeps for a cold start ("The layer's
@@ -336,7 +336,9 @@ every partition:
 - `saved_entry` is the default. A first deployment sets it (`--default`).
 - An update names the new slot as `next_entry` for one boot (`--oneshot`). `grub.cfg` clears `next_entry` before it
   boots and falls back to `saved_entry`, so an image that never reaches `--set-default` is not started a second time:
-  the next power cycle starts the previous slot.
+  the next power cycle starts the previous slot. `--oneshot` (and `--arm`, for a slot that is written already) also records
+  `trial` (the slot started once and not yet confirmed) and `previous` (the slot that was the default); `--confirm N` and
+  `--set-default N` make N the default and clear `trial`; `--default` clears both ("Updating the image").
 - The kernel line is `boot=live live-media=/dev/disk/by-label/<label> live-media-path=/slots/<N> hps.mac= hps.ips=
   hps.bridge= hps.bundle=kept systemd.run=/hps-persist/hps/bootstrap.sh systemd.run_success_action=none
   systemd.run_failure_action=none systemd.wants=kernel-command-line.service console=tty0 console=<port>,115200n8`. The console
@@ -346,6 +348,90 @@ every partition:
   initrd` (lab job 41). The `hps.` parameters are where every
   node script looks for them (they are read from `/proc/cmdline`). The last four words before `console=` are the disk
   boot's hook ("The disk boot"): they hold no space and no quote, so GRUB needs no quoting for them.
+
+## Updating the image
+
+A deployed disk host gets a new image with `hps-bootstrap update <host>`, without the wipe of `--first-deployment`: the partition
+table, the state volume (`hps-state`), the wrapped key and `hps-persist` (but the slot and menu files on `hps-boot`) are not touched,
+and so is the slot that runs. Until 8 December 2026 the only way to a new image was a first deployment again.
+
+```
+hps-bootstrap update <host> [--image VERSION] [--dry-run] [--apply]
+hps-bootstrap update <host> --rollback [--dry-run] [--apply]
+```
+
+The verb runs the node script `bootstrap-update` (allowlisted, profile `bootstrap`) on a registered host of TYPE BSL, with the boot
+server's URL of the newest published image, or of `--image`. Without `--apply` it is a dry run: the host runs every check, fetches the
+image into RAM and checks it against its manifest, prints `UPDATE ... dry-run` and `DRY-RUN nothing was changed`, and writes nothing.
+`--dry-run` says so in words; the two together are a usage error.
+
+What the host decides. The slots are the two image slots of "The slots and the boot menu". The running slot is the
+`live-media-path=/slots/N` of the kernel line, and the target is the other one. The default is `saved_entry` of
+`grub/grubenv`. The update writes the target on every boot partition, checked before and after as `bootstrap-slot-write` does
+for a deployment. The running slot's files are not opened for writing. A partition that the host holds mounted read-only (live-boot's
+medium on a disk boot) is remounted read-write for the write and read-only after it, because the kernel refuses a second read-write
+mount of a device that is mounted read-only.
+
+The refusals, each one line (`refused: ...`, exit 3), each before anything is written:
+
+```datatable
+columns: Refused | Said as
+widths: 5cm | X
+bold: 1
+---
+A host that runs from RAM | `this host runs from RAM (a RAM boot of the image), not from its own disks`
+A host with no deployment | `this host holds no deployment: no bootstrap.conf ...` (or no partition labelled `hps-boot`)
+A held record it cannot read | `the kept layer bundle cannot be read`, `bootstrap.conf cannot be read`, `the boot record of <partition> cannot be read` (no `grubenv`, a `saved_entry` that is not a slot, no free-space reading), and `the boot partitions disagree about the default`
+The running image | `image <version> is the running one (slot N)`
+A running slot that is not the default | `the running slot N is not the default (slotM is)`: a slot on trial, or a host started from the other menu entry; the default is the one slot to fall back to and is not overwritten
+A slot partition too small | `the slot partition <device> has N MiB free and the image needs M MiB: too small` (the three files and a margin of 8 MiB, because the old file of the slot stays until the new one has verified)
+A checksum that does not match | `<file> has sha256 <got>, the manifest says <want>: nothing was written`, for each of `vmlinuz`, `initrd` and `rootfs.squashfs`, and a manifest that is not `hps-bootstrap/1` or names another version than the URL
+```
+
+Not a refusal of the host: a boot server that holds no such image (`bootstrap/<version> is not published`, exit 4), a registered host that is not
+TYPE BSL (exit 3), and the rule below.
+
+The one-shot entry, the trial and the fall back. The update leaves `grub/grubenv` of each partition with
+`next_entry=slot<T>`, `trial=slot<T>` and `previous=slot<R>` (the slot that was the default), and `saved_entry` unchanged. At the next
+boot `grub.cfg`'s selection block starts the target once and clears `next_entry` before it boots. This is the whole of the fall back:
+a power cycle starts `saved_entry`, the previous slot, whatever the new image did, with no one asked and no counter. `trial` is a record,
+not a switch: it stays until a boot confirms it.
+
+The mark of a good boot. Nothing marked one before this update. The simplest form of the design's "when the new image reaches
+multi-user state and passes its health check" that this code can honour is this: at the end of the layer's `init` on a boot from the
+host's own disks (`init local`, started by the kept `bootstrap.sh`), after every step of it has succeeded and none has failed,
+`init` runs `bootstrap-trial-confirm`. If the slot that runs is the slot named by `trial`, it becomes `saved_entry` on every boot partition
+(`bootstrap-slot-write --confirm N`), `trial` is cleared, and the slot that was the default is recorded as `previous`. Where the trial is
+another slot, or empty, nothing is written. The units that `init` starts with `--no-block` (the state volume, the boot server container,
+the bridges) are not waited for, and no health check of the boot server or of the machines of the cluster is part of the mark: the mark is
+"init finished without a failed step". An image whose `init` fails, or that does not boot, is not confirmed, and the next power
+cycle returns to the previous slot. `bootstrap-trial-confirm` is not allowlisted: the boot server cannot call it.
+
+A repeated update with the same image. When the target slot already holds the image on every boot partition and each of its three files
+matches the manifest, nothing is written: the menu is armed again (`bootstrap-slot-write --arm N`, the same three variables), so the
+end state is the same. After a trial that fell back (the one shot spent, `trial` still on record) the repeat starts the new slot once
+more. A slot with a damaged copy is written again.
+
+Rolling back. `hps-bootstrap update <host> --rollback --apply` makes `previous` the default (`bootstrap-slot-write --set-default`, which
+clears `next_entry` and `trial` and records the slot it replaced as `previous`). It takes effect at the next start: the running slot keeps
+running, and until the host has restarted an update is refused (the running slot is not the default). The previous slot exists only until
+the next update writes it: an update after a confirmed one writes the other slot, which is the previous one. A rollback with no
+`previous` on record, or whose slot is not on a partition, is refused.
+
+```
+hps-bootstrap update bsl1                        # the dry run: every check, the image fetched and checked, nothing written
+hps-bootstrap update bsl1 --apply                # the slot that is not running, written; the menu armed
+hps-bootstrap disk-show bsl1                     # the slots: running, default, on trial, image of each
+# restart the host from its disk: it starts the new slot once; init confirms it when it has finished
+hps-bootstrap update bsl1 --rollback --apply     # the previous slot is the default again
+```
+
+The holder. The design says an update refuses to name the host that holds the running boot server, and updates the standby first
+(`plans/steps-12-14-design.md`, "An update"). That rule is not enforced yet: the holder and standby state it needs is not built, and
+`hps-bootstrap update` guesses none. `HPS::Bootstrap::Deploy::refuse_holder` is the one place where the refusal will be made; it refuses
+nothing today. Until it does, the standby first and one host at a time are the operator's order.
+
+The operator API does not admit `hps-bootstrap` (it is not in the `ips-admin` allowlist); the verb is run on the boot server.
 
 ## bootstrap.conf
 
@@ -515,6 +601,9 @@ root (the agent's bootstrap profile is). It prints these sections, each with `==
   again; one that is mounted already is read where it is and left as it is.
 - `boot <device>`, for each partition labelled `hps-boot` or `hps-boot-b` (mounted read only, without the journal replay): each
   slot's `VERSION`, the variables of `grub/grubenv` (`saved_entry`, `next_entry`) and the `menuentry` and `linux` lines of `grub/grub.cfg`.
+- `slots`: which slot runs (the `live-media-path` of the kernel line; none on a RAM boot) and, for each boot partition read, which slot
+  is the default (`saved_entry`), which is on trial (`trial`), the one-shot entry still waiting (`next_entry`), the previous slot, and the
+  image id (`VERSION`) of each slot, each slot marked `running`, `default` or `on trial`.
 - `efibootmgr`: `efibootmgr -v` when the host started under UEFI.
 
 It reads no key file, mounts no state volume and no persist partition, and prints nothing from them. A section that cannot be read
@@ -628,6 +717,8 @@ actions/bootstrap-agent
 actions/bootstrap-deploy
 actions/bootstrap-ips-prepare
 actions/bootstrap-slot-write
+actions/bootstrap-trial-confirm
+actions/bootstrap-update
 actions/bundle-refresh
 actions/disk-show
 actions/host-reserve-apply
@@ -848,8 +939,8 @@ and allowlisted in `bootstrap/allowlist` with the options of the node bundle's a
 `dataset-unlock` script and `image-fetch` (they need a pool, which a base never holds), `net-vlan-address` and
 `net-vxlan-*` (the transit and workload networks of compute hosts) and the `cnh-*` scripts (the layer
 starts its boot server by a unit). `t/523-bootstrap-node-scripts.t` holds the three lists equal and every file present.
-The layer's own scripts that the boot server runs are `bootstrap-deploy` and `bootstrap-slot-write`, with the
-`bootstrap` profile, next to the two `ips-state-*` scripts.
+The layer's own scripts that the boot server runs are `bootstrap-deploy`, `bootstrap-slot-write` and `bootstrap-update`, with the
+`bootstrap` profile (`bootstrap-trial-confirm` is the layer's own, run by `init`, and is not allowlisted), next to the two `ips-state-*` scripts.
 
 ### Cold start
 
@@ -909,11 +1000,29 @@ the layer's own bridge.
 - The DHCP guard cannot see a second boot server that answers from the same address as this one (a twin after a copy);
   it sees another address.
 - The first boot of the real image in a VM, and then on the DL360, are the checks of stage 3.
+- The update ("Updating the image") is tested on fixtures only (directories for partitions, files for the state device, a model of the
+  selection block of `grub.cfg`), never on a booted host. Not shown: that the remount of live-boot's read-only medium to read-write (and
+  back) is what the kernel needs and permits while the running slot is mounted from it; that real GRUB keeps `trial` and `previous` in
+  `grubenv` across `save_env next_entry` (it saves the one variable it names) and starts the one-shot entry; that a host whose new image
+  does not reach a kernel falls back at the next power cycle on real firmware; that `init local` on a real disk boot reaches the
+  confirm, and how long a real `init` takes; and the time and RAM of fetching a real image (the host holds it in RAM, twice its size is
+  asked for) over the layer's bridge.
+- What the mark of a good boot is not: no health check of the boot server, the state volume or the machines of the cluster is part of it
+  ("init finished without a failed step"), so an image that boots and runs `init` but breaks a service after it is confirmed; the
+  rollback is then the operator's.
+- A pair with one disk gone: the update writes the boot partitions it finds (`hps-boot`, `hps-boot-b`), so the returning disk holds the
+  old slot until the next update writes both; the mirror of `hps-persist` and `hps-state` is not consulted.
+- The rule that an update refuses to name the holder of the boot server is NOT enforced: the holder and standby state is not built, and
+  `refuse_holder` is a hook that refuses nothing. The standby-first order is the operator's.
+- A first deployment after an update (the `--first-deployment` wipe) is unchanged and loses the state volume as before; the update is the
+  way that does not.
 
 ## What the next part takes from this one
 
 - `bootstrap-deploy`, `bootstrap-slot-write` and the units of "The layer at run time": the update (`hps-bootstrap update`,
-  next part) writes a new slot with `bootstrap-slot-write --oneshot` and sets the default after the new image has run.
+  "Updating the image") writes a new slot with `bootstrap-slot-write --oneshot` and `init` sets the default through
+  `bootstrap-trial-confirm` after the new image has run. The part of the design's update rule that is not built is the holder: the
+  update refuses to name the holder once the holder and standby state exists.
 - `bootstrap/<version>/` (the six files) and its `manifest.json`: `bootstrap-slot-write` verifies the sha256 of
   each file, and the version is the one in `/etc/hps-bootstrap-release` of a running layer.
 - The `LAYOUT` lines of `boot-disk-layout`, and the labels and names above.

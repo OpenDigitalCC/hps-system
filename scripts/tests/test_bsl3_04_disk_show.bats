@@ -312,3 +312,26 @@ persist_fixture() {
 @test "the script names no address and no site: it is generic" {
   never -nE '\b10\.125\.|192\.168\.(62|125)\.' "$S"
 }
+
+@test "slots: which runs, which is the default, which is on trial, and the image of each, per boot partition" {
+  printf 'boot=live live-media=/dev/disk/by-label/hps-boot live-media-path=/slots/1 hps.bundle=kept hps.ips=10.100.1.1 console=ttyS0\n' > "$TEST_DIR/cmdline"
+  printf '#!/bin/bash\n[[ "$2" == list ]] || exit 9\nprintf "saved_entry=slot1\\nnext_entry=slot2\\ntrial=slot2\\nprevious=\\n"\n' > "$BIN/grub-editenv"
+  mkdir -p "$TEST_DIR/fix/vda3/slots/2" "$TEST_DIR/fix/vdb3/slots/2"
+  printf '0123456789ab\n' > "$TEST_DIR/fix/vda3/slots/2/VERSION"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"== slots =="*"running: slot1 (the kernel line's live-media-path)"* ]]
+  [[ "$output" == *"/dev/vda3: default slot1; on trial slot2; one-shot entry waiting slot2; previous none"* ]]
+  [[ "$output" == *"  slot 1: image abcdef012345 (running, default)"* ]]
+  [[ "$output" == *"  slot 2: image 0123456789ab (on trial)"* ]]
+  # the second disk has no second slot written: said as none
+  [[ "$output" == *"/dev/vdb3: default slot1"*"  slot 2: image none (on trial)"* ]]
+}
+
+@test "slots: a RAM boot has no running slot, and a plain default says so" {
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"running: none (this host runs from RAM"* ]]
+  [[ "$output" == *"/dev/vda3: default slot1; on trial none; one-shot entry waiting none; previous none"* ]]
+  [[ "$output" == *"  slot 1: image abcdef012345 (default)"* ]]
+}

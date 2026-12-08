@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy; update and status come with the later parts of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, state-key, key-server, disk-show; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -26,6 +26,8 @@ Usage:
   hps-bootstrap state-key HOST servers URL [URL...]
   hps-bootstrap key-server HOST setup|status
   hps-bootstrap disk-show HOST
+  hps-bootstrap update HOST [--image VERSION] [--dry-run] [--apply]
+  hps-bootstrap update HOST --rollback [--dry-run] [--apply]
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
 sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
@@ -53,6 +55,17 @@ disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or
 size, type, filesystem, labels, partition type and serial; the md arrays; for each EFI system partition (mounted read only for the read)
 the files under EFI/ with their sizes and every grub.cfg; each boot partition's slots, grubenv and menu lines; efibootmgr -v under UEFI.
 It reads no key and no state volume. Use it when a deployed host does not start from its disks.
+update gives a host that runs from its own disks (TYPE BSL) a new image through ctrl-exec, without a first deployment and without a reboot:
+the newest published image (or --image VERSION) is written, checked against its manifest, into the slot that is NOT running, on every boot
+partition, and the boot menu starts it once. Nothing else is touched: not the partition table, not the state volume, not hps-persist (but the
+slot and menu files), not the wrapped key, not the running slot. The new slot becomes the default only after the layer's init has finished a
+boot on it; a power cycle before that starts the previous slot. DRY RUN unless --apply (--dry-run says so; the two do not go together): the
+host runs every check, fetches the image into RAM and checks it, and writes nothing. Refused, before anything is written (exit 3): a host
+that runs from RAM; a host with no deployment; an image that is the running one; a running slot that is not the default; a slot partition
+too small; a kept bundle or boot record that cannot be read; an image whose checksum does not match. --rollback names the previous slot as
+the default again (it takes effect at the next start; the running slot is not stopped). The refusal to name the host that holds the boot
+server is NOT enforced yet (the holder state is not built; docs/BOOTSTRAP.md, "Updating the image"). hps-bootstrap disk-show reports the
+slots: which runs, which is the default, which is on trial, and each slot's image.
 deploy runs bootstrap-deploy on a registered host of TYPE BSL that is RAM-booted from the bootstrap image (hps-onboard add --type BSL, with
 the Debian OS), through ctrl-exec. DRY RUN unless --apply: the host checks everything, plans the disk layout and fetches the manifest,
 and changes nothing. Disks are named by stable id (/dev/disk/by-id); one --boot-disk, or two for the mirrored pair; every disk of the
@@ -172,6 +185,25 @@ sub disk_show_verb ($argv) {
     return $r->{rc};
 }
 
+sub update_verb ($argv) {
+    my @argv = @$argv;
+    my $host = shift @argv;
+    usage('update takes a host first') unless defined $host && $host !~ /^-/;
+    my %o;
+    GetOptionsFromArray(\@argv, 'image=s' => \$o{image}, 'rollback' => \$o{rollback}, 'dry-run' => \$o{dry_run}, 'apply' => \$o{apply}) or usage();
+    usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
+    my $r = eval { HPS::Bootstrap::Deploy->new->update(%o, host => $host) };
+    if (!$r) {
+        my $e = $@;
+        if (ref $e eq 'HASH') { print STDERR "hps-bootstrap: $e->{msg}\n"; return $e->{code} }
+        print STDERR "hps-bootstrap: failed: $e";
+        return 1;
+    }
+    print $r->{stdout};
+    print STDERR $r->{stderr};
+    return $r->{rc};
+}
+
 sub main (@argv) {
     my $verb = shift @argv // '';
     usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
@@ -179,7 +211,8 @@ sub main (@argv) {
     return deploy_verb(\@argv) if $verb eq 'deploy';
     return remote_verb($verb, \@argv) if $verb eq 'state-key' || $verb eq 'key-server';
     return disk_show_verb(\@argv) if $verb eq 'disk-show';
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server and disk-show)") unless $verb eq 'build';
+    return update_verb(\@argv) if $verb eq 'update';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

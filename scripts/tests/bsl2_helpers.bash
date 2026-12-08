@@ -13,8 +13,12 @@ bsl2_setup() {
   cat > "$TEST_DIR/bin/mount" << 'EOF'
 #!/bin/bash
 # mount DEV MNT: the mount point becomes a link to the directory that stands for the partition
+opts=""
+if [[ $1 == -o ]]; then opts=$2; shift 2; fi
+if [[ $opts == *remount* ]]; then echo "mount -o $opts $*" >> "$TEST_DIR/remounts"; exit 0; fi
 dev=$1 mnt=$2
 echo "mount $dev $mnt" >> "$TEST_DIR/calls"
+[[ $opts == ro,* ]] && echo "$dev" >> "$TEST_DIR/romounts"
 [[ -n ${SHIM_MOUNT_FAIL:-} && $dev == *"$SHIM_MOUNT_FAIL"* ]] && exit 32
 d="$TEST_DIR/fs/$(basename "$dev")"
 mkdir -p "$d"

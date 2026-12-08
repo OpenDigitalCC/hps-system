@@ -342,6 +342,32 @@ F
   ! grep -q '^curl' "$CALLS"
 }
 
+@test "init at the end of a disk start asks for the trial to be confirmed; a refresh and a RAM boot do not; a failed step does not" {
+  unpack_layer
+  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  printf '#!/bin/bash\necho "slot-write $*" >> "$CALLS"\necho "SLOT mode=confirm slot=2 version=- partitions=1 confirmed=1"\n' > "$TEST_DIR/bin/slot-write-spy"
+  chmod +x "$TEST_DIR/bin/slot-write-spy"
+  export HPS_UPDATE_SLOT_WRITE="$TEST_DIR/bin/slot-write-spy" HPS_UPDATE_BOOT_PARTS=/dev/null HPS_UPDATE_CMDLINE="$HPS_CMDLINE"
+  echo "BOOT_IMAGE=/slots/2/vmlinuz boot=live live-media-path=/slots/2 hps.bundle=kept" > "$HPS_CMDLINE"
+  run bash "$HPS_RUN_DIR/bundle/init" local
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -q '^slot-write --confirm 2 --boot-partition /dev/null' "$CALLS"
+  : > "$CALLS"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  ! grep -q '^slot-write' "$CALLS"
+  # a RAM boot from the boot server: no hps.bundle=kept, so the layer does not run its services and nothing is confirmed
+  echo "BOOT_IMAGE=/vmlinuz boot=live live-media-path=/slots/2 hps.ips=10.9.9.9 hps.mac=aa:bb:cc:dd:ee:ff" > "$HPS_CMDLINE"
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  ! grep -q '^slot-write' "$CALLS"
+  # a step that failed: init ends before the confirmation
+  echo "BOOT_IMAGE=/slots/2/vmlinuz boot=live live-media-path=/slots/2 hps.bundle=kept" > "$HPS_CMDLINE"
+  rm -f "$HPS_ROOT/etc/ctrl-exec-agent/agent.conf"
+  run bash "$HPS_RUN_DIR/bundle/init" local
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"step failed"*"agent"* ]]
+  ! grep -q '^slot-write' "$CALLS"
+}
+
 # ---- the disk start: bootstrap.sh from the kept copy ----------------------------------------------------------------------
 
 keep_two() {

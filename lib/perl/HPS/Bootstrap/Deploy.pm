@@ -112,6 +112,41 @@ sub run ($self, %o) {
     return { %$r, args => \@args, mac => $mac, version => $ver };
 }
 
+# refuse_holder($mac, $name): the design's rule that an update never names the host that holds the running boot server
+# (plans/steps-12-14-design.md, "An update": the standby is updated first, the holder only after the boot server has moved to the
+# other host). NOT ENFORCED YET: the holder and standby state is not built (a later part of step 14), and nothing here guesses who the
+# holder is. When that state exists this is the one place to refuse, with fail_with(3, "host NAME holds the boot server: ..."),
+# before any call reaches the host. docs/BOOTSTRAP.md, "Updating the image", says the same.
+sub refuse_holder ($self, $mac, $name) {
+    return;
+}
+
+# update(%o): host, image (a published version, default the newest), apply, dry_run, rollback. A fixed call of the node script
+# bootstrap-update on a registered host of TYPE BSL that runs from its disks: the image URL is the boot server's own, and the
+# script writes the slot that is not running (no wipe, no reboot) or, with rollback, names the previous slot as the default again.
+# Dry run unless apply. Returns { rc, stdout, stderr, args, mac, version }.
+sub update ($self, %o) {
+    my $reg = $self->{registry};
+    fail_with(2, '--host is required') unless defined $o{host} && length $o{host};
+    fail_with(2, '--apply and --dry-run do not go together') if $o{apply} && $o{dry_run};
+    fail_with(2, '--rollback takes no --image') if $o{rollback} && defined $o{image};
+    my $mac = $self->host_mac($o{host});
+    my %type = map { $_ => 1 } split /,/, ($reg->host_get($mac, 'TYPE') // '');
+    fail_with(3, "host $o{host} is not a bootstrap layer host (TYPE BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'")
+        unless $type{BSL};
+    my (@args, $ver);
+    if ($o{rollback}) { @args = ('--rollback') }
+    else {
+        my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip') // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
+        $ver = $self->published($o{image});
+        @args = ('--image-url', "http://$ips/bootstrap/$ver");
+    }
+    push @args, '--apply' if $o{apply};
+    $self->refuse_holder($mac, $reg->host_get($mac, 'HOSTNAME'));
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-update', args => \@args);
+    return { %$r, args => \@args, mac => $mac, (defined $ver ? (version => $ver) : ()) };
+}
+
 # The fixed calls of the layer's key scripts, by the operator verbs state-key and key-server of hps-bootstrap: one script of
 # the allowlist and one word of its own, never an argument of the operator's. The one exception is state-key servers: its
 # arguments are 1 to 8 key server URLs, each of the form check_key_servers accepts, none twice, and nothing else.

@@ -355,4 +355,11 @@ layer_try "services" step_services
 if [[ -n "$LAYER_FAILED" ]]; then
   die "bundle ${HERE##*/}: a step failed: $LAYER_FAILED"
 fi
+# The mark of a good boot (docs/BOOTSTRAP.md "Updating the image"): a boot from the host's own disks whose init has run every step
+# without a failure. If the slot that runs is the one an update put on trial, it becomes the default now. A refresh and a RAM boot do
+# not confirm anything, and a failure to confirm is said and does not fail the boot (the trial then stays, and the next power cycle
+# starts the default slot).
+if layer_host && [[ "$MODE" == local && -f "$HERE/actions/bootstrap-trial-confirm" ]]; then
+  bash "$HERE/actions/bootstrap-trial-confirm" || log "warning: the trial boot could not be confirmed"
+fi
 log "done: bundle ${HERE##*/}"

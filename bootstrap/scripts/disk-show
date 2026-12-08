@@ -16,6 +16,10 @@
 #               it is mounted and left mounted.
 #   boot DEV    for each boot partition (label hps-boot or hps-boot-b): the slots with their VERSION, the variables of
 #               grub/grubenv (saved_entry, next_entry) and the menuentry and linux lines of grub/grub.cfg
+#   slots       the image slots (docs/BOOTSTRAP.md "Updating the image"): which slot runs (the live-media-path of the kernel line;
+#               none on a RAM boot), and for each boot partition which slot is the default (saved_entry), which is on trial
+#               (trial: started once by an update and not yet confirmed), the one-shot entry still waiting (next_entry), the previous
+#               slot, and the image id (VERSION) of each slot
 #   persist     what /hps-persist holds for the disk boot, by name and size only: bootstrap.conf, network_layout, state.jwe,
 #               the names of the kept agent files, and the kept layer bundle (the ids in hps/current and hps/previous, the
 #               archives there, and the bundle that is live). No file of it is printed.
@@ -168,6 +172,7 @@ for dev in "${ESPS[@]}"; do
   ((found == 1)) || echo "-- no grub.cfg under EFI/"
 done
 
+SLOT_ROWS=()   # one per boot partition that could be read: device|VERSION of slot 1|VERSION of slot 2|the grubenv variables on one line
 i=0
 for dev in "${BOOTS[@]}"; do
   section "boot $dev"
@@ -184,6 +189,11 @@ for dev in "${BOOTS[@]}"; do
     echo "slot $(basename "$s"): version $v"
   done
   ((slots == 1)) || echo "no slots"
+  envline=""
+  if [[ -f "$READ_DIR/grub/grubenv" ]] && command -v grub-editenv > /dev/null 2>&1; then
+    envline=$(grub-editenv "$READ_DIR/grub/grubenv" list 2> /dev/null | tr '\n' ' ' || true)
+  fi
+  SLOT_ROWS+=("$dev|$(head -n 1 "$READ_DIR/slots/1/VERSION" 2> /dev/null || true)|$(head -n 1 "$READ_DIR/slots/2/VERSION" 2> /dev/null || true)|$envline")
   if [[ -f "$READ_DIR/grub/grubenv" ]]; then
     echo "-- grub/grubenv"
     if command -v grub-editenv > /dev/null 2>&1; then
@@ -200,6 +210,34 @@ for dev in "${BOOTS[@]}"; do
   else
     echo "-- no grub/grub.cfg"
   fi
+done
+
+# ---- the slots: running, default, on trial, and the image of each ------------------------------------------------------------
+# envvar NAME LINE: the value of a grubenv variable out of the one-line form
+envvar() { local v; v=$(sed -n "s/^\(.* \)\{0,1\}$1=\([^ ]*\).*/\2/p" <<< "$2" | head -n 1); printf '%s\n' "${v:-none}"; }
+section slots
+running=none
+cmdline=""
+if [[ -r $CMDLINE ]]; then cmdline=$(< "$CMDLINE"); fi
+if [[ " $cmdline " == *" hps.bundle=kept "* && $cmdline =~ (^|[[:space:]])live-media-path=/slots/([12])([[:space:]]|$) ]]; then
+  running=slot${BASH_REMATCH[2]}
+  echo "running: $running (the kernel line's live-media-path)"
+else
+  echo "running: none (this host runs from RAM, or its kernel line names no slot)"
+fi
+if ((${#SLOT_ROWS[@]} == 0)); then echo "no boot partition could be read"; fi
+for row in "${SLOT_ROWS[@]}"; do
+  IFS='|' read -r dev v1 v2 envline <<< "$row"
+  def=$(envvar saved_entry "$envline")
+  echo "$dev: default $def; on trial $(envvar trial "$envline"); one-shot entry waiting $(envvar next_entry "$envline"); previous $(envvar previous "$envline")"
+  for n in 1 2; do
+    if ((n == 1)); then v=$v1; else v=$v2; fi
+    marks=""
+    [[ $running == "slot$n" ]] && marks+="running"
+    [[ $def == "slot$n" ]] && marks+="${marks:+, }default"
+    [[ $(envvar trial "$envline") == "slot$n" ]] && marks+="${marks:+, }on trial"
+    echo "  slot $n: image ${v:-none}${marks:+ ($marks)}"
+  done
 done
 
 # ---- hps-persist: what the layer keeps for its disk boot ------------------------------------------------------------
