@@ -707,6 +707,39 @@ host a key server. A host that is a key server and runs the boot server has Tang
 (which refuses port 80 where `bootstrap.conf` has `IPS_IMAGE`). `hps-bootstrap disk-show HOST`, section `keyserver`, says whether the host is a
 key server and on which port.
 
+### What the container listens on
+
+The container shares the host's network, so a program that takes a wildcard address listens on every address of the disk host. Every listener
+of the container's own programs is bound to the cluster's boot server address (`network_dhcp_ip` of the cluster registry), to loopback, or is a
+unix socket. On the docker-run lab boot server the address is the container's own, and on a nested cluster's boot server on a container host
+(cnh, the same launcher with host networking) it is that cluster's own address.
+
+Program | Port | Bound to | Set in | Open
+:--- | :--- | :--- | :--- | :---
+dnsmasq, DNS | UDP and TCP 53 | `network_dhcp_ip`, and the addresses of `network_dns_listen` (after the permit rules are loaded); `bind-interfaces` | `create_config_dnsmasq` (`listen-address`, `interface`) | always
+dnsmasq, DHCP and TFTP | UDP 67 and 69 | the same addresses and interface (`bind-interfaces`); dnsmasq opens the DHCP socket on the interface | `create_config_dnsmasq` | always
+lighttpd | TCP 80 | `network_dhcp_ip` | `create_config_lighttpd` (`server.bind`) | always
+rsyslog | UDP and TCP 514 | `network_dhcp_ip`; loopback with no usable address | `create_config_rsyslog` | always
+chronyd | UDP 123 | `network_dhcp_ip` (`bindaddress`); no command port (`cmdport 0`) | `create_config_chrony` | always
+ctrl-exec dispatcher, pairing | TCP 7444 | `network_dhcp_ip` (`pairing_bind`); loopback with no usable address | `ce_pairing_bind_apply` (`ctrl-exec.conf`) | in a pairing window only
+ctrl-exec dispatcher, pairing of the IPS's own agent | TCP 7444 | `127.0.0.1` (`pairing-mode start --bind 127.0.0.1`) | `ce_ips_agent_bring_up` | at the first start of an IPS, for the pairing of `ips.<domain>`
+ctrl-exec API, operator | TCP 7445, TLS | the one address `operator_api_listen` names (an address of the IPS; loopback and wildcard refused) | `ce_operator_api_configure` (`api_bind`) | only with `operator_api_listen`
+ctrl-exec API, local | unix socket | the socket `ctrl-exec-api` makes, group `hps` | `ce_api_bring_up` (`api_socket`) | always
+ctrl-exec agent `ips.<domain>` | TCP 7446 | `127.0.0.1` (`bind`) | `ce_ips_agent_write_config` | always
+ctrl-exec executor, supervisord | unix sockets | not on the network | `configure_supervisor` | always
+`hps-dhcp-guard`, the DHCP release | UDP 68 | the cluster's DHCP interface (`SO_BINDTODEVICE`, ss shows `DEVICE-BOUND`) | `HPS::DhcpGuard`, `HPS::DhcpRelease` | while a probe or a release runs
+
+`hps-jobs`, `hps-monitor`, `hps-state-sync`, `hps-issue-watch`, `hps-log-rotate` and `hps-ctrl-exec-maintain` open no listener. The state
+push (`hps-state-sync`) is carried by ctrl-exec to the receiver agent of the other side, and the pages and feeds a browser reads are CGI scripts
+of lighttpd on port 80.
+
+`pairing_bind` is a key of the dispatcher (ctrl-exec 0.14.12 on); `ce_api_bring_up` writes it at each start of the IPS, and the code that
+opens a pairing window sets it again first, so a cluster configured after the start is followed. The nodes pair to the address they fetch
+their boot files from (`hps.ips=` of the kernel line, else the default gateway), port 7444, which is that address. With no usable `network_dhcp_ip`
+(unset, not an IPv4 address, or `0.0.0.0`) the pairing listener is on `127.0.0.1` and an error is logged, never a wildcard; nodes cannot pair
+until the address is set. With a dispatcher older than 0.14.12 the key cannot be set and the listener takes every address: an error says so.
+Tests: `scripts/tests/test_p1_111_ips_listen_address.bats`. `ips-status` lists the sockets and classes them (see "Reading the isolation of the container").
+
 ### The container store
 
 The layer runs from a live-boot root, which is an overlayfs. podman's default storage (`/var/lib/containers`) is on that root, and its

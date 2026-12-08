@@ -441,6 +441,61 @@ _ce_cert_conf_edit() {
 }
 
 #===============================================================================
+# The pairing listener's address
+# ------------------------------
+# The dispatcher's pairing listener (port 7444) takes every address unless the
+# configuration key pairing_bind (ctrl-exec 0.14.12; `pairing-mode start --bind`
+# overrides it) names one. The container is host-networked, so on a disk host of
+# the bootstrap layer every address is every address of the host. The listener
+# is bound to the cluster's boot server address, network_dhcp_ip, the address the
+# nodes pair to (the one that serves them HTTP: hps-pair.sh, n_ctrl-exec.sh); on
+# the docker-run lab boot server that is the container's own. Without a usable
+# address (unset, not an IPv4 address, or 0.0.0.0) it is 127.0.0.1 and an error is
+# logged, never a wildcard.
+#===============================================================================
+: "${CTRL_EXEC_PAIRING_BIND_MIN_VERSION:=0.14.12}"
+
+# _ce_pairing_bind_resolve: the address in CE_PAIRING_BIND_IP (a variable, not
+# output: hps_log may write to stdout).
+_ce_pairing_bind_resolve() {
+  local cluster ip=""
+  cluster=$(hps_get_config active_cluster 2> /dev/null) || cluster=""
+  if [[ -n "$cluster" ]]; then
+    ip=$(cluster_registry "$cluster" get network_dhcp_ip 2> /dev/null) || ip=""
+    ip=${ip//\"/}
+  fi
+  if [[ ! "$ip" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$ || "$ip" == "0.0.0.0" ]]; then
+    hps_log error "ce_pairing_bind: network_dhcp_ip is not set in the cluster registry or is not a usable IPv4 address ('${ip}'): the pairing listener is on 127.0.0.1 only"
+    ip="127.0.0.1"
+  fi
+  CE_PAIRING_BIND_IP="$ip"
+}
+
+# ce_pairing_bind_apply [<ctrl-exec.conf>]
+# Keep pairing_bind in ctrl-exec.conf at the address above (one line, replaced
+# when the address changes). Quiet when the file is absent. With a dispatcher
+# older than CTRL_EXEC_PAIRING_BIND_MIN_VERSION nothing is written: the listener
+# then takes every address, and an error says so.
+# Returns: 0 set (or already); 1 not set.
+ce_pairing_bind_apply() {
+  local conf="${1:-$CTRL_EXEC_DISPATCHER_CONF}" have
+  [[ -f "$conf" ]] || return 0
+  if ! _ce_dispatcher_at_least "$CTRL_EXEC_PAIRING_BIND_MIN_VERSION"; then
+    hps_log error "ce_pairing_bind: ctrl-exec >= ${CTRL_EXEC_PAIRING_BIND_MIN_VERSION} is required to bind the pairing listener (installed: $(_ce_dispatcher_version || echo unknown)); it listens on every address"
+    return 1
+  fi
+  _ce_pairing_bind_resolve
+  have=$(awk '/^[[:space:]]*pairing_bind[[:space:]]*=/ { sub(/^[^=]*=/, ""); gsub(/[[:space:]]/, ""); print; exit }' "$conf" 2> /dev/null) || have=""
+  [[ "$have" == "$CE_PAIRING_BIND_IP" ]] && return 0
+  _ce_conf_set "$conf" pairing_bind "$CE_PAIRING_BIND_IP" || {
+    hps_log error "ce_pairing_bind: cannot write pairing_bind to $conf; the pairing listener takes every address"
+    return 1
+  }
+  hps_log info "ce_pairing_bind: pairing listener on ${CE_PAIRING_BIND_IP}:7444"
+  return 0
+}
+
+#===============================================================================
 # ce_api_bring_up
 # ---------------
 # The ctrl-exec-api side of the IPS (idempotent, root):
@@ -475,6 +530,8 @@ ce_api_bring_up() {
     # Certificate lifetimes: the optional cluster keys ctrl_exec_cert_days,
     # ctrl_exec_cert_renewal_days and ctrl_exec_cert_overlap_days.
     ce_cert_lifetimes_apply "$conf"
+    # The pairing listener: the boot server's address, not every address.
+    ce_pairing_bind_apply "$conf" || true
     # The TCP listener: off, unless the cluster key operator_api_listen names
     # an address of this IPS, where it listens with TLS for remote operators
     # (ce_operator_api_configure, ips-admin-functions.sh; docs/OPERATOR.md).
@@ -586,6 +643,8 @@ ce_pairing_window_open() {
 
   hps_log info "Opening ctrl-exec pairing window for ${timeout}s"
   if _ce_dispatcher_direct; then
+    # the cluster may have been configured since the IPS started
+    ce_pairing_bind_apply || true
     "$CTRL_EXEC_DISPATCHER" pairing-mode start --timeout "$timeout" || {
       hps_log error "Failed to start ctrl-exec pairing mode"
       return 1
@@ -748,6 +807,7 @@ _ce_pairing_until() {
 # _ce_pairing_start <seconds>: start the listener and note its pid and its end.
 _ce_pairing_start() {
   local need="$1" pid
+  ce_pairing_bind_apply || true
   if ! "$CTRL_EXEC_DISPATCHER" pairing-mode start --timeout "$need"; then
     hps_log error "Failed to start ctrl-exec pairing mode"
     return 1

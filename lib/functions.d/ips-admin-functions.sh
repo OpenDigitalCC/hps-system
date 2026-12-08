@@ -374,7 +374,11 @@ ce_ips_agent_bring_up() {
       hps_log error "ce_ips_agent: no usable CA fingerprint from the dispatcher ('${fpr}')"
       return 1
     fi
-    "$CTRL_EXEC_DISPATCHER" pairing-mode start --timeout 120 > /dev/null 2>&1 \
+    # The window for this agent is on loopback (the request below is to 127.0.0.1 and the
+    # approval requires that source), whatever pairing_bind says for the nodes' window.
+    local -a bind_arg=()
+    _ce_dispatcher_at_least "$CTRL_EXEC_PAIRING_BIND_MIN_VERSION" && bind_arg=(--bind 127.0.0.1)
+    "$CTRL_EXEC_DISPATCHER" pairing-mode start --timeout 120 "${bind_arg[@]}" > /dev/null 2>&1 \
       || hps_log warn "ce_ips_agent: pairing-mode start failed (already open?); trying the request"
     reqid=$("$CTRL_EXEC_AGENT" request-pairing --dispatcher 127.0.0.1 --dispatcher-fingerprint "$fpr" \
       --name "$name" --background --timeout 120 2> /dev/null) || reqid=""

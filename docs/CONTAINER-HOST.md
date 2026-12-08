@@ -115,8 +115,10 @@ launcher, `/etc/hps/hps-ips-launch`, reads `ips.env` (`IMAGE`, `IFACE`,
 2. inserts `-i <interface> -j nixos-fw-accept` at the top of the NixOS firewall
    chain `nixos-fw`: the IPS owns that network (DHCP, TFTP and its data ports,
    DNS, HTTP, syslog, chrony, ctrl-exec pairing). The boot NIC keeps the CNH's
-   own firewall, so the IPS services, which listen on every address under host
-   networking, are reachable on the provisioning interface only. `ExecStopPost`
+   own firewall, so the IPS services are reachable on the provisioning
+   interface only. They are also bound to the IPS's own address (the cluster's
+   `network_dhcp_ip`), loopback or a unix socket; see `docs/BOOTSTRAP.md`, "What
+   the container listens on". `ExecStopPost`
    removes the rule;
 3. runs, in the foreground, the shape of the lab IPS (`lab/ips/compose.yml`)
    with host networking:
@@ -565,8 +567,8 @@ it fetches anything; a disk that is already full is recovered from outside:
 
 - Host networking: the IPS container and the CNH share ports. The CNH has the
   ctrl-exec agent (7443); the IPS has the dispatcher
-  pairing port (7444) and the API (7445, on `operator_api_listen` when that is
-  set).
+  pairing port (7444, on the IPS's address only) and the API (7445, on
+  `operator_api_listen` when that is set).
 - The firewall step expects the iptables backend of the NixOS firewall (the
   `nixos-fw` chain). With `networking.nftables` on, it finds no chain, logs it
   and adds no rule, and the IPS services stay closed on the provisioning
