@@ -338,6 +338,8 @@ echo "env https_proxy=${https_proxy:-} no_proxy=${no_proxy:-} NIX_REMOTE=${NIX_R
 [[ "${FAKE_BUILD_RC:-0}" -eq 0 ]] || exit "$FAKE_BUILD_RC"
 out=""
 while [[ $# -gt 0 ]]; do [[ "$1" == --out ]] && out=$2; shift; done
+# FAKE_BUILD_NOPIN=1: a package build, which makes no pin and leaves latest alone
+if [[ "${FAKE_BUILD_NOPIN:-0}" -eq 1 ]]; then mkdir -p "$out/pkgs"; exit 0; fi
 mkdir -p "$out/nixos-26.05-20261112-0123456-abcdef0"
 echo nixos-26.05-20261112-0123456-abcdef0 > "$out/latest"
 EOF
@@ -386,6 +388,72 @@ SHIM
   grep -q '^env https_proxy= ' "$SHIM_LOG"
   FAKE_BUILD_RC=4 run bash "$B/hps-builder-run.sh" --id 20261112T070001Z --src "$MNT/src/s1" --profiles audit --upstream
   grep -q 'no hps.proxy= on the kernel command line' "$MNT/state/build-20261112T070001Z.log"
+}
+
+# a_job <id> <profiles>: run the runner for the stubbed source.
+a_job() {
+  run bash "$B/hps-builder-run.sh" --id "$1" --src "$MNT/src/s1" --profiles "$2"
+}
+
+@test "run: a package build that exits 0 is ok with no pin, and says so" {
+  p3_202_prepared
+  a_build_tree
+  FAKE_BUILD_NOPIN=1 a_job 20261112T070000Z "pkg-ctrl-exec-agent out-static"
+  [ "$status" -eq 0 ]
+  jq -e '.state == "ok" and .rc == 0 and .pin == null' "$MNT/state/last.json"
+  grep -q 'job 20261112T070000Z (build) ok: packages, no pin' "$MNT/state/build-20261112T070000Z.log"
+  [ ! -e "$MNT/state/20261112T070000Z.started" ]
+}
+
+@test "run: a package build records no pin even with a latest an image build left" {
+  p3_202_prepared
+  a_build_tree
+  echo nixos-old > "$MNT/out/latest"
+  FAKE_BUILD_NOPIN=1 a_job 20261112T070000Z pkg-ctrl-exec-agent
+  [ "$status" -eq 0 ]
+  jq -e '.state == "ok" and .pin == null' "$MNT/state/last.json"
+  [ "$(cat "$MNT/out/latest")" = nixos-old ]
+}
+
+@test "run: an image build is ok with the pin it wrote to latest" {
+  p3_202_prepared
+  a_build_tree
+  echo nixos-old > "$MNT/out/latest"
+  touch -d '2 days ago' "$MNT/out/latest"
+  a_job 20261112T070000Z audit
+  [ "$status" -eq 0 ]
+  jq -e '.state == "ok" and .pin == "nixos-26.05-20261112-0123456-abcdef0"' "$MNT/state/last.json"
+  grep -q 'ok: pin nixos-26.05-20261112-0123456-abcdef0' "$MNT/state/build-20261112T070000Z.log"
+}
+
+@test "run: an image build that writes the same pin name again is ok (the name cannot tell a rebuild; the mtime does)" {
+  p3_202_prepared
+  a_build_tree
+  echo nixos-26.05-20261112-0123456-abcdef0 > "$MNT/out/latest"
+  touch -d '2 days ago' "$MNT/out/latest"
+  a_job 20261112T070000Z audit
+  [ "$status" -eq 0 ]
+  jq -e '.state == "ok" and .pin == "nixos-26.05-20261112-0123456-abcdef0"' "$MNT/state/last.json"
+}
+
+@test "run: an image build that exits 0 and writes no latest is failed, non-zero, with the reason" {
+  p3_202_prepared
+  a_build_tree
+  FAKE_BUILD_NOPIN=1 a_job 20261112T070000Z audit
+  [ "$status" -ne 0 ]
+  jq -e '.state == "failed" and .pin == null' "$MNT/state/last.json"
+  grep -q 'FAILED: the build exited 0 and wrote no pin' "$MNT/state/build-20261112T070000Z.log"
+}
+
+@test "run: an image build that exits 0 with only a stale latest is failed, not ok with the old pin" {
+  p3_202_prepared
+  a_build_tree
+  echo nixos-old > "$MNT/out/latest"
+  touch -d '2 days ago' "$MNT/out/latest"
+  FAKE_BUILD_NOPIN=1 a_job 20261112T070000Z audit
+  [ "$status" -ne 0 ]
+  jq -e '.state == "failed" and .pin == null' "$MNT/state/last.json"
+  grep -q 'FAILED: the build exited 0 and wrote no pin' "$MNT/state/build-20261112T070000Z.log"
 }
 
 @test "run: a failed closure copy fails the build before build.sh" {

@@ -111,6 +111,20 @@ signed); then everything in the store is signed into the repository.
 `hps-repo build` on the IPS is the same call, through the cluster key
 `repo_host`.
 
+**The state a build job records** (`state/last.json`, the `result=` of
+`builder-status`; `hps-builder-run` decides it when the build ends):
+
+- `ok` with a pin: an image build that exited 0 and wrote `out/latest` during
+  this job (its mtime is not older than the job's start; the pin name cannot
+  tell, because a rebuild of the same sources on the same day makes the same
+  name). A `latest` left by an earlier build does not count.
+- `ok` with no pin: every profile is a package (`pkg-<attr>`, `out-<attr>`) and
+  the build exited 0. Packages make no pin and leave `latest` alone; the log
+  says `ok: packages, no pin`.
+- `failed`: a non-zero exit, or an image build that exited 0 and wrote no pin
+  (`FAILED: the build exited 0 and wrote no pin`). The runner then exits
+  non-zero too.
+
 **The builder builds only what it is told to build.** `--profiles` names every
 image (`audit`, `node-cnh`, `node-builder`) or package (`pkg-<attr>`,
 `out-<attr>`, "Local packages") and has no default: `builder-build`,
