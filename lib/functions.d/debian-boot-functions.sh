@@ -86,6 +86,8 @@ ipxe_boot_debian() {
   # the hook: the image holds none of HPS, so the line fetches the layer's bundle at boot
   cmdline+=" $(debian_boot_hook "$ips")"
   hps_log info "[$mac] Debian network boot: bootstrap image ${ver}"
+  # The window starts when the hook asks for cmd=node_bootstrap: the squashfs is fetched after iPXE has ended.
+  nixos_pairing_boot_begin "$mac"
   ipxe_header
   echo "# Required to prevent corrupt initrd"
   echo "imgfree"
@@ -93,5 +95,4 @@ ipxe_boot_debian() {
   echo "initrd ${base}/initrd"
   echo "sleep 1"
   echo "boot"
-  nixos_open_pairing_window "$mac"
 }

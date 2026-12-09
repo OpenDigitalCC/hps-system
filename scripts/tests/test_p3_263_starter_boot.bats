@@ -125,7 +125,7 @@ starter_files() {
   [[ "$output" != *"/nixos/"*"/node-"* ]]
 }
 
-@test "the starter boot ignores a leftover system_pin and opens the pairing window, as a pinned boot does" {
+@test "the starter boot ignores a leftover system_pin and notes its pairing boot, as a pinned boot does" {
   starter_files
   p1_50_host "$MAC" HOST_PROFILE STARTER
   p1_50_host "$MAC" os_id x86_64:nixos:26.05
@@ -134,7 +134,11 @@ starter_files() {
   run ipxe_boot_nixos "$MAC"
   [ "$status" -eq 0 ]
   [[ "$output" != *"oldpin"* ]]
-  grep -q "^window 300" "$CALL_LOG"
+  # the window is not opened by the boot script: the end of the fetch starts it
+  ! grep -q "^window" "$CALL_LOG"
+  [ -f "$TEST_DIR/hosts/525400aabb01/pair_fetch_at" ]
+  [[ "$output" == *$'\nimgfetch --name hpsfetched http://ips/cgi-bin/boot_manager.sh?cmd=boot_fetched || echo '* ]]
+  [[ "$output" == *$'\nimgfree hpsfetched || echo\nboot' ]]
 }
 
 @test "a starter host is offered pairing like a pinned one: the old pairing record is cleared" {
@@ -159,13 +163,14 @@ starter_files() {
   [ ! -e "$TEST_DIR/hosts/525400aabb01/ctrl_exec_paired" ]
 }
 
-@test "no window is opened for a boot that failed (no starter synced)" {
+@test "no pairing boot is noted for a boot that failed (no starter synced)" {
   p1_50_host "$MAC" HOST_PROFILE STARTER
   p1_50_host "$MAC" os_id x86_64:nixos:26.05
   ce_pairing_window_open() { echo "window" >> "$CALL_LOG"; }
   run ipxe_boot_nixos "$MAC"
   [ "$status" -eq 1 ]
   ! grep -q window "$CALL_LOG"
+  [ ! -e "$TEST_DIR/hosts/525400aabb01/pair_fetch_at" ]
 }
 
 @test "a pinned CONVERGED host still boots its built image" {

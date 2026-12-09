@@ -543,17 +543,18 @@ A boot from the host's own disk (`hps.bundle=kept`)
     `disk boot: certificate put back from /hps-persist`. With none anywhere, the console says
     `disk boot: no certificate ...` and names the way out, and the agent is not started.
 
-Why a RAM boot never uses the kept certificate, and what `serial mismatch` is. `ipxe_boot_debian` ends in `nixos_open_pairing_window`
-(`lib/functions.d/nixos-boot-functions.sh`, called at `lib/functions.d/debian-boot-functions.sh:91`): every network boot of a Debian
-host deletes `ctrl_exec_paired` and `ctrl_exec_paired_at` of the host's record in the boot server's registry and opens the dispatcher's
-pairing window (`docs/BUNDLE.md` "On the IPS: what makes a starter host pair"). That clears HPS's own marker, not what the agent and the
+Why a RAM boot never uses the kept certificate, and what `serial mismatch` is. `ipxe_boot_debian` calls `nixos_pairing_boot_begin`
+(`lib/functions.d/nixos-boot-functions.sh`, called from `lib/functions.d/debian-boot-functions.sh`): every network boot of a Debian
+host deletes `ctrl_exec_paired`, `ctrl_exec_paired_at` and `pair_window_at` of the host's record in the boot server's registry and notes that the
+boot server expects a pairing. The dispatcher's pairing window opens when the booted image makes its first request, `cmd=node_bootstrap`
+(the squashfs is in RAM by then; `ce_pairing_window_start`) (`docs/BUNDLE.md` "On the IPS: what makes a starter host pair"). That clears HPS's own marker, not what the agent and the
 dispatcher hold, so by itself it does not make a kept certificate stale; but the boot server then expects a pairing from the host, so a RAM
 boot always requests one (the rule above), whatever is kept.
 
 What changes the pairing, from the code. Only an approved pairing (`Exec::Pairing`, ctrl-exec) writes a new certificate for the agent and the
 dispatcher's certificate serial to the agent's map of trusted dispatchers, and a rotation of the dispatcher's certificate adds a serial
 there. `hps-onboard pair-open` opens a window and changes nothing; `hps-onboard deploy-boot` sets `RESCUE` and `os_id` and changes nothing
-of the pairing; a network boot through `ipxe_boot_debian` clears the registry marker and opens a window; the pass through
+of the pairing; a network boot through `ipxe_boot_debian` clears the registry marker and, when the image asks for `cmd=node_bootstrap`, opens a window; the pass through
 `ipxe_boot_from_disk` (`lib/functions.d/ipxe-menu-functions.sh:42`) only emits `exit` and touches no record, so a deployed host that goes
 through PXE on its way to its disk changes nothing about its pairing.
 

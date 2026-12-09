@@ -34,7 +34,10 @@ teardown() { rm -rf "$TEST_DIR"; }
   [[ "$output" == *"kernel http://10.0.0.1/bootstrap/bbbbbbbbbbbb/vmlinuz boot=live fetch=http://10.0.0.1/bootstrap/bbbbbbbbbbbb/rootfs.squashfs ip=dhcp"* ]]
   [[ "$output" == *"hps.ips=10.0.0.1 hps.mac=$MAC"* ]]
   [[ "$output" == *"initrd http://10.0.0.1/bootstrap/bbbbbbbbbbbb/initrd"* ]]
-  grep -q "window opened" "$TEST_DIR/calls.log"
+  # the window starts when the hook asks for node_bootstrap (the squashfs is fetched after iPXE), not here
+  [ -f "$TEST_DIR/hosts/525400aabb91/pair_fetch_at" ]
+  [[ "$output" != *"boot_fetched"* ]]
+  ! grep -q "window opened" "$TEST_DIR/calls.log"
 }
 
 @test "the host key bootstrap_version names the image" {

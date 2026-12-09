@@ -206,7 +206,8 @@ starter fetch one script from the IPS, and `hps.ips`, `hps.mac`, `hps.os`,
 `hps.profile` and `hps.domain` (`docs/BUNDLE.md`). There is no pin and nothing
 of HPS in the image: the node boots to the distribution's login, and from the
 IPS it gets the sysadmin user, its packages, the ctrl-exec agent and its
-pairing. The boot opens the pairing window as a pinned boot does. Every other
+pairing. The pairing window starts when the IPS has served the starter its kernel and
+initrd, as for a pinned boot, and lasts `CTRL_EXEC_PAIR_WINDOW` seconds. Every other
 profile maps to a built image and a pin exactly as before. `hps-onboard repin`
 refuses a starter host. The starter must have been synced first; without it
 the host gets the iPXE error screen and the IPS log says to run `hps-starter

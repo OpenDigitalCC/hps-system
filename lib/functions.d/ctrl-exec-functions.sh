@@ -659,6 +659,51 @@ ce_pairing_window_open() {
 }
 
 #===============================================================================
+# ce_pairing_window_start
+# -----------------------
+# The pairing window of a netbooted host starts when the boot server has seen
+# the host finish fetching its boot image, not when it issued the boot script
+# (ADR 0002, amendment 2026-12-09). The boot script handler leaves the host key
+# pair_fetch_at (nixos_pairing_boot_begin); the end of the fetch calls this:
+#   - the iPXE script of a kernel and initrd boot (NixOS, the Alpine starter)
+#     asks cmd=boot_fetched after its last initrd and before `boot`;
+#   - the Debian bootstrap image fetches its squashfs after iPXE has ended, so
+#     its end is the hook's request for cmd=node_bootstrap;
+#   - cmd=node_bootstrap also calls this for the starters, as a fallback when
+#     the iPXE request was lost (it finds nothing pending when it was not).
+# Writes pair_window_at (epoch, the start of the window, read by
+# _ce_within_pair_window), removes pair_fetch_at, and opens the dispatcher's
+# listener for CTRL_EXEC_PAIR_WINDOW. With no pair_fetch_at there is nothing to
+# start: a second call for the same boot, a host booted without a pairing boot
+# script, or a host that never reached the end of its fetch, changes nothing.
+#
+# Arguments:
+#   $1 - mac (the host key)
+#
+# Returns: 0 (a failure to open the listener is logged, never fatal);
+# 1 when pair_window_at cannot be written.
+#===============================================================================
+ce_pairing_window_start() {
+  local mac="${1:?Usage: ce_pairing_window_start <mac>}" pending now
+  pending=$(host_registry "$mac" get pair_fetch_at 2>/dev/null) || pending=""
+  if [[ ! "$pending" =~ ^[0-9]+$ ]]; then
+    hps_log info "[$mac] end of a boot fetch seen; no pairing window is waiting for it"
+    return 0
+  fi
+  now=$(date +%s)
+  if ! host_registry "$mac" set pair_window_at "$now" > /dev/null 2>&1; then
+    hps_log warn "[$mac] cannot record pair_window_at; no pairing window started"
+    return 1
+  fi
+  host_registry "$mac" delete pair_fetch_at > /dev/null 2>&1 || true
+  if ! ce_pairing_window_open "$CTRL_EXEC_PAIR_WINDOW" > /dev/null 2>&1 < /dev/null; then
+    hps_log warn "[$mac] pairing listener not opened (already open, or dispatcher error)"
+  fi
+  hps_log info "[$mac] boot fetch done ${now}: pairing window of ${CTRL_EXEC_PAIR_WINDOW}s started"
+  return 0
+}
+
+#===============================================================================
 # ce_pairing_window_close
 # -----------------------
 # Close the pairing listener before its timeout (e.g. once the expected nodes
@@ -877,37 +922,44 @@ _ce_read_pair_request() {
 # _ce_within_pair_window
 # ----------------------
 # ADR 0002 check 3: the pairing request must arrive within CTRL_EXEC_PAIR_WINDOW
-# seconds of the host's last boot-script issue (host key last_boot_at, epoch,
-# written by ipxe_init_handler). A missing or non-numeric key is a refusal,
-# never a pass.
+# seconds of the end of the host's boot fetch (host key pair_window_at, epoch,
+# written by ce_pairing_window_start; ADR 0002, amendment 2026-12-09). The
+# boot script (last_boot_at) does not start it. A host with no pair_window_at
+# has not finished fetching its image on this boot: it has no window, and is
+# told as a late host is. An unusable value (not a number, in the future)
+# refuses, never passes.
 #
 # Arguments:
 #   $1 - mac
 #
 # Sets CE_PAIR_WINDOW_LEFT (seconds left in the window, 0 when none) and
-# CE_PAIR_LAST_BOOT_AT (the key's value).
+# CE_PAIR_LAST_BOOT_AT (the key last_boot_at, for the API reply only).
 #
-# Returns: 0 inside the window; 4 when the request came after it closed;
-# 1 when last_boot_at is unusable (missing, not a number, in the future).
+# Returns: 0 inside the window; 4 when the request came after it closed, or
+# no window has started; 1 when pair_window_at is unusable.
 #===============================================================================
 _ce_within_pair_window() {
   local mac="$1"
-  local booted now age
+  local started now age
   CE_PAIR_WINDOW_LEFT=0
-  booted=$(host_registry "$mac" get last_boot_at 2>/dev/null) || booted=""
-  CE_PAIR_LAST_BOOT_AT="$booted"
-  if [[ ! "$booted" =~ ^[0-9]+$ ]]; then
-    hps_log error "ce_approve: ${mac} has no usable last_boot_at ('${booted}'); refusing"
+  CE_PAIR_LAST_BOOT_AT=$(host_registry "$mac" get last_boot_at 2>/dev/null) || CE_PAIR_LAST_BOOT_AT=""
+  started=$(host_registry "$mac" get pair_window_at 2>/dev/null) || started=""
+  if [[ -z "$started" ]]; then
+    hps_log error "ce_approve: ${mac} has no pairing window: its boot fetch has not finished on this boot"
+    return 4
+  fi
+  if [[ ! "$started" =~ ^[0-9]+$ ]]; then
+    hps_log error "ce_approve: ${mac} has no usable pair_window_at ('${started}'); refusing"
     return 1
   fi
   now=$(date +%s)
-  age=$((now - booted))
+  age=$((now - started))
   if (( age < 0 )); then
-    hps_log error "ce_approve: ${mac} last_boot_at is ${age#-}s in the future; refusing"
+    hps_log error "ce_approve: ${mac} pair_window_at is ${age#-}s in the future; refusing"
     return 1
   fi
   if (( age > CTRL_EXEC_PAIR_WINDOW )); then
-    hps_log error "ce_approve: ${mac} request ${age}s after boot script; window is ${CTRL_EXEC_PAIR_WINDOW}s"
+    hps_log error "ce_approve: ${mac} request ${age}s after its boot fetch finished; window is ${CTRL_EXEC_PAIR_WINDOW}s"
     return 4
   fi
   CE_PAIR_WINDOW_LEFT=$((CTRL_EXEC_PAIR_WINDOW - age))
@@ -996,8 +1048,8 @@ _ce_hand_window() {
 # ----------------------------
 # The node asked after its window. While pair_reboots is below
 # CTRL_EXEC_PAIR_MAX_REBOOTS it is counted up and the node is told to reboot
-# into netboot (return 4, reason outside_window): the boot script renews
-# last_boot_at and with it the window. After that the IPS gives up: pair_failed_at
+# into netboot (return 4, reason outside_window): the boot that follows renews
+# pair_window_at and with it the window. After that the IPS gives up: pair_failed_at
 # is recorded (hps-monitor and hps-ips-check report it) and the answer is a
 # refusal (return 1, reason reboots_exhausted).
 #===============================================================================
@@ -1026,7 +1078,7 @@ _ce_pair_missed_window() {
 # _ce_hosts_awaiting_pairing
 # --------------------------
 # The hosts still expecting to pair: an enrolment-eligible STATE, a usable
-# last_boot_at at most CTRL_EXEC_PAIR_WINDOW seconds ago, and no
+# pair_window_at at most CTRL_EXEC_PAIR_WINDOW seconds ago, and no
 # ctrl_exec_paired_at (nor the old ctrl_exec_paired). Prints "<mac> <deadline
 # epoch>" per host. Without list_cluster_hosts (a bare test harness) none.
 #===============================================================================
@@ -1052,7 +1104,7 @@ _ce_hosts_awaiting_pairing() {
         ;;
       *) continue ;;
     esac
-    last=$(host_registry "$h" get last_boot_at 2>/dev/null) || continue
+    last=$(host_registry "$h" get pair_window_at 2>/dev/null) || continue
     [[ "$last" =~ ^[0-9]+$ ]] || continue
     (( now - last >= 0 && now - last <= CTRL_EXEC_PAIR_WINDOW )) || continue
     host_registry "$h" get ctrl_exec_paired_at > /dev/null 2>&1 && continue
@@ -1181,10 +1233,11 @@ _ce_dispatcher_supports_replace() {
 #      operator opened with hps-onboard pair-open).
 #   2. Pairing request exists and its hostname (exactly the host's FQDN) + IP
 #      match the registry allocation.
-#   3. The request arrives within CTRL_EXEC_PAIR_WINDOW seconds of the host's
-#      last boot-script issue (last_boot_at); a missing key refuses. This
-#      per-host window is the security control; a late node is told to reboot
-#      (a new boot script renews it), at most CTRL_EXEC_PAIR_MAX_REBOOTS times.
+#   3. The request arrives within CTRL_EXEC_PAIR_WINDOW seconds of the end of the
+#      host's boot fetch (pair_window_at, ce_pairing_window_start); no window
+#      yet is a late node, an unusable key refuses. This per-host window is
+#      the security control; a late node is told to reboot (a new boot renews
+#      it), at most CTRL_EXEC_PAIR_MAX_REBOOTS times.
 #      For an UNMANAGED host the window is the hand-opened one (_ce_hand_window):
 #      open now, not yet used; with none the answer is refused, reason no_window,
 #      never a reboot. Its approval marks the window used (pair_open_used_at).
@@ -1265,7 +1318,7 @@ ce_approve_pair_request() {
       _ce_close_window_unless_awaited
       return "$rc"
     elif (( rc != 0 )); then
-      _ce_pair_answer refused "no usable last_boot_at"
+      _ce_pair_answer refused "no usable pair_window_at"
       _ce_close_window_unless_awaited
       return 1
     fi

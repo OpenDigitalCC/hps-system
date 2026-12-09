@@ -125,9 +125,9 @@ approve() {
   absent grep -q "^approve" "$CE_LOG"
 }
 
-@test "no window ever opened: 1, reason no_window, nothing approved, even with a fresh last_boot_at" {
+@test "no window ever opened: 1, reason no_window, nothing approved, even with a fresh pairing window of the netbooted kind" {
   seed_bsl
-  host_registry "$MAC" set last_boot_at "$(( $(date +%s) - 10 ))"
+  host_registry "$MAC" set pair_window_at "$(( $(date +%s) - 10 ))"
   seed_request
   approve "$MAC" abc123
   [ "$RC" -eq 1 ]
@@ -254,7 +254,7 @@ approve() {
   : > "$REG_FILE"
   seed_bsl 60
   host_registry "$MAC" set STATE NETWORK_BOOT
-  host_registry "$MAC" set last_boot_at "$(( $(date +%s) - 400 ))"
+  host_registry "$MAC" set pair_window_at "$(( $(date +%s) - 400 ))"
   seed_request
   approve "$MAC" abc123
   [ "$RC" -eq 4 ]
@@ -267,7 +267,7 @@ approve() {
   host_registry "$OTHER" set STATE NETWORK_BOOT
   host_registry "$OTHER" set IP 10.0.0.51
   host_registry "$OTHER" set HOSTNAME node-51
-  host_registry "$OTHER" set last_boot_at "$(( $(date +%s) - 10 ))"
+  host_registry "$OTHER" set pair_window_at "$(( $(date +%s) - 10 ))"
   jq -n '{id:"def456", hostname:"node-51.lab.hps", ip:"10.0.0.51", source_ip:"10.0.0.51"}' > "$CTRL_EXEC_PAIRING_DIR/def456.json"
   approve "$OTHER" def456
   [ "$RC" -eq 0 ]

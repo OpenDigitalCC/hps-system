@@ -114,19 +114,19 @@ alpine_emit_starter_boot() {
     cgi_auto_fail "Alpine starter ${version} unavailable: run hps-starter sync alpine on the IPS"
     return 1
   }
+  nixos_pairing_boot_begin "$mac"
   ipxe_header
   echo "# Required to prevent corrupt initrd"
   echo "imgfree"
-  echo "$lines"
+  ipxe_with_fetch_done "$lines"
 }
 
 # alpine_ipxe_starter <mac>: the STARTER branch of ipxe_boot_alpine. Like any RAM-booted
-# node it pairs on every boot, so the boot opens the pairing window.
+# node it pairs on every boot, so the boot gets the pairing window (alpine_emit_starter_boot).
 alpine_ipxe_starter() {
   local mac="${1:-}" os_id
   os_id="$(host_registry "$mac" get os_id 2>/dev/null)" || os_id=""
   hps_log info "[$mac] Alpine network boot: stock starter ${os_id##*:}"
   alpine_emit_starter_boot "$mac" "${os_id##*:}" || return 1
-  nixos_open_pairing_window "$mac"
   return 0
 }

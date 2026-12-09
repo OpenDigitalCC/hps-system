@@ -87,9 +87,9 @@ teardown() {
   [[ "$output" == *"FAIL: Alpine starter 3.24 unavailable: run hps-starter sync alpine"* ]]
 }
 
-@test "ipxe_boot_alpine: HOST_PROFILE STARTER takes the starter path and opens the pairing window; anything else keeps the older path" {
+@test "ipxe_boot_alpine: HOST_PROFILE STARTER takes the starter path and notes its pairing boot (the window starts at the end of the fetch); anything else keeps the older path" {
   source "$ROOT/lib/functions.d/ipxe-menu-functions.sh"
-  nixos_open_pairing_window() { echo "window $1" >> "$TEST_DIR/calls.log"; }
+  nixos_pairing_boot_begin() { echo "window $1" >> "$TEST_DIR/calls.log"; }
   p1_50_host "$MAC" HOST_PROFILE STARTER
   mac="$MAC"
   run ipxe_boot_alpine

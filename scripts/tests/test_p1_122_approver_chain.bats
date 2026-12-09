@@ -58,7 +58,7 @@ SHIM
   host_registry "$MAC" set IP "10.0.0.50"
   host_registry "$MAC" set HOSTNAME "held01"
   host_registry "$MAC" set STATE HELD
-  host_registry "$MAC" set last_boot_at "$(( $(date +%s) - 30 ))"
+  host_registry "$MAC" set pair_window_at "$(( $(date +%s) - 30 ))"
 }
 
 teardown() {

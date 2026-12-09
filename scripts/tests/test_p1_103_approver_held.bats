@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 #
 # CS-1.10: ce_approve_pair_request accepts STATE=HELD (a held node in the audit
-# image pairs so it can be inspected). The window, last_boot_at, hostname and IP
+# image pairs so it can be inspected). The window, pair_window_at, hostname and IP
 # binding checks apply to it exactly as to a NETWORK_BOOT node.
 
 setup() {
@@ -54,7 +54,7 @@ teardown() {
 
 held() {
   host_registry "$MAC" set STATE HELD
-  host_registry "$MAC" set last_boot_at "$(( $(date +%s) - ${1:-30} ))"
+  host_registry "$MAC" set pair_window_at "$(( $(date +%s) - ${1:-30} ))"
 }
 
 @test "approves a HELD node inside the window and records ctrl_exec_paired" {
@@ -72,11 +72,11 @@ held() {
   ! grep -q "^approve" "$CE_LOG"
 }
 
-@test "a HELD node with no last_boot_at is refused" {
+@test "a HELD node with no pairing window (its boot fetch not finished) is told to reboot" {
   host_registry "$MAC" set STATE HELD
   run ce_approve_pair_request "$MAC" abc123
-  [ "$status" -eq 1 ]
-  grep -q "no usable last_boot_at" "$TEST_DIR/hps.log"
+  [ "$status" -eq 4 ]
+  grep -q "has no pairing window" "$TEST_DIR/hps.log"
 }
 
 @test "a HELD node whose request comes from another IP is refused" {
@@ -106,7 +106,7 @@ held() {
     host_registry "$MAC" set IP "10.0.0.50"
     host_registry "$MAC" set HOSTNAME "node-50"
     host_registry "$MAC" set STATE "$st"
-    host_registry "$MAC" set last_boot_at "$(date +%s)"
+    host_registry "$MAC" set pair_window_at "$(date +%s)"
     run ce_approve_pair_request "$MAC" abc123
     [ "$status" -eq 1 ]
   done

@@ -140,6 +140,9 @@ mitigated, accepted-with-isolation, or an open hardening item.
 identity post-enrolment (mitigated). The enrolment window is the exposure —
 the registry-bound approver limits it (`docs/adr/0002`); an HMAC single-use pairing
 ticket from `HPS::Keysafe` is the planned hardening if ever needed.
+The enrolment window of a netbooted node starts when the boot server has served it its boot
+image (`pair_window_at`; a host that never finishes the fetch gets no window) and lasts
+`CTRL_EXEC_PAIR_WINDOW` seconds (default 300); ADR 0002, amendment 2026-12-09.
 
 **Enrolment of a host HPS does not boot.** One other case pairs an agent: a machine
 registered by hand (`hps-onboard add`, `STATE=UNMANAGED`, role `BSL`). It has no boot script, so

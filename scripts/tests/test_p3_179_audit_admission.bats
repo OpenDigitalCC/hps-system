@@ -51,7 +51,7 @@ setup() {
     cat "$TEST_DIR/cfg/ck/$3"
   }
   list_cluster_hosts() { host_registry list_all; }
-  nixos_open_pairing_window() { :; }
+  nixos_pairing_boot_begin() { :; }
   ipxe_network_boot() { echo "network-boot $1"; }
   local p
   for p in audit node-base; do

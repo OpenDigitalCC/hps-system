@@ -2,7 +2,7 @@
 #
 # CS-1.6 item 4: the pairing approver accepts a RAM-booted node (NETWORK_BOOT),
 # enforces ADR 0002 check 3 (arrival within CTRL_EXEC_PAIR_WINDOW of the last
-# boot-script issue; a missing last_boot_at refuses), reads the request through
+# end of the boot fetch; a missing pair_window_at is a late node), reads the request through
 # the dispatcher CLI first, and closes the dispatcher pairing window.
 
 setup() {
@@ -72,7 +72,7 @@ seed() {
   host_registry "$MAC" set IP "10.0.0.50"
   host_registry "$MAC" set HOSTNAME "node-50"
   if [[ -n "$booted_ago" ]]; then
-    host_registry "$MAC" set last_boot_at "$(( $(date +%s) - booted_ago ))"
+    host_registry "$MAC" set pair_window_at "$(( $(date +%s) - booted_ago ))"
   fi
 }
 
@@ -106,26 +106,26 @@ seed_request() {
   [ "$status" -eq 0 ]
 }
 
-@test "refuses when last_boot_at is missing and says why" {
+@test "a host with no pair_window_at has no window: told to reboot, nothing approved, and says why" {
   seed NETWORK_BOOT
   seed_request
   run ce_approve_pair_request "$MAC" abc123
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   ! grep -q "^approve" "$CE_LOG"
-  grep -q "no usable last_boot_at" "$TEST_DIR/hps.log"
+  grep -q "has no pairing window" "$TEST_DIR/hps.log"
 }
 
-@test "refuses a non-numeric last_boot_at" {
+@test "refuses a non-numeric pair_window_at" {
   seed NETWORK_BOOT
-  host_registry "$MAC" set last_boot_at "yesterday"
+  host_registry "$MAC" set pair_window_at "yesterday"
   seed_request
   run ce_approve_pair_request "$MAC" abc123
   [ "$status" -eq 1 ]
 }
 
-@test "refuses a future last_boot_at" {
+@test "refuses a future pair_window_at" {
   seed NETWORK_BOOT
-  host_registry "$MAC" set last_boot_at "$(( $(date +%s) + 600 ))"
+  host_registry "$MAC" set pair_window_at "$(( $(date +%s) + 600 ))"
   seed_request
   run ce_approve_pair_request "$MAC" abc123
   [ "$status" -eq 1 ]

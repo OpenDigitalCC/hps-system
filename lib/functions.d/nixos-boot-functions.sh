@@ -273,10 +273,11 @@ nixos_emit_boot() {
     cgi_auto_fail "NixOS boot unavailable: manifest ${manifest} missing or invalid"
     return 1
   }
+  nixos_pairing_boot_begin "$mac"
   ipxe_header
   echo "# Required to prevent corrupt initrd"
   echo "imgfree"
-  echo "$lines"
+  ipxe_with_fetch_done "$lines"
 }
 
 # nixos_starter_hook <ips>
@@ -470,10 +471,11 @@ nixos_emit_starter_boot() {
     cgi_auto_fail "NixOS starter ${version} unavailable: run hps-starter sync nixos on the IPS"
     return 1
   }
+  nixos_pairing_boot_begin "$mac"
   ipxe_header
   echo "# Required to prevent corrupt initrd"
   echo "imgfree"
-  echo "$lines"
+  ipxe_with_fetch_done "$lines"
 }
 
 # ipxe_boot_audit <mac>
@@ -482,10 +484,9 @@ nixos_emit_starter_boot() {
 ipxe_boot_audit() {
   local mac="${1:-${mac:-}}"
   hps_log info "[$mac] held: booting audit image"
-  nixos_emit_boot "$mac" audit || return 1
   # The audit image runs the ctrl-exec agent and pairs (CS-1.10), so a held
-  # node needs the pairing window like an assigned one.
-  nixos_open_pairing_window "$mac"
+  # node gets the pairing window like an assigned one (nixos_emit_boot).
+  nixos_emit_boot "$mac" audit || return 1
 }
 
 # ipxe_hold_retry_seconds
@@ -720,7 +721,7 @@ nixos_image_profile() {
 # Network boot of an assigned NixOS host: image profile from HOST_PROFILE.
 # HOST_PROFILE STARTER boots the stock starter of the release in the host's
 # os_id (x86_64:nixos:<release>) instead of a built image: no pin. It pairs like
-# any RAM-booted node, so its boot opens the pairing window; the node bundle
+# any RAM-booted node, so its boot gets the pairing window; the node bundle
 # (nixos_starter_hook) does the pairing.
 ipxe_boot_nixos() {
   local mac="${1:-${mac:-}}"
@@ -730,7 +731,6 @@ ipxe_boot_nixos() {
     os_id="$(host_registry "$mac" get os_id 2>/dev/null)" || os_id=""
     hps_log info "[$mac] NixOS network boot: stock starter ${os_id##*:}"
     nixos_emit_starter_boot "$mac" "${os_id##*:}" || return 1
-    nixos_open_pairing_window "$mac"
     return 0
   fi
   image="$(nixos_image_profile "$host_profile")" || {
@@ -739,19 +739,45 @@ ipxe_boot_nixos() {
   }
   hps_log info "[$mac] NixOS network boot: host profile ${host_profile} -> image ${image}"
   nixos_emit_boot "$mac" "$image" || return 1
-  nixos_open_pairing_window "$mac"
 }
 
-# nixos_open_pairing_window <mac>
+# nixos_pairing_boot_begin <mac>
 # A RAM-booted node pairs with ctrl-exec on every boot: clear the previous
-# pairing record and open the dispatcher's pairing window (ADR 0002). The
-# window is single and shared; a failure to open is logged, never fatal.
-nixos_open_pairing_window() {
+# pairing record and the previous window (pair_window_at), and note that this
+# boot script was handed out (host key pair_fetch_at). The window is not opened
+# here: it starts when the boot server has seen the host finish fetching its
+# image (ce_pairing_window_start, ADR 0002 amendment 2026-12-09). A host that
+# never finishes the fetch keeps pair_fetch_at and gets no window. A failure to
+# write is logged, never fatal.
+nixos_pairing_boot_begin() {
   local mac="$1"
   host_registry "$mac" delete ctrl_exec_paired_at > /dev/null 2>&1 || true
   host_registry "$mac" delete ctrl_exec_paired > /dev/null 2>&1 || true
-  if ! ce_pairing_window_open "${CTRL_EXEC_PAIR_WINDOW:-300}" > /dev/null 2>&1 < /dev/null; then
-    hps_log warn "[$mac] pairing window not opened (already open, or dispatcher error)"
+  host_registry "$mac" delete pair_window_at > /dev/null 2>&1 || true
+  if ! host_registry "$mac" set pair_fetch_at "$(date +%s)" > /dev/null 2>&1; then
+    hps_log warn "[$mac] pair_fetch_at not recorded: this boot gets no pairing window"
   fi
   return 0
+}
+
+# ipxe_with_fetch_done <lines>
+# Prints the kernel/initrd/boot lines of a pairing boot with the end of the
+# fetch told to the boot server before the last line: kernel and every initrd
+# are fetched by the lines above it, so when iPXE reaches the next line the last
+# large file has arrived. The request (cmd=boot_fetched) is answered with a few
+# bytes, the image it makes is freed before `boot` (the kernel would take it for
+# an initrd), and a failure of either goes on to boot (the node's own
+# cmd=node_bootstrap request then starts the window of a starter).
+ipxe_with_fetch_done() {
+  local lines="$1" body
+  body="${lines%$'\n'boot}"
+  if [[ "$body" == "$lines" ]]; then
+    hps_log error "ipxe_with_fetch_done: the boot lines do not end in boot; no end-of-fetch request added"
+    printf '%s\n' "$lines"
+    return 0
+  fi
+  printf '%s\n' "$body"
+  printf '%s\n' "imgfetch --name hpsfetched ${CGI_URL}?cmd=boot_fetched || echo HPS: the boot server was not told the fetch ended"
+  printf '%s\n' "imgfree hpsfetched || echo"
+  printf '%s\n' "boot"
 }

@@ -253,7 +253,7 @@ BARE_NO_B='{"schema":"hps-audit/1","net":{"nics":[
   nixos_ips_address() { echo 10.0.0.1; }
   nixos_resolve_pin() { echo pin1; }
   nixos_manifest_path() { echo "$TEST_DIR/res/nixos/$2/$1/boot.json"; }
-  nixos_open_pairing_window() { :; }
+  nixos_pairing_boot_begin() { :; }
   nixos_emit_boot() { nixos_boot_lines "$1" "$2" pin1; }
   run ipxe_init_handler 38:ea:a7:36:03:d8
   [ "$status" -eq 0 ]

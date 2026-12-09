@@ -54,7 +54,7 @@ host() {
   host_registry "$1" set STATE NETWORK_BOOT
   host_registry "$1" set IP "${3:-10.0.0.50}"
   host_registry "$1" set HOSTNAME "${4:-node-50}"
-  host_registry "$1" set last_boot_at "$(( $(date +%s) - $2 ))"
+  host_registry "$1" set pair_window_at "$(( $(date +%s) - $2 ))"
 }
 
 request() {

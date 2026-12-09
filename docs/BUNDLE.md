@@ -455,9 +455,12 @@ lacks (`os_compat`), logs (`log_forward`), the md monitor (`md_monitor`), the ZF
 
 Nothing new in the pairing flow. `hps-onboard assign --profile STARTER` already
 allocates the host's address and name (as for any host) and sets `NETWORK_BOOT`.
-What was missing is the window: a boot of a starter host now opens the
-dispatcher's pairing window and clears the old pairing record, as the boot of a
-pinned host does (`ipxe_boot_nixos`). The approver binds the request to the
+What was missing is the window: a boot of a starter host now clears the old
+pairing record and notes the boot, and the window starts when the IPS has served
+the host its kernel and initrd (the iPXE script asks `cmd=boot_fetched` after
+its last `initrd` line, `ipxe_with_fetch_done`), as for the boot of a pinned
+host (`ipxe_boot_nixos`). A host that never finishes the fetch has no window;
+the hook's `cmd=node_bootstrap` starts it when the iPXE request was lost. The approver binds the request to the
 registry host as for every node (state, source address, FQDN, window).
 
 ## Storage and compute

@@ -1152,7 +1152,7 @@ sub pair_window ($self, $m) {
 }
 
 # pair_open($host, seconds => N): open the pairing window of an UNMANAGED host (a MAC or a name). Every other
-# state pairs when it boots. Clears the previous pairing marks as the boot path does (nixos_open_pairing_window),
+# state pairs when it boots. Clears the previous pairing marks as the boot path does (nixos_pairing_boot_begin),
 # sets the keys that stand for the boot event, and opens the dispatcher's window through the hook
 # (hps-forget-hook.sh pair-window N). When the dispatcher's window does not open, the keys are taken back.
 # Returns {mac, hostname, fqdn, seconds, ends_at, by}.
@@ -1166,7 +1166,7 @@ sub pair_open ($self, $host, %o) {
     my $state = $reg->host_get($m, 'STATE');
     $state = '(none)' unless defined $state && length $state;
     _fail('refused', "Host $m is in state $state: only a host registered by hand (STATE UNMANAGED) has its pairing window opened by an operator; "
-        . 'a host that HPS boots pairs when it boots (the boot script opens its window)')
+        . 'a host that HPS boots pairs when it boots (its window starts when it has fetched its boot image)')
         unless $state eq 'UNMANAGED';
     my ($ip, $name) = map { $reg->host_exists($m, $_) ? $reg->host_get($m, $_) : undef } qw(IP HOSTNAME);
     _fail('refused', "Host $m has no registered address or name, so a pairing request cannot be bound to it; register it with hps-onboard add")

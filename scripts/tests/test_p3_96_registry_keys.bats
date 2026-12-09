@@ -53,7 +53,7 @@ seed_pairable() {
   host_registry "$MAC" set STATE NETWORK_BOOT
   host_registry "$MAC" set IP 10.99.1.50
   host_registry "$MAC" set HOSTNAME tch-050
-  host_registry "$MAC" set last_boot_at "$(date +%s)"
+  host_registry "$MAC" set pair_window_at "$(date +%s)"
   jq -n '{id:"abc123", hostname:"tch-050.lab.hps", ip:"10.99.1.50", source_ip:"10.99.1.50", code:"123456"}' \
     > "$CTRL_EXEC_PAIRING_DIR/abc123.json"
 }
@@ -108,12 +108,17 @@ seed_pairable() {
   [ "$status" -eq 1 ]
 }
 
-@test "reopening the pairing window clears both pairing keys" {
+@test "a pairing boot clears both pairing keys and the old window, and notes the boot script" {
   source "$ROOT/lib/functions.d/nixos-boot-functions.sh"
-  ce_pairing_window_open() { return 0; }
+  ce_pairing_window_open() { return 1; }
   host_registry "$MAC" set ctrl_exec_paired_at 1700000000
   host_registry "$MAC" set ctrl_exec_paired 1700000000
-  run nixos_open_pairing_window "$MAC"
+  host_registry "$MAC" set pair_window_at 1700000000
+  run nixos_pairing_boot_begin "$MAC"
+  [ "$status" -eq 0 ]
+  run host_registry "$MAC" get pair_window_at
+  [ "$status" -eq 1 ]
+  run host_registry "$MAC" get pair_fetch_at
   [ "$status" -eq 0 ]
   run host_registry "$MAC" get ctrl_exec_paired_at
   [ "$status" -eq 1 ]

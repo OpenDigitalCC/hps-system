@@ -426,12 +426,25 @@ fi
 #   node_packages       the store paths of this node's role, one per line
 #   node_sysadmin_keys  the installation's sysadmin ssh public key(s)
 #===============================================================================
+# Command: boot_fetched. The iPXE script of a kernel and initrd boot asks it after its last initrd and before `boot`:
+# the host has fetched everything the boot server hands out for the boot, so its pairing window starts now
+# (ce_pairing_window_start; ADR 0002, amendment 2026-12-09). Answers a few bytes whatever the outcome, so the boot goes on.
+if [[ "$cmd" == "boot_fetched" ]]; then
+  ce_pairing_window_start "$mac" || true
+  cgi_success "ok"$'\n'
+  exit 0
+fi
+
 if [[ "$cmd" == "node_bootstrap" ]]; then
   if ! out="$(node_bootstrap_script)"; then
     cgi_auto_fail "$cmd: no bootstrap script on this IPS" 404 "Not Found"
     exit 1
   fi
   hps_log info "[$mac] node bootstrap script served"
+  # The Debian bootstrap image fetches its squashfs after iPXE has ended: this request is the first the booted
+  # system makes, so the boot fetch is over (ce_pairing_window_start). A starter whose iPXE request arrived finds
+  # nothing pending.
+  ce_pairing_window_start "$mac" || true
   cgi_success "$out"$'\n'
   exit 0
 fi

@@ -110,7 +110,7 @@ seed() {
   host_registry "$MAC" set STATE NETWORK_BOOT
   host_registry "$MAC" set IP 10.0.0.50
   host_registry "$MAC" set HOSTNAME node-50
-  host_registry "$MAC" set last_boot_at "$(date +%s)"
+  host_registry "$MAC" set pair_window_at "$(date +%s)"
   printf 'ab12cd34  node-50.lab.hps  10.0.0.50  -  1234\n' > "$TEST_DIR/list.row"
 }
 

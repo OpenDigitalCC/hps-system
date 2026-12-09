@@ -666,7 +666,7 @@ with reason `no_window` means no window is open: run `pair-open` again and repea
 
 The answer codes of a pairing request (`reason` in the JSON body) are `paired` (200),
 `pending`, `unknown_request`, `no_request` (503, retry), `outside_window` (410, a netbooted node
-reboots), `refused`, `reboots_exhausted` (403) and, for a host registered by hand, `no_window`
+reboots: it asked after its window, which starts when the IPS has served it its boot image, or before one started), `refused`, `reboots_exhausted` (403) and, for a host registered by hand, `no_window`
 (403: open its window).
 
 ## The copy of the state to the bootstrap hosts

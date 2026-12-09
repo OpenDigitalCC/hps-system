@@ -63,7 +63,7 @@ seed() {
   host_registry "$MAC" set IP "10.0.0.50"
   host_registry "$MAC" set HOSTNAME "node-50"
   if [[ -n "$booted_ago" ]]; then
-    host_registry "$MAC" set last_boot_at "$(( $(date +%s) - booted_ago ))"
+    host_registry "$MAC" set pair_window_at "$(( $(date +%s) - booted_ago ))"
   fi
 }
 
@@ -99,7 +99,7 @@ approve() {
 
 @test "a HELD host is approved, bound to the API caller address when it has no allocation" {
   host_registry "$MAC" set STATE HELD
-  host_registry "$MAC" set last_boot_at "$(( $(date +%s) - 30 ))"
+  host_registry "$MAC" set pair_window_at "$(( $(date +%s) - 30 ))"
   seed_request
   approve "$MAC" abc123 10.0.0.50
   [ "$RC" -eq 0 ]
@@ -111,7 +111,7 @@ approve() {
 
 @test "a HELD host with no allocation and no caller address is refused" {
   host_registry "$MAC" set STATE HELD
-  host_registry "$MAC" set last_boot_at "$(( $(date +%s) - 30 ))"
+  host_registry "$MAC" set pair_window_at "$(( $(date +%s) - 30 ))"
   seed_request
   approve "$MAC" abc123
   [ "$RC" -eq 1 ]
@@ -168,13 +168,22 @@ approve() {
   host_registry "$MAC" get pair_failed_at > /dev/null
 }
 
-@test "no usable last_boot_at: 1, refused" {
+@test "no pair_window_at: 4, outside_window (no window until the boot fetch ends), nothing approved" {
   seed NETWORK_BOOT
+  seed_request
+  approve "$MAC" abc123
+  [ "$RC" -eq 4 ]
+  [ "$CE_PAIR_REASON" = outside_window ]
+}
+
+@test "an unusable pair_window_at: 1, refused" {
+  seed NETWORK_BOOT
+  host_registry "$MAC" set pair_window_at yesterday
   seed_request
   approve "$MAC" abc123
   [ "$RC" -eq 1 ]
   [ "$CE_PAIR_REASON" = refused ]
-  [[ "$CE_PAIR_DETAIL" == *"last_boot_at"* ]]
+  [[ "$CE_PAIR_DETAIL" == *"pair_window_at"* ]]
 }
 
 @test "already paired this cycle: 1, refused (both key names)" {

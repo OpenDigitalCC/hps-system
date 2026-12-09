@@ -80,7 +80,7 @@ seed_host() {
   local mac="$1" state="$2" ip="$3" hostname="${4:-}"
   host_registry "$mac" set STATE "$state"
   host_registry "$mac" set IP "$ip"
-  host_registry "$mac" set last_boot_at "$(date +%s)"
+  host_registry "$mac" set pair_window_at "$(date +%s)"
   [[ -n "$hostname" ]] && host_registry "$mac" set HOSTNAME "$hostname"
   return 0
 }
