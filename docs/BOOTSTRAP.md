@@ -433,6 +433,46 @@ nothing today. Until it does, the standby first and one host at a time are the o
 
 The operator API does not admit `hps-bootstrap` (it is not in the `ips-admin` allowlist); the verb is run on the boot server.
 
+## Listing and pruning the held images
+
+A boot server keeps every image it has built under `<resources>/bootstrap/<id>/` (12 hex digits, about 541 MB each), the held package sets under
+`bootstrap/sets/<stamp>/` with the link `bootstrap/debs` to one of them, and the logs of failed builds as `bootstrap/failed-<stamp>.log`.
+`hps-bootstrap build` adds an image and removes none. Two verbs show and trim them, on the model of `hps-pins list` and `hps-pins prune`.
+
+```
+hps-bootstrap image-list [--json]
+hps-bootstrap image-prune [--keep N] [--apply]    # a dry run unless --apply
+```
+
+Why an image is kept. `image-list` gives each image one or more of these:
+
+- `current`: the image a new `hps-bootstrap deploy` or `update` uses, found by the rule of `HPS::Bootstrap::Deploy::published` (the newest `manifest.json`, then the highest id).
+- `host HOST slot N`: the registry names it as the image slot N of the layer host HOST held when `disk-show` last read it (running or standby; a slot that is not
+  running is kept because the next rollback or update starts from it).
+- `host HOST bootstrap_version`: a host record that pins the image the host is served (`hps-onboard deploy-boot --version`).
+- `newest`: no reference names it, and it is among the newest N unreferenced images (N is 1; `image-prune --keep N` changes it).
+- `unreferenced`: none of the above. Only these are removed.
+
+Where a host's image is known. The registry did not record which image a host's slots hold; only the host knows, and `disk-show` reads it. The key
+`bootstrap_slots` on the record of a layer host (TYPE `BSL`; `docs/REGISTRY-KEYS.md`) holds the image ids found in each slot with the time of the reading.
+`hps-bootstrap disk-show HOST` writes it from the `slots` section when a boot partition was read. An applied `deploy` or `update` removes it, because either can
+write a slot; a rollback changes no image and keeps it. The record is as old as `read_at`: a host that was updated from another boot server is not seen.
+
+What `image-prune` does.
+
+- Removes the `unreferenced` images beyond the newest N unreferenced (`--keep`, default 1), by the exact path `bootstrap/<id>` and only for an id of 12 hex
+  digits that is a directory of its own (a link, `.work-*` and any other name are never touched).
+- Removes `failed-*.log` files older than 14 days.
+- Prints each kept item with its reason, each removal with its size, and the total freed; `--apply` removes, and writes one `HPS-EVENT` line (kind `boot`, subject `bootstrap-image`).
+- Never removes `current`, an image a host's slot record names or a host's `bootstrap_version`.
+- Never removes a package set. The `manifest.json` of an image records the digest of its inputs and no set, and `hps-bootstrap build --rebuild-check` needs the held
+  set of those inputs, so no set can be shown to be unneeded by the images that stay. `hps-bootstrap sync` already keeps the live set and the two before it.
+- Is refused (exit 3), before anything is removed, when a layer host has no slot record (the message names every such host and the `hps-bootstrap disk-show HOST` to run;
+  a host that was never deployed and runs from RAM reads no boot partition, so it stays without a record until it is deployed or removed from the registry) and when no
+  image is published. A bad `--keep` is exit 2.
+
+The test is `t/575-bootstrap-image-prune.t`.
+
 ## bootstrap.conf
 
 `bootstrap.conf` is on `hps-persist` (mounted at `/hps-persist`). It is parsed and never executed: each line is blank,
@@ -617,7 +657,7 @@ root (the agent's bootstrap profile is). It prints these sections, each with `==
   state of `tangd.socket` (enabled and active, as `systemctl` says).
 - `efibootmgr`: `efibootmgr -v` when the host started under UEFI.
 
-It reads no key file, mounts no state volume and no persist partition, and prints nothing from them. A section that cannot be read
+It changes nothing on the host. On the boot server it writes the images of the slots to the host's registry key `bootstrap_slots` when a boot partition was read ("Listing and pruning the held images"), and says so on a last line. It reads no key file, mounts no state volume and no persist partition, and prints nothing from them. A section that cannot be read
 says why on one line (for example `cannot mount /dev/vda2 read-only: ...`) and the next section follows; the exit is 0 whenever the
 script ran. Exit 3 is a caller that is not root, 4 a missing `lsblk`. The test is `scripts/tests/test_bsl3_04_disk_show.bats`.
 

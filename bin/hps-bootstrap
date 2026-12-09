@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show, image-list, image-prune; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -11,6 +11,9 @@ use Getopt::Long qw(GetOptionsFromArray);
 use HPS::Bootstrap::Image;
 use HPS::Bootstrap::Sync;
 use HPS::Bootstrap::Deploy;
+use HPS::Bootstrap::Prune;
+use JSON::PP ();
+use POSIX ();
 
 sub usage ($msg = '') {
     print STDERR "hps-bootstrap: $msg\n" if length $msg;
@@ -26,6 +29,8 @@ Usage:
   hps-bootstrap state-key HOST servers URL [URL...]
   hps-bootstrap key-server HOST setup|status
   hps-bootstrap disk-show HOST
+  hps-bootstrap image-list [--json]
+  hps-bootstrap image-prune [--keep N] [--apply]
   hps-bootstrap update HOST [--image VERSION] [--dry-run] [--apply]
   hps-bootstrap update HOST --rollback [--dry-run] [--apply]
   hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/PFX [--service-address] [--apply]
@@ -114,10 +119,22 @@ state-key HOST servers URL [URL...] changes the key servers of a deployed host w
 each URL is http://name.local or http://a.b.c.d[:port], none the host itself, none twice, at most 8; the host checks that its present key
 unwraps, that every server answers, writes KEY_SERVERS of bootstrap.conf (the old file kept as bootstrap.conf.prev), and rewraps the key
 (the old wrap kept as state.jwe.prev). When anything fails after the conf was written the old conf is put back. KEY_THRESHOLD is not changed.
-disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or started from its disks, and changes nothing: lsblk with
+disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or started from its disks, and changes nothing on the host (it records the slot images in the registry, below): lsblk with
 size, type, filesystem, labels, partition type and serial; the md arrays; for each EFI system partition (mounted read only for the read)
 the files under EFI/ with their sizes and every grub.cfg; each boot partition's slots, grubenv and menu lines; efibootmgr -v under UEFI.
 It reads no key and no state volume. Use it when a deployed host does not start from its disks.
+disk-show also records what the slots hold in the key bootstrap_slots of the host's record (only the host knows which image each slot has); an applied
+deploy or update takes the record away, because it can write a slot.
+image-list reads the boot server's <resources>/bootstrap and the registry and changes nothing: every image (12 hex digits) with its size, build time
+and why it is kept (current: the image a new deploy would use; host HOST slot N: a layer host's recorded slot; host HOST bootstrap_version; newest: the
+newest unreferenced image; unreferenced), the held package sets (sets/<stamp>) with the one bootstrap/debs links, and every failed-*.log with its age.
+--json prints the same as one object.
+image-prune removes what nothing references: the unreferenced images beyond the newest N unreferenced (--keep, default 1) and the failed-*.log older
+than 14 days. A DRY RUN unless --apply. It never removes the current image or one a host's record names (a slot or bootstrap_version), and it never
+removes a package set: the manifest of an image does not record which set built it, so no set can be shown to be unneeded (sync keeps the live set
+and the two before it). Refused (exit 3): no published image; a layer host (TYPE BSL) with no slot record, naming the host and the disk-show to run
+(the image it runs is not known, so it cannot be left out of the references). Removal is by the exact path bootstrap/<12 hex digits>, never a glob.
+Prints each removal with its size and the total freed, and an applied run writes one HPS-EVENT line.
 update gives a host that runs from its own disks (TYPE BSL) a new image through ctrl-exec, without a first deployment and without a reboot:
 the newest published image (or --image VERSION) is written, checked against its manifest, into the slot that is NOT running, on every boot
 partition, and the boot menu starts it once. Nothing else is touched: not the partition table, not the state volume, not hps-persist (but the
@@ -280,6 +297,55 @@ sub disk_show_verb ($argv) {
     print "hps-bootstrap: $_\n" for @{ $r->{lines} // [] };
     print STDERR $r->{stderr};
     return $r->{rc};
+}
+
+sub fail_print ($e) {
+    if (ref $e eq 'HASH') { print STDERR "hps-bootstrap: $e->{msg}\n"; return $e->{code} }
+    print STDERR "hps-bootstrap: failed: $e";
+    return 1;
+}
+
+sub image_list_verb ($argv) {
+    my @argv = @$argv;
+    my %o;
+    GetOptionsFromArray(\@argv, 'json' => \$o{json}) or usage();
+    usage('image-list takes no arguments: ' . join(' ', @argv)) if @argv;
+    my $l = eval { HPS::Bootstrap::Prune->new->list };
+    return fail_print($@) unless $l;
+    if ($o{json}) {
+        print JSON::PP->new->canonical->pretty->encode($l);
+        return 0;
+    }
+    my $when = sub ($t) { POSIX::strftime('%Y-%m-%d %H:%M UTC', gmtime $t) };
+    if (@{ $l->{images} }) {
+        printf "%-12s %-19s %9s  %s\n", 'IMAGE', 'BUILT', 'SIZE', 'KEPT BECAUSE';
+        printf "%-12s %-19s %9s  %s\n", $_->{id}, $when->($_->{built}), HPS::Bootstrap::Prune::human_size($_->{size}), join(', ', @{ $_->{why} }) for @{ $l->{images} };
+    }
+    else { print "No images.\n" }
+    print "debs links " . ($l->{debs} // 'nothing') . "\n";
+    printf "%-30s %9s  %s\n", 'SET', 'SIZE', 'STATE' if @{ $l->{sets} };
+    printf "%-30s %9s  %s\n", "sets/$_->{name}", HPS::Bootstrap::Prune::human_size($_->{size}), ($_->{linked} ? 'linked by debs' : '-') for @{ $l->{sets} };
+    printf "%-44s %9s  %s\n", 'FAILED BUILD LOG', 'SIZE', 'AGE' if @{ $l->{failed} };
+    printf "%-44s %9s  %d days\n", $_->{name}, HPS::Bootstrap::Prune::human_size($_->{size}), $_->{age_days} for @{ $l->{failed} };
+    print "layer host with no slot record: $_ (hps-bootstrap disk-show $_ records it; image-prune refuses until it has)\n" for @{ $l->{unknown} };
+    return 0;
+}
+
+sub image_prune_verb ($argv) {
+    my @argv = @$argv;
+    my %o;
+    GetOptionsFromArray(\@argv, 'keep=s' => \$o{keep}, 'apply' => \$o{apply}) or usage();
+    usage('image-prune takes no arguments: ' . join(' ', @argv)) if @argv;
+    my $r = eval { HPS::Bootstrap::Prune->new->prune(%o) };
+    return fail_print($@) unless $r;
+    my $size = \&HPS::Bootstrap::Prune::human_size;
+    printf "keep   %s (%s) %s\n", $_->{id}, join(', ', @{ $_->{why} }), $size->($_->{size}) for @{ $r->{images_kept} };
+    printf "keep   sets/%s (%s) %s\n", $_->{name}, $_->{why}, $size->($_->{size}) for @{ $r->{sets_kept} };
+    printf "keep   %s (%s) %s\n", $_->{name}, $_->{why}, $size->($_->{size}) for @{ $r->{logs_kept} };
+    printf "%s %s (%s) %s\n", ($r->{apply} ? 'deleted     ' : 'would delete'), $_->{name}, $_->{why}, $size->($_->{size}) for @{ $r->{removed} };
+    printf "%s %s\n", ($r->{apply} ? 'freed' : 'would free'), $size->($r->{freed});
+    print "dry run: nothing was removed (--apply removes)\n" unless $r->{apply};
+    return 0;
 }
 
 sub update_verb ($argv) {
@@ -456,12 +522,14 @@ sub main (@argv) {
     return remote_verb($verb, \@argv) if $verb eq 'state-key' || $verb eq 'key-server';
     return disk_show_verb(\@argv) if $verb eq 'disk-show';
     return update_verb(\@argv) if $verb eq 'update';
+    return image_list_verb(\@argv) if $verb eq 'image-list';
+    return image_prune_verb(\@argv) if $verb eq 'image-prune';
     return ips_op_verb(\@argv) if $verb eq 'ips-op';
     return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|status|log|resources)\z/;
     return standdown_verb(\@argv) if $verb eq 'ips-standdown';
     return cluster_vm_verb(\@argv) if $verb eq 'cluster-vm';
     return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|list)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image, ips-seed, ips-status, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune and update; also ips-net, ips-image, ips-seed, ips-status, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

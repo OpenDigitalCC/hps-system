@@ -198,7 +198,7 @@ Held hosts and their assignment.
 Power and network of a node. `<host>` as above.
 
 `hps-node power-off <host> [--force-after SECONDS]`
-: Runs `hps-storage <host> down`, then stops the node and waits for the BMC to
+: Runs `hps-storage <host> down` first on a host that holds a pool, then stops the node and waits for the BMC to
   report Off. A host whose record has no `storage_pool`, no `storage_exports` and no `storage_state`
   of `up` holds no pool: the first output line after the limit says `no storage pool recorded and none
   imported ... storage down skipped`, no storage state is written, and the power-off goes on; a host
@@ -787,6 +787,20 @@ Node image pins on the IPS.
 
 `hps-pins latest <pin>`
 : Points `nixos/latest` at a pin that verifies.
+
+## hps-bootstrap images
+
+The bootstrap layer images a boot server holds under `<hps-resources>/bootstrap/`. Detail: `docs/BOOTSTRAP.md`, "Listing and pruning the held images".
+
+`hps-bootstrap image-list [--json]`
+: Every image id with size, build time and why it is kept: `current` (the one `hps-bootstrap deploy` would use), `host HOST slot N`
+  (the slot record that `hps-bootstrap disk-show HOST` writes), `host HOST bootstrap_version`, `newest` (the newest unreferenced image) or
+  `unreferenced`. Also the package sets (the one `bootstrap/debs` links is marked) and each `failed-*.log` with its age. Read only.
+
+`hps-bootstrap image-prune [--keep N] [--apply]`
+: A dry run unless `--apply`. Removes the unreferenced images beyond the newest N unreferenced (default 1) and the `failed-*.log` older than 14
+  days, and prints each with its size and the total freed. A package set is never removed. Refused (exit 3) while a layer host has no slot
+  record (it names the host: run `hps-bootstrap disk-show HOST`), and when no image is published.
 
 ## hps-bmc
 

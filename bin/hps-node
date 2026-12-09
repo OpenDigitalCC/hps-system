@@ -36,7 +36,9 @@ Usage:
   hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS]
                            [--package NAME:VERSION ...] [--image REF --iface NAME [--address A.B.C.D/N]]
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
-hps-storage <host> down, then the node script node-poweroff (the node stops
+hps-storage <host> down first only on a host that holds a pool (storage_pool or
+storage_exports recorded, or storage_state up; a host with none has the step skipped and
+the line "storage down skipped" logged), then the node script node-poweroff (the node stops
 guests and mirrors and exports its pools), then waits for the BMC to report
 Off. Only after --force-after seconds is the BMC asked to force power off. Without
 --force-after the wait follows what the host carries: the cluster key power_off_wait_seconds

@@ -117,6 +117,7 @@ sub run ($self, %o) {
     push @args, '--network-layout', '-' if defined $layout;
     push @args, '--apply' if $o{apply};
     my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-deploy', args => \@args, (defined $layout ? (input => $layout) : ()));
+    $self->slots_changed($mac) if $o{apply};
     return { %$r, args => \@args, mac => $mac, version => $ver };
 }
 
@@ -152,7 +153,17 @@ sub update ($self, %o) {
     push @args, '--apply' if $o{apply};
     $self->refuse_holder($mac, $reg->host_get($mac, 'HOSTNAME'));
     my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-update', args => \@args);
+    $self->slots_changed($mac) if $o{apply} && !$o{rollback};    # a rollback names the other slot as the default: the images stay
     return { %$r, args => \@args, mac => $mac, (defined $ver ? (version => $ver) : ()) };
+}
+
+# slots_changed($mac): an applied deploy or update may have written a slot, so the record of the images the slots hold
+# (bootstrap_slots, written by disk_show) no longer says what they hold: it is taken away, whatever the exit code of the script,
+# and hps-bootstrap image-prune refuses until disk-show has read the host again.
+sub slots_changed ($self, $mac) {
+    my $reg = $self->{registry};
+    $reg->host_unset($mac, 'bootstrap_slots') if defined $reg->host_get_json($mac, 'bootstrap_slots');
+    return;
 }
 
 # The fixed calls of the layer's key scripts, by the operator verbs state-key and key-server of hps-bootstrap: one script of
@@ -198,7 +209,13 @@ sub disk_show ($self, $host) {
     my %type = map { $_ => 1 } split /,/, ($reg->host_get($mac, 'TYPE') // '');
     fail_with(3, "host $host is not a bootstrap layer host (TYPE BSL): its TYPE is '" . ($reg->host_get($mac, 'TYPE') // '') . "'") unless $type{BSL};
     my $res = $self->{runner}->call(mac => $mac, script => 'disk-show', args => []);
-    return { %$res, mac => $mac, script => 'disk-show', lines => [ $self->code_compare($res->{stdout}) ] };
+    my @lines = $self->code_compare($res->{stdout});
+    if ($res->{rc} == 0) {
+        require HPS::Bootstrap::Prune;
+        my $rec = HPS::Bootstrap::Prune::record_slots($reg, $mac, $res->{stdout}, time);
+        push @lines, 'slots: ' . join('; ', map { "slot $_ " . (join(',', @{ $rec->{slots}{$_} }) || 'no image') } sort keys %{ $rec->{slots} }) . ' recorded as bootstrap_slots (hps-bootstrap image-prune reads it)' if $rec;
+    }
+    return { %$res, mac => $mac, script => 'disk-show', lines => \@lines };
 }
 
 # ips_status(host => $host): the read-only ips-status script of the allowlist on a registered host of TYPE BSL, no argument: the unit,
