@@ -1,5 +1,5 @@
 #!/bin/bash
-# hps-chronyd-start <chrony.conf>
+# hps-chronyd-start <chrony.conf> [<stderr file>]
 # -------------------------------
 # The supervisor command of program:chronyd. Clears the run files a previous run left in /run/chrony
 # (the directory survives a restart of the container, not a recreate), then becomes chronyd.
@@ -13,12 +13,17 @@
 #     nothing is touched, and the second chronyd then refuses to start (pid file, ports), as chronyd
 #     itself does.
 #
+# With a stderr file, chronyd's stderr is also written there (truncated at each start, so it cannot grow):
+# the reason it exited stays readable although supervisor's syslog setting did not deliver it to a log file.
+# The copy is made by a tee that the exec leaves behind as a child; chronyd itself stays the supervised
+# process and receives supervisor's signals. Without the file argument nothing is captured.
+#
 # Environment (tests): HPS_CHRONY_RUN_DIR (default /run/chrony), HPS_PROC_DIR (default /proc),
 # HPS_CHRONYD (default /usr/sbin/chronyd).
 set -euo pipefail
 
-if [[ $# -ne 1 || ! -f "$1" ]]; then
-  echo "usage: hps-chronyd-start <chrony.conf>" >&2
+if [[ $# -lt 1 || $# -gt 2 || ! -f "$1" ]]; then
+  echo "usage: hps-chronyd-start <chrony.conf> [<stderr file>]" >&2
   exit 2
 fi
 
@@ -55,4 +60,7 @@ clear_run_files() {
 }
 
 clear_run_files
+if [[ -n "${2:-}" ]] && mkdir -p -- "${2%/*}" 2> /dev/null && : > "$2" 2> /dev/null; then
+  exec "$CHRONYD" -d -x -u root -f "$1" 2> >(tee -- "$2" >&2)
+fi
 exec "$CHRONYD" -d -x -u root -f "$1"

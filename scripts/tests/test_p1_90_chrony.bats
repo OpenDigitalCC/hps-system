@@ -92,8 +92,8 @@ teardown() {
   conf="$TEST_DIR/supervisord.conf"
   run grep -c '^\[program:chronyd\]' "$conf"
   [ "$output" -eq 1 ]
-  grep -qx "command=/opt/hps/bin/hps-chronyd-start $TEST_DIR/services/chrony.conf" "$conf"
-  grep -qx "stderr_logfile=$HPS_LOG/supervisor/chronyd.stderr.log" "$conf"
+  grep -qx "command=/opt/hps/bin/hps-chronyd-start $TEST_DIR/services/chrony.conf $HPS_LOG/supervisor/chronyd.stderr.log" "$conf"
+  sed -n '/^\[program:chronyd\]/,/^$/p' "$conf" | grep -qx 'stderr_logfile=syslog'
 }
 
 # --- bin/hps-chronyd-start: a stale pid file of the previous run never keeps chronyd down ---
@@ -158,6 +158,28 @@ EOF
   run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/services/chrony.conf"
   [ "$status" -eq 0 ]
   [ -f "$TEST_DIR/started" ]
+}
+
+@test "chronyd start: stderr is also kept in the file, truncated at each start; chronyd is the exec'd process" {
+  start_fixture
+  cat > "$TEST_DIR/chronyd" <<'STUB'
+#!/bin/bash
+echo "$$" > "$TEST_DIR/pid"
+echo "Another chronyd may already be running (pid=3588)" >&2
+STUB
+  mkdir -p "$TEST_DIR/sub"
+  printf 'old start\n' > "$TEST_DIR/sub/err.log"
+  run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/services/chrony.conf" "$TEST_DIR/sub/err.log"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Another chronyd may already be running (pid=3588)"* ]]
+  sleep 0.5
+  grep -q 'Another chronyd may already be running (pid=3588)' "$TEST_DIR/sub/err.log"
+  run grep -c 'old start' "$TEST_DIR/sub/err.log"
+  [ "$output" = 0 ]
+  run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/services/chrony.conf" "$TEST_DIR/sub/err.log"
+  sleep 0.5
+  run grep -c 'Another chronyd' "$TEST_DIR/sub/err.log"
+  [ "$output" = 1 ]
 }
 
 @test "chronyd start: no or a missing configuration is a usage error" {

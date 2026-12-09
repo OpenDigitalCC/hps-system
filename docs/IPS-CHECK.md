@@ -56,7 +56,7 @@ rewrites `<cluster services>/ips-check.json`, as a manual run does.
 | `ctrl-exec api socket` | the `api_socket` of `ctrl-exec.conf` is a socket owned by the configured `api_socket_group` | |
 | `ctrl-exec api health` | `ctrl-exec-cli --socket $SOCK health` succeeds (no target, no authentication needed) | |
 | `rsyslog` | a `logger` message with a unique token appears in `ips/<date>.log` within 5 s | |
-| `chrony` | a process named `chronyd` runs, and `chronyc tracking` answers with leap status Normal | The process is looked at first, without chronyc. No `chronyd` process is a FAIL reading `chronyd is not running`, with what can be read without credentials: the pid the pid file names and what that pid is now, supervisor's last line about chronyd in `supervisord.log` (`gave up: chronyd entered FATAL state`), and the last line chronyd wrote on stderr (`<log>/supervisor/chronyd.stderr.log`). Unsynchronised is a WARN (the cluster may have no upstream by design). `chronyd` running with `chronyc` unable to reach it is told apart by an NTP query to the IPS address (the address chronyd binds): answered is a WARN (`answering NTP on <address>:123; chronyc cannot reach its command socket from this caller`), not answered is a FAIL. |
+| `chrony` | a process named `chronyd` runs, and `chronyc tracking` answers with leap status Normal | The process is looked at first, without chronyc. No `chronyd` process is a FAIL reading `chronyd is not running`, with what can be read without credentials: the pid the pid file names and what that pid is now, supervisor's last line about chronyd in `supervisord.log` (`gave up: chronyd entered FATAL state`), and the last line chronyd wrote on stderr (`<log>/supervisor/chronyd.stderr.log`, which `hps-chronyd-start` writes: chronyd's stderr of the last start). Unsynchronised is a WARN (the cluster may have no upstream by design). `chronyd` running with `chronyc` unable to reach it is told apart by an NTP query to the IPS address (the address chronyd binds): answered is a WARN (`answering NTP on <address>:123; chronyc cannot reach its command socket from this caller`), not answered is a FAIL. |
 | `disk resources`, `disk log` | space and inodes used on the filesystems of `$HPS_RESOURCES` and `$HPS_LOG` are below `monitor_disk_warn_pct` (default 80%) | At `monitor_disk_warn_pct` or more WARN, at `monitor_disk_crit_pct` (default 90%) or more FAIL; the higher of space and inodes counts (the grades of hps-monitor, `docs/MONITORING.md`). |
 | `registry` | `cluster.db` of the active cluster is readable and the IPS address is set | |
 | `pairing` | no host has `pair_failed_at` | A host with it is a WARN naming it: it missed its pairing window after every reboot the approver allows (ADR 0002, amendment 2026-11-12). Fix the cause and reboot it. |
@@ -81,7 +81,9 @@ the pages here. What the check does not rest on it for:
 `bin/hps-chronyd-start` (the supervisor command of `program:chronyd`) removes the pid file and the command
 socket of a previous run before it starts chronyd, because `/run` survives a restart of the container and
 chronyd refuses to start when its pid file names a live process. Nothing is removed while a process named
-chronyd exists, so a second start leaves a running chronyd alone.
+chronyd exists, so a second start leaves a running chronyd alone. chronyd's stderr stays on syslog, as for every
+program; the script also copies it to `<log>/supervisor/chronyd.stderr.log` (truncated at each start), so the reason it
+exited can be read. chronyd remains the supervised process: the copy is a `tee` left behind by the `exec`.
 
 ## What is probed over HTTP, and why it is safe
 

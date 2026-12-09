@@ -287,17 +287,18 @@ EOF
   # host's kernel clock); -u root so the drift file in the services dir is
   # writable. bin/hps-chronyd-start clears the pid file and command socket of a previous run
   # first (/run survives a restart of the container; a stale pid file naming a live process of the
-  # new run made chronyd refuse to start), then execs that command line. chronyd's stderr goes to
-  # a file under the supervisor log directory: with stderr_logfile=syslog its reason for exiting
-  # did not reach the log files (hps-ips-check shows its last line).
+  # new run made chronyd refuse to start), then execs that command line. Its stderr stays on
+  # syslog (the rule for every program) and the script also keeps the last start's stderr in the
+  # file named by its second argument, so the reason chronyd exited is readable (hps-ips-check
+  # shows its last line).
   local chrony_conf="${cluster_services_dir}/chrony.conf"
 
   _supervisor_append_once "program:chronyd" "$(cat <<EOF
 [program:chronyd]
-command=${HPS_SYSTEM_BASE}/bin/hps-chronyd-start ${chrony_conf}
+command=${HPS_SYSTEM_BASE}/bin/hps-chronyd-start ${chrony_conf} ${HPS_LOG}/supervisor/chronyd.stderr.log
 autostart=true
 autorestart=true
-stderr_logfile=${HPS_LOG}/supervisor/chronyd.stderr.log
+stderr_logfile=syslog
 stdout_logfile=syslog
 environment=$(_get_hps_environment)
 EOF
