@@ -10,6 +10,7 @@ use JSON::PP ();
 use HPS::Registry;
 use HPS::Storage ();
 use HPS::Generation ();
+use HPS::Freeze ();
 use HPS::Bootstrap::Resources ();
 use File::Spec ();
 use File::Temp ();
@@ -449,6 +450,7 @@ sub ips_seed ($self, %o) {
     fail_with(2, '--code goes with no --from-replica, --new-cluster, --max-behind or setting of --new-cluster: it replaces hps-system and nothing else')
         if $o{code} && ($o{from_replica} || $o{empty} || defined $o{new_cluster} || defined $o{max_behind} || $o{replace} || grep { defined $o{$_} } qw(iface address dhcp_range domain static_range));
     fail_with(2, '--from-replica and --empty do not go together') if $o{from_replica} && $o{empty};
+    fail_with(2, '--unfrozen-ok goes with --from-replica') if $o{unfrozen_ok} && !$o{from_replica};
     fail_with(2, '--from-replica and --new-cluster do not go together') if $o{from_replica} && defined $o{new_cluster};
     my @nc = grep { defined $o{$_} } qw(iface address dhcp_range domain static_range);
     fail_with(2, '--iface, --address, --dhcp-range, --domain, --static-range and --replace go with --new-cluster')
@@ -518,6 +520,13 @@ sub ips_seed ($self, %o) {
     my $gen = eval { HPS::Generation::current() };
     fail_with(4, 'the boot server\'s generation cannot be read (hps-config/GENERATION)') unless defined $gen && $gen =~ /\A[0-9]+\z/;
     $ips // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
+    # Whether this boot server is frozen (hps-state freeze; docs/STATE.md "The freeze"). A replica that is level with a
+    # source that still moves is level for a moment only, so --max-behind 0 asks for a frozen source.
+    my $fz = HPS::Freeze::info(HPS::Generation::default_base());
+    fail_with(3, "--max-behind 0 is refused: this boot server is not frozen, so a replica level with it is level only until its next change (hps-state freeze, then hps-state push, then this call; --unfrozen-ok goes ahead anyway)")
+        if $behind == 0 && !$fz && !$o{unfrozen_ok};
+    push @notes, $fz ? 'hps-bootstrap: source: this boot server is ' . HPS::Freeze::describe($fz) . " (generation $gen)"
+        : 'hps-bootstrap: source: this boot server is NOT frozen: a change made after this seed is lost at the cutover (hps-state freeze)';
     @args = ('--from-replica', '--ips-generation', $gen, '--max-behind', $behind);
     my $sys = $self->code_tarball(publish => $o{apply} ? 1 : 0);
     push @notes, $self->code_note($sys, $o{apply});

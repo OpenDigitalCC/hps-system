@@ -106,6 +106,7 @@ use feature qw(signatures);
 no warnings 'experimental::signatures';
 
 use HPS::GuestHeal ();
+use HPS::Freeze ();
 use HPS::Issues ();
 use HPS::Log ();
 use HPS::Registry ();
@@ -141,6 +142,10 @@ sub backoff ($n) { return $DELAYS[ $n < 1 ? 0 : $n > @DELAYS ? $#DELAYS : $n - 1
 sub tick ($self) {
     my $n = 0;
     my $issues = $self->{issues};
+    # No heal is attempted while the state is frozen (docs/STATE.md, "The freeze"): an attempt acts on a node and
+    # then writes the issue, and the write is refused.
+    my $base = eval { $self->_reg->config_base };
+    return 0 if defined $base && defined HPS::Freeze::refusal($base);
     $n += $self->hosts_back;
     for my $rec ($issues->list) {
         if (exists $RETIRED{ $rec->{kind} } && $rec->{state} ne 'resolved') {

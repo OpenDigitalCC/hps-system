@@ -23,6 +23,7 @@ use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW LOCK_EX LOCK_NB);
 use POSIX qw(strftime);
 use Time::HiRes ();
 use HPS::Event ();
+use HPS::Freeze ();
 use HPS::Registry;
 use HPS::Keysafe;
 use HPS::NodeAnswer ();
@@ -95,6 +96,14 @@ my %LEG = map { $_ => 1 } qw(host pool iqn portal managed);
 our %SEED_MAX = (user_data => 64 * 1024, network_config => 16 * 1024, meta_data => 4 * 1024);
 
 sub _fail ($kind, $msg) { die HPS::Keysafe::Error->new($kind, $msg) }
+
+# A definition write or removal refuses while the state is frozen (docs/STATE.md, "The freeze").
+sub _frozen ($self) {
+    my $base = eval { $self->{registry}->config_base } // return;
+    my $line = HPS::Freeze::refusal($base);
+    _fail('refused', $line) if defined $line;
+    return;
+}
 
 sub ops { my @sorted = sort keys %OPS; return @sorted }
 
@@ -1083,6 +1092,7 @@ sub forget_definition ($self, $name, %a) {
         push @n, "would release the DHCP reservations of $name" if $self->{registry}->cluster_exists($self->_cluster, HPS::Workload::Net::reserved_key($name));
         return { name => $name, notes => \@n, dry_run => 1 };
     }
+    $self->_frozen;
     unlink($path) or _fail('failed', "cannot remove $path: $!");
     $self->_count_generation;
     my @notes = HPS::Workload::Net::note_for(sub { HPS::Workload::Net::release($self, $name) });
@@ -1094,6 +1104,7 @@ sub forget_definition ($self, $name, %a) {
 # (define, set_class). $exists: the file is there and keeps its mode, owner
 # and group; a new file is 0664 with the directory's group.
 sub _write_definition ($self, $name, $path, $text, $exists) {
+    $self->_frozen;
     $text .= "\n" unless $text =~ /\n\z/;
     my $dir = $self->{registry}->workload_dir($self->_cluster);
     HPS::Registry::mkdir_p($dir);

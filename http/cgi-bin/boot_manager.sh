@@ -27,6 +27,11 @@ if ! cgi_param exists cmd; then
 fi
 cmd="$(cgi_param get cmd)"
 
+# A frozen state (docs/STATE.md, "The freeze"): the commands that write what a node tells the boot server are
+# refused at once, 503 and the freeze line, before anything is written. The commands that read, and `init`
+# (which records nothing of the boot while frozen), answer as always, so a node still boots.
+cgi_frozen_refuse "$cmd" "$mac" || exit 1
+
 
 # Command: Get TCH apkovol
 if [[ "$cmd" == "get_tch_apkovol" ]]; then

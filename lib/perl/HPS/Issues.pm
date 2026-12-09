@@ -22,6 +22,7 @@ use Fcntl qw(:flock);
 use JSON::PP ();
 use POSIX qw(strftime);
 use HPS::Event ();
+use HPS::Freeze ();
 use HPS::Registry ();
 use HPS::Log ();
 
@@ -199,6 +200,15 @@ sub _read ($self, $path) {
 
 sub _write ($self, $rec) {
     my $path = $self->_path($rec->{id});
+    # A write of an issue refuses while the state is frozen (docs/STATE.md, "The freeze"), before it writes anything.
+    my $reg = $self->{registry};
+    if ($reg && $reg->can('config_base')) {
+        my $base = eval { $reg->config_base };
+        if (defined $base && length $base && index($self->dir, "$base/") == 0) {
+            my $line = HPS::Freeze::refusal($base);
+            _fail(refused => $line) if defined $line;
+        }
+    }
     my $tmp  = "$path.$$.tmp";
     open(my $fh, '>:raw', $tmp) or _fail(failed => "cannot write $tmp: $!");
     print {$fh} JSON::PP->new->utf8->canonical->pretty->indent_length(2)->encode($rec);

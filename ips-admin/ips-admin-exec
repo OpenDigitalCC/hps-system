@@ -47,6 +47,7 @@ TOOL="${1:-}"
 if [[ $# -gt 0 ]]; then
   shift
 fi
+ORIG_ARGS=("$@")
 
 log() {
   logger -t ips-admin -p "auth.$1" -- "$2" 2> /dev/null || true
@@ -89,9 +90,9 @@ case "$TOOL" in
     BIN=hps-state
     st_verb="${1:-}"
     case "$st_verb" in
-      generation | targets | status | push) ;;
-      "") refuse "hps-state: a verb is needed: generation, targets, status or push" ;;
-      *) refuse "hps-state: only generation, targets, status and push are open to ips-admin (receive, promote, archive, verify and anything with --root belong on a bootstrap host)" ;;
+      generation | targets | status | push | freeze | thaw) ;;
+      "") refuse "hps-state: a verb is needed: generation, targets, status, push, freeze or thaw" ;;
+      *) refuse "hps-state: only generation, targets, status, push, freeze and thaw are open to ips-admin (receive, promote, archive, verify and anything with --root belong on a bootstrap host)" ;;
     esac
     st_n=0
     for a in "$@"; do
@@ -103,6 +104,9 @@ case "$TOOL" in
       ((st_n > 1)) || continue
       case "$st_verb" in
         generation) refuse "hps-state generation takes no argument here" ;;
+        thaw) refuse "hps-state thaw takes no argument here" ;;
+        freeze)
+          [[ "$a" == --reason || "${prev_st:-}" == --reason ]] || refuse "hps-state freeze takes only --reason TEXT-TOKEN here" ;;
         targets | status) [[ "$a" == --json ]] || refuse "hps-state $st_verb takes only --json here" ;;
         push)
           [[ "$a" == --json || "$a" == --target || "${prev_st:-}" == --target ]] || refuse "hps-state push takes only --json and --target HOST here" ;;
@@ -114,6 +118,9 @@ case "$TOOL" in
       [[ "${*: -1}" != --target ]] || refuse "hps-state push: --target needs a host name or MAC"
       BIN=hps-state-push-queued
       shift
+    fi
+    if [[ "$st_verb" == freeze ]]; then
+      [[ "${*: -1}" != --reason ]] || refuse "hps-state freeze: --reason needs a text token"
     fi ;;
   hps-segment)
     # hps-segment create|remove|list|show ...: VXLAN segments. The operator's tool: the auth hook never lets a
@@ -297,6 +304,51 @@ done
 
 TOOL_PATH="${HPS_SYSTEM_BASE}/bin/${BIN}"
 [[ -x "$TOOL_PATH" ]] || refuse "tool not installed: ${TOOL_PATH}"
+
+# A frozen state (docs/STATE.md, "The freeze"): the gate lets through what only reads, the push of the state and the
+# freeze verbs, and refuses every other call with the freeze line (exit 2, nothing runs). The list is of what is
+# open; a verb that is not named here is refused (a verb that is wrongly open still meets the refusal of every write
+# in the registry, but may act on a node first).
+frozen_open() {
+  local t=$1
+  shift
+  if [[ "$t" == hps-cluster-config ]]; then
+    # an optional leading --cluster NAME or --config-base DIR
+    while [[ "${1:-}" == --cluster || "${1:-}" == --config-base ]]; do
+      shift 2 || return 1
+    done
+  fi
+  local a1=${1:-} a2=${2:-}
+  case "$t" in
+    hps-state | hps-log | hps-metrics | hps-ips-check | hps-starter | hps-key-servers) return 0 ;;
+    hps-issues) [[ "$a1" == list || "$a1" == show ]] ;;
+    hps-onboard) [[ "$a1" == list || "$a1" == show || "$a1" == reservations ]] ;;
+    hps-cluster-config) [[ "$a1" == questions || "$a1" == show || "$a1" == get || "$a1" == export || ( "$a1" == sysadmin-key && "$a2" == list ) ]] ;;
+    hps-node) [[ "$a1" == net-status || "$a1" == resources || "$a1" == journal || "$a1" == confinement ]] ;;
+    hps-storage) [[ "$a2" == status || "$a2" == zvol-list ]] ;;
+    hps-workload) [[ "$a1" == list || "$a1" == status ]] ;;
+    hps-pins) [[ "$a1" == list || "$a1" == verify ]] ;;
+    hps-repo) [[ "$a1" == status ]] ;;
+    hps-segment) [[ "$a1" == list || "$a1" == show ]] ;;
+    hps-dns-upstream) [[ "$a1" == show ]] ;;
+    hps-bmc) [[ "$a1" == status || "$a1" == sensors || "$a1" == storage || "$a1" == list ]] ;;
+    hps-tenant) [[ "$a2" == list || "$a2" == status || "$a2" == snapshots || "$a2" == volumes ]] ;;
+    *) return 1 ;;
+  esac
+}
+FREEZE_BASE="${HPS_CONFIG_BASE:-${HPS_BASE}/hps-config}"
+if [[ -e "$FREEZE_BASE/FREEZE" || -L "$FREEZE_BASE/FREEZE" ]]; then
+  # frozen. The line is the one of lib/hps-state.sh; where that cannot be loaded the gate still refuses, with a shorter one.
+  frozen_line="refused: the state is frozen: hps-state thaw ends the freeze"
+  # shellcheck source=/dev/null
+  if [[ -r "${HPS_SYSTEM_BASE}/lib/hps-state.sh" ]] && source "${HPS_SYSTEM_BASE}/lib/hps-state.sh"; then
+    frozen_line="$(hps_freeze_line "$FREEZE_BASE" || echo "$frozen_line")"
+  fi
+  # ORIG_ARGS: the call as it came (the push case above has shifted its own verb away)
+  if ! frozen_open "$TOOL" "${ORIG_ARGS[@]}"; then
+    refuse "$frozen_line"
+  fi
+fi
 
 WORK="/tmp/ips-admin.$$"
 rm -rf -- "$WORK"

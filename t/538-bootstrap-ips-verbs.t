@@ -133,7 +133,7 @@ like(join("\n", @{ $r->{notes} }), qr/code: hps-system-[0-9a-f]{16} of this boot
 my ($sha) = "@{ $calls[$n]{args} }" =~ /--system-sha256 ([0-9a-f]{64})/;
 is($r->{code}, substr($sha, 0, 16), 'the result names the code id');
 spew("$root/cfg/GENERATION", "44\n");
-$r = $ds->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 0, apply => 1);
+$r = $ds->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 0, unfrozen_ok => 1, apply => 1);
 my ($url2) = "@{ $calls[-1]{args} }" =~ m{--system-url http://192\.0\.2\.5/(packages/cnh/hps-system-[0-9a-f]{16}\.tar\.gz) --system-sha256 ([0-9a-f]{64}) --system-size ([1-9][0-9]*) --apply\z};
 is($url2, $url, 'the apply names the same tarball the dry run named (the same tree)');
 ok(-f "$root/res/$url2", 'and writes it into packages/cnh');
@@ -141,6 +141,28 @@ is(sha256_hex(do { open(my $in, '<', "$root/res/$url2") or die; binmode $in; loc
 like("@{ $calls[-1]{args} }", qr/--from-replica --ips-generation 44 --max-behind 0 /, '--max-behind and the generation go with it');
 like(join("\n", @{ $r->{notes} }), qr/and written to packages\/cnh \(hps-cnh-publish --source-only; packages\/cnh\/latest is not used\)/, 'the apply says where it was written');
 is(slurp("$cnh/latest"), "$msha\n", 'packages/cnh/latest is left as it was');
+like(join("\n", @{ $r->{notes} }), qr/hps-bootstrap: source: this boot server is NOT frozen: a change made after this seed is lost at the cutover \(hps-state freeze\)/, 'the verb says the source is not frozen');
+# --max-behind 0 asks for a frozen source (docs/STATE.md, "The freeze"): a level replica of a moving source is level for a moment only
+{
+    my $l0 = cnh_files();
+    refused(3, qr/--max-behind 0 is refused: this boot server is not frozen.*--unfrozen-ok/, '--max-behind 0 of a source that is not frozen', sub { $ds->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 0, apply => 1) });
+    refused(3, qr/--max-behind 0 is refused: this boot server is not frozen/, '... also as a dry run', sub { $ds->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 0) });
+    is(cnh_files(), $l0, 'a refusal writes no tarball');
+    refused(2, qr/--unfrozen-ok goes with --from-replica/, '--unfrozen-ok with --code', sub { $ds->ips_seed(host => 'bsl1', code => 1, unfrozen_ok => 1) });
+    my $m = @calls;
+    $r = $ds->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 3);
+    is(scalar(@calls), $m + 1, 'a --max-behind that is not 0 goes ahead with a source that is not frozen');
+    like(join("\n", @{ $r->{notes} }), qr/source: this boot server is NOT frozen/, '... and says so');
+    require HPS::Freeze;
+    HPS::Freeze::freeze("$root/cfg", by => 'tester', reason => 'cutover', now => 1_800_000_000);
+    my $gen = HPS::Generation::current("$root/cfg");
+    $r = $ds->ips_seed(host => 'bsl1', from_replica => 1, max_behind => 0);
+    is(scalar(@calls), $m + 2, 'a frozen source: --max-behind 0 goes ahead');
+    like("@{ $calls[-1]{args} }", qr/--from-replica --ips-generation $gen --max-behind 0 /, '... with the frozen generation');
+    like(join("\n", @{ $r->{notes} }), qr/hps-bootstrap: source: this boot server is frozen since 2027-01-15T08:00:00Z by tester \(reason cutover\) \(generation $gen\)/, '... and the verb says the source is frozen, since when and by whom');
+    HPS::Freeze::thaw("$root/cfg");
+    spew("$root/cfg/GENERATION", "44\n");
+}
 # the tree moves on: a new id
 spew("$root/sys/VERSION", "tree two\n");
 $r = $ds->ips_seed(host => 'bsl1', from_replica => 1);

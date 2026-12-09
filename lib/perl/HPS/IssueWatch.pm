@@ -55,6 +55,7 @@ use Sys::Hostname ();
 use FindBin ();
 use JSON::PP ();
 use HPS::Log ();
+use HPS::Freeze ();
 use HPS::Issues ();
 use HPS::Registry ();
 use HPS::RefusalWatch ();
@@ -475,6 +476,13 @@ sub known_host ($self, $host, $from = undef) {
 
 # loop(%o): poll every `interval` seconds until stop; $o{tick} is called after
 # each poll (the healer), $o{max_polls} ends it (tests).
+# frozen_line(): the freeze line when the state of this watcher's issue register is frozen, else undef.
+sub frozen_line ($self) {
+    my $reg = $self->{issues}->registry;
+    my $base = eval { $reg->config_base } // return;
+    return HPS::Freeze::refusal($base);
+}
+
 sub loop ($self, %o) {
     my $stop = 0;
     local $SIG{TERM} = sub { $stop = 1 };
@@ -482,7 +490,18 @@ sub loop ($self, %o) {
     my $interval = $o{interval} // 2;
     my $n = 0;
     $self->start;
+    my $said = 0;
     while (!$stop) {
+        # A frozen state (docs/STATE.md, "The freeze") is not written: no issue is opened or changed, no heal is
+        # attempted, and the log is not read, so the lines wait where they are and are read after the thaw.
+        my $frozen = $self->frozen_line;
+        if (defined $frozen) {
+            $self->_log('info', "hps-issue: paused: $frozen") unless $said++;
+            my $until = time + $interval;
+            while (!$stop && time < $until) { sleep 1 }
+            next;
+        }
+        $said = 0;
         eval { $self->poll; 1 } or $self->_log('err', 'hps-issue: poll failed: ' . (ref $@ ? $@->message : $@ =~ s/\s+/ /gr));
         eval { $self->{issues}->remind($self->{remind} //= {}); 1 } or $self->_log('err', 'hps-issue: reminder failed: ' . (ref $@ ? $@->message : $@ =~ s/\s+/ /gr));
         if ($o{tick}) {

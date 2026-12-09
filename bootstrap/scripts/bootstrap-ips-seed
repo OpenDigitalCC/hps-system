@@ -429,7 +429,15 @@ else
 fi
 SYS_TXT=kept
 [[ -z $URL ]] || SYS_TXT=${SHA:0:16}
+# The replica of a frozen boot server holds the file hps-config/FREEZE (docs/STATE.md, "The freeze"); the seed copies it as it is, so
+# the container starts frozen and changes nothing until `hps-state thaw` is run on it. The seed never removes it.
+RFROZEN=no
+[[ ! -e $CUR/hps-config/FREEZE ]] || RFROZEN=yes
+if [[ $RFROZEN == yes ]]; then
+  step "the replica is frozen (hps-config/FREEZE): the container starts frozen, serves and boots known nodes, and changes nothing until hps-state thaw is run on it"
+fi
 if ((APPLY == 0)); then
+  printf 'IPS-SEED replica-frozen=%s\n' "$RFROZEN"
   printf 'IPS-SEED replica=%s boot-server=%s behind=%s srv=%s system=%s dry-run\n' "$RGEN" "$GEN" "$BEHIND" "$SRV_MODE" "$SYS_TXT"
   echo "DRY-RUN nothing was changed"
   exit 0
@@ -457,10 +465,11 @@ if [[ -n $URL ]]; then
   mv -- "$STATE/hps-system.new" "$STATE/hps-system"
 fi
 {
-  printf 'generation=%s\nboot_server_generation=%s\n' "$RGEN" "$GEN"
+  printf 'generation=%s\nboot_server_generation=%s\nreplica_frozen=%s\n' "$RGEN" "$GEN" "$RFROZEN"
   if [[ -n $URL ]]; then code_lines; elif [[ -f $STATE/ips-seed.meta ]]; then grep -E '^(hps_system_sha256|code_sha256|code_at)=' "$STATE/ips-seed.meta" || true; fi
   printf 'seeded=%s\n' "$NOW"
 } > "$STATE/ips-seed.meta.new"
 mv -f -- "$STATE/ips-seed.meta.new" "$STATE/ips-seed.meta"
 printf 'IPS-SEED replica=%s boot-server=%s behind=%s srv=%s system=%s\n' "$RGEN" "$GEN" "$BEHIND" "$SRV_MODE" "$SYS_TXT"
+printf 'IPS-SEED replica-frozen=%s\n' "$RFROZEN"
 echo "IPS-SEED done: $STATE/srv holds generation $RGEN; start hps-ips.service when the old boot server is not running"

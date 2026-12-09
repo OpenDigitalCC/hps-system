@@ -158,6 +158,13 @@ sub take_one {
         $jobs->finish($job, exit => 2, stdout => '', stderr => "refused: $problem\n");
         return (undef, 1);
     }
+    # A job queued before the freeze does not start while the state is frozen (docs/STATE.md, "The freeze"): it is
+    # finished at once as refused and not run again after the thaw (a changing job is asked for again).
+    if (defined(my $frozen = $jobs->frozen_refusal($job->{kind}))) {
+        job_event('notice', $job, 'refused', error => "job $job->{id}: refused: $frozen");
+        $jobs->finish($job, exit => 2, stdout => '', stderr => "$frozen\n");
+        return (undef, 1);
+    }
     log_line(info => "job $job->{id}: start lane=$lane kind=$job->{kind} args=[" . join(' ', @{ $job->{args} }) . "] requested_by=" . ($job->{requested_by} // '?')
         . (defined $job->{caller} && !ref $job->{caller} && $job->{caller} =~ /\A[A-Za-z0-9._\@-]{1,64}\z/ ? " caller=$job->{caller}" : ''));
     my $h = eval { start_job($jobs, $job, $env) } // { done => [ 127, '', "runner error: $@" ] };

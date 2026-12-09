@@ -48,6 +48,27 @@ cgi_log() {
 
 
 
+# cgi_frozen_refuse <cmd> <mac>
+# ---------------------------
+# A frozen state (docs/STATE.md, "The freeze") is not written. The commands of the boot manager that write what a
+# node tells the boot server (the status a node sets, its configuration, its network allocation, its audit and the
+# result of its init) are refused at once: 503 and the freeze line, nothing written. Returns 1 after it has answered
+# the refusal, 0 when the command may go on (not frozen, or a command that only reads or whose own writes the boot
+# leaves out while frozen: `init`, see ipxe_init_handler).
+cgi_frozen_refuse() {
+  local cmd="${1:-}" mac="${2:-}" line
+  case "$cmd" in
+    set_status | config_host | host_allocate_networks | host_audit | node_audit | host_init_result)
+      if line="$(hps_freeze_line)"; then
+        hps_log warn "[$mac] $cmd refused: $line"
+        cgi_auto_fail "$line" 503 "Service Unavailable"
+        return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
 cgi_header_plain() {
   echo "Content-Type: text/plain"
   echo ""

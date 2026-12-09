@@ -211,7 +211,12 @@ os_config_undefine_section() {
     hps_log error "OS configuration not found: $os_id"
     return 1
   fi
-  
+
+  # A frozen state refuses the removal (docs/STATE.md, "The freeze")
+  if hps_freeze_refuse_for "$db_path"; then
+    return 4
+  fi
+
   # Count keys before removal for logging
   local key_count=0
   if [[ -d "$db_path" ]]; then

@@ -98,6 +98,7 @@ counter.
   an issue). An issue register outside the config tree is not state;
 - the sysadmin keys file `hps-config/sysadmin_authorized_keys` (`HPS::SysadminKey`
   add and remove);
+- `hps-state freeze` and `hps-state thaw` (the file `hps-config/FREEZE`), once each ("The freeze");
 - the files ctrl-exec writes itself under `ctrl-exec/conf` and `ctrl-exec/state` (a
   pairing, an approval, a renewed certificate, the operators file). No HPS writer can
   count them, so `HPS::State::count_external` does: it takes the path, mode and sha256
@@ -121,6 +122,67 @@ counter. The writers are all counted or left out of the set (see "The state set"
 What does not move it: jobs (`HPS::Jobs`), logs, the generated `services` tree and the
 other files that `HPS::DhcpGuard`, `HPS::Workload::Net` and the DNS and DHCP generators
 write (all under `services/`, which is not in the set), lock files and temporary files.
+
+## The freeze
+
+`hps-state freeze [--reason TEXT-TOKEN] [--root DIR]` stops every change of the state on a running boot server, and
+`hps-state thaw [--root DIR]` ends it. It is how a cutover to another boot server keeps the changes made between the last copy and the
+stop of the old boot server from being lost (docs/BOOTSTRAP.md, "The single-host cutover"). The reason is 1 to 64 of letters, digits and
+`. _ @ -`. Both verbs are open to the operator gate (`hps-op ... hps-state freeze`, `hps-state thaw`), take no other option there, and
+are idempotent (`already frozen since ...`, `not frozen`).
+
+- The freeze is the file `hps-config/FREEZE` (text: `since=<epoch>`, `by=<name>`, `reason=<token>`), written by a temporary file and a
+  rename. It is in the state set, so the copy of a frozen boot server carries it. The freeze moves the generation once, after the file is
+  in place, and the thaw moves it once after the file is removed; one generation therefore has one content, and the first generation that
+  holds the file is the frozen generation. Before it writes the file the freeze counts what ctrl-exec wrote itself (`count_external`), so
+  the push that follows has nothing left to count.
+- A `FREEZE` file that cannot be read still means frozen (`since 1970-01-01T00:00:00Z by unknown`).
+- Every refusal is one line, `refused: the state is frozen since <UTC time> by <name> (reason <token>): hps-state thaw ends the freeze`,
+  written by `HPS::Freeze` (Perl) and `hps_freeze_line` (Bash, `lib/hps-state.sh`): one text.
+- While frozen the generation does not move. Nothing of the config tree changes, directories and lock files included: a refusal comes
+  before the write and before the creation of a lock directory. The test of completeness is `t/545-state-freeze.t` (every entry point
+  below, driven while frozen, the generation and a checksum of the config tree compared before and after) and
+  `scripts/tests/test_bsl4_14_freeze_registry.bats` (the Bash registry).
+- Reads work. The push of the state works and reaches the frozen generation: the record of a push (`state_generation`, written by
+  `host_set_uncounted`) is no state and is not refused. `hps-state status` on the boot server says `frozen: since <time> by <name>
+  (reason <token>)`, whether every target holds the frozen generation, and per target `level with the frozen generation` or `not level
+  with the frozen generation`; `--json` carries `frozen` (`since`, `since_iso`, `by`, `reason`), `level` and a `level` per target, all
+  absent when the state is not frozen. Level means the target holds the current generation (the check the push makes on the content is
+  its own).
+- A freeze survives a restart of the boot server: it is a file in the state tree. It is also in the replica, and `ips-seed --from-replica`
+  copies it as it is, so the container on a new host **starts frozen**. It serves, boots the nodes it knows, and changes nothing until
+  `hps-state thaw` is run on it (through the operator gate: `hps-op ... hps-state thaw` with the credential of the cluster, which the
+  replica carries). The seed says `the replica is frozen` and records `replica_frozen=yes` in `ips-seed.meta`. Thawing on the new host is
+  a named step of the runsheet, and the thaw is a counted write there, so the new boot server's generation is one above the frozen one.
+- A thaw on the old boot server after a way back is the same verb.
+
+Where the state is changed, and what each does while frozen (the choke points are few: the writers all end in these):
+
+Entry point | Frozen | Reason
+:--- | :--- | :---
+`HPS::Registry::_db_set`, `_db_unset`, `host_remove`, `os_set` (the OS id file) | refuses | the one Perl write path of the system, cluster, host and OS registries; covers `host_set`, `cluster_set`, `hps-cluster-config set` and `apply`, `hps-onboard`, every Perl caller. A registry directory outside the config tree and `host_set_uncounted` are let through
+`json_registry set`, `delete`, `destroy` (`lib/hps-registry.sh`), `os_registry set` (before its OS id file) and `os_config_undefine_section` | refuses, exit 4 | the one Bash write path; covers `host_registry`, `cluster_registry`, `system_registry`, `os_registry`. The refusal comes before the lock directory is made. `host_registry set` returns the refusal (it returned the status of its log line before)
+`HPS::Keysafe` `_create_key` callers, `put_secret`, `delete_key`, `delete_secret`, `copy_key`, `repair_permissions`, and the creation of a keysafe directory | refuses (kind `refused`) | a key is created on first use; a boot server that is frozen creates none
+`HPS::Workload::_write_definition` and `forget_definition` | refuses | the definitions of workloads (`define`, `set_class`, `forget`); the record of a workload is a cluster registry key and is covered above
+`HPS::Issues::_write` | refuses | every issue write (open, a repeat sighting, a note, a state change, the resolution)
+`HPS::SysadminKey::_write_lines` | refuses | the sysadmin keys file
+`HPS::Jobs::submit` and the runner (`bin/hps-jobs`, `take_one`) | refuses every kind but `state-push`, `storage-status`, `workload-status`, `pairing-list`, `pairing-window-close` | a new job is refused where it is asked for; a job queued before the freeze is finished at once as refused (exit 2, the line in its result) and is not run after the thaw, it is asked for again. A pairing is refused too: a node cannot be paired while frozen
+`HPS::IssueWatch::loop` | pauses | no log line is read, no issue opened, no heal attempted; the lines wait in the log and are read after the thaw. One line is logged when it pauses
+`HPS::IssueHeal::tick` | does nothing | a heal acts on a node and then writes the issue
+`HPS::Workload::Autostart::autostart` and `retry` | refuse (outcome `frozen`, exit 1, the line as the reason) | a guest started and then recorded would be written after the freeze; a dry run still plans
+The operator gate (`ips-admin/ips-admin-exec`) | refuses every call but those it lists as reads (`hps-state` all verbs, `hps-log`, `hps-metrics`, `hps-ips-check`, `hps-starter`, `hps-key-servers`, `hps-issues list|show`, `hps-onboard list|show|reservations`, `hps-cluster-config questions|show|get|export|sysadmin-key list`, `hps-node net-status|resources|journal|confinement`, `hps-storage HOST status|zvol-list`, `hps-workload list|status`, `hps-pins list|verify`, `hps-repo status`, `hps-segment list|show`, `hps-dns-upstream show`, `hps-bmc status|sensors|storage|list`, `hps-tenant T list|status|snapshots|volumes`), exit 2, the line, the tool not run | a list of what is open: a verb that is not named is refused, so a tool that changes a node and then writes the registry does not act on the node first
+The boot manager (`http/cgi-bin/boot_manager.sh`, `cgi_frozen_refuse`) | refuses `set_status`, `config_host`, `host_allocate_networks`, `host_audit`, `node_audit`, `host_init_result` with 503 and the line, before anything is written | what a node tells the boot server is not recorded
+The iPXE init of the boot manager (`ipxe_init_handler`) | **allowed**: a known host boots as always; the boot is not recorded (`last_boot_at`, `powered_off_at`, `boot_mac_last` are not written, the DHCP reservation does not follow); a host the registry does not know is refused with the line and not registered; `REINSTALL` is refused | a node that boots during a freeze must still boot. What the boot would have recorded is bookkeeping and is lost, not queued: nothing replays it after a cutover
+The audit admission of a held node (`audit_started_at`) | allowed to try, refused by the registry; the audit boot goes on | the caller ignores the failure of that write, so the slot limit of audits is not counted while frozen
+`count_external` (the files ctrl-exec writes) | allowed | it counts what exists; a pairing or a certificate ctrl-exec itself changes while frozen moves the generation, and the push then carries it
+
+Nothing queues: a refused change is refused and the caller learns it. A queue would hold changes on the old boot server that a cutover loses.
+
+What is not established: whether every script a node runs at boot tolerates the 503 of a refused report (the read path is unchanged and tested; the node scripts are not run here); that
+ctrl-exec itself writes nothing in `ctrl-exec/conf` and `ctrl-exec/state` while frozen (it is outside HPS: a change there is counted by
+`count_external` and moves the generation); a writer in the state set that does not move the counter and is not refused by name
+(`issues/.watch-state.json`, written by the watcher, which does not run while frozen; no other was found in `lib/perl` and `bin` by a search
+for write-opens, and the search does not cover every way a file can be written); a tool run directly as root on the boot server (not through the gate or the runner) may act on a node before its first registry write is refused.
 
 ## The MANIFEST
 

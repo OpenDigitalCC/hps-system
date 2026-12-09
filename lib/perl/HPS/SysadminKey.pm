@@ -16,6 +16,7 @@ use Digest::SHA qw(sha256);
 use File::Temp qw(tempfile);
 use File::Basename qw(dirname);
 use HPS::Generation ();
+use HPS::Freeze ();
 
 use constant MIN_RSA_BITS => 3072;
 use constant MAX_INPUT    => 16384;
@@ -141,6 +142,9 @@ sub _write_lines ($self, @lines) {
     my $f = $self->{file};
     my $dir = dirname($f);
     die HPS::SysadminKey::Error->new(failed => "No such directory: $dir") unless -d $dir;
+    # The file is part of the state: refused while the state is frozen (docs/STATE.md, "The freeze")
+    my $frozen = HPS::Freeze::refusal($dir);
+    die HPS::SysadminKey::Error->new(refused => $frozen) if defined $frozen;
     my ($fh, $tmp) = tempfile('.sysadmin_authorized_keys.XXXXXX', DIR => $dir);
     my $ok = eval {
         print {$fh} map { "$_\n" } @lines;

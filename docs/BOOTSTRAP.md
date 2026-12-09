@@ -674,7 +674,7 @@ Verb | Node script | Makes | Refuses
 :--- | :--- | :--- | :---
 `hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/P [--service-address] [--apply]` | `bootstrap-ips-net` | `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` in `bootstrap.conf` (the old file kept as `bootstrap.conf.prev`). `--default` removes both; `--allow-op` and `--deny-op` set `IPS_OP` alone (the container may run) | `hps-ips.service` running; a bridge that is not `br-NAME` or is the bridge of a cluster network; the layer's own address; on the boot bridge, the cluster's `network_dhcp_ip` without `--service-address`
 `hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]` | `bootstrap-ips-image` | the archive `hps-persist/ips-image/hps-container-<id>.tar` and `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | a sha256 that is not the published one; too little room on `hps-persist` (the line names the free space and the need); an archive that holds another image than the one named
-`hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]` | `bootstrap-ips-seed` | `srv/` and `hps-system/` on the state volume, `srv.prev` and `hps-system.prev`, and `ips-seed.meta` | the container running; no replica, or one that does not verify; a replica more than N generations (default 5) behind this boot server's generation at the time of the call; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
+`hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--unfrozen-ok] [--apply]` | `bootstrap-ips-seed` | `srv/` and `hps-system/` on the state volume, `srv.prev` and `hps-system.prev`, and `ips-seed.meta` | the container running; no replica, or one that does not verify; a replica more than N generations (default 5) behind this boot server's generation at the time of the call; `--max-behind 0` while this boot server is not frozen, unless `--unfrozen-ok` (the verb says whether the source is frozen, see "The single-host cutover"); a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
 `hps-bootstrap ips-seed HOST --code [--apply]` | `bootstrap-ips-seed` | `hps-system/` alone, with the code this boot server runs now ("The code of the container"), `hps-system.prev`, and the code lines of `ips-seed.meta`; `srv`, `srv/hps-resources` and the container store are not touched | the container running; a state volume with no `srv`; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
 `hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A-B [--iface BRIDGE] [--address A.B.C.D/P] [--domain D] [--static-range A-B] [--replace] [--apply]` | `bootstrap-ips-seed` | `srv/` of a cluster of its own (made by `scripts/cluster-bootstrap.sh`) and `hps-system/`, `srv.prev` with `--replace`, and `ips-seed.meta` | the container running; an existing `srv` without `--replace`; a name equal to the calling boot server's cluster; an address or range inside a network of that cluster unless the host has a bridge of its own; a missing setting (each is named); see "A new cluster"
 `hps-bootstrap ips-image HOST --remove [--apply]` | `bootstrap-ips-image` | nothing new: it stops `hps-ips.service` if it runs or loops, removes `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE` and `IPS_IMAGE_SHA256` from `bootstrap.conf` (by rename, the old file kept as `bootstrap.conf.prev`) and leaves the archive, `srv`, `hps-system`, the container store and `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` where they are | `--archive` or `--image` with it; a host with no `bootstrap.conf`; a unit that cannot be stopped (`bootstrap.conf` is then as it was)
@@ -992,24 +992,50 @@ port that the layer makes, and the address is outside every network of the real 
 
 The verbs run on the boot server that is running now and reach the host through its ctrl-exec, so the old boot server has to be up while
 the host is prepared and is stopped only after. The container takes over the old boot server's address on the shared segment, and the
-guard is what keeps the two from running together.
+guard is what keeps the two from running together. The order is: the host is prepared whole, the old boot server is frozen so that nothing
+changes after the last seed, the host is armed, the old boot server is stopped, the new one starts by itself and is thawed.
 
-1. Stop changes to the cluster (nothing writes the registry), push the state, and confirm the replica is level:
-   `hps-bootstrap ips-seed HOST --from-replica --max-behind 0` (dry run: `behind=0`), then `--apply`.
-2. `hps-bootstrap ips-net HOST --bridge <boot bridge> --address <network_dhcp_ip>/<prefix> --service-address --apply`. Without
-   `--service-address` the verb refuses the cluster's own boot server address on the boot bridge, and says this is the cutover form.
-3. `hps-bootstrap ips-image HOST --apply`.
-3a. `hps-bootstrap ips-resources HOST --all --apply` (or the sets the site needs; the room is checked first). The host fetches over this boot
-   server's HTTP, so it is done before step 4, and it can be repeated: what is there is not fetched again. A resource set of a real site is gigabytes
-   ("Resources"); the container starts at step 5 with what is on the volume, and a 404 for `/nixos/` or `/bootstrap/` after the cutover is a set that was
-   not delivered. A later `ips-seed --from-replica` keeps what is there.
-4. Stop the old boot server (the verbs are not available after this point).
-5. Start `hps-ips.service` on the host (its console, or a reboot). `bootstrap-ips-prepare` probes the segment first: while the old boot server
-   still answers, the start is refused (exit 3) and tried again every 15 seconds, so an overlap cannot happen. A probe that could not
-   run does not stop the start (a cold start on a network that cannot be probed).
+#### The runsheet
 
-Between 1 and 4 any change of the registry is lost. The replica is kept at the generation of step 1: the verb's `--max-behind` is the
-check at the time of the call, and nothing stops a write after it.
+Each step names the verb, what it prints when it is settled and the way back from that step. `HOST` is the disk host (TYPE BSL, deployed,
+paired, its state volume open), `BR` the boot bridge, `A/P` the cluster's `network_dhcp_ip` and prefix. Steps 1 to 12 run on the old boot
+server until step 10, which stops it. A step that is repeated says the same again.
+
+1. `hps-bootstrap ips-net HOST --bridge BR --address A/P --service-address --apply`. Settled: `IPS-NET done: the next start of hps-ips.service runs the container on BR as A/P`. Without `--service-address` the verb refuses the cluster's own boot server address on the boot bridge and says this is the cutover form. Back: `hps-bootstrap ips-net HOST --default --apply` (`IPS-NET done: the next start of hps-ips.service uses the boot bridge and the address of IPS_ADDRESS`).
+2. `hps-bootstrap ips-image HOST --apply`. Settled: `IPS-IMAGE done: hps-ips.service loads IMAGE from the archive at its next start`. Nothing starts yet: with no `srv` the unit's start is refused and tried again. Back: `hps-bootstrap ips-image HOST --remove --apply` (`IPS-IMAGE removed: hps-ips.service is stopped and is not started at a boot or a refresh; ...`).
+3. `hps-state push`. Settled: exit 0 and `hps-state: every target holds the generation`. Back: none; the replica is a copy.
+4. `hps-bootstrap ips-seed HOST --from-replica --apply` (the default `--max-behind 5`). Settled: `IPS-SEED done: <state>/srv holds generation N; ...` and `IPS-SEED replica-frozen=no`. This gives the resources a place (`srv`) and is repeated at step 8. Back: the old `srv` and `hps-system` are kept as `srv.prev` and `hps-system.prev`; nothing runs from `srv` yet.
+5. `hps-bootstrap ips-resources HOST --all --apply` (or the sets the site needs; the room is checked first). Settled: `IPS-RESOURCES done: the sets are in <state>/srv/hps-resources`. The host fetches over this boot server's HTTP, which is why it is done now; it is repeated until it is done, what is there is not fetched again, and step 8 keeps what is there. A set of a real site is gigabytes ("Resources"); a 404 for `/nixos/` or `/bootstrap/` after the cutover is a set that was not delivered. Back: `ips-resources HOST --set NAME --prune --apply` removes a set's files; nothing needs undoing.
+6. `hps-state freeze --reason cutover`. Settled: `hps-state: frozen since <UTC time> by <name> (reason cutover); generation G`. From here every change of the state is refused with that line ("The freeze" in `docs/STATE.md`); nodes that are known still boot, and nothing queues. Back: `hps-state thaw` (`hps-state: thawed; generation G+1`).
+7. `hps-state push`, then `hps-state status`. Settled: exit 0, and the status says `frozen: since <time> by <name> (reason cutover); every target holds the frozen generation` and `level with the frozen generation` for HOST. Back: as step 6.
+8. `hps-bootstrap ips-seed HOST --from-replica --max-behind 0` (dry run), then `--apply`. The verb says `hps-bootstrap: source: this boot server is frozen since <time> by <name> (reason cutover) (generation G)` and refuses `--max-behind 0` with `--max-behind 0 is refused: this boot server is not frozen ...` when the source is not frozen, unless `--unfrozen-ok` is given. Settled: `IPS-SEED replica=G boot-server=G behind=0 ...`, `IPS-SEED replica-frozen=yes` and `IPS-SEED done: <state>/srv holds generation G; ...`. The seed copies `FREEZE` as it is: the container will start frozen. Back: the previous `srv` is `srv.prev`; step 6's way back.
+9. Arm the host: `hps-node bundle-refresh HOST` (or the host's next boot). `init` starts `hps-ips.service` because `IPS_IMAGE` is named, and the unit refuses and retries every 15 seconds while the old boot server answers ("The armed start"). Settled: `hps-bootstrap ips-status HOST` prints `unit: hps-ips.service activating` and the journal of `hps-ips` shows `refused: another DHCP server answers on BR`. Back: `hps-bootstrap ips-image HOST --remove --apply` stops the retrying unit.
+10. Stop the old boot server, by the means that started it on its machine (this is no `hps` verb, and the verbs of this runsheet are not available from the old boot server after it). Settled: within about 15 seconds (the retry interval, and the probe's 3 seconds) the unit's next try finds no other DHCP server and starts the container: the journal of `hps-ips` on the host shows `no other DHCP server answered on BR` and the container, `systemctl is-active hps-ips.service` is `active`, and the DHCP and boot answers at the cluster's address come from the container. Back: before the container has started, start the old boot server again; after, "The way back".
+11. `hps-state thaw` on the new boot server, through its operator API: `hps-op --ips https://A:7445 --cred FILE hps-state thaw`. Settled: `hps-state: thawed; generation G+1`. Until it runs the new boot server serves and boots known nodes and changes nothing. The operator credential of the cluster is in the replicated keysafe and the API's hook file is rebuilt from it at the container's start; that the client accepts the new container's API certificate (`hps-op --ca`) is not established. Back: `hps-op ... hps-state freeze --reason NAME`.
+12. `hps-op --ips https://A:7445 --cred FILE hps-ips-check`: exit 0. A node that boots reaches the boot manager of the new boot server; `hps-state status` on it lists the targets and their generations. Back: "The way back".
+
+Between step 6 and step 11 nothing of the state changes on either boot server, so nothing is lost at the stop. What a node's boot would have recorded in that time (`last_boot_at`, `boot_mac_last`, a held host's audit slot) is not recorded; a host the registry does not know is not registered until the thaw. A job queued before step 6 is refused when the runner takes it and is asked for again after step 11.
+
+#### The armed start
+
+No verb arms the host: the loop that arms it is in the unit, and `ips-arm` is not built. What "armed" is, from the code:
+
+- `IPS_IMAGE` is named (`ips-image --apply`), and `srv` and `hps-system` are seeded (`hps-ips-launch start` refuses a start with no `srv` or `hps-system`).
+- `init` has started the unit: `step_services` adds `hps-ips.service` to the units it starts at a boot and at a refresh when `bootstrap.conf` names an image, and `hps-node bundle-refresh HOST` runs a refresh.
+- The unit is `Type=simple` with `ExecStartPre=bootstrap-ips-prepare`, `Restart=on-failure`, `RestartSec=15` and `StartLimitIntervalSec=0`, and nothing exempts an exit status from the restart. `bootstrap-ips-prepare` sends one DHCP probe out of the container's bridge and exits 3 when another server answers, so `ExecStart` (`hps-ips-launch start`, which puts the address on the bridge and runs the container) is not reached, and the unit is tried again 15 seconds later with no limit on the number of tries. The first try after the old boot server stops answering goes through.
+- A probe that could not run (the guard's exit 2) does not stop the start; on a network that cannot be probed the unit starts at once, with the old boot server running or not. That is the cold-start rule of the unit and is not changed here.
+
+The service address: with `--service-address` the container's address (`IPS_CONTAINER_ADDRESS`) is the old boot server's. The probe is made with `--own-ip` set to the layer's own address (`HOST_ADDRESS`), so an offer from the old boot server's address is an offer from a foreign server (`HPS::DhcpGuard::summarise`), and the unit stops at `ExecStartPre`. The address is put on the bridge only by `ExecStart`, which is not run after a refusal; `bootstrap-ips-prepare` puts no address anywhere. So the probe and the address take-over cannot both succeed while the old boot server answers DHCP. Not shown: an old boot server that runs and does not answer DHCP (its DHCP server is down) is not seen by the probe, and `ip addr replace` does not check for a duplicate address. Tests: `scripts/tests/test_bsl4_17_ips_armed_start.bats`.
+
+#### The way back
+
+Back from step 10 or later, when the new boot server has started:
+
+1. Stop the unit on the host: `hps-bootstrap ips-image HOST --remove --apply` from a boot server that is not the one being stopped, or `systemctl stop hps-ips.service` at the host's console. The verb removes `IPS_IMAGE`, so the unit is not started again at a boot or a refresh; the archive, `srv`, `hps-system`, the store and the bridge keys stay. Called from the new boot server itself the verb stops the unit that runs its caller; whether its answer arrives is not established.
+2. Start the old boot server. Its state is as it was at step 6 (it was frozen and the `FREEZE` file is in its state tree), so it starts frozen, and serves and boots known nodes.
+3. `hps-state thaw` on the old boot server. Settled: `hps-state: thawed; generation G+1`.
+
+What was changed on the new boot server after step 11 is lost unless it is copied back, and nothing in the code copies it. Which way the state is copied after a cutover, from the code: `hps-state push` sends to `HPS::State::targets`, the hosts of the registry of TYPE BSL that are paired, and a boot server never sends to a host that is not in its registry as such. After the cutover the registry is the copy that came with the seed, so the new boot server's targets are the BSL hosts of the old cluster, which include the host it runs on, and not the machine the old boot server ran on, which has no host record of that type unless it was made a disk host. `ips-state-receive` is a script of the bootstrap layer, so the old machine can hold a replica only if it is a disk host of the layer. Not established: whether a push from the new boot server to the host it runs on is accepted (the receiver's refusal of a host that holds the boot server is described in "What is not built" of `docs/STATE.md` and not tested here), and whether the old machine can be made a replica holder; no tool copies state from the new boot server to it.
 
 ### What a container seeded this way can and cannot serve
 
@@ -1352,6 +1378,7 @@ lib/hps-conf.sh
 lib/perl/HPS/ClusterConfig.pm
 lib/perl/HPS/DhcpGuard.pm
 lib/perl/HPS/Event.pm
+lib/perl/HPS/Freeze.pm
 lib/perl/HPS/Generation.pm
 lib/perl/HPS/Issues.pm
 lib/perl/HPS/Log.pm
@@ -1731,9 +1758,14 @@ the layer's own bridge.
 - The container's address is not the address its services bind to: the registry decides that (see "The bridge and the address of the
   container"). A test host that is to serve on a bridge of its own needs `IPS_BRIDGE` named as the cluster's `network_dhcp_iface`, and its
   boot bridge another name; no verb changes the registry of the seeded copy.
-- The cutover order has the old boot server stopped after the host is prepared, because the verbs go through it. Changes of the
-  registry between the seed and the stop are lost, and nothing refuses them. The start of `hps-ips.service` after the stop is the
-  operator's (the host's console or a reboot): no allowlisted script starts a unit.
+- The cutover order has the old boot server stopped after the host is prepared, because the verbs go through it. The freeze
+  (`hps-state freeze`, `docs/STATE.md` "The freeze") refuses the changes between the last seed and the stop, and the unit started at
+  step 9 of the runsheet starts the container by itself once the old boot server has stopped answering DHCP ("The armed start"); both are
+  written from the code and tested on fixtures and shims, never run on a real host or against the lab's boot server. Not established: that
+  the probe sees an old boot server whose DHCP server is down; that every script a node runs at boot tolerates the refusal of a report
+  while frozen; that the operator API of the new container accepts the old credential and certificate; what happens to a push from the
+  new boot server to the host it runs on; whether the old machine can hold a replica (it can if it is a disk host of the layer, and
+  nothing here makes it one); and the way back through `ips-image --remove` called from the new boot server itself.
 - `ips-resources` is written from the code and tested on fixtures (a fixture resource tree and a file:// root), never against a real
   `hps-resources` or a host. Not shown: the real size of each set (the estimates are from the folder sizes of the lab boot server, not from a manifest); that
   curl continues a part file over HTTP from the web server as it does from a file (`-C -` needs the server's byte ranges, which `server.range-requests`

@@ -28,6 +28,7 @@ use Time::HiRes qw(sleep);
 use Time::HiRes ();
 use HPS::Registry;
 use HPS::Event ();
+use HPS::Freeze ();
 
 our $OUTPUT_CAP = 64 * 1024;
 my $ID_RE   = qr/^[0-9a-f]{8}\z/;
@@ -236,7 +237,22 @@ sub new ($class, %opt) {
         my $reg = $opt{registry} // HPS::Registry->new(%{ $opt{registry_opts} // {} });
         $dir = $reg->cluster_dir($reg->active_cluster) . '/jobs';
     }
-    return bless { dir => $dir, hires => !defined $opt{now}, now =>$opt{now} // sub { time }, cap => $opt{cap} // $OUTPUT_CAP }, $class;
+    return bless { dir => $dir, hires => !defined $opt{now}, now =>$opt{now} // sub { time }, cap => $opt{cap} // $OUTPUT_CAP,
+        config_base => $opt{config_base} // $ENV{HPS_CONFIG_BASE} // '/srv/hps-config' }, $class;
+}
+
+# The kinds that run while the state is frozen (docs/STATE.md, "The freeze"): the push of the state, which is
+# how the replica reaches the frozen generation, the reads, and the close of the pairing window. Every other
+# kind changes the cluster (a node, a pool, a guest, a pairing, the pins) and is refused: at submit, and
+# again when the runner takes a job that was queued before the freeze.
+my %FROZEN_OK = map { $_ => 1 } qw(state-push storage-status workload-status pairing-list pairing-window-close);
+
+# frozen_refusal($kind): the one line that refuses the kind while the state is frozen, else undef.
+sub frozen_refusal ($self, $kind) {
+    return if defined $kind && $FROZEN_OK{$kind};
+    my $line = HPS::Freeze::refusal($self->{config_base});
+    return unless defined $line;
+    return $line;
 }
 
 sub dir ($self) { return $self->{dir} }
@@ -295,6 +311,8 @@ sub submit ($self, $kind, @args) {
     umask 002;
     my $why = validate($kind, @args);
     die "$why\n" if defined $why;
+    my $frozen = $self->frozen_refusal($kind);
+    die "$kind: $frozen\n" if defined $frozen;
     my $new = $self->sub_dir('new');
     -d $new or die "Job queue not available: $new\n";
     my $id   = _new_id();

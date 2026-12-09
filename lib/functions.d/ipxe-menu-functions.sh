@@ -94,17 +94,32 @@ ipxe_init_handler() {
   arch="x86_64"
   
   # Initialise config if needed
+  # A frozen state (docs/STATE.md, "The freeze") is not written. A known host still boots: what the boot would
+  # record about itself (last_boot_at, powered_off_at, boot_mac_last) is not recorded, and nothing else of the
+  # boot changes. A host the registry does not know is not registered: it is refused with the freeze line.
+  local frozen_line=""
+  frozen_line="$(hps_freeze_line)" || frozen_line=""
+
   if host_registry "$mac" exists; then
     hps_log info "Found config for $mac"
   else
+    if [[ -n "$frozen_line" ]]; then
+      hps_log warn "[$mac] unknown host not registered: $frozen_line"
+      cgi_auto_fail "$frozen_line" 503 "Service Unavailable"
+      return 1
+    fi
     hps_log info "No config found, initialising"
     # Unknown hosts are held for onboarding: no menu, audit image only.
     host_initialise_config "$mac" "$arch" HELD
   fi
-  
-  host_registry "$mac" set last_boot_at "$(date +%s)"  # ADR 0002 check 3
-  # A node that boots again is no longer off on purpose (hps-node power-off set the key).
-  host_registry "$mac" delete powered_off_at > /dev/null 2>&1 || true
+
+  if [[ -n "$frozen_line" ]]; then
+    hps_log info "[$mac] frozen: the boot is not recorded (last_boot_at, powered_off_at, boot_mac_last)"
+  else
+    host_registry "$mac" set last_boot_at "$(date +%s)"  # ADR 0002 check 3
+    # A node that boots again is no longer off on purpose (hps-node power-off set the key).
+    host_registry "$mac" delete powered_off_at > /dev/null 2>&1 || true
+  fi
 
   # boot_mac_last is the MAC that holds the DHCP reservation of the host's address
   # (host_reserved_mac), so only a MAC the registry already records for this host
@@ -116,7 +131,9 @@ ipxe_init_handler() {
   local reserved_before reserved_after booted_norm
   reserved_before="$(host_reserved_mac "$mac" 2> /dev/null)" || reserved_before=""
   booted_norm="$(normalise_mac "$HPS_BOOT_MAC" 2> /dev/null)" || booted_norm=""
-  if [[ -n "$booted_norm" ]] && host_macs_of "$mac" | grep -qx -- "$booted_norm"; then
+  if [[ -n "$frozen_line" ]]; then
+    :    # frozen: boot_mac_last is not written and the reservation does not follow
+  elif [[ -n "$booted_norm" ]] && host_macs_of "$mac" | grep -qx -- "$booted_norm"; then
     host_registry "$mac" set boot_mac_last "$booted_norm"
   else
     hps_log warn "[$mac] booted MAC '${HPS_BOOT_MAC}' is not recorded for this host: boot_mac_last left as it is"
@@ -173,6 +190,11 @@ ipxe_init_handler() {
       ;;
     
     REINSTALL)
+      if [[ -n "$frozen_line" ]]; then
+        hps_log warn "[$mac] REINSTALL not started: $frozen_line"
+        cgi_auto_fail "$frozen_line" 503 "Service Unavailable"
+        return 1
+      fi
       hps_log info "State: $state - unconfiguring host"
       host_registry "$mac" set STATE UNCONFIGURED
       ipxe_goto_menu init_menu

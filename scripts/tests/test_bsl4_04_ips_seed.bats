@@ -438,3 +438,30 @@ codeonly() { bash "$S" --code --system-url "$URL2" --system-sha256 "$SHA2" --sys
   run bash "$DS"
   [[ "$output" == *"code: not known"* ]]
 }
+
+@test "a replica that is not frozen: the seed says so, and records replica_frozen=no" {
+  run seedsys
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-SEED replica-frozen=no"* ]]
+  [[ "$output" != *"the replica is frozen"* ]]
+  run seedsys --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-SEED replica-frozen=no"* ]]
+  grep -q '^replica_frozen=no$' "$STATE/ips-seed.meta"
+  [ ! -e "$STATE/srv/hps-config/FREEZE" ]
+}
+
+@test "a replica of a frozen boot server: the seed says so, copies FREEZE as it is, and the container starts frozen (thaw is its own step)" {
+  printf 'since=1800000000\nby=tester\nreason=cutover\n' > "$STATE/replica/gen-40/hps-config/FREEZE"
+  before=$(snap)
+  run seedsys
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the replica is frozen (hps-config/FREEZE): the container starts frozen"*"until hps-state thaw is run on it"* ]]
+  [[ "$output" == *"IPS-SEED replica-frozen=yes"* ]]
+  [ "$before" == "$(snap)" ]
+  run seedsys --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-SEED replica-frozen=yes"* ]]
+  grep -q '^replica_frozen=yes$' "$STATE/ips-seed.meta"
+  [ "$(cat "$STATE/srv/hps-config/FREEZE")" == "$(printf 'since=1800000000\nby=tester\nreason=cutover')" ]
+}

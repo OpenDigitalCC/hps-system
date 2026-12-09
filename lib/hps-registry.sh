@@ -79,6 +79,7 @@ registry_encode_value() {
 #   1 if key not found (get/exists) or directory not found (destroy)
 #   2 if invalid JSON (set)
 #   3 if lock timeout
+#   4 if the state is frozen (set, delete and destroy; one line on stderr)
 #===============================================================================
 json_registry() {
   local db_path="${1:?Usage: json_registry <db_path> <command> <key> [value]}"
@@ -94,6 +95,15 @@ json_registry() {
   
   # Create the db directory only for writes; a read of an unknown key must
   # not create a phantom host/cluster directory (it would show in list_all).
+  # While the state is frozen (docs/STATE.md, "The freeze") every write refuses, before it makes
+  # a directory: the config tree, its checksum and the generation stay as they were. Exit 4.
+  case "$cmd" in
+    set|delete|unset|destroy)
+      if declare -F hps_freeze_refuse_for >/dev/null 2>&1 && hps_freeze_refuse_for "$db_path"; then
+        return 4
+      fi
+      ;;
+  esac
   case "$cmd" in
     set|delete|unset) hps_state_mkdir "$db_path/.lock" ;;
   esac
@@ -369,7 +379,11 @@ host_registry() {
       value=$(registry_encode_value "$value") || return 2
       
       json_registry "$db_path" set "$key" "$value"
-      
+      # A frozen state refuses (4): the refusal is the answer, nothing more is written. (Any other
+      # failure of this first write was and is not returned; the status below is that of hps_log.)
+      local set_rc=$?
+      [[ $set_rc -eq 4 ]] && return 4
+
       # Update timestamp
       local ts="\"$(make_timestamp)\""
       json_registry "$db_path" set "UPDATED" "$ts" >/dev/null 2>&1
@@ -710,6 +724,11 @@ os_registry() {
       # Scalars are stored as the string given; only an object or array stays JSON.
       value=$(registry_encode_value "$value") || return 2
       
+      # A frozen state is not written, not even the OS id (json_registry says the same below)
+      if declare -F hps_freeze_refuse_for >/dev/null 2>&1 && hps_freeze_refuse_for "$db_path"; then
+        return 4
+      fi
+
       # Store the OS ID for reliable listing
       local id_file="$db_path/.os_id"
       if [[ ! -f "$id_file" ]]; then

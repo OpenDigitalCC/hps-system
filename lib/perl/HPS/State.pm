@@ -28,6 +28,7 @@ use File::Path ();
 use File::Temp ();
 use Sys::Hostname ();
 use HPS::Generation;
+use HPS::Freeze ();
 use HPS::State::Receive;
 
 # A chunk travels base64-encoded inside the raw input of one ctrl-exec run, and ctrl-exec refuses an
@@ -568,7 +569,16 @@ sub report (%a) {
             refusals => $rec->{refusals}, next_try_at => $rec->{next_try_at},
             next_try_in => (defined $rec->{next_try_at} ? $rec->{next_try_at} - $now : undef) };
     }
-    return { generation => $gen, targets => \@t };
+    my $r = { generation => $gen, targets => \@t };
+    # While the state is frozen (HPS::Freeze): since when, by whom and why, and whether each target holds the
+    # frozen generation (level). Left out when it is not frozen.
+    if (my $f = HPS::Freeze::info("$a{root}/hps-config")) {
+        $r->{frozen} = { since => $f->{since}, since_iso => HPS::Freeze::iso($f->{since}), by => $f->{by},
+            (defined $f->{reason} && length $f->{reason} ? (reason => $f->{reason}) : ()) };
+        $_->{level} = $_->{behind} ? 0 : 1 for @t;
+        $r->{level} = (@t && !grep { !$_->{level} } @t) ? 1 : 0;
+    }
+    return $r;
 }
 
 sub _age ($s) {
@@ -582,10 +592,15 @@ sub _age ($s) {
 
 sub report_text ($r) {
     my @l = ("generation: $r->{generation}");
+    if (my $f = $r->{frozen}) {
+        CORE::push @l, "frozen: since $f->{since_iso} by $f->{by}" . (defined $f->{reason} ? " (reason $f->{reason})" : '')
+            . ($r->{level} ? '; every target holds the frozen generation' : '; not every target holds the frozen generation');
+    }
     CORE::push @l, 'targets: none (no paired host of type BSL)' unless @{ $r->{targets} };
     for my $t (@{ $r->{targets} }) {
         my $line = "$t->{name} ($t->{mac}): holds generation $t->{generation}"
             . ($t->{behind} ? ", $t->{behind} behind" : ', in step')
+            . (!$r->{frozen} ? '' : $t->{level} ? ', level with the frozen generation' : ', not level with the frozen generation')
             . '; last confirmed ' . (defined $t->{age} ? _age($t->{age}) . ' ago' : 'never');
         CORE::push @l, $line;
         CORE::push @l, "  last error (" . _age($t->{error_age}) . " ago): $t->{last_error}" if defined $t->{last_error};

@@ -29,6 +29,7 @@ use Fcntl qw(O_WRONLY O_RDONLY O_CREAT O_EXCL O_NOFOLLOW);
 use IO::Handle;
 use HPS::Registry;
 use HPS::Generation ();
+use HPS::Freeze ();
 
 package HPS::Keysafe::Error {
     # kind: usage, refused, notfound, failed, perms, malformed
@@ -50,6 +51,14 @@ sub new ($class, %opt) {
 }
 
 sub registry ($self) { return $self->{registry} }
+
+# A write refuses while the state is frozen (docs/STATE.md, "The freeze"), before it writes anything.
+sub _frozen ($self) {
+    my $base = eval { $self->{registry}->config_base } // return;
+    my $line = HPS::Freeze::refusal($base);
+    _fail('refused', $line) if defined $line;
+    return;
+}
 
 sub cluster ($self) {
     $self->{cluster} //= eval { $self->{registry}->active_cluster };
@@ -112,10 +121,12 @@ sub _ensure ($self, $mac = undef) {
     my $dir = $self->dir;
     _fail('notfound', "Cluster directory for the keysafe does not exist")
         unless -d ($dir =~ s{/keysafe\z}{}r);
+    $self->_frozen unless -d $dir;
     _make_dir($dir);
     _check_dir($dir);
     return $dir unless defined $mac;
     my $sub = "$dir/" . _mac($mac);
+    $self->_frozen unless -d $sub;
     _make_dir($sub);
     _check_dir($sub);
     return $sub;
@@ -235,6 +246,7 @@ sub _get_or_create ($self, $dir, $file, $len = $KEY_BYTES) {
         $self->_confirm_pending($path);
         return _read_key($path, $len);
     }
+    $self->_frozen;
     my ($key, $created) = _create_key($path, $len);
     if ($created) {
         my $gen = $self->_bump;
@@ -277,6 +289,7 @@ sub copy_key ($self, $from_mac, $to_mac, $name) {
         _fail('refused', 'host ' . _mac($to_mac) . " already holds a different '$name' key") unless _read_key($path) eq $key;
         return 'same';
     }
+    $self->_frozen;
     my ($stored, $created) = _create_key($path, $KEY_BYTES, $key);
     _fail('refused', 'host ' . _mac($to_mac) . " already holds a different '$name' key") unless $stored eq $key;
     return 'same' unless $created;
@@ -301,6 +314,7 @@ sub delete_key ($self, $mac, $name) {
     my $dir = $self->_existing($mac) // return 0;
     my $path = "$dir/$name.key";
     return 0 unless -e $path || -l $path;
+    $self->_frozen;
     unlink $path or _fail('failed', "Cannot remove $path: $!");
     $self->_bump;
     return 1;
@@ -343,6 +357,7 @@ sub _secret_dir ($self, $create) {
 sub put_secret ($self, $name, $value) {
     _check_name('secret', $name);
     _fail('usage', 'An empty secret is refused') unless defined $value && length $value;
+    $self->_frozen;
     my $dir  = $self->_secret_dir(1);
     my $path = "$dir/$name.cred";
     my $is_new = (-e $path || -l $path) ? 0 : 1;
@@ -407,6 +422,7 @@ sub delete_secret ($self, $name) {
     my $dir = $self->_secret_dir(0) // return 0;
     my $path = "$dir/$name.cred";
     return 0 unless -e $path || -l $path;
+    $self->_frozen;
     unlink $path or _fail('failed', "Cannot remove $path: $!");
     $self->_bump;
     return 1;
@@ -420,6 +436,7 @@ sub delete_secret ($self, $name) {
 sub repair_permissions ($self) {
     my $dir = $self->dir;
     _fail('notfound', "No keysafe directory at $dir") unless -d $dir && !-l $dir;
+    $self->_frozen;
     my @changed;
     my $fix = sub ($path, $mode) {
         my @st = lstat($path) or return;

@@ -47,6 +47,7 @@ use HPS::Workload::List ();
 use HPS::Workload::Drain ();
 use HPS::Keysafe ();
 use HPS::Event ();
+use HPS::Freeze ();
 use HPS::Issues ();
 use HPS::GuestHeal ();
 use HPS::Workload::BootServer ();
@@ -57,7 +58,14 @@ use constant KIND => 'guest-not-running';
 # Outcome => exit status of the verb: 0 nothing wrong (also: off, draining,
 # nothing to do), 1 some guest could not be started or the storage is not up.
 our %EXIT = (started => 0, 'nothing-to-do' => 0, off => 0, draining => 0, plan => 0,
-    failed => 1, 'storage-not-up' => 1, 'net-not-up' => 1, 'not-answering' => 0);
+    failed => 1, 'storage-not-up' => 1, 'net-not-up' => 1, 'not-answering' => 0, frozen => 1);
+
+# frozen_line($wl): the freeze line when the state is frozen (docs/STATE.md, "The freeze"), else undef. A guest is
+# started and then its record is written, so a frozen state starts none.
+sub frozen_line ($wl) {
+    my $base = eval { $wl->{registry}->config_base } // return;
+    return HPS::Freeze::refusal($base);
+}
 
 sub _msg ($e) {
     my $m = ref $e && $e->can('message') ? $e->message : "$e";
@@ -384,6 +392,9 @@ sub autostart ($wl, $host, %a) {
         _ev($wl, $pri, $label, $state, "autostart $label: $text") unless $a{dry_run};
         return { %$out, %more, outcome => $outcome, exit => $EXIT{$outcome} };
     };
+    if (!$a{dry_run} && defined(my $fz = frozen_line($wl))) {
+        return $done->('frozen', 'warning', 'failed', "nothing started: $fz", reason => $fz);
+    }
     if ($mode eq 'off' && !$a{dry_run}) {
         return $done->('off', 'info', 'done', 'workload_autostart is off; no guest is started (a guest recorded running but found shut off is still reported as an issue)', reason => 'workload_autostart is off; no guest is started (a guest recorded running but found shut off is still reported as an issue)');
     }
@@ -517,6 +528,10 @@ sub retry ($wl, $storage_host, %a) {
     my $reg = $wl->{registry};
     my $label = _label($wl, $mac, $storage_host);
     my $out = { op => 'autostart-retry', host => $label, mac => $mac, dry_run => ($a{dry_run} ? 1 : 0), queued => [], skipped => [], problems => [] };
+    if (!$a{dry_run} && defined(my $fz = frozen_line($wl))) {
+        _ev($wl, 'warning', $label, 'failed', "autostart retry $label: nothing queued: $fz");
+        return { %$out, outcome => 'frozen', exit => 1, reason => $fz };
+    }
     my ($ok, $why) = _gate($wl, %a);
     unless ($ok) {
         return { %$out, outcome => 'storage-not-up', exit => 1, reason => $why } if $a{dry_run};
@@ -565,7 +580,7 @@ sub retry ($wl, $storage_host, %a) {
 
 sub render_retry ($r) {
     my $out = "Autostart retry on storage arrival $r->{host}" . ($r->{dry_run} ? ' (dry run: nothing queued)' : '') . ":\n";
-    return $out . "  $r->{reason}\n" if $r->{outcome} eq 'storage-not-up';
+    return $out . "  $r->{reason}\n" if $r->{outcome} =~ /\A(?:storage-not-up|frozen)\z/;
     $out .= sprintf("  %s: %s %s\n", $_->{host}, ($r->{dry_run} ? 'would queue workload-autostart for' : "queued workload-autostart as job $_->{job} for"), join(', ', @{ $_->{guests} })) for @{ $r->{queued} };
     $out .= "  $_->{host}: not retried: $_->{reason}\n" for @{ $r->{skipped} };
     $out .= "  cannot tell: $_\n" for @{ $r->{problems} };
@@ -580,7 +595,7 @@ sub render ($r) {
     my $out = "Autostart $h" . ($r->{dry_run} ? ' (dry run: the order, nothing is sent or changed)' : '') . ":\n";
     $out .= "  note: $_\n" for @{ $r->{notes} // [] };
     $out .= "  warning: $_\n" for @{ $r->{warnings} // [] };
-    return $out . "  $r->{reason}\n" if defined $r->{reason} && $o =~ /\A(?:off|draining|storage-not-up|net-not-up|not-answering)\z/;
+    return $out . "  $r->{reason}\n" if defined $r->{reason} && $o =~ /\A(?:off|draining|storage-not-up|net-not-up|not-answering|frozen)\z/;
     for my $g (@{ $r->{guests} }) {
         $out .= sprintf("  %-28s class %s  %s%s\n", "$g->{workload}/$g->{vm}", $g->{class} // '?',
             ($g->{first} ? 'node or storage provider, ' : $g->{network} ? 'network provider, ' : ''),

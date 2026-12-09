@@ -15,6 +15,7 @@ use Time::HiRes qw(sleep);
 use POSIX qw(strftime);
 use HPS::Registry::Keys;
 use HPS::Generation ();
+use HPS::Freeze ();
 
 my $KEY_RE = qr/^[A-Za-z0-9_-]+$/;
 
@@ -139,8 +140,21 @@ sub _encode_value ($value) {
     return $pretty->encode("$value");
 }
 
+# frozen($db): a write to a registry directory under the config tree dies with the freeze line while
+# the state is frozen (docs/STATE.md, "The freeze"), before it writes anything. The boot server's own
+# record of its copying (host_set_uncounted) is no state and is let through, as is a registry kept
+# outside the config tree.
+sub _frozen ($self, $db) {
+    return if $self->{uncounted};
+    my $base = $self->{config_base};
+    return unless defined $base && length $base && index($db, "$base/") == 0;
+    HPS::Freeze::check($base);
+    return;
+}
+
 sub _db_set ($self, $db, $key, $value) {
     _check_key($key);
+    $self->_frozen($db);
     my $body = _encode_value($value);
     mkdir_p("$db/.lock");
     my $lock = "$db/.lock/$key.lock";
@@ -179,6 +193,7 @@ sub _db_unset ($self, $db, $key) {
     _check_key($key);
     my $file = "$db/$key.json";
     return 1 unless -f $file;
+    $self->_frozen($db);
     mkdir_p("$db/.lock");
     my $lock = "$db/.lock/$key.lock";
     $self->_acquire($lock, 'write') or die "Cannot acquire lock for $key\n";
@@ -428,6 +443,7 @@ sub resolve_mac ($self, $mac) {
 sub host_remove ($self, $mac) {
     my $db = $self->_host_db($mac);
     return 0 unless -d $db;
+    $self->_frozen($db);
     require File::Path;
     File::Path::remove_tree($db);
     die "Cannot remove $db\n" if -d $db;
@@ -516,6 +532,7 @@ sub os_keys ($self, $os_id)           { return _db_list($self->_os_db($os_id)) }
 sub os_set ($self, $os_id, $key, $v) {
     my $db = $self->_os_db($os_id);
     my $id_file = "$db/.os_id";
+    $self->_frozen($db);
     if (!-f $id_file) {
         mkdir_p($db);
         open(my $fh, '>', $id_file) or die "Cannot write $id_file: $!\n";

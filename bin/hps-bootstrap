@@ -37,7 +37,7 @@ Usage:
   hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]
   hps-bootstrap ips-op HOST VERB [ARG ...]
   hps-bootstrap ips-resources HOST (--set NAME ... | --all) [--prune] [--recheck] [--dry-run | --apply]
-  hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--apply]
+  hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--unfrozen-ok] [--apply]
   hps-bootstrap ips-seed HOST --code [--apply]
   hps-bootstrap ips-seed HOST --new-cluster NAME [--iface BRIDGE] [--address A.B.C.D/PFX] --dhcp-range A.B.C.D-A.B.C.D
                               [--domain D] [--static-range A.B.C.D-A.B.C.D] [--replace] [--apply]
@@ -115,7 +115,7 @@ the host checks it. A dry run writes no tarball (it is built in a scratch direct
 HOST --code replaces hps-system on the state volume with that code and nothing else (srv, hps-resources and the store are not touched; the old
 one stays as hps-system.prev); refused while the container runs. ips-seed.meta records the code id and time apart from the seed's. disk-show
 and ips-status print the code id on the host and the verb adds a line saying whether it is the boot server's. Refused: while the container runs, with no replica or one that does not verify, with
-one more than --max-behind (default 5) generations behind this boot server's generation read at the time of the call. The old srv and
+one more than --max-behind (default 5) generations behind this boot server's generation read at the time of the call, and --max-behind 0 while this boot server is not frozen (hps-state freeze; --unfrozen-ok lets it through). The verb says whether this boot server is frozen. The old srv and
 hps-system stay as srv.prev and hps-system.prev. --empty is refused and names --new-cluster. hps-resources is not seeded: srv/hps-resources is kept when ips-seed replaces srv (moved, never copied), and ips-resources fills it.
 ips-resources HOST delivers named sets of hps-resources (core, starter, bootstrap, nixos-pins, images, nix-cache; lib/ips-resource-sets.conf) to <state volume>/srv/hps-resources over this boot server's HTTP, driven by a manifest made at the call (path, size, sha256, mode; links as links; only what is current or referenced). Every file is checked; a file already right is not fetched again; files of a set that left its manifest are removed only with --prune; --recheck hashes the files already there instead of trusting the host's record of them. Dry run unless --apply. The container may run. Room on the state volume is checked before the first byte.
 The container's image store is on the state volume (containers/storage), not on the RAM root. ips-image HOST --remove takes the container
@@ -289,7 +289,7 @@ sub ips_verb ($verb, $argv) {
         'ips-status' => [],
         'ips-log'   => [ 'program=s' => \$o{program}, 'lines=s' => \$o{lines}, 'grep=s' => \$o{grep} ],
         'ips-resources' => [ 'set=s@' => \$o{sets}, 'all' => \$o{all}, 'prune' => \$o{prune}, 'recheck' => \$o{recheck}, 'dry-run' => \$o{dry_run} ],
-        'ips-seed'  => [ 'code' => \$o{code}, 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'new-cluster=s' => \$o{new_cluster},
+        'ips-seed'  => [ 'code' => \$o{code}, 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'unfrozen-ok' => \$o{unfrozen_ok}, 'new-cluster=s' => \$o{new_cluster},
                     'iface=s' => \$o{iface}, 'address=s' => \$o{address}, 'dhcp-range=s' => \$o{dhcp_range}, 'domain=s' => \$o{domain},
                     'static-range=s' => \$o{static_range}, 'replace' => \$o{replace} ],
     }->{$verb};

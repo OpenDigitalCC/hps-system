@@ -29,6 +29,14 @@ Usage:
                                          for each target, the generation it holds, how long ago it
                                          last confirmed a push and its last error
   hps-state targets [--json] [--root DIR]  the hosts a push goes to
+  hps-state freeze [--reason TEXT-TOKEN] [--root DIR]
+                                         refuse every change of the state (the registry, the cluster
+                                         configuration, the keysafe, the workload definitions, the
+                                         issues, new jobs, the healer and autostart, the operator
+                                         verbs that change things); reads, the push and the boot of a
+                                         known node go on. The generation moves once, to the frozen
+                                         generation, and then does not move. Idempotent
+  hps-state thaw [--root DIR]            end the freeze (the generation moves once)
   hps-state receive --root DIR begin <generation> <chunks> <stream sha256> <content sha256>
   hps-state receive --root DIR chunk <generation> <index>      (the chunk, base64, on stdin)
   hps-state receive --root DIR commit <generation>
@@ -96,6 +104,36 @@ if ($verb eq 'manifest') {
     my $t = eval { HPS::State::manifest(root => $o{root} // '/srv', (defined $o{sender} ? (sender => $o{sender}) : ())) };
     if (!defined $t) { my $e = $@; $e =~ s/\s+\z//; print STDERR "hps-state: $e\n"; exit 1 }
     print $t;
+    exit 0;
+}
+
+if ($verb eq 'freeze' || $verb eq 'thaw') {
+    require HPS::Freeze;
+    require HPS::Event;
+    my %o;
+    GetOptionsFromArray(\@ARGV, \%o, 'root=s', 'reason=s') or exit usage();
+    exit usage("$verb takes no more arguments: @ARGV") if @ARGV;
+    exit usage('--reason is for freeze') if defined $o{reason} && $verb ne 'freeze';
+    my $root = sender_root($o{root});
+    my $base = "$root/hps-config";
+    my @r = eval {
+        if ($verb eq 'freeze') {
+            # what ctrl-exec wrote itself is counted first, so the push that follows has nothing left to count
+            if (-d "$root/ctrl-exec") { require HPS::State; HPS::State::count_external($root) }
+            HPS::Freeze::freeze($base, by => HPS::Event::acting_user('unknown'), reason => $o{reason});
+        }
+        else { HPS::Freeze::thaw($base) }
+    };
+    if ($@) { bail($@) }
+    if ($verb eq 'freeze') {
+        my ($what, $i) = @r;
+        my $gen = HPS::Generation::current($base);
+        print "hps-state: " . ($what eq 'already' ? 'already ' : '') . HPS::Freeze::describe($i) . "; generation $gen\n";
+    }
+    else {
+        my $gen = HPS::Generation::current($base);
+        print "hps-state: " . ($r[0] eq 'thawed' ? "thawed; generation $gen" : 'not frozen') . "\n";
+    }
     exit 0;
 }
 

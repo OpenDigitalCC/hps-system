@@ -183,3 +183,43 @@ hps_generation_bump_for() {
   [[ "${1:-}" == "$base"/* ]] || return 0
   hps_generation_bump "$base"
 }
+
+#===============================================================================
+# The freeze (docs/STATE.md, "The freeze"). Perl twin: HPS::Freeze.
+#===============================================================================
+# The file FREEZE in the config tree (beside GENERATION) holds since=<epoch>,
+# by=<name> and reason=<token> lines. While it is there every entry point that
+# changes the state refuses with one line, and the generation does not move.
+
+# hps_freeze_line [config_base]: when the state is frozen print the one line a
+# refused entry point says and return 0; return 1 when it is not frozen. A FREEZE
+# file that cannot be read still means frozen (since 0, by unknown).
+hps_freeze_line() {
+  local base=${1:-${HPS_CONFIG_BASE:-/srv/hps-config}}
+  local file="$base/FREEZE" since=0 by=unknown reason="" k v line
+  [[ -e "$file" || -L "$file" ]] || return 1
+  if [[ -r "$file" ]]; then
+    while IFS='=' read -r k v || [[ -n "$k" ]]; do
+      case "$k" in
+        since) [[ "$v" =~ ^[0-9]+$ ]] && since=$v ;;
+        by) by=$v ;;
+        reason) reason=$v ;;
+      esac
+    done < "$file"
+  fi
+  line="refused: the state is frozen since $(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ) by $by"
+  [[ -n "$reason" ]] && line+=" (reason $reason)"
+  printf '%s: hps-state thaw ends the freeze\n' "$line"
+  return 0
+}
+
+# hps_freeze_refuse_for <registry dir>: for a write under the config tree, print the refusal on
+# standard error and return 0 when frozen; return 1 when the write may go on (not frozen, or a
+# registry kept elsewhere, which is not state).
+hps_freeze_refuse_for() {
+  local base=${HPS_CONFIG_BASE:-/srv/hps-config} line
+  [[ "${1:-}" == "$base"/* ]] || return 1
+  line=$(hps_freeze_line "$base") || return 1
+  echo "$line" >&2
+  return 0
+}
