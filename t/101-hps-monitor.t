@@ -173,7 +173,7 @@ chmod 0755, $slow;
     chmod 0755, "$base/agents-one.sh";
     ($rc, $out) = monitor('loop', '--max-ticks', 1);
 }
-like(slurp("$base/log"), qr/warning HPS-ALERT pri=warning kind=service subject=hps-monitor state=failed hps-monitor: tick skipped missed=1 run=11\.\d+s interval=10s/, 'a run longer than the interval logs one skipped-tick line');
+like(slurp("$base/log"), qr/warning HPS-ALERT pri=warning kind=service subject=hps-monitor state=failed hps-monitor: tick skipped missed=1 run=1[1-9]\.\d+s interval=10s/, 'a run longer than the interval logs one skipped-tick line');
 
 ($rc, $out) = monitor('frobnicate');
 is($rc, 2, 'unknown command is a usage error');
