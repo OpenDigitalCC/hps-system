@@ -21,6 +21,13 @@ Usage:
   hps-metrics last <mac|hostname|ips|all> [--json]
   hps-metrics series <mac|hostname|ips|all> [--hours N] [--step S] [--json]
   hps-metrics series <mac|hostname> --guest <vm> [--hours N] [--step S] [--json]
+  hps-metrics usage [--hours N] [--step S] [--json]
+usage: what is using the cluster, in one call: every guest of every compute host and each
+  host's own share (its figure less its guests), as figures now and per bucket, for cpu (cores
+  in use), memory (resident), disk I/O (read + write, bytes/s) and network (rx + tx, bytes/s).
+  Each guest has its workload, project and tenant. Without --json: per resource the top 10
+  consumers now, largest first, with the cluster total. --hours 1 to 168 (default 1), --step
+  30 to 86400 (default 60), at most 1440 buckets. Nested machines are counted once.
 last: each host's latest hps-monitor result: the state, text and perfdata of
   every check of its newest run, its utilisation and compound, and "unreachable"
   when a newer line says it did not answer, and "NOT MONITORED: <reason>" (worst NOT_MONITORED) when the host
@@ -126,6 +133,46 @@ sub render_series {
     return $out;
 }
 
+sub human_bytes {
+    my ($v) = @_;
+    return '-' unless defined $v;
+    my @u = ('B', 'KiB', 'MiB', 'GiB', 'TiB');
+    my $i = 0;
+    while ($v >= 1024 && $i < $#u) { $v /= 1024; $i++ }
+    return $i ? sprintf('%.1f %s', $v, $u[$i]) : sprintf('%d B', $v);
+}
+
+sub usage_value {
+    my ($res, $v) = @_;
+    return '-' unless defined $v;
+    return sprintf('%.2f cores', $v) if $res eq 'cpu_cores';
+    return human_bytes($v) . ($res eq 'mem_bytes' ? '' : '/s');
+}
+
+sub render_usage {
+    my ($r) = @_;
+    my $out = "# cluster $r->{cluster}, $r->{hours} h in $r->{step} s buckets, generated $r->{generated_at}, times UTC\n";
+    my @label = (cpu_cores => 'cpu (cores in use)', mem_bytes => 'memory (resident)', disk_Bps => 'disk I/O (read + write)', net_Bps => 'network (rx + tx)');
+    while (my ($res, $title) = splice @label, 0, 2) {
+        my $total = $r->{totals}{now}{$res};
+        my $cap = $res eq 'cpu_cores' ? $r->{capacity}{cpu_cores} : $res eq 'mem_bytes' ? $r->{capacity}{mem_bytes} : undef;
+        $out .= "$title: cluster total " . usage_value($res, $total) . (defined $cap ? ' of ' . usage_value($res, $cap) : '') . "\n";
+        my @c = sort { $b->{now}{$res} <=> $a->{now}{$res} || $a->{name} cmp $b->{name} }
+            grep { defined $_->{now}{$res} && $_->{now}{$res} > 0 } @{ $r->{consumers} };
+        splice @c, 10 if @c > 10;
+        for my $c (@c) {
+            my $where = join ' ', grep { defined } $c->{host}, $c->{project} // (), $c->{tenant} // ();
+            $out .= sprintf("  %14s  %-34s %s%s\n", usage_value($res, $c->{now}{$res}), $c->{name}, $where, $c->{nested} ? ' (nested: not in the total)' : '');
+        }
+        $out .= "  (none)\n" unless @c;
+    }
+    for my $h (@{ $r->{hosts} }) {
+        $out .= "# host $h->{name} $h->{state} (last line $h->{sampled_at}): no consumers\n" if $h->{state} =~ /\A(?:UNREACHABLE|STOPPED|NOT_MONITORED)\z/;
+    }
+    $out .= "# note: $_\n" for @{ $r->{notes} };
+    return $out;
+}
+
 sub main {
     my @argv = @_;
     my $cmd = shift @argv;
@@ -135,9 +182,12 @@ sub main {
     my $json = delete $o{json};
     my %opt = map { defined $o{$_} ? ($_ => $o{$_}) : () } keys %o;
     my $r = eval {
-        HPS::Metrics::_fail(usage => "$cmd needs one MAC, host name, ips or all") unless @argv == 1;
+        HPS::Metrics::_fail(usage => "$cmd needs one MAC, host name, ips or all") unless @argv == 1 || $cmd eq 'usage';
         my $m = HPS::Metrics->new;
-        if ($cmd eq 'last') {
+        if ($cmd eq 'usage') {
+            HPS::Metrics::_fail(usage => 'usage takes no host and no --guest') if @argv || defined $opt{guest};
+            $m->cluster_usage(%opt);
+        } elsif ($cmd eq 'last') {
             HPS::Metrics::_fail(usage => 'last takes no --hours, --step or --guest') if %opt;
             $m->latest($argv[0]);
         } elsif ($cmd eq 'series') {
@@ -164,7 +214,7 @@ sub main {
         return 1;
     }
     print $json ? JSON::PP->new->canonical->encode($r) . "\n"
-        : $cmd eq 'last' ? render_last($r) : render_series($r);
+        : $cmd eq 'last' ? render_last($r) : $cmd eq 'usage' ? render_usage($r) : render_series($r);
     return 0;
 }
 

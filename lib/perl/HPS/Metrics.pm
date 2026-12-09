@@ -68,7 +68,10 @@ use constant MAX_SCAN_BYTES => 512 * 1024 * 1024;  # per call
 use constant LAST_WINDOW    => 900;                # seconds `last` looks back, at least
 use constant WARN_PCT       => 70;
 use constant CRIT_PCT       => 90;
-use constant MAX_GUESTS     => 64;                 # guests per host a series keeps (the first 64 by name in each line)
+use constant USAGE_HOURS    => 1;                  # `usage`: the default window, and
+use constant USAGE_STEP     => 60;                 # its bucket,
+use constant USAGE_BUCKETS  => 1440;               # and the most buckets it answers
+use constant MAX_GUESTS     => 64;                # guests per host a series keeps (the first 64 by name in each line)
 
 # The per-guest labels of a compute host's `vms` check: <vm>_<label>.
 our @GUEST       = qw(cpu_pct rss mem vcpus rd_Bps wr_Bps rx_Bps tx_Bps);
@@ -225,6 +228,7 @@ sub level ($pct) {
 #--- options ---------------------------------------------------------------------
 
 sub options (%raw) {
+    my $max = delete $raw{max_buckets} // MAX_BUCKETS;
     my %o = (hours => DEFAULT_HOURS, step => DEFAULT_STEP);
     if (defined $raw{hours}) {
         _fail(usage => '--hours must be a whole number from 1 to ' . MAX_HOURS)
@@ -236,8 +240,8 @@ sub options (%raw) {
             unless $raw{step} =~ /\A[1-9][0-9]{0,4}\z/ && $raw{step} >= MIN_STEP && $raw{step} <= MAX_STEP;
         $o{step} = $raw{step} + 0;
     }
-    _fail(usage => '--hours / --step gives more than ' . MAX_BUCKETS . ' buckets')
-        if ceil($o{hours} * 3600 / $o{step}) > MAX_BUCKETS;
+    _fail(usage => "--hours / --step gives more than $max buckets")
+        if ceil($o{hours} * 3600 / $o{step}) > $max;
     return \%o;
 }
 
@@ -538,6 +542,300 @@ sub series ($self, $name, %raw) {
         level    => scalar level($cur),
         guests   => [ sort keys %gnames ],
         lines    => $lines // 0,
+    };
+}
+
+#--- usage: what is using the cluster ---------------------------------------------
+
+# One answer for the whole active cluster (docs/MONITORING.md "Usage"): every guest of every
+# compute host, and each host's own share, as figures now and per bucket. One scan of the log
+# reads every host once. cpu_cores is cores in use, mem_bytes memory resident (a guest's rss;
+# a host's memory in use), disk_Bps read plus write and net_Bps rx plus tx.
+our @USAGE_RES = qw(cpu_cores mem_bytes disk_Bps net_Bps);
+my %SIZE_UNIT = (B => 1, KB => 1024, KiB => 1024, MB => 1048576, MiB => 1048576, GB => 1073741824, GiB => 1073741824,
+                 TB => 1099511627776, TiB => 1099511627776);
+
+sub _r2 ($v) { return defined $v ? 0 + sprintf('%.2f', $v) : undef }
+sub _r0 ($v) { return defined $v ? 0 + sprintf('%.0f', $v) : undef }
+sub _sum_defined (@v) { my ($s, $any) = (0, 0); for (@v) { next unless defined; $s += $_; $any = 1 } return $any ? $s : undef }
+
+# _mem_figures($check_record): (total bytes, in-use bytes) of a `mem` check, or (). The total is
+# the text's "of 15.6 GiB" when it has one, else available / available_pct; in use is the total
+# less the available bytes (MB read as MiB), else the total x (100 - available_pct).
+sub _mem_figures ($m) {
+    my $p = $m->{perf} // {};
+    my ($avail, $pct);
+    if ($p->{available} && defined $SIZE_UNIT{ $p->{available}{uom} || 'B' }) { $avail = $p->{available}{value} * $SIZE_UNIT{ $p->{available}{uom} || 'B' } }
+    $pct = $p->{available_pct}{value} if $p->{available_pct};
+    my $total;
+    if (($m->{text} // '') =~ /\bof ([0-9]+(?:\.[0-9]+)?) ([KMGT]i?B)\b/ && $SIZE_UNIT{$2}) { $total = $1 * $SIZE_UNIT{$2} }
+    $total //= $avail * 100 / $pct if defined $avail && defined $pct && $pct >= 1;
+    return unless defined $total && $total > 0;
+    my $used = defined $avail ? $total - $avail : defined $pct ? $total * (100 - $pct) / 100 : undef;
+    return unless defined $used;
+    $used = 0 if $used < 0;
+    $used = $total if $used > $total;
+    return ($total, $used);
+}
+
+# _definition_project($dir, $name): the project of a stored definition (workloads/<name>.json), or undef.
+sub _definition_project ($dir, $name) {
+    return unless defined $dir;
+    open(my $fh, '<:raw', "$dir/$name.json") or return;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    my $d = eval { JSON::PP->new->utf8->decode($text) };
+    return ref $d eq 'HASH' && defined $d->{project} && !ref $d->{project} ? "$d->{project}" : undef;
+}
+
+# _workload_owners(): {vm name => {workload, project, tenant, fqdns => [registry hosts the VM's MACs are]}},
+# from the workload records (cluster key workload_<name>) and their stored definitions. Read only.
+sub _workload_owners ($self) {
+    my $reg = $self->registry;
+    my $recs = eval { HPS::Monitor::workload_records($reg) } // {};
+    my $dir = eval { $reg->workload_dir($reg->active_cluster) };
+    require HPS::Workload;
+    my %vm;
+    for my $w (sort keys %$recs) {
+        my $rec = $recs->{$w};
+        next unless ref $rec->{vms} eq 'HASH';
+        my $project = _definition_project($dir, $w);
+        my $tenant = HPS::Workload::tenant_of($rec);
+        for my $v (sort keys %{ $rec->{vms} }) {
+            next if $vm{$v};
+            my $x = $rec->{vms}{$v};
+            my @f;
+            for my $raw (ref $x eq 'HASH' && ref $x->{macs} eq 'ARRAY' ? @{ $x->{macs} } : ()) {
+                next unless defined $raw && !ref $raw;
+                my $mac = eval { $reg->resolve_mac($raw) } // next;
+                my $f = eval { $reg->fqdn($mac) } // next;
+                push @f, lc $f;
+            }
+            $vm{$v} = { workload => $w, project => $project, tenant => $tenant, fqdns => \@f };
+        }
+    }
+    return \%vm;
+}
+
+sub usage_options (%raw) {
+    return options(hours => $raw{hours} // USAGE_HOURS, step => $raw{step} // USAGE_STEP, max_buckets => USAGE_BUCKETS);
+}
+
+# cluster_usage(hours => N, step => S): {cluster, generated_at, hours, step, start, t, capacity, hosts,
+# consumers, totals, resources_in_host_itself, truncated, notes} (the contract is docs/MONITORING.md "Usage").
+sub cluster_usage ($self, %raw) {
+    my $opt = usage_options(%raw);
+    my ($start, $n) = $self->_grid($opt);
+    my $step = $opt->{step};
+    my (%H, @notes);
+    my $put = sub ($arr, $b, $v) { $arr->[$b] = $v if defined $v && (!defined $arr->[$b] || $v > $arr->[$b]) };
+    $self->_scan($start, sub ($e, $m) {
+        my $h = $H{ $m->{host} } //= { fqdn => $m->{host}, newest => $e, latest => {}, ser => {}, guests => {} };
+        my $k = $m->{kind};
+        if ($k eq 'summary') { $h->{state} //= $m->{worst}; return 1 }
+        if ($k eq 'unreachable' || $k eq 'pair_failed') { $h->{state} //= 'UNREACHABLE'; return 1 }
+        if ($k eq 'stopped') { $h->{state} //= 'STOPPED'; return 1 }
+        if ($k eq 'not_monitored') { $h->{state} //= 'NOT_MONITORED'; return 1 }
+        return 1 unless $k eq 'check';
+        my $b = int(($e - $start) / $step);
+        return 1 if $b < 0 || $b >= $n;
+        my $c = $m->{check};
+        my $p = $m->{perf} // {};
+        my $lat = $h->{latest};
+        if ($c eq 'cpu') {
+            if ($p->{busy} && $p->{cpus} && $p->{cpus}{value} > 0) {
+                my $v = $p->{busy}{value} * $p->{cpus}{value} / 100;
+                $h->{cores} //= $p->{cpus}{value};
+                $lat->{cpu_cores} //= $v;
+                $put->($h->{ser}{cpu_cores} //= [], $b, $v);
+            }
+        }
+        elsif ($c eq 'mem') {
+            my ($total, $used) = _mem_figures($m);
+            if (defined $used) {
+                $h->{mem_total} //= $total;
+                $lat->{mem_bytes} //= $used;
+                $put->($h->{ser}{mem_bytes} //= [], $b, $used);
+            }
+        }
+        elsif ($c eq 'diskio') {
+            my (undef, $r) = utilisation($m);
+            if (defined $r->{diskio_rd_Bps}) {
+                $lat->{rd_Bps} //= $r->{diskio_rd_Bps};
+                $lat->{wr_Bps} //= $r->{diskio_wr_Bps};
+                $put->($h->{ser}{disk_Bps} //= [], $b, $r->{diskio_rd_Bps} + $r->{diskio_wr_Bps});
+            }
+        }
+        elsif ($c eq 'net') {
+            my (undef, $r) = utilisation($m);
+            if (defined $r->{net_rx_Bps}) {
+                $lat->{rx_Bps} //= $r->{net_rx_Bps};
+                $lat->{tx_Bps} //= $r->{net_tx_Bps};
+                $put->($h->{ser}{net_Bps} //= [], $b, $r->{net_rx_Bps} + $r->{net_tx_Bps});
+            }
+        }
+        elsif ($c eq 'vms') {
+            my $g = guest_perf($p);
+            $h->{vms_epoch} //= $e;
+            $h->{vms_count} //= $p->{vms}{value} if $p->{vms};
+            for my $vm (keys %$g) {
+                my $x = $g->{$vm};
+                my $G = $h->{guests}{$vm} //= { ser => {} };
+                @$G{qw(now epoch)} = ({%$x}, $e) unless $G->{now};
+                my $s = $G->{ser};
+                $put->($s->{cpu_cores} //= [], $b, defined $x->{cpu_pct} ? $x->{cpu_pct} / 100 : undef);
+                $put->($s->{mem_bytes} //= [], $b, $x->{rss});
+                $put->($s->{disk_Bps} //= [], $b, _sum_defined(@$x{qw(rd_Bps wr_Bps)}));
+                $put->($s->{net_Bps} //= [], $b, _sum_defined(@$x{qw(rx_Bps tx_Bps)}));
+            }
+        }
+        return 1;
+    });
+
+    my $owners = $self->_workload_owners;
+    my @t = map { $start + $_ * $step } 0 .. $n - 1;
+    my %answering;
+    for my $f (keys %H) {
+        my $h = $H{$f};
+        $h->{state} //= 'UNKNOWN';
+        $answering{$f} = 1 unless $h->{state} =~ /\A(?:UNREACHABLE|STOPPED|NOT_MONITORED)\z/;
+    }
+
+    # nested machines: a guest that is itself a listed host, counted once as the guest of its outer host
+    my (%nested_in, %short_of);
+    $short_of{ HPS::Registry::short_name($_) } = $_ for keys %H;
+    for my $of (sort grep { $answering{$_} } keys %H) {
+        for my $vm (sort keys %{ $H{$of}{guests} }) {
+            my @cand = ($owners->{$vm} ? @{ $owners->{$vm}{fqdns} } : (), defined $short_of{$vm} ? $short_of{$vm} : ());
+            for my $f (@cand) {
+                next if $f eq $of || !$H{$f};
+                $nested_in{$f} //= $of;
+            }
+        }
+    }
+
+    my (@hosts, @consumers);
+    my $pad = sub ($a) { $#$a = $n - 1; return $a };
+    my $has_data = sub ($s) { return scalar grep { my $a = $_; grep { defined } @$a } values %$s };
+    for my $f (sort keys %H) {
+        my $h = $H{$f};
+        my $who = $self->_who($f);
+        my $short = $who->{name};
+        my $type = eval { defined $who->{mac} && $self->registry->host_exists($who->{mac}, 'TYPE') ? $self->registry->host_get($who->{mac}, 'TYPE') : undef };
+        push @hosts, { name => $short, mac => $who->{mac}, type => $type, cores => $h->{cores}, guest_cores => undef,
+                       mem_total_bytes => _r0($h->{mem_total}), guest_mem_max_bytes => undef, state => $h->{state}, sampled_at => _iso($h->{newest}) };
+        next unless $answering{$f};
+        my $nested = $nested_in{$f} ? 1 : 0;
+        my $vm_now = sub ($x) {
+            return { cpu_cores => defined $x->{cpu_pct} ? $x->{cpu_pct} / 100 : undef, mem_bytes => $x->{rss}, rd_Bps => $x->{rd_Bps}, wr_Bps => $x->{wr_Bps},
+                     rx_Bps => $x->{rx_Bps}, tx_Bps => $x->{tx_Bps} };
+        };
+        my %gsum;
+        for my $vm (sort keys %{ $h->{guests} }) {
+            my $G = $h->{guests}{$vm};
+            # a guest the host's newest vms line no longer names has stopped: its figures now are null (its sampled_at is its last sample)
+            my $is_cur = $G->{epoch} == $h->{vms_epoch} ? 1 : 0;
+            my $now = $is_cur ? $vm_now->($G->{now}) : {};
+            if ($is_cur) { for my $k (keys %$now) { $gsum{$k} = $gsum{$k} // 0; $gsum{$k} += $now->{$k} // 0 } }
+            my $o = $owners->{$vm};
+            $pad->($_) for values %{ $G->{ser} };
+            my $disk = _sum_defined(@$now{qw(rd_Bps wr_Bps)});
+            my $net = _sum_defined(@$now{qw(rx_Bps tx_Bps)});
+            push @consumers, {
+                kind => 'guest', name => $vm, host => $short,
+                workload => $o ? $o->{workload} : undef, project => $o ? $o->{project} : undef, tenant => $o ? $o->{tenant} : undef,
+                vcpus => $G->{now}{vcpus}, mem_bytes => _r0($G->{now}{mem}),
+                now => { cpu_cores => _r2($now->{cpu_cores}), mem_bytes => _r0($now->{mem_bytes}), rd_Bps => _r0($now->{rd_Bps}), wr_Bps => _r0($now->{wr_Bps}),
+                         disk_Bps => _r0($disk), rx_Bps => _r0($now->{rx_Bps}), tx_Bps => _r0($now->{tx_Bps}), net_Bps => _r0($net), sampled_at => _iso($G->{epoch}) },
+                _cur => $is_cur, _nested => $nested, _ser => $G->{ser},
+            };
+        }
+        # the host itself: its figure less its guests, never below 0; no total for a resource is null
+        my %hs;
+        for my $res (@USAGE_RES) {
+            my $a = $h->{ser}{$res} or next;
+            $pad->($a);
+            my @gs = map { $_->{ser}{$res} } values %{ $h->{guests} };
+            $hs{$res} = [ map { my $i = $_; defined $a->[$i] ? do { my $v = $a->[$i] - (_sum_defined(map { $_ ? $_->[$i] : undef } @gs) // 0); $v < 0 ? 0 : $v } : undef } 0 .. $n - 1 ];
+        }
+        my $lat = $h->{latest};
+        my $sub = sub ($k) { return defined $lat->{$k} ? do { my $v = $lat->{$k} - ($gsum{$k} // 0); $v < 0 ? 0 : $v } : undef };
+        my %hn = (cpu_cores => $sub->('cpu_cores'), mem_bytes => $sub->('mem_bytes'), rd_Bps => $sub->('rd_Bps'), wr_Bps => $sub->('wr_Bps'),
+                  rx_Bps => $sub->('rx_Bps'), tx_Bps => $sub->('tx_Bps'));
+        $h->{host_ser} = \%hs;
+        $h->{host_now} = \%hn;
+        if ($has_data->(\%hs)) {
+            my $disk = _sum_defined(@hn{qw(rd_Bps wr_Bps)});
+            my $net = _sum_defined(@hn{qw(rx_Bps tx_Bps)});
+            push @consumers, {
+                kind => 'host', name => "$short (host itself)", host => $short, workload => undef, project => undef, tenant => undef, vcpus => undef, mem_bytes => undef,
+                now => { cpu_cores => _r2($hn{cpu_cores}), mem_bytes => _r0($hn{mem_bytes}), rd_Bps => _r0($hn{rd_Bps}), wr_Bps => _r0($hn{wr_Bps}), disk_Bps => _r0($disk),
+                         rx_Bps => _r0($hn{rx_Bps}), tx_Bps => _r0($hn{tx_Bps}), net_Bps => _r0($net), sampled_at => _iso($h->{newest}) },
+                _cur => 1, _nested => $nested, _ser => \%hs,
+            };
+        }
+    }
+
+    # series arrays: rounded, one value or null per bucket
+    for my $c (@consumers) {
+        my $s = delete $c->{_ser};
+        $c->{series} = { map { my $r = $_; $r => [ map { defined $_ ? ($r eq 'cpu_cores' ? _r2($_) : _r0($_)) : undef } @{ $s->{$r} // [ (undef) x $n ] } ] } @USAGE_RES };
+    }
+    # a guest's series already hold one entry per bucket (padded above); a missing resource is all null
+    my (%tot_now, %tot_ser);
+    $tot_ser{$_} = [ (undef) x $n ] for @USAGE_RES;
+    for my $c (@consumers) {
+        next if $c->{_nested};
+        for my $res (@USAGE_RES) {
+            if ($c->{_cur} && defined $c->{now}{$res}) { $tot_now{$res} = ($tot_now{$res} // 0) + $c->{now}{$res} }
+            for my $i (0 .. $n - 1) {
+                my $v = $c->{series}{$res}[$i];
+                $tot_ser{$res}[$i] = ($tot_ser{$res}[$i] // 0) + $v if defined $v;
+            }
+        }
+    }
+    for my $c (@consumers) {
+        $c->{nested} = JSON::PP::true() if $c->{_nested};
+        delete @$c{qw(_cur _nested)};
+    }
+    @consumers = sort { $a->{host} cmp $b->{host} || ($a->{kind} eq 'host' ? 1 : 0) <=> ($b->{kind} eq 'host' ? 1 : 0) || $a->{name} cmp $b->{name} } @consumers;
+    my %totals_now = map { $_ => ($_ eq 'cpu_cores' ? _r2($tot_now{$_}) : _r0($tot_now{$_})) } @USAGE_RES;
+    my %totals_ser = map { my $r = $_; $r => [ map { defined $_ ? ($r eq 'cpu_cores' ? _r2($_) : _r0($_)) : undef } @{ $tot_ser{$r} } ] } @USAGE_RES;
+
+    # what the host itself carries: a resource every answering host has a total for
+    my @answer = grep { $answering{$_} } sort keys %H;
+    my @in_host = @answer ? grep { my $r = $_; !grep { !$H{$_}{ser}{$r} } @answer } @USAGE_RES : ();
+
+    # notes
+    for my $f (@answer) {
+        my $h = $H{$f};
+        my $name = HPS::Registry::short_name($f);
+        my @missing = grep { !$h->{ser}{$_} } @USAGE_RES;
+        push @notes, "$name: the host's checks give no total for " . join(', ', @missing) . ': its own share of them is null and the totals leave it out' if @missing;
+        push @notes, "$name: runs " . $h->{vms_count} . ' guests; the first ' . MAX_GUESTS . ' by name are listed, the others stay in the host itself'
+            if defined $h->{vms_count} && $h->{vms_count} > scalar keys %{ $h->{guests} } && scalar keys %{ $h->{guests} } >= MAX_GUESTS;
+    }
+    push @notes, 'guest_cores and guest_mem_max_bytes are null: the monitor does not record the guest limits of a compute host (the RESERVE line of host-resources), so capacity is null';
+    push @notes, 'mem_total_bytes and the memory in use of a host are read from its mem check (the total from its text, else available / available_pct; MB read as MiB)';
+    for my $f (sort keys %nested_in) {
+        push @notes, HPS::Registry::short_name($f) . ' is a guest of ' . HPS::Registry::short_name($nested_in{$f}) . ': its consumers carry nested and are left out of the totals';
+    }
+    for my $f (sort keys %H) {
+        next if $answering{$f};
+        push @notes, HPS::Registry::short_name($f) . " is $H{$f}{state}: it contributes no consumer";
+    }
+    push @notes, 'stopped early: the scan limit was reached, the figures cover only part of the window' if $self->{truncated};
+    push @notes, 'no hps-monitor lines in the window' unless %H;
+
+    my $cluster = eval { $self->registry->active_cluster } // '';
+    return {
+        cluster => $cluster, generated_at => _iso($self->_now), hours => $opt->{hours}, step => $step, start => $start, t => \@t,
+        capacity => { cpu_cores => undef, mem_bytes => undef },
+        hosts => \@hosts, consumers => \@consumers,
+        totals => { now => \%totals_now, series => \%totals_ser },
+        resources_in_host_itself => \@in_host,
+        truncated => $self->{truncated} ? JSON::PP::true() : JSON::PP::false(),
+        notes => \@notes,
     };
 }
 

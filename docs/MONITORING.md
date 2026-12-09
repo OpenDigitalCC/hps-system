@@ -396,6 +396,7 @@ health badge's monitor row call it.
     hps-metrics last <mac|hostname|ips|all> [--json]
     hps-metrics series <mac|hostname|ips|all> [--hours N] [--step S] [--json]
     hps-metrics series <mac|hostname> --guest <vm> [--hours N] [--step S] [--json]
+    hps-metrics usage [--hours N] [--step S] [--json]
 
 - `last`: each host's newest result: the checks of its newest run (the lines
   before its newest `checks=<n> worst=<state>` line) with state, text and
@@ -423,6 +424,7 @@ health badge's monitor row call it.
   hottest sensor, `C`), `bmc_fan_max_pct` (`%`), `bmc_fan_max_rpm` (`rpm`) and `bmc_power_watts` (`W`), bucketed like the
   other raw values.
 - `series <host> --guest <vm>`: one guest's series, see "Per guest" below.
+- `usage`: what is using the cluster, every guest and each host's own share in one answer, see "Usage" below.
 
 ### Per guest
 
@@ -459,6 +461,83 @@ warning (`record for <host> cut at <n> bytes`), and `hps-metrics last` prints
   `vms` line the first 64 names in sorted order are read, so a guest past the
   64th has no series and is not listed. Retention is `log_metrics_retention_days` (default 30); a
   call reads at most 512 MiB as above and at most 168 hours.
+
+### Usage
+
+`hps-metrics usage [--hours N] [--step S] [--json]` answers "what is using this
+cluster" for the whole active cluster in one call. It reads the log once for every
+host, where the same answer from `series <host> --guest <vm>` took one call per
+guest. `--hours` is 1 to 168 (default 1), `--step` 30 to 86400 seconds (default 60),
+and a window of more than 1440 buckets is usage (exit 2). It takes no host and no
+`--guest`. It is an `ips-admin` read like `last` and `series`: the gate lists `usage`
+beside them, and the freeze (`docs/STATE.md`, "The freeze") leaves every `hps-metrics`
+call open.
+
+The four resources, in the units of the answer:
+
+| Resource | Guest | Host |
+| --- | --- | --- |
+| `cpu_cores` | `cpu_pct` / 100 | `busy` x `cpus` / 100 (check `cpu`) |
+| `mem_bytes` | `rss`, memory resident | memory in use (check `mem`) |
+| `disk_Bps` | `rd_Bps` + `wr_Bps` | read + write summed over the devices (check `diskio`) |
+| `net_Bps` | `rx_Bps` + `tx_Bps` | the busiest interface's rx + tx (check `net`) |
+
+A **host itself** consumer (`kind` `host`, named `<host> (host itself)`) is the host's
+figure less the sum of its guests in the same bucket, never below 0: what the host
+runs besides its guests. A resource the host's checks give no total for is `null`
+in that consumer (now and every bucket) and the resource is left out of
+`resources_in_host_itself`, which lists the resources every answering host has a
+total for. It is never guessed. A host's memory in use comes from its `mem` check:
+the total is the text's `of <size>` when it has one, else `available` /
+`available_pct` (`MB` read as MiB), and in use is the total less `available`. A
+host's `cpus` comes from its `cpu` check; without it the host's cpu is `null`.
+
+The answer, with the fields of the contract:
+
+- `cluster`, `generated_at`, `hours`, `step`, `start` and `t` (the start of each
+  bucket, a multiple of the step, the last holding now), as `series` buckets them.
+- `hosts`: `name`, `mac`, `type` (the registry's `TYPE`), `cores`, `guest_cores`,
+  `mem_total_bytes`, `guest_mem_max_bytes`, `state` (`OK`, `WARNING`, `CRITICAL`,
+  `UNKNOWN` or the host's newest not-answering line: `UNREACHABLE`, `STOPPED`,
+  `NOT_MONITORED`) and `sampled_at`. A host that did not answer is listed with its
+  state and contributes no consumer.
+- `consumers`: `kind` (`guest` or `host`), `name`, `host`, `workload`, `project`,
+  `tenant`, `vcpus`, `mem_bytes` (what the guest is given), `now` and `series`.
+  `now` holds `cpu_cores`, `mem_bytes`, `rd_Bps`, `wr_Bps`, `disk_Bps`, `rx_Bps`,
+  `tx_Bps`, `net_Bps` and `sampled_at`; `series` holds `cpu_cores`, `mem_bytes`,
+  `disk_Bps` and `net_Bps`, each one value or `null` per entry of `t` (the max
+  within the bucket). A guest the host's newest `vms` line no longer names has
+  stopped: its `now` figures are `null`, its `sampled_at` is its last sample and
+  its series stop there. A consumer with no sample in the window is left out.
+- `workload`, `project` and `tenant` come from the workload record (cluster key
+  `workload_<name>`, whose `vms` name the guests) and its stored definition, the
+  records `hps-workload list` reads. A guest no record names has `workload`,
+  `project` and `tenant` `null`.
+- `totals`: `now` and `series` for the four resources, the sum of the consumers
+  that are not nested; `null` where no consumer has a figure.
+- `capacity`: `cpu_cores` and `mem_bytes`, the sums of the hosts' `guest_cores` and
+  `guest_mem_max_bytes`. The monitor does not record those two figures (a compute
+  host's guest limits are the `RESERVE` line of `host-resources`, a call to the
+  node), so they are `null`, and so is `capacity`; a note says so. The fields stay.
+- `truncated` (the scan limit was reached) and `notes`, one line of text each.
+
+**Nested machines.** A guest that is itself a host of this cluster (a nested compute
+or storage host: a workload VM whose MAC is a registry host, or a guest named like
+a listed host) is counted once, as the guest of its outer host. The consumers on it
+are still listed and carry `"nested": true` (the key is absent otherwise), and
+`totals` leaves them out, so nothing is counted twice.
+
+A host holds at most 64 guests in the answer (`HPS::Metrics::MAX_GUESTS`, as for
+`series`); a note names a host with more, whose remaining guests stay inside its
+host-itself figure.
+
+**Size.** One consumer carries four series of one entry per bucket. For 64 guests
+and the host itself over 1440 buckets (24 h at 60 s) with every bucket filled the
+JSON is about 2.8 MB (2.7 MiB, measured by `t/571-hps-metrics-usage.t`); the size
+is in proportion to the buckets (the default, 1 h at 60 s, is 60 buckets: about 117 KB). Empty buckets are
+`null` and take less. The text output (without `--json`) prints, per resource, the
+10 largest consumers now, one line each, largest first, with the cluster total, then
+the hosts that did not answer and the notes.
 
 Utilisation, in percent:
 

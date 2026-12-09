@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 #
 # Wiring of hps-metrics (docs/MONITORING.md): an ips-admin tool, open in the
-# gate for its two read verbs only, named by hps-op and OPERATOR.md. The reading
+# gate for its three read verbs only, named by hps-op and OPERATOR.md. The reading
 # itself is t/213-hps-metrics.t.
 
 bats_require_minimum_version 1.5.0
@@ -36,7 +36,7 @@ gate() {
   [ -x "$ROOT/bin/hps-metrics" ]
 }
 
-@test "the ips-admin gate: hps-metrics last and series pass with their options" {
+@test "the ips-admin gate: hps-metrics last, series and usage pass with their options" {
   gate last all --json
   [ "$status" -eq 0 ]
   [[ "$output" == *"tool=hps-metrics args=last all --json"* ]]
@@ -47,14 +47,21 @@ gate() {
   [[ "$output" == *"tool=hps-metrics args=series cnh-001 --hours 168 --step 300 --json"* ]]
   gate series ips --hours 6 --step 60
   [ "$status" -eq 0 ]
+  gate usage
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-metrics args=usage"* ]]
+  gate usage --hours 24 --step 60 --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-metrics args=usage --hours 24 --step 60 --json"* ]]
 }
+
 
 @test "the ips-admin gate: any other hps-metrics verb, or a path, is refused" {
   gate
   [ "$status" -eq 2 ]
   gate tail all
   [ "$status" -eq 2 ]
-  [[ "$output" == *"only last and series"* ]]
+  [[ "$output" == *"only last, series and usage"* ]]
   gate --json last all
   [ "$status" -eq 2 ]
   gate last ../../etc/passwd

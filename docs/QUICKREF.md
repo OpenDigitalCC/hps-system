@@ -696,6 +696,12 @@ Read-only results of `hps-monitor`. The target is `<mac|hostname|ips|all>`.
 `hps-metrics series <mac|hostname> --guest <vm> [--hours N] [--step S] [--json]`
 : One guest of a compute host: cpu, memory, vcpus and disk and network rates.
 
+`hps-metrics usage [--hours N] [--step S] [--json]`
+: What is using the cluster, in one call: every guest and each host's own share,
+  for cpu, memory, disk I/O and network, now and per bucket. `--hours` 1 to 168
+  (default 1), `--step` 30 to 86400 (default 60), at most 1440 buckets. Without
+  `--json`, the top 10 consumers of each resource and the cluster total.
+
 ## hps-log
 
 Read-only syslog lines, newest last, secrets shown as `[redacted]`. `--lines N`
