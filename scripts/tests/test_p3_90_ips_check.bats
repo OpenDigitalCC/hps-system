@@ -209,6 +209,24 @@ EOF
   grep -q '^hps-ips-check-probe|' "$LOGGER_LOG"
 }
 
+@test "the monitor's reader takes the real output of --json --no-logger (summary line, then the JSON)" {
+  run "$ROOT/bin/hps-ips-check" --json --no-logger
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == "summary: "* ]]
+  printf '%s\n' "$output" > "$TEST_DIR/real-output.txt"
+  run perl -I "$ROOT/lib/perl" -MHPS::Monitor -e '
+    local $/; open my $f, "<", $ARGV[0] or die; my $t = <$f>;
+    my @c = HPS::Monitor::ips_check_results(0, $t, "");
+    print join("\n", map { "$_->{name}=$_->{state}" } @c), "\n";' "$TEST_DIR/real-output.txt"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ipscheck_run=OK"* ]]
+  [[ "$output" == *"ipscheck_boot_manager_post_log_message=OK"* ]]
+  [[ "$output" == *"ipscheck_ctrl_exec_api_socket=OK"* ]]
+  [[ "$output" != *UNKNOWN* ]]
+  n="$(jq '[.checks[] | select(.name | test("^disk") | not)] | length' "$TEST_DIR/services/ips-check.json")"
+  [ "$(grep -c '=OK' <<< "$output")" -eq "$((n + 1))" ]
+}
+
 @test "--json prints the result on stdout" {
   run "$ROOT/bin/hps-ips-check" --json
   [ "$status" -eq 0 ]

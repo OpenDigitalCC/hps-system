@@ -45,8 +45,11 @@ is(HPS::Monitor::ips_check_slug('  '), 'unnamed', 'slug: nothing left');
 
 sub result {
     my (@c) = @_;
-    return encode_json({ timestamp => 'x', cluster => 'lab', summary => { pass => 1, warn => 0, fail => 0 },
+    # the real format of `hps-ips-check --json --no-logger`: a "summary:" line, then the pretty-printed object
+    my $doc = JSON::PP->new->canonical->pretty->indent_length(2)->encode({ timestamp => '2026-12-10T06:50:00Z', cluster => 'lab',
+        summary => { pass => 1, warn => 0, fail => 0 },
         checks => [ map { { name => $_->[0], status => $_->[1], reason => $_->[2] } } @c ] });
+    return "summary: 1 PASS, 0 WARN, 0 FAIL\n$doc";
 }
 my %by = map { $_->{name} => $_ } HPS::Monitor::ips_check_results(1, result(
     [ 'chrony',                'FAIL', 'chronyd is not running; supervisor: gave up: chronyd entered FATAL state' ],
@@ -68,10 +71,17 @@ for my $none ([ 2, '', "usage: hps-ips-check\n" ], [ 1, 'not json', '' ], [ 0, '
     is(scalar @c, 1, 'no result: one check');
     is($c[0]{name}, 'ipscheck_run', '... ipscheck_run');
     is($c[0]{state}, 'UNKNOWN', '... UNKNOWN: never "no problems"');
-    like($c[0]{summary}, qr/\AIPS-CHECK UNKNOWN - hps-ips-check gave no result \(exit \Q$none->[0]\E\): /, '... saying so with the exit code');
+    like($c[0]{summary}, qr/\AIPS-CHECK UNKNOWN - hps-ips-check gave no result \(exit \Q$none->[0]\E\): .*read \d+ bytes/, '... saying so with the exit code and what was read');
 }
 my @dup = HPS::Monitor::ips_check_results(1, result([ 'dns ips', 'PASS', 'a' ], [ 'dns ips', 'FAIL', 'b' ], [ 'dns ips', 'PASS', 'c' ]), '');
 is_deeply([ map { "$_->{name}=$_->{state}" } @dup ], [ 'ipscheck_run=OK', 'ipscheck_dns_ips=CRITICAL' ], 'two results of one name: the worst stands');
+
+# what was read is in the text: bytes and the first 80 characters
+my ($rd) = HPS::Monitor::ips_check_results(0, "summary: 19 PASS, 0 WARN, 0 FAIL\nnot an object\n" . ('x' x 200), '');
+like($rd->{summary}, qr/\(exit 0\): read 247 bytes, first 80 characters: summary: 19 PASS, 0 WARN, 0 FAIL not an object x{33}\z/, 'the text says how many bytes and the first 80 characters');
+# the real shape: the summary line first, then the pretty-printed object (several lines)
+my @real = HPS::Monitor::ips_check_results(0, "summary: 2 PASS, 0 WARN, 0 FAIL\n{\n  \"checks\": [\n    {\n      \"name\": \"boot_manager POST log_message\",\n      \"reason\": \"ok\",\n      \"status\": \"PASS\"\n    }\n  ],\n  \"cluster\": \"lab\"\n}\n", '');
+is_deeply([ map { "$_->{name}=$_->{state}" } @real ], [ 'ipscheck_run=OK', 'ipscheck_boot_manager_post_log_message=OK' ], 'a summary line before multi-line JSON is read');
 
 #--- the schedule ----------------------------------------------------------------------------------
 ok(HPS::Monitor::ips_check_due(undef, 1000, 600), 'a one-off run always runs it');
@@ -152,11 +162,11 @@ like(slurp("$base/logged"), qr/^err hps-monitor: host=ips\.hps\.test check=ipsch
 unlink "$base/selfcheck.args";
 spew("$base/selfcheck.sh", "#!/bin/sh\necho 'hps-ips-check: function library not found' >&2\nexit 1\n");
 $out = `$^X $Bin/../bin/hps-monitor run 2>/dev/null`;
-like($out, qr/^hps-monitor: host=ips\.hps\.test check=ipscheck_run state=UNKNOWN IPS-CHECK UNKNOWN - hps-ips-check gave no result \(exit 1\): hps-ips-check: function library not found$/m, 'no result: ipscheck_run UNKNOWN with the reason');
+like($out, qr/^hps-monitor: host=ips\.hps\.test check=ipscheck_run state=UNKNOWN IPS-CHECK UNKNOWN - hps-ips-check gave no result \(exit 1\): hps-ips-check: function library not found; read 0 bytes$/m, 'no result: ipscheck_run UNKNOWN with the reason and what was read');
 unlike($out, qr/check=ipscheck_chrony/, '... and no other self-check line');
 spew("$base/selfcheck.sh", "#!/bin/sh\nexit 127\n");
 $out = `$^X $Bin/../bin/hps-monitor run 2>/dev/null`;
-like($out, qr/check=ipscheck_run state=UNKNOWN .*exit 127\): no result/, 'an empty answer is UNKNOWN too');
+like($out, qr/check=ipscheck_run state=UNKNOWN .*exit 127\): read 0 bytes/, 'an empty answer is UNKNOWN too');
 $ENV{HPS_MONITOR_IPS_CHECK} = "$base/does-not-exist";
 $out = `$^X $Bin/../bin/hps-monitor run 2>/dev/null`;
 like($out, qr/check=ipscheck_run state=UNKNOWN /, 'a self-check that is not there is UNKNOWN too');

@@ -120,7 +120,7 @@ logs each result as a check named `ipscheck_<name>`, FAIL as CRITICAL, WARN as W
 
 ```
 hps-monitor: host=ips.lab.hps check=ipscheck_chrony state=CRITICAL IPS-CHECK CRITICAL - chrony: chronyd is not running; supervisor: gave up: chronyd entered FATAL state
-hps-monitor: host=ips.lab.hps check=ipscheck_run state=UNKNOWN IPS-CHECK UNKNOWN - hps-ips-check gave no result (exit 2): usage: hps-ips-check ...
+hps-monitor: host=ips.lab.hps check=ipscheck_run state=UNKNOWN IPS-CHECK UNKNOWN - hps-ips-check gave no result (exit 2): usage: hps-ips-check ...; read 0 bytes
 ```
 
 Between runs the standing WARNING, CRITICAL and UNKNOWN lines are repeated each tick; OK lines are not.

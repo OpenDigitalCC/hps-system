@@ -223,7 +223,7 @@ ends them):
     other characters `_`: `ipscheck_chrony`, `ipscheck_ctrl_exec_api_health`). A FAIL is CRITICAL and
     opens an urgent issue keyed by host and `check`; the same check on the next run at OK (PASS) or
     WARNING (WARN) resolves it, by monitor. A WARN opens nothing. `ipscheck_run` is the run itself:
-    UNKNOWN (exit code and the reason in the summary: no JSON, no checks, the program not found) opens a
+    UNKNOWN (exit code, stderr and what was read, bytes and the first 80 characters, in the summary: no JSON, no checks, the program not found) opens a
     warning issue, so a self-check that cannot run is never read as no problems; OK when it ran. The
     self-check's own `disk resources` and `disk log` results are left out: `disk_resources` and
     `disk_log` of the monitor grade the same filesystems with the same keys and have their `disk-usage`

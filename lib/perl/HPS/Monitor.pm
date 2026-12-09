@@ -91,9 +91,16 @@ sub ips_check_slug ($name) {
 # self-check are left out: the monitor's own disk_resources and disk_log grade the same filesystems
 # with the same keys and have their issue (disk-usage). FAIL is CRITICAL, WARN is WARNING, PASS is OK.
 sub ips_check_results ($rc, $out, $err = '') {
-    my $d = eval { JSON::PP::decode_json($out // '') };
+    # hps-ips-check --json prints a "summary: <n> PASS, ..." line before its pretty-printed JSON object
+    # (bin/hps-ips-check, write_result): the JSON starts at the first line that opens an object, as
+    # hps-browser's HPS::Browser::Parse::extract_json reads it.
+    my $text = $out // '';
+    my $pos  = $text =~ /^[ \t]*\{/m ? $-[0] : undef;
+    my $d = defined $pos ? eval { JSON::PP->new->decode(substr($text, $pos)) } : undef;
     if (ref $d ne 'HASH' || ref $d->{checks} ne 'ARRAY' || !@{ $d->{checks} }) {
-        my $why = length($err // '') ? _one_line($err, 160) : 'no result';
+        my $bytes = do { use bytes; length $text };
+        my $why = (length($err // '') ? _one_line($err, 160) . '; ' : '')
+                . "read $bytes bytes" . ($bytes ? ', first 80 characters: ' . _one_line($text, 80) : '');
         return ({ name => 'ipscheck_run', state => 'UNKNOWN', perf => '',
                   summary => "IPS-CHECK UNKNOWN - hps-ips-check gave no result (exit " . ($rc // '?') . "): $why" });
     }
