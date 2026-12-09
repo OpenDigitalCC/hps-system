@@ -360,7 +360,9 @@ two_initrd_manifest() {
   run ipxe_boot_audit "$MAC"
   [ "$status" -eq 0 ]
   [[ "$output" == *$'imgfree\nkernel http://10.0.0.1/nixos/p1/audit/bzImage '* ]]
-  [[ "$output" == *$'\ninitrd http://10.0.0.1/nixos/firmware/'"$name"$'\ninitrd http://10.0.0.1/nixos/p1/audit/initrd\nboot'* ]]
+  [[ "$output" == *$'\ninitrd http://10.0.0.1/nixos/firmware/'"$name"$'\ninitrd http://10.0.0.1/nixos/p1/audit/initrd\nimgfetch --name hpsfetched '*$'cmd=boot_fetched || echo '*$'\nimgfree hpsfetched || echo\nboot' ]]
+  # the only imgfree besides the first is the marker's, after both initrds
+  [ "$(grep -c '^imgfree' <<< "$output")" -eq 2 ]
 }
 
 #--- pins ---------------------------------------------------------------------
