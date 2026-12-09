@@ -5,7 +5,7 @@ cluster VM above it (`plans/steps-12-14-design.md`, step 13). This document cove
 image of that small system, and the layout of the disk it lives on. The tools are `bin/hps-bootstrap build`,
 `bootstrap/scripts/boot-disk-layout`, and the inputs in `bootstrap-image/`. Writing the image to a disk and the
 slots are "Deployment" and "The slots and the boot menu" below, the units of the layer are "The layer at run time", and
-the update of a deployed host is "Updating the image", and the cluster VM the layer starts is "The cluster VM".
+the update of a deployed host is "Updating the image", and the cluster VM the layer starts is "The cluster VM", or the host VMs of a host that has none, "Host VMs".
 
 The image is generic and small: the operating system and its packages, and nothing of HPS. What the layer does it does
 from the layer bundle, which the boot server serves at run time and the disk keeps for a cold start ("The layer's
@@ -457,6 +457,8 @@ Name | Used by | Meaning
 `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | `bootstrap-ips-prepare` | the boot server's container image, the archive of it on `hps-persist`, and the archive's sha256. Written by `bootstrap-deploy --ips-image-archive` or by `hps-bootstrap ips-image`; `init` starts `hps-ips.service` only when `IPS_IMAGE` is set
 `IPS_OP` | `ips-op`, `ips-status` | `yes` or `no`: whether `hps-bootstrap ips-op` may run an operator verb in the container. Not set: allowed only for a cluster made by `ips-seed --new-cluster`. Set by `hps-bootstrap ips-net HOST --allow-op` or `--deny-op` ("Operator verbs in the container")
 `CLUSTER_VM_REGISTRY_MAC`, `CLUSTER_VM_NIC_MAC`, `CLUSTER_VM_MEMORY_MIB`, `CLUSTER_VM_VCPUS`, `CLUSTER_VM_BRIDGE`, `CLUSTER_VM_DISKS` | `cluster-vm-ensure`, `bootstrap-cluster-vm`, `init` | the cluster VM: its MAC (as the registry holds it and as the NIC has it), memory in MiB, vcpus, bridge (default `BOOT_BRIDGE`) and whole disks by stable id, comma separated, in the order the VM sees them. Written by `hps-bootstrap cluster-vm`; `init` starts `hps-cluster-vm.service` only when `CLUSTER_VM_NIC_MAC` is set ("The cluster VM")
+
+The host VMs are not in `bootstrap.conf`. Each has a file `host-vms/NAME.conf` on `hps-persist`, in the same format, with `HOST_VM_NAME`, `HOST_VM_ORDER`, `HOST_VM_REGISTRY_MAC`, `HOST_VM_NIC_MAC`, `HOST_VM_MEMORY_MIB`, `HOST_VM_VCPUS`, `HOST_VM_BRIDGES` and `HOST_VM_DISKS` (used by `host-vm-ensure`, `bootstrap-host-vm`, `host-vm-status` and `init`; written by `hps-bootstrap host-vm-add`; "Host VMs").
 
 What persists besides `bootstrap.conf`: `network_layout` (the cluster key of that name, kept exactly as the cluster
 holds it, the one JSON object `net-bridge-ensure` reads and not a second format), the IPS image archive, the Tang
@@ -1349,6 +1351,104 @@ The dry run lists, for the next piece of work, every workload record, kept-disk 
 (host, pool, dataset, iqn and portal as stored), every export with its initiator, and what would go stale in each: `host`, `portal`, a name inside
 the `iqn` or the initiator.
 
+## Host VMs
+
+A disk host runs either one cluster VM ("The cluster VM") or several named host VMs, never both. The host VMs are the form for a machine whose layer
+runs the machines of the cluster directly, at one level: for example two storage hosts and three compute hosts on one physical machine. Each host
+VM network-boots from the boot server, the container on the same host or another, as the cluster VM does, and is onboarded and assigned as a host
+of the registry (`hps-onboard assign <mac> --type SCH ...` for a storage host, `--type TCH` for a compute host; "The VM in the registry"). A storage
+host holds whole disks of the machine. A compute host holds none and boots into RAM.
+
+### The record and the verbs
+
+Verb | What it does
+:--- | :---
+`hps-bootstrap host-vm-add HOST NAME --mac MAC --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--apply]` | makes the record of one VM and starts its unit
+`hps-bootstrap host-vm-change HOST NAME [--memory MIB] [--vcpus N] [--order N] [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--apply]` | changes a record; what is not given is kept
+`hps-bootstrap host-vm-remove HOST NAME [--apply]` | stops the unit and takes the record away
+`hps-bootstrap host-vm-start HOST NAME [--apply]` | starts the unit of one VM
+`hps-bootstrap host-vm-stop HOST NAME [--apply]` | stops the unit of one VM: an ordered shutdown, bounded; the VM starts again at the next start of the host
+`hps-bootstrap host-vm-list HOST` | reads: each record, its unit, its VM, its disks and its virtualisation (`host-vm-status`); changes nothing
+
+Each verb follows `cluster-vm`: through ctrl-exec, a dry run unless `--apply` (`list` reads only), each refusal one line before any write (exit 3), a
+value that is not one exit 2, the registry refusals before the host is asked anything, the host's dry run before the registry is written, and the
+registry put back when the host does not take the record. `NAME` is 1 to 17 characters of `a-z`, `0-9` and `-`, so that the serials of the VM's disks
+(`NAME-d1`, `NAME-d2`) fit the 20 characters a virtio disk allows.
+
+Where | Key | What
+:--- | :--- | :---
+registry, record of the bootstrap host | `host_vms` (JSON array) | one object per VM: `name`, `order`, `registry_mac`, `nic_mac`, `memory_mib`, `vcpus`, `bridges` and `disks`
+registry, record of each VM | `bootstrap_host` | the registry MAC of the bootstrap host that runs it (the key the cluster VM's record has)
+the host, `hps-persist/host-vms/NAME.conf` | `HOST_VM_NAME`, `HOST_VM_ORDER`, `HOST_VM_REGISTRY_MAC`, `HOST_VM_NIC_MAC`, `HOST_VM_MEMORY_MIB`, `HOST_VM_VCPUS`, `HOST_VM_BRIDGES`, `HOST_VM_DISKS` | one file per VM, in the format of `bootstrap.conf`, the old one kept as `NAME.conf.prev`
+
+The record has what the cluster VM's has, with a name and an order added. `order` is a number from 0 to 99 and is always given: the VMs of a lower
+order start first, so a storage host takes a lower number than a compute host. `bridges` replaces the single `bridge`: the bridges the VM's NICs
+join, in NIC order, 1 to 4, default the boot bridge (`BOOT_BRIDGE`, `br-prov`) as the cluster VM's is. The first NIC has the fixed `nic_mac` and boots
+from the network; each other NIC gets a MAC from libvirt. `disks` is the ordered list of whole disks by stable id, 0 to 8, in the order the VM sees
+them; none is the case of a compute host. `--memory`, `--vcpus` and `--order` have no default, because several VMs share the host.
+
+`bootstrap_host` is written when the VM's record exists, as for the cluster VM: the boot server holds a MAC it does not know when the VM first
+network-boots, and the same verb run again (same arguments, no other effect) writes the link then.
+
+### What is refused
+
+Refusal | Decided by
+:--- | :---
+a host that has a cluster VM (`cluster_vm`, `CLUSTER_VM_*`), and `cluster-vm` on a host that has host VMs | the registry and the host
+two VMs that name the same whole disk | the registry and the host
+a disk that is one of the layer's own (boot disks, state volume, `hps-persist`, an ESP, the recovery device: the same reading as for the cluster VM), a disk id that is not under `/dev/disk/by-id` or is not a whole disk | the host
+the memory of all the host VMs together above the host's RAM less the layer's reserve (`--reserve`, else the cluster key `bootstrap_reserve_mem_mib`, else 8192 MiB), or above the guests' budget of the host (`guest_mem_max_mib` of `/run/hps/host-reserve`, when `host-reserve-apply` has written it); one VM under 1024 MiB or above the host's RAM | the host
+the vcpus of all the host VMs together above the host's CPUs; one VM above them | the host
+a change of a VM that runs (the unit is active, or `virsh domstate` is not `shut off`); the same record again is accepted while it runs | the host
+a MAC that another host record holds (listed as a NIC of another host, the cluster VM or a host VM of another bootstrap host, a VM record linked to another bootstrap host, a bootstrap host, or the bootstrap host's own), or that another host VM of the same host has | the registry and the host
+a changed MAC of an existing VM, and disks that are not the old list in the old order with more after it | the registry
+a MAC that is not unicast or is the boot NIC's, more than 8 disks, more than 4 bridges, a disk or a bridge twice, a name or a number that is not one (exit 2) | the verb and the host
+
+The cluster VM's code has a memory check (the host's RAM, the guests' budget, 1024 MiB) and no check of the vcpus beyond the host's CPUs; the host VMs keep
+those checks for each VM and apply the same limits to the sum. The sum of the vcpus is not left to overcommit: the host VMs together hold no more
+vcpus than the machine has CPUs. The layer's reserve applies to memory only, as it does for the cluster VM.
+
+### The unit
+
+`hps-host-vm@.service` is a template, one instance per VM, with the shape of `hps-cluster-vm.service`: `oneshot` with `RemainAfterExit`, ordered
+after `hps-ips.service`, `hps-bridges.service` and `libvirtd.service` and requiring none of the first, `TimeoutStopSec` 270, `ConditionPathExists`
+on the record. `init` starts one instance for each record, in the same `systemctl start` as the boot server's unit, when the host runs from its disks
+and `bootstrap.conf` holds no `CLUSTER_VM_NIC_MAC`; with both, it starts the cluster VM and says that the host VMs are not started.
+
+The order is a drop-in per instance, `hps-host-vm@NAME.service.d/10-order.conf` in `/run/systemd/system`, that `init` and `bootstrap-host-vm` write
+from `HOST_VM_ORDER`: `After=` every instance of a lower order, and nothing else. At the start an instance of a higher order is started after the
+`vm-start` of those of a lower order has returned (the unit is a `oneshot`), which is the VM started, not the VM booted. Instances of the same order
+have no order between them. No `Requires=` joins the instances, so a VM that does not start holds no other back. systemd stops in the reverse of that
+order, so at a shutdown or a stop of the layer the compute hosts (the higher order) are asked to shut down first and the storage hosts after them,
+each waiting for the one before it, each for up to its `TimeoutStopSec`.
+
+`host-vm-ensure start NAME` waits, bounded (90 s), for each disk under `/dev/disk/by-id` and for each bridge, naming what is missing, then runs the
+existing node scripts:
+
+```
+vm-define NAME --boot network --memory M --vcpus N --net BR1 --mac MAC [--net BR2 ...] [--host-disk ID1 --host-disk ID2 ...]
+vm-start NAME
+```
+
+The serials are `NAME-d1`, `NAME-d2` by position. The CPU is host-passthrough, which is what `vm-define` always writes: the VM has the host's
+hardware virtualisation and can run guests of its own, provided the host exposes it (`KVM_NESTED` of `layer-init`, default `yes`). The firmware
+paths, the `--replace` of a changed definition and the stop (`vm-stop NAME --timeout 180 --force`) are those of the cluster VM. A VM that runs is
+left as it is. `host-vm-ensure start` refuses (exit 3, not tried again) on a host that has a cluster VM.
+
+`--remove` stops the instance if it runs, moves the record to `NAME.conf.prev`, writes the order of the others again, and removes `host_vms` for
+that VM and `bootstrap_host` (a `bootstrap_host` that names another host is left). No disk is touched, the VM's record stays in the registry as a
+host, and the definition of the VM stays in libvirt.
+
+### Reading it
+
+`hps-bootstrap host-vm-list HOST` runs `host-vm-status` (allowlisted, no argument, read only): for each record in the order the VMs start, the record,
+whether each recorded disk is present, the unit, the VM (`virsh domstate`) and the `virtualisation:` line ("Reading it" of the cluster VM, for the
+named VM). Each VM has one line `HOST-VM name=NAME order=N unit=active vm=running disks=2/2` and the last line is `HOST-VM-STATUS vms=5 active=5
+running=5`. The verb adds a note for a VM that the registry names and the host has no record of, and the other way.
+
+`hps-bootstrap disk-show HOST` reports the cluster VM section only; the host VMs are read with `host-vm-list`. A pool on the whole disks of a storage
+host VM is taken over with `hps-storage adopt-pool` for a cluster VM only: `HPS::Storage::Adopt` reads `cluster_vm`, not `host_vms`.
+
 ## The layer's bundle
 
 The layer's scripts, units and allowlist are not in the image. They are one bundle, built by the same deterministic builder as the node
@@ -1396,6 +1496,7 @@ plugins/check_vms
 units/hps-agent-pair.service
 units/hps-bridges.service
 units/hps-cluster-vm.service
+units/hps-host-vm@.service
 units/hps-ips.service
 units/hps-layer-init.service
 units/hps-network.service
@@ -1410,6 +1511,7 @@ actions/boot-disk-layout
 actions/bootstrap-agent
 actions/bootstrap-cluster-vm
 actions/bootstrap-deploy
+actions/bootstrap-host-vm
 actions/bootstrap-ips-image
 actions/bootstrap-ips-net
 actions/bootstrap-ips-prepare
@@ -1424,6 +1526,8 @@ actions/cluster-vm-status
 actions/disk-show
 actions/host-reserve-apply
 actions/host-resources
+actions/host-vm-ensure
+actions/host-vm-status
 actions/hps-dhcp-guard
 actions/hps-ips-launch
 actions/hps-state
@@ -1554,6 +1658,7 @@ A script that is already running keeps running the old file until it ends.
 | `hps-bridges.service` | `net-bridge-ensure`: one bridge per network of the base. The layout comes from the boot server, and from the copy on `hps-persist` when the boot server does not answer (it is a container on this host and starts later). A failure is tried again every 20 s. |
 | `hps-ips.service` | the boot server container, after `hps-state.target` (`Requires=`). `ExecStartPre=bootstrap-ips-prepare`, `ExecStart=hps-ips-launch start` (the launcher of the container host: `podman run` with the host network, privileged, `/srv` and `/srv/hps-system` from the state volume), `ExecStop=hps-ips-launch stop` (30 s for the container), `Restart=on-failure`. |
 | `hps-cluster-vm.service` | `cluster-vm-ensure start` (`vm-define`, `vm-start`) and, at the stop, `cluster-vm-ensure stop` (`vm-stop`, 180 s then a power off), for the VM of the record in `bootstrap.conf`. Ordered after `hps-ips.service`, `hps-bridges.service` and `libvirtd.service`, requires none of them; started by `init` only when the record is there ("The cluster VM"). |
+| `hps-host-vm@NAME.service` | `host-vm-ensure start NAME` (`vm-define`, `vm-start`) and, at the stop, `host-vm-ensure stop NAME` (`vm-stop`, 180 s then a power off), for the VM of the record `hps-persist/host-vms/NAME.conf`. One instance per host VM; ordered after `hps-ips.service`, `hps-bridges.service` and `libvirtd.service` and, by a drop-in written from `HOST_VM_ORDER`, after every instance of a lower order; requires none of them; started by `init` for each record when the host has no cluster VM ("Host VMs"). |
 | `hps-reserve-refresh.timer` | `host-reserve-apply` again 3 minutes after boot and every 30 minutes, so that the cluster keys `host_reserve_cpus` and `host_reserve_mem_mib` apply once the boot server can say them. |
 
 `bootstrap-ips-prepare` is what refuses the start: it runs `hps-dhcp-guard probe` out of the bridge, and another DHCP
@@ -1854,6 +1959,7 @@ the layer's own bridge.
   dry run, but a thin host with the same MAC on the wire would be made the VM's record.
 - The time of `hps-bootstrap cluster-vm --remove --apply`: it waits for the unit's stop, up to the 180 seconds of the shutdown and the power off after it, and the
   ctrl-exec call's own time limit for a script was not read.
+- The host VMs ("Host VMs") are tested with shims for `virsh`, `systemctl`, `lsblk` and the node scripts, and on no booted host. Not shown: that the drop-ins order the instances at a real start and reverse at a real stop (the files and the `After=` lines are tested, not systemd's use of them), that a compute host that boots into RAM reaches the boot server of its own host, that several VMs of the layer run with hardware virtualisation nested in the physical machine and run guests of their own, that the sum checks match what `vm-start` accepts at the budget of a booted host, and that a VM of a higher order is ready to start once the `vm-start` of the lower order has returned (the unit waits for `vm-start`, not for the guest's network boot). The 8192 MiB reserve is the same working default as the cluster VM's. `hps-storage adopt-pool` reads `cluster_vm` only.
 
 ## What the next part takes from this one
 

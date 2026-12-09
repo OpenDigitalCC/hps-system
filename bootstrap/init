@@ -132,6 +132,17 @@ layer_host() { have_conf && [[ "$(cmdline_value hps.bundle || true)" == kept ]];
 conf_has_image() { grep -q '^IPS_IMAGE="\{0,1\}[^"[:space:]]' "$HPS_PERSIST/bootstrap.conf" 2> /dev/null; }
 # conf_has_cluster_vm: bootstrap.conf holds the record of the cluster VM (CLUSTER_VM_NIC_MAC, written by hps-bootstrap cluster-vm)
 conf_has_cluster_vm() { grep -q '^CLUSTER_VM_NIC_MAC="\{0,1\}[^"[:space:]]' "$HPS_PERSIST/bootstrap.conf" 2> /dev/null; }
+# host_vm_instances: the instances of hps-host-vm@.service for the records under hps-persist/host-vms, in the order they start (HOST_VM_ORDER), one
+# per line; the ordering drop-ins are written into the run-time unit directory first. Nothing when no host VM is recorded.
+host_vm_instances() {
+  local n
+  [[ -d "$HPS_PERSIST/host-vms" ]] || return 0
+  # shellcheck source=lib/hps-conf.sh
+  source "$HERE/lib/hps-conf.sh"
+  [[ -n "$(hvm_names)" ]] || return 0
+  HPS_HVM_UNIT_DIR="$SYSTEMD_RUN_DIR" hvm_write_dropins
+  while IFS= read -r n; do hvm_unit "$n"; printf '\n'; done < <(hvm_names)
+}
 
 #-------------------------------------------------------------------------------
 # links: where the layer's scripts look for each other
@@ -363,7 +374,7 @@ stop_looping_ips() {
 step_services() {
   # one transaction: the units order themselves (the state volume before the boot server, the network before the bridges). A
   # unit that runs already is not touched by start.
-  local units=()
+  local units=() hvm_units=()
   if layer_host; then
     step_layer_init
     units=(hps-state.target hps-bridges.service)
@@ -378,8 +389,18 @@ step_services() {
     units+=(hps-reserve-refresh.timer libvirtd.service)
     # the cluster VM only where bootstrap.conf holds its record; it starts after the boot server's unit when that is started here
     # (After= in the unit) and needs no boot server to start
+    # the host VMs of a host that has no cluster VM (one instance each, in the order of their records: the order between them is the
+    # drop-ins' After=, which a no-block start does not wait for but systemd keeps in the one transaction)
+    mapfile -t hvm_units < <(host_vm_instances)
     if conf_has_cluster_vm; then
+      if ((${#hvm_units[@]} > 0)); then
+        log "bootstrap.conf holds a cluster VM record and ${#hvm_units[@]} host VM record(s): a host has either, so no host VM is started (hps-bootstrap host-vm-remove)"
+      fi
       units+=(hps-cluster-vm.service)
+    elif ((${#hvm_units[@]} > 0)); then
+      units+=("${hvm_units[@]}")
+      run systemctl daemon-reload
+      log "bootstrap.conf holds no cluster VM record; ${#hvm_units[@]} host VM(s) are started: ${hvm_units[*]}"
     else
       log "bootstrap.conf holds no cluster VM record: hps-cluster-vm.service is not started on this host"
     fi

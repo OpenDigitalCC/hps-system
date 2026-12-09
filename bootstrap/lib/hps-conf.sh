@@ -238,7 +238,7 @@ ips_op_policy() {
 #   virtualisation: not known (...)                     no virsh, or the VM is not defined (its /dev/kvm and nested setting are still said)
 # Test hooks: HPS_CVM_DEV_KVM (default /dev/kvm), HPS_CVM_SYS_MODULE (default /sys/module).
 cluster_vm_virtualisation() {
-  local vs=$1 vm=$2 devkvm=${HPS_CVM_DEV_KVM:-/dev/kvm} sysmod=${HPS_CVM_SYS_MODULE:-/sys/module} dt="" p v nested="unknown" have=no
+  local vs=$1 vm=$2 vmname=${3:-$CVM_NAME} devkvm=${HPS_CVM_DEV_KVM:-/dev/kvm} sysmod=${HPS_CVM_SYS_MODULE:-/sys/module} dt="" p v nested="unknown" have=no
   [[ -e $devkvm ]] && have=yes
   for p in "$sysmod"/kvm_*/parameters/nested; do
     [[ -r $p ]] || continue
@@ -250,7 +250,7 @@ cluster_vm_virtualisation() {
     break
   done
   if command -v "$vs" > /dev/null 2>&1 && [[ $vm != "not defined" && $vm != unknown* ]]; then
-    dt=$("$vs" dumpxml "$CVM_NAME" 2> /dev/null | sed -n "s/^[[:space:]]*<domain[[:space:]].*type=['\"]\([a-z]*\)['\"].*/\1/p" | head -n 1 || true)
+    dt=$("$vs" dumpxml "$vmname" 2> /dev/null | sed -n "s/^[[:space:]]*<domain[[:space:]].*type=['\"]\([a-z]*\)['\"].*/\1/p" | head -n 1 || true)
   fi
   case $dt in
     kvm)
@@ -264,4 +264,153 @@ cluster_vm_virtualisation() {
     "") echo "virtualisation: not known (the VM is not defined, or virsh is not there; /dev/kvm $([[ $have == yes ]] && echo exists || echo missing), nested $nested on this host)" ;;
     *) echo "virtualisation: not known (domain type '$dt'; /dev/kvm $([[ $have == yes ]] && echo exists || echo missing))" ;;
   esac
+}
+
+# ---- the layer's own disks (shared by bootstrap-cluster-vm and bootstrap-host-vm) -----------------------------------------------------
+# layer_own_disks: the real paths of the whole disks the layer itself holds, one per line, from the facts disk-show reports (lsblk): the
+# partitions and arrays with the layer's labels, STATE_DEVICE and what hps-persist is mounted from, each followed down to its disks. Reads
+# the CONF that conf_load filled (RECOVERY_LABEL, STATE_DEVICE) and $PERSIST (default HPS_PERSIST, else /hps-persist).
+layer_own_disks() {
+  local line seed rx label plabel rl s persist=${PERSIST:-${HPS_PERSIST:-/hps-persist}}
+  local -a seeds=()
+  rl=$(conf_get RECOVERY_LABEL)
+  rx='^PATH="([^"]*)" TYPE="([^"]*)" LABEL="([^"]*)" PARTLABEL="([^"]*)"$'
+  while IFS= read -r line; do
+    [[ $line =~ $rx ]] || continue
+    label=${BASH_REMATCH[3]} plabel=${BASH_REMATCH[4]}
+    case $label in hps-boot | hps-boot-b | hps-persist) seeds+=("${BASH_REMATCH[1]}") ;; esac
+    case $plabel in hps-bios | hps-esp | hps-boot | hps-persist | hps-state) seeds+=("${BASH_REMATCH[1]}") ;; esac
+    if [[ -n $rl && $label == "$rl" ]]; then seeds+=("${BASH_REMATCH[1]}"); fi
+  done < <(lsblk -P -o PATH,TYPE,LABEL,PARTLABEL 2> /dev/null || true)
+  s=$(conf_get STATE_DEVICE)
+  [[ -z $s ]] || seeds+=("$s")
+  s=$(findmnt -n -o SOURCE --target "$persist" 2> /dev/null | head -n 1 || true)
+  [[ -z $s || $s != /dev/* ]] || seeds+=("$s")
+  for seed in "${seeds[@]}"; do
+    [[ -e $seed ]] || continue
+    while IFS= read -r line; do
+      [[ $line =~ ^([^[:space:]]+)[[:space:]]+disk$ ]] && readlink -f -- "${BASH_REMATCH[1]}"
+    done < <(lsblk -s -n -l -o PATH,TYPE -- "$seed" 2> /dev/null || true)
+  done | sort -u
+}
+
+# ---- the host VMs of a disk host (docs/BOOTSTRAP.md, "Host VMs") -----------------------------------------------------------------------
+# A host that has no cluster VM runs several named VMs above the layer. One record per VM, one file each: <persist>/host-vms/NAME.conf, in
+# the format of bootstrap.conf, with HOST_VM_NAME, HOST_VM_ORDER (0 to 99; lower starts first), HOST_VM_REGISTRY_MAC, HOST_VM_NIC_MAC,
+# HOST_VM_MEMORY_MIB, HOST_VM_VCPUS, HOST_VM_BRIDGES (br-NAME, comma separated; the first carries the NIC MAC and boots from the network)
+# and HOST_VM_DISKS (whole disks by stable id, comma separated; absent when the VM has none). One unit instance per VM,
+# hps-host-vm@NAME.service. Test hooks: HPS_HVM_DIR, HPS_HVM_UNIT_DIR (default /run/systemd/system), HPS_CVM_SYSTEMCTL, HPS_CVM_VIRSH,
+# HPS_DISK_BY_ID.
+hvm_unit() { printf 'hps-host-vm@%s.service' "$1"; }
+
+hvm_dir() { printf '%s\n' "${HPS_HVM_DIR:-${HPS_PERSIST:-/hps-persist}/host-vms}"; }
+
+# hvm_get NAME KEY [DEF]: a value of the record of NAME; read in a subshell, so the CONF of bootstrap.conf stays as it is
+hvm_get() {
+  local f
+  f="$(hvm_dir)/$1.conf"
+  ( conf_load "$f" > /dev/null 2>&1 && conf_get "$2" "${3:-}" ) || printf '%s\n' "${3:-}"
+}
+
+# hvm_names: the names that have a record, in the order they start (HOST_VM_ORDER, then the name), one per line
+hvm_names() {
+  local f n o d
+  d=$(hvm_dir)
+  for f in "$d"/*.conf; do
+    [[ -f $f ]] || continue
+    n=${f##*/}
+    n=${n%.conf}
+    o=$(hvm_get "$n" HOST_VM_ORDER 0)
+    [[ $o =~ ^[0-9]{1,2}$ ]] || o=0
+    printf '%02d %s\n' "$((10#$o))" "$n"
+  done | LC_ALL=C sort | while read -r _ n; do printf '%s\n' "$n"; done
+}
+
+# hvm_write_dropins: for each VM, a drop-in that orders its instance after every instance of a lower order (ordering only: nothing is
+# required, so a VM that fails to start holds back no other). systemd stops in the reverse order, so a host's shutdown stops the VMs of the
+# highest order first. Drop-ins of VMs with no record are removed. The caller reloads systemd.
+hvm_write_dropins() {
+  local ud=${HPS_HVM_UNIT_DIR:-/run/systemd/system} d n m o mo dd after
+  local -a names=()
+  mkdir -p "$ud"
+  for d in "$ud"/hps-host-vm@*.service.d; do
+    [[ -d $d ]] || continue
+    n=${d##*/hps-host-vm@}
+    n=${n%.service.d}
+    [[ -f "$(hvm_dir)/$n.conf" ]] || rm -rf -- "$d"
+  done
+  mapfile -t names < <(hvm_names)
+  for n in "${names[@]}"; do
+    o=$(hvm_get "$n" HOST_VM_ORDER 0)
+    after=""
+    for m in "${names[@]}"; do
+      mo=$(hvm_get "$m" HOST_VM_ORDER 0)
+      if ((10#$mo < 10#$o)); then after+=" $(hvm_unit "$m")"; fi
+    done
+    dd="$ud/$(hvm_unit "$n").d"
+    if [[ -n $after ]]; then
+      mkdir -p "$dd"
+      printf '# written by the HPS layer: this VM starts after the VMs of a lower order\n[Unit]\nAfter=%s\n' "${after# }" > "$dd/10-order.conf.new.$$"
+      mv -f -- "$dd/10-order.conf.new.$$" "$dd/10-order.conf"
+    else
+      rm -rf -- "$dd"
+    fi
+  done
+}
+
+# host_vm_report [NAME]: what host-vm-status says, from the records, systemctl and virsh. Read only.
+host_vm_report() {
+  local only=${1:-} n sc=${HPS_CVM_SYSTEMCTL:-systemctl} vs=${HPS_CVM_VIRSH:-virsh} byid=${HPS_DISK_BY_ID:-/dev/disk/by-id}
+  local unit vm st id i have total count=0 up=0 run=0 ids bridges
+  local -a names=() list=()
+  mapfile -t names < <(hvm_names)
+  for n in "${names[@]}"; do
+    [[ -z $only || $only == "$n" ]] && list+=("$n")
+  done
+  if [[ -n $only && ${#list[@]} -eq 0 ]]; then
+    echo "record: none for $only in $(hvm_dir) (hps-bootstrap host-vm-add HOST NAME ...)"
+  fi
+  if [[ -n $(conf_get CLUSTER_VM_NIC_MAC) ]]; then echo "cluster VM record: yes (a host has either a cluster VM or host VMs)"; fi
+  for n in "${list[@]}"; do
+    count=$((count + 1))
+    echo "vm $n: record yes"
+    echo "  order: $(hvm_get "$n" HOST_VM_ORDER)"
+    echo "  registry MAC: $(hvm_get "$n" HOST_VM_REGISTRY_MAC)"
+    echo "  NIC MAC: $(hvm_get "$n" HOST_VM_NIC_MAC)"
+    echo "  memory: $(hvm_get "$n" HOST_VM_MEMORY_MIB) MiB"
+    echo "  vcpus: $(hvm_get "$n" HOST_VM_VCPUS)"
+    bridges=$(hvm_get "$n" HOST_VM_BRIDGES)
+    echo "  bridges: ${bridges:-none}"
+    ids=$(hvm_get "$n" HOST_VM_DISKS)
+    i=0 have=0 total=0
+    local -a dl=()
+    IFS=, read -r -a dl <<< "$ids"
+    for id in "${dl[@]}"; do
+      [[ -n $id ]] || continue
+      i=$((i + 1)) total=$((total + 1))
+      if [[ -e $byid/$id ]]; then st=yes; have=$((have + 1)); else st=no; fi
+      echo "  disk $i: $id present=$st"
+    done
+    ((total > 0)) || echo "  disks: none (the VM boots from the network into RAM)"
+    if command -v "$sc" > /dev/null 2>&1; then
+      unit=$("$sc" is-active "$(hvm_unit "$n")" 2> /dev/null || true)
+      unit=${unit:-inactive}
+    else
+      unit="unknown (no systemctl)"
+    fi
+    echo "  unit $(hvm_unit "$n"): $unit"
+    if command -v "$vs" > /dev/null 2>&1; then
+      st=$("$vs" domstate "$n" 2> /dev/null | head -n 1 || true)
+      vm=${st:-not defined}
+    else
+      vm="unknown (no virsh)"
+    fi
+    echo "  VM $n: $vm"
+    echo -n "  "
+    cluster_vm_virtualisation "$vs" "$vm" "$n"
+    [[ $unit != active ]] || up=$((up + 1))
+    [[ $vm != running ]] || run=$((run + 1))
+    echo "HOST-VM name=$n order=$(hvm_get "$n" HOST_VM_ORDER) unit=${unit// /_} vm=${vm// /_} disks=$have/$total"
+  done
+  echo "HOST-VM-STATUS vms=$count active=$up running=$run"
 }

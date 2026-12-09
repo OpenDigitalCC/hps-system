@@ -26,6 +26,9 @@
 # bootstrap-cluster-vm writes the record of the cluster VM into bootstrap.conf, or takes it away (hps-bootstrap cluster-vm; docs/BOOTSTRAP.md,
 # "The cluster VM"): a dry run unless --apply, no disk touched. cluster-vm-status takes no argument and changes nothing. cluster-vm-ensure,
 # which hps-cluster-vm.service runs, is not here: nothing can ask the host to define or start the VM except through the record.
+# bootstrap-host-vm is the same for the host VMs of a host that has no cluster VM (hps-bootstrap host-vm-add, host-vm-change, host-vm-remove, host-vm-start,
+# host-vm-stop; docs/BOOTSTRAP.md, "Host VMs"): the record of one VM, its start or its stop, a dry run unless --apply, no disk touched. host-vm-status takes no
+# argument and changes nothing. host-vm-ensure, which hps-host-vm@NAME.service runs, is not here either.
 # bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
 # with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup,
@@ -50,6 +53,8 @@ ips-log profile=bootstrap
 ips-op profile=bootstrap
 bootstrap-cluster-vm profile=bootstrap
 cluster-vm-status profile=bootstrap
+bootstrap-host-vm profile=bootstrap
+host-vm-status profile=bootstrap
 # the node scripts of bootstrap-image/node-scripts
 vm-define profile=node
 vm-start profile=node

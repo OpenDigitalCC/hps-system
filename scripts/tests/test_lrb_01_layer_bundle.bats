@@ -710,3 +710,51 @@ CLUSTER_VM_DISKS=ata-D1
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   never -q 'hps-cluster-vm.service' "$CALLS"
 }
+
+# the host VMs of a host that has no cluster VM (docs/BOOTSTRAP.md, "Host VMs"): one instance of hps-host-vm@.service for each record under
+# hps-persist/host-vms, started in the same transaction as the layer's other units, ordered by drop-ins
+host_vm_record() { # NAME ORDER
+  mkdir -p "$HPS_PERSIST/host-vms"
+  printf 'HOST_VM_NAME=%s\nHOST_VM_ORDER=%s\nHOST_VM_NIC_MAC=52:54:00:aa:bb:%02d\nHOST_VM_MEMORY_MIB=2048\nHOST_VM_VCPUS=1\nHOST_VM_BRIDGES=br-prov\n' "$1" "$2" "$2" > "$HPS_PERSIST/host-vms/$1.conf"
+}
+
+@test "the host VMs: one instance each, in the order of their records, with the drop-ins that order them, and the cluster VM's unit is not started" {
+  unpack_layer
+  host_vm_record compute1 20
+  host_vm_record storage1 10
+  disk_host 'IPS_IMAGE=hps-ips:1
+'
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service hps-host-vm@storage1.service hps-host-vm@compute1.service' "$CALLS"
+  never -q 'hps-cluster-vm.service' "$CALLS"
+  [ -f "$HPS_ROOT/run/systemd/system/hps-host-vm@.service" ]
+  [ ! -e "$HPS_ROOT/run/systemd/system/hps-host-vm@storage1.service.d" ]
+  [ "$(sed -n 's/^After=//p' "$HPS_ROOT/run/systemd/system/hps-host-vm@compute1.service.d/10-order.conf")" == "hps-host-vm@storage1.service" ]
+  grep -q 'systemctl daemon-reload' "$CALLS"
+}
+
+@test "the host VMs: a host with no record starts none and keeps the line it had; a record next to a cluster VM record starts the cluster VM and says so; a RAM boot starts none" {
+  unpack_layer
+  disk_host
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  never -q 'hps-host-vm' "$CALLS"
+  [[ "$output" == *"holds no cluster VM record: hps-cluster-vm.service is not started"* ]]
+  : > "$CALLS"
+  host_vm_record storage1 10
+  disk_host 'CLUSTER_VM_NIC_MAC=52:54:00:aa:bb:03
+CLUSTER_VM_DISKS=ata-D1
+'
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"a host has either, so no host VM is started"* ]]
+  grep -q 'hps-cluster-vm.service' "$CALLS"
+  never -q 'start.*hps-host-vm@' "$CALLS"
+  : > "$CALLS"
+  printf 'IPS_ADDRESS=10.9.9.9\n' > "$HPS_PERSIST/bootstrap.conf"
+  echo "BOOT_IMAGE=/vmlinuz boot=live ip=dhcp hps.ips=10.9.9.9 hps.mac=aa:bb:cc:dd:ee:ff hps.domain=lab.test" > "$HPS_CMDLINE"
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  never -q 'hps-host-vm@' "$CALLS"
+}

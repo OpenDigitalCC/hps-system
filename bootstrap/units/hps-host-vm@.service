@@ -1,0 +1,36 @@
+[Unit]
+Description=Host VM %i of this disk host (vm-define and vm-start from its record on hps-persist)
+Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
+# One instance per host VM (hps-bootstrap host-vm-add). The record is on hps-persist; nothing here needs the boot server or the state
+# volume. The bridges carry the VM's NICs and libvirt runs it. A stop of the host stops each instance before libvirt and the bridges go
+# (the order is reversed), so the VMs are asked to shut down first.
+Wants=hps-bridges.service libvirtd.service
+After=hps-layer-init.service hps-network.service hps-bridges.service libvirtd.service
+# The boot server container (hps-ips.service) is started by init where bootstrap.conf names its image. The VMs start after it: ordering
+# only, with no Requires= or Wants=, so a host with no container, or one whose container fails, still starts them, and they then network-boot
+# from whichever boot server answers.
+After=hps-ips.service
+# The order between the instances (storage hosts before compute hosts) is a drop-in per instance, hps-host-vm@NAME.service.d/10-order.conf,
+# that init and bootstrap-host-vm write from HOST_VM_ORDER: After= every instance of a lower order, and nothing else. The stop runs in the
+# reverse of that order.
+ConditionPathExists=/hps-persist/host-vms/%i.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# the firmware paths of this image's OVMF (vm-define reads HPS_OVMF_CODE and HPS_OVMF_VARS); layer-init writes the file
+EnvironmentFile=-/etc/default/hps-bootstrap
+ExecStart=/usr/local/sbin/host-vm-ensure start %i
+# an ordered shutdown of the VM, then a power off after 180 s (host-vm-ensure stop); the unit's bound is above that
+ExecStop=/usr/local/sbin/host-vm-ensure stop %i
+TimeoutStartSec=300
+TimeoutStopSec=270
+# a disk or a bridge that did not come, or a node script that failed, is tried again; a bad record (exit 3) is not
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=3
+SyslogIdentifier=hps-host-vm
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+#
+# bootstrap-host-vm - the records of the host VMs of this disk host, so that the layer starts them with no boot server
+# (hps-host-vm@NAME.service, host-vm-ensure). A host with no cluster VM runs several named VMs above its layer (docs/BOOTSTRAP.md,
+# "Host VMs"); each has one record file, <persist>/host-vms/NAME.conf. Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap host-vm-add|change|remove|start|stop` over ctrl-exec. It writes the record files
+# (the old file kept as NAME.conf.prev, the new one put in place by rename), the ordering drop-ins of the instances of the unit, and
+# starts or stops an instance. No disk is opened, written or labelled, no VM is defined here (host-vm-ensure does that at the start of
+# the unit), and the registry is the verb's.
+#
+# Usage: bootstrap-host-vm --set NAME --mac aa:bb:cc:dd:ee:ff --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...]
+#                          [--reserve MIB] [--apply]
+#        bootstrap-host-vm --remove NAME [--apply]
+#        bootstrap-host-vm --start NAME [--apply]
+#        bootstrap-host-vm --stop NAME [--apply]
+#
+# NAME      1 to 17 characters of a-z 0-9 and -, the name of the libvirt domain (the serials of its disks, NAME-d1, NAME-d2, ..., then fit
+#           the 20 characters a virtio disk allows).
+# --mac     the MAC of the VM's first NIC and the registry MAC of the VM (one machine, one MAC), lower case, unicast.
+# --order   0 to 99: the VMs of a lower order start first (a storage host before a compute host); the same order, no order between them.
+# --disk    a whole disk of this host by its stable name under /dev/disk/by-id, 0 to 8, each once and none of another host VM's; their
+#           order is the order of the VM's disks. None: the VM boots from the network into RAM (a compute host).
+# --bridge  the bridges the VM's NICs join, 1 to 4, each once, in the order of the NICs; the first carries --mac and boots from the
+#           network. Default: BOOT_BRIDGE of bootstrap.conf (br-prov), one NIC.
+# --reserve MiB the layer keeps; the host VMs together get the host's RAM less that. Default 8192 (what host-reserve-apply keeps on a base host).
+# --remove  stops the instance if it runs (the VM is asked to shut down and is powered off after a bound) and takes the record away.
+#           No disk is touched and the VM's definition is left in libvirt.
+# --start   starts the instance (not waited for) unless it runs; --stop stops it (an ordered shutdown, bounded) until the host's next start.
+# With --set and --apply the instance is started (not waited for) unless it runs.
+#
+# The refusals, each one line and each before anything is written (exit 3): no bootstrap.conf; a host that has a cluster VM (a host has
+# either one or host VMs); a MAC that is not lower-case unicast, is the boot NIC's or is another host VM's; a disk id that is not a name
+# under /dev/disk/by-id, is not there, is not a whole disk, is a disk of the layer itself (read as disk-show reads them) or is named by
+# another host VM; memory under 1024 MiB or above the host's, the memory of all host VMs above the host's RAM less the reserve or above
+# the memory budget of its guests (guest_mem_max_mib of /run/hps/host-reserve, when host-reserve-apply has written it); the vcpus of all
+# host VMs above the host's CPUs; a change of a VM that is running (the unit is active or virsh says the VM is not shut off).
+# Output: "+ <step>" lines, then
+#   HOST-VM name=<n> order=<o> mac=<mac> memory=<MiB> vcpus=<n> bridges=<br,br> disks=<id,id|none> new|changed|unchanged [dry-run]
+#   and DRY-RUN nothing was changed.
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_HVM_DIR, HPS_HVM_UNIT_DIR, HPS_CVM_SYSTEMCTL, HPS_CVM_VIRSH, HPS_CVM_NO_ROOT_CHECK,
+# HPS_CVM_MEMINFO, HPS_CVM_NCPU, HPS_CVM_RUN_DIR, HPS_DISK_BY_ID.
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-host-vm: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+export HPS_PERSIST=$PERSIST
+SYSTEMCTL=${HPS_CVM_SYSTEMCTL:-systemctl}
+VIRSH=${HPS_CVM_VIRSH:-virsh}
+BYID=${HPS_DISK_BY_ID:-/dev/disk/by-id}
+MEMINFO=${HPS_CVM_MEMINFO:-/proc/meminfo}
+DEFAULT_RESERVE=8192
+MIN_MEMORY=1024
+RUN_DIR=${HPS_CVM_RUN_DIR:-/run/hps}
+
+log() { printf '[bootstrap-host-vm] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '14,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+
+ACTION="" NAME="" MAC="" MEMORY="" VCPUS="" ORDER="" RESERVE="" APPLY=0
+DISKS=() BRIDGES=()
+while (($#)); do
+  case $1 in
+    --set | --remove | --start | --stop)
+      [[ $# -ge 2 && -z $ACTION ]] || usage
+      ACTION=${1#--} NAME=$2
+      shift 2
+      ;;
+    --mac) [[ $# -ge 2 ]] || usage; MAC=$2; shift 2 ;;
+    --disk) [[ $# -ge 2 ]] || usage; DISKS+=("$2"); shift 2 ;;
+    --bridge) [[ $# -ge 2 ]] || usage; BRIDGES+=("$2"); shift 2 ;;
+    --memory) [[ $# -ge 2 ]] || usage; MEMORY=$2; shift 2 ;;
+    --vcpus) [[ $# -ge 2 ]] || usage; VCPUS=$2; shift 2 ;;
+    --order) [[ $# -ge 2 ]] || usage; ORDER=$2; shift 2 ;;
+    --reserve) [[ $# -ge 2 ]] || usage; RESERVE=$2; shift 2 ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+[[ -n $ACTION ]] || { log "one of --set, --remove, --start, --stop is needed"; usage; }
+if [[ $ACTION != set ]]; then
+  [[ -z $MAC$MEMORY$VCPUS$ORDER$RESERVE && ${#DISKS[@]} -eq 0 && ${#BRIDGES[@]} -eq 0 ]] || { log "--$ACTION takes no other option but --apply"; usage; }
+else
+  [[ -n $MAC && -n $MEMORY && -n $VCPUS && -n $ORDER ]] || { log "--mac, --memory, --vcpus and --order are needed with --set"; usage; }
+fi
+[[ $NAME =~ ^[a-z0-9]([a-z0-9-]{0,15}[a-z0-9])?$ ]] || refuse "the name of a host VM is 1 to 17 characters of a-z, 0-9 and - (not first or last): $NAME"
+
+if [[ -z ${HPS_CVM_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "changing the host VMs needs root"; fi
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+
+HVMDIR=$(hvm_dir)
+RECORD=$HVMDIR/$NAME.conf
+UNIT=$(hvm_unit "$NAME")
+
+# vm_running: the unit is active or the VM is in any state but shut off
+vm_running() {
+  local st
+  if $SYSTEMCTL is-active --quiet "$UNIT" 2> /dev/null; then return 0; fi
+  if command -v "$VIRSH" > /dev/null 2>&1; then
+    st=$("$VIRSH" domstate "$NAME" 2> /dev/null | head -n 1 || true)
+    [[ -n $st && $st != "shut off" ]] && return 0
+  fi
+  return 1
+}
+
+# apply_units: the ordering drop-ins of every instance from the records, then systemd reads them
+apply_units() {
+  hvm_write_dropins || { log "cannot write the ordering of the units"; exit 1; }
+  $SYSTEMCTL daemon-reload 2> /dev/null || log "warning: systemd did not reload: the order takes effect at the next reload"
+}
+
+if [[ $ACTION == remove ]]; then
+  if [[ ! -f $RECORD ]]; then
+    echo "HOST-VM remove: no record of $NAME, nothing to remove"
+    exit 0
+  fi
+  if $SYSTEMCTL is-active --quiet "$UNIT" 2> /dev/null; then
+    step "stop $UNIT (the VM is asked to shut down, and powered off after the bound of the unit)"
+  fi
+  step "$RECORD removed (the old file kept as $NAME.conf.prev); the ordering of the other VMs is written again; no disk is touched"
+  if ((APPLY == 0)); then
+    printf 'HOST-VM remove name=%s dry-run\n' "$NAME"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  if $SYSTEMCTL is-active --quiet "$UNIT" 2> /dev/null; then
+    $SYSTEMCTL stop "$UNIT" || { log "$UNIT did not stop: the record is as it was"; exit 1; }
+  fi
+  $SYSTEMCTL reset-failed "$UNIT" 2> /dev/null || true
+  mv -f -- "$RECORD" "$RECORD.prev" || { log "cannot take $RECORD away"; exit 1; }
+  apply_units
+  printf 'HOST-VM remove name=%s\n' "$NAME"
+  echo "HOST-VM removed: no disk was touched; the definition of $NAME is left in libvirt"
+  exit 0
+fi
+
+if [[ $ACTION == start || $ACTION == stop ]]; then
+  [[ -f $RECORD ]] || refuse "there is no record of the host VM $NAME on this host ($RECORD)"
+  active=no
+  if $SYSTEMCTL is-active --quiet "$UNIT" 2> /dev/null; then active=yes; fi
+  if [[ $ACTION == start ]]; then
+    if [[ $active == yes ]]; then
+      echo "HOST-VM start name=$NAME: $UNIT runs already"
+      exit 0
+    fi
+    step "start $UNIT (not waited for; the VM network-boots)"
+    if ((APPLY == 0)); then
+      printf 'HOST-VM start name=%s dry-run\n' "$NAME"
+      echo "DRY-RUN nothing was changed"
+      exit 0
+    fi
+    $SYSTEMCTL reset-failed "$UNIT" 2> /dev/null || true
+    $SYSTEMCTL start --no-block "$UNIT" || { log "$UNIT could not be started"; exit 1; }
+    printf 'HOST-VM start name=%s\n' "$NAME"
+    echo "HOST-VM done: $UNIT is started (its state: hps-bootstrap host-vm-list HOST)"
+    exit 0
+  fi
+  if [[ $active == no ]] && ! vm_running; then
+    echo "HOST-VM stop name=$NAME: $UNIT is not running"
+    exit 0
+  fi
+  step "stop $UNIT (the VM is asked to shut down, and powered off after the bound of the unit; it starts again at the next start of the host)"
+  if ((APPLY == 0)); then
+    printf 'HOST-VM stop name=%s dry-run\n' "$NAME"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  $SYSTEMCTL stop "$UNIT" || { log "$UNIT did not stop"; exit 1; }
+  printf 'HOST-VM stop name=%s\n' "$NAME"
+  echo "HOST-VM done: $UNIT is stopped"
+  exit 0
+fi
+
+# ---- --set: the values -----------------------------------------------------------------------------------------------------------
+# a host has either a cluster VM or host VMs
+[[ -z $(conf_get CLUSTER_VM_NIC_MAC) ]] || refuse "this host has a cluster VM (CLUSTER_VM_NIC_MAC in bootstrap.conf): a host has either a cluster VM or host VMs, never both (hps-bootstrap cluster-vm HOST --remove --apply first)"
+
+conf_check_value mac "$MAC" || refuse "--mac is a lower-case MAC aa:bb:cc:dd:ee:ff: $MAC"
+((16#${MAC:0:2} % 2 == 0)) || refuse "--mac $MAC is a group (multicast) address: a machine's NIC has a unicast one"
+[[ $MAC != 00:00:00:00:00:00 ]] || refuse "--mac is the all-zero address"
+[[ $MAC != "$(conf_get BOOT_NIC_MAC)" ]] || refuse "--mac $MAC is the MAC of this host's own boot NIC (BOOT_NIC_MAC): the VM needs one of its own"
+num_re='^[1-9][0-9]{0,8}$'
+[[ $MEMORY =~ $num_re ]] || refuse "--memory is a whole number of MiB: $MEMORY"
+[[ $VCPUS =~ $num_re ]] || refuse "--vcpus is a whole number: $VCPUS"
+[[ $ORDER =~ ^[0-9]{1,2}$ ]] || refuse "--order is a whole number from 0 to 99: $ORDER"
+[[ -z $RESERVE || $RESERVE =~ $num_re || $RESERVE == 0 ]] || refuse "--reserve is a whole number of MiB: $RESERVE"
+ORDER=$((10#$ORDER))
+RESERVE=${RESERVE:-$DEFAULT_RESERVE}
+((${#DISKS[@]} <= 8)) || refuse "at most 8 disks go to a host VM (vm-define takes no more): ${#DISKS[@]} given"
+seen=" "
+for id in "${DISKS[@]}"; do
+  [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$ && $id != *..* ]] || refuse "--disk is a name under /dev/disk/by-id (letters, digits and . _ : @ + -): $id"
+  [[ $seen != *" $id "* ]] || refuse "--disk $id is given twice"
+  seen+="$id "
+done
+[[ ${#BRIDGES[@]} -gt 0 ]] || BRIDGES=("$(conf_get BOOT_BRIDGE br-prov)")
+((${#BRIDGES[@]} <= 4)) || refuse "at most 4 bridges (NICs) go to a host VM: ${#BRIDGES[@]} given"
+seen=" "
+for b in "${BRIDGES[@]}"; do
+  conf_check_value bridge "$b" || refuse "--bridge is br-NAME (letters, digits and -, at most 15 characters): $b"
+  [[ $seen != *" $b "* ]] || refuse "--bridge $b is given twice"
+  seen+="$b "
+done
+
+# the other host VMs: none may have this MAC or one of these disks, and their memory and vcpus count against the host with this one's
+total_mem=$MEMORY total_cpus=$VCPUS
+while IFS= read -r other; do
+  [[ -n $other && $other != "$NAME" ]] || continue
+  [[ $(hvm_get "$other" HOST_VM_NIC_MAC) != "$MAC" ]] || refuse "--mac $MAC is the MAC of the host VM $other"
+  IFS=, read -r -a odisks <<< "$(hvm_get "$other" HOST_VM_DISKS)"
+  for id in "${DISKS[@]}"; do
+    for od in "${odisks[@]}"; do
+      [[ $od != "$id" ]] || refuse "disk $id is named by the host VM $other: a whole disk goes to one VM"
+    done
+  done
+  m=$(hvm_get "$other" HOST_VM_MEMORY_MIB 0)
+  c=$(hvm_get "$other" HOST_VM_VCPUS 0)
+  [[ $m =~ ^[0-9]+$ ]] || m=0
+  [[ $c =~ ^[0-9]+$ ]] || c=0
+  total_mem=$((total_mem + m))
+  total_cpus=$((total_cpus + c))
+done < <(hvm_names)
+
+host_mib=$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' "$MEMINFO" 2> /dev/null || true)
+[[ $host_mib =~ ^[0-9]+$ && $host_mib -gt 0 ]] || refuse "the host's RAM cannot be read from $MEMINFO"
+host_cpus=${HPS_CVM_NCPU:-$(nproc --all 2> /dev/null || true)}
+[[ $host_cpus =~ ^[1-9][0-9]*$ ]] || refuse "the host's CPU count cannot be read"
+((MEMORY <= host_mib)) || refuse "--memory $MEMORY MiB is above the host's RAM ($host_mib MiB)"
+((MEMORY >= MIN_MEMORY)) || refuse "--memory $MEMORY MiB is under $MIN_MEMORY MiB"
+((VCPUS <= host_cpus)) || refuse "--vcpus $VCPUS is above the host's CPUs ($host_cpus)"
+avail=$((host_mib - RESERVE))
+if ((total_mem > avail)); then
+  refuse "the host VMs would hold $total_mem MiB together ($MEMORY MiB for $NAME), above the host's RAM $host_mib MiB less the layer's reserve $RESERVE MiB ($avail MiB)"
+fi
+# the guests' memory budget of this host (machine.slice MemoryMax, which host-reserve-apply sets from the cluster key host_reserve_mem_mib and
+# writes to $RUN_DIR/host-reserve): vm-start refuses a guest above it, so a record that would only fail at the start is refused here
+budget=$(sed -n -E 's/.*\bguest_mem_max_mib=([0-9]+).*/\1/p' "$RUN_DIR/host-reserve" 2> /dev/null | head -n 1 || true)
+if [[ $budget =~ ^[0-9]+$ ]] && ((total_mem > budget)); then
+  refuse "the host VMs would hold $total_mem MiB together, above the memory budget of this host's guests ($budget MiB: its RAM less host_reserve_mem_mib, set by host-reserve-apply): vm-start would refuse it; lower the memory of a VM, or lower the cluster key host_reserve_mem_mib"
+fi
+((total_cpus <= host_cpus)) || refuse "the host VMs would hold $total_cpus vcpus together ($VCPUS for $NAME), above the host's CPUs ($host_cpus)"
+
+# ---- the disks: present, whole, and none of the layer's own ---------------------------------------------------------------------
+if ((${#DISKS[@]} > 0)); then
+  command -v lsblk > /dev/null 2>&1 || { log "missing tool: lsblk (Debian package util-linux)"; exit 4; }
+  own=$(layer_own_disks)
+  [[ -n $own ]] || refuse "the layer's own boot and state disks cannot be told (no partition labelled hps-persist or hps-boot, no STATE_DEVICE): no disk is handed over until they can"
+  for id in "${DISKS[@]}"; do
+    [[ -e $BYID/$id ]] || refuse "disk $id does not exist on this host (no $BYID/$id)"
+    dev=$(readlink -f -- "$BYID/$id")
+    typ=$(lsblk -n -d -o TYPE -- "$dev" 2> /dev/null | head -n 1 || true)
+    [[ $typ == disk ]] || refuse "disk $id is not a whole disk (it is '${typ:-unknown}'): a partition, an array or a mapped device is never handed over"
+    if grep -qxF -- "$dev" <<< "$own"; then
+      refuse "disk $id ($dev) is a disk of the layer itself (it holds the boot, state or persist partitions or the recovery device): it is never handed to a VM"
+    fi
+  done
+fi
+
+# ---- new, changed or the same; a change of a running VM is refused ---------------------------------------------------------------
+disks_csv=$(IFS=,; printf '%s' "${DISKS[*]}")
+bridges_csv=$(IFS=,; printf '%s' "${BRIDGES[*]}")
+reg_mac=${MAC//:/}
+kind=new
+if [[ -f $RECORD ]]; then
+  if [[ $(hvm_get "$NAME" HOST_VM_NIC_MAC) == "$MAC" && $(hvm_get "$NAME" HOST_VM_REGISTRY_MAC) == "$reg_mac" && $(hvm_get "$NAME" HOST_VM_ORDER) == "$ORDER" \
+    && $(hvm_get "$NAME" HOST_VM_MEMORY_MIB) == "$MEMORY" && $(hvm_get "$NAME" HOST_VM_VCPUS) == "$VCPUS" \
+    && $(hvm_get "$NAME" HOST_VM_BRIDGES) == "$bridges_csv" && $(hvm_get "$NAME" HOST_VM_DISKS) == "$disks_csv" ]]; then
+    kind=unchanged
+  else
+    kind=changed
+  fi
+fi
+if [[ $kind == changed ]] && vm_running; then
+  refuse "the host VM $NAME is running: a change takes effect at a start (hps-bootstrap host-vm-stop HOST $NAME --apply first)"
+fi
+
+step "$RECORD: order=$ORDER mac=$MAC memory=$MEMORY vcpus=$VCPUS bridges=$bridges_csv disks=${disks_csv:-none} (the old file kept as $NAME.conf.prev); the ordering of the units is written again"
+((APPLY == 0)) || [[ $kind == unchanged ]] || step "start $UNIT (not waited for)"
+summary="name=$NAME order=$ORDER mac=$MAC memory=$MEMORY vcpus=$VCPUS bridges=$bridges_csv disks=${disks_csv:-none} $kind"
+if ((APPLY == 0)); then
+  printf 'HOST-VM %s dry-run\n' "$summary"
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+if [[ $kind != unchanged ]]; then
+  mkdir -p -- "$HVMDIR" || { log "cannot make $HVMDIR"; exit 1; }
+  if [[ ! -f $RECORD ]]; then
+    printf '# the host VM %s of this disk host, written by hps-bootstrap host-vm-add; read by host-vm-ensure\n' "$NAME" > "$RECORD" || { log "cannot write $RECORD"; exit 1; }
+  fi
+  conf_set "$RECORD" "HOST_VM_NAME=$NAME" "HOST_VM_ORDER=$ORDER" "HOST_VM_REGISTRY_MAC=$reg_mac" "HOST_VM_NIC_MAC=$MAC" "HOST_VM_MEMORY_MIB=$MEMORY" \
+    "HOST_VM_VCPUS=$VCPUS" "HOST_VM_BRIDGES=$bridges_csv" "HOST_VM_DISKS=$disks_csv" || { log "cannot write $RECORD: $CONF_ERR"; exit 1; }
+  conf_load "$RECORD" || { log "the record written does not parse: $CONF_ERR"; exit 1; }
+fi
+apply_units
+printf 'HOST-VM %s\n' "$summary"
+if $SYSTEMCTL is-active --quiet "$UNIT" 2> /dev/null; then
+  echo "HOST-VM done: $UNIT runs already"
+else
+  $SYSTEMCTL reset-failed "$UNIT" 2> /dev/null || true
+  $SYSTEMCTL start --no-block "$UNIT" 2> /dev/null || log "warning: $UNIT could not be started now; the layer starts it at its next start"
+  echo "HOST-VM done: $UNIT is started (the VM network-boots; its state: hps-bootstrap host-vm-list HOST)"
+fi

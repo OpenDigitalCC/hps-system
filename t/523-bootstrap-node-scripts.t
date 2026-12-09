@@ -62,7 +62,7 @@ is(slurp("$w/x/allowlist"), slurp("$tree/bootstrap/allowlist"), 'the bundle\'s a
 my $init = slurp("$tree/bootstrap/init");
 my %started = map { $_ => 1 } $init =~ /\b(hps-[a-z-]+\.(?:service|target|timer))\b/g;
 for my $u (sort keys %started) { ok(-f "$w/x/units/$u", "$u (named by init) is a unit in the bundle") }
-for my $u (map { s{^.*/}{}r } glob("$w/x/units/*")) { ok($started{$u} || $u =~ m{^hps-(?:reserve-refresh.service|state-unlock.service)$}, "$u (in the bundle) is started by init or by a unit init starts") }
+for my $u (map { s{^.*/}{}r } glob("$w/x/units/*")) { ok($started{$u} || $u =~ m{^hps-(?:reserve-refresh.service|state-unlock.service)$} || $u eq 'hps-host-vm@.service',"$u (in the bundle) is started by init or by a unit init starts") }
 # every module the guard loads is in the bundle
 my %need;
 my @q = ('HPS::DhcpGuard', 'HPS::Event');

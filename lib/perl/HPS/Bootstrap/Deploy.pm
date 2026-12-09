@@ -636,6 +636,8 @@ sub cluster_vm ($self, %o) {
     }
 
     my ($vm, $nic, $disks) = $self->cluster_vm_values(%o);
+    fail_with(3, "host $o{host} has host VMs: a host has either a cluster VM or host VMs, never both (hps-bootstrap host-vm-remove them first)")
+        if $reg->host_exists($bsl, 'host_vms');
     # refusals that need the registry, before the host is asked anything and before anything is written
     if ($cur) {
         fail_with(3, "host $o{host} has a cluster VM with the MAC " . ($cur->{nic_mac} // '?') . ": a changed MAC would change the ZFS host id the VM derives from it; take it away first (--remove --apply)")
@@ -665,6 +667,11 @@ sub cluster_vm ($self, %o) {
         next unless $reg->host_exists($h, 'cluster_vm');
         my $c = $reg->host_get_json($h, 'cluster_vm');
         fail_with(3, "MAC $nic is the cluster VM of host $h") if ref $c eq 'HASH' && ($c->{registry_mac} // '') eq $vm;
+    }
+    for my $h (grep { $_ ne $bsl } $reg->host_list_all) {
+        for my $x ($self->host_vms_of($h)) {
+            fail_with(3, "MAC $nic is the host VM $x->{name} of host $h") if ($x->{registry_mac} // '') eq $vm;
+        }
     }
 
     # the host decides the rest (the layer's own disks, disks that are not there, memory, a running VM) in a dry run that writes nothing
@@ -706,6 +713,213 @@ sub cluster_vm ($self, %o) {
         unshift @notes, "hps-bootstrap: cluster_vm written on $bsl" . ($linked ? " and bootstrap_host on $vm" : '');
     }
     return { %$r, args => \@args, mac => $bsl, notes => \@notes, record => $rec };
+}
+
+# The host VMs of a disk host (docs/BOOTSTRAP.md, "Host VMs"): a host that has no cluster VM runs several named VMs above its layer. One
+# registry key and one file per VM: the key host_vms on the record of the bootstrap host (a JSON array of objects: name, order, registry_mac,
+# nic_mac, memory_mib, vcpus, bridges and disks), bootstrap_host on the record of each VM when that record exists (as for the cluster VM),
+# and /hps-persist/host-vms/NAME.conf on the host (bootstrap-host-vm, which also holds every check that needs the host). The verbs are
+# host-vm-add, host-vm-change, host-vm-remove, host-vm-list, host-vm-start and host-vm-stop; each of the first three is a dry run unless
+# apply, and so are start and stop.
+sub host_vm_name ($self, $name) {
+    fail_with(2, 'the name of a host VM is 1 to 17 characters of a-z, 0-9 and - (not first or last): ' . ($name // ''))
+        unless defined $name && $name =~ /\A[a-z0-9](?:[a-z0-9-]{0,15}[a-z0-9])?\z/;
+    return $name;
+}
+
+# the records of the host VMs of a bootstrap host, by name
+sub host_vms_of ($self, $bsl) {
+    my $reg = $self->{registry};
+    my $v = $reg->host_exists($bsl, 'host_vms') ? $reg->host_get_json($bsl, 'host_vms') : undef;
+    return () unless ref $v eq 'ARRAY';
+    return sort { $a->{name} cmp $b->{name} } grep { ref $_ eq 'HASH' && defined $_->{name} } @$v;
+}
+
+sub host_vms_write ($self, $bsl, @recs) {
+    my $reg = $self->{registry};
+    if (@recs) { $reg->host_set($bsl, 'host_vms', [ sort { $a->{name} cmp $b->{name} } @recs ]) }
+    elsif ($reg->host_exists($bsl, 'host_vms')) { $reg->host_unset($bsl, 'host_vms') }
+    return 1;
+}
+
+# the host's answer to a call, or the refusal: node scripts of the layer answer a refusal with exit 3 and a line on stderr
+sub host_vm_call ($self, $bsl, $script, @args) {
+    return $self->{runner}->call(mac => $bsl, script => $script, args => \@args);
+}
+
+sub host_vm_set ($self, $mode, %o) {
+    my $bsl = $self->bsl_mac($o{host});
+    my $reg = $self->{registry};
+    my $name = $self->host_vm_name($o{name});
+    my $js = JSON::PP->new->canonical;
+    my @cur = $self->host_vms_of($bsl);
+    my ($old) = grep { $_->{name} eq $name } @cur;
+    fail_with(3, "host $o{host} has a cluster VM: a host has either a cluster VM or host VMs, never both (hps-bootstrap cluster-vm $o{host} --remove --apply first)")
+        if $reg->host_exists($bsl, 'cluster_vm');
+    fail_with(3, "host $o{host} has a host VM $name already: hps-bootstrap host-vm-change changes it") if $mode eq 'add' && $old;
+    fail_with(3, "host $o{host} has no host VM $name: hps-bootstrap host-vm-add makes it") if $mode eq 'change' && !$old;
+
+    # the figures: given, else (a change) those of the record
+    my %v;
+    for my $k (qw(mac memory vcpus order)) {
+        my $given = $o{$k};
+        if (!defined $given && $old) {
+            $given = { mac => $old->{nic_mac}, memory => $old->{memory_mib}, vcpus => $old->{vcpus}, order => $old->{order} }->{$k};
+        }
+        fail_with(2, "--$k is needed") unless defined $given;
+        $v{$k} = $given;
+    }
+    my $m = eval { HPS::Registry::normalise_mac($v{mac}) };
+    fail_with(2, "--mac is a MAC address aa:bb:cc:dd:ee:ff: $v{mac}") unless defined $m;
+    fail_with(2, "--mac $v{mac} is a group (multicast) or all-zero address: a machine's NIC has a unicast one")
+        if hex(substr($m, 0, 2)) & 1 || $m eq '000000000000';
+    my $nic = join(':', $m =~ /([0-9a-f]{2})/g);
+    for my $k (qw(memory vcpus)) { fail_with(2, "--$k is a whole number: $v{$k}") unless $v{$k} =~ /\A[1-9][0-9]{0,8}\z/ }
+    fail_with(2, "--order is a whole number from 0 to 99: $v{order}") unless $v{order} =~ /\A[0-9]{1,2}\z/;
+    $v{order} += 0;
+    fail_with(2, "--reserve is a whole number of MiB: $o{reserve}") if defined $o{reserve} && $o{reserve} !~ /\A(?:0|[1-9][0-9]{0,8})\z/;
+    my @disks = @{ $o{disks} // [] } ? @{ $o{disks} } : $old ? @{ $old->{disks} // [] } : ();
+    fail_with(2, 'at most 8 disks are handed to a host VM (vm-define takes no more)') if @disks > 8;
+    my %seen;
+    for my $d (@disks) {
+        fail_with(2, "--disk is a name under /dev/disk/by-id (letters, digits and . _ : @ + -): $d")
+            unless $d =~ /\A[A-Za-z0-9][A-Za-z0-9._:\@\+-]{0,199}\z/ && $d !~ /\.\./;
+        fail_with(2, "--disk $d is given twice") if $seen{$d}++;
+    }
+    my @bridges = @{ $o{bridges} // [] } ? @{ $o{bridges} } : $old ? @{ $old->{bridges} // [] } : ();
+    fail_with(2, 'at most 4 bridges (NICs) go to a host VM') if @bridges > 4;
+    %seen = ();
+    for my $b (@bridges) {
+        fail_with(2, "--bridge is br-NAME (letters, digits and -, at most 15 characters): $b") unless $b =~ /\Abr-[a-z0-9-]{1,12}\z/;
+        fail_with(2, "--bridge $b is given twice") if $seen{$b}++;
+    }
+
+    # refusals that need the registry, before the host is asked anything and before anything is written
+    if ($old) {
+        fail_with(3, "host VM $name has the MAC " . ($old->{nic_mac} // '?') . ": a changed MAC would change the ZFS host id the VM derives from it; take it away first (host-vm-remove --apply)")
+            if ($old->{registry_mac} // '') ne $m;
+        my @od = ref $old->{disks} eq 'ARRAY' ? @{ $old->{disks} } : ();
+        my $same = @od <= @disks && !grep { $od[$_] ne $disks[$_] } 0 .. $#od;
+        fail_with(3, 'the disks of the record are ' . join(', ', @od) . ": the new list must keep them in that order (the VM names its disks by position, and a pool is made on those names); more disks may follow them; to start again take the VM away first (host-vm-remove --apply)")
+            unless $same;
+    }
+    for my $x (grep { $_->{name} ne $name } @cur) {
+        fail_with(3, "MAC $nic is the MAC of the host VM $x->{name} of $o{host}") if ($x->{registry_mac} // '') eq $m;
+        my %theirs = map { $_ => 1 } @{ $x->{disks} // [] };
+        for my $d (@disks) { fail_with(3, "disk $d is named by the host VM $x->{name}: a whole disk goes to one VM") if $theirs{$d} }
+    }
+    my $owner = $reg->mac_index->{$m};
+    if (defined $owner) {
+        fail_with(3, "MAC $nic is a MAC of the bootstrap host $o{host} itself: the VM needs one of its own") if $owner eq $bsl;
+        fail_with(3, "MAC $nic is held by another host record: it is listed as a NIC of host $owner") if $owner ne $m;
+        my $link = $reg->host_get($m, 'bootstrap_host');
+        my %type = map { $_ => 1 } split /,/, ($reg->host_get($m, 'TYPE') // '');
+        my $why = defined $link && $link ne $bsl ? ", a VM of host $link"
+                : $type{BSL} ? ', a bootstrap host (TYPE BSL)'
+                : $reg->host_exists($m, 'cluster_vm') || $reg->host_exists($m, 'host_vms') ? ', a host that runs VMs of its own'
+                : undef;
+        fail_with(3, "MAC $nic is held by another host record ($m" . (defined $reg->host_get($m, 'HOSTNAME') ? ', ' . $reg->host_get($m, 'HOSTNAME') : '') . "$why)")
+            if defined $why;
+    }
+    for my $h (grep { $_ ne $bsl } $reg->host_list_all) {
+        if ($reg->host_exists($h, 'cluster_vm')) {
+            my $c = $reg->host_get_json($h, 'cluster_vm');
+            fail_with(3, "MAC $nic is the cluster VM of host $h") if ref $c eq 'HASH' && ($c->{registry_mac} // '') eq $m;
+        }
+        for my $x ($self->host_vms_of($h)) {
+            fail_with(3, "MAC $nic is the host VM $x->{name} of host $h") if ($x->{registry_mac} // '') eq $m;
+        }
+    }
+
+    # the host decides the rest (the layer's own disks, disks that are not there, memory and vcpus in total, a running VM)
+    my $res = $o{reserve} // $self->cluster_value('bootstrap_reserve_mem_mib') // CLUSTER_VM_RESERVE_DEFAULT;
+    fail_with(2, "bootstrap_reserve_mem_mib is a whole number of MiB: $res") unless $res =~ /\A(?:0|[1-9][0-9]{0,8})\z/;
+    my @sel = ('--set', $name, '--mac', $nic, '--memory', $v{memory}, '--vcpus', $v{vcpus}, '--order', $v{order}, '--reserve', $res,
+        (map { ('--bridge', $_) } @bridges), (map { ('--disk', $_) } @disks));
+    my $dry = $self->host_vm_call($bsl, 'bootstrap-host-vm', @sel);
+    return { %$dry, args => \@sel, mac => $bsl, notes => [] } if $dry->{rc} != 0;
+    my ($got_bridges) = ($dry->{stdout} // '') =~ /^HOST-VM name=\Q$name\E order=[0-9]+ mac=\S+ memory=[0-9]+ vcpus=[0-9]+ bridges=(\S+) disks=\S+ (?:new|changed|unchanged)\b/m
+        or fail_with(1, 'the host answered with no HOST-VM line: ' . ($dry->{stdout} // '') . ($dry->{stderr} // ''));
+    my $rec = { name => $name, order => $v{order}, registry_mac => $m, nic_mac => $nic, memory_mib => $v{memory} + 0, vcpus => $v{vcpus} + 0,
+        bridges => [ split /,/, $got_bridges ], disks => [@disks] };
+    my $linked = $reg->host_exists($m);
+    my @notes = $linked ? (sprintf('hps-bootstrap: the registry already holds a record of %s (%s, TYPE %s, STATE %s): it is the host VM %s of %s from now on',
+        $nic, $reg->host_get($m, 'HOSTNAME') // 'no name', $reg->host_get($m, 'TYPE') // 'none', $reg->host_get($m, 'STATE') // 'none', $name, $o{host})) : (
+        "hps-bootstrap: the registry has no record of $nic yet: the boot server holds the VM when it first network-boots, and bootstrap_host is written then; run this verb again with the same arguments (it changes nothing else)");
+    return { %$dry, args => \@sel, mac => $bsl, notes => [ "hps-bootstrap: the registry would get host_vms ($name) on $bsl" . ($linked ? " and bootstrap_host on $m" : ''), @notes ] }
+        unless $o{apply};
+
+    # apply: the registry first (the host's dry run has said it can be done), the file next; a failure of the file puts the registry back
+    my $link_was = $linked ? $reg->host_get($m, 'bootstrap_host') : undef;
+    my @new = ((grep { $_->{name} ne $name } @cur), $rec);
+    $self->host_vms_write($bsl, @new) unless $old && $js->encode($old) eq $js->encode($rec);
+    $reg->host_set($m, 'bootstrap_host', $bsl) if $linked && (!defined $link_was || $link_was ne $bsl);
+    my @args = (@sel, '--apply');
+    my $r = $self->host_vm_call($bsl, 'bootstrap-host-vm', @args);
+    if ($r->{rc} != 0) {
+        $self->host_vms_write($bsl, @cur);
+        if ($linked && (!defined $link_was || $link_was ne $bsl)) { if (defined $link_was) { $reg->host_set($m, 'bootstrap_host', $link_was) } else { $reg->host_unset($m, 'bootstrap_host') } }
+        push @notes, 'hps-bootstrap: the host did not take the record: the registry is as it was';
+    }
+    else {
+        unshift @notes, "hps-bootstrap: host_vms ($name) written on $bsl" . ($linked ? " and bootstrap_host on $m" : '');
+    }
+    return { %$r, args => \@args, mac => $bsl, notes => \@notes, record => $rec };
+}
+
+sub host_vm_add ($self, %o) { return $self->host_vm_set('add', %o) }
+sub host_vm_change ($self, %o) { return $self->host_vm_set('change', %o) }
+
+sub host_vm_remove ($self, %o) {
+    my $bsl = $self->bsl_mac($o{host});
+    my $reg = $self->{registry};
+    my $name = $self->host_vm_name($o{name});
+    my @cur = $self->host_vms_of($bsl);
+    my ($old) = grep { $_->{name} eq $name } @cur;
+    my @args = ('--remove', $name);
+    push @args, '--apply' if $o{apply};
+    my $r = $self->host_vm_call($bsl, 'bootstrap-host-vm', @args);
+    my @notes;
+    if ($r->{rc} == 0 && $old) {
+        my $vm = $old->{registry_mac};
+        if (!$o{apply}) {
+            push @notes, "hps-bootstrap: the registry would lose host_vms ($name) of $bsl" . (defined $vm ? " and bootstrap_host of $vm" : '');
+        }
+        else {
+            if (defined $vm && $vm =~ /\A[0-9a-f]{12}\z/ && $reg->host_exists($vm) && ($reg->host_get($vm, 'bootstrap_host') // '') eq $bsl) {
+                $reg->host_unset($vm, 'bootstrap_host');
+                push @notes, "hps-bootstrap: bootstrap_host removed from the record of $vm";
+            }
+            $self->host_vms_write($bsl, grep { $_->{name} ne $name } @cur);
+            push @notes, "hps-bootstrap: host VM $name removed from the record of $bsl";
+        }
+    }
+    return { %$r, args => \@args, mac => $bsl, notes => \@notes };
+}
+
+# start and stop: the unit of one instance, through the host; no registry key changes
+sub host_vm_power ($self, $what, %o) {
+    my $bsl = $self->bsl_mac($o{host});
+    my $name = $self->host_vm_name($o{name});
+    my @args = ("--$what", $name);
+    push @args, '--apply' if $o{apply};
+    my $r = $self->host_vm_call($bsl, 'bootstrap-host-vm', @args);
+    return { %$r, args => \@args, mac => $bsl };
+}
+sub host_vm_start ($self, %o) { return $self->host_vm_power('start', %o) }
+sub host_vm_stop ($self, %o) { return $self->host_vm_power('stop', %o) }
+
+sub host_vm_list ($self, %o) {
+    my $bsl = $self->bsl_mac($o{host});
+    my $r = $self->host_vm_call($bsl, 'host-vm-status');
+    my @notes;
+    if ($r->{rc} == 0) {
+        my %on_host = map { $_ => 1 } ($r->{stdout} // '') =~ /^HOST-VM name=(\S+)/mg;
+        my %in_reg = map { $_->{name} => 1 } $self->host_vms_of($bsl);
+        push @notes, "hps-bootstrap: the registry names the host VM $_ and the host has no record of it" for grep { !$on_host{$_} } sort keys %in_reg;
+        push @notes, "hps-bootstrap: the host has a record of the host VM $_ and the registry does not name it" for grep { !$in_reg{$_} } sort keys %on_host;
+    }
+    return { %$r, args => [], mac => $bsl, notes => \@notes };
 }
 
 1;

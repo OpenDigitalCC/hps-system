@@ -25,7 +25,7 @@
 # itself (boot, state, persist, recovery: the whole disks under the partitions labelled hps-boot, hps-boot-b, hps-persist, hps-esp,
 # hps-bios, hps-state or RECOVERY_LABEL, under STATE_DEVICE and under the mount of hps-persist, read as disk-show reads them);
 # memory above the host's RAM or above the memory budget of its guests (guest_mem_max_mib of /run/hps/host-reserve, when host-reserve-apply has written it), or under 1024 MiB; vcpus above the host's; a change of a VM that is running (the unit is active or
-# virsh says the VM is not shut off); the layer's own disks that cannot be told.
+# virsh says the VM is not shut off); the layer's own disks that cannot be told; a host that runs host VMs (it has either a cluster VM or host VMs).
 # Output: "+ <step>" lines, then
 #   CLUSTER-VM mac=<mac> memory=<MiB> vcpus=<n> bridge=<br> disks=<id,id> new|changed|unchanged [dry-run]   and  DRY-RUN nothing was changed.
 # Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused, 4 a tool is missing.
@@ -125,6 +125,10 @@ if ((REMOVE)); then
   exit 0
 fi
 
+# a host has either a cluster VM or host VMs (docs/BOOTSTRAP.md, "Host VMs")
+hvm_have=$(hvm_names)
+[[ -z $hvm_have ]] || refuse "this host runs host VMs (${hvm_have//$'\n'/ }): a host has either a cluster VM or host VMs, never both (hps-bootstrap host-vm-remove them first)"
+
 # ---- the values --------------------------------------------------------------------------------------------------------------
 conf_check_value mac "$MAC" || refuse "--mac is a lower-case MAC aa:bb:cc:dd:ee:ff: $MAC"
 ((16#${MAC:0:2} % 2 == 0)) || refuse "--mac $MAC is a group (multicast) address: a machine's NIC has a unicast one"
@@ -166,32 +170,7 @@ fi
 # ---- the disks: present, whole, and none of the layer's own -----------------------------------------------------------------
 command -v lsblk > /dev/null 2>&1 || { log "missing tool: lsblk (Debian package util-linux)"; exit 4; }
 
-# own_disks: the real paths of the whole disks the layer itself holds, one per line, from the facts disk-show reports (lsblk): the
-# partitions and arrays with the layer's labels, STATE_DEVICE and what hps-persist is mounted from, each followed down to its disks
-own_disks() {
-  local line seed rx typ label plabel rl s
-  local -a seeds=()
-  rl=$(conf_get RECOVERY_LABEL)
-  rx='^PATH="([^"]*)" TYPE="([^"]*)" LABEL="([^"]*)" PARTLABEL="([^"]*)"$'
-  while IFS= read -r line; do
-    [[ $line =~ $rx ]] || continue
-    label=${BASH_REMATCH[3]} plabel=${BASH_REMATCH[4]}
-    case $label in hps-boot | hps-boot-b | hps-persist) seeds+=("${BASH_REMATCH[1]}") ;; esac
-    case $plabel in hps-bios | hps-esp | hps-boot | hps-persist | hps-state) seeds+=("${BASH_REMATCH[1]}") ;; esac
-    if [[ -n $rl && $label == "$rl" ]]; then seeds+=("${BASH_REMATCH[1]}"); fi
-  done < <(lsblk -P -o PATH,TYPE,LABEL,PARTLABEL 2> /dev/null || true)
-  s=$(conf_get STATE_DEVICE)
-  [[ -z $s ]] || seeds+=("$s")
-  s=$(findmnt -n -o SOURCE --target "$PERSIST" 2> /dev/null | head -n 1 || true)
-  [[ -z $s || $s != /dev/* ]] || seeds+=("$s")
-  for seed in "${seeds[@]}"; do
-    [[ -e $seed ]] || continue
-    while IFS= read -r line; do
-      [[ $line =~ ^([^[:space:]]+)[[:space:]]+disk$ ]] && readlink -f -- "${BASH_REMATCH[1]}"
-    done < <(lsblk -s -n -l -o PATH,TYPE -- "$seed" 2> /dev/null || true)
-  done | sort -u
-}
-own=$(own_disks)
+own=$(layer_own_disks)
 [[ -n $own ]] || refuse "the layer's own boot and state disks cannot be told (no partition labelled hps-persist or hps-boot, no STATE_DEVICE): no disk is handed over until they can"
 
 for id in "${DISKS[@]}"; do
