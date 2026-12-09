@@ -13,6 +13,7 @@ use HPS::Capacity;
 use HPS::Workload::Drain;
 use HPS::Workload::Move;
 use HPS::Workload::Rename;
+use HPS::Workload::Release;
 use HPS::Workload::Migrate;
 use HPS::Workload::Volumes;
 use HPS::Workload::Snapshot;
@@ -59,6 +60,7 @@ Usage:
   hps-workload status  <name> [--vm <vm>] [--dry-run] [--json]   (per VM: its latest utilisation from the hypervisor)
   hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]
   hps-workload rename  <old> <new> [--dry-run] [--json]   (a STOPPED machine under another name, its disks, MACs and address kept; nothing on a node is renamed or copied; run again to finish, run <new> <old> to put it back)
+  hps-workload release <name> [--dry-run] [--json]   (a machine that becomes a host VM of a bootstrap layer host: its workload record and the libvirt definition on its compute host go; only a workload whose every disk is a host_disk, or with none; no disk, host record or reservation is touched; the stored definition stays, create brings the workload back; a compute host that does not answer: registry only)
   hps-workload snapshot <name> <vm> <disk> <snapshot> [--dry-run] [--json]   (a snapshot of the disk of a STOPPED machine, every leg of a mirrored disk as one operation)
   hps-workload snapshots <name> [<vm> <disk>] [--no-probe] [--json]   (the snapshots of a workload's disks and the space each holds)
   hps-workload snapshot-delete <name> <vm> <disk> <snapshot> [--dry-run] [--json]
@@ -645,6 +647,20 @@ sub rename_verb {
     return defined $rc ? $rc : fail_exit($@);
 }
 
+# release <name> (HPS::Workload::Release): the exit status is 0 released or planned, 3 refused (nothing changed), 1 failed.
+sub release_verb {
+    my ($name, $rest, %o) = @_;
+    return usage('release takes <name>, --dry-run and --json') if @$rest || $o{other};
+    my $rc = eval {
+        my $wl = HPS::Workload->new;
+        my $r = HPS::Workload::Release::release($wl, $name, dry_run => $o{dry_run});
+        if ($o{json}) { print JSON::PP->new->canonical->pretty->encode($r) }
+        else { print HPS::Workload::Release::render($r); print "release ok: $name\n" unless $o{dry_run} }
+        return 0;
+    };
+    return defined $rc ? $rc : fail_exit($@);
+}
+
 # migrate <name> [--to <host>] [--cold] (HPS::Workload::Migrate): the exit status is 0 migrated or planned, 3 refused (nothing changed), 1 failed part way.
 sub migrate_verb {
     my ($name, $rest, %o) = @_;
@@ -800,6 +816,7 @@ sub main {
     return move_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'move';
     return migrate_verb($name, \@argv, json => $json, dry_run => $dry, to => $to, cold => $cold, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops)) if $op eq 'migrate';
     return rename_verb($name, \@argv, json => $json, dry_run => $dry, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops || defined $to || $cold)) if $op eq 'rename';
+    return release_verb($name, \@argv, json => $json, dry_run => $dry, other => ($other || $nodes || $nopr || defined $since || defined $afterjob || defined $afternet || $onarr || defined $flavour || defined $egress || defined $dns || defined $pnet || defined $prio || defined $bsrv || defined $bnic || defined $disk_o || defined $dmbps || defined $diops || defined $to || $cold)) if $op eq 'release';
     return forget_verb($name, \@argv, json => $json, dry_run => $dry, other => ($other || $nodes || $nopr || defined $since)) if $op eq 'forget';
     return drain_verb($op, $name, \@argv, json => $json, dry_run => $dry, include_nodes => $nodes, no_migrate => $nomig, migrate => $domig, other => ($other || defined $afterjob || defined $afternet))
         if $op eq 'drain' || $op eq 'undrain';

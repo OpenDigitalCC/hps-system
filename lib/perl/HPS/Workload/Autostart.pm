@@ -51,6 +51,8 @@ use HPS::Freeze ();
 use HPS::Issues ();
 use HPS::GuestHeal ();
 use HPS::Workload::BootServer ();
+use HPS::Workload::HostVm ();
+use HPS::Registry ();
 use HPS::Placement ();
 
 use constant KIND => 'guest-not-running';
@@ -271,6 +273,16 @@ sub _guest ($wl, $g, $mac, $label, %a) {
     my $rv = ref $rec eq 'HASH' && ref $rec->{vms} eq 'HASH' ? $rec->{vms}{$vm} : undef;
     my $now = ref $rv eq 'HASH' && defined $rv->{state} && !ref $rv->{state} ? $rv->{state} : undef;
     return $skip->('the record is gone or unreadable now') unless defined $now || ref $rv eq 'HASH';
+    # A machine that has become a host VM of a bootstrap host (hps-bootstrap host-vm-add) is started by that host, whatever a workload record left behind.
+    if (ref $rv eq 'HASH' && ref $rv->{macs} eq 'ARRAY') {
+        my $layer = HPS::Workload::HostVm::layer_macs($reg);
+        for my $raw (grep { defined && !ref } @{ $rv->{macs} }) {
+            my $n = eval { HPS::Registry::normalise_mac($raw) } // next;
+            my $h = $layer->{$n};
+            return $skip->("its MAC $raw is the host VM $h->{name} of the bootstrap host " . ($h->{hostname} // $h->{host}) . "; that host starts it (hps-workload release $w ends the stale workload record)")
+                if $h && $h->{kind} eq 'host VM';
+        }
+    }
     return $skip->('recorded ' . ($now // 'with no state') . ' now, not running') unless ($now // '') eq 'running';
     my ($state, $detail) = _node_state($wl, $mac, $vm);
     if ($state eq 'running') {
