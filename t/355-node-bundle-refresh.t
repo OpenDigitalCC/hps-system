@@ -30,7 +30,7 @@ sub node {
     my $now = 1_800_000_000;
     my $n = HPS::Node->new(host => 'sch-001', registry => $f->{reg}, storage => $f->{mk}->(), runner => $f->{ce},
         logger => sub { push @ev, "$_[0] $_[1]" }, now => sub { $now }, sleep => sub { $now += $_[0] });
-    return ($n, $f, \@ev);
+    return ($n, $f, \@ev, \$now);
 }
 sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} } } $f->{ce}->calls ] }
 
@@ -40,7 +40,7 @@ sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} }
     my ($n, $f, $ev) = node();
     my $r = $n->bundle_refresh;
     is($r->{rc}, 0, 'bundle_refresh: 0');
-    is_deeply(calls($f), ['bundle-refresh'], 'one call: bundle-refresh with no arguments');
+    is_deeply(calls($f), ['bundle-refresh status', 'bundle-refresh'], 'the bundle id is read first, then one call: bundle-refresh with no arguments');
     is($r->{stdout}, "out of bundle-refresh\n", 'the node output is kept');
     ok(!$r->{absent}, 'not absent');
     is($r->{reason}, '', 'no reason on success');
@@ -84,6 +84,72 @@ sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} }
     unlike($e[0] // '', qr/timed out|bootstrap/, 'the node text is not in the event line');
 }
 
+# --- the real host, 9 December 2026 (tch-003): the node restarts its agent and executor while the call runs, the call is cut with
+# "executor closed before responding", and the refresh took effect. The verb ends ok, by a follow-up read of the bundle id, and raises no alert.
+{
+    my $cut = "executor closed before responding\n";
+    # the node's old bundle does not know the word status (usage, 2); the refresh is cut; the agent is down for one read; then the new bundle answers
+    my ($n, $f, $ev, $now) = node(ce => {
+        rc  => { 'bundle-refresh' => [ 2, 1, 1, 0 ] },
+        out => { 'bundle-refresh' => [ '', '', '', "BUNDLE id=acec911428dd2d30\n" ] },
+        err => { 'bundle-refresh' => [ "Usage: bundle-refresh\n", $cut, "agent unreachable\n", '' ] } });
+    my $t0 = $$now;
+    my $r = $n->bundle_refresh;
+    is($r->{rc}, 0, 'a call cut by the node\'s own agent restart ends rc 0 when the node runs the bundle');
+    ok($r->{cut} && $r->{verified}, '... it says the call was cut and the id verified');
+    is($r->{bundle_id}, 'acec911428dd2d30', '... and which bundle the node runs');
+    is($r->{reason}, '', '... no reason');
+    is_deeply(calls($f), ['bundle-refresh status', 'bundle-refresh', 'bundle-refresh status', 'bundle-refresh status'], 'one id read before, the call, then the id read twice');
+    cmp_ok($$now - $t0, '<=', 90, '... within 90 seconds of waiting');
+    is(scalar(grep { /HPS-ALERT/ } @$ev), 0, 'no alert line for the expected disconnect');
+    my @e = grep { /HPS-EVENT/ } @$ev;
+    like($e[0] // '', qr/pri=notice kind=node subject=sch-001 state=done .*cut by the node's agent restart, the node runs bundle acec911428dd2d30/, 'the done line says so');
+}
+{
+    # an old node that never answers the id read: the cut stays a failure, after at most 90 s, with the alert
+    my ($n, $f, $ev, $now) = node(ce => {
+        rc  => { 'bundle-refresh' => [ 2, 1, (1) x 40 ] },
+        err => { 'bundle-refresh' => [ "Usage: bundle-refresh\n", "executor closed before responding\n", ("agent unreachable\n") x 40 ] } });
+    my $t0 = $$now;
+    my $r = $n->bundle_refresh;
+    is($r->{rc}, 1, 'a cut call whose node never reports a bundle id is a failure');
+    like($r->{reason}, qr/closed before responding; the node did not report another bundle id within 90s/, '... with the reason');
+    cmp_ok($$now - $t0, '>=', 85, 'it waited for the node');
+    cmp_ok($$now - $t0, '<=', 95, '... for 90 seconds at most');
+    ok(scalar(grep { $_ eq 'bundle-refresh status' } @{ calls($f) }) <= 20, '... in a bounded number of reads');
+    is(scalar(grep { /HPS-ALERT pri=warning kind=node subject=sch-001 state=failed/ } @$ev), 1, 'the failure is the alert line');
+}
+{
+    # a node that already told its id, and runs the same one after the cut: the refresh did not take effect
+    my ($n, $f, $ev) = node(ce => {
+        rc  => { 'bundle-refresh' => [ 0, 1, (0) x 40 ] },
+        out => { 'bundle-refresh' => [ "BUNDLE id=1111111111111111\n", '', ("BUNDLE id=1111111111111111\n") x 40 ] },
+        err => { 'bundle-refresh' => [ '', "executor closed before responding\n" ] } });
+    my $r = $n->bundle_refresh;
+    is($r->{rc}, 1, 'the same bundle id after the cut: failed');
+    like($r->{reason}, qr/it runs 1111111111111111/, '... naming the id it runs');
+}
+{
+    # the node told its id before, and another one after: ok
+    my ($n, $f, $ev) = node(ce => {
+        rc  => { 'bundle-refresh' => [ 0, 1, 0 ] },
+        out => { 'bundle-refresh' => [ "BUNDLE id=1111111111111111\n", '', "BUNDLE id=2222222222222222\n" ] },
+        err => { 'bundle-refresh' => [ '', "executor closed before responding\n" ] } });
+    my $r = $n->bundle_refresh;
+    is($r->{rc}, 0, 'another bundle id after the cut: ok');
+    is($r->{bundle_id_before}, '1111111111111111', '... the id before is kept');
+}
+{
+    # a failure that is not the close is not verified and not waited for
+    my ($n, $f, $ev, $now) = node(ce => { rc => { 'bundle-refresh' => [ 2, 1 ] }, err => { 'bundle-refresh' => [ "Usage: x\n", "fetch of bundle: connection timed out\n" ] } });
+    my $t0 = $$now;
+    my $r = $n->bundle_refresh;
+    is($r->{rc}, 1, 'another failure stays a failure');
+    is($$now - $t0, 0, '... with no waiting');
+    is_deeply(calls($f), ['bundle-refresh status', 'bundle-refresh'], '... and no further read');
+    ok(!$r->{cut}, '... not marked cut');
+}
+
 # --- the action is absent in the bundle
 {
     for my $err ("ctrl-exec: script 'bundle-refresh' is not allowed\n", "script not permitted: not in scripts.conf\n") {
@@ -113,7 +179,7 @@ sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} }
     my ($n, $f) = node(late => 2);
     $n->bundle_refresh(wait => 60);
     is($f->{ce}{pings}, 3, 'the agent is pinged until it answers');
-    is_deeply(calls($f), ['bundle-refresh'], '... then the call');
+    is_deeply(calls($f), ['bundle-refresh status', 'bundle-refresh'], '... then the id read and the call');
 }
 {
     my ($n, $f) = node(late => 2);

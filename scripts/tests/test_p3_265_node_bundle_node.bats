@@ -559,6 +559,21 @@ extract_bundle() {
   [[ "$output" == *"bootstrap ran with: refresh"* ]]
 }
 
+@test "bundle-refresh status says the id of the bundle that runs and changes nothing (the check of a refresh whose call was cut)" {
+  run bash "$ROOT/node-manager/bundle/actions/bundle-refresh" status
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"runs no bundle"* ]]
+  mkdir -p "$HPS_RUN_DIR/b/acec911428dd2d30"
+  ln -sfn b/acec911428dd2d30 "$HPS_RUN_DIR/bundle"
+  : > "$CALLS"
+  run bash "$ROOT/node-manager/bundle/actions/bundle-refresh" status
+  [ "$status" -eq 0 ]
+  [ "$output" = "BUNDLE id=acec911428dd2d30" ]
+  ! grep -q '^systemd-run' "$CALLS"
+  run bash "$ROOT/node-manager/bundle/actions/bundle-refresh" status extra
+  [ "$status" -eq 2 ]
+}
+
 @test "bundle-refresh fetches from the address on the node's own kernel line: no argument, no environment of the caller names it" {
   # the script has no variable it reads an address from, and no curl of its own
   ! grep -qE 'curl|wget|hps\.ips|http://' <(grep -v '^#' "$ROOT/node-manager/bundle/actions/bundle-refresh")

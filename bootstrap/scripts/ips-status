@@ -27,6 +27,10 @@
 #       is container (a process of the container's cgroup) or host
 #   remote <a.b.c.0/24> <count>                                 established TCP connections by the /24 of the peer (IPv4; IPv6
 #                                                               peers are counted as "remote ipv6 <count>")
+#   log-forward: unit <active|inactive|failed|absent|unknown>   the layer's log forwarder (hps-log-forward.service), then, from the status file the sender
+#   log-forward: targets <address:port role up|down sent N dropped N; ...>   rewrites at most every 10 s (/run/hps/log-forward.status): its targets (the container and the
+#   log-forward: lines sent <n> dropped <n>                  outer boot server), the lines it sent and dropped, and the last connection error with its time
+#   log-forward: last error <text> | none                    (docs/BOOTSTRAP.md "The layer's logs"); "status file not written" when the sender has not written it
 # Nothing else is printed: no key, no environment, no command line, no port of a peer, no payload. The process name is the command's
 # name as ss gives it, never its arguments.
 #
@@ -34,7 +38,7 @@
 #
 # Test hooks (nothing else): HPS_PERSIST, HPS_IPS_DIR (the state mount), HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_STORAGE_CONF,
 # HPS_IPSSTATUS_SS, HPS_IPSSTATUS_PODMAN, HPS_IPSSTATUS_SYSTEMCTL (the commands), HPS_IPSSTATUS_CGROUP (default /sys/fs/cgroup),
-# HPS_IPSSTATUS_NET (default /sys/class/net).
+# HPS_IPSSTATUS_NET (default /sys/class/net), HPS_IPSSTATUS_LOGFWD (the sender's status file, default /run/hps/log-forward.status).
 
 set -euo pipefail
 umask 077
@@ -45,6 +49,7 @@ PODMAN=${HPS_IPSSTATUS_PODMAN:-podman}
 SYSTEMCTL=${HPS_IPSSTATUS_SYSTEMCTL:-systemctl}
 CGROOT=${HPS_IPSSTATUS_CGROUP:-/sys/fs/cgroup}
 NETDIR=${HPS_IPSSTATUS_NET:-/sys/class/net}
+LOGFWD=${HPS_IPSSTATUS_LOGFWD:-/run/hps/log-forward.status}
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
@@ -208,4 +213,41 @@ while read -r k; do
   [[ -n $k ]] && printf 'remote %s %s\n' "$k" "${nets[$k]}"
 done < <(printf '%s\n' "${!nets[@]}" | sort -V)
 if ((v6 > 0)); then printf 'remote ipv6 %s\n' "$v6"; fi
+# ---- the layer's log forwarder -------------------------------------------------------------------------------------------------------
+# The unit's state, and what the sender last wrote about its targets (hps-log-send: rewritten at most every 10 s). Only fields of the
+# known shapes are printed.
+lf_state=$($SYSTEMCTL is-active hps-log-forward.service 2> /dev/null || true)
+lf_load=$($SYSTEMCTL show -p LoadState --value hps-log-forward.service 2> /dev/null || true)
+if [[ $lf_load == not-found ]]; then lf_state=absent; fi
+case $lf_state in
+  active | inactive | failed | activating | deactivating | absent) ;;
+  *) lf_state=unknown ;;
+esac
+echo "log-forward: unit hps-log-forward.service $lf_state"
+if [[ -r $LOGFWD ]]; then
+  lf_sent="" lf_dropped="" lf_err="" lf_upd="" lf_targets=""
+  while IFS= read -r line || [[ -n $line ]]; do
+    case $line in
+      sent=*) lf_sent=${line#sent=} ;;
+      dropped=*) lf_dropped=${line#dropped=} ;;
+      updated=*) lf_upd=${line#updated=} ;;
+      last_error=*) lf_err=${line#last_error=} ;;
+      target=*)
+        if [[ $line =~ ^target=([A-Za-z0-9.:-]{1,64})\ port=([0-9]{1,5})\ role=(container|outer)\ state=(up|down)\ sent=([0-9]+)\ dropped=([0-9]+)$ ]]; then
+          lf_targets+="${lf_targets:+; }${BASH_REMATCH[1]}:${BASH_REMATCH[2]} ${BASH_REMATCH[3]} ${BASH_REMATCH[4]} sent ${BASH_REMATCH[5]} dropped ${BASH_REMATCH[6]}"
+        fi
+        ;;
+    esac
+  done < "$LOGFWD"
+  [[ $lf_sent =~ ^[0-9]+$ ]] || lf_sent=0
+  [[ $lf_dropped =~ ^[0-9]+$ ]] || lf_dropped=0
+  lf_err=$(printf '%s' "$lf_err" | tr -cd '[:print:]' | head -c 200)
+  echo "log-forward: targets ${lf_targets:-none}"
+  echo "log-forward: lines sent $lf_sent dropped $lf_dropped"
+  echo "log-forward: last error ${lf_err:-none}"
+  if [[ $lf_upd =~ ^[0-9]+$ ]]; then echo "log-forward: status written $(($(date +%s) - lf_upd)) s ago"; fi
+else
+  echo "log-forward: status file not written (the sender writes $LOGFWD while it runs)"
+fi
+
 exit 0

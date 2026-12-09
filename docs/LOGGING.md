@@ -81,6 +81,9 @@ exists. Only when syslog is unavailable does it fall back to
 
 A bootstrap layer host forwards the journal of its own units the same way (`hps-log-forward.service`, docs/BOOTSTRAP.md "The layer's logs"): its lines are in
 `hps-log host HOST` with the host's name, from the first boot of the layer, and a line that may carry a key is sent as `[redacted]`.
+A layer host that runs its own boot server in a container is a registered host of an outer boot server and not of its own container's cluster, so
+it sends to both (docs/BOOTSTRAP.md "The layer's logs"): the outer one finds it by `hps-log host HOST`, and the container keeps the lines under the
+host's address, where `hps-log source ADDRESS` reads them.
 A node forwards its syslog to the IPS on port 514. rsyslog files each node by
 source address, in the format `<timestamp> <source ip> [<hostname>] <tag>
 <message>`. Compute nodes also write one line per mirror-leg failure and
@@ -601,6 +604,8 @@ operator runs it through `hps-op` (`docs/OPERATOR.md`); the cluster browser's
     hps-log events [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
     hps-log audit [--lines N] [--since T] [--grep WORD] [--json]
     hps-log host <mac|hostname> [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
+    hps-log source <ipv4> [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
+    hps-log sources [--json]
     hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
     hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]
     hps-log tenant <name> [--host H] [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
@@ -630,6 +635,18 @@ operator runs it through `hps-op` (`docs/OPERATOR.md`); the cluster browser's
   address it sent from, so its lines are read from every address the registry
   knows for it: its current `IP`, then each IPv4 address its stored audit
   recorded (the audit boot's DHCP address). The directories are merged by time.
+
+`source`
+: One IPv4 address: the lines rsyslog filed under that source address, whether or not a registered host has it, in the form of `host`. rsyslog files
+  every remote line under the address it came from (`<log>/<address>/<date>.log`, the rule "Route all remote logs" of the generated
+  `rsyslog.conf`); it does not look the address up and it drops nothing, so a line from an address no host has (a layer host that runs this boot
+  server and is not in this cluster, a machine nobody registered) is kept there. `hps-log host` reads the addresses the registry knows and does not
+  find it; `source` does. Exit 4 when nothing was filed from the address.
+
+`sources`
+: Every source address the boot server holds lines of (a directory of the log tree named by an IPv4 address), the host it belongs to or `UNKNOWN`,
+  the newest day file and the number of day files. The first line counts the unknown ones. `--json` gives `{sources:[{address, host, known, newest,
+  files}], unknown}`. Both verbs are open through the `ips-admin` gate.
 
 `ips`
 : `ips/<date>.log` (rsyslogd), `ips/hps/<date>.log` (`hps_log`) and

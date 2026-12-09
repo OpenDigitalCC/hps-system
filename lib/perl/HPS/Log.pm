@@ -529,6 +529,52 @@ sub host_log ($self, $name, %raw) {
     return $self->_result({ target => 'host', host => $hn, mac => $mac, addresses => \@addr }, \@sources, $opt, @lists);
 }
 
+# _address_owners(): {address => [mac, hostname]} for every address a registered host is known by (host_addresses of each host).
+sub _address_owners ($self) {
+    my $reg = $self->registry;
+    my %own;
+    for my $k (sort $reg->host_list_all) {
+        my $hn = eval { $reg->host_get($k, 'HOSTNAME') } // '';
+        $own{$_} //= [ $k, $hn ] for $self->host_addresses($k);
+    }
+    return \%own;
+}
+
+# source_log($address, %opt): the lines the IPS filed under one source address, whether or not a registered host has it. rsyslog files
+# every remote line under its source address (docs/LOGGING.md), so a line from an address no host has (a layer host that runs its own
+# boot server and is not a host of that cluster) is kept there and is read here. Dies (notfound) when nothing was filed from it.
+sub source_log ($self, $addr, %raw) {
+    my $opt = options(%raw);
+    _fail(usage => 'source needs one IPv4 address') unless defined $addr && $addr =~ $IP_RE;
+    my @files = _day_files($self->log_dir . "/$addr");
+    _fail(notfound => "no lines were filed from $addr") unless @files;
+    my $own = $self->_address_owners->{$addr};
+    my @list = $self->_collect(\@files, \&parse_syslog, $addr, $opt);
+    return $self->_result({ target => 'source', host => $own ? $own->[1] : '', mac => $own ? $own->[0] : '', known => $own ? JSON::PP::true() : JSON::PP::false(),
+        addresses => [$addr] }, [$addr], $opt, \@list);
+}
+
+# sources_list(): every source address the IPS holds lines of (a directory of the log tree named by an IPv4 address): the host it
+# belongs to when a registered host has it, else unknown, with the newest day file. {target => 'sources', sources => [{address, host,
+# known, newest, files}], unknown => count}.
+sub sources_list ($self) {
+    my $dir = $self->log_dir;
+    my $own = $self->_address_owners;
+    my @out;
+    if (opendir(my $dh, $dir)) {
+        for my $n (sort grep { $_ =~ $IP_RE } readdir $dh) {
+            next unless -d "$dir/$n";
+            my @files = _day_files("$dir/$n");
+            next unless @files;
+            my ($day) = $files[0][0] =~ m{/([0-9]{4}-[0-9]{2}-[0-9]{2})\.log(?:\.gz)?\z};
+            my $o = $own->{$n};
+            push @out, { address => $n, host => $o ? $o->[1] : '', known => $o ? JSON::PP::true() : JSON::PP::false(), newest => $day // '', files => scalar @files };
+        }
+        closedir $dh;
+    }
+    return { target => 'sources', sources => \@out, unknown => scalar(grep { !$_->{known} } @out) };
+}
+
 # ips_log(%opt): the IPS's own lines: ips/<date>.log (rsyslogd: every
 # local program that has no file of its own), ips/hps/<date>.log (hps_log: the
 # CGI, API scripts and tools) and ips/dnsmasq-dhcp/<date>.log (the DHCP leases

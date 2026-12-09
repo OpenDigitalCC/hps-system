@@ -305,6 +305,12 @@ for a refresh and cannot change what is fetched. The agent's configuration is
 read-only to every action, so the action does the work in a transient systemd
 unit (`systemd-run --wait --pipe`), outside the executor, and relays its output.
 
+The one argument it takes is the word `status`: `bundle-refresh status` prints `BUNDLE id=<id>`, the id of the bundle the node runs (the directory
+`/run/hps/bundle` points at), and changes nothing. A refresh restarts the node's agent and executor when the allowlist or their units changed, a
+few seconds after `init` began, which can cut the call that asked for it ("executor closed before responding"); `hps-node bundle-refresh` reads
+the id with `status` before the call and, after such a cut, again every 5 seconds for at most 90 seconds, and reports the refresh done when the node
+runs another bundle (docs/OPERATOR.md). A node whose bundle is older than the word answers usage to it, which is read as "no id".
+
 `agent-restart` is an allowlisted action (`node-manager/nixos-26/scripts/agent-restart`, profile `node`, in the node bundle,
 the pinned images' module and the bootstrap layer's allowlist) for the other case: a package refresh installed a newer agent
 and the running one is the old version. With no argument it prints `AGENT pid=<main pid> running=<X.Y.Z> installed=<X.Y.Z>`

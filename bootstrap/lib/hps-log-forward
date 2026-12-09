@@ -22,7 +22,7 @@
 #
 # Overrides for tests: HPS_RUN_DIR, HPS_JOURNALCTL (the command), HPS_LOG_SEND (the sender), HPS_LOG_ONCE (read what the journal
 # holds and stop), HPS_LOG_UNITS (units added to the list, space separated); the sender's own (HPS_PERSIST, HPS_CMDLINE,
-# HPS_LOG_PORT, HPS_LOG_OUT).
+# HPS_LOG_PORT, HPS_LOG_OUT, HPS_LOG_STATUS, HPS_LOG_STATUS_EVERY, HPS_LOG_TARGETS).
 
 set -uo pipefail
 
@@ -70,6 +70,8 @@ main() {
   if [[ -n "${HPS_LOG_ONCE:-}" ]]; then follow=(); else follow+=(--cursor-file="$HPS_RUN_DIR/log-forward.cursor"); fi
   log "the journal of this boot, the layer's units only, to the boot server's syslog (tcp)"
   export HPS_LOG_STOPFILE="$STOPFILE"
+  # the sender rewrites this file at most every 10 s; hps-bootstrap ips-status reads it
+  export HPS_LOG_STATUS="${HPS_LOG_STATUS:-$HPS_RUN_DIR/log-forward.status}"
   exec 9> >(format | perl "$HPS_LOG_SEND")
   FPID=$!
   "$HPS_JOURNALCTL" -b --no-pager -n all -o json "${follow[@]}" "${args[@]}" >&9 &

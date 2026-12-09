@@ -1716,7 +1716,7 @@ the image holds no file of HPS, and every path that a script or a unit used befo
 1. the links above; `/etc/default/hps-bootstrap` from `defaults`;
 2. the units to `/run/systemd/system` (only a unit whose content changed is written), then `systemctl daemon-reload` when one did;
    `tangd.socket` stopped and disabled when the host has no `10-hps.conf` drop-in of `key-server-setup` for it ("The state volume", step 2), and left alone when it has;
-   `hps-log-forward.service` started without waiting when the host has a boot server address (`hps.ips=` or `bootstrap.conf`), and at a refresh restarted only when `lib/hps-log-forward`, `lib/hps-log-send` or the unit changed ("The layer's logs");
+   `hps-log-forward.service` started without waiting when the host has a boot server address (`hps.ips=` or `bootstrap.conf`) and it is not running (a refresh over a bundle that had no forwarder installs the unit, runs `daemon-reload`, then starts it), and at a refresh restarted only when `lib/hps-log-forward`, `lib/hps-log-send` or the unit changed ("The layer's logs");
 3. `timesync-config` (timesyncd points at the boot server, no public pool);
 4. the network files of `network/` to `/run/systemd/network`, and `hps-network.service` (the bridge) started; `networkctl reload` only when
    the network files changed;
@@ -1921,9 +1921,24 @@ the image's package list holds both and nothing is added (no rsyslog). The line'
 because a host that runs the boot server sends to an address it holds itself, and the source of such a line would be that address and not the host's
 (`hps-log host HOST` reads the host's own file).
 
-Where it sends, read again at each connection: the container's address (`IPS_CONTAINER_ADDRESS` without its prefix, else `IPS_ADDRESS`) on a host whose
-`bootstrap.conf` holds a boot server image (`IPS_IMAGE`: its own container is the boot server), else `IPS_ADDRESS`, else `hps.ips=` of the kernel line.
-A host that runs the boot server boots before it: the connection is refused until the container is up, and the lines are sent then.
+Where it sends, read again every 5 seconds and at each connection. A layer host that runs its own boot server (`bootstrap.conf` holds `IPS_IMAGE`) has two:
+its container (`IPS_CONTAINER_ADDRESS` without its prefix, else `IPS_ADDRESS`) and the outer boot server (`IPS_ADDRESS`, else `hps.ips=` of the kernel line),
+the one the host is registered at, when it is another address. The container's cluster does not list the host that runs it, so the outer boot server is where
+`hps-log host HOST` finds the lines; the container keeps them under the host's address (`hps-log source ADDRESS` there, docs/LOGGING.md). The sender
+sends each line to both, each target with its own connection of at most 3 seconds, both bound to `HOST_ADDRESS` (the address the outer registry knows the
+host by). A host with no image has the one target, `IPS_ADDRESS` else `hps.ips=`. A target that does not answer does not hold back the one that does: the
+line is counted as dropped for the first (it is retried every 15 seconds while the other answers, every 5 when none does) and sent to the second. A host that
+runs the boot server boots before it: the connection to the container is refused until the container is up, and its lines before then are dropped for that
+target (the outer boot server has them, and the journal holds them); when no target answers the sender holds the line as below.
+
+A boot server files a line under the address it came from, `<log>/<address>/<date>.log`, whoever sends it: a line from an address no host has is kept
+there and not dropped, and `hps-log sources` lists such an address as `UNKNOWN` and `hps-log source ADDRESS` reads it.
+
+The sender rewrites `/run/hps/log-forward.status` at most every 10 seconds (by rename): `updated`, `pid`, `sent` (lines at least one target took),
+`dropped` (lines a target did not take, and the rate limit's), `last_error` (the last connection error and its time) and one `target=` line for each target
+with its role, state and counts. `hps-bootstrap ips-status HOST` prints it as the group `log-forward:`: `unit hps-log-forward.service active|inactive|failed|absent`,
+`targets ADDRESS:514 container|outer up|down sent N dropped N; ...`, `lines sent N dropped N`, `last error ...` and `status written N s ago` (`status file
+not written` when the sender has not written it). A forwarder that is `active` with both targets `down` and an error names the cause without a shell on the host.
 
 When no boot server answers. The sender holds the line it has and tries again every 5 seconds, and reads nothing more, so the pipe fills and
 `journalctl` waits: the journal of the boot is the buffer, and the pipe holds at most 64 KiB. Nothing blocks the boot: the unit orders nothing before it
@@ -1948,7 +1963,9 @@ Tests: `scripts/tests/test_lrb_03_layer_logs.bats`.
 
 ## What is not established
 
-- The layer's log forward on a real host (`hps-log-forward.service`): that `journalctl -u 'hps-host-vm@*'` selects the instances of a template unit on
+- The layer's log forward on a real host (`hps-log-forward.service`; a refresh from a bundle with no forwarder, and a host that runs its own container, were
+  tried on 9 December 2026 and are the fixes above; what they now show on a host is `hps-bootstrap ips-status HOST` with a `log-forward:` group whose targets
+  are `up` and `hps-log host HOST` at the outer boot server with the lines): that `journalctl -u 'hps-host-vm@*'` selects the instances of a template unit on
   Debian 13's systemd, that `--cursor-file` is written when the unit stops, that the boot server's rsyslog files a line that leaves from
   `HOST_ADDRESS` under that address and accepts the host name `HOST_NAME` as the cluster's (`docs/LOGGING.md`, "Whose lines"), that the sender binds
   `HOST_ADDRESS` before `layer-network` has put it on the bridge (it tries again every 5 s, and then sends without binding), and that a host that runs the

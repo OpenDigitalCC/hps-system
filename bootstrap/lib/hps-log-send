@@ -3,23 +3,33 @@
 # hps-log-send - the sender of the layer's log forward (docs/BOOTSTRAP.md "The layer's logs"; hps-log-forward runs it).
 #
 # Reads lines of five fields separated by SOH (priority, time, host, tag, text) from standard input and sends each as one
-# RFC 3164 line (<pri>time host tag: text) over TCP, port 514, to the boot server, as the node bundle's lib/hps-log-journal does.
+# RFC 3164 line (<pri>time host tag: text) over TCP, port 514, to the boot servers below, as the node bundle's lib/hps-log-journal does.
 #
-# Where it sends. Read again at every connection, so that a boot server that comes up later (the container of this very host)
-# is found without a restart:
-#   - a host whose bootstrap.conf names a boot server image (IPS_IMAGE): its own container, IPS_CONTAINER_ADDRESS (without the
+# Where it sends: to BOTH boot servers a layer host can have, each with its own bounded connection (3 s). Read again every 5 s and at
+# each connection, so that a boot server that comes up later (the container of this very host) is found without a restart:
+#   - the host's own container, when bootstrap.conf names a boot server image (IPS_IMAGE): IPS_CONTAINER_ADDRESS (without the
 #     prefix) when set, else IPS_ADDRESS;
-#   - otherwise IPS_ADDRESS of bootstrap.conf, else hps.ips= of the kernel line.
-# bootstrap.conf is parsed, never executed (the rule of hps-conf.sh). The connection leaves from HOST_ADDRESS (without the
-# prefix) when the conf holds it and it can be bound: the boot server files a source under its address, and an address the
-# host holds itself (the container's) would otherwise be the source of a line to it. The host name of a line is HOST_NAME of
-# the conf when it is set, else the journal's.
+#   - the outer boot server, the one the host is a registered host of: IPS_ADDRESS of bootstrap.conf, else hps.ips= of the kernel
+#     line; when it is the container's address too, it is one target.
+# The container's cluster does not list the host that runs it; the outer boot server's does. A line is wanted at both: the outer one
+# is where `hps-log host HOST` finds it, and the container's own file under the host's address is what a person on the container reads.
+# bootstrap.conf is parsed, never executed (the rule of hps-conf.sh). Each connection leaves from HOST_ADDRESS (without the prefix)
+# when the conf holds it and it can be bound (else unbound): a boot server files a source under its address, which is the address
+# its registry knows the host by (the outer one), and the source of a line to the container, which the host holds itself, would
+# otherwise be the container's address. The host name of a line is HOST_NAME of the conf when it is set, else the journal's.
 #
-# When nothing answers. The sender holds the line it has and tries again every 5 seconds; it reads nothing more, so the pipe
-# fills and the journal is not read on: what the journal keeps is the buffer (its own size limit; a line it rotates out first is
-# lost), and what the pipe keeps is at most 64 KiB. Nothing else is stored. A line written into a connection that had already
-# failed without the sender knowing is lost; that is at most what the socket held. It says so once when a boot server stops
-# answering and once when it answers again (to standard error, the journal of the unit).
+# When a target does not answer. A line that one target took and another did not is counted as dropped for the other (the one that
+# answers is not held back by the one that does not; a down target is tried again every 3 x 5 s while another answers). When no target
+# takes the line the sender holds it and tries again every 5 seconds; it reads nothing more, so the pipe fills and the journal is not
+# read on: what the journal keeps is the buffer (its own size limit; a line it rotates out first is lost), and what the pipe keeps is
+# at most 64 KiB. Nothing else is stored. A line written into a connection that had already failed without the sender knowing is
+# lost; that is at most what the socket held. It says so once for each target when it stops answering and once when it answers again
+# (to standard error, the journal of the unit).
+#
+# Status. At most every 10 seconds (and at the start) it rewrites a small file, by rename: schema, updated (epoch), pid, sent (lines
+# at least one target took), dropped (lines a target did not take, and the rate limit's), last_error (the last connection error and
+# its time), and one `target` line for each target: address, port, role (container or outer), state (up or down), sent, dropped.
+# `hps-bootstrap ips-status HOST` reads it. It holds no line and no key.
 #
 # Never sent: a line that holds a PEM marker, an operator token (hpsop_), 64 hexadecimal digits, a run of 40 or more base64
 # characters with digits and both cases (a key; a path of lower case letters is not one), a NAME= or NAME: with a name of secret,
@@ -30,12 +40,14 @@
 # dropped and counted, and one line says how many when the window ends.
 #
 # Overrides for tests: HPS_PERSIST, HPS_CMDLINE, HPS_LOG_PORT, HPS_LOG_OUT (a file that takes the lines instead of the boot
-# server), HPS_LOG_STOPFILE (when it exists, a line that cannot be sent for 5 seconds is given up), HPS_LOG_RETRY (seconds
-# between connection attempts, default 5).
+# servers), HPS_LOG_STOPFILE (when it exists, a line that cannot be sent for 5 seconds is given up), HPS_LOG_RETRY (seconds
+# between connection attempts, default 5), HPS_LOG_STATUS (the status file, default /run/hps/log-forward.status), HPS_LOG_STATUS_EVERY
+# (seconds, default 10), HPS_LOG_TARGETS (host:port addresses, space separated, that replace the conf's: a test with two listeners).
 
 use strict;
 use warnings;
 use IO::Socket::INET;
+use IO::Select;
 
 my $persist = $ENV{HPS_PERSIST}   // '/hps-persist';
 my $cmdline = $ENV{HPS_CMDLINE}   // '/proc/cmdline';
@@ -45,6 +57,8 @@ my $stopf   = $ENV{HPS_LOG_STOPFILE} // '';
 my $retry   = $ENV{HPS_LOG_RETRY} // 5;
 my $rmax    = $ENV{HPS_LOG_RATE_MAX} // 2000;
 my $rwin    = $ENV{HPS_LOG_RATE_WINDOW} // 10;
+my $statusf = $ENV{HPS_LOG_STATUS} // '/run/hps/log-forward.status';
+my $every   = $ENV{HPS_LOG_STATUS_EVERY} // 10;
 
 $| = 1;
 sub say_err { print STDERR "[hps-log-send] @_\n" }
@@ -64,21 +78,27 @@ sub read_conf {
 
 sub bare { my $a = shift // ''; $a =~ s{/.*$}{}; return $a =~ /^[A-Za-z0-9.:-]+$/ ? $a : '' }
 
-# target: (address, local address, host name); the address is '' when none is known
+# target: ([[address, role], ...], local address, host name); the list is empty when no address is known
 sub target {
   my %c = read_conf();
-  my $addr = '';
-  if (($c{IPS_IMAGE} // '') ne '') { $addr = bare($c{IPS_CONTAINER_ADDRESS}) || bare($c{IPS_ADDRESS}) }
-  $addr = bare($c{IPS_ADDRESS}) if $addr eq '';
-  if ($addr eq '' and open(my $fh, '<', $cmdline)) {
+  my @t;
+  my $outer = bare($c{IPS_ADDRESS});
+  if ($outer eq '' and open(my $fh, '<', $cmdline)) {
     my $line = <$fh> // '';
     close $fh;
-    $addr = bare($1) if $line =~ /(?:^|\s)hps\.ips=(\S+)/;
+    $outer = bare($1) if $line =~ /(?:^|\s)hps\.ips=(\S+)/;
+  }
+  my $inner = ($c{IPS_IMAGE} // '') ne '' ? (bare($c{IPS_CONTAINER_ADDRESS}) || $outer) : '';
+  push @t, [ $inner, 'container' ] if $inner ne '';
+  push @t, [ $outer, 'outer' ] if $outer ne '' && $outer ne $inner;
+  if (($ENV{HPS_LOG_TARGETS} // '') ne '') {
+    my $i = 0;
+    @t = map { [ $_, ++$i == 1 ? 'container' : 'outer' ] } grep { /^[A-Za-z0-9.:-]+$/ } split ' ', $ENV{HPS_LOG_TARGETS};
   }
   my $local = bare($c{HOST_ADDRESS});
   $local = '' unless $local =~ /^[0-9.]+$/;
   my $name = ($c{HOST_NAME} // '') =~ /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/ ? $c{HOST_NAME} : '';
-  return ($addr, $local, $name);
+  return (\@t, $local, $name);
 }
 
 my @SECRET = (
@@ -91,42 +111,120 @@ my @SECRET = (
 );
 sub is_secret { my $t = shift; for my $re (@SECRET) { return 1 if $t =~ $re } return 0 }
 
-# connection
-my ($sock, $down_said, $out_fh) = (undef, 0, undef);
+# the targets and their state (by address)
+my %T;                  # address => {role, sock, down_said, last_try, sent, dropped}
+my @ORDER;              # addresses in the order of the conf
+my $local_addr = '';
+my $targets_at = 0;
+my ($sent_total, $dropped_total, $last_error) = (0, 0, '');
+my ($out_fh, $no_addr_said);
 if ($out ne '') { open($out_fh, '>>', $out) or die "hps-log-send: cannot append to $out: $!\n"; $out_fh->autoflush(1) }
 
-sub connect_ips {
-  my ($addr, $local) = target();
-  return undef if $addr eq '';
-  my %a = (PeerAddr => $addr, PeerPort => $port, Proto => 'tcp', Timeout => 3);
+sub refresh_targets {
+  my $now = time;
+  return if @ORDER && $now - $targets_at < 5;
+  $targets_at = $now;
+  my ($list, $local) = target();
+  $local_addr = $local;
+  my %keep;
+  @ORDER = ();
+  for my $e (@$list) {
+    my ($a, $role) = @$e;
+    $keep{$a} = 1;
+    push @ORDER, $a;
+    $T{$a} //= { sock => undef, down_said => 0, last_try => 0, sent => 0, dropped => 0 };
+    $T{$a}{role} = $role;
+  }
+  for my $a (keys %T) {
+    next if $keep{$a};
+    close $T{$a}{sock} if $T{$a}{sock};
+    delete $T{$a};
+  }
+}
+
+sub note_error {
+  my ($a, $why) = @_;
+  $why =~ s/^IO::Socket::INET:\s*//;
+  $why =~ s/[\r\n]+/ /g;
+  $last_error = sprintf('%s:%s %s at %s', $a, $port, $why || 'no answer', scalar gmtime) =~ s/\s+/ /gr;
+}
+
+sub connect_one {
+  my ($a) = @_;
+  my %a = (PeerAddr => $a, PeerPort => $port, Proto => 'tcp', Timeout => 3);
   my $s;
-  if ($local ne '') { $s = IO::Socket::INET->new(%a, LocalAddr => $local) }
+  if ($local_addr ne '') { $s = IO::Socket::INET->new(%a, LocalAddr => $local_addr) }
   $s //= IO::Socket::INET->new(%a);
-  if ($s) { say_err("connected to $addr:$port") if $down_said; $down_said = 0; $s->autoflush(1) }
-  return $s;
+  if ($s) {
+    say_err("connected to $a:$port") if $T{$a}{down_said};
+    $T{$a}{down_said} = 0;
+    $s->autoflush(1);
+    return $s;
+  }
+  note_error($a, "$@" || "$!");
+  return undef;
+}
+
+my $status_at = 0;
+sub state_write {
+  my ($force) = @_;
+  return if $statusf eq '';
+  my $now = time;
+  return if !$force && $now - $status_at < $every;
+  $status_at = $now;
+  my $txt = "schema=hps-log-forward-status/1\nupdated=$now\npid=$$\nsent=$sent_total\ndropped=$dropped_total\nlast_error=$last_error\n";
+  for my $a (@ORDER) {
+    my $t = $T{$a} or next;
+    $txt .= sprintf("target=%s port=%s role=%s state=%s sent=%d dropped=%d\n", $a, $port, $t->{role}, $t->{sock} ? 'up' : 'down', $t->{sent}, $t->{dropped});
+  }
+  my $tmp = "$statusf.$$";
+  if (open(my $fh, '>', $tmp)) {
+    print {$fh} $txt;
+    close $fh;
+    rename($tmp, $statusf) or unlink $tmp;
+  }
 }
 
 # send_line: true when it was sent (or given up on the stop)
 sub send_line {
   my $line = shift;
-  if ($out_fh) { print {$out_fh} $line; return 1 }
+  if ($out_fh) { print {$out_fh} $line; $sent_total++; return 1 }
   my $waited = 0;
   while (1) {
-    if ($sock) {
-      local $SIG{PIPE} = 'IGNORE';
-      return 1 if print {$sock} $line;
-      close $sock;
-      $sock = undef;
+    refresh_targets();
+    local $SIG{PIPE} = 'IGNORE';
+    my $any_up = grep { $T{$_}{sock} } @ORDER;
+    my ($took, @missed) = (0);
+    for my $a (@ORDER) {
+      my $t = $T{$a};
+      if ($t->{sock}) {
+        if (print {$t->{sock}} $line) { $t->{sent}++; $took++; next }
+        close $t->{sock};
+        $t->{sock} = undef;
+        note_error($a, 'the connection was closed');
+      }
+      if (time - $t->{last_try} >= ($any_up ? 3 * $retry : $retry)) {
+        $t->{last_try} = time;
+        $t->{sock} = connect_one($a);
+        if ($t->{sock} && print {$t->{sock}} $line) { $t->{sent}++; $took++; next }
+        if (!$t->{sock} && !$t->{down_said}) {
+          say_err("boot server $a:$port does not answer: lines wait in the journal (what it rotates out first is lost); trying every ${retry}s");
+          $t->{down_said} = 1;
+        }
+      }
+      push @missed, $t;
     }
-    $sock = connect_ips();
-    next if $sock;
-    if (!$down_said) {
-      my ($addr) = target();
-      say_err($addr eq '' ? 'no boot server address is known (IPS_ADDRESS of bootstrap.conf, hps.ips=): lines wait in the journal'
-                          : "boot server $addr:$port does not answer: lines wait in the journal (what it rotates out first is lost); trying every ${retry}s");
-      $down_said = 1;
+    if ($took) {
+      for my $t (@missed) { $t->{dropped}++; $dropped_total++ }
+      $sent_total++;
+      state_write(0);
+      return 1;
     }
-    if ($stopf ne '' && -e $stopf && $waited >= 5) { say_err('stopping with a line that could not be sent: dropped'); return 1 }
+    if (!@ORDER && !$no_addr_said++) {
+      say_err('no boot server address is known (IPS_ADDRESS of bootstrap.conf, hps.ips=): lines wait in the journal');
+    }
+    state_write(0);
+    if ($stopf ne '' && -e $stopf && $waited >= 5) { say_err('stopping with a line that could not be sent: dropped'); $dropped_total++; return 1 }
     sleep $retry;
     $waited += $retry;
   }
@@ -145,18 +243,34 @@ sub flush_drop {
   send_line("$last_pri$last_stamp $last_host hps-log-send: $n line(s) were dropped by the rate limit of $rmax in ${rwin}s\n");
 }
 
-while (my $in = <STDIN>) {
-  chomp $in;
+sub handle_line {
+  my ($in) = @_;
   my ($pri, $stamp, $host, $tag, $text) = split /\x01/, $in, 5;
-  next unless defined $text;
+  return unless defined $text;
   my $now = time;
   if ($now - $wstart >= $rwin) { flush_drop(); ($wstart, $wcount) = ($now, 0) }
-  if (++$wcount > $rmax) { $wdrop++; next }
+  if (++$wcount > $rmax) { $wdrop++; $dropped_total++; return }
   if ($now - $name_at >= 30) { $name = (target())[2]; $name_at = $now }
   $host = $name if $name ne '';
   ($last_pri, $last_stamp, $last_host) = ("<$pri>", $stamp, $host);
   $text = '[redacted]' if is_secret("$tag $text");
   send_line("<$pri>$stamp $host $tag: $text\n");
 }
+
+# the first status: the targets as the conf names them, none connected yet
+refresh_targets();
+state_write(1);
+
+# read standard input in pieces, so that a quiet journal still lets the status be rewritten every $every seconds
+my $sel = IO::Select->new(\*STDIN);
+my $buf = '';
+while (1) {
+  if (!$sel->can_read($every)) { state_write(0); next }
+  my $n = sysread(STDIN, $buf, 65536, length $buf);
+  next if !defined $n && $!{EINTR};
+  last if !$n;
+  while ($buf =~ s/\A([^\n]*)\n//) { handle_line($1) }
+}
+handle_line($buf) if length $buf;
 flush_drop();
 exit 0;

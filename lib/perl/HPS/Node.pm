@@ -692,14 +692,37 @@ sub journal ($self, %a) {
 # otherwise, with the exit status only, never the node's text. Output and stderr pass the rule hps-log
 # uses (_redact_lines). Returns {rc, stdout, stderr, absent, redacted, by, reason}; reason is empty on
 # success, else the last stderr line (redacted) or what happened.
+use constant REFRESH_VERIFY_MAX   => 90;    # seconds in all that the follow-up read of the bundle id may take
+use constant REFRESH_VERIFY_PAUSE => 5;     # the pause before each read
+
 sub bundle_refresh ($self, %a) {
     my $host = $self->{host};
     my $by   = HPS::Event::acting_user('operator');
     $self->_await_agent($a{wait} // 0);
+    # the id of the bundle the node runs now, when its action knows the word status (an older one answers usage: unknown)
+    my $before = $self->_node_bundle_id;
     my $r   = $self->{runner}->call(mac => $self->{mac}, script => 'bundle-refresh', args => [], input => undef);
     my $err = $r->{stderr} // '';
     my $out = $r->{stdout} // '';
     my $rc  = $r->{rc} // 1;
+    # The refresh restarts the node's agent and executor when its allowlist or their unit changed, and that cuts this very call
+    # ("executor closed before responding") although the refresh went on. That close, and only that, is read as the hand-off: the
+    # node's bundle id is read again, with a pause, for at most REFRESH_VERIFY_MAX seconds, and the refresh is done when the node
+    # runs another bundle than before (or, when it told none before, when its action answers status at all: only a refreshed
+    # bundle knows the word). A call that failed another way is a failure.
+    my ($cut, $after, $verified) = (0, undef, 0);
+    if ($rc && join("\n", $out, $err) =~ /closed before responding/i && join("\n", $out, $err) !~ /script not permitted|not in scripts\.conf/i) {
+        $cut = 1;
+        my $deadline = $self->{now}->() + REFRESH_VERIFY_MAX;
+        my $tries = 0;
+        while ($tries++ < REFRESH_VERIFY_MAX / REFRESH_VERIFY_PAUSE) {
+            $self->{sleep}->(REFRESH_VERIFY_PAUSE);
+            $after = $self->_node_bundle_id;
+            if (defined $after && (!defined $before || $after ne $before)) { $verified = 1; last }
+            last if $self->{now}->() >= $deadline;
+        }
+        if ($verified) { ($rc, $err) = (0, '') }
+    }
     # The reply for an action the node's allowlist or scripts.conf does not list (as HPS::CarryIn::_absent reads it).
     my $absent = ($rc && (join("\n", $out, $err) =~ /script not permitted|not in scripts\.conf/i
         || (!length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i))) ? 1 : 0;
@@ -712,6 +735,7 @@ sub bundle_refresh ($self, %a) {
         # the script's own marked line (HPS-INIT-FAILED packages <reason>) when it has one, else the last line
         my $last = length $err ? HPS::NodeAnswer::reason($err) : undef;
         $reason = defined $last ? "the node call exited $rc: $last" : "the node call exited $rc";
+        $reason .= '; the node did not report another bundle id within ' . REFRESH_VERIFY_MAX . 's (it runs ' . (defined $after ? $after : (defined $before ? $before : 'an id it did not tell')) . ')' if $cut;
     }
     my $s = HPS::Event::subject_token($host);
     my $summary = $rc ? undef : scalar _refresh_summary($out, $err);
@@ -720,9 +744,17 @@ sub bundle_refresh ($self, %a) {
     if ($rc) { HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'warning', kind => 'node', subject => $s, state => 'failed',
         text => "bundle-refresh by $by exit $rc" . ($absent ? ' (no such action)' : '')) }
     else { HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => 'notice', kind => 'node', subject => $s, state => 'done',
-        text => "bundle-refresh requested by $by" . ($summary ? ": kept $summary->{kept}, installed $summary->{installed}" : '')) }
+        text => "bundle-refresh requested by $by" . ($summary ? ": kept $summary->{kept}, installed $summary->{installed}" : '') . ($verified ? ": the call was cut by the node's agent restart, the node runs bundle $after" : '')) }
     return { rc => $rc, stdout => $out, stderr => $err, absent => $absent, redacted => $hidden, by => $by, reason => $reason,
-        summary => $summary };
+        summary => $summary, cut => $cut, verified => $verified, bundle_id => $after // $before, bundle_id_before => $before };
+}
+
+# _node_bundle_id(): the id of the bundle the node runs, from its action bundle-refresh with the word status (BUNDLE id=<hex>), or undef when
+# the call fails or the node's action does not know the word (an older bundle answers usage).
+sub _node_bundle_id ($self) {
+    my $q = eval { $self->{runner}->call(mac => $self->{mac}, script => 'bundle-refresh', args => ['status'], input => undef) };
+    return undef unless $q && !$q->{rc};
+    return ($q->{stdout} // '') =~ /^BUNDLE id=([0-9a-f]{8,64})\s*$/m ? $1 : undef;
 }
 
 # agent_restart(wait => SECONDS, within => SECONDS): restart the host's ctrl-exec agent after a package refresh brought a new

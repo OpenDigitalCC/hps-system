@@ -6,7 +6,9 @@
 #   the bundle holds the three files; init starts the unit at a boot, leaves it at a refresh, restarts it when a file changed
 #   the lines: RFC 3164, the journal's facility and priority, the host name of bootstrap.conf, one line per entry
 #   the units: the layer's own, each of which exists in the bundle (or is the image's or systemd's)
-#   the target: IPS_ADDRESS, the container's address on a host that has a boot server image, hps.ips= when there is no conf
+#   the target: IPS_ADDRESS, hps.ips= when there is no conf; on a host that has a boot server image BOTH its container and the outer boot server
+#     (each with its own connection, each bound to HOST_ADDRESS), one of them down does not stop the other, and the status file says which
+#   a refresh over a bundle that had no forwarder: the unit is written, systemd told, the unit started (real-host fixes, 9 December 2026)
 #   no boot server: the lines wait and arrive when one answers; a stop with no answer gives up; nothing blocks
 #   what is never sent: a key, a token, a PEM marker, 64 hex digits; and the rate limit
 
@@ -23,6 +25,7 @@ setup() {
   export HPS_CMDLINE="$TEST_DIR/cmdline"
   export HPS_PERSIST="$TEST_DIR/persist"
   export HPS_CONSOLE="$TEST_DIR/console"
+  export HPS_LOG_STATUS="$TEST_DIR/log-forward.status" HPS_LOG_STATUS_EVERY=0
   export HPS_PATH_EXTRA="$TEST_DIR/bin"
   export HPS_TIMESYNC_DIR="$TEST_DIR/timesyncd.d" HPS_TIMESYNC_NO_RESTART=1
   export HPS_NAGIOS_CHECK="$TEST_DIR/pkg/nagios-check/nagios-check.pl"
@@ -37,6 +40,9 @@ setup() {
 
 teardown() {
   if [[ -f "$TEST_DIR/listener.pid" ]]; then kill "$(cat "$TEST_DIR/listener.pid")" 2> /dev/null || true; fi
+  if [[ -f "$TEST_DIR/listeners.pid" ]]; then
+    while read -r p; do kill "$p" 2> /dev/null || true; done < "$TEST_DIR/listeners.pid"
+  fi
   rm -rf "$TEST_DIR"
 }
 
@@ -255,17 +261,135 @@ HOST_NAME=bsl1
   [ "$(cat "$TEST_DIR/received")" = '<30>Dec  9 10:00:00 bsl1 tag: hello' ]
 }
 
-@test "a host that holds a boot server image sends to its container's address, not to IPS_ADDRESS" {
-  listen_start
-  send "IPS_ADDRESS=192.0.2.1
+# listen_at <address> <port> <file>: a boot server's port on <address> (127.x on the test host); each connection's lines are filed as "SRC=<peer> <line>"
+listen_at() {
+  cat > "$TEST_DIR/listener-at.pl" << 'F'
+use strict; use warnings; use IO::Socket::INET;
+my ($addr, $port, $file) = @ARGV;
+my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => $addr, LocalPort => $port, Proto => 'tcp', ReuseAddr => 1) or die "listen $addr:$port: $!";
+open(my $o, '>>', $file) or die; $o->autoflush(1);
+while (my $c = $s->accept) { my $peer = $c->peerhost; while (my $l = <$c>) { print $o "SRC=$peer $l" } close $c }
+F
+  perl "$TEST_DIR/listener-at.pl" "$1" "$2" "$3" > /dev/null 2>&1 3>&- &
+  echo $! >> "$TEST_DIR/listeners.pid"
+  sleep 0.5
+}
+
+free_port() {
+  perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", Proto => "tcp") or die; print $s->sockport'
+}
+
+one_line() { # <text>: the input of the sender, one line
+  printf '%s\001%s\001%s\001%s\001%s\n' 30 'Dec  9 10:00:00' h tag "$1" > "$TEST_DIR/in"
+}
+
+@test "a host that holds a boot server image sends to BOTH its container and the outer boot server, each bound to HOST_ADDRESS" {
+  port="$(free_port)"
+  listen_at 127.0.0.1 "$port" "$TEST_DIR/inner"
+  listen_at 127.0.0.2 "$port" "$TEST_DIR/outer"
+  send "IPS_ADDRESS=127.0.0.2
+IPS_IMAGE=hps-ips:1
+IPS_CONTAINER_ADDRESS=127.0.0.1/24
+HOST_ADDRESS=127.0.0.3/24
+"
+  one_line 'to both'
+  HPS_LOG_PORT="$port" run timeout 60 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  sleep 0.5
+  [ "$(cat "$TEST_DIR/inner")" = 'SRC=127.0.0.3 <30>Dec  9 10:00:00 h tag: to both' ]
+  [ "$(cat "$TEST_DIR/outer")" = 'SRC=127.0.0.3 <30>Dec  9 10:00:00 h tag: to both' ]
+}
+
+@test "the outer boot server alone (no image) and the container alone (the same address) are one target each" {
+  port="$(free_port)"
+  listen_at 127.0.0.1 "$port" "$TEST_DIR/inner"
+  send "IPS_ADDRESS=127.0.0.1
 IPS_IMAGE=hps-ips:1
 IPS_CONTAINER_ADDRESS=127.0.0.1/24
 "
-  printf '%s\001%s\001%s\001%s\001%s\n' 30 'Dec  9 10:00:00' h tag 'to the container' > "$TEST_DIR/in"
-  HPS_LOG_PORT="$(cat "$TEST_DIR/port")" run timeout 20 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in"
+  one_line 'once'
+  HPS_LOG_PORT="$port" run timeout 60 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in"
+  sleep 0.5
+  [ "$(grep -c 'tag: once' "$TEST_DIR/inner")" -eq 1 ]
+  [ "$(grep -c '^target=' "$TEST_DIR/log-forward.status")" -eq 1 ]
+}
+
+@test "the outer boot server down: the container still gets the lines, the status says which target dropped them and why" {
+  port="$(free_port)"
+  listen_at 127.0.0.1 "$port" "$TEST_DIR/inner"
+  send "IPS_ADDRESS=127.0.0.2
+IPS_IMAGE=hps-ips:1
+IPS_CONTAINER_ADDRESS=127.0.0.1/24
+"
+  { one_line 'first'; cat "$TEST_DIR/in"; one_line 'second'; cat "$TEST_DIR/in"; } > "$TEST_DIR/in2"
+  HPS_LOG_PORT="$port" run timeout 60 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in2"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  sleep 0.3
-  grep -q 'tag: to the container' "$TEST_DIR/received"
+  sleep 0.5
+  [ "$(wc -l < "$TEST_DIR/inner")" -eq 2 ]
+  st="$TEST_DIR/log-forward.status"
+  grep -qx 'schema=hps-log-forward-status/1' "$st"
+  grep -qx 'sent=2' "$st"
+  grep -qx 'dropped=2' "$st"
+  grep -q "^target=127.0.0.1 port=$port role=container state=up sent=2 dropped=0\$" "$st"
+  grep -q "^target=127.0.0.2 port=$port role=outer state=down sent=0 dropped=2\$" "$st"
+  grep -q "^last_error=127.0.0.2:$port .*Connection refused" "$st"
+}
+
+@test "the status file is rewritten at most every 10 s by default, by rename, and holds no line text" {
+  port="$(free_port)"
+  listen_at 127.0.0.1 "$port" "$TEST_DIR/inner"
+  send "IPS_ADDRESS=127.0.0.1
+"
+  one_line 'secretless text'
+  HPS_LOG_STATUS_EVERY=10 HPS_LOG_PORT="$port" run timeout 60 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  # the first write is at the start, the line comes less than 10 s later: the file still says sent=0
+  grep -qx 'sent=0' "$TEST_DIR/log-forward.status"
+  ! grep -q 'secretless' "$TEST_DIR/log-forward.status"
+  grep -q 'every\|HPS_LOG_STATUS_EVERY' "$BUNDLE/lib/hps-log-send"
+  [ -z "$(ls "$TEST_DIR" | grep 'log-forward.status\.')" ]
+}
+
+@test "the forwarder tells the sender where the status file is" {
+  grep -q 'export HPS_LOG_STATUS=' "$BUNDLE/lib/hps-log-forward"
+}
+
+@test "a refresh over a bundle that had no forwarder writes the unit, tells systemd, then starts it" {
+  # the host runs an older bundle: no unit file, no stamp, no unit active
+  [ ! -e "$HPS_ROOT/run/systemd/system/hps-log-forward.service" ]
+  [ ! -e "$HPS_RUN_DIR/log-forward.stamp" ]
+  run bash "$BUNDLE/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$HPS_ROOT/run/systemd/system/hps-log-forward.service" ]
+  reload="$(grep -n '^systemctl daemon-reload' "$CALLS" | head -n 1 | cut -d: -f1)"
+  start="$(grep -n '^systemctl start --no-block hps-log-forward.service' "$CALLS" | head -n 1 | cut -d: -f1)"
+  [ -n "$reload" ] && [ -n "$start" ]
+  [ "$reload" -lt "$start" ]
+  [ -f "$HPS_RUN_DIR/log-forward.stamp" ]
+}
+
+@test "a refresh starts a forwarder that is installed and stopped" {
+  bash "$BUNDLE/init" boot > /dev/null 2>&1
+  rm -f "$TEST_DIR/active/hps-log-forward.service"
+  : > "$CALLS"
+  run bash "$BUNDLE/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start --no-block hps-log-forward.service' "$CALLS"
+}
+
+@test "the layer bundle a boot server packs carries the forwarder, the sender and the unit, at the paths the unit runs" {
+  tar -tzf "$TEST_DIR/bundle.tgz" > "$TEST_DIR/bundle.list"
+  grep -qx './lib/hps-log-forward' "$TEST_DIR/bundle.list"
+  grep -qx './lib/hps-log-send' "$TEST_DIR/bundle.list"
+  grep -qx './units/hps-log-forward.service' "$TEST_DIR/bundle.list"
+  grep -q '"\$b/lib/hps-log-forward" "\$b/lib/hps-log-send"' "$ROOT/lib/functions.d/node-bundle-functions.sh"
+}
+
+@test "the boot server files a line from an address no host has: the rule for every remote line has no registry condition" {
+  # lib/functions.d/create-config-rsyslog.sh: all non-local lines go to <log>/<source address>/<date>.log, whoever the sender is
+  grep -q 'Route all remote logs to from-ip' "$ROOT/lib/functions.d/create-config-rsyslog.sh"
+  grep -q 'if \\$fromhost-ip != "127.0.0.1" then {' "$ROOT/lib/functions.d/create-config-rsyslog.sh"
+  grep -q '%fromhost-ip%/' "$ROOT/lib/functions.d/create-config-rsyslog.sh"
 }
 
 @test "with no bootstrap.conf the address is hps.ips= of the kernel line" {
@@ -273,7 +397,7 @@ IPS_CONTAINER_ADDRESS=127.0.0.1/24
   rm -f "$HPS_PERSIST/bootstrap.conf"
   echo "boot=live hps.ips=127.0.0.1 hps.mac=aa" > "$HPS_CMDLINE"
   printf '%s\001%s\001%s\001%s\001%s\n' 30 'Dec  9 10:00:00' h tag 'by cmdline' > "$TEST_DIR/in"
-  HPS_LOG_PORT="$(cat "$TEST_DIR/port")" run timeout 20 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in"
+  HPS_LOG_PORT="$(cat "$TEST_DIR/port")" run timeout 60 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   sleep 0.3
   grep -q 'h tag: by cmdline' "$TEST_DIR/received"
@@ -307,7 +431,7 @@ IPS_CONTAINER_ADDRESS=127.0.0.1/24
   port="$(perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", Proto => "tcp") or die; print $s->sockport')"
   printf '%s\001%s\001%s\001%s\001%s\n' 30 'Dec  9 10:00:00' h tag 'held' > "$TEST_DIR/in"
   : > "$TEST_DIR/stop"
-  HPS_LOG_STOPFILE="$TEST_DIR/stop" HPS_LOG_PORT="$port" HPS_LOG_RETRY=1 run timeout 30 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in"
+  HPS_LOG_STOPFILE="$TEST_DIR/stop" HPS_LOG_PORT="$port" HPS_LOG_RETRY=1 run timeout 60 perl "$BUNDLE/lib/hps-log-send" < "$TEST_DIR/in"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"dropped"* ]]
 }

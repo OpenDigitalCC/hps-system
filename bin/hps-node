@@ -155,10 +155,12 @@ reboot: the node script bundle-refresh (no arguments) runs the node's own bootst
 from the address on the node's kernel line, and relays its output and exit status. It is what
 `hps-run <host> bundle-refresh` does for root on the IPS, open to an operator here. Any host type that runs
 the agent with that action takes it. --wait pings the agent first, as net-up does (0 to 900 seconds). The agent
-may be restarted a few seconds after the call returns (docs/BUNDLE.md). The node's output is printed, a line
+may be restarted a few seconds after the call returns, or while it runs (docs/BUNDLE.md): a call cut with "closed before responding" is then checked,
+not reported as failed: the verb reads the node's bundle id (bundle-refresh status) before the call and again, every 5 seconds for at most 90 seconds, after the cut, and ends
+ok when the node runs another bundle (an older node that told none before counts as refreshed when its action answers status), failed when it does not, with no alert line for the cut. The node's output is printed, a line
 that may carry a secret as [redacted] by the rule hps-log uses; the last line is `BUNDLE-REFRESH ok <host>: kept <n>, installed <n> (kept <names>) (installed <names>)`
 (the package summary the node's init prints; no summary part from a node whose bundle is older) or `BUNDLE-REFRESH failed <host>: <reason>`.
---json prints {host, ok, rc, lines, redacted, stderr, reason, summary}, summary being {kept, installed, kept_names, installed_names} or null.
+--json prints {host, ok, rc, lines, redacted, stderr, reason, summary, cut, verified, bundle_id}, summary being {kept, installed, kept_names, installed_names} or null.
 The call can last as long as the node's fetch (the dispatcher's run limit is 900 s): give --timeout on the
 operator API call. One event line records the act and the acting user. Exit: 0 ok, 1 the node call failed,
 the host did not answer or its bundle has no bundle-refresh action, 2 usage, 4 not found.
@@ -503,7 +505,8 @@ sub main {
         if ($json) {
             my @l = split /\n/, $r->{stdout};
             print JSON::PP->new->canonical->pretty->encode({ host => $host, ok => ($ok ? JSON::PP::true : JSON::PP::false), rc => $r->{rc},
-                lines => \@l, redacted => $r->{redacted} + 0, stderr => $r->{stderr}, reason => $r->{reason}, summary => $r->{summary} });
+                lines => \@l, redacted => $r->{redacted} + 0, stderr => $r->{stderr}, reason => $r->{reason}, summary => $r->{summary},
+                cut => ($r->{cut} ? JSON::PP::true : JSON::PP::false), verified => ($r->{verified} ? JSON::PP::true : JSON::PP::false), bundle_id => $r->{bundle_id} });
             return $ok ? 0 : 1;
         }
         print $r->{stdout};
@@ -515,6 +518,7 @@ sub main {
             $sum .= ' (kept ' . join(', ', @{ $s->{kept_names} }) . ')' if @{ $s->{kept_names} };
             $sum .= ' (installed ' . join(', ', @{ $s->{installed_names} }) . ')' if @{ $s->{installed_names} };
         }
+        $sum .= " (the node restarted its agent and cut the call; it runs bundle $r->{bundle_id})" if $ok && $r->{verified};
         print $ok ? "BUNDLE-REFRESH ok $host$sum\n" : "BUNDLE-REFRESH failed $host: $r->{reason}\n";
         return $ok ? 0 : 1;
     }

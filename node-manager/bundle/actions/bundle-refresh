@@ -19,19 +19,40 @@
 # inside the bundle. Nothing but the agent and its executor is restarted; guests
 # and storage services are not touched.
 #
-# Usage: bundle-refresh          (no arguments)
-# Exit: 0 refreshed, 1 the fetch or init failed, 2 usage.
+# The refresh restarts the agent and its executor when their unit or the allowlist changed, a few seconds after init began: the
+# connection of this very call can be cut then ("executor closed before responding" at the caller) although the refresh went on and
+# finished. The caller (HPS::Node::bundle_refresh) therefore reads the bundle id the node runs, with the word status, and counts the
+# refresh as done when the id is another one (or, when it knew none before, when the node answers it at all: only a refreshed bundle
+# knows the word).
+#
+# Usage: bundle-refresh          refresh
+#        bundle-refresh status   say the id of the bundle that runs now (the directory /run/hps/bundle points at); change nothing
+# Output of status: BUNDLE id=<id>
+# Exit: 0 refreshed (or answered), 1 the fetch or init failed or there is no bundle, 2 usage.
 
 set -euo pipefail
 
-if [[ $# -ne 0 ]]; then
-  echo "Usage: bundle-refresh (takes no arguments)" >&2
+STATUS=0
+if [[ $# -eq 1 && "$1" == status ]]; then
+  STATUS=1
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: bundle-refresh [status] (takes no arguments; status says the bundle that runs)" >&2
   exit 2
 fi
 
 : "${HPS_RUN_DIR:=/run/hps}"
 : "${HPS_SYSTEMD_RUN:=systemd-run}"
 BOOTSTRAP="$HPS_RUN_DIR/bundle/bootstrap.sh"
+
+if ((STATUS)); then
+  if [[ ! -d "$HPS_RUN_DIR/bundle" ]]; then
+    echo "bundle-refresh: $HPS_RUN_DIR/bundle is missing: this node runs no bundle" >&2
+    exit 1
+  fi
+  id="$(readlink -f "$HPS_RUN_DIR/bundle")"
+  printf 'BUNDLE id=%s\n' "${id##*/}"
+  exit 0
+fi
 
 if [[ ! -f "$BOOTSTRAP" ]]; then
   echo "bundle-refresh: $BOOTSTRAP is missing: this node has no bundle to refresh" >&2

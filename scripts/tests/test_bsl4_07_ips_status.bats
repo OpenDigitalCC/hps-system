@@ -26,6 +26,7 @@ setup() {
   export HPS_IPS_DIR="$STATE" HPS_IPSCMD_STATE_MOUNTED=1 HPS_IPS_STORAGE_CONF="$TEST_DIR/storage.conf"
   export HPS_IPSSTATUS_SS="$TEST_DIR/bin/ss" HPS_IPSSTATUS_PODMAN="$TEST_DIR/bin/podman" HPS_IPSSTATUS_SYSTEMCTL="$TEST_DIR/bin/systemctl"
   export HPS_IPSSTATUS_CGROUP="$TEST_DIR/cg" HPS_IPSSTATUS_NET="$TEST_DIR/net"
+  export HPS_IPSSTATUS_LOGFWD="$TEST_DIR/log-forward.status"
   cat > "$TEST_DIR/bin/ss" << 'EOF'
 #!/bin/bash
 case "$*" in
@@ -62,8 +63,8 @@ EOF
   cat > "$TEST_DIR/bin/systemctl" << 'EOF'
 #!/bin/bash
 case $1 in
-  is-active) echo active ;;
-  show) echo 0 ;;
+  is-active) if [[ -n ${SHIM_LF_ABSENT:-} && "$*" == *hps-log-forward* ]]; then echo inactive; exit 3; fi; echo active ;;
+  show) if [[ -n ${SHIM_LF_ABSENT:-} && "$*" == *LoadState* ]]; then echo not-found; else echo 0; fi ;;
 esac
 EOF
   chmod +x "$TEST_DIR/bin/ss" "$TEST_DIR/bin/podman" "$TEST_DIR/bin/systemctl"
@@ -183,4 +184,36 @@ teardown() { bsl2_teardown; }
 @test "ips-status is in the allowlist with the bootstrap profile and no input" {
   grep -qx 'ips-status profile=bootstrap' "$ROOT/bootstrap/allowlist"
   [ -x "$S" ]
+}
+
+# the layer's log forwarder (real-host fixes, 9 December 2026): the state of hps-log-forward.service and what its sender last wrote, so that a
+# forwarder that sends nothing can be told from one that does without a shell on the host
+@test "the log forwarder: the unit's state, its targets, lines sent and dropped, the last error" {
+  now=$(date +%s)
+  printf '%s\n' 'schema=hps-log-forward-status/1' "updated=$now" 'pid=77' 'sent=120' 'dropped=7' 'last_error=10.100.1.5:514 Connection refused at Wed Dec  9 20:50:00 2026' \
+    'target=10.77.0.1 port=514 role=container state=up sent=120 dropped=0' \
+    'target=10.100.1.5 port=514 role=outer state=down sent=0 dropped=7' > "$TEST_DIR/log-forward.status"
+  run bash "$S"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"log-forward: unit hps-log-forward.service active"* ]]
+  [[ "$output" == *"log-forward: targets 10.77.0.1:514 container up sent 120 dropped 0; 10.100.1.5:514 outer down sent 0 dropped 7"* ]]
+  [[ "$output" == *"log-forward: lines sent 120 dropped 7"* ]]
+  [[ "$output" == *"log-forward: last error 10.100.1.5:514 Connection refused at Wed Dec  9 20:50:00 2026"* ]]
+  [[ "$output" == *"log-forward: status written "*" s ago"* ]]
+}
+
+@test "the log forwarder: a unit that is not there is absent, and no status file is said" {
+  SHIM_LF_ABSENT=1 run bash "$S"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"log-forward: unit hps-log-forward.service absent"* ]]
+  [[ "$output" == *"log-forward: status file not written"* ]]
+}
+
+@test "the log forwarder: only fields of the known shapes are printed" {
+  printf '%s\n' 'sent=abc' 'dropped=1;rm' 'target=evil port=1 role=x state=up sent=1 dropped=1' $'last_error=ok\001bad' > "$TEST_DIR/log-forward.status"
+  run bash "$S"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"log-forward: targets none"* ]]
+  [[ "$output" == *"log-forward: lines sent 0 dropped 0"* ]]
+  [[ "$output" != *"rm"* ]]
 }

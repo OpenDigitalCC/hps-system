@@ -45,6 +45,12 @@ gate() {
   gate ips --lines 500
   [ "$status" -eq 0 ]
   [[ "$output" == *"tool=hps-log args=ips --lines 500"* ]]
+  gate source 10.100.1.20 --lines 20 --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-log args=source 10.100.1.20 --lines 20 --json"* ]]
+  gate sources
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-log args=sources"* ]]
 }
 
 @test "the ips-admin gate: hps-log dns passes with --outside, --grep and --since (the air-gap test's DNS read)" {
@@ -108,7 +114,7 @@ gate() {
   [ "$status" -eq 2 ]
   gate tail cnh-001
   [ "$status" -eq 2 ]
-  [[ "$output" == *"only host, ips, dns, tenant, events, audit and attention"* ]]
+  [[ "$output" == *"only host, source, sources, ips, dns, tenant, events, audit and attention"* ]]
   gate --json host cnh-001
   [ "$status" -eq 2 ]
   gate host ../../etc/passwd

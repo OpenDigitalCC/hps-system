@@ -24,6 +24,8 @@ Usage:
   hps-log events [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
   hps-log audit [--lines N] [--since T] [--grep WORD] [--json]
   hps-log host <mac|hostname> [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
+  hps-log source <ipv4> [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
+  hps-log sources [--json]
   hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
   hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]
   hps-log tenant <name> [--host H] [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
@@ -38,6 +40,10 @@ audit: the audit records: ctrl-exec calls and operator calls with identity.
 host: the newest lines the IPS received from the host, from every address the
   registry knows for it (its IP, and the addresses its stored audit recorded),
   merged by time.
+source: the newest lines filed under one source address, whether or not a registered host has it (a line
+  from an address no host has is kept under that address and read here). Exit 4 when nothing was filed from it.
+sources: every source address the IPS holds lines of, the host it belongs to or "unknown", and the newest
+  day file; the unknown ones are the lines no `host` call finds.
 ips: the IPS's own lines: ips/<date>.log, ips/hps/<date>.log and
   ips/dnsmasq-dhcp/<date>.log (hps-monitor's per-check results left out).
 dns: the DNS query log: the lines of ips/dnsmasq/<date>.log, every query and its
@@ -82,6 +88,15 @@ USAGE
 sub render {
     my ($r) = @_;
     my $out = '';
+    if ($r->{target} eq 'sources') {
+        $out .= sprintf("# %d source address(es), %d unknown (no registered host has the address)\n", scalar @{ $r->{sources} }, $r->{unknown});
+        $out .= sprintf("%-15s %-24s %-10s %s\n", $_->{address}, $_->{known} ? ($_->{host} || '-') : 'UNKNOWN', $_->{newest}, "$_->{files} day file(s)") for @{ $r->{sources} };
+        return $out;
+    }
+    if ($r->{target} eq 'source') {
+        $out .= sprintf("# source %s: %s\n", $r->{addresses}[0],
+            $r->{known} ? 'host ' . ($r->{host} || '-') . ' (' . $r->{mac} . ')' : 'UNKNOWN (no registered host has this address)');
+    }
     if ($r->{target} eq 'host') {
         $out .= sprintf("# %s (%s) addresses: %s\n", $r->{host} || '-', $r->{mac},
             @{ $r->{addresses} } ? join(' ', @{ $r->{addresses} }) : 'none');
@@ -134,6 +149,12 @@ sub main {
         if ($cmd eq 'host') {
             HPS::Log::_fail(usage => 'host needs one MAC or host name') unless @argv == 1;
             $log->host_log($argv[0], %opt);
+        } elsif ($cmd eq 'source') {
+            HPS::Log::_fail(usage => 'source needs one IPv4 address') unless @argv == 1;
+            $log->source_log($argv[0], %opt);
+        } elsif ($cmd eq 'sources') {
+            HPS::Log::_fail(usage => 'sources takes no arguments') if @argv || %opt;
+            $log->sources_list;
         } elsif ($cmd eq 'ips') {
             HPS::Log::_fail(usage => 'ips takes no arguments') if @argv;
             $log->ips_log(%opt);

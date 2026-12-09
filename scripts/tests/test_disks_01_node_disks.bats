@@ -21,6 +21,7 @@ setup() {
   cat > "$TEST_DIR/bin/lsblk" << 'SHIM'
 #!/usr/bin/env bash
 echo "lsblk $*" >> "$SHIM_LOG"
+if [[ -n "${FAKE_LSBLK_FILE:-}" ]]; then cat "$FAKE_LSBLK_FILE"; exit 0; fi
 echo '{"blockdevices":[{"name":"sda","type":"disk","size":"447.1G","model":"MK000480","serial":"S1","rota":false,"pttype":"gpt","children":[{"name":"sda1","type":"part","mountpoints":["/boot"]}]}]}'
 SHIM
   cat > "$TEST_DIR/bin/ls" << 'SHIM'
@@ -79,8 +80,9 @@ teardown() { rm -rf "$TEST_DIR"; }
   grep -qx 'blkid ?' "$SHIM_LOG" || grep -q '^blkid' "$SHIM_LOG"
   grep -qx 'zpool import' "$SHIM_LOG"
   grep -qx 'zpool status -P' "$SHIM_LOG"
-  [[ "$stderr" == *"+ lsblk -O -J"* ]]
-  [[ "$stderr" == *"+ zpool import"* ]]
+  [[ "$stderr" != *"+ lsblk"* ]]
+  [[ "$stderr" != *"+ zpool"* ]]
+  [[ "$output" != *"+ lsblk"* ]]
   run grep -E '(zpool (create|import [a-z]|destroy|export|labelclear|add|attach)|wipefs|mdadm|dd |parted|mkfs|sgdisk|virsh (start|destroy|undefine|define))' "$SHIM_LOG"
   [ "$status" -eq 1 ]
 }
@@ -98,6 +100,22 @@ teardown() { rm -rf "$TEST_DIR"; }
   [[ "$stderr" == *"failed"* ]]
   run jq -r '[.zpool_import, .zpool_status, .block.blockdevices[0].name] | join("|")' <<< "$output"
   [ "$output" = "||sda" ]
+}
+
+# Fault 1 of the real-host fixes: lsblk -O -J of a real host passed to jq as an argument failed with "Argument list too long".
+@test "an lsblk output larger than 256 KiB is carried (files to jq, no argument) and nothing is traced" {
+  jq -n '{blockdevices: [range(0; 600) | {name: "sd\(.)", type: "disk", model: ("M" * 400), serial: ("S" * 100), pad: ("p" * 100)}]}' > "$TEST_DIR/big.json"
+  [ "$(stat -c %s "$TEST_DIR/big.json")" -gt 262144 ]
+  FAKE_LSBLK_FILE="$TEST_DIR/big.json" run --separate-stderr bash "$S"
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  run jq -r '[.schema, (.block.blockdevices | length), .block.blockdevices[599].name, (.mdstat | test("md0"))] | join(" ")' <<< "$output"
+  [ "$output" = "hps-node-disks/1 600 sd599 true" ]
+}
+
+@test "the script passes no collected text as a jq argument" {
+  run grep -nE -- '--(arg|argjson) ' "$S"
+  [ "$status" -eq 1 ]
 }
 
 @test "the scratch directory is removed" {

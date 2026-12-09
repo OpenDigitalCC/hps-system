@@ -579,6 +579,9 @@ is told so and exits 1. A layer host (TYPE BSL) is read with `hps-bootstrap disk
 hps-op --cred FILE hps-node disks sch-001
 ```
 
+The node script reads each text it collects (the output of `lsblk -O -J` of a real host is hundreds of kilobytes) through files, never as a command
+argument, and prints nothing but the document: no trace of the commands it ran.
+
 `hps-node bundle-refresh <host>` is the operator form of `hps-run <host> bundle-refresh`: the node fetches its current bundle
 (`docs/BUNDLE.md`). It changes the node, not the registry, and records one event line naming you. The call lasts as long as the fetch,
 so give `--timeout`:
@@ -586,6 +589,14 @@ so give `--timeout`:
 ```
 hps-op --cred FILE --timeout 900 hps-node bundle-refresh tch-004
 ```
+
+A refresh that changes a NixOS node's allowlist or its agent restarts the node's agent and executor while the call runs, and the call is cut
+(`executor closed before responding`). That cut is the refresh working, so the verb does not report it: it reads the bundle id the node runs
+(`bundle-refresh status`, `BUNDLE id=<id>`) before the call and again after the cut, every 5 seconds for at most 90 seconds in all, and ends
+`BUNDLE-REFRESH ok HOST: ... (the node restarted its agent and cut the call; it runs bundle ID)` when the node runs another bundle, with no alert
+line. A node that told no id before (its bundle is older than this word) counts as refreshed when it now answers the word. It ends
+`BUNDLE-REFRESH failed HOST: ... did not report another bundle id within 90s` and raises the alert only when the node does not. Any other failure
+of the call is reported at once. `--json` adds `cut`, `verified` and `bundle_id`.
 
 `hps-node confinement <host>` is read-only and open through the gate, on a pinned or a starter node; its exit
 status is the check (0 every running guest confined or none running, 3 at least one not, 1 it could not be read):
