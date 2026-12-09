@@ -1436,6 +1436,31 @@ hardware virtualisation and can run guests of its own, provided the host exposes
 paths, the `--replace` of a changed definition and the stop (`vm-stop NAME --timeout 180 --force`) are those of the cluster VM. A VM that runs is
 left as it is. `host-vm-ensure start` refuses (exit 3, not tried again) on a host that has a cluster VM.
 
+### What bounds a start, and the order it keeps
+
+The first run on a real layer host showed three faults, and the section says what the layer does about each.
+
+A start that fails is bounded. The unit has `TimeoutStartSec=300` and a start limit (`StartLimitIntervalSec=1200`, `StartLimitBurst=4`): after four failed
+starts in twenty minutes the unit is `failed`, with the reason in its journal, where it was tried again every 30 seconds for ever (`activating
+(auto-restart)`) before. The cause seen was `vm-define` refusing a whole disk that another defined machine names: `hps-bootstrap cluster-vm --remove`
+leaves the definition of `cluster-vm` in libvirt, and a host VM that takes over its disk was refused by the check "no other defined guest of this host
+has it". `host-vm-ensure start` removes that definition itself: when `cluster-vm` is defined and shut off, and the record names a disk, it runs
+`vm-undefine cluster-vm` first, which leaves every disk alone (a running one is left, and `vm-define` then refuses and says why). The cluster VM's
+`--remove` is unchanged, so a host that goes back to a cluster VM has nothing taken from it.
+
+The order holds for a start that is queued with others and for a start that is not. The drop-in `After=` orders jobs that are queued, so a unit that is
+waiting to be tried again has no job and holds nothing back. `host-vm-ensure start` therefore waits, bounded (120 s, `HPS_HVM_ORDER_WAIT`), while a
+unit of a lower order is `activating`, whether it is starting or waiting for its next try, and then goes on and says so. An add of a later VM, a manual
+`host-vm-start` and `init` at a boot all pass through it; a lower order that is `active`, `failed` or `inactive` holds nothing back, so one stuck VM
+delays the others by the bound at most.
+
+`host-vm-list` (`host-vm-status`) prints, for each VM, `unit result:` (`ActiveState`, `SubState`, `Result`, `ExecMainStatus` of the unit) and the last 15
+lines of the unit's journal (`journalctl -u hps-host-vm@NAME -n 15 --no-pager`, each line cut at 300 characters); `cluster-vm-status` and the
+`cluster-vm` section of `disk-show` print the same for `hps-cluster-vm.service`. The layer's journal is read on the host through these verbs. The layer
+forwards to the boot server only the lines of `init` itself (`ips_log`, the boot server's `log_message` call, while a boot server answers) and the container's
+log tree (`ips-log`). The journal of its units is not forwarded: the node bundle's `lib/hps-log-journal` is not in the layer's bundle. The output of
+`host-vm-ensure`, `vm-define` and `vm-start` therefore reaches the journal of the unit on the host and goes no further.
+
 `--remove` stops the instance if it runs, moves the record to `NAME.conf.prev`, writes the order of the others again, and removes `host_vms` for
 that VM and `bootstrap_host` (a `bootstrap_host` that names another host is left). No disk is touched, the VM's record stays in the registry as a
 host, and the definition of the VM stays in libvirt.

@@ -161,6 +161,23 @@ conf_check_value() {
 CVM_NAME=cluster-vm
 CVM_UNIT=hps-cluster-vm.service
 
+# unit_diag UNIT: why a unit is in the state it is in, read only and bounded: the properties systemd keeps (ActiveState, SubState, Result and
+# ExecMainStatus) and the last 15 lines of the unit's journal (journalctl -u UNIT -n 15 --no-pager, each line cut at 300
+# characters). A unit that fails or is tried again says here what its start said. Test hooks: HPS_CVM_SYSTEMCTL, HPS_CVM_JOURNALCTL.
+unit_diag() {
+  local u=$1 sc=${HPS_CVM_SYSTEMCTL:-systemctl} jc=${HPS_CVM_JOURNALCTL:-journalctl} props=""
+  if command -v "$sc" > /dev/null 2>&1; then
+    props=$("$sc" show "$u" -p ActiveState -p SubState -p Result -p ExecMainStatus 2> /dev/null | tr '\n' ' ' || true)
+  fi
+  echo "unit result: ${props:-not known}"
+  if command -v "$jc" > /dev/null 2>&1; then
+    echo "journal of $u (last 15 lines):"
+    { "$jc" -u "$u" -n 15 --no-pager 2> /dev/null || true; } | head -n 15 | cut -c1-300 | sed 's/^/  /' || true
+  else
+    echo "journal of $u: not read (no journalctl)"
+  fi
+}
+
 # cluster_vm_report: what cluster-vm-status and the cluster-vm section of disk-show say, from the CONF that conf_load filled. Read only.
 cluster_vm_report() {
   local nic id n=0 have=0 unit vm st present sc=${HPS_CVM_SYSTEMCTL:-systemctl} vs=${HPS_CVM_VIRSH:-virsh} byid=${HPS_DISK_BY_ID:-/dev/disk/by-id}
@@ -199,6 +216,7 @@ cluster_vm_report() {
   fi
   echo "VM $CVM_NAME: $vm"
   cluster_vm_virtualisation "$vs" "$vm"
+  unit_diag "$CVM_UNIT"
   echo "CLUSTER-VM-STATUS record=$([[ -n $nic ]] && echo yes || echo no) unit=${unit// /_} vm=${vm// /_} disks=$have/$n"
 }
 
@@ -408,6 +426,7 @@ host_vm_report() {
     echo "  VM $n: $vm"
     echo -n "  "
     cluster_vm_virtualisation "$vs" "$vm" "$n"
+    unit_diag "$(hvm_unit "$n")" | sed 's/^/  /'
     [[ $unit != active ]] || up=$((up + 1))
     [[ $vm != running ]] || run=$((run + 1))
     echo "HOST-VM name=$n order=$(hvm_get "$n" HOST_VM_ORDER) unit=${unit// /_} vm=${vm// /_} disks=$have/$total"

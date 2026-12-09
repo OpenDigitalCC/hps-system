@@ -14,7 +14,10 @@ After=hps-ips.service
 # that init and bootstrap-host-vm write from HOST_VM_ORDER: After= every instance of a lower order, and nothing else. The stop runs in the
 # reverse of that order.
 ConditionPathExists=/hps-persist/host-vms/%i.conf
-StartLimitIntervalSec=0
+# a start that fails again and again ends as failed after four tries in twenty minutes, with the reason in the journal (host-vm-list), and does not
+# hold the VMs of a higher order back for ever (host-vm-ensure waits for a lower order that is still starting, bounded)
+StartLimitIntervalSec=1200
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
@@ -24,6 +27,7 @@ EnvironmentFile=-/etc/default/hps-bootstrap
 ExecStart=/usr/local/sbin/host-vm-ensure start %i
 # an ordered shutdown of the VM, then a power off after 180 s (host-vm-ensure stop); the unit's bound is above that
 ExecStop=/usr/local/sbin/host-vm-ensure stop %i
+# the start is bounded: 120 s for a VM of a lower order, 90 s for the disks and bridges, vm-define and vm-start; after 300 s the unit is failed
 TimeoutStartSec=300
 TimeoutStopSec=270
 # a disk or a bridge that did not come, or a node script that failed, is tried again; a bad record (exit 3) is not

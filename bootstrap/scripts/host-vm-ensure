@@ -21,6 +21,12 @@
 #         (default 180). A VM that is not defined or is shut off is a success.
 # Exit: 0 done, 1 failed (a disk or a bridge never came, a node script failed), 2 usage, 3 the record is bad or the host has a cluster VM.
 #
+# Order: before it defines anything it waits, bounded (HPS_HVM_ORDER_WAIT, default 120 s), while a VM of a lower order has a unit that is
+# starting or waiting to be tried again (activating), so that an add, a manual start and a restart after a failure keep the order the
+# After= drop-ins give only to jobs that are queued together; then it goes on and says so.
+# A VM of this host that is defined, shut off and is the layer's former cluster VM (the name cluster-vm, when the host has no cluster
+# VM record) and holds a disk of this record is undefined first (vm-undefine, which leaves every disk alone): vm-define refuses a whole
+# disk that another defined machine names, and a cluster VM taken away with hps-bootstrap cluster-vm --remove leaves its definition.
 # Test hooks (nothing else): HPS_PERSIST, HPS_HVM_DIR, HPS_DISK_BY_ID, HPS_SYS_NET, HPS_CLUSTER_VM_WAIT (seconds to wait for disks and bridges,
 # default 90), HPS_CLUSTER_VM_STEP (seconds between looks, default 2), HPS_CLUSTER_VM_STOP_TIMEOUT (default 180).
 
@@ -40,6 +46,8 @@ SYSNET=${HPS_SYS_NET:-/sys/class/net}
 WAIT=${HPS_CLUSTER_VM_WAIT:-90}
 STEP=${HPS_CLUSTER_VM_STEP:-2}
 STOP_TIMEOUT=${HPS_CLUSTER_VM_STOP_TIMEOUT:-180}
+ORDER_WAIT=${HPS_HVM_ORDER_WAIT:-120}
+SYSTEMCTL=${HPS_CVM_SYSTEMCTL:-systemctl}
 
 log() { printf '[host-vm-ensure] %s\n' "$*" >&2; }
 run() { printf '+ %s\n' "$*" >&2; "$@"; }
@@ -91,6 +99,28 @@ if [[ $st == "VM $name running" ]]; then
   exit 0
 fi
 
+# the VMs of a lower order: a unit that is still starting, or is waiting to be tried again after a failure, holds this one back (bounded)
+mine=$(conf_get HOST_VM_ORDER 0)
+waited=0
+while :; do
+  busy=()
+  while IFS= read -r other; do
+    [[ -n $other && $other != "$name" ]] || continue
+    o=$(hvm_get "$other" HOST_VM_ORDER 0)
+    [[ $o =~ ^[0-9]+$ ]] && ((10#$o < 10#$mine)) || continue
+    st=$("$SYSTEMCTL" is-active "$(hvm_unit "$other")" 2> /dev/null || true)
+    [[ $st == activating || $st == reloading ]] && busy+=("$other")
+  done < <(hvm_names)
+  ((${#busy[@]} == 0)) && break
+  if ((waited >= ORDER_WAIT)); then
+    log "${busy[*]} (a lower order) still starting after ${waited}s: $name goes on"
+    break
+  fi
+  log "waiting for ${busy[*]} (a lower order) to finish starting"
+  sleep "$STEP"
+  waited=$((waited + STEP))
+done
+
 # the disks and the bridges may still be coming up at a boot (udev, hps-bridges.service): bounded wait, then one line naming what is missing
 waited=0
 while :; do
@@ -109,6 +139,15 @@ while :; do
   sleep "$STEP"
   waited=$((waited + STEP))
 done
+
+# a stale definition of the former cluster VM that names a disk of this record (docs/BOOTSTRAP.md, "Host VMs")
+if [[ -n ${disks[0]:-} ]]; then
+  stale=$(vm-status cluster-vm 2> /dev/null | tail -n 1 || true)
+  if [[ $stale == "VM cluster-vm shut off" && $name != cluster-vm ]]; then
+    log "the former cluster VM is still defined (shut off) and may name a disk of $name: its definition is removed, no disk is touched"
+    run vm-undefine cluster-vm || { log "vm-undefine cluster-vm failed"; exit 1; }
+  fi
+fi
 
 args=("$name" --boot network --memory "$mem" --vcpus "$cpus" --net "${bridges[0]}" --mac "$nic")
 for b in "${bridges[@]:1}"; do args+=(--net "$b"); done

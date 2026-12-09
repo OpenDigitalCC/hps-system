@@ -52,10 +52,16 @@ case $verb in
   is-active)
     u="${@: -1}"; quiet=0
     for a in "$@"; do [[ $a == --quiet ]] && quiet=1; done
-    if [[ -f $TEST_DIR/state/$u ]]; then ((quiet)) || echo active; exit 0; fi
+    if [[ -f $TEST_DIR/state/$u ]]; then
+      s=$(cat "$TEST_DIR/state/$u")
+      ((quiet)) || echo "$s"
+      [[ $s == active ]] && exit 0
+      exit 3
+    fi
     ((quiet)) || echo inactive
     exit 3
     ;;
+  show) echo "ActiveState=activating"; echo "SubState=auto-restart"; echo "Result=exit-code"; echo "ExecMainStatus=1"; exit 0    ;;
   start) for a in "$@"; do case "$a" in *.service) [[ -n ${SHIM_START_FAIL:-} ]] || echo active > "$TEST_DIR/state/$a" ;; esac; done ;;
   stop) for a in "$@"; do case "$a" in *.service) rm -f "$TEST_DIR/state/$a" ;; esac; done ;;
 esac
@@ -68,7 +74,7 @@ if [[ $1 == domstate && -f $TEST_DIR/vm.state.$2 ]]; then cat "$TEST_DIR/vm.stat
 if [[ $1 == dumpxml && -f $TEST_DIR/vm.xml.$2 ]]; then cat "$TEST_DIR/vm.xml.$2"; exit 0; fi
 exit 1
 EOF
-  for s in vm-define vm-start vm-stop vm-status; do
+  for s in vm-define vm-start vm-stop vm-status vm-undefine; do
     cat > "$TEST_DIR/bin/$s" << 'EOF'
 #!/bin/bash
 n=$(basename "$0")
@@ -92,6 +98,13 @@ EOF
   : > "$TEST_DIR/calls"
   export HPS_CVM_NO_ROOT_CHECK=1 HPS_CVM_SYSTEMCTL="$TEST_DIR/bin/systemctl" HPS_CVM_VIRSH="$TEST_DIR/bin/virsh"
   export HPS_CVM_MEMINFO="$TEST_DIR/meminfo" HPS_CVM_NCPU=8 HPS_DISK_BY_ID="$TEST_DIR/byid" HPS_HVM_UNIT_DIR="$UD" HPS_CVM_RUN_DIR="$TEST_DIR/run"
+  cat > "$TEST_DIR/bin/journalctl" << 'JEOF'
+#!/bin/bash
+echo "journalctl $*" >> "$TEST_DIR/calls"
+for i in $(seq 1 20); do echo "line $i of the journal"; done
+JEOF
+  chmod +x "$TEST_DIR/bin/journalctl"
+  export HPS_CVM_JOURNALCTL="$TEST_DIR/bin/journalctl" HPS_HVM_ORDER_WAIT=2
   export HPS_SYS_NET="$TEST_DIR/sysnet" HPS_CLUSTER_VM_WAIT=0 HPS_CLUSTER_VM_STEP=1
 }
 
@@ -541,4 +554,91 @@ record() { # NAME NIC ORDER MEM CPUS BRIDGES DISKS
   git -C "$ROOT" rev-parse --verify -q main > /dev/null || skip "no main branch to compare with"
   run git -C "$ROOT" diff --stat main -- node-manager/nixos-26/scripts bootstrap/scripts/cluster-vm-ensure bootstrap/scripts/cluster-vm-status bootstrap/units/hps-cluster-vm.service
   [ -z "$output" ]
+}
+
+# ---- the faults of the first run on a real layer host --------------------------------------------------------------------------
+
+@test "ensure start: the former cluster VM, defined and shut off, is undefined before a record's disk is handed over; a running one, or a VM with no disk, is left" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  echo "VM cluster-vm shut off" > "$TEST_DIR/status.out"
+  run bash "$E" start storage1
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -v '^vm-status' "$TEST_DIR/calls" > "$TEST_DIR/calls.cmd"
+  [ "$(sed -n 1p "$TEST_DIR/calls.cmd")" == "vm-undefine cluster-vm" ]
+  [[ "$(sed -n 2p "$TEST_DIR/calls.cmd")" == "vm-define storage1 "* ]]
+  : > "$TEST_DIR/calls"
+  echo "VM cluster-vm running" > "$TEST_DIR/status.out"
+  run bash "$E" start storage1
+  never -q '^vm-undefine' "$TEST_DIR/calls"
+  : > "$TEST_DIR/calls"
+  echo "VM cluster-vm shut off" > "$TEST_DIR/status.out"
+  record compute1 52:54:00:aa:bb:21 20 2048 2 br-prov
+  run bash "$E" start compute1
+  [ "$status" -eq 0 ]
+  never -q '^vm-undefine' "$TEST_DIR/calls"
+  # a failed undefine fails the unit with its reason
+  : > "$TEST_DIR/calls"
+  printf '3\n' > "$TEST_DIR/rc.vm-undefine"
+  run bash "$E" start storage1
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"vm-undefine cluster-vm failed"* ]]
+  never -q '^vm-define' "$TEST_DIR/calls"
+}
+
+@test "ensure start: a VM waits, bounded, while a VM of a lower order is starting or waiting to be tried again, and goes on after the bound; a lower order that is active, failed or inactive holds nothing back" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov
+  record compute1 52:54:00:aa:bb:21 20 2048 2 br-prov
+  echo activating > "$TEST_DIR/state/hps-host-vm@storage1.service"
+  run bash "$E" start compute1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"waiting for storage1 (a lower order) to finish starting"* ]]
+  [[ "$output" == *"storage1 (a lower order) still starting after 2s: compute1 goes on"* ]]
+  grep -qx 'vm-start compute1' "$TEST_DIR/calls"
+  for s in active failed inactive; do
+    : > "$TEST_DIR/calls"
+    echo "$s" > "$TEST_DIR/state/hps-host-vm@storage1.service"
+    run bash "$E" start compute1
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"waiting for"* ]]
+  done
+  # a VM of a higher order is not waited for
+  echo activating > "$TEST_DIR/state/hps-host-vm@compute1.service"
+  run bash "$E" start storage1
+  [[ "$output" != *"waiting for"* ]]
+}
+
+@test "the unit: a start that fails again and again ends failed (a start limit), and the start is bounded" {
+  U="$ROOT/bootstrap/units/hps-host-vm@.service"
+  never -q '^StartLimitIntervalSec=0' "$U"
+  grep -qx 'StartLimitIntervalSec=1200' "$U"
+  grep -qx 'StartLimitBurst=4' "$U"
+  grep -qx 'TimeoutStartSec=300' "$U"
+  # the longest honest start fits the bound: the order wait and the wait for disks and bridges
+  ow=$(sed -n 's/^ORDER_WAIT=${HPS_HVM_ORDER_WAIT:-\([0-9]*\)}/\1/p' "$E")
+  dw=$(sed -n 's/^WAIT=${HPS_CLUSTER_VM_WAIT:-\([0-9]*\)}/\1/p' "$E")
+  [ $((ow + dw)) -lt 300 ]
+}
+
+@test "status: each VM says the result of its unit and the last 15 lines of its journal, bounded; the cluster VM's report says the same" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"unit result: ActiveState=activating SubState=auto-restart Result=exit-code ExecMainStatus=1"* ]]
+  [[ "$output" == *"journal of hps-host-vm@storage1.service (last 15 lines):"* ]]
+  [[ "$output" == *"line 15 of the journal"* ]]
+  [[ "$output" != *"line 16 of the journal"* ]]
+  grep -qx 'journalctl -u hps-host-vm@storage1.service -n 15 --no-pager' "$TEST_DIR/calls"
+  [ "$(tail -n 1 <<< "$output")" == "HOST-VM-STATUS vms=1 active=0 running=0" ]
+  never -qE '^systemctl (start|stop|restart|reset-failed)' "$TEST_DIR/calls"
+  # no journalctl: said, and the rest is read
+  HPS_CVM_JOURNALCTL=/nonexistent/journalctl run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not read (no journalctl)"* ]]
+  # the cluster VM's report
+  printf 'CLUSTER_VM_NIC_MAC=52:54:00:aa:bb:03\nCLUSTER_VM_DISKS=ata-DATA1\n' >> "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$ROOT/bootstrap/scripts/cluster-vm-status"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"journal of hps-cluster-vm.service (last 15 lines):"* ]]
+  [[ "$output" == *"unit result: ActiveState=activating"* ]]
+  [ "$(tail -n 1 <<< "$output" | cut -d' ' -f1)" == "CLUSTER-VM-STATUS" ]
 }
