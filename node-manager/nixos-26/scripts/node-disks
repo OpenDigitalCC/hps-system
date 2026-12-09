@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+#
+# node-disks - read-only disk facts of a booted node, as one JSON document.
+#
+# ctrl-exec allowlisted node script (no argument). It reads the disks of the host now, with the commands the audit image
+# records them with (node-manager/nixos-26/audit/hps-audit.sh: lsblk -O -J, ls -l /dev/disk/by-id, blkid, zpool import) under the
+# audit's own keys (block, disk_by_id, blkid, zpool_import), and adds what a running host knows and an audit cannot: the pools it
+# has imported (zpool status -P), the arrays (/proc/mdstat) and the disks its machines use (virsh domblklist). The boot server
+# (hps-node disks HOST) renders the document with the audit's own renderer (HPS::NodeDisks, HPS::Onboard), so the two read alike.
+#
+# Why the commands are repeated here and not sourced: hps-audit.sh is the audit image's script (it posts to the boot server and
+# reboots at its end) and is not part of a node's bundle. The audit's four captures are one-line commands; its rendering, the
+# part that is not a command, is shared.
+#
+# Nothing is written: no disk, no registry, no file but a scratch directory that is removed at the end. `zpool import` without
+# a pool name lists importable pools and imports none. Every command is logged to stderr as "+ <command>" before it runs; a
+# command that fails leaves its part empty and is noted on stderr, and the document is still given.
+#
+# Usage: node-disks          (no arguments)
+# Overrides for tests: HPS_NODE_DISKS_TMP (the scratch parent, default /tmp), HPS_DEV (default /dev), HPS_PROC (default /proc).
+# Exit: 0 done, 2 usage, 1 jq missing.
+
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+  echo "Usage: node-disks (takes no arguments)" >&2
+  exit 2
+fi
+: "${HPS_DEV:=/dev}" "${HPS_PROC:=/proc}"
+command -v jq > /dev/null 2>&1 || { echo "node-disks: jq is not installed" >&2; exit 1; }
+
+W="$(mktemp -d "${HPS_NODE_DISKS_TMP:-/tmp}/node-disks.XXXXXX")"
+trap 'rm -rf "$W"' EXIT
+
+# capture <name> <command...>: stdout to $W/<name>; a failing command leaves the file empty and is noted
+capture() {
+  local name="$1"
+  shift
+  printf '+ %s\n' "$*" >&2
+  if ! "$@" > "$W/$name" 2> "$W/$name.err"; then
+    : > "$W/$name"
+    printf '(%s failed: %s)\n' "$*" "$(head -c 200 "$W/$name.err" | tr '\n' ' ')" >&2
+  fi
+}
+
+json_or_null() {
+  if [[ -s "$1" ]] && jq -e . "$1" > /dev/null 2>&1; then cat "$1"; else printf 'null'; fi
+}
+
+: > "$W/guests"
+capture lsblk lsblk -O -J
+capture by-id ls -l "$HPS_DEV/disk/by-id"
+capture blkid blkid
+capture zpool zpool import
+capture zstatus zpool status -P
+capture mdstat cat "$HPS_PROC/mdstat"
+if command -v virsh > /dev/null 2>&1; then
+  capture domains virsh -q list --all --name
+  while IFS= read -r dom; do
+    [[ -n "$dom" ]] || continue
+    # one line per source: <domain><TAB><source path>
+    capture "dom-$$" virsh -q domblklist --details "$dom"
+    while read -r _type dev _target src; do
+      if [[ ( "$dev" == disk || "$dev" == lun ) && -n "${src:-}" && "$src" != - ]]; then printf '%s\t%s\n' "$dom" "$src" >> "$W/guests"; fi
+    done < "$W/dom-$$"
+  done < "$W/domains"
+fi
+
+jq -n \
+  --arg collected_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg hostname "$(hostname 2> /dev/null || true)" \
+  --argjson block "$(json_or_null "$W/lsblk")" \
+  --rawfile disk_by_id "$W/by-id" \
+  --rawfile blkid "$W/blkid" \
+  --rawfile zpool_import "$W/zpool" \
+  --rawfile zpool_status "$W/zstatus" \
+  --rawfile mdstat "$W/mdstat" \
+  --rawfile guests "$W/guests" \
+  '{schema: "hps-node-disks/1", collected_at: $collected_at, hostname: $hostname,
+    block: $block, disk_by_id: $disk_by_id, blkid: $blkid, zpool_import: $zpool_import,
+    zpool_status: $zpool_status, mdstat: $mdstat,
+    guests: ($guests | split("\n") | map(select(length > 0) | split("\t") | {domain: .[0], source: .[1]}))}'

@@ -205,6 +205,9 @@ in
       host-reserve-apply.options.profile = "node";
       host-resources.source = mkScript "host-resources" (scriptsDir + "/host-resources");
       host-resources.options.profile = "node";
+      # The disks of a running host as it has them now (hps-node disks): read-only, no argument; the stored audit is not touched.
+      node-disks.source = mkScript "node-disks" (scriptsDir + "/node-disks");
+      node-disks.options.profile = "node";
       # A renewed agent certificate is staged; the boot server asks this action to restart the agent so it adopts it (bin/hps-ctrl-exec-maintain). The image's own daily timer does the same.
       agent-cert-adopt.source = mkScript "agent-cert-adopt" (scriptsDir + "/agent-cert-adopt");
       agent-cert-adopt.options.profile = "node";

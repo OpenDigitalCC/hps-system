@@ -60,7 +60,7 @@ for my $n (sort keys %allow) {
     ok(-f "$w/x/actions/$n", "$n: the bundle holds the script the allowlist names") or next;
     ok(-x "$w/x/actions/$n", "$n: and it is executable");
 }
-for my $f (qw(init allowlist defaults bootstrap.sh rollback-on-failure adapter/debian.sh lib/init-common lib/hps-conf.sh)) { ok(-f "$w/x/$f", "$f is in the bundle") }
+for my $f (qw(init allowlist defaults bootstrap.sh rollback-on-failure adapter/debian.sh lib/init-common lib/hps-conf.sh lib/hps-log-forward lib/hps-log-send units/hps-log-forward.service)) { ok(-f "$w/x/$f", "$f is in the bundle") }
 is(slurp("$w/x/allowlist"), slurp("$tree/bootstrap/allowlist"), 'the bundle\'s allowlist is the tree\'s');
 # every unit the init starts or names is in the bundle
 my $init = slurp("$tree/bootstrap/init");

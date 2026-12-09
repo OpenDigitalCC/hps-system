@@ -1,0 +1,17 @@
+[Unit]
+Description=The journal of the layer's own units to the boot server's syslog (hps-log-forward)
+Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
+# Nothing waits for this unit and it waits for nothing: the boot server of a host that runs it is a container that starts after the
+# host, and the sender holds its line until one answers. It is not ordered before any other unit, so a boot never waits on it.
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bash /usr/local/lib/hps-bootstrap/hps-log-forward
+# the stop signals the script only; it ends journalctl and lets the sender write what it holds (as hps-log-journal on a node)
+KillMode=mixed
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

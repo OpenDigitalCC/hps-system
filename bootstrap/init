@@ -9,6 +9,8 @@
 #   links      the bundle's actions under /usr/local/sbin, the reader of bootstrap.conf and the Perl modules where the layer's scripts look
 #   defaults   /etc/default/hps-bootstrap (the firmware paths vm-define and layer-init read)
 #   units      the layer's units into /run/systemd/system, systemd told once if any changed
+#   log-forward hps-log-forward.service: the journal of the layer's units to the boot server's syslog (lib/hps-log-forward), started at a boot and
+#              restarted at a refresh when it, its sender or its unit changed
 #   tang       tangd.socket stopped and disabled unless key-server-setup made this host a key server (its drop-in is there)
 #   timesync   timesyncd names the boot server alone (timesync-config)
 #   network    hps-network.service (layer-network: the boot NIC under the bridge, the layer's address), then networkd reads its files
@@ -173,6 +175,11 @@ step_links() {
   if [[ -d "$HERE/lib/perl" ]]; then
     ln -sfn "$LIVE/lib/perl" "${HPS_ROOT}/usr/local/lib/perl"
   fi
+  for f in hps-log-forward hps-log-send; do
+    if [[ -f "$HERE/lib/$f" ]]; then
+      ln -sfn "$LIVE/lib/$f" "${HPS_ROOT}/usr/local/lib/hps-bootstrap/$f"
+    fi
+  done
 }
 
 #-------------------------------------------------------------------------------
@@ -196,6 +203,30 @@ step_units() {
   if [[ -n "$UNITS_CHANGED" && "$MODE" != boot ]]; then
     log "units changed: ${UNITS_CHANGED}; each is in force at its next start (nothing is restarted for it)"
   fi
+}
+
+#-------------------------------------------------------------------------------
+# log-forward: the layer's journal to the boot server (docs/BOOTSTRAP.md "The layer's logs")
+#-------------------------------------------------------------------------------
+# Started at a boot and restarted at a refresh only when the script, the sender or the unit changed (the same stamp as layer-init). The
+# unit is ordered before nothing and waits for nothing, and it is started without waiting: a boot server that does not answer (the
+# container of this very host starts later) holds back the unit's own work and nothing else. A host with no boot server address at all
+# (no bootstrap.conf and no hps.ips=) has nothing to forward to.
+step_log_forward() {
+  local stamp="$HPS_RUN_DIR/log-forward.stamp" new
+  if [[ -z "$IPS" ]] && ! have_conf; then
+    log "no boot server address (hps.ips=, IPS_ADDRESS of bootstrap.conf): the journal stays local"
+    return 0
+  fi
+  new="$(cat "$HERE/lib/hps-log-forward" "$HERE/lib/hps-log-send" "$HERE/units/hps-log-forward.service" | sha256sum | cut -c1-16)"
+  if ! systemctl is-active --quiet hps-log-forward.service 2> /dev/null; then
+    run systemctl start --no-block hps-log-forward.service
+  elif [[ "$(cat "$stamp" 2> /dev/null || true)" != "$new" ]]; then
+    run systemctl restart --no-block hps-log-forward.service
+  else
+    log "hps-log-forward: unchanged and running"
+  fi
+  printf '%s\n' "$new" > "$stamp"
 }
 
 #-------------------------------------------------------------------------------
@@ -426,6 +457,7 @@ step_services() {
 layer_try "links" step_links
 layer_try "defaults" step_defaults
 layer_try "units" step_units
+layer_try "log-forward" step_log_forward
 layer_try "tang" step_tang
 layer_try "timesync" step_timesync
 layer_try "network" step_network

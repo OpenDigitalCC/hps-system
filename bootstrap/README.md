@@ -29,6 +29,8 @@ that host, never on the boot server. Bash only.
 - `scripts/agent-setup`: installs the package set (offline, from the boot server's HTTP), the ctrl-exec agent and its
   allowlist on a host HPS does not boot, and pairs it (`agent-setup --status` reports). `bin/hps-bootstrap-kit` packs this
   directory with `hps-state` for the boot server to serve (`docs/STATE.md` "The bootstrap kit").
+- `lib/hps-log-forward`, `lib/hps-log-send`, `units/hps-log-forward.service`: the journal of the layer's own units to the boot server's syslog
+  (`docs/BOOTSTRAP.md`, "The layer's logs"); started by `init`.
 - `units/`: the layer's units (`hps-network`, `hps-layer-init`, `hps-bridges`, `hps-ips`, `hps-reserve-refresh`, `hps-state-unlock`,
   `hps-state.target`, `hps-agent-pair`). They are in the layer bundle; `init` writes them to `/run/systemd/system`.
 - `init`, `defaults`, `node-scripts`, `perl-modules`, `network/`, `rollback-on-failure`: what the layer bundle is made of besides the

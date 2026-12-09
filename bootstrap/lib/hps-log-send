@@ -1,0 +1,162 @@
+#!/usr/bin/perl
+#
+# hps-log-send - the sender of the layer's log forward (docs/BOOTSTRAP.md "The layer's logs"; hps-log-forward runs it).
+#
+# Reads lines of five fields separated by SOH (priority, time, host, tag, text) from standard input and sends each as one
+# RFC 3164 line (<pri>time host tag: text) over TCP, port 514, to the boot server, as the node bundle's lib/hps-log-journal does.
+#
+# Where it sends. Read again at every connection, so that a boot server that comes up later (the container of this very host)
+# is found without a restart:
+#   - a host whose bootstrap.conf names a boot server image (IPS_IMAGE): its own container, IPS_CONTAINER_ADDRESS (without the
+#     prefix) when set, else IPS_ADDRESS;
+#   - otherwise IPS_ADDRESS of bootstrap.conf, else hps.ips= of the kernel line.
+# bootstrap.conf is parsed, never executed (the rule of hps-conf.sh). The connection leaves from HOST_ADDRESS (without the
+# prefix) when the conf holds it and it can be bound: the boot server files a source under its address, and an address the
+# host holds itself (the container's) would otherwise be the source of a line to it. The host name of a line is HOST_NAME of
+# the conf when it is set, else the journal's.
+#
+# When nothing answers. The sender holds the line it has and tries again every 5 seconds; it reads nothing more, so the pipe
+# fills and the journal is not read on: what the journal keeps is the buffer (its own size limit; a line it rotates out first is
+# lost), and what the pipe keeps is at most 64 KiB. Nothing else is stored. A line written into a connection that had already
+# failed without the sender knowing is lost; that is at most what the socket held. It says so once when a boot server stops
+# answering and once when it answers again (to standard error, the journal of the unit).
+#
+# Never sent: a line that holds a PEM marker, an operator token (hpsop_), 64 hexadecimal digits, a run of 40 or more base64
+# characters with digits and both cases (a key; a path of lower case letters is not one), a NAME= or NAME: with a name of secret,
+# passw, token, credential, psk or private, or a key= (the words "the recovery key: log in" are not one): the line is sent with its
+# time, host and tag and the text "[redacted]". The units that are forwarded print no such thing (docs/BOOTSTRAP.md); this is the second guard.
+#
+# Rate limit: at most HPS_LOG_RATE_MAX lines (default 2000) in each HPS_LOG_RATE_WINDOW seconds (default 10); the rest are
+# dropped and counted, and one line says how many when the window ends.
+#
+# Overrides for tests: HPS_PERSIST, HPS_CMDLINE, HPS_LOG_PORT, HPS_LOG_OUT (a file that takes the lines instead of the boot
+# server), HPS_LOG_STOPFILE (when it exists, a line that cannot be sent for 5 seconds is given up), HPS_LOG_RETRY (seconds
+# between connection attempts, default 5).
+
+use strict;
+use warnings;
+use IO::Socket::INET;
+
+my $persist = $ENV{HPS_PERSIST}   // '/hps-persist';
+my $cmdline = $ENV{HPS_CMDLINE}   // '/proc/cmdline';
+my $port    = $ENV{HPS_LOG_PORT}  // 514;
+my $out     = $ENV{HPS_LOG_OUT}   // '';
+my $stopf   = $ENV{HPS_LOG_STOPFILE} // '';
+my $retry   = $ENV{HPS_LOG_RETRY} // 5;
+my $rmax    = $ENV{HPS_LOG_RATE_MAX} // 2000;
+my $rwin    = $ENV{HPS_LOG_RATE_WINDOW} // 10;
+
+$| = 1;
+sub say_err { print STDERR "[hps-log-send] @_\n" }
+
+# the settings of bootstrap.conf (parsed)
+sub read_conf {
+  my %c;
+  open(my $fh, '<', "$persist/bootstrap.conf") or return %c;
+  while (my $l = <$fh>) {
+    chomp $l;
+    next if $l =~ /^\s*(#.*)?$/;
+    if ($l =~ m{^([A-Z][A-Z0-9_]*)="?([A-Za-z0-9_./:\@%+, -]*)"?$}) { $c{$1} = $2 unless exists $c{$1} }
+  }
+  close $fh;
+  return %c;
+}
+
+sub bare { my $a = shift // ''; $a =~ s{/.*$}{}; return $a =~ /^[A-Za-z0-9.:-]+$/ ? $a : '' }
+
+# target: (address, local address, host name); the address is '' when none is known
+sub target {
+  my %c = read_conf();
+  my $addr = '';
+  if (($c{IPS_IMAGE} // '') ne '') { $addr = bare($c{IPS_CONTAINER_ADDRESS}) || bare($c{IPS_ADDRESS}) }
+  $addr = bare($c{IPS_ADDRESS}) if $addr eq '';
+  if ($addr eq '' and open(my $fh, '<', $cmdline)) {
+    my $line = <$fh> // '';
+    close $fh;
+    $addr = bare($1) if $line =~ /(?:^|\s)hps\.ips=(\S+)/;
+  }
+  my $local = bare($c{HOST_ADDRESS});
+  $local = '' unless $local =~ /^[0-9.]+$/;
+  my $name = ($c{HOST_NAME} // '') =~ /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/ ? $c{HOST_NAME} : '';
+  return ($addr, $local, $name);
+}
+
+my @SECRET = (
+  qr/-----BEGIN [A-Z0-9 ]+-----/,
+  qr/hpsop_[0-9A-Za-z]/,
+  qr/(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])/,
+  qr{(?<![\w+/=.-])(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{40,}={0,2}},
+  qr/\b[A-Za-z0-9_]*(?:secret|passw|token|credential|psk|private)[A-Za-z0-9_]*\s*[=:]\s*\S/i,
+  qr/(?:\b|_)key[A-Za-z0-9_]*\s*=\s*\S/i,
+);
+sub is_secret { my $t = shift; for my $re (@SECRET) { return 1 if $t =~ $re } return 0 }
+
+# connection
+my ($sock, $down_said, $out_fh) = (undef, 0, undef);
+if ($out ne '') { open($out_fh, '>>', $out) or die "hps-log-send: cannot append to $out: $!\n"; $out_fh->autoflush(1) }
+
+sub connect_ips {
+  my ($addr, $local) = target();
+  return undef if $addr eq '';
+  my %a = (PeerAddr => $addr, PeerPort => $port, Proto => 'tcp', Timeout => 3);
+  my $s;
+  if ($local ne '') { $s = IO::Socket::INET->new(%a, LocalAddr => $local) }
+  $s //= IO::Socket::INET->new(%a);
+  if ($s) { say_err("connected to $addr:$port") if $down_said; $down_said = 0; $s->autoflush(1) }
+  return $s;
+}
+
+# send_line: true when it was sent (or given up on the stop)
+sub send_line {
+  my $line = shift;
+  if ($out_fh) { print {$out_fh} $line; return 1 }
+  my $waited = 0;
+  while (1) {
+    if ($sock) {
+      local $SIG{PIPE} = 'IGNORE';
+      return 1 if print {$sock} $line;
+      close $sock;
+      $sock = undef;
+    }
+    $sock = connect_ips();
+    next if $sock;
+    if (!$down_said) {
+      my ($addr) = target();
+      say_err($addr eq '' ? 'no boot server address is known (IPS_ADDRESS of bootstrap.conf, hps.ips=): lines wait in the journal'
+                          : "boot server $addr:$port does not answer: lines wait in the journal (what it rotates out first is lost); trying every ${retry}s");
+      $down_said = 1;
+    }
+    if ($stopf ne '' && -e $stopf && $waited >= 5) { say_err('stopping with a line that could not be sent: dropped'); return 1 }
+    sleep $retry;
+    $waited += $retry;
+  }
+}
+
+my ($wstart, $wcount, $wdrop) = (time, 0, 0);
+my $last_host = 'localhost';
+my $last_pri  = '<14>';
+my $last_stamp = '';
+my ($name, $name_at) = ('', 0);
+
+sub flush_drop {
+  return unless $wdrop;
+  my $n = $wdrop;
+  $wdrop = 0;
+  send_line("$last_pri$last_stamp $last_host hps-log-send: $n line(s) were dropped by the rate limit of $rmax in ${rwin}s\n");
+}
+
+while (my $in = <STDIN>) {
+  chomp $in;
+  my ($pri, $stamp, $host, $tag, $text) = split /\x01/, $in, 5;
+  next unless defined $text;
+  my $now = time;
+  if ($now - $wstart >= $rwin) { flush_drop(); ($wstart, $wcount) = ($now, 0) }
+  if (++$wcount > $rmax) { $wdrop++; next }
+  if ($now - $name_at >= 30) { $name = (target())[2]; $name_at = $now }
+  $host = $name if $name ne '';
+  ($last_pri, $last_stamp, $last_host) = ("<$pri>", $stamp, $host);
+  $text = '[redacted]' if is_secret("$tag $text");
+  send_line("<$pri>$stamp $host $tag: $text\n");
+}
+flush_drop();
+exit 0;

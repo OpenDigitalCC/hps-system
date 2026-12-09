@@ -92,7 +92,7 @@ _bundle_list() {
 # _layer_bundle_tar <base>
 # The bundle of the bootstrap layer, a gzip-compressed tar, on stdout. The same machinery as the node bundle (one tar built
 # from the tree on each request, sorted, fixed time and owner), with the content a Debian layer host needs:
-#   init, allowlist, monitor-allowlist, defaults, rollback-on-failure, units/*, network/*, lib/hps-conf.sh   from bootstrap/
+#   init, allowlist, monitor-allowlist, defaults, rollback-on-failure, units/*, network/*, lib/hps-conf.sh, lib/hps-log-forward, lib/hps-log-send   from bootstrap/
 #   actions/<name>              bootstrap/scripts/*, the node scripts named in bootstrap/node-scripts (from
 #                               node-manager/nixos-26/scripts), hps-state, hps-dhcp-guard, hps-ips-launch and bundle-refresh
 #   plugins/<check>             the layer's usage checks, from node-manager/nixos-26/plugins (not the zpool ones: no pool); actions/nagios-check is the node bundle's
@@ -101,7 +101,7 @@ _bundle_list() {
 # Returns 1 with a log line when the tree lacks any of it.
 _layer_bundle_tar() {
   local base="$1" nm="$1/node-manager" b="$1/bootstrap" st rc=0 f
-  for f in "$b/init" "$b/allowlist" "$b/monitor-allowlist" "$b/defaults" "$b/rollback-on-failure" "$b/lib/hps-conf.sh" "$b/node-scripts" "$b/perl-modules" \
+  for f in "$b/init" "$b/allowlist" "$b/monitor-allowlist" "$b/defaults" "$b/rollback-on-failure" "$b/lib/hps-conf.sh" "$b/lib/hps-log-forward" "$b/lib/hps-log-send" "$b/node-scripts" "$b/perl-modules" \
     "$nm/bundle/bootstrap.sh" "$nm/bundle/adapter/debian.sh" "$nm/bundle/lib/init-common" "$nm/bundle/actions/bundle-refresh" "$nm/bundle/actions/nagios-check"; do
     if [[ ! -f "$f" ]]; then
       hps_log error "layer bundle: ${f} is missing"
@@ -118,7 +118,7 @@ _layer_bundle_tar() {
     cp -p "$b/init" "$b/allowlist" "$b/monitor-allowlist" "$b/defaults" "$b/rollback-on-failure" "$st/"
     cp -p "$nm/bundle/bootstrap.sh" "$st/bootstrap.sh"
     cp -p "$nm/bundle/adapter/debian.sh" "$st/adapter/debian.sh"
-    cp -p "$nm/bundle/lib/init-common" "$b/lib/hps-conf.sh" "$st/lib/"
+    cp -p "$nm/bundle/lib/init-common" "$b/lib/hps-conf.sh" "$b/lib/hps-log-forward" "$b/lib/hps-log-send" "$st/lib/"
     cp -p "$nm/bundle/actions/bundle-refresh" "$st/actions/bundle-refresh"
     cp -p "$nm/bundle/actions/nagios-check" "$st/actions/nagios-check"
     for n in check_cpu check_net check_diskio check_fs check_swap_use check_vms check_guest_nics; do

@@ -78,6 +78,8 @@ open() { # the call runs
   open hps-cluster-config get workload_autostart
   open hps-cluster-config sysadmin-key list
   open hps-node net-status bsl1
+  open hps-node disks bsl1
+  open hps-node disks bsl1 --json
   open hps-storage bsl1 status
   open hps-workload list
   open hps-workload status t0

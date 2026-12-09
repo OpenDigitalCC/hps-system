@@ -324,7 +324,7 @@ frozen_open() {
     hps-issues) [[ "$a1" == list || "$a1" == show ]] ;;
     hps-onboard) [[ "$a1" == list || "$a1" == show || "$a1" == reservations ]] ;;
     hps-cluster-config) [[ "$a1" == questions || "$a1" == show || "$a1" == get || "$a1" == export || ( "$a1" == sysadmin-key && "$a2" == list ) ]] ;;
-    hps-node) [[ "$a1" == net-status || "$a1" == resources || "$a1" == journal || "$a1" == confinement ]] ;;
+    hps-node) [[ "$a1" == net-status || "$a1" == resources || "$a1" == disks || "$a1" == journal || "$a1" == confinement ]] ;;
     hps-storage) [[ "$a2" == status || "$a2" == zvol-list ]] ;;
     hps-workload) [[ "$a1" == list || "$a1" == status ]] ;;
     hps-pins) [[ "$a1" == list || "$a1" == verify ]] ;;

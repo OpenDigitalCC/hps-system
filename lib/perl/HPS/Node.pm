@@ -936,6 +936,25 @@ sub resources ($self) {
     return { rc => $r->{rc}, stdout => $out . $self->iobudget_line, stderr => $r->{stderr} // '' };
 }
 
+# disks(): the node's read-only node-disks (the disk facts of the host now: by-id names, size, model, serial, rotational, partition
+# table, signatures, and what mounts, arrays, imported pools and machines use each disk) through the runner. The stored audit is not
+# read or changed. Returns {rc, doc, text, stderr, absent, redacted}; doc is the node's document (undef when it gave none), text the
+# rendering of HPS::NodeDisks with a line that may carry a secret shown as [redacted] (the rule of _redact_lines).
+sub disks ($self) {
+    require HPS::NodeDisks;
+    my $r   = $self->{runner}->call(mac => $self->{mac}, script => 'node-disks', args => [], input => undef);
+    my $err = $r->{stderr} // '';
+    my $out = $r->{stdout} // '';
+    my $absent = ($r->{rc} && !length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
+    my $doc = length $out ? eval { JSON::PP::decode_json($out) } : undef;
+    my $hidden = 0;
+    my $text = ref $doc eq 'HASH' ? _redact_lines(HPS::NodeDisks::render($doc), \$hidden) : '';
+    $err = _redact_lines($err, \$hidden);
+    my $rc = $r->{rc};
+    $rc = 1 if !$rc && ref $doc ne 'HASH';
+    return { rc => $rc, doc => (ref $doc eq 'HASH' ? $doc : undef), text => $text, stderr => $err, absent => $absent, redacted => $hidden };
+}
+
 # The host's I/O budget from its registry keys, one line (the figures
 # hps-storage create and measure recorded; docs/REGISTRY-KEYS.md):
 #   IOBUDGET read_mibs=N write_mibs=N pool_write_mibs=N fsync_ms=X fsync_max_ms=X measured_at=ISO

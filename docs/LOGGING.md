@@ -79,6 +79,8 @@ supervisord's own log | $HPS_LOG/supervisord.log (a file; supervisord cannot log
 exists. Only when syslog is unavailable does it fall back to
 `$HPS_LOG/cluster-<name>.log` or `$HPS_LOG/hps-system.log`.
 
+A bootstrap layer host forwards the journal of its own units the same way (`hps-log-forward.service`, docs/BOOTSTRAP.md "The layer's logs"): its lines are in
+`hps-log host HOST` with the host's name, from the first boot of the layer, and a line that may carry a key is sent as `[redacted]`.
 A node forwards its syslog to the IPS on port 514. rsyslog files each node by
 source address, in the format `<timestamp> <source ip> [<hostname>] <tag>
 <message>`. Compute nodes also write one line per mirror-leg failure and

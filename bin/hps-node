@@ -7,6 +7,7 @@ use lib "$RealBin/../lib/perl";
 use Getopt::Long qw(GetOptionsFromArray);
 use JSON::PP ();
 use HPS::Node;
+use HPS::NodeDisks;
 use HPS::CarryIn;
 use HPS::Keysafe;
 
@@ -26,6 +27,7 @@ Usage:
   hps-node net-replug <host> [--dry-run] [--json] [--wait SECONDS]
   hps-node net-status <host>
   hps-node resources <host>
+  hps-node disks <host> [--json]
   hps-node journal <host> <unit> [--lines N] [--json]
   hps-node confinement <host> [--json]
   hps-node bundle-refresh <host> [--wait SECONDS] [--json]
@@ -111,6 +113,14 @@ resources shows the host reserve and what the guests hold: the values
 host-reserve-apply set at boot, machine.slice's limits as systemd and the
 kernel hold them, the ZFS ARC cap and size, memory, running guests (the node
 script host-resources, read-only). Exit: as net-status.
+
+disks shows the disks of a running NixOS host as the host has them now, read by the node script node-disks (read-only, no argument; it
+writes nothing on the host and does not change the audit the IPS stored when the host was first held, which `hps-onboard show` prints). Per
+disk: the by-id name, size, model, serial, whether it is rotational, the partition table, what is on it (blkid signatures, zpool labels)
+and what uses it now (a mount, an array, an imported pool, a machine). It is the read for a change after the first audit: a drive released
+or added, a controller mode changed. --json prints {host, collected_at, disks[{name, by_id, best_by_id, size, model, serial,
+rotational, pttype, content, in_use}], rc, stderr}. Exit: 0 shown, 1 the node call failed, gave no document, or its image has no
+node-disks script, 2 usage, 4 not found.
 
 journal shows the newest lines of one unit's journal of this boot on the host, as the node script
 node-journal prints them (read-only; it writes nothing on the IPS either). <unit> is a systemd unit
@@ -323,6 +333,27 @@ sub main {
     my @argv = @_;
     my $op = $argv[0];
     return usage('operation required') unless defined $op;
+    if ($op eq 'disks') {
+        shift @argv;
+        my $json;
+        GetOptionsFromArray(\@argv, 'json' => \$json) or return usage();
+        my $host = shift @argv // return usage('host required');
+        return usage('disks takes one host') if @argv;
+        my $r = eval { my $n = HPS::Node->new(host => $host); $n->disks };
+        return fail_from($@) unless $r;
+        if ($r->{absent}) {
+            print STDERR "hps-node: $host has no node-disks script (its image predates it) or does not allow it: $r->{stderr}\n";
+            return 1;
+        }
+        if ($json) {
+            my $d = $r->{doc} ? HPS::NodeDisks::facts($r->{doc}) : [];
+            print JSON::PP->new->canonical->pretty->encode({ host => $host, collected_at => ($r->{doc} ? $r->{doc}{collected_at} : undef), disks => $d, rc => $r->{rc} + 0, stderr => $r->{stderr} });
+            return $r->{rc};
+        }
+        print $r->{text};
+        print STDERR (length $r->{stderr} ? $r->{stderr} : "hps-node: $host gave no disk document\n") if $r->{rc};
+        return $r->{rc};
+    }
     if ($op eq 'net-apply') {
         shift @argv;
         return net_apply(@argv);

@@ -594,6 +594,8 @@ operator). `disk-show` (below) calls it, read only, to say which entries the fir
 
 ### Reading the boot disks
 
+`hps-bootstrap disk-show` is the read for a layer host (TYPE BSL). A NixOS starter host that is assigned and running has `hps-node disks <host>` (`docs/OPERATOR.md`), which reads its disks as they are now and stores nothing.
+
 `hps-bootstrap disk-show <host>` runs the allowlisted script `disk-show` on a registered host of TYPE BSL. The script takes no
 argument and changes nothing; it works on a host RAM-booted for deployment and on a host started from its own disks, and needs
 root (the agent's bootstrap profile is). It prints these sections, each with `== name ==`:
@@ -1472,9 +1474,8 @@ delays the others by the bound at most.
 `host-vm-list` (`host-vm-status`) prints, for each VM, `unit result:` (`ActiveState`, `SubState`, `Result`, `ExecMainStatus` of the unit) and the last 15
 lines of the unit's journal (`journalctl -u hps-host-vm@NAME -n 15 --no-pager`, each line cut at 300 characters); `cluster-vm-status` and the
 `cluster-vm` section of `disk-show` print the same for `hps-cluster-vm.service`. The layer's journal is read on the host through these verbs. The layer
-forwards to the boot server only the lines of `init` itself (`ips_log`, the boot server's `log_message` call, while a boot server answers) and the container's
-log tree (`ips-log`). The journal of its units is not forwarded: the node bundle's `lib/hps-log-journal` is not in the layer's bundle. The output of
-`host-vm-ensure`, `vm-define` and `vm-start` therefore reaches the journal of the unit on the host and goes no further.
+forwards the journal of its own units to the boot server ("The layer's logs" under "The layer at run time"), so `hps-log host HOST` shows the output of
+`host-vm-ensure`, `vm-define`, `vm-start` and the rest of what these units run.
 
 `--remove` stops the instance if it runs, moves the record to `NAME.conf.prev`, writes the order of the others again, and removes `host_vms` for
 that VM and `bootstrap_host` (a `bootstrap_host` that names another host is left). No disk is touched, the VM's record stays in the registry as a
@@ -1584,6 +1585,8 @@ rollback-on-failure
 adapter/debian.sh
 lib/init-common
 lib/hps-conf.sh
+lib/hps-log-forward
+lib/hps-log-send
 lib/perl/HPS/ClusterConfig.pm
 lib/perl/HPS/DhcpGuard.pm
 lib/perl/HPS/Event.pm
@@ -1608,6 +1611,7 @@ units/hps-cluster-vm.service
 units/hps-host-vm@.service
 units/hps-ips.service
 units/hps-layer-init.service
+units/hps-log-forward.service
 units/hps-network.service
 units/hps-reserve-refresh.service
 units/hps-reserve-refresh.timer
@@ -1694,6 +1698,7 @@ the image holds no file of HPS, and every path that a script or a unit used befo
 1. the links above; `/etc/default/hps-bootstrap` from `defaults`;
 2. the units to `/run/systemd/system` (only a unit whose content changed is written), then `systemctl daemon-reload` when one did;
    `tangd.socket` stopped and disabled when the host has no `10-hps.conf` drop-in of `key-server-setup` for it ("The state volume", step 2), and left alone when it has;
+   `hps-log-forward.service` started without waiting when the host has a boot server address (`hps.ips=` or `bootstrap.conf`), and at a refresh restarted only when `lib/hps-log-forward`, `lib/hps-log-send` or the unit changed ("The layer's logs");
 3. `timesync-config` (timesyncd points at the boot server, no public pool);
 4. the network files of `network/` to `/run/systemd/network`, and `hps-network.service` (the bridge) started; `networkctl reload` only when
    the network files changed;
@@ -1769,6 +1774,7 @@ A script that is already running keeps running the old file until it ends.
 | `hps-ips.service` | the boot server container, after `hps-state.target` (`Requires=`). `ExecStartPre=bootstrap-ips-prepare`, `ExecStart=hps-ips-launch start` (the launcher of the container host: `podman run` with the host network, privileged, `/srv` and `/srv/hps-system` from the state volume), `ExecStop=hps-ips-launch stop` (30 s for the container), `Restart=on-failure`. |
 | `hps-cluster-vm.service` | `cluster-vm-ensure start` (`vm-define`, `vm-start`) and, at the stop, `cluster-vm-ensure stop` (`vm-stop`, 180 s then a power off), for the VM of the record in `bootstrap.conf`. Ordered after `hps-ips.service`, `hps-bridges.service` and `libvirtd.service`, requires none of them; started by `init` only when the record is there ("The cluster VM"). |
 | `hps-host-vm@NAME.service` | `host-vm-ensure start NAME` (`vm-define`, `vm-start`) and, at the stop, `host-vm-ensure stop NAME` (`vm-stop`, 180 s then a power off), for the VM of the record `hps-persist/host-vms/NAME.conf`. One instance per host VM; ordered after `hps-ips.service`, `hps-bridges.service` and `libvirtd.service` and, by a drop-in written from `HOST_VM_ORDER`, after every instance of a lower order; requires none of them; started by `init` for each record when the host has no cluster VM ("Host VMs"). |
+| `hps-log-forward.service` | `lib/hps-log-forward`: the journal of the layer's own units to the boot server's syslog ("The layer's logs"). Ordered before nothing and after nothing; started by `init` with `--no-block`; `KillMode=mixed`, `TimeoutStopSec=15`, `Restart=on-failure`. |
 | `hps-reserve-refresh.timer` | `host-reserve-apply` again 3 minutes after boot and every 30 minutes, so that the cluster keys `host_reserve_cpus` and `host_reserve_mem_mib` apply once the boot server can say them. |
 
 `bootstrap-ips-prepare` is what refuses the start: it runs `hps-dhcp-guard probe` out of the bridge, and another DHCP
@@ -1796,7 +1802,7 @@ The layer's `init` ("The layer's init") does these, from the bundle of a RAM boo
 - the agent: its certificate is the layer host's own, and `agent-cert-adopt` is in the bundle for the pairing.
 
 It leaves out what needs a running boot server or a pool: pairing with the boot server (the host pairs like any other
-registered host, and the autostart job below follows), the log forward, the iSCSI initiator, and everything of the storage role. The monitor's Nagios checks are set up by `layer-monitor` once the image holds the packages ("Monitoring"). `bundle-refresh` is in the layer's allowlist: it is how a fix arrives. The base holds no pool.
+registered host, and the autostart job below follows), the iSCSI initiator, and everything of the storage role. The layer forwards its own journal ("The layer's logs"). The monitor's Nagios checks are set up by `layer-monitor` once the image holds the packages ("Monitoring"). `bundle-refresh` is in the layer's allowlist: it is how a fix arrives. The base holds no pool.
 
 ### Monitoring
 
@@ -1877,8 +1883,59 @@ machines recorded as running, nodes and storage providers first. Nothing in this
 the layer's own bridge. `hps-bridges` builds, from the layout kept on `hps-persist`, the bridges the layer's own records need and no others
 ("Moving a base host to the layer", "The bridges at a cold start").
 
+### The layer's logs
+
+`hps-log-forward.service` sends the journal of the layer's own units to the boot server's syslog, as the node bundle's `lib/hps-log-journal` does for
+a node, so that `hps-log host HOST` shows what the layer does on the host: the output of `host-vm-ensure`, `vm-define` and `vm-start` of a failing host
+VM, the container's launcher, `init`, the state volume's unlock and the agent. Before it, the output of those units stayed in the host's journal and
+`hps-log host HOST` showed nothing while a VM unit failed every 30 seconds.
+
+What it follows (`journalctl -b -u`, the journal of this boot from its start): `hps-host-vm@*`, `hps-cluster-vm`, `hps-ips`, `hps-bridges`,
+`hps-network`, `hps-layer-init`, `hps-reserve-refresh`, `hps-state-unlock`, `hps-agent-pair`, `ctrl-exec-agent`, `ctrl-exec-executor`,
+`kernel-command-line` (the `init` of a boot, started by `systemd.run=`), `hps-refresh` (the `init` of a refresh, `bundle-refresh`) and `hps-log-forward`
+itself. The lines systemd writes about those units ("Failed with result", "Scheduled restart job") are in the stream. The node follows the whole
+journal; the layer follows these units because the rest of its journal (the kernel, networkd, libvirt) is read on the host.
+
+The transport is the node's: one RFC 3164 line per entry, TCP port 514, the journal's own facility and priority, so the boot server grades the severity
+as it does a node's. The forwarder is `lib/hps-log-forward` (bash and `jq`, `journalctl`) and its sender `lib/hps-log-send` (Perl, a core module);
+the image's package list holds both and nothing is added (no rsyslog). The line's host name is `HOST_NAME` of `bootstrap.conf` (the host name
+`layer-network` sets), else the journal's. The boot server files the lines under the address they come from, which is `HOST_ADDRESS`: the sender binds it,
+because a host that runs the boot server sends to an address it holds itself, and the source of such a line would be that address and not the host's
+(`hps-log host HOST` reads the host's own file).
+
+Where it sends, read again at each connection: the container's address (`IPS_CONTAINER_ADDRESS` without its prefix, else `IPS_ADDRESS`) on a host whose
+`bootstrap.conf` holds a boot server image (`IPS_IMAGE`: its own container is the boot server), else `IPS_ADDRESS`, else `hps.ips=` of the kernel line.
+A host that runs the boot server boots before it: the connection is refused until the container is up, and the lines are sent then.
+
+When no boot server answers. The sender holds the line it has and tries again every 5 seconds, and reads nothing more, so the pipe fills and
+`journalctl` waits: the journal of the boot is the buffer, and the pipe holds at most 64 KiB. Nothing blocks the boot: the unit orders nothing before it
+and nothing waits for it. What is lost, and nothing else: a line that the journal rotates out (its own size limit; the journal is in memory on a host that
+boots into RAM) before a boot server answers; a line written to a connection that had already failed without the sender knowing, which is what the
+socket held; the lines a stop gives up when no boot server answers within 5 seconds of the unit's stop. The sender says once when the boot server stops
+answering and once when it answers again, in the journal of the unit. A restart of the unit goes on after the cursor `journalctl` wrote at its clean
+end (`/run/hps/log-forward.cursor`, one boot); a stop that is not clean writes none and the boot's lines are sent again, twice and not lost. On the
+unit's stop the script reads on for a second, ends `journalctl` and sends what is left, as the node's forwarder does.
+
+Rate limit: at most 2000 lines in each 10 seconds; the rest are dropped and counted, and one line says how many ("N line(s) were dropped by the rate
+limit"). A VM unit failing every 30 seconds writes a few lines each time.
+
+What is never sent. The units above print no key and no pairing code: `state-key open` writes a key to `/run/hps-state-key` only and never to a log, the
+pairing is approved by the operator's window and no code is on a line (`bootstrap-agent`), `ips-op-input` takes its input on the standard input of a
+script that is not followed, and `host-vm-ensure`, `vm-define` and `vm-start` print names, MACs and disk ids. As a second guard the sender sends a line
+that holds a PEM marker, an operator token (`hpsop_`), 64 hexadecimal digits, a base64 run of 40 or more characters with digits and both cases, a
+`NAME=` or `NAME:` with a name of secret, passw, token, credential, psk or private, or a `key=`, as its time, host and tag and the text `[redacted]`.
+`hps-log host HOST` applies its own redaction again when it reads.
+
+Tests: `scripts/tests/test_lrb_03_layer_logs.bats`.
+
 ## What is not established
 
+- The layer's log forward on a real host (`hps-log-forward.service`): that `journalctl -u 'hps-host-vm@*'` selects the instances of a template unit on
+  Debian 13's systemd, that `--cursor-file` is written when the unit stops, that the boot server's rsyslog files a line that leaves from
+  `HOST_ADDRESS` under that address and accepts the host name `HOST_NAME` as the cluster's (`docs/LOGGING.md`, "Whose lines"), that the sender binds
+  `HOST_ADDRESS` before `layer-network` has put it on the bridge (it tries again every 5 s, and then sends without binding), and that a host that runs the
+  boot server delivers the early lines when its container is up. The tests show each step with a shim for `journalctl` and a listener of the test, not a
+  boot. What a first run shows: `hps-log host HOST` on a host whose VM unit fails.
 - `ips-op` through a transient unit on a real disk host (lab job 56 showed the refusal that this replaces). The cause of the refused `setns` is
   inferred, not read from a run: the code shows that the agent's executor drops the bounding set to the profile's `caps`, that `NODE_CAPS`
   (`bootstrap/scripts/agent-setup`) lacks `CAP_SYS_CHROOT`, and `docs/BUNDLE.md` records that `setns` needs it (the same refusal of `nsenter`); the

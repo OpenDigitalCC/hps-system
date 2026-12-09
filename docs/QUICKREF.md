@@ -232,6 +232,11 @@ Power and network of a node. `<host>` as above.
 : puts the taps of running guests back on their bridge (node script `net-guest-replug`; docs/OPERATOR.md,
 "A guest cut off from its bridge"). Exit 0 nothing failed, 1 a NIC failed.
 
+`hps-node disks <host> [--json]`
+: The disks of a running NixOS host now (node script `node-disks`, read-only): by-id name, size, model, serial, rotational, partition table,
+  signatures and what uses each disk (mount, array, imported pool, machine). The stored audit of `hps-onboard show` is not changed. Layer hosts:
+  `hps-bootstrap disk-show`.
+
 `hps-node net-status <host>`
 : Shows bridges, VLAN sub-interfaces, members and addresses, then the section `routes`
   (the IPv4 default routes and the IPv4 routes of each physical port that is not a

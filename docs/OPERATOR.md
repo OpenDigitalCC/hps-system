@@ -566,6 +566,19 @@ line it prints passes the redaction `hps-log` applies (`docs/LOGGING.md`, "Redac
 hps-op --cred FILE hps-node journal tch-004 libvirt-guests.service --lines 50
 ```
 
+`hps-node disks <host> [--json]` reads the disks of an assigned, running NixOS host as it has them now, with no outage and no change: it is
+read-only and open through the gate. `hps-onboard show <host>` prints the audit of the host's first held boot, and a drive released or added
+later (a controller changed to HBA mode, a disk pulled) is not in it; `hps-node disks` is the read for that. Per disk it prints the by-id name,
+size and model as the audit does, then the serial, whether it is rotational, the partition table, what is on it (filesystem and md signatures,
+pool labels) and what uses it now (a mount, an array, an imported pool, a machine). It does not store anything: the audit that
+`hps-onboard show` prints is as it was. `--json` prints `{host, collected_at, disks[{name, by_id, best_by_id, size, model, serial, rotational,
+pttype, content, in_use}], rc, stderr}`. A host whose image has no `node-disks` (it has not refreshed its bundle: `hps-node bundle-refresh <host>`)
+is told so and exits 1. A layer host (TYPE BSL) is read with `hps-bootstrap disk-show <host>`.
+
+```
+hps-op --cred FILE hps-node disks sch-001
+```
+
 `hps-node bundle-refresh <host>` is the operator form of `hps-run <host> bundle-refresh`: the node fetches its current bundle
 (`docs/BUNDLE.md`). It changes the node, not the registry, and records one event line naming you. The call lasts as long as the fetch,
 so give `--timeout`:
