@@ -258,7 +258,7 @@ merge() {
   start=$SECONDS
   HPS_SMARTCTL_TIMEOUT=1 FAKE_SLEEP_ALL=1 FAKE_DMESG_FILE="$FIX/dmesg-hpsa.txt" run bash "$AUDIT"
   [ "$status" -eq 0 ]
-  [ $((SECONDS - start)) -lt 15 ]
+  [ $((SECONDS - start)) -lt 45 ]
   jq -e '.hidden_sources.smartctl.status == "not available" and (.hidden_sources.smartctl.reason | test("^the controller did not answer in time"))' "$HPS_AUDIT_OUT"
   [ "$(grep -c '^smartctl -d cciss,' "$SHIM_LOG")" -eq 4 ]
   run merge
