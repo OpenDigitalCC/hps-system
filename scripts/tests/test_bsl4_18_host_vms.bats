@@ -552,7 +552,8 @@ record() { # NAME NIC ORDER MEM CPUS BRIDGES DISKS
 
 @test "the cluster VM's own scripts and the shared node scripts are as they were" {
   git -C "$ROOT" rev-parse --verify -q main > /dev/null || skip "no main branch to compare with"
-  run git -C "$ROOT" diff --stat main -- node-manager/nixos-26/scripts bootstrap/scripts/cluster-vm-ensure bootstrap/scripts/cluster-vm-status bootstrap/units/hps-cluster-vm.service
+  # net-bridge-ensure is changed on purpose: its cold-start fallback builds the bridges the layer's records name (docs/BOOTSTRAP.md, "The bridges at a cold start")
+  run git -C "$ROOT" diff --stat main -- node-manager/nixos-26/scripts ':(exclude)node-manager/nixos-26/scripts/net-bridge-ensure' bootstrap/scripts/cluster-vm-ensure bootstrap/scripts/cluster-vm-status bootstrap/units/hps-cluster-vm.service
   [ -z "$output" ]
 }
 
