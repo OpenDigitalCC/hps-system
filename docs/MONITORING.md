@@ -503,6 +503,8 @@ The answer, with the fields of the contract:
   state and contributes no consumer.
 - `consumers`: `kind` (`guest` or `host`), `name`, `host`, `workload`, `project`,
   `tenant`, `vcpus`, `mem_bytes` (what the guest is given), `now` and `series`.
+  A guest that is itself a listed host also carries `is_host`, that host's name (the key
+  is present only then), so a reader can replace the guest by that host's own consumers.
   `now` holds `cpu_cores`, `mem_bytes`, `rd_Bps`, `wr_Bps`, `disk_Bps`, `rx_Bps`,
   `tx_Bps`, `net_Bps` and `sampled_at`; `series` holds `cpu_cores`, `mem_bytes`,
   `disk_Bps` and `net_Bps`, each one value or `null` per entry of `t` (the max
@@ -514,11 +516,19 @@ The answer, with the fields of the contract:
   records `hps-workload list` reads. A guest no record names has `workload`,
   `project` and `tenant` `null`.
 - `totals`: `now` and `series` for the four resources, the sum of the consumers
-  that are not nested; `null` where no consumer has a figure.
-- `capacity`: `cpu_cores` and `mem_bytes`, the sums of the hosts' `guest_cores` and
-  `guest_mem_max_bytes`. The monitor does not record those two figures (a compute
-  host's guest limits are the `RESERVE` line of `host-resources`, a call to the
-  node), so they are `null`, and so is `capacity`; a note says so. The fields stay.
+  that are not nested: what the outermost hosts see. `null` where no consumer has a
+  figure.
+- `leaf_totals`: the same shape, summing only the leaf consumers: every consumer
+  with no `is_host` (guests that are not hosts, and every host-itself row, nested
+  or not). It is the sum of the things that do the work.
+- `capacity`: `cpu_cores` and `mem_bytes`, the sums of the `cores` and the
+  `mem_total_bytes` of the outermost hosts (the answering hosts that are not
+  themselves a guest of a listed host), with `basis` (`outermost host totals`) and
+  `hosts` (the names summed). It is the hosts' total, not the guest limit of a
+  compute host. A figure is `null`, with a note, when an outermost host lacks it.
+  `guest_cores` and `guest_mem_max_bytes` of `hosts` stay `null`: the monitor does
+  not record them (a compute host's guest limits are the `RESERVE` line of
+  `host-resources`, a call to the node); a note says so.
 - `truncated` (the scan limit was reached) and `notes`, one line of text each.
 
 **Nested machines.** A guest that is itself a host of this cluster (a nested compute
@@ -527,13 +537,24 @@ a listed host) is counted once, as the guest of its outer host. The consumers on
 are still listed and carry `"nested": true` (the key is absent otherwise), and
 `totals` leaves them out, so nothing is counted twice.
 
+**Two readings of the total.** The lab is nested throughout: a physical host whose
+guests are the compute and storage hosts, whose guests are the real machines. Every
+real guest is then `nested`, and `totals` is what the outermost host sees: it counts
+the compute and storage hosts as guests (with their `is_host` set) and the physical
+host's own share. `leaf_totals` is the sum of the things that do the work: the real
+guests and every host's own share, without the guests that are hosts. The two differ
+by virtualisation overhead and by sampling time (each host is sampled on its own
+run). `capacity` is the outermost hosts' totals, the figure `totals` is a share of.
+The text output ranks the leaves (a consumer with `is_host` is not ranked) and prints
+both totals, with the capacity after the cluster total.
+
 A host holds at most 64 guests in the answer (`HPS::Metrics::MAX_GUESTS`, as for
 `series`); a note names a host with more, whose remaining guests stay inside its
 host-itself figure.
 
 **Size.** One consumer carries four series of one entry per bucket. For 64 guests
 and the host itself over 1440 buckets (24 h at 60 s) with every bucket filled the
-JSON is about 2.8 MB (2.7 MiB, measured by `t/571-hps-metrics-usage.t`); the size
+JSON is about 2.9 MB (2.7 MiB, measured by `t/571-hps-metrics-usage.t`); the size
 is in proportion to the buckets (the default, 1 h at 60 s, is 60 buckets: about 117 KB). Empty buckets are
 `null` and take less. The text output (without `--json`) prints, per resource, the
 10 largest consumers now, one line each, largest first, with the cluster total, then

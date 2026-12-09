@@ -128,7 +128,8 @@ ok(exists $host{'tch-004'}{guest_cores} && !defined $host{'tch-004'}{guest_cores
 ok(exists $host{'tch-004'}{guest_mem_max_bytes} && !defined $host{'tch-004'}{guest_mem_max_bytes}, 'guest_mem_max_bytes is null, the field stays');
 is($host{'tch-009'}{state}, 'UNREACHABLE', 'an unreachable host is listed with its state');
 is($host{'tch-009'}{sampled_at}, strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($T + 10)), 'its sampled_at is the line that said it did not answer');
-is_deeply($u->{capacity}, { cpu_cores => undef, mem_bytes => undef }, 'capacity is null: the guest limits are not recorded');
+is_deeply($u->{capacity}, { cpu_cores => 24, mem_bytes => undef, basis => 'outermost host totals', hosts => [qw(sch-001 tch-003 tch-004)] },
+    'capacity: the outermost hosts\' cores; memory null because tch-004 has no total; the nested host and the unreachable one are not summed');
 
 #--- consumers ---------------------------------------------------------------------------
 my %c = map { $_->{name} => $_ } @{ $u->{consumers} };
@@ -214,6 +215,13 @@ ok(!defined $u->{totals}{series}{cpu_cores}[0], 'a bucket with no sample: null')
 ok($u->{truncated} == 0, 'not truncated');
 my $notes = join "\n", @{ $u->{notes} };
 like($notes, qr/guest_cores and guest_mem_max_bytes are null/, 'note: the guest limits are not recorded');
+like($notes, qr/capacity\.mem_bytes is null: the outermost host tch-004 has no memory total/, 'note: why capacity memory is null');
+like($notes, qr/not the guest limit/, 'note: capacity is the hosts\' totals');
+ok(exists $c{'cnh-001'}{is_host} && $c{'cnh-001'}{is_host} eq 'cnh-001', 'a guest that is a listed host carries is_host');
+ok(!exists $c{'aidev-build'}{is_host} && !exists $c{'cnh-001 (host itself)'}{is_host}, 'no is_host on a plain guest or a host-itself row');
+is($u->{leaf_totals}{now}{cpu_cores}, 7.6, 'leaf totals: every consumer without is_host (the nested ones included)');
+is(scalar @{ $u->{leaf_totals}{series}{cpu_cores} }, 60, 'leaf totals series: one entry per bucket');
+is_deeply([ sort keys %{ $u->{leaf_totals} } ], [qw(now series)], 'leaf_totals has the shape of totals');
 like($notes, qr/tch-004: .*no total for mem_bytes/, 'note: a host with no total');
 like($notes, qr/sch-001: .*no total for disk_Bps, net_Bps/, 'note: the storage host');
 like($notes, qr/cnh-001 is a guest of tch-003/, 'note: the nested host');
@@ -222,7 +230,8 @@ like($notes, qr/tch-009 is UNREACHABLE/, 'note: the unreachable host');
 if (defined $ENV{HPS_USAGE_SAMPLE}) {    # a trimmed sample answer for the reader of the contract: two consumers
     my %s = %$u;
     $s{consumers} = [ grep { $_->{name} eq 'aidev-build' || $_->{name} eq 'tch-003 (host itself)' } @{ $u->{consumers} } ];
-    open(my $sf, '>', $ENV{HPS_USAGE_SAMPLE}) or die "sample: $!";
+    (my $p2 = $ENV{HPS_USAGE_SAMPLE}) =~ s/\.json\z/-2level.json/;
+    open(my $sf, '>', $p2) or die "sample: $!";
     print {$sf} JSON::PP->new->canonical->pretty->encode(\%s);
     close $sf;
 }
@@ -259,10 +268,11 @@ is($j->{cluster}, 'lab', 'the CLI answers for the cluster');
 ok(scalar @{ $j->{consumers} } == 10, 'the CLI sees the ten consumers');
 ($rc, $out) = $run->('usage');
 is($rc, 0, 'text exits 0');
-like($out, qr/^cpu \(cores in use\): cluster total 7\.60 cores$/m, 'text: cpu total');
-like($out, qr/^memory \(resident\): cluster total 51\.0 GiB$/m, 'text: memory total');
-like($out, qr/^disk I\/O \(read \+ write\): cluster total 3\.9 KiB\/s$/m, 'text: disk total');
-like($out, qr/^network \(rx \+ tx\): cluster total 3\.1 KiB\/s$/m, 'text: network total');
+like($out, qr/^cpu \(cores in use\): cluster total 7\.60 cores of 24\.00 cores, leaf total 7\.60 cores$/m, 'text: cpu total, capacity and leaf total');
+like($out, qr/^memory \(resident\): cluster total 51\.0 GiB, leaf total /m, 'text: memory total');
+unlike($out, qr/^\s+\S+ cores  cnh-001  /m, 'text: a guest that is a host is not ranked');
+like($out, qr/^disk I\/O \(read \+ write\): cluster total 3\.9 KiB\/s, leaf total 3\.4 KiB\/s$/m, 'text: disk total');
+like($out, qr/^network \(rx \+ tx\): cluster total 3\.1 KiB\/s, leaf total 2\.9 KiB\/s$/m, 'text: network total');
 my ($cpu_block) = $out =~ /^cpu \(cores in use\).*?\n((?:  .*\n)+)/m;
 my @cpu = split /\n/, $cpu_block;
 like($cpu[0], qr/^\s+3\.00 cores  tch-003 \(host itself\)\s+tch-003$/, 'text: largest first');
@@ -290,6 +300,58 @@ my $none = HPS::Metrics->new(log_dir => "$base/empty", registry => $reg, now => 
 is_deeply($none->{consumers}, [], 'an empty log: no consumers');
 is_deeply($none->{resources_in_host_itself}, [], 'and nothing in the host itself');
 like(join("\n", @{ $none->{notes} }), qr/no hps-monitor lines/, 'and a note');
+
+#--- three levels: a physical host, its guests that are the compute and storage hosts, the real guest ---
+{
+    my @l;
+    my $tt = $T + 10;
+    my $pre = sub { return strftime('%Y-%m-%dT%H:%M:%S', gmtime $tt) . ".1+00:00 metric ips hps: hps-monitor: host=$_[0].hps.test" };
+    my $chk = sub { my ($h, $c, $body) = @_; push @l, $pre->($h) . " check=$c state=OK $c OK $body" };
+    $chk->('phys-001', 'cpu', '| busy=50.0%;80;90;0;100 cpus=32');
+    $chk->('phys-001', 'mem', '- 50% available (64.0 GiB of 128.0 GiB) | available=65536MB available_pct=50%');
+    $chk->('phys-001', 'vms', '| vms=2 ' . guest('tch-010', 600, 20 * $GIB, 24 * $GIB, 8, 0, 0, 0, 0) . ' ' . guest('sch-010', 200, 8 * $GIB, 8 * $GIB, 4, 0, 0, 0, 0));
+    push @l, $pre->('phys-001') . ' checks=3 worst=OK';
+    $chk->('tch-010', 'cpu', '| busy=50.0%;80;90;0;100 cpus=8');
+    $chk->('tch-010', 'mem', '- 66% available (8.0 GiB of 24.0 GiB) | available=8192MB available_pct=33%');
+    $chk->('tch-010', 'vms', '| vms=1 ' . guest('app-1', 300, 10 * $GIB, 12 * $GIB, 4, 0, 0, 0, 0));
+    push @l, $pre->('tch-010') . ' checks=3 worst=OK';
+    $chk->('sch-010', 'cpu', '| busy=40.0%;80;90;0;100 cpus=4');
+    $chk->('sch-010', 'mem', '- 50% available (4.0 GiB of 8.0 GiB) | available=4096MB available_pct=50%');
+    push @l, $pre->('sch-010') . ' checks=2 worst=OK';
+    make_path("$base/log3");
+    open(my $fh, '>', "$base/log3/metrics.log") or die;
+    print {$fh} "$_\n" for @l;
+    close $fh;
+    my $v = HPS::Metrics->new(log_dir => "$base/log3", registry => $reg, now => $NOW, domain => 'hps.test')->cluster_usage;
+    my %k = map { $_->{name} => $_ } @{ $v->{consumers} };
+    is_deeply([ sort keys %k ], [ 'app-1', 'phys-001 (host itself)', 'sch-010', 'sch-010 (host itself)', 'tch-010', 'tch-010 (host itself)' ], 'three levels: the consumers');
+    is($k{'tch-010'}{is_host}, 'tch-010', 'three levels: the compute host as a guest of the physical host names itself');
+    is($k{'sch-010'}{is_host}, 'sch-010', 'three levels: and the storage host');
+    ok(!exists $k{'tch-010'}{nested} && !exists $k{'phys-001 (host itself)'}{nested}, 'three levels: the outermost host\'s consumers are not nested');
+    ok($k{'app-1'}{nested} && $k{'tch-010 (host itself)'}{nested} && $k{'sch-010 (host itself)'}{nested}, 'three levels: everything on the inner hosts is nested');
+    ok(!exists $k{'app-1'}{is_host}, 'three levels: the real guest is not a host');
+    is($k{'phys-001 (host itself)'}{now}{cpu_cores}, 8, 'three levels: the physical host itself: 16 cores less 6 and 2');
+    is($k{'tch-010 (host itself)'}{now}{cpu_cores}, 1, 'three levels: the compute host itself: 4 less 3');
+    is($v->{totals}{now}{cpu_cores}, 16, 'three levels: totals are what the physical host sees (6 + 2 + 8)');
+    is($v->{totals}{now}{mem_bytes}, 64 * $GIB, 'three levels: memory in totals');
+    is($v->{leaf_totals}{now}{cpu_cores}, 13.6, 'three levels: leaf totals: app-1 3, tch-010 itself 1, sch-010 itself 1.6, phys-001 itself 8');
+    is($v->{leaf_totals}{now}{mem_bytes}, 56 * $GIB, 'three levels: leaf memory: 10 + 6 + 4 + 36 GiB');
+    is_deeply($v->{capacity}, { cpu_cores => 32, mem_bytes => 128 * $GIB, basis => 'outermost host totals', hosts => ['phys-001'] }, 'three levels: capacity is the physical host\'s cores and memory');
+    cmp_ok($v->{totals}{now}{cpu_cores}, '!=', $v->{leaf_totals}{now}{cpu_cores}, 'three levels: the two readings differ (overhead, sampling time)');
+    if (defined $ENV{HPS_USAGE_SAMPLE}) {
+        my %s = %$v;
+        $s{consumers} = [ grep { $_->{name} eq 'tch-010' || $_->{name} eq 'app-1' } @{ $v->{consumers} } ];
+        open(my $sf, '>', $ENV{HPS_USAGE_SAMPLE}) or die "sample: $!";
+        print {$sf} JSON::PP->new->canonical->pretty->encode(\%s);
+        close $sf;
+    }
+    local $ENV{HPS_LOG} = "$base/log3";
+    my ($rc, $out) = $run->('usage');
+    is($rc, 0, 'three levels: text exits 0');
+    like($out, qr/^cpu \(cores in use\): cluster total 16\.00 cores of 32\.00 cores, leaf total 13\.60 cores$/m, 'three levels: text prints both totals');
+    unlike($out, qr/^\s+\S+ cores  tch-010  /m, 'three levels: the host seen as a guest is not ranked');
+    like($out, qr/^\s+8\.00 cores  phys-001 \(host itself\)/m, 'three levels: the leaves are ranked');
+}
 
 #--- the size of the answer: 64 guests over 1440 buckets -----------------------------------
 {

@@ -702,7 +702,7 @@ sub cluster_usage ($self, %raw) {
     }
 
     # nested machines: a guest that is itself a listed host, counted once as the guest of its outer host
-    my (%nested_in, %short_of);
+    my (%nested_in, %short_of, %is_host);
     $short_of{ HPS::Registry::short_name($_) } = $_ for keys %H;
     for my $of (sort grep { $answering{$_} } keys %H) {
         for my $vm (sort keys %{ $H{$of}{guests} }) {
@@ -710,6 +710,7 @@ sub cluster_usage ($self, %raw) {
             for my $f (@cand) {
                 next if $f eq $of || !$H{$f};
                 $nested_in{$f} //= $of;
+                $is_host{$of}{$vm} //= HPS::Registry::short_name($f);
             }
         }
     }
@@ -748,6 +749,7 @@ sub cluster_usage ($self, %raw) {
                 now => { cpu_cores => _r2($now->{cpu_cores}), mem_bytes => _r0($now->{mem_bytes}), rd_Bps => _r0($now->{rd_Bps}), wr_Bps => _r0($now->{wr_Bps}),
                          disk_Bps => _r0($disk), rx_Bps => _r0($now->{rx_Bps}), tx_Bps => _r0($now->{tx_Bps}), net_Bps => _r0($net), sampled_at => _iso($G->{epoch}) },
                 _cur => $is_cur, _nested => $nested, _ser => $G->{ser},
+                ($is_host{$f}{$vm} ? (is_host => $is_host{$f}{$vm}) : ()),
             };
         }
         # the host itself: its figure less its guests, never below 0; no total for a resource is null
@@ -782,15 +784,18 @@ sub cluster_usage ($self, %raw) {
         $c->{series} = { map { my $r = $_; $r => [ map { defined $_ ? ($r eq 'cpu_cores' ? _r2($_) : _r0($_)) : undef } @{ $s->{$r} // [ (undef) x $n ] } ] } @USAGE_RES };
     }
     # a guest's series already hold one entry per bucket (padded above); a missing resource is all null
-    my (%tot_now, %tot_ser);
-    $tot_ser{$_} = [ (undef) x $n ] for @USAGE_RES;
+    # totals: what the outermost hosts see (nested consumers left out); leaf_totals: the things that do the work (no guest that is itself a host)
+    my (%tot_now, %tot_ser, %leaf_now, %leaf_ser);
+    for my $r (@USAGE_RES) { $tot_ser{$r} = [ (undef) x $n ]; $leaf_ser{$r} = [ (undef) x $n ] }
     for my $c (@consumers) {
-        next if $c->{_nested};
-        for my $res (@USAGE_RES) {
-            if ($c->{_cur} && defined $c->{now}{$res}) { $tot_now{$res} = ($tot_now{$res} // 0) + $c->{now}{$res} }
-            for my $i (0 .. $n - 1) {
-                my $v = $c->{series}{$res}[$i];
-                $tot_ser{$res}[$i] = ($tot_ser{$res}[$i] // 0) + $v if defined $v;
+        my @into = ((!$c->{_nested} ? (\%tot_now, \%tot_ser) : ()), (!defined $c->{is_host} ? (\%leaf_now, \%leaf_ser) : ()));
+        while (my ($now, $ser) = splice @into, 0, 2) {
+            for my $res (@USAGE_RES) {
+                if ($c->{_cur} && defined $c->{now}{$res}) { $now->{$res} = ($now->{$res} // 0) + $c->{now}{$res} }
+                for my $i (0 .. $n - 1) {
+                    my $v = $c->{series}{$res}[$i];
+                    $ser->{$res}[$i] = ($ser->{$res}[$i] // 0) + $v if defined $v;
+                }
             }
         }
     }
@@ -799,8 +804,22 @@ sub cluster_usage ($self, %raw) {
         delete @$c{qw(_cur _nested)};
     }
     @consumers = sort { $a->{host} cmp $b->{host} || ($a->{kind} eq 'host' ? 1 : 0) <=> ($b->{kind} eq 'host' ? 1 : 0) || $a->{name} cmp $b->{name} } @consumers;
-    my %totals_now = map { $_ => ($_ eq 'cpu_cores' ? _r2($tot_now{$_}) : _r0($tot_now{$_})) } @USAGE_RES;
-    my %totals_ser = map { my $r = $_; $r => [ map { defined $_ ? ($r eq 'cpu_cores' ? _r2($_) : _r0($_)) : undef } @{ $tot_ser{$r} } ] } @USAGE_RES;
+    my $rnd = sub ($r, $v) { return $r eq 'cpu_cores' ? _r2($v) : _r0($v) };
+    my $mk = sub ($now, $ser) { return { now => { map { $_ => $rnd->($_, $now->{$_}) } @USAGE_RES }, series => { map { my $r = $_; $r => [ map { $rnd->($r, $_) } @{ $ser->{$r} } ] } @USAGE_RES } } };
+    my $totals = $mk->(\%tot_now, \%tot_ser);
+    my $leaf_totals = $mk->(\%leaf_now, \%leaf_ser);
+
+    # capacity: the hosts that are not guests of a listed host (the outermost): the sum of their cores and of their memory totals
+    my @outer = grep { $answering{$_} && !$nested_in{$_} } sort keys %H;
+    my %capacity = (cpu_cores => undef, mem_bytes => undef, basis => 'outermost host totals', hosts => [ map { HPS::Registry::short_name($_) } @outer ]);
+    for my $pair ([ cpu_cores => 'cores', 'cores count' ], [ mem_bytes => 'mem_total', 'memory total' ]) {
+        my ($res, $key, $what) = @$pair;
+        my @lack = grep { !defined $H{$_}{$key} } @outer;
+        if (!@outer) { next }
+        if (@lack) { push @notes, 'capacity.' . $res . ' is null: the outermost host ' . join(', ', map { HPS::Registry::short_name($_) } @lack) . " has no $what"; next }
+        $capacity{$res} = $res eq 'cpu_cores' ? _r2(_sum_defined(map { $H{$_}{$key} } @outer)) : _r0(_sum_defined(map { $H{$_}{$key} } @outer));
+    }
+    push @notes, 'capacity is the outermost hosts\' totals (their cores and memory), not the guest limit of a compute host';
 
     # what the host itself carries: a resource every answering host has a total for
     my @answer = grep { $answering{$_} } sort keys %H;
@@ -815,7 +834,7 @@ sub cluster_usage ($self, %raw) {
         push @notes, "$name: runs " . $h->{vms_count} . ' guests; the first ' . MAX_GUESTS . ' by name are listed, the others stay in the host itself'
             if defined $h->{vms_count} && $h->{vms_count} > scalar keys %{ $h->{guests} } && scalar keys %{ $h->{guests} } >= MAX_GUESTS;
     }
-    push @notes, 'guest_cores and guest_mem_max_bytes are null: the monitor does not record the guest limits of a compute host (the RESERVE line of host-resources), so capacity is null';
+    push @notes, 'guest_cores and guest_mem_max_bytes are null: the monitor does not record the guest limits of a compute host (the RESERVE line of host-resources)';
     push @notes, 'mem_total_bytes and the memory in use of a host are read from its mem check (the total from its text, else available / available_pct; MB read as MiB)';
     for my $f (sort keys %nested_in) {
         push @notes, HPS::Registry::short_name($f) . ' is a guest of ' . HPS::Registry::short_name($nested_in{$f}) . ': its consumers carry nested and are left out of the totals';
@@ -830,9 +849,9 @@ sub cluster_usage ($self, %raw) {
     my $cluster = eval { $self->registry->active_cluster } // '';
     return {
         cluster => $cluster, generated_at => _iso($self->_now), hours => $opt->{hours}, step => $step, start => $start, t => \@t,
-        capacity => { cpu_cores => undef, mem_bytes => undef },
+        capacity => \%capacity,
         hosts => \@hosts, consumers => \@consumers,
-        totals => { now => \%totals_now, series => \%totals_ser },
+        totals => $totals, leaf_totals => $leaf_totals,
         resources_in_host_itself => \@in_host,
         truncated => $self->{truncated} ? JSON::PP::true() : JSON::PP::false(),
         notes => \@notes,
