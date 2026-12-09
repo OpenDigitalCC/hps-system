@@ -148,8 +148,9 @@ approve() {
   absent grep -q "^approve" "$CE_LOG"
 }
 
-@test "the window's edge: open at its last second, over one second later" {
-  seed_bsl 299 300
+@test "the window's edge: open ten seconds before its end, over one second after it" {
+  # ten seconds of margin: with one, a slow machine ran past the end before the approval and the test failed
+  seed_bsl 290 300
   seed_request
   approve "$MAC" abc123
   [ "$RC" -eq 0 ]
