@@ -24,6 +24,9 @@ setup() {
   export FAKE_ACTIVE="systemd-networkd.service"
   printf 'console=ttyS1 hps.ips=192.0.2.1 hps.mac=aa:bb:cc:00:00:01 hps.profile=CONVERGED\n' > "$T/cmdline"
   export HPS_CMDLINE="$T/cmdline"
+  # the layer's records (a cold start reads them): none unless a test writes them
+  export HPS_BOOTSTRAP_CONF="$T/bootstrap.conf" HPS_HVM_DIR="$T/host-vms"
+  mkdir -p "$T/host-vms"
   new_link eth0 aa:bb:cc:00:00:01 up
   new_link eth1 aa:bb:cc:00:00:02 down
   cat > "$T/layout" <<'JSON'
@@ -535,18 +538,56 @@ never() {
 
 # ---- the bootstrap layer: the layout kept on hps-persist stands in for an IPS that is not up yet
 
-@test "the IPS not answering and a layout kept on hps-persist: every network is built from the file (a vxlan one is skipped as ever)" {
-  cp "$T/layout" "$T/kept"
+# a kept layout with a vxlan network, the boot bridge present as hps-net makes it
+kept_layout() {
   jq 'del(.bad) + {"vx": {"kind": "vxlan", "bridge": "br-vx", "purpose": "workload"}}' "$T/layout" > "$T/kept"
   new_link br-prov aa:bb:cc:00:00:01 up
   printf bridge > "$T/links/br-prov/kind"
   rm "$T/layout"
+}
+
+@test "the IPS not answering and a layout kept on hps-persist: the bridges the layer's records name are built from the file, no other network" {
+  kept_layout
+  printf 'BOOT_BRIDGE=br-prov\nIPS_BRIDGE=br-prov\n' > "$T/bootstrap.conf"
+  printf 'HOST_VM_NAME=a\nHOST_VM_BRIDGES=br-prov,br-flat\n' > "$T/host-vms/a.conf"
+  printf 'HOST_VM_NAME=b\nHOST_VM_BRIDGES=br-prov\n' > "$T/host-vms/b.conf"
   FAKE_CURL_RC=7 HPS_NETWORK_LAYOUT_FILE="$T/kept" run "$SCRIPT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"the IPS did not answer: network_layout from $T/kept"* ]]
   [ -d "$T/links/br-flat" ]
-  [ -d "$T/links/br-odoo" ]
+  [ ! -d "$T/links/br-odoo" ]
+  [ ! -d "$T/links/br-db" ]
+  [ ! -d "$T/links/br-phys" ]
   [ ! -d "$T/links/br-vx" ]
+  # no VLAN sub-interface on the boot NIC: it would take the tagged frames of the guests
+  ls "$T/links" > "$T/links.ls"
+  never -q '\.[0-9]' "$T/links.ls"
+}
+
+@test "a cold start: the cluster VM's bridge and a VLAN bridge a host VM names are built, with the VLAN sub-interface on the boot NIC" {
+  kept_layout
+  printf 'BOOT_BRIDGE=br-prov\nCLUSTER_VM_BRIDGE=br-flat\n' > "$T/bootstrap.conf"
+  printf 'HOST_VM_NAME=a\nHOST_VM_BRIDGES="br-odoo"\n' > "$T/host-vms/a.conf"
+  FAKE_CURL_RC=7 HPS_NETWORK_LAYOUT_FILE="$T/kept" run "$SCRIPT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -d "$T/links/br-flat" ]
+  [ -d "$T/links/br-odoo" ]
+  # the fixture gives the boot bridge the boot NIC's MAC, so the VLAN device is made on whichever of the two the shim finds first
+  [ -d "$T/links/eth0.40" ] || [ -d "$T/links/br-prov.40" ]
+  [ ! -d "$T/links/br-db" ]
+}
+
+@test "a cold start with no records: nothing but the boot bridge is looked at; a bridge a record names that the layout lacks is said" {
+  kept_layout
+  FAKE_CURL_RC=7 HPS_NETWORK_LAYOUT_FILE="$T/kept" run "$SCRIPT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -d "$T/links/br-flat" ]
+  [ ! -d "$T/links/br-odoo" ]
+  printf 'HOST_VM_BRIDGES=br-nowhere\n' > "$T/host-vms/a.conf"
+  FAKE_CURL_RC=7 HPS_NETWORK_LAYOUT_FILE="$T/kept" run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"name the bridge br-nowhere and no network of the kept layout has it"* ]]
+  [ ! -d "$T/links/br-nowhere" ]
 }
 
 @test "an IPS that answers is preferred to the kept layout" {

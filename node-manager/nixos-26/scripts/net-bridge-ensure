@@ -103,8 +103,13 @@
 # container on this very host and is not up yet: when the IPS does not answer (curl fails for any reason other than an
 # HTTP error status) and HPS_NETWORK_LAYOUT_FILE (default /hps-persist/network_layout, the cluster key network_layout as
 # bootstrap-deploy stored it) holds a JSON object, the layout comes from that file and the host's attached networks are
-# all its networks (the base carries every network of its machines; a vxlan network is listed and skipped as ever). An IPS that answers is always
-# preferred, and an HTTP error status (a key that is not set) is never answered from the file.
+# those the layer's own records need, and no others: the bridge on the boot NIC (an uplink-boot network, BOOT_BRIDGE), the bridge of the boot
+# server's container (IPS_BRIDGE), the bridge of the cluster VM (CLUSTER_VM_BRIDGE) and every bridge a host VM record names (HOST_VM_BRIDGES in
+# <persist>/host-vms/*.conf), each only when a network of the layout has that bridge. A VLAN network no record names is not built: its
+# sub-interface on the boot NIC would take the tagged frames of the guests away from the boot bridge's other port. A bridge a record names that no
+# network of the layout has is named in the log and not made (the layer makes the boot bridge and the container's bridge itself). The records are
+# read from HPS_BOOTSTRAP_CONF (default /hps-persist/bootstrap.conf) and HPS_HVM_DIR (default /hps-persist/host-vms). An IPS that answers is always
+# preferred (its answer is the host's own list of attached networks), and an HTTP error status (a key that is not set) is never answered from the file.
 
 set -euo pipefail
 
@@ -113,6 +118,8 @@ set -euo pipefail
 : "${HPS_NM_CONF_DIR:=/run/NetworkManager/conf.d}"
 : "${HPS_ARPING:=arping}"
 : "${HPS_NETWORK_LAYOUT_FILE:=/hps-persist/network_layout}"
+: "${HPS_BOOTSTRAP_CONF:=/hps-persist/bootstrap.conf}"
+: "${HPS_HVM_DIR:=/hps-persist/host-vms}"
 
 IPS=""
 BOOT_MAC=""
@@ -228,10 +235,39 @@ persist_fallback() {
   jq -e 'type == "object"' "$HPS_NETWORK_LAYOUT_FILE" > /dev/null 2>&1 || { log "$HPS_NETWORK_LAYOUT_FILE is not a JSON object: not used"; return 1; }
   case "$name" in
     network_layout) cat "$HPS_NETWORK_LAYOUT_FILE" ;;
-    nets) jq -r 'keys[]' "$HPS_NETWORK_LAYOUT_FILE" ;;
+    nets) layer_nets ;;
     *) return 1 ;;
   esac
   log "the IPS did not answer: $name from $HPS_NETWORK_LAYOUT_FILE (the layout kept at deployment)"
+}
+
+# layer_bridges: the bridges the layer's own records need, one per line (see the header). Reads bootstrap.conf and the host VM records as
+# plain NAME=value lines; nothing is sourced.
+layer_bridges() {
+  local f
+  {
+    if [[ -r $HPS_BOOTSTRAP_CONF ]]; then
+      sed -n -E 's/^(BOOT_BRIDGE|IPS_BRIDGE|CLUSTER_VM_BRIDGE)="?([A-Za-z0-9._-]+)"?$/\2/p' "$HPS_BOOTSTRAP_CONF"
+    fi
+    for f in "$HPS_HVM_DIR"/*.conf; do
+      [[ -r $f ]] || continue
+      sed -n -E 's/^HOST_VM_BRIDGES="?([A-Za-z0-9._,-]+)"?$/\1/p' "$f" | tr ',' '\n'
+    done
+  } | sort -u
+}
+
+# layer_nets: the names of the networks of the kept layout whose bridge a record of the layer needs, and the uplink-boot networks (the boot
+# bridge itself); one per line. A record's bridge that no network has is said in the log.
+layer_nets() {
+  local need br names
+  need=$(layer_bridges | jq -R . | jq -s -c .)
+  names=$(jq -r --argjson need "$need" 'to_entries[] | select(.value | type == "object") | select((.value.bridge // "") as $b | ($need | index($b)) != null or (.value.uplink // "") == "boot") | .key' "$HPS_NETWORK_LAYOUT_FILE")
+  while IFS= read -r br; do
+    [[ -n $br ]] || continue
+    jq -e --arg b "$br" '[.[] | select(type == "object") | .bridge] | index($b) != null' "$HPS_NETWORK_LAYOUT_FILE" > /dev/null 2>&1 \
+      || log "the layer's records name the bridge $br and no network of the kept layout has it: it is not made here"
+  done < <(layer_bridges)
+  [[ -z $names ]] || printf '%s\n' "$names"
 }
 
 # parse_names <text>: one network name per line from a JSON array or a
