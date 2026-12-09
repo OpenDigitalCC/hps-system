@@ -116,10 +116,18 @@ Held hosts and their assignment.
   refused (exit 3) with `Pin P has no IMAGE image, which host profile NAME boots`, as `repin` and
   `boot-mode --pinned` refuse. `--profile STARTER` takes no pin and is not checked.
 
-`hps-onboard add <mac> --type BSL --hostname NAME --ip A.B.C.D [--json]`
-: Registers a machine HPS does not boot (role `BSL`, `STATE=UNMANAGED`): name, address, `added_by`,
+`hps-onboard add <mac> --type BSL|BSL,BASE --hostname NAME --ip A.B.C.D [--json]`
+: Registers a machine HPS does not boot (role `BSL`, or `BSL,BASE` for the one that also runs the base's machines; `STATE=UNMANAGED`): name, address, `added_by`,
   `added_at`; DHCP and DNS regenerated. Refused for a MAC, name or address already held, an address
   outside the provisioning network, any other type.
+
+`hps-onboard retype <host> --type BSL,BASE|BASE [--powered-off] [--apply] [--json]`
+: Changes the type of a known host in place, from `BASE` to `BSL,BASE` and back, a dry run unless `--apply` (it lists every key with old and new value,
+  and what is kept). Forward: `TYPE` `BSL,BASE`, `STATE` `UNMANAGED`; the MACs, name, address, audit, `zfs_hostid` and BMC keys are kept, the starter's
+  profile, OS, pairing and init results are reset and kept in `retype_prev`; the ctrl-exec agent registration is removed. Back: `--type BASE` writes
+  `retype_prev` back (the host network-boots the starter as before). Refused (3): any other change; forward, workloads recorded on the host (named) or a
+  state other than `NETWORK_BOOT`; back, host VMs or a cluster VM, no `retype_prev`, a state other than `UNMANAGED`; a host not known to be powered off
+  (`powered_off_at` from `hps-node power-off`; otherwise `--powered-off` is the operator's statement). See `docs/BOOTSTRAP.md` "Moving a base host to the layer".
 
 `hps-onboard pair-open <host> [--seconds N]`
 : Opens the pairing window (60 to 600 s, default 300) of a host registered by hand. One pairing uses it.
@@ -535,6 +543,12 @@ Virtual-machine workloads. `<name>` is the workload, stored as
   machine runs, when the new name is taken, for several machines that do not carry the workload name, and for another tenant's workload. The guest's own
   host name is not touched (a guest named by DHCP has the new name at its next boot). An interrupted rename is finished by running it again, put back by
   `rename <new> <old>`. Exit 0 renamed or planned, 3 refused, 2 usage, 1 failed. See `docs/WORKLOADS.md` "Renaming a workload".
+
+`hps-workload release <name> [--dry-run] [--json]`
+: Releases the workload of a machine that becomes a host VM of a bootstrap host: the workload record and the libvirt definition on its compute host go; no disk,
+  host record or reservation is touched; the stored definition stays and `create` brings the workload back. Only for a workload whose every disk is a
+  `host_disk` or that has none (a volume-backed disk is refused, 3); the machine must be shut off; a compute host that does not answer: registry only, and
+  the result says the definition was not removed. Exit 0 released or planned, 3 refused, 2 usage, 4 not found, 1 failed. See `docs/WORKLOADS.md` "Releasing a workload".
 
 `hps-workload volumes [--tenant <t>] [--no-probe] [--json]`, `hps-tenant <tenant> volumes [--no-probe] [--json]`
 : The volumes of the cluster: owner (workload, machine and disk; `kept, no machine`; or `unowned`), size, copies, the host of each copy and its state

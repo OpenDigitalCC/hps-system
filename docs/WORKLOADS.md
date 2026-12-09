@@ -617,6 +617,7 @@ tooling before this: the owner sets it once.
 `hps-workload grow-disk <name> <vm> <disk> <new size> [--dry-run] [--json]`,
 `hps-workload drop-disk <name> <vm> <disk> [--dry-run] [--json]`,
 `hps-workload rename <old> <new> [--dry-run] [--json]` (a stopped workload under another name, below),
+`hps-workload release <name> [--dry-run] [--json]` (a stopped machine that becomes a host VM of a bootstrap host, "Releasing a workload" below),
 `hps-workload list --kept [--tenant <T>] [--json]`
 (and `define`, `show-definition` above, which make no node call).
 Each operation is an ordered list of node calls (`--dry-run` prints it, changes
@@ -1380,6 +1381,38 @@ md array under the new name from the legs of the old one (`mdadm` names the arra
 and `--update=name` is not used); that libvirt defines the guest again under the new name with the same disks and MACs; and that `vm-undefine` of the old
 shut-off domain leaves the disks alone. Lab step: create a two-leg workload, `stop` it, `rename` it, read `vm-status` on the compute host (no domain of the old
 name), `start` it, and read `mdadm --detail /dev/md/<new machine>-root`, `virsh domiflist` (the MACs), and the guest's disks.
+
+## Releasing a workload
+
+```
+hps-workload release <name> [--dry-run] [--json]
+```
+
+A machine that was a workload of a base becomes a host VM of its bootstrap layer host (`hps-bootstrap host-vm-add`, `docs/BOOTSTRAP.md` "Moving a
+base host to the layer"). The workload record has to go first: two records of one machine start it twice. `release` removes the workload record and
+the libvirt definition of each of its machines on the compute host. It touches no disk, no host record, no DHCP reservation and no reservation of
+the machine's own host record, and it keeps the stored definition `workloads/<name>.json`.
+
+**Which workloads.** Every disk of every machine is a whole disk of the host (`host_disk`), or the machine has no disk. A workload with any
+volume-backed disk (a disk with legs) is refused (exit 3) with the disks named: its volumes, exports and mirrors belong to `destroy`, and a
+release would drop them from view with the data in place.
+
+**The machine must be stopped.** The compute host is asked (`vm-status`); a guest that is not shut off is refused with the line to stop it first
+(`hps-workload stop`), and `vm-undefine` is called only for a machine that is defined. A machine the host does not have defined needs nothing there.
+
+**A compute host that is off or gone.** When the host does not answer, the record is released all the same, in the registry only; the result
+says so for each machine ("the libvirt definition is NOT removed"), the note `workload_<name>_destroyed` carries `registry_only` true, and the
+definition left on the host is removed with `vm-undefine` when the host returns (or goes with the host's next RAM boot).
+
+**What is left.** The note `workload_<name>_destroyed` with `released` true, who and when. The stored definition is the operator's intent: `hps-workload
+create <name>` brings the workload back from it (and removes the note), as after a plain `destroy`. `release` writes an event line (`kind=workload`).
+`--dry-run` makes the same checks, asks the host, and says what it would do.
+
+**What the layer does about a record that was missed.** `hps-bootstrap host-vm-add` refuses a MAC that is the NIC of a machine of a workload that is
+still recorded (exit 3, one line naming the workload and `hps-workload release`). A workload's autostart (`hps-workload autostart <host>`) skips
+a guest whose MAC is a host VM of any bootstrap host, with one log line, and the host that runs the host VM starts it.
+
+Exit 0 released or planned, 3 refused (nothing changed), 2 usage, 4 not found, 1 failed.
 
 ## Move a stopped workload
 

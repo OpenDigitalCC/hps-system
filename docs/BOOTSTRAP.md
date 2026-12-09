@@ -1364,8 +1364,8 @@ host holds whole disks of the machine. A compute host holds none and boots into 
 
 Verb | What it does
 :--- | :---
-`hps-bootstrap host-vm-add HOST NAME --mac MAC --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--apply]` | makes the record of one VM and starts its unit
-`hps-bootstrap host-vm-change HOST NAME [--memory MIB] [--vcpus N] [--order N] [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--apply]` | changes a record; what is not given is kept
+`hps-bootstrap host-vm-add HOST NAME --mac MAC --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--smbios-vendor TEXT --smbios-product TEXT [--smbios-serial TEXT]] [--apply]` | makes the record of one VM and starts its unit
+`hps-bootstrap host-vm-change HOST NAME [--memory MIB] [--vcpus N] [--order N] [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--smbios-vendor TEXT] [--smbios-product TEXT] [--smbios-serial TEXT | --no-smbios] [--apply]` | changes a record; what is not given is kept
 `hps-bootstrap host-vm-remove HOST NAME [--apply]` | stops the unit and takes the record away
 `hps-bootstrap host-vm-start HOST NAME [--apply]` | starts the unit of one VM
 `hps-bootstrap host-vm-stop HOST NAME [--apply]` | stops the unit of one VM: an ordered shutdown, bounded; the VM starts again at the next start of the host
@@ -1378,15 +1378,22 @@ registry put back when the host does not take the record. `NAME` is 1 to 17 char
 
 Where | Key | What
 :--- | :--- | :---
-registry, record of the bootstrap host | `host_vms` (JSON array) | one object per VM: `name`, `order`, `registry_mac`, `nic_mac`, `memory_mib`, `vcpus`, `bridges` and `disks`
+registry, record of the bootstrap host | `host_vms` (JSON array) | one object per VM: `name`, `order`, `registry_mac`, `nic_mac`, `memory_mib`, `vcpus`, `bridges`, `disks` and, when given, `smbios`
 registry, record of each VM | `bootstrap_host` | the registry MAC of the bootstrap host that runs it (the key the cluster VM's record has)
-the host, `hps-persist/host-vms/NAME.conf` | `HOST_VM_NAME`, `HOST_VM_ORDER`, `HOST_VM_REGISTRY_MAC`, `HOST_VM_NIC_MAC`, `HOST_VM_MEMORY_MIB`, `HOST_VM_VCPUS`, `HOST_VM_BRIDGES`, `HOST_VM_DISKS` | one file per VM, in the format of `bootstrap.conf`, the old one kept as `NAME.conf.prev`
+the host, `hps-persist/host-vms/NAME.conf` | `HOST_VM_NAME`, `HOST_VM_ORDER`, `HOST_VM_REGISTRY_MAC`, `HOST_VM_NIC_MAC`, `HOST_VM_MEMORY_MIB`, `HOST_VM_VCPUS`, `HOST_VM_BRIDGES`, `HOST_VM_DISKS`, `HOST_VM_SMBIOS_VENDOR`, `HOST_VM_SMBIOS_PRODUCT`, `HOST_VM_SMBIOS_SERIAL` | one file per VM, in the format of `bootstrap.conf`, the old one kept as `NAME.conf.prev`
 
 The record has what the cluster VM's has, with a name and an order added. `order` is a number from 0 to 99 and is always given: the VMs of a lower
 order start first, so a storage host takes a lower number than a compute host. `bridges` replaces the single `bridge`: the bridges the VM's NICs
 join, in NIC order, 1 to 4, default the boot bridge (`BOOT_BRIDGE`, `br-prov`) as the cluster VM's is. The first NIC has the fixed `nic_mac` and boots
 from the network; each other NIC gets a MAC from libvirt. `disks` is the ordered list of whole disks by stable id, 0 to 8, in the order the VM sees
 them; none is the case of a compute host. `--memory`, `--vcpus` and `--order` have no default, because several VMs share the host.
+
+`smbios` is the system manufacturer, product name and serial the guest reports, with the rule of a workload definition's `hardware.smbios`: `vendor` and
+`product` together, `serial` alone optional, each 1 to 63 of letters, digits, space, `.`, `_` and `-`, starting with a letter or digit. `--smbios-vendor`,
+`--smbios-product` and `--smbios-serial` give them; `host-vm-change` keeps what it is not given and `--no-smbios` takes them away. They are kept in the
+registry record and in the record file (a space as `%20`), and `host-vm-ensure` passes them to `vm-define --smbios` as the workload path does, so a
+machine moved from a workload to a host VM keeps the identity its audit recorded. A change of them is a change of the record and is refused while the VM
+runs. `host-vm-list` shows them for each VM.
 
 `bootstrap_host` is written when the VM's record exists, as for the cluster VM: the boot server holds a MAC it does not know when the VM first
 network-boots, and the same verb run again (same arguments, no other effect) writes the link then.
@@ -1403,6 +1410,7 @@ the vcpus of all the host VMs together above the host's CPUs; one VM above them 
 a change of a VM that runs (the unit is active, or `virsh domstate` is not `shut off`); the same record again is accepted while it runs | the host
 a MAC that another host record holds (listed as a NIC of another host, the cluster VM or a host VM of another bootstrap host, a VM record linked to another bootstrap host, a bootstrap host, or the bootstrap host's own), or that another host VM of the same host has | the registry and the host
 a changed MAC of an existing VM, and disks that are not the old list in the old order with more after it | the registry
+a MAC that is the NIC of a VM of a workload that is still recorded (one line naming the workload and `hps-workload release`; `host-vm-add` only) | the registry
 a MAC that is not unicast or is the boot NIC's, more than 8 disks, more than 4 bridges, a disk or a bridge twice, a name or a number that is not one (exit 2) | the verb and the host
 
 The cluster VM's code has a memory check (the host's RAM, the guests' budget, 1024 MiB) and no check of the vcpus beyond the host's CPUs; the host VMs keep
@@ -1474,6 +1482,74 @@ running=5`. The verb adds a note for a VM that the registry names and the host h
 
 `hps-bootstrap disk-show HOST` reports the cluster VM section only; the host VMs are read with `host-vm-list`. A pool on the whole disks of a storage
 host VM is taken over with `hps-storage adopt-pool` for a cluster VM only: `HPS::Storage::Adopt` reads `cluster_vm`, not `host_vms`.
+
+## Moving a base host to the layer
+
+A machine that network-boots the starter as TYPE `BASE` and runs its machines as workloads becomes a deployed bootstrap layer host (TYPE
+`BSL,BASE`) that runs the same machines as host VMs of the layer ("Host VMs"). The machines keep their MACs, so their host records stay, and
+nothing in the move writes to a disk the machines use. Each step is one verb, in order, with the way back from it. A step that is no verb says
+"by hand". `HOST` is the machine, `W` each workload of its machines (a workload with a disk names it by `host_disk`; one with no disk boots into
+RAM), `VM` the host VM that takes the place of `W`. Dry run first for every verb that takes `--apply` or `--dry-run`.
+
+### What the move keeps and what it resets
+
+`hps-onboard retype` is the one verb that changes the type of a known host. It keeps what is still true of the machine and resets what belonged to
+the starter. The key by key list is in `docs/REGISTRY-KEYS.md`; in short:
+
+Kept | Why
+:--- | :---
+`MAC`, `macs`, `HOSTNAME`, `IP`, `NETMASK`, `labels`, `zfs_hostid` | the machine is the same machine
+`audit`, `audit_at` and the drive and hardware evidence | what the audit read is still what the machine is
+`bmc_*` (address, driver, credential link) | the controller is the same controller
+`boot_bridge`, `boot_console`, `nets`, `boot_mac_last` | how the host reaches the network
+Reset (forward) | Why
+:--- | :---
+`HOST_PROFILE`, `PROFILE`, `os_id`, `system_pin`, `assigned_at`, `repinned_at`, `FORCE_INSTALL` | the starter's OS and profile; kept in `retype_prev`
+`ctrl_exec_paired*`, `pair_*`, `last_boot_at`, `boot_watch` and the ctrl-exec agent registration | the pairing of the starter's boot; the layer pairs again
+`init_*`, `storage_*` | results of the starter's initialisation and of its storage probes
+
+`STATE` becomes `UNMANAGED`, as `hps-onboard add` leaves it, and `TYPE` becomes `BSL,BASE`. `retype_prev` holds `TYPE`, `STATE`, `HOST_PROFILE`,
+`PROFILE`, `os_id`, `system_pin`, `assigned_at`, `repinned_at` as they were, with `at` and `by`. The reverse, `--type BASE`, writes them back and
+removes `retype_prev`, so the host network-boots the starter as before; it clears the layer's keys (`RESCUE`, `bootstrap_version`, the pairing
+keys, `state_generation`).
+
+`hps-onboard retype` refuses (exit 3, nothing written): a change other than `BASE` to `BSL,BASE` and its reverse; going forward, a host with
+workloads recorded on it as compute host (they are named) and a host not in `STATE` `NETWORK_BOOT`; going back, a host with `host_vms` or a
+`cluster_vm` and a host without `retype_prev`; and a host not known to be powered off. The product cannot read the power of a machine: it accepts
+`powered_off_at` (`hps-node power-off`, removed at the next network boot or pairing) and refuses a BMC power-on recorded after it. With no such
+record the operator says `--powered-off`, which is a statement and a record, not a check.
+
+### The runsheet
+
+1. `hps-bootstrap sync`, then `hps-bootstrap build`: the bootstrap image is published. Back: nothing to undo.
+2. By hand: decide the boot disks (both are named by stable id), the data disks the machines keep, and the key servers other than `HOST` (`hps-bootstrap disk-show` reads the disks after the RAM boot of step 8; `hps-bmc storage HOST` reads them earlier where the controller is supported). Back: nothing was changed.
+3. `hps-workload stop W` for each workload of the machines, the compute machines first, then the storage machines. Check `hps-workload status W`. Back: `hps-workload start W` for each, storage machines first.
+4. `hps-workload release W` for each (`--dry-run` first). The workload record and the libvirt definition on `HOST` go; the stored definition `workloads/W.json`, every disk, the host record of the machine and its DHCP reservation stay. A workload with a volume-backed disk is refused. Back: `hps-workload create W` from the stored definition, while `HOST` still runs the starter.
+5. `hps-node power-off HOST`. Back: `hps-bmc on HOST`.
+6. `hps-onboard retype HOST --type BSL,BASE`, then with `--apply`. Back: `hps-onboard retype HOST --type BASE --apply` (no host VMs yet).
+7. `hps-bmc` keys are kept by the retype. If the credential is not there, `hps-bmc credential HOST` (by the operator).
+8. `hps-onboard deploy-boot HOST`, `hps-onboard pair-open HOST --seconds 600`, then `hps-bmc on HOST`. By hand: the firmware boots from the network first (`hps-bmc pxe-once`, `reset` and `device` are closed). Back: `hps-onboard deploy-boot HOST --off`.
+9. After the RAM boot pairs: `hps-bootstrap disk-show HOST`, then `hps-bootstrap deploy --host HOST --boot-disk ID --boot-disk ID --data-disk ID ... --host-address A/P --boot-nic-mac MAC --key-server URL --first-deployment` (dry run, then `--apply`). Back: "Deployment".
+10. `hps-onboard deploy-boot HOST --off`. By hand: restart the machine from its disk (console or the controller). Check `hps-bootstrap disk-show HOST`.
+11. The state volume: `hps-bootstrap key-server KEYHOST setup` on the key host, `hps-bootstrap state-key HOST init` where the volume is new, then `hps-bootstrap state-key HOST check` and `status`.
+12. For each machine, `hps-bootstrap host-vm-add HOST VM --mac MAC --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...]` with the MAC of the machine's record, the memory and vcpus of its definition, the disks of its `host_disk` fields and, to keep the identity it had, `--smbios-vendor`, `--smbios-product` and `--smbios-serial` read from the audit (`hps-onboard show HOST`). Dry run first. The verb refuses (exit 3) a MAC that a workload record still names and says `hps-workload release W`. Run it again with the same arguments once the machine's record is held, to write `bootstrap_host`. Back: `hps-bootstrap host-vm-remove HOST VM --apply`.
+13. The machines network-boot from the boot server that answers, pair, and storage hosts come up before compute hosts. Check `hps-bootstrap host-vm-list HOST` (`HOST-VM-STATUS vms=N active=N running=N`), `hps-storage ... status` on each storage machine, `hps-workload list`, `hps-issues list`. The autostart of a layer host skips any guest whose MAC is a host VM; a workload record that was missed shows a one line `skipped` in the log naming `hps-workload release`.
+14. The cutover of the boot server: "The single-host cutover", steps 1 to 12. It stops no VM.
+
+### The way back to the starter
+
+From any step before 12, go up the list: the steps above give the way back of each. After step 12 and before the cutover: `hps-bootstrap host-vm-remove HOST VM --apply` for each VM; power the host off (by hand: the console or the controller; state it with `--powered-off`); `hps-onboard retype HOST --type BASE --apply --powered-off`; by hand, the firmware boots from the network first (the deployment wrote GRUB with `--removable --no-nvram` on the boot disks, so a boot order with the disk first reaches the layer); power on; `hps-workload create W` for each, storage machines first. The pools and the machines' MACs are untouched in both directions, and the host ids derive from the MACs. After the cutover the way back is the one of the runsheet of the cutover first.
+
+### The bridges at a cold start
+
+After a power loss the layer's `hps-bridges.service` runs `net-bridge-ensure` before the boot server container is up, so no boot server answers. The
+script then reads the layout the deployment kept on `hps-persist` (`network_layout`). The layer builds only the bridges its own records need: the
+boot bridge (`BOOT_BRIDGE`, the networks with `uplink` `boot`), the bridge of the container (`IPS_BRIDGE`), the bridge of the cluster VM
+(`CLUSTER_VM_BRIDGE`) and every bridge named by a host VM record (`HOST_VM_BRIDGES`), each when a network of the kept layout has that bridge. Any
+other network of the layout is built when a boot server answers and the host's attached networks (`nets`) name it. The rule has a reason: a VLAN
+network of the layout is a VLAN sub-interface on the boot NIC, and a sub-interface on a port of the boot bridge takes the tagged frames of that VLAN
+away from the guests that use them through the boot bridge. A bridge a record names that no network of the kept layout has is said in the log and is
+not made. A host with no records builds none.
 
 ## The layer's bundle
 
@@ -1790,7 +1866,8 @@ with the recovery key on the console for a one-machine trial, because the Tang s
 machine that is not up: `state-key open --recovery`), `hps-state.target`, `hps-ips` (guard probe, image, container),
 and in parallel `hps-bridges`. The boot server comes up; the layer host's agent pairs; the autostart job starts the
 machines recorded as running, nodes and storage providers first. Nothing in this sequence needs the network beyond
-the layer's own bridge.
+the layer's own bridge. `hps-bridges` builds, from the layout kept on `hps-persist`, the bridges the layer's own records need and no others
+("Moving a base host to the layer", "The bridges at a cold start").
 
 ## What is not established
 

@@ -626,7 +626,7 @@ A plain Debian 13 machine that HPS does not netboot (a "bootstrap layer" host, r
 have a ctrl-exec agent paired with the IPS. On the IPS, as an operator:
 
 ```
-hps-onboard add <mac> --type BSL --hostname bsl-001 --ip 10.99.1.40
+hps-onboard add <mac> --type BSL --hostname bsl-001 --ip 10.99.1.40     # or --type BSL,BASE
 hps-onboard pair-open bsl-001 --seconds 300
 hps-onboard show bsl-001            # Pairing window: OPEN, <n> s left
 ```
@@ -637,6 +637,27 @@ address another host, a DHCP reservation, a workload NIC or an unexpired lease h
 outside the provisioning network, and any type but `BSL` or `BSL,BASE`. `BSL,BASE` (either order) is the bootstrap layer host that also carries the base's machines: its pairing queues the `workload-autostart` job that a plain `BSL` host does not get (`docs/BOOTSTRAP.md`). The host is never offered a network
 boot. `pair-open` is refused for every other state with the line that such a host pairs when it
 boots. The window is 60 to 600 seconds (default 300), belongs to that host and serves one pairing.
+
+## A base host that becomes a bootstrap layer host: retype it, release its workloads
+
+A machine that network-boots the starter as TYPE `BASE` and runs its machines as workloads is deployed as a bootstrap layer host (`BSL,BASE`) that
+runs them as host VMs. Its record is changed in place; it is not forgotten and added again, which would lose the BMC keys, the audit and the
+agent registration. The order of the whole move is in `docs/BOOTSTRAP.md`, "Moving a base host to the layer". The two verbs of the operator:
+
+```
+hps-workload stop W; hps-workload release W --dry-run; hps-workload release W
+hps-node power-off HOST
+hps-onboard retype HOST --type BSL,BASE            # a dry run: every key, old and new, and what is kept
+hps-onboard retype HOST --type BSL,BASE --apply
+```
+
+`release` removes the workload record and the libvirt definition of a machine whose every disk is a whole disk of the host (or that has none), and
+keeps the stored definition, the disks, the host record and the reservations. `retype` sets `TYPE` and `STATE UNMANAGED` as `add` does, keeps what is
+still true of the machine and resets the pairing, the init results and the OS and profile of the starter, which it records in `retype_prev`.
+`retype` refuses a host that has workloads recorded on it (it names them), a host that is not known to be powered off (`hps-node power-off` records
+it; without that record say `--powered-off`: the product cannot read the power of a machine) and any change other than `BASE` to `BSL,BASE` and back.
+`hps-onboard retype HOST --type BASE --apply` is the way back while the host has no host VMs: the host network-boots the starter as before. Both are
+open through the operator API like their neighbours.
 
 Several hosts can have a window open at once: a window is the host's own record, and the dispatcher's
 pairing listener is one shared process that can neither tell its remaining time nor be extended.
