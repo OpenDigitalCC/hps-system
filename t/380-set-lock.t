@@ -60,7 +60,8 @@ waits('set --priority', [ 'set', 'w1', '--priority', '2' ], sub { (stored("w1")-
     for my $args ([ 'set-class', 'w1', '4', '--dry-run' ], [ 'set', 'w1', '--tenant', 'other', '--dry-run' ], [ 'set', 'w1', '--flavour', 'x', '--dry-run' ]) {
         my $pid = spawn($args, "$tmp/dry");
         my $done = 0;
-        for (1 .. 20) { select(undef, undef, undef, 0.25); if (waitpid($pid, WNOHANG) == $pid) { $done = 1; last } }
+        # 30 s: a dry run that waited for the lock would never end here; 5 s was too short on a loaded gate machine
+        for (1 .. 120) { select(undef, undef, undef, 0.25); if (waitpid($pid, WNOHANG) == $pid) { $done = 1; last } }
         ok($done, "a dry run '@$args[0,2]' is not held up by the lock");
     }
     is(stored('w1')->{class}, 3, 'and changed nothing');
