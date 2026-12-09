@@ -36,7 +36,7 @@ Usage:
   hps-bootstrap ips-status HOST
   hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]
   hps-bootstrap ips-op HOST VERB [ARG ...]
-  hps-bootstrap ips-op HOST --input hps-workload-define|hps-issues-input [ARG ...]   (the input on standard input, at most 256 KiB)
+  hps-bootstrap ips-op HOST --input hps-workload-define|hps-issues-input|hps-cluster-config-apply [ARG ...]   (the input on standard input, at most 256 KiB)
   hps-bootstrap ips-resources HOST (--set NAME ... | --all) [--prune] [--recheck] [--dry-run | --apply]
   hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--unfrozen-ok] [--apply]
   hps-bootstrap ips-seed HOST --code [--apply]
@@ -59,9 +59,9 @@ ips-op HOST VERB [ARG ...] runs one operator verb (hps-onboard, hps-issues, hps-
 server container of HOST, through the gate of the container's operator API, and prints its output and returns its exit code (docs/BOOTSTRAP.md,
 "Operator verbs in the container"). The verb is one tool of the operator API, each argument a plain token (letters, digits and _ . , : = @ + -;
 no "/", no space), at most 64; a verb that takes a confidential input is refused, except with --input (straight after HOST) for
-hps-workload-define and hps-issues-input only: the input is read from standard input (refused when it is a terminal, empty or over 256 KiB),
-sent as the input of the run and given to the verb as its standard input; it is never an argument, never logged and not kept (bmc credentials,
-cluster-config-apply, tenant-define and tenant-login-issue stay refused). The host refuses unless the container's cluster was made by
+hps-workload-define, hps-issues-input and hps-cluster-config-apply only: the input is read from standard input (refused when it is a terminal, empty or over 256 KiB),
+sent as the input of the run and given to the verb as its standard input; it is never an argument, never logged and not kept (hps-bmc-credential,
+hps-tenant-define and hps-tenant-login-issue stay refused). The host refuses unless the container's cluster was made by
 ips-seed --new-cluster or bootstrap.conf has IPS_OP=yes (ips-net HOST --allow-op sets it, --deny-op sets IPS_OP=no); ips-status says which.
 cluster-vm records the cluster VM a deployed disk host (TYPE BSL) runs (docs/BOOTSTRAP.md, "The cluster VM"): the machine that network-boots
 the stock starter and is onboarded like a thin host. DRY RUN unless --apply. --mac is the VM's MAC (its registry MAC and its NIC's); each --disk is
@@ -345,7 +345,7 @@ sub ips_op_verb ($argv) {
     my $input;
     if ($with_input) {
         if (!grep { $_ eq $verb } @HPS::Bootstrap::Deploy::OP_INPUT) {
-            print STDERR "hps-bootstrap: $verb does not take an input through ips-op --input: only " . join(' and ', @HPS::Bootstrap::Deploy::OP_INPUT) . " do\n";
+            print STDERR "hps-bootstrap: $verb does not take an input through ips-op --input: only " . join(', ', @HPS::Bootstrap::Deploy::OP_INPUT) . " do\n";
             return 3;
         }
         if (-t STDIN) {

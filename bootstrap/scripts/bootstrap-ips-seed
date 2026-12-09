@@ -43,7 +43,9 @@
 # IPS_CONTAINER_ADDRESS of bootstrap.conf; --iface must be the bridge the container is put on and --address the container's address, because
 # the services bind to the cluster's interface and address. --own-cluster is the name of the calling boot server's cluster (refused as NAME)
 # and each --avoid a subnet of that cluster: an address or DHCP range inside one is refused unless IPS_BRIDGE names a bridge other than
-# BOOT_BRIDGE. An existing srv is refused unless --replace (kept as srv.prev). Refusals are exit 3, before anything is written.
+# BOOT_BRIDGE. The new cluster gets a network_layout of one network, prov (cidr the cluster network of --address, bridge br-prov,
+# purpose provisioning, uplink boot: scripts/cluster-bootstrap.sh --prov-network), so that a VM that network-boots on the provisioning segment can be
+# defined in it. An existing srv is refused unless --replace (kept as srv.prev). Refusals are exit 3, before anything is written.
 #
 # Output: "+ <step>" lines, then  IPS-SEED replica=<n> boot-server=<n> behind=<n> srv=<new|replaced> system=<sha16|kept> dry-run|done.
 # A new cluster: IPS-SEED new-cluster=NAME iface=I address=A range=R srv=<new|replaced> system=<sha16> dry-run|done.
@@ -335,6 +337,7 @@ new_cluster() {
   if ((separate)); then step "the container is on $ibr, a bridge of its own (IPS_BRIDGE): the subnets of the calling boot server's cluster are not on it"; fi
   step "hps-system from $URL (sha256 $SHA, $((SIZE / 1048576)) MiB), checked, unpacked into hps-system.new"
   step "srv.new made by scripts/cluster-bootstrap.sh of that tree (HPS_BASE=srv.new; the host's /etc/resolv.conf is not touched)"
+  step "network_layout: one network, prov = $netcidr, bridge br-prov, purpose provisioning, uplink boot (--prov-network), checked by the layout check of hps-cluster-config"
   if [[ $SRV_MODE == replaced ]]; then step "the srv there is kept as srv.prev (an older srv.prev is removed)"; fi
   if has_resources; then step "srv/hps-resources there is moved into the new srv (renamed, never copied): srv.prev then has none"; fi
   if [[ -d $STATE/hps-system ]]; then step "the hps-system there is kept as hps-system.prev"; fi
@@ -353,7 +356,7 @@ new_cluster() {
   mkdir -p -- "$WORK" "$STATE/srv.new"
   fetch_tree
 
-  local args=(--name "$NEWC" --dhcp-iface "$IFACE" --network "$netcidr" --ips-ip "$ip" --dhcp-range "$RANGE")
+  local args=(--name "$NEWC" --dhcp-iface "$IFACE" --network "$netcidr" --ips-ip "$ip" --dhcp-range "$RANGE" --prov-network)
   [[ -z $DOMAIN ]] || args+=(--dns-domain "$DOMAIN")
   [[ -z $STATIC ]] || args+=(--static-range "$STATIC")
   if ! env -u HPS_CONFIG_BASE -u HPS_RESOURCES -u HPS_LOG HPS_BASE="$STATE/srv.new" HPS_SYSTEM_PATH="$STATE/hps-system.new" \

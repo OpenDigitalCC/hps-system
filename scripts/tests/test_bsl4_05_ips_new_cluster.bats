@@ -71,6 +71,7 @@ refused() { # expected-text args...
   [[ "$output" == *"IPS-SEED new-cluster=bsltest iface=br-test address=10.77.0.1/24 range=10.77.0.100-10.77.0.199 srv=new system=${SHA:0:16} dry-run"* ]]
   [[ "$output" == *"DRY-RUN nothing was changed"* ]]
   [[ "$output" == *"no replica, no key or secret of the calling boot server"* ]]
+  [[ "$output" == *"network_layout: one network, prov = 10.77.0.0/24, bridge br-prov, purpose provisioning, uplink boot"* ]]
   [ "$before" == "$(snap)" ]
   [ ! -e "$STATE/srv" ]
 }
@@ -87,6 +88,8 @@ refused() { # expected-text args...
   [ "$(key network_dhcp_range_start)" == 10.77.0.100 ]
   [ "$(key network_dhcp_range_end)" == 10.77.0.199 ]
   [ "$(key network_dns_domain)" == bsltest.hps ]
+  # the layout: one network, prov, the provisioning network of the cluster on the boot bridge br-prov (not the container's br-test)
+  [ "$(key network_layout | jq -cS .)" == '{"prov":{"bridge":"br-prov","cidr":"10.77.0.0/24","purpose":"provisioning","uplink":"boot"}}' ]
   # no secret exists yet: the container makes its CA, key and keysafe at its first start
   [ ! -e "$STATE/srv/ctrl-exec" ]
   [ -z "$(find "$STATE/srv" -iname '*keysafe*' -o -name '*.key' -o -name '*.crt' -o -name '*.pem')" ]

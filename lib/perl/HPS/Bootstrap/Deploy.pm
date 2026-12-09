@@ -243,7 +243,7 @@ sub ips_log ($self, %o) {
 # one the six stay refused. The input is at most 262144 bytes and not empty; it travels only as the run's input, never as an argument.
 # Returns { rc, stdout, stderr, mac, script, args }.
 our @OP_NO_INPUT = qw(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue);
-our @OP_INPUT = qw(hps-workload-define hps-issues-input);
+our @OP_INPUT = qw(hps-workload-define hps-issues-input hps-cluster-config-apply);
 our $OP_INPUT_MAX = 262144;
 sub ips_op ($self, %o) {
     my $mac = $self->bsl_mac($o{host});
@@ -253,7 +253,7 @@ sub ips_op ($self, %o) {
     fail_with(2, 'ips-op takes a verb after the host (hps-onboard, hps-issues, hps-node, ...)') unless defined $verb && length $verb;
     fail_with(2, "the verb is a tool name of the operator API (lower case letters, digits and -): $verb") unless $verb =~ /\A[a-z][a-z0-9-]{0,39}\z/;
     if (defined $input) {
-        fail_with(3, "$verb does not take an input through ips-op --input: only " . join(' and ', @OP_INPUT) . ' do')
+        fail_with(3, "$verb does not take an input through ips-op --input: only " . join(', ', @OP_INPUT) . ' do')
             unless grep { $_ eq $verb } @OP_INPUT;
         fail_with(3, 'the input is empty') unless length $input;
         fail_with(3, "the input is over $OP_INPUT_MAX bytes (256 KiB)") if length($input) > $OP_INPUT_MAX;

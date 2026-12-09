@@ -33,6 +33,14 @@
 # configures a switch. Names ^[a-z][a-z0-9-]*$, VLAN ids 1-4094 and bridge
 # names unique, no CIDR overlapping another or --network/--storage-network.
 #
+# --prov-network adds the network 'prov' for the provisioning network itself
+# (--network): {"cidr":<--network>, "bridge":"br-prov", "purpose":"provisioning",
+# "uplink":"boot"}. It is the entry a VM that network-boots on the provisioning
+# segment needs (docs/CLUSTER-CONFIG.md, "Network layout"); a host that runs such
+# a VM also needs the host key boot_bridge=br-prov. The whole layout, this entry
+# included, is checked by HPS::ClusterConfig::validate_layout, the check of
+# hps-cluster-config set network_layout.
+#
 # Time: nodes take time only from the IPS (cluster key network_time_server =
 # the IPS address; the node images consult no public pool). The IPS runs
 # chrony and serves its own clock at stratum 10. --time-upstream sets the
@@ -69,6 +77,7 @@ ARG_STATIC=""
 ARG_RESERVE=""
 ARG_FORCE=0
 ARG_NETS=()
+ARG_PROV=0
 LAYOUT_JSON=""
 
 # Filled by validation
@@ -89,7 +98,7 @@ Usage: cluster-bootstrap.sh --name <cluster> --dhcp-iface <if> --network <cidr>
          [--static-range <start>-<end>] [--reserve <ip>[,<ip>...]]
          [--description <s>] [--storage-network <cidr>]
          [--network-add <name>:<cidr>[:vlan=<id>][:bridge=<br>][:purpose=workload|storage][:nic=<mac>]]...
-         [--time-upstream "<servers>"] [--force]
+         [--prov-network] [--time-upstream "<servers>"] [--force]
 
   --name             cluster name (DNS label: letters, digits, hyphens)
   --dhcp-iface       interface dnsmasq answers on (syntax checked only)
@@ -119,6 +128,11 @@ Usage: cluster-bootstrap.sh --name <cluster> --dhcp-iface <if> --network <cidr>
                      nic: a physical NIC the untagged bridge takes (no vlan).
                      VLAN ids and bridge names are unique; no CIDR overlaps
                      --network, --storage-network or another addition.
+  --prov-network     add the network 'prov' to the layout: the provisioning
+                     network (--network) as a layout network, bridge br-prov,
+                     purpose provisioning, uplink boot, so that a VM can be put
+                     on the provisioning segment. Refused when --network-add
+                     already names 'prov' or uses the bridge br-prov.
   --time-upstream    NTP servers/pools the IPS syncs from, space separated
                      (cluster key network_time_upstream); default empty = the
                      IPS serves its own clock. Nodes always use the IPS only.
@@ -156,6 +170,7 @@ parse_args() {
       --storage-network) ARG_STORAGE="${2:?--storage-network needs a value}"; shift 2 ;;
       --network-add)     ARG_NETS+=("${2:?--network-add needs a value}"); shift 2 ;;
       --time-upstream)   ARG_TIME_UPSTREAM="${2?--time-upstream needs a value (may be empty)}"; shift 2 ;;
+      --prov-network)    ARG_PROV=1; shift ;;
       --force)           ARG_FORCE=1; shift ;;
       -h|--help)         usage; exit 0 ;;
       *)                 bad_usage "unknown argument: $1" ;;
@@ -452,15 +467,34 @@ validate_one_network() {
     <<< "$LAYOUT_JSON") || fail "cannot build the network layout JSON"
 }
 
+# The entry of --prov-network: the provisioning network as the layout network 'prov' on the boot bridge br-prov. The layout as a whole is
+# checked by the product's own validator (HPS::ClusterConfig::validate_layout), as `hps-cluster-config set network_layout` checks it.
+add_prov_network() {
+  local err lib="${HPS_SYSTEM_PATH:-$SCRIPT_DIR/..}/lib/perl"
+  command -v jq > /dev/null 2>&1 || fail "--prov-network needs jq"
+  [[ -n "$LAYOUT_JSON" ]] || LAYOUT_JSON="{}"
+  jq -e 'has("prov")' <<< "$LAYOUT_JSON" > /dev/null && fail "--prov-network: --network-add already names a network 'prov'"
+  jq -e '[.[] | .bridge] | index("br-prov")' <<< "$LAYOUT_JSON" > /dev/null && fail "--prov-network: --network-add already uses the bridge br-prov"
+  LAYOUT_JSON=$(jq -c --arg c "$NET_CIDR" \
+    '. + {prov: {cidr: $c, bridge: "br-prov", purpose: "provisioning", uplink: "boot"}}' <<< "$LAYOUT_JSON") \
+    || fail "cannot build the network layout JSON"
+  err=$(perl -I"$lib" -MHPS::ClusterConfig -e 'my $e = HPS::ClusterConfig::validate_layout($ARGV[0]); print $e if defined $e' "$LAYOUT_JSON") \
+    || fail "cannot run the layout check (perl and $lib/HPS/ClusterConfig.pm are needed by --prov-network)"
+  [[ -z "$err" ]] || fail "--prov-network: the network layout is refused: $err"
+}
+
 validate_networks() {
   local spec
   declare -A SEEN_NAME=() SEEN_VLAN=() SEEN_BRIDGE=() SEEN_RANGE=()
-  [[ ${#ARG_NETS[@]} -gt 0 ]] || return 0
-  command -v jq > /dev/null 2>&1 || fail "--network-add needs jq"
-  LAYOUT_JSON="{}"
-  for spec in "${ARG_NETS[@]}"; do
-    validate_one_network "$spec"
-  done
+  if [[ ${#ARG_NETS[@]} -gt 0 ]]; then
+    command -v jq > /dev/null 2>&1 || fail "--network-add needs jq"
+    LAYOUT_JSON="{}"
+    for spec in "${ARG_NETS[@]}"; do
+      validate_one_network "$spec"
+    done
+  fi
+  if (( ARG_PROV == 1 )); then add_prov_network; fi
+  return 0
 }
 
 validate_args() {

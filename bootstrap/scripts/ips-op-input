@@ -10,8 +10,9 @@
 #
 # Usage: ips-op-input VERB [ARG ...]      (the input on standard input)
 #
-# Which verbs: exactly two, hps-workload-define (a workload definition, JSON) and hps-issues-input (the free text of hps-issues resolve, note
-# or open). Any other verb is refused, exit 3, with the container not touched: hps-bmc-credential, hps-cluster-config-apply,
+# Which verbs: exactly three, hps-workload-define (a workload definition, JSON), hps-issues-input (the free text of hps-issues resolve, note
+# or open) and hps-cluster-config-apply (the key = value lines of the cluster's configuration, whose catalogue holds no secret: a key named
+# like one is refused by hps-cluster-config itself). Any other verb is refused, exit 3, with the container not touched: hps-bmc-credential,
 # hps-tenant-define and hps-tenant-login-issue stay closed, because they carry or return a secret. The gate sees the verb as the operator API
 # gives it for an input run: /srv/hps-system/ips-admin/ips-admin-exec VERB ARG ..., with the input on its standard input.
 #
@@ -77,8 +78,8 @@ for a in "$@"; do
   [[ $a != *..* ]] || { log "argument $n contains '..'"; usage; }
 done
 case $TOOL in
-  hps-workload-define | hps-issues-input) ;;
-  *) refuse "$TOOL does not take an input through ips-op-input: only hps-workload-define and hps-issues-input do" ;;
+  hps-workload-define | hps-issues-input | hps-cluster-config-apply) ;;
+  *) refuse "$TOOL does not take an input through ips-op-input: only hps-workload-define, hps-issues-input and hps-cluster-config-apply do" ;;
 esac
 [[ ! -t 0 ]] || refuse "the input is the standard input, and it is a terminal"
 

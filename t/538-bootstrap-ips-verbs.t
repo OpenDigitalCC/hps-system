@@ -346,6 +346,10 @@ for my $v (@HPS::Bootstrap::Deploy::OP_NO_INPUT) {
     $d->ips_op(host => 'bsl1', verb => 'hps-issues-input', args => [ qw(resolve 20261112-001 --by -) ], input => "text\n");
     is($calls[$n0]{script}, 'ips-op-input', 'hps-issues-input takes an input too');
     $n0 = @calls;
+    $d->ips_op(host => 'bsl1', verb => 'hps-cluster-config-apply', args => ['--dry-run'], input => "network_layout = {}\n");
+    is($calls[$n0]{script}, 'ips-op-input', 'hps-cluster-config-apply takes an input too');
+    is("@{ $calls[$n0]{args} }", 'hps-cluster-config-apply --dry-run', '... with its --dry-run');
+    $n0 = @calls;
     $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['w1'], input => 'x' x 262144);
     is(length $calls[$n0]{input}, 262144, 'an input of exactly 262144 bytes goes');
     $n0 = @calls;
@@ -353,7 +357,7 @@ for my $v (@HPS::Bootstrap::Deploy::OP_NO_INPUT) {
     is($calls[$n0]{script}, 'ips-op', 'with no input the script is ips-op');
     ok(!exists $calls[$n0]{input}, 'and the run has no input');
 }
-for my $v (qw(hps-bmc-credential hps-cluster-config-apply hps-tenant-define hps-tenant-login-issue hps-onboard hps-nothing)) {
+for my $v (qw(hps-bmc-credential hps-tenant-define hps-tenant-login-issue hps-onboard hps-nothing)) {
     refused(3, qr/does not take an input through ips-op --input/, "ips-op --input with $v", sub { $d->ips_op(host => 'bsl1', verb => $v, args => ['x'], input => 'data') });
 }
 refused(3, qr/the input is empty/, 'ips-op --input with an empty input', sub { $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['w1'], input => '') });
@@ -361,7 +365,7 @@ refused(3, qr/over 262144 bytes/, 'ips-op --input with 262145 bytes', sub { $d->
 refused(2, qr/argument 1 is not a plain token/, 'ips-op --input with a hostile argument', sub { $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['a;b'], input => 'data') });
 refused(3, qr/not a bootstrap layer host/, 'ips-op --input on a TCH host', sub { $d->ips_op(host => 'tch1', verb => 'hps-workload-define', args => ['w1'], input => 'data') });
 refused(2, qr/confidential input.*without --input/, 'the two verbs without --input stay refused', sub { $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['w1']) });
-is_deeply([ sort @HPS::Bootstrap::Deploy::OP_INPUT ], [qw(hps-issues-input hps-workload-define)], 'the verbs open with an input are the two');
+is_deeply([ sort @HPS::Bootstrap::Deploy::OP_INPUT ], [qw(hps-cluster-config-apply hps-issues-input hps-workload-define)], 'the verbs open with an input are the three');
 {
     my %no = map { $_ => 1 } @HPS::Bootstrap::Deploy::OP_NO_INPUT;
     ok($no{$_}, "$_ (open with an input) is one of the six refused without it") for @HPS::Bootstrap::Deploy::OP_INPUT;
@@ -370,7 +374,7 @@ is_deeply([ sort @HPS::Bootstrap::Deploy::OP_INPUT ], [qw(hps-issues-input hps-w
     my @gate;
     for my $arr (qw(IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS)) { push @gate, split ' ', ($fn =~ /^$arr=\((.*?)\)$/m)[0] // '' }
     my %open = map { $_ => 1 } @HPS::Bootstrap::Deploy::OP_INPUT;
-    is_deeply([ sort grep { !$open{$_} } @gate ], [qw(hps-bmc-credential hps-cluster-config-apply hps-tenant-define hps-tenant-login-issue)], 'the four that stay refused are the gate\'s input=raw and confidential verbs less the two');
+    is_deeply([ sort grep { !$open{$_} } @gate ], [qw(hps-bmc-credential hps-tenant-define hps-tenant-login-issue)], 'the three that stay refused are the gate\'s input=raw and confidential verbs less the three');
 }
 # the command line: refusals before any host is called
 {
@@ -393,7 +397,7 @@ is_deeply([ sort @HPS::Bootstrap::Deploy::OP_INPUT ], [qw(hps-issues-input hps-w
     spew("$root/some", "data\n");
     my ($rc, $out) = $run->("$root/some", 'ips-op', 'bsl1', '--input', 'hps-bmc-credential', 'x');
     is($rc, 3, 'the command line: --input with hps-bmc-credential is exit 3');
-    like($out, qr/\Ahps-bootstrap: hps-bmc-credential does not take an input through ips-op --input: only hps-workload-define and hps-issues-input do\n\z/, '... one line');
+    like($out, qr/\Ahps-bootstrap: hps-bmc-credential does not take an input through ips-op --input: only hps-workload-define, hps-issues-input, hps-cluster-config-apply do\n\z/, '... one line');
     ($rc, $out) = $run->("$root/empty", 'ips-op', 'bsl1', '--input', 'hps-workload-define', 'w1');
     is($rc, 3, 'the command line: an empty input is exit 3');
     like($out, qr/the input is empty/, '... and says so');

@@ -187,3 +187,34 @@ refused() {
   run "$SCRIPT" "${ARGS[@]}" --network-add
   [ "$status" -ne 0 ]
 }
+
+@test "--prov-network writes the layout network prov: the provisioning network on the boot bridge br-prov" {
+  run "$SCRIPT" "${ARGS[@]}" --prov-network
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(jq -cS . "$DB/network_layout.json")" = '{"prov":{"bridge":"br-prov","cidr":"10.100.1.0/24","purpose":"provisioning","uplink":"boot"}}' ]
+  [[ "$output" == *"network_layout"* ]]
+}
+
+@test "--prov-network goes with --network-add: both are in the one layout, the whole is checked" {
+  run "$SCRIPT" "${ARGS[@]}" --network-add odoo:10.40.0.0/24:vlan=40 --prov-network
+  [ "$status" -eq 0 ]
+  [ "$(jq -r 'keys | join(",")' "$DB/network_layout.json")" = "odoo,prov" ]
+  [ "$(jq -r '.prov.cidr' "$DB/network_layout.json")" = "10.100.1.0/24" ]
+}
+
+@test "--prov-network is refused when --network-add names prov or uses br-prov, and nothing is written" {
+  run "$SCRIPT" "${ARGS[@]}" --network-add prov:10.40.0.0/24 --prov-network
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"already names a network 'prov'"* ]]
+  [ ! -e "$HPS_BASE" ]
+  run "$SCRIPT" "${ARGS[@]}" --network-add other:10.40.0.0/24:bridge=br-prov --prov-network
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"already uses the bridge br-prov"* ]]
+  [ ! -e "$HPS_BASE" ]
+}
+
+@test "without --prov-network the layout has no prov network" {
+  run "$SCRIPT" "${ARGS[@]}" --network-add odoo:10.40.0.0/24
+  [ "$status" -eq 0 ]
+  [ "$(jq -r 'has("prov")' "$DB/network_layout.json")" = "false" ]
+}

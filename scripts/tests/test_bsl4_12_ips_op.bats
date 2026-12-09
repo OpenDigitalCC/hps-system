@@ -344,7 +344,7 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
 @test "ips-op-input: a verb other than the two is refused, exit 3, one line, and nothing is run" {
   make_input
   local v
-  for v in hps-bmc-credential hps-cluster-config-apply hps-tenant-define hps-tenant-login-issue hps-onboard hps-nothing; do
+  for v in hps-bmc-credential hps-tenant-define hps-tenant-login-issue hps-onboard hps-nothing; do
     run bash "$I" "$v" x < "$TEST_DIR/in"
     [ "$status" -eq 3 ] || { echo "$v -> $status: $output"; return 1; }
     [[ "$output" == *"refused: $v does not take an input through ips-op-input"* ]]
@@ -354,7 +354,7 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
   done
 }
 
-@test "ips-op-input: the four verbs of the gate that stay refused are the gate's list less the two" {
+@test "ips-op-input: the three verbs of the gate that stay refused are the gate's list less the three it takes" {
   make_input
   local l v list
   list=""
@@ -365,7 +365,7 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
   for v in $list; do
     run bash "$I" "$v" x < "$TEST_DIR/in"
     case $v in
-      hps-workload-define | hps-issues-input) [ "$status" -eq 0 ] || { echo "$v: $output"; return 1; } ;;
+      hps-workload-define | hps-issues-input | hps-cluster-config-apply) [ "$status" -eq 0 ] || { echo "$v: $output"; return 1; } ;;
       *) [ "$status" -eq 3 ] || { echo "$v: $output"; return 1; } ;;
     esac
   done

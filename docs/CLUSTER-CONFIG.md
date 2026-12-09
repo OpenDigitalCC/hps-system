@@ -144,6 +144,8 @@ this version (`hps-net` builds the bridge on the boot NIC without a tag): see
 `docs/OPERATOR.md`, "Changing a host's switch port from access to trunk", for the procedure and for
 what that means for a port whose untagged frames are not the provisioning VLAN.
 
+A cluster made by `hps-bootstrap ips-seed HOST --new-cluster` is given this entry (`scripts/cluster-bootstrap.sh --prov-network`, docs/BOOTSTRAP.md, "A new cluster"); it is the only network in its layout.
+
 A tenant VM on the provisioning network therefore needs two things: a `prov`
 entry in `network_layout` (`purpose` `provisioning`, `uplink` `boot`, a
 `br-prov` bridge) and the host key `boot_bridge=br-prov` on the compute host.
