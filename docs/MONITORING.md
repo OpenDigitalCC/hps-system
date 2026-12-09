@@ -500,10 +500,13 @@ The answer, with the fields of the contract:
   `mem_total_bytes`, `guest_mem_max_bytes`, `state` (`OK`, `WARNING`, `CRITICAL`,
   `UNKNOWN` or the host's newest not-answering line: `UNREACHABLE`, `STOPPED`,
   `NOT_MONITORED`) and `sampled_at`. A host that did not answer is listed with its
-  state and contributes no consumer.
+  state and contributes no consumer. The boot server (`ips`) is listed with
+  `"role": "ips"` (the key is present only for it).
 - `consumers`: `kind` (`guest` or `host`), `name`, `host`, `workload`, `project`,
   `tenant`, `vcpus`, `mem_bytes` (what the guest is given), `now` and `series`.
-  A guest that is itself a listed host also carries `is_host`, that host's name (the key
+  The boot server has no consumer, as it has no cpu or memory figure. The host-itself
+  row of a nested host also carries `"internal_net": true` (the key is present only
+  then). A guest that is itself a listed host also carries `is_host`, that host's name (the key
   is present only then), so a reader can replace the guest by that host's own consumers.
   `now` holds `cpu_cores`, `mem_bytes`, `rd_Bps`, `wr_Bps`, `disk_Bps`, `rx_Bps`,
   `tx_Bps`, `net_Bps` and `sampled_at`; `series` holds `cpu_cores`, `mem_bytes`,
@@ -525,7 +528,12 @@ The answer, with the fields of the contract:
   `mem_total_bytes` of the outermost hosts (the answering hosts that are not
   themselves a guest of a listed host), with `basis` (`outermost host totals`) and
   `hosts` (the names summed). It is the hosts' total, not the guest limit of a
-  compute host. A figure is `null`, with a note, when an outermost host lacks it.
+  compute host. An outermost host with no `cpu` check at all is not counted
+  (its figures are left out of the sums, it is not in `hosts` of `capacity`, and a
+  note names it): the boot server `ips`, whose only checks are its two disk checks
+  and the self-check, is one, and on such a lab the capacity is the base host's cores
+  and memory. An outermost host that has a `cpu` check but lacks a figure makes that
+  capacity figure `null`, with a note.
   `guest_cores` and `guest_mem_max_bytes` of `hosts` stay `null`: the monitor does
   not record them (a compute host's guest limits are the `RESERVE` line of
   `host-resources`, a call to the node); a note says so.
@@ -546,7 +554,14 @@ guests and every host's own share, without the guests that are hosts. The two di
 by virtualisation overhead and by sampling time (each host is sampled on its own
 run). `capacity` is the outermost hosts' totals, the figure `totals` is a share of.
 The text output ranks the leaves (a consumer with `is_host` is not ranked) and prints
-both totals, with the capacity after the cluster total.
+both totals, with the capacity after the cluster total. One header line says how many of
+the listed leaves run on nested hosts, and a nested row has one `*` after its host name.
+
+**Network between nested hosts.** The host-itself rows of nested hosts (`internal_net`)
+carry the traffic between them, for example a nested storage host serving a nested
+compute host: it may never leave the outermost host. The `net_Bps` leaf total counts that
+traffic once per end, so it exceeds what the outermost host sees (`totals`). The
+arithmetic is unchanged; the rows are marked, and a note says so.
 
 A host holds at most 64 guests in the answer (`HPS::Metrics::MAX_GUESTS`, as for
 `series`); a note names a host with more, whose remaining guests stay inside its

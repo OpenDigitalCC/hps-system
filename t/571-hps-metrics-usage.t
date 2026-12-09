@@ -277,7 +277,9 @@ my ($cpu_block) = $out =~ /^cpu \(cores in use\).*?\n((?:  .*\n)+)/m;
 my @cpu = split /\n/, $cpu_block;
 like($cpu[0], qr/^\s+3\.00 cores  tch-003 \(host itself\)\s+tch-003$/, 'text: largest first');
 like($out, qr/aidev-build\s+tch-003 lazysite aidev/, 'text: host, project, tenant on the line');
-like($out, qr/inner-web .*\(nested: not in the total\)/, 'text: a nested consumer is marked');
+like($out, qr/inner-web\s+cnh-001\*$/m, 'text: a nested consumer has * after its host');
+unlike($out, qr/not in the total/, 'text: no per-row suffix');
+like($out, qr/^# \d+ of \d+ listed leaves run on nested hosts/m, 'text: the header line');
 like($out, qr/^# host tch-009 UNREACHABLE/m, 'text: the unreachable host');
 like($out, qr/^# note: /m, 'text: notes');
 ($rc, $out) = $run->('usage', 'tch-003');
@@ -317,7 +319,12 @@ like(join("\n", @{ $none->{notes} }), qr/no hps-monitor lines/, 'and a note');
     push @l, $pre->('tch-010') . ' checks=3 worst=OK';
     $chk->('sch-010', 'cpu', '| busy=40.0%;80;90;0;100 cpus=4');
     $chk->('sch-010', 'mem', '- 50% available (4.0 GiB of 8.0 GiB) | available=4096MB available_pct=50%');
-    push @l, $pre->('sch-010') . ' checks=2 worst=OK';
+    $chk->('sch-010', 'net', '| eth0_rx_Bps=1000 eth0_tx_Bps=1000');
+    push @l, $pre->('sch-010') . ' checks=3 worst=OK';
+    # the boot server: only disk checks and its self-check, no cpu check
+    $chk->('ips', 'disk_resources', '| used_pct=40%');
+    $chk->('ips', 'disk_log', '| used_pct=10%');
+    push @l, $pre->('ips') . ' checks=2 worst=OK';
     make_path("$base/log3");
     open(my $fh, '>', "$base/log3/metrics.log") or die;
     print {$fh} "$_\n" for @l;
@@ -336,7 +343,17 @@ like(join("\n", @{ $none->{notes} }), qr/no hps-monitor lines/, 'and a note');
     is($v->{totals}{now}{mem_bytes}, 64 * $GIB, 'three levels: memory in totals');
     is($v->{leaf_totals}{now}{cpu_cores}, 13.6, 'three levels: leaf totals: app-1 3, tch-010 itself 1, sch-010 itself 1.6, phys-001 itself 8');
     is($v->{leaf_totals}{now}{mem_bytes}, 56 * $GIB, 'three levels: leaf memory: 10 + 6 + 4 + 36 GiB');
-    is_deeply($v->{capacity}, { cpu_cores => 32, mem_bytes => 128 * $GIB, basis => 'outermost host totals', hosts => ['phys-001'] }, 'three levels: capacity is the physical host\'s cores and memory');
+    is_deeply($v->{capacity}, { cpu_cores => 32, mem_bytes => 128 * $GIB, basis => 'outermost host totals', hosts => ['phys-001'] }, 'three levels: capacity is the physical host\'s cores and memory, the boot server left out');
+    my %vh = map { $_->{name} => $_ } @{ $v->{hosts} };
+    is($vh{ips}{role}, 'ips', 'the boot server is listed in hosts with role ips');
+    ok(!exists $vh{'phys-001'}{role}, 'and no other host has a role');
+    ok(!(grep { $_->{host} eq 'ips' } @{ $v->{consumers} }), 'the boot server has no consumer');
+    is_deeply($v->{resources_in_host_itself}, [qw(cpu_cores mem_bytes)], 'the boot server does not empty resources_in_host_itself');
+    like(join("\n", @{ $v->{notes} }), qr/^ips is the boot server, not a machine that runs workloads \(no cpu check\): left out of capacity and the consumers$/m, 'one note says so');
+    ok($k{'sch-010 (host itself)'}{internal_net} && $k{'tch-010 (host itself)'}{internal_net}, 'host-itself rows of nested hosts carry internal_net');
+    ok(!exists $k{'phys-001 (host itself)'}{internal_net} && !exists $k{'app-1'}{internal_net} && !exists $k{'tch-010'}{internal_net}, 'and no other row does');
+    is($v->{leaf_totals}{now}{net_Bps}, 2000, 'the net leaf total counts the nested storage host\'s traffic (no change to the arithmetic)');
+    like(join("\n", @{ $v->{notes} }), qr/internal_net.*once per end, so it exceeds what the outermost host sees/, 'a note says the net leaf total exceeds what the outermost host sees');
     cmp_ok($v->{totals}{now}{cpu_cores}, '!=', $v->{leaf_totals}{now}{cpu_cores}, 'three levels: the two readings differ (overhead, sampling time)');
     if (defined $ENV{HPS_USAGE_SAMPLE}) {
         my %s = %$v;
@@ -350,7 +367,37 @@ like(join("\n", @{ $none->{notes} }), qr/no hps-monitor lines/, 'and a note');
     is($rc, 0, 'three levels: text exits 0');
     like($out, qr/^cpu \(cores in use\): cluster total 16\.00 cores of 32\.00 cores, leaf total 13\.60 cores$/m, 'three levels: text prints both totals');
     unlike($out, qr/^\s+\S+ cores  tch-010  /m, 'three levels: the host seen as a guest is not ranked');
+    like($out, qr/^# 3 of 4 listed leaves run on nested hosts /m, 'three levels: one header line counts the nested leaves');
+    like($out, qr/^\s+3\.00 cores  app-1\s+tch-010\*$/m, 'three levels: a nested row has one * after the host name');
+    unlike($out, qr/not in the total/, 'three levels: no per-row nested suffix');
     like($out, qr/^\s+8\.00 cores  phys-001 \(host itself\)/m, 'three levels: the leaves are ranked');
+}
+
+#--- an outermost host with no cpu check is left out of capacity; one with a cpu check but no figure makes it null ---
+{
+    my @l;
+    my $pre = sub { return strftime('%Y-%m-%dT%H:%M:%S', gmtime($T + 10)) . ".1+00:00 metric ips hps: hps-monitor: host=$_[0].hps.test" };
+    push @l, $pre->('aaa-001') . ' check=cpu state=OK CPU OK | busy=10.0%;80;90;0;100 cpus=4';
+    push @l, $pre->('aaa-001') . ' check=mem state=OK MEM OK - 50% available (2.0 GiB of 4.0 GiB) | available=2048MB available_pct=50%';
+    push @l, $pre->('aaa-001') . ' checks=2 worst=OK';
+    push @l, $pre->('bbb-001') . ' check=disk_root state=OK DISK OK | used_pct=10%';
+    push @l, $pre->('bbb-001') . ' checks=1 worst=OK';
+    make_path("$base/log4");
+    open(my $fh, '>', "$base/log4/metrics.log") or die;
+    print {$fh} "$_\n" for @l;
+    close $fh;
+    my $v = HPS::Metrics->new(log_dir => "$base/log4", registry => $reg, now => $NOW, domain => 'hps.test')->cluster_usage;
+    is_deeply($v->{capacity}, { cpu_cores => 4, mem_bytes => 4 * $GIB, basis => 'outermost host totals', hosts => ['aaa-001'] }, 'a host with no cpu check is not counted in capacity');
+    like(join("\n", @{ $v->{notes} }), qr/^bbb-001 has no cpu check: left out of capacity$/m, 'and is named in a note');
+    ok(!(grep { exists $_->{role} } @{ $v->{hosts} }), 'it has no role: only the boot server does');
+    push @l, $pre->('ccc-001') . ' check=cpu state=OK CPU OK | busy=10.0%;80;90;0;100';
+    push @l, $pre->('ccc-001') . ' checks=1 worst=OK';
+    open($fh, '>', "$base/log4/metrics.log") or die;
+    print {$fh} "$_\n" for @l;
+    close $fh;
+    $v = HPS::Metrics->new(log_dir => "$base/log4", registry => $reg, now => $NOW, domain => 'hps.test')->cluster_usage;
+    ok(!defined $v->{capacity}{cpu_cores} && !defined $v->{capacity}{mem_bytes}, 'a cpu check without a figure makes capacity null');
+    like(join("\n", @{ $v->{notes} }), qr/capacity\.cpu_cores is null: the outermost host ccc-001 has no cores count/, 'with the note');
 }
 
 #--- the size of the answer: 64 guests over 1440 buckets -----------------------------------

@@ -701,6 +701,7 @@ Read-only results of `hps-monitor`. The target is `<mac|hostname|ips|all>`.
   for cpu, memory, disk I/O and network, now and per bucket. `--hours` 1 to 168
   (default 1), `--step` 30 to 86400 (default 60), at most 1440 buckets. Without
   `--json`, the top 10 consumers of each resource and the cluster total.
+  A nested row is marked `*` after its host name.
 
 ## hps-log
 

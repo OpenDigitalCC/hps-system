@@ -153,6 +153,9 @@ sub render_usage {
     my ($r) = @_;
     my $out = "# cluster $r->{cluster}, $r->{hours} h in $r->{step} s buckets, generated $r->{generated_at}, times UTC\n";
     $out .= "# ranked: the leaves (guests that are not hosts, and each host's own share); cluster total is what the outermost hosts see, leaf total the sum of the leaves\n";
+    my @leaves = grep { !defined $_->{is_host} } @{ $r->{consumers} };
+    my $nn = grep { $_->{nested} } @leaves;
+    $out .= "# $nn of " . scalar(@leaves) . " listed leaves run on nested hosts (marked * after the host name; their traffic and load are inside the outermost host's figures)\n";
     my @label = (cpu_cores => 'cpu (cores in use)', mem_bytes => 'memory (resident)', disk_Bps => 'disk I/O (read + write)', net_Bps => 'network (rx + tx)');
     while (my ($res, $title) = splice @label, 0, 2) {
         my $total = $r->{totals}{now}{$res};
@@ -163,8 +166,8 @@ sub render_usage {
             grep { defined $_->{now}{$res} && $_->{now}{$res} > 0 && !defined $_->{is_host} } @{ $r->{consumers} };
         splice @c, 10 if @c > 10;
         for my $c (@c) {
-            my $where = join ' ', grep { defined } $c->{host}, $c->{project} // (), $c->{tenant} // ();
-            $out .= sprintf("  %14s  %-34s %s%s\n", usage_value($res, $c->{now}{$res}), $c->{name}, $where, $c->{nested} ? ' (nested: not in the total)' : '');
+            my $where = join ' ', grep { defined } ($c->{host} . ($c->{nested} ? '*' : '')), $c->{project} // (), $c->{tenant} // ();
+            $out .= sprintf("  %14s  %-34s %s\n", usage_value($res, $c->{now}{$res}), $c->{name}, $where);
         }
         $out .= "  (none)\n" unless @c;
     }

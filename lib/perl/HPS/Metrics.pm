@@ -643,6 +643,7 @@ sub cluster_usage ($self, %raw) {
         my $p = $m->{perf} // {};
         my $lat = $h->{latest};
         if ($c eq 'cpu') {
+            $h->{cpu_seen} = 1;
             if ($p->{busy} && $p->{cpus} && $p->{cpus}{value} > 0) {
                 my $v = $p->{busy}{value} * $p->{cpus}{value} / 100;
                 $h->{cores} //= $p->{cpus}{value};
@@ -724,7 +725,8 @@ sub cluster_usage ($self, %raw) {
         my $short = $who->{name};
         my $type = eval { defined $who->{mac} && $self->registry->host_exists($who->{mac}, 'TYPE') ? $self->registry->host_get($who->{mac}, 'TYPE') : undef };
         push @hosts, { name => $short, mac => $who->{mac}, type => $type, cores => $h->{cores}, guest_cores => undef,
-                       mem_total_bytes => _r0($h->{mem_total}), guest_mem_max_bytes => undef, state => $h->{state}, sampled_at => _iso($h->{newest}) };
+                       mem_total_bytes => _r0($h->{mem_total}), guest_mem_max_bytes => undef, state => $h->{state}, sampled_at => _iso($h->{newest}),
+                       ($f eq $self->ips_fqdn ? (role => 'ips') : ()) };
         next unless $answering{$f};
         my $nested = $nested_in{$f} ? 1 : 0;
         my $vm_now = sub ($x) {
@@ -766,7 +768,7 @@ sub cluster_usage ($self, %raw) {
                   rx_Bps => $sub->('rx_Bps'), tx_Bps => $sub->('tx_Bps'));
         $h->{host_ser} = \%hs;
         $h->{host_now} = \%hn;
-        if ($has_data->(\%hs)) {
+        if ($has_data->(\%hs) && !($f eq $self->ips_fqdn && !$h->{cpu_seen})) {
             my $disk = _sum_defined(@hn{qw(rd_Bps wr_Bps)});
             my $net = _sum_defined(@hn{qw(rx_Bps tx_Bps)});
             push @consumers, {
@@ -774,6 +776,7 @@ sub cluster_usage ($self, %raw) {
                 now => { cpu_cores => _r2($hn{cpu_cores}), mem_bytes => _r0($hn{mem_bytes}), rd_Bps => _r0($hn{rd_Bps}), wr_Bps => _r0($hn{wr_Bps}), disk_Bps => _r0($disk),
                          rx_Bps => _r0($hn{rx_Bps}), tx_Bps => _r0($hn{tx_Bps}), net_Bps => _r0($net), sampled_at => _iso($h->{newest}) },
                 _cur => 1, _nested => $nested, _ser => \%hs,
+                ($nested ? (internal_net => JSON::PP::true()) : ()),
             };
         }
     }
@@ -810,7 +813,15 @@ sub cluster_usage ($self, %raw) {
     my $leaf_totals = $mk->(\%leaf_now, \%leaf_ser);
 
     # capacity: the hosts that are not guests of a listed host (the outermost): the sum of their cores and of their memory totals
-    my @outer = grep { $answering{$_} && !$nested_in{$_} } sort keys %H;
+    # an outermost host with no cpu check at all does not run workloads (the boot server `ips`: its checks are disks and the self-check): not counted
+    my %no_cpu = map { $_ => 1 } grep { $answering{$_} && !$H{$_}{cpu_seen} } keys %H;
+    my @outer = grep { $answering{$_} && !$nested_in{$_} && !$no_cpu{$_} } sort keys %H;
+    for my $f (grep { $no_cpu{$_} && !$nested_in{$_} } sort keys %H) {
+        my $name = HPS::Registry::short_name($f);
+        push @notes, $f eq $self->ips_fqdn
+            ? "$name is the boot server, not a machine that runs workloads (no cpu check): left out of capacity and the consumers"
+            : "$name has no cpu check: left out of capacity";
+    }
     my %capacity = (cpu_cores => undef, mem_bytes => undef, basis => 'outermost host totals', hosts => [ map { HPS::Registry::short_name($_) } @outer ]);
     for my $pair ([ cpu_cores => 'cores', 'cores count' ], [ mem_bytes => 'mem_total', 'memory total' ]) {
         my ($res, $key, $what) = @$pair;
@@ -819,10 +830,12 @@ sub cluster_usage ($self, %raw) {
         if (@lack) { push @notes, 'capacity.' . $res . ' is null: the outermost host ' . join(', ', map { HPS::Registry::short_name($_) } @lack) . " has no $what"; next }
         $capacity{$res} = $res eq 'cpu_cores' ? _r2(_sum_defined(map { $H{$_}{$key} } @outer)) : _r0(_sum_defined(map { $H{$_}{$key} } @outer));
     }
+    push @notes, 'net_Bps: the host-itself rows of nested hosts (internal_net) carry traffic between nested hosts, which may never leave the outermost host; the net_Bps leaf total counts it once per end, so it exceeds what the outermost host sees'
+        if grep { $_->{internal_net} } @consumers;
     push @notes, 'capacity is the outermost hosts\' totals (their cores and memory), not the guest limit of a compute host';
 
     # what the host itself carries: a resource every answering host has a total for
-    my @answer = grep { $answering{$_} } sort keys %H;
+    my @answer = grep { $answering{$_} && !($no_cpu{$_} && $_ eq $self->ips_fqdn) } sort keys %H;
     my @in_host = @answer ? grep { my $r = $_; !grep { !$H{$_}{ser}{$r} } @answer } @USAGE_RES : ();
 
     # notes
