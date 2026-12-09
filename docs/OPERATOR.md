@@ -379,7 +379,9 @@ host needs to carry VMs on the provisioning network (`docs/CLUSTER-CONFIG.md`),
 and `boot_console=ttyS0` to `ttyS3`, the serial port that carries a netboot's
 console (`docs/STARTER.md` "Seeing a starter boot").
 `assign` writes it before the first converged boot; after `set-key` the node
-needs a reboot. Any other key is refused.
+needs a reboot. Any other key is refused. When `assign` gives a `TCH` or `BASE` host
+no `boot_bridge` and the cluster layout has a network with `uplink` `boot`, it sets the
+key to that network's bridge and prints a line saying so (`docs/CLUSTER-CONFIG.md`).
 
 `hps-onboard unset-key <mac> --host-key NAME [--host-key ...] [--dry-run]` removes one of those
 two keys again (the names `set-key` may set, and no others; no `=VALUE`), so the host goes

@@ -505,6 +505,7 @@ sub assign ($self, $mac, $a) {
         if defined $a->{storage_note} && length $a->{storage_note};
     $reg->host_set($m, 'assigned_at',  $reg->timestamp);
     $reg->host_set($m, $_, $hk->{$_}) for sort keys %$hk;
+    my @notes = $self->_default_boot_bridge($m, $a->{type}, $hk);
 
     # IP/hostname allocation stays in Bash (host_network_configure). The hook
     # is a program path run as: $HPS_ONBOARD_NETCONF_CMD <mac>. It runs before
@@ -515,7 +516,29 @@ sub assign ($self, $mac, $a) {
             or _fail('failed', "Network configuration hook failed for $m (exit " . ($? >> 8) . ')');
     }
     $reg->host_set($m, 'STATE', 'NETWORK_BOOT');
-    return { mac => $m, state => 'NETWORK_BOOT', hidden_drives => $self->hidden_count($m) };
+    return { mac => $m, state => 'NETWORK_BOOT', hidden_drives => $self->hidden_count($m), notes => \@notes };
+}
+
+# _default_boot_bridge($m, $type, \%hk): a host that runs guests (a TCH or BASE word in its type) needs the host key
+# boot_bridge, or its first workload fails at net-bridge-ensure ("not built: prov"). When the cluster's network_layout has
+# a network with uplink boot, assign sets the key to that network's bridge, unless --host-key boot_bridge was given or
+# the host already has one. A layout with no such network (or more than one) sets nothing. Returns the lines to print.
+sub _default_boot_bridge ($self, $m, $type, $hk) {
+    my $reg = $self->{registry};
+    return () unless grep { $_ eq 'TCH' || $_ eq 'BASE' } _type_words($type);
+    return () if exists $hk->{boot_bridge} || $reg->host_exists($m, 'boot_bridge');
+    my $layout = eval { $self->network_layout };
+    my @boot = ref $layout eq 'HASH'
+        ? grep { ref $layout->{$_} eq 'HASH' && ($layout->{$_}{uplink} // '') eq 'boot' } sort keys %$layout : ();
+    return ('boot_bridge is not set: the cluster network layout has no network with uplink boot, so guests have no boot bridge (hps-onboard set-key --host-key boot_bridge=br-NAME)')
+        unless @boot;
+    return ('boot_bridge is not set: the network layout has ' . scalar(@boot) . ' networks with uplink boot (' . join(', ', @boot)
+            . '); choose one with hps-onboard set-key --host-key boot_bridge=br-NAME') if @boot > 1;
+    my $bridge = $layout->{ $boot[0] }{bridge};
+    return ("boot_bridge is not set: network '$boot[0]' has no usable bridge name (hps-onboard set-key --host-key boot_bridge=br-NAME)")
+        unless defined $bridge && $bridge =~ $HOST_KEYS{boot_bridge}[0];
+    $reg->host_set($m, 'boot_bridge', $bridge);
+    return ("boot_bridge set to $bridge (the uplink-boot network '$boot[0]'; read at boot, so the node picks it up on its first boot)");
 }
 
 # reaudit($mac): ask a held host to audit again. Marks the stored audit stale

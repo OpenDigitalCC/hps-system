@@ -69,6 +69,17 @@ served at once.
 - Otherwise the host gets the hold script (as in IPS-14), which prints
   `HPS: <mac> is held; waiting for an audit slot (<n> running, retry in <s> s)`
   and asks again every `hold_retry_seconds`. Waiting costs about 3% of a core.
+- A held host whose audit image stays up after the audit (the cluster key
+  `held_reboot_after_audit` is `false`, the reboot command failed, or the post
+  failed) has no hold script to leave by. The image runs `hps-audit-watch`
+  (`node-manager/nixos-26/audit/hps-audit-watch.sh`, the service
+  `hps-audit-watch`): every `hold_retry_seconds` it reads the host's `STATE`
+  (`cmd=host_variable&name=STATE`) and reboots the node once the answer is not
+  `HELD`, so the next boot request gets the assigned role. While the host stays
+  held it only reads: no write, no reboot. An unreachable boot server is asked
+  again. The script is part of the audit image: an image built before this
+  change does not have it, and a node on such an image needs a power cycle after
+  `assign` when it stays up.
 - The decision is taken under a lock (`/tmp/hps-audit-admission.lock`, or
   `$HPS_AUDIT_LOCK`) so two requests cannot take the last slot. Each admission
   is logged at info (`audit admitted: ...`); a wait is logged at debug.

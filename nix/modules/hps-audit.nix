@@ -109,6 +109,11 @@ in
     mode = "0755";
   };
 
+  environment.etc."hps/hps-audit-watch" = {
+    source = ../../node-manager/nixos-26/audit/hps-audit-watch.sh;
+    mode = "0755";
+  };
+
   systemd.services.hps-audit = {
     description = "HPS hardware audit (read-only) and report to the IPS";
     wantedBy = [ "multi-user.target" ];
@@ -124,6 +129,26 @@ in
       StandardOutput = "journal+console";
       StandardError = "journal+console";
       ExecStart = "${pkgs.bash}/bin/bash /etc/hps/hps-audit";
+    };
+  };
+
+  # A node that stays up after its audit (held_reboot_after_audit=false, a failed
+  # reboot or post) has no iPXE hold loop to leave by. This asks the boot server
+  # for the host's STATE every hold_retry_seconds and reboots the node once it is
+  # no longer HELD (the operator assigned it). It only reads while the host is held.
+  systemd.services.hps-audit-watch = {
+    description = "HPS audit image: reboot when the held host is assigned";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "hps-audit.service" "network-online.target" ];
+    wants = [ "network-online.target" ];
+    path = with pkgs; [ bash coreutils curl jq iproute2 config.systemd.package ];
+    serviceConfig = {
+      Type = "simple";
+      Restart = "on-failure";
+      RestartSec = 30;
+      StandardOutput = "journal+console";
+      StandardError = "journal+console";
+      ExecStart = "${pkgs.bash}/bin/bash /etc/hps/hps-audit-watch";
     };
   };
 

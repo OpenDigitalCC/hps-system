@@ -158,6 +158,14 @@ allowlisted host keys are accepted (`boot_bridge`, value
 `^br-[a-z0-9-]{1,12}$`, and `boot_console`, value `ttyS0` to `ttyS3`,
 `docs/STARTER.md`); anything else is refused.
 
+A host assigned a type that runs guests (`TCH`, `BASE`, alone or in a list such as
+`SCH,TCH`) with no `boot_bridge` in `--host-key` gets it from the layout: when the
+layout has one network with `uplink` `boot`, `assign` sets `boot_bridge` to that
+network's bridge and prints one line saying so. An explicit
+`--host-key boot_bridge=...` wins. A layout with no such network, or with more than
+one, sets nothing and `assign` prints a one-line note. A host that already has the
+key and every other type are untouched, and `set-key` is unchanged.
+
 A fabric network (an emulated switch for the scale test) is
 `{"kind": "fabric", "purpose": "emulated-switch", "bridge": "br-fab", "mtu"?}`:
 no `cidr`, `vlan`, `nic` or `uplink`; `mtu` is 576 to 9216 (default 9000).

@@ -172,7 +172,9 @@ The usual sequence, with placeholders:
    again (at most `audit_max_concurrent` audits run at once, default 2; the rest
    wait in the hold loop with "waiting for an audit slot", docs/IPXE.md); setting
    the cluster key `held_reboot_after_audit` to `false` keeps the
-   audit image up after the audit, so a held node can be inspected over ctrl-exec.
+   audit image up after the audit, so a held node can be inspected over ctrl-exec;
+   such a node asks for its state every `hold_retry_seconds` (`hps-audit-watch`) and
+   reboots when it is assigned.
 5. Assign it: `hps-onboard assign $MAC --type $TYPE --profile $PROFILE --os $OS`.
    The node's next retry boots its role image with no power action; it pairs
    with the IPS over ctrl-exec. Run node operations with

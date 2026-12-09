@@ -422,6 +422,7 @@ sub main {
             my $r = $ob->assign($argv[0], { type => $type, profile => $profile, os => $os, pin => $pin, storage_note => $storage, host_keys => \@host_keys });
             print "Assigned $r->{mac}: state now $r->{state}\n";
             print "  Note: $r->{hidden_drives} drive" . ($r->{hidden_drives} == 1 ? ' is' : 's are') . " behind the controller and not presented to the OS (hps-onboard show $r->{mac} lists them).\n" if $r->{hidden_drives};
+            print "  Note: $_\n" for @{ $r->{notes} // [] };
         }
         elsif ($cmd eq 'set-key') {
             return usage('set-key needs one host (a MAC or a host name)') unless @argv == 1;
