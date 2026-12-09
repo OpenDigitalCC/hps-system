@@ -18,6 +18,7 @@ my $reg  = HPS::Registry->new(config_base => $base, system_registry => "$base/sy
 make_path("$base/clusters/lab/cluster.db", "$base/clusters/lab/hosts", "$base/replies");
 $reg->system_set('ACTIVE_CLUSTER', 'lab');
 $reg->cluster_set('lab', 'network_dns_domain', 'hps.test');
+$reg->cluster_set('lab', 'monitor_ips_check_interval_seconds', '0');    # the self-check has its own test (t/570-monitor-ips-check.t)
 my %mac = (sch => 'aabbccddee01', tch => 'aabbccddee02', gone => 'aabbccddee03', held => 'aabbccddee04');
 $reg->host_set($mac{sch},  'HOSTNAME', 'sch-001');
 $reg->host_set($mac{tch},  'HOSTNAME', 'tch-001');

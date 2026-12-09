@@ -1,0 +1,58 @@
+#!/bin/bash
+# hps-chronyd-start <chrony.conf>
+# -------------------------------
+# The supervisor command of program:chronyd. Clears the run files a previous run left in /run/chrony
+# (the directory survives a restart of the container, not a recreate), then becomes chronyd.
+#
+# chronyd refuses to start when its pid file names a live process ("Another chronyd may already be
+# running"). After a restart the old number may belong to any long-lived process of the new run (the
+# ctrl-exec agent was one), so whether chronyd came up depended on which process got the old pid.
+#
+# Safe when the program is started twice, or chronyd runs already:
+#   - both files are removed only when no process named chronyd exists at all. With a chronyd running
+#     nothing is touched, and the second chronyd then refuses to start (pid file, ports), as chronyd
+#     itself does.
+#
+# Environment (tests): HPS_CHRONY_RUN_DIR (default /run/chrony), HPS_PROC_DIR (default /proc),
+# HPS_CHRONYD (default /usr/sbin/chronyd).
+set -euo pipefail
+
+if [[ $# -ne 1 || ! -f "$1" ]]; then
+  echo "usage: hps-chronyd-start <chrony.conf>" >&2
+  exit 2
+fi
+
+RUN_DIR="${HPS_CHRONY_RUN_DIR:-/run/chrony}"
+PROC="${HPS_PROC_DIR:-/proc}"
+CHRONYD="${HPS_CHRONYD:-/usr/sbin/chronyd}"
+
+# any_chronyd: some process is named chronyd.
+any_chronyd() {
+  local c comm
+  for c in "$PROC"/[0-9]*/comm; do
+    [[ -r "$c" ]] || continue
+    read -r comm < "$c" || continue
+    [[ "$comm" == "chronyd" ]] && return 0
+  done
+  return 1
+}
+
+clear_run_files() {
+  local pidfile="$RUN_DIR/chronyd.pid" sock="$RUN_DIR/chronyd.sock" pid=""
+  if any_chronyd; then
+    echo "hps-chronyd-start: a chronyd runs already: ${RUN_DIR} left as it is" >&2
+    return 0
+  fi
+  if [[ -e "$pidfile" ]]; then
+    read -r pid < "$pidfile" || pid=""
+    echo "hps-chronyd-start: removing stale ${pidfile} (names pid ${pid:-none}, which is not a chronyd)" >&2
+    rm -f -- "$pidfile"
+  fi
+  if [[ -e "$sock" ]]; then
+    echo "hps-chronyd-start: removing stale ${sock} (no chronyd runs)" >&2
+    rm -f -- "$sock"
+  fi
+}
+
+clear_run_files
+exec "$CHRONYD" -d -x -u root -f "$1"

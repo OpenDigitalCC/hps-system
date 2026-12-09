@@ -117,6 +117,7 @@ my $reg  = HPS::Registry->new(config_base => $base, system_registry => "$base/sy
 make_path("$base/clusters/lab/cluster.db", "$base/clusters/lab/hosts");
 $reg->system_set('ACTIVE_CLUSTER', 'lab');
 $reg->cluster_set('lab', 'network_dns_domain', 'hps.test');
+$reg->cluster_set('lab', 'monitor_ips_check_interval_seconds', '0');    # the self-check has its own test (t/570-monitor-ips-check.t)
 $reg->host_set('525400bc034f', 'HOSTNAME', 'bsltest-1');
 $reg->host_set('aabbccddee01', 'HOSTNAME', 'sch-001');
 $reg->host_set('aabbccddee02', 'HOSTNAME', 'tch-001');
@@ -211,6 +212,7 @@ is(scalar @m, 0, 'the bare line (no marker) matches no rule');
     make_path("$b2/clusters/lab/cluster.db", "$b2/clusters/lab/hosts", "$b2/replies", "$b2/res", "$b2/hpslog");
     $r2->system_set('ACTIVE_CLUSTER', 'lab');
     $r2->cluster_set('lab', 'network_dns_domain', 'lab.hps');
+    $r2->cluster_set('lab', 'monitor_ips_check_interval_seconds', '0');    # the self-check has its own test (t/570-monitor-ips-check.t)
     $r2->host_set('525400bc034f', 'HOSTNAME', 'bsltest-1');
     local $ENV{HPS_CONFIG_BASE} = $b2;
     local $ENV{HPS_SYSTEM_REGISTRY} = "$b2/system.db";

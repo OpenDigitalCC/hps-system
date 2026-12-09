@@ -35,6 +35,89 @@ sub interval ($raw) {
     return (DEFAULT_INTERVAL, "monitor_interval_seconds='$raw' is not 0 or " . MIN_INTERVAL . '..' . MAX_INTERVAL . '; using ' . DEFAULT_INTERVAL);
 }
 
+#--- the IPS self-check (bin/hps-ips-check) as checks of host ips.<domain> -----------------
+# hps-monitor runs the self-check every monitor_ips_check_interval_seconds (it makes HTTP, DNS and
+# syslog probes: not a 30 s tick job) and logs one check line per result, check=ipscheck_<slug of
+# the name>; lib/hps-issue-rules.conf turns a CRITICAL one into an ips-check issue, and an OK or
+# WARNING one resolves it. A run that gives no result is the check ipscheck_run, UNKNOWN.
+
+use constant DEFAULT_IPS_CHECK_INTERVAL => 600;
+use constant MIN_IPS_CHECK_INTERVAL     => 60;
+
+# ips_check_interval($raw): (seconds, warning), as interval() for monitor_ips_check_interval_seconds:
+# 0 disables, 60..86400 is used, unset gives 600 silently, anything else gives 600 and a warning.
+sub ips_check_interval ($raw) {
+    return (DEFAULT_IPS_CHECK_INTERVAL, undef) unless defined $raw && length $raw;
+    my $v = $raw;
+    $v =~ s/\A\s+|\s+\z//g;
+    return (0, undef) if $v =~ /\A0+\z/;
+    return ($v + 0, undef) if $v =~ /\A[1-9][0-9]*\z/ && $v >= MIN_IPS_CHECK_INTERVAL && $v <= MAX_INTERVAL;
+    return (DEFAULT_IPS_CHECK_INTERVAL, "monitor_ips_check_interval_seconds='$raw' is not 0 or " . MIN_IPS_CHECK_INTERVAL . '..' . MAX_INTERVAL . '; using ' . DEFAULT_IPS_CHECK_INTERVAL);
+}
+
+# ips_check_due($memo, $now, $interval): true when the self-check is to run this tick. No memo (a one-off
+# run) always runs it; 0 never.
+sub ips_check_due ($memo, $now, $interval) {
+    return 0 unless $interval;
+    return 1 unless $memo;
+    my $m = $memo->{_ipscheck};
+    return !($m && defined $m->{at} && $now - $m->{at} < $interval) ? 1 : 0;
+}
+
+# ips_check_remember($memo, $now, \@checks): keeps the result of the run; undef memo does nothing.
+sub ips_check_remember ($memo, $now, $checks) {
+    $memo->{_ipscheck} = { at => $now, checks => $checks } if $memo;
+    return;
+}
+
+# ips_check_standing($memo): between two runs, the checks of the last run that are not OK, so a standing
+# FAIL stays in every tick's lines (the host's worst state does not flap with the schedule).
+sub ips_check_standing ($memo) {
+    my $m = $memo && $memo->{_ipscheck};
+    return () unless $m && ref $m->{checks} eq 'ARRAY';
+    return grep { $_->{state} ne 'OK' } @{ $m->{checks} };
+}
+
+# ips_check_slug($name): the check name's part of check=ipscheck_<slug>: lower case, [a-z0-9_].
+sub ips_check_slug ($name) {
+    (my $s = lc($name // '')) =~ s/[^a-z0-9]+/_/g;
+    $s =~ s/\A_|_\z//g;
+    return length $s ? $s : 'unnamed';
+}
+
+# ips_check_results($rc, $out, $err): the checks of one self-check run, each { name, state, summary, perf }.
+# $out is its --json result. Not a result (no JSON, no checks): one check, ipscheck_run, UNKNOWN, saying
+# why: the self-check that cannot run is a problem and never "no problems". The disk checks of the
+# self-check are left out: the monitor's own disk_resources and disk_log grade the same filesystems
+# with the same keys and have their issue (disk-usage). FAIL is CRITICAL, WARN is WARNING, PASS is OK.
+sub ips_check_results ($rc, $out, $err = '') {
+    my $d = eval { JSON::PP::decode_json($out // '') };
+    if (ref $d ne 'HASH' || ref $d->{checks} ne 'ARRAY' || !@{ $d->{checks} }) {
+        my $why = length($err // '') ? _one_line($err, 160) : 'no result';
+        return ({ name => 'ipscheck_run', state => 'UNKNOWN', perf => '',
+                  summary => "IPS-CHECK UNKNOWN - hps-ips-check gave no result (exit " . ($rc // '?') . "): $why" });
+    }
+    my %state = (PASS => 'OK', WARN => 'WARNING', FAIL => 'CRITICAL');
+    my @out = ({ name => 'ipscheck_run', state => 'OK', perf => '', summary => 'IPS-CHECK OK - hps-ips-check ran' });
+    my %seen;
+    for my $c (@{ $d->{checks} }) {
+        next unless ref $c eq 'HASH' && defined $c->{name};
+        next if $c->{name} =~ /\Adisk(?:\s|\z)/;
+        my $st = $state{ $c->{status} // '' } // 'UNKNOWN';
+        my $slug = 'ipscheck_' . ips_check_slug($c->{name});
+        # two results under one name (a check that logs several lines): the worst stands
+        if (my $prev = $seen{$slug}) {
+            next if $RANK{ $prev->{state} } >= $RANK{$st};
+            @out = grep { $_ != $prev } @out;
+        }
+        my $one = { name => $slug, state => $st, perf => '',
+                    summary => sprintf('IPS-CHECK %s - %s: %s', $st, _one_line($c->{name}, 60), _one_line($c->{reason}, 240)) };
+        $seen{$slug} = $one;
+        push @out, $one;
+    }
+    return @out;
+}
+
 # missed_ticks($elapsed, $interval): how many whole ticks a run of $elapsed
 # seconds overran (0 when it finished inside its own interval).
 sub missed_ticks ($elapsed, $interval) {

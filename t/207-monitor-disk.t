@@ -108,6 +108,7 @@ my $reg  = HPS::Registry->new(config_base => $base, system_registry => "$base/sy
 make_path("$base/clusters/lab/cluster.db", "$base/clusters/lab/hosts", "$base/res", "$base/log");
 $reg->system_set('ACTIVE_CLUSTER', 'lab');
 $reg->cluster_set('lab', 'network_dns_domain', 'hps.test');
+$reg->cluster_set('lab', 'monitor_ips_check_interval_seconds', '0');    # the self-check has its own test (t/570-monitor-ips-check.t)
 $reg->host_set('aabbccddee01', 'HOSTNAME', 'cnh-001');
 sub spew { open(my $fh, '>', $_[0]) or die $!; print {$fh} $_[1]; close $fh }
 sub slurp { open(my $fh, '<', $_[0]) or return ''; local $/; my $t = <$fh>; close $fh; return $t }

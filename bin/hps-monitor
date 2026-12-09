@@ -6,6 +6,10 @@
 # the IPS sends nothing but that) and logs every result to syslog, OK ones too.
 # No node script runs on the IPS: its own resources and log filesystems are
 # checked here, with df (host=ips.<domain>, checks disk_resources and disk_log).
+# The IPS self-check (bin/hps-ips-check --json) runs in the same call, every
+# monitor_ips_check_interval_seconds (default 600; 0 off), and each of its results is a check of
+# host=ips.<domain> named ipscheck_<name> (ipscheck_run: whether it ran); lib/hps-issue-rules.conf
+# opens an issue for a FAIL and resolves it when the check passes (docs/IPS-CHECK.md).
 # Every host that has a BMC driver also gets the check `bmc` (fans, temperatures and
 # power read through the BMC by bin/check_bmc), run on the IPS beside the node calls.
 # Disk checks of the nodes (disk_<mount>, disk_other, zpool_cap) are graded
@@ -30,6 +34,7 @@ $| = 1;
 my $PARALLEL     = 8;     # nodes checked at once
 my $HOST_TIMEOUT = 70;    # seconds per node call (the node's own budget is 50)
 my $BMC_TIMEOUT  = 60;    # seconds per BMC check (bin/check_bmc bounds its own call at 45)
+my $IPS_CHECK_TIMEOUT = 90;    # seconds for one run of hps-ips-check (its own probes take 10 to 20)
 my @THRESH = (HPS::Monitor::DISK_WARN, HPS::Monitor::DISK_CRIT);    # this run's disk grades
 
 sub usage {
@@ -59,7 +64,7 @@ Environment: HPS_MONITOR_RUN (default scripts/hps-run.sh), HPS_MONITOR_AGENTS (c
 printing the paired agent names; default: ctrl-exec-dispatcher list-agents --json),
 HPS_MONITOR_LINE_MAX (longest record in bytes, default 32000; a longer one is cut and marked hps_truncated=<bytes dropped>),
 HPS_MONITOR_LOGGER (command called as <cmd> <priority> <line>; default logger -t hps
--p local0.<priority>), HPS_MONITOR_DF (df command; default df), HPS_MONITOR_BMC_CHECK (the BMC check, called as <cmd> <mac>; default bin/check_bmc), HPS_RESOURCES and
+-p local0.<priority>), HPS_MONITOR_DF (df command; default df), HPS_MONITOR_BMC_CHECK (the BMC check, called as <cmd> <mac>; default bin/check_bmc), HPS_MONITOR_IPS_CHECK (the IPS self-check, called as <cmd> --json --no-logger; default bin/hps-ips-check), HPS_RESOURCES and
 HPS_LOG (the two IPS paths; default /srv/hps-resources, /srv/hps-log).
 Exit: 0 ok, 2 usage, 1 failed.
 USAGE
@@ -338,6 +343,7 @@ sub run_once {
     if ($all) {
         my $t1 = time;
         my @checks = ips_checks($warn, $crit);
+        push @checks, ips_self_checks($memo);
         my @own = HPS::Monitor::host_lines(ips_name($reg), { checks => \@checks }, time - $t1);
         emit(@$_) for @own;
         emit_log_only(@$_) for HPS::Monitor::check_events($memo, time, @own);
@@ -377,6 +383,53 @@ sub df_text {
     return ($text, $? == 0 ? undef : "$argv[0] exit " . ($? >> 8));
 }
 
+# The IPS self-check (docs/IPS-CHECK.md): (rc, stdout, stderr) of bin/hps-ips-check --json --no-logger,
+# bounded by $IPS_CHECK_TIMEOUT. Its probes (HTTP, DNS, syslog) take seconds; hence its own interval.
+sub call_ips_check {
+    my $cmd = $ENV{HPS_MONITOR_IPS_CHECK};
+    $cmd = "$RealBin/hps-ips-check" unless defined $cmd && length $cmd;
+    my $dir  = tempdir('hps-monitor-ipscheck-XXXXXX', TMPDIR => 1, CLEANUP => 1);
+    my $errf = "$dir/err";
+    pipe(my $rd, my $wr) or return (1, '', "pipe: $!");
+    my $pid = fork();
+    return (1, '', "fork: $!") unless defined $pid;
+    if (!$pid) {
+        close $rd;
+        open(STDIN,  '<',  '/dev/null') or exit 126;
+        open(STDOUT, '>&', $wr)         or exit 126;
+        open(STDERR, '>',  $errf)       or exit 126;
+        my @argv = ('timeout', '-k', '5', $IPS_CHECK_TIMEOUT, $cmd, '--json', '--no-logger');
+        { exec { $argv[0] } @argv; }
+        print STDERR "cannot run timeout: $!\n";
+        exit 127;
+    }
+    close $wr;
+    my $out = do { local $/; <$rd> };
+    close $rd;
+    waitpid($pid, 0);
+    my $rc = $? == -1 ? 1 : ($? & 127) ? 128 + ($? & 127) : $? >> 8;
+    my $err = '';
+    if (open(my $ef, '<', $errf)) { local $/; $err = <$ef>; close $ef }
+    return ($rc, $out // '', $err // '');
+}
+
+# ips_self_checks($memo): the self-check's results as checks of the IPS host, when it is due (every
+# monitor_ips_check_interval_seconds, default 600; a one-off run always), else the standing ones of the
+# last run. Nothing when the key is 0.
+sub ips_self_checks {
+    my ($memo) = @_;
+    my ($iv, $warn) = current_ips_check_interval();
+    emit('warning', "hps-monitor: $warn") if defined $warn && (!$memo || ($memo->{_ipswarn} // '') ne $warn);
+    $memo->{_ipswarn} = $warn // '' if $memo;
+    return () unless $iv;
+    my $now = time;
+    return HPS::Monitor::ips_check_standing($memo) unless HPS::Monitor::ips_check_due($memo, $now, $iv);
+    my ($rc, $out, $err) = call_ips_check();
+    my @checks = HPS::Monitor::ips_check_results($rc, $out, $err);
+    HPS::Monitor::ips_check_remember($memo, $now, \@checks);
+    return @checks;
+}
+
 sub ips_checks {
     my ($warn, $crit) = @_;
     my @out;
@@ -403,6 +456,11 @@ sub current_thresholds {
     my $w = $cc ? eval { $cc->get('monitor_disk_warn_pct') } : undef;
     my $c = $cc ? eval { $cc->get('monitor_disk_crit_pct') } : undef;
     return HPS::Monitor::disk_thresholds($w, $c);
+}
+
+sub current_ips_check_interval {
+    my $raw = eval { HPS::ClusterConfig->new(logger => sub { })->get('monitor_ips_check_interval_seconds') };
+    return HPS::Monitor::ips_check_interval($raw);
 }
 
 sub current_interval {

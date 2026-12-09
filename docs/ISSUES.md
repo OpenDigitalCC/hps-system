@@ -50,7 +50,7 @@ sequence from 001 each day).
 | --- | --- |
 | `id` | `20261112-001` |
 | `key` | `<kind>:<value>:<value>...`, the values of the kind's key fields in order, e.g. `mirror-leg:tch-002:probe-tch-002-root` |
-| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `guest-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `pool-no-redundancy`, or any kind a marker names |
+| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `guest-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `ips-check`, `pool-no-redundancy`, or any kind a marker names |
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
@@ -158,6 +158,9 @@ Shipped:
 | (`from=ips`) `HPS-ALERT ... state=pair-failed hps-monitor: host=<h> state=PAIR_FAILED ...` | open `pair-failed` keyed by host, urgent |
 | (`from=ips`) `hps-monitor: host=<h> check=disk_<name> state=WARNING` / `CRITICAL` (not `disk_root`) | open `disk-usage` keyed by host and `check`, warning / urgent |
 | (`from=ips`) `... check=disk_<name> state=OK` | resolve `disk-usage` of that host and check |
+| (`from=ips`) `hps-monitor: host=<ips> check=ipscheck_<name> state=CRITICAL` | open `ips-check` keyed by host and `check`, urgent (a FAIL of `hps-ips-check`) |
+| (`from=ips`) `... check=ipscheck_run state=UNKNOWN` | open `ips-check` for `ipscheck_run`, warning (the self-check gave no result) |
+| (`from=ips`) `... check=ipscheck_<name> state=OK` or `WARNING` | resolve `ips-check` of that host and check |
 
 The kernel's `md/raid1:mdN: Disk failure on <dev>` is not a rule: the mdadm
 monitor's marker reports the same failure by mirror name, and an issue keyed by
@@ -212,6 +215,21 @@ ends them):
     CRITICAL (90%, `monitor_disk_crit_pct`) makes it urgent; the check back at OK
     resolves it. `disk_root` (the RAM root of a netbooted node), `zpool_cap` (pool
     capacity) and the checks that are UNKNOWN are not rules.
+
+`ips-check`
+:   A FAIL of the boot server's own self-check (`bin/hps-ips-check`, `docs/IPS-CHECK.md`). `hps-monitor`
+    runs the self-check every `monitor_ips_check_interval_seconds` (default 600; 0 turns it off) and logs
+    each result as a check of the IPS host (`host=ips.<domain> check=ipscheck_<name>`, the name lower-cased,
+    other characters `_`: `ipscheck_chrony`, `ipscheck_ctrl_exec_api_health`). A FAIL is CRITICAL and
+    opens an urgent issue keyed by host and `check`; the same check on the next run at OK (PASS) or
+    WARNING (WARN) resolves it, by monitor. A WARN opens nothing. `ipscheck_run` is the run itself:
+    UNKNOWN (exit code and the reason in the summary: no JSON, no checks, the program not found) opens a
+    warning issue, so a self-check that cannot run is never read as no problems; OK when it ran. The
+    self-check's own `disk resources` and `disk log` results are left out: `disk_resources` and
+    `disk_log` of the monitor grade the same filesystems with the same keys and have their `disk-usage`
+    issue. The monitor writes no issue itself: while the state is frozen the issue watcher writes none and
+    its log lines wait for the thaw, as for every other kind. A check that no longer appears in the
+    self-check's result (a name that changed) leaves its issue open for a person to resolve.
 
 ## A guest cut off from its bridge: guest-nic-off-bridge
 

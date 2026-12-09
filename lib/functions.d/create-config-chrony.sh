@@ -14,7 +14,10 @@
 #     --time-upstream; empty = none): a space list of upstream NTP server
 #     names or pools; each becomes "server <name> iburst"
 #   - driftfile in the cluster services directory
-#   - cmdport 0: no command socket (nothing in the container needs chronyc)
+#   - cmdport 0: no UDP command port. chronyc reaches chronyd by its Unix socket
+#     (<run dir>/chronyd.sock), for a caller allowed to open it; hps-ips-check
+#     checks the process and the NTP port first and reads chronyc second
+#     (docs/IPS-CHECK.md)
 #
 # Returns:
 #   0 on success
@@ -81,6 +84,7 @@ allow ${network_cidr}
 local stratum 10
 
 driftfile ${services_dir}/chrony.drift
+# No UDP command port; chronyc uses the Unix socket in the run directory.
 cmdport 0
 EOF
 

@@ -18,7 +18,9 @@
 #   4 ctrl-exec: dispatcher, API, CLI present with versions; API socket and
 #       group; ctrl-exec-cli health over the socket
 #   5 rsyslog files a tagged logger message in ips/<date>.log within 5 s
-#   6 chrony runs; unsynchronised is a WARN (no upstream may be by design)
+#   6 chrony: chronyd runs (process table), chronyc tracking answers, synchronised;
+#     not running is a FAIL, running and answering NTP while chronyc cannot reach
+#     it is a WARN, unsynchronised is a WARN (no upstream may be by design)
 #   7 space and inodes used on the resources and log filesystems (WARN at
 #     monitor_disk_warn_pct, default 80% used; FAIL at monitor_disk_crit_pct, 90%)
 #   8 registry: cluster.db readable, active cluster set
@@ -508,13 +510,76 @@ check_rsyslog() {
 #===============================================================================
 # 6 chrony
 #===============================================================================
+# chronyd_pids <proc dir>: the pids of processes named chronyd (comm), one line, blank when none.
+chronyd_pids() {
+  local proc="$1" c comm out=""
+  for c in "$proc"/[0-9]*/comm; do
+    [[ -r "$c" ]] || continue
+    read -r comm < "$c" || continue
+    if [[ "$comm" == "chronyd" ]]; then
+      c="${c%/comm}"
+      out+="${c##*/} "
+    fi
+  done
+  printf '%s' "${out% }"
+}
+
+# ntp_answers <address> <port>: true when an NTP client packet sent there gets a server reply.
+# chronyc is not needed for this: it asks as any NTP client does (the image has no NTP client tool, perl does it).
+ntp_answers() {
+  perl -MIO::Socket::INET -MIO::Select -e '
+    my ($addr, $port) = @ARGV;
+    my $s = IO::Socket::INET->new(PeerAddr => $addr, PeerPort => $port, Proto => "udp") or exit 1;
+    $s->send("\x23" . ("\0" x 47)) or exit 1;
+    IO::Select->new($s)->can_read(2) or exit 1;
+    $s->recv(my $buf, 512) or exit 1;
+    exit((length($buf) >= 48 && (ord($buf) & 7) == 4) ? 0 : 1);
+  ' "$1" "$2" > /dev/null 2>&1
+}
+
+# chrony_not_running_detail: what can be read without chronyc and without supervisorctl (which asks for
+# credentials): the pid file's pid and what that pid is now, supervisor's last line about chronyd in
+# supervisord.log, and the last line chronyd wrote on stderr (the supervisor stderr file of that program).
+chrony_not_running_detail() {
+  local proc="$1" pidfile pf_pid pf_comm="" log sup err out=""
+  pidfile="${HPS_CHRONY_PIDFILE:-/run/chrony/chronyd.pid}"
+  if [[ -r "$pidfile" ]]; then
+    read -r pf_pid < "$pidfile" || pf_pid=""
+    if [[ "$pf_pid" =~ ^[0-9]+$ ]]; then
+      if [[ -r "$proc/$pf_pid/comm" ]]; then
+        read -r pf_comm < "$proc/$pf_pid/comm" || pf_comm=""
+        out+="; ${pidfile} names pid ${pf_pid}, which is now ${pf_comm:-another process}"
+      else
+        out+="; ${pidfile} names pid ${pf_pid}, which is not a live process"
+      fi
+    fi
+  fi
+  log="$(hps_get_config log 2> /dev/null)" || log=""
+  if [[ -n "$log" && -r "${log}/supervisord.log" ]]; then
+    sup="$(grep -F 'chronyd' "${log}/supervisord.log" | tail -n 1 | sed 's/^[0-9-]* [0-9:,]* [A-Z]* //' | cut -c1-160)" || sup=""
+    [[ -z "$sup" ]] || out+="; supervisor: ${sup}"
+  fi
+  if [[ -n "$log" && -r "${log}/supervisor/chronyd.stderr.log" ]]; then
+    err="$(tail -n 1 "${log}/supervisor/chronyd.stderr.log" | cut -c1-160)" || err=""
+    [[ -z "$err" ]] || out+="; chronyd's last stderr line: ${err}"
+  fi
+  printf '%s' "$out"
+}
+
+# The cases are told apart without chronyc first: chronyd not running is a FAIL (the process is the fact);
+# chronyd running and answering NTP on the cluster address while chronyc cannot reach its command socket
+# (cmdport 0 leaves only the Unix socket, which the caller may not be allowed to use) is a WARN that says
+# so; chronyd running and neither answering is a FAIL.
 check_chrony() {
-  local out leap stratum
-  if ! command -v chronyc > /dev/null 2>&1; then
-    record FAIL "chrony" "chronyc not found"
-  elif ! out="$(chronyc tracking 2>&1)"; then
-    record FAIL "chrony" "chronyd not answering: $(head -n 1 <<< "$out")"
-  else
+  local out leap stratum proc pids port msg
+  proc="${HPS_PROC_DIR:-/proc}"
+  port="${HPS_NTP_PORT:-123}"
+  pids="$(chronyd_pids "$proc")"
+  if [[ -z "$pids" ]]; then
+    record FAIL "chrony" "chronyd is not running$(chrony_not_running_detail "$proc")"
+    return 0
+  fi
+  if command -v chronyc > /dev/null 2>&1 && out="$(chronyc tracking 2>&1)"; then
     leap="$(sed -n 's/^Leap status[[:space:]]*:[[:space:]]*//p' <<< "$out" | head -n 1)"
     stratum="$(sed -n 's/^Stratum[[:space:]]*:[[:space:]]*//p' <<< "$out" | head -n 1)"
     if [[ "$leap" == "Normal" ]]; then
@@ -522,6 +587,17 @@ check_chrony() {
     else
       record WARN "chrony" "running, ${leap:-state unknown} (no upstream may be by design)"
     fi
+    return 0
+  fi
+  if command -v chronyc > /dev/null 2>&1; then
+    msg="$(head -n 1 <<< "$out")"
+  else
+    msg="chronyc not found"
+  fi
+  if [[ -n "$IPS" ]] && ntp_answers "$IPS" "$port"; then
+    record WARN "chrony" "running (pid ${pids%% *}) and answering NTP on ${IPS}:${port}; chronyc cannot reach its command socket from this caller (${msg}), so synchronisation is not read"
+  else
+    record FAIL "chrony" "chronyd runs (pid ${pids%% *}) but does not answer NTP on ${IPS:-no address}:${port}, and chronyc fails: ${msg}"
   fi
 }
 

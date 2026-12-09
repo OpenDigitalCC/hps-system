@@ -467,6 +467,7 @@ keys may be empty.
 | `audit_max_concurrent` | onboarding | Audit boots the IPS serves at once (0-1000; 0 = no limit) | `int:0..1000` | `2` | no |
 | `audit_timeout_seconds` | onboarding | Seconds after serving the audit image that an unfinished audit frees its slot (30-86400) | `int:30..86400` | `900` | no |
 | `monitor_interval_seconds` | monitoring | Seconds between resource checks of the paired nodes (10-86400; 0 disables) | `int0:10..86400` | `60` | no |
+| `monitor_ips_check_interval_seconds` | monitoring | Seconds between runs of the IPS self-check (`hps-ips-check`) by `hps-monitor`, whose FAILs open issues (60-86400; 0 disables) | `int0:60..86400` | `600` | no |
 | `dhcp_guard` | monitoring | What the IPS does when it hears another DHCP server on the provisioning network: `report` (probe and open an issue), `off` (no probe) (docs/DHCP-GUARD.md) | `enum:report,off` | `report` | no |
 | `dhcp_guard_interval_seconds` | monitoring | Seconds between DHCP guard probes (10-86400; 0 idles the guard) | `int0:10..86400` | `60` | no |
 | `dhcp_guard_allow` | monitoring | DHCP servers expected besides the IPS (IPv4, comma or space separated; may be empty) | `iplist` | empty | no |

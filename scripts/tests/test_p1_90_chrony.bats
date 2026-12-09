@@ -73,7 +73,7 @@ teardown() {
 }
 
 @test "supervisord gets one chronyd program in the foreground on the generated config" {
-  export HPS_LOG="$TEST_DIR/log"
+  export HPS_LOG="$TEST_DIR/log" HPS_SYSTEM_BASE=/opt/hps
   mkdir -p "$HPS_LOG"
   : > "$TEST_DIR/supervisord.conf"
   hps_get_config() {
@@ -92,7 +92,79 @@ teardown() {
   conf="$TEST_DIR/supervisord.conf"
   run grep -c '^\[program:chronyd\]' "$conf"
   [ "$output" -eq 1 ]
-  grep -qx "command=/usr/sbin/chronyd -d -x -u root -f $TEST_DIR/services/chrony.conf" "$conf"
+  grep -qx "command=/opt/hps/bin/hps-chronyd-start $TEST_DIR/services/chrony.conf" "$conf"
+  grep -qx "stderr_logfile=$HPS_LOG/supervisor/chronyd.stderr.log" "$conf"
+}
+
+# --- bin/hps-chronyd-start: a stale pid file of the previous run never keeps chronyd down ---
+
+start_fixture() {
+  RUN="$TEST_DIR/run-chrony"
+  PROCD="$TEST_DIR/proc"
+  mkdir -p "$RUN" "$PROCD/3588" "$PROCD/10"
+  echo ctrl-exec-agent > "$PROCD/3588/comm"
+  echo bash > "$PROCD/10/comm"
+  : > "$TEST_DIR/services/chrony.conf"
+  # a stand-in chronyd: records that it was started and what the run directory held
+  cat > "$TEST_DIR/chronyd" <<'EOF'
+#!/bin/bash
+{ echo "args: $*"; ls "$HPS_CHRONY_RUN_DIR" 2> /dev/null || true; } > "$TEST_DIR/started"
+EOF
+  chmod +x "$TEST_DIR/chronyd"
+  export HPS_CHRONY_RUN_DIR="$RUN" HPS_PROC_DIR="$PROCD" HPS_CHRONYD="$TEST_DIR/chronyd"
+}
+
+@test "chronyd start: a stale pid file naming a live foreign process is removed, with the socket, and chronyd is started" {
+  start_fixture
+  echo 3588 > "$RUN/chronyd.pid"
+  : > "$RUN/chronyd.sock"
+  run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/services/chrony.conf"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"removing stale"*"chronyd.pid (names pid 3588, which is not a chronyd)"* ]]
+  [ ! -e "$RUN/chronyd.pid" ]
+  [ ! -e "$RUN/chronyd.sock" ]
+  grep -qx "args: -d -x -u root -f $TEST_DIR/services/chrony.conf" "$TEST_DIR/started"
+}
+
+@test "chronyd start: a pid file naming a dead pid is removed too" {
+  start_fixture
+  echo 31999 > "$RUN/chronyd.pid"
+  run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/services/chrony.conf"
+  [ "$status" -eq 0 ]
+  [ ! -e "$RUN/chronyd.pid" ]
+  [ -f "$TEST_DIR/started" ]
+}
+
+@test "chronyd start: with a chronyd running the files are left alone (a second start does not break the first)" {
+  start_fixture
+  mkdir -p "$PROCD/4242"
+  echo chronyd > "$PROCD/4242/comm"
+  echo 4242 > "$RUN/chronyd.pid"
+  : > "$RUN/chronyd.sock"
+  run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/services/chrony.conf"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"a chronyd runs already"* ]]
+  [ -e "$RUN/chronyd.pid" ]
+  [ -e "$RUN/chronyd.sock" ]
+  [ "$(cat "$RUN/chronyd.pid")" = 4242 ]
+}
+
+@test "chronyd start: an empty run directory and a missing one start chronyd" {
+  start_fixture
+  run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/services/chrony.conf"
+  [ "$status" -eq 0 ]
+  rm -f "$TEST_DIR/started"
+  rmdir "$RUN"
+  run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/services/chrony.conf"
+  [ "$status" -eq 0 ]
+  [ -f "$TEST_DIR/started" ]
+}
+
+@test "chronyd start: no or a missing configuration is a usage error" {
+  run "$ROOT/bin/hps-chronyd-start"
+  [ "$status" -eq 2 ]
+  run "$ROOT/bin/hps-chronyd-start" "$TEST_DIR/none.conf"
+  [ "$status" -eq 2 ]
 }
 
 @test "service preparation generates the chrony config" {

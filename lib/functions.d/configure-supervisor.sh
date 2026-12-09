@@ -285,15 +285,19 @@ EOF
   # --- chronyd (time server for the cluster network) ---
   # -d foreground; -x never adjust the system clock (the container shares the
   # host's kernel clock); -u root so the drift file in the services dir is
-  # writable.
+  # writable. bin/hps-chronyd-start clears the pid file and command socket of a previous run
+  # first (/run survives a restart of the container; a stale pid file naming a live process of the
+  # new run made chronyd refuse to start), then execs that command line. chronyd's stderr goes to
+  # a file under the supervisor log directory: with stderr_logfile=syslog its reason for exiting
+  # did not reach the log files (hps-ips-check shows its last line).
   local chrony_conf="${cluster_services_dir}/chrony.conf"
 
   _supervisor_append_once "program:chronyd" "$(cat <<EOF
 [program:chronyd]
-command=/usr/sbin/chronyd -d -x -u root -f ${chrony_conf}
+command=${HPS_SYSTEM_BASE}/bin/hps-chronyd-start ${chrony_conf}
 autostart=true
 autorestart=true
-stderr_logfile=syslog
+stderr_logfile=${HPS_LOG}/supervisor/chronyd.stderr.log
 stdout_logfile=syslog
 environment=$(_get_hps_environment)
 EOF

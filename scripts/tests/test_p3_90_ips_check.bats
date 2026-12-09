@@ -31,7 +31,7 @@ hps_get_config() {
 }
 cluster_registry() {
   case "$3" in
-    network_dhcp_ip) echo 192.0.2.1 ;;
+    network_dhcp_ip) echo "${FAKE_DHCP_IP:-192.0.2.1}" ;;
     network_dns_domain) echo lab.test ;;
     monitor_disk_warn_pct) echo "${FAKE_DISK_WARN:-}" ;;
     monitor_disk_crit_pct) echo "${FAKE_DISK_CRIT:-}" ;;
@@ -55,9 +55,34 @@ EOF
   printf 'api_socket = %s\napi_socket_group = %s\n' "$TEST_DIR/api.sock" "$(id -gn)" > "$TEST_DIR/ctrl-exec.conf"
   export CTRL_EXEC_DISPATCHER_CONF="$TEST_DIR/ctrl-exec.conf"
 
+  # a process table: chronyd runs as pid 4242 (a case removes it); the pid file and supervisor logs are fixtures
+  export HPS_PROC_DIR="$TEST_DIR/proc"
+  mkdir -p "$HPS_PROC_DIR/4242" "$HPS_PROC_DIR/77"
+  echo chronyd > "$HPS_PROC_DIR/4242/comm"
+  echo ctrl-exec-agent > "$HPS_PROC_DIR/77/comm"
+  export HPS_CHRONY_PIDFILE="$TEST_DIR/chronyd.pid"
+
   shim_curl
   shim_other
   export PATH="$BIN:$PATH"
+}
+
+# A one-shot NTP server on 127.0.0.1: answers one client packet, port written to $TEST_DIR/ntp.port.
+start_ntp() {
+  perl -MIO::Socket::INET -e '
+    my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Proto => "udp") or die $!;
+    open(my $p, ">", $ARGV[0]) or die; print {$p} $s->sockport; close $p;
+    local $SIG{ALRM} = sub { exit 0 }; alarm 20;
+    $s->recv(my $buf, 512);
+    $s->send("\x24" . ("\0" x 47));
+  ' "$TEST_DIR/ntp.port" 3>&- > /dev/null 2>&1 &
+  local i
+  for ((i = 0; i < 50; i++)); do
+    [[ -s "$TEST_DIR/ntp.port" ]] && break
+    sleep 0.1
+  done
+  HPS_NTP_PORT="$(cat "$TEST_DIR/ntp.port")"
+  export HPS_NTP_PORT
 }
 
 teardown() {
@@ -368,7 +393,48 @@ EOF
   [[ "$output" == *"WARN chrony: running, Not synchronised"* ]]
   FAKE_CHRONY=down run "$ROOT/bin/hps-ips-check"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"FAIL chrony: chronyd not answering"* ]]
+  [[ "$output" == *"FAIL chrony: chronyd runs (pid 4242) but does not answer NTP on "*"and chronyc fails: 506 Cannot talk to daemon"* ]]
+  [[ "$output" != *"not answering"* ]]
+}
+
+@test "chrony: no chronyd process is 'not running', never 'not answering', whatever chronyc says" {
+  rm -rf "$HPS_PROC_DIR/4242"
+  FAKE_CHRONY=down run "$ROOT/bin/hps-ips-check"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL chrony: chronyd is not running"* ]]
+  [[ "$output" != *"not answering"* ]]
+}
+
+@test "chrony: not running names a stale pid file whose pid is another process, supervisor's FATAL and chronyd's stderr" {
+  rm -rf "$HPS_PROC_DIR/4242"
+  echo 77 > "$HPS_CHRONY_PIDFILE"
+  mkdir -p "$TEST_DIR/log/supervisor"
+  printf '2026-12-09 05:24:11,100 INFO gave up: chronyd entered FATAL state, too many start retries too quickly\n' > "$TEST_DIR/log/supervisord.log"
+  printf 'Another chronyd may already be running (pid=77)\n' > "$TEST_DIR/log/supervisor/chronyd.stderr.log"
+  FAKE_CHRONY=down run "$ROOT/bin/hps-ips-check"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL chrony: chronyd is not running; "*"chronyd.pid names pid 77, which is now ctrl-exec-agent; supervisor: gave up: chronyd entered FATAL state"* ]]
+  [[ "$output" == *"chronyd's last stderr line: Another chronyd may already be running (pid=77)"* ]]
+}
+
+@test "chrony: a pid file naming a dead pid is said to name a process that is not live" {
+  rm -rf "$HPS_PROC_DIR/4242"
+  echo 31999 > "$HPS_CHRONY_PIDFILE"
+  FAKE_CHRONY=down run "$ROOT/bin/hps-ips-check"
+  [[ "$output" == *"FAIL chrony: chronyd is not running; "*"names pid 31999, which is not a live process"* ]]
+}
+
+@test "chrony: running and serving NTP while chronyc cannot reach the socket is a WARN that says so, not 'not answering'" {
+  start_ntp
+  FAKE_DHCP_IP=127.0.0.1 FAKE_CHRONY=down run "$ROOT/bin/hps-ips-check"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"WARN chrony: running (pid 4242) and answering NTP on 127.0.0.1:"*"chronyc cannot reach its command socket from this caller (506 Cannot talk to daemon)"* ]]
+  [[ "$output" != *"not answering"* ]]
+}
+
+@test "chrony: chronyc answering is the PASS it was, with chronyd running" {
+  run "$ROOT/bin/hps-ips-check"
+  [[ "$output" == *"PASS chrony: running, synchronised (stratum 3)"* ]]
 }
 
 @test "disk: 80% used or more is a WARN, 90% a FAIL (space or inodes)" {

@@ -31,6 +31,17 @@ Start with the FAIL lines. The reason names what was seen (an HTTP status, a
 missing file, a group name), so a FAIL can be acted on without re-running by
 hand.
 
+## As issues
+
+`hps-monitor` runs this check on a schedule and turns a FAIL into an open issue (`docs/ISSUES.md`, `ips-check`):
+every `monitor_ips_check_interval_seconds` (cluster key, default 600, 0 turns it off, 60 to 86400; read
+afresh every tick), it calls `bin/hps-ips-check --json --no-logger` (at most 90 s) and logs one line per
+result as `hps-monitor: host=ips.<domain> check=ipscheck_<name> state=<OK|WARNING|CRITICAL>`. The monitor's
+own tick is shorter because the check makes HTTP, DNS and syslog probes and writes a log line; ten minutes
+keeps the cost small and an issue about that old. Between runs the standing WARNING and CRITICAL lines are
+repeated at every tick; a one-off `hps-monitor run` always runs it, `run --host` does not. Each run also
+rewrites `<cluster services>/ips-check.json`, as a manual run does.
+
 ## The checks
 
 | Check | PASS when | Notes |
@@ -45,10 +56,32 @@ hand.
 | `ctrl-exec api socket` | the `api_socket` of `ctrl-exec.conf` is a socket owned by the configured `api_socket_group` | |
 | `ctrl-exec api health` | `ctrl-exec-cli --socket $SOCK health` succeeds (no target, no authentication needed) | |
 | `rsyslog` | a `logger` message with a unique token appears in `ips/<date>.log` within 5 s | |
-| `chrony` | `chronyc tracking` answers and the leap status is Normal | Unsynchronised is a WARN (the cluster may have no upstream by design); chronyd not answering is a FAIL. |
+| `chrony` | a process named `chronyd` runs, and `chronyc tracking` answers with leap status Normal | The process is looked at first, without chronyc. No `chronyd` process is a FAIL reading `chronyd is not running`, with what can be read without credentials: the pid the pid file names and what that pid is now, supervisor's last line about chronyd in `supervisord.log` (`gave up: chronyd entered FATAL state`), and the last line chronyd wrote on stderr (`<log>/supervisor/chronyd.stderr.log`). Unsynchronised is a WARN (the cluster may have no upstream by design). `chronyd` running with `chronyc` unable to reach it is told apart by an NTP query to the IPS address (the address chronyd binds): answered is a WARN (`answering NTP on <address>:123; chronyc cannot reach its command socket from this caller`), not answered is a FAIL. |
 | `disk resources`, `disk log` | space and inodes used on the filesystems of `$HPS_RESOURCES` and `$HPS_LOG` are below `monitor_disk_warn_pct` (default 80%) | At `monitor_disk_warn_pct` or more WARN, at `monitor_disk_crit_pct` (default 90%) or more FAIL; the higher of space and inodes counts (the grades of hps-monitor, `docs/MONITORING.md`). |
 | `registry` | `cluster.db` of the active cluster is readable and the IPS address is set | |
 | `pairing` | no host has `pair_failed_at` | A host with it is a WARN naming it: it missed its pairing window after every reboot the approver allows (ADR 0002, amendment 2026-11-12). Fix the cause and reboot it. |
+
+## The chrony check and the command socket
+
+`create-config-chrony.sh` writes `cmdport 0`. That closes the UDP command port of chronyd. chronyc then
+reaches chronyd only through its Unix domain socket in the run directory (`/run/chrony/chronyd.sock`), which
+a caller can open only when the file permissions of the socket and its directory allow it. The operator API
+runs this check under the executor with the capabilities `0000000000000019` (CHOWN, FOWNER, FSETID: no
+DAC_OVERRIDE and no DAC_READ_SEARCH) and groups `root,hps,ctrl-exec`, so a caller
+can be refused the socket while chronyd runs and serves; which of the two applies here is not established. The chrony manual pages are not installed on the
+build host, so the statement about the socket is chrony's documented behaviour as recalled, not read from
+the pages here. What the check does not rest on it for:
+
+- Whether chronyd runs is read from the process table (`/proc/<pid>/comm`), not from chronyc.
+- Whether it serves is an NTP client query (perl; the image has no NTP client tool) to the IPS address
+  that `bindaddress` names.
+- `506 Cannot talk to daemon` is chronyc's text for any failure to reach chronyd. It is shown only as
+  what chronyc said, never as the finding.
+
+`bin/hps-chronyd-start` (the supervisor command of `program:chronyd`) removes the pid file and the command
+socket of a previous run before it starts chronyd, because `/run` survives a restart of the container and
+chronyd refuses to start when its pid file names a live process. Nothing is removed while a process named
+chronyd exists, so a second start leaves a running chronyd alone.
 
 ## What is probed over HTTP, and why it is safe
 

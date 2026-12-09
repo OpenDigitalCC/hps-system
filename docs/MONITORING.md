@@ -111,6 +111,21 @@ hps-monitor: host=ips.lab.hps check=disk_log state=CRITICAL DISK CRITICAL - /srv
 hps-monitor: host=ips.lab.hps checks=2 worst=CRITICAL duration=0.0
 ```
 
+The IPS's self-check (`bin/hps-ips-check`, `docs/IPS-CHECK.md`) is logged in the same host's lines, on its own
+schedule: every `monitor_ips_check_interval_seconds` (cluster key, default 600, `0` off, otherwise 60 to 86400,
+read afresh every tick; a value outside the range is logged and 600 used), the monitor runs
+`hps-ips-check --json --no-logger` (at most 90 s; `HPS_MONITOR_IPS_CHECK` names another command for tests) and
+logs each result as a check named `ipscheck_<name>`, FAIL as CRITICAL, WARN as WARNING and PASS as OK, with
+`ipscheck_run` for the run itself (UNKNOWN when it gave no result):
+
+```
+hps-monitor: host=ips.lab.hps check=ipscheck_chrony state=CRITICAL IPS-CHECK CRITICAL - chrony: chronyd is not running; supervisor: gave up: chronyd entered FATAL state
+hps-monitor: host=ips.lab.hps check=ipscheck_run state=UNKNOWN IPS-CHECK UNKNOWN - hps-ips-check gave no result (exit 2): usage: hps-ips-check ...
+```
+
+Between runs the standing WARNING, CRITICAL and UNKNOWN lines are repeated each tick; OK lines are not.
+`docs/ISSUES.md` (`ips-check`) says which of them open and resolve issues.
+
 The node checks take effect with a new node image; the IPS's with the IPS's
 tree.
 
@@ -479,6 +494,10 @@ Cluster key `monitor_interval_seconds`: `0` disables, otherwise 10 to 86400
 seconds; default 60 (a value outside the range is logged and 60 used). It is read
 before every tick, so a change applies at the next one; while disabled the loop
 rechecks the key every 60 seconds. `hps-cluster-config set monitor_interval_seconds 30`.
+
+The IPS self-check has its own key, `monitor_ips_check_interval_seconds` (`0` disables, otherwise 60 to 86400
+seconds; default 600): it makes HTTP, DNS and syslog probes and writes a log line, so it does not run at
+every tick. A run of every node (a one-off `hps-monitor run` too) calls it when it is due.
 
 ## Commands
 

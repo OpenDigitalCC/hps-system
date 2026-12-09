@@ -159,6 +159,8 @@ my @CATALOGUE = (
     # Resource monitor (docs/MONITORING.md): hps-monitor loop, run under supervisor.
     _q(key => 'monitor_interval_seconds', group => 'monitoring', menu => 0,
         prompt => 'Seconds between resource checks of the paired nodes (10-86400; 0 disables)', rule => 'int0:10..86400', default => '60'),
+    _q(key => 'monitor_ips_check_interval_seconds', group => 'monitoring', menu => 0,
+        prompt => 'Seconds between runs of the IPS self-check (hps-ips-check) by hps-monitor, whose FAILs open issues (60-86400; 0 disables)', rule => 'int0:60..86400', default => '600'),
     # DHCP guard (docs/DHCP-GUARD.md): hps-dhcp-guard loop, run under supervisor.
     _q(key => 'dhcp_guard', group => 'monitoring', menu => 0,
         prompt => 'What the IPS does when it hears another DHCP server: report (open an issue) or off (no probe)', rule => 'enum:report,off', default => 'report'),
