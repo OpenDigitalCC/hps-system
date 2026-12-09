@@ -7,6 +7,7 @@
 # shims that record their argv; each refusal is shown to have run nothing.
 
 load bsl2_helpers
+bats_require_minimum_version 1.5.0
 
 setup() {
   bsl2_setup
@@ -27,6 +28,7 @@ setup() {
 case $1 in
   inspect) cat "$TEST_DIR/cstate"; [[ $(cat "$TEST_DIR/cstate") != none ]] || exit 125 ;;
   exec)
+    env | cut -d= -f1 | sort > "$TEST_DIR/execenv"
     if [[ -n ${SHIM_EXEC_SLEEP:-} ]]; then exec sleep "$SHIM_EXEC_SLEEP"; fi
     if [[ -n ${SHIM_EXEC_BIG:-} ]]; then
       if [[ $SHIM_EXEC_BIG == lines ]]; then seq 1 3000; else for i in $(seq 1 700); do printf '%01000d\n' "$i"; done; fi
@@ -40,6 +42,26 @@ esac
 exit 0
 EOF
   chmod +x "$TEST_DIR/bin/podman"
+  # a systemd-run shim: records its argv, then runs the command after `--` in an empty environment holding only the --setenv pairs it was
+  # given (what a transient unit has), plus the test's own plumbing (TEST_DIR, SHIM_*), which the unit's record below does not count
+  cat > "$TEST_DIR/bin/systemd-run" << 'EOF'
+#!/bin/bash
+{ printf '%s' "systemd-run"; for a in "$@"; do printf '|%s' "$a"; done; printf '\n'; } >> "$TEST_DIR/calls"
+envs=()
+while (($#)); do
+  case $1 in
+    --setenv) envs+=("$2"); shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "${envs[@]}" > "$TEST_DIR/unitenv"
+plumb=("TEST_DIR=$TEST_DIR")
+for v in SHIM_EXEC_SLEEP SHIM_EXEC_BIG; do [[ -z ${!v:-} ]] || plumb+=("$v=${!v}"); done
+exec env -i "${envs[@]}" "${plumb[@]}" "$@" < /dev/null
+EOF
+  chmod +x "$TEST_DIR/bin/systemd-run"
+  export HPS_IPSOP_SYSTEMD_RUN="$TEST_DIR/bin/systemd-run"
   export HPS_IPS_DIR="$STATE" HPS_IPSCMD_STATE_MOUNTED=1 HPS_IPS_STORAGE_CONF="$TEST_DIR/storage.conf" HPS_IPSOP_PODMAN="$TEST_DIR/bin/podman"
   export HPS_IPSOP_TMP="$TEST_DIR"
   : > "$TEST_DIR/calls"
@@ -51,7 +73,7 @@ teardown() { bsl2_teardown; }
 nothing_run() { [ ! -s "$TEST_DIR/calls" ]; }
 # no verb reached the container: no exec call
 never() { if grep -q "$@"; then return 1; fi; }
-no_exec() { never '^podman|exec|' "$TEST_DIR/calls"; }
+no_exec() { never '^podman|exec|' "$TEST_DIR/calls" && never '^systemd-run' "$TEST_DIR/calls"; }
 
 @test "an operator verb runs as podman exec of the gate, as the caller layer-host, and nothing else is run in the container" {
   run bash "$S" hps-onboard list --json
@@ -59,8 +81,38 @@ no_exec() { never '^podman|exec|' "$TEST_DIR/calls"; }
   [[ "$output" == *"one"* && "$output" == *"two"* ]]
   # the exact program: the gate of the operator API, the fixed identity, the verb and its arguments, through the unit's storage setting
   grep -qxF "podman|inspect|--format|{{.State.Status}}|hps-ips CSC=$TEST_DIR/storage.conf" "$TEST_DIR/calls"
+  # the one exec is run by systemd-run as a transient unit, the time limit inside the unit, the storage setting and PATH given by --setenv
+  grep -qxF "systemd-run|--wait|--collect|--quiet|--pipe|--expand-environment=no|--setenv|PATH=$PATH|--setenv|CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf|--|timeout|--kill-after=5|300|$TEST_DIR/bin/podman|exec|--user|root|--env|ENVEXEC_CALLER_NAME=layer-host|--|hps-ips|/srv/hps-system/ips-admin/ips-admin-exec|hps-onboard|list|--json" "$TEST_DIR/calls"
   grep -qxF "podman|exec|--user|root|--env|ENVEXEC_CALLER_NAME=layer-host|--|hps-ips|/srv/hps-system/ips-admin/ips-admin-exec|hps-onboard|list|--json CSC=$TEST_DIR/storage.conf" "$TEST_DIR/calls"
-  [ "$(wc -l < "$TEST_DIR/calls")" -eq 2 ]
+  [ "$(wc -l < "$TEST_DIR/calls")" -eq 3 ]
+  # the order: the read, the unit, the exec
+  [ "$(cut -d'|' -f1,2 "$TEST_DIR/calls" | tr '\n' ' ')" = "podman|inspect systemd-run|--wait podman|exec " ]
+}
+
+@test "only PATH and CONTAINERS_STORAGE_CONF cross into the unit: nothing else of the caller's environment reaches the container's runtime" {
+  LEAKED_SECRET=x ENVEXEC_CALLER_NAME=someone HPS_IPSOP_X=y run bash "$S" hps-onboard list
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/unitenv")" = "PATH=$PATH
+CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
+  # what the runtime saw, less the test's own plumbing and the shell's: those two names and no more
+  [ "$(grep -vxE 'TEST_DIR|PWD|SHLVL|_|OLDPWD|SHIM_.*' "$TEST_DIR/execenv" | tr '\n' ' ')" = "CONTAINERS_STORAGE_CONF PATH " ]
+}
+
+@test "the runtime ending with 126 or 125 is the named failure exit 5: the container could not be entered, not the verb's own code" {
+  local rc
+  for rc in 126 125; do
+    echo "$rc" > "$TEST_DIR/exec.rc"
+    echo 'Error: crun: setns `mnt`: Operation not permitted: OCI permission denied' > "$TEST_DIR/exec.err"
+    : > "$TEST_DIR/exec.out"
+    run bash "$S" hps-onboard list
+    [ "$status" -eq 5 ] || { echo "$rc -> $status: $output"; return 1; }
+    [[ "$output" == *"the container could not be entered: podman exec ended with $rc"* ]]
+    [[ "$output" == *"OCI permission denied"* ]]
+  done
+  # 127 and 1 are the verb's or the shell's own and pass through
+  echo 127 > "$TEST_DIR/exec.rc"
+  run -127 bash "$S" hps-onboard list
+  [[ "$output" != *"could not be entered"* ]]
 }
 
 @test "the exit code of the verb is passed through, with its stderr: the gate's own refusal is exit 2 and its text" {
@@ -206,6 +258,9 @@ no_exec() { never '^podman|exec|' "$TEST_DIR/calls"; }
   [ -x "$S" ]
   # one podman exec in the script, with the fixed gate and no shell
   [ "$(grep -c 'exec --user root' "$S")" -eq 1 ]
+  # and it is run by systemd-run: the one call, with `--` before the command
+  [ "$(grep -c '^timeout .*"\$SYSTEMD_RUN" --wait --collect --quiet --pipe' "$S")" -eq 1 ]
+  grep -q -- '--setenv "PATH=\$PATH" --setenv "CONTAINERS_STORAGE_CONF=\$conf" -- \\$' "$S"
   grep -q '^GATE=/srv/hps-system/ips-admin/ips-admin-exec$' "$S"
   grep -q '^CALLER=layer-host$' "$S"
 }

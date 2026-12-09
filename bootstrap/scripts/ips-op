@@ -31,10 +31,15 @@
 # Output: what the verb printed on stdout, then its stderr on stderr, each bounded: stdout at most 2000 lines and 512 KiB, stderr at most
 # 200 lines and 64 KiB; a character that is not printable ASCII is printed as ?; a cut is said in a last line. Time: the call is stopped after
 # 300 seconds (the dispatcher waits 900), exit 124 and a line on stderr; the verb inside the container may still be running then (the
-# container's audit line has no `end` line for it until it finishes). Exit: the verb's own exit code.
+# container's audit line has no `end` line for it until it finishes). Exit: the verb's own exit code, except 5: the runtime ended with 125
+# or 126, the container could not be entered and the verb did not run (a line says so).
+#
+# Where it runs: the agent's executor confines a script (private mount namespace, bounding set of the profile, no CAP_SYS_CHROOT), and the
+# runtime's setns into the container's mount namespace is refused there. The one `podman exec` is therefore run by systemd-run as a
+# transient unit of the host (docs/BOOTSTRAP.md, "Operator verbs in the container").
 #
 # Test hooks (nothing else): HPS_PERSIST, HPS_IPS_DIR (the state mount), HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_STORAGE_CONF, HPS_IPSOP_PODMAN
-# (the command), HPS_IPSOP_TIMEOUT (seconds), HPS_IPSOP_TMP (the directory for the two captures).
+# and HPS_IPSOP_SYSTEMD_RUN (the commands), HPS_IPSOP_TIMEOUT (seconds), HPS_IPSOP_TMP (the directory for the two captures).
 
 set -euo pipefail
 umask 077
@@ -42,6 +47,7 @@ export LC_ALL=C
 
 PERSIST=${HPS_PERSIST:-/hps-persist}
 PODMAN=${HPS_IPSOP_PODMAN:-podman}
+SYSTEMD_RUN=${HPS_IPSOP_SYSTEMD_RUN:-systemd-run}
 LIMIT=${HPS_IPSOP_TIMEOUT:-300}
 OUT_LINES=2000 OUT_BYTES=524288 ERR_LINES=200 ERR_BYTES=65536
 CONTAINER=hps-ips
@@ -106,7 +112,14 @@ mkdir -m 0700 -- "$work"
 trap 'rm -rf -- "$work"' EXIT
 log "run tool=$TOOL args=$* caller=$CALLER container=$CONTAINER"
 rc=0
-timeout --kill-after=5 "$LIMIT" "$PODMAN" exec --user root --env "ENVEXEC_CALLER_NAME=$CALLER" -- "$CONTAINER" "$GATE" "$TOOL" "$@" \
+# The one podman exec runs as a transient unit of systemd (full root of the host, outside the executor's mount namespace and capability
+# set, which refuse the runtime's setns into the container: "crun: setns `mnt`: Operation not permitted", exit 126). The unit's environment
+# is exactly PATH and CONTAINERS_STORAGE_CONF, set by --setenv; nothing else of this script's environment crosses. The timeout is inside the
+# unit, so the unit ends; the outer timeout bounds the wait of systemd-run. `--` ends the options of systemd-run: the verb and the arguments
+# come after the command word, so none of them is an option or a unit property (the token rule also holds no space, "$" or "%").
+timeout --kill-after=5 "$((LIMIT + 20))" "$SYSTEMD_RUN" --wait --collect --quiet --pipe --expand-environment=no \
+  --setenv "PATH=$PATH" --setenv "CONTAINERS_STORAGE_CONF=$conf" -- \
+  timeout --kill-after=5 "$LIMIT" "$PODMAN" exec --user root --env "ENVEXEC_CALLER_NAME=$CALLER" -- "$CONTAINER" "$GATE" "$TOOL" "$@" \
   < /dev/null > "$work/out" 2> "$work/err" || rc=$?
 
 # show FILE LINES BYTES [stderr]: the file bounded, printable ASCII, and a line that says what was cut
@@ -127,5 +140,9 @@ show "$work/err" "$ERR_LINES" "$ERR_BYTES" stderr
 if ((rc == 124 || rc == 137)); then
   log "no end after ${LIMIT}s: the call was stopped; the verb may still be running in the container (its audit line has no end line yet)"
   rc=124
+elif ((rc == 125 || rc == 126)); then
+  # the runtime's own codes (125: podman failed, 126: the command could not be invoked, e.g. setns refused); the gate ends with 0, 1, 2, ...
+  log "the container could not be entered: podman exec ended with $rc, so the verb did not run (its stderr is above)"
+  rc=5
 fi
 exit "$rc"
