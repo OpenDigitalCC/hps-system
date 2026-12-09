@@ -642,3 +642,51 @@ record() { # NAME NIC ORDER MEM CPUS BRIDGES DISKS
   [[ "$output" == *"unit result: ActiveState=activating"* ]]
   [ "$(tail -n 1 <<< "$output" | cut -d' ' -f1)" == "CLUSTER-VM-STATUS" ]
 }
+
+@test "smbios: the three options go into the record (a space as %20), a record again is unchanged, a change of them is a change, none takes them away" {
+  run add storage1 52:54:00:aa:bb:11 10 4096 2 --smbios-vendor HPE --smbios-product "ProLiant DL360 Gen9" --smbios-serial CZ1234ABCD
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"smbios=\"HPE / ProLiant DL360 Gen9 / CZ1234ABCD\""* ]]
+  [[ "$output" == *" new"* ]]
+  f="$H/storage1.conf"
+  grep -qx 'HOST_VM_SMBIOS_VENDOR=HPE' "$f"
+  grep -qx 'HOST_VM_SMBIOS_PRODUCT=ProLiant%20DL360%20Gen9' "$f"
+  grep -qx 'HOST_VM_SMBIOS_SERIAL=CZ1234ABCD' "$f"
+  run add storage1 52:54:00:aa:bb:11 10 4096 2 --smbios-vendor HPE --smbios-product "ProLiant DL360 Gen9" --smbios-serial CZ1234ABCD
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"unchanged"* ]]
+  rm -f "$TEST_DIR/state/hps-host-vm@storage1.service"
+  run add storage1 52:54:00:aa:bb:11 10 4096 2 --smbios-vendor HPE --smbios-product "ProLiant DL360 Gen9"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"changed"* ]]
+  never -q 'HOST_VM_SMBIOS_SERIAL' "$f"
+  rm -f "$TEST_DIR/state/hps-host-vm@storage1.service"
+  run add storage1 52:54:00:aa:bb:11 10 4096 2
+  [ "$status" -eq 0 ]
+  never -q 'SMBIOS' "$f"
+}
+
+@test "smbios: refused (3) a value the rule does not allow, a vendor without a product; the status shows them" {
+  run add storage1 52:54:00:aa:bb:11 10 4096 2 --smbios-vendor 'a;b' --smbios-product x
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"1 to 63 characters"* ]]
+  run add storage1 52:54:00:aa:bb:11 10 4096 2 --smbios-vendor HPE
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"given together"* ]]
+  run add storage1 52:54:00:aa:bb:11 10 4096 2 --smbios-vendor HPE --smbios-product "$(printf 'p%.0s' $(seq 64))"
+  [ "$status" -eq 3 ]
+  [ ! -f "$H/storage1.conf" ]
+  run add storage1 52:54:00:aa:bb:11 10 4096 2 --smbios-vendor HPE --smbios-product "ProLiant DL360"
+  [ "$status" -eq 0 ]
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"smbios: vendor HPE, product ProLiant DL360"* ]]
+}
+
+@test "ensure start: the smbios of the record goes to vm-define as --smbios, spaces restored; a record with none passes none" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  printf 'HOST_VM_SMBIOS_VENDOR=HPE\nHOST_VM_SMBIOS_PRODUCT=ProLiant%%20DL360%%20Gen9\nHOST_VM_SMBIOS_SERIAL=CZ1234\n' >> "$H/storage1.conf"
+  run bash "$E" start storage1
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'vm-define storage1 --boot network --memory 4096 --vcpus 2 --net br-prov --mac 52:54:00:aa:bb:11 --host-disk ata-DATA1 --smbios vendor=HPE,product=ProLiant DL360 Gen9,serial=CZ1234' "$TEST_DIR/calls"
+}

@@ -794,6 +794,18 @@ sub host_vm_set ($self, $mode, %o) {
         fail_with(2, "--bridge $b is given twice") if $seen{$b}++;
     }
 
+    # the SMBIOS identity: the rule of the workload definition's hardware.smbios; a change keeps what it is not given
+    my $sm_re = qr/\A[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}\z/;
+    my %sm = ref $old && ref $old->{smbios} eq 'HASH' ? %{ $old->{smbios} } : ();
+    %sm = () if $o{no_smbios};
+    for my $k (qw(vendor product serial)) {
+        my $g = $o{"smbios_$k"};
+        next unless defined $g;
+        fail_with(2, "--smbios-$k is 1 to 63 characters of letters, digits, space, . _ - (starting with a letter or digit): $g") unless $g =~ $sm_re;
+        $sm{$k} = $g;
+    }
+    fail_with(2, '--smbios-vendor and --smbios-product are given together (the serial alone is optional)') if %sm && !(defined $sm{vendor} && defined $sm{product});
+
     # refusals that need the registry, before the host is asked anything and before anything is written
     if ($old) {
         fail_with(3, "host VM $name has the MAC " . ($old->{nic_mac} // '?') . ": a changed MAC would change the ZFS host id the VM derives from it; take it away first (host-vm-remove --apply)")
@@ -807,6 +819,11 @@ sub host_vm_set ($self, $mode, %o) {
         fail_with(3, "MAC $nic is the MAC of the host VM $x->{name} of $o{host}") if ($x->{registry_mac} // '') eq $m;
         my %theirs = map { $_ => 1 } @{ $x->{disks} // [] };
         for my $d (@disks) { fail_with(3, "disk $d is named by the host VM $x->{name}: a whole disk goes to one VM") if $theirs{$d} }
+    }
+    if ($mode eq 'add') {
+        require HPS::Workload::HostVm;
+        my ($wl) = HPS::Workload::HostVm::workloads_with_mac($reg, $m);
+        fail_with(3, "MAC $nic is the NIC of VM $wl->{vm} of the workload $wl->{workload}, still recorded: release it first (hps-workload release $wl->{workload})") if $wl;
     }
     my $owner = $reg->mac_index->{$m};
     if (defined $owner) {
@@ -835,13 +852,14 @@ sub host_vm_set ($self, $mode, %o) {
     my $res = $o{reserve} // $self->cluster_value('bootstrap_reserve_mem_mib') // CLUSTER_VM_RESERVE_DEFAULT;
     fail_with(2, "bootstrap_reserve_mem_mib is a whole number of MiB: $res") unless $res =~ /\A(?:0|[1-9][0-9]{0,8})\z/;
     my @sel = ('--set', $name, '--mac', $nic, '--memory', $v{memory}, '--vcpus', $v{vcpus}, '--order', $v{order}, '--reserve', $res,
-        (map { ('--bridge', $_) } @bridges), (map { ('--disk', $_) } @disks));
+        (map { ('--bridge', $_) } @bridges), (map { ('--disk', $_) } @disks),
+        (map { defined $sm{$_} ? ("--smbios-$_", $sm{$_}) : () } qw(vendor product serial)));
     my $dry = $self->host_vm_call($bsl, 'bootstrap-host-vm', @sel);
     return { %$dry, args => \@sel, mac => $bsl, notes => [] } if $dry->{rc} != 0;
     my ($got_bridges) = ($dry->{stdout} // '') =~ /^HOST-VM name=\Q$name\E order=[0-9]+ mac=\S+ memory=[0-9]+ vcpus=[0-9]+ bridges=(\S+) disks=\S+ (?:new|changed|unchanged)\b/m
         or fail_with(1, 'the host answered with no HOST-VM line: ' . ($dry->{stdout} // '') . ($dry->{stderr} // ''));
     my $rec = { name => $name, order => $v{order}, registry_mac => $m, nic_mac => $nic, memory_mib => $v{memory} + 0, vcpus => $v{vcpus} + 0,
-        bridges => [ split /,/, $got_bridges ], disks => [@disks] };
+        bridges => [ split /,/, $got_bridges ], disks => [@disks], (%sm ? (smbios => { %sm }) : ()) };
     my $linked = $reg->host_exists($m);
     my @notes = $linked ? (sprintf('hps-bootstrap: the registry already holds a record of %s (%s, TYPE %s, STATE %s): it is the host VM %s of %s from now on',
         $nic, $reg->host_get($m, 'HOSTNAME') // 'no name', $reg->host_get($m, 'TYPE') // 'none', $reg->host_get($m, 'STATE') // 'none', $name, $o{host})) : (

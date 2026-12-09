@@ -44,8 +44,10 @@ Usage:
   hps-bootstrap cluster-vm HOST --mac MAC --disk ID [--disk ID ...] [--memory MIB | --reserve MIB] [--vcpus N] [--bridge br-NAME] [--apply]
   hps-bootstrap cluster-vm HOST --remove [--apply]
   hps-bootstrap cluster-vm HOST --status
-  hps-bootstrap host-vm-add HOST NAME --mac MAC --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--apply]
-  hps-bootstrap host-vm-change HOST NAME [--memory MIB] [--vcpus N] [--order N] [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--apply]
+  hps-bootstrap host-vm-add HOST NAME --mac MAC --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB]
+                              [--smbios-vendor TEXT --smbios-product TEXT [--smbios-serial TEXT]] [--apply]
+  hps-bootstrap host-vm-change HOST NAME [--memory MIB] [--vcpus N] [--order N] [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB]
+                              [--smbios-vendor TEXT] [--smbios-product TEXT] [--smbios-serial TEXT | --no-smbios] [--apply]
   hps-bootstrap host-vm-remove HOST NAME [--apply]
   hps-bootstrap host-vm-start HOST NAME [--apply]
   hps-bootstrap host-vm-stop HOST NAME [--apply]
@@ -72,7 +74,9 @@ host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop and hos
 characters of a-z, 0-9 and -. add and change take the same options as cluster-vm, with --vcpus and --memory given (there is no default: several VMs share the host),
 --order (0 to 99: a lower order starts first, so a storage host takes a lower number than a compute host), any number of --disk from none (a VM that boots into RAM)
 to 8, and --bridge once for each NIC, 1 to 4 (default: the boot bridge, one NIC; the first NIC has the MAC). change keeps what it is not given and refuses a changed
-MAC or reordered disks. add, change, remove, start and stop are a DRY RUN unless --apply; list reads (host-vm-status) and changes nothing. add writes host_vms on the record of the
+MAC or reordered disks. --smbios-vendor, --smbios-product and --smbios-serial give the system manufacturer, product name and serial the guest reports (the vendor and the
+product together, the serial alone optional; each 1 to 63 of letters, digits, space, . _ -, the rule of a workload's hardware.smbios); they are kept in the record, passed to vm-define --smbios
+and shown by host-vm-list; change keeps what it is not given and --no-smbios takes them away. add, change, remove, start and stop are a DRY RUN unless --apply; list reads (host-vm-status) and changes nothing. add writes host_vms on the record of the
 host, bootstrap_host on the record of each VM when that record exists, and one file per VM on the host, and starts hps-host-vm@NAME.service; remove stops it and
 takes the record away; start and stop act on the unit of one VM, and a stopped VM starts again at the next start of the host. Refused, before any write (exit 3): a
 host that has a cluster VM (a host has either), two VMs that name the same whole disk, a disk of the layer's own, the memory or the vcpus of all the VMs together above
@@ -371,7 +375,9 @@ sub host_vm_verb ($verb, $argv) {
     }
     my (@disks, @bridges);
     my @spec = $what =~ /\A(?:add|change)\z/
-        ? ('mac=s' => \$o{mac}, 'memory=s' => \$o{memory}, 'vcpus=s' => \$o{vcpus}, 'order=s' => \$o{order}, 'disk=s@' => \@disks, 'bridge=s@' => \@bridges, 'reserve=s' => \$o{reserve})
+        ? ('mac=s' => \$o{mac}, 'memory=s' => \$o{memory}, 'vcpus=s' => \$o{vcpus}, 'order=s' => \$o{order}, 'disk=s@' => \@disks, 'bridge=s@' => \@bridges, 'reserve=s' => \$o{reserve},
+            'smbios-vendor=s' => \$o{smbios_vendor}, 'smbios-product=s' => \$o{smbios_product}, 'smbios-serial=s' => \$o{smbios_serial},
+            ($what eq 'change' ? ('no-smbios' => \$o{no_smbios}) : ()))
         : ();
     GetOptionsFromArray(\@argv, @spec, ($what eq 'list' ? () : ('apply' => \$o{apply}))) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;

@@ -397,6 +397,11 @@ host_vm_report() {
     echo "  NIC MAC: $(hvm_get "$n" HOST_VM_NIC_MAC)"
     echo "  memory: $(hvm_get "$n" HOST_VM_MEMORY_MIB) MiB"
     echo "  vcpus: $(hvm_get "$n" HOST_VM_VCPUS)"
+    sv=$(hvm_get "$n" HOST_VM_SMBIOS_VENDOR)
+    if [[ -n $sv ]]; then
+      sp=$(hvm_get "$n" HOST_VM_SMBIOS_PRODUCT) ss=$(hvm_get "$n" HOST_VM_SMBIOS_SERIAL)
+      echo "  smbios: vendor ${sv//%20/ }, product ${sp//%20/ }${ss:+, serial ${ss//%20/ }}"
+    fi
     bridges=$(hvm_get "$n" HOST_VM_BRIDGES)
     echo "  bridges: ${bridges:-none}"
     ids=$(hvm_get "$n" HOST_VM_DISKS)

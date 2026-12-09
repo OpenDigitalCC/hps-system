@@ -265,4 +265,47 @@ my $notes = join("\n", @{ $r->{notes} });
 like($notes, qr/names the host VM inreg and the host has no record of it/, 'a VM the registry names and the host does not have is said');
 like($notes, qr/host has a record of the host VM ghost and the registry does not name it/, 'and the other way');
 
+# ---- SMBIOS: the identity the guest reports, kept in the record and passed to the host
+{
+    $reg->host_set($bsl, 'host_vms', []);
+    $reg->host_unset($bsl, 'host_vms');
+    @calls = ();
+    my @base = (@base, mac => "52:54:00:AA:BB:21");
+    my %sm = (smbios_vendor => 'HPE', smbios_product => 'ProLiant DL360 Gen9', smbios_serial => 'CZ1234ABCD');
+    my $b = snap();
+    eval { $d->host_vm_add(@base, %sm); 1 } or die "ERR: $@->{msg}\n";
+    like("@{ $calls[0]{args} }", qr/--disk ata-B_2 --smbios-vendor HPE --smbios-product ProLiant DL360 Gen9 --smbios-serial CZ1234ABCD\z/, 'smbios options reach the host (a dry run)');
+    is(snap(), $b, 'a dry run writes no record');
+    $d->host_vm_add(@base, %sm, apply => 1);
+    is_deeply($reg->host_get_json($bsl, 'host_vms')->[0]{smbios}, { vendor => 'HPE', product => 'ProLiant DL360 Gen9', serial => 'CZ1234ABCD' }, 'the record holds smbios');
+    @calls = ();
+    $d->host_vm_change(host => 'lab1', name => 'storage1', smbios_serial => 'CZ9999', apply => 1);
+    like("@{ $calls[-1]{args} }", qr/--smbios-vendor HPE --smbios-product ProLiant DL360 Gen9 --smbios-serial CZ9999 --apply\z/, 'a change keeps the vendor and product it is not given');
+    is($reg->host_get_json($bsl, 'host_vms')->[0]{smbios}{serial}, 'CZ9999', 'and records the new serial');
+    $d->host_vm_change(host => 'lab1', name => 'storage1', no_smbios => 1, apply => 1);
+    ok(!exists $reg->host_get_json($bsl, 'host_vms')->[0]{smbios}, '--no-smbios takes them away');
+    unlike("@{ $calls[-1]{args} }", qr/smbios/, 'and passes none');
+    $d->host_vm_change(host => 'lab1', name => 'storage1', memory => 4096, apply => 1);
+    ok(!exists $reg->host_get_json($bsl, 'host_vms')->[0]{smbios}, 'a record with none gets none');
+    refused(2, qr/vendor and --smbios-product are given together/, 'a vendor with no product', sub { $d->host_vm_change(host => 'lab1', name => 'storage1', smbios_vendor => 'HPE') });
+    refused(2, qr/--smbios-product is 1 to 63 characters/, 'a value with a character the rule does not allow', sub { $d->host_vm_change(host => 'lab1', name => 'storage1', smbios_vendor => 'HPE', smbios_product => 'a;b') });
+    refused(2, qr/--smbios-vendor is 1 to 63 characters/, 'a value of 64 characters', sub { $d->host_vm_change(host => 'lab1', name => 'storage1', smbios_vendor => 'a' x 64, smbios_product => 'x') });
+    refused(2, qr/--smbios-serial is 1 to 63 characters/, 'a serial that starts with a space', sub { $d->host_vm_change(host => 'lab1', name => 'storage1', smbios_vendor => 'HPE', smbios_product => 'x', smbios_serial => ' x') });
+    $reg->host_unset($bsl, 'host_vms');
+}
+
+# ---- a MAC that a workload still records is refused, naming the workload and the release verb
+{
+    $reg->cluster_set('c1', 'workload_sch-wl', { state => 'created', vms => { 'sch-a' => { host => 'x', state => 'stopped', macs => ['52:54:00:aa:bb:c1'] } } });
+    my $n = @calls;
+    refused(3, qr/\AMAC 52:54:00:aa:bb:c1 is the NIC of VM sch-a of the workload sch-wl, still recorded: release it first \(hps-workload release sch-wl\)\z/,
+        'a MAC of a workload still recorded', sub { $d->host_vm_add(@base, mac => '52:54:00:AA:BB:C1') });
+    is(scalar @calls, $n, 'the host is asked nothing');
+    $reg->cluster_set('c1', 'workload_sch-wl_destroyed', { at => 'x', by => 'y', released => JSON::PP::true });
+    $reg->cluster_unset('c1', 'workload_sch-wl');
+    my $ok = eval { $d->host_vm_add(@base, mac => '52:54:00:AA:BB:C1'); 1 };
+    ok($ok, 'once released (the record gone) the MAC is taken') or diag $@->{msg};
+    $reg->cluster_unset('c1', 'workload_sch-wl_destroyed');
+}
+
 done_testing;

@@ -154,6 +154,13 @@ for b in "${bridges[@]:1}"; do args+=(--net "$b"); done
 for id in "${disks[@]}"; do
   [[ -z $id ]] || args+=(--host-disk "$id")
 done
+# the system identity the guest reports (the record holds a space as %20)
+sm_v=$(conf_get HOST_VM_SMBIOS_VENDOR) sm_p=$(conf_get HOST_VM_SMBIOS_PRODUCT) sm_s=$(conf_get HOST_VM_SMBIOS_SERIAL)
+if [[ -n $sm_v && -n $sm_p ]]; then
+  sm_arg="vendor=${sm_v//%20/ },product=${sm_p//%20/ }"
+  [[ -z $sm_s ]] || sm_arg+=",serial=${sm_s//%20/ }"
+  args+=(--smbios "$sm_arg")
+fi
 rc=0
 out=$(run vm-define "${args[@]}" 2>&1) || rc=$?
 printf '%s\n' "$out" >&2

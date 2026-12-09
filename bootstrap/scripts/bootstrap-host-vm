@@ -10,7 +10,7 @@
 # the unit), and the registry is the verb's.
 #
 # Usage: bootstrap-host-vm --set NAME --mac aa:bb:cc:dd:ee:ff --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...]
-#                          [--reserve MIB] [--apply]
+#                          [--reserve MIB] [--smbios-vendor TEXT --smbios-product TEXT [--smbios-serial TEXT]] [--apply]
 #        bootstrap-host-vm --remove NAME [--apply]
 #        bootstrap-host-vm --start NAME [--apply]
 #        bootstrap-host-vm --stop NAME [--apply]
@@ -23,6 +23,10 @@
 #           order is the order of the VM's disks. None: the VM boots from the network into RAM (a compute host).
 # --bridge  the bridges the VM's NICs join, 1 to 4, each once, in the order of the NICs; the first carries --mac and boots from the
 #           network. Default: BOOT_BRIDGE of bootstrap.conf (br-prov), one NIC.
+# --smbios-vendor, --smbios-product, --smbios-serial   what the guest reports as its system manufacturer, product name and serial (SMBIOS type 1):
+#           the vendor and the product together, the serial alone optional; each 1 to 63 of letters, digits, space, . _ - (the rule of the
+#           workload definition's hardware.smbios); host-vm-ensure passes them to vm-define --smbios. None: libvirt's default. A --set that gives none
+#           takes the values away. A change of them is a change of the record: refused while the VM runs.
 # --reserve MiB the layer keeps; the host VMs together get the host's RAM less that. Default 8192 (what host-reserve-apply keeps on a base host).
 # --remove  stops the instance if it runs (the VM is asked to shut down and is powered off after a bound) and takes the record away.
 #           No disk is touched and the VM's definition is left in libvirt.
@@ -71,7 +75,7 @@ usage() {
 }
 step() { printf '+ %s\n' "$*"; }
 
-ACTION="" NAME="" MAC="" MEMORY="" VCPUS="" ORDER="" RESERVE="" APPLY=0
+ACTION="" NAME="" MAC="" MEMORY="" VCPUS="" ORDER="" RESERVE="" APPLY=0 SM_VENDOR="" SM_PRODUCT="" SM_SERIAL=""
 DISKS=() BRIDGES=()
 while (($#)); do
   case $1 in
@@ -87,6 +91,9 @@ while (($#)); do
     --vcpus) [[ $# -ge 2 ]] || usage; VCPUS=$2; shift 2 ;;
     --order) [[ $# -ge 2 ]] || usage; ORDER=$2; shift 2 ;;
     --reserve) [[ $# -ge 2 ]] || usage; RESERVE=$2; shift 2 ;;
+    --smbios-vendor) [[ $# -ge 2 ]] || usage; SM_VENDOR=$2; shift 2 ;;
+    --smbios-product) [[ $# -ge 2 ]] || usage; SM_PRODUCT=$2; shift 2 ;;
+    --smbios-serial) [[ $# -ge 2 ]] || usage; SM_SERIAL=$2; shift 2 ;;
     --apply) APPLY=1; shift ;;
     -h | --help) usage ;;
     *) log "unknown option $1"; usage ;;
@@ -94,7 +101,7 @@ while (($#)); do
 done
 [[ -n $ACTION ]] || { log "one of --set, --remove, --start, --stop is needed"; usage; }
 if [[ $ACTION != set ]]; then
-  [[ -z $MAC$MEMORY$VCPUS$ORDER$RESERVE && ${#DISKS[@]} -eq 0 && ${#BRIDGES[@]} -eq 0 ]] || { log "--$ACTION takes no other option but --apply"; usage; }
+  [[ -z $MAC$MEMORY$VCPUS$ORDER$RESERVE$SM_VENDOR$SM_PRODUCT$SM_SERIAL && ${#DISKS[@]} -eq 0 && ${#BRIDGES[@]} -eq 0 ]] || { log "--$ACTION takes no other option but --apply"; usage; }
 else
   [[ -n $MAC && -n $MEMORY && -n $VCPUS && -n $ORDER ]] || { log "--mac, --memory, --vcpus and --order are needed with --set"; usage; }
 fi
@@ -202,6 +209,15 @@ num_re='^[1-9][0-9]{0,8}$'
 [[ -z $RESERVE || $RESERVE =~ $num_re || $RESERVE == 0 ]] || refuse "--reserve is a whole number of MiB: $RESERVE"
 ORDER=$((10#$ORDER))
 RESERVE=${RESERVE:-$DEFAULT_RESERVE}
+# SMBIOS: the rule of the workload definition's hardware.smbios (HPS::Workload $SMBIOS_RE); a space is stored as %20 (a record value is plain)
+sm_re='^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$'
+for sm in "$SM_VENDOR" "$SM_PRODUCT" "$SM_SERIAL"; do
+  [[ -z $sm || $sm =~ $sm_re ]] || refuse "--smbios-vendor, --smbios-product and --smbios-serial are 1 to 63 characters of letters, digits, space, . _ - (starting with a letter or digit): $sm"
+done
+if [[ -n $SM_VENDOR$SM_PRODUCT$SM_SERIAL ]]; then
+  [[ -n $SM_VENDOR && -n $SM_PRODUCT ]] || refuse "--smbios-vendor and --smbios-product are given together (the serial alone is optional)"
+fi
+sm_vendor_rec=${SM_VENDOR// /%20} sm_product_rec=${SM_PRODUCT// /%20} sm_serial_rec=${SM_SERIAL// /%20}
 ((${#DISKS[@]} <= 8)) || refuse "at most 8 disks go to a host VM (vm-define takes no more): ${#DISKS[@]} given"
 seen=" "
 for id in "${DISKS[@]}"; do
@@ -280,7 +296,9 @@ kind=new
 if [[ -f $RECORD ]]; then
   if [[ $(hvm_get "$NAME" HOST_VM_NIC_MAC) == "$MAC" && $(hvm_get "$NAME" HOST_VM_REGISTRY_MAC) == "$reg_mac" && $(hvm_get "$NAME" HOST_VM_ORDER) == "$ORDER" \
     && $(hvm_get "$NAME" HOST_VM_MEMORY_MIB) == "$MEMORY" && $(hvm_get "$NAME" HOST_VM_VCPUS) == "$VCPUS" \
-    && $(hvm_get "$NAME" HOST_VM_BRIDGES) == "$bridges_csv" && $(hvm_get "$NAME" HOST_VM_DISKS) == "$disks_csv" ]]; then
+    && $(hvm_get "$NAME" HOST_VM_BRIDGES) == "$bridges_csv" && $(hvm_get "$NAME" HOST_VM_DISKS) == "$disks_csv" \
+    && $(hvm_get "$NAME" HOST_VM_SMBIOS_VENDOR) == "$sm_vendor_rec" && $(hvm_get "$NAME" HOST_VM_SMBIOS_PRODUCT) == "$sm_product_rec" \
+    && $(hvm_get "$NAME" HOST_VM_SMBIOS_SERIAL) == "$sm_serial_rec" ]]; then
     kind=unchanged
   else
     kind=changed
@@ -290,7 +308,7 @@ if [[ $kind == changed ]] && vm_running; then
   refuse "the host VM $NAME is running: a change takes effect at a start (hps-bootstrap host-vm-stop HOST $NAME --apply first)"
 fi
 
-step "$RECORD: order=$ORDER mac=$MAC memory=$MEMORY vcpus=$VCPUS bridges=$bridges_csv disks=${disks_csv:-none} (the old file kept as $NAME.conf.prev); the ordering of the units is written again"
+step "$RECORD: order=$ORDER mac=$MAC memory=$MEMORY vcpus=$VCPUS bridges=$bridges_csv disks=${disks_csv:-none}${SM_VENDOR:+ smbios=\"$SM_VENDOR / $SM_PRODUCT${SM_SERIAL:+ / $SM_SERIAL}\"} (the old file kept as $NAME.conf.prev); the ordering of the units is written again"
 ((APPLY == 0)) || [[ $kind == unchanged ]] || step "start $UNIT (not waited for)"
 summary="name=$NAME order=$ORDER mac=$MAC memory=$MEMORY vcpus=$VCPUS bridges=$bridges_csv disks=${disks_csv:-none} $kind"
 if ((APPLY == 0)); then
@@ -304,7 +322,8 @@ if [[ $kind != unchanged ]]; then
     printf '# the host VM %s of this disk host, written by hps-bootstrap host-vm-add; read by host-vm-ensure\n' "$NAME" > "$RECORD" || { log "cannot write $RECORD"; exit 1; }
   fi
   conf_set "$RECORD" "HOST_VM_NAME=$NAME" "HOST_VM_ORDER=$ORDER" "HOST_VM_REGISTRY_MAC=$reg_mac" "HOST_VM_NIC_MAC=$MAC" "HOST_VM_MEMORY_MIB=$MEMORY" \
-    "HOST_VM_VCPUS=$VCPUS" "HOST_VM_BRIDGES=$bridges_csv" "HOST_VM_DISKS=$disks_csv" || { log "cannot write $RECORD: $CONF_ERR"; exit 1; }
+    "HOST_VM_VCPUS=$VCPUS" "HOST_VM_BRIDGES=$bridges_csv" "HOST_VM_DISKS=$disks_csv" \
+    "HOST_VM_SMBIOS_VENDOR=$sm_vendor_rec" "HOST_VM_SMBIOS_PRODUCT=$sm_product_rec" "HOST_VM_SMBIOS_SERIAL=$sm_serial_rec" || { log "cannot write $RECORD: $CONF_ERR"; exit 1; }
   conf_load "$RECORD" || { log "the record written does not parse: $CONF_ERR"; exit 1; }
 fi
 apply_units
