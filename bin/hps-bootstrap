@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -34,6 +34,8 @@ Usage:
   hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]
   hps-bootstrap ips-image HOST --remove [--apply]
   hps-bootstrap ips-status HOST
+  hps-bootstrap ips-standdown [--unfrozen-ok] [--apply]         (on the OLD boot server, in its container)
+  hps-bootstrap ips-standdown --resume [--apply]
   hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]
   hps-bootstrap ips-op HOST VERB [ARG ...]
   hps-bootstrap ips-op HOST --input hps-workload-define|hps-issues-input|hps-cluster-config-apply [ARG ...]   (the input on standard input, at most 256 KiB)
@@ -55,6 +57,12 @@ Usage:
   hps-bootstrap host-vm-list HOST
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
+ips-standdown makes the boot server it runs on stand down, from its own side (docs/BOOTSTRAP.md, "The single-host cutover", step 10): run in the
+container of the OLD boot server, after the state is frozen and the new one armed. It stops dnsmasq (DHCP, DNS, TFTP), lighttpd (HTTP), ctrl-exec-api
+(the operator API and the dispatcher's socket), chronyd and the loops that act on the cluster (hps-jobs, hps-monitor, hps-dhcp-guard, hps-issue-watch,
+hps-state-sync, hps-ctrl-exec-maintain) through supervisord, dnsmasq last, and writes the mark STANDDOWN in the config base, so that a restart of the
+container leaves them stopped. A DRY RUN unless --apply; refused (exit 3) when the state is not frozen, unless --unfrozen-ok; repeating it says the same
+again. --resume writes the programs' autostart back, starts them and removes the mark. It frees no address: stop the container for that.
 ips-op HOST VERB [ARG ...] runs one operator verb (hps-onboard, hps-issues, hps-node, hps-storage, hps-cluster-config, hps-log, ...) in the boot
 server container of HOST, through the gate of the container's operator API, and prints its output and returns its exit code (docs/BOOTSTRAP.md,
 "Operator verbs in the container"). The verb is one tool of the operator API, each argument a plain token (letters, digits and _ . , : = @ + -;
@@ -378,6 +386,20 @@ sub ips_op_verb ($argv) {
     return ips_report($r);
 }
 
+# ips-standdown [--resume] [--unfrozen-ok] [--apply]: runs on the boot server that is being replaced, in its container: bin/hps-ips-standdown
+# stops its serving daemons through supervisord and marks the state so that a container restart leaves them stopped (docs/BOOTSTRAP.md,
+# "The single-host cutover", step 10). No host argument: it acts on the boot server it runs on.
+sub standdown_verb ($argv) {
+    my @argv = @$argv;
+    my %o;
+    GetOptionsFromArray(\@argv, 'resume' => \$o{resume}, 'unfrozen-ok' => \$o{unfrozen_ok}, 'apply' => \$o{apply}) or usage();
+    usage('ips-standdown acts on the boot server it runs on and takes no host: unexpected arguments: ' . join(' ', @argv)) if @argv;
+    usage('--unfrozen-ok goes with the stand-down, not --resume') if $o{resume} && $o{unfrozen_ok};
+    my @cmd = ("$RealBin/hps-ips-standdown", ($o{resume} ? '--resume' : ()), ($o{unfrozen_ok} ? '--unfrozen-ok' : ()), ($o{apply} ? '--apply' : ()));
+    system { $cmd[0] } @cmd;
+    return $? == -1 ? 127 : $? & 127 ? 128 + ($? & 127) : $? >> 8;
+}
+
 sub cluster_vm_verb ($argv) {
     my @argv = @$argv;
     my $host = shift @argv;
@@ -436,9 +458,10 @@ sub main (@argv) {
     return update_verb(\@argv) if $verb eq 'update';
     return ips_op_verb(\@argv) if $verb eq 'ips-op';
     return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|status|log|resources)\z/;
+    return standdown_verb(\@argv) if $verb eq 'ips-standdown';
     return cluster_vm_verb(\@argv) if $verb eq 'cluster-vm';
     return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|list)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image, ips-seed, ips-status, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show and update; also ips-net, ips-image, ips-seed, ips-status, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

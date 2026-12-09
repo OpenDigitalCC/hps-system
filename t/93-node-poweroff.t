@@ -35,6 +35,8 @@ sub res { return JSON::PP::decode_json($_[0]{reg}->host_get($mac, "poweroff_last
 sub node {
     my (%o) = @_;
     my $f = StorageFixture::setup(ce => $o{ce});
+    # the host of these tests holds a pool, unless a test says it does not
+    $f->{reg}->host_set($mac, 'storage_pool', 'lab') unless $o{nopool};
     my $bmc = $o{bmc} // FakeBmc->new;
     my $clock = 1_800_000_000;
     my @log;
@@ -55,6 +57,42 @@ sub node {
     is(scalar(grep { /^status sch-001 --json/ } $bmc->calls), 3, 'polled until off');
     is(res($f), 'off', 'outcome recorded');
     is($f->{reg}->host_get($mac, 'powered_off_at'), 1_800_000_000, 'powered_off_at is recorded (epoch of the verb)');
+}
+
+# --- a base host that holds no pool: storage down is skipped with one stated line, the power-off goes on
+{
+    my ($n, $f, $bmc, $log) = node(nopool => 1, bmc => FakeBmc->new(status => [ 'on', 'off' ]));
+    my $r = $n->power_off;
+    is($r->{result}, 'off', 'no pool: off');
+    is(join(',', $f->{ce}->scripts), 'node-poweroff', 'no pool: only node-poweroff is called');
+    ok(!$f->{reg}->host_exists($mac, 'storage_state'), 'no pool: no storage state is invented on the record');
+    ok(!$f->{reg}->host_exists($mac, 'storage_last'), 'no pool: no storage operation is recorded');
+    is(scalar(grep { /storage down skipped/ } @$log), 1, 'no pool: one line says storage down was skipped');
+    like((grep { /storage down skipped/ } @$log)[0], qr/no storage pool recorded and none imported/, 'the line says why');
+}
+
+# --- no pool recorded but the registry says one is imported: storage down runs
+{
+    my ($n, $f) = node(nopool => 1);
+    $f->{reg}->host_set($mac, 'storage_state', 'up');
+    $n->power_off;
+    is($f->{reg}->host_get($mac, 'storage_state'), 'down', 'storage_state up: storage down runs');
+}
+
+# --- no pool, no active cluster: the old path failed here ("No pool name and no active cluster"); the skip passes
+{
+    my ($n, $f) = node(nopool => 1);
+    my $r = $n->power_off;
+    is($r->{result}, 'off', 'no pool on a base host: off');
+}
+
+# --- a pool is recorded and its storage down fails: still refused, nothing powered off
+{
+    my ($n, $f, $bmc, $log) = node(ce => { rc => { 'iscsi-unexport' => 1 } });
+    $f->{reg}->host_set($mac, 'storage_exports', [ { zvol => 'lab/enc/vm/a', iqn => 'iqn.2026-11.hps.lab:a', initiator => 'iqn.2026-11.hps:x', portal => '192.0.2.5' } ]);
+    my $r = $n->power_off;
+    is($r->{result}, 'failed', 'a pool is recorded and storage down fails: failed');
+    ok(!(grep { /storage down skipped/ } @$log), 'no skip line when the host has a pool');
 }
 
 # --- order: storage down (iscsi-unexport) before node-poweroff

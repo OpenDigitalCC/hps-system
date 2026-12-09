@@ -199,7 +199,10 @@ Power and network of a node. `<host>` as above.
 
 `hps-node power-off <host> [--force-after SECONDS]`
 : Runs `hps-storage <host> down`, then stops the node and waits for the BMC to
-  report Off. The BMC is asked to force power off only after `--force-after`
+  report Off. A host whose record has no `storage_pool`, no `storage_exports` and no `storage_state`
+  of `up` holds no pool: the first output line after the limit says `no storage pool recorded and none
+  imported ... storage down skipped`, no storage state is written, and the power-off goes on; a host
+  with a pool whose `storage down` fails is still refused. The BMC is asked to force power off only after `--force-after`
   seconds. Without it the wait follows what the host carries: `power_off_wait_seconds` (cluster key,
   default 120) plus `power_off_guest_stop_seconds` (default 120) for each group of running machines
   (the same priority and storage role: the node stops a group at the same time and the groups one

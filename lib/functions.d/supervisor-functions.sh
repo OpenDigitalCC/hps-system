@@ -4,10 +4,31 @@
 _supervisor_pre_start () {
   supervisor_configure_core_config
   supervisor_configure_core_services
+  supervisor_standdown_prepare
   supervisor_prepare_services
   supervisor_prepare_jobs
   supervisor_fix_state_permissions
   supervisor_reload_core_config
+}
+
+# The stand-down mark (bin/hps-ips-standdown, docs/BOOTSTRAP.md "The single-host cutover"): while the file STANDDOWN is in the
+# config base, the serving daemons and the loops that act on the cluster are written autostart=false, so a restart of the
+# container leaves them stopped until `hps-bootstrap ips-standdown --resume --apply`. Without the mark they are autostart=true.
+# A failure is an error in the log and never fails the start.
+supervisor_standdown_prepare () {
+  local tool line rc=0
+  tool="${HPS_SYSTEM_BASE:-$(hps_get_config system_base 2>/dev/null || true)}/bin/hps-ips-standdown"
+  if [[ ! -x "$tool" ]]; then
+    hps_log warn "supervisor_standdown_prepare: no $tool; the stand-down mark is not read"
+    return 0
+  fi
+  line="$("$tool" --prepare 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    hps_log error "supervisor_standdown_prepare: the stand-down mark was not applied (exit ${rc}: ${line##*$'\n'})"
+  elif [[ -n "$line" ]]; then
+    hps_log warn "supervisor_standdown_prepare: ${line##*$'\n'}"
+  fi
+  return 0
 }
 
 # Hand IPS state to group hps before services start (the CGI runs as www-data,

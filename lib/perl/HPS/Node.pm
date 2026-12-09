@@ -197,6 +197,19 @@ sub _force_off ($self) {
     return $r->{rc} == 0;
 }
 
+# _pool_evidence(): why the host is taken to hold a pool, or undef when it holds none. `storage down` only
+# unexports the host's iSCSI targets and then records storage_state=down (HPS::Storage::_steps_down); it needs a
+# pool name (the recorded one, else the active cluster) and, on a host that never had a pool, would record a
+# pool state that does not exist. A base host that only carries machines' disks has none of these keys.
+sub _pool_evidence ($self) {
+    my ($reg, $mac) = @$self{qw(registry mac)};
+    my $get = sub { my $v = eval { $reg->host_get($mac, $_[0]) }; return defined $v ? $v : '' };
+    return 'storage_pool is recorded' if length $get->('storage_pool');
+    return 'storage_exports is recorded' if eval { $reg->host_exists($mac, 'storage_exports') };
+    return 'storage_state is up' if $get->('storage_state') eq 'up';
+    return;
+}
+
 # power_off(force_after => SECONDS): returns {result => off|forced|no-bmc|failed,
 # message}. 'failed' means the node was not (confirmed) powered off by a clean
 # path and was not forced: the message says which step.
@@ -204,8 +217,14 @@ sub power_off ($self, %a) {
     my $host = $self->{host};
     my ($force_after, $why) = defined $a{force_after} ? ($a{force_after}, 'given with --force-after') : $self->force_limit;
     $self->_log('info', "power-off $host: waits up to $force_after s before forcing: $why");
-    $self->_log('info', "power-off $host: storage down");
-    my $ok = eval { $self->{storage}->run('down'); 1 };
+    my $pool_why = $self->_pool_evidence;
+    my $ok = 1;
+    if (defined $pool_why) {
+        $self->_log('info', "power-off $host: storage down ($pool_why)");
+        $ok = eval { $self->{storage}->run('down'); 1 };
+    } else {
+        $self->_log('info', "power-off $host: no storage pool recorded and none imported (no storage_pool, storage_exports or storage_state up on the host record): storage down skipped");
+    }
     unless ($ok) {
         my $e = $@;
         my $m = ref $e && $e->can('message') ? $e->message : $e;

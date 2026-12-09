@@ -1,0 +1,168 @@
+#!/bin/bash
+# hps-ips-standdown: make this boot server stand down, reversibly, from its own side (docs/BOOTSTRAP.md, "The single-host
+# cutover", step 10). Run on the OLD boot server, in its container, as `hps-bootstrap ips-standdown`.
+#
+#   hps-ips-standdown [--unfrozen-ok] [--apply]     dry run unless --apply
+#   hps-ips-standdown --resume [--apply]            dry run unless --apply
+#   hps-ips-standdown --prepare                     (the container's start) apply the mark to the supervisor configuration
+#
+# What it stops, through the container's own service manager (supervisorctl): the daemons that answer on the cluster segment
+# (dnsmasq: DHCP, DNS and TFTP; lighttpd: HTTP and the CGI; ctrl-exec-api: the operator API and the dispatcher's socket;
+# chronyd: NTP) and the loops that act on the cluster (hps-jobs, hps-monitor, hps-dhcp-guard, hps-issue-watch,
+# hps-state-sync, hps-ctrl-exec-maintain). It leaves rsyslogd, hps-log-rotate, ctrl-exec-agent and ctrl-exec-executor
+# (the container's own agent, reached from 127.0.0.1) and the one-shot hps-ips-check running.
+# dnsmasq goes last: the armed start of the new boot server tests the segment with one DHCP probe, so once the probe
+# passes nothing else of this boot server answers.
+#
+# The mark is the file STANDDOWN in the config base (beside FREEZE, so it is part of the state tree). While it is there the
+# container's start (hps-system/lib/functions.d/supervisor-functions.sh, supervisor_standdown_prepare, from run-hps.sh) writes
+# autostart=false for those programs, so a container restart does not start them. --resume writes autostart=true, starts
+# them, and removes the mark.
+#
+# Exit: 0 done (or a dry run), 1 a program did not stop or start, 2 usage, 3 refused (nothing changed).
+# Environment (tests and non-standard paths): HPS_CONFIG_BASE (default /srv/hps-config), HPS_STANDDOWN_CONF (default
+# $HPS_CONFIG_BASE/services/supervisord.conf), HPS_STANDDOWN_SUPERVISORCTL (default supervisorctl).
+set -u
+
+CONFIG_BASE=${HPS_CONFIG_BASE:-/srv/hps-config}
+CONF=${HPS_STANDDOWN_CONF:-$CONFIG_BASE/services/supervisord.conf}
+SCTL=${HPS_STANDDOWN_SUPERVISORCTL:-supervisorctl}
+MARK=$CONFIG_BASE/STANDDOWN
+
+# stop order: the loops, then the answering daemons, dnsmasq last
+PROGRAMS=(hps-state-sync hps-jobs hps-issue-watch hps-monitor hps-dhcp-guard hps-ctrl-exec-maintain ctrl-exec-api lighttpd chronyd dnsmasq)
+
+say() { printf 'IPS-STANDDOWN %s\n' "$*"; }
+refuse() { printf 'hps-ips-standdown: %s\n' "$*" >&2; exit 3; }
+usage() {
+  printf 'hps-ips-standdown: %s\n' "$*" >&2
+  printf 'usage: hps-bootstrap ips-standdown [--unfrozen-ok] [--apply] | --resume [--apply]\n' >&2
+  exit 2
+}
+
+apply=0 resume=0 prepare=0 unfrozen_ok=0
+while (($#)); do
+  case $1 in
+    --apply) apply=1 ;;
+    --resume) resume=1 ;;
+    --prepare) prepare=1 ;;
+    --unfrozen-ok) unfrozen_ok=1 ;;
+    *) usage "unexpected argument: $1" ;;
+  esac
+  shift
+done
+((resume && unfrozen_ok)) && usage '--unfrozen-ok goes with the stand-down, not --resume'
+((prepare && (apply || resume || unfrozen_ok))) && usage '--prepare takes no other option'
+
+# in_conf NAME: the program is configured
+in_conf() { grep -qE "^\[program:$1\][[:space:]]*$" "$CONF"; }
+
+# set_autostart VALUE NAME...: writes autostart=VALUE in the stanza of each named program, atomically
+set_autostart() {
+  local value=$1 tmp names
+  shift
+  names=" $* "
+  tmp=$CONF.standdown.$$
+  awk -v value="$value" -v names="$names" '
+    /^\[/ { cur = ""; if (match($0, /^\[program:[^]]+\]/)) { cur = substr($0, 10, RLENGTH - 10); if (index(names, " " cur " ") == 0) cur = "" } }
+    cur != "" && /^autostart=/ { print "autostart=" value; next }
+    { print }
+  ' "$CONF" > "$tmp" || { rm -f "$tmp"; return 1; }
+  cat "$tmp" > "$CONF" || { rm -f "$tmp"; return 1; }
+  rm -f "$tmp"
+}
+
+configured=()
+load_programs() {
+  [[ -r $CONF ]] || refuse "no supervisor configuration at $CONF"
+  local p
+  configured=()
+  for p in "${PROGRAMS[@]}"; do in_conf "$p" && configured+=("$p"); done
+  ((${#configured[@]})) || refuse "$CONF has none of the programs of the boot server"
+}
+
+if ((prepare)); then
+  [[ -r $CONF ]] || exit 0
+  load_programs
+  if [[ -e $MARK ]]; then
+    set_autostart false "${configured[@]}" || exit 1
+    say "prepare: the mark $MARK is there; ${#configured[@]} programs are not started with the container"
+  else
+    set_autostart true "${configured[@]}" || exit 1
+  fi
+  exit 0
+fi
+
+load_programs
+mode=standdown
+((resume)) && mode=resume
+
+if [[ $mode == standdown ]]; then
+  if [[ ! -e $CONFIG_BASE/FREEZE && $unfrozen_ok -eq 0 ]]; then
+    refuse 'this boot server is not frozen: a change of the state after the last seed would be lost. Run hps-state freeze first (step 6), or give --unfrozen-ok'
+  fi
+  if [[ -e $MARK ]]; then say "already marked: $MARK"; fi
+  say "plan: stop ${configured[*]} (in this order) and write the mark $MARK so that a container restart does not start them"
+else
+  [[ -e $MARK ]] || say "no mark at $MARK: nothing was stood down by this verb; the programs are started if they are not running"
+  say "plan: write autostart=true, start ${configured[*]} (in the reverse order), then remove the mark $MARK"
+fi
+
+if ((!apply)); then
+  say "dry run: nothing changed; add --apply to act"
+  exit 0
+fi
+
+# the service manager must answer
+"$SCTL" -c "$CONF" pid > /dev/null 2>&1 || refuse "supervisord does not answer ($SCTL -c $CONF pid failed): nothing changed"
+
+# running NAME: the program's state is RUNNING or STARTING
+running() {
+  local line
+  line=$("$SCTL" -c "$CONF" status "$1" 2>/dev/null) || true
+  [[ $line =~ [[:space:]](RUNNING|STARTING)[[:space:]] ]]
+}
+
+fail=0
+if [[ $mode == standdown ]]; then
+  # the mark first: a restart in the middle of the stand-down stays quiet
+  tmpmark=$MARK.$$
+  if ! { printf 'since=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; printf 'by=hps-ips-standdown\n'; } > "$tmpmark" || ! mv -f "$tmpmark" "$MARK"; then
+    refuse "cannot write the mark $MARK"
+  fi
+  set_autostart false "${configured[@]}" || { printf 'hps-ips-standdown: cannot write %s\n' "$CONF" >&2; exit 1; }
+  for p in "${configured[@]}"; do
+    "$SCTL" -c "$CONF" stop "$p" > /dev/null 2>&1 || true
+    if running "$p"; then
+      say "$p: still running"
+      fail=1
+    else
+      say "$p: stopped"
+    fi
+  done
+  if ((fail)); then
+    say "FAILED: a program did not stop; the mark stays, run the verb again"
+    exit 1
+  fi
+  say "done: ${#configured[@]} programs stopped; the mark $MARK keeps them stopped at a container restart; the address of this container is still on its interface (stop the container to free it); undo with: hps-bootstrap ips-standdown --resume --apply"
+  exit 0
+fi
+
+set_autostart true "${configured[@]}" || { printf 'hps-ips-standdown: cannot write %s\n' "$CONF" >&2; exit 1; }
+for ((i = ${#configured[@]} - 1; i >= 0; i--)); do
+  p=${configured[i]}
+  running "$p" || "$SCTL" -c "$CONF" start "$p" > /dev/null 2>&1 || true
+  if running "$p"; then
+    say "$p: running"
+  else
+    say "$p: not running"
+    fail=1
+  fi
+done
+if ((fail)); then
+  say "FAILED: a program did not start; the mark stays"
+  exit 1
+fi
+rm -f "$MARK"
+say "done: ${#configured[@]} programs running; the mark is removed"
+exit 0
