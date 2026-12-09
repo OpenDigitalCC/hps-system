@@ -237,17 +237,31 @@ sub ips_log ($self, %o) {
 # the boot server container of that host through the gate of the operator API (ips-admin/ips-admin-exec of the container) and returns
 # its output and exit code (docs/BOOTSTRAP.md, "Operator verbs in the container"). The verb and every argument are checked here and
 # again by the script: a token of 1 to 256 characters of A-Z a-z 0-9 _ . , : = @ + -, no "..", at most 64; no "/" and nothing else.
-# A verb that takes confidential input or prints a confidential result is refused here and by the script. Returns
-# { rc, stdout, stderr, mac, script, args }.
+# A verb that takes confidential input or prints a confidential result is refused here and by the script, except the two of @OP_INPUT,
+# which are open with an input (input => BYTES, the form `ips-op HOST --input VERB`): the node script ips-op-input, declared input=raw,
+# runs them with the input as the standard input of the verb. With an input any other verb is refused (exit 3, nothing sent); without
+# one the six stay refused. The input is at most 262144 bytes and not empty; it travels only as the run's input, never as an argument.
+# Returns { rc, stdout, stderr, mac, script, args }.
 our @OP_NO_INPUT = qw(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue);
+our @OP_INPUT = qw(hps-workload-define hps-issues-input);
+our $OP_INPUT_MAX = 262144;
 sub ips_op ($self, %o) {
     my $mac = $self->bsl_mac($o{host});
     my $verb = $o{verb};
     my @a = @{ $o{args} // [] };
+    my $input = $o{input};
     fail_with(2, 'ips-op takes a verb after the host (hps-onboard, hps-issues, hps-node, ...)') unless defined $verb && length $verb;
     fail_with(2, "the verb is a tool name of the operator API (lower case letters, digits and -): $verb") unless $verb =~ /\A[a-z][a-z0-9-]{0,39}\z/;
-    fail_with(2, "$verb takes a confidential input or prints a confidential result: it is not open through ips-op")
-        if grep { $_ eq $verb } @OP_NO_INPUT;
+    if (defined $input) {
+        fail_with(3, "$verb does not take an input through ips-op --input: only " . join(' and ', @OP_INPUT) . ' do')
+            unless grep { $_ eq $verb } @OP_INPUT;
+        fail_with(3, 'the input is empty') unless length $input;
+        fail_with(3, "the input is over $OP_INPUT_MAX bytes (256 KiB)") if length($input) > $OP_INPUT_MAX;
+    }
+    else {
+        fail_with(2, "$verb takes a confidential input or prints a confidential result: it is not open through ips-op without --input")
+            if grep { $_ eq $verb } @OP_NO_INPUT;
+    }
     fail_with(2, 'at most 64 arguments') if @a > 64;
     my $n = 0;
     for my $x (@a) {
@@ -257,8 +271,9 @@ sub ips_op ($self, %o) {
         fail_with(2, "argument $n contains '..'") if $x =~ /\.\./;
     }
     my @args = ($verb, @a);
-    my $res = $self->{runner}->call(mac => $mac, script => 'ips-op', args => \@args);
-    return { %$res, mac => $mac, script => 'ips-op', args => \@args };
+    my $script = defined $input ? 'ips-op-input' : 'ips-op';
+    my $res = $self->{runner}->call(mac => $mac, script => $script, args => \@args, (defined $input ? (input => $input) : ()));
+    return { %$res, mac => $mac, script => $script, args => \@args };
 }
 
 # bsl_mac($host): the host key of a registered host of TYPE BSL, else the refusal

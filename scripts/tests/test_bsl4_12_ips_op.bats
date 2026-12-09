@@ -12,6 +12,7 @@ bats_require_minimum_version 1.5.0
 setup() {
   bsl2_setup
   S="$ROOT/bootstrap/scripts/ips-op"
+  I="$ROOT/bootstrap/scripts/ips-op-input"
   STATE="$TEST_DIR/state"
   mkdir -p "$STATE"
   printf '%s\n' 'STATE_MOUNT=/var/lib/hps-ips' 'IPS_ADDRESS=192.0.2.5' > "$TEST_DIR/persist/bootstrap.conf"
@@ -29,6 +30,11 @@ case $1 in
   inspect) cat "$TEST_DIR/cstate"; [[ $(cat "$TEST_DIR/cstate") != none ]] || exit 125 ;;
   exec)
     env | cut -d= -f1 | sort > "$TEST_DIR/execenv"
+    # with -i the runtime reads its standard input: keep it byte for byte, and what the private work directory looked like meanwhile
+    if [[ $2 == -i ]]; then
+      cat > "$TEST_DIR/stdin.got"
+      stat -c '%a %n' "$TEST_DIR"/ips-op-input.*/in "$TEST_DIR"/ips-op-input.* > "$TEST_DIR/workstat" 2>&1 || true
+    fi
     if [[ -n ${SHIM_EXEC_SLEEP:-} ]]; then exec sleep "$SHIM_EXEC_SLEEP"; fi
     if [[ -n ${SHIM_EXEC_BIG:-} ]]; then
       if [[ $SHIM_EXEC_BIG == lines ]]; then seq 1 3000; else for i in $(seq 1 700); do printf '%01000d\n' "$i"; done; fi
@@ -58,7 +64,7 @@ done
 printf '%s\n' "${envs[@]}" > "$TEST_DIR/unitenv"
 plumb=("TEST_DIR=$TEST_DIR")
 for v in SHIM_EXEC_SLEEP SHIM_EXEC_BIG; do [[ -z ${!v:-} ]] || plumb+=("$v=${!v}"); done
-exec env -i "${envs[@]}" "${plumb[@]}" "$@" < /dev/null
+exec env -i "${envs[@]}" "${plumb[@]}" "$@"
 EOF
   chmod +x "$TEST_DIR/bin/systemd-run"
   export HPS_IPSOP_SYSTEMD_RUN="$TEST_DIR/bin/systemd-run"
@@ -263,6 +269,182 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
   grep -q -- '--setenv "PATH=\$PATH" --setenv "CONTAINERS_STORAGE_CONF=\$conf" -- \\$' "$S"
   grep -q '^GATE=/srv/hps-system/ips-admin/ips-admin-exec$' "$S"
   grep -q '^CALLER=layer-host$' "$S"
+}
+
+# ---- ips-op-input: the input form, for hps-workload-define and hps-issues-input ---------------------------------------------------
+
+MARK=SECRETMARK-4711
+
+# an input with every kind of byte, a NUL and no final newline, holding the marker
+make_input() {
+  { printf '{"name":"w1","note":"%s"}\n\000\377\001 tail' "$MARK"; } > "$TEST_DIR/in"
+}
+# the marker is nowhere a leak could be: the calls (argv), the unit's and the runtime's environment, the output
+no_leak() {
+  never "$MARK" "$TEST_DIR/calls" && never "$MARK" "$TEST_DIR/unitenv" && never "$MARK" "$TEST_DIR/execenv" && [[ "$output" != *"$MARK"* ]]
+}
+# the private work directory is gone
+work_gone() { [ -z "$(ls -d "$TEST_DIR"/ips-op-input.* 2> /dev/null)" ]; }
+
+@test "ips-op-input: the one podman exec has -i, the input reaches its standard input byte for byte, and the gate is given the verb as an input run is" {
+  make_input
+  run bash "$I" hps-workload-define w1 --dry-run < "$TEST_DIR/in"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"one"* && "$output" == *"two"* ]]
+  grep -qxF "systemd-run|--wait|--collect|--quiet|--pipe|--expand-environment=no|--setenv|PATH=$PATH|--setenv|CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf|--|timeout|--kill-after=5|300|$TEST_DIR/bin/podman|exec|-i|--user|root|--env|ENVEXEC_CALLER_NAME=layer-host|--|hps-ips|/srv/hps-system/ips-admin/ips-admin-exec|hps-workload-define|w1|--dry-run" "$TEST_DIR/calls"
+  grep -qxF "podman|exec|-i|--user|root|--env|ENVEXEC_CALLER_NAME=layer-host|--|hps-ips|/srv/hps-system/ips-admin/ips-admin-exec|hps-workload-define|w1|--dry-run CSC=$TEST_DIR/storage.conf" "$TEST_DIR/calls"
+  [ "$(wc -l < "$TEST_DIR/calls")" -eq 3 ]
+  [ "$(cut -d'|' -f1,2 "$TEST_DIR/calls" | tr '\n' ' ')" = "podman|inspect systemd-run|--wait podman|exec " ]
+  cmp "$TEST_DIR/in" "$TEST_DIR/stdin.got"
+  # while it ran: the directory 0700 and the input file 0600
+  grep -q "^600 $TEST_DIR/ips-op-input\.[0-9]*/in\$" "$TEST_DIR/workstat"
+  grep -q "^700 $TEST_DIR/ips-op-input\.[0-9]*\$" "$TEST_DIR/workstat"
+  # the line logged: the verb, the arguments and the byte count
+  [[ "$output" == *"[ips-op-input] run tool=hps-workload-define args=w1 --dry-run bytes=$(stat -c %s "$TEST_DIR/in") caller=layer-host"* ]]
+  work_gone
+  no_leak
+  [ "$(cat "$TEST_DIR/unitenv")" = "PATH=$PATH
+CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
+}
+
+@test "ips-op-input: hps-issues-input takes its text the same way" {
+  printf '%s\n' "a sentence $MARK" > "$TEST_DIR/in"
+  run bash "$I" hps-issues-input resolve 20261112-001 --by - < "$TEST_DIR/in"
+  [ "$status" -eq 0 ]
+  grep -q '^podman|exec|-i|.*|hps-issues-input|resolve|20261112-001|--by|-' "$TEST_DIR/calls"
+  cmp "$TEST_DIR/in" "$TEST_DIR/stdin.got"
+  work_gone
+  no_leak
+}
+
+@test "ips-op-input: the input file and its directory are removed on a failure of the verb, a refused container and a time-out" {
+  make_input
+  echo 7 > "$TEST_DIR/exec.rc"
+  echo "hps-workload: bad definition" > "$TEST_DIR/exec.err"
+  run bash "$I" hps-workload-define w1 < "$TEST_DIR/in"
+  [ "$status" -eq 7 ]
+  [[ "$output" == *"bad definition"* ]]
+  cmp "$TEST_DIR/in" "$TEST_DIR/stdin.got"
+  work_gone
+  no_leak
+  echo 126 > "$TEST_DIR/exec.rc"
+  run bash "$I" hps-workload-define w1 < "$TEST_DIR/in"
+  [ "$status" -eq 5 ]
+  work_gone
+  no_leak
+  echo 0 > "$TEST_DIR/exec.rc"
+  : > "$TEST_DIR/exec.err"
+  SHIM_EXEC_SLEEP=20 HPS_IPSOP_TIMEOUT=1 run bash "$I" hps-workload-define w1 < "$TEST_DIR/in"
+  [ "$status" -eq 124 ]
+  [[ "$output" == *"no end after 1s"* ]]
+  work_gone
+  no_leak
+}
+
+@test "ips-op-input: a verb other than the two is refused, exit 3, one line, and nothing is run" {
+  make_input
+  local v
+  for v in hps-bmc-credential hps-cluster-config-apply hps-tenant-define hps-tenant-login-issue hps-onboard hps-nothing; do
+    run bash "$I" "$v" x < "$TEST_DIR/in"
+    [ "$status" -eq 3 ] || { echo "$v -> $status: $output"; return 1; }
+    [[ "$output" == *"refused: $v does not take an input through ips-op-input"* ]]
+    [ "$(echo "$output" | wc -l)" -eq 1 ]
+    nothing_run
+    work_gone
+  done
+}
+
+@test "ips-op-input: the four verbs of the gate that stay refused are the gate's list less the two" {
+  make_input
+  local l v list
+  list=""
+  for l in IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS; do
+    list="$list $(sed -n "s/^$l=(\(.*\))\$/\1/p" "$ROOT/lib/functions.d/ips-admin-functions.sh")"
+  done
+  [ "$(echo $list | wc -w)" -eq 6 ]
+  for v in $list; do
+    run bash "$I" "$v" x < "$TEST_DIR/in"
+    case $v in
+      hps-workload-define | hps-issues-input) [ "$status" -eq 0 ] || { echo "$v: $output"; return 1; } ;;
+      *) [ "$status" -eq 3 ] || { echo "$v: $output"; return 1; } ;;
+    esac
+  done
+}
+
+@test "ips-op-input: no input, an empty input and an input over 256 KiB are refused; 256 KiB exactly goes through" {
+  run bash "$I" hps-workload-define w1 < /dev/null
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"the input is empty"* ]]
+  nothing_run
+  work_gone
+  head -c 262145 /dev/zero | tr '\0' 'x' > "$TEST_DIR/big"
+  run bash "$I" hps-workload-define w1 < "$TEST_DIR/big"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"over 262144 bytes"* ]]
+  nothing_run
+  work_gone
+  head -c 262144 /dev/zero | tr '\0' 'x' > "$TEST_DIR/big"
+  run bash "$I" hps-workload-define w1 < "$TEST_DIR/big"
+  [ "$status" -eq 0 ]
+  cmp "$TEST_DIR/big" "$TEST_DIR/stdin.got"
+  grep -q 'bytes=262144 ' <<< "$output"
+  work_gone
+}
+
+@test "ips-op-input: the policy, the state volume and the container are checked as for ips-op, and a refusal runs nothing" {
+  make_input
+  printf '%s\n' 'STATE_MOUNT=/var/lib/hps-ips' 'IPS_OP=no' > "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$I" hps-workload-define w1 < "$TEST_DIR/in"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"IPS_OP=no"* ]]
+  nothing_run
+  printf '%s\n' 'STATE_MOUNT=/var/lib/hps-ips' > "$TEST_DIR/persist/bootstrap.conf"
+  rm -f "$STATE/ips-seed.meta"
+  run bash "$I" hps-workload-define w1 < "$TEST_DIR/in"
+  [ "$status" -eq 3 ]
+  nothing_run
+  printf 'new_cluster=lab2\n' > "$STATE/ips-seed.meta"
+  HPS_IPSCMD_STATE_MOUNTED=0 run bash "$I" hps-workload-define w1 < "$TEST_DIR/in"
+  [ "$status" -eq 3 ]
+  nothing_run
+  HPS_IPS_STORAGE_CONF="$TEST_DIR/none.conf" run bash "$I" hps-workload-define w1 < "$TEST_DIR/in"
+  [ "$status" -eq 3 ]
+  nothing_run
+  echo exited > "$TEST_DIR/cstate"
+  run bash "$I" hps-workload-define w1 < "$TEST_DIR/in"
+  [ "$status" -eq 3 ]
+  no_exec
+  work_gone
+  no_leak
+}
+
+@test "ips-op-input: a hostile argument is exit 2 and nothing is run; a bad verb name too" {
+  make_input
+  local a
+  for a in 'a;b' 'a b' '$(id)' '/etc/passwd' 'a..b' "a'b" '' ; do
+    run bash "$I" hps-workload-define "$a" < "$TEST_DIR/in"
+    [ "$status" -eq 2 ] || { echo "[$a] -> $status: $output"; return 1; }
+    nothing_run
+  done
+  run bash "$I" 'HPS-X' w1 < "$TEST_DIR/in"
+  [ "$status" -eq 2 ]
+  run bash "$I" < "$TEST_DIR/in"
+  [ "$status" -eq 2 ]
+  nothing_run
+}
+
+@test "ips-op-input: allowlisted with the bootstrap profile and input=raw, one podman exec with -i, the input only from a file of the private directory" {
+  grep -qx 'ips-op-input profile=bootstrap input=raw' "$ROOT/bootstrap/allowlist"
+  [ -x "$I" ]
+  [ "$(grep -c 'exec -i --user root' "$I")" -eq 1 ]
+  [ "$(grep -c '^timeout .*"\$SYSTEMD_RUN" --wait --collect --quiet --pipe' "$I")" -eq 1 ]
+  grep -q '< "\$work/in" > "\$work/out" 2> "\$work/err"' "$I"
+  grep -q '^GATE=/srv/hps-system/ips-admin/ips-admin-exec$' "$I"
+  grep -q '^CALLER=layer-host$' "$I"
+  grep -q '^trap cleanup EXIT$' "$I"
+  # the input is never put in a variable, an argument or the environment: the only reader of standard input is the one head into the file
+  [ "$(grep -c 'head -c "\$((IN_MAX + 1))" > "\$work/in"' "$I")" -eq 1 ]
+  never -E 'cat|read |mapfile|\$\(<' <(grep -v '^ *#' "$I" | grep -E '/in\b|stdin|input')
 }
 
 # ---- ips-status and ips-net ------------------------------------------------------------------------------------------------------

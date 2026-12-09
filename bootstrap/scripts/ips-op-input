@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+#
+# ips-op-input - run one operator verb that takes an input in the boot server container of this disk host, with the input, and return its
+# output and exit code.
+#
+# A ctrl-exec node script of the bootstrap layer (profile bootstrap, input=raw), run as root by the agent through
+# `hps-bootstrap ips-op HOST --input VERB [ARG ...]` (docs/BOOTSTRAP.md, "Operator verbs in the container"). It is ips-op with an input: the
+# same checks, the same single `podman exec` of the gate of the container's operator API, the same identity, bounds, time limit and exit
+# codes. The input is the standard input of this script (the run's confidential input, as the operator API gives it to an input=raw script).
+#
+# Usage: ips-op-input VERB [ARG ...]      (the input on standard input)
+#
+# Which verbs: exactly two, hps-workload-define (a workload definition, JSON) and hps-issues-input (the free text of hps-issues resolve, note
+# or open). Any other verb is refused, exit 3, with the container not touched: hps-bmc-credential, hps-cluster-config-apply,
+# hps-tenant-define and hps-tenant-login-issue stay closed, because they carry or return a secret. The gate sees the verb as the operator API
+# gives it for an input run: /srv/hps-system/ips-admin/ips-admin-exec VERB ARG ..., with the input on its standard input.
+#
+# The input: at most 262144 bytes (256 KiB) and not empty, else refused (exit 3). It is written to a file under a private directory of this
+# run (mode 0700, on /run, which is memory) with mode 0600, and that file is opened as the standard input of systemd-run, which with --pipe
+# is the standard input of the transient unit and so of `podman exec -i` and of the gate. It is never a command line argument, never in an
+# environment, never in a variable of this script, never in a log: what is logged is the verb, the arguments and the number of bytes. The
+# directory is removed on every exit (success, refusal, failure, time-out, TERM, INT, HUP); the input file is removed as soon as the call
+# has ended. What the verb itself prints is returned as for ips-op.
+#
+# Checked here as for ips-op: the verb is a tool name (a-z, 0-9, -); each argument is 1 to 256 characters of A-Z a-z 0-9 _ . , : = @ + -
+# and holds no "..", at most 64. Refused, with the container not touched, exit 3: a verb other than the two; standard input that is a
+# terminal, empty or over the bound; a host whose policy does not allow it (IPS_OP=no, or no IPS_OP and a cluster not made by
+# ips-seed --new-cluster; ips_op_policy of hps-conf.sh); a state volume that is not mounted; no storage configuration; a container that is
+# not running. A bad argument is exit 2.
+#
+# Output: as ips-op (stdout at most 2000 lines and 512 KiB, stderr at most 200 lines and 64 KiB, printable ASCII only, a cut said in a
+# last line). Time: stopped after 300 seconds, exit 124 and a line on stderr. Exit: the verb's own code, except 5 (the runtime ended with
+# 125 or 126: the container could not be entered, the verb did not run).
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPS_DIR, HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_STORAGE_CONF, HPS_IPSOP_PODMAN,
+# HPS_IPSOP_SYSTEMD_RUN, HPS_IPSOP_TIMEOUT (seconds), HPS_IPSOP_TMP (the directory for the private work directory).
+
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+PODMAN=${HPS_IPSOP_PODMAN:-podman}
+SYSTEMD_RUN=${HPS_IPSOP_SYSTEMD_RUN:-systemd-run}
+LIMIT=${HPS_IPSOP_TIMEOUT:-300}
+OUT_LINES=2000 OUT_BYTES=524288 ERR_LINES=200 ERR_BYTES=65536
+IN_MAX=262144
+CONTAINER=hps-ips
+GATE=/srv/hps-system/ips-admin/ips-admin-exec
+CALLER=layer-host
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "ips-op-input: hps-conf.sh not found" >&2; exit 4; }
+
+log() { printf '[ips-op-input] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '/^# Usage:/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+# ---- the arguments ---------------------------------------------------------------------------------------------------------------
+(($# >= 1)) || { log "a verb is needed"; usage; }
+TOOL=$1
+shift
+[[ $TOOL =~ ^[a-z][a-z0-9-]{0,39}$ ]] || { log "the verb is a tool name of the operator API (a-z, 0-9 and -, at most 40 characters)"; usage; }
+(($# <= 64)) || { log "at most 64 arguments"; usage; }
+TOKEN_RE='^[A-Za-z0-9_.,:=@+-]{1,256}$'
+n=0
+for a in "$@"; do
+  n=$((n + 1))
+  [[ $a =~ $TOKEN_RE ]] || { log "argument $n is not a plain token (letters, digits and _ . , : = @ + - only, 1 to 256 characters; no / and no space)"; usage; }
+  [[ $a != *..* ]] || { log "argument $n contains '..'"; usage; }
+done
+case $TOOL in
+  hps-workload-define | hps-issues-input) ;;
+  *) refuse "$TOOL does not take an input through ips-op-input: only hps-workload-define and hps-issues-input do" ;;
+esac
+[[ ! -t 0 ]] || refuse "the input is the standard input, and it is a terminal"
+
+# ---- the input -------------------------------------------------------------------------------------------------------------------
+# A private directory, removed on every way out. The input goes from standard input into a file of it, bounded, and is never held in a
+# variable. head reads one byte more than the bound, so that an input over it is seen and refused.
+[[ $LIMIT =~ ^[1-9][0-9]{0,3}$ ]] || LIMIT=300
+work=${HPS_IPSOP_TMP:-/run}/ips-op-input.$$
+cleanup() { rm -rf -- "$work"; }
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT HUP
+rm -rf -- "$work"
+mkdir -m 0700 -- "$work"
+head -c "$((IN_MAX + 1))" > "$work/in" || true
+bytes=$(stat -c %s -- "$work/in")
+((bytes > 0)) || refuse "the input is empty"
+((bytes <= IN_MAX)) || refuse "the input is over $IN_MAX bytes (256 KiB)"
+
+# ---- the policy and the container ------------------------------------------------------------------------------------------------
+dir=/var/lib/hps-ips
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+dir=$(conf_get STATE_MOUNT /var/lib/hps-ips)
+dir=${HPS_IPS_DIR:-$dir}
+[[ $dir =~ ^/[A-Za-z0-9_./-]+$ && $dir != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$dir'"
+ips_state_mounted "$dir" || refuse "the state volume is not mounted at $dir (hps-state.target): the container's cluster is on it"
+ips_op_policy "$dir" || refuse "operator verbs are not allowed on this host: $IPS_OP_WHY"
+
+conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf}
+[[ -r $conf ]] || refuse "the container is not known: no storage configuration $conf (hps-ips.service has not started since the boot)"
+export CONTAINERS_STORAGE_CONF=$conf
+state=$($PODMAN inspect --format '{{.State.Status}}' "$CONTAINER" 2> /dev/null || true)
+state=${state//[^a-z]/}
+[[ $state == running ]] || refuse "the boot server container is not running (container: ${state:-none})"
+
+# ---- the call --------------------------------------------------------------------------------------------------------------------
+log "run tool=$TOOL args=$* bytes=$bytes caller=$CALLER container=$CONTAINER"
+rc=0
+# As ips-op (one `podman exec` as a transient unit of systemd, the environment exactly PATH and CONTAINERS_STORAGE_CONF, `--` before the
+# command), with two differences: `-i` on podman exec, and the standard input of systemd-run is the input file instead of /dev/null. With
+# --pipe that file is the standard input of the unit, which `podman exec -i` hands to the gate.
+timeout --kill-after=5 "$((LIMIT + 20))" "$SYSTEMD_RUN" --wait --collect --quiet --pipe --expand-environment=no \
+  --setenv "PATH=$PATH" --setenv "CONTAINERS_STORAGE_CONF=$conf" -- \
+  timeout --kill-after=5 "$LIMIT" "$PODMAN" exec -i --user root --env "ENVEXEC_CALLER_NAME=$CALLER" -- "$CONTAINER" "$GATE" "$TOOL" "$@" \
+  < "$work/in" > "$work/out" 2> "$work/err" || rc=$?
+rm -f -- "$work/in"
+
+# show FILE LINES BYTES [stderr]: the file bounded, printable ASCII, and a line that says what was cut
+show() {
+  local f=$1 maxl=$2 maxb=$3 to=${4:-} tl tb
+  tl=$(wc -l < "$f")
+  tb=$(stat -c %s -- "$f")
+  if [[ $to == stderr ]]; then
+    head -n "$maxl" -- "$f" | head -c "$maxb" | tr -c '[:print:]\n\t' '?' >&2 || true
+    if ((tl > maxl || tb > maxb)); then echo "[ips-op-input: stderr cut at $maxl lines or $((maxb / 1024)) KiB; it was $tl lines, $tb bytes]" >&2; fi
+  else
+    head -n "$maxl" -- "$f" | head -c "$maxb" | tr -c '[:print:]\n\t' '?' || true
+    if ((tl > maxl || tb > maxb)); then echo "[ips-op-input: output cut at $maxl lines or $((maxb / 1024)) KiB; it was $tl lines, $tb bytes]"; fi
+  fi
+}
+show "$work/out" "$OUT_LINES" "$OUT_BYTES"
+show "$work/err" "$ERR_LINES" "$ERR_BYTES" stderr
+if ((rc == 124 || rc == 137)); then
+  log "no end after ${LIMIT}s: the call was stopped; the verb may still be running in the container (its audit line has no end line yet)"
+  rc=124
+elif ((rc == 125 || rc == 126)); then
+  log "the container could not be entered: podman exec ended with $rc, so the verb did not run (its stderr is above)"
+  rc=5
+fi
+exit "$rc"

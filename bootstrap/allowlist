@@ -19,7 +19,8 @@
 # (hps-bootstrap ips-log). ips-op takes a verb of the operator API and its arguments (each a plain token, checked by the verb and again by the
 # script), runs that one verb in the boot server container through the gate of the container's operator API, and prints its output; it refuses
 # unless the container's cluster was made by ips-seed --new-cluster or bootstrap.conf has IPS_OP=yes (hps-bootstrap ips-op; docs/BOOTSTRAP.md,
-# "Operator verbs in the container"). bootstrap-ips-net also takes --allow-op and --deny-op, which set IPS_OP.
+# "Operator verbs in the container"). ips-op-input is ips-op with an input (input=raw): it runs only hps-workload-define or hps-issues-input,
+# with the run's input (at most 256 KiB) as the standard input of the verb (hps-bootstrap ips-op HOST --input VERB). bootstrap-ips-net also takes --allow-op and --deny-op, which set IPS_OP.
 # bootstrap-ips-resources fetches named sets of the boot server's hps-resources, over the boot server's HTTP and driven by a manifest the
 # boot server made at the call, into srv/hps-resources of the state volume (hps-bootstrap ips-resources; docs/BOOTSTRAP.md, "Resources"). A dry
 # run unless --apply; it may run while the container runs.
@@ -51,6 +52,7 @@ disk-show profile=bootstrap
 ips-status profile=bootstrap
 ips-log profile=bootstrap
 ips-op profile=bootstrap
+ips-op-input profile=bootstrap input=raw
 bootstrap-cluster-vm profile=bootstrap
 cluster-vm-status profile=bootstrap
 bootstrap-host-vm profile=bootstrap

@@ -330,6 +330,80 @@ for my $v (@HPS::Bootstrap::Deploy::OP_NO_INPUT) {
     for my $arr (qw(IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS)) { push @gate, split ' ', ($fn =~ /^$arr=\((.*?)\)$/m)[0] // '' }
     is_deeply([ sort @HPS::Bootstrap::Deploy::OP_NO_INPUT ], [ sort @gate ], 'the verbs refused are those of the gate that take an input or print a confidential result');
 }
+# ---- ips-op with an input: the two verbs, the node script ips-op-input, the input as the run's input and nowhere else
+{
+    my $marker = 'SECRETMARK-4711';
+    my $in = qq({"name":"w1","note":"$marker"}\n) . "\0\377 tail";
+    my $n0 = @calls;
+    my $x = $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => [ 'w1', '--dry-run' ], input => $in);
+    is($calls[$n0]{script}, 'ips-op-input', 'with an input, the node script ips-op-input runs');
+    is("@{ $calls[$n0]{args} }", 'hps-workload-define w1 --dry-run', 'with the verb first, then its arguments');
+    is($calls[$n0]{input}, $in, 'the input is the input of the run, byte for byte');
+    unlike(join(' ', @{ $calls[$n0]{args} }), qr/\Q$marker\E/, 'and no byte of it is in an argument');
+    is($x->{script}, 'ips-op-input', 'the result names the script');
+    unlike(join(' ', map { defined $_ ? $_ : '' } @{$x}{qw(stdout stderr)}, @{ $x->{args} }), qr/\Q$marker\E/, 'nor in the result');
+    $n0 = @calls;
+    $d->ips_op(host => 'bsl1', verb => 'hps-issues-input', args => [ qw(resolve 20261112-001 --by -) ], input => "text\n");
+    is($calls[$n0]{script}, 'ips-op-input', 'hps-issues-input takes an input too');
+    $n0 = @calls;
+    $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['w1'], input => 'x' x 262144);
+    is(length $calls[$n0]{input}, 262144, 'an input of exactly 262144 bytes goes');
+    $n0 = @calls;
+    $d->ips_op(host => 'bsl1', verb => 'hps-onboard', args => ['list']);
+    is($calls[$n0]{script}, 'ips-op', 'with no input the script is ips-op');
+    ok(!exists $calls[$n0]{input}, 'and the run has no input');
+}
+for my $v (qw(hps-bmc-credential hps-cluster-config-apply hps-tenant-define hps-tenant-login-issue hps-onboard hps-nothing)) {
+    refused(3, qr/does not take an input through ips-op --input/, "ips-op --input with $v", sub { $d->ips_op(host => 'bsl1', verb => $v, args => ['x'], input => 'data') });
+}
+refused(3, qr/the input is empty/, 'ips-op --input with an empty input', sub { $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['w1'], input => '') });
+refused(3, qr/over 262144 bytes/, 'ips-op --input with 262145 bytes', sub { $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['w1'], input => 'x' x 262145) });
+refused(2, qr/argument 1 is not a plain token/, 'ips-op --input with a hostile argument', sub { $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['a;b'], input => 'data') });
+refused(3, qr/not a bootstrap layer host/, 'ips-op --input on a TCH host', sub { $d->ips_op(host => 'tch1', verb => 'hps-workload-define', args => ['w1'], input => 'data') });
+refused(2, qr/confidential input.*without --input/, 'the two verbs without --input stay refused', sub { $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['w1']) });
+is_deeply([ sort @HPS::Bootstrap::Deploy::OP_INPUT ], [qw(hps-issues-input hps-workload-define)], 'the verbs open with an input are the two');
+{
+    my %no = map { $_ => 1 } @HPS::Bootstrap::Deploy::OP_NO_INPUT;
+    ok($no{$_}, "$_ (open with an input) is one of the six refused without it") for @HPS::Bootstrap::Deploy::OP_INPUT;
+    # the four that stay refused with --input are the gate's list less the two
+    my $fn = slurp("$Bin/../lib/functions.d/ips-admin-functions.sh");
+    my @gate;
+    for my $arr (qw(IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS)) { push @gate, split ' ', ($fn =~ /^$arr=\((.*?)\)$/m)[0] // '' }
+    my %open = map { $_ => 1 } @HPS::Bootstrap::Deploy::OP_INPUT;
+    is_deeply([ sort grep { !$open{$_} } @gate ], [qw(hps-bmc-credential hps-cluster-config-apply hps-tenant-define hps-tenant-login-issue)], 'the four that stay refused are the gate\'s input=raw and confidential verbs less the two');
+}
+# the command line: refusals before any host is called
+{
+    my $cli = "$Bin/../bin/hps-bootstrap";
+    my $run = sub {
+        my ($stdin, @a) = @_;
+        my $o = "$root/cli.out";
+        my $pid = fork;
+        die "fork: $!" unless defined $pid;
+        if (!$pid) {
+            open(STDIN, '<', $stdin) or die;
+            open(STDOUT, '>', $o) or die;
+            open(STDERR, '>&', \*STDOUT) or die;
+            exec($^X, "-I$Bin/../lib/perl", $cli, @a) or die "exec: $!";
+        }
+        waitpid($pid, 0);
+        return ($? >> 8, slurp($o));
+    };
+    spew("$root/empty", '');
+    spew("$root/some", "data\n");
+    my ($rc, $out) = $run->("$root/some", 'ips-op', 'bsl1', '--input', 'hps-bmc-credential', 'x');
+    is($rc, 3, 'the command line: --input with hps-bmc-credential is exit 3');
+    like($out, qr/\Ahps-bootstrap: hps-bmc-credential does not take an input through ips-op --input: only hps-workload-define and hps-issues-input do\n\z/, '... one line');
+    ($rc, $out) = $run->("$root/empty", 'ips-op', 'bsl1', '--input', 'hps-workload-define', 'w1');
+    is($rc, 3, 'the command line: an empty input is exit 3');
+    like($out, qr/the input is empty/, '... and says so');
+    spew("$root/big", 'x' x 262145);
+    ($rc, $out) = $run->("$root/big", 'ips-op', 'bsl1', '--input', 'hps-workload-define', 'w1');
+    is($rc, 3, 'the command line: an input over 262144 bytes is exit 3');
+    like($out, qr/over 262144 bytes/, '... and says so');
+    ($rc, $out) = $run->("$root/some", 'ips-op', 'bsl1', '--input');
+    isnt($rc, 0, 'the command line: --input with no verb is a usage error');
+}
 {
     my $n0 = @calls;
     $d->ips_net(host => 'bsl1', allow_op => 1);

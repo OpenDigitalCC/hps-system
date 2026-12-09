@@ -34,6 +34,10 @@ for my $n (@bootstrap_names) {
     ok(-f "$tree/bootstrap/scripts/$n", "$n: an allowlisted script of the layer is a file under bootstrap/scripts");
     like($allow{$n}, qr/^profile=bootstrap\b/, "$n: with the bootstrap profile");
 }
+# ips-op takes no input; ips-op-input is the same with an input (input=raw, as ips-state-receive is declared)
+is($allow{'ips-op'}, 'profile=bootstrap', 'ips-op is allowlisted with the bootstrap profile and no input');
+is($allow{'ips-op-input'}, 'profile=bootstrap input=raw', 'ips-op-input is allowlisted with the bootstrap profile and input=raw');
+ok(-x "$tree/bootstrap/scripts/ips-op-input", 'ips-op-input is an executable file of the layer\'s scripts');
 is_deeply([ sort grep { $allow{$_} =~ /profile=node/ } keys %allow ], [ sort(@nodes, 'bundle-refresh') ], 'the allowlist holds exactly the node scripts of the layer, and bundle-refresh, with the node profile');
 
 # no storage, pool, mirror or iSCSI script: the base holds no pool
