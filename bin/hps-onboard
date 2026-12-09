@@ -34,7 +34,7 @@ Usage:
       whether its last init succeeded (FAILED marks a failed init).
   hps-onboard show <host> [--json]
       <host> is a MAC (any format) or a registry host name (the whole name or its first label), as the label verbs take it; show, set-key,
-      unset-key, nets, repin, boot-mode, accept-move and forget take one. A name no host has is refused (exit 4), and a name more than one host
+      unset-key, nets, repin, boot-mode, accept-move, retype and forget take one. A name no host has is refused (exit 4), and a name more than one host
       has is refused naming the hosts (exit 3). assign and reaudit take the MAC of a held host (it has no name yet). show also prints a hand-opened pairing window.
   hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL,BASE --profile NAME \
       --os arch:name:version (--pin PIN | no pin with --profile STARTER)
@@ -45,13 +45,13 @@ Usage:
       first converged boot. Allowed: boot_bridge=br-NAME (the boot NIC bridge a VM on
       the provisioning network needs) and boot_console=ttyS0..ttyS3 (the serial port that
       carries the console of a netboot; unset: the image's own order).
-  hps-onboard add <mac> --type BSL --hostname NAME --ip A.B.C.D [--json]
-      Register a machine HPS does not boot (a plain Debian "bootstrap layer" host, role BSL): a host record
+  hps-onboard add <mac> --type BSL|BSL,BASE --hostname NAME --ip A.B.C.D [--json]
+      Register a machine HPS does not boot (a plain Debian "bootstrap layer" host, role BSL; BSL,BASE when it also runs the machines of the base as host VMs): a host record
       with STATE=UNMANAGED, the name and address you give, and who added it and when (added_by, added_at). It
       is never offered a network boot. The DHCP reservation and the DNS name are regenerated. Refused (3): a MAC
       already in the registry, a name or an address another host, a DHCP reservation, a workload NIC or an
       unexpired lease holds, an address outside the cluster's provisioning network (network_cidr), or the network or
-      broadcast address. Exit 2 for a malformed MAC, a name that is not one host label, or a type other than BSL.
+      broadcast address. Exit 2 for a malformed MAC, a name that is not one host label, or a type other than BSL and BSL,BASE.
       Its agent pairs when you open its window: hps-onboard pair-open. hps-onboard forget removes it.
   hps-onboard pair-open <host> [--seconds N]
       Open the pairing window of a host registered by hand (STATE UNMANAGED): <host> is a MAC or a host name,
@@ -62,6 +62,19 @@ Usage:
   hps-onboard set-key <host> --host-key NAME=VALUE [--host-key ...]
       Set an allowed host key on an already-assigned host (boot_bridge and boot_console).
       Both are read at boot: reboot the node for it to take effect.
+  hps-onboard retype <host> --type BSL,BASE|BASE [--powered-off] [--apply] [--json]
+      Change the TYPE of a known host in place: BASE to BSL,BASE (a host that network-boots the starter becomes a deployed
+      bootstrap layer host that runs its machines as host VMs), and BSL,BASE back to BASE. Nothing else is a retype. A DRY RUN
+      unless --apply: it prints every key it would change (old and new value) and the keys it keeps. Forward it sets TYPE
+      BSL,BASE and STATE UNMANAGED (as add leaves it), keeps the MACs, hostname, address, audit and hardware evidence,
+      zfs_hostid, BMC keys and credential link, boot_bridge, and resets what belongs to the starter life (pairing and the
+      ctrl-exec agent registration, init results, OS and profile, storage_state); TYPE, STATE, OS and profile go into the
+      key retype_prev, and --type BASE writes them back (STATE NETWORK_BOOT: the host network-boots the starter as before).
+      Refused (3), nothing written: another type change; forward, a host with workloads recorded on it (named; release them
+      with hps-workload release) or not in STATE NETWORK_BOOT; back, a host with host VMs or a cluster VM, not in STATE
+      UNMANAGED or with no retype_prev; a host not known to be powered off. The product cannot read a machine's power: it
+      accepts powered_off_at (hps-node power-off) and refuses a BMC power-on after it; with no such record the operator says
+      --powered-off. One event line is logged. docs/BOOTSTRAP.md, "Moving a base host to the layer".
   hps-onboard reservations [--json]
       The DHCP reservations the boot server generated (services/dhcp_addresses), read only,
       per host: name, address, the MAC that holds the reservation (the one the host last booted
@@ -300,6 +313,7 @@ my %VERB_OPTS = (
     list           => [],
     show           => [],
     add            => [qw(type hostname ip)],
+    retype         => [qw(type apply powered-off)],
     'pair-open'    => [qw(seconds)],
     assign         => [qw(type profile os pin storage host-key)],
     'set-key'      => [qw(host-key)],
@@ -323,7 +337,7 @@ sub unsupported_option {
     my ($cmd, $given) = @_;
     my $ok = $VERB_OPTS{$cmd} or return;
     my %ok = map { $_ => 1 } @$ok;
-    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key hostname ip seconds version)) {
+    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key hostname ip seconds version apply powered-off)) {
         return $o if $given->{$o} && !$ok{$o};
     }
     return;
@@ -332,17 +346,18 @@ sub unsupported_option {
 sub main {
     my @argv = @_;
     my @host_keys;
-    my ($json, $type, $profile, $os, $pin, $storage, $to_latest, $attach, $all, $dry, $force, $starter, $pinned, $hostname, $ip, $seconds, $off, $bversion);
+    my ($json, $type, $profile, $os, $pin, $storage, $to_latest, $attach, $all, $dry, $force, $starter, $pinned, $hostname, $ip, $seconds, $off, $bversion, $apply, $poff);
     my $cmd = shift @argv // return usage('command required');
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'type=s' => \$type, 'profile=s' => \$profile,
-        'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'off' => \$off, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned, 'hostname=s' => \$hostname, 'ip=s' => \$ip, 'seconds=s' => \$seconds, 'version=s' => \$bversion,
+        'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'off' => \$off, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned, 'hostname=s' => \$hostname, 'ip=s' => \$ip, 'seconds=s' => \$seconds, 'version=s' => \$bversion, 'apply' => \$apply, 'powered-off' => \$poff,
     ) or return usage();
     if (my $bad = unsupported_option($cmd, {
             'dry-run' => $dry, force => $force, attach => defined $attach, 'to-latest' => $to_latest,
             starter => $starter, pinned => $pinned, type => defined $type, profile => defined $profile,
             os => defined $os, pin => defined $pin, storage => defined $storage, 'host-key' => scalar(@host_keys),
-            hostname => defined $hostname, ip => defined $ip, seconds => defined $seconds, off => $off, version => defined $bversion })) {
+            hostname => defined $hostname, ip => defined $ip, seconds => defined $seconds, off => $off, version => defined $bversion,
+            apply => $apply, 'powered-off' => $poff })) {
         print STDERR "hps-onboard $cmd: --$bad is not supported by this verb; nothing was changed\n";
         return $EXIT{usage};
     }
@@ -374,6 +389,23 @@ sub main {
                 print "  $_\n" for @{ $r->{steps} };
                 print "  note: $_\n" for @{ $r->{notes} };
                 print "  Next: hps-onboard deploy-boot $r->{hostname} (its next network boot is the bootstrap image), then hps-onboard pair-open $r->{hostname}, then start the machine from the network (docs/BOOTSTRAP.md, Deployment)\n";
+            }
+        }
+        elsif ($cmd eq 'retype') {
+            return usage('retype needs one host (a MAC or a host name)') unless @argv == 1;
+            my $r = $ob->retype($argv[0], to => $type, apply => $apply, powered_off => $poff);
+            if ($json) { print $js->encode($r) }
+            else {
+                my $who = $r->{mac} . (defined $r->{hostname} ? " ($r->{hostname})" : '');
+                print(($r->{dry_run} ? 'Dry run: would retype' : 'Retyped') . " host $who from TYPE $r->{from} to $r->{to}\n");
+                print "  powered off: $r->{powered_off}\n";
+                for my $c (@{ $r->{changes} }) {
+                    my ($o, $n) = map { !defined $_ ? '(unset)' : ref $_ ? JSON::PP->new->canonical->encode($_) : $_ } @$c{qw(old new)};
+                    print "  $c->{key}: $o -> $n\n";
+                }
+                print '  kept: ' . join(' ', @{ $r->{kept} }) . "\n";
+                print "  $_\n" for @{ $r->{steps} };
+                print "  Nothing was written; --apply writes it.\n" if $r->{dry_run};
             }
         }
         elsif ($cmd eq 'pair-open') {

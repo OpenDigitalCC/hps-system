@@ -921,6 +921,165 @@ sub accept_move ($self, $mac, %opt) {
     return $res;
 }
 
+#--- retype: a BASE host becomes a bootstrap layer host, and back ---------------------
+# retype($host, to => 'BSL,BASE'|'BASE', apply => 0|1, powered_off => 0|1): change the TYPE of a known host IN PLACE, from BASE
+# (network-boots the starter, STATE NETWORK_BOOT) to BSL,BASE (a deployed bootstrap layer host that runs the machines of the base as
+# host VMs, STATE UNMANAGED as hps-onboard add leaves it), and the reverse. Nothing else is a retype. A dry run unless apply.
+#
+# What is kept is everything that is still true of the machine: identity (MAC, macs, audit and its hardware evidence, hostname, address,
+# netmask, zfs_hostid, labels), BMC keys and the credential link, boot_bridge, boot_console, nets, boot_mac_last. What is reset is what
+# belongs to the life the host leaves: the pairing and the agent registration, the init result, the profile and OS it booted, the
+# storage_state of a probe, the boot-stalled watch. Forward, the OS and profile (and TYPE and STATE) go into the key retype_prev; the
+# way back writes them out again, so the host network-boots the starter as before.
+#
+# Refused (kind refused, exit 3, nothing written): another change of TYPE; a host with workloads recorded on it (forward); a host
+# with host VMs or a cluster VM (back); a host in the wrong STATE; a host not known to be powered off (powered_off_at of
+# hps-node power-off, and no BMC power-on after it; the product cannot read the machine's power by itself, so without that record
+# the operator states it with powered_off => 1); a record that carries boot_mode_previous or system_pin_previous (forward); a way
+# back with no retype_prev.
+# Returns {mac, hostname, fqdn, from, to, dry_run, powered_off => text, steps => [text], changes => [{key, old, new}], kept => [key]}.
+my @RETYPE_STARTER_LIFE = qw(HOST_PROFILE PROFILE os_id system_pin repinned_at assigned_at FORCE_INSTALL last_boot_at ctrl_exec_paired_at ctrl_exec_paired
+    pair_reboots pair_fetch_at pair_window_at pair_failed_at boot_watch init_result init_result_prev init_ok storage_state storage_up_at
+    storage_down_at storage_last);
+my @RETYPE_LAYER_LIFE = qw(RESCUE bootstrap_version last_boot_at ctrl_exec_paired_at ctrl_exec_paired pair_reboots pair_fetch_at
+    pair_window_at pair_failed_at pair_open_at pair_open_by pair_open_seconds pair_open_used_at boot_watch init_result init_result_prev
+    init_ok state_generation);
+my @RETYPE_PREV_KEYS = qw(HOST_PROFILE PROFILE os_id system_pin assigned_at repinned_at);
+
+sub _type_words ($type) { my @w = sort grep { length } split /,/, ($type // ""); return @w }
+
+# The power of the machine as the registry knows it: (text) or a refusal.
+sub _retype_powered_off ($self, $m, $stated) {
+    my $reg = $self->{registry};
+    my $get = sub ($k) { my $v = $reg->host_exists($m, $k) ? $reg->host_get($m, $k) : undef; $v =~ s/\s+\z// if defined $v; $v };
+    my ($off, $on) = ($get->('powered_off_at'), $get->('bmc_power_on_at'));
+    if (defined $off && length $off) {
+        _fail('refused', "Host $m was powered off by hps-node power-off at $off, and the BMC powered it on again at $on: power it off again (hps-node power-off) before the retype")
+            if defined $on && $on =~ /\A[0-9]+\z/ && $off =~ /\A[0-9]+\z/ && $on > $off;
+        return "powered_off_at $off (hps-node power-off; cleared at the host's next network boot or pairing)";
+    }
+    return 'stated by the operator (--powered-off); the registry holds no powered_off_at' if $stated;
+    _fail('refused', "Host $m is not known to be powered off: the registry has no powered_off_at (set by hps-node power-off, cleared at its next network boot or pairing), "
+        . 'and the product cannot read the power of a machine itself. Power it off with hps-node power-off, or state that it is off with --powered-off');
+}
+
+sub retype ($self, $mac, %o) {
+    my $reg = $self->{registry};
+    my $m = $self->_host_key($mac);
+    _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
+    my $want = $o{to};
+    _fail('usage', 'retype needs --type BSL,BASE (from BASE) or --type BASE (from BSL,BASE)') unless defined $want && length $want;
+    my $to = join ',', sort map { uc } grep { length } split /,/, $want;
+    my @cur = _type_words($reg->host_get($m, 'TYPE'));
+    my $from = join ',', @cur;
+    my $fwd = $from eq 'BASE' && $to eq 'BASE,BSL';
+    my $back = $from eq 'BASE,BSL' && $to eq 'BASE';
+    my $shown_from = $reg->host_get($m, 'TYPE') // '';
+    $shown_from =~ s/\s+\z//;
+    $shown_from = '(none)' unless length $shown_from;
+    _fail('refused', "Host $m has TYPE $shown_from and is already of the type asked for: nothing to change") if $from eq $to;
+    _fail('refused', "Host $m: TYPE $shown_from to $want is not a retype this verb makes: only BASE to BSL,BASE, and BSL,BASE back to BASE")
+        unless $fwd || $back;
+    my $label = $to eq 'BASE' ? 'BASE' : 'BSL,BASE';
+    my $name = $reg->host_get($m, 'HOSTNAME');
+    my $agent = eval { $self->agent_name($m) };
+    _fail('refused', "Host $m has no usable FQDN: " . ($@ =~ s/\s+\z//r)) unless defined $agent;
+    my $state = $reg->host_get($m, 'STATE') // '';
+    $state =~ s/\s+\z//;
+    my $get = sub ($k) { my $v = $reg->host_exists($m, $k) ? $reg->host_get($m, $k) : undef; $v =~ s/\s+\z// if defined $v; $v };
+
+    # the refusals, all before anything is written
+    if ($fwd) {
+        _fail('refused', "Host $m is in state " . (length $state ? $state : '(none)') . ': only a BASE host that network-boots the starter (STATE NETWORK_BOOT) is retyped to a bootstrap layer host')
+            unless $state eq 'NETWORK_BOOT';
+        my @wl = $self->workloads_on($m);
+        _fail('refused', "Host $m still has workloads recorded on it as their compute host (" . join(', ', @wl)
+            . '): release each with hps-workload release (a machine that is a host VM of the layer is no workload) and retype again') if @wl;
+        my @prev = grep { $reg->host_exists($m, $_) } qw(boot_mode_previous system_pin_previous);
+        _fail('refused', "Host $m carries " . join(' and ', @prev) . ': hps-onboard accept-move (or boot-mode --pinned) first, so no pin is left named by a record the retype would not carry')
+            if @prev;
+    }
+    else {
+        _fail('refused', "Host $m is in state " . (length $state ? $state : '(none)') . ': only a bootstrap layer host (STATE UNMANAGED) is retyped back to BASE')
+            unless $state eq 'UNMANAGED';
+        my @vms = grep { $reg->host_exists($m, $_) } qw(host_vms cluster_vm);
+        _fail('refused', "Host $m still has " . join(' and ', map { $_ eq 'host_vms' ? 'host VMs' : 'a cluster VM' } @vms)
+            . ' recorded: take them away first (hps-bootstrap host-vm-remove HOST NAME --apply, or cluster-vm HOST --remove --apply)') if @vms;
+        _fail('refused', "Host $m has no retype_prev: it was not made a bootstrap layer host by hps-onboard retype, so there is no OS and profile to put back. "
+            . 'Forget it and assign it again (hps-onboard forget, then assign --type BASE --profile STARTER)')
+            unless $reg->host_exists($m, 'retype_prev');
+    }
+    my $prev_rec = $back ? eval { $reg->host_get_json($m, 'retype_prev') } : undef;
+    _fail('refused', "Host $m has a retype_prev that is not a record of values: it cannot be put back") if $back && ref $prev_rec ne 'HASH';
+    my $power = $self->_retype_powered_off($m, $o{powered_off});
+
+    # the changes: key, old value, new value (undef: removed)
+    my $by = $o{operator} // HPS::Event::acting_user('unknown');
+    my $stamp = $reg->timestamp;
+    my %new;     # key => new value, undef = remove
+    my @order;
+    my $put = sub ($k, $v) { push @order, $k unless exists $new{$k}; $new{$k} = $v };
+    if ($fwd) {
+        my %rec = map { $_ => $get->($_) } grep { defined $get->($_) } ('TYPE', 'STATE', @RETYPE_PREV_KEYS);
+        $rec{at} = $stamp;
+        $rec{by} = $by;
+        $put->('retype_prev', \%rec);
+        $put->($_, undef) for @RETYPE_STARTER_LIFE;
+        $put->('TYPE', 'BSL,BASE');
+        $put->('retyped_by', $by);
+        $put->('retyped_at', $stamp);
+        $put->('STATE', 'UNMANAGED');
+    }
+    else {
+        $put->($_, undef) for @RETYPE_LAYER_LIFE;
+        for my $k (@RETYPE_PREV_KEYS) { $put->($k, defined $prev_rec->{$k} && !ref $prev_rec->{$k} ? $prev_rec->{$k} : undef) }
+        $put->('retype_prev', undef);
+        $put->('TYPE', 'BASE');
+        $put->('retyped_by', $by);
+        $put->('retyped_at', $stamp);
+        $put->('STATE', (defined $prev_rec->{STATE} && !ref $prev_rec->{STATE} && length $prev_rec->{STATE}) ? $prev_rec->{STATE} : 'NETWORK_BOOT');
+    }
+    my @changes;
+    for my $k (@order) {
+        my $old = $reg->host_exists($m, $k) ? ($k eq 'retype_prev' ? eval { $reg->host_get_json($m, $k) } : $get->($k)) : undef;
+        my $nv = $new{$k};
+        my $same = (!defined $old && !defined $nv) || (defined $old && defined $nv && !ref $old && !ref $nv && $old eq $nv);
+        push @changes, { key => $k, old => $old, new => $nv } unless $same;
+    }
+    my %touched = map { $_->{key} => 1 } @changes;
+    my @kept = grep { !$touched{$_} && $_ ne 'UPDATED' } sort $reg->host_list($m);
+
+    my @steps = ("would remove ctrl-exec agent $agent (the pairing of the life the host leaves)",
+        'would write the keys below; STATE last',
+        'would leave the DHCP reservation and the DNS name as they are (address and name are kept)');
+    my $res = { mac => $m, hostname => $name, fqdn => $agent, from => $fwd ? 'BASE' : 'BSL,BASE', to => $label, dry_run => $o{apply} ? 0 : 1,
+                powered_off => $power, changes => \@changes, kept => \@kept, steps => \@steps, by => $by };
+    return $res unless $o{apply};
+
+    # apply: the agent registration first (a failure leaves the host as it was), then the keys, STATE last, then the event
+    @steps = ();
+    if (defined $self->_forget_cmd) {
+        my ($rc, $out) = $self->_hook('agent', $agent);
+        if ($rc == 0)    { push @steps, "removed ctrl-exec agent $agent" }
+        elsif ($rc == 4) { push @steps, "no ctrl-exec agent registered as $agent" }
+        else             { _fail('failed', "removing the ctrl-exec agent $agent failed (exit $rc); the host is as it was: $out") }
+    }
+    else { push @steps, "ctrl-exec agent $agent NOT removed: no forget hook (HPS_ONBOARD_FORGET_CMD)" }
+    for my $c (@changes) {
+        if (defined $c->{new}) { $reg->host_set($m, $c->{key}, $c->{new}) }
+        else                   { $reg->host_unset($m, $c->{key}) if $reg->host_exists($m, $c->{key}) }
+    }
+    push @steps, "host $m is TYPE $label, STATE " . ($new{STATE} // '-') . ' (' . scalar(@changes) . ' key(s) changed, ' . scalar(@kept) . ' kept)';
+    $res->{steps} = \@steps;
+    eval {
+        HPS::Event::log_event($self->{logger}, pri => 'notice', kind => 'node', subject => $name // $m, state => 'done',
+            text => "hps-onboard retype: host $m ($agent) changed from TYPE $res->{from} to $label by $by, STATE " . ($new{STATE} // '-')
+                . "; powered off: $power");
+        1;
+    };
+    return $res;
+}
+
 # The starter and its repository for OS/release are synced and read back clean.
 sub _starter_present ($self, $os, $ver) {
     my $rows = eval { HPS::Starter->new(resources => $self->{resources})->verify($os, $ver) };
