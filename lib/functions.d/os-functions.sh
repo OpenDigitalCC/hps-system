@@ -213,7 +213,7 @@ os_config_undefine_section() {
   fi
 
   # A frozen state refuses the removal (docs/STATE.md, "The freeze")
-  if hps_freeze_refuse_for "$db_path"; then
+  if declare -F hps_freeze_refuse_for > /dev/null 2>&1 && hps_freeze_refuse_for "$db_path"; then
     return 4
   fi
 

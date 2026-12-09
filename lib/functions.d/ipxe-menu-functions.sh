@@ -98,7 +98,7 @@ ipxe_init_handler() {
   # record about itself (last_boot_at, powered_off_at, boot_mac_last) is not recorded, and nothing else of the
   # boot changes. A host the registry does not know is not registered: it is refused with the freeze line.
   local frozen_line=""
-  frozen_line="$(hps_freeze_line)" || frozen_line=""
+  if declare -F hps_freeze_line > /dev/null 2>&1; then frozen_line="$(hps_freeze_line)" || frozen_line=""; fi
 
   if host_registry "$mac" exists; then
     hps_log info "Found config for $mac"

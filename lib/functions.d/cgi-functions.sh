@@ -59,7 +59,7 @@ cgi_frozen_refuse() {
   local cmd="${1:-}" mac="${2:-}" line
   case "$cmd" in
     set_status | config_host | host_allocate_networks | host_audit | node_audit | host_init_result)
-      if line="$(hps_freeze_line)"; then
+      if declare -F hps_freeze_line > /dev/null 2>&1 && line="$(hps_freeze_line)"; then
         hps_log warn "[$mac] $cmd refused: $line"
         cgi_auto_fail "$line" 503 "Service Unavailable"
         return 1
