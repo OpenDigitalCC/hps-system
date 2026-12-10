@@ -9,7 +9,7 @@
 # What it stops, through the container's own service manager (supervisorctl): the daemons that answer on the cluster segment
 # (dnsmasq: DHCP, DNS and TFTP; lighttpd: HTTP and the CGI; ctrl-exec-api: the operator API and the dispatcher's socket;
 # chronyd: NTP) and the loops that act on the cluster (hps-jobs, hps-monitor, hps-dhcp-guard, hps-issue-watch,
-# hps-state-sync, hps-ctrl-exec-maintain). It leaves rsyslogd, hps-log-rotate, ctrl-exec-agent and ctrl-exec-executor
+# hps-state-sync, hps-ips-warm, hps-ctrl-exec-maintain). It leaves rsyslogd, hps-log-rotate, ctrl-exec-agent and ctrl-exec-executor
 # (the container's own agent, reached from 127.0.0.1) and the one-shot hps-ips-check running.
 # dnsmasq goes last: the armed start of the new boot server tests the segment with one DHCP probe, so once the probe
 # passes nothing else of this boot server answers.
@@ -30,7 +30,7 @@ SCTL=${HPS_STANDDOWN_SUPERVISORCTL:-supervisorctl}
 MARK=$CONFIG_BASE/STANDDOWN
 
 # stop order: the loops, then the answering daemons, dnsmasq last
-PROGRAMS=(hps-state-sync hps-jobs hps-issue-watch hps-monitor hps-dhcp-guard hps-ctrl-exec-maintain ctrl-exec-api lighttpd chronyd dnsmasq)
+PROGRAMS=(hps-state-sync hps-ips-warm hps-jobs hps-issue-watch hps-monitor hps-dhcp-guard hps-ctrl-exec-maintain ctrl-exec-api lighttpd chronyd dnsmasq)
 
 say() { printf 'IPS-STANDDOWN %s\n' "$*"; }
 refuse() { printf 'hps-ips-standdown: %s\n' "$*" >&2; exit 3; }

@@ -51,6 +51,18 @@ sub warm_state {
     spit("$rep/MANIFEST", HPS::State::Receive::manifest_text($entries, $gen, 'hostA', HPS::State::Receive::utc_now()));
 }
 
+# what a warm host needs besides the replica to be ready (HPS::Float::Ready): the code, the image in the store and the resources, as fixtures
+our $IMG_SHA = 'ab' x 32;
+sub warm_ready {
+    my ($dir) = @_;
+    spit("$dir/ips-seed.meta", "generation=40\ncode_sha256=" . ('c1' x 32) . "\ncode_at=2026-12-10T10:00:00Z\n");
+    spit("$dir/hps-system/scripts/run-hps.sh", "#!/bin/sh\n", 0755);
+    spit("$dir/image-loaded", "image=hps-ips:1\nimage_id=" . ('e5' x 32) . "\narchive_sha256=$IMG_SHA\nloaded=2026-12-10T10:00:00Z\n");
+    spit("$dir/srv/hps-resources/.ips-resources/complete", "manifest_sha256=" . ('d4' x 32) . "\nsets=set-a\nat=2026-12-10T10:00:00Z\n");
+    spit("$dir/srv/hps-resources/.ips-resources/set-a.want", "D\tset-a\nF\tset-a/f.bin\t5\n");
+    spit("$dir/srv/hps-resources/set-a/f.bin", "12345");
+}
+
 # each daemon: a state directory, shims of its own that record what they are asked, a conf with the switch
 my %d = (
     hostA => { rank => 100, on => 1 }, hostB => { rank => 100, on => 1 }, hostC => { rank => 200, on => 1 },
@@ -62,7 +74,8 @@ for my $h (sort keys %d) {
     $d{$h}{port} = free_port();
     make_path($dir, "$tmp/shim");
     if ($h eq 'hostA') { active_state($dir, 40) } else { warm_state($dir, 40) }
-    spit("$tmp/$h.conf", "IPS_FLOAT=" . ($d{$h}{on} ? 'on' : 'off') . "\nHOST_ADDRESS=192.0.2.9/24\n");
+    warm_ready($dir) unless $h eq 'hostA';
+    spit("$tmp/$h.conf", "IPS_FLOAT=" . ($d{$h}{on} ? 'on' : 'off') . "\nHOST_ADDRESS=192.0.2.9/24\nIPS_IMAGE=hps-ips:1\nIPS_IMAGE_SHA256=$IMG_SHA\n");
     spit("$dir/float.hold", "held\n") if $d{$h}{hold};
     spit("$tmp/shim/systemctl-$h", <<"SH", 0755);
 #!/bin/sh

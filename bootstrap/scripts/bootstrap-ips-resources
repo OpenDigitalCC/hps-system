@@ -34,6 +34,9 @@
 #   IPS-RESOURCES sets=<a,b> files=<n> fetched=<n> bytes=<n> present=<n> links=<n> pruned=<n> state=complete|partial
 # Exit: 0 done (or dry run), 1 failed (a fetch or a checksum; run it again), 2 usage, 3 refused, 4 a tool is missing.
 #
+# A delivery that completes (state=complete) writes .ips-resources/complete (manifest_sha256, sets, at), which the float daemon of the layer reads to
+# tell whether the resources are all there (docs/BOOTSTRAP.md, "The floating boot server").
+#
 # Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_ALLOW_FILE_URL, HPS_IPSCMD_STATE_MOUNTED (1 or 0 in place
 # of the mount test), HPS_IPS_DIR (the state volume's mount point, as bootstrap-ips-prepare reads it).
 
@@ -395,6 +398,10 @@ fi
 if [[ $STATE_TXT == partial ]]; then
   echo "IPS-RESOURCES partial: the time given (--max-seconds $MAXSEC) ran out between files; the same call continues from there"
 else
+  # the record the float daemon reads (HPS::Float::Ready): a delivery that completed, the manifest it was driven by and its sets
+  {
+    printf 'manifest_sha256=%s\nsets=%s\nat=%s\n' "$MSHA" "$SETLIST" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  } > "$REC/complete.new" && mv -f -- "$REC/complete.new" "$REC/complete" || log "cannot write $REC/complete"
   echo "IPS-RESOURCES done: the sets are in $RES"
 fi
 exit 0

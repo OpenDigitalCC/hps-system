@@ -69,7 +69,7 @@ teardown() {
 }
 
 @test "rsyslog keeps the log of hps-state-sync with the other IPS programs" {
-  grep -q '"hps-dhcp-guard", "hps-state-sync"\]' "$ROOT/lib/functions.d/create-config-rsyslog.sh"
+  grep -q '"hps-state-sync", "hps-ips-warm"\]' "$ROOT/lib/functions.d/create-config-rsyslog.sh"
 }
 
 @test "hps-state-sync: an executable tool; usage is exit 2" {

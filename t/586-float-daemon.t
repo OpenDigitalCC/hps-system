@@ -52,9 +52,23 @@ sub warm_state {
     for my $p (keys %$entries) { $entries->{$p}{sha} = HPS::State::Receive::sha_file("$rep/$p") if $entries->{$p}{kind} eq 'f' }
     spit("$rep/MANIFEST", HPS::State::Receive::manifest_text($entries, $gen, 'hostA', HPS::State::Receive::utc_now()));
 }
+# what a warm host needs besides the replica to be ready (HPS::Float::Ready): the code, the image in the store and the resources, as fixtures
+our $IMG_SHA = 'ab' x 32;
+sub warm_ready {
+    my ($dir) = @_;
+    spit("$dir/ips-seed.meta", "generation=40\ncode_sha256=" . ('c1' x 32) . "\ncode_at=2026-12-10T10:00:00Z\n");
+    spit("$dir/hps-system/scripts/run-hps.sh", "#!/bin/sh\n", 0755);
+    spit("$dir/image-loaded", "image=hps-ips:1\nimage_id=" . ('e5' x 32) . "\narchive_sha256=$IMG_SHA\nloaded=2026-12-10T10:00:00Z\n");
+    spit("$dir/srv/hps-resources/.ips-resources/complete", "manifest_sha256=" . ('d4' x 32) . "\nsets=set-a\nat=2026-12-10T10:00:00Z\n");
+    spit("$dir/srv/hps-resources/.ips-resources/set-a.want", "D\tset-a\nF\tset-a/f.bin\t5\n");
+    spit("$dir/srv/hps-resources/set-a/f.bin", "12345");
+}
 active_state("$tmp/a", $key_a, 41);
 warm_state("$tmp/b", $key_a, 40);
+warm_ready("$tmp/b");
 warm_state("$tmp/c", $key_c, 40);    # another cluster's key: its beacons are dropped by A and B
+warm_ready("$tmp/c");
+spit("$tmp/persist/bootstrap.conf", "IPS_IMAGE=hps-ips:1\nIPS_IMAGE_SHA256=$IMG_SHA\n");
 
 my ($pa, $pb, $pc) = (free_port(), free_port(), free_port());
 sub start_daemon {

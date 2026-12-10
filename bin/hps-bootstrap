@@ -67,7 +67,7 @@ Usage:
 ips-standdown makes the boot server it runs on stand down, from its own side (docs/BOOTSTRAP.md, "The single-host cutover", step 10): run in the
 container of the OLD boot server, after the state is frozen and the new one armed. It stops dnsmasq (DHCP, DNS, TFTP), lighttpd (HTTP), ctrl-exec-api
 (the operator API and the dispatcher's socket), chronyd and the loops that act on the cluster (hps-jobs, hps-monitor, hps-dhcp-guard, hps-issue-watch,
-hps-state-sync, hps-ctrl-exec-maintain) through supervisord, dnsmasq last, and writes the mark STANDDOWN in the config base, so that a restart of the
+hps-state-sync, hps-ips-warm, hps-ctrl-exec-maintain) through supervisord, dnsmasq last, and writes the mark STANDDOWN in the config base, so that a restart of the
 container leaves them stopped. A DRY RUN unless --apply; refused (exit 3) when the state is not frozen, unless --unfrozen-ok; repeating it says the same
 again. --resume writes the programs' autostart back, starts them and removes the mark. It frees no address: stop the container for that.
 ips-op HOST VERB [ARG ...] runs one operator verb (hps-onboard, hps-issues, hps-node, hps-storage, hps-cluster-config, hps-log, ...) in the boot

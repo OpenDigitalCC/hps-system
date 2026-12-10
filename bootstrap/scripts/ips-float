@@ -9,7 +9,7 @@
 #
 # Usage: ips-float [--json] [--lines]
 #   (no option)  the readable form
-#   --json       one JSON object: unit, role, generation, ready, host, cluster, key, interval, table_age, dropped, peers[]
+#   --json       one JSON object: unit, role, generation, ready, missing[], has (code, image, resources held), host, cluster, key, interval, table_age, dropped, peers[]
 #   --lines      the same facts as lines that start "float: " (ips-status prints these)
 #
 # Text (the lines of decision and election are in the text form and in --lines; --json has switch, held, decision and election):
@@ -19,6 +19,8 @@
 #   float: decision <action> (<reason>) <n>s ago    (the last decision of the float daemon, "none yet" before the first)
 #   float: election winner <host> candidates <h1,h2,...> <n>s ago    (the last election, "none yet" before the first)
 #   float: generation <n>   ready <yes|no>   rank <n>
+#   float: missing <code|image|resources>: <why>    (a warm instance that is not ready: one line for each of the three; HPS::Float::Ready)
+#   float: warm ready: ...    (a warm instance that holds the replica, the code, the image and the resources)
 #   float: host <name>   cluster <name>   key <yes|no>
 #   float: dropped mac <n> cluster <n> sequence <n> malformed <n>
 #   float: archives <n>
@@ -83,6 +85,8 @@ if (defined $state && $state =~ m{\A/[A-Za-z0-9_./-]+\z} && $state !~ /\.\./) {
 }
 my %out = (
     archives => \@archives,
+    missing => [ map { +{ item => $_, why => ($d->{missing_why} // {})->{$_} } } @{ $d->{missing} // [] } ],
+    has => $d->{has} // {},
     unit => $unit, known => $d ? JSON::PP::true : JSON::PP::false, stale => $stale ? JSON::PP::true : JSON::PP::false,
     role => $d->{role} // 'not known', generation => $d->{generation} // 0, ready => $d->{ready} // 'no', rank => $d->{rank} // 0,
     host => $d->{host}, cluster => $d->{cluster}, key => $d->{key} // 'no', interval => $d->{interval}, table_age => $d->{table_age},
@@ -106,6 +110,8 @@ print "${prefix}decision " . (ref $dc eq 'HASH' ? "$dc->{action} ($dc->{reason})
 my $el = $out{election};
 print "${prefix}election " . (ref $el eq 'HASH' ? "winner $el->{winner} candidates " . join(',', @{ $el->{candidates} // [] }) . ' ' . (time - $el->{at}) . 's ago' : 'none yet') . "\n";
 print "${prefix}generation $out{generation}   ready $out{ready}   rank $out{rank}\n";
+for my $m (@{ $out{missing} }) { print "${prefix}missing $m->{item}: " . ($m->{why} // 'not there') . "\n" }
+if ($out{role} eq 'warm' && !@{ $out{missing} } && $out{ready} eq 'yes') { print "${prefix}warm ready: the replica, the code, the image and the resources are there\n" }
 print "${prefix}host " . ($out{host} // '-') . "   cluster " . ($out{cluster} // '-') . "   key $out{key}\n";
 print "${prefix}dropped mac " . ($dr->{mac} // 0) . ' cluster ' . ($dr->{cluster} // 0) . ' sequence ' . ($dr->{sequence} // 0) . ' malformed ' . ($dr->{malformed} // 0) . "\n";
 print "${prefix}archives " . scalar(@archives) . "\n";

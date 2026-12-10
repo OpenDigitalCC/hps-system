@@ -61,6 +61,7 @@ use POSIX qw(WNOHANG);
 use Time::HiRes ();
 use HPS::Float ();
 use HPS::Float::Archive ();
+use HPS::Float::Ready ();
 
 use constant SO_BINDTODEVICE => 25;    # Linux; Socket does not export it everywhere
 
@@ -163,6 +164,19 @@ sub drop_service_address ($ip, $state, $conf) {
 # archive_and_report($state, $host, how =>, generation =>, with =>, with_generation =>, rule =>, keep =>): the srv/ of this host moved to
 # archive/<time>-gen<N> with its .meta, one marker line of the issue ips-met naming the archive, and the archives beyond the newest $keep
 # removed (oldest first, those this code made). Returns the archive or undef.
+# readiness($ls, $state, $conf_file, \%mem): a warm instance is ready only when the code, the image and the resources are there as well as the replica
+# (HPS::Float::Ready, docs/BOOTSTRAP.md); what is missing is kept in $ls->{missing} and what is held in $ls->{has}. Looked at every 20 seconds.
+sub readiness ($ls, $state, $conf_file, $mem) {
+    return unless $ls->{role} eq 'warm';
+    if (!$mem->{at} || time - $mem->{at} >= 20 || time < $mem->{at}) { $mem->{res} = HPS::Float::Ready::check($state, conf => $conf_file); $mem->{at} = time }
+    my $r = $mem->{res};
+    $ls->{has} = { code => $r->{code} ? $r->{code}{id} : undef, image => $r->{image} ? $r->{image}{sha256} : undef, resources => $r->{resources} ? $r->{resources}{manifest} : undef };
+    $ls->{missing} = [ map { $_->[0] } @{ $r->{missing} } ];
+    $ls->{missing_why} = { map { ($_->[0] => $_->[1]) } @{ $r->{missing} } };
+    $ls->{ready} = 'no' if @{ $r->{missing} };
+    return;
+}
+
 sub archive_and_report ($state, $host, %a) {
     my $r = eval {
         HPS::Float::Archive::archive_srv($state, host => $host, generation => $a{generation}, winner => $a{with}, winner_generation => $a{with_generation},
@@ -253,6 +267,7 @@ sub main (@argv) {
     # is not active now (a returning instance); %diff_retry: archives whose difference report failed, tried again later
     my ($pend, $ret, $ret_init, $next_diff, %diff_retry) = (undef, undef, 0, 0);
     my $ip_cmd = $ENV{HPS_FLOAT_IP} // 'ip';
+    my %ready_mem;
     my (%probe, %router);
     my ($last_decision, $last_key, $last_election, $noroute_open) = (undef, '', undef, 0);
     local $SIG{TERM} = local $SIG{INT} = sub { exit 0 };
@@ -279,6 +294,7 @@ sub main (@argv) {
         $rank = 100 unless $rank =~ /\A[0-9]{1,6}\z/;
         my $rid_now = replica_id($state);    # read before the state is, so that the state read is at least that replica
         my $ls = HPS::Float::local_state($state, unit_active => unit_active($systemctl), cache => \%cache);
+        readiness($ls, $state, $conf_file, \%ready_mem);
         if (!$ret_init++ && !$o{once} && $ls->{role} ne 'active' && $ls->{srv_ok} && !-e "$state/live.holder") {
             # a srv/ with a float key and a cluster name, and no container: this host was active at an earlier time
             $ret = { rid => $rid_now };
@@ -481,6 +497,7 @@ sub main (@argv) {
         eval {
             HPS::Float::peers_write($table, $table_file, updated => time, interval => $interval, host => $host, cluster => $ls->{cluster},
                 role => $role, generation => $ls->{generation}, ready => $ls->{ready}, rank => $rank + 0, boot_id => $boot_id,
+                missing => ($ls->{missing} // []), missing_why => ($ls->{missing_why} // {}), has => ($ls->{has} // {}),
                 key => (defined $key ? 'yes' : 'no'), seq => $seq, switch => $on, state => $state, held => ($hold ? 'yes' : 'no'),
                 decision => $last_decision, election => $last_election, takeover_seconds => $s->{takeover_seconds},
                 lone_wait_seconds => $s->{lone_wait_seconds});

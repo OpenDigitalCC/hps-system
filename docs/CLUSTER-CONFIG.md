@@ -499,6 +499,7 @@ keys may be empty.
 | `log_audit_retention_days` | monitoring | Days audit.log and its rotated files are kept (1-3650) | `int:1..3650` | `14` | no |
 | `run_records_keep_days` | monitoring | Days the ctrl-exec run records (one file per node call) are kept (1-3650; 0 keeps them for ever) | `int0:1..3650` | `7` | no |
 | `ips_state_sync_seconds` | operator | Seconds between the passes of `hps-state-sync`, which queue a push of the IPS state to the disk hosts that are behind (5-3600; `docs/STATE.md`) | `int:5..3600` | `15` | no |
+| `ips_warm_sync_seconds` | operator | Seconds between the passes of `hps-ips-warm`, which bring the container image, the code and the resources to the warm boot server instances that lack them (30-86400; `docs/BOOTSTRAP.md`, "The floating boot server") | `int:30..86400` | `300` | no |
 | `ips_float_beacon_seconds` | operator | Seconds between the beacons of the float daemon of a disk host (1-60; `docs/BOOTSTRAP.md`, "The floating boot server") | `int:1..60` | `2` | no |
 | `ips_float_takeover_seconds` | operator | Seconds with no active or starting beacon and no DHCP answer after which a warm boot server instance takes over (6-600; `docs/BOOTSTRAP.md`, "The floating boot server") | `int:6..600` | `20` | no |
 | `ips_lone_wait_seconds` | operator | Seconds from its start that a boot server instance which has heard no other instance waits before it checks the upstream router and starts alone (10-3600) | `int:10..3600` | `120` | no |

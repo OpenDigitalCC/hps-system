@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-load - load the boot server image that bootstrap.conf names (IPS_IMAGE, IPS_IMAGE_ARCHIVE, IPS_IMAGE_SHA256, set by
+# bootstrap-ips-image) into the container store on the state volume, so that a warm instance holds it before it is asked to take over
+# (docs/adr/0013-the-boot-server-floats.md, piece 4). It is the loading step of bootstrap-ips-prepare, without that script's probe for another
+# boot server, its ips.env and its address: nothing is started and no address is touched. Dry run unless --apply.
+#
+# Runs as root on the host, started by the warm loop of the boot server (hps-ips-warm) after it has sent the image with
+# `hps-bootstrap ips-image HOST --apply` (bootstrap-ips-image only names the archive in bootstrap.conf; nothing else loads it before a start). An image that is in the store already is not loaded again. The archive's sha256 must be IPS_IMAGE_SHA256
+# before it is loaded. What was loaded is recorded in <state>/image-loaded (image, image_id, archive_sha256, loaded), which the float daemon of
+# the layer reads (HPS::Float::Ready) to tell that the image is there.
+#
+# Usage: bootstrap-ips-load [--apply]
+#
+# The refusals, each one line and each before anything is written (exit 3): no bootstrap.conf or no image named in it; the state volume not
+# mounted (the store is never put on the RAM root); hps-ips.service running (the store is the running container's); the archive missing or with
+# another sha256 than bootstrap.conf says; an archive that holds no image of that name.
+# Output: "+ <step>" lines, then  IPS-LOAD image=<name> id=<id> mode=present|load dry-run|done.
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_DIR, HPS_IPSCMD_SYSTEMCTL,
+# HPS_IPS_STORAGE_CONF, HPS_IPS_RUNROOT, and podman found on PATH.
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-load: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SYSTEMCTL=${HPS_IPSCMD_SYSTEMCTL:-systemctl}
+
+log() { printf '[bootstrap-ips-load] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() { echo "usage: bootstrap-ips-load [--apply]" >&2; exit 2; }
+step() { printf '+ %s\n' "$*"; }
+
+APPLY=0
+while (($#)); do
+  case $1 in
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+
+if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "loading into the container store needs root"; fi
+command -v podman > /dev/null 2>&1 || { log "podman is not installed"; exit 4; }
+command -v sha256sum > /dev/null 2>&1 || { log "sha256sum is not installed"; exit 4; }
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+img=$(conf_get IPS_IMAGE)
+archive=$(conf_get IPS_IMAGE_ARCHIVE)
+want=$(conf_get IPS_IMAGE_SHA256)
+STATE=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+[[ -n $img ]] || refuse "bootstrap.conf names no boot server image (hps-bootstrap ips-image)"
+conf_check_value image "$img" || refuse "IPS_IMAGE is an image reference: '$img'"
+[[ $STATE =~ ^/[A-Za-z0-9_./-]+$ && $STATE != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$STATE'"
+if $SYSTEMCTL is-active --quiet hps-ips.service 2> /dev/null; then
+  refuse "hps-ips.service is running: the container store is the running container's"
+fi
+ips_storage_use "$STATE" || refuse "$CONF_ERR"
+
+if podman image exists "$img" 2> /dev/null; then
+  mode=present
+  step "image $img is in the container store"
+else
+  mode=load
+  [[ -n $archive ]] || refuse "image $img is not in the container store and IPS_IMAGE_ARCHIVE is not set"
+  conf_check_value sha256 "$want" || refuse "IPS_IMAGE_SHA256 is 64 hex digits: '$want'"
+  [[ $archive =~ ^/[A-Za-z0-9_./-]+$ && $archive != *..* ]] || refuse "IPS_IMAGE_ARCHIVE is an absolute path: '$archive'"
+  file=$archive
+  [[ -f $file ]] || file=$PERSIST${archive#/hps-persist}
+  [[ -f $file ]] || refuse "the archive $archive is not there"
+  step "load $archive into the container store ($img)"
+fi
+if ((APPLY == 0)); then
+  printf 'IPS-LOAD image=%s mode=%s dry-run\n' "$img" "$mode"
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+if [[ $mode == load ]]; then
+  got=$(sha256sum "$file")
+  got=${got%% *}
+  [[ $got == "$want" ]] || refuse "the archive $archive has sha256 $got, bootstrap.conf says $want"
+  podman load -i "$file" > /dev/null || { log "podman load of $file failed"; exit 1; }
+  podman image exists "$img" || refuse "the archive was loaded but holds no image named $img"
+  log "image $img loaded from $archive"
+fi
+id=$(podman image inspect --format '{{.Id}}' "$img" 2> /dev/null || true)
+[[ $id =~ ^[0-9a-f]{12,128}$ ]] || { log "the id of $img cannot be read from the store"; exit 1; }
+[[ $want =~ ^[0-9a-f]{64}$ ]] || { log "IPS_IMAGE_SHA256 is not set: the load cannot be recorded"; exit 1; }
+printf 'image=%s\nimage_id=%s\narchive_sha256=%s\nloaded=%s\n' "$img" "$id" "$want" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATE/image-loaded.new"
+mv -f -- "$STATE/image-loaded.new" "$STATE/image-loaded"
+printf 'IPS-LOAD image=%s id=%s mode=%s done\n' "$img" "$id" "$mode"
+exit 0

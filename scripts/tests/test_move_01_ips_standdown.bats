@@ -7,7 +7,7 @@
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 TOOL="$ROOT/bin/hps-ips-standdown"
 SERVING="dnsmasq lighttpd ctrl-exec-api chronyd"
-LOOPS="hps-jobs hps-monitor hps-dhcp-guard hps-issue-watch hps-state-sync hps-ctrl-exec-maintain"
+LOOPS="hps-jobs hps-monitor hps-dhcp-guard hps-issue-watch hps-state-sync hps-ips-warm hps-ctrl-exec-maintain"
 KEPT="rsyslogd hps-log-rotate ctrl-exec-agent"
 
 setup() {
@@ -46,7 +46,7 @@ autostart_of() { awk -v n="[program:$1]" '$0 == n { f = 1; next } f && /^autosta
 @test "dry run is the default: nothing is stopped, written or marked" {
   run "$TOOL"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"IPS-STANDDOWN plan: stop hps-state-sync hps-jobs hps-issue-watch hps-monitor hps-dhcp-guard hps-ctrl-exec-maintain ctrl-exec-api lighttpd chronyd dnsmasq (in this order)"* ]]
+  [[ "$output" == *"IPS-STANDDOWN plan: stop hps-state-sync hps-ips-warm hps-jobs hps-issue-watch hps-monitor hps-dhcp-guard hps-ctrl-exec-maintain ctrl-exec-api lighttpd chronyd dnsmasq (in this order)"* ]]
   [[ "$output" == *"dry run: nothing changed; add --apply to act"* ]]
   [ ! -e "$HPS_CONFIG_BASE/STANDDOWN" ]
   [ ! -e "$FAKE_SCTL/calls" ]
@@ -56,7 +56,7 @@ autostart_of() { awk -v n="[program:$1]" '$0 == n { f = 1; next } f && /^autosta
 @test "--apply stops the serving daemons and the loops, dnsmasq last, and writes the mark" {
   run "$TOOL" --apply
   [ "$status" -eq 0 ]
-  [[ "$output" == *"IPS-STANDDOWN done: 10 programs stopped"* ]]
+  [[ "$output" == *"IPS-STANDDOWN done: 11 programs stopped"* ]]
   [ -e "$HPS_CONFIG_BASE/STANDDOWN" ]
   for p in $SERVING $LOOPS; do [ "$(cat "$FAKE_SCTL/$p")" = STOPPED ]; done
   [ "$(grep '^stop ' "$FAKE_SCTL/calls" | tail -n 1)" = "stop dnsmasq" ]
@@ -83,7 +83,7 @@ autostart_of() { awk -v n="[program:$1]" '$0 == n { f = 1; next } f && /^autosta
   sed -i 's/^autostart=false/autostart=true/' "$HPS_STANDDOWN_CONF"
   run "$TOOL" --prepare
   [ "$status" -eq 0 ]
-  [[ "$output" == *"the mark "*" is there; 10 programs are not started with the container"* ]]
+  [[ "$output" == *"the mark "*" is there; 11 programs are not started with the container"* ]]
   for p in $SERVING $LOOPS; do [ "$(autostart_of "$p")" = autostart=false ]; done
   for p in $KEPT; do [ "$(autostart_of "$p")" = autostart=true ]; done
 }
@@ -133,7 +133,7 @@ autostart_of() { awk -v n="[program:$1]" '$0 == n { f = 1; next } f && /^autosta
   run "$TOOL" --apply
   [ "$status" -eq 0 ]
   [[ "$output" == *"already marked"* ]]
-  [[ "$output" == *"IPS-STANDDOWN done: 10 programs stopped"* ]]
+  [[ "$output" == *"IPS-STANDDOWN done: 11 programs stopped"* ]]
 }
 
 @test "--resume is a dry run by default" {
@@ -152,7 +152,7 @@ autostart_of() { awk -v n="[program:$1]" '$0 == n { f = 1; next } f && /^autosta
   : > "$FAKE_SCTL/calls"
   run "$TOOL" --resume --apply
   [ "$status" -eq 0 ]
-  [[ "$output" == *"IPS-STANDDOWN done: 10 programs running; the mark is removed"* ]]
+  [[ "$output" == *"IPS-STANDDOWN done: 11 programs running; the mark is removed"* ]]
   [ ! -e "$HPS_CONFIG_BASE/STANDDOWN" ]
   for p in $SERVING $LOOPS; do [ "$(cat "$FAKE_SCTL/$p")" = RUNNING ]; [ "$(autostart_of "$p")" = autostart=true ]; done
   [ "$(grep '^start ' "$FAKE_SCTL/calls" | head -n 1)" = "start dnsmasq" ]
@@ -171,7 +171,7 @@ autostart_of() { awk -v n="[program:$1]" '$0 == n { f = 1; next } f && /^autosta
   sed -i '/^\[program:chronyd\]/,/^$/d' "$HPS_STANDDOWN_CONF"
   run "$TOOL" --apply
   [ "$status" -eq 0 ]
-  [[ "$output" == *"IPS-STANDDOWN done: 9 programs stopped"* ]]
+  [[ "$output" == *"IPS-STANDDOWN done: 10 programs stopped"* ]]
 }
 
 @test "usage errors exit 2" {

@@ -1,0 +1,111 @@
+#!/usr/bin/env perl
+# hps-ips-warm: the loop that keeps the warm boot server instances ready (docs/BOOTSTRAP.md, "The floating boot server"; ADR 0013, piece 4).
+# `loop` runs under supervisor (program:hps-ips-warm) as root, like hps-state-sync; there is no cron in the container.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use HPS::Bootstrap::Deploy;
+use HPS::ClusterConfig;
+use HPS::Float::Warm;
+use HPS::Issues;
+use HPS::Registry;
+
+$| = 1;
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-ips-warm: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-ips-warm once
+  hps-ips-warm loop [--max-ticks N]
+once: one pass. For each target (a paired host of type BSL, not the host this boot server runs on) it reads the target's float report and
+  brings what the target lacks or holds another version of: the container image (loaded into its store), the code (hps-system) and the
+  resources (hps-resources), by what `hps-bootstrap ips-image HOST --apply`, `ips-resources HOST --all --apply` and `ips-seed HOST --code --apply`
+  do. One target and one transfer at a time; a failure for one target is logged and the others go on; a target that failed is left alone for
+  twice the interval, then four times, at most 3600 seconds. A target that has not been ready for more than three intervals gets an issue
+  (warm-not-ready), resolved when it is ready. Nothing is done while the state is frozen or this boot server is stood down, or with no target.
+loop: a pass every ips_warm_sync_seconds (cluster key; 30 to 86400, default 300), read again at every pass. TERM or INT ends it between
+  two passes.
+Environment: HPS_CONFIG_BASE and HPS_SYSTEM_REGISTRY (the registry), HPS_WARM_LOGGER (command called as <cmd> <level> <line>; default
+logger -t hps).
+Exit: 0 done, 1 a pass failed, 2 usage.
+USAGE
+    return 2;
+}
+
+sub logger {
+    my ($level, $line) = @_;
+    my $cmd = $ENV{HPS_WARM_LOGGER};
+    my @argv = defined $cmd && length $cmd ? ($cmd, $level, $line) : ('logger', '-t', 'hps', '-p', "local0.$level", '--', $line);
+    local $SIG{__WARN__} = sub { };
+    system { $argv[0] } @argv;
+    return;
+}
+
+my $LAST_ERROR = '';
+my %MEM;    # per target: failures, back-off, the first time seen not ready
+
+sub current_interval {
+    my $cc = eval { HPS::ClusterConfig->new(logger => sub { }) };
+    return HPS::Float::Warm::interval(sub { $cc ? $cc->get($_[0]) : undef });
+}
+
+sub pass {
+    my ($interval, @bad) = current_interval();
+    logger('warning', "hps-ips-warm: $_") for @bad;
+    my $reg = HPS::Registry->new;
+    my $issues = HPS::Issues->new(registry => $reg, logger => sub { logger(@_) });
+    my $deploy = HPS::Bootstrap::Deploy->new(registry => $reg);
+    return HPS::Float::Warm::once(registry => $reg, deploy => $deploy, issues => $issues, interval => $interval, mem => \%MEM, logger => \&logger);
+}
+
+sub run_pass {
+    my $r = eval { pass() };
+    if (!$r) {
+        my $e = $@ =~ s/\s+/ /gr;
+        logger('warning', "hps-ips-warm: pass failed: $e") unless $e eq $LAST_ERROR;
+        $LAST_ERROR = $e;
+        return;
+    }
+    $LAST_ERROR = '';
+    return $r;
+}
+
+sub loop {
+    my ($max) = @_;
+    my $stop = 0;
+    $SIG{TERM} = $SIG{INT} = sub { $stop = 1 };
+    my $n = 0;
+    while (!$stop) {
+        run_pass();
+        $n++;
+        last if defined $max && $n >= $max;
+        my ($interval) = current_interval();
+        my $end = time + $interval;
+        while (!$stop && time < $end) { sleep 1 }
+    }
+    return 0;
+}
+
+sub main {
+    my @argv = @_;
+    my $cmd = shift @argv // return usage();
+    my $max;
+    GetOptionsFromArray(\@argv, 'max-ticks=i' => \$max) or return usage();
+    return usage() if @argv;
+    if ($cmd eq 'once') {
+        return usage('--max-ticks is for loop') if defined $max;
+        my $r = run_pass();
+        return 1 unless $r;
+        print "hps-ips-warm: $r->{action}" . (%{ $r->{done} } ? ' (' . join(', ', map { "$_: " . join('+', @{ $r->{done}{$_} }) } sort keys %{ $r->{done} }) . ')' : '')
+            . (%{ $r->{failed} } ? ' (failed: ' . join(', ', sort keys %{ $r->{failed} }) . ')' : '') . "\n" if $r->{action} ne 'none';
+        return 0;
+    }
+    return loop($max) if $cmd eq 'loop';
+    return usage("unknown command: $cmd");
+}
+
+exit main(@ARGV);

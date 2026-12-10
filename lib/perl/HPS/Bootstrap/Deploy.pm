@@ -452,6 +452,25 @@ sub ips_image ($self, %o) {
     return { %$r, args => \@args, mac => $mac, archive => $id, image => $image, sha256 => $sha };
 }
 
+# ips_load(%o): host, apply. The layer script bootstrap-ips-load: the image bootstrap.conf names (set by ips_image) loaded into the container store of
+# the host, so that a warm instance holds it before it takes over (docs/BOOTSTRAP.md, "The floating boot server"). A dry run unless apply.
+sub ips_load ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    my @args = $o{apply} ? ('--apply') : ();
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-load', args => \@args);
+    return { %$r, args => \@args, mac => $mac };
+}
+
+# resources_id(): the sha256 of the manifest ips_resources would make now for every set (all sets), made without publishing it: what a host that
+# holds these resources recorded (.ips-resources/complete). The same manifest function as ips_resources.
+sub resources_id ($self) {
+    my $rs = HPS::Bootstrap::Resources->new(resources => $self->{resources}, registry => $self->{registry}, %{ $self->{resources_opts} // {} });
+    my @names = $rs->set_names;
+    return unless @names;
+    my $m = $rs->manifest(sets => \@names);
+    return $m->{sha256};
+}
+
 # code_tarball(publish => 0|1): the hps-system tarball of this boot server's own tree (/srv/hps-system, else HPS_SYSTEM_BASE), made now by
 # HPS::CnhPublish::system_tarball, the function behind `hps-cnh-publish --source-only`: the tarball alone, no manifest, packages/cnh/latest
 # not touched and not read. With publish the file is written under packages/cnh (the host fetches it from there); without, it is built in a

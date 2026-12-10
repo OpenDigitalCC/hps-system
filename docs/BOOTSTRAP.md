@@ -780,7 +780,7 @@ ctrl-exec agent `ips.<domain>` | TCP 7446 | `127.0.0.1` (`bind`) | `ce_ips_agent
 ctrl-exec executor, supervisord | unix sockets | not on the network | `configure_supervisor` | always
 `hps-dhcp-guard`, the DHCP release | UDP 68 | the cluster's DHCP interface (`SO_BINDTODEVICE`, ss shows `DEVICE-BOUND`) | `HPS::DhcpGuard`, `HPS::DhcpRelease` | while a probe or a release runs
 
-`hps-jobs`, `hps-monitor`, `hps-state-sync`, `hps-issue-watch`, `hps-log-rotate` and `hps-ctrl-exec-maintain` open no listener. The state
+`hps-jobs`, `hps-monitor`, `hps-state-sync`, `hps-ips-warm`, `hps-issue-watch`, `hps-log-rotate` and `hps-ctrl-exec-maintain` open no listener. The state
 push (`hps-state-sync`) is carried by ctrl-exec to the receiver agent of the other side, and the pages and feeds a browser reads are CGI scripts
 of lighttpd on port 80.
 
@@ -1066,7 +1066,7 @@ server until step 10, which stands it down. A step that is repeated says the sam
 7. `hps-state push`, then `hps-state status`. Settled: exit 0, and the status says `frozen: since <time> by <name> (reason cutover); every target holds the frozen generation` and `level with the frozen generation` for HOST. Back: as step 6.
 8. `hps-bootstrap ips-seed HOST --from-replica --max-behind 0` (dry run), then `--apply`. The verb says `hps-bootstrap: source: this boot server is frozen since <time> by <name> (reason cutover) (generation G)` and refuses `--max-behind 0` with `--max-behind 0 is refused: this boot server is not frozen ...` when the source is not frozen, unless `--unfrozen-ok` is given. Settled: `IPS-SEED replica=G boot-server=G behind=0 ...`, `IPS-SEED replica-frozen=yes` and `IPS-SEED done: <state>/srv holds generation G; ...`. The seed copies `FREEZE` as it is: the container will start frozen. Back: the previous `srv` is `srv.prev`; step 6's way back.
 9. Arm the host: `hps-node bundle-refresh HOST` (or the host's next boot). `init` starts `hps-ips.service` because `IPS_IMAGE` is named, and the unit refuses and retries every 15 seconds while the old boot server answers ("The armed start"). Settled: `hps-bootstrap ips-status HOST` prints `unit: hps-ips.service activating` and the journal of `hps-ips` shows `refused: another DHCP server answers on BR`. Back: `hps-bootstrap ips-image HOST --remove --apply` stops the retrying unit.
-10. Stand the old boot server down, from its own side, in its container (on its machine: `docker exec NAME /srv/hps-system/bin/hps-bootstrap ips-standdown`, the dry run, then with `--apply`; "The stand-down" below). It refuses while the old boot server is not frozen (step 6). The verbs of this runsheet are not available from the old boot server after it. Settled: `IPS-STANDDOWN done: 10 programs stopped; ...` and, within about 15 seconds (the retry interval, and the probe's 3 seconds) the unit's next try finds no other DHCP server and starts the container: the journal of `hps-ips` on the host shows `no other DHCP server answered on BR` and the container, `systemctl is-active hps-ips.service` is `active`, and the DHCP and boot answers at the cluster's address come from the container. Back: before the container has started, `hps-bootstrap ips-standdown --resume --apply` in the old container (the unit's next try then finds a DHCP server and is refused again); after, "The way back".
+10. Stand the old boot server down, from its own side, in its container (on its machine: `docker exec NAME /srv/hps-system/bin/hps-bootstrap ips-standdown`, the dry run, then with `--apply`; "The stand-down" below). It refuses while the old boot server is not frozen (step 6). The verbs of this runsheet are not available from the old boot server after it. Settled: `IPS-STANDDOWN done: 11 programs stopped; ...` and, within about 15 seconds (the retry interval, and the probe's 3 seconds) the unit's next try finds no other DHCP server and starts the container: the journal of `hps-ips` on the host shows `no other DHCP server answered on BR` and the container, `systemctl is-active hps-ips.service` is `active`, and the DHCP and boot answers at the cluster's address come from the container. Back: before the container has started, `hps-bootstrap ips-standdown --resume --apply` in the old container (the unit's next try then finds a DHCP server and is refused again); after, "The way back".
 11. `hps-state thaw` on the new boot server, through its operator API: `hps-op --ips https://A:7445 --cred FILE hps-state thaw`. Settled: `hps-state: thawed; generation G+1`. Until it runs the new boot server serves and boots known nodes and changes nothing. The operator credential of the cluster is in the replicated keysafe and the API's hook file is rebuilt from it at the container's start; that the client accepts the new container's API certificate (`hps-op --ca`) is not established. Back: `hps-op ... hps-state freeze --reason NAME`.
 12. `hps-op --ips https://A:7445 --cred FILE hps-ips-check`: exit 0. A node that boots reaches the boot manager of the new boot server; `hps-state status` on it lists the targets and their generations. Back: "The way back".
 
@@ -1074,11 +1074,11 @@ Between step 6 and step 11 nothing of the state changes on either boot server, s
 
 #### The stand-down
 
-From the code, what makes the old boot server stop serving at step 10: before this verb nothing in the product did. `hps-ips-launch`, `bootstrap-ips-prepare` and the unit of the host only look at the old boot server (one DHCP probe); no verb reaches it, `hps-state freeze` stops changes of the state and serves on, and the old boot server was stopped "by the means that started it" on its machine, by the operator. The container's entrypoint (`hps-container/entrypoint.sh`) only runs `scripts/run-hps.sh` of the mounted `hps-system`, which ends in `exec supervisord`; the services are the programs of the generated `services/supervisord.conf` (`lib/functions.d/configure-supervisor.sh`): `dnsmasq` (DHCP, DNS and TFTP), `lighttpd` (HTTP), `ctrl-exec-api` (the operator API on port 7445 and the dispatcher's socket), `chronyd` (NTP), and the loops `hps-jobs`, `hps-monitor`, `hps-dhcp-guard`, `hps-issue-watch`, `hps-state-sync`, `hps-ctrl-exec-maintain`. Every program is `autostart=true`.
+From the code, what makes the old boot server stop serving at step 10: before this verb nothing in the product did. `hps-ips-launch`, `bootstrap-ips-prepare` and the unit of the host only look at the old boot server (one DHCP probe); no verb reaches it, `hps-state freeze` stops changes of the state and serves on, and the old boot server was stopped "by the means that started it" on its machine, by the operator. The container's entrypoint (`hps-container/entrypoint.sh`) only runs `scripts/run-hps.sh` of the mounted `hps-system`, which ends in `exec supervisord`; the services are the programs of the generated `services/supervisord.conf` (`lib/functions.d/configure-supervisor.sh`): `dnsmasq` (DHCP, DNS and TFTP), `lighttpd` (HTTP), `ctrl-exec-api` (the operator API on port 7445 and the dispatcher's socket), `chronyd` (NTP), and the loops `hps-jobs`, `hps-monitor`, `hps-dhcp-guard`, `hps-issue-watch`, `hps-state-sync`, `hps-ips-warm`, `hps-ctrl-exec-maintain`. Every program is `autostart=true`.
 
 Both serving at once: two DHCP servers answer on the segment, each offering its own view of the same cluster; the new container's probe sees the old one and refuses to start (above), but a host that boots PXE in the window, or a probe that could not run, is served by either. The address is the same on both machines (`--service-address`), so a second owner of it on the segment answers ARP for it too.
 
-`hps-bootstrap ips-standdown [--unfrozen-ok] [--apply]` (`bin/hps-ips-standdown`) is run in the container of the OLD boot server and acts on the boot server it runs on. Dry run by default: it prints the plan and changes nothing. With `--apply` it (1) refuses, exit 3, when the old boot server is not frozen (no `FREEZE` in the config base), unless `--unfrozen-ok`; (2) refuses, exit 3, when `supervisorctl pid` gets no answer; (3) writes the mark `STANDDOWN` in the config base (`since=` and `by=`), atomically, before anything is stopped; (4) writes `autostart=false` for the programs; (5) stops them through `supervisorctl stop`: `hps-state-sync`, `hps-jobs`, `hps-issue-watch`, `hps-monitor`, `hps-dhcp-guard`, `hps-ctrl-exec-maintain`, `ctrl-exec-api`, `lighttpd`, `chronyd` and `dnsmasq` last, so the armed start's DHCP probe passes only when nothing else of the old boot server answers; (6) reads each program's state and prints `IPS-STANDDOWN <program>: stopped` or `still running`. A program that did not stop ends the verb with exit 1 and `FAILED`, the mark stays and the verb is run again. `rsyslogd`, `hps-log-rotate`, `ctrl-exec-agent`, `ctrl-exec-executor` and the one-shot `hps-ips-check` are not stopped. The last line is `IPS-STANDDOWN done: N programs stopped; ...`; repeating the verb says the same again.
+`hps-bootstrap ips-standdown [--unfrozen-ok] [--apply]` (`bin/hps-ips-standdown`) is run in the container of the OLD boot server and acts on the boot server it runs on. Dry run by default: it prints the plan and changes nothing. With `--apply` it (1) refuses, exit 3, when the old boot server is not frozen (no `FREEZE` in the config base), unless `--unfrozen-ok`; (2) refuses, exit 3, when `supervisorctl pid` gets no answer; (3) writes the mark `STANDDOWN` in the config base (`since=` and `by=`), atomically, before anything is stopped; (4) writes `autostart=false` for the programs; (5) stops them through `supervisorctl stop`: `hps-state-sync`, `hps-ips-warm`, `hps-jobs`, `hps-issue-watch`, `hps-monitor`, `hps-dhcp-guard`, `hps-ctrl-exec-maintain`, `ctrl-exec-api`, `lighttpd`, `chronyd` and `dnsmasq` last, so the armed start's DHCP probe passes only when nothing else of the old boot server answers; (6) reads each program's state and prints `IPS-STANDDOWN <program>: stopped` or `still running`. A program that did not stop ends the verb with exit 1 and `FAILED`, the mark stays and the verb is run again. `rsyslogd`, `hps-log-rotate`, `ctrl-exec-agent`, `ctrl-exec-executor` and the one-shot `hps-ips-check` are not stopped. The last line is `IPS-STANDDOWN done: N programs stopped; ...`; repeating the verb says the same again.
 
 A restart of the container: `run-hps.sh` runs `_supervisor_pre_start`, which calls `supervisor_standdown_prepare` (`lib/functions.d/supervisor-functions.sh`) after the program blocks are written; with the mark there it writes `autostart=false` for the same programs, so `supervisord` starts and the programs stay stopped (the one-shot `hps-ips-check` runs and reports the missing web server). Without the mark it writes `autostart=true`. The mark is in the state tree, as `FREEZE` is: `hps-state push` and `ips-seed --from-replica` after the stand-down carry it to the new boot server, which then starts stood down and is resumed in the same way. The hps-container repository needs no change: the entrypoint execs `run-hps.sh` of the mounted tree.
 
@@ -1229,7 +1229,7 @@ running container.
 ## The floating boot server
 
 The decision is in `docs/adr/0013-the-boot-server-floats.md`: the boot server runs on one layer host of a segment, the others hold a current replica and
-watch it, and a warm one takes over when the active one is gone. Four of its eight pieces are built (1 to 3 and 5). The rest is not.
+watch it, and a warm one takes over when the active one is gone. Five of its eight pieces are built (1 to 5). The rest is not.
 
 ### What is built
 
@@ -1333,6 +1333,32 @@ The meeting of two active instances and the returning instance (piece 5):
 - The layer carries `HPS::Float::Archive` beside `HPS::Float` (`bootstrap/perl-modules`); the rules of the state set moved from `HPS::State` to
   `HPS::State::Receive` (core modules only), which `HPS::State::in_set` calls.
 
+Warm readiness (piece 4):
+
+- A warm instance is ready (the `ready` flag of its beacon is `yes`) only when four things hold: the replica verifies and holds the float key; the code is there
+  (`<state>/ips-seed.meta` names `code_sha256` and `<state>/hps-system/scripts/run-hps.sh` is executable); the image is in the container store
+  (`bootstrap.conf` names `IPS_IMAGE` and `IPS_IMAGE_SHA256`, and `<state>/image-loaded`, written by `bootstrap-ips-load`, records that the archive of that
+  sha256 is loaded, with the image id the store gave it); and the resources are complete (`<state>/srv/hps-resources/.ips-resources/complete`, written by
+  `bootstrap-ips-resources` when a delivery ends `state=complete`, names the sets and the manifest, and every file, directory and link that the sets'''
+  `.want` records list is there). The float daemon looks at the last three every 20 seconds (`HPS::Float::Ready`, core Perl only, carried by the layer);
+  an active instance is ready as it was. A warm instance that is not ready is a candidate in an election only when no ready one exists.
+- `hps-bootstrap ips-float HOST` shows what is missing: `float: missing code|image|resources: <why>` for each, or `float: warm ready: ...`; `--json` has
+  `missing[]` (`item`, `why`) and `has` (the code id, the sha256 of the image archive and the manifest sha256 that the host holds). `ips-status` prints
+  the same lines in its `float:` group.
+- `hps-ips-warm` (`bin/hps-ips-warm`, a supervisor program of the boot server container beside `hps-state-sync`, stopped by the stand-down) makes a pass
+  every `ips_warm_sync_seconds` (30 to 86400, default 300, read at every pass). For each target of `HPS::State::targets` it reads the target'''s float report
+  and sends what is missing or another version: the image (`ips_image` apply, the function of `ips-image HOST --apply`, then `ips_load`, which runs
+  `bootstrap-ips-load --apply` so that the image is in the store before a takeover), the code (`ips_seed` with `code`, the function of `ips-seed HOST --code
+  --apply`, only when the id of the code tarball of this boot server'''s own tree differs from the target'''s) and the resources (`ips_resources` with `all`,
+  only when the sha256 of the manifest differs from the one the target recorded or the target lacks files). One target and one transfer at a time, in
+  that order. A failure for one target is logged and the others go on; the target is left alone for twice the interval, then four times, at most 3600
+  seconds, and the failures start again from none after a pass that works. Nothing is done while `FREEZE` or `STANDDOWN` is in the config base, or with
+  no target.
+- The issue `warm-not-ready` (`docs/ISSUES.md`) is opened by the loop, on the active boot server, for a target not ready for more than three times
+  `ips_warm_sync_seconds`, and resolved when the target is ready.
+
+Tests: `t/591-float-ready.t`, `t/592-float-warm.t`, `scripts/tests/test_bsl4_22_ips_warm.bats`.
+
 Tests: `t/585-float-beacon.t`, `t/586-float-daemon.t`, `t/587-float-decide.t`, `t/588-float-takeover.t` (five daemons on loopback with shims for the seed,
 `systemctl`, the probe and `arping`: the active one stops beaconing and exactly one of the others takes over), `t/589-float-archive.t` (the move, the
 report, the list and the retention), `t/590-float-meeting.t` (five daemons: two losers, one with each rule, a returning instance that archives and one with
@@ -1345,8 +1371,12 @@ equal content that does not), `scripts/tests/test_bsl4_21_ips_float_archive.bats
 - No `--move` and no update rule (piece 6).
 - With `IPS_FLOAT` off, `hps-ips.service` starts as it did: when `init` starts it, with `bootstrap-ips-prepare` refusing while another DHCP server
   answers. Nothing turns the switch on by itself: a person runs `ips-float HOST --enable` on each host.
-- Warm readiness beyond the replica (the code, the resources and the image kept current by the active instance; the `warm-not-ready` issue)
-  (piece 4).
+- A warm host that was never seeded has no `srv/`: `ips-seed --code` and `ips-resources` refuse it ("this host is not seeded"), so `hps-ips-warm` fails for it
+  (logged, backed off, `warm-not-ready` after three intervals) until a person has run `ips-seed HOST --from-replica --apply` once. The loop makes no `srv/`.
+- The image is loaded into the store by the loop; the float daemon trusts the record `image-loaded` and does not ask podman. An image removed from the store
+  by hand stays recorded until the next `bootstrap-ips-load`.
+- The code is compared by id (the sha256 of the tarball of this boot server'''s tree, made at the pass): a target that holds the same id is not sent it.
+  The beacon says ready for a code that is there, not for the same code as the active instance'''s; the loop is what keeps it the same.
 - `HPS::Bootstrap::Deploy::refuse_holder` does not read the beacons yet.
 - The DR form (piece 7) and the proof on two test layer hosts (piece 8).
 - The cluster keys `ips_dr_takeover` and `ips_dr_takeover_seconds`.

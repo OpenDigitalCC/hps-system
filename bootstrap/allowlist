@@ -9,6 +9,8 @@
 # changes nothing (docs/STATE.md). bootstrap-deploy is run from the RAM boot that deploys the host; bootstrap-slot-write
 # writes a new image into the slots of every boot partition; bootstrap-update is the update of a host that runs from its disks
 # (it fetches the image, checks it and calls bootstrap-slot-write; --rollback names the previous slot as the default again).
+# bootstrap-ips-load loads the image that bootstrap.conf names into the container store of the state volume and records it (run by hps-ips-warm of the boot
+# server after ips-image; a dry run unless --apply; docs/BOOTSTRAP.md, "The floating boot server").
 # bootstrap-ips-net, bootstrap-ips-image and bootstrap-ips-seed are the three steps that make a disk host able to start the boot server
 # container (hps-bootstrap ips-net, ips-image, ips-seed; docs/BOOTSTRAP.md, "The boot server on a disk host"): the container's bridge and
 # address in bootstrap.conf, its image archive on hps-persist, its srv and hps-system directories on the state volume. Each is a dry run
@@ -49,6 +51,7 @@ bootstrap-slot-write profile=bootstrap
 bootstrap-update profile=bootstrap
 bootstrap-ips-net profile=bootstrap
 bootstrap-ips-image profile=bootstrap
+bootstrap-ips-load profile=bootstrap
 bootstrap-ips-seed profile=bootstrap
 bootstrap-ips-resources profile=bootstrap
 state-key-remote profile=bootstrap
