@@ -12,9 +12,12 @@
 #   --json       one JSON object: unit, role, generation, ready, host, cluster, key, interval, table_age, dropped, peers[]
 #   --lines      the same facts as lines that start "float: " (ips-status prints these)
 #
-# Text:
+# Text (the lines of decision and election are in the text form and in --lines; --json has switch, held, decision and election):
 #   float: unit hps-ips-float.service <state>
-#   float: role <active|warm|starting|held> (reported only: nothing is decided in this part of the build)
+#   float: role <active|warm|starting|held>
+#   float: switch <on|off>   hold <yes|no>      (IPS_FLOAT of bootstrap.conf; the hold mark of the state volume)
+#   float: decision <action> (<reason>) <n>s ago    (the last decision of the float daemon, "none yet" before the first)
+#   float: election winner <host> candidates <h1,h2,...> <n>s ago    (the last election, "none yet" before the first)
 #   float: generation <n>   ready <yes|no>   rank <n>
 #   float: host <name>   cluster <name>   key <yes|no>
 #   float: dropped mac <n> cluster <n> sequence <n> malformed <n>
@@ -63,6 +66,7 @@ my %out = (
     unit => $unit, known => $d ? JSON::PP::true : JSON::PP::false, stale => $stale ? JSON::PP::true : JSON::PP::false,
     role => $d->{role} // 'not known', generation => $d->{generation} // 0, ready => $d->{ready} // 'no', rank => $d->{rank} // 0,
     host => $d->{host}, cluster => $d->{cluster}, key => $d->{key} // 'no', interval => $d->{interval}, table_age => $d->{table_age},
+    switch => $d->{switch} // 'off', held => $d->{held} // 'no', decision => $d->{decision}, election => $d->{election},
     dropped => $d->{dropped} // { mac => 0, cluster => 0, sequence => 0, malformed => 0 },
     peers => [ map { +{ host => $_->{host}, role => $_->{role}, generation => $_->{generation} + 0, rank => $_->{rank} + 0, ready => $_->{ready},
                        seq => $_->{seq} + 0, boot_id => $_->{boot_id}, age => $_->{age} } } @{ $d->{peers} // [] } ],
@@ -76,6 +80,11 @@ my $dr = $out{dropped};
 my $role = $out{role} . ($d ? ($stale ? ' (the table is stale: ' . $d->{table_age} . 's old)' : '') : '');
 print "${prefix}unit hps-ips-float.service $unit\n";
 print "${prefix}role $role\n";
+print "${prefix}switch $out{switch}   hold $out{held}\n";
+my $dc = $out{decision};
+print "${prefix}decision " . (ref $dc eq 'HASH' ? "$dc->{action} ($dc->{reason}) " . (time - $dc->{at}) . 's ago' : 'none yet') . "\n";
+my $el = $out{election};
+print "${prefix}election " . (ref $el eq 'HASH' ? "winner $el->{winner} candidates " . join(',', @{ $el->{candidates} // [] }) . ' ' . (time - $el->{at}) . 's ago' : 'none yet') . "\n";
 print "${prefix}generation $out{generation}   ready $out{ready}   rank $out{rank}\n";
 print "${prefix}host " . ($out{host} // '-') . "   cluster " . ($out{cluster} // '-') . "   key $out{key}\n";
 print "${prefix}dropped mac " . ($dr->{mac} // 0) . ' cluster ' . ($dr->{cluster} // 0) . ' sequence ' . ($dr->{sequence} // 0) . ' malformed ' . ($dr->{malformed} // 0) . "\n";

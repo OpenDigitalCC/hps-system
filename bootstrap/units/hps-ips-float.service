@@ -2,7 +2,9 @@
 Description=The float daemon of the boot server: the beacon on the boot server's bridge (hps-ips-float)
 Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
 # Runs on a host that names IPS_IMAGE (init starts it there). It sends a signed beacon every ips_float_beacon_seconds and listens for the
-# others; it reports a role and decides nothing, and nothing waits for it: hps-ips.service is neither ordered after it nor stopped by it.
+# others. With IPS_FLOAT off (the default) it reports only; with IPS_FLOAT=on in bootstrap.conf it owns the start of hps-ips.service (init
+# does not start that unit on such a host) and decides takeover, the lone-host rule and the meeting of two active instances. Nothing waits
+# for it: hps-ips.service is neither ordered after it nor stopped by it, and its stop leaves a running boot server running.
 # It reads the state volume when that is mounted and sends nothing until it holds a float key.
 After=hps-network.service hps-bridges.service
 ConditionPathExists=/hps-persist/bootstrap.conf

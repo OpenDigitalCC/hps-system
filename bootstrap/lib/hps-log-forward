@@ -32,7 +32,7 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 : "${HPS_LOG_SEND:=$HERE/hps-log-send}"
 
 UNITS=(
-  'hps-host-vm@*' hps-cluster-vm hps-ips hps-bridges hps-network hps-layer-init hps-reserve-refresh
+  'hps-host-vm@*' hps-cluster-vm hps-ips hps-ips-float hps-bridges hps-network hps-layer-init hps-reserve-refresh
   hps-state-unlock hps-agent-pair ctrl-exec-agent ctrl-exec-executor
   kernel-command-line hps-refresh hps-log-forward
 )

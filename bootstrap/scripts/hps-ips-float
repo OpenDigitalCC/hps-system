@@ -4,13 +4,24 @@
 # "The floating boot server"). Run by hps-ips-float.service on every host that names IPS_IMAGE.
 #
 # It sends a signed beacon on the boot server's bridge every ips_float_beacon_seconds (default 2) by UDP broadcast to port 7447 and
-# listens for the others, and writes the peers it has heard to a table under /run (read by ips-float, hps-bootstrap ips-float and
-# ips-status). It reports a role and decides nothing: it starts and stops nothing.
+# listens for the others, and writes the peers it has heard, its switch, its hold and its last decision to a table under /run (read by
+# ips-float, hps-bootstrap ips-float and ips-status).
 #
-# Role (reported only):
+# The switch is IPS_FLOAT of bootstrap.conf (on or off, default off). Off: the daemon beacons and reports and starts and stops
+# nothing, and init starts hps-ips.service as it always did. On: init does not start hps-ips.service on this host and this daemon
+# decides, every second, through HPS::Float::decide (the rules are there: docs/adr/0013-the-boot-server-floats.md, "Takeover: self
+# heal", "The lone-host rule", "Two active instances meet"; docs/BOOTSTRAP.md, "The floating boot server"). What it does with the
+# decision: takeover and start-alone beacon "starting", run bootstrap-ips-seed --takeover --apply (when the replica is to be copied)
+# and systemctl start hps-ips.service (hps-ips-launch writes the holder file, puts the address on the bridge and sends gratuitous ARP),
+# then beacon "active"; demote stops the unit; the rest start nothing. The DHCP probe is hps-dhcp-guard probe, the router check is
+# arping. A hold mark (<state>/float.hold) makes the instance report "held": it never takes over and never starts alone, and it does
+# not stop a running container.
+#
+# Role (the beacon's):
 #   active  <state>/live.holder exists and hps-ips.service is active
 #   warm    <state>/replica/current verifies against its MANIFEST and holds the float key
-#   held    otherwise
+#   held    otherwise, and an instance with the hold mark that is not serving
+#   starting  a takeover or a start is under way
 # The float key is read from <state>/srv/hps-config when active, else from <state>/replica/current/hps-config. It is never printed,
 # never logged and never written to the table. With no key nothing is sent and nothing can be checked: the daemon says so once and
 # keeps looking.
@@ -29,7 +40,8 @@
 # Exit: 0 left as asked, 1 failed, 2 usage, 3 refused (a setting is bad).
 #
 # Test hooks (nothing else): HPS_PERSIST, HPS_FLOAT_SYSTEMCTL (the systemctl command), HPS_FLOAT_TABLE (the table file),
-# HPS_FLOAT_SECONDS (beacon interval overriding the cluster key).
+# HPS_FLOAT_SECONDS (beacon interval overriding the cluster key), HPS_FLOAT_SEED (bootstrap-ips-seed), HPS_GUARD (hps-dhcp-guard),
+# HPS_FLOAT_ARPING (arping).
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -41,6 +53,7 @@ use Getopt::Long qw(GetOptionsFromArray);
 use IO::Socket::INET ();
 use IO::Select ();
 use Socket qw(SOL_SOCKET SO_BROADCAST SO_REUSEADDR inet_aton pack_sockaddr_in);
+use POSIX qw(WNOHANG);
 use Time::HiRes ();
 use HPS::Float ();
 
@@ -80,6 +93,37 @@ sub open_socket ($listen_addr, $listen_port, $device) {
     return $sock;
 }
 
+sub run_quiet ($stdin_null, @cmd) {
+    my $pid = fork();
+    return 127 unless defined $pid;
+    if (!$pid) {
+        open(STDOUT, '>', '/dev/null');
+        open(STDERR, '>', '/dev/null');
+        open(STDIN, '<', '/dev/null') if $stdin_null;
+        exec { $cmd[0] } @cmd or exit 127;
+    }
+    waitpid($pid, 0);
+    return $? == -1 ? 127 : ($? & 127) ? 128 + ($? & 127) : $? >> 8;
+}
+
+# the DHCP probe of the bridge, as bootstrap-ips-prepare makes it: 1 answered, 0 not (or it could not run: the start is not held back,
+# as bootstrap-ips-prepare does not hold it back)
+sub probe_dhcp ($guard, $bridge, $own_ip) {
+    my $rc = run_quiet(1, $guard, 'probe', '--iface', $bridge, (defined $own_ip ? ('--own-ip', $own_ip) : ()));
+    log_line("the DHCP probe could not run (exit $rc): it counts as no answer") if $rc != 0 && $rc != 1;
+    return $rc == 1 ? 1 : 0;
+}
+
+# the ARP check of the upstream router: three tries of one request each; 1 when one is answered
+sub probe_router ($arping, $bridge, $router) {
+    for (1 .. 3) {
+        return 1 if run_quiet(1, $arping, '-c', '1', '-w', '2', '-I', $bridge, $router) == 0;
+    }
+    return 0;
+}
+
+use constant JOB_SECONDS => 300;    # a takeover or a start that has not made this instance active in this time is given up and decided again
+
 sub main (@argv) {
     my %o = (send => []);
     my $mode = (@argv && $argv[0] !~ /\A-/) ? shift @argv : 'run';
@@ -88,7 +132,8 @@ sub main (@argv) {
         'conf=s' => \$o{conf}) or return usage();
     return usage() if @argv || $mode ne 'run';
     my $persist = $ENV{HPS_PERSIST} // '/hps-persist';
-    my $conf = read_conf($o{conf} // "$persist/bootstrap.conf");
+    my $conf_file = $o{conf} // "$persist/bootstrap.conf";
+    my $conf = read_conf($conf_file);
     my $state = $o{state} // $conf->{STATE_MOUNT} // '/var/lib/hps-ips';
     refuse("the state directory is an absolute path: $state") unless $state =~ m{\A/[A-Za-z0-9_./-]+\z} && $state !~ /\.\./;
     my $host = $o{host} // $conf->{HOST_NAME};
@@ -99,6 +144,9 @@ sub main (@argv) {
     refuse("the rank is a number: $rank") unless $rank =~ /\A[0-9]{1,6}\z/;
     my $table_file = $o{table} // $ENV{HPS_FLOAT_TABLE} // '/run/hps/ips-float.json';
     my $systemctl = $ENV{HPS_FLOAT_SYSTEMCTL} // 'systemctl';
+    my $seed_cmd = $ENV{HPS_FLOAT_SEED} // '/usr/local/sbin/bootstrap-ips-seed';
+    my $guard = $ENV{HPS_GUARD} // '/usr/local/sbin/hps-dhcp-guard';
+    my $arping = $ENV{HPS_FLOAT_ARPING} // 'arping';
 
     my $overridden = defined $o{listen} || @{ $o{send} };
     my ($laddr, $lport) = defined $o{listen} ? addr_port($o{listen}, '--listen') : ('0.0.0.0', HPS::Float::PORT);
@@ -119,32 +167,48 @@ sub main (@argv) {
     my %cache;
     my $said_nokey = 0;
     my $start = time;
+    my $mem = HPS::Float::new_mem($start);
+    my ($job, $next_beacon, $demote_at) = (undef, 0, undef);
+    my (%probe, %router);
+    my ($last_decision, $last_key, $last_election, $noroute_open) = (undef, '', undef, 0);
     local $SIG{TERM} = local $SIG{INT} = sub { exit 0 };
+
+    my $send_beacon = sub ($ls, $role, $interval) {
+        $seq++;
+        my $data = eval {
+            HPS::Float::pack_beacon(key => $ls->{key}, cluster => $ls->{cluster}, host => $host, role => $role, generation => $ls->{generation},
+                rank => $rank, ready => $ls->{ready}, boot_id => $boot_id, seq => $seq);
+        };
+        if (!$data) { log_line('cannot make a beacon: ' . ($@ =~ s/\s+\z//r)); return }
+        for my $d (@dest) {
+            send($sock, $data, 0, pack_sockaddr_in($d->[1], inet_aton($d->[0]))) or log_line("cannot send to $d->[0]:$d->[1]: $!");
+        }
+        return;
+    };
 
     while (1) {
         my $now = time;
+        $conf = read_conf($conf_file);
+        my $on = (($conf->{IPS_FLOAT} // 'off') eq 'on') ? 'on' : 'off';
+        my $hold = -e "$state/float.hold" ? 1 : 0;
+        $rank = $o{rank} // $conf->{IPS_FLOAT_RANK} // 100;
+        $rank = 100 unless $rank =~ /\A[0-9]{1,6}\z/;
         my $ls = HPS::Float::local_state($state, unit_active => unit_active($systemctl), cache => \%cache);
         my $interval = $ENV{HPS_FLOAT_SECONDS} // HPS::Float::beacon_seconds($ls->{tree}, $ls->{cluster});
         my $key = $ls->{key};
+        my $role = $job ? 'starting' : ($hold && $ls->{role} ne 'active') ? 'held' : $ls->{role};
         if (!defined $key || !defined $ls->{cluster}) {
             log_line('no float key or no cluster name yet: nothing is sent and nothing is checked (a host that was never seeded stays held)') unless $said_nokey++;
         }
         else {
             $said_nokey = 0;
-            $seq++;
-            my $data = eval {
-                HPS::Float::pack_beacon(key => $key, cluster => $ls->{cluster}, host => $host, role => $ls->{role}, generation => $ls->{generation},
-                    rank => $rank, ready => $ls->{ready}, boot_id => $boot_id, seq => $seq);
-            };
-            if (!$data) { log_line('cannot make a beacon: ' . ($@ =~ s/\s+\z//r)) }
-            else {
-                for my $d (@dest) {
-                    send($sock, $data, 0, pack_sockaddr_in($d->[1], inet_aton($d->[0]))) or log_line("cannot send to $d->[0]:$d->[1]: $!");
-                }
+            if ($now >= $next_beacon) {
+                $send_beacon->($ls, $role, $interval);
+                $next_beacon = $now + $interval;
             }
         }
-        # listen until the next beacon is due
-        my $until = Time::HiRes::time() + $interval;
+        # listen for one second (the decision runs every second; the beacon goes out every interval)
+        my $until = Time::HiRes::time() + 1;
         while ((my $left = $until - Time::HiRes::time()) > 0) {
             last unless $select->can_read($left);
             my $pkt;
@@ -158,11 +222,127 @@ sub main (@argv) {
             }
             else { HPS::Float::peers_drop($table, $why) }
         }
-        HPS::Float::peers_forget($table, time, 10 * $interval);
+        $now = time;
+        my $s = HPS::Float::settings($ls->{tree}, $ls->{cluster}, $host, switch => $on, held => $hold);
+        HPS::Float::peers_forget($table, $now, ($interval * 10 > $s->{takeover_seconds} ? $interval * 10 : $s->{takeover_seconds}) + 5);
+
+        # a takeover or a start under way
+        if ($job && !$o{once}) {
+            if ($job->{step} eq 'seed') {
+                my $got = waitpid($job->{pid}, WNOHANG);
+                if ($got == $job->{pid}) {
+                    my $rc = $? == -1 ? 127 : ($? & 127) ? 128 + ($? & 127) : $? >> 8;
+                    if ($rc != 0) {
+                        log_line("the seed from the replica failed (exit $rc): nothing was started; decided again in " . HPS::Float::FAIL_BACKOFF . ' seconds');
+                        $mem->{retry_at} = $now + HPS::Float::FAIL_BACKOFF;
+                        $job = undef;
+                    }
+                    else {
+                        log_line("seeded srv/ from the replica; starting hps-ips.service");
+                        $job->{step} = 'unit';
+                        if (run_quiet(1, $systemctl, 'start', '--no-block', 'hps-ips.service') != 0) {
+                            log_line('systemctl start hps-ips.service failed; decided again in ' . HPS::Float::FAIL_BACKOFF . ' seconds');
+                            $mem->{retry_at} = $now + HPS::Float::FAIL_BACKOFF;
+                            $job = undef;
+                        }
+                    }
+                }
+            }
+            if ($job && $job->{step} eq 'unit') {
+                if ($ls->{role} eq 'active') {
+                    my $took = $now - ($job->{gone_since} // $job->{started});
+                    log_line("$job->{kind}: this instance is active (generation $ls->{generation})");
+                    if ($job->{kind} eq 'takeover') {
+                        log_line("HPS-ISSUE open kind=ips-takeover host=$host from=" . ($job->{from} // '-') . ' generation_from=' . ($job->{from_generation} // 0)
+                            . " generation_to=$ls->{generation} seconds=$took severity=warning");
+                    }
+                    $job = undef;
+                    $next_beacon = 0;
+                }
+                elsif ($now - $job->{started} > JOB_SECONDS) {
+                    log_line('the unit is not active ' . JOB_SECONDS . ' seconds after its start was asked for: given up; decided again in ' . HPS::Float::FAIL_BACKOFF . ' seconds');
+                    $mem->{retry_at} = $now + HPS::Float::FAIL_BACKOFF;
+                    $job = undef;
+                }
+            }
+        }
+        elsif (defined $key && defined $ls->{cluster} && !$o{once}) {
+            my $own = { host => $host, rank => $rank + 0, role => $ls->{role}, generation => $ls->{generation}, ready => $ls->{ready}, has_key => 1,
+                replica_ok => $ls->{replica_ok}, srv_ok => $ls->{srv_ok}, replica_generation => $ls->{replica_generation}, srv_generation => $ls->{srv_generation} };
+            my $peers = [ values %{ $table->{peers} } ];
+            my $res;
+            for my $pass (1 .. 3) {
+                my %a = (own => $own, peers => $peers, now => $now, settings => $s, mem => $mem,
+                    probe => ($now - ($probe{at} // -1000) <= HPS::Float::PROBE_TTL ? $probe{res} : undef),
+                    router => ($now - ($router{at} // -1000) <= HPS::Float::ROUTER_RETRY ? $router{res} : undef));
+                $res = HPS::Float::decide(%a);
+                if ($res->{reason} eq 'probe-needed') {
+                    my ($ibr, $ownip) = ($conf->{IPS_BRIDGE} // $conf->{BOOT_BRIDGE} // $bridge, $conf->{HOST_ADDRESS});
+                    $ownip =~ s{/.*}{} if defined $ownip;
+                    %probe = (at => time, res => probe_dhcp($guard, $ibr, $ownip));
+                    $now = time;
+                    next;
+                }
+                if ($res->{reason} eq 'router-check-needed') {
+                    %router = (at => time, res => probe_router($arping, $conf->{IPS_BRIDGE} // $conf->{BOOT_BRIDGE} // $bridge, $s->{router}));
+                    $now = time;
+                    next;
+                }
+                last;
+            }
+            $last_decision = { action => $res->{action}, reason => $res->{reason}, at => $now };
+            $last_election = $res->{election} if $res->{election};
+            my $k = "$res->{action} $res->{reason}";
+            if ($k ne $last_key) {
+                log_line("decision: $res->{action} ($res->{reason})");
+                $last_key = $k;
+            }
+            if ($noroute_open && $mem->{heard_any}) {
+                log_line("HPS-ISSUE resolve kind=ips-lone-no-router host=$host");
+                $noroute_open = 0;
+            }
+            if ($res->{action} eq 'takeover' || $res->{action} eq 'start-alone') {
+                my $kind = $res->{action} eq 'takeover' ? 'takeover' : 'start-alone';
+                log_line("$kind: beacons starting, then " . ($res->{seed} ? 'seeds srv/ from the replica (bootstrap-ips-seed --takeover), then ' : '') . 'starts hps-ips.service');
+                $send_beacon->($ls, 'starting', $interval);
+                $next_beacon = $now + $interval;
+                $job = { kind => $kind, started => $now, step => 'unit', from => $res->{from}, from_generation => $res->{from_generation}, gone_since => $res->{gone_since} };
+                if (($res->{issue} // '') eq 'ips-lone-no-router') {
+                    log_line("HPS-ISSUE open kind=ips-lone-no-router host=$host severity=warning");
+                    $noroute_open = 1;
+                }
+                if ($res->{seed}) {
+                    my $pid = fork();
+                    if (!defined $pid) {
+                        log_line("cannot fork the seed: $!");
+                        $mem->{retry_at} = $now + HPS::Float::FAIL_BACKOFF;
+                        $job = undef;
+                    }
+                    elsif ($pid == 0) {
+                        open(STDIN, '<', '/dev/null');
+                        exec { $seed_cmd } $seed_cmd, '--takeover', '--apply' or do { print STDERR "[hps-ips-float] cannot run $seed_cmd: $!\n"; exit 127 };
+                    }
+                    else { @$job{qw(step pid)} = ('seed', $pid) }
+                }
+                elsif (run_quiet(1, $systemctl, 'start', '--no-block', 'hps-ips.service') != 0) {
+                    log_line('systemctl start hps-ips.service failed; decided again in ' . HPS::Float::FAIL_BACKOFF . ' seconds');
+                    $mem->{retry_at} = $now + HPS::Float::FAIL_BACKOFF;
+                    $job = undef;
+                }
+            }
+            elsif ($res->{action} eq 'demote' && (!defined $demote_at || $now - $demote_at >= 60)) {
+                $demote_at = $now;
+                log_line("ips-met: another active boot server ($res->{reason}) beats this one: hps-ips.service is stopped and this instance becomes warm; "
+                    . 'archiving srv/ and the report of the files that differ are not built (piece 5 of docs/adr/0013-the-boot-server-floats.md)');
+                run_quiet(1, $systemctl, 'stop', '--no-block', 'hps-ips.service');
+            }
+        }
         eval {
             HPS::Float::peers_write($table, $table_file, updated => time, interval => $interval, host => $host, cluster => $ls->{cluster},
-                role => $ls->{role}, generation => $ls->{generation}, ready => $ls->{ready}, rank => $rank + 0, boot_id => $boot_id,
-                key => (defined $key ? 'yes' : 'no'), seq => $seq);
+                role => $role, generation => $ls->{generation}, ready => $ls->{ready}, rank => $rank + 0, boot_id => $boot_id,
+                key => (defined $key ? 'yes' : 'no'), seq => $seq, switch => $on, held => ($hold ? 'yes' : 'no'),
+                decision => $last_decision, election => $last_election, takeover_seconds => $s->{takeover_seconds},
+                lone_wait_seconds => $s->{lone_wait_seconds});
             1;
         } or log_line('cannot write the table: ' . ($@ =~ s/\s+\z//r));
         last if $o{once};

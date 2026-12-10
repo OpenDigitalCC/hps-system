@@ -97,6 +97,27 @@ JSON
   [[ "$output" == *"float: peer hostA role active generation 41 rank 100 ready yes seq 9 age "* ]]
 }
 
+@test "the float group: the switch, the hold, the last decision with its reason and the last election" {
+  export HPS_FLOAT_TABLE="$TEST_DIR/float.json"
+  now=$(date +%s)
+  cat > "$HPS_FLOAT_TABLE" << JSON
+{"updated":$now,"interval":2,"role":"held","generation":40,"ready":"yes","rank":200,"host":"hostB","cluster":"lab","key":"yes",
+ "switch":"on","held":"yes","decision":{"action":"held","reason":"hold-mark","at":$((now - 4))},
+ "election":{"winner":"hostC","candidates":["hostC","hostB"],"at":$((now - 30))},
+ "dropped":{"mac":0,"cluster":0,"sequence":0,"malformed":0},"peers":[]}
+JSON
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"float: switch on   hold yes"* ]]
+  [[ "$output" == *"float: decision held (hold-mark) "*"s ago"* ]]
+  [[ "$output" == *"float: election winner hostC candidates hostC,hostB "*"s ago"* ]]
+  printf '{"updated":%s,"interval":2,"role":"warm","peers":[]}\n' "$now" > "$HPS_FLOAT_TABLE"
+  run bash "$S"
+  [[ "$output" == *"float: switch off   hold no"* ]]
+  [[ "$output" == *"float: decision none yet"* ]]
+  [[ "$output" == *"float: election none yet"* ]]
+}
+
 @test "the unit, the container, the bridge and address of ips.env and the bridge's ports" {
   run bash "$S"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }

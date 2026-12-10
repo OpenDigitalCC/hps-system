@@ -1,8 +1,8 @@
 package HPS::Float;
 # The beacon of the floating boot server (docs/adr/0013-the-boot-server-floats.md, "Discovery"): the float key, the packet, the
 # check of a received packet and the table of the peers heard. Core modules only (Digest::SHA, JSON::PP, Fcntl), so that the float
-# daemon of the bootstrap layer can load it with nothing but the perl package. This module decides nothing: it makes and reads
-# the key, packs and unpacks a beacon, and keeps the table.
+# daemon of the bootstrap layer can load it with nothing but the perl package. It makes and reads the key, packs and unpacks a
+# beacon, keeps the table and holds the one function that decides what this host does (decide, below: no network, no systemd).
 #
 # The float key: <config base>/float.key, 64 hex digits (32 random bytes), mode 0600, made once by the boot server at its start when
 # it is missing (make_key). It is inside the replicated state set (hps-config/), so every instance holds it, and making it moves
@@ -250,6 +250,11 @@ sub local_state ($state, %o) {
         $r{cluster} = tree_cluster($r{tree});
     }
     $r{ready} = 'no' unless defined $r{key};
+    # what each tree could start from (the decision, below): the replica that verified, and an srv that holds a key and a cluster name
+    $r{replica_ok} = $r{role} eq 'warm' ? 1 : 0;
+    $r{replica_generation} = $r{replica_ok} ? $r{generation} : 0;
+    $r{srv_ok} = (defined read_key("$srv/hps-config/float.key") && defined tree_cluster($srv)) ? 1 : 0;
+    $r{srv_generation} = $r{srv_ok} ? (eval { HPS::Generation::current("$srv/hps-config") } // 0) : 0;
     return \%r;
 }
 
@@ -275,6 +280,227 @@ sub beacon_seconds ($tree, $cluster) {
     my $v = _json_value("$tree/hps-config/clusters/$cluster/cluster.db/ips_float_beacon_seconds.json");
     return DEFAULT_BEACON_SECONDS unless defined $v && !ref $v && $v =~ /\A[0-9]{1,2}\z/ && $v >= 1 && $v <= 60;
     return $v + 0;
+}
+
+#--- the settings of the decision --------------------------------------------------------
+
+use constant DEFAULT_TAKEOVER_SECONDS => 20;
+use constant DEFAULT_LONE_WAIT_SECONDS => 120;
+use constant ELECTION_WAIT => 10;      # seconds a loser waits for the winner's "starting" beacon before it elects again without that host
+use constant ROUTER_RETRY  => 15;      # seconds between two tries of the router check of a lone host that found no answer
+use constant PROBE_TTL     => 5;       # seconds a DHCP probe result stands
+use constant FAIL_BACKOFF  => 15;      # seconds before a takeover or a start that failed is decided again
+
+sub _cluster_int ($tree, $cluster, $key, $min, $max, $def) {
+    return $def unless defined $tree && defined $cluster;
+    my $v = _json_value("$tree/hps-config/clusters/$cluster/cluster.db/$key.json");
+    return $def unless defined $v && !ref $v && $v =~ /\A[0-9]{1,5}\z/ && $v >= $min && $v <= $max;
+    return $v + 0;
+}
+
+# takeover_seconds($tree, $cluster): ips_float_takeover_seconds, 6..600, default 20
+sub takeover_seconds ($tree, $cluster) { return _cluster_int($tree, $cluster, 'ips_float_takeover_seconds', 6, 600, DEFAULT_TAKEOVER_SECONDS) }
+
+# lone_wait_seconds($tree, $cluster): ips_lone_wait_seconds, 10..3600, default 120
+sub lone_wait_seconds ($tree, $cluster) { return _cluster_int($tree, $cluster, 'ips_lone_wait_seconds', 10, 3600, DEFAULT_LONE_WAIT_SECONDS) }
+
+# upstream_router($tree, $cluster): network_upstream_router (an IPv4 address) or undef when it is not set or is not an address
+sub upstream_router ($tree, $cluster) {
+    return unless defined $tree && defined $cluster;
+    my $v = _json_value("$tree/hps-config/clusters/$cluster/cluster.db/network_upstream_router.json");
+    return unless defined $v && !ref $v && $v =~ /\A(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\z/;
+    return $v;
+}
+
+# other_layer_hosts($tree, $cluster, $host): how many paired hosts of TYPE BSL, other than $host, the registry of $tree names (a host
+# record with TYPE.json holding BSL in its comma list and ctrl_exec_paired_at.json present; the same test as HPS::State::targets)
+sub other_layer_hosts ($tree, $cluster, $host) {
+    return 0 unless defined $tree && defined $cluster;
+    my $dir = "$tree/hps-config/clusters/$cluster/hosts";
+    opendir(my $dh, $dir) or return 0;
+    my $me = lc(($host // '') =~ s/\..*\z//r);
+    my $n = 0;
+    for my $e (sort readdir $dh) {
+        next unless $e =~ /\A[^.].*\.db\z/;
+        my $type = _json_value("$dir/$e/TYPE.json");
+        next unless defined $type && !ref $type;
+        (my $t = $type) =~ s/\s+//g;
+        next unless grep { $_ eq 'BSL' } split /,/, $t;
+        next unless -e "$dir/$e/ctrl_exec_paired_at.json";
+        my $name = _json_value("$dir/$e/HOSTNAME.json");
+        $name = $e =~ s/\.db\z//r unless defined $name && !ref $name && length $name;
+        next if lc($name =~ s/\..*\z//r) eq $me;
+        $n++;
+    }
+    closedir $dh;
+    return $n;
+}
+
+# settings($tree, $cluster, $host, switch =>, held =>): the settings the decision takes, from the state the daemon holds
+sub settings ($tree, $cluster, $host, %o) {
+    my $router = upstream_router($tree, $cluster);
+    return {
+        switch => (($o{switch} // 'off') eq 'on' ? 'on' : 'off'),
+        held => ($o{held} ? 1 : 0),
+        beacon => beacon_seconds($tree, $cluster),
+        takeover_seconds => takeover_seconds($tree, $cluster),
+        lone_wait_seconds => lone_wait_seconds($tree, $cluster),
+        election_wait => ELECTION_WAIT,
+        router => $router,
+        others => other_layer_hosts($tree, $cluster, $host),
+    };
+}
+
+#--- the decision ------------------------------------------------------------------------
+#
+# decide(own => \%own, peers => \@peers, probe => 0|1|undef, router => 0|1|undef, now => $epoch, settings => \%settings, mem => \%mem)
+#
+# Every rule of the float daemon is here, so that a test drives it with no network and no systemd (docs/adr/0013-the-boot-server-floats.md,
+# "Takeover: self heal", "The lone-host rule", "Two active instances meet"; docs/BOOTSTRAP.md, "The floating boot server"). It returns
+# { action, reason, ... } with one action of @ACTIONS and a reason that is a fixed text (the daemon logs a change of it):
+#   stay-active       this instance serves and goes on serving
+#   stay-warm         this instance does not start its container: an active or starting instance is heard, or the switch is off
+#   wait              nothing to do yet (the reason says what is waited for, "probe-needed" and "router-check-needed" ask the daemon for a result)
+#   takeover          this instance won the election: it beacons "starting", seeds from the replica, starts the unit
+#   start-alone       the lone-host rule or a cluster of one layer host: it starts the unit (seed => 1 when the replica is to be copied to srv/)
+#   refuse-no-router  a lone host found no answer from the upstream router: it starts nothing and is asked again
+#   demote            this instance served and met an active instance that beats it: it stops its unit
+#   held              the hold mark, or no key, or no state to start from: nothing is started
+#
+# own:      host, rank, role (active|warm|held, as local_state reports it), generation, ready (yes|no), has_key, replica_ok, srv_ok,
+#           replica_generation, srv_generation
+# peers:    the table's peers, each with host, role, generation, rank, ready and heard (the epoch it was heard)
+# probe:    the DHCP probe of the bridge: 1 it was answered, 0 it was not (or could not run), undef it was not made (the result is asked for)
+# router:   the ARP check of network_upstream_router: 1 answered, 0 no answer, undef not made
+# settings: switch (on|off), held (0|1), beacon, takeover_seconds, lone_wait_seconds, election_wait, router (address or undef), others (the
+#           number of other paired layer hosts the state names)
+# mem:      the decision's own memory, kept by the caller between calls and changed here: start, last_signal, heard_any, excluded,
+#           elect, last_active. A new one is new_mem($now).
+sub new_mem ($now) { return { start => $now, last_signal => $now, heard_any => 0, excluded => {}, elect => undef, last_active => undef } }
+
+our @ACTIONS = qw(stay-warm stay-active wait takeover start-alone refuse-no-router demote held);
+
+sub _r ($action, $reason, %x) { return { action => $action, reason => $reason, %x } }
+
+# beats($a, $b): 1 when instance $a precedes $b: the higher generation, then the lower rank, then the lower host name
+sub beats ($a, $b) {
+    return $a->{generation} > $b->{generation} ? 1 : 0 if $a->{generation} != $b->{generation};
+    return $a->{rank} < $b->{rank} ? 1 : 0 if $a->{rank} != $b->{rank};
+    return $a->{host} lt $b->{host} ? 1 : 0;
+}
+
+sub _latest_per_host ($own_host, $peers) {
+    my %p;
+    for my $x (@{ $peers // [] }) {
+        next if $x->{host} eq $own_host;
+        $p{ $x->{host} } = $x if !$p{ $x->{host} } || $x->{heard} > $p{ $x->{host} }{heard};
+    }
+    return map { $p{$_} } sort keys %p;
+}
+
+sub _seed_wanted ($own) {
+    return 0 unless $own->{replica_ok};
+    return 1 unless $own->{srv_ok};
+    return ($own->{replica_generation} // 0) > ($own->{srv_generation} // 0) ? 1 : 0;
+}
+
+sub decide (%a) {
+    my ($own, $now, $s, $m) = @a{qw(own now settings mem)};
+    my $tk   = $s->{takeover_seconds}  // DEFAULT_TAKEOVER_SECONDS;
+    my $lone = $s->{lone_wait_seconds} // DEFAULT_LONE_WAIT_SECONDS;
+    my $ew   = $s->{election_wait}     // ELECTION_WAIT;
+    my $win  = 3 * ($s->{beacon} // DEFAULT_BEACON_SECONDS) + 1;
+    $m->{start} //= $now;
+    $m->{last_signal} //= $m->{start};
+    $m->{excluded} //= {};
+    my @peers = _latest_per_host($own->{host}, $a{peers});
+    $m->{heard_any} = 1 if @peers;
+    for my $p (@peers) {
+        next unless $p->{role} eq 'active' || $p->{role} eq 'starting';
+        $m->{last_signal} = $p->{heard} if $p->{heard} > $m->{last_signal};
+        $m->{last_active} = { host => $p->{host}, generation => $p->{generation}, at => $p->{heard} } if $p->{role} eq 'active';
+    }
+
+    # an instance that serves: the meeting of two active ones is the only thing that can move it
+    if ($own->{role} eq 'active') {
+        return _r('stay-active', 'switch-off') unless $s->{switch} eq 'on';
+        my @act = grep { $_->{role} eq 'active' && $now - $_->{heard} <= $win } @peers;
+        for my $p (sort { $a->{host} cmp $b->{host} } @act) {
+            return _r('demote', "met-active host=$p->{host} generation=$p->{generation}", with => $p->{host}) if beats($p, $own);
+        }
+        return _r('stay-active', 'met-active-wins') if @act;
+        return _r('stay-active', $s->{held} ? 'held-running' : 'serving');
+    }
+
+    return _r('stay-warm', 'switch-off') unless $s->{switch} eq 'on';
+    return _r('held', 'hold-mark') if $s->{held};
+    return _r('held', 'no-key') unless $own->{has_key};
+    return _r('held', 'no-state') unless $own->{replica_ok} || $own->{srv_ok};
+    return _r('wait', 'retry-backoff') if defined $m->{retry_at} && $now < $m->{retry_at};
+
+    # an active or starting instance is heard: this one does not start its container
+    my @sig = sort { $b->{heard} <=> $a->{heard} || $a->{host} cmp $b->{host} }
+        grep { ($_->{role} eq 'active' || $_->{role} eq 'starting') && $now - $_->{heard} < $tk } @peers;
+    if (@sig) {
+        $m->{excluded} = {};
+        $m->{elect} = undef;
+        return _r('stay-warm', "$sig[0]{role}-heard host=$sig[0]{host} generation=$sig[0]{generation}");
+    }
+
+    # a host that has heard no other instance at all since its start
+    if (!$m->{heard_any}) {
+        return _r('start-alone', 'single-layer-host', seed => _seed_wanted($own)) if ($s->{others} // 0) == 0;
+        return _r('wait', 'lone-wait') if $now - $m->{start} < $lone;
+        return _r('wait', 'probe-needed') unless defined $a{probe};
+        if ($a{probe}) {
+            $m->{last_signal} = $now;
+            return _r('wait', 'dhcp-answers');
+        }
+        return _r('start-alone', 'no-router-set', seed => _seed_wanted($own), issue => 'ips-lone-no-router') unless defined $s->{router};
+        return _r('wait', 'router-check-needed') unless defined $a{router};
+        return _r('start-alone', 'router-answers', seed => _seed_wanted($own)) if $a{router};
+        return _r('refuse-no-router', "no-answer-from-router $s->{router}");
+    }
+
+    # the active one is gone when neither signal came for the bound
+    return _r('wait', 'settling') if $now - $m->{last_signal} < $tk;
+    return _r('wait', 'probe-needed') unless defined $a{probe};
+    if ($a{probe}) {
+        $m->{last_signal} = $now;
+        $m->{excluded} = {};
+        $m->{elect} = undef;
+        return _r('wait', 'dhcp-answers');
+    }
+    for my $h (keys %{ $m->{excluded} }) { delete $m->{excluded}{$h} if $now - $m->{excluded}{$h} > $tk }
+
+    # the election
+    for (1 .. 64) {
+        # the ready warm instances heard in the bound, this one included; an instance that is warm and not ready is a candidate only
+        # when no ready one exists
+        my @heard = grep { $_->{role} eq 'warm' && $now - $_->{heard} <= $tk && !$m->{excluded}{ $_->{host} } } @peers;
+        my $me = { host => $own->{host}, generation => $own->{generation}, rank => $own->{rank}, self => 1 };
+        my @cands = grep { $_->{ready} eq 'yes' } @heard;
+        push @cands, $me if $own->{role} eq 'warm' && $own->{ready} eq 'yes';
+        if (!@cands) {
+            @cands = @heard;
+            push @cands, $me if $own->{role} eq 'warm';
+        }
+        return _r('wait', 'no-candidate') unless @cands;
+        my ($w) = sort { beats($a, $b) ? -1 : beats($b, $a) ? 1 : 0 } @cands;
+        my %el = (winner => $w->{host}, candidates => [ map { $_->{host} } sort { beats($a, $b) ? -1 : 1 } @cands ], at => $now);
+        if ($w->{self}) {
+            $m->{elect} = undef;
+            return _r('takeover', "elected generation=$w->{generation} rank=$w->{rank} candidates=" . join(',', @{ $el{candidates} }),
+                seed => 1, election => \%el, from => ($m->{last_active} ? $m->{last_active}{host} : undef),
+                from_generation => ($m->{last_active} ? $m->{last_active}{generation} : undef), gone_since => $m->{last_signal});
+        }
+        $m->{elect} = { host => $w->{host}, since => $now } unless $m->{elect} && $m->{elect}{host} eq $w->{host};
+        return _r('wait', "election-lost winner=$w->{host}", election => \%el) if $now - $m->{elect}{since} < $ew;
+        # the winner's "starting" beacon did not follow: elect again without it
+        $m->{excluded}{ $w->{host} } = $now;
+        $m->{elect} = undef;
+    }
+    return _r('wait', 'no-candidate');
 }
 
 sub _json_value ($file) {

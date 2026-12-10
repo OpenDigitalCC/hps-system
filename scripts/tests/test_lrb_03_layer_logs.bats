@@ -172,14 +172,14 @@ F
   forward_once
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   j="$(grep '^journalctl' "$CALLS")"
-  for u in 'hps-host-vm@*' hps-cluster-vm hps-ips hps-bridges hps-network hps-layer-init hps-reserve-refresh hps-state-unlock hps-agent-pair ctrl-exec-agent ctrl-exec-executor kernel-command-line hps-refresh hps-log-forward; do
+  for u in 'hps-host-vm@*' hps-cluster-vm hps-ips hps-ips-float hps-bridges hps-network hps-layer-init hps-reserve-refresh hps-state-unlock hps-agent-pair ctrl-exec-agent ctrl-exec-executor kernel-command-line hps-refresh hps-log-forward; do
     [[ "$j" == *" -u $u "* || "$j" == *" -u $u" ]] || { echo "no -u $u in: $j"; return 1; }
   done
   [[ "$j" == *"-b "* ]]
 }
 
 @test "each hps unit the forwarder names is in the bundle (the rest are the image's and systemd's)" {
-  for u in hps-cluster-vm hps-ips hps-bridges hps-network hps-layer-init hps-reserve-refresh hps-state-unlock hps-agent-pair hps-log-forward; do
+  for u in hps-cluster-vm hps-ips hps-ips-float hps-bridges hps-network hps-layer-init hps-reserve-refresh hps-state-unlock hps-agent-pair hps-log-forward; do
     [ -f "$BUNDLE/units/$u.service" ] || { echo "no $u.service"; return 1; }
   done
   [ -f "$BUNDLE/units/hps-host-vm@.service" ]
