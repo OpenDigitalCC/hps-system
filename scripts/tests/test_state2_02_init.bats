@@ -33,6 +33,14 @@ teardown() {
   [ -z "$(ls "$HPS_PERSIST" | grep 'tmp')" ]
 }
 
+@test "init takes a bare partition (blkid -p ends 0 with the table's PART_ENTRY_ tags only): a single boot disk" {
+  touch "$W/part.fake-state"
+  run bash "$SK" init --yes --key-file "$KD/k1"
+  [ "$status" -eq 0 ]
+  [ -s "$HPS_PERSIST/state.jwe" ]
+  [ -f "$W/hdr.fake-state" ]
+}
+
 @test "the key is never an argument (hex, base64 and raw), and never in the output" {
   run bash "$SK" init --yes --key-file "$KD/k1"
   [ "$status" -eq 0 ]

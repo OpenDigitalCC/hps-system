@@ -130,6 +130,8 @@ printf 'blkid %s\n' "$*" >> "$W/calls.log"
 if [[ ${1:-} == -p ]]; then
   b=$(basename "$2")
   [[ -e $W/sig.$b || -f $W/hdr.$b ]] && { echo "$2: TYPE=\"x\""; exit 0; }
+  # part.<base>: a bare partition, as the real blkid -p answers for one (exit 0, the tags of the table only)
+  [[ -e $W/part.$b ]] && { echo "$2: PART_ENTRY_SCHEME=\"gpt\" PART_ENTRY_NAME=\"hps-state\" PART_ENTRY_TYPE=\"0fc63daf-8483-4772-8e79-3d69d8477de4\""; exit 0; }
   exit 2
 fi
 if [[ ${1:-} == -o && ${2:-} == device && ${3:-} == -t ]]; then

@@ -654,7 +654,10 @@ verb_init() {
   if cryptsetup isLuks --type luks2 "$STATE_DEVICE" > /dev/null 2>&1; then
     refuse "$STATE_DEVICE already holds a LUKS header"
   fi
-  if blkid -p "$STATE_DEVICE" > /dev/null 2>&1; then
+  # blkid -p ends 0 for a bare partition too (it prints the PART_ENTRY_ tags of the table that holds it): only a
+  # TYPE or a PTTYPE is a signature on the device itself. A single boot disk has a partition as its state device.
+  sig=$(blkid -p "$STATE_DEVICE" 2> /dev/null || true)
+  if [[ $sig =~ (^|[[:space:]])(TYPE|PTTYPE)= ]]; then
     refuse "$STATE_DEVICE already carries a filesystem or other signature (blkid)"
   fi
   if is_open; then
