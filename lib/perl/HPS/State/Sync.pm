@@ -18,6 +18,7 @@ no warnings 'experimental::signatures';
 use HPS::State ();
 use HPS::Generation ();
 use HPS::Issues ();
+use HPS::Freeze ();
 use HPS::Event ();
 
 use constant KEY            => 'ips_state_sync_seconds';
@@ -48,7 +49,8 @@ sub _issue_key ($issues, $name) {
 # Returns {action, generation, behind => [names], job => id, opened => [names], resolved => [names]};
 # action is none (no target), in-step (every target holds the generation), backing-off (every target that is
 # behind is waiting out the back-off after refusals), job-active (a state-push job is queued or running) or
-# queued (this pass queued one).
+# queued (this pass queued one). While the state is frozen the pass opens and resolves no issue (the first pass
+# after the thaw does); errors holds the lines of issue calls that died, which do not stop the pass.
 sub once (%a) {
     my ($reg, $jobs, $issues) = @a{qw(registry jobs issues)};
     my $now      = ($a{now} // sub { time })->();
@@ -59,16 +61,34 @@ sub once (%a) {
     # ctrl-exec writes its own files; this moves the counter for them (HPS::State::count_external).
     HPS::State::count_external($a{root}) if defined $a{root};
     my $gen = HPS::Generation::current($reg->config_base);
-    my (@behind, @opened, @resolved, @due);
+    my (@behind, @opened, @resolved, @due, @errors);
+    # A frozen state refuses every write of an issue: the pass leaves issues alone (the first pass after the thaw
+    # recomputes them) and does the rest, the queueing of the push included.
+    my $frozen = HPS::Freeze::info($reg->config_base) ? 1 : 0;
+    # An issue call that dies for another reason is reported and does not stop the pass.
+    my $try = sub ($what, $code) {
+        return 1 if eval { $code->(); 1 };
+        my $e = $@;
+        $e =~ s/\s+\z//;
+        push @errors, "$what: $e";
+        HPS::Event::log_event($log, pri => 'warning', kind => 'issue', subject => ISSUE_KIND, state => 'failed',
+            text => "hps-state-sync: $what: $e");
+        return 0;
+    };
     for my $t (@t) {
         my $rec  = HPS::State::record_get($reg, $t->{mac});
         my $held = $rec->{generation} // 0;
         my $key  = _issue_key($issues, $t->{name});
         if ($held >= $gen) {
-            if ($issues->find_open($key)) {
-                $issues->resolve_key($key, 'hps-state-sync', resolution => { by => 'monitor', action => 'the state was copied to the target',
-                    result => "the target holds generation $held" });
-                push @resolved, $t->{name};
+            if (!$frozen) {
+                my $done = 0;
+                $try->("cannot resolve $key", sub {
+                    return unless $issues->find_open($key);
+                    $issues->resolve_key($key, 'hps-state-sync', resolution => { by => 'monitor', action => 'the state was copied to the target',
+                        result => "the target holds generation $held" });
+                    $done = 1;
+                });
+                push @resolved, $t->{name} if $done;
             }
             next;
         }
@@ -81,16 +101,21 @@ sub once (%a) {
         my $since = $rec->{behind_since};
         $since = $rec->{confirmed_at} if defined $rec->{confirmed_at} && $rec->{confirmed_at} > $since;
         my $age = $now - $since;
-        if ($age > LAG_INTERVALS * $interval && !$issues->find_open($key)) {
-            my $why = defined $rec->{last_error} ? "; its last push failed: $rec->{last_error}" : '';
-            $issues->open_issue(kind => ISSUE_KIND, fields => { host => $t->{name}, held => $held, current => $gen, age => $age },
-                key_fields => ['host'], severity => 'warning', by => 'hps-state-sync',
-                summary => "$t->{name} holds generation $held of the IPS state, the boot server is at $gen",
-                detail => "the target has been behind for " . _ago($age) . ", more than " . LAG_INTERVALS . " intervals of $interval s$why");
-            push @opened, $t->{name};
+        if (!$frozen && $age > LAG_INTERVALS * $interval) {
+            my $done = 0;
+            $try->("cannot open $key", sub {
+                return if $issues->find_open($key);
+                my $why = defined $rec->{last_error} ? "; its last push failed: $rec->{last_error}" : '';
+                $issues->open_issue(kind => ISSUE_KIND, fields => { host => $t->{name}, held => $held, current => $gen, age => $age },
+                    key_fields => ['host'], severity => 'warning', by => 'hps-state-sync',
+                    summary => "$t->{name} holds generation $held of the IPS state, the boot server is at $gen",
+                    detail => "the target has been behind for " . _ago($age) . ", more than " . LAG_INTERVALS . " intervals of $interval s$why");
+                $done = 1;
+            });
+            push @opened, $t->{name} if $done;
         }
     }
-    my %r = (generation => $gen, behind => \@behind, opened => \@opened, resolved => \@resolved);
+    my %r = (generation => $gen, behind => \@behind, opened => \@opened, resolved => \@resolved, errors => \@errors);
     return { %r, action => 'in-step' } unless @behind;
     # Every target that is behind has refused and is waiting out its back-off (HPS::State::_failed): a job would
     # only skip them. The pass that finds one due queues it.

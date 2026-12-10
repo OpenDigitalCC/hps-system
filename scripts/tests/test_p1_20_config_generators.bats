@@ -101,6 +101,13 @@ teardown() {
   [ "$output" == none ]
 }
 
+@test "the container's start keeps the layer host in /run for the float start that the thaw runs, by the same name rule" {
+  grep -q 'HPS_LAYER_HOST_FILE:-/run/hps-layer-host' "$ROOT/scripts/run-hps.sh"
+  grep -q 'HPS_LAYER_HOST:-}" =~ \^\[A-Za-z0-9\]\[A-Za-z0-9._-\]{0,63}\$' "$ROOT/scripts/run-hps.sh"
+  grep -q 'A-Za-z0-9\]\[A-Za-z0-9._-\]{0,63}' "$ROOT/bin/hps-ips-float-start"
+  grep -q 'HPS_LAYER_HOST_FILE' "$ROOT/bin/hps-ips-float-start"
+}
+
 @test "dnsmasq refuses to run without a configured interface" {
   export FAKE_IFACE=""
   run create_config_dnsmasq

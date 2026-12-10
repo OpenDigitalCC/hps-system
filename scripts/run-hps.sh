@@ -205,6 +205,17 @@ else
 fi
 
 #===============================================================================
+# Step 4f: The layer host this container runs on (HPS_LAYER_HOST), kept in /run for
+# hps-ips-float-start when it runs from hps-state thaw, whose environment (the
+# operator API's) does not hold the variable. Without the variable the file is removed.
+#===============================================================================
+if [[ "${HPS_LAYER_HOST:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+  printf '%s\n' "${HPS_LAYER_HOST}" > "${HPS_LAYER_HOST_FILE:-/run/hps-layer-host}"
+else
+  rm -f -- "${HPS_LAYER_HOST_FILE:-/run/hps-layer-host}"
+fi
+
+#===============================================================================
 # Step 5: Prepare Services (if cluster configured)
 #===============================================================================
 if [[ "${CLUSTER_CONFIGURED}" == "true" ]]; then

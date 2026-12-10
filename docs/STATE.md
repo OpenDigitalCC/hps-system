@@ -148,12 +148,16 @@ are idempotent (`already frozen since ...`, `not frozen`).
   (reason <token>)`, whether every target holds the frozen generation, and per target `level with the frozen generation` or `not level
   with the frozen generation`; `--json` carries `frozen` (`since`, `since_iso`, `by`, `reason`), `level` and a `level` per target, all
   absent when the state is not frozen. Level means the target holds the current generation (the check the push makes on the content is
-  its own).
+  its own). The sync pass (`hps-state-sync`) queues the push while frozen as it does otherwise; it opens and resolves no issue, which is
+  left to the first pass after the thaw, since the pass recomputes them.
 - A freeze survives a restart of the boot server: it is a file in the state tree. It is also in the replica, and `ips-seed --from-replica`
   copies it as it is, so the container on a new host **starts frozen**. It serves, boots the nodes it knows, and changes nothing until
   `hps-state thaw` is run on it (through the operator gate: `hps-op ... hps-state thaw` with the credential of the cluster, which the
   replica carries). The seed says `the replica is frozen` and records `replica_frozen=yes` in `ips-seed.meta`. Thawing on the new host is
-  a named step of the runsheet, and the thaw is a counted write there, so the new boot server's generation is one above the frozen one.
+  a named step of the runsheet, and the thaw is a counted write there, so the new boot server's generation is one above the frozen one. A frozen start writes neither the float key nor `ips_active_host`
+  (`bin/hps-ips-float-start`); the verb `hps-state thaw` runs that program once the freeze is ended, with the layer host from
+  `HPS_LAYER_HOST` or from `/run/hps-layer-host`, which the container's start keeps. A failure of it is one line on stderr and the thaw
+  still exits 0.
 - A thaw on the old boot server after a way back is the same verb.
 
 Where the state is changed, and what each does while frozen (the choke points are few: the writers all end in these):

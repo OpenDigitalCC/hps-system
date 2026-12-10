@@ -1398,7 +1398,8 @@ The holder (piece 1):
 - `bootstrap-ips-prepare` writes `HOST=<HOST_NAME>` into `ips.env` when `bootstrap.conf` has `HOST_NAME`. `hps-ips-launch` gives it to the
   container as `HPS_LAYER_HOST`. At its start the container (`scripts/run-hps.sh`, `bin/hps-ips-float-start`) makes the float key when it is
   missing and records the cluster key `ips_active_host` only when its value differs, so a restart on the same host does not move the
-  generation. `HPS::State::targets` leaves the host named by `ips_active_host` out of the hosts the state is sent to.
+  generation. A container that starts frozen writes neither; `hps-state thaw` runs `hps-ips-float-start` afterwards, and the layer host
+  is then read from `/run/hps-layer-host`, which `scripts/run-hps.sh` keeps from `HPS_LAYER_HOST`. `HPS::State::targets` leaves the host named by `ips_active_host` out of the hosts the state is sent to.
 - `bootstrap-ips-seed --takeover` is `--from-replica` with no `--ips-generation` and no `--max-behind`: the active boot server is gone and cannot be
   asked. Every other refusal stays: the state volume not mounted, `hps-ips.service` running, no replica, a replica that does not verify, too little room. No
   `hps-bootstrap` verb calls it yet.

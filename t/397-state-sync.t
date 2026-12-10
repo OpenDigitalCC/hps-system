@@ -183,6 +183,72 @@ confirm($A, $g1);
     drain_jobs();
 }
 
+# --- frozen: the push is queued, issues are left to the first pass after the thaw ----------------------------------------------------
+{
+    use HPS::Freeze;
+    drain_jobs();
+    $reg->cluster_set('lab', 'K4', 'v');
+    my $x = once();    # records when each target was first seen behind
+    drain_jobs();
+    $NOW += 1000;
+    HPS::Freeze::freeze($base, by => 'tester', reason => 'cutover', now => $NOW);
+    ok(HPS::Freeze::info($base), 'the state is frozen');
+    my $k = join ',', issue_keys();
+    $x = eval { once() };
+    ok($x, 'frozen, both targets behind for far more than three intervals: the pass does not die') or diag($@);
+    is($x->{action}, 'queued', '... and queues the push') if $x;
+    is_deeply($x->{opened}, [], '... opens no issue') if $x;
+    is(join(',', issue_keys()), $k, '... and no issue is written');
+    is_deeply($x->{errors}, [], '... and reports no error') if $x;
+    is(scalar($jobs->queued('state-push')), 1, '... one state-push job is in the queue');
+    drain_jobs();
+
+    # after the thaw the next pass opens the issues as before
+    HPS::Freeze::thaw($base);
+    $x = once();
+    is_deeply($x->{opened}, ['bsl-b'], 'thawed: the next pass opens the issue that the frozen pass left (bsl-a has one open from before)');
+    is_deeply([ issue_keys() ], [ 'state-lag:bsl-a', 'state-lag:bsl-b' ], '... both are open');
+    drain_jobs();
+
+    # an open issue for a level target, frozen: no die, and the target after it is still handled
+    confirm($A, gen());
+    HPS::Freeze::freeze($base, by => 'tester', reason => 'cutover', now => $NOW);
+    confirm($A, gen());    # the freeze moved the counter
+    my @open_before = issue_keys();
+    $x = eval { once() };
+    ok($x, 'frozen, an issue is open for a level target: the pass does not die') or diag($@);
+    is_deeply($x->{resolved}, [], '... resolves nothing') if $x;
+    is_deeply($x->{behind}, ['bsl-b'], '... and still looks at the target after it') if $x;
+    is($x->{action}, 'queued', '... and queues the push for it') if $x;
+    is_deeply([ issue_keys() ], \@open_before, '... the issue stays open');
+    drain_jobs();
+    HPS::Freeze::thaw($base);
+    confirm($A, gen());
+    $x = once();
+    is_deeply($x->{resolved}, ['bsl-a'], 'thawed: the next pass resolves the issue as before');
+    drain_jobs();
+
+    # an issue call that dies for another reason does not stop the pass before the queue step
+    {
+        package BoomIssues;
+        sub new { bless {}, shift }
+        sub find_open { return undef }
+        sub open_issue { die "disk full\n" }
+        sub resolve_key { die "disk full\n" }
+    }
+    @log = ();
+    $x = once(issues => BoomIssues->new);
+    is($x->{action}, 'queued', 'an issue write that dies: the pass still queues the push');
+    is(scalar(@{ $x->{errors} }), 1, '... and reports the error in the result');
+    like($x->{errors}[0], qr/cannot open state-lag:bsl-b: disk full/, '... naming the issue and the cause');
+    ok(scalar(grep { /state=failed .*cannot open state-lag:bsl-b: disk full/ } @log), '... and logs it');
+    is_deeply($x->{opened}, [], '... and it is not counted as opened');
+    drain_jobs();
+    confirm($A, gen());
+    confirm($B, gen());
+    once();    # resolves what is open
+}
+
 # --- the command line ----------------------------------------------------------------------------------------------------------------------
 {
     my $dir = "$TMP/cli";

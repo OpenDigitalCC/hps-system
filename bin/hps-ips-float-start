@@ -4,9 +4,11 @@
 #   1. The float key hps-config/float.key (32 random bytes in hex, mode 0600) is made when it is missing. It is part of the replicated
 #      state, so making it moves the generation once; a key that is there is left as it is.
 #   2. The cluster key ips_active_host is set to the layer host this container runs on (HPS_LAYER_HOST, given by hps-ips-launch from
-#      the HOST line of ips.env) only when the value differs, so a restart on the same host does not move the generation.
-# A frozen state is not written: nothing is changed and the line says so. Without HPS_LAYER_HOST (a container host, a lab boot
-# server) step 2 is skipped. The key is never printed.
+#      the HOST line of ips.env; scripts/run-hps.sh also keeps it in /run/hps-layer-host, which is read when the variable is not
+#      set) only when the value differs, so a restart on the same host does not move the generation.
+# A frozen state is not written: nothing is changed and the line says so; hps-state thaw runs this program once the freeze is
+# ended, so a frozen start is made up for. Without a host (a container host, a lab boot server) step 2 is skipped. The key is
+# never printed.
 # Exit: 0 done (or nothing to do), 1 failed.
 use strict;
 use warnings;
@@ -35,10 +37,22 @@ if (!defined $made) {
 else {
     say_line($made ? 'the float key was made' : 'the float key is there');
 }
+# The host comes from HPS_LAYER_HOST, else from the file scripts/run-hps.sh keeps at the container start (HPS_LAYER_HOST_FILE,
+# default /run/hps-layer-host): hps-state thaw runs this program with the environment of the operator API, which has no HPS_LAYER_HOST.
 my $host = $ENV{HPS_LAYER_HOST};
+my $from = 'HPS_LAYER_HOST';
+if (!defined $host || !length $host) {
+    my $file = $ENV{HPS_LAYER_HOST_FILE} // '/run/hps-layer-host';
+    if (open(my $fh, '<', $file)) {
+        $host = <$fh>;
+        close $fh;
+        if (defined $host) { $host =~ s/\s+\z// }
+        $from = "the host file $file";
+    }
+}
 if (defined $host && length $host) {
     if ($host !~ /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/) {
-        say_line("HPS_LAYER_HOST is not a host name: it is not recorded");
+        say_line("$from does not hold a host name: it is not recorded");
         $rc = 1;
     }
     else {

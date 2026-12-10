@@ -75,6 +75,30 @@ sub registry_for {
     return HPS::Registry->new;
 }
 
+# float_start_after_thaw($base): runs bin/hps-ips-float-start on the state of $base, its output kept back. One line on
+# stderr when it fails.
+sub float_start_after_thaw {
+    my ($base) = @_;
+    my $prog = "$RealBin/hps-ips-float-start";
+    local $ENV{HPS_CONFIG_BASE} = $base;
+    local $ENV{HPS_SYSTEM_REGISTRY} = "$base/system.db";
+    my $out = '';
+    my $pid = open(my $fh, '-|');
+    if (!defined $pid) { print STDERR "hps-state: the thaw is done; hps-ips-float-start could not be run: $!\n"; return }
+    if (!$pid) {
+        open(STDERR, '>&', \*STDOUT);
+        exec($^X, $prog) or do { print "cannot run: $!\n"; exit 127 };
+    }
+    { local $/; $out = <$fh> // '' }
+    close $fh;
+    return if $? == 0;
+    my @l = grep { length } split /\n/, $out;
+    my ($bad) = grep { /cannot|does not hold/ } @l;
+    my $last = defined $bad ? $bad =~ s/\s+/ /gr : @l ? $l[-1] =~ s/\s+/ /gr : 'no output';
+    print STDERR "hps-state: the thaw is done; hps-ips-float-start failed (exit " . ($? >> 8) . "): $last\n";
+    return;
+}
+
 my $verb = shift @ARGV // '';
 exit usage() if $verb eq '' || $verb eq '-h' || $verb eq '--help';
 
@@ -131,6 +155,9 @@ if ($verb eq 'freeze' || $verb eq 'thaw') {
         print "hps-state: " . ($what eq 'already' ? 'already ' : '') . HPS::Freeze::describe($i) . "; generation $gen\n";
     }
     else {
+        # What a frozen start skipped (the float key and ips_active_host) is done now: hps-ips-float-start is idempotent.
+        # Its failure is said and does not change the exit status, the thaw itself succeeded. Its own lines are not printed.
+        float_start_after_thaw($base) if $r[0] eq 'thawed';
         my $gen = HPS::Generation::current($base);
         print "hps-state: " . ($r[0] eq 'thawed' ? "thawed; generation $gen" : 'not frozen') . "\n";
     }
