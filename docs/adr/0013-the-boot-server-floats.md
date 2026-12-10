@@ -1,6 +1,6 @@
 # ADR 0013: the boot server floats
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Tags: boot server, availability, state, bootstrap layer
 - Follows: ADR 0012, which left open what moves the boot server and keeps it
@@ -19,9 +19,9 @@ The owner's ruling of 2026-12-10: the boot server floats. It can be started in a
 few places and runs in one. An instance checks whether others are available, by
 discovery on the network. The configuration is replicated, so any instance is
 valid. The others run warm with one active. A warm instance takes over by itself
-("self heal"). In normal use the boot disks of the disk hosts run it; a DR host
-runs one too and behaves like a single host, with the same boot process. The
-mechanism is HPS's own.
+("self heal"). In normal use the boot disks of the disk hosts run it. The
+mechanism is HPS's own. The DR host is not part of the float (below, "The DR
+host").
 
 ## Terms
 
@@ -70,7 +70,9 @@ and starts nothing until it is seeded.
 ### Warm
 
 A warm instance is kept ready to serve within the takeover bound with no fetch
-from anywhere:
+from anywhere. The owner's sentence of 10 December 2026: "warm can mean stopped,
+as long as a method of syncing the data and state is running". Here the container
+of a warm instance is stopped and the syncing is the float's own supply:
 
 - the state: the existing push, every `ips_state_sync_seconds` (15);
 - the code: the published `hps-system` tarball of the active instance's version,
@@ -168,25 +170,30 @@ replica it then receives.
   last election.
 - `hps-bootstrap ips-float HOST --hold` and `--release`: a held instance never
   takes over (maintenance, an update of the standby first).
-- `hps-bootstrap ips-float HOST --move --apply`: on the active instance's side, a
-  final push, stop, and a `starting` grant to HOST; the planned move, with no
-  state lost.
+- `hps-bootstrap ips-float HOST --move --apply`: on the active instance's side,
+  the state frozen and pushed to HOST, a signed grant to HOST, and as the last
+  call the stop of the active instance (the grant is given before the stop, and
+  outlives it by its 120 seconds, because the old instance can send nothing
+  afterwards); the planned move, with no state lost.
 
 The single-host cutover (`ips-standdown`) stays for a boot server that is not a
 layer host.
 
-### An instance on another segment: the DR host
+### The DR host
 
-A DR host is a layer host with the same image, the same boot process and the same
-float daemon. On the cluster's own segment it is one more warm instance, with a
-high rank so that it is chosen last. On a segment of its own (another site) it
-hears no beacon; it is a target of the push over the route between the sites and
-runs its instance for its own segment from the replica, frozen: it boots known
-hosts and changes nothing (the existing frozen form). It thaws, and so becomes the
-writer, by the lone-host rule of its own segment only when the push has been
-silent for `ips_dr_takeover_seconds`; whether that takeover is by itself or by a
-person is the owner's (`ips_dr_takeover=self|person`, default `person` until the
-owner rules).
+The owner's ruling of 10 December 2026:
+
+- The DR host is activated by a person only, when a human decides to invoke the DR
+  plan.
+- DR is used only when the business continuity built into HPS (the float among the
+  instances of the cluster) has suffered an unanticipated catastrophic failure.
+- DR may mean reinstalling on a new cluster, or reusing the existing one or parts
+  of it.
+- The DR host may be remote, reached over a VPN.
+- The backup means is not yet defined, so the DR host is the last component to be
+  built.
+- The float has no DR form. A DR host is never a float instance and never takes
+  over by itself.
 
 ### The lab
 
@@ -205,8 +212,7 @@ hosts that share a segment.
 4. Warm readiness: code, resources and image kept current by the active instance.
 5. The meeting of two active instances and the returning instance.
 6. `--move`, the update rule (`refuse_holder` enforced, standby first).
-7. The DR form.
-8. The proof on two test layer hosts: the active one stopped hard, the time to
+7. The proof on two test layer hosts: the active one stopped hard, the time to
    serve again, a node booted and a workload started through the new one, the old
    one returning as warm, a split and a meeting.
 

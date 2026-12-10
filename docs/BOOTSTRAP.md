@@ -1232,8 +1232,14 @@ running container.
 ## The floating boot server
 
 The decision is in `docs/adr/0013-the-boot-server-floats.md`: the boot server runs on one layer host of a segment, the others hold a current replica and
-watch it, and a warm one takes over when the active one is gone. Six of its eight pieces are built (1 to 6). The DR form (7) and the proof on hosts (8)
-are not.
+watch it, and a warm one takes over when the active one is gone. Six of its seven pieces are built (1 to 6). The proof on hosts (7) is not. The DR host is
+not a piece of the float (ADR 0013, "The DR host").
+
+The boot server records which hosts are its float instances in the host key `ips_float` (`on` or `off`), written by `hps-bootstrap ips-float HOST --enable
+--apply` (to `on`, after the layer script succeeded) and `--disable --apply` (to `off`). Every paired layer host gets the state push; only the hosts whose
+`ips_float` is `on` are supplied by `hps-ips-warm`, are named by `--move`, and count as "another instance exists" for the update rule. A layer host that
+is not a float instance (one that runs the container of another cluster made by `ips-seed --new-cluster`, or has no boot server set up) gets the state push
+and nothing else.
 
 ### Adding a warm host
 
@@ -1244,9 +1250,9 @@ A layer host that has never served becomes a warm instance with no `ips-seed` an
 2. `hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/PFX --apply`: the bridge and the address of the container (`IPS_BRIDGE`,
    `IPS_CONTAINER_ADDRESS`).
 3. `hps-bootstrap ips-image HOST --apply`: names the boot server image (`IPS_IMAGE`) and sends the archive.
-4. `hps-bootstrap ips-float HOST --enable --apply`: the float switch (`IPS_FLOAT=on`).
-5. Optional: `hps-bootstrap ips-float HOST --rank N --apply` (the lower rank is chosen first at a takeover) and `hps-bootstrap ips-net HOST --allow-op
-   --apply` (the thaw after a planned move runs through the container and needs `IPS_OP=yes`).
+4. `hps-bootstrap ips-float HOST --enable --apply`: the float switch (`IPS_FLOAT=on`) on the host and, once the layer script succeeded, the host key
+   `ips_float=on` on the boot server. Only a host with `ips_float=on` is supplied by `hps-ips-warm`; `--disable --apply` sets both to off.
+5. Optional: `hps-bootstrap ips-float HOST --rank N --apply` (the lower rank is chosen first at a takeover).
 
 Then the boot server's own loops do the rest: the state push sends the replica, `hps-ips-warm` sends the image and loads it, sends the code
 (`ips-seed --code`) and sends the resources (`ips-resources --all`). Both work with no `srv/`: `hps-system/` does not depend on it, and the resources
@@ -1293,7 +1299,9 @@ What the float daemons do:
   has a wrong MAC, is for another host or has run out is removed and logged once.
 - The new boot server starts frozen (the seed carries `FREEZE`, reason `move`). The last step of the verb, `hps-state thaw`, cannot run on the old boot
   server, so the float daemon of HOST makes it: when HOST is active it writes `<state>/float.thaw` (from the grant, valid 900 seconds) and, when `srv/hps-config/FREEZE`
-  has the reason `move`, runs `ips-op hps-state thaw` (the layer's way into its container, `ips-op`) every 5 seconds until it works. A freeze with another reason is
+  has the reason `move`, runs `hps-state thaw` through the container with the mechanism of `ips-op`, called directly for this one fixed command and
+  whatever `IPS_OP` says on the host (`ips-op` accepts nothing else when the daemon sets `HPS_IPSOP_FLOAT_THAW=1`). It is tried every 15 seconds, 10 times;
+  then the marker of the issue `ips-move-frozen` is logged (the boot server serves frozen; a person runs `hps-state thaw`). A freeze with another reason is
   never thawed here. The log line is `HPS-ISSUE open kind=ips-moved host=<new> from=<old> generation=<n> seconds=<n> severity=warning` (`docs/ISSUES.md`).
 
 Where the code gives a simpler correct order than the ADR's sentence ("on the active instance's side, a final push, stop, and a `starting` grant"): the grant is
@@ -1416,14 +1424,15 @@ Warm readiness (piece 4):
   `missing[]` (`item`, `why`) and `has` (the code id, the sha256 of the image archive and the manifest sha256 that the host holds). `ips-status` prints
   the same lines in its `float:` group.
 - `hps-ips-warm` (`bin/hps-ips-warm`, a supervisor program of the boot server container beside `hps-state-sync`, stopped by the stand-down) makes a pass
-  every `ips_warm_sync_seconds` (30 to 86400, default 300, read at every pass). For each target of `HPS::State::targets` it reads the target'''s float report
+  every `ips_warm_sync_seconds` (30 to 86400, default 300, read at every pass). For each float instance (a target of `HPS::State::targets` whose host key
+  `ips_float` is `on`, set by `ips-float HOST --enable --apply`; the other targets get the state push and nothing else) it reads the target'''s float report
   and sends what is missing or another version: the image (`ips_image` apply, the function of `ips-image HOST --apply`, then `ips_load`, which runs
   `bootstrap-ips-load --apply` so that the image is in the store before a takeover), the code (`ips_seed` with `code`, the function of `ips-seed HOST --code
   --apply`, only when the id of the code tarball of this boot server'''s own tree differs from the target'''s) and the resources (`ips_resources` with `all`,
   only when the sha256 of the manifest differs from the one the target recorded or the target lacks files). One target and one transfer at a time, in
   that order. A failure for one target is logged and the others go on; the target is left alone for twice the interval, then four times, at most 3600
   seconds, and the failures start again from none after a pass that works. Nothing is done while `FREEZE` or `STANDDOWN` is in the config base, or with
-  no target.
+  no float instance (a cluster where no host has `ips_float=on` runs the loop with nothing to do and logs nothing per pass).
 - The issue `warm-not-ready` (`docs/ISSUES.md`) is opened by the loop, on the active boot server, for a target not ready for more than three times
   `ips_warm_sync_seconds`, and resolved when the target is ready.
 
@@ -1438,11 +1447,13 @@ equal content that does not), `scripts/tests/test_bsl4_21_ips_float_archive.bats
 
 ### What is not built
 
-- The DR form (piece 7: an instance on another segment, the cluster keys `ips_dr_takeover` and `ips_dr_takeover_seconds`) is not built.
-- The proof on two test layer hosts (piece 8) is not made. The planned move and the update rule (piece 6) have run only against shims of the layer's
+- The DR host is not built and is not a piece of the float. By the owner's ruling of 10 December 2026 (ADR 0013, "The DR host"): a person activates it, when
+  a human decides to invoke the DR plan; the float has no DR form, and a DR host is never a float instance and never takes over by itself. The backup means is
+  not yet defined, so the DR host is the last component to be built.
+- The proof on two test layer hosts (piece 7) is not made. The planned move and the update rule (piece 6) have run only against shims of the layer's
   calls (`t/594-float-move.t`, `t/522-bootstrap-update-verb.t`) and on no host; the time from the stop call to a serving instance is not measured. The
-  thaw after a move goes through the container and needs `IPS_OP=yes` on the target (`ips-net HOST --allow-op`); without it the new boot server stays
-  frozen, serves and boots known nodes, and a person runs `hps-state thaw` on it.
+  thaw after a move goes through the container whatever `IPS_OP` says; when it fails in 10 tries the new boot server stays frozen, serves and boots known
+  nodes (the issue `ips-move-frozen`), and a person runs `hps-state thaw` on it.
 - After a move the old host archives its `srv/` when the first replica it receives has arrived (`t/590-float-meeting.t` covers the archive); the archive of
   that case after a move is not driven end to end by a test.
 - With `IPS_FLOAT` off, `hps-ips.service` starts as it did: when `init` starts it, with `bootstrap-ips-prepare` refusing while another DHCP server
@@ -1455,7 +1466,7 @@ equal content that does not), `scripts/tests/test_bsl4_21_ips_float_archive.bats
   states have the same generation and differ"); `hps-state resync` does not exist (`docs/STATE.md`, "After a split"). Two instances that both start at the
   same moment are met by the rule above once both are active.
 - A hold on the state volume is a file: a host whose state volume is not mounted has no hold, and no replica either, so it starts nothing.
-- The time from the loss of the active one to a serving one is not measured (piece 8): the bound, one probe, the seed, the unit's start and the image's
+- The time from the loss of the active one to a serving one is not measured (piece 7): the bound, one probe, the seed, the unit's start and the image's
   load are in it.
 
 ## The cluster VM
@@ -1922,7 +1933,6 @@ actions/bootstrap-cluster-vm
 actions/bootstrap-deploy
 actions/bootstrap-host-vm
 actions/bootstrap-ips-float
-actions/bootstrap-ips-load
 actions/bootstrap-ips-image
 actions/bootstrap-ips-load
 actions/bootstrap-ips-move
