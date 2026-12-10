@@ -20,15 +20,18 @@
 # beside the old (srv.new, hps-system.new) and put in place by rename; the old ones are kept as srv.prev and hps-system.prev (one
 # generation: an older .prev is removed). <state>/ips-seed.meta records what was seeded from (generation, tarball sha256, time).
 # srv/hps-resources, when the srv being replaced has one (hps-bootstrap ips-resources fills it), is MOVED into the new srv (a rename,
-# never a copy: the resources are gigabytes), so the new srv has it and srv.prev has none.
+# never a copy: the resources are gigabytes), so the new srv has it and srv.prev has none. A host that has no srv keeps its resources in
+# <state>/resources.warm (bootstrap-ips-resources puts them there): the seeds that make srv (--from-replica, --takeover, --new-cluster) move
+# it to srv/hps-resources when the new srv has none, by a rename.
 #
 # --takeover (docs/adr/0013-the-boot-server-floats.md): as --from-replica for a warm instance that takes over from an active one that is gone.
 # There is no --ips-generation and no --max-behind: nobody can be asked for the generation, and the replica is the newest state there is. Every
 # other refusal stays (the state volume, a running unit, no replica, a replica that does not verify, room). Output: IPS-SEED takeover=1 replica=<n> ...
 #
 # --code: hps-system/ alone. The directory is replaced with the tarball unpacked (the code the calling boot server runs, which the verb made
-# at the call); srv, hps-resources and the container store are not touched, and the old hps-system is kept as hps-system.prev. It refuses
-# a state volume with no srv (a seed first) and, like the other forms, a running container. ips-seed.meta keeps every line it had and gets
+# at the call); srv, hps-resources and the container store are not touched, and the old hps-system is kept as hps-system.prev. It works on a
+# state volume with no srv (a warm host that never served: hps-system does not depend on srv, and no srv is made for it) and, like the other
+# forms, refuses a running container. ips-seed.meta keeps every line it had and gets
 # hps_system_sha256, code_sha256 and code_at (the time the code was put there) in place: generation and seeded are the seed's own and stay.
 # A seed that gives a tarball (both forms) records the same three lines.
 #
@@ -209,6 +212,22 @@ swap_srv() {
   fi
   mv -- "$STATE/srv.new" "$STATE/srv" \
     || { log "cannot put the new srv in place; the old srv is put back"; if ((keep)); then mv -- "$STATE/srv.new/hps-resources" "$STATE/srv.prev/hps-resources"; fi; mv -- "$STATE/srv.prev" "$STATE/srv"; exit 1; }
+  adopt_warm_resources
+}
+
+# <state>/resources.warm is where bootstrap-ips-resources puts the resources of a warm host that has no srv (docs/BOOTSTRAP.md, "The floating
+# boot server"): a warm host keeps no srv it does not need. A seed that makes srv moves it to srv/hps-resources (a rename, never a copy) when
+# the new srv has none; a new srv that holds resources already keeps them and resources.warm is left, and said.
+has_warm_resources() { [[ -d $STATE/resources.warm && ! -L $STATE/resources.warm ]]; }
+adopt_warm_resources() {
+  has_warm_resources || return 0
+  rmdir -- "$STATE/srv/hps-resources" 2> /dev/null || true
+  if [[ -e $STATE/srv/hps-resources || -L $STATE/srv/hps-resources ]]; then
+    log "$STATE/srv/hps-resources exists: $STATE/resources.warm is left where it is"
+    return 0
+  fi
+  mv -- "$STATE/resources.warm" "$STATE/srv/hps-resources" || log "cannot move $STATE/resources.warm into the new srv; the resources stay there"
+  return 0
 }
 
 # code_lines: the three lines of ips-seed.meta that name the code put on the volume by this call (SHA, the time NOW)
@@ -217,14 +236,13 @@ code_lines() { printf 'hps_system_sha256=%s\ncode_sha256=%s\ncode_at=%s\n' "$SHA
 # ---- the code alone (--code) ---------------------------------------------------------------------------------------------------
 code_only() {
   local avail need
-  [[ -d $STATE/srv ]] || refuse "$STATE/srv does not exist: this host is not seeded (hps-bootstrap ips-seed --from-replica or --new-cluster first); --code replaces hps-system and nothing else"
   avail=$(df -B1 --output=avail -- "$STATE" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
   [[ $avail =~ ^[0-9]+$ ]] || refuse "the free space of $STATE cannot be read"
   need=$((MARGIN + SIZE * 5))
   ((avail >= need)) || refuse "the state volume has $((avail / 1048576)) MiB free and the code needs $((need / 1048576)) MiB (the tarball with its unpacked tree)"
   step "hps-system from $URL (sha256 $SHA, $((SIZE / 1048576)) MiB), checked, unpacked into hps-system.new"
   if [[ -d $STATE/hps-system ]]; then step "the hps-system there is kept as hps-system.prev (an older hps-system.prev is removed)"; fi
-  step "srv, srv/hps-resources and the container store are not touched; ips-seed.meta records the code id and time"
+  step "srv, srv/hps-resources and the container store are not touched (a host with no srv gets none); ips-seed.meta records the code id and time"
   if ((APPLY == 0)); then
     printf 'IPS-SEED code=%s hps-system=%s dry-run\n' "${SHA:0:16}" "$([[ -d $STATE/hps-system ]] && echo replaced || echo new)"
     echo "DRY-RUN nothing was changed"
@@ -444,6 +462,7 @@ else
 fi
 if [[ $SRV_MODE == replaced ]]; then step "the srv there is kept as srv.prev (an older srv.prev is removed)"; fi
 if has_resources; then step "srv/hps-resources there is moved into the new srv (renamed, never copied): srv.prev then has none"; fi
+if has_warm_resources; then step "resources.warm (the resources of a warm host that had no srv) is moved to srv/hps-resources when the new srv has none (renamed, never copied)"; fi
 if [[ -n $URL ]]; then
   step "hps-system from $URL (sha256 $SHA, $((SIZE / 1048576)) MiB), checked, unpacked into hps-system.new"
   if [[ -d $STATE/hps-system ]]; then step "the hps-system there is kept as hps-system.prev"; fi

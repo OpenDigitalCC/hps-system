@@ -296,15 +296,23 @@ refused() { # expected-text args...
   refused "a line of kind 'Q'" res --set core
 }
 
-@test "refused: a base URL that is not http, a manifest URL that is not the boot server's, the state volume not mounted, no srv" {
+@test "with no srv (a warm host that never served) the resources go to resources.warm and no srv is made" {
+  base
+  rmdir "$STATE/srv"
+  run res --set core --set starter --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the resources go to $STATE/resources.warm"* ]]
+  [ ! -e "$STATE/srv" ]
+  cmp "$STATE/resources.warm/starter/nixos/26.05/initrd" "$PUB/starter/nixos/26.05/initrd"
+  [ -e "$STATE/resources.warm/.ips-resources/complete" ]
+}
+
+@test "refused: a base URL that is not http, a manifest URL that is not the boot server's, the state volume not mounted" {
   base
   refused "--base-url is http://<boot server>" bash "$R" --base-url ftp://x --manifest-url "file://$PUB/packages/ips-resources/manifest-$M_SHA.tsv" --manifest-sha256 "$M_SHA" --manifest-size "$M_SIZE" --set core
   refused "--manifest-url is <base url>/packages/ips-resources/manifest-<its sha256>.tsv" bash "$R" --base-url "file://$PUB" --manifest-url "file://$PUB/other.tsv" --manifest-sha256 "$M_SHA" --manifest-size "$M_SIZE" --set core
   refused "a set name is lower case" res --set Core
   HPS_IPSCMD_STATE_MOUNTED=0 refused "the state volume is not mounted" res --set core
-  rmdir "$STATE/srv"
-  refused "does not exist: hps-bootstrap ips-seed makes it" res --set core --apply
-  [ ! -e "$STATE/srv" ]
 }
 
 @test "usage: the call needs every argument and a set; an unknown option is refused" {

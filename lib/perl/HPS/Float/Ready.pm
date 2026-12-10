@@ -6,7 +6,8 @@ package HPS::Float::Ready;
 #   image      bootstrap.conf names IPS_IMAGE and IPS_IMAGE_SHA256 and <state>/image-loaded (written by bootstrap-ips-load) records that the
 #              archive of that sha256 is loaded into the container store, with the image id the store gave it
 #   resources  <state>/srv/hps-resources/.ips-resources/complete (written by bootstrap-ips-resources when a delivery completed) names the
-#              sets and the manifest, and every file, directory and link the sets' .want records list is there
+#              sets and the manifest, and every file, directory and link the sets' .want records list is there; on a host with no srv the
+#              same record is read in <state>/resources.warm
 # Core Perl only: the layer carries this module. check() reads files; it runs no program and writes nothing.
 use strict;
 use warnings;
@@ -59,9 +60,18 @@ sub image ($state, $conf) {
     return ({ sha256 => $sha, id => $m->{image_id} });
 }
 
+# resources_root($state): the directory that holds the resources: <state>/srv/hps-resources, or <state>/resources.warm on a warm host that has
+# no srv (bootstrap-ips-resources puts them there; the seed that makes srv moves them). srv/hps-resources wins when it holds a delivery record.
+sub resources_root ($state) {
+    my $srv = "$state/srv/hps-resources";
+    return $srv if -e "$srv/.ips-resources/complete" || !-d "$state/resources.warm";
+    return "$state/resources.warm";
+}
+
 # resources($state): { manifest, sets[] } or undef and the reason; a reason names the files that are not there
 sub resources ($state) {
-    my $rec = "$state/srv/hps-resources/.ips-resources";
+    my $root = resources_root($state);
+    my $rec = "$root/.ips-resources";
     my $m = _kv("$rec/complete");
     return (undef, 'no complete delivery is recorded (ips-resources --all)') unless $m && defined $m->{manifest_sha256} && length($m->{sets} // '');
     my @sets = grep { /\A[a-z][a-z0-9-]{0,31}\z/ } split /,/, $m->{sets};
@@ -72,7 +82,7 @@ sub resources ($state) {
             chomp $l;
             my ($kind, $p) = split /\t/, $l;
             next unless defined $p && $kind =~ /\A[DLF]\z/ && $p !~ /(?:\A|\/)\.\.(?:\/|\z)/ && $p !~ m{\A/};
-            my $f = "$state/srv/hps-resources/$p";
+            my $f = "$root/$p";
             my $ok = $kind eq 'D' ? -d $f : $kind eq 'L' ? -l $f : -f $f;
             next if $ok;
             $n++;

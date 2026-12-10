@@ -13,7 +13,8 @@
 # kept in .ips-resources/verified.tsv with its size and mtime and is trusted while both stay; a file the record does not know is hashed at
 # the lowest priority; --recheck hashes every file). A file is fetched to a hidden .<name>.ips-part beside its place (a part file of an earlier
 # run is continued), checked for size and sha256, given its mode and renamed into place. A link is made as a link by rename. Nothing
-# outside <state volume>/srv/hps-resources is written, and srv is never made here (ips-seed makes it).
+# outside <state volume>/srv/hps-resources is written, and srv is never made here (ips-seed makes it). A host with no srv (a warm host that never
+# served) gets the resources in <state volume>/resources.warm instead; the seeds that make srv move them to srv/hps-resources (docs/BOOTSTRAP.md).
 #
 # The files of a set that are no longer in its manifest are those an earlier run of the set recorded (.ips-resources/<set>.want) and the
 # manifest no longer lists, and no other set records: they are listed, and removed only with --prune. Room is checked before the first
@@ -26,7 +27,7 @@
 # for an agent's reply); the line then says state=partial and the same call continues where it stopped.
 #
 # The refusals, each one line and each before anything is written (exit 3):
-#   a URL, sha256, size or set name that is not one; the state volume not mounted or without srv (hps-bootstrap ips-seed makes it); a
+#   a URL, sha256, size or set name that is not one; the state volume not mounted; a
 #   manifest whose sha256 or size is not the one given, or with a line that is not valid or a set that was not asked for; a link that
 #   leaves hps-resources; not enough room (the line names the free space and the need).
 # Output: "+ <step>" lines, then
@@ -106,8 +107,16 @@ if [[ -n ${HPS_IPSCMD_STATE_MOUNTED:-} ]]; then
 else
   findmnt -n --mountpoint "$STATE" > /dev/null 2>&1 || refuse "the state volume is not mounted at $STATE (hps-state.target)"
 fi
-[[ -d $STATE/srv ]] || refuse "$STATE/srv does not exist: hps-bootstrap ips-seed makes it, and this script does not (an srv made here would be refused as an existing srv)"
-RES=$STATE/srv/hps-resources
+# srv is never made here (an srv made here would be refused by the returning-instance rule as one of another generation). A host with no srv,
+# a warm host that never served, keeps the resources in <state>/resources.warm; the seed that makes srv moves them to srv/hps-resources.
+if [[ -d $STATE/srv ]]; then
+  RES=$STATE/srv/hps-resources
+  RES_WHERE="srv/hps-resources"
+else
+  RES=$STATE/resources.warm
+  RES_WHERE="resources.warm (this host has no srv: a warm host keeps none it does not need)"
+fi
+[[ ! -L $RES ]] || refuse "$RES is a link"
 REC=$RES/.ips-resources
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ips-resources.XXXXXX")
@@ -272,6 +281,7 @@ SETLIST=$(IFS=,; echo "${SETS[*]}")
 for s in "${SETS[@]}"; do
   step "set $s: ${SETFILES[$s]} file(s), $(mib "${SETBYTES[$s]}") MiB in the manifest, $(mib "${SETFETCH[$s]}") MiB to fetch"
 done
+step "the resources go to $STATE/$RES_WHERE"
 step "$PRESENT file(s) are there already with the right size and sha256 and are not fetched again"
 step "fetch $FETCHN file(s), $(mib "$FETCHB") MiB, from $BASE ($(mib "$avail") MiB free on the state volume)"
 for p in "${STALE[@]}"; do

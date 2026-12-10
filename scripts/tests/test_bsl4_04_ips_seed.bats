@@ -444,9 +444,18 @@ codeonly() { bash "$S" --code --system-url "$URL2" --system-sha256 "$SHA2" --sys
   [ ! -e "$STATE/hps-system.new" ] && [ ! -e "$STATE/.ips-seed" ]
 }
 
-@test "--code refusals write nothing: running container, no srv, a wrong sha256, no room" {
+@test "--code works on a host with no srv (a warm host that never served) and makes none" {
   newcode
-  refused "$STATE/srv does not exist" codeonly --apply
+  run codeonly --apply
+  [ "$status" -eq 0 ]
+  [ -x "$STATE/hps-system/scripts/run-hps.sh" ]
+  [ ! -e "$STATE/srv" ]
+  [ -n "$(sed -n 's/^code_sha256=//p' "$STATE/ips-seed.meta")" ]
+  rm -rf "$STATE/hps-system" "$STATE/hps-system.prev" "$STATE/ips-seed.meta"
+}
+
+@test "--code refusals write nothing: running container, a wrong sha256, no room" {
+  newcode
   seedsys --apply > /dev/null
   touch "$TEST_DIR/running"
   refused "hps-ips.service is running" codeonly --apply
