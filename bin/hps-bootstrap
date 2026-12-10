@@ -28,7 +28,7 @@ Usage:
                        [--key-server http://NAME.local ...] [--first-deployment] [--apply]
   hps-bootstrap state-key HOST check|init|status
   hps-bootstrap state-key HOST servers URL [URL...]
-  hps-bootstrap key-server HOST setup|status
+  hps-bootstrap key-server HOST setup [--port N] | status
   hps-bootstrap disk-show HOST
   hps-bootstrap image-list [--json]
   hps-bootstrap image-prune [--keep N] [--apply]
@@ -114,9 +114,10 @@ the resources, or NAME=vendor/VENDOR for a package kept by hps-vendor) are taken
 the total size and writes nothing. Before any fetch (a dry run too) it checks gpgv, curl, xz and the keyring and names every one that is missing (exit 4). Defaults from the cluster keys bootstrap_debian_mirror, bootstrap_debian_security_mirror,
 bootstrap_debian_release. Last line: SYNCED <stamp> packages=N fetched=M bytes=B sets/<stamp>.
 state-key and key-server run the key steps of a deployed host (TYPE BSL) through ctrl-exec, each a fixed call and no argument of yours
-(state-key HOST servers takes the key server URLs, below).
-key-server HOST setup makes the host a Tang key server (port 80, mDNS, keys on hps-persist) and prints its URL and thumbprints; status
-changes nothing. state-key HOST check says whether the key servers of its bootstrap.conf (deploy --key-server) answer and advertise;
+(state-key HOST servers takes the key server URLs, below; key-server HOST setup takes --port N).
+key-server HOST setup [--port N] makes the host a Tang key server (port 80 unless --port, mDNS, keys on hps-persist) and prints its URL and
+thumbprints; N is a whole number from 1024 to 65535. A host that runs the boot server, or may float it, cannot use port 80: give --port N
+(the lab uses 7500). On a host that is already a key server --port moves the listener and keeps the keys. status changes nothing. state-key HOST check says whether the key servers of its bootstrap.conf (deploy --key-server) answer and advertise;
 init makes the state key on the host in RAM, wraps it under those key servers, formats and closes the volume, and prints status only:
 the key is never an argument, a log line or a reply. It leaves the network-key slot and NO recovery key; its last line says what opens the
 volume when a key server is down (with two or more key servers and a threshold below their count: any of the threshold; with one: no
@@ -294,7 +295,11 @@ sub deploy_verb ($argv) {
 sub remote_verb ($verb, $argv) {
     my @argv = @$argv;
     my $servers = $verb eq 'state-key' && @argv >= 2 && $argv[1] eq 'servers';
-    usage($servers ? 'state-key HOST servers takes 1 to 8 URLs' : "$verb takes a host and one word") unless $servers ? (@argv >= 3 && @argv <= 10) : @argv == 2;
+    my $port = $verb eq 'key-server' && @argv == 4 && $argv[1] eq 'setup' && $argv[2] eq '--port';
+    usage($servers ? 'state-key HOST servers takes 1 to 8 URLs' : $verb eq 'key-server' ? 'key-server takes a host and setup [--port N] or status' : "$verb takes a host and one word")
+        unless $servers ? (@argv >= 3 && @argv <= 10) : ($port || @argv == 2);
+    usage('key-server HOST setup --port N: N is a whole number from 1024 to 65535, digits only')
+        if $port && !($argv[3] =~ /\A[0-9]{4,5}\z/ && $argv[3] >= 1024 && $argv[3] <= 65535);
     my $r = eval { HPS::Bootstrap::Deploy->new->remote($verb, @argv) };
     if (!$r) {
         my $e = $@;

@@ -181,13 +181,15 @@ sub slots_changed ($self, $mac) {
 
 # The fixed calls of the layer's key scripts, by the operator verbs state-key and key-server of hps-bootstrap: one script of
 # the allowlist and one word of its own, never an argument of the operator's. The one exception is state-key servers: its
-# arguments are 1 to 8 key server URLs, each of the form check_key_servers accepts, none twice, and nothing else.
+# arguments are 1 to 8 key server URLs, each of the form check_key_servers accepts, none twice, and nothing else. The other is
+# key-server setup --port N (N from 1024 to 65535, digits only).
 my %REMOTE = (
     'state-key'  => { script => 'state-key-remote',  words => [qw(check init status servers)] },
     'key-server' => { script => 'key-server-remote', words => [qw(setup status)] },
 );
 
-# remote($verb, $host, $word, @urls): call that script on a registered host of TYPE BSL. @urls only with state-key servers.
+# remote($verb, $host, $word, @urls): call that script on a registered host of TYPE BSL. @urls only with state-key servers
+# (the URLs) and key-server setup (--port N).
 # Returns { rc, stdout, stderr, mac }.
 sub remote ($self, $verb, $host, $word, @urls) {
     my $r = $REMOTE{ $verb // '' } or fail_with(2, "no verb " . ($verb // ''));
@@ -201,6 +203,13 @@ sub remote ($self, $verb, $host, $word, @urls) {
                 unless defined $u && $u =~ m{\Ahttp://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::([0-9]{1,5}))?\z} && (!defined $1 || ($1 >= 1 && $1 <= 65535));
             fail_with(2, "state-key servers: $u is given twice") if $seen{$u}++;
         }
+    }
+    elsif ($verb eq 'key-server' && $word eq 'setup' && @urls) {
+        # the one argument of key-server: setup --port N, N a whole number from 1024 to 65535, digits only
+        fail_with(2, 'key-server setup takes only --port N, N a whole number from 1024 to 65535')
+            unless @urls == 2 && defined $urls[0] && $urls[0] eq '--port'
+            && defined $urls[1] && $urls[1] =~ /\A[0-9]{4,5}\z/ && $urls[1] >= 1024 && $urls[1] <= 65535;
+        $urls[1] = $urls[1] + 0;
     }
     else {
         fail_with(2, "$verb $word takes no argument") if @urls;

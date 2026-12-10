@@ -102,6 +102,33 @@ teardown() {
   grep -qx 'systemctl restart tangd.socket' "$W/calls.log"
 }
 
+@test "--port moves a key server that is set up on port 80: listener and mDNS move, the keys in the key directory are kept" {
+  run bash "$KSS" --name tang-x --key-dir "$TEST_DIR/keys"
+  [ "$status" -eq 0 ]
+  grep -qx 'ListenStream=80' "$SOCKD"
+  printf 'KEYMATERIAL-A\n' > "$TEST_DIR/keys/kept.jwk"
+  cp "$TEST_DIR/keys/kept.jwk" "$TEST_DIR/kept.before"
+  cp -r "$TEST_DIR/keys" "$TEST_DIR/keys.before"
+  : > "$W/calls.log"
+  run bash "$KSS" --name tang-x --key-dir "$TEST_DIR/keys" --port 7500
+  [ "$status" -eq 0 ]
+  grep -qx 'ListenStream=7500' "$SOCKD"
+  ! grep -qx 'ListenStream=80' "$SOCKD"
+  grep -qx 'systemctl restart tangd.socket' "$W/calls.log"
+  grep -q '<port>7500</port>' "$AVS"
+  [[ "$output" == *"http://tang-x.local:7500"* ]]
+  # no new keys: the key generator is not called and the files are those that were there
+  run grep '^tangd-keygen' "$W/calls.log"
+  [ "$status" -ne 0 ]
+  cmp -s "$TEST_DIR/keys/kept.jwk" "$TEST_DIR/kept.before"
+  run diff -r "$TEST_DIR/keys.before" "$TEST_DIR/keys"
+  [ "$status" -eq 0 ]
+  # the key directory of the service is the same one
+  grep -qx "ExecStart=/usr/libexec/tangd $TEST_DIR/keys" "$SVCD"
+  # nothing is printed of the key material
+  [[ "$output" != *"KEYMATERIAL-A"* ]]
+}
+
 @test "--key-dir: service ExecStart and the socket's ExecStartPre lines point at the new directory; keys made there; mode 0750" {
   run bash "$KSS" --name tang-x --key-dir "$TEST_DIR/keys"
   [ "$status" -eq 0 ]

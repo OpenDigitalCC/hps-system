@@ -106,6 +106,9 @@ for my $c ([ 'state-key', 'check', 'state-key-remote' ], [ 'state-key', 'init', 
     ok(!defined $calls[-1]{input}, "$c->[0] $c->[1]: no input");
 }
 is(scalar @calls, $n + 5, 'five calls');
+$r = $d->remote('key-server', 'bsl1', 'setup', '--port', '7500');
+is($calls[-1]{script}, 'key-server-remote', 'key-server setup --port: the wrapper of the allowlist is called');
+is_deeply($calls[-1]{args}, [ 'setup', '--port', 7500 ], 'key-server setup --port: the word, the option and the port');
 
 # state-key servers: the one verb that takes arguments, the key server URLs, 1 to 8, and nothing else
 $n = @calls;
@@ -124,6 +127,13 @@ for my $case (
     [ [ 'state-key', 'bsl1', 'servers', 'http://tang-a.local', 'http://tang-a.local' ], qr/given twice/ ],
     [ [ 'state-key', 'bsl1', 'check', 'http://tang-a.local' ], qr/takes no argument/ ],
     [ [ 'key-server', 'bsl1', 'status', 'http://tang-a.local' ], qr/takes no argument/ ],
+    [ [ 'key-server', 'bsl1', 'status', '--port', '7500' ], qr/takes no argument/ ],
+    [ [ 'key-server', 'bsl1', 'setup', '--port' ], qr/only --port N/ ],
+    [ [ 'key-server', 'bsl1', 'setup', '--port', '80' ], qr/only --port N/ ],
+    [ [ 'key-server', 'bsl1', 'setup', '--port', '65536' ], qr/only --port N/ ],
+    [ [ 'key-server', 'bsl1', 'setup', '--port', '75e2' ], qr/only --port N/ ],
+    [ [ 'key-server', 'bsl1', 'setup', '--name', 'x' ], qr/only --port N/ ],
+    [ [ 'key-server', 'bsl1', 'setup', '--port', '7500', 'x' ], qr/only --port N/ ],
 ) {
     my $res = eval { $d->remote(@{ $case->[0] }) };
     ok(!$res && ref $@ eq 'HASH' && $@->{code} == 2 && $@->{msg} =~ $case->[1], "refused (2): $case->[1]") or diag(explain $@);
@@ -193,6 +203,19 @@ open($lf, '<', "$root/stub.log") or die;
 like(scalar <$lf>, qr/^--json 525400aabb01 state-key-remote init$/, 'through hps-run.sh, the wrapper and its one word');
 $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap key-server bsl1 status 2>$root/err`;
 is($? >> 8, 0, 'key-server HOST status');
+unlink "$root/stub.log";
+unlink "$root/stub.log";
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap key-server bsl1 setup --port 7500 2>$root/err`;
+is($? >> 8, 0, 'key-server HOST setup --port N: the exit of the node script');
+open($lf, '<', "$root/stub.log") or die;
+like(scalar <$lf>, qr/^--json 525400aabb01 key-server-remote setup --port 7500$/, 'through hps-run.sh, the wrapper, the word and the port');
+for my $bad ('setup --port', 'setup --port 80', 'setup --port 1023', 'setup --port 65536', 'setup --port 7x00', 'setup --port -7500',
+             'setup --port 7500 x', 'setup --port=7500', 'setup 7500', 'status --port 7500') {
+    unlink "$root/stub.log";
+    $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap key-server bsl1 $bad 2>&1`;
+    is($? >> 8, 2, "key-server HOST $bad: a usage error (2)");
+    ok(!-e "$root/stub.log", "key-server HOST $bad: the host is not called");
+}
 unlink "$root/stub.log";
 $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 servers http://tang-a.local http://192.0.2.7:7500 2>$root/err`;
 is($? >> 8, 0, 'state-key HOST servers URL...: the exit of the node script');

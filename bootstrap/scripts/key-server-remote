@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 #
 # key-server-remote - make this host a Tang key server, or say what it is, when the boot server asks over ctrl-exec.
-# Two fixed calls of key-server-setup, and nothing else: no port, name or directory can be sent.
+# Fixed calls of key-server-setup, and nothing else: the one thing that can be sent is a port; no name or directory can be.
 #
-# Usage: key-server-remote setup | status
+# Usage: key-server-remote setup [--port N] | status
 #   setup    key-server-setup --key-dir <hps-persist>/tang: Tang on port 80, advertised by mDNS as http://<host>.local, its
 #            keys on hps-persist so that a host booted into RAM has the same keys. Prints the URL and the thumbprints.
+#            --port N (digits only, 1024 to 65535) puts Tang on port N instead, as key-server-setup --port N: on a host that
+#            runs the boot server port 80 is taken. On a host that has Tang on another port it moves the listener; the keys stay.
 #   status   key-server-setup --status: the same facts, nothing changed
 #
 # Exit: that of key-server-setup (0 done, 1 failed, 3 refused), 2 usage.
@@ -19,13 +21,24 @@ KSS=${HPS_KEY_SERVER_SETUP:-$HERE/key-server-setup}
 PERSIST=${HPS_PERSIST:-/hps-persist}
 
 usage() {
-  echo "Usage: key-server-remote setup | status" >&2
+  echo "Usage: key-server-remote setup [--port N] | status" >&2
   exit 2
 }
 
-[[ $# -eq 1 ]] || usage
+[[ $# -ge 1 ]] || usage
 case $1 in
-  setup) exec "$KSS" --key-dir "$PERSIST/tang" < /dev/null ;;
-  status) exec "$KSS" --status < /dev/null ;;
+  setup)
+    if [[ $# -eq 1 ]]; then
+      exec "$KSS" --key-dir "$PERSIST/tang" < /dev/null
+    fi
+    # setup --port N: N is digits only, 1024 to 65535 (checked here again, whatever the verb checked)
+    [[ $# -eq 3 && $2 == --port && $3 =~ ^[0-9]{4,5}$ ]] || usage
+    ((10#$3 >= 1024 && 10#$3 <= 65535)) || usage
+    exec "$KSS" --key-dir "$PERSIST/tang" --port "$((10#$3))" < /dev/null
+    ;;
+  status)
+    [[ $# -eq 1 ]] || usage
+    exec "$KSS" --status < /dev/null
+    ;;
   *) usage ;;
 esac

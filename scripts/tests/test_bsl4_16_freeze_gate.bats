@@ -158,6 +158,7 @@ open() { # the call runs
   blocked hps-bootstrap state-key bsl1 init
   blocked hps-bootstrap state-key bsl1 servers http://10.0.0.5
   blocked hps-bootstrap key-server bsl1 setup
+  blocked hps-bootstrap key-server bsl1 setup --port 7500
   blocked hps-bootstrap ips-op bsl1 hps-onboard assign x
   blocked hps-bootstrap-ips-op-input bsl1 hps-workload-define w1
 }
@@ -174,6 +175,7 @@ open() { # the call runs
   rm -f "$TEST_DIR/config/FREEZE"
   open hps-bootstrap deploy --host bsl1 --boot-disk ata-X1 --apply
   open hps-bootstrap key-server bsl1 setup
+  open hps-bootstrap key-server bsl1 setup --port 7500
   open hps-bootstrap image-import --apply
 }
 

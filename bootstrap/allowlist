@@ -42,9 +42,9 @@
 # the mark float.moving on the active host and has systemd stop hps-ips.service a few seconds later. A dry run unless --apply.
 # bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
-# with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup,
-# status): state-key and key-server-setup themselves are not allowlisted, so the boot server can send no other verb and
-# no other argument (docs/BOOTSTRAP.md, "The state volume"). disk-show takes no argument and changes
+# with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup
+# with at most --port N, N from 1024 to 65535 and checked by the script, status): state-key and key-server-setup themselves are
+# not allowlisted, so the boot server can send no other verb and no other argument (docs/BOOTSTRAP.md, "The state volume"). disk-show takes no argument and changes
 # nothing: it reads the partition tables, the arrays, the ESPs and the boot partitions (mounted read only) and the firmware's
 # boot entries, and no key or state volume (docs/BOOTSTRAP.md, "Reading the boot disks").
 ips-state-receive profile=bootstrap input=raw
