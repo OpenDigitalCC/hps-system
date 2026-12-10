@@ -25,6 +25,7 @@ sub usage {
     print STDERR <<'USAGE';
 Usage:
   hps-dhcp-guard probe [--iface IF] [--own-ip IP] [--allow IP[,IP...]] [--timeout S]
+  hps-dhcp-guard holder --iface IF --ip A.B.C.D [--tries N]
   hps-dhcp-guard status
   hps-dhcp-guard loop [--max-ticks N]
 probe sends one DHCPDISCOVER (broadcast, from UDP 68, out of the cluster's DHCP
@@ -32,6 +33,11 @@ interface network_dhcp_iface, probe MAC 02:48:50:53:00:01) and listens 3 seconds
 offers. A server is foreign when it is neither network_dhcp_ip nor in the cluster key
 dhcp_guard_allow. The options replace the cluster's values for this probe only.
 Exit: 0 no foreign server, 1 a foreign server answered, 2 the probe could not run.
+holder asks whether another machine answers ARP for IP on IF (a datagram toward IP, then the
+kernel's ARP table; an entry from before is removed first; N tries, default 2, about a second
+apart). An HPS boot server never answers probe (its dnsmasq ignores the probe MAC), so holder is
+the check that finds one. Exit: 0 no machine answers, or IP is an address of this host; 1 another
+machine answers (its MAC is on the line); 2 the check could not run.
 status prints the cluster keys' values and the guard's state (the last probe, the
 clean and failed probe counts, the foreign servers). Exit 0.
 loop reads dhcp_guard (report, off), dhcp_guard_interval_seconds (default 60, 0 idles)
@@ -74,6 +80,19 @@ sub probe_verb {
     return 1;
 }
 
+sub holder_verb {
+    my (@argv) = @_;
+    my %o = (tries => 2);
+    GetOptionsFromArray(\@argv, 'iface=s' => \$o{iface}, 'ip=s' => \$o{ip}, 'tries=i' => \$o{tries}) or return usage();
+    return usage() if @argv || !defined $o{iface} || !defined $o{ip} || $o{tries} < 1 || $o{tries} > 20;
+    my $r = HPS::DhcpGuard::find_holder(ip => $o{ip}, iface => $o{iface}, tries => $o{tries});
+    if ($r->{state} eq 'error') { print "hps-dhcp-guard: holder check of $o{ip} on $o{iface} could not run: $r->{error}\n"; return 2 }
+    if ($r->{state} eq 'here')  { print "hps-dhcp-guard: $o{ip} is an address of this host; no other machine is asked\n"; return 0 }
+    if ($r->{state} eq 'held')  { print "hps-dhcp-guard: $o{ip} is answered for on $o{iface} by $r->{mac}\n"; return 1 }
+    print "hps-dhcp-guard: no machine answers ARP for $o{ip} on $o{iface} ($o{tries} tries)\n";
+    return 0;
+}
+
 sub status_verb {
     my $g = guard();
     my $set = HPS::DhcpGuard::settings_from_cluster();
@@ -113,6 +132,7 @@ sub main {
     my @argv = @_;
     my $cmd = shift @argv // return usage();
     return probe_verb(@argv)  if $cmd eq 'probe';
+    return holder_verb(@argv) if $cmd eq 'holder';
     return status_verb()      if $cmd eq 'status' && !@argv;
     return loop_verb(@argv)   if $cmd eq 'loop';
     return usage($cmd eq 'status' ? 'status takes no arguments' : "unknown command: $cmd");

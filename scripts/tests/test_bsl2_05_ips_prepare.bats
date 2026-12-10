@@ -16,6 +16,10 @@ setup() {
   cat > "$TEST_DIR/bin/guard" << 'EOF'
 #!/bin/bash
 echo "guard $*" >> "$TEST_DIR/calls"
+if [[ $1 == holder ]]; then
+  echo "${SHIM_HOLDER_OUT:-no machine answers ARP}"
+  exit "${SHIM_HOLDER_RC:-0}"
+fi
 echo "${SHIM_GUARD_OUT:-no foreign DHCP server}"
 exit "${SHIM_GUARD_RC:-0}"
 EOF
@@ -60,6 +64,35 @@ teardown() { bsl2_teardown; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"could not run (exit 2)"* ]]
   [ -f "$HPS_IPS_DIR/ips.env" ]
+}
+
+@test "another machine answering for the container address refuses the start (3), names the MAC and the address, and writes nothing" {
+  SHIM_HOLDER_RC=1 SHIM_HOLDER_OUT="192.0.2.5 is answered for on br-prov by 02:aa:bb:cc:dd:ee" run bash "$P"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"another machine answers for the boot server address 192.0.2.5 on br-prov"*"02:aa:bb:cc:dd:ee"* ]]
+  grep -q "guard holder --iface br-prov --ip 192.0.2.5" "$TEST_DIR/calls"
+  [ ! -e "$HPS_IPS_DIR/ips.env" ]
+  ! grep -q "podman load" "$TEST_DIR/calls"
+}
+
+@test "no machine answering for the container address is one log line and the start goes on" {
+  run bash "$P"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no other machine answers for 192.0.2.5 on br-prov"* ]]
+  [ -f "$HPS_IPS_DIR/ips.env" ]
+}
+
+@test "a holder check that could not run is said and the start goes on" {
+  SHIM_HOLDER_RC=2 SHIM_HOLDER_OUT="no ip command" run bash "$P"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"holder check of 192.0.2.5 on br-prov could not run (exit 2)"* ]]
+  [ -f "$HPS_IPS_DIR/ips.env" ]
+}
+
+@test "the DHCP probe refusal comes first and the holder check is not asked" {
+  SHIM_GUARD_RC=1 run bash "$P"
+  [ "$status" -eq 3 ]
+  ! grep -q "guard holder" "$TEST_DIR/calls"
 }
 
 @test "an archive that does not match its sha256 is refused and not loaded" {

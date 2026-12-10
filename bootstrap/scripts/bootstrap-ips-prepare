@@ -3,11 +3,14 @@
 # bootstrap-ips-prepare - everything hps-ips.service needs before the boot server container starts, on the bootstrap layer.
 #
 # Run as ExecStartPre of hps-ips.service (after hps-state.target, so the state volume is mounted at STATE_MOUNT).
-#   1. Another boot server on the network is refused: hps-dhcp-guard probe sends one DHCPDISCOVER out of the layer's bridge
+#   1. Another DHCP server on the network is refused: hps-dhcp-guard probe sends one DHCPDISCOVER out of the layer's bridge
 #      and any server that offers stops the start (exit 3, the unit fails and is retried by its restart policy). A probe
 #      that could not run (exit 2 of the guard) is said and does not stop the start: a cold start on a network that
 #      cannot be probed must still bring its boot server up. The layer's own address is the guard's own-ip, which never
-#      offers.
+#      offers. The probe is never answered by an HPS boot server (its dnsmasq ignores the probe MAC), so it finds a foreign
+#      DHCP server only. A second check, hps-dhcp-guard holder, asks ARP whether another machine answers for the address
+#      the container will take (the container's address on its bridge): one that does is refused the same way (exit 3), a
+#      check that could not run is said and does not stop the start, and an address of this host is no refusal.
 #   0. (first) The container store: on the state volume, <STATE_MOUNT>/containers/storage, through a storage.conf that this
 #      writes (ips_storage_use of hps-conf.sh) and names in CONTAINERS_STORAGE_CONF for every podman call. The root of a disk
 #      boot is an overlayfs, which podman's overlay driver cannot sit on. The volume not mounted is refused (3).
@@ -101,6 +104,17 @@ case $grc in
   0) log "no other DHCP server answered on $ibr" ;;
   1) refuse "another DHCP server answers on $ibr (another boot server is running): $gout" ;;
   *) log "the DHCP probe could not run (exit $grc): $gout; starting anyway" ;;
+esac
+
+# 1b. nobody else answers for the container's address. The probe above is never answered by an HPS boot server (its dnsmasq
+# ignores the probe MAC), so a running boot server is found here: ARP for $cip on $ibr. An address of this host is held here
+# and is no refusal (the container runs on the host network: a restart of the unit must not be refused by its own address).
+hrc=0
+hout=$("$GUARD" holder --iface "$ibr" --ip "$cip" 2>&1) || hrc=$?
+case $hrc in
+  0) log "no other machine answers for $cip on $ibr: $hout" ;;
+  1) refuse "another machine answers for the boot server address $cip on $ibr (another boot server is running; the unit retries): $hout" ;;
+  *) log "the holder check of $cip on $ibr could not run (exit $hrc): $hout; starting anyway" ;;
 esac
 
 # 2. the image

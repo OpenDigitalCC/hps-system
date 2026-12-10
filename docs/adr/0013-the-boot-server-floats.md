@@ -12,7 +12,8 @@ The boot server is the most critical service after boot. Today a disk host of th
 bootstrap layer runs it "for ONE host that starts itself: no standby, no holder
 rule" (`docs/BOOTSTRAP.md`, "The boot server on a disk host"). The state is copied
 one way to every paired layer host (`docs/STATE.md`), and a start is refused while
-another DHCP server answers. Nothing notices a lost boot server and nothing takes
+another machine answers for the boot server's address or a foreign DHCP server
+offers. Nothing notices a lost boot server and nothing takes
 over.
 
 The owner's ruling of 2026-12-10: the boot server floats. It can be started in a

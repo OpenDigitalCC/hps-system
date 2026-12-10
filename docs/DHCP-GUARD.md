@@ -30,7 +30,9 @@ The probe
 
 The probe is not answered by this IPS
 :   `create_config_dnsmasq` writes `dhcp-host=02:48:50:53:00:01,ignore`, so the
-    IPS's own dnsmasq stays silent to it.
+    IPS's own dnsmasq stays silent to it. The same holds for every HPS boot
+    server: the probe never hears another HPS boot server, only a foreign DHCP
+    server. The holder check (below) is what finds a running boot server.
 
 The MAC of the stray server
 :   An offer is a broadcast and a UDP socket does not show the sender's MAC. The
@@ -93,6 +95,32 @@ MAC, the address it offered and when it was first and last heard.
 `probe` sends one probe and changes nothing else. It prints the offers and exits
 0 (no foreign server), 1 (a foreign server answered) or 2 (the probe could not
 run).
+
+## The holder check
+
+    hps-dhcp-guard holder --iface IF --ip A.B.C.D [--tries N]
+
+`holder` asks whether another machine answers ARP for the address on that
+interface: it sends a datagram toward the address out of the interface and reads
+the kernel's ARP table for a complete entry. It exits 0 with one line when no
+machine answers, or when the address is one of this host's own addresses (read
+from `ip -o -4 addr show`; a restart of the boot server unit on its own host is
+not refused by its own address). It exits 1 with the MAC on the line when another
+machine answers, and 2 with the reason when it could not run. It tries 2 times by
+default, about a second apart, so that one lost frame is not read as a free
+address.
+
+An ARP entry that was complete before the check is removed first (SIOCDARP,
+root), so that an entry seen afterwards is one the kernel has just resolved and
+a stale entry for a machine that has gone does not read as held. When the entry
+cannot be removed, only a different MAC counts as an answer, and an entry that
+never changes ends as exit 2 (not proved either way).
+
+`bootstrap-ips-prepare` calls it for the boot server container's address on the
+container's bridge, after the DHCP probe, and refuses the start (exit 3, the unit
+retries) when it exits 1. The DHCP probe cannot do this: an HPS boot server's
+dnsmasq ignores the probe MAC, so the probe finds a foreign DHCP server and never
+another HPS boot server.
 
 ## When the issue appears
 

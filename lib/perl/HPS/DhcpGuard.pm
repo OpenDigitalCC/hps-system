@@ -276,6 +276,115 @@ sub find_mac ($ip, $iface = undef, $arp_file = '/proc/net/arp') {
     return;
 }
 
+#--- the holder check ------------------------------------------------------------------
+
+# own_addresses(): this host's IPv4 addresses from `ip -o -4 addr show`, or undef when that
+# could not be read. own_addresses_from_text($text) is the pure part.
+sub own_addresses_from_text ($text) {
+    my @a;
+    for my $line (split /\n/, $text // '') {
+        push @a, $1 if $line =~ /\binet\s+(\d{1,3}(?:\.\d{1,3}){3})(?:\/\d+)?\b/;
+    }
+    return \@a;
+}
+
+sub own_addresses () {
+    my $pid = open(my $fh, '-|') // return;
+    if (!$pid) {
+        open(STDERR, '>', '/dev/null');
+        exec('ip', '-o', '-4', 'addr', 'show') or POSIX::_exit(127);
+    }
+    local $/;
+    my $t = <$fh>;
+    close $fh;
+    return if $? != 0;
+    return own_addresses_from_text($t);
+}
+
+# arp_poke($ip, $iface): one datagram to the discard port, out of $iface, so that the kernel
+# resolves $ip. Returns 1, or (undef, reason).
+sub arp_poke ($ip, $iface) {
+    my $s;
+    socket($s, AF_INET, SOCK_DGRAM, 0) or return (undef, "cannot open a UDP socket: $!");
+    if (defined $iface && length $iface) {
+        setsockopt($s, SOL_SOCKET, SO_BINDTODEVICE, pack('Z*', $iface)) or return (undef, "cannot bind to interface $iface: $!");
+    }
+    my $a = inet_aton($ip) or return (undef, "bad address $ip");
+    defined send($s, "\0", 0, pack_sockaddr_in(9, $a)) or return (undef, "cannot send toward $ip out of " . ($iface // 'any interface') . ": $!");
+    close $s;
+    return 1;
+}
+
+# arp_delete($ip, $iface): remove the kernel's ARP entry for $ip on $iface (SIOCDARP; needs root).
+# True when removed or when there was none to remove.
+sub arp_delete ($ip, $iface) {
+    my $s;
+    socket($s, AF_INET, SOCK_DGRAM, 0) or return 0;
+    my $a = inet_aton($ip) or return 0;
+    my $req = pack_sockaddr_in(0, $a) . ("\0" x 16) . pack('i', 0) . ("\0" x 16) . pack('Z16', $iface // '');
+    my $ok = ioctl($s, 0x8953, $req);
+    my $gone = $ok || $!{ENXIO};
+    close $s;
+    return $gone ? 1 : 0;
+}
+
+sub _read_arp_file ($file = '/proc/net/arp') {
+    open(my $fh, '<', $file) or return;
+    local $/;
+    my $t = <$fh>;
+    close $fh;
+    return $t;
+}
+
+# find_holder(ip =>, iface =>, tries =>, ...): does another machine answer ARP for $ip on $iface?
+# Returns { state => 'free' | 'held' | 'here' | 'error', mac =>, error => }.
+#   here   $ip is one of this host's own addresses (nothing is sent).
+#   held   a complete ARP entry for $ip appeared that this check caused: mac is set.
+#   free   no machine answered in any of the tries (default 2, about a second apart).
+#   error  it could not run, or an entry from before the check exists, could not be removed and
+#          never changed: nothing proves it still answers, nothing proves it does not.
+# An entry that was complete before the first datagram is removed (arp_delete) first, so that
+# any entry seen afterwards is one the kernel has just resolved. Injectable for the tests:
+# own (arrayref or coderef), arp (coderef: the table text), send (coderef: $ip, $iface),
+# del (coderef: $ip, $iface), pause, polls, step (seconds).
+sub find_holder (%o) {
+    my ($ip, $iface) = ($o{ip}, $o{iface});
+    return { state => 'error', error => 'no IPv4 address given' } unless defined $ip && valid_ip($ip);
+    return { state => 'error', error => 'no interface given' } unless defined $iface && length $iface;
+    my $own = $o{own} // \&own_addresses;
+    $own = $own->() if ref $own eq 'CODE';
+    return { state => 'error', error => "cannot read this host's own addresses (ip -o -4 addr show)" } unless ref $own eq 'ARRAY';
+    return { state => 'here' } if grep { $_ eq $ip } @$own;
+    my $tries = $o{tries} // 2;
+    my $pause = $o{pause} // 1;
+    my $polls = $o{polls} // 8;
+    my $step  = $o{step} // 0.125;
+    my $arp   = $o{arp}  // sub { _read_arp_file() };
+    my $send  = $o{send} // \&arp_poke;
+    my $del   = $o{del}  // \&arp_delete;
+    my $stale;       # the MAC of an entry from before, that could not be removed
+    for my $try (1 .. $tries) {
+        my $pre = arp_mac(scalar($arp->()), $ip, $iface);
+        if (defined $pre) {
+            if ($del->($ip, $iface)) { $stale = undef }
+            else { $stale = $pre }
+        }
+        my ($ok, $why) = $send->($ip, $iface);
+        return { state => 'error', error => $why // "cannot send toward $ip out of $iface" } unless $ok;
+        for (1 .. $polls) {
+            Time::HiRes::sleep($step) if $step > 0;
+            my $m = arp_mac(scalar($arp->()), $ip, $iface);
+            next unless defined $m;
+            # with an entry that could not be removed, only a different MAC counts as an answer
+            next if defined $stale && $m eq $stale;
+            return { state => 'held', mac => $m };
+        }
+        Time::HiRes::sleep($pause) if $try < $tries && $pause > 0;
+    }
+    return { state => 'error', error => "an ARP entry for $ip ($stale) from before the check could not be removed and was not confirmed again" } if defined $stale;
+    return { state => 'free' };
+}
+
 #--- the state machine -----------------------------------------------------------------
 
 sub new_state () {
