@@ -14,7 +14,10 @@
 #   recovery-add                   at the console: open with the network key, add a recovery key as a second slot, show it once
 #   wrap | rewrap [--recovery]     make state.jwe again (changed key server list); old one kept as .prev
 #   servers URL [URL...]           make KEY_SERVERS of bootstrap.conf these URLs and rewrap, on a deployed host: conf and
-#                                  state.jwe change together or not at all; the old conf is kept as bootstrap.conf.prev
+#                                  state.jwe change together or not at all; the old conf is kept as bootstrap.conf.prev.
+#                                  On a host with no state.jwe and no volume yet (before init) it writes the list the same
+#                                  way after every URL answered GET /adv (refused, 3, nothing written, when one does not),
+#                                  wraps nothing and says that init is next; a volume with no state.jwe is refused
 #   unwrap --check                 unwrap state.jwe and say only whether it gave 32 bytes
 #   open [--once] [--recovery]     the unlock sequence: unwrap, retry, recovery device, console key
 #   close                          unmount and close the volume (refused while busy)
@@ -752,6 +755,33 @@ conf_with_servers() {
   fi
 }
 
+# servers_first URL...: servers on a host with no state.jwe and no volume (the state before init): each URL must answer
+# GET /adv (refused, 3, nothing written, when one does not), then KEY_SERVERS of bootstrap.conf is made these URLs the same
+# way as servers writes it (new file, the old one kept as bootstrap.conf.prev). Nothing is wrapped: init is the next step.
+servers_first() {
+  local -a want=("$@")
+  local u
+  for u in "${want[@]}"; do
+    if curl -fsS --max-time 5 "$u/adv" > /dev/null 2>&1; then
+      log "key server $u answers"
+    else
+      refuse "key server $u does not answer GET /adv; every key server must answer; nothing was changed"
+    fi
+  done
+  TMPFILES+=("$CONF.new.$$")
+  conf_with_servers "${want[@]}" > "$CONF.new.$$" || fail "could not write $CONF.new.$$; nothing was changed"
+  chmod --reference="$CONF" -- "$CONF.new.$$" || fail "could not set the mode of $CONF.new.$$; nothing was changed"
+  cp -p -- "$CONF" "$CONF.undo.$$" || fail "could not copy $CONF; nothing was changed"
+  TMPFILES+=("$CONF.undo.$$")
+  mv -f -- "$CONF.new.$$" "$CONF" || fail "could not replace $CONF; nothing was changed"
+  CONF_UNDO=$CONF.undo.$$
+  log "KEY_SERVERS of $CONF is now: ${want[*]}"
+  load_config || fail "the new configuration is refused: $CONFIG_ERR"
+  mv -f -- "$CONF.undo.$$" "$CONF.prev"
+  CONF_UNDO=""
+  log "servers done: $CONF lists ${#SERVERS[@]} key server(s); the old file is $CONF.prev; nothing was wrapped: run state-key init next"
+}
+
 # servers URL...: the key server list of a deployed host changes without a redeploy. Everything that can be refused or
 # can fail is tried before bootstrap.conf is touched; after it is written, a failure puts the old file back.
 verb_servers() {
@@ -770,7 +800,15 @@ verb_servers() {
     ((${#want[@]} >= new_t)) || refuse "KEY_THRESHOLD is $new_t and ${#want[@]} key server(s) were given: the list is shorter than the threshold (nothing was changed)"
   fi
   device_present || refuse "state device $STATE_DEVICE does not exist"
-  [[ -f $JWE ]] || refuse "no wrapped key $JWE: this host has no wrapped key to change (servers is for a host whose volume was made with init)"
+  if [[ ! -f $JWE ]]; then
+    # a volume that exists and has no wrap is a lost wrap: refused as before. No volume yet (the state before init): the list is
+    # the first one, there is no key to rewrap.
+    if cryptsetup isLuks --type luks2 "$STATE_DEVICE" > /dev/null 2>&1; then
+      refuse "no wrapped key $JWE: this host has no wrapped key to change (servers is for a host whose volume was made with init)"
+    fi
+    servers_first "${want[@]}"
+    return
+  fi
   setup_keydir
   obtain_key "$PD/cur"
   test_pass "$PD/cur" || refuse "the key does not open the volume on $STATE_DEVICE; nothing was changed"

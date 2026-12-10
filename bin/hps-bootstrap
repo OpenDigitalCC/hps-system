@@ -130,6 +130,8 @@ state-key HOST servers URL [URL...] changes the key servers of a deployed host w
 each URL is http://name.local or http://a.b.c.d[:port], none the host itself, none twice, at most 8; the host checks that its present key
 unwraps, that every server answers, writes KEY_SERVERS of bootstrap.conf (the old file kept as bootstrap.conf.prev), and rewraps the key
 (the old wrap kept as state.jwe.prev). When anything fails after the conf was written the old conf is put back. KEY_THRESHOLD is not changed.
+On a host with no wrapped key and no state volume yet (deployed with no --key-server, before init) it writes the list the same way, wraps nothing and
+says that state-key HOST init is next; a host whose volume exists and has no wrapped key is refused.
 disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or started from its disks, and changes nothing on the host (it records the slot images in the registry, below): lsblk with
 size, type, filesystem, labels, partition type and serial; the md arrays; for each EFI system partition (mounted read only for the read)
 the files under EFI/ with their sizes and every grub.cfg; each boot partition's slots, grubenv and menu lines; efibootmgr -v under UEFI.
