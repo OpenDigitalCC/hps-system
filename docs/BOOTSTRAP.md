@@ -1812,6 +1812,8 @@ lib/perl/HPS/ClusterConfig.pm
 lib/perl/HPS/DhcpGuard.pm
 lib/perl/HPS/Event.pm
 lib/perl/HPS/Float.pm
+lib/perl/HPS/Float/Archive.pm
+lib/perl/HPS/Float/Ready.pm
 lib/perl/HPS/Freeze.pm
 lib/perl/HPS/Generation.pm
 lib/perl/HPS/Issues.pm
@@ -1849,6 +1851,7 @@ actions/bootstrap-cluster-vm
 actions/bootstrap-deploy
 actions/bootstrap-host-vm
 actions/bootstrap-ips-float
+actions/bootstrap-ips-load
 actions/bootstrap-ips-image
 actions/bootstrap-ips-net
 actions/bootstrap-ips-prepare
