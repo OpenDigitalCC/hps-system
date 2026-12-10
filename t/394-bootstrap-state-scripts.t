@@ -224,4 +224,29 @@ my $g = $pack->{generation};
 }
 $pack->{cleanup}->();
 
+# --- the holder: <state>/live.holder (docs/adr/0013-the-boot-server-floats.md) ----------------------------------
+{
+    my $g2 = 77;
+    my ($rc, $out) = sts(\%MOUNTED);
+    like($out, qr/^holder=no$/m, 'status: holder=no while live.holder is not there');
+    ($rc, $out) = sts(\%MOUNTED, '--json');
+    my $j = decode_json($out);
+    is($j->{holder}, JSON::PP::false, '... json: holder is false');
+    is_deeply($j->{holder_file}, {}, '... and holder_file is empty');
+    spit("$STATE/live.holder", "host=bsl1\nboot_id=0123-abcd\ngeneration=$g2\nsince=2026-12-10T10:00:00Z\nother=ignored\n");
+    ($rc, $out) = sts(\%MOUNTED);
+    like($out, qr/^holder=yes host=bsl1 boot_id=0123-abcd generation=$g2 since=2026-12-10T10:00:00Z$/m, 'status: holder=yes and the fields of the file');
+    unlike($out, qr/other=/, '... and no field it does not know');
+    ($rc, $out) = sts(\%MOUNTED, '--json');
+    $j = decode_json($out);
+    is($j->{holder}, JSON::PP::true, '... json: holder is true');
+    is_deeply($j->{holder_file}, { host => 'bsl1', boot_id => '0123-abcd', generation => $g2, since => '2026-12-10T10:00:00Z' }, '... and holder_file holds the four fields');
+    ($rc, $out) = rcv('', \%MOUNTED, 'begin', 999, 1, $H64, $H64);
+    is($rc, 1, 'a holder receives nothing: begin is refused (1)');
+    like($out, qr/live\.holder exists/, '... and the line names the file');
+    ($rc, $out) = sts(\%NOT, '--json');
+    is_deeply(decode_json($out), { mounted => JSON::PP::false, state_root => $STATE }, 'a volume that is not mounted has no holder member');
+    unlink "$STATE/live.holder";
+}
+
 done_testing;

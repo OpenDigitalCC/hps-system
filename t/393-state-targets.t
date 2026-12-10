@@ -46,6 +46,16 @@ is_deeply([ map { $_->{mac} } @t ], [ qw(525400000009 525400000003 525400000002 
 is_deeply([ map { $_->{name} } HPS::State::targets($reg, exclude => ['525400000003']) ], [ qw(525400000009 bsl-b bsl-mixed) ],
     'exclude leaves a host out');
 
+# the host named by ips_active_host is not a target (ADR 0013): the boot server never sends to the host it runs on
+$reg->cluster_set('lab', 'ips_active_host', 'bsl-b');
+is_deeply([ map { $_->{name} } HPS::State::targets($reg) ], [ qw(525400000009 bsl-a bsl-mixed) ], 'the host named by ips_active_host is left out');
+$reg->cluster_set('lab', 'ips_active_host', '525400000009');
+is_deeply([ map { $_->{name} } HPS::State::targets($reg) ], [ qw(bsl-a bsl-b bsl-mixed) ], '... also when it is named by its MAC');
+$reg->cluster_set('lab', 'ips_active_host', 'nobody');
+is(scalar(HPS::State::targets($reg)), 4, '... a name that is no target leaves the list as it was');
+$reg->cluster_unset('lab', 'ips_active_host');
+is(scalar(HPS::State::targets($reg)), 4, '... and no key leaves it as it was');
+
 $reg->host_unset('525400000003', 'ctrl_exec_paired_at');
 is_deeply([ map { $_->{name} } HPS::State::targets($reg) ], [ qw(525400000009 bsl-b bsl-mixed) ], 'a host that lost its pairing is not a target');
 

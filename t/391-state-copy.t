@@ -458,6 +458,17 @@ is(cur($recv), 'gen-9', 'current is gen-9');
     unlink "$recv/live/.holder";
 }
 
+# a push to a holder is refused on the file hps-ips-launch writes, and the text names it
+{
+    spit("$recv/live.holder", "host=h\nboot_id=b\ngeneration=9\nsince=2026-12-10T10:00:00Z\n");
+    my $before = cur($recv);
+    spit("$src/hps-config/GENERATION", "10\n", 0664);
+    my $res = do_push($src, $recv, chunk_size => 4096);
+    refused_keeps('a push to a host with live.holder', $recv, $before, $res);
+    like($res->{text}, qr/live\.holder exists/, '... names live.holder');
+    unlink "$recv/live.holder";
+}
+
 # an unsupported kind of file in the set
 {
     my $fifo = "$src/hps-config/clusters/lab/a-fifo";

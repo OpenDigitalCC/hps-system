@@ -235,6 +235,56 @@ refused() { # expected-text args...
   [ ! -e "$STATE/srv/hps-resources" ] && [ ! -e "$STATE/srv.prev/hps-resources" ]
 }
 
+# --takeover (docs/adr/0013-the-boot-server-floats.md): as --from-replica with no generation floor; every other refusal stays
+@test "--takeover: a dry run needs no --ips-generation and no --max-behind, and says no generation was asked" {
+  before=$(snap)
+  run bash "$S" --takeover
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"a takeover: the active boot server is not asked, no generation floor"* ]]
+  [[ "$output" == *"IPS-SEED replica=40 boot-server=- behind=- srv=new system=kept dry-run"* ]]
+  [ "$before" == "$(snap)" ]
+  grep -q "hps-state verify --root $STATE replica/current" "$TEST_DIR/calls"
+}
+
+@test "--takeover --apply makes srv from a replica far behind any generation, and records it" {
+  mkdir -p "$STATE/replica/gen-3/hps-config" "$STATE/replica/gen-3/ctrl-exec"
+  printf '3\n' > "$STATE/replica/gen-3/hps-config/GENERATION"
+  ln -sfn gen-3 "$STATE/replica/current"
+  run bash "$S" --from-replica --ips-generation 900 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"more than --max-behind"* ]]
+  [ ! -e "$STATE/srv" ]
+  run bash "$S" --takeover --apply
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"IPS-SEED replica=3 boot-server=- behind=- srv=new system=kept"* ]]
+  [ "$(cat "$STATE/srv/hps-config/GENERATION")" == 3 ]
+  [ -d "$STATE/srv/ctrl-exec" ]
+  [ "$(sed -n 's/^generation=//p' "$STATE/ips-seed.meta")" == 3 ]
+}
+
+@test "--takeover keeps every other refusal: a running unit, no replica, a replica that does not verify, no room" {
+  touch "$TEST_DIR/running"
+  refused "hps-ips.service is running" bash "$S" --takeover --apply
+  rm -f "$TEST_DIR/running"
+  SHIM_VERIFY_RC=1 refused "does not verify" bash "$S" --takeover --apply
+  echo 1000 > "$TEST_DIR/avail"
+  refused "the state volume has" bash "$S" --takeover --apply
+  rm -f "$TEST_DIR/avail"
+  rm -f "$STATE/replica/current"
+  refused "no replica on this host" bash "$S" --takeover --apply
+}
+
+@test "--takeover goes with no --ips-generation, no --max-behind, no --new-cluster and no --code" {
+  run bash "$S" --takeover --ips-generation 40
+  [ "$status" -eq 2 ]
+  run bash "$S" --takeover --max-behind 3
+  [ "$status" -eq 2 ]
+  run bash "$S" --takeover --new-cluster x
+  [ "$status" -eq 2 ]
+  run bash "$S" --takeover --code --system-url "$URL" --system-sha256 "$SHA" --system-size "$SIZE"
+  [ "$status" -eq 2 ]
+}
+
 @test "usage: --from-replica and --ips-generation are needed" {
   run bash "$S" --ips-generation 40
   [ "$status" -eq 2 ]

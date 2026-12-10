@@ -9,10 +9,13 @@
 # Usage: ips-state-status [--json]
 #
 # Text: a first line "state volume: mounted at <root>" or "state volume: not mounted at <root>", then the
-# receiver's status (live, replica current and before, incoming leftovers) when it is mounted.
+# receiver's status (live, replica current and before, incoming leftovers) when it is mounted, then one line
+# "holder=yes host=H boot_id=B generation=N since=T" (the fields of <root>/live.holder, which hps-ips-launch
+# writes while the boot server container runs) or "holder=no".
 # --json: the receiver's status object (live, current {generation, received, content_sha256}, previous,
-# incoming) with two more members, "mounted" (true or false) and "state_root"; when the volume is not
-# mounted the object holds only those two.
+# incoming) with four more members, "mounted" (true or false), "state_root", "holder" (true or false) and
+# "holder_file" (the fields of live.holder, an object, empty when there is none); when the volume is not
+# mounted the object holds only mounted and state_root.
 # The state root and the way hps-state is found are those of ips-state-receive.
 # Exit: 0 answered (also when the volume is not mounted: that is the answer), 1 failed, 2 usage,
 # 3 refused (bad configuration).
@@ -85,7 +88,27 @@ find_hps_state() {
   return 1
 }
 
-# add_members <state root> <mounted: true|false>: the receiver's JSON on standard input with the two members added.
+# holder_text <state root>: the holder line of the text form
+holder_text() {
+  local f="$1/live.holder" line k v out=""
+  if [[ ! -e $f ]]; then
+    echo 'holder=no'
+    return 0
+  fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    k=${line%%=*}
+    v=${line#*=}
+    case $k in
+      host | boot_id | generation | since)
+        [[ $v =~ ^[A-Za-z0-9._:-]*$ ]] || v='?'
+        out+=" $k=$v"
+        ;;
+    esac
+  done < "$f"
+  echo "holder=yes$out"
+}
+
+# add_members <state root> <mounted: true|false>: the receiver's JSON on standard input with the members added.
 add_members() {
   perl -MJSON::PP -e '
     local $/;
@@ -93,6 +116,16 @@ add_members() {
     my $d = (defined $in && length $in) ? decode_json($in) : {};
     $d->{mounted} = $ARGV[1] eq "true" ? JSON::PP::true : JSON::PP::false;
     $d->{state_root} = $ARGV[0];
+    my %h;
+    if ($ARGV[1] eq "true" && open(my $hf, "<", "$ARGV[0]/live.holder")) {
+      local $/ = "\n";
+      while (my $l = <$hf>) { $h{$1} = $2 if $l =~ /\A(host|boot_id|generation|since)=([A-Za-z0-9._:-]*)\n?\z/ }
+      close $hf;
+    }
+    if ($ARGV[1] eq "true") {
+      $d->{holder} = -e "$ARGV[0]/live.holder" ? JSON::PP::true : JSON::PP::false;
+      $d->{holder_file} = \%h;
+    }
     print JSON::PP->new->canonical->pretty->encode($d);
   ' "$1" "$2"
 }
@@ -124,6 +157,7 @@ main() {
   else
     printf 'state volume: mounted at %s\n' "$STATE_MOUNT"
     "$hps_state" status --root "$STATE_MOUNT"
+    holder_text "$STATE_MOUNT"
   fi
 }
 

@@ -372,6 +372,9 @@ sub _gen_arg ($v) {
 }
 
 sub _receive ($root, $action, $args, $input) {
+    # <state>/live.holder is written by hps-ips-launch start and removed by its stop-post (ADR 0013); live/.holder is the older
+    # stand-in and still refuses.
+    _refuse('this host holds the IPS (live.holder exists); it never receives a copy') if -e "$root/live.holder";
     _refuse('this host holds the IPS (live/.holder exists); it never receives a copy') if -e "$root/live/.holder";
     return _begin($root, @$args) if $action eq 'begin';
     return _chunk($root, @$args, $input) if $action eq 'chunk';

@@ -8,7 +8,8 @@
 #   ExecStopPost  hps-ips-launch stop-post
 #
 # Settings come from /var/lib/hps-ips/ips.env, written by cnh-ips-run, one
-# KEY=VALUE per line (IMAGE, IFACE, ADDRESS); the file is parsed, never
+# KEY=VALUE per line (IMAGE, IFACE, ADDRESS, and HOST where the bootstrap layer
+# names its host: bootstrap-ips-prepare writes it); the file is parsed, never
 # sourced, and every value is checked again here. The unit only starts when
 # that file exists (ConditionPathExists), so a CNH with no IPS configured, or
 # one stopped with cnh-ips-stop, runs nothing.
@@ -19,12 +20,15 @@
 #   2. when the NixOS firewall chain nixos-fw exists: accept everything that
 #      arrives on <IFACE> (the IPS owns that network: DHCP, TFTP and its data
 #      ports, DNS, HTTP, syslog, chrony, ctrl-exec pairing)
-#   3. exec podman run, the lab IPS shape (lab/ips/compose.yml: privileged,
+#   3. <state>/live.holder is written (atomically, before the container starts): lines host=, boot_id=, generation= (of <state>/srv)
+#      and since= (UTC). The receiver of the state copy refuses to receive while it exists (docs/adr/0013-the-boot-server-floats.md).
+#      With HOST set the container is given it as HPS_LAYER_HOST: it records the cluster key ips_active_host from it at its start.
+#   4. exec podman run, the lab IPS shape (lab/ips/compose.yml: privileged,
 #      cgroup host, /srv and /srv/hps-system bind mounts, the cgroup tree) with
 #      host networking and its output in the journal (tag hps-ips), so it is
 #      forwarded with the node's own log to the IPS that provisions this node.
 # stop:       podman stop --time 30 hps-ips
-# stop-post:  the firewall rule is removed (the address stays on the interface)
+# stop-post:  the holder file and the firewall rule are removed (the address stays on the interface)
 #
 # Exit: 0 ok, 2 usage, 3 refused (ips.env missing or a value malformed),
 # 1 a command failed.
@@ -41,6 +45,7 @@ NAME=hps-ips
 IMAGE=""
 IFACE=""
 ADDRESS=""
+HOST=""
 
 log() {
   printf '[hps-ips-launch] %s\n' "$*" >&2
@@ -78,12 +83,14 @@ read_env() {
       IMAGE) IMAGE=$value ;;
       IFACE) IFACE=$value ;;
       ADDRESS) ADDRESS=$value ;;
+      HOST) HOST=$value ;;
       *) refuse "unknown key '$key' in $ENVFILE" ;;
     esac
   done < "$ENVFILE"
   [[ "$IMAGE" =~ ^[a-z0-9][a-z0-9._/:@-]{0,254}$ && "$IMAGE" != *..* ]] || refuse "IMAGE '$IMAGE' in $ENVFILE is not a plain image reference"
   [[ "$IFACE" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]] || refuse "IFACE '$IFACE' in $ENVFILE is not an interface name"
   valid_cidr "$ADDRESS" || refuse "ADDRESS '$ADDRESS' in $ENVFILE is not an IPv4 address/prefix"
+  [[ -z "$HOST" || "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || refuse "HOST '$HOST' in $ENVFILE is not a host name"
 }
 
 have_nixos_fw() {
@@ -109,6 +116,19 @@ firewall_close() {
   done
 }
 
+# holder_write: <state>/live.holder, beside its name and renamed (never half written)
+holder_write() {
+  local gen=0 boot_id=unknown host="$HOST" since tmp="$IPSDIR/.live.holder.$$.tmp"
+  [[ -r "$IPSDIR/srv/hps-config/GENERATION" ]] && gen=$(tr -cd '0-9' < "$IPSDIR/srv/hps-config/GENERATION")
+  [[ -n "$gen" ]] || gen=0
+  [[ -r "${HPS_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" ]] && boot_id=$(tr -cd '0-9a-f-' < "${HPS_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}")
+  [[ -n "$host" ]] || host=$(hostname)
+  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  printf 'host=%s\nboot_id=%s\ngeneration=%s\nsince=%s\n' "$host" "$boot_id" "$gen" "$since" > "$tmp"
+  mv -f -- "$tmp" "$IPSDIR/live.holder"
+  log "live.holder written: host $host, generation $gen"
+}
+
 start() {
   [[ -d "$IPSDIR/srv" ]] || refuse "no $IPSDIR/srv (cnh-ips-bootstrap fills it)"
   [[ -d "$IPSDIR/hps-system" ]] || refuse "no $IPSDIR/hps-system (cnh-ips-bootstrap fills it)"
@@ -121,11 +141,15 @@ start() {
   run ip addr replace "$ADDRESS" dev "$IFACE"
   firewall_open
   run mkdir -p -- "$IPSDIR/srv/hps-system"
+  holder_write
+  local env_args=()
+  [[ -z "$HOST" ]] || env_args=(--env "HPS_LAYER_HOST=$HOST")
   printf '+ exec podman run %s on %s (%s)\n' "$IMAGE" "$IFACE" "$ADDRESS" >&2
   exec podman run --name "$NAME" --replace --rm \
     --privileged --cgroupns=host --network=host --hostname=ips \
     --log-driver=journald --log-opt=tag=hps-ips \
     --stop-timeout=30 \
+    "${env_args[@]}" \
     --volume "$IPSDIR/srv:/srv" \
     --volume "$IPSDIR/hps-system:/srv/hps-system" \
     --volume /sys/fs/cgroup:/sys/fs/cgroup:rw \
@@ -142,6 +166,8 @@ main() {
       run podman stop --time 30 "$NAME" || log "podman stop $NAME exited $? (not running?)"
       ;;
     stop-post)
+      # the holder file goes first: it must not outlive the container even when ips.env cannot be read
+      rm -f -- "$IPSDIR/live.holder"
       read_env
       firewall_close
       ;;

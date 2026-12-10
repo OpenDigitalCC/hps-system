@@ -214,9 +214,12 @@ sub _pack ($root, $cfg, $work, $stage, $size, $a) {
 # paired (the host key ctrl_exec_paired_at, the test HPS::Placement::host_state and the autostart use).
 # Sorted by host name (the registry HOSTNAME, the MAC when there is none), then MAC. Each is
 # {mac, name}. The boot server has no host record of its own with the role, so it never lists itself;
-# exclude names a host key to leave out all the same.
+# exclude names a host key to leave out all the same. The host named by the cluster key ips_active_host (the layer host the
+# boot server runs on, ADR 0013) is left out too: a boot server never sends to its own host.
 sub targets ($reg, %o) {
     my %skip = map { $_ => 1 } @{ $o{exclude} // [] };
+    my $active = eval { $reg->cluster_get($reg->active_cluster, 'ips_active_host') };
+    $active = undef unless defined $active && length $active;
     my @t;
     for my $mac ($reg->host_list_all) {
         next if $skip{$mac};
@@ -226,7 +229,9 @@ sub targets ($reg, %o) {
         next unless $type =~ /\A[A-Z]+(?:,[A-Z]+)*\z/ && grep { $_ eq 'BSL' } split /,/, $type;
         next unless $reg->host_exists($mac, 'ctrl_exec_paired_at');
         my $name = eval { $reg->host_get($mac, 'HOSTNAME') };
-        push @t, { mac => $mac, name => (defined $name && length $name ? $name : $mac) };
+        my $n = defined $name && length $name ? $name : $mac;
+        next if defined $active && ($n eq $active || $mac eq $active);
+        push @t, { mac => $mac, name => $n };
     }
     my @sorted = sort { $a->{name} cmp $b->{name} || $a->{mac} cmp $b->{mac} } @t;
     return @sorted;

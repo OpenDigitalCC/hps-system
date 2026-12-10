@@ -10,6 +10,7 @@
 #
 # Usage: bootstrap-ips-seed --code --system-url URL --system-sha256 HEX --system-size BYTES [--apply]
 #        bootstrap-ips-seed --from-replica --ips-generation N [--max-behind N] [--system-url URL --system-sha256 HEX --system-size BYTES] [--apply]
+#        bootstrap-ips-seed --takeover [--system-url URL --system-sha256 HEX --system-size BYTES] [--apply]
 #        bootstrap-ips-seed --new-cluster NAME [--iface BRIDGE] [--address A.B.C.D/P] --dhcp-range A-B [--domain D] [--static-range A-B] [--replace] --system-url URL --system-sha256 HEX --system-size BYTES [--own-cluster NAME] [--avoid CIDR]... [--apply]
 #
 # What is made, from the replica <state>/replica/current (docs/STATE.md): srv/hps-config and srv/ctrl-exec, copied with their owners
@@ -20,6 +21,10 @@
 # generation: an older .prev is removed). <state>/ips-seed.meta records what was seeded from (generation, tarball sha256, time).
 # srv/hps-resources, when the srv being replaced has one (hps-bootstrap ips-resources fills it), is MOVED into the new srv (a rename,
 # never a copy: the resources are gigabytes), so the new srv has it and srv.prev has none.
+#
+# --takeover (docs/adr/0013-the-boot-server-floats.md): as --from-replica for a warm instance that takes over from an active one that is gone.
+# There is no --ips-generation and no --max-behind: nobody can be asked for the generation, and the replica is the newest state there is. Every
+# other refusal stays (the state volume, a running unit, no replica, a replica that does not verify, room). Output: IPS-SEED takeover=1 replica=<n> ...
 #
 # --code: hps-system/ alone. The directory is replaced with the tarball unpacked (the code the calling boot server runs, which the verb made
 # at the call); srv, hps-resources and the container store are not touched, and the old hps-system is kept as hps-system.prev. It refuses
@@ -74,20 +79,22 @@ MARGIN=$((64 * 1024 * 1024))
 log() { printf '[bootstrap-ips-seed] %s\n' "$*" >&2; }
 refuse() { log "refused: $*"; exit 3; }
 usage() {
-  sed -n '11,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '11,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 step() { printf '+ %s\n' "$*"; }
 
-CODE=0 REPLICA=0 GEN="" BEHIND_MAX=5 URL="" SHA="" SIZE="" APPLY=0
+BEHIND_SET=0
+CODE=0 REPLICA=0 TAKEOVER=0 GEN="" BEHIND_MAX=5 URL="" SHA="" SIZE="" APPLY=0
 NEWC="" OWN="" IFACE="" ADDR="" RANGE="" DOMAIN="" STATIC="" REPLACE=0
 AVOID=()
 while (($#)); do
   case $1 in
     --code) CODE=1; shift ;;
     --from-replica) REPLICA=1; shift ;;
+    --takeover) REPLICA=1; TAKEOVER=1; shift ;;
     --ips-generation) [[ $# -ge 2 ]] || usage; GEN=$2; shift 2 ;;
-    --max-behind) [[ $# -ge 2 ]] || usage; BEHIND_MAX=$2; shift 2 ;;
+    --max-behind) [[ $# -ge 2 ]] || usage; BEHIND_MAX=$2; BEHIND_SET=1; shift 2 ;;
     --system-url) [[ $# -ge 2 ]] || usage; URL=$2; shift 2 ;;
     --system-sha256) [[ $# -ge 2 ]] || usage; SHA=$2; shift 2 ;;
     --system-size) [[ $# -ge 2 ]] || usage; SIZE=$2; shift 2 ;;
@@ -105,15 +112,19 @@ while (($#)); do
     *) log "unknown option $1"; usage ;;
   esac
 done
-if ((CODE)) && { ((REPLICA)) || [[ -n $NEWC ]]; }; then log "--code goes with no --from-replica or --new-cluster"; usage; fi
-if ((REPLICA)) && [[ -n $NEWC ]]; then log "--from-replica and --new-cluster do not go together"; usage; fi
-((CODE)) || ((REPLICA)) || [[ -n $NEWC ]] || { log "--from-replica, --new-cluster NAME or --code is needed"; usage; }
+if ((CODE)) && { ((REPLICA)) || [[ -n $NEWC ]]; }; then log "--code goes with no --from-replica, --takeover or --new-cluster"; usage; fi
+if ((REPLICA)) && [[ -n $NEWC ]]; then log "--from-replica or --takeover and --new-cluster do not go together"; usage; fi
+((CODE)) || ((REPLICA)) || [[ -n $NEWC ]] || { log "--from-replica, --takeover, --new-cluster NAME or --code is needed"; usage; }
 if ((CODE)); then
   [[ -z $OWN$IFACE$ADDR$RANGE$DOMAIN$STATIC && ${#AVOID[@]} -eq 0 && $REPLACE -eq 0 && -z $GEN ]] || { log "--code takes only --system-url, --system-sha256, --system-size and --apply"; usage; }
   [[ -n $URL ]] || { log "--code needs --system-url, --system-sha256 and --system-size"; usage; }
 elif [[ -z $NEWC ]]; then
   [[ -z $OWN$IFACE$ADDR$RANGE$DOMAIN$STATIC && ${#AVOID[@]} -eq 0 && $REPLACE -eq 0 ]] || { log "--own-cluster, --iface, --address, --dhcp-range, --domain, --static-range, --avoid and --replace go with --new-cluster"; usage; }
-  [[ $GEN =~ ^[0-9]+$ ]] || { log "--ips-generation is the boot server's generation, a number"; usage; }
+  if ((TAKEOVER)); then
+    [[ -z $GEN && $BEHIND_SET -eq 0 ]] || { log "--takeover takes no --ips-generation and no --max-behind (the active boot server is gone and cannot be asked)"; usage; }
+  else
+    [[ $GEN =~ ^[0-9]+$ ]] || { log "--ips-generation is the boot server's generation, a number"; usage; }
+  fi
 fi
 [[ $BEHIND_MAX =~ ^[0-9]+$ ]] || { log "--max-behind is a number"; usage; }
 if [[ -n $URL$SHA$SIZE ]]; then
@@ -400,10 +411,15 @@ CUR=$STATE/replica/current
 RGEN=$(tr -cd '0-9' < "$CUR/hps-config/GENERATION")
 [[ -n $RGEN ]] || refuse "the replica's hps-config/GENERATION is not a number"
 RGEN=$((10#$RGEN))
-GEN=$((10#$GEN))
 BEHIND=0
-if ((GEN > RGEN)); then BEHIND=$((GEN - RGEN)); fi
-if ((BEHIND > BEHIND_MAX)); then
+if ((TAKEOVER)); then
+  GEN="-"
+  BEHIND="-"
+else
+  GEN=$((10#$GEN))
+  if ((GEN > RGEN)); then BEHIND=$((GEN - RGEN)); fi
+fi
+if ((TAKEOVER == 0 && BEHIND > BEHIND_MAX)); then
   refuse "the replica is generation $RGEN and the boot server is at $GEN: $BEHIND generations behind, more than --max-behind $BEHIND_MAX (copy the state again: hps-state push)"
 fi
 vrc=0
@@ -421,7 +437,11 @@ avail=$(df -B1 --output=avail -- "$STATE" 2> /dev/null | tail -n 1 | tr -d ' ' |
 
 SRV_MODE=new
 [[ ! -d $STATE/srv ]] || SRV_MODE=replaced
-step "srv/hps-config and srv/ctrl-exec from $CUR (generation $RGEN, the boot server is at $GEN, $BEHIND behind; $((rbytes / 1048576)) MiB)"
+if ((TAKEOVER)); then
+  step "srv/hps-config and srv/ctrl-exec from $CUR (generation $RGEN, a takeover: the active boot server is not asked, no generation floor; $((rbytes / 1048576)) MiB)"
+else
+  step "srv/hps-config and srv/ctrl-exec from $CUR (generation $RGEN, the boot server is at $GEN, $BEHIND behind; $((rbytes / 1048576)) MiB)"
+fi
 if [[ $SRV_MODE == replaced ]]; then step "the srv there is kept as srv.prev (an older srv.prev is removed)"; fi
 if has_resources; then step "srv/hps-resources there is moved into the new srv (renamed, never copied): srv.prev then has none"; fi
 if [[ -n $URL ]]; then

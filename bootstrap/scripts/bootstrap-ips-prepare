@@ -13,14 +13,15 @@
 #      boot is an overlayfs, which podman's overlay driver cannot sit on. The volume not mounted is refused (3).
 #   2. The boot server image is there: already in the container store (it stays there across boots), or loaded from
 #      IPS_IMAGE_ARCHIVE (on hps-persist), whose sha256 must be IPS_IMAGE_SHA256 before it is loaded.
-#   3. <STATE_MOUNT>/ips.env (IMAGE, IFACE, ADDRESS) is written from bootstrap.conf, the file hps-ips-launch reads. The
+#   3. <STATE_MOUNT>/ips.env (IMAGE, IFACE, ADDRESS, and HOST when bootstrap.conf has HOST_NAME) is written from bootstrap.conf, the file hps-ips-launch reads. The
 #      container's address is IPS_CONTAINER_ADDRESS (a.b.c.d/prefix) when it is set, else IPS_ADDRESS with the prefix of
 #      HOST_ADDRESS; its bridge is IPS_BRIDGE when it is set, else BOOT_BRIDGE. The boot bridge is the boot NIC's
 #      (layer-network): the layer's address and the container's both sit on it. An IPS_BRIDGE of another name is a bridge
 #      with no port that layer-network makes (a segment of its own: nothing else on it); the container runs with the host
 #      network, and no macvlan is used. The DHCP probe goes out of the container's bridge.
 #      IPS_ADDRESS stays the address the layer reaches its boot server at (bundle, time): it is never the container's
-#      address of a test host.
+#      address of a test host. HOST is the layer host's name: hps-ips-launch gives it to the container (HPS_LAYER_HOST), which
+#      records it as the cluster key ips_active_host at its start (docs/adr/0013-the-boot-server-floats.md).
 #   Port 80: something that already listens on it, on a wildcard address or on the container's address (ss -H -ltn), refuses
 #      the start (3) with one line naming that listener, before the container exists: the web server would exit 255 at its
 #      bind inside a running container.
@@ -54,12 +55,14 @@ img=$(conf_get IPS_IMAGE)
 archive=$(conf_get IPS_IMAGE_ARCHIVE)
 want=$(conf_get IPS_IMAGE_SHA256)
 dir=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+hname=$(conf_get HOST_NAME)
 conf_check_value ipv4 "$ips" || refuse "IPS_ADDRESS is an IPv4 address: '$ips'"
 conf_check_value cidr "$host" || refuse "HOST_ADDRESS is a.b.c.d/prefix: '$host'"
 conf_check_value bridge "$br" || refuse "BOOT_BRIDGE is br-NAME: '$br'"
 conf_check_value bridge "$ibr" || refuse "IPS_BRIDGE is br-NAME: '$ibr'"
 conf_check_value image "$img" || refuse "IPS_IMAGE is an image reference: '$img'"
 [[ $dir =~ ^/[A-Za-z0-9_./-]+$ && $dir != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$dir'"
+[[ -z $hname || $hname =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || refuse "HOST_NAME is a host name: '$hname'"
 prefix=${host#*/}
 own=${host%/*}
 cip=$ips
@@ -120,5 +123,6 @@ fi
 # 3. ips.env
 mkdir -p -- "$dir"
 printf '# written by bootstrap-ips-prepare from bootstrap.conf at every start\nIMAGE=%s\nIFACE=%s\nADDRESS=%s/%s\n' "$img" "$ibr" "$cip" "$prefix" > "$dir/ips.env.new"
+if [[ -n $hname ]]; then printf 'HOST=%s\n' "$hname" >> "$dir/ips.env.new"; fi
 mv -f -- "$dir/ips.env.new" "$dir/ips.env"
 log "ips.env: $img on $ibr as $cip/$prefix"

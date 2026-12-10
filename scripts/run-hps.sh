@@ -183,6 +183,15 @@ if [[ "${CLUSTER_CONFIGURED}" == "true" ]] && declare -f ce_ips_agent_bring_up >
 fi
 
 #===============================================================================
+# Step 4d: What the floating boot server needs (docs/adr/0013-the-boot-server-floats.md):
+# the float key when missing, and ips_active_host (the layer host this container
+# runs on, HPS_LAYER_HOST) when it differs. A failure is said and does not stop the start.
+#===============================================================================
+if [[ "${CLUSTER_CONFIGURED}" == "true" && -x "${SYSTEM_PATH}/bin/hps-ips-float-start" ]]; then
+  "${SYSTEM_PATH}/bin/hps-ips-float-start" || hps_log warn "hps-ips-float-start failed; the float key or ips_active_host may be missing"
+fi
+
+#===============================================================================
 # Step 5: Prepare Services (if cluster configured)
 #===============================================================================
 if [[ "${CLUSTER_CONFIGURED}" == "true" ]]; then

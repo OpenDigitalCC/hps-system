@@ -1,0 +1,61 @@
+#!/usr/bin/env perl
+# hps-ips-float-start: what the boot server records for the floating boot server at its start (docs/adr/0013-the-boot-server-floats.md).
+# Run by scripts/run-hps.sh once the cluster is known.
+#   1. The float key hps-config/float.key (32 random bytes in hex, mode 0600) is made when it is missing. It is part of the replicated
+#      state, so making it moves the generation once; a key that is there is left as it is.
+#   2. The cluster key ips_active_host is set to the layer host this container runs on (HPS_LAYER_HOST, given by hps-ips-launch from
+#      the HOST line of ips.env) only when the value differs, so a restart on the same host does not move the generation.
+# A frozen state is not written: nothing is changed and the line says so. Without HPS_LAYER_HOST (a container host, a lab boot
+# server) step 2 is skipped. The key is never printed.
+# Exit: 0 done (or nothing to do), 1 failed.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use HPS::Float;
+use HPS::Freeze;
+use HPS::Generation;
+use HPS::Registry;
+
+sub say_line { print "hps-ips-float-start: @_\n" }
+
+my $base = HPS::Generation::default_base();
+if (HPS::Freeze::info($base)) {
+    say_line('the state is frozen: the float key and ips_active_host are not written');
+    exit 0;
+}
+my $rc = 0;
+my $made = eval { HPS::Float::make_key($base) };
+if (!defined $made) {
+    my $e = $@;
+    $e =~ s/\s+\z//;
+    say_line("cannot make the float key: $e");
+    $rc = 1;
+}
+else {
+    say_line($made ? 'the float key was made' : 'the float key is there');
+}
+my $host = $ENV{HPS_LAYER_HOST};
+if (defined $host && length $host) {
+    if ($host !~ /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/) {
+        say_line("HPS_LAYER_HOST is not a host name: it is not recorded");
+        $rc = 1;
+    }
+    else {
+        my $ok = eval {
+            my $reg = HPS::Registry->new;
+            my $cluster = $reg->active_cluster;
+            my $old = eval { $reg->cluster_get($cluster, 'ips_active_host') };
+            if (defined $old && $old eq $host) { say_line("ips_active_host is $host already") }
+            else { $reg->cluster_set($cluster, 'ips_active_host', $host); say_line("ips_active_host is now $host") }
+            1;
+        };
+        if (!$ok) {
+            my $e = $@;
+            $e =~ s/\s+\z//;
+            say_line("cannot record ips_active_host: $e");
+            $rc = 1;
+        }
+    }
+}
+exit $rc;
