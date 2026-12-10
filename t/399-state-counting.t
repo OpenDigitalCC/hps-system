@@ -38,6 +38,8 @@ for my $in (
     'hps-config/clusters/lab/issues/20261201-001.json', 'hps-config/sysadmin_authorized_keys', 'hps-config/clusters/lab/bmc/other.json',
     'hps-config/clusters/lab/workloads/w1.json', 'hps-config/clusters/lab/keysafe/525400000001/enc.key', 'hps-config/os.db/x.os/k.json',
     'hps-config/GENERATION', 'ctrl-exec/conf/ctrl-exec.conf', 'ctrl-exec/state/agents/a.json',
+    # The operator API's certificate and key (_ce_operator_api_cert) live in ctrl-exec/conf, so they follow the boot server.
+    'ctrl-exec/conf/hps-api-tls.crt', 'ctrl-exec/conf/hps-api-tls.key',
 ) {
     ok(HPS::State::in_set($in, 0), "in the set: $in");
 }
