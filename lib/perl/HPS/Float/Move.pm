@@ -1,0 +1,217 @@
+package HPS::Float::Move;
+# The planned move of the floating boot server (docs/adr/0013-the-boot-server-floats.md, "The person's verbs"; docs/BOOTSTRAP.md, "The planned move"):
+# `hps-bootstrap ips-float HOST --move [--apply]`, run in the container of the boot server that serves now. HOST is the warm instance that shall
+# become active. A dry run prints the plan. With apply, in this order:
+#   1. the refusals: HOST is a state target (HPS::State::targets), its float daemon answers, it is warm, ready, not held, hears the active instance and
+#      is not already moving; the cluster key ips_active_host names another host; the state is not frozen by a person (reason other than move)
+#   2. freeze the state (reason move): nothing changes during the move, and the seed on HOST carries FREEZE
+#   3. push the state to HOST (HPS::State::push_all, which returns when HOST holds the generation) and wait until HOST's float daemon reports that
+#      generation as the replica it holds, warm and ready
+#   4. a signed grant for HOST (HPS::Float::grant_make: host, from, generation, nonce under the float key), given to HOST as arguments of the layer
+#      script bootstrap-ips-move --grant --apply; HOST stores <state>/float.grant, valid 120 seconds
+#   5. what will happen and how to check is printed; then the last call: bootstrap-ips-move --stop-active --apply on the layer host this boot server runs
+#      on. It makes the mark float.moving and has systemd stop hps-ips.service a few seconds later, which ends this very process's boot server; the call
+#      is waited for a short bound only (a timeout is no failure).
+# The float daemon of HOST then takes over with no takeover wait (--takeover seed), starts frozen and thaws through its container once it is up
+# (the frozen reason is move and the grant names it); the old host becomes warm and its srv/ is archived by the returning-instance rule.
+# A step that fails before the stop call thaws again what this call froze and leaves everything as it was (the grant, a file on HOST, runs out by itself).
+# Returns { rc, stdout => '', stderr => '' } (the lines are printed as they are made, through the "out" callback).
+use strict;
+use warnings;
+use feature qw(signatures);
+no warnings 'experimental::signatures';
+use JSON::PP ();
+use HPS::Float ();
+use HPS::Freeze ();
+use HPS::Generation ();
+use HPS::State ();
+
+use constant PUSH_TRIES   => 5;
+use constant PUSH_PAUSE   => 3;
+use constant CONFIRM_TRIES => 10;
+use constant CONFIRM_PAUSE => 3;
+use constant STOP_BOUND   => 15;    # seconds the last call is waited for
+
+sub _refuse ($msg) { die { code => 3, msg => $msg } }
+
+# sender_root(): the state root of this boot server, as bin/hps-state finds it
+sub sender_root () {
+    my $b = $ENV{HPS_CONFIG_BASE};
+    return $b =~ s{/hps-config\z}{}r if defined $b && $b =~ m{/hps-config\z};
+    return '/srv';
+}
+
+sub _report ($dep, $name) {
+    my $r = $dep->ips_float(host => $name, json => 1);
+    return (undef, "the float report of $name cannot be read (exit " . ($r->{rc} // '?') . '): ' . join(' ', grep { defined && length } map { s/\s+/ /gr } $r->{stderr}, $r->{stdout}))
+        if ($r->{rc} // 1) != 0;
+    my $d = eval { JSON::PP->new->decode($r->{stdout} // '') };
+    return (undef, "the float report of $name is not JSON") unless ref $d eq 'HASH';
+    return ($d);
+}
+
+# check($a): the refusals of step 1. Returns { name, mac, active, report, generation, frozen } or dies with { code => 3, msg }.
+sub check (%a) {
+    my ($reg, $dep, $host) = @a{qw(registry deploy host)};
+    my $cc = eval { $reg->active_cluster };
+    my $active = eval { $reg->cluster_get($cc, 'ips_active_host') };
+    _refuse('this boot server does not know which layer host it runs on (the cluster key ips_active_host is not set): --move is run in the container of the boot server that serves now')
+        unless defined $active && length $active;
+    my @t = HPS::State::targets($reg);
+    my ($t) = grep { $_->{name} eq $host || $_->{mac} eq $host } @t;
+    _refuse("$active is the layer host this boot server runs on: --move names the warm instance that shall become active")
+        if !$t && ($host eq $active);
+    _refuse("$host is not a state target (a paired host of type BSL other than $active, the host this boot server runs on)") unless $t;
+    my ($d, $why) = _report($dep, $t->{name});
+    _refuse($why) unless $d;
+    _refuse("the float daemon of $t->{name} has written no table (known: no)") unless $d->{known};
+    _refuse("the table of the float daemon of $t->{name} is stale: it is not running") if $d->{stale};
+    _refuse("$t->{name} is " . ($d->{role} // 'not known') . ', not warm: --move names a warm instance') unless ($d->{role} // '') eq 'warm';
+    _refuse("$t->{name} is not ready (" . join('; ', map { "$_->{item}: " . ($_->{why} // 'missing') } @{ $d->{missing} // [] }) . ')') unless ($d->{ready} // 'no') eq 'yes';
+    _refuse("$t->{name} is held (hps-bootstrap ips-float $t->{name} --release --apply first)") if ($d->{held} // 'no') eq 'yes';
+    _refuse("$t->{name} is moving away from itself (the mark float.moving): wait until that move is done") if ($d->{moving} // 'no') eq 'yes';
+    _refuse("the switch IPS_FLOAT is off on $t->{name}: its float daemon would not take over (hps-bootstrap ips-float $t->{name} --enable --apply)") unless ($d->{switch} // 'off') eq 'on';
+    my $max = 3 * ($d->{interval} // 2) + 2;
+    my ($peer) = grep { $_->{host} eq $active && $_->{role} eq 'active' && ($_->{age} // 9999) <= $max } @{ $d->{peers} // [] };
+    _refuse("$t->{name} does not hear the active instance on $active (no authenticated active beacon in the last $max seconds)") unless $peer;
+    my $root = $a{root} // sender_root();
+    my $cfg = "$root/hps-config";
+    my $fz = HPS::Freeze::info($cfg);
+    _refuse('the state is ' . HPS::Freeze::describe($fz) . ': a freeze that is not a move is a person\'s; hps-state thaw it first, or leave the move')
+        if $fz && ($fz->{reason} // '') ne 'move';
+    my $gen = eval { HPS::Generation::current($cfg) };
+    _refuse('the generation of this boot server cannot be read') unless defined $gen;
+    _refuse('the float key of this boot server cannot be read (hps-config/float.key): it has no key to sign the grant with') unless defined HPS::Float::read_key(HPS::Float::key_path($cfg));
+    return { name => $t->{name}, mac => $t->{mac}, active => $active, report => $d, generation => $gen, frozen => $fz ? 1 : 0, root => $root, cfg => $cfg };
+}
+
+sub plan_lines ($c) {
+    return (
+        "move: the boot server moves from $c->{active} (this one) to $c->{name}, which is warm and ready and hears $c->{active}; the state is at generation $c->{generation}",
+        '  1. the state is frozen (hps-state freeze --reason move)' . ($c->{frozen} ? ' (it is already frozen for a move)' : ''),
+        "  2. the state is pushed to $c->{name} and the call waits until $c->{name} reports the generation it was frozen at",
+        "  3. a signed grant is given to $c->{name} (bootstrap-ips-move --grant: it names $c->{name}, $c->{active} and the generation; it runs out in " . HPS::Float::GRANT_SECONDS . ' seconds)',
+        "  4. the layer host $c->{active} is asked to stop hps-ips.service (bootstrap-ips-move --stop-active); this is the last call and it ends this boot server",
+        "  5. the float daemon of $c->{name} sees the grant and no active beacon, takes over at once (bootstrap-ips-seed --takeover), starts the container frozen and thaws it through the container",
+        "  6. $c->{active} becomes warm; its srv/ differs from the next replica only by generation and is archived (the returning-instance rule)",
+    );
+}
+
+sub _thaw_if_ours ($c, $out) {
+    return unless $c->{we_froze};
+    my $r = eval { HPS::Freeze::thaw($c->{cfg}) };
+    $out->($r ? "move: the state is thawed again ($r): nothing was moved" : "move: the state could not be thawed: " . ($@ =~ s/\s+\z//r) . ' (hps-state thaw)');
+    return;
+}
+
+# run(deploy =>, registry =>, host =>, apply =>, root =>, out =>, sleep =>, push =>, stop_bound =>, interval =>)
+sub run (%a) {
+    my $out   = $a{out} // sub ($l) { print STDOUT "hps-bootstrap: $l\n" };
+    my $sleep = $a{sleep} // sub ($s) { select(undef, undef, undef, $s) };
+    my $dep   = $a{deploy};
+    my $c = eval { check(%a) };
+    if (!$c) {
+        my $e = $@;
+        die $e if ref $e eq 'HASH';
+        die "the move cannot be checked: $e";
+    }
+    $out->($_) for plan_lines($c);
+    unless ($a{apply}) {
+        $out->('DRY RUN nothing was changed (--apply makes the move)');
+        return { rc => 0, stdout => '', stderr => '' };
+    }
+    # 2. freeze
+    my $cfg = $c->{cfg};
+    if (!$c->{frozen}) {
+        require HPS::Event;
+        my @r = eval {
+            HPS::State::count_external($c->{root}) if -d "$c->{root}/ctrl-exec";
+            HPS::Freeze::freeze($cfg, by => HPS::Event::acting_user('unknown'), reason => 'move');
+        };
+        _refuse('the state cannot be frozen: ' . ($@ =~ s/\s+\z//r)) unless @r;
+        $c->{we_froze} = 1;
+        $out->('move: ' . HPS::Freeze::describe($r[1]));
+    }
+    else { $out->('move: the state is frozen for a move already') }
+    my $gen = HPS::Generation::current($cfg);
+    $c->{generation} = $gen;
+    my $fail = sub ($msg) {
+        $out->("move: $msg");
+        _thaw_if_ours($c, $out);
+        die { code => 1, msg => "the move was stopped before anything was stopped: $msg" };
+    };
+    # 3. push, and wait until the target holds the generation
+    my $push = $a{push} // sub ($names) {
+        require HPS::Storage;
+        return HPS::State::push_all(registry => $a{registry}, runner => ($a{runner} // $dep->{runner} // HPS::Storage::Runner::HpsRun->new), root => $c->{root},
+            names => $names, interval => ($a{interval} // 15));
+    };
+    my ($sent, $last) = (0, '');
+    for my $try (1 .. PUSH_TRIES) {
+        my $r = eval { $push->([ $c->{name} ]) };
+        $last = $r ? ($r->{text} // '') . join('; ', map { "$_->{name}: $_->{state}: $_->{text}" } @{ $r->{results} // [] }) : ($@ =~ s/\s+\z//r);
+        my ($res) = $r ? grep { $_->{name} eq $c->{name} } @{ $r->{results} // [] } : ();
+        if ($r && $r->{ok} && $res && ($res->{state} eq 'sent' || $res->{state} eq 'held') && defined $res->{generation} && $res->{generation} == $gen) { $sent = 1; last }
+        $sleep->(PUSH_PAUSE) if $try < PUSH_TRIES;
+    }
+    $fail->("$c->{name} did not take the generation $gen in " . PUSH_TRIES . " tries: $last") unless $sent;
+    $out->("move: $c->{name} holds generation $gen (pushed)");
+    my ($confirmed, $seen) = (0, '');
+    for my $try (1 .. CONFIRM_TRIES) {
+        my ($d, $why) = _report($dep, $c->{name});
+        if ($d) {
+            $seen = "generation " . ($d->{generation} // '?') . ", role " . ($d->{role} // '?') . ", ready " . ($d->{ready} // '?');
+            if (($d->{generation} // -1) == $gen && ($d->{role} // '') eq 'warm' && ($d->{ready} // '') eq 'yes') { $confirmed = 1; last }
+        }
+        else { $seen = $why }
+        $sleep->(CONFIRM_PAUSE) if $try < CONFIRM_TRIES;
+    }
+    $fail->("the float daemon of $c->{name} does not report generation $gen as a warm, ready instance ($seen)") unless $confirmed;
+    my $now = HPS::Generation::current($cfg);
+    $fail->("the generation moved from $gen to $now during the move: something wrote to the frozen state") if $now != $gen;
+    $out->("move: $c->{name} confirms generation $gen, warm and ready");
+    # 4. the grant
+    my $key = HPS::Float::read_key(HPS::Float::key_path($cfg));
+    my $g = eval { HPS::Float::grant_make($key, host => $c->{name}, from => $c->{active}, generation => $gen) };
+    $fail->('the grant cannot be made: ' . ($@ =~ s/\s+\z//r)) unless $g;
+    my $gr = eval { $dep->ips_move_grant(host => $c->{name}, from => $c->{active}, generation => $gen, nonce => $g->{nonce}, mac => $g->{mac}, apply => 1) };
+    $fail->("the grant could not be given to $c->{name}: " . (ref $@ eq 'HASH' ? $@->{msg} : $@ =~ s/\s+\z//r))
+        unless $gr;
+    $fail->("the grant could not be given to $c->{name} (exit $gr->{rc}): " . join(' ', grep { defined && length } map { s/\s+/ /gr } $gr->{stderr}, $gr->{stdout}))
+        if ($gr->{rc} // 1) != 0;
+    $out->("move: $c->{name} holds the grant (valid " . HPS::Float::GRANT_SECONDS . ' seconds)');
+    # 5. the last call
+    $out->("move: next, $c->{active} is asked to stop hps-ips.service. That ends this boot server and this session; the call is waited for at most "
+        . ($a{stop_bound} // STOP_BOUND) . ' seconds and its answer may never come.');
+    $out->("move: check with: hps-bootstrap ips-float $c->{name}  (against the new boot server, after about a minute: role active; the issue ips-moved names the move; the thaw follows by itself)");
+    $out->("move: if $c->{name} is not active after 3 minutes: hps-bootstrap ips-float $c->{name} on a remaining boot server or the layer's journal (hps-ips-float) says why; hps-state thaw ends a freeze that remains");
+    my ($sr, $timed_out) = (undef, 0);
+    {
+        my $bound = $a{stop_bound} // STOP_BOUND;
+        my $ok = eval {
+            local $SIG{ALRM} = sub { die "timeout\n" };
+            alarm $bound;
+            $sr = $dep->ips_move_stop(host => $c->{active}, apply => 1);
+            alarm 0;
+            1;
+        };
+        my $e = $@;
+        alarm 0;
+        $timed_out = 1 if !$ok && $e eq "timeout\n";
+        if (!$ok && !$timed_out) {
+            $out->('move: the stop call failed: ' . (ref $e eq 'HASH' ? $e->{msg} : $e =~ s/\s+\z//r));
+            _thaw_if_ours($c, $out);
+            return { rc => 1, stdout => '', stderr => '' };
+        }
+    }
+    if ($timed_out) { $out->("move: no answer from the stop call within " . ($a{stop_bound} // STOP_BOUND) . ' seconds: the unit is going down') }
+    elsif (($sr->{rc} // 1) != 0) {
+        $out->("move: the stop call was refused (exit $sr->{rc}): " . join(' ', grep { defined && length } map { s/\s+/ /gr } $sr->{stderr}, $sr->{stdout}));
+        _thaw_if_ours($c, $out);
+        return { rc => 1, stdout => '', stderr => '' };
+    }
+    else { $out->('move: the stop call is accepted: hps-ips.service stops in a few seconds') }
+    return { rc => 0, stdout => '', stderr => '' };
+}
+
+1;

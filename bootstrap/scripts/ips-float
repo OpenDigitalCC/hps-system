@@ -16,6 +16,7 @@
 #   float: unit hps-ips-float.service <state>
 #   float: role <active|warm|starting|held>
 #   float: switch <on|off>   hold <yes|no>      (IPS_FLOAT of bootstrap.conf; the hold mark of the state volume)
+#   float: move moving <yes|no>   grant <yes|no>   thaw <yes|no>    (only when one is yes: a planned move is under way; ips-float HOST --move)
 #   float: decision <action> (<reason>) <n>s ago    (the last decision of the float daemon, "none yet" before the first)
 #   float: election winner <host> candidates <h1,h2,...> <n>s ago    (the last election, "none yet" before the first)
 #   float: generation <n>   ready <yes|no>   rank <n>
@@ -90,7 +91,7 @@ my %out = (
     unit => $unit, known => $d ? JSON::PP::true : JSON::PP::false, stale => $stale ? JSON::PP::true : JSON::PP::false,
     role => $d->{role} // 'not known', generation => $d->{generation} // 0, ready => $d->{ready} // 'no', rank => $d->{rank} // 0,
     host => $d->{host}, cluster => $d->{cluster}, key => $d->{key} // 'no', interval => $d->{interval}, table_age => $d->{table_age},
-    switch => $d->{switch} // 'off', held => $d->{held} // 'no', decision => $d->{decision}, election => $d->{election},
+    switch => $d->{switch} // 'off', held => $d->{held} // 'no', moving => $d->{moving} // 'no', grant => $d->{grant} // 'no', thaw => $d->{thaw} // 'no', decision => $d->{decision}, election => $d->{election},
     dropped => $d->{dropped} // { mac => 0, cluster => 0, sequence => 0, malformed => 0 },
     peers => [ map { +{ host => $_->{host}, role => $_->{role}, generation => $_->{generation} + 0, rank => $_->{rank} + 0, ready => $_->{ready},
                        seq => $_->{seq} + 0, boot_id => $_->{boot_id}, age => $_->{age} } } @{ $d->{peers} // [] } ],
@@ -105,6 +106,7 @@ my $role = $out{role} . ($d ? ($stale ? ' (the table is stale: ' . $d->{table_ag
 print "${prefix}unit hps-ips-float.service $unit\n";
 print "${prefix}role $role\n";
 print "${prefix}switch $out{switch}   hold $out{held}\n";
+print "${prefix}move moving $out{moving}   grant $out{grant}   thaw $out{thaw}\n" if grep { $out{$_} eq 'yes' } qw(moving grant thaw);
 my $dc = $out{decision};
 print "${prefix}decision " . (ref $dc eq 'HASH' ? "$dc->{action} ($dc->{reason}) " . (time - $dc->{at}) . 's ago' : 'none yet') . "\n";
 my $el = $out{election};

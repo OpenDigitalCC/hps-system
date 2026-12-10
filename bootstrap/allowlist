@@ -37,6 +37,9 @@
 # bootstrap-ips-float sets the float switch (IPS_FLOAT), the rank (IPS_FLOAT_RANK) and the hold mark of the floating boot server (hps-bootstrap ips-float HOST
 # --enable, --disable, --rank N, --hold, --release): one option at a time, a dry run unless --apply, no unit started or stopped, nothing but bootstrap.conf and
 # the mark written.
+# bootstrap-ips-move is the two layer calls of the planned move (hps-bootstrap ips-float HOST --move --apply; docs/BOOTSTRAP.md, "The planned move"): --grant
+# stores a signed grant (given as arguments, checked by the float daemon against the float key) on the instance that shall become active, and --stop-active makes
+# the mark float.moving on the active host and has systemd stop hps-ips.service a few seconds later. A dry run unless --apply.
 # bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
 # with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup,
@@ -61,6 +64,7 @@ ips-status profile=bootstrap
 ips-log profile=bootstrap
 ips-float profile=bootstrap
 bootstrap-ips-float profile=bootstrap
+bootstrap-ips-move profile=bootstrap
 ips-op profile=bootstrap
 ips-op-input profile=bootstrap input=raw
 bootstrap-cluster-vm profile=bootstrap

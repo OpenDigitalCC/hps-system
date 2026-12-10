@@ -282,6 +282,68 @@ sub beacon_seconds ($tree, $cluster) {
     return $v + 0;
 }
 
+#--- the grant of a planned move ---------------------------------------------------------
+#
+# `hps-bootstrap ips-float HOST --move --apply` (docs/adr/0013-the-boot-server-floats.md, "The person's verbs") freezes the state, pushes it,
+# and gives HOST a grant: the four fields host, from, generation and nonce, signed (HMAC-SHA256) under the float key. The layer script
+# bootstrap-ips-move stores it on HOST as <state>/float.grant with until=<now + GRANT_SECONDS> by HOST's clock. The float daemon of HOST takes
+# the grant when the MAC is right for its own host name, it has not expired, no active beacon is heard and the replica it holds has the generation
+# the grant names; it then takes over at once (no takeover wait, no probe, no election). The old active host writes the mark float.moving
+# before its unit is stopped, so that its own daemon does not start the unit again.
+
+use constant GRANT_SECONDS => 120;
+use constant MOVE_MARK_SECONDS => 600;     # a float.moving mark that no other instance has answered in this time is removed
+use constant THAW_SECONDS => 900;          # the time after a move in which the daemon of the new active instance tries to thaw
+
+sub grant_body (%f) { return "HPSFLOAT-GRANT1\nhost=$f{host}\nfrom=$f{from}\ngeneration=$f{generation}\nnonce=$f{nonce}\n" }
+
+# grant_make($key, host =>, from =>, generation =>, nonce => HEX (default: 16 random bytes)): the signed grant { host, from, generation, nonce, mac }
+sub grant_make ($key, %f) {
+    die "grant_make: no key\n" unless defined $key && $key =~ /\A[0-9a-f]{64}\z/;
+    $f{nonce} //= do { open(my $r, '<:raw', '/dev/urandom') or die "cannot read /dev/urandom\n"; read($r, my $b, 16); close $r; unpack('H*', $b) };
+    for my $k (qw(host from)) { die "grant_make: $k is malformed\n" unless defined $f{$k} && $f{$k} =~ $SHAPE{host} }
+    die "grant_make: generation is malformed\n" unless defined $f{generation} && $f{generation} =~ $SHAPE{generation};
+    die "grant_make: nonce is malformed\n" unless $f{nonce} =~ /\A[0-9a-f]{8,64}\z/;
+    return { host => $f{host}, from => $f{from}, generation => $f{generation}, nonce => $f{nonce}, mac => _mac($key, grant_body(%f)) };
+}
+
+sub _kv_file ($file) {
+    my %c;
+    open(my $fh, '<', $file) or return;
+    while (my $l = <$fh>) {
+        chomp $l;
+        $c{$1} = $2 if $l =~ /\A([a-z_]+)=([^\s]*)\z/;
+    }
+    close $fh;
+    return \%c;
+}
+
+# kv_read($file): the lower case key=value lines of a mark file (float.grant, float.moving, float.thaw) as a hash, or undef when it cannot be read
+sub kv_read ($file) { return _kv_file($file) }
+
+# grant_read($state): the grant file as stored (host, from, generation, nonce, mac, until), or undef
+sub grant_read ($state) { return _kv_file("$state/float.grant") }
+
+# grant_check($g, key =>, host =>, now =>): (1) when the grant is for $host, signed under $key and not expired; else (0, the reason)
+sub grant_check ($g, %o) {
+    return (0, 'no grant') unless ref $g eq 'HASH';
+    for my $k (qw(host from generation nonce mac until)) { return (0, "the grant has no $k") unless defined $g->{$k} && length $g->{$k} }
+    return (0, 'the grant is malformed') unless $g->{host} =~ $SHAPE{host} && $g->{from} =~ $SHAPE{host} && $g->{generation} =~ $SHAPE{generation}
+        && $g->{nonce} =~ /\A[0-9a-f]{8,64}\z/ && $g->{mac} =~ /\A[0-9a-f]{64}\z/ && $g->{until} =~ /\A[0-9]{1,12}\z/;
+    return (0, "the grant is for $g->{host}") unless defined $o{host} && $g->{host} eq $o{host};
+    return (0, 'no key to check the grant') unless defined $o{key} && $o{key} =~ /\A[0-9a-f]{64}\z/;
+    return (0, 'the grant has a wrong MAC') unless _same(_mac($o{key}, grant_body(%$g)), $g->{mac});
+    return (0, 'the grant has expired') unless ($o{now} // time) < $g->{until};
+    return (1);
+}
+
+# moving_since($state): the epoch in <state>/float.moving (the mark of the old active instance during a move), or undef when there is none
+sub moving_since ($state) {
+    return unless -e "$state/float.moving";
+    my $m = _kv_file("$state/float.moving");
+    return ($m && defined $m->{since} && $m->{since} =~ /\A[0-9]{1,12}\z/) ? $m->{since} + 0 : 0;
+}
+
 #--- the settings of the decision --------------------------------------------------------
 
 use constant DEFAULT_TAKEOVER_SECONDS => 20;
@@ -354,6 +416,7 @@ sub settings ($tree, $cluster, $host, %o) {
     return {
         switch => (($o{switch} // 'off') eq 'on' ? 'on' : 'off'),
         held => ($o{held} ? 1 : 0),
+        moving => ($o{moving} ? 1 : 0),
         beacon => beacon_seconds($tree, $cluster),
         takeover_seconds => takeover_seconds($tree, $cluster),
         lone_wait_seconds => lone_wait_seconds($tree, $cluster),
@@ -386,8 +449,9 @@ sub settings ($tree, $cluster, $host, %o) {
 # peers:    the table's peers, each with host, role, generation, rank, ready and heard (the epoch it was heard)
 # probe:    the DHCP probe of the bridge: 1 it was answered, 0 it was not (or could not run), undef it was not made (the result is asked for)
 # router:   the ARP check of network_upstream_router: 1 answered, 0 no answer, undef not made
-# settings: switch (on|off), held (0|1), beacon, takeover_seconds, lone_wait_seconds, election_wait, router (address or undef), others (the
-#           number of other paired layer hosts the state names)
+# settings: switch (on|off), held (0|1), moving (0|1: the mark float.moving, set while the instance is moved away from), beacon, takeover_seconds,
+#           lone_wait_seconds, election_wait, router (address or undef), others (the number of other paired layer hosts the state names)
+# grant:    a grant that grant_check accepted (from, generation): a planned move to this instance (the action takeover, with move => 1)
 # mem:      the decision's own memory, kept by the caller between calls and changed here: start, last_signal, heard_any, excluded,
 #           elect, last_active. A new one is new_mem($now).
 sub new_mem ($now) { return { start => $now, last_signal => $now, heard_any => 0, excluded => {}, elect => undef, last_active => undef } }
@@ -447,10 +511,24 @@ sub decide (%a) {
     }
 
     return _r('stay-warm', 'switch-off') unless $s->{switch} eq 'on';
+    # this instance was active and its unit was stopped for a planned move (the mark float.moving): it starts nothing until another instance serves
+    return _r('held', 'moving') if $s->{moving};
     return _r('held', 'hold-mark') if $s->{held};
     return _r('held', 'no-key') unless $own->{has_key};
     return _r('held', 'no-state') unless $own->{replica_ok} || $own->{srv_ok};
     return _r('wait', 'retry-backoff') if defined $m->{retry_at} && $now < $m->{retry_at};
+
+    # a valid grant (a planned move, HPS::Float::grant_check, made by the daemon): this instance takes over at once, with no takeover wait, no
+    # probe and no election, when no active or starting beacon is heard, it is ready, and its replica is the generation the grant names
+    if (my $g = $a{grant}) {
+        my @act = grep { ($_->{role} eq 'active' || $_->{role} eq 'starting') && $now - $_->{heard} <= $win } @peers;
+        return _r('wait', 'grant-no-replica') unless $own->{replica_ok};
+        return _r('wait', "grant-generation-mismatch replica=$own->{replica_generation} grant=$g->{generation}") if ($own->{replica_generation} // 0) != $g->{generation};
+        return _r('wait', "grant-waiting-for-active host=$act[0]{host}") if @act;
+        return _r('takeover', "grant from=$g->{from} generation=$g->{generation}", seed => 1, move => 1,
+            election => { winner => $own->{host}, candidates => [ $own->{host} ], at => $now },
+            from => $g->{from}, from_generation => $g->{generation}, gone_since => $m->{last_signal});
+    }
 
     # an active or starting instance is heard: this one does not start its container
     my @sig = sort { $b->{heard} <=> $a->{heard} || $a->{host} cmp $b->{host} }

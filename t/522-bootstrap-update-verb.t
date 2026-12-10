@@ -76,9 +76,40 @@ $r = $d->update(host => 'bsl1', rollback => 1);
 is("@{ $calls[-1]{args} }", '--rollback', 'a rollback needs no address');
 $reg->cluster_set('c1', 'network_dhcp_ip', '192.0.2.5');
 
-# the holder rule is not enforced: the hook exists, refuses nothing, and is called before the host is
+# the holder rule (docs/adr/0013-the-boot-server-floats.md, piece 6): update HOST --apply refuses the host the cluster key ips_active_host
+# names while another state target exists
 ok($d->can('refuse_holder'), 'the refusal hook is there');
-is($d->refuse_holder('525400aabb01', 'bsl1'), undef, 'it refuses no host yet: the holder state is not built');
+is($d->refuse_holder('525400aabb01', 'bsl1'), undef, 'no ips_active_host: no host is the holder');
+$reg->host_set('525400aabb01', ctrl_exec_paired_at => 1);
+$reg->cluster_set('c1', 'ips_active_host', 'bsl1');
+is($d->refuse_holder('525400aabb01', 'bsl1'), undef, 'a cluster with one layer host: the holder is not refused');
+$n = @calls;
+$r = $d->update(host => 'bsl1', apply => 1);
+is(scalar @calls, $n + 1, '... and its update --apply reaches the host');
+$reg->host_set('525400aabb03', $_->[0], $_->[1]) for ([ TYPE => 'BSL' ], [ HOSTNAME => 'bsl2' ], [ ctrl_exec_paired_at => 1 ]);
+eval { $d->refuse_holder('525400aabb01', 'bsl1') };
+is($@->{code}, 3, 'with another state target the holder is refused (exit 3)');
+like($@->{msg}, qr/host bsl1 holds the boot server .*update the warm instance first \(bsl2: hps-bootstrap update bsl2 --apply\), then move the boot server .*\(hps-bootstrap ips-float bsl2 --move --apply\) and update bsl1 last; --force-holder overrides/,
+    '... and the message gives the order: the warm ones, the move, the holder last');
+is($d->refuse_holder('525400aabb03', 'bsl2'), undef, 'a host that is not the holder is not refused');
+is($d->refuse_holder('525400aabb01', 'bsl1', force => 1), undef, '--force-holder overrides');
+$n = @calls;
+eval { $d->update(host => 'bsl1', apply => 1) };
+is($@->{code}, 3, 'update HOST --apply refuses the holder');
+eval { $d->update(host => 'bsl1', rollback => 1, apply => 1) };
+is($@->{code}, 3, '... also with --rollback');
+is(scalar @calls, $n, '... and no call reached the host');
+$r = $d->update(host => 'bsl1');
+is(scalar @calls, $n + 1, 'a dry run is not refused: it changes nothing');
+$r = $d->update(host => 'bsl1', apply => 1, force_holder => 1);
+is(scalar @calls, $n + 2, 'update --apply --force-holder goes through');
+$reg->cluster_set('c1', 'ips_active_host', '525400aabb01');
+eval { $d->update(host => 'bsl1', apply => 1) };
+is($@->{code}, 3, 'the holder is also found by its MAC when the key names the MAC');
+$reg->cluster_set('c1', 'ips_active_host', 'bsl2');
+$r = $d->update(host => 'bsl1', apply => 1);
+is(scalar @calls, $n + 3, 'the warm instance is updated while bsl2 holds the boot server');
+$reg->cluster_set('c1', 'ips_active_host', '');
 {
     no warnings 'redefine';
     my $called = 0;

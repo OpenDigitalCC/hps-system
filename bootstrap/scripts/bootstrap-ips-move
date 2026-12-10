@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-move - the two layer calls of a planned move of the floating boot server (docs/adr/0013-the-boot-server-floats.md, "The person's
+# verbs"; docs/BOOTSTRAP.md, "The floating boot server", "The planned move"). Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap ips-float HOST --move --apply` over ctrl-exec.
+#
+# Usage: bootstrap-ips-move --grant --from HOST --generation N --nonce HEX --mac HEX [--apply]
+#        bootstrap-ips-move --stop-active [--apply]
+#
+# --grant (on the instance that shall become active): stores <state>/float.grant, a grant the boot server signed with the float key
+# (HMAC-SHA256 over host, from, generation and nonce; HPS::Float::grant_body). This script does not read the key and does not check the MAC: the
+# float daemon of the host does, with the key of its own replica, against its own host name (HOST_NAME of bootstrap.conf, written to the file as
+# host=). The file holds host, from, generation, nonce, mac and until, the time (epoch, this host's clock) the grant runs out: 120 seconds from now.
+# A grant is a file because the state is frozen and already pushed when it is given: nothing of it travels in the state set.
+#
+# --stop-active (on the host the boot server runs on): makes the mark <state>/float.moving (since=<epoch>), so that the float daemon of this host
+# treats the stop as a planned one and does not start the unit again, then asks systemd to stop hps-ips.service a few seconds LATER (a transient
+# timer of systemd-run, 5 seconds, so that this call's answer can leave the container that is about to stop). Nothing is waited for. It refuses a
+# host that is not serving (no <state>/live.holder).
+#
+# The refusals, each one line and each before anything is written (exit 3): no bootstrap.conf, or none with HOST_NAME and IPS_IMAGE; the state
+# volume not mounted; --grant with a host name, generation, nonce or MAC that is not one; --stop-active on a host with no live.holder, or
+# on one that already has the mark.
+# Output: "+ <step>" lines, then
+#   IPS-MOVE grant from=<h> generation=<n> until=<epoch> dry-run|done      IPS-MOVE stop-active host=<h> dry-run|done
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_DIR (the state mount), HPS_IPSCMD_SYSTEMCTL,
+# HPS_IPSCMD_SYSTEMD_RUN (the commands), HPS_MOVE_STOP_DELAY (seconds, default 5).
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-move: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SYSTEMCTL=${HPS_IPSCMD_SYSTEMCTL:-systemctl}
+SYSTEMD_RUN=${HPS_IPSCMD_SYSTEMD_RUN:-systemd-run}
+DELAY=${HPS_MOVE_STOP_DELAY:-5}
+GRANT_SECONDS=120
+
+log() { printf '[bootstrap-ips-move] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '/^# Usage:/,/^#        bootstrap-ips-move --stop-active/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+
+WHAT="" FROM="" GEN="" NONCE="" MAC="" APPLY=0
+set_what() { [[ -z $WHAT || $WHAT == "$1" ]] || { log "$WHAT and $1 do not go together"; usage; }; WHAT=$1; }
+while (($#)); do
+  case $1 in
+    --grant) set_what --grant; shift ;;
+    --stop-active) set_what --stop-active; shift ;;
+    --from) [[ $# -ge 2 ]] || usage; FROM=$2; shift 2 ;;
+    --generation) [[ $# -ge 2 ]] || usage; GEN=$2; shift 2 ;;
+    --nonce) [[ $# -ge 2 ]] || usage; NONCE=$2; shift 2 ;;
+    --mac) [[ $# -ge 2 ]] || usage; MAC=$2; shift 2 ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+[[ -n $WHAT ]] || { log "--grant or --stop-active is needed"; usage; }
+if [[ $WHAT == --grant ]]; then
+  [[ -n $FROM && -n $GEN && -n $NONCE && -n $MAC ]] || { log "--grant needs --from, --generation, --nonce and --mac"; usage; }
+else
+  [[ -z $FROM$GEN$NONCE$MAC ]] || { log "--stop-active takes no --from, --generation, --nonce or --mac"; usage; }
+fi
+[[ $DELAY =~ ^[0-9]{1,3}$ ]] || DELAY=5
+
+if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "a planned move needs root"; fi
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+[[ -n $(conf_get IPS_IMAGE) ]] || refuse "bootstrap.conf names no boot server image (IPS_IMAGE): this host runs no float daemon"
+HOSTN=$(conf_get HOST_NAME)
+[[ $HOSTN =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || refuse "bootstrap.conf names no usable HOST_NAME (the grant is for a host by its name)"
+dir=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+[[ $dir =~ ^/[A-Za-z0-9_./-]+$ && $dir != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$dir'"
+if [[ -n ${HPS_IPSCMD_STATE_MOUNTED:-} ]]; then
+  [[ $HPS_IPSCMD_STATE_MOUNTED == 1 ]] || refuse "the state volume is not mounted at $dir (hps-state.target): the marks live on it"
+else
+  ips_state_mounted "$dir" || refuse "the state volume is not mounted at $dir (hps-state.target): the marks live on it"
+fi
+
+NOW=$(date +%s)
+
+case $WHAT in
+  --grant)
+    [[ $FROM =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || refuse "--from is a host name: $FROM"
+    [[ $GEN =~ ^[0-9]{1,15}$ ]] || refuse "--generation is a number: $GEN"
+    [[ $NONCE =~ ^[0-9a-f]{8,64}$ ]] || refuse "--nonce is 8 to 64 hex digits: $NONCE"
+    [[ $MAC =~ ^[0-9a-f]{64}$ ]] || refuse "--mac is 64 hex digits"
+    UNTIL=$((NOW + GRANT_SECONDS))
+    step "$dir/float.grant is written for $HOSTN: from $FROM, generation $GEN, valid until $UNTIL ($GRANT_SECONDS seconds); the float daemon checks the MAC against the float key of the replica"
+    if ((APPLY == 0)); then
+      printf 'IPS-MOVE grant from=%s generation=%s until=%s dry-run\n' "$FROM" "$GEN" "$UNTIL"
+      echo "DRY-RUN nothing was changed"
+      exit 0
+    fi
+    printf 'host=%s\nfrom=%s\ngeneration=%s\nnonce=%s\nmac=%s\nuntil=%s\n' "$HOSTN" "$FROM" "$GEN" "$NONCE" "$MAC" "$UNTIL" > "$dir/float.grant.new.$$" \
+      && mv -f -- "$dir/float.grant.new.$$" "$dir/float.grant" || { rm -f -- "$dir/float.grant.new.$$"; log "cannot write $dir/float.grant"; exit 1; }
+    printf 'IPS-MOVE grant from=%s generation=%s until=%s done\n' "$FROM" "$GEN" "$UNTIL"
+    echo "IPS-MOVE done: the float daemon of $HOSTN takes over at once when it hears no active instance and holds generation $GEN"
+    ;;
+  --stop-active)
+    [[ -e $dir/live.holder ]] || refuse "this host does not serve (no $dir/live.holder): there is nothing to move away from"
+    [[ ! -e $dir/float.moving ]] || refuse "$dir/float.moving exists: a move away from this host is under way (its float daemon removes the mark when another instance is active)"
+    step "$dir/float.moving is made (the float daemon of this host does not start the unit again while it stands)"
+    step "hps-ips.service is stopped $DELAY seconds from now (a timer of systemd, so that this answer leaves first); nothing is waited for"
+    if ((APPLY == 0)); then
+      printf 'IPS-MOVE stop-active host=%s dry-run\n' "$HOSTN"
+      echo "DRY-RUN nothing was changed"
+      exit 0
+    fi
+    printf 'since=%s\nby=bootstrap-ips-move\n' "$NOW" > "$dir/float.moving.new.$$" \
+      && mv -f -- "$dir/float.moving.new.$$" "$dir/float.moving" || { rm -f -- "$dir/float.moving.new.$$"; log "cannot write $dir/float.moving"; exit 1; }
+    if ! "$SYSTEMD_RUN" --quiet --collect --no-block --on-active="${DELAY}s" -- "$SYSTEMCTL" stop --no-block hps-ips.service > /dev/null 2>&1; then
+      log "systemd-run could not set the timer: the stop is asked for now"
+      "$SYSTEMCTL" stop --no-block hps-ips.service > /dev/null 2>&1 || { rm -f -- "$dir/float.moving"; log "cannot stop hps-ips.service; the mark is removed"; exit 1; }
+    fi
+    printf 'IPS-MOVE stop-active host=%s done\n' "$HOSTN"
+    echo "IPS-MOVE done: hps-ips.service stops in $DELAY seconds; the instance that holds the grant takes over"
+    ;;
+esac

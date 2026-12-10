@@ -26,6 +26,7 @@ sub new ($class, %o) {
         runner    => $o{runner} // HPS::Storage::Runner::HpsRun->new,
         system    => $o{system},
         scratch   => $o{scratch},
+        move_opts => $o{move_opts},    # test hooks of HPS::Float::Move::run (out, sleep, push, root, stop_bound)
     }, $class;
 }
 
@@ -121,16 +122,28 @@ sub run ($self, %o) {
     return { %$r, args => \@args, mac => $mac, version => $ver };
 }
 
-# refuse_holder($mac, $name): the design's rule that an update never names the host that holds the running boot server
-# (plans/steps-12-14-design.md, "An update": the standby is updated first, the holder only after the boot server has moved to the
-# other host). NOT ENFORCED YET: the holder and standby state is not built (a later part of step 14), and nothing here guesses who the
-# holder is. When that state exists this is the one place to refuse, with fail_with(3, "host NAME holds the boot server: ..."),
-# before any call reaches the host. docs/BOOTSTRAP.md, "Updating the image", says the same.
-sub refuse_holder ($self, $mac, $name) {
-    return;
+# refuse_holder($mac, $name, force => 0|1): the rule that an update never names the host that holds the running boot server
+# (plans/steps-12-14-design.md, "An update": the standby is updated first, the holder only after the boot server has moved to the other host;
+# docs/BOOTSTRAP.md, "Updating the image"). The holder is the host the cluster key ips_active_host names (written by the boot server at its start).
+# It is refused when at least one other state target exists (HPS::State::targets: a paired host of type BSL other than the holder), with the order
+# to follow: update the warm ones first, then move the boot server (hps-bootstrap ips-float OTHER --move --apply) and update this host. A cluster
+# with one layer host is not refused; neither is a host that is not the holder. force (--force-holder) overrides the rule.
+sub refuse_holder ($self, $mac, $name, %o) {
+    return if $o{force};
+    my $active = $self->cluster_value('ips_active_host');
+    return unless defined $active;
+    return unless (defined $name && length $name && $active eq $name) || lc $active eq lc $mac;
+    require HPS::State;
+    my @others = grep { $_->{mac} ne $mac } HPS::State::targets($self->{registry});
+    return unless @others;
+    my $list = join(', ', map { $_->{name} } @others);
+    fail_with(3, "host " . ($name // $mac) . " holds the boot server (ips_active_host): update the warm instance"
+        . (@others > 1 ? 's' : '') . " first ($list: hps-bootstrap update " . $others[0]{name} . " --apply), then move the boot server to one of them "
+        . "(hps-bootstrap ips-float " . $others[0]{name} . " --move --apply) and update " . ($name // $mac) . " last; --force-holder overrides this rule");
 }
 
-# update(%o): host, image (a published version, default the newest), apply, dry_run, rollback. A fixed call of the node script
+# update(%o): host, image (a published version, default the newest), apply, dry_run, rollback, force_holder. With apply the host named by the cluster
+# key ips_active_host is refused while another state target exists (refuse_holder; force_holder overrides). A fixed call of the node script
 # bootstrap-update on a registered host of TYPE BSL that runs from its disks: the image URL is the boot server's own, and the
 # script writes the slot that is not running (no wipe, no reboot) or, with rollback, names the previous slot as the default again.
 # Dry run unless apply. Returns { rc, stdout, stderr, args, mac, version }.
@@ -151,7 +164,7 @@ sub update ($self, %o) {
         @args = ('--image-url', "http://$ips/bootstrap/$ver");
     }
     push @args, '--apply' if $o{apply};
-    $self->refuse_holder($mac, $reg->host_get($mac, 'HOSTNAME'));
+    $self->refuse_holder($mac, $reg->host_get($mac, 'HOSTNAME'), force => $o{force_holder}) if $o{apply};
     my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-update', args => \@args);
     $self->slots_changed($mac) if $o{apply} && !$o{rollback};    # a rollback names the other slot as the default: the images stay
     return { %$r, args => \@args, mac => $mac, (defined $ver ? (version => $ver) : ()) };
@@ -236,6 +249,13 @@ sub ips_status ($self, %o) {
 # the script.
 sub ips_float ($self, %o) {
     my $mac = $self->bsl_mac($o{host});
+    if ($o{move}) {
+        my @other = grep { $o{$_} } qw(enable disable hold release json);
+        push @other, 'rank' if defined $o{rank};
+        fail_with(2, '--move goes with no other option but --apply') if @other;
+        require HPS::Float::Move;
+        return HPS::Float::Move::run(deploy => $self, registry => $self->{registry}, host => $o{host}, apply => $o{apply}, %{ $self->{move_opts} // {} });
+    }
     my @set = grep { $o{$_} } qw(enable disable hold release);
     push @set, 'rank' if defined $o{rank};
     if (@set) {
@@ -255,6 +275,29 @@ sub ips_float ($self, %o) {
     my @args = $o{json} ? ('--json') : ();
     my $res = $self->{runner}->call(mac => $mac, script => 'ips-float', args => \@args);
     return { %$res, mac => $mac, script => 'ips-float', args => \@args };
+}
+
+# ips_move_grant(host =>, from =>, generation =>, nonce =>, mac =>, apply =>) and ips_move_stop(host =>, apply =>): the two calls of the layer script
+# bootstrap-ips-move that HPS::Float::Move makes (the planned move, docs/BOOTSTRAP.md, "The planned move"). The grant is given as arguments and is
+# checked by the float daemon of the host against the float key; the stop is made on the host the boot server runs on. A dry run unless apply.
+sub ips_move_grant ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    fail_with(2, "--from is a host name: " . ($o{from} // '')) unless defined $o{from} && $o{from} =~ /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/;
+    fail_with(2, "the generation is a number: " . ($o{generation} // '')) unless defined $o{generation} && $o{generation} =~ /\A[0-9]{1,15}\z/;
+    fail_with(2, 'the nonce is 8 to 64 hex digits') unless defined $o{nonce} && $o{nonce} =~ /\A[0-9a-f]{8,64}\z/;
+    fail_with(2, 'the MAC is 64 hex digits') unless defined $o{mac} && $o{mac} =~ /\A[0-9a-f]{64}\z/;
+    my @args = ('--grant', '--from', $o{from}, '--generation', $o{generation}, '--nonce', $o{nonce}, '--mac', $o{mac});
+    push @args, '--apply' if $o{apply};
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-move', args => \@args);
+    return { %$r, mac => $mac, script => 'bootstrap-ips-move', args => \@args };
+}
+
+sub ips_move_stop ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    my @args = ('--stop-active');
+    push @args, '--apply' if $o{apply};
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-move', args => \@args);
+    return { %$r, mac => $mac, script => 'bootstrap-ips-move', args => \@args };
 }
 
 # ips_log(%o): host, lines (1 to 500), program, grep: the read-only ips-log script of the allowlist on a registered host of TYPE BSL, the

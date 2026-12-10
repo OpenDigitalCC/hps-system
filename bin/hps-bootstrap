@@ -31,8 +31,8 @@ Usage:
   hps-bootstrap disk-show HOST
   hps-bootstrap image-list [--json]
   hps-bootstrap image-prune [--keep N] [--apply]
-  hps-bootstrap update HOST [--image VERSION] [--dry-run] [--apply]
-  hps-bootstrap update HOST --rollback [--dry-run] [--apply]
+  hps-bootstrap update HOST [--image VERSION] [--dry-run] [--apply] [--force-holder]
+  hps-bootstrap update HOST --rollback [--dry-run] [--apply] [--force-holder]
   hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/PFX [--service-address] [--apply]
   hps-bootstrap ips-net HOST --default [--apply]
   hps-bootstrap ips-net HOST --allow-op | --deny-op [--apply]
@@ -41,6 +41,7 @@ Usage:
   hps-bootstrap ips-status HOST
   hps-bootstrap ips-float HOST [--json]
   hps-bootstrap ips-float HOST --enable | --disable | --rank N | --hold | --release [--apply]
+  hps-bootstrap ips-float HOST --move [--apply]                 (on the active boot server, in its container: HOST is the warm instance that becomes active)
   hps-bootstrap ips-standdown [--unfrozen-ok] [--apply]         (on the OLD boot server, in its container)
   hps-bootstrap ips-standdown --resume [--apply]
   hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]
@@ -145,8 +146,10 @@ boot on it; a power cycle before that starts the previous slot. DRY RUN unless -
 host runs every check, fetches the image into RAM and checks it, and writes nothing. Refused, before anything is written (exit 3): a host
 that runs from RAM; a host with no deployment; an image that is the running one; a running slot that is not the default; a slot partition
 too small; a kept bundle or boot record that cannot be read; an image whose checksum does not match. --rollback names the previous slot as
-the default again (it takes effect at the next start; the running slot is not stopped). The refusal to name the host that holds the boot
-server is NOT enforced yet (the holder state is not built; docs/BOOTSTRAP.md, "Updating the image"). hps-bootstrap disk-show reports the
+the default again (it takes effect at the next start; the running slot is not stopped). update HOST --apply refuses the host the cluster key
+ips_active_host names (the layer host the boot server runs on) while at least one other state target exists, and says to update the warm
+instances first and move the boot server (ips-float OTHER --move --apply); a cluster with one layer host is not refused, and --force-holder
+overrides the rule (docs/BOOTSTRAP.md, "Updating the image"). hps-bootstrap disk-show reports the
 slots: which runs, which is the default, which is on trial, and each slot's image.
 ips-net, ips-image and ips-seed make a deployed disk host (TYPE BSL) able to start the boot server container (hps-ips.service), each
 through ctrl-exec, each a DRY RUN unless --apply, each refusal one line before any write (exit 3); docs/BOOTSTRAP.md, "The boot server
@@ -178,6 +181,7 @@ listening socket of the container and of the host marked as bound to the contain
 established connections' remote /24 networks as counts, and the bridge's ports. No key, environment or command line.
 ips-float HOST reads, and changes nothing: what the float daemon of the host (hps-ips-float.service) reports: its role (active, warm, starting or held), the switch (IPS_FLOAT) and the hold mark, its last decision with the reason and the time, its last election, the generation of the state it holds, whether it is ready, and the peers it has heard on the boot server's bridge with their role, generation and age (docs/BOOTSTRAP.md, "The floating boot server"). --json prints the same as one object. ips-status HOST prints the same facts as its float: group.
 ips-float HOST --enable or --disable sets IPS_FLOAT=on or off in bootstrap.conf of the host: on, init no longer starts hps-ips.service there and the float daemon decides when it runs (takeover, the lone-host rule); off (the default), the daemon beacons and reports only. --rank N (1 to 999, default 100) sets IPS_FLOAT_RANK: the lower rank is chosen first at a takeover. --hold makes the hold mark on the state volume (the instance never takes over and never starts alone; a container that runs is not stopped) and --release removes it. One of the five at a time; a dry run unless --apply.
+ips-float HOST --move is the planned move of the boot server to HOST, run against the boot server that serves now (in its container). A dry run unless --apply: it prints the plan. With --apply it refuses unless HOST is a state target that is warm, ready, not held and hears the active instance; then it freezes the state (reason move), pushes it and waits until HOST holds the generation, gives HOST a signed grant (valid 120 seconds) and, as its last call, has the layer host of this boot server stop hps-ips.service. The float daemon of HOST takes over at once with the replica, starts frozen and thaws itself through its container (needs IPS_OP=yes on HOST: ips-net HOST --allow-op); the old host becomes warm. The call that stops the unit ends this boot server: check with hps-bootstrap ips-float HOST against the new one. docs/BOOTSTRAP.md, "The planned move".
 ips-log HOST reads, and changes nothing: the newest lines (--lines N, 1 to 500, default 50) of the container's log tree on the state volume
 (srv/hps-log: supervisord.log, ips/<date>.log, the list of programs with a file under ips/, and the container's own output), or with
 --program NAME the lines of ips/NAME/ (what supervisord sent to syslog for that program) and the lines of supervisord.log that name it;
@@ -357,7 +361,7 @@ sub update_verb ($argv) {
     my $host = shift @argv;
     usage('update takes a host first') unless defined $host && $host !~ /^-/;
     my %o;
-    GetOptionsFromArray(\@argv, 'image=s' => \$o{image}, 'rollback' => \$o{rollback}, 'dry-run' => \$o{dry_run}, 'apply' => \$o{apply}) or usage();
+    GetOptionsFromArray(\@argv, 'image=s' => \$o{image}, 'rollback' => \$o{rollback}, 'dry-run' => \$o{dry_run}, 'apply' => \$o{apply}, 'force-holder' => \$o{force_holder}) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     my $r = eval { HPS::Bootstrap::Deploy->new->update(%o, host => $host) };
     if (!$r) {
@@ -389,7 +393,7 @@ sub ips_verb ($verb, $argv) {
         'ips-net'   => [ 'bridge=s' => \$o{bridge}, 'address=s' => \$o{address}, 'service-address' => \$o{service_address}, 'default' => \$o{default}, 'allow-op' => \$o{allow_op}, 'deny-op' => \$o{deny_op} ],
         'ips-image' => [ 'archive=s' => \$o{archive}, 'image=s' => \$o{image}, 'remove' => \$o{remove} ],
         'ips-status' => [],
-        'ips-float' => [ 'json' => \$o{json}, 'enable' => \$o{enable}, 'disable' => \$o{disable}, 'rank=s' => \$o{rank}, 'hold' => \$o{hold}, 'release' => \$o{release} ],
+        'ips-float' => [ 'json' => \$o{json}, 'enable' => \$o{enable}, 'disable' => \$o{disable}, 'rank=s' => \$o{rank}, 'hold' => \$o{hold}, 'release' => \$o{release}, 'move' => \$o{move} ],
         'ips-log'   => [ 'program=s' => \$o{program}, 'lines=s' => \$o{lines}, 'grep=s' => \$o{grep} ],
         'ips-resources' => [ 'set=s@' => \$o{sets}, 'all' => \$o{all}, 'prune' => \$o{prune}, 'recheck' => \$o{recheck}, 'dry-run' => \$o{dry_run} ],
         'ips-seed'  => [ 'code' => \$o{code}, 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'unfrozen-ok' => \$o{unfrozen_ok}, 'new-cluster=s' => \$o{new_cluster},
