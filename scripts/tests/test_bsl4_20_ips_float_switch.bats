@@ -168,6 +168,62 @@ teardown() { bsl2_teardown; }
   [ "${lines[2]}" == "resolve ips-lone-no-router warning ips-lone-no-router:bsl2" ]
 }
 
+@test "hps-bootstrap ips-float --enable --apply records the host key ips_float on after the layer script succeeded, --disable --apply off; a dry run and a failure write nothing" {
+  cat > "$TEST_DIR/enable.pl" <<'PERL'
+use strict; use warnings;
+use File::Path qw(make_path);
+use HPS::Registry; use HPS::Bootstrap::Deploy;
+{ package R; sub new { bless { rc => $_[1], n => 0 }, $_[0] } sub call { my ($s, %a) = @_; $s->{n}++; return { rc => $s->{rc}, stdout => '', stderr => '' } } }
+my ($base) = @ARGV;
+make_path("$base/clusters/lab/cluster.db", "$base/clusters/lab/hosts");
+my $reg = HPS::Registry->new(config_base => $base, system_registry => "$base/system.db");
+$reg->system_set('ACTIVE_CLUSTER', 'lab');
+my $m = '525400000021';
+$reg->host_set($m, TYPE => 'BSL'); $reg->host_set($m, HOSTNAME => 'bsl9');
+my $val = sub { my $v = eval { $reg->host_get($m, 'ips_float') }; defined $v ? $v : 'unset' };
+my $d = HPS::Bootstrap::Deploy->new(registry => $reg, runner => R->new(0), resources => "$base/none");
+$d->ips_float(host => 'bsl9', enable => 1);
+print "dry-run: ", $val->(), "\n";
+$d->ips_float(host => 'bsl9', enable => 1, apply => 1);
+print "enable: ", $val->(), "\n";
+$d->ips_float(host => 'bsl9', disable => 1, apply => 1);
+print "disable: ", $val->(), "\n";
+my $f = HPS::Bootstrap::Deploy->new(registry => $reg, runner => R->new(1), resources => "$base/none");
+my $r = $f->ips_float(host => 'bsl9', enable => 1, apply => 1);
+print "failed script: rc=$r->{rc} ", $val->(), "\n";
+PERL
+  run perl -I"$ROOT/lib/perl" "$TEST_DIR/enable.pl" "$TEST_DIR/cfg"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "${lines[0]}" == "dry-run: unset" ]
+  [ "${lines[1]}" == "enable: on" ]
+  [ "${lines[2]}" == "disable: off" ]
+  [ "${lines[3]}" == "failed script: rc=1 off" ]
+}
+
+@test "ips-op takes the daemon's direct form for the one command hps-state thaw and nothing else, and its policy otherwise" {
+  grep -q 'HPS_IPSOP_FLOAT_THAW' "$ROOT/bootstrap/scripts/ips-op"
+  grep -q 'HPS_IPSOP_FLOAT_THAW=1' "$ROOT/bootstrap/scripts/hps-ips-float"
+  printf '%s\n' 'HOST_NAME=bsl1' 'STATE_MOUNT=/var/lib/hps-ips' 'IPS_OP=no' > "$TEST_DIR/persist/bootstrap.conf"
+  export HPS_PERSIST="$TEST_DIR/persist"
+  run env HPS_IPSOP_FLOAT_THAW=1 bash "$ROOT/bootstrap/scripts/ips-op" hps-issues list
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"allows the command 'hps-state thaw' only"* ]]
+  run env HPS_IPSOP_FLOAT_THAW=1 bash "$ROOT/bootstrap/scripts/ips-op" hps-state thaw extra
+  [ "$status" -eq 3 ]
+  run bash "$ROOT/bootstrap/scripts/ips-op" hps-state thaw
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"operator verbs are not allowed on this host"* ]]
+}
+
+@test "the marker ips-move-frozen opens an issue keyed by host" {
+  run perl -I"$ROOT/lib/perl" -MHPS::IssueWatch -MHPS::Issues -e '
+    my $rules = HPS::IssueWatch::load_rules("$ARGV[0]/lib/hps-issue-rules.conf");
+    my ($a) = HPS::IssueWatch::match($rules, { host => "bsl2", tag => "hps-ips-float", message => "[hps-ips-float] HPS-ISSUE open kind=ips-move-frozen host=bsl2 generation=41 tries=10 severity=warning" });
+    print join(" ", $a->{action}, $a->{kind}, $a->{severity}, HPS::Issues::make_key($a->{kind}, $a->{fields}, @{ $a->{key_fields} })), "\n";' "$ROOT"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "${lines[0]}" == "open ips-move-frozen warning ips-move-frozen:bsl2" ]
+}
+
 @test "the daemon logs one marker line for each event: the takeover and the lone host with no router" {
   D="$ROOT/bootstrap/scripts/hps-ips-float"
   [ "$(grep -c 'HPS-ISSUE open kind=ips-takeover' "$D")" -eq 1 ]

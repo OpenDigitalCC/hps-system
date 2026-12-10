@@ -50,7 +50,9 @@
 # A planned move (hps-bootstrap ips-float HOST --move; docs/BOOTSTRAP.md, "The planned move"): the old active host makes the mark float.moving
 # before its unit is stopped, and its daemon then starts nothing, takes the service address off and notes its srv/ as one of a returning instance
 # until another instance is active. The target takes a signed grant (<state>/float.grant, HPS::Float::grant_check) and takes over at once, logs
-# the marker of the issue ips-moved and thaws through its container (ips-op hps-state thaw; <state>/float.thaw) when the freeze has the reason move.
+# the marker of the issue ips-moved and thaws through its container (ips-op hps-state thaw, whatever IPS_OP says; <state>/float.thaw) when the freeze has the reason move: every 15
+# seconds, 10 tries, then the marker of the issue ips-move-frozen (the boot server serves frozen; a person runs hps-state thaw).
+# Test hooks of the thaw: HPS_FLOAT_THAW_PAUSE and HPS_FLOAT_THAW_TRIES.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -224,7 +226,10 @@ sub write_diff ($state, $name) {
 # thaw_after_move($state, $now, $ipsop, $said): one try of the thaw that follows a planned move (<state>/float.thaw, made when the grant was taken). The
 # record is removed when the thaw is done, when the state is not frozen, when it is frozen for another reason than move (a person's freeze is never
 # ended here), or when its time (HPS::Float::THAW_SECONDS) is out. Returns the flag "a failure was told", so that a failure is logged once.
-sub thaw_after_move ($state, $now, $ipsop, $said) {
+use constant THAW_TRIES => 10;    # tries of the thaw after a move, THAW_PAUSE seconds apart; then the marker of ips-move-frozen
+use constant THAW_PAUSE => 15;
+
+sub thaw_after_move ($state, $now, $ipsop, $said, $host = '-') {
     my $t = HPS::Float::kv_read("$state/float.thaw");
     if (!$t || !defined $t->{thaw_until} || $t->{thaw_until} !~ /\A[0-9]+\z/) {
         unlink "$state/float.thaw";
@@ -252,14 +257,25 @@ sub thaw_after_move ($state, $now, $ipsop, $said) {
         log_line('the boot server is frozen for another reason than move (' . ($reason // 'none given') . '): it is not thawed here');
         return 0;
     }
-    my $rc = run_quiet(1, 'timeout', '120', $ipsop, 'hps-state', 'thaw');
+    # ips-op, called directly for this one fixed command; HPS_IPSOP_FLOAT_THAW=1 (the environment of this daemon only: a ctrl-exec caller cannot
+    # set it) makes ips-op skip the IPS_OP policy of the layer and accept nothing but `hps-state thaw`
+    my $rc = run_quiet(1, 'env', 'HPS_IPSOP_FLOAT_THAW=1', 'timeout', '120', $ipsop, 'hps-state', 'thaw');
     if ($rc == 0) {
         unlink "$state/float.thaw";
         log_line('the boot server is thawed through its container (hps-state thaw): the move is complete');
         return 0;
     }
-    log_line("the thaw through the container did not work (exit $rc; the container may not be up, or IPS_OP is not yes on this host): tried again every 5 seconds until the time is out") unless $said;
-    return 1;
+    my $max = $ENV{HPS_FLOAT_THAW_TRIES} // THAW_TRIES;
+    if ($said + 1 >= $max) {
+        my $gen = $t->{generation} // '-';
+        unlink "$state/float.thaw";
+        log_line("the thaw through the container did not work in $max tries (exit $rc): the boot server serves frozen; a person runs hps-state thaw");
+        log_line("HPS-ISSUE open kind=ips-move-frozen host=$host generation=$gen tries=$max severity=warning");
+        return 0;
+    }
+    log_line("the thaw through the container did not work (exit $rc; the container may not be up): try " . ($said + 1) . " of $max, again in "
+        . ($ENV{HPS_FLOAT_THAW_PAUSE} // THAW_PAUSE) . ' seconds') if $said == 0;
+    return $said + 1;
 }
 
 use constant JOB_SECONDS => 300;    # a takeover or a start that has not made this instance active in this time is given up and decided again
@@ -587,8 +603,8 @@ sub main (@argv) {
         # the thaw after a planned move: the new active instance started frozen (reason move); when its container is up the daemon thaws it through
         # the container (ips-op hps-state thaw), because the verb's last step could not run on the old instance
         if (!$o{once} && !$job && $ls->{role} eq 'active' && -e "$state/float.thaw" && $now >= $next_thaw) {
-            $next_thaw = $now + 5;
-            $thaw_said = thaw_after_move($state, $now, $ipsop, $thaw_said);
+            $next_thaw = $now + ($ENV{HPS_FLOAT_THAW_PAUSE} // THAW_PAUSE);
+            $thaw_said = thaw_after_move($state, $now, $ipsop, $thaw_said, $host);
         }
         if (!$o{once} && !$pend && !$job && $now >= $next_diff) {
             # the difference report of the newest archive, written when the replica of the winner has arrived

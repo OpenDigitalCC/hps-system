@@ -95,7 +95,13 @@ dir=$(conf_get STATE_MOUNT /var/lib/hps-ips)
 dir=${HPS_IPS_DIR:-$dir}
 [[ $dir =~ ^/[A-Za-z0-9_./-]+$ && $dir != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$dir'"
 ips_state_mounted "$dir" || refuse "the state volume is not mounted at $dir (hps-state.target): the container's cluster is on it"
-ips_op_policy "$dir" || refuse "operator verbs are not allowed on this host: $IPS_OP_WHY"
+if [[ ${HPS_IPSOP_FLOAT_THAW:-} == 1 ]]; then
+  # the float daemon of this host (hps-ips-float), after a planned move: the one fixed command `hps-state thaw`, whatever IPS_OP says. The
+  # variable is in the daemon's own environment; a ctrl-exec caller cannot set it.
+  [[ $TOOL == hps-state && $# -eq 1 && $1 == thaw ]] || refuse "HPS_IPSOP_FLOAT_THAW allows the command 'hps-state thaw' only"
+else
+  ips_op_policy "$dir" || refuse "operator verbs are not allowed on this host: $IPS_OP_WHY"
+fi
 
 conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf}
 [[ -r $conf ]] || refuse "the container is not known: no storage configuration $conf (hps-ips.service has not started since the boot)"

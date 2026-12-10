@@ -381,7 +381,7 @@ is($total, 10, 'a backlog larger than max_read is read over several polls');
 # the watcher binary checks its rules
 my $o = qx($^X $Bin/../bin/hps-issue-watch check-rules $RULES 2>&1);
 is($? >> 8, 0, 'hps-issue-watch check-rules: exit 0');
-like($o, qr/7 marker rule\(s\), 21 line rule\(s\)/, 'and counts them');
+like($o, qr/8 marker rule\(s\), 21 line rule\(s\)/, 'and counts them');
 my $badf = "$base/bad.conf";
 append($badf, "open x\n");
 $o = qx($^X $Bin/../bin/hps-issue-watch check-rules $badf 2>&1);
