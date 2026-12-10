@@ -157,7 +157,9 @@ start() {
   run mkdir -p -- "$IPSDIR/srv/hps-system"
   holder_write
   local env_args=()
-  [[ -z "$HOST" ]] || env_args=(--env "HPS_LAYER_HOST=$HOST")
+  # a layer host also says which interface the container serves on: the cluster key network_dhcp_iface names the
+  # interface of the host the state was written on, which this host may not have (a cutover, a takeover)
+  [[ -z "$HOST" ]] || env_args=(--env "HPS_LAYER_HOST=$HOST" --env "HPS_DHCP_IFACE=$IFACE")
   printf '+ exec podman run %s on %s (%s)\n' "$IMAGE" "$IFACE" "$ADDRESS" >&2
   exec podman run --name "$NAME" --replace --rm \
     --privileged --cgroupns=host --network=host --hostname=ips \

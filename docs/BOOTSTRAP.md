@@ -1031,6 +1031,9 @@ The container's services do not bind to `IPS_CONTAINER_ADDRESS`. dnsmasq and lig
 started on: lighttpd binds to `network_dhcp_ip`, dnsmasq to `network_dhcp_ip` on the interface `network_dhcp_iface`
 (`create_config_lighttpd`, `create_config_dnsmasq`). A container seeded from a replica therefore serves only when `IPS_CONTAINER_ADDRESS` is
 that `network_dhcp_ip` and `IPS_BRIDGE` is that `network_dhcp_iface`. `ips-net` prints a `NOTE` line for each of the two that differs. On an
+layer host the interface is given by the host and stands before the key: `hps-ips-launch` passes `HPS_DHCP_IFACE` (the bridge of `IPS_BRIDGE`)
+to the container, `run-hps.sh` keeps it in `/run/hps-dhcp-iface`, and `create_config_dnsmasq` and `hps-dhcp-guard` read that file first, so a
+container seeded from a boot server whose interface has another name (`eth0`, `enp2s0`) serves DHCP on the bridge. The key is not changed. On an
 isolated bridge the address of the real boot server is harmless, which is how a test host is built: its bridge is named as the cluster's
 `network_dhcp_iface`, so its boot bridge (`deploy --bridge`) has another name.
 

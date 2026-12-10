@@ -192,6 +192,19 @@ if [[ "${CLUSTER_CONFIGURED}" == "true" && -x "${SYSTEM_PATH}/bin/hps-ips-float-
 fi
 
 #===============================================================================
+# Step 4e: The interface this boot server serves on, when the host that runs it says so
+# (HPS_DHCP_IFACE, given by hps-ips-launch on a bootstrap layer host). It is kept in
+# /run, beside no state: create_config_dnsmasq and hps-dhcp-guard read it before the
+# cluster key network_dhcp_iface. Without the variable the file is removed.
+#===============================================================================
+if [[ "${HPS_DHCP_IFACE:-}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]]; then
+  printf '%s\n' "${HPS_DHCP_IFACE}" > "${HPS_DHCP_IFACE_FILE:-/run/hps-dhcp-iface}"
+  hps_log info "DHCP interface given by the host: ${HPS_DHCP_IFACE}"
+else
+  rm -f -- "${HPS_DHCP_IFACE_FILE:-/run/hps-dhcp-iface}"
+fi
+
+#===============================================================================
 # Step 5: Prepare Services (if cluster configured)
 #===============================================================================
 if [[ "${CLUSTER_CONFIGURED}" == "true" ]]; then

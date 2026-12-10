@@ -57,6 +57,17 @@ create_config_dnsmasq() {
   
   local dhcp_iface
   dhcp_iface=$(cluster_registry "$cluster" get network_dhcp_iface 2>/dev/null)
+  # The host that runs this boot server may have said which interface it serves on (the layer gives HPS_DHCP_IFACE,
+  # run-hps.sh writes the file): that stands before the cluster key, which names the interface of the host the state
+  # was written on (HPS::DhcpGuard::served_iface is the same rule).
+  local served_file=${HPS_DHCP_IFACE_FILE:-/run/hps-dhcp-iface} served=""
+  if [[ -r "$served_file" ]]; then
+    read -r served < "$served_file" || true
+    if [[ "$served" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]]; then
+      [[ "$served" == "$dhcp_iface" ]] || hps_log info "DHCP interface: $served (given by the host; the cluster key network_dhcp_iface says '${dhcp_iface}')"
+      dhcp_iface=$served
+    fi
+  fi
   if [[ -z "$dhcp_iface" ]]; then
     hps_log error "No DHCP interface configured in cluster registry (network_dhcp_iface)"
     return 1

@@ -7,6 +7,8 @@
 setup() {
   TEST_DIR="$(mktemp -d "${BATS_TMPDIR:-/tmp}/p1-20.XXXXXX")"
   export TEST_DIR
+  ROOT="${BATS_TEST_DIRNAME}/../.."
+  export HPS_DHCP_IFACE_FILE="$TEST_DIR/no-dhcp-iface"
   mkdir -p "$TEST_DIR/services" "$TEST_DIR/sys" "$TEST_DIR/res" "$TEST_DIR/config/tftp"
 
   hps_log() { :; }
@@ -67,6 +69,36 @@ teardown() {
   grep -qx 'bind-interfaces' "$conf"
   run grep -c '^interface=' "$conf"
   [ "$output" -eq 1 ]
+}
+
+@test "dnsmasq binds to the interface the host gave, before the cluster key (a layer host after a cutover)" {
+  export HPS_DHCP_IFACE_FILE="$TEST_DIR/dhcp-iface"
+  echo br-prov > "$HPS_DHCP_IFACE_FILE"
+  run create_config_dnsmasq
+  [ "$status" -eq 0 ]
+  conf="$TEST_DIR/services/dnsmasq.conf"
+  grep -qx 'interface=br-prov' "$conf"
+  run grep -c '^interface=' "$conf"
+  [ "$output" -eq 1 ]
+  # a value that is no interface name is not taken
+  echo 'br prov; x' > "$HPS_DHCP_IFACE_FILE"
+  run create_config_dnsmasq
+  [ "$status" -eq 0 ]
+  grep -qx 'interface=ens9' "$conf"
+}
+
+@test "the layer gives the interface, the container's start keeps it in /run, and the guard reads it by the same rule" {
+  grep -q -- '--env "HPS_DHCP_IFACE=$IFACE"' "$ROOT/node-manager/nixos-26/boot/hps-ips-launch.sh"
+  grep -q 'HPS_DHCP_IFACE_FILE:-/run/hps-dhcp-iface' "$ROOT/scripts/run-hps.sh"
+  export HPS_DHCP_IFACE_FILE="$TEST_DIR/dhcp-iface"
+  run perl -I"$ROOT/lib/perl" -MHPS::DhcpGuard -e 'print HPS::DhcpGuard::served_iface() // "none"'
+  [ "$output" == none ]
+  echo br-prov > "$HPS_DHCP_IFACE_FILE"
+  run perl -I"$ROOT/lib/perl" -MHPS::DhcpGuard -e 'print HPS::DhcpGuard::served_iface() // "none"'
+  [ "$output" == br-prov ]
+  echo '../x' > "$HPS_DHCP_IFACE_FILE"
+  run perl -I"$ROOT/lib/perl" -MHPS::DhcpGuard -e 'print HPS::DhcpGuard::served_iface() // "none"'
+  [ "$output" == none ]
 }
 
 @test "dnsmasq refuses to run without a configured interface" {

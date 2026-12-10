@@ -357,6 +357,19 @@ sub status_text ($s, %o) {
 
 #--- settings from the cluster ---------------------------------------------------------
 
+# served_iface(): the interface this boot server serves on when the host that runs it has said so (the layer gives
+# HPS_DHCP_IFACE to the container, scripts/run-hps.sh writes it to /run/hps-dhcp-iface), else undef. It stands before
+# the cluster key network_dhcp_iface, which names the interface of the host the state was written on: after a cutover
+# or a takeover the boot server runs on a host whose interface has another name. HPS_DHCP_IFACE_FILE names the file.
+sub served_iface () {
+    my $f = $ENV{HPS_DHCP_IFACE_FILE} // '/run/hps-dhcp-iface';
+    open(my $fh, '<', $f) or return undef;
+    my $v = <$fh> // '';
+    close $fh;
+    chomp $v;
+    return $v =~ /\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}\z/ ? $v : undef;
+}
+
 # settings_from_cluster([$cluster_config]): { mode, interval, allow, iface, own_ip,
 # warnings } from the cluster keys, read afresh at each call.
 sub settings_from_cluster ($cc = undef) {
@@ -369,7 +382,7 @@ sub settings_from_cluster ($cc = undef) {
     my ($allow, $w3) = allow_list($get->('dhcp_guard_allow'));
     push @warn, grep { defined } $w1, $w2, $w3;
     return { mode => $mode, interval => $iv, allow => $allow,
-        iface => scalar $get->('network_dhcp_iface'), own_ip => scalar $get->('network_dhcp_ip'), warnings => \@warn };
+        iface => (served_iface() // scalar $get->('network_dhcp_iface')), own_ip => scalar $get->('network_dhcp_ip'), warnings => \@warn };
 }
 
 # services_dir([$registry]): <cluster dir>/services of the active cluster.
