@@ -362,12 +362,17 @@ like($out, qr/^bootstrap\/\Q$VER2\E\/ .*\(unchanged\)$/m, 'the one in place is u
     SKIP: {
         my @a = stat $root;
         my @b = stat '/dev/shm';
-        skip 'no second filesystem to test a copy across', 3 unless @b && $a[0] != $b[0] && -w '/dev/shm';
+        skip 'no second filesystem to test a copy across', 3 unless @b && $a[0] != $b[0] && -d '/dev/shm';
         my $far = "/dev/shm/bimgset-$$";
-        my $h = HPS::Bootstrap::ImageSet::_place($src, $far);
-        is($h, 'copy', 'across filesystems a file is copied');
-        is(slurp($far), 'bytes', '... with its bytes');
-        is((stat $far)[2] & 07777, 0644, '... and mode 0644');
+        # a directory that is writable by this user, not only one that looks so (a read-only mount gives EROFS)
+        my $probe = open(my $ph, '>', $far) ? 1 : 0;
+        close $ph if $probe;
+        unlink $far;
+        skip 'the second filesystem is not writable here', 3 unless $probe;
+        my $h = eval { HPS::Bootstrap::ImageSet::_place($src, $far) };
+        is($h, 'copy', 'across filesystems a file is copied') or diag $@;
+        is(eval { slurp($far) }, 'bytes', '... with its bytes');
+        is(((stat $far)[2] // 0) & 07777, 0644, '... and mode 0644');
         unlink $far;
     }
 }
