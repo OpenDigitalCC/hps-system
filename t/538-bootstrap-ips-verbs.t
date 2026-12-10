@@ -26,7 +26,7 @@ $reg->system_set('ACTIVE_CLUSTER', 'c1');
 $reg->cluster_set('c1', 'network_dhcp_ip', '192.0.2.5');
 $reg->cluster_set('c1', 'network_dhcp_iface', 'br-prov');
 $reg->cluster_set('c1', 'network_cidr', '192.0.2.0/24');
-$reg->cluster_set('c1', 'network_layout', '{"wl":{"cidr":"198.51.100.0/24","bridge":"br-wl","vlan":null,"purpose":"workload"}}');
+$reg->cluster_set('c1', 'network_layout', '{"prov":{"cidr":"192.0.2.0/24","bridge":"br-prov","purpose":"provisioning","uplink":"boot"},"wl":{"cidr":"198.51.100.0/24","bridge":"br-wl","vlan":null,"purpose":"workload"}}');
 $reg->host_set('525400aabb01', $_->[0], $_->[1]) for ([ TYPE => 'BSL' ], [ HOSTNAME => 'bsl1' ]);
 $reg->host_set('525400aabb02', $_->[0], $_->[1]) for ([ TYPE => 'TCH' ], [ HOSTNAME => 'tch1' ]);
 spew("$root/cfg/GENERATION", "42\n");
@@ -84,6 +84,14 @@ refused(2, qr/--address is a\.b\.c\.d\/prefix/, 'a prefix of 31', sub { $d->ips_
 refused(2, qr/--bridge and --address are required/, 'neither bridge nor address', sub { $d->ips_net(host => 'bsl1') });
 refused(2, qr/--default takes no/, '--default with a bridge', sub { $d->ips_net(host => 'bsl1', default => 1, bridge => 'br-ips') });
 refused(3, qr/is the bridge of the cluster network 'wl'/, 'the bridge of a cluster network', sub { $d->ips_net(host => 'bsl1', bridge => 'br-wl', address => '10.9.0.5/24') });
+# the layout names the provisioning network on the boot bridge (every cluster made with a layout): the cutover form is taken
+{
+    my $n = @calls;
+    $d->ips_net(host => 'bsl1', bridge => 'br-prov', address => '192.0.2.5/24', service_address => 1);
+    is("@{ $calls[$n]{args} }", '--bridge br-prov --address 192.0.2.5/24 --dhcp-ip 192.0.2.5 --dhcp-iface br-prov --service-address', 'the boot bridge of the layout is taken with --service-address');
+}
+refused(3, qr/is the bridge of the cluster network 'prov'/, 'the boot bridge of the layout without --service-address', sub { $d->ips_net(host => 'bsl1', bridge => 'br-prov', address => '10.9.0.5/24') });
+refused(3, qr/is the bridge of the cluster network 'wl'/, 'another bridge of the layout with --service-address', sub { $d->ips_net(host => 'bsl1', bridge => 'br-wl', address => '10.9.0.5/24', service_address => 1) });
 
 # ---- ips-image
 my $n = @calls;

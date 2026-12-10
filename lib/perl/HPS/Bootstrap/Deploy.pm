@@ -416,6 +416,9 @@ sub ips_net ($self, %o) {
             if (ref $l eq 'HASH') {
                 for my $n (sort keys %$l) {
                     my $b = ref $l->{$n} eq 'HASH' ? $l->{$n}{bridge} : undef;
+                    # the cutover form runs the container on the boot bridge, which a layout names as the bridge of its
+                    # provisioning network ("uplink": "boot"): that one bridge is allowed with --service-address
+                    next if $o{service_address} && defined $b && $b eq $o{bridge} && ($l->{$n}{uplink} // '') eq 'boot';
                     fail_with(3, "--bridge $o{bridge} is the bridge of the cluster network '$n' (network_layout): the container needs a bridge of its own")
                         if defined $b && $b eq $o{bridge};
                 }
