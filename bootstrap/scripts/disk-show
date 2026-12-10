@@ -380,7 +380,7 @@ ips_section() {
 # a test holds the two together).
 resources_report() {
   local res=$1/srv/hps-resources s w n have
-  local -a names=(core starter bootstrap nixos-pins images nix-cache)
+  local -a names=(core starter bootstrap nixos-pins images nix-cache ips-image)
   if [[ ! -d $res ]]; then
     echo "resources: none (no srv/hps-resources on the state volume)"
     return 0

@@ -26,6 +26,7 @@ sub new ($class, %o) {
         runner    => $o{runner} // HPS::Storage::Runner::HpsRun->new,
         system    => $o{system},
         scratch   => $o{scratch},
+        resources_opts => $o{resources_opts},    # test hook: options of HPS::Bootstrap::Resources->new (sets_file, cache_file)
         move_opts => $o{move_opts},    # test hooks of HPS::Float::Move::run (out, sleep, push, root, stop_bound)
     }, $class;
 }
@@ -538,7 +539,7 @@ sub resources_id ($self) {
     my $rs = HPS::Bootstrap::Resources->new(resources => $self->{resources}, registry => $self->{registry}, %{ $self->{resources_opts} // {} });
     my @names = $rs->set_names;
     return unless @names;
-    my $m = $rs->manifest(sets => \@names);
+    my $m = $rs->manifest(sets => \@names, skip_empty => 1);
     return $m->{sha256};
 }
 
@@ -704,7 +705,9 @@ sub ips_resources ($self, %o) {
     my %want = map { $_ => 1 } ($o{all} ? @names : @given);
     my @sets = grep { $want{$_} } @names;
     my $ips = $o{ips} // $self->cluster_value('network_dhcp_ip') // fail_with(4, 'the cluster has no network_dhcp_ip (the boot server\'s address)');
-    my $m   = $rs->manifest(sets => \@sets);
+    # --all skips a set the boot server holds nothing for (said in the notes); a set named with --set that has nothing fails
+    my $m   = $rs->manifest(sets => \@sets, skip_empty => $o{all} ? 1 : 0);
+    @sets   = @{ $m->{order} };
     my $rel = $rs->publish($m);
     my @args = ('--base-url', "http://$ips", '--manifest-url', "http://$ips/$rel", '--manifest-sha256', $m->{sha256}, '--manifest-size', $m->{size});
     push @args, map { ('--set', $_) } @sets;
@@ -717,7 +720,7 @@ sub ips_resources ($self, %o) {
     push @notes, sprintf('hps-bootstrap: manifest %s: %d set(s), %d file(s), %d bytes; checksums: %d recorded, %d cached, %d hashed',
         substr($m->{sha256}, 0, 16), scalar @sets, $files, $bytes, @{ $m->{stats} }{qw(recorded cached hashed)});
     my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-resources', args => \@args);
-    return { %$r, args => \@args, mac => $mac, sets => \@sets, notes => \@notes, manifest => $rel };
+    return { %$r, args => \@args, mac => $mac, sets => \@sets, skipped => [ map { $_->[0] } @{ $m->{skipped} } ], notes => \@notes, manifest => $rel };
 }
 
 # The cluster VM of a disk host (docs/BOOTSTRAP.md, "The cluster VM"). Two registry records and one file: the key cluster_vm on the

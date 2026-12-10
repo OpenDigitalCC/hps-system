@@ -107,6 +107,14 @@ put('nix-cache/nix-cache-info', "StoreDir: /nix/store\n");
 put('nix-cache/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.narinfo', "StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-x\nURL: nar/abc.nar.xz\nFileHash: sha256:$nix32\nFileSize: " . length("nar bytes\n") . "\n");
 put('nix-cache/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.narinfo', "StorePath: /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-y\nURL: nar/missing.nar.xz\nFileHash: sha256:$nix32\n");
 
+# ---- ips-image: two published archives (the newer by mtime), one with no .sha256, and the code tarball the boot server makes at need
+my $arch_old = put('packages/cnh/hps-container-aaaa1111.tar', "old image\n", 1000);
+put('packages/cnh/hps-container-aaaa1111.tar.sha256', "$arch_old  hps-container-aaaa1111.tar\n", 1000);
+my $arch_new = put('packages/cnh/hps-container-bbbb2222.tar', "new image\n", 1500);
+put('packages/cnh/hps-container-bbbb2222.tar.sha256', "$arch_new  hps-container-bbbb2222.tar\n", 1500);
+put('packages/cnh/hps-container-cccc3333.tar', "unpublished image\n", 3000);
+put('packages/cnh/hps-system-0123456789abcdef.tar.gz', "code\n", 3000);
+
 my $n = 0;
 sub rs { my %o = @_; $n++; return HPS::Bootstrap::Resources->new(resources => $res, registry => $reg, cache_file => "$root/cache-$n.tsv", %o) }
 sub paths { my ($m, $set, $kind) = @_; return sort map { $_->{path} } grep { $_->{set} eq $set && (!$kind || $_->{kind} eq $kind) } @{ $m->{entries} } }
@@ -122,7 +130,7 @@ sub refused {
 
 # ---- the declared sets
 my $r = rs();
-is(join(',', $r->set_names), 'core,starter,bootstrap,nixos-pins,images,nix-cache', 'the sets are declared in one file, in this order');
+is(join(',', $r->set_names), 'core,starter,bootstrap,nixos-pins,images,nix-cache,ips-image', 'the sets are declared in one file, in this order');
 {
     open(my $fh, '<', "$Bin/../bootstrap/scripts/disk-show") or die;
     my $t = do { local $/; <$fh> };
@@ -180,6 +188,31 @@ is(join(' ', paths($m, 'nix-cache', 'F')), 'nix-cache/aaaaaaaaaaaaaaaaaaaaaaaaaa
 is(ent($m, 'nix-cache/nar/abc.nar.xz')->{sha}, $nar_sha, 'nix-cache: the sha256 is the narinfo\'s FileHash, read from base 32');
 is(HPS::Bootstrap::Resources::nix32_hex($nix32), $nar_sha, 'nix32_hex is the inverse of the Nix base 32 of HPS::Starter');
 ok((grep { /1 narinfo/ } @{ $m->{notes} }), 'nix-cache: the note counts the narinfo left out');
+
+# ---- ips-image
+$m = rs()->manifest(sets => ['ips-image']);
+is(join(' ', paths($m, 'ips-image', 'F')), 'packages/cnh/hps-container-bbbb2222.tar packages/cnh/hps-container-bbbb2222.tar.sha256',
+    'ips-image: the newest published archive and its .sha256; not an older one, not one with no .sha256, not the code tarball');
+is(ent($m, 'packages/cnh/hps-container-bbbb2222.tar')->{sha}, $arch_new, 'ips-image: the sha256 is the one its .sha256 records');
+is((HPS::Bootstrap::Deploy::archives({ resources => $res }))[0][0], 'bbbb2222', 'ips-image: the same pick as `ips-image HOST` with no --archive');
+ok((grep { /ips-image: archive bbbb2222, the newest of 2 published/ } @{ $m->{notes} }), 'ips-image: the note names the archive');
+
+# ---- a set with nothing to carry: fails when named, is skipped with skip_empty (--all)
+{
+    my $bare = tempdir('bare.XXXXXX', DIR => $root, CLEANUP => 1);
+    my $b = sub { HPS::Bootstrap::Resources->new(resources => $bare, registry => $reg, cache_file => "$root/cache-bare.tsv", sets_file => "$Bin/../lib/ips-resource-sets.conf", @_) };
+    refused(4, qr/no container image archive is published/, 'a named ips-image set with no archive', sub { $b->()->manifest(sets => ['ips-image']) });
+    refused(4, qr/nix-cache holds no narinfo file/, 'a named nix-cache set with nothing', sub { $b->()->manifest(sets => ['nix-cache']) });
+    make_path("$bare/images");
+    open(my $ih, '>', "$bare/images/x.qcow2") or die; print {$ih} "q\n"; close $ih;
+    open($ih, '>', "$bare/images/x.sha256") or die; print {$ih} sha256_hex("q\n") . "  x.qcow2\n"; close $ih;
+    refused(4, qr/nothing to supply for any set/, 'skip_empty with every set empty', sub { $b->()->manifest(sets => [ 'ips-image', 'nix-cache' ], skip_empty => 1) });
+    my $s = $b->()->manifest(sets => [ 'ips-image', 'images', 'nix-cache' ], skip_empty => 1);
+    is(join(',', @{ $s->{order} }), 'images', 'skip_empty: only the set with something is in the manifest');
+    is(join(',', map { $_->[0] } @{ $s->{skipped} }), 'nix-cache,ips-image', 'skip_empty: the empty sets are named');
+    ok((grep { /\Aips-image: skipped, nothing to supply \(no container image archive/ } @{ $s->{notes} }), 'skip_empty: one line says the set and why');
+    unlike($s->{text}, qr/ips-image|nix-cache/, 'skip_empty: the manifest and so the delivery record do not name an empty set');
+}
 
 # ---- the manifest text and the checksum cache
 my $all = rs()->manifest(sets => [ rs()->set_names ]);
@@ -275,7 +308,28 @@ is(sha256_hex($mtext), $msha, 'and is the one the call names');
 ok((grep { /checksums: \d+ recorded, \d+ cached, \d+ hashed/ } @{ $v->{notes} }), 'the notes say how the checksums were found');
 $d->ips_resources(host => '525400aabb01', all => 1, prune => 1, recheck => 1, apply => 1);
 @a = @{ $calls[1]{args} };
-like("@a", qr/--set core --set starter --set bootstrap --set nixos-pins --set images --set nix-cache --prune --recheck --apply\z/, '--all names every set in the declared order; --prune, --recheck and --apply are passed');
+like("@a", qr/--set core --set starter --set bootstrap --set nixos-pins --set images --set nix-cache --set ips-image --prune --recheck --apply\z/, '--all names every set in the declared order; --prune, --recheck and --apply are passed');
+{
+    # --all on a boot server with an empty nix cache and no image archive: those sets are skipped with a line, the rest are supplied
+    my $bare = tempdir('bare2.XXXXXX', DIR => $root, CLEANUP => 1);
+    make_path("$bare/images", "$bare/nix-cache");
+    open(my $ih, '>', "$bare/images/x.qcow2") or die; print {$ih} "q\n"; close $ih;
+    open($ih, '>', "$bare/images/x.sha256") or die; print {$ih} sha256_hex("q\n") . "  x.qcow2\n"; close $ih;
+    my $sets_three = "$root/sets-three.conf";
+    open(my $sf, '>', $sets_three) or die;
+    print {$sf} "images|images|images||i\nnix-cache|nix-cache|nix-cache||n\nips-image|ips-image|packages/cnh||a\n";
+    close $sf;
+    my $bd = HPS::Bootstrap::Deploy->new(resources => $bare, registry => $reg, runner => FakeRunner->new, resources_opts => { sets_file => $sets_three });
+    refused(4, qr/nix-cache holds no narinfo file/, 'a named empty set still fails (exit 4)', sub { $bd->ips_resources(host => 'bsl1', sets => ['nix-cache']) });
+    refused(4, qr/no container image archive is published/, 'the named ips-image set with no archive fails (exit 4)', sub { $bd->ips_resources(host => 'bsl1', sets => ['ips-image']) });
+    my $v3 = $bd->ips_resources(host => 'bsl1', all => 1, apply => 1);
+    is(join(',', @{ $v3->{sets} }), 'images', '--all supplies the set with something');
+    is(join(',', @{ $v3->{skipped} }), 'nix-cache,ips-image', '--all names the skipped sets');
+    ok((grep { /nix-cache: skipped, nothing to supply \(nix-cache holds no narinfo file\)/ } @{ $v3->{notes} }), '--all: one plain line names the empty set and says why');
+    like("@{ $calls[-1]{args} }", qr/--set images --apply\z/, '--all: the host is sent only the sets supplied');
+    is($v3->{rc}, 0, '--all: the exit status is that of the sets supplied');
+    is($bd->resources_id, $v3->{manifest} =~ /manifest-([0-9a-f]{64})/ ? $1 : '', 'resources_id (what the warm loop compares) skips in the same way, so it equals the manifest sent');
+}
 {
     my $old = "$res/packages/ips-resources/manifest-" . ('0' x 64) . '.tsv';
     put('packages/ips-resources/manifest-' . ('0' x 64) . '.tsv', "old\n", time - 3 * 86400);

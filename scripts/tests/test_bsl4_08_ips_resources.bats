@@ -128,6 +128,34 @@ refused() { # expected-text args...
   grep -q "$(printf 'L\tpackages/ctrl-exec/ctrl-exec-latest.tar.gz')" "$RES/.ips-resources/core.want"
 }
 
+@test "the ips-image set: the image archive and its .sha256 are planned, fetched and checked, and the delivery record names the set" {
+  mkdir -p "$PUB/packages/cnh"
+  printf 'container image archive bytes\n' > "$PUB/packages/cnh/hps-container-bbbb2222.tar"
+  sum=$(sha256sum "$PUB/packages/cnh/hps-container-bbbb2222.tar")
+  printf '%s  hps-container-bbbb2222.tar\n' "${sum%% *}" > "$PUB/packages/cnh/hps-container-bbbb2222.tar.sha256"
+  {
+    fline ips-image packages/cnh/hps-container-bbbb2222.tar
+    fline ips-image packages/cnh/hps-container-bbbb2222.tar.sha256
+  } > "$TEST_DIR/lines"
+  man "$TEST_DIR/lines"
+  run res --set ips-image
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-RESOURCES sets=ips-image files=2 "*"present=0 fetch=2 "*"dry-run"* ]]
+  run res --set ips-image --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"IPS-RESOURCES sets=ips-image files=2 fetched=2 "*"state=complete"* ]]
+  cmp "$RES/packages/cnh/hps-container-bbbb2222.tar" "$PUB/packages/cnh/hps-container-bbbb2222.tar"
+  [ "$(sha256sum "$RES/packages/cnh/hps-container-bbbb2222.tar" | cut -d' ' -f1)" == "$(cut -d' ' -f1 "$RES/packages/cnh/hps-container-bbbb2222.tar.sha256")" ]
+  grep -q '^sets=ips-image$' "$RES/.ips-resources/complete"
+  grep -q "$(printf 'F\tpackages/cnh/hps-container-bbbb2222.tar\t')" "$RES/.ips-resources/ips-image.want"
+  # an archive that is not what the manifest says is not kept
+  rm -rf "$RES/packages/cnh"
+  printf 'tampered image archive bytes!!\n' > "$PUB/packages/cnh/hps-container-bbbb2222.tar"
+  run res --set ips-image --apply
+  [ "$status" -eq 1 ]
+  [ ! -e "$RES/packages/cnh/hps-container-bbbb2222.tar" ]
+}
+
 @test "a second run of the same sets fetches nothing, on a dry run and with --apply" {
   base
   run res --set core --set starter --apply
@@ -351,6 +379,7 @@ refused() { # expected-text args...
   [[ "$output" == *"resources nixos-pins: absent"* ]]
   [[ "$output" == *"resources images: absent"* ]]
   [[ "$output" == *"resources nix-cache: absent"* ]]
+  [[ "$output" == *"resources ips-image: absent"* ]]
   rm -f "$RES/starter/nixos/26.05/initrd"
   run bash "$DS"
   [[ "$output" == *"resources starter: partial, 2 of 3 files, 0 of 0 MiB"* ]]

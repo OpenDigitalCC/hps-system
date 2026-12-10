@@ -31,11 +31,14 @@ use HPS::Pins ();
 
 sub fail_with ($code, $msg) { die { code => $code, msg => $msg } }
 
+# empty_with($msg): the boot server holds nothing for the set (exit 4 when the set is named; skipped with --all)
+sub empty_with ($msg) { die { code => 4, msg => $msg, empty => 1 } }
+
 # The trees create-config-lighttpd.sh aliases: only these can be fetched over HTTP.
 my %SERVED   = map { $_ => 1 } qw(distros packages nixos starter bootstrap nix-cache images vendor);
 my $COMP     = qr/[A-Za-z0-9_][A-Za-z0-9_.+@=,-]*/;
 my $PATH_RE  = qr{\A$COMP(?:/$COMP)*\z};
-my %SELECTOR = map { $_ => 1 } qw(links starter bootstrap-newest pins images nix-cache);
+my %SELECTOR = map { $_ => 1 } qw(links starter bootstrap-newest pins images nix-cache ips-image);
 my $NIX32    = '0123456789abcdfghijklmnpqrsvwxyz';
 
 # new(resources, registry, sets_file, cache_file, hasher): hasher is a test hook, a code ref (path) -> hex.
@@ -260,7 +263,7 @@ sub _sel_bootstrap_newest ($self, $def) {
     my @all;
     if (opendir(my $dh, $root)) { @all = readdir $dh; closedir $dh }
     my @v = grep { /\A[0-9a-f]{12}\z/ && -f "$root/$_/manifest.json" } @all;
-    fail_with(4, 'no bootstrap image is published (hps-bootstrap build)') unless @v;
+    empty_with('no bootstrap image is published (hps-bootstrap build)') unless @v;
     my ($newest) = sort { (stat "$root/$b/manifest.json")[9] <=> (stat "$root/$a/manifest.json")[9] || $b cmp $a } @v;
     my ($sums, $smt) = _sums("$root/$newest/SHA256SUMS");
     push @{ $self->{notes} }, "bootstrap: image $newest, the newest of " . scalar(@v) . ' published; the others and the held debs are not delivered';
@@ -304,7 +307,7 @@ sub _sel_starter ($self, $def) {
         }
         closedir $od;
     }
-    fail_with(4, 'no starter is synced on this boot server (hps-starter sync)') unless %have;
+    empty_with('no starter is synced on this boot server (hps-starter sync)') unless %have;
     my $reg = $self->registry;
     my @hosts = eval { $reg->host_list_all };
     fail_with(4, 'the host registry cannot be read, so the starters the hosts name are unknown: ' . ($@ =~ s/\s+\z//r)) if $@;
@@ -357,7 +360,7 @@ sub _sel_pins ($self, $def) {
         if ($p =~ /\A[a-z0-9][a-z0-9.-]+\z/ && -d "$res/nixos/$p" && !-l "$res/nixos/$p") { push @pins, $p }
         else { push @{ $self->{notes} }, "nixos-pins: $p is named by " . join(', ', @{ $refs->{$p} }) . ' and is not on this boot server' }
     }
-    fail_with(4, 'no pin that latest, the cluster default or a host names is on this boot server (hps-pin-fetch)') unless @pins;
+    empty_with('no pin that latest, the cluster default or a host names is on this boot server (hps-pin-fetch)') unless @pins;
     for my $p (@pins) {
         push @{ $self->{notes} }, "nixos-pins: $p (" . join(', ', @{ $refs->{$p} }) . ')';
         my ($sums, $smt) = _sums("$res/nixos/$p/SHA256SUMS");
@@ -375,7 +378,7 @@ sub _sel_pins ($self, $def) {
 sub _sel_images ($self, $def) {
     my $set = $def->{name};
     my $dir = "$self->{resources}/images";
-    opendir(my $dh, $dir) or fail_with(4, "images cannot be read: $!");
+    opendir(my $dh, $dir) or ($!{ENOENT} ? empty_with('images holds no catalogue image (there is no images directory)') : fail_with(4, "images cannot be read: $!"));
     my @n = sort grep { /\A([a-z0-9][a-z0-9._-]{0,63})\.qcow2\z/ } readdir $dh;
     closedir $dh;
     my $n = 0;
@@ -388,7 +391,7 @@ sub _sel_images ($self, $def) {
         $self->_file($set, "images/$base.sha256");
         $n++;
     }
-    fail_with(4, 'images holds no catalogue image (<name>.qcow2 with a <name>.sha256)') unless $n;
+    empty_with('images holds no catalogue image (<name>.qcow2 with a <name>.sha256)') unless $n;
     return;
 }
 
@@ -411,10 +414,10 @@ sub nix32_hex ($s) {
 sub _sel_nix_cache ($self, $def) {
     my $set = $def->{name};
     my $dir = "$self->{resources}/nix-cache";
-    opendir(my $dh, $dir) or fail_with(4, "nix-cache cannot be read: $!");
+    opendir(my $dh, $dir) or ($!{ENOENT} ? empty_with('nix-cache holds no narinfo file (there is no nix-cache directory)') : fail_with(4, "nix-cache cannot be read: $!"));
     my @n = sort grep { /\A[0-9a-z]{32}\.narinfo\z/ } readdir $dh;
     closedir $dh;
-    fail_with(4, 'nix-cache holds no narinfo file') unless @n;
+    empty_with('nix-cache holds no narinfo file') unless @n;
     $self->_file($set, 'nix-cache/nix-cache-info') if -f "$dir/nix-cache-info";
     my $skipped = 0;
     for my $n (@n) {
@@ -431,6 +434,20 @@ sub _sel_nix_cache ($self, $def) {
     return;
 }
 
+# the boot server's own container image archive: the one `hps-bootstrap ips-image HOST` takes with no --archive (the newest published
+# hps-container-<id>.tar of packages/cnh with a readable .sha256, HPS::Bootstrap::Deploy::archives), and its .sha256. The code tarball
+# hps-system-<id>.tar.gz of packages/cnh is made by the boot server at need (ips-seed) and is not part of the set.
+sub _sel_ips_image ($self, $def) {
+    require HPS::Bootstrap::Deploy;
+    my @pub = HPS::Bootstrap::Deploy::archives({ resources => $self->{resources} });
+    empty_with('no container image archive is published: packages/cnh holds no hps-container-<id>.tar with a .sha256') unless @pub;
+    my ($id, $path, $sha) = @{ $pub[0] };
+    push @{ $self->{notes} }, "ips-image: archive $id, the newest of " . scalar(@pub) . ' published; the others are not delivered';
+    $self->_file($def->{name}, "packages/cnh/hps-container-$id.tar", known => $sha);
+    $self->_file($def->{name}, "packages/cnh/hps-container-$id.tar.sha256");
+    return;
+}
+
 #--- the manifest --------------------------------------------------------------------------------------------------------------
 
 # manifest(sets => [names]): { text, sha256, size, sets => {name => {files, links, dirs, bytes}}, order, notes, stats, entries }
@@ -444,12 +461,24 @@ sub manifest ($self, %o) {
     fail_with(2, 'no set named') unless %want;
     $self->low_priority;
     $self->{notes} = [];
-    my (@entries, %sum, @order);
+    my (@entries, %sum, @order, @skipped);
     for my $d (grep { $want{ $_->{name} } } @defs) {
         local $self->{out}  = [];
         local $self->{seen} = {};
         my $m = '_sel_' . ($d->{selector} =~ s/-/_/gr);
-        $self->$m($d);
+        # with skip_empty (--all) a set the boot server holds nothing for is left out of the manifest and said so; a named set fails
+        if ($o{skip_empty}) {
+            my $nn = @{ $self->{notes} };
+            eval { $self->$m($d); 1 } or do {
+                my $e = $@;
+                die $e unless ref $e eq 'HASH' && $e->{empty};
+                splice @{ $self->{notes} }, $nn;
+                push @skipped, [ $d->{name}, $e->{msg} ];
+                push @{ $self->{notes} }, "$d->{name}: skipped, nothing to supply ($e->{msg})";
+                next;
+            };
+        }
+        else { $self->$m($d) }
         my @e = sort { $a->{path} cmp $b->{path} } @{ $self->{out} };
         my $s = $sum{ $d->{name} } = { files => 0, links => 0, dirs => 0, bytes => 0 };
         for my $e (@e) {
@@ -460,6 +489,7 @@ sub manifest ($self, %o) {
         push @order, $d->{name};
         push @entries, @e;
     }
+    fail_with(4, 'the boot server holds nothing to supply for any set: ' . join('; ', map { "$_->[0]: $_->[1]" } @skipped)) unless @order;
     my $text = "# hps ips-resources manifest 1\n";
     $text .= "# set $_ files $sum{$_}{files} links $sum{$_}{links} dirs $sum{$_}{dirs} bytes $sum{$_}{bytes}\n" for @order;
     for my $e (@entries) {
@@ -468,7 +498,7 @@ sub manifest ($self, %o) {
               :                      join("\t", 'D', $e->{set}, $e->{path}) . "\n";
     }
     $self->_cache_save;
-    return { text => $text, sha256 => Digest::SHA::sha256_hex($text), size => length($text), sets => \%sum, order => \@order,
+    return { text => $text, sha256 => Digest::SHA::sha256_hex($text), size => length($text), sets => \%sum, order => \@order, skipped => \@skipped,
              notes => $self->{notes}, stats => { %{ $self->{stats} } }, entries => \@entries };
 }
 

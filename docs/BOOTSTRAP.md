@@ -1104,7 +1104,7 @@ port that the layer makes, and the address is outside every network of the real 
 2. `hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A.B.C.D-A.B.C.D`: the dry run names the interface, the address, the range and
    the tarball. Then `--apply`.
 3. `hps-bootstrap ips-resources HOST --set core` (dry run: the files, the bytes to fetch, the free space), then `--apply`. `core` is what the
-   container needs to start ("Resources"); further sets (`starter`, `bootstrap`, `nixos-pins`, `images`, `nix-cache`) follow the same way. It
+   container needs to start ("Resources"); further sets (`starter`, `bootstrap`, `nixos-pins`, `images`, `nix-cache`, `ips-image`) follow the same way. It
    comes after the seed because `srv` has to exist, and before the container starts because the container installs its dispatcher from
    `packages/ctrl-exec` at its first start. It may also be run while the container runs.
 4. Restart the layer's network so the bridge exists (a reboot of the host; `hps-network.service` is not allowlisted).
@@ -1141,7 +1141,7 @@ server until step 10, which stands it down. A step that is repeated says the sam
 2. `hps-bootstrap ips-image HOST --apply`. Settled: `IPS-IMAGE done: hps-ips.service loads IMAGE from the archive at its next start`. Nothing starts yet: with no `srv` the unit's start is refused and tried again. Back: `hps-bootstrap ips-image HOST --remove --apply` (`IPS-IMAGE removed: hps-ips.service is stopped and is not started at a boot or a refresh; ...`).
 3. `hps-state push`. Settled: exit 0 and `hps-state: every target holds the generation`. Back: none; the replica is a copy.
 4. `hps-bootstrap ips-seed HOST --from-replica --apply` (the default `--max-behind 5`). Settled: `IPS-SEED done: <state>/srv holds generation N; ...` and `IPS-SEED replica-frozen=no`. This gives the resources a place (`srv`) and is repeated at step 8. Back: the old `srv` and `hps-system` are kept as `srv.prev` and `hps-system.prev`; nothing runs from `srv` yet.
-5. `hps-bootstrap ips-resources HOST --all --apply` (or the sets the site needs; the room is checked first). Settled: `IPS-RESOURCES done: the sets are in <state>/srv/hps-resources`. The host fetches over this boot server's HTTP, which is why it is done now; it is repeated until it is done, what is there is not fetched again, and step 8 keeps what is there. A set of a real site is gigabytes ("Resources"); a 404 for `/nixos/` or `/bootstrap/` after the cutover is a set that was not delivered. Back: `ips-resources HOST --set NAME --prune --apply` removes a set's files; nothing needs undoing.
+5. `hps-bootstrap ips-resources HOST --all --apply` (or the sets the site needs; the room is checked first). `--all` is `core`, `starter`, `bootstrap`, `nixos-pins`, `images`, `nix-cache` and `ips-image` (the boot server's own image archive, which the host needs to make the next host warm); a set this boot server holds nothing for is skipped with a line that says so. Settled: `IPS-RESOURCES done: the sets are in <state>/srv/hps-resources`. The host fetches over this boot server's HTTP, which is why it is done now; it is repeated until it is done, what is there is not fetched again, and step 8 keeps what is there. A set of a real site is gigabytes ("Resources"); a 404 for `/nixos/` or `/bootstrap/` after the cutover is a set that was not delivered. Back: `ips-resources HOST --set NAME --prune --apply` removes a set's files; nothing needs undoing.
 6. `hps-state freeze --reason cutover`. Settled: `hps-state: frozen since <UTC time> by <name> (reason cutover); generation G`. From here every change of the state is refused with that line ("The freeze" in `docs/STATE.md`); nodes that are known still boot, and nothing queues. Back: `hps-state thaw` (`hps-state: thawed; generation G+1`).
 7. `hps-state push`, then `hps-state status`. Settled: exit 0, and the status says `frozen: since <time> by <name> (reason cutover); every target holds the frozen generation` and `level with the frozen generation` for HOST. Back: as step 6.
 8. `hps-bootstrap ips-seed HOST --from-replica --max-behind 0` (dry run), then `--apply`. The verb says `hps-bootstrap: source: this boot server is frozen since <time> by <name> (reason cutover) (generation G)` and refuses `--max-behind 0` with `--max-behind 0 is refused: this boot server is not frozen ...` when the source is not frozen, unless `--unfrozen-ok` is given. Settled: `IPS-SEED replica=G boot-server=G behind=0 ...`, `IPS-SEED replica-frozen=yes` and `IPS-SEED done: <state>/srv holds generation G; ...`. The seed copies `FREEZE` as it is: the container will start frozen. Back: the previous `srv` is `srv.prev`; step 6's way back.
@@ -1248,9 +1248,19 @@ Set | Takes | "Current" is | Lab size, estimated
 `nixos-pins` | `nixos/<pin>/` (profiles, `ipxe/`, `SHA256SUMS`), the firmware layers their `boot.json` names, `nixos/latest` | the pins `HPS::Pins` says are referenced: `latest`, the cluster's `nixos_default_pin`, a host's `system_pin` and `system_pin_previous`, a booting host's pin | 1 to 3 GB of the 5.4 GB (each layer is about 800 MB and shared)
 `images` | each `images/<name>.qcow2` that has `<name>.sha256` | the catalogue: image names carry no versions, and an image with no checksum file is left out as `workload create` refuses it | 6.4 GB
 `nix-cache` | `nix-cache-info`, each narinfo and the nar it names | the cache as it is: a flat store with no versions; a narinfo whose nar is missing is left out | 2.0 GB
+`ips-image` | the boot server's own container image archive, `packages/cnh/hps-container-<id>.tar`, and its `.sha256` | the archive `hps-bootstrap ips-image HOST` takes with no `--archive` (the same function, `HPS::Bootstrap::Deploy::archives`): the newest published, that is the newest with a readable `.sha256`; older archives are not carried | the size of one image archive; not measured
 
 `--all` is every set: an estimate of up to about 13 GB, which a 22.4 GB state volume with other things on it holds with little to spare.
 The sets a RAM boot needs are `core`, `starter`, `bootstrap` and `nixos-pins`, an estimate of 2.5 to 5.5 GB; `images` and `nix-cache` are the first to leave out.
+`ips-image` is the set that lets a boot server that moved hand its own image to the next host (`ips-image HOST`, runsheet step 5; `hps-ips-warm` needs it
+on every warm instance). The `hps-system-<id>.tar.gz` code tarball in `packages/cnh` is made by the boot server at need (`ips-seed`, `hps-cnh-publish
+--source-only`) and is in no set.
+A set the boot server holds nothing for (no archive, no narinfo, no starter, no pin, no catalogue image, no layer image)
+:   Named with `--set`, it fails with exit 4 and says what is missing. With `--all` it is skipped with one line (`NAME: skipped, nothing to supply (...)`),
+    the other sets are supplied and the exit status is that of the sets supplied; if every set is empty the call fails with exit 4. A skipped set is not in the
+    manifest and not in the host's delivery record (`.ips-resources/complete`), so "nothing to supply" is never "missing": `hps-ips-warm` and
+    `HPS::Float::Ready` compare the manifest the boot server would make now (`resources_id`, which skips in the same way) with the one the host recorded.
+    A host delivered before a set existed, or before the boot server held something for it, records another manifest and is sent what differs.
 Held debs: `bootstrap/debs` and `bootstrap/sets` are denied by the web server (`create-config-lighttpd.sh`), so a host cannot fetch them over the
 path every other file takes, and they are in no set. A layer image cannot be built on a test host from what `ips-resources` delivers; it is built on the boot
 server that holds the debs. The answer is a refusal, not a second path: no chunked pull through the agent is made for gigabytes. Also in no set: `local`
@@ -1260,8 +1270,8 @@ The manifest
 :   Made on the boot server at the call from the resources as they are: one line each for a directory (`D`), a symlink (`L`, path and relative target)
     and a file (`F`, path, size, sha256, mode 0644 or 0755), and a `# set` line per set. A link is carried as a link: `ctrl-exec-latest.tar.gz`
     on the host is a link to the release file, which is carried too. The call refuses a path the web server would not serve, a name outside `a-z A-Z
-    0-9 _ . + @ = , -` and `/`, a link that is absolute or leaves `hps-resources`, a file that is not the size its record says, and a set
-    with nothing to carry (`hps-starter sync`, `hps-pin-fetch` or `hps-bootstrap build` first). The manifest is written to
+    0-9 _ . + @ = , -` and `/`, a link that is absolute or leaves `hps-resources`, a file that is not the size its record says, and a named set
+    with nothing to carry (`hps-starter sync`, `hps-pin-fetch` or `hps-bootstrap build` first; with `--all` such a set is skipped, below). The manifest is written to
     `packages/ips-resources/manifest-<sha256>.tsv` (served at `/packages/ips-resources/`; one written more than a day ago and not current is removed at the next
     call), and the call to the host carries its URL, sha256 and size. The dry run writes this one file on the boot server.
 How the sha256 is found

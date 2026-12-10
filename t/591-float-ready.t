@@ -75,6 +75,23 @@ is($r->{resources}{manifest}, 'd4' x 32, '... and the manifest of the delivery i
 spit("$rec/set-b.want", "F\t../../../etc/passwd\t5\nF\t/etc/passwd\t5\n");
 is(names(HPS::Float::Ready::check($st, conf => $conf)), '', 'a record that names a path outside hps-resources is not followed');
 
+# --- the ips-image set and a set with nothing to supply ---------------------------------------------------------------------------------------------
+# a delivery whose sets leave out an empty set (a boot server with no image archive or no nix cache supplies the rest) is complete: ready asks only
+# for the files of the sets the record names
+spit("$rec/complete", "manifest_sha256=" . ('d4' x 32) . "\nsets=set-a,set-b\nat=2026-12-10T10:00:00Z\n");
+spit("$rec/set-b.want", "F\tset-b/two\t5\n");
+is(names(HPS::Float::Ready::check($st, conf => $conf)), '', 'a delivery of the sets that had something (no ips-image, no nix-cache in its record) is complete');
+# a delivery that names ips-image: its archive and .sha256 have to be there
+spit("$rec/complete", "manifest_sha256=" . ('d4' x 32) . "\nsets=set-a,set-b,ips-image\nat=2026-12-10T10:00:00Z\n");
+spit("$rec/ips-image.want", "F\tpackages/cnh/hps-container-bbbb2222.tar\t5\nF\tpackages/cnh/hps-container-bbbb2222.tar.sha256\t5\n");
+$r = HPS::Float::Ready::check($st, conf => $conf);
+like($r->{missing}[0][1], qr{\A2 of the files of the sets are not there: packages/cnh/hps-container-bbbb2222\.tar, packages/cnh/hps-container-bbbb2222\.tar\.sha256\z}, 'a host that lacks the ips-image files is told so, as for any set');
+spit("$st/srv/hps-resources/packages/cnh/hps-container-bbbb2222.tar", "12345");
+spit("$st/srv/hps-resources/packages/cnh/hps-container-bbbb2222.tar.sha256", "12345");
+is(names(HPS::Float::Ready::check($st, conf => $conf)), '', 'with the archive and its .sha256 there, nothing is missing');
+spit("$rec/complete", "manifest_sha256=" . ('d4' x 32) . "\nsets=set-a,set-b\nat=2026-12-10T10:00:00Z\n");
+unlink "$rec/ips-image.want";
+
 # --- the daemon: a warm host reports ready only with all four --------------------------------------------------------------------------------
 spit("$rec/set-b.want", "F\tset-b/two\t5\n");
 my $key = 'a1' x 32;
