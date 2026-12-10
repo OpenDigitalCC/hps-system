@@ -203,6 +203,13 @@ sub targets ($reg, %o) {
     return @sorted;
 }
 
+# float_instances($reg, %o): the state targets that are float instances of this cluster: the host key ips_float is on (written by
+# hps-bootstrap ips-float HOST --enable --apply, off by --disable --apply). The warm loop supplies only these, --move names only one of them,
+# and refuse_holder counts only these as "another instance exists". The state push (targets) is not narrowed by it.
+sub float_instances ($reg, %o) {
+    return grep { my $v = eval { $reg->host_get($_->{mac}, 'ips_float') }; defined $v && $v =~ s/\s+//gr eq 'on' } targets($reg, %o);
+}
+
 # count_external($root): the files of ctrl-exec/conf and ctrl-exec/state are written by ctrl-exec itself (a pairing,
 # an approval, a certificate renewal, the operators file), not by HPS, so no HPS writer can count them. This
 # does it for them: it takes the path, mode and sha256 of every entry (not the times: a touch is no change) of that part of the set, and

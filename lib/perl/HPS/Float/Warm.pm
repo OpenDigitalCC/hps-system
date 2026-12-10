@@ -116,7 +116,7 @@ sub once (%a) {
     my $mem      = $a{mem} // {};
     my $lg       = $a{logger} // sub { };
     my %r = (targets => [], done => {}, failed => {}, opened => [], resolved => []);
-    my @t = HPS::State::targets($reg);
+    my @t = HPS::State::float_instances($reg);    # only the targets that are float instances (ips_float on); the state push has them all
     return { %r, action => 'none' } unless @t;
     $r{targets} = [ map { $_->{name} } @t ];
     my $base = $reg->config_base;

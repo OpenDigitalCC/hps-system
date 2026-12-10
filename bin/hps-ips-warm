@@ -21,7 +21,8 @@ sub usage {
 Usage:
   hps-ips-warm once
   hps-ips-warm loop [--max-ticks N]
-once: one pass. For each target (a paired host of type BSL, not the host this boot server runs on) it reads the target's float report and
+once: one pass. For each target that is a float instance (a paired host of type BSL, not the host this boot server runs on, whose host key
+  ips_float is on: hps-bootstrap ips-float HOST --enable --apply; the other layer hosts get the state push and nothing else) it reads the target's float report and
   brings what the target lacks or holds another version of: the container image (loaded into its store), the code (hps-system) and the
   resources (hps-resources), by what `hps-bootstrap ips-image HOST --apply`, `ips-resources HOST --all --apply` and `ips-seed HOST --code --apply`
   do. One target and one transfer at a time; a failure for one target is logged and the others go on; a target that failed is left alone for

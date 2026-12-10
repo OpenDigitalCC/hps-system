@@ -90,6 +90,21 @@ for my $m ([ $A, 'bsl-a' ], [ $B, 'bsl-b' ], [ $C, 'bsl-c' ]) {
     $reg->host_set($m->[0], HOSTNAME => $m->[1]);
     $reg->host_set($m->[0], ctrl_exec_paired_at => 1799999000);
 }
+# a paired layer host that is not a float instance (ips_float unset, then off): a state target, never supplied
+my $E = '525400000014';
+$reg->host_set($E, TYPE => 'BSL');
+$reg->host_set($E, HOSTNAME => 'bsl-e');
+$reg->host_set($E, ctrl_exec_paired_at => 1799999000);
+$d = FakeDeploy->new;
+$r = once($d, mem => {});
+is($r->{action}, 'none', 'paired layer hosts and no host with ips_float on: nothing to do');
+is_deeply($d->{calls}, [], '... nothing is asked of anybody');
+is(scalar(@log), 0, '... and nothing is logged');
+$reg->host_set($_, ips_float => 'off') for ($A, $B, $C, $E);
+$r = once($d, mem => {});
+is($r->{action}, 'none', 'ips_float off everywhere: the same');
+is(scalar(@log), 0, '... and nothing is logged');
+$reg->host_set($_, ips_float => 'on') for ($A, $B, $C);
 my %ok = (code => 'c0de' x 4, image => 'a1' x 32, resources => 'd1' x 32);
 
 # --- every target is ready and holds the ids: nothing is sent -----------------------------------------------------------------
@@ -218,6 +233,29 @@ is_deeply($r->{resolved}, ['bsl-a'], 'when the target is ready the issue is reso
 is_deeply([ issue_keys() ], [], '... and none is open');
 ok(!exists $mem->{$A}{not_ready_since}, '... and the clock starts again');
 
+# --- a layer host that is not a float instance: the state push only ------------------------------------------------------------------------
+# bsl-e is a paired BSL host, never ready, with no report at all; ips_float is off. It is not asked, not sent anything, and gets no issue.
+$NOW += 10 * 300;
+$d = FakeDeploy->new;
+$d->{reports}{$_} = report(ready => 1, has => {%ok}) for qw(bsl-a bsl-b bsl-c);
+$mem = {};
+@log = ();
+$r = once($d, mem => $mem);
+is_deeply($r->{targets}, [qw(bsl-a bsl-b bsl-c)], 'a host with ips_float off is not a target of the warm loop');
+ok(!(grep { /bsl-e/ } @{ $d->{calls} }), '... it is not asked for its report and gets no transfer');
+$NOW += 10 * 300;
+$r = once($d, mem => $mem);
+is_deeply([ issue_keys() ], [], '... and no warm-not-ready issue is raised for it, however long it is not ready');
+is(scalar(@log), 0, '... nothing is logged');
+$reg->host_set($E, ips_float => 'on');
+$d->{reports}{'bsl-e'} = report(ready => 0, missing => ['image'], has => {});
+$r = once($d, mem => $mem);
+is_deeply($r->{targets}, [qw(bsl-a bsl-b bsl-c bsl-e)], 'with ips_float on it is a target');
+is_deeply($r->{done}{'bsl-e'}, [qw(image code resources)], '... and is supplied');
+$reg->host_unset($E, 'ips_float');
+$r = once($d, mem => $mem);
+is_deeply($r->{targets}, [qw(bsl-a bsl-b bsl-c)], 'with the key removed it is not a target again');
+
 # --- the library function the loop adds to the verbs ----------------------------------------------------------------------------------------
 {
     package FakeRunner;
@@ -230,5 +268,26 @@ my $dep = HPS::Bootstrap::Deploy->new(registry => $reg, runner => $run, resource
 $dep->ips_load(host => "bsl-b");
 $dep->ips_load(host => "bsl-b", apply => 1);
 is_deeply($run->{calls}, [ [ $B, "bootstrap-ips-load" ], [ $B, "bootstrap-ips-load", "--apply" ] ], "Deploy::ips_load calls the layer script, a dry run unless apply");
+
+# --- the host key ips_float: written by --enable --apply and --disable --apply, after the layer script succeeded --------------------------------
+{
+    package FailRunner;
+    sub new { return bless { calls => [] }, shift }
+    sub call { my ($s, %a) = @_; push @{ $s->{calls} }, [ $a{mac}, $a{script}, @{ $a{args} } ]; return { rc => 1, stdout => "", stderr => "refused" } }
+}
+$reg->host_unset($B, 'ips_float');
+$dep->ips_float(host => 'bsl-b', enable => 1);
+ok(!defined eval { $reg->host_get($B, 'ips_float') }, '--enable as a dry run writes no host key');
+my $res = $dep->ips_float(host => 'bsl-b', enable => 1, apply => 1);
+is($reg->host_get($B, 'ips_float'), 'on', '--enable --apply: ips_float on');
+is($res->{rc}, 0, '... and the result is the layer script\'s');
+$dep->ips_float(host => 'bsl-b', disable => 1, apply => 1);
+is($reg->host_get($B, 'ips_float'), 'off', '--disable --apply: ips_float off');
+$dep->ips_float(host => 'bsl-b', rank => 7, apply => 1);
+is($reg->host_get($B, 'ips_float'), 'off', '--rank --apply leaves it alone');
+my $bad = HPS::Bootstrap::Deploy->new(registry => $reg, runner => FailRunner->new, resources => "$TMP/none");
+$res = $bad->ips_float(host => 'bsl-b', enable => 1, apply => 1);
+is($res->{rc}, 1, 'a layer script that failed: its exit code is passed on');
+is($reg->host_get($B, 'ips_float'), 'off', '... and the host key is not written');
 
 done_testing;

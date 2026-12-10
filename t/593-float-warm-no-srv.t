@@ -139,6 +139,7 @@ $reg->system_set('ACTIVE_CLUSTER', 'lab');
 $reg->host_set('525400000012', TYPE => 'BSL');
 $reg->host_set('525400000012', HOSTNAME => 'hostB');
 $reg->host_set('525400000012', ctrl_exec_paired_at => 1799999000);
+$reg->host_set('525400000012', ips_float => 'on');    # a float instance: what hps-bootstrap ips-float HOST --enable --apply records
 my $issues = HPS::Issues->new(registry => $reg, now => sub { 1_800_000_000 }, logger => sub { });
 my @log;
 my $d = FakeDeploy->new;

@@ -125,7 +125,7 @@ sub run ($self, %o) {
 # refuse_holder($mac, $name, force => 0|1): the rule that an update never names the host that holds the running boot server
 # (plans/steps-12-14-design.md, "An update": the standby is updated first, the holder only after the boot server has moved to the other host;
 # docs/BOOTSTRAP.md, "Updating the image"). The holder is the host the cluster key ips_active_host names (written by the boot server at its start).
-# It is refused when at least one other state target exists (HPS::State::targets: a paired host of type BSL other than the holder), with the order
+# It is refused when at least one other float instance exists (HPS::State::float_instances: a state target whose host key ips_float is on), with the order
 # to follow: update the warm ones first, then move the boot server (hps-bootstrap ips-float OTHER --move --apply) and update this host. A cluster
 # with one layer host is not refused; neither is a host that is not the holder. force (--force-holder) overrides the rule.
 sub refuse_holder ($self, $mac, $name, %o) {
@@ -134,7 +134,7 @@ sub refuse_holder ($self, $mac, $name, %o) {
     return unless defined $active;
     return unless (defined $name && length $name && $active eq $name) || lc $active eq lc $mac;
     require HPS::State;
-    my @others = grep { $_->{mac} ne $mac } HPS::State::targets($self->{registry});
+    my @others = grep { $_->{mac} ne $mac } HPS::State::float_instances($self->{registry});
     return unless @others;
     my $list = join(', ', map { $_->{name} } @others);
     fail_with(3, "host " . ($name // $mac) . " holds the boot server (ips_active_host): update the warm instance"
@@ -269,6 +269,12 @@ sub ips_float ($self, %o) {
         else { @args = ('--' . $set[0]) }
         push @args, '--apply' if $o{apply};
         my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-float', args => \@args);
+        # the boot server records which hosts are its float instances: ips_float on|off, written once the layer script succeeded
+        # (the warm loop, --move and refuse_holder count only the hosts where it is on)
+        if ($o{apply} && ($r->{rc} // 1) == 0 && ($set[0] eq 'enable' || $set[0] eq 'disable')) {
+            my $w = eval { $self->{registry}->host_set($mac, 'ips_float', $set[0] eq 'enable' ? 'on' : 'off'); 1 };
+            $r = { %$r, stderr => ($r->{stderr} // '') . "hps-bootstrap: the host key ips_float could not be written: " . ($@ =~ s/\s+\z//r) . "\n", rc => 1 } unless $w;
+        }
         return { %$r, mac => $mac, script => 'bootstrap-ips-float', args => \@args };
     }
     fail_with(2, '--apply goes with --enable, --disable, --rank, --hold or --release') if $o{apply};

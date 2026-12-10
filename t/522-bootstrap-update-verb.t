@@ -87,6 +87,10 @@ $n = @calls;
 $r = $d->update(host => 'bsl1', apply => 1);
 is(scalar @calls, $n + 1, '... and its update --apply reaches the host');
 $reg->host_set('525400aabb03', $_->[0], $_->[1]) for ([ TYPE => 'BSL' ], [ HOSTNAME => 'bsl2' ], [ ctrl_exec_paired_at => 1 ]);
+is($d->refuse_holder('525400aabb01', 'bsl1'), undef, 'another state target that is not a float instance (no ips_float) does not count: not refused');
+$reg->host_set('525400aabb03', ips_float => 'off');
+is($d->refuse_holder('525400aabb01', 'bsl1'), undef, '... nor one with ips_float off');
+$reg->host_set('525400aabb03', ips_float => 'on');
 eval { $d->refuse_holder('525400aabb01', 'bsl1') };
 is($@->{code}, 3, 'with another state target the holder is refused (exit 3)');
 like($@->{msg}, qr/host bsl1 holds the boot server .*update the warm instance first \(bsl2: hps-bootstrap update bsl2 --apply\), then move the boot server .*\(hps-bootstrap ips-float bsl2 --move --apply\) and update bsl1 last; --force-holder overrides/,

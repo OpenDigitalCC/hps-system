@@ -59,6 +59,8 @@ sub check (%a) {
         unless defined $active && length $active;
     my @t = HPS::State::targets($reg);
     my ($t) = grep { $_->{name} eq $host || $_->{mac} eq $host } @t;
+    _refuse("$t->{name} is not a float instance of this cluster (the host key ips_float is not on: hps-bootstrap ips-float $t->{name} --enable --apply makes it one)")
+        if $t && !grep { $_->{mac} eq $t->{mac} } HPS::State::float_instances($reg);
     _refuse("$active is the layer host this boot server runs on: --move names the warm instance that shall become active")
         if !$t && ($host eq $active);
     _refuse("$host is not a state target (a paired host of type BSL other than $active, the host this boot server runs on)") unless $t;

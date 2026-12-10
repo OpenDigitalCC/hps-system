@@ -109,6 +109,8 @@ for my $n (sort keys %mac) {
     $reg->host_set($mac{$n}, HOSTNAME => $n);
     $reg->host_set($mac{$n}, ctrl_exec_paired_at => 1799999000);
 }
+# hostB is a float instance (ips-float HOST --enable --apply wrote ips_float on); hostC is a paired layer host that is not one
+$reg->host_set($mac{hostB}, ips_float => 'on');
 $reg->cluster_set('lab', 'ips_active_host', 'hostA');
 
 my @ev;
@@ -178,6 +180,10 @@ refused_with('the host that runs the boot server', qr/hostA is the layer host th
     my ($r3, $e3) = move(host => 'nobody');
     ok(!$r3 && ref $e3 eq 'HASH' && $e3->{code} == 4, 'a host that is not in the registry: refused (exit 4)');
 }
+refused_with('a state target that is not a float instance (ips_float unset)', qr/hostC is not a float instance of this cluster \(the host key ips_float is not on: hps-bootstrap ips-float hostC --enable --apply/, host => 'hostC', apply => 1);
+$reg->host_set($mac{hostC}, ips_float => 'off');
+refused_with('a state target with ips_float off', qr/hostC is not a float instance of this cluster/, host => 'hostC', apply => 1);
+$reg->host_unset($mac{hostC}, 'ips_float');
 local %REP = (hostB => { role => 'active' });
 refused_with('an active instance', qr/hostB is active, not warm/, apply => 1);
 local %REP = (hostB => { role => 'held' });
@@ -453,5 +459,46 @@ my $ta = HPS::Float::peers_read("$tmp/hostA.json");
 isnt($ta->{role}, 'active', 'hostA is not active');
 is($ta->{moving}, 'no', '... and not moving any more');
 like($ea, qr/a srv\/ of generation 40 is held and this instance is no longer active/, 'hostA notes its srv/ as one of a returning instance');
+
+# --- 5. the thaw that does not work: retried every pause, up to the tries, then the marker ips-move-frozen --------------------------------------
+# One active daemon with a record float.thaw and a freeze of reason move; its container thaw (the ips-op shim) always fails. The pause and the tries
+# are short here (the daemon's defaults are 15 seconds and 10 tries).
+{
+    my $h = 'hostF';
+    my $dir = "$tmp/d/$h";
+    make_path($dir, "$tmp/persist-$h");
+    active_state($dir, 41);
+    spit("$dir/live.holder", "host=$h\nboot_id=x\ngeneration=41\nsince=2026-12-10T10:00:00Z\n");
+    spit("$dir/srv/hps-config/FREEZE", "since=1\nby=test\nreason=move\n");
+    spit("$dir/float.thaw", "host=$h\nfrom=hostA\ngeneration=41\nthaw_until=" . (time + 600) . "\n");
+    my $conf = "IPS_FLOAT=on\nHOST_NAME=$h\nSTATE_MOUNT=$dir\nHOST_ADDRESS=192.0.2.9/24\nIPS_IMAGE=hps-ips:1\nIPS_IMAGE_SHA256=$IMG_SHA\nIPS_OP=no\n";
+    spit("$tmp/persist-$h/bootstrap.conf", $conf);
+    spit("$tmp/$h.conf", $conf);
+    spit("$tmp/$h.unit", '');
+    spit("$tmp/shim/systemctl-$h", "#!/bin/sh\necho \"systemctl \$*\" >> $tmp/$h.calls\ncase \"\$1\" in\n  is-active) if [ -e $tmp/$h.unit ]; then echo active; exit 0; fi; echo inactive; exit 3 ;;\nesac\nexit 0\n", 0755);
+    for my $s (qw(seed guard arping ip)) { spit("$tmp/shim/$s-$h", "#!/bin/sh\necho \"$s \$*\" >> $tmp/$h.calls\nexit 0\n", 0755) }
+    spit("$tmp/shim/ipsop-$h", "#!/bin/sh\necho \"ipsop \$* float_thaw=\$HPS_IPSOP_FLOAT_THAW\" >> $tmp/$h.calls\nexit 1\n", 0755);
+    spit("$tmp/$h.calls", '');
+    my $pid = fork() // die;
+    if (!$pid) {
+        open(STDERR, '>', "$tmp/$h.err");
+        open(STDOUT, '>', "$tmp/$h.out");
+        %ENV = (PATH => $ENV{PATH}, HPS_PERSIST => "$tmp/persist-$h", HPS_FLOAT_SYSTEMCTL => "$tmp/shim/systemctl-$h", HPS_FLOAT_SEED => "$tmp/shim/seed-$h",
+            HPS_GUARD => "$tmp/shim/guard-$h", HPS_FLOAT_ARPING => "$tmp/shim/arping-$h", HPS_FLOAT_IP => "$tmp/shim/ip-$h", HPS_FLOAT_IPSOP => "$tmp/shim/ipsop-$h",
+            HPS_FLOAT_SECONDS => 1, HPS_FLOAT_THAW_PAUSE => 1, HPS_FLOAT_THAW_TRIES => 3);
+        exec($DAEMON, 'run', '--seconds', 9, '--state', $dir, '--table', "$tmp/$h.json", '--host', $h, '--bridge', 'br-test', '--rank', 100,
+            '--conf', "$tmp/$h.conf", '--listen', '127.0.0.1:' . free_port()) or exit 127;
+    }
+    waitpid($pid, 0);
+    my @c = split /\n/, slurp("$tmp/$h.calls");
+    my $ee = slurp("$tmp/$h.err");
+    is(scalar(grep { /\Aipsop hps-state thaw / } @c), 3, 'a thaw that fails is tried 3 times (the tries of the test), not more') or diag($ee);
+    is(scalar(grep { /\Aipsop hps-state thaw float_thaw=1\z/ } @c), 3, '... each time as the fixed command, with the direct form of ips-op set (IPS_OP=no on the host does not matter)');
+    like($ee, qr/^\[hps-ips-float\] HPS-ISSUE open kind=ips-move-frozen host=hostF generation=41 tries=3 severity=warning$/m, 'then the marker ips-move-frozen is logged');
+    like($ee, qr/the boot server serves frozen; a person runs hps-state thaw/, '... with the line that says what a person does');
+    ok(!-e "$dir/float.thaw", '... and the record is given up');
+    ok(-e "$dir/srv/hps-config/FREEZE", '... the freeze stays');
+    unlike($ee, qr/kind=ips-moved/, '... and no marker ips-moved was logged');
+}
 
 done_testing;
