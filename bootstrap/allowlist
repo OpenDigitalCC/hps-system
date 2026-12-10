@@ -30,6 +30,8 @@
 # bootstrap-host-vm is the same for the host VMs of a host that has no cluster VM (hps-bootstrap host-vm-add, host-vm-change, host-vm-remove, host-vm-start,
 # host-vm-stop; docs/BOOTSTRAP.md, "Host VMs"): the record of one VM, its start or its stop, a dry run unless --apply, no disk touched. host-vm-status takes no
 # argument and changes nothing. host-vm-ensure, which hps-host-vm@NAME.service runs, is not here either.
+# ips-float takes no argument or --json and changes nothing: the role, generation, readiness and the peers heard by the float daemon of the
+# layer (hps-ips-float.service; hps-bootstrap ips-float; docs/BOOTSTRAP.md, "The floating boot server"). hps-ips-float itself is not here: only the unit runs it.
 # bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
 # with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup,
@@ -51,6 +53,7 @@ key-server-remote profile=bootstrap
 disk-show profile=bootstrap
 ips-status profile=bootstrap
 ips-log profile=bootstrap
+ips-float profile=bootstrap
 ips-op profile=bootstrap
 ips-op-input profile=bootstrap input=raw
 bootstrap-cluster-vm profile=bootstrap

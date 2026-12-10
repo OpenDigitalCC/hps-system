@@ -8,6 +8,7 @@ HPS::Issues
 HPS::Registry
 HPS::Registry::Keys
 HPS::Generation
+HPS::Float
 HPS::Freeze
 HPS::ClusterConfig
 HPS::Log

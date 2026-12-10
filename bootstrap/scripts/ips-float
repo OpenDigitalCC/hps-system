@@ -1,0 +1,86 @@
+#!/usr/bin/perl
+#
+# ips-float - what the float daemon of this bootstrap layer reports: the role, the generation, whether the host is ready, and the
+# peers it has heard with their age. Reads, changes nothing.
+#
+# A ctrl-exec node script of the bootstrap layer (profile bootstrap, no input), run as root by the agent through
+# `hps-bootstrap ips-float HOST`, and called by ips-status for its float group (docs/BOOTSTRAP.md, "The floating boot server").
+# It reads the table hps-ips-float writes (/run/hps/ips-float.json); it opens no key and prints none.
+#
+# Usage: ips-float [--json] [--lines]
+#   (no option)  the readable form
+#   --json       one JSON object: unit, role, generation, ready, host, cluster, key, interval, table_age, dropped, peers[]
+#   --lines      the same facts as lines that start "float: " (ips-status prints these)
+#
+# Text:
+#   float: unit hps-ips-float.service <state>
+#   float: role <active|warm|starting|held> (reported only: nothing is decided in this part of the build)
+#   float: generation <n>   ready <yes|no>   rank <n>
+#   float: host <name>   cluster <name>   key <yes|no>
+#   float: dropped mac <n> cluster <n> sequence <n> malformed <n>
+#   float: peers <n>
+#   float: peer <host> role <r> generation <n> rank <n> ready <yes|no> seq <n> age <s>s
+# With no table (the daemon never ran, or /run was cleared) the role line says "not known" and no peer is listed; a table older
+# than three beacon intervals is said to be stale.
+# Exit: 0 answered, 2 usage.
+#
+# Test hooks (nothing else): HPS_FLOAT_TABLE (the table file), HPS_FLOAT_SYSTEMCTL (the systemctl command).
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl", "$RealBin/../../lib/perl", '/usr/local/lib/perl';
+use JSON::PP ();
+use HPS::Float ();
+
+my %o;
+for my $a (@ARGV) {
+    if ($a eq '--json') { $o{json} = 1 }
+    elsif ($a eq '--lines' || $a eq '--text') { $o{lines} = 1 }
+    else {
+        print STDERR "[ips-float] usage: ips-float [--json] [--lines]\n";
+        exit 2;
+    }
+}
+my $file = $ENV{HPS_FLOAT_TABLE} // '/run/hps/ips-float.json';
+my $systemctl = $ENV{HPS_FLOAT_SYSTEMCTL} // 'systemctl';
+my $unit = 'unknown';
+{
+    local $SIG{__WARN__} = sub { };
+    my $pid = open(my $p, '-|');
+    if (defined $pid && $pid == 0) {
+        open(STDERR, '>', '/dev/null');
+        exec { $systemctl } $systemctl, 'is-active', 'hps-ips-float.service' or exit 127;
+    }
+    if (defined $pid) {
+        my $t = <$p>;
+        close $p;
+        if (defined $t) { chomp $t; $unit = $t if $t =~ /\A[a-z-]{1,20}\z/ }
+    }
+}
+my $d = HPS::Float::peers_read($file, time);
+my $stale = $d && defined $d->{table_age} && $d->{interval} && $d->{table_age} > 3 * $d->{interval} + 2 ? 1 : 0;
+my %out = (
+    unit => $unit, known => $d ? JSON::PP::true : JSON::PP::false, stale => $stale ? JSON::PP::true : JSON::PP::false,
+    role => $d->{role} // 'not known', generation => $d->{generation} // 0, ready => $d->{ready} // 'no', rank => $d->{rank} // 0,
+    host => $d->{host}, cluster => $d->{cluster}, key => $d->{key} // 'no', interval => $d->{interval}, table_age => $d->{table_age},
+    dropped => $d->{dropped} // { mac => 0, cluster => 0, sequence => 0, malformed => 0 },
+    peers => [ map { +{ host => $_->{host}, role => $_->{role}, generation => $_->{generation} + 0, rank => $_->{rank} + 0, ready => $_->{ready},
+                       seq => $_->{seq} + 0, boot_id => $_->{boot_id}, age => $_->{age} } } @{ $d->{peers} // [] } ],
+);
+if ($o{json}) {
+    print JSON::PP->new->canonical->pretty->encode(\%out);
+    exit 0;
+}
+my $prefix = 'float: ';
+my $dr = $out{dropped};
+my $role = $out{role} . ($d ? ($stale ? ' (the table is stale: ' . $d->{table_age} . 's old)' : '') : '');
+print "${prefix}unit hps-ips-float.service $unit\n";
+print "${prefix}role $role\n";
+print "${prefix}generation $out{generation}   ready $out{ready}   rank $out{rank}\n";
+print "${prefix}host " . ($out{host} // '-') . "   cluster " . ($out{cluster} // '-') . "   key $out{key}\n";
+print "${prefix}dropped mac " . ($dr->{mac} // 0) . ' cluster ' . ($dr->{cluster} // 0) . ' sequence ' . ($dr->{sequence} // 0) . ' malformed ' . ($dr->{malformed} // 0) . "\n";
+print "${prefix}peers " . scalar(@{ $out{peers} }) . "\n";
+for my $p (@{ $out{peers} }) {
+    print "${prefix}peer $p->{host} role $p->{role} generation $p->{generation} rank $p->{rank} ready $p->{ready} seq $p->{seq} age $p->{age}s\n";
+}
+exit 0;

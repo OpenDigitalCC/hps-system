@@ -31,6 +31,10 @@
 #   log-forward: targets <address:port role up|down sent N dropped N; ...>   rewrites at most every 10 s (/run/hps/log-forward.status): its targets (the container and the
 #   log-forward: lines sent <n> dropped <n>                  outer boot server), the lines it sent and dropped, and the last connection error with its time
 #   log-forward: last error <text> | none                    (docs/BOOTSTRAP.md "The layer's logs"); "status file not written" when the sender has not written it
+#   float: ...                                           the float daemon (hps-ips-float.service), as ips-float prints it: unit, role, generation,
+#                                                        readiness, rank, host and cluster, whether it holds the float key (never the key), the beacons
+#                                                        dropped by reason, and each peer heard with its role, generation and age
+#                                                        (docs/BOOTSTRAP.md, "The floating boot server")
 # Nothing else is printed: no key, no environment, no command line, no port of a peer, no payload. The process name is the command's
 # name as ss gives it, never its arguments.
 #
@@ -248,6 +252,13 @@ if [[ -r $LOGFWD ]]; then
   if [[ $lf_upd =~ ^[0-9]+$ ]]; then echo "log-forward: status written $(($(date +%s) - lf_upd)) s ago"; fi
 else
   echo "log-forward: status file not written (the sender writes $LOGFWD while it runs)"
+fi
+
+# ---- the float daemon ----------------------------------------------------------------------------------------------------------------
+if [[ -x $HERE/ips-float ]]; then
+  HPS_FLOAT_SYSTEMCTL=$SYSTEMCTL "$HERE/ips-float" --lines 2> /dev/null || echo 'float: not known (ips-float failed)'
+else
+  echo 'float: not known (ips-float is not beside this script)'
 fi
 
 exit 0

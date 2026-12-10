@@ -74,6 +74,29 @@ EOF
 
 teardown() { bsl2_teardown; }
 
+@test "the float group: the unit, the role and the peers heard, from the table of the float daemon" {
+  export HPS_FLOAT_TABLE="$TEST_DIR/float.json"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"float: unit hps-ips-float.service active"* ]]
+  [[ "$output" == *"float: role not known"* ]]
+  [[ "$output" == *"float: peers 0"* ]]
+  now=$(date +%s)
+  cat > "$HPS_FLOAT_TABLE" << JSON
+{"updated":$now,"interval":2,"role":"warm","generation":40,"ready":"yes","rank":200,"host":"hostB","cluster":"lab","key":"yes",
+ "dropped":{"mac":1,"cluster":0,"sequence":2,"malformed":0},
+ "peers":[{"host":"hostA","role":"active","generation":41,"rank":100,"ready":"yes","seq":9,"boot_id":"ab12","heard":$((now - 3))}]}
+JSON
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"float: role warm"* ]]
+  [[ "$output" == *"float: generation 40   ready yes   rank 200"* ]]
+  [[ "$output" == *"float: host hostB   cluster lab   key yes"* ]]
+  [[ "$output" == *"float: dropped mac 1 cluster 0 sequence 2 malformed 0"* ]]
+  [[ "$output" == *"float: peers 1"* ]]
+  [[ "$output" == *"float: peer hostA role active generation 41 rank 100 ready yes seq 9 age "* ]]
+}
+
 @test "the unit, the container, the bridge and address of ips.env and the bridge's ports" {
   run bash "$S"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
@@ -215,5 +238,6 @@ teardown() { bsl2_teardown; }
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"log-forward: targets none"* ]]
   [[ "$output" == *"log-forward: lines sent 0 dropped 0"* ]]
-  [[ "$output" != *"rm"* ]]
+  # the injected value "1;rm" is not printed (the float group has a word with "rm" in it: malformed)
+  [[ "$output" != *"1;rm"* ]]
 }

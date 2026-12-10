@@ -227,6 +227,16 @@ sub ips_status ($self, %o) {
     return { %$res, mac => $mac, script => 'ips-status', args => [], lines => [ $self->code_compare($res->{stdout}) ] };
 }
 
+# ips_float(host => $host, json => 0|1): the read-only ips-float script of the allowlist on a registered host of TYPE BSL: the role, the
+# generation, the readiness and the peers the float daemon of the host has heard (docs/BOOTSTRAP.md, "The floating boot server").
+# Returns { rc, stdout, stderr, mac, script, args }.
+sub ips_float ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    my @args = $o{json} ? ('--json') : ();
+    my $res = $self->{runner}->call(mac => $mac, script => 'ips-float', args => \@args);
+    return { %$res, mac => $mac, script => 'ips-float', args => \@args };
+}
+
 # ips_log(%o): host, lines (1 to 500), program, grep: the read-only ips-log script of the allowlist on a registered host of TYPE BSL, the
 # newest lines of the container's log tree on the state volume, redacted on the host. The arguments are checked here and again by the
 # script. Returns { rc, stdout, stderr, mac, script, args }.

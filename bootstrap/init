@@ -436,6 +436,11 @@ step_services() {
       log "bootstrap.conf holds no cluster VM record: hps-cluster-vm.service is not started on this host"
     fi
     run systemctl start --no-block "${units[@]}"
+    # the float daemon (docs/adr/0013-the-boot-server-floats.md): beside the boot server's unit and not in its start, so that nothing
+    # about when hps-ips.service starts changes; it reports a role and decides nothing
+    if conf_has_image; then
+      run systemctl start --no-block hps-ips-float.service
+    fi
   elif have_conf; then
     log "this host holds a deployment and is RAM-booted from the boot server: the layer's own services are not started, its state volume stays closed (they start on a boot from its disks)"
   else

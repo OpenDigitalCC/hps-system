@@ -213,6 +213,9 @@ my @CATALOGUE = (
     # The copy of the IPS state to the disk hosts (docs/STATE.md): hps-state-sync, a supervisor program.
     _q(key => 'ips_state_sync_seconds', group => 'operator', menu => 0,
         prompt => 'Seconds between the passes that queue a push of the IPS state to the disk hosts that are behind (5-3600)', rule => 'int:5..3600', default => '15'),
+    # The beacon of the floating boot server (docs/adr/0013-the-boot-server-floats.md): hps-ips-float of the bootstrap layer.
+    _q(key => 'ips_float_beacon_seconds', group => 'operator', menu => 0,
+        prompt => 'Seconds between the beacons of the float daemon of a disk host (1-60)', rule => 'int:1..60', default => '2'),
     _q(key => 'ips_state_keep_archives', group => 'operator', menu => 0,
         prompt => 'Archived states a disk host keeps (archive --keep; 1-20)', rule => 'int:1..20', default => '3'),
     _q(key => 'held_reboot_after_audit', group => 'onboarding', menu => 0,

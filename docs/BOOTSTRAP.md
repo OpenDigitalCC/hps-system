@@ -489,13 +489,14 @@ Name | Used by | Meaning
 `IPS_CONTAINER_ADDRESS` | `bootstrap-ips-prepare` | the container's address, `a.b.c.d/p` (default `IPS_ADDRESS` with the prefix of `HOST_ADDRESS`). Set by `hps-bootstrap ips-net`
 `HOST_ADDRESS` | `layer-network` | the layer's own address with its prefix, `a.b.c.d/p`, p from 8 to 30
 `HOST_GATEWAY` | `layer-network` | the default route (optional)
-`HOST_NAME` | `layer-network` | the host name (one label)
+`HOST_NAME` | `layer-network`, `bootstrap-ips-prepare`, `hps-ips-float` | the host name (one label). `bootstrap-ips-prepare` writes it as `HOST` into `ips.env`; it is the name in the beacon and the value of the registry key `ips_active_host`
 `BOOT_NIC_MAC` | `layer-network` | the MAC of the boot NIC, lower case: the NIC is found by it and not by a name that can change
 `BOOT_BRIDGE` | `layer-network`, `bootstrap-slot-write` | the bridge on the boot NIC (default `br-prov`)
 `BOOT_CONSOLE` | `bootstrap-slot-write` | `ttyS0` to `ttyS3`, put on the kernel line
 `KVM_NESTED` | `layer-init` | `yes` (default) or `no`: nested virtualisation for the machines of the base, which run machines of their own
 `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | `bootstrap-ips-prepare` | the boot server's container image, the archive of it on `hps-persist`, and the archive's sha256. Written by `bootstrap-deploy --ips-image-archive` or by `hps-bootstrap ips-image`; `init` starts `hps-ips.service` only when `IPS_IMAGE` is set
 `IPS_OP` | `ips-op`, `ips-status` | `yes` or `no`: whether `hps-bootstrap ips-op` may run an operator verb in the container. Not set: allowed only for a cluster made by `ips-seed --new-cluster`. Set by `hps-bootstrap ips-net HOST --allow-op` or `--deny-op` ("Operator verbs in the container")
+`IPS_FLOAT_RANK` | `hps-ips-float` | the host's rank in the beacon, a whole number (default 100); the lower rank is the one chosen first once the election is built ("The floating boot server"). Written by hand until a verb sets it
 `CLUSTER_VM_REGISTRY_MAC`, `CLUSTER_VM_NIC_MAC`, `CLUSTER_VM_MEMORY_MIB`, `CLUSTER_VM_VCPUS`, `CLUSTER_VM_BRIDGE`, `CLUSTER_VM_DISKS` | `cluster-vm-ensure`, `bootstrap-cluster-vm`, `init` | the cluster VM: its MAC (as the registry holds it and as the NIC has it), memory in MiB, vcpus, bridge (default `BOOT_BRIDGE`) and whole disks by stable id, comma separated, in the order the VM sees them. Written by `hps-bootstrap cluster-vm`; `init` starts `hps-cluster-vm.service` only when `CLUSTER_VM_NIC_MAC` is set ("The cluster VM")
 
 The host VMs are not in `bootstrap.conf`. Each has a file `host-vms/NAME.conf` on `hps-persist`, in the same format, with `HOST_VM_NAME`, `HOST_VM_ORDER`, `HOST_VM_REGISTRY_MAC`, `HOST_VM_NIC_MAC`, `HOST_VM_MEMORY_MIB`, `HOST_VM_VCPUS`, `HOST_VM_BRIDGES` and `HOST_VM_DISKS` (used by `host-vm-ensure`, `bootstrap-host-vm`, `host-vm-status` and `init`; written by `hps-bootstrap host-vm-add`; "Host VMs").
@@ -1224,6 +1225,60 @@ the four base directories and the system registry), but with no active cluster `
 be started", and only `scripts/cluster-bootstrap.sh` makes a cluster. `--new-cluster` runs that script; nothing makes a cluster inside the
 running container.
 
+## The floating boot server
+
+The decision is in `docs/adr/0013-the-boot-server-floats.md`: the boot server runs on one layer host of a segment, the others hold a current replica and
+watch it, and a warm one takes over when the active one is gone. Two of its eight pieces are built. The rest is not.
+
+### What is built
+
+The holder (piece 1):
+
+- `hps-ips-launch start` writes `<state>/live.holder` before the container starts, atomically, with the lines `host=`, `boot_id=` (the kernel's
+  boot id of the layer host), `generation=` (of `<state>/srv`) and `since=` (UTC). `stop-post` removes it, also when `ips.env` cannot be read.
+- The receiver of the state copy refuses every action while `<state>/live.holder` exists, and says `live.holder exists`. The older
+  `<state>/live/.holder` still refuses, with its own text.
+- `ips-state-status` prints `holder=yes host=H boot_id=B generation=N since=T` or `holder=no`; its `--json` has `holder` and `holder_file`.
+- `bootstrap-ips-prepare` writes `HOST=<HOST_NAME>` into `ips.env` when `bootstrap.conf` has `HOST_NAME`. `hps-ips-launch` gives it to the
+  container as `HPS_LAYER_HOST`. At its start the container (`scripts/run-hps.sh`, `bin/hps-ips-float-start`) makes the float key when it is
+  missing and records the cluster key `ips_active_host` only when its value differs, so a restart on the same host does not move the
+  generation. `HPS::State::targets` leaves the host named by `ips_active_host` out of the hosts the state is sent to.
+- `bootstrap-ips-seed --takeover` is `--from-replica` with no `--ips-generation` and no `--max-behind`: the active boot server is gone and cannot be
+  asked. Every other refusal stays: the state volume not mounted, `hps-ips.service` running, no replica, a replica that does not verify, too little room. No
+  `hps-bootstrap` verb calls it yet.
+
+The beacon (piece 2):
+
+- The float key is `hps-config/float.key`: 32 random bytes in hex, mode 0600, made once by the boot server at its start. It is in the replicated
+  set, so it moves the generation once and every instance holds it. No tool, table or log prints it.
+- A beacon is a UDP datagram of at most 512 bytes (`HPS::Float`, core modules only) with the cluster name, host name, role, generation, rank,
+  readiness, boot id and a sequence number, authenticated by HMAC-SHA256 under the float key. A packet with a wrong or missing MAC, the name of
+  another cluster, a form that does not parse, or a sequence that does not advance for its host and boot id is dropped and counted.
+- `hps-ips-float.service` runs `hps-ips-float` on a host that names `IPS_IMAGE`. It sends a beacon every `ips_float_beacon_seconds` (default 2,
+  1 to 60) by broadcast to port 7447, bound to the device `IPS_BRIDGE` (default `BOOT_BRIDGE`), and listens there. It writes the peers heard, with the time
+  each was heard, to `/run/hps/ips-float.json`, atomically.
+- The role is reported and nothing is decided. `active`: `live.holder` exists and `hps-ips.service` is active. `warm`: `replica/current` verifies
+  against its MANIFEST and holds the float key. `held`: otherwise. The key comes from `srv/hps-config` when active, else from `replica/current`. With
+  no key nothing is sent and nothing is checked, and the log says so once.
+- `hps-bootstrap ips-float HOST [--json]` (node script `ips-float`, allowlisted, read only) prints the role, the generation, readiness, rank, the
+  beacons dropped by reason and the peers heard with their age. `hps-bootstrap ips-status HOST` prints the same under `float:`.
+
+Tests: `t/585-float-beacon.t`, `t/586-float-daemon.t` (the daemon on loopback), `scripts/tests/test_bsl4_19_ips_holder.bats`, `t/391-state-copy.t`,
+`t/393-state-targets.t`, `t/394-bootstrap-state-scripts.t`, `scripts/tests/test_bsl4_04_ips_seed.bats`, `scripts/tests/test_bsl4_07_ips_status.bats`.
+
+### What is not built
+
+- No decision: no takeover, no election, no lone-host rule, no address or gratuitous ARP for a new active instance, no `--hold`, `--release` or `--move`
+  (pieces 3 and 6).
+- `hps-ips.service` starts as it did: when `init` starts it, with `bootstrap-ips-prepare` refusing while another DHCP server answers. The float
+  daemon does not start or stop it.
+- Warm readiness beyond the replica (the code, the resources and the image kept current by the active instance; the `warm-not-ready` issue)
+  (piece 4).
+- The meeting of two active instances and the returning instance (piece 5). `HPS::Bootstrap::Deploy::refuse_holder` does not read the beacons yet.
+- The DR form (piece 7) and the proof on two test layer hosts (piece 8).
+- A verb for `--takeover` and for `IPS_FLOAT_RANK`, and the cluster keys `ips_float_takeover_seconds`, `ips_lone_wait_seconds`, `ips_meeting_rule`,
+  `ips_dr_takeover` and `ips_dr_takeover_seconds` of the decision.
+
 ## The cluster VM
 
 A disk host runs one virtual machine above the layer, the cluster VM. It holds the host's data disks whole, network-boots the stock starter and is
@@ -1648,6 +1703,7 @@ lib/hps-log-send
 lib/perl/HPS/ClusterConfig.pm
 lib/perl/HPS/DhcpGuard.pm
 lib/perl/HPS/Event.pm
+lib/perl/HPS/Float.pm
 lib/perl/HPS/Freeze.pm
 lib/perl/HPS/Generation.pm
 lib/perl/HPS/Issues.pm
@@ -1667,6 +1723,7 @@ units/hps-agent-pair.service
 units/hps-bridges.service
 units/hps-cluster-vm.service
 units/hps-host-vm@.service
+units/hps-ips-float.service
 units/hps-ips.service
 units/hps-layer-init.service
 units/hps-log-forward.service
@@ -1700,8 +1757,10 @@ actions/host-resources
 actions/host-vm-ensure
 actions/host-vm-status
 actions/hps-dhcp-guard
+actions/hps-ips-float
 actions/hps-ips-launch
 actions/hps-state
+actions/ips-float
 actions/ips-log
 actions/ips-op
 actions/ips-op-input
@@ -1830,6 +1889,7 @@ A script that is already running keeps running the old file until it ends.
 | `hps-layer-init.service` | `layer-init`, before libvirt: `/run/hps`, the kernel modules (`vhost_net`, `8021q`, `bridge` and the KVM module of the CPU, with `nested=` from `KVM_NESTED`), the OVMF links at the paths `vm-define` uses, the guests' log directory, and `host-reserve-apply`. |
 | `hps-bridges.service` | `net-bridge-ensure`: one bridge per network of the base. The layout comes from the boot server, and from the copy on `hps-persist` when the boot server does not answer (it is a container on this host and starts later). A failure is tried again every 20 s. |
 | `hps-ips.service` | the boot server container, after `hps-state.target` (`Requires=`). `ExecStartPre=bootstrap-ips-prepare`, `ExecStart=hps-ips-launch start` (the launcher of the container host: `podman run` with the host network, privileged, `/srv` and `/srv/hps-system` from the state volume), `ExecStop=hps-ips-launch stop` (30 s for the container), `Restart=on-failure`. |
+| `hps-ips-float.service` | `hps-ips-float run`: the float daemon, started by `init` with `--no-block` on a host that names `IPS_IMAGE`, beside `hps-ips.service` and not ordered against it. It sends a signed beacon on the container's bridge and listens; it decides nothing ("The floating boot server"). `Restart=on-failure`. |
 | `hps-cluster-vm.service` | `cluster-vm-ensure start` (`vm-define`, `vm-start`) and, at the stop, `cluster-vm-ensure stop` (`vm-stop`, 180 s then a power off), for the VM of the record in `bootstrap.conf`. Ordered after `hps-ips.service`, `hps-bridges.service` and `libvirtd.service`, requires none of them; started by `init` only when the record is there ("The cluster VM"). |
 | `hps-host-vm@NAME.service` | `host-vm-ensure start NAME` (`vm-define`, `vm-start`) and, at the stop, `host-vm-ensure stop NAME` (`vm-stop`, 180 s then a power off), for the VM of the record `hps-persist/host-vms/NAME.conf`. One instance per host VM; ordered after `hps-ips.service`, `hps-bridges.service` and `libvirtd.service` and, by a drop-in written from `HOST_VM_ORDER`, after every instance of a lower order; requires none of them; started by `init` for each record when the host has no cluster VM ("Host VMs"). |
 | `hps-log-forward.service` | `lib/hps-log-forward`: the journal of the layer's own units to the boot server's syslog ("The layer's logs"). Ordered before nothing and after nothing; started by `init` with `--no-block`; `KillMode=mixed`, `TimeoutStopSec=15`, `Restart=on-failure`. |

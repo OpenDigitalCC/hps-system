@@ -498,6 +498,7 @@ keys may be empty.
 | `log_audit_retention_days` | monitoring | Days audit.log and its rotated files are kept (1-3650) | `int:1..3650` | `14` | no |
 | `run_records_keep_days` | monitoring | Days the ctrl-exec run records (one file per node call) are kept (1-3650; 0 keeps them for ever) | `int0:1..3650` | `7` | no |
 | `ips_state_sync_seconds` | operator | Seconds between the passes of `hps-state-sync`, which queue a push of the IPS state to the disk hosts that are behind (5-3600; `docs/STATE.md`) | `int:5..3600` | `15` | no |
+| `ips_float_beacon_seconds` | operator | Seconds between the beacons of the float daemon of a disk host (1-60; `docs/BOOTSTRAP.md`, "The floating boot server") | `int:1..60` | `2` | no |
 | `ips_state_keep_archives` | operator | Archived states a disk host keeps (1-20; read by `hps-state archive --keep` in a later step, `docs/STATE.md`) | `int:1..20` | `3` | no |
 | `held_reboot_after_audit` | onboarding | Reboot the audit image after the IPS accepts its audit (false keeps it up for inspection) | `bool` | `true` | no |
 | `operator_api_listen` | operator | Address of this IPS where the ctrl-exec API listens with TLS for remote operators (empty: no remote operator; `docs/OPERATOR.md`) | `ip` | (empty) | no |

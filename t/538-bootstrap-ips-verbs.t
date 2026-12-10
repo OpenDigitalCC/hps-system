@@ -290,6 +290,16 @@ is(scalar @{ $calls[$n]{args} }, 0, 'with no argument');
 refused(3, qr/not a bootstrap layer host/, 'ips-status on a TCH host', sub { $d->ips_status(host => 'tch1') });
 refused(4, qr/no host named nobody/, 'ips-status on no host', sub { $d->ips_status(host => 'nobody') });
 
+# ---- ips-float (docs/BOOTSTRAP.md, "The floating boot server")
+$n = @calls;
+$r = $d->ips_float(host => 'bsl1');
+is($calls[$n]{script}, 'ips-float', 'ips-float runs the node script ips-float');
+is(scalar @{ $calls[$n]{args} }, 0, 'with no argument');
+$r = $d->ips_float(host => 'bsl1', json => 1);
+is("@{ $calls[-1]{args} }", '--json', '--json is passed to the script');
+refused(3, qr/not a bootstrap layer host/, 'ips-float on a TCH host', sub { $d->ips_float(host => 'tch1') });
+refused(4, qr/no host named nobody/, 'ips-float on no host', sub { $d->ips_float(host => 'nobody') });
+
 local $main::RC = 3;
 $r = $d->ips_net(host => 'bsl1', bridge => 'br-ips', address => '10.9.0.5/24');
 is($r->{rc}, 3, 'the exit code of the node script is returned');
