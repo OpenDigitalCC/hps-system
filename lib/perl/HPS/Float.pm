@@ -482,6 +482,13 @@ sub _seed_wanted ($own) {
     return ($own->{replica_generation} // 0) > ($own->{srv_generation} // 0) ? 1 : 0;
 }
 
+# The probe result of the daemon: 0 no answer, 1 a DHCP server answered, or a text "ip=A.B.C.D mac=M" when another machine answers for the
+# boot server address (hps-dhcp-guard holder). Either true value holds the takeover back in the same way; the reason names which.
+sub _probe_reason ($p) {
+    return 'dhcp-answers' if $p eq '1';
+    return "address-answers $p";
+}
+
 sub decide (%a) {
     my ($own, $now, $s, $m) = @a{qw(own now settings mem)};
     my $tk   = $s->{takeover_seconds}  // DEFAULT_TAKEOVER_SECONDS;
@@ -546,7 +553,7 @@ sub decide (%a) {
         return _r('wait', 'probe-needed') unless defined $a{probe};
         if ($a{probe}) {
             $m->{last_signal} = $now;
-            return _r('wait', 'dhcp-answers');
+            return _r('wait', _probe_reason($a{probe}));
         }
         return _r('start-alone', 'no-router-set', seed => _seed_wanted($own), issue => 'ips-lone-no-router') unless defined $s->{router};
         return _r('wait', 'router-check-needed') unless defined $a{router};
@@ -561,7 +568,7 @@ sub decide (%a) {
         $m->{last_signal} = $now;
         $m->{excluded} = {};
         $m->{elect} = undef;
-        return _r('wait', 'dhcp-answers');
+        return _r('wait', _probe_reason($a{probe}));
     }
     for my $h (keys %{ $m->{excluded} }) { delete $m->{excluded}{$h} if $now - $m->{excluded}{$h} > $tk }
 

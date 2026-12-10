@@ -17,8 +17,10 @@
 # srv/ to archive/<time>-gen<N> (HPS::Float::Archive), logs the marker of the issue ips-met and becomes warm; with ips_meeting_rule=person it also
 # makes the hold mark; the report of the difference (archive/<name>.diff) is written when the winner's replica has arrived. A host that holds a
 # srv/ from an earlier time as active and is not active when the daemon starts archives it in the same way when the first replica it receives
-# has another generation or other content (nothing is archived when they are equal). The rest start nothing. The DHCP probe is hps-dhcp-guard probe, the router check is
-# arping. A hold mark (<state>/float.hold) makes the instance report "held": it never takes over and never starts alone, and it does
+# has another generation or other content (nothing is archived when they are equal). The rest start nothing. The pre-takeover probe is hps-dhcp-guard probe (a DHCP server answers)
+# and then hps-dhcp-guard holder for the container's address on its bridge (another machine answers for it: an HPS boot server's dnsmasq
+# ignores the DHCP probe); either answer holds the takeover back ("dhcp-answers", "address-answers ip=A mac=M"). A grant (planned move) takes
+# over with no probe. The router check is arping. A hold mark (<state>/float.hold) makes the instance report "held": it never takes over and never starts alone, and it does
 # not stop a running container.
 #
 # Role (the beacon's):
@@ -125,6 +127,34 @@ sub probe_dhcp ($guard, $bridge, $own_ip) {
     my $rc = run_quiet(1, $guard, 'probe', '--iface', $bridge, (defined $own_ip ? ('--own-ip', $own_ip) : ()));
     log_line("the DHCP probe could not run (exit $rc): it counts as no answer") if $rc != 0 && $rc != 1;
     return $rc == 1 ? 1 : 0;
+}
+
+# the holder check of the boot server address, as bootstrap-ips-prepare makes it (hps-dhcp-guard holder; an HPS boot server's dnsmasq ignores
+# the DHCP probe, so only this finds a running one): 0 nobody else answers for the address (or it is held here, or the check could not run:
+# the takeover is not held back, as the DHCP probe's could-not-run is not), else the text "ip=A.B.C.D mac=M" of the machine that answers
+sub probe_holder ($guard, $bridge, $ip) {
+    return 0 unless defined $ip;
+    pipe(my $rd, my $wr) or return 0;
+    my $pid = fork();
+    return 0 unless defined $pid;
+    if (!$pid) {
+        close $rd;
+        open(STDIN, '<', '/dev/null');
+        open(STDOUT, '>&', $wr);
+        open(STDERR, '>&', $wr);
+        exec { $guard } $guard, 'holder', '--iface', $bridge, '--ip', $ip or exit 127;
+    }
+    close $wr;
+    my $out = do { local $/; <$rd> } // '';
+    close $rd;
+    waitpid($pid, 0);
+    my $rc = $? == -1 ? 127 : ($? & 127) ? 128 + ($? & 127) : $? >> 8;
+    if ($rc == 1) {
+        my ($mac) = $out =~ /\b((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\b/;
+        return "ip=$ip mac=" . lc($mac // 'unknown');
+    }
+    log_line("the holder check of $ip could not run (exit $rc): it counts as no answer") if $rc != 0;
+    return 0;
 }
 
 # the ARP check of the upstream router: three tries of one request each; 1 when one is answered
@@ -500,7 +530,11 @@ sub main (@argv) {
                 if ($res->{reason} eq 'probe-needed') {
                     my ($ibr, $ownip) = ($conf->{IPS_BRIDGE} // $conf->{BOOT_BRIDGE} // $bridge, $conf->{HOST_ADDRESS});
                     $ownip =~ s{/.*}{} if defined $ownip;
-                    %probe = (at => time, res => probe_dhcp($guard, $ibr, $ownip));
+                    my $cip = $conf->{IPS_CONTAINER_ADDRESS} // $conf->{IPS_ADDRESS};
+                    $cip =~ s{/.*}{} if defined $cip;
+                    my $pr = probe_dhcp($guard, $ibr, $ownip);
+                    $pr = probe_holder($guard, $ibr, $cip) unless $pr;
+                    %probe = (at => time, res => $pr);
                     $now = time;
                     next;
                 }

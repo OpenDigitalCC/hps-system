@@ -190,6 +190,26 @@ sub is_dec {
     is_dec(dec($T0 + 125, own(), [], $s, $m), 'wait', qr/\Aprobe-needed\z/, '... and it stays over when the peer is gone');
 }
 
+# ---- another machine answers for the boot server address (hps-dhcp-guard holder): the same hold-back as a DHCP answer
+{
+    my $held = 'ip=192.0.2.10 mac=02:aa:bb:cc:dd:01';
+    my $m = HPS::Float::new_mem($T0);
+    my $r = dec($T0 + 20, own(), [ peer('c', 'warm', heard => $T0 + 20) ], set(), $m, probe => $held);
+    is_dec($r, 'wait', qr/\Aaddress-answers ip=192\.0\.2\.10 mac=02:aa:bb:cc:dd:01\z/, 'the holder check finds another machine: no takeover, the reason names address and MAC');
+    unlike($r->{reason}, qr/secret|passw|token|credential|psk|private|\bkey\b/i, '... and the reason holds none of the words the log rules withhold');
+    is($m->{last_signal}, $T0 + 20, '... and that counts as a signal, as a DHCP answer does');
+    is_dec(dec($T0 + 39, own(), [ peer('c', 'warm', heard => $T0 + 39) ], set(), $m), 'wait', qr/\Asettling\z/, '... for another bound');
+    $r = dec($T0 + 40, own(), [ peer('c', 'warm', heard => $T0 + 40) ], set(), $m, probe => 0);
+    is_dec($r, 'takeover', qr/\Aelected /, 'the holder check free (and DHCP silent): takeover as before');
+    # the lone host
+    $m = HPS::Float::new_mem($T0);
+    is_dec(dec($T0 + 120, own(), [], set(), $m, probe => $held), 'wait', qr/\Aaddress-answers ip=192\.0\.2\.10 mac=/, 'a lone host: held back by the address holder too');
+    is_dec(dec($T0 + 120, own(), [], set(), $m, probe => 0), 'wait', qr/\Arouter-check-needed\z/, '... and free: the router is asked, as before');
+    # a grant (planned move) takes over with no probe, whatever a probe would say
+    $r = dec($T0 + 3, own(), [], set(), HPS::Float::new_mem($T0), grant => { from => 'a', generation => 40 }, probe => $held);
+    is_dec($r, 'takeover', qr/\Agrant from=a generation=40\z/, 'a grant: the takeover stands, the probe is not looked at');
+}
+
 # ---- two active instances meet
 {
     my $m = HPS::Float::new_mem($T0);

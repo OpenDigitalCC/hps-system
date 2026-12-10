@@ -1438,11 +1438,15 @@ The decision loop (piece 3):
   decides, once a second, whether this host's boot server runs. A unit that runs when the switch is set is left running. `hps-bootstrap ips-float HOST
   --enable` and `--disable` set it, `--rank N` sets `IPS_FLOAT_RANK` (1 to 999), `--hold` and `--release` make and remove the hold mark; each is a call of
   the layer script `bootstrap-ips-float` (allowlisted), one option at a time, a dry run unless `--apply`, and none starts or stops a unit.
-- Every rule is one function, `HPS::Float::decide`, which takes the own state, the peers table, the DHCP probe's result, the router check's result, the
+- Every rule is one function, `HPS::Float::decide`, which takes the own state, the peers table, the probe's result (the DHCP probe and the holder check), the router check's result, the
   clock, the settings and the decision's memory, and returns one action with a reason: `stay-warm`, `stay-active`, `wait`, `takeover`, `start-alone`,
   `refuse-no-router`, `demote` or `held`. `t/587-float-decide.t` drives it with no network and no systemd.
-- A host that hears an authenticated `active` or `starting` beacon, or whose DHCP probe (`hps-dhcp-guard probe`, as `bootstrap-ips-prepare` calls it) is
-  answered, does not start its container. The active one is gone after `ips_float_takeover_seconds` (default 20, 6 to 600) with neither signal. The
+- A host that hears an authenticated `active` or `starting` beacon, or whose pre-takeover probe is
+  answered, does not start its container. The probe is two checks as `bootstrap-ips-prepare` makes them: `hps-dhcp-guard probe` (a DHCP server answers; reason
+  `dhcp-answers`) and then `hps-dhcp-guard holder` for the container's address (`IPS_CONTAINER_ADDRESS`, else `IPS_ADDRESS`) on its bridge (another machine
+  answers ARP for it; reason `address-answers ip=A.B.C.D mac=M`). An HPS boot server's dnsmasq ignores the DHCP probe, so only the holder check finds
+  another HPS boot server. A holder check that could not run (exit 2) counts as no answer, as the DHCP probe's does. A takeover by a signed grant (the planned
+  move) makes no probe; and an active instance never asks whether another machine answers for its address (only the meeting of two active instances moves it). The active one is gone after `ips_float_takeover_seconds` (default 20, 6 to 600) with neither signal. The
   candidates are the ready warm instances heard in that time and the instance itself; the winner has the highest generation, then the lowest rank, then the
   lowest host name. A warm instance that is not ready is a candidate only when no ready one exists. A loser waits; when no `starting` beacon from the
   winner follows within 10 seconds it elects again without that host.
@@ -1451,7 +1455,7 @@ The decision loop (piece 3):
   the start). When the unit is active with its holder file the daemon beacons `active`. A seed or a start that fails, or a unit that is not active 300
   seconds after its start was asked for, is given up and decided again after 15 seconds.
 - The lone-host rule: a host that has heard no other instance at all since its start, in a cluster whose state names another paired host of TYPE BSL (in
-  the registry of the replica or of `srv/`), waits `ips_lone_wait_seconds` (default 120, 10 to 3600) from its start, then makes the DHCP probe and sends ARP
+  the registry of the replica or of `srv/`), waits `ips_lone_wait_seconds` (default 120, 10 to 3600) from its start, then makes the probe (the DHCP probe and the holder check) and sends ARP
   requests for the cluster key `network_upstream_router` (three tries, `arping -c 1 -w 2`). An answer means it starts alone (the replica is copied to `srv/`
   first when it is newer than `srv/`); none means `refuse-no-router`, and it asks again every 15 seconds. With no `network_upstream_router` set it starts
   after the wait and logs the marker of the issue `ips-lone-no-router`. A cluster that names no other layer host starts at once.
