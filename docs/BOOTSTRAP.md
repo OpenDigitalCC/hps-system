@@ -426,10 +426,13 @@ hps-bootstrap disk-show bsl1                     # the slots: running, default, 
 hps-bootstrap update bsl1 --rollback --apply     # the previous slot is the default again
 ```
 
-The holder. The design says an update refuses to name the host that holds the running boot server, and updates the standby first
-(`plans/steps-12-14-design.md`, "An update"). That rule is not enforced yet: the holder and standby state it needs is not built, and
-`hps-bootstrap update` guesses none. `HPS::Bootstrap::Deploy::refuse_holder` is the one place where the refusal will be made; it refuses
-nothing today. Until it does, the standby first and one host at a time are the operator's order.
+The holder. An update refuses to name the host that holds the running boot server, and updates the standby first
+(`plans/steps-12-14-design.md`, "An update"). The holder is the host the cluster key `ips_active_host` names (the boot server writes it at its
+start). `hps-bootstrap update HOST --apply` (and `--rollback --apply`) is refused (exit 3) for that host while at least one other state target exists
+(a paired host of type BSL that is not the holder); the line says to update the warm instances first and then move the boot server
+(`hps-bootstrap ips-float OTHER --move --apply`, "The planned move") before the holder is updated. A cluster with one layer host is not refused, a dry run
+is not refused, and `--force-holder` overrides the rule. `HPS::Bootstrap::Deploy::refuse_holder` is the one place where the refusal is made. The order
+is: update every warm instance (one host at a time), move the boot server to one of them, update the old holder. `t/522-bootstrap-update-verb.t`.
 
 The operator API does not admit `hps-bootstrap` (it is not in the `ips-admin` allowlist); the verb is run on the boot server.
 
@@ -724,13 +727,13 @@ Verb | Node script | Makes | Refuses
 `hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/P [--service-address] [--apply]` | `bootstrap-ips-net` | `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` in `bootstrap.conf` (the old file kept as `bootstrap.conf.prev`). `--default` removes both; `--allow-op` and `--deny-op` set `IPS_OP` alone (the container may run) | `hps-ips.service` running; a bridge that is not `br-NAME` or is the bridge of a cluster network; the layer's own address; on the boot bridge, the cluster's `network_dhcp_ip` without `--service-address`
 `hps-bootstrap ips-image HOST [--archive ID] [--image NAME] [--apply]` | `bootstrap-ips-image` | the archive `hps-persist/ips-image/hps-container-<id>.tar` and `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE`, `IPS_IMAGE_SHA256` | a sha256 that is not the published one; too little room on `hps-persist` (the line names the free space and the need); an archive that holds another image than the one named
 `hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--unfrozen-ok] [--apply]` | `bootstrap-ips-seed` | `srv/` and `hps-system/` on the state volume, `srv.prev` and `hps-system.prev`, and `ips-seed.meta` | the container running; no replica, or one that does not verify; a replica more than N generations (default 5) behind this boot server's generation at the time of the call; `--max-behind 0` while this boot server is not frozen, unless `--unfrozen-ok` (the verb says whether the source is frozen, see "The single-host cutover"); a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
-`hps-bootstrap ips-seed HOST --code [--apply]` | `bootstrap-ips-seed` | `hps-system/` alone, with the code this boot server runs now ("The code of the container"), `hps-system.prev`, and the code lines of `ips-seed.meta`; `srv`, `srv/hps-resources` and the container store are not touched | the container running; a state volume with no `srv`; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
+`hps-bootstrap ips-seed HOST --code [--apply]` | `bootstrap-ips-seed` | `hps-system/` alone, with the code this boot server runs now ("The code of the container"), `hps-system.prev`, and the code lines of `ips-seed.meta`; `srv`, `srv/hps-resources` and the container store are not touched, and a host with no `srv` gets none | the container running; a tarball whose sha256 is wrong or that holds no `scripts/run-hps.sh`; the state volume not mounted or without room
 `hps-bootstrap ips-seed HOST --new-cluster NAME --dhcp-range A-B [--iface BRIDGE] [--address A.B.C.D/P] [--domain D] [--static-range A-B] [--replace] [--apply]` | `bootstrap-ips-seed` | `srv/` of a cluster of its own (made by `scripts/cluster-bootstrap.sh`) and `hps-system/`, `srv.prev` with `--replace`, and `ips-seed.meta` | the container running; an existing `srv` without `--replace`; a name equal to the calling boot server's cluster; an address or range inside a network of that cluster unless the host has a bridge of its own; a missing setting (each is named); see "A new cluster"
 `hps-bootstrap ips-image HOST --remove [--apply]` | `bootstrap-ips-image` | nothing new: it stops `hps-ips.service` if it runs or loops, removes `IPS_IMAGE`, `IPS_IMAGE_ARCHIVE` and `IPS_IMAGE_SHA256` from `bootstrap.conf` (by rename, the old file kept as `bootstrap.conf.prev`) and leaves the archive, `srv`, `hps-system`, the container store and `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` where they are | `--archive` or `--image` with it; a host with no `bootstrap.conf`; a unit that cannot be stopped (`bootstrap.conf` is then as it was)
 `hps-bootstrap ips-status HOST` | `ips-status` | nothing: it reads (see "Reading the isolation of the container") | a host that is not of TYPE BSL
 `hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]` | `ips-log` | nothing: it reads the newest lines of the container's log tree (see "Reading the log of the container") | a host that is not of TYPE BSL; a state volume that is not mounted; a `--lines` outside 1 to 500; a name or word with a character outside the set
 `hps-bootstrap ips-op HOST [--input] VERB [ARG ...]` | `ips-op`, or `ips-op-input` with `--input` (`hps-workload-define`, `hps-issues-input` and `hps-cluster-config-apply` only, the input on standard input, at most 256 KiB) | nothing of its own: it runs one operator verb in the container through the gate of its operator API (see "Operator verbs in the container") | a host that is not of TYPE BSL; a verb or argument outside the token rule; a verb that takes a confidential input, without `--input` or other than the two with it; an input that is a terminal, empty or over 256 KiB; a host that does not allow it; a container that is not running
-`hps-bootstrap ips-resources HOST (--set NAME ... \| --all) [--prune] [--recheck] [--apply]` | `bootstrap-ips-resources` | the files of the named sets in `srv/hps-resources` of the state volume, and the host's record of them (`.ips-resources/`); see "Resources" | a manifest that does not match the call; no `srv` (`ips-seed` first); the state volume not mounted; too little room (the line names the free space and the need)
+`hps-bootstrap ips-resources HOST (--set NAME ... \| --all) [--prune] [--recheck] [--apply]` | `bootstrap-ips-resources` | the files of the named sets in `srv/hps-resources` of the state volume, and the host's record of them (`.ips-resources/`); see "Resources" | a manifest that does not match the call; the state volume not mounted (a host with no `srv` gets the files in `resources.warm/` of the state volume, which a seed that makes `srv` moves to `srv/hps-resources`); too little room (the line names the free space and the need)
 
 `hps-bootstrap disk-show HOST` reports all of it in its section `ips`: the three image keys, whether the archive is on `hps-persist` and its
 size, `IPS_BRIDGE` and `IPS_CONTAINER_ADDRESS` with the defaults they stand for, and, when the state volume is mounted, whether `srv` and
@@ -845,7 +848,7 @@ has no `scripts/run-hps.sh` refuses (exit 4) before any call reaches the host.
 
 `hps-bootstrap ips-seed HOST --code [--apply]` replaces `hps-system/` and nothing else: the tarball is unpacked beside (`hps-system.new`), the old directory is kept as
 `hps-system.prev` (an older one is removed) and the new one is put in place by rename. `srv`, `srv/hps-resources`, the replica, the container store and every other file
-of the volume are not touched, and a refusal writes nothing. It is refused while `hps-ips.service` runs, as the other forms, and on a volume with no `srv`.
+of the volume are not touched, and a refusal writes nothing. It is refused while `hps-ips.service` runs, as the other forms; a volume with no `srv` (a warm host that never served) is not refused and gets no `srv`.
 `ips-seed.meta` keeps the lines it had and gets `hps_system_sha256`, `code_sha256` and `code_at` (the time the code was put there). `generation` and `seeded` are the
 seed's own and `--code` leaves them. A seed that gives a tarball (both forms) writes the same three lines, with `code_at` equal to `seeded`. The record of a
 `--new-cluster` seed keeps `new_cluster=NAME`.
@@ -1229,7 +1232,74 @@ running container.
 ## The floating boot server
 
 The decision is in `docs/adr/0013-the-boot-server-floats.md`: the boot server runs on one layer host of a segment, the others hold a current replica and
-watch it, and a warm one takes over when the active one is gone. Five of its eight pieces are built (1 to 5). The rest is not.
+watch it, and a warm one takes over when the active one is gone. Six of its eight pieces are built (1 to 6). The DR form (7) and the proof on hosts (8)
+are not.
+
+### Adding a warm host
+
+A layer host that has never served becomes a warm instance with no `ips-seed` and no `ips-resources` by hand. What a person runs, in this order:
+
+1. The host is deployed, paired and registered with TYPE containing BSL: `hps-bootstrap deploy --host HOST --boot-disk ID --host-address A.B.C.D/PFX
+   --boot-nic-mac MAC --apply` (`hps-onboard add --type BSL` first; "Deployment"). Nothing else of the deployment is needed.
+2. `hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/PFX --apply`: the bridge and the address of the container (`IPS_BRIDGE`,
+   `IPS_CONTAINER_ADDRESS`).
+3. `hps-bootstrap ips-image HOST --apply`: names the boot server image (`IPS_IMAGE`) and sends the archive.
+4. `hps-bootstrap ips-float HOST --enable --apply`: the float switch (`IPS_FLOAT=on`).
+5. Optional: `hps-bootstrap ips-float HOST --rank N --apply` (the lower rank is chosen first at a takeover) and `hps-bootstrap ips-net HOST --allow-op
+   --apply` (the thaw after a planned move runs through the container and needs `IPS_OP=yes`).
+
+Then the boot server's own loops do the rest: the state push sends the replica, `hps-ips-warm` sends the image and loads it, sends the code
+(`ips-seed --code`) and sends the resources (`ips-resources --all`). Both work with no `srv/`: `hps-system/` does not depend on it, and the resources
+land in `<state>/resources.warm/`. No `srv/` is made, because a warm host keeps none it does not need and the returning-instance rule archives a `srv/` whose
+generation differs from the replica. A seed that makes `srv/` (`ips-seed --from-replica`, `--takeover`, which the float daemon runs at a takeover, and
+`--new-cluster`) moves `resources.warm/` to `srv/hps-resources` by a rename when the new `srv/` has none. `hps-bootstrap ips-float HOST` goes from
+`ready no` (`float: missing code|image|resources`) to `warm ready` within a few passes of the loop (`ips_warm_sync_seconds`, default 300); the issue
+`warm-not-ready` is raised after three intervals. `HPS::Float::Ready` reads the delivery record in `srv/hps-resources/.ips-resources/` and, when that
+holds none, in `resources.warm/.ips-resources/`. `t/593-float-warm-no-srv.t`, `scripts/tests/test_bsl4_04_ips_seed.bats`,
+`scripts/tests/test_bsl4_08_ips_resources.bats`.
+
+### The planned move
+
+`hps-bootstrap ips-float HOST --move [--apply]` moves the boot server to HOST, the warm instance that becomes active, with no state lost. It is run in the
+container of the boot server that serves now (it is a verb of that boot server, not of a layer host). A dry run unless `--apply`: it prints the plan and
+changes nothing. With `--apply` it refuses (exit 3, nothing written) unless HOST is a state target (`HPS::State::targets`: a paired host of type BSL that
+is not the host `ips_active_host` names) whose float daemon answers, which is warm, ready, not held, not moving and has `IPS_FLOAT=on`, and which hears an
+authenticated active beacon from the host this boot server runs on; and unless the state is not frozen by a person (a freeze with another reason than
+`move`) and the float key is readable. Then, in this order:
+
+1. `hps-state freeze --reason move` (the function behind it): nothing changes during the move, and the seed on HOST copies `FREEZE`.
+2. The state is pushed to HOST (`HPS::State::push_all`, up to 5 tries 3 seconds apart) and the call waits (up to 10 looks 3 seconds apart) until the float
+   report of HOST shows that generation as the replica it holds, warm and ready. A failure here thaws what this call froze and stops.
+3. A signed grant for HOST: `host`, `from` (the active host), `generation` and a random `nonce`, authenticated with HMAC-SHA256 under the float key. It is
+   not a file of the state set (the state is frozen and pushed already): it is given as arguments of an allowlisted layer script call to HOST,
+   `bootstrap-ips-move --grant --from H --generation N --nonce X --mac M --apply`, which stores `<state>/float.grant` with `until` = now + 120 seconds by
+   HOST's clock. The script does not check the MAC; the float daemon of HOST does, with the key of its own replica and its own host name. A failure thaws.
+4. What will happen and how to check is printed, and then, as the last call, `bootstrap-ips-move --stop-active --apply` on the layer host this boot server
+   runs on. It makes the mark `<state>/float.moving` and has systemd stop `hps-ips.service` 5 seconds later (a transient timer of `systemd-run`, so that the
+   answer can leave the container first). That stop ends the boot server and this very call: the verb waits at most 15 seconds, a timeout is no failure, and
+   the state stays frozen for HOST to thaw. A stop call that is refused thaws the state again. Nothing is called after it.
+
+What the float daemons do:
+
+- The old active host: its daemon sees `float.moving`, treats the stop as planned, does not start the unit again while the mark stands (the decision `held`,
+  reason `moving`; it beacons `held`), takes the service address off the bridge (not the host's own) once the unit is stopped, and notes its `srv/` as the
+  one of a returning instance. The mark goes when another instance is heard `active` (or after 600 seconds with none, when the rules apply again). The
+  first replica the host then receives has a generation that differs from its `srv/`: the returning-instance rule archives it
+  (`archive/<time>-gen<N>`, the issue `ips-met` with `how=returning`), and the host is warm.
+- HOST: its daemon takes the grant when the MAC is right for its own host name, it has not run out, and the replica it holds is the generation the grant
+  names. With no active or starting beacon heard in the last three beacon intervals plus one second it takes over at once (`HPS::Float::decide`, the action
+  `takeover` with the reason `grant from=H generation=N`): no `ips_float_takeover_seconds` wait, no DHCP probe and no election. It beacons `starting`, runs
+  `bootstrap-ips-seed --takeover --apply`, starts `hps-ips.service` (the address and the gratuitous ARP are `hps-ips-launch`'s) and beacons `active`. A grant that
+  has a wrong MAC, is for another host or has run out is removed and logged once.
+- The new boot server starts frozen (the seed carries `FREEZE`, reason `move`). The last step of the verb, `hps-state thaw`, cannot run on the old boot
+  server, so the float daemon of HOST makes it: when HOST is active it writes `<state>/float.thaw` (from the grant, valid 900 seconds) and, when `srv/hps-config/FREEZE`
+  has the reason `move`, runs `ips-op hps-state thaw` (the layer's way into its container, `ips-op`) every 5 seconds until it works. A freeze with another reason is
+  never thawed here. The log line is `HPS-ISSUE open kind=ips-moved host=<new> from=<old> generation=<n> seconds=<n> severity=warning` (`docs/ISSUES.md`).
+
+Where the code gives a simpler correct order than the ADR's sentence ("on the active instance's side, a final push, stop, and a `starting` grant"): the grant is
+made and sent before the stop (the grant outlives the stop by its 120 seconds and the old instance cannot send anything afterwards), the stop is the last call,
+and the thaw is the new instance's, not the verb's. `hps-bootstrap ips-float HOST` (against the new boot server) shows `role active`; while a move is under way
+the daemon's table and `ips-float` show `float: move moving yes|no   grant yes|no   thaw yes|no`. `t/594-float-move.t`, `scripts/tests/test_bsl4_23_ips_move.bats`.
 
 ### What is built
 
@@ -1368,18 +1438,19 @@ equal content that does not), `scripts/tests/test_bsl4_21_ips_float_archive.bats
 
 ### What is not built
 
-- No `--move` and no update rule (piece 6).
+- The DR form (piece 7: an instance on another segment, the cluster keys `ips_dr_takeover` and `ips_dr_takeover_seconds`) is not built.
+- The proof on two test layer hosts (piece 8) is not made. The planned move and the update rule (piece 6) have run only against shims of the layer's
+  calls (`t/594-float-move.t`, `t/522-bootstrap-update-verb.t`) and on no host; the time from the stop call to a serving instance is not measured. The
+  thaw after a move goes through the container and needs `IPS_OP=yes` on the target (`ips-net HOST --allow-op`); without it the new boot server stays
+  frozen, serves and boots known nodes, and a person runs `hps-state thaw` on it.
+- After a move the old host archives its `srv/` when the first replica it receives has arrived (`t/590-float-meeting.t` covers the archive); the archive of
+  that case after a move is not driven end to end by a test.
 - With `IPS_FLOAT` off, `hps-ips.service` starts as it did: when `init` starts it, with `bootstrap-ips-prepare` refusing while another DHCP server
   answers. Nothing turns the switch on by itself: a person runs `ips-float HOST --enable` on each host.
-- A warm host that was never seeded has no `srv/`: `ips-seed --code` and `ips-resources` refuse it ("this host is not seeded"), so `hps-ips-warm` fails for it
-  (logged, backed off, `warm-not-ready` after three intervals) until a person has run `ips-seed HOST --from-replica --apply` once. The loop makes no `srv/`.
 - The image is loaded into the store by the loop; the float daemon trusts the record `image-loaded` and does not ask podman. An image removed from the store
   by hand stays recorded until the next `bootstrap-ips-load`.
 - The code is compared by id (the sha256 of the tarball of this boot server'''s tree, made at the pass): a target that holds the same id is not sent it.
   The beacon says ready for a code that is there, not for the same code as the active instance'''s; the loop is what keeps it the same.
-- `HPS::Bootstrap::Deploy::refuse_holder` does not read the beacons yet.
-- The DR form (piece 7) and the proof on two test layer hosts (piece 8).
-- The cluster keys `ips_dr_takeover` and `ips_dr_takeover_seconds`.
 - After a meeting or a return, a replica that has the generation of the archived `srv/` and other content is refused by the receiver as a split ("the two
   states have the same generation and differ"); `hps-state resync` does not exist (`docs/STATE.md`, "After a split"). Two instances that both start at the
   same moment are met by the rule above once both are active.
@@ -1853,6 +1924,8 @@ actions/bootstrap-host-vm
 actions/bootstrap-ips-float
 actions/bootstrap-ips-load
 actions/bootstrap-ips-image
+actions/bootstrap-ips-load
+actions/bootstrap-ips-move
 actions/bootstrap-ips-net
 actions/bootstrap-ips-prepare
 actions/bootstrap-ips-resources
@@ -2252,8 +2325,8 @@ Tests: `scripts/tests/test_lrb_03_layer_logs.bats`.
   rollback is then the operator's.
 - A pair with one disk gone: the update writes the boot partitions it finds (`hps-boot`, `hps-boot-b`), so the returning disk holds the
   old slot until the next update writes both; the mirror of `hps-persist` and `hps-state` is not consulted.
-- The rule that an update refuses to name the holder of the boot server is NOT enforced: the holder and standby state is not built, and
-  `refuse_holder` is a hook that refuses nothing. The standby-first order is the operator's.
+- The rule that an update refuses to name the holder of the boot server reads the cluster key `ips_active_host`, which the boot server writes at its
+  start: a boot server that has not started since the key was added has none, and the rule then refuses nothing. `--force-holder` overrides it.
 - The overlay fault of the container store is established and fixed in code, and unproven on a host. Established: lab job 49 (a real disk
   host of the layer, 8 December 2026) failed `podman load` in `bootstrap-ips-prepare` with `'overlay' is not supported over overlayfs, a
   mount_program is required`, because the live-boot root is an overlayfs and podman's default storage is on it; the unit then looped every
