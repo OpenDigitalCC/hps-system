@@ -13,7 +13,11 @@
 # heal", "The lone-host rule", "Two active instances meet"; docs/BOOTSTRAP.md, "The floating boot server"). What it does with the
 # decision: takeover and start-alone beacon "starting", run bootstrap-ips-seed --takeover --apply (when the replica is to be copied)
 # and systemctl start hps-ips.service (hps-ips-launch writes the holder file, puts the address on the bridge and sends gratuitous ARP),
-# then beacon "active"; demote stops the unit; the rest start nothing. The DHCP probe is hps-dhcp-guard probe, the router check is
+# then beacon "active"; demote stops the unit and, when it has stopped, takes the service address off the bridge (not the host's own), moves
+# srv/ to archive/<time>-gen<N> (HPS::Float::Archive), logs the marker of the issue ips-met and becomes warm; with ips_meeting_rule=person it also
+# makes the hold mark; the report of the difference (archive/<name>.diff) is written when the winner's replica has arrived. A host that holds a
+# srv/ from an earlier time as active and is not active when the daemon starts archives it in the same way when the first replica it receives
+# has another generation or other content (nothing is archived when they are equal). The rest start nothing. The DHCP probe is hps-dhcp-guard probe, the router check is
 # arping. A hold mark (<state>/float.hold) makes the instance report "held": it never takes over and never starts alone, and it does
 # not stop a running container.
 #
@@ -41,7 +45,7 @@
 #
 # Test hooks (nothing else): HPS_PERSIST, HPS_FLOAT_SYSTEMCTL (the systemctl command), HPS_FLOAT_TABLE (the table file),
 # HPS_FLOAT_SECONDS (beacon interval overriding the cluster key), HPS_FLOAT_SEED (bootstrap-ips-seed), HPS_GUARD (hps-dhcp-guard),
-# HPS_FLOAT_ARPING (arping).
+# HPS_FLOAT_ARPING (arping), HPS_FLOAT_IP (ip).
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -56,6 +60,7 @@ use Socket qw(SOL_SOCKET SO_BROADCAST SO_REUSEADDR inet_aton pack_sockaddr_in);
 use POSIX qw(WNOHANG);
 use Time::HiRes ();
 use HPS::Float ();
+use HPS::Float::Archive ();
 
 use constant SO_BINDTODEVICE => 25;    # Linux; Socket does not export it everywhere
 
@@ -122,6 +127,81 @@ sub probe_router ($arping, $bridge, $router) {
     return 0;
 }
 
+# an id of the replica held: the generation directory replica/current names and the MANIFEST's size and time; another when a replica arrives
+sub replica_id ($state) {
+    my $l = readlink("$state/replica/current") // '-';
+    my @st = stat("$state/replica/current/MANIFEST");
+    return "$l:" . ($st[9] // 0) . ':' . ($st[7] // 0);
+}
+
+sub read_kv ($file) {
+    my %c;
+    open(my $fh, '<', $file) or return \%c;
+    while (my $l = <$fh>) {
+        chomp $l;
+        $c{$1} = $2 if $l =~ /\A([A-Z][A-Z0-9_]*)=([^\s]*)\z/;
+    }
+    close $fh;
+    return \%c;
+}
+
+# The container's address is put on the bridge by hps-ips-launch start (<state>/ips.env: IFACE, ADDRESS) and stays there when the container
+# stops. The loser of a meeting takes it off again, unless it is the host's own address (HOST_ADDRESS): that one is the layer's and stays.
+sub drop_service_address ($ip, $state, $conf) {
+    my $env = read_kv("$state/ips.env");
+    my ($iface, $addr) = @{$env}{qw(IFACE ADDRESS)};
+    return 'the service address is not known (no usable ips.env): none removed'
+        unless defined $iface && defined $addr && $iface =~ /\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}\z/ && $addr =~ m{\A([0-9]{1,3}(?:\.[0-9]{1,3}){3})/[0-9]{1,2}\z};
+    my $bare = $1;
+    my $own = $conf->{HOST_ADDRESS};
+    $own =~ s{/.*}{} if defined $own;
+    return "the service address $bare is the host's own address: kept on $iface" if defined $own && $own eq $bare;
+    my $rc = run_quiet(1, $ip, 'addr', 'del', $addr, 'dev', $iface);
+    return $rc == 0 ? "the service address $addr is removed from $iface" : "the service address $addr could not be removed from $iface (exit $rc)";
+}
+
+# archive_and_report($state, $host, how =>, generation =>, with =>, with_generation =>, rule =>, keep =>): the srv/ of this host moved to
+# archive/<time>-gen<N> with its .meta, one marker line of the issue ips-met naming the archive, and the archives beyond the newest $keep
+# removed (oldest first, those this code made). Returns the archive or undef.
+sub archive_and_report ($state, $host, %a) {
+    my $r = eval {
+        HPS::Float::Archive::archive_srv($state, host => $host, generation => $a{generation}, winner => $a{with}, winner_generation => $a{with_generation},
+            how => $a{how}, rule => $a{rule}, now => time);
+    };
+    if (!$r) {
+        log_line('cannot archive srv/: ' . ($@ =~ s/\s+\z//r));
+        return;
+    }
+    log_line("srv/ (generation $a{generation}) is archived as $r->{path}; srv/hps-resources: " . ($r->{resources} || 'none'));
+    log_line("HPS-ISSUE open kind=ips-met host=$host with=$a{with} how=$a{how} generation_own=$a{generation} generation_with=$a{with_generation} archive=$r->{path} severity=warning");
+    my @gone = eval { HPS::Float::Archive::prune($state, keep => $a{keep}) };
+    log_line("archive $_ removed (more than $a{keep} archives; the oldest go first)") for @gone;
+    return $r;
+}
+
+# the hold mark, as bootstrap-ips-float --hold makes it
+sub write_hold ($state) {
+    my $tmp = "$state/float.hold.new.$$";
+    open(my $fh, '>', $tmp) or return 0;
+    my $ok = print {$fh} "held\n";
+    $ok = close($fh) && $ok;
+    unless ($ok && rename($tmp, "$state/float.hold")) {
+        unlink $tmp;
+        return 0;
+    }
+    return 1;
+}
+
+sub write_diff ($state, $name) {
+    my $n = eval { HPS::Float::Archive::diff_write($state, $name) };
+    if (!$n) {
+        log_line("cannot write the difference report of $name: " . ($@ =~ s/\s+\z//r));
+        return;
+    }
+    log_line("difference report $state/archive/$name.diff: only-archive=$n->{only_archive} only-replica=$n->{only_replica} differ=$n->{differ}");
+    return $n;
+}
+
 use constant JOB_SECONDS => 300;    # a takeover or a start that has not made this instance active in this time is given up and decided again
 
 sub main (@argv) {
@@ -168,7 +248,11 @@ sub main (@argv) {
     my $said_nokey = 0;
     my $start = time;
     my $mem = HPS::Float::new_mem($start);
-    my ($job, $next_beacon, $demote_at) = (undef, 0, undef);
+    my ($job, $next_beacon) = (undef, 0);
+    # $pend: this instance lost a meeting and its unit is being stopped; $ret: this host holds a srv/ from an earlier time as active and
+    # is not active now (a returning instance); %diff_retry: archives whose difference report failed, tried again later
+    my ($pend, $ret, $ret_init, $next_diff, %diff_retry) = (undef, undef, 0, 0);
+    my $ip_cmd = $ENV{HPS_FLOAT_IP} // 'ip';
     my (%probe, %router);
     my ($last_decision, $last_key, $last_election, $noroute_open) = (undef, '', undef, 0);
     local $SIG{TERM} = local $SIG{INT} = sub { exit 0 };
@@ -193,7 +277,13 @@ sub main (@argv) {
         my $hold = -e "$state/float.hold" ? 1 : 0;
         $rank = $o{rank} // $conf->{IPS_FLOAT_RANK} // 100;
         $rank = 100 unless $rank =~ /\A[0-9]{1,6}\z/;
+        my $rid_now = replica_id($state);    # read before the state is, so that the state read is at least that replica
         my $ls = HPS::Float::local_state($state, unit_active => unit_active($systemctl), cache => \%cache);
+        if (!$ret_init++ && !$o{once} && $ls->{role} ne 'active' && $ls->{srv_ok} && !-e "$state/live.holder") {
+            # a srv/ with a float key and a cluster name, and no container: this host was active at an earlier time
+            $ret = { rid => $rid_now };
+            log_line("a srv/ of generation $ls->{srv_generation} is held and this instance is not active: if the first replica it receives differs, srv/ is archived");
+        }
         my $interval = $ENV{HPS_FLOAT_SECONDS} // HPS::Float::beacon_seconds($ls->{tree}, $ls->{cluster});
         my $key = $ls->{key};
         my $role = $job ? 'starting' : ($hold && $ls->{role} ne 'active') ? 'held' : $ls->{role};
@@ -266,7 +356,7 @@ sub main (@argv) {
                 }
             }
         }
-        elsif (defined $key && defined $ls->{cluster} && !$o{once}) {
+        elsif (!$pend && defined $key && defined $ls->{cluster} && !$o{once}) {
             my $own = { host => $host, rank => $rank + 0, role => $ls->{role}, generation => $ls->{generation}, ready => $ls->{ready}, has_key => 1,
                 replica_ok => $ls->{replica_ok}, srv_ok => $ls->{srv_ok}, replica_generation => $ls->{replica_generation}, srv_generation => $ls->{srv_generation} };
             my $peers = [ values %{ $table->{peers} } ];
@@ -307,6 +397,7 @@ sub main (@argv) {
                 $send_beacon->($ls, 'starting', $interval);
                 $next_beacon = $now + $interval;
                 $job = { kind => $kind, started => $now, step => 'unit', from => $res->{from}, from_generation => $res->{from_generation}, gone_since => $res->{gone_since} };
+                $ret = undef;    # this instance serves again: it is no returning one
                 if (($res->{issue} // '') eq 'ips-lone-no-router') {
                     log_line("HPS-ISSUE open kind=ips-lone-no-router host=$host severity=warning");
                     $noroute_open = 1;
@@ -330,17 +421,67 @@ sub main (@argv) {
                     $job = undef;
                 }
             }
-            elsif ($res->{action} eq 'demote' && (!defined $demote_at || $now - $demote_at >= 60)) {
-                $demote_at = $now;
-                log_line("ips-met: another active boot server ($res->{reason}) beats this one: hps-ips.service is stopped and this instance becomes warm; "
-                    . 'archiving srv/ and the report of the files that differ are not built (piece 5 of docs/adr/0013-the-boot-server-floats.md)');
+            elsif ($res->{action} eq 'demote' && !$pend) {
+                $pend = { with => $res->{with}, with_generation => $res->{with_generation}, generation => $ls->{generation}, rule => $s->{meeting_rule},
+                    keep => $s->{keep_archives}, last_stop => $now };
+                log_line("ips-met: another active boot server ($res->{reason}) beats this one: hps-ips.service is stopped; then the service address is removed, srv/ is archived and this instance becomes warm"
+                    . ($pend->{rule} eq 'person' ? ' and stays held until it is released (ips_meeting_rule=person)' : ''));
                 run_quiet(1, $systemctl, 'stop', '--no-block', 'hps-ips.service');
+            }
+            # a returning instance: this host held a srv/ from an earlier time as active, and the first replica it receives is not that srv/
+            if ($ret && !$job && $ls->{role} ne 'active') {
+                my $win = 3 * $interval + 1;
+                my ($act) = sort { $b->{generation} <=> $a->{generation} || $a->{host} cmp $b->{host} } grep { $_->{role} eq 'active' && $now - $_->{heard} <= $win } values %{ $table->{peers} };
+                if (!$ls->{srv_ok}) { $ret = undef }
+                elsif ($ls->{replica_ok} && ($rid_now ne $ret->{rid} || ($act && $ls->{replica_generation} >= $act->{generation}))) {
+                    if ($ls->{srv_generation} == $ls->{replica_generation} && HPS::Float::Archive::same_set("$state/srv", "$state/replica/current")) {
+                        log_line("returning instance: srv/ (generation $ls->{srv_generation}) holds what the replica holds: nothing is archived");
+                    }
+                    else {
+                        my $r = archive_and_report($state, $host, how => 'returning', generation => $ls->{srv_generation}, with => ($act ? $act->{host} : '-'),
+                            with_generation => $ls->{replica_generation}, rule => 'auto', keep => $s->{keep_archives});
+                        write_diff($state, $r->{name}) if $r;
+                    }
+                    $ret = undef;
+                }
+            }
+        }
+        elsif ($pend && !$o{once}) {
+            # this instance lost a meeting: once the unit has stopped (stop-post removes the holder file) the address goes, srv/ is archived
+            if ($ls->{role} eq 'active' || -e "$state/live.holder" || unit_active($systemctl)) {
+                if ($now - $pend->{last_stop} >= 60) {
+                    $pend->{last_stop} = $now;
+                    log_line('hps-ips.service is still active: stopping it again');
+                    run_quiet(1, $systemctl, 'stop', '--no-block', 'hps-ips.service');
+                }
+            }
+            elsif ($now >= ($pend->{retry_at} // 0)) {
+                log_line(drop_service_address($ip_cmd, $state, $conf));
+                if ($pend->{rule} eq 'person' && !-e "$state/float.hold") {
+                    if (write_hold($state)) { log_line("the hold mark $state/float.hold is made (ips_meeting_rule=person): this instance stays held until hps-bootstrap ips-float HOST --release --apply") }
+                    else { log_line("cannot make the hold mark $state/float.hold") }
+                }
+                my $r = archive_and_report($state, $host, how => 'meeting', generation => $pend->{generation}, with => $pend->{with},
+                    with_generation => $pend->{with_generation}, rule => $pend->{rule}, keep => $pend->{keep});
+                if ($r) { $pend = undef; $ret = undef; $next_diff = 0 }
+                else { $pend->{retry_at} = $now + HPS::Float::FAIL_BACKOFF }
+            }
+        }
+        if (!$o{once} && !$pend && !$job && $now >= $next_diff) {
+            # the difference report of the newest archive, written when the replica of the winner has arrived
+            $next_diff = $now + 5;
+            my ($n) = reverse HPS::Float::Archive::pending_diffs($state);
+            if (defined $n && ($diff_retry{$n} // 0) <= $now && $ls->{replica_ok}) {
+                my $m = HPS::Float::Archive::meta_read(HPS::Float::Archive::dir($state) . "/$n.meta");
+                if ($ls->{replica_generation} >= ($m->{winner_generation} // 0)) {
+                    $diff_retry{$n} = $now + 300 unless write_diff($state, $n);
+                }
             }
         }
         eval {
             HPS::Float::peers_write($table, $table_file, updated => time, interval => $interval, host => $host, cluster => $ls->{cluster},
                 role => $role, generation => $ls->{generation}, ready => $ls->{ready}, rank => $rank + 0, boot_id => $boot_id,
-                key => (defined $key ? 'yes' : 'no'), seq => $seq, switch => $on, held => ($hold ? 'yes' : 'no'),
+                key => (defined $key ? 'yes' : 'no'), seq => $seq, switch => $on, state => $state, held => ($hold ? 'yes' : 'no'),
                 decision => $last_decision, election => $last_election, takeover_seconds => $s->{takeover_seconds},
                 lone_wait_seconds => $s->{lone_wait_seconds});
             1;

@@ -567,8 +567,8 @@ resolved when the target confirms the current generation. The age counts from th
 later of the target's last confirmed push and the first pass that saw it behind (the
 record's `behind_since`), not from the last confirmed push alone: on a cluster that
 has been quiet for an hour, every change would otherwise be a lag at once.
-`ips_state_keep_archives` (default 3, 1 to 20) is catalogued for `archive --keep` and
-read by nothing yet.
+`ips_state_keep_archives` (default 3, 1 to 20) bounds the archives of a `srv/` that lost
+(see "After a split"); `hps-state archive --keep N` takes its own count.
 
 ### A new key is copied before it is used
 
@@ -601,6 +601,31 @@ never created on a key that one disk host holds.
   nothing. A stored secret that is new but was refused is not checked again when it is
   read (only keys and cluster secrets are).
 
+## After a split
+
+A split is two boot servers that both served and both wrote state (`docs/adr/0013-the-boot-server-floats.md`, "Two active instances meet",
+"A returning instance"; `docs/BOOTSTRAP.md`, "The floating boot server"). Nothing is merged. The one that loses keeps what it wrote, apart, and takes
+the winner's state by the ordinary push.
+
+- When an active instance hears an authenticated `active` beacon of an instance that beats it (the higher generation, then the lower rank, then the
+  lower host name), the float daemon of its layer host stops its container. When the container has stopped (`stop-post` removed `<state>/live.holder`),
+  the daemon removes the service address from the bridge (not the host's own address), moves `<state>/srv` to `<state>/archive/<UTC time>-gen<N>` and
+  writes `<state>/archive/<same name>.meta`. The new `srv/` holds `hps-resources` only, renamed back from the old one (resources are not state). The
+  instance is warm: the receiver accepts the winner's push because the holder file is gone.
+- A host that was active, is not now and holds a `srv/` with a float key does the same when the first replica it receives has another generation or other
+  content than that `srv/`. With the same generation and content nothing is archived.
+- `<archive>.diff` is written when the winner's replica has arrived. It lists, by percent-encoded path only and never content, the files of the state set
+  that exist only in the archive (`only-archive`), only in the replica (`only-replica`) or differ (`differ`; size, then sha256), and ends with a line of
+  counts. The set is the one the copy carries (`HPS::State::Receive::in_set`: `hps-config` and `ctrl-exec` without jobs, services, locks, temporary
+  files, `tftp`, the per-host `state_generation` record and the other exclusions of "What moves it"). The issue `ips-met` names the archive path
+  (`docs/ISSUES.md`).
+- `ips_meeting_rule` (`auto`, the default, or `person`): with `person` the loser also makes `<state>/float.hold` and stays held until `hps-bootstrap
+  ips-float HOST --release --apply`.
+- `ips_state_keep_archives` (1 to 20, default 3): when a new archive is made, the older archives made by this code (those with a `.meta`), beyond that
+  count, are removed, oldest first with their `.meta` and `.diff`, and the newest never. Archives of `hps-state archive` are neither counted nor removed.
+  `hps-bootstrap ips-float HOST` lists the archives: name, generation, size, whether a report exists.
+- Nothing reads an archive. A person who wants a file back reads the report and copies it from `<archive>/` by hand.
+
 ## What is not built
 
 - The image of a bootstrap host and its deployment (step 13). Registering and pairing one by
@@ -608,12 +633,13 @@ never created on a key that one disk host holds.
 - The wiring of `bootstrap/allowlist` and the two scripts onto a disk host is the layer bundle's (`docs/BOOTSTRAP.md`, "The layer's
   bundle": the image holds none of them, the boot server serves them and `hps-node bundle-refresh <host>` brings a fix to a running host
   with no rebuild and no reboot); the encrypted state volume that `ips-state-receive` refuses without is not yet checked on a real host.
-- What happens after a split: the report of what differs, `hps-state resync`, the
-  holder test that replaces `live/.holder` (step 14). A copy never replaces the live
-  state of a host that holds the IPS, and a push to such a host is refused by the
-  receiver.
+- `hps-state resync`. After a split the loser's replica may hold the generation of the winner's state with other content (the loser's last replica was
+  the same generation as the winner's current one); the receiver then refuses the push ("the two states have the same generation and differ") until a
+  person removes `replica/` of that host. A copy never replaces the live state of a host that holds the IPS, and a push to such a host is refused by the
+  receiver (`live.holder`).
 - The state key and the network keys.
-- What `archive --keep` does with `ips_state_keep_archives`.
+- A warm instance whose `srv/` was archived and that takes over again gets its `srv/` from the replica by `bootstrap-ips-seed --takeover`, which keeps
+  `srv/hps-resources`; it does not read the archive.
 - The capability set of the bootstrap profile that `agent-setup` writes into `agent.conf`
   (`[profile X]`, X named by `bootstrap/allowlist`) is the node bundle's, as a safe default.
   It is to be derived from what the state and key scripts need once they have run on a real

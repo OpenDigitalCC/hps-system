@@ -62,6 +62,51 @@ use constant CHUNK_MAX => 1024 * 1024;
 use constant KEEP_GENERATIONS => 2;
 use constant HEADER => 'HPS-STATE-MANIFEST 1';
 
+#--- the set -------------------------------------------------------------------------
+# Which entries of a state root are in the set the copy carries (the rules; HPS::State::in_set calls this). It lives here so that a host
+# with this module alone can tell the set from the rest of a tree.
+
+my %EXCLUDED_DIR = map { $_ => 1 } qw(jobs services .lock);
+my @TEMP = (
+    qr/\.[0-9]+\.tmp\z/,                  # registry, issue and generation writers: <file>.<pid>.tmp
+    qr/\A\.tmp\.[0-9]+\.[0-9a-f]+\z/,     # keysafe: .tmp.<pid>.<hex>
+    qr/\.tmp\.[0-9]+\z/,                  # workload network files: <file>.tmp.<pid>
+    qr/\.tmp-[0-9]+\z/,                   # <file>.tmp-<pid>
+    qr/\A\.tmp-.+\.[0-9]+\z/,             # jobs: .tmp-<file>.<pid>
+);
+
+sub is_temp ($name) { return scalar grep { $name =~ $_ } @TEMP }
+
+# in_set($rel, $is_dir): is the entry (path relative to the state root) in the set?
+sub in_set ($rel, $is_dir) {
+    my @p = split m{/}, $rel;
+    if ($p[0] eq 'hps-config') {
+        return 1 if @p == 1;
+        # Files whose writer does not move the counter and cannot be made to (docs/STATE.md, "What moves it"):
+        # the boot loaders copied from the image and the pins at every start (tftp/); the known_hosts file that
+        # ssh writes for a BMC console (bmc/known_hosts-<mac>); the fingerprint count_external keeps.
+        return 0 if $p[1] eq 'tftp';
+        return 0 if !$is_dir && @p >= 3 && $p[-2] eq 'bmc' && $p[-1] =~ /\Aknown_hosts-/;
+        return 0 if @p == 2 && $p[1] eq '.ctrl-exec-fingerprint';
+        return 0 if grep { $EXCLUDED_DIR{$_} } @p[1 .. $#p - ($is_dir ? 0 : 1)];
+        return 0 if $is_dir ? $EXCLUDED_DIR{ $p[-1] } : $p[-1] =~ /\.lock\z/ || is_temp($p[-1]);
+        # What the sender records of its own pushes (push_all) is no part of what it sends: the copy of
+        # a generation then has one content however many targets were sent to and in whatever order.
+        return 0 if !$is_dir && $p[-1] eq 'state_generation.json' && @p == 6 && $p[1] eq 'clusters' && $p[3] eq 'hosts';
+        # The marker of a key whose copy to the other disk hosts is not confirmed (HPS::State::KeyWait): the
+        # sender's own business, and it ends when the copy is confirmed.
+        return 0 if !$is_dir && $p[-1] =~ /\.pending\z/ && grep { $_ eq 'keysafe' } @p[ 1 .. $#p - 1 ];
+        return 1;
+    }
+    if ($p[0] eq 'ctrl-exec') {
+        return 1 if @p == 1;
+        return 0 unless $p[1] eq 'conf' || $p[1] eq 'state';
+        return 0 if @p >= 3 && $p[1] eq 'state' && ($p[2] eq 'runs' || $p[2] eq 'locks');
+        return 1;
+    }
+    return 0;
+}
+
 #--- the manifest -----------------------------------------------------------------
 
 sub enc ($s) {

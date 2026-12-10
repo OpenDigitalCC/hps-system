@@ -9,6 +9,7 @@ HPS::Registry
 HPS::Registry::Keys
 HPS::Generation
 HPS::Float
+HPS::Float::Archive
 HPS::Freeze
 HPS::ClusterConfig
 HPS::Log

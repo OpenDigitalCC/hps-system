@@ -1229,7 +1229,7 @@ running container.
 ## The floating boot server
 
 The decision is in `docs/adr/0013-the-boot-server-floats.md`: the boot server runs on one layer host of a segment, the others hold a current replica and
-watch it, and a warm one takes over when the active one is gone. Three of its eight pieces are built. The rest is not.
+watch it, and a warm one takes over when the active one is gone. Four of its eight pieces are built (1 to 3 and 5). The rest is not.
 
 ### What is built
 
@@ -1289,8 +1289,8 @@ The decision loop (piece 3):
   first when it is newer than `srv/`); none means `refuse-no-router`, and it asks again every 15 seconds. With no `network_upstream_router` set it starts
   after the wait and logs the marker of the issue `ips-lone-no-router`. A cluster that names no other layer host starts at once.
 - An active instance (the holder file, the unit active) that hears an `active` beacon from another host keeps serving when its generation is higher, or
-  equal with the lower rank, or equal with the lower host name; the other one stops its unit (`systemctl stop`) and becomes warm. Archiving its `srv/`
-  and the report of the files that differ are not built (piece 5): the event is logged as `ips-met` and nothing is archived.
+  equal with the lower rank, or equal with the lower host name; the other one stops its unit (`systemctl stop`) and becomes warm ("The meeting of two
+  active instances and the returning instance", below).
 - `--hold` makes `<state>/float.hold` on the state volume: the instance beacons `held`, takes no part in an election, never takes over and never starts
   alone, and a container that runs is not stopped. `--release` removes it.
 - The daemon reads the cluster keys `ips_float_takeover_seconds`, `ips_lone_wait_seconds`, `network_upstream_router` and `ips_float_beacon_seconds`
@@ -1302,8 +1302,41 @@ The decision loop (piece 3):
 - `hps-bootstrap ips-float HOST` and the `float:` group of `ips-status` also print the switch, the hold, the last decision with its reason and its age,
   and the last election (the winner and the candidates).
 
+The meeting of two active instances and the returning instance (piece 5):
+
+- The loser of a meeting (`demote`) stops its unit, and the daemon waits until the unit is stopped and `<state>/live.holder` is gone (it asks for the stop
+  again every 60 seconds). Then, in this order: it takes the service address off the bridge (`ip addr del ADDRESS dev IFACE` of `<state>/ips.env`), and
+  only when that address is not the host's own (`HOST_ADDRESS`; the layer's own address stays); with `ips_meeting_rule=person` it makes the hold mark;
+  it moves `<state>/srv` to `<state>/archive/<UTC time>-gen<N>` (`N` is the generation of that `srv/`; a rename on the one volume; a suffix `-2` is added
+  when the name exists) and writes `<state>/archive/<same name>.meta`: host, its generation, the winner's host and generation, `how` (`meeting` or
+  `returning`), the rule, the time, the size and what became of `hps-resources`.
+- `srv/hps-resources` is large and is not state. It is not in the archive: the fresh `srv/` that is made in the place of the old one holds it, moved back by
+  a rename (never a copy), and nothing else. The next seed (`bootstrap-ips-seed`, which keeps `srv/hps-resources` across a seed) and the next delivery of
+  resources find it where they always do, and a `srv/` of that form is not a seeded one (it has no float key).
+- The difference report. When the next replica has arrived from the winner (the replica verifies and its generation is at least the generation the
+  winner beaconed at the meeting), the daemon writes `<archive>.diff`: one line each for the files of the state set (`hps-config` and `ctrl-exec`, by the
+  rules of the copy, `HPS::State::Receive::in_set`) that exist only in the archive (`only-archive`), only in the replica (`only-replica`) or differ
+  (`differ`), by percent-encoded path, then a line of counts. Files are compared by size and then sha256; no content is in the report; nothing is merged.
+- One marker line, `HPS-ISSUE open kind=ips-met host=H with=WINNER how=meeting|returning generation_own=N generation_with=M archive=PATH severity=warning`,
+  is logged per archive (`docs/ISSUES.md`). The loser stays held with `ips_meeting_rule=person` until `hps-bootstrap ips-float HOST --release --apply`; with
+  `auto` (the default) it is warm at once and takes the winner's push.
+- A returning instance: when the float daemon starts on a host that is not active and holds a `<state>/srv` with a float key and a cluster name and no
+  `live.holder`, it notes that. When the first replica it receives (the replica held changes, or it is at least the generation of the active instance it
+  hears) has another generation than that `srv/`, or the same generation and other content, `srv/` is archived in the same way (`how=returning`) and the
+  report is written at once. With the same generation and the same content nothing is archived and the log says so. A host that starts its own container
+  first (a takeover, or alone) is not a returning instance.
+- `ips_state_keep_archives` (1 to 20, default 3) bounds the archives: when a new one is made, the older archives that this code made (those with a `.meta`),
+  beyond that count, are removed oldest first with their `.meta` and `.diff`, and the newest never. Archives made by `hps-state archive` are neither counted
+  nor removed. Nothing else removes an archive.
+- `hps-bootstrap ips-float HOST` (and `--json`) lists the archives: name, generation, size and whether a report exists (`float: archive NAME generation N
+  size B diff yes|no`).
+- The layer carries `HPS::Float::Archive` beside `HPS::Float` (`bootstrap/perl-modules`); the rules of the state set moved from `HPS::State` to
+  `HPS::State::Receive` (core modules only), which `HPS::State::in_set` calls.
+
 Tests: `t/585-float-beacon.t`, `t/586-float-daemon.t`, `t/587-float-decide.t`, `t/588-float-takeover.t` (five daemons on loopback with shims for the seed,
-`systemctl`, the probe and `arping`: the active one stops beaconing and exactly one of the others takes over), `t/538-bootstrap-ips-verbs.t`,
+`systemctl`, the probe and `arping`: the active one stops beaconing and exactly one of the others takes over), `t/589-float-archive.t` (the move, the
+report, the list and the retention), `t/590-float-meeting.t` (five daemons: two losers, one with each rule, a returning instance that archives and one with
+equal content that does not), `scripts/tests/test_bsl4_21_ips_float_archive.bats`, `t/538-bootstrap-ips-verbs.t`,
 `scripts/tests/test_bsl4_19_ips_holder.bats`, `scripts/tests/test_bsl4_20_ips_float_switch.bats`, `t/391-state-copy.t`, `t/393-state-targets.t`,
 `t/394-bootstrap-state-scripts.t`, `scripts/tests/test_bsl4_04_ips_seed.bats`, `scripts/tests/test_bsl4_07_ips_status.bats`.
 
@@ -1314,12 +1347,12 @@ Tests: `t/585-float-beacon.t`, `t/586-float-daemon.t`, `t/587-float-decide.t`, `
   answers. Nothing turns the switch on by itself: a person runs `ips-float HOST --enable` on each host.
 - Warm readiness beyond the replica (the code, the resources and the image kept current by the active instance; the `warm-not-ready` issue)
   (piece 4).
-- The meeting of two active instances and the returning instance (piece 5). `HPS::Bootstrap::Deploy::refuse_holder` does not read the beacons yet.
+- `HPS::Bootstrap::Deploy::refuse_holder` does not read the beacons yet.
 - The DR form (piece 7) and the proof on two test layer hosts (piece 8).
-- The cluster keys `ips_meeting_rule`, `ips_dr_takeover` and `ips_dr_takeover_seconds`.
-- The meeting of two active instances beyond the stop of the loser (piece 5): the loser's `srv/` is not moved to `archive/`, no report of the files that
-  differ is made, no issue `ips-met` is raised (the event is a log line only) and `ips_meeting_rule=person` does not exist. Two instances that both start at the same moment are met by the
-  rule above once both are active.
+- The cluster keys `ips_dr_takeover` and `ips_dr_takeover_seconds`.
+- After a meeting or a return, a replica that has the generation of the archived `srv/` and other content is refused by the receiver as a split ("the two
+  states have the same generation and differ"); `hps-state resync` does not exist (`docs/STATE.md`, "After a split"). Two instances that both start at the
+  same moment are met by the rule above once both are active.
 - A hold on the state volume is a file: a host whose state volume is not mounted has no hold, and no replica either, so it starts nothing.
 - The time from the loss of the active one to a serving one is not measured (piece 8): the bound, one probe, the seed, the unit's start and the image's
   load are in it.

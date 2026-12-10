@@ -286,6 +286,7 @@ sub beacon_seconds ($tree, $cluster) {
 
 use constant DEFAULT_TAKEOVER_SECONDS => 20;
 use constant DEFAULT_LONE_WAIT_SECONDS => 120;
+use constant DEFAULT_KEEP_ARCHIVES => 3;
 use constant ELECTION_WAIT => 10;      # seconds a loser waits for the winner's "starting" beacon before it elects again without that host
 use constant ROUTER_RETRY  => 15;      # seconds between two tries of the router check of a lone host that found no answer
 use constant PROBE_TTL     => 5;       # seconds a DHCP probe result stands
@@ -303,6 +304,17 @@ sub takeover_seconds ($tree, $cluster) { return _cluster_int($tree, $cluster, 'i
 
 # lone_wait_seconds($tree, $cluster): ips_lone_wait_seconds, 10..3600, default 120
 sub lone_wait_seconds ($tree, $cluster) { return _cluster_int($tree, $cluster, 'ips_lone_wait_seconds', 10, 3600, DEFAULT_LONE_WAIT_SECONDS) }
+
+# meeting_rule($tree, $cluster): ips_meeting_rule, "auto" (the default) or "person": what the loser of a meeting of two active instances
+# does after it has archived its srv/ (auto: becomes warm and takes the winner's push; person: the same, and stays held until released)
+sub meeting_rule ($tree, $cluster) {
+    return 'auto' unless defined $tree && defined $cluster;
+    my $v = _json_value("$tree/hps-config/clusters/$cluster/cluster.db/ips_meeting_rule.json");
+    return defined $v && !ref $v && $v eq 'person' ? 'person' : 'auto';
+}
+
+# keep_archives($tree, $cluster): ips_state_keep_archives, 1..20, default 3: how many archives of a srv/ this host keeps
+sub keep_archives ($tree, $cluster) { return _cluster_int($tree, $cluster, 'ips_state_keep_archives', 1, 20, DEFAULT_KEEP_ARCHIVES) }
 
 # upstream_router($tree, $cluster): network_upstream_router (an IPv4 address) or undef when it is not set or is not an address
 sub upstream_router ($tree, $cluster) {
@@ -346,6 +358,8 @@ sub settings ($tree, $cluster, $host, %o) {
         takeover_seconds => takeover_seconds($tree, $cluster),
         lone_wait_seconds => lone_wait_seconds($tree, $cluster),
         election_wait => ELECTION_WAIT,
+        meeting_rule => meeting_rule($tree, $cluster),
+        keep_archives => keep_archives($tree, $cluster),
         router => $router,
         others => other_layer_hosts($tree, $cluster, $host),
     };
@@ -426,7 +440,7 @@ sub decide (%a) {
         return _r('stay-active', 'switch-off') unless $s->{switch} eq 'on';
         my @act = grep { $_->{role} eq 'active' && $now - $_->{heard} <= $win } @peers;
         for my $p (sort { $a->{host} cmp $b->{host} } @act) {
-            return _r('demote', "met-active host=$p->{host} generation=$p->{generation}", with => $p->{host}) if beats($p, $own);
+            return _r('demote', "met-active host=$p->{host} generation=$p->{generation}", with => $p->{host}, with_generation => $p->{generation}) if beats($p, $own);
         }
         return _r('stay-active', 'met-active-wins') if @act;
         return _r('stay-active', $s->{held} ? 'held-running' : 'serving');

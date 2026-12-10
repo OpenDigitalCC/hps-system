@@ -21,19 +21,23 @@
 #   float: generation <n>   ready <yes|no>   rank <n>
 #   float: host <name>   cluster <name>   key <yes|no>
 #   float: dropped mac <n> cluster <n> sequence <n> malformed <n>
+#   float: archives <n>
+#   float: archive <name> generation <n> size <bytes|unknown> diff <yes|no> [(made by hps-state archive)]    (one per archive, oldest first)
 #   float: peers <n>
 #   float: peer <host> role <r> generation <n> rank <n> ready <yes|no> seq <n> age <s>s
 # With no table (the daemon never ran, or /run was cleared) the role line says "not known" and no peer is listed; a table older
 # than three beacon intervals is said to be stale.
 # Exit: 0 answered, 2 usage.
 #
-# Test hooks (nothing else): HPS_FLOAT_TABLE (the table file), HPS_FLOAT_SYSTEMCTL (the systemctl command).
+# Test hooks (nothing else): HPS_FLOAT_TABLE (the table file), HPS_FLOAT_SYSTEMCTL (the systemctl command), HPS_IPS_DIR (the state volume),
+# HPS_PERSIST.
 use strict;
 use warnings;
 use FindBin qw($RealBin);
 use lib "$RealBin/../lib/perl", "$RealBin/../../lib/perl", '/usr/local/lib/perl';
 use JSON::PP ();
 use HPS::Float ();
+use HPS::Float::Archive ();
 
 my %o;
 for my $a (@ARGV) {
@@ -62,7 +66,23 @@ my $unit = 'unknown';
 }
 my $d = HPS::Float::peers_read($file, time);
 my $stale = $d && defined $d->{table_age} && $d->{interval} && $d->{table_age} > 3 * $d->{interval} + 2 ? 1 : 0;
+# the archives of a srv/ that lost a meeting or came back stale (HPS::Float::Archive): name, generation, size, whether a difference report exists.
+# The state volume is the one the daemon names in its table (state), else STATE_MOUNT of bootstrap.conf; HPS_IPS_DIR overrides both.
+my $state = $ENV{HPS_IPS_DIR} // ($d ? $d->{state} : undef);
+if (!defined $state) {
+    my $conf = ($ENV{HPS_PERSIST} // '/hps-persist') . '/bootstrap.conf';
+    if (open(my $cf, '<', $conf)) {
+        while (my $l = <$cf>) { $state = $1 if $l =~ /\ASTATE_MOUNT="?(\/[A-Za-z0-9_.\/-]+)"?\s*\z/ }
+        close $cf;
+    }
+}
+my @archives;
+if (defined $state && $state =~ m{\A/[A-Za-z0-9_./-]+\z} && $state !~ /\.\./) {
+    @archives = map { +{ name => $_->{name}, generation => $_->{generation} + 0, size => (defined $_->{size} ? $_->{size} + 0 : undef), diff => $_->{diff},
+        ours => ($_->{ours} ? JSON::PP::true : JSON::PP::false), winner => $_->{winner}, archived => $_->{archived} } } eval { HPS::Float::Archive::list($state) };
+}
 my %out = (
+    archives => \@archives,
     unit => $unit, known => $d ? JSON::PP::true : JSON::PP::false, stale => $stale ? JSON::PP::true : JSON::PP::false,
     role => $d->{role} // 'not known', generation => $d->{generation} // 0, ready => $d->{ready} // 'no', rank => $d->{rank} // 0,
     host => $d->{host}, cluster => $d->{cluster}, key => $d->{key} // 'no', interval => $d->{interval}, table_age => $d->{table_age},
@@ -88,6 +108,11 @@ print "${prefix}election " . (ref $el eq 'HASH' ? "winner $el->{winner} candidat
 print "${prefix}generation $out{generation}   ready $out{ready}   rank $out{rank}\n";
 print "${prefix}host " . ($out{host} // '-') . "   cluster " . ($out{cluster} // '-') . "   key $out{key}\n";
 print "${prefix}dropped mac " . ($dr->{mac} // 0) . ' cluster ' . ($dr->{cluster} // 0) . ' sequence ' . ($dr->{sequence} // 0) . ' malformed ' . ($dr->{malformed} // 0) . "\n";
+print "${prefix}archives " . scalar(@archives) . "\n";
+for my $a (@archives) {
+    print "${prefix}archive $a->{name} generation $a->{generation} size " . (defined $a->{size} ? $a->{size} : 'unknown') . " diff $a->{diff}"
+        . ($a->{ours} ? '' : ' (made by hps-state archive)') . "\n";
+}
 print "${prefix}peers " . scalar(@{ $out{peers} }) . "\n";
 for my $p (@{ $out{peers} }) {
     print "${prefix}peer $p->{host} role $p->{role} generation $p->{generation} rank $p->{rank} ready $p->{ready} seq $p->{seq} age $p->{age}s\n";

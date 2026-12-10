@@ -223,8 +223,10 @@ my @CATALOGUE = (
         prompt => 'Seconds with no active or starting beacon and no DHCP answer after which a warm boot server instance takes over (6-600)', rule => 'int:6..600', default => '20'),
     _q(key => 'ips_lone_wait_seconds', group => 'operator', menu => 0,
         prompt => 'Seconds a boot server instance that has heard no other instance waits from its start before it checks the upstream router and starts alone (10-3600)', rule => 'int:10..3600', default => '120'),
+    _q(key => 'ips_meeting_rule', group => 'operator', menu => 0,
+        prompt => 'What the loser of a meeting of two active boot server instances does after it has archived its srv/: auto (becomes warm) or person (becomes warm and stays held until released)', rule => 'enum:auto,person', default => 'auto'),
     _q(key => 'ips_state_keep_archives', group => 'operator', menu => 0,
-        prompt => 'Archived states a disk host keeps (archive --keep; 1-20)', rule => 'int:1..20', default => '3'),
+        prompt => 'Archives of a srv/ that lost a meeting or came back stale that a disk host keeps (the oldest go first, the newest never; 1-20)', rule => 'int:1..20', default => '3'),
     _q(key => 'held_reboot_after_audit', group => 'onboarding', menu => 0,
         prompt => 'Reboot the audit image after the IPS accepts its audit (false keeps it up for inspection)', rule => 'bool', default => 'true'),
 
