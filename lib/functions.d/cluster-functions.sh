@@ -278,19 +278,27 @@ list_cluster_hosts() {
   local original_active
   original_active=$(get_active_cluster_name) || true
   
-  # Set target cluster as active
-  set_active_cluster "$cluster_name" || {
-    hps_log error "Cannot set cluster: $cluster_name"
-    return 1
-  }
-  
+  # The named cluster is the active one already: nothing to switch and nothing to write. The switch is a registry
+  # write, which a frozen state refuses (docs/STATE.md, "The freeze"); it stopped dns_regenerate at a frozen start
+  # before /etc/resolv.conf was written, so a boot server that started frozen resolved no host name.
+  local switched=0
+  if [[ "$original_active" != "$cluster_name" ]]; then
+    set_active_cluster "$cluster_name" || {
+      hps_log error "Cannot set cluster: $cluster_name"
+      return 1
+    }
+    switched=1
+  fi
+
   # List hosts in target cluster
   host_registry list_all
   local result=$?
-  
+
   # Restore original active cluster
-  [[ -n "$original_active" ]] && set_active_cluster "$original_active" 2>/dev/null
-  
+  if (( switched )) && [[ -n "$original_active" ]]; then
+    set_active_cluster "$original_active" 2>/dev/null
+  fi
+
   return $result
 }
 

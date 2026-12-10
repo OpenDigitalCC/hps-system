@@ -169,6 +169,29 @@ teardown() {
   run ! grep -q '^search' "$HPS_RESOLV_CONF"
 }
 
+@test "a frozen start: the host list of the active cluster needs no registry write, so the files and resolv.conf are written" {
+  # the real list_cluster_hosts; set_active_cluster stands for the write a frozen state refuses and must not be called
+  get_active_cluster_name() { echo lab; }
+  set_active_cluster() { echo "set_active_cluster $*" >> "$CALLS"; return 2; }
+  host_registry() {
+    if [[ "$1" == list_all ]]; then cut -d'|' -f1 "$REG" | sort -u; return 0; fi
+    local line
+    line=$(grep -F "${1}|${3}=" "$REG" | tail -n1) || return 1
+    printf '%s\n' "${line#*=}"
+  }
+  # shellcheck disable=SC1091
+  source "$ROOT/lib/functions.d/cluster-functions.sh"
+  run dns_regenerate lab false
+  [ "$status" -eq 0 ]
+  grep -qx 'nameserver 10.100.1.1' "$HPS_RESOLV_CONF"
+  grep -q 'sch-001' "$DNS"
+  run ! grep -q set_active_cluster "$CALLS"
+  # another cluster than the active one still switches, and a refused switch is an error
+  run list_cluster_hosts other
+  [ "$status" -eq 1 ]
+  grep -q 'set_active_cluster other' "$CALLS"
+}
+
 @test "supervisor_reload_services reports a failing supervisorctl" {
   mkdir -p "$TEST_DIR/bin"
   printf '#!/bin/bash\necho "ERROR: no such process"\nexit 2\n' > "$TEST_DIR/bin/supervisorctl"
