@@ -50,7 +50,7 @@ sequence from 001 each day).
 | --- | --- |
 | `id` | `20261112-001` |
 | `key` | `<kind>:<value>:<value>...`, the values of the kind's key fields in order, e.g. `mirror-leg:tch-002:probe-tch-002-root` |
-| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `guest-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `ips-check`, `pool-no-redundancy`, or any kind a marker names |
+| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `guest-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `ips-check`, `pool-no-redundancy`, `ips-takeover`, `ips-lone-no-router`, or any kind a marker names |
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
@@ -150,6 +150,8 @@ Shipped:
 | (`from=ips`) `... check=zpool state=OK ZPOOL OK - n pools: <pool>=ONLINE` | resolve `zfs-pool` of that host and the first pool listed (an HPS storage host has one pool) |
 | `marker pool-no-redundancy warning host,pool` | the kind `hps-storage <host> pool-detach` opens itself on the IPS, keyed by host and pool, warning: a pool that was a mirror runs on one disk. No log line opens it and nothing heals it. `pool-attach` of that pool, or destroying it, resolves it (`docs/STORAGE-FAULTS.md`, "One disk out of a mirrored pool") |
 | `hps-node power-off` (no log line) | opens `power-off-not-done` keyed by host, urgent, when the BMC accepted a force-off but still reads on after `bmc_power_settle_seconds`: the host may still be running and nothing else says so. Nothing heals it; resolve it once the host is dealt with |
+| `marker ips-takeover warning host,from` | the float daemon of a layer host (`hps-ips-float`, whose journal the layer's log forward sends) logs `HPS-ISSUE open kind=ips-takeover host=<new active host> from=<old active host or -> generation_from=<n> generation_to=<n> seconds=<n> severity=warning` when a warm instance has taken over and is active (`docs/BOOTSTRAP.md`, "The floating boot server"): who took over, from whom, both generations and the seconds from the last beacon of the old one. Keyed by host and `from`, warning. Nothing resolves it; resolve it once read |
+| `marker ips-lone-no-router warning host` | the same daemon logs `HPS-ISSUE open kind=ips-lone-no-router host=<host> severity=warning` when a host that heard no other instance started alone after `ips_lone_wait_seconds` because the cluster has no `network_upstream_router`, and `HPS-ISSUE resolve kind=ips-lone-no-router host=<host>` when it hears another instance later. Keyed by host, warning |
 | `marker guest-paused warning host,guest` | a node marker of that kind, keyed by host and guest |
 | (`from=ips`, `each=1`) `hps-monitor: host=<h> check=vms state=WARNING ... \| ... <vm>_paused_ioerror=1` | open `guest-paused` keyed by host and guest (one per label of the line), warning; the reason is a field. Healed and resolved by state below, never by a rule |
 | (`from=ips`, `each=1`) `hps-monitor: host=<h> check=guest_nics state=WARNING ... \| ... <vm>_nic_off=1` | open `guest-nic-off-bridge` keyed by host and guest, warning, urgent after 10 minutes; the summary carries `fix=net-replug`. The same guest's `<vm>_nic_off=0` label resolves it |

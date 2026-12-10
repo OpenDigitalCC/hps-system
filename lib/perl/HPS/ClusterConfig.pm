@@ -105,6 +105,9 @@ my @CATALOGUE = (
         prompt => 'Static address range end (inside the DHCP network)', rule => 'ip'),
     _q(key => 'network_reserved', group => 'dhcp', menu => 0,
         prompt => 'Reserved addresses (IPv4, comma or space separated; may be empty)', rule => 'iplist', default => ''),
+    # The router of the segment, as the lone-host rule of the floating boot server asks it (docs/adr/0013-the-boot-server-floats.md).
+    _q(key => 'network_upstream_router', group => 'dhcp', menu => 0,
+        prompt => 'Address of the upstream router of the boot segment (IPv4; a lone boot server instance starts alone only when this answers ARP; empty: it starts after the wait and raises ips-lone-no-router)', rule => 'ip', default => ''),
 
     _q(key => 'network_storage_count', group => 'storage-networks',
         prompt => 'Number of storage networks to configure (1-10)', rule => 'int:0..10', default => '2',
@@ -216,6 +219,10 @@ my @CATALOGUE = (
     # The beacon of the floating boot server (docs/adr/0013-the-boot-server-floats.md): hps-ips-float of the bootstrap layer.
     _q(key => 'ips_float_beacon_seconds', group => 'operator', menu => 0,
         prompt => 'Seconds between the beacons of the float daemon of a disk host (1-60)', rule => 'int:1..60', default => '2'),
+    _q(key => 'ips_float_takeover_seconds', group => 'operator', menu => 0,
+        prompt => 'Seconds with no active or starting beacon and no DHCP answer after which a warm boot server instance takes over (6-600)', rule => 'int:6..600', default => '20'),
+    _q(key => 'ips_lone_wait_seconds', group => 'operator', menu => 0,
+        prompt => 'Seconds a boot server instance that has heard no other instance waits from its start before it checks the upstream router and starts alone (10-3600)', rule => 'int:10..3600', default => '120'),
     _q(key => 'ips_state_keep_archives', group => 'operator', menu => 0,
         prompt => 'Archived states a disk host keeps (archive --keep; 1-20)', rule => 'int:1..20', default => '3'),
     _q(key => 'held_reboot_after_audit', group => 'onboarding', menu => 0,

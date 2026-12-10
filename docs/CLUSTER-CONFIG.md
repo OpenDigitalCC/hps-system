@@ -458,6 +458,7 @@ keys may be empty.
 | `network_static_start` | dhcp | Static address range start (inside the DHCP network) | `ip` | - | no |
 | `network_static_end` | dhcp | Static address range end (inside the DHCP network) | `ip` | - | no |
 | `network_reserved` | dhcp | Reserved addresses (IPv4, comma or space separated; may be empty) | `iplist` | (empty) | no |
+| `network_upstream_router` | dhcp | Address of the upstream router of the boot segment, which a lone boot server instance asks by ARP before it starts alone (`docs/BOOTSTRAP.md`, "The floating boot server"; empty: it starts after the wait and raises `ips-lone-no-router`) | `ip` | (empty) | no |
 | `network_storage_count` | storage-networks | Number of storage networks to configure (1-10) | `int:0..10` | `2` | no |
 | `network_storage_base_vlan` | storage-networks | Storage network base VLAN ID (2-4094) | `int:2..4094` | `31` | no |
 | `network_storage_subnet_base` | storage-networks | Storage subnet base | `subnet_base` | from `network_storage_base_vlan` | no |
@@ -499,6 +500,8 @@ keys may be empty.
 | `run_records_keep_days` | monitoring | Days the ctrl-exec run records (one file per node call) are kept (1-3650; 0 keeps them for ever) | `int0:1..3650` | `7` | no |
 | `ips_state_sync_seconds` | operator | Seconds between the passes of `hps-state-sync`, which queue a push of the IPS state to the disk hosts that are behind (5-3600; `docs/STATE.md`) | `int:5..3600` | `15` | no |
 | `ips_float_beacon_seconds` | operator | Seconds between the beacons of the float daemon of a disk host (1-60; `docs/BOOTSTRAP.md`, "The floating boot server") | `int:1..60` | `2` | no |
+| `ips_float_takeover_seconds` | operator | Seconds with no active or starting beacon and no DHCP answer after which a warm boot server instance takes over (6-600; `docs/BOOTSTRAP.md`, "The floating boot server") | `int:6..600` | `20` | no |
+| `ips_lone_wait_seconds` | operator | Seconds from its start that a boot server instance which has heard no other instance waits before it checks the upstream router and starts alone (10-3600) | `int:10..3600` | `120` | no |
 | `ips_state_keep_archives` | operator | Archived states a disk host keeps (1-20; read by `hps-state archive --keep` in a later step, `docs/STATE.md`) | `int:1..20` | `3` | no |
 | `held_reboot_after_audit` | onboarding | Reboot the audit image after the IPS accepts its audit (false keeps it up for inspection) | `bool` | `true` | no |
 | `operator_api_listen` | operator | Address of this IPS where the ctrl-exec API listens with TLS for remote operators (empty: no remote operator; `docs/OPERATOR.md`) | `ip` | (empty) | no |
