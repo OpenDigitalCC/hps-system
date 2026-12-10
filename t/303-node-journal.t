@@ -84,11 +84,12 @@ for my $bad (0, 501, 1000, -1, 'x', '1.5', '', '5 ', '0x10') {
     my $r = $n->journal(unit => 'libvirtd');
     my @l = split /\n/, $r->{stdout};
     is($l[0], 'Started libvirt-guests.service.', 'a plain line is kept');
-    is_deeply([ @l[1 .. 5] ], [ ('[redacted]') x 5 ], 'hex digits, a secret name, a token, a PEM marker, a wide kernel line are hidden');
+    is_deeply([ @l[1 .. 4] ], [ ('[redacted]') x 4 ], 'hex digits, a secret-named value, a token, a PEM marker are hidden');
+    is($l[5], 'Key type asymmetric registered', 'prose that mentions "Key" with no value is shown (was hidden by the wide rule)');
     is($l[6], 'monkeys and keys are fine', 'words that only contain "key" are kept');
     is($l[7], 'last line without newline', 'the last line is kept');
     unlike($r->{stdout}, qr/\Q$hex\E|api_key|hpsop_|BEGIN/, 'no hidden text is in the output');
-    is($r->{redacted}, 5, 'the count of hidden lines is returned');
+    is($r->{redacted}, 4, 'the count of hidden lines is returned');
     is($r->{stdout} =~ /\n\z/ ? 1 : 0, 0, 'a missing final newline stays missing');
 }
 {
@@ -98,13 +99,36 @@ for my $bad (0, 501, 1000, -1, 'x', '1.5', '', '5 ', '0x10') {
     is($r->{stderr}, "[redacted]\nplain error\n", 'stderr passes the same rule');
 }
 {
-    my $fn = \&HPS::Log::is_secret;
+    my $fn = \&HPS::Log::is_secret_line;
     my ($n) = node(ce => { out => { 'node-journal' => "x\n" } });
     my $called = 0;
     no warnings 'redefine';
-    local *HPS::Log::is_secret = sub { $called++; $fn->(@_) };
+    local *HPS::Log::is_secret_line = sub { $called++; $fn->(@_) };
     $n->journal(unit => 'libvirtd');
     ok($called, 'the rule is the function of HPS::Log, not a second copy');
+}
+# the rule itself: prose that names a secret word is shown; a secret-named value is withheld
+{
+    my @shown = (
+        'bootstrap-ips-prepare: refusing to start: port 80 is held by another machine; a Tang key server is moved with key-server-setup --port N',
+        '[state-key] open and mounted at /var/lib/hps-ips',
+        'key server http://10.0.0.1:7500 answers',
+        'the private network is up',
+        'no token was needed',
+        'code=123456',
+    );
+    for my $l (@shown) {
+        is(HPS::Log::is_secret_line($l), 0, "shown: $l");
+    }
+    is(HPS::Log::is_secret('code=123456'), 0, 'a pairing line code=NNNNNN is not withheld by the old rule either (unchanged)');
+    my @hidden = ('token=abc', 'TOKEN: abc', 'api_token = abc', '{"password": "x"}', 'psk=abcd', 'key=abcd',
+        'enc_key: abcd', 'private_key=abcd', '-----BEGIN OPENSSH PRIVATE KEY-----', '-----BEGIN CERTIFICATE-----',
+        'credential=abcd', 'unit started with secret=1 now', 'hpsop_Abc123', 'x ' . ('0f' x 32));
+    for my $l (@hidden) {
+        is(HPS::Log::is_secret_line($l), 1, "withheld: " . ($l =~ s/abcd|abc|x"/<v>/gr));
+    }
+    is(HPS::Log::is_secret_line(''), 0, 'an empty line is shown');
+    is(HPS::Log::is_secret('key server answers'), 1, 'HPS::Log::is_secret (hps-log) is unchanged: the bare word is still withheld there');
 }
 
 # --- the node script's failure and a missing script

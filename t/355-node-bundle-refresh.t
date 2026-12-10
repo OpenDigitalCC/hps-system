@@ -166,7 +166,7 @@ sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} }
 {
     my $hex = 'ab' x 32;
     my ($n) = node(ce => { rc => { 'bundle-refresh' => 1 }, out => { 'bundle-refresh' => "fetching bundle\nsysadmin key $hex added\nplain line" },
-        err => { 'bundle-refresh' => "init: password rejected\n" } });
+        err => { 'bundle-refresh' => "init: password=hunter2\n" } });
     my $r = $n->bundle_refresh;
     is($r->{stdout}, "fetching bundle\n[redacted]\nplain line", 'a line with a withheld word or digits is [redacted]');
     is($r->{stderr}, "[redacted]\n", 'stderr passes the same rule');
@@ -266,7 +266,7 @@ sub calls { my ($f) = @_; return [ map { join ' ', $_->{script}, @{ $_->{args} }
         $j = decode_json($out);
         is_deeply($j->{summary}, { kept => 2, installed => 1, kept_names => ['libvirt', 'mdadm'], installed_names => ['jq'] }, 'CLI --json: summary');
         # a names line that looks like a secret is withheld alone; the counts survive
-        local $ENV{FAKE_NODE_STDERR} = "HPS-INIT-SUMMARY kept=0 installed=1\nHPS-INIT-PACKAGES kept= installed=libsecret\n";
+        local $ENV{FAKE_NODE_STDERR} = "HPS-INIT-SUMMARY kept=0 installed=1\nHPS-INIT-PACKAGES kept= installed=jq token=abc\n";
         ($rc, $out) = $cli->('bundle-refresh', 'sch-001');
         like($out, qr/BUNDLE-REFRESH ok sch-001: kept 0, installed 1\n\z/, 'CLI: counts remain when the names line is withheld');
     }

@@ -951,7 +951,8 @@ Bounded and safe: at most 500 lines a section; a line is cut at 500 characters a
 at most 256 KiB of it, and the line the cut falls in is dropped; at most 512 KiB are printed; compressed (rotated) files are not read. A symbolic link of the tree is never
 followed. A line that names a secret (a word of letters, digits and `_` that contains `secret`, `passw`, `token`, `credential`, `psk` or `private`, or is `key` or has
 `key` between underscores), or holds a PEM marker, an operator token (`hpsop_`) or 64 hex digits, prints as `[redacted]`: the rule of `bin/hps-log`
-(`HPS::Log::is_secret`). The script mirrors it in bash and `t/540-ips-log-redaction.t` holds the two together on a fixture of lines. An argument outside its form is a
+(`HPS::Log::is_secret`). The script mirrors it in bash and `t/540-ips-log-redaction.t` holds the two together on a fixture of lines. (The operator's `hps-node journal` uses a narrower
+rule, `HPS::Log::is_secret_line`: a PEM marker, an operator token, 64 hex digits, or a secret-named word directly followed by `=` or `:` and a value; see `docs/LOGGING.md` "Redaction".) An argument outside its form is a
 usage refusal (exit 2) in the verb and again in the script; the unit's state volume not mounted is a refusal (exit 3).
 
 ### Reading the isolation of the container

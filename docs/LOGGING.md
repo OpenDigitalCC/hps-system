@@ -737,9 +737,15 @@ digits in a row (a raw key). `--grep` matches after redaction, so it cannot be
 used to probe a withheld line. A redacted line has level info, so `--min-level`
 never shows one; an `attention` problem with a withheld text shows
 `[redacted]`. The rule is deliberately wide: kernel lines such as "Key type
-asymmetric registered" are withheld too. `hps-node journal` applies the same
-function (`HPS::Log::is_secret`) to every line it prints, in text and in `--json`,
-on the IPS.
+asymmetric registered" are withheld too. `hps-node journal` applies a narrower
+function (`HPS::Log::is_secret_line`) to every line it prints, in text and in
+`--json`, on the IPS: a line is withheld when it holds a PEM marker (`-----BEGIN`),
+an operator token (`hpsop_`), 64 hex digits in a row, or a secret-named value, that
+is a word matching the secret-name rule directly followed by `=` or `:` and a value
+(`token=abc`, `TOKEN: abc`, `api_token = abc`, `"password": "x"`, `enc_key: abc`).
+Prose that only mentions the word ("a Tang key server", "no token was needed") is
+shown. A hyphenated tool name followed by a colon and text (`ssh-key: abc`) is
+withheld, since the word before the colon is `key`.
 
 # Watching
 

@@ -77,6 +77,26 @@ sub is_secret ($text) {
     return 0;
 }
 
+# is_secret_line($text): the rule of the operator's journal reader (hps-node journal,
+# HPS::Node::_redact_lines). A line is withheld when it holds a PEM marker
+# (-----BEGIN), an operator token (hpsop_...), 64 or more hex digits, or a
+# secret-NAMED VALUE: a word (runs of A-Z a-z 0-9 _) that matches the secret-name
+# rule, directly followed (an optional closing quote and spaces allowed) by "=" or
+# ":" and then a value (any non-blank character), as in token=abc, TOKEN: abc,
+# api_token = abc and "password": "x". Prose that only mentions such a word
+# ("a Tang key server", "no token was needed", "[state-key] open") is shown.
+# is_secret above is unchanged and stays the wider rule of hps-log and its other callers.
+sub is_secret_line ($text) {
+    return 0 unless defined $text && length $text;
+    return 1 if $text =~ /-----BEGIN/;
+    return 1 if $text =~ /hpsop_[0-9A-Za-z]/;
+    return 1 if $text =~ /[0-9A-Fa-f]{64}/;
+    while ($text =~ /([A-Za-z0-9_]+)["']?\s*[=:]\s*(?=\S)/g) {
+        return 1 if $1 =~ $SECRET_NAME_RE;
+    }
+    return 0;
+}
+
 #--- levels -------------------------------------------------------------------------
 # The files keep no syslog priority, so the level is read from the text (and from
 # the event column of events.log): error, warning or info. A word after "0 " or

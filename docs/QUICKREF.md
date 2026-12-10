@@ -256,8 +256,12 @@ Power and network of a node. `<host>` as above.
   `<unit>` is a systemd unit name of 1 to 64 characters from letters, digits and
   `@ : _ . -`, not starting with `-`; a bare name gets `.service`. The node
   script has no unit allowlist, so any unit in that host's journal can be read.
-  A line that may carry a secret (the rule of `hps-log`: a secret-like word, a PEM
-  marker, an operator token or 64 hex digits) prints as `[redacted]`, in text and in
+  A line that may carry a secret prints as `[redacted]`: a PEM marker (`-----BEGIN`),
+  an operator token (`hpsop_`), 64 hex digits, or a secret-named value, that is a word
+  matching the secret-name rule (`secret`, `passw`, `token`, `credential`, `psk`,
+  `private`, `key` as a word or between underscores) directly followed by `=` or `:`
+  and a value (`token=abc`, `api_token: abc`, `"password": "x"`). Prose that only
+  mentions such a word, with no value, is shown (`HPS::Log::is_secret_line`). The rule holds in text and in
   `--json` (which adds `redacted`, the count), whatever image runs the node script.
   `--lines` is 1 to 500 (the node script's bound; default 200). Exit 2 for a unit
   or count the node would refuse, 4 host not found, 1 when the node does not

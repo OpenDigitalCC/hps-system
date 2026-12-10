@@ -673,7 +673,7 @@ sub journal ($self, %a) {
     my $err = $r->{stderr} // '';
     my $out = $r->{stdout} // '';
     my $absent = ($r->{rc} && !length $out && $err =~ /(not allowed|not allowlisted|unknown script|no such script|script .*not found|not found)/i) ? 1 : 0;
-    # The same rule hps-log applies (HPS::Log::is_secret, docs/LOGGING.md "Redaction"), here on the
+    # The rule of the journal reader (HPS::Log::is_secret_line, docs/LOGGING.md "Redaction"), here on the
     # IPS, so it holds whatever image runs node-journal: a line that may carry a secret is printed as
     # "[redacted]". The absent test above reads the unredacted stderr; nothing returned is unredacted.
     my $hidden = 0;
@@ -963,14 +963,14 @@ sub net_replug ($self, %a) {
     return $res;
 }
 
-# _redact_lines($text, \$count): $text with each line HPS::Log::is_secret flags replaced by
+# _redact_lines($text, \$count): $text with each line HPS::Log::is_secret_line flags replaced by
 # "[redacted]" (its newline kept); $count grows by the lines replaced.
 sub _redact_lines ($text, $count) {
     return $text unless defined $text && length $text;
     my @out;
     for my $l (split /^/, $text) {
         my ($body, $nl) = $l =~ /\A(.*?)(\n?)\z/s;
-        if (HPS::Log::is_secret($body)) { $$count++; push @out, "[redacted]$nl" }
+        if (HPS::Log::is_secret_line($body)) { $$count++; push @out, "[redacted]$nl" }
         else { push @out, $l }
     }
     return join '', @out;
