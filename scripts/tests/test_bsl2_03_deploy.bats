@@ -139,6 +139,40 @@ teardown() { bsl2_teardown; }
   [[ "$output" == *"twice the image is needed"* ]]
 }
 
+@test "a work directory on a tmpfs too small for the image: the image goes to a tmpfs of its own, named in the dry run" {
+  export HPS_DEPLOY_ROOM_KIB=100 HPS_DEPLOY_FSTYPE=tmpfs
+  run bash "$D" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"mount a tmpfs of "*" MiB on $TEST_DIR/work/w/img for the image"* ]]
+  [ ! -e "$TEST_DIR/work/w" ]
+  printf '#!/bin/bash\necho "mount $*" >> "%s/mountcalls"\n' "$TEST_DIR" > "$TEST_DIR/mount"
+  chmod +x "$TEST_DIR/mount"
+  export HPS_DEPLOY_MOUNT="$TEST_DIR/mount"
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"DEPLOY done: restart this host from its disk"* ]]
+  grep -q "^mount -t tmpfs -o size=[0-9]*k,mode=0700 hps-deploy $TEST_DIR/work/w/img$" "$TEST_DIR/mountcalls"
+  [[ "$output" == *"--image-dir $TEST_DIR/work/w/img "* ]]
+  [ "$(cat "$TEST_DIR/fs/p1/slots/1/VERSION")" == 0123456789ab ]
+  [ ! -e "$TEST_DIR/work/w" ]
+}
+
+@test "a work directory too small for the image and on no tmpfs is refused (3) before the layout" {
+  export HPS_DEPLOY_ROOM_KIB=100 HPS_DEPLOY_FSTYPE=ext2/ext3
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"where no tmpfs of its own is mounted"* ]]
+  [ ! -e "$TEST_DIR/calls" ] || run ! grep -q "^layout" "$TEST_DIR/calls"
+}
+
+@test "a tmpfs that cannot be mounted fails (1) before the layout" {
+  export HPS_DEPLOY_ROOM_KIB=100 HPS_DEPLOY_FSTYPE=tmpfs HPS_DEPLOY_MOUNT=false
+  run bash "$D" "${ARGS[@]}" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot mount a tmpfs"* ]]
+  [ ! -e "$TEST_DIR/calls" ] || run ! grep -q "^layout" "$TEST_DIR/calls"
+}
+
 @test "a manifest that is not a bootstrap manifest, or another version than the URL, is refused" {
   echo '{"schema":"other"}' > "$TEST_DIR/pub/0123456789ab/manifest.json"
   run bash "$D" "${ARGS[@]}" --apply

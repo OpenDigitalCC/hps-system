@@ -38,7 +38,8 @@
 #
 # Test hooks: HPS_DEPLOY_LAYOUT, HPS_DEPLOY_SLOT_WRITE (paths of the two scripts), HPS_DEPLOY_WORK (the RAM work
 # directory, default /run/hps-deploy), HPS_DEPLOY_BUNDLE_RUN (where the live bundle is, default /run/hps), HPS_DEPLOY_NO_ROOT_CHECK, HPS_DEPLOY_MEMINFO, HPS_DEPLOY_NET (default
-# /sys/class/net), HPS_DEPLOY_MNT (default /run/hps-deploy-persist), HPS_DEPLOY_ALLOW_FILE_URL.
+# /sys/class/net), HPS_DEPLOY_MNT (default /run/hps-deploy-persist), HPS_DEPLOY_ALLOW_FILE_URL, HPS_DEPLOY_ROOM_KIB
+# (the free space of the work directory's filesystem), HPS_DEPLOY_FSTYPE (its type), HPS_DEPLOY_MOUNT (the mount command).
 
 set -euo pipefail
 umask 022
@@ -154,7 +155,12 @@ done
 # ---- the manifest, then the plan
 mkdir -p -- "$WORK"
 chmod 0700 -- "$WORK"
-cleanup() { rm -rf -- "$WORK"; }
+IMG=$WORK
+OWN_TMPFS=0
+cleanup() {
+  if ((OWN_TMPFS)); then umount -- "$IMG" 2> /dev/null || true; fi
+  rm -rf -- "$WORK"
+}
 trap cleanup EXIT
 step "fetch $URL/manifest.json"
 curl -fsS --max-time 60 -o "$WORK/manifest.json" "$URL/manifest.json" || { log "cannot fetch $URL/manifest.json"; exit 1; }
@@ -168,6 +174,17 @@ avail_kib=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]*\) kB.*/\1/p' "$MEMINFO"
 [[ -n $avail_kib ]] || refuse "cannot read MemAvailable from $MEMINFO"
 # the image is held in RAM while it is written to every boot partition; twice the size is the room asked for
 ((BYTES * 2 / 1024 <= avail_kib)) || refuse "the image is $BYTES bytes and $((avail_kib / 1024)) MiB of RAM is free: twice the image is needed"
+# The work directory is on a tmpfs (/run) that holds a fraction of the RAM, which can be less than the image even when
+# the RAM is there. The image then goes to a tmpfs of its own, mounted for this run. Where that cannot be (the work
+# directory is on no tmpfs), the refusal comes here, before any disk is laid out.
+need_kib=$((BYTES / 1024 + 16384))
+if [[ -n ${HPS_DEPLOY_ROOM_KIB:-} ]]; then room_kib=$HPS_DEPLOY_ROOM_KIB; else room_kib=$(df -Pk -- "$WORK" | awk 'NR == 2 { print $4 }'); fi
+[[ $room_kib =~ ^[0-9]+$ ]] || refuse "cannot read the free space of $WORK"
+if ((room_kib < need_kib)); then
+  fstype=${HPS_DEPLOY_FSTYPE:-$(stat -f -c %T -- "$WORK")}
+  [[ $fstype == tmpfs ]] || refuse "$WORK has $((room_kib / 1024)) MiB free and the image needs $((need_kib / 1024)) MiB; it is on $fstype, where no tmpfs of its own is mounted"
+  IMG=$WORK/img
+fi
 
 layout_args=()
 for d in "${BOOT[@]}"; do layout_args+=(--boot-disk "$d"); done
@@ -180,6 +197,7 @@ if ((APPLY == 0)); then
   lrc=0
   bash "$LAYOUT_SH" "${layout_args[@]}" --dry-run || lrc=$?
   ((lrc == 0)) || { log "the disk layout was refused or failed (exit $lrc): see above"; exit "$lrc"; }
+  [[ $IMG == "$WORK" ]] || step "mount a tmpfs of $((need_kib / 1024)) MiB on $IMG for the image ($WORK has $((room_kib / 1024)) MiB free)"
   step "fetch vmlinuz initrd rootfs.squashfs ($BYTES bytes) into RAM and check them against the manifest"
   step "write bootstrap.conf$([[ -n $NETLAYOUT ]] && echo ' and network_layout') on hps-persist"
   step "keep the layer bundle on hps-persist (hps/: its archive, bootstrap.sh and id): the disk boot starts from it"
@@ -188,6 +206,14 @@ if ((APPLY == 0)); then
   printf 'DEPLOY version=%s boot_disks=%d dry-run\n' "$VERSION" "${#BOOT[@]}"
   echo "DRY-RUN nothing was changed"
   exit 0
+fi
+
+if [[ $IMG != "$WORK" ]]; then
+  step "mount a tmpfs of $((need_kib / 1024)) MiB on $IMG for the image ($WORK has $((room_kib / 1024)) MiB free)"
+  mkdir -p -- "$IMG"
+  ${HPS_DEPLOY_MOUNT:-mount} -t tmpfs -o "size=${need_kib}k,mode=0700" hps-deploy "$IMG" || { log "cannot mount a tmpfs on $IMG: nothing was changed"; exit 1; }
+  OWN_TMPFS=1
+  cp -- "$WORK/manifest.json" "$IMG/manifest.json"
 fi
 
 LAYOUT_OUT="$WORK/layout.out"
@@ -204,9 +230,9 @@ STATE_DEV=$(lval state_device)
 
 for f in vmlinuz initrd rootfs.squashfs; do
   step "fetch $f"
-  curl -fsS --max-time 3600 -o "$WORK/$f" "$URL/$f" || { log "cannot fetch $URL/$f; the disks are laid out and hold no image (run again)"; exit 1; }
+  curl -fsS --max-time 3600 -o "$IMG/$f" "$URL/$f" || { log "cannot fetch $URL/$f; the disks are laid out and hold no image (run again)"; exit 1; }
   want=$(jq -r --arg f "$f" '.files[$f].sha256' "$WORK/manifest.json")
-  got=$(sha256sum "$WORK/$f" | cut -d' ' -f1)
+  got=$(sha256sum "$IMG/$f" | cut -d' ' -f1)
   [[ $got == "$want" ]] || { log "$f has sha256 $got, the manifest says $want: refused; the disks are laid out and hold no image (run again)"; exit 3; }
 done
 
@@ -253,7 +279,7 @@ wrc=0
 umount "$MNT" || wrc=1
 ((wrc == 0)) || { log "cannot write on $PERSIST_DEV"; exit 1; }
 
-slot_args=(--image-dir "$WORK" --slot 1 --default --ips "$IPS" --mac "$MAC" --bridge "$BRIDGE" --conf "$WORK/bootstrap.conf")
+slot_args=(--image-dir "$IMG" --slot 1 --default --ips "$IPS" --mac "$MAC" --bridge "$BRIDGE" --conf "$WORK/bootstrap.conf")
 [[ -z $CONSOLE ]] || slot_args+=(--console "$CONSOLE")
 IFS=, read -r -a parts <<< "$BOOT_PARTS"
 for p in "${parts[@]}"; do slot_args+=(--boot-partition "$p"); done

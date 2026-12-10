@@ -628,7 +628,9 @@ and dot files.
    Every refusal of `boot-disk-layout` applies (a disk with anything this tool did not write is refused without
    `--first-deployment`; a data disk is never a boot disk). The deploy script refuses a MAC no NIC of the host has, an
    image URL that is not the boot server's `bootstrap/<version>`, a manifest that is not `hps-bootstrap/1` or names
-   another version than the URL, and less free RAM than twice the image.
+   another version than the URL, and less free RAM than twice the image. Its work directory is on the tmpfs of
+   `/run`, which holds a fraction of the RAM; when that has less room than the image, the script mounts a tmpfs of
+   its own for the image (`+ mount a tmpfs of N MiB on /run/hps-deploy/img`, shown in the dry run), before the layout.
 5. Run it: the same command with `--apply`. The order is the layout, the three files fetched into RAM and checked
    against the manifest, `bootstrap.conf` and `network_layout` on `hps-persist`, and `bootstrap-slot-write --default`
    on every boot partition. A failure names where it stopped and the disks it had begun; look at them, and run the command again with `--first-deployment`
