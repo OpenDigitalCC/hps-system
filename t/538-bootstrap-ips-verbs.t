@@ -338,6 +338,17 @@ is($r->{rc}, 3, 'the exit code of the node script is returned');
     is($calls[$n0]{args}[2], 'aa:bb_cc.dd,ee=ff@gg+hh-ii', 'every character of the token rule passes');
     $d->ips_op(host => 'bsl1', verb => 'hps-log');
     is("@{ $calls[-1]{args} }", 'hps-log', 'a verb with no argument');
+    # an IPv4 CIDR is the one "/" the operator gate admits, and the one here
+    $n0 = @calls;
+    $d->ips_op(host => 'bsl1', verb => 'hps-cluster-config', args => [ 'set', 'network_dhcp_cidr', '10.0.0.1/24' ]);
+    is("@{ $calls[$n0]{args} }", 'hps-cluster-config set network_dhcp_cidr 10.0.0.1/24', 'an IPv4 CIDR passes');
+    $n0 = @calls;
+    $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => [ 'w1', '10.9.0.5/8' ], input => 'x');
+    is("@{ $calls[$n0]{args} }", 'hps-workload-define w1 10.9.0.5/8', 'and with an input');
+}
+for my $a ('10.0.0.1/24/x', '10.0.0.1/', '10.0.0.1/245', '10.0.0/24', '10.0.0.1.5/24', 'a.b.c.d/24', '/24', '10.0.0.1/2x', "10.0.0.1/24\n", 'http://10.0.0.1:7501', 'pool/enc', '10.0.0.1/24,10.0.1.1/24', '10..0.1/24') {
+    (my $label = $a) =~ s/\n/\\n/g;
+    refused(2, qr/argument 2 (?:is not a plain token|contains)/, "ips-op with the argument '$label'", sub { $d->ips_op(host => 'bsl1', verb => 'hps-cluster-config', args => [ 'set', $a ]) });
 }
 refused(3, qr/not a bootstrap layer host/, 'ips-op on a TCH host', sub { $d->ips_op(host => 'tch1', verb => 'hps-onboard', args => ['list']) });
 refused(4, qr/no host named nobody/, 'ips-op on no host', sub { $d->ips_op(host => 'nobody', verb => 'hps-onboard', args => ['list']) });
@@ -388,7 +399,7 @@ for my $v (@HPS::Bootstrap::Deploy::OP_NO_INPUT) {
     is($calls[$n0]{script}, 'ips-op', 'with no input the script is ips-op');
     ok(!exists $calls[$n0]{input}, 'and the run has no input');
 }
-for my $v (qw(hps-bmc-credential hps-tenant-define hps-tenant-login-issue hps-onboard hps-nothing)) {
+for my $v (qw(hps-bmc-credential hps-tenant-define hps-tenant-login-issue hps-bootstrap-ips-op-input hps-onboard hps-nothing)) {
     refused(3, qr/does not take an input through ips-op --input/, "ips-op --input with $v", sub { $d->ips_op(host => 'bsl1', verb => $v, args => ['x'], input => 'data') });
 }
 refused(3, qr/the input is empty/, 'ips-op --input with an empty input', sub { $d->ips_op(host => 'bsl1', verb => 'hps-workload-define', args => ['w1'], input => '') });
@@ -399,13 +410,13 @@ refused(2, qr/confidential input.*without --input/, 'the two verbs without --inp
 is_deeply([ sort @HPS::Bootstrap::Deploy::OP_INPUT ], [qw(hps-cluster-config-apply hps-issues-input hps-workload-define)], 'the verbs open with an input are the three');
 {
     my %no = map { $_ => 1 } @HPS::Bootstrap::Deploy::OP_NO_INPUT;
-    ok($no{$_}, "$_ (open with an input) is one of the six refused without it") for @HPS::Bootstrap::Deploy::OP_INPUT;
-    # the four that stay refused with --input are the gate's list less the two
+    ok($no{$_}, "$_ (open with an input) is one of the seven refused without it") for @HPS::Bootstrap::Deploy::OP_INPUT;
+    # the four that stay refused with --input are the gate's list less the three
     my $fn = slurp("$Bin/../lib/functions.d/ips-admin-functions.sh");
     my @gate;
     for my $arr (qw(IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS)) { push @gate, split ' ', ($fn =~ /^$arr=\((.*?)\)$/m)[0] // '' }
     my %open = map { $_ => 1 } @HPS::Bootstrap::Deploy::OP_INPUT;
-    is_deeply([ sort grep { !$open{$_} } @gate ], [qw(hps-bmc-credential hps-tenant-define hps-tenant-login-issue)], 'the three that stay refused are the gate\'s input=raw and confidential verbs less the three');
+    is_deeply([ sort grep { !$open{$_} } @gate ], [qw(hps-bmc-credential hps-bootstrap-ips-op-input hps-tenant-define hps-tenant-login-issue)], 'the four that stay refused are the gate\'s input=raw and confidential verbs less the three');
 }
 # the command line: refusals before any host is called
 {

@@ -15,7 +15,9 @@
 #      forms hps-storage itself accepts (<pool>/enc, <pool>/enc/<name>,
 #      <pool>/enc/vm/<name>; HPS::Storage $DS_RE), or as the value of
 #      hps-cluster-config set keyserver_recovery, key server URLs
-#      (http://host[:port], a comma between two); no shell metacharacter,
+#      (http://host[:port], a comma between two), or, for hps-bootstrap only, a key server URL
+#      (http://<IPv4>[:port] or http://<name>.local[:port]) as the value after deploy --key-server and
+#      after state-key HOST servers; no shell metacharacter,
 #      space, quote or newline ever passes, and no argument can name a file. At
 #      most 64 arguments;
 #   3. a few tools are narrowed to their open subcommands (hps-bmc: status, sensors, storage,
@@ -25,9 +27,9 @@
 #      last, series, usage; hps-issues: list, show, open, resolve, note, retry);
 #   4. the tool runs from an empty private directory, as root (the agent's
 #      user), with the HPS paths from hps.conf. Its stdin is /dev/null, except
-#      for the five input=raw scripts (hps-bmc-credential,
+#      for the six input=raw scripts (hps-bmc-credential,
 #      hps-cluster-config-apply, hps-workload-define, hps-issues-input,
-#      hps-tenant-define), whose stdin is the run's confidential input. The one script whose
+#      hps-tenant-define, hps-bootstrap-ips-op-input), whose stdin is the run's confidential input. The one script whose
 #      stdout is secret, hps-tenant-login-issue, is allowlisted output=confidential: the agent
 #      returns its output to the caller and stores and logs none; nothing here logs it either
 #      (the syslog lines below carry the tool and its arguments only).
@@ -74,8 +76,50 @@ for v in HPS_CONFIG_BASE HPS_RESOURCES HPS_LOG; do
   fi
 done
 
+# hps-bootstrap: the options each open verb takes, by exact name (no abbreviation: a call that spells an option in
+# any other way is refused). The options that name a path on the boot server are never open here; each is named in
+# its refusal. The words after the host of ips-op are the verb's own and are not read here (the container's gate reads them).
+BS_PATH_OPTS=" --debs --tree --out --work --resources --keyring --extra --ips-image-archive "
+bs_options() {
+  case "$1" in
+    deploy) echo "--host --boot-disk --data-disk --host-address --boot-nic-mac --host-gateway --host-name --image --bridge --console --ips-image --ips-image-sha256 --key-server --no-nested --first-deployment --apply" ;;
+    image-list) echo "--json" ;;
+    image-prune) echo "--keep --apply" ;;
+    image-export) echo "--image --archive --apply" ;;
+    image-import) echo "--apply" ;;
+    update) echo "--image --rollback --dry-run --apply --force-holder" ;;
+    ips-net) echo "--bridge --address --service-address --default --allow-op --deny-op --apply" ;;
+    ips-image) echo "--archive --image --remove --apply" ;;
+    ips-float) echo "--json --enable --disable --rank --hold --release --move --apply" ;;
+    ips-log) echo "--program --lines --grep" ;;
+    ips-resources) echo "--set --all --prune --recheck --dry-run --apply" ;;
+    ips-seed) echo "--code --from-replica --empty --max-behind --unfrozen-ok --new-cluster --iface --address --dhcp-range --domain --static-range --replace --apply" ;;
+    cluster-vm) echo "--mac --disk --memory --reserve --vcpus --bridge --remove --status --apply" ;;
+    host-vm-add | host-vm-change) echo "--mac --memory --vcpus --order --disk --bridge --reserve --smbios-vendor --smbios-product --smbios-serial --no-smbios --apply" ;;
+    host-vm-remove | host-vm-start | host-vm-stop) echo "--apply" ;;
+    build) echo "--dry-run --rebuild-check" ;;
+    sync) echo "--dry-run --release" ;;
+    *) echo "" ;;
+  esac
+}
+bs_check_options() {
+  local verb=$1 allowed a opt
+  shift
+  allowed=" $(bs_options "$verb") "
+  for a in "$@"; do
+    [[ "$a" == -* ]] || continue
+    opt="${a%%=*}"
+    if [[ "$BS_PATH_OPTS" == *" $opt "* ]]; then
+      refuse "hps-bootstrap: $opt names a path on the boot server and is not open to ips-admin (run hps-bootstrap on the boot server for it)"
+    fi
+    [[ "$allowed" == *" $opt "* ]] || refuse "hps-bootstrap $verb: the option $opt is not open to ips-admin"
+  done
+}
+
 # tool -> binary, input mode, and the argument shape it is narrowed to.
 BIN=""
+BS_VERB=""
+BS_URL_FROM=0
 INPUT=0
 PREFIX=()
 HINT=""
@@ -122,6 +166,61 @@ case "$TOOL" in
     if [[ "$st_verb" == freeze ]]; then
       [[ "${*: -1}" != --reason ]] || refuse "hps-state freeze: --reason needs a text token"
     fi ;;
+  hps-bootstrap)
+    # hps-bootstrap VERB ...: the bootstrap layer's hosts, from a boot server that is not the developer's machine. Open: the verbs that
+    # act on a host or read (deploy, update, disk-show, state-key, key-server, cluster-vm, host-vm-*, ips-net, ips-image, ips-seed,
+    # ips-resources, ips-status, ips-log, ips-op, ips-float, image-list, image-prune, image-export, image-import), build with --dry-run
+    # or --rebuild-check, sync with --dry-run. Closed: ips-standdown (it runs in the old container, on its own machine), a real build
+    # and a real sync (long and heavy: run on the boot server), ips-op --input (hps-bootstrap-ips-op-input is its form), and every option
+    # that names a path (bs_check_options).
+    BIN=hps-bootstrap
+    BS_VERB="${1:-}"
+    case "$BS_VERB" in
+      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-list | ips-net | ips-image | ips-seed | ips-resources | ips-status | ips-log | ips-float | image-list | image-prune | image-export | image-import) ;;
+      ips-op)
+        [[ "${2:-}" != -* ]] || refuse "hps-bootstrap ips-op takes a host first"
+        [[ "${3:-}" != --input ]] || refuse "hps-bootstrap ips-op --input is the tool hps-bootstrap-ips-op-input: hps-op --cred FILE --input hps-bootstrap-ips-op-input HOST VERB [ARG ...]" ;;
+      build)
+        bs_dry=0
+        for a in "$@"; do
+          if [[ "$a" == --dry-run || "$a" == --rebuild-check ]]; then
+            bs_dry=1
+          fi
+        done
+        [[ $bs_dry -eq 1 ]] || refuse "hps-bootstrap build: only --dry-run and --rebuild-check are open to ips-admin (a build is long and heavy: run it on the boot server)" ;;
+      sync)
+        bs_dry=0
+        for a in "$@"; do
+          if [[ "$a" == --dry-run ]]; then
+            bs_dry=1
+          fi
+        done
+        [[ $bs_dry -eq 1 ]] || refuse "hps-bootstrap sync: only --dry-run is open to ips-admin (a sync fetches and is long: run it on the boot server)" ;;
+      ips-standdown)
+        refuse "hps-bootstrap ips-standdown is not open to ips-admin (it is run in the container of the old boot server, on its own machine)" ;;
+      "") refuse "hps-bootstrap: a verb is needed" ;;
+      *) refuse "hps-bootstrap: '${BS_VERB//[^A-Za-z0-9_.-]/?}' is not a verb open to ips-admin" ;;
+    esac
+    if [[ "$BS_VERB" != ips-op ]]; then
+      bs_check_options "$BS_VERB" "$@"
+    fi
+    # key server URLs: after deploy --key-server, and the words after "state-key HOST servers"
+    if [[ "$BS_VERB" == state-key && "${3:-}" == servers ]]; then
+      BS_URL_FROM=4
+    fi ;;
+  hps-bootstrap-ips-op-input)
+    # hps-bootstrap ips-op HOST --input VERB [ARG ...]; stdin: the input of hps-workload-define, hps-issues-input or hps-cluster-config-apply
+    # (hps-bootstrap reads it, refuses it empty or over 256 KiB). The call is hps-bootstrap-ips-op-input HOST VERB [ARG ...]: --input is put in here.
+    BIN=hps-bootstrap
+    INPUT=1
+    PREFIX=(ips-op)
+    [[ $# -ge 2 ]] || refuse "hps-bootstrap-ips-op-input takes a host, a verb and its arguments: HOST VERB [ARG ...]"
+    [[ "$1" != -* ]] || refuse "hps-bootstrap-ips-op-input takes a host first"
+    case "$2" in
+      hps-workload-define | hps-issues-input | hps-cluster-config-apply) ;;
+      *) refuse "hps-bootstrap-ips-op-input: only hps-workload-define, hps-issues-input and hps-cluster-config-apply take an input" ;;
+    esac
+    set -- "$1" --input "${@:2}" ;;
   hps-segment)
     # hps-segment create|remove|list|show ...: VXLAN segments. The operator's tool: the auth hook never lets a
     # tenant credential run it (a tenant makes its own with hps-tenant <tenant> segment ...).
@@ -277,6 +376,9 @@ IMAGE_RE='^[a-z0-9][a-z0-9._/:@-]{0,254}$'
 # the key (HPS::ClusterConfig) is the final check.
 KEYSRV_ONE='http://[A-Za-z0-9]([A-Za-z0-9.-]{0,62}[A-Za-z0-9])?(:[0-9]{1,5})?'
 KEYSRV_RE="^${KEYSRV_ONE}(,${KEYSRV_ONE})*\$"
+# hps-bootstrap: a key server is exactly http://<IPv4>[:port] or http://<name>.local[:port] (one label), nothing else; the tool checks the
+# address, the port and the rest.
+BS_KEYSRV_RE='^http://((([0-9]{1,3}\.){3}[0-9]{1,3})|([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.local))(:[0-9]{1,5})?$'
 n=0
 prev=""
 for a in "$@"; do
@@ -286,6 +388,9 @@ for a in "$@"; do
   elif [[ "$a" == */* && "$TOOL" == hps-cluster-config && "$prev" == keyserver_recovery ]]; then
     [[ ${#a} -le 256 && "$a" =~ $KEYSRV_RE ]] ||
       refuse "argument $n: keyserver_recovery takes key server URLs, http://host[:port], a comma between two"
+  elif [[ "$a" == */* && "$TOOL" == hps-bootstrap && ( ( "$BS_VERB" == deploy && "$prev" == --key-server ) || ( $BS_URL_FROM -gt 0 && $n -ge $BS_URL_FROM ) ) ]]; then
+    [[ ${#a} -le 256 && "$a" =~ $BS_KEYSRV_RE ]] ||
+      refuse "argument $n: a key server is http://<IPv4>[:port] or http://<name>.local[:port]"
   elif [[ "$a" == */* ]]; then
     if [[ "$TOOL" == hps-storage ]]; then
       [[ ${#a} -le 256 && ( "$a" =~ $CIDR_RE || "$a" =~ $DATASET_RE ) ]] ||
@@ -309,6 +414,30 @@ TOOL_PATH="${HPS_SYSTEM_BASE}/bin/${BIN}"
 # freeze verbs, and refuses every other call with the freeze line (exit 2, nothing runs). The list is of what is
 # open; a verb that is not named here is refused (a verb that is wrongly open still meets the refusal of every write
 # in the registry, but may act on a node first).
+# hps-bootstrap while frozen: the reads, and a verb that is a dry run unless --apply, with no --apply. key-server and state-key act on a
+# host unless they only read (key-server HOST status, state-key HOST check|status). ips-op HOST VERB ...: open when the verb it runs in the
+# container is open here (the container's own gate holds its own freeze).
+bs_frozen_open() {
+  local verb=${1:-} a
+  shift
+  case "$verb" in
+    disk-show | image-list | ips-status | ips-log | host-vm-list | build | sync) return 0 ;;
+    key-server) [[ "${2:-}" == status ]]; return ;;
+    state-key) [[ "${2:-}" == check || "${2:-}" == status ]]; return ;;
+    ips-op)
+      [[ $# -ge 2 ]] || return 1
+      frozen_open "$2" "${@:3}"; return ;;
+    deploy | update | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | ips-net | ips-image | ips-float | ips-resources | ips-seed | image-prune | image-export | image-import)
+      for a in "$@"; do
+        if [[ "$a" == --apply || "$a" == --apply=* ]]; then
+          return 1
+        fi
+      done
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 frozen_open() {
   local t=$1
   shift
@@ -329,6 +458,7 @@ frozen_open() {
     hps-workload) [[ "$a1" == list || "$a1" == status ]] ;;
     hps-pins) [[ "$a1" == list || "$a1" == verify ]] ;;
     hps-repo) [[ "$a1" == status ]] ;;
+    hps-bootstrap) bs_frozen_open "$@" ;;
     hps-segment) [[ "$a1" == list || "$a1" == show ]] ;;
     hps-dns-upstream) [[ "$a1" == show ]] ;;
     hps-bmc) [[ "$a1" == status || "$a1" == sensors || "$a1" == storage || "$a1" == list ]] ;;

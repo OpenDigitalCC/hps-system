@@ -16,7 +16,7 @@ setup() {
   export HPS_BASE="$TEST_DIR"
   printf 'HPS_SYSTEM_BASE=%s\nHPS_CONFIG_BASE=%s/config\n' "$TEST_DIR/sys" "$TEST_DIR" > "$TEST_DIR/hps.conf"
   local t
-  for t in hps-onboard hps-node hps-storage hps-workload hps-cluster-config hps-state hps-state-push-queued hps-log hps-metrics hps-issues hps-pins hps-tenant hps-bmc hps-monitor; do
+  for t in hps-onboard hps-node hps-storage hps-workload hps-cluster-config hps-state hps-state-push-queued hps-log hps-metrics hps-issues hps-pins hps-tenant hps-bmc hps-monitor hps-bootstrap; do
     cat > "$TEST_DIR/sys/bin/$t" << 'EOT'
 #!/bin/bash
 echo "tool=${0##*/} args=$*"
@@ -106,6 +106,67 @@ open() { # the call runs
   run "$W/hps-state" thaw
   [ "$status" -eq 0 ]
   [[ "$output" == *"tool=hps-state args=thaw"* ]]
+}
+
+@test "frozen: hps-bootstrap is open for its reads and dry runs only" {
+  open hps-bootstrap disk-show bsl1
+  open hps-bootstrap image-list --json
+  open hps-bootstrap ips-status bsl1
+  open hps-bootstrap ips-log bsl1 --lines 20
+  open hps-bootstrap host-vm-list bsl1
+  open hps-bootstrap state-key bsl1 check
+  open hps-bootstrap state-key bsl1 status
+  open hps-bootstrap key-server bsl1 status
+  open hps-bootstrap build --dry-run
+  open hps-bootstrap build --rebuild-check
+  open hps-bootstrap sync --dry-run
+  # a dry run: the verbs that change nothing unless --apply, with no --apply
+  open hps-bootstrap deploy --host bsl1 --boot-disk ata-X1 --host-address 10.9.0.5/24 --boot-nic-mac 52:54:00:aa:bb:cc
+  open hps-bootstrap update bsl1 --dry-run
+  open hps-bootstrap ips-net bsl1 --bridge br-ips --address 10.9.0.5/24
+  open hps-bootstrap ips-resources bsl1 --all --dry-run
+  open hps-bootstrap ips-float bsl1 --move
+  open hps-bootstrap image-prune --keep 1
+  open hps-bootstrap image-export
+  open hps-bootstrap image-import
+  # ips-op: open when the verb it runs in the container is open here
+  open hps-bootstrap ips-op bsl1 hps-onboard list
+  open hps-bootstrap ips-op bsl1 hps-state thaw
+  open hps-bootstrap ips-op bsl1 hps-cluster-config show
+  blocked hps-bootstrap ips-op bsl1 hps-onboard assign 525400aabb01 --type SCH
+  blocked hps-bootstrap ips-op bsl1 hps-workload create t0
+  blocked hps-bootstrap ips-op bsl1 hps-cluster-config set a b
+  blocked hps-bootstrap ips-op bsl1 hps-bootstrap ips-net x --apply
+  blocked hps-bootstrap ips-op bsl1
+}
+
+@test "frozen: hps-bootstrap with --apply, and the verbs that change a host, are refused with the freeze line" {
+  blocked hps-bootstrap deploy --host bsl1 --boot-disk ata-X1 --apply
+  blocked hps-bootstrap update bsl1 --apply
+  blocked hps-bootstrap update bsl1 --rollback --apply
+  blocked hps-bootstrap ips-net bsl1 --default --apply
+  blocked hps-bootstrap ips-image bsl1 --remove --apply
+  blocked hps-bootstrap ips-seed bsl1 --code --apply
+  blocked hps-bootstrap ips-resources bsl1 --all --apply
+  blocked hps-bootstrap ips-float bsl1 --enable --apply
+  blocked hps-bootstrap host-vm-start bsl1 vm1 --apply
+  blocked hps-bootstrap host-vm-add bsl1 vm1 --apply
+  blocked hps-bootstrap cluster-vm bsl1 --remove --apply
+  blocked hps-bootstrap image-prune --apply
+  blocked hps-bootstrap image-export --apply
+  blocked hps-bootstrap image-import --apply
+  blocked hps-bootstrap state-key bsl1 init
+  blocked hps-bootstrap state-key bsl1 servers http://10.0.0.5
+  blocked hps-bootstrap key-server bsl1 setup
+  blocked hps-bootstrap ips-op bsl1 hps-onboard assign x
+  blocked hps-bootstrap-ips-op-input bsl1 hps-workload-define w1
+}
+
+@test "not frozen: hps-bootstrap runs with --apply" {
+  rm -f "$TEST_DIR/config/FREEZE"
+  open hps-bootstrap deploy --host bsl1 --boot-disk ata-X1 --apply
+  open hps-bootstrap key-server bsl1 setup
+  open hps-bootstrap image-import --apply
 }
 
 @test "hps-state freeze and thaw take only what they take" {

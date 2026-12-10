@@ -126,6 +126,8 @@ the executor.
 | `hps-tenant-define` | `bin/hps-tenant <tenant> define <workload>` | the tenant, then one workload name, `--dry-run`, `--replace` (of a machine that exists it is an edit, `docs/WORKLOADS.md`; admitted by the same script and arguments, no new allowlist entry), `--json`; the JSON definition is the run's input (`input=raw`); held to the allow list and to the tenant's allocation (docs/TENANTS.md); the other script a tenant credential may run |
 | `hps-tenant-admin` | `bin/hps-tenant-admin` | `set <tenant> --mem-mib N --vcpus N --disk-gib N --workloads N --net NAME... [--host H] (--disk-host A --disk-host B | [--disk-host A] --single-copy)`, `show <tenant>`, `list`, `unset <tenant>`: the allocation of each tenant, with where its disks go: two disk hosts (mirrored), or one copy when single copy is chosen; and `login-list [<tenant>] [--json]`, `login-revoke <tenant> <name>`: the tenant-bound logins; an operator's tool, never open to a tenant credential (docs/TENANTS.md). The verb must come first; `login-issue` is refused here |
 | `hps-tenant-login-issue` | `bin/hps-tenant-admin login-issue` | `<tenant> <name>`, no option: issues a login bound to the tenant (which needs an allocation) and prints the login file; allowlisted `output=confidential` so ctrl-exec never stores or logs it; never open to a tenant credential (docs/TENANTS.md) |
+| `hps-bootstrap` | `bin/hps-bootstrap` | the hosts of the bootstrap layer, from a boot server that is not the developer's machine (docs/BOOTSTRAP.md). Admitted verbs: `deploy`, `update`, `disk-show`, `state-key`, `key-server`, `cluster-vm`, `host-vm-add`, `host-vm-change`, `host-vm-remove`, `host-vm-start`, `host-vm-stop`, `host-vm-list`, `ips-net`, `ips-image`, `ips-seed`, `ips-resources`, `ips-status`, `ips-log`, `ips-op`, `ips-float`, `image-list`, `image-prune`, `image-export`, `image-import`, `build --dry-run` or `build --rebuild-check`, and `sync --dry-run`. Refused with a line that says why: `ips-standdown` (it is run in the container of the old boot server, on its own machine), a real `build` and a real `sync` (long and heavy: run them on the boot server), `ips-op --input` (its form is `hps-bootstrap-ips-op-input`) and every option that names a path on the boot server: `--debs`, `--tree`, `--out`, `--work`, `--resources`, `--keyring`, `--extra` and `--ips-image-archive` (the refusal names the option). Each verb takes only the options of its own usage, by exact name (no abbreviation). Beyond the token rule, a key server URL of the exact form `http://<IPv4>[:port]` or `http://<name>.local[:port]` is the value of `deploy --key-server` and the words after `state-key HOST servers`, and nowhere else; the words after `ips-op HOST VERB` are the verb's own and meet the container's gate with the rule of `ips-op` (a token or an IPv4 CIDR). While the state is frozen only the reads and the dry runs are open: `disk-show`, `image-list`, `ips-status`, `ips-log`, `host-vm-list`, `state-key HOST check\|status`, `key-server HOST status`, `build --dry-run\|--rebuild-check`, `sync --dry-run`, a verb that is a dry run unless `--apply` given without `--apply`, and `ips-op HOST VERB ...` when `VERB ...` would be open on a frozen gate; the call that is refused prints the freeze line and nothing runs. The caller's name reaches the tool in `ENVEXEC_CALLER_NAME` and the audit line carries `caller=<name>`, as for every tool |
+| `hps-bootstrap-ips-op-input` | `bin/hps-bootstrap ips-op HOST --input VERB` | `HOST VERB [ARG ...]` with `VERB` one of `hps-workload-define`, `hps-issues-input` and `hps-cluster-config-apply`; the gate puts `--input` after the host. The input is the run's input (`input=raw`), at most 256 KiB, read by `hps-bootstrap` from its standard input and sent on as the input of the layer script `ips-op-input`; it is never an argument and never logged (docs/BOOTSTRAP.md, "Operator verbs in the container"). `hps-bmc-credential`, `hps-tenant-define`, `hps-tenant-login-issue` and `hps-bootstrap-ips-op-input` itself stay refused. Never open while the state is frozen |
 
 `ips-admin-exec` passes the arguments through (the tools validate their own)
 but only as conservative tokens: 1 to 256 characters of `A-Z a-z 0-9 _ . , :
@@ -133,14 +135,19 @@ but only as conservative tokens: 1 to 256 characters of `A-Z a-z 0-9 _ . , :
 for `hps-storage` only, in exactly the dataset forms `hps-storage` itself
 accepts: `<pool>/enc`, `<pool>/enc/<name>` and `<pool>/enc/vm/<name>` (the
 pattern `^[a-z][a-z0-9_.-]*/enc(/(vm/)?[A-Za-z0-9_-]+)?$`, `HPS::Storage`'s
-`$DS_RE`); no leading `/`, no empty part, no other directory; at most 64
+`$DS_RE`); for `hps-cluster-config set keyserver_recovery`, key server URLs;
+for `hps-bootstrap` only, a key server URL of the exact form
+`http://<IPv4>[:port]` or `http://<name>.local[:port]` as the value of
+`deploy --key-server` and as a word after `state-key HOST servers`; no leading
+`/`, no empty part, no other directory; at most 64
 arguments. A shell metacharacter, a space, a quote or a newline never
 passes, and no argument can name a file. A value that does not fit (a
 description with spaces, a URL, a JSON layout) goes through
 `hps-cluster-config-apply`, whose input is not an argument; a workload
 definition goes through `hps-workload-define` the same way. The tool runs in an
-empty private directory with stdin `/dev/null`, except for the five `input=raw`
-scripts. Without `input=raw` the agent writes the request context (the caller's
+empty private directory with stdin `/dev/null`, except for the six `input=raw`
+scripts (`hps-cluster-config-apply`, `hps-bmc-credential`, `hps-workload-define`,
+`hps-issues-input`, `hps-tenant-define` and `hps-bootstrap-ips-op-input`). Without `input=raw` the agent writes the request context (the caller's
 token included) to the script's stdin: it never reaches a tool. Each call logs
 two syslog lines, tag `ips-admin`: the tool and its arguments, then its exit
 status. The input is never logged.
@@ -310,13 +317,14 @@ call was answered with no result (no result in the reply, or a result without a 
 exit status). 2 is usage or a refused credential file. The ips-admin tools use none of
 70 and 71, so a caller can tell a tool's own failure (1 and the other tool codes) from a
 failure of the call; `--json` prints the reply behind either. `--input` sends stdin as the
-run's confidential input, for `hps-bmc-credential`, `hps-cluster-config-apply`
-`hps-workload-define` and `hps-issues-input`:
+run's confidential input, for `hps-bmc-credential`, `hps-cluster-config-apply`,
+`hps-workload-define`, `hps-issues-input` and `hps-bootstrap-ips-op-input`:
 
 ```
 printf '%s\n%s\n' "$user" "$password" | hps-op --cred FILE --input hps-bmc-credential tch-003
 hps-op --cred FILE --input hps-cluster-config-apply < s1.conf
 hps-op --cred FILE --input hps-workload-define w1 < w1.json
+hps-op --cred FILE --input hps-bootstrap-ips-op-input bsl-001 hps-workload-define w1 < w1.json
 printf '%s\n' 'peer answering, checked by hand' | hps-op --cred FILE --input hps-issues-input resolve 20261112-001 --by -
 ```
 

@@ -93,11 +93,11 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   run ! grep -q '^executor_socket' "$c"
 }
 
-@test "scripts.conf: every ips-admin script under profile ips-admin, the five input paths input=raw" {
+@test "scripts.conf: every ips-admin script under profile ips-admin, the six input paths input=raw" {
   run ce_ips_agent_bring_up
   [ "$status" -eq 0 ]
   s="$CTRL_EXEC_IPS_AGENT_ETC/scripts.conf"
-  [ "$(grep -c ' profile=ips-admin' "$s")" -eq 27 ]
+  [ "$(grep -c ' profile=ips-admin' "$s")" -eq 29 ]
   grep -qx "hps-onboard = $TEST_DIR/sys/ips-admin/hps-onboard profile=ips-admin" "$s"
   grep -qx "hps-bmc-credential = $TEST_DIR/sys/ips-admin/hps-bmc-credential profile=ips-admin input=raw" "$s"
   grep -qx "hps-cluster-config-apply = $TEST_DIR/sys/ips-admin/hps-cluster-config-apply profile=ips-admin input=raw" "$s"
@@ -109,7 +109,9 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   grep -qx "hps-tenant-admin = $TEST_DIR/sys/ips-admin/hps-tenant-admin profile=ips-admin" "$s"
   grep -qx "hps-segment = $TEST_DIR/sys/ips-admin/hps-segment profile=ips-admin" "$s"
   grep -qx "hps-state = $TEST_DIR/sys/ips-admin/hps-state profile=ips-admin" "$s"
-  [ "$(grep -c 'input=raw' "$s")" -eq 5 ]
+  grep -qx "hps-bootstrap = $TEST_DIR/sys/ips-admin/hps-bootstrap profile=ips-admin" "$s"
+  grep -qx "hps-bootstrap-ips-op-input = $TEST_DIR/sys/ips-admin/hps-bootstrap-ips-op-input profile=ips-admin input=raw" "$s"
+  [ "$(grep -c 'input=raw' "$s")" -eq 6 ]
   # the one script that prints a login is output=confidential, and it alone
   grep -qx "hps-tenant-login-issue = $TEST_DIR/sys/ips-admin/hps-tenant-login-issue profile=ips-admin output=confidential" "$s"
   [ "$(grep -c 'output=confidential' "$s")" -eq 1 ]
@@ -120,7 +122,7 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   [ "$status" -eq 0 ]
   h="$CTRL_EXEC_DISPATCHER_CONF_DIR/hps-operator.conf"
   grep -qx 'ips_agent = ips.lab.hps' "$h"
-  grep -q '^scripts = hps-onboard hps-cluster-config .*ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state hps-dns-upstream hps-key-servers$' "$h"
+  grep -q '^scripts = hps-onboard hps-cluster-config .*ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state hps-dns-upstream hps-key-servers hps-bootstrap hps-bootstrap-ips-op-input$' "$h"
 }
 
 @test "an unpaired agent is paired: window, verified request under ips.<domain>, guarded approve, window closed" {

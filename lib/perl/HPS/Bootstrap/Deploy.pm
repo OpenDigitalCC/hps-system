@@ -332,15 +332,18 @@ sub ips_log ($self, %o) {
 # ips_op(%o): host, verb, args: the node script ips-op of the allowlist on a registered host of TYPE BSL, which runs one operator verb in
 # the boot server container of that host through the gate of the operator API (ips-admin/ips-admin-exec of the container) and returns
 # its output and exit code (docs/BOOTSTRAP.md, "Operator verbs in the container"). The verb and every argument are checked here and
-# again by the script: a token of 1 to 256 characters of A-Z a-z 0-9 _ . , : = @ + -, no "..", at most 64; no "/" and nothing else.
+# again by the script: a token of 1 to 256 characters of A-Z a-z 0-9 _ . , : = @ + -, no "..", at most 64; a "/" only in an IPv4 CIDR
+# (a.b.c.d/N, the one the operator gate admits) and nothing else.
 # A verb that takes confidential input or prints a confidential result is refused here and by the script, except the two of @OP_INPUT,
 # which are open with an input (input => BYTES, the form `ips-op HOST --input VERB`): the node script ips-op-input, declared input=raw,
 # runs them with the input as the standard input of the verb. With an input any other verb is refused (exit 3, nothing sent); without
 # one the six stay refused. The input is at most 262144 bytes and not empty; it travels only as the run's input, never as an argument.
 # Returns { rc, stdout, stderr, mac, script, args }.
-our @OP_NO_INPUT = qw(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue);
+our @OP_NO_INPUT = qw(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue hps-bootstrap-ips-op-input);
 our @OP_INPUT = qw(hps-workload-define hps-issues-input hps-cluster-config-apply);
 our $OP_INPUT_MAX = 262144;
+# the one "/" the operator gate admits (ips-admin/ips-admin-exec, CIDR_RE): an IPv4 CIDR, and nothing else
+our $OP_CIDR_RE = qr{\A(?:[0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}\z};
 sub ips_op ($self, %o) {
     my $mac = $self->bsl_mac($o{host});
     my $verb = $o{verb};
@@ -362,8 +365,8 @@ sub ips_op ($self, %o) {
     my $n = 0;
     for my $x (@a) {
         $n++;
-        fail_with(2, "argument $n is not a plain token (letters, digits and _ . , : = @ + - only, 1 to 256 characters; no / and no space)")
-            unless $x =~ /\A[A-Za-z0-9_.,:=@+-]{1,256}\z/;
+        fail_with(2, "argument $n is not a plain token or an IPv4 CIDR (letters, digits and _ . , : = @ + - only, 1 to 256 characters, or a.b.c.d/N; no other / and no space)")
+            unless $x =~ /\A[A-Za-z0-9_.,:=@+-]{1,256}\z/ || $x =~ $OP_CIDR_RE;
         fail_with(2, "argument $n contains '..'") if $x =~ /\.\./;
     }
     my @args = ($verb, @a);

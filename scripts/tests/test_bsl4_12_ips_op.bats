@@ -187,7 +187,7 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
 
 @test "the verbs that take a confidential input or print a confidential result are refused, one line each, and nothing is run" {
   local v
-  for v in hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue; do
+  for v in hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue hps-bootstrap-ips-op-input; do
     run bash "$S" "$v" x
     [ "$status" -eq 3 ]
     [[ "$output" == *"refused: $v takes a confidential input or prints a confidential result"* ]]
@@ -233,6 +233,36 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
   run bash "$S" hps-node show aa:bb_cc.dd,ee=ff@gg+hh-ii
   [ "$status" -eq 0 ]
   grep -q '|hps-node|show|aa:bb_cc.dd,ee=ff@gg+hh-ii ' "$TEST_DIR/calls"
+}
+
+@test "an IPv4 CIDR is the one '/' that passes, as the operator gate takes it, and nothing else with a '/' does" {
+  local a
+  for a in 10.0.0.1/24 192.0.2.5/8 1.2.3.4/32; do
+    : > "$TEST_DIR/calls"
+    run bash "$S" hps-cluster-config set network_dhcp_cidr "$a"
+    [ "$status" -eq 0 ] || { echo "[$a] -> $status: $output"; return 1; }
+    grep -q "|hps-cluster-config|set|network_dhcp_cidr|$a " "$TEST_DIR/calls"
+  done
+  for a in 10.0.0.1/24/x 10.0.0.1/ 10.0.0.1/245 10.0.0/24 a.b.c.d/24 /24 10.0.0.1/2x 10.0.0.1/24,10.0.1.1/24 http://10.0.0.1:7501 pool/enc 10..0.1/24 ../24; do
+    : > "$TEST_DIR/calls"
+    run bash "$S" hps-cluster-config set x "$a"
+    [ "$status" -eq 2 ] || { echo "[$a] -> $status: $output"; return 1; }
+    nothing_run
+  done
+  # the same rule as the gate: the gate's own CIDR_RE is the one here
+  [ "$(sed -n "s/^CIDR_RE='\(.*\)'\$/\1/p" "$S")" = "$(sed -n "s/^CIDR_RE='\(.*\)'\$/\1/p" "$ROOT/ips-admin/ips-admin-exec")" ]
+  [ "$(sed -n "s/^CIDR_RE='\(.*\)'\$/\1/p" "$I")" = "$(sed -n "s/^CIDR_RE='\(.*\)'\$/\1/p" "$ROOT/ips-admin/ips-admin-exec")" ]
+}
+
+@test "ips-op-input takes an IPv4 CIDR too and no other '/'" {
+  make_input
+  run bash "$I" hps-workload-define w1 10.0.0.1/24 < "$TEST_DIR/in"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -q '|hps-workload-define|w1|10.0.0.1/24 ' "$TEST_DIR/calls"
+  : > "$TEST_DIR/calls"
+  run bash "$I" hps-workload-define w1 10.0.0.1/24/x < "$TEST_DIR/in"
+  [ "$status" -eq 2 ]
+  nothing_run
 }
 
 @test "the output is bounded in lines and in bytes, and a cut is said" {
@@ -361,7 +391,7 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
   for l in IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS; do
     list="$list $(sed -n "s/^$l=(\(.*\))\$/\1/p" "$ROOT/lib/functions.d/ips-admin-functions.sh")"
   done
-  [ "$(echo $list | wc -w)" -eq 6 ]
+  [ "$(echo $list | wc -w)" -eq 7 ]
   for v in $list; do
     run bash "$I" "$v" x < "$TEST_DIR/in"
     case $v in

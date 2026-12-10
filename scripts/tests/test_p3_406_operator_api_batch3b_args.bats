@@ -28,6 +28,14 @@ echo "tool=${0##*/} args=$*"
 EOT
     chmod +x "$TEST_DIR/sys/bin/$t"
   done
+  # hps-bootstrap: the arguments, the caller the agent names, and what is on its standard input
+  cat > "$TEST_DIR/sys/bin/hps-bootstrap" <<'EOT'
+#!/bin/bash
+echo "tool=${0##*/} args=$*"
+echo "caller=${ENVEXEC_CALLER_NAME:-unset}"
+echo "stdin=[$(cat)]"
+EOT
+  chmod +x "$TEST_DIR/sys/bin/hps-bootstrap"
   cat > "$TEST_DIR/bin/logger" <<'EOT'
 #!/bin/bash
 echo "$*" >> "$TEST_DIR/syslog"
@@ -39,7 +47,7 @@ EOT
   export HOOK
   cp "$ROOT/scripts/ctrl-exec-auth-hook.sh" "$HOOK"
   chmod 0755 "$HOOK"
-  printf 'ips_agent = ips.lab.hps\nscripts = hps-tenant hps-tenant-define hps-tenant-admin hps-onboard hps-node hps-state hps-workload\n' > "$TEST_DIR/conf/hps-operator.conf"
+  printf 'ips_agent = ips.lab.hps\nscripts = hps-tenant hps-tenant-define hps-tenant-admin hps-onboard hps-node hps-state hps-workload hps-bootstrap hps-bootstrap-ips-op-input\n' > "$TEST_DIR/conf/hps-operator.conf"
   {
     printf 'alice %s\n' "$(hash_of "$FULL")"
     printf 'tina %s acme\n' "$(hash_of "$TENT")"
@@ -221,4 +229,204 @@ treq() {
   [[ "$output" == *"a '/' is accepted only in an IPv4 CIDR"* ]]
   run "$W/hps-node" resources http://10.100.1.2:7501
   [ "$status" -eq 2 ]
+}
+
+# --- hps-bootstrap: the bootstrap layer's hosts through the operator API
+refused_bs() { # the call is refused by the gate: exit 2, the tool did not run
+  run "$W/$1" "${@:2}"
+  [ "$status" -eq 2 ] || { echo "admitted: $*: $output"; false; }
+  [[ "$output" != *"tool="* ]]
+}
+
+@test "hps-bootstrap: every verb that acts on a host or reads passes the filter, with the options it takes" {
+  local c
+  for c in \
+    "deploy --host bsl-001 --boot-disk ata-X1 --boot-disk ata-X2 --data-disk ata-D1 --host-address 10.9.0.5/24 --boot-nic-mac 52:54:00:aa:bb:cc --host-gateway 10.9.0.1 --first-deployment" \
+    "update bsl-001 --dry-run" "update bsl-001 --image a1b2c3d4e5f6 --apply" "update bsl-001 --rollback --force-holder" \
+    "disk-show bsl-001" "state-key bsl-001 check" "state-key bsl-001 init" "state-key bsl-001 status" "key-server bsl-001 setup" "key-server bsl-001 status" \
+    "cluster-vm bsl-001 --mac 52:54:00:aa:bb:cc --disk ata-X1 --memory 4096" "cluster-vm bsl-001 --status" \
+    "host-vm-add bsl-001 vm1 --mac 52:54:00:aa:bb:01 --memory 2048 --vcpus 2 --order 1 --disk ata-D1 --bridge br-prov --smbios-vendor ACME --smbios-product x1" \
+    "host-vm-change bsl-001 vm1 --memory 4096 --no-smbios" "host-vm-remove bsl-001 vm1" "host-vm-start bsl-001 vm1 --apply" "host-vm-stop bsl-001 vm1" "host-vm-list bsl-001" \
+    "ips-net bsl-001 --bridge br-ips --address 10.9.0.5/24 --service-address --apply" "ips-net bsl-001 --default" "ips-net bsl-001 --allow-op --apply" \
+    "ips-image bsl-001 --archive cafe0002 --image ips-hps:latest" "ips-image bsl-001 --remove" \
+    "ips-seed bsl-001 --from-replica --max-behind 3" "ips-seed bsl-001 --code --apply" \
+    "ips-seed bsl-001 --new-cluster lab2 --iface br-ips --address 10.9.0.5/24 --dhcp-range 10.9.0.100-10.9.0.200 --domain lab2.hps --static-range 10.9.0.10-10.9.0.50" \
+    "ips-resources bsl-001 --set core --set starter --prune --recheck --dry-run" "ips-resources bsl-001 --all --apply" \
+    "ips-status bsl-001" "ips-log bsl-001 --program dnsmasq --lines 100 --grep error" \
+    "ips-float bsl-001 --json" "ips-float bsl-001 --rank 10 --apply" "ips-float bsl-001 --move" \
+    "ips-op bsl-001 hps-onboard list --json" "ips-op bsl-001 hps-cluster-config set network_dhcp_cidr 10.0.0.1/24" \
+    "image-list --json" "image-prune --keep 2 --apply" "image-export --image a1b2c3d4e5f6 --archive cafe0002 --apply" "image-import --apply" \
+    "build --dry-run" "build --rebuild-check" "sync --dry-run" "sync --dry-run --release trixie"; do
+    # shellcheck disable=SC2086  # the words are the test
+    run "$W/hps-bootstrap" $c
+    [ "$status" -eq 0 ] || { echo "refused: $c: $output"; false; }
+    [[ "$output" == *"tool=hps-bootstrap args=$c"* ]] || { echo "args: $c: $output"; false; }
+  done
+}
+
+@test "hps-bootstrap: ips-standdown, a real build, a real sync, a verb that is not one and no verb are refused" {
+  refused_bs hps-bootstrap ips-standdown
+  [[ "$output" == *"ips-standdown is not open to ips-admin"* ]]
+  refused_bs hps-bootstrap ips-standdown --resume --apply
+  refused_bs hps-bootstrap build
+  [[ "$output" == *"only --dry-run and --rebuild-check are open"* ]]
+  refused_bs hps-bootstrap build --work scratch
+  refused_bs hps-bootstrap sync
+  [[ "$output" == *"only --dry-run is open"* ]]
+  refused_bs hps-bootstrap sync --release trixie
+  refused_bs hps-bootstrap status
+  refused_bs hps-bootstrap nonsense
+  refused_bs hps-bootstrap
+  [[ "$output" == *"a verb is needed"* ]]
+  refused_bs hps-bootstrap '--help'
+  refused_bs hps-bootstrap 'disk-show;id'
+}
+
+@test "hps-bootstrap: ips-op --input is not a form of the plain tool; its own tool takes it" {
+  refused_bs hps-bootstrap ips-op bsl-001 --input hps-workload-define w1
+  [[ "$output" == *"hps-bootstrap-ips-op-input"* ]]
+  refused_bs hps-bootstrap ips-op --input bsl-001 hps-workload-define
+}
+
+@test "hps-bootstrap: an IPv4 CIDR passes, and a '/' anywhere else does not" {
+  run "$W/hps-bootstrap" ips-net bsl-001 --bridge br-ips --address 10.9.0.5/24
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"args=ips-net bsl-001 --bridge br-ips --address 10.9.0.5/24"* ]]
+  local a
+  for a in 10.9.0.5/24/x 10.9.0.5/ 10.9.0/24 /24 ../24 10.9.0.5/245 packages/x pool/enc /etc/passwd 10.9.0.5/24,10.9.0.6/24; do
+    refused_bs hps-bootstrap ips-net bsl-001 --bridge br-ips --address "$a"
+  done
+  [[ "$output" == *"a '/' is accepted only in an IPv4 CIDR"* ]]
+  refused_bs hps-bootstrap ips-image bsl-001 --image docker.io/library/ips-hps:latest
+  refused_bs hps-bootstrap image-prune '--keep=1/2'
+}
+
+@test "hps-bootstrap: a key server URL passes after --key-server and after state-key HOST servers, and nowhere else" {
+  run "$W/hps-bootstrap" deploy --host bsl-001 --boot-disk ata-X1 --key-server http://10.0.0.5:7501 --key-server http://keys.local --key-server http://k2.local:7502
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"--key-server http://10.0.0.5:7501 --key-server http://keys.local --key-server http://k2.local:7502"* ]]
+  run "$W/hps-bootstrap" state-key bsl-001 servers http://10.0.0.5 http://keys.local:7501 http://10.0.0.6:80
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"args=state-key bsl-001 servers http://10.0.0.5 http://keys.local:7501 http://10.0.0.6:80"* ]]
+  # out of place: another option, another verb, another word of the same verb, the words of ips-op
+  refused_bs hps-bootstrap deploy --host http://10.0.0.5 --boot-disk ata-X1
+  refused_bs hps-bootstrap deploy --host bsl-001 --boot-disk http://10.0.0.5
+  refused_bs hps-bootstrap deploy --host bsl-001 --boot-disk ata-X1 --key-server=http://10.0.0.5
+  refused_bs hps-bootstrap state-key bsl-001 check http://10.0.0.5
+  refused_bs hps-bootstrap state-key http://10.0.0.5 servers http://10.0.0.6
+  refused_bs hps-bootstrap state-key bsl-001 servers http://10.0.0.5 --x http://10.0.0.6
+  refused_bs hps-bootstrap ips-log bsl-001 --grep http://10.0.0.5
+  refused_bs hps-bootstrap ips-op bsl-001 hps-node show --key-server http://10.0.0.5
+  refused_bs hps-bootstrap ips-op bsl-001 hps-cluster-config set keyserver_recovery http://10.0.0.5
+  # the form: http://<IPv4>[:port] or http://<name>.local[:port], nothing more
+  local bad
+  for bad in https://10.0.0.5 http://10.0.0.5/ http://10.0.0.5/adv http://10.0.0.5:7501/x http://a@10.0.0.5 http://10.0.0.5:7501? http://keys http://a.b.local \
+    http://-x.local http://keys.local. http://keys.local/ http://10.0.0.5, http://10.0.0.5,http://10.0.0.6 http://10.0..5 http://10.0.0.5: http://:7501 http:///etc \
+    http://keys.lan http://[::1] /etc/passwd; do
+    refused_bs hps-bootstrap deploy --host bsl-001 --boot-disk ata-X1 --key-server "$bad"
+    refused_bs hps-bootstrap state-key bsl-001 servers http://10.0.0.5 "$bad"
+  done
+  [[ "$output" == *"a key server is http://<IPv4>[:port] or http://<name>.local[:port]"* ]]
+}
+
+@test "hps-bootstrap: an option that names a path is refused, and the message names it" {
+  local c opt
+  for c in "build --dry-run --debs" "build --dry-run --tree" "build --dry-run --out" "build --rebuild-check --work" "sync --dry-run --out" "sync --dry-run --resources" \
+    "sync --dry-run --keyring" "sync --dry-run --extra" "deploy --host bsl-001 --boot-disk ata-X1 --ips-image-archive" "image-export --resources"; do
+    opt="${c##* }"
+    # shellcheck disable=SC2086
+    run "$W/hps-bootstrap" $c scratch
+    [ "$status" -eq 2 ] || { echo "admitted: $c: $output"; false; }
+    [[ "$output" == *"hps-bootstrap: $opt names a path on the boot server and is not open to ips-admin"* ]] || { echo "no name: $c: $output"; false; }
+    [[ "$output" != *"tool="* ]]
+    # the =VALUE form, and a value that is not a path in form
+    # shellcheck disable=SC2086
+    run "$W/hps-bootstrap" ${c% *} "$opt=scratch"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"$opt names a path"* ]]
+  done
+  run "$W/hps-bootstrap" build --dry-run --debs /srv/x
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--debs names a path"* ]]
+}
+
+@test "hps-bootstrap: an option is taken by its exact name, so no abbreviation and no other option passes" {
+  local c
+  for c in "build --dry-run --ou x" "build --dry-run --deb x" "build --dry-run --tr x" "deploy --host bsl-001 --boot-disk ata-X1 --ips-image-arch x" "image-prune --ke 1" \
+    "image-prune --kee=1 --apply" "disk-show bsl-001 --json" "ips-status bsl-001 --apply" "ips-log bsl-001 --apply" "image-list --apply" "update bsl-001 --root x" "ips-seed bsl-001 --code -x"; do
+    # shellcheck disable=SC2086
+    run "$W/hps-bootstrap" $c
+    [ "$status" -eq 2 ] || { echo "admitted: $c: $output"; false; }
+    [[ "$output" != *"tool="* ]]
+  done
+  run "$W/hps-bootstrap" image-prune --keep 2 --apply
+  [ "$status" -eq 0 ]
+}
+
+@test "hps-bootstrap: arguments are plain tokens; a metacharacter, a space, '..' and more than 64 arguments are refused" {
+  local a
+  for a in 'a;b' '$(id)' 'a b' 'a|b' "a'b" '' ../x a..b; do
+    refused_bs hps-bootstrap disk-show "$a"
+  done
+  local args=()
+  for i in $(seq 1 64); do args+=("a$i"); done
+  refused_bs hps-bootstrap ips-op bsl-001 hps-onboard "${args[@]}"
+}
+
+@test "hps-bootstrap-ips-op-input: the input is the run's, --input is put in, and only the three verbs take it" {
+  run bash -c "printf 'w1 body' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-workload-define w1 --dry-run"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"tool=hps-bootstrap args=ips-op bsl-001 --input hps-workload-define w1 --dry-run"* ]]
+  [[ "$output" == *"stdin=[w1 body]"* ]]
+  run bash -c "printf 'text' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-issues-input resolve 20261112-001 --by -"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"args=ips-op bsl-001 --input hps-issues-input resolve 20261112-001 --by -"* ]]
+  run bash -c "printf 'a = b' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-cluster-config-apply --dry-run"
+  [ "$status" -eq 0 ]
+  run bash -c "printf 'x' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-bmc-credential x"
+  [ "$status" -eq 2 ]
+  run bash -c "printf 'x' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-tenant-define x"
+  [ "$status" -eq 2 ]
+  run bash -c "printf 'x' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-onboard list"
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"tool="* ]]
+  run bash -c "printf 'x' | '$W/hps-bootstrap-ips-op-input' bsl-001"
+  [ "$status" -eq 2 ]
+  run bash -c "printf 'x' | '$W/hps-bootstrap-ips-op-input' --apply hps-workload-define w1"
+  [ "$status" -eq 2 ]
+  run bash -c "printf 'x' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-workload-define 'a;b'"
+  [ "$status" -eq 2 ]
+  run bash -c "printf 'x' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-workload-define w1 10.0.0.1/24/x"
+  [ "$status" -eq 2 ]
+  # the input is never in the log
+  run bash -c "printf 'S3cret-body' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-workload-define w1"
+  [ "$status" -eq 0 ]
+  run ! grep -q 'S3cret-body' "$TEST_DIR/syslog"
+}
+
+@test "hps-bootstrap: the audit line and the caller reach the tool as for the other tools; the plain tool has no standard input" {
+  ENVEXEC_CALLER_NAME=alice run "$W/hps-bootstrap" ips-status bsl-001
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"caller=alice"* ]]
+  [[ "$output" == *"stdin=[]"* ]]
+  grep -q 'ips-admin.*run tool=hps-bootstrap args=ips-status bsl-001 caller=alice' "$TEST_DIR/syslog"
+  grep -q 'ips-admin.*end tool=hps-bootstrap exit=0 caller=alice' "$TEST_DIR/syslog"
+  ENVEXEC_CALLER_NAME='a b;c' run "$W/hps-bootstrap" ips-status bsl-001
+  [[ "$output" == *"caller=unset"* ]]
+  ENVEXEC_CALLER_NAME=bob run bash -c "printf 'x' | '$W/hps-bootstrap-ips-op-input' bsl-001 hps-workload-define w1"
+  [[ "$output" == *"caller=bob"* ]]
+  grep -q 'ips-admin.*run tool=hps-bootstrap-ips-op-input args=bsl-001 --input hps-workload-define w1 caller=bob' "$TEST_DIR/syslog"
+  run "$W/hps-bootstrap" ips-standdown
+  grep -q 'ips-admin.*refused tool=hps-bootstrap' "$TEST_DIR/syslog"
+}
+
+@test "the auth hook lets a full operator run hps-bootstrap and its input tool, and a tenant credential neither" {
+  run treq "$FULL" hps-bootstrap '["ips-status","bsl-001"]'
+  [ "$status" -eq 0 ]
+  run treq "$FULL" hps-bootstrap-ips-op-input '["bsl-001","hps-workload-define","w1"]'
+  [ "$status" -eq 0 ]
+  run treq "$TENT" hps-bootstrap '["acme","ips-status"]'
+  [ "$status" -eq 3 ]
+  run treq "$TENT" hps-bootstrap-ips-op-input '["acme","hps-workload-define"]'
+  [ "$status" -eq 3 ]
 }
