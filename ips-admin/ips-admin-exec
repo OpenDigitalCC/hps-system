@@ -428,6 +428,16 @@ bs_frozen_open() {
       [[ $# -ge 2 ]] || return 1
       frozen_open "$2" "${@:3}"; return ;;
     deploy | update | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | ips-net | ips-image | ips-float | ips-resources | ips-seed | image-prune | image-export | image-import)
+      # The cutover runs these three with --apply while this boot server is frozen (docs/BOOTSTRAP.md, "The single-host
+      # cutover": the level seed of step 8, the resources of step 5 repeated, and the way back of step 9). They write on
+      # the host and nothing in this boot server's state.
+      case "$verb" in
+        ips-seed)
+          for a in "$@"; do [[ "$a" != --from-replica ]] || return 0; done ;;
+        ips-resources) return 0 ;;
+        ips-image)
+          for a in "$@"; do [[ "$a" != --remove ]] || return 0; done ;;
+      esac
       for a in "$@"; do
         if [[ "$a" == --apply || "$a" == --apply=* ]]; then
           return 1
@@ -453,7 +463,8 @@ frozen_open() {
     hps-issues) [[ "$a1" == list || "$a1" == show ]] ;;
     hps-onboard) [[ "$a1" == list || "$a1" == show || "$a1" == reservations ]] ;;
     hps-cluster-config) [[ "$a1" == questions || "$a1" == show || "$a1" == get || "$a1" == export || ( "$a1" == sysadmin-key && "$a2" == list ) ]] ;;
-    hps-node) [[ "$a1" == net-status || "$a1" == resources || "$a1" == disks || "$a1" == journal || "$a1" == confinement ]] ;;
+    # bundle-refresh arms the new host at step 9 of the cutover, which runs frozen; it changes the host, not the state
+    hps-node) [[ "$a1" == net-status || "$a1" == resources || "$a1" == disks || "$a1" == journal || "$a1" == confinement || "$a1" == bundle-refresh ]] ;;
     hps-storage) [[ "$a2" == status || "$a2" == zvol-list ]] ;;
     hps-workload) [[ "$a1" == list || "$a1" == status ]] ;;
     hps-pins) [[ "$a1" == list || "$a1" == verify ]] ;;

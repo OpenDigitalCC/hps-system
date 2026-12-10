@@ -145,9 +145,9 @@ open() { # the call runs
   blocked hps-bootstrap update bsl1 --apply
   blocked hps-bootstrap update bsl1 --rollback --apply
   blocked hps-bootstrap ips-net bsl1 --default --apply
-  blocked hps-bootstrap ips-image bsl1 --remove --apply
+  blocked hps-bootstrap ips-image bsl1 --apply
   blocked hps-bootstrap ips-seed bsl1 --code --apply
-  blocked hps-bootstrap ips-resources bsl1 --all --apply
+  blocked hps-bootstrap ips-seed bsl1 --new-cluster x1 --apply
   blocked hps-bootstrap ips-float bsl1 --enable --apply
   blocked hps-bootstrap host-vm-start bsl1 vm1 --apply
   blocked hps-bootstrap host-vm-add bsl1 vm1 --apply
@@ -160,6 +160,14 @@ open() { # the call runs
   blocked hps-bootstrap key-server bsl1 setup
   blocked hps-bootstrap ips-op bsl1 hps-onboard assign x
   blocked hps-bootstrap-ips-op-input bsl1 hps-workload-define w1
+}
+
+@test "frozen: the steps of the cutover that run frozen are open with --apply (the level seed, the resources, the way back, the arming)" {
+  open hps-bootstrap ips-seed bsl1 --from-replica --max-behind 0 --apply
+  open hps-bootstrap ips-resources bsl1 --all --apply
+  open hps-bootstrap ips-resources bsl1 --set core --apply
+  open hps-bootstrap ips-image bsl1 --remove --apply
+  open hps-node bundle-refresh bsl1
 }
 
 @test "not frozen: hps-bootstrap runs with --apply" {
