@@ -243,7 +243,7 @@ refused_bs() { # the call is refused by the gate: exit 2, the tool did not run
   for c in \
     "deploy --host bsl-001 --boot-disk ata-X1 --boot-disk ata-X2 --data-disk ata-D1 --host-address 10.9.0.5/24 --boot-nic-mac 52:54:00:aa:bb:cc --host-gateway 10.9.0.1 --first-deployment" \
     "update bsl-001 --dry-run" "update bsl-001 --image a1b2c3d4e5f6 --apply" "update bsl-001 --rollback --force-holder" \
-    "disk-show bsl-001" "state-key bsl-001 check" "state-key bsl-001 init" "state-key bsl-001 status" "key-server bsl-001 setup" "key-server bsl-001 setup --port 7500" "key-server bsl-001 status" \
+    "disk-show bsl-001" "state-key bsl-001 check" "state-key bsl-001 init" "state-key bsl-001 status" "key-server bsl-001 setup" "key-server bsl-001 setup --port 7500" "key-server bsl-001 setup --port 7500 --keep-port 80" "key-server bsl-001 status" \
     "cluster-vm bsl-001 --mac 52:54:00:aa:bb:cc --disk ata-X1 --memory 4096" "cluster-vm bsl-001 --status" \
     "host-vm-add bsl-001 vm1 --mac 52:54:00:aa:bb:01 --memory 2048 --vcpus 2 --order 1 --disk ata-D1 --bridge br-prov --smbios-vendor ACME --smbios-product x1" \
     "host-vm-change bsl-001 vm1 --memory 4096 --no-smbios" "host-vm-remove bsl-001 vm1" "host-vm-start bsl-001 vm1 --apply" "host-vm-stop bsl-001 vm1" "host-vm-list bsl-001" \
@@ -289,6 +289,8 @@ refused_bs() { # the call is refused by the gate: exit 2, the tool did not run
   refused_bs hps-bootstrap key-server bsl-001 setup --port=7500 --no-mdns
   refused_bs hps-bootstrap key-server bsl-001 setup --port 7500/x
   refused_bs hps-bootstrap key-server bsl-001 setup --port '75;00'
+  refused_bs hps-bootstrap key-server bsl-001 setup --port 7500 --keep-port 80/x
+  refused_bs hps-bootstrap key-server bsl-001 setup --port 7500 --keep-port '80;1'
 }
 
 @test "hps-bootstrap: ips-op --input is not a form of the plain tool; its own tool takes it" {

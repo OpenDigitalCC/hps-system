@@ -427,10 +427,20 @@ keyserver_section() {
   local sock="${HPS_DISKSHOW_SYSROOT:-}/etc/systemd/system/tangd.socket.d/10-hps.conf" p=80 l en ac sc="${HPS_DISKSHOW_SYSTEMCTL:-systemctl}"
   section keyserver
   if [[ -f $sock ]]; then
+    local kp=""
     while IFS= read -r l; do
-      [[ $l == ListenStream=?* ]] && p=${l#ListenStream=}
+      # the first port is the key server's; a second one is the kept port of a move in progress (--keep-port)
+      if [[ $l == ListenStream=?* ]]; then
+        if [[ $p == 80 && -z ${first:-} ]]; then
+          p=${l#ListenStream=}
+          first=1
+        else
+          kp=${l#ListenStream=}
+        fi
+      fi
     done < "$sock"
     echo "key server: yes, port ${p##*:} (key-server-setup wrote $sock)"
+    [[ -z $kp ]] || echo "key server: also listens on port ${kp##*:} (a move in progress: key-server-setup --port ${p##*:} drops it)"
   else
     echo "key server: no (key-server-setup has not made this host one: no $sock)"
   fi

@@ -206,9 +206,16 @@ sub remote ($self, $verb, $host, $word, @urls) {
     }
     elsif ($verb eq 'key-server' && $word eq 'setup' && @urls) {
         # the one argument of key-server: setup --port N, N a whole number from 1024 to 65535, digits only
-        fail_with(2, 'key-server setup takes only --port N, N a whole number from 1024 to 65535')
-            unless @urls == 2 && defined $urls[0] && $urls[0] eq '--port'
+        fail_with(2, 'key-server setup takes only --port N [--keep-port M], N a whole number from 1024 to 65535, M 80 or 1024 to 65535 and not N')
+            unless (@urls == 2 || @urls == 4) && defined $urls[0] && $urls[0] eq '--port'
             && defined $urls[1] && $urls[1] =~ /\A[0-9]{4,5}\z/ && $urls[1] >= 1024 && $urls[1] <= 65535;
+        if (@urls == 4) {
+            fail_with(2, 'key-server setup takes only --port N [--keep-port M], N a whole number from 1024 to 65535, M 80 or 1024 to 65535 and not N')
+                unless defined $urls[2] && $urls[2] eq '--keep-port'
+                && defined $urls[3] && $urls[3] =~ /\A[0-9]{2,5}\z/ && ($urls[3] == 80 || ($urls[3] >= 1024 && $urls[3] <= 65535))
+                && $urls[3] != $urls[1];
+            $urls[3] = $urls[3] + 0;
+        }
         $urls[1] = $urls[1] + 0;
     }
     else {

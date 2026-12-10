@@ -271,6 +271,25 @@ stub_script() {
   [ "$(wc -l < "$TEST_DIR/stub.log")" -eq 3 ]
 }
 
+@test "key-server-remote: setup --port N --keep-port M sends both; a bad M, M equal to N and --keep-port alone are usage errors (2)" {
+  stub_script
+  export HPS_KEY_SERVER_SETUP=$TEST_DIR/stub
+  run bash "$KSR" setup --port 7500 --keep-port 80
+  [ "$status" -eq 0 ]
+  run bash "$KSR" setup --port 7500 --keep-port 7501
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/stub.log")" = "--key-dir $HPS_PERSIST/tang --port 7500 --keep-port 80"$'\n'"--key-dir $HPS_PERSIST/tang --port 7500 --keep-port 7501" ]
+  local bad
+  for bad in "setup --port 7500 --keep-port 7500" "setup --port 7500 --keep-port 81" "setup --port 7500 --keep-port 1023" "setup --port 7500 --keep-port 65536" \
+    "setup --port 7500 --keep-port x" "setup --port 7500 --keep-port" "setup --port 7500 --keep-port -80" "setup --port 7500 --keep-port 80 80" \
+    "setup --keep-port 80" "setup --keep-port 80 --port 7500" "setup --port 7500 --keep 80" "setup --port 7500 --keep-port=80" "status --keep-port 80"; do
+    # shellcheck disable=SC2086  # the words are the test
+    run bash "$KSR" $bad
+    [ "$status" -eq 2 ] || { echo "$bad: $status"; false; }
+  done
+  [ "$(wc -l < "$TEST_DIR/stub.log")" -eq 2 ]
+}
+
 @test "the allowlist names the two wrappers and neither state-key nor key-server-setup" {
   run grep -E '^(state-key-remote|key-server-remote) profile=bootstrap$' "$ROOT/bootstrap/allowlist"
   [ "$status" -eq 0 ]

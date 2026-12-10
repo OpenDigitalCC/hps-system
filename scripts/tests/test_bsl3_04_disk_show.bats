@@ -351,7 +351,13 @@ persist_fixture() {
   run bash "$S"
   [ "$status" -eq 0 ]
   [[ "$output" == *"== keyserver =="*"key server: yes, port 7500"* ]]
+  [[ "$output" != *"also listens on port"* ]]
   [[ "$output" == *"== efibootmgr =="* ]]
+  printf '[Socket]\nListenStream=\nListenStream=7500\nListenStream=80\n' > "$TEST_DIR/sysroot/etc/systemd/system/tangd.socket.d/10-hps.conf"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"key server: yes, port 7500"* ]]
+  [[ "$output" == *"key server: also listens on port 80 (a move in progress: key-server-setup --port 7500 drops it)"* ]]
 }
 
 @test "cluster-vm: the record, each disk present or not, the unit and the VM; changes nothing and calls no tool that changes a disk" {

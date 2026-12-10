@@ -11,6 +11,10 @@
 #   --port N      the TCP port of tangd.socket (default 80), by a drop-in of the socket unit. A host whose bootstrap.conf has
 #                 IPS_IMAGE runs the boot server on its network, whose web server binds port 80: port 80 is refused (3) there,
 #                 and the lab's key servers use 7500
+#   --keep-port M with --port N: the socket listens on M as well (M is 80 or 1024 to 65535, not N); mDNS and the printed URL
+#                 are N. The first step of moving a key server that other hosts are wrapped under: they unwrap by the old URL
+#                 while they rewrap to the new one. Allowed with IPS_IMAGE and M 80 (a note says the boot server cannot start
+#                 there until a plain --port N drops M). A later run without --keep-port drops M
 #   --name NAME   the mDNS host name advertised (default: hostname -s); the URL is http://NAME.local
 #   --key-dir DIR keep Tang's keys in DIR (the design wants it on hps-persist), by a drop-in of tangd@.service
 #   --no-mdns     write no avahi service file and leave avahi alone
@@ -33,6 +37,8 @@ AVAHI_SVC=$SYSROOT/etc/avahi/services/tang.service
 AVAHI_CONF=$SYSROOT/etc/avahi/avahi-daemon.conf
 
 PORT=80
+PORT_GIVEN=0
+KEEP=""
 NAME=""
 KEYDIR=""
 MDNS=1
@@ -55,7 +61,7 @@ fail() {
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: key-server-setup [--port N] [--name NAME] [--key-dir DIR] [--no-mdns]
+Usage: key-server-setup [--port N [--keep-port M]] [--name NAME] [--key-dir DIR] [--no-mdns]
        key-server-setup --status
 Exit: 0 done, 1 failed, 2 usage, 3 refused (a package is missing).
 USAGE
@@ -130,14 +136,33 @@ exec_dir() {
   printf '%s' "${w[-1]}"
 }
 
-dropin_port() {
-  local p=80 l
+# dropin_ports: the ports of the socket drop-in, one per line: the first is the port Tang is advertised on, a second is a
+# kept port (--keep-port). A bare ListenStream= resets the list; no drop-in is port 80.
+dropin_ports() {
+  local l
+  local -a p=(80)
   if [[ -f $SOCK_DROPIN ]]; then
     while IFS= read -r l; do
-      [[ $l == ListenStream=?* ]] && p=${l#ListenStream=}
+      [[ $l == "ListenStream=" ]] && p=()
+      [[ $l == ListenStream=?* ]] && p+=("${l#ListenStream=}")
     done < "$SOCK_DROPIN"
   fi
-  printf '%s' "${p##*:}"
+  for l in "${p[@]}"; do
+    printf '%s\n' "${l##*:}"
+  done
+}
+
+dropin_port() {
+  local first
+  read -r first < <(dropin_ports) || true
+  printf '%s' "${first:-80}"
+}
+
+dropin_keep_port() {
+  local -a all
+  mapfile -t all < <(dropin_ports)
+  ((${#all[@]} > 1)) || return 0
+  printf '%s' "${all[1]}"
 }
 
 url_of() {
@@ -157,13 +182,15 @@ show_thumbprints() {
 }
 
 do_status() {
-  local port exline dir name="" enabled active
+  local port keep exline dir name="" enabled active
   check_packages
   port=$(dropin_port)
   enabled=$(systemctl is-enabled tangd.socket 2>/dev/null || true)
   active=$(systemctl is-active tangd.socket 2>/dev/null || true)
   printf 'tangd.socket:  %s, %s\n' "${enabled:-unknown}" "${active:-unknown}"
   printf 'port:          %s\n' "$port"
+  keep=$(dropin_keep_port)
+  [[ -z $keep ]] || printf 'kept port:     %s (a move in progress: key-server HOST setup --port %s drops it)\n' "$keep" "$port"
   exline=$(unit_execstart)
   if [[ -f $SVC_DROPIN ]]; then
     printf 'key dir:       %s (drop-in %s)\n' "$(exec_dir "$exline" || printf unknown)" "$SVC_DROPIN"
@@ -215,7 +242,10 @@ listen_ok() {
   local l
   l=$(systemctl show tangd.socket -p Listen --value 2>/dev/null || true)
   [[ $l == *":$PORT "* ]] || return 1
-  if [[ $PORT != 80 && $l == *":80 "* ]]; then
+  if [[ -n $KEEP ]]; then
+    [[ $l == *":$KEEP "* ]] || return 1
+  fi
+  if [[ $PORT != 80 && $KEEP != 80 && $l == *":80 "* ]]; then
     return 1
   fi
   return 0
@@ -260,6 +290,7 @@ ExecStart=${head}${KEYDIR}"
   sockbody="[Socket]
 ListenStream=
 ListenStream=$PORT"
+  [[ -z $KEEP ]] || sockbody+=$'\n'"ListenStream=$KEEP"
   [[ -z $pre ]] || sockbody+=$'\n'"$pre"
   write_if_changed "$SOCK_DROPIN" "$sockbody"
   local any_changed=$CHANGED
@@ -348,6 +379,12 @@ main() {
       --port)
         [[ $# -ge 2 ]] || usage_error "--port needs a number"
         PORT=$2
+        PORT_GIVEN=1
+        shift
+        ;;
+      --keep-port)
+        [[ $# -ge 2 ]] || usage_error "--keep-port needs a number"
+        KEEP=$2
         shift
         ;;
       --name)
@@ -372,17 +409,28 @@ main() {
   done
   [[ $PORT =~ ^[0-9]{1,5}$ ]] || usage_error "--port must be 1 to 65535"
   ((PORT >= 1 && PORT <= 65535)) || usage_error "--port must be 1 to 65535"
+  if [[ -n $KEEP ]]; then
+    ((PORT_GIVEN)) || usage_error "--keep-port needs --port"
+    [[ $KEEP =~ ^[0-9]{1,5}$ ]] || usage_error "--keep-port must be 80 or 1024 to 65535"
+    ((10#$KEEP == 80 || (10#$KEEP >= 1024 && 10#$KEEP <= 65535))) || usage_error "--keep-port must be 80 or 1024 to 65535"
+    KEEP=$((10#$KEEP))
+    PORT=$((10#$PORT))
+    [[ $KEEP != "$PORT" ]] || usage_error "--keep-port must differ from --port"
+  fi
   if [[ -n $KEYDIR ]]; then
     [[ $KEYDIR =~ ^/[A-Za-z0-9_./-]+$ && $KEYDIR != *..* ]] || usage_error "--key-dir must be an absolute path of plain characters"
   fi
   if ((STATUS)); then
-    [[ -z $KEYDIR && -z $NAME && $PORT == 80 && $MDNS -eq 1 ]] || usage_error "--status takes no other option"
+    [[ -z $KEYDIR && -z $NAME && -z $KEEP && $PORT == 80 && $MDNS -eq 1 ]] || usage_error "--status takes no other option"
     do_status
     return 0
   fi
   [[ -n ${HPS_KEY_SERVER_SETUP_NO_ROOT_CHECK:-} || $EUID -eq 0 ]] || refuse "key-server-setup must run as root"
   if [[ $PORT == 80 ]] && conf_has_image; then
     refuse "this host has IPS_IMAGE in bootstrap.conf and runs the boot server, whose web server binds port 80: give --port N (the lab's key servers use 7500)"
+  fi
+  if [[ $KEEP == 80 ]] && conf_has_image; then
+    log "note: port 80 is kept for a move in progress: the boot server cannot start on this host until port 80 is dropped with setup --port $PORT"
   fi
   [[ -n $NAME ]] || NAME=$(hostname -s)
   [[ $NAME =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || usage_error "--name must be a host name label: $NAME"

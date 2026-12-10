@@ -8,6 +8,7 @@
 #            keys on hps-persist so that a host booted into RAM has the same keys. Prints the URL and the thumbprints.
 #            --port N (digits only, 1024 to 65535) puts Tang on port N instead, as key-server-setup --port N: on a host that
 #            runs the boot server port 80 is taken. On a host that has Tang on another port it moves the listener; the keys stay.
+#            --port N --keep-port M (M is 80 or 1024 to 65535, not N) also keeps listening on M while other hosts rewrap.
 #   status   key-server-setup --status: the same facts, nothing changed
 #
 # Exit: that of key-server-setup (0 done, 1 failed, 3 refused), 2 usage.
@@ -21,7 +22,7 @@ KSS=${HPS_KEY_SERVER_SETUP:-$HERE/key-server-setup}
 PERSIST=${HPS_PERSIST:-/hps-persist}
 
 usage() {
-  echo "Usage: key-server-remote setup [--port N] | status" >&2
+  echo "Usage: key-server-remote setup [--port N [--keep-port M]] | status" >&2
   exit 2
 }
 
@@ -32,9 +33,16 @@ case $1 in
       exec "$KSS" --key-dir "$PERSIST/tang" < /dev/null
     fi
     # setup --port N: N is digits only, 1024 to 65535 (checked here again, whatever the verb checked)
-    [[ $# -eq 3 && $2 == --port && $3 =~ ^[0-9]{4,5}$ ]] || usage
+    [[ ($# -eq 3 || $# -eq 5) && $2 == --port && $3 =~ ^[0-9]{4,5}$ ]] || usage
     ((10#$3 >= 1024 && 10#$3 <= 65535)) || usage
-    exec "$KSS" --key-dir "$PERSIST/tang" --port "$((10#$3))" < /dev/null
+    if [[ $# -eq 3 ]]; then
+      exec "$KSS" --key-dir "$PERSIST/tang" --port "$((10#$3))" < /dev/null
+    fi
+    # setup --port N --keep-port M: M is 80 or 1024 to 65535 and not N
+    [[ $4 == --keep-port && $5 =~ ^[0-9]{2,5}$ ]] || usage
+    ((10#$5 == 80 || (10#$5 >= 1024 && 10#$5 <= 65535))) || usage
+    ((10#$5 != 10#$3)) || usage
+    exec "$KSS" --key-dir "$PERSIST/tang" --port "$((10#$3))" --keep-port "$((10#$5))" < /dev/null
     ;;
   status)
     [[ $# -eq 1 ]] || usage

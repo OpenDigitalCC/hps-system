@@ -287,6 +287,86 @@ teardown() {
   [ "$status" -eq 0 ]
 }
 
+@test "--keep-port: the socket listens on both ports, mDNS and the URL are the new one, the keys are kept; a plain --port drops the kept port" {
+  run bash "$KSS" --name tang-x --key-dir "$TEST_DIR/keys"
+  [ "$status" -eq 0 ]
+  printf 'KEYMATERIAL-A\n' > "$TEST_DIR/keys/kept.jwk"
+  cp -r "$TEST_DIR/keys" "$TEST_DIR/keys.before"
+  : > "$W/calls.log"
+  run bash "$KSS" --name tang-x --key-dir "$TEST_DIR/keys" --port 7500 --keep-port 80
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'ListenStream=' "$SOCKD"
+  grep -qx 'ListenStream=7500' "$SOCKD"
+  grep -qx 'ListenStream=80' "$SOCKD"
+  grep -qx 'systemctl restart tangd.socket' "$W/calls.log"
+  grep -q '<port>7500</port>' "$AVS"
+  [[ "$output" == *"http://tang-x.local:7500"* ]]
+  run grep '^tangd-keygen' "$W/calls.log"
+  [ "$status" -ne 0 ]
+  run diff -r "$TEST_DIR/keys.before" "$TEST_DIR/keys"
+  [ "$status" -eq 0 ]
+  run systemctl show tangd.socket -p Listen --value
+  [[ "$output" == *":7500 "* ]]
+  [[ "$output" == *":80 "* ]]
+  run bash "$KSS" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"port:          7500"* ]]
+  [[ "$output" == *"kept port:     80"* ]]
+  : > "$W/calls.log"
+  run bash "$KSS" --name tang-x --key-dir "$TEST_DIR/keys" --port 7500
+  [ "$status" -eq 0 ]
+  grep -qx 'ListenStream=7500' "$SOCKD"
+  ! grep -qx 'ListenStream=80' "$SOCKD"
+  grep -qx 'systemctl restart tangd.socket' "$W/calls.log"
+  run diff -r "$TEST_DIR/keys.before" "$TEST_DIR/keys"
+  [ "$status" -eq 0 ]
+  run bash "$KSS" --status
+  [[ "$output" != *"kept port"* ]]
+}
+
+@test "--keep-port a second non-80 port: both ports are listened on" {
+  run bash "$KSS" --name tang-x --port 7501 --keep-port 7500
+  [ "$status" -eq 0 ]
+  grep -qx 'ListenStream=7501' "$SOCKD"
+  grep -qx 'ListenStream=7500' "$SOCKD"
+  run systemctl show tangd.socket -p Listen --value
+  [[ "$output" == *":7501 "* && "$output" == *":7500 "* && "$output" != *":80 "* ]]
+}
+
+@test "--keep-port: fails (1) when a kept port is not listened on afterwards" {
+  touch "$W/listen_stuck80"
+  run bash "$KSS" --name tang-x --port 7500 --keep-port 7501
+  [ "$status" -eq 1 ]
+}
+
+@test "--keep-port refusals (2): equal to --port, bad value, without --port, with --status" {
+  local bad
+  for bad in "--port 7500 --keep-port 7500" "--port 80 --keep-port 80" "--port 7500 --keep-port 81" "--port 7500 --keep-port 1023" \
+    "--port 7500 --keep-port 65536" "--port 7500 --keep-port x" "--port 7500 --keep-port -80" "--port 7500 --keep-port" "--keep-port 80" \
+    "--status --keep-port 80"; do
+    # shellcheck disable=SC2086  # the words are the test
+    run bash "$KSS" --name tang-x $bad
+    [ "$status" -eq 2 ] || { echo "$bad: $status"; false; }
+  done
+  [ ! -e "$SOCKD" ]
+}
+
+@test "IPS_IMAGE: --keep-port 80 is allowed, with one note that the boot server cannot start there until port 80 is dropped" {
+  mkdir -p "$TEST_DIR/persist"
+  printf 'IPS_ADDRESS=192.0.2.5\nIPS_IMAGE=hps-ips:1\n' > "$TEST_DIR/persist/bootstrap.conf"
+  export HPS_PERSIST="$TEST_DIR/persist"
+  run bash "$KSS" --name tang-x --port 7500 --keep-port 80
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'ListenStream=80' "$SOCKD"
+  grep -qx 'ListenStream=7500' "$SOCKD"
+  [[ "$output" == *"boot server cannot start on this host until port 80 is dropped with setup --port 7500"* ]]
+  [ "$(printf '%s\n' "$output" | grep -c 'cannot start')" -eq 1 ]
+  run bash "$KSS" --name tang-x --port 7500
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"cannot start"* ]]
+  ! grep -qx 'ListenStream=80' "$SOCKD"
+}
+
 @test "no IPS_IMAGE (a key device, a host with no boot server): port 80 stays the default" {
   mkdir -p "$TEST_DIR/persist"
   printf 'IPS_ADDRESS=192.0.2.5\n' > "$TEST_DIR/persist/bootstrap.conf"

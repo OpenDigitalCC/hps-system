@@ -240,9 +240,12 @@ case $sub in
     exit 0 ;;
   show)
     [[ -f $W/active_unit.tangd.socket ]] || exit 0
-    p=80
-    while IFS= read -r l; do [[ $l == ListenStream=?* ]] && p=${l#ListenStream=}; done < "$HPS_SYSROOT/etc/systemd/system/tangd.socket.d/10-hps.conf" 2>/dev/null
-    echo "[::]:$p (Stream)"
+    ports=(80)
+    while IFS= read -r l; do
+      [[ $l == "ListenStream=" ]] && ports=()
+      [[ $l == ListenStream=?* ]] && ports+=("${l#ListenStream=}")
+    done < "$HPS_SYSROOT/etc/systemd/system/tangd.socket.d/10-hps.conf" 2>/dev/null
+    for p in "${ports[@]}"; do echo "[::]:$p (Stream)"; done
     [[ -e $W/listen_stuck80 ]] && echo "[::]:80 (Stream)"
     exit 0 ;;
   is-enabled) [[ -f $W/enabled.$1 ]] && echo enabled || { echo disabled; exit 1; } ;;

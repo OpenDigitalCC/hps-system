@@ -83,7 +83,7 @@ BS_PATH_OPTS=" --debs --tree --out --work --resources --keyring --extra --ips-im
 bs_options() {
   case "$1" in
     deploy) echo "--host --boot-disk --data-disk --host-address --boot-nic-mac --host-gateway --host-name --image --bridge --console --ips-image --ips-image-sha256 --key-server --no-nested --first-deployment --apply" ;;
-    key-server) echo "--port" ;;
+    key-server) echo "--port --keep-port" ;;
     image-list) echo "--json" ;;
     image-prune) echo "--keep --apply" ;;
     image-export) echo "--image --archive --apply" ;;
