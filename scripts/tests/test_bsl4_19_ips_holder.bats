@@ -27,7 +27,13 @@ setup() {
 echo "podman $*" >> "$TEST_DIR/calls"
 if [[ $1 == run ]]; then cp "$STATE/live.holder" "$TEST_DIR/holder.at-start" 2> /dev/null || echo missing > "$TEST_DIR/holder.at-start"; fi
 SHIM
-  chmod +x "$TEST_DIR/bin/ip" "$TEST_DIR/bin/iptables" "$TEST_DIR/bin/podman"
+  # arping records its call and answers with the exit code in $TEST_DIR/arping.rc (default 0)
+  cat > "$TEST_DIR/bin/arping" << 'SHIM'
+#!/bin/bash
+echo "arping $*" >> "$TEST_DIR/calls"
+exit "$(cat "$TEST_DIR/arping.rc" 2> /dev/null || echo 0)"
+SHIM
+  chmod +x "$TEST_DIR/bin/ip" "$TEST_DIR/bin/iptables" "$TEST_DIR/bin/podman" "$TEST_DIR/bin/arping"
   export STATE HPS_CNH_ROOT="$TEST_DIR/root" HPS_BOOT_ID_FILE="$TEST_DIR/boot_id"
   : > "$TEST_DIR/calls"
 }
@@ -44,6 +50,32 @@ teardown() { bsl2_teardown; }
   [ "$(wc -l < "$STATE/live.holder")" -eq 4 ]
   # beside its name and renamed: nothing is left over
   [ -z "$(ls -A "$STATE" | grep '^\.live\.holder' || true)" ]
+}
+
+@test "start sends gratuitous ARP for the service address after the address is on the bridge and before the container starts" {
+  run bash "$LAUNCH" start
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'arping -U -c 3 -I br-ips 10.9.0.5' "$TEST_DIR/calls"
+  a=$(grep -n '^ip addr replace 10.9.0.5/24 dev br-ips$' "$TEST_DIR/calls" | cut -d: -f1)
+  g=$(grep -n '^arping ' "$TEST_DIR/calls" | cut -d: -f1)
+  p=$(grep -n '^podman run ' "$TEST_DIR/calls" | cut -d: -f1)
+  [ -n "$a" ] && [ -n "$g" ] && [ -n "$p" ]
+  [ "$a" -lt "$g" ] && [ "$g" -lt "$p" ]
+}
+
+@test "a failed gratuitous ARP is logged and does not stop the start; a missing arping does not either" {
+  printf '2\n' > "$TEST_DIR/arping.rc"
+  run bash "$LAUNCH" start
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"arping -U for 10.9.0.5 on br-ips failed (exit 2): the start goes on"* ]]
+  grep -q '^podman run ' "$TEST_DIR/calls"
+  [ -f "$STATE/live.holder" ]
+  rm -f "$TEST_DIR/bin/arping" "$STATE/live.holder"
+  : > "$TEST_DIR/calls"
+  run bash "$LAUNCH" start
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the start goes on"* ]]
+  grep -q '^podman run ' "$TEST_DIR/calls"
 }
 
 @test "the container is given the layer host as HPS_LAYER_HOST; with no HOST it is given nothing" {
@@ -155,11 +187,11 @@ teardown() { bsl2_teardown; }
   grep -q '^ExecStart=/usr/local/sbin/hps-ips-float run$' "$U"
   grep -q '^Restart=on-failure$' "$U"
   # the unit of the boot server is not changed by it: no ordering after the float unit, no start of the float daemon in it
-  run ! grep -q 'float' "$ROOT/bootstrap/units/hps-ips.service"
+  run ! grep -qi 'float' "$ROOT/bootstrap/units/hps-ips.service"
   grep -qx 'ips-float profile=bootstrap' "$ROOT/bootstrap/allowlist"
   run ! grep -q '^hps-ips-float' "$ROOT/bootstrap/allowlist"
   grep -qx 'HPS::Float' "$ROOT/bootstrap/perl-modules"
   # init starts it in a call of its own, after the boot server's, and the boot server's start list is as it was
   grep -q 'run systemctl start --no-block hps-ips-float.service' "$ROOT/bootstrap/init"
-  grep -q '^      units+=(hps-ips.service)$' "$ROOT/bootstrap/init"
+  grep -q '^        units+=(hps-ips.service)$' "$ROOT/bootstrap/init"
 }

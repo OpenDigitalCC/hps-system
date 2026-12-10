@@ -61,7 +61,8 @@ teardown() { bsl2_teardown; }
   # step_services: the unit is in the transaction only under conf_has_image
   awk '/^step_services\(\)/,/^}/' "$ROOT/bootstrap/init" > "$TEST_DIR/step_services"
   grep -q 'if conf_has_image; then' "$TEST_DIR/step_services"
-  grep -A1 'if conf_has_image; then' "$TEST_DIR/step_services" | grep -q 'units+=(hps-ips.service)'
+  # with IPS_FLOAT off or unset the unit is in the list as ever; with IPS_FLOAT=on the float daemon starts it (test_bsl4_20)
+  grep -A12 'if conf_has_image; then' "$TEST_DIR/step_services" | grep -q 'units+=(hps-ips.service)'
   grep -q 'run systemctl start --no-block "${units\[@\]}"' "$TEST_DIR/step_services"
 }
 

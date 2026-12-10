@@ -186,6 +186,25 @@ disk_host() {
   run bash "$HPS_RUN_DIR/bundle/init" refresh
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service' "$CALLS"
+  # IPS_FLOAT=on: the float daemon owns the start of the unit, so init leaves it out of the list and starts the float daemon
+  : > "$CALLS"
+  disk_host 'IPS_IMAGE=hps-ips:1
+IPS_FLOAT=on
+'
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-reserve-refresh.timer libvirtd.service' "$CALLS"
+  ! grep -q 'start.*hps-ips.service' "$CALLS"
+  grep -qx 'systemctl start --no-block hps-ips-float.service' "$CALLS"
+  [[ "$output" == *"IPS_FLOAT=on: hps-ips.service is started by the float daemon"* ]]
+  # IPS_FLOAT=off is the default
+  : > "$CALLS"
+  disk_host 'IPS_IMAGE=hps-ips:1
+IPS_FLOAT=off
+'
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ]
+  grep -qx 'systemctl start --no-block hps-state.target hps-bridges.service hps-ips.service hps-reserve-refresh.timer libvirtd.service' "$CALLS"
 }
 
 @test "a refresh of a host whose image keys were removed stops a looping hps-ips.service and resets it; a failed one is reset; a running one is left" {

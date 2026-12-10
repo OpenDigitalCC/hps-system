@@ -299,6 +299,27 @@ $r = $d->ips_float(host => 'bsl1', json => 1);
 is("@{ $calls[-1]{args} }", '--json', '--json is passed to the script');
 refused(3, qr/not a bootstrap layer host/, 'ips-float on a TCH host', sub { $d->ips_float(host => 'tch1') });
 refused(4, qr/no host named nobody/, 'ips-float on no host', sub { $d->ips_float(host => 'nobody') });
+# the settings: bootstrap-ips-float, a dry run unless apply, one option at a time
+{
+    for my $c ([ enable => '--enable' ], [ disable => '--disable' ], [ hold => '--hold' ], [ release => '--release' ]) {
+        my $k = @calls;
+        $d->ips_float(host => 'bsl1', $c->[0] => 1);
+        is($calls[$k]{script}, 'bootstrap-ips-float', "$c->[1] runs the layer script bootstrap-ips-float");
+        is("@{ $calls[$k]{args} }", $c->[1], '... a dry run: no --apply');
+        $d->ips_float(host => 'bsl1', $c->[0] => 1, apply => 1);
+        is("@{ $calls[-1]{args} }", "$c->[1] --apply", '... --apply is passed');
+    }
+    $d->ips_float(host => 'bsl1', rank => 7, apply => 1);
+    is("@{ $calls[-1]{args} }", '--rank 7 --apply', '--rank N --apply');
+    refused(2, qr/--rank is a whole number from 1 to 999: 0/, '--rank 0', sub { $d->ips_float(host => 'bsl1', rank => 0) });
+    refused(2, qr/--rank is a whole number from 1 to 999: 1000/, '--rank 1000', sub { $d->ips_float(host => 'bsl1', rank => 1000) });
+    refused(2, qr/--rank is a whole number from 1 to 999: x/, '--rank x', sub { $d->ips_float(host => 'bsl1', rank => 'x') });
+    refused(2, qr/do not go together/, '--enable with --disable', sub { $d->ips_float(host => 'bsl1', enable => 1, disable => 1) });
+    refused(2, qr/do not go together/, '--hold with --rank', sub { $d->ips_float(host => 'bsl1', hold => 1, rank => 5) });
+    refused(2, qr/--json goes with the read only form/, '--json with --enable', sub { $d->ips_float(host => 'bsl1', enable => 1, json => 1) });
+    refused(2, qr/--apply goes with --enable/, '--apply with nothing to apply', sub { $d->ips_float(host => 'bsl1', apply => 1) });
+    refused(3, qr/not a bootstrap layer host/, '--enable on a TCH host', sub { $d->ips_float(host => 'tch1', enable => 1) });
+}
 
 local $main::RC = 3;
 $r = $d->ips_net(host => 'bsl1', bridge => 'br-ips', address => '10.9.0.5/24');

@@ -230,8 +230,28 @@ sub ips_status ($self, %o) {
 # ips_float(host => $host, json => 0|1): the read-only ips-float script of the allowlist on a registered host of TYPE BSL: the role, the
 # generation, the readiness and the peers the float daemon of the host has heard (docs/BOOTSTRAP.md, "The floating boot server").
 # Returns { rc, stdout, stderr, mac, script, args }.
+#
+# The same verb sets what the float daemon reads (the node script bootstrap-ips-float of the allowlist, a dry run unless apply): enable or
+# disable (IPS_FLOAT), rank N (IPS_FLOAT_RANK, 1 to 999), hold or release (the hold mark). One of them at a time, checked here and again by
+# the script.
 sub ips_float ($self, %o) {
     my $mac = $self->bsl_mac($o{host});
+    my @set = grep { $o{$_} } qw(enable disable hold release);
+    push @set, 'rank' if defined $o{rank};
+    if (@set) {
+        fail_with(2, '--' . join(' and --', @set) . ' do not go together: one of --enable, --disable, --rank, --hold and --release at a time') if @set > 1;
+        fail_with(2, '--json goes with the read only form of ips-float') if $o{json};
+        my @args;
+        if (defined $o{rank}) {
+            fail_with(2, "--rank is a whole number from 1 to 999: $o{rank}") unless $o{rank} =~ /\A[1-9][0-9]{0,2}\z/;
+            @args = ('--rank', $o{rank});
+        }
+        else { @args = ('--' . $set[0]) }
+        push @args, '--apply' if $o{apply};
+        my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-float', args => \@args);
+        return { %$r, mac => $mac, script => 'bootstrap-ips-float', args => \@args };
+    }
+    fail_with(2, '--apply goes with --enable, --disable, --rank, --hold or --release') if $o{apply};
     my @args = $o{json} ? ('--json') : ();
     my $res = $self->{runner}->call(mac => $mac, script => 'ips-float', args => \@args);
     return { %$res, mac => $mac, script => 'ips-float', args => \@args };

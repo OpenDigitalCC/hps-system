@@ -132,6 +132,8 @@ have_conf() { [[ -f "$HPS_PERSIST/bootstrap.conf" ]]; }
 layer_host() { have_conf && [[ "$(cmdline_value hps.bundle || true)" == kept ]]; }
 # conf_has_image: bootstrap.conf names a boot server image (IPS_IMAGE, written by bootstrap-deploy --ips-image-archive)
 conf_has_image() { grep -q '^IPS_IMAGE="\{0,1\}[^"[:space:]]' "$HPS_PERSIST/bootstrap.conf" 2> /dev/null; }
+# conf_float_on: bootstrap.conf says IPS_FLOAT=on (hps-bootstrap ips-float HOST --enable): the float daemon decides when hps-ips.service runs
+conf_float_on() { grep -q '^IPS_FLOAT="\{0,1\}on"\{0,1\}[[:space:]]*$' "$HPS_PERSIST/bootstrap.conf" 2> /dev/null; }
 # conf_has_cluster_vm: bootstrap.conf holds the record of the cluster VM (CLUSTER_VM_NIC_MAC, written by hps-bootstrap cluster-vm)
 conf_has_cluster_vm() { grep -q '^CLUSTER_VM_NIC_MAC="\{0,1\}[^"[:space:]]' "$HPS_PERSIST/bootstrap.conf" 2> /dev/null; }
 # host_vm_instances: the instances of hps-host-vm@.service for the records under hps-persist/host-vms, in the order they start (HOST_VM_ORDER), one
@@ -412,7 +414,13 @@ step_services() {
     # the boot server's unit only where the layer was given a boot server image: without one its prepare step refuses and
     # the unit failed and was started again every 15 seconds for ever (bsltest-1, 7 December 2026)
     if conf_has_image; then
-      units+=(hps-ips.service)
+      # IPS_FLOAT=on: the float daemon (below) owns the start of hps-ips.service, as it decides whether this host's boot server runs
+      # (docs/adr/0013-the-boot-server-floats.md); init does not start the unit there. With IPS_FLOAT off or unset the unit starts as ever.
+      if conf_float_on; then
+        log "IPS_FLOAT=on: hps-ips.service is started by the float daemon (hps-ips-float.service), not by init"
+      else
+        units+=(hps-ips.service)
+      fi
     else
       log "bootstrap.conf names no boot server image (IPS_IMAGE): hps-ips.service is not started on this host"
       stop_looping_ips
@@ -437,7 +445,7 @@ step_services() {
     fi
     run systemctl start --no-block "${units[@]}"
     # the float daemon (docs/adr/0013-the-boot-server-floats.md): beside the boot server's unit and not in its start, so that nothing
-    # about when hps-ips.service starts changes; it reports a role and decides nothing
+    # about when hps-ips.service starts changes with it off; with IPS_FLOAT=on it decides when that unit runs
     if conf_has_image; then
       run systemctl start --no-block hps-ips-float.service
     fi

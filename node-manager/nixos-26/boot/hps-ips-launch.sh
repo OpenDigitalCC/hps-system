@@ -17,6 +17,7 @@
 # start:
 #   1. ip link set <IFACE> up; ip addr replace <ADDRESS> dev <IFACE>
 #      (hps-net leaves every non-boot link unmanaged, so networkd keeps off it)
+#      then gratuitous ARP for the address (arping -U -c 3 -I <IFACE>; a failure is logged and the start goes on)
 #   2. when the NixOS firewall chain nixos-fw exists: accept everything that
 #      arrives on <IFACE> (the IPS owns that network: DHCP, TFTP and its data
 #      ports, DNS, HTTP, syslog, chrony, ctrl-exec pairing)
@@ -116,6 +117,18 @@ firewall_close() {
   done
 }
 
+# announce_address: gratuitous ARP for the service address, so that the switches and the other hosts of the segment learn that it has moved
+# to this host (docs/adr/0013-the-boot-server-floats.md, "Takeover: self heal"). iputils-arping is in the layer image. A failure is logged and
+# does not stop the start.
+announce_address() {
+  local rc=0
+  run arping -U -c 3 -I "$IFACE" "${ADDRESS%/*}" || rc=$?
+  if ((rc != 0)); then
+    log "arping -U for ${ADDRESS%/*} on $IFACE failed (exit $rc): the start goes on"
+  fi
+  return 0
+}
+
 # holder_write: <state>/live.holder, beside its name and renamed (never half written)
 holder_write() {
   local gen=0 boot_id=unknown host="$HOST" since tmp="$IPSDIR/.live.holder.$$.tmp"
@@ -140,6 +153,7 @@ start() {
   run ip link set dev "$IFACE" up
   run ip addr replace "$ADDRESS" dev "$IFACE"
   firewall_open
+  announce_address
   run mkdir -p -- "$IPSDIR/srv/hps-system"
   holder_write
   local env_args=()

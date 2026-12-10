@@ -40,6 +40,7 @@ Usage:
   hps-bootstrap ips-image HOST --remove [--apply]
   hps-bootstrap ips-status HOST
   hps-bootstrap ips-float HOST [--json]
+  hps-bootstrap ips-float HOST --enable | --disable | --rank N | --hold | --release [--apply]
   hps-bootstrap ips-standdown [--unfrozen-ok] [--apply]         (on the OLD boot server, in its container)
   hps-bootstrap ips-standdown --resume [--apply]
   hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]
@@ -175,7 +176,8 @@ Dry run unless --apply. ips-status HOST reads, and changes nothing: the unit and
 listening socket of the container and of the host marked as bound to the container address, loopback, a wildcard (WILDCARD at the line start)
 (DEVICE-BOUND for a wildcard address bound to a device, 0.0.0.0%br-test), loopback or another address, the code id of hps-system, the
 established connections' remote /24 networks as counts, and the bridge's ports. No key, environment or command line.
-ips-float HOST reads, and changes nothing: what the float daemon of the host (hps-ips-float.service) reports: its role (active, warm or held; reported only, nothing is decided yet), the generation of the state it holds, whether it is ready, and the peers it has heard on the boot server's bridge with their role, generation and age (docs/BOOTSTRAP.md, "The floating boot server"). --json prints the same as one object. ips-status HOST prints the same facts as its float: group.
+ips-float HOST reads, and changes nothing: what the float daemon of the host (hps-ips-float.service) reports: its role (active, warm, starting or held), the switch (IPS_FLOAT) and the hold mark, its last decision with the reason and the time, its last election, the generation of the state it holds, whether it is ready, and the peers it has heard on the boot server's bridge with their role, generation and age (docs/BOOTSTRAP.md, "The floating boot server"). --json prints the same as one object. ips-status HOST prints the same facts as its float: group.
+ips-float HOST --enable or --disable sets IPS_FLOAT=on or off in bootstrap.conf of the host: on, init no longer starts hps-ips.service there and the float daemon decides when it runs (takeover, the lone-host rule); off (the default), the daemon beacons and reports only. --rank N (1 to 999, default 100) sets IPS_FLOAT_RANK: the lower rank is chosen first at a takeover. --hold makes the hold mark on the state volume (the instance never takes over and never starts alone; a container that runs is not stopped) and --release removes it. One of the five at a time; a dry run unless --apply.
 ips-log HOST reads, and changes nothing: the newest lines (--lines N, 1 to 500, default 50) of the container's log tree on the state volume
 (srv/hps-log: supervisord.log, ips/<date>.log, the list of programs with a file under ips/, and the container's own output), or with
 --program NAME the lines of ips/NAME/ (what supervisord sent to syslog for that program) and the lines of supervisord.log that name it;
@@ -387,14 +389,14 @@ sub ips_verb ($verb, $argv) {
         'ips-net'   => [ 'bridge=s' => \$o{bridge}, 'address=s' => \$o{address}, 'service-address' => \$o{service_address}, 'default' => \$o{default}, 'allow-op' => \$o{allow_op}, 'deny-op' => \$o{deny_op} ],
         'ips-image' => [ 'archive=s' => \$o{archive}, 'image=s' => \$o{image}, 'remove' => \$o{remove} ],
         'ips-status' => [],
-        'ips-float' => [ 'json' => \$o{json} ],
+        'ips-float' => [ 'json' => \$o{json}, 'enable' => \$o{enable}, 'disable' => \$o{disable}, 'rank=s' => \$o{rank}, 'hold' => \$o{hold}, 'release' => \$o{release} ],
         'ips-log'   => [ 'program=s' => \$o{program}, 'lines=s' => \$o{lines}, 'grep=s' => \$o{grep} ],
         'ips-resources' => [ 'set=s@' => \$o{sets}, 'all' => \$o{all}, 'prune' => \$o{prune}, 'recheck' => \$o{recheck}, 'dry-run' => \$o{dry_run} ],
         'ips-seed'  => [ 'code' => \$o{code}, 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'unfrozen-ok' => \$o{unfrozen_ok}, 'new-cluster=s' => \$o{new_cluster},
                     'iface=s' => \$o{iface}, 'address=s' => \$o{address}, 'dhcp-range=s' => \$o{dhcp_range}, 'domain=s' => \$o{domain},
                     'static-range=s' => \$o{static_range}, 'replace' => \$o{replace} ],
     }->{$verb};
-    GetOptionsFromArray(\@argv, @$spec, ($verb =~ /\Aips-(?:status|float|log)\z/ ? () : ('apply' => \$o{apply}))) or usage();
+    GetOptionsFromArray(\@argv, @$spec, ($verb =~ /\Aips-(?:status|log)\z/ ? () : ('apply' => \$o{apply}))) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     $o{empty} = 1 if defined $o{empty};
     my $method = $verb =~ s/-/_/gr;

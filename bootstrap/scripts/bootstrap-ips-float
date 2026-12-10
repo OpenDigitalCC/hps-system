@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-float - set the float switch, the rank and the hold mark of the floating boot server on a deployed disk host
+# (docs/adr/0013-the-boot-server-floats.md; docs/BOOTSTRAP.md, "The floating boot server"). Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap ips-float` over ctrl-exec. It writes bootstrap.conf (the old file kept as
+# bootstrap.conf.prev, the new one put in place by rename) or the hold mark, and nothing else: no unit is started or stopped here.
+# The float daemon (hps-ips-float.service) reads all three at every second.
+#
+# Usage: bootstrap-ips-float --enable | --disable [--apply]     IPS_FLOAT=on | IPS_FLOAT=off in bootstrap.conf
+#        bootstrap-ips-float --rank N [--apply]                 IPS_FLOAT_RANK=N (1 to 999; the lower rank is chosen first)
+#        bootstrap-ips-float --hold | --release [--apply]       <state>/float.hold made or removed
+#
+# IPS_FLOAT=on: init no longer starts hps-ips.service on this host; the float daemon decides when it runs. IPS_FLOAT=off (the
+# default): the daemon beacons and reports only, and init starts hps-ips.service as it always did. A hold mark: the instance reports
+# held, never takes over and never starts alone, and a container that runs is not stopped.
+#
+# The refusals, each one line and each before anything is written (exit 3): no bootstrap.conf or one that cannot be read; no IPS_IMAGE
+# in it (this host names no boot server image, so it runs no float daemon); --hold or --release while the state volume is not
+# mounted (the mark lives on it). Output: "+ <step>" lines, then
+#   IPS-FLOAT switch=<on|off> was-switch=<..> dry-run|done        IPS-FLOAT rank=<n> was-rank=<..> ...        IPS-FLOAT hold=<yes|no> was-hold=<..> ...
+# and DRY-RUN nothing was changed.
+# Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_DIR (the state mount).
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-float: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+
+log() { printf '[bootstrap-ips-float] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '9,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+
+WHAT="" RANK="" APPLY=0
+set_what() { [[ -z $WHAT || $WHAT == "$1" ]] || { log "$WHAT and $1 do not go together"; usage; }; WHAT=$1; }
+while (($#)); do
+  case $1 in
+    --enable) set_what --enable; shift ;;
+    --disable) set_what --disable; shift ;;
+    --hold) set_what --hold; shift ;;
+    --release) set_what --release; shift ;;
+    --rank) [[ $# -ge 2 ]] || usage; set_what --rank; RANK=$2; shift 2 ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+[[ -n $WHAT ]] || { log "one of --enable, --disable, --rank N, --hold or --release is needed"; usage; }
+if [[ $WHAT == --rank ]]; then
+  [[ $RANK =~ ^[1-9][0-9]{0,2}$ ]] || refuse "--rank is a whole number from 1 to 999: '$RANK'"
+fi
+
+if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "changing the float settings needs root"; fi
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+[[ -n $(conf_get IPS_IMAGE) ]] || refuse "bootstrap.conf names no boot server image (IPS_IMAGE): this host runs no float daemon (hps-bootstrap ips-image)"
+dir=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+
+dry() {
+  if ((APPLY == 0)); then
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+}
+
+case $WHAT in
+  --enable | --disable)
+    new=on
+    [[ $WHAT == --enable ]] || new=off
+    was=$(conf_get IPS_FLOAT off)
+    step "bootstrap.conf: IPS_FLOAT=$new (the old file kept as bootstrap.conf.prev)"
+    if ((APPLY == 0)); then
+      printf 'IPS-FLOAT switch=%s was-switch=%s dry-run\n' "$new" "$was"
+      dry
+    fi
+    conf_set "$PERSIST/bootstrap.conf" "IPS_FLOAT=$new" || { log "cannot write bootstrap.conf: $CONF_ERR"; exit 1; }
+    printf 'IPS-FLOAT switch=%s was-switch=%s\n' "$new" "$was"
+    if [[ $new == on ]]; then
+      echo "IPS-FLOAT done: init no longer starts hps-ips.service on this host; the float daemon decides when it runs (a unit that runs now is left running)"
+    else
+      echo "IPS-FLOAT done: the float daemon reports only; init starts hps-ips.service as it always did (a unit that runs now is left running)"
+    fi
+    ;;
+  --rank)
+    was=$(conf_get IPS_FLOAT_RANK 100)
+    step "bootstrap.conf: IPS_FLOAT_RANK=$RANK (the old file kept as bootstrap.conf.prev)"
+    if ((APPLY == 0)); then
+      printf 'IPS-FLOAT rank=%s was-rank=%s dry-run\n' "$RANK" "$was"
+      dry
+    fi
+    conf_set "$PERSIST/bootstrap.conf" "IPS_FLOAT_RANK=$RANK" || { log "cannot write bootstrap.conf: $CONF_ERR"; exit 1; }
+    printf 'IPS-FLOAT rank=%s was-rank=%s\n' "$RANK" "$was"
+    echo "IPS-FLOAT done: the lower rank is chosen first at a takeover"
+    ;;
+  --hold | --release)
+    ips_state_mounted "$dir" || refuse "the state volume is not mounted at $dir: the hold mark lives on it"
+    was=no
+    [[ ! -e $dir/float.hold ]] || was=yes
+    if [[ $WHAT == --hold ]]; then
+      step "$dir/float.hold is made"
+      new=yes
+    else
+      step "$dir/float.hold is removed"
+      new=no
+    fi
+    if ((APPLY == 0)); then
+      printf 'IPS-FLOAT hold=%s was-hold=%s dry-run\n' "$new" "$was"
+      dry
+    fi
+    if [[ $new == yes ]]; then
+      printf 'held\n' > "$dir/float.hold.new.$$" && mv -f -- "$dir/float.hold.new.$$" "$dir/float.hold" || { rm -f -- "$dir/float.hold.new.$$"; log "cannot write $dir/float.hold"; exit 1; }
+    else
+      rm -f -- "$dir/float.hold" || { log "cannot remove $dir/float.hold"; exit 1; }
+    fi
+    printf 'IPS-FLOAT hold=%s was-hold=%s\n' "$new" "$was"
+    if [[ $new == yes ]]; then
+      echo "IPS-FLOAT done: this instance never takes over and never starts alone; a container that runs is not stopped"
+    else
+      echo "IPS-FLOAT done: this instance takes part in the float again"
+    fi
+    ;;
+esac
