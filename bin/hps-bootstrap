@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show, image-list, image-prune; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -12,6 +12,7 @@ use HPS::Bootstrap::Image;
 use HPS::Bootstrap::Sync;
 use HPS::Bootstrap::Deploy;
 use HPS::Bootstrap::Prune;
+use HPS::Bootstrap::ImageSet;
 use JSON::PP ();
 use POSIX ();
 
@@ -31,6 +32,8 @@ Usage:
   hps-bootstrap disk-show HOST
   hps-bootstrap image-list [--json]
   hps-bootstrap image-prune [--keep N] [--apply]
+  hps-bootstrap image-export [--image VERSION] [--archive ID] [--apply]
+  hps-bootstrap image-import [--apply]
   hps-bootstrap update HOST [--image VERSION] [--dry-run] [--apply] [--force-holder]
   hps-bootstrap update HOST --rollback [--dry-run] [--apply] [--force-holder]
   hps-bootstrap ips-net HOST --bridge br-NAME --address A.B.C.D/PFX [--service-address] [--apply]
@@ -138,6 +141,19 @@ removes a package set: the manifest of an image does not record which set built 
 and the two before it). Refused (exit 3): no published image; a layer host (TYPE BSL) with no slot record, naming the host and the disk-show to run
 (the image it runs is not known, so it cannot be left out of the references). Removal is by the exact path bootstrap/<12 hex digits>, never a glob.
 Prints each removal with its size and the total freed, and an applied run writes one HPS-EVENT line.
+image-export and image-import carry the layer image and the boot server container archive to a boot server that receives everything by carry-in
+(docs/BOOTSTRAP.md, "A boot server that receives everything by carry-in"). image-export, on the boot server that holds them, makes the package set
+packages/bsl-image/<VERSION>/ from the published layer image (default the newest; vmlinuz, initrd, rootfs.squashfs, packages.list, SHA256SUMS and the
+image's own manifest.json as image-manifest.json) and the set packages/ips-image/<ID>/ from packages/cnh/hps-container-<ID>.tar and its .sha256 (default
+the newest), each with the manifest.json of hps-cnh-publish --index, by hard links where the filesystem allows and copies where it does not. A DRY RUN unless
+--apply: it reads and hashes the sources, prints each set with its files and bytes, and writes nothing. It prints the two NAME:VERSION tokens to carry
+(hps-cnh-publish --code-only --package bsl-image:V --package ips-image:ID; hps-node carry-in CNH --package ...). A set that is there and equal is
+`unchanged`; one that differs is refused. image-import, on the inner boot server, finds the sets packages/bsl-image/* and packages/ips-image/*, checks every
+file against the set's manifest.json (HPS::Starter check_files), the image against its own manifest.json and SHA256SUMS, the archive against its .sha256,
+and puts them in place: bootstrap/<VERSION>/ (made complete under a temporary name and renamed) and packages/cnh/hps-container-<ID>.tar with its .sha256.
+A DRY RUN unless --apply. A version in place with equal content is `unchanged`; one that differs is refused, and a set that does not verify refuses the whole
+run before anything is placed. image-list shows an imported image as any other. image-prune removes bootstrap/<VERSION>/ only, and a hard link of the set's
+file is a name of the same bytes: the set stays whole.
 update gives a host that runs from its own disks (TYPE BSL) a new image through ctrl-exec, without a first deployment and without a reboot:
 the newest published image (or --image VERSION) is written, checked against its manifest, into the slot that is NOT running, on every boot
 partition, and the boot menu starts it once. Nothing else is touched: not the partition table, not the state volume, not hps-persist (but the
@@ -356,6 +372,40 @@ sub image_prune_verb ($argv) {
     return 0;
 }
 
+sub image_export_verb ($argv) {
+    my @argv = @$argv;
+    my %o;
+    GetOptionsFromArray(\@argv, 'image=s' => \$o{image}, 'archive=s' => \$o{archive}, 'apply' => \$o{apply}) or usage();
+    usage('image-export takes no arguments: ' . join(' ', @argv)) if @argv;
+    my $r = eval { HPS::Bootstrap::ImageSet->new->export(%o) };
+    return fail_print($@) unless $r;
+    for my $s (@{ $r->{sets} }) {
+        my $state = $s->{state} eq 'create' ? 'would create' : $s->{state};
+        printf "set %s:%s %s files=%d bytes=%d (%s)\n", @{$s}{qw(name version rel)}, scalar @{ $s->{files} }, $s->{bytes}, $state;
+        printf "  %-44s %12d  %s\n", @{$_}[0, 1], ($_->[2] eq 'new' ? ($r->{apply} ? '' : 'would add') : $_->[2]) for @{ $s->{files} };
+    }
+    print "carry " . join(' ', @{ $r->{tokens} }) . "\n";
+    print "hps-cnh-publish --code-only " . join(' ', map { "--package $_" } @{ $r->{tokens} }) . "\n";
+    print "dry run: nothing was written (--apply writes the sets)\n" unless $r->{apply};
+    return 0;
+}
+
+sub image_import_verb ($argv) {
+    my @argv = @$argv;
+    my %o;
+    GetOptionsFromArray(\@argv, 'apply' => \$o{apply}) or usage();
+    usage('image-import takes no arguments: ' . join(' ', @argv)) if @argv;
+    my $r = eval { HPS::Bootstrap::ImageSet->new->import_sets(%o) };
+    return fail_print($@) unless $r;
+    for my $i (@{ $r->{items} }) {
+        my $state = $i->{state} eq 'place' ? 'would place' : $i->{state};
+        printf "%s files=%d bytes=%d from %s (%s)\n", $i->{path}, scalar @{ $i->{files} }, $i->{bytes}, $i->{source}, $state;
+        printf "  %-44s %12d\n", @{$_}[0, 1] for @{ $i->{files} };
+    }
+    print "dry run: nothing was placed (--apply places)\n" unless $r->{apply};
+    return 0;
+}
+
 sub update_verb ($argv) {
     my @argv = @$argv;
     my $host = shift @argv;
@@ -533,12 +583,14 @@ sub main (@argv) {
     return update_verb(\@argv) if $verb eq 'update';
     return image_list_verb(\@argv) if $verb eq 'image-list';
     return image_prune_verb(\@argv) if $verb eq 'image-prune';
+    return image_export_verb(\@argv) if $verb eq 'image-export';
+    return image_import_verb(\@argv) if $verb eq 'image-import';
     return ips_op_verb(\@argv) if $verb eq 'ips-op';
     return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|status|float|log|resources)\z/;
     return standdown_verb(\@argv) if $verb eq 'ips-standdown';
     return cluster_vm_verb(\@argv) if $verb eq 'cluster-vm';
     return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|list)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune and update; also ips-net, ips-image, ips-seed, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

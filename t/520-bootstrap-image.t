@@ -332,7 +332,7 @@ is($rc, 2, '--dry-run with --rebuild-check is a usage error');
 {
     my $t = `$^X $cli nonsense 2>&1`;
     is($? >> 8, 2, 'an unknown verb is a usage error');
-    like($t, qr/sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune and update/, 'and says what there is');
+    like($t, qr/sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update/, 'and says what there is');
 }
 
 # --- the package index debootstrap reads: every stanza, the last too, is followed by a blank line

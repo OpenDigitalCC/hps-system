@@ -510,6 +510,10 @@ The files land under `srv/hps-resources/packages/NAME/VERSION/` on the CNH and n
 (`--prune`, and the one at the end of a publish) removes only manifests and trees in `packages/cnh/`: a package set is never
 a candidate, whatever manifests are kept or removed.
 
+The layer image and the boot server container archive of an inner boot server travel the same way, as the sets `bsl-image:<VERSION>` and `ips-image:<ID>`:
+`hps-bootstrap image-export` makes them on the boot server that holds the image and the archive, and `hps-bootstrap image-import` puts them in place on the inner boot server.
+The sequence is in `docs/BOOTSTRAP.md`, "A boot server that receives everything by carry-in".
+
 A package set is named `NAME:VERSION` (for example `debian-bsl:13.7`) wherever an option takes one: the operator API's argument filter
 allows a `/` in an argument only in an IPv4 CIDR (and in `hps-node carry-in --image`), so `lab-op hps-node carry-in cnh-001 --package
 debian-bsl:13.7 --dry-run` is the form to use through it, and `--package packages/debian-bsl/13.7` is refused there. The path form works

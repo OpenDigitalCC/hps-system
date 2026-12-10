@@ -802,6 +802,14 @@ The bootstrap layer images a boot server holds under `<hps-resources>/bootstrap/
   days, and prints each with its size and the total freed. A package set is never removed. Refused (exit 3) while a layer host has no slot
   record (it names the host: run `hps-bootstrap disk-show HOST`), and when no image is published.
 
+`hps-bootstrap image-export [--image VERSION] [--archive ID] [--apply]`
+: A dry run unless `--apply`. Makes the package sets `packages/bsl-image/<VERSION>/` (the published image) and `packages/ips-image/<ID>/` (the container
+  archive and its `.sha256`) for a boot server that receives everything by carry-in, and prints the two `NAME:VERSION` tokens to carry. An equal set is `unchanged`; a set that differs is refused.
+
+`hps-bootstrap image-import [--apply]`
+: A dry run unless `--apply`. On the inner boot server: checks the sets `bsl-image` and `ips-image` against their manifests, then puts `bootstrap/<VERSION>/` and
+  `packages/cnh/hps-container-<ID>.tar` with its `.sha256` in place. A version in place with equal content is `unchanged`; one that differs is refused. `docs/BOOTSTRAP.md`, "A boot server that receives everything by carry-in".
+
 ## hps-bmc
 
 Out-of-band power and console. `<host>` as above.
@@ -966,7 +974,7 @@ Operator credentials, run on the IPS.
 
 `--input`
 : Sends stdin as confidential input. For `hps-bmc-credential`,
-  `hps-cluster-config-apply`, `hps-workload-define` and `hps-issues-input`.
+  `hps-cluster-config-apply`, `hps-workload-define`, `hps-issues-input` and `hps-bootstrap-ips-op-input`.
 
 `--timeout S`
 : Seconds to wait (default 900). `--json` prints the API's JSON reply.
@@ -978,7 +986,10 @@ Tools it runs: `hps-onboard`, `hps-cluster-config`, `hps-cluster-config-apply`,
 `hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-segment`, `hps-dns-upstream`, `hps-tenant`
 (`<tenant> list|status|start|stop|restart|create|destroy|show-definition [<workload>]`, `<tenant> segment create|remove|list`, `<tenant> labels`),
 `hps-tenant-define` (`<tenant> <workload>`, the definition as the run's input; with `hps-tenant`, the two
-tools a tenant credential runs) and `hps-tenant-admin` (the allocation; never a tenant's).
+tools a tenant credential runs), `hps-tenant-admin` (the allocation; never a tenant's), `hps-bootstrap` (the hosts of
+the bootstrap layer: every verb that acts on a host or reads, `build --dry-run` and `sync --dry-run`; never `ips-standdown`, a real
+`build` or `sync`, or an option that names a path; `docs/BOOTSTRAP.md`, "Through the operator API") and `hps-bootstrap-ips-op-input`
+(`HOST VERB`, the input of `hps-workload-define`, `hps-issues-input` or `hps-cluster-config-apply` as the run's input).
 
 `hps-run`
 : The node-script runner (`scripts/hps-run.sh`) that the tools use to reach a
