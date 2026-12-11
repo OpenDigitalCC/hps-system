@@ -155,7 +155,6 @@ for k in "${!SETS[@]}"; do [[ -n ${SETREC[$k]:-} ]] || refuse "the package set $
 ((${#PATHS[@]} > 0)) || refuse "the manifest lists no file: nothing was changed"
 
 # ---- what is there ---------------------------------------------------------------------------------------------------------------
-RES=$STATE/srv/hps-resources
 if ((${#SETS[@]} > 0)) && [[ ! -d $STATE/srv ]]; then
   refuse "$STATE/srv does not exist: the package sets go under srv/hps-resources of the container (hps-bootstrap ips-seed first): nothing was changed"
 fi
