@@ -965,7 +965,7 @@ Then the package sets go under `<state>/srv/hps-resources/packages/<set>/<versio
 so `hps-bootstrap image-import` (the layer image and the container archive of the boot server) works on them unchanged; a file already there with the same sha256 is left. The code is put in place as `ips-seed --code` does it:
 unpacked into `hps-system.new`, the old `hps-system` kept as `hps-system.prev` (an older one removed), the new one renamed into place, and `ips-seed.meta` given `hps_system_sha256`, `code_sha256` and `code_at`
 (the other lines stay), so `ips-status` and the warm loop (`hps-ips-warm` sends the code the active container runs to the warm hosts with `ips-seed --code`) see the new id. A repeat of a finished carry
-changes nothing and says so. There is no downgrade guard: `carry-in` has none for the code either (a tarball that differs from the one unpacked replaces it, whichever is older), and the dry run says `code=differs`.
+changes nothing and says so, unless the code was staged with `--no-restart` and the container has not started with it: the repeat then schedules the restart ("New code on a floating pair"). There is no downgrade guard: `carry-in` has none for the code either (a tarball that differs from the one unpacked replaces it, whichever is older), and the dry run says `code=differs`.
 No secret travels: the tarball is the product tree and the files are the published package sets. The log and event lines carry 16 hex digits of a sha256; only the output of `carry-publish` holds the 64.
 
 What a running container sees. `hps-system/` is mounted into the container as a bind mount of the directory, so the rename moves the old directory to `hps-system.prev` and the container goes on using that very
@@ -985,7 +985,7 @@ reads the unit as not active and has no wait of its own to sit out (the time of 
 daemon takes the service address off and treats the instance as one that returns, which a restart is not. No mark for a short absence exists and none is made here. So on such a host `ips-carry HOST --apply` without
 `--no-restart` is refused (exit 3) before anything is written, and the dry run says so. With `--no-restart` the code and the sets are put in place and nothing restarts. The new code is then on the volume of the active host and runs only
 when its container next starts there. A planned move (`ips-float OTHER --move`) does not activate it: the warm host starts with the `hps-system` it holds, which the warm loop sent it from the container that is still running the old code. The code
-of a floating cluster therefore changes only once the active container has been restarted by a person who accepts the takeover wait, or through a way not built (a work item).
+of a floating cluster therefore changes only once the active container has been restarted, and "New code on a floating pair" below gives the sequence that does it without a takeover.
 
 While the state is frozen (`hps-config/FREEZE`) `ips-carry` with `--apply` is refused by the freeze gate of the operator API and the dry run is open; `carry-publish` is refused there as `carry-in` is.
 
@@ -993,6 +993,48 @@ The way back. No verb returns to `hps-system.prev`. With the existing verbs the 
 on the layer host with `hps-ips.service` stopped: rename `hps-system` aside, rename `hps-system.prev` to `hps-system`, and put the earlier `code_sha256` and `hps_system_sha256` lines back in `ips-seed.meta`. A verb for it is a work item.
 
 Tests: `scripts/tests/test_bsl4_24_ips_carry.bats` (the layer script), `t/597-ips-carry.t` (`carry-publish`, the verb, and the whole path to `image-import`), `scripts/tests/test_bsl4_25_ips_carry_gate.bats` (the gate and the freeze).
+
+### New code on a floating pair
+
+New code is activated on a floating pair by one sequence, proved on real hosts, and a restart of the active container is made only inside it. A restart with `IPS_FLOAT=on` left on the active host is unsafe:
+its own float daemon reads the stop as a crash, and a warm peer takes over once no active beacon has been heard for `ips_float_takeover_seconds`. The steps, each run through the operator API of the
+active boot server, in this order:
+
+1. `hps-bootstrap ips-float WARM --hold --apply` for every warm host. Last line: `IPS-FLOAT done: this instance never takes over and never starts alone; a container that runs is not stopped`.
+   A held host takes no part in an election, so nothing takes over while the active container restarts. The warm loop leaves the code of a held host alone and still supplies its image and resources, so each
+   held host keeps the previous code as the way back.
+2. `hps-bootstrap ips-float ACTIVE --disable --apply`, on the host the boot server runs on. Last line: `IPS-FLOAT done: the float daemon reports only; init starts hps-ips.service as it always did (a unit that runs now is left running)`.
+   The running container is not stopped.
+3. `hps-bootstrap ips-carry ACTIVE --from http://A.B.C.D[:PORT] --manifest HEX64 --apply`. Last line: `IPS-CARRY hps-ips.service restarts in 5 seconds; check with hps-bootstrap ips-status afterwards`. The unit restarts
+   five seconds after the call.
+4. Check with `hps-bootstrap ips-status ACTIVE` after about a minute: `unit: hps-ips.service active` and, in place of the staged line, `code: the container runs the code on the volume (started at <time>)`. The `code:` line before it
+   names the id of the code; `hps-bootstrap ips-float ACTIVE` still reports the daemon switch as off.
+5. `hps-bootstrap ips-float ACTIVE --enable --apply`. Last line: `IPS-FLOAT done: init no longer starts hps-ips.service on this host; the float daemon decides when it runs (a unit that runs now is left running)`.
+6. `hps-bootstrap ips-float WARM --release --apply` for every held host. Last line: `IPS-FLOAT done: this instance takes part in the float again`. The next pass of `hps-ips-warm` sends each of them the code the
+   active container now runs.
+
+What the verb enforces. `ips-carry --apply` without `--no-restart` is refused (exit 3, nothing changed, one line that names the hosts and the verbs) while another float instance reports the role warm and not held, or while the
+host has `IPS_FLOAT=on`: the line names `ips-float WARM --hold --apply` for each such peer and `ips-float ACTIVE --disable --apply` for the host. The layer script still refuses `--apply` without `--no-restart` on a host with
+`IPS_FLOAT=on`. A cluster with no other float instance is not refused. A peer whose float report cannot be read is not counted, since it cannot take over either. `--no-restart` and the dry run are not refused.
+
+A carry is not staged first. The sequence puts the carry (step 3) after the hold and the switch, so that the restart it schedules is the one that activates the code. A carry made with `--no-restart` (the code on the volume, the
+container on the old code) is staged, and the same call without `--no-restart` then schedules the restart and fetches and replaces nothing: the script compares the mark `<state>/hps-system.carried` (the time of the swap) with the
+start of `hps-ips.service`, and the call is the no-op again once the unit has started since. The float refusal above applies to that second call as it does to a first one, so a staged carry on a floating pair is activated
+by steps 1 to 6 with step 3 repeated, not by a bare second call. `hps-bootstrap ips-status HOST` says which of the two holds: `code: staged, the container still runs the code it started with at <time>; it takes the new code at the
+next start of hps-ips.service`, or `code: the container runs the code on the volume (started at <time>)`; with no mark, or with the unit not running, neither line is printed.
+
+What else the sequence relies on, as built. The id of the code is the sha256 of the tarball of the tree, which leaves out `.git`, `tmp`, `log`, editor swap files and the marker `.hps-cnh-tarball-sha256` that a carry or a seed
+writes into the unpacked tree, so a carried tree, the same tree running, and the tree published again have one id (`ips-status` no longer says "older than the boot server's" for the boot server's own host). A host that
+recorded an id made with the marker holds another id than the one the boot server now makes after the upgrade: the warm loop sends it the code once and the ids agree from then on. A boot server that has just become active
+has no record of what its targets confirmed (the record is not part of the copy): `hps-state status` says `not yet confirmed by this boot server` for such a target instead of `holds generation 0, N behind`, and the issue
+`state-lag` is counted from the first pass after the thaw, not from the frozen start.
+
+The float daemon is not restarted by a refresh. `hps-node bundle-refresh HOST` starts `hps-ips-float.service` (`systemctl start --no-block`, which leaves a running unit alone), so a daemon that runs keeps the script it loaded until
+it is restarted or the host reboots. A restart of the daemon is safe only while no takeover, seed or planned move is under way on that host (the role is not `starting` and none of `float.grant`, `float.thaw` and `float.moving`
+exists on the state volume), because the job in progress is held in the daemon's memory; a restarted daemon also sits out the settling and lone-host waits again before it can take over. No verb makes that restart.
+
+Tests: `t/597-ips-carry.t` (the float refusal, the staged call end to end), `scripts/tests/test_bsl4_24_ips_carry.bats`, `scripts/tests/test_bsl4_07_ips_status.bats`, `t/592-float-warm.t` (the held target), `t/171-cnh-publish.t`
+(the id), `t/397-state-sync.t` and `t/395-state-push.t` (the status after a takeover).
 
 ### Reading the log of the container
 
@@ -2278,7 +2320,7 @@ No image is built and no host is rebooted. A refresh that fails (the fetch, a ba
 kept copy that cannot be written) leaves the running bundle and the kept copy as they were and says why: after the switch, the link is put
 back to the bundle that was running, whatever kind the new one is, and the kept copy is not written. `hps-node bundle-refresh <host>` prints the
 action's output, so the reason is on the operator's terminal. Guests, the bridge, the state volume and the container are not stopped by a refresh.
-A script that is already running keeps running the old file until it ends.
+A script that is already running keeps running the old file until it ends. That includes the float daemon: a refresh starts `hps-ips-float.service` and does not restart it, so a daemon that runs keeps its old script until it is restarted or the host reboots ("New code on a floating pair").
 
 
 ## The layer at run time
