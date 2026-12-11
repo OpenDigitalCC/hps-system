@@ -135,6 +135,11 @@ All verbs but `check` must run as root.
   once and mounts on success. A candidate key that is not exactly 32 bytes after decoding is refused without
   being tried (3 for the typed key). A volume that is open but not mounted is only mounted; something else
   mounted at `STATE_MOUNT` is refused.
+  From the boot server the verb is `hps-bootstrap state-key HOST open`, through `state-key-remote open`, which runs
+  `state-key open --once` as a transient systemd unit (the mount is made in the host's mount namespace) and passes on
+  no argument: `--recovery` cannot be sent. It opens and mounts the volume with the wrapped key when the boot-time unit
+  is not waiting for it, for example after `discard` and `init` on a running host. Exit 0 when open and mounted, 1 when
+  the volume did not open. The freeze gate keeps it closed, as it does `init`.
 
 `close`
 : Unmounts and closes. Refused (3) while busy; says so when already closed.
@@ -171,6 +176,9 @@ The way out, from the boot server:
 2. `hps-bootstrap state-key HOST discard --apply` unmounts the state mount, closes the mapping and erases the header. Its
    last line starts `discard done:` and says that `init` can be run again.
 3. `hps-bootstrap state-key HOST init` makes a new volume and a new wrapped key.
+4. On a host that was already running, `hps-bootstrap state-key HOST open` opens and mounts the new volume. At boot the
+   unit `hps-state-unlock.service` ended when it found the old volume open, so nothing else opens the new one. Then
+   `hps-bootstrap state-key HOST status` reads open and mounted.
 
 `discard` never touches a volume that may be opened. It refuses when any of `state.jwe`, `state.jwe.new` or `state.jwe.prev`
 exists, when a recovery key is recorded, and when the mounted volume holds a file other than `lost+found`. The receiver's own names `.receive.lock`, `incoming` and

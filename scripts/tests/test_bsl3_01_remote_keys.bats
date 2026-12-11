@@ -220,7 +220,7 @@ stub_script() {
   stub_script
   export HPS_STATE_KEY=$TEST_DIR/stub
   local w
-  for w in open rotate wrap close recovery-add; do
+  for w in rotate wrap close recovery-add; do
     run bash "$SKR" "$w"
     [ "$status" -eq 2 ] || { echo "$w: $status"; return 1; }
   done
@@ -231,6 +231,26 @@ stub_script() {
   [ ! -e "$TEST_DIR/stub.log" ]
   STUB_RC=3 run bash "$SKR" init
   [ "$status" -eq 3 ]
+}
+
+@test "state-key-remote: open is one fixed call, open --once, through systemd-run; no argument, so no recovery key" {
+  stub_script
+  export HPS_STATE_KEY=$TEST_DIR/stub
+  printf '#!/usr/bin/env bash\nopts=()\nwhile [ "$1" != "--" ]; do opts+=("$1"); shift; done\nshift\nprintf "%%s\\n" "${opts[*]}" >> "%s"\nexec "$@"\n' "$TEST_DIR/run.log" > "$TEST_DIR/systemd-run"
+  chmod +x "$TEST_DIR/systemd-run"
+  export HPS_STATE_KEY_SYSTEMD_RUN=$TEST_DIR/systemd-run
+  run bash "$SKR" open --recovery
+  [ "$status" -eq 2 ]
+  run bash "$SKR" open x
+  [ "$status" -eq 2 ]
+  [ ! -e "$TEST_DIR/stub.log" ]
+  [ ! -e "$TEST_DIR/run.log" ]
+  run bash "$SKR" open
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_DIR/stub.log")" = "open --once" ]
+  [ "$(cat "$TEST_DIR/run.log")" = "--wait --collect --quiet --pipe --expand-environment=no" ]
+  STUB_RC=1 run bash "$SKR" open
+  [ "$status" -eq 1 ]
 }
 
 @test "key-server-remote: setup keeps the Tang keys on hps-persist, status changes nothing; nothing else" {

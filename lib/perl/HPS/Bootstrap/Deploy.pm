@@ -193,10 +193,10 @@ sub slots_changed ($self, $mac) {
 # The fixed calls of the layer's key scripts, by the operator verbs state-key and key-server of hps-bootstrap: one script of
 # the allowlist and one word of its own, never an argument of the operator's. The one exception is state-key servers: its
 # arguments are 1 to 8 key server URLs, each of the form check_key_servers accepts, none twice, and nothing else. Another is
-# state-key discard, which takes --apply or nothing (a dry run). The last is
+# state-key discard, which takes --apply or nothing (a dry run); state-key open takes no argument (never a recovery key). The last is
 # key-server setup --port N (N from 1024 to 65535, digits only).
 my %REMOTE = (
-    'state-key'  => { script => 'state-key-remote',  words => [qw(check init status servers discard)] },
+    'state-key'  => { script => 'state-key-remote',  words => [qw(check init status servers discard open)] },
     'key-server' => { script => 'key-server-remote', words => [qw(setup status)] },
 );
 

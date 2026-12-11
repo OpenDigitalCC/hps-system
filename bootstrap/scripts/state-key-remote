@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# state-key-remote - the state key steps the boot server may start over ctrl-exec: five fixed calls of state-key,
-# and nothing else. It is the script named in bootstrap/allowlist; state-key itself is not, so no other verb (open,
-# rotate, wrap, close, recovery-add) and no other argument can be sent from the boot server.
+# state-key-remote - the state key steps the boot server may start over ctrl-exec: six fixed calls of state-key,
+# and nothing else. It is the script named in bootstrap/allowlist; state-key itself is not, so no other verb (rotate,
+# wrap, close, recovery-add) and no other argument can be sent from the boot server.
 #
-# Usage: state-key-remote check | init | status | servers URL [URL...] | discard [--apply]
+# Usage: state-key-remote check | init | status | servers URL [URL...] | discard [--apply] | open
 #   check    state-key check:          the commands, the configuration, the device and every key server (GET /adv)
 #   init     state-key init --generate: the state key is made in RAM on this host, wrapped under the key servers, the
 #            volume is formatted and closed; only status is printed. The last line says what opens the volume when a key
@@ -15,6 +15,9 @@
 #            other argument is refused (3) before state-key runs. state-key checks the rest (this host, duplicates).
 #   discard  state-key discard [--apply]: undo a volume that init left half made; a dry run without --apply. No other
 #            argument is accepted (2).
+#   open     state-key open --once: unwrap state.jwe, open the mapping and mount it, for a volume the boot-time unit no
+#            longer waits for (after discard and init on a running host). It takes no argument (2), so no recovery key
+#            can be sent. It runs as a transient systemd unit so that the mount is made in the host's mount namespace.
 #
 # Exit: that of state-key (0 done, 1 failed, 3 refused), 2 usage.
 #
@@ -29,7 +32,7 @@ URL_RE='^http://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$'
 MAX_SERVERS=8
 
 usage() {
-  echo "Usage: state-key-remote check | init | status | servers URL [URL...] | discard [--apply]" >&2
+  echo "Usage: state-key-remote check | init | status | servers URL [URL...] | discard [--apply] | open" >&2
   exit 2
 }
 
@@ -69,6 +72,13 @@ case $verb in
     # host's mount in place and the mapping stays in use (found on the first real host). So the acting call runs as a
     # transient unit of systemd, as the image load does; --wait --pipe return its exit status and output here.
     exec "$SYSTEMD_RUN" --wait --collect --quiet --pipe --expand-environment=no -- "$SK" discard --apply < /dev/null
+    ;;
+  open)
+    # no argument: --recovery and every other argument are refused, so no recovery key can be sent from the boot server
+    [[ $# -eq 0 ]] || usage
+    # The mount must be made in the host's mount namespace, not in the agent executor's own, so the call runs as a
+    # transient unit of systemd, as discard --apply does.
+    exec "$SYSTEMD_RUN" --wait --collect --quiet --pipe --expand-environment=no -- "$SK" open --once < /dev/null
     ;;
   *) usage ;;
 esac

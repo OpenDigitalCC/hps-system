@@ -28,6 +28,7 @@ Usage:
                        [--key-server http://NAME.local ...] [--first-deployment] [--apply]
   hps-bootstrap state-key HOST check|init|status
   hps-bootstrap state-key HOST discard [--apply]
+  hps-bootstrap state-key HOST open
   hps-bootstrap state-key HOST servers URL [URL...]
   hps-bootstrap key-server HOST setup [--port N [--keep-port M]] | status
   hps-bootstrap disk-show HOST
@@ -138,6 +139,7 @@ state-key HOST discard [--apply] undoes a volume that init left half made (a LUK
 --apply. It is refused when state.jwe, state.jwe.new or state.jwe.prev exists, when a recovery key is recorded, when the state device holds no
 LUKS2 header, and when the mounted volume holds anything but lost+found, a received replica and the loaded image. With --apply it unmounts the state mount, closes the mapping and erases
 the header with wipefs; the last line says that state-key HOST init can be run again.
+state-key HOST open opens and mounts the state volume with the wrapped key when the boot-time unit is not waiting for it, for example after discard and init on a running host; it never takes a recovery key.
 disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or started from its disks, and changes nothing on the host (it records the slot images in the registry, below): lsblk with
 size, type, filesystem, labels, partition type and serial; the md arrays; for each EFI system partition (mounted read only for the read)
 the files under EFI/ with their sizes and every grub.cfg; each boot partition's slots, grubenv and menu lines; efibootmgr -v under UEFI.
