@@ -733,6 +733,37 @@ sub ips_resources ($self, %o) {
     return { %$r, args => \@args, mac => $mac, sets => \@sets, skipped => [ map { $_->[0] } @{ $m->{skipped} } ], notes => \@notes, manifest => $rel };
 }
 
+# carry_float_refusal($mac, $name): the rule of ips_carry with a restart on a floating pair (docs/BOOTSTRAP.md, "New code on a floating pair"): the
+# restart of hps-ips.service on the active host is refused (exit 3, nothing changed) while this host has IPS_FLOAT=on (its own float daemon reads the
+# restart as the loss of the boot server) or while another float instance (HPS::State::float_instances) reports role warm and not held (it would take
+# over once the restart has lasted ips_float_takeover_seconds). One plain line names the hosts and the verbs. A peer whose report cannot be read is not
+# counted: it cannot take over either. A cluster with no other float instance is not refused.
+sub carry_float_refusal ($self, $mac, $name) {
+    my $reg = $self->{registry};
+    my $on = ($reg->host_get($mac, 'ips_float') // '') =~ s/\s+//gr;
+    require HPS::State;
+    my @warm;
+    for my $t (HPS::State::float_instances($reg)) {
+        next if $t->{mac} eq $mac;
+        my $r = eval { $self->ips_float(host => $t->{mac}, json => 1) };
+        next unless $r && ($r->{rc} // 1) == 0;
+        my $d = eval { JSON::PP->new->decode($r->{stdout} // '') };
+        next unless ref $d eq 'HASH';
+        push @warm, $t->{name} if ($d->{role} // '') eq 'warm' && ($d->{held} // 'no') ne 'yes';
+    }
+    return unless $on eq 'on' || @warm;
+    my (@verbs, @why);
+    if (@warm) {
+        push @why, join(', ', @warm) . (@warm > 1 ? ' are warm and not held' : ' is warm and not held') . ' and would take over the boot server during the restart';
+        push @verbs, map { "hps-bootstrap ips-float $_ --hold --apply" } @warm;
+    }
+    if ($on eq 'on') {
+        push @why, "$name has IPS_FLOAT=on and its float daemon would read the restart as a crash";
+        push @verbs, "hps-bootstrap ips-float $name --disable --apply";
+    }
+    fail_with(3, 'nothing was changed: ' . join('; ', @why) . ': run ' . join(' and ', @verbs) . ' first (docs/BOOTSTRAP.md, "New code on a floating pair"), or carry with --no-restart');
+}
+
 # ips_carry(%o): host, from (http://A.B.C.D[:PORT]), manifest (64 hex), no_restart, apply. New code and package sets for the boot server that
 # runs on the layer host HOST, from a named boot server that published them (hps-node carry-publish): the fixed call of the layer script
 # bootstrap-ips-carry, a dry run unless apply (docs/BOOTSTRAP.md, "New code and package sets for a boot server on a layer host"). HOST must be the
@@ -753,6 +784,7 @@ sub ips_carry ($self, %o) {
         unless defined $active;
     fail_with(3, "host $o{host} is not the layer host this boot server runs on ($active, ips_active_host): ips-carry is run through the operator API of the active boot server, for its own host")
         unless (defined $name && length $name && $active eq $name) || lc $active eq lc $mac;
+    $self->carry_float_refusal($mac, $name // $o{host}) if $o{apply} && !$o{no_restart};
     my @args = ('--from', $from, '--manifest', $o{manifest});
     push @args, '--no-restart' if $o{no_restart};
     push @args, '--apply' if $o{apply};

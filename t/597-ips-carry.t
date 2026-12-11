@@ -121,19 +121,24 @@ my @calls;
 {
     package FakeRunner;
     sub new { bless {}, shift }
-    sub call { my ($s, %c) = @_; push @calls, \%c; return { rc => ($main::RC // 0), stdout => ($main::OUT // ''), stderr => '' } }
+    sub call {
+        my ($s, %c) = @_;
+        push @calls, \%c;
+        return { rc => 0, stdout => $main::FLOAT{ $c{mac} } // '{}', stderr => '' } if $c{script} eq 'ips-float';
+        return { rc => ($main::RC // 0), stdout => ($main::OUT // ''), stderr => '' };
+    }
 }
 my @elog;
 my $d = HPS::Bootstrap::Deploy->new(resources => "$root/res", registry => $reg, runner => FakeRunner->new, logger => sub { push @elog, "$_[0] $_[1]" });
 sub refused {
     my ($code, $re, $what, $sub) = @_;
-    my $n = @calls;
+    my $n = grep { $_->{script} ne 'ips-float' } @calls;    # a read of a peer's float report is no change
     my $ok = eval { $sub->(); 1 };
     my $e = $@;
     ok(!$ok && ref $e eq 'HASH', "refused: $what");
     is($e->{code}, $code, "$what: exit $code") if ref $e eq 'HASH';
     like($e->{msg}, $re, "$what: the message names it") if ref $e eq 'HASH';
-    is(scalar @calls, $n, "$what: no call reached the host");
+    is(scalar(grep { $_->{script} ne 'ips-float' } @calls), $n, "$what: no call reached the host");
 }
 my $FROM = 'http://192.0.2.9:8080';
 refused(3, qr/does not know which layer host/, 'the cluster names no active host', sub { $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum) });
@@ -171,6 +176,37 @@ ok(!grep({ /secret|passw|token|credential|psk|private|\bkey\b/i } @elog), 'and n
     $r = $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum, apply => 1);
     is($r->{rc}, 3, 'the exit code of the script is the verb\'s');
     like($elog[-1], qr/^warning HPS-ALERT pri=warning kind=boot subject=bsl1 state=refused .*: exit 3$/, 'a refusal is an event of its own');
+}
+
+# a floating pair: the restart is refused while a peer is warm and not held, or this host has IPS_FLOAT=on
+{
+    $reg->host_set('525400aabb02', 'ctrl_exec_paired_at', '2026-01-01T00:00:00Z');
+    $main::OUT = "IPS-CARRY manifest=" . substr($sum, 0, 16) . " files=4 bytes=10 sets=1 code=replaced restart=scheduled done\n";
+    my $n = @calls;
+    $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum, apply => 1);
+    is(scalar(grep { $_->{script} eq 'ips-float' } @calls[$n .. $#calls]), 0, 'a peer that is not a float instance (ips_float unset) is not asked');
+    $reg->host_set('525400aabb02', 'ips_float', 'on');
+    local %main::FLOAT = ('525400aabb02' => '{"role":"warm","held":"no","switch":"on"}');
+    refused(3, qr/^nothing was changed: bsl2 is warm and not held.*hps-bootstrap ips-float bsl2 --hold --apply/, 'a warm peer that is not held', sub { $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum, apply => 1) });
+    $r = $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum);
+    is($calls[-1]{script}, 'bootstrap-ips-carry', 'a dry run is not refused');
+    $r = $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum, apply => 1, no_restart => 1);
+    is($calls[-1]{script}, 'bootstrap-ips-carry', '--no-restart is not refused: the code is only put in place');
+    %main::FLOAT = ('525400aabb02' => '{"role":"warm","held":"yes","switch":"on"}');
+    $r = $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum, apply => 1);
+    is($calls[-1]{script}, 'bootstrap-ips-carry', 'a held warm peer does not refuse the restart');
+    %main::FLOAT = ('525400aabb02' => '{"role":"starting","held":"no"}');
+    $r = $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum, apply => 1);
+    is($calls[-1]{script}, 'bootstrap-ips-carry', 'a peer that is not warm does not refuse it');
+    $reg->host_set('525400aabb01', 'ips_float', 'on');
+    refused(3, qr/bsl1 has IPS_FLOAT=on.*hps-bootstrap ips-float bsl1 --disable --apply/, 'this host has IPS_FLOAT=on', sub { $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum, apply => 1) });
+    %main::FLOAT = ('525400aabb02' => '{"role":"warm","held":"no"}');
+    refused(3, qr/bsl2 is warm and not held.*bsl1 has IPS_FLOAT=on.*--hold --apply.*--disable --apply/, 'both at once: one line names both', sub { $d->ips_carry(host => 'bsl1', from => $FROM, manifest => $sum, apply => 1) });
+    $reg->host_set('525400aabb01', 'ips_float', 'off');
+    $reg->host_unset('525400aabb02', 'ips_float');
+    $reg->host_unset('525400aabb02', 'ctrl_exec_paired_at');
+    %main::FLOAT = ();
+    $main::OUT = '';
 }
 
 # the verb on the command line: its options and its usage
