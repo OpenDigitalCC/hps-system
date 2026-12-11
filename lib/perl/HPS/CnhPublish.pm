@@ -359,7 +359,10 @@ sub _commit ($self) {
     return $1;
 }
 
-# system_tarball(out => DIR): write hps-system-<sha16>.tar.gz (into out_dir, or DIR); returns its entry.
+# system_tarball(out => DIR): write hps-system-<sha16>.tar.gz (into out_dir, or DIR); returns its entry. The one function that makes the id of the code
+# (hps-cnh-publish, carry-publish and carry-in, the cnh manifests, the warm loop, ips-seed --code, the id compared by ips-status): it leaves out
+# .git, tmp, log, editor swap files and the marker .hps-cnh-tarball-sha256, so that a carried tree, the same tree running and the tree packed
+# again have the same id.
 sub system_tarball ($self, %o) {
     my $sys = $self->{system};
     _fail('notfound', "hps-system tree $sys has no scripts/run-hps.sh") unless -f "$sys/scripts/run-hps.sh";
@@ -369,6 +372,9 @@ sub system_tarball ($self, %o) {
     unlink $tmp;
     my @cmd = ($self->{tar}, '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
         '--anchored', '--exclude=./.git', '--exclude=./tmp', '--exclude=./log',
+        # the marker that carry and seed write into an unpacked tree (the id of the tarball it came from): a tree that was unpacked from a
+        # tarball and the same tree packed again have one id
+        '--exclude=./.hps-cnh-tarball-sha256',
         '--exclude=*.sw?', '-I', 'gzip -n', '-C', $sys, '-cf', $tmp, '.');
     if (system(@cmd) != 0) {
         unlink $tmp;

@@ -123,6 +123,20 @@ sub tar_list {
     is(scalar @cnh, 1, 'same tree: one tarball, not two');
     ok(!glob("$res/packages/cnh/.hps-system*"), 'no temporary tarball left');
 
+    # The id of a carried tree: carry and seed write .hps-cnh-tarball-sha256 into the unpacked tree; the tree packed again has the same id.
+    my $id0 = $files[0]{sha256};
+    my $un = tempdir(DIR => $base);
+    system('tar', '-xzf', $tb, '-C', $un) == 0 or die "tar -x: $?";
+    spit("$un/.hps-cnh-tarball-sha256", "$id0\n");
+    my $scratch = tempdir(DIR => $base);
+    my $again = HPS::CnhPublish->new(resources => $res, system => $un, registry => $reg, now => sub { $NOW })->system_tarball(out => $scratch);
+    is($again->{sha256}, $id0, 'a carried tree (unpacked, with the marker written) packed again has the id it was carried under');
+    ok(!(grep { m{hps-cnh-tarball-sha256} } tar_list("$scratch/hps-system-" . substr($id0, 0, 16) . '.tar.gz')), 'the marker is not in the tarball');
+    spit("$sys/.hps-cnh-tarball-sha256", "$id0\n");
+    my $withm = publisher($res, $sys)->system_tarball(out => tempdir(DIR => $base));
+    is($withm->{sha256}, $id0, 'the source tree with the marker has the same id as without it');
+    unlink "$sys/.hps-cnh-tarball-sha256";
+
     # A changed tree gives a new tarball and a new manifest.
     spit("$sys/lib/x.sh", "y\n");
     my $r3 = publisher($res, $sys)->publish(pins => [$pin]);
