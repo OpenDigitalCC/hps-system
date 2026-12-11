@@ -9,7 +9,9 @@ package HPS::State::Sync;
 #
 # "Behind for more than three intervals" counts from the later of the target's last confirmed push and the
 # first pass that saw it behind (kept in the record as behind_since), not from the last confirmed push alone:
-# on a quiet cluster that is hours old, and every change would otherwise be a lag at once.
+# on a quiet cluster that is hours old, and every change would otherwise be a lag at once. A target with no record at all (this boot server never
+# pushed to it: the record is not part of the copy, so a new active instance has none) is not timed while the state is frozen: its count starts at
+# the first pass after the thaw.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -94,6 +96,10 @@ sub once (%a) {
         }
         push @behind, $t->{name};
         push @due, $t->{name} unless defined $rec->{next_try_at} && $rec->{next_try_at} > $now;    # not backing off
+        # A target this boot server has never pushed to and never tried (no confirmation and no failure in its record: the record is not part of the
+        # copy, so a new active instance after a takeover or a move starts with none) is not late yet while the state is frozen: its lag is counted
+        # from the first pass after the thaw, not from the frozen start, in which the first push is made.
+        next if $frozen && !defined $rec->{confirmed_at} && !defined $rec->{failed_at};
         if (!defined $rec->{behind_since} || (defined $rec->{confirmed_at} && $rec->{behind_since} < $rec->{confirmed_at})) {
             $rec->{behind_since} = $now;
             HPS::State::record_put($reg, $t->{mac}, $rec);

@@ -249,6 +249,48 @@ confirm($A, $g1);
     once();    # resolves what is open
 }
 
+# --- a new active instance: a target it has never pushed to, started frozen ------------------------------------------------------------------
+# The record of a target is not part of the copy, so after a takeover or a move the new boot server has none for the other host. While frozen its
+# lag is not counted; the clock starts at the first pass after the thaw, and the issue needs more than three intervals from there.
+{
+    my $C = '525400000013';
+    $reg->host_set($C, TYPE => 'BSL');
+    $reg->host_set($C, HOSTNAME => 'bsl-c');
+    $reg->host_set($C, ctrl_exec_paired_at => 1799999000);
+    confirm($A, gen());
+    confirm($B, gen());
+    $NOW += 10000;
+    HPS::Freeze::freeze($base, by => 'tester', reason => 'move', now => $NOW);
+    confirm($A, gen());
+    confirm($B, gen());
+    my $x = once();
+    is_deeply($x->{behind}, ['bsl-c'], 'frozen start: the target with no record is behind');
+    is($x->{action}, 'queued', '... and its push is queued');
+    ok(!defined HPS::State::record_get($reg, $C)->{behind_since}, '... but the lag is not counted: no time is recorded while frozen');
+    $NOW += 1000;
+    $x = once();
+    is_deeply($x->{opened}, [], 'frozen for a long time: no issue');
+    drain_jobs();
+    HPS::Freeze::thaw($base);
+    confirm($A, gen());
+    confirm($B, gen());
+    $x = once();
+    is_deeply($x->{opened}, [], 'the first pass after the thaw: no state-lag issue yet, though the start was long ago');
+    is(HPS::State::record_get($reg, $C)->{behind_since}, $NOW, '... the lag counts from this pass');
+    drain_jobs();
+    $NOW += 46;
+    confirm($A, gen());
+    confirm($B, gen());
+    $x = once();
+    is_deeply($x->{opened}, ['bsl-c'], 'more than three intervals after the thaw with no push confirmed: the issue is opened');
+    confirm($C, gen());
+    confirm($A, gen());
+    confirm($B, gen());
+    $x = once();
+    is_deeply($x->{resolved}, ['bsl-c'], 'and it is resolved when the target holds the generation');
+    drain_jobs();
+}
+
 # --- the command line ----------------------------------------------------------------------------------------------------------------------
 {
     my $dir = "$TMP/cli";

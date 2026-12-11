@@ -285,6 +285,19 @@ SKIP: {
     $nodes->allow($A, 'status');
 }
 
+# --- the first status of a boot server that has pushed to nobody ---------------------------------------------------------------------------------------
+{
+    my $rep = { generation => 40, targets => [
+        { name => 'bsl-n', mac => '525400000099', generation => 0, behind => 40, confirmed_at => undef, failed_at => undef, age => undef },
+        { name => 'bsl-f', mac => '525400000098', generation => 0, behind => 40, confirmed_at => undef, failed_at => 1, age => undef, last_error => 'boom', error_age => 5 },
+    ] };
+    my $text = HPS::State::report_text($rep);
+    like($text, qr/^bsl-n \(525400000099\): not yet confirmed by this boot server \(no push has been made from it; it is at generation 40\)$/m,
+        'no record: "not yet confirmed by this boot server", not "generation 0, N behind"');
+    unlike($text, qr/bsl-n .*holds generation 0/, '... and no generation 0');
+    like($text, qr/^bsl-f \(525400000098\): holds generation 0, 40 behind; last confirmed never$/m, 'a target that failed a push keeps the old text');
+}
+
 # --- the command line, with the real node scripts ------------------------------------------------------------------------------------------------------
 {
     my $cli = "$TMP/cli";

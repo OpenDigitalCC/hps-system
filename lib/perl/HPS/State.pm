@@ -639,10 +639,16 @@ sub report_text ($r) {
     }
     CORE::push @l, 'targets: none (no paired host of type BSL)' unless @{ $r->{targets} };
     for my $t (@{ $r->{targets} }) {
-        my $line = "$t->{name} ($t->{mac}): holds generation $t->{generation}"
-            . ($t->{behind} ? ", $t->{behind} behind" : ', in step')
-            . (!$r->{frozen} ? '' : $t->{level} ? ', level with the frozen generation' : ', not level with the frozen generation')
-            . '; last confirmed ' . (defined $t->{age} ? _age($t->{age}) . ' ago' : 'never');
+        # No record at all (never confirmed, never failed): the record of a target is not part of the copy, so a boot server that has just taken over
+        # or been seeded has made no push yet and knows nothing of what the target holds
+        my $fresh = !defined $t->{confirmed_at} && !defined $t->{failed_at} && !$t->{generation};
+        my $line = $fresh
+            ? "$t->{name} ($t->{mac}): not yet confirmed by this boot server (no push has been made from it; it is at generation $r->{generation})"
+              . (!$r->{frozen} ? '' : $t->{level} ? ', level with the frozen generation' : ', not level with the frozen generation')
+            : "$t->{name} ($t->{mac}): holds generation $t->{generation}"
+              . ($t->{behind} ? ", $t->{behind} behind" : ', in step')
+              . (!$r->{frozen} ? '' : $t->{level} ? ', level with the frozen generation' : ', not level with the frozen generation')
+              . '; last confirmed ' . (defined $t->{age} ? _age($t->{age}) . ' ago' : 'never');
         CORE::push @l, $line;
         CORE::push @l, "  last error (" . _age($t->{error_age}) . " ago): $t->{last_error}" if defined $t->{last_error};
         if (defined $t->{next_try_in}) {
