@@ -205,6 +205,8 @@ runs `state-key open`, so the retry has no end. Its output goes to the journal a
 sandboxing option (no `PrivateTmp`, `ProtectSystem` and the like): they would give it its own mount
 namespace, and the mount of the state volume made inside it would not be seen by other units.
 
+On a first deployment this unit waits from boot while `state-key init` runs. The open loop leaves alone a volume that is open, not mounted and has no wrapped key (`state.jwe`), because an init has it: init opens the volume, makes the filesystem, closes it and writes `state.jwe` last. It logs `an init has it; not mounted, waiting` and tries again, and `open --once` exits 1.
+
 `hps-state.target` stands in for a mount unit, because the mount point is a setting (`STATE_MOUNT`) and
 `state-key` does the mounting. Units that need the state say `Requires=hps-state.target` and
 `After=hps-state.target`.

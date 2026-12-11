@@ -885,9 +885,21 @@ verb_open() {
     return 0
   fi
   while :; do
+    # A mapping that is open with no wrapped key and no mount belongs to an init that has not finished (it opens the
+    # volume to make the filesystem, closes it, and writes the wrapped key last): mounting it here would keep init from
+    # closing it, and the key would be lost. Found on a first deployment, where this loop waits from boot.
     if is_open; then
-      finish_open
-      return 0
+      if is_mounted || [[ -f $JWE ]]; then
+        finish_open
+        return 0
+      fi
+      log "the volume is open with no wrapped key $JWE: an init has it; not mounted, waiting"
+      if ((once)); then
+        log "the volume did not open"
+        return 1
+      fi
+      sleep "$RETRY_SECONDS"
+      continue
     fi
     if [[ -f $JWE ]]; then
       if unwrap_to "$JWE" "$PD/cur"; then

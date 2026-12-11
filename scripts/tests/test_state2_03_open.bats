@@ -51,6 +51,28 @@ mounted() {
   [ "$status" -ne 0 ]
 }
 
+@test "open --once: open, not mounted and no state.jwe is an init's volume: not mounted, exit 1" {
+  rm "$HPS_PERSIST/state.jwe"
+  touch "$W/active.hps-state"
+  run timeout 30 bash "$SK" open --once
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"an init has it"* ]]
+  run grep -E '^mount ' "$W/calls.log"
+  [ "$status" -ne 0 ]
+  ! mounted
+}
+
+@test "open --once: open and mounted with no state.jwe is already open, exit 0" {
+  run timeout 30 bash "$SK" open
+  [ "$status" -eq 0 ]
+  rm "$HPS_PERSIST/state.jwe"
+  : > "$W/calls.log"
+  run timeout 30 bash "$SK" open --once
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"already open and mounted"* ]]
+  mounted
+}
+
 @test "open: retries every RETRY_SECONDS (default 15) printing 'waiting for key servers' until a server answers" {
   : > "$W/up"
   printf '%s\n' http://tang-b.local > "$W/up.later"
