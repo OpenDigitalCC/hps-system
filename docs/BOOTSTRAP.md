@@ -1561,6 +1561,13 @@ The meeting of two active instances and the returning instance (piece 5):
   hears) has another generation than that `srv/`, or the same generation and other content, `srv/` is archived in the same way (`how=returning`) and the
   report is written at once. With the same generation and the same content nothing is archived and the log says so. A host that starts its own container
   first (a takeover, or alone) is not a returning instance.
+- The crash return: a stop that ran no `stop-post` (a power loss, a hard stop of the machine) leaves `<state>/live.holder` behind, and the receiver refuses
+  every copy while that mark stands. A float instance that finds the mark with its unit not running, and hears an active instance (the condition of the
+  decision `stay-warm`, `active-heard`), is a returning instance: it removes the mark, notes its `srv/` as above and receives copies again. The `srv/` is
+  archived by the same rule when the first replica arrives (`how=returning`, one `ips-met` marker line). The log says `the holder mark ... of an earlier run
+  is there, the unit is not running and another instance is active`. The float daemon of the host that returns first and alone hears no active instance and
+  changes nothing: it starts from `srv/` by the lone-host rule or the election as before (the replica is copied over `srv/` only when it is newer), and the
+  start writes the mark again. A running unit keeps its mark and its receiver refuses as before.
 - `ips_state_keep_archives` (1 to 20, default 3) bounds the archives: when a new one is made, the older archives that this code made (those with a `.meta`),
   beyond that count, are removed oldest first with their `.meta` and `.diff`, and the newest never. Archives made by `hps-state archive` are neither counted
   nor removed. Nothing else removes an archive.
@@ -1578,6 +1585,11 @@ Warm readiness (piece 4):
   `bootstrap-ips-resources` when a delivery ends `state=complete`, names the sets and the manifest, and every file, directory and link that the sets'''
   `.want` records list is there). The float daemon looks at the last three every 20 seconds (`HPS::Float::Ready`, core Perl only, carried by the layer);
   an active instance is ready as it was. A warm instance that is not ready is a candidate in an election only when no ready one exists.
+- A returning instance (a host that held a `srv/` as active, above) is also not ready while it has received no replica since: the replica it holds is older
+  than what it served and than what the active instance holds, and a takeover from it would start from old state. `hps-bootstrap ips-float HOST` says
+  `float: missing replica: no replica has been received since this host stopped serving (it holds generation N, its srv/ is generation M)`, and the issue
+  `warm-not-ready` follows from the existing rule. It is ready again when a replica has been received (the first push after the mark is gone). The rule uses
+  no generation distance: no setting names a tolerance (`--max-behind` of `ips-seed` is an option of that verb, default 5, and its takeover form takes none).
 - `hps-bootstrap ips-float HOST` shows what is missing: `float: missing code|image|resources: <why>` for each, or `float: warm ready: ...`; `--json` has
   `missing[]` (`item`, `why`) and `has` (the code id, the sha256 of the image archive and the manifest sha256 that the host holds). `ips-status` prints
   the same lines in its `float:` group.

@@ -17,7 +17,9 @@
 # srv/ to archive/<time>-gen<N> (HPS::Float::Archive), logs the marker of the issue ips-met and becomes warm; with ips_meeting_rule=person it also
 # makes the hold mark; the report of the difference (archive/<name>.diff) is written when the winner's replica has arrived. A host that holds a
 # srv/ from an earlier time as active and is not active when the daemon starts archives it in the same way when the first replica it receives
-# has another generation or other content (nothing is archived when they are equal). The rest start nothing. The pre-takeover probe is hps-dhcp-guard probe (a DHCP server answers)
+# has another generation or other content (nothing is archived when they are equal). The same holds for a host that finds <state>/live.holder
+# of an earlier run (a crash left it) with its unit not running while it hears an active instance: the mark is removed (the receiver refuses
+# copies while it stands) and the host is a returning one; until a replica arrives it is not ready ("missing replica"). The rest start nothing. The pre-takeover probe is hps-dhcp-guard probe (a DHCP server answers)
 # and then hps-dhcp-guard holder for the container's address on its bridge (another machine answers for it: an HPS boot server's dnsmasq
 # ignores the DHCP probe); either answer holds the takeover back ("dhcp-answers", "address-answers ip=A mac=M"). A grant (planned move) takes
 # over with no probe. The router check is arping. A hold mark (<state>/float.hold) makes the instance report "held": it never takes over and never starts alone, and it does
@@ -395,10 +397,21 @@ sub main (@argv) {
         my $rid_now = replica_id($state);    # read before the state is, so that the state read is at least that replica
         my $ls = HPS::Float::local_state($state, unit_active => unit_active($systemctl), cache => \%cache);
         readiness($ls, $state, $conf_file, \%ready_mem);
-        if (!$ret_init++ && !$o{once} && $ls->{role} ne 'active' && $ls->{srv_ok} && !-e "$state/live.holder") {
-            # a srv/ with a float key and a cluster name, and no container: this host was active at an earlier time
+        if (!$ret_init++ && !$o{once} && $ls->{role} ne 'active' && $ls->{srv_ok}) {
+            # a srv/ with a float key and a cluster name, and no running container: this host was active at an earlier time. With the
+            # holder mark still there (the unit did not stop cleanly: a crash, a power loss) it is the same case, resolved below when an
+            # active instance is heard.
             $ret = { rid => $rid_now };
             log_line("a srv/ of generation $ls->{srv_generation} is held and this instance is not active: if the first replica it receives differs, srv/ is archived");
+        }
+        $ret = undef if $ls->{role} eq 'active';
+        # a returning instance that has received no replica since is not ready: what it holds is older than what it served, and than what
+        # the active instance holds (docs/BOOTSTRAP.md, "The floating boot server", the ready rule)
+        if ($ret && $ls->{role} eq 'warm' && $rid_now eq $ret->{rid}) {
+            my $why = "no replica has been received since this host stopped serving (it holds generation $ls->{replica_generation}, its srv/ is generation $ls->{srv_generation})";
+            $ls->{ready} = 'no';
+            push @{ $ls->{missing} }, 'replica';
+            $ls->{missing_why}{replica} = $why;
         }
         my $interval = $ENV{HPS_FLOAT_SECONDS} // HPS::Float::beacon_seconds($ls->{tree}, $ls->{cluster});
         my $key = $ls->{key};
@@ -600,6 +613,19 @@ sub main (@argv) {
                 log_line("ips-met: another active boot server ($res->{reason}) beats this one: hps-ips.service is stopped; then the service address is removed, srv/ is archived and this instance becomes warm"
                     . ($pend->{rule} eq 'person' ? ' and stays held until it is released (ips_meeting_rule=person)' : ''));
                 run_quiet(1, $systemctl, 'stop', '--no-block', 'hps-ips.service');
+            }
+            # a crash return: the holder mark of an earlier run survives a stop that ran no stop-post (power loss, a hard stop), and while it
+            # stands the receiver refuses every push. This instance does not serve (the unit is not active) and hears another one that does
+            # (the condition of stay-warm): it is a returning instance, the mark is removed and the first replica it receives is handled by
+            # the rule below. Alone (no active peer heard) nothing here runs: start-alone and the election start from srv/ and the unit's
+            # start writes the mark again.
+            if (!$job && $ls->{role} ne 'active' && $res->{action} eq 'stay-warm' && $res->{reason} =~ /\Aactive-heard /
+                && -e "$state/live.holder" && !unit_active($systemctl)) {
+                if (unlink "$state/live.holder") {
+                    log_line("the holder mark $state/live.holder of an earlier run is there, the unit is not running and another instance is active: this instance is a returning one; the mark is removed and it receives copies again");
+                    $ret //= { rid => $rid_now } if $ls->{srv_ok};
+                }
+                else { log_line("cannot remove the holder mark $state/live.holder: $!") }
             }
             # a returning instance: this host held a srv/ from an earlier time as active, and the first replica it receives is not that srv/
             if ($ret && !$job && $ls->{role} ne 'active') {
