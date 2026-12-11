@@ -17,6 +17,8 @@
 #                                                the state volume is mounted); the verb adds whether the boot server's own is newer
 #   operator verbs: allowed (<why>) | not allowed (<why>)   whether `hps-bootstrap ips-op` may run an operator verb in the container
 #                                                (IPS_OP of bootstrap.conf, else the cluster was made by ips-seed --new-cluster)
+#   address: ...                                         only when the boot server address is still on the bridge while the unit is not active
+#                                                        (and is not the host's own); the unit's stop takes it off, so this line is a fault
 #   bridge: <IFACE of ips.env>   address: <ADDRESS of ips.env>
 #   bridge ports: <names> | none | the bridge does not exist
 #   <CLASS> <proto> <address> <port> <process name> <scope>     one line per listening socket (ss -H -lntup) of the container and
@@ -41,7 +43,7 @@
 # Exit: 0 answered (what could not be read is said in its line), 3 refused (a bad setting in bootstrap.conf).
 #
 # Test hooks (nothing else): HPS_PERSIST, HPS_IPS_DIR (the state mount), HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_STORAGE_CONF,
-# HPS_IPSSTATUS_SS, HPS_IPSSTATUS_PODMAN, HPS_IPSSTATUS_SYSTEMCTL (the commands), HPS_IPSSTATUS_CGROUP (default /sys/fs/cgroup),
+# HPS_IPSSTATUS_SS, HPS_IPSSTATUS_PODMAN, HPS_IPSSTATUS_SYSTEMCTL, HPS_IPSSTATUS_IP (the commands), HPS_IPSSTATUS_CGROUP (default /sys/fs/cgroup),
 # HPS_IPSSTATUS_NET (default /sys/class/net), HPS_IPSSTATUS_LOGFWD (the sender's status file, default /run/hps/log-forward.status).
 
 set -euo pipefail
@@ -51,6 +53,7 @@ PERSIST=${HPS_PERSIST:-/hps-persist}
 SS=${HPS_IPSSTATUS_SS:-ss}
 PODMAN=${HPS_IPSSTATUS_PODMAN:-podman}
 SYSTEMCTL=${HPS_IPSSTATUS_SYSTEMCTL:-systemctl}
+IPCMD=${HPS_IPSSTATUS_IP:-ip}
 CGROOT=${HPS_IPSSTATUS_CGROUP:-/sys/fs/cgroup}
 NETDIR=${HPS_IPSSTATUS_NET:-/sys/class/net}
 LOGFWD=${HPS_IPSSTATUS_LOGFWD:-/run/hps/log-forward.status}
@@ -133,6 +136,14 @@ if ips_op_policy "$dir"; then echo "operator verbs: allowed ($IPS_OP_WHY)"; else
 [[ $addr =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || addr=""
 echo "bridge: ${iface:-none}   address: ${addr:-none}"
 cip=${addr%/*}
+# a boot server address left on the bridge while the unit is not running: the host answers ARP for it with no boot server behind it
+# (hps-ips-launch stop-post takes it off; the host's own address is not that one)
+if [[ -n $addr && $ust != active && $ust != activating && $ust != deactivating ]]; then
+  own=$(conf_get HOST_ADDRESS 2> /dev/null || true)
+  if [[ ${own%/*} != "$cip" ]] && [[ $($IPCMD -o -4 addr show dev "$iface" 2> /dev/null || true) == *" $addr "* ]]; then
+    echo "address: the boot server address $cip is on $iface while hps-ips.service is ${ust:-unknown}: the host answers for it with no boot server behind it"
+  fi
+fi
 if [[ -z $iface ]]; then
   echo "bridge ports: not known (no ips.env)"
 elif [[ -d $NETDIR/$iface/brif ]]; then

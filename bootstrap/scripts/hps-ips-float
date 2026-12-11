@@ -183,8 +183,9 @@ sub read_kv ($file) {
     return \%c;
 }
 
-# The container's address is put on the bridge by hps-ips-launch start (<state>/ips.env: IFACE, ADDRESS) and stays there when the container
-# stops. The loser of a meeting takes it off again, unless it is the host's own address (HOST_ADDRESS): that one is the layer's and stays.
+# The container's address is put on the bridge by hps-ips-launch start (<state>/ips.env: IFACE, ADDRESS). hps-ips-launch stop-post takes it
+# off again when the unit stops, by the same rule as here: not the host's own address (HOST_ADDRESS), that one is the layer's and stays.
+# This is the second removal (the planned move, the loser of a meeting) and it is quiet when the address is already gone.
 sub drop_service_address ($ip, $state, $conf) {
     my $env = read_kv("$state/ips.env");
     my ($iface, $addr) = @{$env}{qw(IFACE ADDRESS)};
@@ -195,7 +196,12 @@ sub drop_service_address ($ip, $state, $conf) {
     $own =~ s{/.*}{} if defined $own;
     return "the service address $bare is the host's own address: kept on $iface" if defined $own && $own eq $bare;
     my $rc = run_quiet(1, $ip, 'addr', 'del', $addr, 'dev', $iface);
-    return $rc == 0 ? "the service address $addr is removed from $iface" : "the service address $addr could not be removed from $iface (exit $rc)";
+    return "the service address $addr is removed from $iface" if $rc == 0;
+    # hps-ips-launch stop-post (the same rule) usually took it off already: an address that is not on the bridge is no error
+    my $listed = '';
+    if (open(my $fh, '-|', $ip, '-o', '-4', 'addr', 'show', 'dev', $iface)) { local $/; $listed = <$fh> // ''; close $fh }
+    return "the service address $addr is already off $iface" unless index($listed, " $addr ") >= 0;
+    return "the service address $addr could not be removed from $iface (exit $rc)";
 }
 
 # archive_and_report($state, $host, how =>, generation =>, with =>, with_generation =>, rule =>, keep =>): the srv/ of this host moved to
