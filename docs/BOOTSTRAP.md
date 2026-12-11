@@ -1439,7 +1439,16 @@ nothing frozen) when it is missing: `hps-config` is writable (the freeze and the
    and the job queue `new/` is not writable by it or the program is missing. The freeze, the thaw and the reading of the float key for the grant run in
    the process as that user (the dry run reads the key and tests that `hps-config` is writable); the grant and the stop calls go through the layer's
    ctrl-exec, not through a file of the state set.
-3. A signed grant for HOST: `host`, `from` (the active host), `generation` and a random `nonce`, authenticated with HMAC-SHA256 under the float key. It is
+   The generation the move carries is the one the push delivered, not the one the freeze gave: the push job counts what ctrl-exec wrote
+   (`HPS::State::count_external`, run by `push_all`) and can move the counter once or twice more. After each push the move reads the generation of this boot
+   server again and takes the push as done only when the target holds exactly that generation; the wait, the grant and the output use it. A generation
+   that moved again after that read, or while HOST confirmed it, is one more round, within the 5 tries; when the tries are used the move thaws and stops.
+   Where the user cannot read the whole state set the move does not run `count_external` itself before the freeze (the job runner, as root, does it).
+   Between the push and the stop the generation moves only when ctrl-exec writes in its own files (the sync loop of the container counts them, frozen or not)
+   or a registry write gets past the freeze gate; the stop call and the layer script touch nothing of the set. The move reads the generation once more after the
+   grant and before the stop call and thaws when it moved. It cannot hold the counter beyond that: a grant for a generation the replica of HOST no longer
+   holds is not taken (`grant-generation-mismatch`), it runs out in 120 seconds, and the instance then takes over by the ordinary rule after the takeover wait.
+3. A signed grant for HOST: `host`, `from` (the active host), `generation` (the delivered one) and a random `nonce`, authenticated with HMAC-SHA256 under the float key. It is
    not a file of the state set (the state is frozen and pushed already): it is given as arguments of an allowlisted layer script call to HOST,
    `bootstrap-ips-move --grant --from H --generation N --nonce X --mac M --apply`, which stores `<state>/float.grant` with `until` = now + 120 seconds by
    HOST's clock. The script does not check the MAC; the float daemon of HOST does, with the key of its own replica and its own host name. A failure thaws.

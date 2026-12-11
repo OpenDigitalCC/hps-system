@@ -185,7 +185,8 @@ sub run (%a) {
     if (!$c->{frozen}) {
         require HPS::Event;
         my @r = eval {
-            HPS::State::count_external($c->{root}) if -d "$c->{root}/ctrl-exec";
+            # not by a user that cannot read all of it: its fingerprint counts an unreadable file as one and the job runner's count (as root) then differs
+            HPS::State::count_external($c->{root}) if -d "$c->{root}/ctrl-exec" && $c->{route} ne 'queued';
             HPS::Freeze::freeze($cfg, by => HPS::Event::acting_user('unknown'), reason => 'move');
         };
         _refuse('the state cannot be frozen: ' . ($@ =~ s/\s+\z//r)) unless @r;
@@ -207,29 +208,45 @@ sub run (%a) {
         return HPS::State::push_all(registry => $a{registry}, runner => ($a{runner} // $dep->{runner} // HPS::Storage::Runner::HpsRun->new), root => $c->{root},
             names => $names, interval => ($a{interval} // 15));
     };
+    # The push itself can move the generation (the job counts what ctrl-exec wrote since the last count, HPS::State::count_external, as root), so the
+    # generation to carry is the one the push delivered, read again from this boot server after the push: the target holds it, and it is the one the
+    # confirm, the grant and the stop use. A generation that moved again after the read (or during the confirm) is one more round, within PUSH_TRIES.
+    my $frozen_gen = $gen;
     my ($sent, $last, $tries) = (0, '', 0);
     for my $try (1 .. PUSH_TRIES) {
         $tries = $try;
         my $r = eval { $push->([ $c->{name} ]) };
-        $last = $r ? ($r->{text} // '') . join('; ', map { "$_->{name}: $_->{state}: $_->{text}" } @{ $r->{results} // [] }) : ($@ =~ s/\s+\z//r);
+        $last = $r ? join('; ', grep { length } ($r->{text} // ''), map { "$_->{name}: $_->{state}: " . ($_->{text} // '') } @{ $r->{results} // [] }) : ($@ =~ s/\s+\z//r);
         my ($res) = $r ? grep { $_->{name} eq $c->{name} } @{ $r->{results} // [] } : ();
-        if ($r && $r->{ok} && $res && ($res->{state} eq 'sent' || $res->{state} eq 'held') && defined $res->{generation} && $res->{generation} == $gen) { $sent = 1; last }
+        if ($r && $r->{ok} && $res && ($res->{state} eq 'sent' || $res->{state} eq 'held') && defined $res->{generation}) {
+            my $delivered = $res->{generation};
+            my $now = HPS::Generation::current($cfg);
+            if ($now != $delivered) { $last = "the push delivered generation $delivered and this boot server is at $now now" }
+            else {
+                $gen = $delivered;
+                $c->{generation} = $gen;
+                $out->("move: the push delivered generation $gen, not the $frozen_gen the freeze gave (the push counted what ctrl-exec wrote)") if $gen != $frozen_gen;
+                $out->("move: $c->{name} holds generation $gen (pushed)");
+                my ($confirmed, $seen) = (0, '');
+                for my $ctry (1 .. CONFIRM_TRIES) {
+                    my ($d, $why) = _report($dep, $c->{name});
+                    if ($d) {
+                        $seen = "generation " . ($d->{generation} // '?') . ", role " . ($d->{role} // '?') . ", ready " . ($d->{ready} // '?');
+                        if (($d->{generation} // -1) == $gen && ($d->{role} // '') eq 'warm' && ($d->{ready} // '') eq 'yes') { $confirmed = 1; last }
+                    }
+                    else { $seen = $why }
+                    $sleep->(CONFIRM_PAUSE) if $ctry < CONFIRM_TRIES;
+                }
+                $fail->("the float daemon of $c->{name} does not report generation $gen as a warm, ready instance ($seen)") unless $confirmed;
+                my $after = HPS::Generation::current($cfg);
+                if ($after == $gen) { $sent = 1; last }
+                $last = "the generation moved from $gen to $after while $c->{name} was confirming it";
+            }
+        }
         last if $r && $r->{fatal};
         $sleep->(PUSH_PAUSE) if $try < PUSH_TRIES;
     }
     $fail->("$c->{name} did not take the generation $gen in $tries " . ($tries == 1 ? 'try' : 'tries') . ": $last") unless $sent;
-    $out->("move: $c->{name} holds generation $gen (pushed)");
-    my ($confirmed, $seen) = (0, '');
-    for my $try (1 .. CONFIRM_TRIES) {
-        my ($d, $why) = _report($dep, $c->{name});
-        if ($d) {
-            $seen = "generation " . ($d->{generation} // '?') . ", role " . ($d->{role} // '?') . ", ready " . ($d->{ready} // '?');
-            if (($d->{generation} // -1) == $gen && ($d->{role} // '') eq 'warm' && ($d->{ready} // '') eq 'yes') { $confirmed = 1; last }
-        }
-        else { $seen = $why }
-        $sleep->(CONFIRM_PAUSE) if $try < CONFIRM_TRIES;
-    }
-    $fail->("the float daemon of $c->{name} does not report generation $gen as a warm, ready instance ($seen)") unless $confirmed;
     my $now = HPS::Generation::current($cfg);
     $fail->("the generation moved from $gen to $now during the move: something wrote to the frozen state") if $now != $gen;
     $out->("move: $c->{name} confirms generation $gen, warm and ready");
@@ -242,7 +259,10 @@ sub run (%a) {
         unless $gr;
     $fail->("the grant could not be given to $c->{name} (exit $gr->{rc}): " . join(' ', grep { defined && length } map { s/\s+/ /gr } $gr->{stderr}, $gr->{stdout}))
         if ($gr->{rc} // 1) != 0;
-    $out->("move: $c->{name} holds the grant (valid " . HPS::Float::GRANT_SECONDS . ' seconds)');
+    # the grant names the generation the replica of HOST holds (the daemon of HOST compares them for equality); one more read, just before the last call
+    my $at_stop = HPS::Generation::current($cfg);
+    $fail->("the generation moved from $gen to $at_stop after the grant was given to $c->{name} (it runs out by itself): something wrote to the frozen state") if $at_stop != $gen;
+    $out->("move: $c->{name} holds the grant for generation $gen (valid " . HPS::Float::GRANT_SECONDS . ' seconds)');
     # 5. the last call
     $out->("move: next, $c->{active} is asked to stop hps-ips.service. That ends this boot server and this session; the call is waited for at most "
         . ($a{stop_bound} // STOP_BOUND) . ' seconds and its answer may never come.');

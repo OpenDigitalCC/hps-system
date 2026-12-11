@@ -312,6 +312,11 @@ undef $STOP_RC;
         . "case \"\$mode\" in\n"
         . "  ok) echo '{\"ok\":true,\"generation\":'\"\$gen\"',\"results\":[{\"name\":\"hostB\",\"state\":\"sent\",\"generation\":'\"\$gen\"',\"text\":\"sent\"}],\"text\":\"every target holds the generation\"}' ;;\n"
         . "  fail) echo '{\"ok\":false,\"results\":[{\"name\":\"hostB\",\"state\":\"failed\",\"text\":\"refused\"}],\"text\":\"a target does not hold the generation\"}'; exit 1 ;;\n"
+        . "  bump1|bump2) n=\${mode#bump}; gen=\$((gen + n)); echo \$gen > $cfg/GENERATION\n"
+        . "     echo '{\"ok\":true,\"generation\":'\"\$gen\"',\"results\":[{\"name\":\"hostB\",\"state\":\"sent\",\"generation\":'\"\$gen\"',\"text\":\"sent\"}],\"text\":\"every target holds the generation\"}' ;;\n"
+        . "  chase) gen=\$((gen + 1)); echo \$gen > $cfg/GENERATION\n"
+        . "     echo '{\"ok\":true,\"generation\":'\"\$gen\"',\"results\":[{\"name\":\"hostB\",\"state\":\"sent\",\"generation\":'\"\$gen\"',\"text\":\"sent\"}],\"text\":\"every target holds the generation\"}'\n"
+        . "     echo \$((gen + 1)) > $cfg/GENERATION ;;\n"
         . "  timeout) echo 'hps-state: push: job 1 did not finish within 960s' >&2; exit 124 ;;\n"
         . "esac\n", 0755);
     my %q = (unreadable => sub { 'ctrl-exec/conf/dispatcher.key' }, jobs_dir => $jobs, queued_program => $fakeq, push => undef);
@@ -367,6 +372,41 @@ undef $STOP_RC;
     is(scalar(split /\n/, slurp($qlog)), 1, '... after one try');
     ok(!HPS::Freeze::info($cfg), '... the state is thawed again');
     HPS::Generation::bump($cfg);
+
+    # the failure line separates the answer's text from the line of each target
+    spit($qmode, "fail\n");
+    ($rq, $eq) = move(apply => 1, opts => { %q });
+    like($eq->{msg} // '', qr/a target does not hold the generation; hostB: failed: refused\z/, 'the failure line has a separator between the text and the target line');
+    HPS::Generation::bump($cfg);
+
+    # a push that moves the generation (the job counts what ctrl-exec wrote): the generation it delivered is the one the move carries
+    for my $n (1, 2) {
+        spit($qmode, "bump$n\n");
+        unlink $qlog;
+        $G0 = current_gen();
+        ($rq, $eq) = move(apply => 1, opts => { %q });
+        is($rq && $rq->{rc}, 0, "a push that moves the generation by $n: the move goes through") or diag(ref $eq ? $eq->{msg} : $eq);
+        my $GD = $G0 + 1 + $n;    # the freeze gives +1, the job +n
+        is(current_gen(), $GD, '... the boot server is at the delivered generation');
+        like(text(), qr/the push delivered generation $GD, not the @{[ $G0 + 1 ]} the freeze gave/, '... and the output says so');
+        like(text(), qr/hostB holds generation $GD \(pushed\)/, '... the target holds the delivered generation');
+        my ($gl) = grep { /\Acall hostB bootstrap-ips-move --grant/ } @ev;
+        like($gl // '', qr/--generation $GD --nonce/, '... and the grant carries it');
+        is(scalar(grep { /\Acall hostA bootstrap-ips-move --stop-active --apply\z/ } @ev), 1, '... and the stop call follows');
+        unlink "$cfg/FREEZE";
+        HPS::Generation::bump($cfg);
+    }
+
+    # a generation that keeps moving: the tries are used, the state is thawed again, nothing is granted
+    spit($qmode, "chase\n");
+    unlink $qlog;
+    ($rq, $eq) = move(apply => 1, opts => { %q });
+    ok(!$rq && ref $eq eq 'HASH' && $eq->{code} == 1 && $eq->{msg} =~ /did not take the generation \d+ in 5 tries: the push delivered generation \d+ and this boot server is at \d+ now/, 'a generation that keeps moving: the move fails (exit 1)') or diag(ref $eq ? $eq->{msg} : $eq);
+    is(scalar(split /\n/, slurp($qlog)), 5, '... after 5 rounds');
+    ok(!HPS::Freeze::info($cfg), '... the state is thawed again');
+    is(scalar(grep { /\Acall .* bootstrap-ips-move/ } @ev), 0, '... no grant and no stop call');
+    HPS::Generation::bump($cfg);
+    spit($qmode, "ok\n");
 }
 {
     my ($r4, $e4) = eval { HPS::Bootstrap::Deploy->new(registry => $reg, runner => FakeRunner->new, resources => "$tmp/none")->ips_float(host => 'hostB', move => 1, enable => 1); };
@@ -470,7 +510,7 @@ sub layer {    # the real layer script on a host, with its hooks
 }
 sub pause { select(undef, undef, undef, $_[0]) }
 
-my %pid = map { $_ => start_daemon($_, 16) } sort keys %d;
+my %pid = map { $_ => start_daemon($_, 70) } sort keys %d;
 pause(4);    # both beacon; hostA is active, hostB is warm and sees it
 my $grant_g = HPS::Float::grant_make($key, host => 'hostB', from => 'hostA', generation => 41);
 my ($rc, $out) = layer('hostB', '--grant', '--from', 'hostA', '--generation', 41, '--nonce', $grant_g->{nonce}, '--mac', 'ff' x 32, '--apply');
@@ -500,7 +540,19 @@ my $rb = HPS::Float::peers_read("$tmp/hostB.json");
 my $ca = slurp("$tmp/hostA.calls");
 unlike($ca, qr/^systemctl start/m, 'hostA never started its unit again');
 like($ca, qr/^systemctl stop --no-block hps-ips\.service/m, 'its unit was stopped (by the timer of the layer script, here a shim)');
-pause(9);
+# Until the move is complete on both sides, polled (bound 50 s; it was a fixed pause of 9 s, after which the daemons left at 16 s whatever they had
+# done, so a loaded machine could find hostB still "starting"); then the daemons are ended, which are ours.
+{
+    my $end = time + 50;
+    my $done = sub {
+        my $tbl = HPS::Float::peers_read("$tmp/hostB.json");
+        my $tla = HPS::Float::peers_read("$tmp/hostA.json");
+        return ($tbl && ($tbl->{role} // '') eq 'active' && scalar(grep { /\Aipsop hps-state thaw\z/ } split /\n/, slurp("$tmp/hostB.calls"))
+            && !-e "$d{hostA}{dir}/float.moving" && $tla && ($tla->{moving} // '') eq 'no' && slurp("$tmp/hostA.err") =~ /the move is done: hostB is active/) ? 1 : 0;
+    };
+    until ($done->() || time >= $end) { pause(0.5) }
+    kill 'TERM', $pid{$_} for sort keys %pid;
+}
 waitpid($pid{$_}, 0) for sort keys %pid;
 my @cb = split /\n/, slurp("$tmp/hostB.calls");
 is(scalar(grep { /\Aseed --takeover --apply\z/ } @cb), 1, 'hostB seeded with --takeover once');
