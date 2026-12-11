@@ -84,6 +84,7 @@ for my $bad (
     ['begin', 1, 1, 'A' x 64, $H64], ['begin', 1, 1, $H64, $H64, 'extra'], ['begin', '1;ls', 1, $H64, $H64],
     ['chunk'], ['chunk', 1], ['chunk', 'x', 0], ['chunk', 1, 'x'], ['chunk', 1, 0, 'extra'], ['chunk', 1, '-1'],
     ['commit'], ['commit', 'x'], ['commit', 1, 2], ['commit', '-1'], ['commit', '1 2'],
+    ['setaside'], ['setaside', 1], ['setaside', 'x', 1], ['setaside', 1, 'x'], ['setaside', 1, 2, 3], ['setaside', '-1', 1],
 ) {
     my ($rc, $out, $err) = rcv('', \%MOUNTED, @$bad);
     is($rc, 2, 'refused as usage (2): ' . join(' ', map { length > 12 ? substr($_, 0, 12) . '..' : $_ } @$bad));
@@ -135,6 +136,18 @@ is(tree_list(), '', 'no bad call wrote anything under the state root');
     like($e, qr{/var/lib/hps-ips}, '... and it names the default');
     conf("STATE_DEVICE=/dev/sda4\nSTATE_MOUNT=$STATE\n");
     system('rm', '-rf', "$STATE/incoming", "$STATE/replica", "$STATE/.receive.lock");
+    is(tree_list(), '', 'the state root is clean again');
+}
+
+# --- setaside through the script ------------------------------------------------------------------------------------
+{
+    my ($rc, $out, $err) = rcv('', \%MOUNTED, 'setaside', 5, 1);
+    is($rc, 1, 'setaside with no replica held: the receiver refused (1)');
+    like($out, qr/\Arefused: no replica is held/, '... and says so on standard output');
+    ($rc, $out, $err) = rcv('', \%NOT, 'setaside', 5, 1);
+    is($rc, 3, 'setaside on a volume that is not mounted: refused here (3)');
+    is($out, '', '... no output');
+    system('rm', '-rf', "$STATE/incoming", "$STATE/replica", "$STATE/archive", "$STATE/.receive.lock");
     is(tree_list(), '', 'the state root is clean again');
 }
 

@@ -424,6 +424,7 @@ sub _receive ($root, $action, $args, $input) {
     return _begin($root, @$args) if $action eq 'begin';
     return _chunk($root, @$args, $input) if $action eq 'chunk';
     return _commit($root, @$args) if $action eq 'commit';
+    return _setaside($root, @$args) if $action eq 'setaside';
     _refuse("unknown action '" . ($action // '') . "'");
 }
 
@@ -537,6 +538,67 @@ sub _commit ($root, @a) {
         _rm("$root/replica/gen-$old.meta");
     }
     return "commit: generation $gen is now replica/current ($r->{entries} entries)";
+}
+
+sub _size_of ($dir) {
+    my ($sum, @todo) = (0, $dir);
+    while (defined(my $d = shift @todo)) {
+        opendir(my $dh, $d) or next;
+        my @n = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+        for my $n (@n) {
+            my @st = lstat("$d/$n") or next;
+            if (-l _) { next }
+            elsif (-d _) { push @todo, "$d/$n" }
+            elsif (-f _) { $sum += $st[7] }
+        }
+    }
+    return $sum;
+}
+
+sub _setaside_name ($root, $gen) {
+    my $base = utc_now() =~ s/[-:]//gr;
+    my $name = "$base-gen$gen-setaside";
+    my $n = 1;
+    $name = "$base-gen$gen-setaside-" . ++$n while -e "$root/archive/$name" || -l "$root/archive/$name";
+    return $name;
+}
+
+# setaside <held generation> <boot server generation>: the replica of a boot server that is ahead of the one that now serves is moved,
+# whole, to archive/<UTC time>-gen<N>-setaside (a rename on the one volume), with a .meta in the form the float's archives have
+# (HPS::Float::Archive), so that the next begin of the lower generation is accepted as a first copy. Refused unless replica/current
+# holds exactly the generation named and it is higher than the boot server's. Any other replica/gen-K above the boot server's
+# generation (the one before) goes the same way. Nothing is deleted and nothing is merged.
+sub _setaside ($root, @a) {
+    _refuse('setaside takes <held generation> <boot server generation>') unless @a == 2;
+    my ($held, $boot) = (_gen_arg($a[0]), _gen_arg($a[1]));
+    my $cur = _current($root);
+    _refuse('no replica is held: nothing to set aside') unless $cur;
+    _refuse("replica/current holds generation $cur->{generation}, not $held: nothing set aside") unless $cur->{generation} == $held;
+    _refuse("the replica held is generation $held, not higher than the boot server's $boot: nothing to set aside") unless $held > $boot;
+    my @go = ((grep { $_ != $held && $_ > $boot } _gens($root)), $held);
+    _mkdir("$root/archive");
+    my @said;
+    for my $g (@go) {
+        my $src = "$root/replica/gen-$g";
+        my $name = _setaside_name($root, $g);
+        my $dest = "$root/archive/$name";
+        if (-d $src) {
+            my $m = _kv(_slurp("$src.meta"));
+            my $at = utc_now();
+            my $size = _size_of($src);
+            rename($src, $dest) or die "cannot move replica/gen-$g to archive/$name: $!\n";
+            my %meta = (host => '-', generation => $g, winner => '-', winner_generation => $boot, how => 'setaside', rule => 'person',
+                archived => $at, size => $size, resources => 'none', content_sha256 => $m->{content_sha256} // '-', sender => $m->{sender} // '-');
+            _spit("$dest.meta", join('', map { "$_=$meta{$_}\n" } qw(host generation winner winner_generation how rule archived size resources content_sha256 sender)));
+            _rm("$src.meta");
+            push @said, "generation $g as archive/$name";
+        }
+        if ($g == $held) {
+            unlink("$root/replica/current") or die "cannot remove replica/current: $!\n";
+        }
+    }
+    return 'setaside: ' . join('; ', @said) . '; replica/current is now none';
 }
 
 # The stream before it is unpacked: only files, directories and links; no path that is absolute or
@@ -673,7 +735,7 @@ sub archive ($root, %o) {
     if (defined $o{keep}) {
         my @drop = @a[0 .. $#a - $o{keep}];
         @drop = () if $o{keep} >= @a;
-        for my $d (@drop) { _rm("$root/archive/$d"); $said .= "removed archive/$d\n" }
+        for my $d (@drop) { _rm("$root/archive/$d"); _rm("$root/archive/$d.meta"); _rm("$root/archive/$d.diff"); $said .= "removed archive/$d\n" }
         @a = archives($root);
     }
     return $said . join('', map { "archive/$_\n" } @a);

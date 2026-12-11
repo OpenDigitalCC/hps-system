@@ -25,6 +25,15 @@ Usage:
                                          one holds the generation, 1 when not. Run as root: it reads
                                          every file of the state set, keys included. A second push
                                          waits for the one that is running (up to 10 minutes)
+  hps-state replica-setaside HOST [--apply] [--root DIR]
+                                         run on the boot server that serves, for a state target whose replica is of a HIGHER
+                                         generation than this boot server's (what a boot server that served before pushed, seen
+                                         after the way back of a cutover): moves that replica on HOST, whole, to
+                                         archive/<UTC time>-gen<N>-setaside (listed by hps-bootstrap ips-float HOST) so that the
+                                         next push is accepted as a first copy. Nothing is merged. A dry run without --apply. Exit 0
+                                         done, dry run or nothing to set aside; 1 the host could not do it; 3 refused with nothing
+                                         changed (not a target, HOST holds the boot server, --apply while the state is frozen).
+                                         Opens the issue state-setaside (a warning; resolve it once read)
   hps-state status [--json] [--root DIR] without --root, on the boot server: the generation now and,
                                          for each target, the generation it holds, how long ago it
                                          last confirmed a push and its last error
@@ -40,6 +49,10 @@ Usage:
   hps-state receive --root DIR begin <generation> <chunks> <stream sha256> <content sha256>
   hps-state receive --root DIR chunk <generation> <index>      (the chunk, base64, on stdin)
   hps-state receive --root DIR commit <generation>
+  hps-state receive --root DIR setaside <held generation> <boot server generation>
+                                         move replica/current (and any replica above the boot server's generation) to
+                                         archive/<UTC time>-gen<N>-setaside; refused unless the held generation is the one
+                                         named and is higher than the boot server's
   hps-state verify --root DIR <tree>     a tree (for instance replica/current) against its MANIFEST
   hps-state status --root DIR [--json]   the receiver: live, replica current and before, incoming leftovers
   hps-state promote --root DIR           keep live, or archive it and copy replica/current to live
@@ -162,6 +175,23 @@ if ($verb eq 'freeze' || $verb eq 'thaw') {
         print "hps-state: " . ($r[0] eq 'thawed' ? "thawed; generation $gen" : 'not frozen') . "\n";
     }
     exit 0;
+}
+
+if ($verb eq 'replica-setaside') {
+    require HPS::State;
+    require HPS::Generation;
+    require HPS::Storage;    # the node-call runner
+    my %o;
+    GetOptionsFromArray(\@ARGV, \%o, 'root=s', 'apply') or exit usage();
+    exit usage('replica-setaside takes one host name or MAC') unless @ARGV == 1;
+    my $root = sender_root($o{root});
+    my $reg = eval { registry_for(defined $o{root} ? $root : undef) } or bail($@);
+    my $res = eval {
+        HPS::State::replica_setaside(registry => $reg, runner => HPS::Storage::Runner::HpsRun->new, root => $root, name => $ARGV[0],
+            apply => $o{apply} ? 1 : 0, by => HPS::Event::acting_user('unknown'));
+    } or bail($@);
+    print "hps-state: $_\n" for @{ $res->{lines} };
+    exit $res->{exit};
 }
 
 if ($verb eq 'targets' || $verb eq 'sender-status' || $verb eq 'push') {

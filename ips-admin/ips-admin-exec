@@ -137,9 +137,9 @@ case "$TOOL" in
     BIN=hps-state
     st_verb="${1:-}"
     case "$st_verb" in
-      generation | targets | status | push | freeze | thaw) ;;
-      "") refuse "hps-state: a verb is needed: generation, targets, status, push, freeze or thaw" ;;
-      *) refuse "hps-state: only generation, targets, status, push, freeze and thaw are open to ips-admin (receive, promote, archive, verify and anything with --root belong on a bootstrap host)" ;;
+      generation | targets | status | push | freeze | thaw | replica-setaside) ;;
+      "") refuse "hps-state: a verb is needed: generation, targets, status, push, freeze, thaw or replica-setaside" ;;
+      *) refuse "hps-state: only generation, targets, status, push, freeze, thaw and replica-setaside are open to ips-admin (receive, promote, archive, verify and anything with --root belong on a bootstrap host)" ;;
     esac
     st_n=0
     for a in "$@"; do
@@ -157,9 +157,19 @@ case "$TOOL" in
         targets | status) [[ "$a" == --json ]] || refuse "hps-state $st_verb takes only --json here" ;;
         push)
           [[ "$a" == --json || "$a" == --target || "${prev_st:-}" == --target ]] || refuse "hps-state push takes only --json and --target HOST here" ;;
+        replica-setaside)
+          if [[ "$a" == --apply ]]; then
+            :
+          else
+            [[ "$a" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || refuse "hps-state replica-setaside takes one host name or MAC and --apply here"
+            st_hosts=$((${st_hosts:-0} + 1))
+          fi ;;
       esac
       prev_st="$a"
     done
+    if [[ "$st_verb" == replica-setaside ]]; then
+      [[ "${st_hosts:-0}" -eq 1 ]] || refuse "hps-state replica-setaside takes exactly one host name or MAC"
+    fi
     if [[ "$st_verb" == push ]]; then
       # --target must be followed by a host: the job validates names; here a trailing --target is refused
       [[ "${*: -1}" != --target ]] || refuse "hps-state push: --target needs a host name or MAC"
@@ -468,7 +478,14 @@ frozen_open() {
   fi
   local a1=${1:-} a2=${2:-}
   case "$t" in
-    hps-state | hps-log | hps-metrics | hps-ips-check | hps-starter | hps-key-servers) return 0 ;;
+    hps-state)
+      # replica-setaside changes a layer host's replica and opens an issue: its dry run is open, --apply is not
+      if [[ "$a1" == replica-setaside ]]; then
+        local x
+        for x in "$@"; do [[ "$x" != --apply ]] || return 1; done
+      fi
+      return 0 ;;
+    hps-log | hps-metrics | hps-ips-check | hps-starter | hps-key-servers) return 0 ;;
     hps-issues) [[ "$a1" == list || "$a1" == show ]] ;;
     hps-onboard) [[ "$a1" == list || "$a1" == show || "$a1" == reservations ]] ;;
     hps-cluster-config) [[ "$a1" == questions || "$a1" == show || "$a1" == get || "$a1" == export || ( "$a1" == sysadmin-key && "$a2" == list ) ]] ;;

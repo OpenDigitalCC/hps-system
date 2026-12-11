@@ -278,6 +278,13 @@ answers "already held" the push stops with `held => 1`, success, without sending
   to `replica/gen-<generation>`, write `replica/gen-<generation>.meta`, switch
   `replica/current` by renaming a new link, and remove generations older than the
   two newest.
+- `setaside <held generation> <boot server generation>`: moves a replica that is ahead of the boot server that now serves (see "A replica
+  that is ahead"). Refused unless `replica/current` holds exactly the held generation and that generation is higher than the boot server's,
+  and, as for the other actions, when `live.holder` or `live/.holder` exists. It moves `replica/gen-<held>` to
+  `archive/<UTC time>-gen<held>-setaside` (a rename on the one volume, nothing copied, nothing deleted), and any other `replica/gen-<K>` with
+  K above the boot server's generation in the same way, writes `archive/<name>.meta` in the form of the float's archives (`how=setaside`,
+  `rule=person`, the held content hash and sender, the size), moves `replica/gen-<K>.meta` into it, then removes the link `replica/current`.
+  The link goes last, so that a stop in between leaves a replica that is held and not a replica that is half moved.
 - Every refusal removes the incoming tree of that generation, leaves
   `replica/current` as it was, exits non-zero and prints one line that names the
   cause.
@@ -466,7 +473,7 @@ bootstrap layer (a plain Debian with only the `perl` package), listed in
 `bootstrap/allowlist` (profile `bootstrap`; `ips-state-receive` with `input=raw`).
 The list is not wired into any image yet.
 
-- `ips-state-receive begin|chunk|commit ...` runs
+- `ips-state-receive begin|chunk|commit|setaside ...` runs
   `hps-state receive --root <state root> <action> ...`, with its standard input
   passed through for `chunk`. The state root is `STATE_MOUNT` of
   `${HPS_PERSIST:-/hps-persist}/bootstrap.conf` (default `/var/lib/hps-ips`; the same
@@ -540,8 +547,10 @@ named in `hps-operator.conf` with the other boot-server tools; a tenant login is
     lab-op hps-state targets [--json]
     lab-op hps-state status [--json]
     lab-op hps-state push [--json] [--target HOST]...
+    lab-op hps-state replica-setaside HOST [--apply]
 
-These four verbs and these options only. `receive`, `promote`, `archive`, `verify`, `manifest` and anything with `--root` or `--chunk-size`
+These verbs (with `freeze` and `thaw`) and these options only. `replica-setaside` takes one host name or MAC and `--apply`; while the state is
+frozen the gate lets the dry run through and refuses `--apply` with the freeze line. `receive`, `promote`, `archive`, `verify`, `manifest` and anything with `--root` or `--chunk-size`
 belong on a bootstrap host and are refused with a plain line (exit 2) before anything runs. `generation`, `targets` and `status` read the
 registry and `hps-config/GENERATION`, which the `ips-admin` profile (root, `CAP_CHOWN`, `CAP_FOWNER`, `CAP_FSETID`, groups `ctrl-exec` and `hps`)
 can read. `push` reads every file of the state set, keys included, and that profile has no `CAP_DAC_OVERRIDE` or `CAP_DAC_READ_SEARCH`: a
@@ -629,6 +638,38 @@ the winner's state by the ordinary push.
   count, are removed, oldest first with their `.meta` and `.diff`, and the newest never. Archives of `hps-state archive` are neither counted nor removed.
   `hps-bootstrap ips-float HOST` lists the archives: name, generation, size, whether a report exists.
 - Nothing reads an archive. A person who wants a file back reads the report and copies it from `<archive>/` by hand.
+
+## A replica that is ahead
+
+`begin` refuses a generation lower than that of `replica/current`, which protects a newer state from an older one. After the way back of a cutover
+(`docs/BOOTSTRAP.md`, "The way back") the layer hosts hold replicas that the new boot server pushed, and the old boot server, which serves again,
+is at a lower generation. Its push is refused ("generation 722 is lower than the generation 742 held"), backs off, and stays refused with the issue
+`state-lag` until its counter passes the held one. The refusal is right and the operator has a way to say that this boot server is the one that serves:
+
+    hps-state replica-setaside HOST [--apply]
+
+Run it on the boot server that serves, for a host of `hps-state targets`. Without `--apply` it asks the host (`ips-state-status`) and says what it
+would do. It is refused, with exit 3 and nothing changed, when HOST is not a target, when HOST holds the boot server (`live.holder`), and, for
+`--apply`, while the state is frozen. When the replica HOST holds is not of a higher generation than this boot server's, or HOST holds none, it
+says so on one line and exits 0: there is nothing to set aside.
+
+With `--apply` it calls `ips-state-receive setaside <held> <own>` on HOST (the receiver action above). The replica moves, whole and verifiable, to
+`archive/<UTC time>-gen<N>-setaside` on HOST, and the sender's record of HOST (`state_generation`) is cleared of its refusals and back-off. The next
+push is a first copy and is accepted. The verb does not push: `hps-state-sync` queues the push within one interval, or `hps-state push --target HOST`
+sends it at once.
+
+What the other boot server changed is in the archive and is not merged. `hps-bootstrap ips-float HOST` lists it as it lists the archives of a `srv/`
+(name, generation, size, no report); a person who wants a file back copies it from the archive by hand. It is pruned with them: the count
+`ips_state_keep_archives` applies to the archives that have a `.meta`, set-aside archives included, and the pruning runs when the float makes an
+archive.
+
+Every set-aside writes one event line (`hps-state replica-setaside: host=... generation_held=... generation_own=... archive=... by=...`) and opens
+the issue `state-setaside` (warning, keyed by host and archive, naming both generations and who asked; `docs/ISSUES.md`). Nothing resolves it: a
+person reads it and resolves it. Applying the verb moves the boot server's own counter once, as every issue does.
+
+A warm float instance whose replica was set aside has no `replica/current`: its role is `held` and it reports ready no (`hps-bootstrap ips-float
+HOST`, `role held`) until the next push lands. `HPS::Float::Ready` checks the code, the image and the resources and does not look at the replica; the
+role says it.
 
 ## What is not built
 

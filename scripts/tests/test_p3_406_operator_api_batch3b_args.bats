@@ -170,7 +170,7 @@ treq() {
   for v in receive promote archive verify manifest sender-status bogus; do
     run "$W/hps-state" "$v" --json
     [ "$status" -eq 2 ] || { echo "accepted: $v $output"; false; }
-    [[ "$output" == *"only generation, targets, status, push, freeze and thaw are open to ips-admin"* ]]
+    [[ "$output" == *"only generation, targets, status, push, freeze, thaw and replica-setaside are open to ips-admin"* ]]
     [[ "$output" != *"tool="* ]]
   done
   run "$W/hps-state"

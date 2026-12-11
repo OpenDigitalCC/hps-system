@@ -52,6 +52,7 @@ sub call {
         my $s = HPS::State::Receive::status($root);
         $s->{mounted} = $self->{unmounted}{ $c{mac} } ? JSON::PP::false : JSON::PP::true;
         $s->{state_root} = $root;
+        $s->{holder} = -e "$root/live.holder" ? JSON::PP::true : JSON::PP::false;
         return { rc => 0, stdout => JSON::PP->new->canonical->encode($s) . "\n", stderr => '' };
     }
     if ($c{script} eq 'ips-state-receive') {

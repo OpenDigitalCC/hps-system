@@ -29,6 +29,8 @@ use File::Temp ();
 use Sys::Hostname ();
 use HPS::Generation;
 use HPS::Freeze ();
+use HPS::Event ();
+use HPS::Issues ();
 use HPS::State::Receive;
 
 # A chunk travels base64-encoded inside the raw input of one ctrl-exec run, and ctrl-exec refuses an
@@ -416,7 +418,68 @@ sub _remote_status ($runner, $mac) {
     return { ok => 0, text => 'ips-state-status gave no JSON answer' } unless ref $j eq 'HASH';
     my $cur = ref $j->{current} eq 'HASH' ? $j->{current} : undef;
     return { ok => 1, mounted => ($j->{mounted} ? 1 : 0), generation => ($cur ? $cur->{generation} : undef),
-        content_sha256 => ($cur ? $cur->{content_sha256} : undef) };
+        content_sha256 => ($cur ? $cur->{content_sha256} : undef), holder => ($j->{holder} ? 1 : 0) };
+}
+
+# replica_setaside(registry => $reg, runner => $runner, root => DIR, name => HOST|MAC, apply => 0|1, by => WHO, logger => sub ($level, $line),
+#                  now => sub): the verb hps-state replica-setaside (docs/STATE.md, "A replica that is ahead"). Returns {exit, lines => [..]}:
+# exit 0 done, dry run, or nothing to set aside; 1 the host could not be asked or refused; 3 refused here with nothing changed (not a target,
+# the host holds the boot server, the state is frozen and --apply was given).
+sub replica_setaside (%a) {
+    my ($reg, $runner) = @a{qw(registry runner)};
+    my $cfg = "$a{root}/hps-config";
+    my $now = $a{now} // sub { time };
+    my $done = sub ($exit, @lines) { return { exit => $exit, lines => [@lines] } };
+    my ($t) = grep { $_->{name} eq $a{name} || $_->{mac} eq $a{name} } targets($reg);
+    return $done->(3, "$a{name} is not a state target (a paired host of type BSL that is not the host the boot server runs on): nothing changed") unless $t;
+    my $gen = eval { HPS::Generation::current($cfg) };
+    return $done->(1, ($@ =~ s/\s+\z//r)) unless defined $gen;
+    my $st = _remote_status($runner, $t->{mac});
+    return $done->(1, "$t->{name}: cannot ask it: $st->{text}") unless $st->{ok};
+    return $done->(3, "$t->{name}: its state volume is not mounted: nothing changed") unless $st->{mounted};
+    return $done->(3, "$t->{name} holds the boot server (it never receives a copy): nothing changed") if $st->{holder};
+    my $held = $st->{generation};
+    return $done->(0, "$t->{name} holds no replica: nothing to set aside") unless defined $held;
+    return $done->(0, "$t->{name} holds generation $held, this boot server is at generation $gen: the replica is not ahead, nothing to set aside")
+        unless $held > $gen;
+    my $frozen = HPS::Freeze::refusal($cfg);
+    my $what = "$t->{name} holds generation $held, this boot server is at generation $gen";
+    unless ($a{apply}) {
+        return $done->(0, "$what: dry run",
+            "would move its replica (generation $held) to archive/<UTC time>-gen$held-setaside on $t->{name}, which keeps it whole; nothing is merged",
+            "the next push then sends generation $gen as a first copy; run again with --apply",
+            (defined $frozen ? "the state is frozen now: --apply is refused until hps-state thaw" : ()));
+    }
+    return $done->(3, "$frozen: nothing changed") if defined $frozen;
+    my $r = eval { $runner->call(mac => $t->{mac}, script => 'ips-state-receive', args => [ 'setaside', $held, $gen ], input => '.') };
+    return $done->(1, "$t->{name}: the node call failed: " . ($@ =~ s/\s+\z//r)) unless $r;
+    my $text = _last_line($r->{stdout}) // _last_line($r->{stderr}) // "exit $r->{rc}";
+    return $done->(1, "$t->{name}: not set aside: $text") unless $r->{rc} == 0;
+    my ($archive) = $text =~ m{\bas archive/(\S+?)(?:;|\z)};
+    $archive //= 'unknown';
+    my $by = length($a{by} // '') ? $a{by} : (HPS::Event::acting_user('unknown') // 'unknown');
+    $by =~ s/[^A-Za-z0-9._\@-]/_/g;
+    # what the sender recorded of this target no longer describes it: the refusals and the back-off end here
+    my $rec = record_get($reg, $t->{mac});
+    delete @$rec{qw(refusals refusal_reason next_try_at last_error failed_at)};
+    $rec->{generation} = 0;
+    delete @$rec{qw(content_sha256 confirmed_at)};
+    record_put($reg, $t->{mac}, $rec);
+    my $logger = $a{logger} // \&HPS::Issues::_default_logger;
+    my @out = ("$what: $text");
+    my $ok = eval {
+        HPS::Event::log_event($logger, pri => 'warning', kind => 'issue', subject => $t->{name}, state => 'done',
+            text => "hps-state replica-setaside: host=$t->{name} generation_held=$held generation_own=$gen archive=$archive by=$by");
+        my $issues = HPS::Issues->new(registry => $reg, logger => $logger, now => $now);
+        $issues->open_issue(kind => 'state-setaside', fields => { host => $t->{name}, archive => $archive, generation_held => $held, generation_own => $gen, by => $by },
+            key_fields => [ 'host', 'archive' ], severity => 'warning', by => "operator $by",
+            summary => "$t->{name}: the replica of generation $held was set aside for generation $gen, asked by $by",
+            detail => "replica set aside on $t->{name}: generation $held is kept in archive/$archive, the boot server is at generation $gen; what the other boot server changed is not merged");
+        1;
+    };
+    CORE::push @out, 'the issue state-setaside could not be opened: ' . ($@ =~ s/\s+\z//r) unless $ok;
+    CORE::push @out, "the next push sends the state of this boot server (generation $gen or later, the issue counts) to $t->{name} (hps-state-sync queues it within one interval; or run hps-state push --target $t->{name})";
+    return $done->(0, @out);
 }
 
 # _sender($runner, $mac): the transport of one target for _push: ips-state-receive through the runner.

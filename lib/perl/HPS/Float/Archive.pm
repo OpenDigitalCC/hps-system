@@ -5,6 +5,8 @@ package HPS::Float::Archive;
 # <state>/srv is the state of the boot server that ran on this host. When two active instances meet and this one loses, or when a host that was
 # active comes back and the replica it then receives is not what its srv/ holds, srv/ is moved (a rename on the one volume) to
 #   <state>/archive/<UTC time>-gen<N>          e.g. 20261210T101500Z-gen12
+# and the receiver's setaside (HPS::State::Receive, docs/STATE.md, "A replica that is ahead") moves a replica that is ahead of the serving boot
+# server to <state>/archive/<UTC time>-gen<N>-setaside with a .meta of the same form (how=setaside), so that it is listed and pruned here.
 # beside it are
 #   <state>/archive/<name>.meta                host, both generations, the winner's host, the time, the rule, what the archive holds
 #   <state>/archive/<name>.diff                the report of the difference (diff_write), made when the winner's replica has arrived
@@ -187,7 +189,7 @@ sub list ($state) {
     for my $n (@names) {
         my $ours = -f "$arch/$n.meta" ? 1 : 0;
         my $m = $ours ? meta_read("$arch/$n.meta") : {};
-        my ($g) = $n =~ /-gen([0-9]+)(?:-[0-9]+)?\z/;
+        my ($g) = $n =~ /-gen([0-9]+)(?:-setaside)?(?:-[0-9]+)?\z/;
         push @out, { name => $n, ours => $ours, generation => $m->{generation} // $g // 0, size => $m->{size}, diff => (-e "$arch/$n.diff" ? 'yes' : 'no'),
             host => $m->{host}, winner => $m->{winner}, archived => $m->{archived}, how => $m->{how} };
     }

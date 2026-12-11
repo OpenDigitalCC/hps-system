@@ -9,6 +9,10 @@
 # Usage: ips-state-receive begin <generation> <chunks> <stream sha256> <content sha256>
 #        ips-state-receive chunk <generation> <index>      (the chunk, base64, on standard input)
 #        ips-state-receive commit <generation>
+#        ips-state-receive setaside <held generation> <boot server generation>
+#
+# setaside moves a replica that is ahead of the boot server that now serves to archive/<time>-gen<N>-setaside (docs/STATE.md, "A replica
+# that is ahead"); it refuses unless replica/current holds the held generation and that is higher than the boot server's.
 #
 # It runs `hps-state receive --root <state root> <action> <args>`, with standard input passed through for
 # chunk. The state root is STATE_MOUNT of ${HPS_PERSIST:-/hps-persist}/bootstrap.conf (default
@@ -46,7 +50,7 @@ refuse() {
 
 usage_error() {
   log "usage: $*"
-  log "usage: ips-state-receive begin <generation> <chunks> <stream sha256> <content sha256> | chunk <generation> <index> | commit <generation>"
+  log "usage: ips-state-receive begin <generation> <chunks> <stream sha256> <content sha256> | chunk <generation> <index> | commit <generation> | setaside <held generation> <boot server generation>"
   exit 2
 }
 
@@ -116,8 +120,13 @@ check_args() {
       (($# == 1)) || usage_error "commit takes one argument"
       [[ $1 =~ ^[0-9]{1,15}$ ]] || usage_error "the generation is not a whole number"
       ;;
+    setaside)
+      (($# == 2)) || usage_error "setaside takes two arguments"
+      [[ $1 =~ ^[0-9]{1,15}$ ]] || usage_error "the held generation is not a whole number"
+      [[ $2 =~ ^[0-9]{1,15}$ ]] || usage_error "the boot server generation is not a whole number"
+      ;;
     *)
-      usage_error "the action is begin, chunk or commit"
+      usage_error "the action is begin, chunk, commit or setaside"
       ;;
   esac
 }
