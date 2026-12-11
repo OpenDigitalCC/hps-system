@@ -15,6 +15,10 @@
 #   code: <id> since <time> | not known (...)    the hps-system the container runs: the id (the first 16 hex digits of its tarball's sha256,
 #                                                as in hps-system-<id>.tar.gz) and the time it was seeded, from ips-seed.meta (only when
 #                                                the state volume is mounted); the verb adds whether the boot server's own is newer
+#   code: staged, the container still runs the code it started with at <time>; it takes the new code at the next start of hps-ips.service
+#   code: the container runs the code on the volume (started at <time>)
+#                                                one of the two, from the mark hps-system.carried of the last carry onto a running unit against the
+#                                                start of the unit; neither when there is no mark or the unit is not running
 #   operator verbs: allowed (<why>) | not allowed (<why>)   whether `hps-bootstrap ips-op` may run an operator verb in the container
 #                                                (IPS_OP of bootstrap.conf, else the cluster was made by ips-seed --new-cluster)
 #   address: ...                                         only when the boot server address is still on the bridge while the unit is not active
@@ -115,10 +119,29 @@ meta_code() {
   if [[ -n $sha ]]; then echo "code: ${sha:0:16} since ${at:-unknown}"; else echo "code: not known (the seed record names no hps-system tarball)"; fi
 }
 
+# staged_code FILE: whether the code on the volume is what the running container started with. FILE is the mark of the last carry onto a running unit
+# (hps-system.carried, the time of the swap, bootstrap-ips-carry): a unit that started after it runs the code on the volume; one that started before it
+# still runs the code it started with, and takes the new code at its next start. Nothing is said when there is no mark or the unit is not running.
+staged_code() {
+  local f=$1 mark since since_e
+  [[ -f $f && $ust == active ]] || return 0
+  mark=$(tr -cd '0-9' < "$f")
+  since=$($SYSTEMCTL show -p ActiveEnterTimestamp --value hps-ips.service 2> /dev/null || true)
+  since_e=$(date -d "$since" +%s 2> /dev/null || echo 0)
+  [[ -n $mark && $since =~ ^[A-Za-z0-9\ :+-]{1,64}$ ]] || return 0
+  ((since_e > 0)) || return 0
+  if ((since_e <= mark)); then
+    echo "code: staged, the container still runs the code it started with at $since; it takes the new code at the next start of hps-ips.service"
+  else
+    echo "code: the container runs the code on the volume (started at $since)"
+  fi
+}
+
 iface="" addr=""
 if ips_state_mounted "$dir"; then
   echo "state volume: mounted at $dir"
   meta_code "$dir/ips-seed.meta"
+  staged_code "$dir/hps-system.carried"
   if [[ -f $dir/ips.env ]]; then
     while IFS= read -r line || [[ -n $line ]]; do
       case $line in

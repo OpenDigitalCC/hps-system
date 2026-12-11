@@ -64,7 +64,7 @@ EOF
 #!/bin/bash
 case $1 in
   is-active) if [[ -n ${SHIM_LF_ABSENT:-} && "$*" == *hps-log-forward* ]]; then echo inactive; exit 3; fi; echo active ;;
-  show) if [[ -n ${SHIM_LF_ABSENT:-} && "$*" == *LoadState* ]]; then echo not-found; else echo 0; fi ;;
+  show) if [[ -n ${SHIM_LF_ABSENT:-} && "$*" == *LoadState* ]]; then echo not-found; elif [[ "$*" == *ActiveEnterTimestamp* ]]; then cat "$TEST_DIR/enter" 2> /dev/null || true; else echo 0; fi ;;
 esac
 EOF
   chmod +x "$TEST_DIR/bin/ss" "$TEST_DIR/bin/podman" "$TEST_DIR/bin/systemctl"
@@ -171,6 +171,27 @@ JSON
   run bash "$S"
   [[ "$output" == *"code: bbbbbbbbbbbbbbbb since 2026-12-08T09:00:00Z"* ]]
   [[ "$output" != *"aaaaaaaa"* ]]
+}
+
+@test "code: staged when the carry mark is not older than the start of the unit, in use when the unit started after it, nothing with no mark" {
+  printf 'hps_system_sha256=%s\nseeded=2026-12-04T10:00:00Z\n' "$(printf 'a%.0s' {1..64})" > "$STATE/ips-seed.meta"
+  printf 'Thu 2026-12-10 08:00:00 UTC\n' > "$TEST_DIR/enter"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"code: staged"* && "$output" != *"the container runs the code on the volume"* ]]
+  printf '%s\n' "$(date -u -d '2026-12-10 09:00:00 UTC' +%s)" > "$STATE/hps-system.carried"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"code: staged, the container still runs the code it started with at Thu 2026-12-10 08:00:00 UTC; it takes the new code at the next start of hps-ips.service"* ]]
+  [ "$(grep -c '^code: ' <<< "$output")" -eq 2 ]
+  [[ "$(sed -n '/^code: /{p;q}' <<< "$output")" == "code: aaaaaaaaaaaaaaaa since 2026-12-04T10:00:00Z" ]]
+  printf 'Thu 2026-12-10 09:30:00 UTC\n' > "$TEST_DIR/enter"
+  run bash "$S"
+  [[ "$output" == *"code: the container runs the code on the volume (started at Thu 2026-12-10 09:30:00 UTC)"* ]]
+  [[ "$output" != *"code: staged"* ]]
+  rm "$TEST_DIR/enter"
+  run bash "$S"
+  [[ "$output" != *"code: staged"* && "$output" != *"the container runs the code on the volume"* ]]
 }
 
 @test "established connections are counted by the /24 of the peer: no peer port, no local address, no payload" {
