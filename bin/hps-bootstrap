@@ -27,6 +27,7 @@ Usage:
                        [--ips-image-archive PATH --ips-image NAME --ips-image-sha256 HEX] [--no-nested]
                        [--key-server http://NAME.local ...] [--first-deployment] [--apply]
   hps-bootstrap state-key HOST check|init|status
+  hps-bootstrap state-key HOST discard [--apply]
   hps-bootstrap state-key HOST servers URL [URL...]
   hps-bootstrap key-server HOST setup [--port N [--keep-port M]] | status
   hps-bootstrap disk-show HOST
@@ -133,6 +134,10 @@ unwraps, that every server answers, writes KEY_SERVERS of bootstrap.conf (the ol
 (the old wrap kept as state.jwe.prev). When anything fails after the conf was written the old conf is put back. KEY_THRESHOLD is not changed.
 On a host with no wrapped key and no state volume yet (deployed with no --key-server, before init) it writes the list the same way, wraps nothing and
 says that state-key HOST init is next; a host whose volume exists and has no wrapped key is refused.
+state-key HOST discard [--apply] undoes a volume that init left half made (a LUKS header on the state device, no state.jwe): a dry run unless
+--apply. It is refused when state.jwe, state.jwe.new or state.jwe.prev exists, when a recovery key is recorded, when the state device holds no
+LUKS2 header, and when the mounted volume holds anything but lost+found. With --apply it unmounts the state mount, closes the mapping and erases
+the header with wipefs; the last line says that state-key HOST init can be run again.
 disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or started from its disks, and changes nothing on the host (it records the slot images in the registry, below): lsblk with
 size, type, filesystem, labels, partition type and serial; the md arrays; for each EFI system partition (mounted read only for the read)
 the files under EFI/ with their sizes and every grub.cfg; each boot partition's slots, grubenv and menu lines; efibootmgr -v under UEFI.
@@ -311,8 +316,9 @@ sub remote_verb ($verb, $argv) {
     my @argv = @$argv;
     my $servers = $verb eq 'state-key' && @argv >= 2 && $argv[1] eq 'servers';
     my $port = $verb eq 'key-server' && (@argv == 4 || @argv == 6) && $argv[1] eq 'setup' && $argv[2] eq '--port';
-    usage($servers ? 'state-key HOST servers takes 1 to 8 URLs' : $verb eq 'key-server' ? 'key-server takes a host and setup [--port N [--keep-port M]] or status' : "$verb takes a host and one word")
-        unless $servers ? (@argv >= 3 && @argv <= 10) : ($port || @argv == 2);
+    my $discard = $verb eq 'state-key' && @argv >= 2 && $argv[1] eq 'discard';
+    usage($discard ? 'state-key HOST discard takes only --apply' : $servers ? 'state-key HOST servers takes 1 to 8 URLs' : $verb eq 'key-server' ? 'key-server takes a host and setup [--port N [--keep-port M]] or status' : "$verb takes a host and one word")
+        unless $discard ? (@argv == 2 || (@argv == 3 && $argv[2] eq '--apply')) : $servers ? (@argv >= 3 && @argv <= 10) : ($port || @argv == 2);
     usage('key-server HOST setup --port N: N is a whole number from 1024 to 65535, digits only')
         if $port && !($argv[3] =~ /\A[0-9]{4,5}\z/ && $argv[3] >= 1024 && $argv[3] <= 65535);
     usage('key-server HOST setup --port N --keep-port M: M is 80 or a whole number from 1024 to 65535, digits only, and not N')

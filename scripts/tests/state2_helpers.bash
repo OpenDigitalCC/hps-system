@@ -17,12 +17,12 @@
 #   recdev.<base> recfs.<base>/   a recovery device and the files on it
 #   on_sleep.<n>             a script sourced by the n-th sleep (to change the world while a loop waits)
 #   fail_<what>              make a fake fail: format open mkfs addkey encrypt, decrypt_wrong, busy,
-#                            mount, notmpfs
+#                            mount, notmpfs, wipefs
 #   lastkey.bin              the key given to the last luksFormat (the test reads it to know the key)
 
 state2_make_fakes() {
   local f
-  for f in cryptsetup clevis blkid lsblk curl mount umount findmnt mkfs.ext4 sleep systemctl tang-show-keys tangd-keygen avahi-daemon udevadm; do
+  for f in cryptsetup clevis blkid lsblk curl mount umount findmnt mkfs.ext4 sleep systemctl tang-show-keys tangd-keygen avahi-daemon udevadm wipefs; do
     printf '#!/usr/bin/env bash\nW=${FAKE_WORLD:?}\n' > "$BIN/$f"
   done
 
@@ -266,6 +266,14 @@ FAKE
   cat >> "$BIN/tangd-keygen" <<'FAKE'
 printf 'tangd-keygen %s\n' "$*" >> "$W/calls.log"
 touch "$1/FAKE-sig.jwk" "$1/FAKE-exc.jwk"
+FAKE
+
+  # wipefs --all DEV: the LUKS header and the signature of the device are gone (fail_wipefs: it does nothing and fails)
+  cat >> "$BIN/wipefs" <<'FAKE'
+printf 'wipefs %s\n' "$*" >> "$W/calls.log"
+[[ -e $W/fail_wipefs ]] && exit 1
+[[ ${1:-} == --all ]] || exit 1
+rm -f "$W/hdr.$(basename "$2")" "$W/sig.$(basename "$2")"
 FAKE
 
   cat >> "$BIN/avahi-daemon" <<'FAKE'

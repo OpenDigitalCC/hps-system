@@ -89,6 +89,15 @@ All verbs but `check` must run as root.
   waits for Enter unless `--yes`. With `--key-file F` (32 bytes, on a tmpfs) it uses that key and prints no
   recovery key: this is how the second host of a cluster gets the same key (C2).
 
+`discard [--apply]`
+: Undoes a volume that `init` left half made (see "A volume that init left half made"). A dry run unless `--apply`.
+  Refused (3) when the state device does not exist or holds no LUKS2 header, when `state.jwe`, `state.jwe.new` or
+  `state.jwe.prev` exists (a wrapped key means the volume may hold data that can be opened; the file is named), when
+  `state.recovery` records a recovery key, and, when the mapping is open and mounted at `STATE_MOUNT`, when the volume
+  holds anything but `lost+found` (the entries are named). With `--apply` it unmounts `STATE_MOUNT` (refused while busy),
+  closes the mapping and erases the header with `wipefs --all` (`cryptsetup erase` leaves the header in place), then
+  checks that `cryptsetup isLuks` fails. The last line is `discard done:` and says that `init` can be run again.
+
 `servers URL [URL...]`
 : Changes the key server list of a deployed host without a redeploy and without touching the state volume. Each
   URL is checked as `KEY_SERVERS` is checked on every read of the configuration (the same code): `http://name.local`
@@ -147,6 +156,24 @@ All verbs but `check` must run as root.
 
 `is-open`
 : Exit 0 when the volume is open and mounted, 1 when not. Not in the first list of verbs; it is a quick test for scripts.
+
+## A volume that init left half made
+
+Symptom: `init` ended with a failure after the format (for example `the new volume did not close`, because another
+process mounted the volume), and `state-key status` shows a LUKS2 header with a key slot, no `state.jwe`, and the mapping
+open or mounted at `STATE_MOUNT` with nothing in it. The key was made in RAM and is lost, and `init` refuses a device that
+holds a LUKS header, so the host cannot go on.
+
+The way out, from the boot server:
+
+1. `hps-bootstrap state-key HOST discard` is a dry run. It names what it would unmount, close and erase, or the reason it
+   refuses, and changes nothing.
+2. `hps-bootstrap state-key HOST discard --apply` unmounts the state mount, closes the mapping and erases the header. Its
+   last line starts `discard done:` and says that `init` can be run again.
+3. `hps-bootstrap state-key HOST init` makes a new volume and a new wrapped key.
+
+`discard` never touches a volume that may be opened. It refuses when any of `state.jwe`, `state.jwe.new` or `state.jwe.prev`
+exists, when a recovery key is recorded, and when the mounted volume holds a file other than `lost+found`.
 
 ## Rotation
 
@@ -285,8 +312,8 @@ The DRH in a rebuild
   use.
 - The bootstrap image: the scripts and units are not packaged or installed by any image build; the units
   assume `/usr/local/sbin/state-key`.
-- Anything that erases a volume, destroys a key as a goal, records evidence or keeps a key per tenant. A volume
-  left half made by a failed `init` after the format has to be wiped by a person before `init` is run again.
+- Anything that erases a volume that holds data, destroys a key as a goal, records evidence or keeps a key per tenant. A volume
+  left half made by a failed `init` after the format is undone by `discard` ("A volume that init left half made").
 - Swap: a key in a tmpfs could be swapped to disk if the host had swap on a disk; the bootstrap layer must run
   without swap before the volume is open. Nothing here checks it.
 

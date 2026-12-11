@@ -118,6 +118,35 @@ $r = $d->remote('state-key', 'bsl1', 'servers', 'http://tang-a.local', 'http://1
 is($calls[-1]{script}, 'state-key-remote', 'state-key servers: the wrapper of the allowlist is called');
 is_deeply($calls[-1]{args}, [ 'servers', 'http://tang-a.local', 'http://192.0.2.7:7500' ], 'state-key servers: the word and the URLs, in order');
 is(scalar @calls, $n + 1, 'one call');
+# state-key discard: a dry run with no argument, the real thing with --apply, nothing else
+$n = @calls;
+$r = $d->remote('state-key', 'bsl1', 'discard');
+is($calls[-1]{script}, 'state-key-remote', 'state-key discard: the wrapper of the allowlist is called');
+is_deeply($calls[-1]{args}, [ 'discard' ], 'state-key discard: the word alone is a dry run');
+$r = $d->remote('state-key', 'bsl1', 'discard', '--apply');
+is_deeply($calls[-1]{args}, [ 'discard', '--apply' ], 'state-key discard --apply: the word and the option');
+is(scalar @calls, $n + 2, 'two calls');
+$n = @calls;
+for my $case (
+    [ [ 'state-key', 'bsl1', 'discard', '--yes' ], qr/discard takes only --apply/ ],
+    [ [ 'state-key', 'bsl1', 'discard', '--apply', '--apply' ], qr/discard takes only --apply/ ],
+    [ [ 'state-key', 'bsl1', 'discard', 'http://tang-a.local' ], qr/discard takes only --apply/ ],
+    [ [ 'state-key', 'bsl1', 'discard', undef ], qr/discard takes only --apply/ ],
+) {
+    my $res = eval { $d->remote(@{ $case->[0] }) };
+    ok(!$res && ref $@ eq 'HASH' && $@->{code} == 2 && $@->{msg} =~ $case->[1], "refused (2): $case->[1]") or diag(explain $@);
+}
+is(scalar @calls, $n, 'a refused discard makes no call to the host');
+$n = @calls;
+for my $case (
+    [ [ 'state-key', 'bsl1', 'init', '--apply' ], qr/takes no argument/ ],
+    [ [ 'state-key', 'bsl1', 'status', '--apply' ], qr/takes no argument/ ],
+    [ [ 'key-server', 'bsl1', 'discard' ], qr/key-server takes one of: setup status/ ],
+) {
+    my $res = eval { $d->remote(@{ $case->[0] }) };
+    ok(!$res && ref $@ eq 'HASH' && $@->{code} == 2 && $@->{msg} =~ $case->[1], "refused (2): $case->[1]") or diag(explain $@);
+}
+is(scalar @calls, $n, 'no call to the host');
 $n = @calls;
 for my $case (
     [ [ 'state-key', 'bsl1', 'servers' ], qr/takes 1 to 8 key server URLs/ ],
@@ -150,7 +179,9 @@ for my $case (
 is(scalar @calls, $n, 'a refusal makes no call to the host');
 $n = @calls;
 for my $case (
-    [ [ 'state-key', 'bsl1', 'open' ], 2, qr/state-key takes one of: check init status servers/ ],
+    [ [ 'state-key', 'bsl1', 'open' ], 2, qr/state-key takes one of: check init status servers discard/ ],
+    [ [ 'state-key', 'bsl1', 'Discard' ], 2, qr/takes one of/ ],
+    [ [ 'state-key', 'bsl1', 'discard --apply' ], 2, qr/takes one of/ ],
     [ [ 'state-key', 'bsl1', 'init --generate' ], 2, qr/takes one of/ ],
     [ [ 'state-key', 'bsl1', undef ], 2, qr/takes one of/ ],
     [ [ 'key-server', 'bsl1', 'rotate' ], 2, qr/key-server takes one of: setup status/ ],
@@ -250,6 +281,22 @@ $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 check ht
 is($? >> 8, 2, 'state-key HOST check with an argument is a usage error (2)');
 $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 open 2>&1`;
 is($? >> 8, 2, 'state-key HOST open: no such word (2)');
+unlink "$root/stub.log";
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 discard 2>$root/err`;
+is($? >> 8, 0, 'state-key HOST discard: the exit of the node script');
+open($lf, '<', "$root/stub.log") or die;
+like(scalar <$lf>, qr/^--json 525400aabb01 state-key-remote discard$/, 'discard: through hps-run.sh and the wrapper, a dry run (no --apply)');
+unlink "$root/stub.log";
+$out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 discard --apply 2>$root/err`;
+is($? >> 8, 0, 'state-key HOST discard --apply: the exit of the node script');
+open($lf, '<', "$root/stub.log") or die;
+like(scalar <$lf>, qr/^--json 525400aabb01 state-key-remote discard --apply$/, 'discard --apply: the word and the option');
+for my $bad ('discard --yes', 'discard --apply --apply', 'discard http://tang-a.local', 'init --apply', 'status --apply', 'check --apply') {
+    unlink "$root/stub.log";
+    $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 $bad 2>&1`;
+    is($? >> 8, 2, "state-key HOST $bad: a usage error (2)");
+    ok(!-e "$root/stub.log", "state-key HOST $bad: the host is not called");
+}
 $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap state-key bsl1 2>&1`;
 is($? >> 8, 2, 'state-key HOST alone is a usage error');
 $out = `$^X -I$Bin/../lib/perl $Bin/../bin/hps-bootstrap deploy --host bsl1 --boot-disk ata-A --host-address 192.0.2.10/24 --boot-nic-mac aa:bb:cc:dd:ee:01 --key-server http://tang-a.local --key-server http://tang-b.local 2>$root/err`;

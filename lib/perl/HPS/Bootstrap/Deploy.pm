@@ -192,10 +192,11 @@ sub slots_changed ($self, $mac) {
 
 # The fixed calls of the layer's key scripts, by the operator verbs state-key and key-server of hps-bootstrap: one script of
 # the allowlist and one word of its own, never an argument of the operator's. The one exception is state-key servers: its
-# arguments are 1 to 8 key server URLs, each of the form check_key_servers accepts, none twice, and nothing else. The other is
+# arguments are 1 to 8 key server URLs, each of the form check_key_servers accepts, none twice, and nothing else. Another is
+# state-key discard, which takes --apply or nothing (a dry run). The last is
 # key-server setup --port N (N from 1024 to 65535, digits only).
 my %REMOTE = (
-    'state-key'  => { script => 'state-key-remote',  words => [qw(check init status servers)] },
+    'state-key'  => { script => 'state-key-remote',  words => [qw(check init status servers discard)] },
     'key-server' => { script => 'key-server-remote', words => [qw(setup status)] },
 );
 
@@ -228,6 +229,10 @@ sub remote ($self, $verb, $host, $word, @urls) {
             $urls[3] = $urls[3] + 0;
         }
         $urls[1] = $urls[1] + 0;
+    }
+    elsif ($verb eq 'state-key' && $word eq 'discard') {
+        # the other argument of state-key: discard [--apply], a dry run without it
+        fail_with(2, 'state-key discard takes only --apply') if @urls > 1 || (@urls && (!defined $urls[0] || $urls[0] ne '--apply'));
     }
     else {
         fail_with(2, "$verb $word takes no argument") if @urls;

@@ -11,6 +11,10 @@
 #                                  shown once on the terminal
 #   init --generate                the same with no terminal: the key is made in RAM, wrapped under the key servers, and
 #                                  never shown; the volume has the network-key slot only and no recovery key
+#   discard [--apply]              undo a volume that init left half made (LUKS header, no state.jwe): a dry run unless --apply.
+#                                  Refused when state.jwe, .new or .prev exists, when a recovery key is recorded, or when the
+#                                  mounted volume holds anything but lost+found. With --apply: unmount, close, wipefs --all;
+#                                  init can be run again afterwards
 #   recovery-add                   at the console: open with the network key, add a recovery key as a second slot, show it once
 #   wrap | rewrap [--recovery]     make state.jwe again (changed key server list); old one kept as .prev
 #   servers URL [URL...]           make KEY_SERVERS of bootstrap.conf these URLs and rewrap, on a deployed host: conf and
@@ -86,7 +90,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: state-key <verb> [options]
   check | init [--yes] [--key-file F] | init --generate | recovery-add | wrap | rewrap [--recovery] | unwrap --check
-  servers URL [URL...]
+  servers URL [URL...] | discard [--apply]
   open [--once] [--recovery] | close | status [--json] | is-open
   rotate-add --key-file F [--recovery] | rotate-prove | rotate-finish [--recovery]
   rotate-abort [--key-file F] [--recovery] | rotate --local [--yes] [--recovery]
@@ -699,6 +703,62 @@ verb_init() {
   if ((generate)); then
     printf '%s\n' "$(fallback_text "${#SERVERS[@]}" "$KEY_THRESHOLD")"
   fi
+}
+
+# discard [--apply]: undo a volume that init left half made (LUKS header, no state.jwe). A dry run unless --apply.
+verb_discard() {
+  local apply=0 f name
+  local -a extra=()
+  while (($#)); do
+    case $1 in
+      --apply) apply=1 ;;
+      *) usage_error "discard: unknown argument $1" ;;
+    esac
+    shift
+  done
+  need_root
+  need_config
+  device_present || refuse "state device $STATE_DEVICE does not exist"
+  cryptsetup isLuks --type luks2 "$STATE_DEVICE" > /dev/null 2>&1 || refuse "$STATE_DEVICE holds no LUKS2 header: there is nothing to discard (init can be run)"
+  for f in "$JWE" "$JWE_NEW" "$JWE_PREV"; do
+    [[ ! -e $f ]] || refuse "$f exists: a wrapped key means the volume may hold data that can be opened; nothing was changed"
+  done
+  if has_recovery; then
+    refuse "$RECOVERY_NOTE records that a recovery key exists for this volume: it may hold data that can be opened; nothing was changed"
+  fi
+  if is_mounted; then
+    while IFS= read -r -d '' name; do
+      extra+=("$name")
+    done < <(find "$STATE_MOUNT" -mindepth 1 -maxdepth 1 ! -name lost+found -print0)
+    if ((${#extra[@]})); then
+      refuse "$STATE_MOUNT is not empty: ${extra[*]} (only lost+found may be there); nothing was changed"
+    fi
+  fi
+  if ((!apply)); then
+    if is_mounted; then
+      log "would unmount $STATE_MOUNT"
+    fi
+    if is_open; then
+      log "would close the mapping $STATE_NAME"
+    fi
+    log "would erase the LUKS header of $STATE_DEVICE with wipefs --all"
+    log "discard dry run: nothing was changed; add --apply to do it"
+    return 0
+  fi
+  if is_mounted; then
+    umount "$STATE_MOUNT" || refuse "$STATE_MOUNT is busy or could not be unmounted; nothing more was changed"
+    log "unmounted $STATE_MOUNT"
+  fi
+  if is_open; then
+    close_settled || fail "the mapping $STATE_NAME did not close; the header was not erased"
+    log "closed the mapping $STATE_NAME"
+  fi
+  wipefs --all "$STATE_DEVICE" > /dev/null || fail "wipefs --all failed on $STATE_DEVICE; the header may still be there"
+  log "erased the signatures of $STATE_DEVICE with wipefs --all"
+  if cryptsetup isLuks "$STATE_DEVICE" > /dev/null 2>&1; then
+    fail "$STATE_DEVICE still holds a LUKS header after wipefs"
+  fi
+  log "discard done: $STATE_DEVICE holds no LUKS header any more; state-key init can be run again"
 }
 
 verb_rewrap() {
@@ -1351,6 +1411,7 @@ main() {
   case $verb in
     check) verb_check "$@" ;;
     init) verb_init "$@" ;;
+    discard) verb_discard "$@" ;;
     wrap | rewrap) verb_rewrap "$@" ;;
     servers) verb_servers "$@" ;;
     unwrap) verb_unwrap "$@" ;;

@@ -156,6 +156,8 @@ open() { # the call runs
   blocked hps-bootstrap image-export --apply
   blocked hps-bootstrap image-import --apply
   blocked hps-bootstrap state-key bsl1 init
+  blocked hps-bootstrap state-key bsl1 discard
+  blocked hps-bootstrap state-key bsl1 discard --apply
   blocked hps-bootstrap state-key bsl1 servers http://10.0.0.5
   blocked hps-bootstrap key-server bsl1 setup
   blocked hps-bootstrap key-server bsl1 setup --port 7500

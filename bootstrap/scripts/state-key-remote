@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# state-key-remote - the state key steps the boot server may start over ctrl-exec: four fixed calls of state-key,
+# state-key-remote - the state key steps the boot server may start over ctrl-exec: five fixed calls of state-key,
 # and nothing else. It is the script named in bootstrap/allowlist; state-key itself is not, so no other verb (open,
 # rotate, wrap, close, recovery-add) and no other argument can be sent from the boot server.
 #
-# Usage: state-key-remote check | init | status | servers URL [URL...]
+# Usage: state-key-remote check | init | status | servers URL [URL...] | discard [--apply]
 #   check    state-key check:          the commands, the configuration, the device and every key server (GET /adv)
 #   init     state-key init --generate: the state key is made in RAM on this host, wrapped under the key servers, the
 #            volume is formatted and closed; only status is printed. The last line says what opens the volume when a key
@@ -13,6 +13,8 @@
 #   servers  state-key servers URL...: the key server list of bootstrap.conf is changed and the key rewrapped. Each
 #            argument must be a URL of the form http://name or http://address with an optional :port; at most 8; any
 #            other argument is refused (3) before state-key runs. state-key checks the rest (this host, duplicates).
+#   discard  state-key discard [--apply]: undo a volume that init left half made; a dry run without --apply. No other
+#            argument is accepted (2).
 #
 # Exit: that of state-key (0 done, 1 failed, 3 refused), 2 usage.
 #
@@ -26,7 +28,7 @@ URL_RE='^http://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$'
 MAX_SERVERS=8
 
 usage() {
-  echo "Usage: state-key-remote check | init | status | servers URL [URL...]" >&2
+  echo "Usage: state-key-remote check | init | status | servers URL [URL...] | discard [--apply]" >&2
   exit 2
 }
 
@@ -55,6 +57,14 @@ case $verb in
       fi
     done
     exec "$SK" servers "$@" < /dev/null
+    ;;
+  discard)
+    # a dry run with no argument, the real thing with --apply, nothing else
+    if [[ $# -eq 0 ]]; then
+      exec "$SK" discard < /dev/null
+    fi
+    [[ $# -eq 1 && $1 == --apply ]] || usage
+    exec "$SK" discard --apply < /dev/null
     ;;
   *) usage ;;
 esac
