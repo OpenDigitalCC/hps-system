@@ -61,7 +61,7 @@ my $NOW = 1_800_000_000;
 }
 sub report {
     my (%o) = @_;
-    return { known => JSON::PP::true, stale => JSON::PP::false, role => $o{role} // 'warm', ready => $o{ready} ? 'yes' : 'no',
+    return { known => JSON::PP::true, stale => JSON::PP::false, role => $o{role} // 'warm', ready => $o{ready} ? 'yes' : 'no', held => $o{held} ? 'yes' : 'no',
         missing => [ map { +{ item => $_, why => "$_ is not there" } } @{ $o{missing} // [] } ], has => $o{has} // {} };
 }
 
@@ -132,6 +132,32 @@ is_deeply(transfers($d), [
 is_deeply($r->{done}, { 'bsl-a' => [qw(image code resources)], 'bsl-b' => ['code'], 'bsl-c' => [qw(image resources)] }, '... and the pass says what was done');
 is(scalar(grep { $_ eq 'code_tarball' } @{ $d->{calls} }), 1, 'the code is made once for the pass, not for each target');
 is(scalar(grep { $_ eq 'resources_id' } @{ $d->{calls} }), 1, '... and the manifest once');
+
+# --- a held target: its code is left alone, its image and resources still go -----------------------------------------------------
+$d = FakeDeploy->new;
+$d->{reports}{'bsl-a'} = report(ready => 0, held => 1, missing => [qw(code image resources)], has => {});
+$d->{reports}{'bsl-b'} = report(ready => 1, held => 1, has => { %ok, code => 'old1' x 4 });
+$d->{reports}{'bsl-c'} = report(ready => 1, has => { %ok, code => 'old1' x 4 });
+@log = ();
+$r = once($d, mem => {});
+is_deeply(transfers($d), [ 'ips-image bsl-a', 'ips-load bsl-a', 'ips-resources bsl-a', 'ips-seed-code bsl-c' ],
+    'a held target gets its image and resources and no code; a target that is not held gets the code');
+is_deeply($r->{done}, { 'bsl-a' => [qw(image resources)], 'bsl-c' => ['code'] }, '... and the pass says what was done');
+is_deeply([ grep { /is held: its code is left as it is/ } @log ], [ 'info hps-ips-warm: bsl-a is held: its code is left as it is', 'info hps-ips-warm: bsl-b is held: its code is left as it is' ],
+    'one info line for each held target, in the pass');
+ok(!grep({ /secret|passw|token|credential|psk|private|\bkey\b|[0-9a-f]{64}/i } @log), '... with no word a log reader withholds');
+@log = ();
+$d = FakeDeploy->new;
+$d->{reports}{$_} = report(ready => 1, has => {%ok}) for qw(bsl-a bsl-b bsl-c);
+once($d, mem => {});
+is(scalar(grep { /is held/ } @log), 0, 'a target that is not held is not named');
+$d->{reports}{'bsl-a'} = report(ready => 1, held => 1, has => { %ok, code => 'old1' x 4 });
+once($d, mem => {});
+is_deeply(transfers($d), [], 'held with old code: nothing is sent');
+$d->{calls} = [];
+$d->{reports}{'bsl-a'} = report(ready => 1, held => 0, has => { %ok, code => 'old1' x 4 });
+once($d, mem => {});
+is_deeply(transfers($d), ['ips-seed-code bsl-a'], 'released (the hold gone): the code is sent at the next pass');
 
 # --- an image named and not loaded: only the load -----------------------------------------------------------------------------------------
 $d = FakeDeploy->new;

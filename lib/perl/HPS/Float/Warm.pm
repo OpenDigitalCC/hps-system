@@ -6,6 +6,8 @@ package HPS::Float::Warm;
 #   image      HPS::Bootstrap::Deploy::ips_image (apply) and ips_load: the newest archive of packages/cnh, loaded into the container store
 #   code       ips_seed (code, apply): the hps-system tarball of this boot server's own tree
 #   resources  ips_resources (all, apply): every set of hps-resources
+# A target whose float report says held (hps-bootstrap ips-float HOST --hold) gets no code: it keeps the code it has as the way back while new code is
+# activated on the pair; its image and resources are supplied as for any target. One info line per pass says so.
 # A transfer is made only when the target lacks it or holds another id (the sha256 of the archive, the id of the code tarball, the sha256 of the
 # manifest), one target and one transfer at a time. A failure for one target is logged and the other targets go on; a target that failed is not
 # tried again before its back-off is over (the interval doubled with each failure in a row, at most BACKOFF_MAX seconds).
@@ -63,6 +65,7 @@ sub report ($deploy, $name) {
         role => $d->{role} // 'not known', ready => ($d->{ready} // 'no') eq 'yes' ? 1 : 0,
         missing => [ map { $_->{item} } @{ $d->{missing} // [] } ], why => { map { ($_->{item} => $_->{why}) } @{ $d->{missing} // [] } },
         has => $d->{has} // {},
+        held => ($d->{held} // 'no') eq 'yes' ? 1 : 0,
     };
 }
 
@@ -98,7 +101,11 @@ sub bring ($deploy, $name, $rep, $want, $log) {
         $try->('image', sub { _step('loading the image', $deploy->ips_load(host => $name, apply => 1)) });
     }
     my $code = $want->('code');
-    if (defined $code && (!defined $has->{code} || $has->{code} ne $code || $lack{code})) {
+    if ($rep->{held}) {
+        # a held target keeps the code it has: the way back while new code is activated on the pair (docs/BOOTSTRAP.md, "New code on a floating pair")
+        $log->("$name is held: its code is left as it is");
+    }
+    elsif (defined $code && (!defined $has->{code} || $has->{code} ne $code || $lack{code})) {
         $log->("$name: the code of the target is " . ($has->{code} // 'not there') . ", this boot server's is $code: sending it");
         $try->('code', sub { _step('the code seed', $deploy->ips_seed(host => $name, code => 1, apply => 1)) });
     }
