@@ -299,6 +299,75 @@ is($res && $res->{rc}, 1, 'a stop call that is refused: exit 1');
 like(text(), qr/the stop call was refused \(exit 3\)/, '... and it says so');
 ok(!HPS::Freeze::info($cfg), '... the state is thawed again');
 undef $STOP_RC;
+
+# the push by a user that cannot read the whole state set (ips-admin through the operator API): the state-push job of the root job runner,
+# through bin/hps-state-push-queued, as `hps-state push` is run there. The user is simulated by the "unreadable" hook of HPS::Float::Move.
+{
+    my $jobs = "$tmp/jobs";
+    my $fakeq = "$tmp/fake-push-queued";
+    my $qlog = "$tmp/fake-push-queued.log";
+    my $qmode = "$tmp/fake-push-queued.mode";
+    spit($qmode, "ok\n");
+    spit($fakeq, "#!/bin/bash\necho \"\$*\" >> $qlog\nmode=\$(cat $qmode)\ngen=\$(cat $cfg/GENERATION)\n"
+        . "case \"\$mode\" in\n"
+        . "  ok) echo '{\"ok\":true,\"generation\":'\"\$gen\"',\"results\":[{\"name\":\"hostB\",\"state\":\"sent\",\"generation\":'\"\$gen\"',\"text\":\"sent\"}],\"text\":\"every target holds the generation\"}' ;;\n"
+        . "  fail) echo '{\"ok\":false,\"results\":[{\"name\":\"hostB\",\"state\":\"failed\",\"text\":\"refused\"}],\"text\":\"a target does not hold the generation\"}'; exit 1 ;;\n"
+        . "  timeout) echo 'hps-state: push: job 1 did not finish within 960s' >&2; exit 124 ;;\n"
+        . "esac\n", 0755);
+    my %q = (unreadable => sub { 'ctrl-exec/conf/dispatcher.key' }, jobs_dir => $jobs, queued_program => $fakeq, push => undef);
+
+    # the dry run refuses (exit 3, before anything is done) where the apply could not push
+    my ($rq, $eq) = move(apply => 0, opts => { %q });
+    ok(!$rq && ref $eq eq 'HASH' && $eq->{code} == 3 && $eq->{msg} =~ m{cannot read ctrl-exec/conf/dispatcher\.key of the state set and cannot queue the push: the job queue \Q$jobs\E/new is not writable}, 'a user that cannot read the state set and has no job queue: the dry run refuses (exit 3)') or diag(ref $eq ? $eq->{msg} : $eq);
+    ok(!HPS::Freeze::info($cfg), '... nothing was frozen');
+    ($rq, $eq) = move(apply => 1, opts => { %q });
+    ok(!$rq && ref $eq eq 'HASH' && $eq->{code} == 3, '... and the apply refuses the same, before the freeze');
+    ok(!HPS::Freeze::info($cfg), '... nothing was frozen');
+    make_path("$jobs/new");
+    ($rq, $eq) = move(apply => 0, opts => { %q, queued_program => "$tmp/no-such-program" });
+    ok(!$rq && ref $eq eq 'HASH' && $eq->{code} == 3 && $eq->{msg} =~ /program that queues the push is not there/, 'a queue but no program: the dry run refuses (exit 3)');
+
+    # a user that can read it all pushes in this process, as before
+    ($rq, $eq) = move(apply => 0, opts => { %q, unreadable => sub { undef } });
+    is($rq && $rq->{rc}, 0, 'a user that can read the whole state set: the dry run passes, with no job queue needed');
+    unlike(text(), qr/job runner/, '... and the plan does not name the queue');
+
+    # the dry run with the queue
+    ($rq, $eq) = move(apply => 0, opts => { %q });
+    is($rq && $rq->{rc}, 0, 'a user that cannot read the state set, with a job queue: the dry run passes') or diag($eq);
+    like(text(), qr/2\. the state is pushed to hostB .*queued as the state-push job and run by the root job runner/, '... and the plan says who runs the push');
+
+    # the apply: the push goes by hps-state-push-queued --json --target hostB
+    unlink $qlog;
+    $G0 = current_gen();
+    ($rq, $eq) = move(apply => 1, opts => { %q });
+    is($rq && $rq->{rc}, 0, 'the apply through the queued push: exit 0') or diag($eq);
+    is(slurp($qlog), "--json --target hostB\n", '... the push ran as hps-state-push-queued --json --target hostB, once');
+    is(scalar(grep { $_ eq 'push hostB' } @ev), 0, '... and not in this process');
+    ok(scalar(grep { /\Acall hostA bootstrap-ips-move --stop-active --apply\z/ } @ev), '... and the move went on to the stop call');
+    unlink "$cfg/FREEZE";
+    HPS::Generation::bump($cfg);
+
+    # a queued push that fails: tried 5 times, thawed again, nothing moved
+    spit($qmode, "fail\n");
+    unlink $qlog;
+    ($rq, $eq) = move(apply => 1, opts => { %q });
+    ok(!$rq && ref $eq eq 'HASH' && $eq->{code} == 1 && $eq->{msg} =~ /did not take the generation \d+ in 5 tries: .*a target does not hold the generation/, 'a queued push that fails: the move fails (exit 1)') or diag(ref $eq ? $eq->{msg} : $eq);
+    is(scalar(split /\n/, slurp($qlog)), 5, '... after 5 tries');
+    ok(!HPS::Freeze::info($cfg), '... the state is thawed again');
+    is(scalar(grep { /\Acall .* bootstrap-ips-move/ } @ev), 0, '... no grant and no stop call');
+    like(text(), qr/the state is thawed again \(thawed\): nothing was moved/, '... and it says so');
+    HPS::Generation::bump($cfg);
+
+    # a queued push whose job does not finish: one try (a retry cannot help), thawed again
+    spit($qmode, "timeout\n");
+    unlink $qlog;
+    ($rq, $eq) = move(apply => 1, opts => { %q });
+    ok(!$rq && ref $eq eq 'HASH' && $eq->{code} == 1 && $eq->{msg} =~ /did not take the generation \d+ in 1 try: .*exit 124: hps-state: push: job 1 did not finish/, 'a push job that does not finish: the move fails (exit 1)') or diag(ref $eq ? $eq->{msg} : $eq);
+    is(scalar(split /\n/, slurp($qlog)), 1, '... after one try');
+    ok(!HPS::Freeze::info($cfg), '... the state is thawed again');
+    HPS::Generation::bump($cfg);
+}
 {
     my ($r4, $e4) = eval { HPS::Bootstrap::Deploy->new(registry => $reg, runner => FakeRunner->new, resources => "$tmp/none")->ips_float(host => 'hostB', move => 1, enable => 1); };
     is($@->{code}, 2, '--move goes with no other option but --apply');

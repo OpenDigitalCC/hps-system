@@ -1424,11 +1424,21 @@ container of the boot server that serves now (it is a verb of that boot server, 
 changes nothing. With `--apply` it refuses (exit 3, nothing written) unless HOST is a state target (`HPS::State::targets`: a paired host of type BSL that
 is not the host `ips_active_host` names) whose float daemon answers, which is warm, ready, not held, not moving and has `IPS_FLOAT=on`, and which hears an
 authenticated active beacon from the host this boot server runs on; and unless the state is not frozen by a person (a freeze with another reason than
-`move`) and the float key is readable. Then, in this order:
+`move`) and the float key is readable. The dry run also checks, as the user it runs as, what the apply needs from that user, and refuses (exit 3, one line,
+nothing frozen) when it is missing: `hps-config` is writable (the freeze and the thaw), and the push has a route (step 2). Then, in this order:
 
 1. `hps-state freeze --reason move` (the function behind it): nothing changes during the move, and the seed on HOST copies `FREEZE`.
-2. The state is pushed to HOST (`HPS::State::push_all`, up to 5 tries 3 seconds apart) and the call waits (up to 10 looks 3 seconds apart) until the float
-   report of HOST shows that generation as the replica it holds, warm and ready. A failure here thaws what this call froze and stops.
+2. The state is pushed to HOST (up to 5 tries 3 seconds apart) and the call waits (up to 10 looks 3 seconds apart) until the float
+   report of HOST shows that generation as the replica it holds, warm and ready. A failure here thaws what this call froze and stops. Who runs the push
+   depends on the user: where the user can read the whole state set (`HPS::State::unreadable` finds nothing; root on the boot server) the call runs
+   `HPS::State::push_all` in its own process. Through the operator API the gate runs `hps-bootstrap` as the `ips-admin` profile (root with a short list of
+   capabilities, no `CAP_DAC_OVERRIDE`), which cannot read all of the state set, so the call runs `bin/hps-state-push-queued --json --target HOST`, the
+   program the gate runs for `hps-state push`: it queues the `state-push` job (open while the state is frozen), the root job runner runs `hps-state push`,
+   and the answer comes back as the JSON of `hps-state push --json`. No privilege rule is added for it. A job that does not finish within its wait
+   (exit 124) or is refused as a usage error is not tried again. The dry run refuses when the user can read neither route: the state set is not readable
+   and the job queue `new/` is not writable by it or the program is missing. The freeze, the thaw and the reading of the float key for the grant run in
+   the process as that user (the dry run reads the key and tests that `hps-config` is writable); the grant and the stop calls go through the layer's
+   ctrl-exec, not through a file of the state set.
 3. A signed grant for HOST: `host`, `from` (the active host), `generation` and a random `nonce`, authenticated with HMAC-SHA256 under the float key. It is
    not a file of the state set (the state is frozen and pushed already): it is given as arguments of an allowlisted layer script call to HOST,
    `bootstrap-ips-move --grant --from H --generation N --nonce X --mac M --apply`, which stores `<state>/float.grant` with `until` = now + 120 seconds by

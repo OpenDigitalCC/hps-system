@@ -61,6 +61,24 @@ queued() {
   [ "$status" -eq 2 ]
 }
 
+# The planned move (lib/perl/HPS/Float/Move.pm, queued_push) pushes through this program where its user cannot read the state set.
+@test "the move's queued push runs this program and reads the JSON of hps-state push from it" {
+  cat > "$TEST_DIR/hps-state" <<'EOT'
+#!/bin/bash
+echo "$*" > "$FAKE_ARGS_FILE"
+echo '{"ok":true,"generation":7,"results":[{"name":"bsl-001","state":"sent","generation":7,"text":"sent"}],"text":"every target holds the generation"}'
+EOT
+  export FAKE_ARGS_FILE="$TEST_DIR/args"
+  perl -I "$ROOT/lib/perl" -MHPS::Float::Move -MJSON::PP -e 'my $r = HPS::Float::Move::queued_push(["bsl-001"], queued_program => "$ARGV[0]/bin/hps-state-push-queued"); print JSON::PP->new->canonical->encode($r), "\n"' "$ROOT" > "$TEST_DIR/out" 2> "$TEST_DIR/err" &
+  local pid=$! n=0
+  while [[ -z "$(ls "$HPS_JOBS_DIR/new" 2> /dev/null)" && $n -lt 100 ]]; do sleep 0.1; n=$((n + 1)); done
+  perl "$ROOT/bin/hps-jobs" --once --interval 0.05 > /dev/null 2>&1 || true
+  wait "$pid"
+  grep -qx "push --json --target bsl-001" "$TEST_DIR/args"
+  grep -q '"ok":true' "$TEST_DIR/out"
+  grep -q '"state":"sent"' "$TEST_DIR/out"
+}
+
 @test "no job runner: it says so after the wait and exits 124" {
   export HPS_STATE_PUSH_QUEUED_WAIT=1
   run perl "$ROOT/bin/hps-state-push-queued"
