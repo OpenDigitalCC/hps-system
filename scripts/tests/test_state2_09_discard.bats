@@ -179,6 +179,10 @@ never() {
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$TEST_DIR/stub.log" > "$TEST_DIR/stub"
   chmod +x "$TEST_DIR/stub"
   export HPS_STATE_KEY=$TEST_DIR/stub
+  # the acting call leaves the agent's mount namespace through systemd-run: the fake logs its options and runs what follows "--"
+  printf '#!/usr/bin/env bash\nopts=()\nwhile [ "$1" != "--" ]; do opts+=("$1"); shift; done\nshift\nprintf "%%s\\n" "${opts[*]}" >> "%s"\nexec "$@"\n' "$TEST_DIR/run.log" > "$TEST_DIR/systemd-run"
+  chmod +x "$TEST_DIR/systemd-run"
+  export HPS_STATE_KEY_SYSTEMD_RUN=$TEST_DIR/systemd-run
   SKR=$ROOT/bootstrap/scripts/state-key-remote
   run bash "$SKR" discard
   [ "$status" -eq 0 ]
@@ -189,4 +193,6 @@ never() {
   run bash "$SKR" discard --apply --apply
   [ "$status" -eq 2 ]
   [ "$(cat "$TEST_DIR/stub.log")" = $'discard\ndiscard --apply' ]
+  # only the acting call went through systemd-run, once, waited for and with its output piped back
+  [ "$(cat "$TEST_DIR/run.log")" = "--wait --collect --quiet --pipe --expand-environment=no" ]
 }

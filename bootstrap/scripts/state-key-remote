@@ -18,12 +18,13 @@
 #
 # Exit: that of state-key (0 done, 1 failed, 3 refused), 2 usage.
 #
-# Test hook (nothing else): HPS_STATE_KEY (the state-key to call).
+# Test hooks (nothing else): HPS_STATE_KEY (the state-key to call), HPS_STATE_KEY_SYSTEMD_RUN (the systemd-run to call).
 
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SK=${HPS_STATE_KEY:-$HERE/state-key}
+SYSTEMD_RUN=${HPS_STATE_KEY_SYSTEMD_RUN:-systemd-run}
 URL_RE='^http://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$'
 MAX_SERVERS=8
 
@@ -64,7 +65,10 @@ case $verb in
       exec "$SK" discard < /dev/null
     fi
     [[ $# -eq 1 && $1 == --apply ]] || usage
-    exec "$SK" discard --apply < /dev/null
+    # The unmount must reach the host: the agent's executor has a mount namespace of its own, where an unmount leaves the
+    # host's mount in place and the mapping stays in use (found on the first real host). So the acting call runs as a
+    # transient unit of systemd, as the image load does; --wait --pipe return its exit status and output here.
+    exec "$SYSTEMD_RUN" --wait --collect --quiet --pipe --expand-environment=no -- "$SK" discard --apply < /dev/null
     ;;
   *) usage ;;
 esac
