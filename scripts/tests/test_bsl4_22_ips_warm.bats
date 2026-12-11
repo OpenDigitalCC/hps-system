@@ -26,9 +26,35 @@ case $1 in
   image)
     if [[ $2 == inspect ]]; then echo "1f0e1d2c3b4a5968778695a4b3c2d1e0f1f0e1d2c3b4a5968778695a4b3c2d1e0"; exit 0; fi
     [[ -f "$TEST_DIR/loaded" ]]; exit $? ;;
-  load) touch "$TEST_DIR/loaded" ;;
+  load)
+    if [[ -n ${FAKE_LOAD_FAIL:-} ]]; then
+      echo "fake-podman: first line, the real cause (no chroot)" >&2
+      for i in $(seq 2 60); do echo "fake-podman: line $i" >&2; done
+      exit 125
+    fi
+    echo "Loaded image: hps-ips:1"
+    touch "$TEST_DIR/loaded" ;;
 esac
 EOF
+  # systemd-run: records its arguments, applies the --setenv pairs, runs the command after `--` (as the unit would), passes its status on
+  cat > "$TEST_DIR/bin/systemd-run" << 'EOF'
+#!/bin/bash
+echo "systemd-run $*" >> "$TEST_DIR/calls"
+while (($#)); do
+  case $1 in
+    --setenv) export "$2"; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+exec "$@"
+EOF
+  cat > "$TEST_DIR/bin/logger" << 'EOF'
+#!/bin/bash
+echo "logger $*" >> "$TEST_DIR/calls"
+EOF
+  chmod +x "$TEST_DIR/bin/systemd-run" "$TEST_DIR/bin/logger"
+  export HPS_IPSCMD_SYSTEMD_RUN="$TEST_DIR/bin/systemd-run" HPS_IPSLOAD_TMP="$TEST_DIR/run"
   cat > "$TEST_DIR/bin/systemctl" << 'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$TEST_DIR/calls"
@@ -55,6 +81,7 @@ teardown() { bsl2_teardown; }
   [[ "$output" == *"IPS-LOAD image=hps-ips:1 mode=load dry-run"* ]]
   [[ "$output" == *"DRY-RUN nothing was changed"* ]]
   ! grep -q '^podman load' "$TEST_DIR/calls"
+  ! grep -q '^systemd-run' "$TEST_DIR/calls"
   [ ! -e "$STATE/image-loaded" ]
 }
 
@@ -67,6 +94,25 @@ teardown() { bsl2_teardown; }
   grep -qx 'image=hps-ips:1' "$STATE/image-loaded"
   grep -q '^image_id=1f0e1d2c3b4a' "$STATE/image-loaded"
   grep -q '^loaded=20' "$STATE/image-loaded"
+}
+
+@test "--apply runs the load as a transient unit with the storage setting, and its output comes back" {
+  run bash "$L" --apply
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -q "^systemd-run --wait --collect --quiet --pipe --expand-environment=no --setenv PATH=.* --setenv CONTAINERS_STORAGE_CONF=$TEST_DIR/run/storage.conf -- podman load -i $TEST_DIR/persist/ips-image.tar\$" "$TEST_DIR/calls"
+  [ "$(grep -c '^systemd-run ' "$TEST_DIR/calls")" -eq 1 ]
+  [[ "$output" == *"IPS-LOAD image=hps-ips:1 id="* ]]
+}
+
+@test "a failed load: the first lines of podman's error reach stderr and the journal, exit 1, nothing recorded" {
+  FAKE_LOAD_FAIL=1 run bash "$L" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"fake-podman: first line, the real cause (no chroot)"* ]]
+  [[ "$output" == *"fake-podman: line 40"* ]]
+  [[ "$output" != *"fake-podman: line 41"* ]]
+  [[ "$output" == *"podman load of $TEST_DIR/persist/ips-image.tar failed (exit 125)"* ]]
+  grep -q '^logger -t bootstrap-ips-load -p daemon.err -f ' "$TEST_DIR/calls"
+  [ ! -e "$STATE/image-loaded" ]
 }
 
 @test "an image already in the store is not loaded again, and is recorded" {

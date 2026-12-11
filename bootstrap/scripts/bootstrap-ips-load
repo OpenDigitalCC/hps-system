@@ -19,7 +19,8 @@
 # Exit: 0 done (or dry run), 1 failed, 2 usage, 3 refused, 4 a tool is missing.
 #
 # Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_STATE_MOUNTED, HPS_IPS_DIR, HPS_IPSCMD_SYSTEMCTL,
-# HPS_IPS_STORAGE_CONF, HPS_IPS_RUNROOT, and podman found on PATH.
+# HPS_IPS_STORAGE_CONF, HPS_IPS_RUNROOT, HPS_IPSCMD_SYSTEMD_RUN (the command that runs the load as a transient unit), HPS_IPSLOAD_TMP (the
+# directory of the two captures), and podman and logger found on PATH.
 
 set -euo pipefail
 umask 022
@@ -33,6 +34,7 @@ declare -F conf_load > /dev/null || { echo "bootstrap-ips-load: hps-conf.sh not 
 
 PERSIST=${HPS_PERSIST:-/hps-persist}
 SYSTEMCTL=${HPS_IPSCMD_SYSTEMCTL:-systemctl}
+SYSTEMD_RUN=${HPS_IPSCMD_SYSTEMD_RUN:-systemd-run}
 
 log() { printf '[bootstrap-ips-load] %s\n' "$*" >&2; }
 refuse() { log "refused: $*"; exit 3; }
@@ -87,7 +89,30 @@ if [[ $mode == load ]]; then
   got=$(sha256sum "$file")
   got=${got%% *}
   [[ $got == "$want" ]] || refuse "the archive $archive has sha256 $got, bootstrap.conf says $want"
-  podman load -i "$file" > /dev/null || { log "podman load of $file failed"; exit 1; }
+  # The load runs as a transient unit of systemd (the host's full root, as hps-ips.service's ExecStartPre is), not in the agent's executor:
+  # the executor drops the bounding set to the profile's caps, which hold no CAP_SYS_CHROOT, and podman unpacks the layers in a chroot. The
+  # unit's environment is exactly PATH and CONTAINERS_STORAGE_CONF (set by ips_storage_use); --wait --pipe return the exit status and the
+  # output here. `--` ends the options of systemd-run; the command words hold no "%" or "$" (--expand-environment=no).
+  work=${HPS_IPSLOAD_TMP:-/run}/ips-load.$$
+  rm -rf -- "$work"
+  mkdir -m 0700 -- "$work"
+  trap 'rm -rf -- "$work"' EXIT
+  rc=0
+  "$SYSTEMD_RUN" --wait --collect --quiet --pipe --expand-environment=no \
+    --setenv "PATH=$PATH" --setenv "CONTAINERS_STORAGE_CONF=$CONTAINERS_STORAGE_CONF" -- \
+    podman load -i "$file" < /dev/null > "$work/out" 2> "$work/err" || rc=$?
+  if ((rc != 0)); then
+    # the whole of podman's error output (it prints one line per archive format it tried; the cause is in the first lines), the first 40
+    # lines and 8 KiB, printable ASCII only, to the caller and to the journal under the executor's unit, which the layer's log forward follows
+    { head -n 40 -- "$work/err"; head -n 40 -- "$work/out"; } | head -c 8192 | tr -c '[:print:]\n' '?' > "$work/show" || true
+    cat -- "$work/show" >&2
+    if command -v logger > /dev/null 2>&1; then
+      logger -t bootstrap-ips-load -p daemon.err -- "podman load of $file failed (exit $rc)" || true
+      logger -t bootstrap-ips-load -p daemon.err -f "$work/show" || true
+    fi
+    log "podman load of $file failed (exit $rc)"
+    exit 1
+  fi
   podman image exists "$img" || refuse "the archive was loaded but holds no image named $img"
   log "image $img loaded from $archive"
 fi

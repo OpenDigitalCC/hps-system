@@ -69,40 +69,45 @@ sub report ($deploy, $name) {
 sub _step ($what, $r) {
     return if ref $r eq 'HASH' && ($r->{rc} // 0) == 0;
     my $out = join(' ', grep { defined && length } map { s/\s+/ /gr } map { $r->{$_} } qw(stderr stdout));
-    $out = substr($out, -300) if length $out > 300;
+    # at most 300 characters: the first 150 (a tool's cause is at the top) and the last 145 (its closing lines), cut with " ... " between
+    $out = substr($out, 0, 150) . ' ... ' . substr($out, -145) if length $out > 300;
     die "$what failed (exit " . ($r->{rc} // '?') . ")" . (length $out ? ": $out" : '') . "\n";
 }
 
-# bring($deploy, $name, $rep, $want, $log): the transfers this target needs, one after the other; dies at the first that fails. Returns the list of
-# what was done. $want: sub ($what) giving the id the boot server holds (image, code, resources), memoised by the caller.
+# bring($deploy, $name, $rep, $want, $log): the transfers this target needs, one after the other. A step that fails does not stop the next
+# supply (image, code and resources do not depend on one another: each is a file the target keeps); the failures are collected and the call dies
+# with all of them at the end, so the target is retried after its back-off. Returns the list of what was done. $want: sub ($what) giving the id
+# the boot server holds (image, code, resources), memoised by the caller.
 sub bring ($deploy, $name, $rep, $want, $log) {
-    my @done;
+    my (@done, @errs);
+    my $try = sub ($what, $code) {
+        if (eval { $code->(); 1 }) { push @done, $what } else { push @errs, _err($@) }
+    };
     my $has = $rep->{has};
     my %lack = map { ($_ => 1) } @{ $rep->{missing} };
     my $img = $want->('image');
     if (defined $img && (!defined $has->{image} || $has->{image} ne $img)) {
         $log->("$name: the image of the boot server is not on the target: sending it");
-        _step('ips-image', $deploy->ips_image(host => $name, apply => 1));
-        _step('loading the image', $deploy->ips_load(host => $name, apply => 1));
-        push @done, 'image';
+        $try->('image', sub {
+            _step('ips-image', $deploy->ips_image(host => $name, apply => 1));
+            _step('loading the image', $deploy->ips_load(host => $name, apply => 1));
+        });
     }
     elsif ($lack{image}) {
         $log->("$name: the image is named in bootstrap.conf and not in the container store: loading it");
-        _step('loading the image', $deploy->ips_load(host => $name, apply => 1));
-        push @done, 'image';
+        $try->('image', sub { _step('loading the image', $deploy->ips_load(host => $name, apply => 1)) });
     }
     my $code = $want->('code');
     if (defined $code && (!defined $has->{code} || $has->{code} ne $code || $lack{code})) {
         $log->("$name: the code of the target is " . ($has->{code} // 'not there') . ", this boot server's is $code: sending it");
-        _step('the code seed', $deploy->ips_seed(host => $name, code => 1, apply => 1));
-        push @done, 'code';
+        $try->('code', sub { _step('the code seed', $deploy->ips_seed(host => $name, code => 1, apply => 1)) });
     }
     my $res = $want->('resources');
     if (defined $res && (!defined $has->{resources} || $has->{resources} ne $res || $lack{resources})) {
         $log->("$name: the resources of the target are " . (defined $has->{resources} ? 'not those of this boot server' : 'not complete') . ': sending what differs');
-        _step('ips-resources', $deploy->ips_resources(host => $name, all => 1, apply => 1));
-        push @done, 'resources';
+        $try->('resources', sub { _step('ips-resources', $deploy->ips_resources(host => $name, all => 1, apply => 1)) });
     }
+    die join('; ', @errs) . "\n" if @errs;
     return @done;
 }
 

@@ -1585,10 +1585,15 @@ Warm readiness (piece 4):
   every `ips_warm_sync_seconds` (30 to 86400, default 300, read at every pass). For each float instance (a target of `HPS::State::targets` whose host key
   `ips_float` is `on`, set by `ips-float HOST --enable --apply`; the other targets get the state push and nothing else) it reads the target'''s float report
   and sends what is missing or another version: the image (`ips_image` apply, the function of `ips-image HOST --apply`, then `ips_load`, which runs
-  `bootstrap-ips-load --apply` so that the image is in the store before a takeover), the code (`ips_seed` with `code`, the function of `ips-seed HOST --code
+  `bootstrap-ips-load --apply` so that the image is in the store before a takeover; the script runs `podman load` as a transient unit of systemd
+  (`systemd-run --wait --collect --pipe`, with `CONTAINERS_STORAGE_CONF` of the state volume), because the agent's executor keeps only the profile's
+  capabilities, which hold no `CAP_SYS_CHROOT`, and podman unpacks the layers in a chroot; the exit status and the output come back to the caller. A
+  failed load prints the first 40 lines of podman's error output on stderr and to the journal under the tag `bootstrap-ips-load`), the code (`ips_seed` with `code`, the function of `ips-seed HOST --code
   --apply`, only when the id of the code tarball of this boot server'''s own tree differs from the target'''s) and the resources (`ips_resources` with `all`,
   only when the sha256 of the manifest differs from the one the target recorded or the target lacks files). One target and one transfer at a time, in
-  that order. A failure for one target is logged and the others go on; the target is left alone for twice the interval, then four times, at most 3600
+  that order. A failed step does not stop the next one for the same target: the image, the code and the resources do not depend on one another, so
+  the others are still sent in the pass and all the failures are in the log line. The output of a failed step is kept to 300 characters, the first
+  150 and the last 145 with ` ... ` between (the cause of a failure is at the top of a tool's output). A failure for one target is logged and the others go on; the target is left alone for twice the interval, then four times, at most 3600
   seconds, and the failures start again from none after a pass that works. Nothing is done while `FREEZE` or `STANDDOWN` is in the config base, or with
   no float instance (a cluster where no host has `ips_float=on` runs the loop with nothing to do and logs nothing per pass).
 - The issue `warm-not-ready` (`docs/ISSUES.md`) is opened by the loop, on the active boot server, for a target not ready for more than three times

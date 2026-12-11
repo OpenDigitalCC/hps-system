@@ -44,7 +44,7 @@ my $NOW = 1_800_000_000;
 {
     package FakeDeploy;
     sub new { my ($c, %o) = @_; return bless { calls => [], reports => {}, fail => {}, archive => 'a1' x 32, code => 'c0de' x 4, res => 'd1' x 32, %o }, $c }
-    sub log_call { my ($s, $what, $h) = @_; push @{ $s->{calls} }, "$what $h"; die { code => 1, msg => "$what of $h refused" } if $s->{fail}{"$what $h"}; return { rc => 0, stdout => '', stderr => '' } }
+    sub log_call { my ($s, $what, $h) = @_; push @{ $s->{calls} }, "$what $h"; return { rc => 125, stdout => "+ last line\n", stderr => $s->{rcfail}{"$what $h"} } if $s->{rcfail}{"$what $h"}; die { code => 1, msg => "$what of $h refused" } if $s->{fail}{"$what $h"}; return { rc => 0, stdout => '', stderr => '' } }
     sub ips_float {
         my ($s, %o) = @_;
         push @{ $s->{calls} }, "ips-float $o{host}";
@@ -173,6 +173,26 @@ $d->{calls} = [];
 $r = once($d, mem => $mem);
 is($mem->{$A}{failures}, 0, 'a pass that works clears the failures');
 ok(!exists $mem->{$A}{next_try}, '... and the back-off');
+
+# --- a failed image load does not stop the code and the resources; the log line keeps the cause at the top of the output ----------------------
+$d = FakeDeploy->new;
+$d->{reports}{'bsl-a'} = report(ready => 0, missing => [qw(code image resources)], has => {});
+$d->{reports}{$_} = report(ready => 1, has => {%ok}) for qw(bsl-b bsl-c);
+$d->{rcfail}{'ips-load bsl-a'} = join("\n", 'FIRST-LINE the real cause', (map { "middle line $_ of the list of formats tried" } 1 .. 20), 'LAST-LINE not a directory') . "\n";
+@log = ();
+$r = once($d, mem => {});
+is_deeply(transfers($d), [ 'ips-image bsl-a', 'ips-load bsl-a', 'ips-seed-code bsl-a', 'ips-resources bsl-a' ], 'the image load failed: the code and the resources were still sent');
+is_deeply([ sort keys %{ $r->{failed} } ], ['bsl-a'], '... the target is a failure, to be tried again after its back-off');
+my ($wl) = grep { /\Awarning hps-ips-warm: bsl-a: / } @log;
+like($wl // '', qr/loading the image failed \(exit 125\): FIRST-LINE the real cause/, 'the log line holds the first line of a multi-line failure');
+like($wl // '', qr/LAST-LINE not a directory\s+\+ last line/, '... and the last lines');
+like($wl // '', qr/ \.\.\. /, '... with the cut marked');
+cmp_ok(length(($wl // '') =~ s/ \(failure .*\z//sr) - length('warning hps-ips-warm: bsl-a: loading the image failed (exit 125): '), '<=', 300, '... within the 300 characters of the output');
+$d->{rcfail} = {};
+$d->{fail}{'ips-seed-code bsl-a'} = 1;
+@log = ();
+$r = once($d, mem => {});
+ok((grep { /ips-seed-code of bsl-a refused/ } @log), 'two steps failing: the second failure is in the line too') or diag explain \@log;
 
 # --- a target that does not answer is a failure for that target ---------------------------------------------------------------------------
 $d = FakeDeploy->new;
