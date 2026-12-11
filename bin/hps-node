@@ -35,6 +35,7 @@ Usage:
   hps-node capture <host> <interface> <seconds> [dhcp|all] [--json]
   hps-node carry-in <cnh-host> [--dry-run] [--no-restart] [--no-ctrl-exec] [--wait SECONDS]
                            [--package NAME:VERSION ...] [--image REF --iface NAME [--address A.B.C.D/N]]
+  hps-node carry-publish [--package NAME:VERSION ...] [--dry-run]
 <host> is a MAC (any format) or a registry HOSTNAME. power-off runs
 hps-storage <host> down first only on a host that holds a pool (storage_pool or
 storage_exports recorded, or storage_state up; a host with none has the step skipped and
@@ -194,6 +195,15 @@ the tree alone). --package NAME:VERSION (repeatable; debian-bsl:13.7 means packa
 files with a manifest.json (hps-cnh-publish --index): its files, each verified against the manifest here, are fetched
 under srv/hps-resources/packages/NAME/VERSION/ and nothing else is done with them; --dry-run lists each set's files and
 bytes, and the CARRY-IN ok line then ends with package_sets=<n> package_files=<n>. Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
+
+carry-publish is the part of carry-in that comes before the first call of a container host, for a receiver that is not one: the boot server of a layer host
+(hps-bootstrap ips-carry HOST --from http://<this IPS> --manifest <sha256>, run through the operator API of the receiving boot server; docs/BOOTSTRAP.md, "New code
+and package sets for a boot server on a layer host"). It publishes this IPS's hps-system tree (the tarball without .git, tmp and log; no ctrl-exec tarball) and each
+--package NAME:VERSION set (as carry-in takes it, each file verified against the set's manifest.json) as a code-only manifest under packages/cnh/, served at
+http://<this IPS>/packages/cnh/manifest-<sha256>.json, and prints the sha256. The same files as the newest code-only manifest reuse it. --dry-run builds the tarball in a
+scratch directory and says what would be published, writing nothing. The last line is
+CARRY-PUBLISH ok manifest=<sha256> files=<n> bytes=<n> tarball=<sha256> commit=<rev> [package_sets=<n> package_files=<n>], or CARRY-PUBLISH dry-run files=<n> bytes=<n> ..., or
+CARRY-PUBLISH refused|failed step=publish <what happened>. The 64 hex digits are on the verb's own output only; the logs carry 16. Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
 
 confinement checks that no guest on the host runs unconfined: it runs the node script
 vm-confinement-report (read-only; every running guest) and reads each guest's QEMU AppArmor label. A guest
@@ -387,6 +397,16 @@ sub main {
             HPS::CarryIn->new(host => $host, (defined $wait ? (wait => $wait) : ()))
                 ->run(dry_run => $dry ? 1 : 0, restart => $norestart ? 0 : 1, ctrl_exec => $noce ? 0 : 1, (@pkgs ? (packages => [@pkgs]) : ()), map { defined $run{$_} ? ($_ => $run{$_}) : () } sort keys %run);
         };
+        return fail_from($@) unless $r;
+        print "$_\n" for @{ $r->{lines} };
+        return $r->{rc};
+    }
+    if ($op eq 'carry-publish') {
+        shift @argv;
+        my ($dry, @pkgs);
+        GetOptionsFromArray(\@argv, 'dry-run' => \$dry, 'package=s' => \@pkgs) or return usage();
+        return usage('carry-publish takes no host') if @argv;
+        my $r = eval { HPS::CarryIn->new->publish(dry_run => $dry ? 1 : 0, (@pkgs ? (packages => [@pkgs]) : ())) };
         return fail_from($@) unless $r;
         print "$_\n" for @{ $r->{lines} };
         return $r->{rc};

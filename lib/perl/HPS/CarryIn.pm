@@ -412,4 +412,61 @@ sub _publisher ($self) {
     return $self->{publisher} //= HPS::CnhPublish->new;
 }
 
+# publish(dry_run => 0|1, packages => [NAME:VERSION ...]): the part of carry-in that comes before the first call of the CNH (step 4), for a
+# receiver that is not a CNH: `hps-node carry-publish` (docs/BOOTSTRAP.md, "New code and package sets for a boot server on a layer host"). The
+# tarball of this IPS's hps-system tree (the exclusions of HPS::CnhPublish::system_tarball: .git, tmp, log) and the files of each package set, each
+# verified against its manifest.json, are written under packages/cnh and packages/<set>/ as they are; the manifest that lists them is named by its
+# sha256 and written to packages/cnh. No ctrl-exec tarball (the receiver takes the code and package sets only). A dry run builds the tarball in a scratch
+# directory and writes nothing. The last line is CARRY-PUBLISH ok manifest=<sha256> files=<n> bytes=<n> ... (or dry-run, refused, failed).
+# Returns {rc, lines}: rc 0 ok, 1 failed, 2 usage, 3 refused, 4 not found. Only the line on stdout has 64 hex digits; the logs carry 16.
+sub publish ($self, %o) {
+    my @lines;
+    $self->{label} = 'carry-publish';
+    $self->{host} //= '-';
+    my $dry = $o{dry_run} ? 1 : 0;
+    my $r = eval {
+        my $pk = $o{packages} // [];
+        if ($dry) {
+            my $tmp = File::Temp->newdir(CLEANUP => 1);
+            my $plan = $self->_publisher->code_only_plan(out => "$tmp", with_ctrl_exec => 0, packages => $pk);
+            my ($t, @sets) = ($plan->{tarball}, @{ $plan->{packages} // [] });
+            my ($pf, $pb) = (0, 0);
+            for my $s (@sets) { $pf += @{ $s->{entries} }; $pb += $_->{size} for @{ $s->{entries} } }
+            push @lines, "carry-publish dry run (nothing is published): hps-system.tar.gz sha256=$t->{sha256} bytes=$t->{size} commit=$plan->{commit} (built in a scratch directory, removed)";
+            for my $s (@sets) {
+                my $b = 0;
+                $b += $_->{size} for @{ $s->{entries} };
+                push @lines, "would carry package set $s->{set}: " . scalar(@{ $s->{entries} }) . " files, $b bytes (each verified against its manifest.json here)";
+                push @lines, "  $_->{path} sha256=$_->{sha256} bytes=$_->{size}" for @{ $s->{entries} };
+            }
+            push @lines, "CARRY-PUBLISH dry-run files=" . (1 + $pf) . " bytes=" . ($t->{size} + $pb) . " tarball=$t->{sha256}" . (@sets ? " package_sets=" . scalar(@sets) . " package_files=$pf package_bytes=$pb" : '');
+            return 1;
+        }
+        my $pub = $self->_publisher->publish_code_only(with_ctrl_exec => 0, packages => $pk);
+        my ($pf, $pb) = (0, 0);
+        my @sets = @{ $pub->{packages} // [] };
+        for my $s (@sets) { $pf += @{ $s->{entries} }; $pb += $_->{size} for @{ $s->{entries} } }
+        my $tar = $pub->{tarball};
+        $self->_ev('info', 'done', "hps-node carry-publish: by $self->{by}: manifest=$pub->{sha256} tarball=" . substr($tar->{sha256}, 0, 16) . " files=$pub->{files}" . (@sets ? " package_sets=" . scalar(@sets) : ''));
+        push @lines, "carry-publish: reused the newest code-only manifest (the files are identical" . (defined $pub->{created_at} ? ", published $pub->{created_at}" : '') . '; no new manifest or tarball was written)' if $pub->{reused};
+        for my $s (@sets) {
+            my $b = 0;
+            $b += $_->{size} for @{ $s->{entries} };
+            push @lines, "CARRY-PUBLISH package set=$s->{set} files=" . scalar(@{ $s->{entries} }) . " bytes=$b (each verified against its manifest.json here)";
+        }
+        if (my $p = $pub->{prune}) { push @lines, 'CARRY-PUBLISH ' . ($p->{error} ? "prune not done: $p->{error} (the publish is not affected)" : HPS::CnhPublish::prune_line($p)) }
+        push @lines, "CARRY-PUBLISH ok manifest=$pub->{sha256} files=$pub->{files} bytes=" . ($tar->{size} + $pb) . " tarball=$tar->{sha256} commit=$pub->{commit}"
+            . (@sets ? " package_sets=" . scalar(@sets) . " package_files=$pf" : '');
+        return 1;
+    };
+    return { rc => 0, lines => \@lines } if $r;
+    my $e = $@;
+    my ($kind, $m) = Scalar::Util::blessed($e) && $e->can('kind') ? ($e->kind, $e->message) : ('failed', "$e");
+    $m =~ s/\s+\z//;
+    my $rc = $kind eq 'refused' ? 3 : $kind eq 'notfound' ? 4 : $kind eq 'usage' ? 2 : 1;
+    my $word = $rc == 3 || $rc == 4 ? 'refused' : $rc == 2 ? 'usage' : 'failed';
+    push @lines, "CARRY-PUBLISH $word step=publish $m: nothing was published";
+    return { rc => $rc, lines => \@lines };
+}
+
 1;

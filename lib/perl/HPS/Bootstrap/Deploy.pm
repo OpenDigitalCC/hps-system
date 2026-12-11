@@ -11,6 +11,7 @@ use HPS::Registry;
 use HPS::Storage ();
 use HPS::Generation ();
 use HPS::Freeze ();
+use HPS::Event ();
 use HPS::Bootstrap::Resources ();
 use File::Spec ();
 use File::Temp ();
@@ -28,7 +29,16 @@ sub new ($class, %o) {
         scratch   => $o{scratch},
         resources_opts => $o{resources_opts},    # test hook: options of HPS::Bootstrap::Resources->new (sets_file, cache_file)
         move_opts => $o{move_opts},    # test hooks of HPS::Float::Move::run (out, sleep, push, root, stop_bound)
+        logger    => $o{logger},       # sub ($level, $message): the event lines of ips_carry (default: logger -t hps)
     }, $class;
+}
+
+sub _log ($self, $level, $msg) {
+    return $self->{logger}->($level, $msg) if $self->{logger};
+    return if $ENV{HPS_NODE_NO_SYSLOG};
+    local $SIG{__WARN__} = sub { };
+    system('logger', '-t', 'hps', '-p', "local0.$level", "hps-bootstrap: $msg");
+    return;
 }
 
 # host_mac($ref): the host key of a MAC or of a host name
@@ -721,6 +731,47 @@ sub ips_resources ($self, %o) {
         substr($m->{sha256}, 0, 16), scalar @sets, $files, $bytes, @{ $m->{stats} }{qw(recorded cached hashed)});
     my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-resources', args => \@args);
     return { %$r, args => \@args, mac => $mac, sets => \@sets, skipped => [ map { $_->[0] } @{ $m->{skipped} } ], notes => \@notes, manifest => $rel };
+}
+
+# ips_carry(%o): host, from (http://A.B.C.D[:PORT]), manifest (64 hex), no_restart, apply. New code and package sets for the boot server that
+# runs on the layer host HOST, from a named boot server that published them (hps-node carry-publish): the fixed call of the layer script
+# bootstrap-ips-carry, a dry run unless apply (docs/BOOTSTRAP.md, "New code and package sets for a boot server on a layer host"). HOST must be the
+# host the cluster key ips_active_host names (this boot server runs there) and of TYPE BSL; the script refuses a host with no IPS_IMAGE and, with
+# apply, a restart on a host with IPS_FLOAT=on. The arguments are checked here and again by the script and by the operator API's gate.
+sub ips_carry ($self, %o) {
+    my $oct = qr/(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/;
+    my $from = $o{from};
+    fail_with(2, '--from and --manifest are required') unless defined $from && defined $o{manifest};
+    fail_with(2, '--from is http://A.B.C.D[:PORT], an IPv4 address and an optional port, nothing else')
+        unless $from =~ m{\Ahttp://$oct\.$oct\.$oct\.$oct(?::([1-9][0-9]{0,4}))?\z} && (!defined $1 || $1 <= 65535);
+    fail_with(2, '--manifest is 64 lowercase hex digits') unless $o{manifest} =~ /\A[0-9a-f]{64}\z/;
+    my $mac = $self->bsl_mac($o{host});
+    my $reg = $self->{registry};
+    my $name = $reg->host_get($mac, 'HOSTNAME');
+    my $active = $self->cluster_value('ips_active_host');
+    fail_with(3, 'this boot server does not know which layer host it runs on (the cluster key ips_active_host is not set): ips-carry is run through the boot server that serves now')
+        unless defined $active;
+    fail_with(3, "host $o{host} is not the layer host this boot server runs on ($active, ips_active_host): ips-carry is run through the operator API of the active boot server, for its own host")
+        unless (defined $name && length $name && $active eq $name) || lc $active eq lc $mac;
+    my @args = ('--from', $from, '--manifest', $o{manifest});
+    push @args, '--no-restart' if $o{no_restart};
+    push @args, '--apply' if $o{apply};
+    my $short = substr($o{manifest}, 0, 16);
+    my $label = HPS::Event::subject_token($name // $o{host});
+    my $by = HPS::Event::acting_user('operator');
+    my $r = $self->{runner}->call(mac => $mac, script => 'bootstrap-ips-carry', args => \@args);
+    my @notes;
+    if ($o{apply}) {
+        my $rc = $r->{rc} // 1;
+        my $done = ($r->{stdout} // '') =~ /^IPS-CARRY manifest=[0-9a-f]{16} .* (?:done|nothing-to-do)$/m ? 1 : 0;
+        my $ok = $rc == 0 && $done;
+        HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => ($ok ? 'info' : 'warning'), kind => 'boot', subject => $label,
+            state => ($ok ? 'done' : $rc == 3 ? 'refused' : 'failed'),
+            text => "hps-bootstrap ips-carry $label: by $by: manifest=$short from $from" . ($ok ? ($o{no_restart} ? ' (no restart)' : '') : ": exit $rc"));
+        push @notes, "hps-bootstrap: ips-carry: check with hps-bootstrap ips-status $o{host}: its code line names the id of the code on the volume; the container runs it once hps-ips.service has restarted"
+            if $ok && !$o{no_restart};
+    }
+    return { %$r, args => \@args, mac => $mac, notes => \@notes };
 }
 
 # The cluster VM of a disk host (docs/BOOTSTRAP.md, "The cluster VM"). Two registry records and one file: the key cluster_vm on the

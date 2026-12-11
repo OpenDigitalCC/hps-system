@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -53,6 +53,7 @@ Usage:
   hps-bootstrap ips-resources HOST (--set NAME ... | --all) [--prune] [--recheck] [--dry-run | --apply]
   hps-bootstrap ips-seed HOST --from-replica [--max-behind N] [--unfrozen-ok] [--apply]
   hps-bootstrap ips-seed HOST --code [--apply]
+  hps-bootstrap ips-carry HOST --from http://A.B.C.D[:PORT] --manifest HEX64 [--no-restart] [--apply]   (through the operator API of the active boot server, for its own host)
   hps-bootstrap ips-seed HOST --new-cluster NAME [--iface BRIDGE] [--address A.B.C.D/PFX] --dhcp-range A.B.C.D-A.B.C.D
                               [--domain D] [--static-range A.B.C.D-A.B.C.D] [--replace] [--apply]
   hps-bootstrap cluster-vm HOST --mac MAC --disk ID [--disk ID ...] [--memory MIB | --reserve MIB] [--vcpus N] [--bridge br-NAME] [--apply]
@@ -194,6 +195,14 @@ one stays as hps-system.prev); refused while the container runs. ips-seed.meta r
 and ips-status print the code id on the host and the verb adds a line saying whether it is the boot server's. Refused: while the container runs, with no replica or one that does not verify, with
 one more than --max-behind (default 5) generations behind this boot server's generation read at the time of the call, and --max-behind 0 while this boot server is not frozen (hps-state freeze; --unfrozen-ok lets it through). The verb says whether this boot server is frozen. The old srv and
 hps-system stay as srv.prev and hps-system.prev. --empty is refused and names --new-cluster. hps-resources is not seeded: srv/hps-resources is kept when ips-seed replaces srv (moved, never copied), and ips-resources fills it.
+ips-carry HOST brings new code (hps-system) and package sets to the boot server that runs on the layer host HOST, from another boot server that published them
+(hps-node carry-publish [--package NAME:VERSION ...] there prints CARRY-PUBLISH ok manifest=<sha256> ...). It runs through the operator API of the ACTIVE boot server, for its own host: HOST must be
+the host the cluster key ips_active_host names, of TYPE BSL, with IPS_IMAGE set (refused, exit 3, otherwise). --from is http:// and an IPv4 address with an optional port, nothing else; --manifest is
+the 64 hex digits the source printed. A dry run unless --apply: it fetches the manifest, checks its sha256 and says the files, bytes, package sets and whether the code differs from the host's. With
+--apply every file is fetched and verified (sha256) before anything is put in place; the code is put in place by rename as ips-seed --code does (the old one stays as hps-system.prev) while the
+container runs, the package sets go under srv/hps-resources/packages/ (image-import then works on them) and ips-seed.meta records the code. The running container keeps the old code (its bind mount holds the
+old directory) until hps-ips.service restarts, which the call asks of systemd a few seconds after it returns; --no-restart leaves it. On a host with IPS_FLOAT=on --apply without --no-restart is refused: a restart
+of the unit looks like a loss of the active instance. While the state is frozen only the dry run is open. A repeat of a finished carry is a no-op. Exit: 0 ok, 1 failed, 2 usage, 3 refused, 4 not found.
 ips-resources HOST delivers named sets of hps-resources (core, starter, bootstrap, nixos-pins, images, nix-cache, ips-image; lib/ips-resource-sets.conf) to <state volume>/srv/hps-resources over this boot server's HTTP, driven by a manifest made at the call (path, size, sha256, mode; links as links; only what is current or referenced). Every file is checked; a file already right is not fetched again; files of a set that left its manifest are removed only with --prune; --recheck hashes the files already there instead of trusting the host's record of them. With --all a set the boot server holds nothing for is skipped with one line naming it; a set named with --set that has nothing fails (exit 4). ips-image is the boot server's own container image archive (the one ips-image HOST takes) with its .sha256. Dry run unless --apply. The container may run. Room on the state volume is checked before the first byte.
 The container's image store is on the state volume (containers/storage), not on the RAM root. ips-image HOST --remove takes the container
 away again: it stops hps-ips.service if it runs, removes IPS_IMAGE, IPS_IMAGE_ARCHIVE and IPS_IMAGE_SHA256 from bootstrap.conf (the old file kept
@@ -460,6 +469,7 @@ sub ips_verb ($verb, $argv) {
         'ips-float' => [ 'json' => \$o{json}, 'enable' => \$o{enable}, 'disable' => \$o{disable}, 'rank=s' => \$o{rank}, 'hold' => \$o{hold}, 'release' => \$o{release}, 'move' => \$o{move} ],
         'ips-log'   => [ 'program=s' => \$o{program}, 'lines=s' => \$o{lines}, 'grep=s' => \$o{grep} ],
         'ips-resources' => [ 'set=s@' => \$o{sets}, 'all' => \$o{all}, 'prune' => \$o{prune}, 'recheck' => \$o{recheck}, 'dry-run' => \$o{dry_run} ],
+        'ips-carry' => [ 'from=s' => \$o{from}, 'manifest=s' => \$o{manifest}, 'no-restart' => \$o{no_restart} ],
         'ips-seed'  => [ 'code' => \$o{code}, 'from-replica' => \$o{from_replica}, 'empty:s' => \$o{empty}, 'max-behind=s' => \$o{max_behind}, 'unfrozen-ok' => \$o{unfrozen_ok}, 'new-cluster=s' => \$o{new_cluster},
                     'iface=s' => \$o{iface}, 'address=s' => \$o{address}, 'dhcp-range=s' => \$o{dhcp_range}, 'domain=s' => \$o{domain},
                     'static-range=s' => \$o{static_range}, 'replace' => \$o{replace} ],
@@ -600,11 +610,11 @@ sub main (@argv) {
     return image_export_verb(\@argv) if $verb eq 'image-export';
     return image_import_verb(\@argv) if $verb eq 'image-import';
     return ips_op_verb(\@argv) if $verb eq 'ips-op';
-    return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|status|float|log|resources)\z/;
+    return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|carry|status|float|log|resources)\z/;
     return standdown_verb(\@argv) if $verb eq 'ips-standdown';
     return cluster_vm_verb(\@argv) if $verb eq 'cluster-vm';
     return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|list)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

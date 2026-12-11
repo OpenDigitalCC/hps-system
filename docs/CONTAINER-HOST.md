@@ -521,6 +521,10 @@ when the tool is run directly. Both are held to the same pattern: NAME is `a-z`,
 else, a `:` that is not `NAME:VERSION`, or the name `cnh`, is a usage error (exit 2). `test_p3_406` sends the arguments of every option batch 3b
 added through the real filter.
 
+The boot server of a layer host (TYPE BSL), which has no outer boot server and so no `carry-in`, receives new code and package sets by the same manifest and the same checks:
+`hps-node carry-publish` publishes them without naming a container host, and `hps-bootstrap ips-carry HOST --from http://<boot server> --manifest <sha256>` brings them to the active boot server's own host. See
+`docs/BOOTSTRAP.md`, "New code and package sets for a boot server on a layer host".
+
 ### An existing CNH
 
 `cnh-ips-restart` and `cnh-ips-show` are node scripts of the `node-cnh` image: the CNH's allowlist is

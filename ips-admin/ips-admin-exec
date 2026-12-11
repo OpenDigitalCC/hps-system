@@ -17,7 +17,8 @@
 #      hps-cluster-config set keyserver_recovery, key server URLs
 #      (http://host[:port], a comma between two), or, for hps-bootstrap only, a key server URL
 #      (http://<IPv4>[:port] or http://<name>.local[:port]) as the value after deploy --key-server and
-#      after state-key HOST servers; no shell metacharacter,
+#      after state-key HOST servers, and exactly http://<IPv4>[:port] as the value after ips-carry --from;
+#      no shell metacharacter,
 #      space, quote or newline ever passes, and no argument can name a file. At
 #      most 64 arguments;
 #   3. a few tools are narrowed to their open subcommands (hps-bmc: status, sensors, storage,
@@ -94,6 +95,7 @@ bs_options() {
     ips-float) echo "--json --enable --disable --rank --hold --release --move --apply" ;;
     ips-log) echo "--program --lines --grep" ;;
     ips-resources) echo "--set --all --prune --recheck --dry-run --apply" ;;
+    ips-carry) echo "--from --manifest --no-restart --apply" ;;
     ips-seed) echo "--code --from-replica --empty --max-behind --unfrozen-ok --new-cluster --iface --address --dhcp-range --domain --static-range --replace --apply" ;;
     cluster-vm) echo "--mac --disk --memory --reserve --vcpus --bridge --remove --status --apply" ;;
     host-vm-add | host-vm-change) echo "--mac --memory --vcpus --order --disk --bridge --reserve --smbios-vendor --smbios-product --smbios-serial --no-smbios --apply" ;;
@@ -177,7 +179,7 @@ case "$TOOL" in
     BIN=hps-bootstrap
     BS_VERB="${1:-}"
     case "$BS_VERB" in
-      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-list | ips-net | ips-image | ips-seed | ips-resources | ips-status | ips-log | ips-float | image-list | image-prune | image-export | image-import) ;;
+      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-list | ips-net | ips-image | ips-seed | ips-carry | ips-resources | ips-status | ips-log | ips-float | image-list | image-prune | image-export | image-import) ;;
       ips-op)
         [[ "${2:-}" != -* ]] || refuse "hps-bootstrap ips-op takes a host first"
         [[ "${3:-}" != --input ]] || refuse "hps-bootstrap ips-op --input is the tool hps-bootstrap-ips-op-input: hps-op --cred FILE --input hps-bootstrap-ips-op-input HOST VERB [ARG ...]" ;;
@@ -380,6 +382,9 @@ KEYSRV_RE="^${KEYSRV_ONE}(,${KEYSRV_ONE})*\$"
 # hps-bootstrap: a key server is exactly http://<IPv4>[:port] or http://<name>.local[:port] (one label), nothing else; the tool checks the
 # address, the port and the rest.
 BS_KEYSRV_RE='^http://((([0-9]{1,3}\.){3}[0-9]{1,3})|([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.local))(:[0-9]{1,5})?$'
+# hps-bootstrap ips-carry HOST --from URL: the boot server to fetch new code and package sets from, exactly http://<IPv4>[:port], nothing else (no
+# name, no path, no other scheme, no user part); the verb and the layer script check the address and the port again.
+BS_CARRY_FROM_RE='^http://(([0-9]{1,3}\.){3}[0-9]{1,3})(:[0-9]{1,5})?$'
 n=0
 prev=""
 for a in "$@"; do
@@ -392,6 +397,9 @@ for a in "$@"; do
   elif [[ "$a" == */* && "$TOOL" == hps-bootstrap && ( ( "$BS_VERB" == deploy && "$prev" == --key-server ) || ( $BS_URL_FROM -gt 0 && $n -ge $BS_URL_FROM ) ) ]]; then
     [[ ${#a} -le 256 && "$a" =~ $BS_KEYSRV_RE ]] ||
       refuse "argument $n: a key server is http://<IPv4>[:port] or http://<name>.local[:port]"
+  elif [[ "$a" == */* && "$TOOL" == hps-bootstrap && "$BS_VERB" == ips-carry && "$prev" == --from ]]; then
+    [[ ${#a} -le 30 && "$a" =~ $BS_CARRY_FROM_RE ]] ||
+      refuse "argument $n: --from is http://<IPv4>[:port], nothing else"
   elif [[ "$a" == */* ]]; then
     if [[ "$TOOL" == hps-storage ]]; then
       [[ ${#a} -le 256 && ( "$a" =~ $CIDR_RE || "$a" =~ $DATASET_RE ) ]] ||
@@ -428,7 +436,7 @@ bs_frozen_open() {
     ips-op)
       [[ $# -ge 2 ]] || return 1
       frozen_open "$2" "${@:3}"; return ;;
-    deploy | update | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | ips-net | ips-image | ips-float | ips-resources | ips-seed | image-prune | image-export | image-import)
+    deploy | update | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | ips-net | ips-image | ips-float | ips-resources | ips-seed | ips-carry | image-prune | image-export | image-import)
       # The cutover runs these three with --apply while this boot server is frozen (docs/BOOTSTRAP.md, "The single-host
       # cutover": the level seed of step 8, the resources of step 5 repeated, and the way back of step 9). They write on
       # the host and nothing in this boot server's state.

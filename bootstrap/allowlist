@@ -40,6 +40,10 @@
 # bootstrap-ips-move is the two layer calls of the planned move (hps-bootstrap ips-float HOST --move --apply; docs/BOOTSTRAP.md, "The planned move"): --grant
 # stores a signed grant (given as arguments, checked by the float daemon against the float key) on the instance that shall become active, and --stop-active makes
 # the mark float.moving on the active host and has systemd stop hps-ips.service a few seconds later. A dry run unless --apply.
+# bootstrap-ips-carry brings new code (hps-system) and package sets to the boot server of this host from a named boot server, by a manifest that boot server
+# published and that is checked by its sha256 (hps-bootstrap ips-carry HOST --from http://A.B.C.D[:PORT] --manifest HEX [--no-restart] [--apply]; docs/BOOTSTRAP.md, "New code
+# and package sets for a boot server on a layer host"): it works while hps-ips.service runs, and restarts it by a timer unless --no-restart (not on a host with IPS_FLOAT=on).
+# A dry run unless --apply.
 # bootstrap-trial-confirm is not here: init runs it at the end of a boot from the disks.
 # state-key-remote and key-server-remote are the fixed calls of state-key (check, init --generate, status, and servers
 # with at most 8 URL arguments, each checked against the URL form before state-key runs) and of key-server-setup (setup
@@ -65,6 +69,7 @@ ips-log profile=bootstrap
 ips-float profile=bootstrap
 bootstrap-ips-float profile=bootstrap
 bootstrap-ips-move profile=bootstrap
+bootstrap-ips-carry profile=bootstrap
 ips-op profile=bootstrap
 ips-op-input profile=bootstrap input=raw
 bootstrap-cluster-vm profile=bootstrap

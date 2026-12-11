@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+#
+# bootstrap-ips-carry - new code and package sets for the boot server that runs on a layer host (docs/BOOTSTRAP.md, "New code and package sets for a
+# boot server on a layer host"). The code of the container (<state>/hps-system) and the package sets of its resources
+# (<state>/srv/hps-resources/packages/<set>/<version>/) are fetched from a named boot server, by a manifest that boot server published
+# (hps-node carry-publish), checked, and put in place while hps-ips.service runs. Dry run unless --apply.
+#
+# Runs as root on the host, started by `hps-bootstrap ips-carry HOST` over ctrl-exec, on the layer host the boot server runs on.
+#
+# Usage: bootstrap-ips-carry --from http://A.B.C.D[:PORT] --manifest HEX [--no-restart] [--apply]
+#
+# --from is http:// and an IPv4 address and an optional port, nothing else. The manifest is fetched from <from>/packages/cnh/manifest-<sha256>.json and
+# refused unless its sha256 is the one given with --manifest (schema hps-cnh-manifest/1, as hps-node carry-in's). It may list hps-system.tar.gz (once)
+# and files of package sets, srv/hps-resources/packages/<name>/<version>/<file> (each set closed by its manifest.json); any other path is refused.
+# Every file is fetched into a work directory, its size and sha256 checked against the manifest, and NOTHING is put in place until every file
+# verifies and the tarball unpacks to a tree with an executable scripts/run-hps.sh.
+#
+# The code: as `bootstrap-ips-seed --code`, hps-system.new is made beside, the old hps-system is kept as hps-system.prev (an older one is removed) and the
+# new one is put in place by rename, but while the unit runs. The container's /srv/hps-system is a bind mount of the DIRECTORY hps-system: after the
+# rename the running container still holds the old directory (now hps-system.prev) and runs the old code until hps-ips.service restarts. Unless
+# --no-restart the restart is asked of systemd by a transient timer a few seconds LATER (the technique of bootstrap-ips-move --stop-active: this call's
+# answer leaves the container first); nothing is waited for. A second carry that would remove the hps-system.prev the container still runs from is
+# refused until the unit has restarted (<state>/hps-system.carried holds the time of the swap). ips-seed.meta gets hps_system_sha256, code_sha256 and
+# code_at as ips-seed --code writes them. The package sets are laid down file by file under srv/hps-resources/packages/, each by rename, a set's
+# manifest.json last, as hps-node carry-in lays them down on a container host; image-import finds them there. A file already there with the same sha256
+# is left. A repeat of a carry that is in place is a no-op and says so.
+#
+# On a host with IPS_FLOAT=on the float daemon owns the unit and reads a stop of the active instance for a loss of it, which a warm peer answers by a
+# takeover once no active beacon has been heard for ips_float_takeover_seconds (6 to 600, default 20): the restart is not made there. --apply
+# without --no-restart is refused (exit 3) before anything is written; with --no-restart the code is put in place and not activated.
+#
+# The refusals, each one line and each before anything is written (exit 3): --from or --manifest that is not one; no deployment (bootstrap.conf) or no
+# IPS_IMAGE (this host runs no boot server container); the state volume not mounted; IPS_FLOAT=on with --apply and no --no-restart; a manifest whose sha256 is not
+# the one given, that is not hps-cnh-manifest/1, or that lists a path outside the code and the package sets; a file that does not verify; a tarball that
+# holds a path outside the tree or no executable scripts/run-hps.sh; too little free space; the unit running with an earlier carry not yet activated.
+# A fetch that fails is exit 1; nothing is put in place then either.
+# Output: "+ <step>" lines, then
+#   IPS-CARRY manifest=<16 hex> files=<n> bytes=<n> sets=<n> code=differs|same restart=yes|no dry-run|done|nothing-to-do
+# Log lines and output carry 16 hex digits of a sha256, never 64 (the log readers withhold such a line).
+# Exit: 0 done, dry run or nothing to do, 1 failed, 2 usage, 3 refused, 4 a tool is missing.
+#
+# Test hooks (nothing else): HPS_PERSIST, HPS_IPSCMD_NO_ROOT_CHECK, HPS_IPSCMD_SYSTEMCTL, HPS_IPSCMD_SYSTEMD_RUN (the commands),
+# HPS_IPSCMD_STATE_MOUNTED (1 or 0 in place of the mount test), HPS_IPS_DIR (the state volume's mount point), HPS_CARRY_DELAY (seconds, default 5).
+
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for lib in "$HERE/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+  # shellcheck source=/dev/null
+  [[ -r $lib ]] && { source "$lib"; break; }
+done
+declare -F conf_load > /dev/null || { echo "bootstrap-ips-carry: hps-conf.sh not found" >&2; exit 4; }
+
+PERSIST=${HPS_PERSIST:-/hps-persist}
+SYSTEMCTL=${HPS_IPSCMD_SYSTEMCTL:-systemctl}
+SYSTEMD_RUN=${HPS_IPSCMD_SYSTEMD_RUN:-systemd-run}
+DELAY=${HPS_CARRY_DELAY:-5}
+MARGIN=$((64 * 1024 * 1024))
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+log() { printf '[bootstrap-ips-carry] %s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 3; }
+usage() {
+  sed -n '/^# Usage:/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+step() { printf '+ %s\n' "$*"; }
+mib() { echo $(((${1} + 1048575) / 1048576)); }
+
+FROM="" SUM="" NORESTART=0 APPLY=0
+while (($#)); do
+  case $1 in
+    --from) [[ $# -ge 2 ]] || usage; FROM=$2; shift 2 ;;
+    --manifest) [[ $# -ge 2 ]] || usage; SUM=$2; shift 2 ;;
+    --no-restart) NORESTART=1; shift ;;
+    --apply) APPLY=1; shift ;;
+    -h | --help) usage ;;
+    *) log "unknown option $1"; usage ;;
+  esac
+done
+[[ -n $FROM && -n $SUM ]] || { log "--from and --manifest are needed"; usage; }
+[[ $DELAY =~ ^[0-9]{1,3}$ ]] || DELAY=5
+
+OCT='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+[[ $FROM =~ ^http://$OCT\.$OCT\.$OCT\.$OCT(:[1-9][0-9]{0,4})?$ ]] || refuse "--from is http://A.B.C.D[:PORT], an IPv4 address and an optional port, nothing else"
+if [[ $FROM =~ :([0-9]+)$ ]] && ((BASH_REMATCH[1] > 65535)); then refuse "--from has a port above 65535"; fi
+[[ $SUM =~ ^[0-9a-f]{64}$ ]] || refuse "--manifest is 64 lowercase hex digits"
+SHORT=${SUM:0:16}
+
+for t in curl sha256sum tar jq df stat; do command -v "$t" > /dev/null 2>&1 || { log "$t is not installed"; exit 4; }; done
+if [[ -z ${HPS_IPSCMD_NO_ROOT_CHECK:-} && $(id -u) -ne 0 ]]; then refuse "writing the state volume needs root"; fi
+
+[[ -f $PERSIST/bootstrap.conf ]] || refuse "this host holds no deployment: no bootstrap.conf on $PERSIST (hps-bootstrap deploy)"
+conf_load "$PERSIST/bootstrap.conf" || refuse "bootstrap.conf cannot be read: $CONF_ERR"
+[[ -n $(conf_get IPS_IMAGE) ]] || refuse "bootstrap.conf names no boot server image (IPS_IMAGE): this host runs no boot server container"
+STATE=${HPS_IPS_DIR:-$(conf_get STATE_MOUNT /var/lib/hps-ips)}
+[[ $STATE =~ ^/[A-Za-z0-9_./-]+$ && $STATE != *..* ]] || refuse "STATE_MOUNT is an absolute path: '$STATE'"
+if [[ -n ${HPS_IPSCMD_STATE_MOUNTED:-} ]]; then
+  [[ $HPS_IPSCMD_STATE_MOUNTED == 1 ]] || refuse "the state volume is not mounted at $STATE (hps-state.target)"
+else
+  findmnt -n --mountpoint "$STATE" > /dev/null 2>&1 || refuse "the state volume is not mounted at $STATE (hps-state.target)"
+fi
+
+FLOAT=$(conf_get IPS_FLOAT)
+FLOAT_NOTE=""
+if [[ $FLOAT == on ]]; then
+  FLOAT_NOTE="IPS_FLOAT=on: the float daemon owns hps-ips.service, and a restart of it looks like the loss of the active instance (a warm peer takes over once no active beacon has been heard for ips_float_takeover_seconds, 20 seconds by default and at least 6, and the restart lasts longer); this call does not restart the unit here: give --no-restart (the code is then put in place and the running container keeps the old one)"
+  if ((APPLY)) && ((NORESTART == 0)); then refuse "$FLOAT_NOTE"; fi
+fi
+
+WORK=$STATE/.ips-carry
+# shellcheck disable=SC2317  # run by the trap
+cleanup() { rm -rf -- "$WORK" "$STATE/hps-system.new"; }
+trap cleanup EXIT
+rm -rf -- "$WORK" "$STATE/hps-system.new"
+mkdir -p -- "$WORK/stage"
+
+fsum() { sha256sum -- "$1" | cut -d' ' -f1; }
+
+# ---- the manifest --------------------------------------------------------------------------------------------------------------
+curl -fsS --proto =http --max-redirs 0 --max-time 300 -o "$WORK/manifest.json" "$FROM/packages/cnh/manifest-$SUM.json" || { log "cannot fetch the manifest $SHORT from $FROM; nothing was changed"; exit 1; }
+got=$(fsum "$WORK/manifest.json")
+[[ $got == "$SUM" ]] || refuse "the manifest fetched from $FROM has sha256 ${got:0:16}, not the ${SHORT} given: nothing was changed"
+jq -e '.schema == "hps-cnh-manifest/1" and (.files | type == "array") and (.files | length > 0)' "$WORK/manifest.json" > /dev/null 2>&1 \
+  || refuse "the manifest is not hps-cnh-manifest/1 with a non-empty files list: nothing was changed"
+jq -e 'all(.files[]; (.path | type == "string") and (.url | type == "string") and (.sha256 | type == "string") and (.size | type == "number"))' "$WORK/manifest.json" > /dev/null 2>&1 \
+  || refuse "a manifest entry lacks path, url, sha256 or size: nothing was changed"
+
+PKG_RE='^srv/hps-resources/packages/([a-z][a-z0-9-]{0,31})/([0-9A-Za-z][0-9A-Za-z._+-]{0,31})/([A-Za-z0-9_][A-Za-z0-9_.+-]*)$'
+PATHS=() URLS=() SHAS=() SIZES=()
+declare -A SEEN=() SETS=() SETREC=()
+TAR_IDX=-1 NBYTES=0 TARSIZE=0
+while IFS=$'\t' read -r p u s z; do
+  [[ -z ${SEEN[$p]:-} ]] || refuse "the manifest lists '$p' twice: nothing was changed"
+  SEEN[$p]=1
+  [[ $s =~ ^[0-9a-f]{64}$ ]] || refuse "the manifest's sha256 of '$p' is not 64 hex digits: nothing was changed"
+  [[ $z =~ ^[0-9]{1,13}$ ]] || refuse "the manifest's size of '$p' is not a whole number: nothing was changed"
+  if [[ $p == hps-system.tar.gz ]]; then
+    [[ $u =~ ^packages/cnh/hps-system-[0-9a-f]{16}\.tar\.gz$ ]] || refuse "the manifest's url of the code is not packages/cnh/hps-system-<16 hex>.tar.gz: nothing was changed"
+    TAR_IDX=${#PATHS[@]}
+    TARSIZE=$z
+  elif [[ $p =~ $PKG_RE && ${BASH_REMATCH[1]} != cnh && $p != *.part ]]; then
+    [[ $u == "${p#srv/hps-resources/}" ]] || refuse "the manifest's url of '$p' is not its path under hps-resources: nothing was changed"
+    set_name="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+    SETS[$set_name]=$(( ${SETS[$set_name]:-0} + 1 ))
+    [[ ${BASH_REMATCH[3]} != manifest.json ]] || SETREC[$set_name]=1
+  else
+    refuse "the manifest lists '$p': this call carries the code (hps-system.tar.gz) and package sets (srv/hps-resources/packages/<name>/<version>/<file>) only, so nothing was changed"
+  fi
+  PATHS+=("$p") URLS+=("$u") SHAS+=("$s") SIZES+=("$z")
+  NBYTES=$((NBYTES + z))
+done < <(jq -r '.files[] | [.path, .url, .sha256, (.size | tostring)] | @tsv' "$WORK/manifest.json")
+for k in "${!SETS[@]}"; do [[ -n ${SETREC[$k]:-} ]] || refuse "the package set $k has no manifest.json in the manifest: nothing was changed"; done
+((${#PATHS[@]} > 0)) || refuse "the manifest lists no file: nothing was changed"
+
+# ---- what is there ---------------------------------------------------------------------------------------------------------------
+RES=$STATE/srv/hps-resources
+if ((${#SETS[@]} > 0)) && [[ ! -d $STATE/srv ]]; then
+  refuse "$STATE/srv does not exist: the package sets go under srv/hps-resources of the container (hps-bootstrap ips-seed first): nothing was changed"
+fi
+CODE_DIFFERS=0 TAR_SHA=""
+if ((TAR_IDX >= 0)); then
+  TAR_SHA=${SHAS[$TAR_IDX]}
+  cur=""
+  [[ ! -f $STATE/hps-system/.hps-cnh-tarball-sha256 ]] || cur=$(tr -cd '0-9a-f' < "$STATE/hps-system/.hps-cnh-tarball-sha256")
+  [[ $cur == "$TAR_SHA" ]] || CODE_DIFFERS=1
+fi
+NEEDED=() NEED_BYTES=0 PRESENT=0
+for i in "${!PATHS[@]}"; do
+  p=${PATHS[$i]}
+  if [[ $p == hps-system.tar.gz ]]; then
+    ((CODE_DIFFERS)) || { PRESENT=$((PRESENT + 1)); continue; }
+  else
+    f=$STATE/$p
+    if [[ -f $f && ! -L $f && $(stat -c %s -- "$f") == "${SIZES[$i]}" && $(fsum "$f") == "${SHAS[$i]}" ]]; then PRESENT=$((PRESENT + 1)); continue; fi
+  fi
+  NEEDED+=("$i")
+  NEED_BYTES=$((NEED_BYTES + SIZES[i]))
+done
+
+RESTART=no
+((CODE_DIFFERS)) && ((NORESTART == 0)) && [[ $FLOAT != on ]] && RESTART=yes
+SETTXT=""
+for k in $(printf '%s\n' "${!SETS[@]}" | sort); do SETTXT+="${SETTXT:+, }$k (${SETS[$k]} files)"; done
+step "manifest $SHORT from $FROM: ${#PATHS[@]} files, $NBYTES bytes ($(mib "$NBYTES") MiB), sha256 of the manifest as given"
+if ((TAR_IDX >= 0)); then
+  if ((CODE_DIFFERS)); then step "the code: hps-system-${TAR_SHA:0:16} differs from the hps-system on this host${cur:+ (${cur:0:16})}; it is unpacked into hps-system.new and put in place by rename, the old one kept as hps-system.prev"
+  else step "the code: hps-system-${TAR_SHA:0:16} is the hps-system on this host already; it is not fetched or replaced"; fi
+fi
+step "package sets: ${SETTXT:-none}; $PRESENT file(s) are in place with the right sha256 and are not fetched again"
+if ((CODE_DIFFERS)); then
+  step "the running container keeps the old hps-system (a bind mount of the directory: the old directory is now hps-system.prev) until hps-ips.service restarts"
+  if [[ $RESTART == yes ]]; then step "hps-ips.service is restarted $DELAY seconds after this call (a timer of systemd, so that this answer leaves first); nothing is waited for"
+  else step "no restart: the code is used by the next start of hps-ips.service on this host"; fi
+fi
+[[ -z $FLOAT_NOTE ]] || step "$FLOAT_NOTE"
+
+if ((${#NEEDED[@]} == 0)); then
+  printf 'IPS-CARRY manifest=%s files=%d bytes=%d sets=%d code=same restart=no nothing-to-do\n' "$SHORT" "${#PATHS[@]}" "$NBYTES" "${#SETS[@]}"
+  echo "IPS-CARRY nothing to do: everything the manifest lists is in place already"
+  exit 0
+fi
+
+# room, and an earlier carry that the container has not yet taken
+avail=$(df -B1 --output=avail -- "$STATE" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
+[[ $avail =~ ^[0-9]+$ ]] || refuse "the free space of $STATE cannot be read"
+need=$((MARGIN + NEED_BYTES))
+((CODE_DIFFERS)) && need=$((need + TARSIZE * 4))
+((avail >= need)) || refuse "the state volume has $(mib "$avail") MiB free and the carry needs $(mib "$need") MiB: nothing was changed"
+UNIT_ACTIVE=0
+if $SYSTEMCTL is-active --quiet hps-ips.service 2> /dev/null; then UNIT_ACTIVE=1; fi
+if ((CODE_DIFFERS && UNIT_ACTIVE)) && [[ -f $STATE/hps-system.carried ]]; then
+  mark=$(tr -cd '0-9' < "$STATE/hps-system.carried")
+  since=$($SYSTEMCTL show -p ActiveEnterTimestamp --value hps-ips.service 2> /dev/null || true)
+  since_e=$(date -d "$since" +%s 2> /dev/null || echo 0)
+  if [[ -z $mark ]] || ((since_e <= mark)); then
+    refuse "an earlier carry has not been activated: the running container still uses hps-system.prev, which this carry would remove; restart hps-ips.service first: nothing was changed"
+  fi
+fi
+
+if ((APPLY == 0)); then
+  printf 'IPS-CARRY manifest=%s files=%d bytes=%d sets=%d code=%s restart=%s dry-run\n' "$SHORT" "${#PATHS[@]}" "$NBYTES" "${#SETS[@]}" "$([[ $CODE_DIFFERS == 1 ]] && echo differs || echo same)" "$RESTART"
+  echo "DRY-RUN nothing was changed"
+  exit 0
+fi
+
+# ---- fetch and verify everything, then put it in place ------------------------------------------------------------------------------
+fetched=0
+for i in "${NEEDED[@]}"; do
+  dest=$WORK/stage/$i
+  curl -fsS --proto =http --max-redirs 0 --max-time 3600 -o "$dest" "$FROM/${URLS[$i]}" || { log "cannot fetch ${URLS[$i]} from $FROM; nothing was changed"; exit 1; }
+  [[ $(stat -c %s -- "$dest") == "${SIZES[$i]}" ]] || refuse "${PATHS[$i]} is $(stat -c %s -- "$dest") bytes, the manifest says ${SIZES[$i]}: nothing was changed"
+  got=$(fsum "$dest")
+  [[ $got == "${SHAS[$i]}" ]] || refuse "${PATHS[$i]} has sha256 ${got:0:16}, the manifest says ${SHAS[$i]:0:16}: nothing was changed"
+  fetched=$((fetched + 1))
+done
+if ((CODE_DIFFERS)); then
+  tarf=$WORK/stage/$TAR_IDX
+  tar -tzf "$tarf" > "$WORK/list" 2> /dev/null || refuse "the tarball cannot be listed: nothing was changed"
+  if grep -qE '(^/|(^|/)\.\.(/|$))' "$WORK/list"; then refuse "the tarball holds a path that is absolute or climbs out of the tree: nothing was changed"; fi
+  mkdir -p -- "$STATE/hps-system.new"
+  tar -xzf "$tarf" -C "$STATE/hps-system.new" --no-same-owner 2> /dev/null || { log "cannot unpack the tarball; nothing was changed"; exit 1; }
+  [[ -x $STATE/hps-system.new/scripts/run-hps.sh ]] || refuse "the tarball holds no executable scripts/run-hps.sh: nothing was changed"
+  printf '%s\n' "$TAR_SHA" > "$STATE/hps-system.new/.hps-cnh-tarball-sha256"
+fi
+
+# everything verified: the package sets first (nothing refers to them), a set's manifest.json last as the manifest lists it
+placed=0
+for i in "${NEEDED[@]}"; do
+  [[ $i == "$TAR_IDX" ]] && continue
+  f=$STATE/${PATHS[$i]}
+  mkdir -p -- "${f%/*}"
+  mv -f -- "$WORK/stage/$i" "$f.carry.$$" && mv -f -- "$f.carry.$$" "$f" || { rm -f -- "$f.carry.$$"; log "cannot put ${PATHS[$i]} in place"; exit 1; }
+  placed=$((placed + 1))
+done
+if ((CODE_DIFFERS)); then
+  if [[ -d $STATE/hps-system ]]; then
+    rm -rf -- "$STATE/hps-system.prev"
+    mv -- "$STATE/hps-system" "$STATE/hps-system.prev"
+  fi
+  mv -- "$STATE/hps-system.new" "$STATE/hps-system" || { log "cannot put the new hps-system in place; the old one is put back"; mv -- "$STATE/hps-system.prev" "$STATE/hps-system"; exit 1; }
+  {
+    if [[ -f $STATE/ips-seed.meta ]]; then grep -vE '^(hps_system_sha256|code_sha256|code_at)=' "$STATE/ips-seed.meta" || true; fi
+    printf 'hps_system_sha256=%s\ncode_sha256=%s\ncode_at=%s\n' "$TAR_SHA" "$TAR_SHA" "$NOW"
+  } > "$STATE/ips-seed.meta.new"
+  mv -f -- "$STATE/ips-seed.meta.new" "$STATE/ips-seed.meta"
+  if ((UNIT_ACTIVE)); then printf '%s\n' "$(date +%s)" > "$STATE/hps-system.carried"; fi
+fi
+
+SCHED=no TIMER_FAILED=0
+if [[ $RESTART == yes ]]; then
+  if ((UNIT_ACTIVE)); then
+    if "$SYSTEMD_RUN" --quiet --collect --no-block --on-active="${DELAY}s" -- "$SYSTEMCTL" restart --no-block hps-ips.service > /dev/null 2>&1; then SCHED=yes
+    else
+      TIMER_FAILED=1
+      log "systemd-run could not set the timer: the code is in place and hps-ips.service is NOT restarted; restart it when it suits"
+    fi
+  else
+    log "hps-ips.service is not running: nothing to restart; the code is used when it starts"
+  fi
+fi
+printf 'IPS-CARRY manifest=%s files=%d bytes=%d sets=%d code=%s restart=%s done\n' "$SHORT" "${#PATHS[@]}" "$NBYTES" "${#SETS[@]}" "$([[ $CODE_DIFFERS == 1 ]] && echo replaced || echo same)" "$([[ $SCHED == yes ]] && echo scheduled || echo no)"
+echo "IPS-CARRY done: fetched $fetched, put in place $placed package file(s)$([[ $CODE_DIFFERS == 1 ]] && echo " and hps-system (id ${TAR_SHA:0:16}, the old one is hps-system.prev)")"
+if ((CODE_DIFFERS)); then
+  if [[ $SCHED == yes ]]; then echo "IPS-CARRY hps-ips.service restarts in $DELAY seconds; check with hps-bootstrap ips-status afterwards"
+  else echo "IPS-CARRY the running container keeps the old code until hps-ips.service restarts"; fi
+fi
+((TIMER_FAILED == 0)) || exit 1
+exit 0

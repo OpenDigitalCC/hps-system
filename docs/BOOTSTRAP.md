@@ -938,6 +938,62 @@ seed's own and `--code` leaves them. A seed that gives a tarball (both forms) wr
 the image an operator built last and the same stale-manifest fault does not apply. A newer image that was built and not published to `packages/cnh` is not seen,
 and `--archive` names an older one.
 
+### New code and package sets for a boot server on a layer host
+
+An inner boot server on a container host receives new code and package sets by `hps-node carry-in` (`docs/CONTAINER-HOST.md`). A boot server on a layer host has no outer boot
+server, and `ips-seed --code` is refused while its container runs, so after a cutover onto a layer host nothing else brought it the fixes made since. Two calls do it, the
+second through the operator API of the receiving boot server, which is the active one, for its own host.
+
+1. On any boot server that holds the new tree and the package sets (a development or release boot server): `hps-node carry-publish [--package NAME:VERSION ...] [--dry-run]`.
+   It is the part of `carry-in` that comes before the first call of the container host: the tarball of this boot server's own tree (`.git`, `tmp` and `log` left out, as on the container
+   host path) and the files of each named package set, each verified against the set's `manifest.json`, are listed in a code-only manifest under `packages/cnh/`, served as
+   `http://<this boot server>/packages/cnh/manifest-<sha256>.json`. No ctrl-exec tarball is listed. The same files give the same manifest. `--dry-run` writes nothing and says the files and bytes. The last line is
+   `CARRY-PUBLISH ok manifest=<sha256> files=<n> bytes=<n> tarball=<sha256> commit=<rev> [package_sets=<n> package_files=<n>]`. The sets are the ones `image-export` makes (`bsl-image:<VERSION>`,
+   `ips-image:<ID>`, "A boot server that receives everything by carry-in") and any other set that `hps-cnh-publish --index` described. `hps-cnh-publish --code-only` makes the same manifest but is not open to the operator API.
+2. On the receiving cluster: `hps-bootstrap ips-carry HOST --from http://A.B.C.D[:PORT] --manifest <sha256> [--no-restart] [--apply]`. `HOST` is the layer host the boot server runs on. The verb is
+   refused (exit 3) unless `HOST` is the host the cluster key `ips_active_host` names and has TYPE BSL, and the layer script refuses a host with no `IPS_IMAGE`. `--from` is `http://` and an IPv4 address with an optional port, nothing
+   else (the operator API's argument filter admits exactly that form after `ips-carry --from` and refuses it anywhere else); `--manifest` is the 64 hex digits the first call printed.
+   A dry run unless `--apply`: it fetches the manifest, checks its sha256, and prints the files, the bytes, the package sets and whether the code differs from the one on the host
+   (`IPS-CARRY manifest=<16 hex> files=<n> bytes=<n> sets=<n> code=differs|same restart=yes|no dry-run`). With `--apply` the last line is
+   `IPS-CARRY manifest=<16 hex> files=<n> bytes=<n> sets=<n> code=replaced|same restart=scheduled|no done`, or `IPS-CARRY nothing to do: ...` when everything is in place already.
+
+What the layer script `bootstrap-ips-carry` verifies and does, in order. It fetches the manifest from `<from>/packages/cnh/manifest-<sha256>.json` and refuses unless its sha256 is the one given. It refuses a manifest
+that is not `hps-cnh-manifest/1` or that lists any path but `hps-system.tar.gz` (once, `packages/cnh/hps-system-<16 hex>.tar.gz`) and `srv/hps-resources/packages/<name>/<version>/<file>` (the name `cnh` excluded, each set closed
+by its `manifest.json`, the path rule of `cnh-ips-bootstrap`). It fetches every file into a work directory on the state volume and checks the size and the sha256 of each against the manifest; the tarball must list no path that is
+absolute or climbs out of the tree and must hold an executable `scripts/run-hps.sh`. Nothing is put in place until every file has verified, and a refusal or a failed fetch writes nothing and leaves the running code and the resources as they were.
+Then the package sets go under `<state>/srv/hps-resources/packages/<set>/<version>/`, file by file, each by rename and the set's `manifest.json` last, exactly as `carry-in` lays them down on a container host,
+so `hps-bootstrap image-import` (the layer image and the container archive of the boot server) works on them unchanged; a file already there with the same sha256 is left. The code is put in place as `ips-seed --code` does it:
+unpacked into `hps-system.new`, the old `hps-system` kept as `hps-system.prev` (an older one removed), the new one renamed into place, and `ips-seed.meta` given `hps_system_sha256`, `code_sha256` and `code_at`
+(the other lines stay), so `ips-status` and the warm loop (`hps-ips-warm` sends the code the active container runs to the warm hosts with `ips-seed --code`) see the new id. A repeat of a finished carry
+changes nothing and says so. There is no downgrade guard: `carry-in` has none for the code either (a tarball that differs from the one unpacked replaces it, whichever is older), and the dry run says `code=differs`.
+No secret travels: the tarball is the product tree and the files are the published package sets. The log and event lines carry 16 hex digits of a sha256; only the output of `carry-publish` holds the 64.
+
+What a running container sees. `hps-system/` is mounted into the container as a bind mount of the directory, so the rename moves the old directory to `hps-system.prev` and the container goes on using that very
+directory (the same inode) as its `/srv/hps-system` until `hps-ips.service` restarts; the new directory is mounted only at the next start of the container. The restart is what activates the code. The package sets are
+visible to the running container at once (`srv/hps-resources` is its `/srv/hps-resources`). `ips-status` reads `ips-seed.meta`, so its code line shows the new id from the end of the call, before the container runs it;
+the container runs it once the unit has restarted. A second carry of other code is refused while the container still runs the `hps-system.prev` of the first (the mark `<state>/hps-system.carried` holds the time of the swap and
+the unit's start must be later), because the new swap would remove that directory under it; after the restart it goes ahead.
+
+The restart. Unless `--no-restart`, the script has systemd restart `hps-ips.service` by a transient timer five seconds after the call (`systemd-run --on-active=5s`, the technique of `bootstrap-ips-move --stop-active`,
+"The planned move"): the call's own answer leaves the container first, nothing is waited for, and the restart is never run inline. If the timer cannot be set the code stays in place, no restart is made and the call fails (exit 1) and says so.
+Check with `hps-bootstrap ips-status HOST` after about a minute (the unit, the container, the code line).
+
+The float case. On a host with `IPS_FLOAT=on` the float daemon owns the unit. A restart is a stop of the active instance, which the daemon reads as its loss: a warm peer takes over once no active beacon has been heard for
+`ips_float_takeover_seconds` (default 20, 6 at least, and a probe and the election follow), the beacon goes every `ips_float_beacon_seconds` (default 2) and counts as heard for three beacons and a second, and
+the stop alone is allowed 30 seconds by `hps-ips-launch` (the unit 60) before the start follows, so the active beacon is absent for as long as the stop and the start take, which can be longer than the default wait and than the shortest one. The stopped host's own daemon
+reads the unit as not active and has no wait of its own to sit out (the time of the last signal it heard is that of its start). The planned stop of a move has a mark (`float.moving`), but it is the mark of a move away: the
+daemon takes the service address off and treats the instance as one that returns, which a restart is not. No mark for a short absence exists and none is made here. So on such a host `ips-carry HOST --apply` without
+`--no-restart` is refused (exit 3) before anything is written, and the dry run says so. With `--no-restart` the code and the sets are put in place and nothing restarts. The new code is then on the volume of the active host and runs only
+when its container next starts there. A planned move (`ips-float OTHER --move`) does not activate it: the warm host starts with the `hps-system` it holds, which the warm loop sent it from the container that is still running the old code. The code
+of a floating cluster therefore changes only once the active container has been restarted by a person who accepts the takeover wait, or through a way not built (a work item).
+
+While the state is frozen (`hps-config/FREEZE`) `ips-carry` with `--apply` is refused by the freeze gate of the operator API and the dry run is open; `carry-publish` is refused there as `carry-in` is.
+
+The way back. No verb returns to `hps-system.prev`. With the existing verbs the way back is the same two calls from a boot server that holds the previous code (there is no downgrade guard), after the unit has restarted. By hand,
+on the layer host with `hps-ips.service` stopped: rename `hps-system` aside, rename `hps-system.prev` to `hps-system`, and put the earlier `code_sha256` and `hps_system_sha256` lines back in `ips-seed.meta`. A verb for it is a work item.
+
+Tests: `scripts/tests/test_bsl4_24_ips_carry.bats` (the layer script), `t/597-ips-carry.t` (`carry-publish`, the verb, and the whole path to `image-import`), `scripts/tests/test_bsl4_25_ips_carry_gate.bats` (the gate and the freeze).
+
 ### Reading the log of the container
 
 `hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]` runs the allowlisted script `ips-log` (profile `bootstrap`, no input) and changes nothing.
@@ -2035,6 +2091,7 @@ actions/bootstrap-ips-float
 actions/bootstrap-ips-image
 actions/bootstrap-ips-load
 actions/bootstrap-ips-move
+actions/bootstrap-ips-carry
 actions/bootstrap-ips-net
 actions/bootstrap-ips-prepare
 actions/bootstrap-ips-resources
