@@ -210,6 +210,8 @@ refused() { # expected-text args...
 @test "a repeat of a finished carry is a no-op that says so" {
   run carry --apply --no-restart
   [ "$status" -eq 0 ]
+  # the unit has started since: the container runs the carried code
+  printf '%s\n' "$(date -u -d '+2 minutes' '+%a %Y-%m-%d %H:%M:%S UTC')" > "$TEST_DIR/enter"
   : > "$TEST_DIR/calls"
   before=$(snap)
   run carry --apply
@@ -224,6 +226,7 @@ refused() { # expected-text args...
 @test "the same code with one package file missing: the file is laid down, the code is not replaced and nothing restarts" {
   run carry --apply --no-restart
   [ "$status" -eq 0 ]
+  printf '%s\n' "$(date -u -d '+2 minutes' '+%a %Y-%m-%d %H:%M:%S UTC')" > "$TEST_DIR/enter"
   rm "$STATE/srv/hps-resources/packages/debian-bsl/13.7/b.deb"
   rm -rf "$STATE/hps-system.prev"
   run carry --apply
@@ -250,6 +253,51 @@ refused() { # expected-text args...
   [ -f "$STATE/hps-system/VERSION" ]
   [ ! -e "$STATE/hps-system.prev/VERSION" ]
   grep -q '# new' "$STATE/hps-system.prev/scripts/run-hps.sh"
+}
+
+@test "a staged carry is activated by the same call without --no-restart: the restart is scheduled and nothing is fetched or replaced" {
+  run carry --apply --no-restart
+  [ "$status" -eq 0 ]
+  : > "$TEST_DIR/calls"
+  run carry
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"has not started with yet"* ]]
+  [[ "$output" == *"code=same restart=yes dry-run"* ]]
+  never systemd-run "$TEST_DIR/calls"
+  before=$(snap)
+  run carry --apply
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"code=same restart=scheduled done"* ]]
+  [[ "$output" == *"hps-ips.service restarts in 5 seconds"* ]]
+  [[ "$output" != *"nothing-to-do"* ]]
+  grep -qx "systemd-run --quiet --collect --no-block --on-active=5s -- $TEST_DIR/bin/systemctl restart --no-block hps-ips.service" "$TEST_DIR/calls"
+  never '^systemctl restart' "$TEST_DIR/calls"
+  never -E '^curl .*(\.deb|\.tar\.gz)$' "$TEST_DIR/calls"
+  [ "$before" == "$(snap)" ]
+  # once the unit has started since, the same call is the no-op again
+  printf '%s\n' "$(date -u -d '+2 minutes' '+%a %Y-%m-%d %H:%M:%S UTC')" > "$TEST_DIR/enter"
+  : > "$TEST_DIR/calls"
+  run carry --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing-to-do"* ]]
+  never systemd-run "$TEST_DIR/calls"
+}
+
+@test "a staged carry with --no-restart, on a host with IPS_FLOAT=on, or with the unit stopped is not restarted" {
+  run carry --apply --no-restart
+  [ "$status" -eq 0 ]
+  : > "$TEST_DIR/calls"
+  run carry --apply --no-restart
+  [[ "$output" == *"nothing-to-do"* ]]
+  never systemd-run "$TEST_DIR/calls"
+  printf '%s\n' 'HOST_NAME=bsl1' 'IPS_IMAGE=hps-ips:1' 'IPS_FLOAT=on' "STATE_MOUNT=$STATE" > "$TEST_DIR/persist/bootstrap.conf"
+  refused "IPS_FLOAT=on: the float daemon owns hps-ips.service" carry --apply
+  rm "$TEST_DIR/running"
+  printf '%s\n' 'HOST_NAME=bsl1' 'IPS_IMAGE=hps-ips:1' "STATE_MOUNT=$STATE" > "$TEST_DIR/persist/bootstrap.conf"
+  run carry --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing-to-do"* ]]
+  never systemd-run "$TEST_DIR/calls"
 }
 
 @test "with the container stopped the swap is made and no restart is scheduled" {

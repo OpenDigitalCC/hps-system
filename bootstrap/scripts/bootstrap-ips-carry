@@ -23,7 +23,9 @@
 # refused until the unit has restarted (<state>/hps-system.carried holds the time of the swap). ips-seed.meta gets hps_system_sha256, code_sha256 and
 # code_at as ips-seed --code writes them. The package sets are laid down file by file under srv/hps-resources/packages/, each by rename, a set's
 # manifest.json last, as hps-node carry-in lays them down on a container host; image-import finds them there. A file already there with the same sha256
-# is left. A repeat of a carry that is in place is a no-op and says so.
+# is left. A repeat of a carry that is in place is a no-op and says so, unless the code was staged (carried with --no-restart) and the running container
+# has not started with it yet (the mark hps-system.carried is not older than the start of the unit): the repeat without --no-restart then schedules the
+# restart, as a carry does, and fetches and replaces nothing.
 #
 # On a host with IPS_FLOAT=on the float daemon owns the unit and reads a stop of the active instance for a loss of it, which a warm peer answers by a
 # takeover once no active beacon has been heard for ips_float_takeover_seconds (6 to 600, default 20): the restart is not made there. --apply
@@ -178,24 +180,36 @@ for i in "${!PATHS[@]}"; do
   NEED_BYTES=$((NEED_BYTES + SIZES[i]))
 done
 
+UNIT_ACTIVE=0
+if $SYSTEMCTL is-active --quiet hps-ips.service 2> /dev/null; then UNIT_ACTIVE=1; fi
+# STAGED: the code of the manifest is on the volume already (an earlier carry with --no-restart) and the running container has not started with it:
+# the mark hps-system.carried (the time of the swap) is not older than the start of the unit. A call without --no-restart then schedules the restart.
+STAGED=0
+if ((UNIT_ACTIVE && TAR_IDX >= 0 && CODE_DIFFERS == 0)) && [[ -f $STATE/hps-system.carried ]]; then
+  smark=$(tr -cd '0-9' < "$STATE/hps-system.carried")
+  ssince=$($SYSTEMCTL show -p ActiveEnterTimestamp --value hps-ips.service 2> /dev/null || true)
+  ssince_e=$(date -d "$ssince" +%s 2> /dev/null || echo 0)
+  if [[ -n $smark ]] && ((ssince_e > 0 && ssince_e <= smark)); then STAGED=1; fi
+fi
 RESTART=no
-((CODE_DIFFERS)) && ((NORESTART == 0)) && [[ $FLOAT != on ]] && RESTART=yes
+((CODE_DIFFERS || STAGED)) && ((NORESTART == 0)) && [[ $FLOAT != on ]] && RESTART=yes
 SETTXT=""
 for k in $(printf '%s\n' "${!SETS[@]}" | sort); do SETTXT+="${SETTXT:+, }$k (${SETS[$k]} files)"; done
 step "manifest $SHORT from $FROM: ${#PATHS[@]} files, $NBYTES bytes ($(mib "$NBYTES") MiB), sha256 of the manifest as given"
 if ((TAR_IDX >= 0)); then
   if ((CODE_DIFFERS)); then step "the code: hps-system-${TAR_SHA:0:16} differs from the hps-system on this host${cur:+ (${cur:0:16})}; it is unpacked into hps-system.new and put in place by rename, the old one kept as hps-system.prev"
+  elif ((STAGED)); then step "the code: hps-system-${TAR_SHA:0:16} is the hps-system on this host already, put in place by an earlier carry that the running container has not started with yet; it is not fetched or replaced"
   else step "the code: hps-system-${TAR_SHA:0:16} is the hps-system on this host already; it is not fetched or replaced"; fi
 fi
 step "package sets: ${SETTXT:-none}; $PRESENT file(s) are in place with the right sha256 and are not fetched again"
-if ((CODE_DIFFERS)); then
+if ((CODE_DIFFERS || STAGED)); then
   step "the running container keeps the old hps-system (a bind mount of the directory: the old directory is now hps-system.prev) until hps-ips.service restarts"
   if [[ $RESTART == yes ]]; then step "hps-ips.service is restarted $DELAY seconds after this call (a timer of systemd, so that this answer leaves first); nothing is waited for"
   else step "no restart: the code is used by the next start of hps-ips.service on this host"; fi
 fi
 [[ -z $FLOAT_NOTE ]] || step "$FLOAT_NOTE"
 
-if ((${#NEEDED[@]} == 0)); then
+if ((${#NEEDED[@]} == 0)) && [[ $RESTART != yes ]]; then
   printf 'IPS-CARRY manifest=%s files=%d bytes=%d sets=%d code=same restart=no nothing-to-do\n' "$SHORT" "${#PATHS[@]}" "$NBYTES" "${#SETS[@]}"
   echo "IPS-CARRY nothing to do: everything the manifest lists is in place already"
   exit 0
@@ -207,8 +221,6 @@ avail=$(df -B1 --output=avail -- "$STATE" 2> /dev/null | tail -n 1 | tr -d ' ' |
 need=$((MARGIN + NEED_BYTES))
 ((CODE_DIFFERS)) && need=$((need + TARSIZE * 4))
 ((avail >= need)) || refuse "the state volume has $(mib "$avail") MiB free and the carry needs $(mib "$need") MiB: nothing was changed"
-UNIT_ACTIVE=0
-if $SYSTEMCTL is-active --quiet hps-ips.service 2> /dev/null; then UNIT_ACTIVE=1; fi
 if ((CODE_DIFFERS && UNIT_ACTIVE)) && [[ -f $STATE/hps-system.carried ]]; then
   mark=$(tr -cd '0-9' < "$STATE/hps-system.carried")
   since=$($SYSTEMCTL show -p ActiveEnterTimestamp --value hps-ips.service 2> /dev/null || true)
@@ -281,7 +293,7 @@ if [[ $RESTART == yes ]]; then
 fi
 printf 'IPS-CARRY manifest=%s files=%d bytes=%d sets=%d code=%s restart=%s done\n' "$SHORT" "${#PATHS[@]}" "$NBYTES" "${#SETS[@]}" "$([[ $CODE_DIFFERS == 1 ]] && echo replaced || echo same)" "$([[ $SCHED == yes ]] && echo scheduled || echo no)"
 echo "IPS-CARRY done: fetched $fetched, put in place $placed package file(s)$([[ $CODE_DIFFERS == 1 ]] && echo " and hps-system (id ${TAR_SHA:0:16}, the old one is hps-system.prev)")"
-if ((CODE_DIFFERS)); then
+if ((CODE_DIFFERS || STAGED)); then
   if [[ $SCHED == yes ]]; then echo "IPS-CARRY hps-ips.service restarts in $DELAY seconds; check with hps-bootstrap ips-status afterwards"
   else echo "IPS-CARRY the running container keeps the old code until hps-ips.service restarts"; fi
 fi

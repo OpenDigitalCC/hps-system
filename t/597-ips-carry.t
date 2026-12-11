@@ -243,7 +243,7 @@ f="$SERVE/${url#http://*/}"
 [[ -f $f ]] || exit 22
 cp -- "$f" "$out"
 EOF
-spew("$shim/systemctl", "#!/bin/bash\n[[ \$1 == is-active ]] && exit 0\n[[ \$1 == show ]] && { echo 'Thu 2020-01-01 00:00:00 UTC'; exit 0; }\necho \"systemctl \$*\" >> $root/calls\n");
+spew("$shim/systemctl", "#!/bin/bash\n[[ \$1 == is-active ]] && exit 0\n[[ \$1 == show ]] && { cat $root/since 2>/dev/null || echo 'Thu 2020-01-01 00:00:00 UTC'; exit 0; }\necho \"systemctl \$*\" >> $root/calls\n");
 spew("$shim/systemd-run", "#!/bin/bash\necho \"systemd-run \$*\" >> $root/calls\n");
 chmod 0755, "$shim/$_" for qw(curl systemctl systemd-run);
 {
@@ -271,6 +271,11 @@ chmod 0755, "$shim/$_" for qw(curl systemctl systemd-run);
     unlike(slurp("$root/calls"), qr/^systemctl restart/m, 'and is not run inline');
     ($rc, $out) = run_sh("bash $script --from $FROM --manifest $sum --apply");
     is($rc, 0, 'a repeat is exit 0');
+    unlike($out, qr/nothing to do/, 'a repeat before the unit has started again is not a no-op: the carried code is staged');
+    like($out, qr/code=same restart=scheduled done$/m, '... it schedules the restart');
+    spew("$root/since", "Fri 2999-01-01 00:00:00 UTC\n");
+    ($rc, $out) = run_sh("bash $script --from $FROM --manifest $sum --apply");
+    is($rc, 0, 'a repeat after the unit has started again is exit 0');
     like($out, qr/nothing to do/, '... and a no-op that says so');
 }
 {
