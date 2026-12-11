@@ -729,9 +729,12 @@ verb_discard() {
   if is_mounted; then
     while IFS= read -r -d '' name; do
       extra+=("$name")
-    done < <(find "$STATE_MOUNT" -mindepth 1 -maxdepth 1 ! -name lost+found -print0)
+    # A layer host receives the boot server's state as soon as the volume is mounted: .receive.lock, incoming and replica are
+    # the receiver's own names and hold copies the boot server pushes again. live and archive are a boot server's own state
+    # and are never discarded, and neither is any other name.
+    done < <(find "$STATE_MOUNT" -mindepth 1 -maxdepth 1 ! -name lost+found ! -name .receive.lock ! -name incoming ! -name replica -print0)
     if ((${#extra[@]})); then
-      refuse "$STATE_MOUNT is not empty: ${extra[*]} (only lost+found may be there); nothing was changed"
+      refuse "$STATE_MOUNT holds ${extra[*]} (only lost+found and the receiver's .receive.lock, incoming and replica may be there); nothing was changed"
     fi
   fi
   if ((!apply)); then

@@ -97,6 +97,32 @@ never() {
   [ -e "$W/active.hps-state" ]
 }
 
+@test "discard --apply: the receiver's lock, incoming and replica do not stop it (copies the boot server pushes again)" {
+  : > "$TEST_DIR/mnt/state/.receive.lock"
+  mkdir -p "$TEST_DIR/mnt/state/incoming" "$TEST_DIR/mnt/state/replica/gen-7" "$TEST_DIR/mnt/state/lost+found"
+  run timeout 30 bash "$SK" discard --apply
+  [ "$status" -eq 0 ]
+  [ ! -f "$W/hdr.fake-state" ]
+  [[ "${lines[-1]}" == *"discard done:"* ]]
+}
+
+@test "discard: refused when the volume holds a boot server's live state beside a replica" {
+  mkdir -p "$TEST_DIR/mnt/state/replica" "$TEST_DIR/mnt/state/live"
+  run timeout 30 bash "$SK" discard --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"/live"* ]]
+  unchanged
+  [ -f "$W/hdr.fake-state" ]
+}
+
+@test "discard: refused when the volume holds an archive" {
+  mkdir -p "$TEST_DIR/mnt/state/archive"
+  run timeout 30 bash "$SK" discard
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"/archive"* ]]
+  unchanged
+}
+
 @test "discard: an argument other than --apply is a usage error" {
   run timeout 30 bash "$SK" discard --yes
   [ "$status" -eq 2 ]

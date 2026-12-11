@@ -173,7 +173,9 @@ The way out, from the boot server:
 3. `hps-bootstrap state-key HOST init` makes a new volume and a new wrapped key.
 
 `discard` never touches a volume that may be opened. It refuses when any of `state.jwe`, `state.jwe.new` or `state.jwe.prev`
-exists, when a recovery key is recorded, and when the mounted volume holds a file other than `lost+found`.
+exists, when a recovery key is recorded, and when the mounted volume holds a file other than `lost+found`. The receiver's own names `.receive.lock`, `incoming` and
+`replica` do not stop it: a layer host receives the boot server's state as soon as the volume is mounted, and those are copies
+the boot server pushes again. `live`, `archive` and any other name are refused.
 
 ## Rotation
 
