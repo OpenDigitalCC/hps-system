@@ -2234,8 +2234,18 @@ line (`no kept bundle: /hps-persist/hps is not there ...` or `no usable kept bun
    disk boot; never an address the dispatcher sends), checks that the archive unpacks and has `init`, links it, runs `init`, and on a deployed
    host replaces the kept copy (the old one becomes `previous`).
 
-No image is built and no host is rebooted. A refresh that fails (the fetch, a bad archive, a failed `init`) leaves the running bundle and the
-kept copy as they were and says why: the new link is switched back and the kept copy is not written. `hps-node bundle-refresh <host>` prints the
+The refresh of a layer host takes a layer bundle or nothing. The layer's bundle holds the file `rollback-on-failure` and a node bundle does
+not; a host is a layer host when it was disk-booted (`hps.bundle=kept`), keeps a copy, or runs a layer bundle. Before the link is switched the
+refresh checks the fetched bundle for that file, and without it refuses with a line that names the boot server, what it gave (a node
+bundle, which holds `role`, or a bundle of no known kind) and its id. Nothing is linked and the kept copy is not touched.
+
+The boot server picks the bundle from the requester's host record (TYPE `BSL` or the Debian OS). The layer host that holds the boot server
+asks from an address of its own machine (the service address or the layer's), which has no neighbour entry and no record, so a request from
+an address of the boot server's own machine is served the layer bundle: the container runs only on a layer host.
+
+No image is built and no host is rebooted. A refresh that fails (the fetch, a bad archive, a bundle of the wrong kind, a failed `init`, a
+kept copy that cannot be written) leaves the running bundle and the kept copy as they were and says why: after the switch, the link is put
+back to the bundle that was running, whatever kind the new one is, and the kept copy is not written. `hps-node bundle-refresh <host>` prints the
 action's output, so the reason is on the operator's terminal. Guests, the bridge, the state volume and the container are not stopped by a refresh.
 A script that is already running keeps running the old file until it ends.
 

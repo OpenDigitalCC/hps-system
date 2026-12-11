@@ -469,8 +469,9 @@ if [[ "$cmd" == "node_bundle" ]]; then
   bundle_tmp="$(mktemp /tmp/node-bundle.XXXXXX)"
   trap 'rm -f "$bundle_tmp"' EXIT
   # which bundle: a host of TYPE BSL (or registered with the Debian OS) runs the bootstrap layer and gets the layer's
-  # bundle; every other host gets the node bundle (docs/BOOTSTRAP.md "The layer's bundle")
-  bundle_variant="$(node_bundle_variant "$(host_registry "$mac" get TYPE 2>/dev/null || true)" "$(host_registry "$mac" get os_id 2>/dev/null || true)")"
+  # bundle; every other host gets the node bundle (docs/BOOTSTRAP.md "The layer's bundle"). A request from an address of
+  # this machine is the layer host that holds the boot server (it is not in the registry under any MAC of its own)
+  bundle_variant="$(node_bundle_variant "$(host_registry "$mac" get TYPE 2>/dev/null || true)" "$(host_registry "$mac" get os_id 2>/dev/null || true)" "${REMOTE_ADDR:-}")"
   if ! node_bundle_tar "" "$bundle_variant" > "$bundle_tmp"; then
     cgi_auto_fail "$cmd: the bundle cannot be built on this IPS" 500 "Internal Server Error"
     exit 1

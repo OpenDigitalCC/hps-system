@@ -72,12 +72,23 @@ node_bundle_tar() {
     | gzip -n
 }
 
-# node_bundle_variant <type> <os_id>: the variant of the bundle a host gets, node or layer. A host whose registered TYPE has
+# node_bundle_from_this_machine <address>: succeeds when the address a request came from is one of this machine's own. The
+# boot server runs only on a layer host (a container with the host's network, docs/BOOTSTRAP.md), so a request from one of
+# its own addresses, the service address or the layer's, is the layer host that holds it. The boot server cannot name that
+# host by MAC: the neighbour table has no entry for a local address, so the registry finds no record.
+node_bundle_from_this_machine() {
+  local from="${1:-}"
+  [[ -n "$from" ]] || return 1
+  ip -o addr show 2> /dev/null | awk -v a="$from" '{ sub(/\/.*/, "", $4); if ($4 == a) found = 1 } END { exit !found }'
+}
+
+# node_bundle_variant <type> <os_id> [from]: the variant of the bundle a host gets, node or layer. A host whose registered TYPE has
 # the word BSL (the bootstrap layer of a disk host) gets the layer's bundle, and so does one registered with the Debian OS
-# (the deployment boot, os_id x86_64:debian:13): both run the layer.
+# (the deployment boot, os_id x86_64:debian:13): both run the layer. So does a request from an address of the boot server's
+# own machine (from, the CGI's REMOTE_ADDR): the layer host that holds the boot server.
 node_bundle_variant() {
-  local type="${1:-}" os_id="${2:-}"
-  if [[ ",${type}," == *,BSL,* || "$os_id" == *:debian:* ]]; then
+  local type="${1:-}" os_id="${2:-}" from="${3:-}"
+  if [[ ",${type}," == *,BSL,* || "$os_id" == *:debian:* ]] || node_bundle_from_this_machine "$from"; then
     printf 'layer\n'
   else
     printf 'node\n'

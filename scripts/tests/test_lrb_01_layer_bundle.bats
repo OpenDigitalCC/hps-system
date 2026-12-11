@@ -598,6 +598,82 @@ F
   [ ! -e "$HPS_KEEP_DIR/bundle-$F.tar.gz" ]
 }
 
+# a bundle of the node kind: an init and a role, and no rollback-on-failure
+node_mini() {
+  local d="$TEST_DIR/mini-$1"
+  mkdir -p "$d"
+  printf '#!/bin/sh\necho "init:%s $*" >> "$CALLS"\nexit 0\n' "$1" > "$d/init"
+  chmod +x "$d/init"
+  printf 'role\n' > "$d/role"
+  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$d" -czf "$TEST_DIR/serve/$1.tgz" .
+  sha256sum "$TEST_DIR/serve/$1.tgz" | cut -c1-16
+}
+
+@test "refresh: a bundle that is not a layer bundle is refused on a layer host, and the old bundle stays live and kept" {
+  A=$(mini_bundle a 0)
+  mkdir -p "$HPS_KEEP_DIR"
+  cp "$TEST_DIR/serve/a.tgz" "$TEST_DIR/serve/bundle.tgz"
+  BS > /dev/null
+  : > "$CALLS"
+  N=$(node_mini n)
+  cp "$TEST_DIR/serve/n.tgz" "$TEST_DIR/serve/bundle.tgz"
+  run BS refresh
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"gave a node bundle"*"id $N"*"not a layer bundle"*"refused"* ]]
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$A" ]
+  [ "$(cat "$HPS_KEEP_DIR/current")" = "$A" ]
+  [ ! -e "$HPS_RUN_DIR/b/$N" ]
+  [ -f "$HPS_RUN_DIR/bundle/rollback-on-failure" ]
+  ! grep -q '^init:' "$CALLS"
+  # the same on a disk boot that has no kept directory yet, told by the kernel line
+  rm -rf "$HPS_KEEP_DIR" "$HPS_RUN_DIR/bundle.tar.gz"
+  echo "BOOT_IMAGE=/vmlinuz hps.bundle=kept hps.ips=10.9.9.9" > "$HPS_CMDLINE"
+  run BS refresh
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not a layer bundle"* ]]
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$A" ]
+}
+
+@test "refresh: a node that is not a layer host (no kept directory, no layer bundle running) still takes a node bundle" {
+  N=$(node_mini n)
+  cp "$TEST_DIR/serve/n.tgz" "$TEST_DIR/serve/bundle.tgz"
+  run BS refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -q '^init:n refresh' "$CALLS"
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$N" ]
+}
+
+@test "refresh: a kept copy that cannot be written after a good init puts the old bundle back" {
+  A=$(mini_bundle a 0)
+  mkdir -p "$HPS_KEEP_DIR"
+  cp "$TEST_DIR/serve/a.tgz" "$TEST_DIR/serve/bundle.tgz"
+  BS > /dev/null
+  B=$(mini_bundle b 0)
+  cp "$TEST_DIR/serve/b.tgz" "$TEST_DIR/serve/bundle.tgz"
+  printf '#!/bin/bash\ncase "$*" in *bundle-*.tar.gz.new*) exit 1 ;; esac\nexec /bin/cp "$@"\n' > "$TEST_DIR/bin/cp"
+  chmod +x "$TEST_DIR/bin/cp"
+  run BS refresh
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"kept copy of bundle $B could not be written"*"is b/$A again"* ]]
+  [ "$(readlink "$HPS_RUN_DIR/bundle")" = "b/$A" ]
+  [ "$(cat "$HPS_KEEP_DIR/current")" = "$A" ]
+}
+
+@test "the variant: a request from an address of the boot server's own machine is served the layer bundle, a remote one is not" {
+  source "$ROOT/lib/functions.d/node-bundle-functions.sh"
+  printf '#!/bin/bash\nprintf "1: lo    inet 127.0.0.1/8 scope host lo\\n2: br-prov    inet 10.140.1.1/24 scope global br-prov\\n2: br-prov    inet 10.140.1.21/24 scope global br-prov\\n"\n' > "$TEST_DIR/bin/ip"
+  chmod +x "$TEST_DIR/bin/ip"
+  PATH="$TEST_DIR/bin:$PATH"
+  [ "$(node_bundle_variant '' '' 10.140.1.1)" = layer ]
+  [ "$(node_bundle_variant '' '' 10.140.1.21)" = layer ]
+  [ "$(node_bundle_variant '' '' 127.0.0.1)" = layer ]
+  [ "$(node_bundle_variant '' '' 10.140.1.22)" = node ]
+  [ "$(node_bundle_variant '' '' 10.140.1.2)" = node ]
+  [ "$(node_bundle_variant '' '' '')" = node ]
+  [ "$(node_bundle_variant CNH x86_64:nixos:26.05 10.140.1.22)" = node ]
+  grep -q '"${REMOTE_ADDR:-}")"' "$ROOT/http/cgi-bin/boot_manager.sh"
+}
+
 @test "refresh on a disk boot fetches from IPS_ADDRESS of bootstrap.conf, never from the dispatcher" {
   A=$(mini_bundle a 0)
   mkdir -p "$HPS_KEEP_DIR"

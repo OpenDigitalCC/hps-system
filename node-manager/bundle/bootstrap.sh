@@ -24,8 +24,10 @@
 #   5. run <bundle>/init
 #   6. on a host that keeps a copy (the directory $HPS_KEEP_DIR exists: the layer's hps-persist), replace the kept copy
 #      when init succeeded: the archive, this script, the id; the previous one stays
-# The layer's bundle holds the file rollback-on-failure: when its init fails on a refresh, the link is put back to the
-# bundle that was running and the kept copy is not touched.
+# The layer's bundle holds the file rollback-on-failure, which is also what marks it as the layer's. A refresh of a
+# layer host (disk boot, a kept copy, or a running layer bundle) links nothing that lacks that file: it says what it
+# was given and changes nothing. A refresh whose init fails, or whose kept copy cannot be written, puts the link back
+# to the bundle that was running and does not touch the kept copy.
 #
 # local (a disk boot): no network, no fetch. The kept archive is checked against its id (the first 16 hex digits of
 # its sha256), unpacked, linked, and its init is run at once. The current copy is tried, then the previous one.
@@ -198,17 +200,29 @@ start_bundle() {
   _rc=0
   bash "$RUN/bundle/init" "$MODE" < /dev/null || _rc=$?
   if [ "$_rc" -ne 0 ]; then
-    if [ "$MODE" = refresh ] && [ -f "$RUN/b/$_id/rollback-on-failure" ] && [ -n "$old" ] && [ -d "$RUN/$old" ]; then
-      ln -sfn "$old" "$RUN/bundle.new"
-      mv -T "$RUN/bundle.new" "$RUN/bundle"
+    # any refresh that fails after the swap puts the bundle that was running back, whatever kind the new one is
+    if roll_back; then
       log "error: init of bundle $_id failed (exit $_rc); $RUN/bundle is $old again and the kept copy is as it was"
     fi
     exit "$_rc"
   fi
   if [ "$MODE" != local ] && [ -n "$_ar" ]; then
-    keep_copy "$_id" "$_ar" || exit 1
+    if ! keep_copy "$_id" "$_ar"; then
+      if roll_back; then
+        log "error: the kept copy of bundle $_id could not be written; $RUN/bundle is $old again"
+      fi
+      exit 1
+    fi
   fi
   exit 0
+}
+
+# roll_back: a refresh puts the link back to the bundle it replaced ($old). Fails (and does nothing) on any other start,
+# or when there was no bundle before, or when its directory is gone.
+roll_back() {
+  [ "$MODE" = refresh ] && [ -n "$old" ] && [ -d "$RUN/$old" ] || return 1
+  ln -sfn "$old" "$RUN/bundle.new"
+  mv -T "$RUN/bundle.new" "$RUN/bundle"
 }
 
 # ---- keep: the live bundle into the kept copy (the layer's deployment, from the RAM boot that fetched it)
@@ -279,5 +293,15 @@ case "$rc" in
   1) rm -f "$tmp"; die "the bundle does not unpack" ;;
   *) rm -f "$tmp"; die "the bundle has no init" ;;
 esac
+# a refresh of the layer takes a layer bundle or nothing: the layer's bundle holds rollback-on-failure, a node bundle does
+# not. The host is the layer's when this is a disk boot (hps.bundle=kept), when it keeps a copy, or when the bundle that
+# runs is a layer bundle. A bundle of another kind is not linked: the running bundle and the kept copy stay as they are.
+if [ "$MODE" = refresh ] && { [ "$bundle_word" = kept ] || [ -d "$KEEP" ] || [ -f "$RUN/bundle/rollback-on-failure" ]; } \
+  && [ ! -f "$RUN/b/$id/rollback-on-failure" ]; then
+  if [ -f "$RUN/b/$id/role" ]; then given="a node bundle (it holds role)"; else given="a bundle of no known kind"; fi
+  if [ "$(readlink "$RUN/bundle" 2> /dev/null)" != "b/$id" ]; then rm -rf "$RUN/b/$id"; fi
+  rm -f "$tmp"
+  die "the boot server $ips gave $given, id $id, not a layer bundle (no rollback-on-failure): refused; the running bundle and the kept copy are as they were. Ask the boot server's operator: it does not know this host as a layer host"
+fi
 mv -f "$tmp" "$RUN/bundle.tar.gz"
 start_bundle "$id" "$RUN/bundle.tar.gz"
