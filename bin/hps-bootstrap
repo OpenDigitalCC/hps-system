@@ -136,7 +136,7 @@ On a host with no wrapped key and no state volume yet (deployed with no --key-se
 says that state-key HOST init is next; a host whose volume exists and has no wrapped key is refused.
 state-key HOST discard [--apply] undoes a volume that init left half made (a LUKS header on the state device, no state.jwe): a dry run unless
 --apply. It is refused when state.jwe, state.jwe.new or state.jwe.prev exists, when a recovery key is recorded, when the state device holds no
-LUKS2 header, and when the mounted volume holds anything but lost+found. With --apply it unmounts the state mount, closes the mapping and erases
+LUKS2 header, and when the mounted volume holds anything but lost+found, a received replica and the loaded image. With --apply it unmounts the state mount, closes the mapping and erases
 the header with wipefs; the last line says that state-key HOST init can be run again.
 disk-show HOST reads the boot disks of a deployed host (TYPE BSL), RAM-booted or started from its disks, and changes nothing on the host (it records the slot images in the registry, below): lsblk with
 size, type, filesystem, labels, partition type and serial; the md arrays; for each EFI system partition (mounted read only for the read)

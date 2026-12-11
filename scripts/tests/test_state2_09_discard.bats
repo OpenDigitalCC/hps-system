@@ -99,7 +99,8 @@ never() {
 
 @test "discard --apply: the receiver's lock, incoming and replica do not stop it (copies the boot server pushes again)" {
   : > "$TEST_DIR/mnt/state/.receive.lock"
-  mkdir -p "$TEST_DIR/mnt/state/incoming" "$TEST_DIR/mnt/state/replica/gen-7" "$TEST_DIR/mnt/state/lost+found"
+  mkdir -p "$TEST_DIR/mnt/state/incoming" "$TEST_DIR/mnt/state/replica/gen-7" "$TEST_DIR/mnt/state/lost+found" "$TEST_DIR/mnt/state/containers/storage"
+  : > "$TEST_DIR/mnt/state/image-loaded"
   run timeout 30 bash "$SK" discard --apply
   [ "$status" -eq 0 ]
   [ ! -f "$W/hdr.fake-state" ]

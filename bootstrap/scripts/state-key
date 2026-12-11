@@ -731,10 +731,12 @@ verb_discard() {
       extra+=("$name")
     # A layer host receives the boot server's state as soon as the volume is mounted: .receive.lock, incoming and replica are
     # the receiver's own names and hold copies the boot server pushes again. live and archive are a boot server's own state
-    # and are never discarded, and neither is any other name.
-    done < <(find "$STATE_MOUNT" -mindepth 1 -maxdepth 1 ! -name lost+found ! -name .receive.lock ! -name incoming ! -name replica -print0)
+    # and are never discarded, and neither is any other name. containers and image-loaded are the warm preparation's: the
+    # boot server image loaded from its archive on hps-persist (ips-image), loaded again after the next init.
+    done < <(find "$STATE_MOUNT" -mindepth 1 -maxdepth 1 ! -name lost+found ! -name .receive.lock ! -name incoming ! -name replica \
+      ! -name containers ! -name image-loaded ! -name image-loaded.new -print0)
     if ((${#extra[@]})); then
-      refuse "$STATE_MOUNT holds ${extra[*]} (only lost+found and the receiver's .receive.lock, incoming and replica may be there); nothing was changed"
+      refuse "$STATE_MOUNT holds ${extra[*]} (only lost+found, the receiver's .receive.lock, incoming and replica, and the loaded image's containers and image-loaded may be there); nothing was changed"
     fi
   fi
   if ((!apply)); then
@@ -749,7 +751,8 @@ verb_discard() {
     return 0
   fi
   if is_mounted; then
-    umount "$STATE_MOUNT" || refuse "$STATE_MOUNT is busy or could not be unmounted; nothing more was changed"
+    # The loaded image's store can leave a mount of its own below the state mount: the second try takes those with it.
+    umount "$STATE_MOUNT" 2> /dev/null || umount -R "$STATE_MOUNT" || refuse "$STATE_MOUNT is busy or could not be unmounted; nothing more was changed"
     log "unmounted $STATE_MOUNT"
   fi
   if is_open; then
