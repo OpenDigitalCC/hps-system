@@ -166,11 +166,22 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
 
 @test "a container store that root has not used since the boot is not opened: refused with podman not called" {
   rm -f "$TEST_DIR/ips-store-used"
+  printf '#!/bin/bash\nexit 3\n' > "$TEST_DIR/bin/unit-inactive"
+  chmod +x "$TEST_DIR/bin/unit-inactive"
   : > "$TEST_DIR/calls"
-  run bash "$S" hps-onboard list
+  HPS_IPS_SYSTEMCTL="$TEST_DIR/bin/unit-inactive" run bash "$S" hps-onboard list
   [ "$status" -eq 3 ]
   [[ "$output" == *"the container store has not been used since the boot"* ]]
   [ ! -s "$TEST_DIR/calls" ]
+}
+
+@test "no mark but hps-ips.service active (a unit started by an older prepare): ips-op does not refuse for the store, and the mark is written" {
+  rm -f "$TEST_DIR/ips-store-used"
+  printf '#!/bin/bash\nexit 0\n' > "$TEST_DIR/bin/unit-active"
+  chmod +x "$TEST_DIR/bin/unit-active"
+  HPS_IPS_SYSTEMCTL="$TEST_DIR/bin/unit-active" run bash "$S" hps-onboard list
+  [[ "$output" != *"the container store has not been used since the boot"* ]]
+  [ -f "$TEST_DIR/ips-store-used" ]
 }
 
 @test "a state volume that is not mounted, no storage configuration, and a container that is not running are refused" {

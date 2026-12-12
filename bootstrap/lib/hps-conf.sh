@@ -145,9 +145,15 @@ ips_store_marker() {
   printf '%s' "${HPS_IPS_STORE_MARKER:-${conf%/*}/ips-store-used}"
 }
 
-# ips_store_used: the mark is there (the store was initialised by root since the boot)
+# ips_store_used: the mark is there, or hps-ips.service is active (the store was initialised by root since the boot). A unit that is running
+# proves it: a host that started the unit under a prepare older than the mark has none, and must not lose its status reads until the unit's next
+# start. The mark is then written for the next call; the write may fail (the executor may not write there) and is not needed for the answer.
+# Test hook: HPS_IPS_SYSTEMCTL (the systemctl command).
 ips_store_used() {
-  [[ -f $(ips_store_marker) ]]
+  [[ -f $(ips_store_marker) ]] && return 0
+  "${HPS_IPS_SYSTEMCTL:-systemctl}" is-active --quiet hps-ips.service 2> /dev/null || return 1
+  ips_store_mark 2> /dev/null || true
+  return 0
 }
 
 # ips_store_mark: write the mark (failure to write it is not an error: the status reads then say the store is not known)

@@ -238,9 +238,14 @@ JSON
 
 @test "a mounted volume whose container store was never used: podman is not called once, the line says so, the rest is answered" {
   rm -f "$TEST_DIR/ips-store-used"
+  printf '#!/bin/bash\nexit 3\n' > "$TEST_DIR/bin/unit-inactive"
+  printf '#!/bin/bash\nexit 0\n' > "$TEST_DIR/bin/unit-active"
+  chmod +x "$TEST_DIR/bin/unit-inactive" "$TEST_DIR/bin/unit-active"
+  export HPS_IPS_SYSTEMCTL="$TEST_DIR/bin/unit-inactive"
   : > "$TEST_DIR/calls"
   run bash "$S"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ ! -e "$TEST_DIR/ips-store-used" ]
   [[ "$output" == *"container: not known (the container store has not been used yet since the boot)"* ]]
   [[ "$output" == *"state volume: mounted at $STATE"* ]]
   [[ "$output" == *"bridge: br-ips   address: 10.9.0.5/24"* ]]
@@ -250,6 +255,17 @@ JSON
   run bash "$S"
   [[ "$output" == *"container: running"* ]]
   [ "$(grep -c '^podman' "$TEST_DIR/calls")" -ge 1 ]
+}
+
+@test "no mark but hps-ips.service active (a unit started by an older prepare): podman is asked as before, and the mark is written" {
+  rm -f "$TEST_DIR/ips-store-used"
+  printf '#!/bin/bash\nexit 0\n' > "$TEST_DIR/bin/unit-active"
+  chmod +x "$TEST_DIR/bin/unit-active"
+  HPS_IPS_SYSTEMCTL="$TEST_DIR/bin/unit-active" run bash "$S"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"container: running"* ]]
+  [ "$(grep -c '^podman' "$TEST_DIR/calls")" -ge 1 ]
+  [ -f "$TEST_DIR/ips-store-used" ]
 }
 
 @test "a bridge that does not exist is said; a bad STATE_MOUNT is refused" {

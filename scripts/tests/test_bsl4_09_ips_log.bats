@@ -84,6 +84,9 @@ snap() { (cd "$TEST_DIR" && find state -type f -exec sha256sum {} + | sort -k2; 
 
 @test "a container store that root has not used since the boot is not opened: the files are read, podman is not called" {
   rm -f "$TEST_DIR/ips-store-used"
+  printf '#!/bin/bash\nexit 3\n' > "$TEST_DIR/bin/unit-inactive"
+  chmod +x "$TEST_DIR/bin/unit-inactive"
+  export HPS_IPS_SYSTEMCTL="$TEST_DIR/bin/unit-inactive"
   : > "$TEST_DIR/calls"
   run bash "$S"
   [ "$status" -eq 0 ]

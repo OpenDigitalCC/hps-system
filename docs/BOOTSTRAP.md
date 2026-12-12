@@ -1079,7 +1079,8 @@ remote 10.9.0.0/24 2
 - The unit state, the restart count, and the container's state from podman (through the layer's `storage.conf`; `none`, or `not known` while the
   unit has not started since the boot and the file is not there). Podman is asked only when root has used the container store since the boot: the
   mark `ips-store-used` beside the `storage.conf` (`/run/hps/`), which `bootstrap-ips-prepare` and `bootstrap-ips-load` write after their first podman
-  call of the boot. Before that the line is `container: not known (the container store has not been used yet since the boot)`, and `ips-status`,
+  call of the boot, or while `hps-ips.service` is active (a unit started by an older `bootstrap-ips-prepare` has no mark; the scripts then write it
+  when they can). Before that the line is `container: not known (the container store has not been used yet since the boot)`, and `ips-status`,
   `ips-log` and `ips-op` run no podman: the agent's executor has no `CAP_MKNOD`, and the first podman call after a boot records the overlay driver's
   check in the runroot (`/run/hps-ips/containers`) for every later podman, root's in `hps-ips.service` included. `bootstrap-ips-load` runs all of its podman
   calls as a transient unit. If `podman load` in `bootstrap-ips-prepare` still ends with `kernel does not support overlay fs`, the script says so in one
