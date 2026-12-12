@@ -283,6 +283,17 @@ SKIP: {
     like($text, qr/bsl-a \(525400000011\): holds generation \d+, \d+ behind; last confirmed/, '... and each target');
     like($text, qr/last error \(10 s ago\): .*boom/, '... and its last error');
     $nodes->allow($A, 'status');
+
+    # a host whose key ips_state_target is off is no target: the status leaves it out of the targets and says so in one line
+    $reg->host_set($B, 'ips_state_target', 'off');
+    $rep = HPS::State::report(registry => $reg, root => $src, now => sub { $NOW + 10 });
+    is_deeply([ map { $_->{name} } @{ $rep->{targets} } ], ['bsl-a'], 'ips_state_target off: the host is not among the targets');
+    is_deeply($rep->{not_targets}, [ { name => 'bsl-b', mac => $B } ], '... and is named as not a target');
+    $text = HPS::State::report_text($rep);
+    like($text, qr/^bsl-b \(\Q$B\E\): not a state target \(ips_state_target off\)$/m, '... one line in the text');
+    unlike($text, qr/^bsl-b .*holds generation/m, '... and no generation for it');
+    $reg->host_unset($B, 'ips_state_target');
+    unlike(HPS::State::report_text(HPS::State::report(registry => $reg, root => $src, now => sub { $NOW })), qr/not a state target/, 'no key: no such line');
 }
 
 # --- the first status of a boot server that has pushed to nobody ---------------------------------------------------------------------------------------

@@ -59,7 +59,23 @@ sub once (%a) {
     my $interval = $a{interval} // DEFAULT;
     my $log      = $a{logger} // sub { };
     my @t = HPS::State::targets($reg);
-    return { action => 'none', behind => [], opened => [], resolved => [] } unless @t;
+    # A host that stopped being a target (its host key ips_state_target is off) gets no copy: the state-lag issue opened for it while it was
+    # one is resolved here (not while the state is frozen, which refuses every write of an issue).
+    my @off_resolved;
+    if (!HPS::Freeze::info($reg->config_base)) {
+        for my $h (HPS::State::off_hosts($reg)) {
+            my $key = _issue_key($issues, $h->{name});
+            my $done = 0;
+            eval {
+                return unless $issues->find_open($key);
+                $issues->resolve_key($key, 'hps-state-sync', resolution => { by => 'monitor', action => 'the host is not a state target',
+                    result => 'the host key ips_state_target is off' });
+                $done = 1;
+            };
+            push @off_resolved, $h->{name} if $done;
+        }
+    }
+    return { action => 'none', behind => [], opened => [], resolved => [@off_resolved] } unless @t;
     # ctrl-exec writes its own files; this moves the counter for them (HPS::State::count_external).
     HPS::State::count_external($a{root}) if defined $a{root};
     my $gen = HPS::Generation::current($reg->config_base);
@@ -121,7 +137,7 @@ sub once (%a) {
             push @opened, $t->{name} if $done;
         }
     }
-    my %r = (generation => $gen, behind => \@behind, opened => \@opened, resolved => \@resolved, errors => \@errors);
+    my %r = (generation => $gen, behind => \@behind, opened => \@opened, resolved => [ @off_resolved, @resolved ], errors => \@errors);
     return { %r, action => 'in-step' } unless @behind;
     # Every target that is behind has refused and is waiting out its back-off (HPS::State::_failed): a job would
     # only skip them. The pass that finds one due queues it.

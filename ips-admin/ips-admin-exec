@@ -94,6 +94,7 @@ bs_options() {
     ips-net) echo "--bridge --address --service-address --default --allow-op --deny-op --apply" ;;
     ips-image) echo "--archive --image --remove --apply" ;;
     ips-float) echo "--json --enable --disable --rank --hold --release --move --apply" ;;
+    ips-state-target) echo "--off --on --apply" ;;
     ips-log) echo "--program --lines --grep" ;;
     ips-resources) echo "--set --all --prune --recheck --dry-run --apply" ;;
     ips-carry) echo "--from --manifest --no-restart --apply" ;;
@@ -183,14 +184,14 @@ case "$TOOL" in
   hps-bootstrap)
     # hps-bootstrap VERB ...: the bootstrap layer's hosts, from a boot server that is not the developer's machine. Open: the verbs that
     # act on a host or read (deploy, update, disk-show, state-key, key-server, cluster-vm, host-vm-*, ips-net, ips-image, ips-seed,
-    # ips-resources, ips-status, ips-log, ips-op, ips-float, image-list, image-prune, image-export, image-import), build with --dry-run
+    # ips-resources, ips-status, ips-log, ips-op, ips-float, ips-state-target, image-list, image-prune, image-export, image-import), build with --dry-run
     # or --rebuild-check, sync with --dry-run. Closed: ips-standdown (it runs in the old container, on its own machine), a real build
     # and a real sync (long and heavy: run on the boot server), ips-op --input (hps-bootstrap-ips-op-input is its form), and every option
     # that names a path (bs_check_options).
     BIN=hps-bootstrap
     BS_VERB="${1:-}"
     case "$BS_VERB" in
-      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-list | ips-net | ips-image | ips-seed | ips-carry | ips-resources | ips-status | ips-log | ips-float | image-list | image-prune | image-export | image-import) ;;
+      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-list | ips-net | ips-image | ips-seed | ips-carry | ips-resources | ips-status | ips-log | ips-float | ips-state-target | image-list | image-prune | image-export | image-import) ;;
       ips-op)
         [[ "${2:-}" != -* ]] || refuse "hps-bootstrap ips-op takes a host first"
         [[ "${3:-}" != --input ]] || refuse "hps-bootstrap ips-op --input is the tool hps-bootstrap-ips-op-input: hps-op --cred FILE --input hps-bootstrap-ips-op-input HOST VERB [ARG ...]" ;;
@@ -447,7 +448,7 @@ bs_frozen_open() {
     ips-op)
       [[ $# -ge 2 ]] || return 1
       frozen_open "$2" "${@:3}"; return ;;
-    deploy | update | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | ips-net | ips-image | ips-float | ips-resources | ips-seed | ips-carry | image-prune | image-export | image-import)
+    deploy | update | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | ips-net | ips-image | ips-float | ips-state-target | ips-resources | ips-seed | ips-carry | image-prune | image-export | image-import)
       # The cutover runs these three with --apply while this boot server is frozen (docs/BOOTSTRAP.md, "The single-host
       # cutover": the level seed of step 8, the resources of step 5 repeated, and the way back of step 9). They write on
       # the host and nothing in this boot server's state.

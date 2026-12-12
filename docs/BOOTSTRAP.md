@@ -444,7 +444,7 @@ tools of the `ips-admin` gate (`ips-admin/ips-admin-exec`), so `hps-op --cred FI
 verb on the boot server that serves the API.
 
 - **Admitted.** `deploy`, `update`, `disk-show`, `state-key`, `key-server`, `cluster-vm`, `host-vm-add`, `host-vm-change`, `host-vm-remove`, `host-vm-start`, `host-vm-stop`,
-  `host-vm-list`, `ips-net`, `ips-image`, `ips-seed`, `ips-resources`, `ips-status`, `ips-log`, `ips-op`, `ips-float`, `image-list`, `image-prune`, `image-export`, `image-import`,
+  `host-vm-list`, `ips-net`, `ips-image`, `ips-seed`, `ips-resources`, `ips-status`, `ips-log`, `ips-op`, `ips-float`, `ips-state-target`, `image-list`, `image-prune`, `image-export`, `image-import`,
   `build --dry-run` and `build --rebuild-check`, and `sync --dry-run`.
 - **Refused, with a line that says why.** `ips-standdown` (it is run in the container of the old boot server, on its own machine), a `build` that is not a dry run or a rebuild check and a
   `sync` that is not a dry run (long and heavy: run them on the boot server), `ips-op --input` through the plain tool (its form is `hps-bootstrap-ips-op-input`, below), and every other word as a verb.
@@ -1571,6 +1571,11 @@ The decision loop (piece 3):
   decides, once a second, whether this host's boot server runs. A unit that runs when the switch is set is left running. `hps-bootstrap ips-float HOST
   --enable` and `--disable` set it, `--rank N` sets `IPS_FLOAT_RANK` (1 to 999), `--hold` and `--release` make and remove the hold mark; each is a call of
   the layer script `bootstrap-ips-float` (allowlisted), one option at a time, a dry run unless `--apply`, and none starts or stops a unit.
+- `hps-bootstrap ips-state-target HOST --off | --on [--apply]` says whether this boot server sends its state to the layer host. `--off` writes the host key
+  `ips_state_target=off` in the registry and nothing on the host (a dry run unless `--apply`): `HPS::State::targets` leaves the host out, so `hps-state push`,
+  the freeze check and `hps-state-sync` no longer count it, `hps-state status` prints `NAME (MAC): not a state target (ips_state_target off)`, and the
+  next pass of `hps-state-sync` resolves a `state-lag` issue open for it. It is for a layer host that runs a boot server of another cluster and refuses every copy.
+  `--on` removes the key. `--off` is refused (exit 3) for a float instance (`ips_float` on) and for the host named by `ips_active_host`. Output: `IPS-STATE-TARGET host=NAME state-target=off|on was-state-target=on|off`, with `dry-run` and `DRY-RUN nothing was changed` for a dry run.
 - Every rule is one function, `HPS::Float::decide`, which takes the own state, the peers table, the probe's result (the DHCP probe and the holder check), the router check's result, the
   clock, the settings and the decision's memory, and returns one action with a reason: `stay-warm`, `stay-active`, `wait`, `takeover`, `start-alone`,
   `refuse-no-router`, `demote` or `held`. `t/587-float-decide.t` drives it with no network and no systemd.

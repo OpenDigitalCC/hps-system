@@ -329,6 +329,43 @@ refused(4, qr/no host named nobody/, 'ips-float on no host', sub { $d->ips_float
     refused(3, qr/not a bootstrap layer host/, '--enable on a TCH host', sub { $d->ips_float(host => 'tch1', enable => 1) });
 }
 
+# ---- ips-state-target: the registry key only, a dry run unless apply
+{
+    my $mac = '525400aabb01';
+    my $k = @calls;
+    $r = $d->ips_state_target(host => 'bsl1', off => 1);
+    is($r->{rc}, 0, 'ips-state-target --off: a dry run exits 0');
+    is($r->{stdout}, "IPS-STATE-TARGET host=bsl1 state-target=off was-state-target=on dry-run\nDRY-RUN nothing was changed\n", '... and says what it would do');
+    ok(!defined $reg->host_get($mac, 'ips_state_target'), '... and the key is not written');
+    $r = $d->ips_state_target(host => 'bsl1', off => 1, apply => 1);
+    is($r->{stdout}, "IPS-STATE-TARGET host=bsl1 state-target=off was-state-target=on\n", '--off --apply: one line');
+    is($reg->host_get($mac, 'ips_state_target'), 'off', '... the key is off');
+    is(scalar @calls, $k, '... and no call reached the host');
+    $r = $d->ips_state_target(host => 'bsl1', on => 1);
+    is($r->{stdout}, "IPS-STATE-TARGET host=bsl1 state-target=on was-state-target=off dry-run\nDRY-RUN nothing was changed\n", '--on dry run: names the change');
+    is($reg->host_get($mac, 'ips_state_target'), 'off', '... and the key is still off');
+    $r = $d->ips_state_target(host => 'bsl1', on => 1, apply => 1);
+    is($r->{stdout}, "IPS-STATE-TARGET host=bsl1 state-target=on was-state-target=off\n", '--on --apply: one line');
+    ok(!defined $reg->host_get($mac, 'ips_state_target'), '... the key is removed');
+    $r = $d->ips_state_target(host => 'bsl1', on => 1, apply => 1);
+    like($r->{stdout}, qr/state-target=on was-state-target=on\n\z/, '--on again: nothing to remove, no error');
+    refused(2, qr/one of --off and --on is needed/, 'neither --off nor --on', sub { $d->ips_state_target(host => 'bsl1') });
+    refused(2, qr/do not go together/, '--off with --on', sub { $d->ips_state_target(host => 'bsl1', off => 1, on => 1) });
+    refused(3, qr/not a bootstrap layer host/, '--off on a TCH host', sub { $d->ips_state_target(host => 'tch1', off => 1) });
+    refused(4, qr/no host named nobody/, '--off on no host', sub { $d->ips_state_target(host => 'nobody', off => 1) });
+    $reg->host_set($mac, 'ips_float', 'on');
+    refused(3, qr/float instance \(ips_float on\)/, '--off --apply on a float instance', sub { $d->ips_state_target(host => 'bsl1', off => 1, apply => 1) });
+    refused(3, qr/float instance/, '--off as a dry run on a float instance', sub { $d->ips_state_target(host => 'bsl1', off => 1) });
+    ok(!defined $reg->host_get($mac, 'ips_state_target'), '... and the key is not written');
+    $reg->host_set($mac, 'ips_float', 'off');
+    $reg->cluster_set('c1', 'ips_active_host', 'bsl1');
+    refused(3, qr/holds the boot server \(ips_active_host\)/, '--off on the host that holds the boot server', sub { $d->ips_state_target(host => 'bsl1', off => 1, apply => 1) });
+    $r = $d->ips_state_target(host => 'bsl1', on => 1);
+    is($r->{rc}, 0, '--on is not refused for the active host');
+    $reg->cluster_unset('c1', 'ips_active_host');
+    $reg->host_unset($mac, 'ips_float');
+}
+
 local $main::RC = 3;
 $r = $d->ips_net(host => 'bsl1', bridge => 'br-ips', address => '10.9.0.5/24');
 is($r->{rc}, 3, 'the exit code of the node script is returned');

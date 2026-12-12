@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -47,7 +47,8 @@ Usage:
   hps-bootstrap ips-float HOST [--json]
   hps-bootstrap ips-float HOST --enable | --disable | --rank N | --hold | --release [--apply]
   hps-bootstrap ips-float HOST --move [--apply]                 (on the active boot server, in its container: HOST is the warm instance that becomes active)
-  hps-bootstrap ips-standdown [--unfrozen-ok] [--apply]         (on the OLD boot server, in its container)
+  hps-bootstrap ips-state-target HOST --off | --on [--apply]
+  hps-bootstrap ips-standdown [--unfrozen-ok] [--apply]       (on the OLD boot server, in its container)
   hps-bootstrap ips-standdown --resume [--apply]
   hps-bootstrap ips-log HOST [--program NAME] [--lines N] [--grep WORD]
   hps-bootstrap ips-op HOST VERB [ARG ...]
@@ -220,6 +221,7 @@ listening socket of the container and of the host marked as bound to the contain
 established connections' remote /24 networks as counts, and the bridge's ports. No key, environment or command line.
 ips-float HOST reads, and changes nothing: what the float daemon of the host (hps-ips-float.service) reports: its role (active, warm, starting or held), the switch (IPS_FLOAT) and the hold mark, its last decision with the reason and the time, its last election, the generation of the state it holds, whether it is ready, and the peers it has heard on the boot server's bridge with their role, generation and age (docs/BOOTSTRAP.md, "The floating boot server"). --json prints the same as one object. ips-status HOST prints the same facts as its float: group.
 ips-float HOST --enable or --disable sets IPS_FLOAT=on or off in bootstrap.conf of the host: on, init no longer starts hps-ips.service there and the float daemon decides when it runs (takeover, the lone-host rule); off (the default), the daemon beacons and reports only. --rank N (1 to 999, default 100) sets IPS_FLOAT_RANK: the lower rank is chosen first at a takeover. --hold makes the hold mark on the state volume (the instance never takes over and never starts alone; a container that runs is not stopped) and --release removes it. One of the five at a time; a dry run unless --apply.
+ips-state-target HOST --off or --on sets whether this boot server sends its state to the layer host HOST: --off writes the host key ips_state_target=off in the registry (the host is no state target: no copy is sent, hps-state push and status leave it out, and a state-lag issue open for it is resolved at the next pass of hps-state-sync); for a layer host that runs a boot server of another cluster and so refuses every copy. --on removes the key (a target as it always was). It changes nothing on the host. --off is refused (exit 3) for a float instance (ips_float on) and for the host that holds this boot server (ips_active_host). A dry run unless --apply.
 ips-float HOST --move is the planned move of the boot server to HOST, run against the boot server that serves now (in its container). A dry run unless --apply: it prints the plan. With --apply it refuses unless HOST is a state target that is warm, ready, not held and hears the active instance; then it freezes the state (reason move), pushes it and waits until HOST holds the generation, gives HOST a signed grant (valid 120 seconds) and, as its last call, has the layer host of this boot server stop hps-ips.service. The float daemon of HOST takes over at once with the replica, starts frozen and thaws itself through its container (needs IPS_OP=yes on HOST: ips-net HOST --allow-op); the old host becomes warm. The call that stops the unit ends this boot server: check with hps-bootstrap ips-float HOST against the new one. docs/BOOTSTRAP.md, "The planned move".
 ips-log HOST reads, and changes nothing: the newest lines (--lines N, 1 to 500, default 50) of the container's log tree on the state volume
 (srv/hps-log: supervisord.log, ips/<date>.log, the list of programs with a file under ips/, and the container's own output), or with
@@ -475,6 +477,7 @@ sub ips_verb ($verb, $argv) {
         'ips-image' => [ 'archive=s' => \$o{archive}, 'image=s' => \$o{image}, 'remove' => \$o{remove} ],
         'ips-status' => [],
         'ips-float' => [ 'json' => \$o{json}, 'enable' => \$o{enable}, 'disable' => \$o{disable}, 'rank=s' => \$o{rank}, 'hold' => \$o{hold}, 'release' => \$o{release}, 'move' => \$o{move} ],
+        'ips-state-target' => [ 'off' => \$o{off}, 'on' => \$o{on} ],
         'ips-log'   => [ 'program=s' => \$o{program}, 'lines=s' => \$o{lines}, 'grep=s' => \$o{grep} ],
         'ips-resources' => [ 'set=s@' => \$o{sets}, 'all' => \$o{all}, 'prune' => \$o{prune}, 'recheck' => \$o{recheck}, 'dry-run' => \$o{dry_run} ],
         'ips-carry' => [ 'from=s' => \$o{from}, 'manifest=s' => \$o{manifest}, 'no-restart' => \$o{no_restart} ],
@@ -618,11 +621,11 @@ sub main (@argv) {
     return image_export_verb(\@argv) if $verb eq 'image-export';
     return image_import_verb(\@argv) if $verb eq 'image-import';
     return ips_op_verb(\@argv) if $verb eq 'ips-op';
-    return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|carry|status|float|log|resources)\z/;
+    return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|carry|status|float|state-target|log|resources)\z/;
     return standdown_verb(\@argv) if $verb eq 'ips-standdown';
     return cluster_vm_verb(\@argv) if $verb eq 'cluster-vm';
     return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|list)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

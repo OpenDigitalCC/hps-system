@@ -58,6 +58,20 @@ is(scalar(HPS::State::targets($reg)), 4, '... and no key leaves it as it was');
 
 $reg->host_unset('525400000003', 'ctrl_exec_paired_at');
 is_deeply([ map { $_->{name} } HPS::State::targets($reg) ], [ qw(525400000009 bsl-b bsl-mixed) ], 'a host that lost its pairing is not a target');
+$reg->host_set('525400000003', 'ctrl_exec_paired_at', 1800000000);
+
+# the host key ips_state_target: off leaves a host out (same whitespace-tolerant reading as ips_float); anything else is a target
+is_deeply([ HPS::State::off_hosts($reg) ], [], 'no host is off to start with');
+$reg->host_set('525400000003', 'ips_state_target', ' off ');
+is_deeply([ map { $_->{name} } HPS::State::targets($reg) ], [ qw(525400000009 bsl-b bsl-mixed) ], 'a host whose ips_state_target is off is not a target');
+is_deeply([ map { $_->{name} } HPS::State::off_hosts($reg) ], ['bsl-a'], '... and off_hosts names it');
+$reg->host_set('525400000003', 'ips_state_target', 'on');
+is(scalar(HPS::State::targets($reg)), 4, 'ips_state_target on is a target');
+$reg->host_set('525400000003', 'ips_state_target', 'maybe');
+is(scalar(HPS::State::targets($reg)), 4, '... so is any other value');
+is_deeply([ HPS::State::off_hosts($reg) ], [], '... and none is listed as off');
+$reg->host_unset('525400000003', 'ips_state_target');
+is(scalar(HPS::State::targets($reg)), 4, '... and no key');
 
 # --- the role word in hps-onboard --------------------------------------------------------
 my $held = '525400000020';

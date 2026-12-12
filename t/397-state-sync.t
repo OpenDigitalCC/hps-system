@@ -291,6 +291,48 @@ confirm($A, $g1);
     drain_jobs();
 }
 
+# --- a host that stops being a target: the host key ips_state_target off -----------------------------------------------------------------
+# The issue state-lag opened for it while it was one is resolved by the next pass (not while frozen); it is not queued for any more.
+{
+    my $C = '525400000013';
+    $reg->cluster_set('lab', 'K9', 'v');
+    confirm($A, gen());
+    confirm($B, gen());
+    my $x = once();
+    drain_jobs();
+    $NOW += 100;
+    confirm($A, gen());
+    confirm($B, gen());
+    $x = once();
+    is_deeply($x->{opened}, ['bsl-c'], 'a target that refuses every copy: the issue is open');
+    drain_jobs();
+    ok((grep { $_ eq 'state-lag:bsl-c' } issue_keys()), '... state-lag:bsl-c');
+    $reg->host_set($C, 'ips_state_target', 'off');
+    HPS::Freeze::freeze($base, by => 'tester', reason => 'check', now => $NOW);
+    confirm($A, gen());
+    confirm($B, gen());
+    $x = once();
+    is_deeply($x->{resolved}, [], 'frozen: the issue of a host that is not a target is left alone');
+    ok((grep { $_ eq 'state-lag:bsl-c' } issue_keys()), '... still open');
+    HPS::Freeze::thaw($base);
+    confirm($A, gen());
+    confirm($B, gen());
+    $x = once();
+    is_deeply($x->{resolved}, ['bsl-c'], 'thawed: the host is no target, its issue is resolved');
+    ok(!(grep { $_ eq 'state-lag:bsl-c' } issue_keys()), '... and no state-lag issue is open for it');
+    ok(!(grep { $_ eq 'bsl-c' } @{ $x->{behind} }), '... it is not behind: it is not looked at');
+    my ($res) = grep { $_->{key} eq 'state-lag:bsl-c' && $_->{state} eq 'resolved' } $issues->all;
+    is($res->{resolution}{by}, 'monitor', '... resolved by the monitor');
+    confirm($A, gen());
+    confirm($B, gen());
+    $x = once();
+    is_deeply($x->{resolved}, [], 'the next pass has nothing to resolve');
+    ok(!(grep { $_ eq 'bsl-c' } @{ $x->{behind} }), '... and bsl-c is never behind');
+    $reg->host_unset($C, 'ips_state_target');
+    confirm($C, gen());
+    once();
+}
+
 # --- the command line ----------------------------------------------------------------------------------------------------------------------
 {
     my $dir = "$TMP/cli";

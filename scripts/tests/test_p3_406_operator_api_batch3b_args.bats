@@ -254,6 +254,7 @@ refused_bs() { # the call is refused by the gate: exit 2, the tool did not run
     "ips-resources bsl-001 --set core --set starter --prune --recheck --dry-run" "ips-resources bsl-001 --all --apply" \
     "ips-status bsl-001" "ips-log bsl-001 --program dnsmasq --lines 100 --grep error" \
     "ips-float bsl-001 --json" "ips-float bsl-001 --rank 10 --apply" "ips-float bsl-001 --move" \
+    "ips-state-target bsl-001 --off" "ips-state-target bsl-001 --on --apply" \
     "ips-op bsl-001 hps-onboard list --json" "ips-op bsl-001 hps-cluster-config set network_dhcp_cidr 10.0.0.1/24" \
     "image-list --json" "image-prune --keep 2 --apply" "image-export --image a1b2c3d4e5f6 --archive cafe0002 --apply" "image-import --apply" \
     "build --dry-run" "build --rebuild-check" "sync --dry-run" "sync --dry-run --release trixie"; do
@@ -280,6 +281,12 @@ refused_bs() { # the call is refused by the gate: exit 2, the tool did not run
   [[ "$output" == *"a verb is needed"* ]]
   refused_bs hps-bootstrap '--help'
   refused_bs hps-bootstrap 'disk-show;id'
+}
+
+@test "hps-bootstrap: ips-state-target takes --off, --on and --apply and no other option" {
+  refused_bs hps-bootstrap ips-state-target bsl-001 --json
+  refused_bs hps-bootstrap ips-state-target bsl-001 --of
+  refused_bs hps-bootstrap ips-state-target bsl-001 --off --rank 3
 }
 
 @test "hps-bootstrap: key-server takes --port and no other option; a path or a name is not one" {

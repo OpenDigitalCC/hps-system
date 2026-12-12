@@ -184,7 +184,15 @@ sub _pack ($root, $cfg, $work, $stage, $size, $a) {
 # {mac, name}. The boot server has no host record of its own with the role, so it never lists itself;
 # exclude names a host key to leave out all the same. The host named by the cluster key ips_active_host (the layer host the
 # boot server runs on, ADR 0013) is left out too: a boot server never sends to its own host.
-sub targets ($reg, %o) {
+# A host whose key ips_state_target is off (hps-bootstrap ips-state-target HOST --off --apply) is left out as well: it runs a boot server
+# of another cluster and refuses every copy. off_hosts lists those (same shape), so that the status can name them and the monitor can
+# resolve what was opened for them.
+sub targets ($reg, %o) { return _bsl_hosts($reg, %o, want_off => 0) }
+
+# off_hosts($reg, %o): the paired hosts of type BSL that are not state targets because the host key ips_state_target is off.
+sub off_hosts ($reg, %o) { return _bsl_hosts($reg, %o, want_off => 1) }
+
+sub _bsl_hosts ($reg, %o) {
     my %skip = map { $_ => 1 } @{ $o{exclude} // [] };
     my $active = eval { $reg->cluster_get($reg->active_cluster, 'ips_active_host') };
     $active = undef unless defined $active && length $active;
@@ -199,6 +207,8 @@ sub targets ($reg, %o) {
         my $name = eval { $reg->host_get($mac, 'HOSTNAME') };
         my $n = defined $name && length $name ? $name : $mac;
         next if defined $active && ($n eq $active || $mac eq $active);
+        my $off = eval { $reg->host_get($mac, 'ips_state_target') };
+        next if (defined $off && $off =~ s/\s+//gr eq 'off' ? 1 : 0) != ($o{want_off} ? 1 : 0);
         push @t, { mac => $mac, name => $n };
     }
     my @sorted = sort { $a->{name} cmp $b->{name} || $a->{mac} cmp $b->{mac} } @t;
@@ -610,7 +620,7 @@ sub report (%a) {
             refusals => $rec->{refusals}, next_try_at => $rec->{next_try_at},
             next_try_in => (defined $rec->{next_try_at} ? $rec->{next_try_at} - $now : undef) };
     }
-    my $r = { generation => $gen, targets => \@t };
+    my $r = { generation => $gen, targets => \@t, not_targets => [ map { { name => $_->{name}, mac => $_->{mac} } } off_hosts($reg) ] };
     # While the state is frozen (HPS::Freeze): since when, by whom and why, and whether each target holds the
     # frozen generation (level). Left out when it is not frozen.
     if (my $f = HPS::Freeze::info("$a{root}/hps-config")) {
@@ -656,6 +666,7 @@ sub report_text ($r) {
                 . ($t->{next_try_in} > 0 ? "next try in $t->{next_try_in} s" : 'next try is due');
         }
     }
+    CORE::push @l, "$_->{name} ($_->{mac}): not a state target (ips_state_target off)" for @{ $r->{not_targets} // [] };
     return join("\n", @l) . "\n";
 }
 

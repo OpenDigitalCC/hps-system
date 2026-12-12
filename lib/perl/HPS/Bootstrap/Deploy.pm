@@ -315,6 +315,34 @@ sub ips_float ($self, %o) {
     return { %$res, mac => $mac, script => 'ips-float', args => \@args };
 }
 
+# ips_state_target(host =>, off => 1 | on => 1, apply => 0|1): whether the boot server sends its state to the layer host (HPS::State::targets).
+# It writes only the host key ips_state_target (off: not a state target; on: the key is removed, a target as it always was) in the registry and
+# calls no node script. A dry run unless apply. --off is refused (exit 3) for a float instance (ips_float on) and for the host the cluster key
+# ips_active_host names. Returns { rc, stdout, stderr, mac }.
+sub ips_state_target ($self, %o) {
+    my $mac = $self->bsl_mac($o{host});
+    my $reg = $self->{registry};
+    fail_with(2, 'one of --off and --on is needed') unless $o{off} || $o{on};
+    fail_with(2, '--off and --on do not go together') if $o{off} && $o{on};
+    my $name = eval { $reg->host_get($mac, 'HOSTNAME') };
+    $name = $o{host} unless defined $name && length $name;
+    my $was = (eval { $reg->host_get($mac, 'ips_state_target') } // '') =~ s/\s+//gr eq 'off' ? 'off' : 'on';
+    my $new = $o{off} ? 'off' : 'on';
+    if ($o{off}) {
+        my $fl = (eval { $reg->host_get($mac, 'ips_float') } // '') =~ s/\s+//gr;
+        fail_with(3, "host $name is a float instance (ips_float on): it must receive the state; hps-bootstrap ips-float $name --disable --apply first") if $fl eq 'on';
+        my $active = $self->cluster_value('ips_active_host');
+        fail_with(3, "host $name holds the boot server (ips_active_host): it is not a state target already") if defined $active && (lc $active eq lc $name || lc $active eq lc $mac);
+    }
+    my $out = "IPS-STATE-TARGET host=$name state-target=$new was-state-target=$was";
+    if (!$o{apply}) {
+        return { rc => 0, stdout => "$out dry-run\nDRY-RUN nothing was changed\n", stderr => '', mac => $mac };
+    }
+    if ($new eq 'off') { $reg->host_set($mac, 'ips_state_target', 'off') }
+    elsif ($was eq 'off') { $reg->host_unset($mac, 'ips_state_target') }
+    return { rc => 0, stdout => "$out\n", stderr => '', mac => $mac };
+}
+
 # ips_move_grant(host =>, from =>, generation =>, nonce =>, mac =>, apply =>) and ips_move_stop(host =>, apply =>): the two calls of the layer script
 # bootstrap-ips-move that HPS::Float::Move makes (the planned move, docs/BOOTSTRAP.md, "The planned move"). The grant is given as arguments and is
 # checked by the float daemon of the host against the float key; the stop is made on the host the boot server runs on. A dry run unless apply.
