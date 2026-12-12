@@ -18,6 +18,7 @@ setup() {
   printf '%s\n' 'STATE_MOUNT=/var/lib/hps-ips' 'IPS_ADDRESS=192.0.2.5' > "$TEST_DIR/persist/bootstrap.conf"
   printf 'new_cluster=lab2\nseeded=2026-12-09T08:00:00Z\n' > "$STATE/ips-seed.meta"
   : > "$TEST_DIR/storage.conf"
+  : > "$TEST_DIR/ips-store-used"
   echo running > "$TEST_DIR/cstate"
   printf 'one\ntwo\n' > "$TEST_DIR/exec.out"
   : > "$TEST_DIR/exec.err"
@@ -161,6 +162,15 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
   run bash "$S" hps-onboard list
   [ "$status" -eq 3 ]
   nothing_run
+}
+
+@test "a container store that root has not used since the boot is not opened: refused with podman not called" {
+  rm -f "$TEST_DIR/ips-store-used"
+  : > "$TEST_DIR/calls"
+  run bash "$S" hps-onboard list
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"the container store has not been used since the boot"* ]]
+  [ ! -s "$TEST_DIR/calls" ]
 }
 
 @test "a state volume that is not mounted, no storage configuration, and a container that is not running are refused" {

@@ -129,10 +129,24 @@ else
   [[ -f $file ]] || file=$PERSIST${archive#/hps-persist}
   got=$(sha256sum "$file" | cut -d' ' -f1)
   [[ $got == "$want" ]] || refuse "the archive $archive has sha256 $got, bootstrap.conf says $want"
-  podman load -i "$file" > /dev/null || { log "podman load of $file failed"; exit 1; }
+  lerr=$(mktemp "${TMPDIR:-/tmp}/ips-prepare-load.XXXXXX")
+  trap 'rm -f -- "$lerr"' EXIT
+  if ! podman load -i "$file" > /dev/null 2> "$lerr"; then
+    cat -- "$lerr" >&2
+    log "podman load of $file failed"
+    if grep -q 'kernel does not support overlay fs' "$lerr"; then
+      # Likely cause: a podman run without CAP_MKNOD (in the agent's executor) before the unit's first start made the overlay driver's check
+      # fail and left that result in the runroot. Nothing here removes it: restart the host (it empties /run), then start the unit again.
+      # The store on the state volume is not touched.
+      log "the overlay check failed although this runs as full root: a podman call made without CAP_MKNOD earlier in this boot probably left its result in the runroot; restart the host (it empties /run) and start hps-ips.service again, the container store on the state volume is intact"
+    fi
+    exit 1
+  fi
   podman image exists "$img" || refuse "the archive was loaded but holds no image named $img"
   log "image $img loaded from $archive"
 fi
+# root's podman has now used the store this boot: the scripts that run in the agent's executor may ask it
+ips_store_mark
 
 # 3. ips.env
 mkdir -p -- "$dir"

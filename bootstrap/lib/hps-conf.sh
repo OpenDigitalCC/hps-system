@@ -134,6 +134,31 @@ ips_storage_use() {
   export CONTAINERS_STORAGE_CONF=$conf
 }
 
+# The mark that the container store has been used by the host's full root since the boot: bootstrap-ips-prepare (the unit's ExecStartPre) and
+# bootstrap-ips-load (podman in a transient unit) write it after their first podman call of the boot. It sits beside the storage.conf, in /run,
+# so it is gone at a restart like the store's runroot. A script that runs in the agent's executor (no CAP_MKNOD, no CAP_SYS_CHROOT) asks
+# podman about the store only when the mark is there: the first podman call after the boot makes the runroot's cached checks (the overlay
+# driver's whiteout probe among them), and made without those capabilities it records a result every later podman reads.
+# Test hooks: HPS_IPS_STORE_MARKER (the file; default ips-store-used beside the storage.conf).
+ips_store_marker() {
+  local conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf}
+  printf '%s' "${HPS_IPS_STORE_MARKER:-${conf%/*}/ips-store-used}"
+}
+
+# ips_store_used: the mark is there (the store was initialised by root since the boot)
+ips_store_used() {
+  [[ -f $(ips_store_marker) ]]
+}
+
+# ips_store_mark: write the mark (failure to write it is not an error: the status reads then say the store is not known)
+ips_store_mark() {
+  local m
+  m=$(ips_store_marker)
+  { printf 'the container store was used by root at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$m.new.$$" && mv -f -- "$m.new.$$" "$m"; } 2> /dev/null \
+    || rm -f -- "$m.new.$$" 2> /dev/null || true
+  return 0
+}
+
 conf_check_value() {
   local kind=$1 v=$2 o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' p
   case $kind in

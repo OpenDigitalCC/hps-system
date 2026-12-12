@@ -28,7 +28,8 @@ EOF
 echo "podman $*" >> "$TEST_DIR/calls"
 case $1 in
   image) [[ -f "$TEST_DIR/loaded" ]] && [[ -z ${SHIM_NO_IMAGE:-} ]]; exit $? ;;
-  load) [[ -n ${SHIM_LOAD_FAIL:-} ]] && exit 1; touch "$TEST_DIR/loaded" ;;
+  load) [[ -n ${SHIM_LOAD_OVERLAY:-} ]] && { echo "Error: configure storage: kernel does not support overlay fs: unable to create kernel-style whiteout: operation not permitted" >&2; exit 125; }
+    [[ -n ${SHIM_LOAD_FAIL:-} ]] && exit 1; touch "$TEST_DIR/loaded" ;;
 esac
 EOF
   chmod +x "$TEST_DIR/bin/guard" "$TEST_DIR/bin/podman"
@@ -122,6 +123,36 @@ teardown() { bsl2_teardown; }
   SHIM_NO_IMAGE=1 run bash "$P"
   [ "$status" -eq 3 ]
   [[ "$output" == *"holds no image named hps-ips:1"* ]]
+}
+
+@test "a start marks the container store as used by root, once its image is there (loaded or already in the store)" {
+  run bash "$P"
+  [ "$status" -eq 0 ]
+  [ -f "$TEST_DIR/ips-store-used" ]
+  rm -f "$TEST_DIR/ips-store-used"
+  touch "$TEST_DIR/loaded"
+  run bash "$P"
+  [ "$status" -eq 0 ]
+  [ -f "$TEST_DIR/ips-store-used" ]
+}
+
+@test "a load that fails with the overlay-support message says the likely cause and the remedy once, deletes nothing and marks nothing" {
+  mkdir -p "$HPS_IPS_DIR/containers/storage" "$TEST_DIR/ips-run"
+  : > "$HPS_IPS_DIR/containers/storage/keep"
+  : > "$TEST_DIR/ips-run/keep"
+  SHIM_LOAD_OVERLAY=1 run bash "$P"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"kernel does not support overlay fs"* ]]
+  [[ "$output" == *"podman load of $TEST_DIR/persist/ips-image.tar failed"* ]]
+  [ "$(grep -c 'without CAP_MKNOD' <<< "$output")" -eq 1 ]
+  [[ "$output" == *"restart the host"* ]]
+  [ -f "$HPS_IPS_DIR/containers/storage/keep" ]
+  [ -f "$TEST_DIR/ips-run/keep" ]
+  [ ! -e "$TEST_DIR/ips-store-used" ]
+  # another failure of the load gets no such line
+  SHIM_LOAD_FAIL=1 run bash "$P"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"CAP_MKNOD"* ]]
 }
 
 @test "each bad or missing value of bootstrap.conf is refused (3)" {

@@ -23,6 +23,8 @@ setup() {
   # ips.env also holds the image name: the script reads two keys of it and prints neither the image nor anything else
   printf 'IMAGE=secret-looking-image:1\nIFACE=br-ips\nADDRESS=10.9.0.5/24\n' > "$STATE/ips.env"
   : > "$TEST_DIR/storage.conf"
+  # the store is in use (root's podman has opened it since the boot: bootstrap-ips-prepare or bootstrap-ips-load wrote the mark beside the conf)
+  : > "$TEST_DIR/ips-store-used"
   export HPS_IPS_DIR="$STATE" HPS_IPSCMD_STATE_MOUNTED=1 HPS_IPS_STORAGE_CONF="$TEST_DIR/storage.conf"
   export HPS_IPSSTATUS_SS="$TEST_DIR/bin/ss" HPS_IPSSTATUS_PODMAN="$TEST_DIR/bin/podman" HPS_IPSSTATUS_SYSTEMCTL="$TEST_DIR/bin/systemctl"
   export HPS_IPSSTATUS_CGROUP="$TEST_DIR/cg" HPS_IPSSTATUS_NET="$TEST_DIR/net"
@@ -232,6 +234,22 @@ JSON
   [[ "$output" == *"state volume: not mounted at $STATE"* ]]
   [[ "$output" == *"bridge: none   address: none"* ]]
   [[ "$output" == *"bridge ports: not known"* ]]
+}
+
+@test "a mounted volume whose container store was never used: podman is not called once, the line says so, the rest is answered" {
+  rm -f "$TEST_DIR/ips-store-used"
+  : > "$TEST_DIR/calls"
+  run bash "$S"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"container: not known (the container store has not been used yet since the boot)"* ]]
+  [[ "$output" == *"state volume: mounted at $STATE"* ]]
+  [[ "$output" == *"bridge: br-ips   address: 10.9.0.5/24"* ]]
+  [ ! -s "$TEST_DIR/calls" ]
+  # the mark appears: the same call asks podman, as before
+  : > "$TEST_DIR/ips-store-used"
+  run bash "$S"
+  [[ "$output" == *"container: running"* ]]
+  [ "$(grep -c '^podman' "$TEST_DIR/calls")" -ge 1 ]
 }
 
 @test "a bridge that does not exist is said; a bad STATE_MOUNT is refused" {

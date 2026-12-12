@@ -27,6 +27,7 @@ EOF
   printf '%s\n' 'Dec  8 09:00:03 192.0.2.5 [ips] dnsmasq: started' > "$L/ips/dnsmasq/2026-12-08.log"
   printf '%s\n' 'Dec  8 09:00:00 192.0.2.5 [ips] hps: day file of the other local logs' > "$L/ips/2026-12-08.log"
   : > "$TEST_DIR/storage.conf"
+  : > "$TEST_DIR/ips-store-used"
   printf '#!/bin/bash\necho "podman $* | CSC=${CONTAINERS_STORAGE_CONF:-unset}" >> "$TEST_DIR/calls"\necho "container stdout line 1"\necho "container api_key=zzz"\n' > "$TEST_DIR/bin/podman"
   chmod +x "$TEST_DIR/bin/podman"
   export HPS_IPS_DIR="$STATE" HPS_IPSCMD_STATE_MOUNTED=1 HPS_IPS_STORAGE_CONF="$TEST_DIR/storage.conf" HPS_IPSLOG_PODMAN="$TEST_DIR/bin/podman"
@@ -79,6 +80,16 @@ snap() { (cd "$TEST_DIR" && find state -type f -exec sha256sum {} + | sort -k2; 
   [ "$status" -eq 0 ]
   [[ "$output" == *"no log of nosuch under ips/"* ]]
   [[ "$output" == *"lighttpd 2026-12-08.log"* ]]
+}
+
+@test "a container store that root has not used since the boot is not opened: the files are read, podman is not called" {
+  rm -f "$TEST_DIR/ips-store-used"
+  : > "$TEST_DIR/calls"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"== supervisord.log =="* ]]
+  [[ "$output" == *"the container store has not been used yet since the boot"* ]]
+  [ ! -s "$TEST_DIR/calls" ]
 }
 
 @test "--grep keeps the lines with the word, case-insensitively, after redaction" {

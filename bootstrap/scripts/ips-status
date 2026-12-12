@@ -10,7 +10,9 @@
 #
 # Output, one fact per line:
 #   unit: hps-ips.service <state> [restarts <n>]
-#   container: <podman state> | none | not known (...)
+#   container: <podman state> | none | not known (...)   podman is asked only when root has used the container store since the boot (the mark
+#                                                        ips-store-used beside the storage.conf, written by bootstrap-ips-prepare and
+#                                                        bootstrap-ips-load); before that the line is "not known (the container store has not been used yet since the boot)"
 #   state volume: mounted at <dir> | not mounted at <dir>
 #   code: <id> since <time> | not known (...)    the hps-system the container runs: the id (the first 16 hex digits of its tarball's sha256,
 #                                                as in hps-system-<id>.tar.gz) and the time it was seeded, from ips-seed.meta (only when
@@ -88,7 +90,11 @@ echo "unit: hps-ips.service ${ust:-unknown}${nr:+ restarts $nr}"
 # the container's store is named as the unit names it (the same storage.conf); without it podman is not asked
 conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf}
 cid=""
-if [[ -r $conf ]]; then
+if [[ -r $conf ]] && ! ips_store_used; then
+  # This script runs in the agent's executor, which has no CAP_MKNOD: the first podman call after the boot would make the store's cached
+  # overlay check there and record a failure that root's podman in hps-ips.service then reads. Only the unit (or bootstrap-ips-load) opens it.
+  echo "container: not known (the container store has not been used yet since the boot)"
+elif [[ -r $conf ]]; then
   export CONTAINERS_STORAGE_CONF=$conf
   cinfo=$($PODMAN inspect --format '{{.State.Status}} {{.Id}}' hps-ips 2> /dev/null || true)
   if [[ $cinfo =~ ^([a-z]+)\ ([0-9a-f]{12,64})$ ]]; then

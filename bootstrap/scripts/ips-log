@@ -226,7 +226,9 @@ section "programs with a file under ips/ (--program NAME reads one)"
 programs_listing
 conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf}
 section "container output (podman logs --tail, the container's own stdout and stderr)"
-if [[ -r $conf ]]; then
+if [[ -r $conf ]] && ! ips_store_used; then
+  echo "not read (the container store has not been used yet since the boot: this script runs in the agent's executor and does not open it)"
+elif [[ -r $conf ]]; then
   export CONTAINERS_STORAGE_CONF=$conf
   while IFS= read -r line || [[ -n $line ]]; do
     take_line "$line"

@@ -113,6 +113,7 @@ ips_op_policy "$dir" || refuse "operator verbs are not allowed on this host: $IP
 
 conf=${HPS_IPS_STORAGE_CONF:-/run/hps/ips-containers-storage.conf}
 [[ -r $conf ]] || refuse "the container is not known: no storage configuration $conf (hps-ips.service has not started since the boot)"
+ips_store_used || refuse "the container is not known: the container store has not been used since the boot (hps-ips.service has not started), and this script does not open it"
 export CONTAINERS_STORAGE_CONF=$conf
 state=$($PODMAN inspect --format '{{.State.Status}}' "$CONTAINER" 2> /dev/null || true)
 state=${state//[^a-z]/}

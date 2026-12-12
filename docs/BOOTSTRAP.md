@@ -1077,7 +1077,13 @@ remote 10.9.0.0/24 2
 ```
 
 - The unit state, the restart count, and the container's state from podman (through the layer's `storage.conf`; `none`, or `not known` while the
-  unit has not started since the boot and the file is not there).
+  unit has not started since the boot and the file is not there). Podman is asked only when root has used the container store since the boot: the
+  mark `ips-store-used` beside the `storage.conf` (`/run/hps/`), which `bootstrap-ips-prepare` and `bootstrap-ips-load` write after their first podman
+  call of the boot. Before that the line is `container: not known (the container store has not been used yet since the boot)`, and `ips-status`,
+  `ips-log` and `ips-op` run no podman: the agent's executor has no `CAP_MKNOD`, and the first podman call after a boot records the overlay driver's
+  check in the runroot (`/run/hps-ips/containers`) for every later podman, root's in `hps-ips.service` included. `bootstrap-ips-load` runs all of its podman
+  calls as a transient unit. If `podman load` in `bootstrap-ips-prepare` still ends with `kernel does not support overlay fs`, the script says so in one
+  line and names the cause and the remedy (restart the host, which empties `/run`); it deletes nothing.
 - `IFACE` and `ADDRESS` of `ips.env` (no other key: not the image) and the ports of that bridge (`/sys/class/net/<bridge>/brif`).
 - Every listening socket of `ss -H -lntup`, of the container and of the host: the class, the protocol, the local address, the port, the name of the
   process and the scope (`container` when a process of the socket is in the cgroup of the container's `libpod-<id>.scope`, else `host`). The class

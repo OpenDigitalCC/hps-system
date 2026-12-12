@@ -81,7 +81,11 @@ teardown() { bsl2_teardown; }
   [[ "$output" == *"IPS-LOAD image=hps-ips:1 mode=load dry-run"* ]]
   [[ "$output" == *"DRY-RUN nothing was changed"* ]]
   ! grep -q '^podman load' "$TEST_DIR/calls"
-  ! grep -q '^systemd-run' "$TEST_DIR/calls"
+  ! grep -q '^systemd-run.* podman load' "$TEST_DIR/calls"
+  # the read of the store runs as a transient unit too, never in the executor: every podman call is the unit's
+  grep -q '^systemd-run .* -- podman image exists hps-ips:1$' "$TEST_DIR/calls"
+  [ "$(grep -c '^podman ' "$TEST_DIR/calls")" -eq "$(grep -c '^systemd-run ' "$TEST_DIR/calls")" ]
+  [ -f "$TEST_DIR/run/ips-store-used" ]
   [ ! -e "$STATE/image-loaded" ]
 }
 
@@ -100,7 +104,9 @@ teardown() { bsl2_teardown; }
   run bash "$L" --apply
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   grep -q "^systemd-run --wait --collect --quiet --pipe --expand-environment=no --setenv PATH=.* --setenv CONTAINERS_STORAGE_CONF=$TEST_DIR/run/storage.conf -- podman load -i $TEST_DIR/persist/ips-image.tar\$" "$TEST_DIR/calls"
-  [ "$(grep -c '^systemd-run ' "$TEST_DIR/calls")" -eq 1 ]
+  [ "$(grep -c '^systemd-run .* -- podman load ' "$TEST_DIR/calls")" -eq 1 ]
+  [ "$(grep -c '^podman ' "$TEST_DIR/calls")" -eq "$(grep -c '^systemd-run ' "$TEST_DIR/calls")" ]
+  [ -f "$TEST_DIR/run/ips-store-used" ]
   [[ "$output" == *"IPS-LOAD image=hps-ips:1 id="* ]]
 }
 
