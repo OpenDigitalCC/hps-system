@@ -208,7 +208,106 @@ for my $case ([ 'command missing', FakeBmc->new(missing => 1) ], [ 'exit 5', Fak
     is(res($f), 'no-bmc', 'recorded');
 }
 
-is_deeply({ %HPS::Node::CODE }, { off => 0, failed => 1, forced => 6, "no-bmc" => 7, "not-done" => 8 }, "exit codes: only a confirmed off is 0; no-bmc is its own code");
+# --- no BMC: the verb waits until the host is observably down (parent's VM state, else agent and address silent)
+package PingCE {
+    # the fake runner plus a scripted agent ping (1 answers, 0 silent; the last value repeats) and a call count
+    sub new { my ($c, $ce, @seq) = @_; return bless { ce => $ce, seq => [ @seq ], pings => 0 }, $c }
+    sub call { my $s = shift; return $s->{ce}->call(@_) }
+    sub ping { my $s = shift; $s->{pings}++; return @{ $s->{seq} } > 1 ? shift @{ $s->{seq} } : $s->{seq}[0] }
+}
+
+my $PARENT = '525400000009';
+sub vm_node {
+    my (%o) = @_;
+    my $f = StorageFixture::setup(ce => { out => { 'host-vm-status' => $o{status} || [] } });
+    my $ce = PingCE->new($f->{ce}, @{ $o{agent} || [1] });
+    my @net = @{ $o{net} || [1] };
+    $f->{reg}->host_set($mac, 'IP', '192.0.2.10') unless $o{noip};
+    if ($o{parent}) {
+        $f->{reg}->host_set($PARENT, 'TYPE', 'BSL');
+        $f->{reg}->host_set($PARENT, 'host_vms', [ { name => 'vm1', registry_mac => $mac, nic_mac => $mac } ]);
+        $f->{reg}->host_set($mac, 'bootstrap_host', $PARENT);
+    }
+    my $clock = 1_800_000_000;
+    my (@log, @pinged);
+    my $n = HPS::Node->new(host => 'sch-001', registry => $f->{reg}, storage => $f->{mk}->(), runner => $ce,
+        bmc => FakeBmc->new(missing => 1), logger => sub { push @log, "$_[0] $_[1]" },
+        now => sub { $clock }, sleep => sub { $clock += $_[0] }, poll => 5,
+        pinger => sub { push @pinged, $_[0]; return @net > 1 ? shift @net : $net[0] });
+    return ($n, $f, $ce, \@log, \@pinged, sub { $clock - 1_800_000_000 });
+}
+sub hv { return "HOST-VM name=vm1 order=1 unit=active vm=$_[0] disks=1/1\nHOST-VM-STATUS vms=1 active=1\n" }
+
+# parent says shut off: off, exit 0, the line names the parent; it waited for it
+{
+    my ($n, $f, $ce, $log, $pinged, $took) = vm_node(parent => 1, status => [ hv('running'), hv('running'), hv('shut_off') ]);
+    my $r = $n->power_off;
+    is($r->{result}, 'off', 'no BMC, parent reports shut off: off');
+    is($r->{message}, 'node is off (its parent reports the VM shut off)', 'the line names the parent');
+    is($HPS::Node::CODE{ $r->{result} }, 0, 'exit 0');
+    is($took->(), 10, 'it waited at the 5 s poll until the parent said shut off (3 looks)');
+    is(scalar(grep { $_ eq 'host-vm-status' } $f->{ce}->scripts), 3, 'the parent was asked at each look');
+    is(scalar(@$pinged), 0, 'a parent that answers decides alone: no ping of the host');
+    is($ce->{pings}, 0, 'no agent ping either');
+    is(res($f), 'off', 'recorded as off');
+    ok($f->{reg}->host_exists($mac, 'powered_off_at'), 'the powered-off flag stays');
+}
+
+# the parent keeps saying running while the host is silent: not inferred, 7 at the limit
+{
+    my ($n, $f, $ce, $log, $pinged, $took) = vm_node(parent => 1, status => [ (hv('running')) x 20 ], agent => [0], net => [0]);
+    my $r = $n->power_off(force_after => 30);
+    is($r->{result}, 'no-bmc', 'parent says running: not off at the limit');
+    is($HPS::Node::CODE{ $r->{result} }, 7, 'exit 7');
+    is($took->(), 30, 'the wait stopped at the limit');
+    like($r->{message}, qr/not observed down within 30 s.*not confirmed/, 'the line says the wait ran out');
+}
+
+# no parent: agent and address silent at two looks in a row: inferred, exit 0, said to be inferred
+{
+    my ($n, $f, $ce, $log, $pinged, $took) = vm_node(agent => [ 1, 0, 0 ], net => [ 1, 0, 0 ]);
+    my $r = $n->power_off;
+    is($r->{result}, 'inferred', 'no BMC, no parent, agent and ping gone: inferred');
+    is($r->{message}, 'node no longer answers; no BMC, so off is inferred, not confirmed', 'the line says inferred, not confirmed');
+    is($HPS::Node::CODE{ $r->{result} }, 0, 'exit 0');
+    is($took->(), 10, 'two silent looks after one answered look');
+    is($pinged->[0], '192.0.2.10', 'the address of the record is pinged');
+    is(res($f), 'inferred', 'recorded as inferred');
+}
+
+# one silent look is not enough: the count restarts when the host answers again
+{
+    my ($n, $f, $ce, $log, $pinged, $took) = vm_node(agent => [ 0, 1, 0, 0 ], net => [ 0, 0, 0, 0 ]);
+    my $r = $n->power_off;
+    is($r->{result}, 'inferred', 'silent, answering, silent, silent: inferred');
+    is($took->(), 15, 'the answered look reset the count (4 looks)');
+}
+
+# the agent is gone but the address still answers: shutting down, waited for until the limit
+{
+    my ($n, $f, $ce, $log, $pinged, $took) = vm_node(agent => [0], net => [1]);
+    my $r = $n->power_off(force_after => 20);
+    is($r->{result}, 'no-bmc', 'agent silent, address answering: not off at the limit');
+    is($took->(), 20, 'bounded by the limit');
+}
+
+# no address on the record and no parent: nothing to infer from, 7 at the limit (never forced)
+{
+    my ($n, $f, $ce, $log, $pinged) = vm_node(agent => [0], noip => 1);
+    my $r = $n->power_off(force_after => 10);
+    is($r->{result}, 'no-bmc', 'no address recorded: cannot infer');
+    is(scalar(@$pinged), 0, 'no ping without an address');
+}
+
+# a parent that cannot be asked falls back to the agent and the address
+{
+    my ($n, $f) = vm_node(parent => 1, agent => [0], net => [0]);
+    $f->{ce}{rc}{'host-vm-status'} = 1;
+    my $r = $n->power_off;
+    is($r->{result}, 'inferred', 'parent unreadable: inferred from the agent and the address');
+}
+
+is_deeply({ %HPS::Node::CODE }, { off => 0, inferred => 0, failed => 1, forced => 6, "no-bmc" => 7, "not-done" => 8 }, "exit codes: a confirmed or inferred off is 0; no-bmc (wait ran out) is its own code");
 
 # --- the real BMC command wrapper: missing command, and a shim
 {
@@ -277,8 +376,8 @@ BMC
     open(my $b, '<', "$tmp/bmc") or die;
     like(join('', <$b>), qr/^force-off sch-001$/m, 'cli: force-off sent to the BMC command');
     local $ENV{HPS_BMC_CMD} = "$tmp/no-such-bmc";
-    ($rc, $out) = $run->('power-off', 'sch-001');
-    is($rc, 7, 'cli: no BMC driver: 7, requested and not confirmed (never 0)');
+    ($rc, $out) = $run->('power-off', 'sch-001', '--force-after', '0');
+    is($rc, 7, 'cli: no BMC driver and the host still answers at the limit: 7, requested and not confirmed (never 0)');
     like($out, qr/not confirmed/, 'cli: says power state not confirmed');
     local $ENV{FAKE_NODE_EXIT} = 1;
     ($rc, $out) = $run->('power-off', 'sch-001');

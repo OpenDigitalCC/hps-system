@@ -8,8 +8,10 @@ package HPS::Node;
 # force_limit; the first log line states it), logged as a fault, and then polls the BMC for up to the cluster key
 # bmc_power_settle_seconds (60) for it to read off: a BMC that accepted the
 # force-off but still reads on at the limit is a fault of its own (result
-# not-done, exit 8, issue power-off-not-done). With no BMC driver it stops after the node script
-# and says the power state is not confirmed. net_up() gives a NixOS host its
+# not-done, exit 8, issue power-off-not-done). With no BMC driver it waits, within the same limit, until
+# the host is observably down: the parent of a host VM reports the VM shut off (result off), else the
+# agent and the address both stay silent at two looks (result inferred, exit 0, said to be inferred);
+# a host still up at the limit is result no-bmc, exit 7, power state not confirmed. net_up() gives a NixOS host its
 # addresses on the storage and transit VLANs (net-vlan-address per network),
 # then, on a transit host, builds the layout's vxlan networks
 # (net-vxlan-ensure, HPS::Vxlan) and refreshes the other transit hosts' peers.
@@ -43,11 +45,12 @@ use HPS::Workload::List ();
 our $DEFAULT_FORCE_AFTER = 120;
 
 # Result codes of power_off(): the CLI's exit status.
-our %CODE = (off => 0, failed => 1, forced => 6, 'no-bmc' => 7, 'not-done' => 8);
+our %CODE = (off => 0, inferred => 0, failed => 1, forced => 6, 'no-bmc' => 7, 'not-done' => 8);
 
 # new(host => MAC|HOSTNAME, registry => $reg, storage => $obj (has run('down')),
 #     runner => $obj (call(mac, script, args)), bmc => $obj (run($action, $host)),
 #     logger => sub ($level, $msg), now => sub, sleep => sub ($s), poll => SECONDS,
+#     pinger => sub ($ip) (1 answers, 0 silent, undef cannot tell; default ping -c 1),
 #     workload => HPS::Workload (reads the machines running on the host; default built from the registry),
 #     lock_dir => DIR (net-up locks; default the jobs run/ dir),
 #     lock_wait => SECONDS (how long net_up waits for another net-up; 300))
@@ -62,6 +65,7 @@ sub new ($class, %opt) {
         sleep    => $opt{sleep} // sub ($s) { sleep $s },
         poll     => $opt{poll} // $ENV{HPS_NODE_POLL} // 5,
         bmc      => $opt{bmc} // HPS::Node::Bmc->new,
+        pinger   => $opt{pinger} // \&_icmp_ping,
         lock_dir => $opt{lock_dir},
         workload => $opt{workload},
         lock_wait => $opt{lock_wait} // $ENV{HPS_NODE_LOCK_WAIT} // 300,
@@ -113,6 +117,63 @@ sub _wait_off ($self, $force_after) {
         $self->_log('info', "BMC power state: $p");
         $self->{last_state} = $p;
         return 'off' if $p eq 'off';
+        return 'timeout' if $self->{now}->() >= $deadline;
+        $self->{sleep}->($self->{poll});
+    }
+}
+
+# One ICMP echo, the default pinger: 1 answered, 0 silent, undef when ping cannot be run.
+sub _icmp_ping ($ip) {
+    return unless defined $ip && $ip =~ /\A[0-9]{1,3}(?:\.[0-9]{1,3}){3}\z/;
+    my $ok = open(my $h, '-|', 'ping', '-c', '1', '-W', '1', $ip);
+    return unless $ok;
+    1 while <$h>;
+    close $h;
+    return $? == 0 ? 1 : 0;
+}
+
+# What the parent says about this host when it is a host VM of a layer host: the libvirt state word
+# of the VM (shut_off, running, ...) from the parent's host-vm-status, or undef when the host record
+# has no bootstrap_host, the parent has no host VM with this MAC, or the parent cannot be asked.
+sub _parent_vm_state ($self) {
+    my ($reg, $mac) = @$self{qw(registry mac)};
+    my $p = eval { $reg->host_get($mac, 'bootstrap_host') };
+    return unless defined $p && length $p;
+    my $list = eval { $reg->host_exists($p, 'host_vms') ? $reg->host_get_json($p, 'host_vms') : undef };
+    return unless ref $list eq 'ARRAY';
+    my ($rec) = grep { ref $_ eq 'HASH' && ($_->{registry_mac} // '') eq $mac && defined $_->{name} } @$list;
+    return unless $rec;
+    my $r = eval { $self->{runner}->call(mac => $p, script => 'host-vm-status', args => [], input => undef) };
+    return unless $r && $r->{rc} == 0;
+    my $name = $rec->{name};
+    return ($r->{stdout} // '') =~ /^HOST-VM name=\Q$name\E\s.*\bvm=(\S+)/m ? $1 : undef;
+}
+
+# With no BMC: poll until the host is observably down or the limit passes. Returns 'parent' (the parent
+# reports the VM shut off), 'inferred' (no parent answer to go by; the agent and the address were both
+# silent at two looks in a row) or 'timeout'. Nothing is forced. A parent that answers decides alone: a
+# VM it reports running is waited for, whatever the ping says. A look that cannot tell (no address
+# on the record, no ping command, a runner that cannot ping) never counts as silence.
+sub _wait_down ($self, $limit) {
+    my $deadline = $self->{now}->() + $limit;
+    my $silent = 0;
+    while (1) {
+        my $vm = $self->_parent_vm_state;
+        if (defined $vm) {
+            $self->_log('info', "the parent reports the VM $vm");
+            return 'parent' if $vm eq 'shut_off';
+            $silent = 0;
+        } else {
+            my $agent = $self->{runner}->can('ping') ? ($self->{runner}->ping($self->{mac}) ? 1 : 0) : undef;
+            my $ip    = eval { $self->{registry}->host_get($self->{mac}, 'IP') };
+            my $net   = defined $ip && length $ip ? $self->{pinger}->($ip) : undef;
+            if (defined $agent && defined $net && !$agent && !$net) {
+                $self->_log('info', "the agent and the address $ip do not answer");
+                return 'inferred' if ++$silent >= 2;
+            } else {
+                $silent = 0;
+            }
+        }
         return 'timeout' if $self->{now}->() >= $deadline;
         $self->{sleep}->($self->{poll});
     }
@@ -249,9 +310,21 @@ sub power_off ($self, %a) {
     }
     my $w = $self->_wait_off($force_after);
     if ($w eq 'no-bmc') {
-        $self->_log('warning', "power-off $host: no BMC driver; poweroff was requested, power state not confirmed");
-        $self->_record('no-bmc', 'poweroff requested; no BMC driver');
-        return { result => 'no-bmc', message => 'poweroff requested on the node; no BMC driver, so power state is not confirmed' };
+        $self->_log('info', "power-off $host: no BMC driver; waiting up to $force_after s for the host to be observably down (its parent's VM state, else its agent and address)");
+        my $d = $self->_wait_down($force_after);
+        if ($d eq 'parent') {
+            $self->_log('info', "power-off $host: the parent reports the VM shut off");
+            $self->_record('off', 'the parent reports the VM shut off');
+            return { result => 'off', message => 'node is off (its parent reports the VM shut off)' };
+        }
+        if ($d eq 'inferred') {
+            $self->_log('warning', "power-off $host: the agent and the address no longer answer; no BMC, so off is inferred, not confirmed");
+            $self->_record('inferred', 'agent and address silent at two looks; no BMC');
+            return { result => 'inferred', message => 'node no longer answers; no BMC, so off is inferred, not confirmed' };
+        }
+        $self->_log('warning', "power-off $host: no BMC driver; poweroff was requested, still not observed down after $force_after s, power state not confirmed");
+        $self->_record('no-bmc', "poweroff requested; no BMC driver; not observed down after $force_after s");
+        return { result => 'no-bmc', message => "poweroff requested on the node; no BMC driver, and the host was not observed down within $force_after s, so power state is not confirmed" };
     }
     if ($w eq 'off') {
         $self->_log('info', "power-off $host: BMC reports off");
@@ -1123,6 +1196,6 @@ transit network with the NIC, its speed and the key named.
 
 =head1 REGISTRY KEYS (per host)
 
-C<poweroff_last> (C<{result,at,detail}>; result off, forced, no-bmc, failed, not-done).
+C<poweroff_last> (C<{result,at,detail}>; result off, inferred, forced, no-bmc, failed, not-done).
 
 =cut

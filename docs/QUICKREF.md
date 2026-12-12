@@ -211,8 +211,13 @@ Power and network of a node. `<host>` as above.
   ("waits up to 480 s before forcing: 5 machines in 3 stop groups"); an explicit `--force-after` is
   used as given. Forcing is logged as a fault; the BMC is then read for up to the cluster
   key `bmc_power_settle_seconds` (default 60), because a BMC takes seconds to carry out a forced
-  power-off it accepted. Exit 0 only when the BMC reported Off.
-  Exit 7 when the node was asked to stop but its state could not be confirmed (no BMC driver);
+  power-off it accepted. Exit 0 when the BMC reported Off. With no BMC driver the verb waits for
+  the same limit until the host is observably down and never forces: for a host VM of a layer host
+  (the record has `bootstrap_host`) when the parent's `host-vm-status` says the VM is shut off
+  (`node is off (its parent reports the VM shut off)`, exit 0); otherwise when the host's agent
+  and its address both stay silent at two looks in a row (`no longer answers; no BMC, so off is
+  inferred, not confirmed`, exit 0, recorded as `inferred`). A parent that answers decides alone.
+  Exit 7 when the node was asked to stop but the wait ran out without that evidence (no BMC driver);
   exit 6 when the power was cut after the grace time and the BMC then read Off (the message says
   after how many seconds); exit 8 when the BMC accepted the force-off but still reads on at the
   settle limit (the host may be running; the issue `power-off-not-done` is raised); exit 1 when
@@ -1016,9 +1021,10 @@ bold: 1
 Tool-specific codes:
 
 `hps-node power-off`
-: 0 – the BMC reported Off; 1 – failed; 6 – the BMC forced the power off (fault);
-  7 – the node was asked to stop but its final state is not confirmed (no BMC driver).
-  Treat 7 as "not known to be off".
+: 0 – the BMC reported Off, or with no BMC the parent reported the VM shut off, or the agent and
+  the address went silent (the line says "inferred"); 1 – failed; 6 – the BMC forced the power off (fault);
+  7 – the node was asked to stop but its final state is not confirmed (no BMC driver, and the host
+  was still up or not observable when the wait ran out). Treat 7 as "not known to be off".
 
 `hps-bmc`
 : 4 – target unreachable; 5 – not supported by this device.

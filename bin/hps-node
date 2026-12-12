@@ -11,7 +11,7 @@ use HPS::NodeDisks;
 use HPS::CarryIn;
 use HPS::Keysafe;
 
-# 0 off (confirmed), 1 failed, 2 usage, 3 refused, 4 not found, 6 forced off (fault), 7 requested, not confirmed (no BMC),
+# 0 off (confirmed, or with no BMC reported by the parent or inferred from silence), 1 failed, 2 usage, 3 refused, 4 not found, 6 forced off (fault), 7 requested, not confirmed (no BMC),
 # 8 the BMC accepted the force-off but still reads on after bmc_power_settle_seconds (fault, issue raised)
 my %EXIT = (usage => 2, refused => 3, notfound => 4, failed => 1);
 my %NET_EXIT = (ok => 0, refused => 3, failed => 1);
@@ -50,15 +50,21 @@ a host with no machine waits 120. The first line of output states the limit and 
 force is logged as a fault; the BMC is then read for up to the cluster key
 bmc_power_settle_seconds (default 60) until it reports Off, and the final state is reported.
 With no BMC driver (hps-bmc missing,
-or exit 5) it stops after the node script and says the power state is not
-confirmed. HPS_BMC_CMD names the BMC command (default hps-bmc).
-Exit: 0 the node is off (the BMC reported Off), 1 failed (storage down or the node script
+or exit 5) the node script returns at once (it queues the power-off a few seconds ahead), so the verb
+then waits, within the same limit and never forcing, until the host is observably down: for a host VM of a
+layer host (the record has bootstrap_host) when the parent's host-vm-status reports the VM shut off
+("node is off (its parent reports the VM shut off)"); otherwise when the host's agent and its address
+both stay silent at two looks in a row ("no longer answers; no BMC, so off is inferred, not confirmed").
+A parent that answers decides alone. A host still up at the limit is reported as not confirmed.
+HPS_BMC_CMD names the BMC command (default hps-bmc).
+Exit: 0 the node is off (the BMC reported Off, or with no BMC the parent reported the VM shut off or the
+agent and address went silent: the line says which), 1 failed (storage down or the node script
 failed, or the BMC force-off failed), 2 usage, 4 not found, 6 forced off through the BMC
 (fault; the BMC read Off after the force-off), 8 the BMC accepted the force-off but still reads on
 after the settle limit (fault; the host may still be running; issue power-off-not-done is raised),
 7 the power-off was requested on the node but its final state is NOT confirmed (no
-BMC driver: the node may still be running or shutting down; check the power state another way
-before treating it as off).
+BMC driver and the wait ran out with the host still up or not observable: the node may still be running or
+shutting down; check the power state another way before treating it as off).
 
 net-up gives a NixOS host its addresses on the cluster's storage networks
 (network_storage_vlan<N>_subnet; TYPE SCH or TCH) and on the layout networks
