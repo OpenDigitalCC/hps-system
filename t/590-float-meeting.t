@@ -106,10 +106,12 @@ SH
     spit("$tmp/shim/ip-$h", "#!/bin/sh\necho \"ip \$*\" >> $tmp/$h.calls\nexit 0\n", 0755);
     spit("$tmp/$h.calls", '');
 }
-# two archives hostB made earlier (the oldest must go: it keeps 2)
+# two archives hostB made earlier (the oldest must go: it keeps 2). Their winner generation (99) is above any replica here, so the daemon never writes
+# their difference reports: it writes those of the pending archives one by one, newest first, every 5 seconds, so with a lower number the report of
+# gen2 appeared a few seconds after the newest one's and the reader check "diff no" depended on how fast the test ran.
 for my $a (['20250101T000000Z-gen1', 1], ['20250102T000000Z-gen2', 2]) {
     spit("$d{hostB}{dir}/archive/$a->[0]/hps-config/GENERATION", "$a->[1]\n");
-    spit("$d{hostB}{dir}/archive/$a->[0].meta", "host=hostB\ngeneration=$a->[1]\nwinner=hostA\nwinner_generation=5\nhow=meeting\nrule=auto\narchived=2025-01-01T00:00:00Z\nsize=2\nresources=none\n");
+    spit("$d{hostB}{dir}/archive/$a->[0].meta", "host=hostB\ngeneration=$a->[1]\nwinner=hostA\nwinner_generation=99\nhow=meeting\nrule=auto\narchived=2025-01-01T00:00:00Z\nsize=2\nresources=none\n");
 }
 my $res_inode = (stat "$d{hostB}{dir}/srv/hps-resources/set-a/big.bin")[1];
 

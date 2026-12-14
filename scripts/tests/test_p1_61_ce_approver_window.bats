@@ -100,10 +100,13 @@ seed_request() {
 }
 
 @test "accepts a request at the edge of the window" {
+  # The clock is fixed: with the real one, two seconds of a loaded machine between the seed and the check made the age 301.
+  date() { if [[ "${1:-}" == +%s ]]; then echo 1700000000; else command date "$@"; fi; }
   seed NETWORK_BOOT 299
   seed_request
   run ce_approve_pair_request "$MAC" abc123
   [ "$status" -eq 0 ]
+  grep -q "^approve abc123$" "$CE_LOG"
 }
 
 @test "a host with no pair_window_at has no window: told to reboot, nothing approved, and says why" {

@@ -31,7 +31,15 @@ sub free_port {
 
 my $key = 'a1' x 32;
 our $IMG_SHA = 'ab' x 32;
-sub cluster_keys { my ($tree) = @_; spit("$tree/hps-config/clusters/lab/cluster.db/ips_float_takeover_seconds.json", "6\n"); spit("$tree/hps-config/clusters/lab/cluster.db/ips_float_beacon_seconds.json", "1\n") }
+sub cluster_keys {
+    my ($tree) = @_;
+    # A paired second boot server host in the registry: with none, a daemon that has not yet heard a beacon is a single-layer host and starts
+    # alone at once (HPS::Float::decide, 'single-layer-host'), so a hostA that was slow to start made hostB start, meet hostA and start again.
+    # With one, hostB waits for the lone wait (120 s) unless it hears hostA, which is what the test is about.
+    spit("$tree/hps-config/clusters/lab/hosts/peer.db/TYPE.json", "\"BSL\"\n");
+    spit("$tree/hps-config/clusters/lab/hosts/peer.db/HOSTNAME.json", "\"peer\"\n");
+    spit("$tree/hps-config/clusters/lab/hosts/peer.db/ctrl_exec_paired_at.json", "\"x\"\n");
+    spit("$tree/hps-config/clusters/lab/cluster.db/ips_float_takeover_seconds.json", "6\n"); spit("$tree/hps-config/clusters/lab/cluster.db/ips_float_beacon_seconds.json", "1\n") }
 sub active_state {
     my ($dir, $gen) = @_;
     spit("$dir/srv/hps-config/GENERATION", "$gen\n");
