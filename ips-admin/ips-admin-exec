@@ -25,7 +25,7 @@
 #      list, set, select, and the power verbs on, force-off and console, which a
 #      host restart and its recovery need; off, reset, pxe-once, identify,
 #      credential and device stay closed; hps-starter: list, verify; hps-monitor: run; hps-log: host, source, sources, ips, dns, tenant, events, audit, attention; hps-metrics:
-#      last, series, usage; hps-issues: list, show, open, resolve, note, retry);
+#      last, series, usage; hps-issues: list, show, open, resolve, note, retry; hps-maintenance: open, close, show);
 #   4. the tool runs from an empty private directory, as root (the agent's
 #      user), with the HPS paths from hps.conf. Its stdin is /dev/null, except
 #      for the six input=raw scripts (hps-bmc-credential,
@@ -358,6 +358,31 @@ case "$TOOL" in
   hps-key-servers)
     BIN=hps-key-servers
     [[ "${1:-}" == list ]] || refuse "hps-key-servers: only list is open to ips-admin" ;;
+  hps-maintenance)
+    # hps-maintenance open --reason T [--scope S] [--until U] | close [--id ID] | show [--json]: the declared maintenance window
+    # (docs/OPERATOR.md). A record only: it changes no behaviour of the cluster. Each verb takes its own options and nothing
+    # else; open and close write the registry and are refused while the state is frozen, show reads.
+    BIN=hps-maintenance
+    mt_verb="${1:-}"
+    case "$mt_verb" in
+      open) mt_opts=" --reason --scope --until " ;;
+      close) mt_opts=" --id " ;;
+      show) mt_opts=" --json " ;;
+      *) refuse "hps-maintenance: only open, close and show are open to ips-admin" ;;
+    esac
+    mt_n=0
+    mt_want=0
+    for a in "$@"; do
+      mt_n=$((mt_n + 1))
+      ((mt_n > 1)) || continue
+      if [[ $mt_want -eq 1 ]]; then
+        mt_want=0
+        continue
+      fi
+      [[ "$mt_opts" == *" $a "* ]] || refuse "hps-maintenance $mt_verb takes only these options:${mt_opts}(each as its own argument, with its value after it)"
+      [[ "$a" == --json ]] || mt_want=1
+    done
+    [[ $mt_want -eq 0 ]] || refuse "hps-maintenance $mt_verb: ${*: -1} needs a value" ;;
   hps-issues)
     BIN=hps-issues
     HINT=" (a sentence cannot go in an argument here: use the tool hps-issues-input, with the text on standard input and '-' in its place: printf '%s\\n' 'the sentence' | hps-op --cred FILE --input hps-issues-input resolve ID --by -)"
@@ -489,6 +514,7 @@ frozen_open() {
       return 0 ;;
     hps-log | hps-metrics | hps-ips-check | hps-starter | hps-key-servers) return 0 ;;
     hps-issues) [[ "$a1" == list || "$a1" == show ]] ;;
+    hps-maintenance) [[ "$a1" == show ]] ;;
     hps-onboard) [[ "$a1" == list || "$a1" == show || "$a1" == reservations ]] ;;
     hps-cluster-config) [[ "$a1" == questions || "$a1" == show || "$a1" == get || "$a1" == export || ( "$a1" == sysadmin-key && "$a2" == list ) ]] ;;
     # bundle-refresh arms the new host at step 9 of the cutover, which runs frozen; it changes the host, not the state

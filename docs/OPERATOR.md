@@ -120,6 +120,7 @@ the executor.
 | `hps-log` | `bin/hps-log` | `host`, `ips`, `events`, `audit`, `attention`, `dns`, `tenant` (read-only: the newest syslog lines of a host or of the IPS, the DNS query log (`dns --outside`: names outside the cluster's domain), the lines a tenant's forwarder sent (`tenant <name> [--host H]`; cluster key `syslog_tenant_forwarders`), the event lines, the audit records, and `attention`, whether anything needs attention in the last hour (exit 0 nothing, 10 attention, 11 could not read); secret lines redacted; `--min-level warning` (or `error`) for the warnings and errors only; docs/LOGGING.md) |
 | `hps-metrics` | `bin/hps-metrics` | `last`, `series`, `usage` (read-only: hps-monitor's latest result and utilisation series per host, and what uses the cluster, per guest, in one call; docs/MONITORING.md) |
 | `hps-key-servers` | `bin/hps-key-servers` | `list [--json]` (read-only: the key servers (Tang) the disk hosts of the bootstrap layer are wrapped for, each with whether it answers now (`GET <url>/adv` gives HTTP 200, checked from the boot server, 3 second timeout, and when), the hosts whose volume is wrapped for it, and per host its volume open or closed, its threshold, how many servers answer for it as the host sees them and from the boot server, and whether the volume opens at its next start. The host's view is `state-key-remote status` over ctrl-exec, the one fixed call `hps-bootstrap state-key HOST status` makes; a host not paired or not answering is named, not guessed. A server named in the cluster key `keyserver_recovery` has the role `recovery`: normally not running, so its not answering is expected. No key and no `state.jwe` is read; this is the source of the hps-browser's key server rows; docs/STATE-KEYS.md) |
+| `hps-maintenance` | `bin/hps-maintenance` | `open --reason TOKEN [--scope all\|HOST[,HOST...]] [--until TIME]`, `close [--id ID]`, `show [--json]`: the declared maintenance window, a record that a stop is planned that changes no behaviour of the cluster (see "Maintenance windows"). `open` and `close` write the registry and are refused while the state is frozen; `show` works frozen |
 | `hps-starter` | `bin/hps-starter` | `list`, `verify` (read-only: the starter and package repository this IPS holds, and whether every file still matches its manifest; never `sync` or `add-local`, which fetch or write; docs/STARTER.md) |
 | `hps-issues` | `bin/hps-issues` | `list`, `show`, `open`, `resolve`, `note`, `retry` (the issue register: what the IPS found wrong, what it healed, what needs a human; texts as words after the options; docs/ISSUES.md) |
 | `hps-tenant` | `bin/hps-tenant` | `<tenant> list`, `<tenant> status|start|stop|restart|create|destroy|show-definition <workload>`, `--json`, `destroy --forget`, `stop|restart --force`: the workloads whose tenant is exactly `<tenant>` and nothing else; one of the two scripts a tenant credential may run (docs/TENANTS.md) |
@@ -878,6 +879,58 @@ stopped or removed is resolved by hand (`hps-issues resolve`).
 To stop it happening again, `hps-node net-apply <host>` sets `ipv4.dhcp-timeout` to infinity on a
 host whose boot bridge profile lacks it (`docs/VM-LIFECYCLE.md`, "A VM on the provisioning segment"); the
 line it prints names what was set and says the running device takes it at its next activation.
+
+## Maintenance windows
+
+A maintenance window is the record that a stop is planned. It is a record and
+nothing more: it changes no behaviour of the cluster. No issue is suppressed,
+nothing is stopped or started by it, and no check reads it. A reader, such as
+the browser, shows it, so a planned stop is not shown as a fault.
+
+```
+hps-maintenance open --reason dl360-move --scope all --until 2026-12-14T20:00Z
+hps-maintenance open --reason sch-001-disks --scope sch-001,sch-002
+hps-maintenance close [--id 20261214-001]
+hps-maintenance show [--json]
+```
+
+`open` takes a reason of 1 to 64 characters of letters, digits and `_ . -`, a
+scope (`all`, the default, or registry host names separated by commas; a name
+that is not a registry host is refused and nothing is written) and an optional
+`--until`, a UTC time in the future with the trailing `Z`, to the minute
+(seconds are accepted). It is refused while a window is open. `close` closes the
+open window; with `--id` it closes that window only. `show` prints the open
+window, or says that none is open and prints the last closed one; a window whose
+`until` time has passed is still open in the record, and `show` says
+`(past its until time)`. The exit codes are 0 ok, 2 usage, 3 refused, 4 not found.
+
+Each of `open` and `close` prints one line and logs one event line
+(`kind=maintenance`, `state=open` or `closed`, notice):
+
+```
+MAINTENANCE open id=20261214-001 reason=dl360-move scope=all since=2026-12-14T17:00:00Z until=2026-12-14T20:00:00Z
+MAINTENANCE closed id=20261214-001 reason=dl360-move since=2026-12-14T17:00:00Z closed=2026-12-14T19:30:00Z
+```
+
+The window is kept in two cluster keys, each one JSON object, `maintenance_window`
+(the open one; absent when none) and `maintenance_last` (the last closed one):
+
+```
+{"id":"20261214-001","reason":"dl360-move","scope":"all","hosts":[],"opened_at":"2026-12-14T17:00:00Z","opened_by":"lab","until":null,"closed_at":null,"closed_by":null}
+```
+
+`scope` is `all` or `hosts`; `hosts` is the sorted list of host names when the
+scope is `hosts`, else empty; `until` is a time or `null`; `closed_at` and
+`closed_by` are `null` while the window is open. The id is the date and the
+serial of that day, `001` for the first. `show --json` prints
+`{"open": OBJECT|null, "last": OBJECT|null}` on one line.
+
+Both writes go through the registry, as every write does: they move the state
+generation and refuse while the state is frozen (`docs/STATE.md`, "The freeze").
+A window is opened before a freeze and closed after the thaw. Through the
+operator API `open` and `close` are open to a full operator credential, `show` as
+well; a tenant credential runs only `hps-tenant` and `hps-tenant-define`. While
+the state is frozen the gate lets `show` through and refuses the other two.
 
 ## Optional: forward the IPS's syslog
 

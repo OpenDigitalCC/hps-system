@@ -10,7 +10,7 @@ use HPS::Event;
 
 #--- vocabulary -------------------------------------------------------------------------
 is_deeply([ HPS::Event::priorities() ], [ qw(urgent warning notice info) ], 'priorities, worst first');
-is_deeply([ HPS::Event::kinds() ], [ sort qw(issue monitor workload storage node power job pairing boot auth service log) ], 'kinds');
+is_deeply([ HPS::Event::kinds() ], [ sort qw(issue monitor workload storage node power job pairing boot auth service log maintenance) ], 'kinds');
 ok(( grep { $_ eq 'unreachable' } HPS::Event::states() ), 'states include unreachable');
 is(HPS::Event::syslog_level('urgent'), 'err', 'urgent is syslog err');
 is(HPS::Event::syslog_level('warning'), 'warning', 'warning is syslog warning');

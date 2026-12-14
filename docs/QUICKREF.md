@@ -949,6 +949,29 @@ and `network_dns_listen`, set with `hps-cluster-config set`. An empty permitted
 list means the cluster's own networks and its routers only. Through the
 operator API: `hps-op --cred FILE hps-dns-upstream show`.
 
+## hps-maintenance
+
+The declared maintenance window (`docs/OPERATOR.md`, "Maintenance windows"): a
+record that a stop is planned, which changes no behaviour of the cluster.
+
+`hps-maintenance open --reason TOKEN [--scope all|HOST[,HOST...]] [--until YYYY-MM-DDTHH:MMZ]`
+: Opens the window. `TOKEN` is 1 to 64 of letters, digits and `_ . -`. The scope
+  is `all` (the default) or registry host names; an unknown host is exit 4 and
+  nothing is written. `--until` is a UTC time in the future. Exit 3 while a window
+  is open. Prints `MAINTENANCE open id=ID reason=TOKEN scope=all|H1,H2 since=TIME until=TIME|-`.
+
+`hps-maintenance close [--id ID]`
+: Closes the open window; with `--id`, only that one (exit 3 otherwise). Exit 4
+  when none is open. Prints `MAINTENANCE closed id=ID reason=TOKEN since=TIME closed=TIME`.
+
+`hps-maintenance show [--json]`
+: The open window, or `no maintenance window is open` and the last closed one.
+  `--json` prints `{"open": OBJECT|null, "last": OBJECT|null}` on one line.
+
+Open and close write the registry, so both refuse while the state is frozen: a
+window is opened before a freeze. `show` works frozen. Through the operator API:
+`hps-op --cred FILE hps-maintenance show`.
+
 ## hps-registry-keys
 
 The registry key catalogue, and a read-only check of stored values.
@@ -1018,7 +1041,7 @@ Tools it runs: `hps-onboard`, `hps-cluster-config`, `hps-cluster-config-apply`,
 `hps-bmc`, `hps-bmc-credential`, `hps-node`, `hps-storage`, `hps-workload`,
 `hps-workload-define`, `hps-pins`, `hps-ips-check`, `hps-monitor`,
 `ips-syslog-forward`, `hps-repo`, `hps-log`, `hps-metrics`, `hps-issues`,
-`hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-segment`, `hps-dns-upstream`, `hps-tenant`
+`hps-issues-input`, `hps-starter` (`list` and `verify` only), `hps-segment`, `hps-dns-upstream`, `hps-maintenance`, `hps-tenant`
 (`<tenant> list|status|start|stop|restart|create|destroy|show-definition [<workload>]`, `<tenant> segment create|remove|list`, `<tenant> labels`),
 `hps-tenant-define` (`<tenant> <workload>`, the definition as the run's input; with `hps-tenant`, the two
 tools a tenant credential runs), `hps-tenant-admin` (the allocation; never a tenant's), `hps-bootstrap` (the hosts of

@@ -147,6 +147,7 @@ power | A BMC power action (derived line).
 boot | iPXE initialisation and boot (derived lines); the boot-stalled watch (`HPS::BootWatch`): the subject is the workload/VM or the host.
 service | An IPS program: started, stopped, alive (the monitor's heartbeat), failed.
 log | The log's own housekeeping (rotation), and a local program error (derived line: warning for a program HPS runs, info for any other).
+maintenance | A declared maintenance window (`hps-maintenance`): opened (`state=open`) or closed (`state=closed`), notice. The subject is the window id; the text names the reason, the scope and who.
 auth | Repeated authorisation refusals of one operator or source (below). The subject is `operator:<name>` or `source:<address>`.
 ```
 

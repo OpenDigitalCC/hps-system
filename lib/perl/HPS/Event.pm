@@ -34,14 +34,14 @@ my %PRI = (
 );
 
 # what the line is about
-my %KIND = map { $_ => 1 } qw(issue monitor workload storage node power job pairing boot auth service log);
+my %KIND = map { $_ => 1 } qw(issue monitor workload storage node power job pairing boot auth service log maintenance);
 
 # state => class. standing: the problem holds until a clearing line of the same
 # kind and subject (the emitter repeats it while it holds); clearing: the
 # subject is well again; point: something that happened once.
 my %STATE = (
     (map { $_ => 'standing' } qw(open escalated needs-human warning critical unknown unreachable pair-failed boot-stalled gave-up unreadable reset-failed tripped paused)),
-    (map { $_ => 'clearing' } qw(resolved ok reachable stopped not-monitored booted cleared resumed)),
+    (map { $_ => 'clearing' } qw(resolved ok reachable stopped not-monitored booted cleared resumed closed)),
     (map { $_ => 'point' } qw(started ended done failed refused error requested defined created destroyed
         on off up down paired held rotated reset bad-setting)),
 );

@@ -16,7 +16,7 @@ setup() {
   export HPS_BASE="$TEST_DIR"
   printf 'HPS_SYSTEM_BASE=%s\nHPS_CONFIG_BASE=%s/config\n' "$TEST_DIR/sys" "$TEST_DIR" > "$TEST_DIR/hps.conf"
   local t
-  for t in hps-onboard hps-node hps-storage hps-workload hps-cluster-config hps-state hps-state-push-queued hps-log hps-metrics hps-issues hps-pins hps-tenant hps-bmc hps-monitor hps-bootstrap; do
+  for t in hps-onboard hps-node hps-storage hps-workload hps-cluster-config hps-state hps-state-push-queued hps-log hps-metrics hps-issues hps-maintenance hps-pins hps-tenant hps-bmc hps-monitor hps-bootstrap; do
     cat > "$TEST_DIR/sys/bin/$t" << 'EOT'
 #!/bin/bash
 echo "tool=${0##*/} args=$*"
@@ -64,6 +64,8 @@ open() { # the call runs
   blocked hps-workload create t0
   blocked hps-workload destroy t0
   blocked hps-issues resolve 20261201-001
+  blocked hps-maintenance open --reason dl360-move
+  blocked hps-maintenance close
   blocked hps-pins delete p
   blocked hps-monitor run
   blocked hps-tenant acme start t0
@@ -84,6 +86,8 @@ open() { # the call runs
   open hps-workload list
   open hps-workload status t0
   open hps-issues list
+  open hps-maintenance show
+  open hps-maintenance show --json
   open hps-pins list
   open hps-log events
   open hps-metrics usage --hours 1 --json

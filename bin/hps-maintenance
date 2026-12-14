@@ -1,0 +1,111 @@
+#!/usr/bin/env perl
+# hps-maintenance: the declared maintenance window (docs/OPERATOR.md, "Maintenance windows"): a record that a stop is
+# planned. It changes no behaviour of the cluster. An ips-admin tool: every verb works through hps-op.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use HPS::Maintenance;
+
+my %EXIT = (usage => 2, refused => 3, notfound => 4, failed => 1);
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-maintenance: $msg\n" if $msg;
+    print STDERR <<'USAGE';
+Usage:
+  hps-maintenance open --reason TOKEN [--scope all|HOST[,HOST...]] [--until YYYY-MM-DDTHH:MMZ]
+  hps-maintenance close [--id ID]
+  hps-maintenance show [--json]
+A maintenance window is a record that a stop is planned, and nothing more: it changes no behaviour of the cluster. No
+issue is suppressed and nothing is stopped or started by it. A reader (the browser) shows it.
+open: TOKEN is 1 to 64 characters of letters, digits and _ . - (dl360-move). The scope is all (the default) or the
+  hosts named, by registry host name; an unknown host is refused and nothing is written. --until is a UTC time in the
+  future, minutes (seconds are accepted) and the trailing Z. Refused while a window is open.
+  Prints: MAINTENANCE open id=ID reason=TOKEN scope=all|H1,H2 since=TIME until=TIME|-
+close: closes the open window; with --id, only if that is the open one. Exit 4 when none is open.
+  Prints: MAINTENANCE closed id=ID reason=TOKEN since=TIME closed=TIME
+show: the open window, or "no maintenance window is open" and the last closed one. Exit 0 either way. --json prints
+  {"open": OBJECT|null, "last": OBJECT|null} on one line; each object has id, reason, scope (all or hosts), hosts,
+  opened_at, opened_by, until, closed_at and closed_by. A window whose until time has passed is still open in the
+  record: show says so in words, the JSON is unchanged.
+Both writes go through the registry: they move the state generation and refuse while the state is frozen, so a window is
+  opened before a freeze (hps-state freeze).
+Events: open and close each log one HPS-EVENT line (kind=maintenance, state=open or closed).
+Environment: HPS_CONFIG_BASE (the registry).
+Exit: 0 ok, 1 failed, 2 usage, 3 refused (a window is already open, the time is not in the future, the open window is
+  not the one named by --id, the state is frozen), 4 not found (an unknown host, no window is open).
+USAGE
+    return 2;
+}
+
+sub render_one {
+    my ($m, $rec, $head) = @_;
+    my $past = $m->is_past($rec) ? ' (past its until time)' : '';
+    return "$head\n"
+        . "  id      $rec->{id}\n"
+        . "  reason  $rec->{reason}\n"
+        . "  scope   " . HPS::Maintenance::scope_text($rec) . "\n"
+        . "  since   $rec->{opened_at} by $rec->{opened_by}\n"
+        . '  until   ' . ($rec->{until} // '-') . "$past\n"
+        . (defined $rec->{closed_at} ? "  closed  $rec->{closed_at} by " . ($rec->{closed_by} // '-') . "\n" : '');
+}
+
+sub render_show {
+    my ($m, $s) = @_;
+    return render_one($m, $s->{open}, 'maintenance window open') if $s->{open};
+    my $out = "no maintenance window is open\n";
+    $out .= render_one($m, $s->{last}, 'last closed') if $s->{last};
+    return $out;
+}
+
+sub main {
+    my @argv = @_;
+    my $cmd = shift @argv;
+    return usage() if !defined $cmd || $cmd eq '--help' || $cmd eq '-h';
+    my (%o);
+    GetOptionsFromArray(\@argv, 'reason=s' => \$o{reason}, 'scope=s' => \$o{scope}, 'until=s' => \$o{until},
+        'id=s' => \$o{id}, 'json' => \$o{json}, 'help|h' => \$o{help}) or return usage();
+    return usage() if $o{help};
+    return usage("unknown command '" . ($cmd =~ s/[^A-Za-z0-9._-]/?/gr) . "'; one of open, close, show")
+        unless $cmd =~ /\A(?:open|close|show)\z/;
+    return usage("$cmd takes no argument") if @argv;
+    # an option a verb does not use is refused: ignoring it would mislead
+    my %uses = (reason => 'open', scope => 'open', until => 'open', id => 'close', json => 'show');
+    for my $opt (sort keys %uses) {
+        next unless defined $o{$opt};
+        return usage("--$opt is for $uses{$opt}, not $cmd; nothing was changed") if $uses{$opt} ne $cmd;
+    }
+    my $rc = eval {
+        my $m = HPS::Maintenance->new;
+        my $by = HPS::Event::acting_user('operator');    # records only: ENVEXEC_CALLER_NAME first
+        if ($cmd eq 'open') {
+            HPS::Maintenance::_fail(usage => 'open needs --reason TOKEN') unless defined $o{reason};
+            my $r = $m->open_window(reason => $o{reason}, scope => $o{scope}, until => $o{until}, by => $by);
+            print "MAINTENANCE open id=$r->{id} reason=$r->{reason} scope=" . HPS::Maintenance::scope_text($r)
+                . " since=$r->{opened_at} until=" . ($r->{until} // '-') . "\n";
+        }
+        elsif ($cmd eq 'close') {
+            my $r = $m->close_window(id => $o{id}, by => $by);
+            print "MAINTENANCE closed id=$r->{id} reason=$r->{reason} since=$r->{opened_at} closed=$r->{closed_at}\n";
+        }
+        else {
+            my $s = $m->show;
+            print $o{json} ? HPS::Maintenance::encode_show($s) . "\n" : render_show($m, $s);
+        }
+        0;
+    };
+    return $rc if defined $rc;
+    my $err = $@;
+    if (ref $err && $err->can('kind')) {
+        return usage($err->message) if $err->kind eq 'usage';
+        print STDERR 'hps-maintenance: ' . $err->message . "\n";
+        return $EXIT{ $err->kind } // 1;
+    }
+    $err =~ s/\s+\z//;
+    print STDERR "hps-maintenance: $err\n";
+    return 1;
+}
+
+exit main(@ARGV);
