@@ -339,7 +339,13 @@ if [[ "$cmd" == "get_remote_functions" ]]; then
     cgi_auto_fail "$cmd: Could not determine requesting node MAC"
     exit 1
   fi
-  
+
+  # A built NixOS image (hps-node-init) asks this right after its kernel has booted, and makes no node_bootstrap
+  # request, so this is the first request of the booted system and the boot fetch is over (ce_pairing_window_start).
+  # It does nothing when no pair_fetch_at is pending, so a repeat request, or a node whose boot_fetched arrived,
+  # starts no second window and does not move pair_window_at.
+  ce_pairing_window_start "$mac" || true
+
   if ! hps_get_remote_functions; then
     cgi_auto_fail "$cmd: Failed to generate function bundle for MAC $mac"
     exit 1
@@ -430,6 +436,7 @@ fi
 # the host has fetched everything the boot server hands out for the boot, so its pairing window starts now
 # (ce_pairing_window_start; ADR 0002, amendment 2026-12-09). Answers a few bytes whatever the outcome, so the boot goes on.
 if [[ "$cmd" == "boot_fetched" ]]; then
+  hps_log info "[$mac] boot_fetched from ${REMOTE_ADDR:-?}"
   ce_pairing_window_start "$mac" || true
   cgi_success "ok"$'\n'
   exit 0

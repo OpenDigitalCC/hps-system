@@ -209,6 +209,48 @@ starts() { grep -c '^pairing-mode start' "$CE_LOG" || true; }
   [[ "$output" == *'ce_pairing_window_start "$mac"'* ]]
 }
 
+# The built-image first request (cmd=get_remote_functions) is the handler's call of ce_pairing_window_start "$mac":
+# the wiring is read from the boot manager, the effect is run here.
+@test "the first request of a built image (cmd=get_remote_functions) calls ce_pairing_window_start before it builds the bundle" {
+  run grep -A16 'cmd" == "get_remote_functions"' "$ROOT/http/cgi-bin/boot_manager.sh"
+  [[ "$output" == *'ce_pairing_window_start "$mac" || true'* ]]
+  [[ "$output" == *'hps_get_remote_functions'* ]]
+  [[ "${output%%ce_pairing_window_start*}" != *'hps_get_remote_functions'* ]]
+}
+
+@test "a built image's first request with pair_fetch_at pending opens the window: pair_window_at set, pair_fetch_at removed" {
+  host "$MAC"
+  nixos_pairing_boot_begin "$MAC"
+  ce_pairing_window_start "$MAC" || true
+  [[ "$(host_registry "$MAC" get pair_window_at)" =~ ^[0-9]+$ ]]
+  [ -z "$(host_registry "$MAC" get pair_fetch_at)" ]
+  [ "$(starts)" -eq 1 ]
+}
+
+@test "a built image's first request with nothing pending changes nothing" {
+  host "$MAC"
+  ce_pairing_window_start "$MAC" || true
+  [ -z "$(host_registry "$MAC" get pair_window_at)" ]
+  [ -z "$(host_registry "$MAC" get pair_fetch_at)" ]
+  [ ! -e "$CE_LOG" ]
+}
+
+@test "a second request in the same boot does not move pair_window_at" {
+  host "$MAC"
+  nixos_pairing_boot_begin "$MAC"
+  ce_pairing_window_start "$MAC" || true
+  host_registry "$MAC" set pair_window_at 1700000000
+  ce_pairing_window_start "$MAC" || true
+  [ "$(host_registry "$MAC" get pair_window_at)" = 1700000000 ]
+  [ "$(starts)" -eq 1 ]
+}
+
+@test "cmd=boot_fetched logs one line for every request, before it acts" {
+  run grep -A3 'cmd" == "boot_fetched"' "$ROOT/http/cgi-bin/boot_manager.sh"
+  [[ "$output" == *'hps_log info "[$mac] boot_fetched from ${REMOTE_ADDR:-?}"'* ]]
+  [[ "${output%%ce_pairing_window_start*}" == *'boot_fetched from'* ]]
+}
+
 @test "the Debian boot script carries no end-of-fetch request (its squashfs comes after iPXE ends); the pairing functions do not open the listener" {
   run grep -c 'boot_fetched' "$ROOT/lib/functions.d/debian-boot-functions.sh"
   [ "$output" = 0 ]

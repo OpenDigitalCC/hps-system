@@ -466,7 +466,7 @@ pairing record and notes the boot, and the window starts when the IPS has served
 the host its kernel and initrd (the iPXE script asks `cmd=boot_fetched` after
 its last `initrd` line, `ipxe_with_fetch_done`), as for the boot of a pinned
 host (`ipxe_boot_nixos`). A host that never finishes the fetch has no window;
-the hook's `cmd=node_bootstrap` starts it when the iPXE request was lost. The approver binds the request to the
+the hook's `cmd=node_bootstrap`, or the first `cmd=get_remote_functions` of a built image, starts it when the iPXE request was lost. The approver binds the request to the
 registry host as for every node (state, source address, FQDN, window).
 
 ## Storage and compute

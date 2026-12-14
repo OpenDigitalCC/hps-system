@@ -260,10 +260,22 @@ The end of the fetch, per path
     starter that request is a fallback when the iPXE request was lost, and does
     nothing when it was not.
 
+First contact of a built image (amendment 2026-12-14)
+:   The iPXE request was never seen to take effect on a live boot server, and a
+    built NixOS image (the builder) makes no `cmd=node_bootstrap` request, so it
+    got no window and was refused for ever. The first request such an image
+    makes after its kernel has booted, `cmd=get_remote_functions` (made by
+    `hps-node-init`), calls `ce_pairing_window_start` too. It starts a window
+    only when `pair_fetch_at` is pending, and removes it, so a repeat request in
+    the same boot, or a host whose iPXE request arrived, changes nothing and
+    does not move `pair_window_at`. The request is tied to the host by the
+    source address as before. The `cmd=boot_fetched` branch now logs every
+    request it receives.
+
 What the signal is
 :   It is the host's own request, made from the boot script the boot server
     issued, not an observation of the transfer. A host that asks for
-    `cmd=boot_fetched` or `cmd=node_bootstrap` without having fetched the image
+    `cmd=boot_fetched`, `cmd=get_remote_functions` or `cmd=node_bootstrap` without having fetched the image
     gets the window it would have had from asking for the boot script (it
     needs a boot script issued to it first, and the answer binds the request to
     the registered address and FQDN as before), and one request per boot script
