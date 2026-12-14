@@ -202,7 +202,10 @@ Power and network of a node. `<host>` as above.
   report Off. A host whose record has no `storage_pool`, no `storage_exports` and no `storage_state`
   of `up` holds no pool: the first output line after the limit says `no storage pool recorded and none
   imported ... storage down skipped`, no storage state is written, and the power-off goes on; a host
-  with a pool whose `storage down` fails is still refused. The BMC is asked to force power off only after `--force-after`
+  with a pool whose `storage down` fails is still refused. `storage down` also refuses (see `hps-storage`
+  below) while a running guest would lose the last in-sync leg of a disk on the host, or while the state of a running
+  consumer cannot be read: the verb then stops with the storage verb's message and exit code 3 before the node is touched,
+  and never passes `--no-consumer-check`. The BMC is asked to force power off only after `--force-after`
   seconds. Without it the wait follows what the host carries: `power_off_wait_seconds` (cluster key,
   default 120) plus `power_off_guest_stop_seconds` (default 120) for each group of running machines
   (the same priority and storage role: the node stops a group at the same time and the groups one
@@ -221,7 +224,7 @@ Power and network of a node. `<host>` as above.
   exit 6 when the power was cut after the grace time and the BMC then read Off (the message says
   after how many seconds); exit 8 when the BMC accepted the force-off but still reads on at the
   settle limit (the host may be running; the issue `power-off-not-done` is raised); exit 1 when
-  storage down or the node script failed.
+  storage down or the node script failed; exit 3 when storage down refused because of running consumers.
 
 `hps-node net-up <host> [--dry-run] [--json] [--wait SECONDS]`
 : Gives a NixOS host its addresses on the storage and transit networks and, on
@@ -360,6 +363,24 @@ Pools, zvols and exports on a storage host. Every form is
 `up|down|trim-check|status [--dry-run] [--json] [--wait SECONDS]`
 : `up` exports every recorded target again; `down` takes them down;
   `status` prints the recorded figures.
+
+`down [--no-consumer-check] [--dry-run] [--json] [--wait SECONDS]`
+: Before it changes anything, `down` finds the running consumers of the host: the guests that run now on a compute host
+  and have a disk with an iSCSI leg on it. The workload records list the candidates (the compute host, the recorded
+  state and the legs of each disk with their storage host); `vm-status` on the compute host says whether the guest runs
+  and `mirror-status` which legs are in sync. A guest recorded stopped, suspended, defined or creating is not asked.
+  Only guests with a leg on this host are asked, so the number of node calls follows the number of such guests.
+  `down` is refused (exit 3, nothing changed) when it would take away the last in-sync leg of a running guest's disk: a
+  disk with one leg, or a mirror whose other leg is failed, missing or resyncing, or sits on a storage host that is down or
+  silent. It is refused too when the state of a running consumer cannot be read (compute host silent or not in the
+  registry, `vm-status` or `mirror-status` failed); the message names the read. The refusal names each guest, its compute
+  host and the disk, and says what to do: stop the guest or its compute host first, or bring the other leg back.
+  A guest that keeps an in-sync leg elsewhere is listed, one line each
+  (`<guest> on <host>: <disk> runs on its leg on <other> until this host is back`), and `down` goes on: maintenance on one
+  storage host needs no option. `--dry-run` shows the findings and the refusal (exit 3) and changes nothing.
+  `--no-consumer-check` skips the look, prints that it was skipped and records it in the event line
+  (`HPS-EVENT ... kind=storage state=down`) and in `storage_last`; it is for a host whose consumers are gone in ways the
+  registry cannot see. A host with no exports is not looked at.
 
 `measure [--dry-run] [--json]`
 : Measures the pool with a temporary 1 GiB zvol; the pool must be up.

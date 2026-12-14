@@ -22,6 +22,7 @@ use HPS::Registry;
 use HPS::Keysafe;
 use HPS::Event ();
 use HPS::Issues ();
+use HPS::Storage::Consumers ();
 
 my $POOL_RE = qr/^[a-z][a-z0-9_.-]*$/;
 my $ZVOL_RE = qr{^[A-Za-z0-9][A-Za-z0-9_.:/-]*$};
@@ -136,9 +137,9 @@ sub _unset ($self, $key) {
     return;
 }
 
-sub _record ($self, $op, $ok, $script, $rc) {
+sub _record ($self, $op, $ok, $script, $rc, %extra) {
     $self->_set('storage_last', { op => $op, ok => $ok ? 1 : 0, at => $self->_stamp,
-        (defined $script ? (script => $script) : ()), (defined $rc ? (rc => $rc + 0) : ()) });
+        (defined $script ? (script => $script) : ()), (defined $rc ? (rc => $rc + 0) : ()), %extra });
     return;
 }
 
@@ -737,6 +738,44 @@ sub _record_trim ($self, $results) {
     return;
 }
 
+#--- the consumers of a host that goes down ---------------------------------------------
+
+# consumer_findings(no_consumer_check => 0|1): what `down` finds before it changes anything:
+# {consumers, degraded => [lines], refusals => [lines]}, or {bypassed => 1} with the option, or
+# {silent => 1} for a host with no exports (nothing is exported, nothing consumes). A failure of
+# the check itself is a refusal: unknown is not safe.
+sub consumer_findings ($self, %a) {
+    my @exports = $self->exports;
+    return { silent => 1, consumers => [], degraded => [], refusals => [] } unless @exports;
+    return { bypassed => 1, consumers => [], degraded => [], refusals => [] } if $a{no_consumer_check};
+    my $f = eval {
+        HPS::Storage::Consumers->new(registry => $self->{registry}, runner => $self->{runner}, mac => $self->{mac},
+            exports => \@exports, label => $self->_short_host)->check;
+    };
+    return $f if ref $f eq 'HASH';
+    my $e = ref $@ && $@->can('message') ? $@->message : $@;
+    $e =~ s/\s+\z//;
+    return { consumers => [], degraded => [], refusals => ["the consumers of $self->{mac} could not be looked up: $e"] };
+}
+
+# The words of a refusal: each guest, then what to do.
+sub consumer_refusal ($self, $f) {
+    my $label = $self->_short_host;
+    return "down refused for $label: a running guest would lose its last in-sync disk leg, or its state cannot be read; nothing was changed.\n"
+        . join('', map { "  $_\n" } @{ $f->{refusals} })
+        . "Stop the guest or its compute host first, or bring the other leg back (hps-workload status shows the legs); --no-consumer-check skips this check.";
+}
+
+# The line the host record and the log carry for a down that skipped the check, or a refusal.
+sub _consumer_event ($self, $f) {
+    my $by = HPS::Event::acting_user('operator');
+    my ($pri, $state, $text) = $f->{bypassed}
+        ? ('notice', 'down', "down of $self->{mac} by $by: --no-consumer-check, running consumers were not looked for")
+        : ('warning', 'refused', "down of $self->{mac} by $by refused: " . scalar(@{ $f->{refusals} }) . ' guest finding(s)');
+    HPS::Event::log_event(sub ($l, $m) { $self->_log($l, $m) }, pri => $pri, kind => 'storage', subject => $self->_short_host, state => $state, text => $text);
+    return;
+}
+
 #--- plan and run ----------------------------------------------------------------------
 
 sub _steps ($self, $op, %a) {
@@ -809,14 +848,23 @@ sub _node_words ($op, $r) {
 # stdout, stderr}]}. With dry_run => 1 it only returns {dry_run => 1, plan}.
 sub run ($self, $op, %a) {
     my $pool = $self->pool(%a);
+    my $cons = $op eq 'down' ? $self->consumer_findings(%a) : undef;
     if ($a{dry_run}) {
-        return { dry_run => 1, op => $op, mac => $self->{mac}, pool => $pool, plan => $self->plan($op, %a) };
+        return { dry_run => 1, op => $op, mac => $self->{mac}, pool => $pool, plan => $self->plan($op, %a),
+            ($cons ? (consumers => $cons) : ()) };
     }
     my @steps = eval { $self->_steps($op, %a) };
     if (my $e = $@) {
         $self->_log('warning', "$op refused: " . (ref $e ? $e->message : $e));
         die $e;
     }
+    if ($cons && @{ $cons->{refusals} }) {
+        my $text = $self->consumer_refusal($cons);
+        $self->_consumer_event($cons);
+        _fail('refused', $text);
+    }
+    $self->_consumer_event($cons) if $cons && $cons->{bypassed};
+    my @extra = $cons && $cons->{bypassed} ? (consumer_check => 'skipped (--no-consumer-check)') : ();
     my (@results, $n);
     $n = 0;
     $self->_await_agent;
@@ -830,7 +878,7 @@ sub run ($self, $op, %a) {
                 $self->_log('warning', "$op: $st->{script} exited $r->{rc} (not fatal): " . ((grep { length } split /\n/, ($r->{stderr} // ''))[-1] // ''));
                 next;
             }
-            $self->_record($op, 0, $st->{script}, $r->{rc}) if _records($op, %a);
+            $self->_record($op, 0, $st->{script}, $r->{rc}, @extra) if _records($op, %a);
             $self->_record_trim(\@results) if $op eq 'trim-check';
             my $last = (grep { length } split /\n/, ($r->{stderr} // ''))[-1] // '';
             my $kind = $r->{rc} == 3 ? 'refused' : 'failed';
@@ -842,8 +890,9 @@ sub run ($self, $op, %a) {
         $st->{after}->($results[-1]) if $st->{after};
     }
     $self->_post($op, $pool, \@results);
-    $self->_record($op, 1, undef, 0) if _records($op, %a);
+    $self->_record($op, 1, undef, 0, @extra) if _records($op, %a);
     return { op => $op, mac => $self->{mac}, pool => $pool, ok => 1, steps => \@results,
+        ($cons ? (consumers => $cons) : ()),
         ($op eq 'status' || $op eq 'measure' ? (io => $self->io_budget($self->{registry}, $self->{mac})) : ()),
         (($op eq 'status' || $op eq 'pool-detach') && $self->redundancy ? (redundancy => $self->redundancy) : ()),
         ($op eq 'measure' && $self->{run_io} ? (run_io => $self->{run_io}) : ()) };

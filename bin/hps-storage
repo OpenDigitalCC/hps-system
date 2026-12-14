@@ -31,6 +31,7 @@ sub usage {
     print STDERR <<'USAGE';
 Usage:
   hps-storage <host> up|down|trim-check|status [--dry-run] [--json] [--wait SECONDS]
+  hps-storage <host> down [--no-consumer-check] [--dry-run] [--json] [--wait SECONDS]
   hps-storage <host> measure [--dry-run] [--json]
   hps-storage <host> create <pool> --disk <by-id> [--disk <by-id>]... [--wipe]
       [--no-measure] [--dry-run] [--json] [--allow-any-pool-name]
@@ -91,6 +92,15 @@ pool a second disk (whole, unused, at least as large; --wipe for one that carrie
 signature or a label) and waits for nothing: the resilver runs on, status shows it.
 Both act on the pool HPS made on that host (the host records it) and name the disk.
 --dry-run prints the node calls and redacted inputs and changes nothing.
+down looks first for the running consumers of the host: the guests that run on a compute host and have a disk
+with an iSCSI leg on it (the workload records name them; vm-status and mirror-status on the compute host say
+what runs and which legs are in sync). It is refused (exit 3, nothing changed) when it would take away the last
+in-sync leg of such a disk (a disk with one leg, or a mirror whose other leg is failed, missing, resyncing, or
+on a storage host that is down or silent), and when the state of a running consumer cannot be read. A guest
+that keeps an in-sync leg elsewhere is listed ("<guest> on <host>: <disk> runs on its leg on <other> until this host is
+back") and down goes on. --dry-run shows the findings and the refusal. --no-consumer-check skips the look, says so
+and records it in the event line, for a host whose consumers are gone in ways the registry cannot see. A host with
+no exports is not looked at.
 controller reads or changes the HPE Smart Array controller of the host with HPE's ssacli, which the node
 fetches from this boot server (hps-vendor, docs/STORAGE-CONTROLLER.md). show is read only: the controller
 configuration and status with serial numbers and WWIDs replaced by "-". release makes the two named drives
@@ -160,9 +170,18 @@ sub render_redundancy {
         . " (hps-storage <host> pool-attach $r->{pool} <disk-id> makes it a mirror again)\n";
 }
 
+# The consumer findings of a down: one line per guest that runs degraded, or that the check was skipped.
+sub render_consumers {
+    my ($c) = @_;
+    return '' unless ref $c eq 'HASH';
+    return "consumer check skipped (--no-consumer-check): running consumers were not looked for\n" if $c->{bypassed};
+    return join('', map { "$_\n" } @{ $c->{degraded} });
+}
+
 sub render_run {
     my ($r) = @_;
     my $out = '';
+    $out .= render_consumers($r->{consumers});
     for my $s (@{ $r->{steps} }) {
         $out .= "== $s->{n}. $s->{script}" . join('', map {" $_"} @{ $s->{args} }) . " (exit $s->{rc})\n";
         $out .= $s->{stdout} . ($s->{stdout} =~ /\n\z/ || !length $s->{stdout} ? '' : "\n");
@@ -245,12 +264,13 @@ sub adopt_pool {
 sub main {
     my @argv = @_;
     my ($json, $dry, $any, $yes, $wait, $iqn, $initiator, $portal, @disks, $wipe, $no_measure);
-    my ($slot, $ctrl_drives, $ctrl_confirm, $apply, $topic, $from);
+    my ($slot, $ctrl_drives, $ctrl_confirm, $apply, $topic, $from, $no_consumer_check);
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'dry-run' => \$dry, 'allow-any-pool-name' => \$any,
         'yes' => \$yes, 'wait=i' => \$wait, 'iqn=s' => \$iqn, 'initiator=s' => \$initiator, 'portal=s' => \$portal,
         'disk=s' => \@disks, 'wipe' => \$wipe, 'no-measure' => \$no_measure,
         'slot=s' => \$slot, 'drives=s' => \$ctrl_drives, 'confirm-drives=s' => \$ctrl_confirm, 'apply' => \$apply, 'topic=s' => \$topic, 'from=s' => \$from,
+        'no-consumer-check' => \$no_consumer_check,
     ) or return usage();
     my $host = shift @argv // return usage('host required');
     my $op   = shift @argv // return usage('operation required');
@@ -265,7 +285,7 @@ sub main {
         return usage('adopt-pool takes no argument but --from <from-host>') if @argv;
         return usage('adopt-pool needs --from <from-host>') unless defined $from && length $from;
         return usage('--dry-run and --apply do not go together: adopt-pool is a dry run unless --apply') if $dry && $apply;
-        return usage('--disk, --wipe, --yes, --wait and the other options of the verbs are not for adopt-pool') if @disks || $wipe || $yes || $no_measure || $any || defined $wait || defined $iqn || defined $initiator || defined $portal
+        return usage('--disk, --wipe, --yes, --wait and the other options of the verbs are not for adopt-pool') if @disks || $wipe || $yes || $no_measure || $no_consumer_check || $any || defined $wait || defined $iqn || defined $initiator || defined $portal
             || defined $topic || defined $slot || defined $ctrl_drives || defined $ctrl_confirm;
         return adopt_pool($host, $from, $apply ? 1 : 0, $json);
     }
@@ -328,6 +348,8 @@ sub main {
         @opt{qw(slot drives confirm)} = ($slot, $ctrl_drives, $ctrl_confirm);
         $opt{apply} = $apply ? 1 : 0;
     }
+    return usage('--no-consumer-check is only for down') if $no_consumer_check && $op ne 'down';
+    $opt{no_consumer_check} = 1 if $no_consumer_check;
     return usage('--yes is only for forget-key') if $yes && $op ne 'forget-key';
     return usage('--wait must be 0 or more seconds') if defined $wait && $wait < 0;
 
@@ -342,14 +364,22 @@ sub main {
         }
         my $plan = $st->plan($op, %opt);
         if ($dry) {
+            my $cons = $op eq 'down' ? $st->consumer_findings(%opt) : undef;
+            my $refused = $cons && @{ $cons->{refusals} } ? 1 : 0;
             if ($json) {
-                print $js->encode({ dry_run => 1, op => $op, mac => $st->mac, pool => $st->pool, plan => $plan });
+                print $js->encode({ dry_run => 1, op => $op, mac => $st->mac, pool => $st->pool, plan => $plan,
+                    ($cons ? (consumers => $cons, refused => $refused ? JSON::PP::true : JSON::PP::false) : ()) });
             }
             else {
                 print "Dry run: $op on host " . $st->mac . ($op =~ /\Acontroller-/ ? '' : ', pool ' . $st->pool) . "; nothing is sent or changed.\n";
+                print render_consumers($cons) if $cons;
                 print "Node calls:\n" . (@$plan ? render_plan($plan) : "  (none)\n");
                 print "On the node: read 256 MiB from each disk of the pool; create the zvol " . $st->pool . "/enc/hps-measure (1 GiB), write 256 MiB and 20 x 4 KiB synchronous writes to it, destroy it.\n"
                     if $op eq 'measure';
+            }
+            if ($refused) {
+                print STDERR 'hps-storage: ' . $st->consumer_refusal($cons) . "\n";
+                return $EXIT{refused};
             }
             return 0;
         }

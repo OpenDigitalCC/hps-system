@@ -52,6 +52,18 @@ teardown() {
   [ "$status" -eq 0 ]
 }
 
+@test "hps-storage down passes with --no-consumer-check and --dry-run; a path or a stray token does not" {
+  run "$W/hps-storage" sch-001 down --no-consumer-check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"tool=hps-storage args=sch-001 down --no-consumer-check"* ]]
+  run "$W/hps-storage" sch-001 down --dry-run --json
+  [ "$status" -eq 0 ]
+  grep -q 'ips-admin.*run tool=hps-storage args=sch-001 down --dry-run --json' "$TEST_DIR/syslog"
+  run "$W/hps-storage" sch-001 down '--no-consumer-check;id'
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"tool="* ]]
+}
+
 @test "a path to the disk is refused by the filter for both verbs, and the tool does not run" {
   local op a
   for op in pool-detach pool-attach; do

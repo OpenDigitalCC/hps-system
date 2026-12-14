@@ -290,8 +290,11 @@ sub power_off ($self, %a) {
         my $e = $@;
         my $m = ref $e && $e->can('message') ? $e->message : $e;
         $m =~ s/\s+\z//;
-        $self->_log('error', "power-off $host: storage down failed: $m; the node is not powered off");
+        # a refusal of storage down (running guests would lose their last leg) stops here with the verb's own words and its exit code (3)
+        my $refused = ref $e && $e->can('kind') && $e->kind eq 'refused' ? 1 : 0;
+        $self->_log('error', "power-off $host: storage down " . ($refused ? 'refused' : 'failed') . ": $m; the node is not powered off");
         $self->_record('failed', "storage down: $m");
+        return { result => 'failed', message => $m, code => 3 } if $refused && $m =~ /\Adown refused for /;
         return { result => 'failed', message => "storage down failed: $m" };
     }
     # Off on purpose: the flag goes in before the node is told, so the monitor does not see a
@@ -1165,7 +1168,7 @@ HPS::Node - IPS-side node power control (power-off) and host VLAN addresses (net
 =head1 SEQUENCE
 
 C<power_off>: C<HPS::Storage> C<down> (a failure stops here; the node is left
-alone); ctrl-exec script C<node-poweroff>; then poll C<hps-bmc status HOST
+alone; a refusal for running consumers returns the verb's message with code 3); ctrl-exec script C<node-poweroff>; then poll C<hps-bmc status HOST
 --json> every C<HPS_NODE_POLL> (5) seconds until it reports C<off>. After
 C<force_after> seconds (default: C<power_off_wait_seconds> (120) plus
 C<power_off_guest_stop_seconds> (120) for each group of machines running on the
