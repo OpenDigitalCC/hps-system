@@ -444,7 +444,7 @@ tools of the `ips-admin` gate (`ips-admin/ips-admin-exec`), so `hps-op --cred FI
 verb on the boot server that serves the API.
 
 - **Admitted.** `deploy`, `update`, `disk-show`, `state-key`, `key-server`, `cluster-vm`, `host-vm-add`, `host-vm-change`, `host-vm-remove`, `host-vm-start`, `host-vm-stop`,
-  `host-vm-list`, `ips-net`, `ips-image`, `ips-seed`, `ips-resources`, `ips-status`, `ips-log`, `ips-op`, `ips-float`, `ips-state-target`, `image-list`, `image-prune`, `image-export`, `image-import`,
+  `host-vm-resume`, `host-vm-list`, `ips-net`, `ips-image`, `ips-seed`, `ips-resources`, `ips-status`, `ips-log`, `ips-op`, `ips-float`, `ips-state-target`, `image-list`, `image-prune`, `image-export`, `image-import`,
   `build --dry-run` and `build --rebuild-check`, and `sync --dry-run`.
 - **Refused, with a line that says why.** `ips-standdown` (it is run in the container of the old boot server, on its own machine), a `build` that is not a dry run or a rebuild check and a
   `sync` that is not a dry run (long and heavy: run them on the boot server), `ips-op --input` through the plain tool (its form is `hps-bootstrap-ips-op-input`, below), and every other word as a verb.
@@ -1929,7 +1929,8 @@ Verb | What it does
 `hps-bootstrap host-vm-remove HOST NAME [--apply]` | stops the unit and takes the record away
 `hps-bootstrap host-vm-start HOST NAME [--apply]` | starts the unit of one VM
 `hps-bootstrap host-vm-stop HOST NAME [--apply]` | stops the unit of one VM: an ordered shutdown, bounded; the VM starts again at the next start of the host
-`hps-bootstrap host-vm-list HOST` | reads: each record, its unit, its VM, its disks and its virtualisation (`host-vm-status`); changes nothing
+`hps-bootstrap host-vm-resume HOST NAME [--any-reason] [--apply]` | resumes a VM that libvirt has paused (`virsh resume`) and needs it running after a short settle; "A paused host VM" gives the refusals
+`hps-bootstrap host-vm-list HOST` | reads: each record, its unit, its VM and why it is not running, its disks and its virtualisation (`host-vm-status`); changes nothing
 
 Each verb follows `cluster-vm`: through ctrl-exec, a dry run unless `--apply` (`list` reads only), each refusal one line before any write (exit 3), a
 value that is not one exit 2, the registry refusals before the host is asked anything, the host's dry run before the registry is written, and the
@@ -2038,6 +2039,30 @@ host, and the definition of the VM stays in libvirt.
 whether each recorded disk is present, the unit, the VM (`virsh domstate`) and the `virtualisation:` line ("Reading it" of the cluster VM, for the
 named VM). Each VM has one line `HOST-VM name=NAME order=N unit=active vm=running disks=2/2` and the last line is `HOST-VM-STATUS vms=5 active=5
 running=5`. The verb adds a note for a VM that the registry names and the host has no record of, and the other way.
+
+A VM that is not running says why (`virsh -c qemu:///system domstate --reason`, as one lower-case token): `VM tch-3: paused (ioerror)`, and `unknown` when
+virsh does not say. The `HOST-VM name=NAME ...` line of a paused VM ends with `reason=ioerror` (the token); the line of every other VM is as it was, so a
+reader of the fields up to `disks=` needs no change. A paused VM, and a VM that is crashed or shut off while its unit is active, also prints the last 15
+lines of its QEMU log under `qemu log of NAME (last 15 lines):` (`/var/log/libvirt/qemu/NAME.log`, each line cut at 300 characters); a log that is
+missing or cannot be read is one line, and the listing goes on.
+
+### A paused host VM
+
+libvirt pauses a VM when the I/O under it fails; nothing resumes it by itself. `hps-bootstrap host-vm-resume HOST NAME [--any-reason] [--apply]` is the
+step that does, for a host VM, as `vm-resume` is for a workload guest. A dry run unless `--apply`: it reads the state, makes every check, and says what it
+would do.
+
+Refusal | Line (exit 3)
+:--- | :---
+no record of NAME on the host | `refused: there is no record of the host VM NAME on this host`
+the VM is not paused | `REFUSED not-paused NAME is running, not paused`
+paused for a reason other than an I/O error, without `--any-reason` | `REFUSED operator-paused NAME is paused (user), not by an I/O error: it is resumed only with --any-reason`
+paused by an I/O error while a disk of the record is missing or is not a whole block device under `/dev/disk/by-id` | `REFUSED disk disk ID of NAME is not there (no /dev/disk/by-id/ID)`
+
+The disks of a host VM are whole host disks, so the check for an I/O-error pause is that each recorded disk is present as a block device; `--any-reason`
+skips the reason check only. State that virsh cannot read is exit 1 and never a resume. After `virsh resume` the VM must be running, and running still
+after `HPS_VM_SETTLE` seconds (default 2); a VM that pauses again is exit 1, and the line points at `host-vm-stop` then `host-vm-start`. Output:
+`HOST-VM resume name=NAME` and `HOST-VM done: NAME is running again`.
 
 `hps-bootstrap disk-show HOST` reports the cluster VM section only; the host VMs are read with `host-vm-list`. A pool on the whole disks of a storage
 host VM is taken over with `hps-storage adopt-pool` for a cluster VM only: `HPS::Storage::Adopt` reads `cluster_vm`, not `host_vms`.

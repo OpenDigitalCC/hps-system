@@ -154,6 +154,7 @@ open() { # the call runs
   blocked hps-bootstrap ips-seed bsl1 --new-cluster x1 --apply
   blocked hps-bootstrap ips-float bsl1 --enable --apply
   blocked hps-bootstrap host-vm-start bsl1 vm1 --apply
+  blocked hps-bootstrap host-vm-resume bsl1 vm1 --apply
   blocked hps-bootstrap host-vm-add bsl1 vm1 --apply
   blocked hps-bootstrap cluster-vm bsl1 --remove --apply
   blocked hps-bootstrap image-prune --apply

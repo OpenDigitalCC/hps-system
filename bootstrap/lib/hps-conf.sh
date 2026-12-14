@@ -407,10 +407,43 @@ hvm_write_dropins() {
   done
 }
 
+# hvm_reason_token TEXT: libvirt's reason words as one lower-case token of a-z and 0-9 ("I/O error" and "ioerror" are both ioerror); unknown
+# when there is none (the rule of vm-resume's reason_token).
+hvm_reason_token() {
+  local t
+  t=$(printf '%s' "${1,,}" | tr -d -c 'a-z0-9' || true)
+  printf '%s\n' "${t:-unknown}"
+}
+
+# hvm_vm_reason VIRSH NAME: the reason of the state of the VM, from `virsh -c qemu:///system domstate --reason NAME` ("paused (I/O error)"),
+# as a token; unknown when virsh does not say.
+hvm_vm_reason() {
+  local out r=""
+  out=$("$1" -c qemu:///system domstate --reason "$2" 2> /dev/null | head -n 1 || true)
+  if [[ $out == *" ("*")"* ]]; then
+    r=${out#*(}
+    r=${r%%)*}
+  fi
+  hvm_reason_token "$r"
+}
+
+# hvm_qemu_log_tail NAME: the last 15 lines of the QEMU log of the VM (each cut at 300 characters), under a heading; a log that is missing
+# or cannot be read is said in one line. Never fails. Test hook: HPS_HVM_QEMU_LOG_DIR (default /var/log/libvirt/qemu).
+hvm_qemu_log_tail() {
+  local f=${HPS_HVM_QEMU_LOG_DIR:-/var/log/libvirt/qemu}/$1.log
+  if [[ -r $f && -f $f ]]; then
+    echo "  qemu log of $1 (last 15 lines):"
+    { tail -n 15 -- "$f" 2> /dev/null || true; } | cut -c1-300 | sed 's/^/    /' || true
+  else
+    echo "  qemu log of $1: not read ($f is missing or not readable)"
+  fi
+  return 0
+}
+
 # host_vm_report [NAME]: what host-vm-status says, from the records, systemctl and virsh. Read only.
 host_vm_report() {
   local only=${1:-} n sc=${HPS_CVM_SYSTEMCTL:-systemctl} vs=${HPS_CVM_VIRSH:-virsh} byid=${HPS_DISK_BY_ID:-/dev/disk/by-id}
-  local unit vm st id i have total count=0 up=0 run=0 ids bridges
+  local unit vm st id i have total count=0 up=0 run=0 ids bridges reason
   local -a names=() list=()
   mapfile -t names < <(hvm_names)
   for n in "${names[@]}"; do
@@ -459,13 +492,24 @@ host_vm_report() {
     else
       vm="unknown (no virsh)"
     fi
-    echo "  VM $n: $vm"
+    reason=""
+    if [[ $vm == paused ]]; then
+      reason=$(hvm_vm_reason "$vs" "$n")
+      echo "  VM $n: $vm ($reason)"
+    elif [[ $vm != running && $vm != "not defined" && $vm != unknown* ]]; then
+      echo "  VM $n: $vm ($(hvm_vm_reason "$vs" "$n"))"
+    else
+      echo "  VM $n: $vm"
+    fi
     echo -n "  "
     cluster_vm_virtualisation "$vs" "$vm" "$n"
     unit_diag "$(hvm_unit "$n")" | sed 's/^/  /'
+    if [[ $vm == paused || ( $unit == active && ( $vm == crashed || $vm == "shut off" ) ) ]]; then
+      hvm_qemu_log_tail "$n"
+    fi
     [[ $unit != active ]] || up=$((up + 1))
     [[ $vm != running ]] || run=$((run + 1))
-    echo "HOST-VM name=$n order=$(hvm_get "$n" HOST_VM_ORDER) unit=${unit// /_} vm=${vm// /_} disks=$have/$total"
+    echo "HOST-VM name=$n order=$(hvm_get "$n" HOST_VM_ORDER) unit=${unit// /_} vm=${vm// /_} disks=$have/$total${reason:+ reason=$reason}"
   done
   echo "HOST-VM-STATUS vms=$count active=$up running=$run"
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-resume, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; status comes with a later part of the step.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -69,6 +69,7 @@ Usage:
   hps-bootstrap host-vm-remove HOST NAME [--apply]
   hps-bootstrap host-vm-start HOST NAME [--apply]
   hps-bootstrap host-vm-stop HOST NAME [--apply]
+  hps-bootstrap host-vm-resume HOST NAME [--any-reason] [--apply]
   hps-bootstrap host-vm-list HOST
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
@@ -96,16 +97,18 @@ bootstrap.conf of the host, so that the layer starts the VM (hps-cluster-vm.serv
 of the layer's own (boot, state, persist, recovery), a disk that is not on the host or not a whole disk, a MAC another host record holds, a change
 of a VM that runs, memory above the host's, a changed MAC or reordered disks of an existing record. --remove stops the unit, removes the keys and
 the registry keys, touches no disk. --status reads the record, the unit, the VM and the disks (cluster-vm-status), and changes nothing.
-host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop and host-vm-list are the verbs of the host VMs of a deployed disk host that has no cluster VM
+host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-resume and host-vm-list are the verbs of the host VMs of a deployed disk host that has no cluster VM
 (docs/BOOTSTRAP.md, "Host VMs"): several named VMs, each of which network-boots as the cluster VM does and runs with hardware virtualisation. NAME is 1 to 17
 characters of a-z, 0-9 and -. add and change take the same options as cluster-vm, with --vcpus and --memory given (there is no default: several VMs share the host),
 --order (0 to 99: a lower order starts first, so a storage host takes a lower number than a compute host), any number of --disk from none (a VM that boots into RAM)
 to 8, and --bridge once for each NIC, 1 to 4 (default: the boot bridge, one NIC; the first NIC has the MAC). change keeps what it is not given and refuses a changed
 MAC or reordered disks. --smbios-vendor, --smbios-product and --smbios-serial give the system manufacturer, product name and serial the guest reports (the vendor and the
 product together, the serial alone optional; each 1 to 63 of letters, digits, space, . _ -, the rule of a workload's hardware.smbios); they are kept in the record, passed to vm-define --smbios
-and shown by host-vm-list; change keeps what it is not given and --no-smbios takes them away. add, change, remove, start and stop are a DRY RUN unless --apply; list reads (host-vm-status) and changes nothing. add writes host_vms on the record of the
+and shown by host-vm-list; change keeps what it is not given and --no-smbios takes them away. add, change, remove, start, stop and resume are a DRY RUN unless --apply; list reads (host-vm-status; a VM that is not running says why, and a paused one shows the tail of its QEMU log) and changes nothing. add writes host_vms on the record of the
 host, bootstrap_host on the record of each VM when that record exists, and one file per VM on the host, and starts hps-host-vm@NAME.service; remove stops it and
-takes the record away; start and stop act on the unit of one VM, and a stopped VM starts again at the next start of the host. Refused, before any write (exit 3): a
+takes the record away; start and stop act on the unit of one VM, and a stopped VM starts again at the next start of the host; resume resumes a VM libvirt has paused (virsh resume)
+and needs it running after a short settle: refused (exit 3, REFUSED code reason) when the VM is not paused (not-paused), is paused for a reason other than an I/O error unless --any-reason
+(operator-paused), or is paused by an I/O error while a disk of its record is not there as a block device (disk); a VM that pauses again is exit 1 (host-vm-stop, then host-vm-start). Refused, before any write (exit 3): a
 host that has a cluster VM (a host has either), two VMs that name the same whole disk, a disk of the layer's own, the memory or the vcpus of all the VMs together above
 the host's RAM less the layer's reserve (the cluster key bootstrap_reserve_mem_mib, else 8192 MiB) or its CPUs, and the refusals of cluster-vm that apply to one VM.
 sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
@@ -578,7 +581,7 @@ sub cluster_vm_verb ($argv) {
     return ips_report($r);
 }
 
-# host-vm-add|change|remove|start|stop|list HOST [NAME] [options]: the verbs of the host VMs
+# host-vm-add|change|remove|start|stop|resume|list HOST [NAME] [options]: the verbs of the host VMs
 sub host_vm_verb ($verb, $argv) {
     my @argv = @$argv;
     my $host = shift @argv;
@@ -595,6 +598,7 @@ sub host_vm_verb ($verb, $argv) {
             'smbios-vendor=s' => \$o{smbios_vendor}, 'smbios-product=s' => \$o{smbios_product}, 'smbios-serial=s' => \$o{smbios_serial},
             ($what eq 'change' ? ('no-smbios' => \$o{no_smbios}) : ()))
         : ();
+    push @spec, 'any-reason' => \$o{any_reason} if $what eq 'resume';
     GetOptionsFromArray(\@argv, @spec, ($what eq 'list' ? () : ('apply' => \$o{apply}))) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     my $method = "host_vm_$what";
@@ -624,8 +628,8 @@ sub main (@argv) {
     return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|carry|status|float|state-target|log|resources)\z/;
     return standdown_verb(\@argv) if $verb eq 'ips-standdown';
     return cluster_vm_verb(\@argv) if $verb eq 'cluster-vm';
-    return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|list)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop and -list)") unless $verb eq 'build';
+    return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|resume|list)\z/;
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop, -resume and -list)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

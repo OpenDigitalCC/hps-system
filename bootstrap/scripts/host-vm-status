@@ -7,9 +7,13 @@
 #
 # One line per VM:   HOST-VM name=<n> order=<o> unit=<state> vm=<state> disks=<present>/<recorded>
 # Last line:         HOST-VM-STATUS vms=<records> active=<units active> running=<VMs running>
+# A VM that is not running says why (`VM tch-3: paused (ioerror)`: virsh domstate --reason, as one lower-case token, unknown when virsh does
+# not say), and the line of a PAUSED VM ends with reason=<token>. A paused VM, and a VM that is crashed or shut off while its unit is active,
+# also shows the last 15 lines of its QEMU log (one line says so when the file is missing or unreadable).
 # Exit: 0 read, 2 usage, 3 refused (no bootstrap.conf: the host holds no deployment).
 #
-# Test hooks (nothing else): HPS_PERSIST, HPS_HVM_DIR, HPS_CVM_SYSTEMCTL, HPS_CVM_VIRSH, HPS_DISK_BY_ID.
+# Test hooks (nothing else): HPS_PERSIST, HPS_HVM_DIR, HPS_CVM_SYSTEMCTL, HPS_CVM_VIRSH, HPS_DISK_BY_ID, HPS_CVM_JOURNALCTL,
+# HPS_HVM_QEMU_LOG_DIR (default /var/log/libvirt/qemu).
 
 set -euo pipefail
 

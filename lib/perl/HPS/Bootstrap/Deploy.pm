@@ -990,8 +990,8 @@ sub cluster_vm ($self, %o) {
 # registry key and one file per VM: the key host_vms on the record of the bootstrap host (a JSON array of objects: name, order, registry_mac,
 # nic_mac, memory_mib, vcpus, bridges and disks), bootstrap_host on the record of each VM when that record exists (as for the cluster VM),
 # and /hps-persist/host-vms/NAME.conf on the host (bootstrap-host-vm, which also holds every check that needs the host). The verbs are
-# host-vm-add, host-vm-change, host-vm-remove, host-vm-list, host-vm-start and host-vm-stop; each of the first three is a dry run unless
-# apply, and so are start and stop.
+# host-vm-add, host-vm-change, host-vm-remove, host-vm-list, host-vm-start, host-vm-stop and host-vm-resume; each of the first three is a
+# dry run unless apply, and so are start, stop and resume.
 sub host_vm_name ($self, $name) {
     fail_with(2, 'the name of a host VM is 1 to 17 characters of a-z, 0-9 and - (not first or last): ' . ($name // ''))
         unless defined $name && $name =~ /\A[a-z0-9](?:[a-z0-9-]{0,15}[a-z0-9])?\z/;
@@ -1197,6 +1197,18 @@ sub host_vm_power ($self, $what, %o) {
 }
 sub host_vm_start ($self, %o) { return $self->host_vm_power('start', %o) }
 sub host_vm_stop ($self, %o) { return $self->host_vm_power('stop', %o) }
+
+# resume: a VM libvirt has paused (an I/O error, as a rule), through the host; a dry run unless apply; --any-reason also resumes a VM
+# paused for another reason (the disk check is for an I/O-error pause only); no registry key changes
+sub host_vm_resume ($self, %o) {
+    my $bsl = $self->bsl_mac($o{host});
+    my $name = $self->host_vm_name($o{name});
+    my @args = ('--resume', $name);
+    push @args, '--any-reason' if $o{any_reason};
+    push @args, '--apply' if $o{apply};
+    my $r = $self->host_vm_call($bsl, 'bootstrap-host-vm', @args);
+    return { %$r, args => \@args, mac => $bsl };
+}
 
 sub host_vm_list ($self, %o) {
     my $bsl = $self->bsl_mac($o{host});

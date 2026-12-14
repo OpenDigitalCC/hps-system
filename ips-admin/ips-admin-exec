@@ -102,6 +102,7 @@ bs_options() {
     cluster-vm) echo "--mac --disk --memory --reserve --vcpus --bridge --remove --status --apply" ;;
     host-vm-add | host-vm-change) echo "--mac --memory --vcpus --order --disk --bridge --reserve --smbios-vendor --smbios-product --smbios-serial --no-smbios --apply" ;;
     host-vm-remove | host-vm-start | host-vm-stop) echo "--apply" ;;
+    host-vm-resume) echo "--any-reason --apply" ;;
     build) echo "--dry-run --rebuild-check" ;;
     sync) echo "--dry-run --release" ;;
     *) echo "" ;;
@@ -191,7 +192,7 @@ case "$TOOL" in
     BIN=hps-bootstrap
     BS_VERB="${1:-}"
     case "$BS_VERB" in
-      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-list | ips-net | ips-image | ips-seed | ips-carry | ips-resources | ips-status | ips-log | ips-float | ips-state-target | image-list | image-prune | image-export | image-import) ;;
+      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-resume | host-vm-list | ips-net | ips-image | ips-seed | ips-carry | ips-resources | ips-status | ips-log | ips-float | ips-state-target | image-list | image-prune | image-export | image-import) ;;
       ips-op)
         [[ "${2:-}" != -* ]] || refuse "hps-bootstrap ips-op takes a host first"
         [[ "${3:-}" != --input ]] || refuse "hps-bootstrap ips-op --input is the tool hps-bootstrap-ips-op-input: hps-op --cred FILE --input hps-bootstrap-ips-op-input HOST VERB [ARG ...]" ;;
@@ -473,7 +474,7 @@ bs_frozen_open() {
     ips-op)
       [[ $# -ge 2 ]] || return 1
       frozen_open "$2" "${@:3}"; return ;;
-    deploy | update | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | ips-net | ips-image | ips-float | ips-state-target | ips-resources | ips-seed | ips-carry | image-prune | image-export | image-import)
+    deploy | update | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-resume | ips-net | ips-image | ips-float | ips-state-target | ips-resources | ips-seed | ips-carry | image-prune | image-export | image-import)
       # The cutover runs these three with --apply while this boot server is frozen (docs/BOOTSTRAP.md, "The single-host
       # cutover": the level seed of step 8, the resources of step 5 repeated, and the way back of step 9). They write on
       # the host and nothing in this boot server's state.

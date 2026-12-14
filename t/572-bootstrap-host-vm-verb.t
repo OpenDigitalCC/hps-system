@@ -255,6 +255,17 @@ is_deeply([ map { "@{ $_->{args} }" } @calls ], [ '--start compute1', '--start c
 is(snap(), $b4, 'the registry is untouched');
 refused(2, qr/1 to 17 characters/, 'a start of a name that is not one', sub { $d->host_vm_start(host => 'lab1', name => 'Bad_Name') });
 
+# ---- resume: the node script bootstrap-host-vm --resume, a dry run unless --apply, --any-reason passed on, no registry key
+@calls = ();
+$b4 = snap();
+$d->host_vm_resume(host => 'lab1', name => 'compute1');
+$d->host_vm_resume(host => 'lab1', name => 'compute1', apply => 1);
+$d->host_vm_resume(host => 'lab1', name => 'compute1', any_reason => 1, apply => 1);
+is_deeply([ map { "@{ $_->{args} }" } @calls ], [ '--resume compute1', '--resume compute1 --apply', '--resume compute1 --any-reason --apply' ], 'resume, a dry run unless --apply, with --any-reason when given');
+is($calls[0]{script}, 'bootstrap-host-vm', 'the node script is bootstrap-host-vm');
+is(snap(), $b4, 'the registry is untouched');
+refused(2, qr/1 to 17 characters/, 'a resume of a name that is not one', sub { $d->host_vm_resume(host => 'lab1', name => 'Bad_Name') });
+
 # ---- list
 @calls = ();
 $reg->host_set($bsl, 'host_vms', [ { %vm1, name => 'a' }, { %vm1, name => 'inreg', registry_mac => '525400aabb41', nic_mac => '52:54:00:aa:bb:41' } ]);

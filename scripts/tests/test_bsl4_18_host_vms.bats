@@ -70,7 +70,29 @@ EOF
   cat > "$TEST_DIR/bin/virsh" << 'EOF'
 #!/bin/bash
 echo "virsh $*" >> "$TEST_DIR/calls"
-if [[ $1 == domstate && -f $TEST_DIR/vm.state.$2 ]]; then cat "$TEST_DIR/vm.state.$2"; exit 0; fi
+[[ $1 == -c ]] && shift 2
+if [[ $1 == domstate ]]; then
+  name="${@: -1}"; withreason=0
+  for a in "$@"; do [[ $a == --reason ]] && withreason=1; done
+  q="$TEST_DIR/vm.seq.$name"
+  if [[ -f $q && -s $q ]]; then
+    # after a resume: one state a look, the last one stays ("state|reason")
+    line=$(head -n 1 "$q")
+    if (($(wc -l < "$q") > 1)); then tail -n +2 "$q" > "$q.t"; mv "$q.t" "$q"; fi
+  elif [[ -f $TEST_DIR/vm.state.$name ]]; then
+    line=$(cat "$TEST_DIR/vm.state.$name")
+    [[ -f $TEST_DIR/vm.reason.$name ]] && line="$line|$(cat "$TEST_DIR/vm.reason.$name")"
+  else
+    exit 1
+  fi
+  if ((withreason)) && [[ $line == *"|"* ]]; then echo "${line%%|*} (${line#*|})"; else echo "${line%%|*}"; fi
+  exit 0
+fi
+if [[ $1 == resume ]]; then
+  [[ -f $TEST_DIR/vm.resume.fail ]] && exit 1
+  if [[ -f $TEST_DIR/vm.after.$2 ]]; then cp "$TEST_DIR/vm.after.$2" "$TEST_DIR/vm.seq.$2"; else echo running > "$TEST_DIR/vm.state.$2"; rm -f "$TEST_DIR/vm.reason.$2"; fi
+  exit 0
+fi
 if [[ $1 == dumpxml && -f $TEST_DIR/vm.xml.$2 ]]; then cat "$TEST_DIR/vm.xml.$2"; exit 0; fi
 exit 1
 EOF
@@ -508,6 +530,199 @@ record() { # NAME NIC ORDER MEM CPUS BRIDGES DISKS
   [ "$status" -eq 2 ]
   rm "$TEST_DIR/persist/bootstrap.conf"
   run bash "$S"
+  [ "$status" -eq 3 ]
+}
+
+@test "status: a paused VM says why, ends its line with reason=, and shows the last 15 lines of its QEMU log; a running VM shows none of it" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  record compute1 52:54:00:aa:bb:21 20 2048 2 br-prov
+  mkdir -p "$TEST_DIR/qemu"
+  for i in $(seq 1 20); do echo "qemu line $i"; done > "$TEST_DIR/qemu/storage1.log"
+  for i in $(seq 1 20); do echo "qemu line $i"; done > "$TEST_DIR/qemu/compute1.log"
+  export HPS_HVM_QEMU_LOG_DIR="$TEST_DIR/qemu"
+  echo paused > "$TEST_DIR/vm.state.storage1"
+  echo "I/O error" > "$TEST_DIR/vm.reason.storage1"
+  echo running > "$TEST_DIR/vm.state.compute1"
+  run bash "$S"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"VM storage1: paused (ioerror)"* ]]
+  [[ "$output" == *"HOST-VM name=storage1 order=10 unit=inactive vm=paused disks=1/1 reason=ioerror"* ]]
+  [[ "$output" == *"qemu log of storage1 (last 15 lines):"* ]]
+  [[ "$output" == *"qemu line 20"* ]]
+  [[ "$output" == *"qemu line 6"* ]]
+  [[ "$output" != *"qemu line 5"$'\n'* ]]
+  # the running VM: the line as it was, no reason, no log
+  [[ "$output" == *"VM compute1: running"* ]]
+  [[ "$output" == *"HOST-VM name=compute1 order=20 unit=inactive vm=running disks=0/0"$'\n'* ]]
+  [[ "$output" != *"HOST-VM name=compute1"*"reason="* ]]
+  [[ "$output" != *"qemu log of compute1"* ]]
+  grep -qx 'virsh -c qemu:///system domstate --reason storage1' "$TEST_DIR/calls"
+  never -q 'domstate --reason compute1' "$TEST_DIR/calls"
+  [[ "$output" == *"HOST-VM-STATUS vms=2 active=0 running=1"* ]]
+}
+
+@test "status: the reason is unknown when virsh does not say; a missing or unreadable QEMU log is one line and the listing goes on; a shut off VM shows the log only while its unit is active" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  export HPS_HVM_QEMU_LOG_DIR="$TEST_DIR/qemu"
+  echo paused > "$TEST_DIR/vm.state.storage1"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"VM storage1: paused (unknown)"* ]]
+  [[ "$output" == *"vm=paused disks=1/1 reason=unknown"* ]]
+  [[ "$output" == *"qemu log of storage1: not read ("*"/qemu/storage1.log is missing or not readable)"* ]]
+  [[ "$output" == *"HOST-VM-STATUS vms=1"* ]]
+  # shut off, the unit not active: no log; the unit active: the log
+  mkdir -p "$TEST_DIR/qemu"
+  echo "qemu died" > "$TEST_DIR/qemu/storage1.log"
+  echo "shut off" > "$TEST_DIR/vm.state.storage1"
+  echo crashed > "$TEST_DIR/vm.reason.storage1"
+  run bash "$S"
+  [[ "$output" == *"VM storage1: shut off (crashed)"* ]]
+  [[ "$output" != *"qemu log of storage1"* ]]
+  [[ "$output" != *"reason="* ]]
+  echo active > "$TEST_DIR/state/hps-host-vm@storage1.service"
+  run bash "$S"
+  [[ "$output" == *"qemu log of storage1 (last 15 lines):"* ]]
+  [[ "$output" == *"qemu died"* ]]
+  [[ "$output" != *"HOST-VM name=storage1"*"reason="* ]]
+}
+
+# ---- resume ---------------------------------------------------------------------------------------------------------------------
+
+# paused NAME [REASON]: the VM is paused (the reason as libvirt words it)
+paused() {
+  rm -f "$TEST_DIR/vm.reason.$1" "$TEST_DIR/vm.seq.$1"
+  echo paused > "$TEST_DIR/vm.state.$1"
+  [[ -z ${2:-} ]] || echo "$2" > "$TEST_DIR/vm.reason.$1"
+}
+
+@test "resume: a dry run says what it would do and resumes nothing; --apply resumes a VM paused by an I/O error and says it runs" {
+  export HPS_VM_SETTLE=0 HPS_VM_STEP=0
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1,ata-DATA2
+  paused storage1 "I/O error"
+  : > "$TEST_DIR/calls"
+  run bash "$N" --resume storage1
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"HOST-VM resume name=storage1 dry-run"* ]]
+  [[ "$output" == *"DRY-RUN nothing was changed"* ]]
+  never -q 'resume storage1' "$TEST_DIR/calls"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"HOST-VM resume name=storage1"* ]]
+  [[ "$output" == *"HOST-VM done: storage1 is running again"* ]]
+  grep -qx 'virsh -c qemu:///system resume storage1' "$TEST_DIR/calls"
+  # a VM that is running again is not paused: refused
+  refused "not-paused" bash "$N" --resume storage1 --apply
+}
+
+@test "resume: a settle is waited for, and the VM must still run after it" {
+  export HPS_VM_SETTLE=0 HPS_VM_STEP=0
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  paused storage1 "I/O error"
+  printf 'running\nrunning\n' > "$TEST_DIR/vm.after.storage1"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"HOST-VM done: storage1 is running again"* ]]
+}
+
+@test "resume: refused (3, REFUSED not-paused) for a VM that is running or shut off, and nothing is resumed" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  echo running > "$TEST_DIR/vm.state.storage1"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"REFUSED not-paused storage1 is running, not paused"* ]]
+  echo "shut off" > "$TEST_DIR/vm.state.storage1"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"REFUSED not-paused storage1 is shut off, not paused"* ]]
+  never -q 'resume storage1' "$TEST_DIR/calls"
+}
+
+@test "resume: refused (3) with no record of the VM" {
+  paused ghost "I/O error"
+  refused "no record of the host VM ghost" bash "$N" --resume ghost --apply
+  never -q 'resume ghost' "$TEST_DIR/calls"
+}
+
+@test "resume: refused (3, REFUSED operator-paused) when the pause was not an I/O error, unless --any-reason; the disks are not checked then" {
+  export HPS_VM_SETTLE=0 HPS_VM_STEP=0
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-NONE
+  paused storage1 "user"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"REFUSED operator-paused storage1 is paused (user), not by an I/O error: it is resumed only with --any-reason"* ]]
+  never -q 'resume storage1' "$TEST_DIR/calls"
+  run bash "$N" --resume storage1 --any-reason --apply
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"HOST-VM done: storage1 is running again"* ]]
+  grep -qx 'virsh -c qemu:///system resume storage1' "$TEST_DIR/calls"
+  # an unreadable reason is not an I/O error either
+  paused storage1
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"REFUSED operator-paused storage1 is paused (unknown)"* ]]
+}
+
+@test "resume: an I/O-error pause is refused (3, REFUSED disk) while a disk of the record is not there or is not a whole disk; --any-reason does not skip that check" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1,ata-NONE
+  paused storage1 "I/O error"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"REFUSED disk disk ata-NONE of storage1 is not there (no "*"/byid/ata-NONE)"* ]]
+  run bash "$N" --resume storage1 --any-reason --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"REFUSED disk disk ata-NONE"* ]]
+  # a disk that is a partition
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1,ata-BOOT-part4
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"REFUSED disk disk ata-BOOT-part4 of storage1 is not a block device (it is 'part')"* ]]
+  never -q 'resume storage1' "$TEST_DIR/calls"
+}
+
+@test "resume: a VM that pauses again is exit 1, with no retry, and the line points at stop and start" {
+  export HPS_VM_SETTLE=0 HPS_VM_STEP=0
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  paused storage1 "I/O error"
+  # paused at once
+  printf 'paused|I/O error\n' > "$TEST_DIR/vm.after.storage1"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"storage1 paused again (ioerror)"* ]]
+  [[ "$output" == *"host-vm-stop HOST storage1 --apply, then host-vm-start"* ]]
+  [[ "$output" != *"HOST-VM done"* ]]
+  # running, then paused after the settle
+  paused storage1 "I/O error"
+  printf 'running\npaused|I/O error\n' > "$TEST_DIR/vm.after.storage1"
+  : > "$TEST_DIR/calls"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"storage1 is paused (ioerror) 0s after the resume"* ]]
+  [ "$(grep -c 'resume storage1' "$TEST_DIR/calls")" -eq 1 ]
+}
+
+@test "resume: a state that cannot be read is exit 1 and never a resume; a failed virsh resume is exit 1" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  : > "$TEST_DIR/calls"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot read the state of storage1: nothing resumed"* ]]
+  never -q 'resume storage1' "$TEST_DIR/calls"
+  paused storage1 "I/O error"
+  : > "$TEST_DIR/vm.resume.fail"
+  run bash "$N" --resume storage1 --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"virsh resume storage1 failed"* ]]
+}
+
+@test "resume: --any-reason belongs to --resume, and --resume takes no other option; a name that is not one is refused" {
+  run bash "$N" --start storage1 --any-reason
+  [ "$status" -eq 2 ]
+  run bash "$N" --resume storage1 --memory 2048
+  [ "$status" -eq 2 ]
+  run bash "$N" --resume
+  [ "$status" -eq 2 ]
+  run bash "$N" --resume Bad_Name
   [ "$status" -eq 3 ]
 }
 

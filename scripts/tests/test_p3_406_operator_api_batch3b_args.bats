@@ -246,7 +246,7 @@ refused_bs() { # the call is refused by the gate: exit 2, the tool did not run
     "disk-show bsl-001" "state-key bsl-001 check" "state-key bsl-001 init" "state-key bsl-001 status" "state-key bsl-001 discard" "state-key bsl-001 discard --apply" "state-key bsl-001 open" "key-server bsl-001 setup""key-server bsl-001 setup --port 7500" "key-server bsl-001 setup --port 7500 --keep-port 80" "key-server bsl-001 status" \
     "cluster-vm bsl-001 --mac 52:54:00:aa:bb:cc --disk ata-X1 --memory 4096" "cluster-vm bsl-001 --status" \
     "host-vm-add bsl-001 vm1 --mac 52:54:00:aa:bb:01 --memory 2048 --vcpus 2 --order 1 --disk ata-D1 --bridge br-prov --smbios-vendor ACME --smbios-product x1" \
-    "host-vm-change bsl-001 vm1 --memory 4096 --no-smbios" "host-vm-remove bsl-001 vm1" "host-vm-start bsl-001 vm1 --apply" "host-vm-stop bsl-001 vm1" "host-vm-list bsl-001" \
+    "host-vm-change bsl-001 vm1 --memory 4096 --no-smbios" "host-vm-remove bsl-001 vm1" "host-vm-start bsl-001 vm1 --apply" "host-vm-stop bsl-001 vm1" "host-vm-resume bsl-001 vm1" "host-vm-resume bsl-001 vm1 --any-reason --apply" "host-vm-list bsl-001" \
     "ips-net bsl-001 --bridge br-ips --address 10.9.0.5/24 --service-address --apply" "ips-net bsl-001 --default" "ips-net bsl-001 --allow-op --apply" \
     "ips-image bsl-001 --archive cafe0002 --image ips-hps:latest" "ips-image bsl-001 --remove" \
     "ips-seed bsl-001 --from-replica --max-behind 3" "ips-seed bsl-001 --code --apply" \
@@ -281,6 +281,13 @@ refused_bs() { # the call is refused by the gate: exit 2, the tool did not run
   [[ "$output" == *"a verb is needed"* ]]
   refused_bs hps-bootstrap '--help'
   refused_bs hps-bootstrap 'disk-show;id'
+}
+
+@test "hps-bootstrap: host-vm-resume takes --any-reason and --apply and no other option" {
+  refused_bs hps-bootstrap host-vm-resume bsl-001 vm1 --any
+  refused_bs hps-bootstrap host-vm-resume bsl-001 vm1 --force
+  refused_bs hps-bootstrap host-vm-resume bsl-001 vm1 --memory 2048
+  refused_bs hps-bootstrap host-vm-resume bsl-001 vm1 --any-reasons
 }
 
 @test "hps-bootstrap: ips-state-target takes --off, --on and --apply and no other option" {

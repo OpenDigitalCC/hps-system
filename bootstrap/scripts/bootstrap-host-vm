@@ -14,8 +14,9 @@
 #        bootstrap-host-vm --remove NAME [--apply]
 #        bootstrap-host-vm --start NAME [--apply]
 #        bootstrap-host-vm --stop NAME [--apply]
+#        bootstrap-host-vm --resume NAME [--any-reason] [--apply]
 #
-# NAME      1 to 17 characters of a-z 0-9 and -, the name of the libvirt domain (the serials of its disks, NAME-d1, NAME-d2, ..., then fit
+# NAME     1 to 17 characters of a-z 0-9 and -, the name of the libvirt domain (the serials of its disks, NAME-d1, NAME-d2, ..., then fit
 #           the 20 characters a virtio disk allows).
 # --mac     the MAC of the VM's first NIC and the registry MAC of the VM (one machine, one MAC), lower case, unicast.
 # --order   0 to 99: the VMs of a lower order start first (a storage host before a compute host); the same order, no order between them.
@@ -32,6 +33,11 @@
 #           No disk is touched and the VM's definition is left in libvirt.
 # --start   starts the instance (not waited for) unless it runs; --stop stops it (an ordered shutdown, bounded) until the host's next start.
 # With --set and --apply the instance is started (not waited for) unless it runs.
+# --resume  resumes a VM libvirt has paused (virsh resume), then needs it running, and still running after HPS_VM_SETTLE seconds (default 2).
+#           Refused (3, "REFUSED <code> <reason>"): not-paused (the VM is in another state); operator-paused (paused for a reason other than
+#           an I/O error: only with --any-reason); disk (paused by an I/O error while a disk of the record is not there as a whole block
+#           device: nothing is resumed). The state cannot be read: exit 1, never a resume. A VM that pauses again: exit 1 (hps-bootstrap
+#           host-vm-stop, then host-vm-start). Test hooks: HPS_VM_WAIT, HPS_VM_STEP, HPS_VM_SETTLE.
 #
 # The refusals, each one line and each before anything is written (exit 3): no bootstrap.conf; a host that has a cluster VM (a host has
 # either one or host VMs); a MAC that is not lower-case unicast, is the boot NIC's or is another host VM's; a disk id that is not a name
@@ -70,20 +76,21 @@ RUN_DIR=${HPS_CVM_RUN_DIR:-/run/hps}
 log() { printf '[bootstrap-host-vm] %s\n' "$*" >&2; }
 refuse() { log "refused: $*"; exit 3; }
 usage() {
-  sed -n '14,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '14,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 step() { printf '+ %s\n' "$*"; }
 
-ACTION="" NAME="" MAC="" MEMORY="" VCPUS="" ORDER="" RESERVE="" APPLY=0 SM_VENDOR="" SM_PRODUCT="" SM_SERIAL=""
+ACTION="" NAME="" MAC="" MEMORY="" VCPUS="" ORDER="" RESERVE="" APPLY=0 SM_VENDOR="" SM_PRODUCT="" SM_SERIAL="" ANY_REASON=0
 DISKS=() BRIDGES=()
 while (($#)); do
   case $1 in
-    --set | --remove | --start | --stop)
+    --set | --remove | --start | --stop | --resume)
       [[ $# -ge 2 && -z $ACTION ]] || usage
       ACTION=${1#--} NAME=$2
       shift 2
       ;;
+    --any-reason) ANY_REASON=1; shift ;;
     --mac) [[ $# -ge 2 ]] || usage; MAC=$2; shift 2 ;;
     --disk) [[ $# -ge 2 ]] || usage; DISKS+=("$2"); shift 2 ;;
     --bridge) [[ $# -ge 2 ]] || usage; BRIDGES+=("$2"); shift 2 ;;
@@ -99,7 +106,8 @@ while (($#)); do
     *) log "unknown option $1"; usage ;;
   esac
 done
-[[ -n $ACTION ]] || { log "one of --set, --remove, --start, --stop is needed"; usage; }
+[[ -n $ACTION ]] || { log "one of --set, --remove, --start, --stop, --resume is needed"; usage; }
+if ((ANY_REASON == 1)) && [[ $ACTION != resume ]]; then log "--any-reason belongs to --resume only"; usage; fi
 if [[ $ACTION != set ]]; then
   [[ -z $MAC$MEMORY$VCPUS$ORDER$RESERVE$SM_VENDOR$SM_PRODUCT$SM_SERIAL && ${#DISKS[@]} -eq 0 && ${#BRIDGES[@]} -eq 0 ]] || { log "--$ACTION takes no other option but --apply"; usage; }
 else
@@ -191,6 +199,83 @@ if [[ $ACTION == start || $ACTION == stop ]]; then
   $SYSTEMCTL stop "$UNIT" || { log "$UNIT did not stop"; exit 1; }
   printf 'HOST-VM stop name=%s\n' "$NAME"
   echo "HOST-VM done: $UNIT is stopped"
+  exit 0
+fi
+
+if [[ $ACTION == resume ]]; then
+  [[ -f $RECORD ]] || refuse "there is no record of the host VM $NAME on this host ($RECORD)"
+  VWAIT=${HPS_VM_WAIT:-10} VSTEP=${HPS_VM_STEP:-1} VSETTLE=${HPS_VM_SETTLE:-2}
+  DOM_STATE="" DOM_REASON=""
+  # state_of: DOM_STATE and DOM_REASON from `virsh domstate --reason` ("paused (I/O error)"); 1 when virsh cannot say
+  state_of() {
+    local out
+    out=$("$VIRSH" -c qemu:///system domstate --reason "$NAME" 2> /dev/null | head -n 1 || true)
+    [[ -n $out ]] || return 1
+    DOM_STATE=${out%% (*}
+    DOM_REASON=""
+    if [[ $out == *" ("*")"* ]]; then
+      DOM_REASON=${out#*(}
+      DOM_REASON=${DOM_REASON%%)*}
+    fi
+    return 0
+  }
+  rrefuse() { # code reason: the line the operator verb shows, then the refusal
+    printf 'REFUSED %s %s\n' "$1" "$2"
+    refuse "$1: $2"
+  }
+  unreadable() { log "cannot read $1: nothing resumed"; exit 1; }
+  command -v "$VIRSH" > /dev/null 2>&1 || { log "missing tool: virsh (the state of $NAME cannot be read: nothing resumed)"; exit 1; }
+  state_of || unreadable "the state of $NAME"
+  [[ $DOM_STATE == paused ]] || rrefuse not-paused "$NAME is ${DOM_STATE:-in no state}, not paused"
+  kind=$(hvm_reason_token "$DOM_REASON")
+  if [[ $kind == ioerror ]]; then
+    # the disks of a host VM are whole host disks: each one of the record must be there as a block device
+    IFS=, read -r -a rdisks <<< "$(hvm_get "$NAME" HOST_VM_DISKS)"
+    nrd=0
+    for id in "${rdisks[@]}"; do
+      [[ -n $id ]] || continue
+      nrd=$((nrd + 1))
+      [[ -e $BYID/$id ]] || rrefuse disk "disk $id of $NAME is not there (no $BYID/$id)"
+      dev=$(readlink -f -- "$BYID/$id")
+      typ=$(lsblk -n -d -o TYPE -- "$dev" 2> /dev/null | head -n 1 || true)
+      [[ $typ == disk ]] || rrefuse disk "disk $id of $NAME is not a block device (it is '${typ:-unknown}')"
+    done
+    if ((nrd == 0)); then log "$NAME has no disk of the host to check"; else log "the $nrd disk(s) of $NAME are present"; fi
+  elif ((ANY_REASON == 0)); then
+    rrefuse operator-paused "$NAME is paused ($kind), not by an I/O error: it is resumed only with --any-reason"
+  else
+    log "--any-reason: resuming $NAME paused ($kind); the disk check is for an I/O-error pause only"
+  fi
+  step "virsh resume $NAME (then the VM must run, and still run after ${VSETTLE}s)"
+  if ((APPLY == 0)); then
+    printf 'HOST-VM resume name=%s dry-run\n' "$NAME"
+    echo "DRY-RUN nothing was changed"
+    exit 0
+  fi
+  "$VIRSH" -c qemu:///system resume "$NAME" > /dev/null || { log "virsh resume $NAME failed"; exit 1; }
+  waited=0
+  while :; do
+    state_of || unreadable "the state of $NAME after the resume"
+    [[ $DOM_STATE == running ]] && break
+    if [[ $DOM_STATE == paused ]]; then
+      log "$NAME paused again ($(hvm_reason_token "$DOM_REASON")): the cause is not gone; hps-bootstrap host-vm-stop HOST $NAME --apply, then host-vm-start HOST $NAME --apply"
+      exit 1
+    fi
+    if ((waited >= VWAIT)); then
+      log "$NAME is $DOM_STATE, not running, after $VWAIT s"
+      exit 1
+    fi
+    waited=$((waited + 1))
+    sleep "$VSTEP"
+  done
+  sleep "$VSETTLE"
+  state_of || unreadable "the state of $NAME after the settle"
+  if [[ $DOM_STATE != running ]]; then
+    log "$NAME is $DOM_STATE ($(hvm_reason_token "$DOM_REASON")) ${VSETTLE}s after the resume: it paused again; hps-bootstrap host-vm-stop HOST $NAME --apply, then host-vm-start HOST $NAME --apply"
+    exit 1
+  fi
+  printf 'HOST-VM resume name=%s\n' "$NAME"
+  echo "HOST-VM done: $NAME is running again (its state: hps-bootstrap host-vm-list HOST)"
   exit 0
 fi
 
