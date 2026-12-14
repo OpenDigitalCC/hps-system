@@ -175,7 +175,7 @@ sub render_consumers {
     my ($c) = @_;
     return '' unless ref $c eq 'HASH';
     return "consumer check skipped (--no-consumer-check): running consumers were not looked for\n" if $c->{bypassed};
-    return join('', map { "$_\n" } @{ $c->{degraded} });
+    return join('', map { "$_\n" } @{ $c->{notes} // [] }, @{ $c->{degraded} });
 }
 
 sub render_run {

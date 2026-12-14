@@ -19,6 +19,7 @@ use warnings;
 use feature qw(signatures);
 no warnings 'experimental::signatures';
 
+use POSIX ();
 use HPS::Registry ();
 use HPS::GuestHeal ();
 use HPS::IssueHeal ();
@@ -133,7 +134,7 @@ sub _host_why ($self, $ref) {
 }
 
 sub check ($self) {
-    my (@consumers, @degraded, @refusals);
+    my (@consumers, @degraded, @refusals, @notes);
     my ($cand, $bad) = $self->candidates;
     push @refusals, @$bad;
     for my $cd (@$cand) {
@@ -144,6 +145,11 @@ sub check ($self) {
             next;
         }
         unless ($self->_reaches($mac)) {
+            my $off = $self->_powered_off($mac);
+            if (defined $off) {
+                push @notes, "$vm on $host: not asked, $host was powered off at $off";
+                next;
+            }
             push @refusals, "$vm on $host: its compute host does not answer; the state of the guest is unknown";
             next;
         }
@@ -196,7 +202,19 @@ sub check ($self) {
             }
         }
     }
-    return { consumers => \@consumers, degraded => \@degraded, refusals => \@refusals };
+    return { consumers => \@consumers, degraded => \@degraded, refusals => \@refusals, notes => \@notes };
+}
+
+# The time (UTC text) a compute host was powered off cleanly by hps-node power-off, or undef. Used only for a host that
+# does not answer: powered_off_at is set by HPS::Node::power_off and removed at the next network boot and at pairing
+# (ipxe-menu-functions.sh, ctrl-exec-functions.sh), and poweroff_last says the power-off ended down (off, inferred, forced).
+sub _powered_off ($self, $mac) {
+    my $reg = $self->{registry};
+    my $at = eval { $reg->host_exists($mac, 'powered_off_at') ? $reg->host_get($mac, 'powered_off_at') : undef };
+    return unless defined $at && length $at;
+    my $last = eval { $reg->host_exists($mac, 'poweroff_last') ? $reg->host_get_json($mac, 'poweroff_last') : undef };
+    return unless ref $last eq 'HASH' && defined $last->{result} && $last->{result} =~ /\A(?:off|inferred|forced)\z/;
+    return $at =~ /\A\d{9,11}\z/ ? POSIX::strftime('%Y-%m-%d %H:%M:%S UTC', gmtime($at)) : $at;
 }
 
 1;

@@ -156,6 +156,36 @@ for my $bad (qw(faulty rebuilding:40% not-a-member)) {
     like(err_of(sub { $i->{st}->run('down') })->message, qr/its compute host is not in the registry/, 'a compute host that is not in the registry is named');
 }
 
+# --- a compute host that HPS powered off cleanly runs no guests; stale marks never replace asking a host that answers
+{
+    my $at = 1_800_000_000;
+    my $off = sub { my ($f, $result) = @_; $f->{reg}->host_set($mac3, 'powered_off_at', $at); $f->{reg}->host_set($mac3, 'poweroff_last', { result => $result, at => $at, detail => 'x' }) };
+    for my $res (qw(off inferred forced)) {
+        my $f = world(single => 1);
+        $f->{ce}{silent}{$mac3} = 1;
+        $off->($f, $res);
+        my $r = $f->{st}->run('down');
+        is(calls_of($f), 'iscsi-unexport', "powered-off compute host ($res), silent: nobody asked, down proceeds");
+        is_deeply($r->{consumers}{notes}, ['app1 on tch-001: not asked, tch-001 was powered off at 2027-01-15 08:00:00 UTC'], "the line says so ($res)");
+    }
+    my $g = world(single => 1);
+    $g->{ce}{silent}{$mac3} = 1;
+    like(err_of(sub { $g->{st}->run('down') })->message, qr/its compute host does not answer/, 'silent without marks: refused');
+    my $h = world(single => 1);
+    $h->{ce}{silent}{$mac3} = 1;
+    $h->{reg}->host_set($mac3, 'powered_off_at', $at);
+    like(err_of(sub { $h->{st}->run('down') })->message, qr/its compute host does not answer/, 'powered_off_at alone: refused');
+    my $k = world(single => 1);
+    $k->{ce}{silent}{$mac3} = 1;
+    $off->($k, 'failed');
+    like(err_of(sub { $k->{st}->run('down') })->message, qr/its compute host does not answer/, 'a failed power-off: refused');
+    my $s = world(single => 1);
+    $off->($s, 'off');
+    my $e = err_of(sub { $s->{st}->run('down') });
+    like($e->message, qr/app1 on tch-001: disk root has its one leg on sch-001/, 'stale marks, host answers: asked, and refused for its last leg');
+    ok(unchanged($s), 'nothing changed');
+}
+
 # --- stopped guests are not consumers
 for my $st (qw(stopped suspended defined)) {
     my $f = world(vm_state => $st, single => 1);

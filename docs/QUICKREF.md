@@ -375,6 +375,11 @@ Pools, zvols and exports on a storage host. Every form is
   silent. It is refused too when the state of a running consumer cannot be read (compute host silent or not in the
   registry, `vm-status` or `mirror-status` failed); the message names the read. The refusal names each guest, its compute
   host and the disk, and says what to do: stop the guest or its compute host first, or bring the other leg back.
+  A compute host is asked whenever it answers, whatever its marks say. A compute host that does not answer and that
+  `hps-node power-off` switched off cleanly (`powered_off_at` present and `poweroff_last` result `off`, `inferred` or
+  `forced`) runs no guests: its guests are not consumers and each gets the line
+  `<guest> on <host>: not asked, <host> was powered off at <time>`. `powered_off_at` is removed at the host's next
+  network boot and at pairing. This is the order of a whole-cluster halt: compute hosts first, then storage hosts.
   A guest that keeps an in-sync leg elsewhere is listed, one line each
   (`<guest> on <host>: <disk> runs on its leg on <other> until this host is back`), and `down` goes on: maintenance on one
   storage host needs no option. `--dry-run` shows the findings and the refusal (exit 3) and changes nothing.
