@@ -2195,6 +2195,7 @@ plugins/check_diskio
 plugins/check_fs
 plugins/check_guest_nics
 plugins/check_net
+plugins/check_sensors
 plugins/check_swap_use
 plugins/check_vms
 units/hps-agent-pair.service

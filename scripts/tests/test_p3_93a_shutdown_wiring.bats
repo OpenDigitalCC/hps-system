@@ -17,7 +17,7 @@ setup() {
 }
 
 @test "the button module is loaded so the event reaches logind" {
-  grep -q 'boot.kernelModules = \[ "button" \];' "$COMMON"
+  grep -qE 'boot\.kernelModules = \[ "button"( "[a-z_0-9]+")* \];' "$COMMON"
 }
 
 @test "the shutdown script is installed at /etc/hps and run as the unit's ExecStop" {
