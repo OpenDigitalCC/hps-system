@@ -1,0 +1,17 @@
+title {
+  Power on a host
+}
+top {
+  Choose a host (F2), press Enter, then confirm. This has no dry run.
+  The host is switched on through its BMC. The boot services must answer.
+}
+field {
+  id       = HOST
+  label    = Host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+action { run(argv,confirm,log):hps-menu-op --timeout 300 hps-bmc on %{HOST} }

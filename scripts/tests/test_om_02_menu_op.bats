@@ -21,7 +21,7 @@ setup() {
 argv() { sed -n "${1:-1}p" "$T/log/argv.jsonl"; }
 
 @test "the helpers are executable Perl and compile" {
-  for f in hps-menu-op hps-menu-pick hps-menu-settings hps-menu-gen-settings hps-menu-local hps-menu-newcluster hps-menu-hosts; do
+  for f in hps-menu-op hps-menu-pick hps-menu-settings hps-menu-gen-settings hps-menu-local hps-menu-newcluster hps-menu-hosts hps-menu-manage; do
     [ -x "$OPBIN/$f" ]
     head -n 1 "$OPBIN/$f" | grep -q perl
     run perl -c "$OPBIN/$f"

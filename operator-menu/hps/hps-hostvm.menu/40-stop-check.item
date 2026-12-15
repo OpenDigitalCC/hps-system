@@ -1,0 +1,5 @@
+item {
+  id     = STOPCHECK
+  descr  = Stop a host VM: what would happen
+  action = form:hps.d/manage-hostvm-stop-check
+}

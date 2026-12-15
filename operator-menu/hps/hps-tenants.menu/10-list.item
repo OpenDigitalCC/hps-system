@@ -1,0 +1,5 @@
+item {
+  id     = LIST
+  descr  = Allocations of all tenants
+  action = run(argv):hps-menu-op hps-tenant-admin list
+}

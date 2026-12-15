@@ -1,0 +1,5 @@
+item {
+  id     = DRAIN
+  descr  = Drain: empty a compute host before work on it
+  action = menu:hps-drain
+}

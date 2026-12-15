@@ -61,6 +61,14 @@ my %say = (
     'hps-issues list --json'   => '{"issues":[{"id":"20261215-001","state":"open","severity":"warning","key":"k","summary":"a   pool  is slow"}]}' . "\n",
     'hps-onboard list --json' => '[{"mac":"52:54:00:aa:00:09","state":"HELD","audit_at":"2026-12-15T10:00:00Z","has_audit":1,"hidden_drives":0},'
         . '{"mac":"52:54:00:aa:00:0a","state":"HELD","audit_at":null,"has_audit":0,"hidden_drives":0}]' . "\n",
+    'hps-workload list --defined --json' => '{"workloads":[{"name":"web-1","project":"demo","state":"running"},{"name":"db-1","project":null,"state":"stopped"},'
+        . '{"name":"batch-7","project":"demo","state":"defined"}]}' . "\n",
+    'hps-tenant-admin list --json' => '{"allocations":[{"tenant":"acme","allocation":{"workloads":5,"mem_mib":16384,"vcpus":8,"disk_gib":200},"used":{"workloads":1}},'
+        . '{"tenant":"zeta","allocation":{"workloads":2,"mem_mib":4096,"vcpus":2,"disk_gib":40},"used":{"workloads":0}}],"unreadable":[]}' . "\n",
+    'hps-tenant-admin login-list --json' => '[{"name":"ci","issued":1765800000,"tenant":"acme","by":"lab"},{"name":"dev","issued":1765803600,"tenant":"zeta"}]' . "\n",
+    'hps-tenant-admin login-list acme --json' => '[{"name":"ci","issued":1765800000,"tenant":"acme","by":"lab"}]' . "\n",
+    # the one output that is secret: a login file. The marker lets a test prove it reaches the screen and nothing else.
+    'hps-tenant-login-issue acme ci' => "url = https://192.0.2.1:7445\ncred = SECRET-LOGIN-MARKER-0001\n",
     'hps-pins list --json' => '[{"pin":"pin-20261201","profiles":["audit","node-cnh"],"latest":1,"hosts":[],"protected":[]}]' . "\n",
     'hps-starter list --json' => '[{"kind":"starter","os":"nixos","version":"26.05","release":"26.05.1","files":3,"bytes":10}]' . "\n",
     'export' =>"# Cluster configuration for lab: key = value, no quoting.\n# [description]\nDESCRIPTION = Lab cluster\n# network_dns_domain = cluster.local\n"

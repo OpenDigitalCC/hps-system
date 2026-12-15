@@ -1,0 +1,17 @@
+title {
+  Create a workload from its definition: what would happen
+}
+top {
+  Choose a defined workload (F2) and press Enter. Dry run: nothing changes.
+  It prints what create would do on each node.
+}
+field {
+  id       = WORKLOAD
+  label    = Defined workload (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick defined
+}
+action { run(argv):hps-menu-op --timeout 900 hps-workload create %{WORKLOAD} --dry-run }

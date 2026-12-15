@@ -1,0 +1,39 @@
+title {
+  Put a disk back into a pool
+}
+top {
+  Name the host (F2), the pool and the disk, press Enter, then confirm.
+  The disk becomes the second disk of a one-disk pool; the resilver runs on.
+  Wipe yes clears its ZFS label first, and the first line names the disk.
+}
+field {
+  id       = HOST
+  label    = Storage host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = POOL
+  label    = Pool (named after the cluster)
+  len      = 32
+  type     = STRING
+  required = YES
+}
+field {
+  id       = DISK
+  label    = Disk (by-id name)
+  len      = 44
+  hscroll  = YES
+  type     = STRING
+  required = YES
+}
+field {
+  id       = WIPE
+  label    = Wipe the disk first (it carries a label)
+  type     = BOOLEAN
+  option   = --wipe
+}
+action { run(argv,confirm,log):hps-menu-manage hps-storage %{HOST} pool-attach %{POOL} %{DISK}%{WIPE} }

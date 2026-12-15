@@ -1,0 +1,5 @@
+item {
+  id     = CREATE
+  descr  = Create a workload from its definition
+  action = form:hps.d/manage-wl-create
+}

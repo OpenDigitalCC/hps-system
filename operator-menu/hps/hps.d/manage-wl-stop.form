@@ -1,0 +1,32 @@
+title {
+  Stop a workload
+}
+top {
+  Choose a workload (F2), press Enter, then confirm. The check shows the plan.
+  Force no: machines shut down cleanly. Force yes: powered off, no clean stop.
+  The first line of the output names the workload and says which.
+}
+field {
+  id       = WORKLOAD
+  label    = Workload (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick workloads
+}
+field {
+  id       = VM
+  label    = One machine of it (empty: all)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  option   = --vm
+}
+field {
+  id       = FORCE
+  label    = Force: power off without a clean shutdown
+  type     = BOOLEAN
+  option   = --force
+}
+action { run(argv,confirm,log):hps-menu-manage hps-workload stop %{WORKLOAD}%{VM}%{FORCE} }

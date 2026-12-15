@@ -1,0 +1,5 @@
+item {
+  id     = DEFINE
+  descr  = Define a workload from a file
+  action = form:hps.d/manage-wl-define
+}

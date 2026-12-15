@@ -1,0 +1,36 @@
+title {
+  Open a maintenance window
+}
+top {
+  Name a reason, press Enter, then confirm. This has no dry run.
+  A window is a record that a stop is planned. It changes no behaviour.
+  Scope: all, or hosts separated by commas. Until: a future UTC time with Z.
+}
+field {
+  id       = REASON
+  label    = Reason (for example dl360-move)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = --reason
+}
+field {
+  id       = SCOPE
+  label    = Scope (all, or hosts; F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:all
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick scopes
+  option   = --scope
+}
+field {
+  id       = UNTIL
+  label    = Until, UTC (2026-12-14T20:00Z; empty: none)
+  len      = 22
+  type     = STRING
+  option   = --until
+}
+action { run(argv,confirm,log):hps-menu-op hps-maintenance open%{REASON}%{SCOPE}%{UNTIL} }

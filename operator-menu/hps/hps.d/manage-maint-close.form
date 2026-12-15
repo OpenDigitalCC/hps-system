@@ -1,0 +1,15 @@
+title {
+  Close the maintenance window
+}
+top {
+  Press Enter to close the open window, or name one by its id. Confirm follows.
+  No dry run. Closing ends the record only: nothing is stopped or started.
+}
+field {
+  id       = ID
+  label    = Window id (empty: the open window)
+  len      = 20
+  type     = STRING
+  option   = --id
+}
+action { run(argv,confirm,log):hps-menu-manage hps-maintenance close%{ID} }

@@ -1,0 +1,30 @@
+title {
+  Drain a compute host
+}
+top {
+  Choose a compute host (F2), press Enter, then confirm.
+  The host takes no new machines; running ones are stopped, suspended or moved.
+  Exit 0 drained, 5 machines still running, 3 refused. The first line names it.
+}
+field {
+  id       = HOST
+  label    = Compute host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = NODES
+  label    = Stop the machines that are cluster nodes too (last)
+  type     = BOOLEAN
+  option   = --include-nodes
+}
+field {
+  id       = MIGRATE
+  label    = Move running machines (yes) or suspend them (no)
+  type     = BOOLEAN
+  option   = --migrate,--no-migrate
+}
+action { run(argv,confirm,log):hps-menu-manage hps-workload drain %{HOST}%{NODES}%{MIGRATE} }

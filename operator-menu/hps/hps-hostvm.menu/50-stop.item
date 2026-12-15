@@ -1,0 +1,5 @@
+item {
+  id     = STOP
+  descr  = Stop a host VM
+  action = form:hps.d/manage-hostvm-stop
+}

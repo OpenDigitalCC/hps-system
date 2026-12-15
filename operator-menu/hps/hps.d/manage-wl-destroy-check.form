@@ -1,0 +1,22 @@
+title {
+  Destroy a workload: what would happen
+}
+top {
+  Choose a workload (F2) and press Enter. This is a dry run: nothing changes.
+}
+field {
+  id       = WORKLOAD
+  label    = Workload (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick workloads
+}
+field {
+  id       = FORGET
+  label    = Forget it too: remove its stored definition
+  type     = BOOLEAN
+  option   = --forget
+}
+action { run(argv):hps-menu-op --timeout 900 hps-workload destroy %{WORKLOAD}%{FORGET} --dry-run }

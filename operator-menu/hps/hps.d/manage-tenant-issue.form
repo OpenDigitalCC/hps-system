@@ -1,0 +1,24 @@
+title {
+  Issue a login for a tenant
+}
+top {
+  Choose the tenant (F2), name the login, press Enter, then confirm.
+  THE LOGIN IS CONFIDENTIAL: shown once here, never stored or logged.
+  This form writes no command log. Copy it at once: it cannot be shown again.
+}
+field {
+  id       = TENANT
+  label    = Tenant (F2 lists them)
+  len      = 32
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick tenants
+}
+field {
+  id       = NAME
+  label    = Name of the new login
+  len      = 32
+  type     = STRING
+  required = YES
+}
+action { run(argv,confirm):hps-menu-manage login-issue %{TENANT} %{NAME} }

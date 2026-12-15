@@ -1,0 +1,5 @@
+item {
+  id     = POWER
+  descr  = Power: state, on, off, force off; host VMs of a layer host
+  action = menu:hps-power
+}

@@ -1,0 +1,5 @@
+item {
+  id     = RESTART
+  descr  = Restart a workload
+  action = form:hps.d/manage-wl-restart
+}

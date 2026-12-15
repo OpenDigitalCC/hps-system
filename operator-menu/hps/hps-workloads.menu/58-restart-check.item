@@ -1,0 +1,5 @@
+item {
+  id     = RESTARTCHECK
+  descr  = Restart a workload: what would happen
+  action = form:hps.d/manage-wl-restart-check
+}

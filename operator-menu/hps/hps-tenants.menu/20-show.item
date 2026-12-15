@@ -1,0 +1,5 @@
+item {
+  id     = SHOW
+  descr  = Allocation of one tenant
+  action = form:hps.d/manage-tenant-show
+}

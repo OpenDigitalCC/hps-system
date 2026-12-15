@@ -1,0 +1,5 @@
+item {
+  id     = HOSTVM
+  descr  = Host VMs of a layer host: list, start, stop, resume
+  action = menu:hps-hostvm
+}

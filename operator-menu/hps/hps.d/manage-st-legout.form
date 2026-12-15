@@ -1,0 +1,33 @@
+title {
+  Take a disk out of a mirrored pool
+}
+top {
+  Name the host (F2), the pool and the disk, press Enter, then confirm.
+  The pool must be one two-disk mirror, both online. It then runs on one disk
+  with NO REDUNDANCY until the disk is put back. The first line names the disk.
+}
+field {
+  id       = HOST
+  label    = Storage host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = POOL
+  label    = Pool (named after the cluster)
+  len      = 32
+  type     = STRING
+  required = YES
+}
+field {
+  id       = DISK
+  label    = Disk (by-id name)
+  len      = 44
+  hscroll  = YES
+  type     = STRING
+  required = YES
+}
+action { run(argv,confirm,log):hps-menu-manage hps-storage %{HOST} pool-detach %{POOL} %{DISK} }

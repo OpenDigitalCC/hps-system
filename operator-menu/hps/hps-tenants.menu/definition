@@ -1,0 +1,7 @@
+title {
+  Tenants
+}
+top {
+  Move to an item and press Enter. F2 on a tenant field lists the tenants.
+  A tenant's allocation says what it may use. A login is what a tenant's own program signs in with.
+}

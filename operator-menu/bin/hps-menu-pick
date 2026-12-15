@@ -18,6 +18,11 @@
 #                          form field MAC as ccfe passes it in CCFE_FIELD_MAC): the type word, the name, whether the
 #                          audit allows it and why. A role the audit rules out is listed, marked NOT ELIGIBLE.
 #   profiles [MAC [TYPE]]  the profiles of the chosen role (CCFE_FIELD_MAC and CCFE_FIELD_TYPE when not given)
+#   defined     every workload with a stored definition, created or not: its name, its state ("defined" when no machine exists)
+#   scopes      the word all, then every host of the registry (the scope of a maintenance window)
+#   tenants     the tenants that have an allocation, with what each may use
+#   logins [TENANT]  the tenant-bound logins: their names, their tenant and when each was issued (the tenant is the form field
+#               TENANT, as ccfe passes it in CCFE_FIELD_TENANT, when it is not given)
 #
 # The kinds held, pins and os are read through the operator client of the account (hps-menu-op); interfaces
 # and default-os read the machine (ip -4 -o addr show) and the same client.
@@ -28,6 +33,7 @@ use strict;
 use warnings;
 use FindBin qw($Bin);
 use JSON::PP;
+use POSIX qw(strftime);
 
 my %KIND = (
     hosts     => { argv => [qw(hps-onboard reservations --json)], list => 'hosts',     tolerate => 1 },
@@ -39,6 +45,10 @@ my %KIND = (
     offered   => { argv => [qw(hps-onboard offered --json)],             list => 'machines' },
     adoptable => { argv => [qw(hps-onboard offered --json)],             list => 'machines' },
     ignored   => { argv => [qw(hps-onboard offered --ignored --json)],   list => 'machines' },
+    defined   => { argv => [qw(hps-workload list --defined --json)], list => 'workloads' },
+    scopes    => { argv => [qw(hps-onboard reservations --json)], list => 'hosts', tolerate => 1 },
+    tenants   => { argv => [qw(hps-tenant-admin list --json)],    list => 'allocations' },
+    logins    => { argv => [qw(hps-tenant-admin login-list --json)], list => undef },
 );
 
 # interfaces(): [ { value => NAME, descr => ADDR/PREFIX } ] of the interfaces with an IPv4 address, lo left out
@@ -62,11 +72,23 @@ sub row_for {
     my ( $kind, $r ) = @_;
     return unless ref $r eq 'HASH';
     my $nz = sub { defined $_[0] && !ref $_[0] && length $_[0] ? $_[0] : undef };
-    if ( $kind eq 'hosts' ) {
+    if ( $kind eq 'tenants' ) {
+        my $v = $nz->( $r->{tenant} ) // return;
+        my $a = ref $r->{allocation} eq 'HASH' ? $r->{allocation} : {};
+        my @d = map { defined $a->{ $_->[0] } && !ref $a->{ $_->[0] } ? "$a->{$_->[0]} $_->[1]" : () } ( [ workloads => 'workloads' ], [ mem_mib => 'MiB memory' ], [ vcpus => 'vcpus' ], [ disk_gib => 'GiB disk' ] );
+        return { value => $v, descr => join( ', ', @d ) };
+    }
+    if ( $kind eq 'logins' ) {
+        my $v = $nz->( $r->{name} ) // return;
+        my @d = ( defined $nz->( $r->{tenant} ) ? "tenant $r->{tenant}" : () );
+        push @d, 'issued ' . strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime $r->{issued} ) if defined $r->{issued} && !ref $r->{issued} && $r->{issued} =~ /\A[0-9]+\z/;
+        return { value => $v, descr => join( ', ', @d ) };
+    }
+    if ( $kind eq 'hosts' || $kind eq 'scopes' ) {
         my $v = $nz->( $r->{hostname} ) // $nz->( $r->{mac} ) // return;
         return { value => $v, descr => join( q{ }, grep { defined } $nz->( $r->{ip} ), $nz->( $r->{mac} ) ) };
     }
-    if ( $kind eq 'workloads' ) {
+    if ( $kind eq 'workloads' || $kind eq 'defined' ) {
         my $v = $nz->( $r->{name} ) // return;
         return { value => $v, descr => join( q{ }, grep { defined } $nz->( $r->{state} ), $nz->( $r->{project} ) ) };
     }
@@ -216,8 +238,21 @@ sub main {
         print STDERR 'usage: hps-menu-pick (' . join( '|', ( sort keys %KIND ), 'ignorable', 'roles', 'profiles', 'interfaces', 'default-os' ) . ")\n";
         return 2;
     }
-    my $op = $ENV{HPS_MENU_PICK_OP} // "$Bin/hps-menu-op";
-    open( my $out, '-|', $op, @{ $KIND{$kind}{argv} } ) or do { print STDERR "hps-menu-pick: cannot run $op: $!\n"; return 127 };
+    my $op   = $ENV{HPS_MENU_PICK_OP} // "$Bin/hps-menu-op";
+    my @argv = @{ $KIND{$kind}{argv} };
+    if ( $kind eq 'logins' ) {
+
+        # the logins of the tenant chosen above in the form (CCFE_FIELD_TENANT), or every tenant-bound login
+        my $t = $kargs[0] // $ENV{CCFE_FIELD_TENANT} // q{};
+        $t =~ s/\A\s+//;
+        $t =~ s/\s+\z//;
+        $t =~ s/\A'(.*)'\z/$1/s;
+        if ( length $t ) {
+            if ( $t !~ /\A[a-z][a-z0-9-]{0,31}\z/ ) { print STDERR "not a tenant name: $t\n"; return 2 }
+            splice @argv, 2, 0, $t;
+        }
+    }
+    open( my $out, '-|', $op, @argv ) or do { print STDERR "hps-menu-pick: cannot run $op: $!\n"; return 127 };
     my $text = do { local $/; <$out> } // q{};
     close $out;
     my $rc = $? >> 8;
@@ -232,6 +267,7 @@ sub main {
         return 1;
     }
     unshift @{$list}, { value => 'all', descr => 'every offered machine' } if $kind eq 'adoptable' && @{$list};
+    unshift @{$list}, { value => 'all', descr => 'the whole cluster' } if $kind eq 'scopes';
     print JSON::PP->new->canonical->encode($list), "\n";
     return 0;
 }

@@ -1,0 +1,5 @@
+item {
+  id     = DOWNCHECK
+  descr  = Take a storage host down: what would happen
+  action = form:hps.d/manage-st-down-check
+}

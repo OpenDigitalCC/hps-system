@@ -1,0 +1,5 @@
+item {
+  id     = CREATECHECK
+  descr  = Create a workload from its definition: what would happen
+  action = form:hps.d/manage-wl-create-check
+}

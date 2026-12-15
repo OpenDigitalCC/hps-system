@@ -1,0 +1,23 @@
+title {
+  Restart a workload: what would happen
+}
+top {
+  Choose a workload (F2) and press Enter. This is a dry run: nothing changes.
+  A restart is a stop, then a start, of the whole workload.
+}
+field {
+  id       = WORKLOAD
+  label    = Workload (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick workloads
+}
+field {
+  id       = FORCE
+  label    = Force: power off without a clean shutdown
+  type     = BOOLEAN
+  option   = --force
+}
+action { run(argv):hps-menu-op --timeout 900 hps-workload restart %{WORKLOAD}%{FORCE} --dry-run }

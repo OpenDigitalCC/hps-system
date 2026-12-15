@@ -1,0 +1,29 @@
+title {
+  Drain a compute host: what would happen
+}
+top {
+  Choose a compute host (F2) and press Enter. Dry run: nothing is changed.
+  It shows what each running machine would get: stopped, suspended or moved.
+}
+field {
+  id       = HOST
+  label    = Compute host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = NODES
+  label    = Stop the machines that are cluster nodes too (last)
+  type     = BOOLEAN
+  option   = --include-nodes
+}
+field {
+  id       = MIGRATE
+  label    = Move running machines (yes) or suspend them (no)
+  type     = BOOLEAN
+  option   = --migrate,--no-migrate
+}
+action { run(argv):hps-menu-op --timeout 900 hps-workload drain %{HOST}%{NODES}%{MIGRATE} --dry-run }

@@ -1,0 +1,5 @@
+item {
+  id     = DOWN
+  descr  = Take a storage host down
+  action = form:hps.d/manage-st-down
+}

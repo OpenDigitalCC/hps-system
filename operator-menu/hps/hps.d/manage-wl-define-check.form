@@ -1,0 +1,29 @@
+title {
+  Define a workload from a file: check the file
+}
+top {
+  Name the workload and a definition file (JSON) on this machine; press Enter.
+  Dry run: the file is checked as create checks it. Nothing is written.
+}
+field {
+  id       = NAME
+  label    = Workload name
+  len      = 32
+  type     = STRING
+  required = YES
+}
+field {
+  id       = FILE
+  label    = Definition file on this machine
+  len      = 44
+  hscroll  = YES
+  type     = STRING
+  required = YES
+}
+field {
+  id       = REPLACE
+  label    = Replace a definition that exists
+  type     = BOOLEAN
+  option   = --replace
+}
+action { run(argv):hps-menu-manage define %{NAME} %{FILE}%{REPLACE} --dry-run }

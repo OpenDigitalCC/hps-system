@@ -2,5 +2,6 @@ title {
   Manage and status
 }
 top {
-  Everything here reads the cluster and changes nothing.
+  Reads show the cluster and change nothing. An item that changes the cluster says so, shows what
+  would happen where the product can, and asks before it acts.
 }

@@ -1,0 +1,5 @@
+item {
+  id     = UNSET
+  descr  = Remove the allocation of a tenant
+  action = form:hps.d/manage-tenant-unset
+}

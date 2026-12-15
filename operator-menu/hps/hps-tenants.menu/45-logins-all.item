@@ -1,0 +1,5 @@
+item {
+  id     = LOGINSALL
+  descr  = Logins of all tenants
+  action = run(argv):hps-menu-op hps-tenant-admin login-list
+}

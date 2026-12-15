@@ -1,0 +1,25 @@
+title {
+  Stop a host VM
+}
+top {
+  Choose a layer host (F2), name the host VM, press Enter, then confirm.
+  The VM's unit is stopped; it starts again at the next start of the host.
+  The first line of the output names the VM and the host.
+}
+field {
+  id       = HOST
+  label    = Layer host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = NAME
+  label    = Host VM name (see Host VMs of a layer host)
+  len      = 17
+  type     = STRING
+  required = YES
+}
+action { run(argv,confirm,log):hps-menu-manage hps-bootstrap host-vm-stop %{HOST} %{NAME} --apply }

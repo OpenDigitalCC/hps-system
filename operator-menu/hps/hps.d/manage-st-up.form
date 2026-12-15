@@ -1,0 +1,17 @@
+title {
+  Bring a storage host up
+}
+top {
+  Choose a storage host (F2), press Enter, then confirm.
+  Every recorded target is exported again. The check item shows the plan.
+}
+field {
+  id       = HOST
+  label    = Storage host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+action { run(argv,confirm,log):hps-menu-op --timeout 300 hps-storage %{HOST} up }

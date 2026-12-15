@@ -1,0 +1,5 @@
+item {
+  id     = FORCEOFF
+  descr  = Force a host off through its BMC
+  action = form:hps.d/manage-power-forceoff
+}

@@ -1,0 +1,17 @@
+title {
+  Host VMs of a layer host
+}
+top {
+  Choose a layer host (F2) and press Enter. Its host VMs are listed.
+  A VM that is not running says why. Nothing is changed.
+}
+field {
+  id       = HOST
+  label    = Layer host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+action { run(argv):hps-menu-op hps-bootstrap host-vm-list %{HOST} }

@@ -1,0 +1,5 @@
+item {
+  id     = UNDRAIN
+  descr  = Undrain a compute host
+  action = form:hps.d/manage-undrain
+}

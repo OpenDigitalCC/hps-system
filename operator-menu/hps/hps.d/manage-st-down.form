@@ -1,0 +1,18 @@
+title {
+  Take a storage host down
+}
+top {
+  Choose a storage host (F2), press Enter, then confirm. The check shows it.
+  Refused when a running machine would lose its last in-sync copy of a disk.
+  The option that skips that look is not offered. The first line names the host.
+}
+field {
+  id       = HOST
+  label    = Storage host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+action { run(argv,confirm,log):hps-menu-manage hps-storage %{HOST} down }

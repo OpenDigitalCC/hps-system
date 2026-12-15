@@ -1,0 +1,8 @@
+title {
+  Drain
+}
+top {
+  Move to an item and press Enter. F2 on a host field lists the hosts.
+  Drain empties a compute host before work on it: its running machines are stopped, suspended or
+  moved. Each item that changes something has an item beside it that shows what would happen.
+}

@@ -1,0 +1,7 @@
+title {
+  Host VMs of a layer host
+}
+top {
+  Move to an item and press Enter. F2 on a host field lists the hosts. Each start, stop and resume has
+  an item that shows what would happen, with nothing changed, beside the item that does it.
+}

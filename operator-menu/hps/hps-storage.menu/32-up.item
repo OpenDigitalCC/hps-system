@@ -1,0 +1,5 @@
+item {
+  id     = UP
+  descr  = Bring a storage host up
+  action = form:hps.d/manage-st-up
+}

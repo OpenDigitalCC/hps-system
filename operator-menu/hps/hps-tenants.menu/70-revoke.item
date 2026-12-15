@@ -1,0 +1,5 @@
+item {
+  id     = REVOKE
+  descr  = Revoke the login of a tenant
+  action = form:hps.d/manage-tenant-revoke
+}

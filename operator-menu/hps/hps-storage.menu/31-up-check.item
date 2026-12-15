@@ -1,0 +1,5 @@
+item {
+  id     = UPCHECK
+  descr  = Bring a storage host up: what would happen
+  action = form:hps.d/manage-st-up-check
+}

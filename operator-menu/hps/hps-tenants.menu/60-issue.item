@@ -1,0 +1,5 @@
+item {
+  id     = ISSUE
+  descr  = Issue a login for a tenant (shown once)
+  action = form:hps.d/manage-tenant-issue
+}

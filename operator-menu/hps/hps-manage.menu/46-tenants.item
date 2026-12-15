@@ -1,0 +1,5 @@
+item {
+  id     = TENANTS
+  descr  = Tenants
+  action = menu:hps-tenants
+}

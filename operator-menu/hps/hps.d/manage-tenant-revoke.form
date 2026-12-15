@@ -1,0 +1,25 @@
+title {
+  Revoke the login of a tenant
+}
+top {
+  Choose the tenant (F2), then the login (F2), press Enter, then confirm.
+  This has no dry run. The login stops working at once.
+  A login of another tenant with the same name is not touched.
+}
+field {
+  id       = TENANT
+  label    = Tenant (F2 lists them)
+  len      = 32
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick tenants
+}
+field {
+  id       = NAME
+  label    = Login name (F2: the tenant's logins)
+  len      = 32
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick logins
+}
+action { run(argv,confirm,log):hps-menu-manage hps-tenant-admin login-revoke %{TENANT} %{NAME} }

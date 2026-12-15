@@ -1,0 +1,24 @@
+title {
+  Start a host VM: what would happen
+}
+top {
+  Choose a layer host (F2), name the host VM and press Enter.
+  This is a dry run: nothing is changed. Start a host VM does the start.
+}
+field {
+  id       = HOST
+  label    = Layer host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = NAME
+  label    = Host VM name (see Host VMs of a layer host)
+  len      = 17
+  type     = STRING
+  required = YES
+}
+action { run(argv):hps-menu-op --timeout 300 hps-bootstrap host-vm-start %{HOST} %{NAME} }

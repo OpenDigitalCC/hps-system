@@ -1,0 +1,8 @@
+title {
+  Power
+}
+top {
+  Move to an item and press Enter. F2 on a host field lists the hosts.
+  Power cycle and reset are not offered: the BMC's off, reset, pxe-once and identify are closed to the
+  operator role by design. To cycle a host, power it off, then power it on.
+}

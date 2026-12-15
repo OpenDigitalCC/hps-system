@@ -1,0 +1,38 @@
+title {
+  Put a disk back into a pool: what would happen
+}
+top {
+  Name the host (F2), the pool and the disk (by-id name) and press Enter.
+  This is a dry run: nothing is changed.
+}
+field {
+  id       = HOST
+  label    = Storage host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = POOL
+  label    = Pool (named after the cluster)
+  len      = 32
+  type     = STRING
+  required = YES
+}
+field {
+  id       = DISK
+  label    = Disk (by-id name)
+  len      = 44
+  hscroll  = YES
+  type     = STRING
+  required = YES
+}
+field {
+  id       = WIPE
+  label    = Wipe the disk first (it carries a label)
+  type     = BOOLEAN
+  option   = --wipe
+}
+action { run(argv):hps-menu-op --timeout 300 hps-storage %{HOST} pool-attach %{POOL} %{DISK}%{WIPE} --dry-run }

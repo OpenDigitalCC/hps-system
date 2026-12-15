@@ -1,0 +1,17 @@
+title {
+  Logins of one tenant
+}
+top {
+  Choose a tenant (F2) and press Enter. Nothing is changed.
+  Names and issue times are shown, never a login.
+  Logins of all tenants, in the Tenants menu, lists every tenant-bound login.
+}
+field {
+  id       = TENANT
+  label    = Tenant (F2 lists them)
+  len      = 32
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick tenants
+}
+action { run(argv):hps-menu-op hps-tenant-admin login-list %{TENANT} }

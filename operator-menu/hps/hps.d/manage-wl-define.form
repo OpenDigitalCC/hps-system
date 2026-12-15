@@ -1,0 +1,30 @@
+title {
+  Define a workload from a file
+}
+top {
+  Name the workload and a definition file (JSON) on this machine; press Enter.
+  Then confirm. The definition is stored on the cluster; nothing is created.
+  Replace is refused while the workload exists. No flavour is rendered here.
+}
+field {
+  id       = NAME
+  label    = Workload name
+  len      = 32
+  type     = STRING
+  required = YES
+}
+field {
+  id       = FILE
+  label    = Definition file on this machine
+  len      = 44
+  hscroll  = YES
+  type     = STRING
+  required = YES
+}
+field {
+  id       = REPLACE
+  label    = Replace a definition that exists
+  type     = BOOLEAN
+  option   = --replace
+}
+action { run(argv,confirm,log):hps-menu-manage define %{NAME} %{FILE}%{REPLACE} }

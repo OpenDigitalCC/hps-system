@@ -56,9 +56,13 @@ HPS operator menu
                                   ignored machines, stop ignoring (each with a check); held machines,
                                   audit facts and possible roles, choose the role of a held machine;
                                   forget a machine (check, then forget); show, resources, disks and
-                                  network status of one host
-    Storage                       storage status of one storage host; volumes
-    Workloads                     list; status, report and console tail of one workload
+                                  network status of one host; power; drain and undrain
+    Storage                       storage status of one storage host; volumes; storage up and down;
+                                  take a disk out of a pool and put it back (each with a check)
+    Workloads                     list; status, report and console tail of one workload; define from a
+                                  file, create, start, stop, restart, destroy (each with a check)
+    Maintenance                   show, open, close
+    Tenants                       list, show, set and remove an allocation; logins: list, issue, revoke
     Issues and logs               open issues, all issues, show one; events, audit,
                                   boot server log, the log of one host
 ```
@@ -300,6 +304,100 @@ Forget a machine
 : A check form (`hps-onboard forget HOST --dry-run`) and a form that asks first and forgets. Forget works on an
   offered or an ignored machine as on a held one.
 
+# Management actions
+
+Under Manage and status, Hosts (Power, Drain), Storage, Workloads, Maintenance and Tenants hold the actions that
+change the cluster. Every item runs one operator verb through `hps-menu-op`, so the `ips-admin` gate decides what is
+admitted. A verb that has a dry run has a Check item beside the item that acts; a verb that has none says so in the
+text of its form and says what will happen. An item that writes asks first. Every form fits an 80-column terminal.
+
+Reads and writes
+: The read items change nothing and need no confirmation. While the state is frozen the gate refuses every write and
+  shows its own message (`ips-admin: refused: the state is frozen`). Reads that the gate keeps open while frozen
+  (power state, host VM list, maintenance show, workload list and status, storage volumes) still work. The tenant
+  reads are not on the gate's frozen-open list, so they are refused while the state is frozen.
+
+The first line names the target
+: The confirmation text of ccfe is fixed ("Confirm selection") and cannot name the target. Each destructive form
+  therefore runs `hps-menu-manage`, which prints one line that names the target and what will happen, then runs the
+  verb through `hps-menu-op`. This covers clean power off, force off, host VM stop, workload stop, restart, destroy
+  and drain, maintenance close, remove an allocation, revoke a login, storage down, and taking a disk out of a pool or
+  putting it back. A Check item runs the dry run alone and prints no such line.
+
+Text above the fields
+: ccfe shows three lines above the fields of a form and cuts each line at the width of the window; it does not wrap
+  them. Each form therefore has at most three lines of at most 78 characters, and `t/603-operator-menu-manage-gate.t`
+  holds each form to that.
+
+| Menu path | Command | Check | Confirm |
+|---|---|---|---|
+| Hosts, Power, Power state | `hps-bmc status HOST` | not needed | no |
+| Hosts, Power, Power on | `hps-bmc on HOST` | no dry run | yes |
+| Hosts, Power, Power off cleanly | `hps-node power-off HOST [--force-after SECONDS]` | no dry run | yes, first line names the host |
+| Hosts, Power, Force off through the BMC | `hps-bmc force-off HOST` | no dry run | yes, first line names the host |
+| Hosts, Power, Host VMs, list | `hps-bootstrap host-vm-list HOST` | not needed | no |
+| Hosts, Power, Host VMs, start and resume | `hps-bootstrap host-vm-start\|host-vm-resume HOST NAME [--any-reason] --apply` | yes, the same without `--apply` | yes |
+| Hosts, Power, Host VMs, stop | `hps-bootstrap host-vm-stop HOST NAME --apply` | yes, the same without `--apply` | yes, first line names the VM |
+| Hosts, Drain | `hps-workload drain HOST [--include-nodes] [--migrate\|--no-migrate]` | yes, `--dry-run` | yes, first line names the host |
+| Hosts, Undrain | `hps-workload undrain HOST` | yes, `--dry-run` | yes |
+| Maintenance, Show | `hps-maintenance show` | not needed | no |
+| Maintenance, Open | `hps-maintenance open --reason R --scope all\|HOSTS --until T` | no dry run | yes |
+| Maintenance, Close | `hps-maintenance close [--id ID]` | no dry run | yes, first line names the window |
+| Workloads, Define from a file | `hps-workload-define NAME [--replace]`, file on stdin | yes, `--dry-run` | yes |
+| Workloads, Create | `hps-workload create NAME` | yes, `--dry-run` | yes |
+| Workloads, Start | `hps-workload start NAME [--vm VM]` | yes, `--dry-run` | yes |
+| Workloads, Stop | `hps-workload stop NAME [--vm VM] [--force]` | yes, `--dry-run` | yes, first line names the workload |
+| Workloads, Restart | `hps-workload restart NAME [--force]` | yes, `--dry-run` | yes, first line names the workload |
+| Workloads, Destroy | `hps-workload destroy NAME [--forget]` | yes, `--dry-run` | yes, first line names the workload and says its disks are destroyed |
+| Storage, Volumes of a host | `hps-storage HOST zvol-list` | not needed | no |
+| Storage, Storage up | `hps-storage HOST up` | yes, `--dry-run` | yes |
+| Storage, Storage down | `hps-storage HOST down` | yes, `--dry-run` | yes, first line names the host |
+| Storage, Take a disk out of a pool | `hps-storage HOST pool-detach POOL DISK` | yes, `--dry-run` | yes, first line names the disk |
+| Storage, Put a disk back | `hps-storage HOST pool-attach POOL DISK [--wipe]` | yes, `--dry-run` | yes, first line names the disk |
+| Tenants, List | `hps-tenant-admin list` | not needed | no |
+| Tenants, Show | `hps-tenant-admin show TENANT` | not needed | no |
+| Tenants, Set the allocation | `hps-tenant-admin set TENANT --mem-mib N --vcpus N --disk-gib N --workloads N --net NET ...` | no dry run | yes, first line names the tenant |
+| Tenants, Remove the allocation | `hps-tenant-admin unset TENANT` | no dry run | yes, first line names the tenant |
+| Tenants, Logins of one tenant, of all tenants | `hps-tenant-admin login-list [TENANT]` | not needed | no |
+| Tenants, Issue a login | `hps-tenant-login-issue TENANT NAME` | no dry run | yes |
+| Tenants, Revoke a login | `hps-tenant-admin login-revoke TENANT NAME` | no dry run | yes, first line names the login |
+
+Workloads, list, status, report and console tail were built earlier and are unchanged.
+
+Define a workload from a file
+: No product verb renders a flavour: a flavour is only a label on a stored definition, and rendering one is the
+  `hps-flavour render` skill, outside the product. The menu therefore offers Define a workload from a file. The form
+  takes the name and the path of a JSON file on the machine where the menu runs. `hps-menu-manage define` reads the
+  file (at most 256 KiB) and sends it to `hps-workload-define` as its input, so the content is in no argument. Check
+  is `--dry-run`. Create then makes the machines from the stored definition.
+
+Issue a login
+: The login is confidential. `hps-menu-manage login-issue` prints one line that names the tenant and the login, one
+  line that says the login below is confidential and is shown once, then the output of `hps-tenant-login-issue`
+  straight to the screen. The form has no `log` option, `log_level` of the instance is 1 so ccfe does not log output,
+  and neither `hps-menu-op` nor `hps-menu-manage` writes a file or a log. The login is in no argument, and the gate
+  records the tool and the names, not the output.
+
+Tenant allocation
+: The form takes comma lists for networks, segments, hosts, disk hosts and labels; `hps-menu-manage tenant-set`
+  turns each into a repeated option. Set replaces the whole allocation, and the first line says so. Two disk hosts
+  mirror every disk; one needs Single copy.
+
+Power and what is closed
+: `hps-bmc off`, `reset`, `pxe-once`, `identify`, `credential` and `device` are closed to the operator role by
+  design, and there is no verb that cycles a host. The menu offers a clean power off (`hps-node power-off`) and a
+  force off (`hps-bmc force-off`), then Power on. A cycle is a power off followed by a power on. The text of the
+  Power menu says this.
+
+Pick-lists
+: `hps-menu-pick` gained `tenants`, `logins` (the tenant is the argument or the form field TENANT), `scopes` (all,
+  then the hosts) and `defined` (the stored workload definitions).
+
+Not offered
+: Storage `--no-consumer-check` is not offered. A flavour render is not offered (see above). BMC credentials and
+  device actions are closed by the gate. Host VM start, stop and resume run a dry run unless `--apply` is given, so
+  the Check item is the same command without `--apply`.
+
 # Pointing the menu at a cluster
 
 `hps-menu-op` runs the operator client that the account has configured. The settings are `key = value` lines.
@@ -462,3 +560,8 @@ unavailable role), the offered and roles screens (80 columns, the `audit` mode s
 cluster answers and the file round trip, and the local client admitting the verbs while the state is frozen.
 `t/602-operator-menu-adopt-gate.t` runs each call the helpers make through the real gate, unfrozen and frozen.
 `scripts/tests/test_p3_602_adopt_cluster_bootstrap.bats` covers the two `cluster-bootstrap.sh` options.
+`t/603-operator-menu-manage-gate.t` holds the list of management forms against the files on disk, builds the command
+line of each from sample field values, checks the confirm and log options, the text above the fields, runs each
+recorded call through the real gate (unfrozen, and frozen where writes must be refused), and checks `hps-menu-manage`.
+`scripts/tests/test_om_07_manage.bats` covers the menus, the new pick-lists from fixture JSON, the first lines, define
+from a file, the tenant allocation, the path of an issued login (no argument, no file, no log) and the local client.

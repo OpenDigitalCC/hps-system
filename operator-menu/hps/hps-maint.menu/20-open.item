@@ -1,0 +1,5 @@
+item {
+  id     = OPEN
+  descr  = Open a maintenance window
+  action = form:hps.d/manage-maint-open
+}

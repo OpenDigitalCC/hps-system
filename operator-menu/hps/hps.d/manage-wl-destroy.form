@@ -1,0 +1,24 @@
+title {
+  Destroy a workload
+}
+top {
+  Choose a workload (F2), press Enter, then confirm. The check shows the plan.
+  THE MACHINES AND THEIR DISKS ARE DESTROYED and cannot be brought back.
+  Forget yes: the definition and host records go too. The first line names it.
+}
+field {
+  id       = WORKLOAD
+  label    = Workload (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick workloads
+}
+field {
+  id       = FORGET
+  label    = Forget it too: remove its stored definition
+  type     = BOOLEAN
+  option   = --forget
+}
+action { run(argv,confirm,log):hps-menu-manage hps-workload destroy %{WORKLOAD}%{FORGET} }

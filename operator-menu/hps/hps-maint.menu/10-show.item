@@ -1,0 +1,5 @@
+item {
+  id     = SHOW
+  descr  = Maintenance window: the open one, or the last closed one
+  action = run(argv):hps-menu-op hps-maintenance show
+}

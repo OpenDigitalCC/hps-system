@@ -55,6 +55,9 @@ find(
     {   no_chdir => 1,
         wanted   => sub {
             return unless -f && /\.(?:item|form)\z/;
+
+            # the management forms (hps.d/manage-*.form) write: t/603-operator-menu-manage-gate.t holds each to one verb
+            return if m{/hps\.d/manage-};
             open( my $fh, '<', $_ ) or die "$_: $!";
             while ( my $l = <$fh> ) {
                 next unless $l =~ /run\(argv[^)]*\):hps-menu-op (.*?)(?: \})?\s*$/;
@@ -76,7 +79,7 @@ mkdir "$work/config";
 open( my $hc, '>', "$work/hps.conf" ) or die;
 print {$hc} "HPS_SYSTEM_BASE=$work/sys\nHPS_CONFIG_BASE=$work/config\n";
 close $hc;
-for my $t (qw(hps-onboard hps-cluster-config hps-node hps-storage hps-workload hps-ips-check hps-log hps-issues hps-state hps-key-servers hps-maintenance hps-pins hps-starter)) {
+for my $t (qw(hps-onboard hps-cluster-config hps-node hps-storage hps-workload hps-ips-check hps-log hps-issues hps-state hps-key-servers hps-maintenance hps-pins hps-starter hps-tenant-admin)) {
     open( my $s, '>', "$work/sys/bin/$t" ) or die;
     print {$s} "#!/bin/bash\necho \"tool=\${0##*/} args=\$*\"\n";
     close $s;
@@ -114,6 +117,7 @@ my %READS = (
     'hps-state'       => qr/\Astatus\z/,
     'hps-key-servers' => qr/\Alist\z/,
     'hps-maintenance' => qr/\Ashow\z/,
+    'hps-tenant-admin' => qr/\A(?:list|login-list)\z/,
     'hps-onboard'     => qr/\A(?:list(?: --all)?|show \S+|reservations)\z/,
     'hps-node'        => qr/\A(?:resources|disks|net-status) \S+\z/,
     'hps-storage'     => qr/\A\S+ status\z/,

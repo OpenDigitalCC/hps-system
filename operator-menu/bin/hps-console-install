@@ -81,7 +81,7 @@ install_text() {
 
 # 1. the helper programs
 install -d -m 0755 "$R/usr/local/bin" "$R/usr/local/sbin"
-for f in hps-menu-op hps-menu-pick hps-menu-settings hps-menu-newcluster hps-menu-hosts hps-console; do
+for f in hps-menu-op hps-menu-pick hps-menu-settings hps-menu-newcluster hps-menu-hosts hps-menu-manage hps-console; do
   install_file "$TREE/bin/$f" "$R/usr/local/bin/$f" 755
 done
 install_file "$TREE/bin/hps-menu-local" "$R/usr/local/sbin/hps-menu-local" 755

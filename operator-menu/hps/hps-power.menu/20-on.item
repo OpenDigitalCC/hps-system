@@ -1,0 +1,5 @@
+item {
+  id     = ON
+  descr  = Power on a host
+  action = form:hps.d/manage-power-on
+}

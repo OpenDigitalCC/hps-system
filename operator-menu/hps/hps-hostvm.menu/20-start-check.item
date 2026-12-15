@@ -1,0 +1,5 @@
+item {
+  id     = STARTCHECK
+  descr  = Start a host VM: what would happen
+  action = form:hps.d/manage-hostvm-start-check
+}

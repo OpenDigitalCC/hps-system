@@ -1,0 +1,5 @@
+item {
+  id     = DRAINCHECK
+  descr  = Drain a compute host: what would happen
+  action = form:hps.d/manage-drain-check
+}

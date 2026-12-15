@@ -1,0 +1,5 @@
+item {
+  id     = SET
+  descr  = Set the allocation of a tenant
+  action = form:hps.d/manage-tenant-set
+}

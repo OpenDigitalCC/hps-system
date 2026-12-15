@@ -1,0 +1,16 @@
+title {
+  Undrain a compute host: what would happen
+}
+top {
+  Choose a compute host (F2) and press Enter. Dry run: nothing is changed.
+}
+field {
+  id       = HOST
+  label    = Compute host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+action { run(argv):hps-menu-op --timeout 900 hps-workload undrain %{HOST} --dry-run }

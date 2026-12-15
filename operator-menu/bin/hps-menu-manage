@@ -1,0 +1,239 @@
+#!/usr/bin/env perl
+# hps-menu-manage: the management items of the HPS Console TUI that need a first line, a file or a list of values
+# turned into repeated options (docs/OPERATOR-MENU.md, "Management actions").
+#
+#   hps-menu-manage TOOL ARG ...        prints one line that names what is about to happen and to which target, then runs
+#                                       hps-menu-op TOOL ARG ... (the verbs that stop, destroy, remove or revoke)
+#   hps-menu-manage define NAME FILE [--replace] [--dry-run]
+#                                       reads the definition file named FILE on the machine where the menu runs and
+#                                       sends it as the input of hps-workload-define NAME
+#   hps-menu-manage login-issue TENANT NAME
+#                                       says that the login is confidential, then shows what hps-tenant-login-issue prints
+#   hps-menu-manage tenant-set TENANT --mem-mib N --vcpus N --disk-gib N --workloads N --nets A,B
+#                                       [--segments N] [--hosts H,H] [--disk-hosts H,H] [--single-copy] [--labels L,L]
+#                                       hps-tenant-admin set, with each comma list as one repeated option
+#
+# Every call of the product goes through hps-menu-op (HPS_MENU_MANAGE_OP names another program, for the tests), so the
+# cluster, the credential and the gate are the same as for every other item. A login is written to standard output and
+# nowhere else: this program keeps no file, logs nothing and puts no value of it in an argument.
+use strict;
+use warnings;
+use FindBin qw($Bin);
+
+$| = 1;
+my $WIDTH = 78;
+my $op    = $ENV{HPS_MENU_MANAGE_OP} // "$Bin/hps-menu-op";
+my $MAX_DEFINITION = 256 * 1024;
+
+sub usage {
+    print STDERR "usage: hps-menu-manage TOOL ARG ... | define NAME FILE [--replace] [--dry-run] | login-issue TENANT NAME | tenant-set TENANT OPTION ...\n";
+    return 2;
+}
+
+sub refuse {
+    my ($msg) = @_;
+    print STDERR "hps-menu-manage: $msg\n";
+    return 2;
+}
+
+# plain_token(TEXT): the characters a host, a workload, a tenant, a pool, a disk or an option value is made of
+sub plain_token { return defined $_[0] && $_[0] =~ /\A[A-Za-z0-9_@+-][A-Za-z0-9_.,:=@+-]{0,255}\z/ && $_[0] !~ /\.\./ }
+
+# run_op(ARGV): the product call, output passed through; the exit status of the call
+sub run_op {
+    my (@argv) = @_;
+    my $rc = system { $op } $op, @argv;
+    return $rc == -1 ? 127 : ( $rc & 127 ? 128 + ( $rc & 127 ) : $rc >> 8 );
+}
+
+# wrap(TEXT): lines of at most $WIDTH characters
+sub wrap {
+    my ($text) = @_;
+    my ( @out, $line );
+    for my $w ( split ' ', $text ) {
+        if ( defined $line && length( $line . q{ } . $w ) > $WIDTH ) { push @out, $line; $line = undef }
+        $line = defined $line ? "$line $w" : $w;
+    }
+    push @out, $line if defined $line;
+    return @out;
+}
+
+sub say_lines { print "$_\n" for map { wrap($_) } @_; return }
+
+# has(FLAG, ARGS): true when the flag is among the arguments
+sub has { my ( $flag, @a ) = @_; return scalar grep { $_ eq $flag } @a }
+
+# opt(NAME, ARGS): the value that follows the option NAME
+sub opt {
+    my ( $name, @a ) = @_;
+    for my $i ( 0 .. $#a - 1 ) { return $a[ $i + 1 ] if $a[$i] eq $name }
+    return;
+}
+
+#--- the first line of a verb that stops, destroys, removes or revokes ----------------------------------------------------
+
+# lead(TOOL, ARGS): the sentences that name the target and say what the verb does; nothing for a dry run
+sub lead {
+    my ( $tool, @a ) = @_;
+    return if has( '--dry-run', @a );
+    my $verb = $tool eq 'hps-storage' ? ( $a[1] // q{} ) : ( $a[0] // q{} );
+    my $force = has( '--force', @a );
+    if ( $tool eq 'hps-node' && $verb eq 'power-off' ) {
+        return "Powering off $a[1] cleanly: its machines are stopped, its storage is taken down, then the power is switched off. It stays off until it is powered on.";
+    }
+    if ( $tool eq 'hps-bmc' && $verb eq 'force-off' ) {
+        return "Forcing $a[1] off through its BMC at once. Its machines and its storage are not stopped first, and what is not yet written to disk is lost.";
+    }
+    if ( $tool eq 'hps-bootstrap' && $verb eq 'host-vm-stop' ) {
+        return has( '--apply', @a ) ? "Stopping the host VM $a[2] on $a[1]. A stopped VM starts again at the next start of the host." : undef;
+    }
+    if ( $tool eq 'hps-workload' && $verb eq 'stop' ) {
+        return $force ? "Forcing off workload $a[1]: its machines are powered off without a clean shutdown." : "Stopping workload $a[1]: its machines are shut down cleanly.";
+    }
+    if ( $tool eq 'hps-workload' && $verb eq 'restart' ) {
+        return $force ? "Restarting workload $a[1] by force: its machines are powered off without a clean shutdown, then started." : "Restarting workload $a[1]: its machines are shut down cleanly, then started.";
+    }
+    if ( $tool eq 'hps-workload' && $verb eq 'destroy' ) {
+        return "Destroying workload $a[1]. Its machines and their disks are destroyed and cannot be brought back. "
+          . ( has( '--forget', @a ) ? 'Its stored definition and the host records of its machines are removed too.' : 'Its stored definition is kept, so create can make it again.' );
+    }
+    if ( $tool eq 'hps-workload' && $verb eq 'drain' ) {
+        return "Draining $a[1]. The host is marked not placeable, then its running machines are stopped, suspended or moved, class 4 first. Undrain brings back what was suspended or stopped.";
+    }
+    if ( $tool eq 'hps-tenant-admin' && $verb eq 'unset' ) {
+        return "Removing the allocation of tenant $a[1]. The tenant cannot define a workload until an allocation is set again.";
+    }
+    if ( $tool eq 'hps-tenant-admin' && $verb eq 'login-revoke' ) {
+        return "Revoking login $a[2] of tenant $a[1]. The login stops working at once.";
+    }
+    if ( $tool eq 'hps-maintenance' && $verb eq 'close' ) {
+        my $id = opt( '--id', @a );
+        return defined $id ? "Closing the maintenance window $id." : 'Closing the open maintenance window.';
+    }
+    if ( $tool eq 'hps-storage' && $verb eq 'down' ) {
+        return "Taking the storage of $a[0] down. The product first looks for running machines with a disk leg on it and refuses when one would lose its last copy in sync.";
+    }
+    if ( $tool eq 'hps-storage' && $verb eq 'pool-detach' ) {
+        return "Taking disk $a[3] out of pool $a[2] on $a[0]. The pool stays online on the other disk with no redundancy until the disk is put back.";
+    }
+    if ( $tool eq 'hps-storage' && $verb eq 'pool-attach' && has( '--wipe', @a ) ) {
+        return "Wiping disk $a[3] before it is attached to pool $a[2] on $a[0]. The ZFS label and the filesystem signatures on it are cleared.";
+    }
+    return;
+}
+
+sub do_tool {
+    my ( $tool, @a ) = @_;
+    unless ( $tool =~ /\A[a-z][a-z0-9-]{1,63}\z/ ) { return refuse("not an operator tool name: $tool") }
+    for my $x (@a) {
+        unless ( plain_token($x) || $x =~ /\A--[a-z][a-z-]*\z/ ) { return refuse('an argument is not a plain value') }
+    }
+    my $text = lead( $tool, @a );
+    say_lines($text) if defined $text;
+    my $t = long_call( $tool, @a );
+    return run_op( ( defined $t ? ( '--timeout', $t ) : () ), $tool, @a );
+}
+
+# long_call(TOOL, ARGS): the seconds to wait for a verb that takes minutes (the default of the wrapper is 120)
+sub long_call {
+    my ( $tool, @a ) = @_;
+    my $verb = $tool eq 'hps-storage' ? ( $a[1] // q{} ) : ( $a[0] // q{} );
+    return 2000 if $tool eq 'hps-node'      && $verb eq 'power-off';
+    return 900  if $tool eq 'hps-workload'  && $verb =~ /\A(?:stop|restart|destroy|drain)\z/;
+    return 900  if $tool eq 'hps-storage'   && $verb =~ /\A(?:down|pool-detach|pool-attach)\z/;
+    return 300  if $tool eq 'hps-bootstrap' && $verb =~ /\Ahost-vm-/;
+    return;
+}
+
+#--- define a workload from a file ----------------------------------------------------------------------------------------
+
+sub do_define {
+    my ( $name, $file, @flags ) = @_;
+    unless ( defined $name && $name =~ /\A[a-z][a-z0-9-]{0,31}\z/ ) { return refuse('the workload name is 1 to 32 of a-z, 0-9 and -, starting with a letter') }
+    unless ( defined $file && length $file ) { return refuse('name the definition file') }
+    my @send;
+    for my $f (@flags) {
+        unless ( $f eq '--replace' || $f eq '--dry-run' ) { return refuse("define takes only --replace and --dry-run, not '$f'") }
+        push @send, $f;
+    }
+    $file =~ s{\A~/}{$ENV{HOME}/} if defined $ENV{HOME} && length $ENV{HOME};
+    unless ( -f $file && -r _ ) { return refuse("not a readable file on this machine: $file") }
+    my $size = -s _;
+    unless ($size) { return refuse("the file is empty: $file") }
+    if ( $size > $MAX_DEFINITION ) { return refuse("the file is larger than 256 KiB: $file") }
+    open( my $in, '<:raw', $file ) or return refuse("cannot read $file: $!");
+    my $json = do { local $/; <$in> };
+    close $in;
+    if ( has( '--dry-run', @send ) ) { say_lines("Checking the definition of workload $name from $file ($size bytes). Nothing is written.") }
+    else {
+        say_lines( "Defining workload $name from $file ($size bytes)."
+              . ( has( '--replace', @send ) ? ' An existing definition is replaced; this is refused while the workload exists.' : ' An existing definition is kept and the call is refused.' ) );
+    }
+    local $SIG{PIPE} = 'IGNORE';
+    open( my $to, '|-', $op, '--input', 'hps-workload-define', $name, @send ) or do { print STDERR "hps-menu-manage: cannot run $op: $!\n"; return 127 };
+    print {$to} $json;
+    close $to;
+    my $st = $?;
+    return $st & 127 ? 128 + ( $st & 127 ) : $st >> 8;
+}
+
+#--- a login ------------------------------------------------------------------------------------------------------------
+
+sub do_login_issue {
+    my ( $tenant, $name ) = @_;
+    unless ( defined $tenant && $tenant =~ /\A[a-z][a-z0-9-]{0,31}\z/ ) { return refuse('the tenant name is 1 to 32 of a-z, 0-9 and -, starting with a letter') }
+    unless ( defined $name && $name =~ /\A[a-z][a-z0-9-]{0,31}\z/ ) { return refuse('the login name is 1 to 32 of a-z, 0-9 and -, starting with a letter') }
+    say_lines( "Issuing login $name for tenant $tenant.", 'The login below is confidential. It is shown once, here. It is not stored, and nothing in this menu logs it. Copy it now and keep it safe: it cannot be shown again.' );
+    print "\n";
+    return run_op( 'hps-tenant-login-issue', $tenant, $name );
+}
+
+#--- the allocation of a tenant -----------------------------------------------------------------------------------------
+
+sub do_tenant_set {
+    my ( $tenant, @a ) = @_;
+    unless ( defined $tenant && $tenant =~ /\A[a-z][a-z0-9-]{0,31}\z/ ) { return refuse('the tenant name is 1 to 32 of a-z, 0-9 and -, starting with a letter') }
+    my ( %n, %list, $single );
+    my %NUM  = map { $_ => 1 } qw(--mem-mib --vcpus --disk-gib --workloads --segments);
+    my %LIST = map { $_ => 1 } qw(--nets --hosts --disk-hosts --labels);
+    while (@a) {
+        my $k = shift @a;
+        if ( defined $k && $k eq '--single-copy' ) { $single = 1; next }
+        my $v = shift @a;
+        if ( defined $k && $NUM{$k} ) {
+            unless ( defined $v && $v =~ /\A[0-9]{1,9}\z/ ) { return refuse("$k is a whole number") }
+            $n{$k} = $v;
+        }
+        elsif ( defined $k && $LIST{$k} ) {
+            unless ( defined $v && length $v ) { return refuse("$k needs a value") }
+            my @items = split /,/, $v;
+            for my $i (@items) { unless ( plain_token($i) ) { return refuse("$k: '$i' is not a plain name") } }
+            $list{$k} = \@items;
+        }
+        else { return refuse( 'tenant-set takes --mem-mib, --vcpus, --disk-gib, --workloads, --segments, --nets, --hosts, --disk-hosts, --labels and --single-copy' ) }
+    }
+    for my $need (qw(--mem-mib --vcpus --disk-gib --workloads)) { return refuse("$need is needed") unless defined $n{$need} }
+    return refuse('--nets is needed: at least one network') unless $list{'--nets'};
+    my @argv = ( 'hps-tenant-admin', 'set', $tenant );
+    push @argv, $_, $n{$_} for grep { defined $n{$_} } qw(--mem-mib --vcpus --disk-gib --workloads --segments);
+    push @argv, '--net',       $_ for @{ $list{'--nets'} };
+    push @argv, '--host',      $_ for @{ $list{'--hosts'} // [] };
+    push @argv, '--disk-host', $_ for @{ $list{'--disk-hosts'} // [] };
+    push @argv, '--single-copy' if $single;
+    push @argv, '--label',     $_ for @{ $list{'--labels'} // [] };
+    say_lines("Setting the allocation of tenant $tenant. This replaces the whole allocation the tenant has now.");
+    return run_op(@argv);
+}
+
+sub main {
+    my ( $verb, @a ) = @_;
+    return usage() unless defined $verb;
+    return do_define(@a)      if $verb eq 'define';
+    return do_login_issue(@a) if $verb eq 'login-issue' && @a == 2;
+    return do_tenant_set(@a)  if $verb eq 'tenant-set' && @a >= 1;
+    return usage() if $verb eq 'login-issue' || $verb eq 'tenant-set';
+    return do_tool( $verb, @a ) if $verb =~ /\Ahps-/;
+    return usage();
+}
+
+exit main(@ARGV);

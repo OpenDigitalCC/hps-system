@@ -1,0 +1,5 @@
+item {
+  id     = LEGBACKCHECK
+  descr  = Put a disk back into a pool: what would happen
+  action = form:hps.d/manage-st-legback-check
+}

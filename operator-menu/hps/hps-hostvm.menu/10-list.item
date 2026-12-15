@@ -1,0 +1,5 @@
+item {
+  id     = LIST
+  descr  = Host VMs of a layer host, with their state
+  action = form:hps.d/manage-hostvm-list
+}

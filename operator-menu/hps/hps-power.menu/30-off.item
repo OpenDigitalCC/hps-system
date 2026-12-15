@@ -1,0 +1,5 @@
+item {
+  id     = OFF
+  descr  = Power off a host cleanly
+  action = form:hps.d/manage-power-off
+}

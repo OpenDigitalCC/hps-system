@@ -1,0 +1,5 @@
+item {
+  id     = DEFINECHECK
+  descr  = Define a workload from a file: check the file
+  action = form:hps.d/manage-wl-define-check
+}

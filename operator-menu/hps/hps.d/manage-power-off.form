@@ -1,0 +1,25 @@
+title {
+  Power off a host cleanly
+}
+top {
+  Choose a host (F2), press Enter, then confirm. This has no dry run.
+  Its machines stop, its storage goes down, then the power is switched off.
+  After the seconds named below the BMC cuts power; empty: the host's own wait.
+}
+field {
+  id       = HOST
+  label    = Host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = AFTER
+  label    = Force after this many seconds (empty: by the host)
+  len      = 5
+  type     = INTEGER
+  option   = --force-after
+}
+action { run(argv,confirm,log):hps-menu-manage hps-node power-off %{HOST}%{AFTER} }

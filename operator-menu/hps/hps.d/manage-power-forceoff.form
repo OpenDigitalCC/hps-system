@@ -1,0 +1,18 @@
+title {
+  Force a host off through its BMC
+}
+top {
+  Choose a host (F2), press Enter, then confirm. This has no dry run.
+  The BMC cuts the power at once; machines and storage are not stopped first.
+  Data not yet written is lost. Prefer Power off a host cleanly.
+}
+field {
+  id       = HOST
+  label    = Host (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+action { run(argv,confirm,log):hps-menu-manage hps-bmc force-off %{HOST} }

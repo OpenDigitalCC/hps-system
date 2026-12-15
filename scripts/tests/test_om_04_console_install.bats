@@ -32,7 +32,7 @@ stub() {
 pw() { sed -n 's/^password = //p' "$T/base/console-web-password"; }
 
 @test "the programs are executable and compile" {
-  for f in hps-menu-local hps-menu-newcluster hps-menu-hosts; do
+  for f in hps-menu-local hps-menu-newcluster hps-menu-hosts hps-menu-manage; do
     [ -x "$OPBIN/$f" ]
     head -n 1 "$OPBIN/$f" | grep -q perl
     run perl -c "$OPBIN/$f"
@@ -62,7 +62,7 @@ pw() { sed -n 's/^password = //p' "$T/base/console-web-password"; }
   run "$OPBIN/hps-console-install"
   [ "$status" -eq 0 ]
   local f
-  for f in hps-menu-op hps-menu-pick hps-menu-settings hps-menu-newcluster hps-menu-hosts hps-console; do
+  for f in hps-menu-op hps-menu-pick hps-menu-settings hps-menu-newcluster hps-menu-hosts hps-menu-manage hps-console; do
     [ -x "$T/root/usr/local/bin/$f" ]
     cmp "$OPBIN/$f" "$T/root/usr/local/bin/$f"
   done

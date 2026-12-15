@@ -1,0 +1,5 @@
+item {
+  id     = DESTROY
+  descr  = Destroy a workload (its disks are destroyed)
+  action = form:hps.d/manage-wl-destroy
+}

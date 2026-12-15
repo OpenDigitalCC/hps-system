@@ -1,0 +1,5 @@
+item {
+  id     = DRAIN
+  descr  = Drain a compute host
+  action = form:hps.d/manage-drain
+}

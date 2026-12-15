@@ -1,0 +1,24 @@
+title {
+  Restart a workload
+}
+top {
+  Choose a workload (F2), press Enter, then confirm. The check shows the plan.
+  A stop, then a start, of the whole workload; it stops at the first failure.
+  Force yes: the stop powers machines off. The first line names the workload.
+}
+field {
+  id       = WORKLOAD
+  label    = Workload (F2 lists them)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick workloads
+}
+field {
+  id       = FORCE
+  label    = Force: power off without a clean shutdown
+  type     = BOOLEAN
+  option   = --force
+}
+action { run(argv,confirm,log):hps-menu-manage hps-workload restart %{WORKLOAD}%{FORCE} }

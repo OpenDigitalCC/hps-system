@@ -1,0 +1,95 @@
+title {
+  Set the allocation of a tenant
+}
+top {
+  Fill in the tenant and what it may use, press Enter, then confirm.
+  NO DRY RUN, and it REPLACES the whole allocation. Lists are comma separated.
+  Two disk hosts mirror each disk; one needs Single copy. First line names it.
+}
+field {
+  id       = TENANT
+  label    = Tenant (F2 lists those that have one)
+  len      = 32
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick tenants
+}
+field {
+  id       = MEM
+  label    = Memory in MiB
+  len      = 9
+  type     = INTEGER
+  required = YES
+  option   = --mem-mib
+}
+field {
+  id       = VCPUS
+  label    = Virtual CPUs
+  len      = 5
+  type     = INTEGER
+  required = YES
+  option   = --vcpus
+}
+field {
+  id       = DISK
+  label    = Disk in GiB (every copy counts)
+  len      = 9
+  type     = INTEGER
+  required = YES
+  option   = --disk-gib
+}
+field {
+  id       = WORKLOADS
+  label    = Workloads
+  len      = 5
+  type     = INTEGER
+  required = YES
+  option   = --workloads
+}
+field {
+  id       = NETS
+  label    = Networks it may use (a,b)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = --nets
+}
+field {
+  id       = SEGMENTS
+  label    = Network segments it may make (empty: 0)
+  len      = 5
+  type     = INTEGER
+  option   = --segments
+}
+field {
+  id       = HOSTS
+  label    = Compute hosts (empty: none chosen)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  option   = --hosts
+}
+field {
+  id       = DISKHOSTS
+  label    = Disk hosts (two: mirrored)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  option   = --disk-hosts
+}
+field {
+  id       = SINGLE
+  label    = Single copy of each disk
+  type     = BOOLEAN
+  option   = --single-copy
+}
+field {
+  id       = LABELS
+  label    = Labels it may ask for (name or name=value)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  option   = --labels
+}
+action { run(argv,confirm,log):hps-menu-manage tenant-set %{TENANT}%{MEM}%{VCPUS}%{DISK}%{WORKLOADS}%{NETS}%{SEGMENTS}%{HOSTS}%{DISKHOSTS}%{SINGLE}%{LABELS} }

@@ -1,0 +1,5 @@
+item {
+  id     = START
+  descr  = Start a host VM
+  action = form:hps.d/manage-hostvm-start
+}

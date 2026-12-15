@@ -1,0 +1,5 @@
+item {
+  id     = STOP
+  descr  = Stop a workload (clean, or forced)
+  action = form:hps.d/manage-wl-stop
+}
