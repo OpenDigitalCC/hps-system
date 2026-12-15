@@ -1,0 +1,5 @@
+item {
+  id     = ISSUES
+  descr  = Issues and logs
+  action = menu:hps-issues
+}

@@ -1,0 +1,5 @@
+item {
+  id     = BOOTLOG
+  descr  = Boot server log
+  action = form:hps.d/log-boot
+}

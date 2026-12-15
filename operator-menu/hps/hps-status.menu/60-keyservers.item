@@ -1,0 +1,5 @@
+item {
+  id     = KEYSERVERS
+  descr  = Key servers
+  action = run(argv):hps-menu-op --timeout 300 hps-key-servers list
+}

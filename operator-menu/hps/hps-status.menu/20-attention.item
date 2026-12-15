@@ -1,0 +1,5 @@
+item {
+  id     = ATTENTION
+  descr  = Attention: does anything need a person
+  action = run(argv):hps-menu-op hps-log attention
+}

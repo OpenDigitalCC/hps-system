@@ -1,0 +1,5 @@
+item {
+  id     = CHECK
+  descr  = Cluster check (the self-check of the boot server)
+  action = run(argv):hps-menu-op --timeout 300 hps-ips-check
+}

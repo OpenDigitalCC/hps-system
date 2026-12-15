@@ -1,0 +1,5 @@
+item {
+  id     = FILE_CHECK
+  descr  = Load a file and check it
+  action = form:hps.d/settings-file-check
+}

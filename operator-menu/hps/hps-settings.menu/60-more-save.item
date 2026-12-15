@@ -1,0 +1,5 @@
+item {
+  id     = MORE_SAVE
+  descr  = More settings: save to a file
+  action = form:hps.d/settings-more-save
+}

@@ -1,0 +1,74 @@
+#!/usr/bin/env perl
+# hps-menu-pick KIND: the pick-lists of the HPS operator menu, as the JSON array ccfe reads with
+# list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick KIND
+#
+#   hosts       every host of the registry: its name (its MAC when it has none) and its address
+#   workloads   every recorded workload: its name, its state and its project
+#   issues      the unresolved issues: the id, the severity and the summary
+#
+# It calls the verb through hps-menu-op (the one beside it), so it uses the same cluster as every item.
+# When the call fails, the call's error text and exit status are passed on and ccfe shows them.
+use strict;
+use warnings;
+use FindBin qw($Bin);
+use JSON::PP;
+
+my %KIND = (
+    hosts     => { argv => [qw(hps-onboard reservations --json)], list => 'hosts',     tolerate => 1 },
+    workloads => { argv => [qw(hps-workload list --json)],        list => 'workloads' },
+    issues    => { argv => [qw(hps-issues list --json)],          list => 'issues' },
+);
+
+# row_for(KIND, ROW): one { value, descr } pair, or nothing for a row with no usable name.
+sub row_for {
+    my ( $kind, $r ) = @_;
+    return unless ref $r eq 'HASH';
+    my $nz = sub { defined $_[0] && !ref $_[0] && length $_[0] ? $_[0] : undef };
+    if ( $kind eq 'hosts' ) {
+        my $v = $nz->( $r->{hostname} ) // $nz->( $r->{mac} ) // return;
+        return { value => $v, descr => join( q{ }, grep { defined } $nz->( $r->{ip} ), $nz->( $r->{mac} ) ) };
+    }
+    if ( $kind eq 'workloads' ) {
+        my $v = $nz->( $r->{name} ) // return;
+        return { value => $v, descr => join( q{ }, grep { defined } $nz->( $r->{state} ), $nz->( $r->{project} ) ) };
+    }
+    my $v = $nz->( $r->{id} ) // return;
+    my $text = join( q{ }, grep { defined } $nz->( $r->{severity} ), $nz->( $r->{summary} ) );
+    $text =~ s/\s+/ /g;
+    return { value => $v, descr => $text };
+}
+
+# flatten(KIND, JSON TEXT): the pick-list array, or undef when the text is not what the verb prints.
+sub flatten {
+    my ( $kind, $text ) = @_;
+    my $data = eval { JSON::PP->new->decode($text) };
+    return unless ref $data eq 'HASH' && ref $data->{ $KIND{$kind}{list} } eq 'ARRAY';
+    return [ grep { defined } map { row_for( $kind, $_ ) } @{ $data->{ $KIND{$kind}{list} } } ];
+}
+
+sub main {
+    my ($kind) = @_;
+    if ( !defined $kind || !$KIND{$kind} ) {
+        print STDERR 'usage: hps-menu-pick (' . join( '|', sort keys %KIND ) . ")\n";
+        return 2;
+    }
+    my $op = $ENV{HPS_MENU_PICK_OP} // "$Bin/hps-menu-op";
+    open( my $out, '-|', $op, @{ $KIND{$kind}{argv} } ) or do { print STDERR "hps-menu-pick: cannot run $op: $!\n"; return 127 };
+    my $text = do { local $/; <$out> } // q{};
+    close $out;
+    my $rc = $? >> 8;
+    my $list = flatten( $kind, $text );
+    if ( $rc != 0 && !( $KIND{$kind}{tolerate} && $list ) ) {
+        print STDERR $text if length $text;
+        print STDERR "hps-menu-pick: the call for the $kind list ended with status $rc\n";
+        return $rc || 1;
+    }
+    if ( !$list ) {
+        print STDERR "hps-menu-pick: the $kind list is not in the form expected\n";
+        return 1;
+    }
+    print JSON::PP->new->canonical->encode($list), "\n";
+    return 0;
+}
+
+exit main(@ARGV);

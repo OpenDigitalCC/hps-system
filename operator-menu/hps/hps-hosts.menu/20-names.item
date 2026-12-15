@@ -1,0 +1,5 @@
+item {
+  id     = NAMES
+  descr  = Hosts with their names and addresses
+  action = run(argv):hps-menu-op hps-onboard reservations
+}

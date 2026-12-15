@@ -1,0 +1,5 @@
+item {
+  id     = MANAGE
+  descr  = Manage and status
+  action = menu:hps-manage
+}

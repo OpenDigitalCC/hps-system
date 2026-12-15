@@ -1,0 +1,5 @@
+item {
+  id     = ISSUES
+  descr  = Open issues
+  action = run(argv):hps-menu-op hps-issues list
+}

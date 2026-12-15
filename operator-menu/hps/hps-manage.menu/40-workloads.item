@@ -1,0 +1,5 @@
+item {
+  id     = WORKLOADS
+  descr  = Workloads
+  action = menu:hps-workloads
+}

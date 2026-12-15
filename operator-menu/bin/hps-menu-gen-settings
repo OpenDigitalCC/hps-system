@@ -1,0 +1,207 @@
+#!/usr/bin/env perl
+# hps-menu-gen-settings: writes the cluster-settings forms of the HPS operator menu from the question
+# catalogue (`hps-cluster-config questions --json`), so the forms never say anything the catalogue does not.
+#
+#   hps-menu-gen-settings [--questions FILE|-] (--out DIR | --check DIR)
+#
+#   --questions FILE  the catalogue as JSON; `-` or no option reads standard input
+#   --out DIR         writes the six forms below into DIR
+#   --check DIR       writes nothing; exits 1 and names each file of DIR that differs from what --out would write
+#
+# settings-check.form, settings-apply.form, settings-save.form
+#     the questions of the original cli/cluster-configure.sh, in its order
+# settings-more-check.form, settings-more-apply.form, settings-more-save.form
+#     the further decisions docs/IMPLEMENTOR.md names ("Cluster configuration you must decide")
+#
+# A ccfe form has one action, so each of the three things a person does with the same fields is a form of its
+# own: Check (a dry run), Apply (with a confirm) and Save to file.
+#
+# Type, default, required flag and prompt of every field come from the catalogue. A key that the catalogue
+# no longer has stops the run: the lists below are the only thing written here.
+use strict;
+use warnings;
+use Getopt::Long qw(GetOptionsFromArray);
+use JSON::PP;
+
+# The keys of each form, in order. `name` is not here: a cluster is named elsewhere (New cluster).
+my @BASIC = qw(
+    DESCRIPTION network_dns_domain network_dhcp_iface network_dhcp_cidr network_dhcp_rangesize
+    network_storage_count network_storage_base_vlan network_storage_subnet_base network_storage_subnet_cidr
+    network_storage_mtu network_syslog_server network_name_server network_time_server
+);
+my @MORE = qw(
+    network_static_start network_static_end network_reserved network_layout network_min_link_mbps
+    network_time_upstream operator_api_listen repo_host egress_proxy repo_upstream dhcp_guard dhcp_guard_allow
+    monitor_disk_warn_pct monitor_disk_crit_pct log_retention_days log_events_retention_days
+    log_metrics_retention_days log_audit_retention_days storage_zvol_sync boot_stall_window_seconds
+    boot_stall_metal_reset
+);
+
+# The rules whose values are JSON: shown, never edited here.
+my %READ_ONLY_RULE = ( layout => 1 );
+
+my %SET = (
+    settings => {
+        keys  => \@BASIC,
+        title => 'Cluster settings',
+        top   => 'The questions of the original configure script, with the values the cluster holds now.',
+    },
+    'settings-more' => {
+        keys  => \@MORE,
+        title => 'More cluster settings',
+        top   => 'The further decisions of the implementor guide, with the values the cluster holds now.',
+    },
+);
+
+# What a person does with the fields: the form's title suffix, its second line, whether it asks the file, the verb's options.
+my %MODE = (
+    check => { title => 'check (dry run)', top => 'Enter runs a dry run: nothing is written to the cluster.',               file => 0, verb => 'run(argv)' },
+    apply => { title => 'apply',           top => 'Enter asks to confirm, then writes the values to the cluster.',          file => 0, verb => 'run(argv,confirm,log)' },
+    save  => { title => 'save to a file',  top => 'Enter writes the values to the file named below (mode 0600), not to the cluster.', file => 1, verb => 'run(argv)' },
+);
+
+my %FORM;
+for my $s ( keys %SET ) {
+    for my $m ( keys %MODE ) {
+        $FORM{"$s-$m.form"} = { %{ $SET{$s} }, mode => $m, set => $s };
+    }
+}
+
+sub field_type {
+    my ($q) = @_;
+    my ( $kind, $arg ) = split /:/, $q->{rule}, 2;
+    return { type => 'INTEGER', len => _int_len($arg) } if $kind eq 'int' || $kind eq 'int0';
+    return { type => 'STRING', len => 5, list => [qw(true false)] } if $kind eq 'bool';
+    if ( $kind eq 'enum' ) {
+        my @v = split /,/, $arg;
+        my ($longest) = sort { $b <=> $a } map { length } @v;
+        return { type => 'STRING', len => $longest, list => \@v };
+    }
+    return { type => 'STRING', len => 16 } if $kind eq 'ip';
+    return { type => 'STRING', len => 20 } if $kind eq 'cidr';
+    return { type => 'STRING', len => 40 };
+}
+
+sub _int_len {
+    my ($range) = @_;
+    my ($hi) = ( $range // q{} ) =~ /\.\.(\d+)\z/;
+    my $n = defined $hi ? length $hi : 6;
+    return $n < 4 ? 4 : $n;
+}
+
+sub label_for {
+    my ($q) = @_;
+    my $label = $q->{prompt};
+    $label .= " (default from $q->{default_from})" if defined $q->{default_from} && length $q->{default_from};
+    return $label;
+}
+
+sub field_text {
+    my ($q) = @_;
+    my $id = $q->{key};
+    my ( $kind, $arg ) = split /:/, $q->{rule}, 2;
+    my @l = ('field {');
+    if ( $READ_ONLY_RULE{$kind} ) {
+        push @l, "  id       = RO_$id", '  label    = ' . label_for($q) . ' (shown only: it is edited in the file)',
+            '  len      = 40', '  hscroll  = YES', '  enabled  = NO', '}';
+        return join( "\n", @l ) . "\n";
+    }
+    my $t = field_type($q);
+    push @l, "  id       = $id", '  label    = ' . label_for($q), "  len      = $t->{len}";
+    push @l, '  hscroll  = YES' if $t->{type} eq 'STRING' && $t->{len} >= 20;
+    push @l, "  type     = $t->{type}";
+    push @l, '  required = YES' if $q->{required};
+    push @l, "  default  = const:$q->{default}" if defined $q->{default} && length $q->{default};
+    push @l, '  list_cmd = const:single-val:' . join( ',', map {qq{"$_"}} @{ $t->{list} } ) if $t->{list};
+    push @l, "  option   = $id=", '}';
+    return join( "\n", @l ) . "\n";
+}
+
+sub form_text {
+    my ( $name, $questions ) = @_;
+    my $f      = $FORM{$name};
+    my %by_key = map { $_->{key} => $_ } @{$questions};
+    my @q;
+    for my $k ( @{ $f->{keys} } ) {
+        die "hps-menu-gen-settings: the catalogue has no key $k (needed by $name)\n" unless $by_key{$k};
+        push @q, $by_key{$k};
+    }
+    my $m = $MODE{ $f->{mode} };
+    my $out = "# Generated by operator-menu/bin/hps-menu-gen-settings from `hps-cluster-config questions --json`.\n"
+        . "# Do not edit: change the lists in the generator, or the catalogue, and generate again.\n"
+        . "title {\n  $f->{title}: $m->{title}\n}\n"
+        . "top {\n  $f->{top}\n  $m->{top}\n}\n"
+        . "init { command: hps-menu-settings init }\n";
+    $out .= field_text($_) for @q;
+    if ( $m->{file} ) {
+        $out .= <<"FILE";
+field {
+  id       = HPS_FILE
+  label    = File to save to
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-cluster.conf
+  option   = --file=
+}
+FILE
+    }
+    my $send = join q{}, map { '%{' . $_->{key} . '}' } grep { !$READ_ONLY_RULE{ ( split /:/, $_->{rule}, 2 )[0] } } @q;
+    my $file = $m->{file} ? '%{HPS_FILE}' : q{};
+    $out .= "action { $m->{verb}:hps-menu-settings $f->{mode}$file$send }\n";
+    return $out;
+}
+
+sub read_questions {
+    my ($src) = @_;
+    my $text;
+    if ( !defined $src || $src eq q{-} ) { local $/; $text = <STDIN> }
+    else {
+        open( my $fh, '<', $src ) or die "hps-menu-gen-settings: cannot read $src: $!\n";
+        local $/;
+        $text = <$fh>;
+        close $fh;
+    }
+    my $d = eval { JSON::PP->new->decode( $text // q{} ) };
+    die "hps-menu-gen-settings: the catalogue is not a JSON array of questions\n" unless ref $d eq 'ARRAY';
+    return $d;
+}
+
+sub slurp {
+    my ($file) = @_;
+    open( my $fh, '<', $file ) or return;
+    local $/;
+    my $t = <$fh>;
+    close $fh;
+    return $t;
+}
+
+sub main {
+    my @argv = @_;
+    my ( $src, $out, $check );
+    GetOptionsFromArray( \@argv, 'questions=s' => \$src, 'out=s' => \$out, 'check=s' => \$check )
+        or die "usage: hps-menu-gen-settings [--questions FILE|-] (--out DIR | --check DIR)\n";
+    die "usage: hps-menu-gen-settings [--questions FILE|-] (--out DIR | --check DIR)\n" if !defined $out == !defined $check;
+    my $questions = read_questions($src);
+    my %text      = map { $_ => form_text( $_, $questions ) } sort keys %FORM;
+    if ( defined $check ) {
+        my $bad = 0;
+        for my $n ( sort keys %text ) {
+            my $have = slurp("$check/$n");
+            next if defined $have && $have eq $text{$n};
+            print STDERR "hps-menu-gen-settings: $check/$n differs from the catalogue; generate it again\n";
+            $bad = 1;
+        }
+        return $bad;
+    }
+    die "hps-menu-gen-settings: $out is not a directory\n" unless -d $out;
+    for my $n ( sort keys %text ) {
+        open( my $fh, '>', "$out/$n" ) or die "hps-menu-gen-settings: cannot write $out/$n: $!\n";
+        print {$fh} $text{$n};
+        close $fh or die "hps-menu-gen-settings: cannot write $out/$n: $!\n";
+    }
+    return 0;
+}
+
+exit main(@ARGV);

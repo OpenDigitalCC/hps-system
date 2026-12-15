@@ -1,0 +1,79 @@
+#!/usr/bin/env perl
+# A stand-in for the operator client of the operator menu tests (hps-op, scripts/lab-op): it records what it
+# was called with and answers from a few fixed texts. It never reaches a network.
+#
+#   FAKE_OP_LOG   a directory: each call appends the argument list as one JSON line to argv.jsonl, and the
+#                 standard input of a call made with --input is written to stdin.<n> (n counts the calls)
+#   FAKE_OP_EXIT  the exit status to end with (default 0)
+#   FAKE_OP_RESERVATIONS_EXIT  the exit status of `hps-onboard reservations` (the real tool exits 1 when a
+#                 reservation differs)
+#   FAKE_OP_ENV   a variable name: its value, or `unset`, is appended to env.jsonl, to prove what the client inherits
+use strict;
+use warnings;
+use JSON::PP;
+
+my @argv = @ARGV;
+my $log  = $ENV{FAKE_OP_LOG};
+my $n    = 0;
+if ( defined $log && length $log ) {
+    my $count = "$log/count";
+    if ( open( my $c, '<', $count ) ) { $n = <$c> // 0; close $c }
+    $n++;
+    open( my $c, '>', $count ) or die;
+    print {$c} $n;
+    close $c;
+    open( my $fh, '>>', "$log/argv.jsonl" ) or die;
+    print {$fh} JSON::PP->new->canonical->encode( \@argv ), "\n";
+    close $fh;
+    if ( defined $ENV{FAKE_OP_ENV} && length $ENV{FAKE_OP_ENV} ) {
+        open( my $e, '>>', "$log/env.jsonl" ) or die;
+        my $v = $ENV{ $ENV{FAKE_OP_ENV} };
+        print {$e} JSON::PP->new->canonical->encode( { $ENV{FAKE_OP_ENV} => defined $v ? $v : 'unset' } ), "\n";
+        close $e;
+    }
+}
+
+# the options of hps-op that come before the tool
+my ( $input, $tool, @rest );
+while (@argv) {
+    my $a = shift @argv;
+    if    ( $a eq '--input' )                                  { $input = 1 }
+    elsif ( $a eq '--timeout' || $a eq '--cred' || $a eq '--ips' ) { shift @argv }
+    else                                                       { $tool = $a; @rest = @argv; last }
+}
+
+if ($input) {
+    local $/;
+    my $in = <STDIN>;
+    if ( defined $log && length $log ) {
+        open( my $fh, '>', "$log/stdin.$n" ) or die;
+        print {$fh} $in // q{};
+        close $fh;
+    }
+}
+
+$tool //= q{};
+my $join = join q{ }, @rest;
+my %say = (
+    'hps-onboard reservations --json' => '{"file":"x","file_present":1,"hosts":[{"mac":"52:54:00:aa:00:01","hostname":"sch-001","ip":"10.0.0.11","status":"ok"},'
+        . '{"mac":"52:54:00:aa:00:02","hostname":null,"ip":null,"status":"no-address"},{"mac":"52:54:00:aa:00:03","hostname":"tch-001","ip":"10.0.0.21","status":"differs"}],"other_lines":0}' . "\n",
+    'hps-workload list --json' => '{"workloads":[{"name":"web-1","project":"demo","state":"running"},{"name":"db-1","project":null,"state":"stopped"}]}' . "\n",
+    'hps-issues list --json'   => '{"issues":[{"id":"20261215-001","state":"open","severity":"warning","key":"k","summary":"a   pool  is slow"}]}' . "\n",
+    'export' => "# Cluster configuration for lab: key = value, no quoting.\n# [description]\nDESCRIPTION = Lab cluster\n# network_dns_domain = cluster.local\n"
+        . "network_dhcp_iface = eth0\nnetwork_layout = {\"networks\":[]}\nnetwork_storage_count = 2\n",
+);
+my $key = $tool eq 'hps-cluster-config' ? $rest[0] // q{} : "$tool $join";
+if ( $tool eq 'hps-cluster-config' ) {
+    print $say{export};
+}
+elsif ( $say{$key} ) {
+    print $say{$key};
+    exit( $key =~ /reservations/ && defined $ENV{FAKE_OP_RESERVATIONS_EXIT} ? $ENV{FAKE_OP_RESERVATIONS_EXIT} : ( $ENV{FAKE_OP_EXIT} // 0 ) );
+}
+elsif ( $tool eq 'hps-cluster-config-apply' ) {
+    print $join =~ /--dry-run/ ? "dry run: the keys would be written\n" : "applied\n";
+}
+else {
+    print "fake-op: $tool $join\n";
+}
+exit( $ENV{FAKE_OP_EXIT} // 0 );

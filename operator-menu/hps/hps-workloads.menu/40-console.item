@@ -1,0 +1,5 @@
+item {
+  id     = CONSOLE
+  descr  = Console tail of one workload
+  action = form:hps.d/workload-console
+}

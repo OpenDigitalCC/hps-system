@@ -1,0 +1,5 @@
+item {
+  id     = SETTINGS_SAVE
+  descr  = Cluster settings: save to a file
+  action = form:hps.d/settings-save
+}

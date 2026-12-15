@@ -1,0 +1,38 @@
+title {
+  Boot server log
+}
+top {
+  The newest lines, oldest first. Press Enter to read them.
+}
+field {
+  id       = LINES
+  label    = Number of lines (1 to 500)
+  len      = 4
+  type     = INTEGER
+  default  = const:50
+  option   = --lines
+}
+field {
+  id       = SINCE
+  label    = Only the last (for example 30m, 2h, 1d; empty: no limit)
+  len      = 6
+  type     = STRING
+  option   = --since
+}
+field {
+  id       = GREP
+  label    = Only lines with this word (empty: all)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  option   = --grep
+}
+field {
+  id       = MINLEVEL
+  label    = Lowest level (warning or error; empty: all)
+  len      = 7
+  type     = STRING
+  list_cmd = const:single-val:"warning","error"
+  option   = --min-level
+}
+action { run(argv):hps-menu-op hps-log ips%{LINES}%{SINCE}%{GREP}%{MINLEVEL} }

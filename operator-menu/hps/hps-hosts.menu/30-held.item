@@ -1,0 +1,5 @@
+item {
+  id     = HELD
+  descr  = Held hosts waiting for an assignment
+  action = run(argv):hps-menu-op hps-onboard list
+}

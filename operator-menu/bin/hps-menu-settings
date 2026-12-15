@@ -1,0 +1,164 @@
+#!/usr/bin/env perl
+# hps-menu-settings: what the cluster-settings forms of the HPS operator menu run (operator-menu/README.md).
+#
+#   hps-menu-settings init                           the form's init: the cluster's values as ID=value lines
+#   hps-menu-settings check [KEY=VALUE ...]          a dry run of apply: what would be written, or the refusals
+#   hps-menu-settings apply [KEY=VALUE ...]          applies the keys to the cluster
+#   hps-menu-settings save [--file=PATH] [KEY=VALUE ...]   writes the keys as a `key = value` file, mode 0600
+#   hps-menu-settings file-check --file=PATH         a dry run of apply for a file
+#   hps-menu-settings file-apply --file=PATH         applies a file
+#
+# The keys arrive as arguments (a form field value is one argument, never a shell string); an empty value
+# is left out. The cluster is reached through hps-menu-op, which holds the configuration: the file goes to
+# the operator API as the input of hps-cluster-config-apply, never as an argument.
+use strict;
+use warnings;
+use FindBin qw($Bin);
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
+
+$| = 1;
+
+my $DEFAULT_FILE = '~/hps-cluster.conf';
+my $MAX_FILE     = 256 * 1024;
+
+sub op_command {
+    my $op = $ENV{HPS_MENU_SETTINGS_OP} // "$Bin/hps-menu-op";
+    return $op;
+}
+
+sub status_of {
+    my ($st) = @_;
+    return $st >> 8 if !( $st & 127 );
+    return 128 + ( $st & 127 );
+}
+
+sub expand_path {
+    my ($p) = @_;
+    $p = $DEFAULT_FILE unless defined $p && length $p;
+    if ( $p =~ m{\A~(?:/|\z)} ) {
+        my $home = $ENV{HOME} // q{};
+        die "hps-menu-settings: no home directory to expand ~ in $p\n" unless length $home;
+        $p =~ s{\A~}{$home};
+    }
+    return $p;
+}
+
+# entries(ARGS): ([key, value], ...) of the KEY=VALUE arguments with a value, and the --file= path.
+sub entries {
+    my (@args) = @_;
+    my ( @e, $file, %seen );
+    for my $a (@args) {
+        if ( $a =~ /\A--file=(.*)\z/s ) { $file = $1; next }
+        die "hps-menu-settings: not a KEY=VALUE argument: $a\n" unless $a =~ /\A([A-Za-z][A-Za-z0-9_]*)=(.*)\z/s;
+        my ( $k, $v ) = ( $1, $2 );
+        die "hps-menu-settings: the value of $k has a line break\n" if $v =~ /[\r\n]/;
+        next unless length $v;
+        die "hps-menu-settings: $k is given twice\n" if $seen{$k}++;
+        push @e, [ $k, $v ];
+    }
+    return ( \@e, $file );
+}
+
+sub lines_of {
+    my ($e) = @_;
+    return join q{}, map { "$_->[0] = $_->[1]\n" } @{$e};
+}
+
+sub do_init {
+    my $op = op_command();
+    open( my $out, '-|', $op, 'hps-cluster-config', 'export' ) or do { print STDERR "hps-menu-settings: cannot run $op: $!\n"; return 127 };
+    my @lines = <$out>;
+    close $out;
+    my $rc = status_of($?);
+    return $rc if $rc;
+    for my $l (@lines) {
+        chomp $l;
+        next unless $l =~ /\A([A-Za-z][A-Za-z0-9_]*) = (.*)\z/;
+        my ( $k, $v ) = ( $1, $2 );
+        print "$k=$v\n";
+        print "RO_$k=$v\n" if $v =~ /\A\s*[{\[]/;
+    }
+    return 0;
+}
+
+# send(TEXT, DRY): the key = value text to hps-cluster-config-apply as its input.
+sub send_text {
+    my ( $text, $dry ) = @_;
+    my $op = op_command();
+    my @cmd = ( $op, '--input', 'hps-cluster-config-apply' );
+    push @cmd, '--dry-run' if $dry;
+    open( my $in, '|-', @cmd ) or do { print STDERR "hps-menu-settings: cannot run $op: $!\n"; return 127 };
+    local $SIG{PIPE} = 'IGNORE';
+    print {$in} $text;
+    close $in;
+    return status_of($?);
+}
+
+sub do_send {
+    my ( $dry, @args ) = @_;
+    my ( $e, undef ) = entries(@args);
+    die "hps-menu-settings: no value to send: every field is empty\n" unless @{$e};
+    my $n = scalar @{$e};
+    print $dry ? "Check: a dry run of $n key(s); nothing is written.\n" : "Apply: $n key(s).\n";
+    return send_text( lines_of($e), $dry );
+}
+
+sub do_save {
+    my (@args) = @_;
+    my ( $e, $file ) = entries(@args);
+    my $path = expand_path($file);
+    die "hps-menu-settings: no value to save: every field is empty\n" unless @{$e};
+    die "hps-menu-settings: $path is a directory\n" if -d $path;
+    my $tmp = "$path.tmp.$$";
+    sysopen( my $fh, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600 ) or die "hps-menu-settings: cannot write $tmp: $!\n";
+    my $ok = print {$fh} "# Cluster configuration saved by the HPS operator menu: key = value, no quoting.\n",
+        "# Apply with: hps-cluster-config apply FILE (the menu: Load a file and apply)\n", lines_of($e);
+    $ok = close($fh) && $ok;
+    if ( !$ok || !rename( $tmp, $path ) ) {
+        my $err = $!;
+        unlink $tmp;
+        die "hps-menu-settings: cannot save $path: $err\n";
+    }
+    chmod 0600, $path;
+    print 'Saved ', scalar @{$e}, " key(s) to $path (mode 0600).\n";
+    return 0;
+}
+
+sub do_file {
+    my ( $dry, @args ) = @_;
+    my ( undef, $file ) = entries(@args);
+    die "hps-menu-settings: name the file to load\n" unless defined $file && length $file;
+    my $path = expand_path($file);
+    die "hps-menu-settings: $path is not a readable file\n" unless -f $path && -r _;
+    die "hps-menu-settings: $path is larger than $MAX_FILE bytes\n" if -s _ > $MAX_FILE;
+    open( my $fh, '<', $path ) or die "hps-menu-settings: cannot read $path: $!\n";
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    print $dry ? "Check: a dry run of $path; nothing is written.\n" : "Apply: $path\n";
+    return send_text( $text, $dry );
+}
+
+sub main {
+    my ( $verb, @args ) = @_;
+    my %run = (
+        init         => sub { do_init() },
+        check        => sub { do_send( 1, @args ) },
+        apply        => sub { do_send( 0, @args ) },
+        save         => sub { do_save(@args) },
+        'file-check' => sub { do_file( 1, @args ) },
+        'file-apply' => sub { do_file( 0, @args ) },
+    );
+    if ( !defined $verb || !$run{$verb} ) {
+        print STDERR 'usage: hps-menu-settings (' . join( '|', sort keys %run ) . ") [ARG ...]\n";
+        return 2;
+    }
+    my $rc = eval { $run{$verb}->() };
+    if ( !defined $rc ) {
+        print STDERR $@;
+        return 1;
+    }
+    return $rc;
+}
+
+exit main(@ARGV);

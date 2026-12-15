@@ -1,0 +1,163 @@
+#!/usr/bin/env perl
+# hps-menu-op: the one wrapper every item of the HPS operator menu calls (operator-menu/README.md).
+# It runs one ips-admin tool through the operator client that the account has configured, and passes
+# the client's output and exit status on.
+#
+#   hps-menu-op [--timeout SECONDS] [--input | --input-env VAR] [--] TOOL [ARG ...]
+#
+#   --timeout S      seconds the client waits for the answer (default HPS_MENU_TIMEOUT, else 120)
+#   --input          the client gets this program's standard input as the run's confidential input
+#   --input-env VAR  the value of the environment variable VAR is the run's confidential input; it is
+#                    written to the client's standard input and removed from the client's environment
+#
+# The client is named by HPS_MENU_OP (an executable that takes `--timeout S [--input] TOOL ARG ...`, as
+# hps-op and scripts/lab-op do), or built from HPS_MENU_CRED (a credential file of `hps-operator issue`)
+# and HPS_MENU_API (the https address of the operator API; optional when the credential has a url line)
+# and runs hps-op, named by HPS_MENU_HPS_OP (default: hps-op on PATH). Each key comes from the environment,
+# else from the file named by HPS_MENU_CONF, else from ~/.config/hps-menu/cluster.conf, else from
+# /etc/hps-menu/cluster.conf; a file holds `key = value` lines.
+#
+# Never an argument for a secret, never a shell string: the client is started with an argument list.
+# The credential file is named to the client and never read, printed or logged here.
+use strict;
+use warnings;
+use Getopt::Long qw(GetOptionsFromArray :config require_order no_ignore_case);
+
+my $EXIT_USAGE  = 2;
+my $EXIT_CONFIG = 78;
+
+my @KEYS = qw(HPS_MENU_OP HPS_MENU_CRED HPS_MENU_API HPS_MENU_TIMEOUT HPS_MENU_HPS_OP);
+
+sub fail {
+    my ( $code, $msg ) = @_;
+    print STDERR "hps-menu-op: $msg\n";
+    exit $code;
+}
+
+# read_conf(FILE): the allowed keys of a `key = value` file; a missing file is no keys.
+sub read_conf {
+    my ($file) = @_;
+    my %c;
+    open( my $fh, '<', $file ) or return %c;
+    while ( my $line = <$fh> ) {
+        next if $line =~ /^\s*(?:#.*)?$/;
+        if ( $line =~ /^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$/ ) {
+            my ( $k, $v ) = ( $1, $2 );
+            $v =~ s/\A"(.*)"\z/$1/s;
+            $c{$k} = $v if grep { $_ eq $k } @KEYS;
+        }
+    }
+    close $fh;
+    return %c;
+}
+
+# settings(): every key, from the environment first, then the files in order.
+sub settings {
+    my @files;
+    push @files, $ENV{HPS_MENU_CONF} if defined $ENV{HPS_MENU_CONF} && length $ENV{HPS_MENU_CONF};
+    push @files, "$ENV{HOME}/.config/hps-menu/cluster.conf" if defined $ENV{HOME} && length $ENV{HOME};
+    push @files, '/etc/hps-menu/cluster.conf';
+    my %s;
+    for my $f ( reverse @files ) {
+        my %c = read_conf($f);
+        @s{ keys %c } = values %c;
+    }
+    for my $k (@KEYS) {
+        $s{$k} = $ENV{$k} if defined $ENV{$k} && length $ENV{$k};
+    }
+    return %s;
+}
+
+sub find_in_path {
+    my ($name) = @_;
+    for my $d ( split /:/, $ENV{PATH} // '' ) {
+        return "$d/$name" if length $d && -f "$d/$name" && -x _;
+    }
+    return;
+}
+
+# client_command(%settings, $timeout, $input): the argument list up to the tool name.
+sub client_command {
+    my ( $s, $timeout, $input ) = @_;
+    my @cmd;
+    if ( length( $s->{HPS_MENU_OP} // '' ) ) {
+        my $op = $s->{HPS_MENU_OP};
+        fail( $EXIT_CONFIG, "HPS_MENU_OP must be the full path of an executable, not '$op'" ) unless $op =~ m{\A/};
+        fail( $EXIT_CONFIG, "HPS_MENU_OP is not an executable file: $op" ) unless -f $op && -x _;
+        @cmd = ($op);
+    }
+    elsif ( length( $s->{HPS_MENU_CRED} // '' ) ) {
+        my $hps_op = $s->{HPS_MENU_HPS_OP} // find_in_path('hps-op');
+        fail( $EXIT_CONFIG, 'hps-op was not found on PATH: name it with HPS_MENU_HPS_OP' ) unless defined $hps_op;
+        fail( $EXIT_CONFIG, "HPS_MENU_HPS_OP is not an executable file: $hps_op" ) unless -f $hps_op && -x _;
+        @cmd = ( $hps_op, '--cred', $s->{HPS_MENU_CRED} );
+        push @cmd, '--ips', $s->{HPS_MENU_API} if length( $s->{HPS_MENU_API} // '' );
+    }
+    else {
+        fail( $EXIT_CONFIG,
+                  'no cluster is configured: set HPS_MENU_OP (an operator client) or HPS_MENU_CRED and HPS_MENU_API '
+                . 'in ~/.config/hps-menu/cluster.conf (see operator-menu/README.md)' );
+    }
+    push @cmd, '--timeout', $timeout;
+    push @cmd, '--input' if $input;
+    return @cmd;
+}
+
+sub status_of {
+    my ($st) = @_;
+    return $st >> 8 if !( $st & 127 );
+    return 128 + ( $st & 127 );
+}
+
+sub main {
+    my @argv = @_;
+    my ( $timeout, $input, $input_env );
+    GetOptionsFromArray( \@argv, 'timeout=s' => \$timeout, 'input' => \$input, 'input-env=s' => \$input_env )
+        or fail( $EXIT_USAGE, 'usage: hps-menu-op [--timeout S] [--input | --input-env VAR] [--] TOOL [ARG ...]' );
+    shift @argv if @argv && $argv[0] eq '--';
+    my $tool = shift @argv;
+    fail( $EXIT_USAGE, 'no tool named (usage: hps-menu-op [--timeout S] [--input | --input-env VAR] [--] TOOL [ARG ...])' )
+        unless defined $tool;
+    fail( $EXIT_USAGE, "not an ips-admin tool name: $tool" ) unless $tool =~ /\A[a-z][a-z0-9-]{1,63}\z/;
+    fail( $EXIT_USAGE, '--input and --input-env cannot be given together' ) if $input && defined $input_env;
+
+    my %s = settings();
+    $timeout //= $s{HPS_MENU_TIMEOUT};
+    $timeout = 120 unless defined $timeout && length $timeout;
+    fail( $EXIT_USAGE, "the timeout must be a whole number of seconds from 1 to 86400, not '$timeout'" )
+        unless $timeout =~ /\A[0-9]{1,5}\z/ && $timeout >= 1 && $timeout <= 86400;
+
+    my $secret;
+    if ( defined $input_env ) {
+        fail( $EXIT_USAGE, "not an environment variable name: $input_env" ) unless $input_env =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+        fail( $EXIT_USAGE, "the environment variable $input_env is not set" ) unless defined $ENV{$input_env};
+        $secret = delete $ENV{$input_env};
+    }
+
+    my @cmd = client_command( \%s, $timeout, $input || defined $input_env );
+    push @cmd, $tool, @argv;
+
+    if ( defined $secret ) {
+        pipe( my $r, my $w ) or fail( 70, "cannot make a pipe: $!" );
+        my $pid = fork();
+        fail( 70, "cannot fork: $!" ) unless defined $pid;
+        if ( !$pid ) {
+            close $w;
+            open( STDIN, '<&', $r ) or exit 70;
+            exec { $cmd[0] } @cmd or do { print STDERR "hps-menu-op: cannot run the operator client: $!\n"; exit 127 };
+        }
+        close $r;
+        local $SIG{PIPE} = 'IGNORE';
+        print {$w} $secret;
+        close $w;
+        waitpid( $pid, 0 );
+        return status_of($?);
+    }
+    unless ($input) {
+        open( STDIN, '<', '/dev/null' ) or fail( 70, "cannot reopen standard input: $!" );
+    }
+    exec { $cmd[0] } @cmd or fail( 127, "cannot run the operator client: $!" );
+    return 127;
+}
+
+exit main(@ARGV);

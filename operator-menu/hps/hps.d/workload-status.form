@@ -1,0 +1,16 @@
+title {
+  Status of one workload
+}
+top {
+  Choose a workload (F2 lists them) and press Enter.
+}
+field {
+  id       = WORKLOAD
+  label    = Workload
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick workloads
+}
+action { run(argv):hps-menu-op hps-workload status %{WORKLOAD} }

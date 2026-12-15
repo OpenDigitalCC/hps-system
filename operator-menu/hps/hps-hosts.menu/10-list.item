@@ -1,0 +1,5 @@
+item {
+  id     = LIST
+  descr  = List of hosts and their state
+  action = run(argv):hps-menu-op hps-onboard list --all
+}

@@ -1,0 +1,47 @@
+title {
+  The log of one host
+}
+top {
+  Choose a host (F2 lists them) and press Enter.
+}
+field {
+  id       = HOST
+  label    = Host
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+field {
+  id       = LINES
+  label    = Number of lines (1 to 500)
+  len      = 4
+  type     = INTEGER
+  default  = const:50
+  option   = --lines
+}
+field {
+  id       = SINCE
+  label    = Only the last (for example 30m, 2h, 1d; empty: no limit)
+  len      = 6
+  type     = STRING
+  option   = --since
+}
+field {
+  id       = GREP
+  label    = Only lines with this word (empty: all)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  option   = --grep
+}
+field {
+  id       = MINLEVEL
+  label    = Lowest level (warning or error; empty: all)
+  len      = 7
+  type     = STRING
+  list_cmd = const:single-val:"warning","error"
+  option   = --min-level
+}
+action { run(argv):hps-menu-op hps-log host %{HOST}%{LINES}%{SINCE}%{GREP}%{MINLEVEL} }

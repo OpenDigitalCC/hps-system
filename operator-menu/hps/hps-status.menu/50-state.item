@@ -1,0 +1,5 @@
+item {
+  id     = STATE
+  descr  = State copy to the bootstrap hosts
+  action = run(argv):hps-menu-op hps-state status
+}

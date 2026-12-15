@@ -1,0 +1,26 @@
+#!/usr/bin/env perl
+# An operator client for the operator menu tests that runs the cluster configuration tool of this tree on the
+# registry the test made (HPS_CONFIG_BASE, HPS_SYSTEM_REGISTRY), with no boot server and no network. It takes the
+# arguments of hps-op (`--timeout S`, `--input`, the tool) and answers the two tools the settings forms call:
+#
+#   hps-cluster-config [ARG ...]          bin/hps-cluster-config ARG ...
+#   hps-cluster-config-apply [ARG ...]    bin/hps-cluster-config apply - ARG ...   (standard input is the input)
+use strict;
+use warnings;
+use FindBin qw($Bin);
+
+my $root = "$Bin/../../../..";
+my @a    = @ARGV;
+my ( $input, $tool );
+while (@a) {
+    my $x = shift @a;
+    if    ( $x eq '--input' )  { $input = 1 }
+    elsif ( $x eq '--timeout' ) { shift @a }
+    else                       { $tool = $x; last }
+}
+$ENV{HPS_CLUSTER_CONFIG_NO_SYSLOG} = 1;
+my @cmd = ( $^X, "-I$root/lib/perl", "$root/bin/hps-cluster-config" );
+if    ( ( $tool // q{} ) eq 'hps-cluster-config' )       { push @cmd, @a }
+elsif ( ( $tool // q{} ) eq 'hps-cluster-config-apply' ) { push @cmd, 'apply', '-', @a }
+else                                                     { print STDERR "local-cluster-config-op: no tool " . ( $tool // q{} ) . "\n"; exit 2 }
+exec { $cmd[0] } @cmd or die "cannot run: $!\n";

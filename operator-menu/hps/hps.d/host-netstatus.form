@@ -1,0 +1,16 @@
+title {
+  Network status of a host
+}
+top {
+  Choose a host (F2 lists them) and press Enter.
+}
+field {
+  id       = HOST
+  label    = Host
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+action { run(argv):hps-menu-op hps-node net-status %{HOST} }

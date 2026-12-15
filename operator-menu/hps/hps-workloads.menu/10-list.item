@@ -1,0 +1,5 @@
+item {
+  id     = LIST
+  descr  = List of workloads
+  action = run(argv):hps-menu-op hps-workload list
+}

@@ -1,0 +1,16 @@
+title {
+  One issue
+}
+top {
+  Choose an issue (F2 lists the open ones) and press Enter.
+}
+field {
+  id       = ISSUE
+  label    = Issue
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick issues
+}
+action { run(argv):hps-menu-op hps-issues show %{ISSUE} }

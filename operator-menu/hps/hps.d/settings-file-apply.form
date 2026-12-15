@@ -1,0 +1,18 @@
+title {
+  Load a file and apply it
+}
+top {
+  The file holds key = value lines, as hps-cluster-config export writes them.
+  Enter asks to confirm, then writes the values to the cluster.
+}
+field {
+  id       = HPS_FILE
+  label    = File
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-cluster.conf
+  option   = --file=
+}
+action { run(argv,confirm,log):hps-menu-settings file-apply%{HPS_FILE} }

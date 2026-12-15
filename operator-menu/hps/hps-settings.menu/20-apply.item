@@ -1,0 +1,5 @@
+item {
+  id     = SETTINGS_APPLY
+  descr  = Cluster settings: apply
+  action = form:hps.d/settings-apply
+}

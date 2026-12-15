@@ -1,0 +1,5 @@
+item {
+  id     = STATUS
+  descr  = Storage status of one storage host
+  action = form:hps.d/host-storage
+}

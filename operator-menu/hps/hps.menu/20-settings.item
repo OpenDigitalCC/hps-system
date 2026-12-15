@@ -1,0 +1,5 @@
+item {
+  id     = SETTINGS
+  descr  = Cluster settings
+  action = menu:hps-settings
+}

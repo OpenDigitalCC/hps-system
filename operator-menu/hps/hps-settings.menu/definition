@@ -1,0 +1,7 @@
+title {
+  Cluster settings
+}
+top {
+  Check is a dry run and writes nothing. Apply asks before it writes.
+  Save to file writes a key = value file of mode 0600.
+}

@@ -1,0 +1,5 @@
+item {
+  id     = FILE_APPLY
+  descr  = Load a file and apply it
+  action = form:hps.d/settings-file-apply
+}

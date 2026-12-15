@@ -1,0 +1,5 @@
+item {
+  id     = MORE_APPLY
+  descr  = More settings: apply
+  action = form:hps.d/settings-more-apply
+}

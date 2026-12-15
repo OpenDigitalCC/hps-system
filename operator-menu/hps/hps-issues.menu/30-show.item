@@ -1,0 +1,5 @@
+item {
+  id     = SHOW
+  descr  = Show one issue
+  action = form:hps.d/issue-show
+}

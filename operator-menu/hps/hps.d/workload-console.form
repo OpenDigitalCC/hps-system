@@ -1,0 +1,24 @@
+title {
+  Console tail of one workload
+}
+top {
+  Choose a workload (F2 lists them) and press Enter.
+}
+field {
+  id       = WORKLOAD
+  label    = Workload
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick workloads
+}
+field {
+  id       = LINES
+  label    = Number of lines (1 to 10000)
+  len      = 5
+  type     = INTEGER
+  default  = const:100
+  option   = --lines
+}
+action { run(argv):hps-menu-op hps-workload console %{WORKLOAD}%{LINES} }
