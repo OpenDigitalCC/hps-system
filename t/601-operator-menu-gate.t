@@ -22,7 +22,28 @@ my %SAMPLE = (
     SINCE    => ' --since 30m',
     GREP     => ' --grep word',
     MINLEVEL => ' --min-level warning',
+    MAC      => '52:54:00:aa:00:09',
+    TYPE     => ' --type TCH',
+    PROFILE  => ' --profile STARTER',
+    OS       => ' --os x86_64:nixos:26.05',
+    PIN      => ' --pin pin-20261201',
 );
+
+# The forms that change the registry (Hosts: the role of a held machine, forget). They ask first (confirm) and each
+# is held to one exact verb here; every other file of the menu may call a reading verb only.
+my %WRITE_FORMS = (
+    'hps/hps.d/host-role.form' =>
+        qr/\Aassign \S+ --type (?:SCH|TCH|DRH|CNH|BLD) --profile (?:STARTER|CONVERGED|CONTAINER_HOST|BUILDER) --os \S+(?: --pin \S+)?\z/,
+    'hps/hps.d/host-forget.form'       => qr/\Aforget \S+\z/,
+    'hps/hps.d/host-forget-check.form' => qr/\Aforget \S+ --dry-run\z/,
+);
+
+sub slurp {
+    my ($f) = @_;
+    open( my $fh, '<', $f ) or die "$f: $!";
+    local $/;
+    return scalar <$fh>;
+}
 
 my @found;    # [ file, text ]
 find(
@@ -50,7 +71,7 @@ mkdir "$work/config";
 open( my $hc, '>', "$work/hps.conf" ) or die;
 print {$hc} "HPS_SYSTEM_BASE=$work/sys\nHPS_CONFIG_BASE=$work/config\n";
 close $hc;
-for my $t (qw(hps-onboard hps-cluster-config hps-node hps-storage hps-workload hps-ips-check hps-log hps-issues hps-state hps-key-servers hps-maintenance)) {
+for my $t (qw(hps-onboard hps-cluster-config hps-node hps-storage hps-workload hps-ips-check hps-log hps-issues hps-state hps-key-servers hps-maintenance hps-pins hps-starter)) {
     open( my $s, '>', "$work/sys/bin/$t" ) or die;
     print {$s} "#!/bin/bash\necho \"tool=\${0##*/} args=\$*\"\n";
     close $s;
@@ -101,8 +122,16 @@ for my $f (@found) {
     $text =~ s/%\{(\w+)\}/$SAMPLE{$1} \/\/ die "no sample for $1 in $short"/ge;
     my ( $tool, @args ) = split ' ', $text;
     my $rest = join q{ }, @args;
-    ok( $READS{$tool}, "$short: $tool is a reading tool" ) or next;
-    like( $rest, $READS{$tool}, "$short: '$tool $rest' is a reading verb" );
+    if ( my $w = $WRITE_FORMS{$short} ) {
+        is( $tool, 'hps-onboard', "$short: the one tool of this form" );
+        like( $rest, $w, "$short: '$tool $rest' is the one verb of this form" );
+        like( slurp("$tree/../$short"), qr/^action \{ run\(argv,confirm,log\):/m, "$short: it asks before it writes" )
+            if $short !~ /check/;
+    }
+    else {
+        ok( $READS{$tool}, "$short: $tool is a reading tool" ) or next;
+        like( $rest, $READS{$tool}, "$short: '$tool $rest' is a reading verb" );
+    }
     next if $seen{"$tool $rest"}++;
     my ( $rc, $out ) = run_gate( $tool, @args );
     is( $rc, 0, "the gate admits: $tool $rest" ) or diag $out;
@@ -123,6 +152,9 @@ my @helpers = (
     [ 'hps-workload',    'list',         '--json' ],
     [ 'hps-issues',      'list',         '--json' ],
     [ 'hps-cluster-config', 'export' ],
+    [ 'hps-onboard',     'list',         '--json' ],    # the held machines of the role form
+    [ 'hps-pins',        'list',         '--json' ],
+    [ 'hps-starter',     'list',         '--json' ],
 );
 for my $c (@helpers) {
     my ( $rc, $out ) = run_gate( @{$c} );

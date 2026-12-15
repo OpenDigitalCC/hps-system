@@ -149,6 +149,70 @@ EOF
 }
 
 #===============================================================================
+# supervisor_configure_console_web
+# --------------------------------
+# Append the program hps-console-web (ccfe-web for the instance hps: the HPS
+# Console TUI in a browser) to supervisord.conf, once.
+#
+# It runs in BOTH states of the boot server, with and without a cluster: run-hps.sh
+# calls it after supervisor_configure_core_config when no cluster is configured,
+# and _supervisor_pre_start calls it after the core services. The listen address
+# and port come from the container environment: HPS_CONSOLE_WEB_LISTEN (default
+# 0.0.0.0:8017; hps-console-web-start reads it). HPS_CONSOLE_WEB=off writes no
+# program. Without ccfe-web in the image, or without the start program, one line
+# is logged and no program is written, so an image without ccfe still starts.
+#
+# Unlike the other programs it logs to a file, ${HPS_LOG}/supervisor/hps-console-web.log,
+# because in the unconfigured state rsyslog does not run and the reason a login was
+# refused is written to this program's standard error.
+#
+# Returns: 0 (a program written or deliberately skipped), 1 when the core
+# configuration is missing.
+#===============================================================================
+supervisor_configure_console_web() {
+  local supervisord_conf start
+  supervisord_conf=$(hps_get_config supervisord_conf) || return 1
+  [[ -f "${supervisord_conf}" ]] || {
+    hps_log error "supervisor_configure_console_web: no core configuration: ${supervisord_conf}"
+    return 1
+  }
+  if [[ "${HPS_CONSOLE_WEB:-on}" == "off" ]]; then
+    hps_log info "HPS Console web is off (HPS_CONSOLE_WEB=off): no hps-console-web program"
+    return 0
+  fi
+  start="${HPS_SYSTEM_BASE}/operator-menu/bin/hps-console-web-start"
+  if [[ ! -x "${start}" ]]; then
+    hps_log info "HPS Console web: ${start} is not here: no hps-console-web program"
+    return 0
+  fi
+  if ! command -v ccfe-web > /dev/null 2>&1; then
+    hps_log info "HPS Console web: ccfe-web is not in this image: no hps-console-web program"
+    return 0
+  fi
+  if grep -qE '^\[program:hps-console-web\]\s*$' "${supervisord_conf}" 2> /dev/null; then
+    hps_log debug "Supervisor service already exists: hps-console-web"
+    return 0
+  fi
+  if ! printf '\n%s\n\n' "[program:hps-console-web]
+command=${start}
+autostart=true
+autorestart=true
+startsecs=2
+stopsignal=TERM
+user=root
+redirect_stderr=true
+stdout_logfile=${HPS_LOG}/supervisor/hps-console-web.log
+stdout_logfile_maxbytes=1MB
+stdout_logfile_backups=2
+environment=$(_get_hps_environment)" >> "${supervisord_conf}" 2> /dev/null; then
+    hps_log error "Failed to write service block: program:hps-console-web"
+    return 3
+  fi
+  hps_log info "Added supervisor service: hps-console-web (listen ${HPS_CONSOLE_WEB_LISTEN:-0.0.0.0:8017})"
+  return 0
+}
+
+#===============================================================================
 # supervisor_configure_core_services
 # ----------------------------------
 # Generate supervisord.conf with dnsmasq, lighttpd, rsyslog, chronyd, hps-jobs,

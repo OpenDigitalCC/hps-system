@@ -216,6 +216,16 @@ else
 fi
 
 #===============================================================================
+# Step 4g: The HPS Console TUI (operator-menu/, docs/OPERATOR-MENU.md): the ccfe
+# instance hps, its helper programs, the web login account and its password file.
+# At every start, so a code carry updates the menus. An image without ccfe logs one
+# line and skips; a failure is a warning and never stops the start.
+#===============================================================================
+if [[ -x "${SYSTEM_PATH}/operator-menu/bin/hps-console-install" ]]; then
+  "${SYSTEM_PATH}/operator-menu/bin/hps-console-install" || hps_log warn "hps-console-install failed; the HPS Console TUI may be missing or out of date"
+fi
+
+#===============================================================================
 # Step 5: Prepare Services (if cluster configured)
 #===============================================================================
 if [[ "${CLUSTER_CONFIGURED}" == "true" ]]; then
@@ -235,6 +245,16 @@ else
   hps_log info "No cluster configured - services will not be started"
   hps_log info "To configure a cluster, run:"
   hps_log info "  ${SYSTEM_PATH}/cli/cluster-configure.sh"
+  hps_log info "or use the HPS Console TUI: docker exec -it <this container> hps-console (New cluster)"
+  # The unconfigured state: no dnsmasq, no DHCP, no TFTP, no lighttpd. supervisord still starts, with
+  # the core configuration and the HPS Console web program only, so the container stays up and the
+  # Console is reachable (by docker exec and in a browser) while the first cluster is defined.
+  if supervisor_configure_core_config; then
+    supervisor_configure_console_web || hps_log warn "The HPS Console web program was not written (continuing)"
+  else
+    hps_log error "The core supervisor configuration could not be written: supervisord cannot start"
+    exit 1
+  fi
 fi
 
 #===============================================================================

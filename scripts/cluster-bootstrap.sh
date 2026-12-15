@@ -15,7 +15,11 @@
 #       [--static-range <start>-<end>] [--reserve <ip>[,<ip>...]] \
 #       [--description <s>] [--storage-network <cidr>] \
 #       [--network-add <name>:<cidr>[:vlan=<id>][:bridge=<br>][:purpose=workload|storage][:nic=<mac>]]... \
-#       [--time-upstream "<servers>"] [--force]
+#       [--time-upstream "<servers>"] [--force] [--check]
+#
+# --check validates every argument as a real run does, prints what a run would write
+# (the plan) and stops before anything is written: no hps.conf, no registry, no
+# library is loaded. Exit 0 when the arguments are accepted, 1 when one is refused.
 #
 # Static addresses: hosts assigned by hps-onboard get their address from the
 # static pool, cluster keys network_static_start/_end, never from the DHCP
@@ -76,6 +80,7 @@ ARG_TIME_UPSTREAM=""
 ARG_STATIC=""
 ARG_RESERVE=""
 ARG_FORCE=0
+ARG_CHECK=0
 ARG_NETS=()
 ARG_PROV=0
 LAYOUT_JSON=""
@@ -98,9 +103,9 @@ Usage: cluster-bootstrap.sh --name <cluster> --dhcp-iface <if> --network <cidr>
          [--static-range <start>-<end>] [--reserve <ip>[,<ip>...]]
          [--description <s>] [--storage-network <cidr>]
          [--network-add <name>:<cidr>[:vlan=<id>][:bridge=<br>][:purpose=workload|storage][:nic=<mac>]]...
-         [--prov-network] [--time-upstream "<servers>"] [--force]
+         [--prov-network] [--time-upstream "<servers>"] [--force] [--check]
 
-  --name             cluster name (DNS label: letters, digits, hyphens)
+  --name            cluster name (DNS label: letters, digits, hyphens)
   --dhcp-iface       interface dnsmasq answers on (syntax checked only)
   --network          cluster network, network address form (A.B.C.0/N)
   --ips-ip           IPS address, inside --network
@@ -138,6 +143,7 @@ Usage: cluster-bootstrap.sh --name <cluster> --dhcp-iface <if> --network <cidr>
                      IPS serves its own clock. Nodes always use the IPS only.
   --force            overwrite an existing cluster (keys are rewritten,
                      other keys and hosts are kept)
+  --check            validate the arguments and print the plan; write nothing
 EOF
 }
 
@@ -172,7 +178,8 @@ parse_args() {
       --time-upstream)   ARG_TIME_UPSTREAM="${2?--time-upstream needs a value (may be empty)}"; shift 2 ;;
       --prov-network)    ARG_PROV=1; shift ;;
       --force)           ARG_FORCE=1; shift ;;
-      -h|--help)         usage; exit 0 ;;
+      --check)           ARG_CHECK=1; shift ;;
+      -h|--help)        usage; exit 0 ;;
       *)                 bad_usage "unknown argument: $1" ;;
     esac
   done
@@ -679,10 +686,27 @@ print_summary() {
   echo "cluster '$ARG_NAME' bootstrapped under $(hps_get_config config_base)"
 }
 
+# --check: what a run would write, from the validated arguments; nothing is loaded and nothing is written.
+print_plan() {
+  echo "check: the arguments are accepted; nothing was written"
+  printf '  %-18s %s\n' "cluster" "$ARG_NAME ($ARG_DESC)"
+  printf '  %-18s %s\n' "DNS domain" "$ARG_DOMAIN"
+  printf '  %-18s %s\n' "network" "$NET_CIDR"
+  printf '  %-18s %s\n' "boot server" "$ARG_IPS_IP on $ARG_IFACE"
+  printf '  %-18s %s\n' "DHCP range" "$RANGE_START-$RANGE_END ($(( $(ipv4_to_int "$RANGE_END") - $(ipv4_to_int "$RANGE_START") + 1 )) addresses)"
+  printf '  %-18s %s\n' "static range" "$STATIC_START-$STATIC_END"
+  printf '  %-18s %s\n' "reserved" "${RESERVED:-none}"
+  printf '  %-18s %s\n' "storage network" "${ARG_STORAGE:-none}"
+}
+
 main() {
   local item
   parse_args "$@"
   validate_args
+  if (( ARG_CHECK == 1 )); then
+    print_plan
+    exit 0
+  fi
   load_hps
 
   export CLUSTER_NAME="$ARG_NAME"

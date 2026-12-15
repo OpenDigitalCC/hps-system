@@ -1,0 +1,33 @@
+#!/bin/bash
+#===============================================================================
+# hps-console [MENU]
+# ------------------
+# The HPS Console TUI on this terminal: what a person runs in the boot server container,
+#
+#   docker exec -it NAME hps-console
+#
+# It starts the ccfe instance hps (installed by hps-console-install at every start of the
+# container) and gives it the terminal. MENU, when given, is the menu to start in
+# (hps-manage, hps-new, ...). It works on a serial console and over a plain terminal: a
+# terminal type that curses cannot use (unset, dumb, unknown) becomes vt100.
+#
+# Exit: the menu's own status; 2 no terminal; 1 the instance is not installed.
+#===============================================================================
+set -euo pipefail
+
+if [[ ! -t 0 || ! -t 1 ]]; then
+  echo "hps-console: it needs a terminal: docker exec -it NAME hps-console" >&2
+  exit 2
+fi
+
+case "${TERM:-}" in
+  '' | dumb | unknown) export TERM=vt100 ;;
+esac
+
+instance="${HPS_CONSOLE_INSTANCE:-hps}"
+if ! command -v "$instance" > /dev/null 2>&1; then
+  echo "hps-console: the ccfe instance '$instance' is not installed: this image has no ccfe, or hps-console-install has not run (see docs/OPERATOR-MENU.md)" >&2
+  exit 1
+fi
+
+exec "$instance" "$@"

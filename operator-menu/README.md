@@ -12,8 +12,12 @@ the console reads. Every item calls one operator verb through `hps-menu-op`, whi
 boot server through the operator API (`docs/OPERATOR.md`).
 
 This is the first part of the plan in `plans/ccfe-control-layer.md`. It has the menu skeleton, the read-only
-Manage and status branch and the Cluster settings forms. New cluster is a placeholder that says the launch
-comes with a later phase. Nothing in Manage and status changes the cluster.
+Manage and status branch, the Cluster settings forms, New cluster, and the first Hosts actions (the role of a
+held machine, forget). Nothing in Manage and status changes the cluster.
+
+The menu is also in the boot server container image, where it is named the HPS Console TUI: a person who starts
+the container on their own machine configures a new cluster from it. The sections "The HPS Console TUI in the
+container image", "New cluster" and "Held machines and their roles" describe that use.
 
 Tree of the repository
 : `operator-menu/hps/` is the ccfe tree that is installed (`hps.menu/`, the menus `hps-*.menu/`, the forms in
@@ -22,8 +26,11 @@ Tree of the repository
 
 Helper programs
 : `hps-menu-op` is the wrapper every item calls. `hps-menu-pick` fills the pick-lists. `hps-menu-settings` is
-  what the settings forms run. `hps-menu-gen-settings` writes the settings forms from the question catalogue;
-  it runs where the source is and is not installed.
+  what the settings forms run. `hps-menu-newcluster` and `hps-menu-hosts` are what New cluster and Held machines
+  run. `hps-menu-local` is the client of the container image (it runs as root and is not on the account's
+  `PATH`). `hps-console` starts the menu on a terminal. `hps-console-install` and `hps-console-web-start` are
+  the container's start-time steps. `hps-menu-gen-settings` writes the settings forms from the question
+  catalogue; it runs where the source is and is not installed.
 
 # The menu
 
@@ -31,7 +38,7 @@ Three levels, as a person sees them.
 
 ```
 HPS operator menu
-  New cluster                     a text that says it comes with a later phase
+  New cluster                     state; check, create, save to a file, check a file, create from a file
   Cluster settings
     Cluster settings: check       a dry run of the original configure questions
     Cluster settings: apply       asks first, then writes
@@ -44,8 +51,9 @@ HPS operator menu
   Manage and status
     Status                        cluster check, attention, open issues, capacity,
                                   state copy, key servers, maintenance window
-    Hosts                         list, names and addresses, held hosts; show, resources,
-                                  disks and network status of one host
+    Hosts                         list, names and addresses, held machines; show, resources,
+                                  disks and network status of one host; choose the role of a
+                                  held machine; forget a machine (check, then forget)
     Storage                       storage status of one storage host; volumes
     Workloads                     list; status, report and console tail of one workload
     Issues and logs               open issues, all issues, show one; events, audit,
@@ -90,6 +98,122 @@ Load a file and apply it
 network_layout is shown in More settings as a read-only field. The workload network layout is a JSON object and
 is edited in the file.
 
+# The HPS Console TUI in the container image
+
+The boot server image carries ccfe, the menu tree and the helpers. A person starts the container on a machine of
+the hardware's network (the `hps-container` README gives the `docker run` and compose lines, with
+`--network host` and `--privileged` as the image needs them) and opens the menu in either way below.
+
+On a terminal
+: `docker exec -it NAME hps-console`. It needs a terminal. A serial line or a terminal whose `TERM` curses does
+  not know (empty, `dumb`, `unknown`) is given `vt100`.
+
+In a browser
+: `https://ADDRESS:8017`, where ADDRESS is an address of the machine that runs the container. The certificate is
+  self-signed. The page asks for the account `hpsconsole` and its password.
+
+The web TUI listens when the boot server has no cluster and when it has one. `HPS_CONSOLE_WEB_LISTEN` (default
+`0.0.0.0:8017`) sets the address and port; `HPS_CONSOLE_WEB=off` leaves the web TUI out.
+
+Password of the web account
+: Generated at the first start, set on the account `hpsconsole` and written once to `/srv/console-web-password`
+  (the `srv` directory on the volume, beside `hps.conf`), mode 0600, root. The log names the file and never the
+  password. The file is kept at later starts and the account is given the same password again, so a new container
+  on the same volume keeps it. To change it, replace the `password =` line and restart the container.
+
+Login model
+: `ccfe-web` starts as root with `--auth pam --users hpsconsole`. A PAM login in the container is the first
+  form. Signing in with an operator credential comes later and is not built.
+
+The unconfigured state
+: With no cluster, `run-hps.sh` brings up the ctrl-exec dispatcher, writes the core supervisor configuration and
+  the web program, and starts supervisord with that one program. No cluster service runs: there is no DHCP, DNS
+  or boot service until a cluster is created. After New cluster creates a cluster and starts its services, the
+  services run beside the web program.
+
+At every start `hps-console-install` copies the helpers to `/usr/local/bin` (and `hps-menu-local` to
+`/usr/local/sbin`), writes `/etc/hps-menu/cluster.conf` with `HPS_MENU_OP = local`, installs the instance with
+`ccfe-build install-instance hps --system`, and sets up the web account, its `sudoers.d` line and its PAM service.
+Each step changes a file only when it differs, so a second start changes nothing. When ccfe is not in the image
+it logs one line and the menu is not installed.
+
+The local client
+: `HPS_MENU_OP = local` makes `hps-menu-op` run `hps-menu-local op TOOL ARGS`, as root (through `sudo -n` for the
+  web account, whose one sudo line is that program). The tool must be a wrapper in `ips-admin/`, the list of the
+  operator API's agent, and goes through `ips-admin/ips-admin-exec`, the gate the operator API uses: the fixed
+  tool table, the argument rule, the narrowed verbs and the freeze rule. A verb the gate refuses is refused, with
+  the gate's message and exit 2, and the call is recorded under the syslog tag `ips-admin`. The environment is
+  cleared, `setpriv --no-new-privs` is applied, and the caller is named `console-USER`. The difference to the
+  operator API is that the agent's capability-bounding profile does not apply; the gate is the same.
+
+New cluster is the one route outside the operator API, because no operator exists before the first cluster.
+`hps-menu-local bootstrap` runs `scripts/cluster-bootstrap.sh` with a fixed list of options (`--force` and
+`--network-add` are not among them) and is refused once a cluster is active.
+
+# New cluster
+
+The entry shows the state first: no cluster yet, or `A cluster already exists: NAME.` and the forms refuse to
+run. The fields are the first questions of the original script, with its defaults.
+
+Name
+: The cluster name. Required.
+
+Description
+: Defaults to the name.
+
+DNS domain
+: Default `cluster.local`.
+
+Interface
+: A pick-list (F2) of the interfaces that have an IPv4 address. The network, the boot server address and the
+  broadcast address are read from the interface. `cluster-bootstrap.sh` does not give an interface an address, so
+  an interface without one is refused with that said.
+
+DHCP range
+: A size (default 100) taken from the top of the network, or an explicit `START-END`.
+
+Storage network
+: Yes or no (default yes), with a network (default `10.31.0.0/24`, VLAN 31). One storage network is built by
+  this route.
+
+Start services
+: Yes by default: after the bootstrap, the form starts the cluster's services as question 20 of the original
+  script did.
+
+Check
+: A dry run: `cluster-bootstrap.sh --check` accepts or refuses the arguments, prints the plan and writes nothing.
+
+Create
+: Shows the command, asks for a confirmation, runs `scripts/cluster-bootstrap.sh` and, when Start services is
+  yes, `scripts/cluster-start-services.sh`. For the sample answers name `lab`, interface `eth1` at
+  `192.0.2.1/24`, DNS domain `lab.test`, range size 100 and the default storage network, the command is
+  `scripts/cluster-bootstrap.sh --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1
+  --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain lab.test --storage-network 10.31.0.0/24`.
+
+Save to a file, Check a file, Create from a file
+: The answers as `key = value` lines (`name`, `description`, `dns_domain`, `interface`, `network`, `ips_ip`,
+  `dhcp_range_size`, `dhcp_range`, `storage_network`, `start_services`), written with mode 0600 (default
+  `~/hps-new-cluster.conf`). Check a file and Create from a file read the same file and follow the route of the
+  forms. An unknown key and a key given twice are refused.
+
+# Held machines and their roles
+
+A machine that boots from this server is audited and held without being asked. Adopt or ignore before the audit
+is not built; the Held machines item says so in one line above the list.
+
+Held machines
+: `hps-onboard list`: each held machine and whether it has been audited.
+
+Choose the role of a held machine
+: A form with the held machine (F2), the role (`SCH`, `TCH`, `DRH`, `CNH`, `BLD`), the profile (default
+  `STARTER`), the OS release (F2 lists the synced ones, the newest is the default) and an optional pin. Enter asks
+  for a confirmation, then runs `hps-onboard assign MAC --type T --profile P --os OS [--pin PIN]` through the
+  gate. `hps-onboard assign` has no dry run, so this form has no Check. `BSL` and `BASE` are left out: a `BSL`
+  is registered by hand and `BASE` needs the `STARTER` profile.
+
+Forget a machine
+: A check form (`hps-onboard forget HOST --dry-run`) and a form that asks first and forgets.
+
 # Pointing the menu at a cluster
 
 `hps-menu-op` runs the operator client that the account has configured. The settings are `key = value` lines.
@@ -110,6 +234,11 @@ A key is taken from the environment first, then from the file named by `HPS_MENU
 `HPS_MENU_HPS_OP`
 : The full path of `hps-op`, when it is not on the `PATH`. The client needs `ctrl-exec-cli` as
   `docs/OPERATOR.md` describes.
+
+`HPS_MENU_OP = local`
+: The word `local` in place of a path: the client of the container image (see "The HPS Console TUI in the
+  container image"). `HPS_MENU_LOCAL` names another `hps-menu-local` and `HPS_MENU_LOCAL_SUDO = no` runs it
+  without `sudo -n`.
 
 `HPS_MENU_TIMEOUT`
 : Seconds to wait for an answer, 1 to 86400. The default is 120. The status checks that read many nodes ask for

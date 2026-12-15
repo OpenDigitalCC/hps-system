@@ -1,0 +1,34 @@
+#!/usr/bin/env perl
+# hps-menu-hosts: the Held machines item of the HPS Console TUI (docs/OPERATOR-MENU.md).
+#
+#   hps-menu-hosts role-init  OS=VALUE for the role form (the newest synced OS release)
+#   hps-menu-hosts held     one line of what the product does today, then the held machines
+#
+# The line says that a machine that boots from this server is audited and held without being asked: adopt or
+# ignore before the audit is not built. The list is hps-onboard list, called through hps-menu-op.
+use strict;
+use warnings;
+use FindBin qw($Bin);
+
+$| = 1;
+my $verb = shift @ARGV // q{};
+if ( $verb eq 'role-init' ) {
+
+    # The init of the role form: OS=VALUE of the newest synced OS release, nothing when there is none.
+    my $pick = $ENV{HPS_MENU_HOSTS_PICK} // "$Bin/hps-menu-pick";
+    open( my $fh, '-|', $pick, 'default-os' ) or exit 0;
+    my $os = <$fh>;
+    close $fh;
+    if ( defined $os ) {
+        chomp $os;
+        print "OS=$os\n" if $os =~ m{\A[A-Za-z0-9_.:-]+\z};
+    }
+    exit 0;
+}
+if ( $verb ne 'held' ) {
+    print STDERR "usage: hps-menu-hosts held|role-init\n";
+    exit 2;
+}
+print "A machine that boots from this server is audited and held without being asked: adopt or ignore before the audit is not built.\n";
+my $op = $ENV{HPS_MENU_HOSTS_OP} // "$Bin/hps-menu-op";
+exec { $op } $op, 'hps-onboard', 'list' or do { print STDERR "hps-menu-hosts: cannot run $op: $!\n"; exit 127 };

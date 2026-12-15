@@ -1,0 +1,5 @@
+item {
+  id     = FORGET
+  descr  = Forget a machine
+  action = form:hps.d/host-forget
+}

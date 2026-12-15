@@ -11,7 +11,9 @@
 #                    written to the client's standard input and removed from the client's environment
 #
 # The client is named by HPS_MENU_OP (an executable that takes `--timeout S [--input] TOOL ARG ...`, as
-# hps-op and scripts/lab-op do), or built from HPS_MENU_CRED (a credential file of `hps-operator issue`)
+# hps-op and scripts/lab-op do), or HPS_MENU_OP=local inside the boot server container: the tool then runs
+# through hps-menu-local, which hands it to the ips-admin gate as root (directly when this program runs as root,
+# else by sudo, which allows that one program), or built from HPS_MENU_CRED (a credential file of `hps-operator issue`)
 # and HPS_MENU_API (the https address of the operator API; optional when the credential has a url line)
 # and runs hps-op, named by HPS_MENU_HPS_OP (default: hps-op on PATH). Each key comes from the environment,
 # else from the file named by HPS_MENU_CONF, else from ~/.config/hps-menu/cluster.conf, else from
@@ -26,7 +28,10 @@ use Getopt::Long qw(GetOptionsFromArray :config require_order no_ignore_case);
 my $EXIT_USAGE  = 2;
 my $EXIT_CONFIG = 78;
 
-my @KEYS = qw(HPS_MENU_OP HPS_MENU_CRED HPS_MENU_API HPS_MENU_TIMEOUT HPS_MENU_HPS_OP);
+my @KEYS = qw(HPS_MENU_OP HPS_MENU_CRED HPS_MENU_API HPS_MENU_TIMEOUT HPS_MENU_HPS_OP HPS_MENU_LOCAL HPS_MENU_LOCAL_SUDO);
+
+# The root half of the local client, installed by hps-console-install; sudo allows exactly this path.
+my $LOCAL_DEFAULT = '/usr/local/sbin/hps-menu-local';
 
 sub fail {
     my ( $code, $msg ) = @_;
@@ -80,7 +85,14 @@ sub find_in_path {
 sub client_command {
     my ( $s, $timeout, $input ) = @_;
     my @cmd;
-    if ( length( $s->{HPS_MENU_OP} // '' ) ) {
+    if ( ( $s->{HPS_MENU_OP} // '' ) eq 'local' ) {
+        my $local = $s->{HPS_MENU_LOCAL} // $LOCAL_DEFAULT;
+        fail( $EXIT_CONFIG, "the local client is not an executable file: $local (it is installed by hps-console-install in the boot server container)" )
+            unless $local =~ m{\A/} && -f $local && -x _;
+        # root runs it directly; any other account goes through sudo, which allows this one program and asks no password
+        @cmd = ( $> == 0 || ( $s->{HPS_MENU_LOCAL_SUDO} // '' ) eq 'no' ) ? ( $local, 'op' ) : ( 'sudo', '-n', $local, 'op' );
+    }
+    elsif ( length( $s->{HPS_MENU_OP} // '' ) ) {
         my $op = $s->{HPS_MENU_OP};
         fail( $EXIT_CONFIG, "HPS_MENU_OP must be the full path of an executable, not '$op'" ) unless $op =~ m{\A/};
         fail( $EXIT_CONFIG, "HPS_MENU_OP is not an executable file: $op" ) unless -f $op && -x _;

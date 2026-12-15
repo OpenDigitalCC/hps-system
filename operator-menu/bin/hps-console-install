@@ -1,0 +1,169 @@
+#!/bin/bash
+#===============================================================================
+# hps-console-install
+# -------------------
+# The start-time step that puts the HPS Console TUI into a boot server container
+# (docs/OPERATOR-MENU.md). run-hps.sh runs it at every start, so a code carry that
+# changes /srv/hps-system/operator-menu updates the menus at the next start. It is
+# idempotent: a second run changes nothing.
+#
+# When ccfe is not in the image (no ccfe-build) it logs one line and exits 0, so the
+# same hps-system still starts on an image that was built without ccfe.
+#
+# What it does, as root:
+#   1. the helper programs of operator-menu/bin on the command path of ccfe:
+#      /usr/local/bin (hps-menu-op, -pick, -settings, -newcluster, -hosts, hps-console) and
+#      /usr/local/sbin (hps-menu-local: the root half of the local client, which only
+#      root and the sudo line below can run);
+#   2. /etc/hps-menu/cluster.conf: HPS_MENU_OP = local, so the menu runs the operator
+#      tools in this container; HPS_MENU_HPS_BASE names the HPS base (default /srv);
+#   3. the ccfe instance hps, system-wide:
+#      ccfe-build install-instance hps --from operator-menu/hps --conf operator-menu/hps/hps.conf --system
+#   4. unless HPS_CONSOLE_WEB=off, the login for the web face:
+#      - the account hpsconsole (no login shell, a home directory for the session);
+#      - /etc/sudoers.d/hps-console: that account may run hps-menu-local as root, and nothing else;
+#      - /etc/pam.d/ccfe-web: the PAM stack ccfe-web checks the password with (pam_unix);
+#      - the password: a random one is generated at the first start and written ONCE to
+#        ${HPS_BASE}/console-web-password (mode 0600, root), never to a log; at every
+#        later start the password in that file is set again (the account of a new
+#        container from the same image has none).
+#
+# Environment: HPS_BASE (default /srv), HPS_SYSTEM_BASE (default $HPS_BASE/hps-system),
+#   HPS_CONSOLE_WEB (off: no web login), HPS_CONSOLE_ROOT (a prefix for /usr/local and /etc:
+#   the tests install into a directory), HPS_CONSOLE_CCFE_BUILD (the ccfe-build program, for the tests).
+# Exit: 0 done or skipped, 1 a step failed.
+#===============================================================================
+set -euo pipefail
+
+HPS_BASE="${HPS_BASE:-/srv}"
+HPS_SYSTEM_BASE="${HPS_SYSTEM_BASE:-$HPS_BASE/hps-system}"
+R="${HPS_CONSOLE_ROOT:-}"
+ACCOUNT="hpsconsole"
+TREE="$HPS_SYSTEM_BASE/operator-menu"
+
+log() { echo "[hps-console-install] $*"; }
+
+if [[ ! -d "$TREE/hps" ]]; then
+  log "no operator-menu in $HPS_SYSTEM_BASE: the HPS Console TUI is not installed"
+  exit 0
+fi
+CCFE_BUILD="${HPS_CONSOLE_CCFE_BUILD:-ccfe-build}"
+if ! command -v "$CCFE_BUILD" > /dev/null 2>&1; then
+  log "ccfe is not in this image: the HPS Console TUI is not installed (build the image with the ccfe package, see hps-container README)"
+  exit 0
+fi
+
+changed=0
+
+# put FILE-CONTENT-OF SRC at DEST with MODE, only when it differs
+install_file() {
+  local src="$1" dest="$2" mode="$3"
+  if [[ -f "$dest" ]] && cmp -s "$src" "$dest" && [[ "$(stat -c %a "$dest")" == "$mode" ]]; then
+    return 0
+  fi
+  install -D -m "$mode" "$src" "$dest"
+  changed=$((changed + 1))
+}
+
+# put the text on standard input at DEST with MODE, only when it differs
+install_text() {
+  local dest="$1" mode="$2" tmp
+  tmp="$(mktemp "${dest}.XXXXXX" 2> /dev/null || mktemp)"
+  cat > "$tmp"
+  if [[ -f "$dest" ]] && cmp -s "$tmp" "$dest" && [[ "$(stat -c %a "$dest")" == "$mode" ]]; then
+    rm -f "$tmp"
+    return 0
+  fi
+  install -D -m "$mode" "$tmp" "$dest"
+  rm -f "$tmp"
+  changed=$((changed + 1))
+}
+
+# 1. the helper programs
+install -d -m 0755 "$R/usr/local/bin" "$R/usr/local/sbin"
+for f in hps-menu-op hps-menu-pick hps-menu-settings hps-menu-newcluster hps-menu-hosts hps-console; do
+  install_file "$TREE/bin/$f" "$R/usr/local/bin/$f" 755
+done
+install_file "$TREE/bin/hps-menu-local" "$R/usr/local/sbin/hps-menu-local" 755
+
+# 2. the menu's cluster: this container
+install_text "$R/etc/hps-menu/cluster.conf" 644 << EOF
+# Written by hps-console-install at every start of the boot server container; do not edit.
+# An account may override it in ~/.config/hps-menu/cluster.conf.
+HPS_MENU_OP = local
+HPS_MENU_HPS_BASE = $HPS_BASE
+EOF
+
+# 3. the ccfe instance, system-wide (a second run replaces the tree with the same files)
+"$CCFE_BUILD" install-instance hps --from "$TREE/hps" --conf "$TREE/hps/hps.conf" --system > /dev/null \
+  || { log "ccfe-build install-instance failed: the ccfe instance hps is not installed"; exit 1; }
+
+# 4. the web login
+if [[ "${HPS_CONSOLE_WEB:-on}" == "off" ]]; then
+  log "HPS_CONSOLE_WEB=off: no web login account and no password file"
+else
+  if ! getent passwd "$ACCOUNT" > /dev/null 2>&1; then
+    if command -v useradd > /dev/null 2>&1; then
+      useradd -m -s /usr/sbin/nologin -c "HPS Console web login" "$ACCOUNT"
+      changed=$((changed + 1))
+    else
+      log "useradd is not in this image: no web login account"
+    fi
+  fi
+
+  if command -v visudo > /dev/null 2>&1; then
+    sudoers_tmp="$(mktemp)"
+    cat > "$sudoers_tmp" << EOF
+# Written by hps-console-install. The web login account runs the menu's local client as root, and nothing else.
+# hps-menu-local passes a tool only to the ips-admin gate, as the operator API does.
+$ACCOUNT ALL=(root) NOPASSWD: /usr/local/sbin/hps-menu-local
+EOF
+    if visudo -cf "$sudoers_tmp" > /dev/null 2>&1; then
+      install_file "$sudoers_tmp" "$R/etc/sudoers.d/hps-console" 440
+    else
+      log "the sudoers line did not pass visudo -c: the web account cannot run menu actions"
+    fi
+    rm -f "$sudoers_tmp"
+  else
+    log "sudo is not in this image: the web account cannot run menu actions (only hps-console, as root, can)"
+  fi
+
+  if [[ ! -e "$R/etc/pam.d/ccfe-web" ]]; then
+    install_text "$R/etc/pam.d/ccfe-web" 644 << 'EOF'
+# Written by hps-console-install: the password check of ccfe-web (HPS Console web). Not the login stack:
+# there is no terminal and no session to open in a container.
+auth    required pam_unix.so
+account required pam_unix.so
+EOF
+  fi
+
+  pwfile="$HPS_BASE/console-web-password"
+  if [[ ! -e "$pwfile" ]]; then
+    install -d -m 0755 "$(dirname "$pwfile")"
+    pw="$(head -c 18 /dev/urandom | base64 | tr '+/' '-_')"
+    (
+      umask 077
+      printf '# HPS Console web login, written once at the first start. Sign in at https://ADDRESS:PORT with this account.\nuser = %s\npassword = %s\n' "$ACCOUNT" "$pw" > "$pwfile.tmp"
+    )
+    chmod 0600 "$pwfile.tmp"
+    mv "$pwfile.tmp" "$pwfile"
+    unset pw
+    log "web login: the password of the account $ACCOUNT is written once to $HPS_BASE/console-web-password (mode 0600)"
+    changed=$((changed + 1))
+  else
+    chmod 0600 "$pwfile"
+    log "web login: the password file $HPS_BASE/console-web-password exists and is kept"
+  fi
+  # set the password from the file at every start (a new container has none); the value is never printed
+  if command -v chpasswd > /dev/null 2>&1 && getent passwd "$ACCOUNT" > /dev/null 2>&1; then
+    line="$(sed -n 's/^password = //p' "$pwfile" | head -n 1)"
+    if [[ -n "$line" ]]; then
+      printf '%s:%s\n' "$ACCOUNT" "$line" | chpasswd
+    else
+      log "web login: $HPS_BASE/console-web-password holds no password line: the account password is not set"
+    fi
+    unset line
+  fi
+fi
+
+log "the HPS Console TUI is installed ($changed change(s)): docker exec -it NAME hps-console"

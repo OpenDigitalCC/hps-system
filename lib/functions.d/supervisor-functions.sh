@@ -4,6 +4,7 @@
 _supervisor_pre_start () {
   supervisor_configure_core_config
   supervisor_configure_core_services
+  supervisor_configure_console_web || hps_log warn "_supervisor_pre_start: the HPS Console web program was not written (continuing)"
   supervisor_standdown_prepare
   supervisor_prepare_services
   supervisor_prepare_jobs

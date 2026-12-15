@@ -1,0 +1,17 @@
+title {
+  Forget a machine
+}
+top {
+  Choose a machine (F2 lists them) and press Enter. Enter asks to confirm, then removes the machine
+  from the cluster registry (hps-onboard forget).
+}
+field {
+  id       = HOST
+  label    = Machine (name or MAC)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick hosts
+}
+action { run(argv,confirm,log):hps-menu-op hps-onboard forget %{HOST} }

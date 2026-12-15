@@ -1,0 +1,5 @@
+item {
+  id     = STATE
+  descr  = Does this boot server have a cluster?
+  action = run(argv):hps-menu-newcluster state
+}

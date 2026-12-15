@@ -1,0 +1,317 @@
+#!/usr/bin/env perl
+# hps-menu-newcluster: what the New cluster forms of the HPS Console TUI run (docs/OPERATOR-MENU.md).
+#
+#   hps-menu-newcluster init                         the form's init: interface=NAME when one interface has an IPv4 address
+#   hps-menu-newcluster state                        says whether this boot server has a cluster
+#   hps-menu-newcluster check [KEY=VALUE ...]        the dry run of scripts/cluster-bootstrap.sh (--check): writes nothing
+#   hps-menu-newcluster create [KEY=VALUE ...]       creates the cluster (scripts/cluster-bootstrap.sh), then starts its services
+#   hps-menu-newcluster save [--file=PATH] [KEY=VALUE ...]     writes the answers as a `key = value` file, mode 0600
+#   hps-menu-newcluster file-check --file=PATH       check, with the answers of a file
+#   hps-menu-newcluster file-create --file=PATH      create, with the answers of a file
+#
+# The form and the file are one route: both give the same answers (the keys below), and everything after that,
+# the command line included, is built from them in one place. The keys of the definition file:
+#
+#   name             the cluster name (a DNS label)                                   required
+#   description      what the cluster is called in text; empty: the name
+#   dns_domain       default cluster.local
+#   interface        the interface of this machine that faces the hardware (it has an IPv4 address); the boot
+#                    server address and the network are taken from it
+#   network          optional with ips_ip: the network (A.B.C.0/N), instead of reading it from the interface
+#   ips_ip           optional with network: the boot server address
+#   dhcp_range_size  the number of DHCP addresses, default 100; the range is the last ones of the network
+#   dhcp_range       optional: an explicit START-END range, instead of the size
+#   storage_network  A.B.0.0/N, or none; default 10.31.0.0/24 (the old defaults: base VLAN 31, 24 bits)
+#   start_services   yes or no, default yes: start the services after creating (question 20 of the old script)
+#
+# The form gives storage (yes or no) and storage_cidr in place of storage_network. Nothing runs as root here:
+# the root half is hps-menu-local, which refuses all of it when a cluster is already active.
+use strict;
+use warnings;
+use FindBin qw($Bin);
+
+$| = 1;
+
+my $DEFAULT_FILE  = '~/hps-new-cluster.conf';
+my $MAX_FILE      = 64 * 1024;
+my $DEFAULT_STORE = '10.31.0.0/24';
+my @FILE_KEYS     = qw(name description dns_domain interface network ips_ip dhcp_range_size dhcp_range storage_network start_services);
+my %IS_KEY        = map { $_ => 1 } @FILE_KEYS;
+
+sub status_of {
+    my ($st) = @_;
+    return $st >> 8 if !( $st & 127 );
+    return 128 + ( $st & 127 );
+}
+
+sub bad { die "hps-menu-newcluster: @_\n" }
+
+sub expand_path {
+    my ($p) = @_;
+    $p = $DEFAULT_FILE unless defined $p && length $p;
+    if ( $p =~ m{\A~(?:/|\z)} ) {
+        my $home = $ENV{HOME} // q{};
+        bad("no home directory to expand ~ in $p") unless length $home;
+        $p =~ s{\A~}{$home};
+    }
+    return $p;
+}
+
+#--- the answers ---------------------------------------------------------------------------------------------------
+
+# from_args(ARGS): ( \%answers, $file ) from KEY=VALUE arguments (the form) and --file=; an empty value is no answer
+sub from_args {
+    my (@args) = @_;
+    my ( %a, $file );
+    for my $x (@args) {
+        if ( $x =~ /\A--file=(.*)\z/s ) { $file = $1; next }
+        bad("not a KEY=VALUE argument: $x") unless $x =~ /\A([a-z_]+)=(.*)\z/s;
+        my ( $k, $v ) = ( $1, $2 );
+        bad("the value of $k has a line break") if $v =~ /[\r\n]/;
+        bad("$k is given twice") if exists $a{$k};
+        $a{$k} = $v if length $v;
+    }
+    return ( normalise( \%a ), $file );
+}
+
+# from_file(PATH): \%answers of a `key = value` file
+sub from_file {
+    my ($file) = @_;
+    my $path = expand_path($file);
+    bad("$path is not a readable file") unless -f $path && -r _;
+    bad("$path is larger than $MAX_FILE bytes") if -s _ > $MAX_FILE;
+    open( my $fh, '<', $path ) or bad("cannot read $path: $!");
+    my %a;
+    my $n = 0;
+    while ( my $l = <$fh> ) {
+        $n++;
+        $l =~ s/\r?\n\z//;
+        next if $l =~ /\A\s*(?:#.*)?\z/;
+        bad("$path line $n is not key = value") unless $l =~ /\A\s*([a-z_]+)\s*=\s*(.*?)\s*\z/;
+        my ( $k, $v ) = ( $1, $2 );
+        bad("$path line $n: '$k' is not a key of the definition file (keys: @FILE_KEYS)") unless $IS_KEY{$k};
+        bad("$path line $n: $k is given twice") if exists $a{$k};
+        $a{$k} = $v if length $v;
+    }
+    close $fh;
+    return normalise( \%a );
+}
+
+# normalise(\%a): the form's storage and storage_cidr become storage_network; every key is known
+sub normalise {
+    my ($a) = @_;
+    if ( exists $a->{storage} || exists $a->{storage_cidr} ) {
+        my $yes = ( $a->{storage} // 'yes' ) =~ /\Ay(?:es)?\z/i;
+        bad("storage is yes or no, not '$a->{storage}'") if exists $a->{storage} && $a->{storage} !~ /\A(?:y(?:es)?|no?)\z/i;
+        $a->{storage_network} = $yes ? ( $a->{storage_cidr} // $DEFAULT_STORE ) : 'none';
+        delete @{$a}{qw(storage storage_cidr)};
+    }
+    for my $k ( keys %{$a} ) { bad("'$k' is not an answer of this form (keys: @FILE_KEYS)") unless $IS_KEY{$k} }
+    return $a;
+}
+
+#--- the interface and the numbers --------------------------------------------------------------------------------
+
+sub ip_int {
+    my ($ip) = @_;
+    return unless $ip =~ /\A(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\z/ && !grep { $_ > 255 } ( $1, $2, $3, $4 );
+    return ( ( $1 << 24 ) | ( $2 << 16 ) | ( $3 << 8 ) | $4 );
+}
+
+sub int_ip { my ($n) = @_; return join '.', ( $n >> 24 ) & 255, ( $n >> 16 ) & 255, ( $n >> 8 ) & 255, $n & 255 }
+
+# interface_address(NAME): "ADDR/PREFIX" of the first IPv4 address of the interface, or undef
+sub interface_address {
+    my ($if) = @_;
+    my $ip = $ENV{HPS_MENU_IP} // 'ip';
+    open( my $out, '-|', $ip, '-4', '-o', 'addr', 'show', 'dev', $if ) or return;
+    my $found;
+    while ( my $l = <$out> ) {
+        if ( $l =~ /\binet\s+(\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2})\b/ ) { $found = $1; last }
+    }
+    close $out;
+    return $found;
+}
+
+# cidr_parts(ADDR/PREFIX): (address, prefix, network address, broadcast) as strings and integers
+sub cidr_parts {
+    my ($cidr) = @_;
+    my ( $addr, $pre ) = split m{/}, $cidr;
+    my $ai = ip_int($addr) // return;
+    return unless defined $pre && $pre =~ /\A\d{1,2}\z/ && $pre >= 8 && $pre <= 30;
+    my $mask = ( 0xFFFFFFFF << ( 32 - $pre ) ) & 0xFFFFFFFF;
+    my $net  = $ai & $mask;
+    return ( $addr, $pre, $net, $net | ( ~$mask & 0xFFFFFFFF ) );
+}
+
+# build_argv(\%answers): the arguments of cluster-bootstrap.sh, in the order of its usage
+sub build_argv {
+    my ($a) = @_;
+    bad('name the cluster (name)') unless defined $a->{name};
+    my ( $iface, $network, $ips );
+    if ( defined $a->{network} && defined $a->{ips_ip} ) {
+        ( $network, $ips ) = ( $a->{network}, $a->{ips_ip} );
+        bad("network is A.B.C.0/N, not '$network'") unless $network =~ m{\A[0-9.]+/\d{1,2}\z};
+    }
+    elsif ( defined $a->{network} || defined $a->{ips_ip} ) {
+        bad('network and ips_ip go together: give both, or give the interface');
+    }
+    bad('name the interface that faces the hardware (interface)') unless defined $a->{interface};
+    $iface = $a->{interface};
+    bad("not an interface name: $iface") unless $iface =~ /\A[A-Za-z0-9][A-Za-z0-9_.:@-]{0,14}\z/;
+    my ( $net_i, $bc_i );
+    if ( !defined $network ) {
+        my $cidr = interface_address($iface);
+        bad("the interface $iface has no IPv4 address: choose one that has (hps-menu-pick interfaces lists them); this form does not give an interface an address")
+            unless defined $cidr;
+        my ( $addr, $pre, $n, $b ) = cidr_parts($cidr);
+        bad("cannot read the address of $iface ($cidr)") unless defined $addr;
+        ( $ips, $network, $net_i, $bc_i ) = ( $addr, int_ip($n) . "/$pre", $n, $b );
+    }
+    else {
+        my ( undef, undef, $n, $b ) = cidr_parts("$ips/" . ( split m{/}, $network )[1]);
+        ( $net_i, $bc_i ) = ( $n, $b );
+    }
+    my $range;
+    if ( defined $a->{dhcp_range} ) {
+        $range = $a->{dhcp_range};
+        bad("dhcp_range is START-END, not '$range'") unless $range =~ /\A[0-9.]+-[0-9.]+\z/;
+    }
+    else {
+        my $size = $a->{dhcp_range_size} // 100;
+        bad("dhcp_range_size is a positive number, not '$size'") unless $size =~ /\A[1-9][0-9]{0,8}\z/;
+        bad('the network is too small for a DHCP range: give dhcp_range') unless defined $bc_i;
+        my $end   = $bc_i - 1;
+        my $start = $end - $size + 1;
+        bad("a range of $size addresses does not fit in $network: lower dhcp_range_size or give dhcp_range") if $start <= $net_i;
+        $range = int_ip($start) . '-' . int_ip($end);
+    }
+    my @argv = ( '--name', $a->{name}, '--dhcp-iface', $iface, '--network', $network, '--ips-ip', $ips, '--dhcp-range', $range );
+    push @argv, '--dns-domain', $a->{dns_domain} // 'cluster.local';
+    push @argv, '--description', $a->{description} if defined $a->{description};
+    my $st = $a->{storage_network} // $DEFAULT_STORE;
+    push @argv, '--storage-network', $st unless lc $st eq 'none';
+    return @argv;
+}
+
+sub start_wanted {
+    my ($a) = @_;
+    my $v = $a->{start_services} // 'yes';
+    bad("start_services is yes or no, not '$v'") unless $v =~ /\A(?:y(?:es)?|no?)\z/i;
+    return $v =~ /\Ay/i ? 1 : 0;
+}
+
+#--- the local client ----------------------------------------------------------------------------------------------
+
+sub local_cmd {
+    my $local = $ENV{HPS_MENU_LOCAL} // '/usr/local/sbin/hps-menu-local';
+    bad("the local client is not an executable file: $local (it is installed in the boot server container by hps-console-install)")
+        unless -f $local && -x _;
+    return ( $> == 0 || ( $ENV{HPS_MENU_LOCAL_SUDO} // '' ) eq 'no' ) ? ($local) : ( 'sudo', '-n', $local );
+}
+
+sub quote {
+    my ($s) = @_;
+    return $s if $s =~ /\A[A-Za-z0-9_.,:=@%+\/-]+\z/;
+    ( my $q = $s ) =~ s/'/'\\''/g;
+    return "'$q'";
+}
+
+sub do_state {
+    my @cmd = ( local_cmd(), 'state' );
+    open( my $out, '-|', @cmd ) or bad("cannot run $cmd[0]: $!");
+    my $line = <$out> // q{};
+    close $out;
+    chomp $line;
+    return ( $line =~ /\Aconfigured (\S+)\z/ ? $1 : undef, status_of($?) );
+}
+
+sub do_run {
+    my ( $mode, $a ) = @_;
+    my @argv = build_argv($a);
+    my $start = $mode eq 'create' ? start_wanted($a) : 0;
+    my ( $have, $rc ) = do_state();
+    if ($rc) { print STDERR "hps-menu-newcluster: the state of this boot server could not be read (exit $rc)\n"; return $rc }
+    if ( defined $have ) {
+        print "A cluster already exists: $have. New cluster is for a boot server that has none.\n";
+        return 3;
+    }
+    print $mode eq 'check' ? "New cluster: check. Nothing is written.\n" : "New cluster: create.\n";
+    print 'scripts/cluster-bootstrap.sh ' . join( q{ }, map { quote($_) } @argv ) . "\n";
+    my @cmd = ( local_cmd(), 'bootstrap', $mode );
+    push @cmd, '--start' if $start;
+    $rc = status_of( system( @cmd, @argv ) );
+    if ( $mode eq 'check' ) {
+        print $rc ? "Check failed (exit $rc): fix the answers above.\n" : "Check passed. Create asks first, then writes.\n";
+    }
+    elsif ( !$rc ) {
+        print "The cluster $a->{name} is created", ( $start ? ' and its services are started' : '; its services are not started' ), ".\n";
+        print "Manage and status now shows it, and held machines can be given a role.\n";
+    }
+    return $rc;
+}
+
+sub do_save {
+    my ( $a, $file ) = @_;
+    my $path = expand_path($file);
+    bad('no answer to save: every field is empty') unless %{$a};
+    bad("$path is a directory") if -d $path;
+    my $tmp = "$path.tmp.$$";
+    require Fcntl;
+    sysopen( my $fh, $tmp, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0600 ) or bad("cannot write $tmp: $!");
+    my $ok = print {$fh} "# New cluster, written by the HPS Console TUI: key = value, no quoting.\n",
+        "# Create it with: New cluster, Create from a file\n",
+        map { "$_ = $a->{$_}\n" } grep { defined $a->{$_} } @FILE_KEYS;
+    $ok = close($fh) && $ok;
+    if ( !$ok || !rename( $tmp, $path ) ) {
+        my $err = $!;
+        unlink $tmp;
+        bad("cannot save $path: $err");
+    }
+    chmod 0600, $path;
+    print 'Saved ', scalar( keys %{$a} ), " answer(s) to $path (mode 0600).\n";
+    return 0;
+}
+
+sub do_init {
+    my $pick = $ENV{HPS_MENU_NEWCLUSTER_PICK} // "$Bin/hps-menu-pick";
+    open( my $out, '-|', $pick, 'interfaces' ) or return 0;
+    my $text = do { local $/; <$out> } // q{};
+    close $out;
+    my @names = $text =~ /"value":"([^"]+)"/g;
+    print "interface=$names[0]\n" if @names == 1;
+    return 0;
+}
+
+sub main {
+    my ( $verb, @args ) = @_;
+    $verb //= q{};
+    my %run = (
+        init  => sub { do_init() },
+        state => sub {
+            my ( $have, $rc ) = do_state();
+            return $rc if $rc;
+            print defined $have
+                ? "A cluster already exists: $have. New cluster is for a boot server that has none; use Cluster settings and Manage and status.\n"
+                : "This boot server has no cluster yet. New cluster defines the first one.\n";
+            return 0;
+        },
+        check         => sub { my ($a) = from_args(@args); do_run( 'check',  $a ) },
+        create        => sub { my ($a) = from_args(@args); do_run( 'create', $a ) },
+        save          => sub { my ( $a, $f ) = from_args(@args); do_save( $a, $f ) },
+        'file-check'  => sub { my ( undef, $f ) = from_args(@args); bad('name the file to load') unless defined $f && length $f; do_run( 'check',  from_file($f) ) },
+        'file-create' => sub { my ( undef, $f ) = from_args(@args); bad('name the file to load') unless defined $f && length $f; do_run( 'create', from_file($f) ) },
+    );
+    if ( !$run{$verb} ) {
+        print STDERR 'usage: hps-menu-newcluster (' . join( '|', sort keys %run ) . ") [ARG ...]\n";
+        return 2;
+    }
+    my $rc = eval { $run{$verb}->() };
+    if ( !defined $rc ) {
+        print STDERR $@;
+        return 1;
+    }
+    return $rc;
+}
+
+exit main(@ARGV);

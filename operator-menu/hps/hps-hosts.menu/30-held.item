@@ -1,5 +1,5 @@
 item {
   id     = HELD
-  descr  = Held hosts waiting for an assignment
-  action = run(argv):hps-menu-op hps-onboard list
+  descr  = Held machines (audited, waiting for a role)
+  action = run(argv):hps-menu-hosts held
 }

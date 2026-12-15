@@ -59,7 +59,11 @@ my %say = (
         . '{"mac":"52:54:00:aa:00:02","hostname":null,"ip":null,"status":"no-address"},{"mac":"52:54:00:aa:00:03","hostname":"tch-001","ip":"10.0.0.21","status":"differs"}],"other_lines":0}' . "\n",
     'hps-workload list --json' => '{"workloads":[{"name":"web-1","project":"demo","state":"running"},{"name":"db-1","project":null,"state":"stopped"}]}' . "\n",
     'hps-issues list --json'   => '{"issues":[{"id":"20261215-001","state":"open","severity":"warning","key":"k","summary":"a   pool  is slow"}]}' . "\n",
-    'export' => "# Cluster configuration for lab: key = value, no quoting.\n# [description]\nDESCRIPTION = Lab cluster\n# network_dns_domain = cluster.local\n"
+    'hps-onboard list --json' => '[{"mac":"52:54:00:aa:00:09","state":"HELD","audit_at":"2026-12-15T10:00:00Z","has_audit":1,"hidden_drives":0},'
+        . '{"mac":"52:54:00:aa:00:0a","state":"HELD","audit_at":null,"has_audit":0,"hidden_drives":0}]' . "\n",
+    'hps-pins list --json' => '[{"pin":"pin-20261201","profiles":["audit","node-cnh"],"latest":1,"hosts":[],"protected":[]}]' . "\n",
+    'hps-starter list --json' => '[{"kind":"starter","os":"nixos","version":"26.05","release":"26.05.1","files":3,"bytes":10}]' . "\n",
+    'export' =>"# Cluster configuration for lab: key = value, no quoting.\n# [description]\nDESCRIPTION = Lab cluster\n# network_dns_domain = cluster.local\n"
         . "network_dhcp_iface = eth0\nnetwork_layout = {\"networks\":[]}\nnetwork_storage_count = 2\n",
 );
 my $key = $tool eq 'hps-cluster-config' ? $rest[0] // q{} : "$tool $join";

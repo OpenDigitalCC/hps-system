@@ -1,0 +1,80 @@
+title {
+  New cluster: check
+}
+top {
+  The first questions of the original configure script. Enter runs a dry run:
+  the answers are checked and nothing is written.
+}
+init { command: hps-menu-newcluster init }
+field {
+  id       = name
+  label    = Cluster name (letters, digits, single hyphens)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = name=
+}
+field {
+  id       = description
+  label    = Description (empty: the cluster name)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  option   = description=
+}
+field {
+  id       = dns_domain
+  label    = DNS domain of this cluster
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:cluster.local
+  option   = dns_domain=
+}
+field {
+  id       = interface
+  label    = Interface that faces the hardware (F2 lists those with an address)
+  len      = 20
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick interfaces
+  option   = interface=
+}
+field {
+  id       = dhcp_range_size
+  label    = DHCP range size (number of addresses)
+  len      = 8
+  type     = INTEGER
+  default  = const:100
+  option   = dhcp_range_size=
+}
+field {
+  id       = dhcp_range
+  label    = Explicit DHCP range START-END (empty: the last addresses by size)
+  len      = 33
+  hscroll  = YES
+  type     = STRING
+  option   = dhcp_range=
+}
+field {
+  id       = storage
+  label    = Configure a storage network?
+  len      = 3
+  type     = STRING
+  default  = const:yes
+  list_cmd = const:single-val:"yes","no"
+  option   = storage=
+}
+field {
+  id       = storage_cidr
+  label    = Storage network (base VLAN 31, 24 bits: 10.31.0.0/24)
+  len      = 20
+  hscroll  = YES
+  type     = STRING
+  default  = const:10.31.0.0/24
+  option   = storage_cidr=
+}
+action { run(argv):hps-menu-newcluster check%{name}%{description}%{dns_domain}%{interface}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr} }

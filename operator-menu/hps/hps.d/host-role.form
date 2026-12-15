@@ -1,0 +1,56 @@
+title {
+  Choose the role of a held machine
+}
+top {
+  Choose a held machine (F2 lists them), its role and the image it boots, then press Enter.
+  Enter asks to confirm. The role is set as hps-onboard assign sets it; the machine then boots it.
+}
+init { command: hps-menu-hosts role-init }
+field {
+  id       = MAC
+  label    = Held machine (MAC)
+  len      = 20
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick held
+}
+field {
+  id       = TYPE
+  label    = Role (SCH storage, TCH compute, DRH, CNH, BLD)
+  len      = 12
+  type     = STRING
+  required = YES
+  list_cmd = const:single-val:"SCH","TCH","DRH","CNH","BLD"
+  option   = --type
+}
+field {
+  id       = PROFILE
+  label    = Profile (STARTER boots the stock starter of the OS release)
+  len      = 16
+  type     = STRING
+  required = YES
+  default  = const:STARTER
+  list_cmd = const:single-val:"STARTER","CONVERGED","CONTAINER_HOST","BUILDER"
+  option   = --profile
+}
+field {
+  id       = OS
+  label    = OS release (arch:name:version; F2 lists the synced ones)
+  len      = 24
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick os
+  option   = --os
+}
+field {
+  id       = PIN
+  label    = Pin (empty for the STARTER profile; F2 lists the pins)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick pins
+  option   = --pin
+}
+action { run(argv,confirm,log):hps-menu-op hps-onboard assign %{MAC}%{TYPE}%{PROFILE}%{OS}%{PIN} }

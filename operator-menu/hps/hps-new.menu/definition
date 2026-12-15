@@ -2,6 +2,6 @@ title {
   New cluster
 }
 top {
-  Defining and launching a new cluster comes with a later phase of this menu.
-  Nothing is changed from here.
+  Define the first cluster of this boot server: the questions of the original configure script.
+  Check is a dry run. Create asks first. The answers can be saved to a file and created from it.
 }

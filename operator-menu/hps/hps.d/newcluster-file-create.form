@@ -1,0 +1,18 @@
+title {
+  New cluster: create from a file
+}
+top {
+  The file holds key = value lines (docs/OPERATOR-MENU.md). Enter asks to confirm, then
+  creates the cluster as the form does.
+}
+field {
+  id       = HPS_FILE
+  label    = File
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-new-cluster.conf
+  option   = --file=
+}
+action { run(argv,confirm,log):hps-menu-newcluster file-create%{HPS_FILE} }

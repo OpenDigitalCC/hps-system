@@ -1,0 +1,5 @@
+item {
+  id     = FILE_CHECK
+  descr  = Check a file of answers
+  action = form:hps.d/newcluster-file-check
+}

@@ -1,0 +1,5 @@
+item {
+  id     = FORGET_CHECK
+  descr  = Forget a machine: what would be removed
+  action = form:hps.d/host-forget-check
+}

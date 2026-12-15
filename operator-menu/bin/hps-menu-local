@@ -1,0 +1,183 @@
+#!/usr/bin/env perl
+# hps-menu-local: the root half of the HPS Console TUI inside the boot server container (docs/OPERATOR-MENU.md).
+# It is the one program the menu's web account may run as root (sudo allows exactly this path), and the program
+# hps-menu-op runs when HPS_MENU_OP=local. It does three things and nothing else.
+#
+#   hps-menu-local op [--timeout S] [--input] TOOL [ARG ...]
+#       Runs one ips-admin tool through the gate the operator API runs for every request,
+#       ips-admin/ips-admin-exec TOOL ARG ..., as the agent's own run does: the same table of tools, the same
+#       argument rule, the same narrowing of a tool to its open verbs, the same freeze rule and the same syslog
+#       lines (the caller is named console-ACCOUNT). The tool must also be a file of the ips-admin directory,
+#       which is the allowlist of the ips-admin agent. Nothing the operator API refuses is run here.
+#   hps-menu-local state
+#       Prints `unconfigured` or `configured NAME` (the ACTIVE_CLUSTER of the system registry).
+#   hps-menu-local bootstrap (check | create [--start]) OPTION VALUE ...
+#       The first cluster of a boot server that has none. Refused when a cluster is active, so it cannot change
+#       one. check runs scripts/cluster-bootstrap.sh --check (writes nothing); create runs it (no --force, no
+#       --network-add) and, with --start, scripts/cluster-start-services.sh, the start of question 20 of the
+#       original configure script.
+#
+# The environment is rebuilt: nothing of the caller's reaches the tool. Run by sudo (SUDO_USER is set) the program
+# takes no setting from the environment at all; the paths come from /etc/hps-menu/cluster.conf (root's) and the
+# tree under HPS_BASE. The test hooks HPS_MENU_LOCAL_CONF, HPS_MENU_LOCAL_TREE, HPS_MENU_LOCAL_PATH and HPS_BASE work
+# only when it is not.
+use strict;
+use warnings;
+
+my $EXIT_USAGE   = 2;
+my $EXIT_REFUSED = 3;
+my $by_sudo      = defined $ENV{SUDO_USER} && length $ENV{SUDO_USER};
+
+sub fail {
+    my ( $code, $msg ) = @_;
+    print STDERR "hps-menu-local: $msg\n";
+    exit $code;
+}
+
+sub read_conf {
+    my ($file) = @_;
+    my %c;
+    open( my $fh, '<', $file ) or return %c;
+    while ( my $l = <$fh> ) {
+        $c{$1} = $2 if $l =~ /^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$/;
+    }
+    close $fh;
+    return %c;
+}
+
+my %conf = read_conf( ( !$by_sudo && defined $ENV{HPS_MENU_LOCAL_CONF} ) ? $ENV{HPS_MENU_LOCAL_CONF} : '/etc/hps-menu/cluster.conf' );
+my $base = ( !$by_sudo && defined $ENV{HPS_BASE} && length $ENV{HPS_BASE} ) ? $ENV{HPS_BASE} : ( $conf{HPS_MENU_HPS_BASE} // '/srv' );
+fail( $EXIT_USAGE, "HPS_BASE is not an absolute path: $base" ) unless $base =~ m{\A/[A-Za-z0-9_./-]*\z} && $base !~ /\.\./;
+my $tree = ( !$by_sudo && defined $ENV{HPS_MENU_LOCAL_TREE} && length $ENV{HPS_MENU_LOCAL_TREE} ) ? $ENV{HPS_MENU_LOCAL_TREE} : "$base/hps-system";
+fail( $EXIT_USAGE, "the hps-system tree is not an absolute path: $tree" ) unless $tree =~ m{\A/[A-Za-z0-9_./-]*\z} && $tree !~ /\.\./;
+
+sub config_base {
+    my $cb = "$base/hps-config";
+    if ( open( my $fh, '<', "$base/hps.conf" ) ) {
+        while ( my $l = <$fh> ) {
+            $cb = $1 if $l =~ /^\s*(?:export\s+)?HPS_CONFIG_BASE="?([^"\s]+)"?\s*$/;
+        }
+        close $fh;
+    }
+    return $cb;
+}
+
+# active_cluster(): the name, or undef when no cluster is active
+sub active_cluster {
+    my $f = config_base() . '/system.db/ACTIVE_CLUSTER.json';
+    open( my $fh, '<', $f ) or return;
+    local $/;
+    my $t = <$fh> // q{};
+    close $fh;
+    $t =~ s/\A\s*"?//;
+    $t =~ s/"?\s*\z//;
+    return $t =~ /\A[A-Za-z][A-Za-z0-9-]{0,62}\z/ ? $t : undef;
+}
+
+sub caller_name {
+    my $u = $by_sudo ? $ENV{SUDO_USER} : ( getpwuid($<) // 'root' );
+    $u =~ s/[^A-Za-z0-9._@-]/_/g;
+    return substr( "console-$u", 0, 64 );
+}
+
+sub clean_env {
+    my $path = ( !$by_sudo && defined $ENV{HPS_MENU_LOCAL_PATH} && length $ENV{HPS_MENU_LOCAL_PATH} )
+        ? $ENV{HPS_MENU_LOCAL_PATH}
+        : '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+    %ENV = ( PATH => $path, HPS_BASE => $base, HOME => '/root', LC_ALL => 'C' );
+    $ENV{ENVEXEC_CALLER_NAME} = caller_name();
+    return;
+}
+
+sub find_in_path {
+    my ($name) = @_;
+    for my $d ( split /:/, $ENV{PATH} // '' ) {
+        return "$d/$name" if length $d && -f "$d/$name" && -x _;
+    }
+    return;
+}
+
+sub cmd_op {
+    my (@a) = @_;
+    my ( $timeout, $input ) = ( 120, 0 );
+    while ( @a && $a[0] =~ /\A--/ ) {
+        my $o = shift @a;
+        if    ( $o eq '--timeout' ) { $timeout = shift @a // q{} }
+        elsif ( $o eq '--input' )   { $input   = 1 }
+        elsif ( $o eq '--' )        { last }
+        else                        { fail( $EXIT_USAGE, "unknown option $o" ) }
+    }
+    fail( $EXIT_USAGE, "the timeout must be a whole number of seconds from 1 to 86400, not '$timeout'" )
+        unless $timeout =~ /\A[0-9]{1,5}\z/ && $timeout >= 1 && $timeout <= 86400;
+    my $tool = shift @a;
+    fail( $EXIT_USAGE, 'no tool named' ) unless defined $tool;
+    fail( $EXIT_USAGE, "not an ips-admin tool name: $tool" ) unless $tool =~ /\A[a-z][a-z0-9-]{1,63}\z/;
+    my $wrapper = "$tree/ips-admin/$tool";
+    fail( $EXIT_USAGE, "not an ips-admin tool: $tool" ) unless -f $wrapper && -x _;
+    my $gate = "$tree/ips-admin/ips-admin-exec";
+    fail( $EXIT_USAGE, "the ips-admin gate is missing: $gate" ) unless -f $gate && -x _;
+    clean_env();
+    unless ($input) {
+        open( STDIN, '<', '/dev/null' ) or fail( 70, "cannot reopen standard input: $!" );
+    }
+    my @cmd = ( 'timeout', '--kill-after=5', $timeout, $gate, $tool, @a );
+    # as the agent's profile does: nothing run from here can gain privileges
+    my $setpriv = find_in_path('setpriv');
+    unshift @cmd, $setpriv, '--no-new-privs' if defined $setpriv;
+    exec { $cmd[0] } @cmd or fail( 127, "cannot run the gate: $!" );
+    return 127;
+}
+
+sub cmd_state {
+    my $c = active_cluster();
+    print defined $c ? "configured $c\n" : "unconfigured\n";
+    return 0;
+}
+
+my %BOOT_OPT = map { $_ => 1 } qw(--name --dhcp-iface --network --ips-ip --dhcp-range --static-range --reserve
+    --dns-domain --description --storage-network --time-upstream);
+
+sub cmd_bootstrap {
+    my ( $mode, @a ) = @_;
+    fail( $EXIT_USAGE, 'usage: hps-menu-local bootstrap (check | create [--start]) OPTION VALUE ...' )
+        unless defined $mode && ( $mode eq 'check' || $mode eq 'create' );
+    my $start = 0;
+    if ( $mode eq 'create' && @a && $a[0] eq '--start' ) { shift @a; $start = 1 }
+    my $have = active_cluster();
+    fail( $EXIT_REFUSED, "a cluster already exists: $have (New cluster is for a boot server that has none)" ) if defined $have;
+    fail( $EXIT_USAGE, 'the options come as OPTION VALUE pairs' ) if @a % 2;
+    my %seen;
+    for ( my $i = 0 ; $i < @a ; $i += 2 ) {
+        my ( $o, $v ) = @a[ $i, $i + 1 ];
+        fail( $EXIT_USAGE, "the option $o is not open here" ) unless $BOOT_OPT{$o};
+        fail( $EXIT_USAGE, "$o is given twice" ) if $seen{$o}++;
+        fail( $EXIT_USAGE, "the value of $o has a line break or a NUL" ) if $v =~ /[\0\r\n]/;
+    }
+    my $script = "$tree/scripts/cluster-bootstrap.sh";
+    fail( $EXIT_USAGE, "not found: $script" ) unless -f $script && -x _;
+    clean_env();
+    open( STDIN, '<', '/dev/null' ) or fail( 70, "cannot reopen standard input: $!" );
+    if ( $mode eq 'check' ) {
+        exec { $script } $script, '--check', @a or fail( 127, "cannot run $script: $!" );
+    }
+    $| = 1;
+    my $rc = system( { $script } $script, @a );
+    $rc = $rc == -1 ? 127 : ( $rc & 127 ? 128 + ( $rc & 127 ) : $rc >> 8 );
+    return $rc if $rc != 0 || !$start;
+    my $svc = "$tree/scripts/cluster-start-services.sh";
+    fail( $EXIT_USAGE, "not found: $svc" ) unless -f $svc && -x _;
+    print "Starting the cluster's services.\n";
+    $rc = system( { $svc } $svc );
+    return $rc == -1 ? 127 : ( $rc & 127 ? 128 + ( $rc & 127 ) : $rc >> 8 );
+}
+
+sub main {
+    my ( $verb, @a ) = @_;
+    return cmd_op(@a)        if defined $verb && $verb eq 'op';
+    return cmd_state()       if defined $verb && $verb eq 'state';
+    return cmd_bootstrap(@a) if defined $verb && $verb eq 'bootstrap';
+    print STDERR "usage: hps-menu-local (op | state | bootstrap) [ARG ...]\n";
+    return $EXIT_USAGE;
+}
+
+exit main(@ARGV);

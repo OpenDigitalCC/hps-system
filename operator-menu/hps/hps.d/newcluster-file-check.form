@@ -1,0 +1,18 @@
+title {
+  New cluster: check a file
+}
+top {
+  The file holds key = value lines (docs/OPERATOR-MENU.md). Enter runs a dry run;
+  nothing is written.
+}
+field {
+  id       = HPS_FILE
+  label    = File
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-new-cluster.conf
+  option   = --file=
+}
+action { run(argv):hps-menu-newcluster file-check%{HPS_FILE} }

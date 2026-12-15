@@ -5,6 +5,14 @@
 #   hosts       every host of the registry: its name (its MAC when it has none) and its address
 #   workloads   every recorded workload: its name, its state and its project
 #   issues      the unresolved issues: the id, the severity and the summary
+#   held        the held machines (audited, waiting for a role): the MAC and the time of the audit
+#   pins        the pins of the boot server: the pin and the profiles it holds
+#   os          the OS releases synced as starters: arch:name:version
+#   default-os  one line: the OS of the newest synced starter (nothing when none is synced)
+#   interfaces  the interfaces of this machine that have an IPv4 address: the name and the address/prefix
+#
+# The kinds held, pins and os are read through the operator client of the account (hps-menu-op); interfaces
+# and default-os read the machine (ip -4 -o addr show) and the same client.
 #
 # It calls the verb through hps-menu-op (the one beside it), so it uses the same cluster as every item.
 # When the call fails, the call's error text and exit status are passed on and ccfe shows them.
@@ -17,7 +25,26 @@ my %KIND = (
     hosts     => { argv => [qw(hps-onboard reservations --json)], list => 'hosts',     tolerate => 1 },
     workloads => { argv => [qw(hps-workload list --json)],        list => 'workloads' },
     issues    => { argv => [qw(hps-issues list --json)],          list => 'issues' },
+    held      => { argv => [qw(hps-onboard list --json)],         list => undef },
+    pins      => { argv => [qw(hps-pins list --json)],            list => undef },
+    os        => { argv => [qw(hps-starter list --json)],         list => undef },
 );
+
+# interfaces(): [ { value => NAME, descr => ADDR/PREFIX } ] of the interfaces with an IPv4 address, lo left out
+sub interfaces {
+    my $ip = $ENV{HPS_MENU_IP} // 'ip';
+    open( my $out, '-|', $ip, '-4', '-o', 'addr', 'show' ) or return;
+    my ( @rows, %seen );
+    while ( my $l = <$out> ) {
+        next unless $l =~ /\A\d+:\s+(\S+)\s+inet\s+(\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2})\b/;
+        my ( $n, $a ) = ( $1, $2 );
+        $n =~ s/\@.*\z//;
+        next if $n eq 'lo' || $seen{$n}++;
+        push @rows, { value => $n, descr => $a };
+    }
+    close $out;
+    return \@rows;
+}
 
 # row_for(KIND, ROW): one { value, descr } pair, or nothing for a row with no usable name.
 sub row_for {
@@ -32,6 +59,20 @@ sub row_for {
         my $v = $nz->( $r->{name} ) // return;
         return { value => $v, descr => join( q{ }, grep { defined } $nz->( $r->{state} ), $nz->( $r->{project} ) ) };
     }
+    if ( $kind eq 'held' ) {
+        my $v = $nz->( $r->{mac} ) // return;
+        return { value => $v, descr => defined $nz->( $r->{audit_at} ) ? "audited $r->{audit_at}" : 'not audited yet' };
+    }
+    if ( $kind eq 'pins' ) {
+        my $v = $nz->( $r->{pin} ) // return;
+        my @p = ref $r->{profiles} eq 'ARRAY' ? grep { defined && !ref } @{ $r->{profiles} } : ();
+        return { value => $v, descr => join( q{ }, @p, ( $r->{latest} ? ('(latest)') : () ) ) };
+    }
+    if ( $kind eq 'os' ) {
+        my ( $os, $ver ) = ( $nz->( $r->{os} ), $nz->( $r->{version} ) );
+        return unless defined $os && defined $ver;
+        return { value => "x86_64:$os:$ver", descr => join( q{ }, grep { defined } $nz->( $r->{kind} ), $nz->( $r->{release} ) ) };
+    }
     my $v = $nz->( $r->{id} ) // return;
     my $text = join( q{ }, grep { defined } $nz->( $r->{severity} ), $nz->( $r->{summary} ) );
     $text =~ s/\s+/ /g;
@@ -42,14 +83,37 @@ sub row_for {
 sub flatten {
     my ( $kind, $text ) = @_;
     my $data = eval { JSON::PP->new->decode($text) };
-    return unless ref $data eq 'HASH' && ref $data->{ $KIND{$kind}{list} } eq 'ARRAY';
-    return [ grep { defined } map { row_for( $kind, $_ ) } @{ $data->{ $KIND{$kind}{list} } } ];
+    my $rows;
+    if ( defined $KIND{$kind}{list} ) {
+        $rows = $data->{ $KIND{$kind}{list} } if ref $data eq 'HASH';
+    }
+    else {
+        $rows = $data;    # the verb prints a bare array
+    }
+    return unless ref $rows eq 'ARRAY';
+    return [ grep { defined } map { row_for( $kind, $_ ) } @{$rows} ];
 }
 
 sub main {
     my ($kind) = @_;
+    if ( defined $kind && $kind eq 'interfaces' ) {
+        my $rows = interfaces();
+        if ( !$rows ) { print STDERR "hps-menu-pick: cannot list the interfaces (the ip command)\n"; return 1 }
+        print JSON::PP->new->canonical->encode($rows), "\n";
+        return 0;
+    }
+    if ( defined $kind && $kind eq 'default-os' ) {
+        # the newest synced release; nothing printed when none is synced or the call fails (the field is then empty)
+        my $op = $ENV{HPS_MENU_PICK_OP} // "$Bin/hps-menu-op";
+        open( my $out, '-|', $op, qw(hps-starter list --json) ) or return 0;
+        my $text = do { local $/; <$out> } // q{};
+        close $out;
+        my $rows = $? == 0 ? flatten( 'os', $text ) : undef;
+        print $rows->[-1]{value}, "\n" if $rows && @{$rows};
+        return 0;
+    }
     if ( !defined $kind || !$KIND{$kind} ) {
-        print STDERR 'usage: hps-menu-pick (' . join( '|', sort keys %KIND ) . ")\n";
+        print STDERR 'usage: hps-menu-pick (' . join( '|', ( sort keys %KIND ), 'interfaces', 'default-os' ) . ")\n";
         return 2;
     }
     my $op = $ENV{HPS_MENU_PICK_OP} // "$Bin/hps-menu-op";

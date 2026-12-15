@@ -67,10 +67,19 @@ objects() {
   [ "${#lines[@]}" -eq 3 ]
 }
 
-@test "New cluster only says that it comes later: it opens a text and a way back, and runs nothing" {
+@test "New cluster opens its state, the five forms (check, create, save, check a file, create from a file) and a way back" {
   run grep -h 'action' "$TREE"/hps-new.menu/*.item
-  [ "$output" = "  action = menu:hps" ]
-  grep -q 'comes with a later phase' "$TREE/hps-new.menu/definition"
+  [ "$output" = $'  action = run(argv):hps-menu-newcluster state\n  action = form:hps.d/newcluster-check\n  action = form:hps.d/newcluster-create\n  action = form:hps.d/newcluster-save\n  action = form:hps.d/newcluster-file-check\n  action = form:hps.d/newcluster-file-create\n  action = menu:hps' ]
+}
+
+@test "the actions that change the cluster or the registry ask first: create, create from a file, role, forget" {
+  local f
+  for f in newcluster-create newcluster-file-create host-role host-forget; do
+    grep -q '^action { run(argv,confirm,log):' "$TREE/hps.d/$f.form"
+  done
+  for f in newcluster-check newcluster-save newcluster-file-check host-forget-check; do
+    ! grep -q 'confirm' "$TREE/hps.d/$f.form"
+  done
 }
 
 @test "no action goes through a shell, and none hands over the terminal" {

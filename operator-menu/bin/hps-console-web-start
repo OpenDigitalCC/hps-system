@@ -1,0 +1,50 @@
+#!/bin/bash
+#===============================================================================
+# hps-console-web-start [--print]
+# -------------------------------
+# The command of the supervisor program hps-console-web: ccfe-web for the ccfe instance hps,
+# the HPS Console TUI in a browser (docs/OPERATOR-MENU.md).
+#
+# Started by root, ccfe-web serves the accounts of the system, each session run as that account
+# (ccfe-web(1), "Who may log in"); --users hpsconsole limits it to the one account of the image.
+# The login is PAM (--auth pam). Off loopback it serves https with a self-signed certificate,
+# made at first use under HOME; HOME is ${HPS_BASE}/console-web (root only), so the certificate
+# stays the same across containers that share the volume.
+#
+# Environment:
+#   HPS_CONSOLE_WEB_LISTEN  ADDRESS:PORT to serve on, default 0.0.0.0:8017 (all addresses). An
+#                           address that is not of the form ADDRESS:PORT is reported and the
+#                           default is used.
+#   HPS_CONSOLE_WEB_USER    the account that may log in, default hpsconsole (the account the
+#                           image carries; hps-console-install creates it)
+#   HPS_BASE                default /srv
+#
+# --print writes the command line that would run and starts nothing.
+#===============================================================================
+set -euo pipefail
+
+default_listen="0.0.0.0:8017"
+listen="${HPS_CONSOLE_WEB_LISTEN:-$default_listen}"
+if [[ ! "$listen" =~ ^(\[[0-9A-Fa-f:.]+\]|[0-9]{1,3}(\.[0-9]{1,3}){3}|[A-Za-z0-9.-]+):[0-9]{1,5}$ ]]; then
+  echo "hps-console-web-start: HPS_CONSOLE_WEB_LISTEN is not ADDRESS:PORT; using $default_listen" >&2
+  listen="$default_listen"
+fi
+account="${HPS_CONSOLE_WEB_USER:-hpsconsole}"
+if [[ ! "$account" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+  echo "hps-console-web-start: HPS_CONSOLE_WEB_USER is not an account name" >&2
+  exit 2
+fi
+
+args=(--auth pam --users "$account" --listen "$listen" hps)
+
+if [[ "${1:-}" == "--print" ]]; then
+  echo "ccfe-web ${args[*]}"
+  exit 0
+fi
+
+base="${HPS_BASE:-/srv}"
+home="$base/console-web"
+install -d -m 0700 "$home"
+export HOME="$home"
+echo "hps-console-web-start: ccfe-web ${args[*]}"
+exec ccfe-web "${args[@]}"
