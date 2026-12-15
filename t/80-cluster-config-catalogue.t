@@ -73,6 +73,7 @@ is(scalar(keys %by_key), scalar(HPS::ClusterConfig::questions()), 'no key appear
 open(my $fh, '<', "$Bin/../scripts/cluster-bootstrap.sh") or die $!;
 my $boot = do { local $/; <$fh> };
 close $fh;
+$boot =~ s/\$\{vlan\}/31/g;    # the storage networks are written in a loop over the VLANs from 31: scan them as the first
 my %boot_keys = map { $_ => 1 } $boot =~ /CLUSTER_CONFIG_PENDING\+=\("([A-Za-z0-9_-]+):/g;
 cmp_ok(scalar(keys %boot_keys), '>=', 25, 'the bootstrap key scan found the keys');
 for my $k (sort keys %boot_keys) {
