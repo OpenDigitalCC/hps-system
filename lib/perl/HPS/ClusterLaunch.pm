@@ -1193,6 +1193,41 @@ sub tell {
     return;
 }
 
+# forget_and_add(HOST, NAME, \@FORGET, \@ADD, FORGET_FIRST): forget the machine (when it is in the registry), then add it. A machine that sits at
+# iPXE asks the boot server every 30 s, and a request that arrives between the forget and the add registers it again (the add says "already
+# in the registry"). When that entry has no TYPE, the machine is forgotten and added again, at most $FORGET_ADD_TRIES times in all, with a
+# pause of $FORGET_ADD_PAUSE seconds on the sequencer's clock. An entry that has a TYPE, or is another MAC of another host, is not touched.
+our $FORGET_ADD_TRIES = 3;
+our $FORGET_ADD_PAUSE = 2;
+
+sub forget_and_add {
+    my ( $self, $h, $name, $forget, $add, $forget_first ) = @_;
+    my ( $r, $exhausted );
+    for my $try ( 1 .. $FORGET_ADD_TRIES ) {
+        if ( $forget_first || $try > 1 ) {
+            my $f = $self->run_verb($forget);
+            $self->fail_step( "$h->{mac} was not forgotten (exit $f->{rc})", verb => $forget, out => $f->{out}, refused => $f->{rc} == 3 ) if $f->{rc} != 0;
+        }
+        $r = $self->run_verb($add);
+        return if $r->{rc} == 0;
+        last unless $r->{out} =~ /already in the registry(?! \(as another MAC)/;
+        my $s = $self->show_host( $h->{mac} );
+        last if $s && length( identity($s)->{TYPE} // q{} );
+        if ( $try < $FORGET_ADD_TRIES ) {
+            $self->note("$h->{mac}: a boot request of the machine registered it again between the forget and the add (try $try of $FORGET_ADD_TRIES); forgetting it again");
+            $self->{sleep}->($FORGET_ADD_PAUSE);
+        }
+        else { $exhausted = 1 }
+    }
+    $self->fail_step(
+        $exhausted
+        ? "$h->{mac} was not added as $name (exit $r->{rc}): after each of $FORGET_ADD_TRIES forgets a boot request of the machine registered it again, so it is in the registry with no state and no type. Run the launch again, it goes on with forget and add"
+        : "$h->{mac} was not added as $name (exit $r->{rc}); it is out of the registry now: put the cause right and run the launch again, it goes on with add",
+        verb => $add, out => $r->{out}, refused => $r->{rc} == 3
+    );
+    return;
+}
+
 # step 10: each storage-class machine becomes a layer host (TYPE BSL, state UNMANAGED, with its address)
 sub step_layer {
     my ($self) = @_;
@@ -1217,7 +1252,13 @@ sub step_layer {
             push @kept, $h->{mac};
             next;
         }
-        if ( $s && $state ne 'HELD' ) { $self->fail_step("$h->{mac} is $state: a storage-class machine must be adopted and audited (HELD) first") }
+        # an entry with no state and no type, in a launch that forgot the machine: a boot request of the machine registered it again
+        # while the forget ran (the machine at iPXE asks every 30 s). It is the same machine, forgotten again below.
+        my $bare = ( $s && !length($state) && !length( $id->{TYPE} // q{} ) && $self->was_forgotten($h) ) ? 1 : 0;
+        $self->note("$h->{mac}: an entry with no state and no type, left by a boot request while it was forgotten; it is forgotten and added again") if $bare;
+        if ( $s && $state ne 'HELD' && !$bare ) {
+            $self->fail_step( "$h->{mac} is " . ( length($state) ? $state : 'in the registry with no state' ) . ': a storage-class machine must be adopted and audited (HELD) first' );
+        }
         my $spec = $self->try_spec($h);
         $self->mark_forgotten($h) if !$self->{dry_run} && $s;
         my @forget = ( 'hps-onboard', 'forget', $h->{mac} );
@@ -1228,13 +1269,7 @@ sub step_layer {
             push @done, "$name $h->{address}";
             next;
         }
-        if ($s) {
-            my $r = $self->run_verb( \@forget );
-            $self->fail_step( "$h->{mac} was not forgotten (exit $r->{rc})", verb => \@forget, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
-        }
-        my $r = $self->run_verb( \@add );
-        $self->fail_step( "$h->{mac} was not added as $name (exit $r->{rc}); it is out of the registry now: put the cause right and run the launch again, it goes on with add", verb => \@add, out => $r->{out}, refused => $r->{rc} == 3 )
-            if $r->{rc} != 0;
+        $self->forget_and_add( $h, $name, \@forget, \@add, $s ? 1 : 0 );
         push @done, "$name $h->{address}";
     }
     return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'added ' . join( ', ', @done ) : () ), ( @kept ? scalar(@kept) . ' already a layer host' : () ) ) };

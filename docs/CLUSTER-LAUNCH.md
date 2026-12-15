@@ -267,6 +267,12 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
       cannot be. Then `hps-onboard forget MAC` and `hps-onboard add MAC --type BSL --hostname NAME --ip ADDRESS`; the
       result is UNMANAGED. A host that has the type BSL already is skipped. `add` refuses (exit 3) a MAC already in the
       registry and an address another host holds; a launch that stopped between `forget` and `add` goes on with `add`.
+      A machine at iPXE asks the boot server every 30 s, so a request can register it again between the `forget` and the
+      `add`; the boot server now registers such a request as a new machine with a state (never a bare entry), and when
+      `add` still says `already in the registry` for an entry with no type, the step runs `forget` and `add` again, at
+      most 3 times, with a pause of 2 seconds. After the third refusal the step fails and says so. An entry found at the
+      start of the step with no state and no type, for a machine the record says was forgotten, is forgotten and added in
+      the same way.
 11. `deploy`
     : For each layer host: `hps-onboard deploy-boot NAME`, `hps-onboard pair-open NAME --seconds 600`, then a wait, up to
       `launch.wait_deploy_boot`, until the host has paired (`ctrl_exec_paired` is a positive number in `hps-onboard show

@@ -30,7 +30,7 @@ sub new {
         running_keys => {},
         macs => [],
         # stage 2: the layer hosts, their deploy, their disks, the VMs and the pools
-        deploy_delay => 60, vm_delay => 30, auto_restart => 1, no_deploy_boot => {}, bmc => {}, forgotten => {}, addr_held => {}, facts => {},
+        deploy_delay => 60, vm_delay => 30, auto_restart => 1, no_deploy_boot => {}, bmc => {}, forgotten => {}, addr_held => {}, facts => {}, race => {},
         vms => [], ext_key_servers => {}, pools => {}, reserved => undef, checked_reserve => undef, pool_fail_first => 0,
         # stage 3: the operator API and its credential, the float of the layer hosts, the freeze and the stand-down. The credential text holds
         # a marker that no output and no record may ever hold.
@@ -147,6 +147,8 @@ sub handle {
         my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
         delete $self->{hosts}{ mk( $h->{mac} ) };
         $self->{forgotten}{ mk( $h->{mac} ) } = 1;
+        # a boot request of the machine in the same second registers it again, bare: no state, no type
+        if ( ( $self->{race}{ mk( $h->{mac} ) } // 0 ) > 0 ) { $self->{race}{ mk( $h->{mac} ) }--; $self->{hosts}{ mk( $h->{mac} ) } = { mac => $h->{mac}, state => q{} } }
         return ok_out("forgot $1\n");
     }
     if ( $line =~ /\Ahps-onboard add (\S+) --type (\S+) --hostname (\S+) --ip (\S+)\z/ ) {
@@ -861,6 +863,59 @@ for my $c (@FAILS) {
     $f->{hosts}{ FakeProduct::mk( $M{4} ) }{state} = 'OFFERED';
     ( $rc, $out ) = launch( q{}, $f, dir => ( launch( file_text( hosts => \@SCH2 ), $f, to => 0 ) )[4], keep_file => 1, from => 10 );
     is( $rc, 1, 'a storage-class machine that is not adopted and audited: exit 1' );
+}
+
+#--- stage 2: a boot request in the same second as the forget (the machine at iPXE asks every 30 s) ---------------------------------------------
+
+my ( $A4, $A5 ) = @M{ 4, 5 };
+{
+    my $m4 = FakeProduct::mk( $M{4} );
+    # one boot request registers the machine again after the forget: the add is refused once, the machine is forgotten and added again
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ], race => { $m4 => 1 } );
+    my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f );
+    is( $rc, 0, 'add refused once as already in the registry: the step goes on, the launch finishes' ) or diag $out;
+    is( $f->count(qr/\Ahps-onboard forget \Q$A4\E\z/), 2, '  the machine was forgotten again' );
+    is( $f->count(qr/\Ahps-onboard add \Q$A4\E /), 2, '  and added again' );
+    is( $f->{hosts}{$m4}{TYPE}, 'BSL', '  and it is a layer host' );
+    like( $out, qr/registered it again between the forget and the add \(try 1 of 3\)/, '  the step says what it did' );
+    is( $f->count(qr/\Ahps-onboard forget \Q$A5\E\z/), 1, '  the other machine was forgotten once' );
+}
+{
+    # three forgets, three boot requests: a clear failure, and the entry on resume is the bare one, which the record says was forgotten
+    my $m4 = FakeProduct::mk( $M{4} );
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ], race => { $m4 => 3 } );
+    my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => \@SCH2 ), $f );
+    is( $rc, 3, 'a machine registered again after every forget: exit 3' );
+    like( $out, qr/^step 10 layer \.\.\. failed .*was not added as bsl-001 \(exit 3\): after each of 3 forgets a boot request of the machine registered it again, so it is in the registry with no state and no type\. Run the launch again/m, '  the text says what happened' );
+    is( $f->count(qr/\Ahps-onboard forget \Q$A4\E\z/), 3, '  it was forgotten three times, no more' );
+    is( $f->count(qr/\Ahps-onboard add \Q$A4\E /), 3, '  and added three times, no more' );
+    is( $f->{hosts}{$m4}{state}, q{}, '  the bare entry stands' );
+    # the next run finds the bare entry at the start of the step: the record says the machine was forgotten, so it is forgotten and added
+    $f->{calls} = [];
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 10 );
+    is( $rc, 0, 'the bare entry on resume: forgotten and added, the launch finishes' ) or diag $out;
+    unlike( $out, qr/must be adopted and audited/, '  it is not refused as not adopted' );
+    like( $out, qr/an entry with no state and no type, left by a boot request while it was forgotten/, '  the step says what it found' );
+    is( $f->count(qr/\Ahps-onboard forget \Q$A4\E\z/), 1, '  one forget' );
+    is( $f->{hosts}{$m4}{TYPE}, 'BSL', '  and it is a layer host' );
+}
+{
+    # a bare entry that the record does not say was forgotten is not touched
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f, to => 4 );
+    $f->{hosts}{ FakeProduct::mk( $M{4} ) }{state} = q{};
+    ( $rc, $out ) = launch( q{}, $f, dir => ( launch( file_text( hosts => \@SCH2 ), $f, to => 0 ) )[4], keep_file => 1, from => 10 );
+    is( $rc, 1, 'a bare entry the launch did not forget: exit 1' );
+    like( $out, qr/is in the registry with no state: a storage-class machine must be adopted and audited \(HELD\) first/, '  the step says so' );
+    is( $f->count(qr/\Ahps-onboard forget /), 0, '  and nothing was forgotten' );
+}
+{
+    # an add that fails for a reason other than the race is not retried
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $f->{addr_held}{'192.0.2.30'} = 1;
+    my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f );
+    is( $f->count(qr/\Ahps-onboard add \Q$A4\E /), 1, 'an add refused for the address is not run again' );
+    is( $f->count(qr/\Ahps-onboard forget \Q$A4\E\z/), 1, '  nor the forget' );
 }
 
 #--- stage 2: the wait is bounded, and the way on ------------------------------------------------------------------------------------------------

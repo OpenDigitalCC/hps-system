@@ -68,6 +68,20 @@ ipxe_boot_from_disk () {
 }
 
 
+# ipxe_register_new_host <mac> <arch>: the registration of a machine the registry does not know. The result is a
+# complete entry (STATE OFFERED or HELD, arch, initialised_at), never a bare one.
+ipxe_register_new_host() {
+  if [[ "$(ipxe_onboard_mode)" == offer ]]; then
+    # Cluster key onboard_new_machines=offer: the machine is OFFERED, not audited; it waits until hps-onboard adopt
+    # or ignore (docs/OPERATOR.md "Adopt, audit, role").
+    host_initialise_config "$1" "$2" OFFERED
+    ipxe_offered_first_seen "$1"
+  else
+    # Unknown hosts are held for onboarding: no menu, audit image only.
+    host_initialise_config "$1" "$2" HELD
+  fi
+}
+
 #===============================================================================
 # ipxe_init_handler
 # -----------------
@@ -131,15 +145,7 @@ ipxe_init_handler() {
       return 1
     fi
     hps_log info "No config found, initialising"
-    if [[ "$(ipxe_onboard_mode)" == offer ]]; then
-      # Cluster key onboard_new_machines=offer: the machine is OFFERED, not audited; it waits until hps-onboard adopt
-      # or ignore (docs/OPERATOR.md "Adopt, audit, role").
-      host_initialise_config "$mac" "$arch" OFFERED
-      ipxe_offered_first_seen "$mac"
-    else
-      # Unknown hosts are held for onboarding: no menu, audit image only.
-      host_initialise_config "$mac" "$arch" HELD
-    fi
+    ipxe_register_new_host "$mac" "$arch"
   fi
 
   if [[ -n "$frozen_line" ]]; then
@@ -166,6 +172,16 @@ ipxe_init_handler() {
     host_registry "$mac" set boot_mac_last "$booted_norm"
   else
     hps_log warn "[$mac] booted MAC '${HPS_BOOT_MAC}' is not recorded for this host: boot_mac_last left as it is"
+  fi
+  # The host can be forgotten (hps-onboard forget) between the existence check above and the writes of last_boot_at
+  # and boot_mac_last: a registry write creates its host, so the entry is then bare, with no STATE and no TYPE, and
+  # a later hps-onboard add of that MAC is refused. Every entry the boot path creates has a STATE; one without it is
+  # that leftover, so it is removed and the machine registered as the new machine it now is.
+  if [[ -z "$frozen_line" && -z "$(host_registry "$mac" get STATE 2> /dev/null)" ]]; then
+    hps_log warn "[$mac] the host was forgotten while this boot was recorded: registering it as a new machine"
+    host_registry "$mac" destroy > /dev/null 2>&1 || true
+    ipxe_register_new_host "$mac" "$arch"
+    host_registry "$mac" set last_boot_at "$(date +%s)"
   fi
   reserved_after="$(host_reserved_mac "$mac" 2> /dev/null)" || reserved_after=""
   if [[ -n "$reserved_after" && "$reserved_after" != "$reserved_before" ]]; then
