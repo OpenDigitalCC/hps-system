@@ -541,7 +541,12 @@ sub heal ($self, $rec) {
             }
         }
         $healed_before = 1 if $r->{state} eq 'healing';
-        if ($res->{attempted} || $o eq 'failed') {
+        if ($o eq 'leave') {
+            # not ours to heal (a host VM): the note is written once, never counted as an attempt
+            $res->{quiet} = 1 if $h->{left};
+            $issues->trail($r, 'check', $res->{detail}) unless $h->{left};
+            $h->{left} = 1;
+        } elsif ($res->{attempted} || $o eq 'failed') {
             $h->{attempts}++;
             $issues->trail($r, 'heal', "attempt $h->{attempts}: $res->{detail}");
         } else {
@@ -553,6 +558,8 @@ sub heal ($self, $rec) {
         } elsif ($o eq 'healing') {
             $issues->set_state($r, 'healing', $r->{kind} eq 'guest-paused' ? 'resumed; checking that it stays up' : 'resync running');
             $h->{next_at} = $now + CHECK_DELAY;
+        } elsif ($o eq 'leave') {
+            $h->{next_at} = $now + $DELAYS[-1];
         } elsif ($o eq 'idle') {
             # nothing to heal while the guest is not started: no try spent, a slow look, a start makes it due
             $h->{next_at} = $now + $DELAYS[-1];
@@ -595,7 +602,7 @@ sub heal ($self, $rec) {
     }
     my $after = $issues->get($rec->{id});
     HPS::GuestHeal::unreadable_event($self, $after, $res->{detail}) if $rec->{kind} eq 'guest-paused' && $res->{outcome} eq 'unreadable';
-    unless ($res->{outcome} eq 'healing' && !$res->{attempted}) {
+    unless (($res->{outcome} eq 'healing' && !$res->{attempted}) || $res->{quiet}) {
         my $text = "hps-issue: heal $rec->{id} $res->{outcome}: " . HPS::Issues::clean_text($res->{detail});
         if ($after->{state} eq 'needs-human') { $issues->event(pri => 'urgent', subject => $rec->{key}, state => 'needs-human', text => $text) }
         else                                  { $issues->_log('info', $text) }

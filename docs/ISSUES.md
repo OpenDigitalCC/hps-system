@@ -295,6 +295,17 @@ a line stopped naming the guest. The healer decides by asking the node
    leg missing, nothing changed) is a failed attempt; any other exit is
    needs-human at once, because the guest may be off.
 
+A host VM of a layer host is not a workload guest. `check_vms` lists every libvirt
+domain of the layer host, so a paused host VM appears in the same figure; the
+issue watcher opens no `guest-paused` issue when the guest is a host VM recorded
+for that host (host and name both match; a registry read, no node call), and
+`host-vm-paused` (below) is its only issue. An issue already open for one is
+left alone by the healer: no node call, no attempt counted, one trail note
+(`tch-3 is a host VM of base-001, not a workload guest: left to host-vm-paused
+(hps-bootstrap host-vm-resume base-001 tch-3 --apply)`), a look every 15 minutes,
+and no escalation. A guest that only shares its name with a host VM of another
+host is healed as above.
+
 Event lines: kind `workload`, subject `<workload>/<vm>` (`<host>/<vm>` without a
 workload), state `paused` while the issue is unresolved (repeated every 50
 minutes), `resumed` or `stopped` when it resolves, `unreadable` when the state
@@ -331,7 +342,8 @@ any other state of the VM in an answer of the layer host (`running`, `shut_off`,
 host-vm-status`, the result names the state), so a person who stops a paused host VM and leaves it off has no stale issue (the `unreachable` issue covers
 the cluster host that is down); so does a registry that no longer records the host VM (removed, or the host no longer a layer host). Such a state
 opens nothing. A layer host that does not answer, or a report cut short, changes nothing. Nothing resumes the VM: the issue is for a person
-(`docs/BOOTSTRAP.md` "A paused host VM"). While the state is frozen the issue cannot be written; the monitor says so once an hour and goes on.
+(`docs/BOOTSTRAP.md` "A paused host VM"). The `guest-paused` healer leaves host VMs alone for the same reason: `vm-resume` on the layer host is the workload
+guest's path and does not know a host VM's disks, so a host VM is never opened as `guest-paused` and never resumed by the healer ("A paused guest", above). While the state is frozen the issue cannot be written; the monitor says so once an hour and goes on.
 
 ## A guest that is not running: guest-not-running
 

@@ -94,4 +94,10 @@ is(scalar $is->list, 2, 'a line that no longer names the guests resolves nothing
 $w->line(ips_line('UNREACHABLE x'), 2026, 11, 1);
 is(scalar $is->list, 2, 'nor does an unreachable host');
 
+# a host VM of this layer host has its own issue kind (host-vm-paused): no guest-paused for it, a workload guest still opens
+$reg->host_set('525400000012', 'host_vms', [ { name => 'tch-3' } ]);
+$w->line(ips_line('WARNING VMS WARNING - no running VMs, 2 paused: tch-3 (ioerror), web (ioerror) | vms=0 paused=2 tch-3_paused_ioerror=1 web_paused_ioerror=1'), 2026, 11, 1);
+ok(!$is->find_open('guest-paused:tch-001:tch-3'), 'a host VM of the layer host: no guest-paused issue');
+ok($is->find_open('guest-paused:tch-001:web'), 'a workload guest on the same host: guest-paused opens');
+
 done_testing;

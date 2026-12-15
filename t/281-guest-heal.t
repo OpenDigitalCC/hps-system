@@ -370,4 +370,36 @@ set_workload();
     $is->resolve($id2, 'test');
 }
 
+#--- a host VM of a layer host is not a workload guest: left alone ---------------------------------------------
+{
+    my $OTHER = '525400bc0777';
+    $reg->host_set($OTHER, 'HOSTNAME', 'base-009');
+    $reg->host_set($OTHER, 'host_vms', [ { name => 't0-app' } ]);    # the same name as the workload guest, on ANOTHER host
+    $reg->host_set($StorageFixture::MAC, 'host_vms', [ { name => 'tch-3' } ]);    # sch-001 is a layer host of tch-3
+    my $id = open_gp(fields => { guest => 'tch-3' });
+    my ($h, $ce) = healer(out => { 'vm-status' => paused_out('ioerror'), 'vm-resume' => "VM tch-3 running\n" });
+    $h->tick;
+    for (1 .. 4) { $now += 1000; $h->tick }
+    is(scalar $ce->calls, 0, 'host VM: no node call over repeated cycles');
+    my $r = $is->get($id);
+    is($r->{heal}{attempts}, 0, 'host VM: no attempt counted');
+    is($r->{state}, 'open', 'host VM: not escalated to needs-human');
+    is($r->{severity}, 'warning', 'host VM: not urgent');
+    my @n = grep { ($_->{detail} // '') =~ /host VM of sch-001/ } @{ $r->{trail} };
+    is(scalar @n, 1, 'host VM: one trail note across cycles');
+    is($n[0]{detail}, 'tch-3 is a host VM of sch-001, not a workload guest: left to host-vm-paused (hps-bootstrap host-vm-resume sch-001 tch-3 --apply)', 'host VM: the note');
+    is(scalar(grep { $_->{event} eq 'escalated' } @{ $r->{trail} }), 0, 'host VM: no escalation in the trail');
+    $is->resolve($id, 'test');
+
+    # the same name on another host's list does not shield a workload guest
+    my $id2 = open_gp();
+    my ($h2, $ce2) = healer(out => { 'vm-status' => paused_out('ioerror'), 'vm-resume' => "VM t0-app running\n" });
+    $h2->tick;
+    due($h2);
+    is_deeply([ map { $_->{script} } $ce2->calls ], [qw(vm-status vm-resume)], 'workload guest named like a host VM of another host: healed as before');
+    $is->resolve($id2, 'test');
+    $reg->host_set($StorageFixture::MAC, 'host_vms', []);
+    $reg->host_set($OTHER, 'host_vms', []);
+}
+
 done_testing;

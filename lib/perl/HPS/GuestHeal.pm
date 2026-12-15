@@ -26,6 +26,9 @@ package HPS::GuestHeal;
 #               than an I/O error, the workload records the VM stopped or
 #               suspended, the pause reason cannot be read, the host is unknown
 #
+#   leave       the guest is a host VM of a layer host (not a workload guest): no node
+#               call, no attempt; noted once in the trail, looked at again slowly
+#
 # Never resumed here: a guest paused for any reason but ioerror, a guest of a
 # workload recorded stopped or suspended, a guest on a host with the key drain,
 # and anything whose state cannot be read.
@@ -35,6 +38,7 @@ use feature qw(signatures);
 no warnings 'experimental::signatures';
 
 use HPS::Event ();
+use HPS::HostVmWatch ();
 use HPS::Issues ();
 use HPS::Registry ();
 
@@ -119,6 +123,11 @@ sub attempt ($heal, $rec) {
     my $mac = $heal->find_host($host)
         or return { outcome => 'human', detail => "host '$host' is not in the registry" };
     my %set;
+
+    # A host VM of a layer host is not a workload guest: host-vm-paused owns it, a person resumes it. No node call.
+    return { outcome => 'leave', detail => "$guest is a host VM of " . HPS::Registry::short_name($host)
+        . ", not a workload guest: left to host-vm-paused (hps-bootstrap host-vm-resume " . HPS::Registry::short_name($host) . " $guest --apply)" }
+        if HPS::HostVmWatch::is_host_vm($heal->_reg, $host, $guest);
 
     # What the records say.
     my ($g, $err) = find_guest($heal, $mac, $guest);

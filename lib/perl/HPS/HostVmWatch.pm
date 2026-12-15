@@ -85,6 +85,16 @@ sub layer_hosts ($reg) {
     return \%out;
 }
 
+# is_host_vm($reg, $host, $vm): true when $vm is one of the host VMs recorded for the layer host $host (the match
+# is host AND name; a registry read, no node call). The healer and the issue watcher use it to keep a host VM out
+# of the workload guest path.
+sub is_host_vm ($reg, $host, $vm) {
+    return 0 unless defined $host && length $host && defined $vm && length $vm;
+    my $short = HPS::Registry::short_name($host);
+    my $layer = eval { layer_hosts($reg) } // return 0;
+    return scalar grep { $_->{host} eq $short && exists $_->{vms}{$vm} } values %$layer;
+}
+
 sub summary ($host, $vm, $reason, $node) {
     return "host VM $vm on layer host $host is paused ($reason)" . (defined $node ? ", so cluster host $node is down" : '')
         . "; read the reason and the QEMU log with hps-bootstrap host-vm-list $host, resume it with hps-bootstrap host-vm-resume $host $vm --apply, or stop and start it";

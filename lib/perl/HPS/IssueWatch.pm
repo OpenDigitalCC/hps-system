@@ -58,6 +58,7 @@ use HPS::Log ();
 use HPS::Freeze ();
 use HPS::Issues ();
 use HPS::Registry ();
+use HPS::HostVmWatch ();
 use HPS::RefusalWatch ();
 
 use constant CATCHUP  => 300;
@@ -385,6 +386,9 @@ sub _act ($self, $a, $rec) {
         return;
     }
     delete $self->{pending}{$key};
+    # A host VM of a layer host is not a workload guest: host-vm-paused (HPS::HostVmWatch) is its only issue.
+    return if $a->{kind} eq 'guest-paused'
+        && HPS::HostVmWatch::is_host_vm($issues->registry, $fields->{host}, $fields->{guest});
     if (my $r = $a->{rule}) {
         if ($r->{after_n} && $r->{after_n} > 1) {
             my $now = $self->{now}->();
