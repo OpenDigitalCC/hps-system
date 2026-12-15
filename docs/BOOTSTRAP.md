@@ -2064,6 +2064,10 @@ skips the reason check only. State that virsh cannot read is exit 1 and never a 
 after `HPS_VM_SETTLE` seconds (default 2); a VM that pauses again is exit 1, and the line points at `host-vm-stop` then `host-vm-start`. Output:
 `HOST-VM resume name=NAME` and `HOST-VM done: NAME is running again`.
 
+A paused host VM is also an issue on the boot server: `hps-monitor` reads `host-vm-status` of every layer host that has host VMs and opens `host-vm-paused`
+(key `host-vm-paused:HOST:NAME`, fields `host`, `vm`, `reason` and `node`, the cluster host the VM is) for each `vm=paused`; it resolves when the VM is seen
+running or no longer recorded (`docs/ISSUES.md`, "A paused host VM"). The issue does not resume anything.
+
 `hps-bootstrap disk-show HOST` reports the cluster VM section only; the host VMs are read with `host-vm-list`. A pool on the whole disks of a storage
 host VM is taken over with `hps-storage adopt-pool` for a cluster VM only: `HPS::Storage::Adopt` reads `cluster_vm`, not `host_vms`.
 

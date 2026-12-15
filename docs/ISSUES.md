@@ -32,7 +32,8 @@ is history.
   every node's log files and the IPS's own `ips/hps/` file (hps-monitor's
   results), opens and resolves issues by the trigger rules, and heals
   mirror-leg, zfs-vdev and guest-paused issues, and (HPS::GuestWatch) opens and resolves
-  guest-not-running issues from hps-monitor's `vms` samples. Its own lines go to syslog (tag `hps`) as
+  guest-not-running issues from hps-monitor's `vms` samples (hps-monitor itself opens and resolves
+  `host-vm-paused`, below). Its own lines go to syslog (tag `hps`) as
   `hps-issue: opened <id> <key>`, `hps-issue: resolved <id> by <...>` and
   `hps-issue: heal <id> <outcome>: <detail>`; supervisor's copy of its output
   is filed under `ips/hps-issue-watch/`.
@@ -50,7 +51,7 @@ sequence from 001 each day).
 | --- | --- |
 | `id` | `20261112-001` |
 | `key` | `<kind>:<value>:<value>...`, the values of the kind's key fields in order, e.g. `mirror-leg:tch-002:probe-tch-002-root` |
-| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `guest-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `ips-check`, `pool-no-redundancy`, `ips-takeover`, `ips-lone-no-router`, `ips-met`, `ips-moved`, `ips-move-frozen`, `warm-not-ready`, `state-lag`, `state-setaside`, or any kind a marker names |
+| `kind` | `mirror-leg`, `storage-path`, `zfs-vdev`, `zfs-pool`, `guest-paused`, `host-vm-paused`, `guest-nic-off-bridge`, `guest-not-running`, `unreachable`, `pair-failed`, `disk-usage`, `ips-check`, `pool-no-redundancy`, `ips-takeover`, `ips-lone-no-router`, `ips-met`, `ips-moved`, `ips-move-frozen`, `warm-not-ready`, `state-lag`, `state-setaside`, or any kind a marker names |
 | `severity` | `warning` or `urgent` |
 | `state` | `open`, `healing`, `needs-human`, `resolved` |
 | `opened_at`, `resolved_at` | ISO UTC; `resolved_at` is null until resolved |
@@ -299,6 +300,36 @@ workload), state `paused` while the issue is unresolved (repeated every 50
 minutes), `resumed` or `stopped` when it resolves, `unreadable` when the state
 cannot be read (`docs/LOGGING.md`). An issue resolved by hand is closed in the
 event view too.
+
+## A paused host VM: host-vm-paused
+
+A host VM of a layer host (`hps-bootstrap host-vm-add`, `docs/BOOTSTRAP.md` "Host VMs") that libvirt has paused is a cluster host that has stopped
+answering, and the boot server shows only `unreachable:<cluster host>`. Kind `host-vm-paused`, warning (as `guest-paused`), key `host` and `vm`
+(`host-vm-paused:<layer host>:<vm>`), fields:
+
+`host`
+:   The layer host that runs the VM, e.g. `base-001`.
+
+`vm`
+:   The host VM's name on that host, e.g. `tch-3`.
+
+`reason`
+:   The token of `host-vm-list` (`ioerror`, `user`, ...), `unknown` when the line has none.
+
+`node`
+:   The cluster host the VM is, e.g. `tch-003`: the registry HOSTNAME of the `registry_mac` in the VM's record. Absent when no registered host has that MAC.
+
+The summary names what to do: `host VM tch-3 on layer host base-001 is paused (ioerror), so cluster host tch-003 is down; read the reason and the QEMU
+log with hps-bootstrap host-vm-list base-001, resume it with hps-bootstrap host-vm-resume base-001 tch-3 --apply, or stop and start it`.
+
+`hps-monitor` carries the check (`HPS::HostVmWatch`), so no daemon, timer or unit is added. In a run of every host (every `monitor_interval_seconds`,
+default 60) the child that calls a layer host with host VMs recorded for `nagios-check` makes one more call, `host-vm-status`, when `nagios-check` was
+answered (an answer of "not permitted" counts). A layer host that does not answer, or whose `host-vm-status` fails, is not judged in that run: no issue
+opens for it and none resolves, and its silence is the `unreachable` issue's business. A host with no host VMs recorded is not asked. The call is bounded
+at 30 s inside the child, beside the calls to the other hosts. A `HOST-VM` line with `vm=paused` opens the issue, or counts a sighting on the open one;
+`vm=running` resolves it (`by monitor: hps-monitor host-vm-status`); so does a registry that no longer records the host VM (removed, or the host no
+longer a layer host). A VM that is shut off or not defined opens nothing and resolves nothing. Nothing resumes the VM: the issue is for a person
+(`docs/BOOTSTRAP.md` "A paused host VM"). While the state is frozen the issue cannot be written; the monitor says so once an hour and goes on.
 
 ## A guest that is not running: guest-not-running
 

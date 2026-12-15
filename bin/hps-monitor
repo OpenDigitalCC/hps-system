@@ -28,13 +28,16 @@ use HPS::Registry;
 use HPS::ClusterConfig;
 use HPS::Monitor;
 use HPS::BMCSensors;
+use HPS::HostVmWatch;
+use HPS::Issues;
 
 $| = 1;
 
 my $PARALLEL     = 8;     # nodes checked at once
 my $HOST_TIMEOUT = 70;    # seconds per node call (the node's own budget is 50)
 my $BMC_TIMEOUT  = 60;    # seconds per BMC check (bin/check_bmc bounds its own call at 45)
-my $IPS_CHECK_TIMEOUT = 90;    # seconds for one run of hps-ips-check (its own probes take 10 to 20)
+my $VM_TIMEOUT   = 30;    # seconds for host-vm-status of a layer host (virsh per VM; the node's own budget is shorter)
+my $IPS_CHECK_TIMEOUT = 90;   # seconds for one run of hps-ips-check (its own probes take 10 to 20)
 my @THRESH = (HPS::Monitor::DISK_WARN, HPS::Monitor::DISK_CRIT);    # this run's disk grades
 
 sub usage {
@@ -146,9 +149,11 @@ sub agent_names {
 
 # call_host($host): (rc, stdout, stderr) of the runner bounded by $HOST_TIMEOUT.
 sub call_host {
-    my ($host, $dir, $idx) = @_;
+    my ($host, $dir, $idx, $script, $timeout) = @_;
+    my @script = defined $script ? ($script) : ('nagios-check', '--all');
+    $timeout //= $HOST_TIMEOUT;
     my $runner = $ENV{HPS_MONITOR_RUN} // "$RealBin/../scripts/hps-run.sh";
-    my $errf   = "$dir/$idx.err";
+    my $errf   = "$dir/$idx" . (defined $script ? ".$script" : '') . ".err";
     pipe(my $rd, my $wr) or return (1, '', "pipe: $!");
     my $pid = fork();
     return (1, '', "fork: $!") unless defined $pid;
@@ -157,7 +162,7 @@ sub call_host {
         open(STDIN,  '<',  '/dev/null') or exit 126;
         open(STDOUT, '>&', $wr)         or exit 126;
         open(STDERR, '>',  $errf)       or exit 126;
-        my @argv = ('timeout', '-k', '5', $HOST_TIMEOUT, $runner, '--json', $host, 'nagios-check', '--all');
+        my @argv = ('timeout', '-k', '5', $timeout, $runner, '--json', $host, @script);
         { exec { $argv[0] } @argv; }
         print STDERR "cannot run timeout: $!\n";
         exit 127;
@@ -245,11 +250,43 @@ sub emit_bmc {
 }
 
 sub check_host {
-    my ($host, $dir, $idx) = @_;
+    my ($host, $dir, $idx, $layer) = @_;
     my $t0 = time;
     my ($rc, $out, $err) = call_host($host, $dir, $idx);
     my $parsed = HPS::Monitor::regrade(HPS::Monitor::parse_reply($rc, $out, $err), @THRESH);
-    return [ HPS::Monitor::host_lines($host, $parsed, time - $t0) ];
+    my $lines = [ HPS::Monitor::host_lines($host, $parsed, time - $t0) ];
+    # A layer host that has host VMs, and answered: one more call, host-vm-status (HPS::HostVmWatch). The answer goes
+    # to a file of its own; an unanswered or failed call leaves no file, which the reconciliation reads as "unknown".
+    if ($layer && !defined $parsed->{unreachable}) {
+        my ($vrc, $vout) = eval { call_host($host, $dir, $idx, 'host-vm-status', $VM_TIMEOUT) };
+        my $stdout = defined $vrc ? HPS::HostVmWatch::report($vrc, $vout) : undef;
+        if (defined $stdout && open(my $fh, '>', "$dir/$idx.vm")) { print {$fh} $stdout; close $fh }
+    }
+    return $lines;
+}
+
+# host_vm_issues($reg, $dir, \%idx_of_mac, $memo): the issues of paused host VMs from the answers the children
+# left in $dir (HPS::HostVmWatch::reconcile). It never dies: a register that cannot be written (frozen state) is
+# said once an hour and the monitor goes on.
+sub host_vm_issues {
+    my ($reg, $dir, $idx_of, $memo) = @_;
+    my %answers;
+    for my $mac (keys %$idx_of) {
+        open(my $fh, '<', "$dir/$idx_of->{$mac}.vm") or next;
+        local $/;
+        $answers{$mac} = <$fh>;
+        close $fh;
+    }
+    my $ok = eval { HPS::HostVmWatch::reconcile($reg, HPS::Issues->new(registry => $reg), \%answers); 1 };
+    if (!$ok) {
+        my $why = ref $@ && $@->can('message') ? $@->message : ($@ // 'unknown error') =~ s/\s+/ /gr;
+        my $last = $memo ? $memo->{_hvm_said} // 0 : 0;
+        if (time - $last >= 3600) {
+            $memo->{_hvm_said} = time if $memo;
+            emit('warning', "hps-monitor: host VM issues not updated: $why");
+        }
+    }
+    return;
 }
 
 # run_once([\%memo], @hosts): with a memo (the loop), unreachable hosts are
@@ -300,10 +337,20 @@ sub run_once {
         delete $targets->{$_} for grep { !$want{$_} } keys %$targets;
     }
     my $bmc_pid = start_bmc($dir, $targets);
+    # Layer hosts that have host VMs recorded (a full run only): each is asked host-vm-status once, beside its nagios-check.
+    my (%layer_fqdn, %vm_idx);
+    if ($all) {
+        my $lay = eval { HPS::HostVmWatch::layer_hosts($reg) } // {};
+        for my $mac (keys %$lay) {
+            my $f = eval { $reg->fqdn($mac) };
+            $layer_fqdn{$f} = $mac if defined $f;
+        }
+    }
     my %running;
     my $i = 0;
     for my $host (@hosts) {
         my $idx = $i++;
+        $vm_idx{ $layer_fqdn{$host} } = $idx if exists $layer_fqdn{$host};
         while (keys %running >= $PARALLEL) {
             my $p = waitpid(-1, 0);
             delete $running{$p};
@@ -311,7 +358,7 @@ sub run_once {
         my $pid = fork();
         die "fork failed: $!\n" unless defined $pid;
         if (!$pid) {
-            my $lines = eval { check_host($host, $dir, $idx) } // [ [ 'err', "hps-monitor: host=$host state=UNREACHABLE internal error: " . ($@ =~ s/\s+/ /gr) ] ];
+            my $lines = eval { check_host($host, $dir, $idx, exists $layer_fqdn{$host}) } // [ [ 'err', "hps-monitor: host=$host state=UNREACHABLE internal error: " . ($@ =~ s/\s+/ /gr) ] ];
             open(my $fh, '>', "$dir/$idx.json") or POSIX::_exit(1);
             print {$fh} JSON::PP::encode_json($lines);
             close $fh;
@@ -324,6 +371,7 @@ sub run_once {
         last if $p < 0;
         delete $running{$p};
     }
+    host_vm_issues($reg, $dir, \%vm_idx, $memo) if $all;
     my %bmc = bmc_results($bmc_pid, $dir, $targets);
     for my $idx (0 .. $#hosts) {
         my $lines = [ [ 'err', "hps-monitor: host=$hosts[$idx] state=UNREACHABLE no result recorded" ] ];

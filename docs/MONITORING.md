@@ -219,6 +219,11 @@ A guest recorded running that is in neither list is shut off or not defined; the
 healer resumes it once its disks are healthy (`docs/ISSUES.md`, "A paused
 guest"). A guest that is resumed leaves `paused` at the next run.
 
+A layer host's host VMs are libvirt guests of that host, and a host VM that libvirt paused is a cluster host that is down. In a run of every host,
+`hps-monitor` also calls `host-vm-status` on each layer host that has host VMs recorded and that answered `nagios-check` (one more call per such
+host and run, bounded at 30 s, in the same child), and opens or resolves a `host-vm-paused` issue from the answer (`docs/ISSUES.md`, "A paused host VM").
+A host that does not answer is skipped, and no issue changes for it.
+
 ### swap
 
 - `swap` (`check_swap_use`): `SwapTotal` and `SwapFree` of `/proc/meminfo`, and
