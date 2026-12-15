@@ -114,6 +114,7 @@ the executor.
 | `hps-issues-input` | `bin/hps-issues` | `resolve`, `note` or `open` with the text taken from the run's input (`input=raw`): `--by -`, `note <id> -`, `--summary -`; a whole sentence, any characters (docs/ISSUES.md) |
 | `hps-pins` | `bin/hps-pins` | - |
 | `hps-ips-check` | `bin/hps-ips-check` | - |
+| `hps-cluster-launch` | `bin/hps-cluster-launch` | not an `ips-admin` script and not an operator API verb: the launch from a definition file is a local route (`hps-menu-local launch`, run in the boot server container), because the path of a file does not pass the plain-token rule; `hps-cluster-launch-input`, the form that would take the file as input, is not built (docs/CLUSTER-LAUNCH.md) |
 | `hps-monitor` | `bin/hps-monitor run` | `run` |
 | `ips-syslog-forward` | `bin/hps-syslog-forward` | `<ipv4> <prefix>`, `off`, `show` |
 | `hps-repo` | `bin/hps-repo` | - (`seed` from the IPS's own cache only: a URL has a `/`; `--profiles a,b`) |

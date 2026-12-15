@@ -1137,6 +1137,27 @@ Operator credentials, run on the IPS.
   answering. Exit 0 ready, 1 not ready (names what does not answer), 3 cannot
   tell, 2 usage. The same check gates `hps-workload start` and `hps-bmc`.
 
+## hps-cluster-launch
+
+`hps-cluster-launch FILE [--check] [--dry-run] [--from-step N] [--to-step N] [--json] [--continue] [--restart]`
+: Takes a boot server from nothing to a cluster with its compute hosts assigned, paired and networked, from a definition
+  file (`operator-menu/examples/cluster.conf`, `docs/CLUSTER-LAUNCH.md`). 11 steps, bounded waits, a record in
+  `$HPS_CONFIG_BASE/launch/NAME.json` that a plain run resumes from. `--check` is step 1 only; `--dry-run` runs reads only.
+  Exit 0 done, 1 a step failed, 2 usage, 3 refused. Run in the boot server container as root; the menu form is
+  New cluster, Launch from a definition file.
+
+`hps-cluster-launch --save FILE`
+: Writes the running cluster as a definition file, mode 0600.
+
+`hps-service-address ensure|remove [--dry-run]`, `hps-service-address status`
+: Adds or removes the boot server's movable address (`cluster-bootstrap.sh --service-address`,
+  `docs/CLUSTER-CONFIG.md`, "The service address"). `ensure` refuses with exit 3 when another machine answers for it.
+  The container runs `ensure` at every start; `hps-bootstrap ips-standdown` runs `remove`.
+
+`hps-menu-hosts waiting [--json]`
+: The machines that wait for a person: offered (adopt or ignore) and held without a role. The top menu item
+  Machines waiting for you.
+
 ## hps-op and hps-run
 
 `hps-op [--ips URL] --cred FILE [--input] [--timeout S] [--json] <tool> [args...]`

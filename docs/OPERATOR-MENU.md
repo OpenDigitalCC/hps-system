@@ -546,6 +546,59 @@ What needs root
   The installation for one account, the files under `~/.config/hps-menu`, the console and `ccfe-web` on the
   loopback address need no root.
 
+# Boot server address and storage networks (New cluster)
+
+Boot server address
+: A field of the Check, Create and Save forms, after Interface. It is the address the cluster's boot server answers on
+  (`--service-address`, `docs/CLUSTER-CONFIG.md`, "The service address"). The default is the interface's own address plus
+  one, offered only when that is inside the network and below the broadcast address; the person checks that no machine
+  has it. Empty: the interface's own address, which cannot move. When the container starts, it adds the
+  address only if no other machine answers for it, and says so when one does.
+
+Storage networks
+: A field after the storage network: how many, 1 to 10 (default 1). More than one needs a /24.
+
+Every New cluster now writes the layout of the provisioning network (`--prov-network`): its own network, bridge `br-prov`,
+uplink `boot`. The Check output shows it under `network layout`. An assignment of a compute host copies that bridge
+to the host's `boot_bridge`, so the layout must exist first.
+
+# Machines waiting for you
+
+The first item of the top menu. Its title is fixed: a ccfe menu title is static text, so the counts are the first line of
+the screen it opens, `Machines waiting for you: N (A offered, B held without a role)`. Below it, the offered machines
+(waiting to be adopted or ignored) and the held machines (waiting for a role), each with one line that says the next step.
+It calls `hps-menu-hosts waiting`, which reads `hps-onboard offered --json` and `hps-onboard list --json` and changes
+nothing. `hps-menu-hosts waiting --json` gives `{offered, held, waiting, machines[{mac, group, next}]}`.
+
+# Launch from a definition file
+
+New cluster, Launch from a definition file. A definition file names the cluster, its settings and its machines
+(`docs/CLUSTER-LAUNCH.md`, with a commented example at `operator-menu/examples/cluster.conf`). Each form asks for one file,
+default `~/hps-cluster.conf`.
+
+Check a definition file
+: Reads the file and checks every key and the New cluster answers. Writes nothing.
+
+Dry run
+: Runs every step with reads only and says what each step would run.
+
+Launch the cluster
+: Asks first, then creates the cluster, adopts and audits the listed machines, assigns their roles and brings up their
+  networks. It waits for the machines and can take a quarter of an hour or more. The output is logged.
+
+Continue a launch
+: Asks first, then resumes the recorded launch at the step that stopped.
+
+The forms call `hps-menu-newcluster launch-check`, `launch-dry`, `launch` and `launch-continue`, which run the local
+client's `launch` verb (`hps-menu-local launch check|dry-run|run|continue FILE`) and so `bin/hps-cluster-launch`. FILE is an
+absolute path of plain characters. The launch is a local route only: a path does not pass the plain-token rule of the
+operator API, and there is no API form of it. New cluster already runs through the local client, so these items work in the
+console inside the boot server container, as New cluster does.
+
+Save the cluster as it is to a definition file
+: New cluster, one form with a file (default `~/hps-cluster.conf`). It writes the running cluster as a definition file
+  (`hps-cluster-launch --save`), with the role of each held machine left empty to be chosen.
+
 # Tests
 
 `scripts/tests/test_om_01_menu_ccfe.bats` checks every menu and form with `ccfe -k -W` and builds the tree with
