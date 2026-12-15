@@ -1,0 +1,19 @@
+title {
+  Save the cluster as it is to a definition file
+}
+top {
+  Writes the running cluster's answers and its machines (by MAC, with the role where one is
+  assigned; a held machine's role is left empty, with the roles its audit allows) to a file
+  (mode 0600). Edit it and launch from it, or keep it as a record.
+}
+field {
+  id       = HPS_FILE
+  label    = File
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-cluster.conf
+  option   = --file=
+}
+action { run(argv):hps-menu-newcluster save-running%{HPS_FILE} }

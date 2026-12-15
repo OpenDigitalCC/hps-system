@@ -1,0 +1,18 @@
+title {
+  Launch: continue from the recorded step
+}
+top {
+  Enter asks to confirm, then runs the launch again from the step that stopped it. The steps
+  that finished are not run again. Refused when no launch is recorded or the file has changed.
+}
+field {
+  id       = HPS_FILE
+  label    = Definition file
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-cluster.conf
+  option   = --file=
+}
+action { run(argv,confirm,log):hps-menu-newcluster launch-continue%{HPS_FILE} }

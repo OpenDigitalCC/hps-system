@@ -1,0 +1,5 @@
+item {
+  id     = DRY
+  descr  = Dry run: what each step would do
+  action = form:hps.d/launch-dry
+}

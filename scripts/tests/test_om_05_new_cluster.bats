@@ -39,19 +39,19 @@ NC() { "$OPBIN/hps-menu-newcluster" "$@"; }
 @test "the sample answers build the exact command of the bootstrap script" {
   run NC check name=lab description='Lab cluster' dns_domain=lab.test interface=eth1 dhcp_range_size=100 storage=yes storage_cidr=10.31.0.0/24
   [ "$status" -eq 0 ]
-  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain lab.test --description Lab cluster --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5" ]
-  [[ "${lines[1]}" == "scripts/cluster-bootstrap.sh --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain lab.test --description 'Lab cluster' --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5" ]]
+  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain lab.test --description Lab cluster --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5 --prov-network" ]
+  [[ "${lines[1]}" == "scripts/cluster-bootstrap.sh --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain lab.test --description 'Lab cluster' --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5 --prov-network" ]]
 }
 
 @test "the defaults: DNS domain cluster.local, a range of 100, the old storage defaults, the description left to the script" {
   run NC check name=lab interface=eth1
   [ "$status" -eq 0 ]
-  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain cluster.local --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5" ]
+  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain cluster.local --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5 --prov-network" ]
 }
 
 @test "no storage network, an explicit range, and a /25 network read from the interface" {
   run NC check name=lab interface=eth3 storage=no dhcp_range_size=20
-  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth3 --network 198.51.100.0/25 --ips-ip 198.51.100.7 --dhcp-range 198.51.100.107-198.51.100.126 --dns-domain cluster.local --onboard-new-machines offer --audit-max-concurrent 5" ]
+  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth3 --network 198.51.100.0/25 --ips-ip 198.51.100.7 --dhcp-range 198.51.100.107-198.51.100.126 --dns-domain cluster.local --onboard-new-machines offer --audit-max-concurrent 5 --prov-network" ]
   rm "$T/boot.log"
   run NC check name=lab interface=eth1 dhcp_range=192.0.2.100-192.0.2.199
   [[ "$(cat "$T/boot.log")" == *"--dhcp-range 192.0.2.100-192.0.2.199 "* ]]
@@ -60,11 +60,11 @@ NC() { "$OPBIN/hps-menu-newcluster" "$@"; }
 @test "create builds the same command, with --start by default, and says what it did" {
   run NC create name=lab interface=eth1
   [ "$status" -eq 0 ]
-  [ "$(cat "$T/boot.log")" = $'--name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain cluster.local --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5\nstarted' ]
+  [ "$(cat "$T/boot.log")" = $'--name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain cluster.local --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5 --prov-network\nstarted' ]
   [[ "$output" == *"The cluster lab is created and its services are started."* ]]
   rm "$T/boot.log"
   run NC create name=lab interface=eth1 start_services=no
-  [ "$(cat "$T/boot.log")" = "--name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain cluster.local --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5" ]
+  [ "$(cat "$T/boot.log")" = "--name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain cluster.local --storage-network 10.31.0.0/24 --onboard-new-machines offer --audit-max-concurrent 5 --prov-network" ]
   [[ "$output" == *"its services are not started"* ]]
 }
 
@@ -131,14 +131,14 @@ NC() { "$OPBIN/hps-menu-newcluster" "$@"; }
   rm "$T/boot.log"
   run NC file-create --file="$T/answers.conf"
   [ "$status" -eq 0 ]
-  [ "$(cat "$T/boot.log")" = $'--name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.205-192.0.2.254 --dns-domain lab.test --description Lab cluster --onboard-new-machines offer --audit-max-concurrent 5\nstarted' ]
+  [ "$(cat "$T/boot.log")" = $'--name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.205-192.0.2.254 --dns-domain lab.test --description Lab cluster --onboard-new-machines offer --audit-max-concurrent 5 --prov-network\nstarted' ]
 }
 
 @test "a file written by hand: comments, spacing, a given network and address, and a refusal of an unknown key or a repeat" {
   printf '# by hand\n\nname=lab\n  interface = eth2\nnetwork = 203.0.113.0/24\nips_ip = 203.0.113.1\nstorage_network = none\n' > "$T/hand.conf"
   run NC file-check --file="$T/hand.conf"
   [ "$status" -eq 0 ]
-  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth2 --network 203.0.113.0/24 --ips-ip 203.0.113.1 --dhcp-range 203.0.113.155-203.0.113.254 --dns-domain cluster.local --onboard-new-machines offer --audit-max-concurrent 5" ]
+  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth2 --network 203.0.113.0/24 --ips-ip 203.0.113.1 --dhcp-range 203.0.113.155-203.0.113.254 --dns-domain cluster.local --onboard-new-machines offer --audit-max-concurrent 5 --prov-network" ]
   printf 'name = lab\ncolour = red\n' > "$T/bad.conf"
   run -1 --separate-stderr NC file-check --file="$T/bad.conf"
   [[ "$stderr" == *"'colour' is not a key of the definition file"* ]]
@@ -156,7 +156,7 @@ NC() { "$OPBIN/hps-menu-newcluster" "$@"; }
   printf '#!/bin/bash\necho "3: eth1    inet 192.0.2.1/24 scope global eth1"\n' > "$T/bin/ip1"
   chmod 0755 "$T/bin/ip1"
   HPS_MENU_IP="$T/bin/ip1" run NC init
-  [ "$output" = "interface=eth1" ]
+  [ "$output" = $'interface=eth1\nservice_address=192.0.2.2' ]
 }
 
 # --- the real script's validation-only mode ---
@@ -207,14 +207,14 @@ NC() { "$OPBIN/hps-menu-newcluster" "$@"; }
 @test "the New cluster forms: the fields of the first questions, in order, with the old defaults" {
   local f="$TREE/hps.d/newcluster-create.form"
   run grep -E '^  id ' "$f"
-  [ "$output" = $'  id       = name\n  id       = description\n  id       = dns_domain\n  id       = interface\n  id       = dhcp_range_size\n  id       = dhcp_range\n  id       = storage\n  id       = storage_cidr\n  id       = start_services\n  id       = onboard_new_machines\n  id       = audit_max_concurrent' ]
+  [ "$output" = $'  id       = name\n  id       = description\n  id       = dns_domain\n  id       = interface\n  id       = service_address\n  id       = dhcp_range_size\n  id       = dhcp_range\n  id       = storage\n  id       = storage_cidr\n  id       = storage_count\n  id       = start_services\n  id       = onboard_new_machines\n  id       = audit_max_concurrent' ]
   grep -q 'default  = const:cluster.local' "$f"
   grep -q 'default  = const:100' "$f"
   grep -q 'default  = const:10.31.0.0/24' "$f"
   grep -q 'default  = const:offer' "$f"
   grep -q 'default  = const:5' "$f"
   grep -q 'list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick interfaces' "$f"
-  grep -q '^action { run(argv,confirm,log):hps-menu-newcluster create%{name}%{description}%{dns_domain}%{interface}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr}%{start_services}%{onboard_new_machines}%{audit_max_concurrent} }$' "$f"
+  grep -q '^action { run(argv,confirm,log):hps-menu-newcluster create%{name}%{description}%{dns_domain}%{interface}%{service_address}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr}%{storage_count}%{start_services}%{onboard_new_machines}%{audit_max_concurrent} }$' "$f"
   grep -q '^action { run(argv):hps-menu-newcluster check%{name}' "$TREE/hps.d/newcluster-check.form"
   ! grep -q confirm "$TREE/hps.d/newcluster-check.form"
   grep -q 'run(argv,confirm,log):hps-menu-newcluster file-create%{HPS_FILE}' "$TREE/hps.d/newcluster-file-create.form"

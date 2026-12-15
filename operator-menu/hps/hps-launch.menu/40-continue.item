@@ -1,0 +1,5 @@
+item {
+  id     = CONTINUE
+  descr  = Continue a launch (from the recorded step)
+  action = form:hps.d/launch-continue
+}

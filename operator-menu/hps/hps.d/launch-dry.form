@@ -1,0 +1,18 @@
+title {
+  Launch: dry run
+}
+top {
+  Each step says what it would run. Only reads and the verbs' own dry runs run; assign has
+  none, so its command is shown. Nothing is changed and the launch is not recorded.
+}
+field {
+  id       = HPS_FILE
+  label    = Definition file
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-cluster.conf
+  option   = --file=
+}
+action { run(argv):hps-menu-newcluster launch-dry%{HPS_FILE} }

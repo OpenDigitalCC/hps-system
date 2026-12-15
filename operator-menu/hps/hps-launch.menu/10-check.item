@@ -1,0 +1,5 @@
+item {
+  id     = CHECK
+  descr  = Check a definition file (writes nothing)
+  action = form:hps.d/launch-check
+}

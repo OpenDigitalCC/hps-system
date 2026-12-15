@@ -1,0 +1,18 @@
+title {
+  Launch: check a definition file
+}
+top {
+  Reads the file and checks every key, every MAC, the roles and the resources (the starter
+  and the audit image). Nothing is written.
+}
+field {
+  id       = HPS_FILE
+  label    = Definition file
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-cluster.conf
+  option   = --file=
+}
+action { run(argv):hps-menu-newcluster launch-check%{HPS_FILE} }

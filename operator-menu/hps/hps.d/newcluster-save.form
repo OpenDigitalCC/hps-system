@@ -44,6 +44,14 @@ field {
   option   = interface=
 }
 field {
+  id       = service_address
+  label    = Boot server address (interface address plus one; empty: the interface's own)
+  len      = 15
+  hscroll  = YES
+  type     = STRING
+  option   = service_address=
+}
+field {
   id       = dhcp_range_size
   label    = DHCP range size (number of addresses)
   len      = 8
@@ -76,6 +84,14 @@ field {
   type     = STRING
   default  = const:10.31.0.0/24
   option   = storage_cidr=
+}
+field {
+  id       = storage_count
+  label    = Storage networks (1 to 10)
+  len      = 2
+  type     = INTEGER
+  default  = const:1
+  option   = storage_count=
 }
 field {
   id       = start_services
@@ -113,4 +129,4 @@ field {
   default  = const:~/hps-new-cluster.conf
   option   = --file=
 }
-action { run(argv):hps-menu-newcluster save%{name}%{description}%{dns_domain}%{interface}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr}%{start_services}%{onboard_new_machines}%{audit_max_concurrent}%{HPS_FILE} }
+action { run(argv):hps-menu-newcluster save%{name}%{description}%{dns_domain}%{interface}%{service_address}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr}%{storage_count}%{start_services}%{onboard_new_machines}%{audit_max_concurrent}%{HPS_FILE} }

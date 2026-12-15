@@ -4,6 +4,9 @@
 #
 #   hps-menu-hosts role-init                 OS=VALUE for the role form (the newest synced OS release)
 #   hps-menu-hosts held                      what the list says, then the held machines (hps-onboard list)
+#   hps-menu-hosts waiting [--json]          the machines that wait for a person: offered (adopt or ignore) plus held without a
+#                                            role (choose one), counts first, the next action of each in one line; --json: the
+#                                            counts and the machines, for any other face
 #   hps-menu-hosts offered [--ignored]       the machines that wait for adopt or ignore (or the ignored ones), for a person
 #   hps-menu-hosts adopt TARGET              hps-onboard adopt TARGET, then one line of what happens next
 #   hps-menu-hosts roles HOST                the audit facts of a held machine and each role it may take, in 80 columns
@@ -23,7 +26,7 @@ my $WIDTH = 78;
 my $op    = $ENV{HPS_MENU_HOSTS_OP} // "$Bin/hps-menu-op";
 
 sub usage {
-    print STDERR "usage: hps-menu-hosts held|role-init|offered [--ignored]|adopt TARGET|roles HOST|assign MAC --type T --profile P --os OS [--pin PIN] [--override yes|no]\n";
+    print STDERR "usage: hps-menu-hosts held|waiting [--json]|role-init|offered [--ignored]|adopt TARGET|roles HOST|assign MAC --type T --profile P --os OS [--pin PIN] [--override yes|no]\n";
     return 2;
 }
 
@@ -131,6 +134,70 @@ sub do_offered {
         printf "    %-11s %s\n", 'First seen', $r->{first_seen} // '-';
         printf "    %-11s %s\n", $ignored ? 'Ignored' : 'Last seen', ( $ignored ? $r->{ignored_at} : $r->{last_seen} ) // '-';
     }
+    return 0;
+}
+
+#--- waiting --------------------------------------------------------------------------------------------------------
+
+# waiting(): the machines that wait for the person: offered ones (adopt or ignore) and held ones (a role). One helper for the
+# top menu item "Machines waiting for you" and for any other face that wants the counts. DATA is
+# { offered => [rows], held => [rows], waiting => N } or undef with the failing call's text and status.
+sub waiting_data {
+    my ( $o, $orc, $otext ) = call_json( 'hps-onboard', 'offered', '--json' );
+    return ( undef, $orc || 1, $otext ) if $orc != 0 || ref $o ne 'HASH' || ref $o->{machines} ne 'ARRAY';
+    my ( $h, $hrc, $htext ) = call_json( 'hps-onboard', 'list', '--json' );
+    return ( undef, $hrc || 1, $htext ) if $hrc != 0 || ref $h ne 'ARRAY';
+    my @offered = grep { ref $_ eq 'HASH' } @{ $o->{machines} };
+    my @held    = grep { ref $_ eq 'HASH' } @{$h};
+    return ( { mode => $o->{mode}, offered => \@offered, held => \@held, waiting => scalar(@offered) + scalar(@held) }, 0, q{} );
+}
+
+sub do_waiting {
+    my ($json) = @_;
+    my ( $d, $rc, $text ) = waiting_data();
+    if ( !$d ) {
+        print STDERR $text if length $text;
+        print STDERR "hps-menu-hosts: the machines that wait could not be counted (exit $rc): is there a cluster? New cluster defines one\n";
+        return $rc;
+    }
+    my @o = @{ $d->{offered} };
+    my @h = @{ $d->{held} };
+    if ($json) {
+        my @m = (
+            ( map { { mac => $_->{mac}, group => 'offered', next => 'adopt or ignore' } } @o ),
+            ( map { { mac => $_->{mac}, group => 'held', next => ( $_->{has_audit} ? 'choose a role' : 'wait for the audit, then choose a role' ) } } @h ),
+        );
+        print JSON::PP->new->canonical->encode( { offered => scalar(@o), held => scalar(@h), waiting => $d->{waiting}, machines => \@m } ), "\n";
+        return 0;
+    }
+    print "Machines waiting for you: $d->{waiting} (" . scalar(@o) . ' offered, ' . scalar(@h) . " held without a role)\n\n";
+    if ( !$d->{waiting} ) {
+        print "Nothing waits. A machine that boots from this server and is not known to it appears here.\n";
+        return 0;
+    }
+    if ( ( $d->{mode} // q{} ) ne 'offer' && !@o ) {
+        print "New machines are audited at once on this cluster, so none are offered.\n\n";
+    }
+    if (@o) {
+        print "OFFERED: new machines that wait to be adopted or ignored\n";
+        for my $r (@o) {
+            my $what = join( q{ }, grep { defined && length } @{$r}{qw(vendor product)} );
+            printf "  %s  %s%s\n", $r->{mac} // '?', $r->{address} // 'no address', length $what ? "  $what" : q{};
+            print "    Next: adopt it to have it audited (Hosts, Adopt), or ignore it (Hosts, Ignore): it then boots from its own disk\n";
+        }
+        print "\n";
+    }
+    if (@h) {
+        print "HELD: adopted machines that wait for a role\n";
+        for my $r (@h) {
+            printf "  %s  %s\n", $r->{mac} // '?', $r->{has_audit} ? "audited $r->{audit_at}" : 'not audited yet';
+            print $r->{has_audit}
+                ? "    Next: choose its role (Hosts, Audit facts and possible roles, then Choose the role of a held machine)\n"
+                : "    Next: wait for its audit; it must boot from this server (Hosts, Held machines shows when it is stored)\n";
+        }
+        print "\n";
+    }
+    print "Hosts, in Manage and status, holds the forms for each step.\n";
     return 0;
 }
 
@@ -259,6 +326,7 @@ sub main {
     $verb //= q{};
     return do_role_init() if $verb eq 'role-init';
     return do_held()      if $verb eq 'held';
+    if ( $verb eq 'waiting' ) { return usage() if @a > 1 || ( @a && $a[0] ne '--json' ); return do_waiting( scalar @a ) }
     if ( $verb eq 'offered' ) { return usage() if @a > 1 || ( @a && $a[0] ne '--ignored' ); return do_offered( scalar @a ) }
     return do_adopt( $a[0] ) if $verb eq 'adopt' && @a == 1;
     return do_roles( $a[0] ) if $verb eq 'roles' && @a == 1;

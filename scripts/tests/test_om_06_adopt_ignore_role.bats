@@ -354,10 +354,10 @@ argv() { sed -n "${1:-1}p" "$T/log/argv.jsonl"; }
 @test "New cluster: the two answers reach the bootstrap command; the defaults are offer and 5" {
   run NC check name=lab interface=eth1 onboard_new_machines=audit audit_max_concurrent=0
   [ "$status" -eq 0 ]
-  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain cluster.local --storage-network 10.31.0.0/24 --onboard-new-machines audit --audit-max-concurrent 0" ]
+  [ "$(cat "$T/boot.log")" = "--check --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1 --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain cluster.local --storage-network 10.31.0.0/24 --onboard-new-machines audit --audit-max-concurrent 0 --prov-network" ]
   rm "$T/boot.log"
   run NC check name=lab interface=eth1
-  [[ "$(cat "$T/boot.log")" == *" --onboard-new-machines offer --audit-max-concurrent 5" ]]
+  [[ "$(cat "$T/boot.log")" == *" --onboard-new-machines offer --audit-max-concurrent 5 --prov-network" ]]
 }
 
 @test "New cluster: bad values are refused before the script runs" {
@@ -388,7 +388,7 @@ argv() { sed -n "${1:-1}p" "$T/log/argv.jsonl"; }
   rm "$T/boot.log"
   NC check name=lab interface=eth1 onboard_new_machines=audit audit_max_concurrent=7 > /dev/null
   [ "$from_file" = "$(cat "$T/boot.log")" ]
-  [[ "$from_file" == *" --onboard-new-machines audit --audit-max-concurrent 7" ]]
+  [[ "$from_file" == *" --onboard-new-machines audit --audit-max-concurrent 7 --prov-network" ]]
   printf 'name = lab\ninterface = eth1\naudit_max_concurrent = lots\n' > "$T/bad.conf"
   run -1 --separate-stderr NC file-check --file="$T/bad.conf"
   [[ "$stderr" == *"0 to 1000"* ]]

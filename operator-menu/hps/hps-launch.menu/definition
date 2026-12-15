@@ -1,0 +1,8 @@
+title {
+  Launch from a definition file
+}
+top {
+  A definition file names the cluster, its settings and its machines (docs/CLUSTER-LAUNCH.md).
+  Check reads it and writes nothing. Dry run says what each step would run. Launch asks first.
+  A launch that stopped resumes where it stopped: Continue a launch.
+}

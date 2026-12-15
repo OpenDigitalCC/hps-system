@@ -1,0 +1,5 @@
+item {
+  id     = RETURN
+  descr  = Return to New cluster
+  action = menu:hps-new
+}

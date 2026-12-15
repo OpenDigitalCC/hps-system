@@ -7,7 +7,12 @@
 #   hps-menu-newcluster create [KEY=VALUE ...]       creates the cluster (scripts/cluster-bootstrap.sh), then starts its services
 #   hps-menu-newcluster save [--file=PATH] [KEY=VALUE ...]     writes the answers as a `key = value` file, mode 0600
 #   hps-menu-newcluster file-check --file=PATH       check, with the answers of a file
-#   hps-menu-newcluster file-create --file=PATH      create, with the answers of a file
+#   hps-menu-newcluster file-create --file=PATH [--no-start]   create, with the answers of a file (--no-start: do not start the services)
+#   hps-menu-newcluster launch-check|launch-dry|launch|launch-continue --file=PATH
+#                                                    the cluster launch from a definition file (hps-cluster-launch, docs/CLUSTER-LAUNCH.md):
+#                                                    the check (step 1 only), a dry run, the launch, and the launch resumed from the recorded step
+#   hps-menu-newcluster save-running [--file=PATH]   writes the running cluster's answers and machines as a definition file
+#   hps-menu-newcluster state --plain                `configured NAME` or `unconfigured`, for a program
 #
 # The form and the file are one route: both give the same answers (the keys below), and everything after that,
 # the command line included, is built from them in one place. The keys of the definition file:
@@ -27,6 +32,17 @@
 #                    ignored (offer), or is audited at once (audit); the cluster key of the same name
 #   audit_max_concurrent  how many audits run at once, 0 to 1000, default 5, 0 means no limit; the cluster key of
 #                    the same name
+#   service_address  optional: the boot server address of the cluster, an address of the network that is not the
+#                    interface's own and not in the DHCP range (docs/CLUSTER-CONFIG.md, "The service address");
+#                    empty: the boot server answers on the interface's own address. The form's default is the
+#                    interface's address plus one
+#   storage_count    how many storage networks, 1 to 10, default 1 (with a storage network)
+#
+# Every cluster this form makes also gets the layout network prov: the cluster's own network, bridge br-prov, uplink
+# boot (cluster-bootstrap.sh --prov-network), which a compute host needs before it is assigned.
+#
+# A definition file with hosts (docs/CLUSTER-LAUNCH.md) also holds the keys host.N.*, adopt and launch.*: this program
+# leaves them to hps-cluster-launch and reads only the keys above.
 #
 # The form gives storage (yes or no) and storage_cidr in place of storage_network. Nothing runs as root here:
 # the root half is hps-menu-local, which refuses all of it when a cluster is already active.
@@ -39,8 +55,9 @@ $| = 1;
 my $DEFAULT_FILE  = '~/hps-new-cluster.conf';
 my $MAX_FILE      = 64 * 1024;
 my $DEFAULT_STORE = '10.31.0.0/24';
-my @FILE_KEYS     = qw(name description dns_domain interface network ips_ip dhcp_range_size dhcp_range storage_network start_services
-    onboard_new_machines audit_max_concurrent);
+my @FILE_KEYS     = qw(name description dns_domain interface network ips_ip service_address dhcp_range_size dhcp_range storage_network
+    storage_count start_services onboard_new_machines audit_max_concurrent);
+my $LAUNCH_KEY    = qr/\A(?:host\.[0-9]+\.[a-z_]+|adopt|launch\.[a-z_]+)\z/;    # the keys of hps-cluster-launch alone
 my $DEFAULT_ONBOARD = 'offer';
 my $DEFAULT_AUDITS  = 5;
 my %IS_KEY        = map { $_ => 1 } @FILE_KEYS;
@@ -69,16 +86,17 @@ sub expand_path {
 # from_args(ARGS): ( \%answers, $file ) from KEY=VALUE arguments (the form) and --file=; an empty value is no answer
 sub from_args {
     my (@args) = @_;
-    my ( %a, $file );
+    my ( %a, $file, $no_start );
     for my $x (@args) {
         if ( $x =~ /\A--file=(.*)\z/s ) { $file = $1; next }
+        if ( $x eq '--no-start' ) { $no_start = 1; next }
         bad("not a KEY=VALUE argument: $x") unless $x =~ /\A([a-z_]+)=(.*)\z/s;
         my ( $k, $v ) = ( $1, $2 );
         bad("the value of $k has a line break") if $v =~ /[\r\n]/;
         bad("$k is given twice") if exists $a{$k};
         $a{$k} = $v if length $v;
     }
-    return ( normalise( \%a ), $file );
+    return ( normalise( \%a ), $file, $no_start );
 }
 
 # from_file(PATH): \%answers of a `key = value` file
@@ -94,8 +112,9 @@ sub from_file {
         $n++;
         $l =~ s/\r?\n\z//;
         next if $l =~ /\A\s*(?:#.*)?\z/;
-        bad("$path line $n is not key = value") unless $l =~ /\A\s*([a-z_]+)\s*=\s*(.*?)\s*\z/;
+        bad("$path line $n is not key = value") unless $l =~ /\A\s*([a-z_][a-z0-9_.]*)\s*=\s*(.*?)\s*\z/;
         my ( $k, $v ) = ( $1, $2 );
+        next if $k =~ $LAUNCH_KEY;
         bad("$path line $n: '$k' is not a key of the definition file (keys: @FILE_KEYS)") unless $IS_KEY{$k};
         bad("$path line $n: $k is given twice") if exists $a{$k};
         $a{$k} = $v if length $v;
@@ -198,12 +217,22 @@ sub build_argv {
     push @argv, '--description', $a->{description} if defined $a->{description};
     my $st = $a->{storage_network} // $DEFAULT_STORE;
     push @argv, '--storage-network', $st unless lc $st eq 'none';
+    if ( defined $a->{storage_count} ) {
+        my $c = $a->{storage_count};
+        bad("storage_count is a whole number from 1 to 10, not '$c'") unless $c =~ /\A[0-9]{1,2}\z/ && $c >= 1 && $c <= 10;
+        push @argv, '--storage-count', $c + 0 unless lc $st eq 'none';
+    }
+    if ( defined $a->{service_address} ) {
+        my $s = $a->{service_address};
+        bad("service_address is an IPv4 address, not '$s'") unless defined ip_int($s);
+        push @argv, '--service-address', $s;
+    }
     my $onboard = $a->{onboard_new_machines} // $DEFAULT_ONBOARD;
     bad("onboard_new_machines is offer or audit, not '$onboard'") unless $onboard =~ /\A(?:offer|audit)\z/;
     my $audits = $a->{audit_max_concurrent} // $DEFAULT_AUDITS;
     bad("audit_max_concurrent is a whole number from 0 to 1000 (0 means no limit), not '$audits'")
         unless $audits =~ /\A[0-9]{1,4}\z/ && $audits <= 1000;
-    push @argv, '--onboard-new-machines', $onboard, '--audit-max-concurrent', $audits + 0;
+    push @argv, '--onboard-new-machines', $onboard, '--audit-max-concurrent', $audits + 0, '--prov-network';
     return @argv;
 }
 
@@ -259,6 +288,8 @@ sub do_run {
     }
     elsif ( !$rc ) {
         print "The cluster $a->{name} is created", ( $start ? ' and its services are started' : '; its services are not started' ), ".\n";
+        print "The boot server answers on $a->{service_address}: the container adds that address to the interface at every start and gives it up when the boot server moves.\n"
+            if defined $a->{service_address};
         print "Manage and status now shows it, and held machines can be given a role.\n";
         print( ( $a->{onboard_new_machines} // $DEFAULT_ONBOARD ) eq 'offer'
             ? "A new machine that boots from it waits under Hosts, New machines (offered), to be adopted or ignored.\n"
@@ -295,18 +326,57 @@ sub do_init {
     my $text = do { local $/; <$out> } // q{};
     close $out;
     my @names = $text =~ /"value":"([^"]+)"/g;
-    print "interface=$names[0]\n" if @names == 1;
+    if ( @names == 1 ) {
+        print "interface=$names[0]\n";
+        my $svc = default_service_address( interface_address( $names[0] ) );
+        print "service_address=$svc\n" if defined $svc;
+    }
     return 0;
+}
+
+# default_service_address(ADDR/PREFIX): the rule of the form's default, the address after the interface's own one, or undef when
+# that is the broadcast address or outside the network (a person then types one, or leaves the field empty)
+sub default_service_address {
+    my ($cidr) = @_;
+    return unless defined $cidr;
+    my ( $addr, $pre, $net, $bc ) = cidr_parts($cidr);
+    return unless defined $addr;
+    my $next = ip_int($addr) + 1;
+    return $next > $net && $next < $bc ? int_ip($next) : undef;
+}
+
+#--- the launch -----------------------------------------------------------------------------------------------------
+
+# do_launch(MODE, FILE): the sequencer through the local client (hps-menu-local launch), which runs it as root
+sub do_launch {
+    my ( $mode, $file ) = @_;
+    my $path = expand_path($file);
+    require File::Spec;
+    $path = File::Spec->rel2abs($path);
+    my @cmd = ( local_cmd(), 'launch', $mode, $path );
+    my %flag = ( check => ' --check', 'dry-run' => ' --dry-run', run => q{}, continue => ' --continue', save => q{} );
+    print "hps-cluster-launch $path$flag{$mode}\n" unless $mode eq 'save';
+    return status_of( system(@cmd) );
 }
 
 sub main {
     my ( $verb, @args ) = @_;
     $verb //= q{};
+    my $launch = sub {
+        my ($mode) = @_;
+        return sub { my ( undef, $f ) = from_args(@args); bad('name the definition file') unless defined $f && length $f; do_launch( $mode, $f ) };
+    };
     my %run = (
         init  => sub { do_init() },
+        'launch-check'    => $launch->('check'),
+        'launch-dry'      => $launch->('dry-run'),
+        launch            => $launch->('run'),
+        'launch-continue' => $launch->('continue'),
+        'save-running'    => sub { my ( undef, $f ) = from_args(@args); do_launch( 'save', ( defined $f && length $f ) ? $f : '~/hps-cluster.conf' ) },
         state => sub {
             my ( $have, $rc ) = do_state();
             return $rc if $rc;
+            if ( @args && $args[0] eq '--plain' ) { print defined $have ? "configured $have\n" : "unconfigured\n"; return 0 }
             print defined $have
                 ? "A cluster already exists: $have. New cluster is for a boot server that has none; use Cluster settings and Manage and status.\n"
                 : "This boot server has no cluster yet. New cluster defines the first one.\n";
@@ -316,7 +386,13 @@ sub main {
         create        => sub { my ($a) = from_args(@args); do_run( 'create', $a ) },
         save          => sub { my ( $a, $f ) = from_args(@args); do_save( $a, $f ) },
         'file-check'  => sub { my ( undef, $f ) = from_args(@args); bad('name the file to load') unless defined $f && length $f; do_run( 'check',  from_file($f) ) },
-        'file-create' => sub { my ( undef, $f ) = from_args(@args); bad('name the file to load') unless defined $f && length $f; do_run( 'create', from_file($f) ) },
+        'file-create' => sub {
+            my ( undef, $f, $no_start ) = from_args(@args);
+            bad('name the file to load') unless defined $f && length $f;
+            my $a = from_file($f);
+            $a->{start_services} = 'no' if $no_start;
+            return do_run( 'create', $a );
+        },
     );
     if ( !$run{$verb} ) {
         print STDERR 'usage: hps-menu-newcluster (' . join( '|', sort keys %run ) . ") [ARG ...]\n";

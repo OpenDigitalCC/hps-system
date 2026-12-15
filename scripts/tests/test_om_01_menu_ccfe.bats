@@ -58,18 +58,19 @@ objects() {
   done
 }
 
-@test "the top menu has the three entries: New cluster, Cluster settings, Manage and status" {
+@test "the top menu has the three entries: New cluster, Cluster settings, Manage and status, after Machines waiting for you" {
   run grep -h '^  descr' "$TREE"/hps.menu/*.item
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "  descr  = New cluster" ]
-  [ "${lines[1]}" = "  descr  = Cluster settings" ]
-  [ "${lines[2]}" = "  descr  = Manage and status" ]
-  [ "${#lines[@]}" -eq 3 ]
+  [ "${lines[0]}" = "  descr  = Machines waiting for you" ]
+  [ "${lines[1]}" = "  descr  = New cluster" ]
+  [ "${lines[2]}" = "  descr  = Cluster settings" ]
+  [ "${lines[3]}" = "  descr  = Manage and status" ]
+  [ "${#lines[@]}" -eq 4 ]
 }
 
-@test "New cluster opens its state, the five forms (check, create, save, check a file, create from a file) and a way back" {
+@test "New cluster opens its state, the five forms (check, create, save, check a file, create from a file), the launch from a file, the save of the running cluster and a way back" {
   run grep -h 'action' "$TREE"/hps-new.menu/*.item
-  [ "$output" = $'  action = run(argv):hps-menu-newcluster state\n  action = form:hps.d/newcluster-check\n  action = form:hps.d/newcluster-create\n  action = form:hps.d/newcluster-save\n  action = form:hps.d/newcluster-file-check\n  action = form:hps.d/newcluster-file-create\n  action = menu:hps' ]
+  [ "$output" = $'  action = run(argv):hps-menu-newcluster state\n  action = form:hps.d/newcluster-check\n  action = form:hps.d/newcluster-create\n  action = form:hps.d/newcluster-save\n  action = form:hps.d/newcluster-file-check\n  action = form:hps.d/newcluster-file-create\n  action = menu:hps-launch\n  action = form:hps.d/newcluster-save-running\n  action = menu:hps' ]
 }
 
 @test "the actions that change the cluster or the registry ask first: create, create from a file, role, forget, adopt, ignore, stop ignoring" {

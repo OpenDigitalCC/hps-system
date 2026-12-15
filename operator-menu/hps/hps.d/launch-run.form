@@ -1,0 +1,20 @@
+title {
+  Launch the cluster
+}
+top {
+  Enter asks to confirm, then runs the launch: it creates the cluster, adopts and audits the
+  listed machines, assigns their roles and brings up their networks. It waits for the machines,
+  so it can take a quarter of an hour or more. Run Check and Dry run first. A launch that
+  stops is resumed with Continue a launch.
+}
+field {
+  id       = HPS_FILE
+  label    = Definition file
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:~/hps-cluster.conf
+  option   = --file=
+}
+action { run(argv,confirm,log):hps-menu-newcluster launch%{HPS_FILE} }

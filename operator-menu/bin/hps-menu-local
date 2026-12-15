@@ -16,6 +16,10 @@
 #       one. check runs scripts/cluster-bootstrap.sh --check (writes nothing); create runs it (no --force, no
 #       --network-add) and, with --start, scripts/cluster-start-services.sh, the start of question 20 of the
 #       original configure script.
+#   hps-menu-local launch (check | dry-run | run | continue | save) FILE
+#       The cluster launch from a definition file (bin/hps-cluster-launch, docs/CLUSTER-LAUNCH.md). FILE is an absolute path.
+#       The launch is a local route only: the gate's plain-token rule cannot carry a path, and the operator API has no
+#       form of it (hps-cluster-launch-input is not built).
 #
 # The environment is rebuilt: nothing of the caller's reaches the tool. Run by sudo (SUDO_USER is set) the program
 # takes no setting from the environment at all; the paths come from /etc/hps-menu/cluster.conf (root's) and the
@@ -136,7 +140,11 @@ sub cmd_state {
 }
 
 my %BOOT_OPT = map { $_ => 1 } qw(--name --dhcp-iface --network --ips-ip --dhcp-range --static-range --reserve
-    --dns-domain --description --storage-network --time-upstream --onboard-new-machines --audit-max-concurrent);
+    --dns-domain --description --storage-network --time-upstream --onboard-new-machines --audit-max-concurrent
+    --service-address --storage-count);
+
+# options with no value: the provisioning network as the layout network prov (docs/CLUSTER-CONFIG.md, "Network layout")
+my %BOOT_FLAG = map { $_ => 1 } qw(--prov-network);
 
 sub cmd_bootstrap {
     my ( $mode, @a ) = @_;
@@ -146,13 +154,20 @@ sub cmd_bootstrap {
     if ( $mode eq 'create' && @a && $a[0] eq '--start' ) { shift @a; $start = 1 }
     my $have = active_cluster();
     fail( $EXIT_REFUSED, "a cluster already exists: $have (New cluster is for a boot server that has none)" ) if defined $have;
-    fail( $EXIT_USAGE, 'the options come as OPTION VALUE pairs' ) if @a % 2;
     my %seen;
-    for ( my $i = 0 ; $i < @a ; $i += 2 ) {
-        my ( $o, $v ) = @a[ $i, $i + 1 ];
+    for ( my $i = 0 ; $i < @a ; ) {
+        my $o = $a[$i];
+        if ( $BOOT_FLAG{$o} ) {
+            fail( $EXIT_USAGE, "$o is given twice" ) if $seen{$o}++;
+            $i++;
+            next;
+        }
         fail( $EXIT_USAGE, "the option $o is not open here" ) unless $BOOT_OPT{$o};
+        fail( $EXIT_USAGE, 'the options come as OPTION VALUE pairs' ) if $i + 1 >= @a;
+        my $v = $a[ $i + 1 ];
         fail( $EXIT_USAGE, "$o is given twice" ) if $seen{$o}++;
         fail( $EXIT_USAGE, "the value of $o has a line break or a NUL" ) if $v =~ /[\0\r\n]/;
+        $i += 2;
     }
     my $script = "$tree/scripts/cluster-bootstrap.sh";
     fail( $EXIT_USAGE, "not found: $script" ) unless -f $script && -x _;
@@ -172,12 +187,40 @@ sub cmd_bootstrap {
     return $rc == -1 ? 127 : ( $rc & 127 ? 128 + ( $rc & 127 ) : $rc >> 8 );
 }
 
+my %LAUNCH_MODE = (
+    check    => ['--check'],
+    'dry-run' => ['--dry-run'],
+    run      => [],
+    continue => ['--continue'],
+    save     => ['--save'],
+);
+
+# launch (check | dry-run | run | continue | save) FILE: the sequencer bin/hps-cluster-launch (docs/CLUSTER-LAUNCH.md), as root, on
+# a definition file of the person. The file is a path of plain characters; the sequencer reads it and runs the product's own verbs
+# in the tree. Nothing else of the person's environment reaches it. save writes the file (the running cluster's answers).
+sub cmd_launch {
+    my ( $mode, $file ) = @_;
+    fail( $EXIT_USAGE, 'usage: hps-menu-local launch (check | dry-run | run | continue | save) FILE' )
+        unless defined $mode && $LAUNCH_MODE{$mode} && defined $file;
+    fail( $EXIT_USAGE, "the file must be an absolute path of plain characters, not '$file'" )
+        unless $file =~ m{\A/[A-Za-z0-9_.,:=@%+/-]+\z} && $file !~ /\.\./;
+    fail( $EXIT_USAGE, "not a readable file: $file" ) unless $mode eq 'save' || ( -f $file && -r _ );
+    my $tool = "$tree/bin/hps-cluster-launch";
+    fail( $EXIT_USAGE, "not found: $tool" ) unless -f $tool && -x _;
+    clean_env();
+    open( STDIN, '<', '/dev/null' ) or fail( 70, "cannot reopen standard input: $!" );
+    $| = 1;
+    exec { $tool } $tool, ( $mode eq 'save' ? ( '--save', $file ) : ( $file, @{ $LAUNCH_MODE{$mode} } ) ) or fail( 127, "cannot run $tool: $!" );
+    return 127;
+}
+
 sub main {
     my ( $verb, @a ) = @_;
     return cmd_op(@a)        if defined $verb && $verb eq 'op';
     return cmd_state()       if defined $verb && $verb eq 'state';
     return cmd_bootstrap(@a) if defined $verb && $verb eq 'bootstrap';
-    print STDERR "usage: hps-menu-local (op | state | bootstrap) [ARG ...]\n";
+    return cmd_launch(@a)    if defined $verb && $verb eq 'launch';
+    print STDERR "usage: hps-menu-local (op | state | bootstrap | launch) [ARG ...]\n";
     return $EXIT_USAGE;
 }
 

@@ -3,7 +3,8 @@ title {
 }
 top {
   Enter asks to confirm, then creates the cluster and, when asked, starts its services.
-  Run Check first.
+  Run Check first. Boot server address: the address the cluster's boot server answers on;
+  it moves with the boot server when it later moves to your storage machines.
 }
 init { command: hps-menu-newcluster init }
 field {
@@ -44,6 +45,14 @@ field {
   option   = interface=
 }
 field {
+  id       = service_address
+  label    = Boot server address (interface address plus one; empty: the interface's own)
+  len      = 15
+  hscroll  = YES
+  type     = STRING
+  option   = service_address=
+}
+field {
   id       = dhcp_range_size
   label    = DHCP range size (number of addresses)
   len      = 8
@@ -78,6 +87,14 @@ field {
   option   = storage_cidr=
 }
 field {
+  id       = storage_count
+  label    = Storage networks (1 to 10)
+  len      = 2
+  type     = INTEGER
+  default  = const:1
+  option   = storage_count=
+}
+field {
   id       = start_services
   label    = Start the cluster services after creating it?
   len      = 3
@@ -103,4 +120,4 @@ field {
   default  = const:5
   option   = audit_max_concurrent=
 }
-action { run(argv,confirm,log):hps-menu-newcluster create%{name}%{description}%{dns_domain}%{interface}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr}%{start_services}%{onboard_new_machines}%{audit_max_concurrent} }
+action { run(argv,confirm,log):hps-menu-newcluster create%{name}%{description}%{dns_domain}%{interface}%{service_address}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr}%{storage_count}%{start_services}%{onboard_new_machines}%{audit_max_concurrent} }

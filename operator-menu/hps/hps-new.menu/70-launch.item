@@ -1,0 +1,5 @@
+item {
+  id     = LAUNCH
+  descr  = Launch from a definition file
+  action = menu:hps-launch
+}

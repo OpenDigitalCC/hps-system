@@ -1,0 +1,73 @@
+#!/usr/bin/env perl
+# hps-cluster-launch: takes a boot server from a cluster definition file to a cluster whose compute hosts are assigned, paired and
+# have their networks up (stage 1 of the launch; docs/CLUSTER-LAUNCH.md).
+#
+#   hps-cluster-launch FILE [--check] [--dry-run] [--from-step N] [--to-step N] [--json]
+#                           [--continue] [--restart]
+#   hps-cluster-launch --save FILE      write the running cluster and its machines as a definition file
+#
+# Run as root on the boot server, in its container (docker exec), or through the HPS Console TUI (New cluster, Launch from a
+# definition file). It prints one line per step:  step N name ... ok|skipped|failed (seconds) [detail]
+# and stops at the first failure, naming the step, the verb it ran and the end of that verb's output.
+#
+#   --check          step 1 only: the file, the answers of New cluster, the resources. Nothing is written.
+#   --dry-run        every step says what it would run; only reads and the verbs' own dry runs are run (assign has none: its
+#                    command is printed). The record of the launch is not written.
+#   --from-step N    run from step N on (the steps before are taken as done); --to-step N: stop after step N
+#   --continue       resume the launch that is recorded for this cluster; refused when none is recorded or it is finished
+#   --restart        discard the record and start again
+#   --json           one JSON document at the end in place of the lines
+#
+# A launch is recorded step by step in LAUNCH_DIR/NAME.json (the config base: /srv/hps-config/launch); a run resumes after the
+# last step that finished, and is refused when the file has changed since (--restart, or --from-step).
+#
+# Exit: 0 done, 1 a step failed, 2 usage, 3 refused (another cluster exists, a changed file, nothing to continue).
+# Environment (tests and non-standard paths): HPS_CONFIG_BASE, HPS_CLUSTER_LAUNCH_TREE (the product tree), HPS_CLUSTER_LAUNCH_RUNNER
+# (a program called with the verb and its arguments in place of the verb itself), HPS_CLUSTER_LAUNCH_WAIT_SECONDS (every wait is
+# this long, whatever the file says), HPS_CLUSTER_LAUNCH_POLL_SECONDS (between two looks, default 10), HPS_CLUSTER_LAUNCH_VERB_TIMEOUT.
+use strict;
+use warnings;
+use FindBin qw($RealBin);
+use lib "$RealBin/../lib/perl";
+use Getopt::Long qw(GetOptionsFromArray);
+use HPS::ClusterLaunch;
+
+$| = 1;
+
+sub usage {
+    my ($msg) = @_;
+    print STDERR "hps-cluster-launch: $msg\n" if $msg;
+    print STDERR "usage: hps-cluster-launch FILE [--check] [--dry-run] [--from-step N] [--to-step N] [--json] [--continue] [--restart]\n",
+        "       hps-cluster-launch --save FILE\n";
+    return $HPS::ClusterLaunch::EXIT{usage};
+}
+
+sub main {
+    my @argv = @_;
+    my ( $check, $dry, $from, $to, $json, $continue, $restart, $save );
+    GetOptionsFromArray( \@argv, 'check' => \$check, 'dry-run' => \$dry, 'from-step=i' => \$from, 'to-step=i' => \$to, 'json' => \$json,
+        'continue' => \$continue, 'restart' => \$restart, 'save=s' => \$save ) or return usage();
+    my $last = scalar @HPS::ClusterLaunch::STEPS;
+    if ( defined $save ) {
+        return usage('--save takes only a file') if @argv || $check || $dry || defined $from || defined $to || $continue || $restart;
+        my $l = HPS::ClusterLaunch->new( def => { hosts => [], cluster => {}, wait_audit => 1, wait_pair => 1 } );
+        my $n = eval { $l->save($save) };
+        if ( !defined $n ) { print STDERR "hps-cluster-launch: $@"; return $HPS::ClusterLaunch::EXIT{failed} }
+        print "Saved the running cluster and $n machine(s) to $save (mode 0600). Edit it, then: hps-cluster-launch $save --check\n";
+        return 0;
+    }
+    return usage('name one definition file') unless @argv == 1;
+    return usage("--from-step is a step from 1 to $last") if defined $from && ( $from < 1 || $from > $last );
+    return usage("--to-step is a step from 1 to $last") if defined $to && ( $to < 1 || $to > $last );
+    return usage('--from-step is after --to-step') if defined $from && defined $to && $from > $to;
+    return usage('--continue and --restart cannot be given together') if $continue && $restart;
+    return usage('--check is step 1 only: it does not go with --from-step, --to-step, --continue or --restart')
+        if $check && ( defined $from || defined $to || $continue || $restart );
+    my ( $def, $errors ) = eval { HPS::ClusterLaunch::parse_file( $argv[0] ) };
+    if ( !$def ) { print STDERR "hps-cluster-launch: $@"; return $HPS::ClusterLaunch::EXIT{usage} }
+    $def->{errors} = $errors;
+    my $l = HPS::ClusterLaunch->new( def => $def, dry_run => $dry, json => $json );
+    return $l->run( from => $from, to => ( $check ? 1 : $to ), restart => $restart, continue => $continue, check_only => $check );
+}
+
+exit main(@ARGV);
