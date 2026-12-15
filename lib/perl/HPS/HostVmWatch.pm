@@ -13,9 +13,9 @@ package HPS::HostVmWatch;
 #   reconcile($reg, $issues, \%stdout_by_mac)
 #                              opens, keeps seen and resolves the issues from the answers; a layer host
 #                              with no usable answer leaves its issues exactly as they are
-# The issue resolves when the VM is seen running, or when no registry record names the VM (host VM
-# removed, the host no longer a layer host). A VM that is shut off, not defined or in any other state other
-# than paused is neither opened nor resolved here. Nothing is resumed: that is hps-bootstrap host-vm-resume.
+# The issue resolves when the layer host answers and reports the VM in any other state than paused, or when no registry record names the VM (host VM
+# removed, the host no longer a layer host). A VM reported in any state other than paused (running, shut off,
+# crashed, not defined) opens nothing, and resolves an open issue when the layer host answered. Nothing is resumed: that is hps-bootstrap host-vm-resume.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -114,9 +114,9 @@ sub reconcile ($reg, $is, $answers) {
                     detail => "host-vm-status on $h->{host}: $vm vm=paused reason=$reason", by => 'hps-monitor');
                 $n{ $new ? 'opened' : 'seen' }++;
             }
-            elsif ($s->{vm} eq 'running' && $open{$key}) {
-                $is->resolve($open{$key}{id}, "host VM $vm on $h->{host} is running",
-                    resolution => { by => 'monitor', action => 'hps-monitor host-vm-status', result => "$vm vm=running on $h->{host}" });
+            elsif ($open{$key}) {
+                $is->resolve($open{$key}{id}, "host VM $vm on $h->{host} is $s->{vm}, not paused",
+                    resolution => { by => 'monitor', action => 'hps-monitor host-vm-status', result => "$vm vm=$s->{vm} on $h->{host}" });
                 delete $open{$key};
                 $n{resolved}++;
             }

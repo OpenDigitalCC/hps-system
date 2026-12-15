@@ -327,8 +327,10 @@ default 60) the child that calls a layer host with host VMs recorded for `nagios
 answered (an answer of "not permitted" counts). A layer host that does not answer, or whose `host-vm-status` fails, is not judged in that run: no issue
 opens for it and none resolves, and its silence is the `unreachable` issue's business. A host with no host VMs recorded is not asked. The call is bounded
 at 30 s inside the child, beside the calls to the other hosts. A `HOST-VM` line with `vm=paused` opens the issue, or counts a sighting on the open one;
-`vm=running` resolves it (`by monitor: hps-monitor host-vm-status`); so does a registry that no longer records the host VM (removed, or the host no
-longer a layer host). A VM that is shut off or not defined opens nothing and resolves nothing. Nothing resumes the VM: the issue is for a person
+any other state of the VM in an answer of the layer host (`running`, `shut_off`, `crashed`, `not_defined`) resolves it (`by monitor: hps-monitor
+host-vm-status`, the result names the state), so a person who stops a paused host VM and leaves it off has no stale issue (the `unreachable` issue covers
+the cluster host that is down); so does a registry that no longer records the host VM (removed, or the host no longer a layer host). Such a state
+opens nothing. A layer host that does not answer, or a report cut short, changes nothing. Nothing resumes the VM: the issue is for a person
 (`docs/BOOTSTRAP.md` "A paused host VM"). While the state is frozen the issue cannot be written; the monitor says so once an hour and goes on.
 
 ## A guest that is not running: guest-not-running

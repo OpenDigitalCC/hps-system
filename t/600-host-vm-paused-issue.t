@@ -130,10 +130,22 @@ sub open_of { my ($x) = @_; return [ grep { $_->{kind} eq 'host-vm-paused' } $x-
     is_deeply($n, { opened => 0, seen => 0, resolved => 0 }, 'running, shut_off, not_defined: nothing opened');
     is(scalar(@{ open_of($x) }), 0, 'no issue');
 
-    # a paused VM that is then shut off is neither resolved nor counted here (the VM is not running)
+    # a paused VM that is then in any other state, reported by an answering layer host, resolves the issue
+    for my $st (qw(shut_off crashed not_defined running)) {
+        recon($x, $BASE => rep($PAUSED));
+        is(scalar(@{ open_of($x) }), 1, "paused: open (before $st)");
+        my $n2 = recon($x, $BASE => rep("HOST-VM name=tch-3 order=20 unit=inactive vm=$st disks=0/0"));
+        is($n2->{resolved}, 1, "then $st: resolved");
+        is(scalar(@{ open_of($x) }), 0, "no open issue after $st");
+        my ($done) = reverse $x->{is}->list(all => 1);
+        like($done->{resolution}{result}, qr/tch-3 vm=$st on base-001/, "the resolution names $st");
+    }
+
+    # the host does not answer, or the report is cut short: the issue stays
     recon($x, $BASE => rep($PAUSED));
-    recon($x, $BASE => rep('HOST-VM name=tch-3 order=20 unit=inactive vm=shut_off disks=0/0'));
-    is(scalar(@{ open_of($x) }), 1, 'paused, then shut off: the issue stays until the VM is seen running');
+    recon($x, $BASE => undef);
+    recon($x, $BASE => "HOST-VM name=tch-3 order=20 unit=inactive vm=shut_off disks=0/0\n");
+    is(scalar(@{ open_of($x) }), 1, 'no answer, or a report cut short: untouched');
 }
 
 #--- node: absent when the MAC maps to no registered host
