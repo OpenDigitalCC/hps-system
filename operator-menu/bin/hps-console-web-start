@@ -46,5 +46,11 @@ base="${HPS_BASE:-/srv}"
 home="$base/console-web"
 install -d -m 0700 "$home"
 export HOME="$home"
+# ccfe-web looks for a bare instance name beside itself (/usr/bin); the system instance is
+# /usr/local/bin/hps (a link to ccfe), so the full path is given when the instance is found.
+prog="$(command -v hps || true)"
+if [[ -n "$prog" && "$prog" == /* ]]; then
+  args[${#args[@]}-1]="$prog"
+fi
 echo "hps-console-web-start: ccfe-web ${args[*]}"
 exec ccfe-web "${args[@]}"

@@ -207,6 +207,10 @@ console_fake() {
   [ "$status" -eq 0 ]
   [ "$(cat "$T/web.out")" = $'HOME='"$T"$'/base/console-web\nARGS=--auth pam --users hpsconsole --listen 0.0.0.0:8017 hps' ]
   [ "$(stat -c %a "$T/base/console-web")" = "700" ]
+  # with the instance installed, ccfe-web is given its full path (it looks for a bare name beside itself)
+  stub hps 'exit 0'
+  run "$OPBIN/hps-console-web-start"
+  [ "$(sed -n 2p "$T/web.out")" = "ARGS=--auth pam --users hpsconsole --listen 0.0.0.0:8017 $T/bin/hps" ]
 }
 
 supervisor_block() {
