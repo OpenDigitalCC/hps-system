@@ -242,10 +242,10 @@ sub bmc_results {
 # emit_bmc($host, $check, $memo): the check line of a host (and its event line when
 # the state changed).
 sub emit_bmc {
-    my ($host, $check, $memo) = @_;
-    my $pair = HPS::Monitor::check_line($host, $check);
+    my ($host, $check, $memo, $node_pairs) = @_;
+    my ($pair, $quiet) = HPS::Monitor::bmc_pair($host, $check, $node_pairs);
     emit(@$pair);
-    emit_log_only(@$_) for HPS::Monitor::check_events($memo, time, $pair);
+    if (!$quiet) { emit_log_only(@$_) for HPS::Monitor::check_events($memo, time, $pair) }
     return;
 }
 
@@ -406,7 +406,7 @@ sub run_once {
         my @emit = $memo ? HPS::Monitor::throttle($memo, $hosts[$idx], $lines, time) : @$lines;
         # The BMC line comes first: hps-metrics reads a host's newest run back from its summary line, so the check
         # joins the node's run when it stands before the node's lines (and stays out of an UNREACHABLE host's).
-        emit_bmc($hosts[$idx], delete $bmc{ lc $hosts[$idx] }, $memo) if $bmc{ lc $hosts[$idx] };
+        emit_bmc($hosts[$idx], delete $bmc{ lc $hosts[$idx] }, $memo, \@emit) if $bmc{ lc $hosts[$idx] };
         emit(@{ HPS::Monitor::mark($_) }) for @emit;
         emit_log_only(@$_) for HPS::Monitor::check_events($memo, time, @emit);
     }

@@ -70,7 +70,8 @@ s_modules() {
     [[ $NESTED == yes ]] && opt=1 || opt=0
     printf '# written by layer-init for this boot (KVM_NESTED of bootstrap.conf)\noptions %s nested=%s\n' "$mod" "$opt" > "$MODPROBE_DIR/hps-kvm.conf"
   fi
-  for m in vhost_net 8021q bridge $mod; do
+  # ipmi_si and ipmi_devintf give /dev/ipmi0 (the in-band sensors check), coretemp the Intel CPU temperatures
+  for m in vhost_net 8021q bridge ipmi_si ipmi_devintf coretemp $mod; do
     modprobe "$m" > /dev/null 2>&1 || log "module $m not loaded (built in, or not in this kernel)"
   done
   [[ -z $mod ]] || modprobe "$mod" > /dev/null 2>&1 || rc=1

@@ -28,7 +28,7 @@ build() {
   for f in TEMPLATE.qemu libvirt-qemu libvirtd virt-aa-helper; do
     cmp "$TEST_DIR/x/apparmor/$f" "$ROOT/node-manager/apparmor/$f"
   done
-  for f in check_cpu check_net check_diskio check_fs check_swap_use check_zpool check_zpool_io check_vms check_guest_nics; do
+  for f in check_cpu check_net check_diskio check_fs check_swap_use check_sensors check_zpool check_zpool_io check_vms check_guest_nics; do
     cmp "$TEST_DIR/x/plugins/$f" "$ROOT/node-manager/nixos-26/plugins/$f"
     [ -x "$TEST_DIR/x/plugins/$f" ]
   done

@@ -405,6 +405,28 @@ sub check_line ($host, $c) {
     return [ priority($c->{state}), $line ];
 }
 
+# bmc_covered(\@pairs): true when the host's own check lines hold a `sensors` check that is OK. The
+# in-band reading (check_sensors, read on the host) then stands in for the BMC's, so a `bmc` check that
+# is UNKNOWN (the BMC out of reach, as on a host that boots from its own disk) is not a fault.
+sub bmc_covered ($pairs) {
+    for my $p (@{ $pairs // [] }) {
+        return 1 if ref $p eq 'ARRAY' && ($p->[1] // '') =~ /\Ahps-monitor: host=\S+ check=sensors state=OK\b/;
+    }
+    return 0;
+}
+
+# bmc_pair($host, $check, \@node_pairs): ([level, line], $quiet) of a host's `bmc` check. The line is
+# always logged (the series and `last` read it). When the check is UNKNOWN and the host's `sensors`
+# check is OK the line goes at the OK priority and $quiet is true: hps-monitor gives it no event line
+# (no "bmc on <host> is UNKNOWN" for the attention list), so nothing is raised and nothing is coloured.
+# Any other state, and a host with no OK `sensors` check, is as it was.
+sub bmc_pair ($host, $c, $node_pairs) {
+    my $pair = check_line($host, $c);
+    my $quiet = $c->{state} eq 'UNKNOWN' && bmc_covered($node_pairs) ? 1 : 0;
+    $pair->[0] = priority('OK') if $quiet;
+    return ($pair, $quiet);
+}
+
 # bmc_targets($reg): { fqdn => mac } of the hosts the BMC check covers: a host with
 # a recorded BMC driver that reads sensors (not manual, not external: a power
 # device has none) and a registered name. Paired or not.

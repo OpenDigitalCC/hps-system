@@ -55,6 +55,9 @@ compound = the max of cpu, mem, load, disk and pool.
 A host with a BMC also has the check bmc (fans, temperatures and power from the BMC; every
 fan, temperature and the watts are in its perfdata, shown by last --json); series carries
 the raw bmc_temp_max_c (hottest sensor), bmc_fan_max_pct, bmc_fan_max_rpm and bmc_power_watts.
+A host also has the check sensors (the same read on the host itself, no BMC network path): series carries
+its temp_max_c, fan_max_pct, fan_max_rpm and power_watts. hw is the hardware reading: the BMC's value, and
+the sensors value where the BMC has none (last shows it as "hardware", with the source of each).
 None of them is a utilisation or in the compound.
 Source: <log>/metrics.log when it exists (the lab collector; lines of hosts
 outside this cluster's DNS domain, forwarded from inner IPSs, are left out),
@@ -73,7 +76,7 @@ sub render_last {
     my $out = "# source $r->{source}" . ($r->{newest} ? ', newest line ' . strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $r->{newest}) : ', no lines') . "\n";
     for my $h (@{ $r->{hosts} }) {
         # the summary line names the checks that put the host in its state (WARNING, CRITICAL or UNKNOWN)
-        my $why = $h->{worst} =~ /\A(?:WARNING|CRITICAL|UNKNOWN)\z/ ? join(',', map { $_->{check} } grep { $_->{state} eq $h->{worst} } @{ $h->{checks} }) : '';
+        my $why = $h->{worst} =~ /\A(?:WARNING|CRITICAL|UNKNOWN)\z/ ? join(',', map { $_->{check} } grep { $_->{state} eq $h->{worst} && !$_->{covered_by} } @{ $h->{checks} }) : '';
         $out .= sprintf("%s (%s) %s %s%s compound %s%%", $h->{host}, $h->{mac} // ($h->{ips} ? 'IPS' : 'no MAC'), $h->{time}, $h->{worst}, length $why ? " [$why]" : '',
             defined $h->{compound} ? sprintf('%.1f', $h->{compound}) : '-');
         $out .= join('', map { defined $h->{util}{$_} ? ' ' . label($_) . " $h->{util}{$_}%" : '' } @HPS::Metrics::RESOURCES) . "\n";
@@ -83,6 +86,10 @@ sub render_last {
         for my $c (@{ $h->{checks} }) {
             $out .= sprintf("  %-15s %-8s %s\n", $c->{check}, $c->{state}, $c->{text});
             $out .= "  # TRUNCATED: the record of $c->{check} was cut by hps-monitor, $c->{truncated} bytes of perfdata are not stored\n" if $c->{truncated};
+            $out .= "  # the BMC is out of reach; the sensors check reads this host's fans, temperatures and power instead\n" if $c->{covered_by};
+        }
+        if ($h->{hw} && %{ $h->{hw} }) {
+            $out .= sprintf("  %-15s %s\n", 'hardware', join(' ', map { "$_=$h->{hw}{$_}($h->{hw_source}{$_})" } sort keys %{ $h->{hw} }));
         }
     }
     $out .= "# * not in the compound\n" if grep { my $x = $_; grep { label($_) =~ /\*\z/ } keys %{ $x->{util} } } @{ $r->{hosts} };

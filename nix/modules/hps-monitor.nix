@@ -58,6 +58,9 @@ let
     (usagePlugin "check_diskio" "")
     (usagePlugin "check_fs" "")
     (usagePlugin "check_swap_use" "")
+    # in-band fans, temperatures and power: hwmon, and IPMI through ipmitool (an absolute store path, as the
+    # plugin's own fallback is the PATH: the agent's PATH holds no ipmitool)
+    (usagePlugin "check_sensors" "--replace-fail 'IPMITOOL=\${HPS_IPMITOOL:-ipmitool}' 'IPMITOOL=\${HPS_IPMITOOL:-${pkgs.ipmitool}/bin/ipmitool}'")
   ];
 
   isCnh = lib.hasInfix "CNH" config.hps.roles;
@@ -103,6 +106,8 @@ let
     "cpu = check_cpu"
     "net = check_net"
     "diskio = check_diskio"
+    # fans, temperatures and power read on the host itself (no BMC network path); UNKNOWN when it has no sensor
+    "sensors = check_sensors"
   ]
   ++ diskLines) + "\n";
 in

@@ -96,6 +96,8 @@
     environment.systemPackages = with pkgs; [
       bash curl jq iproute2 gawk gnutar findutils util-linux
       pciutils usbutils smartmontools numactl
+      # the in-band sensors check (check_sensors): ipmitool reads fans, temperatures and power through /dev/ipmi0
+      ipmitool
       # storage-controller: ssacli is an unpacked .deb (data.tar.xz) that needs libstdc++.so.6 and libgcc_s.so.1, found under /run/current-system/sw/lib
       xz stdenv.cc.cc.lib
       config.boot.zfs.package
@@ -210,7 +212,9 @@
     # (If a DL360 press shows no logind line in the journal, add services.acpid
     # with a poweroff handler; not added until the lab shows it is needed.)
     services.logind.settings.Login.HandlePowerKey = "poweroff";
-    boot.kernelModules = [ "button" ];
+    # ipmi_si and ipmi_devintf give /dev/ipmi0 on a machine with a BMC (the in-band sensors check); coretemp is the
+    # Intel CPU temperature hwmon driver (udev loads it by alias; listed so it is there before the first check)
+    boot.kernelModules = [ "button" "ipmi_si" "ipmi_devintf" "coretemp" ];
 
     # Stops are the reverse of starts: a unit that is After= X stops BEFORE X.
     # This unit is after libvirt, the iSCSI initiator, the network, the resolver

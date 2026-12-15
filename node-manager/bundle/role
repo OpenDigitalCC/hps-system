@@ -237,7 +237,7 @@ role_monitor() {
     [[ -e "$plg/$p" ]] || { log "$NAGIOS_PLUGINS has no $p"; return 1; }
     run install -m 0755 "$plg/$p" "$d/$p"
   done
-  plugs="check_cpu check_net check_diskio check_fs check_swap_use"
+  plugs="check_cpu check_net check_diskio check_fs check_swap_use check_sensors"
   role_is SCH && plugs="$plugs check_zpool check_zpool_io"
   role_runs_guests && plugs="$plugs check_vms check_guest_nics"
   path_line="export PATH=$(role_path):\"\$PATH\""
@@ -259,6 +259,7 @@ role_monitor() {
     printf 'swap = check_swap_use -w 50 -c 80\n'
     printf 'procs = check_procs -k -w 1000 -c 2000\n'
     printf 'cpu = check_cpu\nnet = check_net\ndiskio = check_diskio\n'
+    printf 'sensors = check_sensors\n'
     printf 'disk_other = check_fs -a -w 80 -c 90\n'
     if role_is SCH; then
       printf 'zpool = check_zpool\nzpool_io = check_zpool_io\nzpool_cap = check_zpool -m cap -w 80 -c 90\n'

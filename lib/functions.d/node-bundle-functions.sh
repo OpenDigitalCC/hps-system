@@ -132,7 +132,7 @@ _layer_bundle_tar() {
     cp -p "$nm/bundle/lib/init-common" "$b/lib/hps-conf.sh" "$b/lib/hps-log-forward" "$b/lib/hps-log-send" "$st/lib/"
     cp -p "$nm/bundle/actions/bundle-refresh" "$st/actions/bundle-refresh"
     cp -p "$nm/bundle/actions/nagios-check" "$st/actions/nagios-check"
-    for n in check_cpu check_net check_diskio check_fs check_swap_use check_vms check_guest_nics; do
+    for n in check_cpu check_net check_diskio check_fs check_swap_use check_sensors check_vms check_guest_nics; do
       [[ -f "$nm/nixos-26/plugins/$n" ]] || { echo "layer bundle: check $n is not in nixos-26/plugins" >&2; exit 1; }
       cp -p "$nm/nixos-26/plugins/$n" "$st/plugins/$n"
     done

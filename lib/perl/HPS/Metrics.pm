@@ -39,6 +39,12 @@ package HPS::Metrics;
 #            utilisation and not in the compound; raw bmc_temp_max_c (the hottest
 #            <name>_temp_c, Celsius), bmc_fan_max_pct and bmc_fan_max_rpm (the
 #            fastest <name>_fan_pct, <name>_fan_rpm) and bmc_power_watts (power_watts)
+#   sensors = (check sensors, read on the host itself: docs/MONITORING.md "The in-band sensors
+#            check") no utilisation and not in the compound; raw temp_max_c, fan_max_pct,
+#            fan_max_rpm and power_watts, the check's own summary labels. A host with a BMC has
+#            both checks and both are recorded. What is shown as the hardware reading (`hw`)
+#            is the BMC's bmc_* value, and the sensors value only where the BMC has none (its
+#            check UNKNOWN or absent): hw_reading()
 #   compound = the max of cpu, mem, load, disk and pool: anything high
 #            makes it high.
 # In a series a bucket keeps the max of each utilisation and raw value, and the
@@ -79,8 +85,11 @@ our %GUEST_UNIT  = (cpu_pct => '%', rss => 'B', mem => 'B', vcpus => '', rd_Bps 
 
 our @COMPOUND   = qw(cpu mem load disk pool);            # in the compound, in this order
 our @RESOURCES  = (@COMPOUND, 'diskio', 'swap');        # every utilisation; diskio and swap are not in the compound
-our @RAW        = qw(cpu_busy_pct mem_available_pct load1 net_rx_Bps net_tx_Bps diskio_rd_Bps diskio_wr_Bps swap_total_bytes swap_in_Bps swap_out_Bps bmc_temp_max_c bmc_fan_max_pct bmc_fan_max_rpm bmc_power_watts);
-our %RAW_UNIT   = (cpu_busy_pct => '%', mem_available_pct => '%', load1 => '', net_rx_Bps => 'B/s',
+our @RAW        = qw(cpu_busy_pct mem_available_pct load1 net_rx_Bps net_tx_Bps diskio_rd_Bps diskio_wr_Bps swap_total_bytes swap_in_Bps swap_out_Bps bmc_temp_max_c bmc_fan_max_pct bmc_fan_max_rpm bmc_power_watts temp_max_c fan_max_pct fan_max_rpm power_watts);
+# The hardware reading: each name is the BMC's raw value, and the in-band one that stands in for it.
+our %HW         = (temp_max_c => 'bmc_temp_max_c', fan_max_pct => 'bmc_fan_max_pct', fan_max_rpm => 'bmc_fan_max_rpm', power_watts => 'bmc_power_watts');
+our %RAW_UNIT   = (temp_max_c => 'C', fan_max_pct => '%', fan_max_rpm => 'rpm', power_watts => 'W',
+cpu_busy_pct => '%', mem_available_pct => '%', load1 => '', net_rx_Bps => 'B/s',
                    net_tx_Bps => 'B/s', diskio_rd_Bps => 'B/s', diskio_wr_Bps => 'B/s', swap_total_bytes => 'B', swap_in_Bps => 'B/s', swap_out_Bps => 'B/s',
                    bmc_temp_max_c => 'C', bmc_fan_max_pct => '%', bmc_fan_max_rpm => 'rpm', bmc_power_watts => 'W');
 
@@ -208,12 +217,36 @@ sub utilisation ($r) {
         );
         defined $m{$_} and $raw{$_} = $m{$_} for keys %m;
     }
+    elsif ($c eq 'sensors') {
+        for my $n (qw(temp_max_c fan_max_pct fan_max_rpm power_watts)) {
+            $raw{$n} = $p->{$n}{value} if $p->{$n};
+        }
+    }
     elsif ($c eq 'net') {
         # the busiest interface each way (a bridge and its port carry the same bytes)
         $raw{net_rx_Bps} = _max(0, map { $p->{$_}{value} } grep { /_rx_Bps\z/ } keys %$p);
         $raw{net_tx_Bps} = _max(0, map { $p->{$_}{value} } grep { /_tx_Bps\z/ } keys %$p);
     }
     return (\%u, \%raw);
+}
+
+# hw_reading(\%raw): ({temp_max_c, fan_max_pct, fan_max_rpm, power_watts}, {name => 'bmc'|'sensors'}):
+# the hardware reading of one host. The BMC's value (bmc_*) is the one shown; the in-band value
+# stands in for each the BMC has none of (its check UNKNOWN or absent). A name neither has is left out.
+sub hw_reading ($raw) {
+    my (%v, %src);
+    for my $n (sort keys %HW) {
+        if    (defined $raw->{ $HW{$n} }) { ($v{$n}, $src{$n}) = ($raw->{ $HW{$n} }, 'bmc') }
+        elsif (defined $raw->{$n})        { ($v{$n}, $src{$n}) = ($raw->{$n}, 'sensors') }
+    }
+    return (\%v, \%src);
+}
+
+# bmc_covered(\@checks): true when the host's `bmc` check is UNKNOWN and its `sensors` check is OK: the
+# in-band reading is the hardware reading then, and the BMC being out of reach is not a fault to show.
+sub bmc_covered ($checks) {
+    my %st = map { $_->{check} => $_->{state} } @{ $checks // [] };
+    return ($st{bmc} // '') eq 'UNKNOWN' && ($st{sensors} // '') eq 'OK' ? 1 : 0;
 }
 
 # compound(\%util): the max of the resources in the compound; undef when none.
@@ -409,6 +442,8 @@ sub latest ($self, $name) {
         my $epoch = _max($s->{epoch}, $s->{unreachable} ? $s->{unreachable}{epoch} : undef, $s->{stopped} ? $s->{stopped}{epoch} : undef,
             $s->{not_monitored} ? $s->{not_monitored}{epoch} : undef);
         my $cmp = compound(\%u);
+        my ($hw, $hw_src) = hw_reading(\%raw);
+        if (bmc_covered($s->{checks})) { $_->{covered_by} = 'sensors' for grep { $_->{check} eq 'bmc' } @{ $s->{checks} } }
         push @hosts, {
             %{ $self->_who($fqdn) },
             epoch    => $epoch,
@@ -417,6 +452,8 @@ sub latest ($self, $name) {
             checks   => $s->{checks},
             util     => \%u,
             raw      => \%raw,
+            hw       => $hw,
+            hw_source => $hw_src,
             compound => $cmp,
             level    => scalar level($cmp),
             ($s->{unreachable} ? (unreachable => $s->{unreachable}{text}, unreachable_at => _iso($s->{unreachable}{epoch})) : ()),
@@ -528,6 +565,13 @@ sub series ($self, $name, %raw) {
     $pad->($_) for values %util, values %rawv, values %state;
     my @cmp = map { my $i = $_; _max(map { $util{$_} ? $util{$_}[$i] : undef } @COMPOUND) } 0 .. $n - 1;
     my $cur = $current->(\@cmp);
+    # the hardware reading per bucket: the BMC's value, else the in-band one
+    my %hw;
+    for my $name (sort keys %HW) {
+        my ($bmc, $in) = ($rawv{ $HW{$name} }, $rawv{$name});
+        next unless $bmc || $in;
+        $hw{$name} = [ map { my $i = $_; defined $bmc && defined $bmc->[$i] ? $bmc->[$i] : $in ? $in->[$i] : undef } 0 .. $n - 1 ];
+    }
     return {
         target   => $t->{fqdn},
         %{ $self->_who($t->{fqdn}) },
@@ -536,7 +580,8 @@ sub series ($self, $name, %raw) {
         compound => \@cmp,
         in_compound => [ grep { $util{$_} } @COMPOUND ],
         raw      => \%rawv,
-        units    => { map { $_ => $RAW_UNIT{$_} } keys %rawv },
+        units    => { map { $_ => $RAW_UNIT{$_} } keys %rawv, keys %hw },
+        hw      => \%hw,
         state    => \%state,
         current  => $cur,
         level    => scalar level($cur),

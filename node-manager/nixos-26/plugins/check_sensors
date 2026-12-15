@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+#
+# check_sensors - Nagios plugin: fans, temperatures and power read on the host itself.
+#
+# Run by nagios-check (ctrl-exec) on a host. It needs no BMC network path: the readings come from
+# the host's own kernel and, where the machine has one, its in-band IPMI device. The BMC check of
+# the IPS (docs/MONITORING.md "The BMC check") reads the same figures over the network and is
+# UNKNOWN when the BMC cannot be reached; this check is what is left then. Sources, in order, each
+# optional (one that is absent is left out, never a failure):
+#   /sys/class/hwmon/hwmon*/   temp<N>_input (millidegrees) with temp<N>_label, fan<N>_input (rpm),
+#                              power<N>_input or power<N>_average (microwatts); the chip's name
+#                              prefixes the sensor's name
+#   IPMI in-band               when /dev/ipmi0 (or /dev/ipmi/0, /dev/ipmidev/0) exists AND ipmitool is
+#                              there: ipmitool sdr type Temperature, ipmitool sdr type Fan and
+#                              ipmitool dcmi power reading. A reading in "degrees C" is a
+#                              temperature, in "percent" (HPE: "Fan 1 | 30h | ok | 29.1 | 17.64
+#                              percent") a fan speed in %, in "RPM" a fan speed in rpm. The three
+#                              calls share LIMIT seconds (8; nagios-check ends a check at 10).
+# A sensor that reads 0, "na", "disabled", "no reading" or anything else that is not a number is
+# skipped. The hottest temperature, the fastest fan (in % and in rpm, each on its own) and the
+# power are the summary; power is the DCMI reading when there is one, else the largest hwmon one.
+#   SENSORS OK - hottest 54 C (CPU 1), fans max 32% / 5400 rpm (Fan 3), power 212 W; 14 temperatures, 7 fans | temps=14 fans=7 temp_max_c=54 fan_max_pct=32% fan_max_rpm=5400 power_watts=212 <name>_temp_c=.. <name>_fan_pct=..% <name>_fan_rpm=.. <name>_power_w=..
+# <name> is the chip and label in lower case with other characters as "_" (a second one of the
+# same name gets _2); IPMI ones begin ipmi_. State: CRITICAL when the hottest temperature is at or
+# over -c (90) or the fastest fan in % at or over -F (none), WARNING at or over -w (80) or -f (70).
+# UNKNOWN only when no source gives any reading; the text says which were looked for. On a virtual
+# machine (the "hypervisor" CPU flag) no reading is OK, "no sensors: this is a virtual machine": a
+# guest has none to read, and the check is in every node's set.
+#
+# Usage: check_sensors [-w C] [-c C] [-f PCT] [-F PCT]
+# Environment (tests): HPS_HWMON (default /sys/class/hwmon), HPS_DEV (default /dev),
+#   HPS_IPMITOOL (default ipmitool), HPS_SENSORS_LIMIT (default 8), HPS_PROC (default /proc).
+# Exit: 0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN.
+
+set -uo pipefail
+
+# @HPS_PATH@
+
+HWMON=${HPS_HWMON:-/sys/class/hwmon}
+PROC=${HPS_PROC:-/proc}
+DEVDIR=${HPS_DEV:-/dev}
+IPMITOOL=${HPS_IPMITOOL:-ipmitool}
+LIMIT=${HPS_SENSORS_LIMIT:-8}
+warn=80
+crit=90
+fanwarn=70
+fancrit=""
+
+unknown() {
+  echo "SENSORS UNKNOWN - $1"
+  exit 3
+}
+
+num() { [[ $1 =~ ^[0-9]+(\.[0-9]+)?$ ]]; }
+
+while getopts "w:c:f:F:" opt; do
+  case $opt in
+    w) warn=$OPTARG ;;
+    c) crit=$OPTARG ;;
+    f) fanwarn=$OPTARG ;;
+    F) fancrit=$OPTARG ;;
+    *) unknown "usage: check_sensors [-w C] [-c C] [-f PCT] [-F PCT]" ;;
+  esac
+done
+for v in "$warn" "$crit" "$fanwarn" ${fancrit:+"$fancrit"}; do
+  num "$v" || unknown "the thresholds are numbers"
+done
+
+started=$SECONDS
+rows=""
+
+# add <kind> <name> <number>: kind is temp (C), fanpct (%), fanrpm, power (W) or dcmi (W)
+add() { rows+="$1"$'\t'"$2"$'\t'"$3"$'\n'; }
+
+# rd <file>: the first line of the file, spaces removed, in REPLY; fails when it cannot be read
+rd() {
+  REPLY=""
+  [[ -r $1 ]] || return 1
+  { IFS= read -r REPLY < "$1"; } 2> /dev/null || [[ -n $REPLY ]] || return 1
+  return 0
+}
+
+# posint <text>: true for a whole number above 0 (a "na", an empty or a 0 reading is not a reading)
+posint() { [[ $1 =~ ^[0-9]+$ ]] && ((10#$1 > 0)); }
+
+hw_n=0
+scan_hwmon() {
+  local d chip f base lab v
+  for d in "$HWMON"/hwmon*; do
+    [[ -d $d ]] || continue
+    chip=""
+    if rd "$d/name"; then chip=$REPLY; fi
+    [[ -n $chip ]] || chip=${d##*/}
+    for f in "$d"/temp*_input; do
+      [[ -f $f ]] || continue
+      rd "$f" || continue
+      v=${REPLY//[[:space:]]/}
+      posint "$v" || continue
+      base=${f%_input}
+      lab=${base##*/}
+      if rd "${base}_label" && [[ -n $REPLY ]]; then lab=$REPLY; fi
+      add temp "$chip $lab" "$((10#$v / 1000)).$(((10#$v % 1000) / 100))"
+      hw_n=$((hw_n + 1))
+    done
+    for f in "$d"/fan*_input; do
+      [[ -f $f ]] || continue
+      rd "$f" || continue
+      v=${REPLY//[[:space:]]/}
+      posint "$v" || continue
+      base=${f%_input}
+      lab=${base##*/}
+      if rd "${base}_label" && [[ -n $REPLY ]]; then lab=$REPLY; fi
+      add fanrpm "$chip $lab" "$((10#$v))"
+      hw_n=$((hw_n + 1))
+    done
+    for f in "$d"/power*_input "$d"/power*_average; do
+      [[ -f $f ]] || continue
+      [[ $f == *_average && -f ${f%_average}_input ]] && continue
+      rd "$f" || continue
+      v=${REPLY//[[:space:]]/}
+      posint "$v" || continue
+      base=${f%_*}
+      lab=${base##*/}
+      if rd "${base}_label" && [[ -n $REPLY ]]; then lab=$REPLY; fi
+      add power "$chip $lab" "$((10#$v / 1000000)).$(((10#$v % 1000000) / 100000))"
+      hw_n=$((hw_n + 1))
+    done
+  done
+}
+
+# The readings of one "ipmitool sdr type" listing: Name | id | status | entity | reading
+# shellcheck disable=SC2016  # awk programs: the $ are awk's fields
+SDR_AWK='
+function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+NF >= 5 {
+  name = trim($1); rd = trim($5)
+  if (name == "" || rd !~ /^[0-9]+(\.[0-9]+)?[ \t]+[A-Za-z]/) next
+  n = rd; sub(/[ \t].*$/, "", n); u = tolower(rd); sub(/^[0-9.]+[ \t]+/, "", u)
+  n += 0
+  if (n == 0) next
+  if (u ~ /^degrees c/) kind = "temp"
+  else if (u ~ /^degrees f/) { kind = "temp"; n = (n - 32) * 5 / 9 }
+  else if (u ~ /^percent/) kind = "fanpct"
+  else if (u ~ /^rpm/) kind = "fanrpm"
+  else next
+  printf "%s\t%s\t%s\n", kind, "ipmi " name, n
+}'
+
+# shellcheck disable=SC2016
+DCMI_AWK='
+/[Ii]nstantaneous power reading:/ {
+  s = $0; sub(/^.*reading:[ \t]*/, "", s)
+  if (s ~ /^[0-9]+(\.[0-9]+)?/) { n = s + 0; if (n > 0) printf "dcmi\tipmi dcmi\t%s\n", n }
+}'
+
+# ipmi_call <ipmitool args...>: stdout within what is left of LIMIT; fails on an error or a timeout
+ipmi_call() {
+  local left=$((LIMIT - (SECONDS - started)))
+  ((left >= 1)) || return 1
+  timeout "$left" "$IPMITOOL" "$@" 2> /dev/null
+}
+
+ipmi_note=""
+ipmi_n=0
+scan_ipmi() {
+  local dev have="" out got
+  for dev in "$DEVDIR/ipmi0" "$DEVDIR/ipmi/0" "$DEVDIR/ipmidev/0"; do
+    if [[ -e $dev ]]; then have=$dev; break; fi
+  done
+  if [[ -z $have ]]; then
+    ipmi_note="IPMI in-band: no $DEVDIR/ipmi0, $DEVDIR/ipmi/0 or $DEVDIR/ipmidev/0"
+    return 0
+  fi
+  if ! command -v "$IPMITOOL" > /dev/null 2>&1; then
+    ipmi_note="IPMI in-band: $have is there, ipmitool is not"
+    return 0
+  fi
+  for t in Temperature Fan; do
+    if out=$(ipmi_call sdr type "$t"); then
+      got=$(printf '%s\n' "$out" | awk -F'|' "$SDR_AWK")
+      if [[ -n $got ]]; then
+        rows+="$got"$'\n'
+        ipmi_n=$((ipmi_n + $(printf '%s\n' "$got" | wc -l)))
+      fi
+    fi
+  done
+  if out=$(ipmi_call dcmi power reading); then
+    got=$(printf '%s\n' "$out" | awk "$DCMI_AWK")
+    if [[ -n $got ]]; then
+      rows+="$got"$'\n'
+      ipmi_n=$((ipmi_n + 1))
+    fi
+  fi
+  ((ipmi_n > 0)) || ipmi_note="IPMI in-band: $IPMITOOL gave no reading from $have"
+}
+
+scan_hwmon
+scan_ipmi
+
+if [[ -z $rows ]]; then
+  looked="hwmon: no temperature, fan or power reading in $HWMON"
+  [[ -z $ipmi_note ]] || looked+="; $ipmi_note"
+  # a virtual machine has no sensors to read: that is the usual, not a fault, and must not colour the host
+  if [[ -r $PROC/cpuinfo ]] && grep -qE '^flags[[:space:]]*:.*[[:space:]]hypervisor([[:space:]]|$)' "$PROC/cpuinfo"; then
+    echo "SENSORS OK - no sensors: this is a virtual machine ($looked) | temps=0 fans=0"
+    exit 0
+  fi
+  unknown "no reading from any source ($looked)"
+fi
+
+line=$(printf '%s' "$rows" | awk -F'\t' -v warn="$warn" -v crit="$crit" -v fw="$fanwarn" -v fc="$fancrit" '
+function lab(s,  t) { t = tolower(s); gsub(/[^a-z0-9]+/, "_", t); sub(/^_/, "", t); sub(/_$/, "", t); return t == "" ? "x" : t }
+function uniq(base,  l) { seen[base]++; l = base; if (seen[base] > 1) l = base "_" seen[base]; return l }
+function raise(s, msg) { if (rank[s] > rank[state]) state = s; why = why (why == "" ? "" : ", ") msg }
+BEGIN { rank["OK"] = 0; rank["WARNING"] = 1; rank["CRITICAL"] = 2; state = "OK" }
+{
+  kind = $1; name = $2; v = $3 + 0
+  if (kind == "temp") {
+    nt++; perf = perf " " uniq(lab(name) "_temp_c") "=" v
+    if (!tset || v > tm) { tm = v; tn = name; tset = 1 }
+  } else if (kind == "fanpct") {
+    nf++; perf = perf " " uniq(lab(name) "_fan_pct") "=" v "%"
+    if (!pset || v > pm) { pm = v; pn = name; pset = 1 }
+  } else if (kind == "fanrpm") {
+    nf++; perf = perf " " uniq(lab(name) "_fan_rpm") "=" v
+    if (!rset || v > rm) { rm = v; rn = name; rset = 1 }
+  } else if (kind == "power") {
+    perf = perf " " uniq(lab(name) "_power_w") "=" v
+    if (!wset || v > wm) { wm = v; wset = 1 }
+  } else if (kind == "dcmi") {
+    dc = v; dset = 1
+  }
+}
+END {
+  power = dset ? dc : (wset ? wm : "")
+  txt = ""
+  if (tset) txt = sprintf("hottest %.0f C (%s)", tm, tn)
+  fan = ""
+  if (pset) fan = sprintf("%.0f%%", pm)
+  if (rset) fan = fan (fan == "" ? "" : " / ") sprintf("%.0f rpm", rm)
+  if (fan != "") txt = txt (txt == "" ? "" : ", ") "fans max " fan " (" (pset ? pn : rn) ")"
+  if (power != "") txt = txt (txt == "" ? "" : ", ") sprintf("power %.0f W", power)
+  cnt = ""
+  if (nt) cnt = nt " " (nt == 1 ? "temperature" : "temperatures")
+  if (nf) cnt = cnt (cnt == "" ? "" : ", ") nf " " (nf == 1 ? "fan" : "fans")
+  if (tset && tm >= crit) raise("CRITICAL", sprintf("hottest %.0f C is at or over %s C", tm, crit))
+  else if (tset && tm >= warn) raise("WARNING", sprintf("hottest %.0f C is at or over %s C", tm, warn))
+  if (pset && fc != "" && pm >= fc) raise("CRITICAL", sprintf("fans %.0f%% are at or over %s%%", pm, fc))
+  else if (pset && pm >= fw) raise("WARNING", sprintf("fans %.0f%% are at or over %s%%", pm, fw))
+  head = "temps=" nt + 0 " fans=" nf + 0
+  if (tset) head = head " temp_max_c=" tm
+  if (pset) head = head " fan_max_pct=" pm "%"
+  if (rset) head = head " fan_max_rpm=" rm
+  if (power != "") head = head " power_watts=" power
+  printf "SENSORS %s - %s%s%s | %s%s\n", state, txt, (cnt == "" ? "" : "; " cnt), (why == "" ? "" : "; " why), head, perf
+}')
+
+echo "$line"
+case $line in
+  "SENSORS CRITICAL"*) exit 2 ;;
+  "SENSORS WARNING"*) exit 1 ;;
+  *) exit 0 ;;
+esac

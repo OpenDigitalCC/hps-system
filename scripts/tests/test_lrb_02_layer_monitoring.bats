@@ -97,7 +97,7 @@ SC() { echo "$HPS_ROOT/etc/ctrl-exec-agent/scripts.conf"; }
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(printf '%s\n' "$output" | wc -l)" -eq 1 ]
   d="$HPS_RUN_DIR/nagios-plugins"
-  for p in check_disk check_load check_procs check_mem check_cpu check_net check_diskio check_fs check_swap_use check_vms check_guest_nics; do
+  for p in check_disk check_load check_procs check_mem check_cpu check_net check_diskio check_fs check_swap_use check_sensors check_vms check_guest_nics; do
     [ -x "$d/$p" ] && [ ! -L "$d/$p" ]
   done
   [ ! -e "$d/check_zpool" ]
@@ -110,6 +110,7 @@ SC() { echo "$HPS_ROOT/etc/ctrl-exec-agent/scripts.conf"; }
   grep -qx 'disk_other = check_fs -a -w 80 -c 90' "$c"
   grep -qx 'vms = check_vms' "$c"
   grep -qx 'guest_nics = check_guest_nics' "$c"
+  grep -qx 'sensors = check_sensors' "$c"
   ! grep -q 'zpool' "$c"
   # the PATH line of the usage checks is filled in, and the marker word is gone
   ! grep -q '@HPS_PATH@' "$d/check_vms"
@@ -120,10 +121,10 @@ SC() { echo "$HPS_ROOT/etc/ctrl-exec-agent/scripts.conf"; }
   packages_in
   bash "$BUNDLE/actions/layer-monitor" 2> /dev/null
   # role_monitor's printf lines for a BASE node (no SCH): the same names with the same arguments
-  for k in disk_root load mem swap procs cpu net diskio disk_other vms guest_nics; do
+  for k in disk_root load mem swap procs cpu net diskio sensors disk_other vms guest_nics; do
     grep -q "^$k = " "$HPS_ROOT/etc/nagios-checks/checks.conf"
   done
-  [ "$(grep -c ' = ' "$HPS_ROOT/etc/nagios-checks/checks.conf")" -eq 14 ]
+  [ "$(grep -c ' = ' "$HPS_ROOT/etc/nagios-checks/checks.conf")" -eq 15 ]
 }
 
 @test "a second run (a refresh) writes nothing: the same inodes and times, the same one line" {

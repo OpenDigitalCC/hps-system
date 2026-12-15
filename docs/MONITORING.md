@@ -58,6 +58,7 @@ The IPS sends the script name and `--all` and nothing else.
 | `cpu` | `check_cpu` (CPU time by state, see below) | every node |
 | `net` | `check_net` (traffic per interface, see below) | every node |
 | `diskio` | `check_diskio` (throughput per whole disk, see below) | every node |
+| `sensors` | `check_sensors` (fans, temperatures and power read on the host itself, see "The in-band sensors check") | every node, and a layer host |
 | `vms` | `check_vms` (CPU, memory, disk and network per running guest, and the paused guests, see below) | compute nodes |
 
 A netbooted node runs from RAM: `/` is a tmpfs and the store is a squashfs.
@@ -268,7 +269,7 @@ every tick, so the first answer with checks ends it with no line of its own. The
 action, the allowlist entry and the configuration from its layer bundle (`layer-monitor`, `docs/BOOTSTRAP.md`
 "Monitoring"), before it is checked. A layer host whose image has the packages is monitored like any node: the monitor
 asks it `nagios-check --all`, the same call as for every node, and it answers the checks of its `checks.conf` (the set of a
-base node: `disk_root`, `load`, `mem`, `swap`, `procs`, `cpu`, `net`, `diskio`, `disk_other`, `vms`, `guest_nics`; no `zpool`
+base node: `disk_root`, `load`, `mem`, `swap`, `procs`, `cpu`, `net`, `diskio`, `sensors`, `disk_other`, `vms`, `guest_nics`; no `zpool`
 checks). A layer host whose image lacks them stays `NOT_MONITORED`: the layer bundle adds no allowlist entry, logs one line
 and the boot goes on.
 
@@ -321,6 +322,73 @@ Not built: an interval of its own for a check, so that the BMC (slow, and an iLO
 every 5 minutes while the nodes are read every 30 seconds. The smallest change is a second timestamp in the loop's memo
 (`$memo->{_bmc_at}`, as the heartbeat keeps its own) and a cluster key `monitor_bmc_interval_seconds`: `run_once` would call
 `start_bmc` only when the time since the last pass reaches the key.
+
+## The in-band sensors check
+
+A host whose BMC cannot be reached from the boot server (the lab's physical host runs the layer system from its own disk)
+has no `bmc` reading. The check `sensors` reads the same figures on the host itself, with no BMC network path. It is a node
+check like `diskio`: `check_sensors` (`node-manager/nixos-26/plugins/check_sensors`), asked by `nagios-check --all` and
+logged as `hps-monitor: host=<fqdn> check=sensors state=<STATE> <text> | <perfdata>`.
+
+- **Sources, in order, each optional:** `/sys/class/hwmon/hwmon*/` (`temp<N>_input` in millidegrees with `temp<N>_label`,
+  `fan<N>_input` in rpm, `power<N>_input` or `power<N>_average` in microwatts, the chip's `name` first in each sensor's name),
+  then IPMI in-band when `/dev/ipmi0` (or `/dev/ipmi/0`, `/dev/ipmidev/0`) exists and `ipmitool` is installed:
+  `ipmitool sdr type Temperature`, `ipmitool sdr type Fan` and `ipmitool dcmi power reading`. A source that is absent is left
+  out. IPMI readings are read tolerantly: `degrees C` (and `degrees F`, converted) is a temperature, `percent` a fan speed in %
+  (the HPE form, `Fan 1 | 30h | ok | 29.1 | 17.64 percent`), `RPM` a fan speed in rpm. A sensor that reads 0, `na`, `disabled`,
+  `no reading` or anything else that is not a number is skipped. The three `ipmitool` calls share 8 seconds (`nagios-check`
+  ends a check at 10), so a slow BMC costs the IPMI readings and leaves the hwmon ones.
+- **Summary:** `SENSORS OK - hottest 54 C (CPU 1), fans max 32% / 5400 rpm (Fan 3), power 212 W; 14 temperatures, 7 fans`.
+  Power is the DCMI reading when there is one, else the largest hwmon one.
+- **State:** CRITICAL when the hottest temperature is at or over `-c` (default 90 C) or the fastest fan in % is at or over `-F`
+  (default none); WARNING at or over `-w` (default 80 C) or `-f` (default 70 %). A fan in rpm has no threshold. A rise in
+  fan speed past `-f` is a WARNING line and an event line like any other check's (the loop logs a state change and again every
+  50 minutes while it holds). The thresholds are arguments in `checks.conf` (`sensors = check_sensors -w 75 -c 85 -f 60`), as
+  `check_disk` and `check_fs` take theirs; the sets are in `nix/modules/hps-monitor.nix`, `node-manager/bundle/role` and
+  `bootstrap/scripts/layer-monitor`. There is no cluster key for them.
+- **UNKNOWN** only when no source gives a reading, and the text names the sources looked for
+  (`no reading from any source (hwmon: no temperature, fan or power reading in /sys/class/hwmon; IPMI in-band: no /dev/ipmi0, ...)`).
+  A virtual machine (the `hypervisor` CPU flag) with no reading is OK, `no sensors: this is a virtual machine`, since a guest
+  has none and the check is in every node's set.
+
+| Label | Meaning |
+| --- | --- |
+| `temps`, `fans` | how many of each were read |
+| `temp_max_c` | the hottest temperature, Celsius |
+| `fan_max_pct` | the fastest fan read in percent (`%`) |
+| `fan_max_rpm` | the fastest fan read in rpm |
+| `power_watts` | the consumed power, in watts |
+| `<name>_temp_c`, `<name>_fan_pct`, `<name>_fan_rpm`, `<name>_power_w` | each sensor; `<name>` is the chip and label in lower case with other characters as `_`, `ipmi_<name>` for IPMI, a second sensor of a name gets `_2` |
+
+Example, the lab DL360 with the BMC out of reach:
+
+```
+hps-monitor: host=base-001.lab.hps check=sensors state=OK SENSORS OK - hottest 54 C (coretemp Package id 0), fans max 32% (ipmi Fan 2), power 212 W; 6 temperatures, 7 fans | temps=6 fans=7 temp_max_c=54 fan_max_pct=32% power_watts=212 coretemp_package_id_0_temp_c=54 ipmi_fan_2_fan_pct=32%
+hps-monitor: host=base-001.lab.hps check=bmc state=UNKNOWN BMC UNKNOWN - the BMC did not answer: hpe-ilo: BMC 192.0.2.50 unreachable (curl exit 7)
+```
+
+**With the BMC check.** A host with both checks has both recorded: `series` carries `bmc_temp_max_c`, `bmc_fan_max_pct`,
+`bmc_fan_max_rpm`, `bmc_power_watts` from `bmc` and `temp_max_c`, `fan_max_pct`, `fan_max_rpm`, `power_watts` from `sensors`.
+The hardware reading, `hw` in `last` and `series` (`last` prints it as `hardware`, with the source of each value), is the
+BMC's value, and the in-band value for each the BMC has none of (its check UNKNOWN or absent). In `series` the choice is made
+per bucket. The BMC stays the shown one whenever it has a value.
+
+**An UNKNOWN `bmc` beside an OK `sensors`** raises nothing and colours nothing:
+
+- the `bmc` line is still logged (the data stays), at the OK priority (`info`) instead of `err`;
+- `hps-monitor` gives it no event line (`HPS::Monitor::bmc_pair`), so there is no `bmc on <host> is UNKNOWN` for the attention
+  list and no `OK again` later;
+- the host's state in `last` and `series` comes from the summary line, which the `bmc` check was never part of, so the host is
+  not coloured by it; `last` leaves the `bmc` check out of the bracketed names of a host that is UNKNOWN for another reason, and
+  prints a note under it (`covered_by` in `--json`, `HPS::Metrics::bmc_covered`);
+- a `bmc` that is CRITICAL or WARNING, and an UNKNOWN `bmc` on a host whose `sensors` is not OK, are as before.
+
+**Delivery.** The check is in the `checks.conf` of every image (`nix/modules/hps-monitor.nix`), of a starter node (the bundle's
+`role_monitor`) and of a layer host (`layer-monitor`, with the layer bundle's `plugins/check_sensors`). `ipmitool` is in the
+node images (`nix/modules/hps-common.nix`) and the layer image (`bootstrap-image/packages`); `ipmi_si`, `ipmi_devintf` and
+`coretemp` are loaded by the node images' `boot.kernelModules` and by `layer-init`. A host with no `ipmitool` or no IPMI device
+reads hwmon alone. A layer host takes the check with a bundle refresh; its IPMI part needs the layer image rebuilt (`ipmitool`),
+and the IPMI device appears at the next boot (`layer-init`) or after `modprobe ipmi_si ipmi_devintf`.
 
 ## Log lines
 
@@ -437,7 +505,9 @@ health badge's monitor row call it.
 - A host's `bmc` check ("The BMC check") shows in `last` as its text and, in `--json`, every fan, temperature and the
   watts in its `perf`. It has no utilisation and is not in the compound; `series` carries the raw `bmc_temp_max_c` (the
   hottest sensor, `C`), `bmc_fan_max_pct` (`%`), `bmc_fan_max_rpm` (`rpm`) and `bmc_power_watts` (`W`), bucketed like the
-  other raw values.
+  other raw values. The `sensors` check ("The in-band sensors check") adds the raw `temp_max_c`, `fan_max_pct`,
+  `fan_max_rpm` and `power_watts`; `hw` (per bucket in `series`, with `hw_source` in `last`) is the BMC's value, or the
+  in-band one where the BMC has none.
 - `series <host> --guest <vm>`: one guest's series, see "Per guest" below.
 - `usage`: what is using the cluster, every guest and each host's own share in one answer, see "Usage" below.
 

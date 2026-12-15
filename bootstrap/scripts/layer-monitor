@@ -34,7 +34,7 @@ CONFDIR="$ROOT/etc/nagios-checks"
 MARKER="$RUN_DIR/monitor-enabled"
 # shellcheck disable=SC2016  # the line is written into the checks as it is: $PATH expands when a check runs
 PATH_LINE='export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"$PATH"'
-USAGE_PLUGINS="check_cpu check_net check_diskio check_fs check_swap_use check_vms check_guest_nics"
+USAGE_PLUGINS="check_cpu check_net check_diskio check_fs check_swap_use check_sensors check_vms check_guest_nics"
 
 log() { printf '[layer-monitor] %s\n' "$*" >&2; }
 
@@ -97,6 +97,7 @@ fi
   printf 'swap = check_swap_use -w 50 -c 80\n'
   printf 'procs = check_procs -k -w 1000 -c 2000\n'
   printf 'cpu = check_cpu\nnet = check_net\ndiskio = check_diskio\n'
+  printf 'sensors = check_sensors\n'
   printf 'disk_other = check_fs -a -w 80 -c 90\n'
   printf 'vms = check_vms\nguest_nics = check_guest_nics\n'
 } > "$tmp/checks.conf"

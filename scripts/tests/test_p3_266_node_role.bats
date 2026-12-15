@@ -722,7 +722,7 @@ EOS
   m="$ROOT/nix/modules/hps-monitor.nix"
   for l in 'timeout = 10' 'budget = 50' 'disk_root = check_disk -w 20% -c 10% -p /' 'load = check_load -r -w 1.5,1.2,1 -c 3,2.5,2' \
     'mem = check_mem -w 10 -c 5' 'swap = check_swap_use -w 50 -c 80' 'procs = check_procs -k -w 1000 -c 2000' \
-    'cpu = check_cpu' 'net = check_net' 'diskio = check_diskio'; do
+    'cpu = check_cpu' 'net = check_net' 'diskio = check_diskio' 'sensors = check_sensors'; do
     grep -qxF "$l" "$c" || { echo "no $l in checks.conf"; return 1; }
     grep -qF "\"$l\"" "$m" || { echo "$l is not in hps-monitor.nix"; return 1; }
   done
@@ -736,14 +736,14 @@ EOS
   grep -qF 'diskCrit = "90";' "$m"
   grep -qF '"disk_other = check_fs -a"' "$m"
   # and no check beyond those: the module's and the role's three storage and compute ones
-  [ "$(grep -cE '^[a-z_]+ = ' "$c")" -eq 17 ]
+  [ "$(grep -cE '^[a-z_]+ = ' "$c")" -eq 18 ]
 }
 
 @test "monitoring: the plugin directory holds real files: the package's four standard checks and the bundle's usage checks with the PATH line filled in" {
   run bash "$TEST_DIR/bundle/init" boot
   [ "$status" -eq 0 ]
   d="$HPS_RUN_DIR/nagios-plugins"
-  for p in check_disk check_load check_procs check_mem check_cpu check_net check_diskio check_fs check_swap_use check_zpool check_zpool_io check_vms check_guest_nics; do
+  for p in check_disk check_load check_procs check_mem check_cpu check_net check_diskio check_fs check_swap_use check_sensors check_zpool check_zpool_io check_vms check_guest_nics; do
     [ -f "$d/$p" ] && [ ! -L "$d/$p" ] && [ -x "$d/$p" ] || { echo "$p is not a real executable file in $d"; return 1; }
   done
   # the package's own file, as it is
@@ -753,7 +753,7 @@ EOS
   grep -qxF "export PATH=$HPS_NIX_PROFILE/bin:$HPS_NIX_PROFILE/sbin:/run/wrappers/bin:/run/current-system/sw/bin:\"\$PATH\"" "$d/check_vms"
   diff <(grep -vE '^(export PATH=|# @HPS_PATH@)' "$d/check_vms") <(grep -vE '^# @HPS_PATH@' "$ROOT/node-manager/nixos-26/plugins/check_vms")
   # every usage check of the tree that the pinned module installs carries the marker the substitution needs
-  for p in check_cpu check_net check_diskio check_fs check_swap_use check_zpool_io check_vms check_guest_nics; do
+  for p in check_cpu check_net check_diskio check_fs check_swap_use check_sensors check_zpool_io check_vms check_guest_nics; do
     grep -qx '# @HPS_PATH@' "$ROOT/node-manager/nixos-26/plugins/$p" || { echo "$p has no marker line"; return 1; }
   done
 }
