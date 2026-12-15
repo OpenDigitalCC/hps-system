@@ -16,7 +16,18 @@
 #       [--description <s>] [--storage-network <cidr>] \
 #       [--network-add <name>:<cidr>[:vlan=<id>][:bridge=<br>][:purpose=workload|storage][:nic=<mac>]]... \
 #       [--time-upstream "<servers>"] [--onboard-new-machines offer|audit] \
-#       [--audit-max-concurrent <n>] [--force] [--check]
+#       [--audit-max-concurrent <n>] [--service-address <ip>] \
+#       [--storage-count <n>] [--force] [--check]
+#
+# --service-address A makes A the boot server address of the cluster
+# (network_dhcp_ip and the name, time and syslog server keys); --ips-ip stays the
+# address of the interface and is not written. A is inside --network, is not
+# --ips-ip, and is outside --dhcp-range; one inside the static range is added to
+# network_reserved so that no host is given it. The cluster key
+# network_service_address records it: at every start of the boot server container
+# bin/hps-service-address adds A to the interface when no address of the host
+# has it, and `hps-bootstrap ips-standdown` takes it away (docs/CLUSTER-CONFIG.md,
+# "The service address"). Without the option nothing of this applies.
 #
 # --check validates every argument as a real run does, prints what a run would write
 # (the plan) and stops before anything is written: no hps.conf, no registry, no
@@ -86,6 +97,9 @@ ARG_FORCE=0
 ARG_CHECK=0
 ARG_NETS=()
 ARG_PROV=0
+ARG_SERVICE=""
+ARG_STORAGE_COUNT=""
+STORAGE_HI=0
 LAYOUT_JSON=""
 
 # Filled by validation
@@ -107,9 +121,10 @@ Usage: cluster-bootstrap.sh --name <cluster> --dhcp-iface <if> --network <cidr>
          [--description <s>] [--storage-network <cidr>]
          [--network-add <name>:<cidr>[:vlan=<id>][:bridge=<br>][:purpose=workload|storage][:nic=<mac>]]...
          [--prov-network] [--time-upstream "<servers>"]
-         [--onboard-new-machines offer|audit] [--audit-max-concurrent <n>] [--force] [--check]
+         [--onboard-new-machines offer|audit] [--audit-max-concurrent <n>]
+         [--service-address <ip>] [--storage-count <n>] [--force] [--check]
 
-  --name            cluster name (DNS label: letters, digits, hyphens)
+  --name           cluster name (DNS label: letters, digits, hyphens)
   --dhcp-iface       interface dnsmasq answers on (syntax checked only)
   --network          cluster network, network address form (A.B.C.0/N)
   --ips-ip           IPS address, inside --network
@@ -153,6 +168,16 @@ Usage: cluster-bootstrap.sh --name <cluster> --dhcp-iface <if> --network <cidr>
                      no limit (cluster key audit_max_concurrent). Written into
                      a cluster this run creates; default: the key stays unset
                      (the catalogue default).
+  --service-address  optional: the boot server address of the cluster, an address
+                     of --network that is not --ips-ip (the interface's own
+                     address) and not in --dhcp-range. One inside the static
+                     range is reserved (network_reserved). The container adds
+                     it to the interface when it starts and gives it up at the
+                     stand-down, so the boot server can move to another host.
+                     Cluster key network_service_address.
+  --storage-count    how many storage networks (1 to 10, default 1), with
+                     --storage-network: A.B.0.0/24, A.B.1.0/24, ... with the
+                     VLANs from 31; more than one needs a /24
   --force            overwrite an existing cluster (keys are rewritten,
                      other keys and hosts are kept)
   --check            validate the arguments and print the plan; write nothing
@@ -191,6 +216,8 @@ parse_args() {
       --prov-network)    ARG_PROV=1; shift ;;
       --onboard-new-machines) ARG_ONBOARD="${2:?--onboard-new-machines needs a value}"; shift 2 ;;
       --audit-max-concurrent) ARG_AUDIT_MAX="${2:?--audit-max-concurrent needs a value}"; shift 2 ;;
+      --service-address) ARG_SERVICE="${2:?--service-address needs a value}"; shift 2 ;;
+      --storage-count)   ARG_STORAGE_COUNT="${2:?--storage-count needs a value}"; shift 2 ;;
       --force)           ARG_FORCE=1; shift ;;
       --check)           ARG_CHECK=1; shift ;;
       -h|--help)        usage; exit 0 ;;
@@ -375,14 +402,50 @@ validate_reserve() {
   done
 }
 
+# The service address (--service-address): a host address of the network, not the interface's own address (--ips-ip), outside the DHCP
+# range; inside the static range it is added to the reserved addresses, so the allocator never gives it to a host.
+validate_service_address() {
+  local a s e
+  [[ -z "$ARG_SERVICE" ]] && return 0
+  valid_ipv4 "$ARG_SERVICE" || fail "invalid --service-address '$ARG_SERVICE'"
+  in_network "$ARG_SERVICE" || fail "--service-address $ARG_SERVICE is not a usable host address inside $NET_CIDR"
+  [[ "$ARG_SERVICE" != "$ARG_IPS_IP" ]] \
+    || fail "--service-address $ARG_SERVICE is the address of the interface itself (--ips-ip): the boot server address must be one this machine can give up"
+  a=$(ipv4_to_int "$ARG_SERVICE")
+  s=$(ipv4_to_int "$RANGE_START")
+  e=$(ipv4_to_int "$RANGE_END")
+  if (( a >= s && a <= e )); then
+    fail "--service-address $ARG_SERVICE is inside --dhcp-range $ARG_RANGE"
+  fi
+  s=$(ipv4_to_int "$STATIC_START")
+  e=$(ipv4_to_int "$STATIC_END")
+  if (( a >= s && a <= e )) && [[ " $RESERVED " != *" $ARG_SERVICE "* ]]; then
+    RESERVED="${RESERVED:+$RESERVED }$ARG_SERVICE"
+  fi
+}
+
 validate_storage() {
-  local bounds s_lo s_hi
+  local bounds s_lo s_hi s_pre
+  if [[ -n "$ARG_STORAGE_COUNT" && -z "$ARG_STORAGE" ]]; then
+    fail "--storage-count needs --storage-network"
+  fi
   [[ -z "$ARG_STORAGE" ]] && return 0
   bounds=$(cidr_bounds "$ARG_STORAGE" 16 28) \
     || fail "invalid --storage-network '$ARG_STORAGE': expected A.B.0.0/N (network address, N 16-28)"
-  read -r s_lo s_hi _ <<< "$bounds"
+  read -r s_lo s_hi s_pre <<< "$bounds"
   [[ "$ARG_STORAGE" == *.0.0/* ]] \
     || fail "--storage-network must be of the form A.B.0.0/N (the layout the storage VLAN code generates)"
+  if [[ -n "$ARG_STORAGE_COUNT" ]]; then
+    if [[ ! "$ARG_STORAGE_COUNT" =~ ^[0-9]{1,2}$ ]] || (( 10#$ARG_STORAGE_COUNT < 1 || 10#$ARG_STORAGE_COUNT > 10 )); then
+      fail "invalid --storage-count '$ARG_STORAGE_COUNT': expected a whole number from 1 to 10"
+    fi
+    ARG_STORAGE_COUNT=$(( 10#$ARG_STORAGE_COUNT ))
+    if (( ARG_STORAGE_COUNT > 1 )); then
+      (( s_pre == 24 )) || fail "--storage-count $ARG_STORAGE_COUNT needs a /24 --storage-network (the networks are A.B.0.0/24, A.B.1.0/24, ...)"
+      s_hi=$(( s_lo + ARG_STORAGE_COUNT * 256 - 1 ))
+    fi
+  fi
+  STORAGE_HI="$s_hi"
   if (( s_lo <= NET_HI && NET_LO <= s_hi )); then
     fail "--storage-network $ARG_STORAGE overlaps --network $NET_CIDR"
   fi
@@ -468,6 +531,7 @@ validate_one_network() {
   if [[ -n "$ARG_STORAGE" ]]; then
     local slo shi
     read -r slo shi _ <<< "$(cidr_bounds "$ARG_STORAGE" 16 28)"
+    (( STORAGE_HI > shi )) && shi="$STORAGE_HI"
     if (( lo <= shi && slo <= hi )); then
       fail "network '$NA_NAME' $NA_CIDR overlaps --storage-network $ARG_STORAGE"
     fi
@@ -537,6 +601,7 @@ validate_args() {
   validate_range
   validate_static
   validate_reserve
+  validate_service_address
   validate_storage
   validate_networks
   validate_onboarding
@@ -583,8 +648,8 @@ pending_dhcp() {
   size=$(( $(ipv4_to_int "$RANGE_END") - $(ipv4_to_int "$RANGE_START") + 1 ))
   CLUSTER_CONFIG_PENDING+=("network_dhcp_enabled:true")
   CLUSTER_CONFIG_PENDING+=("network_dhcp_iface:$ARG_IFACE")
-  CLUSTER_CONFIG_PENDING+=("network_dhcp_ip:$ARG_IPS_IP")
-  CLUSTER_CONFIG_PENDING+=("network_dhcp_cidr:$ARG_IPS_IP/$NET_PREFIX")
+  CLUSTER_CONFIG_PENDING+=("network_dhcp_ip:$BOOT_IP")
+  CLUSTER_CONFIG_PENDING+=("network_dhcp_cidr:$BOOT_IP/$NET_PREFIX")
   CLUSTER_CONFIG_PENDING+=("network_cidr:$NET_CIDR")
   CLUSTER_CONFIG_PENDING+=("network_dhcp_rangesize:$size")
   CLUSTER_CONFIG_PENDING+=("network_dhcp_range_start:$RANGE_START")
@@ -595,41 +660,48 @@ pending_dhcp() {
 }
 
 pending_storage() {
-  local base prefix subnet gateway netmask
+  local base prefix subnet gateway netmask count i vlan
   if [[ -z "$ARG_STORAGE" ]]; then
     CLUSTER_CONFIG_PENDING+=("network_storage_count:0")
     return 0
   fi
+  count="${ARG_STORAGE_COUNT:-1}"
   base="${ARG_STORAGE%%.0.0/*}"
   prefix="${ARG_STORAGE#*/}"
-  subnet=$(network_calculate_subnet "$base" 0 "$prefix") \
-    || fail "cannot compute the storage subnet for $ARG_STORAGE"
-  [[ "$subnet" == "$ARG_STORAGE" ]] \
-    || fail "storage subnet computed as $subnet, expected $ARG_STORAGE"
-  gateway="${subnet%/*}"
-  gateway="${gateway%.*}.1"
   netmask=$(cidr_to_netmask "$prefix") || fail "cannot compute the storage netmask"
-  CLUSTER_CONFIG_PENDING+=("network_storage_count:1")
+  CLUSTER_CONFIG_PENDING+=("network_storage_count:$count")
   CLUSTER_CONFIG_PENDING+=("network_storage_mtu:1500")
   CLUSTER_CONFIG_PENDING+=("network_storage_base_vlan:31")
   CLUSTER_CONFIG_PENDING+=("network_storage_subnet_base:$base")
   CLUSTER_CONFIG_PENDING+=("network_storage_subnet_cidr:$prefix")
-  CLUSTER_CONFIG_PENDING+=("network_storage_vlan31_subnet:$subnet")
-  CLUSTER_CONFIG_PENDING+=("network_storage_vlan31_gateway:$gateway")
-  CLUSTER_CONFIG_PENDING+=("network_storage_vlan31_netmask:$netmask")
-  CLUSTER_CONFIG_PENDING+=("network_storage_vlan31_domain:storage1.$ARG_DOMAIN")
-  CLUSTER_CONFIG_PENDING+=("network_storage_vlan31_allocated:false")
+  for (( i = 0; i < count; i++ )); do
+    vlan=$(( 31 + i ))
+    subnet=$(network_calculate_subnet "$base" "$i" "$prefix") \
+      || fail "cannot compute the storage subnet $(( i + 1 )) for $ARG_STORAGE"
+    if (( i == 0 )); then
+      [[ "$subnet" == "$ARG_STORAGE" ]] \
+        || fail "storage subnet computed as $subnet, expected $ARG_STORAGE"
+    fi
+    gateway="${subnet%/*}"
+    gateway="${gateway%.*}.1"
+    CLUSTER_CONFIG_PENDING+=("network_storage_vlan${vlan}_subnet:$subnet")
+    CLUSTER_CONFIG_PENDING+=("network_storage_vlan${vlan}_gateway:$gateway")
+    CLUSTER_CONFIG_PENDING+=("network_storage_vlan${vlan}_netmask:$netmask")
+    CLUSTER_CONFIG_PENDING+=("network_storage_vlan${vlan}_domain:storage$(( i + 1 )).$ARG_DOMAIN")
+    CLUSTER_CONFIG_PENDING+=("network_storage_vlan${vlan}_allocated:false")
+  done
 }
 
 # 070 defaults: the IPS provides syslog, DNS and NTP.
 pending_system_services() {
-  CLUSTER_CONFIG_PENDING+=("network_syslog_server:$ARG_IPS_IP")
-  CLUSTER_CONFIG_PENDING+=("network_name_server:$ARG_IPS_IP")
-  CLUSTER_CONFIG_PENDING+=("network_time_server:$ARG_IPS_IP")
+  CLUSTER_CONFIG_PENDING+=("network_syslog_server:$BOOT_IP")
+  CLUSTER_CONFIG_PENDING+=("network_name_server:$BOOT_IP")
+  CLUSTER_CONFIG_PENDING+=("network_time_server:$BOOT_IP")
   CLUSTER_CONFIG_PENDING+=("network_time_upstream:$ARG_TIME_UPSTREAM")
 }
 
 build_pending() {
+  BOOT_IP="${ARG_SERVICE:-$ARG_IPS_IP}"
   CLUSTER_CONFIG_PENDING=()
   pending_description
   pending_dns_domain
@@ -665,6 +737,21 @@ write_network_layout() {
   if cluster_registry "$ARG_NAME" exists network_layout > /dev/null 2>&1; then
     hps_log info "bootstrap: delete network_layout (cluster $ARG_NAME)"
     cluster_registry "$ARG_NAME" delete network_layout
+  fi
+}
+
+# network_service_address is not a question of the catalogue (commit_changes writes catalogue keys): it is written beside the layout.
+# Without --service-address a stale key of an earlier run (--force) is dropped, as a stale layout is.
+write_service_address() {
+  if [[ -n "$ARG_SERVICE" ]]; then
+    hps_log info "bootstrap: set network_service_address=$ARG_SERVICE (cluster $ARG_NAME)"
+    cluster_registry "$ARG_NAME" set network_service_address "$ARG_SERVICE" \
+      || fail "cannot write network_service_address"
+    return 0
+  fi
+  if cluster_registry "$ARG_NAME" exists network_service_address > /dev/null 2>&1; then
+    hps_log info "bootstrap: delete network_service_address (cluster $ARG_NAME)"
+    cluster_registry "$ARG_NAME" delete network_service_address
   fi
 }
 
@@ -726,11 +813,22 @@ print_plan() {
   printf '  %-18s %s\n' "cluster" "$ARG_NAME ($ARG_DESC)"
   printf '  %-18s %s\n' "DNS domain" "$ARG_DOMAIN"
   printf '  %-18s %s\n' "network" "$NET_CIDR"
-  printf '  %-18s %s\n' "boot server" "$ARG_IPS_IP on $ARG_IFACE"
+  if [[ -n "$ARG_SERVICE" ]]; then
+    printf '  %-18s %s\n' "boot server" "$ARG_SERVICE on $ARG_IFACE (service address: the container adds it; the interface's own address is $ARG_IPS_IP)"
+  else
+    printf '  %-18s %s\n' "boot server" "$ARG_IPS_IP on $ARG_IFACE"
+  fi
   printf '  %-18s %s\n' "DHCP range" "$RANGE_START-$RANGE_END ($(( $(ipv4_to_int "$RANGE_END") - $(ipv4_to_int "$RANGE_START") + 1 )) addresses)"
   printf '  %-18s %s\n' "static range" "$STATIC_START-$STATIC_END"
   printf '  %-18s %s\n' "reserved" "${RESERVED:-none}"
-  printf '  %-18s %s\n' "storage network" "${ARG_STORAGE:-none}"
+  if [[ -n "$ARG_STORAGE" ]]; then
+    printf '  %-18s %s\n' "storage network" "$ARG_STORAGE (${ARG_STORAGE_COUNT:-1} network(s), VLAN 31 up)"
+  else
+    printf '  %-18s %s\n' "storage network" "none"
+  fi
+  if [[ -n "$LAYOUT_JSON" ]]; then
+    printf '  %-18s %s\n' "network layout" "$LAYOUT_JSON"
+  fi
   printf '  %-18s %s\n' "new machines" "$ARG_ONBOARD"
   printf '  %-18s %s\n' "audits at once" "${ARG_AUDIT_MAX:-the catalogue default}"
 }
@@ -752,10 +850,12 @@ main() {
     SUMMARY_KEYS+=("${item%%:*}")
   done
   [[ -z "$LAYOUT_JSON" ]] || SUMMARY_KEYS+=(network_layout)
+  [[ -z "$ARG_SERVICE" ]] || SUMMARY_KEYS+=(network_service_address)
 
   create_or_reuse_cluster
   commit_changes || fail "commit_changes failed"
   write_network_layout
+  write_service_address
   activate_cluster
   run_pre_start_checks || exit 1
   print_summary

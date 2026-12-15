@@ -146,6 +146,7 @@ A name in angle brackets is a pattern: `<n>` stands for a number, `<name>` for a
 | `network_dhcp_iface` | `string` | hps-cluster-config | Interface the IPS listens on for boot requests. |
 | `network_dhcp_cidr` | `cidr` | hps-cluster-config | Address of the DHCP interface with prefix; network_dhcp_ip and network_cidr derive from it. |
 | `network_dhcp_ip` | `ip` | hps-cluster-config (derived) | The IPS address. |
+| `network_service_address` | `ip` | cluster-bootstrap (--service-address) | The movable boot server address: network_dhcp_ip and the name, time and syslog servers are this address, which is not the address of the DHCP interface. The container adds it to the interface at every start when no address of the host has it (after a duplicate address check) and `hps-bootstrap ips-standdown` takes it off (bin/hps-service-address). Absent: the boot server uses the interface's own address. |
 | `network_cidr` | `cidr` | hps-cluster-config (derived) | The network of the DHCP interface. |
 | `network_dhcp_rangesize` | `int` | hps-cluster-config | Number of addresses in the DHCP range. |
 | `network_dhcp_range_start` | `ip` | hps-cluster-config | First DHCP address; empty means derived from the range size. |

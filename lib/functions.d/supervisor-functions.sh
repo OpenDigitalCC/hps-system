@@ -6,10 +6,30 @@ _supervisor_pre_start () {
   supervisor_configure_core_services
   supervisor_configure_console_web || hps_log warn "_supervisor_pre_start: the HPS Console web program was not written (continuing)"
   supervisor_standdown_prepare
+  supervisor_service_address_ensure
   supervisor_prepare_services
   supervisor_prepare_jobs
   supervisor_fix_state_permissions
   supervisor_reload_core_config
+}
+
+# The service address of a cluster made with `cluster-bootstrap.sh --service-address` (bin/hps-service-address): the container is
+# host-networked, so the address is added to the host's interface here, at every start, when no address of the host has it, after
+# a duplicate address check. A cluster without the key is untouched; while the stand-down mark is there nothing is added. A refusal
+# (another machine answers for the address) or a failure is an error in the log and never fails the start: dnsmasq then fails to
+# bind, and the log says why.
+supervisor_service_address_ensure () {
+  local tool line cb rc=0
+  tool="${HPS_SYSTEM_BASE:-$(hps_get_config system_base 2>/dev/null || true)}/bin/hps-service-address"
+  [[ -x "$tool" ]] || return 0
+  cb="${HPS_CONFIG_BASE:-$(hps_get_config config_base 2>/dev/null || true)}"
+  line="$(HPS_CONFIG_BASE="${cb:-/srv/hps-config}" "$tool" ensure 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    hps_log error "supervisor_service_address_ensure: the service address was not added (exit ${rc}: ${line##*$'\n'})"
+  elif [[ -n "$line" ]]; then
+    hps_log info "supervisor_service_address_ensure: ${line##*$'\n'}"
+  fi
+  return 0
 }
 
 # The stand-down mark (bin/hps-ips-standdown, docs/BOOTSTRAP.md "The single-host cutover"): while the file STANDDOWN is in the

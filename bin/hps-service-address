@@ -1,0 +1,181 @@
+#!/bin/bash
+# hps-service-address: the movable boot server address of a cluster made with `cluster-bootstrap.sh --service-address`
+# (docs/CLUSTER-CONFIG.md, "The service address"). Run in the boot server container, which is host-networked, as root.
+#
+#   hps-service-address ensure [--dry-run] [--ignore-standdown]   add the address to the DHCP interface when no address of the host has it
+#   hps-service-address remove [--dry-run]                        take the address off the interface (the stand-down does this)
+#   hps-service-address status                                    key=value lines: service_address, interface, prefix, present
+#
+# The cluster key network_service_address names the address (network_dhcp_cidr gives the prefix, network_dhcp_iface or the interface the
+# host gave in /run/hps-dhcp-iface the interface). A cluster without the key is left alone: every verb prints nothing and exits 0.
+#
+# ensure refuses to add the address while another machine answers for it: arping -D (duplicate address detection) when arping is on the
+# PATH, else `hps-dhcp-guard holder` (a datagram toward the address, then the kernel's ARP table). The address is added with the label
+# IFACE:hps when that fits the 15 characters of an interface name, so `ip addr show label '*:hps'` finds it; remove finds it by the
+# address, so it works without the label. The address is the host's, not the container's: a container restart finds it there and adds
+# nothing; a reboot of the host loses it and the next container start adds it again after the same check.
+#
+# While the stand-down mark is in the config base (bin/hps-ips-standdown) ensure adds nothing: the boot server is stood down so that
+# another host can take the address. --ignore-standdown is for the resume, which starts the boot server again.
+#
+# Exit: 0 done, nothing to do, or a dry run; 1 an `ip` or check call failed; 2 usage; 3 refused (another machine answers for the address).
+# Environment (tests and non-standard paths): HPS_CONFIG_BASE (default /srv/hps-config), HPS_DHCP_IFACE_FILE (default /run/hps-dhcp-iface),
+# HPS_SERVICE_ADDRESS_IP (default ip), HPS_SERVICE_ADDRESS_ARPING (default: arping on the PATH, if any), HPS_SERVICE_ADDRESS_GUARD
+# (default: hps-dhcp-guard beside this file).
+set -u
+
+CONFIG_BASE=${HPS_CONFIG_BASE:-/srv/hps-config}
+IP=${HPS_SERVICE_ADDRESS_IP:-ip}
+HERE=$(dirname "$0")
+GUARD=${HPS_SERVICE_ADDRESS_GUARD:-$HERE/hps-dhcp-guard}
+SERVED_FILE=${HPS_DHCP_IFACE_FILE:-/run/hps-dhcp-iface}
+
+say() { printf 'hps-service-address: %s\n' "$*"; }
+err() { printf 'hps-service-address: %s\n' "$*" >&2; }
+usage() {
+  err "$*"
+  printf 'usage: hps-service-address ensure [--dry-run] [--ignore-standdown] | remove [--dry-run] | status\n' >&2
+  exit 2
+}
+
+verb=${1:-}
+[[ -n $verb ]] || usage 'name a verb'
+shift
+dry=0 ignore_standdown=0
+while (($#)); do
+  case $1 in
+    --dry-run) dry=1 ;;
+    --ignore-standdown) [[ $verb == ensure ]] || usage '--ignore-standdown goes with ensure'; ignore_standdown=1 ;;
+    *) usage "unexpected argument: $1" ;;
+  esac
+  shift
+done
+case $verb in
+  ensure | remove | status) ;;
+  *) usage "unknown verb: $verb" ;;
+esac
+[[ $verb != status || $dry -eq 0 ]] || usage 'status has no dry run'
+
+# jval FILE: the text of a registry key file (a JSON string), without quotes and white space
+jval() {
+  [[ -r $1 ]] || return 1
+  tr -d '" \t\r\n' < "$1"
+}
+
+cluster=$(jval "$CONFIG_BASE/system.db/ACTIVE_CLUSTER.json") || cluster=
+[[ -n $cluster ]] || exit 0
+db=$CONFIG_BASE/clusters/$cluster/cluster.db
+addr=$(jval "$db/network_service_address.json") || addr=
+[[ -n $addr ]] || exit 0
+[[ $addr =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { err "the cluster key network_service_address is not an IPv4 address: $addr"; exit 1; }
+
+iface=
+if [[ -r $SERVED_FILE ]]; then
+  read -r iface < "$SERVED_FILE" || true
+fi
+[[ $iface =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]] || iface=$(jval "$db/network_dhcp_iface.json") || iface=
+[[ -n $iface ]] || { err "no interface: the cluster has no network_dhcp_iface"; exit 1; }
+cidr=$(jval "$db/network_dhcp_cidr.json") || cidr=
+prefix=${cidr#*/}
+[[ $prefix =~ ^[0-9]{1,2}$ ]] || { err "no prefix: network_dhcp_cidr is '$cidr'"; exit 1; }
+
+# find_address: sets have_dev and have_prefix when an address of this host is $addr
+have_dev='' have_prefix=''
+find_address() {
+  local out line idx dev fam cidr_found rest
+  have_dev='' have_prefix=''
+  out=$("$IP" -4 -o addr show 2> /dev/null) || { err "cannot read the addresses of this host ($IP -4 -o addr show)"; return 1; }
+  while IFS= read -r line; do
+    read -r idx dev fam cidr_found rest <<< "$line"
+    : "$idx" "$rest"
+    if [[ $fam == inet && $cidr_found == "$addr/"* ]]; then
+      have_dev=${dev%@*}
+      have_prefix=${cidr_found#*/}
+      return 0
+    fi
+  done <<< "$out"
+  return 0
+}
+
+if [[ $verb == status ]]; then
+  find_address || exit 1
+  printf 'service_address=%s\ninterface=%s\nprefix=%s\npresent=%s\n' "$addr" "$iface" "$prefix" "$([[ -n $have_dev ]] && echo yes || echo no)"
+  exit 0
+fi
+
+find_address || exit 1
+
+if [[ $verb == remove ]]; then
+  if [[ -z $have_dev ]]; then
+    say "the service address $addr is not on this host: nothing to remove"
+    exit 0
+  fi
+  say "remove the service address $addr/$have_prefix from $have_dev"
+  ((dry)) && exit 0
+  "$IP" addr del "$addr/$have_prefix" dev "$have_dev" || { err "cannot remove $addr/$have_prefix from $have_dev"; exit 1; }
+  say "removed the service address $addr from $have_dev"
+  exit 0
+fi
+
+# ensure
+if [[ -n $have_dev ]]; then
+  say "the service address $addr is on $have_dev: nothing to add"
+  exit 0
+fi
+if [[ -e $CONFIG_BASE/STANDDOWN && $ignore_standdown -eq 0 ]]; then
+  say "this boot server is stood down (the mark $CONFIG_BASE/STANDDOWN): the service address $addr is not added"
+  exit 0
+fi
+
+# the duplicate address check: arping -D when there is one, else the holder check of hps-dhcp-guard
+arping=${HPS_SERVICE_ADDRESS_ARPING:-}
+if [[ -z $arping ]]; then
+  arping=$(command -v arping) || arping=
+fi
+if [[ -n $arping ]]; then
+  how="arping -D"
+  "$arping" -D -q -c 2 -w 3 -I "$iface" "$addr"
+  case $? in
+    0) rc=free ;;
+    1) rc=held ;;
+    *) rc=error ;;
+  esac
+else
+  how="hps-dhcp-guard holder"
+  if [[ ! -x $GUARD ]]; then
+    err "no duplicate address check: arping is not installed and $GUARD is not executable; $addr is not added"
+    exit 1
+  fi
+  holder=$("$GUARD" holder --iface "$iface" --ip "$addr" 2>&1)
+  case $? in
+    0) rc=free ;;
+    1) rc=held ;;
+    *) rc=error ;;
+  esac
+fi
+case $rc in
+  held)
+    err "another machine answers for $addr on $iface ($how): the service address is not added. Free the address, or give the cluster another service address"
+    [[ -z ${holder:-} ]] || err "${holder##*$'\n'}"
+    exit 3
+    ;;
+  error)
+    err "the duplicate address check of $addr on $iface could not run ($how): the service address is not added"
+    [[ -z ${holder:-} ]] || err "${holder##*$'\n'}"
+    exit 1
+    ;;
+esac
+
+label=
+((${#iface} + 4 <= 15)) && label=$iface:hps
+if ((dry)); then
+  say "add the service address $addr/$prefix to $iface${label:+ (label $label)}; no machine answers for it ($how)"
+  exit 0
+fi
+if [[ -n $label ]]; then
+  "$IP" addr add "$addr/$prefix" dev "$iface" label "$label" || { err "cannot add $addr/$prefix to $iface"; exit 1; }
+else
+  "$IP" addr add "$addr/$prefix" dev "$iface" || { err "cannot add $addr/$prefix to $iface"; exit 1; }
+fi
+say "added the service address $addr/$prefix to $iface${label:+ (label $label)}"
+exit 0

@@ -28,6 +28,9 @@ CONFIG_BASE=${HPS_CONFIG_BASE:-/srv/hps-config}
 CONF=${HPS_STANDDOWN_CONF:-$CONFIG_BASE/services/supervisord.conf}
 SCTL=${HPS_STANDDOWN_SUPERVISORCTL:-supervisorctl}
 MARK=$CONFIG_BASE/STANDDOWN
+# the service address of a cluster made with --service-address (bin/hps-service-address): taken off the interface at the stand-down,
+# so that the cutover's check finds no machine answering for it; put back at the resume. A cluster without one prints nothing here.
+SA=${HPS_STANDDOWN_SERVICE_ADDRESS:-$(dirname "$0")/hps-service-address}
 
 # stop order: the loops, then the answering daemons, dnsmasq last
 PROGRAMS=(hps-state-sync hps-ips-warm hps-jobs hps-issue-watch hps-monitor hps-dhcp-guard hps-ctrl-exec-maintain ctrl-exec-api lighttpd chronyd dnsmasq)
@@ -103,9 +106,15 @@ if [[ $mode == standdown ]]; then
   fi
   if [[ -e $MARK ]]; then say "already marked: $MARK"; fi
   say "plan: stop ${configured[*]} (in this order) and write the mark $MARK so that a container restart does not start them"
+  sa_line=''
+  [[ ! -x $SA ]] || sa_line=$("$SA" remove --dry-run 2>&1 | head -n 1)
+  [[ -z $sa_line ]] || say "plan: ${sa_line#hps-service-address: } (after the programs are stopped)"
 else
   [[ -e $MARK ]] || say "no mark at $MARK: nothing was stood down by this verb; the programs are started if they are not running"
   say "plan: write autostart=true, start ${configured[*]} (in the reverse order), then remove the mark $MARK"
+  sa_line=''
+  [[ ! -x $SA ]] || sa_line=$("$SA" ensure --dry-run --ignore-standdown 2>&1 | head -n 1)
+  [[ -z $sa_line ]] || say "plan: ${sa_line#hps-service-address: } (before the programs are started)"
 fi
 
 if ((!apply)); then
@@ -144,10 +153,18 @@ if [[ $mode == standdown ]]; then
     say "FAILED: a program did not stop; the mark stays, run the verb again"
     exit 1
   fi
-  say "done: ${#configured[@]} programs stopped; the mark $MARK keeps them stopped at a container restart; the address of this container is still on its interface (stop the container to free it); undo with: hps-bootstrap ips-standdown --resume --apply"
+  where='the address of this container is still on its interface (stop the container to free it)'
+  if [[ -n $sa_line ]]; then
+    "$SA" remove || { say "FAILED: the service address was not removed from the interface; the mark stays, run the verb again"; exit 1; }
+    where='the service address was taken off the interface, so no machine of this host answers for it'
+  fi
+  say "done: ${#configured[@]} programs stopped; the mark $MARK keeps them stopped at a container restart; $where; undo with: hps-bootstrap ips-standdown --resume --apply"
   exit 0
 fi
 
+if [[ -n $sa_line ]]; then
+  "$SA" ensure --ignore-standdown || { say "FAILED: the service address was not put back on the interface; nothing was started, the mark stays"; exit 1; }
+fi
 set_autostart true "${configured[@]}" || { printf 'hps-ips-standdown: cannot write %s\n' "$CONF" >&2; exit 1; }
 for ((i = ${#configured[@]} - 1; i >= 0; i--)); do
   p=${configured[i]}

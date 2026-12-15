@@ -103,6 +103,52 @@ values are derived keys like any other: they must equal the computed value.
 Keys with `menu: false` are not asked by the menu: they come from the
 interface, from bootstrap or from a file.
 
+### The service address
+
+`scripts/cluster-bootstrap.sh --service-address A` makes A the address the boot server answers on, in place of the address of
+the interface itself (`--ips-ip`). It is the address that later moves with the boot server, so the machines that boot from the
+cluster never learn another. Without the option nothing changes: the interface's own address is the boot server, and
+`network_service_address` is not written.
+
+Keys
+: `network_dhcp_ip` and `network_dhcp_cidr` (`A/prefix`) hold A, and so do the syslog, name and time servers. The key
+  `network_service_address` (cluster key, type `ip`) records that A is a movable address; it is written by bootstrap after the
+  commit, like `network_layout`, and is not in the catalogue of `hps-cluster-config`.
+
+Validation
+: A is an IPv4 address inside the network, not the network or broadcast address, not the interface's own address and not
+  inside the DHCP range. Inside the static range, it is added to `network_reserved` so no host is given it.
+
+Adding it
+: `bin/hps-service-address ensure` runs `ip addr add A/prefix dev IFACE label IFACE:hps` (the label only when the
+  interface name leaves room for it). The container runs it at every start from `_supervisor_pre_start`
+  (`lib/functions.d/supervisor-functions.sh`), which `run-hps.sh` and `cluster-start-services.sh` both call. The container shares
+  the host's network, so the address is on the host.
+
+Duplicate check
+: Before adding, `arping -D -q -c 2 -w 3 -I IFACE A` when `arping` is installed (exit 0: nobody answers), otherwise
+  `hps-dhcp-guard holder --iface IFACE --ip A`. When another machine answers, nothing is added and the tool exits 3 with a
+  line that names the address and the interface. A cutover is refused while a machine answers ARP for the address.
+
+Restart and reboot
+: A container restart finds the address already on the interface and adds nothing. A reboot of the host loses it, and the
+  next start of the container adds it again, after the duplicate check.
+
+Taking it off
+: `hps-bootstrap ips-standdown --apply` stops the programs and then runs `hps-service-address remove`. Its dry run says
+  `plan: remove the service address A/prefix from IFACE`. While the `STANDDOWN` mark is there, the container's start does not
+  add the address; `ips-standdown --resume --apply` adds it before it starts the programs, and refuses (exit 1, mark kept) when
+  another machine has taken it.
+
+`hps-service-address status` prints `service_address=`, `interface=`, `prefix=` and `present=yes|no`.
+
+### Layout at creation
+
+Bootstrap always writes the provisioning layout entry: `{"prov": {"cidr": NETWORK, "bridge": "br-prov", "purpose":
+"provisioning", "uplink": "boot"}}` (`--prov-network`, which the New cluster forms always pass). `hps-onboard assign` copies
+the provisioning bridge to the host's `boot_bridge`, so the entry must exist before the first compute host is assigned.
+`--storage-count N` (1 to 10, with `--storage-network`) makes N storage networks, VLAN 31 up, each its own subnet of a /24.
+
 ### Network layout
 
 `network_layout` is one JSON object, as `net-bridge-ensure` reads it:
