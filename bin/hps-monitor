@@ -301,17 +301,29 @@ sub run_once {
     @THRESH = ($warn, $crit);
     emit('warning', "hps-monitor: $twarn") if defined $twarn && (!$memo || ($memo->{_twarn} // '') ne $twarn);
     $memo->{_twarn} = $twarn // '' if $memo;
-    my @stopped;
+    my (@stopped, @targets, %probe);
+    my $st = {};
     if (!@hosts) {
         @hosts = HPS::Monitor::targets([ agent_names() ], $reg);
         # A node that is a VM of a stopped or suspended workload is stopped, not
         # down: it is not called (a named --host is: the operator asked).
-        my $st = HPS::Monitor::stopped_hosts($reg, HPS::Monitor::workload_records($reg));
+        $st = HPS::Monitor::stopped_hosts($reg, HPS::Monitor::workload_records($reg));
         # A node powered off by hps-node power-off (key powered_off_at) is off on purpose, not unreachable.
         my $off = HPS::Monitor::powered_off_hosts($reg);
         $st->{$_} //= $off->{$_} for keys %$off;
-        @stopped = HPS::Monitor::stopped_lines($st, \@hosts, time, $memo);
-        @hosts = grep { !$st->{$_} } @hosts;
+        # A mark older than the guard is probed: the node is called once more. A host that boots from its
+        # own disk never network-boots or pairs again, so nothing else would clear the mark. A node that
+        # answers loses the mark and is checked; one that does not stays STOPPED (no issue).
+        my $due = HPS::Monitor::powered_off_due($reg, int(time));
+        for my $f (keys %$due) {
+            next unless $off->{$f} && $st->{$f} == $off->{$f};
+            my $last = $memo ? $memo->{"poprobe:$f"} : undef;
+            next if defined $last && time - $last < 120;
+            $memo->{"poprobe:$f"} = time if $memo;
+            $probe{$f} = $due->{$f};
+        }
+        @targets = @hosts;
+        @hosts = grep { !$st->{$_} || $probe{$_} } @hosts;
     } else {
         @hosts = map { resolve_name($reg, $_) } @hosts;
     }
@@ -381,6 +393,16 @@ sub run_once {
             $lines = $d if ref $d eq 'ARRAY';
             close $fh;
         }
+        if (exists $probe{ $hosts[$idx] }) {
+            # No answer: the node is still off on purpose (its STOPPED line below), nothing is raised.
+            next if HPS::Monitor::lines_unreachable($lines);
+            # An answer newer than the mark by the guard: the node runs again.
+            my $cleared = HPS::Monitor::poweroff_mark_clear($reg, $probe{ $hosts[$idx] }, 'its monitor check was answered', int(time));
+            if (defined $cleared) {
+                emit('info', $cleared);
+                delete $st->{ $hosts[$idx] };
+            }
+        }
         my @emit = $memo ? HPS::Monitor::throttle($memo, $hosts[$idx], $lines, time) : @$lines;
         # The BMC line comes first: hps-metrics reads a host's newest run back from its summary line, so the check
         # joins the node's run when it stands before the node's lines (and stays out of an UNREACHABLE host's).
@@ -398,6 +420,7 @@ sub run_once {
     }
     # Hosts with a BMC that were not called (stopped, off on purpose, not paired): their BMC check, before their other lines.
     emit_bmc($_, delete $bmc{$_}, $memo) for sort keys %bmc;
+    @stopped = HPS::Monitor::stopped_lines($st, \@targets, time, $memo) if @targets;
     emit(@{ HPS::Monitor::mark($_) }) for @stopped;
     # Hosts the IPS gave up pairing are not targets (not paired): say so here.
     emit(@{ HPS::Monitor::mark($_) }) for HPS::Monitor::pair_failed_lines($reg, time, $memo);

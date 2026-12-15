@@ -121,4 +121,64 @@ for my $f (qw(lib/functions.d/ipxe-menu-functions.sh lib/functions.d/ctrl-exec-f
 }
 like(slurp("$Bin/../lib/functions.d/ipxe-menu-functions.sh"), qr/set last_boot_at.*\n.*\n\s*host_registry "\$mac" delete powered_off_at/, 'the boot handler clears it where it writes last_boot_at');
 
+#--- a host that boots from its own disk: the mark goes when it answers again ----------------------------
+{
+    delete $ENV{HPS_POWEROFF_GUARD_SECONDS};
+    is(HPS::Monitor::poweroff_guard(), 300, 'the guard is 300 s by default');
+    my $mark = int(time) - 1000;
+    my $key  = sub { $reg->host_exists($mac{off}, 'powered_off_at') ? 1 : 0 };
+    $reg->host_set($mac{off}, 'powered_off_at', $mark);
+    is(HPS::Monitor::poweroff_mark_clear($reg, $mac{off}, 'test', $mark - 10), undef, 'a signal older than the mark: kept');
+    is($key->(), 1, 'the key is still there');
+    is(HPS::Monitor::poweroff_mark_clear($reg, $mac{off}, 'test', $mark + 100), undef, 'a signal inside the guard window: kept');
+    is(HPS::Monitor::poweroff_mark_clear($reg, $mac{off}, 'test', $mark + 299), undef, 'one second inside the guard: kept');
+    is($key->(), 1, 'the key is still there');
+    $reg->host_set($mac{off}, 'powered_off_at', 'sometime');
+    is(HPS::Monitor::poweroff_mark_clear($reg, $mac{off}, 'test', $mark + 5000), undef, 'a mark that is not epoch digits: kept');
+    $reg->host_set($mac{off}, 'powered_off_at', $mark);
+    is(HPS::Monitor::poweroff_mark_clear($reg, $mac{off}, 'boot progress report', $mark + 300),
+        "hps-monitor: host=$F power-off mark cleared: the host answers again (boot progress report)", 'a signal past the guard: cleared, one log line');
+    is($key->(), 0, 'the key is gone');
+    is(HPS::Monitor::poweroff_mark_clear($reg, $mac{off}, 'test', $mark + 5000), undef, 'no mark: nothing to clear');
+
+    # powered_off_due: only a mark at least the guard old
+    $reg->host_set($mac{off}, 'powered_off_at', int(time) - 10);
+    is_deeply(HPS::Monitor::powered_off_due($reg, int(time)), {}, 'due: a mark made 10 s ago is not due');
+    $reg->host_set($mac{off}, 'powered_off_at', $mark);
+    is_deeply(HPS::Monitor::powered_off_due($reg, int(time)), { $F => $mac{off} }, 'due: an old mark is, by FQDN');
+
+    # a run: the host answers (its reply is there) -> checked, shown running, mark cleared
+    unlink "$base/run-args";
+    spew("$base/replies/$F", encode_json({ ok => JSON::PP::true, results => [ { exit => 0, stdout => $doc, stderr => '' } ] }));
+    ($rc, $out) = monitor('run');
+    is($key->(), 0, 'run: a disk-booted host that answers again: the mark is cleared');
+    like($out, qr/host=\Q$F\E power-off mark cleared: the host answers again \(its monitor check was answered\)/, 'run: the clearing is logged');
+    unlike($out, qr/state=STOPPED/, 'run: it is not shown as stopped');
+    like(slurp("$base/run-args"), qr/\Q$F\E/, 'run: it was called');
+    like($out, qr/host=\Q$F\E state=OK|host=\Q$F\E .*OK/, 'run: its checks are recorded');
+
+    # a run: the host is still off (no reply) -> STOPPED as before, no issue raised, key stays
+    unlink "$base/replies/$F";
+    $reg->host_set($mac{off}, 'powered_off_at', $mark);
+    ($rc, $out) = monitor('run');
+    is($key->(), 1, 'run: a host that really is off keeps the mark');
+    like($out, qr/host=\Q$F\E state=STOPPED powered off on purpose/, 'run: it is STOPPED as today');
+    unlike($out, qr/UNREACHABLE/, 'run: no UNREACHABLE, so no issue');
+    unlike($out, qr/power-off mark cleared/, 'run: nothing cleared');
+
+    # a run: the mark is inside the guard -> the host is not called, even when it answers
+    spew("$base/replies/$F", encode_json({ ok => JSON::PP::true, results => [ { exit => 0, stdout => $doc, stderr => '' } ] }));
+    $reg->host_set($mac{off}, 'powered_off_at', int(time) - 20);
+    unlink "$base/run-args";
+    ($rc, $out) = monitor('run');
+    is($key->(), 1, 'run: a mark inside the guard window is kept');
+    unlike(slurp("$base/run-args"), qr/\Q$F\E/, 'run: and the host is not called');
+    like($out, qr/host=\Q$F\E state=STOPPED/, 'run: it stays STOPPED');
+    $reg->host_unset($mac{off}, 'powered_off_at');
+    unlink "$base/replies/$F";
+}
+
+#--- the shell side: progress reports and init results clear it (scripts/tests/test_poweroff_mark_clear.bats) ----
+like(slurp("$Bin/../lib/functions.d/host-functions.sh"), qr/host_poweroff_mark_clear "\$mac" "boot progress report"/, 'host_progress_intake calls the clearing');
+
 done_testing;

@@ -578,7 +578,8 @@ sub stopped_hosts ($reg, $records) {
 }
 
 # powered_off_hosts($reg): {fqdn => {powered_off_at}}: the registry hosts carrying the
-# key powered_off_at (hps-node power-off; removed at the next network boot or pairing).
+# key powered_off_at (hps-node power-off; removed at the next network boot or pairing, and
+# when the host shows it runs again: poweroff_mark_clear).
 # Such a host is off on purpose: it is not called and is reported as STOPPED, never as
 # UNREACHABLE. A value that is not epoch digits is shown as it is. A host with no
 # HOSTNAME is left out.
@@ -593,6 +594,51 @@ sub powered_off_hosts ($reg) {
         $out{$f} = { powered_off_at => $shown };
     }
     return \%out;
+}
+
+# poweroff_guard(): the seconds after powered_off_at in which no sign of life clears the
+# mark: the host is still going down (the agent answers until it is really off; a
+# power-off waits up to power_off_wait_seconds (120) and a forced one up to
+# bmc_power_settle_seconds (60) more). HPS_POWEROFF_GUARD_SECONDS overrides, default 300.
+sub poweroff_guard () {
+    my $g = $ENV{HPS_POWEROFF_GUARD_SECONDS};
+    return defined $g && $g =~ /\A\d{1,6}\z/ ? $g + 0 : 300;
+}
+
+# powered_off_due($reg, $now): {fqdn => mac} of the hosts whose powered_off_at is epoch
+# digits and at least the guard old. They are called once more to see whether they run
+# again (a host that boots from its own disk never network-boots or pairs again).
+sub powered_off_due ($reg, $now) {
+    my %out;
+    my $guard = poweroff_guard();
+    for my $mac ($reg->host_list_all) {
+        my $at = eval { $reg->host_exists($mac, 'powered_off_at') ? $reg->host_get($mac, 'powered_off_at') : undef };
+        next unless defined $at && !ref $at && $at =~ /\A\d{9,11}\z/;
+        next unless $now - $at >= $guard;
+        my $f = eval { $reg->fqdn($mac) };
+        $out{$f} = $mac if defined $f;
+    }
+    return \%out;
+}
+
+# poweroff_mark_clear($reg, $mac, $signal, $signal_at): removes powered_off_at of the host
+# when a sign of life (the text $signal, seen at epoch $signal_at) is newer than the mark by
+# at least the guard: a signal older than the mark, or inside the guard window (the host is
+# still going down), keeps it. A mark that is not epoch digits is kept. Returns the log line
+# when the mark was removed, else undef.
+sub poweroff_mark_clear ($reg, $mac, $signal, $signal_at) {
+    my $at = eval { $reg->host_exists($mac, 'powered_off_at') ? $reg->host_get($mac, 'powered_off_at') : undef };
+    return undef unless defined $at && !ref $at && $at =~ /\A\d{9,11}\z/;
+    return undef unless defined $signal_at && $signal_at =~ /\A\d+(?:\.\d+)?\z/;
+    return undef if $signal_at - $at < poweroff_guard();
+    return undef unless eval { $reg->host_unset($mac, 'powered_off_at'); 1 };
+    my $f = eval { $reg->fqdn($mac) } // $mac;
+    return "hps-monitor: host=$f power-off mark cleared: the host answers again ($signal)";
+}
+
+# lines_unreachable($lines): true when the lines of a host call say it did not answer.
+sub lines_unreachable ($lines) {
+    return @$lines == 1 && $lines->[0][1] =~ /\shost=\S+ state=UNREACHABLE /;
 }
 
 # stopped_lines($stopped, $hosts, $now, $memo, $every): one info line for each

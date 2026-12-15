@@ -383,7 +383,17 @@ hps-monitor: tick hosts=3 duration=1.9
   this line), and `hps-onboard show` says "Powered off on purpose". The key is
   removed when the node next network-boots (the boot script handler that writes
   `last_boot_at`) or pairs, and when the power-off fails; the node is then a
-  target again. A named `--host` is called whatever the key says.
+  target again. A host that boots from its own disk (a layer host) never
+  network-boots or pairs again, so three more signs of life clear it, each
+  only when the key is at least the guard old (`HPS_POWEROFF_GUARD_SECONDS`,
+  default 300 s: the host may still be going down, and its agent answers
+  until it is off): a boot progress report (`host_init_progress`), an init
+  result (`host_init_result`), and the monitor itself, which calls a host
+  whose key is past the guard (at most every 120 s) and, when it answers,
+  removes the key, logs `host=<fqdn> power-off mark cleared: the host answers
+  again (<signal>)` and checks the host in that run. A host that does not
+  answer stays STOPPED and unchecked, with no issue. A named `--host` is
+  called whatever the key says.
 - `tick hosts=<n> duration=<s>`: one per run (the hosts called), so the cadence is visible.
 - `tick skipped missed=<k> run=<s>s interval=<n>s`: a run took longer than the
   interval; the ticks it covered are skipped (runs never overlap).

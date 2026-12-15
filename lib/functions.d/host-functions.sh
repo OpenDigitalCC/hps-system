@@ -1436,6 +1436,7 @@ host_init_intake() {
   ok=true
   (( nfail > 0 )) && ok=false
   host_registry "$mac" set init_ok "$ok"
+  host_poweroff_mark_clear "$mac" "init result"
   if [[ "$ok" == true ]]; then
     hps_log info "[$mac] host_init_result stored: ${size} bytes, all steps ok"
   else
@@ -1531,6 +1532,39 @@ host_progress_normalise() {
 }
 
 #===============================================================================
+# host_poweroff_mark_clear
+# ------------------------
+# A host that boots from its own disk never network-boots or pairs again, so
+# nothing else removes the host key powered_off_at that hps-node power-off set.
+# A boot progress report or an init result of the host shows it runs again: the
+# mark is removed through the registry, unless it is not yet the guard old (the
+# host may still be going down; HPS_POWEROFF_GUARD_SECONDS, default 300, as in
+# HPS::Monitor::poweroff_guard) or is in the future, or is not epoch digits.
+#
+# Parameters:
+#   $1 - MAC of the caller
+#   $2 - the signal, named in the log line
+#
+# Returns:
+#   0 always (a signal never fails because of the mark)
+#===============================================================================
+host_poweroff_mark_clear() {
+  local mac="${1:-}" signal="${2:-}"
+  local at now guard name
+  host_registry "$mac" exists powered_off_at > /dev/null 2>&1 || return 0
+  at="$(host_registry "$mac" get powered_off_at 2> /dev/null)" || return 0
+  [[ "$at" =~ ^[0-9]{9,11}$ ]] || return 0
+  guard="${HPS_POWEROFF_GUARD_SECONDS:-300}"
+  [[ "$guard" =~ ^[0-9]{1,6}$ ]] || guard=300
+  now="$(date +%s)"
+  (( now - at >= guard )) || return 0
+  host_registry "$mac" delete powered_off_at > /dev/null 2>&1 || return 0
+  name="$(host_registry "$mac" get HOSTNAME 2> /dev/null)" || name=""
+  hps_log info "hps-monitor: host=${name:-$mac} power-off mark cleared: the host answers again (${signal})"
+  return 0
+}
+
+#===============================================================================
 # host_progress_intake
 # --------------------
 # Receive one boot progress report from the init hook of a starter node
@@ -1598,6 +1632,7 @@ host_progress_intake() {
     return 1
   fi
   rm -f "$tmp"
+  host_poweroff_mark_clear "$mac" "boot progress report"
 
   phase="$(jq -r '.phase' <<< "$rep")"
   step="$(jq -r '.step' <<< "$rep")"
