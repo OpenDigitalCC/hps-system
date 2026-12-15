@@ -101,6 +101,21 @@ sub unit_active ($systemctl) {
     return $rc == 0 ? 1 : 0;
 }
 
+# unit_state($systemctl): the ActiveState word `systemctl is-active` prints for hps-ips.service (active, activating, failed, inactive, ...);
+# a unit that waits for its next try (auto-restart) is activating
+sub unit_state ($systemctl) {
+    my $pid = open(my $p, '-|');
+    return 'unknown' unless defined $pid;
+    if (!$pid) {
+        open(STDERR, '>', '/dev/null');
+        exec { $systemctl } $systemctl, 'is-active', 'hps-ips.service' or exit 127;
+    }
+    my $w = <$p>;
+    close $p;
+    $w = defined $w ? $w =~ s/\s+\z//r : '';
+    return $w =~ /\A[a-z-]{1,20}\z/ ? $w : 'unknown';
+}
+
 sub open_socket ($listen_addr, $listen_port, $device) {
     my $sock = IO::Socket::INET->new(Proto => 'udp', LocalAddr => $listen_addr, LocalPort => $listen_port, ReuseAddr => 1, Broadcast => 1)
         or die "cannot listen on $listen_addr:$listen_port: $!\n";
@@ -371,6 +386,7 @@ sub main (@argv) {
     my %ready_mem;
     my (%probe, %router);
     my ($last_decision, $last_key, $last_election, $noroute_open) = (undef, '', undef, 0);
+    my $next_unit_stop = 0;    # the next time a unit that retries may be stopped again
     my ($moved_stop, $next_thaw, $grant_said, $thaw_said) = (0, 0, '', 0);    # the planned move: the stop was seen, the next thaw try, the last grant refusal told, a thaw failure told
     local $SIG{TERM} = local $SIG{INT} = sub { exit 0 };
 
@@ -626,6 +642,18 @@ sub main (@argv) {
                     $ret //= { rid => $rid_now } if $ls->{srv_ok};
                 }
                 else { log_line("cannot remove the holder mark $state/live.holder: $!") }
+            }
+            # a loser that hears an active peer and decided stay-warm, whose unit is not serving (activating: it is refused at its start and
+            # tried again every 15 seconds, failed): the unit is stopped, so that it does not retry for ever. An active unit is never touched
+            # here (that is the meeting, above); an inactive one needs nothing.
+            if (!$job && !$pend && $ls->{role} ne 'active' && $res->{action} eq 'stay-warm' && $res->{reason} =~ /\Aactive-heard (host=\S+)/) {
+                my $peer = $1;
+                my $st = unit_state($systemctl);
+                if (($st eq 'activating' || $st eq 'failed') && $now >= $next_unit_stop) {
+                    $next_unit_stop = $now + 30;
+                    log_line("an active instance is heard ($peer) and hps-ips.service is $st, not serving: it is stopped (systemctl stop), so that it does not retry");
+                    run_quiet(1, $systemctl, 'stop', '--no-block', 'hps-ips.service');
+                }
             }
             # a returning instance: this host held a srv/ from an earlier time as active, and the first replica it receives is not that srv/
             if ($ret && !$job && $ls->{role} ne 'active') {

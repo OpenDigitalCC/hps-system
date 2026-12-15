@@ -127,6 +127,15 @@ probe from the bridge got no answer from the service address. Then:
 4. The winner beacons `active`. The issue `ips-takeover` records who took over,
    from whom, both generations and the time taken.
 
+When two instances elect themselves within seconds of each other (each saw
+only itself as a candidate), the loser's `hps-ips.service` is refused by the
+holder check and is tried again every 15 seconds. A daemon that decides
+`stay-warm` because it hears an authenticated `active` peer stops its own
+`hps-ips.service` when the unit is not serving (`activating`, which includes
+the wait for the next try, or `failed`), and logs one line saying so. A unit
+that is `active` is not touched by this rule, and neither is one that is
+`inactive`. The election rules are unchanged.
+
 State written by the old active instance after its last completed push is lost
 with it. That window is `ips_state_sync_seconds` plus one push; a new keysafe key
 already waits for the targets before it is used, so a pool key is never in that

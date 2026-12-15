@@ -1588,6 +1588,11 @@ The decision loop (piece 3):
   candidates are the ready warm instances heard in that time and the instance itself; the winner has the highest generation, then the lowest rank, then the
   lowest host name. A warm instance that is not ready is a candidate only when no ready one exists. A loser waits; when no `starting` beacon from the
   winner follows within 10 seconds it elects again without that host.
+- A daemon that decides `stay-warm` because it hears an authenticated `active` peer (`active-heard`) stops its own `hps-ips.service` when `systemctl is-active`
+  says the unit is `activating` (it is refused at its start by the holder check and tried again every 15 seconds, which is what the loser of two near-simultaneous
+  elections has) or `failed`, and logs `an active instance is heard (host=H) and hps-ips.service is activating, not serving: it is stopped (systemctl stop), so that
+  it does not retry`. It does not look again for 30 seconds. A unit that is `active` is not touched by this rule (a serving unit that meets another active instance is
+  the meeting, below), and neither is an `inactive` one. The election rules are unchanged. `t/606-float-stop-retrying-unit.t`.
 - The winner beacons `starting`, runs `bootstrap-ips-seed --takeover --apply` and `systemctl start hps-ips.service`; `hps-ips-launch start` writes the
   holder file, puts the address on the bridge and sends gratuitous ARP for it (`arping -U -c 3 -I BRIDGE ADDRESS`; a failure is logged and does not stop
   the start). When the unit is active with its holder file the daemon beacons `active`. A seed or a start that fails, or a unit that is not active 300
