@@ -52,6 +52,7 @@ ipxe_cgi_fail () {
   exit
 }
 
+# shellcheck disable=SC2120  # the one caller that passes `quiet` is ipxe_boot_ignored, in another file
 ipxe_boot_from_disk () {
   # Boot from local disk by leaving iPXE, so that the firmware goes on to its next boot entry.
   # UEFI: a boot entry that returns success ends the boot: the firmware tries no further entry and
