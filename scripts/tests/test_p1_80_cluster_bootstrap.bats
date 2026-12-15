@@ -104,6 +104,8 @@ tree_sum() {
     k="${line#get }"
     # optional keys the generator reads and bootstrap leaves unset (empty means the provisioning address only)
     [ "$k" = network_dns_listen ] && continue
+    # written only with --service-address (the boot server on an address of its own)
+    [ "$k" = network_service_address ] && continue
     [ -f "$DB/$k.json" ] || { echo "dnsmasq reads $k, bootstrap does not write it"; return 1; }
   done
 }

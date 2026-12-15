@@ -134,9 +134,11 @@ build_pin() {
 
 @test "dnsmasq chain contract is unchanged: snponly.efi, undionly.kpxe, cmd=init" {
   G="$SRC/lib/functions.d/create-config-dnsmasq.sh"
-  grep -q '^dhcp-boot=tag:efi64,tag:!ipxe,snponly.efi$' "$G"
-  grep -q '^dhcp-boot=tag:!efi64,tag:!ipxe,undionly.kpxe$' "$G"
-  grep -q 'boot_manager.sh?cmd=init$' "$G"
+  # ${boot_server} is empty without a service address and ",,<address>" with one (the next server is then named)
+  grep -q '^dhcp-boot=tag:efi64,tag:!ipxe,snponly.efi\${boot_server}$' "$G"
+  grep -q '^dhcp-boot=tag:!efi64,tag:!ipxe,undionly.kpxe\${boot_server}$' "$G"
+  grep -q 'boot_manager.sh?cmd=init\${boot_server}$' "$G"
+  grep -q 'boot_server=",,\${dhcp_ip}"' "$G"
 }
 
 # --- build.sh ---------------------------------------------------------------
