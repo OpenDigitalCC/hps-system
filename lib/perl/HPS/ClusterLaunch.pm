@@ -1304,8 +1304,9 @@ sub step_layer {
         }
         # an entry with no state and no type, in a launch that forgot the machine: a boot request of the machine registered it again
         # while the forget ran (the machine at iPXE asks every 30 s). It is the same machine, forgotten again below.
-        my $bare = ( $s && !length($state) && !length( $id->{TYPE} // q{} ) && $self->was_forgotten($h) ) ? 1 : 0;
-        $self->note("$h->{mac}: an entry with no state and no type, left by a boot request while it was forgotten; it is forgotten and added again") if $bare;
+        # The boot request path registers such a machine as new, so the entry may also be OFFERED (or HELD with no audit yet).
+        my $bare = ( $s && ( !length($state) || $state eq 'OFFERED' ) && !length( $id->{TYPE} // q{} ) && $self->was_forgotten($h) ) ? 1 : 0;
+        $self->note( "$h->{mac}: " . ( length($state) ? "$state again, registered as new by a boot request after this launch forgot it" : 'an entry with no state and no type, left by a boot request while it was forgotten' ) . '; it is forgotten and added again' ) if $bare;
         if ( $s && $state ne 'HELD' && !$bare ) {
             $self->fail_step( "$h->{mac} is " . ( length($state) ? $state : 'in the registry with no state' ) . ': a storage-class machine must be adopted and audited (HELD) first' );
         }
