@@ -1,22 +1,22 @@
 ---
 title: "Cluster launch"
-subtitle: "A cluster from a definition file: stage 1"
+subtitle: "A cluster from a definition file: stages 1 and 2"
 brand: plain
 ---
 
 # What it is
 
 `hps-cluster-launch` takes a boot server from nothing to a cluster whose compute hosts are assigned, paired and have their
-networks up, from one definition file. It runs the verbs a person runs by hand, in the order a person runs them, and
-waits for the machines between them. It writes nothing to the registry itself: every change is made by a product verb.
+networks up, and whose storage-class machines are layer hosts that run a storage host VM with a pool, from one definition
+file. It runs the verbs a person runs by hand, in the order a person runs them, and waits for the machines between them. It
+writes nothing to the registry itself: every change is made by a product verb.
 
 Stage 1
-: This page. The boot server's address, the cluster, the machines that boot from it, their roles and their networks.
+: The boot server's address, the cluster, the machines that boot from it, their roles and their networks (steps 1 to 9).
 
 Stage 2
-: Not built. The storage-class machines (role `sch-layer`) become layer hosts, with a storage host VM and a pool.
-  The keys `boot_disk`, `data_disk` and `address` are read and checked for syntax now, so a file written today keeps
-  working; the launch reports each such machine as `stage 2: not built` and does not fail.
+: The storage-class machines (role `sch-layer`). Each becomes a layer host on its boot disk (type BSL), runs a storage
+  host VM that holds the data disk whole, and the VM has a ZFS pool (steps 10 to 16).
 
 Stage 3
 : Not built. The boot server moves to the layer hosts and floats between them. This is what the service address
@@ -29,7 +29,7 @@ the plain-token rule of the operator API, and there is no API form of it.
 # Commands
 
 `hps-cluster-launch FILE`
-: Runs the 11 steps. A launch that stopped resumes at the step that failed.
+: Runs the 17 steps. A launch that stopped resumes at the step that failed.
 
 `hps-cluster-launch FILE --check`
 : Step 1 only: reads the file, checks every key, asks the New cluster check (`cluster-bootstrap.sh --check`) about the
@@ -38,11 +38,13 @@ the plain-token rule of the operator API, and there is no API form of it.
 
 `hps-cluster-launch FILE --dry-run`
 : Runs every step with reads only. A step that would write prints `would run: VERB`. `assign` has no dry run of its
-  own: its full command is printed as `would run (assign has no dry run)`. `net-up` runs with its own `--dry-run`.
-  Records nothing.
+  own: its full command is printed as `would run (assign has no dry run)`. `net-up` runs with its own `--dry-run`. The
+  stage 2 verbs `deploy`, `host-vm-add` and `create` run with their own dry run, and only once the machine is far enough
+  along for them to answer; before that the command is printed. No verb that changes something is run. Records nothing.
 
 `--from-step N`, `--to-step N`
-: Run the steps from N, to N (1 to 11). The steps before `--from-step` are taken as done.
+: Run the steps from N, to N. N is a number from 1 to 17 or the name of a step (`--from-step deploy`). The steps before
+  `--from-step` are taken as done.
 
 `--continue`
 : Resumes the recorded launch. Exit 3 when no unfinished launch is recorded.
@@ -126,6 +128,25 @@ These are the answers of the New cluster form. Create from a file (New cluster) 
 `launch.wait_pair_seconds`
 : How long step 8 waits for the assigned machines to pair. 1 to 86400. Default 900.
 
+`launch.wait_deploy_boot`
+: How long step 11 waits for a storage-class machine to boot the deploy image and pair. 1 to 86400. Default 900.
+
+`launch.wait_disk_boot`
+: How long step 12 waits for a layer host to run from its disk. 1 to 86400. Default 900.
+
+`launch.wait_vm`
+: How long step 15 waits, for each of its three waits, for the storage host VM to be offered, to be audited and to pair.
+  1 to 86400. Default 2700: on a nested test machine the VM's image fetch took over ten minutes.
+
+`launch.key_server`
+: A key server for the state volumes of the layer hosts that is not a layer host: `http://ADDRESS:PORT` or `http://NAME`,
+  several separated by spaces, or the key given more than once. It is added to the other layer hosts in `state-key H
+  servers`. A file with exactly one storage-class host needs it: a host is never its own key server, and `--check` refuses
+  the file without it.
+
+`launch.key_server_port`
+: The port the layer hosts are key servers on, 1024 to 65535. Default 7500.
+
 ## The machines
 
 `host.N.mac`, `host.N.role` are required for each host. N is a whole number from 1; the hosts are taken in the order
@@ -150,11 +171,38 @@ case. A MAC given twice is refused.
 : The name the product gives the host (`tch-001`). It is checked after assignment and a difference is reported; the
   launch never forces a name.
 
-`host.N.boot_disk`, `host.N.data_disk`
-: Stage 2, `sch-layer` only. A by-id disk name, or the word `largest` or `other`.
+The keys below are stage 2 keys and are for the role `sch-layer` only.
 
 `host.N.address`
-: Stage 2, `sch-layer` only. The IPv4 address of the layer host on the cluster network.
+: The IPv4 address of the layer host on the cluster network. Required: `--check` fails without it. The launch passes the
+  addresses of all storage-class machines to the create step, which reserves them (`cluster-bootstrap.sh --reserve`, the
+  cluster key `network_reserved`), so the allocator never gives one to another host. A cluster that exists without the
+  reservation is listed at step 2 as a difference. A given twice address is refused.
+
+`host.N.boot_disk`, `host.N.data_disk`
+: A by-id disk name (`virtio-SERIAL` for a virtio disk with a serial, `ata-...`), or the word `largest` or `other`. A
+  name always wins. Not named: the boot disk is the largest disk and the data disks are the rest. The disks are read from
+  the audit; a disk whose by-id name cannot be derived is refused with a message that asks for the name. A pool takes 1 to
+  4 data disks.
+
+`host.N.name`
+: The name of the layer host, as for the other roles. Default `bsl-001`, `bsl-002` in the order of the file.
+
+`host.N.vm_name`
+: The name of the storage host VM on the layer host, 1 to 17 characters of a-z, 0-9 and `-`. Default `sch-1`, `sch-2`
+  in the order of the file. The disks of the VM carry the serials `VMNAME-d1`, `VMNAME-d2`.
+
+`host.N.vm_mac`
+: The MAC address of the VM. Default: `52:54:00` and three bytes of the SHA-256 of the layer host's MAC, the same at every
+  run. It is refused when another host of the registry holds it.
+
+`host.N.vm_memory`, `host.N.vm_vcpus`, `host.N.reserve`
+: The VM's memory in MiB (512 or more), its CPUs, and the memory the layer keeps for itself in MiB. Defaults: half of the
+  audited memory rounded down to 512 and at least 1024; half of the audited logical CPUs and at least 1; the audited
+  memory less the VM's less 1024 and at least 1024 (the product's own default of 8192 is too large for a small machine).
+
+`host.N.pool`
+: The name of the pool. Default the cluster name. Any other name is created with `--allow-any-pool-name`.
 
 A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, are refused.
 
@@ -164,9 +212,10 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
    : The file, the New cluster check, the operating systems (`hps-starter list --json`), the audit image
      (`hps-pins list --json`). A resource that cannot be read is a note, not a failure. Always runs.
 2. `create`
-   : With no cluster, `hps-menu-newcluster file-create --file=FILE --no-start`. With the cluster of the file, nothing is
-     changed; the settings that differ from the file are listed. With a different cluster, exit 3: a launch makes
-     the cluster of its own file only.
+   : With no cluster, `hps-menu-newcluster file-create --file=FILE --no-start`, with `--reserve=ADDRESS,ADDRESS` for the
+     addresses of the storage-class machines. With the cluster of the file, nothing is changed; the settings that differ
+     from the file are listed, an address of a storage-class machine that is not in `network_reserved` among them. With
+     a different cluster, exit 3: a launch makes the cluster of its own file only.
 3. `services`
    : Probes `hps-onboard offered --json`; when it does not answer, runs `cluster-start-services` and waits up to 180
      seconds.
@@ -185,11 +234,52 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
    : Waits for each assigned machine to pair and to have a name, up to `launch.wait_pair_seconds`.
 9. `networks`
    : For each `tch` host, `hps-node net-up HOST --dry-run`, `hps-node net-up HOST` and `hps-node net-status HOST`.
-10. `stage2`
-    : Always skipped. Each `sch-layer` host is named with `stage 2 (layer host, storage host VM, pool): not built`.
-11. `report`
-    : `hps-onboard list --all`, `hps-issues list` and the summary line of `hps-ips-check`, then three lines on what is left
-      for a person. Always runs.
+10. `layer`
+    : For each `sch-layer` host, in file order: the machine is HELD and audited by step 5. Its disks, memory and CPUs are
+      read from the audit (`hps-onboard roles MAC --json`) and kept in the record, because `forget` takes the audit away;
+      the disk names and the VM values are worked out before anything is changed, and refused with a message when they
+      cannot be. Then `hps-onboard forget MAC` and `hps-onboard add MAC --type BSL --hostname NAME --ip ADDRESS`; the
+      result is UNMANAGED. A host that has the type BSL already is skipped. `add` refuses (exit 3) a MAC already in the
+      registry and an address another host holds; a launch that stopped between `forget` and `add` goes on with `add`.
+11. `deploy`
+    : For each layer host: `hps-onboard deploy-boot NAME`, `hps-onboard pair-open NAME --seconds 600`, then a wait, up to
+      `launch.wait_deploy_boot`, until the host has paired (`ctrl_exec_paired` is a positive number in `hps-onboard show
+      NAME --json`) and `hps-bootstrap disk-show NAME` answers. No reset is asked for: a powered-on held machine boots the
+      deploy image by itself at its next retry. When the wait ends the failure says to open the window again
+      (`hps-onboard pair-open NAME`) and to reset the machine. Then `hps-bootstrap deploy --host NAME --boot-disk ID
+      --data-disk ID --host-address ADDRESS/PREFIX --boot-nic-mac MAC --first-deployment --apply` (the prefix is that of
+      `network_cidr`), which must print `DEPLOY done: restart this host from its disk`. A host whose `disk-show` shows a
+      running slot is skipped.
+12. `diskboot`
+    : For each layer host: `hps-onboard deploy-boot NAME --off`. There is no power verb for a machine without a BMC, so
+      the step prints `restart NAME (MAC) now: it boots from its disk` and waits, up to `launch.wait_disk_boot`, until
+      `hps-bootstrap disk-show NAME` answers with a line `running: slotN`. When `hps-bmc status NAME` answers, `hps-bmc
+      reset NAME` is run in place of the instruction.
+13. `statevol`
+    : The pool needs the state volume of the layer host: without it `hps-storage VMHOST create` exits 3 ("the key was
+      created and is in the keysafe, but it was not confirmed on target ... within 120 s") and the boot server raises the
+      issue `state-lag:NAME`. For all layer hosts together, a host that has its volume (`hps-bootstrap state-key H status`
+      shows `luks2: yes`) being skipped: (1) `hps-bootstrap key-server H setup --port 7500`, skipped when `key-server H
+      status` shows the socket active on that port (not run for a file with one layer host); (2) `hps-bootstrap state-key H
+      servers http://ADDRESS:7500 ...`, the address of each other layer host and each `launch.key_server`; (3) `hps-bootstrap
+      state-key H init`.
+14. `hostvm`
+    : For each layer host: `hps-bootstrap host-vm-add NAME VMNAME --mac MAC --memory MIB --vcpus N --order 10 --disk ID
+      --reserve MIB --apply`, one `--disk` for each data disk. Skipped when `hps-bootstrap host-vm-list NAME` shows
+      `HOST-VM name=VMNAME ... vm=running`. A MAC that the registry holds for another host is refused.
+15. `storagevm`
+    : For each layer host, the VM network-boots and is offered (the cluster offers new machines): the step waits until
+      `hps-onboard offered --json` lists the VM's MAC, then `hps-onboard adopt MAC`, waits for its audit, runs
+      `hps-onboard assign MAC --type SCH --profile STARTER --os OS` (the newest starter) and waits until the VM is paired
+      and named. Each wait is bounded by `launch.wait_vm`. A VM that has the role SCH is skipped to the pairing wait.
+16. `pool`
+    : For each storage host VM: `hps-storage VMHOST create POOL --disk virtio-VMNAME-d1 [--disk virtio-VMNAME-d2 ...]`.
+      Skipped when `hps-storage VMHOST status --json` reports the pool. Status exits 3 with "pool 'NAME' is not imported"
+      when there is no pool: that is no pool yet. A create that was tried before (its key is in the keysafe) is run again.
+17. `report`
+    : `hps-onboard list --all`, `hps-issues list` and the summary line of `hps-ips-check`, then each layer host with its VM
+      and pool, then the line on what is left for a person: stage 3 (the move of the boot server and the float), not
+      built. Always runs.
 
 Every wait has a bound. A step that fails names the verb that failed and the end of its output, and the line
 `launch stopped at step N name. Put it right and run the launch again: it resumes at step N.`
@@ -198,7 +288,16 @@ Every wait has a bound. A step that fails names the verb that failed and the end
 
 The record is `$HPS_CONFIG_BASE/launch/NAME.json` (default `/srv/hps-config/launch/NAME.json`, mode 0600). It holds the
 SHA-256 digest of the file and the status of each step. A plain run resumes: a step recorded as done is skipped with
-`done earlier`, and steps 1 and 11 always run. A launch that is repeated after it finished does nothing a second time.
+`done earlier`, and steps 1 and 17 always run. A launch that is repeated after it finished does nothing a second time.
+Every step also skips the work that is already done when it is run again (a machine that is a layer host, a layer host
+that runs from its disk, a VM that runs, a pool that exists).
+
+The record also holds, for each storage-class machine, the disks, memory and CPUs of its audit (`stage2`).
+
+Earlier record
+: The record of the launch with 11 steps (the tenth was `stage2`, the eleventh `report`) is read. Steps 1 to 9 of it are
+  kept. A step whose number now names another step is dropped, a launch that was finished is not finished any more, and
+  the launch says so. It then goes on at step 10.
 
 File changed
 : A file whose digest differs from the record is refused with exit 3. Run with `--restart` to discard the record, or with
@@ -247,6 +346,7 @@ These are for tests and for a slow boot server. None is needed in use.
 
 `t/603-cluster-launch-file.t` reads the example file and every bad key. `t/604-cluster-launch-run.t` runs the sequencer
 against a model of the product: the happy path, the resume after a failure at each step, the bounded waits, the
-eligibility failure, the machines that already have a role, the storage-class machines, `--check`, `--dry-run` (the call
-log holds no write verb), the exit codes and `--save`. `scripts/tests/test_launch_01_service_address.bats` covers the
+eligibility failure, the machines that already have a role, stage 2 (two storage-class machines, the resume after each
+step, the state volume with two hosts and with one host that names a key server, each refusal and bounded wait, the defaults and the file's values, the reserved addresses, a record of 11 steps),
+`--check`, `--dry-run` (the call log holds no write verb), the exit codes and `--save`. `scripts/tests/test_launch_01_service_address.bats` covers the
 service address, the layout and the stand-down; `scripts/tests/test_launch_02_menu.bats` the menu.

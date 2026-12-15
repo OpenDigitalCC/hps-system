@@ -6,8 +6,10 @@
 #   hps-menu-newcluster check [KEY=VALUE ...]        the dry run of scripts/cluster-bootstrap.sh (--check): writes nothing
 #   hps-menu-newcluster create [KEY=VALUE ...]       creates the cluster (scripts/cluster-bootstrap.sh), then starts its services
 #   hps-menu-newcluster save [--file=PATH] [KEY=VALUE ...]     writes the answers as a `key = value` file, mode 0600
-#   hps-menu-newcluster file-check --file=PATH       check, with the answers of a file
-#   hps-menu-newcluster file-create --file=PATH [--no-start]   create, with the answers of a file (--no-start: do not start the services)
+#   hps-menu-newcluster file-check --file=PATH [--reserve=IP,IP]      check, with the answers of a file
+#   hps-menu-newcluster file-create --file=PATH [--no-start] [--reserve=IP,IP]   create, with the answers of a file (--no-start: do not start the
+#                                                    services; --reserve: addresses the allocator must never give to a host, cluster-bootstrap.sh
+#                                                    --reserve; the launch gives the addresses of its storage-class machines)
 #   hps-menu-newcluster launch-check|launch-dry|launch|launch-continue --file=PATH
 #                                                    the cluster launch from a definition file (hps-cluster-launch, docs/CLUSTER-LAUNCH.md):
 #                                                    the check (step 1 only), a dry run, the launch, and the launch resumed from the recorded step
@@ -86,17 +88,18 @@ sub expand_path {
 # from_args(ARGS): ( \%answers, $file ) from KEY=VALUE arguments (the form) and --file=; an empty value is no answer
 sub from_args {
     my (@args) = @_;
-    my ( %a, $file, $no_start );
+    my ( %a, $file, $no_start, $reserve );
     for my $x (@args) {
         if ( $x =~ /\A--file=(.*)\z/s ) { $file = $1; next }
         if ( $x eq '--no-start' ) { $no_start = 1; next }
+        if ( $x =~ /\A--reserve=(.*)\z/s ) { $reserve = $1; next }
         bad("not a KEY=VALUE argument: $x") unless $x =~ /\A([a-z_]+)=(.*)\z/s;
         my ( $k, $v ) = ( $1, $2 );
         bad("the value of $k has a line break") if $v =~ /[\r\n]/;
         bad("$k is given twice") if exists $a{$k};
         $a{$k} = $v if length $v;
     }
-    return ( normalise( \%a ), $file, $no_start );
+    return ( normalise( \%a ), $file, $no_start, $reserve );
 }
 
 # from_file(PATH): \%answers of a `key = value` file
@@ -233,6 +236,10 @@ sub build_argv {
     bad("audit_max_concurrent is a whole number from 0 to 1000 (0 means no limit), not '$audits'")
         unless $audits =~ /\A[0-9]{1,4}\z/ && $audits <= 1000;
     push @argv, '--onboard-new-machines', $onboard, '--audit-max-concurrent', $audits + 0, '--prov-network';
+    if ( defined $a->{reserve} && length $a->{reserve} ) {
+        for my $ip ( split /,/, $a->{reserve}, -1 ) { bad("--reserve is a comma separated list of IPv4 addresses, not '$a->{reserve}'") unless defined ip_int($ip) }
+        push @argv, '--reserve', $a->{reserve};
+    }
     return @argv;
 }
 
@@ -385,12 +392,19 @@ sub main {
         check         => sub { my ($a) = from_args(@args); do_run( 'check',  $a ) },
         create        => sub { my ($a) = from_args(@args); do_run( 'create', $a ) },
         save          => sub { my ( $a, $f ) = from_args(@args); do_save( $a, $f ) },
-        'file-check'  => sub { my ( undef, $f ) = from_args(@args); bad('name the file to load') unless defined $f && length $f; do_run( 'check',  from_file($f) ) },
+        'file-check'  => sub {
+            my ( undef, $f, undef, $reserve ) = from_args(@args);
+            bad('name the file to load') unless defined $f && length $f;
+            my $a = from_file($f);
+            $a->{reserve} = $reserve if defined $reserve;
+            do_run( 'check', $a );
+        },
         'file-create' => sub {
-            my ( undef, $f, $no_start ) = from_args(@args);
+            my ( undef, $f, $no_start, $reserve ) = from_args(@args);
             bad('name the file to load') unless defined $f && length $f;
             my $a = from_file($f);
             $a->{start_services} = 'no' if $no_start;
+            $a->{reserve} = $reserve if defined $reserve;
             return do_run( 'create', $a );
         },
     );

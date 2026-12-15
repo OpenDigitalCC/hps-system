@@ -29,9 +29,24 @@ sub new {
         pins => [ { pin => 'pin-1', profiles => [ 'audit', 'node-cnh' ], latest => 1 } ],
         running_keys => {},
         macs => [],
+        # stage 2: the layer hosts, their deploy, their disks, the VMs and the pools
+        deploy_delay => 60, vm_delay => 30, auto_restart => 1, no_deploy_boot => {}, bmc => {}, forgotten => {}, addr_held => {}, facts => {},
+        vms => [], ext_key_servers => {}, pools => {}, reserved => undef, checked_reserve => undef, pool_fail_first => 0,
         %o,
     }, $class;
     return $self;
+}
+
+sub find {
+    my ( $self, $x ) = @_;
+    return $self->{hosts}{ mk($x) } if $x =~ /\A[0-9a-f]{2}(?::[0-9a-f]{2}){5}\z/i;
+    my ($h) = grep { ( $_->{HOSTNAME} // q{} ) eq $x } values %{ $self->{hosts} };
+    return $h;
+}
+
+sub default_facts {
+    return { memory_mib => 16000, cpu => { logical => 8, virt => 1 },
+        disks => [ { name => 'vda', by_id => 'virtio-SMALL01', size_bytes => 100 * 2**30, data_candidate => 1 }, { name => 'vdb', by_id => 'virtio-BIG01', size_bytes => 500 * 2**30, data_candidate => 1 } ] };
 }
 
 sub mk { my $m = lc $_[0]; $m =~ s/[^0-9a-f]//g; return $m }
@@ -43,8 +58,21 @@ sub tick {
     if ( $self->{cluster} && $self->{services} ) {
         for my $m ( @{ $self->{macs} } ) {
             next if $self->{hosts}{ mk($m) } || $self->{never_appear}{ mk($m) } || $t < $self->{appear_at};
+            next if $self->{forgotten}{ mk($m) };
             $self->{hosts}{ mk($m) } = { mac => colon($m), state => 'OFFERED' };
         }
+    }
+    for my $vm ( @{ $self->{vms} } ) {
+        my $k = mk( $vm->{mac} );
+        $self->{hosts}{$k} = { mac => colon( $vm->{mac} ), state => 'OFFERED' } if !$self->{hosts}{$k} && $t >= $vm->{at} + $self->{vm_delay};
+    }
+    for my $h ( values %{ $self->{hosts} } ) {
+        next unless ( $h->{TYPE} // q{} ) eq 'BSL';
+        if ( $h->{deploy_boot} && defined $h->{window_at} && ( $h->{mode} // q{} ) ne 'ram' && ( $h->{mode} // q{} ) ne 'disk'
+            && !$self->{no_deploy_boot}{ mk( $h->{mac} ) } && $t >= $h->{deploy_boot_at} + $self->{deploy_delay} ) {
+            @{$h}{qw(mode paired)} = ( 'ram', 1 );
+        }
+        $h->{mode} = 'disk' if $h->{deployed} && ( $h->{mode} // q{} ) eq 'ram' && !$h->{deploy_boot} && defined $h->{restart_at} && $t >= $h->{restart_at} + 30;
     }
     for my $h ( values %{ $self->{hosts} } ) {
         $h->{has_audit} = 1 if $h->{state} eq 'HELD' && defined $h->{adopted_at} && $t >= $h->{adopted_at} + $self->{audit_delay} && !$self->{no_audit}{ mk( $h->{mac} ) };
@@ -70,8 +98,12 @@ sub handle {
     }
     return ok_out("unconfigured\n") if $line eq 'hps-menu-newcluster state --plain' && !$self->{cluster};
     return ok_out("configured $self->{cluster}\n") if $line eq 'hps-menu-newcluster state --plain';
-    return ok_out("check passed\n") if $line =~ /\Ahps-menu-newcluster file-check /;
-    if ( $line =~ /\Ahps-menu-newcluster file-create --file=(\S+) --no-start\z/ ) { $self->{cluster} = $self->{will_create} // 'lab'; return ok_out("created\n") }
+    if ( $line =~ /\Ahps-menu-newcluster file-check --file=\S+(?: --reserve=(\S+))?\z/ ) { $self->{checked_reserve} = $1; return ok_out("check passed\n") }
+    if ( $line =~ /\Ahps-menu-newcluster file-create --file=(\S+) --no-start(?: --reserve=(\S+))?\z/ ) {
+        $self->{cluster} = $self->{will_create} // 'lab';
+        $self->{reserved} = [ split /,/, $2 ] if defined $2;
+        return ok_out("created\n");
+    }
     return ok_out( $json->encode( $self->{starters} ) ) if $line eq 'hps-starter list --json';
     return ok_out( $json->encode( $self->{pins} ) ) if $line eq 'hps-pins list --json';
     if ( $line eq 'hps-cluster-config show --json' ) {
@@ -87,7 +119,7 @@ sub handle {
     return ok_out( $json->encode( [ map { { mac => $_->{mac}, state => 'HELD', audit_at => ( $_->{has_audit} ? 'now' : undef ), has_audit => ( $_->{has_audit} ? 1 : 0 ), hidden_drives => 0 } }
         sort { $a->{mac} cmp $b->{mac} } grep { $_->{state} eq 'HELD' } values %{ $self->{hosts} } ] ) ) if $line eq 'hps-onboard list --json';
     if ( $line =~ /\Ahps-onboard show (\S+) --json\z/ ) {
-        my $h = $self->{hosts}{ mk($1) } or return bad_out("No such host: $1\n", 4);
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
         return ok_out( $json->encode( { mac => $h->{mac}, state => $h->{state}, identity => { STATE => $h->{state}, ( $h->{TYPE} ? ( TYPE => $h->{TYPE} ) : () ),
             ( $h->{HOSTNAME} ? ( HOSTNAME => $h->{HOSTNAME} ) : () ), ( $h->{paired} ? ( ctrl_exec_paired => 1797339152 ) : () ) }, init_ok => $h->{init_ok} } ) );
     }
@@ -98,7 +130,118 @@ sub handle {
         my $bad = $self->{ineligible}{$m};
         my @roles = map { { role => $_, name => $_, type => uc $_, via => 'assign', available => JSON::PP::true, checked => JSON::PP::true,
             eligible => ( $bad && $bad eq $_ ? JSON::PP::false : JSON::PP::true ), why => ( $bad && $bad eq $_ ? 'no hardware virtualisation (neither vmx nor svm in the CPU flags)' : 'fine' ) } } qw(tch cnh bld bsl);
-        return ok_out( $json->encode( { mac => $h->{mac}, state => 'HELD', roles => \@roles } ) );
+        return ok_out( $json->encode( { mac => $h->{mac}, state => 'HELD', roles => \@roles, facts => ( $self->{facts}{$m} // default_facts() ) } ) );
+    }
+    if ( $line =~ /\Ahps-onboard forget (\S+)\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        delete $self->{hosts}{ mk( $h->{mac} ) };
+        $self->{forgotten}{ mk( $h->{mac} ) } = 1;
+        return ok_out("forgot $1\n");
+    }
+    if ( $line =~ /\Ahps-onboard add (\S+) --type (\S+) --hostname (\S+) --ip (\S+)\z/ ) {
+        my ( $mac, $type, $name, $ip ) = ( $1, $2, $3, $4 );
+        return bad_out( "host $mac is already in the registry\n", 3 ) if $self->{hosts}{ mk($mac) };
+        return bad_out( "the address $ip is held by another host\n", 3 ) if $self->{addr_held}{$ip} || grep { ( $_->{ip} // q{} ) eq $ip } values %{ $self->{hosts} };
+        return bad_out( "the name $name is held by another host\n", 3 ) if $self->find($name);
+        $self->{hosts}{ mk($mac) } = { mac => colon($mac), state => 'UNMANAGED', TYPE => $type, HOSTNAME => $name, ip => $ip };
+        return ok_out("Added host $mac\n");
+    }
+    if ( $line =~ /\Ahps-onboard deploy-boot (\S+)( --off)?\z/ ) {
+        my ( $n, $off ) = ( $1, $2 );
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        if ($off) { $h->{deploy_boot} = 0; $h->{restart_at} = $self->{t} if $self->{auto_restart} && $h->{deployed}; return ok_out("RESCUE removed\n") }
+        @{$h}{qw(deploy_boot deploy_boot_at)} = ( 1, $self->{t} );
+        return ok_out("next boot is the bootstrap image\n");
+    }
+    if ( $line =~ /\Ahps-onboard pair-open (\S+) --seconds 600\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        $h->{window_at} = $self->{t};
+        return ok_out("Pairing window open\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap disk-show (\S+)\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        return bad_out("cannot reach the host\n", 1) unless $h->{mode};
+        return ok_out( $h->{mode} eq 'disk' ? "running: slot1 (the kernel line's live-media-path)\nslot1 running\n" : "running: none (this host runs from RAM, or its kernel line names no slot)\n" );
+    }
+    if ( $line =~ /\Ahps-bootstrap deploy --host (\S+) --boot-disk (\S+)((?: --data-disk \S+)+) --host-address (\S+) --boot-nic-mac (\S+) --first-deployment( --apply)?\z/ ) {
+        my ( $n, $boot, $data, $addr, $nic, $apply ) = ( $1, $2, $3, $4, $5, $6 );
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        return bad_out("the host is not RAM-booted from the bootstrap image\n", 1) unless ( $h->{mode} // q{} ) eq 'ram';
+        return bad_out("DEPLOY refused: the address does not match\n", 3) unless ( $h->{ip} // q{} ) eq ( split m{/}, $addr )[0];
+        return ok_out("DEPLOY version=abc mode=single DRY-RUN\n") unless $apply;
+        $h->{deployed} = 1;
+        $self->{deploys}{$n} = { boot => $boot, data => [ $data =~ /--data-disk (\S+)/g ], address => $addr, nic => $nic };
+        return ok_out("DEPLOY version=abc mode=single boot_partitions=1 conf=/x\nDEPLOY done: restart this host from its disk\n");
+    }
+    if ( $line =~ /\Ahps-bmc status (\S+)\z/ ) { return $self->{bmc}{$1} ? ok_out("power: on\n") : bad_out("no BMC\n", 4) }
+    if ( $line =~ /\Ahps-bmc reset (\S+)\z/ ) { my $h = $self->find($1) or return bad_out("none\n", 4); $h->{restart_at} = $self->{t}; return ok_out("reset\n") }
+    if ( $line =~ /\Ahps-bootstrap key-server (\S+) status\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        return bad_out("cannot reach the host\n", 1) unless ( $h->{mode} // q{} ) eq 'disk';
+        return ok_out( $h->{keyserver} ? "tangd.socket:  enabled, active\nport:          $h->{keyserver}\n" : "tangd.socket:  disabled, inactive\nport:          80\n" );
+    }
+    if ( $line =~ /\Ahps-bootstrap key-server (\S+) setup --port (\d+)\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        $h->{keyserver} = $2;
+        return ok_out("key server:    http://$h->{HOSTNAME}.local:$2\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap state-key (\S+) status\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        return ok_out( 'luks2:         ' . ( $h->{volume} ? 'yes' : 'no' ) . "\n" );
+    }
+    if ( $line =~ /\Ahps-bootstrap state-key (\S+) servers (.+)\z/ ) {
+        my ( $n, $urls ) = ( $1, $2 );
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        my @urls = split ' ', $urls;
+        for my $u (@urls) {
+            my ( $a, $p ) = $u =~ m{\Ahttp://([^:/]+):(\d+)\z} or return bad_out("bad url $u\n", 3);
+            return bad_out("$u does not answer GET /adv\n", 3) if $a eq ( $h->{ip} // q{} );
+            my ($k) = grep { ( $_->{ip} // q{} ) eq $a && ( $_->{keyserver} // 0 ) == $p } values %{ $self->{hosts} };
+            return bad_out("$u does not answer GET /adv\n", 3) unless $k || $self->{ext_key_servers}{$u};
+        }
+        $h->{servers} = \@urls;
+        return ok_out("KEY_SERVERS written\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap state-key (\S+) init\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        return bad_out("no key servers\n", 3) unless $h->{servers};
+        $h->{volume} = 1;
+        return ok_out("fallback: ok\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap host-vm-add (\S+) (\S+) --mac (\S+) --memory (\d+) --vcpus (\d+) --order 10((?: --disk \S+)*) --reserve (\d+)( --apply)?\z/ ) {
+        my ( $n, $vm, $mac, $mem, $cpus, $disks, $res, $apply ) = ( $1, $2, $3, $4, $5, $6, $7, $8 );
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        return bad_out("the host does not run from its disk\n", 1) unless ( $h->{mode} // q{} ) eq 'disk';
+        return ok_out("HOST-VM name=$vm order=10 mac=$mac memory=$mem vcpus=$cpus bridges=br-prov disks=x new\n") unless $apply;
+        $self->{hostvms}{$n}{$vm} = { mac => $mac, memory => $mem, vcpus => $cpus, reserve => $res, disks => [ $disks =~ /--disk (\S+)/g ] };
+        push @{ $self->{vms} }, { mac => $mac, at => $self->{t}, host => $n, name => $vm };
+        return ok_out("HOST-VM name=$vm order=10 added\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap host-vm-list (\S+)\z/ ) {
+        my $n = $1;
+        my @l = map { "HOST-VM name=$_ order=10 unit=active vm=running disks=1/1" } sort keys %{ $self->{hostvms}{$n} // {} };
+        return ok_out( join( "\n", @l, 'HOST-VM-STATUS vms=' . scalar(@l) ) . "\n" );
+    }
+    if ( $line =~ /\Ahps-storage (\S+) status --json\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        my $p = $self->{pools}{ $h->{HOSTNAME} };
+        return bad_out("pool 'lab' is not imported\n", 3) unless $p;
+        return ok_out( $json->encode( { op => 'status', ok => JSON::PP::true, pool => $p->{name} } ) );
+    }
+    if ( $line =~ /\Ahps-storage (\S+) create (\S+)((?: --disk \S+)+)( --allow-any-pool-name)?( --dry-run)?\z/ ) {
+        my ( $n, $pool, $disks, $any, $dry ) = ( $1, $2, $3, $4, $5 );
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        return bad_out("pool '$pool' is not the active cluster name\n", 3) if $pool ne $self->{cluster} && !$any;
+        my @d = $disks =~ /--disk (\S+)/g;
+        my ($vm) = grep { $_->{mac} && ( $self->{hosts}{ mk( $_->{mac} ) } // {} )->{HOSTNAME} && $self->{hosts}{ mk( $_->{mac} ) }{HOSTNAME} eq $n } @{ $self->{vms} };
+        return bad_out("not a storage host VM\n", 3) unless $vm;
+        for my $i ( 0 .. $#d ) { return bad_out("bad disk $d[$i]\n", 3) unless $d[$i] eq "virtio-$vm->{name}-d" . ( $i + 1 ) }
+        return ok_out("Dry run: create\n") if $dry;
+        if ( $self->{pool_fail_first} > 0 ) { $self->{pool_fail_first}--; return bad_out("create: step 2/5 exited 3: the key was created and is in the keysafe, but it was not confirmed on target within 120 s\n", 3) }
+        my $layer = $self->find( $vm->{host} );
+        return bad_out("create: the key was created and is in the keysafe, but it was not confirmed on target $layer->{HOSTNAME} within 120 s (it holds generation 0)\n", 3) unless $layer->{volume};
+        $self->{pools}{$n} = { name => $pool, disks => \@d };
+        return ok_out("create ok: host, pool $pool\n");
     }
     if ( $line =~ /\Ahps-onboard adopt (\S+)\z/ ) {
         if ( $1 eq 'all' ) { for my $h ( values %{ $self->{hosts} } ) { next unless $h->{state} eq 'OFFERED'; @{$h}{qw(state adopted_at)} = ( 'HELD', $self->{t} ) } }
@@ -163,6 +306,7 @@ sub launch {
         def => $def, runner => $fake->runner, out => $oh, dry_run => $o{dry_run}, json => $o{json}, config_base => "$dir/config",
         now => sub { $$clock }, sleep => sub { $$clock += $_[0] }, poll => $o{poll} // 10, note_every => 1e9,
         wait_audit => $o{wait_audit} // $def->{wait_audit}, wait_pair => $o{wait_pair} // $def->{wait_pair}, wait_services => $o{wait_services} // 60,
+        ( map { exists $o{$_} ? ( $_ => $o{$_} ) : () } qw(wait_deploy_boot wait_disk_boot wait_vm) ),
     );
     my $rc = $l->run( map { exists $o{$_} ? ( $_ => $o{$_} ) : () } qw(from to restart continue check_only) );
     close $oh;
@@ -172,34 +316,60 @@ sub launch {
 sub step_line { my ( $out, $n ) = @_; my ($l) = $out =~ /^(step $n \S+ \.\.\. .*)$/m; return $l }
 
 my @TCH3 = map { [ $M{$_}, 'tch' ] } 1 .. 3;
+my @SCH2 = ( [ $M{4}, 'sch-layer', 'address = 192.0.2.30' ], [ $M{5}, 'sch-layer', 'address = 192.0.2.31' ] );
+my %NET  = ( network_cidr => '192.0.2.0/24' );
+
+# stage2_fake(%o): a fake with five machines, two of them storage-class, and the network the layer hosts are on
+sub stage2_fake { return FakeProduct->new( macs => [ @M{ 1 .. 5 } ], running_keys => {%NET}, @_ ) }
 
 #--- the happy path -----------------------------------------------------------------------------------------------------------------
 
 {
-    my $f = FakeProduct->new( macs => [ @M{ 1 .. 4 } ], appear_at => 30 );
-    my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => [ @TCH3, [ $M{4}, 'sch-layer', 'boot_disk = largest' ] ] ), $f );
+    my $f = stage2_fake( appear_at => 30 );
+    my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => [ @TCH3, @SCH2 ] ), $f );
     is( $rc, 0, 'a launch from nothing finishes with exit 0' ) or diag $out;
     my @lines = grep { /^step / } split /\n/, $out;
-    is( scalar @lines, 11, 'one progress line for each of the 11 steps' );
-    like( $lines[$_ - 1], qr/\Astep $_ \S+ \.\.\. (?:ok|skipped) \(\d+\.\ds\)/, "step $_ has the line form step N name ... status (seconds)" ) for 1 .. 11;
-    like( step_line( $out, 1 ), qr/step 1 check \.\.\. ok .*4 host\(s\): 3 for stage 1, 1 for stage 2/, 'step 1' );
+    is( scalar @lines, 17, 'one progress line for each of the 17 steps' );
+    like( $lines[$_ - 1], qr/\Astep $_ \S+ \.\.\. (?:ok|skipped) \(\d+\.\ds\)/, "step $_ has the line form step N name ... status (seconds)" ) for 1 .. 17;
+    like( step_line( $out, 1 ), qr/step 1 check \.\.\. ok .*5 host\(s\): 3 for stage 1, 2 for stage 2/, 'step 1' );
     like( step_line( $out, 2 ), qr/step 2 create \.\.\. ok .*created the cluster lab/, 'step 2 creates the cluster' );
     like( step_line( $out, 3 ), qr/step 3 services \.\.\. ok .*started/, 'step 3 starts the services' );
     like( step_line( $out, 4 ), qr/step 4 offered \.\.\. ok .*adopted 52:54:00:00:01:01/, 'step 4 adopts the listed machines' );
-    like( step_line( $out, 5 ), qr/step 5 audit \.\.\. ok .*4 audited/, 'step 5' );
-    like( step_line( $out, 6 ), qr/step 6 eligibility \.\.\. ok .*4 machine\(s\) eligible/, 'step 6' );
+    like( step_line( $out, 5 ), qr/step 5 audit \.\.\. ok .*5 audited/, 'step 5' );
+    like( step_line( $out, 6 ), qr/step 6 eligibility \.\.\. ok .*5 machine\(s\) eligible/, 'step 6' );
     like( step_line( $out, 7 ), qr/step 7 assign \.\.\. ok .*assigned 52:54:00:00:01:01 TCH/, 'step 7' );
     like( step_line( $out, 8 ), qr/step 8 pair \.\.\. ok .*52:54:00:00:01:01 tch-001/, 'step 8 names the hosts' );
     like( step_line( $out, 9 ), qr/step 9 networks \.\.\. ok .*tch-001, tch-002, tch-003 up/, 'step 9' );
-    like( step_line( $out, 10 ), qr/step 10 stage2 \.\.\. skipped .*stage 2 \(layer host, storage host VM, pool\): not built/, 'step 10 is skipped and says stage 2 is not built' );
-    like( $out, qr/host\.4 52:54:00:00:01:04: stage 2 \(layer host, storage host VM, pool\): not built/, 'it names the storage-class machine' );
-    like( step_line( $out, 11 ), qr/step 11 report \.\.\. ok/, 'step 11' );
+    like( step_line( $out, 10 ), qr/step 10 layer \.\.\. ok .*added bsl-001 192\.0\.2\.30, bsl-002 192\.0\.2\.31/, 'step 10 makes the layer hosts' );
+    like( step_line( $out, 11 ), qr/step 11 deploy \.\.\. ok .*deployed bsl-001, bsl-002/, 'step 11 deploys them' );
+    like( step_line( $out, 12 ), qr/step 12 diskboot \.\.\. ok .*bsl-001, bsl-002 run from disk/, 'step 12 restarts them from their disks' );
+    like( step_line( $out, 13 ), qr/step 13 statevol \.\.\. ok .*state volume bsl-001, bsl-002/, 'step 13 makes the state volumes' );
+    like( step_line( $out, 14 ), qr/step 14 hostvm \.\.\. ok .*added bsl-001 sch-1, bsl-002 sch-2/, 'step 14 adds the host VMs' );
+    like( step_line( $out, 15 ), qr/step 15 storagevm \.\.\. ok .*storage host sch-1 sch-001, sch-2 sch-002/, 'step 15 onboards the VMs' );
+    like( step_line( $out, 16 ), qr/step 16 pool \.\.\. ok .*created sch-001 lab, sch-002 lab/, 'step 16 makes the pools' );
+    like( step_line( $out, 17 ), qr/step 17 report \.\.\. ok/, 'step 17' );
+    like( $out, qr/restart bsl-001 \(52:54:00:00:01:04\) now: it boots from its disk/, 'the person is told to restart the machine' );
+    like( $out, qr/layer host bsl-001 \(52:54:00:00:01:04, 192\.0\.2\.30\): storage host VM sch-1 \(sch-001\), pool lab/, 'the report lists layer host, VM and pool' );
     like( $out, qr/hps-ips-check: summary: 20 PASS, 1 WARN, 0 FAIL/, 'the report has the check summary line' );
-    like( $out, qr/stage 2: .*not built\n.*stage 3: .*not built\n\s+meanwhile:/, 'and three lines of what is left' );
-    like( $out, qr/launch finished: 10 step\(s\) ok, 1 skipped/, 'the closing line' );
-    my @assign = grep { $_->[1] eq 'assign' } @{ $f->{calls} };
-    is( scalar @assign, 3, 'three machines are assigned, the storage-class one is not' );
+    like( $out, qr/What is left for a person:\n\s+stage 3: .*not built\n\s+meanwhile:/, 'and the lines of what is left name stage 3 only' );
+    unlike( $out, qr/key servers: .*not built/, 'the key servers are built' );
+    like( $out, qr/launch finished: 17 step\(s\) ok, 0 skipped/, 'the closing line' );
+    is_deeply( $f->{reserved}, [ '192.0.2.30', '192.0.2.31' ], 'the addresses of the storage-class machines are reserved at create' );
+    is_deeply( $f->{checked_reserve}, '192.0.2.30,192.0.2.31', '... and given to the check of the answers' );
+    is_deeply( $f->{deploys}{'bsl-001'}, { boot => 'virtio-BIG01', data => ['virtio-SMALL01'], address => '192.0.2.30/24', nic => $M{4} }, 'the deploy has the disks, the address with the prefix and the NIC' );
+    my ($vm) = grep { $_->{name} eq 'sch-1' } @{ $f->{vms} };
+    is_deeply( $f->{hostvms}{'bsl-001'}{'sch-1'}{disks}, ['virtio-SMALL01'], 'the host VM holds the data disk' );
+    is( $f->{hostvms}{'bsl-001'}{'sch-1'}{memory}, 7680, 'its memory is half of the audited memory, in steps of 512' );
+    is( $f->{hostvms}{'bsl-001'}{'sch-1'}{vcpus}, 4, 'its CPUs are half of the machine' );
+    is( $f->{hostvms}{'bsl-001'}{'sch-1'}{reserve}, 7296, 'the reserve is the rest less 1024' );
+    is_deeply( $f->{pools}{'sch-001'}{disks}, ['virtio-sch-1-d1'], 'the pool is on the serial of the VM disk' );
+    is_deeply( $f->{hosts}{ FakeProduct::mk( $M{4} ) }{servers}, ['http://192.0.2.31:7500'], 'a layer host has the other as its key server, by address' );
+    is( $f->count(qr/\Ahps-bootstrap deploy .* --apply\z/), 2, 'two deploys' );
+    ok( $f->{t} > 0, 'the clock of the test ran' );
+    my @assign = grep { $_->[0] eq 'hps-onboard' && $_->[1] eq 'assign' && $_->[4] ne 'SCH' } @{ $f->{calls} };
+    is( scalar @assign, 3, 'three machines are assigned the roles of stage 1, the storage-class ones are not' );
     is_deeply( [ map { $_->[2] } @assign ], [ @M{ 1 .. 3 } ], 'in the order of the file' );
+    is( $f->count(qr/\Ahps-onboard assign \S+ --type SCH --profile STARTER --os x86_64:nixos:26\.05\z/), 2, 'and the two storage host VMs are assigned SCH with the newest starter' );
     is( $assign[0][-1], 'x86_64:nixos:26.05', 'with the newest starter' );
     is_deeply( [ @{ $assign[0] }[ 3 .. 6 ] ], [ '--type', 'TCH', '--profile', 'STARTER' ], 'the type and the profile' );
     is( $f->count(qr/\Ahps-node net-up tch-00\d --dry-run\z/), 3, 'every net-up is dry-run first' );
@@ -208,14 +378,16 @@ my @TCH3 = map { [ $M{$_}, 'tch' ] } 1 .. 3;
         [ 'net-up tch-001 --dry-run', 'net-up tch-001', 'net-status tch-001', 'net-up tch-002 --dry-run' ], 'dry run, real, status, for each host' );
     my $state = decode_json( slurp("$dir/config/launch/lab.json") );
     is( $state->{finished}, 1, 'the record says finished' );
-    is_deeply( [ map { $state->{steps}{$_}{status} } 1 .. 11 ], [qw(ok ok ok ok ok ok ok ok ok skipped ok)], 'and holds every step' );
+    is_deeply( [ map { $state->{steps}{$_}{status} } 1 .. 17 ], [ ('ok') x 17 ], 'and holds every step' );
+    is( $state->{version}, 2, 'the record is of the 17 step version' );
     is( ( stat "$dir/config/launch/lab.json" )[2] & 07777, 0600, 'the record is private' );
     # a second launch of the finished cluster: the steps of the record are not run again
     my $before = scalar @{ $f->{calls} };
     my ( $rc2, $out2 ) = launch( q{}, $f, dir => $dir, keep_file => 1, restart => 0 );
     is( $rc2, 0, 'a launch that is repeated succeeds' );
     like( step_line( $out2, 7 ), qr/step 7 assign \.\.\. skipped \(0\.0s\) done earlier/, 'and does not assign again' );
-    is( $f->count(qr/\Ahps-onboard assign /), 3, 'no assign was repeated' );
+    is( $f->count(qr/\Ahps-onboard assign /), 5, 'no assign was repeated' );
+    is( $f->count(qr/\Ahps-onboard forget /), 2, 'no forget was repeated' );
 }
 
 #--- --check and --dry-run ----------------------------------------------------------------------------------------------------------
@@ -243,7 +415,7 @@ my @TCH3 = map { [ $M{$_}, 'tch' ] } 1 .. 3;
     like( $out, qr/would run: hps-menu-newcluster file-create --file=\S+ --no-start/, 'the create it would run' );
     like( $out, qr/would run: cluster-start-services/, 'the services it would start' );
     like( $out, qr/would run \(assign has no dry run\)/, 'assign has no dry run: it prints the command' ) if 0;
-    like( $out, qr/step 11 report \.\.\. ok .*dry run: reads only/, 'the report is reads' );
+    like( $out, qr/step 17 report \.\.\. ok .*dry run: reads only/, 'the report is reads' );
     like( $out, qr/launch dry run finished/, 'the closing line says dry run' );
     is( $f->count(qr/\Ahps-ips-check\z/), 0, 'the full hps-ips-check is not run in a dry run (the readiness read is)' );
 }
@@ -419,13 +591,237 @@ for my $c (@FAILS) {
 #--- the storage-class machines are stage 2 -------------------------------------------------------------------------------------------------------
 
 {
-    my $f = FakeProduct->new( macs => [ @M{ 1, 2, 3 } ] );
-    my ( $rc, $out ) = launch( file_text( hosts => [ [ $M{1}, 'sch-layer', 'boot_disk = largest', 'data_disk = other', 'address = 192.0.2.30' ], [ $M{2}, 'sch-layer' ] ] ), $f );
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer', 'boot_disk = largest', 'data_disk = other', 'address = 192.0.2.30' ], [ $M{5}, 'sch-layer', 'address = 192.0.2.31' ] ] ), $f );
     is( $rc, 0, 'a file of storage-class machines only: exit 0' ) or diag $out;
-    like( step_line( $out, 7 ), qr/step 7 assign \.\.\. skipped/, 'nothing is assigned' );
-    like( step_line( $out, 10 ), qr/step 10 stage2 \.\.\. skipped \(\S+\) 2 storage-class machine\(s\): stage 2 \(layer host, storage host VM, pool\): not built/, 'both are carried as stage 2' );
-    is( $f->count(qr/\Ahps-onboard assign /), 0, 'and the storage-class machines are not assigned SCH' );
-    like( step_line( $out, 6 ), qr/step 6 eligibility \.\.\. ok .*2 machine/, 'but their audit is checked for the layer role' );
+    like( step_line( $out, 7 ), qr/step 7 assign \.\.\. skipped/, 'nothing is assigned by stage 1' );
+    like( step_line( $out, 16 ), qr/step 16 pool \.\.\. ok/, 'the pools are made' );
+    is( $f->count(qr/\Ahps-onboard assign \S+ --type (?!SCH)/), 0, 'and the storage-class machines are not assigned another type' );
+    like( step_line( $out, 6 ), qr/step 6 eligibility \.\.\. ok .*2 machine/, 'their audit is checked for the layer role' );
+}
+
+#--- stage 2: --check, one host, the key server --------------------------------------------------------------------------------------------
+
+{
+    my ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer' ], $SCH2[1] ] ), stage2_fake(), check_only => 1, to => 1 );
+    is( $rc, 1, '--check on a storage-class host with no address: exit 1' );
+    like( $out, qr/host\.1\.address is required for the role sch-layer/, '  and says so' );
+    ( $rc, $out ) = launch( file_text( hosts => [ $SCH2[0] ] ), stage2_fake(), check_only => 1, to => 1 );
+    is( $rc, 1, '--check on a file with exactly one storage-class host: exit 1' );
+    like( $out, qr/one storage-class machine cannot have its state volume made.*launch\.key_server = http:\/\/ADDRESS:PORT/, '  it names the key that helps' );
+    ( $rc, $out ) = launch( file_text( extra => "launch.key_server = http://192.0.2.40:7500\n", hosts => [ $SCH2[0] ] ), stage2_fake(), check_only => 1, to => 1 );
+    is( $rc, 0, '--check on one host with a key server of the file: exit 0' ) or diag $out;
+    ( $rc, $out ) = launch( file_text( extra => "launch.key_server = http://192.0.2.40:7500 http://192.0.2.41\nlaunch.key_server = http://k.example\n", hosts => [ $SCH2[0] ] ), stage2_fake(), check_only => 1, to => 1 );
+    is( $rc, 0, 'the key may be given twice, and several URLs on a line' ) or diag $out;
+    ( $rc, $out ) = launch( file_text( extra => "launch.key_server = ftp://x\n", hosts => [ $SCH2[0] ] ), stage2_fake(), check_only => 1, to => 1 );
+    is( $rc, 1, 'a key server that is not an http URL is refused' );
+    # one host that names a key server: the whole launch
+    my $f = stage2_fake( macs => [ $M{4} ], ext_key_servers => { 'http://192.0.2.40:7500' => 1 } );
+    ( $rc, $out ) = launch( file_text( extra => "launch.key_server = http://192.0.2.40:7500\n", hosts => [ $SCH2[0] ] ), $f );
+    is( $rc, 0, 'one storage-class host with a key server of the file: the launch finishes' ) or diag $out;
+    is_deeply( $f->{hosts}{ FakeProduct::mk( $M{4} ) }{servers}, ['http://192.0.2.40:7500'], '  its key server is the one of the file' );
+    is( $f->count(qr/\Ahps-bootstrap key-server /), 0, '  and it is not made a key server itself' );
+    is( $f->{pools}{'sch-001'}{name}, 'lab', '  and the pool is made' );
+    # the port of the file
+    $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc, $out ) = launch( file_text( extra => "launch.key_server_port = 7600\n", hosts => \@SCH2 ), $f );
+    is( $rc, 0, 'the key server port of the file' ) or diag $out;
+    is( $f->count(qr/\Ahps-bootstrap key-server bsl-00\d setup --port 7600\z/), 2, '  is the port of the key servers' );
+    is_deeply( $f->{hosts}{ FakeProduct::mk( $M{5} ) }{servers}, ['http://192.0.2.30:7600'], '  and of the URLs' );
+}
+
+#--- stage 2: the disks, the defaults, the values of the file -------------------------------------------------------------------------------
+
+{
+    my %hv;
+    for my $c (
+        [ 'the words largest and other',    [ 'boot_disk = other', 'data_disk = largest' ],                     { boot => 'virtio-SMALL01', data => ['virtio-BIG01'] } ],
+        [ 'by-id names always win',         [ 'boot_disk = virtio-X1', 'data_disk = virtio-X2' ],               { boot => 'virtio-X1', data => ['virtio-X2'] } ],
+        [ 'a name and the word other',      [ 'boot_disk = virtio-SMALL01' ],                                   { boot => 'virtio-SMALL01', data => ['virtio-BIG01'] } ],
+        [ 'the default: largest and rest',  [],                                                                 { boot => 'virtio-BIG01', data => ['virtio-SMALL01'] } ],
+    ) {
+        my ( $name, $extra, $want ) = @{$c};
+        my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+        my ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer', 'address = 192.0.2.30', @{$extra} ], $SCH2[1] ] ), $f, to => 11 );
+        is( $rc, 0, "disks: $name" ) or diag $out;
+        is_deeply( [ @{ $f->{deploys}{'bsl-001'} }{qw(boot data)} ], [ @{$want}{qw(boot data)} ], "  the deploy has them" );
+    }
+    # three disks: the rest is every data disk
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 4000, cpu => { logical => 1 }, disks => [
+        { name => 'a', by_id => 'virtio-A', size_bytes => 300, data_candidate => 1 }, { name => 'b', by_id => 'virtio-B', size_bytes => 200, data_candidate => 1 },
+        { name => 'c', by_id => 'virtio-C', size_bytes => 100, data_candidate => 1 } ] };
+    my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f, to => 14 );
+    is( $rc, 0, 'three disks, nothing named' ) or diag $out;
+    is_deeply( [ @{ $f->{deploys}{'bsl-001'} }{qw(boot data)} ], [ 'virtio-A', [ 'virtio-B', 'virtio-C' ] ], '  the boot disk is the largest, the data disks the rest' );
+    is_deeply( $f->{hostvms}{'bsl-001'}{'sch-1'}{disks}, [ 'virtio-B', 'virtio-C' ], '  and the VM holds both whole' );
+    is_deeply( [ @{ $f->{hostvms}{'bsl-001'}{'sch-1'} }{qw(memory vcpus reserve)} ], [ 1536, 1, 1440 ], '  small machine: memory half in steps of 512, one CPU at least, the reserve at least 1024' );
+    # a disk whose by-id name is not known
+    $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 4000, cpu => { logical => 2 }, disks => [
+        { name => 'sda', by_id => undef, size_bytes => 300, data_candidate => 1 }, { name => 'sdb', by_id => 'ata-B', size_bytes => 200, data_candidate => 1 } ] };
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f );
+    is( $rc, 1, 'a disk with no by-id name: exit 1' );
+    like( $out, qr/^step 10 layer \.\.\. failed .*the by-id name of the disk sda cannot be derived .*name boot_disk and data_disk/m, '  the step says which disk and what to do' );
+    is( $f->count(qr/\Ahps-onboard forget /), 0, '  and nothing was changed' );
+    ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer', 'address = 192.0.2.30', 'boot_disk = ata-B', 'data_disk = ata-C' ], $SCH2[1] ] ), $f, to => 11, keep_file => 0 );
+    is( $rc, 0, '  named in the file it is accepted' ) or diag $out;
+    # one disk only
+    $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 4000, cpu => { logical => 2 }, disks => [ { name => 'a', by_id => 'virtio-A', size_bytes => 300, data_candidate => 1 } ] };
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f );
+    is( $rc, 1, 'a machine with one disk and nothing named: exit 1' );
+    like( $out, qr/no disk is left for the data disk/, '  it needs a boot disk and a data disk' );
+    # the values of the file
+    $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer', 'address = 192.0.2.30', 'name = lay-a', 'vm_name = abc', 'vm_mac = 52:54:00:AA:BB:CC', 'vm_memory = 2048', 'vm_vcpus = 2', 'reserve = 3000', 'pool = tank' ], $SCH2[1] ] ), $f );
+    is( $rc, 0, 'the values of the file' ) or diag $out;
+    is_deeply( [ @{ $f->{hostvms}{'lay-a'}{abc} }{qw(mac memory vcpus reserve)} ], [ '52:54:00:aa:bb:cc', 2048, 2, 3000 ], '  win over the defaults' );
+    is( $f->{pools}{'sch-001'}{name}, 'tank', '  the pool has the name of the file' );
+    is( $f->count(qr/\Ahps-storage sch-001 create tank --disk virtio-abc-d1 --allow-any-pool-name\z/), 1, '  and a name that is not the cluster name takes --allow-any-pool-name' );
+    is( $f->count(qr/\Ahps-storage sch-002 create lab --disk virtio-sch-2-d1\z/), 1, '  the other host has the defaults' );
+    # the MAC of a VM is the same at every run, and is checked against the registry
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $g, to => 14 );
+    my $m1 = $g->{hostvms}{'bsl-001'}{'sch-1'}{mac};
+    my $h1 = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $h1, to => 14 );
+    like( $m1, qr/\A52:54:00:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}\z/, 'the derived VM MAC keeps the 52:54:00 prefix' );
+    is( $h1->{hostvms}{'bsl-001'}{'sch-1'}{mac}, $m1, '  and is the same in another launch' );
+    isnt( $g->{hostvms}{'bsl-002'}{'sch-2'}{mac}, $m1, '  and differs between layer hosts' );
+    my $k = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $k->{hosts}{ FakeProduct::mk($m1) } = { mac => $m1, state => 'HELD' };
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $k, to => 14 );
+    is( $rc, 1, 'a derived MAC that the registry holds for another host: exit 1' );
+    like( $out, qr/^step 14 hostvm \.\.\. failed .*the MAC \Q$m1\E of the host VM sch-1 is held by a host of the registry/m, '  the step says so' );
+}
+
+#--- stage 2: refusals ------------------------------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $f->{addr_held}{'192.0.2.30'} = 1;
+    my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f );
+    is( $rc, 3, 'add refuses an address another host holds: exit 3' );
+    like( $out, qr/^step 10 layer \.\.\. failed .*was not added as bsl-001 .*it is out of the registry now/m, '  the step says what stands' );
+    $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f, to => 9 );
+    $f->{hosts}{ FakeProduct::mk( $M{4} ) }{TYPE} = 'TCH';
+    $f->{hosts}{ FakeProduct::mk( $M{4} ) }{state} = 'CONFIGURED';
+    ( $rc, $out ) = launch( q{}, $f, dir => ( launch( file_text( hosts => \@SCH2 ), $f, to => 0 ) )[4], keep_file => 1, from => 10 );
+    is( $rc, 1, 'a machine that has another role: exit 1' );
+    like( $out, qr/is assigned the role TCH and the file says sch-layer \(BSL\): a launch does not change a role/, '  the step says so' );
+    $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f, to => 4 );
+    $f->{hosts}{ FakeProduct::mk( $M{4} ) }{state} = 'OFFERED';
+    ( $rc, $out ) = launch( q{}, $f, dir => ( launch( file_text( hosts => \@SCH2 ), $f, to => 0 ) )[4], keep_file => 1, from => 10 );
+    is( $rc, 1, 'a storage-class machine that is not adopted and audited: exit 1' );
+}
+
+#--- stage 2: the wait is bounded, and the way on ------------------------------------------------------------------------------------------------
+
+my @S2FAILS = (
+    # [ step, name, how to break it, how to mend it, extra options, the failure text ]
+    [ 10, 'layer', sub { $_[0]{addr_held}{'192.0.2.31'} = 1 }, sub { delete $_[0]{addr_held}{'192.0.2.31'} }, {}, qr/was not added as bsl-002/ ],
+    [ 11, 'deploy', sub { $_[0]{no_deploy_boot}{ FakeProduct::mk( $M{4} ) } = 1 }, sub { delete $_[0]{no_deploy_boot}{ FakeProduct::mk( $M{4} ) } }, { wait_deploy_boot => 100 },
+        qr/after 100 seconds bsl-001 has not booted the deploy image and paired\. Open the window again \(hps-onboard pair-open bsl-001\) and reset the machine/ ],
+    [ 12, 'diskboot', sub { $_[0]{auto_restart} = 0 }, sub { $_[0]{auto_restart} = 1 }, { wait_disk_boot => 100 }, qr/after 100 seconds bsl-001 does not run from its disk/ ],
+    [ 13, 'statevol', sub { $_[0]{fail}{'hps-bootstrap state-key bsl-002 init'} = 1 }, sub { delete $_[0]{fail}{'hps-bootstrap state-key bsl-002 init'} }, {}, qr/the state volume of bsl-002 was not made/ ],
+    [ 14, 'hostvm', sub { $_[0]{fail}{'hps-bootstrap host-vm-add bsl-002'} = 1 }, sub { delete $_[0]{fail}{'hps-bootstrap host-vm-add bsl-002'} }, {}, qr/host-vm-add for sch-2 on bsl-002 failed/ ],
+    [ 15, 'storagevm', sub { $_[0]{vm_delay} = 1e9 }, sub { $_[0]{vm_delay} = 30 }, { wait_vm => 100 }, qr/after 100 seconds the VM sch-1 \(\S+\) has not asked this server for a boot/ ],
+    [ 16, 'pool', sub { $_[0]{pool_fail_first} = 1 }, sub { $_[0]{pool_fail_first} = 0 }, {}, qr/the pool lab was not created on sch-001 \(exit 3\)/ ],
+);
+for my $c (@S2FAILS) {
+    my ( $n, $name, $break, $mend, $opts, $text ) = @{$c};
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $break->($f);
+    my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => \@SCH2 ), $f, %{$opts} );
+    is( $rc, ( $n == 10 || $n == 16 ) ? 3 : 1, "stage 2, a failure at step $n ($name)" ) or diag $out;
+    like( $out, qr/^step $n $name \.\.\. failed/m, "  the failed step is named" );
+    like( $out, $text, '  the text says what happened' );
+    like( $out, qr/launch stopped at step $n $name\. .*it resumes at step $n\./, '  and the way on' );
+    unlike( $out, qr/^step ${\($n + 1)} /m, '  nothing runs after it' );
+    if ( $n == 11 || $n == 12 ) { cmp_ok( $f->{t}, '<=', 600, '  the wait ended at its bound on the clock of the test' ) }
+    my $state = decode_json( slurp("$dir/config/launch/lab.json") );
+    is( $state->{steps}{$n}{status}, 'failed', '  the record says failed' );
+    is( $state->{finished}, 0, '  and not finished' );
+    $mend->($f);
+    my ( $rc2, $out2 ) = launch( q{}, $f, dir => $dir, keep_file => 1, %{$opts}, wait_vm => 2700, wait_deploy_boot => 900, wait_disk_boot => 900 );
+    is( $rc2, 0, '  the launch is run again and finishes' ) or diag $out2;
+    like( step_line( $out2, $n ), qr/step $n $name \.\.\. ok/, "  step $n runs again, and passes" );
+    like( step_line( $out2, 9 ), qr/step 9 networks \.\.\. skipped \(0\.0s\) done earlier/, '  stage 1 is not run again' );
+    is( $f->count(qr/\Ahps-onboard forget /), 2, '  no machine was forgotten twice' );
+    is( $f->count(qr/\Ahps-bootstrap deploy .* --apply\z/), 2, '  no deploy was repeated' );
+    is( $f->count(qr/\Ahps-bootstrap host-vm-add bsl-001 .* --apply\z/), 1, '  the first host VM was added once' ) if $n >= 14;
+    is( $f->count(qr/\Ahps-bootstrap state-key bsl-001 init\z/), 1, '  the first state volume was made once' ) if $n >= 13;
+    is( $f->count(qr/\Ahps-onboard adopt /), 4, '  the layer hosts and the VMs were adopted once each' ) if $n == 15;
+    is( $f->count(qr/\Ahps-storage sch-00\d create lab --disk \S+\z/), 3, '  the failed create was run again, the first pool is not created twice' ) if $n == 16;
+    ok( $f->{pools}{'sch-001'} && $f->{pools}{'sch-002'}, '  both pools exist' );
+}
+
+#--- stage 2: --dry-run ---------------------------------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = launch( file_text( hosts => \@SCH2 ), $f, to => 6 );
+    is( $rc0, 0, 'set-up: the storage-class machines are audited' ) or diag $out0;
+    $f->{t} += 100;
+    $f->{calls} = [];
+    my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, dry_run => 1, from => 10 );
+    is( $rc, 0, 'a dry run over stage 2 from the audited machines' ) or diag $out;
+    is( scalar( $f->write_calls ), 0, '  runs no verb that changes something' ) or diag join "\n", map { "@{$_}" } $f->write_calls;
+    like( $out, qr/would run: hps-onboard forget 52:54:00:00:01:04/, '  the forget it would run' );
+    like( $out, qr/would run: hps-onboard add 52:54:00:00:01:04 --type BSL --hostname bsl-001 --ip 192\.0\.2\.30/, '  and the add' );
+    like( $out, qr/would run: hps-onboard deploy-boot bsl-001/, '  and the others, as far as it can know them' ) if 0;
+    is( $f->{hosts}{ FakeProduct::mk( $M{4} ) }{state}, 'HELD', '  the machine is untouched' );
+    # a dry run on the way: the layer hosts run from disk, the VMs are not there
+    my ($rc1) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 10, to => 13 );
+    is( $rc1, 0, 'set-up: the layer hosts run from their disks, with a state volume' );
+    $f->{calls} = [];
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, dry_run => 1, from => 14 );
+    is( $rc, 0, 'a dry run from step 14' ) or diag $out;
+    is( scalar( $f->write_calls ), 0, '  no write verb' ) or diag join "\n", map { "@{$_}" } $f->write_calls;
+    like( $out, qr/would run: hps-bootstrap host-vm-add bsl-001 sch-1 --mac \S+ --memory 7680 --vcpus 4 --order 10 --disk virtio-SMALL01 --reserve 7296 --apply/, '  the host VM it would add' );
+    ok( $f->count(qr/\Ahps-bootstrap host-vm-add bsl-001 sch-1 .* --reserve 7296\z/), '  after its own dry run' );
+    like( $out, qr/would wait up to 2700 seconds for the VM sch-1/, '  and the wait for the VM' );
+    my ( $rcf, $outf ) = launch( q{}, $f, dir => $dir, keep_file => 1, dry_run => 1, from => 13, to => 13 );
+    is( $rcf, 0, 'a dry run of the state volumes' ) or diag $outf;
+    like( $outf, qr/would run: hps-bootstrap state-key bsl-001 servers http:\/\/192\.0\.2\.31:7500/, '  names the key servers by address' ) if 0;
+}
+
+#--- a record of the launch with 11 steps -------------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage2_fake( macs => [ @M{ 1 .. 5 } ] );
+    my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => [ @TCH3, @SCH2 ] ), $f, to => 9 );
+    is( $rc, 0, 'set-up: stage 1 is done' ) or diag $out;
+    my $sf = "$dir/config/launch/lab.json";
+    my $state = decode_json( slurp($sf) );
+    $state->{version} = 1;
+    $state->{finished} = 1;
+    $state->{steps}{10} = { name => 'stage2', status => 'skipped', detail => 'not built' };
+    $state->{steps}{11} = { name => 'report', status => 'ok', detail => 'reported' };
+    open( my $fh, '>', $sf ) or die;
+    print {$fh} encode_json($state);
+    close $fh;
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, continue => 1 );
+    is( $rc, 0, 'a record of 11 steps that was finished: --continue goes on' ) or diag $out;
+    like( $out, qr/the record is of an earlier launch with other steps \(step 10 stage2, step 11 report\)/, '  and says what it did with the record' );
+    like( step_line( $out, 9 ), qr/step 9 networks \.\.\. skipped \(0\.0s\) done earlier/, '  steps 1 to 9 of it are kept' );
+    like( step_line( $out, 10 ), qr/step 10 layer \.\.\. ok/, '  step 10 is the layer step now' );
+    like( step_line( $out, 11 ), qr/step 11 deploy \.\.\. ok/, '  and step 11 the deploy' );
+    is( $f->count(qr/\Ahps-onboard assign \S+ --type TCH/), 3, '  and stage 1 did not run again' );
+    $state = decode_json( slurp($sf) );
+    is( $state->{version}, 2, '  the record is of version 2 now' );
+    is( $state->{finished}, 1, '  and finished' );
+    # --from-step by name
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 'deploy', to => 'diskboot' );
+    is( $rc, 0, '--from-step and --to-step take the name of a step' ) or diag $out;
+    like( step_line( $out, 10 ), qr/step 10 layer \.\.\. skipped .*before --from-step 11/, '  the steps before it are taken as done' );
+    like( step_line( $out, 11 ), qr/step 11 deploy \.\.\. skipped .*already run from disk/, '  a layer host that runs from its disk is not deployed again' );
+    ok( !step_line( $out, 13 ), '  and the steps after --to-step are not run' );
+    eval { launch( q{}, $f, dir => $dir, keep_file => 1, from => 'nonsense' ) };
+    like( $@, qr/not a step: nonsense/, 'a name that is no step is refused' );
 }
 
 #--- adopt: listed, all, none; ignore ---------------------------------------------------------------------------------------------------------
@@ -508,8 +904,8 @@ for my $c (@FAILS) {
     is( $rc, 0, '--json: exit 0' );
     my $d = decode_json($out);
     is( $d->{result}, 'done', '  the document says done' );
-    is( scalar @{ $d->{steps} }, 11, '  with all the steps' );
-    is_deeply( [ map { $_->{n} } @{ $d->{steps} } ], [ 1 .. 11 ], '  in order' );
+    is( scalar @{ $d->{steps} }, 17, '  with all the steps' );
+    is_deeply( [ map { $_->{n} } @{ $d->{steps} } ], [ 1 .. 17 ], '  in order' );
     unlike( $out, qr/^step /m, '  and no progress lines' );
     $f = FakeProduct->new( macs => [ @M{ 1 .. 3 } ] );
     $f->{fail}{'hps-onboard adopt'} = 1;
@@ -561,8 +957,13 @@ EOS
     like( $out, qr/\Astep 1 check \.\.\. ok \(\d+\.\ds\) 3 host\(s\): 3 for stage 1\nlaunch check finished: 1 step\(s\) ok, 0 skipped/, '  and prints the step line and the closing line' );
     ( $rc, $out ) = $cli->();
     is( $rc, 2, 'no file: usage, exit 2' );
-    ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', '12' );
-    is( $rc, 2, '--from-step 12: usage' );
+    ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', '18' );
+    is( $rc, 2, '--from-step 18: usage' );
+    ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', 'nonsense' );
+    is( $rc, 2, '--from-step with a name that is no step: usage' );
+    like( $out, qr/or the name of a step \(check, create, .*, pool, report\)/, '  it lists the names' );
+    ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', 'pool', '--to-step', 'deploy' );
+    is( $rc, 2, '--from-step pool after --to-step deploy: usage' );
     ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', '5', '--to-step', '3' );
     is( $rc, 2, '--from-step after --to-step: usage' );
     ( $rc, $out ) = $cli->( "$d/c.conf", '--check', '--restart' );

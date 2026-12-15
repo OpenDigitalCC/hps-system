@@ -109,6 +109,24 @@ my @BAD = (
     [ 'a bad boot disk',                  $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.boot_disk = /dev/sda\n", qr/f line 5: host\.1\.boot_disk:/ ],
     [ 'a bad data disk',                  $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.data_disk = two disks\n", qr/f line 5: host\.1\.data_disk:/ ],
     [ 'a bad host address',               $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.address = ten\n", qr/f line 5: host\.1\.address: an IPv4 address/ ],
+    [ 'a bad VM name',                    $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.vm_name = Sch_1\n", qr/f line 5: host\.1\.vm_name: a VM name: 1 to 17/ ],
+    [ 'a VM name that is too long',       $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.vm_name = abcdefghijklmnopqr\n", qr/f line 5: host\.1\.vm_name:/ ],
+    [ 'a bad VM MAC',                     $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.vm_mac = 52:54:00\n", qr/f line 5: host\.1\.vm_mac: a MAC address/ ],
+    [ 'a VM memory that is too small',    $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.vm_memory = 256\n", qr/f line 5: host\.1\.vm_memory:/ ],
+    [ 'a VM memory that is not a number', $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.vm_memory = 8G\n", qr/f line 5: host\.1\.vm_memory:/ ],
+    [ 'no VM CPUs',                       $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.vm_vcpus = 0\n", qr/f line 5: host\.1\.vm_vcpus:/ ],
+    [ 'a bad reserve',                    $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.reserve = 100\n", qr/f line 5: host\.1\.reserve:/ ],
+    [ 'a bad pool name',                  $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.pool = 9pool\n", qr/f line 5: host\.1\.pool: a pool name/ ],
+    [ 'a VM key on a compute host',       $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = tch\nhost.1.vm_name = x\n", qr/f line 5: host\.1\.vm_name is for the role sch-layer, and host\.1 is tch/ ],
+    [ 'a pool on a compute host',         $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = tch\nhost.1.pool = x\n", qr/f line 5: host\.1\.pool is for the role sch-layer/ ],
+    [ 'the same address twice',           $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.address = 192.0.2.30\nhost.2.mac = 52:54:00:aa:00:0a\nhost.2.role = sch-layer\nhost.2.address = 192.0.2.30\n", qr/host\.2\.address 192\.0\.2\.30 is already host\.1/ ],
+    [ 'the same VM MAC twice',            $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.vm_mac = 52:54:00:bb:00:01\nhost.2.mac = 52:54:00:aa:00:0a\nhost.2.role = sch-layer\nhost.2.vm_mac = 52:54:00:BB:00:01\n", qr/host\.2\.vm_mac 52:54:00:bb:00:01 is already host\.1/ ],
+    [ 'a bad deploy boot wait',           $min . "launch.wait_deploy_boot = 0\n",                     qr/f line 3: launch\.wait_deploy_boot:/ ],
+    [ 'a bad disk boot wait',             $min . "launch.wait_disk_boot = 100000\n",                  qr/f line 3: launch\.wait_disk_boot:/ ],
+    [ 'a bad VM wait',                    $min . "launch.wait_vm = soon\n",                           qr/f line 3: launch\.wait_vm:/ ],
+    [ 'a key server that is not http',    $min . "launch.key_server = https://192.0.2.40\n",          qr/f line 3: launch\.key_server: http:\/\/NAME or http:\/\/ADDRESS/ ],
+    [ 'a key server with a path',         $min . "launch.key_server = http://192.0.2.40:7500/adv\n",  qr/f line 3: launch\.key_server:/ ],
+    [ 'a key server port below 1024',     $min . "launch.key_server_port = 80\n",                     qr/f line 3: launch\.key_server_port: a port from 1024 to 65535/ ],
     [ 'a profile on an ignored machine',  $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = ignore\nhost.1.profile = STARTER\n", qr/host\.1\.profile has no meaning for the role ignore/ ],
     [ 'the same MAC twice',               $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = tch\nhost.2.mac = 52:54:00:aa:00:09\nhost.2.role = tch\n", qr/host\.2\.mac 52:54:00:aa:00:09 is already host\.1/ ],
     [ 'the same MAC in another spelling', $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = tch\nhost.2.mac = 525400AA0009\nhost.2.role = cnh\n", qr/host\.2\.mac 52:54:00:aa:00:09 is already host\.1/ ],
@@ -117,6 +135,30 @@ for my $b (@BAD) {
     my ( $name, $text, $re ) = @{$b};
     my ( $def, $err ) = parse($text);
     ok( scalar( grep { $_ =~ $re } @{$err} ), "refused: $name" ) or diag join "\n", @{$err};
+}
+
+# --- the stage 2 keys ---
+{
+    my ( $def, $err ) = parse( $min . "host.1.mac = 52:54:00:aa:00:09\nhost.1.role = sch-layer\nhost.1.address = 192.0.2.30\nhost.1.vm_name = sch-9\nhost.1.vm_mac = 52:54:00:BB:00:01\n"
+        . "host.1.vm_memory = 4096\nhost.1.vm_vcpus = 2\nhost.1.reserve = 2048\nhost.1.pool = tank\nhost.1.name = bsl-001\n" );
+    is_deeply( $err, [], 'every stage 2 key of a storage-class host is good' ) or diag join "\n", @{$err};
+    is_deeply( [ map { $def->{hosts}[0]{$_} } qw(vm_name vm_mac vm_memory vm_vcpus reserve pool) ], [ 'sch-9', '52:54:00:bb:00:01', 4096, 2, 2048, 'tank' ], '  and is carried, a MAC in lower-case colon form' );
+    is( $def->{wait_deploy_boot}, 900, 'the deploy boot wait defaults to 900' );
+    is( $def->{wait_disk_boot}, 900, 'the disk boot wait defaults to 900' );
+    is( $def->{wait_vm}, 2700, 'the VM wait defaults to 2700' );
+    is( $def->{key_server_port}, 7500, 'the key server port defaults to 7500' );
+    is_deeply( $def->{key_servers}, [], 'no key server by default' );
+    ( $def, $err ) = parse( $min . "launch.wait_deploy_boot = 30\nlaunch.wait_disk_boot = 40\nlaunch.wait_vm = 50\nlaunch.key_server_port = 7600\n"
+        . "launch.key_server = http://192.0.2.40:7500 http://k.example\nlaunch.key_server = http://192.0.2.41\n" );
+    is_deeply( $err, [], 'the stage 2 launch keys parse' ) or diag join "\n", @{$err};
+    is_deeply( [ @{$def}{qw(wait_deploy_boot wait_disk_boot wait_vm key_server_port)} ], [ 30, 40, 50, 7600 ], '  with their values' );
+    is_deeply( $def->{key_servers}, [ 'http://192.0.2.40:7500', 'http://k.example', 'http://192.0.2.41' ], '  and the key servers of every line, in order' );
+    is_deeply( [ map { $_->[1] } @HPS::ClusterLaunch::STEPS ], [qw(check create services offered audit eligibility assign pair networks layer deploy diskboot statevol hostvm storagevm pool report)], 'the 17 steps' );
+    is( HPS::ClusterLaunch::step_number('diskboot'), 12, 'a step name is a step number' );
+    is( HPS::ClusterLaunch::step_number('DEPLOY'), 11, '... in any case' );
+    is( HPS::ClusterLaunch::step_number('17'), 17, 'and a number is itself' );
+    ok( !defined HPS::ClusterLaunch::step_number('18'), 'a number past the last step is none' );
+    ok( !defined HPS::ClusterLaunch::step_number('stage2'), 'the old name stage2 is none' );
 }
 
 # every error is reported

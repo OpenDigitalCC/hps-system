@@ -26,15 +26,16 @@ our %EXIT = ( done => 0, failed => 1, usage => 2, refused => 3 );
 # the keys of the cluster, the answers of New cluster (operator-menu/bin/hps-menu-newcluster reads the same keys)
 our @CLUSTER_KEYS = qw(name description dns_domain interface network ips_ip service_address dhcp_range_size dhcp_range
     storage_network storage_count start_services onboard_new_machines audit_max_concurrent);
-our @LAUNCH_KEYS  = qw(adopt launch.wait_audit_seconds launch.wait_pair_seconds);
-our @HOST_FIELDS  = qw(mac role profile os name boot_disk data_disk address);
-our @STAGE2_FIELDS = qw(boot_disk data_disk address);
+our @LAUNCH_KEYS  = qw(adopt launch.wait_audit_seconds launch.wait_pair_seconds launch.wait_deploy_boot launch.wait_disk_boot launch.wait_vm launch.key_server launch.key_server_port);
+our @HOST_FIELDS  = qw(mac role profile os name boot_disk data_disk address vm_name vm_mac vm_memory vm_vcpus reserve pool);
+our @STAGE2_FIELDS = qw(boot_disk data_disk address vm_name vm_mac vm_memory vm_vcpus reserve pool);
 our %ROLE_TYPE    = ( tch => 'TCH', cnh => 'CNH', bld => 'BLD', 'sch-layer' => 'BSL' );    # the type word of each role
 our %ROLE_AUDIT   = ( tch => 'tch', cnh => 'cnh', bld => 'bld', 'sch-layer' => 'bsl' );    # the role word of hps-onboard roles
 our %ROLE_PROFILE = ( tch => 'STARTER', cnh => 'CONTAINER_HOST', bld => 'BUILDER' );     # the profile each role is assigned with
 our @ROLES        = qw(tch sch-layer cnh bld ignore);
 our @ASSIGN_ORDER = qw(tch cnh bld);                                                    # the roles stage 1 assigns, in the order of the file
 our $DEFAULT_WAIT = 900;
+our $DEFAULT_WAIT_VM = 2700;    # a storage host VM fetches its audit image and its starter on a nested test machine: over ten minutes
 our $MAX_FILE     = 256 * 1024;
 
 my $IP_RE = qr/\A(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\z/;
@@ -62,6 +63,14 @@ my %CLUSTER_RULE = (
     adopt => sub { $_[0] =~ /\A(?:listed|all|none)\z/ ? undef : 'listed, all or none' },
     'launch.wait_audit_seconds' => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
     'launch.wait_pair_seconds'  => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
+    'launch.wait_deploy_boot'   => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
+    'launch.wait_disk_boot'     => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
+    'launch.key_server' => sub {
+        my @bad = grep { !m{\Ahttp://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?\z} } split ' ', $_[0];
+        return @bad ? 'http://NAME or http://ADDRESS with an optional :PORT, separated by spaces (not ' . join( ' ', @bad ) . ')' : undef;
+    },
+    'launch.key_server_port' => sub { ( $_[0] =~ /\A[0-9]{4,5}\z/ && $_[0] >= 1024 && $_[0] <= 65535 ) ? undef : 'a port from 1024 to 65535' },
+    'launch.wait_vm'            => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
 );
 
 my %HOST_RULE = (
@@ -73,6 +82,12 @@ my %HOST_RULE = (
     boot_disk => sub { _is_disk( $_[0] ) ? undef : 'a by-id disk name, or the word largest or other' },
     data_disk => sub { _is_disk( $_[0] ) ? undef : 'a by-id disk name, or the word largest or other' },
     address => sub { _ip( $_[0] ) ? undef : 'an IPv4 address' },
+    vm_name => sub { $_[0] =~ /\A[a-z0-9-]{1,17}\z/ ? undef : 'a VM name: 1 to 17 characters of a-z, 0-9 and -' },
+    vm_mac => sub { $_[0] =~ /\A(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\z|\A[0-9A-Fa-f]{12}\z/ ? undef : 'a MAC address: six pairs of hex digits joined by colons' },
+    vm_memory => sub { ( $_[0] =~ /\A[0-9]{3,8}\z/ && $_[0] >= 512 ) ? undef : 'a whole number of MiB, 512 or more' },
+    vm_vcpus => sub { ( $_[0] =~ /\A[0-9]{1,3}\z/ && $_[0] >= 1 ) ? undef : 'a whole number of CPUs, 1 or more' },
+    reserve => sub { ( $_[0] =~ /\A[0-9]{3,8}\z/ && $_[0] >= 512 ) ? undef : 'a whole number of MiB, 512 or more' },
+    pool => sub { ( $_[0] =~ /\A[a-z][a-z0-9_.-]*\z/ && length $_[0] <= 63 ) ? undef : 'a pool name: lower-case letters, digits and _ . -, starting with a letter' },
 );
 
 # mac_key(MAC): the MAC as 12 lower-case hex digits; mac_colon(MAC): aa:bb:cc:dd:ee:ff
@@ -100,7 +115,7 @@ sub parse_text {
             next;
         }
         my ( $k, $v ) = ( $1, $2 );
-        if ( $seen{$k}++ ) { push @err, "$label line $n: $k is given twice"; next }
+        if ( $seen{$k}++ && $k ne 'launch.key_server' ) { push @err, "$label line $n: $k is given twice"; next }
         if ( $k =~ /\Ahost\.([0-9]+)\.([a-z_]+)\z/ ) {
             my ( $hn, $f ) = ( $1 + 0, $2 );
             if ( !$HOST_RULE{$f} ) { push @err, "$label line $n: $k: '$f' is not a field of a host (fields: @HOST_FIELDS)"; next }
@@ -109,14 +124,14 @@ sub parse_text {
             $host{$hn}{lines}{$f} = $n;
             if ( !length $v ) { $host{$hn}{empty}{$f} = 1; next }
             if ( my $e = $HOST_RULE{$f}->($v) ) { push @err, "$label line $n: $k: $e, not '$v'"; next }
-            $host{$hn}{$f} = $f eq 'mac' ? mac_colon($v) : $v;
+            $host{$hn}{$f} = ( $f eq 'mac' || $f eq 'vm_mac' ) ? mac_colon($v) : $v;
             next;
         }
         if ( $k =~ /\Ahost\./ ) { push @err, "$label line $n: $k: a host key is host.N.FIELD (fields: @HOST_FIELDS)"; next }
         if ( grep { $_ eq $k } @LAUNCH_KEYS ) {
             next unless length $v;
             if ( my $e = $CLUSTER_RULE{$k}->($v) ) { push @err, "$label line $n: $k: $e, not '$v'"; next }
-            $launch{$k} = $v;
+            $launch{$k} = $k eq 'launch.key_server' && defined $launch{$k} ? "$launch{$k} $v" : $v;
             next;
         }
         if ( grep { $_ eq $k } @CLUSTER_KEYS ) {
@@ -133,10 +148,18 @@ sub parse_text {
     }
     push @err, "$label: network and ips_ip go together: give both, or give the interface"
         if ( defined $cluster{network} xor defined $cluster{ips_ip} );
-    my ( @hosts, %mac_at );
+    my ( @hosts, %mac_at, %addr_at, %vmmac_at );
     for my $hn (@order) {
         my $h = $host{$hn};
         my $at = "$label line $h->{line}";
+        if ( defined $h->{address} ) {
+            if ( defined $addr_at{ $h->{address} } ) { push @err, "$at: host.$hn.address $h->{address} is already host.$addr_at{$h->{address}}" }
+            else                                     { $addr_at{ $h->{address} } = $hn }
+        }
+        if ( defined $h->{vm_mac} ) {
+            if ( defined $vmmac_at{ $h->{vm_mac} } ) { push @err, "$at: host.$hn.vm_mac $h->{vm_mac} is already host.$vmmac_at{$h->{vm_mac}}" }
+            else                                     { $vmmac_at{ $h->{vm_mac} } = $hn }
+        }
         push @err, "$at: host.$hn has no mac" unless defined $h->{mac};
         if ( $h->{empty}{role} || !defined $h->{role} ) {
             push @err, "$at: host.$hn.role is empty: choose a role (" . join( ', ', @ROLES ) . ')';
@@ -162,6 +185,11 @@ sub parse_text {
         adopt      => $launch{adopt} // 'listed',
         wait_audit => $launch{'launch.wait_audit_seconds'} // $DEFAULT_WAIT,
         wait_pair  => $launch{'launch.wait_pair_seconds'} // $DEFAULT_WAIT,
+        wait_deploy_boot => $launch{'launch.wait_deploy_boot'} // $DEFAULT_WAIT,
+        wait_disk_boot   => $launch{'launch.wait_disk_boot'} // $DEFAULT_WAIT,
+        wait_vm          => $launch{'launch.wait_vm'} // $DEFAULT_WAIT_VM,
+        key_servers      => [ split ' ', $launch{'launch.key_server'} // q{} ],
+        key_server_port  => $launch{'launch.key_server_port'} // 7500,
         hosts      => \@hosts,
     );
     return ( \%def, \@err );
@@ -193,10 +221,25 @@ our @STEPS = (
     [ 7,  'assign' ],
     [ 8,  'pair' ],
     [ 9,  'networks' ],
-    [ 10, 'stage2' ],
-    [ 11, 'report' ],
+    [ 10, 'layer' ],
+    [ 11, 'deploy' ],
+    [ 12, 'diskboot' ],
+    [ 13, 'statevol' ],
+    [ 14, 'hostvm' ],
+    [ 15, 'storagevm' ],
+    [ 16, 'pool' ],
+    [ 17, 'report' ],
 );
-my %ALWAYS_RUN = ( 1 => 1, 11 => 1 );    # the reads: they run again at every launch, whatever the record says
+my %ALWAYS_RUN = ( 1 => 1, 17 => 1 );    # the reads: they run again at every launch, whatever the record says
+
+# step_number(NUMBER|NAME): the number of a step, from its number or its name; undef when it is neither
+sub step_number {
+    my ($x) = @_;
+    return unless defined $x && length $x;
+    return $x + 0 if $x =~ /\A[0-9]+\z/ && $x >= 1 && $x <= scalar @STEPS;
+    for my $s (@STEPS) { return $s->[0] if $s->[1] eq lc $x }
+    return;
+}
 
 # new(def => \%definition, runner => CODE, ...): options dry_run, json, out (a filehandle), config_base, now, sleep, poll, waits
 sub new {
@@ -215,6 +258,9 @@ sub new {
         wait_audit  => $o{wait_audit} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_audit},
         wait_pair   => $o{wait_pair} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_pair},
         wait_services => $o{wait_services} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // 180,
+        wait_deploy_boot => $o{wait_deploy_boot} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_deploy_boot} // $DEFAULT_WAIT,
+        wait_disk_boot   => $o{wait_disk_boot} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_disk_boot} // $DEFAULT_WAIT,
+        wait_vm          => $o{wait_vm} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_vm} // $DEFAULT_WAIT_VM,
         calls       => [],
         results     => [],
         ctx         => {},
@@ -230,7 +276,12 @@ sub is_write {
     my (@a) = @_;
     my $v = $a[0] // q{};
     return 1 if $v eq 'cluster-start-services';
-    return ( $a[1] // q{} ) =~ /\A(?:adopt|ignore|assign)\z/ ? 1 : 0 if $v eq 'hps-onboard';
+    return ( $a[1] // q{} ) =~ /\A(?:adopt|ignore|assign|forget|add|deploy-boot|pair-open)\z/ ? 1 : 0 if $v eq 'hps-onboard';
+    return grep( { $_ eq '--apply' } @a ) ? 1 : 0 if $v eq 'hps-bootstrap' && ( $a[1] // q{} ) =~ /\A(?:deploy|host-vm-add)\z/;
+    return ( ( $a[1] // q{} ) eq 'key-server' && ( $a[3] // q{} ) eq 'setup' ) || ( ( $a[1] // q{} ) eq 'state-key' && ( $a[3] // q{} ) =~ /\A(?:servers|init)\z/ ) ? 1 : 0
+        if $v eq 'hps-bootstrap' && ( $a[1] // q{} ) =~ /\A(?:key-server|state-key)\z/;
+    return ( $a[2] // q{} ) eq 'create' && !grep( { $_ eq '--dry-run' } @a ) ? 1 : 0 if $v eq 'hps-storage';
+    return ( $a[1] // q{} ) eq 'reset' ? 1 : 0 if $v eq 'hps-bmc';
     return ( $a[1] // q{} ) eq 'net-up' && !grep { $_ eq '--dry-run' } @a ? 1 : 0 if $v eq 'hps-node';
     return ( $a[1] // q{} ) =~ /\Afile-create\z/ ? 1 : 0 if $v eq 'hps-menu-newcluster';
     return 0;
@@ -438,10 +489,22 @@ sub step_check {
         $self->note("host.$h->{n}.name is $h->{name}; the product names a first assignment of this order $guess (a different name is reported at step 8, never forced)")
             if defined $h->{name} && $h->{name} ne $guess;
     }
+    for my $h ( $self->hosts_of('sch-layer') ) {
+        push @bad, [ "host.$h->{n}.address is required for the role sch-layer: the layer host needs its address on the cluster network (a storage-class machine is registered with it, and the address is reserved when the cluster is created)", undef, q{} ]
+            unless defined $h->{address};
+    }
+    {
+        my @lay = $self->layer_hosts;
+        push @bad, [ 'one storage-class machine cannot have its state volume made: a host is never its own key server, and the layer hosts are each other\'s. Add a second sch-layer host, or name a key server that is not a layer host (launch.key_server = http://ADDRESS:PORT)', undef, q{} ]
+            if @lay == 1 && !@{ $def->{key_servers} // [] };
+        my $n = @lay ? scalar( () = $self->key_servers_for( $lay[0] ) ) : 0;
+        push @bad, [ "a state volume takes at most 8 key servers: $n are named", undef, q{} ] if $n > 8;
+    }
     my $state = $self->cluster_state;
     if ( !defined $state->{name} && $state->{known} ) {
-        my $r = $self->run_verb( [ 'hps-menu-newcluster', 'file-check', "--file=$def->{path}" ] );
-        push @bad, [ "the answers of New cluster are refused (exit $r->{rc})", [ 'hps-menu-newcluster', 'file-check', "--file=$def->{path}" ], $r->{out} ] if $r->{rc} != 0;
+        my @chk = ( 'hps-menu-newcluster', 'file-check', "--file=$def->{path}", $self->reserve_args );
+        my $r = $self->run_verb( \@chk );
+        push @bad, [ "the answers of New cluster are refused (exit $r->{rc})", \@chk, $r->{out} ] if $r->{rc} != 0;
     }
     my @os_wanted = map { $_->{os} // () } grep { $_->{role} ne 'ignore' && $_->{role} ne 'sch-layer' } @hosts;
     if ( $stage1 || @os_wanted ) {
@@ -465,7 +528,7 @@ sub step_check {
     }
     $self->fail_bad( \@bad ) if @bad;
     my $detail = scalar(@hosts) . " host(s): $stage1 for stage 1";
-    $detail .= ", $stage2 for stage 2 (not built)" if $stage2;
+    $detail .= ", $stage2 for stage 2" if $stage2;
     return { status => 'ok', detail => $detail };
 }
 
@@ -473,6 +536,20 @@ sub fail_bad {
     my ( $self, $bad ) = @_;
     my ( $first, @rest ) = @{$bad};
     $self->fail_step( join( '; ', map { $_->[0] } $first, @rest ), verb => $first->[1], out => $first->[2] );
+}
+
+# reserved_addresses(): the addresses of the storage-class machines, in the order of the file; the allocator must never give them away
+sub reserved_addresses {
+    my ($self) = @_;
+    my %seen;
+    return grep { !$seen{$_}++ } map { $_->{address} // () } $self->hosts_of('sch-layer');
+}
+
+# reserve_args(): the argument that has New cluster reserve those addresses (cluster-bootstrap.sh --reserve), or nothing
+sub reserve_args {
+    my ($self) = @_;
+    my @r = $self->reserved_addresses;
+    return @r ? ( '--reserve=' . join( ',', @r ) ) : ();
 }
 
 # cluster_state(): { known, name }: the running cluster, from hps-menu-newcluster state --plain
@@ -494,12 +571,9 @@ sub cluster_state {
 sub cluster_differences {
     my ($self) = @_;
     my $c = $self->{def}{cluster};
-    my ( $d, $r ) = $self->json_verb( [ 'hps-cluster-config', 'show', '--json' ] );
-    return ( 'the running settings could not be read (hps-cluster-config show)' ) unless ref $d eq 'HASH';
-    my %run;
-    for my $part (qw(keys derived other)) {
-        for my $row ( ref $d->{$part} eq 'ARRAY' ? @{ $d->{$part} } : () ) { $run{ $row->{key} } = $row->{value} if defined $row->{value} }
-    }
+    my $run = $self->running_settings;
+    return ( 'the running settings could not be read (hps-cluster-config show)' ) unless $run;
+    my %run = %{$run};
     my %map = (
         dns_domain => 'network_dns_domain', interface => 'network_dhcp_iface', service_address => 'network_service_address',
         onboard_new_machines => 'onboard_new_machines', audit_max_concurrent => 'audit_max_concurrent', storage_count => 'network_storage_count',
@@ -516,7 +590,27 @@ sub cluster_differences {
         my $have = ( $run{network_dhcp_range_start} // q{} ) . '-' . ( $run{network_dhcp_range_end} // q{} );
         push @diff, "dhcp_range: the file says $c->{dhcp_range}; the cluster has $have" if $have ne $c->{dhcp_range};
     }
+    my @want = $self->reserved_addresses;
+    if (@want) {
+        my %have = map { $_ => 1 } split /[\s,]+/, $run{network_reserved} // q{};
+        my @miss = grep { !$have{$_} } @want;
+        push @diff, 'network_reserved: the addresses of the storage-class machines (' . join( ', ', @miss ) . ') are not reserved: the allocator can give one to another host' if @miss;
+    }
     return @diff;
+}
+
+# running_settings(): { key => value } of hps-cluster-config show --json (keys, derived, other), or undef when it cannot be read
+sub running_settings {
+    my ($self) = @_;
+    return $self->{ctx}{running} if $self->{ctx}{running};
+    my ( $d, $r ) = $self->json_verb( [ 'hps-cluster-config', 'show', '--json' ] );
+    return unless ref $d eq 'HASH';
+    my %run;
+    for my $part (qw(keys derived other)) {
+        for my $row ( ref $d->{$part} eq 'ARRAY' ? @{ $d->{$part} } : () ) { $run{ $row->{key} } = $row->{value} if defined $row->{value} }
+    }
+    $self->{ctx}{running} = \%run;
+    return \%run;
 }
 
 # step 2: create the cluster when there is none; compare when it is this one; refuse when it is another
@@ -532,17 +626,20 @@ sub step_create {
         $self->note("differs: $_") for @diff;
         return { status => 'skipped', detail => "the cluster $name exists" . ( @diff ? ' (' . scalar(@diff) . ' difference(s) from the file, not changed: Cluster settings changes them)' : ', its settings match the file' ) };
     }
+    my @reserve = $self->reserve_args;
     if ( $self->{dry_run} ) {
-        my $r = $self->run_verb( [ 'hps-menu-newcluster', 'file-check', "--file=$def->{path}" ] );
-        $self->fail_step( "the answers of New cluster are refused (exit $r->{rc})", verb => [ 'hps-menu-newcluster', 'file-check', "--file=$def->{path}" ], out => $r->{out} ) if $r->{rc} != 0;
-        $self->note('would run: ' . cmdline( 'hps-menu-newcluster', 'file-create', "--file=$def->{path}", '--no-start' ) );
+        my @chk = ( 'hps-menu-newcluster', 'file-check', "--file=$def->{path}", @reserve );
+        my $r = $self->run_verb( \@chk );
+        $self->fail_step( "the answers of New cluster are refused (exit $r->{rc})", verb => \@chk, out => $r->{out} ) if $r->{rc} != 0;
+        $self->note('would run: ' . cmdline( 'hps-menu-newcluster', 'file-create', "--file=$def->{path}", '--no-start', @reserve ) );
         return { status => 'ok', detail => "would create the cluster $name" };
     }
-    my @argv = ( 'hps-menu-newcluster', 'file-create', "--file=$def->{path}", '--no-start' );
+    my @argv = ( 'hps-menu-newcluster', 'file-create', "--file=$def->{path}", '--no-start', @reserve );
     my $r = $self->run_verb( \@argv );
     $self->fail_step( "the cluster $name was not created (exit $r->{rc})", verb => \@argv, out => $r->{out} ) if $r->{rc} != 0;
     delete $self->{ctx}{cluster};
-    return { status => 'ok', detail => "created the cluster $name" };
+    delete $self->{ctx}{running};
+    return { status => 'ok', detail => "created the cluster $name" . ( @reserve ? ', with the addresses of the storage-class machines reserved' : q{} ) };
 }
 
 # step 3: the services, when they are not running. Running means the boot services are ready (DHCP, TFTP, the boot
@@ -788,18 +885,570 @@ sub step_networks {
     return { status => 'ok', detail => @did ? join( ', ', @did ) . ( $self->{dry_run} ? ' (dry run)' : ' up' ) : 'no compute host has a name yet' };
 }
 
-# step 10: the storage-class machines are stage 2
-sub step_stage2 {
-    my ($self) = @_;
-    my @hosts = $self->hosts_of('sch-layer');
-    return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
-    for my $h (@hosts) {
-        $self->note("host.$h->{n} $h->{mac}: stage 2 (layer host, storage host VM, pool): not built");
-    }
-    return { status => 'skipped', detail => scalar(@hosts) . ' storage-class machine(s): stage 2 (layer host, storage host VM, pool): not built' };
+#--- stage 2: layer host, storage host VM, pool -----------------------------------------------------------------------------------------
+
+sub layer_hosts { my ($self) = @_; return $self->hosts_of('sch-layer') }
+
+# layer_index(HOST): 1 for the first storage-class machine of the file, 2 for the second, and so on
+sub layer_index {
+    my ( $self, $h ) = @_;
+    my $i = 0;
+    for my $x ( $self->layer_hosts ) { $i++; return $i if $x == $h }
+    return $i;
 }
 
-# step 11: where the cluster stands, and what is left for a person
+# the names the file does not give: bsl-001 for the layer host, sch-1 for its storage host VM, the cluster name for the pool
+sub layer_name { my ( $self, $h ) = @_; return $h->{name} // sprintf( 'bsl-%03d', $self->layer_index($h) ) }
+sub vm_name_of { my ( $self, $h ) = @_; return $h->{vm_name} // 'sch-' . $self->layer_index($h) }
+sub pool_of    { my ( $self, $h ) = @_; return $h->{pool} // $self->{def}{cluster}{name} }
+
+# vm_mac_of(HOST): vm_mac of the file, else 52:54:00 and three bytes of the SHA-256 of the layer host's MAC: the same at every run
+sub vm_mac_of {
+    my ( $self, $h ) = @_;
+    return $h->{vm_mac} if defined $h->{vm_mac};
+    my $hex = Digest::SHA::sha256_hex( 'hps-cluster-launch:vm-mac:' . mac_key( $h->{mac} ) );
+    my @b = unpack( '(A2)*', substr( $hex, 0, 6 ) );
+    my $m = join ':', '52', '54', '00', @b;
+    $m = join ':', '52', '54', '00', @b[ 0, 1 ], sprintf( '%02x', hex( $b[2] ) ^ 1 ) if $m eq mac_colon( $h->{mac} );
+    return $m;
+}
+
+sub host_types { my ($id) = @_; return map { uc } grep { length } split /,/, $id->{TYPE} // q{} }
+
+# is_layer(HOST): true when the registry holds the machine as a layer host (TYPE BSL, no longer HELD)
+sub is_layer {
+    my ( $self, $h ) = @_;
+    my $s = $self->show_host( $h->{mac} ) or return 0;
+    my $id = identity($s);
+    my $state = $s->{state} // $id->{STATE} // q{};
+    return ( $state ne 'HELD' && $state ne 'OFFERED' && grep { $_ eq 'BSL' } host_types($id) ) ? 1 : 0;
+}
+
+# audit_plan(HOST): the facts of the audit that stage 2 needs { memory_mib, cpus, disks => [ { name, by_id, size_bytes } ] }. They are read
+# from the audit while the machine is HELD and kept in the record, because `hps-onboard forget` takes the audit away.
+sub audit_plan {
+    my ( $self, $h ) = @_;
+    my $k = mac_key( $h->{mac} );
+    return $self->{ctx}{plan}{$k} if $self->{ctx}{plan}{$k};
+    my $st = $self->{state};
+    if ( $st && ref $st->{stage2} eq 'HASH' && ref $st->{stage2}{$k} eq 'HASH' && ref $st->{stage2}{$k}{disks} eq 'ARRAY' ) {
+        return $self->{ctx}{plan}{$k} = $st->{stage2}{$k};
+    }
+    my ( $d, $r ) = $self->json_verb( [ 'hps-onboard', 'roles', $h->{mac}, '--json' ] );
+    return unless ref $d eq 'HASH' && ref $d->{facts} eq 'HASH';
+    my $f = $d->{facts};
+    my %plan = (
+        memory_mib => $f->{memory_mib},
+        cpus       => ref $f->{cpu} eq 'HASH' ? $f->{cpu}{logical} : undef,
+        disks      => [ map { { name => $_->{name}, by_id => $_->{by_id}, size_bytes => $_->{size_bytes} } } grep { ref $_ eq 'HASH' && $_->{data_candidate} } @{ ref $f->{disks} eq 'ARRAY' ? $f->{disks} : [] } ],
+    );
+    $self->{ctx}{plan}{$k} = \%plan;
+    if ( $st && !$self->{dry_run} ) {
+        $st->{stage2} ||= {};
+        $st->{stage2}{$k} = { %{ $st->{stage2}{$k} // {} }, %plan };
+        $self->save_state($st);
+    }
+    return \%plan;
+}
+
+# mark_forgotten(HOST): the record says the machine was forgotten, so that a launch that stopped before `add` goes on with `add`
+sub mark_forgotten {
+    my ( $self, $h ) = @_;
+    my $st = $self->{state} or return;
+    $st->{stage2} ||= {};
+    $st->{stage2}{ mac_key( $h->{mac} ) }{forgotten} = 1;
+    $self->save_state($st);
+    return;
+}
+
+sub was_forgotten {
+    my ( $self, $h ) = @_;
+    my $st = $self->{state} or return 0;
+    return ( ref $st->{stage2} eq 'HASH' && ref $st->{stage2}{ mac_key( $h->{mac} ) } eq 'HASH' && $st->{stage2}{ mac_key( $h->{mac} ) }{forgotten} ) ? 1 : 0;
+}
+
+# resolve_disks(HOST, PLAN): ( boot by-id name, [ data by-id names ] ). The names of the file win. largest and other are the words of the
+# file; with none the boot disk is the largest disk and the data disks are the rest. A disk whose by-id name is not known is never guessed.
+sub resolve_disks {
+    my ( $self, $h, $plan ) = @_;
+    my $who = "host.$h->{n} ($h->{mac})";
+    my ( $bd, $dd ) = ( $h->{boot_disk} // 'largest', $h->{data_disk} // 'other' );
+    my $word = sub { $_[0] eq 'largest' || $_[0] eq 'other' };
+    my @disks = sort { ( $b->{size_bytes} // 0 ) <=> ( $a->{size_bytes} // 0 ) || ( $a->{by_id} // $a->{name} // q{} ) cmp( $b->{by_id} // $b->{name} // q{} ) }
+        @{ $plan && ref $plan->{disks} eq 'ARRAY' ? $plan->{disks} : [] };
+    my ( $boot, @data );
+    $boot = $bd unless $word->($bd);
+    @data = ($dd) unless $word->($dd);
+    my %explicit = map { $_ => 1 } grep { defined } ( $boot, @data );
+    my @avail = grep { !defined $_->{by_id} || !$explicit{ $_->{by_id} } } @disks;
+    if ( $word->($bd) || $word->($dd) ) {
+        $self->fail_step("$who: boot_disk and data_disk are both '$bd': name at least one of them by its by-id name") if $bd eq $dd;
+        $self->fail_step("$who: the audit holds no disk list, and it is not recorded: name boot_disk and data_disk by their by-id names (virtio-SERIAL, ata-...)") unless @disks;
+        my @nameless = grep { !defined $_->{by_id} } @avail;
+        $self->fail_step( "$who: the by-id name of the disk " . join( ', ', map { $_->{name} // '?' } @nameless )
+                . ' cannot be derived (a disk with no serial has none): name boot_disk and data_disk by their by-id names in the file' ) if @nameless;
+    }
+    if ( $bd eq 'largest' ) { my $d = shift @avail or $self->fail_step("$who: no disk is left for the boot disk"); $boot = $d->{by_id} }
+    if ( $dd eq 'largest' ) { my $d = shift @avail or $self->fail_step("$who: no disk is left for the data disk"); @data = ( $d->{by_id} ) }
+    if ( $dd eq 'other' ) {
+        @data = map { $_->{by_id} } @avail;
+        @avail = ();
+        $self->fail_step("$who: no disk is left for the data disk: the machine needs a boot disk and at least one data disk") unless @data;
+    }
+    if ( $bd eq 'other' ) {
+        $self->fail_step( "$who: boot_disk = other matches " . scalar(@avail) . ' disks: name the boot disk by its by-id name' ) unless @avail == 1;
+        $boot = $avail[0]{by_id};
+    }
+    $self->fail_step("$who: the boot disk $boot is also a data disk") if grep { $_ eq $boot } @data;
+    my %seen;
+    my @twice = grep { $seen{$_}++ } @data;
+    $self->fail_step( "$who: a disk is named twice: " . join( ', ', @twice ) ) if @twice;
+    $self->fail_step( "$who: a pool is made of 1 to 4 whole disks and " . scalar(@data) . ' data disks are chosen: name the data disk in the file' ) if @data > 4;
+    return ( $boot, \@data );
+}
+
+# vm_spec(HOST): everything the layer host, the host VM and the pool need, with the defaults of the file's keys. Fails the step with a
+# clear message when something cannot be derived.
+sub vm_spec {
+    my ( $self, $h ) = @_;
+    my $k = mac_key( $h->{mac} );
+    return $self->{ctx}{spec}{$k} if $self->{ctx}{spec}{$k};
+    my $who  = "host.$h->{n} ($h->{mac})";
+    my $plan = $self->audit_plan($h);
+    my ( $boot, $data ) = $self->resolve_disks( $h, $plan );
+    my ( $mem, $cpus ) = $plan ? ( $plan->{memory_mib}, $plan->{cpus} ) : ();
+    my $vm_mem = $h->{vm_memory};
+    if ( !defined $vm_mem ) {
+        $self->fail_step("$who: the audit holds no memory size: give host.$h->{n}.vm_memory") unless defined $mem;
+        $vm_mem = int( $mem / 2 / 512 ) * 512;
+        $vm_mem = 1024 if $vm_mem < 1024;
+    }
+    my $vm_cpus = $h->{vm_vcpus};
+    if ( !defined $vm_cpus ) {
+        $self->fail_step("$who: the audit holds no CPU count: give host.$h->{n}.vm_vcpus") unless defined $cpus;
+        $vm_cpus = int( $cpus / 2 );
+        $vm_cpus = 1 if $vm_cpus < 1;
+    }
+    my $reserve = $h->{reserve};
+    if ( !defined $reserve ) {
+        $self->fail_step("$who: the audit holds no memory size: give host.$h->{n}.reserve") unless defined $mem;
+        $reserve = $mem - $vm_mem - 1024;
+        $reserve = 1024 if $reserve < 1024;
+    }
+    my $addr = $h->{address};
+    $self->fail_step("$who: host.$h->{n}.address is required for the role sch-layer") unless defined $addr;
+    return $self->{ctx}{spec}{$k} = {
+        name => $self->layer_name($h), mac => $h->{mac}, address => $addr, boot => $boot, data => $data,
+        vm_name => $self->vm_name_of($h), vm_mac => $self->vm_mac_of($h), memory => $vm_mem, vcpus => $vm_cpus, reserve => $reserve,
+        pool => $self->pool_of($h),
+    };
+}
+
+# try_spec(HOST): vm_spec; in a dry run a fault is a note (the audit may not be there yet) and the answer is undef
+sub try_spec {
+    my ( $self, $h ) = @_;
+    my $s = eval { $self->vm_spec($h) };
+    return $s if $s;
+    my $e = $@;
+    die $e unless $self->{dry_run} && ref $e eq 'HASH' && $e->{failure};
+    $self->note( "dry run: $e->{detail}" );
+    return;
+}
+
+# host_prefix(): the prefix length of the cluster network (the key network_cidr, else the file's network), or undef
+sub host_prefix {
+    my ($self) = @_;
+    my $run = $self->running_settings;
+    my $c = $run ? $run->{network_cidr} : undef;
+    return $1 if defined $c && $c =~ m{/([0-9]{1,2})\z};
+    my $n = $self->{def}{cluster}{network};
+    return $1 if defined $n && $n =~ m{/([0-9]{1,2})\z};
+    return;
+}
+
+sub disk_show { my ( $self, $name ) = @_; return $self->run_verb( [ 'hps-bootstrap', 'disk-show', $name ] ) }
+sub running_slot { my ($r) = @_; return ( $r->{rc} == 0 && $r->{out} =~ /^running: slot[0-9]/m ) ? 1 : 0 }
+
+# the person's instruction (printed at once, not at the end of the step) and, in a json run, also a note
+sub tell {
+    my ( $self, $text ) = @_;
+    $self->say_line("    $text");
+    $self->note($text) if $self->{json};
+    return;
+}
+
+# step 10: each storage-class machine becomes a layer host (TYPE BSL, state UNMANAGED, with its address)
+sub step_layer {
+    my ($self) = @_;
+    my @hosts = $self->layer_hosts;
+    return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
+    my ( @done, @kept );
+    for my $h (@hosts) {
+        my $name = $self->layer_name($h);
+        $self->fail_step("host.$h->{n}.address is required for the role sch-layer") unless defined $h->{address};
+        my $s = $self->show_host( $h->{mac} );
+        if ( !$s ) {
+            if ( $self->was_forgotten($h) ) { $self->note("$h->{mac}: forgotten by an earlier run; it is added again") }
+            elsif ( $self->{dry_run} ) { $self->note("$h->{mac}: not in the registry yet (stage 1 adopts and audits it first); $name would be added with $h->{address}"); next }
+            else { $self->fail_step("$h->{mac} is not in the registry: stage 1 adopts and audits the machine first (run the launch from step 4)") }
+        }
+        my $id = $s ? identity($s) : {};
+        my $state = $s ? ( $s->{state} // $id->{STATE} // q{} ) : q{};
+        if ( $s && $state ne 'HELD' && $state ne 'OFFERED' && length( $id->{TYPE} // q{} ) ) {
+            $self->fail_step("$h->{mac} is assigned the role $id->{TYPE} and the file says sch-layer (BSL): a launch does not change a role (retype or forget the host first)")
+                unless grep { $_ eq 'BSL' } host_types($id);
+            $self->note("$h->{mac}: is $id->{HOSTNAME}, the file names it $name") if length( $id->{HOSTNAME} // q{} ) && $id->{HOSTNAME} ne $name;
+            push @kept, $h->{mac};
+            next;
+        }
+        if ( $s && $state ne 'HELD' ) { $self->fail_step("$h->{mac} is $state: a storage-class machine must be adopted and audited (HELD) first") }
+        my $spec = $self->try_spec($h);
+        $self->mark_forgotten($h) if !$self->{dry_run} && $s;
+        my @forget = ( 'hps-onboard', 'forget', $h->{mac} );
+        my @add    = ( 'hps-onboard', 'add', $h->{mac}, '--type', 'BSL', '--hostname', $name, '--ip', $h->{address} );
+        if ( $self->{dry_run} ) {
+            $self->note( 'would run: ' . cmdline(@forget) ) if $s;
+            $self->note( 'would run: ' . cmdline(@add) );
+            push @done, "$name $h->{address}";
+            next;
+        }
+        if ($s) {
+            my $r = $self->run_verb( \@forget );
+            $self->fail_step( "$h->{mac} was not forgotten (exit $r->{rc})", verb => \@forget, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+        }
+        my $r = $self->run_verb( \@add );
+        $self->fail_step( "$h->{mac} was not added as $name (exit $r->{rc}); it is out of the registry now: put the cause right and run the launch again, it goes on with add", verb => \@add, out => $r->{out}, refused => $r->{rc} == 3 )
+            if $r->{rc} != 0;
+        push @done, "$name $h->{address}";
+    }
+    return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'added ' . join( ', ', @done ) : () ), ( @kept ? scalar(@kept) . ' already a layer host' : () ) ) };
+}
+
+# step 11: the deploy image boots from the network, pairs, and lays out the disks (hps-bootstrap deploy)
+sub step_deploy {
+    my ($self) = @_;
+    my @hosts = $self->layer_hosts;
+    return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
+    my ( @done, @kept );
+    for my $h (@hosts) {
+        my $name = $self->layer_name($h);
+        if ( !$self->is_layer($h) ) {
+            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; deploy-boot, pair-open, the wait for the deploy image and the deploy would follow"); next }
+            $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
+        }
+        if ( running_slot( $self->disk_show($name) ) ) { push @kept, $name; next }
+        my $spec = $self->try_spec($h) or next;
+        my $prefix = $self->host_prefix;
+        if ( !defined $prefix ) {
+            $self->fail_step('the prefix of the cluster network is not known (hps-cluster-config network_cidr, or the key network in the file)') unless $self->{dry_run};
+            $self->note('dry run: the prefix of the cluster network is not known; the address would be given with it');
+        }
+        my @deploy = (
+            'hps-bootstrap', 'deploy', '--host', $name, '--boot-disk', $spec->{boot}, ( map { ( '--data-disk', $_ ) } @{ $spec->{data} } ),
+            '--host-address', "$spec->{address}/" . ( $prefix // 'PREFIX' ), '--boot-nic-mac', mac_colon( $h->{mac} ), '--first-deployment',
+        );
+        my $ready = sub {
+            my $s = $self->show_host($name);
+            my $paired = $s && paired_value( identity($s)->{ctrl_exec_paired} );
+            my $d = $self->disk_show($name);
+            return ( ( $paired && $d->{rc} == 0 ) ? 1 : 0, ( $paired ? 'paired' : 'not paired' ) . ', disk-show ' . ( $d->{rc} == 0 ? 'answers' : 'does not answer yet' ) );
+        };
+        my @boot = ( 'hps-onboard', 'deploy-boot', $name );
+        my @open = ( 'hps-onboard', 'pair-open', $name, '--seconds', 600 );
+        if ( $self->{dry_run} ) {
+            if ( $ready->() ) {
+                my $r = $self->run_verb( \@deploy );
+                $self->fail_step( "the dry run of the deploy of $name failed (exit $r->{rc})", verb => \@deploy, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+                $self->note( 'would run: ' . cmdline( @deploy, '--apply' ) );
+            }
+            else {
+                $self->note( 'would run: ' . cmdline($_) ) for \@boot, \@open;
+                $self->note( "would wait up to $self->{wait_deploy_boot} seconds for $name to boot the deploy image and pair, then run: " . cmdline( @deploy, '--apply' ) );
+            }
+            push @done, $name;
+            next;
+        }
+        if ( !( $ready->() )[0] ) {
+            for my $argv ( \@boot, \@open ) {
+                my $r = $self->run_verb($argv);
+                $self->fail_step( "$name: $argv->[1] failed (exit $r->{rc})", verb => $argv, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+            }
+            my $ok = $self->wait_until( $self->{wait_deploy_boot}, sub { return $ready->() }, "$name to boot the deploy image and pair" );
+            $self->fail_step( "after $self->{wait_deploy_boot} seconds $name has not booted the deploy image and paired. Open the window again (hps-onboard pair-open $name) and reset the machine, then run the launch again" ) unless $ok;
+        }
+        my @apply = ( @deploy, '--apply' );
+        my $r = $self->run_verb( \@apply );
+        $self->fail_step( "the deploy of $name failed (exit $r->{rc})", verb => \@apply, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+        $self->fail_step( "the deploy of $name did not say 'DEPLOY done: restart this host from its disk'", verb => \@apply, out => $r->{out} )
+            unless $r->{out} =~ /^DEPLOY done: restart this host from its disk/m;
+        push @done, $name;
+    }
+    return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'deployed ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' already run from disk' : () ) ) };
+}
+
+# step 12: the layer host restarts from its disk and shows a running slot
+sub step_diskboot {
+    my ($self) = @_;
+    my @hosts = $self->layer_hosts;
+    return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
+    my ( @done, @kept );
+    for my $h (@hosts) {
+        my $name = $self->layer_name($h);
+        if ( !$self->is_layer($h) ) {
+            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; it would be restarted from its disk after the deploy"); next }
+            $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
+        }
+        if ( running_slot( $self->disk_show($name) ) ) { push @kept, $name; next }
+        my @off = ( 'hps-onboard', 'deploy-boot', $name, '--off' );
+        my $bmc = $self->run_verb( [ 'hps-bmc', 'status', $name ] );
+        if ( $self->{dry_run} ) {
+            $self->note( 'would run: ' . cmdline(@off) );
+            $self->note( $bmc->{rc} == 0 ? 'would run: ' . cmdline( 'hps-bmc', 'reset', $name ) : "would ask the person to restart $name ($h->{mac}) now: it boots from its disk" );
+            $self->note("would wait up to $self->{wait_disk_boot} seconds for $name to run from its disk");
+            push @done, $name;
+            next;
+        }
+        my $r = $self->run_verb( \@off );
+        $self->fail_step( "$name: deploy-boot --off failed (exit $r->{rc})", verb => \@off, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+        if ( $bmc->{rc} == 0 ) {
+            my @reset = ( 'hps-bmc', 'reset', $name );
+            my $x = $self->run_verb( \@reset );
+            $self->fail_step( "the reset of $name through its BMC failed (exit $x->{rc})", verb => \@reset, out => $x->{out} ) if $x->{rc} != 0;
+        }
+        else { $self->tell("restart $name ($h->{mac}) now: it boots from its disk") }
+        my $ok = $self->wait_until( $self->{wait_disk_boot}, sub { my $d = $self->disk_show($name); return ( running_slot($d), 'disk-show exit ' . $d->{rc} . ': ' . tail( $d->{out}, 1 ) ) }, "$name to run from its disk" );
+        $self->fail_step( "after $self->{wait_disk_boot} seconds $name does not run from its disk (disk-show shows no running slot). Restart $name ($h->{mac}), look at its console, and run the launch again", verb => [ 'hps-bootstrap', 'disk-show', $name ] ) unless $ok;
+        push @done, $name;
+    }
+    return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? join( ', ', @done ) . ' run from disk' : () ), ( @kept ? join( ', ', @kept ) . ' already ran from disk' : () ) ) };
+}
+
+# key_servers_for(HOST): the URLs of the key servers of the state volume of a layer host: every OTHER layer host (by address, on the
+# key server port), then the key servers the file names (launch.key_server)
+sub key_servers_for {
+    my ( $self, $h ) = @_;
+    my $port = $self->{def}{key_server_port} // 7500;
+    return ( ( map { "http://$_->{address}:$port" } grep { $_ != $h && defined $_->{address} } $self->layer_hosts ), @{ $self->{def}{key_servers} // [] } );
+}
+
+# step 13 (statevol): the state volume of each layer host, which the pool needs (its key is confirmed on the host): the layer hosts become key
+# servers for each other, are told their key servers, and make the volume. All hosts take each phase together.
+sub step_statevol {
+    my ($self) = @_;
+    my @hosts = $self->layer_hosts;
+    return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
+    my $port = $self->{def}{key_server_port} // 7500;
+    my ( @todo, @kept );
+    for my $h (@hosts) {
+        my $name = $self->layer_name($h);
+        if ( !$self->is_layer($h) ) {
+            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; its key server, key servers and state volume would follow"); next }
+            $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
+        }
+        if ( !running_slot( $self->disk_show($name) ) ) {
+            if ( $self->{dry_run} ) { $self->note("$name does not run from its disk yet; its key server, key servers and state volume would follow"); next }
+            $self->fail_step("$name does not run from its disk (disk-show shows no running slot): run step diskboot first");
+        }
+        my $st = $self->run_verb( [ 'hps-bootstrap', 'state-key', $name, 'status' ] );
+        if ( $st->{rc} == 0 && $st->{out} =~ /^luks2:\s+yes\b/m ) { push @kept, $name; next }
+        push @todo, $h;
+    }
+    my @multi = scalar(@hosts) >= 2 ? @todo : ();
+    for my $h (@multi) {
+        my $name = $self->layer_name($h);
+        my $ks = $self->run_verb( [ 'hps-bootstrap', 'key-server', $name, 'status' ] );
+        next if $ks->{rc} == 0 && $ks->{out} =~ /^tangd\.socket:\s+\S+,\s*active\b/m && $ks->{out} =~ /^port:\s+\Q$port\E\s*$/m;
+        my @setup = ( 'hps-bootstrap', 'key-server', $name, 'setup', '--port', $port );
+        if ( $self->{dry_run} ) { $self->note( 'would run: ' . cmdline(@setup) ); next }
+        my $r = $self->run_verb( \@setup );
+        $self->fail_step( "$name was not made a key server on port $port (exit $r->{rc})", verb => \@setup, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+    }
+    for my $h (@todo) {
+        my $name = $self->layer_name($h);
+        my @servers = ( 'hps-bootstrap', 'state-key', $name, 'servers', $self->key_servers_for($h) );
+        if ( $self->{dry_run} ) { $self->note( 'would run: ' . cmdline(@servers) ); next }
+        my $r = $self->run_verb( \@servers );
+        $self->fail_step( "the key servers of $name were not set (exit $r->{rc})", verb => \@servers, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+    }
+    my @made;
+    for my $h (@todo) {
+        my $name = $self->layer_name($h);
+        my @init = ( 'hps-bootstrap', 'state-key', $name, 'init' );
+        if ( $self->{dry_run} ) { $self->note( 'would run: ' . cmdline(@init) ); push @made, $name; next }
+        my $r = $self->run_verb( \@init );
+        $self->fail_step( "the state volume of $name was not made (exit $r->{rc})", verb => \@init, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+        push @made, $name;
+    }
+    return { status => ( @made ? 'ok' : 'skipped' ), detail => join( '; ', ( @made ? 'state volume ' . join( ', ', @made ) : () ), ( @kept ? join( ', ', @kept ) . ' already have it' : () ) ) };
+}
+
+# step 14: the storage host VM on the layer host: the data disks whole, started with the layer host
+sub step_hostvm {
+    my ($self) = @_;
+    my @hosts = $self->layer_hosts;
+    return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
+    my ( @done, @kept );
+    for my $h (@hosts) {
+        my $name = $self->layer_name($h);
+        my $vm   = $self->vm_name_of($h);
+        if ( !$self->is_layer($h) ) {
+            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; the host VM $vm would be added after the deploy"); next }
+            $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
+        }
+        my $disk = $self->disk_show($name);
+        if ( $self->{dry_run} && !running_slot($disk) ) { $self->note("$name does not run from its disk yet; the host VM $vm would be added once it does"); next }
+        my $list = $self->run_verb( [ 'hps-bootstrap', 'host-vm-list', $name ] );
+        my ($line) = $list->{rc} == 0 ? $list->{out} =~ /^(HOST-VM name=\Q$vm\E\b.*)$/m : ();
+        if ( defined $line && $line =~ /\bvm=running\b/ ) { push @kept, "$name $vm"; next }
+        my $spec = $self->try_spec($h) or next;
+        if ( !defined $line ) {
+            my ($states) = $self->host_states;
+            $self->fail_step( "the MAC $spec->{vm_mac} of the host VM $vm is held by a host of the registry: give host.$h->{n}.vm_mac another address" )
+                if $states && $states->{ mac_key( $spec->{vm_mac} ) };
+            $self->fail_step("the MAC $spec->{vm_mac} of the host VM $vm is the MAC of a machine of the file: give host.$h->{n}.vm_mac another address")
+                if grep { $_->{mac} eq $spec->{vm_mac} } @{ $self->{def}{hosts} };
+        }
+        my @add = ( 'hps-bootstrap', 'host-vm-add', $name, $vm, '--mac', $spec->{vm_mac}, '--memory', $spec->{memory}, '--vcpus', $spec->{vcpus}, '--order', 10,
+            ( map { ( '--disk', $_ ) } @{ $spec->{data} } ), '--reserve', $spec->{reserve} );
+        if ( $self->{dry_run} ) {
+            my $r = $self->run_verb( \@add );
+            $self->fail_step( "the dry run of host-vm-add for $vm on $name failed (exit $r->{rc})", verb => \@add, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+            $self->note( 'would run: ' . cmdline( @add, '--apply' ) );
+            push @done, "$name $vm";
+            next;
+        }
+        my @apply = ( @add, '--apply' );
+        my $r = $self->run_verb( \@apply );
+        $self->fail_step( "host-vm-add for $vm on $name failed (exit $r->{rc})", verb => \@apply, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+        push @done, "$name $vm";
+    }
+    return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'added ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' already running' : () ) ) };
+}
+
+# step 15: the host VM network-boots, is offered, adopted, audited, assigned SCH and paired
+sub step_storagevm {
+    my ($self) = @_;
+    my @hosts = $self->layer_hosts;
+    return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
+    my ( @done, @kept );
+    my $wait = $self->{wait_vm};
+    for my $h (@hosts) {
+        my $vm = $self->vm_name_of($h);
+        my $mac = $self->vm_mac_of($h);
+        my $k = mac_key($mac);
+        my ($states) = $self->host_states;
+        $states ||= {};
+        my $st = $states->{$k} ? ( $states->{$k}{state} // q{} ) : q{};
+        my $s = length $st ? $self->show_host($mac) : undef;
+        my $id = $s ? identity($s) : {};
+        if ( length $st && $st ne 'HELD' && $st ne 'OFFERED' && $st ne 'IGNORED' ) {
+            $self->fail_step("the VM $vm ($mac) has the role $id->{TYPE} and a storage host is SCH: a launch does not change a role (retype or forget the host first)")
+                unless grep { $_ eq 'SCH' } host_types($id);
+        }
+        $self->fail_step("the VM $vm ($mac) is ignored: unignore it, or forget it") if $st eq 'IGNORED';
+        my $assigned = length $st && $st ne 'HELD' && $st ne 'OFFERED';
+        if ( $self->{dry_run} ) {
+            if ($assigned) { push @kept, $vm; $self->note("the VM $vm ($mac) is assigned SCH; its pairing would be waited for") }
+            elsif ( $st eq 'HELD' ) { $self->note("the VM $vm ($mac) is adopted; the wait for its audit and 'hps-onboard assign $mac --type SCH --profile STARTER' would follow"); push @done, $vm }
+            elsif ( $st eq 'OFFERED' ) { $self->note( 'would run: ' . cmdline( 'hps-onboard', 'adopt', $mac ) ); push @done, $vm }
+            else { $self->note("would wait up to $wait seconds for the VM $vm ($mac) to be offered, then adopt it, wait for its audit, assign it SCH and wait for its pairing"); push @done, $vm }
+            next;
+        }
+        if ( !length $st ) {
+            my $seen = sub {
+                my ( $d, $r ) = $self->json_verb( [ 'hps-onboard', 'offered', '--json' ] );
+                my @m = ref $d eq 'HASH' && ref $d->{machines} eq 'ARRAY' ? map { mac_key( $_->{mac} ) } grep { ref $_ eq 'HASH' } @{ $d->{machines} } : ();
+                return ( ( grep { $_ eq $k } @m ) ? 1 : 0, 'offered: ' . ( @m ? join( ', ', map { mac_colon($_) } @m ) : 'none' ) );
+            };
+            my $ok = $self->wait_until( $wait, $seen, "the VM $vm ($mac) to be offered" );
+            $self->fail_step( "after $wait seconds the VM $vm ($mac) has not asked this server for a boot. Look at it on its layer host: hps-bootstrap host-vm-list " . $self->layer_name($h) . ', and its console' ) unless $ok;
+            $st = 'OFFERED';
+        }
+        if ( $st eq 'OFFERED' ) {
+            my @argv = ( 'hps-onboard', 'adopt', $mac );
+            my $r = $self->run_verb( \@argv );
+            $self->fail_step( "the VM $vm ($mac) was not adopted (exit $r->{rc})", verb => \@argv, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+            $st = 'HELD';
+        }
+        if ( $st eq 'HELD' ) {
+            my $audited = sub {
+                my ( $held, $r ) = $self->held_rows;
+                return ( 0, 'the list could not be read: ' . tail( $r->{out}, 1 ) ) unless $held;
+                return ( ( $held->{$k} && $held->{$k}{has_audit} ) ? 1 : 0, 'no audit yet' );
+            };
+            my $ok = $self->wait_until( $wait, $audited, "the audit of the VM $vm ($mac)" );
+            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac). Reset the VM (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again") unless $ok;
+            my @os = $self->starters;
+            $self->fail_step('no operating system: synchronise a starter (hps-starter sync)') unless @os;
+            my @argv = ( 'hps-onboard', 'assign', $mac, '--type', 'SCH', '--profile', 'STARTER', '--os', $os[-1] );
+            my $r = $self->run_verb( \@argv );
+            $self->fail_step( "the VM $vm ($mac) was not assigned SCH (exit $r->{rc})", verb => \@argv, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+        }
+        my ( $name, @failed );
+        my $paired = sub {
+            my $x = $self->show_host($mac);
+            my $xi = $x ? identity($x) : {};
+            my $init = $x ? ( $x->{init_ok} // $xi->{init_ok} ) : undef;
+            if ( defined $init && $init =~ /\Afalse\z/i ) { @failed = ($mac); return ( 1, 'init failed' ) }
+            if ( $x && paired_value( $xi->{ctrl_exec_paired} ) && length( $xi->{HOSTNAME} // q{} ) ) { $name = $xi->{HOSTNAME}; return ( 1, 'paired' ) }
+            return ( 0, 'not paired' . ( $x && length( $xi->{HOSTNAME} // q{} ) ? " ($xi->{HOSTNAME})" : q{} ) );
+        };
+        my $ok = $self->wait_until( $wait, $paired, "the VM $vm ($mac) to pair" );
+        $self->fail_step("the first boot of the VM $vm ($mac) reported a failure (init_ok false). Read its console or hps-onboard show $mac") if @failed;
+        $self->fail_step("after $wait seconds the VM $vm ($mac) is not paired and named. Check that it runs and boots from this server") unless $ok;
+        $self->{ctx}{vmnames}{$k} = $name;
+        push @done, "$vm $name";
+    }
+    return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'storage host ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' already assigned' : () ) ) };
+}
+
+# vm_hostname(HOST): the registry name the product gave the storage host VM, or undef
+sub vm_hostname {
+    my ( $self, $h ) = @_;
+    my $k = mac_key( $self->vm_mac_of($h) );
+    return $self->{ctx}{vmnames}{$k} if defined $self->{ctx}{vmnames}{$k};
+    my $s = $self->show_host( $self->vm_mac_of($h) ) or return;
+    my $n = identity($s)->{HOSTNAME};
+    return ( defined $n && length $n ) ? $n : undef;
+}
+
+# step 16: the pool on the storage host VM, on its whole data disks (their serials are VMNAME-d1, -d2, ...)
+sub step_pool {
+    my ($self) = @_;
+    my @hosts = $self->layer_hosts;
+    return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
+    my ( @done, @kept );
+    my $cluster = $self->{def}{cluster}{name};
+    for my $h (@hosts) {
+        my $vm   = $self->vm_name_of($h);
+        my $pool = $self->pool_of($h);
+        my $host = $self->vm_hostname($h);
+        if ( !defined $host ) {
+            if ( $self->{dry_run} ) { $self->note("the VM $vm has no name in the registry yet; the pool $pool would be created on it"); next }
+            $self->fail_step("the storage host VM $vm of $h->{mac} has no name in the registry: run step storagevm first");
+        }
+        my $spec = $self->try_spec($h) or next;
+        my @disks = map { "virtio-$vm-d$_" } 1 .. scalar @{ $spec->{data} };
+        my ( $d, $r ) = $self->json_verb( [ 'hps-storage', $host, 'status', '--json' ] );
+        my $has = ( ref $d eq 'HASH' && $d->{ok} && defined $d->{pool} && $d->{pool} eq $pool )
+            || ( $r->{rc} == 0 && ref $d ne 'HASH' && $r->{out} =~ /\bpool \Q$pool\E\b/ );
+        if ($has) { push @kept, "$host $pool"; next }
+        my @create = ( 'hps-storage', $host, 'create', $pool, ( map { ( '--disk', $_ ) } @disks ), ( $pool ne $cluster ? ('--allow-any-pool-name') : () ) );
+        if ( $self->{dry_run} ) {
+            my $x = $self->run_verb( [ @create, '--dry-run' ] );
+            $self->fail_step( "the dry run of the pool $pool on $host failed (exit $x->{rc})", verb => [ @create, '--dry-run' ], out => $x->{out}, refused => $x->{rc} == 3 ) if $x->{rc} != 0;
+            $self->note( 'would run: ' . cmdline(@create) );
+            push @done, "$host $pool";
+            next;
+        }
+        my $x = $self->run_verb( \@create );
+        $self->fail_step( "the pool $pool was not created on $host (exit $x->{rc})", verb => \@create, out => $x->{out}, refused => $x->{rc} == 3 ) if $x->{rc} != 0;
+        push @done, "$host $pool";
+    }
+    return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'created ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' exists' : () ) ) };
+}
+
+# step 17: where the cluster stands, and what is left for a person
 sub step_report {
     my ($self) = @_;
     my @calls = ( [ 'hps-onboard', 'list', '--all' ], [ 'hps-issues', 'list' ] );
@@ -815,9 +1464,16 @@ sub step_report {
         my ($sum) = $r->{out} =~ /^(summary: .*)$/m;
         push @lines, 'hps-ips-check: ' . ( $sum // "no summary line (exit $r->{rc})" );
     }
-    my $stage2 = scalar( $self->hosts_of('sch-layer') );
+    my @layers = $self->layer_hosts;
+    if (@layers) {
+        push @lines, 'Storage-class machines (stage 2):';
+        for my $h (@layers) {
+            my $vmhost = $self->vm_hostname($h);
+            push @lines, sprintf( '  layer host %s (%s, %s): storage host VM %s%s, pool %s',
+                $self->layer_name($h), $h->{mac}, $h->{address} // 'no address', $self->vm_name_of($h), defined $vmhost ? " ($vmhost)" : ' (not named yet)', $self->pool_of($h) );
+        }
+    }
     push @lines, 'What is left for a person:',
-        '  stage 2: the storage-class machines become layer hosts with a storage host VM and a pool' . ( $stage2 ? " ($stage2 in this file)" : q{} ) . ': not built',
         '  stage 3: the boot server moves to the layer hosts and floats between them: not built',
         '  meanwhile: look at the cluster under Manage and status, and keep this boot server running';
     $self->note($_) for @lines;
@@ -861,6 +1517,20 @@ sub save_state {
     return;
 }
 
+# migrate_state(STATE): the record of an earlier launch (version 1: 11 steps, the tenth `stage2`) holds steps whose number now names another
+# step. Those records are dropped, so that the steps run, and a launch that was finished is not finished any more.
+sub migrate_state {
+    my ( $self, $state ) = @_;
+    my %name = map { $_->[0] => $_->[1] } @STEPS;
+    my @stale = sort { $a <=> $b } grep { my $r = $state->{steps}{$_}; ref $r eq 'HASH' && defined $r->{name} && ( $name{$_} // q{} ) ne $r->{name} } keys %{ $state->{steps} };
+    return unless @stale;
+    my $old = join ', ', map { "step $_ $state->{steps}{$_}{name}" } @stale;
+    delete @{ $state->{steps} }{@stale};
+    $state->{finished} = 0;
+    $self->say_line("the record is of an earlier launch with other steps ($old): those steps are run again, the steps of the record that are still the same are not");
+    return;
+}
+
 sub clear_state {
     my ($self) = @_;
     my $p = $self->state_path;
@@ -874,6 +1544,11 @@ sub clear_state {
 sub run {
     my ( $self, %o ) = @_;
     my ( $from, $to ) = ( $o{from} // 1, $o{to} // scalar @STEPS );
+    for my $x ( \$from, \$to ) {
+        my $n = ${$x} =~ /\A0\z/ ? 0 : step_number( ${$x} );    # --to 0: no step (the tests use it to make the record's directory)
+        croak "not a step: ${$x}\n" unless defined $n;
+        ${$x} = $n;
+    }
     my $def = $self->{def};
     my $state;
     my @out;
@@ -881,6 +1556,7 @@ sub run {
     $self->clear_state if $o{restart} && !$self->{dry_run} && !$self->{check_only};
     unless ( $o{restart} || $self->{check_only} ) {
         $state = $self->load_state;
+        $self->migrate_state($state) if $state;
         if ( $o{continue} && ( !$state || $state->{finished} ) ) {
             $self->say_line( 'no unfinished launch is recorded for the cluster ' . $def->{cluster}{name} . ' (' . $self->state_path . '): run the launch without --continue' );
             return $self->finish( [], $EXIT{refused}, 'refused', undef );
@@ -890,8 +1566,10 @@ sub run {
             return $self->finish( [], $EXIT{refused}, 'refused', undef );
         }
     }
-    $state ||= { version => 1, name => $def->{cluster}{name}, digest => $def->{digest}, steps => {}, started => $self->stamp };
+    $state ||= { version => 2, name => $def->{cluster}{name}, digest => $def->{digest}, steps => {}, started => $self->stamp };
     $state->{digest} = $def->{digest};
+    $state->{version} = 2;
+    $self->{state} = $state;
     my $failed;
     my $code = $EXIT{done};
     my $t_all = $self->{now}->();

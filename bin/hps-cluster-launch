@@ -13,7 +13,9 @@
 #   --check          step 1 only: the file, the answers of New cluster, the resources. Nothing is written.
 #   --dry-run        every step says what it would run; only reads and the verbs' own dry runs are run (assign has none: its
 #                    command is printed). The record of the launch is not written.
-#   --from-step N    run from step N on (the steps before are taken as done); --to-step N: stop after step N
+#   --from-step N    run from step N on (the steps before are taken as done); --to-step N: stop after step N. N is the number of a
+#                    step or its name (check, create, services, offered, audit, eligibility, assign, pair, networks, layer, deploy,
+#                    diskboot, hostvm, storagevm, pool, report)
 #   --continue       resume the launch that is recorded for this cluster; refused when none is recorded or it is finished
 #   --restart        discard the record and start again
 #   --json           one JSON document at the end in place of the lines
@@ -45,9 +47,16 @@ sub usage {
 sub main {
     my @argv = @_;
     my ( $check, $dry, $from, $to, $json, $continue, $restart, $save );
-    GetOptionsFromArray( \@argv, 'check' => \$check, 'dry-run' => \$dry, 'from-step=i' => \$from, 'to-step=i' => \$to, 'json' => \$json,
+    GetOptionsFromArray( \@argv, 'check' => \$check, 'dry-run' => \$dry, 'from-step=s' => \$from, 'to-step=s' => \$to, 'json' => \$json,
         'continue' => \$continue, 'restart' => \$restart, 'save=s' => \$save ) or return usage();
     my $last = scalar @HPS::ClusterLaunch::STEPS;
+    my $names = join ', ', map { $_->[1] } @HPS::ClusterLaunch::STEPS;
+    for my $o ( [ '--from-step', \$from ], [ '--to-step', \$to ] ) {
+        next unless defined ${ $o->[1] };
+        my $n = HPS::ClusterLaunch::step_number( ${ $o->[1] } );
+        return usage("$o->[0] is a step from 1 to $last, or the name of a step ($names), not '${ $o->[1] }'") unless defined $n;
+        ${ $o->[1] } = $n;
+    }
     if ( defined $save ) {
         return usage('--save takes only a file') if @argv || $check || $dry || defined $from || defined $to || $continue || $restart;
         my $l = HPS::ClusterLaunch->new( def => { hosts => [], cluster => {}, wait_audit => 1, wait_pair => 1 } );
@@ -57,8 +66,6 @@ sub main {
         return 0;
     }
     return usage('name one definition file') unless @argv == 1;
-    return usage("--from-step is a step from 1 to $last") if defined $from && ( $from < 1 || $from > $last );
-    return usage("--to-step is a step from 1 to $last") if defined $to && ( $to < 1 || $to > $last );
     return usage('--from-step is after --to-step') if defined $from && defined $to && $from > $to;
     return usage('--continue and --restart cannot be given together') if $continue && $restart;
     return usage('--check is step 1 only: it does not go with --from-step, --to-step, --continue or --restart')
