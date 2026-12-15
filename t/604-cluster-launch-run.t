@@ -78,6 +78,7 @@ sub handle {
         my @keys = map { { key => $_, value => $self->{running_keys}{$_}, set => JSON::PP::true } } sort keys %{ $self->{running_keys} };
         return ok_out( $json->encode( { cluster => $self->{cluster}, keys => \@keys, derived => [], other => [] } ) );
     }
+    if ( $line eq 'hps-ips-check --boot-ready' ) { return $self->{services} ? ok_out("ready\n") : bad_out("not ready\n") }
     return bad_out("no route to the services\n") if $line =~ /\Ahps-onboard (?:offered|list|show|roles|adopt|ignore|assign)/ && !$self->{services};
     if ( $line eq 'cluster-start-services' ) { $self->{services} = 1; return ok_out("started\n") }
     return ok_out( $json->encode( { mode => 'offer', machines => [ grep { $_->{state} eq 'OFFERED' } values %{ $self->{hosts} } ] } ) ) if $line eq 'hps-onboard offered --json';
@@ -244,7 +245,7 @@ my @TCH3 = map { [ $M{$_}, 'tch' ] } 1 .. 3;
     like( $out, qr/would run \(assign has no dry run\)/, 'assign has no dry run: it prints the command' ) if 0;
     like( $out, qr/step 11 report \.\.\. ok .*dry run: reads only/, 'the report is reads' );
     like( $out, qr/launch dry run finished/, 'the closing line says dry run' );
-    is( $f->count(qr/\Ahps-ips-check/), 0, 'hps-ips-check is not run in a dry run' );
+    is( $f->count(qr/\Ahps-ips-check\z/), 0, 'the full hps-ips-check is not run in a dry run (the readiness read is)' );
 }
 {
     # a dry run after the machines are known: adopt and assign are printed, never run; net-up only with its own --dry-run
@@ -361,7 +362,7 @@ for my $c (@FAILS) {
 }
 {
     my $f = FakeProduct->new( macs => [ @M{ 1 .. 3 } ] );
-    $f->{fail}{'hps-onboard offered'} = 1;
+    $f->{fail}{'hps-ips-check --boot-ready'} = 1;
     $f->{services} = 0;
     my ( $rc, $out ) = launch( file_text( hosts => \@TCH3 ), $f, wait_services => 20, to => 3 );
     is( $rc, 1, 'services that do not answer after the start: exit 1' );
@@ -540,6 +541,7 @@ case "$*" in
   "hps-pins list --json") echo '[{"pin":"p","profiles":["audit"]}]' ;;
   "hps-onboard list --all --json") echo '[]' ;;
   "hps-onboard offered --json") echo '{"mode":"offer","machines":[]}' ;;
+  "hps-ips-check --boot-ready") echo ready ;;
   *) echo "unexpected: $*" ; exit 99 ;;
 esac
 EOS

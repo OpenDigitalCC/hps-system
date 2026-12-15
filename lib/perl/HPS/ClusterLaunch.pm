@@ -541,10 +541,12 @@ sub step_create {
     return { status => 'ok', detail => "created the cluster $name" };
 }
 
-# step 3: the services, when they are not running (they answer a read of the product through the container's agent)
+# step 3: the services, when they are not running. Running means the boot services are ready (DHCP, TFTP, the boot
+# manager): hps-ips-check --boot-ready. A registry read is no proof: it answers as soon as a cluster exists.
 sub step_services {
     my ($self) = @_;
-    my $probe = sub { my $r = $self->run_verb( [ 'hps-onboard', 'offered', '--json' ] ); return $r };
+    my @ready = ( 'hps-ips-check', '--boot-ready' );
+    my $probe = sub { my $r = $self->run_verb( \@ready ); return $r };
     my $p = $probe->();
     return { status => 'skipped', detail => 'the services answer' } if $p->{rc} == 0;
     if ( $self->{dry_run} ) {
@@ -555,7 +557,7 @@ sub step_services {
     my $r = $self->run_verb( \@argv );
     $self->fail_step( "the services were not started (exit $r->{rc})", verb => \@argv, out => $r->{out} ) if $r->{rc} != 0;
     my $up = $self->wait_until( $self->{wait_services}, sub { my $q = $probe->(); return ( $q->{rc} == 0, tail( $q->{out}, 1 ) ) }, 'the services to answer' );
-    $self->fail_step( "the services were started and do not answer after $self->{wait_services} seconds", verb => [ 'hps-onboard', 'offered', '--json' ], out => $probe->()->{out} ) unless $up;
+    $self->fail_step( "the services were started and do not answer after $self->{wait_services} seconds", verb => \@ready, out => $probe->()->{out} ) unless $up;
     return { status => 'ok', detail => 'started' };
 }
 
