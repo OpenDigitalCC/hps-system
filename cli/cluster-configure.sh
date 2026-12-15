@@ -158,7 +158,12 @@ start_cluster_services() {
   }
   
   cli_info "Starting services for cluster: $cluster"
-  
+
+  # A container that started with no cluster wrote pairing_bind = 127.0.0.1: write the dispatcher configuration for this cluster
+  if declare -f ce_dispatcher_cluster_refresh > /dev/null 2>&1; then
+    ce_dispatcher_cluster_refresh || hps_log warn "The dispatcher configuration was not written for the cluster (the pairing listener may stay on loopback)"
+  fi
+
   # Generate supervisor configuration
   cli_info "Generating supervisor configuration..."
   if ! supervisor_configure_core_config; then

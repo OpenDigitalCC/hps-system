@@ -42,6 +42,11 @@ cluster=$(system_registry get ACTIVE_CLUSTER 2>/dev/null) || cluster=""
 
 hps_log info "Starting services for cluster: ${cluster}"
 
+# The dispatcher configuration was written at the start of the container: with no cluster then, the pairing listener
+# was set to loopback. Write it again for this cluster (a container that began with a cluster changes nothing).
+if declare -f ce_dispatcher_cluster_refresh > /dev/null 2>&1; then
+  ce_dispatcher_cluster_refresh || hps_log warn "the dispatcher configuration was not written for the cluster; nodes may not reach the pairing listener until the container restarts"
+fi
 if declare -f ce_ips_agent_bring_up > /dev/null 2>&1; then
   ce_ips_agent_bring_up || hps_log warn "IPS agent bring-up failed; ips-admin and operator access unavailable until resolved"
 fi

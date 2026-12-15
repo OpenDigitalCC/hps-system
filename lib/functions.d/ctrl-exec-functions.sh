@@ -596,6 +596,45 @@ ce_api_bring_up() {
   return 0
 }
 
+#===============================================================================
+# ce_dispatcher_cluster_refresh
+# -----------------------------
+# Write the dispatcher configuration again for the active cluster, in a container
+# that started with no cluster. ce_dispatcher_bring_up runs once, at the start of
+# the container (scripts/run-hps.sh step 4b), and with no cluster it wrote
+# pairing_bind = 127.0.0.1 (_ce_pairing_bind_resolve: no network_dhcp_ip) and no
+# operator API listener. A cluster created afterwards and its services started
+# (scripts/cluster-start-services.sh, cli/cluster-configure.sh) left that file as
+# it was, so the pairing window the boot server opens (the job pairing-window-open
+# runs `pairing-mode start`, which reads pairing_bind) listened on loopback only
+# and no node's request reached it until the container restarted.
+#
+# Runs ce_api_bring_up (idempotent: the pairing_bind line, the operator API
+# listener, the other keys) and, only when ctrl-exec.conf changed, restarts
+# program:ctrl-exec-api when it is running, because it reads its configuration at
+# start (a program that is not running starts with the new file at the next
+# supervisor update). A second call changes nothing and restarts nothing.
+#
+# Returns: 0 done (or no dispatcher configuration); 1 ce_api_bring_up failed.
+#===============================================================================
+ce_dispatcher_cluster_refresh() {
+  local conf="${CTRL_EXEC_DISPATCHER_CONF:-}" before after sv state
+  [[ -n "$conf" && -f "$conf" ]] || return 0
+  before="$(cksum < "$conf")"
+  ce_api_bring_up || return 1
+  after="$(cksum < "$conf")"
+  [[ "$before" != "$after" ]] || return 0
+  hps_log info "ce_dispatcher_cluster_refresh: the dispatcher configuration changed for the cluster"
+  sv="$(hps_get_config supervisord_conf 2> /dev/null)" || sv=""
+  [[ -n "$sv" && -f "$sv" ]] || return 0
+  state="$(supervisorctl -c "$sv" status ctrl-exec-api 2> /dev/null)" || state=""
+  if [[ "$state" == *RUNNING* ]]; then
+    supervisor_restart_service ctrl-exec-api \
+      || hps_log warn "ce_dispatcher_cluster_refresh: ctrl-exec-api did not restart; it reads the configuration at its next start"
+  fi
+  return 0
+}
+
 # _ce_is_root: true when running as uid 0 (CLI, tests); the CGI is not.
 _ce_is_root() {
   [[ "$(id -u)" -eq 0 ]]
