@@ -97,7 +97,18 @@ create_config_dnsmasq() {
   local dns_domain
   dns_domain=$(cluster_registry "$cluster" get network_dns_domain 2>/dev/null)
   dns_domain=${dns_domain:-local}
-  
+
+  # A cluster with a service address (network_service_address, docs/CLUSTER-CONFIG.md): the boot server's address is a
+  # second address of the interface. dnsmasq would name the interface's own address as the next server, the router and
+  # the DNS server, where nothing of the boot server listens (found on pm1, 15 December 2026: iPXE's retries went to
+  # the next server and were reset). So the three are named. Without a service address nothing is added.
+  local service_address boot_server="" service_options=""
+  service_address=$(cluster_registry "$cluster" get network_service_address 2>/dev/null) || service_address=""
+  if [[ -n "$service_address" ]]; then
+    boot_server=",,${dhcp_ip}"
+    service_options="dhcp-option=option:router,${dhcp_ip}"$'\n'"dhcp-option=option:dns-server,${dhcp_ip}"$'\n'
+  fi
+
   # The cluster as DNS upstream of its routers (IPS-64): network_dns_listen names addresses of this
   # host the resolver also answers on, besides the provisioning address. Empty: provisioning only.
   # dnsmasq cannot restrict queries by source address: services/dns_permit.nft does (docs/NETWORKING-DNS.md).
@@ -152,7 +163,7 @@ dhcp-host=02:48:50:53:00:01,ignore
 # ---------------------------
 port=53
 domain=${dns_domain}
-dhcp-option=option:domain-search,"${dns_domain}"
+${service_options}dhcp-option=option:domain-search,"${dns_domain}"
 # Additional host names
 addn-hosts=${dns_hosts}
 # Names answered for a whole workload, <vm>.<domain> and *.<vm>.<domain> (address=
@@ -188,11 +199,11 @@ dhcp-match=set:ipxe,175
 dhcp-match=set:efi64,option:client-arch,7
 dhcp-match=set:efi64,option:client-arch,9
 # UEFI clients not yet running iPXE: SNP-only iPXE
-dhcp-boot=tag:efi64,tag:!ipxe,snponly.efi
+dhcp-boot=tag:efi64,tag:!ipxe,snponly.efi${boot_server}
 # BIOS clients not yet running iPXE
-dhcp-boot=tag:!efi64,tag:!ipxe,undionly.kpxe
+dhcp-boot=tag:!efi64,tag:!ipxe,undionly.kpxe${boot_server}
 # For iPXE clients
-dhcp-boot=tag:ipxe,http://${dhcp_ip}/cgi-bin/boot_manager.sh?cmd=init
+dhcp-boot=tag:ipxe,http://${dhcp_ip}/cgi-bin/boot_manager.sh?cmd=init${boot_server}
 EOF
 
   # Ensure required files exist
