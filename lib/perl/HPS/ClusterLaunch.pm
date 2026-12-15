@@ -11,6 +11,7 @@ use strict;
 use warnings;
 use Carp qw(croak);
 use Digest::SHA ();
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
 use File::Basename qw(dirname);
 use JSON::PP ();
 use POSIX qw(strftime);
@@ -26,7 +27,8 @@ our %EXIT = ( done => 0, failed => 1, usage => 2, refused => 3 );
 # the keys of the cluster, the answers of New cluster (operator-menu/bin/hps-menu-newcluster reads the same keys)
 our @CLUSTER_KEYS = qw(name description dns_domain interface network ips_ip service_address dhcp_range_size dhcp_range
     storage_network storage_count start_services onboard_new_machines audit_max_concurrent);
-our @LAUNCH_KEYS  = qw(adopt launch.wait_audit_seconds launch.wait_pair_seconds launch.wait_deploy_boot launch.wait_disk_boot launch.wait_vm launch.key_server launch.key_server_port);
+our @LAUNCH_KEYS  = qw(adopt launch.wait_audit_seconds launch.wait_pair_seconds launch.wait_deploy_boot launch.wait_disk_boot launch.wait_vm launch.key_server launch.key_server_port
+    launch.wait_services launch.move launch.operator_credential launch.boot_bridge launch.ips_image_archive launch.wait_warm launch.wait_takeover);
 our @HOST_FIELDS  = qw(mac role profile os name boot_disk data_disk address vm_name vm_mac vm_memory vm_vcpus reserve pool);
 our @STAGE2_FIELDS = qw(boot_disk data_disk address vm_name vm_mac vm_memory vm_vcpus reserve pool);
 our %ROLE_TYPE    = ( tch => 'TCH', cnh => 'CNH', bld => 'BLD', 'sch-layer' => 'BSL' );    # the type word of each role
@@ -36,6 +38,8 @@ our @ROLES        = qw(tch sch-layer cnh bld ignore);
 our @ASSIGN_ORDER = qw(tch cnh bld);                                                    # the roles stage 1 assigns, in the order of the file
 our $DEFAULT_WAIT = 900;
 our $DEFAULT_WAIT_VM = 2700;    # a storage host VM fetches its audit image and its starter on a nested test machine: over ten minutes
+our $DEFAULT_WAIT_WARM = 3600;       # stage 3: a layer host receives the image, the code and the resources of the boot server
+our $DEFAULT_WAIT_TAKEOVER = 600;    # stage 3: the layer hosts start the boot server after the stand-down
 our $MAX_FILE     = 256 * 1024;
 
 my $IP_RE = qr/\A(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\z/;
@@ -71,6 +75,13 @@ my %CLUSTER_RULE = (
     },
     'launch.key_server_port' => sub { ( $_[0] =~ /\A[0-9]{4,5}\z/ && $_[0] >= 1024 && $_[0] <= 65535 ) ? undef : 'a port from 1024 to 65535' },
     'launch.wait_vm'            => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
+    'launch.wait_services'      => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
+    'launch.wait_warm'          => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
+    'launch.wait_takeover'      => sub { ( $_[0] =~ /\A[0-9]{1,5}\z/ && $_[0] >= 1 && $_[0] <= 86400 ) ? undef : 'a whole number of seconds from 1 to 86400' },
+    'launch.move'               => sub { $_[0] =~ /\A(?:yes|no)\z/ ? undef : 'yes or no' },
+    'launch.operator_credential' => sub { ( $_[0] =~ m{\A/[A-Za-z0-9_./-]{1,200}\z} && $_[0] !~ m{\.\.|/\z} ) ? undef : 'an absolute path of letters, digits and _ . / -, naming a file' },
+    'launch.boot_bridge'        => sub { $_[0] =~ /\Abr-[A-Za-z0-9_.-]{1,11}\z/ ? undef : 'a bridge name br-NAME (at most 15 characters)' },
+    'launch.ips_image_archive'  => sub { $_[0] =~ /\A[0-9a-fA-F]{6,64}\z/ ? undef : 'the hexadecimal id of a boot server image archive' },
 );
 
 my %HOST_RULE = (
@@ -190,6 +201,13 @@ sub parse_text {
         wait_vm          => $launch{'launch.wait_vm'} // $DEFAULT_WAIT_VM,
         key_servers      => [ split ' ', $launch{'launch.key_server'} // q{} ],
         key_server_port  => $launch{'launch.key_server_port'} // 7500,
+        wait_services    => $launch{'launch.wait_services'},
+        move             => ( $launch{'launch.move'} // 'yes' ) eq 'yes' ? 1 : 0,
+        operator_credential => $launch{'launch.operator_credential'},
+        boot_bridge      => $launch{'launch.boot_bridge'} // 'br-prov',
+        ips_image_archive => lc( $launch{'launch.ips_image_archive'} // q{} ) || undef,
+        wait_warm        => $launch{'launch.wait_warm'} // $DEFAULT_WAIT_WARM,
+        wait_takeover    => $launch{'launch.wait_takeover'} // $DEFAULT_WAIT_TAKEOVER,
         hosts      => \@hosts,
     );
     return ( \%def, \@err );
@@ -228,9 +246,13 @@ our @STEPS = (
     [ 14, 'hostvm' ],
     [ 15, 'storagevm' ],
     [ 16, 'pool' ],
-    [ 17, 'report' ],
+    [ 17, 'operator' ],
+    [ 18, 'warm' ],
+    [ 19, 'cutover' ],
+    [ 20, 'float' ],
+    [ 21, 'report' ],
 );
-my %ALWAYS_RUN = ( 1 => 1, 17 => 1 );    # the reads: they run again at every launch, whatever the record says
+my %ALWAYS_RUN = ( 1 => 1, 21 => 1 );    # the reads: they run again at every launch, whatever the record says
 
 # step_number(NUMBER|NAME): the number of a step, from its number or its name; undef when it is neither
 sub step_number {
@@ -257,7 +279,9 @@ sub new {
         note_every  => $o{note_every} // $ENV{HPS_CLUSTER_LAUNCH_NOTE_SECONDS} // 30,
         wait_audit  => $o{wait_audit} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_audit},
         wait_pair   => $o{wait_pair} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_pair},
-        wait_services => $o{wait_services} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // 180,
+        wait_services => $o{wait_services} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_services} // 180,
+        wait_warm     => $o{wait_warm} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_warm} // $DEFAULT_WAIT_WARM,
+        wait_takeover => $o{wait_takeover} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_takeover} // $DEFAULT_WAIT_TAKEOVER,
         wait_deploy_boot => $o{wait_deploy_boot} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_deploy_boot} // $DEFAULT_WAIT,
         wait_disk_boot   => $o{wait_disk_boot} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_disk_boot} // $DEFAULT_WAIT,
         wait_vm          => $o{wait_vm} // $ENV{HPS_CLUSTER_LAUNCH_WAIT_SECONDS} // $o{def}{wait_vm} // $DEFAULT_WAIT_VM,
@@ -277,7 +301,13 @@ sub is_write {
     my $v = $a[0] // q{};
     return 1 if $v eq 'cluster-start-services';
     return ( $a[1] // q{} ) =~ /\A(?:adopt|ignore|assign|forget|add|deploy-boot|pair-open)\z/ ? 1 : 0 if $v eq 'hps-onboard';
-    return grep( { $_ eq '--apply' } @a ) ? 1 : 0 if $v eq 'hps-bootstrap' && ( $a[1] // q{} ) =~ /\A(?:deploy|host-vm-add)\z/;
+    return grep( { $_ eq '--apply' } @a ) ? 1 : 0 if $v eq 'hps-bootstrap' && ( $a[1] // q{} ) =~ /\A(?:deploy|host-vm-add|ips-net|ips-image|ips-float|ips-standdown)\z/;
+    return is_write( op_inner(@a) ) if $v eq 'hps-op';
+    return ( $a[1] // q{} ) eq 'set' ? 1 : 0 if $v eq 'hps-cluster-config';
+    return ( $a[1] // q{} ) =~ /\A(?:issue|revoke)\z/ ? 1 : 0 if $v eq 'hps-operator';
+    return 1 if $v eq 'hps-operator-api-apply';
+    return ( $a[1] // q{} ) =~ /\A(?:freeze|push|thaw)\z/ ? 1 : 0 if $v eq 'hps-state';
+    return ( $a[1] // q{} ) eq 'bundle-refresh' ? 1 : 0 if $v eq 'hps-node' && ( $a[1] // q{} ) eq 'bundle-refresh';
     return ( ( $a[1] // q{} ) eq 'key-server' && ( $a[3] // q{} ) eq 'setup' ) || ( ( $a[1] // q{} ) eq 'state-key' && ( $a[3] // q{} ) =~ /\A(?:servers|init)\z/ ) ? 1 : 0
         if $v eq 'hps-bootstrap' && ( $a[1] // q{} ) =~ /\A(?:key-server|state-key)\z/;
     return ( $a[2] // q{} ) eq 'create' && !grep( { $_ eq '--dry-run' } @a ) ? 1 : 0 if $v eq 'hps-storage';
@@ -285,6 +315,18 @@ sub is_write {
     return ( $a[1] // q{} ) eq 'net-up' && !grep { $_ eq '--dry-run' } @a ? 1 : 0 if $v eq 'hps-node';
     return ( $a[1] // q{} ) =~ /\Afile-create\z/ ? 1 : 0 if $v eq 'hps-menu-newcluster';
     return 0;
+}
+
+# op_inner(hps-op ARGV): the tool and its arguments of a call through the operator API (the options of hps-op taken off)
+sub op_inner {
+    my @a = @_;
+    shift @a;
+    while (@a) {
+        if ( $a[0] =~ /\A--(?:cred|timeout|ips|ca)\z/ ) { splice @a, 0, 2; next }
+        if ( $a[0] =~ /\A--(?:json|input)\z/ )          { shift @a;          next }
+        last;
+    }
+    return @a;
 }
 
 # run_verb(ARGV, %o): { rc, out } of one call of the product. The single place every call passes through.
@@ -319,8 +361,44 @@ sub verb_path {
     return "$t/bin/$verb";
 }
 
+# run_to_file(ARGV, FILE): the standard output of a call that prints a secret goes straight into FILE (mode 0600, made by a rename of a
+# file that was made with that mode), and is not held, printed, logged or recorded. { rc, out } where out is the call's standard error
+# (a runner that gives the standard output as `out` and the error as `err` is written to the file here, and `out` is dropped).
+sub run_to_file {
+    my ( $self, $argv, $file ) = @_;
+    croak 'run_to_file in a dry run: ' . join( q{ }, @{$argv} ) if $self->{dry_run};
+    push @{ $self->{calls} }, [ @{$argv} ];
+    my $dir = dirname($file);
+    unless ( -d $dir ) {
+        require File::Path;
+        File::Path::make_path( $dir, { mode => 0700 } );
+    }
+    my $tmp = "$file.tmp.$$";
+    unlink $tmp;
+    sysopen( my $fh, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600 ) or return { rc => 126, out => "cannot write $file: $!\n" };
+    close $fh;
+    my $r = $self->{runner}->( $argv, stdout_file => $tmp );
+    $r = { rc => 0, out => $r } unless ref $r eq 'HASH';
+    $r->{rc} //= 0;
+    my $err = $r->{wrote} ? ( $r->{out} // q{} ) : ( $r->{err} // q{} );
+    if ( !$r->{wrote} && length( $r->{out} // q{} ) ) {
+        if ( open( my $o, '>', $tmp ) ) { print {$o} $r->{out}; close $o }
+    }
+    delete $r->{out};
+    if ( $r->{rc} == 0 && -s $tmp ) {
+        chmod 0600, $tmp;
+        rename $tmp, $file or do { unlink $tmp; return { rc => 126, out => "cannot write $file: $!\n" } };
+    }
+    else {
+        unlink $tmp;
+        $r->{rc} = 1 if $r->{rc} == 0;
+        $err .= "the call printed nothing\n" unless length $err;
+    }
+    return { rc => $r->{rc}, out => $err };
+}
+
 sub default_runner {
-    my ($argv) = @_;
+    my ( $argv, %o ) = @_;
     my @cmd = @{$argv};
     if ( defined $ENV{HPS_CLUSTER_LAUNCH_RUNNER} && length $ENV{HPS_CLUSTER_LAUNCH_RUNNER} ) { unshift @cmd, $ENV{HPS_CLUSTER_LAUNCH_RUNNER} }
     else                                                                                  { $cmd[0] = verb_path( $cmd[0] ) }
@@ -331,7 +409,8 @@ sub default_runner {
     if ( !$pid ) {
         close $r;
         open( STDIN,  '<',  '/dev/null' );
-        open( STDOUT, '>&', $w ) or exit 127;
+        if ( defined $o{stdout_file} ) { open( STDOUT, '>>', $o{stdout_file} ) or exit 127 }    # a secret: it goes to its file and nowhere else
+        else                           { open( STDOUT, '>&', $w ) or exit 127 }
         open( STDERR, '>&', $w ) or exit 127;
         exec { $cmd[0] } @cmd or do { print STDERR "cannot run $cmd[0]: $!\n"; exit 127 };
     }
@@ -351,7 +430,7 @@ sub default_runner {
     my $st = $?;
     my $rc = $st & 127 ? 128 + ( $st & 127 ) : $st >> 8;
     $out .= "the call took longer than $timeout seconds and was stopped\n" if $timed_out;
-    return { rc => $timed_out ? 124 : $rc, out => $out };
+    return { rc => $timed_out ? 124 : $rc, out => $out, ( defined $o{stdout_file} ? ( wrote => 1 ) : () ) };
 }
 
 #--- output ---------------------------------------------------------------------------------------------------------------------
@@ -526,6 +605,12 @@ sub step_check {
             push @bad, [ 'hps-pins holds no audit image: the machines cannot be audited', [ 'hps-pins', 'list', '--json' ], q{} ] unless @audit;
         }
     }
+    if ($stage2) {
+        my $p = $self->stage3_plan;
+        $self->note( $p->{skip}
+            ? "stage 3 is skipped: $p->{skip}"
+            : 'stage 3: the boot server moves to ' . join( ', ', map { $self->layer_name($_) } @{ $p->{hosts} } ) . " and answers on the service address $p->{address}" );
+    }
     $self->fail_bad( \@bad ) if @bad;
     my $detail = scalar(@hosts) . " host(s): $stage1 for stage 1";
     $detail .= ", $stage2 for stage 2" if $stage2;
@@ -662,6 +747,25 @@ sub step_services {
     return { status => 'ok', detail => 'started' };
 }
 
+# services_still_answer(): undef when the services answer (after a bounded wait, in a real run), else the failure { detail, verb, out }.
+# Used when step 3 is skipped as done earlier, before any later step runs. A dry run looks once and says what it would wait for.
+sub services_still_answer {
+    my ($self) = @_;
+    my @ready = ( 'hps-ips-check', '--boot-ready' );
+    my $probe = sub { return $self->run_verb( \@ready ) };
+    my $p = $probe->();
+    return if $p->{rc} == 0;
+    if ( $self->{dry_run} ) {
+        $self->note("the record says the services were started and they do not answer now: the launch would wait up to $self->{wait_services} seconds for them (hps-ips-check --boot-ready)");
+        return;
+    }
+    $self->note("the record says the services were started and they do not answer now (a restart of the container leaves a window): waiting up to $self->{wait_services} seconds");
+    my $up = $self->wait_until( $self->{wait_services}, sub { my $q = $probe->(); return ( $q->{rc} == 0, tail( $q->{out}, 1 ) ) }, 'the services to answer' );
+    return if $up;
+    my $last = $probe->();
+    return { detail => "the services were started earlier and do not answer after $self->{wait_services} seconds", verb => \@ready, out => $last->{out} };
+}
+
 # step 4: every listed machine is seen, then adopted (or ignored) as the file says
 sub step_offered {
     my ($self) = @_;
@@ -733,10 +837,15 @@ sub step_audit {
     return { status => 'skipped', detail => 'no machine takes a role' } unless @need;
     my @missing;
     my ( $held, $r );
+    my $read = 0;    # the lists were read at the last look: only then is "nothing missing" an answer
     my $check = sub {
         ( $held, $r ) = $self->held_rows;
         my ( $states, $r2 ) = $self->host_states;
-        return ( 0, 'the lists could not be read: ' . tail( ( $held ? $r2 : $r )->{out}, 1 ) ) unless $held && $states;
+        $read = $held && $states ? 1 : 0;
+        unless ($read) {
+            @missing = map { $_->{mac} } @need;
+            return ( 0, 'the lists could not be read: ' . tail( ( $held ? $r2 : $r )->{out}, 1 ) );
+        }
         @missing = ();
         for my $h (@need) {
             my $k = mac_key( $h->{mac} );
@@ -748,7 +857,14 @@ sub step_audit {
         return ( !@missing, 'no audit yet: ' . join( ', ', @missing ) );
     };
     my $ok;
-    if ( $self->{dry_run} ) { $check->(); $ok = !@missing; $self->note( 'would wait up to ' . $self->{wait_audit} . ' seconds for the audit of: ' . join( ', ', @missing ) ) if @missing }
+    if ( $self->{dry_run} ) {
+        $check->();
+        $ok = $read && !@missing;
+        if (@missing) {
+            $self->note( 'would wait up to ' . $self->{wait_audit} . ' seconds for the audit of: ' . join( ', ', @missing ) );
+            return { status => 'ok', detail => scalar(@need) . ' machine(s): would wait up to ' . $self->{wait_audit} . ' seconds for the audit of ' . scalar(@missing) };
+        }
+    }
     else { $ok = $self->wait_until( $self->{wait_audit}, $check, 'the audits' ) }
     $self->fail_step( 'after ' . $self->{wait_audit} . ' seconds there is no audit for: ' . join( ', ', @missing )
         . '. Reset these machines: one can fail its audit boot and sit in the firmware shell; if a machine is only offered, adopt it (adopt = none leaves that to you)' ) unless $ok || $self->{dry_run};
@@ -1162,7 +1278,7 @@ sub step_deploy {
                 $self->note( 'would run: ' . cmdline( @deploy, '--apply' ) );
             }
             else {
-                $self->note( 'would run: ' . cmdline($_) ) for \@boot, \@open;
+                $self->note( 'would run: ' . cmdline( @{$_} ) ) for \@boot, \@open;
                 $self->note( "would wait up to $self->{wait_deploy_boot} seconds for $name to boot the deploy image and pair, then run: " . cmdline( @deploy, '--apply' ) );
             }
             push @done, $name;
@@ -1448,19 +1564,351 @@ sub step_pool {
     return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'created ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' exists' : () ) ) };
 }
 
-# step 17: where the cluster stands, and what is left for a person
+#--- stage 3: the boot server moves to the layer hosts and floats between them ------------------------------------------------------------
+
+# stage3_plan(): { skip => WHY } when stage 3 is not run, else { address, prefix, hosts => [ layer hosts ] }
+sub stage3_plan {
+    my ($self) = @_;
+    my $def  = $self->{def};
+    my @lay  = $self->layer_hosts;
+    my $addr = $def->{cluster}{service_address};
+    if ( !defined $addr || !length $addr ) {
+        my $run = $self->running_settings;
+        $addr = $run->{network_service_address} if $run && defined $run->{network_service_address} && length $run->{network_service_address};
+    }
+    my %p;
+    if ( !$def->{move} ) { $p{skip} = 'launch.move = no: the boot server stays on this machine' }
+    elsif ( !defined $addr || !length $addr ) {
+        $p{skip} = 'the cluster has no service address (service_address): the boot server answers on the address of its interface and cannot move';
+    }
+    elsif ( @lay < 2 ) {
+        $p{skip} = 'fewer than two storage-class machines in the file (' . scalar(@lay) . '): the boot server floats between at least two layer hosts';
+    }
+    else { %p = ( address => $addr, hosts => \@lay ) }
+    return \%p;
+}
+
+sub stage3_skipped { my ( $self, $p ) = @_; return { status => 'skipped', detail => "stage 3 is skipped: $p->{skip}" } }
+
+# the file of the operator credential of the launch, and a call of a tool through the operator API with it
+sub cred_file { my ($self) = @_; return $self->{def}{operator_credential} // "/srv/operator/$self->{def}{cluster}{name}-launch.cred" }
+sub op_cmd    { my ( $self, @rest ) = @_; return ( 'hps-op', '--cred', $self->cred_file, @rest ) }
+
+# op_check(): the result of hps-op --cred FILE hps-ips-check (exit 0: the operator API answers and the credential is good)
+sub op_check { my ($self) = @_; return $self->run_verb( [ $self->op_cmd( '--timeout', 20, 'hps-ips-check' ) ] ) }
+
+# float_read(NAME, %o): hps-bootstrap ips-float NAME (through the operator API with op => 1), as { rc, out, role, switch, unit, ready, missing => [lines] }
+sub float_read {
+    my ( $self, $name, %o ) = @_;
+    my $r = $self->run_verb( [ ( $o{op} ? $self->op_cmd() : () ), 'hps-bootstrap', 'ips-float', $name ] );
+    my %f = ( rc => $r->{rc}, out => $r->{out}, missing => [] );
+    return \%f if $r->{rc} != 0;
+    ( $f{role} )   = $r->{out} =~ /^(?:float: )?role (\S+)/m;
+    ( $f{switch} ) = $r->{out} =~ /^(?:float: )?switch (on|off)\b/m;
+    ( $f{unit} )   = $r->{out} =~ /^(?:float: )?unit hps-ips-float\.service (\S+)/m;
+    $f{ready}   = $r->{out} =~ /^(?:float: )?warm ready\b/m ? 1 : 0;
+    $f{missing} = [ $r->{out} =~ /^(?:float: )?(missing (?:code|image|resources)\b.*)$/mg ];
+    $f{role}   //= q{};
+    $f{switch} //= q{};
+    $f{unit}   //= q{};
+    return \%f;
+}
+
+# step 17 (operator): the moved boot server is reached through the operator API only. The API listens on the service address, and a first
+# credential, made on this boot server, is kept in a file of mode 0600 that is never printed, logged or recorded.
+sub step_operator {
+    my ($self) = @_;
+    my $p = $self->stage3_plan;
+    return $self->stage3_skipped($p) if $p->{skip};
+    my ( $addr, $file ) = ( $p->{address}, $self->cred_file );
+    if ( -f $file && $self->op_check->{rc} == 0 ) { return { status => 'skipped', detail => "the operator credential $file works" } }
+    my $dry = $self->{dry_run};
+    my @did;
+    # (a) the address the API listens on is the service address, the one that moves with the boot server
+    my $g = $self->run_verb( [ 'hps-cluster-config', 'get', 'operator_api_listen' ] );
+    my ($first) = $g->{rc} == 0 ? split( /\n/, $g->{out} ) : ();
+    my ($word) = defined $first && $first =~ /\A\s*(\S+)\s*\z/ ? ($1) : ();
+    my $have = ( defined $word && $word =~ $IP_RE ) ? $word : undef;
+    my $changed = 0;
+    if ( !defined $have ) {
+        my @set = ( 'hps-cluster-config', 'set', 'operator_api_listen', $addr );
+        if ($dry) { $self->note( 'would run: ' . cmdline(@set) ) }
+        else {
+            my $r = $self->run_verb( \@set );
+            $self->fail_step( "operator_api_listen was not set (exit $r->{rc})", verb => \@set, out => $r->{out} ) if $r->{rc} != 0;
+        }
+        $changed = 1;
+        push @did, "operator_api_listen $addr";
+    }
+    elsif ( $have ne $addr ) {
+        $self->fail_step( "operator_api_listen is $have and the service address is $addr: the moved boot server is not on $have, so the operator API would not answer there. Set it: hps-cluster-config set operator_api_listen $addr" );
+    }
+    # (b) the API listens on it once ctrl-exec-api restarts: hps-operator-api-apply does that without restarting the container
+    my $ca = $self->run_verb( [ 'hps-operator', 'ca' ] );
+    if ( $changed || $ca->{rc} != 0 ) {
+        my @apply = ('hps-operator-api-apply');
+        if ($dry) { $self->note( 'would run: ' . cmdline(@apply) ) }
+        else {
+            my $r = $self->run_verb( \@apply );
+            $self->fail_step( "the operator API was not started on $addr (exit $r->{rc}). If only a restart of the services starts it, restart the boot server container now, then run the launch again", verb => \@apply, out => $r->{out} )
+                if $r->{rc} != 0;
+        }
+        push @did, "operator API on $addr";
+    }
+    # (c) the credential: the output of hps-operator issue goes straight into the file
+    my $list = $self->run_verb( [ 'hps-operator', 'list' ] );
+    my $has = $list->{out} =~ /^launch\s/m ? 1 : 0;
+    my @revoke = ( 'hps-operator', 'revoke', 'launch' );
+    my @issue  = ( 'hps-operator', 'issue', 'launch' );
+    if ($dry) {
+        $self->note( 'would run: ' . cmdline(@revoke) . ' (a credential named launch exists and does not work)' ) if $has;
+        $self->note( 'would run: ' . cmdline(@issue) . " and keep its output in $file (mode 0600, never printed)" );
+        return { status => 'ok', detail => 'dry run: ' . join( '; ', @did, "would issue the credential $file" ) };
+    }
+    if ($has) {
+        my $r = $self->run_verb( \@revoke );
+        $self->fail_step( "the credential launch was not revoked (exit $r->{rc})", verb => \@revoke, out => $r->{out} ) if $r->{rc} != 0;
+    }
+    my $r = $self->run_to_file( \@issue, $file );
+    $self->fail_step( "the credential was not issued (exit $r->{rc})", verb => \@issue, out => $r->{out} ) if $r->{rc} != 0;
+    if ( $r->{out} =~ /no API certificate yet/ ) {
+        unlink $file;
+        $self->run_verb( \@revoke );
+        $self->fail_step( "the operator API has no certificate yet, so a credential would lack it: the API is not listening on $addr. Restart the boot server container now, then run the launch again", verb => \@issue );
+    }
+    push @did, "credential $file";
+    my $last;
+    my $up = $self->wait_until( $self->{wait_services}, sub { $last = $self->op_check; return ( $last->{rc} == 0, 'hps-op exit ' . $last->{rc} . ': ' . tail( $last->{out}, 1 ) ) }, "the operator API on $addr to answer" );
+    $self->fail_step( "hps-op --cred $file hps-ips-check does not answer after $self->{wait_services} seconds. The API listens on $addr only after the services restart: restart the boot server container now, then run the launch again",
+        verb => [ $self->op_cmd( '--timeout', 20, 'hps-ips-check' ) ], out => $last->{out} ) unless $up;
+    return { status => 'ok', detail => join( '; ', @did ) . '; hps-op answers' };
+}
+
+# the layer hosts, by name
+sub stage3_names { my ( $self, $p ) = @_; return map { $self->layer_name($_) } @{ $p->{hosts} } }
+
+# step 18 (warm): each layer host is made a warm instance of the boot server, with the service address on the boot bridge, the image, the
+# float switch on; then the launch waits until every layer host reports it warm and ready
+sub step_warm {
+    my ($self) = @_;
+    my $p = $self->stage3_plan;
+    return $self->stage3_skipped($p) if $p->{skip};
+    my $def    = $self->{def};
+    my $dry    = $self->{dry_run};
+    my $bridge = $def->{boot_bridge};
+    my $prefix = $self->host_prefix;
+    if ( !defined $prefix ) {
+        $self->fail_step('the prefix of the cluster network is not known (hps-cluster-config network_cidr, or the key network in the file)') unless $dry;
+        $self->note('dry run: the prefix of the cluster network is not known; the address would be given with it');
+    }
+    my $cidr = "$p->{address}/" . ( $prefix // 'PREFIX' );
+    my ( @done, @kept );
+    for my $h ( @{ $p->{hosts} } ) {
+        my $name = $self->layer_name($h);
+        my $f = $self->float_read($name);
+        if ( $f->{role} eq 'active' ) { push @kept, "$name (active)"; next }
+        my $ready = $f->{switch} eq 'on' && $f->{ready};
+        if ( $f->{switch} eq 'on' ) {
+            push @kept, $ready ? "$name (warm ready)" : "$name (enabled)";
+            if ( $f->{unit} ne 'active' && length $f->{unit} ) {
+                my @refresh = ( 'hps-node', 'bundle-refresh', $name );
+                if ($dry) { $self->note( 'would run: ' . cmdline(@refresh) . " (the float daemon of $name is $f->{unit})" ) }
+                else {
+                    my $r = $self->run_verb( \@refresh );
+                    $self->fail_step( "the refresh of $name failed (exit $r->{rc})", verb => \@refresh, out => $r->{out} ) if $r->{rc} != 0;
+                }
+            }
+            next;
+        }
+        my @net   = ( 'hps-bootstrap', 'ips-net', $name, '--bridge', $bridge, '--address', $cidr, '--service-address' );
+        my @image = ( 'hps-bootstrap', 'ips-image', $name, ( defined $def->{ips_image_archive} ? ( '--archive', $def->{ips_image_archive} ) : () ) );
+        my @float = ( 'hps-bootstrap', 'ips-float', $name, '--enable' );
+        my @refresh = ( 'hps-node', 'bundle-refresh', $name );
+        if ($dry) {
+            if ( !$self->is_layer($h) || !running_slot( $self->disk_show($name) ) ) {
+                $self->note("$name does not run from its disk yet; the refresh, the service address, the image and the float switch would follow");
+                push @done, $name;
+                next;
+            }
+            $self->note( 'would run: ' . cmdline(@refresh) );
+            for my $v ( \@net, \@image ) {    # the float switch has no dry run that holds before the two before it are applied
+                my $r = $self->run_verb($v);
+                $self->fail_step( "the dry run of $v->[2] $v->[1] failed (exit $r->{rc})" . ( $r->{rc} == 4 ? ': the boot server image archive must be in packages/cnh (hps-bootstrap image-import)' : q{} ),
+                    verb => $v, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+            }
+            $self->note( 'would run: ' . cmdline( @{$_}, '--apply' ) ) for \@net, \@image, \@float;
+            $self->note( 'would run: ' . cmdline(@refresh) . ' (again)' );
+            push @done, $name;
+            next;
+        }
+        my $r = $self->run_verb( \@refresh );
+        $self->fail_step( "the refresh of $name failed (exit $r->{rc})", verb => \@refresh, out => $r->{out} ) if $r->{rc} != 0;
+        for my $c ( [ \@net, 'IPS-NET', 'the bridge and the service address were not set' ], [ \@image, 'IPS-IMAGE', 'the boot server image was not named' ], [ \@float, 'IPS-FLOAT', 'the float switch was not turned on' ] ) {
+            my ( $v, $word, $what ) = @{$c};
+            my @apply = ( @{$v}, '--apply' );
+            my $x = $self->run_verb( \@apply );
+            my $why = $x->{rc} == 4 && $word eq 'IPS-IMAGE' ? ': no boot server image archive is published; it must be in packages/cnh (put it there with hps-bootstrap image-import)' : q{};
+            $self->fail_step( "$name: $what (exit $x->{rc})$why", verb => \@apply, out => $x->{out}, refused => $x->{rc} == 3 ) if $x->{rc} != 0;
+            $self->fail_step( "$name: $v->[1] did not say '$word done:'", verb => \@apply, out => $x->{out} ) unless $x->{out} =~ /^\Q$word\E done:/m;
+        }
+        $r = $self->run_verb( \@refresh );
+        $self->fail_step( "the second refresh of $name failed (exit $r->{rc})", verb => \@refresh, out => $r->{out} ) if $r->{rc} != 0;
+        push @done, $name;
+    }
+    # the wait: every layer host reports warm and ready (or active)
+    my ( %ok, @last );
+    my $check = sub {
+        @last = ();
+        for my $h ( @{ $p->{hosts} } ) {
+            my $name = $self->layer_name($h);
+            next if $ok{$name};
+            my $f = $self->float_read($name);
+            if ( $f->{role} eq 'active' || ( $f->{switch} eq 'on' && $f->{ready} ) ) { $ok{$name} = 1; next }
+            push @last, "$name: " . ( $f->{rc} != 0 ? "ips-float exit $f->{rc}" : @{ $f->{missing} } ? join( '; ', @{ $f->{missing} } ) : "role $f->{role}, switch " . ( $f->{switch} || '?' ) . ', not ready' );
+        }
+        return ( !@last, join( ' | ', @last ) );
+    };
+    if ($dry) {
+        $check->();
+        $self->note( "would wait up to $self->{wait_warm} seconds for warm ready: " . join( ', ', map { s/:.*//sr } @last ) ) if @last;
+        return { status => 'ok', detail => 'dry run: ' . join( '; ', ( @done ? 'would prepare ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' already' : () ), ( @last ? 'would wait for warm ready' : () ) ) };
+    }
+    my $up = $self->wait_until( $self->{wait_warm}, $check, 'the layer hosts to be warm and ready' );
+    $self->fail_step( "after $self->{wait_warm} seconds these layer hosts are not warm and ready: " . join( ' | ', @last )
+        . '. The boot server sends the image, the code and the resources itself, one at a time: see hps-bootstrap ips-float HOST, and run the launch again', out => join( "\n", @last ) ) unless $up;
+    return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'prepared ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' already' : () ), 'warm and ready' ) };
+}
+
+# standdown_marked(): this boot server is stood down (the mark STANDDOWN), from the dry run of the verb
+sub standdown_marked {
+    my ($self) = @_;
+    my $r = $self->run_verb( [ 'hps-bootstrap', 'ips-standdown', '--unfrozen-ok' ] );
+    return ( $r->{rc} == 0 && $r->{out} =~ /^IPS-STANDDOWN already marked:/m ) ? 1 : 0;
+}
+
+# step 19 (cutover): freeze, push, stand this boot server down, wait for the layer hosts to answer on the service address, thaw there
+sub step_cutover {
+    my ($self) = @_;
+    my $p = $self->stage3_plan;
+    return $self->stage3_skipped($p) if $p->{skip};
+    my ( $addr, $file ) = ( $p->{address}, $self->cred_file );
+    my @names = $self->stage3_names($p);
+    my $dry   = $self->{dry_run};
+    my $marked = $self->standdown_marked;
+    if ( !$marked && -f $file ) {
+        # no freeze, and a layer host is active: the move was made
+        my $st = $self->run_verb( [ $self->op_cmd( '--timeout', 20, 'hps-state', 'status' ) ] );
+        if ( $st->{rc} == 0 && $st->{out} !~ /^\s*(?:hps-state: )?frozen(?::| since)/m ) {
+            for my $n (@names) {
+                my $f = $self->float_read( $n, op => 1 );
+                return { status => 'skipped', detail => "the boot server already runs on $n and the state is not frozen" } if $f->{role} eq 'active';
+            }
+        }
+    }
+    my @standdown = ( 'hps-bootstrap', 'ips-standdown' );
+    if ($dry) {
+        $self->note( 'would run: ' . cmdline( @{$_} ) ) for [ 'hps-state', 'freeze', '--reason', 'cutover' ], [ 'hps-state', 'push' ], [ 'hps-state', 'status' ];
+        $self->note( $marked ? 'this boot server is stood down already: the launch would go straight to the wait' : 'would run: ' . cmdline( @standdown, '--apply' ) );
+        $self->note( "would wait up to $self->{wait_takeover} seconds for " . cmdline( $self->op_cmd( '--timeout', 20, 'hps-ips-check' ) ) . " to answer on $addr, then run: " . cmdline( $self->op_cmd( 'hps-state', 'thaw' ) ) );
+        return { status => 'ok', detail => $marked ? 'dry run: already stood down; would wait for the layer hosts, then thaw' : 'dry run: would freeze, push, stand down, wait and thaw' };
+    }
+    my @did;
+    if ( !$marked ) {
+        my @freeze = ( 'hps-state', 'freeze', '--reason', 'cutover' );
+        my $r = $self->run_verb( \@freeze );
+        $self->fail_step( "the freeze failed (exit $r->{rc})", verb => \@freeze, out => $r->{out} ) if $r->{rc} != 0;
+        $self->fail_step( 'hps-state freeze did not say that the state is frozen', verb => \@freeze, out => $r->{out} ) unless $r->{out} =~ /^hps-state: (?:already )?frozen since/m;
+        my @push = ( 'hps-state', 'push' );
+        $r = $self->run_verb( \@push );
+        $self->fail_step( "the push of the frozen state failed (exit $r->{rc}). The state is frozen: hps-state thaw undoes that", verb => \@push, out => $r->{out} ) if $r->{rc} != 0;
+        $self->fail_step( 'hps-state push did not say that every target holds the generation. The state is frozen: hps-state thaw undoes that', verb => \@push, out => $r->{out} )
+            unless $r->{out} =~ /^hps-state: every target holds the generation/m;
+        my @status = ( 'hps-state', 'status' );
+        $r = $self->run_verb( \@status );
+        $self->fail_step( 'a target does not hold the frozen generation: this boot server is not stood down. The state is frozen: hps-state thaw undoes that', verb => \@status, out => $r->{out} )
+            unless $r->{rc} == 0 && $r->{out} =~ /every target holds the frozen generation/;
+        my @apply = ( @standdown, '--apply' );
+        $r = $self->run_verb( \@apply );
+        $self->fail_step( "the stand-down failed (exit $r->{rc}). hps-bootstrap ips-standdown --resume --apply is the way back, then hps-state thaw", verb => \@apply, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
+        $self->fail_step( "the stand-down did not say 'IPS-STANDDOWN done:'", verb => \@apply, out => $r->{out} ) unless $r->{out} =~ /^IPS-STANDDOWN done:/m;
+        push @did, 'frozen, pushed, stood down';
+    }
+    else { push @did, 'already stood down' }
+    $self->{ctx}{moved} = 1;
+    # from here every verb goes through the operator API, to the service address
+    my @probe = $self->op_cmd( '--timeout', 20, 'hps-ips-check' );
+    my $last;
+    my $up = $self->wait_until( $self->{wait_takeover}, sub { $last = $self->run_verb( \@probe ); return ( $last->{rc} == 0, 'hps-op exit ' . $last->{rc} . ': ' . tail( $last->{out}, 1 ) ) },
+        "a layer host to answer on $addr" );
+    $self->fail_step( "after $self->{wait_takeover} seconds no boot server answers on $addr through the operator API. This boot server is stood down and the state is frozen. "
+        . 'The way back, in this container: hps-bootstrap ips-standdown --resume --apply, then hps-state thaw. The launch does not run them. '
+        . 'First look at the layer hosts: hps-bootstrap ips-float HOST and hps-bootstrap ips-status HOST', verb => \@probe, out => $last->{out} ) unless $up;
+    my @thaw = $self->op_cmd( 'hps-state', 'thaw' );
+    my $r = $self->run_verb( \@thaw );
+    $self->fail_step( "the thaw of the new boot server failed (exit $r->{rc}). Run it again: " . cmdline( 'hps-op', '--cred', $file, 'hps-state', 'thaw' ), verb => \@thaw, out => $r->{out} ) if $r->{rc} != 0;
+    $self->fail_step( 'hps-state thaw did not say that the state is thawed', verb => \@thaw, out => $r->{out} ) unless $r->{out} =~ /^hps-state: (?:thawed;|not frozen)/m;
+    push @did, "the boot server answers on $addr", 'thawed';
+    return { status => 'ok', detail => join( '; ', @did ) };
+}
+
+# step 20 (float): through the operator API: exactly one layer host is active, the others are warm and ready
+sub step_float {
+    my ($self) = @_;
+    my $p = $self->stage3_plan;
+    return $self->stage3_skipped($p) if $p->{skip};
+    my @names = $self->stage3_names($p);
+    if ( $self->{dry_run} ) {
+        $self->note( 'would run: ' . cmdline( $self->op_cmd( 'hps-bootstrap', 'ips-float', $_ ) ) . ' and ' . cmdline( $self->op_cmd( 'hps-bootstrap', 'ips-status', $_ ) ) ) for @names;
+        return { status => 'ok', detail => 'dry run: reads through the operator API only after the move' };
+    }
+    my ( %f, @bad );
+    my $check = sub {
+        %f  = ();
+        @bad = ();
+        my @active;
+        for my $n (@names) {
+            my $x = $self->float_read( $n, op => 1 );
+            $f{$n} = $x;
+            if ( $x->{rc} != 0 ) { push @bad, "$n: ips-float exit $x->{rc}"; next }
+            if ( $x->{role} eq 'active' ) { push @active, $n; next }
+            push @bad, "$n: role " . ( $x->{role} || '?' ) . ( $x->{role} eq 'warm' ? ', ' . ( $x->{ready} ? 'ready' : join( '; ', @{ $x->{missing} } ) || 'not ready' ) : q{} ) unless $x->{role} eq 'warm' && $x->{ready};
+        }
+        unshift @bad, ( @active ? 'more than one boot server is active: ' . join( ', ', @active ) : 'no layer host is active' ) if @active != 1;
+        $f{_active} = \@active;
+        return ( !@bad, join( ' | ', @bad ) );
+    };
+    my $ok = $self->wait_until( $self->{wait_warm}, $check, 'one active and the others warm and ready' );
+    $self->fail_step( "after $self->{wait_warm} seconds the float is not as it should be: " . join( ' | ', @bad ) . '. Read hps-op --cred ' . $self->cred_file . ' hps-bootstrap ips-float HOST', out => join( "\n", @bad ) ) unless $ok;
+    my ($active) = @{ $f{_active} };
+    my @warm = grep { $_ ne $active } @names;
+    # a host that lost the election can be warm while its unit retries: it is a warning, with its remedy
+    for my $n (@warm) {
+        my $s = $self->run_verb( [ $self->op_cmd( 'hps-bootstrap', 'ips-status', $n ) ] );
+        my ( $st, $restarts ) = $s->{out} =~ /^unit: hps-ips\.service (\S+)(?: restarts (\d+))?/m;
+        next unless defined $st && $st eq 'activating';
+        $self->tell( "warning: $n is role warm and its unit hps-ips.service is activating" . ( defined $restarts ? " (restarts $restarts)" : q{} ) . ": it lost the election and retries. Remedy: restart $n (an old layer bundle has this fault; the float daemon of this release stops the unit)" );
+    }
+    $self->{ctx}{float} = { active => $active, warm => \@warm };
+    return { status => 'ok', detail => "active $active; warm " . join( ', ', @warm ) };
+}
+
+# step 21: where the cluster stands, and what is left for a person
 sub step_report {
     my ($self) = @_;
+    my $p     = $self->stage3_plan;
+    my $moved = !$p->{skip} && ( $self->{ctx}{moved} || ( ref $self->{state} eq 'HASH' && ref $self->{state}{steps}{19} eq 'HASH' && $self->{state}{steps}{19}{status} eq 'ok' ) ) ? 1 : 0;
+    my $file  = $self->cred_file;
+    $moved = 0 if $moved && !-f $file && !$self->{dry_run};
     my @calls = ( [ 'hps-onboard', 'list', '--all' ], [ 'hps-issues', 'list' ] );
     my @lines;
     for my $argv (@calls) {
-        my $r = $self->run_verb($argv);
+        my $r = $self->run_verb( $moved ? [ $self->op_cmd( @{$argv} ) ] : $argv );
         push @lines, "$argv->[0] $argv->[1]" . ( $argv->[2] ? " $argv->[2]" : q{} ) . ( $r->{rc} == 0 ? ':' : " (exit $r->{rc}):" );
         push @lines, map { "  $_" } split /\n/, $r->{out};
     }
     if ( $self->{dry_run} ) { push @lines, 'hps-ips-check: not run in a dry run (it writes its result file)' }
     else {
-        my $r = $self->run_verb( ['hps-ips-check'] );
+        my $r = $self->run_verb( $moved ? [ $self->op_cmd('hps-ips-check') ] : ['hps-ips-check'] );
         my ($sum) = $r->{out} =~ /^(summary: .*)$/m;
         push @lines, 'hps-ips-check: ' . ( $sum // "no summary line (exit $r->{rc})" );
     }
@@ -1468,14 +1916,36 @@ sub step_report {
     if (@layers) {
         push @lines, 'Storage-class machines (stage 2):';
         for my $h (@layers) {
-            my $vmhost = $self->vm_hostname($h);
+            my $vmhost = $moved ? undef : $self->vm_hostname($h);    # a moved launch reads the registry through the operator API only
             push @lines, sprintf( '  layer host %s (%s, %s): storage host VM %s%s, pool %s',
-                $self->layer_name($h), $h->{mac}, $h->{address} // 'no address', $self->vm_name_of($h), defined $vmhost ? " ($vmhost)" : ' (not named yet)', $self->pool_of($h) );
+                $self->layer_name($h), $h->{mac}, $h->{address} // 'no address', $self->vm_name_of($h), defined $vmhost ? " ($vmhost)" : ( $moved ? q{} : ' (not named yet)' ), $self->pool_of($h) );
         }
     }
-    push @lines, 'What is left for a person:',
-        '  stage 3: the boot server moves to the layer hosts and floats between them: not built',
-        '  meanwhile: look at the cluster under Manage and status, and keep this boot server running';
+    if ($moved) {
+        my @names = $self->stage3_names($p);
+        my ( %role, @act );
+        for my $n (@names) {
+            my $f = $self->{dry_run} ? { role => '?' } : $self->float_read( $n, op => 1 );
+            $role{$n} = $f->{role} || '?';
+            push @act, $n if $role{$n} eq 'active';
+        }
+        push @lines, 'The boot server (stage 3):',
+            '  active: ' . ( @act ? join( ', ', @act ) : 'none read' ),
+            '  warm: ' . ( join( ', ', grep { $role{$_} eq 'warm' } @names ) || 'none read' ),
+            "  service address: $p->{address}",
+            "  operator credential file: $file",
+            "  reach the boot server from this machine: hps-op --cred $file TOOL [ARGUMENT ...]; this container stays stood down as that place";
+    }
+    push @lines, 'What is left for a person:';
+    if ($moved) {
+        push @lines,
+            '  a fallback key server for the state volumes: a machine that is not a layer host (launch.key_server, hps-key-servers), so that the volumes open when both layer hosts start together',
+            '  the takeover test: power off the active layer host and check that another answers on the service address (hps-op --cred ' . $file . ' hps-ips-check)';
+    }
+    else {
+        push @lines, $p->{skip} ? "  stage 3: skipped ($p->{skip})" : '  stage 3: the boot server has not been moved yet: run the launch again (steps operator, warm, cutover, float)',
+            '  meanwhile: look at the cluster under Manage and status, and keep this boot server running';
+    }
     $self->note($_) for @lines;
     return { status => 'ok', detail => $self->{dry_run} ? 'dry run: reads only' : 'reported' };
 }
@@ -1517,8 +1987,9 @@ sub save_state {
     return;
 }
 
-# migrate_state(STATE): the record of an earlier launch (version 1: 11 steps, the tenth `stage2`) holds steps whose number now names another
-# step. Those records are dropped, so that the steps run, and a launch that was finished is not finished any more.
+# migrate_state(STATE): the record of an earlier launch (version 1: 11 steps, the tenth `stage2`; version 2: 17 steps, the seventeenth `report`)
+# holds steps whose number now names another step. Those records are dropped, so that the steps run, and a launch that was finished is not
+# finished any more.
 sub migrate_state {
     my ( $self, $state ) = @_;
     my %name = map { $_->[0] => $_->[1] } @STEPS;
@@ -1566,9 +2037,9 @@ sub run {
             return $self->finish( [], $EXIT{refused}, 'refused', undef );
         }
     }
-    $state ||= { version => 2, name => $def->{cluster}{name}, digest => $def->{digest}, steps => {}, started => $self->stamp };
+    $state ||= { version => 3, name => $def->{cluster}{name}, digest => $def->{digest}, steps => {}, started => $self->stamp };
     $state->{digest} = $def->{digest};
-    $state->{version} = 2;
+    $state->{version} = 3;
     $self->{state} = $state;
     my $failed;
     my $code = $EXIT{done};
@@ -1585,6 +2056,13 @@ sub run {
         }
         elsif ( $rec && ( $rec->{status} eq 'ok' || $rec->{status} eq 'skipped' ) && !$ALWAYS_RUN{$n} && !$o{restart} && !defined $o{from} ) {
             %res = ( %res, status => 'skipped', detail => "done earlier ($rec->{status}" . ( length( $rec->{detail} // q{} ) ? ": $rec->{detail}" : q{} ) . ')', seconds => 0, earlier => 1 );
+            # a container that was restarted since leaves a window in which the record says the services were started and nothing answers
+            # (not once the cutover was begun: this boot server is stood down and does not answer then)
+            if ( $n == 3 && $to > 3 && !$self->{check_only} && !$state->{steps}{19} ) {
+                my $f = $self->services_still_answer;
+                %res = ( %res, status => 'failed', detail => $f->{detail}, verb => $f->{verb}, out => $f->{out}, refused => 0 ) if $f;
+                $res{seconds} = $self->{now}->() - $t0;
+            }
         }
         else {
             my $method = 'step_' . $name;

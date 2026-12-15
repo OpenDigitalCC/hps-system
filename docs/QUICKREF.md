@@ -1141,7 +1141,7 @@ Operator credentials, run on the IPS.
 
 `hps-cluster-launch FILE [--check] [--dry-run] [--from-step N] [--to-step N] [--json] [--continue] [--restart]`
 : Takes a boot server from nothing to a cluster with its compute hosts assigned, paired and networked, from a definition
-  file (`operator-menu/examples/cluster.conf`, `docs/CLUSTER-LAUNCH.md`). 17 steps (stage 1 and the storage-class machines of stage 2), bounded waits, a record in
+  file (`operator-menu/examples/cluster.conf`, `docs/CLUSTER-LAUNCH.md`). 21 steps (stage 1, the storage-class machines of stage 2 and the move of the boot server to the layer hosts of stage 3), bounded waits, a record in
   `$HPS_CONFIG_BASE/launch/NAME.json` that a plain run resumes from. `--check` is step 1 only; `--dry-run` runs reads only.
   Exit 0 done, 1 a step failed, 2 usage, 3 refused. Run in the boot server container as root; the menu form is
   New cluster, Launch from a definition file.

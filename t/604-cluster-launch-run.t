@@ -32,6 +32,11 @@ sub new {
         # stage 2: the layer hosts, their deploy, their disks, the VMs and the pools
         deploy_delay => 60, vm_delay => 30, auto_restart => 1, no_deploy_boot => {}, bmc => {}, forgotten => {}, addr_held => {}, facts => {},
         vms => [], ext_key_servers => {}, pools => {}, reserved => undef, checked_reserve => undef, pool_fail_first => 0,
+        # stage 3: the operator API and its credential, the float of the layer hosts, the freeze and the stand-down. The credential text holds
+        # a marker that no output and no record may ever hold.
+        listen => undef, api_started => undef, apply_noop => 0, operators => {}, tok => 0, marker => 'SECRET-MARKER-7f3a9c', float => {}, no_archive => 0, archive_id => undef,
+        warm_delay => 120, never_warm => {}, frozen => 0, marked => 0, standdown_at => undef, takeover_delay => 40, takeover_never => 0, active_host => undef,
+        activating_loser => undef, via_op => 0, refresh => {},
         %o,
     }, $class;
     return $self;
@@ -61,6 +66,12 @@ sub tick {
             next if $self->{forgotten}{ mk($m) };
             $self->{hosts}{ mk($m) } = { mac => colon($m), state => 'OFFERED' };
         }
+    }
+    $self->{services} = 1 if defined $self->{services_back_at} && $self->{cluster} && $t >= $self->{services_back_at};    # a restarted container answers again
+    # the layer hosts start the boot server once the old one has stood down and the takeover time has passed: the first float instance wins
+    if ( defined $self->{standdown_at} && !defined $self->{active_host} && !$self->{takeover_never} && $t >= $self->{standdown_at} + $self->{takeover_delay} ) {
+        my ($w) = sort grep { ( $self->{float}{$_}{switch} // q{} ) eq 'on' } keys %{ $self->{float} };
+        $self->{active_host} = $w;
     }
     for my $vm ( @{ $self->{vms} } ) {
         my $k = mk( $vm->{mac} );
@@ -111,7 +122,7 @@ sub handle {
         return ok_out( $json->encode( { cluster => $self->{cluster}, keys => \@keys, derived => [], other => [] } ) );
     }
     if ( $line eq 'hps-ips-check --boot-ready' ) { return $self->{services} ? ok_out("ready\n") : bad_out("not ready\n") }
-    return bad_out("no route to the services\n") if $line =~ /\Ahps-onboard (?:offered|list|show|roles|adopt|ignore|assign)/ && !$self->{services};
+    return bad_out("no route to the services\n") if $line =~ /\Ahps-onboard (?:offered|list|show|roles|adopt|ignore|assign)/ && !$self->{services} && !$self->{via_op};
     if ( $line eq 'cluster-start-services' ) { $self->{services} = 1; return ok_out("started\n") }
     return ok_out( $json->encode( { mode => 'offer', machines => [ grep { $_->{state} eq 'OFFERED' } values %{ $self->{hosts} } ] } ) ) if $line eq 'hps-onboard offered --json';
     return ok_out( $json->encode( [ map { { mac => $_->{mac}, state => $_->{state}, init_ok => undef } } sort { $a->{mac} cmp $b->{mac} } values %{ $self->{hosts} } ] ) )
@@ -260,6 +271,134 @@ sub handle {
     return ok_out("HOST STATE\n") if $line eq 'hps-onboard list --all';
     return ok_out("no issues\n") if $line eq 'hps-issues list';
     return ok_out("summary: 20 PASS, 1 WARN, 0 FAIL\n") if $line eq 'hps-ips-check';
+    return $self->handle_stage3( $line, @a );
+}
+
+#--- stage 3: the operator API, the float, the freeze and the stand-down ------------------------------------------------------------------
+
+sub fstate { my ( $self, $n ) = @_; return $self->{float}{$n} //= { switch => 'off', net => undef, image => undef, enabled_at => undef, unit_on => 0 } }
+
+sub float_ready {
+    my ( $self, $n ) = @_;
+    my $f = $self->fstate($n);
+    return 0 unless $f->{switch} eq 'on' && !$self->{never_warm}{$n};
+    return $self->{t} >= $f->{enabled_at} + $self->{warm_delay} ? 1 : 0;
+}
+
+sub float_lines {
+    my ( $self, $n ) = @_;
+    my $f      = $self->fstate($n);
+    my $active = defined $self->{active_host} && $self->{active_host} eq $n;
+    my $ready  = $active || $self->float_ready($n);
+    my @l = ( 'float: unit hps-ips-float.service ' . ( $f->{unit_on} ? 'active' : 'inactive' ), 'float: role ' . ( $active ? 'active' : $f->{switch} eq 'on' ? 'warm' : 'held' ),
+        "float: switch $f->{switch}   hold no", 'float: decision stay-warm (active-heard host=x) 3s ago', 'float: generation 40   ready ' . ( $ready ? 'yes' : 'no' ) . '   rank 100' );
+    if ( !$ready && $f->{switch} eq 'on' ) {
+        push @l, 'float: missing code: <ips-seed.meta> is not there', 'float: missing image: the image is not in the container store', 'float: missing resources: the delivery is not complete';
+    }
+    push @l, 'float: warm ready: the replica, the code, the image and the resources are there' if !$active && $ready && $f->{switch} eq 'on';
+    return @l;
+}
+
+sub handle_stage3 {
+    my ( $self, $line, @a ) = @_;
+    return defined $self->{listen} ? ok_out("$self->{listen}\n") : bad_out("hps-cluster-config: operator_api_listen is not set\n", 4) if $line eq 'hps-cluster-config get operator_api_listen';
+    if ( $line =~ /\Ahps-cluster-config set operator_api_listen (\S+)\z/ ) { $self->{listen} = $1; $self->{running_keys}{operator_api_listen} = $1; return ok_out("set\n") }
+    if ( $line eq 'hps-operator-api-apply' ) {
+        return bad_out("hps-operator-api-apply: operator_api_listen is unset\n", 3) unless defined $self->{listen};
+        $self->{api_started} = $self->{listen} unless $self->{apply_noop};
+        return ok_out("operator API: https://$self->{listen}:7445\n");
+    }
+    return $self->{api_started} ? ok_out("-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n") : bad_out("hps-operator: no API certificate\n", 4) if $line eq 'hps-operator ca';
+    return ok_out( %{ $self->{operators} } ? join( '', map { sprintf( "%-32s issued 2026-12-15T10:00:00Z\n", $_ ) } sort keys %{ $self->{operators} } ) : "No operator credentials.\n" ) if $line eq 'hps-operator list';
+    if ( $line =~ /\Ahps-operator issue (\S+)\z/ ) {
+        my $n = $1;
+        return { rc => 3, out => '', err => "hps-operator: the name $n has a credential\n" } if $self->{operators}{$n};
+        my $tok = $self->{marker} . '-' . ++$self->{tok};
+        $self->{operators}{$n} = $tok;
+        my $cert = $self->{api_started};
+        return { rc => 0, err => $cert ? '' : "hps-operator: no API certificate yet (/etc/ctrl-exec-dispatcher/hps-api-tls.crt); add it to the credential later with 'hps-operator ca'\n",
+            out => "# HPS operator credential '$n'\nname = $n\nurl = https://" . ( $self->{listen} // '' ) . ":7445\ntoken = $tok\n" . ( $cert ? "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n" : '' ) };
+    }
+    if ( $line =~ /\Ahps-operator revoke (\S+)\z/ ) { return delete $self->{operators}{$1} ? ok_out("revoked $1\n") : bad_out("hps-operator: no credential $1\n", 4) }
+    # a call through the operator API: the credential file, then the answering boot server (this one before the stand-down, a layer host after)
+    if ( $line =~ /\Ahps-op --cred (\S+)(?: --timeout \d+)? (hps-.+)\z/ ) {
+        my ( $file, $rest ) = ( $1, $2 );
+        my @st = stat $file or return bad_out("hps-op: cannot read $file\n", 2);
+        return bad_out( sprintf( "hps-op: %s is mode %04o; a credential must be 0600 or tighter\n", $file, $st[2] & 07777 ), 2 ) if $st[2] & 077;
+        open( my $fh, '<', $file ) or return bad_out("hps-op: cannot read $file\n", 2);
+        my $text = do { local $/; <$fh> };
+        close $fh;
+        my ($tok) = $text =~ /^token = (\S+)/m;
+        return bad_out("hps-op: the API call failed (client exit 1); the tool did not run or its outcome is unknown\n", 70)
+            unless defined $tok && $self->{api_started} && ( $self->{operators}{launch} // q{} ) eq $tok;
+        return bad_out("hps-op: the API call failed (client exit 1); the tool did not run or its outcome is unknown\n", 70)
+            if defined $self->{standdown_at} && ( $self->{takeover_never} || !defined $self->{active_host} );
+        local $self->{via_op} = 1;
+        return $self->handle( split ' ', $rest );
+    }
+    if ( $line =~ /\Ahps-node bundle-refresh (\S+)\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        $self->{refresh}{$1}++;
+        $self->fstate($1)->{unit_on} = 1 if $self->fstate($1)->{switch} eq 'on';
+        return ok_out("refreshed $1\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap ips-net (\S+) --bridge (\S+) --address (\S+) --service-address( --apply)?\z/ ) {
+        my ( $n, $br, $addr, $apply ) = ( $1, $2, $3, $4 );
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        return bad_out("cannot reach the host\n", 1) unless ( $h->{mode} // q{} ) eq 'disk';
+        return bad_out("ips-net refused: hps-ips.service runs on $n\n", 3) if defined $self->{active_host} && $self->{active_host} eq $n;
+        return ok_out("IPS-NET dry run: $br $addr\n") unless $apply;
+        $self->fstate($n)->{net} = "$br $addr";
+        return ok_out("IPS-NET done: the next start of hps-ips.service runs the container on $br as $addr\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap ips-image (\S+)(?: --archive (\S+))?( --apply)?\z/ ) {
+        my ( $n, $arch, $apply ) = ( $1, $2, $3 );
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        return bad_out("ips-image: no boot server image archive is published\n", 4) if $self->{no_archive} || ( defined $arch && defined $self->{archive_id} && $arch ne $self->{archive_id} );
+        return ok_out("IPS-IMAGE dry run: archive\n") unless $apply;
+        $self->fstate($n)->{image} = $arch // 'newest';
+        return ok_out("IPS-IMAGE done: hps-ips.service loads hps-ips:1 from the archive at its next start\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap ips-float (\S+) --enable( --apply)?\z/ ) {
+        my ( $n, $apply ) = ( $1, $2 );
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        my $f = $self->fstate($n);
+        return bad_out("ips-float: no bridge and address set on $n (ips-net)\n", 3) unless $f->{net} && $f->{image};
+        return ok_out("IPS-FLOAT dry run\n") unless $apply;
+        @{$f}{qw(switch enabled_at)} = ( 'on', $self->{t} );
+        return ok_out("IPS-FLOAT done: IPS_FLOAT=on on $n, ips_float=on\n");
+    }
+    if ( $line =~ /\Ahps-bootstrap ips-float (\S+)\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        return ok_out( join( "\n", $self->float_lines($1) ) . "\n" );
+    }
+    if ( $line =~ /\Ahps-bootstrap ips-status (\S+)\z/ ) {
+        my $n = $1;
+        my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
+        my $active = defined $self->{active_host} && $self->{active_host} eq $n;
+        my $unit = $active ? 'active' : ( defined $self->{activating_loser} && $self->{activating_loser} eq $n ) ? 'activating restarts 22' : 'inactive';
+        return ok_out( join( "\n", "unit: hps-ips.service $unit", $self->float_lines($n) ) . "\n" );
+    }
+    if ( $line =~ /\Ahps-state freeze --reason (\S+)\z/ ) {
+        my $already = $self->{frozen};
+        $self->{frozen} = 1;
+        return ok_out( 'hps-state: ' . ( $already ? 'already ' : '' ) . "frozen since 2026-12-15T10:00:00Z by root (reason $1); generation 41\n" );
+    }
+    return ok_out("hps-state: every target holds the generation 41\n") if $line eq 'hps-state push';
+    return ok_out( $self->{frozen} ? "frozen: since 2026-12-15T10:00:00Z by root (reason cutover); every target holds the frozen generation\n" : "not frozen\n" ) if $line eq 'hps-state status';
+    if ( $line eq 'hps-state thaw' ) {
+        my $was = $self->{frozen};
+        $self->{frozen} = 0;
+        return ok_out( $was ? "hps-state: thawed; generation 42\n" : "hps-state: not frozen\n" );
+    }
+    if ( $line =~ /\Ahps-bootstrap ips-standdown( --unfrozen-ok)?( --apply)?\z/ ) {
+        my ( $ok, $apply ) = ( $1, $2 );
+        return bad_out("hps-ips-standdown: this boot server is not frozen: a change of the state after the last seed would be lost\n", 3) unless $self->{frozen} || $ok;
+        my $out = $self->{marked} ? "IPS-STANDDOWN already marked: /srv/hps-config/STANDDOWN\n" : '';
+        return ok_out( $out . "IPS-STANDDOWN plan: stop 11 programs\nIPS-STANDDOWN dry run: nothing changed; add --apply to act\n" ) unless $apply;
+        @{$self}{qw(marked standdown_at services)} = ( 1, $self->{t}, 0 );
+        return ok_out( $out . "IPS-STANDDOWN done: 11 programs stopped; the mark is written\n" );
+    }
     return bad_out("the fake does not know: $line\n", 99);
 }
 
@@ -296,7 +435,7 @@ sub launch {
     my $dir = $o{dir} // "$tmp/run$seq";
     mkdir $dir unless -d $dir;
     my $path = "$dir/cluster.conf";
-    unless ( $o{keep_file} ) { open( my $fh, '>', $path ) or die; print {$fh} $text; close $fh }
+    unless ( $o{keep_file} ) { ( my $t = $text ) =~ s/\@DIR\@/$dir/g; open( my $fh, '>', $path ) or die; print {$fh} $t; close $fh }
     my ( $def, $err ) = HPS::ClusterLaunch::parse_file($path);
     $def->{errors} = $err;
     my $out = q{};
@@ -306,7 +445,7 @@ sub launch {
         def => $def, runner => $fake->runner, out => $oh, dry_run => $o{dry_run}, json => $o{json}, config_base => "$dir/config",
         now => sub { $$clock }, sleep => sub { $$clock += $_[0] }, poll => $o{poll} // 10, note_every => 1e9,
         wait_audit => $o{wait_audit} // $def->{wait_audit}, wait_pair => $o{wait_pair} // $def->{wait_pair}, wait_services => $o{wait_services} // 60,
-        ( map { exists $o{$_} ? ( $_ => $o{$_} ) : () } qw(wait_deploy_boot wait_disk_boot wait_vm) ),
+        ( map { exists $o{$_} ? ( $_ => $o{$_} ) : () } qw(wait_deploy_boot wait_disk_boot wait_vm wait_warm wait_takeover) ),
     );
     my $rc = $l->run( map { exists $o{$_} ? ( $_ => $o{$_} ) : () } qw(from to restart continue check_only) );
     close $oh;
@@ -322,6 +461,10 @@ my %NET  = ( network_cidr => '192.0.2.0/24' );
 # stage2_fake(%o): a fake with five machines, two of them storage-class, and the network the layer hosts are on
 sub stage2_fake { return FakeProduct->new( macs => [ @M{ 1 .. 5 } ], running_keys => {%NET}, @_ ) }
 
+# the file keys of a launch that moves the boot server (stage 3): the service address and a credential file inside the test's directory
+my $S3 = "service_address = 192.0.2.2\nlaunch.operator_credential = \@DIR\@/operator/lab-launch.cred\n";
+sub stage3_fake { return stage2_fake( running_keys => { %NET, network_service_address => '192.0.2.2' }, @_ ) }
+
 #--- the happy path -----------------------------------------------------------------------------------------------------------------
 
 {
@@ -329,8 +472,9 @@ sub stage2_fake { return FakeProduct->new( macs => [ @M{ 1 .. 5 } ], running_key
     my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => [ @TCH3, @SCH2 ] ), $f );
     is( $rc, 0, 'a launch from nothing finishes with exit 0' ) or diag $out;
     my @lines = grep { /^step / } split /\n/, $out;
-    is( scalar @lines, 17, 'one progress line for each of the 17 steps' );
-    like( $lines[$_ - 1], qr/\Astep $_ \S+ \.\.\. (?:ok|skipped) \(\d+\.\ds\)/, "step $_ has the line form step N name ... status (seconds)" ) for 1 .. 17;
+    is( scalar @lines, 21, 'one progress line for each of the 21 steps' );
+    like( $lines[$_ - 1], qr/\Astep $_ \S+ \.\.\. (?:ok|skipped) \(\d+\.\ds\)/, "step $_ has the line form step N name ... status (seconds)" ) for 1 .. 21;
+    like( step_line( $out, $_ ), qr/step $_ \S+ \.\.\. skipped .*stage 3 is skipped: the cluster has no service address/, "step $_ is skipped: the file has no service address" ) for 17 .. 20;
     like( step_line( $out, 1 ), qr/step 1 check \.\.\. ok .*5 host\(s\): 3 for stage 1, 2 for stage 2/, 'step 1' );
     like( step_line( $out, 2 ), qr/step 2 create \.\.\. ok .*created the cluster lab/, 'step 2 creates the cluster' );
     like( step_line( $out, 3 ), qr/step 3 services \.\.\. ok .*started/, 'step 3 starts the services' );
@@ -347,13 +491,14 @@ sub stage2_fake { return FakeProduct->new( macs => [ @M{ 1 .. 5 } ], running_key
     like( step_line( $out, 14 ), qr/step 14 hostvm \.\.\. ok .*added bsl-001 sch-1, bsl-002 sch-2/, 'step 14 adds the host VMs' );
     like( step_line( $out, 15 ), qr/step 15 storagevm \.\.\. ok .*storage host sch-1 sch-001, sch-2 sch-002/, 'step 15 onboards the VMs' );
     like( step_line( $out, 16 ), qr/step 16 pool \.\.\. ok .*created sch-001 lab, sch-002 lab/, 'step 16 makes the pools' );
-    like( step_line( $out, 17 ), qr/step 17 report \.\.\. ok/, 'step 17' );
+    like( step_line( $out, 21 ), qr/step 21 report \.\.\. ok/, 'step 21' );
     like( $out, qr/restart bsl-001 \(52:54:00:00:01:04\) now: it boots from its disk/, 'the person is told to restart the machine' );
     like( $out, qr/layer host bsl-001 \(52:54:00:00:01:04, 192\.0\.2\.30\): storage host VM sch-1 \(sch-001\), pool lab/, 'the report lists layer host, VM and pool' );
     like( $out, qr/hps-ips-check: summary: 20 PASS, 1 WARN, 0 FAIL/, 'the report has the check summary line' );
-    like( $out, qr/What is left for a person:\n\s+stage 3: .*not built\n\s+meanwhile:/, 'and the lines of what is left name stage 3 only' );
+    like( $out, qr/What is left for a person:\n\s+stage 3: skipped \(the cluster has no service address.*\)\n\s+meanwhile:/, 'and the lines of what is left say that stage 3 was skipped' );
+    unlike( $out, qr/not built/, 'nothing is said to be not built' );
     unlike( $out, qr/key servers: .*not built/, 'the key servers are built' );
-    like( $out, qr/launch finished: 17 step\(s\) ok, 0 skipped/, 'the closing line' );
+    like( $out, qr/launch finished: 17 step\(s\) ok, 4 skipped/, 'the closing line' );
     is_deeply( $f->{reserved}, [ '192.0.2.30', '192.0.2.31' ], 'the addresses of the storage-class machines are reserved at create' );
     is_deeply( $f->{checked_reserve}, '192.0.2.30,192.0.2.31', '... and given to the check of the answers' );
     is_deeply( $f->{deploys}{'bsl-001'}, { boot => 'virtio-BIG01', data => ['virtio-SMALL01'], address => '192.0.2.30/24', nic => $M{4} }, 'the deploy has the disks, the address with the prefix and the NIC' );
@@ -378,8 +523,8 @@ sub stage2_fake { return FakeProduct->new( macs => [ @M{ 1 .. 5 } ], running_key
         [ 'net-up tch-001 --dry-run', 'net-up tch-001', 'net-status tch-001', 'net-up tch-002 --dry-run' ], 'dry run, real, status, for each host' );
     my $state = decode_json( slurp("$dir/config/launch/lab.json") );
     is( $state->{finished}, 1, 'the record says finished' );
-    is_deeply( [ map { $state->{steps}{$_}{status} } 1 .. 17 ], [ ('ok') x 17 ], 'and holds every step' );
-    is( $state->{version}, 2, 'the record is of the 17 step version' );
+    is_deeply( [ map { $state->{steps}{$_}{status} } 1 .. 21 ], [ ('ok') x 16, ('skipped') x 4, 'ok' ], 'and holds every step, the four of stage 3 skipped' );
+    is( $state->{version}, 3, 'the record is of the 21 step version' );
     is( ( stat "$dir/config/launch/lab.json" )[2] & 07777, 0600, 'the record is private' );
     # a second launch of the finished cluster: the steps of the record are not run again
     my $before = scalar @{ $f->{calls} };
@@ -415,7 +560,7 @@ sub stage2_fake { return FakeProduct->new( macs => [ @M{ 1 .. 5 } ], running_key
     like( $out, qr/would run: hps-menu-newcluster file-create --file=\S+ --no-start/, 'the create it would run' );
     like( $out, qr/would run: cluster-start-services/, 'the services it would start' );
     like( $out, qr/would run \(assign has no dry run\)/, 'assign has no dry run: it prints the command' ) if 0;
-    like( $out, qr/step 17 report \.\.\. ok .*dry run: reads only/, 'the report is reads' );
+    like( $out, qr/step 21 report \.\.\. ok .*dry run: reads only/, 'the report is reads' );
     like( $out, qr/launch dry run finished/, 'the closing line says dry run' );
     is( $f->count(qr/\Ahps-ips-check\z/), 0, 'the full hps-ips-check is not run in a dry run (the readiness read is)' );
 }
@@ -812,7 +957,7 @@ for my $c (@S2FAILS) {
     like( step_line( $out, 11 ), qr/step 11 deploy \.\.\. ok/, '  and step 11 the deploy' );
     is( $f->count(qr/\Ahps-onboard assign \S+ --type TCH/), 3, '  and stage 1 did not run again' );
     $state = decode_json( slurp($sf) );
-    is( $state->{version}, 2, '  the record is of version 2 now' );
+    is( $state->{version}, 3, '  the record is of version 3 now' );
     is( $state->{finished}, 1, '  and finished' );
     # --from-step by name
     ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 'deploy', to => 'diskboot' );
@@ -904,8 +1049,8 @@ for my $c (@S2FAILS) {
     is( $rc, 0, '--json: exit 0' );
     my $d = decode_json($out);
     is( $d->{result}, 'done', '  the document says done' );
-    is( scalar @{ $d->{steps} }, 17, '  with all the steps' );
-    is_deeply( [ map { $_->{n} } @{ $d->{steps} } ], [ 1 .. 17 ], '  in order' );
+    is( scalar @{ $d->{steps} }, 21, '  with all the steps' );
+    is_deeply( [ map { $_->{n} } @{ $d->{steps} } ], [ 1 .. 21 ], '  in order' );
     unlike( $out, qr/^step /m, '  and no progress lines' );
     $f = FakeProduct->new( macs => [ @M{ 1 .. 3 } ] );
     $f->{fail}{'hps-onboard adopt'} = 1;
@@ -957,11 +1102,11 @@ EOS
     like( $out, qr/\Astep 1 check \.\.\. ok \(\d+\.\ds\) 3 host\(s\): 3 for stage 1\nlaunch check finished: 1 step\(s\) ok, 0 skipped/, '  and prints the step line and the closing line' );
     ( $rc, $out ) = $cli->();
     is( $rc, 2, 'no file: usage, exit 2' );
-    ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', '18' );
-    is( $rc, 2, '--from-step 18: usage' );
+    ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', '22' );
+    is( $rc, 2, '--from-step 22: usage' );
     ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', 'nonsense' );
     is( $rc, 2, '--from-step with a name that is no step: usage' );
-    like( $out, qr/or the name of a step \(check, create, .*, pool, report\)/, '  it lists the names' );
+    like( $out, qr/or the name of a step \(check, create, .*, pool, operator, warm, cutover, float, report\)/, '  it lists the names' );
     ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', 'pool', '--to-step', 'deploy' );
     is( $rc, 2, '--from-step pool after --to-step deploy: usage' );
     ( $rc, $out ) = $cli->( "$d/c.conf", '--from-step', '5', '--to-step', '3' );
@@ -1025,6 +1170,381 @@ EOS
     is( scalar grep( { !/role is empty/ } @{$e2} ), 0, '  and nothing else is' );
     eval { $l->save($tmp) };
     like( $@, qr/is a directory/, 'a directory is not overwritten' );
+}
+
+#--- stage 3: the boot server moves to the layer hosts -----------------------------------------------------------------------------------------
+
+sub s3file { my (%o) = @_; return file_text( extra => $S3 . ( $o{extra} // q{} ), hosts => $o{hosts} // \@SCH2 ) }
+sub call_index { my ( $f, $re ) = @_; my @i = grep { join( ' ', @{ $f->{calls}[$_] } ) =~ $re } 0 .. $#{ $f->{calls} }; return @i }
+sub s3_set_up { my ( $f, %o ) = @_; my @r = launch( s3file(%o), $f, to => $o{to} // 16 ); is( $r[0], 0, 'set-up: stages 1 and 2 are done' ) or diag $r[1]; return @r }
+
+{
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc, $out, $l, $path, $dir ) = launch( s3file(), $f );
+    is( $rc, 0, 'stage 3: a launch with two layer hosts and a service address finishes' ) or diag $out;
+    my $cred = "$dir/operator/lab-launch.cred";
+    like( step_line( $out, 17 ), qr/step 17 operator \.\.\. ok .*operator_api_listen 192\.0\.2\.2; operator API on 192\.0\.2\.2; credential \Q$cred\E; hps-op answers/, 'step 17 sets the address, applies it and makes the credential' );
+    like( step_line( $out, 18 ), qr/step 18 warm \.\.\. ok .*prepared bsl-001, bsl-002; warm and ready/, 'step 18 makes both layer hosts warm' );
+    like( step_line( $out, 19 ), qr/step 19 cutover \.\.\. ok .*frozen, pushed, stood down; the boot server answers on 192\.0\.2\.2; thawed/, 'step 19 moves the boot server' );
+    like( step_line( $out, 20 ), qr/step 20 float \.\.\. ok .*active bsl-001; warm bsl-002/, 'step 20 reads one active host and one warm' );
+    like( step_line( $out, 21 ), qr/step 21 report \.\.\. ok/, 'step 21' );
+    like( $out, qr/launch finished: 18 step\(s\) ok, 3 skipped/, 'the closing line (steps 7 to 9 have nothing to do)' );
+    # the commands, in the order of the proven runs
+    my @ord = map { ( call_index( $f, $_ ) )[0] } (
+        qr/\Ahps-cluster-config set operator_api_listen 192\.0\.2\.2\z/, qr/\Ahps-operator-api-apply\z/, qr/\Ahps-operator issue launch\z/,
+        qr/\Ahps-node bundle-refresh bsl-001\z/, qr/\Ahps-bootstrap ips-net bsl-001 /, qr/\Ahps-bootstrap ips-image bsl-001 /, qr/\Ahps-bootstrap ips-float bsl-001 --enable --apply\z/,
+        qr/\Ahps-state freeze --reason cutover\z/, qr/\Ahps-state push\z/, qr/\Ahps-state status\z/, qr/\Ahps-bootstrap ips-standdown --apply\z/, qr/\Ahps-op --cred \S+ hps-state thaw\z/ );
+    is( scalar( grep { defined } @ord ), 12, 'every command of the proven sequence was run' );
+    is_deeply( [ sort { $a <=> $b } grep { defined } @ord ], [ grep { defined } @ord ], '  in that order' );
+    is( $f->count(qr/\Ahps-bootstrap ips-net bsl-00\d --bridge br-prov --address 192\.0\.2\.2\/24 --service-address --apply\z/), 2, 'the service address goes on the boot bridge of each layer host with its prefix' );
+    is( $f->count(qr/\Ahps-bootstrap ips-image bsl-00\d --apply\z/), 2, 'the image: the newest archive when none is named' );
+    is( $f->count(qr/\Ahps-bootstrap ips-float bsl-00\d --enable --apply\z/), 2, 'the float switch on both' );
+    is( $f->count(qr/\Ahps-node bundle-refresh bsl-001\z/), 2, 'a layer host is refreshed before and after' );
+    ok( $f->{marked} && !$f->{frozen} && $f->{active_host} eq 'bsl-001', 'this boot server is stood down, the state is thawed, bsl-001 serves' );
+    is( $f->count(qr/\Ahps-op --cred \S+ hps-state thaw\z/), 1, 'the thaw went through the operator API' );
+    is( $f->count(qr/\Ahps-state thaw\z/), 0, '  and not locally' );
+    # the credential: a file of mode 0600 in a directory of mode 0700, never anywhere else
+    is( ( stat $cred )[2] & 07777, 0600, 'the credential file is private' );
+    is( ( stat "$dir/operator" )[2] & 07777, 0700, '  and so is its directory' );
+    like( slurp($cred), qr/^token = SECRET-MARKER-7f3a9c-1$/m, '  and holds what hps-operator issue printed' );
+    unlike( $out, qr/SECRET-MARKER/, 'the credential is not in the output' );
+    unlike( slurp("$dir/config/launch/lab.json"), qr/SECRET-MARKER/, '  nor in the record' );
+    unlike( join( "\n", map { "@{$_}" } @{ $f->{calls} } ), qr/SECRET-MARKER/, '  nor in any command' );
+    my $st = decode_json( slurp("$dir/config/launch/lab.json") );
+    is_deeply( [ map { $st->{steps}{$_}{status} } 17 .. 21 ], [ ('ok') x 5 ], 'the record holds the five steps' );
+    like( $st->{steps}{17}{detail}, qr/credential \Q$cred\E/, '  the record has the path of the credential' );
+    # the report
+    like( $out, qr/^\s+The boot server \(stage 3\):\n\s+active: bsl-001\n\s+warm: bsl-002\n\s+service address: 192\.0\.2\.2\n\s+operator credential file: \Q$cred\E\n\s+reach the boot server from this machine: hps-op --cred \Q$cred\E TOOL .*this container stays stood down/m, 'the report names the active host, the warm host, the address and the credential file' );
+    like( $out, qr/What is left for a person:\n\s+a fallback key server for the state volumes.*\n\s+the takeover test: power off the active layer host/, '  and what is left for a person' );
+    like( $out, qr/hps-ips-check: summary: 20 PASS/, '  and the check summary, read through the operator API' );
+    ok( scalar( call_index( $f, qr/\Ahps-op --cred \S+ hps-onboard list --all\z/ ) ), '  the reads of the report go through hps-op after the move' );
+    # a second launch changes nothing
+    my $before = scalar @{ $f->{calls} };
+    my ( $rc2, $out2 ) = launch( q{}, $f, dir => $dir, keep_file => 1 );
+    is( $rc2, 0, 'a launch that is repeated succeeds' );
+    like( step_line( $out2, 19 ), qr/step 19 cutover \.\.\. skipped .*done earlier/, '  and does not cut over again' );
+    is( $f->count(qr/\Ahps-state freeze /), 1, '  one freeze in all' );
+}
+
+#--- stage 3 is skipped, and --check says so ------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc, $out ) = launch( file_text( extra => "launch.key_server = http://192.0.2.40:7500\n$S3", hosts => [ $SCH2[0] ] ), stage3_fake( macs => [ $M{4} ], ext_key_servers => { 'http://192.0.2.40:7500' => 1 } ) );
+    is( $rc, 0, 'one layer host: the launch finishes' ) or diag $out;
+    like( step_line( $out, $_ ), qr/step $_ \S+ \.\.\. skipped .*stage 3 is skipped: fewer than two storage-class machines in the file \(1\)/, "  step $_ is skipped, with the reason" ) for 17 .. 20;
+    my $g = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc, $out ) = launch( s3file( extra => "launch.move = no\n" ), $g );
+    is( $rc, 0, 'launch.move = no: the launch finishes' ) or diag $out;
+    like( step_line( $out, $_ ), qr/step $_ \S+ \.\.\. skipped .*stage 3 is skipped: launch\.move = no/, "  step $_ is skipped" ) for 17 .. 20;
+    is( scalar( grep { /\Ahps-(?:operator|op|state|cluster-config set)/ } map { $_->[0] eq 'hps-cluster-config' ? "@{$_}" : $_->[0] } @{ $g->{calls} } ), 0, '  and nothing of stage 3 was run' );
+    like( $out, qr/stage 3: skipped \(launch\.move = no/, '  the report says so' );
+    ( $rc, $out ) = launch( file_text( extra => "launch.key_server = http://192.0.2.40:7500\n", hosts => [ $SCH2[0] ] ), stage2_fake(), check_only => 1, to => 1 );
+    like( $out, qr/stage 3 is skipped: the cluster has no service address/, '--check says that stage 3 is skipped' );
+    ( $rc, $out ) = launch( s3file( extra => "launch.move = no\n" ), stage2_fake(), check_only => 1, to => 1 );
+    like( $out, qr/stage 3 is skipped: launch\.move = no/, '  for launch.move = no' );
+    ( $rc, $out ) = launch( s3file(), stage3_fake(), check_only => 1, to => 1 );
+    is( $rc, 0, '--check on a file that moves the boot server' ) or diag $out;
+    like( $out, qr/stage 3: the boot server moves to bsl-001, bsl-002 and answers on the service address 192\.0\.2\.2/, '  says where it moves' );
+}
+
+#--- stage 3: the dry run changes nothing ---------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($f);
+    my $before_state = slurp("$dir/config/launch/lab.json");
+    $f->{calls} = [];
+    my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, dry_run => 1, from => 17 );
+    is( $rc, 0, 'stage 3, a dry run' ) or diag $out;
+    is( scalar( $f->write_calls ), 0, '  runs no verb that changes something' ) or diag join "\n", map { "@{$_}" } $f->write_calls;
+    like( $out, qr/would run: hps-cluster-config set operator_api_listen 192\.0\.2\.2/, '  the address of the API it would set' );
+    like( $out, qr/would run: hps-operator-api-apply/, '  the apply of the API' );
+    like( $out, qr/would run: hps-operator issue launch and keep its output in \Q$dir\E\/operator\/lab-launch\.cred \(mode 0600, never printed\)/, '  the credential it would make' );
+    like( $out, qr/would run: hps-node bundle-refresh bsl-001\n.*would run: hps-bootstrap ips-net bsl-001 --bridge br-prov --address 192\.0\.2\.2\/24 --service-address --apply/s, '  the warm-up of a layer host' );
+    like( $out, qr/would run: hps-bootstrap ips-float bsl-002 --enable --apply/, '  the float switch' );
+    like( $out, qr/would wait up to 3600 seconds for warm ready: bsl-001, bsl-002/, '  the wait for the warm hosts' );
+    like( $out, qr/would run: hps-state freeze --reason cutover/, '  the freeze' );
+    like( $out, qr/would run: hps-bootstrap ips-standdown --apply/, '  the stand-down' );
+    like( $out, qr/would wait up to 600 seconds for hps-op --cred \S+ --timeout 20 hps-ips-check to answer on 192\.0\.2\.2, then run: hps-op --cred \S+ hps-state thaw/, '  the wait for the takeover and the thaw' );
+    ok( $f->count(qr/\Ahps-bootstrap ips-net bsl-001 --bridge br-prov --address 192\.0\.2\.2\/24 --service-address\z/), '  the dry run of the verbs themselves is run' );
+    ok( !-e "$dir/operator", '  no credential file or directory was made' );
+    is( slurp("$dir/config/launch/lab.json"), $before_state, '  and the record is as it was' );
+    ok( !defined $f->{listen} && !$f->{marked} && !$f->{frozen} && !defined $f->{standdown_at} && !grep( { $_->{switch} eq 'on' } values %{ $f->{float} } ) && !%{ $f->{operators} },
+        '  and the product is as it was' );
+    # the default of the credential file is in the dry run
+    my $g = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rcg, $outg, $lg, $pg, $dirg ) = launch( file_text( extra => "service_address = 192.0.2.2\n", hosts => \@SCH2 ), $g, to => 16 );
+    ( $rc, $out ) = launch( q{}, $g, dir => $dirg, keep_file => 1, dry_run => 1, from => 17, to => 17 );
+    like( $out, qr{and keep its output in /srv/operator/lab-launch\.cred}, 'the credential file defaults to /srv/operator/NAME-launch.cred' );
+}
+
+#--- stage 3: the credential ------------------------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($f);
+    my $cred = "$dir/operator/lab-launch.cred";
+    ( my $rc, my $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 17, to => 17 );
+    is( $rc, 0, 'the credential step' ) or diag $out;
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 17, to => 17 );
+    like( step_line( $out, 17 ), qr/step 17 operator \.\.\. skipped .*the operator credential \Q$cred\E works/, 'a credential that works is kept' );
+    is( $f->count(qr/\Ahps-operator issue /), 1, '  and none is issued again' );
+    # a file that is gone, a credential of that name that is listed: it is revoked and issued again
+    unlink $cred;
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 17, to => 17 );
+    is( $rc, 0, 'the file is gone and the name is listed' ) or diag $out;
+    is( $f->count(qr/\Ahps-operator revoke launch\z/), 1, '  the old credential is revoked' );
+    is( $f->count(qr/\Ahps-operator issue launch\z/), 2, '  and a new one is issued' );
+    is( $f->count(qr/\Ahps-operator-api-apply\z/), 1, '  the API is not restarted for it' );
+    is( ( stat $cred )[2] & 07777, 0600, '  the new file is private' );
+    # a file that does not work (its token is no longer the credential's)
+    $f->{operators}{launch} = 'another-token';
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 17, to => 17 );
+    is( $rc, 0, 'a file whose token is not valid' ) or diag $out;
+    is( $f->count(qr/\Ahps-operator revoke launch\z/), 2, '  is revoked and issued again' );
+    unlike( $out, qr/SECRET-MARKER/, 'the credential is not in the output' );
+    unlike( slurp("$dir/config/launch/lab.json"), qr/SECRET-MARKER/, '  nor in the record' );
+    # the files in the directory: the credential only
+    opendir( my $dh, "$dir/operator" ) or die;
+    is_deeply( [ sort grep { !/\A\.\.?\z/ } readdir $dh ], ['lab-launch.cred'], 'no temporary file is left' );
+    closedir $dh;
+}
+{
+    # an issue that fails leaves no file; an API that is not applied says that a restart is needed
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($f);
+    $f->{fail}{'hps-operator issue'} = 1;
+    my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 17, to => 17 );
+    is( $rc, 1, 'hps-operator issue fails: exit 1' );
+    like( $out, qr/^step 17 operator \.\.\. failed .*the credential was not issued \(exit 1\)/m, '  the step says so' );
+    ok( !-e "$dir/operator/lab-launch.cred", '  and no credential file is left' );
+    delete $f->{fail}{'hps-operator issue'};
+    my $g = stage3_fake( macs => [ @M{ 4, 5 } ], apply_noop => 1 );
+    ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($g);
+    ( $rc, $out ) = launch( q{}, $g, dir => $dir, keep_file => 1, from => 17, to => 17 );
+    is( $rc, 1, 'an API that is not applied: exit 1' );
+    like( $out, qr/^step 17 operator \.\.\. failed .*the operator API has no certificate yet.*the API is not listening on 192\.0\.2\.2\. Restart the boot server container now, then run the launch again/m, '  the step says that the container is to be restarted' );
+    ok( !-e "$dir/operator/lab-launch.cred", '  and the credential without the certificate is not kept' );
+    is( scalar( keys %{ $g->{operators} } ), 0, '  it is revoked' );
+    unlike( $out, qr/SECRET-MARKER/, '  and it was never printed' );
+    $g->{apply_noop} = 0;
+    ( $rc, $out ) = launch( q{}, $g, dir => $dir, keep_file => 1, from => 17, to => 17 );
+    is( $rc, 0, '  after the restart the step passes' ) or diag $out;
+    # an API that answers on no certificate that works: the proof fails with the distinct message
+    my $h = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($h);
+    $h->{fail}{'hps-op --cred'} = 70;
+    ( $rc, $out ) = launch( q{}, $h, dir => $dir, keep_file => 1, from => 17, to => 17, wait_services => 30 );
+    is( $rc, 1, 'hps-op does not answer after the credential is made: exit 1' );
+    like( $out, qr/^step 17 operator \.\.\. failed .*hps-op --cred \S+ hps-ips-check does not answer after 30 seconds\. The API listens on 192\.0\.2\.2 only after the services restart: restart the boot server container now, then run the launch again/m, '  with the distinct message' );
+    # an address of the API that is not the service address
+    my $i = stage3_fake( macs => [ @M{ 4, 5 } ], listen => '192.0.2.99' );
+    ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($i);
+    ( $rc, $out ) = launch( q{}, $i, dir => $dir, keep_file => 1, from => 17, to => 17 );
+    is( $rc, 1, 'operator_api_listen is another address: exit 1' );
+    like( $out, qr/operator_api_listen is 192\.0\.2\.99 and the service address is 192\.0\.2\.2/, '  the step says what to set' );
+}
+
+#--- stage 3: the warm wait -----------------------------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ], never_warm => { 'bsl-002' => 1 } );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($f);
+    my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 17, wait_warm => 200 );
+    is( $rc, 1, 'a layer host that does not get warm: exit 1' );
+    like( $out, qr/^step 18 warm \.\.\. failed .*after 200 seconds these layer hosts are not warm and ready: bsl-002: missing code: .*; missing image: .*; missing resources: /m, '  the step shows the missing lines' );
+    like( $out, qr/^      bsl-002: missing code: /m, '  and the end of the output has them' );
+    cmp_ok( $f->{t}, '<=', 900, '  the wait stopped at its bound on the clock of the test' );
+    unlike( $out, qr/^step 19 /m, '  and nothing runs after it' );
+    is( $f->count(qr/\Ahps-state freeze/), 0, '  the state was not frozen' );
+    delete $f->{never_warm}{'bsl-002'};
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1 );
+    is( $rc, 0, '  put right, the launch finishes' ) or diag $out;
+    is( $f->count(qr/\Ahps-bootstrap ips-net bsl-001 .* --apply\z/), 1, '  the first layer host was not prepared again' );
+    is( $f->count(qr/\Ahps-bootstrap ips-net bsl-002 .* --apply\z/), 1, '  nor the second' );
+    # no image archive
+    my $g = stage3_fake( macs => [ @M{ 4, 5 } ], no_archive => 1 );
+    ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($g);
+    ( $rc, $out ) = launch( q{}, $g, dir => $dir, keep_file => 1, from => 17 );
+    is( $rc, 1, 'no image archive is published: exit 1' );
+    like( $out, qr/^step 18 warm \.\.\. failed .*bsl-001: the boot server image was not named \(exit 4\): no boot server image archive is published; it must be in packages\/cnh \(put it there with hps-bootstrap image-import\)/m, '  the step says where it must be' );
+    # an archive named in the file
+    my $h = stage3_fake( macs => [ @M{ 4, 5 } ], archive_id => 'abc123def456' );
+    ( $rc, $out ) = launch( s3file( extra => "launch.ips_image_archive = ABC123DEF456\nlaunch.boot_bridge = br-boot\n" ), $h );
+    is( $rc, 0, 'an archive and a bridge named in the file' ) or diag $out;
+    is( $h->count(qr/\Ahps-bootstrap ips-image bsl-00\d --archive abc123def456 --apply\z/), 2, '  the archive is given to ips-image' );
+    is( $h->count(qr/\Ahps-bootstrap ips-net bsl-00\d --bridge br-boot --address /), 2, '  and the bridge to ips-net' );
+}
+
+#--- stage 3: the cutover, the way back, the resume ------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ], takeover_never => 1 );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($f);
+    my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 17, wait_takeover => 100 );
+    is( $rc, 1, 'no layer host answers on the service address: exit 1' );
+    like( $out, qr/^step 19 cutover \.\.\. failed .*after 100 seconds no boot server answers on 192\.0\.2\.2 through the operator API\./m, '  the step says so' );
+    like( $out, qr/The way back, in this container: hps-bootstrap ips-standdown --resume --apply, then hps-state thaw\. The launch does not run them\./, '  and names the way back' );
+    is( $f->count(qr/ips-standdown --resume/), 0, '  the launch does not run the resume' );
+    is( $f->count(qr/hps-state thaw/), 0, '  nor the thaw' );
+    ok( $f->{marked} && $f->{frozen}, '  this boot server stays stood down and the state frozen' );
+    cmp_ok( $f->{t}, '<=', 900, '  the wait ended at its bound on the clock of the test' );
+    my $state = decode_json( slurp("$dir/config/launch/lab.json") );
+    is( $state->{steps}{19}{status}, 'failed', '  the record says failed' );
+    unlike( $out . slurp("$dir/config/launch/lab.json"), qr/SECRET-MARKER/, '  and the credential is in neither' );
+    # resume: this boot server is stood down already, so the launch goes straight to the wait
+    $f->{takeover_never} = 0;
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1 );
+    is( $rc, 0, 'the resume after a stand-down' ) or diag $out;
+    like( step_line( $out, 19 ), qr/step 19 cutover \.\.\. ok .*already stood down; the boot server answers on 192\.0\.2\.2; thawed/, '  goes straight to the wait and the thaw' );
+    is( $f->count(qr/\Ahps-state freeze /), 1, '  nothing is frozen again' );
+    is( $f->count(qr/\Ahps-bootstrap ips-standdown --apply\z/), 1, '  and nothing is stood down again' );
+    is( $f->count(qr/\Ahps-state push\z/), 1, '  or pushed' );
+    like( step_line( $out, 20 ), qr/step 20 float \.\.\. ok .*active bsl-001; warm bsl-002/, '  the float step follows' );
+}
+{
+    # a failure at each verb of the cutover, and the resume
+    my @c = (
+        [ 'the freeze',     'hps-state freeze',                          qr/the freeze failed \(exit 1\)/ ],
+        [ 'the push',       'hps-state push',                            qr/the push of the frozen state failed \(exit 1\)\. The state is frozen: hps-state thaw undoes that/ ],
+        [ 'the stand-down', 'hps-bootstrap ips-standdown --apply',       qr/the stand-down failed \(exit 1\)\. hps-bootstrap ips-standdown --resume --apply is the way back, then hps-state thaw/ ],
+        [ 'the thaw',       'hps-state thaw',                            qr/the thaw of the new boot server failed \(exit 1\)\. Run it again: hps-op --cred \S+ hps-state thaw/ ],
+    );
+    for my $c (@c) {
+        my ( $what, $key, $text ) = @{$c};
+        my $f = stage3_fake( macs => [ @M{ 4, 5 } ] );
+        my ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($f);
+        ( $rc0, $out0 ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 17, to => 18 );
+        $f->{fail}{$key} = 1;
+        my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 19, to => 19 );
+        is( $rc, 1, "a failure of $what: exit 1" );
+        like( $out, qr/^step 19 cutover \.\.\. failed/m, '  the step is named' );
+        like( $out, $text, '  the text says what stands' );
+        delete $f->{fail}{$key};
+        ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 19, to => 20 );
+        is( $rc, 0, '  put right, the step is run again and passes' ) or diag $out;
+        ok( !$f->{frozen} && $f->{marked} && defined $f->{active_host}, '  the boot server has moved' );
+        is( $f->count(qr/\Ahps-bootstrap ips-standdown --apply\z/), 1 + ( $what eq 'the stand-down' ? 1 : 0 ), '  and was stood down once' );
+    }
+    # the move was made and the state is not frozen: the step is done, whatever the mark says
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = launch( s3file(), $f );
+    is( $rc0, 0, 'set-up: the whole launch' );
+    @{$f}{qw(marked frozen)} = ( 0, 0 );
+    $f->{calls} = [];
+    my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 19, to => 19 );
+    like( step_line( $out, 19 ), qr/step 19 cutover \.\.\. skipped .*the boot server already runs on bsl-001 and the state is not frozen/, 'no freeze and a layer host active: the step is done' );
+    is( $f->count(qr/\Ahps-state freeze/), 0, '  nothing is frozen' );
+}
+
+#--- stage 3: the float step ----------------------------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ], activating_loser => 'bsl-002' );
+    my ( $rc, $out, $l, $p, $dir ) = launch( s3file(), $f );
+    is( $rc, 0, 'a host that lost the election and whose unit retries: the launch finishes' ) or diag $out;
+    like( $out, qr/^    warning: bsl-002 is role warm and its unit hps-ips\.service is activating \(restarts 22\): it lost the election and retries\. Remedy: restart bsl-002 /m, '  and a warning names the remedy' );
+    like( step_line( $out, 20 ), qr/step 20 float \.\.\. ok .*active bsl-001; warm bsl-002/, '  the step passes' );
+    my $g = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc0, $out0, $l0, $p0, $dir0 ) = s3_set_up( $g, to => 19 );
+    ( $rc, $out ) = launch( s3file(), $g, to => 19 );
+    $g->{never_warm}{'bsl-002'} = 1;
+    ( $rc, $out ) = launch( q{}, $g, dir => $dir0, keep_file => 1, from => 20, to => 20, wait_warm => 60 );
+    is( $rc, 1, 'the second layer host is not warm and ready: exit 1' );
+    like( $out, qr/^step 20 float \.\.\. failed .*after 60 seconds the float is not as it should be: bsl-002: role warm, missing code: /m, '  the step says what it read' );
+    unlike( $out, qr/^warning/m, '  and no warning' );
+}
+
+#--- the two faults of stage 1 -----------------------------------------------------------------------------------------------------------------------
+
+{
+    # the services step is skipped as done earlier, and the container was restarted since: the launch waits for the services
+    my $f = FakeProduct->new( macs => [ @M{ 1 .. 3 } ] );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = launch( file_text( hosts => \@TCH3 ), $f, to => 3 );
+    is( $rc0, 0, 'set-up: the services were started' );
+    $f->{services} = 0;
+    $f->{services_back_at} = $f->{t} + 45;
+    $f->{calls} = [];
+    my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, continue => 1, wait_services => 120 );
+    is( $rc, 0, 'the record says started and nothing answers: the launch goes on when the services answer' ) or diag $out;
+    like( step_line( $out, 3 ), qr/step 3 services \.\.\. skipped \((?:4[0-9]|5[0-9])\.0s\) done earlier/, '  step 3 is skipped as done earlier, and the wait shows in its time' );
+    like( $out, qr/the record says the services were started and they do not answer now .*: waiting up to 120 seconds/, '  and says what it waits for' );
+    is( $f->count(qr/\Acluster-start-services\z/), 0, '  the services are not started again' );
+    my ($probe) = call_index( $f, qr/\Ahps-ips-check --boot-ready\z/ );
+    my ($next)  = call_index( $f, qr/\Ahps-onboard / );
+    cmp_ok( $probe, '<', $next, '  the probe came before the step that follows' );
+    ok( defined $out && $out =~ /step 4 offered/, '  and step 4 ran' );
+    # they never answer
+    my $g = FakeProduct->new( macs => [ @M{ 1 .. 3 } ] );
+    ( $rc0, $out0, $l0, $p0, $dir ) = launch( file_text( hosts => \@TCH3 ), $g, to => 3 );
+    $g->{services} = 0;
+    ( $rc, $out ) = launch( q{}, $g, dir => $dir, keep_file => 1, continue => 1, wait_services => 30 );
+    is( $rc, 1, 'services that never answer: exit 1' );
+    like( $out, qr/^step 3 services \.\.\. failed .*the services were started earlier and do not answer after 30 seconds/m, '  at the bound' );
+    unlike( $out, qr/^step 4 /m, '  and no step runs after it' );
+    # a service that answers: no wait, no note
+    my $h = FakeProduct->new( macs => [ @M{ 1 .. 3 } ] );
+    ( $rc0, $out0, $l0, $p0, $dir ) = launch( file_text( hosts => \@TCH3 ), $h, to => 3 );
+    ( $rc, $out ) = launch( q{}, $h, dir => $dir, keep_file => 1, continue => 1 );
+    unlike( $out, qr/do not answer now/, 'services that answer: nothing is said' );
+}
+{
+    # the dry run says what it would wait for, not "N audited", when no machine is audited
+    my $f = FakeProduct->new( macs => [ @M{ 1 .. 3 } ] );
+    my ( $rc, $out ) = launch( file_text( hosts => \@TCH3 ), $f, dry_run => 1, wait_audit => 20 );
+    is( $rc, 0, 'a dry run on a cluster that does not exist' ) or diag $out;
+    like( step_line( $out, 5 ), qr/step 5 audit \.\.\. ok .*3 machine\(s\): would wait up to 20 seconds for the audit of 3/, 'step 5 says what it would wait for' );
+    unlike( step_line( $out, 5 ), qr/audited/, '  and does not say audited' );
+    like( $out, qr/would wait up to 20 seconds for the audit of: 52:54:00:00:01:01, 52:54:00:00:01:02, 52:54:00:00:01:03/, '  and names the machines' );
+    # machines that are audited say so
+    my $g = FakeProduct->new( macs => [ @M{ 1 .. 2 } ], appear_at => 0 );
+    $g->{cluster} = 'lab';
+    $g->{services} = 1;
+    my ($rc0) = launch( file_text( hosts => [ [ $M{1}, 'tch' ], [ $M{2}, 'tch' ] ] ), $g, to => 5, wait_audit => 60 );
+    ( $rc, $out ) = launch( file_text( hosts => [ [ $M{1}, 'tch' ], [ $M{2}, 'tch' ] ] ), $g, dry_run => 1 );
+    like( step_line( $out, 5 ), qr/step 5 audit \.\.\. ok .*2 audited/, 'machines that have their audit: audited' );
+}
+
+#--- a record of 17 steps ----------------------------------------------------------------------------------------------------------------------------
+
+{
+    my $f = stage3_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc0, $out0, $l0, $p0, $dir ) = s3_set_up($f);
+    my $sf = "$dir/config/launch/lab.json";
+    my $state = decode_json( slurp($sf) );
+    $state->{version}  = 2;
+    $state->{finished} = 1;
+    $state->{steps}{17} = { name => 'report', status => 'ok', detail => 'reported' };
+    open( my $fh, '>', $sf ) or die;
+    print {$fh} encode_json($state);
+    close $fh;
+    my ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, continue => 1 );
+    is( $rc, 0, 'a record of 17 steps that was finished: --continue goes on' ) or diag $out;
+    like( $out, qr/the record is of an earlier launch with other steps \(step 17 report\)/, '  and says what it did with the record' );
+    like( step_line( $out, 16 ), qr/step 16 pool \.\.\. skipped \(0\.0s\) done earlier/, '  steps 1 to 16 of it are kept' );
+    like( step_line( $out, 17 ), qr/step 17 operator \.\.\. ok/, '  step 17 is the operator step now' );
+    like( step_line( $out, 19 ), qr/step 19 cutover \.\.\. ok/, '  and the boot server moves' );
+    like( step_line( $out, 21 ), qr/step 21 report \.\.\. ok/, '  step 21 is the report' );
+    $state = decode_json( slurp($sf) );
+    is( $state->{version}, 3, '  the record is of version 3 now' );
+    is( $state->{finished}, 1, '  and finished' );
+    is( $f->count(qr/\Ahps-onboard assign \S+ --type SCH/), 2, '  and stage 2 did not run again' );
+}
+
+#--- the calls that change something are known to the dry run --------------------------------------------------------------------------------------
+
+{
+    my @w = (
+        [ 1, qw(hps-op --cred f --timeout 20 hps-state thaw) ], [ 0, qw(hps-op --cred f --timeout 20 hps-state status) ], [ 0, qw(hps-op --cred f hps-bootstrap ips-float bsl-001) ],
+        [ 1, qw(hps-op --cred f hps-bootstrap ips-float bsl-001 --enable --apply) ], [ 1, qw(hps-cluster-config set operator_api_listen 192.0.2.2) ], [ 0, qw(hps-cluster-config get operator_api_listen) ],
+        [ 1, qw(hps-operator issue launch) ], [ 1, qw(hps-operator revoke launch) ], [ 0, qw(hps-operator list) ], [ 0, qw(hps-operator ca) ], [ 1, 'hps-operator-api-apply' ],
+        [ 1, qw(hps-state freeze --reason cutover) ], [ 1, qw(hps-state push) ], [ 0, qw(hps-state status) ], [ 1, qw(hps-state thaw) ],
+        [ 1, qw(hps-node bundle-refresh bsl-001) ], [ 0, qw(hps-bootstrap ips-float bsl-001) ], [ 0, qw(hps-bootstrap ips-status bsl-001) ],
+        [ 1, qw(hps-bootstrap ips-net bsl-001 --bridge br-prov --address 192.0.2.2/24 --service-address --apply) ], [ 0, qw(hps-bootstrap ips-net bsl-001 --bridge br-prov --address 192.0.2.2/24 --service-address) ],
+        [ 1, qw(hps-bootstrap ips-image bsl-001 --apply) ], [ 0, qw(hps-bootstrap ips-image bsl-001) ], [ 1, qw(hps-bootstrap ips-standdown --apply) ], [ 0, qw(hps-bootstrap ips-standdown --unfrozen-ok) ],
+    );
+    is( HPS::ClusterLaunch::is_write( @{$_}[ 1 .. $#{$_} ] ) ? 1 : 0, $_->[0], "is_write: @{$_}[ 1 .. $#{$_} ]" ) for @w;
 }
 
 sub slurp { my ($f) = @_; open( my $fh, '<', $f ) or return q{}; local $/; my $t = <$fh>; return defined $t ? $t : q{} }

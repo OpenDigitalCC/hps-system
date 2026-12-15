@@ -1,6 +1,6 @@
 ---
 title: "Cluster launch"
-subtitle: "A cluster from a definition file: stages 1 and 2"
+subtitle: "A cluster from a definition file: stages 1 to 3"
 brand: plain
 ---
 
@@ -19,8 +19,9 @@ Stage 2
   host VM that holds the data disk whole, and the VM has a ZFS pool (steps 10 to 16).
 
 Stage 3
-: Not built. The boot server moves to the layer hosts and floats between them. This is what the service address
-  below is for.
+: The boot server moves to the layer hosts and floats between them (steps 17 to 21). This is what the service address
+  below is for. It needs at least two `sch-layer` hosts with state volumes and a service address; without them the
+  steps are skipped and the launch says why. `launch.move = no` skips them as well.
 
 The sequencer is `bin/hps-cluster-launch`, its logic `lib/perl/HPS/ClusterLaunch.pm`. The menu reaches it through
 New cluster, Launch from a definition file (`docs/OPERATOR-MENU.md`). It is a local route: the path of a file does not pass
@@ -29,7 +30,7 @@ the plain-token rule of the operator API, and there is no API form of it.
 # Commands
 
 `hps-cluster-launch FILE`
-: Runs the 17 steps. A launch that stopped resumes at the step that failed.
+: Runs the 21 steps. A launch that stopped resumes at the step that failed.
 
 `hps-cluster-launch FILE --check`
 : Step 1 only: reads the file, checks every key, asks the New cluster check (`cluster-bootstrap.sh --check`) about the
@@ -43,7 +44,7 @@ the plain-token rule of the operator API, and there is no API form of it.
   along for them to answer; before that the command is printed. No verb that changes something is run. Records nothing.
 
 `--from-step N`, `--to-step N`
-: Run the steps from N, to N. N is a number from 1 to 17 or the name of a step (`--from-step deploy`). The steps before
+: Run the steps from N, to N. N is a number from 1 to 21 or the name of a step (`--from-step deploy`). The steps before
   `--from-step` are taken as done.
 
 `--continue`
@@ -146,6 +147,29 @@ These are the answers of the New cluster form. Create from a file (New cluster) 
 
 `launch.key_server_port`
 : The port the layer hosts are key servers on, 1024 to 65535. Default 7500.
+
+`launch.wait_services`
+: How long a launch waits for the services to answer when the record says they were started (step 3 skipped as done
+  earlier). 1 to 86400. Default 180.
+
+`launch.move`
+: `yes` or `no`. Whether stage 3 moves the boot server to the layer hosts. Default `yes`.
+
+`launch.operator_credential`
+: The file step 17 keeps the credential named `launch` in: an absolute path; the directory is made with mode 0700 and the
+  file has mode 0600. Default `/srv/operator/NAME-launch.cred`, NAME being the cluster name.
+
+`launch.boot_bridge`
+: The bridge the boot server's container runs on at the layer hosts, `br-NAME`. Default `br-prov`.
+
+`launch.ips_image_archive`
+: The id (hexadecimal, 6 to 64 digits) of the boot server image archive sent to the layer hosts. Default the newest one.
+
+`launch.wait_warm`
+: How long step 18 waits for every layer host to be warm and ready. 1 to 86400. Default 3600.
+
+`launch.wait_takeover`
+: How long step 19 waits for a layer host to answer on the service address after the stand-down. 1 to 86400. Default 600.
 
 ## The machines
 
@@ -276,10 +300,46 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
     : For each storage host VM: `hps-storage VMHOST create POOL --disk virtio-VMNAME-d1 [--disk virtio-VMNAME-d2 ...]`.
       Skipped when `hps-storage VMHOST status --json` reports the pool. Status exits 3 with "pool 'NAME' is not imported"
       when there is no pool: that is no pool yet. A create that was tried before (its key is in the keysafe) is run again.
-17. `report`
-    : `hps-onboard list --all`, `hps-issues list` and the summary line of `hps-ips-check`, then each layer host with its VM
-      and pool, then the line on what is left for a person: stage 3 (the move of the boot server and the float), not
-      built. Always runs.
+17. `operator`
+    : Stage 3 begins. `operator_api_listen` is set to the service address when it is unset (another value fails the step:
+      the moved boot server does not hold that address). `hps-operator-api-apply` makes the operator API listen there; it
+      restarts `ctrl-exec-api` and does not restart the container. `hps-operator issue launch` writes the credential
+      straight into the file `launch.operator_credential` (default `/srv/operator/NAME-launch.cred`; the directory is mode
+      0700 and the file 0600). The credential is never printed, logged or recorded. When `hps-operator list` names `launch`
+      and the file is missing or does not work, the credential is revoked and issued again. The step ends with the proof
+      `hps-op --cred FILE hps-ips-check`, which must exit 0. When the API does not answer, or the issue says "no API
+      certificate yet", the step fails with "restart the boot server container now, then run the launch again".
+18. `warm`
+    : For each layer host: `hps-node bundle-refresh`, `hps-bootstrap ips-net HOST --bridge BRIDGE --address
+      SERVICE/PREFIX --service-address --apply` (`launch.boot_bridge`, default `br-prov`), `hps-bootstrap ips-image HOST
+      [--archive ID] --apply` (`launch.ips_image_archive`; exit 4 means the image archive is not in `packages/cnh`: put it
+      there with `hps-bootstrap image-import`), `hps-bootstrap ips-float HOST --enable --apply`, and `bundle-refresh`
+      again. Then a wait, up to `launch.wait_warm` (default 3600 seconds), for `float: warm ready` on every layer host.
+      The failure shows the last `float: missing code|image|resources` lines. A host that is `role active`, or switched on
+      and warm ready, is skipped.
+19. `cutover`
+    : `hps-state freeze --reason cutover`, `hps-state push` (every target must hold the generation), `hps-state status`
+      (it must say every target holds the frozen generation), `hps-bootstrap ips-standdown --apply`. From then on every
+      call goes through `hps-op --cred FILE`. The step waits, up to `launch.wait_takeover` (default 600 seconds), for
+      `hps-op --cred FILE --timeout 20 hps-ips-check` to exit 0, then runs `hps-state thaw` through it. When the wait ends
+      the failure names the way back (`hps-bootstrap ips-standdown --resume --apply`, then `hps-state thaw`). The launch
+      does not run the way back. A resume finds this boot server stood down already (the dry run of `ips-standdown
+      --unfrozen-ok` prints `IPS-STANDDOWN already marked:`) and goes straight to the wait. When the state is not frozen
+      and a layer host is `role active`, the step is done.
+20. `float`
+    : Through `hps-op`: exactly one layer host is `role active` and the others are `role warm` with `warm ready`. A warm
+      host whose `ips-status` shows `unit: hps-ips.service activating restarts N` gets a warning that names the remedy
+      (restart that host); it does not fail the step.
+21. `report`
+    : `hps-onboard list --all`, `hps-issues list` and the summary line of `hps-ips-check` (through `hps-op` once the boot
+      server has moved), then each layer host with its VM and pool. After a move it names the active and warm hosts, the
+      service address, the path of the credential file (the path only), and how to reach the boot server
+      (`hps-op --cred FILE TOOL`; this container stays stood down). The lines on what is left for a person are the
+      fallback key server for the state volumes and the takeover test (power off the active host and check that another
+      answers). Always runs.
+
+Steps 17 to 20 are skipped, with the reason, when `launch.move = no`, when the cluster has no service address, or when the
+file has fewer than two `sch-layer` hosts. `--check` names the same reason, or says where the boot server moves.
 
 Every wait has a bound. A step that fails names the verb that failed and the end of its output, and the line
 `launch stopped at step N name. Put it right and run the launch again: it resumes at step N.`
@@ -288,7 +348,9 @@ Every wait has a bound. A step that fails names the verb that failed and the end
 
 The record is `$HPS_CONFIG_BASE/launch/NAME.json` (default `/srv/hps-config/launch/NAME.json`, mode 0600). It holds the
 SHA-256 digest of the file and the status of each step. A plain run resumes: a step recorded as done is skipped with
-`done earlier`, and steps 1 and 17 always run. A launch that is repeated after it finished does nothing a second time.
+`done earlier`, and steps 1 and 21 always run. When step 3 is skipped as done earlier, the launch still probes
+`hps-ips-check --boot-ready` (up to `launch.wait_services`) before the later steps, because a restarted container leaves a
+window in which nothing answers. It does not probe once the cutover was begun. A launch that is repeated after it finished does nothing a second time.
 Every step also skips the work that is already done when it is run again (a machine that is a layer host, a layer host
 that runs from its disk, a VM that runs, a pool that exists).
 
@@ -297,7 +359,8 @@ The record also holds, for each storage-class machine, the disks, memory and CPU
 Earlier record
 : The record of the launch with 11 steps (the tenth was `stage2`, the eleventh `report`) is read. Steps 1 to 9 of it are
   kept. A step whose number now names another step is dropped, a launch that was finished is not finished any more, and
-  the launch says so. It then goes on at step 10.
+  the launch says so. It then goes on at step 10. The record of the launch with 17 steps (the seventeenth was `report`) is
+  read the same way: steps 1 to 16 are kept, step 17 now names `operator`, so it is dropped and the launch goes on at 17.
 
 File changed
 : A file whose digest differs from the record is refused with exit 3. Run with `--restart` to discard the record, or with

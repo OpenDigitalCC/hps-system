@@ -153,11 +153,21 @@ for my $b (@BAD) {
     is_deeply( $err, [], 'the stage 2 launch keys parse' ) or diag join "\n", @{$err};
     is_deeply( [ @{$def}{qw(wait_deploy_boot wait_disk_boot wait_vm key_server_port)} ], [ 30, 40, 50, 7600 ], '  with their values' );
     is_deeply( $def->{key_servers}, [ 'http://192.0.2.40:7500', 'http://k.example', 'http://192.0.2.41' ], '  and the key servers of every line, in order' );
-    is_deeply( [ map { $_->[1] } @HPS::ClusterLaunch::STEPS ], [qw(check create services offered audit eligibility assign pair networks layer deploy diskboot statevol hostvm storagevm pool report)], 'the 17 steps' );
+    ( $def, $err ) = parse($min);
+    is_deeply( [ @{$def}{qw(wait_warm wait_takeover move boot_bridge)} ], [ 3600, 600, 1, 'br-prov' ], 'the stage 3 keys have their defaults' ) or diag join "\n", @{$err};
+    ( $def, $err ) = parse( $min . "launch.wait_services = 20\nlaunch.wait_warm = 30\nlaunch.wait_takeover = 40\nlaunch.move = no\nlaunch.boot_bridge = br-x\nlaunch.operator_credential = /srv/op/x.cred\nlaunch.ips_image_archive = ABCDEF012345\n" );
+    is_deeply( $err, [], 'the stage 3 launch keys parse' ) or diag join "\n", @{$err};
+    is_deeply( [ @{$def}{qw(wait_services wait_warm wait_takeover move boot_bridge operator_credential ips_image_archive)} ], [ 20, 30, 40, 0, 'br-x', '/srv/op/x.cred', 'abcdef012345' ], '  with their values' );
+    for my $bad ( "launch.move = maybe", "launch.operator_credential = rel/x.cred", "launch.boot_bridge = prov", "launch.ips_image_archive = xyz", "launch.wait_warm = 0" ) {
+        ( undef, $err ) = parse( $min . "$bad\n" );
+        ok( scalar @{$err}, "refused: $bad" );
+    }
+    is_deeply( [ map { $_->[1] } @HPS::ClusterLaunch::STEPS ], [qw(check create services offered audit eligibility assign pair networks layer deploy diskboot statevol hostvm storagevm pool operator warm cutover float report)], 'the 21 steps' );
     is( HPS::ClusterLaunch::step_number('diskboot'), 12, 'a step name is a step number' );
     is( HPS::ClusterLaunch::step_number('DEPLOY'), 11, '... in any case' );
-    is( HPS::ClusterLaunch::step_number('17'), 17, 'and a number is itself' );
-    ok( !defined HPS::ClusterLaunch::step_number('18'), 'a number past the last step is none' );
+    is( HPS::ClusterLaunch::step_number('21'), 21, 'and a number is itself' );
+    is( HPS::ClusterLaunch::step_number('Cutover'), 19, 'the names of stage 3 too' );
+    ok( !defined HPS::ClusterLaunch::step_number('22'), 'a number past the last step is none' );
     ok( !defined HPS::ClusterLaunch::step_number('stage2'), 'the old name stage2 is none' );
 }
 

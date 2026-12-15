@@ -15,7 +15,7 @@
 #                    command is printed). The record of the launch is not written.
 #   --from-step N    run from step N on (the steps before are taken as done); --to-step N: stop after step N. N is the number of a
 #                    step or its name (check, create, services, offered, audit, eligibility, assign, pair, networks, layer, deploy,
-#                    diskboot, hostvm, storagevm, pool, report)
+#                    diskboot, statevol, hostvm, storagevm, pool, operator, warm, cutover, float, report)
 #   --continue       resume the launch that is recorded for this cluster; refused when none is recorded or it is finished
 #   --restart        discard the record and start again
 #   --json           one JSON document at the end in place of the lines
