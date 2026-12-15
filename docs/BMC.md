@@ -127,8 +127,8 @@ A device still used by a host cannot be deleted.
 
 `hps-bmc storage <host> [--json]` reads the array controllers the BMC reports, their logical drives and their physical drives:
 what the controller holds and presents, which a node's own tools cannot say when the controller hides drives from the
-operating system (the lab's DL360 has two SAS disks its Smart Array holds and does not present, `masked ... Exp=0` in the
-kernel log). It is read-only, for the `hpe-ilo` driver only; every other driver answers `storage is not supported by this
+operating system (a Smart Array in RAID mode can hold disks it does not present, `masked ... Exp=0` in the kernel log; the lab's DL360 had two such SAS disks until its
+controller was put in HBA mode on 7 December 2026, since when they are plain disks). It is read-only, for the `hpe-ilo` driver only; every other driver answers `storage is not supported by this
 driver` (exit 5). Only GET requests are sent (a test asserts the method of every request); the credential is handled as for
 every action; the action is open to the operator API beside `sensors` and leaves the audit line `action=storage host=<mac>
 driver=hpe-ilo exit=<n>` (the `bmc` event rule of `docs/LOGGING.md` leaves it out, as a read).

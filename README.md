@@ -69,10 +69,14 @@ HPS runs inside the Debian-based IPS container (the `hps-container` repository),
 /srv/hps-system
 ```
 
+The IPS container runs in either of two ways:
+
+- On a layer host, a physical or virtual host that boots the HPS layer from its own disks, as a podman container under `hps-ips.service`. The layer also runs the storage and compute hosts as host VMs through libvirt (`hps-bootstrap host-vm-*`). The lab runs this way since 11 December 2026. See `docs/BOOTSTRAP.md`.
+- On a seed host, as one privileged Docker container started with `docker compose` from the `hps-container` repository, the older arrangement, which still exists.
 
 ### Software infrastructure
 
-Layer 0: Docker (compose) installation
+Layer 0: the container runtime: Docker (compose) on a seed host, or the bootstrap layer (podman under `hps-ips.service`) on a layer host
 
 Layer 1: hps-system installation
 
@@ -89,7 +93,7 @@ Layer 6: compute host configuration
 
 ## 📦 How to Start
 
-Once your container is running, begin setup with:
+Once your container is running on a seed host, begin setup with:
 
 ```bash
 sudo docker compose exec hps /srv/hps-system/cli/cluster-configure.sh
@@ -97,11 +101,13 @@ sudo docker compose exec hps /srv/hps-system/cli/cluster-configure.sh
 
 For a non-interactive setup use `scripts/cluster-bootstrap.sh` (see "NixOS nodes and the lab IPS" below).
 
-This script:
+The setup script:
 - Initialises the configuration directory `/srv/hps-config` if it doesn't exist
 - Prompts for new or existing cluster configuration
 - Saves structured values to the cluster configuration and global `hps.conf`
 - Prepares the system for PXE, TFTP and DHCP boot services (served by dnsmasq; TFTP carries only the iPXE binaries, everything after them is HTTP)
+
+On a layer host the boot server container is started from a seeded state (`hps-bootstrap ips-seed`, `--new-cluster` for a new cluster) and operated through the operator API (`hps-op`, `docs/OPERATOR.md`); `docs/BOOTSTRAP.md` gives the layer verbs.
 
 ## 📁 Directory Structure
 

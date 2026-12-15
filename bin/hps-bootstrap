@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-resume, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; status comes with a later part of the step.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-resume, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; there is no verb called status: a host is read with disk-show, ips-status and host-vm-list.
 use strict;
 use warnings;
 use feature qw(signatures);

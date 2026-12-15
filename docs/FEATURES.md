@@ -28,9 +28,10 @@ HPS (the Host Provisioning System, a working title) is an open-source platform
 that provisions hosts over the network and runs virtual machines on them. One
 boot server, the IPS, answers a machine's network boot and holds everything the
 machine needs. Machines boot into RAM from it and pair with it, so a cluster node
-has no cluster operating system installed on a disk; disk-bearing hosts are
-planned to carry a small bootstrap layer and run their cluster role as a virtual
-machine above it. Storage hosts hold the disks and export mirrored storage over
+has no cluster operating system installed on a disk; disk-bearing hosts can carry
+a small bootstrap layer, which runs the boot server as a container and runs the
+storage and compute hosts as virtual machines above it (built, and in use on the
+lab's DL360 since 11 December 2026). Storage hosts hold the disks and export mirrored storage over
 iSCSI. Compute hosts run guests on that storage. Other roles
 are the container host, the image builder and the disaster recovery host. A
 cluster is managed only through its own IPS, and an IPS can itself run as a guest
@@ -57,22 +58,26 @@ Autonomy
   [Licence and open source](#licence-and-open-source).
 
 Stateless nodes
-: Mechanism: implemented for thin hosts, planned for disk hosts in the two-layer
-  form (a bootstrap layer and a cluster VM). See
+: Mechanism: implemented for thin hosts, and for the storage and compute hosts
+  that run as host virtual machines on a bootstrap layer (in use on the lab's
+  DL360 since 11 December 2026). See
   [Image to disk or RAM root](#image-to-disk-or-ram-root),
   [Stateless hosts](#stateless-hosts) and
   [Cluster role on disk hosts](#cluster-role-on-disk-hosts).
 
 Cold start
-: Mechanism: partial. A node boots from the IPS alone, but the
-  IPS is a single container on a seed host, so a cold start needs it. A small
-  bootstrap layer on each disk-bearing host starting the IPS is planned. See
+: Mechanism: partial. A node boots from the IPS alone. A layer host starts the
+  IPS from its own disks with no other boot server, and its host virtual machines
+  follow: built, and run on the lab's DL360 (restart of 11 December 2026). A cold
+  start of a whole cluster in several orders has not been run. See
   [Cold start](#cold-start).
 
 One boot server
 : Mechanism: implemented. Machine admission holds, audits, assigns and then pairs
-  every machine. The boot server is a single point of failure; high availability
-  is planned. See [Machine admission](#machine-admission) and
+  every machine. The boot server can float, one active instance among several on
+  layer hosts with the state replicated: built and proven on a nested test cluster;
+  the real lab has one instance and no second state copy yet. See
+  [Machine admission](#machine-admission) and
   [Control-plane high availability](#control-plane-high-availability).
 
 Simplicity
@@ -89,9 +94,15 @@ Recovery as a first-class concern (README, Mission)
 
 ### Deployment model
 
-Status: implemented. One privileged container with host networking on a seed host
-runs the IPS; nodes boot from it. See the [README](../README.md) (Platform
-Structure) and [Cluster configuration](CLUSTER-CONFIG.md).
+Status: implemented. The IPS runs as a container in either of two ways, and nodes
+boot from it in both. On a layer host, a physical or virtual host that boots the
+HPS layer from its own disks, it runs as a podman container under
+`hps-ips.service`, and the storage and compute hosts run as host virtual machines
+through libvirt (`hps-bootstrap host-vm-*`); the lab runs this way since 11
+December 2026. On a seed host it runs as one privileged docker container, the
+older arrangement, which still exists. See the [README](../README.md) (Platform
+Structure), [The bootstrap image and the boot disk](BOOTSTRAP.md) and
+[Cluster configuration](CLUSTER-CONFIG.md).
 
 ### Dependencies
 
@@ -199,7 +210,7 @@ layer of a disk host is the one image deployed to a disk, by the IPS. See
 
 Status: implemented. NixOS 26.05 and Alpine 3.24, both as an unmodified
 distribution starter plus a package repository held on the IPS. Alpine has been
-shown on nested nodes, not on a physical machine. The planned bootstrap layer of a
+shown on nested nodes, not on a physical machine. The bootstrap layer of a
 disk host is not a node system and has no node adapter. See
 [Stock starter and package repository](STARTER.md) and [Alpine](STARTER.md#alpine).
 
@@ -655,11 +666,25 @@ packages are not in it. See
 
 ### Control-plane high availability
 
-Status: planned. The control plane is the IPS (DHCP, TFTP, HTTP and DNS for the
-boot, the registry, the key store, the dispatcher and the operator API). There is
-one IPS on one host. Planned: the boot server runs on
-the bootstrap layer of a disk host, its state replicated between disk hosts, and
-one that is not running is spawned. What moves it and keeps it available is not designed yet.
+Status: partial. The control plane is the IPS (DHCP, TFTP, HTTP and DNS for the
+boot, the registry, the key store, the dispatcher and the operator API). It floats
+([ADR 0013](adr/0013-the-boot-server-floats.md)): it can be started on more than
+one layer host and runs on one, the active instance. The others are warm: their
+container is stopped, and the state, the code, the resources and the image are
+kept current by the active instance. Instances find each other by a signed beacon
+on the segment. A warm instance takes over by itself when the active one is gone,
+and a lone host waits and checks the upstream router before it starts. A person
+can move the active instance (`hps-bootstrap ips-float HOST --move`), hold a
+warm instance back, and release it. The switch is off by default
+(`hps-bootstrap ips-float HOST --enable`). OpenSVC takes no part
+([ADR 0012](adr/0012-opensvc-leaves-the-design.md)).
+
+Built and proven on a nested test cluster: a hard stop of the active host with a
+warm one taking over, a planned move, and the stopped host returning as warm. The
+meeting of two active instances is covered by tests only. The real lab runs one
+instance on its DL360 and has no second copy of the state, so it has no failover
+yet. Not built: the disaster recovery host, backup, and a fence of a host that is
+not answering.
 
 ### Without the boot server
 
@@ -695,33 +720,45 @@ to. No fence, no revocation of a host's access and no automatic restart exist. S
 
 ### Self-booting disk hosts
 
-Status: planned. Storage hosts and the disaster recovery host cannot boot without
-the IPS. Planned: each carries a small bootstrap layer on a local boot disk,
-deployed and kept current by the IPS, and tries the network boot first.
+Status: partial. A disk host carries a small bootstrap layer on a local boot disk,
+deployed and kept current by the IPS (`hps-bootstrap deploy`; an in-place update
+with trial, confirm and rollback), and starts from it with no boot server of its
+own to wait for. The network boot is tried first and hands the boot back to the
+disk. Built, and in use on the lab's DL360, which boots the layer from its SAS pair
+since 11 December 2026. Not built: the disaster recovery host, which is to carry
+the same layer.
 
 ### Cluster role on disk hosts
 
-Status: planned. A disk host runs its cluster role only as the planned virtual
-machine on the bootstrap layer, booting the stock starter from the IPS with the data
-disks handed to it.
+Status: implemented. A disk host runs its cluster role as host virtual machines on
+the bootstrap layer (`hps-bootstrap host-vm-*`, through libvirt): the storage and
+compute hosts, booting the stock starter from the boot server container on the same
+host, with whole data disks handed to the storage host. In use on the lab's DL360,
+which runs five host virtual machines and the tenants' guests above them since 11
+December 2026. A single cluster virtual machine (`hps-bootstrap cluster-vm`) is
+also built and was proved on a test host, not on the DL360.
 
 ### Cold start
 
 Status: partial. A node boots from the IPS alone with no outside connection, and
-its pool, exports and guests are brought back by the IPS from the registry. The
-IPS must be running first, so a cold start of a whole cluster depends on the one
-IPS being started. Planned: a disk host starts the IPS from its bootstrap layer,
-a lone one after a wait, and when two instances meet, the one with the newer state
-keeps running. See
+its pool, exports and guests are brought back by the IPS from the registry. A layer
+host starts the IPS from its own disks with no other boot server, opens its state
+volume from the key servers, and its host virtual machines and guests follow: the
+lab's DL360 restarted on 11 December 2026 and everything returned with no call from
+outside. With more than one instance, a lone one starts after a wait and a check of
+the upstream router, a returning one finds the active one and becomes warm, and when
+two active instances meet the one with the newer state keeps running (the meeting is
+covered by tests only). Not run: a cold start of a whole cluster in several orders
+with measured times, and a cold start beside a second instance on the real lab. See
 [Cold start](BUNDLE.md#cold-start).
 
 ### Stateless hosts
 
-Status: implemented for compute hosts, planned for disk hosts. Compute hosts hold
-no disk; guest disks live on the storage hosts and reach any compute host over
-iSCSI, so a host is replaced without migrating disks. Planned: a disk host's
-cluster role is stateless too, in a virtual machine, and only the pools persist.
-See [Storage and compute](BUNDLE.md#storage-and-compute).
+Status: implemented. Compute hosts hold no disk; guest disks live on the storage
+hosts and reach any compute host over iSCSI, so a host is replaced without
+migrating disks. A disk host's cluster role is stateless too, in a host virtual
+machine on the layer, and only the pools persist. See
+[Storage and compute](BUNDLE.md#storage-and-compute).
 
 ### Expansion without disks
 
@@ -736,7 +773,9 @@ the pools and the IPS state are sent to the disaster recovery host on a schedule
 
 ### Disaster recovery host
 
-Status: planned. Planned: a hardened disk host with the same bootstrap layer
+Status: planned. Not built: it is the last component, activated by a person only
+and never a float instance ([ADR 0013](adr/0013-the-boot-server-floats.md)).
+Planned: a hardened disk host with the same bootstrap layer
 receives raw encrypted snapshots and carries a complete copy of the IPS and its
 state, and runs the boot server only in a rebuild started by a person, so that the
 IPS and then every host can be rebuilt from it.

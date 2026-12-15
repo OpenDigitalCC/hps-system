@@ -1,4 +1,6 @@
 
+> Note, 15 December 2026: this is an untriaged historical list. The current queue is the project's inbox work queue (`inbox/WORK-QUEUE.md` of the project tree, outside this repository).
+
 # To Do list
 
 List of requirements and ideas not yet implemented

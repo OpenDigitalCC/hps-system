@@ -845,6 +845,100 @@ The bootstrap layer images a boot server holds under `<hps-resources>/bootstrap/
 : A dry run unless `--apply`. On the inner boot server: checks the sets `bsl-image` and `ips-image` against their manifests, then puts `bootstrap/<VERSION>/` and
   `packages/cnh/hps-container-<ID>.tar` with its `.sha256` in place. A version in place with equal content is `unchanged`; one that differs is refused. `docs/BOOTSTRAP.md`, "A boot server that receives everything by carry-in".
 
+## hps-state
+
+The generation counter and the copy of the IPS state to the layer hosts (`docs/STATE.md`). Through the operator API: `hps-op --cred FILE hps-state status`.
+
+`hps-state generation`
+: The generation counter of the state.
+
+`hps-state targets [--json]`
+: The hosts a push goes to.
+
+`hps-state status [--json]`
+: The generation now and, for each target, the generation it holds, how long ago it last confirmed a push and its last error.
+
+`hps-state push [--target HOST]... [--json]`
+: The boot server sends its state to the paired layer hosts, or to those named. Exit 0 when every one holds the generation, 1 when not. A second push waits for the one that is running.
+
+`hps-state freeze [--reason TEXT-TOKEN]` and `hps-state thaw`
+: Refuse every change of the state, and end that. Reads, the push and the boot of a known node go on while frozen (`docs/STATE.md`, "The freeze").
+
+`hps-state replica-setaside HOST [--apply]`
+: A dry run unless `--apply`. Moves a replica of a higher generation than this boot server's, on one state target, to its archive, so that the next push is taken as a first copy. Refused (exit 3) for a host that is not a target, for the host that holds the boot server, and while frozen.
+
+## hps-segment
+
+VXLAN segments (`docs/TENANTS.md`, "Segments"). An operator's tool; a tenant credential cannot run it.
+
+`hps-segment create <name> [--tenant T] [--over NET] [--json]`
+: Makes a segment: a VNI from 10000 to 19999 and the bridge `br-s<vni>` on every transit host, with no addresses and no DHCP. With `--tenant`, `<name>` is the short name and the stored name is `<tenant>-<name>`. `--over` names the transit network when the layout has more than one. Refuses an existing name.
+
+`hps-segment list [--tenant T] [--json]` and `hps-segment show <name> [--json]`
+: Read the segments.
+
+`hps-segment remove <name> [--json]`
+: Removes a segment. Refuses a network that is not a segment and a segment a stored definition names. Exit 4 when some hosts were not built or cleaned.
+
+## hps-key-servers
+
+`hps-key-servers list [--json]`
+: Read-only. Every key server (Tang) the layer hosts are wrapped for, whether it answers now and when that was checked, and for each layer host its state volume (open or closed), its threshold, how many servers answer for it and whether the volume opens at its next start. A server named in the cluster key `keyserver_recovery` is the recovery key server, normally not running. No key is read or printed (`docs/STATE-KEYS.md`). Through the operator API: `hps-op --cred FILE hps-key-servers list`.
+
+## hps-bootstrap state-key and key-server
+
+The state volume of a layer host and the key servers it is wrapped for (`docs/STATE-KEYS.md`). Each verb is a fixed call to the host over ctrl-exec.
+
+`hps-bootstrap state-key HOST check|status`
+: Reads: whether the key servers of the host answer and advertise, and what opens the volume when one is down. Changes nothing.
+
+`hps-bootstrap state-key HOST init`
+: Makes the state key on the host, wraps it under the key servers, formats and closes the volume. The key is never an argument, a log line or a reply.
+
+`hps-bootstrap state-key HOST servers URL [URL...]`
+: Changes the key servers of a deployed host without a redeploy: each URL is `http://name.local` or `http://a.b.c.d[:port]`, at most 8. The host checks that its present key unwraps and that every server answers, then rewraps the key.
+
+`hps-bootstrap state-key HOST discard [--apply]` and `hps-bootstrap state-key HOST open`
+: `discard` undoes a volume that `init` left half made (a dry run unless `--apply`). `open` opens and mounts the volume with the wrapped key when the boot-time unit is not waiting for it.
+
+`hps-bootstrap key-server HOST setup [--port N [--keep-port M]]` and `hps-bootstrap key-server HOST status`
+: `setup` makes the host a key server (port 80 unless `--port`; a host that runs or may float the boot server needs `--port`) and prints its URL. `status` changes nothing.
+
+## hps-bootstrap float
+
+The floating boot server (`docs/BOOTSTRAP.md`, "The floating boot server"; ADR 0013). `HOST` is a layer host.
+
+`hps-bootstrap ips-float HOST [--json]`
+: Reads, and changes nothing: the role of the instance (`active`, `warm`, `starting` or `held`), the switch, the hold mark, the last decision and election, the generation it holds, whether it is ready and the peers it has heard.
+
+`hps-bootstrap ips-float HOST --enable|--disable|--rank N|--hold|--release [--apply]`
+: One of the five at a time; a dry run unless `--apply`. `--enable` and `--disable` set the switch (off by default); `--rank N` (1 to 999, default 100) decides which instance is chosen first at a takeover; `--hold` makes an instance that never takes over and `--release` removes the hold.
+
+`hps-bootstrap ips-float HOST --move [--apply]`
+: The planned move of the boot server to the warm instance `HOST`, run against the boot server that serves now. A dry run unless `--apply`.
+
+`hps-bootstrap ips-state-target HOST --off|--on [--apply]`
+: Sets whether this boot server sends its state to `HOST`. A dry run unless `--apply`.
+
+`hps-bootstrap ips-carry HOST --from http://A.B.C.D[:PORT] --manifest HEX64 [--no-restart] [--apply]`
+: Brings new code and package sets to the boot server on a layer host from another boot server that publishes its tree.
+
+## hps-bootstrap host VMs
+
+The host virtual machines of a deployed layer host, which network-boot as storage and compute hosts (`docs/BOOTSTRAP.md`, "Host VMs"). `NAME` is 1 to 17 of `a-z`, `0-9` and `-`.
+
+`hps-bootstrap host-vm-list HOST`
+: Reads the VMs and their state; a VM that is not running says why, and a paused one shows the tail of its QEMU log.
+
+`hps-bootstrap host-vm-add HOST NAME --mac MAC --memory MIB --vcpus N --order N [--disk ID ...] [--bridge br-NAME ...] [--reserve MIB] [--apply]`
+: Adds a VM; a lower `--order` starts first. A dry run unless `--apply`. `host-vm-change` takes the same options, each optional, and keeps what it is not given.
+
+`hps-bootstrap host-vm-start|host-vm-stop|host-vm-remove HOST NAME [--apply]`
+: Start, stop or remove one VM. A dry run unless `--apply`.
+
+`hps-bootstrap host-vm-resume HOST NAME [--any-reason] [--apply]`
+: Resumes a VM libvirt has paused. Refused (exit 3) when the VM is not paused, and when it is paused for a reason other than an I/O error unless `--any-reason`.
+
 ## hps-bmc
 
 Out-of-band power and console. `<host>` as above.

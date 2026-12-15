@@ -8,8 +8,11 @@ page names something as planned it does not exist yet.
 ## What you provide
 
 Hardware
-: One seed host runs the IPS: a privileged Docker container with host networking
-  (`README.md`, Hardware requirements; `FEATURES.md`, Deployment model). Its `/srv`
+: One host runs the IPS as a container, in either of two ways: a layer host, which
+  boots the HPS layer from its own disks and runs the IPS as a podman container under
+  `hps-ips.service` (the lab's way since 11 December 2026), or a seed host, which runs
+  it as a privileged Docker container (`README.md`, Hardware requirements;
+  `FEATURES.md`, Deployment model). The IPS's `/srv`
   holds the four trees HPS uses: `hps-system`, `hps-config`, `hps-resources` and
   `hps-log`. The footprint of the IPS container is not measured
   (`FEATURES.md`, Minimum footprint), so size its disk for the images under

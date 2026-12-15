@@ -196,7 +196,7 @@ in a place not listed gives other bytes for the same version. The build does not
   are refused (exit 3) with `the build is not reproducible here`, and nothing is published or replaced;
 - a build whose version is published with other bytes is refused, not published over it.
 
-The first real build on the boot server is the proof that the steps above are enough; it has not been run.
+The first real build on the boot server is the proof that the steps above are enough. It ran on the lab's boot server on 6 December 2026 and a second build followed (changelog fragments `2026-12-06-bootstrap-keep-failure-log.md`, `2026-12-06-bootstrap-index-last-stanza.md` and `2026-12-06-bootstrap-closure-to-debootstrap.md` record the faults those builds found and the fixes). Layer images built this way were deployed to the test host `bsltest-1` and, on 11 December 2026, to the two SAS disks of the lab's DL360 (`plans/PLAN.md`, "Record, 8 December 2026" and "Record, 10 December 2026").
 
 ### What is published
 
@@ -845,7 +845,7 @@ key server and on which port.
 
 The container shares the host's network, so a program that takes a wildcard address listens on every address of the disk host. Every listener
 of the container's own programs is bound to the cluster's boot server address (`network_dhcp_ip` of the cluster registry), to loopback, or is a
-unix socket. On the docker-run lab boot server the address is the container's own, and on a nested cluster's boot server on a container host
+unix socket. On a boot server run as a container under docker (the compose installation) the address is the container's own, and on a nested cluster's boot server on a container host
 (cnh, the same launcher with host networking) it is that cluster's own address.
 
 Program | Port | Bound to | Set in | Open
@@ -1324,7 +1324,7 @@ set is delivered the container's `/srv/hps-resources` is empty (the container ma
 
 The container's rsyslog takes UDP and TCP 514 on `network_dhcp_ip` of the cluster registry only (`create_config_rsyslog`), as `lighttpd` binds to
 it. It used to listen on every address (`0.0.0.0:514` and `[::]:514`), and the container is on the host's network, so it was a listener on every
-address of the disk host. On the docker-run lab boot server the address is the container's own. Local services log through `/dev/log` and the
+address of the disk host. On a boot server run as a container under docker (the compose installation) the address is the container's own. Local services log through `/dev/log` and the
 senders over the network are the nodes, which send to the boot server's address (`hps.ips=` of the kernel line, else the default gateway), so there is
 no loopback listener. With no usable `network_dhcp_ip` (unset, or not an IPv4 address) the listener falls back to `127.0.0.1` and an error is logged; it is
 never a wildcard. `ips-status` lists the sockets and classes them. Tests: `scripts/tests/test_p1_110_ips_syslog.bats`.
@@ -2656,11 +2656,15 @@ Tests: `scripts/tests/test_lrb_03_layer_logs.bats`.
 - The cutover order has the old boot server stopped after the host is prepared, because the verbs go through it. The freeze
   (`hps-state freeze`, `docs/STATE.md` "The freeze") refuses the changes between the last seed and the stop, and the unit started at
   step 9 of the runsheet starts the container by itself once the old boot server has stopped answering DHCP ("The armed start"); both are
-  written from the code and tested on fixtures and shims, never run on a real host or against the lab's boot server. Not established: that
-  the probe sees an old boot server whose DHCP server is down; that every script a node runs at boot tolerates the refusal of a report
-  while frozen; that the operator API of the new container accepts the old credential and certificate; what happens to a push from the
-  new boot server to the host it runs on; whether the old machine can hold a replica (it can if it is a disk host of the layer, and
-  nothing here makes it one); and the way back through `ips-image --remove` called from the new boot server itself.
+  written from the code and first tested on fixtures and shims. The cutover has since run on real hosts: end to end on the nested cluster
+  `flt` on 10 December 2026, where the new boot server answered the operator API at the same address with the same credential and certificate,
+  and on the lab's DL360 `base-001` on 11 December 2026, where a first stand-down at 19:45 UTC failed at the image load and was taken back, and a
+  second at 22:05 UTC left the boot server running there (`plans/PLAN.md`, "Record, 10 December 2026"). The way back through `ips-image --remove`
+  called from the new boot server itself ran on `flt` on 11 December 2026: the call ends in a connection error after 11 seconds (exit 70) and
+  stops the unit. Not established: that the probe sees an old boot server whose DHCP server is down (the probe hears a foreign DHCP server, never another
+  HPS boot server, and the armed start's holder check asks for the address by ARP instead); that every script a node runs at boot tolerates the
+  refusal of a report while frozen; what happens to a push from the new boot server to the host it runs on; and whether the old machine can
+  hold a replica (it can if it is a disk host of the layer, and nothing here makes it one).
 - `ips-resources` is written from the code and tested on fixtures (a fixture resource tree and a file:// root), never against a real
   `hps-resources` or a host. Not shown: the real size of each set (the estimates are from the folder sizes of the lab boot server, not from a manifest); that
   curl continues a part file over HTTP from the web server as it does from a file (`-C -` needs the server's byte ranges, which `server.range-requests`

@@ -61,8 +61,15 @@ hps-starter list [--json]
 hps-starter verify [<os> [--release V]]
 ```
 
-On the IPS: `docker exec hps-lab-ips /srv/hps-system/bin/hps-starter sync nixos`
-(an IPS tool; it writes the resources tree, so it runs as root on the IPS).
+`list` and `verify` are open to the operator API: `hps-op --cred FILE hps-starter list`
+and `hps-op --cred FILE hps-starter verify` (read-only). `sync` and `add-local` are not
+open to it, because they fetch or write (`ips-admin/ips-admin-exec`), and no operator
+API route to `sync` exists. `sync` is an IPS tool that writes the resources tree, so it
+runs as root inside the boot server's container, as
+`/srv/hps-system/bin/hps-starter sync nixos`. Where the boot server runs under docker,
+that is `docker exec NAME /srv/hps-system/bin/hps-starter sync nixos`, with NAME the
+container's name. On a layer host, where the boot server runs under `hps-ips.service`,
+no operator route reaches it.
 
 `sync`
 : Fills the starter and the repository. The proxy is `--proxy`, else the
@@ -301,7 +308,8 @@ Not shown, or different
   bundle). The
   monitor of a node that is only a compute node (TCH) has no `zpool` checks on the starter: `role_monitor`
   adds them for the storage role (SCH) only, as the pinned converged image added them for every node, so a
-  host that is both, such as the DL360, has them.
+  host that is both has them. The lab's DL360 is no such host since 11 December 2026: it runs
+  its storage hosts and compute hosts as separate host virtual machines on its bootstrap layer.
 
 ## Moving an assigned host to the starter, and back
 
