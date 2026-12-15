@@ -257,7 +257,12 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
    : `hps-onboard assign` for `tch`, `cnh` and `bld` hosts, in file order. A machine that already has the role is skipped.
      A machine that has a different role fails the step: a launch does not change a role.
 8. `pair`
-   : Waits for each assigned machine to pair and to have a name, up to `launch.wait_pair_seconds`.
+   : Waits for each assigned machine to pair and to have a name, up to `launch.wait_pair_seconds`. Each wait line and the
+     failure text give, for every machine not yet paired, what the boot server last saw of it, from `hps-onboard show MAC
+     --json`: the state, the age of the last boot request (`last_boot_at`) against the assignment (`assigned_at`), and
+     the pairing keys (`pair_fetch_at`, `pair_window_at`, `pair_failed_at`, `pair_reboots`). A machine with no boot
+     request since the assignment is one to reset (it sits in the audit image or the firmware shell); a machine with
+     recent boot requests and `pair_failed_at` is one whose pairing was refused.
 9. `networks`
    : For each `tch` host, `hps-node net-up HOST --dry-run`, `hps-node net-up HOST` and `hps-node net-status HOST`.
 10. `layer`

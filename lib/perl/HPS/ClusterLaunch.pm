@@ -492,6 +492,51 @@ sub show_host {
 
 sub identity { my ($s) = @_; return ref $s->{identity} eq 'HASH' ? $s->{identity} : {} }
 
+# stamp_epoch(VALUE): epoch seconds of an epoch number or of a stamp 'YYYY-MM-DD HH:MM:SS UTC' (the form of assigned_at), else undef
+sub stamp_epoch {
+    my ($v) = @_;
+    return unless defined $v;
+    return $v + 0 if $v =~ /\A[0-9]+(?:\.[0-9]+)?\z/;
+    return unless $v =~ /\A(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)/;
+    require Time::Local;
+    my $t = eval { Time::Local::timegm( $6, $5, $4, $3, $2 - 1, $1 ) };
+    return $t;
+}
+
+# age_text(SECONDS): '45 s', '12 min', '3 h'
+sub age_text {
+    my ($s) = @_;
+    $s = 0 if $s < 0;
+    return int($s) . ' s' if $s < 120;
+    return int( $s / 60 ) . ' min' if $s < 7200;
+    return int( $s / 3600 ) . ' h';
+}
+
+# boot_seen(SHOW): what the boot server last saw of a machine, for the person who has to act: the state, the last boot request (host key
+# last_boot_at) against the assignment (assigned_at), and the pairing keys (pair_fetch_at, pair_window_at, pair_failed_at, pair_reboots).
+# A machine that has not asked to boot since the assignment is one to reset; one that boots and asks is one whose pairing is refused.
+sub boot_seen {
+    my ( $self, $s ) = @_;
+    return 'not in the registry' unless $s;
+    my $id    = identity($s);
+    my $now   = $self->{now}->();
+    my $state = $s->{state} // $id->{STATE} // q{};
+    my $lb    = stamp_epoch( $id->{last_boot_at} );
+    my $as    = stamp_epoch( $id->{assigned_at} );
+    my @w     = ( 'state ' . ( length $state ? $state : 'none' ) );
+    if ( !defined $lb ) { push @w, 'no boot request recorded: it has not booted from this server since the assignment, reset it' }
+    elsif ( defined $as && $lb < $as ) { push @w, 'last boot request ' . age_text( $now - $lb ) . ' ago, before the assignment: it has not booted since, reset it' }
+    else { push @w, 'last boot request ' . age_text( $now - $lb ) . ' ago' }
+    my $pw = stamp_epoch( $id->{pair_window_at} );
+    if ( defined $id->{pair_failed_at} && length $id->{pair_failed_at} ) {
+        push @w, 'pairing refused: the boot server gave up after ' . ( $id->{pair_reboots} // 0 ) . ' reboot(s) that missed the pairing window (pair_failed_at); reboot it by hand once the cause is fixed';
+    }
+    elsif ( defined $pw ) { push @w, 'pairing window started ' . age_text( $now - $pw ) . ' ago' }
+    elsif ( defined $id->{pair_fetch_at} && length $id->{pair_fetch_at} ) { push @w, 'was handed its boot script and has not finished fetching the boot image, so no pairing window has started' }
+    elsif ( defined $lb && ( !defined $as || $lb >= $as ) ) { push @w, 'no pairing window has started' }
+    return join( '; ', @w );
+}
+
 sub truthy { return defined $_[0] && $_[0] =~ /\A(?:1|true|yes)\z/i ? 1 : 0 }
 
 # the host key ctrl_exec_paired holds the time of the pairing in epoch seconds (seen on pm1: 1797339152), so any
@@ -939,19 +984,22 @@ sub step_pair {
     my ($self) = @_;
     my @hosts = $self->assigned_hosts;
     return { status => 'skipped', detail => 'no network-boot machine in the file' } unless @hosts;
-    my ( %name, @waiting, @failed );
+    my ( %name, @waiting, @failed, %seen );
     my $check = sub {
         @waiting = ();
         @failed  = ();
+        %seen    = ();
         for my $h (@hosts) {
             my $s = $self->show_host( $h->{mac} );
             my $id = $s ? identity($s) : {};
             my $init = $s ? ( $s->{init_ok} // $id->{init_ok} ) : undef;
             if ( defined $init && $init =~ /\Afalse\z/i ) { push @failed, $h->{mac}; next }
             if ( $s && paired_value( $id->{ctrl_exec_paired} ) && length( $id->{HOSTNAME} // q{} ) ) { $name{ $h->{mac} } = $id->{HOSTNAME}; next }
-            push @waiting, $h->{mac} . ( $s && length( $id->{HOSTNAME} // q{} ) ? " ($id->{HOSTNAME})" : q{} );
+            my $w = $h->{mac} . ( $s && length( $id->{HOSTNAME} // q{} ) ? " ($id->{HOSTNAME})" : q{} );
+            push @waiting, $w;
+            $seen{$w} = $self->boot_seen($s);
         }
-        return ( !@waiting && !@failed, 'not paired: ' . join( ', ', @waiting ) );
+        return ( !@waiting && !@failed, 'not paired: ' . join( '; ', map { "$_: $seen{$_}" } @waiting ) );
     };
     my $ok;
     if ( $self->{dry_run} ) { $check->(); $ok = !@waiting && !@failed; $self->note( 'would wait up to ' . $self->{wait_pair} . ' seconds for pairing of: ' . join( ', ', @waiting ) ) if @waiting }
@@ -959,7 +1007,9 @@ sub step_pair {
         $ok = $self->wait_until( $self->{wait_pair}, sub { my @r = $check->(); return ( @failed ? 1 : $r[0], $r[1] ) }, 'pairing' );
     }
     $self->fail_step( 'the first boot of these machines reported a failure (init_ok false): ' . join( ', ', @failed ) . '. Read their console or hps-onboard show' ) if @failed;
-    $self->fail_step( 'after ' . $self->{wait_pair} . ' seconds these machines are not paired and named: ' . join( ', ', @waiting ) . '. Check that each has power and boots from this server' ) unless $ok || $self->{dry_run};
+    $self->fail_step( 'after ' . $self->{wait_pair} . ' seconds these machines are not paired and named: ' . join( ', ', @waiting )
+            . '. What this boot server last saw of each: ' . join( '; ', map { "$_: $seen{$_}" } @waiting )
+            . '. Check that each has power and boots from this server' ) unless $ok || $self->{dry_run};
     $self->{ctx}{names} = \%name;
     for my $h (@hosts) {
         next unless defined $h->{name} && defined $name{ $h->{mac} } && $name{ $h->{mac} } ne $h->{name};

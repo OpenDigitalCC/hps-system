@@ -30,7 +30,7 @@ sub new {
         running_keys => {},
         macs => [],
         # stage 2: the layer hosts, their deploy, their disks, the VMs and the pools
-        deploy_delay => 60, vm_delay => 30, auto_restart => 1, no_deploy_boot => {}, bmc => {}, forgotten => {}, addr_held => {}, facts => {}, race => {},
+        deploy_delay => 60, vm_delay => 30, auto_restart => 1, no_deploy_boot => {}, bmc => {}, forgotten => {}, addr_held => {}, facts => {}, race => {}, seen => {},
         vms => [], ext_key_servers => {}, pools => {}, reserved => undef, checked_reserve => undef, pool_fail_first => 0,
         # stage 3: the operator API and its credential, the float of the layer hosts, the freeze and the stand-down. The credential text holds
         # a marker that no output and no record may ever hold.
@@ -132,7 +132,9 @@ sub handle {
     if ( $line =~ /\Ahps-onboard show (\S+) --json\z/ ) {
         my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
         return ok_out( $json->encode( { mac => $h->{mac}, state => $h->{state}, identity => { STATE => $h->{state}, ( $h->{TYPE} ? ( TYPE => $h->{TYPE} ) : () ),
-            ( $h->{HOSTNAME} ? ( HOSTNAME => $h->{HOSTNAME} ) : () ), ( $h->{paired} ? ( ctrl_exec_paired => 1797339152 ) : () ) }, init_ok => $h->{init_ok} } ) );
+            ( $h->{HOSTNAME} ? ( HOSTNAME => $h->{HOSTNAME} ) : () ), ( $h->{paired} ? ( ctrl_exec_paired => 1797339152 ) : () ),
+            ( map { defined $h->{$_} ? ( $_ => $h->{$_} ) : () } qw(assigned_at last_boot_at pair_fetch_at pair_window_at pair_failed_at pair_reboots) ),
+            %{ $self->{seen}{ mk( $h->{mac} ) } // {} } }, init_ok => $h->{init_ok} } ) );
     }
     if ( $line =~ /\Ahps-onboard roles (\S+) --json\z/ ) {
         my $m = mk($1);
@@ -445,7 +447,7 @@ sub launch {
     my $clock = \$fake->{t};
     my $l = HPS::ClusterLaunch->new(
         def => $def, runner => $fake->runner, out => $oh, dry_run => $o{dry_run}, json => $o{json}, config_base => "$dir/config",
-        now => sub { $$clock }, sleep => sub { $$clock += $_[0] }, poll => $o{poll} // 10, note_every => 1e9,
+        now => sub { $$clock }, sleep => sub { $$clock += $_[0] }, poll => $o{poll} // 10, note_every => $o{note_every} // 1e9,
         wait_audit => $o{wait_audit} // $def->{wait_audit}, wait_pair => $o{wait_pair} // $def->{wait_pair}, wait_services => $o{wait_services} // 60,
         ( map { exists $o{$_} ? ( $_ => $o{$_} ) : () } qw(wait_deploy_boot wait_disk_boot wait_vm wait_warm wait_takeover) ),
     );
@@ -678,6 +680,25 @@ for my $c (@FAILS) {
     my ( $rc, $out ) = launch( file_text( hosts => \@TCH3 ), $f, wait_pair => 45 );
     is( $rc, 1, 'a machine that does not pair: exit 1' );
     like( $out, qr/^step 8 pair \.\.\. failed \(\S+\) after 45 seconds these machines are not paired and named: 52:54:00:00:01:01 \(tch-001\)/m, 'step 8 names it, with the name it has' );
+    like( $out, qr/What this boot server last saw of each: 52:54:00:00:01:01 \(tch-001\): state CONFIGURED; no boot request recorded: it has not booted from this server since the assignment, reset it\. Check that each has power/, 'a machine that never booted since the assignment: reset it' );
+}
+{
+    # the machine boots and asks, and the pairing is refused; the other booted before the assignment and has not booted since
+    my $f = FakeProduct->new( macs => [ @M{ 1 .. 3 } ], no_pair => { FakeProduct::mk( $M{1} ) => 1, FakeProduct::mk( $M{2} ) => 1 } );
+    $f->{seen}{ FakeProduct::mk( $M{1} ) } = { assigned_at => 1, last_boot_at => 10, pair_failed_at => 20, pair_reboots => 3 };
+    $f->{seen}{ FakeProduct::mk( $M{2} ) } = { assigned_at => 50, last_boot_at => 0 };
+    my ( $rc, $out ) = launch( file_text( hosts => \@TCH3 ), $f, wait_pair => 45 );
+    is( $rc, 1, 'two machines that do not pair: exit 1' );
+    like( $out, qr/52:54:00:00:01:01 \(tch-001\): state CONFIGURED; last boot request \d+ (?:s|min) ago; pairing refused: the boot server gave up after 3 reboot\(s\)/, 'the machine that boots and asks: pairing refused is said' );
+    like( $out, qr/52:54:00:00:01:02 \(tch-002\): state CONFIGURED; last boot request .* ago, before the assignment: it has not booted since, reset it/, 'the machine that booted only before the assignment: reset it' );
+    unlike( $out, qr/tch-001\): [^;]*; no boot request recorded/, 'the first machine is not told to reset' );
+}
+{
+    # a machine that boots, fetched its image and has a pairing window: the wait line says so
+    my $f = FakeProduct->new( macs => [ @M{ 1 .. 3 } ], no_pair => { FakeProduct::mk( $M{1} ) => 1 } );
+    $f->{seen}{ FakeProduct::mk( $M{1} ) } = { assigned_at => 1, last_boot_at => 2, pair_window_at => 3 };
+    my ( $rc, $out ) = launch( file_text( hosts => \@TCH3 ), $f, wait_pair => 45, note_every => 1 );
+    like( $out, qr/waiting \d+ of 45 seconds for pairing: not paired: 52:54:00:00:01:01 \(tch-001\): state CONFIGURED; last boot request \d+ s ago; pairing window started \d+ s ago/, 'the wait line carries what the boot server saw' );
 }
 {
     my $f = FakeProduct->new( macs => [ @M{ 1 .. 3 } ] );
