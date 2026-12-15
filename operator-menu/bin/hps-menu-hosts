@@ -1,34 +1,269 @@
 #!/usr/bin/env perl
-# hps-menu-hosts: the Held machines item of the HPS Console TUI (docs/OPERATOR-MENU.md).
+# hps-menu-hosts: the Hosts items of the HPS Console TUI that need more than one verb call or a rendering
+# (docs/OPERATOR-MENU.md).
 #
-#   hps-menu-hosts role-init  OS=VALUE for the role form (the newest synced OS release)
-#   hps-menu-hosts held     one line of what the product does today, then the held machines
+#   hps-menu-hosts role-init                 OS=VALUE for the role form (the newest synced OS release)
+#   hps-menu-hosts held                      what the list says, then the held machines (hps-onboard list)
+#   hps-menu-hosts offered [--ignored]       the machines that wait for adopt or ignore (or the ignored ones), for a person
+#   hps-menu-hosts adopt TARGET              hps-onboard adopt TARGET, then one line of what happens next
+#   hps-menu-hosts roles HOST                the audit facts of a held machine and each role it may take, in 80 columns
+#   hps-menu-hosts assign MAC --type T --profile P --os OS [--pin PIN] [--override yes|no]
+#                                            hps-onboard assign, with the override of the audit's eligibility
+#                                            (--override-eligibility) only when asked for with yes
 #
-# The line says that a machine that boots from this server is audited and held without being asked: adopt or
-# ignore before the audit is not built. The list is hps-onboard list, called through hps-menu-op.
+# Every call of the product goes through hps-menu-op (HPS_MENU_HOSTS_OP names another program, for the tests), so
+# the cluster, the credential and the gate are the same as for every other item.
 use strict;
 use warnings;
 use FindBin qw($Bin);
+use JSON::PP;
 
 $| = 1;
-my $verb = shift @ARGV // q{};
-if ( $verb eq 'role-init' ) {
+my $WIDTH = 78;
+my $op    = $ENV{HPS_MENU_HOSTS_OP} // "$Bin/hps-menu-op";
+
+sub usage {
+    print STDERR "usage: hps-menu-hosts held|role-init|offered [--ignored]|adopt TARGET|roles HOST|assign MAC --type T --profile P --os OS [--pin PIN] [--override yes|no]\n";
+    return 2;
+}
+
+# plain_token(TEXT): true for the characters a MAC, a host name, a profile, a role word or an OS release is made of
+sub plain_token { return defined $_[0] && $_[0] =~ /\A[A-Za-z0-9][A-Za-z0-9:._,=-]{0,127}\z/ }
+
+# run_op(ARGV): the product call, output passed through; the exit status of the call
+sub run_op {
+    my (@argv) = @_;
+    my $rc = system { $op } $op, @argv;
+    return $rc == -1 ? 127 : ( $rc & 127 ? 128 + ( $rc & 127 ) : $rc >> 8 );
+}
+
+# call_json(ARGV): ( DATA, RC, TEXT ); a call that is not JSON gives DATA undef and its text for the person
+sub call_json {
+    my (@argv) = @_;
+    open( my $out, '-|', $op, @argv ) or return ( undef, 127, "hps-menu-hosts: cannot run $op: $!\n" );
+    my $text = do { local $/; <$out> } // q{};
+    close $out;
+    my $rc = $? >> 8;
+    my $data = eval { JSON::PP->new->decode($text) };
+    return ( $data, $rc, $text );
+}
+
+# wrap(FIRST_PREFIX, NEXT_PREFIX, TEXT): lines of at most $WIDTH characters; a word longer than the line stands alone
+sub wrap {
+    my ( $first, $next, $text ) = @_;
+    my @out;
+    my $line = $first;
+    my $fresh = 1;
+    for my $w ( split ' ', $text // q{} ) {
+        if ( !$fresh && length( $line . q{ } . $w ) > $WIDTH ) {
+            push @out, $line;
+            ( $line, $fresh ) = ( $next, 1 );
+        }
+        $line .= ( $fresh ? q{} : q{ } ) . $w;
+        $fresh = 0;
+    }
+    push @out, $line;
+    return @out;
+}
+
+sub human {
+    my ($bytes) = @_;
+    return 'unknown' unless defined $bytes && $bytes =~ /\A[0-9]+(?:\.[0-9]+)?\z/;
+    return sprintf( '%.1f TiB', $bytes / 1024**4 ) if $bytes >= 1024**4;
+    return sprintf( '%.1f GiB', $bytes / 1024**3 );
+}
+
+sub or_unknown { return defined $_[0] && length $_[0] ? $_[0] : 'unknown' }
+
+#--- role-init and held ---------------------------------------------------------------------------------------------
+
+sub do_role_init {
 
     # The init of the role form: OS=VALUE of the newest synced OS release, nothing when there is none.
     my $pick = $ENV{HPS_MENU_HOSTS_PICK} // "$Bin/hps-menu-pick";
-    open( my $fh, '-|', $pick, 'default-os' ) or exit 0;
+    open( my $fh, '-|', $pick, 'default-os' ) or return 0;
     my $os = <$fh>;
     close $fh;
     if ( defined $os ) {
         chomp $os;
         print "OS=$os\n" if $os =~ m{\A[A-Za-z0-9_.:-]+\z};
     }
-    exit 0;
+    return 0;
 }
-if ( $verb ne 'held' ) {
-    print STDERR "usage: hps-menu-hosts held|role-init\n";
-    exit 2;
+
+sub do_held {
+    print "A held machine is adopted and audited and waits here for a role. AUDIT says whether its audit is stored;\n";
+    print "a machine with an audit has its facts and possible roles under Audit facts and possible roles of a machine.\n";
+    return run_op( 'hps-onboard', 'list' );
 }
-print "A machine that boots from this server is audited and held without being asked: adopt or ignore before the audit is not built.\n";
-my $op = $ENV{HPS_MENU_HOSTS_OP} // "$Bin/hps-menu-op";
-exec { $op } $op, 'hps-onboard', 'list' or do { print STDERR "hps-menu-hosts: cannot run $op: $!\n"; exit 127 };
+
+#--- offered and ignored --------------------------------------------------------------------------------------------
+
+sub do_offered {
+    my ($ignored) = @_;
+    my ( $d, $rc, $text ) = call_json( 'hps-onboard', 'offered', ( $ignored ? '--ignored' : () ), '--json' );
+    if ( $rc != 0 || ref $d ne 'HASH' || ref $d->{machines} ne 'ARRAY' ) {
+        print STDERR $text if length $text;
+        print STDERR "hps-menu-hosts: the list of the " . ( $ignored ? 'ignored' : 'offered' ) . " machines could not be read (exit " . ( $rc || 1 ) . ")\n";
+        return $rc || 1;
+    }
+    my $mode = ( $d->{mode} // q{} ) eq 'offer' ? 'offer' : 'audit';
+    if ( !$ignored && $mode eq 'audit' ) {
+        print "$_\n" for wrap( q{}, q{},
+            'New machines are audited at once on this cluster (onboard_new_machines is audit), so none wait here. '
+          . 'To be asked first, set New machines to offer in Cluster settings, More cluster settings.' );
+        print "\n";
+    }
+    my @m = @{ $d->{machines} };
+    if ( !@m ) {
+        print $ignored ? "No machines are ignored.\n" : "No machines are waiting to be adopted or ignored.\n";
+        print "A machine that boots from this server and is not known to it appears here.\n" if !$ignored && $mode eq 'offer';
+        return 0;
+    }
+    print $ignored ? scalar(@m) . " ignored machine(s). Every boot request of these goes to the machine's own disk.\n\n"
+                   : scalar(@m) . " machine(s) waiting. Adopt audits a machine; Ignore sends it to its own disk.\n\n";
+    for my $r (@m) {
+        my $n = $r->{requests} // 0;
+        printf "%s  %s  %d boot request%s\n", $r->{mac} // '?', $r->{address} // 'no address', $n, $n == 1 ? q{} : 's';
+        my $what = join( q{ }, grep { defined && length } @{$r}{qw(vendor product)} );
+        $what .= ( length $what ? ', ' : q{} ) . "serial $r->{serial}" if defined $r->{serial} && length $r->{serial};
+        printf "    %-11s %s\n", 'Machine', $what if length $what;
+        printf "    %-11s %s\n", 'First seen', $r->{first_seen} // '-';
+        printf "    %-11s %s\n", $ignored ? 'Ignored' : 'Last seen', ( $ignored ? $r->{ignored_at} : $r->{last_seen} ) // '-';
+    }
+    return 0;
+}
+
+#--- adopt ---------------------------------------------------------------------------------------------------------
+
+sub do_adopt {
+    my ($target) = @_;
+    unless ( plain_token($target) ) { print STDERR "hps-menu-hosts: name the machine (a MAC or a host name) or all\n"; return 2 }
+    my $rc = run_op( 'hps-onboard', 'adopt', $target );
+    if ( $rc == 0 ) {
+        print "\nAdopted. Each machine is audited next: watch under Hosts, Held machines.\n";
+    }
+    return $rc;
+}
+
+#--- the audit facts and the roles ----------------------------------------------------------------------------------
+
+sub label_words {
+    my ($l) = @_;
+    my ( %a, %o );
+    $a{$_} = 1 for @{ ref $l->{audit} eq 'ARRAY' ? $l->{audit} : [] };
+    $o{$_} = 1 for @{ ref $l->{operator} eq 'ARRAY' ? $l->{operator} : [] };
+    my @all = sort keys %{ { %a, %o } };
+    return '(none)' unless @all;
+    return join( ', ', map { $_ . ' (' . join( ', ', ( $a{$_} ? 'audit' : () ), ( $o{$_} ? 'set' : () ) ) . ')' } @all );
+}
+
+sub render_roles {
+    my ($r) = @_;
+    my $f = ref $r->{facts} eq 'HASH' ? $r->{facts} : {};
+    my $m = ref $f->{machine} eq 'HASH' ? $f->{machine} : {};
+    my $c = ref $f->{cpu} eq 'HASH' ? $f->{cpu} : {};
+    my @o;
+    push @o, wrap( q{}, '  ', 'Machine ' . $r->{mac} . ( defined $r->{hostname} && length $r->{hostname} ? " ($r->{hostname})" : q{} ) . ', state ' . ( $r->{state} // '?' ) );
+    push @o, 'Audited ' . ( $r->{audit_at} // 'at an unknown time' ), q{}, 'FACTS FROM THE AUDIT';
+    my $made = join( q{ }, grep { defined && length } @{$m}{qw(vendor product)} );
+    $made = 'unknown' unless length $made;
+    $made .= ", serial $m->{serial}" if defined $m->{serial} && length $m->{serial};
+    push @o, wrap( '  Machine         ', '                  ', $made );
+    push @o, wrap( '  CPUs            ', '                  ',
+        or_unknown( $c->{model} ) . ( defined $c->{logical} ? ", $c->{logical} logical" : q{} ) . ( defined $c->{sockets} ? ", $c->{sockets} socket(s)" : q{} ) );
+    push @o, '  Virtualisation  ' . ( !defined $c->{virt} ? 'unknown' : $c->{virt} ? 'yes' : 'NO (no vmx or svm: no KVM guests)' );
+    push @o, '  Memory          ' . ( defined $f->{memory_mib} ? sprintf( '%.1f GiB', $f->{memory_mib} / 1024 ) : 'unknown' );
+    my @disks = ref $f->{disks} eq 'ARRAY' ? @{ $f->{disks} } : ();
+    push @o, '  Disks           ' . ( @disks ? scalar(@disks) . ', ' . ( $f->{data_disk_count} // 0 ) . ' usable for a pool' : 'none' );
+    for my $d (@disks) {
+        my $line = sprintf( '    %-8s %10s  %-7s %s', $d->{name} // '?', human( $d->{size_bytes} ), $d->{kind} // 'unknown', $d->{model} // q{} );
+        $line =~ s/\s+\z//;
+        push @o, $line;
+        push @o, '             not usable for a pool: read-only, removable or on USB' unless $d->{data_candidate};
+    }
+    my @nics = ref $f->{nics} eq 'ARRAY' ? @{ $f->{nics} } : ();
+    push @o, '  NICs            ' . ( @nics ? scalar(@nics) : 'none reported' );
+    for my $n (@nics) {
+        push @o, sprintf( '    %-8s %s', $n->{ifname} // '?', defined $n->{speed_mbps} ? "$n->{speed_mbps} Mb/s" : 'link down or speed unknown' );
+    }
+    my @gpus = ref $f->{gpus} eq 'ARRAY' ? @{ $f->{gpus} } : ();
+    push @o, wrap( '  GPU             ', '                  ', @gpus ? join( '; ', map { "$_->{vendor} $_->{device}" } @gpus ) : 'none' );
+    push @o, wrap( '  Labels          ', '                  ', label_words( ref $r->{labels} eq 'HASH' ? $r->{labels} : {} ) );
+    push @o, q{}, 'ROLES', sprintf( '  %-30s %-9s %s', 'Role', 'Built', 'Audit' );
+    for my $x ( ref $r->{roles} eq 'ARRAY' ? @{ $r->{roles} } : () ) {
+        my $avail = $x->{available} ? 'AVAILABLE' : 'NOT BUILT';
+        my $elig  = !$x->{available} ? '-' : !$x->{eligible} ? 'NOT ELIGIBLE' : $x->{checked} ? 'ELIGIBLE' : 'NOT CHECKED';
+        my $name  = ( $x->{name} // $x->{role} // '?' ) . ' (' . ( length( $x->{type} // q{} ) ? $x->{type} : '-' ) . ')';
+        push @o, sprintf( '  %-30s %-9s %s', $name, $avail, $elig );
+        ( my $why = $x->{why} // q{} ) =~ s/\Anot checked:\s*//;
+        push @o, wrap( '      ', '      ', $why ) if length $why;
+    }
+    push @o, q{}, wrap( q{}, q{}, 'Choose the role under Hosts, Choose the role of a held machine. A role marked NOT ELIGIBLE is refused unless Override eligibility is yes.' );
+    return join( "\n", @o ) . "\n";
+}
+
+sub do_roles {
+    my ($host) = @_;
+    unless ( plain_token($host) ) { print STDERR "hps-menu-hosts: name the machine (a MAC or a host name)\n"; return 2 }
+    my ( $d, $rc, $text ) = call_json( 'hps-onboard', 'roles', $host, '--json' );
+    if ( $rc != 0 || ref $d ne 'HASH' || ref $d->{roles} ne 'ARRAY' ) {
+        print STDERR $text if length $text;
+        print STDERR "hps-menu-hosts: the roles of $host could not be read (exit " . ( $rc || 1 ) . ")\n";
+        return $rc || 1;
+    }
+    print render_roles($d);
+    return 0;
+}
+
+#--- assign ---------------------------------------------------------------------------------------------------------
+
+sub do_assign {
+    my ( $mac, @a ) = @_;
+    unless ( plain_token($mac) ) { print STDERR "hps-menu-hosts: name the held machine\n"; return 2 }
+    my ( %o, $override );
+    $override = 'no';
+    while (@a) {
+        my $k = shift @a;
+        my $v = shift @a;
+        my ($name) = defined $k && $k =~ /\A--(type|profile|os|pin|override)\z/ ? ($1) : ();
+        unless ( defined $name && defined $v && plain_token($v) ) {
+            print STDERR "hps-menu-hosts: assign takes --type, --profile, --os, --pin and --override with plain values\n";
+            return 2;
+        }
+        if ( $name eq 'override' ) { $override = $v }
+        else                       { $o{$name} = $v }
+    }
+    for my $need (qw(type profile os)) {
+        unless ( defined $o{$need} ) { print STDERR "hps-menu-hosts: assign needs --$need\n"; return 2 }
+    }
+    unless ( $override =~ /\A(?:yes|no)\z/ ) { print STDERR "hps-menu-hosts: Override eligibility is yes or no, not '$override'\n"; return 2 }
+    my @argv = ( 'hps-onboard', 'assign', $mac, '--type', $o{type}, '--profile', $o{profile}, '--os', $o{os} );
+    push @argv, '--pin', $o{pin} if defined $o{pin};
+    if ( $override eq 'yes' ) {
+
+        # name the requirement the audit says the role fails, before the product is asked to go over it
+        my ( $d, $rc ) = call_json( 'hps-onboard', 'roles', $mac, '--json' );
+        if ( $rc == 0 && ref $d eq 'HASH' && ref $d->{roles} eq 'ARRAY' ) {
+            my @bad = grep { ref $_ eq 'HASH' && ( $_->{type} // q{} ) eq $o{type} && $_->{available} && !$_->{eligible} } @{ $d->{roles} };
+            print "$_\n" for map { wrap( 'Override: ', '          ', "the audit rules out $_->{type} ($_->{name}): $_->{why}. The role is assigned anyway and the decision is logged." ) } @bad;
+            print "Override: the audit allows the role; the override changes nothing.\n" unless @bad;
+        }
+        push @argv, '--override-eligibility';
+    }
+    return run_op(@argv);
+}
+
+sub main {
+    my ( $verb, @a ) = @_;
+    $verb //= q{};
+    return do_role_init() if $verb eq 'role-init';
+    return do_held()      if $verb eq 'held';
+    if ( $verb eq 'offered' ) { return usage() if @a > 1 || ( @a && $a[0] ne '--ignored' ); return do_offered( scalar @a ) }
+    return do_adopt( $a[0] ) if $verb eq 'adopt' && @a == 1;
+    return do_roles( $a[0] ) if $verb eq 'roles' && @a == 1;
+    return do_assign(@a)     if $verb eq 'assign' && @a >= 1;
+    return usage();
+}
+
+exit main(@ARGV);

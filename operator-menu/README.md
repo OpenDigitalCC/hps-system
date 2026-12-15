@@ -12,12 +12,13 @@ the console reads. Every item calls one operator verb through `hps-menu-op`, whi
 boot server through the operator API (`docs/OPERATOR.md`).
 
 This is the first part of the plan in `plans/ccfe-control-layer.md`. It has the menu skeleton, the read-only
-Manage and status branch, the Cluster settings forms, New cluster, and the first Hosts actions (the role of a
-held machine, forget). Nothing in Manage and status changes the cluster.
+Manage and status branch, the Cluster settings forms, New cluster, and the Hosts actions that take a machine from
+its first boot request to a role (offered, adopt, ignore, audit facts, role, forget). The Status, Storage,
+Workloads and Issues branches only read; the Hosts actions change the registry, and each asks first.
 
 The menu is also in the boot server container image, where it is named the HPS Console TUI: a person who starts
 the container on their own machine configures a new cluster from it. The sections "The HPS Console TUI in the
-container image", "New cluster" and "Held machines and their roles" describe that use.
+container image", "New cluster" and "New machines, adopt, ignore and the role" describe that use.
 
 Tree of the repository
 : `operator-menu/hps/` is the ccfe tree that is installed (`hps.menu/`, the menus `hps-*.menu/`, the forms in
@@ -26,11 +27,11 @@ Tree of the repository
 
 Helper programs
 : `hps-menu-op` is the wrapper every item calls. `hps-menu-pick` fills the pick-lists. `hps-menu-settings` is
-  what the settings forms run. `hps-menu-newcluster` and `hps-menu-hosts` are what New cluster and Held machines
-  run. `hps-menu-local` is the client of the container image (it runs as root and is not on the account's
-  `PATH`). `hps-console` starts the menu on a terminal. `hps-console-install` and `hps-console-web-start` are
-  the container's start-time steps. `hps-menu-gen-settings` writes the settings forms from the question
-  catalogue; it runs where the source is and is not installed.
+  what the settings forms run. `hps-menu-newcluster` and `hps-menu-hosts` are what New cluster and the Hosts items
+  that render a screen, adopt, or assign a role run. `hps-menu-local` is the client of the container image (it runs
+  as root and is not on the account's `PATH`). `hps-console` starts the menu on a terminal. `hps-console-install`
+  and `hps-console-web-start` are the container's start-time steps. `hps-menu-gen-settings` writes the settings
+  forms from the question catalogue; it runs where the source is and is not installed.
 
 # The menu
 
@@ -51,9 +52,11 @@ HPS operator menu
   Manage and status
     Status                        cluster check, attention, open issues, capacity,
                                   state copy, key servers, maintenance window
-    Hosts                         list, names and addresses, held machines; show, resources,
-                                  disks and network status of one host; choose the role of a
-                                  held machine; forget a machine (check, then forget)
+    Hosts                         list, names and addresses; new machines (offered), adopt, ignore,
+                                  ignored machines, stop ignoring (each with a check); held machines,
+                                  audit facts and possible roles, choose the role of a held machine;
+                                  forget a machine (check, then forget); show, resources, disks and
+                                  network status of one host
     Storage                       storage status of one storage host; volumes
     Workloads                     list; status, report and console tail of one workload
     Issues and logs               open issues, all issues, show one; events, audit,
@@ -97,6 +100,12 @@ Load a file and apply it
 
 network_layout is shown in More settings as a read-only field. The workload network layout is a JSON object and
 is edited in the file.
+
+New machines and Audits at once
+: The keys `onboard_new_machines` (`offer` or `audit`) and `audit_max_concurrent` (0 to 1000, 0 means no limit)
+  are in More settings, generated from the catalogue like every other field. A cluster that has never set
+  `onboard_new_machines` audits a new machine at once, so the field shows `audit` until it is set. The meaning is
+  in "New machines, adopt, ignore and the role".
 
 # The HPS Console TUI in the container image
 
@@ -148,7 +157,8 @@ The local client
 
 New cluster is the one route outside the operator API, because no operator exists before the first cluster.
 `hps-menu-local bootstrap` runs `scripts/cluster-bootstrap.sh` with a fixed list of options (`--force` and
-`--network-add` are not among them) and is refused once a cluster is active.
+`--network-add` are not among them; `--onboard-new-machines` and `--audit-max-concurrent` are) and is refused
+once a cluster is active.
 
 # New cluster
 
@@ -180,6 +190,15 @@ Start services
 : Yes by default: after the bootstrap, the form starts the cluster's services as question 20 of the original
   script did.
 
+New machines
+: `offer` (the default) or `audit`: what a machine the cluster does not know gets at its first boot request.
+  `offer` holds it until a person adopts or ignores it; `audit` audits it at once. It is the cluster key
+  `onboard_new_machines`, written into the new cluster.
+
+Audits at once
+: How many audits run at the same time, 0 to 1000 (default 5; 0 means no limit). It is the cluster key
+  `audit_max_concurrent`, written into the new cluster. Left out of the file it is 5.
+
 Check
 : A dry run: `cluster-bootstrap.sh --check` accepts or refuses the arguments, prints the plan and writes nothing.
 
@@ -188,31 +207,98 @@ Create
   yes, `scripts/cluster-start-services.sh`. For the sample answers name `lab`, interface `eth1` at
   `192.0.2.1/24`, DNS domain `lab.test`, range size 100 and the default storage network, the command is
   `scripts/cluster-bootstrap.sh --name lab --dhcp-iface eth1 --network 192.0.2.0/24 --ips-ip 192.0.2.1
-  --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain lab.test --storage-network 10.31.0.0/24`.
+  --dhcp-range 192.0.2.155-192.0.2.254 --dns-domain lab.test --storage-network 10.31.0.0/24
+  --onboard-new-machines offer --audit-max-concurrent 5`.
 
 Save to a file, Check a file, Create from a file
 : The answers as `key = value` lines (`name`, `description`, `dns_domain`, `interface`, `network`, `ips_ip`,
-  `dhcp_range_size`, `dhcp_range`, `storage_network`, `start_services`), written with mode 0600 (default
-  `~/hps-new-cluster.conf`). Check a file and Create from a file read the same file and follow the route of the
-  forms. An unknown key and a key given twice are refused.
+  `dhcp_range_size`, `dhcp_range`, `storage_network`, `start_services`, `onboard_new_machines`,
+  `audit_max_concurrent`), written with mode 0600 (default `~/hps-new-cluster.conf`). Check a file and Create from
+  a file read the same file and follow the route of the forms. An unknown key and a key given twice are refused.
 
-# Held machines and their roles
+# New machines, adopt, ignore and the role
 
-A machine that boots from this server is audited and held without being asked. Adopt or ignore before the audit
-is not built; the Held machines item says so in one line above the list.
+A machine that boots from this server and is not in the registry is handled by the cluster key
+`onboard_new_machines` (`docs/OPERATOR.md`, "Adopt, audit, role"). A new cluster offers (`offer`): the machine
+waits, unaudited, for a person to adopt or ignore it. A cluster that has never set the key audits at once
+(`audit`). The Hosts menu has one item for each step, in this order. Each form that writes has a check form beside
+it (a dry run), and asks first.
+
+New machines (offered)
+: `hps-menu-hosts offered`, which reads `hps-onboard offered --json`. Each waiting machine is shown with its MAC,
+  the address it asked from, the number of boot requests, vendor, product and serial when the boot request carried
+  them, and when it was first and last seen. When the cluster is in `audit` mode the screen says in one sentence
+  that new machines are audited at once and that New machines is set to `offer` in Cluster settings, More cluster
+  settings.
+
+Adopt a machine
+: The machine is picked with F2 from the offered ones, or `all`. Check runs `hps-onboard adopt TARGET --dry-run`.
+  Adopt asks first and runs `hps-menu-hosts adopt TARGET`, which runs `hps-onboard adopt TARGET` and then says that
+  each machine is audited next and that it is watched under Held machines.
+
+Ignore a machine
+: The machine is picked from the offered and the held ones. An ignored machine is not audited and not offered
+  again: its later boot attempts from this server are sent to the machine's own disk. Check runs
+  `hps-onboard ignore HOST --dry-run`; Ignore asks first and runs `hps-onboard ignore HOST`. A machine that has a
+  role is refused by the product.
+
+Ignored machines and Stop ignoring a machine
+: Ignored machines is `hps-menu-hosts offered --ignored` (`hps-onboard offered --ignored --json`, with the time
+  each was ignored). Stop ignoring picks from the ignored ones; Check runs `hps-onboard unignore HOST --dry-run`
+  and the action, after asking, runs `hps-onboard unignore HOST`. The machine is offered again.
 
 Held machines
-: `hps-onboard list`: each held machine and whether it has been audited.
+: An adopted machine waits here once it is audited. `hps-menu-hosts held` says so in two lines and then lists the
+  machines with `hps-onboard list`, whose AUDIT column says for each whether its audit is stored.
+
+Audit facts and possible roles of a machine
+: A held machine is picked (F2). `hps-menu-hosts roles HOST` reads `hps-onboard roles HOST --json` and shows it
+  in at most 80 columns: the facts first (vendor, product and serial; CPUs; hardware virtualisation; memory; each
+  disk with its size and kind, and a note on a disk a pool cannot use; the network interfaces with their speed;
+  the GPU; the labels, among them the `hw-` ones the audit sets), then each role the product knows with its name,
+  AVAILABLE or NOT BUILT, ELIGIBLE, NOT ELIGIBLE or NOT CHECKED, and the reason on the lines under it. A role that
+  is not built shows `-` for eligibility. The screen is rendered here, because the product's plain output of
+  `roles` has no NOT CHECKED state and its role lines run past 80 columns.
+
+```
+FACTS FROM THE AUDIT
+  Machine         Dell Inc. PowerEdge R640, serial ABC1234
+  Virtualisation  NO (no vmx or svm: no KVM guests)
+  Disks           3, 2 usable for a pool
+    sda       447.1 GiB  ssd     INTEL SSDSC2KB48
+ROLES
+  Role                           Built     Audit
+  Storage host (SCH)             AVAILABLE ELIGIBLE
+      2 whole disks for a pool (largest 3.7 GiB)
+  Compute host (KVM) (TCH)       AVAILABLE NOT ELIGIBLE
+      no hardware virtualisation (neither vmx nor svm in the CPU flags): ...
+  Disaster recovery host (DRH)   NOT BUILT -
+      not designed yet
+```
 
 Choose the role of a held machine
-: A form with the held machine (F2), the role (`SCH`, `TCH`, `DRH`, `CNH`, `BLD`), the profile (default
-  `STARTER`), the OS release (F2 lists the synced ones, the newest is the default) and an optional pin. Enter asks
-  for a confirmation, then runs `hps-onboard assign MAC --type T --profile P --os OS [--pin PIN]` through the
-  gate. `hps-onboard assign` has no dry run, so this form has no Check. `BSL` and `BASE` are left out: a `BSL`
-  is registered by hand and `BASE` needs the `STARTER` profile.
+: One form. The held machine is picked first (F2). F2 on Role then lists the roles of that machine, from
+  `hps-onboard roles MAC --json`: only the roles with `available` true that `assign` hands out (`BSL` is
+  registered by hand, so it is left out), each with its eligibility and reason, a role the audit rules out marked
+  NOT ELIGIBLE. F2 on Profile lists the profiles of the chosen role. OS release (F2 lists the synced ones, the
+  newest is the default), Pin (optional) and Override eligibility follow. Override eligibility is `no` unless set
+  to `yes`. Enter asks first, then runs `hps-menu-hosts assign MAC --type T --profile P --os OS [--pin PIN]
+  --override yes|no`, which runs `hps-onboard assign MAC --type T --profile P --os OS [--pin PIN]`, with
+  `--override-eligibility` added only for `yes`. With `yes` the helper first prints the requirement the audit says
+  the role fails and that the role is assigned over it. With `no` a role the audit rules out is refused by the
+  product (exit 3) when the cluster offers; when the cluster audits at once the product notes it and assigns.
+
+How the Role list depends on the machine
+: ccfe lets a pick-list command read the other fields of the form: they reach it as the environment variables
+  `CCFE_FIELD_<id>` (`ccfe_form(5)`, "Output, pick-lists and confirmation"). `hps-menu-pick roles` reads
+  `CCFE_FIELD_MAC` and `hps-menu-pick profiles` reads `CCFE_FIELD_MAC` and `CCFE_FIELD_TYPE`. So the choice is one
+  form. With no machine chosen the list says to choose it first. The text of a confirmation is fixed by ccfe, so
+  the failed requirement is shown in the Role list while choosing and in the first lines of the output, not in the
+  confirmation.
 
 Forget a machine
-: A check form (`hps-onboard forget HOST --dry-run`) and a form that asks first and forgets.
+: A check form (`hps-onboard forget HOST --dry-run`) and a form that asks first and forgets. Forget works on an
+  offered or an ignored machine as on a held one.
 
 # Pointing the menu at a cluster
 
@@ -370,3 +456,9 @@ runs the wrapper and the pick-list helper against a fake client that records its
 environment. `t/600-operator-menu-settings.t` checks the generator against the catalogue (the fixture and the
 live one), the order, defaults and required flags of the fields, and runs the settings helper against a
 temporary registry. `t/601-operator-menu-gate.t` runs every verb the menu calls through the `ips-admin` gate.
+`scripts/tests/test_om_06_adopt_ignore_role.bats` covers the adopt, ignore, audit facts and role items: the
+command line of each form, the pick-lists from fixture JSON (offered, ignored, roles with an ineligible and an
+unavailable role), the offered and roles screens (80 columns, the `audit` mode sentence), the override, the New
+cluster answers and the file round trip, and the local client admitting the verbs while the state is frozen.
+`t/602-operator-menu-adopt-gate.t` runs each call the helpers make through the real gate, unfrozen and frozen.
+`scripts/tests/test_p3_602_adopt_cluster_bootstrap.bats` covers the two `cluster-bootstrap.sh` options.

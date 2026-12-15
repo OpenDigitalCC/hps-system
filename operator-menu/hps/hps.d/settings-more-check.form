@@ -176,4 +176,21 @@ field {
   list_cmd = const:single-val:"true","false"
   option   = boot_stall_metal_reset=
 }
-action { run(argv):hps-menu-settings check%{network_static_start}%{network_static_end}%{network_reserved}%{network_min_link_mbps}%{network_time_upstream}%{operator_api_listen}%{repo_host}%{egress_proxy}%{repo_upstream}%{dhcp_guard}%{dhcp_guard_allow}%{monitor_disk_warn_pct}%{monitor_disk_crit_pct}%{log_retention_days}%{log_events_retention_days}%{log_metrics_retention_days}%{log_audit_retention_days}%{storage_zvol_sync}%{boot_stall_window_seconds}%{boot_stall_metal_reset} }
+field {
+  id       = onboard_new_machines
+  label    = What a machine the registry does not know gets at its first boot: offer (it waits for the person to adopt or ignore it; only an adopted machine is audited, and a role is assigned only after the audit) or audit (it is audited at once)
+  len      = 5
+  type     = STRING
+  default  = const:audit
+  list_cmd = const:single-val:"offer","audit"
+  option   = onboard_new_machines=
+}
+field {
+  id       = audit_max_concurrent
+  label    = Audit boots the IPS serves at once (0-1000; 0 = no limit)
+  len      = 4
+  type     = INTEGER
+  default  = const:2
+  option   = audit_max_concurrent=
+}
+action { run(argv):hps-menu-settings check%{network_static_start}%{network_static_end}%{network_reserved}%{network_min_link_mbps}%{network_time_upstream}%{operator_api_listen}%{repo_host}%{egress_proxy}%{repo_upstream}%{dhcp_guard}%{dhcp_guard_allow}%{monitor_disk_warn_pct}%{monitor_disk_crit_pct}%{log_retention_days}%{log_events_retention_days}%{log_metrics_retention_days}%{log_audit_retention_days}%{storage_zvol_sync}%{boot_stall_window_seconds}%{boot_stall_metal_reset}%{onboard_new_machines}%{audit_max_concurrent} }

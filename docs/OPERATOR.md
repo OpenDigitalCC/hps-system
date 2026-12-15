@@ -665,7 +665,7 @@ A machine that boots from the IPS and is not in the registry is handled by the c
 `audit` (the answer when the key is unset)
 : The machine is registered HELD and boots the audit image at once, limited by `audit_max_concurrent`. This is the behaviour before the key existed.
 
-`offer` (written by `cluster-bootstrap.sh` into a cluster it creates)
+`offer` (written by `cluster-bootstrap.sh` into a cluster it creates; `--onboard-new-machines audit` writes `audit` instead, and `--audit-max-concurrent N` writes `audit_max_concurrent`)
 : The machine is registered OFFERED, with the time first seen, the address it asked from and a request count. It is answered with a hold script that prints `HPS: <mac> is offered; waiting for the person to adopt or ignore it (retry in N s)`, sleeps `hold_retry_seconds` and asks again. It is not audited. One `notice` event line (`node`, `offered`) is logged at the first request.
 
 States and moves

@@ -1,0 +1,5 @@
+item {
+  id     = UNIGNORE
+  descr  = Stop ignoring a machine (it is offered again)
+  action = form:hps.d/host-unignore
+}

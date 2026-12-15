@@ -113,9 +113,13 @@ my ( $f_more, $a_more ) = parse_form( slurp("$out/settings-more-check.form") );
 my %more = map { $_->{id} => $_ } @{$f_more};
 for my $k (qw(network_static_start network_min_link_mbps operator_api_listen repo_host egress_proxy repo_upstream dhcp_guard
     dhcp_guard_allow monitor_disk_warn_pct monitor_disk_crit_pct log_retention_days storage_zvol_sync boot_stall_window_seconds
-    boot_stall_metal_reset network_time_upstream)) {
+    boot_stall_metal_reset network_time_upstream onboard_new_machines audit_max_concurrent)) {
     ok( $more{$k}, "More settings has $k" );
 }
+like( $more{onboard_new_machines}{list_cmd}, qr/"offer","audit"/, 'New machines is an offer or audit pick-list' );
+is( $more{onboard_new_machines}{default}, 'const:audit', 'whose default is what an unset key means, audit' );
+is( $more{audit_max_concurrent}{type}, 'INTEGER', 'Audits at once is a number' );
+like( $a_more, qr/%\{onboard_new_machines\}%\{audit_max_concurrent\}\z/, 'and both are sent by the action' );
 ok( $more{RO_network_layout}, 'the JSON-valued network_layout is in the form' );
 is( $more{RO_network_layout}{enabled}, 'NO', 'but only to read' );
 ok( !exists $more{RO_network_layout}{option}, 'and sends nothing' );

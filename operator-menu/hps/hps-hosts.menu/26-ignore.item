@@ -1,0 +1,5 @@
+item {
+  id     = IGNORE
+  descr  = Ignore a machine (it boots from its own disk)
+  action = form:hps.d/host-ignore
+}

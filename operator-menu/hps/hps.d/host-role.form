@@ -2,13 +2,14 @@ title {
   Choose the role of a held machine
 }
 top {
-  Choose a held machine (F2 lists them), its role and the image it boots, then press Enter.
-  Enter asks to confirm. The role is set as hps-onboard assign sets it; the machine then boots it.
+  Choose a held machine (F2 lists them), then its role: F2 on Role lists the roles this machine's audit
+  allows, each with why. The profile list (F2) is that role's. Enter asks to confirm; the machine then boots it.
+  A role marked NOT ELIGIBLE is refused unless Override eligibility is yes.
 }
 init { command: hps-menu-hosts role-init }
 field {
   id       = MAC
-  label    = Held machine (MAC)
+  label    = Held machine (MAC; F2 lists them)
   len      = 20
   hscroll  = YES
   type     = STRING
@@ -17,21 +18,21 @@ field {
 }
 field {
   id       = TYPE
-  label    = Role (SCH storage, TCH compute, DRH, CNH, BLD)
+  label    = Role (F2: the roles of the machine chosen above, with why)
   len      = 12
   type     = STRING
   required = YES
-  list_cmd = const:single-val:"SCH","TCH","DRH","CNH","BLD"
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick roles
   option   = --type
 }
 field {
   id       = PROFILE
-  label    = Profile (STARTER boots the stock starter of the OS release)
+  label    = Profile (F2: the profiles of the role; STARTER boots the stock starter)
   len      = 16
   type     = STRING
   required = YES
   default  = const:STARTER
-  list_cmd = const:single-val:"STARTER","CONVERGED","CONTAINER_HOST","BUILDER"
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick profiles
   option   = --profile
 }
 field {
@@ -53,4 +54,14 @@ field {
   list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick pins
   option   = --pin
 }
-action { run(argv,confirm,log):hps-menu-op hps-onboard assign %{MAC}%{TYPE}%{PROFILE}%{OS}%{PIN} }
+field {
+  id       = OVERRIDE
+  label    = Override eligibility (yes: assign the role although the audit rules it out)
+  len      = 3
+  type     = STRING
+  required = YES
+  default  = const:no
+  list_cmd = const:single-val:"no","yes"
+  option   = --override
+}
+action { run(argv,confirm,log):hps-menu-hosts assign %{MAC}%{TYPE}%{PROFILE}%{OS}%{PIN}%{OVERRIDE} }

@@ -72,13 +72,14 @@ objects() {
   [ "$output" = $'  action = run(argv):hps-menu-newcluster state\n  action = form:hps.d/newcluster-check\n  action = form:hps.d/newcluster-create\n  action = form:hps.d/newcluster-save\n  action = form:hps.d/newcluster-file-check\n  action = form:hps.d/newcluster-file-create\n  action = menu:hps' ]
 }
 
-@test "the actions that change the cluster or the registry ask first: create, create from a file, role, forget" {
+@test "the actions that change the cluster or the registry ask first: create, create from a file, role, forget, adopt, ignore, stop ignoring" {
   local f
-  for f in newcluster-create newcluster-file-create host-role host-forget; do
+  for f in newcluster-create newcluster-file-create host-role host-forget host-adopt host-ignore host-unignore; do
     grep -q '^action { run(argv,confirm,log):' "$TREE/hps.d/$f.form"
   done
-  for f in newcluster-check newcluster-save newcluster-file-check host-forget-check; do
-    ! grep -q 'confirm' "$TREE/hps.d/$f.form"
+  for f in newcluster-check newcluster-save newcluster-file-check host-forget-check host-adopt-check host-ignore-check host-unignore-check host-facts; do
+    run grep -q 'confirm' "$TREE/hps.d/$f.form"
+    [ "$status" -eq 1 ]
   done
 }
 

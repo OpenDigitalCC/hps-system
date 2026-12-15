@@ -1,0 +1,5 @@
+item {
+  id     = IGNORE_CHECK
+  descr  = Ignore a machine: what would happen
+  action = form:hps.d/host-ignore-check
+}

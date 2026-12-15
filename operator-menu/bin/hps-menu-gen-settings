@@ -34,7 +34,7 @@ my @MORE = qw(
     network_time_upstream operator_api_listen repo_host egress_proxy repo_upstream dhcp_guard dhcp_guard_allow
     monitor_disk_warn_pct monitor_disk_crit_pct log_retention_days log_events_retention_days
     log_metrics_retention_days log_audit_retention_days storage_zvol_sync boot_stall_window_seconds
-    boot_stall_metal_reset
+    boot_stall_metal_reset onboard_new_machines audit_max_concurrent
 );
 
 # The rules whose values are JSON: shown, never edited here.

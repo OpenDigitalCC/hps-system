@@ -1,0 +1,18 @@
+title {
+  Ignore a machine
+}
+top {
+  Choose an offered or held machine (F2 lists them) and press Enter. Enter asks to confirm.
+  An ignored machine is not audited and not offered again: its later boot attempts from this server
+  are sent to the machine's own disk. Stop ignoring a machine offers it again.
+}
+field {
+  id       = HOST
+  label    = Machine (MAC or name)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick ignorable
+}
+action { run(argv,confirm,log):hps-menu-op hps-onboard ignore %{HOST} }

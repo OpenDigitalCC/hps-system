@@ -1,0 +1,16 @@
+title {
+  Ignore a machine: what would happen
+}
+top {
+  Choose an offered or held machine (F2 lists them) and press Enter. This is a dry run: nothing is changed.
+}
+field {
+  id       = HOST
+  label    = Machine (MAC or name)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick ignorable
+}
+action { run(argv):hps-menu-op hps-onboard ignore %{HOST} --dry-run }

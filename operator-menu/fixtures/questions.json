@@ -308,6 +308,17 @@
       "rule" : "int:5..3600"
    },
    {
+      "default" : "audit",
+      "default_from" : null,
+      "derives" : [],
+      "group" : "onboarding",
+      "key" : "onboard_new_machines",
+      "menu" : false,
+      "prompt" : "What a machine the registry does not know gets at its first boot: offer (it waits for the person to adopt or ignore it; only an adopted machine is audited, and a role is assigned only after the audit) or audit (it is audited at once)",
+      "required" : false,
+      "rule" : "enum:offer,audit"
+   },
+   {
       "default" : "2",
       "default_from" : null,
       "derives" : [],

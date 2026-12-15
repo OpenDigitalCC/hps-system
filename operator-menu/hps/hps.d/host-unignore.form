@@ -1,0 +1,17 @@
+title {
+  Stop ignoring a machine
+}
+top {
+  Choose an ignored machine (F2 lists them) and press Enter. Enter asks to confirm.
+  The machine is offered again, under New machines, to be adopted or ignored.
+}
+field {
+  id       = HOST
+  label    = Ignored machine (MAC or name)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick ignored
+}
+action { run(argv,confirm,log):hps-menu-op hps-onboard unignore %{HOST} }

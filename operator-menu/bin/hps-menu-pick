@@ -10,6 +10,14 @@
 #   os          the OS releases synced as starters: arch:name:version
 #   default-os  one line: the OS of the newest synced starter (nothing when none is synced)
 #   interfaces  the interfaces of this machine that have an IPv4 address: the name and the address/prefix
+#   offered     the machines waiting for adopt or ignore: the MAC, the address, what the boot request said, first seen
+#   adoptable   the same, with the word all first (every offered machine)
+#   ignored     the ignored machines: the MAC, the address, when it was ignored
+#   ignorable   the offered machines, then the held ones
+#   roles [MAC]            the roles the product builds and assign hands out, for the audited machine (MAC, or the
+#                          form field MAC as ccfe passes it in CCFE_FIELD_MAC): the type word, the name, whether the
+#                          audit allows it and why. A role the audit rules out is listed, marked NOT ELIGIBLE.
+#   profiles [MAC [TYPE]]  the profiles of the chosen role (CCFE_FIELD_MAC and CCFE_FIELD_TYPE when not given)
 #
 # The kinds held, pins and os are read through the operator client of the account (hps-menu-op); interfaces
 # and default-os read the machine (ip -4 -o addr show) and the same client.
@@ -28,6 +36,9 @@ my %KIND = (
     held      => { argv => [qw(hps-onboard list --json)],         list => undef },
     pins      => { argv => [qw(hps-pins list --json)],            list => undef },
     os        => { argv => [qw(hps-starter list --json)],         list => undef },
+    offered   => { argv => [qw(hps-onboard offered --json)],             list => 'machines' },
+    adoptable => { argv => [qw(hps-onboard offered --json)],             list => 'machines' },
+    ignored   => { argv => [qw(hps-onboard offered --ignored --json)],   list => 'machines' },
 );
 
 # interfaces(): [ { value => NAME, descr => ADDR/PREFIX } ] of the interfaces with an IPv4 address, lo left out
@@ -63,6 +74,14 @@ sub row_for {
         my $v = $nz->( $r->{mac} ) // return;
         return { value => $v, descr => defined $nz->( $r->{audit_at} ) ? "audited $r->{audit_at}" : 'not audited yet' };
     }
+    if ( $kind eq 'offered' || $kind eq 'adoptable' || $kind eq 'ignored' ) {
+        my $v = $nz->( $r->{mac} ) // return;
+        my $what = join( q{ }, grep { defined } map { $nz->( $r->{$_} ) } qw(vendor product serial) );
+        my @d = ( $nz->( $r->{address} ), ( length $what ? $what : () ) );
+        my $when = $kind eq 'ignored' ? $nz->( $r->{ignored_at} ) : $nz->( $r->{first_seen} );
+        push @d, ( $kind eq 'ignored' ? "ignored $when" : "first seen $when" ) if defined $when;
+        return { value => $v, descr => substr( join( q{ }, grep { defined } @d ), 0, 150 ) };
+    }
     if ( $kind eq 'pins' ) {
         my $v = $nz->( $r->{pin} ) // return;
         my @p = ref $r->{profiles} eq 'ARRAY' ? grep { defined && !ref } @{ $r->{profiles} } : ();
@@ -94,8 +113,89 @@ sub flatten {
     return [ grep { defined } map { row_for( $kind, $_ ) } @{$rows} ];
 }
 
+# call_json(ARGV): ( DATA, RC, TEXT ) of one verb called through the wrapper that prints JSON
+sub call_json {
+    my (@argv) = @_;
+    my $op = $ENV{HPS_MENU_PICK_OP} // "$Bin/hps-menu-op";
+    open( my $out, '-|', $op, @argv ) or return ( undef, 127, "hps-menu-pick: cannot run $op: $!\n" );
+    my $text = do { local $/; <$out> } // q{};
+    close $out;
+    my $rc = $? >> 8;
+    my $data = eval { JSON::PP->new->decode($text) };
+    return ( $data, $rc, $text );
+}
+
+# ignorable(): the machines Ignore may take: those waiting to be adopted, then the held ones
+sub ignorable {
+    my @rows;
+    my ( $o, $orc, $otext ) = call_json(qw(hps-onboard offered --json));
+    if ( $orc != 0 || ref $o ne 'HASH' || ref $o->{machines} ne 'ARRAY' ) {
+        print STDERR $otext if length $otext;
+        print STDERR "hps-menu-pick: the call for the offered machines ended with status " . ( $orc || 1 ) . "\n";
+        return $orc || 1;
+    }
+    push @rows, map { row_for( 'offered', $_ ) } @{ $o->{machines} };
+    my ( $h, $hrc, $htext ) = call_json(qw(hps-onboard list --json));
+    if ( $hrc != 0 || ref $h ne 'ARRAY' ) {
+        print STDERR $htext if length $htext;
+        print STDERR "hps-menu-pick: the call for the held machines ended with status " . ( $hrc || 1 ) . "\n";
+        return $hrc || 1;
+    }
+    for my $r ( @{$h} ) {
+        my $row = row_for( 'held', $r ) // next;
+        $row->{descr} = "held, $row->{descr}";
+        push @rows, $row;
+    }
+    print JSON::PP->new->canonical->encode( [ grep { defined } @rows ] ), "\n";
+    return 0;
+}
+
+# role_pick(roles|profiles, [MAC [TYPE]]): the pick-lists of the role form that depend on the machine (and on the role).
+# ccfe passes the other fields of the form as CCFE_FIELD_<id> (MAC, TYPE); an argument given here wins.
+#   roles     the roles the product builds and hands out by assign (available, not BSL), each with its eligibility and why
+#   profiles  the profiles of the chosen role
+sub role_pick {
+    my ( $kind, @a ) = @_;
+    my $mac  = $a[0] // $ENV{CCFE_FIELD_MAC} // q{};
+    my $type = $a[1] // $ENV{CCFE_FIELD_TYPE} // q{};
+    for ( $mac, $type ) { s/\A\s+//; s/\s+\z//; s/\A'(.*)'\z/$1/s }
+    if ( !length $mac ) { print STDERR "choose the machine first: the roles come from its audit\n"; return 2 }
+    if ( $mac !~ /\A[A-Za-z0-9:._-]{1,64}\z/ ) { print STDERR "not a machine name or MAC: $mac\n"; return 2 }
+    if ( $kind eq 'profiles' && !length $type ) { print STDERR "choose the role first: the profiles belong to it\n"; return 2 }
+    my ( $d, $rc, $text ) = call_json( 'hps-onboard', 'roles', $mac, '--json' );
+    if ( $rc != 0 || ref $d ne 'HASH' || ref $d->{roles} ne 'ARRAY' ) {
+        print STDERR $text if length $text && !defined $d;
+        print STDERR "hps-menu-pick: the call for the roles of $mac ended with status " . ( $rc || 1 ) . "\n";
+        return $rc || 1;
+    }
+    my @roles = grep { ref $_ eq 'HASH' && $_->{available} && ( $_->{via} // 'assign' ) eq 'assign' } @{ $d->{roles} };
+    my @out;
+    if ( $kind eq 'roles' ) {
+        for my $r (@roles) {
+            next unless defined $r->{type} && length $r->{type};
+            my $mark = !$r->{eligible} ? 'NOT ELIGIBLE' : $r->{checked} ? 'eligible' : 'not checked';
+            my $descr = join( q{ }, grep { defined && length } $r->{name}, "$mark:", $r->{why} );
+            $descr =~ s/\s+/ /g;
+            push @out, { value => $r->{type}, descr => substr( $descr, 0, 150 ) };
+        }
+    }
+    else {
+        my %seen;
+        for my $r ( grep { $_->{type} eq $type } @roles ) {
+            for my $p ( ref $r->{profiles} eq 'ARRAY' ? @{ $r->{profiles} } : () ) {
+                next if !defined $p || ref $p || $seen{$p}++;
+                push @out, { value => $p, descr => "profile of the role $r->{name}" };
+            }
+        }
+    }
+    print JSON::PP->new->canonical->encode( \@out ), "\n";
+    return 0;
+}
+
 sub main {
-    my ($kind) = @_;
+    my ( $kind, @kargs ) = @_;
+    if ( defined $kind && $kind eq 'ignorable' ) { return ignorable() }
+    if ( defined $kind && ( $kind eq 'roles' || $kind eq 'profiles' ) ) { return role_pick( $kind, @kargs ) }
     if ( defined $kind && $kind eq 'interfaces' ) {
         my $rows = interfaces();
         if ( !$rows ) { print STDERR "hps-menu-pick: cannot list the interfaces (the ip command)\n"; return 1 }
@@ -113,7 +213,7 @@ sub main {
         return 0;
     }
     if ( !defined $kind || !$KIND{$kind} ) {
-        print STDERR 'usage: hps-menu-pick (' . join( '|', ( sort keys %KIND ), 'interfaces', 'default-os' ) . ")\n";
+        print STDERR 'usage: hps-menu-pick (' . join( '|', ( sort keys %KIND ), 'ignorable', 'roles', 'profiles', 'interfaces', 'default-os' ) . ")\n";
         return 2;
     }
     my $op = $ENV{HPS_MENU_PICK_OP} // "$Bin/hps-menu-op";
@@ -131,6 +231,7 @@ sub main {
         print STDERR "hps-menu-pick: the $kind list is not in the form expected\n";
         return 1;
     }
+    unshift @{$list}, { value => 'all', descr => 'every offered machine' } if $kind eq 'adoptable' && @{$list};
     print JSON::PP->new->canonical->encode($list), "\n";
     return 0;
 }

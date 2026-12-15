@@ -67,6 +67,75 @@ my %say = (
         . "network_dhcp_iface = eth0\nnetwork_layout = {\"networks\":[]}\nnetwork_storage_count = 2\n",
 );
 my $key = $tool eq 'hps-cluster-config' ? $rest[0] // q{} : "$tool $join";
+
+# adopt or ignore, audit, then role (hps-onboard offered, adopt, ignore, unignore, roles): the shapes of docs/OPERATOR.md
+# "Adopt, audit, role". FAKE_OP_MODE=audit makes `offered` say the cluster audits at once.
+my $enc = JSON::PP->new->canonical;
+my @offered = (
+    { mac => '52:54:00:aa:01:01', state => 'OFFERED', address => '192.0.2.55', vendor => 'Dell Inc.', product => 'PowerEdge R640', serial => 'ABC1234',
+      first_seen => '2026-12-15 10:01:00 UTC', last_seen => '2026-12-15 10:09:30 UTC', last_seen_epoch => 1, requests => 4, ignored_at => undef },
+    { mac => '52:54:00:aa:01:02', state => 'OFFERED', address => '192.0.2.56', vendor => undef, product => undef, serial => undef,
+      first_seen => '2026-12-15 10:03:00 UTC', last_seen => '2026-12-15 10:09:31 UTC', last_seen_epoch => 2, requests => 1, ignored_at => undef },
+);
+my @ignored = (
+    { mac => '52:54:00:aa:02:01', state => 'IGNORED', address => '192.0.2.77', vendor => undef, product => undef, serial => undef,
+      first_seen => '2026-12-14 08:00:00 UTC', last_seen => undef, last_seen_epoch => undef, requests => 9, ignored_at => '2026-12-14 08:30:00 UTC' },
+);
+my $disk = sub { my ( $n, $b, $k, $m, $dc ) = @_; return { name => $n, size_bytes => $b, kind => $k, model => $m, data_candidate => $dc, read_only => 0, removable => 0, content => [] } };
+my $roles_doc = {
+    mac => '52:54:00:aa:00:09', hostname => undef, state => 'HELD', audit_at => '2026-12-15T10:00:00Z',
+    facts => {
+        machine => { vendor => 'Dell Inc.', product => 'PowerEdge R640', serial => 'ABC1234' },
+        cpu => { model => 'Intel(R) Xeon(R) Silver 4210 CPU @ 2.20GHz', sockets => '2', logical => 40, virt => JSON::PP::false },
+        memory_mib => 131072,
+        disks => [ $disk->( 'sda', 480103981056, 'ssd', 'INTEL SSDSC2KB48', 1 ), $disk->( 'sdb', 4000787030016, 'hdd', 'ST4000NM0035', 1 ), $disk->( 'sdc', 16013942784, 'usb', 'Flash Drive', 0 ) ],
+        disk_count => 3, data_disk_count => 2, largest_data_disk_bytes => 4000787030016,
+        nics => [ { ifname => 'eno1', mac => 'x', driver => 'tg3', speed_mbps => 1000, physical => 1 }, { ifname => 'eno2', mac => 'y', driver => 'tg3', speed_mbps => undef, physical => 1 } ],
+        max_nic_mbps => 1000,
+        gpus => [ { slot => '03:00.0', vendor => 'NVIDIA Corporation', device => 'GP107 [GeForce GTX 1050]', discrete => 1 } ],
+        sections => { cpu => 1, memory => 1, block => 1, nics => 1, pci => 1 },
+    },
+    labels => { audit => [ 'gpu=GP107', 'hw-disks=3', 'hw-nvme' ], operator => ['rack-7'] },
+    roles => [
+        { role => 'sch', name => 'Storage host', type => 'SCH', profiles => ['STARTER'], via => 'assign', available => JSON::PP::true, eligible => JSON::PP::true, checked => JSON::PP::true,
+          why => '2 whole disks for a pool (largest 3.7 GiB)', source => 'x' },
+        { role => 'tch', name => 'Compute host (KVM)', type => 'TCH', profiles => ['STARTER'], via => 'assign', available => JSON::PP::true, eligible => JSON::PP::false, checked => JSON::PP::true,
+          why => 'no hardware virtualisation (neither vmx nor svm in the CPU flags): guests are KVM and cannot run', source => 'x' },
+        { role => 'base', name => 'Base host', type => 'BASE', profiles => ['STARTER'], via => 'assign', available => JSON::PP::true, eligible => JSON::PP::false, checked => JSON::PP::true,
+          why => 'no hardware virtualisation (neither vmx nor svm in the CPU flags): guests are KVM and cannot run', source => 'x' },
+        { role => 'cnh', name => 'Container host (podman)', type => 'CNH', profiles => ['CONTAINER_HOST'], via => 'assign', available => JSON::PP::true, eligible => JSON::PP::true, checked => JSON::PP::true,
+          why => 'runs containers; no hardware fact is required', source => 'x' },
+        { role => 'bld', name => 'Image builder', type => 'BLD', profiles => ['BUILDER'], via => 'assign', available => JSON::PP::true, eligible => JSON::PP::true, checked => JSON::PP::false,
+          why => 'not checked: the audit holds no disk list', source => 'x' },
+        { role => 'bsl', name => 'Layer host (boot disk)', type => 'BSL', profiles => [], via => 'add', available => JSON::PP::true, eligible => JSON::PP::true, checked => JSON::PP::true,
+          why => 'a boot disk of 447.1 GiB (the layer needs 25.5 GiB)', source => 'x' },
+        { role => 'tch-docker', name => 'Docker host', type => 'TCH', profiles => [], via => 'none', available => JSON::PP::false, eligible => JSON::PP::false, checked => JSON::PP::false,
+          why => 'not available: the original configure menu named a Docker profile of the compute host (boot_TCH_DOCKER) and nothing builds it; the container host runs podman', source => 'x' },
+        { role => 'drh', name => 'Disaster recovery host', type => 'DRH', profiles => [], via => 'none', available => JSON::PP::false, eligible => JSON::PP::false, checked => JSON::PP::false,
+          why => 'not designed yet', source => 'x' },
+    ],
+};
+my $mode = $ENV{FAKE_OP_MODE} // 'offer';
+if ( $key eq 'hps-onboard offered --json' ) {
+    print $enc->encode( { mode => $mode, state => 'OFFERED', machines => ( $ENV{FAKE_OP_NONE} ? [] : \@offered ) } ), "\n";
+    exit( $ENV{FAKE_OP_EXIT} // 0 );
+}
+if ( $key eq 'hps-onboard offered --ignored --json' ) {
+    print $enc->encode( { mode => $mode, state => 'IGNORED', machines => ( $ENV{FAKE_OP_NONE} ? [] : \@ignored ) } ), "\n";
+    exit( $ENV{FAKE_OP_EXIT} // 0 );
+}
+if ( $key eq 'hps-onboard roles 52:54:00:aa:00:09 --json' ) {
+    print $enc->encode($roles_doc), "\n";
+    exit( $ENV{FAKE_OP_EXIT} // 0 );
+}
+if ( $key =~ /\Ahps-onboard roles (\S+) --json\z/ ) {
+    print STDERR "hps-onboard: Host $1 has not been audited (state OFFERED); a role is chosen from the audit\n";
+    exit 3;
+}
+if ( $tool eq 'hps-onboard' && $rest[0] && $rest[0] =~ /\A(?:adopt|ignore|unignore|assign)\z/ ) {
+    print "fake-op: $tool $join\n";
+    exit( $ENV{FAKE_OP_EXIT} // 0 );
+}
 if ( $tool eq 'hps-cluster-config' ) {
     print $say{export};
 }

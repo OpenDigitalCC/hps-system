@@ -23,6 +23,10 @@
 #   dhcp_range       optional: an explicit START-END range, instead of the size
 #   storage_network  A.B.0.0/N, or none; default 10.31.0.0/24 (the old defaults: base VLAN 31, 24 bits)
 #   start_services   yes or no, default yes: start the services after creating (question 20 of the old script)
+#   onboard_new_machines  offer (the default) or audit: a machine the cluster does not know waits to be adopted or
+#                    ignored (offer), or is audited at once (audit); the cluster key of the same name
+#   audit_max_concurrent  how many audits run at once, 0 to 1000, default 5, 0 means no limit; the cluster key of
+#                    the same name
 #
 # The form gives storage (yes or no) and storage_cidr in place of storage_network. Nothing runs as root here:
 # the root half is hps-menu-local, which refuses all of it when a cluster is already active.
@@ -35,7 +39,10 @@ $| = 1;
 my $DEFAULT_FILE  = '~/hps-new-cluster.conf';
 my $MAX_FILE      = 64 * 1024;
 my $DEFAULT_STORE = '10.31.0.0/24';
-my @FILE_KEYS     = qw(name description dns_domain interface network ips_ip dhcp_range_size dhcp_range storage_network start_services);
+my @FILE_KEYS     = qw(name description dns_domain interface network ips_ip dhcp_range_size dhcp_range storage_network start_services
+    onboard_new_machines audit_max_concurrent);
+my $DEFAULT_ONBOARD = 'offer';
+my $DEFAULT_AUDITS  = 5;
 my %IS_KEY        = map { $_ => 1 } @FILE_KEYS;
 
 sub status_of {
@@ -191,6 +198,12 @@ sub build_argv {
     push @argv, '--description', $a->{description} if defined $a->{description};
     my $st = $a->{storage_network} // $DEFAULT_STORE;
     push @argv, '--storage-network', $st unless lc $st eq 'none';
+    my $onboard = $a->{onboard_new_machines} // $DEFAULT_ONBOARD;
+    bad("onboard_new_machines is offer or audit, not '$onboard'") unless $onboard =~ /\A(?:offer|audit)\z/;
+    my $audits = $a->{audit_max_concurrent} // $DEFAULT_AUDITS;
+    bad("audit_max_concurrent is a whole number from 0 to 1000 (0 means no limit), not '$audits'")
+        unless $audits =~ /\A[0-9]{1,4}\z/ && $audits <= 1000;
+    push @argv, '--onboard-new-machines', $onboard, '--audit-max-concurrent', $audits + 0;
     return @argv;
 }
 
@@ -247,6 +260,9 @@ sub do_run {
     elsif ( !$rc ) {
         print "The cluster $a->{name} is created", ( $start ? ' and its services are started' : '; its services are not started' ), ".\n";
         print "Manage and status now shows it, and held machines can be given a role.\n";
+        print( ( $a->{onboard_new_machines} // $DEFAULT_ONBOARD ) eq 'offer'
+            ? "A new machine that boots from it waits under Hosts, New machines (offered), to be adopted or ignored.\n"
+            : "A new machine that boots from it is audited at once, and then waits under Hosts, Held machines, for a role.\n" );
     }
     return $rc;
 }

@@ -1,0 +1,17 @@
+title {
+  Adopt a machine
+}
+top {
+  Choose an offered machine (F2 lists them, and all) and press Enter. Enter asks to confirm.
+  An adopted machine is audited at its next boot request, and then waits under Held machines for a role.
+}
+field {
+  id       = TARGET
+  label    = Offered machine (MAC or name), or all
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick adoptable
+}
+action { run(argv,confirm,log):hps-menu-hosts adopt %{TARGET} }

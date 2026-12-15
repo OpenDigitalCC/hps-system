@@ -1,0 +1,5 @@
+item {
+  id     = ADOPT
+  descr  = Adopt a machine (it is audited next)
+  action = form:hps.d/host-adopt
+}

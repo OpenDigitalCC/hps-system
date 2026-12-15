@@ -136,7 +136,7 @@ sub cmd_state {
 }
 
 my %BOOT_OPT = map { $_ => 1 } qw(--name --dhcp-iface --network --ips-ip --dhcp-range --static-range --reserve
-    --dns-domain --description --storage-network --time-upstream);
+    --dns-domain --description --storage-network --time-upstream --onboard-new-machines --audit-max-concurrent);
 
 sub cmd_bootstrap {
     my ( $mode, @a ) = @_;

@@ -1,5 +1,5 @@
 item {
   id     = HELD
-  descr  = Held machines (audited, waiting for a role)
+  descr  = Held machines (adopted, audited, waiting for a role)
   action = run(argv):hps-menu-hosts held
 }

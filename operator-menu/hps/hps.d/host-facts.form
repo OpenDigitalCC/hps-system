@@ -1,0 +1,17 @@
+title {
+  Audit facts and possible roles of a machine
+}
+top {
+  Choose a held machine (F2 lists them) and press Enter. The screen shows what its audit found and, for each
+  role, whether the machine can take it and why.
+}
+field {
+  id       = MAC
+  label    = Held machine (MAC or name)
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick held
+}
+action { run(argv):hps-menu-hosts roles %{MAC} }

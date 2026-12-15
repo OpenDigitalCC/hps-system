@@ -47,3 +47,39 @@ teardown() {
   [ "$status" -eq 0 ]
   [ "$(jq -r . "$DB/onboard_new_machines.json")" = "audit" ]
 }
+
+@test "--onboard-new-machines audit and --audit-max-concurrent are written into a cluster the script creates" {
+  run "$SCRIPT" "${ARGS[@]}" --onboard-new-machines audit --audit-max-concurrent 5
+  [ "$status" -eq 0 ]
+  [ "$(jq -r . "$DB/onboard_new_machines.json")" = "audit" ]
+  [ "$(jq -r . "$DB/audit_max_concurrent.json")" = "5" ]
+}
+
+@test "without the options: offer, and audit_max_concurrent stays unset (the catalogue default)" {
+  run "$SCRIPT" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r . "$DB/onboard_new_machines.json")" = "offer" ]
+  [ ! -e "$DB/audit_max_concurrent.json" ]
+}
+
+@test "0 audits at once (no limit) is written as 0" {
+  run "$SCRIPT" "${ARGS[@]}" --audit-max-concurrent 0
+  [ "$status" -eq 0 ]
+  [ "$(jq -r . "$DB/audit_max_concurrent.json")" = "0" ]
+}
+
+@test "--check names the two answers and writes nothing; a bad value is refused" {
+  run "$SCRIPT" --check "${ARGS[@]}" --onboard-new-machines audit --audit-max-concurrent 5
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"new machines       audit"* ]]
+  [[ "$output" == *"audits at once     5"* ]]
+  [ ! -e "$HPS_BASE" ]
+  run "$SCRIPT" --check "${ARGS[@]}" --onboard-new-machines sometimes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"expected offer or audit"* ]]
+  run "$SCRIPT" --check "${ARGS[@]}" --audit-max-concurrent 1001
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"0 to 1000"* ]]
+  run "$SCRIPT" --check "${ARGS[@]}" --audit-max-concurrent lots
+  [ "$status" -eq 1 ]
+}

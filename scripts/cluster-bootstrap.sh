@@ -15,7 +15,8 @@
 #       [--static-range <start>-<end>] [--reserve <ip>[,<ip>...]] \
 #       [--description <s>] [--storage-network <cidr>] \
 #       [--network-add <name>:<cidr>[:vlan=<id>][:bridge=<br>][:purpose=workload|storage][:nic=<mac>]]... \
-#       [--time-upstream "<servers>"] [--force] [--check]
+#       [--time-upstream "<servers>"] [--onboard-new-machines offer|audit] \
+#       [--audit-max-concurrent <n>] [--force] [--check]
 #
 # --check validates every argument as a real run does, prints what a run would write
 # (the plan) and stops before anything is written: no hps.conf, no registry, no
@@ -77,6 +78,8 @@ ARG_DOMAIN="cluster.local"
 ARG_DESC=""
 ARG_STORAGE=""
 ARG_TIME_UPSTREAM=""
+ARG_ONBOARD="offer"
+ARG_AUDIT_MAX=""
 ARG_STATIC=""
 ARG_RESERVE=""
 ARG_FORCE=0
@@ -103,7 +106,8 @@ Usage: cluster-bootstrap.sh --name <cluster> --dhcp-iface <if> --network <cidr>
          [--static-range <start>-<end>] [--reserve <ip>[,<ip>...]]
          [--description <s>] [--storage-network <cidr>]
          [--network-add <name>:<cidr>[:vlan=<id>][:bridge=<br>][:purpose=workload|storage][:nic=<mac>]]...
-         [--prov-network] [--time-upstream "<servers>"] [--force] [--check]
+         [--prov-network] [--time-upstream "<servers>"]
+         [--onboard-new-machines offer|audit] [--audit-max-concurrent <n>] [--force] [--check]
 
   --name            cluster name (DNS label: letters, digits, hyphens)
   --dhcp-iface       interface dnsmasq answers on (syntax checked only)
@@ -141,6 +145,14 @@ Usage: cluster-bootstrap.sh --name <cluster> --dhcp-iface <if> --network <cidr>
   --time-upstream    NTP servers/pools the IPS syncs from, space separated
                      (cluster key network_time_upstream); default empty = the
                      IPS serves its own clock. Nodes always use the IPS only.
+  --onboard-new-machines  offer (the default) or audit: what a machine the
+                     registry does not know gets at its first boot (cluster
+                     key onboard_new_machines). Written into a cluster this
+                     run creates; a cluster that exists keeps its value.
+  --audit-max-concurrent  how many audits the IPS serves at once, 0-1000, 0 =
+                     no limit (cluster key audit_max_concurrent). Written into
+                     a cluster this run creates; default: the key stays unset
+                     (the catalogue default).
   --force            overwrite an existing cluster (keys are rewritten,
                      other keys and hosts are kept)
   --check            validate the arguments and print the plan; write nothing
@@ -177,6 +189,8 @@ parse_args() {
       --network-add)     ARG_NETS+=("${2:?--network-add needs a value}"); shift 2 ;;
       --time-upstream)   ARG_TIME_UPSTREAM="${2?--time-upstream needs a value (may be empty)}"; shift 2 ;;
       --prov-network)    ARG_PROV=1; shift ;;
+      --onboard-new-machines) ARG_ONBOARD="${2:?--onboard-new-machines needs a value}"; shift 2 ;;
+      --audit-max-concurrent) ARG_AUDIT_MAX="${2:?--audit-max-concurrent needs a value}"; shift 2 ;;
       --force)           ARG_FORCE=1; shift ;;
       --check)           ARG_CHECK=1; shift ;;
       -h|--help)        usage; exit 0 ;;
@@ -504,6 +518,15 @@ validate_networks() {
   return 0
 }
 
+validate_onboarding() {
+  [[ "$ARG_ONBOARD" == offer || "$ARG_ONBOARD" == audit ]] \
+    || fail "invalid --onboard-new-machines '$ARG_ONBOARD': expected offer or audit"
+  [[ -z "$ARG_AUDIT_MAX" ]] && return 0
+  [[ "$ARG_AUDIT_MAX" =~ ^[0-9]{1,4}$ ]] && (( 10#$ARG_AUDIT_MAX <= 1000 )) \
+    || fail "invalid --audit-max-concurrent '$ARG_AUDIT_MAX': expected a whole number from 0 to 1000 (0 = no limit)"
+  return 0
+}
+
 validate_args() {
   validate_name
   validate_iface
@@ -516,6 +539,7 @@ validate_args() {
   validate_reserve
   validate_storage
   validate_networks
+  validate_onboarding
 }
 
 #-------------------------------------------------------------------------------
@@ -652,11 +676,16 @@ create_or_reuse_cluster() {
     return 0
   fi
   initialise_cluster "$ARG_NAME" || fail "initialise_cluster failed for '$ARG_NAME'"
-  # A cluster made now offers its new machines (adopt or ignore, then audit, then a role). A cluster that
-  # exists keeps what it has: the key unset means audit at once.
-  hps_log info "bootstrap: set onboard_new_machines=offer (new cluster $ARG_NAME)"
-  cluster_registry "$ARG_NAME" set onboard_new_machines offer \
+  # A cluster made now offers its new machines unless told to audit them (adopt or ignore, then audit, then a role).
+  # A cluster that exists keeps what it has: the key unset means audit at once.
+  hps_log info "bootstrap: set onboard_new_machines=$ARG_ONBOARD (new cluster $ARG_NAME)"
+  cluster_registry "$ARG_NAME" set onboard_new_machines "$ARG_ONBOARD" \
     || fail "cannot write onboard_new_machines"
+  if [[ -n "$ARG_AUDIT_MAX" ]]; then
+    hps_log info "bootstrap: set audit_max_concurrent=$((10#$ARG_AUDIT_MAX)) (new cluster $ARG_NAME)"
+    cluster_registry "$ARG_NAME" set audit_max_concurrent "$((10#$ARG_AUDIT_MAX))" \
+      || fail "cannot write audit_max_concurrent"
+  fi
 }
 
 activate_cluster() {
@@ -702,6 +731,8 @@ print_plan() {
   printf '  %-18s %s\n' "static range" "$STATIC_START-$STATIC_END"
   printf '  %-18s %s\n' "reserved" "${RESERVED:-none}"
   printf '  %-18s %s\n' "storage network" "${ARG_STORAGE:-none}"
+  printf '  %-18s %s\n' "new machines" "$ARG_ONBOARD"
+  printf '  %-18s %s\n' "audits at once" "${ARG_AUDIT_MAX:-the catalogue default}"
 }
 
 main() {

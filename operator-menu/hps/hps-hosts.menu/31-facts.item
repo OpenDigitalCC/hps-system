@@ -1,0 +1,5 @@
+item {
+  id     = FACTS
+  descr  = Audit facts and possible roles of a machine
+  action = form:hps.d/host-facts
+}

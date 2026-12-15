@@ -1,0 +1,5 @@
+item {
+  id     = OFFERED
+  descr  = New machines (offered: adopt or ignore)
+  action = run(argv):hps-menu-hosts offered
+}

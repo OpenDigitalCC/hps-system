@@ -16,6 +16,7 @@ my $tree = "$root/operator-menu/hps";
 # The sample a field value stands for. A field with an option brings the option with it.
 my %SAMPLE = (
     HOST     => 'sch-001',
+    TARGET   => 'all',
     WORKLOAD => 'web-1',
     ISSUE    => '20261215-001',
     LINES    => ' --lines 50',
@@ -29,13 +30,17 @@ my %SAMPLE = (
     PIN      => ' --pin pin-20261201',
 );
 
-# The forms that change the registry (Hosts: the role of a held machine, forget). They ask first (confirm) and each
-# is held to one exact verb here; every other file of the menu may call a reading verb only.
+# The forms that change the registry (Hosts: forget, adopt, ignore, stop ignoring; each has a check form that is a dry
+# run). They ask first (confirm) and each is held to one exact verb here; every other file of the menu may call a
+# reading verb only. The role form calls the helper hps-menu-hosts, which t/602-operator-menu-adopt-gate.t runs.
 my %WRITE_FORMS = (
-    'hps/hps.d/host-role.form' =>
-        qr/\Aassign \S+ --type (?:SCH|TCH|DRH|CNH|BLD) --profile (?:STARTER|CONVERGED|CONTAINER_HOST|BUILDER) --os \S+(?: --pin \S+)?\z/,
-    'hps/hps.d/host-forget.form'       => qr/\Aforget \S+\z/,
-    'hps/hps.d/host-forget-check.form' => qr/\Aforget \S+ --dry-run\z/,
+    'hps/hps.d/host-forget.form'          => qr/\Aforget \S+\z/,
+    'hps/hps.d/host-forget-check.form'    => qr/\Aforget \S+ --dry-run\z/,
+    'hps/hps.d/host-adopt-check.form'     => qr/\Aadopt \S+ --dry-run\z/,
+    'hps/hps.d/host-ignore.form'          => qr/\Aignore \S+\z/,
+    'hps/hps.d/host-ignore-check.form'    => qr/\Aignore \S+ --dry-run\z/,
+    'hps/hps.d/host-unignore.form'        => qr/\Aunignore \S+\z/,
+    'hps/hps.d/host-unignore-check.form'  => qr/\Aunignore \S+ --dry-run\z/,
 );
 
 sub slurp {
@@ -155,6 +160,9 @@ my @helpers = (
     [ 'hps-onboard',     'list',         '--json' ],    # the held machines of the role form
     [ 'hps-pins',        'list',         '--json' ],
     [ 'hps-starter',     'list',         '--json' ],
+    [ 'hps-onboard',     'offered',      '--json' ],              # the offered machines (adopt, ignore)
+    [ 'hps-onboard',     'offered',      '--ignored', '--json' ],
+    [ 'hps-onboard',     'roles',        '52:54:00:aa:00:09', '--json' ],
 );
 for my $c (@helpers) {
     my ( $rc, $out ) = run_gate( @{$c} );

@@ -86,4 +86,21 @@ field {
   list_cmd = const:single-val:"yes","no"
   option   = start_services=
 }
-action { run(argv,confirm,log):hps-menu-newcluster create%{name}%{description}%{dns_domain}%{interface}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr}%{start_services} }
+field {
+  id       = onboard_new_machines
+  label    = New machines: offer (adopt or ignore first) or audit (audit at once)
+  len      = 5
+  type     = STRING
+  default  = const:offer
+  list_cmd = const:single-val:"offer","audit"
+  option   = onboard_new_machines=
+}
+field {
+  id       = audit_max_concurrent
+  label    = Audits at once (0 means no limit)
+  len      = 4
+  type     = INTEGER
+  default  = const:5
+  option   = audit_max_concurrent=
+}
+action { run(argv,confirm,log):hps-menu-newcluster create%{name}%{description}%{dns_domain}%{interface}%{dhcp_range_size}%{dhcp_range}%{storage}%{storage_cidr}%{start_services}%{onboard_new_machines}%{audit_max_concurrent} }

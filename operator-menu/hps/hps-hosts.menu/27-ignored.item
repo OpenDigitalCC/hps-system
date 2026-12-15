@@ -1,0 +1,5 @@
+item {
+  id     = IGNORED
+  descr  = Ignored machines
+  action = run(argv):hps-menu-hosts offered --ignored
+}

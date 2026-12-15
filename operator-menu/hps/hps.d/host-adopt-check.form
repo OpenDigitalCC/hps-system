@@ -1,0 +1,16 @@
+title {
+  Adopt a machine: what would happen
+}
+top {
+  Choose an offered machine (F2 lists them, and all) and press Enter. This is a dry run: nothing is changed.
+}
+field {
+  id       = TARGET
+  label    = Offered machine (MAC or name), or all
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick adoptable
+}
+action { run(argv):hps-menu-op hps-onboard adopt %{TARGET} --dry-run }
