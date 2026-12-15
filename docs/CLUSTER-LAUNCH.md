@@ -201,7 +201,9 @@ The keys below are stage 2 keys and are for the role `sch-layer` only.
 : The IPv4 address of the layer host on the cluster network. Required: `--check` fails without it. The launch passes the
   addresses of all storage-class machines to the create step, which reserves them (`cluster-bootstrap.sh --reserve`, the
   cluster key `network_reserved`), so the allocator never gives one to another host. A cluster that exists without the
-  reservation is listed at step 2 as a difference. A given twice address is refused.
+  reservation is listed at step 2 as a difference. A given twice address is refused. `hps-onboard add --ip` accepts an
+  address whose only holder is `network_reserved`, and the address stays in `network_reserved` while the host holds it;
+  an address held by another host, by the boot server, or by a DHCP reservation, a workload NIC or a lease is refused.
 
 `host.N.boot_disk`, `host.N.data_disk`
 : A by-id disk name (`virtio-SERIAL` for a virtio disk with a serial, `ata-...`), or the word `largest` or `other`. A

@@ -1324,8 +1324,9 @@ sub _boot_mode_steps ($self, $m) {
 #--- a machine HPS does not boot: register by hand, open its pairing window --------------------------
 # add($mac, {type, hostname, ip}): a host record for a machine HPS does not netboot (a plain Debian
 # "bootstrap layer" host): STATE=UNMANAGED, the address and name an operator chose, checked against
-# the same records the network hook allocates from (host keys IP and HOSTNAME, network_reserved, the
-# IPS address, the DHCP reservation file, workload NIC rows, unexpired leases) so DHCP and DNS never
+# the same records the network hook allocates from (host keys IP and HOSTNAME, the IPS address, the
+# DHCP reservation file, workload NIC rows, unexpired leases; an address in network_reserved is
+# accepted when nothing else holds it, and stays reserved) so DHCP and DNS never
 # hand the address or the name to anything else. The DHCP and DNS files are regenerated through the
 # hook (hps-forget-hook.sh dns-dhcp). Only the roles in %ADD_TYPES may be given.
 # pair_open($host, seconds => N): the operator opens the host's pairing window; see below.
@@ -1361,9 +1362,8 @@ sub _held ($self, $m) {
     my $dhcp = $self->_cluster_val('network_dhcp_ip');
     $ips{$dhcp} = 'the boot server (network_dhcp_ip)' if defined $dhcp && length $dhcp;
     $names{ips} = 'the boot server (ips)';
-    for my $r (split /[\s,]+/, ($self->_cluster_val('network_reserved') // '')) {
-        $ips{$r} = 'network_reserved' if length $r;
-    }
+    # network_reserved is not a holder: it keeps the allocator off an address so that an operator can
+    # give it to a chosen machine (--ip); any other holder of the address still refuses it.
     for my $h (sort $reg->host_list_all) {
         next if $h eq $m;
         my $label = $reg->host_exists($h, 'HOSTNAME') ? HPS::Registry::short_name($reg->host_get($h, 'HOSTNAME')) : undef;

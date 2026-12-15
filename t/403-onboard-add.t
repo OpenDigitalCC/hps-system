@@ -88,7 +88,6 @@ my %cases = (
     'the network address'         => [ '5254000000b1', { %ok, ip => '10.9.0.0' }, 'refused', qr/network or broadcast/ ],
     'the broadcast address'       => [ '5254000000b1', { %ok, ip => '10.9.0.255' }, 'refused', qr/network or broadcast/ ],
     'the boot server address'     => [ '5254000000b1', { %ok, ip => '10.9.0.1' }, 'refused', qr/boot server \(network_dhcp_ip\)/ ],
-    'a reserved address'          => [ '5254000000b1', { %ok, ip => '10.9.0.3' }, 'refused', qr/network_reserved/ ],
     "another host's address"      => [ '5254000000b1', { %ok, ip => '10.9.0.11' }, 'refused', qr/held by host 525400000001 \(sch-001\)/ ],
     "another host's storage address" => [ '5254000000b1', { %ok, ip => '10.9.0.77' }, 'refused', qr/held by host 525400000001/ ],
 );
@@ -103,7 +102,7 @@ is_deeply([ hook_calls() ], [], 'no refusal regenerated anything');
 
 # a DHCP reservation, a workload NIC row and a lease hold addresses and names too
 open(my $dh, '>', "$base/clusters/lab/services/dhcp_addresses") or die;
-print {$dh} "52:54:00:aa:bb:cc,10.9.0.60,printer\n";
+print {$dh} "52:54:00:aa:bb:cc,10.9.0.60,printer\n52:54:00:aa:bb:dd,10.9.0.2,reservedelsewhere\n";
 close $dh;
 open(my $wh, '>', "$base/clusters/lab/services/workload_hosts") or die;
 print {$wh} "host 52:54:00:11:11:11 10.9.0.61 web1 dns\nwild shop 10.9.0.62\n";
@@ -112,7 +111,7 @@ open(my $lh, '>', "$base/leases") or die;
 print {$lh} "0 52:54:00:99:99:99 10.9.0.63 laptop *\n" . (1_800_000_000 - 5) . " 52:54:00:99:99:98 10.9.0.64 old *\n" . (1_800_000_000 + 600) . " 52:54:00:99:99:97 10.9.0.65 new *\n";
 close $lh;
 for my $t ([ '10.9.0.60', qr/a DHCP reservation/ ], [ '10.9.0.61', qr/a workload NIC/ ], [ '10.9.0.62', qr/a workload name/ ],
-           [ '10.9.0.63', qr/leased to 52:54:00:99:99:99/ ], [ '10.9.0.65', qr/leased to 52:54:00:99:99:97/ ]) {
+           [ '10.9.0.2', qr/a DHCP reservation/ ], [ '10.9.0.63', qr/leased to 52:54:00:99:99:99/ ], [ '10.9.0.65', qr/leased to 52:54:00:99:99:97/ ]) {
     my $e = err_of(sub { $ob->add('5254000000b1', { %ok, ip => $t->[0] }) });
     like($e && ref $e ? $e->message : '', $t->[1], "address $t->[0] is held");
 }
@@ -125,6 +124,19 @@ is($r->{ip}, '10.9.0.64', 'an expired lease does not hold an address');
 $ob->forget('5254000000b1');
 reset_log();
 unlink "$base/leases";
+unlink "$base/clusters/lab/services/dhcp_addresses";
+
+# an address only network_reserved holds is the operator's to give: accepted, and it stays reserved
+$r = $ob->add('5254000000b6', { %ok, hostname => 'bsl-006', ip => '10.9.0.3' });
+is($r->{ip}, '10.9.0.3', 'an address held only by network_reserved is accepted');
+is($reg->host_get('5254000000b6', 'IP'), '10.9.0.3', '... and the host holds it');
+is($reg->cluster_get('lab', 'network_reserved'), '10.9.0.2 10.9.0.3', '... and it stays in network_reserved');
+{
+    my $e = err_of(sub { $ob->add('5254000000b7', { %ok, hostname => 'bsl-007', ip => '10.9.0.3' }) });
+    like($e && ref $e ? $e->message : '', qr/Address 10\.9\.0\.3 is already held by host 5254000000b6/, 'a second host is refused the address the first now holds');
+}
+$ob->forget('5254000000b6');
+reset_log();
 
 # --- the record ----------------------------------------------------------------------------
 $r = $ob->add('52:54:00:00:00:B1', { type => 'BSL', hostname => 'BSL-001', ip => '10.9.0.50' });
