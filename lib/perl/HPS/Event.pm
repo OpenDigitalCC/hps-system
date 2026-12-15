@@ -43,7 +43,7 @@ my %STATE = (
     (map { $_ => 'standing' } qw(open escalated needs-human warning critical unknown unreachable pair-failed boot-stalled gave-up unreadable reset-failed tripped paused)),
     (map { $_ => 'clearing' } qw(resolved ok reachable stopped not-monitored booted cleared resumed closed)),
     (map { $_ => 'point' } qw(started ended done failed refused error requested defined created destroyed
-        on off up down paired held rotated reset bad-setting)),
+        on off up down paired held offered rotated reset bad-setting)),
 );
 
 my $SUBJECT_RE = qr/\A(?:-|[A-Za-z0-9][A-Za-z0-9_.:@\/+-]{0,127})\z/;

@@ -45,6 +45,29 @@ The DHCP chain is unchanged: dnsmasq hands `snponly.efi` (UEFI) or
 `undionly.kpxe` (BIOS) to a non-iPXE client, and iPXE then fetches
 `boot_manager.sh?cmd=init`.
 
+## Offered and ignored machines
+
+The cluster key `onboard_new_machines` (`offer` or `audit`; unset means `audit`) decides what an unknown MAC gets
+(`docs/OPERATOR.md`, "Adopt, audit, role").
+
+Offered
+: With `offer` the machine is registered `OFFERED` and answered with the hold script that prints
+  `HPS: <mac> is offered; waiting for the person to adopt or ignore it (retry in <s> s)`, sleeps
+  `hold_retry_seconds` and chains `cmd=init` again. It is not audited and takes no audit slot.
+  `hps-onboard adopt` moves it to `HELD`, which is the audit path below.
+
+Ignored
+: A machine in `IGNORED` is answered with the way back to its own disk (the answer of an installed host): a header,
+  `echo Handing back to the firmware to boot from disk`, `sleep 5`, `iseq ${platform} efi && exit 1 ||`, `exit`.
+  Nothing is recorded per request and the log call-back is left out; one log line a day is written.
+
+The boot request is the DHCP boot URL `boot_manager.sh?cmd=init` and carries no SMBIOS text, so an offered machine
+shows its MAC, first-seen time and address until the audit. The record keys `offer_vendor`, `offer_product` and
+`offer_serial` are filled only when a request carries `manufacturer`, `product` and `serial`.
+
+The hardware labels the audit sets (`hw-virt`, `hw-disks=N`, `hw-nvme`, `hw-nic10g`) are rewritten at every
+audit from the stored audit; the audit image itself is unchanged.
+
 ## Audit admission (IPS-16)
 
 An audit image is large (about 1.5 GB with full firmware), so the IPS serves

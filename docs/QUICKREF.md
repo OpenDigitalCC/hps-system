@@ -25,6 +25,12 @@ From an IPS to a running workload. Each step is one command.
 
 ## Onboard a node
 
+Offer
+: A cluster whose key `onboard_new_machines` is `offer` (the setting of a cluster made by
+  `cluster-bootstrap.sh`) offers an unknown machine and waits. `hps-onboard offered` lists them;
+  `hps-onboard adopt <mac|all>` sends one to audit and `hps-onboard ignore <mac>` sends it back to
+  its own disk. A cluster with the key unset or `audit` audits every unknown machine at once.
+
 Audit
 : The node boots from the IPS, posts its hardware audit and waits at iPXE.
   Nothing to type.
@@ -34,6 +40,9 @@ Held
   host's audit. A host with drives behind its controller that the OS does not see (a masked SAS boot
   pair, for example) is marked in the list and in `show` ("Behind the controller, not presented to the
   OS"; `docs/IPXE.md`).
+
+Roles
+: `hps-onboard roles <host>` lists each role with whether the audited machine is eligible and why.
 
 Assign
 : `hps-onboard assign <mac> --type TCH --profile NAME --os arch:name:version --pin PIN`
@@ -101,6 +110,21 @@ Held hosts and their assignment.
 `hps-onboard list [--all] [--json]`
 : Lists the held hosts; a host whose audit lists drives behind its controller that the OS does not see
   says how many in the last column. With `--all`, every host with its state; FAILED marks a failed init.
+
+`hps-onboard offered [--ignored] [--json]`
+: Lists the machines in state OFFERED (first seen, address, SMBIOS text when the boot request carried it, request count). `--ignored` lists the IGNORED ones.
+
+`hps-onboard adopt <mac|host|all> [--dry-run] [--json]`
+: Moves an OFFERED machine to HELD, which is the audit path. `all` adopts every offered machine; each is independent. Any other state is refused (exit 3).
+
+`hps-onboard ignore <mac|host> [--dry-run] [--json]`
+: Marks an OFFERED or HELD machine IGNORED. Every later boot request is answered with the way back to the machine's own disk. A machine with a role is refused (exit 3).
+
+`hps-onboard unignore <mac|host> [--dry-run] [--json]`
+: Returns an IGNORED machine to OFFERED.
+
+`hps-onboard roles <host> [--json]`
+: Lists each role with `eligible`, `available`, `why` and the file and line of the rule, from the current audit. A machine with no current audit is refused (exit 3). `assign --override-eligibility` assigns a role the audit rules out (logged). `forget` works on offered and ignored records.
 
 `hps-onboard show <host> [--json]`
 : Shows one host. For an audit it prints "Hidden drives: N" with the headline facts and, after Disks, the

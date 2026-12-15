@@ -154,6 +154,10 @@ my @CATALOGUE = (
     # Held nodes (IPS-14): read by the iPXE hold script and the audit boot, not asked by the menu.
     _q(key => 'hold_retry_seconds', group => 'onboarding', menu => 0,
         prompt => 'Seconds a held node with its audit stored waits at iPXE between requests (5-3600)', rule => 'int:5..3600', default => '30'),
+    # Adopt or ignore (docs/OPERATOR.md "Adopt, audit, role"): what a machine the registry does not know gets. The
+    # catalogue default is what an unset key means, audit; cluster-bootstrap.sh writes offer into a cluster it creates.
+    _q(key => 'onboard_new_machines', group => 'onboarding', menu => 0,
+        prompt => 'What a machine the registry does not know gets at its first boot: offer (it waits for the person to adopt or ignore it; only an adopted machine is audited, and a role is assigned only after the audit) or audit (it is audited at once)', rule => 'enum:offer,audit', default => 'audit'),
     # Audit admission (IPS-16): read by the iPXE menu when a held host needs an audit.
     _q(key => 'audit_max_concurrent', group => 'onboarding', menu => 0,
         prompt => 'Audit boots the IPS serves at once (0-1000; 0 = no limit)', rule => 'int:0..1000', default => '2'),

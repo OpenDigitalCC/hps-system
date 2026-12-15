@@ -101,7 +101,7 @@ the executor.
 
 | Script | Calls | Narrowed to |
 | --- | --- | --- |
-| `hps-onboard` | `bin/hps-onboard` | - |
+| `hps-onboard` | `bin/hps-onboard` | - (every verb, among them `offered`, `adopt`, `ignore`, `unignore` and `roles`: a plain-token argument each, `--dry-run`, `--json`, `--ignored`, `--override-eligibility`; `offered` and `roles` are reads and stay open while the state is frozen) |
 | `hps-cluster-config` | `bin/hps-cluster-config` | arguments only (no `apply FILE`: no argument names a file) |
 | `hps-cluster-config sysadmin-key` | `bin/hps-cluster-config` | `list` and `remove <comment>` work as arguments; `add` needs a file or stdin, so it is run on the IPS (a fingerprint contains `/` for some keys, so remove those by comment) |
 | `hps-cluster-config-apply` | `bin/hps-cluster-config apply -` | `--dry-run`, `--json`; the `key = value` lines are the run's input (`input=raw`) |
@@ -657,6 +657,40 @@ hps-op --cred FILE hps-workload console w1 --json
 
 The scale test's board (`lab/scale/board.pl`, lab-only) reads each probe's
 `PROBE` line this way.
+
+## Adopt, audit, role
+
+A machine that boots from the IPS and is not in the registry is handled by the cluster key `onboard_new_machines` (`offer` or `audit`; `docs/CLUSTER-CONFIG.md`).
+
+`audit` (the answer when the key is unset)
+: The machine is registered HELD and boots the audit image at once, limited by `audit_max_concurrent`. This is the behaviour before the key existed.
+
+`offer` (written by `cluster-bootstrap.sh` into a cluster it creates)
+: The machine is registered OFFERED, with the time first seen, the address it asked from and a request count. It is answered with a hold script that prints `HPS: <mac> is offered; waiting for the person to adopt or ignore it (retry in N s)`, sleeps `hold_retry_seconds` and asks again. It is not audited. One `notice` event line (`node`, `offered`) is logged at the first request.
+
+States and moves
+: OFFERED to HELD by `hps-onboard adopt <mac|all>`; OFFERED or HELD to IGNORED by `hps-onboard ignore <mac>`; IGNORED to OFFERED by `hps-onboard unignore <mac>`. Each machine moves on its own, so two adopts are independent and `all` adopts every offered machine. `hps-onboard forget` removes an offered or ignored record. A move not listed is refused with exit 3 and a line saying why.
+
+Ignored
+: Every boot request of an IGNORED machine is answered with the way back to its own disk: the firmware is handed the boot (UEFI leaves the script with a failure status, BIOS with a plain exit), the answer an installed host gets. Nothing is written per request; one log line a day is written.
+
+Audit and role
+: After an adopt the machine is audited as before. `hps-onboard roles <host>` then lists every role (`sch`, `tch`, `base`, `cnh`, `bld`, `bsl`, `tch-docker`, `drh`) with `eligible`, `available`, `why` and the file and line of the rule, from the facts of the audit (disks, hardware virtualisation, memory, NICs, GPUs). A storage host needs a whole disk, a compute or base host needs `vmx` or `svm`, a layer host needs a boot disk of 25.5 GiB or more, a Docker host and a DRH are not available (the DRH is not designed yet). A machine with no current audit is refused.
+
+Assign under `offer`
+: `assign` refuses an OFFERED or IGNORED machine, a machine with no audit, and a role the audit rules out (exit 3). `--override-eligibility` assigns the role anyway and logs it. Under `audit` the check is a note only, so a running cluster assigns as before.
+
+Hardware labels
+: Each audit sets labels in the reserved `hw-` namespace on the host: `hw-virt`, `hw-disks=N`, `hw-nvme`, `hw-nic10g`, next to the existing `gpu=<model>` (a discrete GPU). They are rewritten at every audit, show in `hps-onboard labels`, and `label-add` and `label-remove` refuse the `hw-` names.
+
+```
+hps-op --cred FILE hps-onboard offered --json
+hps-op --cred FILE hps-onboard adopt 525400000009 --dry-run
+hps-op --cred FILE hps-onboard adopt all
+hps-op --cred FILE hps-onboard ignore 525400000009
+hps-op --cred FILE hps-onboard unignore 525400000009
+hps-op --cred FILE hps-onboard roles 525400000009 --json
+```
 
 ## A host HPS does not boot: register it, open its window, run `agent-setup`
 

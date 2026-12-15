@@ -131,7 +131,8 @@ my $HOSTBR = qq{00:00.0 "Host bridge" "Intel Corporation" "Xeon E7 v4 DMI2" -r01
     is_deeply([ HPS::Labels::derive({ pci => { x => 1 } }) ], [], 'a PCI value that is not text gives nothing');
     is_deeply([ HPS::Labels::derive(undef) ], [], 'no audit gives nothing');
     is_deeply([ HPS::Labels::derive('x') ], [], 'a document that is not an object gives nothing');
-    is(scalar(@HPS::Labels::AUDIT_RULES), 1, 'one rule: gpu (the hook takes more, each from a recorded fact)');
+    is(scalar(@HPS::Labels::AUDIT_RULES), 2, 'two rules: gpu and hw (the hook takes more, each from a recorded fact)');
+is_deeply([ map { $_->[0] } @HPS::Labels::AUDIT_RULES ], [ 'gpu', 'hw' ], 'the rule names');
     is(ref $HPS::Labels::AUDIT_RULES[0][1], 'CODE', 'a rule is a name and a sub');
     {
         local @HPS::Labels::AUDIT_RULES = ( [ one => sub { return ('a-one') } ], [ many => sub { return ( 'b=1', 'b=2', 'a-one', 'BAD', 'c=' ) } ], [ none => sub { return () } ] );

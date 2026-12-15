@@ -475,6 +475,7 @@ keys may be empty.
 | `network_layout` | networks | Workload network layout (one-line JSON object) | `layout` | - | no |
 | `network_min_link_mbps` | networks | Lowest audited link speed, Mb/s, of a node's boot NIC that `net-up` accepts for a storage or transit network (10-1000000; 0 = no check; an unknown speed is accepted) | `int0:10..1000000` | `1000` | no |
 | `hold_retry_seconds` | onboarding | Seconds a held node with its audit stored waits at iPXE between requests (5-3600) | `int:5..3600` | `30` | no |
+| `onboard_new_machines` | onboarding | What an unknown machine gets: `offer` waits to be adopted or ignored (`hps-onboard adopt`, `ignore`), `audit` audits it at once. Unset means `audit`; `cluster-bootstrap.sh` writes `offer` into a cluster it creates | `enum:offer,audit` | `audit` | no |
 | `audit_max_concurrent` | onboarding | Audit boots the IPS serves at once (0-1000; 0 = no limit) | `int:0..1000` | `2` | no |
 | `audit_timeout_seconds` | onboarding | Seconds after serving the audit image that an unfinished audit frees its slot (30-86400) | `int:30..86400` | `900` | no |
 | `monitor_interval_seconds` | monitoring | Seconds between resource checks of the paired nodes (10-86400; 0 disables) | `int0:10..86400` | `60` | no |

@@ -21,6 +21,8 @@ use warnings;
 use feature qw(signatures);
 no warnings 'experimental::signatures';
 
+use HPS::AuditFacts ();
+
 our $LABEL_RE = qr/\A([a-z][a-z0-9-]{0,31})(?:=([a-z0-9][a-z0-9._-]{0,31}))?\z/;
 our $RULE     = 'name (a letter, then up to 31 of a-z 0-9 -) or name=value (the value 1 to 32 of a-z 0-9 . _ -, starting with a letter or digit)';
 
@@ -64,7 +66,13 @@ sub union (@sets) {
 # fact becomes a label. A rule that cannot decide gives no label; derive() drops any label that is not valid.
 our @AUDIT_RULES = (
     [ gpu => \&_gpu_labels ],
+    [ hw  => \&_hw_labels ],
 );
+
+# The reserved namespace: a label whose name starts with `hw-` is a hardware note derived from the audit and is
+# refreshed at every audit. A person's own labels cannot take such a name (hps-onboard label-add refuses it).
+our $RESERVED_PREFIX = 'hw-';
+sub reserved ($label) { return defined $label && !ref $label && index($label, $RESERVED_PREFIX) == 0 ? 1 : 0 }
 
 # pci_devices(\%audit): [{slot, class, vendor, device}] from the audit's lspci text.
 sub pci_devices ($audit) {
@@ -116,6 +124,19 @@ sub _gpu_labels ($audit) {
         $seen{"gpu=$m"} = 1 if defined $m;
     }
     my @l = sort keys %seen;
+    return @l;
+}
+
+# The hardware notes (HPS::AuditFacts): hw-virt (hardware virtualisation), hw-disks=N (the disks a pool may use,
+# when there is one), hw-nvme (an NVMe disk), hw-nic10g (a physical NIC at 10 Gb/s or more). A GPU is the gpu=<model>
+# label of the rule above. A fact the audit does not hold gives no label.
+sub _hw_labels ($audit) {
+    my $f = HPS::AuditFacts::facts($audit) or return ();
+    my @l;
+    push @l, 'hw-virt' if defined $f->{cpu}{virt} && $f->{cpu}{virt};
+    push @l, 'hw-disks=' . $f->{data_disk_count} if $f->{sections}{block} && $f->{data_disk_count};
+    push @l, 'hw-nvme' if grep { $_->{data_candidate} && $_->{kind} eq 'nvme' } @{ $f->{disks} };
+    push @l, 'hw-nic10g' if defined $f->{max_nic_mbps} && $f->{max_nic_mbps} >= 10000;
     return @l;
 }
 

@@ -652,6 +652,11 @@ create_or_reuse_cluster() {
     return 0
   fi
   initialise_cluster "$ARG_NAME" || fail "initialise_cluster failed for '$ARG_NAME'"
+  # A cluster made now offers its new machines (adopt or ignore, then audit, then a role). A cluster that
+  # exists keeps what it has: the key unset means audit at once.
+  hps_log info "bootstrap: set onboard_new_machines=offer (new cluster $ARG_NAME)"
+  cluster_registry "$ARG_NAME" set onboard_new_machines offer \
+    || fail "cannot write onboard_new_machines"
 }
 
 activate_cluster() {

@@ -162,7 +162,7 @@ bold: 1
 ---
 standing | open, escalated, needs-human, warning, critical, unknown, unreachable, pair-failed, boot-stalled, gave-up, unreadable, reset-failed, tripped, paused | The problem holds until a clearing line of the same kind and subject. The emitter repeats it every 50 minutes.
 clearing | resolved, ok, reachable, stopped, not-monitored, booted, cleared, resumed | The subject is well again, stopped on purpose, or reachable and not checked.
-point | started, ended, done, failed, refused, error, requested, defined, created, destroyed, on, off, up, down, paired, held, rotated, reset, bad-setting | Something that happened once. At warning or urgent it stays a problem until a later line of the same kind and subject that does not need attention.
+point | started, ended, done, failed, refused, error, requested, defined, created, destroyed, on, off, up, down, paired, held, offered, rotated, reset, bad-setting | Something that happened once. At warning or urgent it stays a problem until a later line of the same kind and subject that does not need attention.
 ```
 
 A subject has no space and no equals sign (other characters become an

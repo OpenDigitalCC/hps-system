@@ -653,13 +653,13 @@ ipxe_audit_admit() {
 # back to the boot URL; the chain failing retries. <message> may contain
 # @RETRY@, replaced by the retry interval. Nothing secret is in the script.
 ipxe_hold_script() {
-  local mac="$1" msg="$2" n
+  local mac="$1" msg="$2" word="${3:-held}" n
   n="$(ipxe_hold_retry_seconds)"
   msg="${msg//@RETRY@/${n}}"
   cgi_header_plain
   cat <<EOF
 #!ipxe
-echo HPS: ${mac} is held; ${msg}
+echo HPS: ${mac} is ${word}; ${msg}
 sleep ${n}
 :retry
 chain --replace ${CGI_URL}?cmd=init || goto failed
@@ -699,6 +699,90 @@ ipxe_boot_held() {
   fi
   hps_log debug "[$mac] held with audit stored: hold script, retry in $(ipxe_hold_retry_seconds)s"
   ipxe_hold_script "$mac" "waiting for a role (retry in @RETRY@ s)"
+}
+
+# ipxe_onboard_mode
+# Cluster key onboard_new_machines: prints offer or audit. Unset (a cluster made before the key), empty or any
+# other value prints audit: an unknown machine is audited at once, as it always was. cluster-bootstrap.sh writes
+# offer into a cluster it creates.
+ipxe_onboard_mode() {
+  local cluster val=""
+  cluster="$(hps_get_config active_cluster 2>/dev/null)" || cluster=""
+  if [[ -n "$cluster" ]]; then
+    val="$(cluster_registry "$cluster" get onboard_new_machines 2>/dev/null)" || val=""
+  fi
+  val="${val//\"/}"
+  if [[ "$val" == offer ]]; then
+    echo offer
+  else
+    echo audit
+  fi
+}
+
+# ipxe_clean_smbios <text>
+# What a boot request says about the machine (iPXE manufacturer, product, serial) is untrusted text: letters, digits and
+# a few marks, at most 64 characters.
+ipxe_clean_smbios() {
+  local v="${1:-}"
+  v="${v//[^A-Za-z0-9 ._:+\/-]/}"
+  printf '%s' "${v:0:64}"
+}
+
+# ipxe_offered_first_seen <mac>
+# The first boot request of a machine the registry did not know, in a cluster that offers: record what is known without
+# an audit (the address it asked from; the SMBIOS vendor, product and serial when the request carries them: the boot URL
+# of the DHCP offer carries none today) and log one HPS-EVENT line. offer_count is counted by ipxe_offered_request.
+ipxe_offered_first_seen() {
+  local mac="$1" ip="${REMOTE_ADDR:-}" v p s
+  host_registry "$mac" set offer_count 0 > /dev/null 2>&1 || true
+  [[ -z "$ip" ]] || host_registry "$mac" set offer_ip "$ip" > /dev/null 2>&1 || true
+  if declare -F cgi_param > /dev/null 2>&1; then
+    v="$(ipxe_clean_smbios "$(cgi_param get manufacturer 2>/dev/null || true)")"
+    p="$(ipxe_clean_smbios "$(cgi_param get product 2>/dev/null || true)")"
+    s="$(ipxe_clean_smbios "$(cgi_param get serial 2>/dev/null || true)")"
+    [[ -z "$v" ]] || host_registry "$mac" set offer_vendor "$v" > /dev/null 2>&1 || true
+    [[ -z "$p" ]] || host_registry "$mac" set offer_product "$p" > /dev/null 2>&1 || true
+    [[ -z "$s" ]] || host_registry "$mac" set offer_serial "$s" > /dev/null 2>&1 || true
+  fi
+  hps_log info "[$mac] offered: a machine the registry did not know asked to boot from ${ip:-an unknown address}"
+  if declare -F hps_event > /dev/null 2>&1; then
+    hps_event notice node "$mac" offered "offered: a machine the registry did not know asked to boot from ${ip:-an unknown address}; hps-onboard adopt $mac or hps-onboard ignore $mac" || true
+  fi
+}
+
+# ipxe_offered_request <mac>
+# One more boot request of an OFFERED machine.
+ipxe_offered_request() {
+  local mac="$1" n=""
+  n="$(host_registry "$mac" get offer_count 2>/dev/null)" || n=""
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  host_registry "$mac" set offer_count "$(( 10#$n + 1 ))" > /dev/null 2>&1 || true
+}
+
+# ipxe_boot_offered <mac>
+# An OFFERED machine waits: the hold script (print, sleep for hold_retry_seconds, chain back to the boot URL; a failed
+# chain retries, so it waits for ever and starts by itself once hps-onboard adopt, ignore or assign has changed its
+# state). Nothing is audited and no image is served.
+ipxe_boot_offered() {
+  local mac="${1:-${mac:-}}"
+  hps_log debug "[$mac] offered: hold script, retry in $(ipxe_hold_retry_seconds)s"
+  ipxe_hold_script "$mac" "waiting for the person to adopt or ignore it (retry in @RETRY@ s)" offered
+}
+
+# ipxe_boot_ignored <mac>
+# An IGNORED machine is sent back to its own disk: the answer a disk host gets when it is handed back to its disk
+# (ipxe_boot_from_disk: iPXE leaves, with a failure status under UEFI so that the firmware tries its next boot entry,
+# and with a plain exit under BIOS so that it tries the next device). Nothing is audited or written but one log line a
+# day (host key ignore_log_day).
+ipxe_boot_ignored() {
+  local mac="${1:-${mac:-}}" today last=""
+  today="$(date -u +%Y-%m-%d)"
+  last="$(host_registry "$mac" get ignore_log_day 2>/dev/null)" || last=""
+  if [[ "$last" != "$today" ]]; then
+    hps_log info "[$mac] ignored: sent back to its own disk (logged once a day)"
+    host_registry "$mac" set ignore_log_day "$today" > /dev/null 2>&1 || true
+  fi
+  ipxe_boot_from_disk quiet
 }
 
 # nixos_image_profile <host profile>

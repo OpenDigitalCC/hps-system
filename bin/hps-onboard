@@ -32,13 +32,32 @@ Usage:
   hps-onboard list [--all] [--json]
       without --all: the held hosts. With --all: every host, with its state and
       whether its last init succeeded (FAILED marks a failed init).
+  hps-onboard offered [--ignored] [--json]
+      The machines waiting for adopt or ignore (cluster key onboard_new_machines=offer): MAC, the address it asked from,
+      SMBIOS vendor, product and serial when the boot request carried them, first and last seen, how many requests. They
+      are not audited. --ignored lists the ignored machines instead.
+  hps-onboard adopt <mac|host|all> [--dry-run] [--json]
+      An OFFERED machine goes to the audit as an unknown machine does when the cluster audits at once: its next boot
+      request runs the audit image (up to audit_max_concurrent audits at once), and it is held for a role after. all
+      adopts every offered machine. Refused (3): a machine that is not OFFERED.
+  hps-onboard ignore <mac|host> [--dry-run] [--json]
+      An OFFERED (or HELD) machine becomes IGNORED: every later boot request is answered with the way back to its own
+      disk, logged once a day at most, never audited, never offered again. Refused (3): a machine that has a role (assigned,
+      paired, registered by hand).
+  hps-onboard unignore <mac|host> [--dry-run] [--json]
+      An IGNORED machine is OFFERED again.
+  hps-onboard roles <host> [--json]
+      For an audited machine: the facts the audit holds (disks, memory, CPUs and hardware virtualisation, NICs and speeds, GPUs,
+      vendor, product, serial) and each role the product knows with eligible, available and why. Refused (3): no current audit.
   hps-onboard show <host> [--json]
       <host> is a MAC (any format) or a registry host name (the whole name or its first label), as the label verbs take it; show, set-key,
       unset-key, nets, repin, boot-mode, accept-move, retype and forget take one. A name no host has is refused (exit 4), and a name more than one host
       has is refused naming the hosts (exit 3). assign and reaudit take the MAC of a held host (it has no name yet). show also prints a hand-opened pairing window.
   hps-onboard assign <mac> --type SCH,TCH,DRH,CNH,BLD,BSL,BASE --profile NAME \
       --os arch:name:version (--pin PIN | no pin with --profile STARTER)
-      [--storage "note"] [--host-key NAME=VALUE ...]
+      [--storage "note"] [--host-key NAME=VALUE ...] [--override-eligibility]
+      When the cluster key onboard_new_machines is offer, assign refuses (3) a machine that has not been audited and a role
+      its audit does not allow (hps-onboard roles shows why); --override-eligibility is the operator's decision and is logged.
       --profile STARTER boots the stock starter of the OS release (hps-starter sync, docs/STARTER.md)
       instead of a built image: no --pin; nothing runs on it and it does not pair.
       --host-key (repeatable) sets a host key with the assignment, before the node's
@@ -182,6 +201,43 @@ sub render_list_all {
     return $out;
 }
 
+sub render_offered {
+    my ($ignored, @rows) = @_;
+    return ($ignored ? "No ignored machines.\n" : "No machines are offered.\n") unless @rows;
+    my $out = sprintf("%-14s %-16s %-24s %-8s %s\n", 'MAC', 'ADDRESS', 'MACHINE', 'REQUESTS', $ignored ? 'IGNORED AT' : 'LAST SEEN');
+    for my $r (@rows) {
+        my $what = join(' ', grep { defined && length } @$r{qw(vendor product serial)});
+        $out .= sprintf("%-14s %-16s %-24s %-8s %s\n", $r->{mac}, $r->{address} // '-', length $what ? $what : '-', $r->{requests},
+            ($ignored ? $r->{ignored_at} : $r->{last_seen}) // '-');
+    }
+    return $out;
+}
+
+sub _gib { my ($b) = @_; return defined $b ? sprintf('%.1f GiB', $b / 1073741824) : '?' }
+
+sub render_roles {
+    my ($r) = @_;
+    my $f = $r->{facts};
+    my $m = $f->{machine};
+    my $out = "Host $r->{mac}" . (defined $r->{hostname} ? " ($r->{hostname})" : '') . ", state $r->{state}, audited " . ($r->{audit_at} // '-') . "\n";
+    $out .= "  Machine: " . join(' ', map { $_ // 'unknown' } @$m{qw(vendor product serial)}) . "\n";
+    $out .= "  CPU:     " . ($f->{cpu}{model} // 'unknown') . ", " . ($f->{cpu}{logical} // '?') . " logical CPUs, hardware virtualisation "
+        . (!defined $f->{cpu}{virt} ? 'unknown' : $f->{cpu}{virt} ? 'yes' : 'NO') . "\n";
+    $out .= "  Memory:  " . (defined $f->{memory_mib} ? sprintf('%.1f GiB', $f->{memory_mib} / 1024) : 'unknown') . "\n";
+    $out .= "  Disks:   $f->{disk_count}, $f->{data_disk_count} usable for a pool\n";
+    $out .= sprintf("    %-8s %-10s %-6s %s\n", $_->{name}, _gib($_->{size_bytes}), $_->{kind}, ($_->{data_candidate} ? '' : '(not usable: read-only, removable or USB)')) for @{ $f->{disks} };
+    $out .= "  NICs:    " . (@{ $f->{nics} } ? join(', ', map { "$_->{ifname} " . (defined $_->{speed_mbps} ? "$_->{speed_mbps} Mb/s" : 'link down') } @{ $f->{nics} }) : 'none reported') . "\n";
+    $out .= "  GPUs:    " . (@{ $f->{gpus} } ? join(', ', map { "$_->{vendor} $_->{device}" } @{ $f->{gpus} }) : 'none') . "\n";
+    my $lb = $r->{labels};
+    $out .= "  Labels:  " . render_label_words($lb->{audit}, $lb->{operator}) . "\n";
+    $out .= "\nRoles\n";
+    for my $x (@{ $r->{roles} }) {
+        my $mark = !$x->{available} ? 'not available' : $x->{eligible} ? 'eligible' : 'NOT ELIGIBLE';
+        $out .= sprintf("  %-11s %-26s %-13s %s\n", $x->{role}, $x->{name}, $mark, $x->{why});
+    }
+    return $out;
+}
+
 # One init result as lines: header, then the failed steps first (rc, seconds,
 # name, message), then the steps that succeeded.
 sub render_init_result {
@@ -315,7 +371,12 @@ my %VERB_OPTS = (
     add            => [qw(type hostname ip)],
     retype         => [qw(type apply powered-off)],
     'pair-open'    => [qw(seconds)],
-    assign         => [qw(type profile os pin storage host-key)],
+    assign         => [qw(type profile os pin storage host-key override-eligibility)],
+    offered        => [qw(ignored)],
+    adopt          => [qw(dry-run)],
+    ignore         => [qw(dry-run)],
+    unignore       => [qw(dry-run)],
+    roles          => [],
     'set-key'      => [qw(host-key)],
     reservations   => [],
     'unset-key'    => [qw(host-key dry-run)],
@@ -337,7 +398,7 @@ sub unsupported_option {
     my ($cmd, $given) = @_;
     my $ok = $VERB_OPTS{$cmd} or return;
     my %ok = map { $_ => 1 } @$ok;
-    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key hostname ip seconds version apply powered-off)) {
+    for my $o (qw(dry-run force attach to-latest starter pinned type profile os pin storage host-key hostname ip seconds version apply powered-off override-eligibility ignored)) {
         return $o if $given->{$o} && !$ok{$o};
     }
     return;
@@ -346,18 +407,18 @@ sub unsupported_option {
 sub main {
     my @argv = @_;
     my @host_keys;
-    my ($json, $type, $profile, $os, $pin, $storage, $to_latest, $attach, $all, $dry, $force, $starter, $pinned, $hostname, $ip, $seconds, $off, $bversion, $apply, $poff);
+    my ($json, $type, $profile, $os, $pin, $storage, $to_latest, $attach, $all, $dry, $force, $starter, $pinned, $hostname, $ip, $seconds, $off, $bversion, $apply, $poff, $override, $ignored);
     my $cmd = shift @argv // return usage('command required');
     GetOptionsFromArray(
         \@argv, 'json' => \$json, 'type=s' => \$type, 'profile=s' => \$profile,
-        'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'off' => \$off, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned, 'hostname=s' => \$hostname, 'ip=s' => \$ip, 'seconds=s' => \$seconds, 'version=s' => \$bversion, 'apply' => \$apply, 'powered-off' => \$poff,
+        'os=s' => \$os, 'pin=s' => \$pin, 'storage=s' => \$storage, 'to-latest' => \$to_latest, 'attach=s' => \$attach, 'all' => \$all, 'dry-run' => \$dry, 'off' => \$off, 'force' => \$force, 'host-key=s' => \@host_keys, 'starter' => \$starter, 'pinned' => \$pinned, 'hostname=s' => \$hostname, 'ip=s' => \$ip, 'seconds=s' => \$seconds, 'version=s' => \$bversion, 'apply' => \$apply, 'powered-off' => \$poff, 'override-eligibility' => \$override, 'ignored' => \$ignored,
     ) or return usage();
     if (my $bad = unsupported_option($cmd, {
             'dry-run' => $dry, force => $force, attach => defined $attach, 'to-latest' => $to_latest,
             starter => $starter, pinned => $pinned, type => defined $type, profile => defined $profile,
             os => defined $os, pin => defined $pin, storage => defined $storage, 'host-key' => scalar(@host_keys),
             hostname => defined $hostname, ip => defined $ip, seconds => defined $seconds, off => $off, version => defined $bversion,
-            apply => $apply, 'powered-off' => $poff })) {
+            apply => $apply, 'powered-off' => $poff, 'override-eligibility' => $override, ignored => $ignored })) {
         print STDERR "hps-onboard $cmd: --$bad is not supported by this verb; nothing was changed\n";
         return $EXIT{usage};
     }
@@ -379,6 +440,36 @@ sub main {
             return usage('show needs one host (a MAC or a host name)') unless @argv == 1;
             my $s = $ob->show($argv[0]);
             print $json ? $js->encode($s) : render_show($s);
+        }
+        elsif ($cmd eq 'offered') {
+            return usage('offered takes no arguments') if @argv;
+            my @rows = $ob->offered(ignored => $ignored);
+            print $json ? $js->encode({ mode => $ob->onboard_mode, state => ($ignored ? 'IGNORED' : 'OFFERED'), machines => \@rows }) : render_offered($ignored, @rows);
+        }
+        elsif ($cmd eq 'adopt') {
+            return usage('adopt needs one MAC or host name, or all') unless @argv == 1;
+            my $r = $ob->adopt($argv[0], dry_run => $dry);
+            if ($json) { print $js->encode($r) }
+            elsif (!@{ $r->{adopted} }) { print "No machines are offered.\n" }
+            else {
+                print(($r->{dry_run} ? 'Dry run: would adopt ' : 'Adopted ') . scalar(@{ $r->{adopted} }) . ' machine(s); ' . ($r->{dry_run} ? 'each would be audited at its next boot request' : 'each is audited at its next boot request') . "\n");
+                print "  $_->{mac}" . ($_->{had_audit} ? ' (it has an audit already: it waits for a role; hps-onboard reaudit runs it again)' : '') . "\n" for @{ $r->{adopted} };
+            }
+        }
+        elsif ($cmd eq 'ignore' || $cmd eq 'unignore') {
+            return usage("$cmd needs one MAC or host name") unless @argv == 1;
+            my $r = $cmd eq 'ignore' ? $ob->ignore($argv[0], dry_run => $dry) : $ob->unignore($argv[0], dry_run => $dry);
+            if ($json) { print $js->encode($r) }
+            elsif ($cmd eq 'ignore') {
+                print $r->{changed} ? ($r->{dry_run} ? "Dry run: would ignore $r->{mac}" : "Ignored $r->{mac}") . " (was $r->{from}): its boot requests are answered with its own disk\n"
+                    : "$r->{mac} is already ignored\n";
+            }
+            else { print(($r->{dry_run} ? "Dry run: would unignore $r->{mac}" : "Unignored $r->{mac}") . ": offered again\n") }
+        }
+        elsif ($cmd eq 'roles') {
+            return usage('roles needs one host (a MAC or a host name)') unless @argv == 1;
+            my $r = $ob->roles($argv[0]);
+            print $json ? $js->encode($r) : render_roles($r);
         }
         elsif ($cmd eq 'add') {
             return usage('add needs one MAC') unless @argv == 1;
@@ -419,7 +510,7 @@ sub main {
         }
         elsif ($cmd eq 'assign') {
             return usage('assign needs one MAC') unless @argv == 1;
-            my $r = $ob->assign($argv[0], { type => $type, profile => $profile, os => $os, pin => $pin, storage_note => $storage, host_keys => \@host_keys });
+            my $r = $ob->assign($argv[0], { type => $type, profile => $profile, os => $os, pin => $pin, storage_note => $storage, host_keys => \@host_keys, override_eligibility => $override });
             print "Assigned $r->{mac}: state now $r->{state}\n";
             print "  Note: $r->{hidden_drives} drive" . ($r->{hidden_drives} == 1 ? ' is' : 's are') . " behind the controller and not presented to the OS (hps-onboard show $r->{mac} lists them).\n" if $r->{hidden_drives};
             print "  Note: $_\n" for @{ $r->{notes} // [] };

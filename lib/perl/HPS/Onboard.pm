@@ -17,6 +17,8 @@ use HPS::Starter ();
 use HPS::Keysafe ();
 use HPS::Labels ();
 use HPS::HiddenDrives ();
+use HPS::AuditFacts ();
+use HPS::Roles ();
 
 package HPS::Onboard::Error {
     # kind: usage (2), refused (3), notfound (4), failed (1)
@@ -271,6 +273,8 @@ sub all_labels ($self) {
 # {mac, label, changed (0 when the operator already had it), audit (1 when the audit gives it as well)}.
 sub label_add ($self, $mac, $label) {
     my $l = $self->_check_label($label);
+    _fail('refused', "label $l is reserved: a name that starts with " . $HPS::Labels::RESERVED_PREFIX . ' is a hardware note derived from the audit; add your own note under another name')
+        if HPS::Labels::reserved($l);
     my $m = $self->_label_host($mac);
     my $reg = $self->{registry};
     my @o = HPS::Labels::operator($reg, $m);
@@ -483,9 +487,14 @@ sub assign ($self, $mac, $a) {
     _fail('notfound', "No such host: $mac") unless $reg->host_exists($m);
     my $state = $reg->host_get($m, 'STATE');
     $state = '(none)' unless defined $state;
+    _fail('refused', "Host $m is $state, not adopted: it must be adopted (hps-onboard adopt $m) and audited before a role can be assigned")
+        if $state eq 'OFFERED';
+    _fail('refused', "Host $m is IGNORED: it boots from its own disk; hps-onboard unignore $m, then adopt it, before a role can be assigned")
+        if $state eq 'IGNORED';
     _fail('refused', "Host $m is in state $state; only HELD hosts can be assigned")
         unless $state eq 'HELD';
     my $hk = $self->host_keys($a->{host_keys});
+    my @elig_notes = $self->_check_role_allowed($m, $a);
     _fail('notfound', "OS $a->{os} is not in the OS registry") unless $reg->os_exists($a->{os});
     # assign has never required the pin directory to exist; one that does is verified.
     # A pin that exists must hold the image the profile boots (as repin and boot-mode --pinned
@@ -505,7 +514,7 @@ sub assign ($self, $mac, $a) {
         if defined $a->{storage_note} && length $a->{storage_note};
     $reg->host_set($m, 'assigned_at',  $reg->timestamp);
     $reg->host_set($m, $_, $hk->{$_}) for sort keys %$hk;
-    my @notes = $self->_default_boot_bridge($m, $a->{type}, $hk);
+    my @notes = (@elig_notes, $self->_default_boot_bridge($m, $a->{type}, $hk));
 
     # IP/hostname allocation stays in Bash (host_network_configure). The hook
     # is a program path run as: $HPS_ONBOARD_NETCONF_CMD <mac>. It runs before
@@ -560,6 +569,184 @@ sub reaudit ($self, $mac) {
     my $had = $reg->host_exists($m, 'audit') ? 1 : 0;
     $reg->host_set($m, 'audit_stale', 'true');
     return { mac => $m, state => $state, had_audit => $had };
+}
+
+#--- adopt or ignore, audit, then role --------------------------------------------------
+# The states of a machine's first steps (docs/OPERATOR.md "Adopt, audit, role"):
+#   OFFERED  a machine the registry did not know asked to boot and the cluster key onboard_new_machines is offer: it is
+#            waiting (the hold script) for adopt or ignore; nothing about it is audited.
+#   IGNORED  the person said no: every boot request is answered with the way back to its own disk.
+#   HELD     adopted: audited (the audit image, up to audit_max_concurrent at once), then waits for a role.
+# Unset, onboard_new_machines is audit: an unknown machine is HELD and audited at once, as before.
+
+# onboard_mode(): offer or audit. Anything but the value offer is audit, so a cluster that never set the key behaves as
+# it did before the key existed.
+sub onboard_mode ($self) {
+    my $v = eval { $self->_cluster_val('onboard_new_machines') };
+    return (defined $v && $v eq 'offer') ? 'offer' : 'audit';
+}
+
+# One host key's value, or undef.
+sub _hv ($self, $m, $key) {
+    my $reg = $self->{registry};
+    return $reg->host_exists($m, $key) ? $reg->host_get($m, $key) : undef;
+}
+
+# _onboard_event($m, $pri, $text): an HPS-EVENT line, kind node, state done (a point event).
+sub _onboard_event ($self, $m, $pri, $text) {
+    my $name = $self->_hv($m, 'HOSTNAME');
+    my $op = HPS::Event::acting_user('unknown');
+    eval {
+        HPS::Event::log_event($self->{logger}, pri => $pri, kind => 'node', subject => $name // $m, state => 'done', text => "$text of host $m by $op");
+        1;
+    };
+    return;
+}
+
+sub _iso ($epoch) { return POSIX::strftime('%Y-%m-%d %H:%M:%S UTC', gmtime($epoch)) }
+
+# _offer_row($m): what is known of a machine without an audit.
+sub _offer_row ($self, $m) {
+    my $last = $self->_hv($m, 'last_boot_at');
+    $last = undef unless defined $last && $last =~ /\A[0-9]+\z/;
+    my $cnt = $self->_hv($m, 'offer_count');
+    return {
+        mac => $m, state => $self->_hv($m, 'STATE'), address => $self->_hv($m, 'offer_ip'),
+        vendor => $self->_hv($m, 'offer_vendor'), product => $self->_hv($m, 'offer_product'), serial => $self->_hv($m, 'offer_serial'),
+        first_seen => $self->_hv($m, 'initialised_at'), last_seen => (defined $last ? _iso($last) : undef), last_seen_epoch => $last,
+        requests => (defined $cnt && $cnt =~ /\A[0-9]+\z/ ? $cnt + 0 : 0),
+        ignored_at => $self->_hv($m, 'ignored_at'),
+    };
+}
+
+# offered(ignored => 0|1): the machines waiting for adopt or ignore (the ignored ones with ignored => 1), first seen first.
+sub offered ($self, %opt) {
+    my $reg = $self->{registry};
+    my $want = $opt{ignored} ? 'IGNORED' : 'OFFERED';
+    my @rows = map { $self->_offer_row($_) } grep { ($self->_hv($_, 'STATE') // '') eq $want } $reg->host_list_all;
+    return sort { ($a->{first_seen} // '') cmp ($b->{first_seen} // '') || $a->{mac} cmp $b->{mac} } @rows;
+}
+
+# adopt($mac|'all', dry_run => 0|1): OFFERED -> HELD. The next boot request of the machine runs the audit exactly as an
+# unknown machine's does when the cluster audits at once. Nothing is serialised here: every machine is its own record.
+# Returns {dry_run, adopted => [{mac, had_audit}]}.
+sub adopt ($self, $arg, %opt) {
+    my $reg = $self->{registry};
+    my @macs;
+    if (defined $arg && $arg eq 'all') {
+        @macs = map { $_->{mac} } $self->offered;
+    }
+    else {
+        my $m = $self->_host_key($arg);
+        _fail('notfound', "No such host: $arg") unless $reg->host_exists($m);
+        my $state = $self->_hv($m, 'STATE') // '(none)';
+        _fail('refused', "Host $m is IGNORED; hps-onboard unignore $m first") if $state eq 'IGNORED';
+        _fail('refused', "Host $m is in state $state; only OFFERED machines can be adopted (hps-onboard offered lists them)")
+            unless $state eq 'OFFERED';
+        @macs = ($m);
+    }
+    my @done;
+    for my $m (@macs) {
+        my $had = $reg->host_exists($m, 'audit') ? 1 : 0;
+        unless ($opt{dry_run}) {
+            $reg->host_set($m, 'STATE', 'HELD');
+            $reg->host_set($m, 'adopted_at', $reg->timestamp);
+            $reg->host_unset($m, 'audit_started_at') if $reg->host_exists($m, 'audit_started_at');
+            $self->_onboard_event($m, 'notice', 'adopted: its next boot runs the audit');
+        }
+        push @done, { mac => $m, had_audit => $had };
+    }
+    return { dry_run => ($opt{dry_run} ? 1 : 0), adopted => \@done };
+}
+
+# ignore($host, dry_run => 0|1): OFFERED or HELD -> IGNORED. Refused (refused) for a machine that has a role: assigned,
+# paired or registered by hand. Returns {mac, changed, from, dry_run}.
+sub ignore ($self, $host, %opt) {
+    my $reg = $self->{registry};
+    my $m = $self->_host_key($host);
+    _fail('notfound', "No such host: $host") unless $reg->host_exists($m);
+    my $state = $self->_hv($m, 'STATE') // '(none)';
+    return { mac => $m, changed => 0, from => $state, dry_run => ($opt{dry_run} ? 1 : 0) } if $state eq 'IGNORED';
+    _fail('refused', "Host $m is in state $state; only an OFFERED or HELD machine can be ignored (a machine with a role is forgotten, not ignored)")
+        unless $state eq 'OFFERED' || $state eq 'HELD';
+    _fail('refused', "Host $m has a role (TYPE " . $self->_hv($m, 'TYPE') . '); it is not ignored')
+        if defined $self->_hv($m, 'TYPE') && length $self->_hv($m, 'TYPE');
+    unless ($opt{dry_run}) {
+        $reg->host_set($m, 'STATE', 'IGNORED');
+        $reg->host_set($m, 'ignored_at', $reg->timestamp);
+        $reg->host_unset($m, 'audit_started_at') if $reg->host_exists($m, 'audit_started_at');
+        $self->_onboard_event($m, 'notice', "ignored (was $state): it is sent to its own disk at every boot");
+    }
+    return { mac => $m, changed => 1, from => $state, dry_run => ($opt{dry_run} ? 1 : 0) };
+}
+
+# unignore($host): IGNORED -> OFFERED. Returns {mac, changed}.
+sub unignore ($self, $host, %opt) {
+    my $reg = $self->{registry};
+    my $m = $self->_host_key($host);
+    _fail('notfound', "No such host: $host") unless $reg->host_exists($m);
+    my $state = $self->_hv($m, 'STATE') // '(none)';
+    _fail('refused', "Host $m is in state $state; only an IGNORED machine can be unignored") unless $state eq 'IGNORED';
+    unless ($opt{dry_run}) {
+        $reg->host_set($m, 'STATE', 'OFFERED');
+        $reg->host_unset($m, 'ignored_at') if $reg->host_exists($m, 'ignored_at');
+        $reg->host_unset($m, 'ignore_log_day') if $reg->host_exists($m, 'ignore_log_day');
+        $self->_onboard_event($m, 'notice', 'unignored: offered again');
+    }
+    return { mac => $m, changed => 1, dry_run => ($opt{dry_run} ? 1 : 0) };
+}
+
+# _audit_of($m): the decoded audit of a host that has a current one, else undef (none stored, or marked stale by reaudit).
+sub _audit_of ($self, $m) {
+    my $reg = $self->{registry};
+    return unless $reg->host_exists($m, 'audit');
+    return if ($self->_hv($m, 'audit_stale') // '') eq 'true';
+    my $a = eval { $reg->host_get_json($m, 'audit') };
+    return ref $a eq 'HASH' ? $a : undef;
+}
+
+# roles($host): the audited facts and each role with eligible, available and why. Refused (refused) for a machine with
+# no current audit.
+sub roles ($self, $host) {
+    my $reg = $self->{registry};
+    my $m = $self->_host_key($host);
+    _fail('notfound', "No such host: $host") unless $reg->host_exists($m);
+    my $audit = $self->_audit_of($m);
+    _fail('refused', "Host $m has not been audited (state " . ($self->_hv($m, 'STATE') // '(none)') . '); a role is chosen from the audit'
+        . ((($self->_hv($m, 'STATE') // '') eq 'OFFERED') ? " (hps-onboard adopt $m)" : '') ) unless $audit;
+    my $facts = HPS::AuditFacts::facts($audit);
+    my @rows = HPS::Roles::evaluate($facts);
+    return {
+        mac => $m, hostname => $self->_hv($m, 'HOSTNAME'), state => $self->_hv($m, 'STATE'), audit_at => $self->_hv($m, 'audit_at'),
+        facts => $facts,
+        labels => { audit => [ HPS::Labels::audit($reg, $m) ], operator => [ HPS::Labels::operator($reg, $m) ] },
+        roles => \@rows,
+    };
+}
+
+# _check_role_allowed($m, \%assign_args): in a cluster that offers (onboard_new_machines=offer) a role is assigned only to
+# an audited machine, and only a role its audit allows unless override_eligibility. In a cluster that audits at once
+# nothing is refused and each problem is a note. Returns the notes.
+sub _check_role_allowed ($self, $m, $a) {
+    my $enforce = $self->onboard_mode eq 'offer';
+    my $audit = $self->_audit_of($m);
+    unless ($audit) {
+        _fail('refused', "Host $m has not been audited: it must be audited before a role can be assigned (hps-onboard reaudit $m, or wait for the audit)")
+            if $enforce;
+        return ();
+    }
+    my @rows = HPS::Roles::rows_for_type([ HPS::Roles::evaluate(HPS::AuditFacts::facts($audit)) ], $a->{type});
+    my @bad = grep { !$_->{eligible} } @rows;
+    return () unless @bad;
+    my $why = join('; ', map { "$_->{type}: $_->{why}" } @bad);
+    if ($enforce && !$a->{override_eligibility}) {
+        _fail('refused', "Host $m is not eligible for the role: $why (hps-onboard roles $m; --override-eligibility is the operator's decision)");
+    }
+    if ($a->{override_eligibility}) {
+        $self->_onboard_event($m, 'notice', "role $a->{type} assigned over the audit (override-eligibility): $why");
+        return ("eligibility overridden: $why");
+    }
+    return ("eligibility (not enforced: cluster key onboard_new_machines is audit): $why");
 }
 
 # The pin named by <nixos>/latest; fails (notfound) when it is missing or empty.

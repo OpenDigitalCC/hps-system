@@ -4,6 +4,7 @@ CGI_URL="http://\${next-server}/cgi-bin/boot_manager.sh"
 
 ipxe_header () {
 # Send pxe header so we don't get a boot failure
+# `ipxe_header quiet`: no log call-back (an ignored machine's boot request is logged once a day by the IPS, not on every request)
 cgi_header_plain
 # Set some variables to be used in IPXE scripts
 
@@ -12,12 +13,24 @@ local CLUSTER_NAME="$(hps_get_config active_cluster)"
 
 TITLE_PREFIX="$CLUSTER_NAME \${mac:hexraw} \${net0/ip} $STATE:"
 
+if [[ "${1:-}" == quiet ]]; then
+cat <<EOF
+#!ipxe
+echo
+echo Connected to cluster $CLUSTER_NAME
+echo Client IP: \${client_ip} MAC address: \${mac:hexraw}
+echo Calling function: ${FUNCNAME[1]}
+echo
+EOF
+  return 0
+fi
+
 cat <<EOF
 #!ipxe
 set logmsg $CLUSTER_NAME \${net0/ip} iPXE Header requested from function ${FUNCNAME[1]}
 imgfetch --name log ${CGI_URL}?cmd=log_message&message=\${logmsg} || echo Log failed
 echo
-echo Connected to cluster $CLUSTER_NAME 
+echo Connected to cluster $CLUSTER_NAME
 echo Client IP: \${client_ip} MAC address: \${mac:hexraw}
 echo Calling function: ${FUNCNAME[1]}
 echo
@@ -45,7 +58,8 @@ ipxe_boot_from_disk () {
   # shows its own menu (bsltest-1, 7 December 2026: iPXE "exit", then BdsDxe loads UiApp and no disk is
   # tried). So under UEFI iPXE leaves with a failure status, which is what makes the firmware try the
   # next entry of its boot order. A BIOS firmware goes on to the next device on a plain exit.
-  ipxe_header
+  # `ipxe_boot_from_disk quiet` leaves out the log call-back of the header (an IGNORED machine).
+  ipxe_header "${1:-}"
   echo "echo Handing back to the firmware to boot from disk"
   echo "sleep 5"
   echo "iseq \${platform} efi && exit 1 ||"
@@ -85,6 +99,13 @@ ipxe_init_handler() {
   mac="$(host_resolve_mac "$HPS_BOOT_MAC")" || true
   [[ -n "$mac" ]] || mac="$HPS_BOOT_MAC"
 
+  # An IGNORED machine (hps-onboard ignore) is sent to its own disk at once: nothing is recorded or audited, and the
+  # only log line is the one a day of ipxe_boot_ignored.
+  if host_registry "$mac" exists > /dev/null 2>&1 && [[ "$(host_registry "$mac" get STATE 2>/dev/null)" == IGNORED ]]; then
+    ipxe_boot_ignored "$mac"
+    return $?
+  fi
+
   hps_log info "[$mac] iPXE Initialisation requested"
   if [[ "$mac" != "$HPS_BOOT_MAC" ]]; then
     hps_log info "[$mac] booted from another port: $HPS_BOOT_MAC"
@@ -109,8 +130,15 @@ ipxe_init_handler() {
       return 1
     fi
     hps_log info "No config found, initialising"
-    # Unknown hosts are held for onboarding: no menu, audit image only.
-    host_initialise_config "$mac" "$arch" HELD
+    if [[ "$(ipxe_onboard_mode)" == offer ]]; then
+      # Cluster key onboard_new_machines=offer: the machine is OFFERED, not audited; it waits until hps-onboard adopt
+      # or ignore (docs/OPERATOR.md "Adopt, audit, role").
+      host_initialise_config "$mac" "$arch" OFFERED
+      ipxe_offered_first_seen "$mac"
+    else
+      # Unknown hosts are held for onboarding: no menu, audit image only.
+      host_initialise_config "$mac" "$arch" HELD
+    fi
   fi
 
   if [[ -n "$frozen_line" ]]; then
@@ -162,6 +190,13 @@ ipxe_init_handler() {
       # audit boot, or the hold loop once the audit is stored (IPS-14)
       hps_log debug "State: $state - held (no menu)"
       ipxe_boot_held "$mac"
+      ;;
+
+    OFFERED)
+      # waits for hps-onboard adopt or ignore: the hold loop, no audit
+      hps_log debug "State: $state - offered (waits for adopt or ignore)"
+      [[ -n "$frozen_line" ]] || ipxe_offered_request "$mac"
+      ipxe_boot_offered "$mac"
       ;;
 
     NETWORK_BOOT)
