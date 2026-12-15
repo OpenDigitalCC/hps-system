@@ -364,6 +364,10 @@ sub identity { my ($s) = @_; return ref $s->{identity} eq 'HASH' ? $s->{identity
 
 sub truthy { return defined $_[0] && $_[0] =~ /\A(?:1|true|yes)\z/i ? 1 : 0 }
 
+# the host key ctrl_exec_paired holds the time of the pairing in epoch seconds (seen on pm1: 1797339152), so any
+# positive number is paired
+sub paired_value { return defined $_[0] && $_[0] =~ /\A(?:true|yes|[1-9][0-9]*)\z/i ? 1 : 0 }
+
 # the starter releases the boot server holds, as ARCH:NAME:VERSION in the order of hps-starter list; newest last
 sub starters {
     my ($self) = @_;
@@ -731,7 +735,7 @@ sub step_pair {
             my $id = $s ? identity($s) : {};
             my $init = $s ? ( $s->{init_ok} // $id->{init_ok} ) : undef;
             if ( defined $init && $init =~ /\Afalse\z/i ) { push @failed, $h->{mac}; next }
-            if ( $s && truthy( $id->{ctrl_exec_paired} ) && length( $id->{HOSTNAME} // q{} ) ) { $name{ $h->{mac} } = $id->{HOSTNAME}; next }
+            if ( $s && paired_value( $id->{ctrl_exec_paired} ) && length( $id->{HOSTNAME} // q{} ) ) { $name{ $h->{mac} } = $id->{HOSTNAME}; next }
             push @waiting, $h->{mac} . ( $s && length( $id->{HOSTNAME} // q{} ) ? " ($id->{HOSTNAME})" : q{} );
         }
         return ( !@waiting && !@failed, 'not paired: ' . join( ', ', @waiting ) );

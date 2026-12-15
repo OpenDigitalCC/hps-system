@@ -89,7 +89,7 @@ sub handle {
     if ( $line =~ /\Ahps-onboard show (\S+) --json\z/ ) {
         my $h = $self->{hosts}{ mk($1) } or return bad_out("No such host: $1\n", 4);
         return ok_out( $json->encode( { mac => $h->{mac}, state => $h->{state}, identity => { STATE => $h->{state}, ( $h->{TYPE} ? ( TYPE => $h->{TYPE} ) : () ),
-            ( $h->{HOSTNAME} ? ( HOSTNAME => $h->{HOSTNAME} ) : () ), ( $h->{paired} ? ( ctrl_exec_paired => 'true' ) : () ) }, init_ok => $h->{init_ok} } ) );
+            ( $h->{HOSTNAME} ? ( HOSTNAME => $h->{HOSTNAME} ) : () ), ( $h->{paired} ? ( ctrl_exec_paired => 1797339152 ) : () ) }, init_ok => $h->{init_ok} } ) );
     }
     if ( $line =~ /\Ahps-onboard roles (\S+) --json\z/ ) {
         my $m = mk($1);
