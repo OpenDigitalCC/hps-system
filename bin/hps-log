@@ -10,6 +10,7 @@ use lib "$RealBin/../lib/perl";
 use Getopt::Long qw(GetOptionsFromArray);
 use JSON::PP;
 use HPS::Log;
+use HPS::LogRotate;
 
 # attention: 10 = something needs attention, 11 = the events could not be read
 # (absent, empty, unreadable or silent); 0 = read, and nothing needs attention.
@@ -29,6 +30,11 @@ Usage:
   hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
   hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]
   hps-log tenant <name> [--host H] [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
+  hps-log usage [--json]
+usage: what the log tree holds, per class (events, metrics, audit, ips, dns, hosts,
+  tenant, other): files, bytes, the oldest date in a file name, and the retention in
+  force (days and the cluster key; the log_*_retention_days keys, docs/LOGGING.md
+  "Rotation and retention"). Nothing is followed through a symbolic link.
 attention: is anything wrong, from events.log alone: the counts of open
   problems by priority and one line per problem (at most 20), newest decides
   per kind and subject (docs/LOGGING.md). --since defaults to 1h.
@@ -114,6 +120,31 @@ sub render {
     return $out;
 }
 
+# usage_report: the tree's size per class and the retention in force.
+sub usage_report {
+    my $root = $ENV{HPS_LOG} || '/srv/hps-log';
+    my $lr = eval { HPS::LogRotate->new(log_dir => $root) } or HPS::Log::_fail(failed => ($@ =~ s/\s+\z//r));
+    HPS::Log::_fail(failed => "log root $root is not a directory") unless -d $lr->{log_dir};
+    require HPS::ClusterConfig;
+    my $cc = eval { HPS::ClusterConfig->new(logger => sub { }) };
+    my ($keep, @bad) = HPS::LogRotate::keep_days(sub { $cc ? $cc->get($_[0]) : undef });
+    my $r = $lr->usage($keep);
+    $r->{warnings} = \@bad;
+    return $r;
+}
+
+sub render_usage {
+    my ($r) = @_;
+    my $out = sprintf("# log tree %s: %d file(s), %d byte(s)\n", $r->{root}, $r->{total}{files}, $r->{total}{bytes});
+    $out .= sprintf("%-8s %7s %12s %-10s %s\n", qw(class files bytes oldest keep));
+    for my $c (@{ $r->{classes} }) {
+        $out .= sprintf("%-8s %7d %12d %-10s %s\n", $c->{class}, $c->{files}, $c->{bytes}, $c->{oldest} // '-',
+            defined $c->{keep_days} ? "$c->{keep_days} days ($c->{key})" : 'not rotated here');
+    }
+    $out .= "# $_\n" for @{ $r->{warnings} };
+    return $out;
+}
+
 # render_attention: a screenful. Line 1 says the answer, then one line per problem.
 sub render_attention {
     my ($r) = @_;
@@ -167,6 +198,9 @@ sub main {
         } elsif ($cmd eq 'events' || $cmd eq 'audit') {
             HPS::Log::_fail(usage => "$cmd takes no arguments") if @argv;
             $cmd eq 'events' ? $log->events_log(%opt) : $log->audit_log(%opt);
+        } elsif ($cmd eq 'usage') {
+            HPS::Log::_fail(usage => 'usage takes no arguments and only --json') if @argv || %opt;
+            usage_report();
         } elsif ($cmd eq 'attention') {
             HPS::Log::_fail(usage => 'attention takes no arguments') if @argv;
             HPS::Log::_fail(usage => 'attention takes only --since and --json') if grep { $_ ne 'since' } keys %opt;
@@ -190,7 +224,7 @@ sub main {
         print $json ? JSON::PP->new->canonical->encode($r) . "\n" : render_attention($r);
         return $r->{status} eq 'clear' ? 0 : $r->{status} eq 'attention' ? $EXIT{attention} : $EXIT{unread};
     }
-    print $json ? JSON::PP->new->canonical->encode($r) . "\n" : render($r);
+    print $json ? JSON::PP->new->canonical->encode($r) . "\n" : $cmd eq 'usage' ? render_usage($r) : render($r);
     return 0;
 
 }

@@ -496,8 +496,55 @@ bounded by hosts times scripts.
 
 `hps-log-rotate run [--dry-run] [--force]` is one pass by hand (`--dry-run`
 lists the renames, compressions and deletions; `--force` rotates the views now).
-Files that are not dated views or day files (`supervisord.log`, the lab's
-`all.log` and `all-<date>.log.gz`) are never touched.
+Files that are not dated views or day files (`supervisord.log` and its backups, the
+rotation state, the fallback files `cluster-<name>.log` and `hps-system.log`, the
+lab's `all.log` and `all-<date>.log.gz`) are never touched. `supervisord.log` is
+bounded by supervisord itself (`logfile_maxbytes`, ten backups), and the fallback
+files are written only while syslog is unavailable.
+
+Safety
+: The log root is `$HPS_LOG` (default `/srv/hps-log`). A root that is `/`, is not an
+  absolute path or is not a directory is refused: nothing is rotated, compressed or
+  deleted, and the pass is an error event. Symbolic links are never followed: a link
+  in the tree is not read, compressed or deleted. A file is chosen by the date in
+  its name, never its mtime; today's day file is never compressed or deleted;
+  a day file is compressed only when it is of an earlier day and has been quiet for
+  10 minutes. A view is renamed, never copied and truncated, and rsyslogd is sent
+  HUP, which makes it reopen its files, so a line is written either to the file
+  before the rename or to the new file, and none is lost.
+
+Priority
+: `hps-log-rotate` runs at nice 19 and, where `ionice` is installed, in the idle I/O
+  class.
+
+Frozen and stood-down state
+: The freeze (`hps-state freeze`) stops changes of the state set, and the logs are
+  not in it ("The state set", `docs/STATE.md`; logs are forwarded by syslog, not
+  copied). `hps-log-rotate` therefore runs while the state is frozen and while the
+  boot server is stood down (`hps-bootstrap ips-standdown` leaves it running): the
+  retention keeps the state volume's log tree bounded on a boot server that serves
+  nobody.
+
+The event line
+: A pass that did something logs one event line,
+  `hps-log-rotate: rotated N view(s), compressed N file(s), deleted N file(s), freed
+  N byte(s)`. A pass that did nothing logs nothing.
+
+`hps-log usage`
+: `hps-log usage [--json]` (read-only, open to the operator API) lists the tree per
+  class with the files, the bytes, the oldest date in a file name and the retention
+  in force: `events`, `metrics`, `audit`, `ips` (`ips/<date>.log` and
+  `ips/<program>/<date>.log`), `dns` (`ips/dnsmasq/<date>.log`, the DNS query log),
+  `hosts` (`<node ip>/<date>.log`), `tenant` and `other` (everything else, never
+  rotated here). The three view classes include the live file. A retention value
+  that is out of range is shown as the default in force, with a line naming the key.
+
+The combined log
+: The lab collector wrote one more file, `all.log`, with every message every host
+  sent, and rotated it daily (three days kept). It came from the lab's own block in
+  `rsyslog.conf`, not from the product, and only people tailing it read it: no
+  program of the product does, and `hps-log` merges the sources by time. The product
+  does not write it, and the boot server on a layer host has none.
 
 # ctrl-exec maintenance
 
@@ -610,6 +657,13 @@ operator runs it through `hps-op` (`docs/OPERATOR.md`); the cluster browser's
     hps-log ips [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
     hps-log dns [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--outside] [--json]
     hps-log tenant <name> [--host H] [--lines N] [--since T] [--grep WORD] [--min-level LEVEL] [--json]
+    hps-log usage [--json]
+
+`usage`
+: What the log tree holds, per class, and the retention in force ("Rotation and
+  retention"). `--json` gives `{root, total:{files, bytes}, classes:[{class, files,
+  bytes, oldest, key, keep_days, about}], warnings}`; `key` and `keep_days` are
+  null for the class `other`. Exit 1 when `$HPS_LOG` is not a directory.
 
 `attention`
 : Is anything wrong, from `events.log` alone: one header line with the counts of

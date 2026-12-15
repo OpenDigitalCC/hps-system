@@ -109,12 +109,26 @@ gate() {
   [[ "$output" != *"tool="* ]]
 }
 
+@test "the ips-admin gate: usage passes with --json and nothing else is a path" {
+  gate usage
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-log args=usage"* ]]
+  gate usage --json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tool=hps-log args=usage --json"* ]]
+  gate usage ../x
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"tool="* ]]
+  grep -q 'usage \[--json\]' "$ROOT/docs/LOGGING.md"
+  grep -q '`usage \[--json\]`' "$ROOT/docs/OPERATOR.md"
+}
+
 @test "the ips-admin gate: any other hps-log verb, or a path, is refused" {
   gate
   [ "$status" -eq 2 ]
   gate tail cnh-001
   [ "$status" -eq 2 ]
-  [[ "$output" == *"only host, source, sources, ips, dns, tenant, events, audit and attention"* ]]
+  [[ "$output" == *"only host, source, sources, ips, dns, tenant, events, audit, attention and usage"* ]]
   gate --json host cnh-001
   [ "$status" -eq 2 ]
   gate host ../../etc/passwd

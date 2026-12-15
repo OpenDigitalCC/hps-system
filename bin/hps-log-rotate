@@ -78,8 +78,8 @@ sub pass {
         text => "hps-log-rotate: $_") for @bad;
     my $r = HPS::LogRotate->new(log_dir => $ENV{HPS_LOG} || '/srv/hps-log', keep => $keep,
         dry_run => $o{dry_run}, hup => \&hup)->run_once(force => $o{force});
-    my $text = sprintf('hps-log-rotate: rotated %d view(s), compressed %d file(s), deleted %d file(s)',
-        scalar @{ $r->{rotated} }, scalar @{ $r->{compressed} }, scalar @{ $r->{pruned} });
+    my $text = sprintf('hps-log-rotate: rotated %d view(s), compressed %d file(s), deleted %d file(s), freed %d byte(s)',
+        scalar @{ $r->{rotated} }, scalar @{ $r->{compressed} }, scalar @{ $r->{pruned} }, $r->{freed});
     # The dispatcher's run records: once per day (the pass that rotates), or on a forced run.
     my $rr;
     if ($r->{rotation_ran}) {
@@ -93,7 +93,8 @@ sub pass {
         print "would compress $_\n" for @{ $r->{compressed} };
         print "would delete $_\n" for @{ $r->{pruned} };
         print "would delete $rr->{removed} run record(s), $rr->{remaining} would remain\n" if $rr && $rr->{removed};
-        return 0;
+        print STDERR "hps-log-rotate: $_\n" for @{ $r->{errors} };
+        return @{ $r->{errors} } ? 1 : 0;
     }
     if ($rr) {
         push @{ $r->{errors} }, @{ $rr->{errors} };
@@ -133,11 +134,18 @@ sub loop {
 sub main {
     my @argv = @_;
     my $cmd = shift @argv // return usage();
+    HPS::LogRotate::lower_priority();    # nice 19 and the idle I/O class: the services come first
     my ($dry, $force, $interval, $max) = (0, 0, 60);
     GetOptionsFromArray(\@argv, 'dry-run' => \$dry, 'force' => \$force, 'interval=i' => \$interval, 'max-ticks=i' => \$max)
         or return usage();
     return usage() if @argv;
-    if ($cmd eq 'run')  { return usage('--interval is for loop') if $interval != 60; return pass(dry_run => $dry, force => $force) }
+    if ($cmd eq 'run')  {
+        return usage('--interval is for loop') if $interval != 60;
+        my $rc = eval { pass(dry_run => $dry, force => $force) };
+        return $rc if defined $rc;
+        print STDERR 'hps-log-rotate: ' . ($@ =~ s/\s+/ /gr =~ s/\s+\z//r) . "\n";    # a refused root, for one
+        return 1;
+    }
     if ($cmd eq 'loop') {
         return usage('loop takes no --dry-run or --force') if $dry || $force;
         return usage('--interval is 5 to 3600') if $interval < 5 || $interval > 3600;

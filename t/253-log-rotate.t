@@ -272,7 +272,7 @@ $out = `$^X $bin run`;
 is($? >> 8, 0, 'cli: run exits 0');
 ok(!-e "$d/10.0.0.5/2020-01-01.log.gz", 'cli: run deleted the old day file');
 ok(!-e "$d/events.log", 'cli: run rotated events.log');
-like(slurp($lg), qr/\Anotice HPS-EVENT pri=notice kind=log subject=hps-log-rotate state=rotated hps-log-rotate: rotated 1 view\(s\), compressed 0 file\(s\), deleted 1 file\(s\)\n\z/, 'cli: it logs one event line');
+like(slurp($lg), qr/\Anotice HPS-EVENT pri=notice kind=log subject=hps-log-rotate state=rotated hps-log-rotate: rotated 1 view\(s\), compressed 0 file\(s\), deleted 1 file\(s\), freed 4 byte\(s\)\n\z/, 'cli: it logs one event line');
 like(slurp("$base/hup.txt"), qr/hup/, 'cli: it sent the HUP');
 $out = `$^X $bin run`;
 is(slurp($lg) =~ tr/\n//, 1, 'cli: a pass that did nothing logs nothing');
