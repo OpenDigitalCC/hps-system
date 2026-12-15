@@ -22,6 +22,12 @@
 #
 # Safe to repeat: a file is rewritten only when its content changes, and a service restarts only then.
 # Prints the URL and the key thumbprints at the end.
+#
+# The role is recorded for the next start: a live-boot host keeps /etc in RAM, so the drop-in and the avahi file are gone after a
+# restart. When this succeeds with --key-dir <hps-persist>/tang on a host that has a bootstrap.conf, it sets KEY_SERVER=yes,
+# KEY_SERVER_PORT=N and (during a move) KEY_SERVER_KEEP_PORT=M there (the line is removed by a run without --keep-port), and the
+# layer's init runs this script again with the recorded values at every start. A host with no bootstrap.conf, or another key
+# directory, records nothing and says so. --status says whether the record is there.
 # Exit: 0 done, 1 failed, 2 usage, 3 refused (a package is missing: it is named, nothing is installed).
 #
 # Test hooks (nothing else): HPS_SYSROOT (prefix of /etc), HPS_KEY_SERVER_SETUP_NO_ROOT_CHECK, HPS_PERSIST (where
@@ -31,6 +37,7 @@ set -euo pipefail
 umask 022
 
 SYSROOT=${HPS_SYSROOT:-}
+PERSIST=${HPS_PERSIST:-/hps-persist}
 SOCK_DROPIN=$SYSROOT/etc/systemd/system/tangd.socket.d/10-hps.conf
 SVC_DROPIN=$SYSROOT/etc/systemd/system/tangd@.service.d/10-hps.conf
 AVAHI_SVC=$SYSROOT/etc/avahi/services/tang.service
@@ -76,6 +83,56 @@ usage_error() {
 # conf_has_image: bootstrap.conf names a boot server image (the same test as the layer's init); the file is parsed, never run.
 conf_has_image() {
   grep -q '^IPS_IMAGE="\{0,1\}[^"[:space:]]' "${HPS_PERSIST:-/hps-persist}/bootstrap.conf" 2> /dev/null
+}
+
+# conf_lib: the reader and writer of bootstrap.conf (hps-conf.sh): in the bundle beside the actions, else the link init makes.
+conf_lib() {
+  local lib
+  if ! declare -F conf_set > /dev/null; then
+    for lib in "$(dirname -- "${BASH_SOURCE[0]}")/../lib/hps-conf.sh" /usr/local/lib/hps-bootstrap/hps-conf.sh; do
+      # shellcheck source=/dev/null
+      if [[ -r $lib ]]; then
+        source "$lib"
+        break
+      fi
+    done
+  fi
+  declare -F conf_set > /dev/null
+}
+
+# record_role: KEY_SERVER, KEY_SERVER_PORT and KEY_SERVER_KEEP_PORT of bootstrap.conf (conf_set keeps bootstrap.conf.prev); written
+# only when they differ, so a run again changes nothing. The keys are never touched here.
+record_role() {
+  local f=$PERSIST/bootstrap.conf
+  if [[ $KEYDIR != "$PERSIST/tang" ]]; then
+    log "not recorded: the key directory is not $PERSIST/tang, so a restart could not apply the role again"
+    return 0
+  fi
+  if [[ ! -f $f ]]; then
+    log "not recorded: no $f (a host that holds no deployment does not start the layer's init)"
+    return 0
+  fi
+  conf_lib || fail "hps-conf.sh is not there: the key server role cannot be recorded in $f"
+  conf_load "$f" || fail "the key server role cannot be recorded: $CONF_ERR"
+  if [[ $(conf_get KEY_SERVER) == yes && $(conf_get KEY_SERVER_PORT) == "$PORT" && $(conf_get KEY_SERVER_KEEP_PORT) == "$KEEP" ]]; then
+    log "recorded already in $f: port $PORT${KEEP:+, kept port $KEEP}"
+    return 0
+  fi
+  conf_set "$f" KEY_SERVER=yes "KEY_SERVER_PORT=$PORT" "KEY_SERVER_KEEP_PORT=$KEEP" || fail "the key server role cannot be recorded: $CONF_ERR"
+  log "recorded in $f: KEY_SERVER=yes, port $PORT${KEEP:+, kept port $KEEP} (the old file is $f.prev)"
+}
+
+# recorded_line: the line of --status about the record.
+recorded_line() {
+  local f=$PERSIST/bootstrap.conf k=""
+  if conf_lib && conf_load "$f" 2> /dev/null && [[ $(conf_get KEY_SERVER) == yes ]]; then
+    k=$(conf_get KEY_SERVER_KEEP_PORT)
+    printf 'recorded:      yes, port %s%s\n' "$(conf_get KEY_SERVER_PORT 80)" "${k:+ (and kept port $k)}"
+  elif [[ -f $SOCK_DROPIN ]]; then
+    printf 'recorded:      no (it will not survive a restart: run key-server HOST setup)\n'
+  else
+    printf 'recorded:      no\n'
+  fi
 }
 
 # write_if_changed PATH TEXT: set CHANGED=1 when the file was written because its content differed.
@@ -189,6 +246,7 @@ do_status() {
   active=$(systemctl is-active tangd.socket 2>/dev/null || true)
   printf 'tangd.socket:  %s, %s\n' "${enabled:-unknown}" "${active:-unknown}"
   printf 'port:          %s\n' "$port"
+  recorded_line
   keep=$(dropin_keep_port)
   [[ -z $keep ]] || printf 'kept port:     %s (a move in progress: key-server HOST setup --port %s drops it)\n' "$keep" "$port"
   exline=$(unit_execstart)
@@ -345,7 +403,10 @@ ListenStream=$PORT"
     mdns_setup
   fi
 
-  printf 'key server:    %s\n' "$(url_of "$NAME" "$PORT")"
+  # the socket listens on what was asked and mDNS is written: the role is what a restart has to bring back
+  record_role
+
+  printf 'key server:   %s\n' "$(url_of "$NAME" "$PORT")"
   printf 'key directory: %s\n' "$dir"
   printf 'thumbprints:\n'
   show_thumbprints "$PORT" || fail "tang-show-keys failed: the key server does not answer on port $PORT"

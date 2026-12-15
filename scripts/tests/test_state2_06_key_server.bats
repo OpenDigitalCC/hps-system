@@ -375,3 +375,139 @@ teardown() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   grep -qx 'ListenStream=80' "$SOCKD"
 }
+
+# ---- the record of the role in bootstrap.conf: it is what brings a key server back after a restart ------------------------------
+
+# a deployed host: bootstrap.conf on a fake hps-persist, the key directory beside it
+deployed() {
+  PERSIST=$TEST_DIR/persist
+  mkdir -p "$PERSIST"
+  printf 'IPS_ADDRESS=192.0.2.5\nSTATE_KEY=x\n' > "$PERSIST/bootstrap.conf"
+  export HPS_PERSIST="$PERSIST"
+  KEYS=$PERSIST/tang
+}
+
+# a restart of a live-boot host: /etc is in RAM, so every file key-server-setup wrote there is gone
+restart_host() {
+  rm -rf "$HPS_SYSROOT/etc/systemd/system/tangd.socket.d" "$HPS_SYSROOT/etc/systemd/system/tangd@.service.d" "$HPS_SYSROOT/etc/avahi/services/tang.service"
+  rm -f "$W/active_unit.tangd.socket"
+}
+
+@test "record: setup with the key directory on hps-persist writes KEY_SERVER, the port, and keeps bootstrap.conf.prev; the other lines are kept" {
+  deployed
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'KEY_SERVER=yes' "$PERSIST/bootstrap.conf"
+  grep -qx 'KEY_SERVER_PORT=7500' "$PERSIST/bootstrap.conf"
+  ! grep -q 'KEY_SERVER_KEEP_PORT' "$PERSIST/bootstrap.conf"
+  grep -qx 'STATE_KEY=x' "$PERSIST/bootstrap.conf"
+  [ "$(cat "$PERSIST/bootstrap.conf.prev")" = "$(printf 'IPS_ADDRESS=192.0.2.5\nSTATE_KEY=x')" ]
+  # a second run changes nothing in the file, and keeps the first .prev
+  cp "$PERSIST/bootstrap.conf" "$TEST_DIR/conf.before"
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500
+  [ "$status" -eq 0 ]
+  cmp -s "$TEST_DIR/conf.before" "$PERSIST/bootstrap.conf"
+  [ "$(grep -c '^IPS_ADDRESS' "$PERSIST/bootstrap.conf.prev")" -eq 1 ]
+  ! grep -q 'KEY_SERVER' "$PERSIST/bootstrap.conf.prev"
+}
+
+@test "record: --keep-port is recorded while the move is in progress and the later plain --port drops it" {
+  deployed
+  run bash "$KSS" --name tang-x --key-dir "$KEYS"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'KEY_SERVER_PORT=80' "$PERSIST/bootstrap.conf"
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500 --keep-port 80
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'KEY_SERVER_PORT=7500' "$PERSIST/bootstrap.conf"
+  grep -qx 'KEY_SERVER_KEEP_PORT=80' "$PERSIST/bootstrap.conf"
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'KEY_SERVER_PORT=7500' "$PERSIST/bootstrap.conf"
+  ! grep -q 'KEY_SERVER_KEEP_PORT' "$PERSIST/bootstrap.conf"
+  [ "$(grep -c '^KEY_SERVER=' "$PERSIST/bootstrap.conf")" -eq 1 ]
+}
+
+@test "record: nothing is recorded, and one line says so, for another key directory or a host with no bootstrap.conf" {
+  deployed
+  run bash "$KSS" --name tang-x --key-dir "$TEST_DIR/elsewhere" --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"not recorded: the key directory is not $PERSIST/tang"* ]]
+  ! grep -q 'KEY_SERVER' "$PERSIST/bootstrap.conf"
+  rm -f "$PERSIST/bootstrap.conf"
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"not recorded: no $PERSIST/bootstrap.conf"* ]]
+  [ ! -e "$PERSIST/bootstrap.conf" ]
+}
+
+@test "record: after a restart, the call init makes from the record brings the socket, the port and mDNS back and leaves the keys as they were" {
+  deployed
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf 'KEYMATERIAL-A\n' > "$KEYS/kept.jwk"
+  cp -r "$KEYS" "$TEST_DIR/keys.before"
+  restart_host
+  [ ! -e "$SOCKD" ]
+  : > "$W/calls.log"
+  # the call init makes: --key-dir <hps-persist>/tang and the recorded port
+  run bash "$KSS" --key-dir "$HPS_PERSIST/tang" --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'ListenStream=7500' "$SOCKD"
+  [ -f "$SVCD" ]
+  grep -q '<port>7500</port>' "$AVS"
+  grep -qx 'systemctl enable tangd.socket' "$W/calls.log"
+  run grep '^tangd-keygen' "$W/calls.log"
+  [ "$status" -ne 0 ]
+  run diff -r "$TEST_DIR/keys.before" "$KEYS"
+  [ "$status" -eq 0 ]
+  [[ "$output" == "" ]]
+  # run again in the same boot (a bundle refresh): nothing is rewritten and nothing restarts
+  : > "$W/calls.log"
+  run bash "$KSS" --key-dir "$HPS_PERSIST/tang" --port 7500
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"wrote"* ]]
+  run grep -E '^systemctl restart' "$W/calls.log"
+  [ "$status" -ne 0 ]
+  run diff -r "$TEST_DIR/keys.before" "$KEYS"
+  [ "$status" -eq 0 ]
+}
+
+@test "status: recorded yes with its port, and the kept port of a move" {
+  deployed
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500
+  run bash "$KSS" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"recorded:      yes, port 7500"* ]]
+  [[ "$output" != *"kept port)"* ]]
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500 --keep-port 80
+  run bash "$KSS" --status
+  [[ "$output" == *"recorded:      yes, port 7500 (and kept port 80)"* ]]
+}
+
+@test "status: no record says it will not survive a restart; a host set up before the record has the drop-in and says so, and setup again records it and leaves the keys" {
+  deployed
+  run bash "$KSS" --status
+  [[ "$output" == *"recorded:      no"* ]]
+  [[ "$output" != *"will not survive"* ]]
+  # a host set up before the record: drop-in, keys, no KEY_SERVER lines (setup with no bootstrap.conf records nothing)
+  mv "$PERSIST/bootstrap.conf" "$PERSIST/bootstrap.conf.hold"
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  mv "$PERSIST/bootstrap.conf.hold" "$PERSIST/bootstrap.conf"
+  printf 'KEYMATERIAL-A\n' > "$KEYS/kept.jwk"
+  cp -r "$KEYS" "$TEST_DIR/keys.before"
+  run bash "$KSS" --status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"recorded:      no (it will not survive a restart: run key-server HOST setup)"* ]]
+  : > "$W/calls.log"
+  run bash "$KSS" --name tang-x --key-dir "$KEYS" --port 7500
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'KEY_SERVER=yes' "$PERSIST/bootstrap.conf"
+  grep -qx 'KEY_SERVER_PORT=7500' "$PERSIST/bootstrap.conf"
+  run grep '^tangd-keygen' "$W/calls.log"
+  [ "$status" -ne 0 ]
+  run diff -r "$TEST_DIR/keys.before" "$KEYS"
+  [ "$status" -eq 0 ]
+  run bash "$KSS" --status
+  [[ "$output" == *"recorded:      yes, port 7500"* ]]
+}

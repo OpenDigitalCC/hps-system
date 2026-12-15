@@ -754,6 +754,89 @@ F
   ! grep -q 'disable' "$CALLS"
 }
 
+# key-server-setup in the unpacked bundle replaced by a recorder (the script itself is tested in test_state2_06_key_server.bats)
+stub_key_server_setup() {
+  printf '#!/bin/bash\necho "key-server-setup $*" >> "$CALLS"\nexit "${KSS_EXIT:-0}"\n' > "$HPS_RUN_DIR/bundle/actions/key-server-setup"
+  chmod +x "$HPS_RUN_DIR/bundle/actions/key-server-setup"
+}
+
+@test "tang: a record in bootstrap.conf makes init run key-server-setup with the recorded port before the services step, and tangd.socket is not disabled" {
+  unpack_layer
+  stub_key_server_setup
+  disk_host $'KEY_SERVER=yes\nKEY_SERVER_PORT=7500\n'
+  tang_package
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx "key-server-setup --key-dir $HPS_PERSIST/tang --port 7500" "$CALLS"
+  ! grep -q 'disable --now tangd.socket' "$CALLS"
+  [[ "$output" == *"bootstrap.conf records this host as a key server (port 7500)"* ]]
+  # before the state volume is asked for
+  first=$(grep -n 'key-server-setup' "$CALLS" | head -n 1 | cut -d: -f1)
+  state=$(grep -n 'hps-state.target' "$CALLS" | head -n 1 | cut -d: -f1)
+  [ -n "$first" ] && [ -n "$state" ] && [ "$first" -lt "$state" ]
+}
+
+@test "tang: a record with a kept port passes --keep-port; a second init runs the same call again (idempotent by the script)" {
+  unpack_layer
+  stub_key_server_setup
+  disk_host $'KEY_SERVER=yes\nKEY_SERVER_PORT=7500\nKEY_SERVER_KEEP_PORT=80\n'
+  tang_package
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx "key-server-setup --key-dir $HPS_PERSIST/tang --port 7500 --keep-port 80" "$CALLS"
+  run bash "$HPS_RUN_DIR/bundle/init" refresh
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(grep -c '^key-server-setup ' "$CALLS")" -eq 2 ]
+  ! grep -q 'disable --now tangd.socket' "$CALLS"
+}
+
+@test "tang: a record with an unusable port fails the tang step, says so, and the rest of init still runs" {
+  unpack_layer
+  stub_key_server_setup
+  disk_host $'KEY_SERVER=yes\n'
+  tang_package
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"KEY_SERVER=yes with no usable KEY_SERVER_PORT"* ]]
+  ! grep -q '^key-server-setup ' "$CALLS"
+  grep -q '^systemctl start --no-block hps-agent-pair.service' "$CALLS"
+}
+
+@test "tang: no record and no drop-in still has tangd.socket stopped and disabled, key-server-setup not run" {
+  unpack_layer
+  stub_key_server_setup
+  disk_host
+  tang_package
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -qx 'systemctl disable --now tangd.socket' "$CALLS"
+  ! grep -q '^key-server-setup ' "$CALLS"
+}
+
+@test "tang: the drop-in with no record is left alone and init says it is gone at the next restart" {
+  unpack_layer
+  stub_key_server_setup
+  disk_host
+  tang_package
+  mkdir -p "$HPS_ROOT/etc/systemd/system/tangd.socket.d"
+  printf '[Socket]\nListenStream=\nListenStream=7500\n' > "$HPS_ROOT/etc/systemd/system/tangd.socket.d/10-hps.conf"
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"bootstrap.conf records no key server: it is gone at the next restart"* ]]
+  ! grep -q 'tangd.socket' "$CALLS"
+  ! grep -q '^key-server-setup ' "$CALLS"
+}
+
+@test "tang: a record on a RAM-booted host is not applied (the layer's services stay down there)" {
+  unpack_layer
+  stub_key_server_setup
+  printf 'IPS_ADDRESS=10.9.9.9\nKEY_SERVER=yes\nKEY_SERVER_PORT=7500\n' > "$HPS_PERSIST/bootstrap.conf"
+  tang_package
+  run bash "$HPS_RUN_DIR/bundle/init" boot
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ! grep -q '^key-server-setup ' "$CALLS"
+}
+
 @test "the unlock unit orders itself after tangd.socket and never pulls it in" {
   # a Wants= started the listener again at every boot, after init's tang step had stopped it on a host that is no key server
   run grep -E '^Wants=.*tangd' "$ROOT/bootstrap/units/hps-state-unlock.service"

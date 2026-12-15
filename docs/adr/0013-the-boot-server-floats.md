@@ -234,3 +234,14 @@ hosts that share a segment.
 - Up to one sync interval of state changes can be lost at an unplanned takeover.
 - The float key is one more secret in the state set.
 - A cluster of one layer host behaves as today.
+- Two layer hosts that float the boot server are each the other's key server
+  (`key-server HOST setup --port 7500`, named in the other's `--key-server`), because the
+  boot server lives on them and cannot hold the keys that open its own state volume.
+  The role is recorded in `bootstrap.conf` (`KEY_SERVER`, `KEY_SERVER_PORT`,
+  `KEY_SERVER_KEEP_PORT`) and `init` applies it again at every start of the host, before
+  the state volume is opened and before anything waits for a key server. The keys are on
+  `/hps-persist/tang`, which is mounted without the state volume. After a power cut of
+  both hosts each one serves its keys at boot, so the pair opens its state volumes and
+  comes back by itself. Not covered: a host set up before the record existed has no
+  record until `key-server HOST setup` is run again, and a recovery key server remains
+  the fallback for every other loss of both key servers; it is not built here.

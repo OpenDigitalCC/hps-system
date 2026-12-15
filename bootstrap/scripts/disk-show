@@ -444,6 +444,14 @@ keyserver_section() {
   else
     echo "key server: no (key-server-setup has not made this host one: no $sock)"
   fi
+  # the record in bootstrap.conf is what makes the role come back after a restart (init applies it at every start)
+  if [[ -f $PERSIST/bootstrap.conf ]] && grep -q '^KEY_SERVER="\{0,1\}yes"\{0,1\}[[:space:]]*$' "$PERSIST/bootstrap.conf"; then
+    echo "recorded: yes, port $(sed -n 's/^KEY_SERVER_PORT="\{0,1\}\([0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' "$PERSIST/bootstrap.conf" | head -n 1)"
+  elif [[ -f $sock ]]; then
+    echo "recorded: no (it will not survive a restart: run key-server HOST setup)"
+  else
+    echo "recorded: no"
+  fi
   if command -v "$sc" > /dev/null 2>&1; then
     en=$("$sc" is-enabled tangd.socket 2> /dev/null || true)
     ac=$("$sc" is-active tangd.socket 2> /dev/null || true)

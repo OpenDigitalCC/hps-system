@@ -360,6 +360,25 @@ persist_fixture() {
   [[ "$output" == *"key server: also listens on port 80 (a move in progress: key-server-setup --port 7500 drops it)"* ]]
 }
 
+@test "keyserver: the record in bootstrap.conf is reported: recorded with its port, not recorded, and the drop-in with no record" {
+  printf '#!/bin/bash\ncase $1 in is-enabled) echo disabled; exit 1 ;; is-active) echo inactive; exit 3 ;; esac\n' > "$BIN/systemctl-fake"
+  chmod +x "$BIN/systemctl-fake"
+  mkdir -p "$TEST_DIR/persist"
+  export HPS_DISKSHOW_PERSIST="$TEST_DIR/persist" HPS_DISKSHOW_SYSROOT="$TEST_DIR/sysroot" HPS_DISKSHOW_SYSTEMCTL="$BIN/systemctl-fake"
+  printf 'IPS_ADDRESS=10.0.0.1\n' > "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$S"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"== keyserver =="*"recorded: no"* ]]
+  [[ "$output" != *"will not survive"* ]]
+  mkdir -p "$TEST_DIR/sysroot/etc/systemd/system/tangd.socket.d"
+  printf '[Socket]\nListenStream=\nListenStream=7500\n' > "$TEST_DIR/sysroot/etc/systemd/system/tangd.socket.d/10-hps.conf"
+  run bash "$S"
+  [[ "$output" == *"recorded: no (it will not survive a restart: run key-server HOST setup)"* ]]
+  printf 'IPS_ADDRESS=10.0.0.1\nKEY_SERVER=yes\nKEY_SERVER_PORT=7500\n' > "$TEST_DIR/persist/bootstrap.conf"
+  run bash "$S"
+  [[ "$output" == *"recorded: yes, port 7500"* ]]
+}
+
 @test "cluster-vm: the record, each disk present or not, the unit and the VM; changes nothing and calls no tool that changes a disk" {
   mkdir -p "$TEST_DIR/persist" "$TEST_DIR/byid"
   : > "$TEST_DIR/dev1"

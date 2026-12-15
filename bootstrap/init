@@ -11,7 +11,8 @@
 #   units      the layer's units into /run/systemd/system, systemd told once if any changed
 #   log-forward hps-log-forward.service: the journal of the layer's units to the boot server's syslog (lib/hps-log-forward), started at a boot and
 #              restarted at a refresh when it, its sender or its unit changed
-#   tang       tangd.socket stopped and disabled unless key-server-setup made this host a key server (its drop-in is there)
+#   tang       tangd.socket stopped and disabled unless key-server-setup made this host a key server (its drop-in is there); a layer host
+#              whose bootstrap.conf records the role (KEY_SERVER=yes) has key-server-setup run again with the recorded port(s), before the state volume
 #   timesync   timesyncd names the boot server alone (timesync-config)
 #   network    hps-network.service (layer-network: the boot NIC under the bridge, the layer's address), then networkd reads its files
 #              again when they changed; the DHCP profile of the boot NIC for a host that has no bootstrap.conf yet
@@ -239,14 +240,37 @@ step_log_forward() {
 # the boot server's web server, bound to <address>:80, failed at its bind. The mark of a key server is the drop-in that
 # key-server-setup writes for the socket (its port): with it the socket is left alone; without it the socket is stopped and
 # disabled, and said.
+# The drop-in is in /etc, which is in RAM on a live-boot host: it is gone at every restart. key-server-setup therefore records the
+# role in bootstrap.conf (KEY_SERVER=yes, KEY_SERVER_PORT, KEY_SERVER_KEEP_PORT) and a layer host that started from its own disks
+# runs it again from the record here, before the services step: the keys on hps-persist are kept, the socket listens and mDNS is
+# written, with the state volume still closed. hps-persist is mounted by the image's fstab before init runs (the unlock unit needs
+# no more than RequiresMountsFor=/hps-persist), and this step needs nothing of the state volume, which hps-state.target opens later.
+conf_value() { sed -n "s/^$1=\"\{0,1\}\([0-9A-Za-z]*\)\"\{0,1\}[[:space:]]*\$/\1/p" "$HPS_PERSIST/bootstrap.conf" 2> /dev/null | head -n 1; }
 step_tang() {
   local dropin="${HPS_ROOT}/etc/systemd/system/tangd.socket.d/10-hps.conf" d
-  local have=0
+  local have=0 port keep
+  local -a args=()
   for d in usr/lib/systemd/system lib/systemd/system etc/systemd/system; do
     if [[ -e "${HPS_ROOT}/$d/tangd.socket" ]]; then have=1; fi
   done
   ((have)) || return 0
+  if layer_host && [[ "$(conf_value KEY_SERVER)" == yes ]]; then
+    port="$(conf_value KEY_SERVER_PORT)"
+    keep="$(conf_value KEY_SERVER_KEEP_PORT)"
+    if [[ ! "$port" =~ ^[0-9]+$ || ( -n "$keep" && ! "$keep" =~ ^[0-9]+$ ) ]]; then
+      log "tangd.socket: bootstrap.conf records KEY_SERVER=yes with no usable KEY_SERVER_PORT (${port:-none}) or KEY_SERVER_KEEP_PORT (${keep:-none}): run hps-bootstrap key-server HOST setup"
+      return 1
+    fi
+    args=(--key-dir "$HPS_PERSIST/tang" --port "$port")
+    [[ -z "$keep" ]] || args+=(--keep-port "$keep")
+    log "tangd.socket: bootstrap.conf records this host as a key server (port $port${keep:+, kept port $keep}): applied again, the keys are kept"
+    run bash "$HERE/actions/key-server-setup" "${args[@]}"
+    return 0
+  fi
   if [[ -f "$dropin" ]]; then
+    if layer_host; then
+      log "tangd.socket: the drop-in is here but bootstrap.conf records no key server: it is gone at the next restart (run hps-bootstrap key-server HOST setup)"
+    fi
     log "tangd.socket: this host is a key server (key-server-setup made $dropin): left as it is"
     return 0
   fi
