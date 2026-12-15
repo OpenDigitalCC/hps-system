@@ -27,6 +27,7 @@ use warnings;
 my $EXIT_USAGE   = 2;
 my $EXIT_REFUSED = 3;
 my $by_sudo      = defined $ENV{SUDO_USER} && length $ENV{SUDO_USER};
+my $sudo_user    = $by_sudo ? $ENV{SUDO_USER} : q{};    # read before clean_env empties %ENV
 
 sub fail {
     my ( $code, $msg ) = @_;
@@ -75,7 +76,7 @@ sub active_cluster {
 }
 
 sub caller_name {
-    my $u = $by_sudo ? $ENV{SUDO_USER} : ( getpwuid($<) // 'root' );
+    my $u = $by_sudo ? $sudo_user : ( getpwuid($<) // 'root' );
     $u =~ s/[^A-Za-z0-9._@-]/_/g;
     return substr( "console-$u", 0, 64 );
 }

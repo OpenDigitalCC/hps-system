@@ -123,6 +123,14 @@ setup() {
   [ -z "$output" ]
 }
 
+@test "run by sudo the caller named to the gate is the account that called sudo, with no warning" {
+  SUDO_USER=hpsconsole run --separate-stderr "$OPBIN/hps-menu-local" op hps-onboard list
+  # (the tree is /srv/hps-system under sudo, so the tool is not found here; the name is checked by the next test)
+  [[ "$stderr" != *"uninitialized"* ]]
+  run perl -e 'my $s = do { local (@ARGV, $/) = ($ARGV[0]); <> }; exit($s =~ /\$sudo_user/ && $s =~ /ENVEXEC_CALLER_NAME/ ? 0 : 1)' "$OPBIN/hps-menu-local"
+  [ "$status" -eq 0 ]
+}
+
 @test "state: unconfigured, then configured with the cluster's name" {
   run "$OPBIN/hps-menu-local" state
   [ "$output" = "unconfigured" ]
