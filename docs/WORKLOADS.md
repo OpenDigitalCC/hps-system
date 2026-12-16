@@ -1631,6 +1631,14 @@ allocation, placement: {mode: mirrored|single-copy|unchosen, hosts}, used: {work
 limit. `hps-node resources` still shows the figures of one host and counts the created guests of its records
 (`COMMITTED`); `capacity` counts the defined workloads.
 
+A base host (`BSL,BASE`, "Base hosts" section and `base` list) has its limits from the same `RESERVE` line: its RAM
+less `host_mem_mib`, and its CPUs less `host_cpus`. A bootstrap layer host booted from its disk has no `hps.ips=` on
+its kernel line, so `host-reserve-apply` reads the boot server from `IPS_ADDRESS` of `bootstrap.conf` (the kernel line
+first), reads the host's registry `TYPE` through it and applies the `BASE` reserve. When neither is known the roles are
+the image's (`BSL`), the `RESERVE` line carries no guest limit (`guest_mem_max_mib=-`), and `capacity` names the host as
+unreadable (exit 1) until the reserve is applied again: `hps-reserve-refresh.timer` does that every 30 minutes, and
+`hps-node bundle-refresh` brings a newer `host-reserve-apply` to the host.
+
 ## Drain and undrain
 
 ```

@@ -21,6 +21,7 @@ setup() {
   export HPS_MODPROBE_DIR="$TEST_DIR/modprobe.d"
   export HPS_CGROUP_ROOT="$TEST_DIR/cgroup"
   export HPS_ARCSTATS="$TEST_DIR/arcstats"
+  export HPS_BOOTSTRAP_CONF="$TEST_DIR/bootstrap.conf"
   echo "SCH,TCH" > "$HPS_ROLES_FILE"
   mem 65536
   echo "0-31" > "$HPS_CPU_ONLINE"
@@ -337,6 +338,32 @@ SHIM
   echo "0-1" > "$HPS_CPU_ONLINE"
   run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
   [[ "${lines[-1]}" == *"host_cpus=0 "*"guest_cpus=1 "* ]]
+}
+
+# A bootstrap layer host booted from its disk has no hps.ips= on its kernel line; the boot server is IPS_ADDRESS of bootstrap.conf. Without it
+# the host's TYPE (BSL,BASE) is not read, the roles are the image's (BSL) and the record has no guest limit (hps-workload capacity: base-001).
+@test "layer host: no hps.ips= on the kernel line, IPS_ADDRESS of bootstrap.conf: the registry TYPE BSL,BASE gives a guest limit" {
+  echo "BSL" > "$HPS_ROLES_FILE"
+  echo "BOOT_IMAGE=vmlinuz root=/dev/sda2" > "$HPS_CMDLINE"
+  printf 'KVM_NESTED=yes\nIPS_ADDRESS="10.9.8.7"\n' > "$HPS_BOOTSTRAP_CONF"
+  hostkey TYPE BSL,BASE
+  mem 257708
+  echo "0-47" > "$HPS_CPU_ONLINE"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "HOST-RESERVE roles=BSL,BASE roles_from=registry cpus=48 host_cpus=0-1 guest_cpus=2-47 mem_total_mib=257708 host_mem_mib=8192 arc_max_mib=- guest_mem_max_mib=249516" ]
+  grep -q 'curl .*http://10.9.8.7/cgi-bin/boot_manager.sh?cmd=host_variable&name=TYPE' "$SHIM_LOG"
+}
+
+@test "layer host: neither hps.ips= nor IPS_ADDRESS: the image roles, no curl, said" {
+  echo "BSL" > "$HPS_ROLES_FILE"
+  echo "BOOT_IMAGE=vmlinuz" > "$HPS_CMDLINE"
+  printf 'KVM_NESTED=yes\n' > "$HPS_BOOTSTRAP_CONF"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no IPS_ADDRESS in bootstrap.conf"* ]]
+  [[ "${lines[-1]}" == *"roles=BSL roles_from=image "*"guest_mem_max_mib=-" ]]
+  run ! grep -q '^curl' "$SHIM_LOG"
 }
 
 @test "base: a TCH host is as before (the base's defaults are for BASE only)" {

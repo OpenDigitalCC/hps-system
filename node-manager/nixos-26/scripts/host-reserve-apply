@@ -60,7 +60,7 @@
 # Exit: 0 applied, 2 usage, 1 a command failed.
 #
 # Overrides for tests: HPS_CMDLINE, HPS_RUN_DIR, HPS_ROLES_FILE, HPS_MEMINFO,
-# HPS_CPU_ONLINE, HPS_ZFS_PARAMS, HPS_MODPROBE_DIR.
+# HPS_CPU_ONLINE, HPS_ZFS_PARAMS, HPS_MODPROBE_DIR, HPS_BOOTSTRAP_CONF.
 
 set -euo pipefail
 
@@ -72,6 +72,7 @@ set -euo pipefail
 : "${HPS_ZFS_PARAMS:=/sys/module/zfs/parameters}"
 : "${HPS_MODPROBE_DIR:=/run/modprobe.d}"
 : "${HPS_PROC_SYS:=/proc/sys}"
+: "${HPS_BOOTSTRAP_CONF:=/hps-persist/bootstrap.conf}"
 
 MIN_FREE_FLOOR=128
 MIN_FREE_CEIL=2048
@@ -102,6 +103,12 @@ cmdline_value() {
     fi
   done
   return 1
+}
+
+# bootstrap_conf_ips: IPS_ADDRESS of bootstrap.conf (a bootstrap layer host), or nothing.
+bootstrap_conf_ips() {
+  [[ -r "$HPS_BOOTSTRAP_CONF" ]] || return 0
+  sed -n 's/^IPS_ADDRESS="\{0,1\}\([0-9A-Za-z.:-]*\)"\{0,1\}[[:space:]]*$/\1/p' "$HPS_BOOTSTRAP_CONF" | head -n 1
 }
 
 # fetch <cluster_variable|host_variable> <name> <what>: the key's value through
@@ -245,7 +252,10 @@ main() {
     exit 2
   fi
   IPS=$(cmdline_value hps.ips || true)
-  [[ -n "$IPS" ]] || log "hps.ips absent from the command line: the cluster keys take their defaults"
+  # a layer host booted from its disk has no hps.ips= on its kernel line: the boot server is IPS_ADDRESS of bootstrap.conf
+  # (parsed, never executed), and without it the host's TYPE (BSL,BASE) is not read and its machines get no guest limit
+  [[ -n "$IPS" ]] || IPS=$(bootstrap_conf_ips || true)
+  [[ -n "$IPS" ]] || log "hps.ips absent from the command line and no IPS_ADDRESS in bootstrap.conf: the cluster keys take their defaults"
   load_roles
 
   mapfile -t cpus < <(online_cpus)
