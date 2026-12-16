@@ -4,7 +4,12 @@
 #
 #   hps-cluster-launch FILE [--check] [--dry-run] [--from-step N] [--to-step N] [--json]
 #                           [--continue] [--restart]
+#   hps-cluster-launch FILE --detach [--continue] [--restart] [--from-step N]   start the launch in the background (own session, output in the log)
+#   hps-cluster-launch FILE --status    the progress of the launch of FILE's cluster: running or ended, the steps, the log. Reads only.
 #   hps-cluster-launch --save FILE      write the running cluster and its machines as a definition file
+#   hps-cluster-launch --define FILE [--replace] [--set KEY=VALUE ...] [--machine MAC=CLASS[,name=N][,address=A] ...]
+#                                       write a definition file from decisions (the HPS Console: Define and launch a cluster); KEY is a key of the
+#                                       cluster or pool; CLASS is compute, storage or ignore. An existing FILE needs --replace and is kept as FILE.previous
 #
 # Run as root on the boot server, in its container (docker exec), or through the HPS Console TUI (New cluster, Launch from a
 # definition file). It prints one line per step:  step N name ... ok|skipped|failed (seconds) [detail]
@@ -39,16 +44,52 @@ $| = 1;
 sub usage {
     my ($msg) = @_;
     print STDERR "hps-cluster-launch: $msg\n" if $msg;
-    print STDERR "usage: hps-cluster-launch FILE [--check] [--dry-run] [--from-step N] [--to-step N] [--json] [--continue] [--restart]\n",
-        "       hps-cluster-launch --save FILE\n";
+    print STDERR "usage: hps-cluster-launch FILE [--check] [--dry-run] [--from-step N] [--to-step N] [--json] [--continue] [--restart] [--detach]\n",
+        "       hps-cluster-launch FILE --status\n",
+        "       hps-cluster-launch --save FILE\n",
+        "       hps-cluster-launch --define FILE [--replace] [--set KEY=VALUE ...] [--machine MAC=CLASS[,name=N][,address=A] ...]\n";
     return $HPS::ClusterLaunch::EXIT{usage};
+}
+
+# define(FILE, REPLACE, \@SET, \@MACHINE): writes a definition file from the decisions of a person (the HPS Console, Define and launch a cluster)
+sub define {
+    my ( $file, $replace, $set, $machine ) = @_;
+    my ( %cluster, $pool, @machines );
+    for my $s ( @{$set} ) {
+        return usage("--set takes KEY=VALUE, not '$s'") unless $s =~ /\A([a-z_]+)=(.*)\z/s;
+        my ( $k, $v ) = ( $1, $2 );
+        return usage("$k is given twice") if exists $cluster{$k} || ( $k eq 'pool' && defined $pool );
+        if ( $k eq 'pool' ) { $pool = $v }
+        else                { $cluster{$k} = $v }
+    }
+    for my $m ( @{$machine} ) {
+        return usage("--machine takes MAC=compute|storage|ignore[,name=NAME][,address=ADDRESS], not '$m'")
+            unless $m =~ /\A([0-9A-Fa-f:.-]{12,17})=(compute|storage|ignore)((?:,(?:name|address)=[A-Za-z0-9.-]+)*)\z/;
+        my %h = ( mac => $1, class => $2 );
+        for my $kv ( split /,/, $3 ) { next unless length $kv; my ( $k, $v ) = split /=/, $kv, 2; $h{$k} = $v }
+        push @machines, \%h;
+    }
+    if ( -e $file && !$replace ) {
+        print STDERR "hps-cluster-launch: $file exists: --replace writes it anew and keeps the old one as $file.previous\n";
+        return $HPS::ClusterLaunch::EXIT{refused};
+    }
+    my $n = eval { HPS::ClusterLaunch::define_file( $file, cluster => \%cluster, pool => $pool, machines => \@machines ) };
+    if ( !defined $n ) { print STDERR "hps-cluster-launch: $@"; return $HPS::ClusterLaunch::EXIT{usage} }
+    print "Wrote the definition file $file (mode 0600) with $n machine(s). Edit it with any editor, then check it: hps-cluster-launch $file --dry-run\n";
+    return 0;
 }
 
 sub main {
     my @argv = @_;
-    my ( $check, $dry, $from, $to, $json, $continue, $restart, $save );
+    my ( $check, $dry, $from, $to, $json, $continue, $restart, $save, $detach, $status, $define, $replace, @set, @machine );
     GetOptionsFromArray( \@argv, 'check' => \$check, 'dry-run' => \$dry, 'from-step=s' => \$from, 'to-step=s' => \$to, 'json' => \$json,
-        'continue' => \$continue, 'restart' => \$restart, 'save=s' => \$save ) or return usage();
+        'continue' => \$continue, 'restart' => \$restart, 'save=s' => \$save, 'detach' => \$detach, 'status' => \$status,
+        'define=s' => \$define, 'replace' => \$replace, 'set=s' => \@set, 'machine=s' => \@machine ) or return usage();
+    if ( defined $define ) {
+        return usage('--define takes only a file, --replace, --set and --machine') if @argv || $check || $dry || defined $from || defined $to || $continue || $restart || $save || $detach || $status || $json;
+        return define( $define, $replace, \@set, \@machine );
+    }
+    return usage('--replace, --set and --machine are for --define') if $replace || @set || @machine;
     my $last = scalar @HPS::ClusterLaunch::STEPS;
     my $names = join ', ', map { $_->[1] } @HPS::ClusterLaunch::STEPS;
     for my $o ( [ '--from-step', \$from ], [ '--to-step', \$to ] ) {
@@ -73,6 +114,22 @@ sub main {
     my ( $def, $errors ) = eval { HPS::ClusterLaunch::parse_file( $argv[0] ) };
     if ( !$def ) { print STDERR "hps-cluster-launch: $@"; return $HPS::ClusterLaunch::EXIT{usage} }
     $def->{errors} = $errors;
+    if ($status) {
+        return usage('--status is alone with the file') if $check || $dry || defined $from || defined $to || $continue || $restart || $detach || $json;
+        return usage("the file names no cluster (name): the progress is the record of a cluster's launch") unless defined $def->{cluster}{name};
+        print HPS::ClusterLaunch::status_report($def);
+        return 0;
+    }
+    if ($detach) {
+        return usage('--detach starts a launch: it does not go with --check, --dry-run, --json or --to-step') if $check || $dry || $json || defined $to;
+        if (@{$errors}) {
+            print STDERR "hps-cluster-launch: $_\n" for @{$errors};
+            print STDERR "hps-cluster-launch: the file has faults: the launch is not started\n";
+            return $HPS::ClusterLaunch::EXIT{usage};
+        }
+        my $d = HPS::ClusterLaunch->new( def => $def );
+        return $d->detach( from => $from, restart => $restart, continue => $continue );
+    }
     my $l = HPS::ClusterLaunch->new( def => $def, dry_run => $dry, json => $json );
     return $l->run( from => $from, to => ( $check ? 1 : $to ), restart => $restart, continue => $continue, check_only => $check );
 }

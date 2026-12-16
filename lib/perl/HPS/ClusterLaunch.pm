@@ -11,7 +11,7 @@ use strict;
 use warnings;
 use Carp qw(croak);
 use Digest::SHA ();
-use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
+use Fcntl qw(O_WRONLY O_RDWR O_CREAT O_EXCL :flock);
 use File::Basename qw(dirname);
 use JSON::PP ();
 use POSIX qw(strftime);
@@ -2170,8 +2170,41 @@ sub clear_state {
 
 #--- the run ------------------------------------------------------------------------------------------------------------------------
 
-# run(%o): from, to, restart, continue; the exit code. Prints one line per step.
+# refusal(STATE, %o): the text of the reason a launch is not started (nothing to continue, the file changed since the record), or undef
+sub refusal {
+    my ( $self, $state, %o ) = @_;
+    my $def = $self->{def};
+    return if $o{restart} || $o{check_only};
+    if ( $o{continue} && ( !$state || $state->{finished} ) ) {
+        return 'no unfinished launch is recorded for the cluster ' . $def->{cluster}{name} . ' (' . $self->state_path . '): run the launch without --continue';
+    }
+    if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} && !defined $o{from} ) {
+        return 'the file has changed since the launch that is recorded (' . $self->state_path . "): --restart discards the record and starts again; --from-step N runs from a step on";
+    }
+    return;
+}
+
+# run(%o): from, to, restart, continue; the exit code. Prints one line per step. One launch of a cluster runs at a time: a launch that
+# writes holds the lock file LAUNCH_DIR/NAME.lock until it ends (the system drops it when the process ends, however it ends).
 sub run {
+    my ( $self, %o ) = @_;
+    my $took = 0;
+    unless ( $self->{dry_run} || $o{check_only} || $self->{lock_fh} ) {
+        if ( !$self->acquire_lock ) {
+            my ($pid) = $self->lock_holder;
+            $self->say_line( 'a launch of the cluster ' . $self->{def}{cluster}{name} . ' is already running' . ( $pid ? " (process $pid)" : q{} ) . ': two launches of one cluster are never run together; its progress is in ' . $self->log_path );
+            return $self->finish( [], $EXIT{refused}, 'refused', undef );
+        }
+        $took = 1;
+    }
+    my $rc = eval { $self->_run(%o) };
+    my $err = $@;
+    $self->release_lock if $took;
+    die $err if $err;
+    return $rc;
+}
+
+sub _run {
     my ( $self, %o ) = @_;
     my ( $from, $to ) = ( $o{from} // 1, $o{to} // scalar @STEPS );
     for my $x ( \$from, \$to ) {
@@ -2187,12 +2220,8 @@ sub run {
     unless ( $o{restart} || $self->{check_only} ) {
         $state = $self->load_state;
         $self->migrate_state($state) if $state;
-        if ( $o{continue} && ( !$state || $state->{finished} ) ) {
-            $self->say_line( 'no unfinished launch is recorded for the cluster ' . $def->{cluster}{name} . ' (' . $self->state_path . '): run the launch without --continue' );
-            return $self->finish( [], $EXIT{refused}, 'refused', undef );
-        }
-        if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} && !defined $o{from} ) {
-            $self->say_line( 'the file has changed since the launch that is recorded (' . $self->state_path . "): --restart discards the record and starts again; --from-step N runs from a step on" );
+        if ( my $why = $self->refusal( $state, %o ) ) {
+            $self->say_line($why);
             return $self->finish( [], $EXIT{refused}, 'refused', undef );
         }
     }
@@ -2352,13 +2381,315 @@ sub save {
         push @o, q{}, "host.$n.mac = $mac", "host.$n.role = $role";
         push @o, "host.$n.name = $id->{HOSTNAME}" if length( $id->{HOSTNAME} // q{} );
     }
+    write_definition_file( $path, @o );
+    return $n;
+}
+
+# write_definition_file(PATH, LINES): the one writer of a definition file, for save and define: mode 0600, a temporary file and a rename
+sub write_definition_file {
+    my ( $path, @o ) = @_;
     my $tmp = "$path.tmp.$$";
     open( my $fh, '>', $tmp ) or croak "cannot write $tmp: $!\n";
     chmod 0600, $tmp;
     print {$fh} join( "\n", @o ), "\n";
     close $fh or croak "cannot write $tmp: $!\n";
     rename $tmp, $path or croak "cannot write $path: $!\n";
-    return $n;
+    return;
+}
+
+#--- defining a cluster from a few decisions ----------------------------------------------------------------------------------------
+
+our %CLASS_ROLE = ( compute => 'tch', storage => 'sch-layer', ignore => 'ignore' );    # the class a person chooses, the role it becomes
+# the defaults of the launch keys, written as commented lines the person can take up
+my @LAUNCH_DEFAULTS = (
+    [ 'launch.wait_audit_seconds', $DEFAULT_WAIT,      'seconds to wait for the listed machines to appear and be audited (1 to 86400)' ],
+    [ 'launch.wait_pair_seconds',  $DEFAULT_WAIT,      'seconds to wait for the assigned machines to pair' ],
+    [ 'launch.wait_deploy_boot',   $DEFAULT_WAIT,      'seconds to wait for a storage-class machine to boot the deploy image and pair' ],
+    [ 'launch.wait_disk_boot',     $DEFAULT_WAIT,      'seconds to wait for a storage-class machine to run from its disk' ],
+    [ 'launch.wait_vm',            $DEFAULT_WAIT_VM,   'seconds to wait for each storage host VM to be offered, audited and paired' ],
+    [ 'launch.move',               'yes',              'yes: the boot server moves to the storage-class machines (needs two of them and the service address); no: it stays here' ],
+    [ 'launch.operator_credential', '/srv/operator/NAME-launch.cred', 'the file the launch keeps its operator credential in (never printed or recorded)' ],
+    [ 'launch.boot_bridge',        'br-prov',          'the bridge the boot server runs on at the storage-class machines' ],
+    [ 'launch.ips_image_archive',  q{},                'the id (hexadecimal) of the boot server image archive sent to the storage-class machines; default the newest' ],
+    [ 'launch.wait_services',      180,                'seconds to wait for the services to answer when the record says they were started' ],
+    [ 'launch.wait_warm',          $DEFAULT_WAIT_WARM, 'seconds to wait for every storage-class machine to be warm and ready' ],
+    [ 'launch.wait_takeover',      $DEFAULT_WAIT_TAKEOVER, 'seconds to wait for a storage-class machine to answer on the service address after the stand-down' ],
+    [ 'launch.key_server_port',    7500,               'the port the storage-class machines are key servers on (1024 to 65535)' ],
+);
+
+# render_definition(%spec): the lines of a definition file from the decisions of a person.
+#   cluster  => { KEY => VALUE }   keys of @CLUSTER_KEYS; a key that is given is written, the others stay as commented defaults
+#   pool     => NAME               written for each storage-class machine when it is not the cluster name
+#   machines => [ { mac, class (compute|storage|ignore), name, address } ]
+sub render_definition {
+    my (%s) = @_;
+    my %c = %{ $s{cluster} // {} };
+    for my $k ( keys %c ) { croak "not a key of the cluster: $k\n" unless grep { $_ eq $k } @CLUSTER_KEYS }
+    my @m = @{ $s{machines} // [] };
+    my @o = (
+        '# A cluster definition file for hps-cluster-launch (docs/CLUSTER-LAUNCH.md), written by the HPS Console: Define and launch a cluster.',
+        '#',
+        '# One key = value per line, no quoting. A line that starts with # is a comment; an empty value is no answer.',
+        '# Edit it with any editor, then run Check the plan. A line that starts with # shows the product\'s default: remove the # to change it.',
+        '# Defining again writes this file anew and keeps the old one as NAME.conf.previous.',
+        q{},
+        '# ---- the cluster ----------------------------------------------------------------------------------',
+    );
+    my %say = (
+        name => 'the cluster name: letters, digits and single hyphens',
+        description => 'what the cluster is called in text; empty: the name',
+        dns_domain => 'the DNS domain of the cluster',
+        interface => 'the interface of this machine that faces the hardware; the boot server address and the network are read from it',
+        service_address => 'the address the boot server answers on. It moves with the boot server to the storage-class machines. It is free, inside the network, not the interface\'s own address and outside the DHCP range. Empty: the interface\'s own address, which cannot move',
+        dhcp_range_size => 'the number of DHCP addresses: the last addresses of the network',
+        dhcp_range => 'an explicit range START-END, in place of the size',
+        storage_network => 'the storage network A.B.0.0/N, or none',
+        storage_count => 'how many storage networks, 1 to 10',
+        start_services => 'yes or no: start the services after creating the cluster (the launch always starts them)',
+        onboard_new_machines => 'offer: an unknown machine waits to be adopted or ignored; audit: it is audited at once',
+        audit_max_concurrent => 'how many audits run at once, 0 to 1000 (0: no limit)',
+    );
+    my %default = ( dns_domain => 'cluster.local', dhcp_range_size => 100, storage_network => '10.31.0.0/24', storage_count => 1, start_services => 'yes',
+        onboard_new_machines => 'offer', audit_max_concurrent => 5, description => q{} );
+    $say{network} = 'the network A.B.C.0/N, in place of reading it from the interface (with ips_ip)';
+    $say{ips_ip}  = 'the interface\'s own address, with network';
+    for my $k (qw(name description dns_domain interface network ips_ip service_address dhcp_range_size dhcp_range storage_network storage_count start_services onboard_new_machines audit_max_concurrent)) {
+        push @o, "# $say{$k}";
+        if ( defined $c{$k} && length $c{$k} ) {
+            croak "the value of $k has a line break\n" if $c{$k} =~ /[\r\n]/;
+            push @o, "$k = $c{$k}";
+        }
+        else { push @o, "# $k = " . ( $default{$k} // q{} ) }
+    }
+    push @o, q{}, '# ---- the launch ----------------------------------------------------------------------------------', '# which offered machines the launch adopts: listed (those below), all or none; default listed', 'adopt = listed';
+    for my $d (@LAUNCH_DEFAULTS) { push @o, "# $d->[2]", "# $d->[0] = $d->[1]" }
+    push @o, '# a key server for the state volumes that is not a storage-class machine: http://ADDRESS:PORT, several separated by spaces', '# launch.key_server = http://ADDRESS:7500';
+    push @o, q{}, '# ---- the machines ----------------------------------------------------------------------------------',
+        '# roles: tch (compute-class), sch-layer (storage-class: a boot disk and data disks, a storage host VM and a pool), ignore (the cluster sends it to its own disk)',
+        '# a machine that is not listed here is left alone by the launch (adopt = listed)';
+    my $stor = scalar grep { $_->{class} eq 'storage' } @m;
+    push @o, '# one storage-class machine alone needs launch.key_server above: a machine is never its own key server' if $stor == 1;
+    my $n = 0;
+    for my $h (@m) {
+        my $role = $CLASS_ROLE{ $h->{class} // q{} } // croak "not a class of machine (compute, storage, ignore): " . ( $h->{class} // q{} ) . "\n";
+        $n++;
+        push @o, q{}, "host.$n.mac = " . mac_colon( $h->{mac} ), "host.$n.role = $role";
+        if ( $role eq 'sch-layer' ) {
+            push @o, "host.$n.name = $h->{name}" if defined $h->{name} && length $h->{name};
+            push @o, defined $h->{address} && length $h->{address} ? "host.$n.address = $h->{address}" : "# host.$n.address = (required: an address of the cluster network that no other machine holds)";
+            push @o, '# disks: by-id names, or the words largest and other; default: the boot disk is the largest disk and the data disks are the rest', "# host.$n.boot_disk = other", "# host.$n.data_disk = largest";
+            my $pool = $s{pool};
+            push @o, defined $pool && length $pool && $pool ne ( $c{name} // q{} ) ? "host.$n.pool = $pool" : '# host.' . $n . '.pool = ' . ( $c{name} // 'NAME' );
+        }
+    }
+    return map { ( my $l = $_ ) =~ s/\s+\z//; $l } @o;
+}
+
+# define_file(PATH, %spec): writes the definition file of the decisions in %spec (render_definition), or dies without writing when the text is not a file
+# parse_text accepts. An existing file is kept as PATH.previous. Gives the number of machines.
+sub define_file {
+    my ( $path, %s ) = @_;
+    croak "$path is a directory\n" if -d $path;
+    my @o = render_definition(%s);
+    my ( undef, $err ) = parse_text( join( "\n", @o ) . "\n", $path );
+    croak join( "\n", @{$err} ) . "\n" if @{$err};
+    if ( -e $path ) {
+        require File::Copy;
+        File::Copy::copy( $path, "$path.previous" ) or croak "cannot keep the old file as $path.previous: $!\n";
+        chmod 0600, "$path.previous";
+    }
+    write_definition_file( $path, @o );
+    return scalar @{ $s{machines} // [] };
+}
+
+#--- one launch at a time, in the background, and its progress ------------------------------------------------------------------------
+
+sub record_file { my ( $base, $name, $ext ) = @_; return "$base/launch/$name.$ext" }
+sub lock_path   { my ($self) = @_; return record_file( $self->{config_base}, $self->{def}{cluster}{name}, 'lock' ) }
+sub log_path    { my ($self) = @_; return record_file( $self->{config_base}, $self->{def}{cluster}{name}, 'log' ) }
+
+# acquire_lock(): true when this process now holds the lock of the cluster's launch; false when another process does
+sub acquire_lock {
+    my ($self) = @_;
+    return 1 if $self->{lock_fh};
+    my $p   = $self->lock_path;
+    my $dir = dirname($p);
+    unless ( -d $dir ) {
+        require File::Path;
+        File::Path::make_path( $dir, { mode => 0750 } );
+    }
+    sysopen( my $fh, $p, O_RDWR | O_CREAT, 0600 ) or croak "cannot open the lock $p: $!\n";
+    unless ( flock( $fh, LOCK_EX | LOCK_NB ) ) { close $fh; return 0 }
+    $self->{lock_fh} = $fh;
+    $self->write_lock_pid;
+    return 1;
+}
+
+sub write_lock_pid {
+    my ($self) = @_;
+    my $fh = $self->{lock_fh} or return;
+    truncate $fh, 0;
+    seek $fh, 0, 0;
+    my $old = select $fh;
+    local $| = 1;
+    print {$fh} "$$\n";
+    select $old;
+    return;
+}
+
+# release_lock(): closes this process's handle (the lock is the open file; it is never unlocked, as a forked child shares it)
+sub release_lock {
+    my ($self) = @_;
+    close delete $self->{lock_fh} if $self->{lock_fh};
+    return;
+}
+
+# lock_holder(): ( PID or '?' ) when another process holds the lock of this cluster's launch, else the empty list
+sub lock_holder { my ($self) = @_; return lock_held( $self->{config_base}, $self->{def}{cluster}{name} ) }
+
+sub lock_held {
+    my ( $base, $name ) = @_;
+    my $p = record_file( $base, $name, 'lock' );
+    return unless -f $p;
+    open( my $fh, '<', $p ) or return;
+    if ( flock( $fh, LOCK_SH | LOCK_NB ) ) { close $fh; return }
+    my $pid = <$fh>;
+    close $fh;
+    $pid = defined $pid && $pid =~ /\A([0-9]+)\s*\z/ ? $1 : '?';
+    return ($pid);
+}
+
+# detach(%o): starts the launch (run with %o) as a process of its own, in a session of its own, with its output in the log of the cluster
+# (LAUNCH_DIR/NAME.log), and gives back at once: 0 started, 3 refused (a launch is running, or run would refuse it)
+sub detach {
+    my ( $self, %o ) = @_;
+    my $name = $self->{def}{cluster}{name};
+    my $recorded = $self->load_state;
+    if ( my $why = $self->refusal( $recorded, %o ) ) { $self->say_line($why); return $EXIT{refused} }
+    unless ( $self->acquire_lock ) {
+        my ($pid) = $self->lock_holder;
+        $self->say_line( "a launch of the cluster $name is already running" . ( $pid ? " (process $pid)" : q{} ) . ': it is not started a second time. Progress shows where it is.' );
+        return $EXIT{refused};
+    }
+    my $log = $self->log_path;
+    open( my $lf, $o{restart} ? '>' : '>>', $log ) or do { $self->release_lock; croak "cannot write the log $log: $!\n" };
+    chmod 0600, $log;
+    my $old = select $lf;
+    $| = 1;
+    select $old;
+    print {$lf} '=== launch ', ( $o{restart} ? 'restarted' : 'started' ), ' ', $self->stamp, ' ===', "\n";
+    my $pid = fork;
+    unless ( defined $pid ) { my $e = $!; $self->release_lock; croak "cannot start the launch: $e\n" }
+    if ($pid) {
+        close $lf;
+        $self->say_line("launch of the cluster $name started in the background (process $pid); its output is in $log");
+        return $EXIT{done};
+    }
+    require POSIX;
+    POSIX::setsid();
+    $SIG{HUP}  = 'IGNORE';
+    $SIG{PIPE} = 'IGNORE';
+    open( STDIN, '<', '/dev/null' ) or POSIX::_exit(70);
+    open( STDOUT, '>&', $lf ) or POSIX::_exit(70);
+    open( STDERR, '>&', $lf ) or POSIX::_exit(70);
+    close $lf;
+    $| = 1;
+    $self->{out} = \*STDOUT;
+    $self->write_lock_pid;
+    my $rc = eval { $self->run(%o) };
+    print STDOUT "internal error: $@" unless defined $rc;
+    POSIX::_exit( defined $rc ? $rc : 1 );
+}
+
+# redact(TEXT): a value that follows a word that names a secret is not shown
+sub redact {
+    my ($t) = @_;
+    $t =~ s/\b((?:pass(?:word|wd)?|token|secret|credential|cred)\w*\s*[=:]\s*)\S+/$1***/gi;
+    return $t;
+}
+
+sub tail_lines {
+    my ( $path, $n, $bytes ) = @_;
+    return unless -f $path;
+    open( my $fh, '<', $path ) or return;
+    my $size = -s $fh;
+    seek $fh, ( $size > $bytes ? $size - $bytes : 0 ), 0;
+    my @l = <$fh>;
+    close $fh;
+    shift @l if $size > $bytes && @l;
+    chomp @l;
+    return @l > $n ? @l[ -$n .. -1 ] : @l;
+}
+
+# status_report(DEF, %o): the text of the progress of the launch of the cluster of DEF: running or ended, the steps of the record, the last
+# lines of the log, and, when it stopped at a step, what the launch printed about it. Reads only. o: config_base.
+sub status_report {
+    my ( $def, %o ) = @_;
+    my $base = $o{config_base} // $ENV{HPS_CONFIG_BASE} // '/srv/hps-config';
+    my $name = $def->{cluster}{name};
+    my ( $rec, $log ) = ( record_file( $base, $name, 'json' ), record_file( $base, $name, 'log' ) );
+    my ($pid) = lock_held( $base, $name );
+    my $running = defined $pid;
+    my $state;
+    if ( -f $rec && open( my $fh, '<', $rec ) ) {
+        my $t = do { local $/; <$fh> };
+        close $fh;
+        my $d = eval { JSON::PP->new->decode($t) };
+        $state = $d if ref $d eq 'HASH';
+    }
+    my %rows = ref $state && ref $state->{steps} eq 'HASH' ? %{ $state->{steps} } : ();
+    my ($failed) = sort { $a <=> $b } grep { ( $rows{$_}{status} // q{} ) eq 'failed' } keys %rows;
+    my @o = ("Launch of the cluster $name");
+    my $what;
+    if    ($running)                   { $what = "running (process $pid)" }
+    elsif ( !$state )                  { $what = 'not started: no launch is recorded' }
+    elsif ( $state->{finished} )       { $what = 'ended: finished' }
+    elsif ( defined $failed )          { $what = "ended: stopped at step $failed $rows{$failed}{name}" }
+    else                               { $what = 'ended without finishing (the process was stopped, or the container restarted)' }
+    push @o, "  state     $what";
+    push @o, "  started   $state->{started}" if $state && $state->{started};
+    push @o, "  updated   $state->{updated}" if $state && $state->{updated};
+    push @o, "  file      $def->{path}";
+    push @o, "  record    $rec", "  log       $log";
+    if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} ) {
+        push @o, '  The file has changed since the launch that is recorded: Launch refuses it. Restart discards the record and starts again.';
+    }
+    push @o, q{}, 'Steps';
+    for my $s (@STEPS) {
+        my $r = $rows{ $s->[0] };
+        my $line = $r ? sprintf( '  %2d %-11s %-8s', $s->[0], $s->[1], $r->{status} // '?' ) : sprintf( '  %2d %-11s %-8s', $s->[0], $s->[1], 'waiting' );
+        if ($r) {
+            $line .= " ($r->{seconds}s)" if defined $r->{seconds};
+            my $d = $r->{detail} // q{};
+            $d = substr( $d, 0, 200 ) . '...' if length $d > 203;
+            $line .= " $d" if length $d;
+        }
+        $line =~ s/\s+\z//;
+        push @o, redact($line);
+    }
+    my @tail = tail_lines( $log, 15, 8192 );
+    if (@tail) {
+        push @o, q{}, 'The log, the last lines', map { redact("  $_") } @tail;
+    }
+    elsif ( !-f $log ) { push @o, q{}, 'No log yet.' }
+    if ( !$running && defined $failed ) {
+        my @all = tail_lines( $log, 400, 65536 );
+        my ($at) = grep { $all[$_] =~ /\Astep \Q$failed\E \S+ \.\.\. failed/ } reverse 0 .. $#all;
+        if ( defined $at ) {
+            my @block = ( $all[$at] );
+            for my $l ( @all[ $at + 1 .. $#all ] ) { last unless $l =~ /\A\s/; push @block, $l }
+            push @block, grep { /\Alaunch stopped at step / } @all[ $at + 1 .. $#all ];
+            push @o, q{}, "What the launch printed at step $failed", map { redact("  $_") } @block;
+        }
+        else {
+            push @o, q{}, "What the record says of step $failed", '  ' . redact( $rows{$failed}{detail} // 'no detail' );
+        }
+        push @o, q{}, "Launch resumes at step $failed: the steps that finished are not run again. Put the cause right first. Restart discards the record and begins at step 1.";
+    }
+    elsif ( !$running && $state && !$state->{finished} ) {
+        push @o, q{}, 'Launch resumes after the last step that finished. Restart discards the record and begins at step 1.';
+    }
+    return join( "\n", @o ) . "\n";
 }
 
 1;
