@@ -129,10 +129,18 @@ The web TUI listens when the boot server has no cluster and when it has one. `HP
 `0.0.0.0:8017`) sets the address and port; `HPS_CONSOLE_WEB=off` leaves the web TUI out.
 
 Password of the web account
-: Generated at the first start, set on the account `hpsconsole` and written once to `/srv/console-web-password`
-  (the `srv` directory on the volume, beside `hps.conf`), mode 0600, root. The log names the file and never the
-  password. The file is kept at later starts and the account is given the same password again, so a new container
-  on the same volume keeps it. To change it, replace the `password =` line and restart the container.
+: Generated at the first start and set on the account `hpsconsole`. Its verifier, a SHA-512 hash and never the
+  password, is stored in the replicated state, `hps-config/console-web.hash` (mode 0600), so the boot server keeps
+  the same login when it floats: after a cutover or a takeover the new instance gives the account that hash at its
+  start and accepts the password it had before. The plain password is written once to `/srv/console-web-password`
+  (the `srv` directory on the volume, beside `hps.conf`), mode 0600, root, for you to read and then delete; it is
+  never in a log, an event, a registry or the state. A boot server that has only that file from an earlier version
+  has its hash stored in the state at the first start of this version (the file is kept; the migration runs once).
+  If the state is frozen at that start nothing is stored and the old password stays in force until the first start
+  after the thaw. To set a new password, run the operator verb `hps-console-password-reset`
+  (`hps-op --cred FILE hps-console-password-reset`, or `hps-console-password reset` in the container): it prints
+  the new password once on standard output, stores the hash in the state and removes the old plain file. It is
+  refused while the state is frozen, because it writes state (`hps-state thaw` first).
 
 Login model
 : `ccfe-web` starts as root with `--auth pam --users hpsconsole`. A PAM login in the container is the first

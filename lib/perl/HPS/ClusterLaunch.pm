@@ -2092,7 +2092,8 @@ sub step_report {
             '  warm: ' . ( join( ', ', grep { $role{$_} eq 'warm' } @names ) || 'none read' ),
             "  service address: $p->{address}",
             "  operator credential file: $file",
-            "  reach the boot server from this machine: hps-op --cred $file TOOL [ARGUMENT ...]; this container stays stood down as that place";
+            "  reach the boot server from this machine: hps-op --cred $file TOOL [ARGUMENT ...]; this container stays stood down as that place",
+            "  HPS Console in a browser: https://$p->{address}:8017, account hpsconsole; the password is the one of this boot server (its hash moved with the state); a new one: hps-op --cred $file hps-console-password-reset";
     }
     push @lines, 'What is left for a person:';
     if ($moved) {

@@ -271,6 +271,13 @@ case "$TOOL" in
         -*) refuse "hps-tenant-login-issue takes no option" ;;
       esac
     done ;;
+  hps-console-password-reset)
+    # hps-console-password reset: a new password for the HPS Console web login (account hpsconsole), its hash stored in the
+    # state, the password printed once on stdout (output=confidential: the agent stores and logs none). No argument. It writes
+    # state, so it is not in frozen_open and is refused while the state is frozen.
+    BIN=hps-console-password
+    PREFIX=(reset)
+    [[ $# -eq 0 ]] || refuse "hps-console-password-reset takes no argument" ;;
   hps-tenant-define)
     # hps-tenant <tenant> define <workload> [--dry-run] [--replace] [--json]; stdin: the definition JSON.
     # The call is hps-tenant-define <tenant> <workload> ...: the tenant is the first argument, where the

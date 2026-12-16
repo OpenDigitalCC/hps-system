@@ -21,7 +21,7 @@ setup() {
   export HPS_BASE="$T/base"
   export HPS_SYSTEM_BASE="$ROOT"
   export HPS_CONSOLE_ROOT="$T/root"
-  unset HPS_CONSOLE_WEB HPS_CONSOLE_WEB_LISTEN HPS_CONSOLE_WEB_USER HPS_CONSOLE_CCFE_BUILD
+  unset HPS_CONFIG_BASE HPS_CONSOLE_ACCOUNT HPS_CONSOLE_WEB HPS_CONSOLE_WEB_LISTEN HPS_CONSOLE_WEB_USER HPS_CONSOLE_CCFE_BUILD
 }
 
 stub() {
@@ -98,39 +98,159 @@ pw() { sed -n 's/^password = //p' "$T/base/console-web-password"; }
   cmp "$OPBIN/hps-menu-op" "$T/root/usr/local/bin/hps-menu-op"
 }
 
-@test "the password file: written once, mode 0600, never in the log, set from the file at every start" {
+@test "the password: shown once in a file, its hash in the state, set from the hash at every start, never in the log" {
   run "$OPBIN/hps-console-install"
   [ "$status" -eq 0 ]
   [ -f "$T/base/console-web-password" ]
   [ "$(stat -c %a "$T/base/console-web-password")" = "600" ]
-  local first
+  local first hash
   first="$(pw)"
   [ "${#first}" -ge 20 ]
   [[ "$output" != *"$first"* ]]
   [[ "$output" == *"console-web-password"* ]]
-  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$first" ]
-  # a second start: the file is kept as it is, the account is given the same password again
+  # the verifier is in the replicated state: a hash, mode 0600, never the password
+  [ "$(stat -c %a "$T/base/hps-config/console-web.hash")" = "600" ]
+  ! grep -qF "$first" "$T/base/hps-config/console-web.hash"
+  hash="$(sed -n 's/^hash = //p' "$T/base/hps-config/console-web.hash")"
+  [[ "$hash" == '$6$'* ]]
+  [ "$(cat "$T/base/hps-config/GENERATION")" = "1" ]
+  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$hash" ]
+  ! grep -rqF "$first" "$T/base/hps-config"
+  # a second start: nothing is written to the state, the account is given the same hash again
   rm "$T/chpasswd.in"
   chmod 0644 "$T/base/console-web-password"
   run "$OPBIN/hps-console-install"
   [[ "$output" != *"$first"* ]]
   [ "$(pw)" = "$first" ]
   [ "$(stat -c %a "$T/base/console-web-password")" = "600" ]
-  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$first" ]
-  # a new container from the same image has no account: it is made again with the password of the file
+  [ "$(cat "$T/base/hps-config/GENERATION")" = "1" ]
+  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$hash" ]
+  # a new container from the same image has no account: it is made again with the hash of the state
   rm "$T/user.made" "$T/chpasswd.in"
   "$OPBIN/hps-console-install" > /dev/null
-  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$first" ]
+  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$hash" ]
   [ "$(wc -l < "$T/useradd.log")" -eq 2 ]
+}
+
+@test "the password follows the boot server: an instance on a copy of the state gives the account the same hash" {
+  "$OPBIN/hps-console-install" > /dev/null
+  local hash
+  hash="$(sed -n 's/^hash = //p' "$T/base/hps-config/console-web.hash")"
+  # the new host has the replicated state and no volume file: it makes no new password and does not show one
+  mkdir -p "$T/base2"
+  cp -a "$T/base/hps-config" "$T/base2/hps-config"
+  rm "$T/chpasswd.in"
+  HPS_BASE="$T/base2" run "$OPBIN/hps-console-install"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/base2/console-web-password" ]
+  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$hash" ]
+  [ "$(cat "$T/base2/hps-config/GENERATION")" = "1" ]
+}
+
+@test "the password migrates: an old plain file is hashed into the state once and kept" {
+  printf 'user = hpsconsole\npassword = fake-old-password-for-test\n' > "$T/base/console-web-password"
+  chmod 0600 "$T/base/console-web-password"
+  run "$OPBIN/hps-console-install"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"now stored as a hash"* ]]
+  [[ "$output" != *"fake-old-password-for-test"* ]]
+  [ "$(pw)" = "fake-old-password-for-test" ]
+  local hash
+  hash="$(sed -n 's/^hash = //p' "$T/base/hps-config/console-web.hash")"
+  [[ "$hash" == '$6$'* ]]
+  # the hash is of that password
+  [ "$(perl -e 'print crypt("fake-old-password-for-test", $ARGV[0])' "$hash")" = "$hash" ]
+  ! grep -rqF "fake-old-password-for-test" "$T/base/hps-config"
+  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$hash" ]
+  [ "$(cat "$T/base/hps-config/GENERATION")" = "1" ]
+  # idempotent
+  run "$OPBIN/hps-console-install"
+  [[ "$output" == *"(0 change(s))"* ]]
+  [ "$(cat "$T/base/hps-config/GENERATION")" = "1" ]
+}
+
+@test "the password while the state is frozen: nothing is written to the state; an old password stays in force" {
+  mkdir -p "$T/base/hps-config"
+  printf 'since=1\nby=test\nreason=test\n' > "$T/base/hps-config/FREEZE"
+  run "$OPBIN/hps-console-install"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/base/hps-config/console-web.hash" ]
+  [ ! -e "$T/base/console-web-password" ]
+  [[ "$output" == *"frozen"* ]]
+  printf 'user = hpsconsole\npassword = fake-old-password-for-test\n' > "$T/base/console-web-password"
+  run "$OPBIN/hps-console-install"
+  [ ! -e "$T/base/hps-config/console-web.hash" ]
+  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:fake-old-password-for-test" ]
 }
 
 @test "the password is random: two first starts give two passwords" {
   "$OPBIN/hps-console-install" > /dev/null
   local a
   a="$(pw)"
-  rm "$T/base/console-web-password"
+  rm "$T/base/console-web-password" "$T/base/hps-config/console-web.hash"
   "$OPBIN/hps-console-install" > /dev/null
   [ "$(pw)" != "$a" ]
+}
+
+@test "hps-console-password reset: a new password once on stdout, its hash in the state, the old file removed, refused while frozen" {
+  "$OPBIN/hps-console-install" > /dev/null
+  local first
+  first="$(pw)"
+  rm "$T/chpasswd.in"
+  run --separate-stderr "$ROOT/bin/hps-console-password" reset
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "user = hpsconsole" ]
+  local new="${lines[1]#password = }"
+  [ "${#new}" -ge 20 ]
+  [ "$new" != "$first" ]
+  [[ "$stderr" != *"$new"* ]]
+  [ ! -e "$T/base/console-web-password" ]
+  local hash
+  hash="$(sed -n 's/^hash = //p' "$T/base/hps-config/console-web.hash")"
+  [ "$(perl -e 'print crypt($ARGV[1], $ARGV[0])' "$hash" "$new")" = "$hash" ]
+  ! grep -rqF "$new" "$T/base/hps-config"
+  [ "$(cat "$T/chpasswd.in")" = "hpsconsole:$hash" ]
+  [ "$(cat "$T/base/hps-config/GENERATION")" = "2" ]
+  # a start after the reset keeps that password
+  "$OPBIN/hps-console-install" > /dev/null
+  [ ! -e "$T/base/console-web-password" ]
+  [ "$(tail -n 1 "$T/chpasswd.in")" = "hpsconsole:$hash" ]
+  # frozen: refused, exit 2, the state as it was
+  printf 'since=1\nby=test\n' > "$T/base/hps-config/FREEZE"
+  cp "$T/base/hps-config/console-web.hash" "$T/hash.before"
+  run --separate-stderr "$ROOT/bin/hps-console-password" reset
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"the state is frozen"* ]]
+  cmp "$T/base/hps-config/console-web.hash" "$T/hash.before"
+}
+
+@test "hps-console-password: only reset and apply, no argument" {
+  run "$ROOT/bin/hps-console-password"
+  [ "$status" -eq 2 ]
+  run "$ROOT/bin/hps-console-password" reset now
+  [ "$status" -eq 2 ]
+  run "$ROOT/bin/hps-console-password" show
+  [ "$status" -eq 2 ]
+}
+
+@test "the verb hps-console-password-reset: a wrapper, confidential, no argument, closed while frozen" {
+  source "$ROOT/lib/functions.d/ips-admin-functions.sh"
+  [[ " ${IPS_ADMIN_SCRIPTS[*]} " == *" hps-console-password-reset "* ]]
+  [[ " ${IPS_ADMIN_CONFIDENTIAL_SCRIPTS[*]} " == *" hps-console-password-reset "* ]]
+  [[ " ${IPS_ADMIN_RAW_SCRIPTS[*]} " != *" hps-console-password-reset "* ]]
+  [ -x "$ROOT/ips-admin/hps-console-password-reset" ]
+  grep -qxF 'exec "${0%/*}/ips-admin-exec" hps-console-password-reset "$@"' "$ROOT/ips-admin/hps-console-password-reset"
+  run "$ROOT/ips-admin/ips-admin-exec" hps-console-password-reset x
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"takes no argument"* ]]
+  # while frozen the gate refuses it before anything runs (it is in no frozen_open list)
+  mkdir -p "$T/base/hps-config"
+  : > "$T/base/hps-config/FREEZE"
+  run "$ROOT/ips-admin/ips-admin-exec" hps-console-password-reset
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"frozen"* ]]
+  [ ! -e "$T/base/hps-config/console-web.hash" ]
 }
 
 @test "HPS_CONSOLE_WEB=off: the menu is installed, and no account, no sudo line, no password file" {

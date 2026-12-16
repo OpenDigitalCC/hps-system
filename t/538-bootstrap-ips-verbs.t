@@ -455,13 +455,13 @@ refused(2, qr/confidential input.*without --input/, 'the two verbs without --inp
 is_deeply([ sort @HPS::Bootstrap::Deploy::OP_INPUT ], [qw(hps-cluster-config-apply hps-issues-input hps-workload-define)], 'the verbs open with an input are the three');
 {
     my %no = map { $_ => 1 } @HPS::Bootstrap::Deploy::OP_NO_INPUT;
-    ok($no{$_}, "$_ (open with an input) is one of the seven refused without it") for @HPS::Bootstrap::Deploy::OP_INPUT;
-    # the four that stay refused with --input are the gate's list less the three
+    ok($no{$_}, "$_ (open with an input) is one of the eight refused without it") for @HPS::Bootstrap::Deploy::OP_INPUT;
+    # the five that stay refused with --input are the gate's list less the three
     my $fn = slurp("$Bin/../lib/functions.d/ips-admin-functions.sh");
     my @gate;
     for my $arr (qw(IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS)) { push @gate, split ' ', ($fn =~ /^$arr=\((.*?)\)$/m)[0] // '' }
     my %open = map { $_ => 1 } @HPS::Bootstrap::Deploy::OP_INPUT;
-    is_deeply([ sort grep { !$open{$_} } @gate ], [qw(hps-bmc-credential hps-bootstrap-ips-op-input hps-tenant-define hps-tenant-login-issue)], 'the four that stay refused are the gate\'s input=raw and confidential verbs less the three');
+    is_deeply([ sort grep { !$open{$_} } @gate ], [qw(hps-bmc-credential hps-bootstrap-ips-op-input hps-console-password-reset hps-tenant-define hps-tenant-login-issue)], 'the five that stay refused are the gate\'s input=raw and confidential verbs less the three');
 }
 # the command line: refusals before any host is called
 {

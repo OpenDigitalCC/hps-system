@@ -1374,6 +1374,7 @@ sub s3_set_up { my ( $f, %o ) = @_; my @r = launch( s3file(%o), $f, to => $o{to}
     like( $st->{steps}{17}{detail}, qr/credential \Q$cred\E/, '  the record has the path of the credential' );
     # the report
     like( $out, qr/^\s+The boot server \(stage 3\):\n\s+active: bsl-001\n\s+warm: bsl-002\n\s+service address: 192\.0\.2\.2\n\s+operator credential file: \Q$cred\E\n\s+reach the boot server from this machine: hps-op --cred \Q$cred\E TOOL .*this container stays stood down/m, 'the report names the active host, the warm host, the address and the credential file' );
+    like( $out, qr/^\s+HPS Console in a browser: https:\/\/192\.0\.2\.2:8017, account hpsconsole;.*hps-op --cred \Q$cred\E hps-console-password-reset$/m, '  and how to reach the HPS Console after the move' );
     like( $out, qr/What is left for a person:\n\s+a fallback key server for the state volumes.*\n\s+the takeover test: power off the active layer host/, '  and what is left for a person' );
     like( $out, qr/hps-ips-check: summary: 20 PASS/, '  and the check summary, read through the operator API' );
     ok( scalar( call_index( $f, qr/\Ahps-op --cred \S+ hps-onboard list --all\z/ ) ), '  the reads of the report go through hps-op after the move' );

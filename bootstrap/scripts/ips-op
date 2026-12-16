@@ -24,7 +24,7 @@
 # A-Z a-z 0-9 _ . , : = @ + - and holds no "..", at most 64; a "/" only in an IPv4 CIDR (a.b.c.d/N, as the gate admits it; the storage
 # dataset and key server URL forms are not accepted here). Refused,
 # with the container not touched, exit 3: the verbs that take a confidential input or print a confidential result (hps-bmc-credential,
-# hps-cluster-config-apply, hps-workload-define, hps-issues-input, hps-tenant-define, hps-tenant-login-issue, hps-bootstrap-ips-op-input; there is no input here);
+# hps-cluster-config-apply, hps-workload-define, hps-issues-input, hps-tenant-define, hps-tenant-login-issue, hps-bootstrap-ips-op-input, hps-console-password-reset; there is no input here);
 # a host whose policy does not allow it (IPS_OP=no, or no IPS_OP and a cluster not made by ips-seed --new-cluster; ips_op_policy of
 # hps-conf.sh, ips-status says which); a state volume that is not mounted; no storage configuration (hps-ips.service has not started since
 # the boot); a container that is not running. A bad argument is exit 2.
@@ -85,7 +85,7 @@ for a in "$@"; do
   [[ $a != *..* ]] || { log "argument $n contains '..'"; usage; }
 done
 case $TOOL in
-  hps-bmc-credential | hps-cluster-config-apply | hps-workload-define | hps-issues-input | hps-tenant-define | hps-tenant-login-issue | hps-bootstrap-ips-op-input)
+  hps-bmc-credential | hps-cluster-config-apply | hps-workload-define | hps-issues-input | hps-tenant-define | hps-tenant-login-issue | hps-bootstrap-ips-op-input | hps-console-password-reset)
     refuse "$TOOL takes a confidential input or prints a confidential result: it is not open through ips-op"
     ;;
 esac

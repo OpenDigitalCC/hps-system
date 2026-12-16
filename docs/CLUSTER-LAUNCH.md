@@ -358,8 +358,11 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
 21. `report`
     : `hps-onboard list --all`, `hps-issues list` and the summary line of `hps-ips-check` (through `hps-op` once the boot
       server has moved), then each layer host with its VM and pool. After a move it names the active and warm hosts, the
-      service address, the path of the credential file (the path only), and how to reach the boot server
-      (`hps-op --cred FILE TOOL`; this container stays stood down). The lines on what is left for a person are the
+      service address, the path of the credential file (the path only), how to reach the boot server
+      (`hps-op --cred FILE TOOL`; this container stays stood down), and how to reach the HPS Console in a browser
+      (`https://SERVICE-ADDRESS:8017`, account `hpsconsole`). The password of that account is held as a hash in the
+      replicated state, so the moved boot server accepts the password of the one it replaces; a new one is made with
+      `hps-op --cred FILE hps-console-password-reset` (docs/OPERATOR-MENU.md). The lines on what is left for a person are the
       fallback key server for the state volumes and the takeover test (power off the active host and check that another
       answers). Always runs.
 

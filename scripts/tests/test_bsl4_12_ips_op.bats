@@ -208,7 +208,7 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
 
 @test "the verbs that take a confidential input or print a confidential result are refused, one line each, and nothing is run" {
   local v
-  for v in hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue hps-bootstrap-ips-op-input; do
+  for v in hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue hps-bootstrap-ips-op-input hps-console-password-reset; do
     run bash "$S" "$v" x
     [ "$status" -eq 3 ]
     [[ "$output" == *"refused: $v takes a confidential input or prints a confidential result"* ]]
@@ -412,7 +412,7 @@ CONTAINERS_STORAGE_CONF=$TEST_DIR/storage.conf" ]
   for l in IPS_ADMIN_RAW_SCRIPTS IPS_ADMIN_CONFIDENTIAL_SCRIPTS; do
     list="$list $(sed -n "s/^$l=(\(.*\))\$/\1/p" "$ROOT/lib/functions.d/ips-admin-functions.sh")"
   done
-  [ "$(echo $list | wc -w)" -eq 7 ]
+  [ "$(echo $list | wc -w)" -eq 8 ]
   for v in $list; do
     run bash "$I" "$v" x < "$TEST_DIR/in"
     case $v in

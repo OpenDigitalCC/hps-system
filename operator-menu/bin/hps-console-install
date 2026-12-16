@@ -23,10 +23,11 @@
 #      - the account hpsconsole (no login shell, a home directory for the session);
 #      - /etc/sudoers.d/hps-console: that account may run hps-menu-local as root, and nothing else;
 #      - /etc/pam.d/ccfe-web: the PAM stack ccfe-web checks the password with (pam_unix);
-#      - the password: a random one is generated at the first start and written ONCE to
-#        ${HPS_BASE}/console-web-password (mode 0600, root), never to a log; at every
-#        later start the password in that file is set again (the account of a new
-#        container from the same image has none).
+#      - the password (bin/hps-console-password apply): a random one is generated at the first start,
+#        its hash is stored in the replicated state (hps-config/console-web.hash) and the plain
+#        password is written ONCE to ${HPS_BASE}/console-web-password (mode 0600, root), never to a
+#        log; at every start the account is given the hash of the state (the account of a new
+#        container, or of a moved boot server, has none). An old plain file is migrated into the state.
 #
 # Environment: HPS_BASE (default /srv), HPS_SYSTEM_BASE (default $HPS_BASE/hps-system),
 #   HPS_CONSOLE_WEB (off: no web login), HPS_CONSOLE_ROOT (a prefix for /usr/local and /etc:
@@ -137,33 +138,20 @@ account required pam_unix.so
 EOF
   fi
 
-  pwfile="$HPS_BASE/console-web-password"
-  if [[ ! -e "$pwfile" ]]; then
-    install -d -m 0755 "$(dirname "$pwfile")"
-    pw="$(head -c 18 /dev/urandom | base64 | tr '+/' '-_')"
-    (
-      umask 077
-      printf '# HPS Console web login, written once at the first start. Sign in at https://ADDRESS:PORT with this account.\nuser = %s\npassword = %s\n' "$ACCOUNT" "$pw" > "$pwfile.tmp"
-    )
-    chmod 0600 "$pwfile.tmp"
-    mv "$pwfile.tmp" "$pwfile"
-    unset pw
-    log "web login: the password of the account $ACCOUNT is written once to $HPS_BASE/console-web-password (mode 0600)"
-    changed=$((changed + 1))
-  else
-    chmod 0600 "$pwfile"
-    log "web login: the password file $HPS_BASE/console-web-password exists and is kept"
-  fi
-  # set the password from the file at every start (a new container has none); the value is never printed
-  if command -v chpasswd > /dev/null 2>&1 && getent passwd "$ACCOUNT" > /dev/null 2>&1; then
-    line="$(sed -n 's/^password = //p' "$pwfile" | head -n 1)"
-    if [[ -n "$line" ]]; then
-      printf '%s:%s\n' "$ACCOUNT" "$line" | chpasswd
-    else
-      log "web login: $HPS_BASE/console-web-password holds no password line: the account password is not set"
-    fi
-    unset line
-  fi
+  # the password: its verifier (a hash) is in the replicated state, hps-config/console-web.hash, so a
+  # boot server that moved serves the same login; hps-console-password makes it at the first start (a
+  # plain password shown once in ${HPS_BASE}/console-web-password), migrates the plain file of earlier
+  # versions, and gives the account the hash at every start. The password is never printed here.
+  [[ ! -e "$HPS_BASE/console-web-password" ]] || chmod 0600 "$HPS_BASE/console-web-password"
+  pw_rc=0
+  pw_cfg="${HPS_CONFIG_BASE:-$HPS_BASE/hps-config}"
+  HPS_BASE="$HPS_BASE" HPS_CONFIG_BASE="$pw_cfg" HPS_CONSOLE_ACCOUNT="$ACCOUNT" \
+    "$HPS_SYSTEM_BASE/bin/hps-console-password" apply || pw_rc=$?
+  case "$pw_rc" in
+    0) ;;
+    10) changed=$((changed + 1)) ;;
+    *) log "web login: hps-console-password apply failed (exit $pw_rc): the account password is not set" ;;
+  esac
 fi
 
 log "the HPS Console TUI is installed ($changed change(s)): docker exec -it NAME hps-console"

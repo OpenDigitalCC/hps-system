@@ -399,7 +399,7 @@ sub ips_log ($self, %o) {
 # runs them with the input as the standard input of the verb. With an input any other verb is refused (exit 3, nothing sent); without
 # one the six stay refused. The input is at most 262144 bytes and not empty; it travels only as the run's input, never as an argument.
 # Returns { rc, stdout, stderr, mac, script, args }.
-our @OP_NO_INPUT = qw(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue hps-bootstrap-ips-op-input);
+our @OP_NO_INPUT = qw(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-tenant-login-issue hps-bootstrap-ips-op-input hps-console-password-reset);
 our @OP_INPUT = qw(hps-workload-define hps-issues-input hps-cluster-config-apply);
 our $OP_INPUT_MAX = 262144;
 # the one "/" the operator gate admits (ips-admin/ips-admin-exec, CIDR_RE): an IPv4 CIDR, and nothing else

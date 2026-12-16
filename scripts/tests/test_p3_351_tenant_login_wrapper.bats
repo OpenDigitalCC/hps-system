@@ -66,11 +66,11 @@ treq() {
   source "$ROOT/lib/functions.d/ips-admin-functions.sh"
   [[ " ${IPS_ADMIN_SCRIPTS[*]} " == *" hps-tenant-login-issue "* ]]
   [[ " ${IPS_ADMIN_CONFIDENTIAL_SCRIPTS[*]} " == *" hps-tenant-login-issue "* ]]
-  [ "${#IPS_ADMIN_CONFIDENTIAL_SCRIPTS[@]}" -eq 1 ]
+  [ "${#IPS_ADMIN_CONFIDENTIAL_SCRIPTS[@]}" -eq 2 ]
   [[ " ${IPS_ADMIN_RAW_SCRIPTS[*]} " != *" hps-tenant-login-issue "* ]]
   [ -x "$ROOT/ips-admin/hps-tenant-login-issue" ]
   grep -qxF 'exec "${0%/*}/ips-admin-exec" hps-tenant-login-issue "$@"' "$ROOT/ips-admin/hps-tenant-login-issue"
-  grep -q 'hps-tenant-admin, hps-tenant-login-issue)' "$ROOT/bin/hps-op"
+  grep -q 'hps-tenant-admin, hps-tenant-login-issue, hps-console-password-reset)' "$ROOT/bin/hps-op"
   # login-list and login-revoke stay in the ordinary wrapper: no second confidential script
   [[ " ${IPS_ADMIN_CONFIDENTIAL_SCRIPTS[*]} " != *" hps-tenant-admin "* ]]
 }

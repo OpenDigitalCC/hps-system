@@ -99,6 +99,9 @@ counter.
 - the sysadmin keys file `hps-config/sysadmin_authorized_keys` (`HPS::SysadminKey`
   add and remove);
 - `hps-state freeze` and `hps-state thaw` (the file `hps-config/FREEZE`), once each ("The freeze");
+- the verifier of the HPS Console web login, `hps-config/console-web.hash` (a hash, mode 0600), written by
+  `bin/hps-console-password` (the first start, the migration of the old plain file, `hps-console-password-reset`), once
+  per write, and never while the state is frozen (docs/OPERATOR-MENU.md);
 - the files ctrl-exec writes itself under `ctrl-exec/conf` and `ctrl-exec/state` (a
   pairing, an approval, a renewed certificate, the operators file). No HPS writer can
   count them, so `HPS::State::count_external` does: it takes the path, mode and sha256

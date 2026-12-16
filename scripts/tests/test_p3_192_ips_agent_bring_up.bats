@@ -97,7 +97,7 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   run ce_ips_agent_bring_up
   [ "$status" -eq 0 ]
   s="$CTRL_EXEC_IPS_AGENT_ETC/scripts.conf"
-  [ "$(grep -c ' profile=ips-admin' "$s")" -eq 30 ]
+  [ "$(grep -c ' profile=ips-admin' "$s")" -eq 31 ]
   grep -qx "hps-onboard = $TEST_DIR/sys/ips-admin/hps-onboard profile=ips-admin" "$s"
   grep -qx "hps-bmc-credential = $TEST_DIR/sys/ips-admin/hps-bmc-credential profile=ips-admin input=raw" "$s"
   grep -qx "hps-cluster-config-apply = $TEST_DIR/sys/ips-admin/hps-cluster-config-apply profile=ips-admin input=raw" "$s"
@@ -112,9 +112,10 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   grep -qx "hps-bootstrap = $TEST_DIR/sys/ips-admin/hps-bootstrap profile=ips-admin" "$s"
   grep -qx "hps-bootstrap-ips-op-input = $TEST_DIR/sys/ips-admin/hps-bootstrap-ips-op-input profile=ips-admin input=raw" "$s"
   [ "$(grep -c 'input=raw' "$s")" -eq 6 ]
-  # the one script that prints a login is output=confidential, and it alone
+  # the two scripts that print a login or a password are output=confidential, and they alone
   grep -qx "hps-tenant-login-issue = $TEST_DIR/sys/ips-admin/hps-tenant-login-issue profile=ips-admin output=confidential" "$s"
-  [ "$(grep -c 'output=confidential' "$s")" -eq 1 ]
+  grep -qx "hps-console-password-reset = $TEST_DIR/sys/ips-admin/hps-console-password-reset profile=ips-admin output=confidential" "$s"
+  [ "$(grep -c 'output=confidential' "$s")" -eq 2 ]
 }
 
 @test "the auth hook's hps-operator.conf names the agent and the scripts" {
@@ -122,7 +123,7 @@ grep -qx 'allowed_ips = 127.0.0.1' "$c"
   [ "$status" -eq 0 ]
   h="$CTRL_EXEC_DISPATCHER_CONF_DIR/hps-operator.conf"
   grep -qx 'ips_agent = ips.lab.hps' "$h"
-  grep -q '^scripts = hps-onboard hps-cluster-config .*ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state hps-dns-upstream hps-key-servers hps-maintenance hps-bootstrap hps-bootstrap-ips-op-input$' "$h"
+  grep -q '^scripts = hps-onboard hps-cluster-config .*ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state hps-dns-upstream hps-key-servers hps-maintenance hps-bootstrap hps-bootstrap-ips-op-input hps-console-password-reset$' "$h"
 }
 
 @test "an unpaired agent is paired: window, verified request under ips.<domain>, guarded approve, window closed" {

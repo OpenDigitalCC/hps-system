@@ -48,11 +48,11 @@ IPS_ADMIN_SCRIPTS=(hps-onboard hps-cluster-config hps-cluster-config-apply hps-b
   hps-node hps-storage hps-workload hps-workload-define hps-pins hps-ips-check hps-monitor
   ips-syslog-forward hps-repo hps-log hps-metrics hps-issues hps-issues-input hps-starter hps-tenant
   hps-tenant-define hps-tenant-admin hps-tenant-login-issue hps-segment hps-state hps-dns-upstream hps-key-servers
-  hps-maintenance hps-bootstrap hps-bootstrap-ips-op-input)
+  hps-maintenance hps-bootstrap hps-bootstrap-ips-op-input hps-console-password-reset)
 IPS_ADMIN_RAW_SCRIPTS=(hps-bmc-credential hps-cluster-config-apply hps-workload-define hps-issues-input hps-tenant-define hps-bootstrap-ips-op-input)
 # The scripts whose stdout is secret (hps-tenant-login-issue prints a login): allowlisted
 # output=confidential, so ctrl-exec returns the output to the caller and never stores or logs it.
-IPS_ADMIN_CONFIDENTIAL_SCRIPTS=(hps-tenant-login-issue)
+IPS_ADMIN_CONFIDENTIAL_SCRIPTS=(hps-tenant-login-issue hps-console-password-reset)
 
 # _ce_executor_present: the executor binary is installed (on PATH, or the given path).
 _ce_executor_present() {
