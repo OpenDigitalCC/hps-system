@@ -1,0 +1,19 @@
+title {
+  Launch the cluster
+}
+top {
+  Enter asks to confirm, then starts the launch in the background (an hour or
+  more). It goes on when this menu, the terminal or the browser is closed.
+  Progress shows where it is; a stopped launch resumes at its step.
+}
+init { command: hps-menu-newcluster name-init }
+field {
+  id       = name
+  label    = Cluster name (the file is NAME.conf)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = --name=
+}
+action { run(argv,confirm,log):hps-menu-newcluster run-start%{name} }

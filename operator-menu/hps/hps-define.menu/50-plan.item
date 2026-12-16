@@ -1,0 +1,5 @@
+item {
+  id     = PLAN
+  descr  = Check the plan (dry run, changes nothing)
+  action = form:hps.d/console-plan
+}

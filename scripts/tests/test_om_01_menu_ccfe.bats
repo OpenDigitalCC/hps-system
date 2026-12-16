@@ -58,14 +58,15 @@ objects() {
   done
 }
 
-@test "the top menu has the three entries: New cluster, Cluster settings, Manage and status, after Machines waiting for you" {
+@test "the top menu has the entries: New cluster, Define and launch a cluster, Cluster settings, Manage and status, after Machines waiting for you" {
   run grep -h '^  descr' "$TREE"/hps.menu/*.item
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "  descr  = Machines waiting for you" ]
   [ "${lines[1]}" = "  descr  = New cluster" ]
-  [ "${lines[2]}" = "  descr  = Cluster settings" ]
-  [ "${lines[3]}" = "  descr  = Manage and status" ]
-  [ "${#lines[@]}" -eq 4 ]
+  [ "${lines[2]}" = "  descr  = Define and launch a cluster" ]
+  [ "${lines[3]}" = "  descr  = Cluster settings" ]
+  [ "${lines[4]}" = "  descr  = Manage and status" ]
+  [ "${#lines[@]}" -eq 5 ]
 }
 
 @test "New cluster opens its state, the five forms (check, create, save, check a file, create from a file), the launch from a file, the save of the running cluster and a way back" {

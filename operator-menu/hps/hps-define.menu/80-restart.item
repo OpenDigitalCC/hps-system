@@ -1,0 +1,5 @@
+item {
+  id     = RESTART
+  descr  = Start the launch again from step 1 (discards the record)
+  action = form:hps.d/console-restart
+}

@@ -14,6 +14,20 @@
 #                                                    the cluster launch from a definition file (hps-cluster-launch, docs/CLUSTER-LAUNCH.md):
 #                                                    the check (step 1 only), a dry run, the launch, and the launch resumed from the recorded step
 #   hps-menu-newcluster save-running [--file=PATH]   writes the running cluster's answers and machines as a definition file
+#
+# Define and launch a cluster (the definition file is BASE/launch/NAME.conf; NAME is the cluster name):
+#   hps-menu-newcluster define-init                  the init of the Define form: the values of the one file there is, or the interface and the
+#                                                    boot server address, and the machines the boot server has seen, each with a proposed class
+#   hps-menu-newcluster define-machines              the pick-list of the machine fields (JSON): the machines seen
+#   hps-menu-newcluster define-seen                  the machines seen, for a person, with the proposed class
+#   hps-menu-newcluster define KEY=VALUE ...         writes the file (keys: name dns_domain interface service_address dhcp_range_size
+#                                                    storage_network pool storage_machines compute_machines replace); refuses an existing file
+#                                                    unless replace=yes
+#   hps-menu-newcluster name-init                    the init of the forms below: the name of the one file there is
+#   hps-menu-newcluster run-where | run-show --name=N | run-check --name=N | run-start --name=N | run-progress --name=N
+#   hps-menu-newcluster run-restart --name=N --confirm=restart
+#                                                    where the files are, print the file, the dry run, the launch in the background, the
+#                                                    progress, and the launch begun again (the record discarded)
 #   hps-menu-newcluster state --plain                `configured NAME` or `unconfigured`, for a program
 #
 # The form and the file are one route: both give the same answers (the keys below), and everything after that,
@@ -51,6 +65,7 @@
 use strict;
 use warnings;
 use FindBin qw($Bin);
+use JSON::PP ();
 
 $| = 1;
 
@@ -327,17 +342,21 @@ sub do_save {
     return 0;
 }
 
-sub do_init {
+# init_values(): ( interface => NAME, service_address => ADDRESS ) when one interface has an address
+sub init_values {
     my $pick = $ENV{HPS_MENU_NEWCLUSTER_PICK} // "$Bin/hps-menu-pick";
-    open( my $out, '-|', $pick, 'interfaces' ) or return 0;
+    open( my $out, '-|', $pick, 'interfaces' ) or return;
     my $text = do { local $/; <$out> } // q{};
     close $out;
     my @names = $text =~ /"value":"([^"]+)"/g;
-    if ( @names == 1 ) {
-        print "interface=$names[0]\n";
-        my $svc = default_service_address( interface_address( $names[0] ) );
-        print "service_address=$svc\n" if defined $svc;
-    }
+    return unless @names == 1;
+    my $svc = default_service_address( interface_address( $names[0] ) );
+    return ( interface => $names[0], defined $svc ? ( service_address => $svc ) : () );
+}
+
+sub do_init {
+    my %v = init_values();
+    print "$_=$v{$_}\n" for grep { exists $v{$_} } qw(interface service_address);
     return 0;
 }
 
@@ -366,9 +385,301 @@ sub do_launch {
     return status_of( system(@cmd) );
 }
 
+#--- define and launch a cluster ----------------------------------------------------------------------------------------
+#
+# The forms of Define and launch a cluster (docs/OPERATOR-MENU.md): the decisions of a person become the definition file
+# LAUNCH_DIR/NAME.conf (hps-cluster-launch --define, as root through hps-menu-local, so that it is the one writer), and the launch of
+# that file runs in the background (hps-cluster-launch --detach) with its progress read from the record and the log.
+
+my $NAME_RE = qr/\A[A-Za-z][A-Za-z0-9-]{0,62}\z/;
+my @DEFINE_KEYS = qw(name dns_domain interface service_address dhcp_range_size storage_network pool storage_machines compute_machines replace);
+
+# launch_dir(): where the definition files are (BASE/launch, the base the local client uses)
+sub launch_dir {
+    return $ENV{HPS_MENU_LAUNCH_DIR} if defined $ENV{HPS_MENU_LAUNCH_DIR} && length $ENV{HPS_MENU_LAUNCH_DIR};
+    my $base = '/srv';
+    if ( open( my $fh, '<', '/etc/hps-menu/cluster.conf' ) ) {
+        while ( my $l = <$fh> ) { $base = $1 if $l =~ /^\s*HPS_MENU_HPS_BASE\s*=\s*(\/[A-Za-z0-9_.\/-]*)\s*$/ }
+        close $fh;
+    }
+    return "$base/launch";
+}
+
+# defined_names(): the names of the definition files of the launch directory
+sub defined_names {
+    my $dir = launch_dir();
+    return unless opendir( my $dh, $dir );
+    my @n = sort grep { $_ =~ $NAME_RE } map { /\A(.+)\.conf\z/ ? $1 : () } readdir $dh;
+    closedir $dh;
+    return @n;
+}
+
+sub name_of {
+    my ($n) = @_;
+    bad('name the cluster: the name of a definition file (letters, digits and single hyphens)') unless defined $n && length $n;
+    bad("not a cluster name: $n") unless $n =~ $NAME_RE;
+    return $n;
+}
+
+sub mac_norm {
+    my ($m) = @_;
+    ( my $h = lc( $m // q{} ) ) =~ s/[:-]//g;
+    bad("not a MAC address: $m") unless $h =~ /\A[0-9a-f]{12}\z/;
+    return join ':', unpack( '(A2)*', $h );
+}
+
+# read_definition(PATH): { cluster => {KEY => VALUE}, hosts => [ {mac, role, name, address, pool} ] } of a definition file, only for the defaults of the form
+sub read_definition {
+    my ($path) = @_;
+    my ( %c, %h, @order );
+    return unless open( my $fh, '<', $path );
+    while ( my $l = <$fh> ) {
+        $l =~ s/\r?\n\z//;
+        next unless $l =~ /\A\s*([a-z_][a-z0-9_.]*)\s*=\s*(.*?)\s*\z/ && length $2;
+        my ( $k, $v ) = ( $1, $2 );
+        if ( $k =~ /\Ahost\.([0-9]+)\.([a-z_]+)\z/ ) {
+            push @order, $1 unless $h{$1};
+            $h{$1}{$2} = $v;
+        }
+        else { $c{$k} = $v }
+    }
+    close $fh;
+    return { cluster => \%c, hosts => [ map { $h{$_} } @order ] };
+}
+
+# op_json(ARGV): the decoded JSON of a product call through the operator wrapper, or undef
+sub op_json {
+    my (@argv) = @_;
+    my $op = $ENV{HPS_MENU_NEWCLUSTER_OP} // "$Bin/hps-menu-op";
+    open( my $out, '-|', $op, @argv ) or return;
+    my $text = do { local $/; <$out> } // q{};
+    close $out;
+    return $? ? undef : eval { JSON::PP->new->decode($text) };
+}
+
+# seen_machines(): the machines the boot server has seen, offered and held, each { mac, address, what, state, disks, class }. The class is
+# a proposal: storage when the audit found disks for a pool, else compute (a machine without an audit is only offered or held, so no disk is known).
+sub seen_machines {
+    my @m;
+    my $o = op_json( 'hps-onboard', 'offered', '--json' );
+    for my $r ( ref $o eq 'HASH' && ref $o->{machines} eq 'ARRAY' ? @{ $o->{machines} } : () ) {
+        next unless ref $r eq 'HASH' && defined $r->{mac};
+        push @m, { mac => mac_norm( $r->{mac} ), state => 'offered', address => $r->{address}, what => join( q{ }, grep { defined && length } @{$r}{qw(vendor product)} ) };
+    }
+    my $h = op_json( 'hps-onboard', 'list', '--json' );
+    for my $r ( ref $h eq 'ARRAY' ? @{$h} : () ) {
+        next unless ref $r eq 'HASH' && defined $r->{mac} && ( $r->{state} // q{} ) eq 'HELD';
+        my %row = ( mac => mac_norm( $r->{mac} ), state => 'held', has_audit => $r->{has_audit} ? 1 : 0 );
+        if ( $row{has_audit} ) {
+            my $d = op_json( 'hps-onboard', 'roles', $row{mac}, '--json' );
+            my $f = ref $d eq 'HASH' && ref $d->{facts} eq 'HASH' ? $d->{facts} : {};
+            $row{disks} = defined $f->{data_disk_count} ? $f->{data_disk_count} : ref $f->{disks} eq 'ARRAY' ? scalar @{ $f->{disks} } : undef;
+        }
+        push @m, \%row;
+    }
+    my %seen;
+    @m = grep { !$seen{ $_->{mac} }++ } @m;
+    $_->{class} = ( $_->{disks} // 0 ) > 0 ? 'storage' : 'compute' for @m;
+    return @m;
+}
+
+# define_init(): the init of the Define form: the values of the one definition file there is (it is re-opened), else the interface and the
+# boot server address as New cluster gives them; the machines the boot server has seen, each with its proposed class
+sub do_define_init {
+    my @names = defined_names();
+    my $file  = @names == 1 ? launch_dir() . "/$names[0].conf" : undef;
+    my $def   = defined $file ? read_definition($file) : undef;
+    my %v;
+    if ($def) {
+        my $c = $def->{cluster};
+        $v{name} = $c->{name} // $names[0];
+        $v{$_} = $c->{$_} for grep { defined $c->{$_} } qw(dns_domain interface service_address dhcp_range_size storage_network);
+        $v{replace} = 'yes';
+    }
+    else {
+        %v = init_values();
+        $v{replace} = 'no';
+    }
+    my ( @stor, @comp, %listed );
+    for my $h ( $def ? @{ $def->{hosts} } : () ) {
+        next unless defined $h->{mac} && ( $h->{role} // q{} ) =~ /\A(?:tch|sch-layer)\z/;
+        my $mac = eval { mac_norm( $h->{mac} ) } // next;
+        $listed{$mac} = 1;
+        push @{ $h->{role} eq 'tch' ? \@comp : \@stor }, $mac;
+        $v{pool} //= $h->{pool} if defined $h->{pool} && $h->{role} eq 'sch-layer';
+    }
+    for my $m ( seen_machines() ) {
+        next if $listed{ $m->{mac} };
+        push @{ $m->{class} eq 'storage' ? \@stor : \@comp }, $m->{mac};
+    }
+    $v{storage_machines} = join ',', @stor if @stor;
+    $v{compute_machines} = join ',', @comp if @comp;
+    print "$_=$v{$_}\n" for grep { defined $v{$_} && length $v{$_} } @DEFINE_KEYS;
+    return 0;
+}
+
+# define_machines(): the pick-list of the machine fields, the JSON ccfe reads
+sub do_define_machines {
+    my %row;
+    for my $m ( seen_machines() ) {
+        my $how = $m->{state} eq 'offered' ? 'offered, not audited' : $m->{has_audit} ? 'held, audited: ' . ( $m->{disks} // 0 ) . ' disk(s) for a pool' : 'held, not audited yet';
+        $row{ $m->{mac} } = join( q{  }, grep { length } ( $m->{address} // q{} ), ( $m->{what} // q{} ), "($how)" );
+    }
+    my @l = map { { value => $_, descr => $row{$_} } } sort keys %row;
+    print JSON::PP->new->canonical->encode( \@l ), "\n";
+    return 0;
+}
+
+# define_seen(): the machines the boot server has seen, for a person, each with the class Define proposes
+sub do_define_seen {
+    my @m = seen_machines();
+    if ( !@m ) {
+        print "The boot server has seen no machine yet (or there is no cluster to ask: Define writes the cluster alone, and Define again lists the machines).\n";
+        print "A machine that boots from this server and is not known to it appears here once the cluster runs. Power the machines on, then look again.\n";
+        return 0;
+    }
+    print scalar(@m), " machine(s) seen. Define proposes storage-class for a machine whose audit found disks for a pool, and compute-class for the rest.\n\n";
+    for my $m (@m) {
+        printf "%s  %-15s  %-13s  proposed: %s-class\n", $m->{mac}, $m->{address} // 'no address',
+            $m->{state} eq 'offered' ? 'offered' : $m->{has_audit} ? 'held, audited' : 'held',
+            $m->{class};
+        print "    $m->{what}\n" if length( $m->{what} // q{} );
+        print "    the audit found $m->{disks} disk(s) for a pool\n" if defined $m->{disks};
+    }
+    print "\nThe class is changed in the Define form: a MAC is in the storage-class list or in the compute-class list, or in neither (the launch leaves it alone).\n";
+    return 0;
+}
+
+# name_init(): the init of the forms that name a launch: the one definition file there is
+sub do_name_init {
+    my @n = defined_names();
+    print "name=$n[0]\n" if @n == 1;
+    return 0;
+}
+
+# define_args(ARGS): the answers of the Define form as a hash; the machine lists are lists
+sub define_args {
+    my (@args) = @_;
+    my %a;
+    for my $x (@args) {
+        bad("not a KEY=VALUE argument: $x") unless $x =~ /\A([a-z_]+)=(.*)\z/s;
+        my ( $k, $v ) = ( $1, $2 );
+        bad("'$k' is not an answer of this form (keys: @DEFINE_KEYS)") unless grep { $_ eq $k } @DEFINE_KEYS;
+        bad("the value of $k has a line break") if $v =~ /[\r\n]/;
+        next unless length $v;
+        if ( $k =~ /_machines\z/ ) { push @{ $a{$k} }, grep { length } split( /[\s,]+/, $v ); next }
+        bad("$k is given twice") if exists $a{$k};
+        $a{$k} = $v;
+    }
+    return \%a;
+}
+
+# storage_addresses(CIDR, SIZE, COUNT, TAKEN): COUNT addresses from the top of the part of the network the DHCP range (the last SIZE addresses
+# before the broadcast address) leaves free, downwards, skipping the addresses in TAKEN
+sub storage_addresses {
+    my ( $cidr, $size, $count, @taken ) = @_;
+    my ( $addr, undef, $net, $bc ) = cidr_parts($cidr);
+    my %skip = map { $_ => 1 } grep { defined } $net, $bc, map { ip_int($_) } grep { defined } $addr, @taken;
+    my @out;
+    for ( my $n = $bc - $size - 1 ; @out < $count && $n > $net ; $n-- ) { push @out, int_ip($n) unless $skip{$n} }
+    bad("the network $cidr has no free address left below the DHCP range for $count storage-class machine(s): lower the DHCP range size") if @out < $count;
+    return @out;
+}
+
+sub do_define {
+    my ($a) = @_;
+    my $name = name_of( $a->{name} );
+    my $dir  = launch_dir();
+    my $file = "$dir/$name.conf";
+    my $replace = $a->{replace} // 'no';
+    bad("Replace is yes or no, not '$replace'") unless $replace =~ /\A(?:y(?:es)?|no?)\z/i;
+    $replace = $replace =~ /\Ay/i ? 1 : 0;
+    if ( -e $file && !$replace ) {
+        print "The definition file $file exists. Define writes the whole file anew and keeps this one as $name.conf.previous: set Replace to yes to go on.\n";
+        print "To change the file by hand instead, open it with an editor: $file\n";
+        return 3;
+    }
+    my %mac_class;
+    for my $c (qw(storage compute)) {
+        for my $m ( @{ $a->{"${c}_machines"} // [] } ) {
+            my $mac = mac_norm($m);
+            bad("the machine $mac is in both lists: it is storage-class or compute-class, not both") if defined $mac_class{$mac} && $mac_class{$mac} ne $c;
+            $mac_class{$mac} = $c;
+        }
+    }
+    # the answers New cluster checks, so that a file this form writes is one New cluster takes
+    my %cl = map { $_ => $a->{$_} } grep { defined $a->{$_} } qw(name dns_domain interface service_address dhcp_range_size storage_network);
+    build_argv( {%cl} );
+    my $cidr = interface_address( $cl{interface} );
+    my @storage = sort grep { $mac_class{$_} eq 'storage' } keys %mac_class;
+    my @compute = sort grep { $mac_class{$_} eq 'compute' } keys %mac_class;
+    my @addr = @storage ? storage_addresses( $cidr, $cl{dhcp_range_size} // 100, scalar @storage, $cl{service_address} ) : ();
+    my @local = ( local_cmd(), 'launch', 'define', $name );
+    push @local, '--replace' if $replace;
+    push @local, '--set', "$_=$cl{$_}" for grep { defined $cl{$_} && $_ ne 'name' } qw(name dns_domain interface service_address dhcp_range_size storage_network);
+    push @local, '--set', "name=$name";
+    push @local, '--set', "pool=$a->{pool}" if defined $a->{pool};
+    my @plan = map { [ $_, 'compute' ] } @compute;
+    for my $i ( 0 .. $#storage ) { push @plan, [ $storage[$i], 'storage', sprintf( 'bsl-%03d', $i + 1 ), $addr[$i] ] }
+    push @local, '--machine', ( $_->[1] eq 'storage' ? "$_->[0]=storage,name=$_->[2],address=$_->[3]" : "$_->[0]=compute" ) for @plan;
+    my $rc = status_of( system(@local) );
+    return $rc if $rc;
+    print "\nThe cluster $name: ", scalar(@compute), ' compute-class and ', scalar(@storage), " storage-class machine(s).\n";
+    printf "  %-17s %-14s %s\n", $_->[0], $_->[1] eq 'storage' ? 'storage-class' : 'compute-class', $_->[1] eq 'storage' ? "$_->[2] at $_->[3]" : q{} for @plan;
+    print "  No machine is listed: the cluster alone is defined. Power the machines on, then Define again (they are listed then).\n" unless @plan;
+    print "\nThe file is $file\n";
+    print "Every other setting takes the product's default and stands in the file as a line that starts with #. Edit the file with any editor to change one.\n";
+    print "Next: Check the plan, then Launch.\n";
+    return 0;
+}
+
+#--- the launch of a definition file, by cluster name ------------------------------------------------------------------------------------
+
+# run_launch(MODE, NAME): the local client's launch verb on the file of that cluster
+sub run_launch {
+    my ( $mode, $name ) = @_;
+    name_of($name);
+    return status_of( system( local_cmd(), 'launch', $mode, $name ) );
+}
+
+sub do_run_show {
+    my ($name) = @_;
+    name_of($name);
+    my $file = launch_dir() . "/$name.conf";
+    bad("no definition file for $name ($file): Define the cluster first") unless -f $file;
+    open( my $fh, '<', $file ) or bad("cannot read $file: $!");
+    print "$file\n\n";
+    print while <$fh>;
+    close $fh;
+    print "\nEdit the file with any editor, then Check the plan. A file that changed after a launch began needs Restart.\n";
+    return 0;
+}
+
+sub do_run_where {
+    my $dir = launch_dir();
+    print "Definition files are in $dir, one for each cluster: NAME.conf (mode 0600).\n";
+    print "Edit one with any editor instead of the form, then Check the plan and Launch.\n";
+    my @n = defined_names();
+    print @n ? "Files there now:\n" . join( q{}, map { "  $dir/$_.conf\n" } @n ) : "No file there yet: Define a cluster writes the first.\n";
+    print "The record of a launch and its log are in the config base, launch/NAME.json and launch/NAME.log; Progress names them.\n";
+    return 0;
+}
+
+sub do_run_restart {
+    my ( $name, $word ) = @_;
+    name_of($name);
+    if ( ( $word // q{} ) ne 'restart' ) {
+        print "Restart discards the record of the launch and begins at step 1. Type the word restart in the confirm field to go on.\n";
+        return 3;
+    }
+    print "Restart: the record of the launch of $name is discarded.\n";
+    return run_launch( 'restart', $name );
+}
+
 sub main {
     my ( $verb, @args ) = @_;
     $verb //= q{};
+    my $opt = sub { my ($o) = @_; for my $x (@args) { return $1 if $x =~ /\A--\Q$o\E=(.*)\z/s } return };
     my $launch = sub {
         my ($mode) = @_;
         return sub { my ( undef, $f ) = from_args(@args); bad('name the definition file') unless defined $f && length $f; do_launch( $mode, $f ) };
@@ -379,6 +690,17 @@ sub main {
         'launch-dry'      => $launch->('dry-run'),
         launch            => $launch->('run'),
         'launch-continue' => $launch->('continue'),
+        'define-init'     => sub { do_define_init() },
+        'define-machines' => sub { do_define_machines() },
+        'define-seen'     => sub { do_define_seen() },
+        'define'          => sub { do_define( define_args(@args) ) },
+        'name-init'       => sub { do_name_init() },
+        'run-where'       => sub { do_run_where() },
+        'run-show'        => sub { do_run_show( $opt->('name') ) },
+        'run-check'       => sub { run_launch( 'dry-run', $opt->('name') ) },
+        'run-start'       => sub { run_launch( 'start', $opt->('name') ) },
+        'run-restart'     => sub { do_run_restart( $opt->('name'), $opt->('confirm') ) },
+        'run-progress'    => sub { run_launch( 'status', $opt->('name') ) },
         'save-running'    => sub { my ( undef, $f ) = from_args(@args); do_launch( 'save', ( defined $f && length $f ) ? $f : '~/hps-cluster.conf' ) },
         state => sub {
             my ( $have, $rc ) = do_state();

@@ -19,7 +19,12 @@
 #   hps-menu-local launch (check | dry-run | run | continue | save) FILE
 #       The cluster launch from a definition file (bin/hps-cluster-launch, docs/CLUSTER-LAUNCH.md). FILE is an absolute path.
 #       The launch is a local route only: the gate's plain-token rule cannot carry a path, and the operator API has no
-#       form of it (hps-cluster-launch-input is not built).
+#       form of it (hps-cluster-launch-input is not built). FILE may also be a cluster name: the file is BASE/launch/NAME.conf.
+#   hps-menu-local launch (define | start | restart | status) NAME [ARG ...]
+#       Define and launch a cluster, on the file BASE/launch/NAME.conf. define [--replace] [--set KEY=VALUE ...] [--machine SPEC ...]
+#       writes it (hps-cluster-launch --define) and gives it to the account that asked; start runs the launch in the background, in a session
+#       of its own, output in the log beside the state record (a second start is refused while one runs); restart does so after the record is
+#       discarded; status prints the progress (reads only).
 #
 # The environment is rebuilt: nothing of the caller's reaches the tool. Run by sudo (SUDO_USER is set) the program
 # takes no setting from the environment at all; the paths come from /etc/hps-menu/cluster.conf (root's) and the
@@ -195,13 +200,59 @@ my %LAUNCH_MODE = (
     save     => ['--save'],
 );
 
+my $NAME_RE    = qr/\A[A-Za-z][A-Za-z0-9-]{0,62}\z/;    # a cluster name: the definition file is $base/launch/NAME.conf
+my %NAMED_MODE = map { $_ => 1 } qw(define start restart status);
+
+# launch (define | start | restart | status) NAME [ARG ...]: the verbs of Define and launch a cluster, on the definition file
+# $base/launch/NAME.conf. define writes it (bin/hps-cluster-launch --define) and gives it to the account that asked; start runs the
+# launch in the background (--detach) and restart does so after discarding the record (--detach --restart); status reads the progress.
+sub cmd_launch_named {
+    my ( $mode, $name, @a ) = @_;
+    fail( $EXIT_USAGE, 'usage: hps-menu-local launch (define | start | restart | status) NAME [ARG ...]' ) unless defined $name && $name =~ $NAME_RE;
+    fail( $EXIT_USAGE, "$mode takes no argument after the name" ) if @a && $mode ne 'define';
+    my $dir  = "$base/launch";
+    my $file = "$dir/$name.conf";
+    my $tool = "$tree/bin/hps-cluster-launch";
+    fail( $EXIT_USAGE, "not found: $tool" ) unless -f $tool && -x _;
+    fail( $EXIT_USAGE, "no definition file for $name ($file): Define the cluster first" ) unless $mode eq 'define' || ( -f $file && -r _ );
+    my @define;
+    if ( $mode eq 'define' ) {
+        for ( my $i = 0 ; $i < @a ; ) {
+            my $o = $a[$i];
+            if ( $o eq '--replace' ) { push @define, $o; $i++; next }
+            fail( $EXIT_USAGE, "the option $o is not open here (--replace, --set KEY=VALUE, --machine SPEC)" ) unless $o eq '--set' || $o eq '--machine';
+            my $v = $a[ $i + 1 ];
+            fail( $EXIT_USAGE, "$o takes a value of plain characters" ) unless defined $v && $v =~ m{\A[A-Za-z0-9_.,:=@+/-]+\z};
+            push @define, $o, $v;
+            $i += 2;
+        }
+        mkdir $dir, 0755 unless -d $dir;
+        fail( 70, "cannot make $dir: $!" ) unless -d $dir;
+    }
+    clean_env();
+    open( STDIN, '<', '/dev/null' ) or fail( 70, "cannot reopen standard input: $!" );
+    $| = 1;
+    my %extra = ( start => ['--detach'], restart => [ '--detach', '--restart' ], status => ['--status'] );
+    exec { $tool } $tool, $file, @{ $extra{$mode} } or fail( 127, "cannot run $tool: $!" ) unless $mode eq 'define';
+    my $rc = system { $tool } $tool, '--define', $file, @define;
+    $rc = $rc == -1 ? 127 : ( $rc & 127 ? 128 + ( $rc & 127 ) : $rc >> 8 );
+    if ( $rc == 0 && $by_sudo ) {
+        my ( $uid, $gid ) = ( getpwnam($sudo_user) )[ 2, 3 ];
+        chown $uid, $gid, grep { -e } $file, "$file.previous" if defined $uid;
+    }
+    return $rc;
+}
+
 # launch (check | dry-run | run | continue | save) FILE: the sequencer bin/hps-cluster-launch (docs/CLUSTER-LAUNCH.md), as root, on
 # a definition file of the person. The file is a path of plain characters; the sequencer reads it and runs the product's own verbs
 # in the tree. Nothing else of the person's environment reaches it. save writes the file (the running cluster's answers).
 sub cmd_launch {
-    my ( $mode, $file ) = @_;
+    my ( $mode, $file, @rest ) = @_;
+    return cmd_launch_named( $mode, $file, @rest ) if defined $mode && $NAMED_MODE{$mode};
     fail( $EXIT_USAGE, 'usage: hps-menu-local launch (check | dry-run | run | continue | save) FILE' )
         unless defined $mode && $LAUNCH_MODE{$mode} && defined $file;
+    # a cluster name is the file NAME.conf in the launch directory (Define and launch a cluster)
+    $file = "$base/launch/$file.conf" if $file =~ $NAME_RE;
     fail( $EXIT_USAGE, "the file must be an absolute path of plain characters, not '$file'" )
         unless $file =~ m{\A/[A-Za-z0-9_.,:=@%+/-]+\z} && $file !~ /\.\./;
     fail( $EXIT_USAGE, "not a readable file: $file" ) unless $mode eq 'save' || ( -f $file && -r _ );

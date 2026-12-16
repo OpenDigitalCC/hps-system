@@ -1,0 +1,5 @@
+item {
+  id     = PROGRESS
+  descr  = Progress of the launch
+  action = form:hps.d/console-progress
+}

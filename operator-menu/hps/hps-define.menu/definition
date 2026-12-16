@@ -1,0 +1,8 @@
+title {
+  Define and launch a cluster
+}
+top {
+  Define asks a few questions and writes the definition file; edit the file with
+  any editor if you prefer. Check the plan changes nothing. Launch runs in the
+  background; Progress shows where it is.
+}

@@ -1,0 +1,19 @@
+title {
+  Check the plan
+}
+top {
+  Says what each step of the launch would run (hps-cluster-launch FILE
+  --dry-run). Only reads run; nothing is changed or recorded. Run it again
+  after editing the file.
+}
+init { command: hps-menu-newcluster name-init }
+field {
+  id       = name
+  label    = Cluster name (the file is NAME.conf)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = --name=
+}
+action { run(argv):hps-menu-newcluster run-check%{name} }

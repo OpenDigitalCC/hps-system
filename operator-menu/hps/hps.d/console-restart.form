@@ -1,0 +1,27 @@
+title {
+  Start the launch again from step 1
+}
+top {
+  Discards the record and begins at step 1, in the background. Use it after
+  the file changed; to go on from the stopped step use Launch the cluster.
+  Type the word restart, press Enter, then confirm.
+}
+init { command: hps-menu-newcluster name-init }
+field {
+  id       = name
+  label    = Cluster name (the file is NAME.conf)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = --name=
+}
+field {
+  id       = word
+  label    = Type the word restart to go on
+  len      = 10
+  type     = STRING
+  required = YES
+  option   = --confirm=
+}
+action { run(argv,confirm,log):hps-menu-newcluster run-restart%{name}%{word} }

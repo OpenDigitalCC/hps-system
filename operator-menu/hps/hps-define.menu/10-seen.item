@@ -1,0 +1,5 @@
+item {
+  id     = SEEN
+  descr  = Machines the boot server has seen
+  action = run(argv):hps-menu-newcluster define-seen
+}

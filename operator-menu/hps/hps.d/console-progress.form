@@ -1,0 +1,19 @@
+title {
+  Progress of the launch
+}
+top {
+  Says whether the launch runs or ended, lists the steps, shows the end of the
+  log and, for a stopped launch, what it printed; Launch resumes there.
+  Reads only: look as often as you like.
+}
+init { command: hps-menu-newcluster name-init }
+field {
+  id       = name
+  label    = Cluster name (the file is NAME.conf)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = --name=
+}
+action { run(argv):hps-menu-newcluster run-progress%{name} }

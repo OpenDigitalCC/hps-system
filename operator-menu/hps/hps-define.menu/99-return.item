@@ -1,0 +1,5 @@
+item {
+  id     = RETURN
+  descr  = Return to the main menu
+  action = menu:hps
+}

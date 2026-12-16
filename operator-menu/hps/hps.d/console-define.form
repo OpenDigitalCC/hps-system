@@ -1,0 +1,102 @@
+title {
+  Define the cluster
+}
+top {
+  Enter writes /srv/launch/NAME.conf (mode 0600); nothing is created or started.
+  Other settings take the default and stand in the file as # lines. Edit the file
+  with any editor if you prefer. A machine in neither list is left alone.
+}
+init { command: hps-menu-newcluster define-init }
+field {
+  id       = name
+  label    = Cluster name (letters, digits, single hyphens)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = name=
+}
+field {
+  id       = dns_domain
+  label    = DNS domain of this cluster
+  len      = 40
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:cluster.local
+  option   = dns_domain=
+}
+field {
+  id       = interface
+  label    = Interface that faces the hardware (F2 lists those with an address)
+  len      = 20
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  list_cmd = json(value=value,descr=descr):single-val:hps-menu-pick interfaces
+  option   = interface=
+}
+field {
+  id       = service_address
+  label    = Service address: the address that moves with the boot server (empty: the interface's own)
+  len      = 15
+  hscroll  = YES
+  type     = STRING
+  option   = service_address=
+}
+field {
+  id       = dhcp_range_size
+  label    = DHCP range size (the last addresses of the network)
+  len      = 8
+  type     = INTEGER
+  default  = const:100
+  option   = dhcp_range_size=
+}
+field {
+  id       = storage_network
+  label    = Storage network (base VLAN 31, 24 bits: 10.31.0.0/24; none: no storage network)
+  len      = 20
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  default  = const:10.31.0.0/24
+  option   = storage_network=
+}
+field {
+  id       = pool
+  label    = Pool name of the storage-class machines (empty: the cluster name)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  option   = pool=
+}
+field {
+  id       = storage_machines
+  label    = Storage-class machines, MACs separated by commas (F2 lists those seen)
+  len      = 50
+  hscroll  = YES
+  type     = STRING
+  list_cmd = json(value=value,descr=descr):multi-val:hps-menu-newcluster define-machines
+  list_sep = ","
+  option   = storage_machines=
+}
+field {
+  id       = compute_machines
+  label    = Compute-class machines, MACs separated by commas (F2 lists those seen)
+  len      = 50
+  hscroll  = YES
+  type     = STRING
+  list_cmd = json(value=value,descr=descr):multi-val:hps-menu-newcluster define-machines
+  list_sep = ","
+  option   = compute_machines=
+}
+field {
+  id       = replace
+  label    = Replace the file when it exists? (the old one is kept as NAME.conf.previous)
+  len      = 3
+  type     = STRING
+  default  = const:no
+  list_cmd = const:single-val:"yes","no"
+  option   = replace=
+}
+action { run(argv):hps-menu-newcluster define%{name}%{dns_domain}%{interface}%{service_address}%{dhcp_range_size}%{storage_network}%{pool}%{storage_machines}%{compute_machines}%{replace} }

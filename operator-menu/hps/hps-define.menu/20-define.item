@@ -1,0 +1,5 @@
+item {
+  id     = DEFINE
+  descr  = Define the cluster (writes the definition file)
+  action = form:hps.d/console-define
+}

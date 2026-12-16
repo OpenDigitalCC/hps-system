@@ -1,0 +1,18 @@
+title {
+  Show a definition file
+}
+top {
+  Prints the definition file and says where it is, to edit with an editor.
+  Reads only.
+}
+init { command: hps-menu-newcluster name-init }
+field {
+  id       = name
+  label    = Cluster name (the file is NAME.conf)
+  len      = 30
+  hscroll  = YES
+  type     = STRING
+  required = YES
+  option   = --name=
+}
+action { run(argv):hps-menu-newcluster run-show%{name} }
