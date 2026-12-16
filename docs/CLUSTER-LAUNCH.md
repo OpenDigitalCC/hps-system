@@ -318,7 +318,9 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
       newer than its `adopted_at`) is loading or running the audit image and is never restarted: the audit files are
       about 1.5 GB and a slow path (a nested test set) needs more than half an hour for them, so a restart would only
       throw the download away. The launch says so and waits the rest of the time; give `launch.wait_vm` a larger
-      value where the download is slow. The dry run says what it would do (`would restart it once: ...`) and runs neither verb.
+      value where the download is slow. The pairing wait has the same rule: a VM that has made no boot request since
+      its assignment after a third of the wait (its `last_boot_at` is older than its `assigned_at`, as when its restart
+      after the audit met a boot server that was away) is restarted once; one that asked is left alone. The dry run says what it would do (`would restart it once: ...`) and runs neither verb.
 16. `pool`
     : For each storage host VM: `hps-storage VMHOST create POOL --disk virtio-VMNAME-d1 [--disk virtio-VMNAME-d2 ...]`.
       Skipped when `hps-storage VMHOST status --json` reports the pool. Status exits 3 with "pool 'NAME' is not imported"

@@ -88,7 +88,8 @@ sub tick {
     for my $h ( values %{ $self->{hosts} } ) {
         $h->{has_audit} = 1 if $h->{state} eq 'HELD' && defined $h->{adopted_at} && $t >= $h->{adopted_at} + $self->{audit_delay} && !$self->{no_audit}{ mk( $h->{mac} ) }
             && !( $self->{audit_needs_restart} && ( $self->{audit_needs_restart} > 1 || !$h->{restarted} ) && grep { mk( $_->{mac} ) eq mk( $h->{mac} ) } @{ $self->{vms} } );
-        $h->{paired} = 1 if defined $h->{assigned_at} && $t >= $h->{assigned_at} + $self->{pair_delay} && !$self->{no_pair}{ mk( $h->{mac} ) };
+        $h->{paired} = 1 if defined $h->{assigned_at} && $t >= $h->{assigned_at} + $self->{pair_delay} && !$self->{no_pair}{ mk( $h->{mac} ) }
+            && !( $self->{pair_needs_restart} && !$h->{restarted} && grep { mk( $_->{mac} ) eq mk( $h->{mac} ) } @{ $self->{vms} } );
     }
 }
 
@@ -1064,6 +1065,25 @@ for my $c (@S2FAILS) {
     is( $g->count(qr/\Ahps-bootstrap host-vm-(?:stop|start) /), 0, '  and it is not restarted' );
     like( $out2, qr/it asked for its audit boot \S+.* ago: it is loading or running the audit image, so it is not restarted/, '  the launch says why' );
     like( $out2, qr/although it asked for its audit boot \(a slow download needs a longer launch\.wait_vm\)/, '  and the failure names launch.wait_vm' );
+}
+{
+    # a VM that made no boot request since its assignment (it sits in the firmware shell) is restarted once in the pairing wait
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $g->{pair_needs_restart} = 1;
+    my ( $rc2, $out2 ) = launch( file_text( hosts => \@SCH2 ), $g, wait_vm => 2700 );
+    is( $rc2, 0, 'a VM that does not pair until it is restarted: the launch finishes' ) or diag $out2;
+    is( $g->count(qr/\Ahps-bootstrap host-vm-stop bsl-00\d sch-\d --apply\z/), 2, '  each VM is stopped once' );
+    is( $g->count(qr/\Ahps-bootstrap host-vm-start bsl-00\d sch-\d --apply\z/), 2, '  and started once' );
+    like( $out2, qr/the VM sch-1 \(\S+\) has made no boot request since it was assigned, 900 seconds ago or more: restarting it once/, '  the launch says it did so' );
+}
+{
+    # one that asked for a boot since its assignment is loading its system: not restarted
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $g->{pair_needs_restart} = 1;
+    $g->{seen}{'52540072ec7a'} = { last_boot_at => 4_000_000_000 };    # the MAC the launch derives for sch-1
+    my ( $rc2, $out2 ) = launch( file_text( hosts => \@SCH2 ), $g, wait_vm => 600 );
+    is( $rc2, 1, 'a VM that asked for a boot and does not pair in time: the step fails' ) or diag $out2;
+    is( $g->count(qr/\Ahps-bootstrap host-vm-(?:stop|start) /), 0, '  and it is not restarted' );
 }
 {
     my $g = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 2 );

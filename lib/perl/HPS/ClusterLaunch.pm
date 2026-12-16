@@ -1644,7 +1644,30 @@ sub step_storagevm {
             if ( $x && paired_value( $xi->{ctrl_exec_paired} ) && length( $xi->{HOSTNAME} // q{} ) ) { $name = $xi->{HOSTNAME}; return ( 1, 'paired' ) }
             return ( 0, 'not paired' . ( $x && length( $xi->{HOSTNAME} // q{} ) ? " ($xi->{HOSTNAME})" : q{} ) );
         };
-        my $ok = $self->wait_until( $wait, $paired, "the VM $vm ($mac) to pair" );
+        # A VM whose restart after the audit met a boot server that was away (a restart, a takeover) sits in the firmware
+        # shell and never asks again. After a third of the wait a VM that has made no boot request since its assignment is
+        # restarted once through its layer host; one that asked is loading its system and is left alone.
+        my $pfirst = int( $wait / 3 );
+        $pfirst = 120 if $pfirst < 120;
+        $pfirst = $wait if $pfirst > $wait;
+        my $ok = $self->wait_until( $pfirst, $paired, "the VM $vm ($mac) to pair" );
+        if ( !$ok && !@failed ) {
+            my $x  = $self->show_host($mac);
+            my $xi = $x ? identity($x) : {};
+            my $lb = stamp_epoch( $xi->{last_boot_at} );
+            my $as = stamp_epoch( $xi->{assigned_at} );
+            if ( defined $as && ( !defined $lb || $lb < $as ) ) {
+                my $lname = $self->layer_name($h);
+                my @stop  = ( 'hps-bootstrap', 'host-vm-stop',  $lname, $vm, '--apply' );
+                my @start = ( 'hps-bootstrap', 'host-vm-start', $lname, $vm, '--apply' );
+                $self->note("the VM $vm ($mac) has made no boot request since it was assigned, $pfirst seconds ago or more: restarting it once through its layer host $lname (host-vm-stop, then host-vm-start)");
+                my $rs = $self->run_verb( \@stop );
+                $self->note("host-vm-stop of $vm on $lname exited $rs->{rc}: starting it anyway") if $rs->{rc} != 0;
+                my $rt = $self->run_verb( \@start );
+                $self->fail_step( "host-vm-start of $vm on $lname failed (exit $rt->{rc}) when the launch restarted it for want of a boot request", verb => \@start, out => $rt->{out}, refused => $rt->{rc} == 3 ) if $rt->{rc} != 0;
+            }
+            $ok = $self->wait_until( $wait - $pfirst, $paired, "the VM $vm ($mac) to pair" ) if $wait > $pfirst;
+        }
         $self->fail_step("the first boot of the VM $vm ($mac) reported a failure (init_ok false). Read its console or hps-onboard show $mac") if @failed;
         $self->fail_step("after $wait seconds the VM $vm ($mac) is not paired and named. Check that it runs and boots from this server; its console is read with hps-bootstrap host-vm-console " . $self->layer_name($h) . " $vm." . $self->console_text( $self->layer_name($h), $vm ) ) unless $ok;
         $self->{ctx}{vmnames}{$k} = $name;
