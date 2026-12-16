@@ -117,6 +117,13 @@ if [[ "$cmd" == "host_variable" ]]; then
     exit 1
   fi
 
+  # A caller the boot server cannot tell by its address (the boot server runs on the caller itself, in a container: the request
+  # arrives from the machine's own bridge or gateway address, not the host's registered one) may name itself with mac=, for
+  # the READ of TYPE only, and only when the address named no registered host. TYPE is no secret and a write never gets here.
+  if [[ "$var_name" == "TYPE" ]] && cgi_param exists mac && ! host_registry "$mac" exists 2>/dev/null; then
+    if named="$(host_resolve_mac "$(cgi_param get mac)")"; then mac="$named"; fi
+  fi
+
   if [[ "$action" == "unset" ]]; then
     # UNSET operation - remove the variable
     if host_registry "$mac" unset "$var_name" >/dev/null 2>&1; then

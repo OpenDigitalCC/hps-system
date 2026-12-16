@@ -1632,12 +1632,17 @@ limit. `hps-node resources` still shows the figures of one host and counts the c
 (`COMMITTED`); `capacity` counts the defined workloads.
 
 A base host (`BSL,BASE`, "Base hosts" section and `base` list) has its limits from the same `RESERVE` line: its RAM
-less `host_mem_mib`, and its CPUs less `host_cpus`. A bootstrap layer host booted from its disk has no `hps.ips=` on
-its kernel line, so `host-reserve-apply` reads the boot server from `IPS_ADDRESS` of `bootstrap.conf` (the kernel line
-first), reads the host's registry `TYPE` through it and applies the `BASE` reserve. When neither is known the roles are
-the image's (`BSL`), the `RESERVE` line carries no guest limit (`guest_mem_max_mib=-`), and `capacity` names the host as
-unreadable (exit 1) until the reserve is applied again: `hps-reserve-refresh.timer` does that every 30 minutes, and
-`hps-node bundle-refresh` brings a newer `host-reserve-apply` to the host.
+less `host_mem_mib`, and its CPUs less `host_cpus`. `host-reserve-apply` reads the host's registry `TYPE` from the boot
+server (`hps.ips=` of the kernel line, else `IPS_ADDRESS` of `bootstrap.conf`) and applies the `BASE` reserve for
+`BSL,BASE`. The boot server tells a caller by its source address; a layer host that runs the boot server itself, in a
+container, reaches it from an address that is not the host's registered one, and would get no `TYPE`. So the script
+names itself with `mac=` (`hps.mac=` of the kernel line, else `BOOT_NIC_MAC` of `bootstrap.conf`) on the read of `TYPE`.
+The boot server honours `mac=` for that read only, and only when the address named no registered host; `TYPE` is not a
+secret, and a write over this channel is refused as before. When the `TYPE` is not read the roles are the image's
+(`BSL`), the `RESERVE` line carries no guest limit (`guest_mem_max_mib=-`), and `capacity` names the host as unreadable
+(exit 1) until the reserve is applied again: `hps-reserve-refresh.timer` does that every 30 minutes, and `hps-node
+bundle-refresh` brings a newer `host-reserve-apply` to the host. The boot server's `boot_manager.sh` is part of the
+IPS image, so the layer's boot server needs the new image (or its `boot_manager.sh`) as well.
 
 ## Drain and undrain
 

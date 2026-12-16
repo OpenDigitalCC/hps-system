@@ -80,6 +80,7 @@ GUEST_CPU_WEIGHT=50
 GUEST_IO_WEIGHT=50
 GUEST_MEM_FLOOR=512
 IPS=""
+HOST_MAC=""
 ROLES=""
 ROLES_FROM="none"
 
@@ -111,14 +112,30 @@ bootstrap_conf_ips() {
   sed -n 's/^IPS_ADDRESS="\{0,1\}\([0-9A-Za-z.:-]*\)"\{0,1\}[[:space:]]*$/\1/p' "$HPS_BOOTSTRAP_CONF" | head -n 1
 }
 
+# host_mac_of_this_host: hps.mac= of the kernel line, else BOOT_NIC_MAC of bootstrap.conf, as 12 hex digits; nothing when neither is a MAC.
+host_mac_of_this_host() {
+  local m=""
+  m=$(cmdline_value hps.mac || true)
+  if [[ -z "$m" && -r "$HPS_BOOTSTRAP_CONF" ]]; then
+    m=$(sed -n 's/^BOOT_NIC_MAC="\{0,1\}\([0-9A-Fa-f:-]*\)"\{0,1\}[[:space:]]*$/\1/p' "$HPS_BOOTSTRAP_CONF" | head -n 1)
+  fi
+  m=${m//[:-]/}
+  m=${m,,}
+  [[ "$m" =~ ^[0-9a-f]{12}$ ]] && printf '%s\n' "$m"
+  return 0
+}
+
 # fetch <cluster_variable|host_variable> <name> <what>: the key's value through
 # the boot channel, empty when absent (HTTP 404, curl 22) or unreadable (logged,
 # "<what> used").
 fetch() {
-  local out rc
+  local out rc who=""
   [[ -n "$IPS" ]] || return 0
+  # the host names itself for its TYPE (hps.mac= of the kernel line, BOOT_NIC_MAC of bootstrap.conf): a layer host that runs the boot
+  # server itself reaches it from an address the server does not know as the host's (the CGI honours mac= for the read of TYPE only)
+  [[ "$1" == host_variable && "$2" == TYPE && -n "$HOST_MAC" ]] && who="&mac=$HOST_MAC"
   set +e
-  out=$(run curl -fsS --max-time 10 "http://${IPS}/cgi-bin/boot_manager.sh?cmd=$1&name=$2" 2> /dev/null)
+  out=$(run curl -fsS --max-time 10 "http://${IPS}/cgi-bin/boot_manager.sh?cmd=$1${who}&name=$2" 2> /dev/null)
   rc=$?
   set -e
   if [[ $rc -eq 0 ]]; then
@@ -252,8 +269,8 @@ main() {
     exit 2
   fi
   IPS=$(cmdline_value hps.ips || true)
-  # a layer host booted from its disk has no hps.ips= on its kernel line: the boot server is IPS_ADDRESS of bootstrap.conf
-  # (parsed, never executed), and without it the host's TYPE (BSL,BASE) is not read and its machines get no guest limit
+  HOST_MAC=$(host_mac_of_this_host)
+  # a kernel line without hps.ips=: the boot server is IPS_ADDRESS of bootstrap.conf (parsed, never executed)
   [[ -n "$IPS" ]] || IPS=$(bootstrap_conf_ips || true)
   [[ -n "$IPS" ]] || log "hps.ips absent from the command line and no IPS_ADDRESS in bootstrap.conf: the cluster keys take their defaults"
   load_roles

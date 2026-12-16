@@ -72,7 +72,7 @@ setprop() { grep '^systemctl set-property' "$SHIM_LOG"; }
   grep -qx "guest_mem_max_mib=42599" "$HPS_RUN_DIR/host-reserve"
   grep -qx "roles_from=image" "$HPS_RUN_DIR/host-reserve"
   [ "$(grep -c 'cmd=cluster_variable&name=' "$SHIM_LOG")" -eq 4 ]
-  [ "$(grep -c 'cmd=host_variable&name=TYPE' "$SHIM_LOG")" -eq 1 ]
+  [ "$(grep -c 'cmd=host_variable.*name=TYPE' "$SHIM_LOG")" -eq 1 ]
   [[ "$output" == *"no TYPE assigned in the registry: roles from the image (SCH,TCH)"* ]]
 }
 
@@ -353,6 +353,39 @@ SHIM
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "HOST-RESERVE roles=BSL,BASE roles_from=registry cpus=48 host_cpus=0-1 guest_cpus=2-47 mem_total_mib=257708 host_mem_mib=8192 arc_max_mib=- guest_mem_max_mib=249516" ]
   grep -q 'curl .*http://10.9.8.7/cgi-bin/boot_manager.sh?cmd=host_variable&name=TYPE' "$SHIM_LOG"
+}
+
+# base-001 runs the boot server in a container on itself: the request arrives from an address the server does not know as the host's, so the
+# host names itself (hps.mac= of the kernel line, else BOOT_NIC_MAC of bootstrap.conf) for the read of TYPE, and for no other key.
+@test "layer host: TYPE is read with mac= from hps.mac= of the kernel line, other keys without it" {
+  echo "BSL" > "$HPS_ROLES_FILE"
+  echo "BOOT_IMAGE=vmlinuz hps.mac=38:EA:A7:36:03:D8 hps.ips=10.100.1.1 hps.bundle=kept" > "$HPS_CMDLINE"
+  hostkey TYPE BSL,BASE
+  mem 257797
+  echo "0-47" > "$HPS_CPU_ONLINE"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  grep -q 'curl .*http://10.100.1.1/cgi-bin/boot_manager.sh?cmd=host_variable&mac=38eaa73603d8&name=TYPE' "$SHIM_LOG"
+  [[ "${lines[-1]}" == *"roles=BSL,BASE roles_from=registry "*"guest_cpus=2-47 "* ]]
+  run ! grep -q 'cluster_variable&mac=' "$SHIM_LOG"
+}
+
+@test "layer host: without hps.mac= the MAC is BOOT_NIC_MAC of bootstrap.conf; no MAC, no mac=" {
+  echo "BOOT_IMAGE=vmlinuz hps.ips=10.100.1.1" > "$HPS_CMDLINE"
+  printf 'BOOT_NIC_MAC=52:54:00:bc:03:4f\n' > "$HPS_BOOTSTRAP_CONF"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  grep -q 'host_variable&mac=525400bc034f&name=TYPE' "$SHIM_LOG"
+  : > "$SHIM_LOG"
+  rm -f "$HPS_BOOTSTRAP_CONF"
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  grep -q 'cmd=host_variable&name=TYPE' "$SHIM_LOG"
+}
+
+@test "boot_manager: mac= names the host for the read of TYPE only, only when the address named no registered host, and writes stay refused" {
+  local cgi="$ROOT/http/cgi-bin/boot_manager.sh"
+  grep -qF '"$var_name" == "TYPE" ]] && cgi_param exists mac && ! host_registry "$mac" exists' "$cgi"
+  # the refusal of a write comes before the mac= rule
+  [ "$(grep -n 'host_variable is read-only over CGI' "$cgi" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'cgi_param exists mac' "$cgi" | head -n 1 | cut -d: -f1)" ]
 }
 
 @test "layer host: neither hps.ips= nor IPS_ADDRESS: the image roles, no curl, said" {
