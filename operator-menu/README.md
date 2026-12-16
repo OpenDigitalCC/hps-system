@@ -40,6 +40,8 @@ Three levels, as a person sees them.
 ```
 HPS operator menu
   New cluster                     state; check, create, save to a file, check a file, create from a file
+  Define and launch a cluster     machines seen; define (writes the definition file); where the files are;
+                                  show a file; check the plan; launch in the background; progress; restart
   Cluster settings
     Cluster settings: check       a dry run of the original configure questions
     Cluster settings: apply       asks first, then writes
@@ -607,8 +609,112 @@ Save the cluster as it is to a definition file
 : New cluster, one form with a file (default `~/hps-cluster.conf`). It writes the running cluster as a definition file
   (`hps-cluster-launch --save`), with the role of each held machine left empty to be chosen.
 
+# Define and launch a cluster
+
+The second item of the top menu, for a person who defines a cluster and launches it from the menu, in the terminal (`hps-console`)
+or in a browser (`ccfe-web`, "The menu in a browser"). The path is: power on the machines, Define, Check the plan, Launch,
+Progress. The definition file is the one `hps-cluster-launch` reads (`docs/CLUSTER-LAUNCH.md`); the form writes it and a person may
+write or edit it with any editor instead.
+
+Machines the boot server has seen
+: `hps-menu-newcluster define-seen`. The offered and the held machines, each with the class Define proposes. A machine whose
+  audit found disks for a pool is proposed as storage-class; every other machine is proposed as compute-class. The list
+  comes from `hps-onboard offered` and `hps-onboard list`, and `hps-onboard roles` for the audit facts of a held machine.
+  It reads only.
+
+Define the cluster
+: One form; Enter writes the definition file and nothing else. No cluster is created and nothing is started. The questions and
+  their defaults:
+
+  `name`
+  : The cluster name. No default; when one file exists in the launch directory the form opens with its values.
+
+  `dns_domain`
+  : The DNS domain. Default `cluster.local`.
+
+  `interface`
+  : The interface that faces the hardware. Default the one interface that has an address; F2 lists them.
+
+  `service_address`
+  : The address that moves with the boot server to the storage-class machines. Default the address after the interface's own
+    (the same rule as New cluster); empty keeps the interface's own address, which cannot move.
+
+  `dhcp_range_size`
+  : The number of DHCP addresses, the last of the network. Default 100.
+
+  `storage_network`
+  : The storage network, or `none`. Default `10.31.0.0/24`.
+
+  `pool`
+  : The pool name of the storage-class machines. Empty: the cluster name.
+
+  `storage_machines`, `compute_machines`
+  : The MACs of the storage-class and of the compute-class machines, separated by commas; F2 lists the machines seen
+    (multi-value pick-lists). The form opens with each machine seen in the list of its proposed class, so a person confirms
+    or moves a MAC. A machine in neither list is left alone by the launch. A machine that is only offered has no audit, so it is
+    proposed as compute-class until a person moves it.
+
+  `replace`
+  : `yes` or `no`, default `no`. The file of a cluster that exists is written anew only with `yes`; the old file is kept as
+    `NAME.conf.previous`. When one file exists the form opens with `replace` set to `yes`.
+
+: Everything else takes the product's default. The file lists it as comments (a line that starts with `#`), each with a
+  sentence on what it does, so a person removes the `#` to change one. A storage-class machine gets the host name
+  `bsl-001`, `bsl-002` in order and an address from the top of the part of the network that the DHCP range leaves free, going
+  down, never the address of the interface or the service address; each is a line of the file. `adopt = listed` is written,
+  so the launch takes the machines of the file only.
+
+Where the definition files are
+: `hps-menu-newcluster run-where`. The directory (`/srv/launch`, `BASE/launch` in general), the files there, and the words to
+  edit one with an editor. Each file is `NAME.conf`, mode 0600, owned by the account that defined it.
+
+Show a definition file
+: Prints the file. After an edit, Check the plan reads it again.
+
+Check the plan
+: `hps-cluster-launch FILE --dry-run`. Every step says what it would run. Reads only; nothing is recorded.
+
+Launch the cluster
+: Asks first, then `hps-cluster-launch FILE --detach` through the local client. The launch runs as a process of its own in a
+  session of its own, with its output in the log beside the record, so it continues when the menu, the terminal or the browser
+  session ends. The command returns at once and prints the process number and the log path. A launch that stopped resumes at the
+  step that stopped it: the launch does that by itself, so the same item is the resume. A second launch of one cluster is
+  refused while one runs (exit 3); a file that changed since the record is refused, and Restart begins again.
+
+Progress of the launch
+: `hps-cluster-launch FILE --status`. It says whether the launch is running (with its process) or ended (finished, stopped at
+  a step, or ended without finishing), lists the 21 steps with their state (`ok`, `skipped`, `failed`, `waiting`) and
+  detail, shows the last lines of the log, and, for a launch that stopped, prints what the launch printed at that step (the
+  verb and the end of its output, with the remedy) and that Launch resumes at that step. It reads only and may be used as
+  often as a person likes. A value that follows a word for a secret (`password`, `token`, `secret`, `credential`) shows as `***`.
+
+Start the launch again from step 1
+: Asks for the word `restart`, then asks to confirm, then `hps-cluster-launch FILE --detach --restart`. The record is discarded
+  and the log begins again. Use it after the file changed, or to begin afresh.
+
+Where things are
+: The definition file is `BASE/launch/NAME.conf`. The record is `HPS_CONFIG_BASE/launch/NAME.json` (default
+  `/srv/hps-config/launch/NAME.json`). The log is `NAME.log` and the lock is `NAME.lock`, in the same directory as the record.
+  The lock is held by the running launch for as long as it runs and is dropped by the system when the process ends, however it
+  ends; it is the test for "already running" and for the state "running" in Progress.
+
+The items call `hps-menu-newcluster` (`define-seen`, `define-init`, `define-machines`, `define`, `run-where`, `run-show`,
+`run-check`, `run-start`, `run-progress`, `run-restart`). `define` checks the answers as New cluster does, then calls the local
+client's `launch define NAME` (`hps-menu-local launch define NAME [--replace] [--set KEY=VALUE ...] [--machine MAC=CLASS[,name=N][,address=A]]`),
+which runs `hps-cluster-launch --define` as root and gives the file to the account that asked. That is the one writer of a
+definition file, in `HPS::ClusterLaunch` beside `--save`; it writes a text only when the launch's own parser accepts it. The
+verbs `start`, `restart` and `status` of the same client take the cluster name and use `BASE/launch/NAME.conf`. All of these are local
+routes of the console inside the boot server container, as New cluster is: a path does not pass the plain-token rule of the
+operator API, and there is no API form. The earlier items (Launch from a definition file, under New cluster) run a launch in the
+foreground on a file anywhere; they remain.
+
 # Tests
 
+`scripts/tests/test_launch_03_console.bats` covers Define and launch a cluster: the menu and form pins, the init and the
+pick-lists against the fake client, the file the form writes read back by the launch's own parser, the refusal to overwrite, the
+addresses of the storage-class machines, and the local client's verbs by name. `t/605-cluster-launch-console.t` covers the
+writer, the detached start (a real process that outlives its parent, with a fake runner that holds step 1 until the test lets it
+go), the refusal of a second start, and the progress reader against a recorded state and log.
 `scripts/tests/test_om_01_menu_ccfe.bats` checks every menu and form with `ccfe -k -W` and builds the tree with
 `ccfe-build test-instance`; it skips with a message when `ccfe` is missing. `scripts/tests/test_om_02_menu_op.bats`
 runs the wrapper and the pick-list helper against a fake client that records its arguments, its input and its

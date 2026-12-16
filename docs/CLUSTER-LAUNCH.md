@@ -61,6 +61,19 @@ the plain-token rule of the operator API, and there is no API form of it.
 `hps-cluster-launch --save FILE`
 : Writes the running cluster as a definition file (below).
 
+`hps-cluster-launch FILE --detach [--continue] [--restart]`
+: Starts the launch as a process of its own, in a session of its own, with its output in `LAUNCH_DIR/NAME.log`, and returns
+  at once with exit 0. Exit 3 when a launch of the cluster runs already, or when the launch would refuse (nothing to
+  continue, a changed file). Exit 2 for a file with faults. See "From the Console".
+
+`hps-cluster-launch FILE --status`
+: Prints the progress of the launch of the file's cluster: running or ended, the steps, the end of the log. Reads only.
+
+`hps-cluster-launch --define FILE [--replace] [--set KEY=VALUE ...] [--machine MAC=CLASS[,name=N][,address=A] ...]`
+: Writes a definition file from decisions. KEY is a key of the cluster or `pool`; CLASS is `compute` (role `tch`), `storage`
+  (role `sch-layer`) or `ignore`. An existing file needs `--replace` and is kept as `FILE.previous` (exit 3 without it). The
+  text is checked by the parser of this document first; a fault writes nothing (exit 2).
+
 Exit codes
 : 0 done. 1 a step failed. 2 usage, or a file that does not read. 3 refused: another cluster exists, the file
   changed since the recorded launch, or there is nothing to continue.
@@ -414,6 +427,45 @@ role and name, `role = ignore` for each ignored machine, and for each held machi
 `# eligible roles: ...`, which the person fills in. An offered machine is a comment only. The file has mode 0600 and an
 existing directory is not overwritten.
 
+# From the Console
+
+The HPS Console (`docs/OPERATOR-MENU.md`, "Define and launch a cluster") defines and launches a cluster from the menu, in the
+terminal or in a browser, with no command typed. A person may edit the file with an editor instead.
+
+Define
+: The form asks the cluster name, the DNS domain, the interface, the service address, the DHCP range size, the storage network,
+  the pool name, and which machines are storage-class and which are compute-class. The machines come from the boot server:
+  those it has seen, offered or held. A machine whose audit found disks for a pool is proposed as storage-class; the others as
+  compute-class. A storage-class machine gets the name `bsl-001`, `bsl-002` in order and an address from the top of the part
+  of the network that the DHCP range leaves free, going down. The form writes `BASE/launch/NAME.conf` (`/srv/launch/NAME.conf`)
+  with `--define`. Every other key is a commented line with its default and a sentence on it. The file has `adopt = listed`.
+  When the machines are not yet seen, the cluster alone is defined; Define again, once they are powered on, lists them.
+
+Check the plan
+: `--dry-run`.
+
+Launch
+: `--detach`. The launch survives the end of the menu, the terminal and the browser session. A launch that stopped is resumed
+  by the same item.
+
+Progress
+: `--status`.
+
+Restart
+: `--detach --restart`, after a typed word and a confirm.
+
+The log and the lock
+: The detached launch writes its output to `LAUNCH_DIR/NAME.log`, beside the record `NAME.json`. A line `=== launch started
+  TIME ===` (or `restarted`, which also begins the log anew) marks each start. A launch that writes holds an exclusive lock on
+  `LAUNCH_DIR/NAME.lock` (`flock`) from its start to its end, and writes its process number in the file. The system drops the
+  lock when the process ends, however it ends, so no stale lock is left. A second launch of the cluster, detached or in the
+  foreground, finds the lock held and is refused with exit 3. `--check` and `--dry-run` take no lock.
+
+The log holds what the launch prints: one line for each step with its detail, the verb and the end of its output for a failed
+step, and the line `launch stopped at step N name. Put it right and run the launch again: it resumes at step N.` Progress
+shows that block for the failed step, masks a value that follows a word for a secret, and says that Launch resumes there. No
+credential is written to the file, the log or the progress view: the launch never prints one (step 17).
+
 # Settings of the sequencer
 
 These are for tests and for a slow boot server. None is needed in use.
@@ -440,4 +492,7 @@ against a model of the product: the happy path, the resume after a failure at ea
 eligibility failure, the machines that already have a role, stage 2 (two storage-class machines, the resume after each
 step, the state volume with two hosts and with one host that names a key server, each refusal and bounded wait, the defaults and the file's values, the reserved addresses, a record of 11 steps),
 `--check`, `--dry-run` (the call log holds no write verb), the exit codes and `--save`. `scripts/tests/test_launch_01_service_address.bats` covers the
-service address, the layout and the stand-down; `scripts/tests/test_launch_02_menu.bats` the menu.
+service address, the layout and the stand-down; `scripts/tests/test_launch_02_menu.bats` the menu. `t/605-cluster-launch-console.t`
+covers `--define` (the file read back by the parser, `--replace`, a fault writes nothing), `--detach` (a real background
+process, the refusal of a second start, the lock) and `--status`; `scripts/tests/test_launch_03_console.bats` covers the
+Console's forms and helper.
