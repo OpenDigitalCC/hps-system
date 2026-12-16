@@ -8,7 +8,8 @@ Wants=hps-bridges.service libvirtd.service
 After=hps-layer-init.service hps-network.service hps-bridges.service libvirtd.service
 # The boot server container (hps-ips.service) is started by init where bootstrap.conf names its image. The VMs start after it: ordering
 # only, with no Requires= or Wants=, so a host with no container, or one whose container fails, still starts them, and they then network-boot
-# from whichever boot server answers.
+# from whichever boot server answers. host-vm-ensure waits, bounded, until the boot server answers before it starts a VM (the ordering above
+# only says the container's unit was started first, not that it answers).
 After=hps-ips.service
 # The order between the instances (storage hosts before compute hosts) is a drop-in per instance, hps-host-vm@NAME.service.d/10-order.conf,
 # that init and bootstrap-host-vm write from HOST_VM_ORDER: After= every instance of a lower order, and nothing else. The stop runs in the
@@ -27,8 +28,10 @@ EnvironmentFile=-/etc/default/hps-bootstrap
 ExecStart=/usr/local/sbin/host-vm-ensure start %i
 # an ordered shutdown of the VM, then a power off after 180 s (host-vm-ensure stop); the unit's bound is above that
 ExecStop=/usr/local/sbin/host-vm-ensure stop %i
-# the start is bounded: 120 s for a VM of a lower order, 90 s for the disks and bridges, vm-define and vm-start; after 300 s the unit is failed
-TimeoutStartSec=300
+# the start is bounded: 120 s for a VM of a lower order, 90 s for the disks and bridges, 600 s for the boot server to answer (the VM network-boots;
+# started before it answers, its firmware ends in the EFI shell for ever; after the 600 s it starts anyway), vm-define and vm-start;
+# after 1000 s the unit is failed
+TimeoutStartSec=1000
 TimeoutStopSec=270
 # a disk or a bridge that did not come, or a node script that failed, is tried again; a bad record (exit 3) is not
 Restart=on-failure

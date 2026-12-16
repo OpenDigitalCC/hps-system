@@ -1996,6 +1996,16 @@ after `hps-ips.service`, `hps-bridges.service` and `libvirtd.service` and requir
 on the record. `init` starts one instance for each record, in the same `systemctl start` as the boot server's unit, when the host runs from its disks
 and `bootstrap.conf` holds no `CLUSTER_VM_NIC_MAC`; with both, it starts the cluster VM and says that the host VMs are not started.
 
+A host VM network-boots (`host-vm-ensure` defines every one with `--boot network`; the record has no other way to boot, its disks are whole disks handed
+over), and a VM whose firmware finds no boot server stays in the EFI shell for ever (cluster `pm1`, 16 December 2026: the VMs were started at a cold
+start before the boot server, which takes about 40 s to become active on one of the layer hosts, answered). So the start waits, after the disks and
+bridges and before `vm-define`, until the boot server answers on its boot channel (`http://IPS/cgi-bin/boot_manager.sh?cmd=cluster_variable&name=network_dns_domain`;
+any HTTP answer counts; IPS is `IPS_ADDRESS` of `bootstrap.conf`, else `hps.ips=` of the kernel line). The wait is bounded at 600 s (`HPS_HVM_IPS_WAIT`, a look every
+10 s, `HPS_HVM_IPS_STEP`; each probe at most 5 s, `HPS_HVM_IPS_PROBE_TIMEOUT`); with no answer in that time, or no address known, the VM is started anyway and
+the journal says so (`hps-bootstrap host-vm-stop`, then `host-vm-start`, cures a VM that did end in the shell). `TimeoutStartSec` is 1000 s. A VM that runs
+already is left alone, and nothing resets a running VM. A manual `host-vm-start` with no boot server answering takes up to 10 minutes. A layer host that is
+already deployed takes this with `hps-node bundle-refresh HOST` (script and unit are in the layer bundle, no image is involved); the unit text is in force at the next start of each instance.
+
 The order is a drop-in per instance, `hps-host-vm@NAME.service.d/10-order.conf` in `/run/systemd/system`, that `init` and `bootstrap-host-vm` write
 from `HOST_VM_ORDER`: `After=` every instance of a lower order, and nothing else. At the start an instance of a higher order is started after the
 `vm-start` of those of a lower order has returned (the unit is a `oneshot`), which is the VM started, not the VM booted. Instances of the same order

@@ -27,6 +27,12 @@
 # A VM of this host that is defined, shut off and is the layer's former cluster VM (the name cluster-vm, when the host has no cluster
 # VM record) and holds a disk of this record is undefined first (vm-undefine, which leaves every disk alone): vm-define refuses a whole
 # disk that another defined machine names, and a cluster VM taken away with hps-bootstrap cluster-vm --remove leaves its definition.
+# Boot server: every VM of this script network-boots, so after the disks and bridges (and before vm-define) the start waits, bounded
+# (HPS_HVM_IPS_WAIT, default 600 s, a look every HPS_HVM_IPS_STEP, default 10 s, each probe bounded by HPS_HVM_IPS_PROBE_TIMEOUT, default
+# 5 s), until the boot server answers on its boot channel (http://IPS/cgi-bin/boot_manager.sh?cmd=cluster_variable&name=..., any HTTP answer;
+# IPS is IPS_ADDRESS of bootstrap.conf, else hps.ips= of the kernel line, HPS_CMDLINE). A VM whose firmware finds no boot server stays in
+# the EFI shell for ever. With no answer after the bound, or no address, it starts the VM anyway and logs that. A VM that runs already is
+# left alone before any of this. Nothing here resets a running VM.
 # Test hooks (nothing else): HPS_PERSIST, HPS_HVM_DIR, HPS_DISK_BY_ID, HPS_SYS_NET, HPS_CLUSTER_VM_WAIT (seconds to wait for disks and bridges,
 # default 90), HPS_CLUSTER_VM_STEP (seconds between looks, default 2), HPS_CLUSTER_VM_STOP_TIMEOUT (default 180).
 
@@ -48,10 +54,56 @@ STEP=${HPS_CLUSTER_VM_STEP:-2}
 STOP_TIMEOUT=${HPS_CLUSTER_VM_STOP_TIMEOUT:-180}
 ORDER_WAIT=${HPS_HVM_ORDER_WAIT:-120}
 SYSTEMCTL=${HPS_CVM_SYSTEMCTL:-systemctl}
+IPS_WAIT=${HPS_HVM_IPS_WAIT:-600}
+IPS_STEP=${HPS_HVM_IPS_STEP:-10}
+IPS_PROBE_TIMEOUT=${HPS_HVM_IPS_PROBE_TIMEOUT:-5}
+CMDLINE=${HPS_CMDLINE:-/proc/cmdline}
+ips=""
 
 log() { printf '[host-vm-ensure] %s\n' "$*" >&2; }
 run() { printf '+ %s\n' "$*" >&2; "$@"; }
 usage() { echo "Usage: host-vm-ensure start|stop NAME" >&2; exit 2; }
+
+# ips_address: the boot server's address the layer reaches it at: IPS_ADDRESS of bootstrap.conf (read into $ips), else hps.ips= of the kernel line.
+ips_address() {
+  local a=$ips w
+  if [[ -z $a && -r $CMDLINE ]]; then
+    # shellcheck disable=SC2013  # the words of a one-line file
+    for w in $(cat "$CMDLINE"); do
+      [[ $w == hps.ips=* ]] && { a=${w#hps.ips=}; break; }
+    done
+  fi
+  printf '%s\n' "$a"
+}
+
+# ips_answers ADDRESS: the boot server answers on its boot channel (the read of a cluster key, as cnh-ips-status and host-reserve-apply do): any
+# HTTP answer is one (curl 22 is a 404 or a refusal of the key, still the server); no connection, a timeout or no route is not.
+ips_answers() {
+  local rc=0
+  curl -fs --max-time "$IPS_PROBE_TIMEOUT" -o /dev/null "http://$1/cgi-bin/boot_manager.sh?cmd=cluster_variable&name=network_dns_domain" 2> /dev/null || rc=$?
+  ((rc == 0 || rc == 22))
+}
+
+# ips_boot_wait: wait, bounded (HPS_HVM_IPS_WAIT, default 600 s, a look every HPS_HVM_IPS_STEP, default 10 s), until the boot server answers.
+# No address known: no wait, said. The end of the bound is not a failure: the VM is started and the line says it.
+ips_boot_wait() {
+  local addr w=0
+  addr=$(ips_address)
+  if [[ -z $addr ]]; then
+    log "no boot server address (IPS_ADDRESS of bootstrap.conf, hps.ips=): $name is started without waiting for one"
+    return 0
+  fi
+  while ! ips_answers "$addr"; do
+    if ((w >= IPS_WAIT)); then
+      log "the boot server $addr did not answer in ${w}s: $name is started anyway; if its firmware finds no boot server it stays in the EFI shell (hps-bootstrap host-vm-stop, then host-vm-start)"
+      return 0
+    fi
+    ((w > 0)) || log "$name network-boots: waiting for the boot server $addr to answer (at most ${IPS_WAIT}s)"
+    sleep "$IPS_STEP"
+    w=$((w + IPS_STEP))
+  done
+  if ((w > 0)); then log "the boot server $addr answers after ${w}s"; fi
+}
 
 [[ $# -eq 2 ]] || usage
 case $1 in
@@ -79,6 +131,7 @@ if [[ -n $(conf_get CLUSTER_VM_NIC_MAC) ]]; then
   log "this host has a cluster VM: a host has either a cluster VM or host VMs, so $name is not started"
   exit 3
 fi
+ips=$(conf_get IPS_ADDRESS)
 conf_load "$record" || { log "$CONF_ERR"; exit 3; }
 nic=$(conf_get HOST_VM_NIC_MAC)
 mem=$(conf_get HOST_VM_MEMORY_MIB)
@@ -148,6 +201,13 @@ if [[ -n ${disks[0]:-} ]]; then
     run vm-undefine cluster-vm || { log "vm-undefine cluster-vm failed"; exit 1; }
   fi
 fi
+
+# Every host VM of this script network-boots (vm-define --boot network below; the record has no other way to boot, its disks are whole disks
+# handed over, never a boot disk). The firmware tries PXE and HTTP boot once and, with no answer, stays in the EFI shell for ever: a VM
+# started at a cold start before the boot server answers (the container of this host, or of the other layer host, takes about 40 s) is lost
+# until someone stops and starts it. So the start waits, bounded, until the boot server answers on its boot channel; with no answer it
+# starts the VM anyway and says so.
+ips_boot_wait
 
 args=("$name" --boot network --memory "$mem" --vcpus "$cpus" --net "${bridges[0]}" --mac "$nic")
 for b in "${bridges[@]:1}"; do args+=(--net "$b"); done

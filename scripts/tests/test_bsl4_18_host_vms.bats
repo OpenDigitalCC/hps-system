@@ -113,8 +113,22 @@ fi
 exit 0
 EOF
   done
+  # curl: the probe of the boot server. It answers 0 unless $TEST_DIR/curl.fail holds a count of failures left (exit 7 each), or
+  # $TEST_DIR/curl.rc holds the status to give (22: an HTTP refusal, still an answer); every call is in $TEST_DIR/curl.log
+  cat > "$TEST_DIR/bin/curl" << 'EOF'
+#!/bin/bash
+echo "curl $*" >> "$TEST_DIR/curl.log"
+if [[ -s $TEST_DIR/curl.fail ]]; then
+  read -r left < "$TEST_DIR/curl.fail"
+  if ((left > 0)); then echo $((left - 1)) > "$TEST_DIR/curl.fail"; exit 7; fi
+fi
+if [[ -f $TEST_DIR/curl.rc ]]; then read -r rc < "$TEST_DIR/curl.rc"; exit "$rc"; fi
+exit 0
+EOF
   chmod +x "$TEST_DIR"/bin/*
   printf 'MemTotal:       16777216 kB\nMemFree: 1 kB\n' > "$TEST_DIR/meminfo"
+  echo "BOOT_IMAGE=vmlinuz root=/dev/sda2" > "$TEST_DIR/cmdline"
+  export HPS_CMDLINE="$TEST_DIR/cmdline" HPS_HVM_IPS_WAIT=2 HPS_HVM_IPS_STEP=1
   printf '%s\n' '# written by bootstrap-deploy' 'STATE_DEVICE=/dev/md/hps-state' 'IPS_ADDRESS=192.0.2.5' 'HOST_ADDRESS=192.0.2.10/24' \
     'BOOT_NIC_MAC=aa:bb:cc:dd:ee:01' 'BOOT_BRIDGE=br-prov' 'RECOVERY_LABEL=HPS-RECOVERY' > "$TEST_DIR/persist/bootstrap.conf"
   : > "$TEST_DIR/calls"
@@ -768,7 +782,8 @@ paused() {
 @test "the cluster VM's own scripts and the shared node scripts are as they were" {
   git -C "$ROOT" rev-parse --verify -q main > /dev/null || skip "no main branch to compare with"
   # net-bridge-ensure is changed on purpose: its cold-start fallback builds the bridges the layer's records name (docs/BOOTSTRAP.md, "The bridges at a cold start")
-  run git -C "$ROOT" diff --stat main -- node-manager/nixos-26/scripts ':(exclude)node-manager/nixos-26/scripts/net-bridge-ensure' bootstrap/scripts/cluster-vm-ensure bootstrap/scripts/cluster-vm-status bootstrap/units/hps-cluster-vm.service
+  # host-reserve-apply is changed on purpose too: a run the boot server did not answer keeps a good record and asks for a retry (docs/BOOTSTRAP.md, hps-reserve-refresh)
+  run git -C "$ROOT" diff --stat main -- node-manager/nixos-26/scripts ':(exclude)node-manager/nixos-26/scripts/net-bridge-ensure' ':(exclude)node-manager/nixos-26/scripts/host-reserve-apply' bootstrap/scripts/cluster-vm-ensure bootstrap/scripts/cluster-vm-status bootstrap/units/hps-cluster-vm.service
   [ -z "$output" ]
 }
 
@@ -828,11 +843,86 @@ paused() {
   never -q '^StartLimitIntervalSec=0' "$U"
   grep -qx 'StartLimitIntervalSec=1200' "$U"
   grep -qx 'StartLimitBurst=4' "$U"
-  grep -qx 'TimeoutStartSec=300' "$U"
-  # the longest honest start fits the bound: the order wait and the wait for disks and bridges
+  grep -qx 'TimeoutStartSec=1000' "$U"
+  # the longest honest start fits the bound: the order wait, the wait for disks and bridges, and the wait for the boot server
   ow=$(sed -n 's/^ORDER_WAIT=${HPS_HVM_ORDER_WAIT:-\([0-9]*\)}/\1/p' "$E")
   dw=$(sed -n 's/^WAIT=${HPS_CLUSTER_VM_WAIT:-\([0-9]*\)}/\1/p' "$E")
-  [ $((ow + dw)) -lt 300 ]
+  iw=$(sed -n 's/^IPS_WAIT=${HPS_HVM_IPS_WAIT:-\([0-9]*\)}/\1/p' "$E")
+  [ "$iw" -eq 600 ]
+  [ $((ow + dw + iw)) -lt 1000 ]
+}
+
+# Cold start of two layer hosts (pm1, 2026-12-16): the host VMs were started before the boot server answered (about 40 s after the boot);
+# their firmware tried PXE and HTTP boot, found nothing and stayed in the EFI shell for ever.
+@test "ensure start: the VM network-boots, so the start waits for the boot server's answer on its boot channel, then defines and starts it" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov ata-DATA1
+  run bash "$E" start storage1
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" != *"waiting for the boot server"* ]]
+  [ "$(wc -l < "$TEST_DIR/curl.log")" -eq 1 ]
+  grep -q 'http://192.0.2.5/cgi-bin/boot_manager.sh?cmd=cluster_variable&name=network_dns_domain' "$TEST_DIR/curl.log"
+  grep -qx 'vm-start storage1' "$TEST_DIR/calls"
+  # a boot server that answers late: the start waits, says so, and goes on at the first answer
+  echo 2 > "$TEST_DIR/curl.fail"
+  : > "$TEST_DIR/calls"
+  : > "$TEST_DIR/curl.log"
+  HPS_HVM_IPS_WAIT=30 run bash "$E" start storage1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"storage1 network-boots: waiting for the boot server 192.0.2.5 to answer (at most 30s)"* ]]
+  [[ "$output" == *"the boot server 192.0.2.5 answers after 2s"* ]]
+  [ "$(wc -l < "$TEST_DIR/curl.log")" -eq 3 ]
+  # nothing is defined or started before the answer
+  [ "$(grep -n '^vm-define' "$TEST_DIR/calls" | cut -d: -f1)" -ge 1 ]
+}
+
+@test "ensure start: a boot server that never answers: the VM starts after the bound, the line says it; an HTTP refusal (curl 22) is an answer" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov
+  echo 99 > "$TEST_DIR/curl.fail"
+  run bash "$E" start storage1
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"the boot server 192.0.2.5 did not answer in 2s: storage1 is started anyway"* ]]
+  grep -qx 'vm-start storage1' "$TEST_DIR/calls"
+  : > "$TEST_DIR/calls"
+  : > "$TEST_DIR/curl.fail"
+  echo 22 > "$TEST_DIR/curl.rc"
+  run bash "$E" start storage1
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"did not answer"* && "$output" != *"waiting for the boot server"* ]]
+  grep -qx 'vm-start storage1' "$TEST_DIR/calls"
+}
+
+@test "ensure start: the boot server is IPS_ADDRESS of bootstrap.conf, else hps.ips= of the kernel line; with neither there is no wait and no probe; a VM that runs is not probed for" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov
+  sed -i '/^IPS_ADDRESS=/d' "$TEST_DIR/persist/bootstrap.conf"
+  echo "BOOT_IMAGE=vmlinuz hps.ips=198.51.100.7 hps.mac=aa:bb" > "$TEST_DIR/cmdline"
+  run bash "$E" start storage1
+  [ "$status" -eq 0 ]
+  grep -q 'http://198.51.100.7/cgi-bin/boot_manager.sh' "$TEST_DIR/curl.log"
+  : > "$TEST_DIR/curl.log"
+  echo "BOOT_IMAGE=vmlinuz" > "$TEST_DIR/cmdline"
+  run bash "$E" start storage1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no boot server address (IPS_ADDRESS of bootstrap.conf, hps.ips=): storage1 is started without waiting for one"* ]]
+  [ ! -s "$TEST_DIR/curl.log" ]
+  grep -qx 'vm-start storage1' "$TEST_DIR/calls"
+  printf 'IPS_ADDRESS=192.0.2.5\n' >> "$TEST_DIR/persist/bootstrap.conf"
+  echo "VM storage1 running" > "$TEST_DIR/status.out"
+  run bash "$E" start storage1
+  [ "$status" -eq 0 ]
+  [ ! -s "$TEST_DIR/curl.log" ]
+}
+
+@test "ensure start: the wait comes after the disks and bridges and before vm-define; stop does not probe" {
+  record storage1 52:54:00:aa:bb:11 10 4096 2 br-prov,br-gone
+  echo 99 > "$TEST_DIR/curl.fail"
+  run bash "$E" start storage1
+  [ "$status" -eq 1 ]
+  [ ! -s "$TEST_DIR/curl.log" ]
+  run bash "$E" stop storage1
+  [ "$status" -eq 0 ]
+  [ ! -s "$TEST_DIR/curl.log" ]
+  [ "$(grep -n 'ips_boot_wait$' "$E" | tail -n 1 | cut -d: -f1)" -lt "$(grep -n '^rc=0' "$E" | head -n 1 | cut -d: -f1)" ]
+  [ "$(grep -n 'ips_boot_wait$' "$E" | tail -n 1 | cut -d: -f1)" -gt "$(grep -n 'the host VM $name stays down' "$E" | head -n 1 | cut -d: -f1)" ]
 }
 
 @test "status: each VM says the result of its unit and the last 15 lines of its journal, bounded; the cluster VM's report says the same" {
