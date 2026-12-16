@@ -301,7 +301,7 @@ sub is_write {
     my $v = $a[0] // q{};
     return 1 if $v eq 'cluster-start-services';
     return ( $a[1] // q{} ) =~ /\A(?:adopt|ignore|assign|forget|add|deploy-boot|pair-open)\z/ ? 1 : 0 if $v eq 'hps-onboard';
-    return grep( { $_ eq '--apply' } @a ) ? 1 : 0 if $v eq 'hps-bootstrap' && ( $a[1] // q{} ) =~ /\A(?:deploy|host-vm-add|ips-net|ips-image|ips-float|ips-standdown)\z/;
+    return grep( { $_ eq '--apply' } @a ) ? 1 : 0 if $v eq 'hps-bootstrap' && ( $a[1] // q{} ) =~ /\A(?:deploy|host-vm-add|host-vm-stop|host-vm-start|ips-net|ips-image|ips-float|ips-standdown)\z/;
     return is_write( op_inner(@a) ) if $v eq 'hps-op';
     return ( $a[1] // q{} ) eq 'set' ? 1 : 0 if $v eq 'hps-cluster-config';
     return ( $a[1] // q{} ) =~ /\A(?:issue|revoke)\z/ ? 1 : 0 if $v eq 'hps-operator';
@@ -1554,6 +1554,12 @@ sub step_storagevm {
             elsif ( $st eq 'HELD' ) { $self->note("the VM $vm ($mac) is adopted; the wait for its audit and 'hps-onboard assign $mac --type SCH --profile STARTER' would follow"); push @done, $vm }
             elsif ( $st eq 'OFFERED' ) { $self->note( 'would run: ' . cmdline( 'hps-onboard', 'adopt', $mac ) ); push @done, $vm }
             else { $self->note("would wait up to $wait seconds for the VM $vm ($mac) to be offered, then adopt it, wait for its audit, assign it SCH and wait for its pairing"); push @done, $vm }
+            my $lname = $self->layer_name($h);
+            my $first = int( $wait / 3 );
+            $first = 120 if $first < 120;
+            $first = $wait if $first > $wait;
+            $self->note( "if the VM $vm has no audit after $first seconds, would restart it once: " . cmdline( 'hps-bootstrap', 'host-vm-stop', $lname, $vm, '--apply' ) . ', then ' . cmdline( 'hps-bootstrap', 'host-vm-start', $lname, $vm, '--apply' ) )
+                unless $assigned;
             next;
         }
         if ( !length $st ) {
@@ -1578,8 +1584,24 @@ sub step_storagevm {
                 return ( 0, 'the list could not be read: ' . tail( $r->{out}, 1 ) ) unless $held;
                 return ( ( $held->{$k} && $held->{$k}{has_audit} ) ? 1 : 0, 'no audit yet' );
             };
-            my $ok = $self->wait_until( $wait, $audited, "the audit of the VM $vm ($mac)" );
-            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac). Reset the VM (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again") unless $ok;
+            # A VM that network-booted while it was offered can sit in the firmware shell (an image older than the boot server's
+            # waiting answer): after a third of the wait (at least 120 s) the launch restarts it once through its layer host.
+            my $first = int( $wait / 3 );
+            $first = 120 if $first < 120;
+            $first = $wait if $first > $wait;
+            my $ok = $self->wait_until( $first, $audited, "the audit of the VM $vm ($mac)" );
+            unless ($ok) {
+                my $lname = $self->layer_name($h);
+                my @stop  = ( 'hps-bootstrap', 'host-vm-stop',  $lname, $vm, '--apply' );
+                my @start = ( 'hps-bootstrap', 'host-vm-start', $lname, $vm, '--apply' );
+                $self->note("the VM $vm ($mac) has no audit after $first seconds: restarting it once through its layer host $lname (host-vm-stop, then host-vm-start)");
+                my $rs = $self->run_verb( \@stop );
+                $self->note("host-vm-stop of $vm on $lname exited $rs->{rc}: starting it anyway") if $rs->{rc} != 0;
+                my $rt = $self->run_verb( \@start );
+                $self->fail_step( "host-vm-start of $vm on $lname failed (exit $rt->{rc}) when the launch restarted it for want of an audit", verb => \@start, out => $rt->{out}, refused => $rt->{rc} == 3 ) if $rt->{rc} != 0;
+                $ok = $self->wait_until( $wait - $first, $audited, "the audit of the VM $vm ($mac) after its restart" );
+            }
+            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac), although the launch restarted it once. Look at its console, reset it (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again") unless $ok;
             my @os = $self->starters;
             $self->fail_step('no operating system: synchronise a starter (hps-starter sync)') unless @os;
             my @argv = ( 'hps-onboard', 'assign', $mac, '--type', 'SCH', '--profile', 'STARTER', '--os', $os[-1] );

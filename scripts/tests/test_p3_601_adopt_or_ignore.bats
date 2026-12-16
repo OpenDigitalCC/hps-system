@@ -98,6 +98,14 @@ got_audit() { [[ "$output" == *"/audit/bzImage"* ]]; }
   [[ "$output" == *"goto retry"* ]]
 }
 
+@test "offer: the hold script has no exit, so a chain that returns success does not leave to the firmware shell" {
+  offer_mode
+  run ipxe_init_handler "$M1"
+  [[ "$output" != *$'\nexit'* ]]
+  [[ "$output" == *$'|| goto failed\necho HPS: the IPS answer ended without a boot\n:failed\n'* ]]
+  [[ "$output" == *$'asking the IPS again in 30 s\nsleep 30\ngoto retry'* ]]
+}
+
 @test "offer: the retry interval is hold_retry_seconds" {
   offer_mode
   printf '45' > "$TEST_DIR/cfg/ck/hold_retry_seconds"

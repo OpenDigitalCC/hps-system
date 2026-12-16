@@ -53,7 +53,11 @@ The cluster key `onboard_new_machines` (`offer` or `audit`; unset means `audit`)
 Offered
 : With `offer` the machine is registered `OFFERED` and answered with the hold script that prints
   `HPS: <mac> is offered; waiting for the person to adopt or ignore it (retry in <s> s)`, sleeps
-  `hold_retry_seconds` and chains `cmd=init` again. It is not audited and takes no audit slot.
+  `hold_retry_seconds` and chains `cmd=init` again. It is not audited and takes no audit slot. The hold script (also
+  the answer of a `HELD` machine that has nothing to do) has no `exit`: a chain that fails, or that returns because the
+  answer was empty or cut short (the boot server restarting), prints `HPS: asking the IPS again in <s> s`, sleeps and
+  asks again, for ever. An `exit` there would end the iPXE script with success, the firmware would drop to its shell
+  and the machine would never ask again.
   `hps-onboard adopt` moves it to `HELD`, which is the audit path below.
 
 Ignored

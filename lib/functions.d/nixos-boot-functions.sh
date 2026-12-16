@@ -652,6 +652,9 @@ ipxe_audit_admit() {
 # The hold script (IPS-14): print "HPS: <mac> is held; <message>", sleep, chain
 # back to the boot URL; the chain failing retries. <message> may contain
 # @RETRY@, replaced by the retry interval. Nothing secret is in the script.
+# The script has no exit: a chain that returns success (the answer was an empty or truncated script, e.g. while
+# the IPS restarts) used to end the script with status 0, and the firmware then dropped to its shell and never
+# asked again. Success and failure of the chain both fall through to the pause and the next request.
 ipxe_hold_script() {
   local mac="$1" msg="$2" word="${3:-held}" n
   n="$(ipxe_hold_retry_seconds)"
@@ -663,9 +666,9 @@ echo HPS: ${mac} is ${word}; ${msg}
 sleep ${n}
 :retry
 chain --replace ${CGI_URL}?cmd=init || goto failed
-exit
+echo HPS: the IPS answer ended without a boot
 :failed
-echo HPS: the IPS did not answer; retry in ${n} s
+echo HPS: asking the IPS again in ${n} s
 sleep ${n}
 goto retry
 EOF

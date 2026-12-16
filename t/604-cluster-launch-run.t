@@ -86,7 +86,8 @@ sub tick {
         $h->{mode} = 'disk' if $h->{deployed} && ( $h->{mode} // q{} ) eq 'ram' && !$h->{deploy_boot} && defined $h->{restart_at} && $t >= $h->{restart_at} + 30;
     }
     for my $h ( values %{ $self->{hosts} } ) {
-        $h->{has_audit} = 1 if $h->{state} eq 'HELD' && defined $h->{adopted_at} && $t >= $h->{adopted_at} + $self->{audit_delay} && !$self->{no_audit}{ mk( $h->{mac} ) };
+        $h->{has_audit} = 1 if $h->{state} eq 'HELD' && defined $h->{adopted_at} && $t >= $h->{adopted_at} + $self->{audit_delay} && !$self->{no_audit}{ mk( $h->{mac} ) }
+            && !( $self->{audit_needs_restart} && ( $self->{audit_needs_restart} > 1 || !$h->{restarted} ) && grep { mk( $_->{mac} ) eq mk( $h->{mac} ) } @{ $self->{vms} } );
         $h->{paired} = 1 if defined $h->{assigned_at} && $t >= $h->{assigned_at} + $self->{pair_delay} && !$self->{no_pair}{ mk( $h->{mac} ) };
     }
 }
@@ -236,6 +237,14 @@ sub handle {
         my $n = $1;
         my @l = map { "HOST-VM name=$_ order=10 unit=active vm=running disks=1/1" } sort keys %{ $self->{hostvms}{$n} // {} };
         return ok_out( join( "\n", @l, 'HOST-VM-STATUS vms=' . scalar(@l) ) . "\n" );
+    }
+    if ( $line =~ /\Ahps-bootstrap host-vm-(stop|start) (\S+) (\S+) --apply\z/ ) {
+        my ( $op, $n, $vm ) = ( $1, $2, $3 );
+        return bad_out("No such host: $n\n", 4) unless $self->find($n);
+        push @{ $self->{vm_ops} }, "$op $n $vm";
+        my ($rec) = grep { $_->{host} eq $n && $_->{name} eq $vm } @{ $self->{vms} };
+        $self->{hosts}{ mk( $rec->{mac} ) }{restarted} = 1 if $rec && $op eq 'start' && $self->{hosts}{ mk( $rec->{mac} ) };    # a VM that is started again asks for its boot again
+        return ok_out("HOST-VM name=$vm $op ok\n");
     }
     if ( $line =~ /\Ahps-storage (\S+) status --json\z/ ) {
         my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
@@ -1005,9 +1014,35 @@ for my $c (@S2FAILS) {
     like( $out, qr/would run: hps-bootstrap host-vm-add bsl-001 sch-1 --mac \S+ --memory 7680 --vcpus 4 --order 10 --disk virtio-SMALL01 --reserve 7296 --apply/, '  the host VM it would add' );
     ok( $f->count(qr/\Ahps-bootstrap host-vm-add bsl-001 sch-1 .* --reserve 7296\z/), '  after its own dry run' );
     like( $out, qr/would wait up to 2700 seconds for the VM sch-1/, '  and the wait for the VM' );
+    like( $out, qr/would restart it once: hps-bootstrap host-vm-stop bsl-001 sch-1 --apply, then hps-bootstrap host-vm-start bsl-001 sch-1 --apply/, '  and the restart it would make for want of an audit' );
     my ( $rcf, $outf ) = launch( q{}, $f, dir => $dir, keep_file => 1, dry_run => 1, from => 13, to => 13 );
     is( $rcf, 0, 'a dry run of the state volumes' ) or diag $outf;
     like( $outf, qr/would run: hps-bootstrap state-key bsl-001 servers http:\/\/192\.0\.2\.31:7500/, '  names the key servers by address' ) if 0;
+}
+
+#--- stage 2: a VM that sits in the firmware shell is restarted once through its layer host -------------------------------------------------------
+
+{
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f, wait_vm => 2700 );
+    is( $rc, 0, 'a VM that is audited in time: the launch finishes' ) or diag $out;
+    is( $f->count(qr/\Ahps-bootstrap host-vm-(?:stop|start) /), 0, '  and no VM is restarted' );
+}
+{
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 1 );
+    my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f, wait_vm => 2700 );
+    is( $rc, 0, 'a VM that has no audit until it is restarted: the launch finishes' ) or diag $out;
+    is( $f->count(qr/\Ahps-bootstrap host-vm-stop bsl-00\d sch-\d --apply\z/), 2, '  each VM is stopped once through its layer host' );
+    is( $f->count(qr/\Ahps-bootstrap host-vm-start bsl-00\d sch-\d --apply\z/), 2, '  and started once' );
+    is( join( ',', @{ $f->{vm_ops} } ), 'stop bsl-001 sch-1,start bsl-001 sch-1,stop bsl-002 sch-2,start bsl-002 sch-2', '  the stop comes before the start, VM by VM' );
+    like( $out, qr/the VM sch-1 \(\S+\) has no audit after 900 seconds: restarting it once through its layer host bsl-001/, '  the launch says it did so' );
+}
+{
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 2 );    # 2: a restart does not help
+    my ( $rc2, $out2 ) = launch( file_text( hosts => \@SCH2 ), $g, wait_vm => 600 );
+    is( $rc2, 1, 'a VM that is not audited even after its restart: the step fails' ) or diag $out2;
+    like( $out2, qr/there is no audit for the VM sch-1 \(\S+\), although the launch restarted it once/, '  and says it was restarted once' );
+    is( $g->count(qr/\Ahps-bootstrap host-vm-stop bsl-001 sch-1 --apply\z/), 1, '  and it was restarted once, not again' );
 }
 
 #--- a record of the launch with 11 steps -------------------------------------------------------------------------------------------------------
