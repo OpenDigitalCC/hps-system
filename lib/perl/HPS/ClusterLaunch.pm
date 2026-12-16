@@ -2177,6 +2177,23 @@ sub cluster_digest {
     return Digest::SHA::sha256_hex( join( "\n", map { "$_=$c->{$_}" } sort keys %{$c} ) );
 }
 
+# cluster_key_digests(DEF): { KEY => digest of its value }, kept in the record so that a refusal can name the keys that changed (no value is kept)
+sub cluster_key_digests {
+    my ($def) = @_;
+    my $c = $def->{cluster} // {};
+    return { map { $_ => Digest::SHA::sha256_hex( $c->{$_} ) } keys %{$c} };
+}
+
+# changed_cluster_keys(STATE): the keys of the cluster whose value differs from the record's (empty when the record does not hold them)
+sub changed_cluster_keys {
+    my ( $self, $state ) = @_;
+    my $was = $state->{cluster_keys};
+    return unless ref $was eq 'HASH';
+    my $now = cluster_key_digests( $self->{def} );
+    my %all = map { $_ => 1 } keys %{$was}, keys %{$now};
+    return sort grep { ( $was->{$_} // q{} ) ne ( $now->{$_} // q{} ) } keys %all;
+}
+
 # superseded(STATE): true when the changed file may replace the record. The record was made from a file that listed no machine (the
 # cluster alone was defined), nothing failed in it, its cluster keys are those of this file, and this file lists machines. A record
 # that does not hold the number of machines or the digest of the cluster keys (an earlier record) is never superseded.
@@ -2199,7 +2216,9 @@ sub refusal {
         return 'no unfinished launch is recorded for the cluster ' . $def->{cluster}{name} . ' (' . $self->state_path . '): run the launch without --continue';
     }
     if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} && !defined $o{from} && !$self->superseded($state) ) {
-        return 'the file has changed since the launch that is recorded (' . $self->state_path . "): --restart discards the record and starts again; --from-step N runs from a step on";
+        my @keys = $self->changed_cluster_keys($state);
+        my $named = @keys ? ' (the cluster ' . ( @keys == 1 ? 'key' : 'keys' ) . ' changed: ' . join( ', ', @keys ) . ')' : q{};
+        return 'the file has changed since the launch that is recorded (' . $self->state_path . ")$named: --restart discards the record and starts again; --from-step N runs from a step on";
     }
     return;
 }
@@ -2254,6 +2273,7 @@ sub _run {
     $state->{digest} = $def->{digest};
     $state->{hosts} = scalar @{ $def->{hosts} };
     $state->{cluster_digest} = cluster_digest($def);
+    $state->{cluster_keys}   = cluster_key_digests($def);
     $state->{version} = 3;
     $self->{state} = $state;
     my $failed;
@@ -2458,7 +2478,7 @@ sub render_definition {
         '#',
         '# One key = value per line, no quoting. A line that starts with # is a comment; an empty value is no answer.',
         '# Edit it with any editor, then run Check the plan. A line that starts with # shows the product\'s default: remove the # to change it.',
-        '# Defining again writes this file anew and keeps the old one as NAME.conf.previous.',
+        '# Defining again writes this file anew and keeps the old one as NAME.conf.previous. The settings of the old file that the form does not ask (the launch.* lines, the other cluster keys, the lines of a machine that is still listed) are carried over as they were.',
         q{},
         '# ---- the cluster ----------------------------------------------------------------------------------',
     );
@@ -2488,9 +2508,14 @@ sub render_definition {
         }
         else { push @o, "# $k = " . ( $default{$k} // q{} ) }
     }
-    push @o, q{}, '# ---- the launch ----------------------------------------------------------------------------------', '# which offered machines the launch adopts: listed (those below), all or none; default listed', 'adopt = listed';
-    for my $d (@LAUNCH_DEFAULTS) { push @o, "# $d->[2]", "# $d->[0] = $d->[1]" }
-    push @o, '# a key server for the state volumes that is not a storage-class machine: http://ADDRESS:PORT, several separated by spaces', '# launch.key_server = http://ADDRESS:7500';
+    my %l = %{ $s{launch} // {} };    # carried launch lines: KEY => [ VALUE, ... ]
+    push @o, q{}, '# ---- the launch ----------------------------------------------------------------------------------', '# which offered machines the launch adopts: listed (those below), all or none; default listed', 'adopt = ' . ( $l{adopt} ? $l{adopt}[-1] : 'listed' );
+    for my $d (@LAUNCH_DEFAULTS) {
+        push @o, "# $d->[2]";
+        push @o, $l{ $d->[0] } ? ( map { "$d->[0] = $_" } @{ $l{ $d->[0] } } ) : "# $d->[0] = $d->[1]";
+    }
+    push @o, '# a key server for the state volumes that is not a storage-class machine: http://ADDRESS:PORT, several separated by spaces';
+    push @o, $l{'launch.key_server'} ? ( map { "launch.key_server = $_" } @{ $l{'launch.key_server'} } ) : '# launch.key_server = http://ADDRESS:7500';
     push @o, q{}, '# ---- the machines ----------------------------------------------------------------------------------',
         '# roles: tch (compute-class), sch-layer (storage-class: a boot disk and data disks, a storage host VM and a pool), ignore (the cluster sends it to its own disk)',
         '# a machine that is not listed here is left alone by the launch (adopt = listed)';
@@ -2498,16 +2523,26 @@ sub render_definition {
     push @o, '# one storage-class machine alone needs launch.key_server above: a machine is never its own key server' if $stor == 1;
     my $n = 0;
     for my $h (@m) {
-        my $role = $CLASS_ROLE{ $h->{class} // q{} } // croak "not a class of machine (compute, storage, ignore): " . ( $h->{class} // q{} ) . "\n";
+        my $role = $h->{role_keep} // $CLASS_ROLE{ $h->{class} // q{} } // croak "not a class of machine (compute, storage, ignore): " . ( $h->{class} // q{} ) . "\n";
         $n++;
         push @o, q{}, "host.$n.mac = " . mac_colon( $h->{mac} ), "host.$n.role = $role";
+        my %keep;    # the fields a person set by hand and the file still holds: they win over what is derived here
+        my @keep_order;
+        for my $kv ( @{ $h->{keep} // [] } ) { push @keep_order, $kv->[0] unless exists $keep{ $kv->[0] }; $keep{ $kv->[0] } = $kv->[1] }
+        my %done;
         if ( $role eq 'sch-layer' ) {
-            push @o, "host.$n.name = $h->{name}" if defined $h->{name} && length $h->{name};
-            push @o, defined $h->{address} && length $h->{address} ? "host.$n.address = $h->{address}" : "# host.$n.address = (required: an address of the cluster network that no other machine holds)";
-            push @o, '# disks: by-id names, or the words largest and other; default: the boot disk is the largest disk and the data disks are the rest', "# host.$n.boot_disk = other", "# host.$n.data_disk = largest";
-            my $pool = $s{pool};
+            my $name = $keep{name} // $h->{name};
+            push @o, "host.$n.name = $name" if defined $name && length $name;
+            my $addr = $keep{address} // $h->{address};
+            push @o, defined $addr && length $addr ? "host.$n.address = $addr" : "# host.$n.address = (required: an address of the cluster network that no other machine holds)";
+            push @o, '# disks: by-id names, or the words largest and other; default: the boot disk is the largest disk and the data disks are the rest';
+            push @o, defined $keep{boot_disk} ? "host.$n.boot_disk = $keep{boot_disk}" : "# host.$n.boot_disk = other";
+            push @o, defined $keep{data_disk} ? "host.$n.data_disk = $keep{data_disk}" : "# host.$n.data_disk = largest";
+            my $pool = $keep{pool} // $s{pool};
             push @o, defined $pool && length $pool && $pool ne ( $c{name} // q{} ) ? "host.$n.pool = $pool" : '# host.' . $n . '.pool = ' . ( $c{name} // 'NAME' );
+            $done{$_} = 1 for qw(name address boot_disk data_disk pool);
         }
+        for my $f (@keep_order) { push @o, "host.$n.$f = $keep{$f}" unless $done{$f} }
     }
     return map { ( my $l = $_ ) =~ s/\s+\z//; $l } @o;
 }
@@ -2517,6 +2552,8 @@ sub render_definition {
 sub define_file {
     my ( $path, %s ) = @_;
     croak "$path is a directory\n" if -d $path;
+    my @notes;
+    @notes = carry_over( $path, \%s ) if -f $path;
     my @o = render_definition(%s);
     my ( undef, $err ) = parse_text( join( "\n", @o ) . "\n", $path );
     croak join( "\n", @{$err} ) . "\n" if @{$err};
@@ -2526,7 +2563,106 @@ sub define_file {
         chmod 0600, "$path.previous";
     }
     write_definition_file( $path, @o );
-    return scalar @{ $s{machines} // [] };
+    return wantarray ? ( scalar @{ $s{machines} // [] }, \@notes ) : scalar @{ $s{machines} // [] };
+}
+
+# the keys of the cluster the Define form itself asks: a value the form gives takes the place of the file's, and one it leaves empty is dropped
+my %FORM_CLUSTER = map { $_ => 1 } qw(name dns_domain interface service_address dhcp_range_size storage_network);
+
+# read_kept(PATH): what an existing file holds uncommented: { cluster => {K=>V}, launch => [[K,V]...], hosts => {MAC => {n, role, fields => [[F,V]...]}}, bad => [TEXT] }
+sub read_kept {
+    my ($path) = @_;
+    croak "$path is larger than $MAX_FILE bytes\n" if -s $path > $MAX_FILE;
+    open( my $fh, '<', $path ) or croak "cannot read $path: $!\n";
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    my %k = ( cluster => {}, launch => [], hosts => {}, bad => [] );
+    my ( %grp, @order );
+    my $n = 0;
+    for my $raw ( split /\n/, $text // q{} ) {
+        $n++;
+        ( my $l = $raw ) =~ s/\r\z//;
+        next if $l =~ /\A\s*(?:#.*)?\z/;
+        unless ( $l =~ /\A\s*([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*?)\s*\z/ ) { push @{ $k{bad} }, "line $n (not a key = value line)"; next }
+        my ( $key, $v ) = ( $1, $2 );
+        next unless length $v;    # an empty value is no answer: nothing to keep
+        if ( $key =~ /\Ahost\.([0-9]+)\.([a-z_]+)\z/ ) {
+            my ( $hn, $f ) = ( $1 + 0, $2 );
+            unless ( $HOST_RULE{$f} && $hn >= 1 ) { push @{ $k{bad} }, "line $n ($key is not a field of a host)"; next }
+            push @order, $hn unless $grp{$hn};
+            $grp{$hn} ||= { n => $hn, fields => [] };
+            if    ( $f eq 'mac' )  { $grp{$hn}{mac} = mac_key($v) }
+            elsif ( $f eq 'role' ) { $grp{$hn}{role} = $v }
+            else                   { push @{ $grp{$hn}{fields} }, [ $f, $v ] }
+        }
+        elsif ( grep { $_ eq $key } @LAUNCH_KEYS ) { push @{ $k{launch} }, [ $key, $v ] }
+        elsif ( grep { $_ eq $key } @CLUSTER_KEYS ) { $k{cluster}{$key} = $v }
+        else { push @{ $k{bad} }, "line $n ($key is not a key of the definition file)" }
+    }
+    $k{hosts}{ $grp{$_}{mac} } = $grp{$_} for grep { defined $grp{$_}{mac} && length $grp{$_}{mac} } @order;
+    return \%k;
+}
+
+# carry_over(PATH, \%SPEC): the settings an existing file holds that the Define form does not ask are put into the spec, so that the new file
+# has them as they were; gives the lines that say what was kept and what was dropped. A key of the cluster the form asks takes the form's value.
+sub carry_over {
+    my ( $path, $s ) = @_;
+    my $old = read_kept($path);
+    my @notes;
+    my %c = %{ $s->{cluster} // {} };
+    for my $k (@CLUSTER_KEYS) {
+        next unless defined $old->{cluster}{$k};
+        if ( $FORM_CLUSTER{$k} ) {
+            push @notes, "dropped from the file: $k = $old->{cluster}{$k} (the form gives no value for it)" unless defined $c{$k} && length $c{$k};
+            next;
+        }
+        next if defined $c{$k} && length $c{$k};
+        $c{$k} = $old->{cluster}{$k};
+        push @notes, "kept from the file: $k = $c{$k}";
+    }
+    $s->{cluster} = \%c;
+    my %l;
+    for my $kv ( @{ $old->{launch} } ) {
+        push @{ $l{ $kv->[0] } }, $kv->[1];
+        push @notes, "kept from the file: $kv->[0] = $kv->[1]" unless $kv->[0] eq 'adopt' && $kv->[1] eq 'listed';
+    }
+    $s->{launch} = \%l;
+    my ($old_pool) = map { $_->[1] } grep { $_->[0] eq 'pool' } map { @{ $_->{fields} } } sort { $a->{n} <=> $b->{n} } grep { ( $_->{role} // q{} ) eq 'sch-layer' } values %{ $old->{hosts} };
+    my $pool_changed = defined $s->{pool} && length $s->{pool} && defined $old_pool && $s->{pool} ne $old_pool;
+    my %listed;
+    my $n = 0;
+    for my $h ( @{ $s->{machines} // [] } ) {
+        $n++;
+        my $mac = mac_key( $h->{mac} );
+        $listed{$mac} = 1;
+        my $o = $old->{hosts}{$mac} or next;
+        my $role = $CLASS_ROLE{ $h->{class} // q{} } // next;
+        if ( $h->{class} eq 'compute' && ( $o->{role} // q{} ) =~ /\A(?:cnh|bld)\z/ ) {
+            $h->{role_keep} = $o->{role};
+            $role = $o->{role};
+            push @notes, "kept from the file: host.$n.role = $role (machine " . mac_colon($mac) . ')';
+        }
+        my @keep;
+        for my $kv ( @{ $o->{fields} } ) {
+            my ( $f, $v ) = @{$kv};
+            my $where = "host.$n.$f = $v (machine " . mac_colon($mac) . ')';
+            if ( ( grep { $_ eq $f } @STAGE2_FIELDS ) && $role ne 'sch-layer' ) { push @notes, "dropped from the file: $where: the machine is not storage-class now"; next }
+            if ( ( $f eq 'profile' || $f eq 'os' ) && $role eq 'ignore' ) { push @notes, "dropped from the file: $where: an ignored machine has none"; next }
+            if ( $f eq 'pool' && $pool_changed ) { push @notes, "dropped from the file: $where: the form's Pool answer changed, so the form's value is used"; next }
+            push @keep, $kv;
+            my $derived = $f eq 'name' ? $h->{name} : $f eq 'address' ? $h->{address} : $f eq 'pool' ? ( $s->{pool} // $c{name} ) : undef;
+            push @notes, "kept from the file: $where" unless defined $derived && $derived eq $v;
+        }
+        $h->{keep} = \@keep;
+    }
+    for my $mac ( sort { $old->{hosts}{$a}{n} <=> $old->{hosts}{$b}{n} } keys %{ $old->{hosts} } ) {
+        next if $listed{$mac};
+        my $o = $old->{hosts}{$mac};
+        my $what = join ', ', map { "host.$o->{n}.$_->[0] = $_->[1]" } ( [ role => $o->{role} // q{} ], @{ $o->{fields} } );
+        push @notes, 'dropped from the file: host.' . $o->{n} . ' (machine ' . mac_colon($mac) . ') is no longer listed: ' . $what;
+    }
+    push @notes, map { "dropped from the file: $_" } @{ $old->{bad} };
+    return @notes;
 }
 
 #--- one launch at a time, in the background, and its progress ------------------------------------------------------------------------

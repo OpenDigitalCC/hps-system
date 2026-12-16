@@ -363,4 +363,164 @@ EOS
     like( $out, qr/This launch defined the cluster only\. Power on the machines, Define the cluster again/, 'progress of a cluster-only launch says to power on, Define again and Launch' );
 }
 
+#--- Define again keeps what a person set by hand ----------------------------------------------------------------------------------------
+
+{
+    my $p = "$d/keep.conf";
+    my %cl = ( name => 'k1', interface => 'eth1', service_address => '192.0.2.2', dns_domain => 'k.test' );
+    my ( $n, $notes ) = HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => [] );
+    is_deeply( $notes, [], 'a first Define of a new file has nothing to keep or drop' );
+    my $first = slurp($p);
+    ( my $hand = $first ) =~ s/^adopt = listed$/adopt = all/m;
+    spit( $p, $hand . "launch.wait_vm = 5400\nlaunch.ips_image_archive = EC0D1425A193\nlaunch.wait_audit_seconds = 900\nlaunch.key_server = http://192.0.2.9:7500\nlaunch.key_server = http://192.0.2.10:7500\n"
+        . "description = The lab\naudit_max_concurrent = 7\n" );
+    my ( $a1, $e1 ) = HPS::ClusterLaunch::parse_file($p);
+    is_deeply( $e1, [], 'the hand-edited file parses' );
+    my @m = ( { mac => '02:00:00:00:01:01', class => 'compute' }, { mac => '02:00:00:00:02:01', class => 'storage', name => 'bsl-001', address => '192.0.2.154' } );
+    ( $n, $notes ) = HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => \@m );
+    is( $n, 2, 'define again: the machines' );
+    my ( $b1, $e2 ) = HPS::ClusterLaunch::parse_file($p);
+    is_deeply( $e2, [], '  the new file parses' ) or diag explain $e2;
+    is( $b1->{wait_vm}, 5400, '  launch.wait_vm is kept' );
+    is( $b1->{ips_image_archive}, 'ec0d1425a193', '  launch.ips_image_archive is kept' );
+    is( $b1->{wait_audit}, 900, '  launch.wait_audit_seconds is kept' );
+    is_deeply( $b1->{key_servers}, [ 'http://192.0.2.9:7500', 'http://192.0.2.10:7500' ], '  every launch.key_server line is kept' );
+    is( $b1->{cluster}{description}, 'The lab', '  description is kept' );
+    is( $b1->{cluster}{audit_max_concurrent}, 7, '  audit_max_concurrent is kept' );
+    is( $b1->{adopt}, 'all', '  adopt is kept' );
+    my $text = slurp($p);
+    unlike( $text, qr/^# (?:launch\.wait_vm|launch\.wait_audit_seconds|launch\.ips_image_archive|launch\.key_server|description|audit_max_concurrent) =/m, '  no commented default stands beside a kept key' );
+    like( $text, qr/^# launch\.wait_pair_seconds = 900$/m, '  a key the file did not set stays a commented default' );
+    for my $l ( 'launch.wait_vm = 5400', 'launch.ips_image_archive = EC0D1425A193', 'launch.wait_audit_seconds = 900', 'launch.key_server = http://192.0.2.9:7500',
+        'launch.key_server = http://192.0.2.10:7500', 'description = The lab', 'audit_max_concurrent = 7', 'adopt = all' ) {
+        ok( ( grep { $_ eq "kept from the file: $l" } @{$notes} ), "  says: kept from the file: $l" );
+    }
+    is_deeply( [ grep { !/^kept from the file: / } @{$notes} ], [], '  and nothing else' );
+    like( $b1->{hosts}[0]{role} . q{,} . $b1->{hosts}[1]{role}, qr/\Atch,sch-layer\z/, '  the machines are the new ones' );
+
+    # the form's own keys take the form's value; one it leaves empty is dropped and said
+    ( $n, $notes ) = HPS::ClusterLaunch::define_file( $p, cluster => { name => 'k1', interface => 'eth1', dns_domain => 'other.test' }, machines => [] );
+    my ($c2) = HPS::ClusterLaunch::parse_file($p);
+    is( $c2->{cluster}{dns_domain}, 'other.test', 'a key the form asks takes the form\'s value' );
+    ok( !defined $c2->{cluster}{service_address}, '  a key the form asks and leaves empty is not carried' );
+    ok( ( grep { /^dropped from the file: service_address = 192\.0\.2\.2 / } @{$notes} ), '  and it is said' );
+    is( $c2->{cluster}{audit_max_concurrent}, 7, '  while a key the form does not ask stays' );
+    my %set = ( name => 'k1', interface => 'eth1', description => 'by --set' );
+    HPS::ClusterLaunch::define_file( $p, cluster => \%set, machines => [] );
+    is( ( HPS::ClusterLaunch::parse_file($p) )[0]{cluster}{description}, 'by --set', 'a key given with --set takes that value, not the file\'s' );
+
+    # a carried line the parser refuses fails the Define and writes nothing
+    spit( $p, "name = k1\ninterface = eth1\nlaunch.wait_vm = soon\n" );
+    my $before = slurp($p);
+    ok( !eval { HPS::ClusterLaunch::define_file( $p, cluster => { name => 'k1', interface => 'eth1' }, machines => [] ); 1 }, 'a carried line the parser refuses fails the Define' );
+    like( $@, qr/launch\.wait_vm/, '  with the parser\'s message' );
+    is( slurp($p), $before, '  and the file is as it was' );
+    ok( !-e "$p.previous" || slurp("$p.previous") ne $before, '  and no .previous is made of it' );
+}
+
+{
+    my $p = "$d/keepm.conf";
+    my %cl = ( name => 'k2', interface => 'eth1' );
+    my @m1 = ( { mac => '02:00:00:00:01:01', class => 'compute' }, { mac => '02:00:00:00:02:01', class => 'storage', name => 'bsl-001', address => '192.0.2.154' } );
+    HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, pool => 'tank', machines => \@m1 );
+    my $t = slurp($p);
+    $t =~ s/^host\.2\.name = .*$/host.2.name = store-a/m;
+    $t =~ s/^host\.2\.address = .*$/host.2.address = 192.0.2.140/m;
+    $t =~ s/^host\.2\.pool = .*$/host.2.pool = fast/m;
+    spit( $p, $t . "host.2.boot_disk = sdb\nhost.2.reserve = 4096\nhost.1.name = web\nhost.1.profile = STARTER\n" );
+    my ( $d0, $e0 ) = HPS::ClusterLaunch::parse_file($p);
+    is_deeply( $e0, [], 'a file with hand-set lines on its machines parses' ) or diag explain $e0;
+    # the storage-class machine is now the third, behind two compute-class machines
+    my @m2 = ( { mac => '02:00:00:00:01:01', class => 'compute' }, { mac => '02:00:00:00:01:02', class => 'compute' },
+        { mac => '02:00:00:00:02:01', class => 'storage', name => 'bsl-001', address => '192.0.2.154' } );
+    my ( $n, $notes ) = HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, pool => 'fast', machines => \@m2 );    # the form re-opens with the pool of the file
+    my ( $def, $err ) = HPS::ClusterLaunch::parse_file($p);
+    is_deeply( $err, [], 'a machine renumbered: the new file parses' ) or diag explain $err;
+    my ($stor) = grep { $_->{role} eq 'sch-layer' } @{ $def->{hosts} };
+    is( $stor->{n}, 3, '  the storage-class machine is host 3' );
+    is_deeply( [ @{$stor}{qw(name address boot_disk reserve)} ], [ 'store-a', '192.0.2.140', 'sdb', 4096 ], '  its name, address, disk and reserve set by hand win over the derived ones' );
+    is( $stor->{pool}, 'fast', '  and its pool set by hand wins while the form\'s pool is unchanged' );
+    is( $def->{hosts}[0]{name}, 'web', '  a compute-class machine keeps its name' );
+    is( $def->{hosts}[0]{profile}, 'STARTER', '  and its profile' );
+    ok( !defined $def->{hosts}[1]{name}, '  the new machine has none' );
+    ok( ( grep { $_ eq 'kept from the file: host.3.name = store-a (machine 02:00:00:00:02:01)' } @{$notes} ), '  says the line, renumbered, with the machine' );
+    ok( ( grep { $_ eq 'kept from the file: host.3.boot_disk = sdb (machine 02:00:00:00:02:01)' } @{$notes} ), '  and the disk' );
+    ok( !( grep { /host\.3\.reserve|host\.1\.profile/ && !/^kept/ } @{$notes} ), '  nothing is dropped' );
+
+    # the form's pool changes: the form wins
+    ( $n, $notes ) = HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, pool => 'slow', machines => \@m2 );
+    ( $def, $err ) = HPS::ClusterLaunch::parse_file($p);
+    is( ( grep { $_->{role} eq 'sch-layer' } @{ $def->{hosts} } )[0]{pool}, 'slow', 'a changed Pool answer takes the place of the pool set by hand' );
+    ok( ( grep { /^dropped from the file: host\.3\.pool = fast .*Pool answer changed/ } @{$notes} ), '  and it is said' );
+
+    # the class changes to compute: the storage-class lines go, and it is said
+    ( $n, $notes ) = HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => [ map { +{ %{$_}, class => 'compute' } } @m2 ] );
+    ( $def, $err ) = HPS::ClusterLaunch::parse_file($p);
+    is_deeply( $err, [], 'a machine now compute-class: the new file parses' ) or diag explain $err;
+    ok( ( grep { /^dropped from the file: host\.3\.address = .*not storage-class now/ } @{$notes} ), '  the storage-class lines are dropped and said' );
+
+    # a machine no longer listed is dropped and said
+    ( $n, $notes ) = HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => [ $m2[1] ] );
+    ok( ( grep { /^dropped from the file: host\.1 \(machine 02:00:00:00:01:01\) is no longer listed: host\.1\.role = tch, host\.1\.name = web/ } @{$notes} ), 'a machine no longer listed is dropped and said, with its lines' );
+    ok( ( grep { /^dropped from the file: host\.3 \(machine 02:00:00:00:02:01\) is no longer listed/ } @{$notes} ), '  each one' );
+    is( scalar @{ ( HPS::ClusterLaunch::parse_file($p) )[0]{hosts} }, 1, '  and the file lists the one machine' );
+    unlike( slurp($p), qr/store-a|web/, '  and its lines are not in the file' );
+
+    # a role the form cannot give, set by hand on a compute-class machine
+    spit( $p, "name = k2\ninterface = eth1\nhost.1.mac = 02:00:00:00:01:01\nhost.1.role = cnh\n" );
+    ( $n, $notes ) = HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => [ $m1[0] ] );
+    is( ( HPS::ClusterLaunch::parse_file($p) )[0]{hosts}[0]{role}, 'cnh', 'a role cnh set by hand on a compute-class machine is kept' );
+    # the command prints the notes
+    my ( $rc, $out ) = cli( {}, '--define', $p, '--replace', '--set', 'name=k2', '--set', 'interface=eth1', '--machine', '02:00:00:00:01:01=compute' );
+    is( $rc, 0, '--define --replace on a file with lines to keep' ) or diag $out;
+    like( $out, qr/^kept from the file: host\.1\.role = cnh \(machine 02:00:00:00:01:01\)$/m, '  prints what it kept, one line each' );
+}
+
+#--- the rule of a cluster-only record still holds when the second file carries the hand edits -------------------------------------------
+
+{
+    my $p  = "$d/keepr.conf";
+    my %cl = ( name => 'k3', interface => 'eth1', service_address => '192.0.2.2' );
+    HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => [] );
+    spit( $p, slurp($p) . "description = The lab\naudit_max_concurrent = 7\nnetwork = 192.0.2.0/24\nips_ip = 192.0.2.1\nlaunch.wait_vm = 5400\n" );
+    my ($alone) = HPS::ClusterLaunch::parse_file($p);
+    my $st = { version => 3, name => 'k3', finished => 1, digest => $alone->{digest}, hosts => 0, cluster_digest => HPS::ClusterLaunch::cluster_digest($alone),
+        cluster_keys => HPS::ClusterLaunch::cluster_key_digests($alone), steps => { 1 => { status => 'ok' }, 2 => { status => 'ok' } } };
+    my $try = sub { my ( $def, %o ) = @_; my $l = HPS::ClusterLaunch->new( def => $def, config_base => "$d/cfg5" ); my $r = $l->refusal( $st, %o ); return ( $r, $l->superseded($st) ) };
+
+    my @m = ( { mac => '02:00:00:00:01:01', class => 'compute' } );
+    HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => \@m );
+    my ($again) = HPS::ClusterLaunch::parse_file($p);
+    is( HPS::ClusterLaunch::cluster_digest($again), HPS::ClusterLaunch::cluster_digest($alone), 'the cluster digest covers the cluster keys the form does not ask; carrying them leaves it as it was' );
+    my ( $why, $sup ) = $try->($again);
+    ok( !defined $why && $sup, '  so a second file with machines and the same hand edits goes on with no Restart' );
+
+    # a launch.* line added by hand between the two Defines is not a cluster key
+    spit( $p, slurp($p) . "launch.wait_pair_seconds = 1200\n" );
+    HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => \@m );
+    ( $why, $sup ) = $try->( ( HPS::ClusterLaunch::parse_file($p) )[0] );
+    ok( !defined $why && $sup, 'a launch.* line added between the two Defines does not change the digest: it goes on' );
+
+    # a cluster key changed by hand between them is a real change
+    my $t = slurp($p);
+    $t =~ s/^audit_max_concurrent = 7$/audit_max_concurrent = 3/m;
+    spit( $p, $t );
+    HPS::ClusterLaunch::define_file( $p, cluster => {%cl}, machines => \@m );
+    my ($edited) = HPS::ClusterLaunch::parse_file($p);
+    is( $edited->{cluster}{audit_max_concurrent}, 3, 'a cluster key changed by hand is carried as it was' );
+    ( $why, $sup ) = $try->($edited);
+    like( $why, qr/the file has changed/, '  and Launch refuses it' );
+    like( $why, qr/\(the cluster key changed: audit_max_concurrent\)/, '  naming the key' );
+    unlike( $why, qr/The lab/, '  and no value' );
+    spit( $p, slurp($p) . "dns_domain = other.test\n" );
+    ( $why, $sup ) = $try->( ( HPS::ClusterLaunch::parse_file($p) )[0] );
+    like( $why, qr/the cluster keys changed: audit_max_concurrent, dns_domain/, 'several keys are named, sorted' );
+    my $old = {%{$st}};
+    delete $old->{cluster_keys};
+    $st = $old;
+    ( $why, $sup ) = $try->($edited);
+    like( $why, qr/the file has changed/, 'an earlier record without the keys is refused as before' );
+    unlike( $why, qr/the cluster key/, '  with no key named' );
+}
+
 done_testing();

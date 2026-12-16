@@ -73,8 +73,9 @@ sub define {
         print STDERR "hps-cluster-launch: $file exists: --replace writes it anew and keeps the old one as $file.previous\n";
         return $HPS::ClusterLaunch::EXIT{refused};
     }
-    my $n = eval { HPS::ClusterLaunch::define_file( $file, cluster => \%cluster, pool => $pool, machines => \@machines ) };
+    my ( $n, $notes ) = eval { HPS::ClusterLaunch::define_file( $file, cluster => \%cluster, pool => $pool, machines => \@machines ) };
     if ( !defined $n ) { print STDERR "hps-cluster-launch: $@"; return $HPS::ClusterLaunch::EXIT{usage} }
+    print "$_\n" for @{ $notes // [] };
     print "Wrote the definition file $file (mode 0600) with $n machine(s). Edit it with any editor, then check it: hps-cluster-launch $file --dry-run\n";
     return 0;
 }

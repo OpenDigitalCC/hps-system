@@ -76,8 +76,8 @@ parse() {
   grep -q '^init { command: hps-menu-newcluster define-init }$' "$f"
   grep -q '^action { run(argv):hps-menu-newcluster define%{name}%{dns_domain}%{interface}%{service_address}%{dhcp_range_size}%{storage_network}%{pool}%{storage_machines}%{compute_machines}%{replace} }$' "$f"
   [ "$(grep -c 'multi-val:hps-menu-newcluster define-machines' "$f")" = 2 ]
-  grep -q 'Edit the file' "$f"
-  grep -q 'with any editor if you prefer' "$f"
+  grep -q 'Lines you set by hand in an existing file' "$f"
+  grep -q 'are kept and listed in the output' "$f"
   grep -q '/srv/launch/NAME.conf' "$f"
   run grep -q 'confirm' "$f"
   [ "$status" -eq 1 ]
@@ -291,6 +291,63 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"No machine is listed: the cluster alone is defined."* ]]
   [[ "$output" == *"Define again (it lists them) and Launch again, which goes on with them."* ]]
+}
+
+@test "define again: what a person set by hand in the file is kept, each line is listed, and no commented default is written beside it" {
+  real_tree
+  run NC define name=lab interface=eth1 dns_domain=lab.test service_address=192.0.2.2
+  [ "$status" -eq 0 ]
+  printf 'launch.wait_vm = 5400\nlaunch.ips_image_archive = ec0d1425a193\nlaunch.wait_audit_seconds = 900\nlaunch.key_server = http://192.0.2.9:7500\ndescription = The lab\naudit_max_concurrent = 7\n' >> "$T/base/launch/lab.conf"
+  run NC define name=lab interface=eth1 dns_domain=lab.test service_address=192.0.2.2 compute_machines=52:54:00:aa:01:01 storage_machines=52:54:00:aa:00:09 replace=yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"kept from the file: launch.wait_vm = 5400"* ]]
+  [[ "$output" == *"kept from the file: launch.ips_image_archive = ec0d1425a193"* ]]
+  [[ "$output" == *"kept from the file: launch.wait_audit_seconds = 900"* ]]
+  [[ "$output" == *"kept from the file: launch.key_server = http://192.0.2.9:7500"* ]]
+  [[ "$output" == *"kept from the file: description = The lab"* ]]
+  [[ "$output" == *"kept from the file: audit_max_concurrent = 7"* ]]
+  grep -q '^launch.wait_vm = 5400$' "$T/base/launch/lab.conf"
+  grep -q '^description = The lab$' "$T/base/launch/lab.conf"
+  run grep -E '^# (launch.wait_vm|launch.wait_audit_seconds|launch.ips_image_archive|launch.key_server|description|audit_max_concurrent) =' "$T/base/launch/lab.conf"
+  [ "$status" -ne 0 ]
+  run parse "$T/base/launch/lab.conf"
+  [ "${lines[0]}" = "0 tch,sch-layer" ]
+  grep -q '^launch.wait_vm = 5400$' "$T/base/launch/lab.conf.previous"
+}
+
+@test "define again: a machine still listed keeps its lines at its new number, a machine no longer listed is dropped and said" {
+  real_tree
+  run NC define name=lab interface=eth1 compute_machines=52:54:00:aa:01:01 storage_machines=52:54:00:aa:00:09
+  [ "$status" -eq 0 ]
+  sed -i -e 's/^host.2.name = .*/host.2.name = store-a/' -e 's/^host.2.address = .*/host.2.address = 192.0.2.140/' "$T/base/launch/lab.conf"
+  printf 'host.2.boot_disk = sdb\nhost.1.name = web\n' >> "$T/base/launch/lab.conf"
+  run NC define name=lab interface=eth1 compute_machines=52:54:00:aa:01:01,52:54:00:aa:01:02 storage_machines=52:54:00:aa:00:09 replace=yes
+  [ "$status" -eq 0 ]
+  # the menu hands the name and the address on as the machine's own, so they are not a line the form did not ask
+  grep -q '^host.3.name = store-a$' "$T/base/launch/lab.conf"
+  [[ "$output" == *"kept from the file: host.3.boot_disk = sdb (machine 52:54:00:aa:00:09)"* ]]
+  [[ "$output" == *"kept from the file: host.1.name = web (machine 52:54:00:aa:01:01)"* ]]
+  grep -q '^host.3.address = 192.0.2.140$' "$T/base/launch/lab.conf"
+  grep -q '^host.3.boot_disk = sdb$' "$T/base/launch/lab.conf"
+  grep -q '^host.1.name = web$' "$T/base/launch/lab.conf"
+  run parse "$T/base/launch/lab.conf"
+  [ "${lines[0]}" = "0 tch,tch,sch-layer" ]
+  run NC define name=lab interface=eth1 compute_machines=52:54:00:aa:01:02 replace=yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"dropped from the file: host.3 (machine 52:54:00:aa:00:09) is no longer listed:"* ]]
+  [[ "$output" == *"dropped from the file: host.1 (machine 52:54:00:aa:01:01) is no longer listed: host.1.role = tch, host.1.name = web"* ]]
+}
+
+@test "define again: a line the launch's parser refuses fails the Define with its message and writes nothing" {
+  real_tree
+  run NC define name=lab interface=eth1
+  [ "$status" -eq 0 ]
+  printf 'launch.wait_vm = soon\n' >> "$T/base/launch/lab.conf"
+  cp "$T/base/launch/lab.conf" "$T/first.conf"
+  run --separate-stderr NC define name=lab interface=eth1 compute_machines=52:54:00:aa:01:01 replace=yes
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"launch.wait_vm"* ]]
+  cmp "$T/base/launch/lab.conf" "$T/first.conf"
 }
 
 @test "define: no password, token or credential is in the file" {

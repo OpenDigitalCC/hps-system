@@ -3,8 +3,8 @@ title {
 }
 top {
   Enter writes /srv/launch/NAME.conf (mode 0600); nothing is created or started.
-  Other settings take the default and stand in the file as # lines. Edit the file
-  with any editor if you prefer. A machine in neither list is left alone.
+  Lines you set by hand in an existing file (launch.*, other keys, a machine's)
+  are kept and listed in the output. A machine in neither list is left alone.
 }
 init { command: hps-menu-newcluster define-init }
 field {

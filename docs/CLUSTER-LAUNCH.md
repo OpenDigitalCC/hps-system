@@ -441,6 +441,19 @@ Define
   with `--define`. Every other key is a commented line with its default and a sentence on it. The file has `adopt = listed`.
   When the machines are not yet seen, the cluster alone is defined (see "The path" below).
 
+Define again keeps the hand edits
+: When `--define --replace` writes over an existing file, every setting that the old file has uncommented and that the form does
+  not ask is carried into the new file as it was: the cluster keys the form does not ask, `adopt`, every `launch.*` key
+  (`launch.key_server` once for each line), and, for a machine that is still listed under the same MAC, its `host.N.*` lines
+  renumbered to the machine's new number (name, address, disks, pool, `vm_*`, `profile`, `os`, `reserve`). A carried line wins
+  over the value the form would derive. A key the form asks (`name`, `dns_domain`, `interface`, `service_address`,
+  `dhcp_range_size`, `storage_network`, `pool`) takes the form's value; a key a person gave with `--set` takes that value. The
+  commented default line of a carried key is not written as well. The command prints one line for each carried setting
+  (`kept from the file: launch.wait_vm = 5400`) and one for each dropped (`dropped from the file: ...`): a machine no longer
+  listed, a storage-class line of a machine that is now compute-class, a key the form asked and left empty. The new text goes
+  through the launch's parser before anything is written: a carried line it refuses fails the command with its message and the
+  file stays as it was. A storage-class machine already in the file keeps its name and address in the menu.
+
 The path
 : A person follows these steps:
   1. Define the cluster. No machine is seen yet, so the file holds the cluster only.
@@ -461,6 +474,12 @@ Launch after a cluster-only launch
   `interface`, `service_address`, `dns_domain`, the DHCP range, the storage network and the rest), a file that still lists no
   machine, and an earlier record that holds neither field. Step 2 does not refuse a change of settings itself; this rule
   does, by the digest of the cluster keys.
+
+  The digest covers every key of the cluster that has a value, the keys the form does not ask too (`description`,
+  `audit_max_concurrent`, `network`), and does not cover the `launch.*` keys, `adopt` or the machines. A second Define that carries
+  those keys as they were therefore leaves the digest as it was, and a `launch.*` line added by hand between the two Defines does
+  not change it. A cluster key changed by hand between them does, and the refusal names it, for example
+  `(the cluster key changed: audit_max_concurrent)`. The record holds a digest of each key's value, never the value, for this.
 
 Check the plan
 : `--dry-run`.

@@ -621,12 +621,16 @@ The path a person follows:
 2. Check the plan, then Launch. The launch creates the cluster and starts its services, in the background.
 3. Power on the machines. They boot from the boot server and are offered.
 4. Define the cluster again. The form opens with the file's values and lists the machines seen, each in the list of its proposed
-   class; confirm or move them. Replace is `yes` when the form opens on a file.
+   class; confirm or move them. Replace is `yes` when the form opens on a file. A setting added to the file by hand since
+   the first Define (`launch.wait_vm`, `description`, `audit_max_concurrent`, the lines of a machine) is kept, and the output
+   lists each one.
 5. Launch. It goes on with the machines now in the file, from step 1, with no Restart and no typed word.
 6. Progress, as often as needed. A launch that stops resumes at its step with Launch.
 
 Launch goes on in step 5 because the recorded launch defined the cluster only and nothing failed in it; the launch says so in one
-line. Any other change of the file after a launch began is refused, and Restart begins again.
+line. Any other change of the file after a launch began is refused, and Restart begins again. A `launch.*` line added by hand
+between the two Defines does not change the cluster keys, so Launch still goes on. A cluster key changed by hand between them
+(for example `audit_max_concurrent`) is a real change: Launch refuses and names the key.
 
 Machines the boot server has seen
 : `hps-menu-newcluster define-seen`. The offered and the held machines, each with the class Define proposes. A machine whose
@@ -669,6 +673,17 @@ Define the cluster
   `replace`
   : `yes` or `no`, default `no`. The file of a cluster that exists is written anew only with `yes`; the old file is kept as
     `NAME.conf.previous`. When one file exists the form opens with `replace` set to `yes`.
+
+: Defining again keeps what a person set in the file by hand. Every uncommented setting of the old file that the form does not
+  ask is carried into the new file as it was: the cluster keys the form does not ask (`description`, `audit_max_concurrent`,
+  `network` and the rest), every `launch.*` key and `adopt`, and, for a machine that is still listed under the same MAC, its
+  `host.N.*` lines (name, address, disks, pool and the like), renumbered to the machine's new number. A line set by hand wins over
+  the value the form would derive. A key the form asks (`name`, `dns_domain`, `interface`, `service_address`, `dhcp_range_size`,
+  `storage_network`, `pool`) takes the form's value. The commented default line of a carried key is not written as well. The
+  output lists each carried line (`kept from the file: launch.wait_vm = 5400`) and each line dropped with the reason: a machine
+  no longer listed, a storage-class line of a machine that is now compute-class, a key the form asked and left empty. The new
+  file is read by the launch's own parser before it is written; a carried line the parser refuses fails the Define with the
+  parser's message and nothing is written. The old file stays as `NAME.conf.previous`.
 
 : Everything else takes the product's default. The file lists it as comments (a line that starts with `#`), each with a
   sentence on what it does, so a person removes the `#` to change one. A storage-class machine gets the host name

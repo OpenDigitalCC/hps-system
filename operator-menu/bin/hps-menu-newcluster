@@ -613,14 +613,34 @@ sub do_define {
     my $cidr = interface_address( $cl{interface} );
     my @storage = sort grep { $mac_class{$_} eq 'storage' } keys %mac_class;
     my @compute = sort grep { $mac_class{$_} eq 'compute' } keys %mac_class;
-    my @addr = @storage ? storage_addresses( $cidr, $cl{dhcp_range_size} // 100, scalar @storage, $cl{service_address} ) : ();
+    # a storage-class machine the file already lists keeps its name and address (a person may have set them); the others get the next free ones
+    my $old = -f $file ? read_definition($file) : undef;
+    my %was;
+    for my $h ( $old ? @{ $old->{hosts} } : () ) {
+        my $mac = defined $h->{mac} ? eval { mac_norm( $h->{mac} ) } : undef;
+        $was{$mac} = $h if defined $mac && ( $h->{role} // q{} ) eq 'sch-layer';
+    }
+    my @fresh = grep { !( $was{$_} && defined $was{$_}{address} ) } @storage;
+    my %used_name = map { $_->{name} => 1 } grep { defined $_->{name} } map { $was{$_} // () } @storage;
+    my @taken = ( $cl{service_address}, map { $was{$_}{address} } grep { $was{$_} && defined $was{$_}{address} } @storage );
+    my @fresh_addr = @fresh ? storage_addresses( $cidr, $cl{dhcp_range_size} // 100, scalar @fresh, grep { defined } @taken ) : ();
+    my %addr_of = map { $_ => ( $was{$_} && defined $was{$_}{address} ? $was{$_}{address} : shift @fresh_addr ) } @storage;
+    my %name_of;
+    my $next = 0;
+    for my $mac (@storage) {
+        if ( $was{$mac} && defined $was{$mac}{name} ) { $name_of{$mac} = $was{$mac}{name}; next }
+        my $nm;
+        do { $nm = sprintf( 'bsl-%03d', ++$next ) } while $used_name{$nm};
+        $used_name{$nm} = 1;
+        $name_of{$mac} = $nm;
+    }
     my @local = ( local_cmd(), 'launch', 'define', $name );
     push @local, '--replace' if $replace;
     push @local, '--set', "$_=$cl{$_}" for grep { defined $cl{$_} && $_ ne 'name' } qw(name dns_domain interface service_address dhcp_range_size storage_network);
     push @local, '--set', "name=$name";
     push @local, '--set', "pool=$a->{pool}" if defined $a->{pool};
     my @plan = map { [ $_, 'compute' ] } @compute;
-    for my $i ( 0 .. $#storage ) { push @plan, [ $storage[$i], 'storage', sprintf( 'bsl-%03d', $i + 1 ), $addr[$i] ] }
+    push @plan, [ $_, 'storage', $name_of{$_}, $addr_of{$_} ] for @storage;
     push @local, '--machine', ( $_->[1] eq 'storage' ? "$_->[0]=storage,name=$_->[2],address=$_->[3]" : "$_->[0]=compute" ) for @plan;
     my $rc = status_of( system(@local) );
     return $rc if $rc;
