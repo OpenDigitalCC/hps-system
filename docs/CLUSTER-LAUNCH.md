@@ -314,7 +314,11 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
       then restarts it once through its layer host, `hps-bootstrap host-vm-stop NAME VMNAME --apply` and then
       `hps-bootstrap host-vm-start NAME VMNAME --apply`, says that it did so, and waits the rest of the time. A stop that
       fails is noted and the start is tried anyway; a failing start fails the step. A VM that still has no audit then
-      fails the step as before. The dry run says what it would do (`would restart it once: ...`) and runs neither verb.
+      fails the step as before. A VM that asked for its audit boot since it was adopted (its `audit_started_at` is
+      newer than its `adopted_at`) is loading or running the audit image and is never restarted: the audit files are
+      about 1.5 GB and a slow path (a nested test set) needs more than half an hour for them, so a restart would only
+      throw the download away. The launch says so and waits the rest of the time; give `launch.wait_vm` a larger
+      value where the download is slow. The dry run says what it would do (`would restart it once: ...`) and runs neither verb.
 16. `pool`
     : For each storage host VM: `hps-storage VMHOST create POOL --disk virtio-VMNAME-d1 [--disk virtio-VMNAME-d2 ...]`.
       Skipped when `hps-storage VMHOST status --json` reports the pool. Status exits 3 with "pool 'NAME' is not imported"

@@ -1601,7 +1601,23 @@ sub step_storagevm {
             $first = 120 if $first < 120;
             $first = $wait if $first > $wait;
             my $ok = $self->wait_until( $first, $audited, "the audit of the VM $vm ($mac)" );
+            my $restarted = 0;
+            # A VM that asked for its audit boot since it was adopted is loading or running the audit image (a slow network
+            # makes that long): a restart would only throw the download away. Only a VM that has not asked is restarted.
+            my $busy;
             unless ($ok) {
+                my $x  = $self->show_host($mac);
+                my $xi = $x ? identity($x) : {};
+                my $au = stamp_epoch( $xi->{audit_started_at} );
+                my $ad = stamp_epoch( $xi->{adopted_at} );
+                $busy = defined $au && ( !defined $ad || $au >= $ad ) ? $self->{now}->() - $au : undef;
+            }
+            if ( !$ok && defined $busy ) {
+                $self->note( "the VM $vm ($mac) has no audit after $first seconds, and it asked for its audit boot " . age_text($busy) . ' ago: it is loading or running the audit image, so it is not restarted' );
+                $ok = $self->wait_until( $wait - $first, $audited, "the audit of the VM $vm ($mac)" );
+            }
+            elsif ( !$ok ) {
+                $restarted = 1;
                 my $lname = $self->layer_name($h);
                 my @stop  = ( 'hps-bootstrap', 'host-vm-stop',  $lname, $vm, '--apply' );
                 my @start = ( 'hps-bootstrap', 'host-vm-start', $lname, $vm, '--apply' );
@@ -1612,7 +1628,7 @@ sub step_storagevm {
                 $self->fail_step( "host-vm-start of $vm on $lname failed (exit $rt->{rc}) when the launch restarted it for want of an audit", verb => \@start, out => $rt->{out}, refused => $rt->{rc} == 3 ) if $rt->{rc} != 0;
                 $ok = $self->wait_until( $wait - $first, $audited, "the audit of the VM $vm ($mac) after its restart" );
             }
-            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac), although the launch restarted it once. Read its console with hps-bootstrap host-vm-console " . $self->layer_name($h) . " $vm, reset it (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again." . $self->console_text( $self->layer_name($h), $vm ) ) unless $ok;
+            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac), " . ( $restarted ? 'although the launch restarted it once' : 'although it asked for its audit boot (a slow download needs a longer launch.wait_vm)' ) . ". Read its console with hps-bootstrap host-vm-console " . $self->layer_name($h) . " $vm, reset it (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again." . $self->console_text( $self->layer_name($h), $vm ) ) unless $ok;
             my @os = $self->starters;
             $self->fail_step('no operating system: synchronise a starter (hps-starter sync)') unless @os;
             my @argv = ( 'hps-onboard', 'assign', $mac, '--type', 'SCH', '--profile', 'STARTER', '--os', $os[-1] );

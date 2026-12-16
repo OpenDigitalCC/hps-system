@@ -135,6 +135,7 @@ sub handle {
         return ok_out( $json->encode( { mac => $h->{mac}, state => $h->{state}, identity => { STATE => $h->{state}, ( $h->{TYPE} ? ( TYPE => $h->{TYPE} ) : () ),
             ( $h->{HOSTNAME} ? ( HOSTNAME => $h->{HOSTNAME} ) : () ), ( $h->{paired} ? ( ctrl_exec_paired => 1797339152 ) : () ),
             ( map { defined $h->{$_} ? ( $_ => $h->{$_} ) : () } qw(assigned_at last_boot_at pair_fetch_at pair_window_at pair_failed_at pair_reboots) ),
+            ( $self->{audit_boot_seen} && defined $h->{adopted_at} ? ( adopted_at => $h->{adopted_at}, audit_started_at => $h->{adopted_at} + 1 ) : () ),
             %{ $self->{seen}{ mk( $h->{mac} ) } // {} } }, init_ok => $h->{init_ok} } ) );
     }
     if ( $line =~ /\Ahps-onboard roles (\S+) --json\z/ ) {
@@ -1053,6 +1054,16 @@ for my $c (@S2FAILS) {
     is( $g->count(qr/\Ahps-bootstrap host-vm-console bsl-001 sch-1 --lines 15\z/), 1, '  and reads the console once, 15 lines' );
     like( $out2, qr/The last 15 lines of the console of sch-1 \(hps-bootstrap host-vm-console bsl-001 sch-1\):\nsch-1 console line 6\n.*sch-1 console line 20\b/s, '  the failure ends with the last 15 lines of it' );
     unlike( $out2, qr/console line 5\b/, '  and no more' );
+}
+{
+    # a VM that asked for its audit boot since its adoption is loading the audit image: never restarted (a restart loses the download)
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 2 );
+    $g->{audit_boot_seen} = 1;
+    my ( $rc2, $out2 ) = launch( file_text( hosts => \@SCH2 ), $g, wait_vm => 600 );
+    is( $rc2, 1, 'a VM that asked for its audit boot and has no audit in time: the step fails' ) or diag $out2;
+    is( $g->count(qr/\Ahps-bootstrap host-vm-(?:stop|start) /), 0, '  and it is not restarted' );
+    like( $out2, qr/it asked for its audit boot \S+.* ago: it is loading or running the audit image, so it is not restarted/, '  the launch says why' );
+    like( $out2, qr/although it asked for its audit boot \(a slow download needs a longer launch\.wait_vm\)/, '  and the failure names launch.wait_vm' );
 }
 {
     my $g = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 2 );
