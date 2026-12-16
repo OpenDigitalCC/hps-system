@@ -626,7 +626,7 @@ sub do_define {
     return $rc if $rc;
     print "\nThe cluster $name: ", scalar(@compute), ' compute-class and ', scalar(@storage), " storage-class machine(s).\n";
     printf "  %-17s %-14s %s\n", $_->[0], $_->[1] eq 'storage' ? 'storage-class' : 'compute-class', $_->[1] eq 'storage' ? "$_->[2] at $_->[3]" : q{} for @plan;
-    print "  No machine is listed: the cluster alone is defined. Power the machines on, then Define again (they are listed then).\n" unless @plan;
+    print "  No machine is listed: the cluster alone is defined. Launch creates it; power the machines on, Define again (it lists them) and Launch again, which goes on with them.\n" unless @plan;
     print "\nThe file is $file\n";
     print "Every other setting takes the product's default and stands in the file as a line that starts with #. Edit the file with any editor to change one.\n";
     print "Next: Check the plan, then Launch.\n";

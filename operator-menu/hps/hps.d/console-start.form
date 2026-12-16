@@ -2,9 +2,9 @@ title {
   Launch the cluster
 }
 top {
-  Enter asks to confirm, then starts the launch in the background (an hour or
-  more). It goes on when this menu, the terminal or the browser is closed.
-  Progress shows where it is; a stopped launch resumes at its step.
+  Enter asks to confirm, then starts the launch in the background; it goes on
+  when the menu, terminal or browser is closed. A launch that stopped resumes.
+  A cluster launched with no machines goes on after Define lists them.
 }
 init { command: hps-menu-newcluster name-init }
 field {

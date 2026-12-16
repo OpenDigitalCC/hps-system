@@ -2170,6 +2170,26 @@ sub clear_state {
 
 #--- the run ------------------------------------------------------------------------------------------------------------------------
 
+# cluster_digest(DEF): the digest of the keys of the cluster of a file (not its machines, not its launch keys)
+sub cluster_digest {
+    my ($def) = @_;
+    my $c = $def->{cluster} // {};
+    return Digest::SHA::sha256_hex( join( "\n", map { "$_=$c->{$_}" } sort keys %{$c} ) );
+}
+
+# superseded(STATE): true when the changed file may replace the record. The record was made from a file that listed no machine (the
+# cluster alone was defined), nothing failed in it, its cluster keys are those of this file, and this file lists machines. A record
+# that does not hold the number of machines or the digest of the cluster keys (an earlier record) is never superseded.
+sub superseded {
+    my ( $self, $state ) = @_;
+    my $def = $self->{def};
+    return 0 unless $state && ref $state->{steps} eq 'HASH';
+    return 0 unless defined $state->{hosts} && $state->{hosts} == 0 && defined $state->{cluster_digest};
+    return 0 unless $state->{cluster_digest} eq cluster_digest($def);
+    return 0 if grep { ( $_->{status} // q{} ) eq 'failed' } values %{ $state->{steps} };
+    return scalar @{ $def->{hosts} } > 0 ? 1 : 0;
+}
+
 # refusal(STATE, %o): the text of the reason a launch is not started (nothing to continue, the file changed since the record), or undef
 sub refusal {
     my ( $self, $state, %o ) = @_;
@@ -2178,7 +2198,7 @@ sub refusal {
     if ( $o{continue} && ( !$state || $state->{finished} ) ) {
         return 'no unfinished launch is recorded for the cluster ' . $def->{cluster}{name} . ' (' . $self->state_path . '): run the launch without --continue';
     }
-    if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} && !defined $o{from} ) {
+    if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} && !defined $o{from} && !$self->superseded($state) ) {
         return 'the file has changed since the launch that is recorded (' . $self->state_path . "): --restart discards the record and starts again; --from-step N runs from a step on";
     }
     return;
@@ -2224,9 +2244,16 @@ sub _run {
             $self->say_line($why);
             return $self->finish( [], $EXIT{refused}, 'refused', undef );
         }
+        if ( $state && !defined $o{from} && ( $state->{digest} // q{} ) ne ( $def->{digest} // q{} ) && $self->superseded($state) ) {
+            $self->say_line('the recorded launch defined the cluster only; this launch goes on with the machines now in the file');
+            $state = undef;
+            $self->clear_state unless $self->{dry_run};
+        }
     }
     $state ||= { version => 3, name => $def->{cluster}{name}, digest => $def->{digest}, steps => {}, started => $self->stamp };
     $state->{digest} = $def->{digest};
+    $state->{hosts} = scalar @{ $def->{hosts} };
+    $state->{cluster_digest} = cluster_digest($def);
     $state->{version} = 3;
     $self->{state} = $state;
     my $failed;
@@ -2652,7 +2679,9 @@ sub status_report {
     push @o, "  file      $def->{path}";
     push @o, "  record    $rec", "  log       $log";
     if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} ) {
-        push @o, '  The file has changed since the launch that is recorded: Launch refuses it. Restart discards the record and starts again.';
+        push @o, ( bless { def => $def }, __PACKAGE__ )->superseded($state)
+            ? '  The recorded launch defined the cluster only. The file now lists machines: Launch goes on with them, from step 1, and replaces the record.'
+            : '  The file has changed since the launch that is recorded: Launch refuses it. Restart discards the record and starts again.';
     }
     push @o, q{}, 'Steps';
     for my $s (@STEPS) {
@@ -2685,6 +2714,9 @@ sub status_report {
             push @o, q{}, "What the record says of step $failed", '  ' . redact( $rows{$failed}{detail} // 'no detail' );
         }
         push @o, q{}, "Launch resumes at step $failed: the steps that finished are not run again. Put the cause right first. Restart discards the record and begins at step 1.";
+    }
+    elsif ( !$running && $state && defined $state->{hosts} && $state->{hosts} == 0 && $state->{finished} ) {
+        push @o, q{}, 'This launch defined the cluster only. Power on the machines, Define the cluster again (it lists them), then Launch: it goes on with the machines from step 1, with no Restart.';
     }
     elsif ( !$running && $state && !$state->{finished} ) {
         push @o, q{}, 'Launch resumes after the last step that finished. Restart discards the record and begins at step 1.';

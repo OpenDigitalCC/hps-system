@@ -268,4 +268,99 @@ EOS
     like( $t, qr/Launch resumes after the last step that finished/, '  and Launch resumes' );
 }
 
+#--- a launch of the cluster alone goes on with the machines now in the file ---------------------------------------------------------------
+
+{
+    my $n = 0;
+    my $mk = sub { my ($t) = @_; my $p = "$d/sup" . $n++ . '.conf'; spit( $p, $t ); my ($df) = HPS::ClusterLaunch::parse_file($p); return $df };
+    my $base   = "name = c1\ninterface = eth1\nservice_address = 192.0.2.2\n";
+    my $host   = "host.1.mac = 02:00:00:00:01:01\nhost.1.role = tch\n";
+    my $alone  = $mk->($base);
+    my $listed = $mk->( $base . $host );
+    my $state  = sub {
+        my (%o) = @_;
+        return { version => 3, name => 'c1', finished => 1, digest => $alone->{digest}, hosts => 0, cluster_digest => HPS::ClusterLaunch::cluster_digest($alone),
+            steps => { 1 => { name => 'check', status => 'ok' }, 2 => { name => 'create', status => 'ok' } }, %o };
+    };
+    my $try = sub { my ( $def, $st, %o ) = @_; my $l = HPS::ClusterLaunch->new( def => $def, config_base => "$d/cfg3" ); my $r = $l->refusal( $st, %o ); return ( $r, $l->superseded($st) ) };
+
+    my ( $why, $sup ) = $try->( $listed, $state->() );
+    ok( !defined $why && $sup, 'the rule: a record of a file with no machine, nothing failed, the same cluster keys, a file that lists machines: not refused, the record is superseded' );
+    ( $why, $sup ) = $try->( $listed, $state->( finished => 0 ) );
+    ok( !defined $why && $sup, '  an unfinished record with no failed step is the same' );
+    ( $why, $sup ) = $try->( $listed, $state->( hosts => 1 ) );
+    like( $why, qr/the file has changed/, 'a record made from a file with machines: refused as before' );
+    ( $why, $sup ) = $try->( $listed, $state->( steps => { 1 => { status => 'ok' }, 2 => { status => 'failed' } } ) );
+    like( $why, qr/the file has changed/, 'a record with a failed step: refused' );
+    for my $change ( 'name = c2', 'interface = eth2', 'service_address = 192.0.2.9', 'dns_domain = other.test', 'dhcp_range_size = 50' ) {
+        ( my $k = $change ) =~ s/ .*//;
+        ( my $t = $base . $host ) =~ s/^\Q$k\E = .*\n//m;
+        my $def = $mk->( $t . "$change\n" );
+        ( $why, $sup ) = $try->( $def, $state->() );
+        like( $why, qr/the file has changed/, "a change of the cluster key $k: refused" );
+    }
+    my $same = $mk->( $base . "# a comment\n" );
+    ( $why, $sup ) = $try->( $same, $state->() );
+    like( $why, qr/the file has changed/, 'a changed file that still lists no machine: refused' );
+    my $old = $state->();
+    delete @{$old}{qw(hosts cluster_digest)};
+    ( $why, $sup ) = $try->( $listed, $old );
+    like( $why, qr/the file has changed/, 'an earlier record with neither field: refused (the old behaviour)' );
+    $old = $state->();
+    delete $old->{cluster_digest};
+    ( $why, $sup ) = $try->( $listed, $old );
+    like( $why, qr/the file has changed/, '  and one with only the number of machines' );
+    ( $why, $sup ) = $try->( $listed, $state->(), from => 3 );
+    ok( !defined $why, '--from-step still overrides' );
+    ( $why, $sup ) = $try->( $listed, $state->(), continue => 1 );
+    like( $why, qr/no unfinished launch is recorded/, '--continue on a finished record is still refused' );
+
+    # through the command: the line, the record replaced, nothing recorded by a dry run
+    my $cfg = "$d/cfg4";
+    spit( "$d/runner2", <<'EOS' );
+#!/bin/bash
+case "$*" in
+  "hps-menu-newcluster state --plain") echo unconfigured ;;
+  "hps-pins list --json") echo '[{"pin":"p","profiles":["audit"]}]' ;;
+  "hps-starter list --json") echo '[{"os":"nixos","version":"26.05"}]' ;;
+  *) echo ok ;;
+esac
+EOS
+    chmod 0755, "$d/runner2";
+    my %env = ( HPS_CLUSTER_LAUNCH_RUNNER => "$d/runner2", HPS_CONFIG_BASE => $cfg, HPS_CLUSTER_LAUNCH_POLL_SECONDS => '0.2' );
+    my $f = "$d/go.conf";
+    spit( $f, $base );
+    my ( $rc, $out ) = cli( \%env, $f, '--to-step', '1' );
+    is( $rc, 0, 'a launch of the cluster alone, to step 1' ) or diag $out;
+    my $rec = JSON::PP->new->decode( slurp("$cfg/launch/c1.json") );
+    is_deeply( [ $rec->{hosts}, $rec->{cluster_digest} eq HPS::ClusterLaunch::cluster_digest($alone) ? 1 : 0 ], [ 0, 1 ], '  the record holds the number of machines and the digest of the cluster keys' );
+    spit( $f, $base . $host );
+    ( $rc, $out ) = cli( \%env, $f, '--dry-run', '--to-step', '1' );
+    is( $rc, 0, 'a dry run of the file that lists machines' ) or diag $out;
+    like( $out, qr/^the recorded launch defined the cluster only; this launch goes on with the machines now in the file$/m, '  says the one line' );
+    is( JSON::PP->new->decode( slurp("$cfg/launch/c1.json") )->{hosts}, 0, '  and leaves the record as it was' );
+    ( $rc, $out ) = cli( \%env, $f, '--to-step', '1' );
+    is( $rc, 0, 'the launch of the file that lists machines is not refused' ) or diag $out;
+    like( $out, qr/^the recorded launch defined the cluster only; this launch goes on with the machines now in the file$/m, '  and says the line' );
+    like( $out, qr/^step 1 check \.\.\. ok/m, '  and runs from step 1' );
+    is( JSON::PP->new->decode( slurp("$cfg/launch/c1.json") )->{hosts}, 1, '  the record is replaced' );
+    ( $rc, $out ) = cli( \%env, $f, '--status' );
+    unlike( $out, qr/has changed/, '  and the file is no longer a changed file' );
+    spit( $f, $base );
+    ( $rc, $out ) = cli( \%env, $f, '--status' );
+    like( $out, qr/The file has changed since the launch that is recorded: Launch refuses it/, 'a file that drops the machines is a changed file' );
+
+    # progress words
+    my $st2 = $state->();
+    spit( "$cfg/launch/c1.json", JSON::PP->new->canonical->encode($st2) );
+    spit( $f, $base . $host );
+    ( $rc, $out ) = cli( \%env, $f, '--status' );
+    like( $out, qr/The recorded launch defined the cluster only\. The file now lists machines: Launch goes on with them, from step 1/, 'progress says Launch goes on when the file lists machines' );
+    spit( $f, $base );
+    $st2->{digest} = HPS::ClusterLaunch::parse_file($f) ? ( HPS::ClusterLaunch::parse_file($f) )[0]{digest} : q{};
+    spit( "$cfg/launch/c1.json", JSON::PP->new->canonical->encode($st2) );
+    ( $rc, $out ) = cli( \%env, $f, '--status' );
+    like( $out, qr/This launch defined the cluster only\. Power on the machines, Define the cluster again/, 'progress of a cluster-only launch says to power on, Define again and Launch' );
+}
+
 done_testing();

@@ -100,6 +100,11 @@ parse() {
   grep -q 'closed' "$TREE/hps.d/console-start.form"
 }
 
+@test "the path of a cluster launched with no machines is said in the Launch and Progress forms" {
+  grep -q 'A cluster$' "$TREE/hps.d/console-start.form" || grep -q 'A cluster launched with no machines goes on after Define lists them' "$TREE/hps.d/console-start.form"
+  grep -q 'launched with no machines it says to Define again and Launch' "$TREE/hps.d/console-progress.form"
+}
+
 # --- the Define form's init and pick-list ---
 
 @test "define-init: no file yet, the interface and the service address as New cluster gives them, the machines seen with a class each" {
@@ -285,6 +290,7 @@ EOF
   run NC define name=lab interface=eth1
   [ "$status" -eq 0 ]
   [[ "$output" == *"No machine is listed: the cluster alone is defined."* ]]
+  [[ "$output" == *"Define again (it lists them) and Launch again, which goes on with them."* ]]
 }
 
 @test "define: no password, token or credential is in the file" {

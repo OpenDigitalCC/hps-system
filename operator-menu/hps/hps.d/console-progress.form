@@ -3,8 +3,8 @@ title {
 }
 top {
   Says whether the launch runs or ended, lists the steps, shows the end of the
-  log and, for a stopped launch, what it printed; Launch resumes there.
-  Reads only: look as often as you like.
+  log and what a stopped launch printed; Launch resumes there. For a cluster
+  launched with no machines it says to Define again and Launch.
 }
 init { command: hps-menu-newcluster name-init }
 field {

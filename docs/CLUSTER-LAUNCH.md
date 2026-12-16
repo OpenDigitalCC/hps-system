@@ -439,7 +439,28 @@ Define
   compute-class. A storage-class machine gets the name `bsl-001`, `bsl-002` in order and an address from the top of the part
   of the network that the DHCP range leaves free, going down. The form writes `BASE/launch/NAME.conf` (`/srv/launch/NAME.conf`)
   with `--define`. Every other key is a commented line with its default and a sentence on it. The file has `adopt = listed`.
-  When the machines are not yet seen, the cluster alone is defined; Define again, once they are powered on, lists them.
+  When the machines are not yet seen, the cluster alone is defined (see "The path" below).
+
+The path
+: A person follows these steps:
+  1. Define the cluster. No machine is seen yet, so the file holds the cluster only.
+  2. Launch. This creates the cluster and starts its services (steps 1 to 3 and the rest, with no machine to take).
+  3. Power on the machines. They boot from the boot server and are offered.
+  4. Define the cluster again. The form opens with the file's values and lists the machines seen, each with a proposed
+     class; confirm or change the classes. Set Replace to yes (the form does this when it opens on a file).
+  5. Launch. It goes on with the machines now in the file, with no Restart and no typed word.
+  6. Progress, as often as needed; a launch that stops resumes with Launch.
+
+Launch after a cluster-only launch
+: The record of a launch holds the number of machines of its file (`hosts`) and a digest of the keys of the cluster
+  (`cluster_digest`). A launch whose record was made from a file with no machine, with no failed step, goes on with a changed
+  file that lists machines and has the same cluster keys: the record is replaced and the launch runs from step 1, and says
+  `the recorded launch defined the cluster only; this launch goes on with the machines now in the file`. Steps 1 to 3 find the
+  cluster as it is and change nothing (step 2 lists differences and changes none). Every other changed file is refused as
+  before: a record with machines, a record with a failed step, a change of any cluster key (`name`, `network`,
+  `interface`, `service_address`, `dns_domain`, the DHCP range, the storage network and the rest), a file that still lists no
+  machine, and an earlier record that holds neither field. Step 2 does not refuse a change of settings itself; this rule
+  does, by the digest of the cluster keys.
 
 Check the plan
 : `--dry-run`.

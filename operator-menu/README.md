@@ -612,9 +612,21 @@ Save the cluster as it is to a definition file
 # Define and launch a cluster
 
 The second item of the top menu, for a person who defines a cluster and launches it from the menu, in the terminal (`hps-console`)
-or in a browser (`ccfe-web`, "The menu in a browser"). The path is: power on the machines, Define, Check the plan, Launch,
-Progress. The definition file is the one `hps-cluster-launch` reads (`docs/CLUSTER-LAUNCH.md`); the form writes it and a person may
-write or edit it with any editor instead.
+or in a browser (`ccfe-web`, "The menu in a browser"). The definition file is the one `hps-cluster-launch` reads
+(`docs/CLUSTER-LAUNCH.md`); the form writes it and a person may write or edit it with any editor instead.
+
+The path a person follows:
+
+1. Define the cluster. No machine is seen yet, so the file holds the cluster only.
+2. Check the plan, then Launch. The launch creates the cluster and starts its services, in the background.
+3. Power on the machines. They boot from the boot server and are offered.
+4. Define the cluster again. The form opens with the file's values and lists the machines seen, each in the list of its proposed
+   class; confirm or move them. Replace is `yes` when the form opens on a file.
+5. Launch. It goes on with the machines now in the file, from step 1, with no Restart and no typed word.
+6. Progress, as often as needed. A launch that stops resumes at its step with Launch.
+
+Launch goes on in step 5 because the recorded launch defined the cluster only and nothing failed in it; the launch says so in one
+line. Any other change of the file after a launch began is refused, and Restart begins again.
 
 Machines the boot server has seen
 : `hps-menu-newcluster define-seen`. The offered and the held machines, each with the class Define proposes. A machine whose
@@ -679,7 +691,7 @@ Launch the cluster
   session of its own, with its output in the log beside the record, so it continues when the menu, the terminal or the browser
   session ends. The command returns at once and prints the process number and the log path. A launch that stopped resumes at the
   step that stopped it: the launch does that by itself, so the same item is the resume. A second launch of one cluster is
-  refused while one runs (exit 3); a file that changed since the record is refused, and Restart begins again.
+  refused while one runs (exit 3); a file that changed since the record is refused (except the case of step 5 above), and Restart begins again.
 
 Progress of the launch
 : `hps-cluster-launch FILE --status`. It says whether the launch is running (with its process) or ended (finished, stopped at
