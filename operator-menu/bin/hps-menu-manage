@@ -78,6 +78,10 @@ sub lead {
     return if has( '--dry-run', @a );
     my $verb = $tool eq 'hps-storage' ? ( $a[1] // q{} ) : ( $a[0] // q{} );
     my $force = has( '--force', @a );
+    if ( $tool eq 'hps-node' && $verb eq 'power-off' && has( '--restart', @a ) ) {
+        my $h = ( grep { !/\A--/ } @a[ 1 .. $#a ] )[0] // q{};
+        return "Restarting $h cleanly: its machines are stopped, its storage is taken down, then it starts again from its disk.";
+    }
     if ( $tool eq 'hps-node' && $verb eq 'power-off' ) {
         return "Powering off $a[1] cleanly: its machines are stopped, its storage is taken down, then the power is switched off. It stays off until it is powered on.";
     }

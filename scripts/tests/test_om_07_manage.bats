@@ -187,6 +187,9 @@ gate_setup() {
   run MANAGE hps-node power-off sch-001
   [[ "${lines[0]}" == "Powering off sch-001 cleanly: its machines are stopped, its storage is"* ]]
   [ "$(argv 1)" = '["--timeout","2000","hps-node","power-off","sch-001"]' ]
+  run MANAGE hps-node power-off sch-001 --restart
+  [[ "${lines[0]}" == "Restarting sch-001 cleanly: "* ]]
+  [ "$(argv 2)" = '["--timeout","2000","hps-node","power-off","sch-001","--restart"]' ]
   local flat
   run MANAGE hps-workload destroy web-1
   [[ "${lines[0]}" == "Destroying workload web-1. Its machines and their disks are destroyed"* ]]

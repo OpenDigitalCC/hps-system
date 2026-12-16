@@ -247,6 +247,8 @@ my @CASES = (
     [ 'leg back, no wipe',    [qw(hps-storage sch-001 pool-attach c1 ata-SSD_B)],       undef ],
     [ 'drain, no migrate',    [qw(hps-workload drain sch-001 --no-migrate)],            qr/\ADraining sch-001\./ ],
     [ 'host VM start, apply', [qw(hps-bootstrap host-vm-start sch-001 vm-1 --apply)],   undef ],
+    [ 'power-off, restart',   [qw(hps-node power-off sch-001 --restart)],               qr/\ARestarting sch-001 cleanly: its machines are stopped/ ],
+    [ 'power-off, restart, force-after', [qw(hps-node power-off sch-001 --restart --force-after 300)], qr/\ARestarting sch-001 cleanly/ ],
 );
 for my $c (@CASES) {
     my ( $name, $argv, $lead ) = @{$c};
@@ -292,6 +294,10 @@ for my $c (@CASES) {
     is( $grc, 2, 'the gate refuses hps-bmc off (closed to the operator role by design)' );
     ( $grc, $gout ) = run_gate( 'hps-bmc', undef, 'reset', 'sch-001' );
     is( $grc, 2, 'and hps-bmc reset' );
+    ( $grc, $gout ) = run_gate( 'hps-node', undef, 'power-off', 'sch-001', '--restart' );
+    is( $grc, 0, 'the gate admits hps-node power-off --restart (a plain option, as --force-after)' ) or diag $gout;
+    ( $grc, $gout ) = run_gate( 'hps-node', undef, 'power-off', 'sch-001', '--restart;reboot' );
+    is( $grc, 2, 'and still refuses an option that is not a plain token' );
     ( $grc, $gout ) = run_gate( 'hps-tenant-admin', undef, 'login-issue', 'acme', 'ci' );
     is( $grc, 2, 'and hps-tenant-admin login-issue (a login is issued with hps-tenant-login-issue)' );
     ( $grc, $gout ) = run_gate( 'hps-workload', undef, 'destroy', 'web 1' );

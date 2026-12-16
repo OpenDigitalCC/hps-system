@@ -423,7 +423,8 @@ the next update writes it: an update after a confirmed one writes the other slot
 hps-bootstrap update bsl1                        # the dry run: every check, the image fetched and checked, nothing written
 hps-bootstrap update bsl1 --apply                # the slot that is not running, written; the menu armed
 hps-bootstrap disk-show bsl1                     # the slots: running, default, on trial, image of each
-# restart the host from its disk: it starts the new slot once; init confirms it when it has finished
+# restart the host from its disk: it starts the new slot once; init confirms it when it has finished.
+# Remotely: hps-node power-off bsl1 --restart (orderly, returns before the host goes down, not marked powered off)
 hps-bootstrap update bsl1 --rollback --apply     # the previous slot is the default again
 ```
 

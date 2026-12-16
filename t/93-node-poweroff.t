@@ -59,6 +59,52 @@ sub node {
     is($f->{reg}->host_get($mac, 'powered_off_at'), 1_800_000_000, 'powered_off_at is recorded (epoch of the verb)');
 }
 
+# --- without restart the node script is called with no arguments (nothing changes)
+{
+    my ($n, $f) = node(bmc => FakeBmc->new(status => ['off']));
+    $n->power_off;
+    is_deeply([ map { $_->{args} } $f->{ce}->calls ], [ [] ], 'power-off: node-poweroff gets no arguments');
+}
+
+# --- restart: the same orderly shutdown, node-poweroff --restart, no powered_off_at, no BMC, no wait
+{
+    my ($n, $f, $bmc, $log) = node(bmc => FakeBmc->new(status => ['on']));
+    my $r = $n->power_off(restart => 1, force_after => 0);
+    is($r->{result}, 'restart', 'restart: result restart');
+    is($HPS::Node::CODE{ $r->{result} }, 0, 'restart: exit 0');
+    is(join(',', $f->{ce}->scripts), 'node-poweroff', 'restart: the node script is called');
+    is_deeply([ map { $_->{args} } $f->{ce}->calls ], [ ['--restart'] ], 'restart: with --restart');
+    is($f->{reg}->host_get($mac, 'storage_state'), 'down', 'restart: storage down was run first');
+    ok(!$f->{reg}->host_exists($mac, 'powered_off_at'), 'restart: the host is NOT marked powered off');
+    is(scalar($bmc->calls), 0, 'restart: the BMC is neither read nor forced');
+    is(res($f), 'restart', 'restart: outcome recorded as restart');
+    like($r->{message}, qr/restart queued/, 'restart: says what happened');
+}
+
+# --- restart: the order and the refusals are those of power-off
+{
+    my ($n, $f) = node();
+    $f->{reg}->host_set($mac, 'storage_exports', [ { zvol => 'lab/enc/vm/a', iqn => 'iqn.2026-11.hps.lab:a', initiator => 'iqn.2026-11.hps:x', portal => '192.0.2.5' } ]);
+    $n->power_off(restart => 1);
+    is(join(',', $f->{ce}->scripts), 'iscsi-unexport,node-poweroff', 'restart: storage down runs before the node script');
+}
+{
+    my ($n, $f, $bmc) = node(ce => { rc => { 'iscsi-unexport' => 1 } });
+    $f->{reg}->host_set($mac, 'storage_exports', [ { zvol => 'lab/enc/vm/a', iqn => 'iqn.2026-11.hps.lab:a', initiator => 'iqn.2026-11.hps:x', portal => '192.0.2.5' } ]);
+    my $r = $n->power_off(restart => 1);
+    is($r->{result}, 'failed', 'restart: storage down fails: failed');
+    is(join(',', $f->{ce}->scripts), 'iscsi-unexport', 'restart: the node script is not called');
+    ok(!$f->{reg}->host_exists($mac, 'powered_off_at'), 'restart: no mark after a storage failure');
+}
+{
+    my ($n, $f) = node(ce => { rc => { 'node-poweroff' => 1 } });
+    my $r = $n->power_off(restart => 1);
+    is($r->{result}, 'failed', 'restart: node script failure: failed');
+    like($r->{message}, qr/node-poweroff exited 1/, 'restart: says so');
+    ok(!$f->{reg}->host_exists($mac, 'powered_off_at'), 'restart: no mark after a node failure');
+    is(res($f), 'failed', 'restart: recorded as failed');
+}
+
 # --- a base host that holds no pool: storage down is skipped with one stated line, the power-off goes on
 {
     my ($n, $f, $bmc, $log) = node(nopool => 1, bmc => FakeBmc->new(status => [ 'on', 'off' ]));
@@ -307,7 +353,7 @@ sub hv { return "HOST-VM name=vm1 order=1 unit=active vm=$_[0] disks=1/1\nHOST-V
     is($r->{result}, 'inferred', 'parent unreadable: inferred from the agent and the address');
 }
 
-is_deeply({ %HPS::Node::CODE }, { off => 0, inferred => 0, failed => 1, forced => 6, "no-bmc" => 7, "not-done" => 8 }, "exit codes: a confirmed or inferred off is 0; no-bmc (wait ran out) is its own code");
+is_deeply({ %HPS::Node::CODE }, { off => 0, inferred => 0, restart => 0, failed => 1, forced => 6, "no-bmc" => 7, "not-done" => 8 }, "exit codes: a confirmed or inferred off is 0; no-bmc (wait ran out) is its own code");
 
 # --- the real BMC command wrapper: missing command, and a shim
 {
@@ -382,6 +428,18 @@ BMC
     local $ENV{FAKE_NODE_EXIT} = 1;
     ($rc, $out) = $run->('power-off', 'sch-001');
     is($rc, 1, 'cli: node script fails: 1');
+    delete $ENV{FAKE_NODE_EXIT};
+    ($rc, $out) = $run->('power-off', 'sch-001', '--bogus');
+    is($rc, 2, 'cli: an unknown option is a usage error');
+    unlink "$tmp/args";
+    local $ENV{FAKE_POWER} = 'on';    # a restart does not wait for the BMC to read off
+    ($rc, $out) = $run->('power-off', 'sch-001', '--restart');
+    is($rc, 0, 'cli: power-off --restart: 0 at once, the host still reads on');
+    like($out, qr/restart queued/, 'cli: says the restart is queued');
+    open(my $r, '<', "$tmp/args") or die;
+    like(join('', <$r>), qr/node-poweroff --restart/, 'cli: --restart reached the node script');
+    ($rc, $out) = $run->('power-off', '--restart', 'sch-001', '--force-after', '5');
+    is($rc, 0, 'cli: --restart with --force-after is accepted, in any order');
 }
 
 # --- default BMC command: the hps-bmc beside the tool, PATH only as fallback

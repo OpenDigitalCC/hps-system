@@ -333,7 +333,7 @@ Text above the fields
 |---|---|---|---|
 | Hosts, Power, Power state | `hps-bmc status HOST` | not needed | no |
 | Hosts, Power, Power on | `hps-bmc on HOST` | no dry run | yes |
-| Hosts, Power, Power off cleanly | `hps-node power-off HOST [--force-after SECONDS]` | no dry run | yes, first line names the host |
+| Hosts, Power, Power off cleanly | `hps-node power-off HOST [--force-after SECONDS]` (with `--restart`, through the operator API only, a clean restart) | no dry run | yes, first line names the host |
 | Hosts, Power, Force off through the BMC | `hps-bmc force-off HOST` | no dry run | yes, first line names the host |
 | Hosts, Power, Host VMs, list | `hps-bootstrap host-vm-list HOST` | not needed | no |
 | Hosts, Power, Host VMs, start and resume | `hps-bootstrap host-vm-start\|host-vm-resume HOST NAME [--any-reason] --apply` | yes, the same without `--apply` | yes |

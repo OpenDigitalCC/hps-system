@@ -45,7 +45,7 @@ use HPS::Workload::List ();
 our $DEFAULT_FORCE_AFTER = 120;
 
 # Result codes of power_off(): the CLI's exit status.
-our %CODE = (off => 0, inferred => 0, failed => 1, forced => 6, 'no-bmc' => 7, 'not-done' => 8);
+our %CODE = (off => 0, inferred => 0, restart => 0, failed => 1, forced => 6, 'no-bmc' => 7, 'not-done' => 8);
 
 # new(host => MAC|HOSTNAME, registry => $reg, storage => $obj (has run('down')),
 #     runner => $obj (call(mac, script, args)), bmc => $obj (run($action, $host)),
@@ -271,11 +271,20 @@ sub _pool_evidence ($self) {
     return;
 }
 
-# power_off(force_after => SECONDS): returns {result => off|forced|no-bmc|failed,
+# power_off(force_after => SECONDS, restart => 1): returns {result => off|forced|no-bmc|failed|restart,
 # message}. 'failed' means the node was not (confirmed) powered off by a clean
 # path and was not forced: the message says which step.
+#
+# restart => 1 is the same orderly shutdown (storage down, node-poweroff --restart: the node ends in
+# systemctl reboot, queued a few seconds ahead so the answer gets back first), but the host is NOT
+# marked powered off (it is coming back; powered_off_at would hide it from placement and the monitor,
+# and a host from its own disk does not clear it for 300 s) and nothing waits for it to go down: the BMC
+# is not read and never forced, and the call returns at once with result 'restart' (exit 0), so a boot
+# server that runs on the host itself gets its answer out before it stops. No key is recorded except
+# poweroff_last (result restart). force_after is accepted and unused.
 sub power_off ($self, %a) {
     my $host = $self->{host};
+    return $self->_restart(%a) if $a{restart};
     my ($force_after, $why) = defined $a{force_after} ? ($a{force_after}, 'given with --force-after') : $self->force_limit;
     $self->_log('info', "power-off $host: waits up to $force_after s before forcing: $why");
     my $pool_why = $self->_pool_evidence;
@@ -366,6 +375,41 @@ sub power_off ($self, %a) {
     $self->_open_not_done_issue("$host: the BMC accepted a force-off but the host still reads $state after $settle s",
         "hps-node power-off: not off after $force_after s, force-off accepted, BMC reads $state after $settle s; the host may still be running");
     return { result => 'not-done', message => "not off after $force_after s: the BMC accepted the force-off but did not carry it out, it still reads $state after $settle s (fault)" };
+}
+
+# _restart(): the restart form of power_off; see there.
+sub _restart ($self, %a) {
+    my $host = $self->{host};
+    $self->_log('info', "restart $host: storage down, then node-poweroff --restart (no powered_off_at mark; the BMC is not waited on)");
+    my $pool_why = $self->_pool_evidence;
+    my $ok = 1;
+    if (defined $pool_why) {
+        $self->_log('info', "restart $host: storage down ($pool_why)");
+        $ok = eval { $self->{storage}->run('down'); 1 };
+    } else {
+        $self->_log('info', "restart $host: no storage pool recorded and none imported (no storage_pool, storage_exports or storage_state up on the host record): storage down skipped");
+    }
+    unless ($ok) {
+        my $e = $@;
+        my $m = ref $e && $e->can('message') ? $e->message : $e;
+        $m =~ s/\s+\z//;
+        my $refused = ref $e && $e->can('kind') && $e->kind eq 'refused' ? 1 : 0;
+        $self->_log('error', "restart $host: storage down " . ($refused ? 'refused' : 'failed') . ": $m; the node is not restarted");
+        $self->_record('failed', "storage down: $m");
+        return { result => 'failed', message => $m, code => 3 } if $refused && $m =~ /\Adown refused for /;
+        return { result => 'failed', message => "storage down failed: $m" };
+    }
+    $self->_log('info', "restart $host: node-poweroff --restart");
+    my $r = $self->{runner}->call(mac => $self->{mac}, script => 'node-poweroff', args => ['--restart'], input => undef);
+    if ($r->{rc} != 0) {
+        my $last = (grep { length } split /\n/, ($r->{stderr} // ''))[-1] // '';
+        $self->_log('error', "restart $host: node-poweroff --restart exited $r->{rc}" . (length $last ? ": $last" : ''));
+        $self->_record('failed', "node-poweroff --restart exit $r->{rc}");
+        return { result => 'failed', message => "node-poweroff exited $r->{rc}" };
+    }
+    $self->_log('info', "restart $host: restart queued on the node; it stops its machines and storage, then reboots from its disk");
+    $self->_record('restart', 'restart queued on the node');
+    return { result => 'restart', message => 'restart queued on the node: it shuts down in order and starts again from its disk (not waited for; not marked powered off)' };
 }
 
 #=== net-up: host addresses on the storage and transit VLANs ====================
@@ -1166,6 +1210,8 @@ __END__
 HPS::Node - IPS-side node power control (power-off) and host VLAN addresses (net-up)
 
 =head1 SEQUENCE
+
+C<power_off> with C<restart =E<gt> 1> is the same orderly shutdown through C<node-poweroff --restart> (a reboot, not a poweroff), without the C<powered_off_at> mark, without waiting for the host to go down and without ever forcing it; it returns result C<restart>, exit 0.
 
 C<power_off>: C<HPS::Storage> C<down> (a failure stops here; the node is left
 alone; a refusal for running consumers returns the verb's message with code 3); ctrl-exec script C<node-poweroff>; then poll C<hps-bmc status HOST

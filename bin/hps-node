@@ -21,7 +21,7 @@ sub usage {
     print STDERR "hps-node: $msg\n" if $msg;
     print STDERR <<'USAGE';
 Usage:
-  hps-node power-off <host> [--force-after SECONDS]
+  hps-node power-off <host> [--restart] [--force-after SECONDS]
   hps-node net-up <host> [--dry-run] [--json] [--wait SECONDS]
   hps-node net-apply <host> [--dry-run] [--json] [--wait SECONDS]
   hps-node net-replug <host> [--dry-run] [--json] [--wait SECONDS]
@@ -60,6 +60,12 @@ layer host (the record has bootstrap_host) when the parent's host-vm-status repo
 both stay silent at two looks in a row ("no longer answers; no BMC, so off is inferred, not confirmed").
 A parent that answers decides alone. A host still up at the limit is reported as not confirmed.
 HPS_BMC_CMD names the BMC command (default hps-bmc).
+power-off --restart is the same orderly shutdown (storage down first, the same refusals and exit codes 1, 3 and 4,
+the node stops its machines and storage in order) but the node script is called as node-poweroff --restart and the node
+reboots from its disk instead of powering off. The node queues the reboot a few seconds ahead, so the verb returns
+before the host goes down (a boot server on the host itself gets its answer out). The host is NOT marked
+powered_off_at (it is coming back), the BMC is neither waited on nor forced, and --force-after is accepted and unused.
+Exit 0 means the restart was queued on the node, not that the host is up again; the host's agent answers again after the boot.
 Exit: 0 the node is off (the BMC reported Off, or with no BMC the parent reported the VM shut off or the
 agent and address went silent: the line says which), 1 failed (storage down or the node script
 failed, or the BMC force-off failed), 2 usage, 3 storage down refused (running consumers), 4 not found, 6 forced off through the BMC
@@ -557,8 +563,8 @@ sub main {
         shift @argv;
         return net_up(@argv);
     }
-    my $force_after;
-    GetOptionsFromArray(\@argv, 'force-after=i' => \$force_after) or return usage();
+    my ($force_after, $restart);
+    GetOptionsFromArray(\@argv, 'force-after=i' => \$force_after, 'restart' => \$restart) or return usage();
     $op      = shift @argv // return usage('operation required');
     return usage("unknown operation '$op'") unless $op eq 'power-off';
     my $host = shift @argv // return usage('host required');
@@ -566,7 +572,7 @@ sub main {
     return usage('--force-after must be 0 or more seconds') if defined $force_after && $force_after < 0;
     my $res = eval {
         my $n = HPS::Node->new(host => $host);
-        $n->power_off(defined $force_after ? (force_after => $force_after) : ());
+        $n->power_off(defined $force_after ? (force_after => $force_after) : (), ($restart ? (restart => 1) : ()));
     };
     return fail_from($@) unless $res;
     print "$host: $res->{message}\n";

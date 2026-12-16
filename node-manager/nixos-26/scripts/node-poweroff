@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# node-poweroff - power this node off cleanly.
+# node-poweroff - power this node off (or, with --restart, restart it) cleanly.
 #
 # ctrl-exec allowlisted node script. Queues `systemctl poweroff` a few seconds
 # from now (a transient timer, so this call returns and ctrl-exec can deliver
@@ -8,13 +8,18 @@
 # order; hps-shutdown-storage.service stops guests, mirrors, iSCSI and exports
 # the pools before the network goes (nix/modules/hps-common.nix).
 #
-# Usage: node-poweroff [--delay <seconds, 0-60, default 3>]
-# Last line on success: poweroff queued
+# With --restart the same orderly shutdown ends in `systemctl reboot` instead (the machine
+# comes back from its disk; hps-shutdown-storage.service runs for a reboot as for a poweroff).
+# The timer is then the unit hps-node-restart, so a restart and a poweroff never share a unit.
+#
+# Usage: node-poweroff [--restart] [--delay <seconds, 0-60, default 3>]
+# Last line on success: poweroff queued, or restart queued with --restart
 # Exit: 0 queued, 2 usage, 1 failed.
 
 set -euo pipefail
 
 DELAY=3
+RESTART=0
 
 log() {
   printf '[node-poweroff] %s\n' "$*" >&2
@@ -28,7 +33,7 @@ run() {
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: node-poweroff [--delay <seconds>]
+Usage: node-poweroff [--restart] [--delay <seconds>]
 Exit: 0 ok, 2 usage, 1 failed.
 USAGE
 }
@@ -36,6 +41,10 @@ USAGE
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --restart)
+        RESTART=1
+        shift
+        ;;
       --delay)
         [[ $# -ge 2 ]] || { usage; exit 2; }
         DELAY=$2
@@ -55,12 +64,20 @@ parse_args() {
 
 main() {
   parse_args "$@"
-  log "power-off requested; storage is quiesced by hps-shutdown-storage.service"
-  if ! run systemd-run --unit=hps-node-poweroff --on-active="${DELAY}s" systemctl poweroff; then
-    log "systemd-run failed; queuing poweroff without a delay"
-    run systemctl poweroff --no-block
+  local verb=poweroff unit=hps-node-poweroff word=power-off
+  if ((RESTART)); then
+    verb=reboot unit=hps-node-restart word=restart
   fi
-  printf 'poweroff queued\n'
+  log "$word requested; storage is quiesced by hps-shutdown-storage.service"
+  if ! run systemd-run --unit="$unit" --on-active="${DELAY}s" systemctl "$verb"; then
+    log "systemd-run failed; queuing $verb without a delay"
+    run systemctl "$verb" --no-block
+  fi
+  if ((RESTART)); then
+    printf 'restart queued\n'
+  else
+    printf 'poweroff queued\n'
+  fi
 }
 
 main "$@"

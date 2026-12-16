@@ -221,8 +221,13 @@ Held hosts and their assignment.
 
 Power and network of a node. `<host>` as above.
 
-`hps-node power-off <host> [--force-after SECONDS]`
-: Runs `hps-storage <host> down` first on a host that holds a pool, then stops the node and waits for the BMC to
+`hps-node power-off <host> [--restart] [--force-after SECONDS]`
+: With `--restart` the same orderly shutdown ends in a reboot from the host's disk instead of a power-off: the same
+  storage down and refusals (exit 3), then the node script `node-poweroff --restart`, which queues `systemctl reboot` a few seconds
+  ahead so the verb returns before the host goes down (a boot server that runs on the host gets its answer out). The host is NOT
+  marked `powered_off_at` (it is coming back), the BMC is neither waited on nor forced, `--force-after` is accepted and unused,
+  and `poweroff_last` gets result `restart`. Exit 0 means the restart was queued, not that the host is up again. After
+  `hps-bootstrap update HOST --apply` this restarts a layer host into the new slot. Without `--restart` everything below applies. Runs `hps-storage <host> down` first on a host that holds a pool, then stops the node and waits for the BMC to
   report Off. A host whose record has no `storage_pool`, no `storage_exports` and no `storage_state`
   of `up` holds no pool: the first output line after the limit says `no storage pool recorded and none
   imported ... storage down skipped`, no storage state is written, and the power-off goes on; a host

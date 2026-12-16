@@ -73,3 +73,40 @@ teardown() {
   FAKE_RUN_RC=1 FAKE_CTL_RC=1 run bash "$SCRIPT"
   [ "$status" -ne 0 ]
 }
+
+@test "--restart queues a timed systemctl reboot, never a poweroff" {
+  run bash "$SCRIPT" --restart
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "restart queued" ]
+  grep -qxF 'systemd-run --unit=hps-node-restart --on-active=3s systemctl reboot' "$SHIM_LOG"
+  run ! grep -q 'poweroff' "$SHIM_LOG"
+  run ! grep -q '^systemctl' "$SHIM_LOG"
+}
+
+@test "--restart takes --delay in either order" {
+  run bash "$SCRIPT" --delay 7 --restart
+  [ "$status" -eq 0 ]
+  grep -q -- '--on-active=7s systemctl reboot' "$SHIM_LOG"
+  : > "$SHIM_LOG"
+  run bash "$SCRIPT" --restart --delay 9
+  [ "$status" -eq 0 ]
+  grep -q -- '--on-active=9s systemctl reboot' "$SHIM_LOG"
+}
+
+@test "--restart: when the timer cannot be made it falls back to a non-blocking reboot" {
+  FAKE_RUN_RC=1 run bash "$SCRIPT" --restart
+  [ "$status" -eq 0 ]
+  grep -qxF 'systemctl reboot --no-block' "$SHIM_LOG"
+  run ! grep -q 'poweroff' "$SHIM_LOG"
+}
+
+@test "--restart: when both fail the exit is non-zero" {
+  FAKE_RUN_RC=1 FAKE_CTL_RC=1 run bash "$SCRIPT" --restart
+  [ "$status" -ne 0 ]
+}
+
+@test "--restart does not change the plain call: no restart word, poweroff only" {
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  run ! grep -q 'reboot\|hps-node-restart' "$SHIM_LOG"
+}
