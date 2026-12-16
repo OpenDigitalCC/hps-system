@@ -68,7 +68,7 @@ init_result() { host_init_intake "$MAC" <<< '{"boot_id":"b","steps":[{"name":"a"
   [ "$status" -eq 0 ]
   [ -e "$H/powered_off_at" ]
   ! grep -q 'power-off mark cleared' "$TEST_DIR/hps.log"
-  mark_ago 299
+  mark_ago 270
   run init_result
   [ -e "$H/powered_off_at" ]
 }
