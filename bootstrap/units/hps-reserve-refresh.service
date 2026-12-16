@@ -4,9 +4,20 @@ Documentation=file:///usr/local/share/doc/hps-bootstrap/BOOTSTRAP.md
 After=hps-layer-init.service hps-ips.service
 # A host that is only RAM-booted for its deployment has no bootstrap.conf and runs none of the layer's services.
 ConditionPathExists=/hps-persist/bootstrap.conf
+# The retries below are bounded: twelve starts in twenty minutes (one every 45 s, so about nine minutes), then the unit stays failed until the
+# timer's next run (30 minutes after the last start, which is outside the window).
+StartLimitIntervalSec=1200
+StartLimitBurst=12
 
 [Service]
 Type=oneshot
 # layer-init ran host-reserve-apply with the defaults, because the boot server it asks for the cluster keys
-# host_reserve_cpus and host_reserve_mem_mib was not up. A failure here is not one: the defaults stay.
-ExecStart=-/usr/local/sbin/host-reserve-apply
+# host_reserve_cpus and host_reserve_mem_mib was not up. A failure of the script itself (exit 1 or 2) is not one: the defaults stay.
+# HPS_RESERVE_RETRY_EXIT=75: when a read never reached the boot server, the script applies what it can, ends with 75 and is run again.
+# On a cold start of a host that runs the boot server itself the timer's first run (3 minutes after the boot) can come before it answers
+# (base-001, 2026-12-16: no role and no guest limit for 30 minutes). A run that finds a record made from the registry keeps it and ends 0.
+Environment=HPS_RESERVE_RETRY_EXIT=75
+ExecStart=/usr/local/sbin/host-reserve-apply
+SuccessExitStatus=1 2
+Restart=on-failure
+RestartSec=45

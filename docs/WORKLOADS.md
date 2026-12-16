@@ -1640,7 +1640,7 @@ names itself with `mac=` (`hps.mac=` of the kernel line, else `BOOT_NIC_MAC` of 
 The boot server honours `mac=` for that read only, and only when the address named no registered host; `TYPE` is not a
 secret, and a write over this channel is refused as before. When the `TYPE` is not read the roles are the image's
 (`BSL`), the `RESERVE` line carries no guest limit (`guest_mem_max_mib=-`), and `capacity` names the host as unreadable
-(exit 1) until the reserve is applied again: `hps-reserve-refresh.timer` does that every 30 minutes, and `hps-node
+(exit 1) until the reserve is applied again: `hps-reserve-refresh.service` does that again 45 s after a run that did not reach the boot server (up to 12 starts), then `hps-reserve-refresh.timer` every 30 minutes, and `hps-node
 bundle-refresh` brings a newer `host-reserve-apply` to the host. The boot server's `boot_manager.sh` is part of the
 IPS image, so the layer's boot server needs the new image (or its `boot_manager.sh`) as well.
 

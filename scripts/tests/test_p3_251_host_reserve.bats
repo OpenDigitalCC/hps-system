@@ -127,6 +127,63 @@ setprop() { grep '^systemctl set-property' "$SHIM_LOG"; }
   [[ "${lines[-1]}" == "HOST-RESERVE roles=SCH,TCH roles_from=image "* ]]
 }
 
+# Cold start of a layer host that runs the boot server itself (base-001, 2026-12-16): the first run came before the boot server answered, said
+# "no TYPE assigned" and left no role and no guest limit for 30 minutes.
+@test "the boot server did not answer: said as such (not 'no TYPE assigned'), the image roles for now; exit 0, or 75 where the unit asks for a retry" {
+  FAKE_CURL_RC=7 run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the boot server did not answer: roles from the image (SCH,TCH)"* ]]
+  [[ "$output" != *"no TYPE assigned"* ]]
+  [[ "$output" == *"HOST-RESERVE roles=SCH,TCH roles_from=image "* ]]
+  HPS_RESERVE_RETRY_EXIT=75 FAKE_CURL_RC=7 run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 75 ]
+  [[ "$output" == *"HOST-RESERVE roles=SCH,TCH roles_from=image "* ]]
+  grep -qx "roles_from=image" "$HPS_RUN_DIR/host-reserve"
+  # no mark is left in the run directory
+  run ! compgen -G "$HPS_RUN_DIR/.host-reserve-unreachable.*"
+}
+
+@test "a TYPE that is absent (HTTP 404) is still 'no TYPE assigned', and asks for no retry" {
+  HPS_RESERVE_RETRY_EXIT=75 run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no TYPE assigned in the registry: roles from the image (SCH,TCH)"* ]]
+  [[ "$output" != *"did not answer"* ]]
+}
+
+@test "the boot server did not answer and a record made from the registry exists: it and its limits are kept, nothing is applied" {
+  hostkey TYPE TCH
+  run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  grep -qx "roles_from=registry" "$HPS_RUN_DIR/host-reserve"
+  cp "$HPS_RUN_DIR/host-reserve" "$TEST_DIR/record.before"
+  : > "$SHIM_LOG"
+  HPS_RESERVE_RETRY_EXIT=75 FAKE_CURL_RC=7 run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the boot server did not answer: the record made from the registry (roles=TCH"*"kept"* ]]
+  [[ "$output" != *"HOST-RESERVE"* ]]
+  cmp "$HPS_RUN_DIR/host-reserve" "$TEST_DIR/record.before"
+  run ! setprop
+  # a record made from the image is not a good one: it is applied again
+  sed -i 's/^roles_from=registry/roles_from=image/' "$HPS_RUN_DIR/host-reserve"
+  HPS_RESERVE_RETRY_EXIT=75 FAKE_CURL_RC=7 run bash "$ROOT/node-manager/nixos-26/scripts/host-reserve-apply"
+  [ "$status" -eq 75 ]
+  grep -qx "roles_from=image" "$HPS_RUN_DIR/host-reserve"
+}
+
+@test "the refresh unit asks for a retry on an unanswered run: 45 s apart, bounded, the script's own failures as before" {
+  local U="$ROOT/bootstrap/units/hps-reserve-refresh.service"
+  grep -qx 'Environment=HPS_RESERVE_RETRY_EXIT=75' "$U"
+  grep -qx 'ExecStart=/usr/local/sbin/host-reserve-apply' "$U"
+  grep -qx 'SuccessExitStatus=1 2' "$U"
+  grep -qx 'Restart=on-failure' "$U"
+  grep -qx 'RestartSec=45' "$U"
+  grep -qx 'StartLimitBurst=12' "$U"
+  grep -qx 'StartLimitIntervalSec=1200' "$U"
+  # the timer is as it was: 3 minutes after the boot, then every 30 minutes
+  grep -qx 'OnBootSec=3min' "$ROOT/bootstrap/units/hps-reserve-refresh.timer"
+  grep -qx 'OnUnitActiveSec=30min' "$ROOT/bootstrap/units/hps-reserve-refresh.timer"
+}
+
 @test "the boot unit's script runs after the network, so the registry TYPE is reachable" {
   awk '/systemd.services.hps-host-reserve/,/^  };/' "$ROOT/nix/modules/hps-node.nix" | grep -qF 'wants = [ "network-online.target" ];'
 }

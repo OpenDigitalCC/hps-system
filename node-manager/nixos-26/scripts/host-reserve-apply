@@ -59,8 +59,16 @@
 #   host_mem_mib=<n> arc_max_mib=<n|-> guest_mem_max_mib=<n|->
 # Exit: 0 applied, 2 usage, 1 a command failed.
 #
+# The boot server did not answer (curl exit other than 22 on any read): the unreachable is told from "absent" (HTTP 404). Cold start of a
+# layer host that runs the boot server itself: the first run comes before it answers.
+#   - the TYPE read got no answer and a record made from the registry exists (roles_from=registry): the run ends at once with that record
+#     and its limits kept, and says "the boot server did not answer" (exit 0); a worse record never replaces a good one.
+#   - otherwise the run applies as above (image roles, default limits), says so, and, only when HPS_RESERVE_RETRY_EXIT is set (the
+#     value is the exit status, hps-reserve-refresh.service sets 75), ends with that status after the HOST-RESERVE line, so that the unit
+#     is run again soon. With it unset (ctrl-exec, the boot unit, layer-init) the exit is 0 as before.
+#
 # Overrides for tests: HPS_CMDLINE, HPS_RUN_DIR, HPS_ROLES_FILE, HPS_MEMINFO,
-# HPS_CPU_ONLINE, HPS_ZFS_PARAMS, HPS_MODPROBE_DIR, HPS_BOOTSTRAP_CONF.
+# HPS_CPU_ONLINE, HPS_ZFS_PARAMS, HPS_MODPROBE_DIR, HPS_BOOTSTRAP_CONF, HPS_RESERVE_RETRY_EXIT.
 
 set -euo pipefail
 
@@ -83,6 +91,9 @@ IPS=""
 HOST_MAC=""
 ROLES=""
 ROLES_FROM="none"
+# the mark of a read the boot server did not answer (fetch runs in subshells); removed at exit
+UNREACH_FLAG="$HPS_RUN_DIR/.host-reserve-unreachable.$$"
+trap 'rm -f "$UNREACH_FLAG"' EXIT
 
 log() {
   printf '[host-reserve-apply] %s\n' "$*" >&2
@@ -141,6 +152,9 @@ fetch() {
   if [[ $rc -eq 0 ]]; then
     printf '%s\n' "$out"
   elif [[ $rc -ne 22 ]]; then
+    # this runs in a $(...) subshell: the mark is a file, which main reads (the boot server did not answer)
+    mkdir -p "$HPS_RUN_DIR"
+    : > "$UNREACH_FLAG"
     log "cannot read $2 from the IPS (curl exit $rc): $3 used"
   fi
 }
@@ -150,10 +164,20 @@ key() {
   fetch cluster_variable "$1" default
 }
 
+# kept_record_roles: the roles of the record of this boot when it was made from the registry (roles_from=registry), else nothing.
+kept_record_roles() {
+  local rec="$HPS_RUN_DIR/host-reserve"
+  [[ -r "$rec" ]] || return 0
+  grep -qx 'roles_from=registry' "$rec" || return 0
+  sed -n 's/^roles=//p' "$rec" | head -n 1
+}
+
 # load_roles: ROLES from the registry TYPE (host key, a comma list of role
-# words), else the image's roles file; ROLES_FROM says which.
+# words), else the image's roles file; ROLES_FROM says which. A TYPE read that
+# got no answer from the boot server is not "no TYPE assigned": when a record
+# made from the registry exists, the run ends here and keeps it (exit 0).
 load_roles() {
-  local type
+  local type kept
   type=$(fetch host_variable TYPE "the image roles")
   type=${type//[[:space:]]/}
   if [[ "$type" =~ ^[A-Z]+(,[A-Z]+)*$ ]]; then
@@ -161,13 +185,24 @@ load_roles() {
     ROLES_FROM=registry
     return 0
   fi
+  if [[ -e "$UNREACH_FLAG" ]]; then
+    kept=$(kept_record_roles)
+    if [[ -n "$kept" ]]; then
+      log "the boot server did not answer: the record made from the registry (roles=$kept, $HPS_RUN_DIR/host-reserve) and its limits are kept, nothing is applied by this run"
+      exit 0
+    fi
+  fi
   [[ -z "$type" ]] || log "registry TYPE '$type' is not a role list: the image roles used"
   if [[ -r "$HPS_ROLES_FILE" ]]; then
     ROLES=$(tr -d '[:space:]' < "$HPS_ROLES_FILE")
     ROLES_FROM=image
   fi
   [[ -n "$ROLES" ]] || ROLES_FROM=none
-  log "no TYPE assigned in the registry: roles from the image (${ROLES:-none})"
+  if [[ -e "$UNREACH_FLAG" ]]; then
+    log "the boot server did not answer: roles from the image (${ROLES:-none}) for now, to be read from the registry on a later run"
+  else
+    log "no TYPE assigned in the registry: roles from the image (${ROLES:-none})"
+  fi
 }
 
 # key_int <name> <min> <max>: the key as an integer in range, else empty (default).
@@ -344,6 +379,11 @@ main() {
     > "$HPS_RUN_DIR/host-reserve"
   printf 'HOST-RESERVE roles=%s roles_from=%s cpus=%s host_cpus=%s guest_cpus=%s mem_total_mib=%s host_mem_mib=%s arc_max_mib=%s guest_mem_max_mib=%s\n' \
     "${ROLES:-none}" "$ROLES_FROM" "$n" "${host_list:-none}" "$guest_list" "$total" "$reserve_mem" "$arc" "$budget"
+  # a read of this run never reached the boot server: the unit that sets HPS_RESERVE_RETRY_EXIT asks to be run again soon
+  if [[ -e "$UNREACH_FLAG" && -n "${HPS_RESERVE_RETRY_EXIT:-}" ]]; then
+    log "the boot server did not answer: applied with what could not be read taken as absent; exit $HPS_RESERVE_RETRY_EXIT, the unit runs it again"
+    exit "$HPS_RESERVE_RETRY_EXIT"
+  fi
 }
 
 main "$@"
