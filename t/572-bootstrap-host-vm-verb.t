@@ -276,6 +276,27 @@ my $notes = join("\n", @{ $r->{notes} });
 like($notes, qr/names the host VM inreg and the host has no record of it/, 'a VM the registry names and the host does not have is said');
 like($notes, qr/host has a record of the host VM ghost and the registry does not name it/, 'and the other way');
 
+# ---- console: the tail of the serial console log, read only
+{
+    my $b = snap();
+    @calls = ();
+    $d->host_vm_console(host => 'lab1', name => 'a');
+    is($calls[0]{script}, 'vm-console-log', 'console runs vm-console-log');
+    is_deeply($calls[0]{args}, [ 'a', '--lines', 200 ], 'with the VM and 200 lines by default');
+    $d->host_vm_console(host => 'lab1', name => 'a', lines => 15, qemu => 1);
+    is_deeply($calls[1]{args}, [ 'a', '--lines', 15, '--qemu' ], 'with --lines and --qemu when given');
+    $d->host_vm_console(host => 'lab1', name => 'a', lines => 2000);
+    is_deeply($calls[2]{args}, [ 'a', '--lines', 2000 ], '2000 lines is the most');
+    is(snap(), $b, 'the registry is untouched');
+    my $n = @calls;
+    refused(2, qr/--lines is a number from 1 to 2000/, 'zero lines', sub { $d->host_vm_console(host => 'lab1', name => 'a', lines => 0) });
+    refused(2, qr/--lines is a number from 1 to 2000/, '2001 lines', sub { $d->host_vm_console(host => 'lab1', name => 'a', lines => 2001) });
+    refused(2, qr/--lines is a number from 1 to 2000/, 'lines that are not a number', sub { $d->host_vm_console(host => 'lab1', name => 'a', lines => '5;ls') });
+    refused(2, qr/1 to 17 characters/, 'a name that is not one', sub { $d->host_vm_console(host => 'lab1', name => 'Bad_Name') });
+    is(scalar @calls, $n, 'the host is asked nothing for a bad argument');
+    refused(4, qr/lab9|no host/i, 'a host that is not registered', sub { $d->host_vm_console(host => 'lab9', name => 'a') });
+}
+
 # ---- SMBIOS: the identity the guest reports, kept in the record and passed to the host
 {
     $reg->host_set($bsl, 'host_vms', []);

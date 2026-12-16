@@ -103,6 +103,7 @@ bs_options() {
     host-vm-add | host-vm-change) echo "--mac --memory --vcpus --order --disk --bridge --reserve --smbios-vendor --smbios-product --smbios-serial --no-smbios --apply" ;;
     host-vm-remove | host-vm-start | host-vm-stop) echo "--apply" ;;
     host-vm-resume) echo "--any-reason --apply" ;;
+    host-vm-console) echo "--lines --qemu" ;;
     build) echo "--dry-run --rebuild-check" ;;
     sync) echo "--dry-run --release" ;;
     *) echo "" ;;
@@ -192,7 +193,7 @@ case "$TOOL" in
     BIN=hps-bootstrap
     BS_VERB="${1:-}"
     case "$BS_VERB" in
-      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-resume | host-vm-list | ips-net | ips-image | ips-seed | ips-carry | ips-resources | ips-status | ips-log | ips-float | ips-state-target | image-list | image-prune | image-export | image-import) ;;
+      deploy | update | disk-show | state-key | key-server | cluster-vm | host-vm-add | host-vm-change | host-vm-remove | host-vm-start | host-vm-stop | host-vm-resume | host-vm-list | host-vm-console | ips-net | ips-image | ips-seed | ips-carry | ips-resources | ips-status | ips-log | ips-float | ips-state-target | image-list | image-prune | image-export | image-import) ;;
       ips-op)
         [[ "${2:-}" != -* ]] || refuse "hps-bootstrap ips-op takes a host first"
         [[ "${3:-}" != --input ]] || refuse "hps-bootstrap ips-op --input is the tool hps-bootstrap-ips-op-input: hps-op --cred FILE --input hps-bootstrap-ips-op-input HOST VERB [ARG ...]" ;;
@@ -468,7 +469,7 @@ bs_frozen_open() {
   local verb=${1:-} a
   shift
   case "$verb" in
-    disk-show | image-list | ips-status | ips-log | host-vm-list | build | sync) return 0 ;;
+    disk-show | image-list | ips-status | ips-log | host-vm-list | host-vm-console | build | sync) return 0 ;;
     key-server) [[ "${2:-}" == status ]]; return ;;
     state-key) [[ "${2:-}" == check || "${2:-}" == status ]]; return ;;
     ips-op)

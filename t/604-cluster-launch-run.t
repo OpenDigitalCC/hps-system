@@ -238,6 +238,12 @@ sub handle {
         my @l = map { "HOST-VM name=$_ order=10 unit=active vm=running disks=1/1" } sort keys %{ $self->{hostvms}{$n} // {} };
         return ok_out( join( "\n", @l, 'HOST-VM-STATUS vms=' . scalar(@l) ) . "\n" );
     }
+    if ( $line =~ /\Ahps-bootstrap host-vm-console (\S+) (\S+) --lines 15\z/ ) {
+        my ( $n, $vm ) = ( $1, $2 );
+        return bad_out("No such host: $n\n", 4) unless $self->find($n);
+        return bad_out("[vm-console-log] no serial log at /var/log/libvirt/qemu/$vm-serial.log\n", 4) if $self->{no_console};
+        return ok_out( join( q{}, map { "$vm console line $_\n" } 1 .. 20 ) );
+    }
     if ( $line =~ /\Ahps-bootstrap host-vm-(stop|start) (\S+) (\S+) --apply\z/ ) {
         my ( $op, $n, $vm ) = ( $1, $2, $3 );
         return bad_out("No such host: $n\n", 4) unless $self->find($n);
@@ -1043,6 +1049,17 @@ for my $c (@S2FAILS) {
     is( $rc2, 1, 'a VM that is not audited even after its restart: the step fails' ) or diag $out2;
     like( $out2, qr/there is no audit for the VM sch-1 \(\S+\), although the launch restarted it once/, '  and says it was restarted once' );
     is( $g->count(qr/\Ahps-bootstrap host-vm-stop bsl-001 sch-1 --apply\z/), 1, '  and it was restarted once, not again' );
+    like( $out2, qr/Read its console with hps-bootstrap host-vm-console bsl-001 sch-1,/, '  and names the verb for its console' );
+    is( $g->count(qr/\Ahps-bootstrap host-vm-console bsl-001 sch-1 --lines 15\z/), 1, '  and reads the console once, 15 lines' );
+    like( $out2, qr/The last 15 lines of the console of sch-1 \(hps-bootstrap host-vm-console bsl-001 sch-1\):\nsch-1 console line 6\n.*sch-1 console line 20\b/s, '  the failure ends with the last 15 lines of it' );
+    unlike( $out2, qr/console line 5\b/, '  and no more' );
+}
+{
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 2 );
+    $g->{no_console} = 1;
+    my ( $rc2, $out2 ) = launch( file_text( hosts => \@SCH2 ), $g, wait_vm => 600 );
+    is( $rc2, 1, 'a console that cannot be read: the step still fails' ) or diag $out2;
+    like( $out2, qr/The console of sch-1 could not be read \(hps-bootstrap host-vm-console bsl-001 sch-1\)\./, '  and says only that it could not be read' );
 }
 
 #--- a record of the launch with 11 steps -------------------------------------------------------------------------------------------------------

@@ -1940,6 +1940,7 @@ Verb | What it does
 `hps-bootstrap host-vm-stop HOST NAME [--apply]` | stops the unit of one VM: an ordered shutdown, bounded; the VM starts again at the next start of the host
 `hps-bootstrap host-vm-resume HOST NAME [--any-reason] [--apply]` | resumes a VM that libvirt has paused (`virsh resume`) and needs it running after a short settle; "A paused host VM" gives the refusals
 `hps-bootstrap host-vm-list HOST` | reads: each record, its unit, its VM and why it is not running, its disks and its virtualisation (`host-vm-status`); changes nothing
+`hps-bootstrap host-vm-console HOST NAME [--lines N] [--qemu]` | reads: the tail of the serial console log of one VM (`vm-console-log`; N is 1 to 2000, default 200), or with `--qemu` the QEMU process log; changes nothing; exit 4 when the host has no such log
 
 Each verb follows `cluster-vm`: through ctrl-exec, a dry run unless `--apply` (`list` reads only), each refusal one line before any write (exit 3), a
 value that is not one exit 2, the registry refusals before the host is asked anything, the host's dry run before the registry is written, and the
@@ -2037,6 +2038,13 @@ lines of the unit's journal (`journalctl -u hps-host-vm@NAME -n 15 --no-pager`, 
 `cluster-vm` section of `disk-show` print the same for `hps-cluster-vm.service`. The layer's journal is read on the host through these verbs. The layer
 forwards the journal of its own units to the boot server ("The layer's logs" under "The layer at run time"), so `hps-log host HOST` shows the output of
 `host-vm-ensure`, `vm-define`, `vm-start` and the rest of what these units run.
+
+`hps-bootstrap host-vm-console HOST NAME [--lines N] [--qemu]` reads what the VM itself printed: the tail of
+`/var/log/libvirt/qemu/NAME-serial.log` on the host (`vm-console-log`, allowlisted, read only; `host-vm-ensure` defines every host VM through `vm-define`
+with its default serial log, so each new definition has one). Use it when a host VM network-boots and does not come up: the log shows how far the
+guest got. `--qemu` reads `NAME.log`, the QEMU process log, which holds the reason when a start fails. N is 1 to 2000 (default 200). Exit 4 when the host has no such
+log (the VM was never started). The cluster launch appends the last 15 lines
+of this console to the failure of a storage VM that has no audit.
 
 `--remove` stops the instance if it runs, moves the record to `NAME.conf.prev`, writes the order of the others again, and removes `host_vms` for
 that VM and `bootstrap_host` (a `bootstrap_host` that names another host is left). No disk is touched, the VM's record stays in the registry as a

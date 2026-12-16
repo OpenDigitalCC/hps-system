@@ -118,6 +118,7 @@ open() { # the call runs
   open hps-bootstrap ips-status bsl1
   open hps-bootstrap ips-log bsl1 --lines 20
   open hps-bootstrap host-vm-list bsl1
+  open hps-bootstrap host-vm-console bsl1 vm1 --lines 15
   open hps-bootstrap state-key bsl1 check
   open hps-bootstrap state-key bsl1 status
   open hps-bootstrap key-server bsl1 status

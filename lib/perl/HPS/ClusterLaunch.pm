@@ -1527,6 +1527,17 @@ sub step_hostvm {
     return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'added ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' already running' : () ) ) };
 }
 
+# console_text(HOST, VM): the text a failure of step 15 appends: the last 15 lines of the serial console of the host VM (hps-bootstrap
+# host-vm-console, a read verb), or the plain statement that it could not be read
+sub console_text {
+    my ( $self, $lname, $vm ) = @_;
+    my @v = ( 'hps-bootstrap', 'host-vm-console', $lname, $vm, '--lines', 15 );
+    my $r = $self->run_verb( \@v );
+    my $t = $r->{rc} == 0 ? tail( $r->{out}, 15 ) : q{};
+    return "\nThe console of $vm could not be read (hps-bootstrap host-vm-console $lname $vm)." unless $r->{rc} == 0 && length $t;
+    return "\nThe last 15 lines of the console of $vm (hps-bootstrap host-vm-console $lname $vm):\n$t";
+}
+
 # step 15: the host VM network-boots, is offered, adopted, audited, assigned SCH and paired
 sub step_storagevm {
     my ($self) = @_;
@@ -1569,7 +1580,7 @@ sub step_storagevm {
                 return ( ( grep { $_ eq $k } @m ) ? 1 : 0, 'offered: ' . ( @m ? join( ', ', map { mac_colon($_) } @m ) : 'none' ) );
             };
             my $ok = $self->wait_until( $wait, $seen, "the VM $vm ($mac) to be offered" );
-            $self->fail_step( "after $wait seconds the VM $vm ($mac) has not asked this server for a boot. Look at it on its layer host: hps-bootstrap host-vm-list " . $self->layer_name($h) . ', and its console' ) unless $ok;
+            $self->fail_step( "after $wait seconds the VM $vm ($mac) has not asked this server for a boot. Look at it on its layer host: hps-bootstrap host-vm-list " . $self->layer_name($h) . ' and hps-bootstrap host-vm-console ' . $self->layer_name($h) . " $vm." . $self->console_text( $self->layer_name($h), $vm ) ) unless $ok;
             $st = 'OFFERED';
         }
         if ( $st eq 'OFFERED' ) {
@@ -1601,7 +1612,7 @@ sub step_storagevm {
                 $self->fail_step( "host-vm-start of $vm on $lname failed (exit $rt->{rc}) when the launch restarted it for want of an audit", verb => \@start, out => $rt->{out}, refused => $rt->{rc} == 3 ) if $rt->{rc} != 0;
                 $ok = $self->wait_until( $wait - $first, $audited, "the audit of the VM $vm ($mac) after its restart" );
             }
-            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac), although the launch restarted it once. Look at its console, reset it (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again") unless $ok;
+            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac), although the launch restarted it once. Read its console with hps-bootstrap host-vm-console " . $self->layer_name($h) . " $vm, reset it (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again." . $self->console_text( $self->layer_name($h), $vm ) ) unless $ok;
             my @os = $self->starters;
             $self->fail_step('no operating system: synchronise a starter (hps-starter sync)') unless @os;
             my @argv = ( 'hps-onboard', 'assign', $mac, '--type', 'SCH', '--profile', 'STARTER', '--os', $os[-1] );
@@ -1619,7 +1630,7 @@ sub step_storagevm {
         };
         my $ok = $self->wait_until( $wait, $paired, "the VM $vm ($mac) to pair" );
         $self->fail_step("the first boot of the VM $vm ($mac) reported a failure (init_ok false). Read its console or hps-onboard show $mac") if @failed;
-        $self->fail_step("after $wait seconds the VM $vm ($mac) is not paired and named. Check that it runs and boots from this server") unless $ok;
+        $self->fail_step("after $wait seconds the VM $vm ($mac) is not paired and named. Check that it runs and boots from this server; its console is read with hps-bootstrap host-vm-console " . $self->layer_name($h) . " $vm." . $self->console_text( $self->layer_name($h), $vm ) ) unless $ok;
         $self->{ctx}{vmnames}{$k} = $name;
         push @done, "$vm $name";
     }

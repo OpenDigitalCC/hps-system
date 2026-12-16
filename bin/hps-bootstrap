@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # hps-bootstrap: the bootstrap image of a disk host (plans/steps-12-14-design.md, step 13). IPS tool.
-# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-resume, host-vm-list, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; there is no verb called status: a host is read with disk-show, ips-status and host-vm-list.
+# Verbs: sync (fill the held package set from the Debian archive), build, deploy, update, ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm, host-vm-add, host-vm-change, host-vm-remove, host-vm-start, host-vm-stop, host-vm-resume, host-vm-list, host-vm-console, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import; there is no verb called status: a host is read with disk-show, ips-status and host-vm-list.
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -71,6 +71,7 @@ Usage:
   hps-bootstrap host-vm-stop HOST NAME [--apply]
   hps-bootstrap host-vm-resume HOST NAME [--any-reason] [--apply]
   hps-bootstrap host-vm-list HOST
+  hps-bootstrap host-vm-console HOST NAME [--lines N] [--qemu]
   hps-bootstrap build [--debs DIR ...] [--out DIR] [--tree DIR] [--work DIR]
                       [--dry-run] [--rebuild-check]
 ips-standdown makes the boot server it runs on stand down, from its own side (docs/BOOTSTRAP.md, "The single-host cutover", step 10): run in the
@@ -111,6 +112,8 @@ and needs it running after a short settle: refused (exit 3, REFUSED code reason)
 (operator-paused), or is paused by an I/O error while a disk of its record is not there as a block device (disk); a VM that pauses again is exit 1 (host-vm-stop, then host-vm-start). Refused, before any write (exit 3): a
 host that has a cluster VM (a host has either), two VMs that name the same whole disk, a disk of the layer's own, the memory or the vcpus of all the VMs together above
 the host's RAM less the layer's reserve (the cluster key bootstrap_reserve_mem_mib, else 8192 MiB) or its CPUs, and the refusals of cluster-vm that apply to one VM.
+host-vm-console HOST NAME [--lines N] [--qemu] reads the tail of the serial console log of one host VM (vm-console-log on the host; N is 1 to 2000, default 200), which says
+why a host VM does not boot; --qemu reads the QEMU process log instead (the reason a start fails). It changes nothing; exit 4 when the host has no such log.
 sync fills <out>/debs (default <resources>/bootstrap/debs, a link to <out>/sets/<stamp>) from the Debian archive, with no
 unsigned byte: InRelease is verified with gpgv against the archive keyring, each Packages.xz against that Release, each .deb
 against its index. It fetches only through the proxy (--proxy, else the cluster key egress_proxy; none: refused) the suites
@@ -581,7 +584,7 @@ sub cluster_vm_verb ($argv) {
     return ips_report($r);
 }
 
-# host-vm-add|change|remove|start|stop|resume|list HOST [NAME] [options]: the verbs of the host VMs
+# host-vm-add|change|remove|start|stop|resume|list|console HOST [NAME] [options]: the verbs of the host VMs
 sub host_vm_verb ($verb, $argv) {
     my @argv = @$argv;
     my $host = shift @argv;
@@ -599,7 +602,8 @@ sub host_vm_verb ($verb, $argv) {
             ($what eq 'change' ? ('no-smbios' => \$o{no_smbios}) : ()))
         : ();
     push @spec, 'any-reason' => \$o{any_reason} if $what eq 'resume';
-    GetOptionsFromArray(\@argv, @spec, ($what eq 'list' ? () : ('apply' => \$o{apply}))) or usage();
+    push @spec, 'lines=s' => \$o{lines}, 'qemu' => \$o{qemu} if $what eq 'console';
+    GetOptionsFromArray(\@argv, @spec, ($what =~ /\A(?:list|console)\z/ ? () : ('apply' => \$o{apply}))) or usage();
     usage('unexpected arguments: ' . join(' ', @argv)) if @argv;
     my $method = "host_vm_$what";
     my $r = eval { HPS::Bootstrap::Deploy->new->$method(%o, host => $host, disks => \@disks, bridges => \@bridges) };
@@ -628,8 +632,8 @@ sub main (@argv) {
     return ips_verb($verb, \@argv) if $verb =~ /\Aips-(?:net|image|seed|carry|status|float|state-target|log|resources)\z/;
     return standdown_verb(\@argv) if $verb eq 'ips-standdown';
     return cluster_vm_verb(\@argv) if $verb eq 'cluster-vm';
-    return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|resume|list)\z/;
-    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop, -resume and -list)") unless $verb eq 'build';
+    return host_vm_verb($verb, \@argv) if $verb =~ /\Ahost-vm-(?:add|change|remove|start|stop|resume|list|console)\z/;
+    usage("'$verb' is not a verb of this version (sync, build, deploy, state-key, key-server, disk-show, image-list, image-prune, image-export, image-import and update; also ips-net, ips-image, ips-seed, ips-carry, ips-status, ips-float, ips-state-target, ips-standdown, ips-log, ips-op, ips-resources, cluster-vm and host-vm-add, -change, -remove, -start, -stop, -resume, -list and -console)") unless $verb eq 'build';
     my %o = (debs => []);
     GetOptionsFromArray(\@argv, 'debs=s@' => \$o{debs}, 'out=s' => \$o{out}, 'tree=s' => \$o{tree}, 'work=s' => \$o{work},
         'dry-run' => \$o{dry_run}, 'rebuild-check' => \$o{rebuild_check}) or usage();

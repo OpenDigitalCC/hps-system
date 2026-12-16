@@ -990,7 +990,7 @@ sub cluster_vm ($self, %o) {
 # registry key and one file per VM: the key host_vms on the record of the bootstrap host (a JSON array of objects: name, order, registry_mac,
 # nic_mac, memory_mib, vcpus, bridges and disks), bootstrap_host on the record of each VM when that record exists (as for the cluster VM),
 # and /hps-persist/host-vms/NAME.conf on the host (bootstrap-host-vm, which also holds every check that needs the host). The verbs are
-# host-vm-add, host-vm-change, host-vm-remove, host-vm-list, host-vm-start, host-vm-stop and host-vm-resume; each of the first three is a
+# host-vm-add, host-vm-change, host-vm-remove, host-vm-list, host-vm-console (read only), host-vm-start, host-vm-stop and host-vm-resume; each of the first three is a
 # dry run unless apply, and so are start, stop and resume.
 sub host_vm_name ($self, $name) {
     fail_with(2, 'the name of a host VM is 1 to 17 characters of a-z, 0-9 and - (not first or last): ' . ($name // ''))
@@ -1221,6 +1221,19 @@ sub host_vm_list ($self, %o) {
         push @notes, "hps-bootstrap: the host has a record of the host VM $_ and the registry does not name it" for grep { !$in_reg{$_} } sort keys %on_host;
     }
     return { %$r, args => [], mac => $bsl, notes => \@notes };
+}
+
+# console: the tail of the serial console log of one host VM (vm-console-log of the host, read only), or with qemu the QEMU process log;
+# lines 1 to 2000, default 200. The arguments are checked here and again by the script; no registry key changes.
+sub host_vm_console ($self, %o) {
+    my $bsl = $self->bsl_mac($o{host});
+    my $name = $self->host_vm_name($o{name});
+    my $lines = $o{lines} // 200;
+    fail_with(2, "--lines is a number from 1 to 2000: $lines") unless $lines =~ /\A[1-9][0-9]{0,3}\z/ && $lines <= 2000;
+    my @args = ($name, '--lines', $lines + 0);
+    push @args, '--qemu' if $o{qemu};
+    my $r = $self->host_vm_call($bsl, 'vm-console-log', @args);
+    return { %$r, args => \@args, mac => $bsl };
 }
 
 1;
