@@ -166,6 +166,24 @@ got_hold() { [[ "$output" == *"goto retry"* && "$output" != *$'\nreboot\n'* ]]; 
   [[ "$output" == *"is held; waiting for a role"* ]]
 }
 
+@test "a layer host that is added and not deployed yet keeps holding; its deploy boot brings the reboot, then the boot" {
+  host_registry "$M1" set STATE UNMANAGED
+  host_registry "$M1" set TYPE BSL
+  host_registry "$M1" set deploy_pending true
+  export HELD_ROUND=1
+  run ipxe_init_handler "$M1"
+  got_hold
+  [[ "$output" == *"not deployed yet"* ]]
+  run ipxe_init_handler "$M1"
+  got_hold
+  host_registry "$M1" set RESCUE true
+  run ipxe_init_handler "$M1"
+  got_reboot
+  unset HELD_ROUND
+  run ipxe_init_handler "$M1"
+  [ "$output" = "network-boot $M1" ]
+}
+
 @test "a holding machine in rescue mode is told to reboot first" {
   host_registry "$M1" set STATE HELD
   host_registry "$M1" set audit '{"schema":"hps-audit/1"}'

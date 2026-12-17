@@ -197,7 +197,12 @@ ipxe_init_handler() {
   # IGNORED returned above (boot from disk loads nothing large). Nothing above this line differs for such a request, so
   # last_boot_at and the log lines are as for any boot request.
   rescue=$(host_registry "$mac" get RESCUE 2>/dev/null) || rescue=""
-  if { [[ "$state" != HELD && "$state" != OFFERED ]] || [[ "$rescue" == "true" ]]; } && ipxe_hold_round; then
+  # A layer host that is added and not deployed yet (UNMANAGED, deploy_pending, no deploy boot set) is itself in a hold:
+  # it keeps waiting, and gets the restart only once deploy-boot has set RESCUE.
+  local holding=0
+  [[ "$state" == HELD || "$state" == OFFERED ]] && holding=1
+  [[ "$state" == UNMANAGED ]] && declare -F ipxe_layer_undeployed > /dev/null && ipxe_layer_undeployed "$mac" && holding=1
+  if { [[ "$holding" == 0 ]] || [[ "$rescue" == "true" ]]; } && ipxe_hold_round; then
     ipxe_boot_fresh "$mac" "state ${state:-unset}"
     return 0
   fi
