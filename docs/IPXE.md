@@ -210,6 +210,29 @@ separate initrd, so a normal image build does not repack it.
   (every older pin) boots as before. A path other than `firmware/<file name>`,
   or a layer that is not published, refuses the boot instead of serving it
   without firmware.
+- A virtual machine gets no layer. A guest needs no hardware firmware, and
+  the layer (about 862 MB) more than doubles what the EFI stub has to
+  allocate: a storage VM of 3,584 MiB stopped with "Failed to load initrd:
+  0x8000000000000009" (out of resources). `nixos_machine_is_virtual` decides,
+  for every NixOS network boot that names a layer (the audit image and any
+  other), in this order:
+  1. The boot request's `manufacturer` parameter. The DHCP boot URL is
+     `boot_manager.sh?cmd=init&manufacturer=${manufacturer:uristring}` (iPXE
+     expands the setting, the SMBIOS system manufacturer; a QEMU guest
+     reports `QEMU`), and the hold script's chain carries the same word. A
+     request without the parameter (a dnsmasq configuration written before
+     this, an iPXE with no such setting) or with an empty one is unknown.
+  2. When the request says nothing, the system manufacturer of the stored
+     audit (host key `audit`, `dmi.sys_vendor`).
+  3. Anything else, including no evidence at all, is real hardware and
+     keeps the layer, as before. No key forces the layer on or off. A VM
+     given another identity (`host-vm-add --smbios-vendor`) looks like real
+     hardware and keeps the layer.
+
+  The boot script says which way it went (`echo HPS: firmware layer left off,
+  ...` or `loaded, ...`) and the boot manager logs the same reason. The new
+  DHCP boot URL is written when the IPS regenerates its dnsmasq
+  configuration, so restart the IPS to have it.
 - `hps-pins verify` checks the layer against boot.json and SHA256SUMS, and
   hashes it once per run. `prune` and `delete` remove a layer only when no
   remaining pin names it and it was written more than an hour ago, so a build

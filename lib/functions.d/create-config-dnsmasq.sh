@@ -202,8 +202,9 @@ dhcp-match=set:efi64,option:client-arch,9
 dhcp-boot=tag:efi64,tag:!ipxe,snponly.efi${boot_server}
 # BIOS clients not yet running iPXE
 dhcp-boot=tag:!efi64,tag:!ipxe,undionly.kpxe${boot_server}
-# For iPXE clients
-dhcp-boot=tag:ipxe,http://${dhcp_ip}/cgi-bin/boot_manager.sh?cmd=init${boot_server}
+# For iPXE clients. iPXE expands \${manufacturer:uristring} (its SMBIOS system manufacturer, QEMU in a QEMU guest) in the
+# URL it is given; empty where it has none. The boot manager leaves the firmware layer off a virtual machine's boot.
+dhcp-boot=tag:ipxe,http://${dhcp_ip}/cgi-bin/boot_manager.sh?cmd=init&manufacturer=\${manufacturer:uristring}${boot_server}
 EOF
 
   # Ensure required files exist

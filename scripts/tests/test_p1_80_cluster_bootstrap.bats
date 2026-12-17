@@ -291,7 +291,7 @@ tree_sum() {
   grep -qx 'listen-address=10.100.1.1' "$conf"
   grep -qx 'dhcp-range=10.100.1.100,10.100.1.199,1h' "$conf"
   grep -qx 'domain=lab.hps' "$conf"
-  grep -qx 'dhcp-boot=tag:ipxe,http://10.100.1.1/cgi-bin/boot_manager.sh?cmd=init' "$conf"
+  grep -qxF 'dhcp-boot=tag:ipxe,http://10.100.1.1/cgi-bin/boot_manager.sh?cmd=init&manufacturer=${manufacturer:uristring}' "$conf"
 }
 
 @test "dnsmasq falls back to the computed range when no explicit range is stored" {

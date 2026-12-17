@@ -112,7 +112,7 @@ held_with_audit() {
 @test "the hold script survives an IPS that is down: chain failure retries" {
   held_with_audit
   run ipxe_init_handler "$MAC"
-  [[ "$output" == *"chain --replace http://ips/cgi-bin/boot_manager.sh?cmd=init || goto failed"* ]]
+  [[ "$output" == *'chain --replace http://ips/cgi-bin/boot_manager.sh?cmd=init&manufacturer=${manufacturer:uristring} || goto failed'* ]]
   [[ "$output" == *$'\n:failed\n'* ]]
   [[ "$output" == *$'\ngoto retry'* ]]
 }
@@ -122,7 +122,7 @@ held_with_audit() {
   run ipxe_init_handler "$MAC"
   [[ "$output" != *$'\nexit'* ]]
   # a chain that returns falls through into the :failed pause, which sleeps and goes back to :retry
-  [[ "$output" == *$'chain --replace http://ips/cgi-bin/boot_manager.sh?cmd=init || goto failed\necho HPS: the IPS answer ended without a boot\n:failed\n'* ]]
+  [[ "$output" == *$'chain --replace http://ips/cgi-bin/boot_manager.sh?cmd=init&manufacturer=${manufacturer:uristring} || goto failed\necho HPS: the IPS answer ended without a boot\n:failed\n'* ]]
   [[ "$output" == *$'\n:retry\n'* ]]
   [[ "$output" == *$'asking the IPS again in 30 s\nsleep 30\ngoto retry'* ]]
 }

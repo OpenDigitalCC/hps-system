@@ -304,11 +304,88 @@ two_initrd_manifest() {
   two_initrd_manifest p1 "[{\"path\":\"firmware/$name\",\"sha256\":\"x\",\"size\":3}]"
   run nixos_boot_lines "$MAC" audit p1
   [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 5 ]
+  [[ "${lines[0]}" == "echo HPS: firmware layer loaded, "* ]]
+  [[ "${lines[1]}" == "kernel http://10.0.0.1/nixos/p1/audit/bzImage initrd=initrd console=ttyS1 init=/nix/store/abc-system/init initrd=$name hps.ips=10.0.0.1 "* ]]
+  [ "${lines[2]}" = "initrd http://10.0.0.1/nixos/firmware/$name" ]
+  [ "${lines[3]}" = "initrd http://10.0.0.1/nixos/p1/audit/initrd" ]
+  [ "${lines[4]}" = "boot" ]
+}
+
+# vm_layer_setup: a published layer and an audit manifest that names it; $FW is the layer's file name.
+vm_layer_setup() {
+  boot_setup
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/functions.d/cgi-functions.sh"
+  # the stubs of boot_setup were defined before cgi-functions.sh replaced some of them
+  p1_50_stubs
+  FW="$(layer_name 1)"
+  mkdir -p "$TEST_DIR/res/nixos/firmware"
+  echo fw > "$TEST_DIR/res/nixos/firmware/$FW"
+  two_initrd_manifest p1 "[{\"path\":\"firmware/$FW\",\"sha256\":\"x\",\"size\":3}]"
+}
+
+@test "virtual machine: a request that says QEMU gets no firmware layer line, no initrd= word, and the reason" {
+  vm_layer_setup
+  QUERY_STRING='cmd=init&manufacturer=QEMU'
+  run nixos_boot_lines "$MAC" audit p1
+  [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 4 ]
-  [[ "${lines[0]}" == "kernel http://10.0.0.1/nixos/p1/audit/bzImage initrd=initrd console=ttyS1 init=/nix/store/abc-system/init initrd=$name hps.ips=10.0.0.1 "* ]]
-  [ "${lines[1]}" = "initrd http://10.0.0.1/nixos/firmware/$name" ]
+  [[ "${lines[0]}" == "echo HPS: firmware layer left off, "*"QEMU"*"virtual machine"* ]]
+  [[ "${lines[1]}" == "kernel "* ]]
+  [[ "${lines[1]}" != *"initrd=$FW"* ]]
   [ "${lines[2]}" = "initrd http://10.0.0.1/nixos/p1/audit/initrd" ]
   [ "${lines[3]}" = "boot" ]
+  [[ "$output" != *"/nixos/firmware/"* ]]
+  grep -q "firmware layer left off the audit boot: the boot request gives the manufacturer QEMU" "$TEST_DIR/hps.log"
+}
+
+@test "virtual machine: the firmware layer is left off a node image that names one too" {
+  vm_layer_setup
+  mkdir -p "$TEST_DIR/res/nixos/p1/node-cnh"
+  printf '{"kernel":"bzImage","initrd":"initrd","init":"/nix/store/abc-system/init","cmdline":"initrd=initrd","profile":"node-cnh","pin":"p1","extra_initrds":[{"path":"firmware/%s"}]}\n' "$FW" > "$TEST_DIR/res/nixos/p1/node-cnh/boot.json"
+  QUERY_STRING='cmd=init&manufacturer=qemu'
+  run nixos_boot_lines "$MAC" node-cnh p1
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"/nixos/firmware/"* ]]
+  [[ "$output" == *"firmware layer left off"* ]]
+}
+
+@test "physical machine: a request with no manufacturer, an empty one or another one keeps the layer" {
+  vm_layer_setup
+  for q in 'cmd=init' 'cmd=init&manufacturer=' 'cmd=init&manufacturer=HPE' 'cmd=init&manufacturer=manufacturer:uristring'; do
+    QUERY_STRING="$q"
+    run nixos_boot_lines "$MAC" audit p1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"initrd http://10.0.0.1/nixos/firmware/$FW"* ]]
+    [[ "$output" == *"initrd=$FW"* ]]
+    [[ "$output" == *"echo HPS: firmware layer loaded, "* ]]
+  done
+  grep -q "firmware layer kept on the audit boot: the machine did not say what it is" "$TEST_DIR/hps.log"
+  grep -q "firmware layer kept on the audit boot: the boot request gives the manufacturer HPE, real hardware" "$TEST_DIR/hps.log"
+}
+
+@test "registry path: a request that says nothing uses the stored audit's system manufacturer" {
+  vm_layer_setup
+  QUERY_STRING='cmd=init'
+  p1_50_host "$MAC" audit '{"schema":"hps-audit/1","dmi":{"sys_vendor":"QEMU","product_name":"Standard PC"}}'
+  run nixos_boot_lines "$MAC" audit p1
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"/nixos/firmware/"* ]]
+  grep -q "the stored audit gives the manufacturer QEMU" "$TEST_DIR/hps.log"
+  p1_50_host "$MAC" audit '{"schema":"hps-audit/1","dmi":{"sys_vendor":"HPE"}}'
+  run nixos_boot_lines "$MAC" audit p1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"/nixos/firmware/$FW"* ]]
+  # the request wins over the audit
+  QUERY_STRING='cmd=init&manufacturer=QEMU'
+  run nixos_boot_lines "$MAC" audit p1
+  [[ "$output" != *"/nixos/firmware/"* ]]
+}
+
+@test "the hold script and the DHCP boot URL carry the manufacturer, so a later request still says what it is" {
+  grep -qF 'chain --replace ${CGI_URL}?cmd=init&manufacturer=\${manufacturer:uristring} || goto failed' "$SRC/lib/functions.d/nixos-boot-functions.sh"
+  grep -qF 'boot_manager.sh?cmd=init&manufacturer=\${manufacturer:uristring}${boot_server}' "$SRC/lib/functions.d/create-config-dnsmasq.sh"
 }
 
 @test "boot lines: today's single-initrd boot.json boots exactly as before" {
@@ -359,7 +436,7 @@ two_initrd_manifest() {
   printf 'p1' > "$TEST_DIR/cluster/nixos_default_pin"
   run ipxe_boot_audit "$MAC"
   [ "$status" -eq 0 ]
-  [[ "$output" == *$'imgfree\nkernel http://10.0.0.1/nixos/p1/audit/bzImage '* ]]
+  [[ "$output" == *$'imgfree\necho HPS: firmware layer loaded, '*$'\nkernel http://10.0.0.1/nixos/p1/audit/bzImage '* ]]
   [[ "$output" == *$'\ninitrd http://10.0.0.1/nixos/firmware/'"$name"$'\ninitrd http://10.0.0.1/nixos/p1/audit/initrd\nimgfetch --name hpsfetched '*$'cmd=boot_fetched || echo '*$'\nimgfree hpsfetched || echo\nboot' ]]
   # the only imgfree besides the first is the marker's, after both initrds
   [ "$(grep -c '^imgfree' <<< "$output")" -eq 2 ]

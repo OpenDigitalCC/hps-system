@@ -137,7 +137,7 @@ build_pin() {
   # ${boot_server} is empty without a service address and ",,<address>" with one (the next server is then named)
   grep -q '^dhcp-boot=tag:efi64,tag:!ipxe,snponly.efi\${boot_server}$' "$G"
   grep -q '^dhcp-boot=tag:!efi64,tag:!ipxe,undionly.kpxe\${boot_server}$' "$G"
-  grep -q 'boot_manager.sh?cmd=init\${boot_server}$' "$G"
+  grep -qF 'boot_manager.sh?cmd=init&manufacturer=\${manufacturer:uristring}${boot_server}' "$G"
   grep -q 'boot_server=",,\${dhcp_ip}"' "$G"
 }
 

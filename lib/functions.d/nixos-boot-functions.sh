@@ -122,6 +122,20 @@ nixos_boot_lines() {
     hps_log error "[$mac] NixOS manifest names an unusable extra initrd: ${manifest}"
     return 1
   }
+  # The firmware layer (extra initrds) is for real hardware. A virtual machine
+  # needs none of it, and 862 MB of it more than doubles what the EFI stub has
+  # to allocate (a 3.5 GiB guest ran out of resources, 17 December 2026).
+  local fw_note=""
+  if [[ -n "$extra" ]]; then
+    if nixos_machine_is_virtual "$mac"; then
+      hps_log info "[$mac] firmware layer left off the ${profile} boot: ${NIXOS_VIRTUAL_WHY}"
+      fw_note="echo HPS: firmware layer left off, ${NIXOS_VIRTUAL_WHY}"
+      extra=""
+    else
+      hps_log info "[$mac] firmware layer kept on the ${profile} boot: ${NIXOS_VIRTUAL_WHY}"
+      fw_note="echo HPS: firmware layer loaded, ${NIXOS_VIRTUAL_WHY}"
+    fi
+  fi
 
   local base="http://${ips}/nixos/${pin}/${profile}"
   local args="$cmdline"
@@ -210,6 +224,7 @@ nixos_boot_lines() {
       false|0|no) args="${args} hps.audit_reboot=0" ;;
     esac
   fi
+  [[ -z "$fw_note" ]] || printf '%s\n' "$fw_note"
   printf 'kernel %s/bzImage %s\n' "$base" "$args"
   # Extra (uncompressed) initrds BEFORE the image's own compressed one: the
   # kernel unpacks them in this order, and an uncompressed archive after a
@@ -222,6 +237,39 @@ nixos_boot_lines() {
   done <<< "$extra"
   printf 'initrd %s/initrd\n' "$base"
   printf 'boot\n'
+}
+
+# nixos_machine_is_virtual <mac>
+# Returns 0 when the machine is known to be a virtual machine (QEMU guest), else 1; either way it sets
+# NIXOS_VIRTUAL_WHY to the reason, in plain words. Order of evidence:
+#   1. The boot request's manufacturer parameter (the DHCP boot URL carries ${manufacturer:uristring}, iPXE's SMBIOS
+#      system manufacturer; the hold script's chain carries it too). QEMU guests report QEMU. An absent or empty
+#      parameter is "unknown" (an iPXE or a script that does not send it), never "physical".
+#   2. When the request says nothing: the system manufacturer of the stored audit (key audit, dmi.sys_vendor).
+# Anything else, including no evidence at all, is treated as real hardware and keeps the layer. No key forces it either
+# way. A VM given another identity (host-vm-add --smbios-vendor) looks physical and keeps the layer.
+nixos_machine_is_virtual() {
+  local mac="${1:-}" vendor="" source="the boot request" audit=""
+  if declare -F cgi_param > /dev/null 2>&1; then
+    vendor="$(ipxe_clean_smbios "$(cgi_param get manufacturer 2> /dev/null || true)")"
+  fi
+  if [[ -z "$vendor" ]]; then
+    source="the stored audit"
+    audit="$(host_registry "$mac" get audit 2> /dev/null)" || audit=""
+    if [[ -n "$audit" ]]; then
+      vendor="$(ipxe_clean_smbios "$(jq -r '.dmi.sys_vendor // empty' <<< "$audit" 2> /dev/null || true)")"
+    fi
+  fi
+  if [[ -z "$vendor" ]]; then
+    NIXOS_VIRTUAL_WHY="the machine did not say what it is (no manufacturer in the request or the audit), so it is treated as real hardware"
+    return 1
+  fi
+  if [[ "${vendor,,}" == qemu ]]; then
+    NIXOS_VIRTUAL_WHY="${source} gives the manufacturer QEMU, a virtual machine, which needs no hardware firmware"
+    return 0
+  fi
+  NIXOS_VIRTUAL_WHY="${source} gives the manufacturer ${vendor}, real hardware"
+  return 1
 }
 
 # nixos_extra_initrds <manifest>
@@ -665,7 +713,7 @@ ipxe_hold_script() {
 echo HPS: ${mac} is ${word}; ${msg}
 sleep ${n}
 :retry
-chain --replace ${CGI_URL}?cmd=init || goto failed
+chain --replace ${CGI_URL}?cmd=init&manufacturer=\${manufacturer:uristring} || goto failed
 echo HPS: the IPS answer ended without a boot
 :failed
 echo HPS: asking the IPS again in ${n} s

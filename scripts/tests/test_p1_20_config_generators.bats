@@ -58,7 +58,7 @@ teardown() {
   [ "$status" -eq 0 ]
   conf="$TEST_DIR/services/dnsmasq.conf"
   grep -qx 'dhcp-match=set:ipxe,175' "$conf"
-  grep -qx 'dhcp-boot=tag:ipxe,http://192.0.2.1/cgi-bin/boot_manager.sh?cmd=init' "$conf"
+  grep -qxF 'dhcp-boot=tag:ipxe,http://192.0.2.1/cgi-bin/boot_manager.sh?cmd=init&manufacturer=${manufacturer:uristring}' "$conf"
 }
 
 @test "dnsmasq binds to the configured interface exactly once" {
