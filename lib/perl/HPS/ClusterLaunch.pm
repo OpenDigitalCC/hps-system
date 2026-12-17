@@ -1939,7 +1939,7 @@ sub op_check { my ($self) = @_; return $self->run_verb( [ $self->op_cmd( '--time
 sub float_read {
     my ( $self, $name, %o ) = @_;
     my $r = $self->run_verb( [ ( $o{op} ? $self->op_cmd() : () ), 'hps-bootstrap', 'ips-float', $name ] );
-    my %f = ( rc => $r->{rc}, out => $r->{out}, missing => [] );
+    my %f = ( rc => $r->{rc}, out => $r->{out}, missing => [], role => q{}, switch => q{}, unit => q{}, ready => 0 );
     return \%f if $r->{rc} != 0;
     ( $f{role} )   = $r->{out} =~ /^(?:float: )?role (\S+)/m;
     ( $f{switch} ) = $r->{out} =~ /^(?:float: )?switch (on|off)\b/m;
