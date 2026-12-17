@@ -1692,6 +1692,52 @@ sub s3_set_up { my ( $f, %o ) = @_; my @r = launch( s3file(%o), $f, to => $o{to}
     is( $f->count(qr/\Ahps-onboard assign \S+ --type SCH/), 2, '  and stage 2 did not run again' );
 }
 
+#--- --dry-run on blank machines: what an earlier step of the run would bring about is not a failure -----------------------------------------------
+
+{
+    # five machines that are only OFFERED (asked to boot, not adopted, not audited), 3 compute-class and 2 storage-class
+    my $f = stage2_fake();
+    $f->{cluster}  = 'lab';
+    $f->{services} = 1;
+    my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => [ @TCH3, @SCH2 ] ), $f, dry_run => 1, wait_audit => 20 );
+    is( $rc, 0, 'a dry run on machines that are only offered: exit 0' ) or diag $out;
+    my @seen = $out =~ /^step (\d+) \S+ \.\.\. (\S+)/mg;
+    is( scalar( @seen ) / 2, 21, '  every one of the 21 steps is reached' );
+    unlike( $out, qr/\.\.\. failed/, '  and none failed' );
+    like( step_line( $out, 4 ), qr/step 4 offered \.\.\. ok .*adopt 52:54:00:00:01:01/, '  step 4 says it would adopt' );
+    like( $out, qr/would wait up to 20 seconds for the audit of: /, '  step 5 says it would wait for the audit' );
+    like( $out, qr/would run \(assign has no dry run\): hps-onboard assign 52:54:00:00:01:01 /, '  step 7 says it would assign' );
+    like( $out, qr/^    52:54:00:00:01:04: is OFFERED; a storage-class machine must be adopted and audited \(HELD\) first, which step 5 would do: would be checked once step 5 has run$/m, '  step 10 says its precondition would be checked once step 5 has run' );
+    like( step_line( $out, 10 ), qr/step 10 layer \.\.\. ok .*added bsl-001 192\.0\.2\.30, bsl-002 192\.0\.2\.31/, '  and describes what it would add' );
+    like( $out, qr/would run: hps-onboard add 52:54:00:00:01:04 --type BSL --hostname bsl-001 --ip 192\.0\.2\.30/, '  with the command' );
+    like( $out, qr/^step 11 deploy \.\.\. ok /m, '  step 11 is described' );
+    like( $out, qr/^step 14 hostvm \.\.\. ok /m, '  step 14 is described' );
+    like( $out, qr/^step 16 pool \.\.\. /m, '  step 16 is described' );
+    like( $out, qr/launch dry run finished/, '  and the dry run finishes' );
+    is( scalar( $f->write_calls ), 0, '  the fake saw no write verb' ) or diag join "\n", map { "@{$_}" } $f->write_calls;
+    ok( !-e "$dir/config/launch/lab.json", '  and no record is written' );
+    like( $out, qr/^step 21 report \.\.\. ok /m, '  step 21 is reached' );
+
+    # a real fault that no earlier step cures stays a failure: adopt = none, so nothing adopts the storage-class machine
+    my $g = stage2_fake();
+    $g->{cluster}  = 'lab';
+    $g->{services} = 1;
+    ( $rc, $out ) = launch( file_text( extra => "adopt = none\n", hosts => \@SCH2 ), $g, dry_run => 1, wait_audit => 20 );
+    is( $rc, 1, 'a dry run with adopt = none and an offered storage-class machine: exit 1' );
+    like( step_line( $out, 10 ), qr/step 10 layer \.\.\. failed .*is OFFERED: a storage-class machine must be adopted and audited \(HELD\) first/, '  step 10 fails' );
+
+    # a dry run that begins at step 10 has no earlier step: the machine is still offered, and that is a failure
+    my $h = stage2_fake();
+    $h->{cluster}  = 'lab';
+    $h->{services} = 1;
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $h, to => 4 );
+    my $d2 = ( launch( file_text( hosts => \@SCH2 ), $h, to => 0 ) )[4];
+    $h->{hosts}{ FakeProduct::mk( $M{4} ) }{state} = 'OFFERED';
+    ( $rc, $out ) = launch( q{}, $h, dir => $d2, keep_file => 1, dry_run => 1, from => 10 );
+    is( $rc, 1, 'a dry run from step 10 over an offered machine: exit 1 (no step of this run adopts it)' );
+    like( $out, qr/step 10 layer \.\.\. failed .*must be adopted and audited/, '  with the reason' );
+}
+
 #--- the calls that change something are known to the dry run --------------------------------------------------------------------------------------
 
 {

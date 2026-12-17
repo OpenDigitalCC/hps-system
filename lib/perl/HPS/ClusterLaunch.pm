@@ -848,6 +848,12 @@ sub step_offered {
         push @adopt, $h if $st eq 'OFFERED' && $mode eq 'listed';
     }
     $adopt_all = $mode eq 'all' && grep { ( $_->{state} // q{} ) eq 'OFFERED' } values %{$states};
+    if ( $self->{dry_run} ) {
+        # what this dry run says it would adopt is, for the later steps, a machine that step 4 brings to HELD (step 5 then audits it)
+        my %adopting = map { mac_key( $_->{mac} ) => 1 } @adopt;
+        if ($adopt_all) { $adopting{ mac_key( $_->{mac} ) } = 1 for grep { ( ( $states->{ mac_key( $_->{mac} ) } // {} )->{state} // q{} ) eq 'OFFERED' && $_->{role} ne 'ignore' } @listed }
+        $self->{ctx}{would_adopt}{$_} = 4 for keys %adopting;
+    }
     my @done;
     for my $h (@ignore) {
         my @argv = ( 'hps-onboard', 'ignore', $h->{mac} );
@@ -883,7 +889,9 @@ sub step_audit {
     my @missing;
     my ( $held, $r );
     my $read = 0;    # the lists were read at the last look: only then is "nothing missing" an answer
+    my %pending;     # key => state of each machine the wait is for
     my $check = sub {
+        %pending = ();
         ( $held, $r ) = $self->held_rows;
         my ( $states, $r2 ) = $self->host_states;
         $read = $held && $states ? 1 : 0;
@@ -898,6 +906,7 @@ sub step_audit {
             next if length $st && $st ne 'HELD' && $st ne 'OFFERED' && $st ne 'IGNORED';    # already has a role
             next if $held->{$k} && $held->{$k}{has_audit};
             push @missing, $h->{mac} . ( $st eq 'OFFERED' ? ' (still offered: adopt it)' : q{} );
+            $pending{$k} = $st;
         }
         return ( !@missing, 'no audit yet: ' . join( ', ', @missing ) );
     };
@@ -905,6 +914,11 @@ sub step_audit {
     if ( $self->{dry_run} ) {
         $check->();
         $ok = $read && !@missing;
+        # a machine this dry run says it would wait for the audit of (and, when it is only offered, would adopt at step 4) is HELD and audited
+        # once step 5 has run: the later steps that need that report it as "would be checked once step 5 has run"
+        for my $k ( keys %pending ) {
+            $self->{ctx}{would_audit}{$k} = 5 if $read && ( $pending{$k} ne 'OFFERED' || $self->{ctx}{would_adopt}{$k} );
+        }
         if (@missing) {
             $self->note( 'would wait up to ' . $self->{wait_audit} . ' seconds for the audit of: ' . join( ', ', @missing ) );
             return { status => 'ok', detail => scalar(@need) . ' machine(s): would wait up to ' . $self->{wait_audit} . ' seconds for the audit of ' . scalar(@missing) };
@@ -1307,6 +1321,11 @@ sub step_layer {
         # The boot request path registers such a machine as new, so the entry may also be OFFERED (or HELD with no audit yet).
         my $bare = ( $s && ( !length($state) || $state eq 'OFFERED' ) && !length( $id->{TYPE} // q{} ) && $self->was_forgotten($h) ) ? 1 : 0;
         $self->note( "$h->{mac}: " . ( length($state) ? "$state again, registered as new by a boot request after this launch forgot it" : 'an entry with no state and no type, left by a boot request while it was forgotten' ) . '; it is forgotten and added again' ) if $bare;
+        if ( $s && $state ne 'HELD' && !$bare && $self->{dry_run} && ( my $n = $self->{ctx}{would_audit}{ mac_key( $h->{mac} ) } ) ) {
+            # this dry run said it would adopt and audit the machine: the check is made in the real launch, once that step has run
+            $self->note("$h->{mac}: is " . ( length($state) ? $state : 'in the registry with no state' ) . "; a storage-class machine must be adopted and audited (HELD) first, which step $n would do: would be checked once step $n has run");
+            $state = 'HELD';
+        }
         if ( $s && $state ne 'HELD' && !$bare ) {
             $self->fail_step( "$h->{mac} is " . ( length($state) ? $state : 'in the registry with no state' ) . ': a storage-class machine must be adopted and audited (HELD) first' );
         }
@@ -1335,7 +1354,7 @@ sub step_deploy {
     for my $h (@hosts) {
         my $name = $self->layer_name($h);
         if ( !$self->is_layer($h) ) {
-            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; deploy-boot, pair-open, the wait for the deploy image and the deploy would follow"); next }
+            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; deploy-boot, pair-open, the wait for the deploy image and the deploy would follow"); push @done, $name; next }
             $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
         }
         if ( running_slot( $self->disk_show($name) ) ) { push @kept, $name; next }
@@ -1397,7 +1416,7 @@ sub step_diskboot {
     for my $h (@hosts) {
         my $name = $self->layer_name($h);
         if ( !$self->is_layer($h) ) {
-            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; it would be restarted from its disk after the deploy"); next }
+            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; it would be restarted from its disk after the deploy"); push @done, $name; next }
             $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
         }
         if ( running_slot( $self->disk_show($name) ) ) { push @kept, $name; next }
@@ -1440,15 +1459,15 @@ sub step_statevol {
     my @hosts = $self->layer_hosts;
     return { status => 'skipped', detail => 'no storage-class machine in the file' } unless @hosts;
     my $port = $self->{def}{key_server_port} // 7500;
-    my ( @todo, @kept );
+    my ( @todo, @kept, @made );
     for my $h (@hosts) {
         my $name = $self->layer_name($h);
         if ( !$self->is_layer($h) ) {
-            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; its key server, key servers and state volume would follow"); next }
+            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; its key server, key servers and state volume would follow"); push @made, $name; next }
             $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
         }
         if ( !running_slot( $self->disk_show($name) ) ) {
-            if ( $self->{dry_run} ) { $self->note("$name does not run from its disk yet; its key server, key servers and state volume would follow"); next }
+            if ( $self->{dry_run} ) { $self->note("$name does not run from its disk yet; its key server, key servers and state volume would follow"); push @made, $name; next }
             $self->fail_step("$name does not run from its disk (disk-show shows no running slot): run step diskboot first");
         }
         my $st = $self->run_verb( [ 'hps-bootstrap', 'state-key', $name, 'status' ] );
@@ -1472,7 +1491,6 @@ sub step_statevol {
         my $r = $self->run_verb( \@servers );
         $self->fail_step( "the key servers of $name were not set (exit $r->{rc})", verb => \@servers, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
     }
-    my @made;
     for my $h (@todo) {
         my $name = $self->layer_name($h);
         my @init = ( 'hps-bootstrap', 'state-key', $name, 'init' );
@@ -1494,11 +1512,11 @@ sub step_hostvm {
         my $name = $self->layer_name($h);
         my $vm   = $self->vm_name_of($h);
         if ( !$self->is_layer($h) ) {
-            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; the host VM $vm would be added after the deploy"); next }
+            if ( $self->{dry_run} ) { $self->note("$name: not registered as a layer host yet; the host VM $vm would be added after the deploy"); push @done, "$name $vm"; next }
             $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
         }
         my $disk = $self->disk_show($name);
-        if ( $self->{dry_run} && !running_slot($disk) ) { $self->note("$name does not run from its disk yet; the host VM $vm would be added once it does"); next }
+        if ( $self->{dry_run} && !running_slot($disk) ) { $self->note("$name does not run from its disk yet; the host VM $vm would be added once it does"); push @done, "$name $vm"; next }
         my $list = $self->run_verb( [ 'hps-bootstrap', 'host-vm-list', $name ] );
         my ($line) = $list->{rc} == 0 ? $list->{out} =~ /^(HOST-VM name=\Q$vm\E\b.*)$/m : ();
         if ( defined $line && $line =~ /\bvm=running\b/ ) { push @kept, "$name $vm"; next }
@@ -1698,7 +1716,7 @@ sub step_pool {
         my $pool = $self->pool_of($h);
         my $host = $self->vm_hostname($h);
         if ( !defined $host ) {
-            if ( $self->{dry_run} ) { $self->note("the VM $vm has no name in the registry yet; the pool $pool would be created on it"); next }
+            if ( $self->{dry_run} ) { $self->note("the VM $vm has no name in the registry yet; the pool $pool would be created on it"); push @done, "$vm $pool"; next }
             $self->fail_step("the storage host VM $vm of $h->{mac} has no name in the registry: run step storagevm first");
         }
         my $spec = $self->try_spec($h) or next;

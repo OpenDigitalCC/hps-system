@@ -699,7 +699,10 @@ Show a definition file
 : Prints the file. After an edit, Check the plan reads it again.
 
 Check the plan
-: `hps-cluster-launch FILE --dry-run`. Every step says what it would run. Reads only; nothing is recorded.
+: `hps-cluster-launch FILE --dry-run`. Every step says what it would run. Reads only; nothing is recorded. On machines that
+  are only offered, a condition that an earlier step of the same check would bring about (the adoption and the audit) is
+  reported as `would be checked once step N has run`, and the check goes on through all 21 steps and ends with exit 0 when
+  nothing is really wrong.
 
 Launch the cluster
 : Asks first, then `hps-cluster-launch FILE --detach` through the local client. The launch runs as a process of its own in a

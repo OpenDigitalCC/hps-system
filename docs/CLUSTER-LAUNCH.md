@@ -42,6 +42,13 @@ the plain-token rule of the operator API, and there is no API form of it.
   own: its full command is printed as `would run (assign has no dry run)`. `net-up` runs with its own `--dry-run`. The
   stage 2 verbs `deploy`, `host-vm-add` and `create` run with their own dry run, and only once the machine is far enough
   along for them to answer; before that the command is printed. No verb that changes something is run. Records nothing.
+  A dry run goes through every step it is asked for. On blank machines (offered, not yet adopted or audited) a later step
+  needs what an earlier step of the same run would bring about: step 4 says `would run: hps-onboard adopt MAC` and step 5
+  `would wait up to N seconds for the audit of`, so step 10 says `MAC: is OFFERED; a storage-class machine must be adopted
+  and audited (HELD) first, which step 5 would do: would be checked once step 5 has run`, describes what it would add and
+  goes on. Steps 11 to 16 say what they would do for a layer host that does not exist yet, and steps 17 to 21 read nothing
+  that a blank cluster lacks. A fault that no earlier step of the run would put right stays a failure (a machine that is
+  offered with `adopt = none`, or a dry run that starts at step 10 with `--from-step`) and ends the dry run with exit 1.
 
 `--from-step N`, `--to-step N`
 : Run the steps from N, to N. N is a number from 1 to 21 or the name of a step (`--from-step deploy`). The steps before
