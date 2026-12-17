@@ -253,6 +253,10 @@ sub handle {
         my ( $n, $vm ) = ( $1, $2 );
         return bad_out("No such host: $n\n", 4) unless $self->find($n);
         return bad_out("[vm-console-log] no serial log at /var/log/libvirt/qemu/$vm-serial.log\n", 4) if $self->{no_console};
+        if ( defined $self->{console_of} ) {    # a fixed console text, or a code ref that is given the product and the VM name
+            $self->{console_reads}++;
+            return ok_out( ref $self->{console_of} ? $self->{console_of}->( $self, $vm ) : $self->{console_of} );
+        }
         return ok_out( join( q{}, map { "$vm console line $_\n" } 1 .. 20 ) );
     }
     if ( $line =~ /\Ahps-bootstrap host-vm-(stop|start) (\S+) (\S+) --apply\z/ ) {
@@ -1142,6 +1146,38 @@ for my $c (@S2FAILS) {
     is( $g->count(qr/\Ahps-bootstrap host-vm-(?:stop|start) /), 0, '  and it is not restarted' );
     like( $out2, qr/it asked for its audit boot \S+.* ago: it is loading or running the audit image, so it is not restarted/, '  the launch says why' );
     like( $out2, qr/although it asked for its audit boot \(a slow download needs a longer launch\.wait_vm\)/, '  and the failure names launch.wait_vm' );
+}
+{
+    # a VM that asked for its audit boot and whose console shows the firmware shell is restarted, and then audits
+    my $shell = "http://192.0.2.2/audit/initrd... ok\nEFI stub: ERROR: Failed to load initrd: 0x8000000000000009\nCould not boot image: Error 0x7f048289 (https://ipxe.org/7f048289)\n"
+        . "BdsDxe: starting Boot0006 \"EFI Internal Shell\"\n\e[1m\e[33m\e[40mShell> \e[0m\n";
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 1, console_of => sub { my ( $p, $vm ) = @_; return $shell } );
+    $g->{audit_boot_seen} = 1;
+    my ( $rc2, $out2 ) = launch( file_text( hosts => \@SCH2 ), $g, wait_vm => 600 );
+    is( $rc2, 0, 'a VM that asked for its audit boot and sits in the firmware shell: the launch finishes' ) or diag $out2;
+    is( $g->count(qr/\Ahps-bootstrap host-vm-stop bsl-001 sch-1 --apply\z/), 1, '  the VM is restarted once' );
+    is( $g->count(qr/\Ahps-bootstrap host-vm-start bsl-001 sch-1 --apply\z/), 1, '  (stop, then start)' );
+    like( $out2, qr/the VM sch-1 \(\S+\) asked for its audit boot but has no audit and its boot has failed \(the console ends at the firmware shell prompt 'Shell>'\): restarting it through its layer host bsl-001 .* restart 1 of 2/, '  and the log line quotes the console line' );
+}
+{
+    # a VM that asked and is downloading is left alone
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 2, console_of => "http://192.0.2.2/audit/vmlinuz... ok\nhttp://192.0.2.2/audit/initrd...  0%  1%  2%\n" );
+    $g->{audit_boot_seen} = 1;
+    my ( $rc2, $out2 ) = launch( file_text( hosts => \@SCH2 ), $g, wait_vm => 600 );
+    is( $rc2, 1, 'a VM that asked and is downloading, with no audit in time: the step fails' ) or diag $out2;
+    is( $g->count(qr/\Ahps-bootstrap host-vm-(?:stop|start) /), 0, '  and it is not restarted' );
+    ok( $g->{console_reads} > 1, '  its console was read more than once, at most once a minute' );
+    ok( $g->{console_reads} <= 12, '  but not at every poll' );
+}
+{
+    # a VM that fails after each restart ends in the failure with two restarts named
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ], audit_needs_restart => 2, console_of => "Could not boot image: Error 0x7f048289 (https://ipxe.org/7f048289)\nShell> \n" );
+    $g->{audit_boot_seen} = 1;
+    my ( $rc2, $out2 ) = launch( file_text( hosts => \@SCH2 ), $g, wait_vm => 600 );
+    is( $rc2, 1, 'a VM that fails after each restart: the step fails' ) or diag $out2;
+    is( $g->count(qr/\Ahps-bootstrap host-vm-stop bsl-001 sch-1 --apply\z/), 2, '  it was restarted twice, not more' );
+    like( $out2, qr/there is no audit for the VM sch-1 \(\S+\), although the launch restarted it twice because its console showed a failed boot/, '  and the failure says so' );
+    like( $out2, qr/restart 2 of 2/, '  after the second restart log line' );
 }
 {
     # a VM that made no boot request since its assignment (it sits in the firmware shell) is restarted once in the pairing wait

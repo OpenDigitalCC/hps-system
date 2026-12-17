@@ -1588,6 +1588,34 @@ sub step_hostvm {
     return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'added ' . join( ', ', @done ) : () ), ( @kept ? join( ', ', @kept ) . ' already running' : () ) ) };
 }
 
+# boot_failed_reason(TEXT): the serial console of a VM in, the reason its boot failed out, or undef. The boot has failed when the last
+# line is the firmware shell prompt (Shell>), or when a 'Could not boot' line is followed by no new download (a line with '...', a
+# percentage or an address) and no kernel output: a later attempt that is downloading or running is not a failed boot.
+sub boot_failed_reason {
+    my ($text) = @_;
+    return undef unless defined $text && length $text;
+    $text =~ s/\e\[[0-9;?]*[A-Za-z]//g;
+    $text =~ s/\[[0-9;]+m//g;    # the same sequences once the escape character has been lost
+    $text =~ s/\r//g;
+    my @l = grep { length } map { my $x = $_; $x =~ s/\A\s+|\s+\z//g; $x } split /\n/, $text;
+    return undef unless @l;
+    return "the console ends at the firmware shell prompt '$l[-1]'" if $l[-1] =~ /\AShell>/;
+    my $at;
+    for my $i ( reverse 0 .. $#l ) { if ( $l[$i] =~ /Could not boot/ ) { $at = $i; last } }
+    return undef unless defined $at;
+    for my $i ( $at + 1 .. $#l ) {
+        return undef if $l[$i] =~ /\.\.\.|\b\d{1,3}%|https?:\/\/|\A\[\s*\d+\.\d+\]|Linux version|\AEFI stub: (?!ERROR)/;
+    }
+    return "the console shows '$l[$at]' and no download after it";
+}
+
+# console_lines(HOST, VM): the last 15 lines of the console of the host VM, or undef when they cannot be read
+sub console_lines {
+    my ( $self, $lname, $vm ) = @_;
+    my $r = $self->run_verb( [ 'hps-bootstrap', 'host-vm-console', $lname, $vm, '--lines', 15 ] );
+    return $r->{rc} == 0 && length( $r->{out} // q{} ) ? $r->{out} : undef;
+}
+
 # console_text(HOST, VM): the text a failure of step 15 appends: the last 15 lines of the serial console of the host VM (hps-bootstrap
 # host-vm-console, a read verb), or the plain statement that it could not be read
 sub console_text {
@@ -1662,9 +1690,22 @@ sub step_storagevm {
             $first = 120 if $first < 120;
             $first = $wait if $first > $wait;
             my $ok = $self->wait_until( $first, $audited, "the audit of the VM $vm ($mac)" );
-            my $restarted = 0;
+            my ( $restarted, $by_console ) = ( 0, 0 );
+            my $lname = $self->layer_name($h);
+            my $restart = sub {
+                my ( $why, $label ) = @_;
+                my @stop  = ( 'hps-bootstrap', 'host-vm-stop',  $lname, $vm, '--apply' );
+                my @start = ( 'hps-bootstrap', 'host-vm-start', $lname, $vm, '--apply' );
+                $self->note($why);
+                my $rs = $self->run_verb( \@stop );
+                $self->note("host-vm-stop of $vm on $lname exited $rs->{rc}: starting it anyway") if $rs->{rc} != 0;
+                my $rt = $self->run_verb( \@start );
+                $self->fail_step( "host-vm-start of $vm on $lname failed (exit $rt->{rc}) when the launch restarted it $label", verb => \@start, out => $rt->{out}, refused => $rt->{rc} == 3 ) if $rt->{rc} != 0;
+            };
             # A VM that asked for its audit boot since it was adopted is loading or running the audit image (a slow network
-            # makes that long): a restart would only throw the download away. Only a VM that has not asked is restarted.
+            # makes that long): a restart would only throw the download away. Only a VM that has not asked is restarted,
+            # unless its console shows that the boot failed (the firmware shell, or 'Could not boot' with no download after
+            # it): then it is restarted too, at most twice. The console is read at the decision point and then once a minute.
             my $busy;
             unless ($ok) {
                 my $x  = $self->show_host($mac);
@@ -1674,22 +1715,31 @@ sub step_storagevm {
                 $busy = defined $au && ( !defined $ad || $au >= $ad ) ? $self->{now}->() - $au : undef;
             }
             if ( !$ok && defined $busy ) {
-                $self->note( "the VM $vm ($mac) has no audit after $first seconds, and it asked for its audit boot " . age_text($busy) . ' ago: it is loading or running the audit image, so it is not restarted' );
-                $ok = $self->wait_until( $wait - $first, $audited, "the audit of the VM $vm ($mac)" );
+                my $until = $self->{now}->() + ( $wait - $first );
+                my $noted = 0;
+                while (1) {
+                    my $left = $until - $self->{now}->();
+                    last if $left <= 0;
+                    my $why = $restarted < 2 ? boot_failed_reason( $self->console_lines( $lname, $vm ) ) : undef;
+                    if ( defined $why ) {
+                        $restarted++;
+                        $by_console++;
+                        $restart->( "the VM $vm ($mac) asked for its audit boot but has no audit and its boot has failed ($why): restarting it through its layer host $lname (host-vm-stop, then host-vm-start), restart $restarted of 2", 'because its boot had failed' );
+                    }
+                    elsif ( !$noted ) {
+                        $noted = 1;
+                        $self->note( "the VM $vm ($mac) has no audit after $first seconds, and it asked for its audit boot " . age_text($busy) . ' ago: it is loading or running the audit image, so it is not restarted' );
+                    }
+                    $ok = $self->wait_until( $left < 60 ? $left : 60, $audited, "the audit of the VM $vm ($mac)" . ( $restarted ? ' after its restart' : q{} ) );
+                    last if $ok;
+                }
             }
             elsif ( !$ok ) {
                 $restarted = 1;
-                my $lname = $self->layer_name($h);
-                my @stop  = ( 'hps-bootstrap', 'host-vm-stop',  $lname, $vm, '--apply' );
-                my @start = ( 'hps-bootstrap', 'host-vm-start', $lname, $vm, '--apply' );
-                $self->note("the VM $vm ($mac) has no audit after $first seconds: restarting it once through its layer host $lname (host-vm-stop, then host-vm-start)");
-                my $rs = $self->run_verb( \@stop );
-                $self->note("host-vm-stop of $vm on $lname exited $rs->{rc}: starting it anyway") if $rs->{rc} != 0;
-                my $rt = $self->run_verb( \@start );
-                $self->fail_step( "host-vm-start of $vm on $lname failed (exit $rt->{rc}) when the launch restarted it for want of an audit", verb => \@start, out => $rt->{out}, refused => $rt->{rc} == 3 ) if $rt->{rc} != 0;
+                $restart->( "the VM $vm ($mac) has no audit after $first seconds: restarting it once through its layer host $lname (host-vm-stop, then host-vm-start)", 'for want of an audit' );
                 $ok = $self->wait_until( $wait - $first, $audited, "the audit of the VM $vm ($mac) after its restart" );
             }
-            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac), " . ( $restarted ? 'although the launch restarted it once' : 'although it asked for its audit boot (a slow download needs a longer launch.wait_vm)' ) . ". Read its console with hps-bootstrap host-vm-console " . $self->layer_name($h) . " $vm, reset it (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again." . $self->console_text( $self->layer_name($h), $vm ) ) unless $ok;
+            $self->fail_step("after $wait seconds there is no audit for the VM $vm ($mac), " . ( $restarted ? 'although the launch restarted it ' . ( $restarted == 1 ? 'once' : 'twice' ) . ( $by_console ? ' because its console showed a failed boot' : q{} ) : 'although it asked for its audit boot (a slow download needs a longer launch.wait_vm)' ) . ". Read its console with hps-bootstrap host-vm-console " . $self->layer_name($h) . " $vm, reset it (hps-bootstrap host-vm-stop, then host-vm-start on its layer host) and run the launch again." . $self->console_text( $self->layer_name($h), $vm ) ) unless $ok;
             my @os = $self->starters;
             $self->fail_step('no operating system: synchronise a starter (hps-starter sync)') unless @os;
             my @argv = ( 'hps-onboard', 'assign', $mac, '--type', 'SCH', '--profile', 'STARTER', '--os', $os[-1] );

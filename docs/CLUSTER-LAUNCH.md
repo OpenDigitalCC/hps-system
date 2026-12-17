@@ -344,10 +344,18 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
       `hps-bootstrap host-vm-start NAME VMNAME --apply`, says that it did so, and waits the rest of the time. A stop that
       fails is noted and the start is tried anyway; a failing start fails the step. A VM that still has no audit then
       fails the step as before. A VM that asked for its audit boot since it was adopted (its `audit_started_at` is
-      newer than its `adopted_at`) is loading or running the audit image and is never restarted: the audit files are
-      about 1.5 GB and a slow path (a nested test set) needs more than half an hour for them, so a restart would only
-      throw the download away. The launch says so and waits the rest of the time; give `launch.wait_vm` a larger
-      value where the download is slow. The pairing wait has the same rule: a VM that has made no boot request since
+      newer than its `adopted_at`) is loading or running the audit image and is not restarted for want of an audit: the
+      audit files are about 1.5 GB and a slow path (a nested test set) needs more than half an hour for them, so a
+      restart would only throw the download away. The launch says so and waits the rest of the time; give
+      `launch.wait_vm` a larger value where the download is slow. While it waits for such a VM the launch reads its
+      console (`hps-bootstrap host-vm-console`, at the decision point and then at most once a minute). When the last
+      lines show that the boot failed (the firmware shell prompt `Shell>` ends the console, or a `Could not boot` line
+      has no download and no kernel output after it, as after `EFI stub: ERROR: Failed to load initrd`), the VM will
+      not recover by itself: the launch restarts it through its layer host exactly as above, says so in one log line
+      that quotes the console line it went by, and waits on. A console that shows a download in progress or a running
+      kernel, or cannot be read, changes nothing. A VM is restarted this way at most twice in a run of the step; one
+      that still has no audit fails the step, and the failure text says that the launch restarted it twice because its
+      console showed a failed boot. The pairing wait has the same rule: a VM that has made no boot request since
       its assignment after a third of the wait (its `last_boot_at` is older than its `assigned_at`, as when its restart
       after the audit met a boot server that was away) is restarted once; one that asked is left alone. The dry run says what it would do (`would restart it once: ...`) and runs neither verb.
 16. `pool`
