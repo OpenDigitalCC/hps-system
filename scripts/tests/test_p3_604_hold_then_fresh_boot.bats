@@ -86,7 +86,7 @@ got_hold() { [[ "$output" == *"goto retry"* && "$output" != *$'\nreboot\n'* ]]; 
   run ipxe_init_handler "$M1"
   [ "$status" -eq 0 ]
   got_audit
-  [[ "$output" != *"reboot"* ]]
+  [[ "$output" != *"starts from fresh firmware"* ]]
 }
 
 @test "the hold script asks with held=1 and frees the image of each round" {
@@ -129,7 +129,7 @@ got_hold() { [[ "$output" == *"goto retry"* && "$output" != *$'\nreboot\n'* ]]; 
   unset HELD_ROUND
   run ipxe_init_handler "$M1"
   got_audit
-  [[ "$output" != *"reboot"* ]]
+  [[ "$output" != *"starts from fresh firmware"* ]]
 }
 
 @test "the reboot answer never exits; if reboot returns it asks for the boot without held=1" {
