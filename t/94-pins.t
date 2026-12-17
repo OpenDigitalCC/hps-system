@@ -74,6 +74,8 @@ sub err_of { my ($c) = @_; eval { $c->(); 1 } and return; my $e = $@; return ref
     is_deeply($by{'pin-c'}{hosts}, ['525400000002'], 'previous pin counts as pinned');
     is_deeply($by{'pin-b'}{hosts}, [], 'no hosts');
     is_deeply($by{'pin-a'}{profiles}, [qw(audit node-base)], 'profiles');
+    is($by{'pin-a'}{audit_bytes}, length('kernel-pin-a-audit') + length('initrd-pin-a-audit'), 'audit_bytes: the audit bzImage and initrd as boot.json records them');
+    is($by{'pin-legacy'}{audit_bytes}, undef, 'audit_bytes: undef for a boot.json that records no sizes');
     my $want = 0;
     $want += -s $_ for glob("$res/nixos/pin-a/*/*");
     is($by{'pin-a'}{size}, $want, 'size sums every file');

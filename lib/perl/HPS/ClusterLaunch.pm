@@ -41,6 +41,16 @@ our $PAIR_WINDOW_SECONDS = 600;    # the length step 11 opens a pairing window w
 our $DEFAULT_WAIT_VM = 2700;   # a storage host VM fetches its audit image and its starter on a nested test machine: over ten minutes
 our $DEFAULT_WAIT_WARM = 3600;       # stage 3: a layer host receives the image, the code and the resources of the boot server
 our $DEFAULT_WAIT_TAKEOVER = 600;    # stage 3: the layer hosts start the boot server after the stand-down
+# The smallest storage VM that network-boots the audit image WITHOUT the firmware layer (a virtual machine is not given it).
+# While the EFI stub loads the images the firmware holds the downloaded copy and the stub allocates a second one, so the boot
+# needs twice the bytes of the bzImage and the initrd; $VM_BOOT_WORKING_MIB is added for the kernel, the unpacked audit root
+# and its tools (a boot of the same image with the 862 MB layer added, which unpacks too, worked in 4,096 MiB). The sizes are
+# the ones boot.json records, read from `hps-pins list --json` (audit_bytes of the latest pin). When they cannot be read the
+# constant $VM_BOOT_FLOOR_MIB stands: 3,072 MiB, the audit image's two copies (about 1.8 to 2.2 GiB for an initrd of 0.9 to
+# 1.1 GiB, the size the 3,584 MiB and 4,096 MiB boots of 17 December 2026 imply) with the same working allowance, rounded to
+# the 512 MiB steps of the sizes. The floor is rounded up to those steps.
+our $VM_BOOT_WORKING_MIB = 1024;
+our $VM_BOOT_FLOOR_MIB   = 3072;
 our $MAX_FILE     = 256 * 1024;
 
 my $IP_RE = qr/\A(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\z/;
@@ -617,6 +627,18 @@ sub step_check {
     for my $h ( $self->hosts_of('sch-layer') ) {
         push @bad, [ "host.$h->{n}.address is required for the role sch-layer: the layer host needs its address on the cluster network (a storage-class machine is registered with it, and the address is reserved when the cluster is created)", undef, q{} ]
             unless defined $h->{address};
+        # the storage VM must be big enough to boot the audit image: the size of the file, else half the layer host's memory
+        my $mib = $h->{vm_memory};
+        my $from;
+        if ( !defined $mib ) {
+            $from = $self->layer_memory_mib($h);
+            if ( defined $from && $from =~ /\A[0-9]+\z/ ) { $mib = int( $from / 2 / 512 ) * 512; $mib = 1024 if $mib < 1024 }
+            else { $from = undef }
+        }
+        if ( defined $mib ) {
+            my $why = $self->vm_memory_problem( $h, $mib, $from );
+            push @bad, [ $why, undef, q{} ] if $why;
+        }
     }
     {
         my @lay = $self->layer_hosts;
@@ -1188,6 +1210,50 @@ sub resolve_disks {
     return ( $boot, \@data );
 }
 
+# vm_boot_floor(): ( MIB, HOW ): the smallest storage VM that boots the audit image (see $VM_BOOT_WORKING_MIB). HOW says where the number
+# comes from, for the message. Read once per launch.
+sub vm_boot_floor {
+    my ($self) = @_;
+    return @{ $self->{ctx}{vm_floor} } if $self->{ctx}{vm_floor};
+    my @f = ( $VM_BOOT_FLOOR_MIB, "the fixed floor; the sizes of the audit image could not be read from hps-pins" );
+    my ( $d, $r ) = $self->json_verb( [ 'hps-pins', 'list', '--json' ] );
+    if ( ref $d eq 'ARRAY' ) {
+        my ($row) = ( ( grep { ref $_ eq 'HASH' && $_->{latest} } @{$d} ), ( grep { ref $_ eq 'HASH' } @{$d} ) );
+        my $bytes = ref $row eq 'HASH' ? $row->{audit_bytes} : undef;
+        if ( defined $bytes && !ref $bytes && $bytes =~ /\A[0-9]+\z/ && $bytes > 0 ) {
+            my $images = $bytes / 1048576;
+            my $mib = int( ( 2 * $images + $VM_BOOT_WORKING_MIB ) / 512 + 0.999999 ) * 512;
+            @f = ( $mib, sprintf( 'the audit image of pin %s is %d MiB, held twice while it loads, and %d MiB for the kernel and the unpacked image', $row->{pin} // '?', $images + 0.5, $VM_BOOT_WORKING_MIB ) );
+        }
+    }
+    $self->{ctx}{vm_floor} = \@f;
+    return @f;
+}
+
+# vm_memory_problem(HOST, MIB, DEFAULT_FROM): the text of the refusal when a storage VM of MIB cannot boot the audit image, else undef.
+# DEFAULT_FROM is the memory of the layer host the size was derived from (undef when the file gave it).
+sub vm_memory_problem {
+    my ( $self, $h, $mib, $from ) = @_;
+    my ( $floor, $how ) = $self->vm_boot_floor;
+    return if $mib >= $floor;
+    my $who = "host.$h->{n} ($h->{mac})";
+    return defined $from
+        ? "$who: its storage VM would get $mib MiB (half of the $from MiB of the layer host) and the audit image cannot boot in less than $floor MiB ($how). Give host.$h->{n}.vm_memory = $floor or more, or use a layer host with more memory"
+        : "$who: host.$h->{n}.vm_memory = $mib is too small for the storage VM: the audit image cannot boot in less than $floor MiB ($how). Give host.$h->{n}.vm_memory = $floor or more, or use a layer host with more memory";
+}
+
+# layer_memory_mib(HOST): the memory of the layer host from its audit, read without keeping anything, or undef
+sub layer_memory_mib {
+    my ( $self, $h ) = @_;
+    my $k  = mac_key( $h->{mac} );
+    my $st = $self->{state};
+    return $self->{ctx}{plan}{$k}{memory_mib} if $self->{ctx}{plan}{$k};
+    return $st->{stage2}{$k}{memory_mib} if $st && ref $st->{stage2} eq 'HASH' && ref $st->{stage2}{$k} eq 'HASH';
+    my ($d) = $self->json_verb( [ 'hps-onboard', 'roles', $h->{mac}, '--json' ] );
+    return unless ref $d eq 'HASH' && ref $d->{facts} eq 'HASH';
+    return $d->{facts}{memory_mib};
+}
+
 # vm_spec(HOST): everything the layer host, the host VM and the pool need, with the defaults of the file's keys. Fails the step with a
 # clear message when something cannot be derived.
 sub vm_spec {
@@ -1199,11 +1265,14 @@ sub vm_spec {
     my ( $boot, $data ) = $self->resolve_disks( $h, $plan );
     my ( $mem, $cpus ) = $plan ? ( $plan->{memory_mib}, $plan->{cpus} ) : ();
     my $vm_mem = $h->{vm_memory};
+    my $derived_from;
     if ( !defined $vm_mem ) {
         $self->fail_step("$who: the audit holds no memory size: give host.$h->{n}.vm_memory") unless defined $mem;
         $vm_mem = int( $mem / 2 / 512 ) * 512;
         $vm_mem = 1024 if $vm_mem < 1024;
+        $derived_from = $mem;
     }
+    if ( my $why = $self->vm_memory_problem( $h, $vm_mem, $derived_from ) ) { $self->fail_step($why) }
     my $vm_cpus = $h->{vm_vcpus};
     if ( !defined $vm_cpus ) {
         $self->fail_step("$who: the audit holds no CPU count: give host.$h->{n}.vm_vcpus") unless defined $cpus;

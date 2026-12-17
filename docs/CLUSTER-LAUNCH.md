@@ -246,6 +246,13 @@ The keys below are stage 2 keys and are for the role `sch-layer` only.
 : The VM's memory in MiB (512 or more), its CPUs, and the memory the layer keeps for itself in MiB. Defaults: half of the
   audited memory rounded down to 512 and at least 1024; half of the audited logical CPUs and at least 1; the audited
   memory less the VM's less 1024 and at least 1024 (the product's own default of 8192 is too large for a small machine).
+  The VM's memory, given or derived, must also be enough to network-boot the audit image. A virtual machine is not given
+  the firmware layer (`docs/IPXE.md`), so the smallest size is twice the bytes of the audit image's `bzImage` and
+  `initrd` (the firmware holds the downloaded copy and the EFI stub allocates a second one) plus 1,024 MiB for the
+  kernel and the unpacked image, rounded up to 512 MiB. The launch reads the sizes from `hps-pins list --json`
+  (`audit_bytes` of the latest pin, which `boot.json` records); when it cannot, it uses 3,072 MiB. A smaller size is
+  refused with that number and the remedy: give `host.N.vm_memory` a larger value, or use a layer host with more memory
+  (a layer host of 7,941 MiB gets 3,584 MiB by default).
 
 `host.N.pool`
 : The name of the pool. Default the cluster name. Any other name is created with `--allow-any-pool-name`.
@@ -256,7 +263,10 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
 
 1. `check`
    : The file, the New cluster check, the operating systems (`hps-starter list --json`), the audit image
-     (`hps-pins list --json`). A resource that cannot be read is a note, not a failure. Always runs.
+     (`hps-pins list --json`). A resource that cannot be read is a note, not a failure. Always runs. It also refuses a
+     `host.N.vm_memory` below the smallest storage VM that boots the audit image (see `host.N.vm_memory`), in plain
+     words with the remedy, in a dry run as well. The size a VM would get by default from its layer host is known only
+     once the layer host is audited, so that case is refused at step 10 (and noted in a dry run), before anything is deployed.
 2. `create`
    : With no cluster, `hps-menu-newcluster file-create --file=FILE --no-start`, with `--reserve=ADDRESS,ADDRESS` for the
      addresses of the storage-class machines. With the cluster of the file, nothing is changed; the settings that differ

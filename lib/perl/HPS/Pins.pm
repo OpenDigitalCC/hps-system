@@ -200,7 +200,17 @@ sub references ($self) {
 
 #--- list --------------------------------------------------------------------
 
-# [{pin, date, size, profiles => [], hosts => [mac], latest => 0|1, protected => [reason]}]
+# audit_bytes($pin): the bytes a boot of the audit image downloads (its bzImage and initrd, as boot.json records them; the
+# firmware layer is not counted), or undef when the pin has no audit profile or its boot.json records no sizes.
+sub audit_bytes ($self, $pin) {
+    my $b = $self->_boot_json($pin, 'audit') or return;
+    my $s = ref $b->{size} eq 'HASH' ? $b->{size} : return;
+    my @n = map { $s->{$_} } qw(bzImage initrd);
+    return if grep { !defined $_ || ref $_ || $_ !~ /\A[0-9]+\z/ } @n;
+    return $n[0] + $n[1];
+}
+
+# [{pin, date, size, profiles => [], audit_bytes, hosts => [mac], latest => 0|1, protected => [reason]}]
 sub list ($self) {
     my $ref = eval { $self->references } // {};
     my $latest = $self->latest;
@@ -215,6 +225,7 @@ sub list ($self) {
             date      => $self->pin_date($pin),
             size      => $self->pin_size($pin),
             profiles  => [ $self->profiles($pin) ],
+            audit_bytes => scalar($self->audit_bytes($pin)),
             hosts     => [ sort keys %hosts ],
             latest    => (defined $latest && $latest eq $pin) ? 1 : 0,
             protected => $ref->{$pin} // [],

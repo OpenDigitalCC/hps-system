@@ -852,17 +852,17 @@ for my $c (@FAILS) {
     }
     # three disks: the rest is every data disk
     my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
-    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 4000, cpu => { logical => 1 }, disks => [
+    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 8000, cpu => { logical => 1 }, disks => [
         { name => 'a', by_id => 'virtio-A', size_bytes => 300, data_candidate => 1 }, { name => 'b', by_id => 'virtio-B', size_bytes => 200, data_candidate => 1 },
         { name => 'c', by_id => 'virtio-C', size_bytes => 100, data_candidate => 1 } ] };
     my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f, to => 14 );
     is( $rc, 0, 'three disks, nothing named' ) or diag $out;
     is_deeply( [ @{ $f->{deploys}{'bsl-001'} }{qw(boot data)} ], [ 'virtio-A', [ 'virtio-B', 'virtio-C' ] ], '  the boot disk is the largest, the data disks the rest' );
     is_deeply( $f->{hostvms}{'bsl-001'}{'sch-1'}{disks}, [ 'virtio-B', 'virtio-C' ], '  and the VM holds both whole' );
-    is_deeply( [ @{ $f->{hostvms}{'bsl-001'}{'sch-1'} }{qw(memory vcpus reserve)} ], [ 1536, 1, 1440 ], '  small machine: memory half in steps of 512, one CPU at least, the reserve at least 1024' );
+    is_deeply( [ @{ $f->{hostvms}{'bsl-001'}{'sch-1'} }{qw(memory vcpus reserve)} ], [ 3584, 1, 3392 ], '  small machine: memory half in steps of 512, one CPU at least' );
     # a disk whose by-id name is not known
     $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
-    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 4000, cpu => { logical => 2 }, disks => [
+    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 8000, cpu => { logical => 2 }, disks => [
         { name => 'sda', by_id => undef, size_bytes => 300, data_candidate => 1 }, { name => 'sdb', by_id => 'ata-B', size_bytes => 200, data_candidate => 1 } ] };
     ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f );
     is( $rc, 1, 'a disk with no by-id name: exit 1' );
@@ -872,15 +872,32 @@ for my $c (@FAILS) {
     is( $rc, 0, '  named in the file it is accepted' ) or diag $out;
     # one disk only
     $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
-    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 4000, cpu => { logical => 2 }, disks => [ { name => 'a', by_id => 'virtio-A', size_bytes => 300, data_candidate => 1 } ] };
+    $f->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 8000, cpu => { logical => 2 }, disks => [ { name => 'a', by_id => 'virtio-A', size_bytes => 300, data_candidate => 1 } ] };
     ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f );
     is( $rc, 1, 'a machine with one disk and nothing named: exit 1' );
     like( $out, qr/no disk is left for the data disk/, '  it needs a boot disk and a data disk' );
     # the values of the file
     $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
-    ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer', 'address = 192.0.2.30', 'name = lay-a', 'vm_name = abc', 'vm_mac = 52:54:00:AA:BB:CC', 'vm_memory = 2048', 'vm_vcpus = 2', 'reserve = 3000', 'pool = tank' ], $SCH2[1] ] ), $f );
+    ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer', 'address = 192.0.2.30', 'name = lay-a', 'vm_name = abc', 'vm_mac = 52:54:00:AA:BB:CC', 'vm_memory = 4096', 'vm_vcpus = 2', 'reserve = 3000', 'pool = tank' ], $SCH2[1] ] ), $f );
     is( $rc, 0, 'the values of the file' ) or diag $out;
-    is_deeply( [ @{ $f->{hostvms}{'lay-a'}{abc} }{qw(mac memory vcpus reserve)} ], [ '52:54:00:aa:bb:cc', 2048, 2, 3000 ], '  win over the defaults' );
+    is_deeply( [ @{ $f->{hostvms}{'lay-a'}{abc} }{qw(mac memory vcpus reserve)} ], [ '52:54:00:aa:bb:cc', 4096, 2, 3000 ], '  win over the defaults' );
+    # a storage VM too small to boot the audit image is refused at step 1, with the remedy, by a size of the file and by the default
+    my $small = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer', 'address = 192.0.2.30', 'vm_memory = 2048' ], $SCH2[1] ] ), $small );
+    is( $rc, 1, 'vm_memory below the floor: exit 1' );
+    like( $out, qr/^step 1 check \.\.\. failed .*host\.1\.vm_memory = 2048 is too small .*cannot boot in less than 3072 MiB .*vm_memory = 3072 or more, or use a layer host with more memory/m, '  step 1 says the size, the floor and the remedy' );
+    is( $small->count(qr/\Ahps-onboard (?:create|assign|adopt)/), 0, '  and nothing was started' );
+    $small = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $small->{facts}{ FakeProduct::mk( $M{4} ) } = { memory_mib => 4000, cpu => { logical => 2 }, disks => [
+        { name => 'a', by_id => 'virtio-A', size_bytes => 300, data_candidate => 1 }, { name => 'b', by_id => 'virtio-B', size_bytes => 200, data_candidate => 1 } ] };
+    ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $small );
+    like( $out, qr/^step 10 layer \.\.\. failed .*would get 1536 MiB \(half of the 4000 MiB of the layer host\) .*host\.1\.vm_memory = 3072 or more/m, 'a layer host of 4000 MiB: the default is refused (at step 10, before anything is deployed: its audit is not there at step 1)' );
+    # the floor is read from the sizes of the audit image when hps-pins gives them: 2 x 1500 MiB + 1024 MiB, up to 512 MiB steps
+    $small = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $small->{pins} = [ { pin => 'pin-1', profiles => [ 'audit', 'node-cnh' ], latest => 1, audit_bytes => 1500 * 1048576 } ];
+    ( $rc, $out ) = launch( file_text( hosts => [ [ $M{4}, 'sch-layer', 'address = 192.0.2.30', 'vm_memory = 3584' ], $SCH2[1] ] ), $small );
+    is( $rc, 1, 'the floor from the audit image: 3584 MiB is below the 4096 MiB it asks for' ) or diag $out;
+    like( $out, qr/audit image of pin pin-1 is 1500 MiB.* less than 4096 MiB|less than 4096 MiB .*audit image of pin pin-1 is 1500 MiB/, '  and the text says where the number comes from' );
     is( $f->{pools}{'sch-001'}{name}, 'tank', '  the pool has the name of the file' );
     is( $f->count(qr/\Ahps-storage sch-001 create tank --disk virtio-abc-d1 --allow-any-pool-name\z/), 1, '  and a name that is not the cluster name takes --allow-any-pool-name' );
     is( $f->count(qr/\Ahps-storage sch-002 create lab --disk virtio-sch-2-d1\z/), 1, '  the other host has the defaults' );
