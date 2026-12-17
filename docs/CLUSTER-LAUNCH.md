@@ -302,7 +302,9 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
     : For each layer host: `hps-onboard deploy-boot NAME`, `hps-onboard pair-open NAME --seconds 600`, then a wait, up to
       `launch.wait_deploy_boot`, until the host has paired (`ctrl_exec_paired` is a positive number in `hps-onboard show
       NAME --json`) and `hps-bootstrap disk-show NAME` answers. No reset is asked for: a powered-on held machine boots the
-      deploy image by itself at its next retry. When the wait ends the failure says to open the window again
+      deploy image by itself at its next retry. Between step 10 and this `deploy-boot` the machine asks again and is
+      held (`NAME is a layer host that is not deployed yet; waiting for its deployment`), never sent to its blank disk:
+      `add` sets the host key `deploy_pending`, which the boot server holds until `deploy-boot --off` (step 12) removes it. When the wait ends the failure says to open the window again
       (`hps-onboard pair-open NAME`) and to reset the machine. Then `hps-bootstrap deploy --host NAME --boot-disk ID
       --data-disk ID --host-address ADDRESS/PREFIX --boot-nic-mac MAC --first-deployment --apply` (the prefix is that of
       `network_cidr`), which must print `DEPLOY done: restart this host from its disk`. A host whose `disk-show` shows a

@@ -772,6 +772,29 @@ ipxe_boot_offered() {
   ipxe_hold_script "$mac" "waiting for the person to adopt or ignore it (retry in @RETRY@ s)" offered
 }
 
+# ipxe_layer_undeployed <mac>
+# True for a layer host (TYPE has BSL) that hps-onboard add registered and whose deployment is not done: the host key
+# deploy_pending is true (set by add, removed by hps-onboard deploy-boot --off). A host without the key (added before it
+# existed, or deployed) is not undeployed, so it keeps booting from its disk. The deployment boot itself (RESCUE true) is
+# answered before the state dispatch, so this is only reached while nothing has set it.
+ipxe_layer_undeployed() {
+  local mac="${1:-${mac:-}}" pending types
+  pending="$(host_registry "$mac" get deploy_pending 2>/dev/null)" || pending=""
+  [[ "$pending" == true ]] || return 1
+  types="$(host_registry "$mac" get TYPE 2>/dev/null)" || types=""
+  [[ ",${types}," == *,BSL,* ]]
+}
+
+# ipxe_boot_layer_undeployed <mac>
+# A layer host that is added and not deployed yet waits: the hold script, so the machine asks again every
+# hold_retry_seconds and starts the deployment image by itself once deploy-boot has set it. Never its blank disk.
+ipxe_boot_layer_undeployed() {
+  local mac="${1:-${mac:-}}" name
+  name="$(host_registry "$mac" get HOSTNAME 2>/dev/null)" || name=""
+  hps_log info "[$mac] layer host ${name:-$mac} is not deployed yet: hold script, retry in $(ipxe_hold_retry_seconds)s"
+  ipxe_hold_script "${name:-$mac}" "waiting for its deployment (retry in @RETRY@ s)" "a layer host that is not deployed yet"
+}
+
 # ipxe_boot_ignored <mac>
 # An IGNORED machine is sent back to its own disk: the answer a disk host gets when it is handed back to its disk
 # (ipxe_boot_from_disk: iPXE leaves, with a failure status under UEFI so that the firmware tries its next boot entry,

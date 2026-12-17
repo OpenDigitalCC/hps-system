@@ -598,7 +598,10 @@ and dot files.
 1. On the boot server: `hps-bootstrap sync`, then `hps-bootstrap build`. The image is published as
    `bootstrap/<version>/`.
 2. Register the host: `hps-onboard add <mac> --type BSL,BASE --hostname <name> --ip <address>` (the one host that
-   carries the base's machines) or `--type BSL` (a layer that holds no machines). `hps-onboard deploy-boot <host>` makes the host's next network boot the bootstrap image: it sets the host key
+   carries the base's machines) or `--type BSL` (a layer that holds no machines). `add` also sets the host key `deploy_pending=true`: a layer host that is added and not deployed
+   yet is answered with the hold script ("<name> is a layer host that is not deployed yet; waiting for its deployment", asking again every `hold_retry_seconds`), never with its blank disk,
+   until `deploy-boot` sets the deployment boot; `hps-onboard deploy-boot <host> --off` removes the key and the host then boots from its disk. A layer host that already runs from its disk and is added
+   by hand (nothing to deploy) needs `deploy-boot <host> --off` once; a layer host added before the key existed has no key and boots from its disk as before. `hps-onboard deploy-boot <host>` makes the host's next network boot the bootstrap image: it sets the host key
    `RESCUE=true` (the boot server answers a rescue host with the network boot of its OS whatever its state is) and
    `os_id` `x86_64:debian:13`, which `ipxe_network_boot` routes to `ipxe_boot_debian` without an OS record: the image is
    published under `bootstrap/<version>/`, it is not an OS of the OS registry, so a host with RESCUE and exactly that

@@ -232,8 +232,12 @@ ipxe_init_handler() {
       ;;
     
     INSTALLED|DISK_BOOT|UNMANAGED)
-      hps_log info "State: $state - booting from disk"
-      ipxe_boot_from_disk
+      if [[ "$state" == UNMANAGED ]] && ipxe_layer_undeployed "$mac"; then
+        ipxe_boot_layer_undeployed "$mac"   # a layer host added and not deployed yet: its disk is blank
+      else
+        hps_log info "State: $state - booting from disk"
+        ipxe_boot_from_disk
+      fi
       ;;
     
     INSTALLING)

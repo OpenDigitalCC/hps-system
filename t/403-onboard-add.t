@@ -151,6 +151,7 @@ is($reg->host_get($m, 'IP'), '10.9.0.50', 'IP');
 is($reg->host_get($m, 'NETMASK'), '255.255.255.0', 'NETMASK from network_cidr');
 is($reg->host_get($m, 'added_by'), 'tester', 'added_by');
 like($reg->host_get($m, 'added_at'), qr/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$/, 'added_at');
+is($reg->host_get($m, 'deploy_pending'), 'true', 'deploy_pending: added and not deployed yet, so the boot server holds it');
 ok(!$reg->host_exists($m, 'last_boot_at'), 'no last_boot_at (no boot script was served)');
 ok(!$reg->host_exists($m, 'ctrl_exec_paired_at'), 'not paired');
 is_deeply([ hook_calls() ], ['dns-dhcp'], 'the DHCP and DNS files are regenerated');
@@ -225,7 +226,9 @@ for my $t ([ 'BSL,BASE', '5254000000c1', 'bsl-002', '10.9.0.51' ], [ 'BASE,BSL',
 my $db = $ob->deploy_boot('5254000000c1');
 is_deeply([ @{$db}{qw(on os_id state)} ], [ 1, 'x86_64:debian:13', 'UNMANAGED' ], 'deploy-boot sets the OS and leaves the state');
 is($reg->host_get('5254000000c1', 'RESCUE'), 'true', 'and RESCUE');
+is($reg->host_get('5254000000c1', 'deploy_pending'), 'true', 'the deployment boot leaves deploy_pending (the deployment is not done)');
 $db = $ob->deploy_boot('5254000000c1', off => 1);
+ok(!$reg->host_exists('5254000000c1', 'deploy_pending'), '--off removes deploy_pending: the host boots from its disk');
 ok(!$reg->host_exists('5254000000c1', 'RESCUE'), '--off removes RESCUE');
 is($reg->host_get('5254000000c1', 'os_id'), 'x86_64:debian:13', 'and leaves os_id');
 my $de = err_of(sub { $ob->deploy_boot('525400000001') });

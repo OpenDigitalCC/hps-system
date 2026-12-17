@@ -381,6 +381,8 @@ sub deploy_boot ($self, $mac, %opt) {
         if defined $opt{version} && $opt{version} !~ /^[0-9a-f]{12}$/;
     if ($opt{off}) {
         $reg->host_unset($m, 'RESCUE') if $reg->host_exists($m, 'RESCUE');
+        # the deployment is done and the host is told to boot from its disk: the boot server may now send it there
+        $reg->host_unset($m, 'deploy_pending') if $reg->host_exists($m, 'deploy_pending');
         return { mac => $m, state => $reg->host_get($m, 'STATE'), on => 0, os_id => $reg->host_get($m, 'os_id') };
     }
     $reg->host_set($m, 'os_id', 'x86_64:debian:13');
@@ -1481,6 +1483,9 @@ sub add ($self, $mac, $a) {
     $reg->host_set($m, 'TYPE', join(',', @t));
     $reg->host_set($m, 'added_by', $by);
     $reg->host_set($m, 'added_at', $reg->timestamp);
+    # a host added by hand is not deployed yet: until deploy-boot --off its boot requests are held, never answered with
+    # its (blank) disk (ipxe_layer_undeployed). A host added before this key existed has none and boots from its disk.
+    $reg->host_set($m, 'deploy_pending', 'true');
     $reg->host_set($m, 'STATE', 'UNMANAGED');
     my @steps = ("registered host $m: $fqdn $ip type " . join(',', @t) . ' state UNMANAGED (HPS does not boot it)');
 
