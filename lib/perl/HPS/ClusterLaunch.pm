@@ -37,7 +37,8 @@ our %ROLE_PROFILE = ( tch => 'STARTER', cnh => 'CONTAINER_HOST', bld => 'BUILDER
 our @ROLES        = qw(tch sch-layer cnh bld ignore);
 our @ASSIGN_ORDER = qw(tch cnh bld);                                                    # the roles stage 1 assigns, in the order of the file
 our $DEFAULT_WAIT = 900;
-our $DEFAULT_WAIT_VM = 2700;    # a storage host VM fetches its audit image and its starter on a nested test machine: over ten minutes
+our $PAIR_WINDOW_SECONDS = 600;    # the length step 11 opens a pairing window with: the longest hps-onboard pair-open allows ($PAIR_MAX of HPS::Onboard; the job runner and the dispatcher stop at 600 s). The limit of one window is not lengthened: step 11 opens another one.
+our $DEFAULT_WAIT_VM = 2700;   # a storage host VM fetches its audit image and its starter on a nested test machine: over ten minutes
 our $DEFAULT_WAIT_WARM = 3600;       # stage 3: a layer host receives the image, the code and the resources of the boot server
 our $DEFAULT_WAIT_TAKEOVER = 600;    # stage 3: the layer hosts start the boot server after the stand-down
 our $MAX_FILE     = 256 * 1024;
@@ -1345,6 +1346,15 @@ sub step_layer {
     return { status => ( @done ? 'ok' : 'skipped' ), detail => join( '; ', ( @done ? 'added ' . join( ', ', @done ) : () ), ( @kept ? scalar(@kept) . ' already a layer host' : () ) ) };
 }
 
+# reopen_after(): the seconds after which step 11 opens the pairing window again: before the last one ends, with room for two polls
+sub reopen_after {
+    my ($self) = @_;
+    my $room = 2 * ( $self->{poll} // 10 );
+    $room = 60 if $room < 60;
+    my $s = $PAIR_WINDOW_SECONDS - $room;
+    return $s < 30 ? 30 : $s;
+}
+
 # step 11: the deploy image boots from the network, pairs, and lays out the disks (hps-bootstrap deploy)
 sub step_deploy {
     my ($self) = @_;
@@ -1368,14 +1378,16 @@ sub step_deploy {
             'hps-bootstrap', 'deploy', '--host', $name, '--boot-disk', $spec->{boot}, ( map { ( '--data-disk', $_ ) } @{ $spec->{data} } ),
             '--host-address', "$spec->{address}/" . ( $prefix // 'PREFIX' ), '--boot-nic-mac', mac_colon( $h->{mac} ), '--first-deployment',
         );
+        my $was_paired = 0;
         my $ready = sub {
             my $s = $self->show_host($name);
             my $paired = $s && paired_value( identity($s)->{ctrl_exec_paired} );
+            $was_paired = $paired ? 1 : 0;
             my $d = $self->disk_show($name);
             return ( ( $paired && $d->{rc} == 0 ) ? 1 : 0, ( $paired ? 'paired' : 'not paired' ) . ', disk-show ' . ( $d->{rc} == 0 ? 'answers' : 'does not answer yet' ) );
         };
         my @boot = ( 'hps-onboard', 'deploy-boot', $name );
-        my @open = ( 'hps-onboard', 'pair-open', $name, '--seconds', 600 );
+        my @open = ( 'hps-onboard', 'pair-open', $name, '--seconds', $PAIR_WINDOW_SECONDS );
         if ( $self->{dry_run} ) {
             if ( $ready->() ) {
                 my $r = $self->run_verb( \@deploy );
@@ -1384,7 +1396,7 @@ sub step_deploy {
             }
             else {
                 $self->note( 'would run: ' . cmdline( @{$_} ) ) for \@boot, \@open;
-                $self->note( "would wait up to $self->{wait_deploy_boot} seconds for $name to boot the deploy image and pair, then run: " . cmdline( @deploy, '--apply' ) );
+                $self->note( "would wait up to $self->{wait_deploy_boot} seconds for $name to boot the deploy image and pair (opening the pairing window again every " . $self->reopen_after . " seconds while it has not paired), then run: " . cmdline( @deploy, '--apply' ) );
             }
             push @done, $name;
             next;
@@ -1394,7 +1406,25 @@ sub step_deploy {
                 my $r = $self->run_verb($argv);
                 $self->fail_step( "$name: $argv->[1] failed (exit $r->{rc})", verb => $argv, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
             }
-            my $ok = $self->wait_until( $self->{wait_deploy_boot}, sub { return $ready->() }, "$name to boot the deploy image and pair" );
+            # A single window lasts at most $PAIR_WINDOW_SECONDS (a limit of hps-onboard pair-open that stays); a slow machine boots the
+            # deploy image after it, and the pairing of the image is refused (no_window). While the host has not paired, another window
+            # is opened before the last one ends, until it pairs or the wait ends.
+            my $opened_at = $self->{now}->();
+            my $opens     = 1;
+            my $ok = $self->wait_until( $self->{wait_deploy_boot}, sub {
+                my @r = $ready->();
+                return @r if $r[0] || $was_paired;
+                my $t = $self->{now}->();
+                if ( $t - $opened_at >= $self->reopen_after ) {
+                    $opened_at = $t;
+                    $opens++;
+                    my $x = $self->run_verb( \@open );
+                    $self->say_line( $x->{rc} == 0
+                        ? "    opened the pairing window of $name again ($PAIR_WINDOW_SECONDS seconds, open number $opens): it has not paired yet"
+                        : "    the pairing window of $name could not be opened again (exit $x->{rc}): " . tail( $x->{out}, 1 ) );
+                }
+                return @r;
+            }, "$name to boot the deploy image and pair" );
             $self->fail_step( "after $self->{wait_deploy_boot} seconds $name has not booted the deploy image and paired. Open the window again (hps-onboard pair-open $name) and reset the machine, then run the launch again" ) unless $ok;
         }
         my @apply = ( @deploy, '--apply' );

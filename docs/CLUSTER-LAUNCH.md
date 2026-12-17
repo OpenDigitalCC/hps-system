@@ -300,7 +300,10 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
       the same way.
 11. `deploy`
     : For each layer host: `hps-onboard deploy-boot NAME`, `hps-onboard pair-open NAME --seconds 600`, then a wait, up to
-      `launch.wait_deploy_boot`, until the host has paired (`ctrl_exec_paired` is a positive number in `hps-onboard show
+      `launch.wait_deploy_boot` (while the host has not paired, another window is opened before the last one ends, every 540 seconds
+      with the default poll, and each re-open is one line, `opened the pairing window of NAME again (600 seconds, open number N)`: a
+      single window is at most 600 seconds, a limit of `pair-open` that is not lengthened, and a slow machine boots the deploy image
+      after it), until the host has paired (`ctrl_exec_paired` is a positive number in `hps-onboard show
       NAME --json`) and `hps-bootstrap disk-show NAME` answers. No reset is asked for: a powered-on held machine boots the
       deploy image by itself at its next retry. Between step 10 and this `deploy-boot` the machine asks again and is
       held (`NAME is a layer host that is not deployed yet; waiting for its deployment`), never sent to its blank disk:

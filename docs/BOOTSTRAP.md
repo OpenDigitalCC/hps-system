@@ -610,7 +610,9 @@ and dot files.
 3. Open the host's pairing window: `hps-onboard pair-open <host>` (60 to 600 seconds, `--seconds N`). A host registered by hand
    with `hps-onboard add` answers `no_window` to its agent's pairing until a window is open, and the deployment cannot
    reach it. Then start the host from the network. It RAM-boots the image, `hps-agent-pair.service` requests the pairing (see "The agent at the RAM boot"), and the host answers
-   `hps-run.sh --ping`. If the window ended first, open it again and repeat.
+   `hps-run.sh --ping`. If the window ended first, open it again; the image asks again by itself (`bootstrap-agent` repeats a
+   refused pairing every 30 s for 15 minutes), so the host pairs as soon as a window is open in that time. A window is never longer
+   than 600 seconds (a limit that stays); the cluster launch (step 11) opens another one before each ends.
 4. Dry run: `hps-bootstrap deploy --host <name> --boot-disk <id> [--boot-disk <id>] [--data-disk <id> ...]
    --host-address <a.b.c.d/p> --boot-nic-mac <mac> [--key-server http://<name>.local ...]`. The disks are named by stable id (`/dev/disk/by-id/...`); a data
    disk is every disk of the host that is not a boot disk, and is never touched. For a two-disk host with one data
@@ -659,7 +661,10 @@ A RAM boot from the boot server (`hps.ips=` and `hps.mac=` on the kernel line, n
     pairing with <ips> as <name>`. The host's registered name is asked of the boot server (`cmd=host_variable&name=HOSTNAME`, as the stock
     starter does; `hps-<mac without colons>` when none is registered) and made the FQDN with `hps.domain`. `agent-setup --pair-only`
     then requests pairing under that name, waits out the pairing window (`hps-onboard pair-open <host>`), and the agent is enabled and
-    started when the certificate arrives. The copy on `hps-persist`, when it is mounted, is then REPLACED by the new certificate. A
+    started when the certificate arrives. A refusal (`403 no_window`, the window ended before the host was up) ends `agent-setup` with
+    exit 3; `bootstrap-agent` then runs it again after 30 s, for up to 15 minutes (`HPS_PAIR_RETRY_PAUSE`, `HPS_PAIR_RETRY_SECONDS`), and
+    only when that is over exits 3, which the unit does not retry. This is in the layer bundle (`bootstrap/scripts/bootstrap-agent`, the
+    unit `hps-agent-pair.service`), which a RAM boot fetches: no new image is needed. Once paired, the copy on `hps-persist`, when it is mounted, is REPLACED by the new certificate. A
     certificate that is in `/etc/ctrl-exec-agent` on a RAM boot was made by this boot (the unit ran before): it is kept, no second pairing
     is requested, and the console says `this boot has paired already`.
 

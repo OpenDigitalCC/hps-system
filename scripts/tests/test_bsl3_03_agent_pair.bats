@@ -20,6 +20,8 @@ setup() {
   export HPS_AGENT_SETUP="$TEST_DIR/fakebin/agent-setup"
   export HPS_AGENT_DISPATCHERS="$TEST_DIR/var/ctrl-exec-dispatchers"
   export HPS_CURL_ATTEMPTS=2 HPS_CURL_WAIT=0
+  # no retry of a refusal unless a test asks for it
+  export HPS_PAIR_RETRY_SECONDS=0 HPS_PAIR_RETRY_PAUSE=0
   cat > "$TEST_DIR/fakebin/systemctl" <<'F'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$CALLS"
@@ -70,6 +72,30 @@ teardown() { rm -rf "$TEST_DIR"; }
   FAKE_NAME=bsl-001 FAKE_SETUP_RC=1 run bash "$S"
   [ "$status" -eq 1 ]
   ! grep -q '^systemctl' "$CALLS"
+}
+
+@test "a refusal is asked again after a pause (the operator opens a window after the host is up) and the third ask pairs" {
+  cat > "$TEST_DIR/fakebin/agent-setup" <<'F'
+#!/usr/bin/env bash
+echo "agent-setup $*" >> "$CALLS"
+if [[ $(grep -c '^agent-setup' "$CALLS") -lt 3 ]]; then exit 3; fi
+mkdir -p "$HPS_AGENT_ETC"
+echo CERT > "$HPS_AGENT_ETC/agent.crt"; echo KEY > "$HPS_AGENT_ETC/agent.key"; echo CA > "$HPS_AGENT_ETC/ca.crt"
+F
+  HPS_PAIR_RETRY_SECONDS=60 HPS_PAIR_RETRY_PAUSE=0 FAKE_NAME=bsl-001 run bash "$S"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^agent-setup' "$CALLS")" -eq 3 ]
+  [[ "$output" == *"refused the pairing"*"asking again in 0s"* ]]
+}
+
+@test "a refusal that outlasts the bound ends with exit 3 and says what to do; a plain failure is not asked again" {
+  HPS_PAIR_RETRY_SECONDS=1 HPS_PAIR_RETRY_PAUSE=1 FAKE_NAME=bsl-001 FAKE_SETUP_RC=3 run bash "$S"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"still refuses the pairing"*"hps-onboard pair-open bsl-001"* ]]
+  : > "$CALLS"
+  HPS_PAIR_RETRY_SECONDS=60 HPS_PAIR_RETRY_PAUSE=0 FAKE_NAME=bsl-001 FAKE_SETUP_RC=1 run bash "$S"
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '^agent-setup' "$CALLS")" -eq 1 ]
 }
 
 @test "paired at the RAM boot: a copy of the certificate goes to hps-persist when that is mounted, and not when it is not" {

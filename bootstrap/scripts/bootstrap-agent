@@ -20,9 +20,11 @@
 # No secret is on the kernel line: the pairing is approved by the operator's window on the boot server, and a request is
 # honoured only for the registered name, from the host's registered address.
 #
-# Exit: 0 done (or nothing to do), 1 failed (the unit retries), 3 refused by the boot server (the unit does not retry).
+# Exit: 0 done (or nothing to do), 1 failed (the unit retries), 3 refused by the boot server and still refused after the
+# bounded retries below (the unit does not retry). A refusal is asked again every 30 s for 15 minutes (a pairing window may
+# be opened after the host is up).
 #
-# Test hooks: HPS_CMDLINE, HPS_AGENT_ETC, HPS_PERSIST_MNT, HPS_PERSIST_CERTS, HPS_AGENT_SETUP, HPS_CURL_ATTEMPTS,
+# Test hooks: HPS_PAIR_RETRY_SECONDS, HPS_PAIR_RETRY_PAUSE, HPS_CMDLINE, HPS_AGENT_ETC, HPS_PERSIST_MNT, HPS_PERSIST_CERTS, HPS_AGENT_SETUP, HPS_CURL_ATTEMPTS,
 # HPS_CURL_WAIT.
 set -euo pipefail
 
@@ -157,7 +159,23 @@ main() {
   fi
   name=$(registered_name "$ips" "$mac" "$domain")
   log "RAM boot from the boot server: requesting pairing with $ips as $name (the operator opens the window with: hps-onboard pair-open ${name%%.*}); a certificate kept on $PERSIST_MNT is not used"
-  "$AGENT_SETUP" --pair-only --ips "$ips" --mac "$mac" --name "$name" || rc=$?
+  # A refusal (exit 3, for example 403 no_window: the pairing window ended before this host was up, which a slow machine
+  # does) is asked again after a pause, for a bounded time, because the operator's answer to it is to open a window: the cluster
+  # launch (step 11) opens one again every few minutes. Any other failure is the unit's to retry; a refusal that outlasts the
+  # bound ends the unit with exit 3, which it does not retry.
+  local retry_for=${HPS_PAIR_RETRY_SECONDS:-900} pause=${HPS_PAIR_RETRY_PAUSE:-30} started=$SECONDS elapsed
+  while true; do
+    rc=0
+    "$AGENT_SETUP" --pair-only --ips "$ips" --mac "$mac" --name "$name" || rc=$?
+    ((rc == 3)) || break
+    elapsed=$((SECONDS - started))
+    if ((elapsed + pause >= retry_for)); then
+      log "the boot server still refuses the pairing after ${elapsed}s: not asking again; open a window (hps-onboard pair-open ${name%%.*}) and restart hps-agent-pair.service on this host"
+      break
+    fi
+    log "the boot server refused the pairing (exit 3, for example no pairing window open); asking again in ${pause}s, for up to ${retry_for}s in all (${elapsed}s so far)"
+    sleep "$pause"
+  done
   if ((rc != 0)); then
     log "agent-setup --pair-only ended with exit $rc"
     return "$rc"

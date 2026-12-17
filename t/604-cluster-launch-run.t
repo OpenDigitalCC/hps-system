@@ -36,7 +36,7 @@ sub new {
         # a marker that no output and no record may ever hold.
         listen => undef, api_started => undef, apply_noop => 0, operators => {}, tok => 0, marker => 'SECRET-MARKER-7f3a9c', float => {}, no_archive => 0, archive_id => undef,
         warm_delay => 120, never_warm => {}, frozen => 0, marked => 0, standdown_at => undef, takeover_delay => 40, takeover_never => 0, active_host => undef,
-        activating_loser => undef, via_op => 0, refresh => {},
+        activating_loser => undef, via_op => 0, refresh => {}, strict_window => 0, opens => {},
         %o,
     }, $class;
     return $self;
@@ -79,9 +79,11 @@ sub tick {
     }
     for my $h ( values %{ $self->{hosts} } ) {
         next unless ( $h->{TYPE} // q{} ) eq 'BSL';
-        if ( $h->{deploy_boot} && defined $h->{window_at} && ( $h->{mode} // q{} ) ne 'ram' && ( $h->{mode} // q{} ) ne 'disk'
+        if ( $h->{deploy_boot} && defined $h->{window_at} && ( $h->{mode} // q{} ) !~ /\A(?:ram|disk|refused)\z/
             && !$self->{no_deploy_boot}{ mk( $h->{mac} ) } && $t >= $h->{deploy_boot_at} + $self->{deploy_delay} ) {
-            @{$h}{qw(mode paired)} = ( 'ram', 1 );
+            # strict_window: the pairing is refused (no_window) unless a window of 600 s is open at that moment, and the image asks once
+            if ( $self->{strict_window} && $t >= $h->{window_at} + 600 ) { $h->{refused} = 1; $h->{mode} = 'refused' }
+            else { @{$h}{qw(mode paired)} = ( 'ram', 1 ) }
         }
         $h->{mode} = 'disk' if $h->{deployed} && ( $h->{mode} // q{} ) eq 'ram' && !$h->{deploy_boot} && defined $h->{restart_at} && $t >= $h->{restart_at} + 30;
     }
@@ -174,11 +176,12 @@ sub handle {
     if ( $line =~ /\Ahps-onboard pair-open (\S+) --seconds 600\z/ ) {
         my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
         $h->{window_at} = $self->{t};
+        $self->{opens}{ $h->{HOSTNAME} }++;
         return ok_out("Pairing window open\n");
     }
     if ( $line =~ /\Ahps-bootstrap disk-show (\S+)\z/ ) {
         my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
-        return bad_out("cannot reach the host\n", 1) unless $h->{mode};
+        return bad_out("cannot reach the host\n", 1) unless $h->{mode} && $h->{mode} ne 'refused';
         return ok_out( $h->{mode} eq 'disk' ? "running: slot1 (the kernel line's live-media-path)\nslot1 running\n" : "running: none (this host runs from RAM, or its kernel line names no slot)\n" );
     }
     if ( $line =~ /\Ahps-bootstrap deploy --host (\S+) --boot-disk (\S+)((?: --data-disk \S+)+) --host-address (\S+) --boot-nic-mac (\S+) --first-deployment( --apply)?\z/ ) {
@@ -995,6 +998,24 @@ for my $c (@S2FAILS) {
     is( $f->count(qr/\Ahps-onboard adopt /), 4, '  the layer hosts and the VMs were adopted once each' ) if $n == 15;
     is( $f->count(qr/\Ahps-storage sch-00\d create lab --disk \S+\z/), 3, '  the failed create was run again, the first pool is not created twice' ) if $n == 16;
     ok( $f->{pools}{'sch-001'} && $f->{pools}{'sch-002'}, '  both pools exist' );
+}
+
+#--- stage 2: step 11 keeps a pairing window open while the host has not paired ------------------------------------------------------------------
+
+{
+    # a slow machine: the deploy image is up 700 s after the deploy boot, a window lasts 600 s, and the image's pairing is refused outside one
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ], deploy_delay => 700, strict_window => 1 );
+    my ( $rc, $out ) = launch( file_text( hosts => \@SCH2 ), $f, to => 11 );
+    is( $rc, 0, 'a host that boots the deploy image after the first window ended still pairs' ) or diag $out;
+    cmp_ok( $f->{opens}{'bsl-001'}, '>=', 2, '  the window of bsl-001 was opened again' );
+    cmp_ok( $f->{opens}{'bsl-001'}, '<=', 3, '  not more often than the wait needs' );
+    like( $out, qr/^    opened the pairing window of bsl-001 again \(600 seconds, open number 2\): it has not paired yet$/m, '  each re-open is one line in the log' );
+    is( $f->count(qr/\Ahps-onboard pair-open bsl-001 --seconds 600\z/), $f->{opens}{'bsl-001'}, '  every window has the longest length that pair-open allows, none is longer' );
+    is( $f->count(qr/\Ahps-onboard pair-open \S+ --seconds (?!600\z)/), 0, '  no other length is asked for' );
+    # a host that pairs at once has its window opened once
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    launch( file_text( hosts => \@SCH2 ), $g, to => 11 );
+    is( $g->{opens}{'bsl-001'}, 1, 'a host that pairs within the first window has the window opened once' );
 }
 
 #--- stage 2: --dry-run ---------------------------------------------------------------------------------------------------------------------------
