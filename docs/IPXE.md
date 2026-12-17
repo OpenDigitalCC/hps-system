@@ -90,6 +90,14 @@ A failed boot restarts the machine
   (an `init` request does not end it: a restart after a failure asks `init` too), and the clearing event follows when
   the alert had been raised. No issue is opened.
 
+The first request is retried
+: The first request of a network boot comes from the DHCP filename, before any HPS script runs. iPXE asks the TFTP
+  root for `autoexec.ipxe` before it does DHCP, and the boot server serves `tftp/autoexec.ipxe` (copied into the TFTP
+  root with the loaders at every start). The script configures the network by DHCP and chains the filename DHCP gave,
+  so dnsmasq stays the one source of the boot URL. When DHCP or the chain fails, or the answer names no filename, it
+  prints one line, waits 10 s and tries again. After 30 failed attempts it exits and the firmware goes on to its next
+  boot option, so a machine with its own disk does not loop for ever.
+
 Ignored
 : A machine in `IGNORED` is answered with the way back to its own disk (the answer of an installed host): a header,
   `echo Handing back to the firmware to boot from disk`, `sleep 5`, `iseq ${platform} efi && exit 1 ||`, `exit`.
