@@ -35,9 +35,10 @@ teardown() {
 }
 
 @test "autoexec.ipxe counts failed attempts, sleeps 10 s and gives up after 30 with exit" {
-  grep -q '^set attempt 0' "$SCRIPT"
+  grep -q '^set attempt:int32 0' "$SCRIPT"
   grep -q '^inc attempt' "$SCRIPT"
-  grep -q '^iseq \${attempt} 30 && goto giveup' "$SCRIPT"
+  # the trailing || matters: without it a false iseq ends the script at the first failed attempt
+  grep -q '^iseq \${attempt} 30 && goto giveup ||$' "$SCRIPT"
   grep -q 'trying again in 10 s (attempt \${attempt} of 30)' "$SCRIPT"
   grep -q '^sleep 10' "$SCRIPT"
   run tail -n 1 "$SCRIPT"
