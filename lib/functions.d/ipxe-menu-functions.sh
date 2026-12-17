@@ -191,8 +191,18 @@ ipxe_init_handler() {
   # Get current state
   state=$(host_registry "$mac" get STATE 2>/dev/null) || state=""
   
-  # Check rescue mode override
+  # A request from a hold loop (held=1, ipxe_hold_script) whose state is no longer a hold answer is not answered with
+  # the boot: it is answered with a reboot, so that the boot starts from fresh firmware (the 1.5 GB audit initrd failed
+  # to load after a long hold loop). HELD decides inside ipxe_boot_held (it can still be a hold); OFFERED stays a hold;
+  # IGNORED returned above (boot from disk loads nothing large). Nothing above this line differs for such a request, so
+  # last_boot_at and the log lines are as for any boot request.
   rescue=$(host_registry "$mac" get RESCUE 2>/dev/null) || rescue=""
+  if { [[ "$state" != HELD && "$state" != OFFERED ]] || [[ "$rescue" == "true" ]]; } && ipxe_hold_round; then
+    ipxe_boot_fresh "$mac" "state ${state:-unset}"
+    return 0
+  fi
+
+  # Check rescue mode override
   if [[ "$rescue" == "true" ]]; then
     hps_log info "RESCUE mode active for MAC $mac"
     ipxe_network_boot "$mac"

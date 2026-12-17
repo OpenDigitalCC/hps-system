@@ -655,6 +655,11 @@ ipxe_audit_admit() {
 # The script has no exit: a chain that returns success (the answer was an empty or truncated script, e.g. while
 # the IPS restarts) used to end the script with status 0, and the firmware then dropped to its shell and never
 # asked again. Success and failure of the chain both fall through to the pause and the next request.
+#
+# Every round asks with held=1 (ipxe_hold_round): when the answer is no longer a hold, the boot manager answers a
+# reboot (ipxe_boot_fresh) in place of the boot, so the boot starts from fresh firmware. A boot that follows a long
+# hold loop on the same firmware run failed with EFI_OUT_OF_RESOURCES while loading the 1.5 GB audit initrd (15 and
+# 16 December 2026). --autofree frees the image of each round (without it every answer stays registered in iPXE).
 ipxe_hold_script() {
   local mac="$1" msg="$2" word="${3:-held}" n
   n="$(ipxe_hold_retry_seconds)"
@@ -665,12 +670,41 @@ ipxe_hold_script() {
 echo HPS: ${mac} is ${word}; ${msg}
 sleep ${n}
 :retry
-chain --replace ${CGI_URL}?cmd=init || goto failed
+chain --replace --autofree ${CGI_URL}?cmd=init&held=1 || goto failed
 echo HPS: the IPS answer ended without a boot
 :failed
 echo HPS: asking the IPS again in ${n} s
 sleep ${n}
 goto retry
+EOF
+}
+
+# ipxe_hold_round
+# True when this boot request comes from a hold script's loop (held=1 in the query), that is, from firmware that has
+# already been through at least one hold round. The parameter only ever makes the boot manager answer a reboot, so a
+# caller that sets it for itself gains nothing but a restart.
+ipxe_hold_round() {
+  declare -F cgi_param > /dev/null 2>&1 || return 1
+  [[ "$(cgi_param get held 2> /dev/null || true)" == 1 ]]
+}
+
+# ipxe_boot_fresh <mac> <what>
+# The answer to a hold round whose state has moved on (adopted, assigned, a role to boot ...): restart the machine so
+# that the next request, from fresh firmware and without held=1, gets the real answer at once. <what> says what the
+# answer would have been (for the log and the console). If `reboot` returns (it fails), the script goes on to ask
+# without held=1, so the machine still boots and never loops on reboot.
+ipxe_boot_fresh() {
+  local mac="${1:-${mac:-}}" what="${2:-the boot}"
+  hps_log info "[$mac] hold loop over (${what}): answered a reboot, the boot follows from fresh firmware"
+  cgi_header_plain
+  cat <<EOF
+#!ipxe
+echo HPS: ${mac} has left the hold (${what})
+echo HPS: restarting so that the boot starts from fresh firmware
+sleep 3
+reboot
+echo HPS: the restart failed; asking the IPS to boot
+chain --replace --autofree ${CGI_URL}?cmd=init
 EOF
 }
 
@@ -689,6 +723,13 @@ ipxe_boot_held() {
   local verdict running
   if ipxe_held_needs_audit "$mac"; then
     if verdict="$(ipxe_audit_admit "$mac")"; then
+      # A slot has come free for a machine that has been holding: the audit image is not served on firmware that has been
+      # through the hold loop. The admission has set audit_started_at, so the request after the restart is "re-served"
+      # and gets the audit image at once (ipxe_host_auditing).
+      if ipxe_hold_round; then
+        ipxe_boot_fresh "$mac" "the audit boot"
+        return 0
+      fi
       if ! ipxe_boot_audit "$mac"; then
         host_registry "$mac" delete audit_started_at > /dev/null 2>&1 || true
         return 1
