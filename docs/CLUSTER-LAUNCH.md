@@ -411,6 +411,11 @@ Failure
 : The step is recorded as failed and the launch is not finished. Put the cause right and run the same command again, or
   use Continue a launch in the menu.
 
+The record is written after every step (to a temporary file, then renamed over the record), so it is whole at every moment.
+While a step runs, the record names it under `running` (its number, name and the time it began); the entry goes when the step
+ends. Progress reads the record while the launch runs. A launch that is stopped in the middle therefore resumes after the last
+step that ended.
+
 `--check` and `--dry-run` write no record.
 
 # The boot server address
@@ -489,7 +494,9 @@ Launch
   by the same item.
 
 Progress
-: `--status`.
+: `--status`. While the launch runs it shows the steps that have ended (`ok`, `failed` or `skipped`, with their detail),
+  marks the step that runs now as `running (for 40 s)`, and shows the steps after it as `waiting`. When the file has changed since
+  the record, it names the changed cluster keys in the words of the refusal of Launch: `(the cluster key changed: KEY)`.
 
 Restart
 : `--detach --restart`, after a typed word and a confirm.

@@ -224,6 +224,54 @@ EOS
     is( $rc, 2, '--status with another option: usage' );
 }
 
+#--- the progress while the launch runs: the steps that ended, and the one that runs now ------------------------------------------------------
+
+{
+    my $cfg = "$d/cfghold";
+    my $go  = "$d/gohold";
+    spit( "$d/hold.conf", "name = hold\ninterface = eth1\nlaunch.move = no\n" );
+    spit( "$d/runnerhold", <<'EOS' );
+#!/bin/bash
+case "$*" in
+  "hps-menu-newcluster state --plain") echo unconfigured ;;
+  "hps-ips-check --boot-ready")
+    i=0
+    while [ ! -e "$GO" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+    exit 1 ;;
+  "hps-pins list --json") echo '[{"pin":"p","profiles":["audit"]}]' ;;
+  "hps-starter list --json") echo '[{"os":"nixos","version":"26.05"}]' ;;
+  *) echo ok ;;
+esac
+EOS
+    chmod 0755, "$d/runnerhold";
+    my %env = ( HPS_CLUSTER_LAUNCH_RUNNER => "$d/runnerhold", GO => $go, HPS_CONFIG_BASE => $cfg, HPS_CLUSTER_LAUNCH_POLL_SECONDS => '0.2',
+        HPS_CLUSTER_LAUNCH_NOTE_SECONDS => '100', HPS_CLUSTER_LAUNCH_VERB_TIMEOUT => '30', HPS_CLUSTER_LAUNCH_WAIT_SECONDS => '1' );
+    $LOCKS[1] = "$cfg/launch/hold.lock";
+    my ( $rc, $out ) = cli( \%env, "$d/hold.conf", '--detach' );
+    is( $rc, 0, 'a launch that holds at step 3 is started in the background' ) or diag $out;
+    my $rec = "$cfg/launch/hold.json";
+    for ( 1 .. 100 ) { last if slurp($rec) =~ /"running"/; select undef, undef, undef, 0.1 }
+    ( $rc, $out ) = cli( \%env, "$d/hold.conf", '--status' );
+    like( $out, qr/^  state     running \(process [0-9]+\)$/m, 'while it runs: Progress says running' );
+    like( $out, qr/^   1 check       ok       \(/m, '  step 1 shows as ok' );
+    like( $out, qr/^   2 create      ok       \(.*created the cluster hold/m, '  step 2 shows as ok with its detail' );
+    like( $out, qr/^   3 services    running  \(for [0-9]+ s\)$/m, '  step 3 is marked running, with how long' );
+    like( $out, qr/^   4 offered     waiting$/m, '  the steps after it wait' );
+    unlike( $out, qr/^   1 check       waiting/m, '  no ended step is shown as waiting' );
+    my $json = JSON::PP->new->decode( slurp($rec) );
+    is( $json->{running}{n}, 3, 'the record holds the step that runs' );
+    spit( $go, "go\n" );
+    my $ended;
+    for ( 1 .. 100 ) {
+        ( $rc, $out ) = cli( \%env, "$d/hold.conf", '--status' );
+        if ( $out !~ /^  state     running/m ) { $ended = 1; last }
+        select undef, undef, undef, 0.2;
+    }
+    ok( $ended, 'the held launch ends' ) or diag $out;
+    unlike( $out, qr/ running  /, '  and no step is marked running' );
+    ok( !exists JSON::PP->new->decode( slurp($rec) )->{running}, '  the record holds no running step' );
+}
+
 #--- the progress of a launch that stopped, from a record and a log -------------------------------------------------------------------------
 
 {
@@ -255,6 +303,20 @@ EOS
     unlike( $t, qr/The file has changed/, 'an unchanged file is not reported as changed' );
     my $f = HPS::ClusterLaunch::status_report( { %{$def}, digest => 'other' }, config_base => $cfg );
     like( $f, qr/The file has changed since the launch that is recorded/, 'a changed file is reported' );
+    {
+        my %k = %{ HPS::ClusterLaunch::cluster_key_digests($def) };
+        spit( "$cfg/launch/st.json", JSON::PP->new->canonical->encode( { version => 3, name => 'st', digest => $def->{digest}, cluster_keys => \%k, finished => 0, steps => {} } ) );
+        spit( "$d/st2.conf", "name = st\ninterface = eth2\n" );
+        my ($def2) = HPS::ClusterLaunch::parse_file("$d/st2.conf");
+        my $named = HPS::ClusterLaunch::status_report( $def2, config_base => $cfg );
+        like( $named, qr/recorded \(the cluster key changed: interface\): Launch refuses it\./, 'Progress names the cluster key that changed' );
+        my $l = HPS::ClusterLaunch->new( def => $def2, config_base => $cfg );
+        my $why = $l->refusal( $l->load_state );
+        like( $why, qr/\(the cluster key changed: interface\)/, '  as the refusal of Launch does' );
+        spit( "$d/st3.conf", "name = st\ninterface = eth2\ndescription = x\n" );
+        my ($def3) = HPS::ClusterLaunch::parse_file("$d/st3.conf");
+        like( HPS::ClusterLaunch::status_report( $def3, config_base => $cfg ), qr/\(the cluster keys changed: description, interface\)/, '  several keys are listed, sorted' );
+    }
     # finished
     my %all = map { $_ => { name => $HPS::ClusterLaunch::STEPS[ $_ - 1 ][1], status => 'ok', detail => q{}, seconds => '0.1' } } 1 .. 21;
     spit( "$cfg/launch/st.json", JSON::PP->new->canonical->encode( { version => 3, name => 'st', digest => $def->{digest}, finished => 1, steps => \%all } ) );

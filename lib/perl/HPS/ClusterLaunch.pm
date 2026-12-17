@@ -2207,6 +2207,13 @@ sub superseded {
     return scalar @{ $def->{hosts} } > 0 ? 1 : 0;
 }
 
+# _changed_keys_text(KEYS): ' (the cluster key changed: KEY)' for the refusal and for Progress, or '' when no key is known
+sub _changed_keys_text {
+    my @keys = @_;
+    return q{} unless @keys;
+    return ' (the cluster ' . ( @keys == 1 ? 'key' : 'keys' ) . ' changed: ' . join( ', ', @keys ) . ')';
+}
+
 # refusal(STATE, %o): the text of the reason a launch is not started (nothing to continue, the file changed since the record), or undef
 sub refusal {
     my ( $self, $state, %o ) = @_;
@@ -2216,8 +2223,7 @@ sub refusal {
         return 'no unfinished launch is recorded for the cluster ' . $def->{cluster}{name} . ' (' . $self->state_path . '): run the launch without --continue';
     }
     if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} && !defined $o{from} && !$self->superseded($state) ) {
-        my @keys = $self->changed_cluster_keys($state);
-        my $named = @keys ? ' (the cluster ' . ( @keys == 1 ? 'key' : 'keys' ) . ' changed: ' . join( ', ', @keys ) . ')' : q{};
+        my $named = _changed_keys_text( $self->changed_cluster_keys($state) );
         return 'the file has changed since the launch that is recorded (' . $self->state_path . ")$named: --restart discards the record and starts again; --from-step N runs from a step on";
     }
     return;
@@ -2270,6 +2276,7 @@ sub _run {
         }
     }
     $state ||= { version => 3, name => $def->{cluster}{name}, digest => $def->{digest}, steps => {}, started => $self->stamp };
+    delete $state->{running};
     $state->{digest} = $def->{digest};
     $state->{hosts} = scalar @{ $def->{hosts} };
     $state->{cluster_digest} = cluster_digest($def);
@@ -2300,6 +2307,9 @@ sub _run {
             }
         }
         else {
+            # the step that runs now is in the record, so that Progress shows it while the launch runs
+            $state->{running} = { n => $n, name => $name, since => $self->stamp };
+            $self->save_state($state);
             my $method = 'step_' . $name;
             my $r = eval { $self->$method() };
             if ( !$r ) {
@@ -2319,6 +2329,9 @@ sub _run {
             $state->{steps}{$n} = { name => $name, status => $res{status}, detail => $res{detail}, at => $self->stamp, seconds => sprintf( '%.1f', $res{seconds} ) };
         }
         $state->{updated} = $self->stamp;
+        delete $state->{running};
+        # the record is written after every step (temp file and rename), not only at the end: Progress reads it while the launch runs
+        $self->save_state($state);
         if ( $res{status} eq 'failed' ) {
             $failed = \%res;
             $code = $res{refused} ? $EXIT{refused} : $EXIT{failed};
@@ -2326,6 +2339,7 @@ sub _run {
         }
         last if $self->{check_only};
     }
+    delete $state->{running};
     $state->{finished} = ( !$failed && !$self->{check_only} && $to >= scalar(@STEPS) ) ? 1 : 0;
     $self->save_state($state);
     return $self->finish( \@out, $code, $failed ? 'failed' : 'done', $failed, $self->{now}->() - $t_all );
@@ -2815,13 +2829,26 @@ sub status_report {
     push @o, "  file      $def->{path}";
     push @o, "  record    $rec", "  log       $log";
     if ( $state && defined $state->{digest} && defined $def->{digest} && $state->{digest} ne $def->{digest} ) {
-        push @o, ( bless { def => $def }, __PACKAGE__ )->superseded($state)
-            ? '  The recorded launch defined the cluster only. The file now lists machines: Launch goes on with them, from step 1, and replaces the record.'
-            : '  The file has changed since the launch that is recorded: Launch refuses it. Restart discards the record and starts again.';
+        my $obj = bless { def => $def }, __PACKAGE__;
+        if ( $obj->superseded($state) ) {
+            push @o, '  The recorded launch defined the cluster only. The file now lists machines: Launch goes on with them, from step 1, and replaces the record.';
+        }
+        else {
+            my @keys = $obj->changed_cluster_keys($state);
+            push @o, '  The file has changed since the launch that is recorded' . _changed_keys_text(@keys) . ': Launch refuses it. Restart discards the record and starts again.';
+        }
     }
+    my $run = $running && ref $state && ref $state->{running} eq 'HASH' ? $state->{running} : undef;
     push @o, q{}, 'Steps';
     for my $s (@STEPS) {
         my $r = $rows{ $s->[0] };
+        if ( $run && $run->{n} == $s->[0] ) {
+            my $since = stamp_epoch( $run->{since} );
+            my $line  = sprintf( '  %2d %-11s %-8s', $s->[0], $s->[1], 'running' );
+            $line .= ' (for ' . age_text( ( $o{now} // time ) - $since ) . ')' if defined $since;
+            push @o, $line;
+            next;
+        }
         my $line = $r ? sprintf( '  %2d %-11s %-8s', $s->[0], $s->[1], $r->{status} // '?' ) : sprintf( '  %2d %-11s %-8s', $s->[0], $s->[1], 'waiting' );
         if ($r) {
             $line .= " ($r->{seconds}s)" if defined $r->{seconds};

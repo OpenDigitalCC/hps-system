@@ -710,8 +710,9 @@ Launch the cluster
 
 Progress of the launch
 : `hps-cluster-launch FILE --status`. It says whether the launch is running (with its process) or ended (finished, stopped at
-  a step, or ended without finishing), lists the 21 steps with their state (`ok`, `skipped`, `failed`, `waiting`) and
-  detail, shows the last lines of the log, and, for a launch that stopped, prints what the launch printed at that step (the
+  a step, or ended without finishing), lists the 21 steps with their state (`ok`, `skipped`, `failed`, `running`, `waiting`) and
+  detail, shows the steps that have ended while the launch still runs and marks the step that runs now as `running (for 40 s)`,
+  names the changed cluster keys when the file has changed since the record (`(the cluster key changed: KEY)`), shows the last lines of the log, and, for a launch that stopped, prints what the launch printed at that step (the
   verb and the end of its output, with the remedy) and that Launch resumes at that step. It reads only and may be used as
   often as a person likes. A value that follows a word for a secret (`password`, `token`, `secret`, `credential`) shows as `***`.
 
