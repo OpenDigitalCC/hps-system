@@ -49,7 +49,7 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"HPS: bsl-001 is a layer host that is not deployed yet; waiting for its deployment (retry in 30 s)"* ]]
   [[ "$output" == *$'\nsleep 30\n'* ]]
-  [[ "$output" == *"chain --replace http://ips/cgi-bin/boot_manager.sh?cmd=init"* ]]
+  [[ "$output" == *"chain --replace --autofree http://ips/cgi-bin/boot_manager.sh?cmd=init&held=1"* ]]
   [[ "$output" != *"disk-boot"* && "$output" != *"deploy-image"* ]]
 }
 

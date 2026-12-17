@@ -93,7 +93,7 @@ got_audit() { [[ "$output" == *"/audit/bzImage"* ]]; }
   [[ "$output" == *"#!ipxe"* ]]
   [[ "$output" == *"HPS: $M1 is offered; waiting for the person to adopt or ignore it (retry in 30 s)"* ]]
   [[ "$output" == *$'\nsleep 30\n'* ]]
-  [[ "$output" == *"chain --replace http://"*"cmd=init&manufacturer="*" || goto failed"* ]]
+  [[ "$output" == *"chain --replace --autofree http://"*"cmd=init&held=1&manufacturer="*" || goto failed"* ]]
   [[ "$output" == *$'\n:retry\n'* ]]
   [[ "$output" == *"goto retry"* ]]
 }

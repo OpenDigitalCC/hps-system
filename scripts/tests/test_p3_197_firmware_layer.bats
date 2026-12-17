@@ -384,7 +384,7 @@ vm_layer_setup() {
 }
 
 @test "the hold script and the DHCP boot URL carry the manufacturer, so a later request still says what it is" {
-  grep -qF 'chain --replace ${CGI_URL}?cmd=init&manufacturer=\${manufacturer:uristring} || goto failed' "$SRC/lib/functions.d/nixos-boot-functions.sh"
+  grep -qF 'chain --replace --autofree ${CGI_URL}?cmd=init&held=1&manufacturer=\${manufacturer:uristring} || goto failed' "$SRC/lib/functions.d/nixos-boot-functions.sh"
   grep -qF 'boot_manager.sh?cmd=init&manufacturer=\${manufacturer:uristring}${boot_server}' "$SRC/lib/functions.d/create-config-dnsmasq.sh"
 }
 

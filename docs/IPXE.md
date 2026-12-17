@@ -60,6 +60,21 @@ Offered
   and the machine would never ask again.
   `hps-onboard adopt` moves it to `HELD`, which is the audit path below.
 
+Fresh firmware after a hold
+: A long hold loop leaves the firmware's memory used and fragmented: after about 24 rounds (12 minutes) two of five
+  machines failed to load the 1.5 GB audit initrd (`EFI stub: ERROR: Failed to load initrd: 0x8000000000000009`,
+  out of resources) and sat in the firmware shell. So a boot never follows a hold on the same firmware run. The
+  hold script chains `cmd=init&held=1` with `--replace --autofree` (the image of each round is freed). A request
+  with `held=1` is answered as any boot request is while the machine is still held or offered (the hold script).
+  Once its state has moved on (adopted and an audit slot free, assigned, rescue, any other state) the answer is a
+  short script that prints `HPS: <mac> has left the hold (...)`, sleeps 3 s and runs `reboot`. The next request
+  comes from fresh firmware without `held=1` and gets the boot at once. If `reboot` returns, the script asks
+  for the boot without `held=1`, so the machine still boots and cannot loop. An adopted machine's first request
+  (no `held=1`: a machine that was never held, or one that has just restarted) is answered with the boot at once.
+  An `IGNORED` machine is handed back to its disk as before, with no reboot: that loads nothing large. The
+  `held=1` request is logged, and sets `last_boot_at`, as any boot request; the reboot answer sets no
+  `audit_started_at` (the audit admission sets it when it admits, as before) and no `adopted_at`/`assigned_at`.
+
 Ignored
 : A machine in `IGNORED` is answered with the way back to its own disk (the answer of an installed host): a header,
   `echo Handing back to the firmware to boot from disk`, `sleep 5`, `iseq ${platform} efi && exit 1 ||`, `exit`.
