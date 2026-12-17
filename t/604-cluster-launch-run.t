@@ -36,7 +36,7 @@ sub new {
         # a marker that no output and no record may ever hold.
         listen => undef, api_started => undef, apply_noop => 0, operators => {}, tok => 0, marker => 'SECRET-MARKER-7f3a9c', float => {}, no_archive => 0, archive_id => undef,
         warm_delay => 120, never_warm => {}, frozen => 0, marked => 0, standdown_at => undef, takeover_delay => 40, takeover_never => 0, active_host => undef,
-        activating_loser => undef, via_op => 0, refresh => {}, strict_window => 0, opens => {},
+        activating_loser => undef, via_op => 0, refresh => {}, strict_window => 0, opens => {}, unreachable => {},
         %o,
     }, $class;
     return $self;
@@ -169,7 +169,7 @@ sub handle {
     if ( $line =~ /\Ahps-onboard deploy-boot (\S+)( --off)?\z/ ) {
         my ( $n, $off ) = ( $1, $2 );
         my $h = $self->find($n) or return bad_out("No such host: $n\n", 4);
-        if ($off) { $h->{deploy_boot} = 0; $h->{restart_at} = $self->{t} if $self->{auto_restart} && $h->{deployed}; return ok_out("RESCUE removed\n") }
+        if ($off) { $h->{deploy_boot} = 0; $h->{off_at} = $self->{t}; return ok_out("RESCUE removed\n") }
         @{$h}{qw(deploy_boot deploy_boot_at)} = ( 1, $self->{t} );
         return ok_out("next boot is the bootstrap image\n");
     }
@@ -181,7 +181,7 @@ sub handle {
     }
     if ( $line =~ /\Ahps-bootstrap disk-show (\S+)\z/ ) {
         my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
-        return bad_out("cannot reach the host\n", 1) unless $h->{mode} && $h->{mode} ne 'refused';
+        return bad_out("cannot reach the host\n", 1) unless $h->{mode} && $h->{mode} ne 'refused' && !$self->{unreachable}{ $h->{HOSTNAME} };
         return ok_out( $h->{mode} eq 'disk' ? "running: slot1 (the kernel line's live-media-path)\nslot1 running\n" : "running: none (this host runs from RAM, or its kernel line names no slot)\n" );
     }
     if ( $line =~ /\Ahps-bootstrap deploy --host (\S+) --boot-disk (\S+)((?: --data-disk \S+)+) --host-address (\S+) --boot-nic-mac (\S+) --first-deployment( --apply)?\z/ ) {
@@ -193,6 +193,12 @@ sub handle {
         $h->{deployed} = 1;
         $self->{deploys}{$n} = { boot => $boot, data => [ $data =~ /--data-disk (\S+)/g ], address => $addr, nic => $nic };
         return ok_out("DEPLOY version=abc mode=single boot_partitions=1 conf=/x\nDEPLOY done: restart this host from its disk\n");
+    }
+    # the orderly restart: the host comes up from its disk only when the boot manager had been set to send it there (deploy-boot --off) before
+    if ( $line =~ /\Ahps-node power-off (\S+) --restart\z/ ) {
+        my $h = $self->find($1) or return bad_out("No such host: $1\n", 4);
+        $h->{restart_at} = $self->{t} if $self->{auto_restart} && $h->{deployed} && defined $h->{off_at};
+        return ok_out("POWER-OFF restart queued\n");
     }
     if ( $line =~ /\Ahps-bmc status (\S+)\z/ ) { return $self->{bmc}{$1} ? ok_out("power: on\n") : bad_out("no BMC\n", 4) }
     if ( $line =~ /\Ahps-bmc reset (\S+)\z/ ) { my $h = $self->find($1) or return bad_out("none\n", 4); $h->{restart_at} = $self->{t}; return ok_out("reset\n") }
@@ -516,7 +522,13 @@ sub stage3_fake { return stage2_fake( running_keys => { %NET, network_service_ad
     like( step_line( $out, 15 ), qr/step 15 storagevm \.\.\. ok .*storage host sch-1 sch-001, sch-2 sch-002/, 'step 15 onboards the VMs' );
     like( step_line( $out, 16 ), qr/step 16 pool \.\.\. ok .*created sch-001 lab, sch-002 lab/, 'step 16 makes the pools' );
     like( step_line( $out, 21 ), qr/step 21 report \.\.\. ok/, 'step 21' );
-    like( $out, qr/restart bsl-001 \(52:54:00:00:01:04\) now: it boots from its disk/, 'the person is told to restart the machine' );
+    unlike( $out, qr/now: it boots from its disk/, 'no person is asked to restart a machine' );
+    like( $out, qr/restarting bsl-001 \(52:54:00:00:01:04\): it runs from RAM, and now boots from its disk/, 'the launch says it restarts the machine' );
+    is( $f->count(qr/\Ahps-node power-off bsl-00[12] --restart\z/), 2, 'each layer host is restarted by the launch, once' );
+    my @seq = map { join ' ', @{$_} } @{ $f->{calls} };
+    my ($i_off) = grep { $seq[$_] eq 'hps-onboard deploy-boot bsl-001 --off' } 0 .. $#seq;
+    my ($i_rst) = grep { $seq[$_] eq 'hps-node power-off bsl-001 --restart' } 0 .. $#seq;
+    ok( defined $i_off && defined $i_rst && $i_off < $i_rst, 'the restart comes after the boot manager is set to send the host to its disk' );
     like( $out, qr/layer host bsl-001 \(52:54:00:00:01:04, 192\.0\.2\.30\): storage host VM sch-1 \(sch-001\), pool lab/, 'the report lists layer host, VM and pool' );
     like( $out, qr/hps-ips-check: summary: 20 PASS, 1 WARN, 0 FAIL/, 'the report has the check summary line' );
     like( $out, qr/What is left for a person:\n\s+stage 3: skipped \(the cluster has no service address.*\)\n\s+meanwhile:/, 'and the lines of what is left say that stage 3 was skipped' );
@@ -1016,6 +1028,50 @@ for my $c (@S2FAILS) {
     my $g = stage2_fake( macs => [ @M{ 4, 5 } ] );
     launch( file_text( hosts => \@SCH2 ), $g, to => 11 );
     is( $g->{opens}{'bsl-001'}, 1, 'a host that pairs within the first window has the window opened once' );
+}
+
+#--- stage 2: step 12 restarts the host that runs from RAM, and only that one ---------------------------------------------------------------------
+
+{
+    # a failed restart fails the step, with the output and the remedy for a person
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    $f->{fail}{'hps-node power-off bsl-001'} = 1;
+    my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => \@SCH2 ), $f, to => 12 );
+    is( $rc, 1, 'a restart that fails fails step 12' ) or diag $out;
+    like( $out, qr/^step 12 diskboot \.\.\. failed/m, '  the step is named' );
+    like( $out, qr/the restart of bsl-001 failed \(exit 1\).*Restart bsl-001 \(52:54:00:00:01:04\) by hand now.*run the launch again/, '  the text has the exit and the remedy for a person' );
+    like( $out, qr/fake: hps-node power-off bsl-001 failed/, '  and the output of the verb' );
+    is( $f->count(qr/\Ahps-node power-off bsl-001 --restart\z/), 1, '  the restart was tried once' );
+    delete $f->{fail}{'hps-node power-off bsl-001'};
+    my ( $rc2, $out2 ) = launch( q{}, $f, dir => $dir, keep_file => 1, to => 12 );
+    is( $rc2, 0, '  the launch run again restarts the host and finishes the step' ) or diag $out2;
+}
+
+{
+    # a host that already runs from its disk is not restarted (a resumed launch); the one that runs from RAM is
+    my $f = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rc, $out, $l, $path, $dir ) = launch( file_text( hosts => \@SCH2 ), $f, to => 11 );
+    is( $rc, 0, 'set-up: both layer hosts are deployed and run from RAM' ) or diag $out;
+    $f->find('bsl-001')->{mode} = 'disk';
+    ( $rc, $out ) = launch( q{}, $f, dir => $dir, keep_file => 1, from => 12, to => 12 );
+    is( $rc, 0, 'step 12 with one host already up from its disk' ) or diag $out;
+    is( $f->count(qr/\Ahps-node power-off bsl-001 --restart\z/), 0, '  the host that runs from a slot is not restarted' );
+    is( $f->count(qr/\Ahps-node power-off bsl-002 --restart\z/), 1, '  the host that runs from RAM is' );
+    # a host that does not answer disk-show is on its way up or down: not restarted again
+    my $g = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rcg, $outg, $lg, $pg, $dg ) = launch( file_text( hosts => \@SCH2 ), $g, to => 11 );
+    $g->{unreachable}{'bsl-001'} = 1;
+    ( $rcg, $outg ) = launch( q{}, $g, dir => $dg, keep_file => 1, from => 12, to => 12 );
+    is( $g->count(qr/\Ahps-node power-off bsl-001 --restart\z/), 0, 'a host that does not answer disk-show is not restarted' );
+    like( $outg, qr/bsl-001 does not answer disk-show/, '  and the line says so' );
+    # a dry run says it would restart, and runs no write verb
+    my $d = stage2_fake( macs => [ @M{ 4, 5 } ] );
+    my ( $rcd, $outd, $ld, $pd, $dd ) = launch( file_text( hosts => \@SCH2 ), $d, to => 11 );
+    $d->{calls} = [];
+    ( $rcd, $outd ) = launch( q{}, $d, dir => $dd, keep_file => 1, dry_run => 1, from => 12, to => 12 );
+    is( $rcd, 0, 'a dry run of step 12' ) or diag $outd;
+    like( $outd, qr/would restart bsl-001 \(it runs from RAM now\) once it is set to boot from its disk: hps-node power-off bsl-001 --restart/, '  says it would restart the host' );
+    is( scalar( $d->write_calls ), 0, '  runs no verb that changes something' ) or diag join "\n", map { "@{$_}" } $d->write_calls;
 }
 
 #--- stage 2: --dry-run ---------------------------------------------------------------------------------------------------------------------------

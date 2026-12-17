@@ -313,7 +313,7 @@ sub is_write {
         if $v eq 'hps-bootstrap' && ( $a[1] // q{} ) =~ /\A(?:key-server|state-key)\z/;
     return ( $a[2] // q{} ) eq 'create' && !grep( { $_ eq '--dry-run' } @a ) ? 1 : 0 if $v eq 'hps-storage';
     return ( $a[1] // q{} ) eq 'reset' ? 1 : 0 if $v eq 'hps-bmc';
-    return ( $a[1] // q{} ) eq 'net-up' && !grep { $_ eq '--dry-run' } @a ? 1 : 0 if $v eq 'hps-node';
+    return ( ( $a[1] // q{} ) eq 'net-up' && !grep { $_ eq '--dry-run' } @a ) || ( $a[1] // q{} ) eq 'power-off' ? 1 : 0 if $v eq 'hps-node';
     return ( $a[1] // q{} ) =~ /\Afile-create\z/ ? 1 : 0 if $v eq 'hps-menu-newcluster';
     return 0;
 }
@@ -1450,23 +1450,36 @@ sub step_diskboot {
             $self->fail_step("$h->{mac} is not registered as a layer host (TYPE BSL): run step layer first");
         }
         if ( running_slot( $self->disk_show($name) ) ) { push @kept, $name; next }
-        my @off = ( 'hps-onboard', 'deploy-boot', $name, '--off' );
+        my @off     = ( 'hps-onboard', 'deploy-boot', $name, '--off' );
+        my @restart = ( 'hps-node', 'power-off', $name, '--restart' );
         my $bmc = $self->run_verb( [ 'hps-bmc', 'status', $name ] );
         if ( $self->{dry_run} ) {
             $self->note( 'would run: ' . cmdline(@off) );
-            $self->note( $bmc->{rc} == 0 ? 'would run: ' . cmdline( 'hps-bmc', 'reset', $name ) : "would ask the person to restart $name ($h->{mac}) now: it boots from its disk" );
+            $self->note( 'would restart ' . $name . ' (it runs from RAM now) once it is set to boot from its disk: ' . cmdline( $bmc->{rc} == 0 ? ( 'hps-bmc', 'reset', $name ) : @restart ) );
             $self->note("would wait up to $self->{wait_disk_boot} seconds for $name to run from its disk");
             push @done, $name;
             next;
         }
         my $r = $self->run_verb( \@off );
         $self->fail_step( "$name: deploy-boot --off failed (exit $r->{rc})", verb => \@off, out => $r->{out}, refused => $r->{rc} == 3 ) if $r->{rc} != 0;
-        if ( $bmc->{rc} == 0 ) {
+        # Now that the boot manager sends the host to its disk (deploy-boot --off above), the host that still runs from RAM is restarted: through
+        # its BMC when it has one, else by an orderly shutdown and reboot (hps-node power-off --restart, which returns before the host goes down).
+        # A host that answers disk-show with a running slot is up from its disk and is left alone (a launch that is resumed), and one that does not
+        # answer is on its way down or up: it is waited for, not restarted again.
+        my $now = $self->disk_show($name);
+        if ( running_slot($now) ) { $self->say_line("    $name already runs from its disk: not restarted") }
+        elsif ( $now->{rc} != 0 ) { $self->say_line("    $name does not answer disk-show (exit $now->{rc}): taken to be restarting already; not restarted") }
+        elsif ( $bmc->{rc} == 0 ) {
             my @reset = ( 'hps-bmc', 'reset', $name );
             my $x = $self->run_verb( \@reset );
             $self->fail_step( "the reset of $name through its BMC failed (exit $x->{rc})", verb => \@reset, out => $x->{out} ) if $x->{rc} != 0;
         }
-        else { $self->tell("restart $name ($h->{mac}) now: it boots from its disk") }
+        else {
+            $self->say_line("    restarting $name ($h->{mac}): it runs from RAM, and now boots from its disk");
+            my $x = $self->run_verb( \@restart );
+            $self->fail_step( "the restart of $name failed (exit $x->{rc}): " . tail( $x->{out}, 1 ) . ". Restart $name ($h->{mac}) by hand now (it boots from its disk), look at its console, and run the launch again",
+                verb => \@restart, out => $x->{out}, refused => $x->{rc} == 3 ) if $x->{rc} != 0;
+        }
         my $ok = $self->wait_until( $self->{wait_disk_boot}, sub { my $d = $self->disk_show($name); return ( running_slot($d), 'disk-show exit ' . $d->{rc} . ': ' . tail( $d->{out}, 1 ) ) }, "$name to run from its disk" );
         $self->fail_step( "after $self->{wait_disk_boot} seconds $name does not run from its disk (disk-show shows no running slot). Restart $name ($h->{mac}), look at its console, and run the launch again", verb => [ 'hps-bootstrap', 'disk-show', $name ] ) unless $ok;
         push @done, $name;

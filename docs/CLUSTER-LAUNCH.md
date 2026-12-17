@@ -313,10 +313,14 @@ A stage 2 key on any other role, and a `profile` or `os` on an `ignore` host, ar
       `network_cidr`), which must print `DEPLOY done: restart this host from its disk`. A host whose `disk-show` shows a
       running slot is skipped.
 12. `diskboot`
-    : For each layer host: `hps-onboard deploy-boot NAME --off`. There is no power verb for a machine without a BMC, so
-      the step prints `restart NAME (MAC) now: it boots from its disk` and waits, up to `launch.wait_disk_boot`, until
-      `hps-bootstrap disk-show NAME` answers with a line `running: slotN`. When `hps-bmc status NAME` answers, `hps-bmc
-      reset NAME` is run in place of the instruction.
+    : For each layer host: `hps-onboard deploy-boot NAME --off` (the boot manager now sends the host to its disk), and
+      then the step restarts the host itself, so nobody does it by hand: `hps-node power-off NAME --restart` (an orderly
+      shutdown and a reboot; it returns before the host goes down), or `hps-bmc reset NAME` when `hps-bmc status NAME`
+      answers. Only a host that still runs from RAM is restarted: one whose `hps-bootstrap disk-show NAME` shows a running
+      slot is left alone (so a launch that is run again does not restart a host that is up from its disk), and one that does
+      not answer `disk-show` is taken to be restarting already. If the restart verb fails, the step fails with its output
+      and the remedy: restart the machine by hand, look at its console, and run the launch again. The step then waits, up to
+      `launch.wait_disk_boot`, until `disk-show` answers with a line `running: slotN`. A dry run says `would restart NAME`.
 13. `statevol`
     : The pool needs the state volume of the layer host: without it `hps-storage VMHOST create` exits 3 ("the key was
       created and is in the keysafe, but it was not confirmed on target ... within 120 s") and the boot server raises the
