@@ -91,8 +91,9 @@ ipxe_boot_debian() {
   ipxe_header
   echo "# Required to prevent corrupt initrd"
   echo "imgfree"
-  echo "kernel ${base}/vmlinuz ${cmdline}"
-  echo "initrd ${base}/initrd"
-  echo "sleep 1"
-  echo "boot"
+  # a failed download or boot restarts the machine (ipxe_boot_guard)
+  ipxe_boot_guard "kernel ${base}/vmlinuz ${cmdline}
+initrd ${base}/initrd
+sleep 1
+boot"
 }

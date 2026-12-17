@@ -95,7 +95,7 @@ teardown() {
 
 @test "frozen: the boot manager commands that write are refused (503, the freeze line) and the reads go on" {
   local c
-  for c in set_status config_host host_allocate_networks host_audit node_audit host_init_result; do
+  for c in set_status config_host host_allocate_networks host_audit node_audit host_init_result boot_failed; do
     run cgi_frozen_refuse "$c" 52:54:00:aa:bb:02
     [ "$status" -eq 1 ] || { echo "$c: $status $output"; false; }
     [[ "$output" == *"FAIL: refused: "*"$FROZEN_RE"* ]] || { echo "$c: $output"; false; }

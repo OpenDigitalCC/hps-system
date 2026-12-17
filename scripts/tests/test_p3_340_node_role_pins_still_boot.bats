@@ -36,7 +36,7 @@ teardown() {
   [[ "$output" == *"kernel http://10.0.0.1/nixos/$OLD/node-converged/bzImage "* ]]
   [[ "$output" == *"hps.profile=node-converged hps.pin=$OLD"* ]]
   [[ "$output" == *"initrd http://10.0.0.1/nixos/$OLD/node-converged/initrd"* ]]
-  [[ "$output" == *$'\nboot' ]]
+  [[ "$output" == *$'\nboot || goto bootfailed\n:bootfailed\n'* ]]
 }
 
 @test "a host recorded DEFAULT gets the node-base boot script; CONTAINER_HOST and BUILDER theirs" {

@@ -103,7 +103,7 @@ teardown() {
   run ipxe_boot_nixos "$MAC"
   [ "$status" -eq 0 ]
   [[ "$output" == *"kernel http://10.0.0.1/nixos/hostpin/node-converged/bzImage "* ]]
-  [[ "$output" == *$'\nboot' ]]
+  [[ "$output" == *$'\nboot || goto bootfailed\n:bootfailed\n'* ]]
 }
 
 @test "ipxe_boot_nixos with an unknown host profile fails clearly" {

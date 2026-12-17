@@ -352,6 +352,8 @@ if [[ "$cmd" == "get_remote_functions" ]]; then
   # It does nothing when no pair_fetch_at is pending, so a repeat request, or a node whose boot_fetched arrived,
   # starts no second window and does not move pair_window_at.
   ce_pairing_window_start "$mac" || true
+  # The booted image is running: the count of failed boots in a row ends.
+  boot_failed_clear "$mac" || true
 
   if ! hps_get_remote_functions; then
     cgi_auto_fail "$cmd: Failed to generate function bundle for MAC $mac"
@@ -449,6 +451,17 @@ if [[ "$cmd" == "boot_fetched" ]]; then
   exit 0
 fi
 
+# Command: boot_failed. The failure label of an iPXE boot script (ipxe_boot_guard) asks it when the download of the
+# kernel or an initrd, or the boot itself, failed, just before the machine restarts to try again. The request is
+# unauthenticated like the rest of the boot channel, so it can change nothing but a counter (host keys boot_failed_count and
+# boot_failed_at of a host the registry knows) and write log lines: it starts nothing and sets no state. Answers a few bytes
+# whatever the outcome, so the script goes on to restart. See boot_failed_record.
+if [[ "$cmd" == "boot_failed" ]]; then
+  boot_failed_record "$mac" || true
+  cgi_success "ok"$'\n'
+  exit 0
+fi
+
 if [[ "$cmd" == "node_bootstrap" ]]; then
   if ! out="$(node_bootstrap_script)"; then
     cgi_auto_fail "$cmd: no bootstrap script on this IPS" 404 "Not Found"
@@ -459,6 +472,7 @@ if [[ "$cmd" == "node_bootstrap" ]]; then
   # system makes, so the boot fetch is over (ce_pairing_window_start). A starter whose iPXE request arrived finds
   # nothing pending.
   ce_pairing_window_start "$mac" || true
+  boot_failed_clear "$mac" || true
   cgi_success "$out"$'\n'
   exit 0
 fi

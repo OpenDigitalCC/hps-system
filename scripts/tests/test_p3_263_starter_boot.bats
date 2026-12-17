@@ -121,7 +121,7 @@ starter_files() {
   [[ "$output" == "#!ipxe"* ]]
   [[ "$output" == *"imgfree"* ]]
   [[ "$output" == *"kernel http://10.0.0.1/starter/nixos/26.05/bzImage "* ]]
-  [[ "$output" == *$'\nboot' ]]
+  [[ "$output" == *$'\nboot || goto bootfailed\n:bootfailed\n'* ]]
   [[ "$output" != *"/nixos/"*"/node-"* ]]
 }
 
@@ -138,7 +138,7 @@ starter_files() {
   ! grep -q "^window" "$CALL_LOG"
   [ -f "$TEST_DIR/hosts/525400aabb01/pair_fetch_at" ]
   [[ "$output" == *$'\nimgfetch --name hpsfetched http://ips/cgi-bin/boot_manager.sh?cmd=boot_fetched || echo '* ]]
-  [[ "$output" == *$'\nimgfree hpsfetched || echo\nboot' ]]
+  [[ "$output" == *$'\nimgfree hpsfetched || echo\nboot || goto bootfailed\n:bootfailed\n'* ]]
 }
 
 @test "a starter host is offered pairing like a pinned one: the old pairing record is cleared" {

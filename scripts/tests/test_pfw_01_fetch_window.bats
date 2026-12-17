@@ -191,14 +191,15 @@ starts() { grep -c '^pairing-mode start' "$CE_LOG" || true; }
   lines=$'kernel http://10.0.0.1/nixos/p/a/bzImage console=ttyS0\ninitrd http://10.0.0.1/nixos/firmware/fw.cpio\ninitrd http://10.0.0.1/nixos/p/a/initrd\nboot'
   run ipxe_with_fetch_done "$lines"
   [ "$status" -eq 0 ]
-  expected=$'kernel http://10.0.0.1/nixos/p/a/bzImage console=ttyS0\ninitrd http://10.0.0.1/nixos/firmware/fw.cpio\ninitrd http://10.0.0.1/nixos/p/a/initrd\nimgfetch --name hpsfetched http://${next-server}/cgi-bin/boot_manager.sh?cmd=boot_fetched || echo HPS: the boot server was not told the fetch ended\nimgfree hpsfetched || echo\nboot'
-  [ "$output" = "$expected" ]
+  # kernel, initrd and boot go to the failure label (ipxe_boot_guard, test_bfr_01_boot_failed_retries.bats); the fetch lines are as they were
+  expected=$'kernel http://10.0.0.1/nixos/p/a/bzImage console=ttyS0 || goto bootfailed\ninitrd http://10.0.0.1/nixos/firmware/fw.cpio || goto bootfailed\ninitrd http://10.0.0.1/nixos/p/a/initrd || goto bootfailed\nimgfetch --name hpsfetched http://${next-server}/cgi-bin/boot_manager.sh?cmd=boot_fetched || echo HPS: the boot server was not told the fetch ended\nimgfree hpsfetched || echo\nboot || goto bootfailed\n:bootfailed'
+  [ "${output%%$'\n'echo HPS: the boot failed*}" = "$expected" ]
 }
 
-@test "ipxe_with_fetch_done leaves lines that do not end in boot as they are, and logs it" {
+@test "ipxe_with_fetch_done leaves lines that do not end in boot as they are (but for the failure guard), and logs it" {
   run ipxe_with_fetch_done $'kernel k\ninitrd i'
   [ "$status" -eq 0 ]
-  [ "$output" = $'kernel k\ninitrd i' ]
+  [ "${output%%$'\n':bootfailed*}" = $'kernel k || goto bootfailed\ninitrd i || goto bootfailed' ]
   grep -q "do not end in boot" "$TEST_DIR/hps.log"
 }
 

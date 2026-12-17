@@ -75,6 +75,21 @@ Fresh firmware after a hold
   `held=1` request is logged, and sets `last_boot_at`, as any boot request; the reboot answer sets no
   `audit_started_at` (the audit admission sets it when it admits, as before) and no `adopted_at`/`assigned_at`.
 
+A failed boot restarts the machine
+: Every boot script for a network boot of an image (the NixOS roles and the audit image, both stock starters, the
+  Debian bootstrap image, the legacy Alpine install boot) ends in a failure label. `kernel`, `initrd` and `boot`
+  each carry `|| goto bootfailed`, and the script ends with
+  `:bootfailed`, `echo HPS: the boot failed; restarting in 30 s to try again`, an `imgfetch` of
+  `boot_manager.sh?cmd=boot_failed` (`|| echo`, then `imgfree`), `sleep 30` and `reboot`; if `reboot` returns, a
+  `chain --replace --autofree` of `cmd=init` asks the boot manager again, as the hold script does. A download or boot
+  that fails (`Failed to load initrd`, `Could not boot image`) thus restarts the machine from fresh firmware instead
+  of leaving it in the EFI shell. The boot manager logs each `cmd=boot_failed` and counts the failures in a row in the
+  host keys `boot_failed_count` and `boot_failed_at` (the request changes nothing else and creates no host). The 5th
+  failure in a row, and every 5th after it, writes an `HPS-ALERT` event (kind `boot`, state `boot-stalled`). The count
+  ends when the machine's audit is stored or a booted image asks its first `get_remote_functions` or `node_bootstrap`
+  (an `init` request does not end it: a restart after a failure asks `init` too), and the clearing event follows when
+  the alert had been raised. No issue is opened.
+
 Ignored
 : A machine in `IGNORED` is answered with the way back to its own disk (the answer of an installed host): a header,
   `echo Handing back to the firmware to boot from disk`, `sleep 5`, `iseq ${platform} efi && exit 1 ||`, `exit`.

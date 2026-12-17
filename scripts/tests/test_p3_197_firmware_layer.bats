@@ -437,9 +437,10 @@ vm_layer_setup() {
   run ipxe_boot_audit "$MAC"
   [ "$status" -eq 0 ]
   [[ "$output" == *$'imgfree\necho HPS: firmware layer loaded, '*$'\nkernel http://10.0.0.1/nixos/p1/audit/bzImage '* ]]
-  [[ "$output" == *$'\ninitrd http://10.0.0.1/nixos/firmware/'"$name"$'\ninitrd http://10.0.0.1/nixos/p1/audit/initrd\nimgfetch --name hpsfetched '*$'cmd=boot_fetched || echo '*$'\nimgfree hpsfetched || echo\nboot' ]]
-  # the only imgfree besides the first is the marker's, after both initrds
-  [ "$(grep -c '^imgfree' <<< "$output")" -eq 2 ]
+  [[ "$output" == *$'\ninitrd http://10.0.0.1/nixos/firmware/'"$name"$' || goto bootfailed\ninitrd http://10.0.0.1/nixos/p1/audit/initrd || goto bootfailed\nimgfetch --name hpsfetched '*$'cmd=boot_fetched || echo '*$'\nimgfree hpsfetched || echo\nboot || goto bootfailed\n:bootfailed\n'* ]]
+  # the only imgfree besides the first is the marker's, after both initrds, and the failure label's own (ipxe_boot_guard)
+  [ "$(grep -c '^imgfree' <<< "$output")" -eq 3 ]
+  [ "$(grep -c '^imgfree hpsbootfailed' <<< "$output")" -eq 1 ]
 }
 
 #--- pins ---------------------------------------------------------------------

@@ -968,6 +968,13 @@ nixos_pairing_boot_begin() {
 # an initrd), and a failure of either goes on to boot (the node's own
 # cmd=node_bootstrap request then starts the window of a starter).
 ipxe_with_fetch_done() {
+  local lines="$1" out
+  out="$(ipxe_fetch_done_body "$lines")"
+  ipxe_boot_guard "$out"
+}
+
+# ipxe_fetch_done_body <lines>: the lines of ipxe_with_fetch_done before the failure guard is put round them.
+ipxe_fetch_done_body() {
   local lines="$1" body
   body="${lines%$'\n'boot}"
   if [[ "$body" == "$lines" ]]; then
@@ -979,4 +986,78 @@ ipxe_with_fetch_done() {
   printf '%s\n' "imgfetch --name hpsfetched ${CGI_URL}?cmd=boot_fetched || echo HPS: the boot server was not told the fetch ended"
   printf '%s\n' "imgfree hpsfetched || echo"
   printf '%s\n' "boot"
+}
+
+# ipxe_boot_guard <script text>
+# A failed boot restarts the machine instead of leaving it in the firmware shell (16 and 17 December 2026: an audit
+# initrd that the EFI stub could not load ended the script, and the machine sat in the EFI shell until a person reset
+# it; on memory at the edge of what the boot needs the failure comes and goes, and a plain reset boots it).
+# Every kernel, initrd and boot line of a network boot of an image gets `|| goto bootfailed`, and the script ends
+# with the label: print one line, tell the boot server (cmd=boot_failed: it counts and logs, see boot_failed_record),
+# sleep 30 s, `reboot`. If `reboot` returns, the script asks the boot manager again (as ipxe_boot_fresh and the hold
+# script do) so the machine never rests in the firmware shell. A `boot` that returns success falls into the label too.
+# Used by every emitter of such a boot: ipxe_with_fetch_done (the NixOS images, the audit image, both starters),
+# ipxe_boot_debian and _do_pxe_boot. The kernel line has no `||` of its own (nixos_starter_hook keeps it so).
+ipxe_boot_guard() {
+  local text="$1" line
+  while IFS= read -r line; do
+    case "$line" in
+      "kernel "* | "initrd "* | boot) printf '%s || goto bootfailed\n' "$line" ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done <<< "$text"
+  cat <<EOF
+:bootfailed
+echo HPS: the boot failed; restarting in 30 s to try again
+imgfetch --name hpsbootfailed ${CGI_URL}?cmd=boot_failed || echo HPS: the boot server was not told
+imgfree hpsbootfailed || echo
+sleep 30
+reboot
+echo HPS: the restart failed; asking the boot manager again
+chain --replace --autofree ${CGI_URL}?cmd=init
+EOF
+}
+
+# The number of failed boots in a row (host key boot_failed_count) at which a person is told, and then every again.
+BOOT_FAILED_ALERT_EVERY=5
+
+# boot_failed_record <mac>
+# The boot manager's side of cmd=boot_failed, asked by the failure label of ipxe_boot_guard. The request is
+# unauthenticated like every request of the boot channel, and it can change nothing but two host keys of a host the
+# registry already knows (boot_failed_count, boot_failed_at) and write log lines: it starts nothing, changes no state and
+# creates no host. A person sees a machine that fails every time in the log (one line per failure) and in the event line
+# of the BOOT_FAILED_ALERT_EVERY-th failure in a row (HPS-ALERT kind=boot state=boot-stalled, in hps-log attention).
+# No issue is opened: the boot manager runs as the web user and the issue register is written by the root watcher
+# (hps-issue-watch, HPS::Issues); there is no way in from here and none is built. boot_failed_clear ends the count.
+boot_failed_record() {
+  local mac="${1:-${mac:-}}" n=""
+  if ! host_registry "$mac" exists > /dev/null 2>&1; then
+    hps_log warn "[$mac] boot_failed from ${REMOTE_ADDR:-?}: not a known host, nothing recorded"
+    return 0
+  fi
+  n="$(host_registry "$mac" get boot_failed_count 2> /dev/null)" || n=""
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  n=$(( 10#$n + 1 ))
+  host_registry "$mac" set boot_failed_count "$n" > /dev/null 2>&1 || hps_log warn "[$mac] boot_failed_count not recorded"
+  host_registry "$mac" set boot_failed_at "$(date +%s)" > /dev/null 2>&1 || true
+  hps_log warn "[$mac] the boot failed on the machine (${n} in a row): it restarts in 30 s and tries again"
+  if (( n % BOOT_FAILED_ALERT_EVERY == 0 )) && declare -F hps_event > /dev/null 2>&1; then
+    hps_event warning boot "$mac" boot-stalled "the boot of the image failed ${n} times in a row; it keeps restarting: look at its console and memory" || true
+  fi
+  return 0
+}
+
+# boot_failed_clear <mac>
+# A later successful step of the machine (its audit stored, the first request of a booted image) ends the count. When
+# the count had reached the alert, the clearing event ends the standing line.
+boot_failed_clear() {
+  local mac="${1:-${mac:-}}" n=""
+  n="$(host_registry "$mac" get boot_failed_count 2> /dev/null)" || return 0
+  host_registry "$mac" delete boot_failed_count > /dev/null 2>&1 || true
+  host_registry "$mac" delete boot_failed_at > /dev/null 2>&1 || true
+  hps_log info "[$mac] booted after ${n:-0} failed boot(s): count cleared"
+  if [[ "$n" =~ ^[0-9]+$ ]] && (( 10#$n >= BOOT_FAILED_ALERT_EVERY )) && declare -F hps_event > /dev/null 2>&1; then
+    hps_event notice boot "$mac" booted "the machine booted after ${n} failed boots in a row" || true
+  fi
+  return 0
 }

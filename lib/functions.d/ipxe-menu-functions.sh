@@ -748,7 +748,8 @@ boot
 
 EOF
   )
-  echo "${IPXE_BOOT_INSTALL}"
+  # a failed download or boot restarts the machine (ipxe_boot_guard, nixos-boot-functions.sh)
+  ipxe_boot_guard "${IPXE_BOOT_INSTALL}"
   hps_log debug "Files sent"
 }
 

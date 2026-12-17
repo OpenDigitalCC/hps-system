@@ -1292,6 +1292,8 @@ host_audit_intake() {
   host_registry "$mac" delete audit_stale > /dev/null 2>&1 || true
   # and frees the audit slot the IPS counted for this host (IPS-16)
   host_registry "$mac" delete audit_started_at > /dev/null 2>&1 || true
+  # the audit image booted and ran: the count of failed boots in a row ends (boot_failed_clear)
+  if declare -F boot_failed_clear > /dev/null 2>&1; then boot_failed_clear "$mac" || true; fi
   host_registry "$mac" set macs "$macs_json" || hps_log warn "[$mac] node_audit: could not store the MAC list"
   host_bmc_select "$mac"
   host_labels_select "$mac"
