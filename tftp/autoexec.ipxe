@@ -3,7 +3,7 @@
 # chain the boot file DHCP names) and tries again when that fails, so the first request, which comes from the DHCP
 # filename and before any HPS script runs, does not leave the machine in the EFI shell on one HTTP error.
 # The boot URL is not written here: dnsmasq stays the one source of it (${filename}).
-# After 30 failed attempts (10 s apart) the script exits, so the firmware goes on to its next boot option.
+# After 180 failed attempts (10 s apart) the script exits, so the firmware goes on to its next boot option.
 set attempt:int32 0
 
 :again
@@ -17,11 +17,11 @@ goto failed
 echo HPS: the DHCP answer names no boot file
 
 :failed
-iseq ${attempt} 30 && goto giveup ||
-echo HPS: no answer from the boot server; trying again in 10 s (attempt ${attempt} of 30)
+iseq ${attempt} 180 && goto giveup ||
+echo HPS: no answer from the boot server; trying again in 10 s (attempt ${attempt} of 180)
 sleep 10
 goto again
 
 :giveup
-echo HPS: no answer from the boot server after 30 attempts; the firmware goes on to its next boot option
+echo HPS: no answer from the boot server after 180 attempts; the firmware goes on to its next boot option
 exit

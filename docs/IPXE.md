@@ -95,7 +95,7 @@ The first request is retried
   root for `autoexec.ipxe` before it does DHCP, and the boot server serves `tftp/autoexec.ipxe` (copied into the TFTP
   root with the loaders at every start). The script configures the network by DHCP and chains the filename DHCP gave,
   so dnsmasq stays the one source of the boot URL. When DHCP or the chain fails, or the answer names no filename, it
-  prints one line, waits 10 s and tries again. After 30 failed attempts it exits and the firmware goes on to its next
+  prints one line, waits 10 s and tries again. After 180 failed attempts (30 minutes) it exits and the firmware goes on to its next
   boot option, so a machine with its own disk does not loop for ever.
 
 A request during an assignment is answered with a retry
