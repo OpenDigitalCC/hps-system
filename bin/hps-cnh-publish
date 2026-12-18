@@ -21,7 +21,7 @@ Usage:
   hps-cnh-publish --source-only [--resources DIR] [--system DIR]
   hps-cnh-publish --prune [--keep N] [--days D] [--dry-run] [--resources DIR]
   (a publish also takes --no-prune, --keep N and --days D)
-  hps-cnh-publish --code-only [--with-ctrl-exec] [--package NAME:VERSION ...] [--resources DIR] [--system DIR]
+  hps-cnh-publish --code-only [--with-ctrl-exec] [--package NAME:VERSION ...] [--image NAME ...] [--resources DIR] [--system DIR]
   hps-cnh-publish --index NAME:VERSION [--resources DIR]
 Writes into <resources>/packages/cnh/ (served as http://<ips>/packages/cnh/):
   hps-system-<sha16>.tar.gz   the hps-system tree (default /srv/hps-system)
@@ -46,7 +46,7 @@ On the CNH:  cnh-ips-bootstrap http://<this ips> <sha256>
 and prints  SOURCE <sha256> <url path>; an image builder builds from it:
 builder-build <sha256> (docs/BUILDER.md).
 --code-only is the code-only form: a manifest that lists the hps-system tarball and nothing else (no
-pin, image or starter is named or needed; --package adds the files of a package set). cnh-ips-bootstrap takes it as it is, fetches
+pin or starter is named or needed; --package adds the files of a package set and --image the two files of a guest image). cnh-ips-bootstrap takes it as it is, fetches
 the one file and leaves every other file on the CNH's disk where it is (it never removes a file
 the manifest does not list). `latest` is not moved. Prints  MANIFEST <sha256> <url path> files=1
 like any publish. hps-node carry-in <cnh> is the operator verb that uses it.
@@ -82,6 +82,12 @@ _ (apt cannot install a local file with %3a, cnh-ips-bootstrap carries no tilde;
 file its size and sha256) and prints  INDEX <rel> files=<n> bytes=<n>. It checks nothing but names, sizes and hashes. Two files that
 would get the same name refuse the whole index; any other character cnh-ips-bootstrap cannot carry is refused with the reason. A set is carried as it is on the CNH
 (srv/hps-resources/packages/NAME/VERSION/) and is never pruned: --prune removes only manifests and trees of packages/cnh/.
+--image NAME (repeatable) carries a guest image of the catalogue (what hps-workload images lists), with --code-only or in a full publish: the
+files <resources>/images/NAME.qcow2 and NAME.sha256, listed as srv/hps-resources/images/NAME.qcow2 and NAME.sha256. NAME is a-z 0-9 . _ - (the
+first a-z or 0-9, at most 64 characters, no ".."), the rule the workload catalogue holds image names to. With --code-only the real sha256 of
+the .qcow2 must equal the one NAME.sha256 records, else it is refused (3) naming the file; a missing file is not found (4) and a symlink is refused (3).
+A code-only manifest that lists an image and the code the boot server already runs carries the image alone: ips-carry puts the two files in place
+and does not restart the boot server. A full publish takes --image as it always did and demands --pin; --image alone is a usage error.
 Exit: 0 ok, 1 failed, 2 usage, 3 refused (a pin does not verify, a symlink),
 4 not found.
 USAGE
@@ -124,12 +130,17 @@ sub main {
     }
     return usage('--keep and --days are options of --prune (or of a publish that prunes)') if $noprune && (defined $keep || defined $days);
     if ($code_only) {
-        return usage('--code-only takes no --pin, --image or --starter') if @pins || @images || @starters;
-        my $r = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->publish_code_only(with_ctrl_exec => $with_ce ? 1 : 0, packages => \@packages, %po) };
+        return usage('--code-only takes no --pin or --starter') if @pins || @starters;
+        my $r = eval { HPS::CnhPublish->new(resources => $resources, system => $system)->publish_code_only(with_ctrl_exec => $with_ce ? 1 : 0, packages => \@packages, images => \@images, %po) };
         if ($r) {
             print "manifest: $r->{manifest}\n";
             print "reused: the files are identical to the newest code-only manifest" . (defined $r->{created_at} ? " (published $r->{created_at})" : '') . "; no new manifest or tarball was written\n" if $r->{reused};
             print_prune($r);
+            for my $i (@{ $r->{images} // [] }) {
+                my $b = 0;
+                $b += $_->{size} for @{ $i->{entries} };
+                print "IMAGE $i->{name} files=" . scalar(@{ $i->{entries} }) . " bytes=$b\n";
+            }
             for my $p (@{ $r->{packages} // [] }) {
                 my $b = 0;
                 $b += $_->{size} for @{ $p->{entries} };

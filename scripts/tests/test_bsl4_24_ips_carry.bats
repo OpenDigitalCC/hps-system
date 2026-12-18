@@ -368,10 +368,10 @@ refused() { # expected-text args...
   [ "$status" -eq 2 ]
 }
 
-@test "a path outside the code and the package sets is refused, whatever else the manifest holds" {
+@test "a path outside the code, the package sets and the images is refused, whatever else the manifest holds" {
   printf 'x\n' > "$TEST_DIR/pin"
   for spec in "srv/hps-resources/nixos/pin/x|nixos/pin/x" "srv/hps-resources/packages/ctrl-exec/ctrl-exec-latest.tar.gz|packages/ctrl-exec/ctrl-exec-latest.tar.gz" \
-    "srv/hps-resources/packages/cnh/x/y|packages/cnh/x/y" "srv/hps-resources/images/a.qcow2|images/a.qcow2" "etc/passwd|etc/passwd" "../x|x" \
+    "srv/hps-resources/packages/cnh/x/y|packages/cnh/x/y" "srv/hps-resources/images/a.img|images/a.img" "srv/hps-resources/images/A.qcow2|images/A.qcow2" "srv/hps-resources/images/a..b.qcow2|images/a..b.qcow2" "srv/hps-resources/images/sub/a.qcow2|images/sub/a.qcow2" "etc/passwd|etc/passwd" "../x|x" \
     "srv/hps-resources/packages/debian-bsl/13.7/../x|packages/debian-bsl/13.7/x" "srv/hps-resources/packages/debian-bsl/13.7/a.part|packages/debian-bsl/13.7/a.part"; do
     mkman "hps-system.tar.gz|packages/cnh/hps-system-0123456789abcdef.tar.gz|$TARF" "${spec%%|*}|${spec##*|}|$TEST_DIR/pin"
     refused "this call carries the code" carry --apply
@@ -406,6 +406,113 @@ refused() { # expected-text args...
   stdman
   refused "holds no executable scripts/run-hps.sh" carry --apply
   grep -q '# old' "$STATE/hps-system/scripts/run-hps.sh"
+}
+
+# imgman: the code of the source as the manifest's tarball, plus one guest image (NAME.qcow2 and NAME.sha256)
+imgman() {
+  mkdir -p "$SERVE/images"
+  printf '%s\n' 'qcow2 bytes' > "$SERVE/images/new-img.qcow2"
+  printf '%s  new-img.qcow2\n' "$(sha256sum < "$SERVE/images/new-img.qcow2" | cut -d' ' -f1)" > "$SERVE/images/new-img.sha256"
+  mkman "hps-system.tar.gz|packages/cnh/hps-system-0123456789abcdef.tar.gz|$TARF" \
+    "srv/hps-resources/images/new-img.qcow2|images/new-img.qcow2|$SERVE/images/new-img.qcow2" \
+    "srv/hps-resources/images/new-img.sha256|images/new-img.sha256|$SERVE/images/new-img.sha256"
+}
+# the code on the host is the code of the manifest, and the running container started after it
+code_current() {
+  printf '%s\n' "$TARSHA" > "$STATE/hps-system/.hps-cnh-tarball-sha256"
+}
+
+@test "an image in a code-only manifest: the dry run says so and changes nothing" {
+  imgman
+  before=$(snap)
+  run carry
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"images: new-img "* ]]
+  [[ "$output" == *"files=3 bytes="*" sets=0 code=differs restart=yes dry-run"* ]]
+  [ "$before" == "$(snap)" ]
+}
+
+@test "an image alone (the code is the host's): both files are fetched, verified and put in place and nothing restarts" {
+  code_current
+  imgman
+  run carry
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"code=same restart=no dry-run"* ]]
+  run carry --apply
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"sets=0 code=same restart=no done"* ]]
+  [[ "$output" == *"put in place 2 package or image file(s)"* ]]
+  cmp "$STATE/srv/hps-resources/images/new-img.qcow2" "$SERVE/images/new-img.qcow2"
+  cmp "$STATE/srv/hps-resources/images/new-img.sha256" "$SERVE/images/new-img.sha256"
+  [ ! -e "$STATE/hps-system.prev" ]
+  [ ! -e "$STATE/hps-system.carried" ]
+  never systemd-run "$TEST_DIR/calls"
+  never '^systemctl' "$TEST_DIR/calls"
+  never -E '^curl .*hps-system' "$TEST_DIR/calls"
+  nothing_left
+  # a repeat finds both files in place and does nothing
+  : > "$TEST_DIR/calls"
+  before=$(snap)
+  run carry --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing-to-do"* ]]
+  [ "$before" == "$(snap)" ]
+  never -E '^curl .*images' "$TEST_DIR/calls"
+}
+
+@test "an image with new code: the image is laid down and the restart is scheduled as for any code" {
+  imgman
+  run carry --apply
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"code=replaced restart=scheduled done"* ]]
+  cmp "$STATE/srv/hps-resources/images/new-img.qcow2" "$SERVE/images/new-img.qcow2"
+  grep -q 'systemd-run' "$TEST_DIR/calls"
+}
+
+@test "an image whose file differs from the manifest is refused and nothing is put in place" {
+  code_current
+  imgman
+  printf 'tampered\n' > "$SERVE/images/new-img.qcow2"
+  before=$(snap)
+  run carry --apply
+  [ "$status" -eq 3 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"refused: srv/hps-resources/images/new-img.qcow2 "* ]]
+  [ "$before" == "$(snap)" ]
+  nothing_left
+  [ ! -e "$STATE/srv/hps-resources" ]
+}
+
+@test "an image listed without its .sha256, or a .sha256 without its image, is refused before anything is fetched" {
+  code_current
+  imgman
+  mkman "hps-system.tar.gz|packages/cnh/hps-system-0123456789abcdef.tar.gz|$TARF" "srv/hps-resources/images/new-img.qcow2|images/new-img.qcow2|$SERVE/images/new-img.qcow2"
+  refused "the image new-img has no new-img.sha256 in the manifest" carry --apply
+  mkman "hps-system.tar.gz|packages/cnh/hps-system-0123456789abcdef.tar.gz|$TARF" "srv/hps-resources/images/new-img.sha256|images/new-img.sha256|$SERVE/images/new-img.sha256"
+  refused "the image new-img has no new-img.qcow2 in the manifest" carry --apply
+  never -E '^curl .*images' "$TEST_DIR/calls"
+}
+
+@test "an image whose .sha256 records another hash than the manifest gives for the .qcow2 is refused" {
+  code_current
+  imgman
+  printf '%s  new-img.qcow2\n' "$(printf 'other' | sha256sum | cut -d' ' -f1)" > "$SERVE/images/new-img.sha256"
+  mkman "hps-system.tar.gz|packages/cnh/hps-system-0123456789abcdef.tar.gz|$TARF" \
+    "srv/hps-resources/images/new-img.qcow2|images/new-img.qcow2|$SERVE/images/new-img.qcow2" \
+    "srv/hps-resources/images/new-img.sha256|images/new-img.sha256|$SERVE/images/new-img.sha256"
+  refused "images/new-img.sha256 records" carry --apply
+  [ ! -e "$STATE/srv/hps-resources/images" ]
+}
+
+@test "an image url that is not the path of the file is refused, and an image with no srv on the volume as well" {
+  code_current
+  imgman
+  mkman "hps-system.tar.gz|packages/cnh/hps-system-0123456789abcdef.tar.gz|$TARF" \
+    "srv/hps-resources/images/new-img.qcow2|images/other.qcow2|$SERVE/images/new-img.qcow2" \
+    "srv/hps-resources/images/new-img.sha256|images/new-img.sha256|$SERVE/images/new-img.sha256"
+  refused "url of 'srv/hps-resources/images/new-img.qcow2' is not its path" carry --apply
+  imgman
+  rm -rf "$STATE/srv"
+  refused "srv does not exist" carry --apply
 }
 
 @test "a package set with no srv on the volume is refused before anything is fetched" {

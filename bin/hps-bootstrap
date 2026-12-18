@@ -209,7 +209,7 @@ one stays as hps-system.prev); refused while the container runs. ips-seed.meta r
 and ips-status print the code id on the host and the verb adds a line saying whether it is the boot server's. Refused: while the container runs, with no replica or one that does not verify, with
 one more than --max-behind (default 5) generations behind this boot server's generation read at the time of the call, and --max-behind 0 while this boot server is not frozen (hps-state freeze; --unfrozen-ok lets it through). The verb says whether this boot server is frozen. The old srv and
 hps-system stay as srv.prev and hps-system.prev. --empty is refused and names --new-cluster. hps-resources is not seeded: srv/hps-resources is kept when ips-seed replaces srv (moved, never copied), and ips-resources fills it.
-ips-carry HOST brings new code (hps-system) and package sets to the boot server that runs on the layer host HOST, from another boot server that published them
+ips-carry HOST brings new code (hps-system), package sets and guest images (images/NAME.qcow2 with NAME.sha256) to the boot server that runs on the layer host HOST, from another boot server that published them
 (hps-node carry-publish [--package NAME:VERSION ...] there prints CARRY-PUBLISH ok manifest=<sha256> ...). It runs through the operator API of the ACTIVE boot server, for its own host: HOST must be
 the host the cluster key ips_active_host names, of TYPE BSL, with IPS_IMAGE set (refused, exit 3, otherwise). --from is http:// and an IPv4 address with an optional port, nothing else; --manifest is
 the 64 hex digits the source printed. A dry run unless --apply: it fetches the manifest, checks its sha256 and says the files, bytes, package sets and whether the code differs from the host's. With

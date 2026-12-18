@@ -60,8 +60,10 @@ is(sha_file("$res/$e->{url}"), $e->{sha256}, 'the same tree gives the same tarba
 # usage
 qx{perl "$BIN" --code-only --pin p1 --resources "$res" --system "$sys" 2>&1};
 is($? >> 8, 2, '--code-only with --pin is usage (2)');
-qx{perl "$BIN" --code-only --image x --resources "$res" --system "$sys" 2>&1};
-is($? >> 8, 2, '--code-only with --image is usage (2)');
+qx{perl "$BIN" --code-only --starter nixos/26.05 --resources "$res" --system "$sys" 2>&1};
+is($? >> 8, 2, '--code-only with --starter is usage (2)');
+qx{perl "$BIN" --code-only --image X --resources "$res" --system "$sys" 2>&1};
+is($? >> 8, 2, '--code-only with an --image name that breaks the catalogue rule is usage (2) (images: t/611-cnh-code-only-image.t)');
 qx{perl "$BIN" --code-only --source-only --resources "$res" --system "$sys" 2>&1};
 is($? >> 8, 2, '--code-only with --source-only is usage (2)');
 qx{perl "$BIN" --code-only --resources "$res" --system "$base/none" 2>&1};

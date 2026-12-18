@@ -173,7 +173,8 @@ lighttpd already serves as `/packages/cnh/`:
 hps-cnh-publish --pin PIN [--pin PIN ...] [--package packages/REL ...]
                 [--image NAME ...] [--starter OS/VERSION ...]
                 [--resources DIR] [--system DIR]
-hps-cnh-publish --code-only [--with-ctrl-exec] [--resources DIR] [--system DIR]
+hps-cnh-publish --code-only [--with-ctrl-exec] [--package NAME:VERSION ...] [--image NAME ...]
+                [--resources DIR] [--system DIR]
 hps-cnh-publish --prune [--keep N] [--days D] [--dry-run] [--resources DIR]
 ```
 
@@ -509,6 +510,16 @@ package_bytes=<n>`; a real run prints a `CARRY-IN package` line per set and ends
 The files land under `srv/hps-resources/packages/NAME/VERSION/` on the CNH and nothing else is done with them. The prune
 (`--prune`, and the one at the end of a publish) removes only manifests and trees in `packages/cnh/`: a package set is never
 a candidate, whatever manifests are kept or removed.
+
+`hps-cnh-publish --code-only --image NAME` (repeatable, beside `--package`) adds one guest image of the catalogue (what `hps-workload images`
+lists) to a code-only manifest: `srv/hps-resources/images/NAME.qcow2` and `srv/hps-resources/images/NAME.sha256`, the url the path under the
+resources, and an `IMAGE NAME files=2 bytes=<n>` line before `MANIFEST`. NAME is held to the rule of the workload catalogue,
+`^[a-z0-9][a-z0-9._-]{0,63}$` with no `..`; a usage error (2) otherwise, or when a name is given twice. Both files must be in `<resources>/images/`
+(not found, 4, when one is missing), neither may be a symlink (3), and the real sha256 of the `.qcow2` must equal the first word of
+`NAME.sha256` (3, naming the file). A code-only publish of the same files, images included, reuses the newest code-only manifest as before.
+`--image` without `--code-only` is the full publish's option as it was and needs `--pin`. `hps-bootstrap ips-carry` takes the two files
+(see `docs/BOOTSTRAP.md`, "New code and package sets for a boot server on a layer host"): both must be listed, each is verified against the manifest,
+a fetched `NAME.sha256` must record the sha256 the manifest gives for the `.qcow2`, and an image carried with the code the host already runs does not restart the boot server.
 
 The layer image and the boot server container archive of an inner boot server travel the same way, as the sets `bsl-image:<VERSION>` and `ips-image:<ID>`:
 `hps-bootstrap image-export` makes them on the boot server that holds the image and the archive, and `hps-bootstrap image-import` puts them in place on the inner boot server.

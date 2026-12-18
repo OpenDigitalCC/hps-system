@@ -971,8 +971,9 @@ second through the operator API of the receiving boot server, which is the activ
    `IPS-CARRY manifest=<16 hex> files=<n> bytes=<n> sets=<n> code=replaced|same restart=scheduled|no done`, or `IPS-CARRY nothing to do: ...` when everything is in place already.
 
 What the layer script `bootstrap-ips-carry` verifies and does, in order. It fetches the manifest from `<from>/packages/cnh/manifest-<sha256>.json` and refuses unless its sha256 is the one given. It refuses a manifest
-that is not `hps-cnh-manifest/1` or that lists any path but `hps-system.tar.gz` (once, `packages/cnh/hps-system-<16 hex>.tar.gz`) and `srv/hps-resources/packages/<name>/<version>/<file>` (the name `cnh` excluded, each set closed
-by its `manifest.json`, the path rule of `cnh-ips-bootstrap`). It fetches every file into a work directory on the state volume and checks the size and the sha256 of each against the manifest; the tarball must list no path that is
+that is not `hps-cnh-manifest/1` or that lists any path but `hps-system.tar.gz` (once, `packages/cnh/hps-system-<16 hex>.tar.gz`), `srv/hps-resources/packages/<name>/<version>/<file>` (the name `cnh` excluded, each set closed
+by its `manifest.json`, the path rule of `cnh-ips-bootstrap`) and `srv/hps-resources/images/<name>.qcow2` with `srv/hps-resources/images/<name>.sha256` (a guest image of the catalogue, both files listed, `<name>` held to the catalogue's rule `^[a-z0-9][a-z0-9._-]{0,63}$`
+with no `..`, the url the path under `hps-resources`; a fetched `<name>.sha256` must record the sha256 the manifest gives for the `.qcow2`). It fetches every file into a work directory on the state volume and checks the size and the sha256 of each against the manifest; the tarball must list no path that is
 absolute or climbs out of the tree and must hold an executable `scripts/run-hps.sh`. Nothing is put in place until every file has verified, and a refusal or a failed fetch writes nothing and leaves the running code and the resources as they were.
 Then the package sets go under `<state>/srv/hps-resources/packages/<set>/<version>/`, file by file, each by rename and the set's `manifest.json` last, exactly as `carry-in` lays them down on a container host,
 so `hps-bootstrap image-import` (the layer image and the container archive of the boot server) works on them unchanged; a file already there with the same sha256 is left. The code is put in place as `ips-seed --code` does it:
@@ -986,6 +987,11 @@ directory (the same inode) as its `/srv/hps-system` until `hps-ips.service` rest
 visible to the running container at once (`srv/hps-resources` is its `/srv/hps-resources`). `ips-status` reads `ips-seed.meta`, so its code line shows the new id from the end of the call, before the container runs it;
 the container runs it once the unit has restarted. A second carry of other code is refused while the container still runs the `hps-system.prev` of the first (the mark `<state>/hps-system.carried` holds the time of the swap and
 the unit's start must be later), because the new swap would remove that directory under it; after the restart it goes ahead.
+
+One guest image for a running boot server. `hps-cnh-publish --code-only --image NAME` (repeatable, beside `--package`) lists `srv/hps-resources/images/NAME.qcow2` and `NAME.sha256` in the code-only manifest after the
+checks of `docs/CONTAINER-HOST.md` (the real sha256 of the image equals the one its `.sha256` records, else exit 3). `ips-carry` verifies and lays them down like a package file, the `.qcow2` first. The catalogue
+(`hps-workload images`) reads the directory, so the image is listed at once. The restart is made only when the code differs or is staged: a manifest whose tarball is the code on the host and that lists an image fetches
+the two files, puts them in place and ends `code=same restart=no done`; nothing restarts.
 
 The restart. Unless `--no-restart`, the script has systemd restart `hps-ips.service` by a transient timer five seconds after the call (`systemd-run --on-active=5s`, the technique of `bootstrap-ips-move --stop-active`,
 "The planned move"): the call's own answer leaves the container first, nothing is waited for, and the restart is never run inline. If the timer cannot be set the code stays in place, no restart is made and the call fails (exit 1) and says so.

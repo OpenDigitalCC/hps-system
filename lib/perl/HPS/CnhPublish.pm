@@ -28,9 +28,9 @@ package HPS::CnhPublish;
 # manifest.json records plus manifest.json itself (listed last, as sync writes it last). The
 # sets must verify clean on the parent first. The manifest is unchanged without it.
 #
-# A code-only manifest (publish_code_only, hps-cnh-publish --code-only) lists the tarball alone: no pin,
-# image or starter; with --with-ctrl-exec it also lists the ctrl-exec tarball, and with --package the files of
-# each package set (below). cnh-ips-bootstrap
+# A code-only manifest (publish_code_only, hps-cnh-publish --code-only) lists the tarball alone: no pin
+# or starter; with --with-ctrl-exec it also lists the ctrl-exec tarball, with --package the files of
+# each package set (below) and with --image the two files of a catalogue image (image_entries, verified). cnh-ips-bootstrap
 # takes it as it is and leaves every file on the CNH it does not list (hps-node carry-in,
 # docs/CONTAINER-HOST.md "Carrying new code to an inner boot server").
 #
@@ -331,7 +331,10 @@ sub starter_entries ($self, $spec) {
 # image_entries($name): a catalogue image (<resources>/images/<name>.qcow2 and
 # its .sha256), so an inner IPS can run disk-boot workloads (scale test probes,
 # 2026-11-12). The image itself must not be a symlink.
-sub image_entries ($self, $name) {
+#
+# With verify => 1 (the code-only form) the real sha256 of the image must equal the one its .sha256 file records (the
+# first 64-hex word of the file, as HPS::Workload reads it), else it is refused (3) naming the .qcow2 file.
+sub image_entries ($self, $name, %o) {
     _fail('usage', "image '" . ($name // '') . "' must match ^[a-z0-9][a-z0-9._-]{0,63}\$")
         unless defined $name && $name =~ /\A[a-z0-9][a-z0-9._-]{0,63}\z/ && $name !~ /\.\./;
     my @e;
@@ -342,7 +345,28 @@ sub image_entries ($self, $name) {
         _fail('notfound', "image file $rel not found under $self->{resources}") unless -f $f;
         push @e, _entry("srv/hps-resources/$rel", $rel, $f);
     }
+    if ($o{verify}) {
+        my $sum = "$self->{resources}/images/$name.sha256";
+        open(my $fh, '<', $sum) or _fail('failed', "cannot read images/$name.sha256: $!");
+        my $line = <$fh> // '';
+        close $fh;
+        my ($hex) = $line =~ /^([0-9a-fA-F]{64})(?:\s|\z)/;
+        _fail('refused', "image file images/$name.sha256 does not start with a 64-hex sha256") unless defined $hex;
+        _fail('refused', "image file images/$name.qcow2 has sha256 " . substr($e[0]{sha256}, 0, 16) . ", images/$name.sha256 records " . substr(lc $hex, 0, 16))
+            unless lc $hex eq $e[0]{sha256};
+    }
     return @e;
+}
+
+# _image_files(@name): the entries of the --image arguments of a code-only publish, each verified (image_entries,
+# verify => 1), with the name it came from: [{name => NAME, entries => [..]}]; a repeated name is refused.
+sub _image_files ($self, @names) {
+    my (%seen, @out);
+    for my $n (@names) {
+        _fail('usage', "image " . ($n // '') . " given twice") if defined $n && $seen{$n}++;
+        push @out, { name => $n, entries => [ $self->image_entries($n, verify => 1) ] };
+    }
+    return @out;
 }
 
 sub _commit ($self) {
@@ -397,8 +421,9 @@ sub code_only_plan ($self, %o) {
     _fail('usage', 'code_only_plan needs a scratch directory (out)') unless defined $o{out};
     my $ce = $o{with_ctrl_exec} ? $self->ctrl_exec_entry : undef;
     my @pk = $self->_package_files(@{ $o{packages} // [] });
+    my @im = $self->_image_files(@{ $o{images} // [] });
     File::Path::make_path($o{out});
-    return { tarball => $self->system_tarball(out => $o{out}), commit => $self->_commit, ctrl_exec => $ce, packages => \@pk };
+    return { tarball => $self->system_tarball(out => $o{out}), commit => $self->_commit, ctrl_exec => $ce, packages => \@pk, images => \@im };
 }
 
 # _tar_out(@tar_args): what tar prints on stdout, or undef when it exits non-zero.
@@ -483,6 +508,16 @@ sub _package_files ($self, @rel) {
 sub publish_code_only ($self, %o) {
     my $ce     = $o{with_ctrl_exec} ? $self->ctrl_exec_entry : undef;
     my @pk     = $self->_package_files(@{ $o{packages} // [] });
+    my @im     = $self->_image_files(@{ $o{images} // [] });
+    my %listed;
+    for my $p (@pk) {
+        $listed{ $_->{path} } = 1 for @{ $p->{entries} };
+    }
+    for my $i (@im) {
+        for my $e (@{ $i->{entries} }) {
+            _fail('usage', "image $i->{name}: $e->{path} is also listed by another option") if $listed{ $e->{path} }++;
+        }
+    }
     my $tar    = $self->system_tarball;
     my $commit = $self->_commit;
     my $doc = {
@@ -490,8 +525,9 @@ sub publish_code_only ($self, %o) {
         created_at => strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($self->{now}->())),
         source     => { hps_system_commit => $commit, pins => [], code_only => JSON::PP::true,
                         ($ce ? (ctrl_exec_version => $ce->{version}) : ()),
-                        (@pk ? (packages => [ map { $_->{set} } @pk ]) : ()) },
-        files      => [$tar, ($ce ? ($ce->{entry}) : ()), map { @{ $_->{entries} } } @pk],
+                        (@pk ? (packages => [ map { $_->{set} } @pk ]) : ()),
+                        (@im ? (images => [ map { $_->{name} } @im ]) : ()) },
+        files      => [$tar, ($ce ? ($ce->{entry}) : ()), (map { @{ $_->{entries} } } @pk), (map { @{ $_->{entries} } } @im)],
     };
     # The manifest carries created_at, so its sha256 differs on every run. A repeat publish of the same
     # files (same tarball, same ctrl-exec entry) reuses the newest code-only manifest instead.
@@ -499,7 +535,7 @@ sub publish_code_only ($self, %o) {
         my $p = $self->out_dir . "/manifest-$prev->{sha256}.json";
         utime(undef, undef, $p);    # a reused manifest is the current one: the prune's age rules must not take it
         return { sha256 => $prev->{sha256}, manifest => $p, url => "packages/cnh/manifest-$prev->{sha256}.json",
-                 files => scalar @{ $doc->{files} }, commit => $commit, tarball => $tar, ctrl_exec => $ce, packages => \@pk,
+                 files => scalar @{ $doc->{files} }, commit => $commit, tarball => $tar, ctrl_exec => $ce, packages => \@pk, images => \@im,
                  reused => 1, created_at => $prev->{created_at}, prune => scalar($self->_auto_prune(%o)) };
     }
     my $json = JSON::PP->new->canonical->pretty->encode($doc);
@@ -507,7 +543,7 @@ sub publish_code_only ($self, %o) {
     my $name = "manifest-$sha.json";
     _write_atomic($self->out_dir . "/$name", $json);
     return { sha256 => $sha, manifest => $self->out_dir . "/$name", url => "packages/cnh/$name", files => scalar @{ $doc->{files} },
-             commit => $commit, tarball => $tar, ctrl_exec => $ce, packages => \@pk, reused => 0, prune => scalar($self->_auto_prune(%o)) };
+             commit => $commit, tarball => $tar, ctrl_exec => $ce, packages => \@pk, images => \@im, reused => 0, prune => scalar($self->_auto_prune(%o)) };
 }
 
 # _reusable_code_only($doc): the newest code-only manifest of the served directory (by modification time)

@@ -11,7 +11,11 @@
 #
 # --from is http:// and an IPv4 address and an optional port, nothing else. The manifest is fetched from <from>/packages/cnh/manifest-<sha256>.json and
 # refused unless its sha256 is the one given with --manifest (schema hps-cnh-manifest/1, as hps-node carry-in's). It may list hps-system.tar.gz (once)
-# and files of package sets, srv/hps-resources/packages/<name>/<version>/<file> (each set closed by its manifest.json); any other path is refused.
+# and files of package sets, srv/hps-resources/packages/<name>/<version>/<file> (each set closed by its manifest.json), and guest images,
+# srv/hps-resources/images/<name>.qcow2 with <name>.sha256 (both listed, the name the rule of the workload catalogue, the url the path under
+# hps-resources, a fetched .sha256 recording the sha256 the manifest gives for the .qcow2); any other path is refused. An image is put in place
+# like a package file, by rename; it changes nothing the running boot server holds in memory (the catalogue reads the directory), so a manifest
+# whose code is the code on this host and that lists an image restarts nothing (code=same restart=no).
 # Every file is fetched into a work directory, its size and sha256 checked against the manifest, and NOTHING is put in place until every file
 # verifies and the tarball unpacks to a tree with an executable scripts/run-hps.sh.
 #
@@ -130,8 +134,9 @@ jq -e 'all(.files[]; (.path | type == "string") and (.url | type == "string") an
   || refuse "a manifest entry lacks path, url, sha256 or size: nothing was changed"
 
 PKG_RE='^srv/hps-resources/packages/([a-z][a-z0-9-]{0,31})/([0-9A-Za-z][0-9A-Za-z._+-]{0,31})/([A-Za-z0-9_][A-Za-z0-9_.+-]*)$'
+IMG_RE='^srv/hps-resources/images/([a-z0-9][a-z0-9._-]{0,63})\.(qcow2|sha256)$'
 PATHS=() URLS=() SHAS=() SIZES=()
-declare -A SEEN=() SETS=() SETREC=()
+declare -A SEEN=() SETS=() SETREC=() IMGQ=() IMGH=()
 TAR_IDX=-1 NBYTES=0 TARSIZE=0
 while IFS=$'\t' read -r p u s z; do
   [[ -z ${SEEN[$p]:-} ]] || refuse "the manifest lists '$p' twice: nothing was changed"
@@ -147,18 +152,26 @@ while IFS=$'\t' read -r p u s z; do
     set_name="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
     SETS[$set_name]=$(( ${SETS[$set_name]:-0} + 1 ))
     [[ ${BASH_REMATCH[3]} != manifest.json ]] || SETREC[$set_name]=1
+  elif [[ $p =~ $IMG_RE && ${BASH_REMATCH[1]} != *..* ]]; then
+    # a guest image of the catalogue: NAME.qcow2 and NAME.sha256, the name rule of the workload catalogue
+    img_name=${BASH_REMATCH[1]}
+    img_ext=${BASH_REMATCH[2]}
+    [[ $u == "${p#srv/hps-resources/}" ]] || refuse "the manifest's url of '$p' is not its path under hps-resources: nothing was changed"
+    if [[ $img_ext == qcow2 ]]; then IMGQ[$img_name]=${#PATHS[@]}; else IMGH[$img_name]=${#PATHS[@]}; fi
   else
-    refuse "the manifest lists '$p': this call carries the code (hps-system.tar.gz) and package sets (srv/hps-resources/packages/<name>/<version>/<file>) only, so nothing was changed"
+    refuse "the manifest lists '$p': this call carries the code (hps-system.tar.gz), package sets (srv/hps-resources/packages/<name>/<version>/<file>) and guest images (srv/hps-resources/images/<name>.qcow2 and <name>.sha256) only, so nothing was changed"
   fi
   PATHS+=("$p") URLS+=("$u") SHAS+=("$s") SIZES+=("$z")
   NBYTES=$((NBYTES + z))
 done < <(jq -r '.files[] | [.path, .url, .sha256, (.size | tostring)] | @tsv' "$WORK/manifest.json")
 for k in "${!SETS[@]}"; do [[ -n ${SETREC[$k]:-} ]] || refuse "the package set $k has no manifest.json in the manifest: nothing was changed"; done
+for k in "${!IMGQ[@]}"; do [[ -n ${IMGH[$k]:-} ]] || refuse "the image $k has no $k.sha256 in the manifest: nothing was changed"; done
+for k in "${!IMGH[@]}"; do [[ -n ${IMGQ[$k]:-} ]] || refuse "the image $k has no $k.qcow2 in the manifest: nothing was changed"; done
 ((${#PATHS[@]} > 0)) || refuse "the manifest lists no file: nothing was changed"
 
 # ---- what is there ---------------------------------------------------------------------------------------------------------------
-if ((${#SETS[@]} > 0)) && [[ ! -d $STATE/srv ]]; then
-  refuse "$STATE/srv does not exist: the package sets go under srv/hps-resources of the container (hps-bootstrap ips-seed first): nothing was changed"
+if ((${#SETS[@]} + ${#IMGQ[@]} > 0)) && [[ ! -d $STATE/srv ]]; then
+  refuse "$STATE/srv does not exist: the package sets and images go under srv/hps-resources of the container (hps-bootstrap ips-seed first): nothing was changed"
 fi
 CODE_DIFFERS=0 TAR_SHA=""
 if ((TAR_IDX >= 0)); then
@@ -202,6 +215,10 @@ if ((TAR_IDX >= 0)); then
   else step "the code: hps-system-${TAR_SHA:0:16} is the hps-system on this host already; it is not fetched or replaced"; fi
 fi
 step "package sets: ${SETTXT:-none}; $PRESENT file(s) are in place with the right sha256 and are not fetched again"
+if ((${#IMGQ[@]} > 0)); then
+  IMGTXT=$(printf '%s\n' "${!IMGQ[@]}" | sort | paste -sd, - | sed 's/,/, /g')
+  step "images: $IMGTXT (each NAME.qcow2 and NAME.sha256; the catalogue reads the directory, so an image needs no restart)"
+fi
 if ((CODE_DIFFERS || STAGED)); then
   step "the running container keeps the old hps-system (a bind mount of the directory: the old directory is now hps-system.prev) until hps-ips.service restarts"
   if [[ $RESTART == yes ]]; then step "hps-ips.service is restarted $DELAY seconds after this call (a timer of systemd, so that this answer leaves first); nothing is waited for"
@@ -245,6 +262,13 @@ for i in "${NEEDED[@]}"; do
   got=$(fsum "$dest")
   [[ $got == "${SHAS[$i]}" ]] || refuse "${PATHS[$i]} has sha256 ${got:0:16}, the manifest says ${SHAS[$i]:0:16}: nothing was changed"
   fetched=$((fetched + 1))
+done
+# a NAME.sha256 that was fetched must record the sha256 the manifest gives for NAME.qcow2
+for k in "${!IMGH[@]}"; do
+  [[ -f $WORK/stage/${IMGH[$k]} ]] || continue
+  rec=""
+  read -r rec _ < "$WORK/stage/${IMGH[$k]}" || true
+  [[ ${rec,,} == "${SHAS[${IMGQ[$k]}]}" ]] || refuse "images/$k.sha256 records ${rec:0:16}, the manifest gives ${SHAS[${IMGQ[$k]}]:0:16} for images/$k.qcow2: nothing was changed"
 done
 if ((CODE_DIFFERS)); then
   tarf=$WORK/stage/$TAR_IDX
@@ -292,7 +316,7 @@ if [[ $RESTART == yes ]]; then
   fi
 fi
 printf 'IPS-CARRY manifest=%s files=%d bytes=%d sets=%d code=%s restart=%s done\n' "$SHORT" "${#PATHS[@]}" "$NBYTES" "${#SETS[@]}" "$([[ $CODE_DIFFERS == 1 ]] && echo replaced || echo same)" "$([[ $SCHED == yes ]] && echo scheduled || echo no)"
-echo "IPS-CARRY done: fetched $fetched, put in place $placed package file(s)$([[ $CODE_DIFFERS == 1 ]] && echo " and hps-system (id ${TAR_SHA:0:16}, the old one is hps-system.prev)")"
+echo "IPS-CARRY done: fetched $fetched, put in place $placed package or image file(s)$([[ $CODE_DIFFERS == 1 ]] && echo " and hps-system (id ${TAR_SHA:0:16}, the old one is hps-system.prev)")"
 if ((CODE_DIFFERS || STAGED)); then
   if [[ $SCHED == yes ]]; then echo "IPS-CARRY hps-ips.service restarts in $DELAY seconds; check with hps-bootstrap ips-status afterwards"
   else echo "IPS-CARRY the running container keeps the old code until hps-ips.service restarts"; fi
