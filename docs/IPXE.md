@@ -98,6 +98,14 @@ The first request is retried
   prints one line, waits 10 s and tries again. After 30 failed attempts it exits and the firmware goes on to its next
   boot option, so a machine with its own disk does not loop for ever.
 
+A request during an assignment is answered with a retry
+: `host_network_configure` writes the host key `assign_started_at` (epoch seconds) when it begins and deletes it when
+  it ends, on every way out. While the key is younger than 120 s, an `init` request of that host is answered with an
+  iPXE script that prints `HPS: this machine is being assigned; asking again in 5 s`, sleeps 5 and chains `init`
+  again (a failed chain pauses and asks again). The host record is neither read nor written for that request, and one
+  warning line names the host. A key older than 120 s is ignored. An `init` request that ends with no answer for any
+  other reason is answered the same way with a 10 s pause, and a warning names the host.
+
 Ignored
 : A machine in `IGNORED` is answered with the way back to its own disk (the answer of an installed host): a header,
   `echo Handing back to the firmware to boot from disk`, `sleep 5`, `iseq ${platform} efi && exit 1 ||`, `exit`.

@@ -82,6 +82,37 @@ ipxe_register_new_host() {
   fi
 }
 
+# ipxe_retry_script <line> <seconds>
+# A valid iPXE answer that prints <line>, sleeps and asks `cmd=init` again (the form of ipxe_hold_script, without
+# held=1: this is no hold round). A chain that fails or returns success falls through to the pause and the next request.
+ipxe_retry_script() {
+  local line="$1" n="${2:-10}"
+  cgi_header_plain
+  cat <<EOF
+#!ipxe
+echo ${line}
+sleep ${n}
+:retry
+chain --replace --autofree ${CGI_URL}?cmd=init&manufacturer=\${manufacturer:uristring} || goto failed
+echo HPS: the IPS answer ended without a boot
+:failed
+echo HPS: asking the IPS again in ${n} s
+sleep ${n}
+goto retry
+EOF
+}
+
+# ipxe_init_unanswered <mac>
+# The exit trap of `cmd=init` in boot_manager.sh. A request that ends with no answer at all (no header was written:
+# the handler stopped before it answered) is never left as a bare server error: it gets a retry script and a warning.
+# Returns 0 when it answered, 1 when the request had answered already (nothing is written).
+ipxe_init_unanswered() {
+  [[ -z "${CGI_HEADER_SENT:-}" ]] || return 1
+  hps_log warn "[${1:-unknown}] the init request ended without an answer: answered a retry in 10 s"
+  ipxe_retry_script "HPS: the boot server could not answer; asking again in 10 s" 10
+  return 0
+}
+
 #===============================================================================
 # ipxe_init_handler
 # -----------------
@@ -138,6 +169,13 @@ ipxe_init_handler() {
 
   if host_registry "$mac" exists; then
     hps_log info "Found config for $mac"
+    # An assignment of this host is part way (host_network_configure writes IP, NETMASK, HOSTNAME, TYPE and STATE one
+    # after another): the host record is not read or written now, the machine is asked to come back in 5 s.
+    if host_assign_in_progress "$mac"; then
+      hps_log warn "[$mac] boot request while the host is being assigned: answered a retry in 5 s"
+      ipxe_retry_script "HPS: this machine is being assigned; asking again in 5 s" 5
+      return 0
+    fi
   else
     if [[ -n "$frozen_line" ]]; then
       hps_log warn "[$mac] unknown host not registered: $frozen_line"

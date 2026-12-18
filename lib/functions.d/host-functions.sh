@@ -550,6 +550,39 @@ _find_available_hostname() {
 #   1 if configuration fails or no available IPs/hostnames
 #===============================================================================
 host_network_configure() {
+  local macid="$1" rc=0
+  # The marker brackets the multi-key write (IP, NETMASK, HOSTNAME, TYPE, STATE and the DHCP/DNS rebuild): a boot
+  # request of the host that arrives meanwhile is answered with a retry (ipxe_init_handler), not with a half-written
+  # record. _host_network_configure sets it just before the first write (a refusal that writes nothing leaves none);
+  # it is cleared here on every way out. One left by a killed process is ignored once it is older than
+  # HPS_ASSIGN_MARKER_MAX_AGE seconds (host_assign_in_progress).
+  _host_network_configure "$macid" || rc=$?
+  host_assign_end "$macid"
+  return "$rc"
+}
+
+# Host key assign_started_at: the epoch second at which host_network_configure began. Writes never fail the caller.
+host_assign_begin() {
+  [[ -n "${1:-}" ]] || return 0
+  host_registry "$1" set assign_started_at "$(date +%s)" > /dev/null 2>&1 || true
+}
+
+host_assign_end() {
+  [[ -n "${1:-}" ]] || return 0
+  host_registry "$1" delete assign_started_at > /dev/null 2>&1 || true
+}
+
+# host_assign_in_progress <mac>: true while the marker is set and younger than HPS_ASSIGN_MARKER_MAX_AGE (default 120) s.
+host_assign_in_progress() {
+  local started now age
+  started="$(host_registry "${1:-}" get assign_started_at 2> /dev/null)" || return 1
+  [[ "$started" =~ ^[0-9]+$ ]] || return 1
+  now="$(date +%s)"
+  age=$(( now - 10#$started ))
+  (( age >= 0 && age < ${HPS_ASSIGN_MARKER_MAX_AGE:-120} ))
+}
+
+_host_network_configure() {
   local macid="$1"
 
   local hosttype
@@ -668,6 +701,7 @@ host_network_configure() {
   }
   
   # Write configuration (only updates changed values)
+  host_assign_begin "$macid"
   host_registry "$macid" set IP "$assigned_ip" || {
     hps_log error "Failed to set IP"
     return 1

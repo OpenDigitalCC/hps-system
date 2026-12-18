@@ -560,6 +560,9 @@ fi
 
 # Command: init - iPXE boot initialisation
 if [[ "$cmd" == "init" ]]; then
+  # A request that ends with no answer (the handler stopped before a header) is answered with a retry script, not
+  # left as a server error (ipxe_init_unanswered); a request that answered keeps its status.
+  trap 'if ipxe_init_unanswered "$boot_mac"; then exit 0; fi' EXIT
   ipxe_init_handler "$boot_mac"
   exit $?
 fi

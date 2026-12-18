@@ -69,7 +69,11 @@ cgi_frozen_refuse() {
   return 0
 }
 
+# Every answer of the boot manager starts here (cgi_fail and cgi_success call it too), so CGI_HEADER_SENT tells the exit
+# trap of `cmd=init` (ipxe_init_unanswered) whether the request produced any answer.
 cgi_header_plain() {
+  # shellcheck disable=SC2034  # read by ipxe_init_unanswered (ipxe-menu-functions.sh)
+  CGI_HEADER_SENT=1
   echo "Content-Type: text/plain"
   echo ""
 }
